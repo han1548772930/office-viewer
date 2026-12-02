@@ -5,7 +5,9 @@ import { chartColorForMode, patchChartGradientStop } from '../src/features/chart
 import { chartNullableValues } from '../src/features/charts/chart-cartesian-api.ts'
 import { mergeChartOptions, validateChartOptions } from '../src/features/charts/chart-options.ts'
 import { chartPathGradientPosition } from '../src/features/charts/chart-path-gradient.ts'
-import { createChartColorPaint } from '../src/features/charts/chart-gradient.ts'
+import { chartMarkerPathPaint, createChartColorPaint } from '../src/features/charts/chart-gradient.ts'
+import { chartPointStyle } from '../src/features/charts/chart-derived.ts'
+import { chartCandlestickStyle } from '../src/features/charts/chart-candlestick.ts'
 import { chartRect, chartLine } from '../src/features/charts/chart-geometry.ts'
 import { appendChartGradient, CHART_GRADIENT_COMMAND_BUDGET } from '../src/features/charts/chart-gradient-geometry.ts'
 import { chartEChartsOption } from '../src/features/charts/echarts-option.ts'
@@ -40,6 +42,18 @@ test('invalid focus, inverted rectangles, getters, foreign fields and unsafe per
   const getter = path()
   Object.defineProperty(getter.focus, 'left', { get() { throw new Error('must not execute') } })
   assert.throws(() => validateChartColor(getter), TypeError)
+  assert.throws(() => validateChartColor({ ...path(), path: { toString() { throw new Error('must not coerce') } } }), TypeError)
+})
+
+test('path symbols retain typed point paint while an authored solid marker or stock point replaces the inherited fill', () => {
+  const gradient = path('rect'), inherited = { color: gradient, point: { color: '#00ff00', size: 12 } }
+  assert.equal(chartMarkerPathPaint(chartPointStyle(inherited, 0, 'scatter')), undefined)
+  const point = chartPointStyle({ ...inherited, dataPoints: { 0: { color: gradient } } }, 0, 'scatter')
+  assert.equal(point.point.color, undefined)
+  assert.equal(chartMarkerPathPaint(point).path, 'rect')
+  const stock = { options: { allSeriesStyle: { color: gradient, dataPoints: { 0: { color: '#00ff00' } } } } }
+  assert.equal(chartCandlestickStyle(stock, 1, 0, 'rising').nativePathPaint, undefined)
+  assert.equal(chartCandlestickStyle(stock, 1, 1, 'falling').nativePathPaint.path, 'rect')
 })
 
 test('rectangular focus regions, ellipse boundaries and authored shape rays retain distinct observable fields', () => {

@@ -11,9 +11,9 @@
 | DOC-01 | 文本/段落/节与原布局引擎；`document-text-preparation.ts::layoutModel` 已在有 Worker 时调用 `DocumentPaginationClient`，`document-pagination.worker.ts` 实际执行完整 `layoutDocumentCooperatively`；无 Worker 才使用同引擎回退 | 未发现需要另建分页 Worker 的开发项；原生源段落身份仍是权威 | 完整布局/字体/bidi/shaping、长文档取消/过期、UTF-16/RTL 命中、首屏、传输与峰值内存 | 沿用唯一完整布局任务协议，不再新建简化引擎 |
 | DOC-02 | 局部字符/段落格式、typing marks、清除/继承已接命令与历史 | 本轮未发现新开发项 | 输入会话与混合选择、清除/继承、主题/IME、Office 格式重开 | 无新增 |
 | DOC-03 | 分节/非等宽栏、有效 story、字段更新；奇偶空白页新增完整原生投影与逆恢复 | 原生 story 的媒体/图表/组合来源 proof 由主任务收口 | odd/even/nextPage、逻辑页号重置、三类 header/footer 关联与外部改写拒绝 | watermark blankPages 与 page-flow 来源扩展；story 变更由主任务协调 |
-| DOC-04 | 大纲/折叠；完整 TOC 的样式/TC/SEQ 来源与真实书签，页码格式和 page-only 更新已接；排除 instruction 内嵌 PAGEREF | 剩余 visible-result 过滤与相应草稿由 Docs 收口 | `\\t/\\f/\\l`、Roman/alpha/ordinal/relative/picture、嵌套字段/删除源/ACL/单历史/重开 | 内部 `documentTocPageResultField`，公开签名不变 |
+| DOC-04 | 大纲/折叠；完整 TOC 的样式/TC/SEQ 来源与真实书签，页码格式和 page-only 更新已接；`documentTocPageResultField` 已检查 `metadata.source.nestedInInstruction`，所有页结果消费共用该过滤 | 原 visible-result 开发项已在当前生产链落盘；未发现需重复实现的入口 | `\\t/\\f/\\l`、Roman/alpha/ordinal/relative/picture、嵌套 instruction 与结果、删除源/ACL/单历史/重开 | 内部 `documentTocPageResultField`，公开签名不变 |
 | DOC-05 | 列表/复选、嵌套、继续/重启及原生编号来源链已存在 | 本轮未发现新开发项 | 段落分页首段保编号、续段不重复编号；Word 重开 | 无新增 |
-| DOC-06 | 真实格模型、合并/嵌套/跨页；新增从原布局 source cursor 写完整 native table fragments | 表格页流的当前行 cell SDT 身份、cursor 所属校验和 header/body 跨 vMerge 的重复内容由 Docs 收口 | 多格/纵向合并/嵌套/同行多次分页/重复标题、完整 native inverse/stale-source | PageAnchor.tableContinuation DTO，原布局 cursor 是唯一分页来源 |
+| DOC-06 | 真实格模型、合并/嵌套/跨页；source cursor 写完整 native table fragments；`split_current_row` 已为物理 cell wrapper 重分配 SDT 身份，`validate_table_cursor` 校验 table/current row/active merge 所属，`repeated_header` 扩展跨 vMerge 的完整标题范围 | 上述旧在途项已在当前生产链落盘；仍拒绝的完整 bound/atomic/repeating wrapper 场景按 DOC-11 继续分类 | 多格/纵向合并/嵌套/同行多次分页/重复标题、唯一 ID、完整 native inverse/stale-source | PageAnchor.tableContinuation DTO，原布局 cursor 是唯一分页来源 |
 | DOC-07 | 图片/裁剪/旋转/环绕/替换、来源与关系链已存在 | 本轮未发现新开发项；原生 story proof 归主任务 | 正文/格内/notes/stories、编辑后原生关系、独立 Word 改写 | 无新增 |
 | DOC-08 | 真实链接与独立书签、范围变换、跳转/历史/写出已存在；TOC 使用同一 officeBookmarks | 本轮未发现新开发项 | TOC 来源书签改名/删除、同范围书签、跨表格源与原生目标跳转 | 无第二书签权威 |
 | DOC-09 | 全文/story/table 搜索与替换、索引/定位/权限已存在 | 本轮未发现新开发项 | 跨 story/表格、过期结果、replace-all 单历史与受保护源 | 无新增 |
@@ -36,7 +36,7 @@
 
 Docs 在途文件：`docx_watermark_page_flow.rs`、`docx_watermark_table_flow.rs`、`docx_watermark.rs`、`document_watermark_page_flow.rs`（公共与 parser）、native DML parser、TOC 与 watermark frontend。共享 `docx.rs`、story/native-source、normalize baseline、PDF 和布局 Worker 由主任务持有，Docs 不覆盖。
 
-1. 表格 current-row cell wrapper 的 native SDT 唯一 ID、cursor 与直接 table/current row/active merge 的所属校验、重复 header 跨 vMerge 的可见内容截取。
+1. `docx_watermark_table_flow.rs::split_current_row` / `repeated_header` 与 `docx_watermark.rs::validate_table_cursor` 已实现 current-row cell SDT 唯一 ID、cursor 所属和跨 vMerge 完整标题范围，旧在途项改为组合验收。DOC-04 visible-result 过滤也已由 `documentTocPageResultField` 接到完整更新、page-only 与来源书签，不能重复列为未实现。
 2. `docx_watermark_conditional_header.rs` 已实现真实源边界书签、IF/PAGE/PAGEREF 及锁定 INCLUDEPICTURE，不拆分完整 bound/atomic/repeating SDT 或 note。`docx_watermark_page_flow.rs::duplicate_wrapper` 的剩余拒绝分支仍需逐场景完成 carrier 选择或原生映射；两条路径分别记录。
 3. 仍输出 `continuationOnly` / `noNativeTextAnchor` 的页保留为开发缺口；conditional note carrier 已落盘但未由真实 Word 的 Fields.Update / Repaginate / PAGEREF 验证物理页。缓存页码、`lastRenderedPageBreak` 和成功保存均不能证明最终页定位。
 4. Strict DML、富文本/继承、warp、tile/path gradient 和效果图 schema/Rust IO 已有新生产代码，旧“全部未映射”记录不再适用。效果 DAG 的权威 Rust 像素计算与 Worker/渲染接线当前在途；尚 retained 的复杂分支仍需独立映射和逐项证据，不能将来源保留算效果完成。

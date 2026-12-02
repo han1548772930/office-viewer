@@ -45,6 +45,8 @@ export interface ChartStatisticsSnapshot {
   preparationMs: number
   decodingMs: number
   estimatedCacheBytes: number
+  /** Transient final geometry/adapter allowance, excluded from retained cache. */
+  estimatedSceneBytes?: number
   /** Only detached authoring owns this normalized model; never a view cache. */
   authoredChart?: ChartModel
 }
@@ -95,7 +97,7 @@ interface Entry {
   candidateId?: number
   /** Settings read the authored source, without statistical or scene allocation. */
   sourceOnly?: boolean
-  /** Settings statistics do not admit a final publishable date scene. */
+  /** Settings statistics do not allocate a final publishable scene. */
   settingsOnly?: boolean
   authoring?: ChartAuthoringPlan
   controller: AbortController; consumers: Set<Consumer>; promise: Promise<ChartStatisticsSnapshot>
@@ -175,7 +177,8 @@ export class ChartStatisticsService {
     if (!this.isCurrent(context)) return undefined
     const entry = this.entries.get(context.documentId)?.get(chart.id)
     if (!entry?.snapshot || entry.modelRevision !== context.modelRevision || entry.failure || entry.userId !== (context.userId ?? 'local-user')
-      || entry.signature !== chartStatisticsSignature(chart) || entry.snapshot.estimatedCacheBytes > budget) return undefined
+      || entry.signature !== chartStatisticsSignature(chart)
+      || entry.snapshot.estimatedCacheBytes + (entry.snapshot.estimatedSceneBytes ?? 0) > budget) return undefined
     if (workbook) assertChartReadPermission(workbook, chart, context.userId ?? 'local-user', entry.nativeSourceTrace)
     return entry.snapshot
   }
@@ -451,16 +454,18 @@ export class ChartStatisticsService {
       decodingMs = performance.now() - decodingStart; metrics = result.metrics
     }
     this.assertEntryCurrent(entry)
+    const estimatedSceneBytes = entry.settingsOnly ? 0 : estimateChartFinalLayoutMemory(data, chart, statistics)
+    assertChartPreparationMemory(dataBytes + decodedBytes + estimatedSceneBytes, preparation)
     if (chart.options?.mapping?.useDateAxis && !entry.settingsOnly) {
       // Calendar ticks depend on final Rust bins and on trend/X-error extents.
       // Validate that actual scene before exposing a computed snapshot, reusing
       // decoded statistics rather than running a second statistical calculation.
-      assertChartPreparationMemory(dataBytes + decodedBytes + estimateChartFinalLayoutMemory(data, chart, statistics), preparation)
       layoutChartData(data, chart, statistics)
       this.assertEntryCurrent(entry)
     }
     return { documentId: entry.documentId, modelRevision: entry.modelRevision, chartId: entry.chartId, chartRevision: chart.revision,
-      signature: chartStatisticsSignature(chart), statistics, metrics, preparationMs, decodingMs, estimatedCacheBytes: dataBytes + decodedBytes + sourceTraceBytes,
+      signature: chartStatisticsSignature(chart), statistics, metrics, preparationMs, decodingMs, estimatedSceneBytes,
+      estimatedCacheBytes: dataBytes + decodedBytes + sourceTraceBytes,
       ...(entry.authoring ? { authoredChart: chart } : {}) }
   }
 
@@ -490,7 +495,7 @@ export class ChartStatisticsService {
         try {
           if (performance.now() >= consumer.deadlineAt) throw new ComputeError('COMPUTE_TIMEOUT', '图表计算请求超时')
           if (!this.isCurrent(context) || entry.failure) throw entry.failure ?? new ComputeError('COMPUTE_STALE_RESULT', '图表结果已过期')
-          assertChartPreparationMemory(snapshot.estimatedCacheBytes, context)
+          assertChartPreparationMemory(snapshot.estimatedCacheBytes + (snapshot.estimatedSceneBytes ?? 0), context)
           context.assertCurrent?.()
           assertChartReadPermission(workbook, chart, entry.userId, entry.nativeSourceTrace)
           if (!this.isCurrent(context) || entry.failure) throw entry.failure ?? new ComputeError('COMPUTE_STALE_RESULT', '图表观察期间来源已更新')

@@ -44,7 +44,7 @@ export function validateChartColor(value: unknown, name = '图表颜色'): asser
   if (value.type !== CHART_LINEAR_GRADIENT_TYPE && value.type !== CHART_PATH_GRADIENT_TYPE) throw new TypeError(`${name}需要 CSS 颜色或图表渐变对象。`)
   if (value.type === CHART_PATH_GRADIENT_TYPE) {
     plainColorObject(value, ['type', 'path', 'focus', 'stops'], name)
-    if (!['circle', 'rect', 'shape'].includes(String(value.path))) throw new TypeError(`${name}路径无效。`)
+    if (typeof value.path !== 'string' || !['circle', 'rect', 'shape'].includes(value.path)) throw new TypeError(`${name}路径无效。`)
     plainColorObject(value.focus, ['left', 'top', 'right', 'bottom'], `${name}.focus`)
     for (const side of ['left', 'top', 'right', 'bottom']) {
       const offset = value.focus[side]

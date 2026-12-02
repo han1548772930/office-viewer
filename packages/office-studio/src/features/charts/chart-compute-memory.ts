@@ -5,7 +5,7 @@ import type { ChartStatisticsOutput } from '../../compute/chart-protocol.ts'
 import { CHART_PREPARATION_CHUNK, consumeChartPreparation, type ChartComputePreparationContext } from './chart-compute-lifecycle'
 import { CHART_DATE_AXIS_MAX_TICKS } from './chart-date-calendar'
 import { chartSunburstTotal } from './chart-sunburst'
-import { isChartGradient } from './chart-color'
+import { isChartGradient, isChartPathGradient } from './chart-color'
 import { CHART_GRADIENT_COMMAND_BUDGET, CHART_GRADIENT_MAX_STRIPS } from './chart-gradient-geometry'
 import { resolveChartChordOptions } from './chart-chord'
 
@@ -166,7 +166,7 @@ export function estimateChartFinalLayoutMemory(source: ChartData, chart: ChartRe
   const labelBackground = chart.options?.sunburst?.label?.backgroundColor
   // A rotated label quad can become two triangles, with up to three clipped
   // triangles per gradient band. This estimates both staging and final paint.
-  const sunburstLabelPaintBytes = isChartGradient(labelBackground)
+  const sunburstLabelPaintBytes = isChartGradient(labelBackground) && !isChartPathGradient(labelBackground)
     ? 6 * (CHART_GRADIENT_MAX_STRIPS + labelBackground.stops.length + 2) * 384 : 0
   const sunburstSectorBytes = (value: number): number => {
     const slices = Math.max(2, Math.ceil(Math.min(1, sunburstTotal > 0 ? value / sunburstTotal : 0) * 96))
@@ -222,7 +222,23 @@ export function estimateChartFinalLayoutMemory(source: ChartData, chart: ChartRe
     // These object allowances are estimates, not measured JS/native/GPU heap.
     chordBytes = bandVertices * 192 + commands * 768 + source.chord.nodes.length * 1024 + source.chord.links.length * 512
   }
-  return 4 * 1024 * 1024 + nativePatternBytes + categories * 128 + seriesCount * 1024
+  return 4 * 1024 * 1024 + nativePatternBytes + estimateChartBoundedPaintMemory(chart) + categories * 128 + seriesCount * 1024
     + points * 512 + extraSeriesPoints * 256 + summaryValues * 128
     + trendPoints * 96 + errorPoints * 192 + dateBytes + hierarchyBytes + chordBytes + relationBytes
+}
+
+/** Nonlinear paths and clipped textures can reach the shared command cap.
+ * Reserve the cap once for the scene, including pending/staged polygons and
+ * native graphic objects. This conservative admission allowance is neither a
+ * heap measurement nor a claim that every small mark allocates this amount. */
+function estimateChartBoundedPaintMemory(chart: ChartRenderInput): number {
+  const pending: unknown[] = [chart.options, chart.xAxis, chart.yAxis], visited = new Set<object>()
+  while (pending.length) {
+    const value = pending.pop()
+    if (!value || typeof value !== 'object' || visited.has(value)) continue
+    visited.add(value)
+    if (isChartPathGradient(value) || 'fillPattern' in value && value.fillPattern) return CHART_GRADIENT_COMMAND_BUDGET * 768
+    for (const item of Object.values(value)) if (item && typeof item === 'object') pending.push(item)
+  }
+  return 0
 }

@@ -39,3 +39,16 @@ test('boxplot Worker admission reserves an owned identity buffer even when every
   assert.ok(estimate.outputBytes >= (params.rowCount + 5) * 8 + params.rowCount * 4)
   assert.ok(estimate.estimatedPeakBytes > estimate.inputBytes * 2 + estimate.outputBytes * 2 + params.rowCount * 16)
 })
+
+test('nonlinear path and patterned-stroke scenes reserve paint staging before final geometry allocation', () => {
+  const plain = chart('column'), baseline = estimateChartFinalLayoutMemory(source, plain, {})
+  const painted = { ...plain, options: { ...plain.options, allSeriesStyle: { color: { type: 'path-gradient', path: 'circle',
+    focus: { left: .5, top: .5, right: .5, bottom: .5 }, stops: [{ offset: 0, color: 'red' }, { offset: 1, color: 'blue' }] } } } }
+  const textured = { ...plain, xAxis: { line: { fillPattern: { preset: 'cross', foregroundColor: 'red', backgroundColor: 'blue' } } } }
+  const pathBytes = estimateChartFinalLayoutMemory(source, painted, {})
+  assert.ok(pathBytes > baseline + 128 * 1024 * 1024)
+  assert.equal(estimateChartFinalLayoutMemory(source, textured, {}), pathBytes)
+  assert.throws(() => assertChartPreparationMemory(pathBytes, { memoryBudgetBytes: baseline }), error => error.code === 'COMPUTE_MEMORY_LIMIT')
+  const twice = { ...painted, xAxis: textured.xAxis }
+  assert.equal(estimateChartFinalLayoutMemory(source, twice, {}), pathBytes, 'the whole-scene cap is reserved once')
+})
