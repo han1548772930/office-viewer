@@ -23,6 +23,8 @@ pub struct DrawingMLEffectParams {
     pub origin_y: f64,
     pub ratio_x: f64,
     pub ratio_y: f64,
+    #[serde(default)]
+    pub rotation: f64,
     pub layer_count: usize,
     pub sources: BTreeMap<String, usize>,
     pub fills: BTreeMap<String, usize>,
@@ -94,6 +96,8 @@ impl DrawingMLEffectParams {
             || [self.origin_x, self.origin_y]
                 .iter()
                 .any(|value| !value.is_finite() || value.abs() > 1e9)
+            || !self.rotation.is_finite()
+            || self.rotation.abs() > 1e9
         {
             return Err(invalid("schema, dimensions or raster transform"));
         }
@@ -397,14 +401,29 @@ fn effect_pixel<'a>(
                 .layer
                 .ok_or_else(|| invalid("effect fill layer"))?;
             let mut fill = pixels::read(&layers[layer * bytes..(layer + 1) * bytes], offset);
+            fill[3] *= pixel[3];
             if operation.kind == "fill" {
-                fill[3] *= pixel[3];
                 fill
             } else {
                 pixels::over(pixel, fill, operation.text("blend"))
             }
         }
-        "blur" => pixels::read(filtered, offset),
+        "blur" => {
+            if operation
+                .attributes
+                .get("grow")
+                .and_then(serde_json::Value::as_bool)
+                == Some(false)
+                && (local.0 < 0.0
+                    || local.1 < 0.0
+                    || local.0 > params.shape_width
+                    || local.1 > params.shape_height)
+            {
+                [0.0; 4]
+            } else {
+                pixels::read(filtered, offset)
+            }
+        }
         "softEdge" => {
             let mut value = pixel;
             if operation.number("rad") > 0.0 {
@@ -428,7 +447,8 @@ fn effect_pixel<'a>(
                 * params.ratio_y
                 - 0.5,
         ),
-        "xfrm" | "reflection" | "outerShdw" | "innerShdw" | "prstShdw" => {
+        "prstShdw" => preset_shadow(operation, pixel, filtered, local, params),
+        "xfrm" | "reflection" | "outerShdw" | "innerShdw" => {
             let reflection = operation.kind == "reflection";
             let transformed = pixels::affine_sample(
                 operation,
@@ -439,6 +459,7 @@ fn effect_pixel<'a>(
                 (params.origin_x, params.origin_y),
                 (params.ratio_x, params.ratio_y),
                 reflection,
+                params.rotation,
             );
             if operation.kind == "xfrm" {
                 transformed
@@ -505,6 +526,91 @@ fn effect_pixel<'a>(
         _ => pixels::color_effect(operation, pixel),
     };
     Ok(result)
+}
+
+fn preset_shadow(
+    operation: &Operation,
+    pixel: Pixel,
+    filtered: &[u8],
+    local: (f64, f64),
+    params: &DrawingMLEffectParams,
+) -> Pixel {
+    use serde_json::Value;
+    let preset = operation
+        .text("prst")
+        .strip_prefix("shdw")
+        .and_then(|value| value.parse::<u8>().ok())
+        .unwrap_or(1);
+    let mut shadow = operation.clone();
+    shadow.kind = "outerShdw".into();
+    if [3, 4, 7, 8, 11, 12, 15, 16, 19, 20].contains(&preset) {
+        shadow.attributes.insert("algn".into(), Value::from("b"));
+        shadow.attributes.insert(
+            "sy".into(),
+            Value::from(if [7, 8, 15, 16].contains(&preset) {
+                -0.5
+            } else if preset == 20 {
+                -1.0
+            } else {
+                0.5
+            }),
+        );
+        if preset == 3 {
+            shadow.attributes.insert("ky".into(), Value::from(40.89));
+        } else if [7, 11, 15].contains(&preset) {
+            shadow.attributes.insert("kx".into(), Value::from(40.89));
+        } else if [4, 8, 12, 16].contains(&preset) {
+            shadow.attributes.insert("kx".into(), Value::from(-40.89));
+        }
+    } else if preset == 9 || preset == 10 {
+        shadow.attributes.insert(
+            "algn".into(),
+            Value::from(if preset == 9 { "tl" } else { "br" }),
+        );
+        let scale = if preset == 9 { 0.75 } else { 1.25 };
+        shadow.attributes.insert("sx".into(), Value::from(scale));
+        shadow.attributes.insert("sy".into(), Value::from(scale));
+    }
+    let paint = |effect: &Operation, lighten: bool| {
+        let sample = pixels::affine_sample(
+            effect,
+            filtered,
+            (params.width, params.height),
+            local,
+            (params.shape_width, params.shape_height),
+            (params.origin_x, params.origin_y),
+            (params.ratio_x, params.ratio_y),
+            false,
+            params.rotation,
+        );
+        let mut color = effect
+            .colors
+            .first()
+            .copied()
+            .unwrap_or([0.0; 4])
+            .map(f64::from);
+        if lighten {
+            for channel in &mut color[..3] {
+                *channel = (*channel + 0.4).min(1.0);
+            }
+        }
+        color[3] *= sample[3];
+        color
+    };
+    let first = paint(&shadow, false);
+    let behind = if [13, 17, 18].contains(&preset) {
+        let key = if preset == 13 { "dist" } else { "dir" };
+        let value = if preset == 13 {
+            shadow.number(key) * 2.0
+        } else {
+            (shadow.number(key) + 180.0) % 360.0
+        };
+        shadow.attributes.insert(key.into(), Value::from(value));
+        pixels::over(paint(&shadow, true), first, "over")
+    } else {
+        first
+    };
+    pixels::over(behind, pixel, "over")
 }
 
 #[cfg(test)]

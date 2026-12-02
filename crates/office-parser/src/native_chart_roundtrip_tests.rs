@@ -22,6 +22,27 @@ fn workbook(chart_type: &str, options: Value, values: &[usize]) -> Value {
 }
 
 #[test]
+fn native_path_fills_and_patterned_strokes_survive_real_xlsx_export_and_independent_parse() {
+    for path in ["circle", "rect", "shape"] {
+        let options = json!({"autoGradientFill":false,"series":{"1":{
+            "color":{"type":"path-gradient","path":path,"focus":{"left":0.25,"top":0.5,"right":0.25,"bottom":0.5},
+                "stops":[{"offset":0,"color":"red","opacity":0.5},{"offset":1,"color":"blue"}]},
+            "border":{"width":4,"opacity":0.5,"dashType":"dotted","fillPattern":{
+                "preset":"diagCross","foregroundColor":"rgba(255,0,0,0.5)","backgroundColor":"rgba(0,0,255,0.25)"}}
+        }}});
+        let parsed = reopen(workbook("column", options.clone(), &[1]));
+        let native = &parsed["sheets"][0]["charts"][0]["series"][0]["options"];
+        assert_eq!(native["color"]["type"], "path-gradient");
+        assert_eq!(native["color"]["path"], path);
+        assert_eq!(native["color"]["focus"]["left"], 0.25);
+        assert_eq!(native["border"]["fillPattern"]["preset"], "diagCross");
+        assert_eq!(native["border"]["dashType"], "dotted");
+        assert_eq!(native["border"]["fillPattern"]["foregroundColor"], "rgba(255, 0, 0, 0.25)");
+        assert_eq!(parsed["sheets"][0]["charts"][0]["authored"]["options"], options);
+    }
+}
+
+#[test]
 fn native_marker_strokes_merge_series_marker_and_point_fields_then_reopen_independently() {
     use std::io::{Cursor, Read};
     use office_io_common::chart_xml;

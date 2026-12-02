@@ -71,10 +71,7 @@ fn paint_warnings(chart: &ChartInput, kind: office_io_common::chart_kind::Native
     let styles = chart.options.all_series_style.iter().chain(chart.options.series.values()).chain(chart.options.named_series.iter().map(|entry| &entry.style));
     let mut explicit = false;
     let mut geometry = false;
-    let mut patterned_line = false;
     for style in styles {
-        let is_line = style.kind.as_deref().unwrap_or(&chart.chart_type) == "line" || matches!(kind.plot, "lineChart" | "line3DChart" | "scatterChart" | "stockChart");
-        patterned_line |= is_line && style.fill_pattern.as_ref().and_then(Option::as_ref).is_some();
         for color in style.color.iter().chain(style.data_points.values().filter_map(|point| point.color.as_ref())) {
             if let ChartColor::LinearGradient(gradient) = color {
                 explicit = true;
@@ -82,8 +79,8 @@ fn paint_warnings(chart: &ChartInput, kind: office_io_common::chart_kind::Native
                 let vertical = gradient.start.x == gradient.end.x && gradient.start.y.min(gradient.end.y) == 0.0 && gradient.start.y.max(gradient.end.y) == 1.0;
                 geometry |= !horizontal && !vertical;
             }
+            explicit |= matches!(color, ChartColor::PathGradient(_));
         }
-        patterned_line |= is_line && style.data_points.values().any(|point| point.fill_pattern.as_ref().and_then(Option::as_ref).is_some());
     }
     let report = |warnings: &mut Vec<ExportWarning>, code, message| warnings.push(ExportWarning::new(code,
         format!("Chart {}: {message}; exact authored paints remain in the signature-bound source manifest", chart.id)));
@@ -94,7 +91,6 @@ fn paint_warnings(chart: &ChartInput, kind: office_io_common::chart_kind::Native
     if chart.options.auto_gradient_fill == Some(true) && !matches!(kind.plot, "barChart" | "bar3DChart" | "areaChart" | "area3DChart" | "lineChart" | "line3DChart" | "pieChart" | "pie3DChart" | "doughnutChart" | "ofPieChart") {
         report(warnings, "CHART_NATIVE_AUTOMATIC_GRADIENT_UNMAPPED", "this native plot has no automatic-gradient paint adapter yet");
     }
-    if patterned_line { report(warnings, "CHART_NATIVE_PATTERNED_LINE_STROKE", "the editor texture setting paints fills and markers; a patterned native line stroke still requires its own adapter"); }
 }
 
 /// Compare retained source controls with the typed native surface. The raw

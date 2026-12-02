@@ -3,6 +3,8 @@ import type { SheetShapeEffects, SheetShapeEffectAlignment, SheetShapeShadow } f
 import { drawingAffinePoint, multiplyDrawingAffine } from '../../domain/drawing-affine.ts'
 import { sheetShapeSceneProjection } from './sheet-shape-effects.ts'
 import { sheetShapePresetShadows } from './sheet-shape-shadow-presets.ts'
+import type { DrawingMLEffectGraph } from '../../domain/drawingml-effects'
+import { compileDrawingMLEffectGraph, drawingMLEffectValue } from './drawingml-effect-model'
 
 export interface ShapeSurfaceBounds { left: number; top: number; right: number; bottom: number }
 export interface ShapeSurfaceOptions { width: number; height: number; originX: number; originY: number; ratioX: number; ratioY: number; budget: number; rotation?: number; createCanvas?: () => HTMLCanvasElement }
@@ -38,8 +40,41 @@ export function sheetShapeSurfaceEffectBounds(bounds: ShapeSurfaceBounds, width:
   const depth = sheetShapeSceneProjection(width, height, effects).depth
   if (depth.x || depth.y) values.push({ left: bounds.left - depth.x, top: bounds.top - depth.y, right: bounds.right - depth.x, bottom: bounds.bottom - depth.y })
   const pad = Math.max((effects?.glow?.radius ?? 0) * 3, (effects?.softEdge ?? 0) * 3, effects?.shape3d?.contourWidth ?? 0)
-  return { left: Math.min(...values.map(value => value.left)) - pad, top: Math.min(...values.map(value => value.top)) - pad,
+  const simple = { left: Math.min(...values.map(value => value.left)) - pad, top: Math.min(...values.map(value => value.top)) - pad,
     right: Math.max(...values.map(value => value.right)) + pad, bottom: Math.max(...values.map(value => value.bottom)) + pad }
+  const graph = effects?.graph ?? (effects?.list?.length ? { kind: 'cont' as const, attributes: { type: 'tree' }, children: effects.list } : undefined)
+  return graph ? drawingMLEffectBounds(simple, width, height, graph, rotation) : simple
+}
+function drawingMLEffectBounds(owner: ShapeSurfaceBounds, width: number, height: number, graph: DrawingMLEffectGraph, rotation: number): ShapeSurfaceBounds {
+  const plan = compileDrawingMLEffectGraph(graph), bounds = new Map<number, ShapeSurfaceBounds>()
+  const union = (values: ShapeSurfaceBounds[]) => ({ left: Math.min(...values.map(value => value.left)), top: Math.min(...values.map(value => value.top)),
+    right: Math.max(...values.map(value => value.right)), bottom: Math.max(...values.map(value => value.bottom)) })
+  for (const id of plan.order) {
+    const node = plan.nodes[id]!, effect = node.effect
+    if (!effect) { bounds.set(id, owner); continue }
+    const input = bounds.get(node.inputs[0]!) ?? owner, number = (key: string) => Number(drawingMLEffectValue(effect, key) ?? 0)
+    let result = input
+    if (effect.kind === 'cont' || effect.kind === 'blend') result = union(node.inputs.map(id => bounds.get(id) ?? owner))
+    else if (effect.kind === 'blur' || effect.kind === 'glow' || effect.kind === 'alphaOutset') {
+      const pad = Math.abs(number('rad')) * (effect.kind === 'alphaOutset' ? 1 : 3)
+      result = { left: input.left - pad, top: input.top - pad, right: input.right + pad, bottom: input.bottom + pad }
+      if (effect.kind === 'blur' && drawingMLEffectValue(effect, 'grow') === false) result = { left: Math.max(0, result.left), top: Math.max(0, result.top), right: Math.min(width, result.right), bottom: Math.min(height, result.bottom) }
+    } else if (effect.kind === 'relOff') result = mapped(input, { a: 1, b: 0, c: 0, d: 1, e: number('tx') * width, f: number('ty') * height })
+    else if (effect.kind === 'xfrm') result = mapped(input, { a: number('sx'), b: Math.tan(number('ky') * Math.PI / 180) * number('sx'),
+      c: Math.tan(number('kx') * Math.PI / 180) * number('sy'), d: number('sy'), e: number('tx'), f: number('ty') })
+    else if (['outerShdw', 'prstShdw', 'reflection'].includes(effect.kind)) {
+      const common = { kind: 'outer' as const, color: effect.colors?.[0]?.color ?? '#000000', opacity: 1, blur: number('blurRad'), distance: number('dist'), angle: number('dir'),
+        scaleX: Number(drawingMLEffectValue(effect, 'sx') ?? 1), scaleY: Number(drawingMLEffectValue(effect, 'sy') ?? 1),
+        skewX: number('kx'), skewY: number('ky'), alignment: String(drawingMLEffectValue(effect, 'algn') ?? 'b') as SheetShapeEffectAlignment,
+        rotateWithShape: drawingMLEffectValue(effect, 'rotWithShape') !== false }
+      const shadows = effect.kind === 'prstShdw' ? sheetShapePresetShadows({ ...common, kind: 'preset', preset: String(drawingMLEffectValue(effect, 'prst')) })
+        : [{ ...common, ...(effect.kind === 'reflection' ? { scaleY: -Math.abs(common.scaleY) } : {}) }]
+      result = union([input, ...shadows.map(shadow => mapped(input, sheetShapeEffectMatrix(width, height, shadow, rotation), shadow.blur * 3))])
+    }
+    if (!Object.values(result).every(value => Number.isFinite(value) && Math.abs(value) <= 1e9)) throw new RangeError('DrawingML 效果边界超过可表示范围。')
+    bounds.set(id, result)
+  }
+  return bounds.get(plan.output) ?? owner
 }
 function make(canvas: HTMLCanvasElement, options: ShapeSurfaceOptions): HTMLCanvasElement {
   const result = (options.createCanvas ?? (() => canvas.ownerDocument.createElement('canvas')))(); result.width = canvas.width; result.height = canvas.height; return result

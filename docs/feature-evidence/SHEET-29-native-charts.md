@@ -87,5 +87,19 @@
 - helper 的新增组、源可见性变化和数字分类的 Office 文本转换存在刷新/格式边界，返回 warning；仍需 Office 样本核验。
 - drawing behavior 已解析，领域图表仍以像素 position/size 编辑；轴结构变换和再次 native 写出 behavior 闭环尚未完整。
 - per-chart color map override、其他 DrawingML 色彩变换及原生类型专属完整参数还须补齐。
-- path/radial 渐变、非标准方向/部分图型的 fill bounds、patterned line stroke 的完整原生适配仍需补齐；配置/XML 保留和差异记录不能替代原生表现等价。
+- path/radial 渐变和 patterned line 的当前真实实现见下节；非默认 tile/unscaled 几何、非标准方向/部分图型的 fill bounds、复杂 shape 与独立 Office 视觉仍有差异或待验收。
 - 无实测性能、复制/峰值内存和独立 Office 验证，保持未验收。
+
+<a id="path-stroke-paint-2026-12-02"></a>
+
+## 2026-12-02 Office 路径渐变与独立纹理描边
+
+固定 Pro `engine-chart/lib/types/chart-builder/chart-color.d.ts` 的公开颜色仍是 `string | IChartLinearGradient`，`types.d.ts` 的 DeepPartial 将线性颜色作为原子值；本续批没有将径向颜色冒称该版本公开 API。Office 侧依据实际读取的 Microsoft [PathGradientFill](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.pathgradientfill?view=openxml-3.0.1)、[FillToRectangle](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.filltorectangle?view=openxml-3.0.1) 和 [GradientStop](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.gradientstop?view=openxml-3.0.1) Remarks，日期 2026-12-02：path 为 circle/rect/shape；fillToRect 四边是相对 tile 的百分比，正值内缩、负值外扩，焦点可以为区域或一个点。公开 Office 路径作为本项目 `path-gradient` 扩展，不替换原线性构造器。
+
+`ChartPathGradient` 保存路径、四边 focus 与原始有序 stops；TS/Rust 验证普通对象、有限 Office 百分比、非反向 focus、色标数/范围/alpha，控制 DTO 不包含渲染器对象。公共 `chartPathGradient`、Builder/nullable patch/description/internal snapshot 都复用该领域类型与既有候选/历史。Ant 颜色属性可真实编辑路径类型、焦点与色标；线条属性增加独立 `border/line.fillPattern`，与已有表面/标记 `fillPattern` 分开。既有线性接口、根入口数和 Worker/WASM 协议不变。
+
+`chart-path-gradient.ts` 将外部色阶 0 到焦点色阶 1 映射为矩形、椭圆和实际三角化形状的路径场；区域焦点不会被压成一个点。`chart-gradient-geometry.ts` 将场自适应分成有界三角形，最多 262144 条绘制指令，预算失败不发布该次 append 的部分结果。旋转标签保逆变换；环形/扇形共享完整形状三角形；3D 面复用作者空间。所有命令沿已有 Canvas2D/WebGPU 后端，ECharts 对不能用其单点 radial 表达的 Office 路径与纹理线条使用同一共享图形桥。柱/条/线/面积/饼、XY/气泡/雷达、stock 及现有特殊填充宿主均接真实绘制，独立描边纹理沿实际线条宽度和 dash 裁剪，前景/背景 alpha 不重复叠乘。wordCloud/graph/flow 的公开专属样式没有因此伪造一个 Office 图型。
+
+Rust `chart_color.rs/chart_options.rs`、`native_chart_paint.rs/native_chart.rs` 与 `xlsx_chart_paint.rs/xlsx_chart_style.rs` 读写真实 `a:gradFill/a:path/a:fillToRect`、色标和 `a:ln/a:pattFill`；Strict 的 detached namespace 归一化复用原入口。线纹理不再误投影为表面填充，已实现项不再产生旧 PATH_UNMAPPED/PATTERNED_LINE_STROKE 诊断；无效纹理、非默认 tile/unscaled 和未能映射的布局仍保具体诊断与来源。原生 angle/比例舍入、复杂凹形 focus、抗锯齿边界、Office 各图型 fill bounds 仍需真实样本对照，不能从几何代码或 XML 保留推出像素等价。
+
+新增 [路径/纹理合同草稿](../../packages/office-studio/tests/chart-path-gradient.contract.test.js)，复用 [公开 Builder/历史/保存专项](../../packages/office-studio/tests/chart-explicit-gradient-facade.contract.test.js)，并扩展 Rust paint、Strict/Transitional 和实际 ZIP writer→parser 草稿。覆盖区域/中心焦点、ellipse/rect/shape 差异、独立 alpha、模型保原、预算失败、六类真实图形输出、undo/redo 和保存重开。所有新增草稿均未运行；只做语法/引用与 rustfmt 只读核对，测试、类型、构建、dev、浏览器、Office 和基准继续后置。没有性能优化或零拷贝达标声明，SHEET-22/29 与完整 65 组保持 **未验收**。

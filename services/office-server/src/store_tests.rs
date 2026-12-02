@@ -4,6 +4,9 @@ use crate::{config::Config, permissions::{Action, Grant, Scope}, protocol::{Chan
 #[path = "store_permission_recovery_tests.rs"]
 mod permission_recovery;
 
+#[path = "store_attachment_creation_tests.rs"]
+mod attachment_creation;
+
 struct Fixture { path:std::path::PathBuf, config:Config, store:Option<Store> }
 impl Fixture {
     fn new()->Self {

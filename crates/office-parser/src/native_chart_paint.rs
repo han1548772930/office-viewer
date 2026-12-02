@@ -111,6 +111,13 @@ pub(super) fn source_differences(root: &Node, mapped_area: bool) -> Vec<String> 
             differences.push("CHART_NATIVE_GRADIENT_TILE_GEOMETRY".into());
         }
     }
+    for line in root.descendants("ln").into_iter().filter(|line| line.namespace.as_deref() == Some(DRAWING_NS)) {
+        if let Some(pattern) = drawing_child(line, "pattFill") {
+            let pattern = FillPattern { preset: pattern.attrs.get("prst").cloned().unwrap_or_else(|| "pct5".into()),
+                foreground_color: "#000000".into(), background_color: "#ffffff".into() };
+            if pattern.validate().is_err() { differences.push("CHART_NATIVE_LINE_PATTERN_INVALID".into()); }
+        }
+    }
     if !mapped_area && chart_child(root, "chart").and_then(|chart| chart_child(chart, "plotArea")).and_then(|plot| chart_child(plot, "layout")).and_then(|layout| chart_child(layout, "manualLayout")).is_some() {
         differences.push("CHART_NATIVE_DEFAULT_RELATIVE_OR_OUTER_LAYOUT".into());
     }

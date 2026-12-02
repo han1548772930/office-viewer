@@ -39,6 +39,38 @@ fn native_stops_sort_stably_and_compose_css_stop_and_fill_alpha() {
 }
 
 #[test]
+fn path_gradients_write_native_focus_geometry_and_composed_alpha_without_linear_fallback() {
+    for kind in ["circle", "rect", "shape"] {
+        let color: ChartColor = serde_json::from_value(json!({"type":"path-gradient", "path":kind,
+            "focus":{"left":0.25,"top":0.5,"right":0.25,"bottom":0.5},
+            "stops":[{"offset":1.0,"color":"blue"},{"offset":0.0,"color":"rgba(255,0,0,0.5)","opacity":0.5}]})).expect("valid path DTO");
+        let before = color.clone();
+        let native = shape(&fill(&color, Some(0.5), None).expect("native path fill"));
+        assert!(native.descendants("lin").is_empty(), "path colors must not become linear fills");
+        let path = native.descendants("path")[0];
+        assert_eq!(path.attrs["path"], kind);
+        let focus = path.child("fillToRect").expect("native focus rectangle");
+        assert_eq!(focus.attrs["l"], "25000");
+        assert_eq!(focus.attrs["t"], "50000");
+        assert_eq!(native.descendants("gs")[0].child("srgbClr").expect("first native stop").value("alpha"), Some("12500"));
+        assert_eq!(color, before);
+    }
+}
+
+#[test]
+fn stroke_patterns_are_owned_by_the_line_and_use_independent_alpha() {
+    let line: office_io_common::chart_options::Line = serde_json::from_value(json!({"width":4.0,"opacity":0.5,"dashType":"dashed",
+        "fillPattern":{"preset":"diagCross","foregroundColor":"rgba(255,0,0,0.5)","backgroundColor":"rgba(0,0,255,0.25)"}})).expect("line pattern DTO");
+    let native = shape(&super::super::style::line(Some(&line), Some("black")).expect("native patterned line"));
+    let stroke = native.child("ln").expect("stroke owner");
+    assert!(stroke.child("solidFill").is_none(), "solid fallback cannot replace an authored pattern");
+    assert_eq!(stroke.value("prstDash"), Some("dash"));
+    let pattern = stroke.child("pattFill").expect("pattern within actual line");
+    assert_eq!(pattern.child("fgClr").expect("foreground").child("srgbClr").expect("foreground color").value("alpha"), Some("25000"));
+    assert_eq!(pattern.child("bgClr").expect("background").child("srgbClr").expect("background color").value("alpha"), Some("12500"));
+}
+
+#[test]
 fn out_of_mark_stops_interpolate_edges_instead_of_clamping_source_colors() {
     let color = gradient(-1.0,2.0,json!([{"offset":0,"color":"red"},{"offset":1,"color":"blue"}]));
     let native = shape(&fill(&color,None,None).unwrap());

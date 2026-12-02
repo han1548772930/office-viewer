@@ -28,7 +28,7 @@ import { SheetPrintError } from './sheet-print-model.ts'
 import { planSheetPrint, assertSheetPrintTask, yieldSheetPrint, waitSheetPrint as wait, type SheetPrintPage, type SheetPrintPlan, type SheetPrintTaskOptions } from './sheet-print-layout.ts'
 import type { SheetPrintSceneResources } from './sheet-print-scene.ts'
 import { createSheetPrintCheckboxReader } from './sheet-print-checkbox.ts'
-import { prepareSheetPrintShape } from './sheet-print-shapes.ts'
+import { prepareSheetPrintShapeAsync } from './sheet-print-shapes.ts'
 import { unresolvedSheetPrintSource } from './sheet-print-office-source.ts'
 import { sheetShapePictureResources } from '../sheet-shapes/sheet-shape-media.ts'
 import { sheetShapeDrawingGeometry } from '../sheet-shapes/sheet-shape-placement.ts'
@@ -159,7 +159,8 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     for (const { sheetId, shape } of shapes) {
       const model = workbook.sheets.find(sheet => sheet.id === sheetId)!, axes = sheetClipboardObjectAxes(workbook, model), projected = (model.shapes ?? []).map(shape => ({ ...shape, geometry: sheetShapeDrawingGeometry(shape, axes) }))
       const occurrence = readOfficeOleOccurrence(shape.metadata), oleFile = occurrence?.attachmentId ? readOfficeOleResource(workbook).files[occurrence.attachmentId] : undefined
-      const rendered = prepareSheetPrintShape(shape, maximum - residentBytes, { oleFile, imageSource: resource => sources.get(resourceKey(resource)), connectors: { shapes: projected } }); shapeCanvases.add(rendered.canvas); residentBytes += rendered.bytes
+      const rendered = await prepareSheetPrintShapeAsync(shape, maximum - residentBytes, { oleFile, signal: mediaController.signal, imageSource: resource => sources.get(resourceKey(resource)), connectors: { shapes: projected } }); shapeCanvases.add(rendered.canvas); residentBytes += rendered.bytes
+      assertCurrent()
       overlays.set(sheetId, [...overlays.get(sheetId) ?? [], rendered.command]); await yieldSheetPrint(task)
     }
     for (const chart of workbook.charts ?? []) {

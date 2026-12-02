@@ -54,10 +54,10 @@ export function validateChartColor(value: unknown, name = '图表颜色'): asser
   } else {
     plainColorObject(value, ['type', 'start', 'end', 'stops'], name)
     for (const key of ['start', 'end'] as const) {
-    const point = value[key]
-    plainColorObject(point, ['x', 'y'], `${name}.${key}`)
-    for (const coordinate of ['x', 'y'] as const) if (typeof point[coordinate] !== 'number' || !Number.isFinite(point[coordinate])) throw new RangeError(`${name}.${key}.${coordinate}须为有限数值。`)
-  }
+      const point = value[key]
+      plainColorObject(point, ['x', 'y'], `${name}.${key}`)
+      for (const coordinate of ['x', 'y'] as const) if (typeof point[coordinate] !== 'number' || !Number.isFinite(point[coordinate])) throw new RangeError(`${name}.${key}.${coordinate}须为有限数值。`)
+    }
   }
   const stops = value.stops
   if (!Array.isArray(stops) || stops.length < 2 || stops.length > CHART_GRADIENT_MAX_STOPS) throw new RangeError(`${name}需要 2 到 ${CHART_GRADIENT_MAX_STOPS} 个色标。`)

@@ -2,7 +2,7 @@ import type { ChartCandlestickMappingOptions, ChartCandlestickOptions, ChartLine
 import type { ChartCandle } from './chart-data'
 import type { ChartConfig, ChartData } from './chart-engine'
 import { chartSeriesColorIsAuthored, chartSeriesStyle, definedChartStyleFields } from './chart-options'
-import { chartColorRepresentative, isChartLinearGradient, isChartPathGradient } from './chart-color'
+import { chartColorRepresentative, isChartPathGradient } from './chart-color'
 
 export type ChartCandlestickState = 'rising' | 'falling' | 'doji'
 export type ChartCandlestickMode = 'hlc' | 'ohlc'
@@ -60,12 +60,12 @@ export function chartCandlestickStyle(chart: Pick<ChartModel, 'options'>, field:
   const genericColor = chartSeriesColorIsAuthored(chart, field, sourceName), defaultColor = CHART_CANDLESTICK_STATE_COLORS[state]
   const inheritedColor = genericColor ? chartColorRepresentative(base.color!) : legacy ?? defaultColor
   const rawPoint = index === undefined ? undefined : base.dataPoints?.[index]
-  const point = rawPoint && { ...rawPoint, color: isChartLinearGradient(rawPoint.color) ? undefined : rawPoint.color }
+  const point = rawPoint && { ...rawPoint, color: typeof rawPoint.color === 'string' ? rawPoint.color : undefined }
   const color = authored?.color ?? inheritedColor
-  const paint = isChartPathGradient(point?.color) ? point.color : authored?.color === undefined && isChartPathGradient(base.color) ? base.color : undefined
+  const paint = isChartPathGradient(rawPoint?.color) ? rawPoint.color : authored?.color === undefined && isChartPathGradient(base.color) ? base.color : undefined
   return { ...base, color, fillOpacity: authored?.fillOpacity ?? base.fillOpacity ?? 1,
     hollow: authored?.hollow ?? (state === 'rising' ? options?.hollow : undefined) ?? false,
-    ...definedChartStyleFields(point), ...(point?.color ? { color: chartColorRepresentative(point.color) } : {}), ...(paint ? { nativePathPaint: paint } : {}),
+    ...definedChartStyleFields(point), ...(paint ? { nativePathPaint: paint } : {}),
     border: { ...base.border, color: authored?.border?.color ?? base.border?.color ?? chartColorRepresentative(inheritedColor),
       width: authored?.border?.width ?? base.border?.width ?? 1, opacity: authored?.border?.opacity ?? base.border?.opacity ?? 1,
       ...definedChartStyleFields(point?.border) },

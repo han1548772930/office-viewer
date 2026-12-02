@@ -3,10 +3,12 @@ import { normalizeSheetWatermark, normalizeSheetWatermarkUser } from './sheet-wa
 import { prepareSheetWatermarkImage, type SheetWatermarkPreparationOptions } from './sheet-watermark-io.ts'
 import { decodeSheetImageSource } from '../sheet-images/sheet-image-io.ts'
 import { paintSheetWatermarkImage } from './sheet-watermark-image-paint.ts'
-import { assertSheetWatermarkRichTextLayout, layoutSheetWatermarkRichTextCooperatively, paintSheetWatermarkRichText, sheetWatermarkRichTextBounds, type SheetWatermarkRichTextLayout } from './sheet-watermark-rich-text-layout.ts'
+import { assertSheetWatermarkRichTextLayout, layoutSheetWatermarkRichTextCooperatively, sheetWatermarkRichTextBounds, type SheetWatermarkRichTextLayout } from './sheet-watermark-rich-text-layout.ts'
 import { DocumentTextPreparation } from '../document/layout/document-text-preparation.ts'
 import { createTextMeasurer } from '../document/layout/document-text-layout.ts'
-import { renderSheetShapeRaster, type SheetShapeRaster } from '../sheet-shapes/sheet-shape-renderer.ts'
+import { renderSheetShapeRasterSteps, type SheetShapeRaster } from '../sheet-shapes/sheet-shape-renderer.ts'
+import { paintSheetWatermarkRichTextSteps } from './sheet-watermark-rich-text-paint'
+import { runRasterSteps, runRasterStepsAsync, type DrawingMLRasterStep } from '../sheet-shapes/drawingml-effect-raster'
 import type { SheetImageResource } from '../../domain/sheet-images.ts'
 import { sheetWatermarkPaintResources } from './sheet-watermark-paint-resources.ts'
 
@@ -19,6 +21,7 @@ export interface SheetWatermarkRasterOptions {
   richTextLayout?: SheetWatermarkRichTextLayout
   imageSource?(resource: SheetImageResource): CanvasImageSource | undefined
   maxWorkingBytes?: number
+  signal?: AbortSignal
 }
 export interface SheetWatermarkRasterTile {
   canvas: HTMLCanvasElement; width: number; height: number; offsetX: number; offsetY: number; repeat: boolean
@@ -67,6 +70,12 @@ function rotateBounds(bounds: { left: number; top: number; right: number; bottom
  * periods stay fractional; both UI patterns and DrawingML use these extents,
  * independently of the integer PNG backing-store resolution. */
 export function createSheetWatermarkRasterTile(raw: SheetWatermarkModel, options: SheetWatermarkRasterOptions = {}): SheetWatermarkRasterTile | undefined {
+  return runRasterSteps(sheetWatermarkRasterSteps(raw, options))
+}
+export function createSheetWatermarkRasterTileAsync(raw: SheetWatermarkModel, options: SheetWatermarkRasterOptions = {}): Promise<SheetWatermarkRasterTile | undefined> {
+  return runRasterStepsAsync(sheetWatermarkRasterSteps(raw, options))
+}
+function* sheetWatermarkRasterSteps(raw: SheetWatermarkModel, options: SheetWatermarkRasterOptions): Generator<DrawingMLRasterStep, SheetWatermarkRasterTile | undefined, void> {
   const model = normalizeSheetWatermark(raw), config = model.config[model.type]!, ratio = options.pixelRatio ?? 2
   if (model.type === 'text' && model.config.text?.richText && options.richTextLayout) assertSheetWatermarkRichTextLayout(model.config.text.richText, options.richTextLayout)
   if (!Number.isFinite(ratio) || ratio <= 0 || ratio > 4) limit('水印像素比例无效。')
@@ -113,11 +122,11 @@ export function createSheetWatermarkRasterTile(raw: SheetWatermarkModel, options
   const rich = model.type === 'text' ? model.config.text?.richText : undefined
   const frame = { left: rich ? -rich.width / 2 : bounds.left, top: rich ? -rich.height / 2 : bounds.top, width: contentWidth, height: contentHeight }
   let contentRaster: SheetShapeRaster | undefined, painted = 0
-  const drawContent = (context: CanvasRenderingContext2D, workingBytes: number): void => {
+  function* drawContent(context: CanvasRenderingContext2D, workingBytes: number): Generator<DrawingMLRasterStep, void, void> {
     if (rich) {
-      painted += paintSheetWatermarkRichText(context, rich, options.richTextLayout!,
+      painted += yield* paintSheetWatermarkRichTextSteps(context, rich, options.richTextLayout!,
         budget(options.maxDraws, SHEET_WATERMARK_RASTER_MAX_DRAWS) - painted, { imageSource: options.imageSource, createCanvas: options.createCanvas,
-          effectRotation: config.rotate, dpr: ratio, maxWorkingBytes: workingBytes })
+          effectRotation: config.rotate, dpr: ratio, maxWorkingBytes: workingBytes, signal: options.signal })
     } else if (style) {
       context.font = sheetWatermarkFont(style); context.direction = style.direction; context.textAlign = 'start'; context.textBaseline = 'alphabetic'
       if (textX || textY) context.translate(textX, textY)
@@ -128,16 +137,16 @@ export function createSheetWatermarkRasterTile(raw: SheetWatermarkModel, options
   }
   try {
   if (config.shape || rich?.paragraphs.some(paragraph => paragraph.runs.some(run => run.paint))) {
-    contentRaster = renderSheetShapeRaster({ id: 'watermark-content', source: config.shape?.source ?? { kind: 'preset', preset: 'rect' },
+    contentRaster = yield* renderSheetShapeRasterSteps({ id: 'watermark-content', source: config.shape?.source ?? { kind: 'preset', preset: 'rect' },
       geometry: { width: contentWidth, height: contentHeight, matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } },
       shapeData: { version: 1, fill: config.shape?.fill ?? { kind: 'none' }, stroke: config.shape?.stroke ?? { width: 0, fill: { kind: 'none' } },
         ...(config.shape?.effects ? { effects: config.shape.effects } : {}) } },
-    { dpr: Math.max(.25, ratio), maxWorkingBytes: workingBytes, createCanvas: options.createCanvas, imageSource: options.imageSource,
+    { dpr: Math.max(.25, ratio), maxWorkingBytes: workingBytes, createCanvas: options.createCanvas, imageSource: options.imageSource, signal: options.signal,
       hostOffset: { x: 0, y: 0 }, effectRotation: config.rotate, clipContentToShape: model.type === 'image',
       contentBounds: { left: bounds.left - frame.left, top: bounds.top - frame.top, right: bounds.right - frame.left, bottom: bounds.bottom - frame.top },
-      paintContent: target => {
+      paintContentSteps: function* (target) {
         target.translate(-frame.left, -frame.top)
-        drawContent(target, workingBytes - target.canvas.width * target.canvas.height * 4)
+        yield* drawContent(target, workingBytes - target.canvas.width * target.canvas.height * 4)
       } })
     const command = contentRaster.command
     if (command.kind !== 'image') throw new Error('SHEET_WATERMARK_CANVAS: 水印内容未生成图像。')
@@ -153,7 +162,7 @@ export function createSheetWatermarkRasterTile(raw: SheetWatermarkModel, options
   const context = contextFor(canvas)
   context.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0)
   context.globalAlpha = config.opacity
-  const draw = (x: number, y: number): void => {
+  function* draw(x: number, y: number): Generator<DrawingMLRasterStep, void, void> {
     context.save()
     try {
     context.translate(x, y); context.rotate(config.rotate % 360 * Math.PI / 180)
@@ -162,7 +171,7 @@ export function createSheetWatermarkRasterTile(raw: SheetWatermarkModel, options
       context.translate(centreX, centreY); context.scale(config.flipX ? -1 : 1, config.flipY ? -1 : 1); context.translate(-centreX, -centreY)
     }
     if (contentRaster) { context.drawImage(contentRaster.canvas, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top); painted++ }
-    else drawContent(context, workingBytes - canvas.width * canvas.height * 4)
+    else yield* drawContent(context, workingBytes - canvas.width * canvas.height * 4)
     if (painted > budget(options.maxDraws, SHEET_WATERMARK_RASTER_MAX_DRAWS)) limit('水印绘制超过累计预算。')
     } finally { context.restore() }
   }
@@ -173,8 +182,8 @@ export function createSheetWatermarkRasterTile(raw: SheetWatermarkModel, options
     if (!Number.isSafeInteger(draws) || draws > budget(options.maxDraws, SHEET_WATERMARK_RASTER_MAX_DRAWS)) {
       canvas.width = canvas.height = 1; limit('旋转后的水印重叠次数超过绘制预算。')
     }
-    for (let y = firstY; y <= lastY; y++) for (let x = firstX; x <= lastX; x++) draw(x * width, y * height)
-  } else draw(-rotated.left, -rotated.top)
+    for (let y = firstY; y <= lastY; y++) for (let x = firstX; x <= lastX; x++) yield* draw(x * width, y * height)
+  } else yield* draw(-rotated.left, -rotated.top)
   return { canvas, width, height, offsetX: config.x + (config.repeat ? 0 : rotated.left), offsetY: config.y + (config.repeat ? 0 : rotated.top), repeat: config.repeat }
   } catch (reason: unknown) { canvas.width = canvas.height = 1; throw reason }
   } finally { contentRaster?.dispose() }
@@ -283,7 +292,7 @@ async function prepareRaster(raw: SheetWatermarkModel, options: SheetWatermarkOf
       } finally { preparation.dispose(); base.dispose?.() }
     }
     current()
-    tile = createSheetWatermarkRasterTile(watermark, { image, user, maxPixels, richTextLayout, maxWorkingBytes: canvasWorkingBytes,
+    tile = await createSheetWatermarkRasterTileAsync(watermark, { image, user, maxPixels, richTextLayout, maxWorkingBytes: canvasWorkingBytes, signal: options.signal,
       imageSource: resource => paintImages.get(resource.source) })
     current()
     transferred = true

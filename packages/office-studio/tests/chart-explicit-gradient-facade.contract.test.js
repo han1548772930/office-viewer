@@ -97,3 +97,28 @@ test('type switches retain inactive point authoring while new solid-only writes 
     assert.deepEqual(chart.getData().series[0].values, [10, 20, 30])
   } finally { studio.dispose() }
 })
+
+test('Office path paint and independent stroke pattern use public builders, one author history and saved reopen', async () => {
+  const { studio, workbook, sheet } = setup()
+  let reopened
+  try {
+    const color = api.chartPathGradient({ path: 'rect', focus: { left: .25, top: .25, right: .25, bottom: 0 },
+      stops: [{ offset: 0, color: 'red', opacity: .5 }, { offset: 1, color: 'blue' }] })
+    const initial = sheet.newChart('column').setSource('A1:C4').setValueFields([1]).setAutoGradientFill(false).build()
+    const chart = await sheet.insertChart(initial), before = chart.getOptions()
+    const style = { color, border: { width: 5, opacity: .5, fillPattern: { preset: 'cross', foregroundColor: 'red', backgroundColor: 'blue' } } }
+    await chart.setAllSeriesStyle(style)
+    const after = chart.getOptions(), scene = chart.getRenderCommands()
+    assert.deepEqual(after.allSeriesStyle.color, color)
+    assert.ok(new Set(scene.filter(command => command.kind === 'polygon').map(command => command.fill)).size > 5)
+    workbook.undo(); assert.deepEqual(chart.getOptions(), before)
+    workbook.redo(); assert.deepEqual(chart.getOptions(), after)
+    const snapshot = JSON.parse(JSON.stringify(workbook.save()))
+    reopened = new api.OfficeStudio({ workbook: snapshot })
+    const restored = api.FOffice.newAPI(reopened).getActiveWorkbook().getActiveSheet().getChartById(chart.getChartId())
+    assert.deepEqual(restored.getOptions(), after)
+    assert.deepEqual(restored.getRenderCommands(), scene)
+    await assert.rejects(() => chart.setAllSeriesStyle({ color: { ...color, focus: { ...color.focus, left: 2 } } }))
+    assert.deepEqual(chart.getOptions(), after)
+  } finally { reopened?.dispose(); studio.dispose() }
+})

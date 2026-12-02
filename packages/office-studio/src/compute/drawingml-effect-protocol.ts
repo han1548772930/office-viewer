@@ -4,6 +4,7 @@ export const DRAWINGML_EFFECT_ENGINE = 'drawingml-effects-1' as const
 export interface DrawingMLEffectParams {
   schemaVersion: 1; width: number; height: number; shapeWidth: number; shapeHeight: number
   originX: number; originY: number; ratioX: number; ratioY: number; layerCount: number
+  rotation?: number
   sources: Record<string, number>; fills: Record<string, number>; graph: DrawingMLEffectGraph
 }
 export interface DrawingMLEffectTask { kind: 'drawingmlEffects'; layers: Uint8Array; params: DrawingMLEffectParams }

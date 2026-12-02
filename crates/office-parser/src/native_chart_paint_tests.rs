@@ -48,10 +48,10 @@ fn transparent_native_fill_does_not_inherit_the_palette() {
 }
 
 #[test]
-fn invalid_stops_angles_and_path_gradients_report_specific_mapping_errors() {
+fn invalid_stops_angles_and_path_geometry_are_checked() {
     let stops = "<a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"FF0000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs></a:gsLst>";
     let path = shape(&format!("<a:gradFill>{stops}<a:path path=\"circle\"/></a:gradFill>"));
-    assert_eq!(read(Some(&path),&Theme::plain(&HashMap::new())).err().unwrap(),"CHART_NATIVE_GRADIENT_PATH_UNMAPPED");
+    assert!(matches!(read(Some(&path),&Theme::plain(&HashMap::new())).unwrap().color, Some(ChartColor::PathGradient(_))), "a valid circular path must retain a typed fill");
     let invalid = shape(&format!("<a:gradFill>{stops}<a:lin ang=\"NaN\"/></a:gradFill>"));
     assert!(read(Some(&invalid),&Theme::plain(&HashMap::new())).is_err());
     let invalid = shape("<a:gradFill><a:gsLst><a:gs pos=\"100001\"><a:srgbClr val=\"FF0000\"/></a:gs><a:gs pos=\"0\"><a:srgbClr val=\"0000FF\"/></a:gs></a:gsLst><a:lin/></a:gradFill>");
@@ -73,5 +73,27 @@ fn inner_edge_factor_plot_layout_maps_and_default_relative_layout_is_retained_as
 #[test]
 fn unscaled_tile_and_patterned_stroke_differences_are_deduplicated() {
     let native = shape("<a:gradFill><a:lin ang=\"2700000\" scaled=\"0\"/><a:tileRect l=\"1000\"/></a:gradFill><a:ln><a:pattFill prst=\"cross\"/></a:ln>");
-    assert_eq!(source_differences(&native,false),["CHART_NATIVE_GRADIENT_TILE_GEOMETRY","CHART_NATIVE_PATTERNED_LINE_STROKE","CHART_NATIVE_UNSCALED_GRADIENT_GEOMETRY"]);
+    assert_eq!(source_differences(&native,false),["CHART_NATIVE_GRADIENT_TILE_GEOMETRY","CHART_NATIVE_UNSCALED_GRADIENT_GEOMETRY"]);
+}
+
+#[test]
+fn path_focus_rectangles_and_stop_alpha_preserve_strict_percentage_and_native_direction() {
+    for kind in ["circle", "rect", "shape"] {
+        let source = format!("<a:gradFill><a:gsLst><a:gs pos=\"0%\"><a:srgbClr val=\"FF0000\"><a:alpha val=\"25000\"/></a:srgbClr></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs></a:gsLst><a:path path=\"{kind}\"><a:fillToRect l=\"25%\" t=\"25000\" r=\"25000\" b=\"0\"/></a:path></a:gradFill>");
+        let paint = read(Some(&shape(&source)), &Theme::plain(&HashMap::new())).expect("native path focus should map");
+        let Some(ChartColor::PathGradient(gradient)) = paint.color else { panic!("native path was flattened"); };
+        assert_eq!(gradient.focus, GradientFocus { left: 0.25, top: 0.25, right: 0.25, bottom: 0.0 });
+        assert_eq!(gradient.stops[0].offset, 0.0);
+        assert_eq!(gradient.stops[0].color, "rgba(255, 0, 0, 0.25)");
+        assert_eq!(gradient.stops[1].offset, 1.0);
+    }
+}
+
+#[test]
+fn reversed_or_nonfinite_focus_and_competing_geometries_are_not_accepted_as_success() {
+    let stops = "<a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"FF0000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs></a:gsLst>";
+    for body in ["<a:path path=\"rect\"><a:fillToRect l=\"75000\" r=\"75000\"/></a:path>",
+        "<a:path path=\"rect\"><a:fillToRect l=\"NaN\"/></a:path>", "<a:path path=\"other\"/>", "<a:path/><a:lin/>"] {
+        assert!(read(Some(&shape(&format!("<a:gradFill>{stops}{body}</a:gradFill>"))), &Theme::plain(&HashMap::new())).is_err(), "invalid native path must reject: {body}");
+    }
 }

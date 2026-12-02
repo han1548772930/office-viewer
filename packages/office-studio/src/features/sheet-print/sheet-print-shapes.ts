@@ -1,9 +1,16 @@
 import type { SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
-import { renderSheetShapeRaster, type SheetShapeRaster, type SheetShapeRasterOptions } from '../sheet-shapes/sheet-shape-renderer.ts'
+import { renderSheetShapeRaster, renderSheetShapeRasterAsync, type SheetShapeRaster, type SheetShapeRasterOptions } from '../sheet-shapes/sheet-shape-renderer.ts'
 import { readOfficeOleOccurrence, type OfficeOleFile } from '../../domain/office-ole-attachment'
 import { paintOfficeOleCanvas } from '../attachments/office-ole-canvas'
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH } from '../../rendering/spreadsheet/layout'
 import { SheetShapeError } from '../sheet-shapes/sheet-shape-model'
+
+export async function prepareSheetPrintShapeAsync(shape: SheetDrawingShapeDTO, maxWorkingBytes: number,
+  options: Omit<SheetShapeRasterOptions, 'maxWorkingBytes'> & { oleFile?: OfficeOleFile } = {}): Promise<SheetShapeRaster> {
+  if (readOfficeOleOccurrence(shape.metadata)) return prepareSheetPrintShape(shape, maxWorkingBytes, options)
+  const { oleFile: _oleFile, ...rasterOptions } = options
+  return renderSheetShapeRasterAsync(shape, { ...rasterOptions, maxWorkingBytes })
+}
 
 /** Editor, range capture and print share the exact geometry/paint/text path. */
 export function prepareSheetPrintShape(shape: SheetDrawingShapeDTO, maxWorkingBytes: number,

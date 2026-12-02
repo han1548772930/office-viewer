@@ -11,17 +11,20 @@ import { sheetSmartArtFrameGeometry, sheetSmartArtPresentationShapes } from './s
 import { sheetShapeSceneProjection } from './sheet-shape-effects.ts'
 import { applySheetShapeSurfaceEffects, sheetShapeSurfaceEffectBounds, type ShapeSurfaceBounds } from './sheet-shape-surface-effects.ts'
 import { applyDrawingMLEffectRaster, drawingMLEffectGraphForList, runRasterSteps, runRasterStepsAsync, type DrawingMLRasterStep } from './drawingml-effect-raster'
-import { drawingMLEffectSources } from './drawingml-effect-model'
+import { drawingMLEffectSources, drawingMLEffectFills } from './drawingml-effect-model'
 
 export interface SheetShapeRasterOptions {
   dpr?: number; maxWorkingBytes?: number; createCanvas?: () => HTMLCanvasElement
   imageSource?(resource: SheetImageResource): CanvasImageSource | undefined
   sourceVersion?: number; connectors?: SheetShapeConnectorContext; geometry?: SheetShapeResolvedGeometry; hostOffset?: { x: number; y: number }
   paintContent?(context: CanvasRenderingContext2D, rect: { left: number; top: number; width: number; height: number }): void
+  paintContentSteps?(context: CanvasRenderingContext2D, rect: { left: number; top: number; width: number; height: number }): Generator<DrawingMLRasterStep, void, void>
   contentBounds?: ShapeSurfaceBounds; clipContentToShape?: boolean
   /** Parent rotation for an independently rasterized content host. */
   effectRotation?: number
   signal?: AbortSignal
+  /** Prepared bitmap effects are host-derived and never enter author data. */
+  preparedPictures?: ReadonlyMap<string, CanvasImageSource>
 }
 export interface SheetShapeRaster { canvas: HTMLCanvasElement; command: DrawCommand; bytes: number; geometry?: SheetShapeResolvedGeometry; dispose(): void }
 const patterns = new Map<string, HTMLCanvasElement>()
@@ -64,7 +67,7 @@ export function sheetShapeFillStyle(context: CanvasRenderingContext2D, fill: She
   if (fill.kind === 'solid') return rgba(color, fill.opacity ?? 1)
   if (fill.kind === 'pattern') { const pattern = fill.pattern!; return context.createPattern(patternCanvas(pattern.preset, pattern.foreground, pattern.background), 'repeat') ?? pattern.background }
   if (fill.kind === 'picture') {
-    const source = options.imageSource?.(fill.picture!.resource)
+    const source = options.preparedPictures?.get(JSON.stringify(fill.picture)) ?? options.imageSource?.(fill.picture!.resource)
     if (!source) throw new SheetShapeError('SHEET_SHAPE_MEDIA', '形状图片填充尚未完成准备。')
     const pattern = context.createPattern(source, fill.picture!.mode === 'tile' ? 'repeat' : 'no-repeat')
     if (!pattern) throw new SheetShapeError('SHEET_SHAPE_CANVAS', '无法绘制形状图片填充。')
@@ -121,12 +124,12 @@ function extraContentPoints(shape: ShapeRenderInput): Array<{ x: number; y: numb
   return result
 }
 export function renderSheetShapeRaster(raw: ShapeRenderInput, options: SheetShapeRasterOptions = {}): SheetShapeRaster {
-  return runRasterSteps(sheetShapeRasterSteps(raw, options))
+  return runRasterSteps(renderSheetShapeRasterSteps(raw, options))
 }
 export function renderSheetShapeRasterAsync(raw: ShapeRenderInput, options: SheetShapeRasterOptions = {}): Promise<SheetShapeRaster> {
-  return runRasterStepsAsync(sheetShapeRasterSteps(raw, options))
+  return runRasterStepsAsync(renderSheetShapeRasterSteps(raw, options))
 }
-function* sheetShapeRasterSteps(raw: ShapeRenderInput, options: SheetShapeRasterOptions): Generator<DrawingMLRasterStep, SheetShapeRaster, void> {
+export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: SheetShapeRasterOptions = {}): Generator<DrawingMLRasterStep, SheetShapeRaster, void> {
   if (options.signal?.aborted) throw new DOMException('形状准备已取消。', 'AbortError')
   const shape = normalizeShapeRenderInput(raw), { width, height, matrix } = shape.geometry, data: SheetShapeData = shape.shapeData ?? { version: 1 }, stroke: SheetShapeStroke = data.stroke ?? { fill: { kind: 'solid', color: '#000000' }, width: 1 }, fill: SheetShapeFill = data.fill ?? { kind: 'solid', color: '#156082' },
     scene = sheetShapeSceneProjection(width, height, data.effects),
@@ -154,8 +157,28 @@ function* sheetShapeRasterSteps(raw: ShapeRenderInput, options: SheetShapeRaster
   if (!Number.isFinite(dpr) || dpr < .25 || dpr > 4 || pixelWidth > 16384 || pixelHeight > 16384 || !Number.isSafeInteger(bytes) || bytes > (options.maxWorkingBytes ?? 64 * 1024 * 1024)) throw new SheetShapeError('SHEET_SHAPE_LIMIT', '形状Canvas超过内存或尺寸预算。')
   const canvas = (options.createCanvas ?? (() => document.createElement('canvas')))(); canvas.width = pixelWidth; canvas.height = pixelHeight
   const effectSources: Partial<Record<'fill' | 'line' | 'fillLine' | 'children', HTMLCanvasElement>> = {}
+  const bitmapEffects: HTMLCanvasElement[] = [], preparedPictures = new Map(options.preparedPictures)
   let complete = false
   try {
+    const fills = [data.fill, data.stroke?.fill, data.text?.fill, ...data.text?.runs?.map(run => run.fill) ?? [],
+      ...drawingMLEffectFills(data.effects?.graph), ...data.effects?.list?.flatMap(effect => drawingMLEffectFills(effect)) ?? [],
+      ...drawingMLEffectFills(data.text?.effects?.graph)]
+    for (const fill of fills) if (fill?.picture?.effects) {
+      const picture = fill.picture, key = JSON.stringify(picture)
+      if (preparedPictures.has(key)) continue
+      const source = options.imageSource?.(picture.resource)
+      if (!source) throw new SheetShapeError('SHEET_SHAPE_MEDIA', '图片效果来源尚未准备。')
+      const pictureBytes = picture.resource.width * picture.resource.height * 4
+      if (bytes + pictureBytes * 2 + bitmapEffects.reduce((sum, item) => sum + item.width * item.height * 4, 0) > (options.maxWorkingBytes ?? 64 * 1024 * 1024)) throw new SheetShapeError('SHEET_SHAPE_LIMIT', '图片效果来源超过工作内存预算。')
+      const bitmap = (options.createCanvas ?? (() => canvas.ownerDocument.createElement('canvas')))(); bitmap.width = picture.resource.width; bitmap.height = picture.resource.height
+      bitmapEffects.push(bitmap)
+      const target = bitmap.getContext('2d'); if (!target) throw new SheetShapeError('SHEET_SHAPE_CANVAS', '无法准备图片效果。')
+      target.drawImage(source, 0, 0, bitmap.width, bitmap.height)
+      yield () => applyDrawingMLEffectRaster(bitmap, picture.effects!, { width: bitmap.width, height: bitmap.height, originX: 0, originY: 0, ratioX: 1, ratioY: 1,
+        budget: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes - pictureBytes, createCanvas: options.createCanvas, signal: options.signal })
+      preparedPictures.set(key, bitmap)
+    }
+    options = { ...options, preparedPictures }
     const context = canvas.getContext('2d'); if (!context) throw new SheetShapeError('SHEET_SHAPE_CANVAS', '无法绘制形状。')
     context.setTransform(pixelWidth / extentWidth, 0, 0, pixelHeight / extentHeight, 0, 0); context.translate(-originX, -originY)
     context.transform(scene.matrix.a, scene.matrix.b, scene.matrix.c, scene.matrix.d, scene.matrix.e, scene.matrix.f)
@@ -187,7 +210,7 @@ function* sheetShapeRasterSteps(raw: ShapeRenderInput, options: SheetShapeRaster
       context.save(); context.scale(sx, sy)
       const projected = sheetSmartArtPresentationShapes({ ...shape, geometry: { width: smart.viewport.width, height: smart.viewport.height, matrix: { ...DRAWING_AFFINE_IDENTITY } } })
       for (const childShape of projected) {
-        const local = childShape.geometry, raster = yield* sheetShapeRasterSteps(childShape, { ...options, paintContent: undefined, contentBounds: undefined, geometry: undefined, connectors: { shapes: projected }, maxWorkingBytes: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes })
+        const local = childShape.geometry, raster = yield* renderSheetShapeRasterSteps(childShape, { ...options, paintContent: undefined, paintContentSteps: undefined, contentBounds: undefined, geometry: undefined, connectors: { shapes: projected }, maxWorkingBytes: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes })
         try {
           const command = raster.command; if (command.kind !== 'image') throw new SheetShapeError('SHEET_SHAPE_SMARTART', 'SmartArt子形状未生成图像。')
           context.save(); context.transform(local.matrix.a, local.matrix.b, local.matrix.c, local.matrix.d, local.matrix.e, local.matrix.f); context.drawImage(raster.canvas, command.x, command.y, command.width, command.height); context.restore()
@@ -209,14 +232,16 @@ function* sheetShapeRasterSteps(raw: ShapeRenderInput, options: SheetShapeRaster
         yield* drawSheetShapeTextSteps(children, data.text, textRect, (target, text, w, h) => text.fill ? sheetShapeFillStyle(target, text.fill, w, h, options) : text.color ?? '#000000', { ...options, prepared: textLayout })
         children.restore() }
     }
-    if (options.paintContent) {
+    if (options.paintContent || options.paintContentSteps) {
       context.save()
       try {
         if (options.clipContentToShape && paths.length) {
           const clip = new Path2D(); for (const path of paths) clip.addPath(path.path)
           context.clip(clip, paths.some(path => path.fill === 'evenodd') ? 'evenodd' : 'nonzero')
         }
-        options.paintContent(context, geometry?.textRect ?? { left: 0, top: 0, width, height })
+        const rect = geometry?.textRect ?? { left: 0, top: 0, width, height }
+        if (options.paintContentSteps) yield* options.paintContentSteps(context, rect)
+        else options.paintContent?.(context, rect)
       } finally { context.restore() }
     }
     applySheetShapeSurfaceEffects(canvas, { width, height, originX, originY, ratioX: pixelWidth / extentWidth, ratioY: pixelHeight / extentHeight,
@@ -229,7 +254,7 @@ function* sheetShapeRasterSteps(raw: ShapeRenderInput, options: SheetShapeRaster
     return { canvas, bytes, geometry, command: { kind: 'image', source: canvas, sourceVersion: options.sourceVersion, x: originX, y: originY, width: extentWidth, height: extentHeight,
       matrix: { ...matrix, e: matrix.e + (options.hostOffset?.x ?? GRID_HEADER_WIDTH), f: matrix.f + (options.hostOffset?.y ?? GRID_HEADER_HEIGHT) }, drawingRef: { kind: 'shape', id: shape.id } }, dispose() { canvas.width = canvas.height = 1 } }
   } catch (error) { canvas.width = canvas.height = 1; throw error }
-  finally { if (!complete) canvas.width = canvas.height = 1; for (const source of Object.values(effectSources)) source.width = source.height = 1 }
+  finally { if (!complete) canvas.width = canvas.height = 1; for (const source of [...Object.values(effectSources), ...bitmapEffects]) source.width = source.height = 1 }
 }
 /** Called when the last shape host shuts down; patterns hold no author data. */
 export function releaseSheetShapePatterns(): void { for (const canvas of patterns.values()) canvas.width = canvas.height = 1; patterns.clear() }

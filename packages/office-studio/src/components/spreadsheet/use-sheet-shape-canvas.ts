@@ -3,7 +3,7 @@ import type { SheetDrawingAffineGeometry, SheetDrawingRef, SheetDrawingShapeDTO 
 import type { SheetImageResource } from '../../domain/sheet-images.ts'
 import type { DrawCommand } from '../../rendering/contracts.ts'
 import type { SheetDrawingScene } from '../../features/drawing-groups/index.ts'
-import { renderSheetShapeRaster, type SheetShapeRaster } from '../../features/sheet-shapes/sheet-shape-renderer.ts'
+import { renderSheetShapeRaster, renderSheetShapeRasterAsync, type SheetShapeRaster } from '../../features/sheet-shapes/sheet-shape-renderer.ts'
 import { sheetShapeCanvasPath } from '../../features/sheet-shapes/sheet-shape-geometry.ts'
 import { drawingAffinePoint, invertDrawingAffine } from '../../domain/drawing-affine.ts'
 import { decodeSheetImageSource, prepareSheetImageResources } from '../../features/sheet-images/sheet-image-io.ts'
@@ -27,11 +27,15 @@ const resourceKey = (resource: SheetImageResource) => `${resource.id}\0${resourc
  * shared frozen-pane clipping and WebGPU/Canvas2D image composition. */
 export function useSheetShapeCanvas(context: ShapeCanvasContext) {
   const cache = new Map<string, Entry>(), media = new Map<string, HTMLImageElement>(), mediaVersion = ref(0), activation = ref(0), errors = ref<string[]>([])
+  const pending = new Map<string, { key: string; controller: AbortController; promise: Promise<void> }>(), rasterVersion = ref(0)
+  const rasterErrors = new Map<string, { key: string; message: string }>()
+  let rasterQueue = Promise.resolve()
   let active = true, disposed = false, controller: AbortController | undefined, epoch = 0
   const geometryFor = (shape: SheetDrawingShapeDTO) => context.preview().get(`shape:${shape.id}`) ?? context.scene()?.objects.find(object => object.ref.kind === 'shape' && object.ref.id === shape.id)?.geometry ?? shape.geometry
   const projected = computed(() => context.shapes().map(shape => { const preview = context.contentPreview?.(shape.id); return { ...shape, ...preview, geometry: preview?.geometry ?? geometryFor(shape) } }))
   const commands = computed<DrawCommand[]>(() => {
     mediaVersion.value
+    rasterVersion.value
     const result: DrawCommand[] = [], keep = new Set<string>(), failures: string[] = []; let bytes = 0
     const shapes = projected.value, relationVersion = shapes.filter(shape => !shape.shapeData?.connector).map(shape => ({ id: shape.id, source: shape.source, geometry: shape.geometry }))
     for (const shape of shapes) {
@@ -49,11 +53,31 @@ export function useSheetShapeCanvas(context: ShapeCanvasContext) {
       try {
         if (prior?.key === key) { bytes += prior.raster.bytes; result.push(prior.raster.command); continue }
         prior?.raster.dispose(); cache.delete(shape.id)
+        const waiting = pending.get(shape.id)
+        if (waiting?.key === key) continue
+        waiting?.controller.abort(); pending.delete(shape.id)
+        const failure = rasterErrors.get(shape.id)
+        if (failure?.key === key) { failures.push(failure.message); continue }
         const raster = renderSheetShapeRaster(shape, { maxWorkingBytes: 64 * 1024 * 1024 - bytes, imageSource: resource => media.get(resourceKey(resource)), connectors: { shapes }, sourceVersion: ++epoch })
         bytes += raster.bytes; cache.set(shape.id, { key, raster }); result.push(raster.command)
-      } catch (error) { failures.push(error instanceof Error ? error.message : '形状绘制失败。') }
+      } catch (error) {
+        if (!(error instanceof Error) || !error.message.startsWith('DRAWINGML_ASYNC_REQUIRED')) { failures.push(error instanceof Error ? error.message : '形状绘制失败。'); continue }
+        const controller = new AbortController(), request = { key, controller, promise: Promise.resolve() }, sourceVersion = ++epoch
+        request.promise = rasterQueue.then(async () => {
+          if (!active || disposed || controller.signal.aborted) return
+          const raster = await renderSheetShapeRasterAsync(shape, { maxWorkingBytes: 64 * 1024 * 1024 - [...cache.values()].reduce((sum, entry) => sum + entry.raster.bytes, 0),
+            imageSource: resource => media.get(resourceKey(resource)), connectors: { shapes }, sourceVersion, signal: controller.signal })
+          const current = projected.value.find(item => item.id === shape.id), currentRelations = projected.value.filter(shape => !shape.shapeData?.connector).map(shape => ({ id: shape.id, source: shape.source, geometry: shape.geometry }))
+          if (!active || disposed || controller.signal.aborted || pending.get(shape.id) !== request
+            || JSON.stringify([current, current?.shapeData?.connector ? currentRelations : undefined, mediaVersion.value]) !== key) { raster.dispose(); return }
+          cache.set(shape.id, { key, raster }); rasterErrors.delete(shape.id); rasterVersion.value++; context.render()
+        }).catch(reason => { if (active && !disposed && !controller.signal.aborted) { rasterErrors.set(shape.id, { key, message: reason instanceof Error ? reason.message : '形状效果准备失败。' }); rasterVersion.value++; context.render() } })
+          .finally(() => { if (pending.get(shape.id) === request) pending.delete(shape.id) })
+        pending.set(shape.id, request); rasterQueue = request.promise
+      }
     }
     for (const [id, entry] of cache) if (!keep.has(id)) { entry.raster.dispose(); cache.delete(id) }
+    for (const [id, request] of pending) if (!keep.has(id)) { request.controller.abort(); pending.delete(id) }
     errors.value = failures
     return result
   })
@@ -100,9 +124,15 @@ export function useSheetShapeCanvas(context: ShapeCanvasContext) {
     const rect = raster.geometry.textRect
     return !!data?.text?.text && point.x >= rect.left && point.x <= rect.left + rect.width && point.y >= rect.top && point.y <= rect.top + rect.height
   }
-  function clear() { for (const entry of cache.values()) entry.raster.dispose(); cache.clear(); for (const image of media.values()) image.src = ''; media.clear() }
+  function clear() { for (const request of pending.values()) request.controller.abort(); pending.clear(); rasterErrors.clear(); for (const entry of cache.values()) entry.raster.dispose(); cache.clear(); for (const image of media.values()) image.src = ''; media.clear() }
   onActivated(() => { active = true; activation.value++; mediaVersion.value++; context.render() })
   onDeactivated(() => { active = false; controller?.abort(); clear() })
   onUnmounted(() => { disposed = true; active = false; controller?.abort(); clear() })
-  return { commands, errors, hit, imageSource: (resource: SheetImageResource) => media.get(resourceKey(resource)) }
+  function borrowRaster(shape: ShapeRenderInput): SheetShapeRaster | undefined {
+    void commands.value
+    const current = projected.value.find(item => item.id === shape.id)
+    if (!active || disposed || !current || JSON.stringify(current) !== JSON.stringify(shape)) return undefined
+    return cache.get(shape.id)?.raster
+  }
+  return { commands, errors, hit, borrowRaster, imageSource: (resource: SheetImageResource) => media.get(resourceKey(resource)) }
 }

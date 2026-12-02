@@ -2222,8 +2222,10 @@ function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
         continue
       }
       const shapes = (props.sheet.shapes ?? []).map(shape => ({ ...shape, geometry: props.drawingScene?.objects.find(object => object.ref.kind === 'shape' && object.ref.id === shape.id)?.geometry ?? shape.geometry }))
-      const prepared = prepareSheetPrintShape({ ...shape, geometry: frame }, 64 * 1024 * 1024 - shapeBytes, { imageSource: shapeCanvas.imageSource, connectors: { shapes } }); shapeBytes += prepared.bytes
-      shapeCanvases.push(prepared.canvas); overlays.push(prepared.command)
+      const borrowed = shapeCanvas.borrowRaster({ ...shape, geometry: frame })
+      const prepared = borrowed ?? prepareSheetPrintShape({ ...shape, geometry: frame }, 64 * 1024 * 1024 - shapeBytes, { imageSource: shapeCanvas.imageSource, connectors: { shapes } }); shapeBytes += prepared.bytes
+      if (!borrowed) shapeCanvases.push(prepared.canvas)
+      overlays.push(prepared.command)
     }
     const slicers = slicerObjectLayouts(geometry.value, props.slicers ?? [], props.sheet.date1904 ?? false, region.value).filter(layout => intersects(sheetDrawingGeometryRange(geometry.value, layout.geometry)))
     if (slicers.some(layout => layout.dataStatus?.pending || layout.dataStatus?.error)) throw new Error('截图切片器数据尚未准备完成。')

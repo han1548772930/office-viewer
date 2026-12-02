@@ -137,7 +137,10 @@ export function appendChartFillPattern(commands: DrawCommand[], triangles: reado
         if (rect.x >= right || rect.y >= bottom || rect.x + rect.width <= left || rect.y + rect.height <= top) continue
         const points = clipPatternRectangle(rect, triangle)
         const area = points.reduce((sum, point, index) => { const next = points[(index + 1) % points.length]!; return sum + point.x * next.y - next.x * point.y }, 0)
-        if (points.length >= 3 && Math.abs(area) > 1e-8) commands.push({ kind: 'polygon', points, fill, ...(clip ? { clip } : {}) })
+        if (points.length >= 3 && Math.abs(area) > 1e-8) {
+          if (commands.length >= 262_144) throw new RangeError('图表纹理几何超出绘制指令预算。')
+          commands.push({ kind: 'polygon', points, fill, ...(clip ? { clip } : {}) })
+        }
       }
     }
   }

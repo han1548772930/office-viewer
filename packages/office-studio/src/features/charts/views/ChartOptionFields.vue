@@ -5,7 +5,7 @@ import type { ChartConfig } from '../chart-engine'
 import type { ChartSettingControl } from '../chart-settings-controls'
 import { cloneChartDraftConfig, type ChartSettingsField } from '../chart-settings-draft'
 import { validateChartColor } from '../chart-color'
-import { supportsChartExplicitGradient } from '../chart-gradient'
+import { supportsChartExplicitGradient, supportsChartPathGradient } from '../chart-gradient'
 import { resolveChartChordColor } from '../chart-chord-color'
 import ChartColorInput from './ChartColorInput.vue'
 import { chartNumberInput } from '../chart-number-input.ts'
@@ -86,7 +86,7 @@ function resetValue(control: ChartSettingControl): void {
       <Switch v-if="control.kind === 'switch'" :id="`${fieldId}-${control.key}`" :checked="control.read(config) ?? control.fallback ?? false" :aria-label="control.label" :disabled="disabled" @update:checked="setValue(control, $event)" />
       <InputNumber v-else-if="control.kind === 'number'" :id="`${fieldId}-${control.key}`" :value="chartNumberInput(numericValue(control))" :min="chartNumberInput(control.min)" :max="chartNumberInput(control.max)" string-mode :step="control.step ?? (control.max === 1 ? 0.05 : 1)" :precision="control.precision" :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
       <ColorPicker v-else-if="control.kind === 'color'" :value="colorValue(control)" format="hex" value-format="rgb" allow-clear show-text :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" @clear="setValue(control, undefined)" />
-      <ChartColorInput v-else-if="control.kind === 'chart-color'" :value="control.read(config)" :fallback="control.fallback?.(config)" :label="control.label" :gradient-allowed="supportsChartExplicitGradient(config.type, control.target)" :disabled="disabled" @update:value="setValue(control, $event)" />
+      <ChartColorInput v-else-if="control.kind === 'chart-color'" :value="control.read(config)" :fallback="control.fallback?.(config)" :label="control.label" :gradient-allowed="supportsChartExplicitGradient(config.type, control.target)" :path-gradient-allowed="supportsChartPathGradient(config.type)" :disabled="disabled" @update:value="setValue(control, $event)" />
       <Input v-else-if="control.kind === 'text'" :id="`${fieldId}-${control.key}`" :value="textValue(control)" allow-clear :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
       <Select v-else-if="control.kind === 'select'" :id="`${fieldId}-${control.key}`" :value="textValue(control) ?? control.fallback" :options="control.choices" allow-clear :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
       <Select v-else-if="control.kind === 'multiselect'" :id="`${fieldId}-${control.key}`" :value="selectionValue(control)" :options="control.choices" mode="multiple" allow-clear :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />

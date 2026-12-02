@@ -5,7 +5,8 @@ import type { DrawCommand } from '../../rendering/contracts.ts'
 import type { SheetWatermarkRichTextLayout } from './sheet-watermark-rich-text-layout.ts'
 import { normalizeSheetWatermarkRichText } from './sheet-watermark-rich-text-model.ts'
 import { DocumentTextScenePainter } from '../document/rendering/document-text-scene.ts'
-import { renderSheetShapeRaster, sheetShapeFillStyle, configureSheetShapeStroke, type SheetShapeRasterOptions } from '../sheet-shapes/sheet-shape-renderer.ts'
+import { renderSheetShapeRasterSteps, sheetShapeFillStyle, configureSheetShapeStroke, type SheetShapeRasterOptions } from '../sheet-shapes/sheet-shape-renderer.ts'
+import { runRasterSteps, type DrawingMLRasterStep } from '../sheet-shapes/drawingml-effect-raster'
 import { sheetShapeSurfaceEffectBounds, type ShapeSurfaceBounds } from '../sheet-shapes/sheet-shape-surface-effects.ts'
 import { sheetShapeSceneProjection } from '../sheet-shapes/sheet-shape-effects.ts'
 import { sheetShapeTextWritingMatrix } from '../sheet-shapes/sheet-shape-text-writing.ts'
@@ -169,6 +170,9 @@ function sourceCanvas(group: RunGroup, options: SheetShapeRasterOptions): { canv
 /** One complete native run (including script font fragments) owns its alpha.
  * Warp transforms only the source fill/stroke; effects are generated after it. */
 export function paintSheetWatermarkRichText(context: CanvasRenderingContext2D, author: SheetWatermarkRichText, layout: SheetWatermarkRichTextLayout, maxDraws: number, options: SheetShapeRasterOptions = {}): number {
+  return runRasterSteps(paintSheetWatermarkRichTextSteps(context, author, layout, maxDraws, options))
+}
+export function* paintSheetWatermarkRichTextSteps(context: CanvasRenderingContext2D, author: SheetWatermarkRichText, layout: SheetWatermarkRichTextLayout, maxDraws: number, options: SheetShapeRasterOptions = {}): Generator<DrawingMLRasterStep, number, void> {
   if (JSON.stringify(normalizeSheetWatermarkRichText(author)) !== layout.sourceKey) throw new Error('SHEET_WATERMARK_STALE_TEXT_LAYOUT: 分段水印布局与当前作者配置不匹配。')
   if (!Number.isSafeInteger(maxDraws) || maxDraws < 0) throw new RangeError('SHEET_WATERMARK_RASTER_LIMIT: 分段水印绘制预算须为非负整数。')
   const runs = groups(layout, author), count = runs.reduce((count, group) => count + (group.warp?.draws ?? 0) + group.commands.reduce((total, command) => total + 1 + (command.kind === 'text' ? command.text.length : 0), 0)
@@ -186,7 +190,7 @@ export function paintSheetWatermarkRichText(context: CanvasRenderingContext2D, a
       if (!group.style?.paint && !group.warp) { context.save(); try { context.translate(group.bounds.left, group.bounds.top); paintGroup(context, group, rotatedOptions) } finally { context.restore() }; continue }
       const bounds = group.warp?.bounds ?? group.bounds, width = bounds.right - bounds.left, height = bounds.bottom - bounds.top, source = group.warp ? sourceCanvas(group, rotatedOptions) : undefined
       try {
-        const raster = renderSheetShapeRaster({ id: 'watermark-run', source: { kind: 'preset', preset: 'none' },
+        const raster = yield* renderSheetShapeRasterSteps({ id: 'watermark-run', source: { kind: 'preset', preset: 'none' },
           geometry: { width, height, matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } },
           shapeData: { version: 1, fill: { kind: 'none' }, stroke: { width: 0, fill: { kind: 'none' } },
             ...(group.style?.paint?.effects ? { effects: group.style.paint.effects } : {}) } },

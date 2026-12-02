@@ -5,16 +5,17 @@ import type { ChartColor, ChartGradient } from '../../../domain/model'
 import { CHART_GRADIENT_MAX_STOPS, isChartGradient, isChartLinearGradient, isChartPathGradient, chartPathGradient, validateChartColor } from '../chart-color'
 import { appendChartGradientStop, chartColorForMode, chartColorMode, patchChartGradientCoordinate, patchChartGradientStop, removeChartGradientStop, type ChartColorMode } from '../chart-color-editing'
 
-const props = defineProps<{ value?: ChartColor; fallback?: ChartColor; label: string; gradientAllowed: boolean; disabled?: boolean }>()
+const props = withDefaults(defineProps<{ value?: ChartColor; fallback?: ChartColor; label: string; gradientAllowed: boolean; pathGradientAllowed?: boolean; disabled?: boolean }>(), { pathGradientAllowed: true })
 const emit = defineEmits<{ 'update:value': [value: ChartColor | undefined] }>()
 const error = ref('')
 const mode = computed(() => chartColorMode(props.value))
 const gradient = computed(() => isChartGradient(props.value) ? props.value : undefined)
 const modes = computed(() => [{ label: '继承颜色', value: 'inherit' }, { label: '纯色', value: 'solid' },
   { label: '线性渐变', value: 'gradient', disabled: !props.gradientAllowed },
-  ...([['circle', '径向渐变'], ['rect', '矩形路径渐变'], ['shape', '形状路径渐变']] as const)
+  ...(props.pathGradientAllowed ? [['circle', '径向渐变'], ['rect', '矩形路径渐变'], ['shape', '形状路径渐变']] as const : [])
     .map(([value, label]) => ({ value, label }))])
-const gradientDisabled = computed(() => props.disabled || !props.gradientAllowed && isChartLinearGradient(gradient.value))
+const gradientDisabled = computed(() => props.disabled || !props.gradientAllowed && isChartLinearGradient(gradient.value)
+  || !props.pathGradientAllowed && isChartPathGradient(gradient.value))
 const endpoints = ['start', 'end'] as const
 const coordinates = ['x', 'y'] as const
 
@@ -24,6 +25,7 @@ function update(edit: () => ChartColor | undefined): void {
   try {
     const color = edit()
     if (color !== undefined) validateChartColor(color)
+    if (isChartPathGradient(color) && !props.pathGradientAllowed) throw new TypeError('当前图型没有 Office 路径填充表面。')
     if (isChartLinearGradient(color) && !props.gradientAllowed) throw new TypeError('该图型的此颜色只接受纯色。')
     emit('update:value', color)
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '无法更新图表颜色。' }

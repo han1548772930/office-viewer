@@ -71,7 +71,7 @@ export function appendChartGradient(commands: DrawCommand[], triangles: readonly
     const position = (point: Point) => chartPathGradientPosition(untransform(point), gradient.path!, gradient.focus!, space, shape)
     const pending = valid.map(points => ({ points, depth: 0 }))
     while (pending.length) {
-      const { points, depth } = pending.pop()!, [a, b, c] = points as [Point, Point, Point]
+      const { points, depth } = pending.pop()!, a = points[0]!, b = points[1]!, c = points[2]!
       const center = { x: (a.x + b.x + c.x) / 3, y: (a.y + b.y + c.y) / 3 }
       const values = [position(a), position(b), position(c), position(center)]
       const edge = Math.max(Math.hypot(a.x - b.x, a.y - b.y), Math.hypot(b.x - c.x, b.y - c.y), Math.hypot(c.x - a.x, c.y - a.y))

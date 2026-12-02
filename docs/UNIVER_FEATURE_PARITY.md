@@ -11,6 +11,8 @@
 
 ## 1. 范围与状态
 
+2026-12-02 续接线程 `01a233e7-0686-7f31-8ccf-f2c480a18675`，保留原改动并恢复 Sheets/Docs 两子任务。按用户 WASM 报错完成一次[四包打包修复](feature-evidence/COMMON-11-wasm-performance.md#wasm-build-repair-2026-12-02)，后续改动不继承这次构建结论。同步修复 outline 导入，批量迁移[应用壳/Ribbon/两产品/弹层 Ant 主题](feature-evidence/COMMON-01-02-workbench.md#workbench-ant-theme-2026-12-02)，补[公开剪贴板接口与四事件](feature-evidence/SHEET-08-clipboard-ui-2026-11-22.md#sheet-clipboard-public-facade-2026-12-02)，新增根 [Netlify 示例配置](../netlify.toml)。未部署，其他测试/类型/浏览器/Office/性能继续后置。实现交接按[共享12组](feature-evidence/COMMON-implementation-readiness.md)、[Sheets30组](feature-evidence/SHEET-implementation-readiness.md)及[Docs23组](feature-evidence/DOC-implementation-readiness.md)区分旧描述、真实开发项与待验收项，完整范围和65组未验收状态不变。
+
 2026-12-01 当前续修批量处理[快速输入、DPR 网格线](feature-evidence/SHEET-02-selection-editing.md#input-grid-retained-2026-12-01)、[图表实际背景绘制复用与指针合并](feature-evidence/SHEET-22-chart-editing.md#chart-drag-retained-frame-2026-12-01)，并继续两子任务的复制引用/Docs story 事务与共享嵌入保存边界。新增入口根为 0，65 个功能组的完整范围及未验收状态不变。`test-results` 跟踪和 WASM 并行入口另记 [文档入口](README.md)；最新用户要求不执行打包，新增测试草稿、类型、构建、浏览器、Office 与性能均后置，既有历史验证记录不提升这些新改动的状态。
 
 2026-12-01 续接：测试目录统一使用 Vitest 与 `.js` / `.ts` 命名，相关契约按功能合并，见 [测试说明](../packages/office-studio/tests/README.md)。批次 Markdown 合并为 [功能专题](feature-evidence/README.md)，历史正文、来源和验收状态保留。Sheets 补嵌入预览的权限/生命周期释放与旋转工具栏真实裁剪；Docs 补组合定位及根/嵌套组合属性的原生 DOCX 保真，分别见 [嵌入证据](feature-evidence/COMMON-10-embedded-unit-workbench-2026-11-30.md#continuation-2026-12-01) 与 [Docs 绘图证据](feature-evidence/DOC-18-drawings.md#continuation-2026-12-01)。本轮仅做静态检查，新增草稿未运行，所有功能组继续保持未验收。

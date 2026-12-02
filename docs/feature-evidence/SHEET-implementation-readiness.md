@@ -45,7 +45,7 @@
 2. `chart-record-visibility.ts` 的逐系列 `hiddenPoints` 已进入 projection、zero normalization、aggregation/Top-N 与统计准备；`chart-input-preparation.ts` 显式阻止隐藏点被零值策略恢复。原生 helper/cache 的完整 Office 样本与结构变换仍待验收，不再将上述生产链路记为尚未实现。
 3. `rightXAxis` 已接 TS/Rust、parser/writer、layout/draw/pointer、Ant 设置面板与 public config；`chart-x-axis.ts` 有混合 category/scatter 轴选择。各系列类别/typed `nameField`、23 类组合 type、趋势/误差 source selector 同属已有生产实现；独立 `catAx`/`valAx` 的复杂组合与 Office 轴交叉语义仍需实际文件验收。
 4. `chart-date-axis.ts` 已保存各系列独立 `categoryDateValues`，并从全系列日期联合范围确定轴边界，未将所有 X 值替换为第一类别列。该链路与日期系统、隐藏点和逆序组合待验收。
-5. `chart-3d.ts` 已按系列 descriptor 区分真实挤出与 depth=0 的平面系列，混合 2D/3D 已有实现、待验收。当前明确开发差项为原生 path/radial gradient 与 patterned line 的可观察绘制及完整读写；部分填充几何、专属参数需按来源继续细分，不能以 XML 保留替代绘制。
+5. `chart-3d.ts` 已按系列 descriptor 区分真实挤出与 depth=0 的平面系列，混合 2D/3D 已有实现、待验收。本续批补 [Office path/radial gradient 与独立 patterned line](SHEET-29-native-charts.md#path-stroke-paint-2026-12-02) 的 typed 领域、Ant 属性、共享 Canvas/WebGPU 几何、ECharts 共享桥及 Rust 读写，替换整体未实现结论。非默认 tile/unscaled 几何、部分 fill bounds、复杂 shape 路径和独立 Office 视觉仍未验收或有明确差异；公开 word/graph 流图样式不冒充 Office 原生路径类型。
 6. `chart-candidate-transaction` 已有单次发布、undo/redo 与源变更拒绝草稿，`chart-source-import` 已有 ACL/依赖合同；canonical native helper→源编辑→重算→chart→历史→Office 保存重开的专属完整样本仍需补齐并验收。无表头、行/列/disjoint、重复 Y、多级类别、多 bubble/custom-error/book-qualified cache 按各自来源合同验证，不将已有普通候选草稿当完整原生闭环。
 
 ## 持有文件与接口

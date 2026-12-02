@@ -310,6 +310,7 @@ pub(crate) fn affine_sample(
     origin: (f64, f64),
     ratio: (f64, f64),
     reflection: bool,
+    rotation: f64,
 ) -> Pixel {
     let (width, height) = dimensions;
     let sx = operation
@@ -327,20 +328,20 @@ pub(crate) fn affine_sample(
     }
     let kx = operation.number("kx").to_radians().tan();
     let ky = operation.number("ky").to_radians().tan();
-    let (a, b, c, d) = (sx, ky * sx, kx * sy, sy);
+    let (mut a, mut b, mut c, mut d) = (sx, ky * sx, kx * sy, sy);
     let determinant = a * d - b * c;
     if determinant.abs() < 1e-12 {
         return [0.0; 4];
     }
     let alignment = operation.text("algn");
-    let fixed_x = if alignment.ends_with('l') || alignment == "l" {
+    let fixed_x = if operation.kind == "xfrm" || alignment.ends_with('l') || alignment == "l" {
         0.0
     } else if alignment.ends_with('r') || alignment == "r" {
         shape.0
     } else {
         shape.0 / 2.0
     };
-    let fixed_y = if alignment.starts_with('t') {
+    let fixed_y = if operation.kind == "xfrm" || alignment.starts_with('t') {
         0.0
     } else if alignment.starts_with('b') || alignment.is_empty() {
         shape.1
@@ -348,8 +349,30 @@ pub(crate) fn affine_sample(
         shape.1 / 2.0
     };
     let direction = operation.number("dir").to_radians();
-    let tx = operation.number("tx") + direction.cos() * operation.number("dist");
-    let ty = operation.number("ty") + direction.sin() * operation.number("dist");
+    let mut tx = operation.number("tx") + direction.cos() * operation.number("dist");
+    let mut ty = operation.number("ty") + direction.sin() * operation.number("dist");
+    if operation
+        .attributes
+        .get("rotWithShape")
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+        && rotation != 0.0
+    {
+        let (sine, cosine) = rotation.to_radians().sin_cos();
+        let (ra, rb, rc, rd) = (
+            a * cosine + c * sine,
+            b * cosine + d * sine,
+            -a * sine + c * cosine,
+            -b * sine + d * cosine,
+        );
+        (a, b, c, d) = (
+            cosine * ra + sine * rb,
+            -sine * ra + cosine * rb,
+            cosine * rc + sine * rd,
+            -sine * rc + cosine * rd,
+        );
+        (tx, ty) = (cosine * tx + sine * ty, -sine * tx + cosine * ty);
+    }
     let e = fixed_x - a * fixed_x - c * fixed_y + tx;
     let f = fixed_y - b * fixed_x - d * fixed_y + ty;
     let source_x = (d * (local.0 - e) - c * (local.1 - f)) / determinant;

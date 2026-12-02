@@ -14,15 +14,22 @@ export function supportsChartExplicitGradient(type: ChartType, target: 'series' 
   if (target === 'symbol' || !FILL_FAMILIES.includes(descriptor.family)) return false
   return target !== 'dataPoint' || descriptor.threeD || !['line', 'area'].includes(descriptor.family)
 }
+/** Office chart families with a native fill surface. Graph/word layout paints
+ * are separate public contracts and do not acquire an Office type by renaming. */
+export function supportsChartPathGradient(type: ChartType): boolean {
+  return !['wordCloud', 'relation', 'sankey', 'chord'].includes(resolveChartType(type).family)
+}
 
 /** Validate a newly authored patch. Callers can separately retain inactive
  * colors from another chart type without claiming those marks support them. */
 export function validateChartGradientSeriesPatch(type: ChartType, style: ChartSeriesOptions | undefined, name = '系列'): void {
   if (!style) return
   if (style.color !== undefined) validateChartColor(style.color, `${name}颜色`)
+  if (isChartPathGradient(style.color) && !supportsChartPathGradient(type)) throw new TypeError('当前图型没有 Office 路径填充表面。')
   if (isChartLinearGradient(style.color) && !supportsChartExplicitGradient(type)) throw new TypeError('当前图型的系列颜色只接受纯色。')
   for (const point of Object.values(style.dataPoints ?? {})) {
     if (point?.color !== undefined) validateChartColor(point.color, `${name}项目颜色`)
+    if (isChartPathGradient(point?.color) && !supportsChartPathGradient(type)) throw new TypeError('当前图型没有 Office 路径填充表面。')
     if (isChartLinearGradient(point?.color) && !supportsChartExplicitGradient(type, 'dataPoint')) throw new TypeError('当前图型的数据点颜色只接受纯色。')
   }
   for (const [target, role] of Object.entries(style.waterfallStyles ?? {})) validateChartGradientSeriesPatch(type, role, `${name}.${target}`)

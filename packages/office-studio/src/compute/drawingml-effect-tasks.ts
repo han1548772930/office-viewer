@@ -14,7 +14,8 @@ export function validateDrawingMLEffectTask(value: unknown): asserts value is Dr
     || typeof params.originX !== 'number' || !Number.isFinite(params.originX) || Math.abs(params.originX) > 1e9
     || typeof params.originY !== 'number' || !Number.isFinite(params.originY) || Math.abs(params.originY) > 1e9
     || !Number.isSafeInteger(params.layerCount) || !positive(params.layerCount, 261) || !isRecord(params.sources) || params.sources.owner !== 0 || !isRecord(params.fills)
-    || Object.keys(params).some(key => !['schemaVersion', 'width', 'height', 'shapeWidth', 'shapeHeight', 'originX', 'originY', 'ratioX', 'ratioY', 'layerCount', 'sources', 'fills', 'graph'].includes(key))
+    || params.rotation !== undefined && (typeof params.rotation !== 'number' || !Number.isFinite(params.rotation) || Math.abs(params.rotation) > 1e9)
+    || Object.keys(params).some(key => !['schemaVersion', 'width', 'height', 'shapeWidth', 'shapeHeight', 'originX', 'originY', 'ratioX', 'ratioY', 'rotation', 'layerCount', 'sources', 'fills', 'graph'].includes(key))
     || Object.keys(params.sources).some(key => !['owner', 'fill', 'line', 'fillLine', 'children'].includes(key))) invalid()
   for (const layer of [...Object.values(params.sources), ...Object.values(params.fills)]) if (!Number.isSafeInteger(layer) || Number(layer) < 0 || Number(layer) >= Number(params.layerCount)) invalid()
   assertDrawingMLEffectGraph(params.graph, fill => { if (!isRecord(fill)) invalid() })

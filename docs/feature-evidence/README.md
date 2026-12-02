@@ -4,6 +4,8 @@
 
 同一功能的历次实现记录集中在专题内，保留原始日期、固定源码依据、接口变化和验证状态。新增进展更新已有专题；只有独立功能域才新增文件。入口数、测试数与文件数均不代表完整功能验收。
 
+当前完整交接表：[共享12组](COMMON-implementation-readiness.md)、[Sheets30组](SHEET-implementation-readiness.md)、[Docs23组](DOC-implementation-readiness.md)。各表区分已核实生产链路、开发差项和待运行验证；完整65组仍未验收。
+
 ## 共享能力
 
 | 专题 | 记录 |

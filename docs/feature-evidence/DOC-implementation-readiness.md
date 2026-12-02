@@ -8,7 +8,7 @@
 
 | ID | 现有真实链路与本轮变化 | 仍需实现 / 当前归属 | 尚未执行的本轮与组合验证 | 接口变化 |
 | --- | --- | --- | --- | --- |
-| DOC-01 | 文本/段落/节与原布局引擎；原生源段落身份仍是权威 | 完整分页移入 Worker 的生产路径由主任务收口；不能用简化布局代替 | 长文档、取消/过期/字体变更、UTF-16/RTL 命中、首屏/峰值内存 | Worker 协议由主任务统一 |
+| DOC-01 | 文本/段落/节与原布局引擎；`document-text-preparation.ts::layoutModel` 已在有 Worker 时调用 `DocumentPaginationClient`，`document-pagination.worker.ts` 实际执行完整 `layoutDocumentCooperatively`；无 Worker 才使用同引擎回退 | 未发现需要另建分页 Worker 的开发项；原生源段落身份仍是权威 | 完整布局/字体/bidi/shaping、长文档取消/过期、UTF-16/RTL 命中、首屏、传输与峰值内存 | 沿用唯一完整布局任务协议，不再新建简化引擎 |
 | DOC-02 | 局部字符/段落格式、typing marks、清除/继承已接命令与历史 | 本轮未发现新开发项 | 输入会话与混合选择、清除/继承、主题/IME、Office 格式重开 | 无新增 |
 | DOC-03 | 分节/非等宽栏、有效 story、字段更新；奇偶空白页新增完整原生投影与逆恢复 | 原生 story 的媒体/图表/组合来源 proof 由主任务收口 | odd/even/nextPage、逻辑页号重置、三类 header/footer 关联与外部改写拒绝 | watermark blankPages 与 page-flow 来源扩展；story 变更由主任务协调 |
 | DOC-04 | 大纲/折叠；完整 TOC 的样式/TC/SEQ 来源与真实书签，页码格式和 page-only 更新已接；排除 instruction 内嵌 PAGEREF | 剩余 visible-result 过滤与相应草稿由 Docs 收口 | `\\t/\\f/\\l`、Roman/alpha/ordinal/relative/picture、嵌套字段/删除源/ACL/单历史/重开 | 内部 `documentTocPageResultField`，公开签名不变 |
@@ -21,7 +21,7 @@
 | DOC-11 | 十类控件、属性/锁/父导航、整表/格内 SDT、原生部件库已存在；unbound inline 文本 SDT 可分片；conditional header 已用源书签与 IF/PAGE/PAGEREF 将水印留在完整 bound/atomic/repeating 控件之外 | 仍进入 `duplicate_wrapper` 的 bound/atomic/repeating 物理分片分支明确拒绝；需逐场景确认能否使用现有 conditional carrier 或补齐映射，不能将该拒绝算完成 | inline/cell/row/repeated-header 唯一 ID、锁/绑定不丢失、条件域更新、部件/主题/媒体组合独立 Word 重开 | 派生 unbound fragment ID 与 conditional source bookmark 共用 native allocator；不新建控件权威 |
 | DOC-12 | 原生 footnote/endnote 引用、story、编号、分隔与布局已存在；conditional header 已可引用 note 的真实源边界并缓存页码，保留同一原生 note | 仍列为 `continuationOnly` / `noNativeTextAnchor` 的物理页没有完整原生投影；需补剩余 carrier/源映射，不能把所有 note-only 页面笼统标为未实现 | PAGE/PAGEREF 更新与 Repaginate 后真实 note 物理页矩阵，原生引用/字段/bookmark 保真；缓存页码不能代替此验证 | conditional carrier 与 unprojected continuation 分开记录，未覆盖分支仍为开发项 |
 | DOC-13 | Code 语法/编辑/源文本、真实 tab 度量及原生 Code 链已存在 | 本轮未发现新开发项 | 原生 Code 跨页、bar/decimal/RTL/软硬换行、字段事件和重复页眉 | 无新增 |
-| DOC-14 | 原块级 2–5 栏与节栏分离，非等宽与原引擎 source suffix 均衡已存在 | 本轮未发现新开发项；完整布局 Worker 归主任务 | 同物理页跨栏不产生多余 watermark cut、容器/对象参与均衡、Office 重开 | 不增加第二分页引擎 |
+| DOC-14 | 原块级 2–5 栏与节栏分离，非等宽与原引擎 source suffix 均衡已存在；已消费完整分页 Worker | 本轮未发现新开发项 | 同物理页跨栏不产生多余 watermark cut、容器/对象参与均衡、Office 重开 | 不增加第二分页引擎 |
 | DOC-15 | LaTeX 编辑/测量/Canvas 及原生 OfficeMath 读写已存在 | 本轮未发现新开发项 | 行内/块级/嵌套容器与 notes/stories、字体/错误/原生重开 | 无新增 |
 | DOC-16 | Quote 原生结构容器、进入退出/删除/粘贴/保存已存在 | 本轮未发现新开发项 | 容器内 TOC 源、字段/书签/SDT 跨页 inverse、Office 重开 | 无新增 |
 | DOC-17 | Callout 图标/色彩/内容与 Canvas/Ant 属性/持久化链已存在 | 本轮未发现新开发项 | 嵌套表格、页流/TOC 源、主题与独立 Office 重开 | 无新增 |
@@ -30,7 +30,7 @@
 | DOC-20 | 文本/图片水印、透明度/范围；native DML、普通段落/表格/空白页 page-flow、conditional header 源书签和 guarded inverse 已落盘；Strict DML 已有 parser 草稿 | 残余 unprojected 页、拒绝的 bound/atomic/repeating 分片及效果 DAG 像素执行仍需收口；不能把 retained source 当作可编辑效果实现 | 条件域/锁定 INCLUDEPICTURE/Word 更新重排、Strict 真实文件；ZIP 原段落/table/styles 精确 inverse，stale 来源不回放旧 XML | PageFlow/Replacement/DerivedLink、dependencies、tableContinuation、blankPages 与 conditional carrier；预算独立 |
 | DOC-21 | 同一布局场景、字体/媒体准备及真实打印输出已存在 | Rust PDF 与公共命令入口由主任务收口 | 页范围/纸张/边距、全 story/note/图形、WebGPU/2D 几何及真实 PDF | PDF/Worker 协议归主任务 |
 | DOC-22 | DOC/DOCX/已有 ODT 读取、真实 DOCX 写出和源保留已存在；新增 watermarks/table/flow guarded reopen | 本轮各新增 DOCX 原生映射按 DOC-06/11/12/20 开发项收口；共享 story/嵌入由主任务负责 | fresh 和 external-stale ZIP、完整 Writer→Parser→Word→Parser、public/internal snapshot | page-flow sidecar 版本1扩展，未知或不匹配的 source 不逆恢复 |
-| DOC-23 | 八项真实文档/选区统计与布局进度已存在 | 完整分页 Worker 的进度/取消/过期由主任务收口 | 真页数/选择统计、长任务实测、关闭/替换文档与取消 | 跟随唯一布局任务协议 |
+| DOC-23 | 八项真实文档/选区统计、完整分页 Worker 的阶段进度/取消/过期守卫已接生产 | 本轮未发现需要另建 Worker 的开发项 | 真页数/选择统计、长任务实测、关闭/替换文档与取消、传输与峰值内存 | 跟随唯一完整布局任务协议 |
 
 ## 本轮明确开发项
 

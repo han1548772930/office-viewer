@@ -3,8 +3,8 @@ import type { ChartConfig } from './chart-engine'
 import { chartPalette, chartSeriesStyle, definedChartStyleFields } from './chart-options'
 import { chartSeriesOverride, validateChartSeriesSelector } from './chart-series-selector'
 import { CHART_FILL_PATTERN_PRESETS } from './chart-fill-pattern'
-import { chartColorRepresentative, cloneChartGradient, isChartGradient, isChartLinearGradient, validateChartColor } from './chart-color'
-import { supportsChartExplicitGradient } from './chart-gradient'
+import { chartColorRepresentative, cloneChartGradient, isChartGradient, isChartLinearGradient, isChartPathGradient, validateChartColor } from './chart-color'
+import { supportsChartExplicitGradient, supportsChartPathGradient } from './chart-gradient'
 import { CHART_POINT_SHAPE_CHOICES } from './chart-markers'
 import { CHART_LABEL_CONTENT_CHOICES, CHART_LABEL_POSITION_CHOICES, chartLabelContentFromValues, chartLabelContentMask, chartLabelContentValues } from './chart-labels'
 import { resolveChartHeatmapLabel } from './chart-heatmap'
@@ -37,6 +37,7 @@ export function chartColorControl(key: string, label: string, read: (config: Cha
   write: (config: ChartConfig, value: ChartColor | undefined) => void, target: 'series' | 'dataPoint' = 'series', fallback?: (config: ChartConfig) => ChartColor | undefined): ChartSettingControl {
   return { key, label, kind: 'chart-color', read, target, fallback, write: (config, value) => {
     if (value !== undefined) validateChartColor(value)
+    if (isChartPathGradient(value) && !supportsChartPathGradient(config.type)) throw new TypeError('当前图型没有 Office 路径填充表面。')
     if (isChartLinearGradient(value) && !supportsChartExplicitGradient(config.type, target)) throw new TypeError('该图型的此颜色只接受纯色。')
     write(config, isChartGradient(value) ? cloneChartGradient(value) : value)
   } }

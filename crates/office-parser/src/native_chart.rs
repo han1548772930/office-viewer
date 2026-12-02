@@ -386,6 +386,23 @@ mod tests {
     }
 
     #[test]
+    fn strict_and_transitional_line_and_marker_patterns_have_their_actual_stroke_owner() {
+        for (chart_namespace, drawing_namespace) in [(chart_xml::CHART_NS, chart_xml::DRAWING_NS),
+            (STRICT_CHART_NS, office_io_common::drawingml_color::STRICT_DRAWING_NS)] {
+            let pattern = "<a:pattFill prst=\"diagCross\"><a:fgClr><a:srgbClr val=\"FF0000\"><a:alpha val=\"50000\"/></a:srgbClr></a:fgClr><a:bgClr><a:srgbClr val=\"0000FF\"/></a:bgClr></a:pattFill>";
+            let source = external_line_source(chart_namespace, drawing_namespace,
+                &format!("<c:spPr><a:ln w=\"38100\">{pattern}</a:ln></c:spPr><c:marker><c:symbol val=\"circle\"/><c:spPr><a:ln>{pattern}</a:ln></c:spPr></c:marker>"));
+            let payload = read(0, &source, &HashMap::new()).expect("native patterned line").payload;
+            let options = payload.series[0].options.as_ref().expect("native series options");
+            assert!(options.fill_pattern.is_none(), "stroke patterns must not become marker or area surface patterns");
+            let border = options.border.as_ref().expect("actual series stroke").fill_pattern.as_ref().and_then(Option::as_ref).expect("stroke pattern");
+            assert_eq!(border.preset, "diagCross");
+            assert_eq!(border.foreground_color, "rgba(255, 0, 0, 0.5)");
+            assert!(options.point.as_ref().expect("marker").border.as_ref().expect("marker stroke").fill_pattern.is_some(), "marker stroke retains its independent pattern");
+        }
+    }
+
+    #[test]
     fn unresolved_theme_and_invalid_transforms_have_diagnostics_and_keep_complete_source() {
         let source = external_line_source(chart_xml::CHART_NS, chart_xml::DRAWING_NS,
             "<c:marker><c:spPr><a:solidFill><a:schemeClr val=\"missing\"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val=\"ff0000\"><a:shade val=\"200000\"/></a:srgbClr></a:solidFill></a:ln></c:spPr></c:marker>");

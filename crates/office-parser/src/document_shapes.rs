@@ -1135,8 +1135,11 @@ fn add_chart_marker(
     output.markers.insert(token.clone(), author);
     Ok(token)
 }
-fn marker_atom(token: &str) -> Element {
+pub(crate) fn marker_atom(token: &str) -> Element {
     let mut atom = Element::prefixed(contract::WORD_NS, "w", "t");
+    // Source stories may use another prefix or bind w to Strict OOXML.
+    // The private parser marker must keep its declared vocabulary when rendered.
+    atom.set_attr("xmlns:w", contract::WORD_NS);
     atom.set_attr_ns(contract::SOURCE_NS, "osDocShape:shapeRef", token);
     atom.set_attr("xmlns:osDocShape", contract::SOURCE_NS);
     atom.set_text("\u{fffc}");
@@ -2292,7 +2295,7 @@ fn attach_marker(item: &mut Value, token: &str, restoration: &Restoration) -> Re
 
 #[cfg(test)]
 mod tests {
-    use super::{contract, native_package, whole_native_author, xml};
+    use super::{contract, marker_atom, native_package, whole_native_author, xml};
 
     fn drawing_package() -> native_package::Package {
         native_package::Package {
@@ -2300,6 +2303,28 @@ mod tests {
             owner_part: "word/document.xml".into(),
             relationships: Vec::new(),
             parts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn parser_markers_keep_their_namespace_under_strict_and_foreign_prefix_bindings() {
+        for namespace in [
+            "http://purl.oclc.org/ooxml/wordprocessingml/main",
+            "urn:foreign-prefix-binding",
+        ] {
+            let marker = marker_atom("native-object-7");
+            let rendered = format!("<story xmlns:w=\"{namespace}\">{}</story>", marker.render());
+            let story = xml::parse(&rendered).expect("the marker is self-contained XML");
+            let marker = &story.children[0];
+            assert!(
+                marker.is(contract::WORD_NS, "t"),
+                "an inherited prefix must not change the private marker vocabulary"
+            );
+            assert_eq!(
+                marker.attribute_ns(contract::SOURCE_NS, "shapeRef"),
+                Some("native-object-7")
+            );
+            assert_eq!(marker.text, "\u{fffc}");
         }
     }
 

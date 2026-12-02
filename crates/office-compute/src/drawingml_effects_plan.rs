@@ -30,7 +30,7 @@ pub struct EffectNode {
     pub children: Vec<EffectNode>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Operation {
     pub kind: String,
     pub attributes: BTreeMap<String, Value>,

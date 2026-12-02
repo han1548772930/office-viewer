@@ -65,7 +65,7 @@ export async function applyDrawingMLEffectRaster(canvas: HTMLCanvasElement, grap
   try {
     const result = await client.submit({ kind: 'drawingmlEffects', layers: packed, params: { schemaVersion: 1, width, height,
       shapeWidth: options.width, shapeHeight: options.height, originX: options.originX, originY: options.originY,
-      ratioX: options.ratioX, ratioY: options.ratioY, layerCount: layers.length, sources, fills, graph: normalized } },
+      ratioX: options.ratioX, ratioY: options.ratioY, rotation: options.rotation ?? 0, layerCount: layers.length, sources, fills, graph: normalized } },
     { documentId, modelRevision: 0, ownership: 'transfer', signal: options.signal, priority: 'interactive',
       memoryBudgetBytes: Math.min(client.memoryBudgetBytes, Math.max(1, options.budget)) }).promise
     if (options.signal?.aborted || canvas.width !== width || canvas.height !== height || !client.isCurrent(result)) throw new DOMException('效果宿主已失效。', 'AbortError')
