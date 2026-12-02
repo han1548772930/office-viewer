@@ -47,16 +47,34 @@ fn plan(workbook: &WorkbookInput, chart: &ChartInput, index: usize, cells_used: 
     let specs = planning_specifications(&source, chart)?;
     let selected_category = chart.options.mapping.as_ref().and_then(|mapping| mapping.category_indexes.as_deref()).unwrap_or(&[]);
     let category_fields = if selected_category.is_empty() || native.plot == "stockChart" { vec![chart.category_field] } else { selected_category.to_vec() };
+    let series_categories = specs.iter().filter(|spec| spec.x_field.is_none()).filter_map(|spec| chart.series_to_category.get(&spec.field).map(|fields| (spec.field, fields.clone())))
+        .collect::<BTreeMap<_, _>>();
     let category_plot = !matches!(native.plot, "scatterChart" | "bubbleChart");
-    let multi_category = category_plot && category_fields.as_slice() != [chart.category_field];
+    let multi_category = category_plot && (category_fields.as_slice() != [chart.category_field] || series_categories.values().any(|fields| fields.len() > 1));
     let bubble = chart.options.mapping.as_ref().and_then(|mapping| mapping.bubble.as_ref());
     let grouped = chart.chart_type == "bubble" && bubble.is_some_and(|mapping| mapping.series_index.is_some());
     let zero = chart.options.invalid_value_strategy.as_deref() == Some("zero");
     let default_size = specs.iter().any(|spec| spec.kind.plot == "bubbleChart" && spec.size_field.is_none());
     let hidden_fields = view.fields.as_ref().is_some_and(|fields| fields.len() < source.field_count);
     let hidden_points = view.points.len() != source.point_count;
-    if !date_mode && !multi_category && !grouped && !zero && !default_size && !hidden_fields && !hidden_points { return Ok(None); }
+    if !date_mode && !multi_category && !grouped && !zero && !default_size && !hidden_fields && !hidden_points && !view.has_hidden_cells() { return Ok(None); }
     let visible = |field: usize| view.fields.as_ref().is_none_or(|fields| fields.contains(&field));
+    let source_point_visible = |field: usize, point: usize| visible(field) && view.cell_visible(field, point);
+    // The Y cache encodes every source role of that plotted point. X/size/error
+    // vectors can remain shared; a hidden role never becomes a zero-valued Y.
+    let plotted_point_visible = |field: usize, point: usize| {
+        if !source_point_visible(field, point) { return false; }
+        let mut owners = specs.iter().filter(|spec| spec.field == field).peekable();
+        owners.peek().is_none() || owners.any(|spec| {
+            let categories_visible = if let Some(x) = spec.x_field { source_point_visible(x, point) } else {
+                chart.series_to_category.get(&spec.field).unwrap_or(&category_fields).iter().all(|field| source_point_visible(*field, point))
+            };
+            categories_visible
+                && spec.size_field.is_none_or(|field| source_point_visible(field, point))
+                && (spec.kind.plot != "bubbleChart" || bubble.is_none_or(|mapping|
+                    [mapping.label_index, mapping.series_index].into_iter().flatten().all(|field| source_point_visible(field, point))))
+        })
+    };
     let mut primary = if category_plot { category_fields.clone() } else { Vec::new() };
     if native.plot == "stockChart" { primary.extend(specs.iter().map(|spec| spec.field)); }
     if native.plot == "bubbleChart" {
@@ -64,7 +82,7 @@ fn plan(workbook: &WorkbookInput, chart: &ChartInput, index: usize, cells_used: 
         if let Some(mapping) = bubble { primary.extend([mapping.label_index, mapping.series_index].into_iter().flatten()); }
     }
     for field in &primary { source.coordinates(chart, *field, None)?; }
-    let empty = view.points.is_empty() || primary.iter().any(|field| !visible(*field))
+    let mut empty = view.points.is_empty() || primary.iter().any(|field| !visible(*field))
         || specs.iter().all(|spec| !visible(spec.field) || spec.x_field.is_some_and(|field| !visible(field)));
     if date_mode && category_plot && category_fields.len() != 1 && !empty {
         return Err(ExportError::invalid("CHART_DATE_AXIS_CATEGORY: an elapsed-date category requires one unambiguous source date field"));
@@ -77,7 +95,8 @@ fn plan(workbook: &WorkbookInput, chart: &ChartInput, index: usize, cells_used: 
             if date_mode { date_fields.insert(field); } else { numeric_fields.insert((field, false)); }
         }
         if let Some(field) = spec.size_field { numeric_fields.insert((field, false)); }
-        for error in chart.options.error_bars.iter().filter(|error| error.series_index == spec.field && error.value_type == "cust") {
+        for error in chart.options.error_bars.iter().filter(|error| error.series_index == spec.field && error.value_type == "cust"
+            && error.series_name.as_deref().is_none_or(|name| spec.source_name.as_deref().is_none_or(|source| source == name))) {
             for field in [if error.kind == "minus" { None } else { error.plus_index }, if error.kind == "plus" { None } else { error.minus_index }].into_iter().flatten() {
                 source.coordinates(chart, field, None)?; numeric_fields.insert((field, false));
             }
@@ -98,6 +117,7 @@ fn plan(workbook: &WorkbookInput, chart: &ChartInput, index: usize, cells_used: 
         let mut group_ids = BTreeMap::<String, usize>::new();
         group_at_point.try_reserve(view.points.len()).map_err(|_| budget_error())?;
         for point in &view.points {
+            if !source_point_visible(series_field, *point) { group_at_point.push(usize::MAX); continue; }
             let (row, column) = source.coordinates(chart, series_field, Some(*point))?;
             let name = text(scalar(source.sheet, row, column));
             let group_index = if let Some(index) = group_ids.get(&name) { *index } else {
@@ -107,9 +127,11 @@ fn plan(workbook: &WorkbookInput, chart: &ChartInput, index: usize, cells_used: 
             group_at_point.push(group_index);
         }
     }
+    if grouped && groups.is_empty() { empty = true; }
     let vector_count = if empty { 0 } else {
         (if grouped { groups.len() } else { 1 }).checked_mul(numeric_fields.len() + date_fields.len() + usize::from(default_size))
-            .and_then(|count| count.checked_add(usize::from(category_plot))).ok_or_else(budget_error)?
+            .and_then(|count| count.checked_add(usize::from(category_plot)))
+            .and_then(|count| series_categories.values().try_fold(count, |count, fields| count.checked_add(fields.len()))).ok_or_else(budget_error)?
     };
     let columns = vector_count.checked_add(1).filter(|columns| *columns <= 16_384).ok_or_else(budget_error)?;
     let cell_count = (view.points.len() + 1).checked_mul(vector_count).and_then(|count| count.checked_add(1)).ok_or_else(budget_error)?;
@@ -127,16 +149,17 @@ fn plan(workbook: &WorkbookInput, chart: &ChartInput, index: usize, cells_used: 
             let field = category_fields[0];
             let vector = formula_vector(&view.points, &name, column, "Date", &mut cells, text_used, |_output_index, point| {
                 let (row, source_column) = source.coordinates(chart, field, Some(point))?;
+                if !source_point_visible(field, point) { return Ok(("NA()".into(), None)); }
                 let parsed = dates::read(scalar(source.sheet, row, source_column), workbook.date1904)?;
                 Ok((dates::expression(&source_ref(&source, row, source_column), parsed, workbook.date1904), parsed.map(|date| date.serial)))
             })?;
             let mut values = Vec::new(); values.try_reserve(view.points.len()).map_err(|_| budget_error())?;
             for point in &view.points {
                 let (row, source_column) = source.coordinates(chart, field, Some(*point))?;
-                let value = text(scalar(source.sheet, row, source_column));
+                let value = if source_point_visible(field, *point) { text(scalar(source.sheet, row, source_column)) } else { String::new() };
                 add_value_text_budget(text_used, &value)?; values.push(value);
             }
-            bindings.category = Some(NativeCategory { formula: vector.formula, values, dates: Some(vector.values) });
+            bindings.category = Some(NativeCategory { formula: vector.formula, values, dates: Some(vector.values), levels: None });
         } else {
         let mut values = Vec::new(); values.try_reserve(view.points.len()).map_err(|_| budget_error())?;
         cells.insert(format!("0:{column}"), json!({"value":"Category","dataType":"string"}));
@@ -144,23 +167,60 @@ fn plan(workbook: &WorkbookInput, chart: &ChartInput, index: usize, cells_used: 
         for (output_index, point) in view.points.iter().enumerate() {
             let mut parts = Vec::new();
             let mut labels = Vec::new();
+            let point_visible = category_fields.iter().all(|field| source_point_visible(*field, *point));
             for field in &category_fields {
                 let (row, source_column) = source.coordinates(chart, *field, Some(*point))?;
                 let value = scalar(source.sheet, row, source_column);
                 numeric_categories |= value.is_some_and(Value::is_number);
-                labels.push(text(value)); parts.push(string_expression(&source_ref(&source, row, source_column)));
+                labels.push(if point_visible { text(value) } else { String::new() }); parts.push(string_expression(&source_ref(&source, row, source_column)));
             }
             let value = labels.join(" / ");
-            let formula = parts.join("&\" / \"&");
+            let formula = if point_visible { parts.join("&\" / \"&") } else { "NA()".into() };
             add_text_budget(text_used, formula.len())?;
             add_value_text_budget(text_used, &value)?;
             values.push(value.clone());
-            cells.insert(format!("{}:{column}", output_index + 1), json!({"formula":formula,"value":value,"dataType":"string","cachedDataType":"string"}));
+            cells.insert(format!("{}:{column}", output_index + 1), if point_visible { json!({"formula":formula,"value":value,"dataType":"string","cachedDataType":"string"}) }
+                else { json!({"formula":formula,"value":"#N/A","dataType":"error","cachedDataType":"error"}) });
         }
-        bindings.category = Some(NativeCategory { formula: chart_range_formula(&name, 1, column, view.points.len() as u32, column), values, dates: None });
+        bindings.category = Some(NativeCategory { formula: chart_range_formula(&name, 1, column, view.points.len() as u32, column), values, dates: None, levels: None });
         if numeric_categories { diagnostics.push(ExportWarning::new("CHART_CATEGORY_TEXT_NATIVE_FORMAT", format!("Chart {} joins numeric category labels with Office's current text conversion; the exact authored field order is retained", chart.id))); }
         }
         column += 1;
+    }
+    if !empty {
+        for (field, categories) in series_categories {
+            if categories.is_empty() || date_mode && categories.len() != 1 { return Err(ExportError::invalid("native series requires its unambiguous category fields")); }
+            let first_column = column; let mut levels = Vec::new(); let mut date_values = None;
+            for category in categories {
+                source.coordinates(chart, category, None)?;
+                let mut values = Vec::new();
+                cells.insert(format!("0:{column}"), json!({"value":format!("Category {field}.{category}"),"dataType":"string"}));
+                if date_mode {
+                    let vector = formula_vector(&view.points, &name, column, "Date", &mut cells, text_used, |_output_index, point| {
+                        let (row, source_column) = source.coordinates(chart, category, Some(point))?;
+                        if !plotted_point_visible(field, point) || !source_point_visible(category, point) { return Ok(("NA()".into(), None)); }
+                        let parsed = dates::read(scalar(source.sheet, row, source_column), workbook.date1904)?;
+                        Ok((dates::expression(&source_ref(&source, row, source_column), parsed, workbook.date1904), parsed.map(|date| date.serial)))
+                    })?;
+                    date_values = Some(vector.values);
+                }
+                for (output_index, point) in view.points.iter().enumerate() {
+                    let (row, source_column) = source.coordinates(chart, category, Some(*point))?;
+                    let point_visible = plotted_point_visible(field, *point) && source_point_visible(category, *point);
+                    let value = if point_visible { text(scalar(source.sheet, row, source_column)) } else { String::new() }; add_value_text_budget(text_used, &value)?;
+                    if !date_mode {
+                        let formula = if point_visible { string_expression(&source_ref(&source, row, source_column)) } else { "NA()".into() }; add_text_budget(text_used, formula.len())?;
+                        cells.insert(format!("{}:{column}", output_index + 1), if point_visible { json!({"formula":formula,"value":value,"dataType":"string","cachedDataType":"string"}) }
+                            else { json!({"formula":formula,"value":"#N/A","dataType":"error","cachedDataType":"error"}) });
+                    }
+                    values.push(value);
+                }
+                levels.push(values); column += 1;
+            }
+            let values = (0..view.points.len()).map(|row| levels.iter().map(|level| level[row].as_str()).collect::<Vec<_>>().join(" / ")).collect();
+            bindings.series_categories.insert(field, NativeCategory { formula: chart_range_formula(&name, 1, first_column, view.points.len() as u32, column - 1),
+                values, dates: date_values, levels: (levels.len() > 1).then_some(levels) });
+        }
     }
     if grouped && !empty {
         let mapping = bubble.ok_or_else(|| ExportError::invalid("bubble mapping is missing"))?;
@@ -173,11 +233,11 @@ fn plan(workbook: &WorkbookInput, chart: &ChartInput, index: usize, cells_used: 
                     let (row, source_column) = source.coordinates(chart, *field, Some(point))?;
                     let (group_row, group_column) = source.coordinates(chart, series_field, Some(point))?;
                     let group_reference = source_ref(&source, group_row, group_column);
-                    let active = group_at_point[output_index] == group_index && visible(*field);
+                    let active = group_at_point[output_index] == group_index && plotted_point_visible(*field, point);
                     let value = if active { numeric(scalar(source.sheet, row, source_column)).or(if *as_zero { Some(0.0) } else { None }) } else { None };
                     let matching = group_expression(&group_reference, &key_cell, &group_name);
                     let numeric = numeric_expression(&source_ref(&source, row, source_column), *as_zero);
-                    Ok((if visible(*field) { format!("IF({matching},{numeric},NA())") } else { "NA()".into() }, value))
+                    Ok((if plotted_point_visible(*field, point) { format!("IF({matching},{numeric},NA())") } else { "NA()".into() }, value))
                 })?;
                 vectors.insert((*field, *as_zero), vector);
                 column += 1;
@@ -186,6 +246,7 @@ fn plan(workbook: &WorkbookInput, chart: &ChartInput, index: usize, cells_used: 
             for field in &date_fields {
                 let vector = formula_vector(&view.points, &name, column, &group_name, &mut cells, text_used, |output_index, point| {
                     let (row, source_column) = source.coordinates(chart, *field, Some(point))?;
+                    if !source_point_visible(*field, point) { return Ok(("NA()".into(), None)); }
                     let (group_row, group_column) = source.coordinates(chart, series_field, Some(point))?;
                     let parsed = dates::read(scalar(source.sheet, row, source_column), workbook.date1904)?;
                     let matching = group_expression(&source_ref(&source, group_row, group_column), &key_cell, &group_name);
@@ -197,6 +258,7 @@ fn plan(workbook: &WorkbookInput, chart: &ChartInput, index: usize, cells_used: 
             let size = if default_size {
                 let vector = formula_vector(&view.points, &name, column, &group_name, &mut cells, text_used, |output_index, point| {
                     let (row, source_column) = source.coordinates(chart, series_field, Some(point))?;
+                    if !plotted_point_visible(mapping.y_index, point) { return Ok(("NA()".into(), None)); }
                     Ok((format!("IF({},1,NA())", group_expression(&source_ref(&source, row, source_column), &key_cell, &group_name)),
                         (group_at_point[output_index] == group_index).then_some(1.0)))
                 })?;
@@ -210,8 +272,9 @@ fn plan(workbook: &WorkbookInput, chart: &ChartInput, index: usize, cells_used: 
             let (_, header) = source.header(chart, *field)?;
             let vector = formula_vector(&view.points, &name, column, &header, &mut cells, text_used, |_output_index, point| {
                 let (row, source_column) = source.coordinates(chart, *field, Some(point))?;
-                let value = if visible(*field) { numeric(scalar(source.sheet, row, source_column)).or(if *as_zero { Some(0.0) } else { None }) } else { None };
-                Ok((if visible(*field) { numeric_expression(&source_ref(&source, row, source_column), *as_zero) } else { "NA()".into() }, value))
+                let point_visible = plotted_point_visible(*field, point);
+                let value = if point_visible { numeric(scalar(source.sheet, row, source_column)).or(if *as_zero { Some(0.0) } else { None }) } else { None };
+                Ok((if point_visible { numeric_expression(&source_ref(&source, row, source_column), *as_zero) } else { "NA()".into() }, value))
             })?;
             bindings.vectors.insert((*field, *as_zero), vector); column += 1;
         }
@@ -219,12 +282,14 @@ fn plan(workbook: &WorkbookInput, chart: &ChartInput, index: usize, cells_used: 
             let (_, header) = source.header(chart, *field)?;
             let vector = formula_vector(&view.points, &name, column, &header, &mut cells, text_used, |_output_index, point| {
                 let (row, source_column) = source.coordinates(chart, *field, Some(point))?;
+                if !source_point_visible(*field, point) { return Ok(("NA()".into(), None)); }
                 let parsed = dates::read(scalar(source.sheet, row, source_column), workbook.date1904)?;
                 Ok((dates::expression(&source_ref(&source, row, source_column), parsed, workbook.date1904), parsed.map(|date| date.serial)))
             })?;
             bindings.date_vectors.insert(*field, vector); column += 1;
         }
-        if default_size { bindings.default_size = Some(formula_vector(&view.points, &name, column, "Size", &mut cells, text_used, |_output_index, _point| Ok(("1".into(), Some(1.0))))?); }
+        if default_size { bindings.default_size = Some(formula_vector(&view.points, &name, column, "Size", &mut cells, text_used, |_output_index, point|
+            Ok(if specs.iter().any(|spec| spec.kind.plot == "bubbleChart" && plotted_point_visible(spec.field, point)) { ("1".into(), Some(1.0)) } else { ("NA()".into(), None) }))?); }
     }
     if date_mode && !empty {
         let valid_date = bindings.category.as_ref().and_then(|category| category.dates.as_ref()).is_some_and(|values| values.iter().any(Option::is_some))

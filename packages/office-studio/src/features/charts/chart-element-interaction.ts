@@ -177,7 +177,8 @@ export function chartCanvasNativeElementRuntime(data: ChartData, chart: ChartRen
     if (!option) continue
     const count = Array.isArray(option) ? option.length : 1
     for (let index = 0; index < count; index++) result.axes.push({ component, index,
-      axisId: index === 1 ? 'rightYAxis' : component === 'xAxis' ? horizontal ? 'yAxis' : 'xAxis' : horizontal ? 'xAxis' : 'yAxis' })
+      axisId: index === 1 ? (component === 'xAxis') !== horizontal ? 'rightXAxis' : 'rightYAxis'
+        : component === 'xAxis' ? horizontal ? 'yAxis' : 'xAxis' : horizontal ? 'xAxis' : 'yAxis' })
   }
   return result
 }
@@ -200,7 +201,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 function index(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 }
-function axisId(value: unknown): value is ChartEditPanelAxis { return value === 'xAxis' || value === 'yAxis' || value === 'rightYAxis' }
+function axisId(value: unknown): value is ChartEditPanelAxis { return value === 'xAxis' || value === 'yAxis' || value === 'rightYAxis' || value === 'rightXAxis' }
 function readChartCanvasSeriesBinding(source: unknown): ChartCanvasSeriesBinding | undefined {
   if (!record(source) || !index(source.field) || source.field > 1_048_575 || !index(source.sourcePosition)
     || typeof source.sourceName !== 'string' || typeof source.seriesId !== 'string') return undefined
@@ -291,7 +292,7 @@ export function chartCanvasElementRoute(element: ChartCanvasElement, type?: Char
     return { tab: 'style', section: 'pieStyle', focus: { kind: target.kind === 'pieAggregateStyle' ? 'pieAggregate' : 'pieConnector' } }
   }
   if (element.kind === 'axisTitle') return resolveChartEditPanelRoute({ scope: 'axisTitle', axisId: element.axisId,
-    titleKey: element.axisId === 'xAxis' ? 'xAxisTitle' : element.axisId === 'yAxis' ? 'yAxisTitle' : 'rightYAxisTitle' })!
+    titleKey: element.axisId === 'xAxis' ? 'xAxisTitle' : element.axisId === 'yAxis' ? 'yAxisTitle' : element.axisId === 'rightXAxis' ? 'rightXAxisTitle' : 'rightYAxisTitle' })!
   if (element.kind === 'axis' || element.kind === 'gridLine' || element.kind === 'tick') return resolveChartEditPanelRoute({ scope: element.kind, axisId: element.axisId })!
   if (element.kind === 'legend') return { tab: 'style', section: 'legend' }
   if (element.kind === 'dataLabel' && type && resolveChartType(type).family === 'pie') return { tab: 'style', section: 'pieStyle' }

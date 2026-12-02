@@ -106,6 +106,7 @@ export interface SheetRibbonState {
   filterCanToggle?: boolean
   fontFamily: string | null
   fontSize: number | null
+  fontScript?: import('../../domain/model.ts').SheetFontScript | null
   numberFormat: string | null
   numberFormatPattern?: string | null
   region?: string
@@ -300,6 +301,12 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           mark('sheet.command.toggle-italic', '斜体', Italic, state.italic, 2, 'Ctrl+I'),
           mark('sheet.command.toggle-underline', '下划线', Underline, state.underline, 3, 'Ctrl+U'),
           mark('sheet.command.toggle-strike', '删除线', Strikethrough, state.strike, 4, 'Ctrl+Shift+X'),
+          { id: 'sheet.menu.font-script', type: 'menu', title: '上下标', icon: TextCursor, disabled: fontDisabled, hidden: state.drawingFocused,
+            gridLayout: { row: 2, column: 8 }, children: [
+              button('sheet.command.toggle-superscript', '上标', { activated: state.fontScript === 'superscript', disabled: fontDisabled }),
+              button('sheet.command.toggle-subscript', '下标', { activated: state.fontScript === 'subscript', disabled: fontDisabled }),
+              button('sheet.command.set-font-script', '普通基线', { params: 'baseline', activated: state.fontScript === 'baseline', disabled: fontDisabled }),
+            ] },
           palette('sheet.menu.text-color', '文字颜色', 'color', Palette, 7),
           palette('sheet.menu.fill', '填充颜色', 'background', PaintBucket, 6),
           { id: 'sheet.menu.borders', type: 'split', commandId: 'sheet.command.set-borders', title: '边框', icon: borderIcon, params: state.borderPreset ?? 'all', hidden: state.drawingFocused, disabled: borderDisabled, gridLayout: { row: 2, column: 5 },

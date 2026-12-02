@@ -1,5 +1,6 @@
 import type { PivotFieldModel, PivotTableOptions, PivotValuePosition } from '../../../domain/model.ts'
 import type { PivotAxisGroup } from './pivot-axis-state.ts'
+import { consumePivotCalculation, PIVOT_PLAN_CHUNK, type PivotCalculationSteps } from './pivot-calculation-scheduler.ts'
 
 export interface PivotValuesPositionState { position: PivotValuePosition; index: number }
 type FieldOrder = Pick<PivotFieldModel, 'id' | 'area' | 'position'>
@@ -68,16 +69,23 @@ export function retainPivotValuesIndexAfterRemoval(pivot: {
 export function expandPivotValuesAxis<T extends { group: Pick<PivotAxisGroup, 'values'> | null }>(
   axis: readonly T[], fields: readonly Pick<PivotFieldModel, 'id'>[], index: number,
 ): Array<T & { valueFieldId: string }> {
+  return consumePivotCalculation(expandPivotValuesAxisSteps(axis, fields, index))
+}
+export function* expandPivotValuesAxisSteps<T extends { group: Pick<PivotAxisGroup, 'values'> | null }>(
+  axis: readonly T[], fields: readonly Pick<PivotFieldModel, 'id'>[], index: number,
+): PivotCalculationSteps<Array<T & { valueFieldId: string }>> {
   if (!Number.isSafeInteger(index) || index < 0) throw new RangeError('Invalid pivot value layout index')
   const result: Array<T & { valueFieldId: string }> = []
+  let work = 0
   const scope = (entry: T): string => index === 0 ? 'root'
     : entry.group ? JSON.stringify(entry.group.values.slice(0, index)) : 'grand-total'
   for (let start = 0; start < axis.length;) {
     let end = start + 1
     const key = scope(axis[start]!)
-    while (end < axis.length && scope(axis[end]!) === key) end++
+    while (end < axis.length && scope(axis[end]!) === key) { end++; if (++work % PIVOT_PLAN_CHUNK === 0) yield }
     for (const field of fields) for (let item = start; item < end; item++) {
       result.push({ ...axis[item]!, valueFieldId: field.id })
+      if (++work % PIVOT_PLAN_CHUNK === 0) yield
     }
     start = end
   }

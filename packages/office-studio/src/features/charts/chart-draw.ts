@@ -12,7 +12,8 @@ import {
   chartArc, chartAxisRatio, chartAxisTicks, chartCircle, chartColorOpacity, chartFilledMarkBorder, chartFont, chartLabelText, chartLine,
   chartPolar, chartPolygon, chartRect, chartSymbol, formatChartNumber, type ChartVector,
 } from './chart-geometry'
-import { chartPalette, chartSeriesStyle, definedChartStyleFields } from './chart-options'
+import { chartMarkerBorder, chartPalette, chartSeriesStyle, definedChartStyleFields } from './chart-options'
+import { chartAxisBandBoundaries, chartAxisGridLine, chartAxisSplitAreas } from './chart-axis-bands'
 import { chart3DScene } from './chart-3d'
 import { chartFunnelLayout, chartGaugeTiles, chartPieLayout } from './chart-pie-layout'
 import { chartPieAggregateStyle, chartPieConnector, chartPieSliceStyle, isChartCompoundPie } from './chart-pie'
@@ -20,8 +21,9 @@ import { chartGaugeAxisLabelAlignment, chartGaugeAxisLabelRadius, chartGaugeColo
 import { chartRadarAxisLabel, chartRadarAxisLine, chartRadarGeometry } from './chart-radar'
 import { chartBoxplotGeometry, chartBoxplotOutliers, chartBoxplotOutlierStyle, chartBoxplotStyle } from './chart-boxplot'
 import { chartRectangularAxisTitleCommands } from './chart-axis-title'
-import { chartDateCoordinate } from './chart-date-axis'
+import { chartDateAxisLabel, chartDateCoordinate } from './chart-date-axis'
 import { chartDateAxisCommands } from './chart-date-axis-draw'
+import { chartXAxisSelection } from './chart-x-axis'
 import { chartFillPatternPaint } from './chart-fill-pattern'
 import { chartSeriesGradientBounds, createChartMarkGradient } from './chart-gradient'
 import { CHART_PARETO_CUMULATIVE_NAME, chartParetoBarStyle, chartParetoCumulativeMarkerStyle, chartParetoCumulativePointStyle, chartParetoCumulativeStyle, chartParetoValuePercentages } from './chart-pareto'
@@ -71,7 +73,7 @@ export function drawDerivedChartData(derived: ChartDerivedData, chart: ChartRend
       text: data.hierarchyDiagnostic ?? data.graph?.diagnostic ?? '暂无可绘制数据', font: chartFont(chart.options?.appearance?.font, 11), color: textColor, align: 'center', baseline: 'middle', maxWidth: layout.plot.width })
     return normalizeChartCommands(commands)
   }
-  if (descriptor.threeD) {
+  if (descriptor.threeD || layout.series.some(series => series.threeD)) {
     for (const command of chart3DScene(data, chart, layout, textColor, palette).commands) commands.push(command)
     drawPointLabels(commands, data, chart, layout, textColor, palette)
   } else if (descriptor.family === 'pie') drawPie(commands, data, chart, layout, textColor, palette)
@@ -132,6 +134,19 @@ function drawAxes(commands: DrawCommand[], data: ChartData, chart: ChartRenderIn
   const { plot } = layout, horizontal = layout.horizontal, descriptor = resolveChartType(chart.type), numericX = layout.xMin !== undefined
   const gridColor = theme.splitLineColor ?? '#e5e7eb', axisColor = theme.axisColor ?? '#64748b'
   const yAxis = chart.yAxis, xAxis = chart.xAxis
+  const valueTicks = chartAxisTicks(layout.min, layout.max, yAxis)
+  const baseTicks = numericX ? layout.dateAxis ? (layout.dateTicks ?? []).map(tick => tick.value) : chartAxisTicks(layout.xMin!, layout.xMax!, xAxis) : []
+  commands.push(...chartAxisSplitAreas(yAxis, valueTicks.map(value => { const ratio = chartAxisRatio(value, layout.min, layout.max, yAxis); return horizontal ? ratio : 1 - ratio }), plot, horizontal ? 'x' : 'y'))
+  const baseBoundaries = numericX ? baseTicks.map(value => chartAxisRatio(value, layout.xMin!, layout.xMax!, xAxis))
+    : Array.from({ length: layout.categories.length + 1 }, (_value, index) => index / Math.max(1, layout.categories.length))
+  commands.push(...chartAxisSplitAreas(xAxis, baseBoundaries, plot, horizontal ? 'y' : 'x'))
+  if (layout.rightMin !== undefined && layout.rightMax !== undefined) {
+    const axis = chart.options?.rightYAxis ?? { scaleType: 'linear' }
+    commands.push(...chartAxisSplitAreas(axis, chartAxisTicks(layout.rightMin, layout.rightMax, axis).map(value => {
+      const ratio = chartAxisRatio(value, layout.rightMin!, layout.rightMax!, axis)
+      return horizontal ? ratio : 1 - ratio
+    }), plot, horizontal ? 'x' : 'y'))
+  }
   const line = (axisId: ChartEditPanelAxis, kind: 'axis' | 'gridLine' | 'tick', start: ChartVector, end: ChartVector,
     style: ChartLineOptions | undefined, color: string, clip?: RenderRect): void => {
     const first = commands.length
@@ -139,10 +154,10 @@ function drawAxes(commands: DrawCommand[], data: ChartData, chart: ChartRenderIn
     tagChartCanvasElementCommands(commands, first, kind === 'axis' ? { kind, axisId, part: 'line' } : { kind, axisId })
   }
   const label = (axisId: ChartEditPanelAxis, command: TextCommand): void => { commands.push(withChartCanvasElement(command, { kind: 'axis', axisId, part: 'label' })) }
-  for (const value of chartAxisTicks(layout.min, layout.max, yAxis)) {
+  for (const [tickIndex, value] of valueTicks.entries()) {
     const ratio = chartAxisRatio(value, layout.min, layout.max, yAxis), coordinate = horizontal ? plot.x + ratio * plot.width : plot.y + (1 - ratio) * plot.height
     const start = horizontal ? { x: coordinate, y: plot.y } : { x: plot.x, y: coordinate }, end = horizontal ? { x: coordinate, y: plot.y + plot.height } : { x: plot.x + plot.width, y: coordinate }
-    line('yAxis', 'gridLine', start, end, yAxis.gridLine, gridColor, plot)
+    line('yAxis', 'gridLine', start, end, chartAxisGridLine(yAxis, tickIndex), gridColor, plot)
     if (yAxis.label?.visible !== false) label('yAxis', { kind: 'text', x: horizontal ? coordinate : plot.x - 8, y: horizontal ? plot.y + plot.height + 14 : coordinate,
       text: `${formatChartNumber(value, yAxis.format)}${descriptor.percent && !yAxis.format ? '%' : ''}`, font: chartFont({ ...chart.options?.appearance?.font, ...yAxis.label }, 10), color: yAxis.label?.color ?? color,
       align: horizontal ? 'center' : 'right', baseline: 'middle', rotation: yAxis.label?.rotate })
@@ -158,11 +173,37 @@ function drawAxes(commands: DrawCommand[], data: ChartData, chart: ChartRenderIn
   line('yAxis', 'axis', horizontal ? { x: plot.x, y: plot.y + plot.height } : { x: plot.x, y: plot.y },
     horizontal ? { x: plot.x + plot.width, y: plot.y + plot.height } : { x: plot.x, y: plot.y + plot.height }, yAxis.line, axisColor)
   const categories = layout.categories
+  if (layout.secondaryXMin !== undefined && layout.secondaryXMax !== undefined) {
+    const axis = chart.options?.rightXAxis ?? { scaleType: 'linear' }, labels = layout.secondaryXCategories ?? categories
+    const ticks = layout.secondaryDateAxis ? (layout.secondaryDateTicks ?? []).map(tick => ({ value: tick.value, serial: tick.serial }))
+      : layout.secondaryXNumeric ? chartAxisTicks(layout.secondaryXMin, layout.secondaryXMax, axis).map(value => ({ value, serial: undefined }))
+        : labels.map((_label, value) => ({ value, serial: undefined }))
+    line('rightXAxis', 'axis', horizontal ? { x: plot.x + plot.width, y: plot.y } : { x: plot.x, y: plot.y },
+      { x: plot.x + plot.width, y: horizontal ? plot.y + plot.height : plot.y }, axis.line, axisColor)
+    const ratios = ticks.map(({ value }) => layout.secondaryXNumeric ? chartAxisRatio(value, layout.secondaryXMin!, layout.secondaryXMax!, axis)
+      : axis.reverse ? 1 - (value + 0.5) / Math.max(1, labels.length) : (value + 0.5) / Math.max(1, labels.length))
+    commands.push(...chartAxisSplitAreas(axis, ratios, plot, horizontal ? 'y' : 'x'))
+    for (const [index, { value, serial }] of ticks.entries()) {
+      const ratio = ratios[index]!, point = horizontal ? { x: plot.x + plot.width, y: plot.y + ratio * plot.height } : { x: plot.x + ratio * plot.width, y: plot.y }
+      if (axis.gridLine?.visible) line('rightXAxis', 'gridLine', point,
+        horizontal ? { x: plot.x, y: point.y } : { x: point.x, y: plot.y + plot.height }, chartAxisGridLine(axis, index), gridColor, plot)
+      if (axis.tick?.visible) {
+        const length = (axis.tick.length ?? 4) * (axis.tick.position === 'inside' ? -1 : 1)
+        line('rightXAxis', 'tick', point, { x: point.x + (horizontal ? length : 0), y: point.y - (horizontal ? 0 : length) }, axis.tick, axisColor)
+      }
+      const text = serial !== undefined ? chartDateAxisLabel(serial, axis, layout.date1904,
+        (layout.secondaryDateSourceMax ?? 1) - (layout.secondaryDateSourceMin ?? 0))
+        : layout.secondaryXNumeric ? formatChartNumber(value, axis.format) : labels[value] ?? ''
+      if (axis.label?.visible !== false) label('rightXAxis', { kind: 'text', x: point.x + (horizontal ? 8 : 0), y: point.y - (horizontal ? 0 : 12), text,
+        font: chartFont({ ...chart.options?.appearance?.font, ...axis.label }, 10), color: axis.label?.color ?? color,
+        align: horizontal ? 'left' : 'center', baseline: 'middle', rotation: axis.label?.rotate, clip: layout.frame })
+    }
+  }
   const pivotAxis = pivotChartCategoryAxis(data, chart, layout.frame, plot, color)
   if (layout.dateAxis) commands.push(...chartDateAxisCommands(chart, layout, color, theme))
-  else if (numericX) for (const value of chartAxisTicks(layout.xMin!, layout.xMax!, xAxis)) {
+  else if (numericX) for (const [tickIndex, value] of baseTicks.entries()) {
     const ratio = chartAxisRatio(value, layout.xMin!, layout.xMax!, xAxis), coordinate = horizontal ? plot.y + ratio * plot.height : plot.x + ratio * plot.width
-    line('xAxis', 'gridLine', horizontal ? { x: plot.x, y: coordinate } : { x: coordinate, y: plot.y }, horizontal ? { x: plot.x + plot.width, y: coordinate } : { x: coordinate, y: plot.y + plot.height }, xAxis.gridLine, gridColor, plot)
+    line('xAxis', 'gridLine', horizontal ? { x: plot.x, y: coordinate } : { x: coordinate, y: plot.y }, horizontal ? { x: plot.x + plot.width, y: coordinate } : { x: coordinate, y: plot.y + plot.height }, chartAxisGridLine(xAxis, tickIndex), gridColor, plot)
     if (xAxis.label?.visible !== false) label('xAxis', { kind: 'text', x: horizontal ? plot.x - 8 : coordinate, y: horizontal ? coordinate : plot.y + plot.height + 14,
       text: formatChartNumber(value, xAxis.format),
       font: chartFont({ ...definedChartStyleFields(chart.options?.appearance?.font), ...definedChartStyleFields(xAxis.label) }, 10), color: xAxis.label?.color ?? color, align: horizontal ? 'right' : 'center', baseline: 'middle', rotation: xAxis.label?.rotate })
@@ -175,7 +216,7 @@ function drawAxes(commands: DrawCommand[], data: ChartData, chart: ChartRenderIn
     const ratio = xAxis.reverse ? 1 - (index + 0.5) / Math.max(1, categories.length) : (index + 0.5) / Math.max(1, categories.length)
     const coordinate = horizontal ? plot.y + ratio * plot.height : plot.x + ratio * plot.width
     if (xAxis.gridLine?.visible) line('xAxis', 'gridLine', horizontal ? { x: plot.x, y: coordinate } : { x: coordinate, y: plot.y },
-      horizontal ? { x: plot.x + plot.width, y: coordinate } : { x: coordinate, y: plot.y + plot.height }, xAxis.gridLine, gridColor, plot)
+      horizontal ? { x: plot.x + plot.width, y: coordinate } : { x: coordinate, y: plot.y + plot.height }, chartAxisGridLine(xAxis, index), gridColor, plot)
     if (xAxis.tick?.visible) {
       const length = (xAxis.tick.length ?? 4) * (xAxis.tick.position === 'inside' ? -1 : 1)
       const start = horizontal ? { x: plot.x + zero * plot.width, y: coordinate } : { x: coordinate, y: plot.y + (1 - zero) * plot.height }
@@ -190,10 +231,10 @@ function drawAxes(commands: DrawCommand[], data: ChartData, chart: ChartRenderIn
     const axis = chart.options?.rightYAxis ?? { scaleType: 'linear' }
     line('rightYAxis', 'axis', horizontal ? { x: plot.x, y: plot.y } : { x: plot.x + plot.width, y: plot.y },
       { x: plot.x + plot.width, y: horizontal ? plot.y : plot.y + plot.height }, axis.line, axisColor)
-    for (const value of chartAxisTicks(layout.rightMin, layout.rightMax, axis)) {
+    for (const [tickIndex, value] of chartAxisTicks(layout.rightMin, layout.rightMax, axis).entries()) {
       const ratio = chartAxisRatio(value, layout.rightMin, layout.rightMax, axis)
       const point = horizontal ? { x: plot.x + ratio * plot.width, y: plot.y } : { x: plot.x + plot.width, y: plot.y + (1 - ratio) * plot.height }
-      if (axis.gridLine?.visible) line('rightYAxis', 'gridLine', point, horizontal ? { x: point.x, y: plot.y + plot.height } : { x: plot.x, y: point.y }, axis.gridLine, gridColor, plot)
+      if (axis.gridLine?.visible) line('rightYAxis', 'gridLine', point, horizontal ? { x: point.x, y: plot.y + plot.height } : { x: plot.x, y: point.y }, chartAxisGridLine(axis, tickIndex), gridColor, plot)
       if (axis.tick?.visible) {
         const length = (axis.tick.length ?? 4) * (axis.tick.position === 'inside' ? -1 : 1)
         line('rightYAxis', 'tick', point, { x: point.x + (horizontal ? 0 : length), y: point.y - (horizontal ? length : 0) }, axis.tick, axisColor)
@@ -210,7 +251,7 @@ function drawCartesian(commands: DrawCommand[], data: ChartData, chart: ChartRen
   const bindings = chart.type === 'pareto' ? [] : chartCanvasSeriesBindings(data, chart.options)
   const { plot } = layout, horizontal = layout.horizontal, categoryStep = layout.categoryBandwidth ?? (horizontal ? plot.height : plot.width) / Math.max(1, layout.categories.length)
   const bars = layout.series.filter(series => series.points.length && (series.type === 'column' || series.type === 'bar'))
-  const barGroups = [...new Set(bars.map(series => series.stacked ? `stack:${series.rightAxis ? 'right' : 'left'}` : `field:${series.field}`))]
+  const barGroups = [...new Set(bars.map(series => series.stacked ? `stack:${series.rightAxis ? 'right' : 'left'}:${series.type}:${series.percent}:${series.threeD}` : `field:${series.field}`))]
   const gap = chart.type === 'histogram' ? chartHistogramBinGap(chart.options?.histogram) : (chart.options?.bar?.gapWidth ?? 150) / 100
   const groupWidth = categoryStep * (chart.type === 'histogram' ? 1 - gap : 1 / (1 + gap)), overlap = (chart.options?.bar?.overlap ?? 0) / 100
   const barWidth = groupWidth / Math.max(1, barGroups.length - (barGroups.length - 1) * overlap)
@@ -224,7 +265,7 @@ function drawCartesian(commands: DrawCommand[], data: ChartData, chart: ChartRen
     const axis = series.rightAxis ? chart.options?.rightYAxis ?? { scaleType: 'linear' } : chart.yAxis
     const isBar = series.type === 'column' || series.type === 'bar' || chart.type === 'histogram' || chart.type === 'pareto'
     if (isBar) {
-      const group = series.stacked ? `stack:${series.rightAxis ? 'right' : 'left'}` : `field:${field}`, groupIndex = Math.max(0, barGroups.indexOf(group))
+      const group = series.stacked ? `stack:${series.rightAxis ? 'right' : 'left'}:${series.type}:${series.percent}:${series.threeD}` : `field:${field}`, groupIndex = Math.max(0, barGroups.indexOf(group))
       for (const point of series.points) {
         const first = commands.length
         const pointStyle = chartPointStyle(style, point.categoryIndex, chart.type), color = chartColorOpacity(pointStyle.color ?? series.color, pointStyle.fillOpacity ?? 1)
@@ -238,13 +279,13 @@ function drawCartesian(commands: DrawCommand[], data: ChartData, chart: ChartRen
       }
       return
     }
-    if (chart.type === 'scatter' || chart.type === 'bubble') {
+    if (series.type === 'scatter' || chart.type === 'scatter' || chart.type === 'bubble') {
       for (const point of series.points) {
         const first = commands.length
         const pointStyle = chartPointStyle(style, point.categoryIndex, chart.type)
         const size = chart.type === 'bubble' ? chartBubblePointSize(pointStyle, point.size ?? 0, maxBubbleSize, chart.options, Math.min(plot.width, plot.height)) : pointStyle.point?.size ?? 8
         if (chart.type === 'bubble' && (point.size === undefined || point.size <= 0)) continue
-        chartSymbol(commands, point, size, chartColorOpacity(pointStyle.point?.color ?? pointStyle.color ?? series.color, pointStyle.fillOpacity ?? 1), pointStyle.point?.shape ?? 'circle', pointStyle.border, plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1))
+        chartSymbol(commands, point, size, chartColorOpacity(pointStyle.point?.color ?? pointStyle.color ?? series.color, pointStyle.fillOpacity ?? 1), pointStyle.point?.shape ?? 'circle', chartMarkerBorder(pointStyle), plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1))
         tagChartCanvasElementCommands(commands, first, pointElement(point.categoryIndex))
       }
       return
@@ -288,7 +329,7 @@ function drawCartesian(commands: DrawCommand[], data: ChartData, chart: ChartRen
       const pointStyle = chartPointStyle(style, point.categoryIndex, chart.type)
       const color = pointStyle.point?.color ?? pointStyle.color ?? series.color
       const gradient = createChartMarkGradient(chart, { ...pointStyle, color: isChartLinearGradient(pointStyle.color) ? pointStyle.color : color }, 'line', { reverse: axis.reverse, symbol: true }, plot)
-      chartSymbol(commands, point, pointStyle.point?.size ?? 6, chartColorOpacity(color, pointStyle.fillOpacity ?? 1), pointStyle.point?.shape ?? 'circle', pointStyle.border, plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1), gradient)
+      chartSymbol(commands, point, pointStyle.point?.size ?? 6, chartColorOpacity(color, pointStyle.fillOpacity ?? 1), pointStyle.point?.shape ?? 'circle', chartMarkerBorder(pointStyle), plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1), gradient)
       tagChartCanvasElementCommands(commands, first, pointElement(point.categoryIndex))
     })
   })
@@ -334,7 +375,7 @@ function drawParetoCumulative(commands: DrawCommand[], chart: ChartRenderInput, 
   for (const point of series.points) {
     const current = chartParetoCumulativeMarkerStyle(style, point.categoryIndex), label = current.label
     chartSymbol(commands, point, current.point?.size ?? 7, chartColorOpacity(current.color!, current.fillOpacity ?? 1),
-      current.point?.shape ?? 'circle', current.border, layout.plot, chartFillPatternPaint(current.fillPattern, current.fillOpacity ?? 1))
+      current.point?.shape ?? 'circle', chartMarkerBorder(current), layout.plot, chartFillPatternPaint(current.fillPattern, current.fillOpacity ?? 1))
     if (!label?.visible) continue
     const anchor = chartPointLabelAnchor(label.position, point, false, label.fontSize ?? chart.options?.appearance?.font?.fontSize ?? 11)
     commands.push({ kind: 'text', ...anchor, text: chartLabelText(label, point.value, point.category, CHART_PARETO_CUMULATIVE_NAME, point.value),
@@ -345,16 +386,27 @@ function drawParetoCumulative(commands: DrawCommand[], chart: ChartRenderInput, 
 
 function drawTrendlinesAndErrors(commands: DrawCommand[], derived: ChartDerivedData, chart: ChartRenderInput, layout: ChartLayout, color: string, palette: string[]): void {
   const { plot } = layout
+  const xSelection = chartXAxisSelection(chart, derived.data.series)
+  const xScale = (seriesPosition: number) => {
+    const secondary = xSelection.secondary[seriesPosition] ?? false
+    const numeric = secondary ? xSelection.secondaryNumeric : xSelection.numeric
+    return { axis: xSelection.axes[seriesPosition] ?? chart.xAxis,
+      min: numeric ? secondary ? layout.secondaryXMin : layout.xMin : undefined,
+      max: numeric ? secondary ? layout.secondaryXMax : layout.xMax : undefined,
+      dates: secondary ? layout.secondaryDateAxis : layout.dateAxis }
+  }
   const position = (x: number, y: number, seriesPosition: number): ChartVector => {
     const source = derived.data.series[seriesPosition]
     if (!source) throw new RangeError('统计图元对应的系列位置已经失效。')
     const style = chartSeriesStyle(chart, source.field, seriesPosition, palette, source.sourceName ?? source.name)
     const axis = style.rightAxis ? chart.options?.rightYAxis ?? { scaleType: 'linear' } : chart.yAxis
     const min = style.rightAxis ? layout.rightMin! : layout.min, max = style.rightAxis ? layout.rightMax! : layout.max
-    const coordinate = layout.dateAxis ? chartDateCoordinate(x, chart.xAxis.baseTimeUnit, layout.date1904) ?? NaN : x
-    const xRatio = layout.xMin === undefined ? (x - 0.5) / Math.max(1, layout.categories.length) : chartAxisRatio(coordinate, layout.xMin, layout.xMax!, chart.xAxis)
+    const xAxis = xScale(seriesPosition)
+    const coordinate = xAxis.dates ? chartDateCoordinate(x, xAxis.axis.baseTimeUnit, layout.date1904) ?? NaN : x
+    const count = source.categories?.length ?? layout.categories.length
+    const xRatio = xAxis.min === undefined ? (x - 0.5) / Math.max(1, count) : chartAxisRatio(coordinate, xAxis.min, xAxis.max!, xAxis.axis)
     const ratio = chartAxisRatio(y, min, max, axis)
-    const categoryRatio = layout.xMin === undefined && chart.xAxis.reverse ? 1 - xRatio : xRatio
+    const categoryRatio = xAxis.min === undefined && xAxis.axis.reverse ? 1 - xRatio : xRatio
     return layout.horizontal ? { x: plot.x + ratio * plot.width, y: plot.y + categoryRatio * plot.height }
       : { x: plot.x + categoryRatio * plot.width, y: plot.y + (1 - ratio) * plot.height }
   }
@@ -372,7 +424,7 @@ function drawTrendlinesAndErrors(commands: DrawCommand[], derived: ChartDerivedD
     for (const interval of error.intervals) {
       const point = series?.stacked ? series.points.find(point => point.categoryIndex === interval.categoryIndex) : undefined
       const value = interval.y + (series?.stacked ? point?.baseValue ?? 0 : 0)
-      const x = layout.xMin === undefined ? interval.categoryIndex + 1 : interval.x
+      const x = xScale(error.seriesPosition).min === undefined ? interval.categoryIndex + 1 : interval.x
       const start = position(error.config.direction === 'x' ? x - interval.minus : x, error.config.direction === 'y' ? value - interval.minus : value, error.seriesPosition)
       const end = position(error.config.direction === 'x' ? x + interval.plus : x, error.config.direction === 'y' ? value + interval.plus : value, error.seriesPosition)
       chartLine(commands, start, end, error.config.line, '#334155', plot)
@@ -388,13 +440,22 @@ function drawRadar(commands: DrawCommand[], data: ChartData, chart: ChartRenderI
   const bindings = chartCanvasSeriesBindings(data, chart.options)
   const { plot } = layout, count = data.categories.length, geometry = chartRadarGeometry(data, chart, plot), { center, radius, vertex } = geometry
   const axisLabel = chartRadarAxisLabel(chart), axisLine = chartRadarAxisLine(chart), tick = chart.yAxis.tick
-  for (const value of geometry.ticks) {
+  const bandColors = chart.yAxis.splitArea?.colors, bandStyle = chart.yAxis.splitArea
+  if (bandStyle?.visible && bandColors?.length) {
+    const boundaries = chartAxisBandBoundaries(geometry.ticks.map(value => chartAxisRatio(value, geometry.min, geometry.max, chart.yAxis)))
+    for (let index = boundaries.length - 2; index >= 0; index--) {
+      const ratio = boundaries[index + 1]!, fill = chartColorOpacity(bandColors[index % bandColors.length]!, bandStyle.opacity ?? 1)
+      if (chart.options?.radar?.shape === 'circle') chartCircle(commands, center, radius * ratio, fill, undefined, plot)
+      else chartPolygon(commands, data.categories.map((_category, categoryIndex) => vertex(categoryIndex, ratio)), fill, undefined, plot)
+    }
+  }
+  for (const [tickIndex, value] of geometry.ticks.entries()) {
     const ratio = chartAxisRatio(value, geometry.min, geometry.max, chart.yAxis)
     if (ratio <= 0) continue
     if (chart.options?.radar?.shape === 'circle') {
       const ring = chartArc(center, radius * ratio, 0, Math.PI * 2)
-      for (let index = 1; index < ring.length; index++) chartLine(commands, ring[index - 1]!, ring[index]!, chart.yAxis.gridLine, theme.splitLineColor ?? '#e2e8f0')
-    } else data.categories.forEach((_category, index) => chartLine(commands, vertex(index, ratio), vertex((index + 1) % count, ratio), chart.yAxis.gridLine, theme.splitLineColor ?? '#e2e8f0'))
+      for (let index = 1; index < ring.length; index++) chartLine(commands, ring[index - 1]!, ring[index]!, chartAxisGridLine(chart.yAxis, tickIndex), theme.splitLineColor ?? '#e2e8f0')
+    } else data.categories.forEach((_category, index) => chartLine(commands, vertex(index, ratio), vertex((index + 1) % count, ratio), chartAxisGridLine(chart.yAxis, tickIndex), theme.splitLineColor ?? '#e2e8f0'))
   }
   data.categories.forEach((category, index) => {
     chartLine(commands, center, vertex(index, 1), axisLine, theme.axisColor ?? '#cbd5e1')
@@ -426,7 +487,7 @@ function drawRadar(commands: DrawCommand[], data: ChartData, chart: ChartRenderI
       const pointStart = commands.length
       const pointStyle = chartPointStyle(style, point.categoryIndex, chart.type)
       chartSymbol(commands, point, pointStyle.point?.size ?? 4, chartColorOpacity(pointStyle.point?.color ?? pointStyle.color ?? series.color, pointStyle.fillOpacity ?? 1),
-        pointStyle.point?.shape ?? 'none', pointStyle.border, plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1))
+        pointStyle.point?.shape ?? 'none', chartMarkerBorder(pointStyle), plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1))
       tagChartCanvasElementCommands(commands, pointStart, binding ? { kind: 'dataPoint', binding, dataIndex: point.categoryIndex } : undefined)
     })
   }
@@ -513,7 +574,7 @@ function drawBoxplot(commands: DrawCommand[], derived: ChartDerivedData, chart: 
       const y = geometry.y(outlier.value), size = pointStyle.point?.size ?? 4, shape = pointStyle.point?.shape ?? 'circle'
       if (y === undefined || size <= 0 || shape === 'none') continue
       const markerColor = pointStyle.point?.color ?? pointStyle.color ?? color, fill = chartColorOpacity(markerColor, pointStyle.fillOpacity ?? 1),
-        border = { color: markerColor, width: 1.5, ...pointStyle.border }, marker = chartMarkerShape(shape)
+        border = { color: markerColor, width: 1.5, ...chartMarkerBorder(pointStyle) }, marker = chartMarkerShape(shape)
       if (marker.base === 'rect' && !marker.hollow) {
         const half = size / 2, corners = [{ x: x - half, y: y - half }, { x: x + half, y: y - half }, { x: x + half, y: y + half }, { x: x - half, y: y + half }]
         chartRect(commands, { x: x - half, y: y - half, width: size, height: size }, fill, undefined, plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1))

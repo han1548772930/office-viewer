@@ -16,6 +16,7 @@ import { chartHistogramCategories } from './chart-histogram'
 import { chartCandlestickStyle } from './chart-candlestick'
 import { chartTreemapShade } from './chart-treemap'
 import { chartSunburstShade } from './chart-sunburst'
+import { chartStatisticMatches } from './chart-native-series-types.ts'
 import { ComputeError } from '../../compute/errors'
 import type { ChartLegendSelection } from './chart-legend'
 import {
@@ -57,14 +58,15 @@ export function chartComputeInputs(source: ChartData, chart: ChartDateAxisConfig
   while (true) { const step = steps.next(); if (step.done) return step.value }
 }
 
-export function chartSeriesKind(chart: ChartRenderInput, field: number, index: number, sourceName?: string): { type: 'column' | 'bar' | 'line' | 'area'; stacked: boolean } {
-  const descriptor = resolveChartType(chart.type)
+export function chartSeriesKind(chart: Pick<ChartRenderInput, 'type' | 'options'>, field: number, index: number, sourceName?: string): { type: 'column' | 'bar' | 'line' | 'area' | 'scatter'; stacked: boolean; percent: boolean; threeD: boolean } {
+  let descriptor = resolveChartType(chart.type)
   if (descriptor.family === 'combination') {
     const type = chartSeriesStyle(chart, field, index, undefined, sourceName).type ?? (index === 0 ? 'column' : 'line')
-    return { type: type.startsWith('column') ? 'column' : type.startsWith('area') ? 'area' : 'line', stacked: type.endsWith('Stacked') }
+    descriptor = resolveChartType(type)
   }
-  if (descriptor.family === 'histogram' || descriptor.family === 'pareto') return { type: 'column', stacked: false }
-  return { type: descriptor.family === 'bar' ? 'bar' : descriptor.family === 'column' ? 'column' : descriptor.family === 'area' ? 'area' : 'line', stacked: descriptor.stacked ?? false }
+  if (descriptor.family === 'histogram' || descriptor.family === 'pareto') return { type: 'column', stacked: false, percent: false, threeD: false }
+  return { type: descriptor.family === 'bar' ? 'bar' : descriptor.family === 'column' ? 'column' : descriptor.family === 'area' ? 'area' : descriptor.family === 'scatter' ? 'scatter' : 'line',
+    stacked: descriptor.stacked ?? false, percent: descriptor.percent ?? false, threeD: descriptor.threeD ?? false }
 }
 
 /** The same derived values feed the bitmap renderer and the public Canvas command API. */
@@ -79,7 +81,8 @@ export function deriveChartData(source: ChartData, chart: ChartRenderInput, comp
     result.histogram = histogram
     data = { date1904: data.date1904, categories: chartHistogramCategories(histogram),
     ...(chart.options?.mapping?.useDateAxis ? { categoryValues: histogram.bins.map(bin => bin.lowerBound === undefined ? bin.upperBound! : bin.upperBound === undefined ? bin.lowerBound : chartInterpolate(bin.lowerBound, bin.upperBound, 0.5)) } : {}),
-    series: [{ ...series, values: histogram.bins.map(bin => bin.count) }] }
+    series: [{ field: series.field, name: series.name, sourceName: series.sourceName,
+      values: histogram.bins.map(bin => bin.count) }] }
   } else if (chart.type === 'boxplot') {
     result.boxes = data.series.map((series, seriesPosition) => {
       const box = computed?.boxplots?.find(box => box.seriesPosition === seriesPosition)
@@ -97,7 +100,8 @@ export function deriveChartData(source: ChartData, chart: ChartRenderInput, comp
     if (chart.options?.mapping?.useDateAxis) {
       categoryValues = chartParetoDateValues(prepareChartDateData(data, chart), result.pareto.categories, chart.options?.pareto?.includeZeroValues)
     }
-    data = { date1904: data.date1904, categories: result.pareto.categories, categoryValues, series: [{ ...series, values: result.pareto.values }] }
+    data = { date1904: data.date1904, categories: result.pareto.categories, categoryValues,
+      series: [{ field: series.field, name: series.name, sourceName: series.sourceName, values: result.pareto.values }] }
   } else if (chart.type === 'waterfall') {
     const waterfall = computed?.waterfallLayout
     if (!waterfall) throw new ComputeError('COMPUTE_NOT_READY', '瀑布图布局需要先完成 Rust/WASM 计算。')
@@ -119,7 +123,7 @@ export function deriveChartData(source: ChartData, chart: ChartRenderInput, comp
   result.data = data
   for (const [configIndex, config] of (chart.options?.trendlines ?? []).entries()) {
     for (const [seriesPosition, series] of data.series.entries()) {
-      if (series.field !== config.seriesIndex || !supportsChartStatistics(chart, series.field, seriesPosition, series.sourceName ?? series.name)) continue
+      if (!chartStatisticMatches(config, series) || !supportsChartStatistics(chart, series.field, seriesPosition, series.sourceName ?? series.name)) continue
       const trend = computed?.trendlines?.find(result => result.configIndex === configIndex && result.seriesPosition === seriesPosition)
       if (computed?.trendlines && !trend) throw new RangeError('缺少与当前配置和系列位置匹配的趋势线结果。')
       result.trends.push({ field: series.field, seriesPosition, statistics: trend?.statistics ?? chartTrendline(series, config), config })
@@ -127,7 +131,7 @@ export function deriveChartData(source: ChartData, chart: ChartRenderInput, comp
   }
   for (const [configIndex, config] of (chart.options?.errorBars ?? []).entries()) {
     for (const [seriesPosition, series] of data.series.entries()) {
-      if (series.field !== config.seriesIndex || !supportsChartStatistics(chart, series.field, seriesPosition, series.sourceName ?? series.name) || !supportsChartErrorDirection(chart, config.direction)) continue
+      if (!chartStatisticMatches(config, series) || !supportsChartStatistics(chart, series.field, seriesPosition, series.sourceName ?? series.name) || !supportsChartErrorDirection(chart, config.direction, series.field, seriesPosition, series.sourceName ?? series.name)) continue
       const error = computed?.errorBars?.find(result => result.configIndex === configIndex && result.seriesPosition === seriesPosition)
       if (computed?.errorBars && !error) throw new RangeError('缺少与当前配置和系列位置匹配的误差线结果。')
       result.errors.push({ field: series.field, seriesPosition, intervals: error?.intervals ?? chartErrorIntervals(data, series, config), config })
@@ -162,6 +166,7 @@ export function chartPointStyle(style: ChartSeriesOptions, categoryIndex: number
   const point = type !== undefined && isChartLinearGradient(authored?.color) && !supportsChartExplicitGradient(type, 'dataPoint')
     ? { ...authored, color: undefined } : authored
   return { ...style, ...definedChartStyleFields(point), border: { ...style.border, ...definedChartStyleFields(point?.border) }, point: { ...style.point,
+    ...(style.point?.border || point?.border ? { border: { ...style.point?.border, ...definedChartStyleFields(point?.border) } } : {}),
     ...(point?.color === undefined ? {} : { color: chartColorRepresentative(point.color) }),
     ...(point?.size === undefined ? {} : { size: point.size }), ...(point?.shape === undefined ? {} : { shape: point.shape }) } }
 }

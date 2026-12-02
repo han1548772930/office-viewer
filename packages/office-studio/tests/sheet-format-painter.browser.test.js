@@ -7,6 +7,7 @@ import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
 
 const fixturePath = '/__sheet-format-painter-test__'
+// New large painter cases remain drafts until the unified browser/WASM stage.
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets format painter</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
 import 'antdv-next/dist/reset.css'
 import 'antdv-next/dist/antd.css'
@@ -95,6 +96,8 @@ window.painterFixture = {
   variant: value => { variant.value = value },
   selections: (ranges, options = {}) => studio.setSelections(current().id, active().id, ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startCol ?? range.startColumn, endCol: range.endCol ?? range.endColumn })), options),
   command: (id, ranges, extra = {}) => studio.executeCommandSync(id, { unitId: current().id, sheetId: active().id, ...(ranges ? { ranges } : {}), ...extra }),
+  uiPaint: ranges => workbenchRef.value.$.setupState.finishFormatPainterSelection({ canceled: false, key: 'B6',
+    ranges: ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol })) }),
   setSourceSize: value => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('A1').setFontSize(value),
   mutate: () => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('N11').setValue('new revision'),
   mutateStandalone: () => { const model = copy(current()); model.sheets[0].cells['10:13'] = createCell(10, 13, 'new standalone revision'); replace(model) },
@@ -105,6 +108,7 @@ window.painterFixture = {
   reopen: model => api.createWorkbook({ ...model, id: 'painter-reopened' }),
   seed: mode => {
     const model = copy(initial), source = model.sheets[0]
+    if (mode === 'large-range') source.rowCount = 200_000
     if (mode === 'numeric-bars') source.cells['1:0'] = createCell(1, 0, 0)
     if (mode === 'merged' || mode === 'conditional-merged') source.mergedRanges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }]
     if (mode === 'frozen') { source.frozenRows = 1; source.frozenCols = 1; source.hiddenRows = [2] }
@@ -279,6 +283,25 @@ test('single-click brush expands the target block and shares history, undo/redo 
   const saved = await snapshot(); await page.evaluate(model => window.painterFixture.reopen(model), saved)
   await expect.poll(async () => (await cell('3:3')).style.font.size).toBe(18); assert.deepEqual(contents(await snapshot()), before)
 })
+
+for (const standalone of [false, true]) test(`large ${standalone ? 'standalone' : 'Studio'} UI painter publishes one complete Worker result`, async () => {
+  if (standalone) { await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible() }
+  await page.evaluate(() => window.painterFixture.seed('large-range'))
+  await select('A1'); const before = await snapshot(); await arm()
+  await page.evaluate(() => window.painterFixture.uiPaint([{ startRow: 5, endRow: 100_005, startCol: 1, endCol: 1 }]))
+  await expect.poll(async () => (await snapshot()).sheets[0].cells['100005:1']?.style.fill, { timeout: 120_000 }).toBe('#abcdef')
+  if (standalone) assert.equal((await history()).emits, 1)
+  else assert.equal((await history()).undo, 1)
+  await expect(grid()).not.toHaveClass(/format-painter-active/)
+  const final = await snapshot()
+  if (!standalone) {
+    await command('sheet.command.undo'); assert.deepEqual(contents(await snapshot()), contents(before))
+    await command('sheet.command.redo'); assert.deepEqual((await snapshot()).sheets[0].cells['100005:1'], final.sheets[0].cells['100005:1'])
+    assert.ok((await page.evaluate(() => window.painterFixture.commands())).some(event => event.id === 'sheet.command.apply-format-painter-async'))
+    await page.evaluate(model => window.painterFixture.reopen(model), final)
+    await expect.poll(async () => (await snapshot()).sheets[0].cells['100005:1'].style.fill).toBe('#abcdef')
+  }
+}, 180_000)
 
 test('run-only painting updates Canvas font and one history entry while preserving target text', async () => {
   await page.evaluate(() => window.painterFixture.seed('rich-fonts'))

@@ -85,6 +85,17 @@ test('controls reject old versions, unknown keys, unsafe revisions and altered b
 test('module initializers require protocol 2 interfaces and a real memory handle', async () => {
   await assert.rejects(() => initializeParserWasm({ default: async () => ({}), parse_office: () => '{}' }), error => error.code === 'WASM_API_MISSING')
   await assert.rejects(() => initializeWriterWasm({ default: async () => ({}), write_office: () => ({ bytes: [] }) }), error => error.code === 'WASM_API_MISSING')
+  const writer = { default: async () => ({ memory: memory() }), writer_protocol_version: () => 2,
+    writer_formats: () => ['xlsx', 'csv', 'tsv', 'docx', 'pdf'], write_office: async () => ({}),
+    create_pdf_writer() { throw new Error('Unused PDF fixture entry') } }
+  assert.equal((await initializeWriterWasm(writer)).module, writer)
+  await assert.rejects(() => initializeWriterWasm({ ...writer, writer_protocol_version: () => 1 }), error => error.code === 'WASM_PROTOCOL_MISMATCH')
+  const { writer_formats: _formats, ...staleWriter } = writer
+  await assert.rejects(() => initializeWriterWasm(staleWriter), error => error.code === 'WASM_API_MISSING')
+  await assert.rejects(() => initializeWriterWasm({ ...writer, writer_formats: () => ['xlsx', 'docx'] }), error => error.code === 'WASM_API_MISSING')
+  const { create_pdf_writer: _pdf, ...missingPdf } = writer
+  await assert.rejects(() => initializeWriterWasm(missingPdf), error => error.code === 'WASM_API_MISSING')
+  await assert.rejects(() => initializeWriterWasm({ ...writer, writer_formats: () => ['xlsx', 'csv', 'tsv', 'docx'] }), error => error.code === 'WASM_API_MISSING')
   const parser = { default: async () => ({ memory: memory() }), parser_protocol_version: () => 1, parse_office: async () => ({}), normalize_document_snapshot: async () => ({}) }
   await assert.rejects(() => initializeParserWasm(parser), error => error.code === 'WASM_PROTOCOL_MISMATCH')
   const compute = { default: async () => ({ memory: memory() }), compute_protocol_version: () => 1, compute_version: () => '1.0.0',
@@ -92,6 +103,8 @@ test('module initializers require protocol 2 interfaces and a real memory handle
     create_checkbox_cells() { throw new Error('Unused checkbox fixture entry') },
     create_validation_list_query() { throw new Error('Unused list-query fixture entry') },
     create_formula_numeric() { throw new Error('Unused formula-numeric fixture entry') },
+    create_sheet_range_cursor() { throw new Error('Unused sheet-range fixture entry') },
+    create_pivot_aggregate_table() { throw new Error('Unused pivot fixture entry') },
     create_document_bidi() { throw new Error('Unused document-bidi fixture entry') },
     create_document_shaping() { throw new Error('Unused document-shaping fixture entry') } }
   await assert.rejects(() => initializeComputeWasm(compute), error => error.code === 'COMPUTE_PROTOCOL_MISMATCH')
@@ -101,7 +114,7 @@ test('module initializers require protocol 2 interfaces and a real memory handle
   const { create_validation_list_query: _query, ...missingQuery } = compute
   await assert.rejects(() => initializeComputeWasm({ ...missingQuery, compute_protocol_version: () => 2 }),
     error => error.code === 'COMPUTE_WASM_API_MISSING')
-  for (const binding of ['create_formula_numeric', 'create_document_bidi', 'create_document_shaping']) {
+  for (const binding of ['create_formula_numeric', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_document_bidi', 'create_document_shaping']) {
     const incomplete = { ...compute, compute_protocol_version: () => 2 }; delete incomplete[binding]
     await assert.rejects(() => initializeComputeWasm(incomplete), error => error.code === 'COMPUTE_WASM_API_MISSING')
   }

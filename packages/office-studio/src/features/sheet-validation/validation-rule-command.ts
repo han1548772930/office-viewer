@@ -3,6 +3,7 @@ import { cloneModel } from '../../domain/serialization.ts'
 import { assertSheetCommandRanges, normalizeSheetCommandRange, sheetRangesIntersect, type SheetCommandRange } from '../sheet-workbench/sheet-range-command.ts'
 import { applySheetDataValidationRule, clearSheetDataValidationRanges, clearSheetDataValidationTypes,
   createSheetDataValidationRule, removeSheetDataValidationRule, replaceSheetDataValidationRule } from './validation-engine.ts'
+import { readFormulaReferenceArea } from '../formula/formula-reference-areas.ts'
 
 export const SHEET_DATA_VALIDATION_COMMANDS = {
   set: 'sheet.command.set-data-validation', replace: 'sheet.command.replace-data-validation', remove: 'sheet.command.remove-data-validation',
@@ -86,6 +87,20 @@ function completeRuleRanges(sheet: SpreadsheetSheet, ranges: readonly CellRange[
   const complete = [...ranges, ...sheet.mergedRanges.filter(merge => ranges.some(range => sheetRangesIntersect(range, merge)))]
   return [...new Map(complete.map(range => [JSON.stringify(range), { ...range }])).values()]
 }
+function assertListSourceOutsideTarget(sheet: SpreadsheetSheet, rule: SheetDataValidationRule, previous?: SheetDataValidationRule): void {
+  if (rule.type !== 'list' && rule.type !== 'listMultiple') return
+  // Imported definitions remain lossless when an unrelated display setting is
+  // updated; a new source or target must meet the fixed upstream list contract.
+  if (previous?.formula1 === rule.formula1 && signature(previous.ranges) === signature(rule.ranges)) return
+  const formula = rule.formula1?.trim()
+  if (!formula?.startsWith('=')) return
+  const expression = formula.slice(1).trim(), match = readFormulaReferenceArea(expression, 0)
+  if (!match || match.end !== expression.length || match.area.external || match.area.threeDimensional) return
+  const name = match.area.sheetName ?? match.area.endSheetName
+  if (name !== undefined && name.toLocaleLowerCase() !== sheet.name.toLocaleLowerCase()) return
+  const range = { startRow: match.area.startRow, endRow: match.area.endRow, startCol: match.area.startColumn, endCol: match.area.endColumn }
+  if (rule.ranges.some(target => sheetRangesIntersect(target, range))) throw new RangeError('下拉列表来源不能与同一工作表中的应用区域重叠。')
+}
 
 /** Rule planning is cheap enough for capability checks; scalar initialization is prepared only after authorization. */
 export function planSheetDataValidationCommand(sheet: SpreadsheetSheet, input: SheetDataValidationCommandInput): SheetDataValidationRulesPlan {
@@ -96,6 +111,7 @@ export function planSheetDataValidationCommand(sheet: SpreadsheetSheet, input: S
     const canonicalId = typeof input.rule.id === 'string' ? input.rule.id.trim() : undefined
     const current = previous.find(rule => rule.id === canonicalId)
     const rule = createSheetDataValidationRule(input.rule, input.rule.ranges, current)
+    assertListSourceOutsideTarget(sheet, rule, current)
     ranges = [...(current?.ranges ?? []), ...rule.ranges].map(range => ({ ...range }))
     if (current && signature(current) === signature(rule)) return { rules: cloneModel(previous), ranges: completeRuleRanges(sheet, ranges), changed: false }
     if (input.action === 'set') applySheetDataValidationRule(candidate, rule)

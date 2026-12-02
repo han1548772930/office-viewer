@@ -3,16 +3,17 @@ import { parseSheetCellText } from '../../domain/sheet-cell-value.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { cellKey, parseCellKey, sheetViewCellAt, type ExcelCellView, type ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
-import { applySheetMergeCommand, applySheetViewMergeCommand, createSheetMergePlan, previewSheetMergeCommand,
-  type SheetMergePlan } from './sheet-merge-command.ts'
-import { assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
+import { applySheetViewMergeCommand,
+  iterateSheetMergePlan, iterateApplySheetMergePlan, type SheetMergePlan } from './sheet-merge-command.ts'
+import { assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesIntersect, subtractSheetCommandRange } from './sheet-range-command.ts'
 import { classifySheetNumberFormat, formatSheetValue, SHEET_NUMBER_FORMATS, type SheetNumberFormat } from './sheet-number-format.ts'
 import { assertConditionalFormatPainterSource, captureConditionalFormatPainterSource, createConditionalFormatPainterPlan,
-  type SheetConditionalFormatPainterSource } from './sheet-format-painter-conditional.ts'
+  iterateConditionalFormatPainterPlan, type SheetConditionalFormatPainterSource } from './sheet-format-painter-conditional.ts'
 import { resolveSheetCellStyle, type SheetStyleContext } from './sheet-style-inheritance.ts'
 import { assertSheetStyleRegion, captureSheetStyleRegion, explicitSheetCellStyle, sheetStyleRegionCellStyle,
   type SheetStyleRegionSnapshot } from './sheet-style-region.ts'
 import { clearSheetCellRichTextFonts } from './sheet-cell-rich-text-style.ts'
+import { assertSheetRangeWork, drainSheetRangePlan, sheetRangePositions } from './sheet-range-execution.ts'
 
 /** The existing synchronous editor budget includes expanded brush and merge targets. */
 export const MAXIMUM_FORMAT_PAINTER_CELLS = 100_000
@@ -49,7 +50,7 @@ export interface SheetFormatPainterOptions { mergeConfirmed?: boolean; userId?: 
 
 function normalizedStyle(style?: CellStyle): CellStyle {
   const defaults = defaultCellStyle()
-  return { ...style, font: { ...defaults.font, ...style?.font }, fill: style?.fill ?? defaults.fill,
+  return { ...style, font: { ...defaults.font, ...style?.font, script: style?.font?.script ?? 'baseline' }, fill: style?.fill ?? defaults.fill,
     horizontal: style?.horizontal ?? defaults.horizontal, vertical: style?.vertical ?? defaults.vertical,
     wrap: style?.wrap ?? false, wrapStrategy: style?.wrapStrategy ?? (style?.wrap ? 'wrap' : 'overflow'),
     numberFormat: style?.numberFormat ?? defaults.numberFormat, border: style?.border ?? {},
@@ -62,7 +63,7 @@ function viewStyle(cell?: ExcelCellView): CellStyle {
   const defaults = defaultCellStyle()
   return normalizedStyle({ font: { ...defaults.font, family: cell?.fontFamily ?? defaults.font.family,
     size: cell?.fontSize ?? defaults.font.size, bold: cell?.bold ?? false, italic: cell?.italic ?? false,
-    underline: cell?.underline ?? false, strike: cell?.strike ?? false, color: cell?.color ?? null },
+    underline: cell?.underline ?? false, strike: cell?.strike ?? false, color: cell?.color ?? null, script: cell?.fontScript ?? 'baseline' },
     fill: cell?.background ?? null, horizontal: cell?.align ?? defaults.horizontal, vertical: cell?.vertical ?? defaults.vertical,
     wrap: cell?.wrap ?? false, wrapStrategy: cell?.wrapStrategy, numberFormat: cell?.rawNumberFormat
       ?? (cell?.numberFormat ? SHEET_NUMBER_FORMATS[cell.numberFormat] : 'General'),
@@ -151,7 +152,7 @@ function assertJsonStyle(value: unknown, ancestors = new Set<object>()): void {
   for (const nested of Object.values(value)) assertJsonStyle(nested, ancestors)
   ancestors.delete(value)
 }
-function validateSource(source: SheetFormatPainterSource): void {
+export function assertSheetFormatPainterSource(source: SheetFormatPainterSource): void {
   if (!source || !source.styles || typeof source.styles !== 'object' || Array.isArray(source.styles) || !Array.isArray(source.merges)) throw new TypeError('格式刷源快照无效。')
   assertSheetCommandRanges([source.range, ...source.merges])
   if (source.conditional) { assertConditionalFormatPainterSource(source.conditional); assertJsonStyle(source.conditional) }
@@ -166,6 +167,7 @@ function validateSource(source: SheetFormatPainterSource): void {
     const color = (value: unknown) => value === null || typeof value === 'string'
     if (!record(style) || !record(style.font) || typeof style.font.family !== 'string' || !style.font.family.trim()
       || !Number.isFinite(style.font.size) || style.font.size <= 0
+      || style.font.script !== undefined && !['baseline', 'superscript', 'subscript'].includes(style.font.script)
       || [style.font.bold, style.font.italic, style.font.underline, style.font.strike, style.wrap].some(value => typeof value !== 'boolean')
       || !color(style.font.color) || !color(style.fill) || typeof style.numberFormat !== 'string'
       || !['general', 'left', 'center', 'right', 'justify'].includes(style.horizontal)
@@ -185,52 +187,85 @@ function validateSource(source: SheetFormatPainterSource): void {
   }
 }
 export function cloneSheetFormatPainterSource(source: SheetFormatPainterSource): SheetFormatPainterSource {
-  validateSource(source)
+  assertSheetFormatPainterSource(source)
   return freezeSource(cloneModel(source))
 }
-function* uniquePositions(ranges: readonly CellRange[]): Generator<{ row: number; col: number }> {
-  const visited = new Set<number>()
+function* checkCost(ranges: readonly CellRange[]): Generator<number> {
+  const covered: CellRange[] = []
+  let work = 0, cells = 0
   for (const range of ranges) {
-    if ((range.endRow - range.startRow + 1) * (range.endCol - range.startCol + 1) > MAXIMUM_FORMAT_PAINTER_CELLS) throw new RangeError(`格式刷当前最多同步处理 ${MAXIMUM_FORMAT_PAINTER_CELLS.toLocaleString()} 个单元格。`)
-    for (let row = range.startRow; row <= range.endRow; row++) for (let col = range.startCol; col <= range.endCol; col++) {
-      const key = row * 16_384 + col
-      if (visited.has(key)) continue
-      visited.add(key)
-      if (visited.size > MAXIMUM_FORMAT_PAINTER_CELLS) throw new RangeError(`格式刷当前最多同步处理 ${MAXIMUM_FORMAT_PAINTER_CELLS.toLocaleString()} 个单元格。`)
-      yield { row, col }
+    let remaining = [{ ...range }]
+    for (const previous of covered) {
+      const next: CellRange[] = []
+      for (const part of remaining) {
+        next.push(...subtractSheetCommandRange(part, previous))
+        assertSheetRangeWork(next.length, MAXIMUM_FORMAT_PAINTER_CELLS, '格式刷范围片段超出当前同步预算。', 'entries')
+        if (++work % 512 === 0) yield work
+      }
+      remaining = next
+      if (!remaining.length) break
+    }
+    for (const part of remaining) {
+      cells += (part.endRow - part.startRow + 1) * (part.endCol - part.startCol + 1)
+      assertSheetRangeWork(cells, MAXIMUM_FORMAT_PAINTER_CELLS, `格式刷当前最多同步处理 ${MAXIMUM_FORMAT_PAINTER_CELLS.toLocaleString()} 个单元格，请使用异步格式刷。`)
+      covered.push(part)
+      assertSheetRangeWork(covered.length, MAXIMUM_FORMAT_PAINTER_CELLS, '格式刷范围片段超出当前同步预算。', 'entries')
+      if (++work % 512 === 0) yield work
     }
   }
 }
-function checkCost(ranges: readonly CellRange[]): void {
-  const positions = uniquePositions(ranges)
-  while (!positions.next().done) { /* Complete the bounded union check before producing mutations. */ }
-}
 const MERGE_ACTION = { kind: 'merge', mode: 'all', defaultMerge: true, isForceMerge: true } as const
-/** Single cells expand to source size; other ranges retain their size and tile complete source merge blocks. */
-export function createSheetFormatPainterPlan(merges: readonly CellRange[], source: SheetFormatPainterSource, targets: readonly CellRange[]): SheetFormatPainterPlan {
-  validateSource(source)
+/** Geometry-only host preflight never expands the selected cells on the main thread. */
+export function sheetFormatPainterTargetRanges(source: Pick<SheetFormatPainterSource, 'range'>, targets: readonly CellRange[]): CellRange[] {
+  assertSheetCommandRanges([source.range])
   assertSheetCommandRanges(targets)
   const height = source.range.endRow - source.range.startRow + 1, width = source.range.endCol - source.range.startCol + 1
   const ranges = targets.map(target => target.startRow === target.endRow && target.startCol === target.endCol
     ? { ...target, endRow: target.startRow + height - 1, endCol: target.startCol + width - 1 } : { ...target })
   assertSheetCommandRanges(ranges)
-  checkCost(ranges)
+  return ranges
+}
+export function sheetFormatPainterTaskWork(source: SheetFormatPainterSource, targets: readonly CellRange[], merges: readonly CellRange[] = []): { visitedCells: number; maxNewCells: number } {
+  const ranges = sheetFormatPainterTargetRanges(source, targets)
+  const height = source.range.endRow - source.range.startRow + 1, width = source.range.endCol - source.range.startCol + 1
+  const mergeBounds: CellRange[] = source.merges.length ? ranges.map(range => ({ ...range,
+    endRow: range.startRow + Math.max(1, Math.floor((range.endRow - range.startRow + 1) / height)) * height - 1,
+    endCol: range.startCol + Math.max(1, Math.floor((range.endCol - range.startCol + 1) / width)) * width - 1 })) : []
+  const affected = [...ranges, ...mergeBounds, ...merges.filter(merge => mergeBounds.some(range => sheetRangesIntersect(merge, range)))]
+  const area = affected.reduce((sum, range) => sum + (range.endRow - range.startRow + 1) * (range.endCol - range.startCol + 1), 0)
+  if (!Number.isSafeInteger(area) || area > 0xffff_ffff) throw new RangeError('格式刷范围超过当前任务的坐标和内存预算。')
+  return { visitedCells: area, maxNewCells: area }
+}
+/** Single cells expand to source size; other ranges retain their size and tile complete source merge blocks. */
+export function createSheetFormatPainterPlan(merges: readonly CellRange[], source: SheetFormatPainterSource, targets: readonly CellRange[]): SheetFormatPainterPlan {
+  return drainSheetRangePlan(iterateSheetFormatPainterPlan(merges, source, targets))
+}
+export function* iterateSheetFormatPainterPlan(merges: readonly CellRange[], source: SheetFormatPainterSource, targets: readonly CellRange[]): Generator<number, SheetFormatPainterPlan> {
+  assertSheetFormatPainterSource(source)
+  const ranges = sheetFormatPainterTargetRanges(source, targets)
+  const height = source.range.endRow - source.range.startRow + 1, width = source.range.endCol - source.range.startCol + 1
+  yield* checkCost(ranges)
   const mergeRanges: CellRange[] = []
+  let work = 0
   for (const target of ranges) {
     const rowRepeats = Math.max(1, Math.floor((target.endRow - target.startRow + 1) / height))
     const colRepeats = Math.max(1, Math.floor((target.endCol - target.startCol + 1) / width))
-    for (const merge of source.merges) for (let row = 0; row < rowRepeats; row++) for (let col = 0; col < colRepeats; col++) mergeRanges.push({
+    for (const merge of source.merges) for (let row = 0; row < rowRepeats; row++) for (let col = 0; col < colRepeats; col++) {
+      mergeRanges.push({
       startRow: target.startRow + row * height + merge.startRow - source.range.startRow,
       endRow: target.startRow + row * height + merge.endRow - source.range.startRow,
       startCol: target.startCol + col * width + merge.startCol - source.range.startCol,
       endCol: target.startCol + col * width + merge.endCol - source.range.startCol,
-    })
+      })
+      assertSheetRangeWork(mergeRanges.length, MAXIMUM_FORMAT_PAINTER_CELLS, '格式刷合并片段超出当前同步预算。', 'entries')
+      if (++work % 512 === 0) yield work
+    }
   }
   assertSheetCommandRanges(mergeRanges)
-  checkCost([...ranges, ...mergeRanges])
-  const mergePlan = createSheetMergePlan(merges, mergeRanges, MERGE_ACTION)
+  yield* checkCost([...ranges, ...mergeRanges])
+  const mergePlan = yield* iterateSheetMergePlan(merges, mergeRanges, MERGE_ACTION)
   // Replacing an existing merge can restore cells well outside the painted rectangle.
-  checkCost([...ranges, ...mergePlan.permissionRanges])
+  yield* checkCost([...ranges, ...mergePlan.permissionRanges])
   return { ranges, mergeRanges, mergePlan, permissionRanges: [...ranges, ...mergePlan.permissionRanges] }
 }
 function sourceStyle(source: SheetFormatPainterSource, target: CellRange, row: number, col: number): CellStyle {
@@ -248,42 +283,65 @@ function styleAssignments(source: SheetFormatPainterSource, ranges: readonly Cel
   return assignments
 }
 export function previewSheetFormatPainterCommand(sheet: SpreadsheetSheet, source: SheetFormatPainterSource, targets: readonly CellRange[], options: SheetFormatPainterOptions = {}): SheetFormatPainterResult {
-  const plan = createSheetFormatPainterPlan(sheet.mergedRanges, source, targets)
-  assertSheetRangesEditable(sheet, plan.permissionRanges, options.userId ?? 'local-user')
-  const merge = previewSheetMergeCommand(sheet, plan.mergeRanges, { ...MERGE_ACTION, defaultMerge: options.mergeConfirmed ?? false }, options.userId ?? 'local-user')
-  return { applied: false, changed: false, contentChanged: false, requiresConfirmation: merge.requiresConfirmation,
-    discardedContentCount: merge.discardedContentCount, ranges: plan.ranges, added: plan.mergePlan.added, removed: plan.mergePlan.removed }
+  return drainSheetRangePlan(iterateSheetFormatPainterCommand(sheet, source, targets, options, true))
 }
 export function applySheetFormatPainterCommand(sheet: SpreadsheetSheet, source: SheetFormatPainterSource, targets: readonly CellRange[], options: SheetFormatPainterOptions = {}): SheetFormatPainterResult {
-  const preview = previewSheetFormatPainterCommand(sheet, source, targets, options)
-  if (preview.requiresConfirmation || !preview.ranges.length) return preview
-  const assignments = styleAssignments(source, preview.ranges), plan = createSheetFormatPainterPlan(sheet.mergedRanges, source, targets)
-  const conditional = createConditionalFormatPainterPlan(sheet.id, sheet.conditionalFormats, source.conditional, source.range, preview.ranges)
-  const merge = applySheetMergeCommand(sheet, plan.mergeRanges, MERGE_ACTION, options.userId ?? 'local-user')
+  return drainSheetRangePlan(iterateSheetFormatPainterCommand(sheet, source, targets, options))
+}
+/** One canonical brush planner supports synchronous small edits and bounded
+ * Worker execution. Large edits never retain a second per-cell style map. */
+export function* iterateSheetFormatPainterCommand(sheet: SpreadsheetSheet, source: SheetFormatPainterSource, targets: readonly CellRange[],
+  options: SheetFormatPainterOptions = {}, previewOnly = false, preparedPlan?: SheetFormatPainterPlan): Generator<number, SheetFormatPainterResult> {
+  const plan = preparedPlan ?? (yield* iterateSheetFormatPainterPlan(sheet.mergedRanges, source, targets))
+  assertSheetRangesEditable(sheet, plan.permissionRanges, options.userId ?? 'local-user')
+  const previewMerge = yield* iterateApplySheetMergePlan(sheet, plan.mergePlan, { ...MERGE_ACTION, defaultMerge: options.mergeConfirmed ?? false }, options.userId ?? 'local-user', true)
+  const preview: SheetFormatPainterResult = { applied: false, changed: false, contentChanged: false, requiresConfirmation: previewMerge.requiresConfirmation,
+    discardedContentCount: previewMerge.discardedContentCount, ranges: plan.ranges, added: plan.mergePlan.added, removed: plan.mergePlan.removed }
+  if (previewOnly || preview.requiresConfirmation || !preview.ranges.length) return preview
+  const conditional = yield* iterateConditionalFormatPainterPlan(sheet.id, sheet.conditionalFormats, source.conditional, source.range, preview.ranges)
+  const merge = yield* iterateApplySheetMergePlan(sheet, plan.mergePlan, MERGE_ACTION, options.userId ?? 'local-user')
   let changed = merge.changed || conditional.changed
-  for (const { row, col, style } of assignments.values()) {
-    const key = `${row}:${col}`, current = sheet.cells[key]
-    const rich = clearSheetCellRichTextFonts(current?.richText)
-    if (stableStyle(resolveSheetCellStyle(sheet, row, col, current, options.styleContext)) === stableStyle(style) && !rich.changed) continue
-    const cell = current ?? createCell(row, col)
-    cell.style = explicitSheetCellStyle(style)
-    cell.richText = rich.runs ?? undefined
-    cell.authoredStyle = cloneModel(cell.style)
-    delete cell.themeStyle
-    delete cell.authoredStyleReference; delete cell.clearedStyleProperties
-    // Reformat destination raw/cache values; source values and formula caches are never sampled.
-    if (cell.formula === null || cell.value !== null) cell.display = formatSheetValue(cell.value, style.numberFormat, options.date1904, options.region) ?? cell.display
-    sheet.cells[key] = cell
-    sheet.rowCount = Math.max(sheet.rowCount ?? 0, row + 1)
-    sheet.columnCount = Math.max(sheet.columnCount ?? 0, col + 1)
-    changed = true
+  let work = 0, newCells = 0
+  const visited = new Set<number>(), styleKeys = new WeakMap<CellStyle, string>()
+  // Later selection entries own the tiling phase in an overlap, as the
+  // synchronous assignment map did. Mutate each physical cell once.
+  for (let targetIndex = plan.ranges.length - 1; targetIndex >= 0; targetIndex--) {
+    const target = plan.ranges[targetIndex]!, rows: number[] = [], columns: number[] = []
+    for (let row = target.startRow; row <= target.endRow; row++) { rows.push(row); if (++work % 512 === 0) yield work }
+    for (let col = target.startCol; col <= target.endCol; col++) { columns.push(col); if (++work % 512 === 0) yield work }
+    const height = source.range.endRow - source.range.startRow + 1, width = source.range.endCol - source.range.startCol + 1
+    for (const { row, col } of sheetRangePositions(rows, columns, { sourceRows: height, sourceColumns: width, direction: 'copy' })) {
+      const identity = row * 16_384 + col
+      if (++work % 512 === 0) yield work
+      if (visited.has(identity)) continue
+      visited.add(identity)
+      const style = sourceStyle(source, target, row, col)
+      let styleKey = styleKeys.get(style)
+      if (styleKey === undefined) { styleKey = stableStyle(style); styleKeys.set(style, styleKey) }
+      const key = `${row}:${col}`, current = sheet.cells[key]
+      const rich = clearSheetCellRichTextFonts(current?.richText)
+      if (stableStyle(resolveSheetCellStyle(sheet, row, col, current, options.styleContext)) === styleKey && !rich.changed) continue
+      if (!current) assertSheetRangeWork(++newCells, MAXIMUM_FORMAT_PAINTER_CELLS, '格式刷新增单元格超过当前同步预算。', 'entries')
+      const cell = current ?? createCell(row, col)
+      cell.style = explicitSheetCellStyle(style)
+      cell.richText = rich.runs ?? undefined
+      cell.authoredStyle = cloneModel(cell.style)
+      delete cell.themeStyle
+      delete cell.authoredStyleReference; delete cell.clearedStyleProperties
+      // Reformat destination raw/cache values; source values and formula caches are never sampled.
+      if (cell.formula === null || cell.value !== null) cell.display = formatSheetValue(cell.value, style.numberFormat, options.date1904, options.region) ?? cell.display
+      sheet.cells[key] = cell
+      sheet.rowCount = Math.max(sheet.rowCount ?? 0, row + 1)
+      sheet.columnCount = Math.max(sheet.columnCount ?? 0, col + 1)
+      changed = true
+    }
   }
   if (conditional.changed) sheet.conditionalFormats = conditional.rules
   return { ...preview, applied: true, changed, contentChanged: merge.changed }
 }
 function withViewStyle(current: ExcelCellView | undefined, style: CellStyle, options: SheetFormatPainterOptions): ExcelCellView {
   const cell = current ?? { value: '', rawValue: null }, classification = classifySheetNumberFormat(style.numberFormat)
-  const next: ExcelCellView = { ...cell, fontFamily: style.font.family, fontSize: style.font.size,
+  const next: ExcelCellView = { ...cell, fontFamily: style.font.family, fontSize: style.font.size, fontScript: style.font.script ?? 'baseline',
     authoredStyle: explicitSheetCellStyle(style), themeStyle: null, authoredStyleReference: null, clearedStyleProperties: null,
     bold: style.font.bold, italic: style.font.italic, underline: style.font.underline, strike: style.font.strike,
     color: style.font.color, background: style.fill, align: style.horizontal, vertical: style.vertical,

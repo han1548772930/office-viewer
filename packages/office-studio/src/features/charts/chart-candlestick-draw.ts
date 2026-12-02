@@ -39,12 +39,13 @@ export function drawChartCandlesticks(commands: DrawCommand[], data: ChartData, 
       overlays.highLowLine.border, overlays.highLowLine.border.color, plot)
     const marker = overlays.closeMarker
     if (marker.visible && marker.point.shape !== 'none' && marker.point.size > 0) {
+      const markerBorder = { color: marker.point.color, width: marker.lineWidth, ...marker.point.border }
       if (marker.point.shape === 'dot' || marker.point.shape === 'dash') {
         const half = marker.point.size * (marker.point.shape === 'dot' ? 0.5 : 1) / 2
         chartLine(commands, { x: x - half, y: close }, { x: x + half, y: close },
-          { color: marker.point.color, width: marker.lineWidth }, marker.point.color, plot)
+          markerBorder, marker.point.color, plot)
       } else chartSymbol(commands, { x, y: close }, marker.point.size, marker.point.color, marker.point.shape,
-        { color: marker.point.color, width: marker.lineWidth }, plot)
+        markerBorder, plot)
     }
     const label = style.label
     if (label?.visible) {

@@ -12,6 +12,8 @@ function canvas() {
   const calls = [], context = { calls,
     setTransform: (...args) => calls.push(['transform', ...args]), save: () => {}, restore: () => {},
     translate: (...args) => calls.push(['translate', ...args]), rotate: angle => calls.push(['rotate', angle]),
+    scale: (...args) => calls.push(['scale', ...args]),
+    beginPath: () => calls.push(['beginPath']), rect: (...args) => calls.push(['rect', ...args]), clip: () => calls.push(['clip']),
     measureText: () => ({ width: 23.5, actualBoundingBoxLeft: 2, actualBoundingBoxRight: 23, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 3 }),
     fillText: (...args) => { if (throwDraw) throw new Error('draw failed'); calls.push(['text', ...args]) },
     drawImage: (...args) => { if (throwDraw) throw new Error('draw failed'); calls.push(['image', ...args]) },
@@ -22,7 +24,7 @@ function canvas() {
 }
 beforeEach(() => {
   canvases = []; images = []; source = sheetImagePng; throwDraw = false
-  vi.stubGlobal('document', { createElement: tag => { assert.equal(tag, 'canvas'); return canvas() }, fonts: { ready: Promise.resolve() } })
+  vi.stubGlobal('document', { createElement: tag => { assert.equal(tag, 'canvas'); return canvas() }, fonts: { ready: Promise.resolve(), load: async () => [] } })
   vi.stubGlobal('Image', class {
     naturalWidth = 1; naturalHeight = 1
     constructor() { images.push(this) }
@@ -52,6 +54,24 @@ test('a single text watermark offsets its measured ink bounds from the baseline 
   const tile = createSheetWatermarkRasterTile(text({ repeat: false, x: 60, y: 36 }))
   assert.deepEqual([tile.offsetX, tile.offsetY, tile.width, tile.height], [57, 27, 27, 13])
   assert.deepEqual(tile.canvas.context.calls.find(call => call[0] === 'translate'), ['translate', 3, 9])
+})
+
+test('fitted text scales actual glyph ink into the native box and rotates about its centre', () => {
+  const model = text({ fontFamily: 'Arial Unicode MS', fitWidth: 100, fitHeight: 44, repeat: false, x: 160, y: 90 })
+  const tile = createSheetWatermarkRasterTile(model)
+  assert.equal(tile.canvas.context.font, '10px "Arial Unicode MS"')
+  assert.deepEqual(tile.canvas.context.calls.find(call => call[0] === 'scale'), ['scale', 4, 4])
+  assert.deepEqual(tile.canvas.context.calls.filter(call => call[0] === 'translate'), [['translate', 51, 23], ['translate', -42, 10]])
+  assert.deepEqual([tile.offsetX, tile.offsetY, tile.width, tile.height], [109, 67, 102, 46])
+  const rotated = createSheetWatermarkRasterTile(text({ fitWidth: 100, fitHeight: 44, repeat: false, rotate: 90, x: 160, y: 90 }))
+  assert.ok(Math.abs(rotated.offsetX + rotated.width / 2 - 160) < 1)
+  assert.ok(Math.abs(rotated.offsetY + rotated.height / 2 - 90) < 1)
+})
+
+test('fitted repeating text keeps the authored box period and phase rather than its original advance width', () => {
+  const tile = createSheetWatermarkRasterTile(text({ fitWidth: 100, fitHeight: 44, spacingX: 20.25, spacingY: 6.5, x: 12.5, y: -3.5 }))
+  assert.deepEqual([tile.width, tile.height, tile.offsetX, tile.offsetY], [120.25, 50.5, 12.5, -3.5])
+  assert.ok(tile.canvas.context.calls.filter(call => call[0] === 'scale').every(call => call[1] === 4 && call[2] === 4))
 })
 
 test('nonrepeating rotated image raster contains all transformed corners and draws around its top left origin', () => {
@@ -126,10 +146,31 @@ test('a drawing exception clears the failed tile backing store before rejecting'
 
 test('an abort interrupts unresolved font preparation without allocating a raster', async () => {
   let reads = 0
-  document.fonts = { get ready() { reads++; return new Promise(() => {}) } }
+  document.fonts = { get ready() { reads++; return new Promise(() => {}) }, load: async () => [] }
   const controller = new AbortController(), task = prepareSheetWatermarkOfficeTile(text(), { signal: controller.signal })
   await vi.waitFor(() => assert.equal(reads, 1)); controller.abort()
   await assert.rejects(() => task, error => error.name === 'AbortError'); assert.equal(canvases.length, 0)
+})
+
+test('font preparation loads the authored family with the actual selected user text before raster allocation', async () => {
+  let loaded
+  const load = vi.fn(() => new Promise(resolve => { loaded = resolve }))
+  document.fonts = { ready: Promise.resolve(), load }
+  const task = prepareSheetWatermarkOfficeTile(createSheetWatermark('userInfo', { fontFamily: 'Watermark Face', fontSize: 18, name: true, email: false, uid: false }), { user: { name: '名字😀' } })
+  await vi.waitFor(() => assert.equal(load.mock.calls.length, 1))
+  assert.deepEqual(load.mock.calls[0], ['18px "Watermark Face"', '名字😀 ']); assert.equal(canvases.length, 0)
+  loaded([]); await task
+  assert.ok(canvases.every(canvas => canvas.width === 1 && canvas.height === 1))
+})
+
+test.each(['sync', 'async', 'abort'])('font %s failure releases its abort listener and cannot allocate a raster', async kind => {
+  const controller = new AbortController(), remove = vi.spyOn(controller.signal, 'removeEventListener')
+  document.fonts = { ready: Promise.resolve(), load: kind === 'sync' ? () => { throw new Error('font failed') }
+    : kind === 'async' ? () => Promise.reject(new Error('font failed')) : () => new Promise(() => {}) }
+  const task = prepareSheetWatermarkOfficeTile(text({ fontFamily: 'Missing Face' }), { signal: controller.signal })
+  if (kind === 'abort') { await flush(); controller.abort() }
+  await assert.rejects(() => task, error => kind === 'abort' ? error.name === 'AbortError' : error.message === 'font failed')
+  assert.ok(remove.mock.calls.some(call => call[0] === 'abort')); assert.equal(canvases.length, 0)
 })
 
 test('Office export uses the same logical tile, yields before encode, and releases its canvas', async () => {
@@ -178,10 +219,10 @@ test('the render cache reuses unchanged viewport rasters and clears both source 
 })
 
 test('clearing a cache aborts an older font wait and only the newer profile may publish a tile', async () => {
-  let ready; document.fonts = { ready: new Promise(resolve => { ready = resolve }) }
+  let ready; document.fonts = { ready: new Promise(resolve => { ready = resolve }), load: async () => [] }
   const cache = new SheetWatermarkRenderCache(() => {})
   cache.sync(text({ content: 'Old' })); await flush(); cache.clear()
-  document.fonts = { ready: Promise.resolve() }; cache.sync(text({ content: 'New' })); ready(); await flush()
+  document.fonts = { ready: Promise.resolve(), load: async () => [] }; cache.sync(text({ content: 'New' })); ready(); await flush()
   const raster = cache.source(300, 160); assert.ok(raster)
   const textCalls = canvases.flatMap(canvas => canvas.context.calls).filter(call => call[0] === 'text')
   assert.ok(textCalls.length > 0); assert.ok(textCalls.every(call => call[1] === 'New')); cache.dispose()
@@ -192,4 +233,28 @@ test('zero sized and temporarily over-budget viewports can recover after a resiz
   cache.sync(text()); await flush(); assert.equal(cache.source(0, 0), undefined); assert.deepEqual(errors, [])
   assert.equal(cache.source(100000, 100000), undefined); assert.match(errors.at(-1), /像素预算/)
   assert.ok(cache.source(300, 160)); assert.equal(errors.at(-1), ''); cache.dispose()
+})
+
+test('shape flips reflect the image around its original content centre before its existing rotation', () => {
+  const tile = createSheetWatermarkRasterTile(image({ repeat: false, width: 40, height: 20, maintainAspectRatio: false, rotate: 90, flipX: true, flipY: true }), { image: {} })
+  assert.deepEqual(tile.canvas.context.calls.filter(call => call[0] === 'translate'), [['translate', 21, 1], ['translate', 20, 10], ['translate', -20, -10]])
+  assert.deepEqual(tile.canvas.context.calls.find(call => call[0] === 'scale'), ['scale', -1, -1])
+  assert.deepEqual(tile.canvas.context.calls.find(call => call[0] === 'image').slice(-4), [0, 0, 40, 20])
+})
+
+test('inside image tiling shares one total draw budget across every outer watermark repetition', () => {
+  const model = createSheetWatermark('image', { url: 'https://example.test/tile.png', width: 30, height: 20, maintainAspectRatio: false,
+    rotate: 0, repeat: true, spacingX: 0, spacingY: 0, tile: { offsetX: 0, offsetY: 0, scaleX: .1, scaleY: .125, align: 'tl', flip: 'none' } })
+  const before = structuredClone(model)
+  assert.throws(() => createSheetWatermarkRasterTile(model, { image: { naturalWidth: 100, naturalHeight: 80 }, maxDraws: 10 }), /平铺次数超过绘制预算/)
+  assert.equal(canvases.flatMap(canvas => canvas.context.calls).filter(call => call[0] === 'image').length, 6)
+  assert.ok(canvases.every(canvas => canvas.width === 1 && canvas.height === 1)); assert.deepEqual(model, before)
+})
+
+test('a cropped image draw failure releases the failed raster and every decoded media handle', async () => {
+  throwDraw = true
+  const model = image({ repeat: false, crop: { left: .1, top: .1, right: .1, bottom: .1 } }), before = structuredClone(model)
+  await assert.rejects(() => prepareSheetWatermarkOfficeTile(model), /draw failed/)
+  assert.ok(canvases.every(canvas => canvas.width === 1 && canvas.height === 1))
+  assert.ok(images.every(image => image.src === '')); assert.deepEqual(model, before)
 })

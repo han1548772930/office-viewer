@@ -20,7 +20,7 @@ export const CHART_CANDLESTICK_CLOSE_MARKER_LINE_WIDTH = 1
 export interface ChartCandlestickResolvedStyle extends ChartSeriesOptions { color?: string; hollow: boolean }
 export interface ChartCandlestickOverlayOptions {
   highLowLine: { visible: boolean; border: ChartLineOptions }
-  closeMarker: { visible: boolean; point: { color: string; size: number; shape: ChartPointShape }; lineWidth: number }
+  closeMarker: { visible: boolean; point: { color: string; size: number; shape: ChartPointShape; visible?: boolean; border?: ChartLineOptions }; lineWidth: number }
 }
 
 export function chartCandlestickState(candle: Pick<ChartCandle, 'open' | 'close'>): ChartCandlestickState {
@@ -74,12 +74,16 @@ export function chartCandlestickStyle(chart: Pick<ChartModel, 'options'>, field:
 
 export function chartCandlestickOverlayOptions(options: ChartCandlestickOptions | undefined, mode: ChartCandlestickMode): ChartCandlestickOverlayOptions {
   const color = CHART_CANDLESTICK_STATE_COLORS.doji
+  const point = { color, size: CHART_CANDLESTICK_CLOSE_MARKER_SIZE, shape: 'dot' as ChartPointShape,
+    ...definedChartStyleFields(options?.closeMarker?.point) }
+  const border = { color: point.color, width: CHART_CANDLESTICK_CLOSE_MARKER_LINE_WIDTH,
+    ...definedChartStyleFields(options?.closeMarker?.point?.border) }
   return {
     highLowLine: { visible: options?.highLowLine?.visible ?? (mode === 'hlc' || options?.highLowLine !== undefined),
       border: { color, width: 1, opacity: 1, dashType: 'solid', ...definedChartStyleFields(options?.highLowLine?.border) } },
-    closeMarker: { visible: options?.closeMarker?.visible ?? (mode === 'hlc' || options?.closeMarker !== undefined),
-      lineWidth: CHART_CANDLESTICK_CLOSE_MARKER_LINE_WIDTH,
-      point: { color, size: CHART_CANDLESTICK_CLOSE_MARKER_SIZE, shape: 'dot', ...definedChartStyleFields(options?.closeMarker?.point) } },
+    closeMarker: { visible: (options?.closeMarker?.visible ?? (mode === 'hlc' || options?.closeMarker !== undefined)) && point.visible !== false,
+      lineWidth: border.visible === false ? 0 : border.width,
+      point },
   }
 }
 

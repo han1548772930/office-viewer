@@ -1,6 +1,7 @@
 import type { CellRange } from '../../domain/model.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection } from '../sheet-protection/range-protection.ts'
 import type { SpreadsheetSheet } from '../../domain/model.ts'
+import { drainSheetRangePlan } from './sheet-range-execution.ts'
 
 export type SheetCommandRange = CellRange | { startRow: number; startColumn: number; endRow: number; endColumn: number }
 export interface SheetRangeCommandInput {
@@ -86,27 +87,49 @@ export function sheetCommandRangesWithoutFilteredRows(ranges: readonly CellRange
   return result
 }
 
-interface SheetRangeIndexNode {
+export interface SheetRangeIndexNode {
   center: number
   crossing: Array<{ range: CellRange; index: number }>
   left?: SheetRangeIndexNode
   right?: SheetRangeIndexNode
 }
-function rangeIndex(entries: Array<{ range: CellRange; index: number }>): SheetRangeIndexNode | undefined {
-  if (!entries.length) return undefined
-  const ordered = [...entries].sort((left, right) => left.range.startRow - right.range.startRow)
-  const center = ordered[Math.floor(ordered.length / 2)]!.range.startRow
-  const crossing: typeof entries = [], left: typeof entries = [], right: typeof entries = []
-  for (const entry of ordered) {
-    if (entry.range.endRow < center) left.push(entry)
-    else if (entry.range.startRow > center) right.push(entry)
-    else crossing.push(entry)
+/** One disjoint rectangle index serves overlap checks and sparse merge members. */
+export function* iterateSheetCommandRangeIndex(ranges: readonly CellRange[]): Generator<number, SheetRangeIndexNode | undefined> {
+  let work = 0
+  function* build(entries: Array<{ range: CellRange; index: number }>): Generator<number, SheetRangeIndexNode | undefined> {
+    if (!entries.length) return undefined
+    const ordered = [...entries].sort((left, right) => left.range.startRow - right.range.startRow)
+    const center = ordered[Math.floor(ordered.length / 2)]!.range.startRow
+    const crossing: typeof entries = [], left: typeof entries = [], right: typeof entries = []
+    for (const entry of ordered) {
+      if (entry.range.endRow < center) left.push(entry)
+      else if (entry.range.startRow > center) right.push(entry)
+      else crossing.push(entry)
+      if (++work % 512 === 0) yield work
+    }
+    crossing.sort((first, second) => first.range.startCol - second.range.startCol)
+    for (let index = 1; index < crossing.length; index++) {
+      if (crossing[index - 1]!.range.endCol >= crossing[index]!.range.startCol) throw new RangeError('合并区域不能交叉。')
+      if (++work % 512 === 0) yield work
+    }
+    return { center, crossing, left: yield* build(left), right: yield* build(right) }
   }
-  crossing.sort((first, second) => first.range.startCol - second.range.startCol)
-  for (let index = 1; index < crossing.length; index++) {
-    if (crossing[index - 1]!.range.endCol >= crossing[index]!.range.startCol) throw new RangeError('合并区域不能交叉。')
+  return yield* build(ranges.map((range, index) => ({ range, index })))
+}
+export function* sheetCommandRangeIndexIntersections(node: SheetRangeIndexNode | undefined, range: CellRange): Generator<number> {
+  if (!node) return
+  let low = 0, high = node.crossing.length
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if (node.crossing[middle]!.range.endCol < range.startCol) low = middle + 1
+    else high = middle
   }
-  return { center, crossing, left: rangeIndex(left), right: rangeIndex(right) }
+  for (let index = low; index < node.crossing.length && node.crossing[index]!.range.startCol <= range.endCol; index++) {
+    const candidate = node.crossing[index]!
+    if (sheetRangesIntersect(candidate.range, range)) yield candidate.index
+  }
+  if (range.startRow < node.center) yield* sheetCommandRangeIndexIntersections(node.left, range)
+  if (range.endRow > node.center) yield* sheetCommandRangeIndexIntersections(node.right, range)
 }
 function indexedRangeAt(node: SheetRangeIndexNode | undefined, row: number, col: number): number | undefined {
   if (!node) return undefined
@@ -122,11 +145,16 @@ function indexedRangeAt(node: SheetRangeIndexNode | undefined, row: number, col:
 }
 /** Partition sparse cells once into disjoint merge rectangles, without scanning the whole sheet for each merge. */
 export function partitionSheetCommandCells<C extends { row: number; col: number }>(ranges: readonly CellRange[], cells: readonly C[]): C[][] {
-  const root = rangeIndex(ranges.map((range, index) => ({ range, index })))
+  return drainSheetRangePlan(iteratePartitionSheetCommandCells(ranges, cells))
+}
+export function* iteratePartitionSheetCommandCells<C extends { row: number; col: number }>(ranges: readonly CellRange[], cells: readonly C[]): Generator<number, C[][]> {
+  const root = yield* iterateSheetCommandRangeIndex(ranges)
   const groups: C[][] = ranges.map(() => [])
+  let work = 0
   for (const cell of cells) {
     const index = indexedRangeAt(root, cell.row, cell.col)
     if (index !== undefined) groups[index]!.push(cell)
+    if (++work % 512 === 0) yield work
   }
   return groups
 }

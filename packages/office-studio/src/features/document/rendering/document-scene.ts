@@ -33,6 +33,9 @@ import type { DocumentGlyphRasterOwner } from './document-glyph-raster'
 import { DocumentTextScenePainter } from './document-text-scene'
 import type { OfficePresenceMember } from '../../collaboration/office-presence-value'
 import { appendDocumentPresence } from './document-presence-scene'
+import { officeOleCarriers } from '../../attachments/office-ole-carriers'
+import { readOfficeOleResource } from '../../attachments/office-ole-resource'
+import { officeOleCanvasCommands } from '../../attachments/office-ole-canvas'
 
 export interface DocumentViewport { width: number; height: number; scrollLeft: number; scrollTop: number; zoom: number }
 export interface DocumentSceneOptions { shapeSelection?: DocumentLayoutShape; shapePreview?: { key: string; geometry: DrawingAffineGeometry }; shapeHandles?: boolean }
@@ -62,6 +65,9 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       color, width: Math.max(0.7, scale), clip })
   }
   const imagePreviews = new Map([...(options.imagePreview ? [options.imagePreview] : []), ...(options.imagePreviews ?? [])].map(preview => [preview.imageId, preview]))
+  const oleImages = new Map(officeOleCarriers(model).filter(carrier => carrier.kind === 'document' && carrier.imageId)
+    .map(carrier => [carrier.kind === 'document' ? carrier.imageId! : '', carrier]))
+  const oleFiles = readOfficeOleResource(model).files
   const projectedImage = (image: LayoutImage): LayoutImage => {
     const preview = imagePreviews.get(image.blockId)
     return preview && (preview.page === undefined || preview.page === image.page)
@@ -75,6 +81,23 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     pushDrawing({ kind: 'image', x: x(image.x + (image.width - width) / 2), y: y(image.y + (image.height - height) / 2),drawingRef:{kind:'image',id:image.blockId},
       width: width * scale, height: height * scale, source, clip, rotation: image.angle, flipX: image.flipX, flipY: image.flipY,
       ...(crop ? { sourceRect: { x: crop.left, y: crop.top, width: 1 - crop.left - crop.right, height: 1 - crop.top - crop.bottom } } : {}) },image.page,image.wrappingStyle==='inFrontOfText')
+  }
+  const appendOle = (image: LayoutImage, clip: RenderRect): boolean => {
+    const carrier = oleImages.get(image.blockId)
+    if (!carrier) return false
+    const local = image.localGeometry, width = local?.width ?? image.paintWidth ?? image.width,
+      height = local?.height ?? image.paintHeight ?? image.height, angle = (image.angle ?? 0) * Math.PI / 180,
+      sx = image.flipX ? -1 : 1, sy = image.flipY ? -1 : 1,
+      a = Math.cos(angle) * sx, b = Math.sin(angle) * sx, c = -Math.sin(angle) * sy, d = Math.cos(angle) * sy
+    const matrix = local ? multiplyDrawingAffine({ a: scale, b: 0, c: 0, d: scale, e: x(image.x), f: y(image.y) }, local.matrix)
+      : { a: a * scale, b: b * scale, c: c * scale, d: d * scale,
+        e: x(image.x + image.width / 2 - a * width / 2 - c * height / 2),
+        f: y(image.y + image.height / 2 - b * width / 2 - d * height / 2) }
+    for (const command of officeOleCanvasCommands(carrier.occurrence, width, height,
+      carrier.occurrence.attachmentId ? oleFiles[carrier.occurrence.attachmentId] : undefined)) {
+      pushDrawing({ ...command, matrix, clip, drawingRef: { kind: 'image', id: image.blockId } }, image.page, image.wrappingStyle === 'inFrontOfText')
+    }
+    return true
   }
   const appendShapes = (page: number, front: boolean) => {
     for(const placed of documentLayoutCharts(layout).filter(chart=>chart.page===page&&(chart.chart.placement.wrappingStyle==='inFrontOfText')===front)){
@@ -185,6 +208,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       if (!visible(image) || drawingProperties.get('image:'+image.blockId)?.visible===false) continue
     const source = options.images.get(image.src)
     const clip = image.clip ? intersectRect(rect(layout.pages[pageIndex]!), rect(image.clip)) : rect(layout.pages[pageIndex]!)
+    if (appendOle(image, clip)) continue
     if (source?.complete && source.naturalWidth) appendImage(image, source, clip)
     else {
       commands.push({ kind: 'rect', ...rect(image), fill: '#f1f4f8', stroke: '#ccd5e0', clip })
@@ -309,6 +333,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     const source = options.images.get(image.src), page = layout.pages[image.page]
     if (!page) continue
     const clip = image.clip ? intersectRect(rect(page), rect(image.clip)) : rect(page)
+    if (appendOle(image, clip)) continue
     if (source?.complete && source.naturalWidth) appendImage(image, source, clip)
     else commands.push({ kind: 'rect', ...rect(image), fill: '#f1f4f8', stroke: '#ccd5e0', clip })
   }

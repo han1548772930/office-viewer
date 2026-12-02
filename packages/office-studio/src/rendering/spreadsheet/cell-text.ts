@@ -44,7 +44,7 @@ export function createSheetCellTextCommands(options: SheetCellTextPaintOptions):
   const align = sheetCellTextAlignment(cell), direction = sheetCellTextRotation(cell), rotation = direction === 'v' ? 0 : direction
   const measure = options.measure ?? measureSpreadsheetText
   const base = sheetCellTextFont(cell, z, options.fontOverrides)
-  const indent = align === 'center' ? 0 : sheetCellTextIndent(cell, base.fontSize)
+  const indent = align === 'center' ? 0 : sheetCellTextIndent(cell, base.originFontSize)
   const left = rect.x + 6 * z + (options.iconPadding ?? 0) + (align === 'left' ? indent : 0)
   const right = rect.x + rect.width - 6 * z - (align === 'right' ? indent : 0)
   const availableWidth = Math.max(0, right - left), availableHeight = Math.max(0, rect.height - 6 * z)
@@ -56,7 +56,8 @@ export function createSheetCellTextCommands(options: SheetCellTextPaintOptions):
       zoom: z * fontSize / base.fontSize, fontOverrides: options.fontOverrides, measure })
     const horizontal = rich ? { lines: rich.lines, width: rich.width, height: rich.height, lineHeight }
       : layoutSheetCellText(text, { width: availableWidth, lineHeight, wrap, measure: widthOf })
-    const stacked = !rich && direction === 'v' ? layoutSheetStackedText(text, { height: availableHeight, lineHeight: fontSize, wrap, measure: widthOf }) : undefined
+    const stacked = !rich && direction === 'v' ? layoutSheetStackedText(text, { height: availableHeight,
+      lineHeight: (base.stackedAscent + base.stackedDescent) * fontSize / base.fontSize, wrap, measure: widthOf }) : undefined
     const runs = !rich && hasRuns ? positionSheetNumberFormatRuns(presentation.runs!, availableWidth, widthOf) : undefined
     const justified = cell?.align === 'justify' && horizontal.lines.some(line => !line.paragraphEnd)
     const width = stacked?.width ?? runs?.width ?? (justified && direction !== 'v' ? Math.max(availableWidth, horizontal.width) : horizontal.width)
@@ -116,7 +117,8 @@ export function createSheetCellTextCommands(options: SheetCellTextPaintOptions):
     let columnLeft = 0
     for (const column of layout.rich.columns) {
       const top = cell?.vertical === 'top' ? 0 : cell?.vertical === 'bottom' ? layout.height - column.height : (layout.height - column.height) / 2
-      for (const glyph of column.glyphs) paint(glyph.text, columnLeft + column.width / 2, top + glyph.top + glyph.fontSize / 2, glyph.width, 'center', glyph)
+      for (const glyph of column.glyphs) paint(glyph.text, columnLeft + column.width / 2,
+        top + glyph.top + glyph.stackedAscent + glyph.baselineShift, glyph.width, 'center', glyph)
       columnLeft += column.width
     }
   } else if (layout.rich) {
@@ -135,7 +137,7 @@ export function createSheetCellTextCommands(options: SheetCellTextPaintOptions):
           const first = Math.max(start, fragment.start), last = Math.min(end, fragment.end)
           if (first >= last) continue
           const value = text.slice(first, last), width = measure(value, fragment.font)
-          const y = line.top + line.lineHeight / 2 + (line.fontSize - fragment.fontSize) * .3
+          const y = line.top + line.ascent + (line.originFontSize - fragment.originFontSize) * .3 + fragment.baselineShift
           paint(value, offset, y, width, 'left', fragment, first); offset += width
         }
         offset += extra; start = end
@@ -145,15 +147,17 @@ export function createSheetCellTextCommands(options: SheetCellTextPaintOptions):
     let columnLeft = 0
     for (const column of layout.stacked.columns) {
       const top = cell?.vertical === 'top' ? 0 : cell?.vertical === 'bottom' ? layout.height - column.height : (layout.height - column.height) / 2
-      column.glyphs.forEach((glyph, index) => paint(glyph.text, columnLeft + column.width / 2, top + (index + .5) * fontSize, measure(glyph.text, font), 'center'))
+      const scale = fontSize / base.fontSize, height = (base.stackedAscent + base.stackedDescent) * scale
+      column.glyphs.forEach((glyph, index) => paint(glyph.text, columnLeft + column.width / 2,
+        top + index * height + (base.stackedAscent + base.baselineShift) * scale, measure(glyph.text, font), 'center'))
       columnLeft += column.width
     }
   } else if (layout.runs) {
-    for (const run of layout.runs.runs) paint(run.text, run.offset, lineHeight / 2, measure(run.text, font))
+    for (const run of layout.runs.runs) paint(run.text, run.offset, (base.ascent + base.baselineShift) * fontSize / base.fontSize, measure(run.text, font))
   } else {
     const anchor = align === 'center' ? layout.width / 2 : align === 'right' ? layout.width : 0
     for (const [index, line] of layout.horizontal.lines.entries()) {
-      const y = (index + .5) * lineHeight
+      const y = index * lineHeight + (base.ascent + base.baselineShift) * fontSize / base.fontSize
       if (cell?.align === 'justify' && !line.paragraphEnd && line.width < availableWidth) {
         const words = line.text.match(/\s+|\S+\s*/gu) ?? []
         const cjk = words.length <= 1 && /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(line.text)

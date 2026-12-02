@@ -1,7 +1,7 @@
 import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
 import type { DrawCommand, RenderRect } from '../contracts.ts'
-import { layoutSheetCellRichText } from '../../features/sheet-workbench/sheet-cell-rich-text-layout.ts'
-import { sheetTextGraphemes, type SheetTextMeasure } from '../../features/sheet-workbench/sheet-cell-text-layout.ts'
+import { layoutSheetCellRichText, type SheetRichTextFragment } from '../../features/sheet-workbench/sheet-cell-rich-text-layout.ts'
+import { sheetCellTextFont, sheetTextGraphemes, type SheetTextMeasure } from '../../features/sheet-workbench/sheet-cell-text-layout.ts'
 import { sheetCellTextAlignment } from '../../features/sheet-workbench/sheet-cell-alignment.ts'
 import { sheetCellWrapStrategy } from '../../features/sheet-workbench/sheet-cell-layout.ts'
 import { createSheetCellTextCommands } from './cell-text.ts'
@@ -15,6 +15,7 @@ export interface SheetRichTextEditorLine {
   offsets: number[]
   /** Prefix shaping is measured lazily, rather than once for every character. */
   xAt: (offset: number) => number
+  caretAt?: (offset: number, affinity?: SheetRichTextEditorCaretAffinity) => { top: number; height: number }
 }
 export interface SheetRichTextEditorScene {
   commands: DrawCommand[]
@@ -48,7 +49,7 @@ export function createSheetRichTextEditorScene(cell: ExcelCellView, rect: Render
     const offset = align === 'center' ? (rect.width - 12 * zoom - line.width) / 2
       : align === 'right' ? rect.width - 12 * zoom - line.width : 0
     const offsets = [line.start]
-    const fragments: Array<{ start: number; end: number; text: string; font: string; left: number; width: number }> = []
+    const fragments: Array<SheetRichTextFragment & { left: number }> = []
     let x = left + offset
     for (const fragment of line.fragments) {
       fragments.push({ ...fragment, left: x })
@@ -75,7 +76,19 @@ export function createSheetRichTextEditorScene(cell: ExcelCellView, rect: Render
       cache.set(offset, position)
       return position
     }
-    return { start: line.start, end: line.end, top: top + line.top, height: line.lineHeight, offsets, xAt }
+    const caretAt = (rawOffset: number, affinity: SheetRichTextEditorCaretAffinity = 'downstream') => {
+      const offset = Math.max(line.start, Math.min(line.end, rawOffset))
+      let first = 0, last = fragments.length
+      while (first < last) {
+        const middle = (first + last) >>> 1, end = fragments[middle]!.end
+        if (affinity === 'upstream' ? end < offset : end <= offset) first = middle + 1
+        else last = middle
+      }
+      const metrics = fragments[first] ?? fragments.at(-1) ?? sheetCellTextFont(view, zoom)
+      const center = top + line.top + line.ascent + (line.originFontSize - metrics.originFontSize) * .3 + metrics.baselineShift
+      return { top: center - metrics.fontSize * .6, height: metrics.fontSize * 1.2 }
+    }
+    return { start: line.start, end: line.end, top: top + line.top, height: line.lineHeight, offsets, xAt, caretAt }
   })
   const commands: DrawCommand[] = [{ kind: 'rect', ...rect, fill: options.background, clip }]
   for (const line of options.composing ? [] : lines) {
@@ -130,7 +143,8 @@ export function sheetRichTextEditorCaret(scene: SheetRichTextEditorScene, offset
     if (line.start <= offset && line.end >= offset) { index = at; break }
   }
   const lineIndex = index < 0 ? scene.lines.length - 1 : index, line = scene.lines[lineIndex]
-  return line ? { x: line.xAt(offset), top: line.top, height: line.height, lineIndex } : undefined
+  const metrics = line?.caretAt?.(offset, affinity)
+  return line ? { x: line.xAt(offset), top: metrics?.top ?? line.top, height: metrics?.height ?? line.height, lineIndex } : undefined
 }
 
 /** Visual lines use the same run metrics as paint; UTF-16 offsets still belong to the antdv input. */

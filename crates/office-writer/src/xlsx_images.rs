@@ -7,6 +7,9 @@ use office_io_common::{
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
+#[path = "xlsx_cell_images.rs"]
+mod cell_images;
+pub(super) fn prepare_cells(workbook: &mut WorkbookInput) -> Result<Vec<contract::CellBodyProjection>, ExportError> { cell_images::prepare(workbook) }
 pub(super) fn validate(workbook: &WorkbookInput) -> Result<(), ExportError> {
     let mut count = 0usize;
     let mut bytes = 0usize;
@@ -227,12 +230,19 @@ pub(super) fn write_sheet(
             author,
             parent_native_id: None,
         });
+        if let Some(owner) = image.get("metadata").and_then(|metadata| metadata.get("officeCellBodyImage")) {
+            let row = owner.get("row").and_then(Value::as_u64).ok_or_else(|| ExportError::invalid("cell image has no row"))?;
+            let col = owner.get("col").and_then(Value::as_u64).ok_or_else(|| ExportError::invalid("cell image has no column"))?;
+            let body = source.cell_bodies.iter_mut().find(|body| body.office_sheet_id == (sheet_index + 1) as u32 && body.row as u64 == row && body.col as u64 == col)
+                .ok_or_else(|| ExportError::invalid("cell image has no author body owner"))?;
+            body.native_ids.push(native_id);
+        }
         out.push_str(&anchor.render());
     }
     Ok(out)
 }
 pub(super) fn finish(source: contract::Source, package: &mut Package) -> Result<(), ExportError> {
-    if source.projections.is_empty() && source.backgrounds.is_empty() {
+    if source.projections.is_empty() && source.backgrounds.is_empty() && source.cell_bodies.is_empty() {
         return Ok(());
     }
     package.add_xml(

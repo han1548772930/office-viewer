@@ -28,6 +28,9 @@ pub(super) struct Names {
 }
 
 impl Names {
+    pub fn contains_native_name(&self, name: &str) -> bool {
+        self.exact.values().any(|value| value.eq_ignore_ascii_case(name))
+    }
     pub fn target<'a>(&'a self, value: &'a str) -> &'a str {
         self.exact.get(value).or_else(|| self.folded.get(&value.to_lowercase()))
             .map_or(value, String::as_str)

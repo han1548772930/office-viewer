@@ -86,3 +86,49 @@ fn valid_large_spacing_is_not_rejected_by_an_unrelated_author_image_dimension_li
     let mut tile = tile(); tile.width = 150_000.0; tile.height = 1.0; tile.png().unwrap();
     tile.offset_x = -150_000.25; tile.png().unwrap();
 }
+
+fn image_author() -> Watermark {
+    serde_json::from_value(json!({"version":1,"type":"image","config":{"image":{
+        "x":0,"y":0,"repeat":false,"spacingX":0,"spacingY":0,"rotate":90,"opacity":0.5,
+        "url":"https://example.test/watermark.png","width":30,"height":20,"originRatio":1.25,"maintainAspectRatio":false
+    }}})).unwrap()
+}
+#[test]
+fn image_crop_fill_tile_and_flip_author_fields_roundtrip_and_each_affect_preparation_identity() {
+    let original = image_author(); let fingerprint = author_fingerprint(&original).unwrap();
+    for (field,property) in [
+        ("flipX",json!(true)), ("flipY",json!(true)),
+        ("crop",json!({"left":0.1,"top":0.25,"right":0.2,"bottom":0.25})),
+        ("fillRect",json!({"left":-0.25,"top":0.0,"right":-0.25,"bottom":0.0})),
+        ("tile",json!({"offsetX":2.0,"offsetY":-1.0,"scaleX":0.1,"scaleY":0.125,"align":"br","flip":"xy","dpi":120.0}))
+    ] {
+        let mut value = original.clone(); value.config.image.as_mut().unwrap().insert(field.into(),property);
+        value.validate().unwrap(); assert_ne!(author_fingerprint(&value).unwrap(),fingerprint,"{field}");
+        let state = WatermarkSource { watermark:value, ..source() }; let xml = state.to_xml().unwrap();
+        let reopened = WatermarkSource::from_xml(&xml).unwrap();
+        assert_eq!(serde_json::to_value(&state).unwrap(),serde_json::to_value(&reopened).unwrap());
+        assert_eq!(author_fingerprint(&state.watermark).unwrap(),author_fingerprint(&reopened.watermark).unwrap());
+    }
+    assert!(serde_json::to_value(original).unwrap()["config"]["image"].get("flipX").is_none());
+}
+#[test]
+fn image_rectangle_tile_and_flip_contracts_reject_invalid_or_conflicting_values() {
+    for (field,value) in [
+        ("flipX",json!(1)), ("flipY",Value::Null),
+        ("crop",json!({"left":0.6,"top":0,"right":0.4,"bottom":0})),
+        ("crop",json!({"left":0,"top":0,"right":0,"bottom":0,"extra":true})),
+        ("fillRect",json!({"left":0,"top":0,"right":0})),
+        ("tile",json!({"offsetX":0,"offsetY":0,"scaleX":0,"scaleY":1,"align":"tl","flip":"none"})),
+        ("tile",json!({"offsetX":0,"offsetY":0,"scaleX":1,"scaleY":1,"align":"centre","flip":"none"})),
+        ("tile",json!({"offsetX":0,"offsetY":0,"scaleX":1,"scaleY":1,"align":"tl","flip":"both"})),
+        ("tile",json!({"offsetX":0,"offsetY":0,"scaleX":1,"scaleY":1,"align":"tl","flip":"none","dpi":0})),
+        ("tile",json!({"offsetX":0,"offsetY":0,"scaleX":1,"scaleY":1,"align":"tl","flip":"none","unknown":true}))
+    ] {
+        let mut invalid = image_author(); invalid.config.image.as_mut().unwrap().insert(field.into(),value);
+        assert!(invalid.validate().unwrap_err().starts_with("SHEET_WATERMARK_INVALID:"),"{field}");
+    }
+    let mut conflicting = image_author(); let profile = conflicting.config.image.as_mut().unwrap();
+    profile.insert("fillRect".into(),json!({"left":0,"top":0,"right":0,"bottom":0}));
+    profile.insert("tile".into(),json!({"offsetX":0,"offsetY":0,"scaleX":1,"scaleY":1,"align":"tl","flip":"none"}));
+    assert!(conflicting.validate().unwrap_err().contains("mutually exclusive"));
+}

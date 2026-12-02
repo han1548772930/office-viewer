@@ -10,6 +10,7 @@ import { formatSheetValue, isSheetTextNumberFormat } from './sheet-number-format
 import type { SheetPasteMode } from './sheet-paste.ts'
 import { explicitSheetCellStyle, isDefaultSheetCellStyle } from './sheet-style-region.ts'
 import { copySheetCellImage } from '../sheet-images/sheet-image-model.ts'
+import { copySheetCellBodyImages } from '../sheet-images/sheet-image-public.ts'
 import { decodeSheetImageDataUrl } from '../sheet-images/sheet-image-bytes.ts'
 import { readFormulaPresentation, formulaPresentationImage } from '../formula/formula-presentation.ts'
 import { clearFormulaSpillCell, readFormulaSpill, readFormulaSpillOwner } from '../formula/formula-spill.ts'
@@ -37,6 +38,8 @@ function presentation(value: CellScalar, cell: SpreadsheetCell, options: SheetCl
 function invalidateContentMetadata(cell: SpreadsheetCell): void {
   if (cell.metadata) {
     delete cell.metadata.formulaError; delete cell.metadata.publicBody; delete cell.metadata.sheetImagePublicDrawingId
+    delete cell.metadata.clipboardHtml; delete cell.metadata.clipboardHtmlOriginal
+    delete cell.metadata.officeCellBodySource; delete cell.metadata.officeSheetCellImageProjection
     delete cell.metadata.formulaSpill; delete cell.metadata.formulaSpillOwner; delete cell.metadata.formulaPresentation
   }
 }
@@ -136,9 +139,13 @@ export function createSheetClipboardPastedCell(
     else delete target.richText
     delete target.sparkline; invalidateContentMetadata(target)
     if (mode === 'values' && source?.image && !source.formula && !originalTarget?.formula) {
-      target.image = options.preserveFormulaReferences ? cloneModel(source.image) : copySheetCellImage(source.image)
+      target.image = cloneModel(source.image)
       if (source.metadata?.publicBody) target.metadata = { ...target.metadata, publicBody: cloneModel(source.metadata.publicBody),
         sheetImagePublicDrawingId: source.metadata.sheetImagePublicDrawingId ?? source.image.id }
+      if (!options.preserveFormulaReferences) {
+        if (target.metadata?.publicBody) copySheetCellBodyImages(target)
+        else target.image = copySheetCellImage(target.image)
+      }
     }
     else delete target.image
     return originalTarget || source && !options.sourceIsVirtual
@@ -147,7 +154,10 @@ export function createSheetClipboardPastedCell(
   if (options.preserveRangeThemeSource && mode === 'all' && !options.externalFormat && !options.contentOnly) {
     if (!source || options.sourceIsVirtual) return undefined
     const cell = cloneModel(source)
-    if (cell.image && !options.preserveFormulaReferences) cell.image = copySheetCellImage(cell.image)
+    if (cell.image && !options.preserveFormulaReferences) {
+      if (cell.metadata?.publicBody) copySheetCellBodyImages(cell)
+      else cell.image = copySheetCellImage(cell.image)
+    }
     return { ...finalizeSheetClipboardFormulaContent(cell, source, mode, options), id: `${position.row}:${position.col}`, ...position }
   }
   if (options.sourceIsVirtual && source && !options.contentOnly && !options.targetHasInheritedStyle && isDefaultSheetCellStyle(source.style)
@@ -169,7 +179,10 @@ export function createSheetClipboardPastedCell(
   }
   if (!source && (mode === 'all' || target.style.border === undefined)) return undefined
   const cell = source ? cloneModel(source) : createCell(position.row, position.col, null)
-  if (cell.image && !options.preserveFormulaReferences) cell.image = copySheetCellImage(cell.image)
+  if (cell.image && !options.preserveFormulaReferences) {
+    if (cell.metadata?.publicBody) copySheetCellBodyImages(cell)
+    else cell.image = copySheetCellImage(cell.image)
+  }
   if (options.externalFormat === 'text') cell.style = cloneModel(target.style)
   else cell.style = explicitSheetCellStyle(cell.style)
   if (mode === 'exceptBorders') {

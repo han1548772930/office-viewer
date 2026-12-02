@@ -10,6 +10,8 @@ import WorkspaceFeedback from './WorkspaceFeedback.vue'
 import WorkspaceDiagnostics from './WorkspaceDiagnostics.vue'
 import { useWorkspaceController } from './useWorkspaceController'
 import type { FileAction } from './workspace-file-operations'
+import type { OfficeServerPlugin } from '@office-studio/office-studio'
+import { workspaceUnitRoute } from './workspace-unit-route'
 
 const {
   editor, studio, notice, activeFileName, excelView, documentApi, modified,
@@ -23,6 +25,18 @@ interface WorkbenchHandle { save: () => void; focus?: () => void }
 const workbookRef = ref<WorkbenchHandle | null>(null)
 const documentRef = ref<WorkbenchHandle | null>(null)
 const serviceOpen = ref(false)
+const requestedUnit = ref<ReturnType<typeof workspaceUnitRoute>>()
+try { requestedUnit.value = workspaceUnitRoute(window.location.href); serviceOpen.value = !!requestedUnit.value }
+catch (error) { showNotice('error', error instanceof Error ? error.message : '在线文档链接无效。') }
+function serviceConnection(plugin?: OfficeServerPlugin): void {
+  if (!plugin) { studio.oleOptions.attachmentIo = undefined; return }
+  const user = studio.currentUserId
+  const assertUser = () => { if (studio.isDisposed || studio.currentUserId !== user) throw new Error('附件读取的登录用户已变化。') }
+  studio.oleOptions.attachmentIo = {
+    read: async (reference, signal) => { assertUser(); const bytes = await plugin.client.readMedia(reference, { signal }); assertUser(); return bytes },
+    upload: async (file, unitId, signal) => { assertUser(); const reference = await plugin.client.uploadMedia(file, unitId, { signal }); assertUser(); return reference },
+  }
+}
 const currentUnitId = computed(() => (editor.state.activeKind === 'workbook' ? editor.state.workbook.id : editor.state.document.id) ?? '')
 const { members: presenceMembers, cursors: remoteCursors } = useOfficePresence(studio, () => currentUnitId.value)
 const viewBlocked = useOfficeServerViewBlocked(studio, () => currentUnitId.value)
@@ -80,7 +94,7 @@ function onHeaderAction(action: WorkspaceHeaderAction): void {
   if (action === 'new-workbook') requestNew('workbook')
   else if (action === 'new-document') requestNew('document')
   else if (action === 'open') requestImport()
-  else if (action === 'save' || action === 'export') requestExport(action)
+  else if (action === 'save' || action === 'export' || action === 'export-pdf') requestExport(action)
   else if (action === 'rename') requestRename()
   else if (action === 'diagnostics') diagnosticsOpen.value = true
   else if (action === 'service') serviceOpen.value = true
@@ -122,7 +136,7 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
         </Tooltip>
       </template>
     </WorkspaceHeader>
-    <Upload class="file-picker-host" :styles="{ root: { display: 'none' } }" aria-hidden="true" accept=".doc,.docx,.odt,.xls,.xlsx,.xlsb,.ods,.office.json" :show-upload-list="false" :before-upload="importSelectedFile"><Button ref="importTrigger" class="file-picker-trigger" aria-hidden="true" tabindex="-1" /></Upload>
+    <Upload class="file-picker-host" :styles="{ root: { display: 'none' } }" aria-hidden="true" accept=".doc,.docx,.odt,.xls,.xlsx,.xlsb,.ods,.csv,.tsv,.office.json" :show-upload-list="false" :before-upload="importSelectedFile"><Button ref="importTrigger" class="file-picker-trigger" aria-hidden="true" tabindex="-1" /></Upload>
 
     <main :id="editor.state.activeKind === 'workbook' ? 'workbook-workspace' : 'document-workspace'" class="workspace" role="tabpanel" :aria-labelledby="editor.state.activeKind === 'workbook' ? 'workbook-tab' : 'document-tab'" :aria-label="editor.state.activeKind === 'workbook' ? t('workspace.workbook-area') : t('workspace.document-area')">
       <WorkspaceFeedback :parser-status="editor.state.parserStatus" :parser-message="editor.state.parserMessage" :notice="notice" @cancel-import="cancelImport" @dismiss-parser-error="editor.state.parserStatus = 'idle'" />
@@ -155,7 +169,8 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
         <Alert v-if="renameError" id="workspace-rename-error" type="error" :message="renameError" show-icon />
       </Form>
     </Modal>
-    <OfficeServerPanel v-model:open="serviceOpen" :studio="studio" :unit-id="currentUnitId" />
+    <OfficeServerPanel v-model:open="serviceOpen" :studio="studio" :unit-id="currentUnitId" :requested-unit-id="requestedUnit?.unitId"
+      :requested-unit-type="requestedUnit?.type" @connection="serviceConnection" />
     <Modal :open="pendingNewKind !== null" :title="pendingNewKind === 'workbook' ? t('workspace.new-workbook') : t('workspace.new-document')" :ok-text="t('workspace.continue-create')" :cancel-text="t('workspace.return-editing')" @ok="pendingNewKind && createNew(pendingNewKind)" @cancel="pendingNewKind = null">
       <p>{{ t('workspace.pending-new', { kind: t(pendingNewKind === 'workbook' ? 'workspace.pending-workbook' : 'workspace.pending-document') }) }}</p>
     </Modal>

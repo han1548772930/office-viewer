@@ -36,6 +36,7 @@ import ChartHierarchyMappingFields from './ChartHierarchyMappingFields.vue'
 import ChartStatisticsSettings from './ChartStatisticsSettings.vue'
 import ChartCollectionSettings from './ChartCollectionSettings.vue'
 import { chartEditPanelCapabilities, type ChartEditPanelNavigation, type ChartEditPanelTab } from '../chart-edit-panel-route'
+import { chartXAxisSelection } from '../chart-x-axis.ts'
 
 const props = defineProps<{ draft: ChartSettingsDraft; sheets?: ChartSettingsSourceSheet[]; hostSheetId?: string; data?: ChartData; projection?: ChartSettingsProjection; date1904?: boolean; lockedSource?: boolean; active?: boolean; sessionKey?: number | string; panelTab?: ChartEditPanelTab; navigation?: ChartEditPanelNavigation; navigationKey?: number; navigationReady?: boolean; navigationCurrent?: () => boolean; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:draft': [value: ChartSettingsDraft]; 'resource-loading': [value: boolean] }>()
@@ -104,11 +105,13 @@ const panelCapabilities = computed(() => chartEditPanelCapabilities(config.value
 const hasAxes = computed(() => panelCapabilities.value.hasAxes)
 const dateAxis = computed(() => supportsChartDateAxis(config.value))
 const usesDateAxis = computed(() => dateAxis.value && Boolean(config.value.options?.mapping?.useDateAxis))
+const xAxisSelection = computed(() => chartXAxisSelection({ ...config.value, xAxis: { scaleType: 'linear', ...config.value.xAxis } }, projection.value.data?.series ?? []))
 const xAxisControls = computed(() => [...(dateAxis.value ? chartDateAxisControls() : []),
-  ...chartAxisControls('xAxis', descriptor.value.dataShape === 'xy' || descriptor.value.dataShape === 'bubble' || usesDateAxis.value, usesDateAxis.value)])
+  ...chartAxisControls('xAxis', xAxisSelection.value.numeric, usesDateAxis.value)])
 const indicator = computed(() => panelCapabilities.value.indicator)
 const secondaryAxis = computed(() => panelCapabilities.value.secondaryAxis)
 const hasRightAxis = computed(() => panelCapabilities.value.rightAxis)
+const hasRightXAxis = computed(() => panelCapabilities.value.rightXAxis)
 const secondaryAxisTitle = computed(() => descriptor.value.family === 'bar' ? '顶部数值轴' : '右侧数值轴')
 const statistics = computed(() => panelCapabilities.value.statistics)
 const statisticsFields = computed(() => seriesFields.value.filter((field, index) => projection.value.data?.series.length
@@ -280,6 +283,7 @@ function chartType(value: unknown): void { if (isChartType(value)) change(conver
           <CollapsePanel key="x" :header="descriptor.family === 'radar' ? '指标轴 / 分类标签' : descriptor.family === 'heatmap' ? 'X 轴 / 数值字段名' : 'X 轴 / 分类轴'"><ChartOptionFields :config="config" :controls="descriptor.family === 'radar' ? chartRadarCategoryAxisControls() : xAxisControls" :disabled="disabled" @update:config="change" /></CollapsePanel>
           <CollapsePanel key="y" :header="descriptor.family === 'radar' ? '径向数值轴' : descriptor.family === 'heatmap' ? 'Y 轴 / 分类标签' : 'Y 轴 / 数值轴'"><ChartOptionFields :config="config" :controls="descriptor.family === 'radar' ? chartRadarValueAxisControls() : chartAxisControls('yAxis', descriptor.family !== 'heatmap')" :disabled="disabled" @update:config="change" /></CollapsePanel>
           <CollapsePanel v-if="hasRightAxis" key="right" :header="secondaryAxisTitle"><ChartOptionFields :config="config" :controls="chartAxisControls('rightYAxis')" :disabled="disabled" @update:config="change" /></CollapsePanel>
+          <CollapsePanel v-if="hasRightXAxis" key="right-x" header="次要 X 轴"><ChartOptionFields :config="config" :controls="chartAxisControls('rightXAxis', xAxisSelection.secondaryNumeric, usesDateAxis)" :disabled="disabled" @update:config="change" /></CollapsePanel>
           <CollapsePanel v-if="descriptor.threeD" key="depth" header="系列深度轴"><ChartOptionFields :config="config" :controls="chartAxisControls('depthAxis', false)" :disabled="disabled" @update:config="change" /></CollapsePanel>
         </Collapse>
         </div>

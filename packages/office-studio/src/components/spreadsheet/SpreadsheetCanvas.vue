@@ -22,6 +22,8 @@ import { captureSheetScreenshot } from '../../features/sheet-print/sheet-print-s
 import { normalizeSheetPrintRange } from '../../features/sheet-print/sheet-print-model.ts'
 import { prepareSheetPrintShape } from '../../features/sheet-print/sheet-print-shapes.ts'
 import { useSheetShapeCanvas } from './use-sheet-shape-canvas.ts'
+import { readOfficeOleOccurrence, type OfficeOleFile } from '../../domain/office-ole-attachment'
+import { officeOleCanvasCommands } from '../../features/attachments/office-ole-canvas'
 import { useSheetShapeHandles } from './use-sheet-shape-handles.ts'
 import { useSheetSmartArtCanvas } from './use-sheet-smart-art-canvas.ts'
 import SheetShapeColor from './SheetShapeColor.vue'
@@ -107,7 +109,7 @@ import { formulaSpillEditorKey } from '../../features/sheet-workbench/sheet-form
 const MAX_SHEET_ROWS = 1_048_576
 const MAX_SHEET_COLUMNS = 16_384
 
-const props = defineProps<{ remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+const props = defineProps<{ oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
   (event: 'select-cell', key: string, pointer: PointerEvent): void
   (event: 'extend-selection', key: string): void
@@ -636,7 +638,8 @@ const smartArtCanvas = useSheetSmartArtCanvas({ unitId: () => props.workbookId, 
 })
 watch(smartArtCanvas.parent, value => { smartArtChildMode.value = !!value }, { flush: 'sync' })
 const shapeCanvas = useSheetShapeCanvas({ shapes: () => props.sheet.shapes ?? [], scene: () => props.drawingScene,
-  preview: () => drawingCanvas.previewGeometry.value, contentPreview: id => smartArtCanvas.contentPreview(id) ?? shapeHandles.preview(id), visible: drawingVisible, render: queueRender })
+  preview: () => drawingCanvas.previewGeometry.value, contentPreview: id => smartArtCanvas.contentPreview(id) ?? shapeHandles.preview(id), visible: drawingVisible, render: queueRender,
+  oleFiles: () => props.oleFiles ?? {} })
 const imageCanvas = useSheetImageCanvas({
   visible: id => !props.drawingScene || effectiveSheetDrawingProperties(props.drawingScene, { kind: 'image', id }).visible !== false,
   geometry: () => geometry.value, viewport: () => viewport.value, sheet: () => props.sheet,
@@ -824,7 +827,8 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
     if (!address) return false
     const selected = selectedRanges.length ? selectedRanges.some(range => address.row >= range.startRow && address.row <= range.endRow
       && address.column >= range.startColumn && address.column <= range.endColumn) : key === props.selectedKey
-    return selected && Boolean(convertTextToNumber(cell))
+    return selected && Boolean(convertTextToNumber(sheetViewCellAt(props.sheet, address.row, address.column) ?? cell,
+      { region: region.value, date1904: props.sheet.date1904 }))
   })
   return { ...structure, readOnly: props.readOnly, clipboardCapabilities: props.clipboardCapabilities, canFormat: props.canFormat, canConvertText,
     table: table && props.workbookId ? { target: { unitId: props.workbookId, sheetId: props.sheet.id, tableId: table.id,
@@ -2199,6 +2203,13 @@ function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
     for (const shape of props.sheet.shapes ?? []) {
       const frame = props.drawingScene?.objects.find(object => object.ref.kind === 'shape' && object.ref.id === shape.id)?.geometry ?? shape.geometry
       if (shape.visible === false || !intersects(sheetDrawingGeometryRange(geometry.value, frame))) continue
+      const ole = readOfficeOleOccurrence(shape.metadata)
+      if (ole) {
+        overlays.push(...officeOleCanvasCommands(ole, frame.width, frame.height,
+          ole.attachmentId ? props.oleFiles?.[ole.attachmentId] : undefined).map(command => ({ ...command,
+            matrix: frame.matrix, drawingRef: { kind: 'shape' as const, id: shape.id } })))
+        continue
+      }
       const shapes = (props.sheet.shapes ?? []).map(shape => ({ ...shape, geometry: props.drawingScene?.objects.find(object => object.ref.kind === 'shape' && object.ref.id === shape.id)?.geometry ?? shape.geometry }))
       const prepared = prepareSheetPrintShape({ ...shape, geometry: frame }, 64 * 1024 * 1024 - shapeBytes, { imageSource: shapeCanvas.imageSource, connectors: { shapes } }); shapeBytes += prepared.bytes
       shapeCanvases.push(prepared.canvas); overlays.push(prepared.command)

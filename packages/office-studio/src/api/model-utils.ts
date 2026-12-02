@@ -17,6 +17,7 @@ import {
 } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { importOfficeEmbedResource } from '../features/embedding/office-embed-model'
+import { importOfficeOleResource } from '../features/attachments/office-ole-resource'
 import { hydrateOfficeEmbedWorkbook } from '../features/embedding/office-embed-public'
 import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { normalizeSheetTableMeta } from '../features/sheet-tables/sheet-table-meta.ts'
@@ -101,6 +102,9 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   next.calculationMode ??= 'automatic'
   next.calculationSettings = normalizeWorkbookCalculationSettings(model.calculationSettings)
   next.pivotTables ??= []
+  // Calculated report matrices are runtime results, never trusted input authors.
+  for (const report of next.pivotTables) delete report.calculatedReport
+  for (const chart of next.charts ?? []) if (chart.ownedPivot) delete chart.ownedPivot.calculatedReport
   const styles = importSlicerStyleResources(next)
   delete next.slicerStyles
   delete next.timelineStyles
@@ -130,6 +134,7 @@ export function workbookFromInput(input: WorkbookInput = {}): WorkbookModel {
     importWorkbookSparklineResources(workbook, input.resources)
     importWorkbookOutlineResources(workbook, input.resources)
     importOfficeEmbedResource(workbook, input.resources)
+    importOfficeOleResource(workbook, input.resources)
     hydrateOfficeEmbedWorkbook(workbook, input.sheets)
     return workbook
   }
@@ -186,6 +191,7 @@ export function workbookFromInput(input: WorkbookInput = {}): WorkbookModel {
   importWorkbookSparklineResources(base, input.resources)
   importWorkbookOutlineResources(base, input.resources)
   importOfficeEmbedResource(base, input.resources)
+  importOfficeOleResource(base, input.resources)
   hydrateOfficeEmbedWorkbook(base, input.sheets)
   return ensureWorkbookId(base)
 }
@@ -195,6 +201,7 @@ export function documentFromInput(input: Partial<DocumentModel> & Record<string,
   if (input.kind === 'document' && Array.isArray(input.blocks)) {
     const model = normalizeDocument(upgradeDocumentLegacyStoryBlocks(ensureDocumentId(input as DocumentModel)))
     importOfficeEmbedResource(model, input.resources)
+    importOfficeOleResource(model, input.resources)
     return model
   }
   const base = createBlankDocument()

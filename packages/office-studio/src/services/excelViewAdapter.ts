@@ -44,6 +44,7 @@ export interface ExcelCellView {
   background?: string | null
   color?: string | null
   fontSize?: number
+  fontScript?: CellStyle['font']['script']
   numberFormat?: SheetNumberFormat
   cachedValue?: string
   fontFamily?: string
@@ -154,7 +155,7 @@ export const toExcelCellView = (cell: SpreadsheetCell): ExcelCellView => ({
   align: cell.style.horizontal,
   dataType: cell.dataType, cachedDataType: cell.cachedDataType,
   vertical: cell.style.vertical, background: cell.style.fill, color: cell.style.font.color,
-  fontSize: cell.style.font.size, fontFamily: cell.style.font.family,
+  fontSize: cell.style.font.size, fontFamily: cell.style.font.family, fontScript: cell.style.font.script,
   numberFormat: classifySheetNumberFormat(cell.style.numberFormat) === 'custom' ? undefined : classifySheetNumberFormat(cell.style.numberFormat) as SheetNumberFormat,
   cachedValue: cell.formula ? cell.display : undefined, rawValue: cell.value, displayValue: cell.display,
   rawNumberFormat: cell.style.numberFormat, wrap: cell.style.wrap, wrapStrategy: cell.style.wrapStrategy, border: cell.style.border,
@@ -313,6 +314,8 @@ export function applyExcelCellView(position: { row: number; col: number }, cell:
   if (metadata && cell.richText === null && !cacheMatches && !suppliedCalculation) delete metadata.formulaError
   if (metadata && (!sameContent && !cacheMatches && !suppliedCalculation || cell.image === null)) {
     delete metadata.publicBody; delete metadata.sheetImagePublicDrawingId
+    delete metadata.clipboardHtml; delete metadata.clipboardHtmlOriginal
+    delete metadata.officeCellBodySource; delete metadata.officeSheetCellImageProjection
   }
   const rotationVertical = cell.rotationVertical ?? (cell.rotation === 255 ? true : previous?.style.rotationVertical)
   const rotation = cell.rotation === 255 ? 0 : cell.rotation ?? previous?.style.rotation
@@ -337,6 +340,7 @@ export function applyExcelCellView(position: { row: number; col: number }, cell:
         bold: cell.bold ?? previous?.style.font.bold ?? false, italic: cell.italic ?? previous?.style.font.italic ?? false,
         underline: cell.underline ?? previous?.style.font.underline ?? false, strike: cell.strike ?? previous?.style.font.strike ?? false,
         color: cell.color === undefined ? previous?.style.font.color ?? null : cell.color,
+        script: cell.fontScript ?? previous?.style.font.script,
       },
       fill: cell.background === undefined ? previous?.style.fill ?? null : cell.background,
       horizontal: cell.align ?? previous?.style.horizontal ?? 'general', vertical: cell.vertical ?? previous?.style.vertical ?? 'middle',
@@ -439,7 +443,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
 export function sheetViewCellStylePatch(cell: ExcelCellView | undefined): SheetCellStylePatch {
   if (!cell) return {}
   const patch: SheetCellStylePatch = {}, font: SheetCellStylePatch['font'] = {}
-  const fontFields = { fontFamily: 'family', fontSize: 'size', bold: 'bold', italic: 'italic', underline: 'underline', strike: 'strike', color: 'color' } as const
+  const fontFields = { fontFamily: 'family', fontSize: 'size', fontScript: 'script', bold: 'bold', italic: 'italic', underline: 'underline', strike: 'strike', color: 'color' } as const
   for (const [field, key] of Object.entries(fontFields)) {
     const value = cell[field as keyof typeof fontFields]
     if (value !== undefined) Object.assign(font, { [key]: value })
@@ -468,7 +472,7 @@ export function sheetViewCellAt(sheet: ExcelSheetView, row: number, col: number,
   const result = toExcelCellView({ id: `${row}:${col}`, row, col, value: cell?.rawValue ?? null, formula: cell?.formula ?? null,
     display: cell?.displayValue ?? cell?.value ?? '', style, authoredStyle: cell ? cell.authoredStyle ?? (cell.authoredStyleReference ? {} : inherited) : {}, themeStyle: cell?.themeStyle,
     authoredStyleReference: cell?.authoredStyleReference ?? undefined, clearedStyleProperties: cell?.clearedStyleProperties ?? undefined })
-  return { ...result, ...cell, rawValue: cell ? cell.rawValue : null, fontFamily: style.font.family, fontSize: style.font.size, bold: style.font.bold, italic: style.font.italic,
+  return { ...result, ...cell, rawValue: cell ? cell.rawValue : null, fontFamily: style.font.family, fontSize: style.font.size, fontScript: style.font.script, bold: style.font.bold, italic: style.font.italic,
     underline: style.font.underline, strike: style.font.strike, color: style.font.color, background: style.fill, align: style.horizontal,
     vertical: style.vertical, rawNumberFormat: style.numberFormat, numberFormat: classifySheetNumberFormat(style.numberFormat) === 'custom' ? undefined
       : classifySheetNumberFormat(style.numberFormat) as SheetNumberFormat, wrap: style.wrap, wrapStrategy: style.wrapStrategy, border: style.border,

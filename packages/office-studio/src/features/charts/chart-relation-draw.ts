@@ -11,7 +11,7 @@ import { chartColorRepresentative } from './chart-color'
 import { chartBezier, chartColorOpacity, chartFont, chartLabelText, chartLine, chartSymbol, formatChartNumber, type ChartVector } from './chart-geometry'
 import { chartMarkerPoints } from './chart-markers'
 import { chartFillPatternPaint } from './chart-fill-pattern'
-import { chartSeriesStyle, definedChartStyleFields } from './chart-options'
+import { chartMarkerBorder, chartSeriesStyle, definedChartStyleFields } from './chart-options'
 import { CHART_GRADIENT_COMMAND_BUDGET } from './chart-gradient-geometry'
 
 export interface ChartRelationNodePaint {
@@ -38,7 +38,7 @@ export function createChartRelationScene(data: ChartData, chart: ChartRenderInpu
     const label: ChartLabelOptions = { visible: true, contentType: 'category', position: 'right', ...definedChartStyleFields(style.label) }
     const font: ChartFontOptions = { ...definedChartStyleFields(chart.options?.appearance?.font), ...definedChartStyleFields(label) }
     return { color: chartColorRepresentative(style.point?.color ?? style.color ?? palette[node.colorIndex % palette.length] ?? '#5470c6'),
-      opacity: style.fillOpacity ?? 1, border: { ...style.border },
+      opacity: style.fillOpacity ?? 1, border: { ...chartMarkerBorder(style) },
       shape: chart.options?.relation?.nodeShape ?? style.point?.shape ?? CHART_RELATION_DEFAULTS.nodeShape,
       visible: style.point?.visible !== false, pattern: style.fillPattern ? { ...style.fillPattern } : undefined, label, font,
       text: chartLabelText(label, node.value, node.name, style.name ?? source?.name ?? '', total ? (node.value / maximum) / total * 100 : 0),

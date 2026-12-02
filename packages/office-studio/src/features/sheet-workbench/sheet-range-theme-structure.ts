@@ -3,6 +3,7 @@ import { cloneModel } from '../../domain/serialization.ts'
 import { assertSheetAxisEdit, sheetAxisEditSegments, sheetAxisMaximum, sheetRangeAxisInterval, sheetRangeWithAxisInterval,
   transformSheetAxisRange, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { assertSheetCommandRanges, sheetRangesEqual, sheetRangesIntersect, subtractSheetCommandRange } from './sheet-range-command.ts'
+import { assertSheetRangeWork } from './sheet-range-execution.ts'
 
 export interface SheetRangeThemeCellShift {
   kind: 'insert' | 'delete'
@@ -15,7 +16,7 @@ export interface SheetRangeThemeCellShift {
 const MAX_RULES = 100_000, MAX_RANGE_WORK = 5_000_000
 const newId = () => `range-theme-${crypto.randomUUID()}`
 function assertRuleBudget(length: number): void {
-  if (length > MAX_RULES) throw new RangeError('范围主题片段数量超出当前同步计算预算。')
+  assertSheetRangeWork(length, MAX_RULES, '范围主题片段数量超出当前同步计算预算。', 'entries')
 }
 function assertRules(rules: readonly SheetRangeThemeRule[]): void {
   if (!Array.isArray(rules)) throw new TypeError('范围主题规则必须是数组。')
@@ -182,7 +183,7 @@ export function sheetRangeThemeChangedRanges(before: readonly SheetRangeThemeRul
     let remaining = original.map(range => ({ ...range }))
     for (const cut of removed) {
       work += remaining.length
-      if (work > MAX_RANGE_WORK) throw new RangeError('范围主题差异超出当前同步计算预算。')
+      assertSheetRangeWork(work, MAX_RANGE_WORK, '范围主题差异超出当前同步计算预算。')
       remaining = remaining.flatMap(range => subtractSheetCommandRange(range, cut)); assertRuleBudget(remaining.length)
     }
     result.push(...remaining); assertRuleBudget(result.length)

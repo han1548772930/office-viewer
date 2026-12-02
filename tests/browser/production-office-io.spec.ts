@@ -154,7 +154,7 @@ test('production DOCX numbering roundtrip retains unchecked and checked checklis
         { id: 'checked', type: 'checklist', level: 0, checklist: { listId: 'tasks', checked: true }, runs: [{ text: 'Review changes' }] },
       ],
     }
-    const output = await writer.write_office('document', JSON.stringify(model), writeContext)
+    const output = await writer.write_office('document', JSON.stringify(model), writeContext, { format: 'docx' })
     try {
       const bytes = output.copy_bytes()
       const metadata = output.metadata()

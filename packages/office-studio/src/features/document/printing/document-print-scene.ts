@@ -4,6 +4,7 @@ import type { PreparedDocumentPrint } from './document-print-preparation'
 import { sceneFromDocument } from '../rendering/document-scene'
 import { paintSheetWatermarkViewport, type SheetWatermarkRasterTile } from '../../sheet-watermark/sheet-watermark-raster'
 import { documentWatermarkRulesForPage } from '../watermark/document-watermark'
+import { documentWatermarkPlacementDelta } from '../watermark/document-watermark-placement'
 import { assertDocumentPrintTask, DocumentPrintError, waitForDocumentPrint } from './document-print-task'
 import { DocumentShapeRasterOwner } from '../shapes/document-shape-raster'
 import { DocumentChartRenderOwner } from '../charts/document-chart-render-owner'
@@ -53,7 +54,7 @@ export class DocumentPrintPageRasterOwner {
       if (ids.size) {
         if (remainingBytes <= 0) throw new DocumentPrintError('DOC_PRINT_MEMORY_LIMIT', '打印图表没有足够的工作内存。')
         const charts = this.charts = new DocumentChartRenderOwner(() => {}, () => {}, remainingBytes)
-        charts.sync(prepared.model, (prepared.model.charts ?? []).filter(chart => ids.has(chart.id)), permission)
+        charts.sync(prepared.model, (prepared.model.charts ?? []).filter(chart => ids.has(chart.id)), permission, options.chartThemes)
         await waitForDocumentPrint(charts.ready(), options)
         if ([...ids].some(id => !charts.sources().has(id))) throw new DocumentPrintError('DOC_PRINT_CHART_MISSING', '打印页面缺少完整图表场景。')
         const commands = charts.sources(), textSamples = function* () { for (const values of commands.values()) for (const command of values) if (command.kind === 'text') yield command }
@@ -71,11 +72,12 @@ export class DocumentPrintPageRasterOwner {
   scene(prepared: PreparedDocumentPrint, page: LayoutPage): RenderScene {
     assertDocumentPrintTask(prepared.options)
     if (this.disposed || this.prepared !== prepared || this.page !== page.index) throw new DocumentPrintError('DOC_PRINT_PAGE_NOT_READY', '打印页面图形未完成准备。')
-    const rules = documentWatermarkRulesForPage(prepared.model, page), layers = new Map<'behindText' | 'inFrontOfText', SheetWatermarkRasterTile[]>()
+    const rules = documentWatermarkRulesForPage(prepared.model, page, undefined, prepared.layout.pages), layers = new Map<'behindText' | 'inFrontOfText', SheetWatermarkRasterTile[]>()
     for (const rule of rules) {
       const tile = prepared.author.tiles.get(rule.id)
       if (!tile) throw new DocumentPrintError('DOC_PRINT_WATERMARK_MISSING', '打印页面的作者水印未完成准备。')
-      const list = layers.get(rule.layer) ?? []; list.push(tile); layers.set(rule.layer, list)
+      const delta = documentWatermarkPlacementDelta(prepared.model, rule, page, prepared.layout), list = layers.get(rule.layer) ?? []
+      list.push(rule.placement ? { ...tile, offsetX: tile.offsetX + delta.x, offsetY: tile.offsetY + delta.y } : tile); layers.set(rule.layer, list)
     }
     if (prepared.instanceTile) { const list = layers.get('inFrontOfText') ?? []; list.push(prepared.instanceTile); layers.set('inFrontOfText', list) }
     const sources = new Map<number, Array<{ id: string; layer: 'behindText' | 'inFrontOfText'; source: HTMLCanvasElement; sourceVersion: number }>>()

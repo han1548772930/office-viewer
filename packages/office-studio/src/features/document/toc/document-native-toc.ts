@@ -1,7 +1,10 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { runText } from '../model/document-model'
 import { documentFieldLocked, documentFieldRetainsNestedFields, documentTextFieldParagraphs, documentTextFieldRanges, type DocumentTextFieldRange } from '../model/document-text-fields'
-import { DEFAULT_DOCUMENT_TOC_OPTIONS, documentTocIdAtBlock, type DocumentNativeTocMetadata, type DocumentTocMetadata, type DocumentTocOptions, type DocumentTocTabLeader } from './document-toc'
+import { documentBookmarkMetadata, documentBookmarkNameKey } from '../model/document-bookmark-anchors'
+import { DEFAULT_DOCUMENT_TOC_OPTIONS, documentTocIdAtBlock, type DocumentNativeTocMetadata, type DocumentTocMetadata, type DocumentTocOptions, type DocumentTocTabLeader, type DocumentTocHeading } from './document-toc'
+import { documentTocInstructionTokens as instructionTokens, documentTocPageReference } from './document-toc-instructions'
+import { collectDocumentTocSourceHeadings, normalizeDocumentTocSources, type DocumentTocSources } from './document-toc-sources'
 
 export interface DocumentNativeTocHydrationEntry {
   fieldId: string
@@ -21,41 +24,24 @@ function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 }
 
-/** Tokenization is intentionally separate from result text; field codes remain untouched. */
-function instructionTokens(instruction: string): string[] | undefined {
-  const tokens: string[] = []
-  let offset = 0
-  while (offset < instruction.length) {
-    if (/\s/.test(instruction[offset]!)) { offset++; continue }
-    if (instruction[offset] !== '"') {
-      const start = offset
-      while (offset < instruction.length && !/\s/.test(instruction[offset]!)) offset++
-      tokens.push(instruction.slice(start, offset))
-      continue
-    }
-    offset++
-    let value = '', closed = false
-    while (offset < instruction.length) {
-      const character = instruction[offset++]!
-      if (character === '"') { closed = true; break }
-      if (character === '\\' && (instruction[offset] === '"' || instruction[offset] === '\\')) value += instruction[offset++]!
-      else value += character
-    }
-    if (!closed || offset < instruction.length && !/\s/.test(instruction[offset]!)) return undefined
-    tokens.push(value)
-  }
-  return tokens
-}
-
 function nativeOptions(instruction: string): { options: DocumentTocOptions; hyperlinks: boolean; reason?: string } {
-  const options = { ...DEFAULT_DOCUMENT_TOC_OPTIONS }, tokens = instructionTokens(instruction)
+  const options: DocumentTocOptions = { ...DEFAULT_DOCUMENT_TOC_OPTIONS }, tokens = instructionTokens(instruction)
   if (!tokens || tokens[0]?.toUpperCase() !== 'TOC') return { options, hyperlinks: false, reason: '原生目录指令尚未完整解析，不能重建其结果。' }
-  let hyperlinks = false, reason: string | undefined
+  let hyperlinks = false, reason: string | undefined, sourceSwitch = false
+  const sources: DocumentTocSources = { headings: false, outline: false }
   const parameterSwitches = new Set<string>()
   for (let index = 1; index < tokens.length; index++) {
     const token = tokens[index]!.toLowerCase()
     if (token === '\\h') { hyperlinks = true; continue }
-    if (token === '\\u' || token === '\\z') continue
+    if (token === '\\u') { sources.outline = true; sourceSwitch = true; continue }
+    if (token === '\\z') continue
+    if (token === '\\f') {
+      sourceSwitch = true
+      const value = tokens[index + 1]
+      // A later \f intentionally supersedes an earlier TC level filter.
+      sources.tc = value !== undefined && !value.startsWith('\\') ? { identifier: tokens[++index]! } : {}
+      continue
+    }
     if (token === '\\n') {
       if (tokens[index + 1] && !tokens[index + 1]!.startsWith('\\')) {
         const value = tokens[++index]!, range = /^(\d+)\s*-\s*(\d+)$/.exec(value)
@@ -66,7 +52,7 @@ function nativeOptions(instruction: string): { options: DocumentTocOptions; hype
       } else options.showPageNumbers = false
       continue
     }
-    if (token === '\\o' || token === '\\p') {
+    if (token === '\\o' || token === '\\p' || token === '\\t' || token === '\\l') {
       if (parameterSwitches.has(token)) reason ??= '原生目录包含重复的范围或分隔参数，不能推断完整重建结果。'
       parameterSwitches.add(token)
       const value = tokens[index + 1]
@@ -76,62 +62,89 @@ function nativeOptions(instruction: string): { options: DocumentTocOptions; hype
         options.rightAlignPageNumbers = false
         if (value.length > 256 || /[\r\n\u0000]/.test(value)) reason ??= '原生目录页码分隔符无效或超出容量。'
         else options.pageNumberSeparator = value
+      } else if (token === '\\t') {
+        sourceSwitch = true
+        const pairs = value.split(',').map(item => item.trim())
+        if (!pairs.length || pairs.length % 2 !== 0) reason ??= '原生目录的自定义样式名称和级别必须成对出现。'
+        else {
+          const mappings = Array.from({ length: pairs.length / 2 }, (_, offset) => ({ style: pairs[offset * 2]!, level: Number(pairs[offset * 2 + 1]) }))
+          try { sources.styleMappings = normalizeDocumentTocSources({ styleMappings: mappings }).styleMappings } catch (error) { reason ??= error instanceof Error ? error.message : String(error) }
+        }
       } else {
         const range = /^(\d+)\s*-\s*(\d+)$/.exec(value)
         const minimum = Number(range?.[1]), maximum = Number(range?.[2])
-        if (!range || minimum < 1 || maximum > 9 || maximum < minimum) reason ??= '原生目录的标题级别范围无效。'
-        else { options.levels = maximum; if (minimum > 1) options.minimumLevel = minimum }
+        if (!range || minimum < 1 || maximum > 9 || maximum < minimum) reason ??= '原生目录的条目级别范围无效。'
+        else if (token === '\\l') { sourceSwitch = true; sources.tc = { ...sources.tc, minimumLevel: minimum, maximumLevel: maximum } }
+        else { sourceSwitch = true; sources.headings = true; options.levels = maximum; if (minimum > 1) options.minimumLevel = minimum }
       }
       continue
     }
     reason ??= '原生目录含有尚未接入完整重建的指令开关或条目来源。'
   }
+  // Preserve the ordinary canonical options shape for the common \o + \u.
+  if (sourceSwitch && !(sources.headings && sources.outline && !sources.styleMappings && !sources.tc)) options.sources = sources
   if (!options.showPageNumbers) options.rightAlignPageNumbers = false
   return { options, hyperlinks, ...(reason ? { reason } : {}) }
 }
 
-function headingTargets(model: DocumentModel): (target: string) => DocumentBlock | undefined {
-  const heading = (block: DocumentBlock) => block.type === 'heading' && Number.isInteger(block.level) && block.level >= 1 && block.level <= 9
-  const direct = new Map(model.blocks.filter(heading).map(block => [block.id, block]))
-  const bookmarks = new Map<string, Array<{ block: DocumentBlock; childIndex: unknown }>>()
-  for (const block of model.blocks) {
+function headingTargets(model: DocumentModel, options: DocumentTocOptions): (target: string) => DocumentTocHeading | undefined {
+  const paragraphs = documentTextFieldParagraphs(model).map(paragraph => paragraph.block)
+  const entries = collectDocumentTocSourceHeadings(model, options), direct = new Map(entries.map(entry => [entry.id, entry]))
+  const byParagraph = new Map<string, DocumentTocHeading[]>()
+  for (const entry of entries) { const id = entry.paragraphId ?? entry.id, values = byParagraph.get(id) ?? []; values.push(entry); byParagraph.set(id, values) }
+  const fallback = (block: DocumentBlock, offset = 0, id = block.id): DocumentTocHeading => ({ id, text: runText(block.runs).replace(/[\r\n\t]/g, ' ').trim(),
+    level: block.type === 'heading' ? block.level : 1, ...(id !== block.id || offset ? { paragraphId: block.id, sourceOffset: offset } : {}) })
+  for (const block of paragraphs) if (!direct.has(block.id)) direct.set(block.id, fallback(block))
+  const bookmarks = new Map<string, Array<{ block: DocumentBlock; offset?: number; childIndex?: unknown; entryId?: string }>>()
+  const authoritative = new Set<string>()
+  for (const bookmark of documentBookmarkMetadata(model.metadata)) {
+    if (bookmark.host) continue
+    const key = documentBookmarkNameKey(bookmark.name), block = paragraphs.find(block => block.id === bookmark.start.blockId)
+    authoritative.add(key)
+    const values = bookmarks.get(key) ?? []
+    const sourceId = record(bookmark.metadata?.documentTocSource).sourceId
+    if (block) values.push({ block, offset: bookmark.start.offset, ...(typeof sourceId === 'string' ? { entryId: sourceId } : {}) })
+    bookmarks.set(key, values)
+  }
+  for (const block of paragraphs) {
     const source = record(block.metadata.source), details = record(source.details)
     for (const value of Array.isArray(details.bookmarks) ? details.bookmarks : []) {
       const bookmark = record(value)
       if (typeof bookmark.name !== 'string' || !bookmark.name) continue
-      const values = bookmarks.get(bookmark.name) ?? []
+      const key = documentBookmarkNameKey(bookmark.name)
+      if (authoritative.has(key)) continue
+      const values = bookmarks.get(key) ?? []
       values.push({ block, childIndex: bookmark.childIndex })
-      bookmarks.set(bookmark.name, values)
+      bookmarks.set(key, values)
     }
   }
   return target => {
-    const candidates = bookmarks.get(target)
+    const candidates = bookmarks.get(documentBookmarkNameKey(target))
     // A bookmark takes priority over a same-named paragraph ID, as upstream does.
-    if (candidates) return candidates.length === 1 && candidates[0]!.childIndex === 0 && heading(candidates[0]!.block)
-      ? candidates[0]!.block : undefined
+    if (candidates) {
+      const candidate = candidates.length === 1 ? candidates[0] : undefined
+      if (!candidate || candidate.offset === undefined && candidate.childIndex !== 0) return undefined
+      const explicit = candidate.entryId && direct.get(candidate.entryId)
+      if (explicit && (explicit.paragraphId ?? explicit.id) === candidate.block.id && (explicit.sourceOffset ?? 0) === (candidate.offset ?? 0)) return explicit
+      const offset = candidate.offset ?? 0, matches = (byParagraph.get(candidate.block.id) ?? []).filter(entry => (entry.sourceOffset ?? 0) === offset)
+      if (matches.length > 1) return fallback(candidate.block, offset, target)
+      return matches[0] ?? fallback(candidate.block, offset, offset ? target : candidate.block.id)
+    }
     return direct.get(target)
   }
 }
 
 function pageReference(range: DocumentTextFieldRange): { target?: string; reason?: string } {
-  const tokens = instructionTokens(range.field.instruction ?? '')
-  if (!tokens || tokens[0]?.toUpperCase() !== 'PAGEREF' || !tokens[1] || tokens[1].startsWith('\\')) return { reason: '原生目录的 PAGEREF 目标尚未解析。' }
-  for (let index = 2; index < tokens.length; index++) {
-    if (tokens[index]!.toLowerCase() === '\\h') continue
-    if (tokens[index] === '\\*' && ['ARABIC', 'MERGEFORMAT'].includes(tokens[index + 1]?.toUpperCase() ?? '')) { index++; continue }
-    return { target: tokens[1], reason: '原生 PAGEREF 的位置或数字格式指令尚未接入目录更新。' }
-  }
-  return { target: tokens[1] }
+  return documentTocPageReference(range.field)
 }
 
-function linkedHeading(block: DocumentBlock, resolve: (target: string) => DocumentBlock | undefined): DocumentBlock | undefined {
+function linkedHeading(block: DocumentBlock, resolve: (target: string) => DocumentTocHeading | undefined): DocumentTocHeading | undefined {
   const links = [...new Set(block.runs.map(run => run.metadata?.link).filter((link): link is string => typeof link === 'string' && link.startsWith('#')))]
   return links.length === 1 ? resolve(links[0]!.slice(1)) : undefined
 }
 
-function nativeLeader(blocks: readonly DocumentBlock[]): { leader?: DocumentTocTabLeader; reason?: string } {
+function nativeLeader(block: DocumentBlock): { leader?: DocumentTocTabLeader; reason?: string } {
   const leaders = new Set<DocumentTocTabLeader>()
-  for (const block of blocks) {
     const source = record(block.metadata.source), details = record(source.details), style = record(details.style)
     const tabs = Array.isArray(style.tabStops) ? style.tabStops : []
     for (const value of tabs) {
@@ -142,9 +155,7 @@ function nativeLeader(blocks: readonly DocumentBlock[]): { leader?: DocumentTocT
       if (!leader) return { reason: '原生目录的制表位前导符尚未接入完整重建。' }
       leaders.add(leader)
     }
-  }
-  return leaders.size > 1 ? { reason: '原生目录的各行前导符不同，尚未接入完整重建。' }
-    : { ...(leaders.size ? { leader: [...leaders][0] } : {}) }
+  return { ...(leaders.size ? { leader: [...leaders][0] } : {}) }
 }
 
 /**
@@ -156,19 +167,14 @@ function nativeLeader(blocks: readonly DocumentBlock[]): { leader?: DocumentTocT
 export function hydrateDocumentTocsFromNativeFields(model: DocumentModel): DocumentNativeTocHydrationReport {
   const report: DocumentNativeTocHydrationReport = { recognized: [], retained: [], unmapped: [] }
   const paragraphs = documentTextFieldParagraphs(model), ranges = documentTextFieldRanges(model)
-  const outers = ranges.filter(range => range.field.field.toUpperCase() === 'TOC'), resolve = headingTargets(model)
+  const outers = ranges.filter(range => range.field.field.toUpperCase() === 'TOC')
   for (const outer of outers) {
     const reject = (reason: string) => { report.unmapped.push({ fieldId: outer.field.id, reason }) }
     const start = outer.startParagraph, tail = outer.endParagraph
     if (record(outer.field.metadata?.source).nestedInInstruction === true) { reject('TOC 位于其他字段指令中，尚未映射为正文目录。'); continue }
-    if (start.container !== model.blocks || tail.container !== model.blocks) {
-      reject('原生 TOC 结果不属于顶层正文段落。'); continue
-    }
-    const blocks = model.blocks.slice(start.index, tail.index + 1)
     const span = paragraphs.filter(paragraph => paragraph.absoluteStart >= start.absoluteStart && paragraph.absoluteStart <= tail.absoluteStart)
-    if (!blocks.length || span.length !== blocks.length || span.some((paragraph, index) => paragraph.container !== model.blocks || paragraph.block.id !== blocks[index]?.id)) {
-      reject('原生 TOC 结果跨过表格、对象或非连续文本段落，结构范围尚未接入。'); continue
-    }
+    const blocks = span.map(paragraph => paragraph.block)
+    if (!blocks.length) { reject('原生 TOC 结果没有可定位的正文段落。'); continue }
     if (outers.some(other => other.field.id !== outer.field.id && (other.absoluteStart < outer.absoluteEnd && outer.absoluteStart < other.absoluteEnd
       || other.absoluteStart === other.absoluteEnd && other.absoluteStart === outer.absoluteStart && outer.absoluteStart === outer.absoluteEnd))) {
       reject('原生 TOC 与另一个 TOC 结果重叠，不能分配唯一目录上下文。'); continue
@@ -179,35 +185,42 @@ export function hydrateDocumentTocsFromNativeFields(model: DocumentModel): Docum
       if (existingIds.size !== 1 || !existingId) { reject('原生 TOC 与已有目录元数据只部分重叠，保留原状态等待协调。'); continue }
       if (!native) { report.retained.push({ fieldId: outer.field.id, tocId: existingId, blockIds: blocks.map(block => block.id) }); continue }
     }
-    const parsed = nativeOptions(outer.field.instruction ?? ''), leader = nativeLeader(blocks)
-    const options = { ...parsed.options, ...(leader.leader ? { tabLeader: leader.leader } : {}) }, tocId = existingId ?? outer.field.id
+    const parsed = nativeOptions(outer.field.instruction ?? ''), resolve = headingTargets(model, parsed.options), tocId = existingId ?? outer.field.id
     const pages = ranges.filter(range => range.field.field.toUpperCase() === 'PAGEREF' && record(range.field.metadata?.source).nestedInInstruction !== true
       && range.absoluteStart >= outer.absoluteStart && range.absoluteEnd <= outer.absoluteEnd)
-    let fullReason = parsed.reason ?? leader.reason, pageReason: string | undefined
+    let fullReason = parsed.reason, pageReason: string | undefined
     if (documentFieldRetainsNestedFields(outer.field)) fullReason ??= '原生目录的相对嵌套字段范围尚未转换。'
     const metadata: DocumentTocMetadata[] = []
     for (const block of blocks) {
+      const leader = nativeLeader(block), options = { ...parsed.options, ...(leader.leader ? { tabLeader: leader.leader } : {}) }
+      fullReason ??= leader.reason
+      const outsideResult = (heading: DocumentTocHeading) => !blocks.some(block => block.id === (heading.paragraphId ?? heading.id))
       const localPages = pages.filter(range => range.block.id === block.id)
       const page = localPages[0], reference = page && pageReference(page)
       const pageHeadingIds: Record<string, string> = {}
       for (const item of localPages) {
         const target = pageReference(item), heading = target.target && resolve(target.target)
-        if (heading && !blocks.includes(heading)) pageHeadingIds[item.field.id] = heading.id
+        if (heading && outsideResult(heading)) pageHeadingIds[item.field.id] = heading.id
       }
       const linked = linkedHeading(block, resolve), target = reference?.target && resolve(reference.target)
-      const heading = target && !blocks.includes(target) ? target : !localPages.length && linked && !blocks.includes(linked) ? linked : undefined
+      const heading = target && outsideResult(target) ? target : !localPages.length && linked && outsideResult(linked) ? linked : undefined
       let rowPageReason: string | undefined
       for (const item of localPages.filter(range => !documentFieldLocked(range.field))) {
         if (item.endParagraph.block.id !== block.id) rowPageReason ??= '原生目录的跨段 PAGEREF 结果不能按单行更新。'
-        else rowPageReason ??= pageReference(item).reason ?? (!pageHeadingIds[item.field.id] ? '原生目录的 PAGEREF 尚未关联到唯一的段首标题书签。' : undefined)
+        else rowPageReason ??= pageReference(item).reason ?? (!pageHeadingIds[item.field.id] ? '原生目录的 PAGEREF 尚未关联到唯一的正文来源书签。' : undefined)
       }
       pageReason ??= rowPageReason
-      fullReason ??= reference?.reason ?? (!heading ? '原生目录结果含有尚未关联到真实标题的段落，不能安全重建。' : undefined)
+      // A full update uses current source selectors. A removed source entry may
+      // legitimately no longer resolve through its old bookmark.
+      fullReason ??= reference?.reason
       const text = page ? runText(block.runs).slice(page.field.startOffset, page.field.endOffset) : ''
       const number = /^\d+$/.test(text) && Number.isSafeInteger(Number(text)) && Number(text) > 0 ? Number(text) : undefined
       metadata.push({ id: tocId, role: 'entry', options: { ...options },
-        ...(heading ? { headingId: heading.id, headingText: runText(heading.runs).replace(/[\r\n\t]/g, ' ').trim(), level: heading.level } : {}),
+        ...(heading ? { headingId: heading.id, headingText: heading.text, level: heading.level,
+          ...(heading.paragraphId ? { headingParagraphId: heading.paragraphId, headingOffset: heading.sourceOffset ?? 0 } : {}),
+          ...(heading.sourceFieldId ? { sourceFieldId: heading.sourceFieldId } : {}), ...(heading.hidePageNumber ? { hidePageNumber: true } : {}) } : {}),
         ...(number !== undefined ? { pageNumber: number } : {}),
+        ...(page && number === undefined ? { pageText: text } : {}),
         native: { fieldId: outer.field.id, instruction: outer.field.instruction ?? '', hyperlinks: parsed.hyperlinks || linked !== undefined,
           ...(localPages.length > 1 ? { pageHeadingIds } : {}) } })
     }

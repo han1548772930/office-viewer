@@ -3,7 +3,8 @@ import type { SheetCellImage, SheetFloatingImage, SheetImageResource } from '../
 import { cloneModel } from '../../domain/serialization.ts'
 import { formatProtectionRange } from '../sheet-protection/range-protection.ts'
 import { sheetImageIndex, sheetImageRecord, SHEET_IMAGE_MAX_COUNT } from './sheet-image-model.ts'
-import { effectiveFormulaImage, formulaImageCellId } from '../formula/formula-presentation.ts'
+import { effectiveFormulaImage, formulaImageCellId, readFormulaPresentation } from '../formula/formula-presentation.ts'
+import { authoredSheetCellImages } from './sheet-cell-body-content.ts'
 
 export interface SaveCellImagesOptions { useCellAddress?: boolean; useColumnIndex?: number }
 export interface SheetImageSaveConfig { fileNameParts: Array<'cellAddress' | 'columnValue'>; columnIndex?: number }
@@ -31,9 +32,10 @@ export function collectSheetCellImages(sheet: Pick<SpreadsheetSheet, 'cells'> & 
     .sort((left, right) => left.row - right.row || left.col - right.col)
     .flatMap(cell => {
       const image = effectiveFormulaImage(cell, formulaImageCellId(sheet.id ?? 'sheet', cell.row, cell.col))
-      return image ? [{ row: cell.row, column: cell.col, cellAddress: formatProtectionRange(rangeAt(cell.row, cell.col)), image: cloneModel(image) }] : []
+      const images = readFormulaPresentation(cell)?.kind === 'image' ? image ? [image] : [] : authoredSheetCellImages(cell)
+      return images.map(picture => ({ row: cell.row, column: cell.col, cellAddress: formatProtectionRange(rangeAt(cell.row, cell.col)), image: cloneModel(picture) }))
     })
-  if (entries.length > SHEET_IMAGE_MAX_COUNT) throw new RangeError('一次最多保存 1000 张图片。')
+  if (entries.length > SHEET_IMAGE_MAX_COUNT) throw new RangeError(`一次最多保存 ${SHEET_IMAGE_MAX_COUNT} 张图片。`)
   return entries
 }
 export function createSheetImageSaveRequest(sheet: SpreadsheetSheet, ranges: readonly CellRange[], entries = collectSheetCellImages(sheet, ranges), visible: (row: number, column: number) => boolean = () => true): SheetImageSaveRequest {

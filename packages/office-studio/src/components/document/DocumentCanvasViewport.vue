@@ -3,13 +3,14 @@ import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted,
 import { Alert, Button, Popover, theme , TextArea } from 'antdv-next'
 import type { DocumentModel } from '../../domain/model'
 import type { OfficeStudio } from '../../api/office-studio'
+import type { ChartThemeRegistry } from '../../features/charts/chart-theme-registry'
 import { readOfficeEmbeddedDocBlock } from '../../features/collaboration/office-server-embedding'
 import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
 import type { RenderSurface } from '../../rendering/contracts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
 import { blockAtPoint, documentTabCommand, graphemeOffsets, type DocumentCommand } from '../../features/document/commands/document-commands'
 import { applyDocumentEditorCommand } from '../../api/document-editor-commands'
-import { caretRect, createTextMeasurer, documentPhysicalLineNavigation, documentVisualHorizontalNavigation, documentStoryCaretRect, documentStoryLayoutLines, emptyLayout, hitTestDocument, hitTestDocumentStory, layoutDocumentCooperatively, lineForPoint, type DocumentLayout } from '../../features/document/layout/document-layout'
+import { caretRect, createTextMeasurer, documentPhysicalLineNavigation, documentVisualHorizontalNavigation, documentStoryCaretRect, documentStoryLayoutLines, emptyLayout, hitTestDocument, hitTestDocumentStory, lineForPoint, type DocumentLayout } from '../../features/document/layout/document-layout'
 import { cloneDocument, collapsedSelection, orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed, type DocumentPoint, type DocumentSelection, type RunPatch, type TextTarget } from '../../features/document/model/document-model'
 import { documentSelectionForContextMenu } from '../../features/document/model/document-selection'
 import { isDocumentClipboardImageType, type DocumentClipboardData, type DocumentPasteMode } from '../../features/document/services/document-clipboard'
@@ -25,7 +26,7 @@ import { documentLatexDragAnchor, hitTestDocumentLatex, type DocumentLatexHit } 
 import DocumentStructuredOverlay from './DocumentStructuredOverlay.vue'
 import DocumentEmbeddingOverlay from './DocumentEmbeddingOverlay.vue'
 import type { DocumentEmbeddedLayoutFrame } from '../../features/document/layout/document-embedded-layout'
-import { documentTocHeadingTarget } from '../../features/document/toc/document-toc'
+import { documentTocHeadingPoint } from '../../features/document/toc/document-toc'
 import type { DocumentTocLayoutPublication } from '../../features/document/toc/document-toc-pagination'
 import { documentHyperlinkForSelection } from '../../features/document/services/document-hyperlinks'
 import { documentPublicBodyIndex } from '../../api/document-public-body'
@@ -68,6 +69,8 @@ import { permissionTargetsForImage } from '../../features/document/permissions/d
 import { captureDocumentImageCanvasTarget, documentImageCanvasTargetCurrent, documentImageCanvasCommandMatchesTarget, documentImageAtPoint, documentImageResizeCorner, documentImageAtRotationHandle, documentImageGestureResult, documentImageBatchGestureResult,
   type DocumentImageCanvasTarget, type DocumentImageCanvasCommandRequest, type DocumentImageCanvasOperationRequest, type DocumentImageGesture, type DocumentImageGestureResult, type DocumentImageBatchGesture, type DocumentImageBatchGestureResult } from '../../features/document/controllers/document-image-canvas'
 import DocumentImageOverlay from './DocumentImageOverlay.vue'
+import { officeOleCarriers } from '../../features/attachments/office-ole-carriers'
+import OfficeOleDocumentOverlay from '../../features/attachments/OfficeOleDocumentOverlay.vue'
 import DocumentHeadingCollapseOverlay from './DocumentHeadingCollapseOverlay.vue'
 import DocumentPasteOptions from './DocumentPasteOptions.vue'
 import { normalizeDocumentHeadingSelection, visibleDocumentTextTargets } from '../../features/document/headings/heading-collapse'
@@ -95,7 +98,7 @@ import { DocumentTextPreparation, type DocumentPreparationProgress } from '../..
 import { DocumentFontRegistry } from '../../features/document/fonts/document-font-registry'
 import { DocumentGlyphRasterOwner } from '../../features/document/rendering/document-glyph-raster'
 
-const props = defineProps<{ studio?: OfficeStudio; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode }>()
+const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode }>()
 const readOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
 const emit = defineEmits<{
   command: [command: DocumentCommand]
@@ -131,7 +134,7 @@ const emit = defineEmits<{
   'selection-committed': []
   'content-control-selection': [request: DocumentContentControlSelectionRequest]
   'content-control-command': [request: DocumentContentControlCommandRequest]
-  'navigate-to-heading': [headingId: string]
+  'navigate-to-heading': [headingId: string, offset?: number]
   'note-navigation': [request: DocumentNoteCanvasNavigationRequest]
   'open-embedding': [blockId: string, host?: DocumentAuxiliaryBlockHost]
   'context-menu': [payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost }]
@@ -262,7 +265,8 @@ const authorWatermarkCanvas = useDocumentAuthorWatermark({ owner: () => props.wa
 const shapeRaster = useDocumentShapeRaster({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
   model: () => props.model, layout: () => layout.value, viewport: () => viewport.value, permission: () => props.permissionContext })
 const chartRender = useDocumentChartRender({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
-  model: () => props.model, layout: () => layout.value, viewport: () => viewport.value, permission: () => props.permissionContext })
+  model: () => props.model, layout: () => layout.value, viewport: () => viewport.value, permission: () => props.permissionContext,
+  chartThemes: () => props.chartThemes ?? props.studio?.chartThemes })
 const shapeGesture = shallowRef<DocumentShapeGesture>(), shapePreview = shallowRef<DrawingAffineGeometry>()
 const drawingObjects=computed(()=>documentDrawingCanvasObjects(props.model,layout.value,props.host)),selectedDrawings=computed(()=>documentDrawingSelectedObjects(drawingObjects.value,props.selectedDrawingRefs??[])),
   drawingGesture=shallowRef<{object:DocumentCanvasDrawing;source:DocumentModel;host?:DocumentAuxiliaryBlockHost;input?:DocumentInputSession;selection:DocumentSelection;drawingSelection:DocumentDrawingRef[];start:{x:number;y:number};handle?:'nw'|'ne'|'sw'|'se'|'rotate';pointerId:number}>(),drawingGeometryPreview=shallowRef<DrawingAffineGeometry>()
@@ -431,6 +435,8 @@ const sourceEditingLayout = computed(() => documentLayoutForBlockHost(sourceLayo
 const selectedImageIds = computed(() => props.selectedImageIds ?? (props.selectedImageId ? [props.selectedImageId] : []))
 const selectedImagePage = ref<number>()
 const selectedImage = computed(() => documentImageEntries(editingModel.value).find(entry => entry.imageId === selectedImageIds.value.at(-1)))
+const selectedOleImage = computed(() => selectedImageIds.value.length === 1 && officeOleCarriers(props.model)
+  .some(carrier => carrier.kind === 'document' && carrier.imageId === selectedImageIds.value[0]))
 const selectedImageMembers = computed(() => {
   if (!selectedImageIds.value.length) return []
   try { return documentImageBatchMembers(editingModel.value, editingLayout.value, selectedImageIds.value, selectedImagePage.value) } catch { return [] }
@@ -913,9 +919,11 @@ function relayout() {
     if (!current()) return undefined
     // This compute revision identifies the display-layout generation, including
     // composition previews; it is not the persisted content revision.
-    return textPreparation.layout((prepared, scheduling) => inspection ? layoutDocumentBlockHostInspection(source, inspection, prepared)
-      : layoutDocumentCooperatively(source, prepared, scheduling), measurer, { documentId: sourceModel.id ?? 'docs-layout', modelRevision: generation,
-        signal: controller.signal, isCurrent: current, fonts, onProgress })
+    const options = { documentId: sourceModel.id ?? 'docs-layout', modelRevision: generation,
+      signal: controller.signal, isCurrent: current, fonts, onProgress }
+    return inspection
+      ? textPreparation.layout(prepared => layoutDocumentBlockHostInspection(source, inspection, prepared), measurer, options)
+      : textPreparation.layoutModel(source, measurer, options)
   }).then(prepared => {
     if (!prepared || !current()) return
     layoutController = undefined; clearLayoutProgress(); layoutSource = source; sourceLayout.value = prepared
@@ -929,8 +937,9 @@ function relayout() {
 
 function publishPreparedLayout(source: DocumentModel, generation: number) {
   codeScrollOffsets.value = clampDocumentCodeScrollOffsets(sourceLayout.value, codeScrollOffsets.value)
+  const oleImages = new Set(officeOleCarriers(source).filter(carrier => carrier.kind === 'document').map(carrier => carrier.kind === 'document' ? carrier.imageId : undefined))
   const layoutImages = [...layout.value.images, ...(layout.value.auxiliaryContent ?? []).flatMap(content => content.images),
-    ...(layout.value.noteDecorations ?? []).flatMap(content => content.images)]
+    ...(layout.value.noteDecorations ?? []).flatMap(content => content.images)].filter(image => !oleImages.has(image.blockId))
   const sources = new Set(layoutImages.map((image) => image.src))
   for (const [src, image] of images) {
     if (sources.has(src)) continue
@@ -1074,7 +1083,7 @@ function enterEmbedding(_frame: DocumentEmbeddedLayoutFrame) {
 
 function expandEmbedding(frame: DocumentEmbeddedLayoutFrame) {
   if (!active || disposed || composing.value || storyComposing.value) return
-  emit('open-embedding', frame.blockId, frame.host)
+  emit('open-embedding', frame.hostAnchorId ?? frame.blockId, frame.host)
 }
 
 function keepNoteHover() { if (noteHoverHide) clearTimeout(noteHoverHide); noteHoverHide = undefined }
@@ -1212,9 +1221,9 @@ function pointerDown(event: PointerEvent) {
   if (!point) return
   event.preventDefault()
   if (event.ctrlKey || event.metaKey) {
-    const headingId = documentTocHeadingTarget(editingModel.value, blockAtPoint(editingModel.value, point))
-    if (headingId) {
-      emit('navigate-to-heading', headingId)
+    const headingPoint = documentTocHeadingPoint(editingModel.value, blockAtPoint(editingModel.value, point))
+    if (headingPoint) {
+      emit('navigate-to-heading', headingPoint.cellBlockId ?? headingPoint.blockId, headingPoint.offset)
       return
     }
     const link = documentHyperlinkForSelection(editingModel.value, { anchor: point, focus: point })
@@ -1993,7 +2002,10 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
       @format="shapeOperation('format')" @text="shapeOperation('text')" @remove="()=>{if(selectedShapeId)shapeCommand({id:'doc.command.remove-shapes',shapeIds:[selectedShapeId]})}"
       @arrange="arrange=>{if(selectedShapeId)shapeCommand({id:'doc.command.arrange-shapes',shapeIds:[selectedShapeId],arrange})}"
       @wrap="wrap=>{if(canvasShape)shapeCommand({id:'doc.command.update-shape-placement',shapeId:canvasShape.shape.id,placement:documentShapeWrapPlacement(canvasShape.shape,wrap)})}" />
-    <DocumentImageOverlay :image="selectedImage?.image" :rectangle="imageGesturePreview?.rectangle ?? selectedImageFrame" :selected-count="selectedImageIds.length"
+    <OfficeOleDocumentOverlay v-if="studio && model.id" :studio="studio" :model="model" :layout="layout" :viewport="viewport"
+      :image-ids="selectedImageIds" :rectangle="imageGesturePreview?.rectangle ?? selectedImageFrame" :active="contentControlActive && !legacyStoryActive"
+      :disabled="composing || storyComposing" :gesture="!!imageGesture" @focus="focus" @notify="message => emit('notify', message)" />
+    <DocumentImageOverlay v-if="!selectedOleImage" :image="selectedImage?.image" :rectangle="imageGesturePreview?.rectangle ?? selectedImageFrame" :selected-count="selectedImageIds.length"
       :layout="layout" :viewport="viewport" :disabled="imageReadOnly" :geometry-disabled="!imageGeometryState.available" :geometry-reason="imageGeometryState.reason" :arrange-disabled="!imageArrangeAvailable"
       :inactive="legacyStoryActive || !contentControlActive || !!imageGesture" :context-point="imageContextPoint" @close-context="closeImageContext" @focus="closeImageContext" @edit="imageOperation"
       @remove="removeCanvasImages" @reset="resetCanvasImage"

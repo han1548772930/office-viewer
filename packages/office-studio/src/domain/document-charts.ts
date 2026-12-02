@@ -9,7 +9,7 @@ export interface DocumentChartData {
   formattedRecords?: Array<Array<string | null>>
   date1904?: boolean
 }
-export type DocumentChartPresentation = Pick<ChartModel, 'type' | 'title' | 'subtitle' | 'palette' | 'options' | 'legend' | 'categoryField' | 'valueFields' | 'seriesToCategory' | 'xAxis' | 'yAxis' | 'revision'>
+export type DocumentChartPresentation = Pick<ChartModel, 'type' | 'title' | 'subtitle' | 'theme' | 'palette' | 'options' | 'legend' | 'categoryField' | 'valueFields' | 'seriesToCategory' | 'xAxis' | 'yAxis' | 'revision'>
 export interface DocumentDrawingChartDTO extends DocumentChartPresentation {
   id: string
   data: DocumentChartData

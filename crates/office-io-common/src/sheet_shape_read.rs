@@ -18,7 +18,7 @@ fn marker(node: &Element)->Result<Value,String>{
     let row=get("row")?;let col=get("col")?;if row>1048575.0||col>16383.0||row.fract()!=0.0||col.fract()!=0.0{return Err(invalid("shape marker exceeds worksheet bounds"));}
     Ok(json!({"row":row as u32,"column":col as u32,"rowOffset":get("rowOff")?/9525.0,"columnOffset":get("colOff")?/9525.0}))
 }
-fn geometry(node: &Element)->Result<Value,String>{
+pub fn geometry(node: &Element)->Result<Value,String>{
     if main(node,"prstGeom"){
         let mut adjustments=serde_json::Map::new();
         if let Some(values)=child(node,"avLst"){for guide in &values.children{if !main(guide,"gd"){continue;}let formula=guide.attribute_ns("","fmla").unwrap_or("");let value=formula.strip_prefix("val ").and_then(|v|v.parse::<f64>().ok()).filter(|v|v.is_finite()).ok_or_else(||invalid("nonconstant native preset adjustment"))?;adjustments.insert(guide.attribute_ns("","name").unwrap_or("").into(),json!(value));}}

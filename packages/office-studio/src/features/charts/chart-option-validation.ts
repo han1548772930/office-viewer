@@ -6,6 +6,7 @@ import { CHART_POINT_SHAPES } from './chart-markers'
 import { CHART_LABEL_POSITION_CHOICES, chartLabelContentMask } from './chart-labels'
 import { validateChartChordColor } from './chart-chord-color'
 import { normalizeChartImageResource } from './chart-image-resources'
+import { CHART_CARTESIAN_SERIES_TYPES } from './chart-native-series-types.ts'
 
 export function validateChartPalette(palette: readonly string[] | undefined): void {
   if (palette === undefined) return
@@ -22,7 +23,7 @@ export function validateChartOptions(options: ChartSemanticOptions, { partial = 
   boolean(options.plotVisibleOnly, '仅绘制可见单元格')
   boolean(options.autoGradientFill, '自动渐变填充')
   validateChartPlotArea(options.plotArea)
-  for (const key of ['appearance', 'titleStyle', 'subtitleStyle', 'allSeriesStyle', 'axisPointer', 'rightYAxis', 'depthAxis', 'mapping', 'threeD', 'bar', 'area', 'pie', 'radar', 'bubble', 'funnel', 'relation', 'waterfall', 'pareto', 'histogram', 'boxplot', 'candlestick', 'heatmap', 'treemap', 'sunburst', 'gauge', 'chord', 'wordCloud', 'aggregation'] as const) optionalObject(options[key], `图表.${key}`)
+  for (const key of ['appearance', 'titleStyle', 'subtitleStyle', 'allSeriesStyle', 'axisPointer', 'rightYAxis', 'rightXAxis', 'depthAxis', 'mapping', 'threeD', 'bar', 'area', 'pie', 'radar', 'bubble', 'funnel', 'relation', 'waterfall', 'pareto', 'histogram', 'boxplot', 'candlestick', 'heatmap', 'treemap', 'sunburst', 'gauge', 'chord', 'wordCloud', 'aggregation'] as const) optionalObject(options[key], `图表.${key}`)
   if (options.appearance) {
     color(options.appearance.background, '图表背景'); line(options.appearance.border, '图表边框'); font(options.appearance.font, '图表字体')
   }
@@ -43,9 +44,10 @@ export function validateChartOptions(options: ChartSemanticOptions, { partial = 
   }
   if (options.axisPointer) {
     color(options.axisPointer.indicatorLineColor, '轴指示线颜色'); color(options.axisPointer.indicatorLabelColor, '轴指示标签背景')
+    optionalNumber(options.axisPointer.indicatorLineWidth, 0, 100, '轴指示线宽')
     color(options.axisPointer.indicatorLabelTextColor, '轴指示标签文字'); enumeration(options.axisPointer.indicatorLineType, ['solid', 'dashed', 'dotted'], '轴指示线型')
   }
-  series(options.allSeriesStyle, '所有系列样式'); axis(options.rightYAxis, '右侧数值轴')
+  series(options.allSeriesStyle, '所有系列样式'); axis(options.rightYAxis, '右侧数值轴'); axis(options.rightXAxis, '次要水平轴')
   if (options.depthAxis) {
     for (const key of ['scaleType', 'logBase', 'min', 'max', 'format', 'baseTimeUnit', 'majorTimeUnit', 'majorUnit']) if (key in options.depthAxis) throw new TypeError(`分类深度轴不接受 ${key}。`)
     axis({ scaleType: 'linear', ...options.depthAxis }, '分类深度轴')
@@ -221,6 +223,7 @@ export function validateChartOptions(options: ChartSemanticOptions, { partial = 
     const closePoint = candlestick.closeMarker?.point
     optionalObject(closePoint, 'K 线收盘标记样式')
     enumeration(closePoint?.shape, CHART_POINT_SHAPES, 'K 线收盘标记形状'); optionalNumber(closePoint?.size, 0, 256, 'K 线收盘标记大小'); color(closePoint?.color, 'K 线收盘标记颜色')
+    line(closePoint?.border, 'K 线收盘标记边框')
   }
   enumeration(options.heatmap?.visualMapType, ['continuous', 'piecewise'], '热力图色阶'); string(options.heatmap?.unit, '热力图单位'); label(options.heatmap?.label, '热力图标签')
   optionalNumber(options.heatmap?.min, -Number.MAX_VALUE, Number.MAX_VALUE, '热力图最小值'); optionalNumber(options.heatmap?.max, -Number.MAX_VALUE, Number.MAX_VALUE, '热力图最大值')
@@ -306,12 +309,12 @@ export function validateChartOptions(options: ChartSemanticOptions, { partial = 
   optionalArray(options.trendlines, '趋势线')
   options.trendlines?.forEach(trend => {
     plain(trend, '趋势线'); line(trend, '趋势线样式'); integer(trend.seriesIndex, 0, 1_048_575, '趋势线系列字段'); requiredEnum(trend.type, ['exp', 'linear', 'log', 'movingAvg', 'poly', 'pow'], '趋势线类型')
-    string(trend.name, '趋势线名称'); boolean(trend.showFormula, '趋势线公式'); boolean(trend.showR2, '趋势线拟合度')
+    string(trend.seriesName, '趋势线来源系列'); string(trend.name, '趋势线名称'); boolean(trend.showFormula, '趋势线公式'); boolean(trend.showR2, '趋势线拟合度')
     optionalInteger(trend.order, 2, 6, '多项式阶数'); optionalInteger(trend.period, 2, 100_000, '移动平均周期')
   })
   optionalArray(options.errorBars, '误差线')
   options.errorBars?.forEach(error => {
-    plain(error, '误差线'); integer(error.seriesIndex, 0, 1_048_575, '误差线系列字段')
+    plain(error, '误差线'); integer(error.seriesIndex, 0, 1_048_575, '误差线系列字段'); string(error.seriesName, '误差线来源系列')
     requiredEnum(error.direction, ['x', 'y'], '误差线方向'); requiredEnum(error.type, ['both', 'plus', 'minus'], '误差线正负方向'); requiredEnum(error.valueType, ['fixedVal', 'percentage', 'stdDev', 'stdErr', 'cust'], '误差值类型')
     optionalNumber(error.value, 0, Number.MAX_VALUE, '误差值'); optionalInteger(error.plusIndex, 0, 1_048_575, '正误差字段'); optionalInteger(error.minusIndex, 0, 1_048_575, '负误差字段'); boolean(error.noEndCap, '无误差端帽'); line(error.line, '误差线样式')
     if (error.valueType === 'cust' && (error.type !== 'minus' && error.plusIndex === undefined || error.type !== 'plus' && error.minusIndex === undefined)) throw new RangeError('自定义误差线须为所选正负方向配置对应误差字段。')
@@ -381,6 +384,9 @@ function axis(value: ChartAxisOptions | undefined, name: string): void {
   if (value.scaleType === 'log' && (value.min !== undefined && value.min <= 0 || value.max !== undefined && value.max <= 0)) throw new RangeError(`${name}对数轴刻度须为正数。`)
   if (value.min !== undefined && value.max !== undefined && value.min >= value.max) throw new RangeError(`${name}最小刻度须小于最大刻度。`)
   line(value.line, `${name}轴线`); line(value.gridLine, `${name}网格线`); font(value.label, `${name}标签`); boolean(value.label?.visible, `${name}标签显隐`); optionalNumber(value.label?.rotate, -90, 90, `${name}标签旋转`)
+  validateChartPalette(value.gridLine?.colors)
+  optionalObject(value.splitArea, `${name}分隔区域`); boolean(value.splitArea?.visible, `${name}分隔区域显隐`)
+  validateChartPalette(value.splitArea?.colors); optionalNumber(value.splitArea?.opacity, 0, 1, `${name}分隔区域不透明度`)
   line(value.tick, `${name}刻度线`); optionalNumber(value.tick?.length, 0, 50, `${name}刻度线长度`); enumeration(value.tick?.position, ['inside', 'outside'], `${name}刻度位置`)
 }
 function series(value: ChartSeriesOptions | undefined, name: string, allowWaterfallStyles = true): void {
@@ -388,10 +394,11 @@ function series(value: ChartSeriesOptions | undefined, name: string, allowWaterf
   if (!value) return
   if (!allowWaterfallStyles && Object.hasOwn(value, 'waterfallStyles')) throw new TypeError(`${name}不能嵌套 waterfallStyles。`)
   if (allowWaterfallStyles) waterfallStyles(value.waterfallStyles, `${name}瀑布图角色样式`)
-  string(value.name, `${name}名称`); enumeration(value.type, ['column', 'columnStacked', 'line', 'area', 'areaStacked'], `${name}图型`); seriesColor(value.color, `${name}颜色`); optionalNumber(value.fillOpacity, 0, 1, `${name}填充不透明度`); boolean(value.rightAxis, `${name}右轴`)
+  string(value.name, `${name}名称`); optionalInteger(value.nameField, 0, 1_048_575, `${name}名称字段`); enumeration(value.type, CHART_CARTESIAN_SERIES_TYPES, `${name}图型`); seriesColor(value.color, `${name}颜色`); optionalNumber(value.fillOpacity, 0, 1, `${name}填充不透明度`); boolean(value.rightAxis, `${name}右轴`)
   fillPattern(value.fillPattern, `${name}填充纹理`)
   line(value.border, `${name}边框`); label(value.label, `${name}标签`); optionalObject(value.point, `${name}标记`)
   enumeration(value.point?.shape, CHART_POINT_SHAPES, `${name}标记形状`); optionalNumber(value.point?.size, 0, 256, `${name}标记大小`); color(value.point?.color, `${name}标记颜色`)
+  boolean(value.point?.visible, `${name}标记显隐`); line(value.point?.border, `${name}标记边框`)
   if (value.dataPoints !== undefined) {
     plain(value.dataPoints, `${name}项目样式`)
     for (const key of Object.keys(value.dataPoints)) {

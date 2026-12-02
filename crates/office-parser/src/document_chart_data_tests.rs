@@ -1,0 +1,93 @@
+//! Draft data projection contracts. These do not substitute for Office/UI acceptance.
+use super::*;
+use std::collections::HashMap;
+
+fn cache(tag: &str, numeric: bool, values: &[&str]) -> String {
+    let kind = if numeric { "numLit" } else { "strLit" };
+    let points = values.iter().enumerate().map(|(index, value)| format!("<c:pt idx=\"{index}\"><c:v>{value}</c:v></c:pt>")).collect::<String>();
+    format!("<c:{tag}><c:{kind}><c:ptCount val=\"{}\"/>{points}</c:{kind}></c:{tag}>", values.len())
+}
+fn source(plot: &str, body: &str) -> String {
+    format!("<c:chartSpace xmlns:c=\"{}\" xmlns:a=\"{}\" xmlns:x=\"urn:foreign\"><c:chart><c:plotArea><c:{plot}>{body}</c:{plot}></c:plotArea></c:chart></c:chartSpace>", chart_xml::CHART_NS, chart_xml::DRAWING_NS)
+}
+fn projection(source: &str, workbook: Option<&rxls::Workbook>) -> Projection {
+    let payload = crate::native_chart::read(0, source, &HashMap::new()).unwrap().payload;
+    let mut root = chart_xml::parse(source).unwrap(); crate::native_chart::normalize_native_vocabulary(&mut root);
+    project(&root, workbook, &payload).unwrap()
+}
+
+#[test]
+fn strict_cache_headers_series_order_and_each_category_owner_are_preserved() {
+    let late = format!("<c:ser><c:idx val=\"8\"/><c:order val=\"1\"/><c:tx><c:v>Late</c:v></c:tx>{}{}</c:ser>", cache("cat", false, &["X", "Y"]), cache("val", true, &["30", "40"]));
+    let first = format!("<c:ser><c:idx val=\"4\"/><c:order val=\"0\"/><c:tx><c:v>First</c:v></c:tx>{}{}<c:marker><c:symbol val=\"diamond\"/></c:marker></c:ser>", cache("cat", false, &["A", "B"]), cache("val", true, &["10", "20"]));
+    let source = source("lineChart", &format!("<x:ser><x:val/></x:ser>{late}{first}")).replace(chart_xml::CHART_NS, chart_xml::STRICT_CHART_NS).replace(chart_xml::DRAWING_NS, "http://purl.oclc.org/ooxml/drawingml/main");
+    let value = projection(&source, None);
+    assert_eq!(value.fields, ["Category", "First", "Category 2.1", "Late"]);
+    assert_eq!(value.value_fields, [1, 3]);
+    assert_eq!(value.series_to_category, json!({"1":[0],"3":[2]}));
+    assert_eq!(value.records, vec![vec![json!("A"), json!(10.0), json!("X"), json!(30.0)], vec![json!("B"), json!(20.0), json!("Y"), json!(40.0)]]);
+    assert_eq!(value.options.series[&1].point.as_ref().unwrap().shape.as_deref(), Some("diamond"));
+}
+
+#[test]
+fn real_embedded_workbook_wins_over_cache_and_qualified_external_links_use_cache() {
+    let model = json!({"kind":"workbook","name":"Data","sheets":[{"id":"data","name":"Data","visible":true,"rowCount":4,"columnCount":2,"cells":{"1:0":{"value":"Current"},"1:1":{"value":321}}}]});
+    let (bytes, _) = office_writer::export_xlsx_bytes(&model.to_string()).unwrap();
+    let workbook = rxls::Workbook::open(&bytes).unwrap();
+    let source = source("lineChart", "<c:ser><c:cat><c:strRef><c:f>'Data'!$A$2</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>Old</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>'Data'!$B$2</c:f><c:numCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>123</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser>");
+    assert_eq!(projection(&source, Some(&workbook)).records[0], [json!("Current"), json!(321.0)]);
+    let linked = source.replace("'Data'", "'[remote.xlsx]Data'");
+    assert_eq!(projection(&linked, Some(&workbook)).records[0], [json!("Old"), json!(123.0)]);
+}
+
+#[test]
+fn multi_level_cache_parent_spans_and_leaf_gaps_keep_independent_fields() {
+    let source = source("lineChart", &format!("<c:ser><c:cat><c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val=\"3\"/><c:lvl><c:pt idx=\"0\"><c:v>A</c:v></c:pt><c:pt idx=\"2\"><c:v>C</c:v></c:pt></c:lvl><c:lvl><c:pt idx=\"0\"><c:v>North</c:v></c:pt><c:pt idx=\"2\"><c:v>South</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef></c:cat>{}</c:ser>", cache("val", true, &["1", "2", "3"])));
+    let value = projection(&source, None);
+    assert_eq!(value.options.mapping.as_ref().unwrap().category_indexes.as_deref(), Some([0, 1].as_slice()));
+    assert_eq!(value.records[1], [json!("North"), Value::Null, json!(2.0)]);
+    assert_eq!(value.series_to_category, json!({"2":[0,1]}));
+}
+
+#[test]
+fn native_bubbles_keep_all_xy_size_vectors_and_duplicate_group_display_names() {
+    let group = |order: usize, x: &str, y: &str, size: &str| format!("<c:ser><c:order val=\"{order}\"/><c:tx><c:v>Group</c:v></c:tx>{}{}{}</c:ser>", cache("xVal", true, &[x]), cache("yVal", true, &[y]), cache("bubbleSize", true, &[size]));
+    let source = source("bubbleChart", &format!("{}{}", group(1,"20","30","4"), group(0,"2","3","1")));
+    let value = projection(&source, None);
+    assert_eq!(&value.records[0][..3], &[json!(2.0), json!(3.0), json!(1.0)]);
+    assert_eq!(&value.records[1][..3], &[json!(20.0), json!(30.0), json!(4.0)]);
+    assert_ne!(value.records[0][3], value.records[1][3]);
+    assert_eq!(value.options.named_series.len(), 2);
+    assert!(value.options.named_series.iter().all(|series| series.style.name.as_deref() == Some("Group")));
+    let mapping = value.options.mapping.as_ref().unwrap().bubble.as_ref().unwrap();
+    assert_eq!((mapping.x_index, mapping.y_index, mapping.size_index, mapping.series_index), (0, 1, Some(2), Some(3)));
+}
+
+#[test]
+fn custom_errors_and_stock_mapping_use_real_projected_field_identities() {
+    let source = source("lineChart", &format!("<c:ser>{}{}<c:errBars><c:errDir val=\"y\"/><c:errBarType val=\"both\"/><c:errValType val=\"cust\"/>{}{}</c:errBars></c:ser>", cache("cat", false, &["A"]), cache("val", true, &["10"]), cache("plus", true, &["2"]), cache("minus", true, &["1"])));
+    let value = projection(&source, None); let error = &value.options.error_bars[0];
+    assert_eq!((error.series_index, error.plus_index, error.minus_index), (1, Some(2), Some(3)));
+    assert_eq!(value.records[0], [json!("A"), json!(10.0), json!(2.0), json!(1.0)]);
+    let stock = (0..3).map(|index| format!("<c:ser><c:order val=\"{index}\"/>{}{}</c:ser>", cache("cat", false, &["Day"]), cache("val", true, &[match index {0=>"12",1=>"5",_=>"8"}]))).collect::<String>();
+    let value = projection(&self::source("stockChart", &stock), None); let candle = value.options.mapping.unwrap().candlestick.unwrap();
+    assert_eq!((candle.high_index, candle.low_index, candle.close_index), (1, 3, 5));
+}
+
+#[test]
+fn cache_count_duplicate_ids_and_integer_overflow_are_rejected_without_partial_projection() {
+    for content in ["<c:ptCount val=\"1\"/><c:pt idx=\"1\"><c:v>2</c:v></c:pt>",
+        "<c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>1</c:v></c:pt><c:pt idx=\"0\"><c:v>2</c:v></c:pt>",
+        "<c:ptCount val=\"250001\"/>", "<c:pt idx=\"18446744073709551615\"><c:v>2</c:v></c:pt>"] {
+        let source = source("lineChart", &format!("<c:ser>{}<c:val><c:numLit>{content}</c:numLit></c:val></c:ser>", cache("cat", false, &["A"])));
+        let root = chart_xml::parse(&source).unwrap(); let payload = crate::native_chart::read(0, &source, &HashMap::new()).unwrap().payload;
+        assert!(project(&root, None, &payload).is_err());
+    }
+}
+
+#[test]
+fn a_native_empty_chart_is_an_editable_empty_data_owner() {
+    let value = projection(&source("lineChart", ""), None);
+    assert_eq!(value.fields, ["Category", "Value"]);
+    assert!(value.records.is_empty()); assert_eq!(value.value_fields, [1]);
+}

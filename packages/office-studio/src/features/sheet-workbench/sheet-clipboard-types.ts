@@ -6,6 +6,7 @@ import type { SheetClipboardPasteType } from './sheet-clipboard-command.ts'
 import type { SheetStyleRegionSnapshot } from './sheet-style-region.ts'
 import type { SheetImageClipboardEntry } from '../sheet-images/sheet-image-clipboard.ts'
 import type { SheetEmbeddingClipboardEntry } from './sheet-embedding-clipboard.ts'
+import type { SheetRangeAsyncOptions } from './sheet-range-worker-plan.ts'
 
 export interface SheetClipboardLocation {
   unitId: string
@@ -105,7 +106,7 @@ export interface SheetClipboardRecentPaste {
   contentRevision: number
 }
 
-export interface SheetClipboardCommandInput {
+export interface SheetClipboardCommandInput extends SheetRangeAsyncOptions {
   unitId?: string
   sheetId?: string
   subUnitId?: string

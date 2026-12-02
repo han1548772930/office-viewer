@@ -42,6 +42,23 @@ function alphabetic(value: number, alphabet: string): string {
   return result
 }
 
+const englishOnes = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen']
+const englishTens = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety']
+const englishOrdinalWords: Record<string, string> = { zero: 'zeroth', one: 'first', two: 'second', three: 'third', five: 'fifth', eight: 'eighth', nine: 'ninth', twelve: 'twelfth' }
+
+function englishCardinal(value: number): string {
+  if (value < 20) return englishOnes[value]!
+  if (value < 100) return englishTens[Math.floor(value / 10)]! + (value % 10 ? `-${englishCardinal(value % 10)}` : '')
+  for (const [scale, name] of [[1e15, 'quadrillion'], [1e12, 'trillion'], [1e9, 'billion'], [1e6, 'million'], [1000, 'thousand'], [100, 'hundred']] as const) {
+    if (value >= scale) return `${englishCardinal(Math.floor(value / scale))} ${name}${value % scale ? ` ${englishCardinal(value % scale)}` : ''}`
+  }
+  return ''
+}
+
+function englishOrdinal(value: number): string {
+  return englishCardinal(value).replace(/[a-z]+$/, word => englishOrdinalWords[word] ?? (word.endsWith('y') ? word.slice(0, -1) + 'ieth' : word + 'th'))
+}
+
 function customOrdinal(value: number, pattern: string): NumberingOrdinal {
   if (pattern.length > 4096) return { text: String(value), recognized: false }
   const tokens = pattern.match(/[\p{L}\p{N}]+|[^\p{L}\p{N}]+/gu) ?? []
@@ -78,6 +95,8 @@ export function numberingOrdinal(value: number, format: string, minimumDigits = 
     }
   } else if (format === 'lowerRoman' || format === 'upperRoman') result = roman(value, format === 'upperRoman')
   else if (format === 'ordinal') result = `${value}${value % 100 >= 11 && value % 100 <= 13 ? 'th' : value % 10 === 1 ? 'st' : value % 10 === 2 ? 'nd' : value % 10 === 3 ? 'rd' : 'th'}`
+  else if (format === 'cardinalText') result = englishCardinal(value)
+  else if (format === 'ordinalText') result = englishOrdinal(value)
   else if (format === 'hex') result = value.toString(16).toUpperCase()
   else if (format === 'decimal' || format === 'decimalZero') {
     const width = Math.max(format === 'decimalZero' ? 2 : 0, Math.max(0, Math.min(255, Math.trunc(minimumDigits) || 0)))

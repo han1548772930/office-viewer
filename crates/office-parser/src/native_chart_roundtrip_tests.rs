@@ -22,6 +22,55 @@ fn workbook(chart_type: &str, options: Value, values: &[usize]) -> Value {
 }
 
 #[test]
+fn native_marker_strokes_merge_series_marker_and_point_fields_then_reopen_independently() {
+    use std::io::{Cursor, Read};
+    use office_io_common::chart_xml;
+
+    let options = json!({"series":{"1":{
+        "border":{"color":"#ff0000","width":2,"opacity":0.8,"dashType":"dashed"},
+        "point":{"shape":"rect","size":12,"color":"#ffff00","border":{"width":5,"opacity":0.25}},
+        "dataPoints":{"0":{"border":{"color":"#0000ff"}}}
+    }}});
+    let model = workbook("line", options.clone(), &[1]);
+    let (bytes, _) = office_writer::export_xlsx_bytes(&model.to_string()).expect("native marker export");
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).expect("real XLSX package");
+    let mut source = String::new();
+    archive.by_name("xl/charts/chart1.xml").expect("native chart part")
+        .read_to_string(&mut source).expect("native chart XML");
+    let root = chart_xml::parse(&source).expect("native chart tree");
+    let series = root.descendants("ser")[0];
+    let marker = series.child("marker").expect("series marker");
+    assert_eq!(marker.value("symbol"), Some("square"));
+    let line = marker.child("spPr").expect("marker shape").child("ln").expect("marker border");
+    assert_eq!(line.attrs["w"], "47625");
+    assert_eq!(line.value("prstDash"), Some("dash"));
+    let color = line.child("solidFill").expect("marker stroke fill").child("srgbClr").expect("stroke color");
+    assert_eq!(color.attrs["val"], "FF0000");
+    assert_eq!(color.value("alpha"), Some("25000"));
+    let point = series.children_named("dPt").find(|point| point.value("idx") == Some("0")).expect("point override");
+    let line = point.child("marker").expect("point marker").child("spPr").expect("point shape").child("ln").expect("point border");
+    assert_eq!(line.attrs["w"], "47625");
+    assert_eq!(line.child("solidFill").expect("point fill").child("srgbClr").expect("point color").attrs["val"], "0000FF");
+    let payload = serde_json::to_value(parse_office_bytes(&bytes, "marker.xlsx").expect("independent parser"))
+        .expect("typed parser DTO");
+    let chart = &payload["payload"]["data"]["sheets"][0]["charts"][0];
+    let border = &chart["series"][0]["options"]["point"]["border"];
+    assert_eq!(border["width"], 5.0);
+    assert_eq!(border["opacity"], 0.25);
+    assert_eq!(border["color"], "#ff0000");
+    assert_eq!(chart["authored"]["options"], options);
+}
+
+#[test]
+fn hidden_marker_projects_to_native_none_and_keeps_authored_visibility_after_reopen() {
+    let data = reopen(workbook("line", json!({"series":{"1":{"point":{"visible":false,
+        "shape":"rect","border":{"width":3,"color":"red"}}}}}), &[1]));
+    let chart = &data["sheets"][0]["charts"][0];
+    assert_eq!(chart["series"][0]["options"]["point"]["shape"], "none");
+    assert_eq!(chart["authored"]["options"]["series"]["1"]["point"]["visible"], false);
+}
+
+#[test]
 fn native_date_axes_and_title_fonts_reopen_with_the_matching_authored_pointer_settings() {
     let mut model = workbook("line", json!({"mapping":{"useDateAxis":true},"axisPointer":{
         "indicatorLabelColor":"#000000","indicatorLineType":"dotted","indicatorLineColor":"#ff0000","indicatorLabelTextColor":"#ffffff"}}), &[1]);

@@ -6,6 +6,7 @@ use crate::xml_namespaces::{XmlNamespaces, xml_character, validate_declaration, 
 use crate::chart_options::{SOURCE_EXTENSION_NS, SOURCE_EXTENSION_URI};
 
 pub const CHART_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+pub const STRICT_CHART_NS: &str = "http://purl.oclc.org/ooxml/drawingml/chart";
 pub const DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 pub const MAX_XML_BYTES: usize = 16 * 1024 * 1024;
 const MAX_NODES: usize = 300_000;
@@ -176,7 +177,8 @@ fn parse_with_limits(source: &str, reserved_nodes: usize, retained_limit: usize)
 }
 
 fn is_source_extension(node: &Node) -> bool {
-    node.name == "ext" && node.namespace.as_deref() == Some(CHART_NS) && node.attrs.get("uri").is_some_and(|uri| uri == SOURCE_EXTENSION_URI)
+    node.name == "ext" && matches!(node.namespace.as_deref(), Some(CHART_NS | STRICT_CHART_NS))
+        && node.attribute_ns("", "uri").is_some_and(|uri| uri == SOURCE_EXTENSION_URI)
 }
 
 /// Caches may be recalculated by Office. Only native settings and references
@@ -186,10 +188,10 @@ pub fn signature(root: &Node) -> String {
         for byte in (value.len() as u64).to_le_bytes().iter().chain(value) { *hash ^= u64::from(*byte); *hash = hash.wrapping_mul(0x100000001b3); }
     }
     fn ignored(node: &Node) -> bool {
-        node.namespace.as_deref() == Some(CHART_NS) && matches!(node.name.as_str(), "strCache" | "numCache" | "multiLvlStrCache")
+        matches!(node.namespace.as_deref(), Some(CHART_NS | STRICT_CHART_NS)) && matches!(node.name.as_str(), "strCache" | "numCache" | "multiLvlStrCache")
             || is_source_extension(node)
             || node.namespace.as_deref() == Some(SOURCE_EXTENSION_NS)
-            || node.name == "extLst" && !node.children.is_empty() && node.children.iter().all(is_source_extension)
+            || matches!(node.namespace.as_deref(), Some(CHART_NS | STRICT_CHART_NS)) && node.name == "extLst" && !node.children.is_empty() && node.children.iter().all(is_source_extension)
     }
     let mut hash = 0xcbf29ce484222325u64;
     let mut stack = vec![(root, false)];

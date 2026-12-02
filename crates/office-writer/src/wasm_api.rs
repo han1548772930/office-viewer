@@ -3,10 +3,19 @@ use office_wasm_bridge::{
     BoundaryCopyStats, TaskControl, TaskKind, CONTROL_VERSION,
     copy_bytes_out, error_to_js, from_control, to_control, yield_to_browser,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
-fn run(kind: &str, data: &str) -> Result<(Vec<u8>, Vec<ExportWarning>), ExportError> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WriteOptions { format: String, #[serde(default)] sheet_id: Option<String> }
+
+fn run(kind: &str, data: &str, options: &WriteOptions) -> Result<(Vec<u8>, Vec<ExportWarning>), ExportError> {
+    if kind == "workbook" && options.format == "csv" { return crate::export_csv_bytes(data, options.sheet_id.as_deref()); }
+    if kind == "workbook" && options.format == "tsv" { return crate::export_tsv_bytes(data, options.sheet_id.as_deref()); }
+    if !matches!((kind, options.format.as_str()), ("workbook", "xlsx") | ("document", "docx")) {
+        return Err(ExportError::unsupported("Export format does not match the Office model"));
+    }
     let mut package = Package::new();
     let warnings = match kind {
         "workbook" => xlsx::write(data, &mut package)?,
@@ -28,6 +37,12 @@ pub struct ExportResult {
     warnings: Vec<ExportWarning>,
     context: TaskControl,
     transfer: BoundaryCopyStats,
+}
+
+impl ExportResult {
+    pub(crate) fn from_parts(bytes: Vec<u8>, warnings: Vec<ExportWarning>, context: TaskControl, transfer: BoundaryCopyStats) -> Self {
+        Self { bytes, warnings, context, transfer }
+    }
 }
 
 #[wasm_bindgen]
@@ -60,21 +75,25 @@ impl ExportResult {
 pub fn writer_protocol_version() -> u32 { CONTROL_VERSION }
 
 #[wasm_bindgen]
-pub async fn write_office(kind: String, data: String, control: JsValue) -> Result<ExportResult, JsValue> {
+pub fn writer_formats() -> Result<JsValue, JsValue> { to_control(&["xlsx", "csv", "tsv", "docx", "pdf"]) }
+
+#[wasm_bindgen]
+pub async fn write_office(kind: String, data: String, control: JsValue, options: JsValue) -> Result<ExportResult, JsValue> {
     let context: TaskControl = from_control(control)?;
+    let options: WriteOptions = from_control(options)?;
     context.validate(TaskKind::Export).map_err(error_to_js)?;
     context.budget.check_input(data.len()).map_err(error_to_js)?;
     context.budget.check_working(data.len()).map_err(error_to_js)?;
     yield_to_browser().await?;
     let mut transfer = BoundaryCopyStats {
-        control_dto_conversions: 1,
+        control_dto_conversions: 2,
         // The persisted Office snapshot is still a JSON input to the writer.
         // This and its wasm-bindgen UTF-8 String copy are explicitly counted.
         json_conversions: 1,
         ..Default::default()
     };
     transfer.input(data.len());
-    let (bytes, warnings) = run(&kind, &data).map_err(js_error)?;
+    let (bytes, warnings) = run(&kind, &data, &options).map_err(js_error)?;
     context.budget.check_output(bytes.len()).map_err(error_to_js)?;
     context.budget.check_working(bytes.len().saturating_add(data.len())).map_err(error_to_js)?;
     Ok(ExportResult { bytes, warnings, context, transfer })

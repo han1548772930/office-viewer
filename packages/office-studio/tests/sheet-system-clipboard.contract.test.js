@@ -85,3 +85,40 @@ test('unsupported rich writes use writeText, and missing writer capabilities ret
   const failure = new Error('write refused'); install({ write: async () => { throw failure } })
   await assert.rejects(() => sheetSystemClipboard.write({ plain: 'x', html: '' }), error => error === failure)
 })
+
+test('pending native writes create ClipboardItem promises during user activation before content resolves', async () => {
+  let resolve, invoked = false, written
+  const content = new Promise(yes => { resolve = yes })
+  Object.defineProperty(globalThis, 'ClipboardItem', { configurable: true, value: class { constructor(content) { this.content = content } } })
+  install({ async write(items) { invoked = true; written = items[0]; await Promise.all(Object.values(written.content)) } })
+  const pending = sheetSystemClipboard.writePending(content)
+  assert.equal(invoked, true); assert.ok(written.content['text/plain'] instanceof Promise)
+  resolve({ plain: 'worker value', html: '<b>worker value</b>' }); assert.equal(await pending, true)
+  assert.equal(await (await written.content['text/plain']).text(), 'worker value')
+})
+
+test('cancellation before pending MIME creation rejects both flavours without writing stale content', async () => {
+  const controller = new AbortController(); let resolve, items
+  const content = new Promise(yes => { resolve = yes })
+  Object.defineProperty(globalThis, 'ClipboardItem', { configurable: true, value: class { constructor(content) { this.content = content } } })
+  install({ async write(value) { items = value; await Promise.all(Object.values(items[0].content)) } })
+  const pending = sheetSystemClipboard.writePending(content, { signal: controller.signal })
+  controller.abort(); resolve({ plain: 'obsolete', html: '<b>obsolete</b>' })
+  assert.equal(await pending, false)
+  for (const promise of Object.values(items[0].content)) await assert.rejects(() => promise, error => error.name === 'AbortError')
+})
+
+test('pending rich-write rejection waits for the Worker value before using a text-only fallback', async () => {
+  let resolve; const values = [], content = new Promise(yes => { resolve = yes })
+  Object.defineProperty(globalThis, 'ClipboardItem', { configurable: true, value: class { constructor(content) { this.content = content } } })
+  install({ async write() { throw new Error('HTML unsupported') }, async writeText(text) { values.push(text) } })
+  const pending = sheetSystemClipboard.writePending(content); assert.deepEqual(values, [])
+  resolve({ plain: 'fallback', html: '<b>fallback</b>' }); assert.equal(await pending, true); assert.deepEqual(values, ['fallback'])
+})
+
+test('a rejected pending producer remains observed when the browser refuses write before reading MIME promises', async () => {
+  const failure = new Error('native permission refused'), content = Promise.reject(new Error('worker cancelled'))
+  Object.defineProperty(globalThis, 'ClipboardItem', { configurable: true, value: class { constructor(content) { this.content = content } } })
+  install({ async write() { throw failure } })
+  await assert.rejects(() => sheetSystemClipboard.writePending(content), error => error === failure)
+})

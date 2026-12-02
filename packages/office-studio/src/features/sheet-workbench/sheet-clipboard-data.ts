@@ -13,6 +13,7 @@ import { assertSheetClipboardTableFormulaScope, captureSheetClipboardTableFormul
 import { formulaAuthorCell } from '../formula/formula-spill.ts'
 import { isDefaultSheetCellStyle } from './sheet-style-region.ts'
 import { assertSheetClipboardEmbeddings, captureSheetClipboardEmbeddings } from './sheet-embedding-clipboard.ts'
+import { assertSheetRangeWork, sheetRangeLimit } from './sheet-range-execution.ts'
 
 // These are synchronous safety budgets, not measured performance thresholds. Larger transfers need the Worker path.
 export const SHEET_CLIPBOARD_SYNC_CELL_BUDGET = 1_000_000
@@ -20,15 +21,13 @@ export const SHEET_CLIPBOARD_SERIALIZED_BYTE_BUDGET = 64 * 1024 * 1024
 
 export function assertSheetClipboardArea(rows: number, columns: number): void {
   if (!Number.isSafeInteger(rows) || rows < 1 || rows > 1_048_576 || !Number.isSafeInteger(columns) || columns < 1 || columns > 16_384
-    || rows * columns > SHEET_CLIPBOARD_SYNC_CELL_BUDGET) {
+    || rows * columns > sheetRangeLimit(SHEET_CLIPBOARD_SYNC_CELL_BUDGET)) {
     throw new RangeError('剪贴板范围超出当前同步处理预算。')
   }
 }
 export function assertSheetClipboardBytes(text: string): void {
-  if (text.length > SHEET_CLIPBOARD_SERIALIZED_BYTE_BUDGET
-    || new TextEncoder().encode(text).byteLength > SHEET_CLIPBOARD_SERIALIZED_BYTE_BUDGET) {
-    throw new RangeError('剪贴板数据超出当前内存预算。')
-  }
+  assertSheetRangeWork(text.length, SHEET_CLIPBOARD_SERIALIZED_BYTE_BUDGET, '剪贴板数据超出当前内存预算。', 'bytes')
+  assertSheetRangeWork(new TextEncoder().encode(text).byteLength, SHEET_CLIPBOARD_SERIALIZED_BYTE_BUDGET, '剪贴板数据超出当前内存预算。', 'bytes')
 }
 
 export function expandSheetClipboardRange(sheet: Pick<SpreadsheetSheet, 'mergedRanges'>, range: CellRange): CellRange {

@@ -9,12 +9,14 @@ import type { ChartSettingsSourceLoader, ChartSettingsStatisticsLoader } from '.
 import { ComputeError } from '../../../compute/errors.ts'
 import { normalizeChartEditPanelRoute, type ChartEditPanelRoute } from '../chart-edit-panel-route'
 import type { PivotChartPanelOpenInput } from '../../pivot/services/pivot-chart-panel-state.ts'
-import { capturePivotChartPanelOwner, pivotChartPanelOwnerCurrent, type PivotChartPanelOwner } from '../../pivot/services/pivot-chart-panel-owner.ts'
+import { capturePivotTablePanelOwner, type PivotTablePanelHostContext, type PivotTablePanelOwner,
+  type PivotTablePanelStandaloneContext } from '../../pivot/services/pivot-table-panel-host.ts'
 
 type ChartPatch = Partial<Omit<ChartModel, 'id' | 'sheetId' | 'revision'>>
 
 interface SheetChartPanelHost {
   studio: () => OfficeStudio | undefined
+  standalone?: () => PivotTablePanelStandaloneContext | undefined
   unitId: () => string | undefined
   sheetId: () => string | undefined
   sheets: () => ChartSettingsSourceSheet[]
@@ -25,23 +27,29 @@ interface SheetChartPanelHost {
   notify: (message: string) => void
 }
 
-interface ChartPanelTarget {
+interface ChartPanelLocation {
   key: number
-  studio: OfficeStudio
+  studio?: OfficeStudio
+  standalone?: PivotTablePanelStandaloneContext
   unitId: string
   sheetId: string
   sheets: ChartSettingsSourceSheet[]
+}
+interface ChartPanelTarget extends ChartPanelLocation {
+  studio: OfficeStudio
   setOpen: (open: boolean) => void
   closed: () => void
 }
 interface ChartPanelReaders { loadSource: ChartSettingsSourceLoader; loadStatistics: ChartSettingsStatisticsLoader }
 interface ChartInsertTarget extends ChartPanelTarget, ChartPanelReaders { config: ChartConfig; apply: (config: ChartConfig) => Promise<void> }
 interface ChartEditorTarget extends ChartPanelTarget, ChartPanelReaders { chartId: string; chart: ChartModel; navigationCurrent: () => boolean; apply: (patch: ChartPatch) => Promise<void> }
-interface PivotChartTarget extends ChartPanelTarget, PivotChartPanelOpenInput {
-  owner: PivotChartPanelOwner
+interface PivotChartTarget extends ChartPanelLocation, PivotChartPanelOpenInput {
+  owner: PivotTablePanelOwner
+  setOpen: (open: boolean) => void
+  closed: () => void
   applied: () => void
   setBusy: (busy: boolean) => void
-  ownerChanged: (owner: PivotChartPanelOwner) => void
+  ownerChanged: (owner: PivotTablePanelOwner) => void
 }
 
 /** Panel callbacks retain their originating unit, even after the workbench switches. */
@@ -56,10 +64,11 @@ export function useSheetChartPanels(host: SheetChartPanelHost) {
   const sourceRevision = ref(0)
   let generation = 0, disposed = false
 
-  const current = (target: ChartPanelTarget): boolean => !disposed && host.active()
-    && host.studio() === target.studio && host.unitId() === target.unitId && host.sheetId() === target.sheetId
+  const current = (target: ChartPanelLocation): boolean => !disposed && host.active()
+    && host.studio() === target.studio && (Boolean(target.studio) || host.standalone?.() === target.standalone)
+    && host.unitId() === target.unitId && host.sheetId() === target.sheetId
   const anyOpen = (): boolean => chartModalOpen.value || chartEditorOpen.value || pivotChartPanelOpen.value
-  function restoreFocus(target: ChartPanelTarget): void {
+  function restoreFocus(target: ChartPanelLocation): void {
     if (current(target) && !anyOpen() && host.canRestoreFocus()) host.focus()
   }
   function target(): Omit<ChartPanelTarget, 'setOpen' | 'closed'> | undefined {
@@ -71,6 +80,7 @@ export function useSheetChartPanels(host: SheetChartPanelHost) {
     return { key: ++generation, studio, unitId, sheetId, sheets: [...host.sheets()] }
   }
   function closeChartPanels(): void {
+    pivotChartContext.value?.owner.cancelPending()
     chartModalOpen.value = false
     chartEditorOpen.value = false
     pivotChartPanelOpen.value = false
@@ -80,7 +90,7 @@ export function useSheetChartPanels(host: SheetChartPanelHost) {
     chartInsertContext.value = undefined
     chartEditorContext.value = undefined
     chartEditorRoute.value = undefined; chartEditorRouteKey.value++
-    pivotChartContext.value = undefined
+    pivotChartContext.value?.owner.revoke(); pivotChartContext.value = undefined
     chartInsertBusy.value = false
     chartEditorBusy.value = false
     pivotChartBusy.value = false
@@ -207,30 +217,41 @@ export function useSheetChartPanels(host: SheetChartPanelHost) {
 
   function openPivotChart(input: PivotChartPanelOpenInput = {}): boolean {
     if (!canOpen()) return false
-    const captured = target()
-    if (!captured) return false
-    let owner: PivotChartPanelOwner
-    try { owner = capturePivotChartPanelOwner(captured.studio, captured.unitId, captured.sheetId) }
+    const studio = host.studio(), standalone = studio ? undefined : host.standalone?.(), unitId = host.unitId(), sheetId = host.sheetId()
+    if (!unitId || !sheetId || !host.active() || !studio && !standalone) {
+      host.notify('透视图命令上下文尚未绑定到活动工作簿。'); return false
+    }
+    const captured: ChartPanelLocation = { key: ++generation, studio, standalone, unitId, sheetId, sheets: [...host.sheets()] }
+    const context: PivotTablePanelHostContext = { studio: host.studio, workbookId: host.unitId,
+      sheetId: () => host.sheetId() ?? '', active: host.active, standalone: () => host.standalone?.() }
+    let owner: PivotTablePanelOwner
+    try { owner = capturePivotTablePanelOwner(context) }
     catch (reason) { host.notify(reason instanceof Error ? reason.message : '透视图上下文已过期。'); return false }
     closeChartPanels()
     const session: PivotChartTarget = { ...captured, ...input, sourceRange: input.sourceRange ? { ...input.sourceRange } : undefined, owner,
-      setOpen(open) { if (pivotChartContext.value === session && (!open || current(session) && pivotChartPanelOwnerCurrent(session.owner))) pivotChartPanelOpen.value = open },
+      setOpen(open) {
+        if (pivotChartContext.value !== session || open && (!current(session) || !session.owner.current())) return
+        if (!open) session.owner.cancelPending()
+        pivotChartPanelOpen.value = open
+      },
       closed() {
         if (pivotChartContext.value !== session || pivotChartPanelOpen.value) return
         pivotChartContext.value = undefined
         pivotChartBusy.value = false
-        if (pivotChartPanelOwnerCurrent(session.owner)) restoreFocus(session)
+        if (session.owner.current()) restoreFocus(session)
+        session.owner.revoke()
       },
       setBusy(busy) { if (pivotChartContext.value === session) pivotChartBusy.value = busy },
       ownerChanged(next) {
         if (pivotChartContext.value !== session || !current(session) || next.studio !== session.studio
-          || next.unitId !== session.unitId || next.sheetId !== session.sheetId || !pivotChartPanelOwnerCurrent(next)) return
-        session.owner = next
+          || next.standalone !== session.standalone || next.unitId !== session.unitId || next.sheetId !== session.sheetId || !next.current()) return
+        session.owner.revoke(); session.owner = capturePivotTablePanelOwner(context)
       },
       applied() {
-        if (pivotChartContext.value !== session || !current(session) || !pivotChartPanelOwnerCurrent(session.owner, true)) return
-        refresh(session)
-        session.owner = capturePivotChartPanelOwner(session.studio, session.unitId, session.sheetId)
+        if (pivotChartContext.value !== session || !current(session) || !session.owner.current(true)) return
+        sourceRevision.value += 1
+        if (session.studio) host.refresh(session.studio, session.unitId)
+        session.owner = capturePivotTablePanelOwner(context)
       },
     }
     pivotChartContext.value = session
@@ -262,7 +283,7 @@ export function useSheetChartPanels(host: SheetChartPanelHost) {
     return session ? current(session) ? host.sheets() : session.sheets : []
   })
 
-  watch([host.studio, host.unitId, host.sheetId, host.active], releaseChartPanelSessions, { flush: 'sync' })
+  watch([host.studio, () => host.standalone?.(), host.unitId, host.sheetId, host.active], releaseChartPanelSessions, { flush: 'sync' })
   watch(() => host.studio(), (studio, _old, onCleanup) => {
     if (!studio) return
     const changed = (unitId: string): void => { if (unitId === host.unitId()) sourceRevision.value += 1 }

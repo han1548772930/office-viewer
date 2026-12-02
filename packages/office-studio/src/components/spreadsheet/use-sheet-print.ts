@@ -23,7 +23,7 @@ interface Context {
   applyView(next: ExcelWorkbookView): void; changed(options?: SheetAxisHostChangeOptions): void; focus(): void; notify(message: string): void
 }
 interface Owner {
-  host: ReturnType<typeof captureSheetAxisCommandHost>; revision?: number; history?: number; output?: number; runtime?: number; watermark?: number
+  host: ReturnType<typeof captureSheetAxisCommandHost>; revision?: number; history?: number; output?: number; runtime?: number; watermark?: number; chartTheme?: number
   userId: string; profile: string; locale: string; signature?: string; model?: WorkbookModel; generation: number
 }
 export function useSheetPrint(context: Context) {
@@ -37,7 +37,7 @@ export function useSheetPrint(context: Context) {
     const host = captureSheetAxisCommandHost(context), studio = host.studio, id = host.view.id
     return { host, userId: context.userId(), profile: JSON.stringify(context.user()), locale: context.locale(), generation,
       ...(studio && id ? { model: studio.getWorkbookModel(id), revision: studio.getWorkbookRevision(id), history: studio.editor.history.captureSavepoint(id).generation,
-        output: studio.getWorkbookOutputPermissionGeneration(id), runtime: getSheetPrintRuntimeGeneration(studio), watermark: studio.instanceSheetWatermarkGeneration }
+        output: studio.getWorkbookOutputPermissionGeneration(id), runtime: getSheetPrintRuntimeGeneration(studio), watermark: studio.instanceSheetWatermarkGeneration, chartTheme: studio.chartThemes.revision.value }
         : { signature: JSON.stringify(host.view) }) }
   }
   function current(state: Owner): boolean {
@@ -46,7 +46,7 @@ export function useSheetPrint(context: Context) {
       && JSON.stringify(context.user()) === state.profile && context.locale() === state.locale
       && (studio && id ? !studio.isDisposed && studio.getWorkbookModel(id) === state.model && studio.getWorkbookRevision(id) === state.revision
         && studio.editor.history.captureSavepoint(id).generation === state.history && studio.getWorkbookOutputPermissionGeneration(id) === state.output
-        && getSheetPrintRuntimeGeneration(studio) === state.runtime && studio.instanceSheetWatermarkGeneration === state.watermark
+        && getSheetPrintRuntimeGeneration(studio) === state.runtime && studio.instanceSheetWatermarkGeneration === state.watermark && studio.chartThemes.revision.value === state.chartTheme
         : JSON.stringify(context.workbook()) === state.signature)
   }
   function assertCurrent(state: Owner): void { if (!current(state)) throw new Error('打印来源、用户、权限或编辑器宿主已经改变，请重新打开。') }
@@ -87,7 +87,7 @@ export function useSheetPrint(context: Context) {
       source.id ??= state.host.view.id ?? 'standalone-print'
       const result = await prepareSheetPrint(source, settings.value, { signal: task.signal, current: valid, activeSheetId: state.host.sheetId,
         selections: selections(state), userId: state.userId, user: context.user(), locale: state.locale, modelRevision: state.revision ?? 0,
-        chartStatisticsService: studio?.chartStatisticsService, slicerMemberQueryService: studio?.slicerMemberQueryService,
+        chartStatisticsService: studio?.chartStatisticsService, slicerMemberQueryService: studio?.slicerMemberQueryService, chartThemes: studio?.chartThemes,
         assertPrintTargets: targets => assertPrint(state, targets), onProgress: (stage, completed, total) => { if (valid()) progress.value = { stage, completed, total } } })
       if (!valid()) { result.dispose(); return false }
       prepared.value = result; pageIndex.value = Math.min(pageIndex.value, result.plan.pages.length - 1); return true
@@ -254,7 +254,7 @@ export function useSheetPrint(context: Context) {
   }, { immediate: true, flush: 'sync' })
   watch([context.active, context.sheetId, context.userId, context.locale, () => JSON.stringify(context.user()), context.workbook,
     () => { const api = context.studio(), id = context.workbook().id; return api && id && !api.isDisposed && api.getWorkbookModel(id) ? [api.getWorkbookRevision(id), api.editor.history.captureSavepoint(id).generation,
-      api.getWorkbookOutputPermissionGeneration(id), api.instanceSheetWatermarkGeneration] : [] }], () => {
+      api.getWorkbookOutputPermissionGeneration(id), api.instanceSheetWatermarkGeneration, api.chartThemes.revision.value] : [] }], () => {
     generation++
     const studio = context.studio(), id = context.workbook().id
     if (!context.active() || studio && (studio.isDisposed || !id || !studio.getWorkbookModel(id))) { reset(); return }

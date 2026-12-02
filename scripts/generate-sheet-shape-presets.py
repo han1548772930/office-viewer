@@ -1,18 +1,22 @@
 """Generate data only; never import or execute the application or a commercial SDK.
 
-Input: Apache POI 5.4.1's DrawingML preset definitions, retained with its license
-and notice. Output uses this project's namespace-free domain geometry contract.
+Input: pinned Apache POI shape or docx4j text-warp DrawingML definitions,
+retained with license and notice. Output uses one domain geometry contract.
 """
 from pathlib import Path
 import hashlib
 import json
 import xml.etree.ElementTree as ET
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'third_party/apache-poi-shapes/presetShapeDefinitions.xml'
-EXPECTED = 'a7dad593d27bd70536b41da9b761fa16409536cc0c25ef2b6c7a61c5d9b3e738'
+TEXT_WARP = sys.argv[1:] == ['--text-warp']
+if sys.argv[1:] and not TEXT_WARP:
+    raise ValueError('Expected no arguments or --text-warp')
+SOURCE = ROOT / ('third_party/docx4j-text-warp/presetTextWarpDefinitions.xml' if TEXT_WARP else 'third_party/apache-poi-shapes/presetShapeDefinitions.xml')
+EXPECTED = '665b2e494d853d1e776d5b59322926a089ba7933236a9458e49389545c621fd1' if TEXT_WARP else 'a7dad593d27bd70536b41da9b761fa16409536cc0c25ef2b6c7a61c5d9b3e738'
 if hashlib.sha256(SOURCE.read_bytes()).hexdigest() != EXPECTED:
-    raise ValueError('Expected pinned Apache POI 5.4.1 geometry data')
+    raise ValueError('Expected pinned DrawingML geometry data')
 
 def name(node):
     return node.tag.rsplit('}', 1)[-1]
@@ -74,7 +78,7 @@ for shape in ET.fromstring(SOURCE.read_bytes()):
         result['paths'].append(item)
     definitions[name(shape)] = result
 
-output = ROOT / 'packages/office-studio/src/features/sheet-shapes/data/drawingml-presets.json'
+output = ROOT / ('packages/office-studio/src/features/sheet-shapes/data/drawingml-text-warps.json' if TEXT_WARP else 'packages/office-studio/src/features/sheet-shapes/data/drawingml-presets.json')
 output.parent.mkdir(parents=True, exist_ok=True)
 output.write_text(json.dumps(definitions, ensure_ascii=False, separators=(',', ':'))+'\n', encoding='utf-8')
 print(json.dumps({'definitions': len(definitions), 'operators': sorted(operators), 'bytes': output.stat().st_size,

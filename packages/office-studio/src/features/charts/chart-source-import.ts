@@ -87,14 +87,14 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
   if (!target.sheets.some(sheet => sheet.id === options.targetSheetId)) throw new Error('粘贴图表的目标工作表不存在。')
   const sourceChart = source.charts?.find(chart => chart.id === clipboard.source.chartId && chart.sheetId === clipboard.source.sheetId)
   if (!sourceChart || JSON.stringify(sourceChart) !== clipboard.source.snapshot || JSON.stringify(clipboard.chart) !== clipboard.source.snapshot) throw new Error('复制源图表已更改或删除，请重新复制。')
-  assertChartReadPermission(source, sourceChart, options.userId)
+  assertChartReadPermission(source, sourceChart, options.userId, options.nativeSourceTrace)
   const sourceImages: Record<string, string> = Object.create(null)
   for (const [id, image] of Object.entries(clipboard.images)) {
     const current = resolveChartImageResource(source, sourceChart, id)
     if (!current || JSON.stringify(current) !== JSON.stringify(image)) throw new Error('复制源图片资源已更改，请重新复制图表。')
     sourceImages[id] = JSON.stringify(current)
   }
-  let estimatedBytes = 0, copiedCells = 0, work = 0
+  let estimatedBytes = options.nativeSourceTrace?.estimatedBytes ?? 0, copiedCells = 0, work = 0
   const budget = Math.min(options.memoryBudgetBytes ?? CHART_SOURCE_IMPORT_MAX_BYTES, CHART_SOURCE_IMPORT_MAX_BYTES)
   const charge = (value: unknown, overhead = 0) => {
     const text = JSON.stringify(value)
@@ -574,11 +574,12 @@ export function planChartSourceImportAsync(source: WorkbookModel, target: Workbo
   return consumeChartPreparation(importSteps(source, target, clipboard, options), options)
 }
 /** Recheck dependency permissions after cooperative preparation and before publication. */
-export function assertChartSourceImportSource(source: WorkbookModel, plan: ChartSourceImportPlan, userId: string): void {
+export function assertChartSourceImportSource(source: WorkbookModel, plan: ChartSourceImportPlan, userId: string,
+  nativeSourceTrace?: ChartComputePreparationContext['nativeSourceTrace']): void {
   if (source.id !== plan.sourceUnitId) throw new TypeError('图表导入计划的来源工作簿无效。')
   const chart = source.charts?.find(chart => chart.id === plan.sourceChartId)
   if (!chart || JSON.stringify(chart) !== plan.sourceSnapshot) throw new Error('复制源图表已更改或删除，请重新复制。')
-  assertChartReadPermission(source, chart, userId)
+  assertChartReadPermission(source, chart, userId, nativeSourceTrace)
   assertChartSourceImportState(source, plan)
   for (const sheetId of plan.sourceSheetIds) {
     const sheet = source.sheets.find(sheet => sheet.id === sheetId)

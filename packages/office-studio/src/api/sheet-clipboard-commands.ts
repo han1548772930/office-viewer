@@ -1,4 +1,4 @@
-import type { OfficeStudio } from './office-studio.ts'
+import type { OfficeStudio, WorkbookCommitOptions } from './office-studio.ts'
 import type { ApiSheetSelection, Disposable } from './events.ts'
 import type { CellRange, WorkbookModel } from '../domain/model.ts'
 import { cloneModel } from '../domain/serialization.ts'
@@ -17,7 +17,13 @@ import { applySheetClipboardPastePlan, assertSheetClipboardWorkbookChangesEditab
   resolveSheetClipboardCommand, SHEET_CLIPBOARD_COMMAND_IDS, sheetClipboardContent, sheetClipboardIdFromHtml, sheetClipboardPasteMode,
   sheetClipboardChangedColumnWidthRanges, sheetClipboardChangedValueRanges, equivalentSheetClipboardWorkbooks, normalizeSheetClipboardContentAliases,
   type SheetClipboardCommandInput, type SheetClipboardCopyResult, type SheetClipboardLocation, type SheetClipboardPasteResult,
-  type SheetClipboardRecentPaste, type SheetClipboardSnapshot, type SheetClipboardWorkbookResources } from '../features/sheet-workbench/sheet-clipboard.ts'
+  type SheetClipboardRecentPaste, type SheetClipboardSnapshot, type SheetClipboardWorkbookResources, type SheetClipboardPastePlan } from '../features/sheet-workbench/sheet-clipboard.ts'
+import type { OfficeComputeClient } from '../compute/client.ts'
+import { ComputeError } from '../compute/errors.ts'
+import { planSheetRangeInWorker, sheetRangeAsyncOptions, type SheetRangePlanOutcome } from '../features/sheet-workbench/sheet-range-worker-plan.ts'
+import { copyWorkbookFormulaClock } from '../features/formula/workbook-formula-clock.ts'
+import { OfficeOleError } from '../domain/office-ole-attachment'
+import { officeOleClipboardIo, prepareSheetClipboardOle, sheetClipboardOleNeedsPreparation } from '../features/attachments/office-ole-clipboard-transport'
 
 const failure = (reason: NonNullable<SheetClipboardPasteResult['reason']>): SheetClipboardPasteResult => ({ accepted: false, changed: false, ranges: [], issues: [], reason })
 const copyFailure = (): SheetClipboardCopyResult => ({ accepted: false, plain: '', html: '' })
@@ -45,6 +51,7 @@ export function parseSheetClipboardCommandInput(params: unknown): SheetClipboard
   if (input.imageIds !== undefined && (!Array.isArray(input.imageIds) || !input.imageIds.length
     || input.imageIds.some(id => typeof id !== 'string' || !id.trim()) || new Set(input.imageIds).size !== input.imageIds.length)) throw new TypeError('图片对象选区无效。')
   const result: SheetClipboardCommandInput = {
+    ...sheetRangeAsyncOptions(input),
     unitId: input.unitId as string | undefined, sheetId: input.sheetId as string | undefined, subUnitId: input.subUnitId as string | undefined,
     clipboardId: input.clipboardId as string | undefined, ...content, value: input.value as string | undefined,
     ...(input.imageIds === undefined ? {} : { imageIds: [...input.imageIds as string[]] }),
@@ -97,7 +104,7 @@ function currentTarget(api: OfficeStudio, input: SheetClipboardCommandInput, tar
   return true
 }
 
-function pasteSource(api: OfficeStudio, input: SheetClipboardCommandInput): SheetClipboardSnapshot | undefined {
+function pasteSource(api: OfficeStudio, input: SheetClipboardCommandInput, inWorker = false): SheetClipboardSnapshot | string | undefined {
   const supplied = input.text !== undefined || input.html !== undefined
   if (!supplied) return api.sheetClipboard.getClipboard(input.clipboardId)
   const token = input.html && sheetClipboardIdFromHtml(input.html)
@@ -105,6 +112,7 @@ function pasteSource(api: OfficeStudio, input: SheetClipboardCommandInput): Shee
     const cached = api.sheetClipboard.getClipboard(token)
     if (cached) return cached
   }
+  if (inWorker && !input.html && input.text) return input.text
   return input.html ? parseSheetClipboardHtml(input.html, input.clipboardId) ?? parseSheetClipboardText(input.text ?? '') : parseSheetClipboardText(input.text ?? '')
 }
 
@@ -127,7 +135,7 @@ function restoreRecentOriginals(current: WorkbookModel, recent: SheetClipboardRe
     if (recent.originalStyles === undefined) delete workbook.styles
     else workbook.styles = cloneModel(recent.originalStyles)
   }
-  return workbook
+  return copyWorkbookFormulaClock(current, workbook)
 }
 
 function pasteSelection(api: OfficeStudio, input: SheetClipboardCommandInput, target: SheetClipboardLocation, ranges: readonly CellRange[]):
@@ -144,10 +152,10 @@ function pasteSelection(api: OfficeStudio, input: SheetClipboardCommandInput, ta
     primary: { row: pasted.at(-1)!.startRow, column: pasted.at(-1)!.startColumn } } } : undefined
 }
 
-/** All clipboard callers share model planning, permission checks and one content-history transaction. */
-export function registerSheetClipboardCommands(api: OfficeStudio): Disposable {
-  const registrations = SHEET_CLIPBOARD_COMMAND_IDS.map(id => api.registerCommand<unknown, SheetClipboardCopyResult | SheetClipboardPasteResult | boolean>(id, params => {
-    const action = resolveSheetClipboardCommand(id)!, input = parseSheetClipboardCommandInput(params)
+type SheetClipboardCommandResult = SheetClipboardCopyResult | SheetClipboardPasteResult | boolean
+function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardCommandInput,
+  compute?: OfficeComputeClient, asynchronous = false): Generator<Promise<SheetRangePlanOutcome | boolean>, SheetClipboardCommandResult, SheetRangePlanOutcome | boolean> {
+    const action = resolveSheetClipboardCommand(id)!
     if (action.action === 'cancel-copy') { api.sheetClipboard.cancelCopyMark(); return true }
     const recent = action.action === 'optional-paste' ? api.sheetClipboard.getRecentPaste() : undefined
     const target = action.action === 'optional-paste' ? recent?.target : locationFor(api, input)
@@ -157,21 +165,68 @@ export function registerSheetClipboardCommands(api: OfficeStudio): Disposable {
     if (copying) api.assertCanCopyContent(target.unitId)
     const current = api.getWorkbookModel(target.unitId)!, baseRevision = api.getWorkbookRevision(target.unitId)
     const baseSavepoint = api.editor.history.captureSavepoint(target.unitId), clipboardGeneration = api.sheetClipboard.clipboardGeneration
+    const userId = api.currentUserId, region = api.regionalSettings.region.value, navigation = api.workbenchNavigationGeneration
+    let embeddedCapture: ReturnType<typeof captureOfficeEmbedSnapshot> | undefined
+    if (compute || asynchronous) input = { ...input, expectedRevision: input.expectedRevision ?? baseRevision,
+      expectedHistoryGeneration: input.expectedHistoryGeneration ?? baseSavepoint.generation }
+    const assertCurrent = () => {
+      if (input.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '剪贴板操作已取消')
+      if (api.isDisposed || api.getWorkbookModel(target.unitId) !== current || api.getWorkbookRevision(target.unitId) !== baseRevision
+        || api.currentUserId !== userId || api.regionalSettings.region.value !== region || !currentTarget(api, input, target)
+        || api.editor.history.captureSavepoint(target.unitId).generation !== baseSavepoint.generation
+        || api.sheetClipboard.clipboardGeneration !== clipboardGeneration || input.host && api.workbenchNavigationGeneration !== navigation) {
+        throw new ComputeError('COMPUTE_STALE_RESULT', '剪贴板的内容、历史、宿主、区域或权限上下文已更改')
+      }
+      api.assertCanViewWorksheet(target.unitId, target.sheetId)
+      if (copying) api.assertCanCopyContent(target.unitId)
+      if (embeddedCapture && !embeddedCapture.isCurrent()) throw new ComputeError('COMPUTE_STALE_RESULT', '嵌入文档的内容、历史或权限已更改')
+    }
+    const area = (range: CellRange) => (range.endRow - range.startRow + 1) * (range.endCol - range.startCol + 1)
+    const workerContext = { ...input, compute: compute!, revision: baseRevision, userId, region, assertCurrent,
+      visitedCells: area(target.range), maxNewCells: 0 }
     if (copying && input.imageIds) return copySheetImageObjects(api, input, target, action.action === 'cut')
     if (copying) {
-      const clipboard = captureSheetClipboard(current, target, { copyType: action.action === 'cut' ? 'cut' : 'copy', formulaOnly: !!action.formulaOnly,
-        revision: baseRevision, historyGeneration: baseSavepoint.generation, userId: api.currentUserId })
-      if (clipboard.embeddings?.length) {
-        const ids = new Set(clipboard.embeddings.map(entry => readOfficeEmbeddedSheetDrawing(entry.shape.metadata)!.embeddingId))
-        const captured = captureOfficeEmbedSnapshot(api, current, 'copy', ids)
-        for (const entry of clipboard.embeddings) {
-          const anchor = entry.descriptor && officeEmbedStoredAnchor(captured.model, entry.descriptor)
+      let clipboard: SheetClipboardSnapshot, content: { plain: string; html: string }
+      if (compute) {
+        const outcome = (yield planSheetRangeInWorker(current, { operation: 'copy', target, id: crypto.randomUUID(),
+          copyType: action.action === 'cut' ? 'cut' : 'copy', formulaOnly: !!action.formulaOnly, historyGeneration: baseSavepoint.generation }, workerContext)) as SheetRangePlanOutcome
+        assertCurrent()
+        if (!outcome.clipboard || !outcome.details.copy) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '复制结果缺少作者快照')
+        clipboard = outcome.clipboard; content = outcome.details.copy
+      } else {
+        clipboard = captureSheetClipboard(current, target, { copyType: action.action === 'cut' ? 'cut' : 'copy', formulaOnly: !!action.formulaOnly,
+          revision: baseRevision, historyGeneration: baseSavepoint.generation, userId })
+        content = { plain: '', html: '' }
+      }
+      let serializationChanged = false
+      const embeddingIds = new Set(clipboard.embeddings?.flatMap(entry => {
+        const anchor = readOfficeEmbeddedSheetDrawing(entry.shape.metadata); return anchor ? [anchor.embeddingId] : []
+      }))
+      if (embeddingIds.size) {
+        const ids = embeddingIds
+        embeddedCapture = captureOfficeEmbedSnapshot(api, current, 'copy', ids)
+        for (const entry of clipboard.embeddings ?? []) {
+          const anchor = entry.descriptor && officeEmbedStoredAnchor(embeddedCapture.model, entry.descriptor)
           if (anchor) entry.shape.metadata[OFFICE_EMBEDDED_SHEET_DRAWING] = cloneModel(anchor)
         }
-        if (!captured.isCurrent()) return copyFailure()
+        assertCurrent(); serializationChanged = true
       }
-      const content = sheetClipboardContent(clipboard)
+      if (sheetClipboardOleNeedsPreparation(clipboard)) {
+        if (!asynchronous) throw new OfficeOleError('OLE_ASYNC_REQUIRED', '此选区含持久附件引用，请使用异步复制命令。')
+        yield prepareSheetClipboardOle(clipboard, officeOleClipboardIo(api, target.unitId, assertCurrent), input.signal, assertCurrent)
+        assertCurrent(); serializationChanged = true
+      }
+      if (compute && serializationChanged) {
+        const outcome = (yield planSheetRangeInWorker(current, { operation: 'copy', target, id: clipboard.id, copyType: clipboard.copyType,
+          formulaOnly: clipboard.formulaOnly, historyGeneration: baseSavepoint.generation, serializationOnly: true },
+        { ...workerContext, visitedCells: clipboard.rows.length * clipboard.columns.length }, clipboard)) as SheetRangePlanOutcome
+        assertCurrent()
+        if (!outcome.clipboard || !outcome.details.copy) return copyFailure()
+        clipboard = outcome.clipboard; content = outcome.details.copy
+      }
+      if (!compute) content = sheetClipboardContent(clipboard)
       if (!currentTarget(api, input, target) || api.getWorkbookRevision(target.unitId) !== baseRevision) return copyFailure()
+      assertCurrent()
       api.sheetClipboard.setClipboard(clipboard)
       return { accepted: true, clipboard, ...content }
     }
@@ -188,22 +243,38 @@ export function registerSheetClipboardCommands(api: OfficeStudio): Disposable {
       const mode = sheetClipboardPasteMode(input.mode, input.value, action.mode, input.type)
       return mode === 'all' || mode === 'exceptBorders' ? pasteSheetImageObjects(api, input, target, imageClipboard) : failure('empty-clipboard')
     }
-    const clipboard = recent?.clipboard ?? pasteSource(api, input)
+    let clipboard = recent?.clipboard ?? pasteSource(api, input, !!compute)
     if (!clipboard) return failure('empty-clipboard')
     let mode = sheetClipboardPasteMode(input.mode, input.value, action.mode, input.type)
-    if (clipboard.formulaOnly && mode === 'all') mode = 'formulas'
+    if (typeof clipboard !== 'string' && clipboard.formulaOnly && mode === 'all') mode = 'formulas'
     const original = recent ? restoreRecentOriginals(current, recent) : current
-    const plan = createSheetClipboardPastePlan(original, target, clipboard, mode, { userId: api.currentUserId,
-      region: api.regionalSettings.region.value, sourceHistoryGeneration: baseSavepoint.generation })
+    let plan: SheetClipboardPastePlan, candidate: WorkbookModel, affected: Record<string, CellRange[]>
+    let workerPaste: SheetRangePlanOutcome['details']['paste']
+    if (compute) {
+      const maximumRows = Math.max(typeof clipboard === 'string' ? 1 : clipboard.rows.length, target.range.endRow - target.range.startRow + 1)
+      const maximumColumns = Math.max(typeof clipboard === 'string' ? 1 : clipboard.columns.length, target.range.endCol - target.range.startCol + 1)
+      const outcome = (yield planSheetRangeInWorker(original, { operation: 'paste', target, mode,
+        sourceHistoryGeneration: baseSavepoint.generation, validateRestoration: !!recent },
+      { ...workerContext, visitedCells: maximumRows * maximumColumns, maxNewCells: maximumRows * maximumColumns }, clipboard, recent ? current : undefined)) as SheetRangePlanOutcome
+      assertCurrent(); workerPaste = outcome.details.paste
+      if (!workerPaste) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '粘贴结果缺少原子候选')
+      if (typeof clipboard === 'string') { if (!outcome.clipboard) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', 'TSV 粘贴缺少源快照'); clipboard = outcome.clipboard }
+      candidate = outcome.workbook; affected = workerPaste.affectedRanges
+      plan = { sheetChanges: [], metadataChanged: workerPaste.metadataChanged, result: workerPaste.result,
+        ...(workerPaste.resourcesChanged ? { workbookResources: workbookResources(candidate) } : {}) }
+    } else {
+      if (typeof clipboard === 'string') throw new TypeError('同步粘贴不能接收未解析的 Worker 源。')
+      plan = createSheetClipboardPastePlan(original, target, clipboard, mode, { userId, region, sourceHistoryGeneration: baseSavepoint.generation })
+      candidate = cloneModel(original)
+      if (plan.result.accepted) applySheetClipboardPastePlan(candidate, plan)
+      affected = plan.result.accepted ? assertSheetClipboardWorkbookChangesEditable(current, candidate, userId) : {}
+    }
     if (!plan.result.accepted) return cloneModel(plan.result)
-    const candidate = cloneModel(original)
-    applySheetClipboardPastePlan(candidate, plan)
-    const affected = assertSheetClipboardWorkbookChangesEditable(current, candidate, api.currentUserId)
     for (const [sheetId, ranges] of Object.entries(affected)) {
       api.assertCanViewWorksheet(target.unitId, sheetId); api.assertCanEditWorksheet(target.unitId, sheetId)
       for (const range of ranges) { api.assertCanViewRange(target.unitId, sheetId, range); api.assertCanEditRange(target.unitId, sheetId, range) }
     }
-    if (recent) {
+    if (recent && !compute) {
       const validations = current.sheets.map(sheet => validateSheetRangeChangedValues(sheet, candidate, sheet.id,
         { userId: api.currentUserId, region: api.regionalSettings.region.value }))
       const issues = [...new Map([...plan.result.issues, ...validations.flatMap(result => result.issues)]
@@ -211,53 +282,76 @@ export function registerSheetClipboardCommands(api: OfficeStudio): Disposable {
       if (validations.some(result => result.blocked)) return { accepted: false, changed: false, reason: 'validation', ranges: cloneModel(plan.result.ranges), issues }
       plan.result.issues = issues
     }
-    const differs = !equivalentSheetClipboardWorkbooks(current, candidate)
+    assertCurrent()
+    const differs = compute ? plan.result.changed : !equivalentSheetClipboardWorkbooks(current, candidate)
     if (!differs) {
       if (recent) api.sheetClipboard.setRecentPaste({ ...recent, mode, ranges: cloneModel(plan.result.ranges) })
       if (clipboard.copyType === 'cut') api.sheetClipboard.consumeCut(clipboard.id)
       return { ...cloneModel(plan.result), changed: false }
     }
     const originals = new Map((recent?.originalSheets ?? []).map(sheet => [sheet.id, cloneModel(sheet)]))
-    for (const sheet of original.sheets) if (!originals.has(sheet.id) && !equivalentModelData(sheet, candidate.sheets.find(changed => changed.id === sheet.id))) originals.set(sheet.id, cloneModel(sheet))
+    for (const sheet of original.sheets) if (!originals.has(sheet.id) && (workerPaste ? workerPaste.originalSheetIds.includes(sheet.id)
+      : !equivalentModelData(sheet, candidate.sheets.find(changed => changed.id === sheet.id)))) originals.set(sheet.id, cloneModel(sheet))
     const originalMetadata = recent ? recent.originalMetadata : original.metadata
     let committed: HistorySavepoint | undefined
     const selection = pasteSelection(api, input, target, plan.result.ranges)
-    const changed = api.commitWorkbook(target.unitId, '粘贴', draft => {
+    const mutate = (draft: WorkbookModel) => {
+      assertCurrent()
       for (const key of ['metadata', 'tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches', 'rangeThemes', 'styles'] as const) if (!Object.hasOwn(candidate, key)) delete draft[key]
       Object.assign(draft, cloneModel(candidate))
-    }, {
+    }
+    const commitOptions: WorkbookCommitOptions = {
       expectedRevision: baseRevision, expectedHistoryGeneration: baseSavepoint.generation, amend: recent?.savepoint,
+      assertCurrent, signal: input.signal, timeoutMs: input.timeoutMs, onFormulaProgress: input.onProgress, onPivotProgress: input.onProgress,
       preserveStyleInheritance: true,
       selections: selection, prepareView: draft => { toExcelWorkbookView(draft) }, onHistoryCommitted: savepoint => { committed = savepoint },
-    })
+    }
+    const changed = compute ? (yield api.commitWorkbookAsync(target.unitId, '粘贴', mutate, commitOptions)) as boolean
+      : api.commitWorkbook(target.unitId, '粘贴', mutate, commitOptions)
     if (changed && committed && api.getWorkbookRevision(target.unitId) === baseRevision + 1
       && api.editor.history.canAmend(target.unitId, committed) && api.sheetClipboard.clipboardGeneration === clipboardGeneration) {
       api.sheetClipboard.setRecentPaste({ clipboard, target: cloneModel(target), ranges: cloneModel(plan.result.ranges), mode, originalSheets: [...originals.values()],
         originalMetadata: originalMetadata === undefined ? undefined : cloneModel(originalMetadata), metadataChanged: !!recent?.metadataChanged || plan.metadataChanged,
         originalResources: recent?.originalResources ?? (plan.workbookResources ? workbookResources(original) : undefined),
         originalStyles: recent ? recent.originalStyles : original.styles === undefined ? undefined : cloneModel(original.styles),
-        stylesChanged: !!recent?.stylesChanged || JSON.stringify(original.styles) !== JSON.stringify(candidate.styles),
+        stylesChanged: !!recent?.stylesChanged || (workerPaste ? workerPaste.stylesChanged : JSON.stringify(original.styles) !== JSON.stringify(candidate.styles)),
         savepoint: committed, contentRevision: baseRevision + 1 })
     }
     if (changed && clipboard.copyType === 'cut') api.sheetClipboard.consumeCut(clipboard.id)
     if (changed) {
       for (const sheet of candidate.sheets) {
         const before = current.sheets.find(item => item.id === sheet.id)!
-        const valueRanges = sheetClipboardChangedValueRanges(before, sheet)
+        const valueRanges = workerPaste ? workerPaste.valueRanges[sheet.id] ?? [] : sheetClipboardChangedValueRanges(before, sheet)
         if (valueRanges.length) api.publishObserverEvent('SheetValueChanged', () => ({ workbookId: target.unitId, sheetId: sheet.id,
           ranges: valueRanges.map(range => ({ unitId: target.unitId, sheetId: sheet.id,
             startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol })) }))
       }
       for (const sheet of candidate.sheets) {
         const before = current.sheets.find(item => item.id === sheet.id)!
-        const ranges = sheetClipboardChangedColumnWidthRanges(before, sheet)
+        const ranges = workerPaste ? workerPaste.columnWidthRanges[sheet.id] ?? [] : sheetClipboardChangedColumnWidthRanges(before, sheet)
         if (ranges.length) api.publishObserverEvent('SheetDimensionsChanged', () => ({ workbookId: target.unitId, sheetId: sheet.id,
           axis: 'column', automatic: false, ranges: ranges.map(range => ({ unitId: target.unitId, sheetId: sheet.id,
             startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol })) }))
       }
     }
     return { ...cloneModel(plan.result), changed }
+}
+
+/** All clipboard callers share model planning, permissions and one content-history transaction. */
+export function registerSheetClipboardCommands(api: OfficeStudio, compute?: OfficeComputeClient): Disposable {
+  const registrations = SHEET_CLIPBOARD_COMMAND_IDS.map(id => api.registerCommand<unknown, SheetClipboardCommandResult>(id, params => {
+    const completed = runClipboard(api, id, parseSheetClipboardCommandInput(params)).next()
+    if (!completed.done) throw new Error('同步剪贴板意外返回异步计划。')
+    return completed.value
   }))
+  for (const id of SHEET_CLIPBOARD_COMMAND_IDS) registrations.push(api.registerCommand<unknown, SheetClipboardCommandResult>(`${id}-async`, async params => {
+    const iterator = runClipboard(api, id, parseSheetClipboardCommandInput(params), compute, true)
+    try {
+      let step = iterator.next()
+      while (!step.done) step = iterator.next(await step.value)
+      return step.value
+    } finally { iterator.return?.(undefined as never) }
+  }, { asynchronous: true }))
   for (const [action, id] of Object.entries(SHEET_IMAGE_OBJECT_COMMANDS)) registrations.push(api.registerCommand<unknown, SheetClipboardCopyResult | SheetClipboardPasteResult>(id, params => {
     const input = parseSheetClipboardCommandInput(params)
     if (action !== 'paste' && !input.imageIds?.length) throw new TypeError('请提供要复制或剪切的图片身份。')

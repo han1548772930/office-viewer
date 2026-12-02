@@ -8,6 +8,8 @@ import { presentSheetCellNumber } from '../../features/sheet-workbench/sheet-num
 import { sheetCellTextAlignment } from '../../features/sheet-workbench/sheet-cell-alignment.ts'
 import { canSheetCellTextOverflow } from '../../features/sheet-workbench/sheet-cell-text-layout.ts'
 import { createSheetCellTextCommands, type SheetCellTextHyperlinkHit } from './cell-text.ts'
+import { createSheetCellBodyCommands } from './cell-body.ts'
+import { sheetCellBodyContent } from '../../features/sheet-images/sheet-cell-body-content.ts'
 import { createSheetBorderLines as createBorderLines } from './borders.ts'
 import { sparklineCommandsForCell, type SparklineRenderContext } from '../../features/sparkline/sparkline-render.ts'
 import { conditionalFormatStyleAt } from '../../features/conditional-formatting/conditional-formatting.ts'
@@ -189,8 +191,9 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     const conditionalIcon = conditionalStyle.icon ? conditionalIconPreset(conditionalStyle.icon.iconType, conditionalStyle.icon.iconId) : undefined
     if (conditionalIcon && !foregroundOnly) foreground.push({ kind: 'text', x: rect.x + 10 * z, y: rect.y + rect.height / 2, text: conditionalIcon.symbol, font: `${16 * z}px "Segoe UI Symbol", sans-serif`, color: conditionalIcon.color, align: 'center', baseline: 'middle', clip: intersectRect(rect, clip) })
     if (geometry.sheet.showGridlines !== false && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: '#e5e9f0', strokeWidth: 1, pixelSnap: true, clip })
+    const authoredBody = sheetCellBodyContent(cell)
     const effectiveImage = effectiveFormulaImage(cell, formulaImageCellId(geometry.sheet.id, row, column))
-    const decodedImage = effectiveImage && (!options.imageVisible || options.imageVisible(row, column)) && options.imageSource?.(effectiveImage.resource)
+    const decodedImage = !authoredBody && effectiveImage && (!options.imageVisible || options.imageVisible(row, column)) && options.imageSource?.(effectiveImage.resource)
     const imagePresentation = readFormulaPresentation(cell) ?? readFormulaPresentation(effectiveImage)
     if (decodedImage && effectiveImage && !foregroundOnly) foreground.push({ kind: 'image', ...formulaCellImageRect(rect,
       formulaImageIntrinsicSize(decodedImage, effectiveImage.resource), imagePresentation?.kind === 'image' ? imagePresentation : undefined, z),
@@ -245,6 +248,16 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
       if (checkbox.checked) foreground.push({ kind: 'line', x1: x + size * .2, y1: y + size * .5, x2: x + size * .43, y2: y + size * .73, color: '#ffffff', width: 2 * z, clip: checkboxClip },
         { kind: 'line', x1: x + size * .43, y1: y + size * .73, x2: x + size * .82, y2: y + size * .25, color: '#ffffff', width: 2 * z, clip: checkboxClip })
     } else if (validationTags) foreground.push(...validationTags)
+    else if (!options.checkboxRenderable?.(row, column) && !hideValue && authoredBody) {
+      const arrowSpace = sheetValidationCellArrowSpace(validationRule, z)
+      const bodyRect = arrowSpace ? { ...contentRect, width: Math.max(0, contentRect.width - arrowSpace) } : contentRect
+      foreground.push(...(createSheetCellBodyCommands({ cell, rect: bodyRect, clip: intersectRect(clip, bodyRect), zoom: z,
+        iconPadding: conditionalIcon ? 18 * z : 0, color: conditionalStyle.fontColor, underline: conditionalStyle.underline,
+        strike: conditionalStyle.strike, fontOverrides: { bold: conditionalStyle.bold, italic: conditionalStyle.italic },
+        imageSource: options.imageSource, imagesVisible: !options.imageVisible || options.imageVisible(row, column),
+        imageLabel: resource => formulaImageRenderLabel(options.imageStatus?.(resource)),
+        hyperlinkHit: hit => hyperlinkHits.push({ ...hit, key }) }) ?? []))
+    }
     else if (!options.checkboxRenderable?.(row, column) && (text || !hideValue && presentation.runs?.some(run => run.kind === 'fill' && run.character.trim()))) {
       const align = sheetCellTextAlignment(cell)
       const iconPadding = conditionalIcon ? 18 * z : 0

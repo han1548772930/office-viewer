@@ -89,8 +89,8 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
         }else{false};
         let mut ids=BTreeMap::new();
         let mut chart_owners=BTreeMap::new();
-        for(index,frame)in drawing.descendants("graphicFrame").iter().filter(|node|!node.descendants("chart").is_empty()).enumerate(){
-            if let Some(native_id)=frame.descendants("cNvPr").first().and_then(|node|node.attribute_ns("","id")).and_then(|value|value.parse::<u32>().ok()){
+        for(index,reference)in crate::sheet_chart_source::chart_references(&drawing)?.into_iter().enumerate(){
+            if let Some(native_id)=reference.frame.descendants("cNvPr").into_iter().find(|node|contract::native::drawing(node,"cNvPr")).and_then(|node|node.attribute_ns("","id")).and_then(|value|value.parse::<u32>().ok()){
                 if let Some(chart)=workbook.sheets[sheet_index].charts.iter().find(|chart|chart.index==index){let id=chart.authored.as_ref().and_then(|author|author.get("id")).and_then(serde_json::Value::as_str).map(str::to_owned).unwrap_or_else(||format!("{}chart-{}-{}",if chart.pivot_table_id.is_some(){"pivot-"}else{""},sheet_index+1,index+1));ids.insert(native_id.to_string(),id.clone());chart_owners.insert(native_id,(index,id));}
             }
         }
@@ -111,7 +111,8 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
             }
         }
         let sheet_id=format!("office-sheet-{}",part.office_sheet_id);
-        for anchor in &drawing.children{for(native_id,geometry)in contract::native_groups::chart_frames(anchor)?{if let Some((index,_))=chart_owners.get(&native_id){if let Some(chart)=workbook.sheets[sheet_index].charts.iter_mut().find(|chart|chart.index==*index){chart.drawing_geometry=Some(serde_json::to_value(geometry).map_err(|error|contract::invalid(&error.to_string()))?);}}}}
+        let active_drawing=crate::sheet_chart_source::active_drawing_view(&drawing)?;
+        for anchor in &active_drawing.children{for(native_id,geometry)in contract::native_groups::chart_frames(anchor)?{if let Some((index,_))=chart_owners.get(&native_id){if let Some(chart)=workbook.sheets[sheet_index].charts.iter_mut().find(|chart|chart.index==*index){chart.drawing_geometry=Some(serde_json::to_value(geometry).map_err(|error|contract::invalid(&error.to_string()))?);}}}}
         if group_fresh{
             for projection in saved.as_ref().unwrap().projections.iter().filter(|p|p.office_sheet_id==part.office_sheet_id){
                 let mut shape=projection.author.clone();shape.sheet_id=Some(sheet_id.clone());

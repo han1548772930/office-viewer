@@ -1,4 +1,4 @@
-import type { DocumentWatermarkModel } from '../../domain/document-watermark'
+import type { DocumentWatermarkModel, DocumentWatermarkRule } from '../../domain/document-watermark'
 import type { SheetWatermarkUser } from '../../domain/sheet-watermark'
 
 export interface DocumentWatermarkDialogRequest {
@@ -8,4 +8,7 @@ export interface DocumentWatermarkDialogRequest {
   page: { width: number; height: number; index: number }
   userId: string
   user?: SheetWatermarkUser
+  sources?: Array<{ sectionId: string; story: 'header' | 'firstPageHeader' | 'evenPageHeader'; blockId: string; paragraphIndex: number; length: number; label: string }>
+  resolvedPositions?: Record<string, { x: number; y: number }>
+  resolvePosition?(rule: DocumentWatermarkRule): { x: number; y: number } | undefined
 }

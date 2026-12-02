@@ -1,7 +1,11 @@
 mod docx;
+mod delimited;
 mod error;
 mod embedded_office_package;
 mod opc;
+pub mod pdf;
+#[cfg(target_arch = "wasm32")]
+mod pdf_wasm;
 #[cfg(target_arch = "wasm32")]
 mod wasm_api;
 mod xlsx;
@@ -23,6 +27,13 @@ pub fn export_docx_bytes(data: &str) -> Result<(Vec<u8>, Vec<ExportWarning>), Ex
     let mut package = opc::Package::new();
     let warnings = docx::write(data, &mut package)?;
     Ok((package.finish()?, warnings))
+}
+
+pub fn export_csv_bytes(data: &str, sheet_id: Option<&str>) -> Result<(Vec<u8>, Vec<ExportWarning>), ExportError> {
+    delimited::write(data, ',', sheet_id)
+}
+pub fn export_tsv_bytes(data: &str, sheet_id: Option<&str>) -> Result<(Vec<u8>, Vec<ExportWarning>), ExportError> {
+    delimited::write(data, '\t', sheet_id)
 }
 mod smart_art_package;
 mod xlsx_smart_art;

@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { test } from 'vitest'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FOffice } from '../src/api/facade.ts'
+import { createBlankDocument, createBlankWorkbook } from '../src/domain/model.ts'
+import { cloneModel } from '../src/domain/serialization.ts'
+import { FEmbedHostSurface } from '../src/domain/office-embed.ts'
+import { OFFICE_EMBEDDED_SHEET_DRAWING, readOfficeEmbeddedSheetDrawing } from '../src/domain/office-embedded-anchor.ts'
+import { readOfficeEmbedResource } from '../src/features/embedding/office-embed-model.ts'
+import { readOfficeOleResource } from '../src/features/attachments/office-ole-resource.ts'
+import { readOfficeOleOccurrence } from '../src/domain/office-ole-attachment.ts'
+import { officeEmbedStoredAnchor } from '../src/features/embedding/office-embed-storage.ts'
+import { openLocalOfficeEmbedding } from '../src/features/embedding/office-embed-view.ts'
+import { createSheetShape } from '../src/features/sheet-shapes/sheet-shape-authoring.ts'
+import { planWorksheetCopy } from '../src/features/sheet-workbench/sheet-worksheet-copy.ts'
+import { runText } from '../src/features/document/model/document-model.ts'
+import { normalizeWorkbook } from '../src/parser/workbookNormalizer.ts'
+import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
+import { hydrateNativeSheetOfficeEmbeds } from '../src/parser/office-native-sheet-embedding.ts'
+import { OFFICE_NATIVE_EMBED_SOURCE } from '../src/parser/office-native-embedding.ts'
+
+// Declared native parser DTO drafts. These do not exercise actual OPC/OLE
+// decoding or independent Office reopening; both await unified validation.
+function envelope(model, data, fileName = model === 'document' ? 'child.docx' : 'parent.xlsx') {
+  return { schemaVersion: 1, parserVersion: 'contract-v1', model,
+    format: model === 'document' ? 'docx' : 'xlsx', fileName, size: 42,
+    payload: { modelType: model, data }, diagnostics: { errors: [], warnings: [], stats: {}, capabilities: [] } }
+}
+function childEnvelope(kind) {
+  return kind === 'document'
+    ? envelope('document', { documentId: 'old-document-id', blocks: [{ type: 'paragraph', content: 'Native child text' }] })
+    : envelope('spreadsheet', { embeddedUnitId: 'old-workbook-id', sheets: [{ name: 'Child', cells: [
+      { row: 0, col: 0, value: 3, style: { font: { bold: true } } },
+      { row: 1, col: 0, value: 6, formula: '=A1*2' },
+    ] }] }, 'child.xlsx')
+}
+function source(child = childEnvelope('document'), extra = {}) {
+  return { version: 1, program: 'Word.Document.12', nativeShapeId: 7, partName: '/xl/worksheets/sheet1.xml',
+    objectXml: '<oleObject xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rIdOle" shapeId="7"/>',
+    package: { version: 1, ownerPart: '/xl/worksheets/sheet1.xml', relationships: [
+      { id: 'rIdOle', kind: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject',
+        target: '../embeddings/oleObject1.bin', external: false },
+    ], parts: [{ partName: '/xl/embeddings/oleObject1.bin', contentType: 'application/vnd.openxmlformats-officedocument.oleObject',
+      dataBase64: '0M8R4KGxGuE=', relationships: [] }] },
+    ...(child === undefined ? {} : { childEnvelope: child }), ...extra }
+}
+function authoredSource(kind = 'document', extra = {}) {
+  const child = kind === 'document' ? createBlankDocument() : createBlankWorkbook()
+  child.id = `restored-${kind}-child`
+  const anchor = { version: 1, embeddingId: `authored-${kind}-embed`, childId: child.id,
+    source: { unitType: kind === 'document' ? 1 : 2,
+      ref: { file: { kind: 'self' }, unit: { selector: child.id, type: kind === 'document' ? 'doc' : 'sheet' } } },
+    snapshot: { revision: 0, model: cloneModel(child) } }
+  return source(childEnvelope(kind), { anchor, ...extra })
+}
+function shape(id = 'native-carrier', native = authoredSource()) {
+  const result = createSheetShape('native-sheet', { id, preset: 'rect', width: 320, height: 128,
+    placement: { kind: 'position', from: { row: 2, column: 3, rowOffset: 4, columnOffset: 5 }, width: 320, height: 128 } })
+  result.metadata = { [OFFICE_NATIVE_EMBED_SOURCE]: native, officeShapeSource: { nativeId: 7, opaque: 'retained' } }
+  return result
+}
+function parent(shapes = [shape()]) {
+  return envelope('spreadsheet', { embeddedUnitId: 'native-parent', sheets: [{ name: 'Parent', cells: [], shapes }] })
+}
+const normalize = value => value.model === 'spreadsheet' ? normalizeWorkbook(value) : normalizeDocument(value)
+
+for (const kind of ['document', 'workbook']) test(`authored COMMON-10 worksheet ${kind} child restores its floating carrier and canonical relationship`, () => {
+  const raw = shape('native-carrier', authoredSource(kind)), placement = cloneModel(raw.placement), geometry = cloneModel(raw.geometry)
+  const nativeSource = cloneModel(raw.metadata[OFFICE_NATIVE_EMBED_SOURCE])
+  const model = normalizeWorkbook(parent([raw])), carrier = model.sheets[0].shapes[0]
+  const anchor = readOfficeEmbeddedSheetDrawing(carrier.metadata)
+  assert.ok(anchor?.snapshot)
+  assert.equal(anchor.snapshot.model.kind, kind)
+  assert.equal(anchor.snapshot.model.id, anchor.childId)
+  assert.notEqual(anchor.childId, kind === 'document' ? 'old-document-id' : 'old-workbook-id')
+  assert.equal(anchor.snapshot.model.modified, false)
+  assert.deepEqual(anchor.source, { unitType: kind === 'document' ? 1 : 2,
+    ref: { file: { kind: 'self' }, unit: { selector: anchor.childId, type: kind === 'document' ? 'doc' : 'sheet' } } })
+  assert.deepEqual(carrier.placement, placement)
+  assert.deepEqual(carrier.geometry, geometry)
+  assert.equal(model.sheets[0].shapes.length, 1, 'native preview remains the actual carrier')
+  const descriptor = readOfficeEmbedResource(model).embeds[anchor.embeddingId]
+  assert.deepEqual([descriptor.hostUnitId, descriptor.hostType, descriptor.entry, descriptor.hostAnchorId, descriptor.childType],
+    [model.id, 2, FEmbedHostSurface.SheetFloating, carrier.id, kind === 'document' ? 1 : 2])
+  assert.deepEqual(officeEmbedStoredAnchor(model, descriptor), anchor)
+  const retained = carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE]
+  assert.deepEqual(retained.package, nativeSource.package)
+  assert.equal(retained.objectXml, nativeSource.objectXml)
+  assert.equal(retained.childEnvelope, undefined)
+  assert.equal(retained.anchor, undefined)
+  assert.equal(model.sheets[0].metadata.source.shapes[0].metadata[OFFICE_NATIVE_EMBED_SOURCE], undefined)
+  if (kind === 'document') assert.equal(runText(anchor.snapshot.model.blocks[0].runs), 'Native child text')
+  else {
+    const sheet = anchor.snapshot.model.sheets[0]
+    assert.equal(sheet.id, anchor.childId + '-sheet-0')
+    assert.equal(sheet.cells['1:0'].formula, '=A1*2')
+    assert.equal(sheet.cells['0:0'].style.font.bold, true)
+  }
+  const before = cloneModel(model)
+  hydrateNativeSheetOfficeEmbeds(model, () => { throw new Error('import-only envelope must be consumed once') })
+  assert.deepEqual(model, before)
+})
+
+test('native reimport keeps the attachment baseline, revision and readonly author settings', () => {
+  const child = createBlankDocument(); child.id = 'stable-child'; child.blocks[0].runs[0].text = 'Attachment baseline'
+  const prior = { version: 1, embeddingId: 'stable-embed', childId: child.id, interaction: 'readonly',
+    source: { unitType: 1, ref: { file: { kind: 'self' }, unit: { selector: child.id, type: 'doc' } } },
+    sourceMeta: { verticalWheelMode: 'host', floating: { enabled: true } },
+    snapshot: { revision: 4, model: cloneModel(child) }, originalSnapshot: { revision: 0, model: cloneModel(child) } }
+  const raw = shape('stable-carrier', source(childEnvelope('document'), { anchor: cloneModel(prior) }))
+  raw.metadata[OFFICE_EMBEDDED_SHEET_DRAWING] = cloneModel(prior)
+  const model = normalizeWorkbook(parent([raw])), anchor = readOfficeEmbeddedSheetDrawing(model.sheets[0].shapes[0].metadata)
+  assert.equal(anchor.childId, prior.childId)
+  assert.equal(anchor.embeddingId, prior.embeddingId)
+  assert.equal(anchor.snapshot.revision, 4)
+  assert.equal(runText(anchor.snapshot.model.blocks[0].runs), 'Native child text')
+  assert.deepEqual(anchor.originalSnapshot, prior.originalSnapshot)
+  assert.deepEqual(anchor.sourceMeta, prior.sourceMeta)
+  assert.equal(readOfficeEmbedResource(model).embeds[prior.embeddingId].mode, 'readonly')
+})
+
+test('an unprojectable authored COMMON-10 child retains the native package and a projection diagnostic', () => {
+  const native = authoredSource('document')
+  native.childEnvelope.schemaVersion = 2
+  const model = normalizeWorkbook(parent([shape('invalid-child', native)])), carrier = model.sheets[0].shapes[0]
+  assert.equal(readOfficeEmbeddedSheetDrawing(carrier.metadata), undefined)
+  assert.equal(Object.keys(readOfficeEmbedResource(model).embeds).length, 0)
+  assert.deepEqual(carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].package, native.package)
+  assert.ok(carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].projectionDiagnostic)
+  assert.equal(carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].childEnvelope, undefined)
+  assert.equal(model.diagnostics[0].code, 'OFFICE_NATIVE_EMBED_UNPROJECTED')
+})
+
+test('a fresh OLE attachment hydrates its original file once and does not create an editable child unit', () => {
+  const bytes = Buffer.from('original native attachment')
+  const file = { name: 'original.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), dataBase64: bytes.toString('base64') }
+  const native = source(childEnvelope('document'), { attachment: cloneModel(file) })
+  const model = normalizeWorkbook(parent([shape('attachment-carrier', native)])), carrier = model.sheets[0].shapes[0]
+  assert.equal(readOfficeEmbeddedSheetDrawing(carrier.metadata), undefined)
+  assert.equal(Object.keys(readOfficeEmbedResource(model).embeds).length, 0)
+  assert.deepEqual(readOfficeOleResource(model).files[file.sha256], file)
+  assert.deepEqual(readOfficeOleOccurrence(carrier.metadata), { version: 1, attachmentId: file.sha256,
+    fileName: file.name, status: 'ready' })
+  assert.deepEqual(carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].package, native.package)
+  assert.equal(carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].attachment, undefined)
+  assert.equal(carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].childEnvelope, undefined)
+  const before = cloneModel(model)
+  hydrateNativeSheetOfficeEmbeds(model, () => { throw new Error('ordinary OLE never normalizes a child') })
+  assert.deepEqual(model, before)
+})
+
+test('linked native objects keep the declared external relationship without eagerly loading a child', () => {
+  const native = source(undefined, { linkedTarget: 'https://example.test/linked.docx' })
+  delete native.childEnvelope
+  native.package.relationships[0] = { ...native.package.relationships[0], target: native.linkedTarget, external: true }
+  native.package.parts = []
+  const model = normalizeWorkbook(parent([shape('linked-carrier', native)])), retained = model.sheets[0].shapes[0].metadata[OFFICE_NATIVE_EMBED_SOURCE]
+  assert.equal(retained.linkedTarget, native.linkedTarget)
+  assert.deepEqual(retained.package, native.package)
+  assert.equal(Object.keys(readOfficeEmbedResource(model).embeds).length, 0)
+  assert.equal(readOfficeOleOccurrence(model.sheets[0].shapes[0].metadata).status, 'external-unavailable')
+})
+
+test('duplicate embedding identities across worksheets cannot bind to an ambiguous stored carrier', () => {
+  const child = createBlankDocument(); child.id = 'child'
+  const anchor = { version: 1, embeddingId: 'duplicate', childId: child.id,
+    source: { unitType: 1, ref: { file: { kind: 'self' }, unit: { selector: child.id, type: 'doc' } } },
+    snapshot: { revision: 0, model: cloneModel(child) } }
+  const first = shape('first'), second = shape('second')
+  first.metadata = { [OFFICE_EMBEDDED_SHEET_DRAWING]: cloneModel(anchor) }
+  second.metadata = { [OFFICE_EMBEDDED_SHEET_DRAWING]: cloneModel(anchor) }
+  const input = parent([first]); input.payload.data.sheets.push({ name: 'Other', shapes: [second], cells: [] })
+  assert.throws(() => normalizeWorkbook(input), /多个工作表对象共享/)
+  second.metadata[OFFICE_EMBEDDED_SHEET_DRAWING].embeddingId = 'another-embed'
+  second.id = first.id
+  assert.throws(() => normalizeWorkbook(input), /多个工作表对象共享/)
+})
+
+test('native carriers copy through the real worksheet planner with a fresh relation and retained Office source', () => {
+  const original = normalizeWorkbook(parent()), sourceSheet = original.sheets[0], originalAnchor = readOfficeEmbeddedSheetDrawing(sourceSheet.shapes[0].metadata)
+  const plan = planWorksheetCopy(original, sourceSheet.id, { userId: 'local-user', targetSheetId: 'copied-sheet', targetSheetName: 'Copy' })
+  const copy = plan.workbook.sheets.find(sheet => sheet.id === plan.targetSheetId), copied = readOfficeEmbeddedSheetDrawing(copy.shapes[0].metadata)
+  assert.notEqual(copy.shapes[0].id, sourceSheet.shapes[0].id)
+  assert.notEqual(copied.embeddingId, originalAnchor.embeddingId)
+  assert.deepEqual(copied.source, originalAnchor.source)
+  assert.deepEqual(copied.snapshot, originalAnchor.snapshot)
+  assert.deepEqual(copy.shapes[0].metadata[OFFICE_NATIVE_EMBED_SOURCE], sourceSheet.shapes[0].metadata[OFFICE_NATIVE_EMBED_SOURCE])
+  assert.equal(readOfficeEmbedResource(plan.workbook).embeds[copied.embeddingId].hostAnchorId, copy.shapes[0].id)
+  assert.equal(original.sheets.length, 1)
+})
+
+test('a restored COMMON-10 child opens in the shared workbench, edits independently and persists in the parent snapshot', async () => {
+  const model = normalizeWorkbook(parent()), root = new OfficeStudio({ workbook: model })
+  let view, reopened
+  try {
+    const host = root.getWorkbookModel(model.id), anchor = readOfficeEmbeddedSheetDrawing(host.sheets[0].shapes[0].metadata)
+    const api = FOffice.newAPI(root), embed = api.getEmbed({ hostUnitId: model.id, embedId: anchor.embeddingId })
+    assert.equal(embed.getDescriptor().context.resolved, true)
+    const parentSavepoint = root.editor.history.captureSavepoint(model.id)
+    view = await openLocalOfficeEmbedding(root, model.id, anchor)
+    assert.equal(view.kind, 'document')
+    assert.equal(view.studio.authority, root)
+    root.commitDocument(anchor.childId, 'Native child edit', child => { child.blocks[0].runs[0].text = 'Edited native child' })
+    assert.equal(runText(view.studio.getDocumentModel(anchor.childId).blocks[0].runs), 'Edited native child')
+    assert.deepEqual(root.editor.history.captureSavepoint(model.id), parentSavepoint)
+    assert.equal(root.undo('document', anchor.childId), true)
+    assert.equal(runText(view.studio.getDocumentModel(anchor.childId).blocks[0].runs), 'Native child text')
+    assert.equal(root.redo('document', anchor.childId), true)
+    const childSavepoint = root.editor.history.captureSavepoint(anchor.childId)
+    const saved = api.getWorkbook(model.id).save()
+    assert.deepEqual(root.editor.history.captureSavepoint(anchor.childId), childSavepoint)
+    reopened = new OfficeStudio({ workbook: saved })
+    const reopenedAnchor = readOfficeEmbeddedSheetDrawing(reopened.getWorkbookModel(model.id).sheets[0].shapes[0].metadata)
+    const reopenedView = await openLocalOfficeEmbedding(reopened, model.id, reopenedAnchor)
+    try { assert.equal(runText(reopenedView.studio.getDocumentModel(anchor.childId).blocks[0].runs), 'Edited native child') }
+    finally { reopenedView.dispose() }
+    assert.equal(embed.remove(), true)
+    assert.equal(view.active.value, false)
+    assert.ok(root.getDocumentModel(anchor.childId), 'removing a host must not destroy the child unit')
+    assert.equal(root.undo('workbook', model.id), true)
+    assert.ok(FOffice.newAPI(root).getEmbed({ hostUnitId: model.id, embedId: anchor.embeddingId }))
+  } finally { view?.dispose(); reopened?.dispose(); root.dispose() }
+})

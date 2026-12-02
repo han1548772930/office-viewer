@@ -1,6 +1,6 @@
 import type { OfficeStudio } from './office-studio'
 import { captureDocumentTocLayoutOwner, documentTocLayoutSnapshotCurrent } from './document-toc-layout'
-import { documentTocIdForSelection, documentTocPageNumbers } from '../features/document/toc/document-toc'
+import { documentTocIdForSelection, documentTocPageLocations, documentTocPageNumbers } from '../features/document/toc/document-toc'
 import { documentTocActionState } from '../features/document/toc/document-toc-command'
 
 export const DOCUMENT_TOC_DIALOG_OPERATION = 'doc.operation.open-table-of-contents-dialog'
@@ -43,10 +43,11 @@ export function registerDocumentTocDialogOperation(api: OfficeStudio): void {
     const layoutOwner = captureDocumentTocLayoutOwner(api, unitId), snapshot = layoutOwner?.provider.read()
     if (!tocId || !layoutOwner || !snapshot || snapshot.source !== model || snapshot.modelRevision !== session.modelRevision
       || !documentTocLayoutSnapshotCurrent(api, unitId, layoutOwner, snapshot)) return false
-    const pages = documentTocPageNumbers(snapshot.layout!.headings, snapshot.layout!.pages)
+    const locations = documentTocPageLocations(model, snapshot.layout!)
+    const pages = documentTocPageNumbers(snapshot.layout!.headings, snapshot.layout!.pages, locations)
     const context = { documentId: unitId, userId: api.currentUserId, permissionAdminUserId: api.permissionAdminUserId }
-    if (!documentTocActionState(model, session.location.selection, tocId, 'pageNumbersOnly', pages, context).available
-      && !documentTocActionState(model, session.location.selection, tocId, 'all', pages, context).available) return false
+    if (!documentTocActionState(model, session.location.selection, tocId, 'pageNumbersOnly', pages, context, locations).available
+      && !documentTocActionState(model, session.location.selection, tocId, 'all', pages, context, locations).available) return false
     return owner.editor.openUpdate()
   })
 }

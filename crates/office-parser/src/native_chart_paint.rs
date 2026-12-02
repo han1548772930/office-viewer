@@ -1,6 +1,5 @@
 //! DrawingML paints enter the same typed author model as editor colors.
 
-use std::collections::HashMap;
 use office_io_common::chart_color::{ChartColor, ChartLinearGradient, GradientKind, GradientPoint, GradientStop};
 use office_io_common::chart_options::{FillPattern, PlotArea};
 use office_io_common::chart_xml::{CHART_NS, DRAWING_NS, Node};
@@ -23,7 +22,7 @@ fn chart_value<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
     chart_child(node, name)?.attrs.get("val").map(String::as_str)
 }
 
-pub(super) fn read(shape: Option<&Node>, theme: &HashMap<String, String>) -> Result<NativePaint, String> {
+pub(super) fn read(shape: Option<&Node>, theme: &super::theme::Theme<'_>) -> Result<NativePaint, String> {
     let Some(shape) = shape else { return Ok(NativePaint::default()); };
     if drawing_child(shape, "noFill").is_some() {
         return Ok(NativePaint { color: Some(ChartColor::from("transparent")), ..Default::default() });

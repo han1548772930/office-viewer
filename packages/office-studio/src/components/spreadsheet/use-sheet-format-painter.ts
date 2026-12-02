@@ -5,17 +5,23 @@ import { createBlankWorkbook, type CellRange } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { applyExcelWorkbookView, toExcelWorkbookView, type ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
 import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
-import { applySheetViewFormatPainterCommand, captureSheetViewFormatPainterSource, createSheetFormatPainterPlan,
-  type SheetFormatPainterCanvasState, type SheetFormatPainterSource } from '../../features/sheet-workbench/sheet-format-painter.ts'
+import { applySheetViewFormatPainterCommand, captureSheetViewFormatPainterSource,
+  sheetFormatPainterTargetRanges, sheetFormatPainterTaskWork, type SheetFormatPainterCanvasState, type SheetFormatPainterSource,
+  type SheetFormatPainterResult } from '../../features/sheet-workbench/sheet-format-painter.ts'
 import { formatPainterActionForCommand, SHEET_FORMAT_PAINTER_COMMANDS, sheetFormatPainterCommandInput,
+  SHEET_FORMAT_PAINTER_ASYNC_COMMANDS, sheetFormatPainterInputSnapshot,
   type SheetFormatPainterCommandInput, type SheetFormatPainterConfirmationRequest, type SheetFormatPainterState } from '../../features/sheet-workbench/sheet-format-painter-session.ts'
 import { useSheetFormatPainterStore } from '../../features/sheet-workbench/sheet-format-painter-store.ts'
-import { sheetRangeCommandInputRanges } from '../../features/sheet-workbench/sheet-range-command.ts'
+import { assertSheetRangesEditable, sheetRangeCommandInputRanges } from '../../features/sheet-workbench/sheet-range-command.ts'
 import { assertSheetRangeChangedValuesValid } from '../../features/sheet-workbench/sheet-range-editor-validation.ts'
 import { canViewWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
 import { captureSheetAxisCommandHost, type SheetAxisHostChangeOptions } from './sheet-axis-command-host.ts'
+import { useSheetRangeTask, SHEET_RANGE_WORKER_THRESHOLD, type SheetRangeUiTask } from './use-sheet-range-task.ts'
+import { ComputeError } from '../../compute/errors.ts'
+import { planSheetRangeInWorker, type SheetRangeAsyncOptions } from '../../features/sheet-workbench/sheet-range-worker-plan.ts'
 
 interface SheetFormatPainterContext {
+  rangeTask?: SheetRangeUiTask
   studio(): OfficeStudio | undefined
   workbook(): ExcelWorkbookView
   sheetId(): string
@@ -40,6 +46,11 @@ type PendingPaint = { request: SheetFormatPainterConfirmationRequest; studio: Of
 export function useSheetFormatPainter(context: SheetFormatPainterContext) {
   const standalone = useSheetFormatPainterStore(createPinia()), standaloneUnitId = crypto.randomUUID()
   const unitId = () => context.workbook().id ?? standaloneUnitId
+  let hostGeneration = 0, ownsRangeTask = false
+  const rangeTask = context.rangeTask ?? useSheetRangeTask(() => [context.studio(), unitId(), context.sheetId(), context.active(),
+    context.editing(), context.userId(), context.region(), JSON.stringify(context.ranges())])
+  watch(() => [context.studio(), unitId(), context.sheetId(), context.active(), context.editing(), context.userId(), context.region(),
+    JSON.stringify(context.ranges())], () => { hostGeneration++; if (ownsRangeTask) rangeTask.cancel() }, { flush: 'sync' })
   const painter = computed(() => context.workbook().id && context.studio() ? context.studio()!.sheetFormatPainter : standalone)
   const painterState = computed(() => painter.value.state)
   const painterActive = computed(() => painterState.value.mode !== 'off' && painterState.value.unitId === unitId())
@@ -56,7 +67,7 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
   const pending = shallowRef<PendingPaint | null>(null), painterError = ref('')
   const painterRequest = computed(() => pending.value?.request ?? null)
 
-  function clearPainterSession(): void { painter.value.cancel(); pending.value = null; painterError.value = '' }
+  function clearPainterSession(): void { if (ownsRangeTask) rangeTask.cancel(); painter.value.cancel(); pending.value = null; painterError.value = '' }
   watch([context.studio, unitId, context.active] as const, ([studio, currentUnitId, active], [previousStudio]) => {
     if (previousStudio && previousStudio !== studio) previousStudio.sheetFormatPainter.cancel()
     standalone.cancel()
@@ -91,23 +102,63 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
     onCleanup(() => { confirmation.dispose(); disposed.dispose(); lifecycle.dispose() })
   }, { immediate: true, flush: 'sync' })
 
-  async function standalonePaint(input: SheetFormatPainterCommandInput, source: SheetFormatPainterSource, state: SheetFormatPainterState, signature?: string): Promise<boolean> {
+  async function standalonePaint(input: SheetFormatPainterCommandInput, source: SheetFormatPainterSource, state: SheetFormatPainterState,
+    signature?: string, forceWorker = false): Promise<boolean> {
     const host = captureSheetAxisCommandHost(context), current = host.view, store = painter.value,
-      user = context.userId(), region = context.region(), sourceSignature = JSON.stringify(current), rangesSignature = JSON.stringify(context.ranges())
+      user = context.userId(), region = context.region(), sourceSignature = JSON.stringify(current), rangesSignature = JSON.stringify(context.ranges()), generation = hostGeneration
     const ownerCurrent = () => host.sourceCurrent() && painter.value === store && store.state.sessionId === state.sessionId
-      && context.userId() === user && context.region() === region && !context.editing()
-      && JSON.stringify(context.workbook()) === sourceSignature && JSON.stringify(context.ranges()) === rangesSignature
+      && context.userId() === user && context.region() === region && !context.editing() && hostGeneration === generation
     if (signature !== undefined && JSON.stringify(current) !== signature) throw new Error('工作簿已更改，请取消后重新选择格式刷目标。')
     const targetId = input.sheetId ?? input.subUnitId ?? context.sheetId(), ranges = sheetRangeCommandInputRanges(input) ?? context.ranges()
-    const candidate = cloneModel(current), sheet = candidate.sheets.find(item => item.id === targetId)
-    if (!sheet) throw new Error('找不到目标工作表。')
-    const result = applySheetViewFormatPainterCommand(sheet, source, ranges, { mergeConfirmed: input.mergeConfirmed,
-      userId: context.userId(), date1904: candidate.date1904 ?? sheet.date1904, region: context.region() })
+    const useWorker = forceWorker || sheetFormatPainterTaskWork(source, ranges).visitedCells > SHEET_RANGE_WORKER_THRESHOLD
+    const prepare = async (options: SheetRangeAsyncOptions) => {
+      const assertCurrent = () => {
+        if (options.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '格式刷操作已取消')
+        if (!ownerCurrent()) throw new ComputeError('COMPUTE_STALE_RESULT', '格式刷宿主或会话已更改')
+      }
+      assertCurrent()
+      let candidate = cloneModel(current), sheet = candidate.sheets.find(item => item.id === targetId)
+      if (!sheet) throw new Error('找不到目标工作表。')
+      let result: SheetFormatPainterResult
+      if (useWorker) {
+        const model = applyExcelWorkbookView(createBlankWorkbook(), current, region)
+        model.id = unitId()
+        const target = model.sheets.find(item => item.id === targetId)!
+        const outcome = await planSheetRangeInWorker(model, { operation: 'formatPainter', sheetId: targetId, ranges, source, mergeConfirmed: input.mergeConfirmed },
+          { ...options, compute: rangeTask.compute, revision: 0, userId: user, region, assertCurrent,
+            ...sheetFormatPainterTaskWork(source, ranges, target.mergedRanges) })
+        assertCurrent()
+        if (!outcome.details.formatPainter) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '格式刷计算结果缺失')
+        result = outcome.details.formatPainter.result
+        assertSheetRangesEditable(sheet, outcome.details.formatPainter.permissionRanges, user)
+        candidate = toExcelWorkbookView(outcome.workbook)
+        if (current.id === undefined) delete candidate.id
+      } else {
+        result = applySheetViewFormatPainterCommand(sheet, source, ranges, { mergeConfirmed: input.mergeConfirmed,
+          userId: user, date1904: candidate.date1904 ?? sheet.date1904, region })
+        if (result.contentChanged) {
+          const before = applyExcelWorkbookView(createBlankWorkbook(), current, region)
+          assertSheetRangeChangedValuesValid(before.sheets.find(item => item.id === targetId)!, applyExcelWorkbookView(before, candidate, region),
+            targetId, { userId: user, region })
+        }
+      }
+      const prepared = result.applied && result.changed ? await (context.prepareView?.(candidate, cloneModel(current)) ?? candidate) : candidate
+      assertCurrent()
+      return { result, prepared }
+    }
+    let outcome: { result: SheetFormatPainterResult; prepared: ExcelWorkbookView }
+    if (useWorker) {
+      ownsRangeTask = true
+      try { outcome = await rangeTask.run('应用格式刷', prepare) } finally { ownsRangeTask = false }
+    } else outcome = await prepare({})
+    if (!ownerCurrent() || JSON.stringify(context.workbook()) !== sourceSignature || JSON.stringify(context.ranges()) !== rangesSignature) return false
+    const { result, prepared } = outcome
     if (result.requiresConfirmation) {
       const request: SheetFormatPainterConfirmationRequest = { requestId: crypto.randomUUID(), sessionId: state.sessionId!,
         workbookId: unitId(), sheetId: targetId, sourceSheetId: state.sourceSheetId!, source: cloneModel(source), baseRevision: 0,
         discardedContentCount: result.discardedContentCount,
-        input: { ...input, unitId: unitId(), sheetId: targetId, ranges: ranges.map(range => ({ ...range })), sessionId: state.sessionId } }
+        input: { ...sheetFormatPainterInputSnapshot(input), unitId: unitId(), sheetId: targetId, ranges: ranges.map(range => ({ ...range })), sessionId: state.sessionId },
+        ...(useWorker ? { asynchronous: true as const } : {}) }
       painter.value.requestConfirmation(request)
       if (painterState.value.sessionId !== request.sessionId || painterState.value.confirmationId !== request.requestId) return false
       pending.value = { request, signature: JSON.stringify(current) }
@@ -116,15 +167,12 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
     }
     if (!result.applied) return false
     if (result.changed) {
-      if (result.contentChanged) {
-        const before = applyExcelWorkbookView(createBlankWorkbook(), current, context.region())
-        assertSheetRangeChangedValuesValid(before.sheets.find(item => item.id === targetId)!, applyExcelWorkbookView(before, candidate, context.region()),
-          targetId, { userId: context.userId(), region: context.region() })
-      }
-      const prepared = await (context.prepareView?.(candidate, cloneModel(current)) ?? candidate)
-      if (!ownerCurrent()) return false
+      const expected = JSON.stringify(prepared)
       context.applyView(prepared)
-      if (host.sameTarget()) context.changed(!context.prepareView && result.contentChanged, { current: host.publishedCurrent() })
+      if (!host.sameTarget() || JSON.stringify(context.workbook()) !== expected) return true
+      const published = context.workbook()
+      context.changed(!context.prepareView && result.contentChanged, { current: () => host.sameTarget() && context.workbook() === published
+        && JSON.stringify(context.workbook()) === expected })
     }
     if (host.sameTarget() && targetId === context.sheetId()) context.selection(result.ranges)
     return true
@@ -140,14 +188,26 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
     if (studio && context.workbook().id) {
       const isPaint = action.kind === 'apply' || action.kind === 'confirm', source = isPaint ? painter.value.getSource() : null
       const ranges = isPaint ? action.kind === 'confirm' ? sheetRangeCommandInputRanges(painter.value.getConfirmation()?.input) : sheetRangeCommandInputRanges(input) : undefined
-      const actualRanges = source && ranges ? createSheetFormatPainterPlan([], source, ranges).ranges : undefined
+      const actualRanges = source && ranges ? sheetFormatPainterTargetRanges(source, ranges) : undefined
       const revision = studio.getWorkbookRevision(input.unitId!)
-      const accepted = studio.executeCommandSync<SheetFormatPainterCommandInput, boolean>(commandId, input)
-      if (accepted && isPaint) {
+      const host = captureSheetAxisCommandHost(context), generation = hostGeneration
+      const asynchronous = isPaint && source && ranges && (commandId.endsWith('-async') || painter.value.getConfirmation()?.asynchronous
+        || sheetFormatPainterTaskWork(source, ranges).visitedCells > SHEET_RANGE_WORKER_THRESHOLD)
+      let accepted: boolean
+      if (asynchronous) {
+        ownsRangeTask = true
+        try {
+          accepted = await rangeTask.run('应用格式刷', options => studio.executeCommand<SheetFormatPainterCommandInput, boolean>(
+            action.kind === 'confirm' ? SHEET_FORMAT_PAINTER_ASYNC_COMMANDS.confirm : SHEET_FORMAT_PAINTER_ASYNC_COMMANDS.apply,
+            { ...input, ...options, expectedRevision: supplied.expectedRevision ?? revision, host: { unitId: input.unitId!, sheetId: input.sheetId! } }),
+            { committed: result => result === true })
+        } finally { ownsRangeTask = false }
+      } else accepted = studio.executeCommandSync<SheetFormatPainterCommandInput, boolean>(commandId, input)
+      if (accepted && isPaint && host.sameTarget()) {
         const model = studio.getWorkbookModel(input.unitId!)
         if (model) context.applyView(toExcelWorkbookView(model))
         if (studio.getWorkbookRevision(input.unitId!) !== revision) context.changed(false)
-        if (actualRanges && input.sheetId === context.sheetId()) context.selection(actualRanges)
+        if (actualRanges && generation === hostGeneration && input.sheetId === context.sheetId()) context.selection(actualRanges)
       }
       return accepted
     }
@@ -159,11 +219,12 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
     if (action.kind === 'confirm') {
       const request = painter.value.getConfirmation(), state = pending.value
       if (!request || !state || 'studio' in state || request.requestId !== input.requestId) throw new Error('格式刷确认请求已经失效。')
-      return painter.value.applyAsync(request.workbookId, (source, current) => standalonePaint({ ...request.input, mergeConfirmed: true }, source, current, state.signature), request.sessionId)
+      return painter.value.applyAsync(request.workbookId, (source, current) => standalonePaint({ ...request.input, mergeConfirmed: true }, source, current, state.signature,
+        !!request.asynchronous || commandId.endsWith('-async')), request.sessionId)
     }
     if (action.kind === 'apply') {
       if (painterState.value.confirmationId) return false
-      return painter.value.applyAsync(input.unitId!, (source, current) => standalonePaint(input, source, current), input.sessionId)
+      return painter.value.applyAsync(input.unitId!, (source, current) => standalonePaint(input, source, current, undefined, commandId.endsWith('-async')), input.sessionId)
     }
     if (action.kind === 'set-mode' && action.mode === 'off') { clearPainterSession(); return true }
     const sheet = context.workbook().sheets.find(item => item.id === input.sheetId), range = sheetRangeCommandInputRanges(input)?.at(-1)

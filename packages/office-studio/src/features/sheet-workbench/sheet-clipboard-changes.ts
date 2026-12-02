@@ -1,4 +1,5 @@
 import type { CellRange, SheetConditionalFormatRule, SheetDataValidationRule, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
+import { assertSheetRangeWork } from './sheet-range-execution.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import { inferSheetCellValueType, normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { sheetColumnWidth } from '../../domain/sheet-axis.ts'
@@ -64,9 +65,9 @@ function rangeDifference(original: readonly CellRange[], removed: readonly CellR
   let result = original.map(range => ({ ...range }))
   for (const cut of removed) {
     work.count += result.length
-    if (work.count > MAX_RANGE_WORK) throw new RangeError('剪贴板资源差异超出当前同步计算预算。')
+    assertSheetRangeWork(work.count, MAX_RANGE_WORK, '剪贴板资源差异超出当前同步计算预算。')
     result = result.flatMap(range => subtractSheetCommandRange(range, cut))
-    if (result.length > MAX_RANGES) throw new RangeError('剪贴板资源差异范围过多。')
+    assertSheetRangeWork(result.length, MAX_RANGES, '剪贴板资源差异范围过多。', 'entries')
   }
   return result
 }
@@ -88,7 +89,7 @@ function changedRules<R extends { id: string; ranges: CellRange[] }>(before: rea
   for (const key of new Set([...originals.keys(), ...updated.keys()])) {
     const first = originals.get(key) ?? [], next = updated.get(key) ?? []
     result.push(...rangeDifference(first, next, work), ...rangeDifference(next, first, work))
-    if (result.length > MAX_RANGES) throw new RangeError('剪贴板资源差异范围过多。')
+    assertSheetRangeWork(result.length, MAX_RANGES, '剪贴板资源差异范围过多。', 'entries')
   }
   // Compare the actual per-cell predicate sequence when precedence can change.
   // Repeated definitions may move across another predicate without changing
@@ -103,22 +104,22 @@ function changedRules<R extends { id: string; ranges: CellRange[] }>(before: rea
         const masks: CellRange[] = []
         for (const range of rule.ranges) {
           masks.push(...rangeDifference([range], masks, work))
-          if (masks.length > MAX_RANGES) throw new RangeError('剪贴板规则优先级差异范围过多。')
+          assertSheetRangeWork(masks.length, MAX_RANGES, '剪贴板规则优先级差异范围过多。', 'entries')
         }
         const next: typeof regions = []
         for (const region of regions) {
           next.push(...rangeDifference([region.range], masks, work).map(range => ({ range, keys: region.keys })))
           for (const mask of masks) {
-            if (++work.count > MAX_RANGE_WORK) throw new RangeError('剪贴板规则优先级差异超出当前同步计算预算。')
+            assertSheetRangeWork(++work.count, MAX_RANGE_WORK, '剪贴板规则优先级差异超出当前同步计算预算。')
             if (!sheetRangesIntersect(region.range, mask)) continue
             next.push({ range: { startRow: Math.max(region.range.startRow, mask.startRow), endRow: Math.min(region.range.endRow, mask.endRow),
               startCol: Math.max(region.range.startCol, mask.startCol), endCol: Math.min(region.range.endCol, mask.endCol) },
               keys: region.keys.at(-1) === key ? region.keys : [...region.keys, key] })
           }
-          if (next.length > MAX_RANGES) throw new RangeError('剪贴板规则优先级差异范围过多。')
+          assertSheetRangeWork(next.length, MAX_RANGES, '剪贴板规则优先级差异范围过多。', 'entries')
         }
         next.push(...rangeDifference(masks, regions.map(region => region.range), work).map(range => ({ range, keys: [key] })))
-        if (next.length > MAX_RANGES) throw new RangeError('剪贴板规则优先级差异范围过多。')
+        assertSheetRangeWork(next.length, MAX_RANGES, '剪贴板规则优先级差异范围过多。', 'entries')
         const groups = new Map<string, { keys: string[]; ranges: CellRange[] }>()
         for (const region of next) {
           const id = JSON.stringify(region.keys), group = groups.get(id) ?? { keys: region.keys, ranges: [] }
@@ -137,7 +138,7 @@ function changedRules<R extends { id: string; ranges: CellRange[] }>(before: rea
     for (const key of new Set([...oldCoverage.keys(), ...newCoverage.keys()])) {
       const first = oldCoverage.get(key) ?? [], next = newCoverage.get(key) ?? []
       result.push(...rangeDifference(first, next, work), ...rangeDifference(next, first, work))
-      if (result.length > MAX_RANGES) throw new RangeError('剪贴板资源差异范围过多。')
+      assertSheetRangeWork(result.length, MAX_RANGES, '剪贴板资源差异范围过多。', 'entries')
     }
   }
   return result

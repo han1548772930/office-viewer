@@ -9,6 +9,10 @@ mod validation_list_query;
 mod formula_numeric;
 mod document_bidi;
 mod document_shaping;
+mod sheet_range;
+mod pivot;
+#[cfg(target_arch = "wasm32")]
+mod pivot_wasm;
 #[cfg(target_arch = "wasm32")]
 mod wasm_api;
 #[cfg(target_arch = "wasm32")]
@@ -25,8 +29,13 @@ mod formula_numeric_wasm;
 mod document_bidi_wasm;
 #[cfg(target_arch = "wasm32")]
 mod document_shaping_wasm;
+#[cfg(target_arch = "wasm32")]
+mod sheet_range_wasm;
 
 pub use aggregate::{NumericAggregate, NumericStatistics};
+pub use pivot::{PivotAggregateParams, PivotAggregateTable, PivotAggregateBatch};
+#[cfg(target_arch = "wasm32")]
+pub use pivot_wasm::*;
 pub use chart::{ChartJob, ChartMemoryEstimate, ChartSegment, ChartSeries, ChartStatistics,
     ChartStatisticsParams, ChartStatisticsResult, ChartTrendlineFit, ErrorDirection,
     ErrorSides, ErrorValueType, HistogramBinning, QuartileMethod, TrendType, WaterfallStackType};
@@ -38,6 +47,7 @@ pub use formula_numeric::{FormulaNumeric, FormulaNumericMemory, FormulaNumericOp
 pub use document_bidi::{DocumentBidi, DocumentBidiParams, DocumentBidiResult, DocumentBidiMemory, DOCUMENT_BIDI_UNICODE_VERSION};
 pub use document_shaping::{DocumentShaping, DocumentShapingParams, DocumentShapingResult, DocumentShapingMemory, DocumentShapingVariation, DOCUMENT_SHAPING_ENGINE_VERSION};
 pub use sort::StableNumericSort;
+pub use sheet_range::{SheetRangeCursor, SheetRangeParams, SheetRangeDirection, SHEET_RANGE_POSITION_STRIDE, SHEET_RANGE_BATCH_CELLS};
 pub use slicer::{SlicerMembers, SlicerMembersParams, SlicerMembersResult, SlicerMembersMemory,
     SlicerQueryMode, SlicerSortOrder, SlicerCrossFilter, SLICER_NO_TEXT, SLICER_BLANK, SLICER_NUMBER,
     SLICER_DATE, SLICER_STRING, SLICER_BOOLEAN, SLICER_ERROR};
@@ -57,6 +67,8 @@ pub use formula_numeric_wasm::*;
 pub use document_bidi_wasm::*;
 #[cfg(target_arch = "wasm32")]
 pub use document_shaping_wasm::*;
+#[cfg(target_arch = "wasm32")]
+pub use sheet_range_wasm::*;
 
 #[cfg(test)]
 mod tests;

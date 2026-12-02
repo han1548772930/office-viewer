@@ -277,6 +277,9 @@ pub(super) fn write(context: &mut WriteContext<'_>, block: &Value, available: Op
                 let margins = styles::margins(table, Some(anchor.cell))?;
                 let inner_width = (width - ((margins[1] + margins[3]) * 15.0).round() as i64).max(1);
                 let blocks = if continuation { continuation_blocks(table, anchor.cell, row_index) } else { cell_blocks(anchor.cell) };
+                let row_id = get(&rows[row_index], "id").as_str().map(str::to_owned).unwrap_or_else(|| format!("{id}-row-{row_index}"));
+                let cell_id = get(anchor.cell, "id").as_str().map(str::to_owned).unwrap_or_else(|| format!("{id}-cell-{}", anchor.cell_index));
+                if let Some(retained) = context.retained_story_cells.remove(&(id.clone(), row_id, cell_id)) { contents.push_str(&retained); }
                 contents.push_str(&context.blocks(blocks, Some(inner_width))?);
                 // A native cell always ends in a paragraph. The marker lets
                 // import distinguish a format-required tail from authored text.

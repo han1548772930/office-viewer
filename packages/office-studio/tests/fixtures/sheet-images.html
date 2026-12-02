@@ -45,6 +45,11 @@ const api = () => FOffice.newAPI(owner.value)
 window.sheetImageFixture = {
   png: sheetImagePng, images: (sheetId = 'source') => copy(current().sheets.find(sheet => sheet.id === sheetId).images ?? []),
   board: () => copy(board), commands: () => [...commands], notices: () => [...notices],
+  setBoard: value => { board = copy(value) },
+  cell: (sheetId = 'destination', id = '12:6') => {
+    const cell = current().sheets.find(sheet => sheet.id === sheetId).cells[id]
+    return cell ? copy(cell) : undefined
+  },
   history: () => { const unit = owner.value.editor.history.units[current().id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0 } },
   point: (id, handle) => {
     const sheet = current().sheets.find(sheet => sheet.id === 'source'), image = sheet.images.find(image => image.id === id),
@@ -62,6 +67,11 @@ window.sheetImageFixture = {
   undo: () => owner.value.undo('workbook', current().id), redo: () => owner.value.redo('workbook', current().id),
   reopen: async () => { const saved = api().getActiveWorkbook().save(), previous = owner.value; owner.value = connect(copy(saved));
     view.value = toExcelWorkbookView(current()); await nextTick(); previous.dispose() },
+  reopenPublic: async () => {
+    const saved = api().getActiveWorkbook().savePublicSnapshot(), previous = owner.value, next = connect()
+    FOffice.newAPI(next).createWorkbook(copy(saved)); owner.value = next
+    view.value = toExcelWorkbookView(current()); await nextTick(); previous.dispose()
+  },
 }
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
   default: () => h('main', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 } }, [

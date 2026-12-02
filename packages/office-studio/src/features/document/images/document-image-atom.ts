@@ -30,6 +30,8 @@ export function clearDocumentImageAtomStyleMetadata(metadata: Record<string, unk
   delete metadata.imageAtom
   delete metadata.shapeAtom
   delete metadata.chartAtom
+  delete metadata.officeEmbeddedDocInline
+  delete metadata.officeNativeEmbeddedSource
   delete metadata.univerBodyCustomBlock
   delete metadata.univerBodyDrawingSource
   delete metadata.univerBodyRawCustomBlock

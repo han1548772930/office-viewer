@@ -69,6 +69,7 @@ fn route(store:&Store,request:Request)->Result<Output> {
         ("GET",["me"])=>output(json!({"protocolVersion":PROTOCOL_VERSION,"userId":identity.user_id,"displayName":identity.display_name})),
         ("GET",["units"])=>output(store.list_units(user,limit,query.get("after").map(String::as_str))?),
         ("POST",["units"])=>output(store.create_unit(user,json_body::<CreateUnit>(&request.body)?)?),
+        ("POST",["units","with-media"])=>output(store.create_unit_with_media(user,json_body::<crate::store::CreateUnitWithMedia>(&request.body)?)?),
         ("GET",["units",unit,"snapshot"])=>output(store.snapshot(unit,user,number(&query,"revision")?)?),
         ("GET",["units",unit,"changesets"])=>output(store.changesets(unit,user,number(&query,"afterRevision")?.unwrap_or(0),limit)?),
         ("POST",["units",unit,"changesets"])=>output(store.commit(unit,user,json_body::<ChangesetRequest>(&request.body)?)?),

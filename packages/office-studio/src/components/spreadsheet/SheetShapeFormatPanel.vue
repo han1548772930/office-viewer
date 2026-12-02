@@ -5,7 +5,8 @@ import type { ShapeRenderInput, SheetShapeData, SheetShapeFill, SheetShapePlacem
 import type { SheetShapePatch } from '../../features/sheet-shapes/sheet-shape-authoring.ts'
 import { drawingAffineFrame, drawingAffineWithFrame } from '../../domain/drawing-affine.ts'
 import SheetShapeColor from './SheetShapeColor.vue'
-const props = withDefaults(defineProps<{ open: boolean; shape?: ShapeRenderInput & { placement?: SheetShapePlacement }; showPlacement?: boolean; disabled?: boolean; error?: string; busy?: boolean }>(), { showPlacement: true })
+import SheetShapeTextWarpFields from './SheetShapeTextWarpFields.vue'
+const props = withDefaults(defineProps<{ open: boolean; shape?: ShapeRenderInput & { placement?: SheetShapePlacement }; showPlacement?: boolean; paintOnly?: boolean; disabled?: boolean; error?: string; busy?: boolean }>(), { showPlacement: true })
 const panelId = useId()
 const fieldId = (field: string) => `${panelId}-${field}`
 const emit = defineEmits<{ (event: 'patch', patch: SheetShapePatch): void; (event: 'text-patch', patch: Partial<SheetShapeText>): void; (event: 'placement-kind', kind: SheetShapePlacement['kind']): void; (event: 'close'): void; (event: 'closed'): void; (event: 'picture', files: readonly File[]): void; (event: 'rotate', angle: number): void; (event: 'text'): void; (event: 'smart-art'): void }>()
@@ -32,11 +33,11 @@ function picture(file: File) { emit('picture', [file]); return false }
 function shadow(enabled: boolean) { const effects = { ...data.value.effects }; if (enabled) effects.shadow = effects.shadow ?? { color: '#000000', opacity: .35, blur: 4, distance: 4, angle: 45 }; else delete effects.shadow; update({ effects }) }
 </script>
 <template>
-  <Drawer :open="open" title="设置形状格式" :size="370" :mask="false" :after-open-change="(shown: boolean) => { if (!shown) emit('closed') }" @close="emit('close')">
+  <Drawer :open="open" :title="paintOnly ? '设置文字绘图格式' : '设置形状格式'" :size="370" :mask="false" :after-open-change="(shown: boolean) => { if (!shown) emit('closed') }" @close="emit('close')">
     <Alert v-if="error" type="error" :message="error" show-icon class="shape-error" />
     <Form v-if="shape" layout="vertical" :disabled="disabled || busy" class="shape-format-form">
-      <Button v-if="data.smartArt" block @click="emit('smart-art')">编辑 SmartArt</Button>
-      <Tabs :items="[{ key: 'style', label: '形状选项' }, { key: 'text', label: '文字选项' }, { key: 'position', label: '大小与属性' }]">
+      <Button v-if="data.smartArt && !paintOnly" block @click="emit('smart-art')">编辑 SmartArt</Button>
+      <Tabs :items="paintOnly ? [{ key: 'style', label: '绘图选项' }] : [{ key: 'style', label: '形状选项' }, { key: 'text', label: '文字选项' }, { key: 'position', label: '大小与属性' }]">
         <template #contentRender="{ item: tab }">
         <template v-if="tab.key === 'style'">
           <Collapse :default-active-key="['fill', 'line']" :items="[{ key: 'fill', label: '填充' }, { key: 'line', label: '线条' }, { key: 'effects', label: '效果' }]">
@@ -75,8 +76,8 @@ function shadow(enabled: boolean) { const effects = { ...data.value.effects }; i
               <FormItem label="虚线" :html-for="fieldId('field-11')"><Select :id="fieldId('field-11')" :value="stroke.dash ?? 'solid'" :options="dashOptions" @change="dash => updateStroke({ dash })" /></FormItem>
               <FormItem label="端点" :html-for="fieldId('field-12')"><Select :id="fieldId('field-12')" :value="stroke.cap ?? 'flat'" :options="[{value:'flat',label:'平'},{value:'round',label:'圆'},{value:'square',label:'方'}]" @change="cap => updateStroke({ cap })" /></FormItem>
               <FormItem label="联接" :html-for="fieldId('field-13')"><Select :id="fieldId('field-13')" :value="stroke.join ?? 'miter'" :options="[{value:'miter',label:'斜接'},{value:'round',label:'圆角'},{value:'bevel',label:'棱角'}]" @change="join => updateStroke({ join })" /></FormItem>
-              <FormItem label="手绘" :html-for="fieldId('field-14')"><Select :id="fieldId('field-14')" :value="data.sketch ?? 'none'" :options="[{value:'none',label:'无'},{value:'curved',label:'曲线'},{value:'freehand',label:'自由手绘'},{value:'handDrawn',label:'手绘'}]" @change="sketch => update({ sketch })" /></FormItem>
-              <template v-for="field in ['startArrow','endArrow'] as const" :key="field">
+              <FormItem v-if="!paintOnly" label="手绘" :html-for="fieldId('field-14')"><Select :id="fieldId('field-14')" :value="data.sketch ?? 'none'" :options="[{value:'none',label:'无'},{value:'curved',label:'曲线'},{value:'freehand',label:'自由手绘'},{value:'handDrawn',label:'手绘'}]" @change="sketch => update({ sketch })" /></FormItem>
+              <template v-for="field in paintOnly ? [] : ['startArrow','endArrow'] as const" :key="field">
                 <FormItem :label="field === 'startArrow' ? '开始箭头' : '结束箭头'" :html-for="fieldId('field-15' + '-' + field)"><Select :id="fieldId('field-15' + '-' + field)" :value="stroke[field]?.kind ?? 'none'" :options="[{value:'none',label:'无'},{value:'triangle',label:'三角'},{value:'open',label:'开放'},{value:'diamond',label:'菱形'},{value:'stealth',label:'燕尾'},{value:'oval',label:'椭圆'}]" @change="kind => updateStroke({ [field]: { ...stroke[field], kind } })" /></FormItem>
                 <FormItem label="箭头大小" :html-for="fieldId('field-16' + '-' + field)"><Select :id="fieldId('field-16' + '-' + field)" :value="stroke[field]?.length ?? 'medium'" :options="[{value:'small',label:'小'},{value:'medium',label:'中'},{value:'large',label:'大'}]" @change="size => updateStroke({ [field]: { kind: stroke[field]?.kind ?? 'none', width: size, length: size } })" /></FormItem>
               </template>
@@ -102,6 +103,7 @@ function shadow(enabled: boolean) { const effects = { ...data.value.effects }; i
           <FormItem label="垂直对齐" :html-for="fieldId('field-22')"><Select :id="fieldId('field-22')" :value="text.verticalAlign ?? 'top'" :options="[{value:'top',label:'顶端'},{value:'middle',label:'居中'},{value:'bottom',label:'底端'}]" @change="verticalAlign => updateText({ verticalAlign })" /></FormItem>
           <FormItem label="文字方向" :html-for="fieldId('field-23')"><Select :id="fieldId('field-23')" :value="text.direction ?? 'horizontal'" :options="[{value:'horizontal',label:'横排'},{value:'vertical',label:'竖排90°'},{value:'vertical270',label:'竖排270°'},{value:'eastAsianVertical',label:'东亚竖排'},{value:'stacked',label:'堆叠'},{value:'mongolianVertical',label:'蒙古文竖排'},{value:'wordArtVerticalRtl',label:'从右向左艺术字'}]" @change="direction => updateText({ direction })" /></FormItem>
           <FormItem label="自动调整" :html-for="fieldId('field-24')"><Select :id="fieldId('field-24')" :value="text.autoFit ?? 'none'" :options="[{value:'none',label:'不自动调整'},{value:'shrink',label:'溢出时缩小文字'},{value:'resize',label:'根据文字调整形状'}]" @change="autoFit => updateText({ autoFit })" /></FormItem>
+          <SheetShapeTextWarpFields :value="text.warp" :disabled="disabled || busy" :name-prefix="['text', 'warp']" @update:value="warp => updateText({ warp })" />
           <FormItem><Checkbox :checked="text.wrap !== false" @change="event => updateText({ wrap: event.target.checked })">形状中的文字自动换行</Checkbox></FormItem>
           <FormItem v-for="field in ['left','top','right','bottom'] as const" :key="field" :label="`内边距 ${field}`" :html-for="fieldId('field-25' + '-' + field)"><InputNumber :id="fieldId('field-25' + '-' + field)" :value="text.padding?.[field] ?? 4" :min="0" :max="1000" @change="value => { if (typeof value === 'number') updateText({ padding: {left:4,top:4,right:4,bottom:4,...text.padding,[field]:value} }) }" /></FormItem>
         </template>

@@ -13,7 +13,8 @@ import type { DocumentBlock, DocumentContentControl, DocumentContentControlType,
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../domain/sheet-watermark'
 import type { FDocument } from '../api/facade'
 import type { OfficeStudio } from '../api/office-studio'
-import { readOfficeEmbeddedDocBlock } from '../features/collaboration/office-server-embedding'
+import type { ChartThemeRegistry } from '../features/charts/chart-theme-registry'
+import { documentEmbeddedCarrier } from '../features/document/services/document-embedded-carriers'
 import OfficeAnchoredEmbedding from '../features/collaboration/views/OfficeAnchoredEmbedding.vue'
 import type { DocumentTocLayoutHandle, DocumentTocLayoutSnapshot } from '../api/document-toc-layout'
 import type { DocumentTocDialogEditorHandle } from '../api/document-toc-dialog-editors'
@@ -103,7 +104,8 @@ import { DOCUMENT_DEFAULT_TEXT_COLOR, rememberDocumentColors, type DocumentColor
 import { useDocumentPrintEditor } from './document/use-document-print-editor'
 import { officeEmbedHasInnerBoundary } from '../features/embedding/office-embed-client-point'
 import DocumentPrintDialog from './document/DocumentPrintDialog.vue'
-import { DOCUMENT_PASTE_OPTIONS, documentClipboardPermissions, documentPasteCommand, documentPasteSpecialCommand, documentSelectionClipboardData, documentTablePasteCommand, readDocumentClipboard, writeDocumentClipboard, type DocumentClipboardData, type DocumentPasteMode } from '../features/document/services/document-clipboard'
+import { DOCUMENT_PASTE_OPTIONS, documentClipboardPermissions, documentPasteCommand, documentPasteSpecialCommand, documentSelectionClipboardData, documentTablePasteCommand, readDocumentClipboard, writeDocumentClipboard, writeDocumentClipboardPending, type DocumentClipboardData, type DocumentPasteMode } from '../features/document/services/document-clipboard'
+import { captureDocumentClipboardEmbeds, documentClipboardOleNeedsPreparation, officeOleClipboardIo, prepareDocumentClipboardOle } from '../features/attachments/office-ole-clipboard-transport'
 import { prepareDocumentClipboardMedia } from '../features/document/services/document-clipboard-media'
 import { documentSectionIds, resolveSectionHeaderFooter, sectionIdForBlock, sectionStoryLinkedToPrevious, type SectionHeaderFooterPatch } from '../features/document/services/section-header-footer'
 import { editStoryBuffer, replaceStoryRange, storyBuffer, storyDateField, type StoryLocation } from '../features/document/services/story-editor'
@@ -154,7 +156,7 @@ import type { DocumentSearchReplaceResult } from '../api/document-search-command
 import type { DocumentHyperlinkOperationRequest } from '../api/document-hyperlink-operations'
 import type { DocumentCanvasHyperlinkInfo, DocumentHyperlinkPopupAction } from '../features/document/controllers/document-hyperlink-popup'
 import { adjacentDocumentSearchMatch, documentSearchMatchIndex } from '../features/document/controllers/document-search-navigation'
-import { collectDocumentTocHeadings, DEFAULT_DOCUMENT_TOC_OPTIONS, documentTocIdForSelection, documentTocOptionsAtBlock, documentTocPageNumbers, supportsDocumentTableOfContents, type DocumentTocOptions, type DocumentTocUpdateMode } from '../features/document/toc/document-toc.ts'
+import { collectDocumentTocHeadings, DEFAULT_DOCUMENT_TOC_OPTIONS, documentTocIdForSelection, documentTocOptionsAtBlock, documentTocPageNumbers, documentTocPageLocations, supportsDocumentTableOfContents, type DocumentTocOptions, type DocumentTocUpdateMode } from '../features/document/toc/document-toc.ts'
 import { documentTocActionState, documentTocInsertionState, type DocumentTocActionState } from '../features/document/toc/document-toc-command'
 import { createRibbonTranslator, provideWorkbenchRegionalSettings } from '../i18n/office-i18n'
 import { captureDocumentFormat, documentPainterTarget, type DocumentPainterFormat } from '../features/document/services/document-format-painter'
@@ -183,12 +185,13 @@ const documentSplitterStyles: { root: CSSProperties; panel: CSSProperties } = {
   panel: { position: 'relative', display: 'flex', height: 'auto', minWidth: 0, minHeight: 0, overflow: 'hidden' },
 }
 
-const props = withDefaults(defineProps<{ studio?: OfficeStudio; remotePresence?: readonly OfficePresenceMember[]; modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; showHeader?: boolean; showOutline?: boolean; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
+const props = withDefaults(defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; showHeader?: boolean; showOutline?: boolean; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
 // Unit disposal can invalidate reactive revision readers before Vue replaces the prop.
 const liveDocumentApi = computed(() => {
   const api = props.documentApi
   return api && !api.isDisposed ? api : undefined
 })
+const chartThemes = computed(() => props.chartThemes ?? props.studio?.chartThemes ?? liveDocumentApi.value?.getChartThemeRegistry())
 const instanceWatermark = shallowRef<SheetWatermarkModel | null | undefined>()
 watch([() => liveDocumentApi.value, () => liveDocumentApi.value?.instanceWatermarkGeneration], () => {
   instanceWatermark.value = liveDocumentApi.value?.getInstanceWatermark()
@@ -517,6 +520,7 @@ const canComment = computed(() => !permissionContext.value.readOnly
   && resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'comment').allowed)
 const documentInputComposing = computed(() => storyComposing.value || canvasRef.value?.isBodyComposing() === true)
 const watermarkEditor = useDocumentWatermarkEditor({ model: () => model.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
+  layout: () => layoutSource.value === model.value ? layout.value : undefined,
   composing: () => !inputStateActive.value || documentInputComposing.value, user: () => watermarkUser.value, pageIndex: () => activePageIndex.value,
   apply: watermark => {
     const feedback = { selectionCurrent: true, error: undefined as string | undefined }
@@ -527,7 +531,7 @@ const watermarkEditorDisabled = computed(() => !inputStateActive.value || docume
     (model.value.watermark?.rules ?? []).flatMap(rule => documentWatermarkRuleTargets(model.value, rule))).allowed)
 const printEditor = useDocumentPrintEditor({ model: () => model.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
   composing: () => !inputStateActive.value || documentInputComposing.value, user: () => watermarkUser.value, instance: () => effectiveWatermark.value,
-  pageIndex: () => activePageIndex.value, pageCount: () => pages.value.length, focus: () => scheduleInputFocus(() => canvasRef.value?.focus()) })
+  pageIndex: () => activePageIndex.value, pageCount: () => pages.value.length, focus: () => scheduleInputFocus(() => canvasRef.value?.focus()), chartThemes: () => chartThemes.value })
 const pageSettingsDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !documentPageSetupCommandState(model.value, permissionContext.value).allowed)
 const zoomDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
@@ -640,10 +644,10 @@ function embeddingAtTarget(blockId: string, host?: DocumentAuxiliaryBlockHost) {
   let source = model.value
   try { if (host) source = documentModelForBlockHost(model.value, host) }
   catch { return undefined }
-  const block = findDocumentBlock(source, blockId)
-  if (!block || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view',
-    permissionTargetsForBlock(source, blockId)).allowed) return undefined
-  return readOfficeEmbeddedDocBlock(block.metadata)
+  const carrier = documentEmbeddedCarrier(source, blockId)
+  if (!carrier || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view',
+    permissionTargetsForBlock(source, carrier.block.id)).allowed) return undefined
+  return carrier.anchor
 }
 const documentEmbedding = computed(() => {
   const target = openEmbeddingTarget.value
@@ -656,7 +660,7 @@ const selectedEmbeddingBlock = computed(() => {
 })
 function openDocumentEmbedding(blockId: string, host?: DocumentAuxiliaryBlockHost): void {
   if (!inputStateActive.value || !props.studio || documentInputComposing.value) return
-  const resolvedHost = host ?? documentBlockHostForId(model.value, blockId)
+  const resolvedHost = host ?? documentEmbeddedCarrier(model.value, blockId)?.host
   if (!embeddingAtTarget(blockId, resolvedHost)) return
   canvasRef.value?.cancelInput(false)
   openEmbeddingTarget.value = { blockId, ...(resolvedHost ? { host: { ...resolvedHost } } : {}) }
@@ -677,8 +681,10 @@ const textFormattingState = computed(() => documentInputComposing.value ? { avai
   : documentTextFormattingState(editingModel.value, selection.value, permissionContext.value))
 const clearFormattingState = computed(() => documentInputComposing.value ? { available: false, reason: '请先完成当前输入法输入。' }
   : documentClearFormattingState(currentStoryRange.value ? model.value : editingModel.value, selection.value, permissionContext.value, currentStoryRange.value))
+const currentTocPageLocations = computed(() => tocLayoutPublication.value?.complete && tocLayoutPublication.value.source === model.value
+  ? documentTocPageLocations(model.value, tocLayoutPublication.value.layout!) : {})
 const currentTocPageNumbers = computed(() => tocLayoutPublication.value?.complete && tocLayoutPublication.value.source === model.value
-  ? documentTocPageNumbers(tocLayoutPublication.value.layout!.headings, tocLayoutPublication.value.layout!.pages) : {})
+  ? documentTocPageNumbers(tocLayoutPublication.value.layout!.headings, tocLayoutPublication.value.layout!.pages, currentTocPageLocations.value) : {})
 const selectedTocActionStates = computed<Record<DocumentTocUpdateMode | 'delete', DocumentTocActionState>>(() => {
   const tocId = selectedTocId.value
   if (!tocId || documentInputComposing.value) {
@@ -691,8 +697,8 @@ const selectedTocActionStates = computed<Record<DocumentTocUpdateMode | 'delete'
       delete: documentTocActionState(model.value, selection.value, tocId, 'delete', {}, permissionContext.value) }
   }
   return {
-    pageNumbersOnly: documentTocActionState(model.value, selection.value, tocId, 'pageNumbersOnly', currentTocPageNumbers.value, permissionContext.value),
-    all: documentTocActionState(model.value, selection.value, tocId, 'all', currentTocPageNumbers.value, permissionContext.value),
+    pageNumbersOnly: documentTocActionState(model.value, selection.value, tocId, 'pageNumbersOnly', currentTocPageNumbers.value, permissionContext.value, currentTocPageLocations.value),
+    all: documentTocActionState(model.value, selection.value, tocId, 'all', currentTocPageNumbers.value, permissionContext.value, currentTocPageLocations.value),
     delete: documentTocActionState(model.value, selection.value, tocId, 'delete', currentTocPageNumbers.value, permissionContext.value),
   }
 })
@@ -2350,12 +2356,12 @@ function setActivePage(index: number) {
   if (blockHostInspection.value) { closeStory(false); scheduleInputFocus(() => canvasRef.value?.scrollToPage(index)) }
   else canvasRef.value?.scrollToPage(index)
 }
-function jumpToHeading(id: string) {
+function jumpToHeading(id: string, offset = 0) {
   if (!inputStateActive.value || documentInputComposing.value) return
   const source = model.value, api = liveDocumentApi.value
   const target = outlineItems.value.find(item => item.id === id)?.target ?? textTargets(source).find(target => (target.cellBlockId ?? target.blockId) === id)
   if (!target) return
-  const next = normalizeDocumentHeadingSelection(model.value, collapsedSelection({ ...target, offset: 0 }))
+  const next = normalizeDocumentHeadingSelection(model.value, collapsedSelection({ ...target, offset }))
   if (!resolveDocumentPermission(source.permissionRules ?? [], permissionContext.value, 'view', permissionTargetsForSelection(source, next)).allowed) return
   if ((storyLocation.value || editingHost.value || blockHostInspection.value) && !closeStory(false)) return
   if (model.value !== source || liveDocumentApi.value !== api) return
@@ -2545,7 +2551,7 @@ function openTocInsertDialog(mode: 'automatic' | 'custom') {
   if (mode === 'automatic') {
     const translate = createRibbonTranslator(officeLocale.value, 'doc')
     execute({ id: 'doc.command.insert-table-of-contents', ...DEFAULT_DOCUMENT_TOC_OPTIONS,
-      pageNumbers: currentTocPageNumbers.value, title: translate('document.toc.contents-title', 'Contents') })
+      pageNumbers: currentTocPageNumbers.value, pageLocations: currentTocPageLocations.value, title: translate('document.toc.contents-title', 'Contents') })
     return
   }
   const target = captureTocDialogTarget()
@@ -2591,8 +2597,8 @@ function applyTocDialog(payload: { options: DocumentTocOptions; updateMode?: Doc
   tocDialogError.value = ''
   const feedback: { selectionCurrent: boolean; modelRevision?: number; error?: string } = { selectionCurrent: true }
   const command: DocumentCommand = dialog.mode === 'insert'
-    ? { id: 'doc.command.insert-table-of-contents', ...payload.options, pageNumbers: currentTocPageNumbers.value }
-    : { id: 'doc.command.update-table-of-contents', tocId: dialog.tocId!, mode: updateMode, pageNumbers: currentTocPageNumbers.value }
+    ? { id: 'doc.command.insert-table-of-contents', ...payload.options, pageNumbers: currentTocPageNumbers.value, pageLocations: currentTocPageLocations.value }
+    : { id: 'doc.command.update-table-of-contents', tocId: dialog.tocId!, mode: updateMode, pageNumbers: currentTocPageNumbers.value, pageLocations: currentTocPageLocations.value }
   const accepted = execute(command, false, feedback)
   if (tocDialog.value !== dialog) return
   if (!accepted) { tocDialogError.value = feedback.error ?? '目录未应用，请检查文档、输入位置和编辑权限。'; return }
@@ -3195,17 +3201,38 @@ async function copySelection(cut = false, transfer?: DataTransfer) {
     const drawings = selectedDrawingRefs.value
     if (cut) for (const imageId of images) assertDocumentImageEditable(editingModel.value, imageId, true)
     const current = captureClipboardTarget()
-    const data = drawings.length ? documentDrawingClipboardData(editingModel.value, drawings)
+    const studio = props.studio
+    const rawData = drawings.length ? documentDrawingClipboardData(editingModel.value, drawings)
       : shapeId?documentShapeClipboardData(editingModel.value,shapeId):documentSelectionClipboardData(editingModel.value, selection.value, images)
-    if (transfer) {
+    const captured = studio ? captureDocumentClipboardEmbeds(studio, editingModel.value, rawData) : undefined
+    const data = captured?.data ?? rawData
+    const assertCurrent = () => {
+      if (!current() || props.studio !== studio || !clipboardPermissions.value[cut ? 'cut' : 'copy']) throw new Error('复制期间文档、选区或权限已更改。')
+      captured?.assertCurrent()
+      if (liveDocumentApi.value) liveDocumentApi.value.assertCanCopyContent()
+      else if (model.value.id) studio?.assertCanCopyContent(model.value.id)
+    }
+    assertCurrent()
+    const needsPreparation = documentClipboardOleNeedsPreparation(data)
+    if (transfer && !needsPreparation) {
       transfer.setData('text/plain', data.text)
       if (data.html) transfer.setData('text/html', data.html)
     }
-    const rich = !!transfer || await writeDocumentClipboard(navigator.clipboard, data).catch(() => {
-      if (current()) scheduleInputFocus(() => canvasRef.value?.focus())
-      throw new Error(cut ? '无法访问剪贴板，请使用 Ctrl+X 剪切。' : '无法访问剪贴板，请使用 Ctrl+C 复制。')
-    })
+    let rich: boolean
+    if (needsPreparation) {
+      const controller = new AbortController(); clipboardMediaAbort = controller
+      const io = studio ? officeOleClipboardIo(studio, model.value.id!, assertCurrent) : undefined
+      const pending = prepareDocumentClipboardOle(data, io, controller.signal, assertCurrent)
+      try {
+        rich = await writeDocumentClipboardPending(navigator.clipboard, pending, { signal: controller.signal,
+          current: () => { assertCurrent(); return true } })
+      } finally { if (clipboardMediaAbort === controller) clipboardMediaAbort = undefined }
+    } else rich = !!transfer || await writeDocumentClipboard(navigator.clipboard, data).catch(() => {
+        if (current()) scheduleInputFocus(() => canvasRef.value?.focus())
+        throw new Error(cut ? '无法访问剪贴板，请使用 Ctrl+X 剪切。' : '无法访问剪贴板，请使用 Ctrl+C 复制。')
+      })
     if (!current()) { if (cut && inputStateActive.value) notify('文档或选区已变化，请重新剪切。'); return }
+    assertCurrent()
     if (cut && rich) {
       if (drawings.length) {
         if (execute({ id: 'doc.command.remove-drawings', selection: cloneModel(drawings) }, !transfer)) selectedDrawingRefs.value = []
@@ -4173,7 +4200,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
       <DocumentOutline v-if="chrome.leftSidebar && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
-          <DocumentCanvasViewport ref="canvasRef" :studio="studio" :model="model" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :search-matches="searchMatches"
+          <DocumentCanvasViewport ref="canvasRef" :studio="studio" :chart-themes="chartThemes" :model="model" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :search-matches="searchMatches"
             :hyperlink-info="canvasHyperlinkInfo" @hyperlink-popup-action="onHyperlinkPopupAction" @hyperlink-popup-hold="keepHyperlinkInfo" @hyperlink-hover-end="deferHyperlinkInfoHide"
             :watermark="effectiveWatermark" :watermark-user="watermarkUser" :watermark-owner="props.documentApi"
             :selected-drawing-refs="selectedDrawingRefs" @drawing-selection="onDrawingSelection" @drawing-command="onDrawingCommand" @drawing-operation="onDrawingOperation"

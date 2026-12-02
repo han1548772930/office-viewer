@@ -17,12 +17,16 @@ import type { SheetClipboardTargetGeometry } from './sheet-clipboard-target.ts'
 import { moveSheetClipboardFormulaReferences, type SheetClipboardMove } from './sheet-clipboard-references.ts'
 import type { SheetPasteMode } from './sheet-paste.ts'
 import { rewriteSheetShapeFormulaBindings } from './sheet-worksheet-references.ts'
+import { readOfficeOleOccurrence, type OfficeOleFile } from '../../domain/office-ole-attachment'
+import { assertOfficeOleCopyFiles, captureOfficeOleCopyFiles } from '../attachments/office-ole-copy'
+import { mergeOfficeOleFiles } from '../attachments/office-ole-resource'
 
 export interface SheetEmbeddingClipboardEntry {
   /** Captured world geometry keeps rotation, shear and reflection after source closure. */
   shape: SheetDrawingShapeDTO
   bounds: SheetClipboardObjectBounds
   descriptor?: OfficeEmbedDescriptor
+  files?: Record<string, OfficeOleFile>
 }
 function boundsFor(shape: SheetDrawingShapeDTO): SheetClipboardObjectBounds {
   const bounds = drawingAffineBounds(shape.geometry)
@@ -30,12 +34,11 @@ function boundsFor(shape: SheetDrawingShapeDTO): SheetClipboardObjectBounds {
 }
 export function captureSheetClipboardEmbeddings(workbook: WorkbookModel, sheet: SpreadsheetSheet,
   range: CellRange, rows: readonly number[]): SheetEmbeddingClipboardEntry[] {
-  const shapes = (sheet.shapes ?? []).filter(shape => shape.metadata?.[OFFICE_EMBEDDED_SHEET_DRAWING] !== undefined)
+  const shapes = (sheet.shapes ?? []).filter(shape => shape.metadata?.[OFFICE_EMBEDDED_SHEET_DRAWING] !== undefined || readOfficeOleOccurrence(shape.metadata))
   if (!shapes.length) return []
   const bounds = sheetClipboardRangeBounds(workbook, sheet, range), axes = sheetClipboardObjectAxes(workbook, sheet)
   const rowSet = new Set(rows), resource = readOfficeEmbedResource(workbook)
   return shapes.flatMap(shape => {
-    if (shape.placement?.kind === 'none') return []
     const frame = sheetShapeFrame(shape, axes)
     if (frame.width <= 0 || frame.height <= 0) return []
     const captured = sheetShapeWithDrawingGeometry(shape, sheetShapeDrawingGeometry(shape, axes), axes), footprint = boundsFor(captured)
@@ -43,13 +46,15 @@ export function captureSheetClipboardEmbeddings(workbook: WorkbookModel, sheet: 
     const cells = sheetClipboardObjectRange(workbook, sheet.id, footprint)
     for (let row = cells.startRow; row <= cells.endRow; row++) if (!rowSet.has(row)) return []
     const anchor = readOfficeEmbeddedSheetDrawing(captured.metadata)
-    if (!anchor) throw new TypeError('所选区域的嵌入锚点无效。')
-    const descriptor = resource.embeds[anchor.embeddingId]
+    const ole = readOfficeOleOccurrence(captured.metadata)
+    if (!anchor && !ole) throw new TypeError('所选区域的嵌入锚点无效。')
+    const descriptor = anchor && resource.embeds[anchor.embeddingId]
     if (descriptor && (descriptor.hostAnchorId !== shape.id || descriptor.entry !== FEmbedHostSurface.SheetFloating
       || descriptor.lifecycle === 'soft-deleted')) throw new TypeError('嵌入关系与所选浮动对象不一致。')
     const storedDescriptor = descriptor ? cloneModel(descriptor) : undefined
     if (storedDescriptor) delete storedDescriptor.childUnitId
-    return [{ shape: captured, bounds: footprint, ...(storedDescriptor ? { descriptor: storedDescriptor } : {}) }]
+    return [{ shape: captured, bounds: footprint, ...(storedDescriptor ? { descriptor: storedDescriptor } : {}),
+      ...(ole ? { files: captureOfficeOleCopyFiles(workbook, captured.metadata) } : {}) }]
   })
 }
 export function assertSheetClipboardEmbeddings(snapshot: SheetClipboardSnapshot): void {
@@ -62,23 +67,26 @@ export function assertSheetClipboardEmbeddings(snapshot: SheetClipboardSnapshot)
   for (const entry of snapshot.embeddings) {
     if (!entry || !entry.shape || !entry.bounds) throw new TypeError('嵌入剪贴板条目无效。')
     const shape = normalizeSheetShape(entry.shape, snapshot.source.sheetId), anchor = readOfficeEmbeddedSheetDrawing(shape.metadata)
+    const ole = readOfficeOleOccurrence(shape.metadata)
     const bounds = boundsFor(shape)
-    if (!anchor || shapes.has(shape.id) || embeds.has(anchor.embeddingId)
-      || anchor.parentUnitId !== undefined && anchor.parentUnitId !== snapshot.source.unitId) throw new TypeError('嵌入剪贴板身份无效。')
-    if (shape.placement?.kind === 'none' || snapshot.sourceOrigin.left !== snapshot.sourceBounds.left
+    if ((!anchor && !ole) || shapes.has(shape.id) || anchor && (embeds.has(anchor.embeddingId)
+      || anchor.parentUnitId !== undefined && anchor.parentUnitId !== snapshot.source.unitId)) throw new TypeError('嵌入剪贴板身份无效。')
+    if (ole) assertOfficeOleCopyFiles(shape.metadata, entry.files)
+    else if (entry.files !== undefined) throw new TypeError('非附件对象不能携带附件文件。')
+    if (snapshot.sourceOrigin.left !== snapshot.sourceBounds.left
       || snapshot.sourceOrigin.top !== snapshot.sourceBounds.top) throw new TypeError('嵌入剪贴板源几何无效。')
     if (!(['left', 'top', 'width', 'height'] as const).every(key => Number.isFinite(entry.bounds[key])
       && Math.abs(bounds[key] - entry.bounds[key]) <= Math.max(1e-6, Math.abs(bounds[key]) * 1e-12))
       || !sheetClipboardBoundsContain(snapshot.sourceBounds, bounds)) throw new TypeError('嵌入剪贴板几何与实际变换不一致。')
     const descriptor = entry.descriptor
-    if (descriptor && (descriptor.embedId !== anchor.embeddingId || descriptor.hostAnchorId !== shape.id
+    if (descriptor && (!anchor || descriptor.embedId !== anchor.embeddingId || descriptor.hostAnchorId !== shape.id
       || descriptor.hostUnitId !== snapshot.source.unitId || descriptor.hostType !== 2
       || descriptor.entry !== FEmbedHostSurface.SheetFloating || descriptor.lifecycle === 'soft-deleted')) {
       throw new TypeError('嵌入剪贴板关系与宿主不一致。')
     }
-    if (descriptor) copyOfficeEmbedCarrier(anchor, { hostUnitId: snapshot.source.unitId, hostType: 2,
+    if (descriptor && anchor) copyOfficeEmbedCarrier(anchor, { hostUnitId: snapshot.source.unitId, hostType: 2,
       hostAnchorId: shape.id, entry: FEmbedHostSurface.SheetFloating, descriptor, embedId: anchor.embeddingId })
-    shapes.add(shape.id); embeds.add(anchor.embeddingId)
+    shapes.add(shape.id); if (anchor) embeds.add(anchor.embeddingId)
   }
 }
 
@@ -89,6 +97,7 @@ export function pasteSheetClipboardEmbeddings(candidate: WorkbookModel, target: 
   if ((mode !== 'all' && mode !== 'exceptBorders') || snapshot.formulaOnly || snapshot.externalFormat
     || geometry.contentOnlyMerge || !snapshot.embeddings?.length) return
   assertSheetClipboardEmbeddings(snapshot)
+  for (const entry of snapshot.embeddings!) if (entry.files) mergeOfficeOleFiles(candidate, entry.files)
   const destination = candidate.sheets.find(sheet => sheet.id === target.sheetId)!, source = move
     ? candidate.sheets.find(sheet => sheet.id === move.sourceSheetId)! : undefined
   const resource = readOfficeEmbedResource(candidate), moved = new Set(snapshot.embeddings.map(entry => entry.shape.id))
@@ -118,8 +127,8 @@ export function pasteSheetClipboardEmbeddings(candidate: WorkbookModel, target: 
           transform, sheetClipboardObjectAxes(candidate, destination))
         if (move) rewriteSheetShapeFormulaBindings(shape.shapeData,
           formula => moveSheetClipboardFormulaReferences(formula, move.sourceSheetName, move.targetSheetName, move))
-        const anchor = readOfficeEmbeddedSheetDrawing(shape.metadata)!
-        if (!move) {
+        const anchor = readOfficeEmbeddedSheetDrawing(shape.metadata)
+        if (!move && anchor) {
           const copied = copyOfficeEmbedCarrier(anchor, { hostUnitId: candidate.id!, hostType: 2, hostAnchorId: id,
             entry: FEmbedHostSurface.SheetFloating, descriptor: entry.descriptor })
           shape.metadata = { ...shape.metadata, [OFFICE_EMBEDDED_SHEET_DRAWING]: copied.anchor }
@@ -130,7 +139,9 @@ export function pasteSheetClipboardEmbeddings(candidate: WorkbookModel, target: 
         }
         // The embedded workbench host follows its new worksheet; author policy remains unchanged.
         const context = shape.metadata?.officeEmbedHostContext
-        if (context && typeof context === 'object' && !Array.isArray(context)) shape.metadata!.officeEmbedHostContext = { ...context, subUnitId: destination.id }
+        if (context && typeof context === 'object' && !Array.isArray(context)) shape.metadata!.officeEmbedHostContext = { ...context, unitId: candidate.id!, subUnitId: destination.id }
+        const presentation = shape.metadata?.nativePresentationImage
+        if (presentation && typeof presentation === 'object' && !Array.isArray(presentation)) shape.metadata.nativePresentationImage = { ...presentation, id }
         ids.add(id); destination.shapes.push(shape)
         const footprint = sheetClipboardObjectRange(candidate, destination.id, boundsFor(shape))
         if (destination.rowCount !== undefined) destination.rowCount = Math.max(destination.rowCount, footprint.endRow + 1)

@@ -51,13 +51,15 @@ function seriesLocal(raw: UniverBodyRecord): UniverBodyRecord {
 export function documentChartPublicResource(chart: DocumentDrawingChartDTO): UniverBodyRecord {
   const ids = documentChartResourceIds(chart), options = chart.options ?? {}, title = options.titleStyle, subtitle = options.subtitleStyle, appearance = options.appearance,
     source = bodyRecord(chart.metadata?.publicChartSource), sourceStyle = bodyRecord(source.style), descriptor = resolveChartType(chart.type)
-  const style = compact({ ...sourceStyle, palette: chart.palette, invalidValueType: options.invalidValueStrategy, gradientFill: options.autoGradientFill,
+  const style = compact({ ...sourceStyle, theme: chart.theme, palette: chart.palette, invalidValueType: options.invalidValueStrategy, gradientFill: options.autoGradientFill,
     backgroundColor: appearance?.background, borderColor: appearance?.border?.color, borderWidth: appearance?.border?.width,
     fontSize: appearance?.font?.fontSize, fontColor: appearance?.font?.color, fontFamily: appearance?.font?.family,
     titles: { title: { ...title, content: chart.title, align: title?.alignment }, subtitle: { ...subtitle, content: chart.subtitle, align: subtitle?.alignment }, titlePosition: title?.visible === false ? 'hide' : title?.position,
       xAxisTitle: { ...chart.xAxis.titleStyle, content: chart.xAxis.title, axisTitleAlign: chart.xAxis.titleAlignment }, yAxisTitle: { ...chart.yAxis.titleStyle, content: chart.yAxis.title, axisTitleAlign: chart.yAxis.titleAlignment },
-      rightYAxisTitle: options.rightYAxis ? { ...options.rightYAxis.titleStyle, content: options.rightYAxis.title, axisTitleAlign: options.rightYAxis.titleAlignment } : undefined },
+      rightYAxisTitle: options.rightYAxis ? { ...options.rightYAxis.titleStyle, content: options.rightYAxis.title, axisTitleAlign: options.rightYAxis.titleAlignment } : undefined,
+      rightXAxisTitle: options.rightXAxis ? { ...options.rightXAxis.titleStyle, content: options.rightXAxis.title, axisTitleAlign: options.rightXAxis.titleAlignment } : undefined },
     legend: { ...chart.legend, position: chart.legend.visible ? chart.legend.position : 'hide', label: chart.legend.font }, xAxis: axisPublic(chart.xAxis), yAxis: axisPublic(chart.yAxis), rightYAxis: options.rightYAxis ? axisPublic(options.rightYAxis) : undefined,
+    rightXAxis: options.rightXAxis ? axisPublic(options.rightXAxis) : undefined,
     allSeriesStyle: options.allSeriesStyle ? seriesPublic(options.allSeriesStyle) : undefined,
     seriesStyleMap: Object.fromEntries([...(Object.entries(options.series ?? {}).map(([key, value]) => [key, seriesPublic(value)])), ...(options.namedSeries ?? []).map(entry => [entry.name, seriesPublic(entry.style)])]),
     ...Object.fromEntries(['threeD', 'depthAxis', 'plotArea', 'bar', 'area', 'radar', 'bubble', 'relation', 'waterfall', 'heatmap', 'candlestick', 'histogram', 'treemap', 'sunburst', 'gauge', 'chord', 'wordCloud', 'trendlines', 'errorBars'].map(key => [key, Reflect.get(options, key)])),
@@ -101,6 +103,7 @@ export function documentChartPresentationFromPublic(chart: UniverBodyRecord, dat
       series: Object.fromEntries(Object.entries(bodyRecord(style.seriesStyleMap)).filter(([key]) => /^\d+$/.test(key)).map(([key, value]) => [key, seriesLocal(bodyRecord(value))])),
       namedSeries: Object.entries(bodyRecord(style.seriesStyleMap)).filter(([key]) => !/^\d+$/.test(key)).map(([name, value]) => ({ name, style: seriesLocal(bodyRecord(value)) })),
       rightYAxis: style.rightYAxis ? axisLocal(bodyRecord(style.rightYAxis), bodyRecord(titles.rightYAxisTitle)) : undefined,
+      rightXAxis: style.rightXAxis ? axisLocal(bodyRecord(style.rightXAxis), bodyRecord(titles.rightXAxisTitle)) : undefined,
       mapping: pick(category, ['useDateAxis', 'categoryIndexes', 'hierarchyIndexes', 'bubble', 'edge', 'relationFormat', 'chord', 'candlestick', 'gauge']), plotVisibleOnly: category.plotVisibleOnly,
       axisPointer: style.tooltip, aggregation: chart.dataAggregation,
     }
@@ -116,7 +119,7 @@ export function documentChartPresentationFromPublic(chart: UniverBodyRecord, dat
     categories = Array.isArray(category.categoryIndexes) ? category.categoryIndexes : [], numeric = data.fields.map((_field, index) => index).filter(index => data.records.some(row => typeof row[index] === 'number')),
     values = Array.isArray(category.seriesIndexes) ? category.seriesIndexes : numeric.filter(index => index !== (categories[0] ?? 0)), legend = bodyRecord(style.legend)
   if (categories.some(value => !bound(value)) || values.some(value => !bound(value))) throw new RangeError('图表公开字段绑定超出数据源。')
-  return compact({ type, title: bodyRecord(titles.title).content, subtitle: bodyRecord(titles.subtitle).content, palette: style.palette, options,
+  return compact({ type, title: bodyRecord(titles.title).content, subtitle: bodyRecord(titles.subtitle).content, theme: style.theme, palette: style.palette, options,
     categoryField: categories[0] ?? 0, valueFields: values, seriesToCategory: category.seriesToCategory,
     legend: { visible: legend.position !== 'hide', position: legend.position === undefined || legend.position === 'hide' ? 'bottom' : legend.position, font: legend.label ? font(bodyRecord(legend.label)) : undefined, ...pick(legend, ['selectMode', 'wrap']) },
     xAxis: axisLocal(bodyRecord(style.xAxis), bodyRecord(titles.xAxisTitle)), yAxis: axisLocal(bodyRecord(style.yAxis), bodyRecord(titles.yAxisTitle)), revision: 0 })

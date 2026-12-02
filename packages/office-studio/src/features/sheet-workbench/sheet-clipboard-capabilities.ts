@@ -52,6 +52,8 @@ export interface SheetClipboardCapabilitiesInput {
   permission?: SheetClipboardPermissionEvaluator
   /** Recent-paste replacements must also remain allowed to undo the previous mode's writes. */
   previousPasteMode?: SheetPasteMode
+  /** UI can route bounded range tasks to the shared Worker; the command checks its actual memory budget. */
+  asyncRangeTasks?: boolean
 }
 export interface SheetClipboardEntryCapability {
   hidden: boolean
@@ -132,7 +134,7 @@ function targetPreview(input: SheetClipboardCapabilitiesInput, sheet: SheetClipb
     if (!validRange(range)) return { ranges: [], reason: '粘贴后会超出工作表范围。' }
     ranges = [range]
   } else {
-    if ((expanded.endRow - expanded.startRow + 1) * (expanded.endCol - expanded.startCol + 1) > SHEET_CLIPBOARD_SYNC_CELL_BUDGET) {
+    if (!input.asyncRangeTasks && (expanded.endRow - expanded.startRow + 1) * (expanded.endCol - expanded.startCol + 1) > SHEET_CLIPBOARD_SYNC_CELL_BUDGET) {
       return { ranges: [], reason: '粘贴范围超出当前同步处理预算。' }
     }
     const initial = sheetCommandRangesWithoutFilteredRows([expanded], filtered), initialRows = rowCount(initial)
@@ -146,7 +148,7 @@ function targetPreview(input: SheetClipboardCapabilitiesInput, sheet: SheetClipb
     }
     const repeat = !merges.some(merge => initial.some(range => sheetRangesIntersect(merge, range))) && initialRows % rows === 0 && width % columns === 0
     const endCol = expanded.startCol + (repeat ? width : columns) - 1, count = repeat ? initialRows : rows
-    if (endCol >= 16_384 || count * (endCol - expanded.startCol + 1) > SHEET_CLIPBOARD_SYNC_CELL_BUDGET) {
+    if (endCol >= 16_384 || !input.asyncRangeTasks && count * (endCol - expanded.startCol + 1) > SHEET_CLIPBOARD_SYNC_CELL_BUDGET) {
       return { ranges: [], reason: '粘贴范围超出当前同步处理预算或工作表边界。' }
     }
     const visible = firstVisibleRows(expanded.startRow, count, expanded.startCol, endCol, filtered)
@@ -216,7 +218,7 @@ export function sheetClipboardCapabilities(input: SheetClipboardCapabilitiesInpu
     const range = expandedRange(sheet, selected), ranges = input.focusedImageRanges?.length ? input.focusedImageRanges : [range]
     copyReason = firstPermissionReason(input, sheet, ranges, ['view', 'copy'], 'source')
     cutReason = copyReason ?? firstPermissionReason(input, sheet, ranges, ['edit'], 'source')
-    if (!input.focusedImageRanges?.length && (range.endRow - range.startRow + 1) * (range.endCol - range.startCol + 1) > SHEET_CLIPBOARD_SYNC_CELL_BUDGET) {
+    if (!input.asyncRangeTasks && !input.focusedImageRanges?.length && (range.endRow - range.startRow + 1) * (range.endCol - range.startCol + 1) > SHEET_CLIPBOARD_SYNC_CELL_BUDGET) {
       copyReason ??= '复制范围超出当前同步处理预算。'; cutReason ??= '剪切范围超出当前同步处理预算。'
     }
     if (!input.focusedImageRanges?.length && !sheetCommandRangesWithoutFilteredRows(ranges, filteredSheetRows(input.workbook, sheet)).length

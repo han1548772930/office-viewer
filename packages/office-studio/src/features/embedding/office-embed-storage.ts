@@ -4,11 +4,10 @@ import { documentFromInput, workbookFromInput } from '../../api/model-utils'
 import { cloneModel } from '../../domain/serialization'
 import { EmbedError, EmbedErrorCode, FEmbedHostSurface, OFFICE_EMBED_PUBLIC_RESOURCE,
   type OfficeEmbedDescriptor, type OfficeEmbedSource } from '../../domain/office-embed'
-import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_SHEET_TAB,
+import { OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_SHEET_TAB,
   readOfficeEmbeddedAnchor, type OfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
 import { readOfficeEmbeddedSnapshot, type OfficeEmbeddedSnapshot } from '../../domain/office-embedded-snapshot'
-import { findDocumentBlock } from '../document/model/document-model'
-import { documentStoredBlockHosts } from '../document/model/document-block-host'
+import { documentEmbeddedCarrier } from '../document/services/document-embedded-carriers'
 import { assertDocumentPermission } from '../document/permissions/document-permissions'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection'
 import { readOfficeEmbedResource, writeOfficeEmbedResource, publicOfficeEmbedResource, type OfficeEmbedHostModel } from './office-embed-model'
@@ -25,9 +24,8 @@ interface Carrier { metadata: Record<string, unknown>; key: string }
 
 function carrier(model: OfficeEmbedHostModel, descriptor: OfficeEmbedDescriptor): Carrier | undefined {
   if (model.kind === 'document' && descriptor.entry === FEmbedHostSurface.DocBlock) {
-    const block = findDocumentBlock(model, descriptor.hostAnchorId) ?? documentStoredBlockHosts(model)
-      .map(entry => findDocumentBlock({ ...model, blocks: entry.blocks }, descriptor.hostAnchorId)).find(Boolean)
-    if (block) return { metadata: block.metadata, key: OFFICE_EMBEDDED_DOC_BLOCK }
+    const host = documentEmbeddedCarrier(model, descriptor.hostAnchorId)
+    if (host) return { metadata: host.metadata, key: host.key }
   } else if (model.kind === 'workbook') {
     if (descriptor.entry === FEmbedHostSurface.SheetTab) {
       const sheet = model.sheets.find(value => value.id === descriptor.hostAnchorId)
@@ -83,7 +81,7 @@ function assertReadable(studio: OfficeStudio, model: OfficeEmbedHostModel, purpo
  * intact; taking a snapshot never edits the host or marks child history saved. */
 export function captureOfficeEmbedModel<T extends OfficeEmbedHostModel>(studio: OfficeStudio, input: T,
   resolveChild: (hostId: string, descriptor: OfficeEmbedDescriptor) => string | undefined,
-  purpose: OfficeEmbedSnapshotPurpose = 'snapshot', selectedEmbedIds?: ReadonlySet<string>): OfficeEmbedSnapshotCapture<T> {
+  purpose: OfficeEmbedSnapshotPurpose = 'snapshot', selectedEmbedIds?: ReadonlySet<string>, attachmentSource: 'original' | 'online' = 'online'): OfficeEmbedSnapshotCapture<T> {
   const authority = studio.authority, userId = studio.currentUserId
   const states = new Map<string, { model: OfficeEmbedHostModel; revision: number; generation: number;
     historyOwner: object | undefined; permissionGeneration: number }>()
@@ -111,7 +109,12 @@ export function captureOfficeEmbedModel<T extends OfficeEmbedHostModel>(studio: 
       const childId = resolveChild(model.id, descriptor)
       const child = childId && (authority.getWorkbookModel(childId) ?? authority.getDocumentModel(childId))
       let snapshot: OfficeEmbeddedSnapshot | undefined
-      if (child) {
+      const original = anchor.originalSnapshot ?? anchor.snapshot
+      if (attachmentSource === 'original' && original) {
+        const prior = storedModel(original), candidate = capture(prior, nested)
+        snapshot = readOfficeEmbeddedSnapshot({ revision: original.revision, model: candidate }, prior.id!)
+        if (!snapshot) throw new RangeError('原始嵌入附件不符合可移植 JSON 契约。')
+      } else if (child) {
         const candidate = capture(child, nested)
         candidate.modified = false
         snapshot = readOfficeEmbeddedSnapshot({ revision: child.kind === 'workbook'
@@ -124,7 +127,8 @@ export function captureOfficeEmbedModel<T extends OfficeEmbedHostModel>(studio: 
         snapshot = readOfficeEmbeddedSnapshot({ revision: anchor.snapshot.revision, model: cloneModel(candidate) }, prior.id!)
         if (!snapshot) throw new RangeError('已有嵌入快照不符合可移植 JSON 契约。')
       } else if (purpose === 'copy') throw new EmbedError(EmbedErrorCode.MaterializedChildUnitNotLoaded, { embedId: descriptor.embedId })
-      if (snapshot) setOfficeEmbedStoredAnchor(next, descriptor, { ...anchor, childId: snapshot.model.id, snapshot })
+      if (snapshot) setOfficeEmbedStoredAnchor(next, descriptor, { ...anchor, childId: snapshot.model.id, snapshot,
+        originalSnapshot: cloneModel(anchor.originalSnapshot ?? anchor.snapshot ?? snapshot) })
     }
     return next
   }

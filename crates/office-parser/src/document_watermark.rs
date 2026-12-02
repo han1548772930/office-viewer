@@ -8,6 +8,8 @@ use crate::document_format_sidecar::{Element, parse_xml};
 #[cfg(test)]
 #[path = "document_watermark_tests.rs"]
 mod tests;
+#[path = "document_watermark_page_flow.rs"]
+mod page_flow;
 
 const MAX_RETAINED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
@@ -20,9 +22,9 @@ pub(crate) struct DocumentWatermarkRestoration {
     /// No application/source model may observe a mixture of these two packages.
     pub sanitized_package: Option<Vec<u8>>,
 }
-struct Names { values: BTreeMap<String, Option<usize>> }
+pub(crate) struct Names { values: BTreeMap<String, Option<usize>> }
 impl Names {
-    fn read<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Self, String> {
+    pub(crate) fn read<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Self, String> {
         if archive.len() > 50_000 { return Err("DOCX_WATERMARK_LIMIT: too many ZIP parts".into()); }
         let mut values = BTreeMap::new();
         for index in 0..archive.len() {
@@ -36,7 +38,7 @@ impl Names {
         }
         Ok(Self { values })
     }
-    fn bytes<R: Read + Seek>(&self, archive: &mut ZipArchive<R>, part: &str, maximum: usize) -> Result<Option<Vec<u8>>, String> {
+    pub(crate) fn bytes<R: Read + Seek>(&self, archive: &mut ZipArchive<R>, part: &str, maximum: usize) -> Result<Option<Vec<u8>>, String> {
         let index = match self.values.get(&opc::part_name_key(part)?) {
             Some(Some(index)) => *index,
             Some(None) => return Err(format!("DOCX_WATERMARK_AMBIGUOUS_PART: {part}")),
@@ -50,10 +52,10 @@ impl Names {
         if bytes.len() > maximum { return Err("DOCX_WATERMARK_LIMIT: package part exceeds its source budget".into()); }
         Ok(Some(bytes))
     }
-    fn xml<R: Read + Seek>(&self, archive: &mut ZipArchive<R>, part: &str, maximum: usize) -> Result<Option<String>, String> {
+    pub(crate) fn xml<R: Read + Seek>(&self, archive: &mut ZipArchive<R>, part: &str, maximum: usize) -> Result<Option<String>, String> {
         self.bytes(archive, part, maximum)?.map(|bytes| opc::decode_xml_text(&bytes, maximum).map(|(xml, _, _)| opc::normalize_xml_encoding(xml))).transpose()
     }
-    fn relationships<R: Read + Seek>(&self, archive: &mut ZipArchive<R>, owner: &str) -> Result<Vec<opc::CustomXmlRelationship>, String> {
+    pub(crate) fn relationships<R: Read + Seek>(&self, archive: &mut ZipArchive<R>, owner: &str) -> Result<Vec<opc::CustomXmlRelationship>, String> {
         self.xml(archive, &opc::relationship_part(owner), opc::MAX_PART_BYTES)?.map(|xml| opc::relationships(&xml)).transpose().map(Option::unwrap_or_default)
     }
 }
@@ -114,7 +116,7 @@ fn remove_materialized_header_refs(xml: &str, links: &BTreeSet<(u32, String)>) -
     Ok(result)
 }
 
-fn sanitize_package<R: Read + Seek>(archive: &mut ZipArchive<R>, names: &Names, replacements: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
+pub(crate) fn sanitize_package<R: Read + Seek>(archive: &mut ZipArchive<R>, names: &Names, replacements: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     let options = FileOptions::<()>::default().compression_method(zip::CompressionMethod::Deflated);
     let mut uncompressed = 0u64;
@@ -139,7 +141,7 @@ fn sanitize_package<R: Read + Seek>(archive: &mut ZipArchive<R>, names: &Names, 
     Ok(bytes)
 }
 
-pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<DocumentWatermarkRestoration, String> {
+fn restore_authored<R: Read + Seek>(archive: &mut ZipArchive<R>, restore_page_flow: bool) -> Result<DocumentWatermarkRestoration, String> {
     let names = Names::read(archive)?;
     let root_relations = names.xml(archive, "_rels/.rels", opc::MAX_PART_BYTES)?.map(|xml| opc::relationships(&xml)).transpose()?.unwrap_or_default();
     let mains = root_relations.iter().filter(|relation| opc::relationship_is(&relation.kind, "officeDocument")).collect::<Vec<_>>();
@@ -150,6 +152,7 @@ pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Doc
     };
     let relations = names.relationships(archive, &main)?;
     let mut source = None;
+    let mut source_part = None;
     let mut retained = 0usize;
     for relation in relations.iter().filter(|relation| opc::relationship_is(&relation.kind, "customXml") && !relation.external) {
         let part = opc::resolve_target(&main, &relation.target)?;
@@ -159,9 +162,29 @@ pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Doc
         if root == "documentWatermarks" && namespace.as_deref() == Some(contract::NAMESPACE) {
             if source.is_some() { return Err("DOCX_WATERMARK_INVALID: multiple authored watermark sources".into()); }
             source = Some(contract::Source::from_xml(&xml)?);
+            source_part = Some(part);
         }
     }
     let Some(mut source) = source else { return Ok(DocumentWatermarkRestoration::default()); };
+    let mut stale_page_flow = false;
+    if restore_page_flow && (!source.page_flows.is_empty() || !source.page_flow_dependencies.is_empty()) {
+        if let Some(mut replacements) = page_flow::restore(archive, &names, &source)? {
+            let derived = source.page_flows.iter().flat_map(|flow| flow.derived_drawing_ids.iter().map(move |id| (flow.part_name.as_str(), id.as_str())))
+                .collect::<BTreeSet<_>>();
+            let mut restored_source = source.clone();
+            restored_source.projections.retain(|projection| !derived.contains(&(projection.part_name.as_str(), projection.drawing_id.as_str())));
+            restored_source.page_flows.clear(); restored_source.page_flow_dependencies.clear();
+            let part = source_part.as_ref().ok_or("DOCX_WATERMARK_PAGE_FLOW_INVALID: verified author source part disappeared")?;
+            replacements.insert(opc::part_name_key(part)?, restored_source.to_xml()?.into_bytes());
+            let bytes = sanitize_package(archive, &names, &replacements)?;
+            let mut current = ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(|error| error.to_string())?;
+            let mut result = restore_authored(&mut current, false)?;
+            drop(current);
+            if result.sanitized_package.is_none() { result.sanitized_package = Some(bytes); }
+            return Ok(result);
+        }
+        stale_page_flow = true;
+    }
     let document_xml = names.xml(archive, &main, chart_xml::MAX_XML_BYTES)?.ok_or("DOCX_WATERMARK_INVALID: main part is missing")?;
     let document = chart_xml::parse(&document_xml)?;
     let referenced = document.descendants("headerReference").into_iter().filter(|node| node.namespace.as_deref() == Some(contract::WORD_NS))
@@ -172,7 +195,9 @@ pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Doc
         let part = opc::resolve_target(&main, &relation.target)?;
         parts.insert(part.clone()); relation_parts.insert(relation.id.as_str(), part);
     }
-    for relation in relations.iter().filter(|relation| !relation.external && ["footnotes", "endnotes"].iter().any(|kind| opc::relationship_is(&relation.kind, kind))) {
+    let has_settings_source = source.physical_layout_sources.contains_key("word/settings.xml");
+    for relation in relations.iter().filter(|relation| !relation.external && (["footnotes", "endnotes"].iter().any(|kind| opc::relationship_is(&relation.kind, kind))
+        || has_settings_source && opc::relationship_is(&relation.kind, "settings"))) {
         parts.insert(opc::resolve_target(&main, &relation.target)?);
     }
     let mut section_stories = BTreeMap::<(u32, String), String>::new();
@@ -199,7 +224,7 @@ pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Doc
         let Some(xml) = names.xml(archive, &part, chart_xml::MAX_XML_BYTES)? else { continue; };
         retained = retained.checked_add(xml.len()).filter(|value| *value <= MAX_RETAINED_BYTES).ok_or("DOCX_WATERMARK_LIMIT: native stories exceed 64 MiB")?;
         let native = chart_xml::parse(&xml)?;
-        if !["hdr", "document", "footnotes", "endnotes"].contains(&native.name.as_str()) || native.namespace.as_deref() != Some(contract::WORD_NS) { continue; }
+        if !["hdr", "document", "footnotes", "endnotes", "settings"].contains(&native.name.as_str()) || native.namespace.as_deref() != Some(contract::WORD_NS) { continue; }
         let mut ranges = Vec::new();
         drawing_ranges(&parse_xml(&xml)?, &native, &mut ranges)?;
         let relations = names.relationships(archive, &part)?;
@@ -219,6 +244,12 @@ pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Doc
         documents.insert(opc::part_name_key(&part)?, xml);
     }
     let mut stale = BTreeSet::new(); let mut matches = Vec::new();
+    if stale_page_flow {
+        stale.extend(source.author.rules.iter().filter(|rule| matches!(rule.scope, contract::Scope::Pages { .. })).map(|rule| rule.id.clone()));
+        for flow in &source.page_flows {
+            stale.extend(source.projections.iter().filter(|projection| projection.part_name == flow.part_name && flow.derived_drawing_ids.contains(&projection.drawing_id)).map(|projection| projection.rule_id.clone()));
+        }
+    }
     for proof in &source.projections {
         let candidates = drawings.iter().enumerate().filter(|(_, native)| native.id == proof.drawing_id && native.relationship == proof.relationship_id
             && native.native == proof.native_signature && native.media == proof.media_signature).collect::<Vec<_>>();
@@ -246,7 +277,7 @@ pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Doc
         let mut current_layout = Vec::new();
         for (part, xml) in &documents {
             let root = chart_xml::parse(xml)?;
-            if ["document", "footnotes", "endnotes"].contains(&root.name.as_str()) {
+            if ["document", "footnotes", "endnotes", "settings"].contains(&root.name.as_str()) {
                 let proofs = verified.iter().filter(|proof| opc::part_name_key(&proof.part_name).is_ok_and(|key| &key == part)).cloned().collect::<Vec<_>>();
                 current_layout.push(contract::layout_source_signature(&root, &proofs));
             }
@@ -329,4 +360,18 @@ pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Doc
     restoration.watermark = Some(json!({ "version": 1, "author": source.author, "sectionIndices": source.section_indices, "projections": projections, "storyLinks": story_links }));
     if !replacements.is_empty() { restoration.sanitized_package = Some(sanitize_package(archive, &names, &replacements)?); }
     Ok(restoration)
+}
+
+pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<DocumentWatermarkRestoration, String> {
+    let mut authored = restore_authored(archive, true)?;
+    let authored_rules = authored.watermark.as_ref().and_then(|value| value["author"]["rules"].as_array()).map_or(0, Vec::len);
+    let available = 256usize.saturating_sub(authored_rules);
+    let native = if let Some(bytes) = authored.sanitized_package.take() {
+        let mut current = ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(|error| error.to_string())?;
+        let native = crate::document_native_watermark::restore(&mut current, available)?;
+        drop(current);
+        authored.sanitized_package = Some(bytes);
+        native
+    } else { crate::document_native_watermark::restore(archive, available)? };
+    crate::document_native_watermark::merge(authored, native)
 }

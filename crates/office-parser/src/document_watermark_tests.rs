@@ -6,6 +6,9 @@ use office_io_common::{chart_xml, document_watermark::{self as contract, Source}
 use serde_json::{Value, json};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+#[path = "document_watermark_page_flow_tests.rs"]
+mod page_flow_tests;
+
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
 fn watermark() -> Value { json!({ "version": 1, "type": "text", "config": { "text": { "content": "作者中文😀", "fontSize": 18, "color": "#aaaaaa", "bold": false, "italic": false,
     "direction": "ltr", "x": -0.25, "y": 36.125, "repeat": true, "spacingX": 0, "spacingY": 0, "rotate": -25, "opacity": 0.25 } } }) }

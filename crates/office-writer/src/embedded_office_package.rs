@@ -39,8 +39,8 @@ pub(crate) fn write(
     }
     let data =
         serde_json::to_string(model).map_err(|error| ExportError::invalid(error.to_string()))?;
-    if data.len() > 4 * 1024 * 1024 {
-        return Err(ExportError::invalid("Embedded Office source exceeds 4 MiB."));
+    if data.len() > office_io_common::office_embed::SNAPSHOT_BYTES {
+        return Err(ExportError::invalid("Embedded Office source exceeds 16 MiB."));
     }
     let (extension, mime, program, bytes) = match model.get("kind").and_then(Value::as_str) {
         Some("workbook") => (

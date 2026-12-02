@@ -25,15 +25,22 @@ interface Pending {
   reject(error: ParserError): void
   release(): void
 }
-let worker: Worker | undefined
-let pending: Pending | undefined
-
 function parserFailure(error: unknown): ParserError {
   if (error instanceof ParserError) return error
   const data = serializeParserError(error)
   return new ParserError(data.code, data.message, [{ code: data.code, severity: 'error',
     message: data.message, details: data.details ?? undefined }])
 }
+export interface OfficeParserClient {
+  parse(file: File, options?: ImportOptions): Promise<ImportedOfficeModel>
+  dispose(): void
+}
+/** Each owner gets its own cancellable Worker. Attachment preview must never
+ * supersede the application's active import or publish into its model. */
+export function createOfficeParserClient(): OfficeParserClient {
+let worker: Worker | undefined
+let pending: Pending | undefined
+let disposed = false
 function terminate(reason: ParserError, expected?: Pending): void {
   if (expected && pending !== expected) return
   const task = pending
@@ -109,7 +116,8 @@ function ensureWorker(): Worker {
   return instance
 }
 
-export async function parseOfficeFile(file: File, options: ImportOptions = {}): Promise<ImportedOfficeModel> {
+async function parse(file: File, options: ImportOptions = {}): Promise<ImportedOfficeModel> {
+  if (disposed) throw new ParserError('DISPOSED', '解析任务所有者已释放')
   if (options.signal?.aborted) throw new ParserError('CANCELLED', '已取消解析')
   if (!Number.isSafeInteger(file.size) || file.size <= 0) throw new ParserError('EMPTY_FILE', '文件为空或大小无效')
   const timeoutMs = options.timeoutMs ?? 120_000
@@ -150,4 +158,8 @@ export async function parseOfficeFile(file: File, options: ImportOptions = {}): 
     void start()
   })
 }
-export function resetParser(): void { terminate(new ParserError('CANCELLED', '解析器已重置')) }
+return { parse, dispose() { if (!disposed) { disposed = true; terminate(new ParserError('CANCELLED', '解析任务已关闭')) } } }
+}
+let applicationParser = createOfficeParserClient()
+export function parseOfficeFile(file: File, options: ImportOptions = {}): Promise<ImportedOfficeModel> { return applicationParser.parse(file, options) }
+export function resetParser(): void { applicationParser.dispose(); applicationParser = createOfficeParserClient() }

@@ -1,9 +1,11 @@
 import type { CellScalar } from '../../domain/model'
 import type { ChartData } from './chart-engine'
 import { resolveChartType } from './chart-catalog'
+import { chartNamedSeriesStyle } from './chart-series-selector.ts'
 import { finiteChartValue } from './chart-math'
 import { chartDateSerial, chartDateDataSteps, type ChartDateAxisConfig } from './chart-date-axis'
 import { CHART_PREPARATION_CHUNK, consumeChartPreparation, type ChartComputePreparationContext } from './chart-compute-lifecycle'
+import { chartSeriesPointVisible } from './chart-record-visibility.ts'
 
 interface CategoryEntry { category: string; indexes: number[]; values: Array<number | null>; weight?: number; synthetic?: boolean }
 
@@ -11,32 +13,40 @@ interface CategoryEntry { category: string; indexes: number[]; values: Array<num
  * this implementation. The yielded values are scheduling boundaries only. */
 export function* chartComputeInputSteps(source: ChartData, chart: ChartDateAxisConfig): Generator<void, ChartData, void> {
   const data = resolveChartType(chart.type).dataShape === 'category' ? yield* aggregateCategorySteps(source, chart) : source
-  const percent = resolveChartType(chart.type).percent
-  const scales: number[] = [], totals: number[] = []
+  const groups = new Map<string, { positions: number[]; scales: number[]; totals: number[] }>(), percentGroups: Array<string | undefined> = []
+  for (const [position, series] of data.series.entries()) {
+    const named = chartNamedSeriesStyle(chart.options, series.sourceName ?? series.name), style = chart.options?.series?.[series.field]
+    const type = chart.type === 'combination' ? named?.type ?? style?.type ?? chart.options?.allSeriesStyle?.type ?? (position === 0 ? 'column' : 'line') : chart.type
+    const descriptor = resolveChartType(type), rightAxis = named?.rightAxis ?? style?.rightAxis ?? chart.options?.allSeriesStyle?.rightAxis ?? false
+    const key = descriptor.percent ? `${descriptor.family}:${rightAxis ? 'right' : 'left'}:${descriptor.threeD ? '3D' : '2D'}` : undefined
+    percentGroups.push(key)
+    if (key !== undefined) { const group = groups.get(key) ?? { positions: [], scales: [], totals: [] }; group.positions.push(position); groups.set(key, group) }
+  }
   let work = 0
-  if (percent) {
+  for (const group of groups.values()) {
     for (let row = 0; row < data.categories.length; row++) {
       let scale = 0
-      for (const series of data.series) {
-        scale = Math.max(scale, Math.abs(series.values[row] ?? 0))
+      for (const position of group.positions) {
+        scale = Math.max(scale, Math.abs(data.series[position]!.values[row] ?? 0))
         if (++work % CHART_PREPARATION_CHUNK === 0) yield
       }
       let total = 0
-      for (const series of data.series) {
-        if (scale) total += Math.abs(series.values[row] ?? 0) / scale
+      for (const position of group.positions) {
+        if (scale) total += Math.abs(data.series[position]!.values[row] ?? 0) / scale
         if (++work % CHART_PREPARATION_CHUNK === 0) yield
       }
-      scales.push(scale); totals.push(total)
+      group.scales.push(scale); group.totals.push(total)
     }
   }
   const series: ChartData['series'] = []
-  for (const input of data.series) {
+  for (const [position, input] of data.series.entries()) {
+    const key = percentGroups[position], group = key === undefined ? undefined : groups.get(key)
     const values: Array<number | null> = []
     const formattedValues: Array<string | null> | undefined = input.formattedValues ? [] : undefined
     for (let row = 0; row < input.values.length; row++) {
       const value = input.values[row]!
-      values.push(value === null ? chart.type !== 'gauge' && chart.type !== 'histogram' && chart.options?.invalidValueStrategy === 'zero' ? 0 : null
-        : percent ? totals[row] ? (value / scales[row]!) / totals[row]! * 100 : 0 : value)
+      values.push(!chartSeriesPointVisible(input, row) ? null : value === null ? chart.type !== 'gauge' && chart.type !== 'histogram' && chart.options?.invalidValueStrategy === 'zero' ? 0 : null
+        : group ? group.totals[row] ? (value / group.scales[row]!) / group.totals[row]! * 100 : 0 : value)
       if (formattedValues) formattedValues.push(Object.is(value, values[row]) ? input.formattedValues![row] ?? null : null)
       if (++work % CHART_PREPARATION_CHUNK === 0) yield
     }
@@ -146,24 +156,68 @@ function* aggregateCategorySteps(data: ChartData, chart: ChartDateAxisConfig): G
       if (++work % CHART_PREPARATION_CHUNK === 0) yield
     }
     const input = data.series[index]!
-    const xValues = input.xValues ? yield* projectCategoryCoordinatesSteps(input.xValues, entries) : undefined
-    const sizeValues = input.sizeValues ? yield* projectCategoryCoordinatesSteps(input.sizeValues, entries) : undefined
-    series.push({ ...input, values, ...(xValues ? { xValues } : {}), ...(sizeValues ? { sizeValues } : {}) })
+    const xValues = input.xValues ? yield* projectCategoryCoordinatesSteps(input.xValues, entries, input) : undefined
+    const sizeValues = input.sizeValues ? yield* projectCategoryCoordinatesSteps(input.sizeValues, entries, input) : undefined
+    const hiddenPoints = input.hiddenPoints ? new Uint8Array(Math.ceil(entries.length / 8)) : undefined
+    let anyHidden = false
+    const seriesCategories: string[] | undefined = input.categories ? [] : undefined
+    const seriesCategoryValues: CellScalar[] | undefined = input.categoryValues ? [] : undefined
+    const formattedValues: Array<string | null> | undefined = input.formattedValues ? [] : undefined
+    for (const [position, entry] of entries.entries()) {
+      const visibleIndexes: number[] = []
+      for (const row of entry.indexes) {
+        if (chartSeriesPointVisible(input, row)) visibleIndexes.push(row)
+        if (++work % CHART_PREPARATION_CHUNK === 0) yield
+      }
+      if (!visibleIndexes.length && hiddenPoints) { hiddenPoints[position >>> 3]! |= 1 << (position & 7); anyHidden = true }
+      const first = visibleIndexes[0] ?? entry.indexes[0]!
+      if (seriesCategories) {
+        let label = input.categories![first] ?? entry.category
+        for (const row of visibleIndexes) {
+          if (input.categories![row] !== label) label = entry.category
+          if (++work % CHART_PREPARATION_CHUNK === 0) yield
+        }
+        if (entry.synthetic) label = entry.category
+        seriesCategories.push(label)
+      }
+      if (seriesCategoryValues) seriesCategoryValues.push(visibleIndexes.length
+        ? yield* categorySourceValueSteps({ ...data, categoryValues: input.categoryValues }, { ...entry, indexes: visibleIndexes }, chart) : null)
+      if (formattedValues) formattedValues.push(!entry.synthetic && entry.indexes.length === 1 ? input.formattedValues![first] ?? null : null)
+      if (++work % CHART_PREPARATION_CHUNK === 0) yield
+    }
+    series.push({ ...input, values, ...(xValues ? { xValues } : {}), ...(sizeValues ? { sizeValues } : {}),
+      hiddenPoints: anyHidden ? hiddenPoints : undefined,
+      ...(seriesCategories ? { categories: seriesCategories } : {}), ...(seriesCategoryValues ? { categoryValues: seriesCategoryValues } : {}),
+      ...(formattedValues ? { formattedValues } : {}) })
+  }
+  const recordVisibility = individualRecords && data.recordVisibility ? { fieldCount: data.recordVisibility.fieldCount,
+    hidden: new Uint8Array(Math.ceil(entries.length * data.recordVisibility.fieldCount / 8)) } : undefined
+  if (recordVisibility) for (const [position, entry] of entries.entries()) for (let field = 0; field < recordVisibility.fieldCount; field++) {
+    const sourceBit = entry.indexes[0]! * recordVisibility.fieldCount + field
+    if ((data.recordVisibility!.hidden[sourceBit >>> 3]! & (1 << (sourceBit & 7))) !== 0) {
+      const bit = position * recordVisibility.fieldCount + field
+      recordVisibility.hidden[bit >>> 3]! |= 1 << (bit & 7)
+    }
+    if (++work % CHART_PREPARATION_CHUNK === 0) yield
   }
   return { categories, fields: data.fields, date1904: data.date1904, sourceCategoryFields: data.sourceCategoryFields,
     sourceValueFields: data.sourceValueFields, sourceNumericFields: data.sourceNumericFields, visibleFields: data.visibleFields,
-    ...(categoryValues ? { categoryValues } : {}), ...(individualRecords ? { records } : {}), series }
+    ...(categoryValues ? { categoryValues } : {}), ...(individualRecords ? { records } : {}), ...(recordVisibility ? { recordVisibility } : {}), series }
 }
 
 /** A merged category has one coordinate only when all contributing rows agree.
  * Synthetic Others is an aggregate label with no individual source position. */
-function* projectCategoryCoordinatesSteps(source: Array<number | null>, entries: CategoryEntry[]): Generator<void, Array<number | null>, void> {
+function* projectCategoryCoordinatesSteps(source: Array<number | null>, entries: CategoryEntry[],
+  series: { hiddenPoints?: Uint8Array }): Generator<void, Array<number | null>, void> {
   const projected: Array<number | null> = []
   let work = 0
   for (const entry of entries) {
-    let coordinate = entry.synthetic ? null : source[entry.indexes[0]!] ?? null
+    let coordinate: number | null = null, found = false
     for (const row of entry.indexes) {
-      if (!Object.is(coordinate, source[row] ?? null)) coordinate = null
+      if (chartSeriesPointVisible(series, row) && !entry.synthetic) {
+        if (!found) { coordinate = source[row] ?? null; found = true }
+        else if (!Object.is(coordinate, source[row] ?? null)) coordinate = null
+      }
       if (++work % CHART_PREPARATION_CHUNK === 0) yield
     }
     projected.push(coordinate === null ? null : finiteChartValue(coordinate, '图表聚合坐标'))

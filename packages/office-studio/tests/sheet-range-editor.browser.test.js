@@ -37,10 +37,15 @@ Object.assign(initial, applyExcelWorkbookView(initial, toExcelWorkbookView(initi
 const studio = new OfficeStudio({ workbook: initial }), api = FOffice.newAPI(studio)
 const standalone = new URLSearchParams(location.search).has('standalone')
 let base = copy(initial)
+let canceledProtection = false
+const standaloneUndo = [], standaloneRedo = []
 const view = ref(toExcelWorkbookView(initial)), dark = ref(false), variant = ref('classic'), notices = [], requests = [], emitted = [], valueChanges = []
 watch(() => studio.editor.workbook.model, model => { if (!standalone) view.value = toExcelWorkbookView(model) }, { flush: 'sync' })
 studio.events.addEvent('SheetMergeConfirmationRequested', event => requests.push(copy(event)))
 studio.events.addEvent('SheetValueChanged', event => valueChanges.push(copy(event)))
+studio.events.addEvent('BeforeCommandExecute', event => {
+  if (canceledProtection && ['sheet.command.set-range-protection', 'sheet.command.remove-range-protection', 'sheet.command.add-worksheet-protection', 'sheet.command.delete-worksheet-protection'].includes(event.id)) event.cancel = true
+})
 const current = () => standalone ? base : studio.editor.workbook.model
 window.rangeEditorFixture = {
   snapshot: () => copy(current()), notifications: () => copy(notices), requests: () => copy(requests),
@@ -50,6 +55,9 @@ window.rangeEditorFixture = {
   command: (id, ranges, extra = {}) => studio.executeCommandSync(id, { unitId: current().id, sheetId: current().sheets[0].id, ranges, ...extra }),
   apiClear: (method, address) => api.getActiveWorkbook().getActiveSheet().getRange(address)[method](),
   change: () => api.getActiveWorkbook().getActiveSheet().getRange('D3').setValue('new revision'),
+  permissions: patch => studio.setWorkbookProtectionPermissions(current().id, patch),
+  cancelProtection: value => { canceledProtection = value },
+  standaloneHistory: () => ({ undo: standaloneUndo.length, redo: standaloneRedo.length }),
   protect: () => {
     const model = copy(current()); model.sheets[0].rangeProtectionRules = [{ id: 'locked', permissionId: 'locked-p', ownerUserId: 'owner', allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView', ranges: [{ startRow: 0, endRow: 0, startCol: 0, endCol: 2 }] }]
     if (standalone) { base = model; view.value = toExcelWorkbookView(model) } else studio.editor.workbook.replace(model)
@@ -111,9 +119,11 @@ window.rangeEditorFixture = {
 }
 createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
   default: () => h(ExcelWorkbench, { modelValue: view.value, studio: standalone ? undefined : studio,
-    canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
-    'onUpdate:modelValue': value => { emitted.push(copy(value)); if (standalone) { base = applyExcelWorkbookView(base, value); view.value = value } else studio.editor.replaceWorkbookFromView(value, studio.regionalSettings.region.value) },
-    onUndo: () => api.getActiveWorkbook().undo(), onRedo: () => api.getActiveWorkbook().redo(), onNotify: value => notices.push(copy(value)),
+    canUndo: standalone ? standaloneUndo.length > 0 : studio.editor.canUndo, canRedo: standalone ? standaloneRedo.length > 0 : studio.editor.canRedo, ribbonVariant: variant.value,
+    'onUpdate:modelValue': value => { emitted.push(copy(value)); if (standalone) { standaloneUndo.push(copy(base)); standaloneRedo.length = 0; base = applyExcelWorkbookView(base, value); view.value = value } else studio.editor.replaceWorkbookFromView(value, studio.regionalSettings.region.value) },
+    onUndo: () => { if (!standalone) return api.getActiveWorkbook().undo(); const previous = standaloneUndo.pop(); if (previous) { standaloneRedo.push(copy(base)); base = previous; view.value = toExcelWorkbookView(base) } },
+    onRedo: () => { if (!standalone) return api.getActiveWorkbook().redo(); const next = standaloneRedo.pop(); if (next) { standaloneUndo.push(copy(base)); base = next; view.value = toExcelWorkbookView(base) } },
+    onNotify: value => notices.push(copy(value)),
   }),
 }) }).mount('#app')
 window.addEventListener('pagehide', () => studio.dispose(), { once: true })
@@ -160,6 +170,108 @@ async function contextClear(label, address = 'A1') {
   await page.getByRole('menuitem', { name: /^清\s*除$/ }).hover()
   await page.getByRole('menuitem', { name: label, exact: true }).click()
 }
+
+test('protection preserves two disjoint Canvas selections, edits their areas and reopens the same rule through history', async () => {
+  await select('D3')
+  const point = await page.evaluate(() => window.rangeEditorFixture.rect('F5'))
+  await page.keyboard.down('Control'); await page.mouse.click(point.x, point.y); await page.keyboard.up('Control')
+  const before = await snapshot()
+  await command('sheet.operation.open-range-protection')
+  const panel = page.getByRole('dialog', { name: '范围保护', exact: true }), range = panel.getByRole('textbox', { name: '保护应用区域', exact: true })
+  await expect(range).toHaveValue('D3:D3, F5:F5'); await range.fill('D3:D4; H8')
+  await panel.getByRole('textbox', { name: '说明', exact: true }).fill('分离范围')
+  await panel.getByRole('button', { name: '保存规则', exact: true }).click()
+  const saved = await snapshot(), rule = saved.sheets[0].rangeProtectionRules[0]
+  assert.deepEqual(rule.ranges, [{ startRow: 2, endRow: 3, startCol: 3, endCol: 3 }, { startRow: 7, endRow: 7, startCol: 7, endCol: 7 }])
+  assert.deepEqual(saved.sheets[0].cells, before.sheets[0].cells); assert.equal((await history()).undo, 1)
+  await panel.locator('.ant-modal-footer').getByRole('button', { name: /^关\s*闭$/ }).click(); await expect(grid()).toBeFocused()
+  await command('sheet.command.undo'); assert.deepEqual((await snapshot()).sheets[0].rangeProtectionRules, before.sheets[0].rangeProtectionRules)
+  await command('sheet.command.redo'); assert.deepEqual((await snapshot()).sheets[0].rangeProtectionRules, [rule])
+  await page.evaluate(value => window.rangeEditorFixture.reopen(value), JSON.stringify(saved))
+  assert.deepEqual((await snapshot()).sheets[0].rangeProtectionRules, [rule])
+})
+
+test('protection rejects overlapping areas atomically while retaining editable drafts and theme tokens', async () => {
+  await page.evaluate(() => window.rangeEditorFixture.protect()); await select('D3')
+  const before = await snapshot(), depth = await history()
+  await command('sheet.operation.open-range-protection')
+  const panel = page.getByRole('dialog', { name: '范围保护', exact: true }), range = panel.getByRole('textbox', { name: '保护应用区域', exact: true })
+  const list = panel.locator('.protection-list'), lightBorder = await list.evaluate(element => getComputedStyle(element).borderInlineEndColor)
+  await page.evaluate(() => window.rangeEditorFixture.appearance(true, 'grid'))
+  await expect.poll(() => list.evaluate(element => getComputedStyle(element).borderInlineEndColor)).not.toBe(lightBorder)
+  for (const areas of ['C1:D2', 'D3:E4, E4:F5']) {
+    await range.fill(areas); await panel.getByRole('button', { name: '保存规则', exact: true }).click()
+    await expect(panel.getByRole('alert')).toContainText('相交'); await expect(range).toHaveValue(areas)
+    assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+  }
+  await range.fill('D3'); await panel.getByRole('button', { name: '保存规则', exact: true }).click()
+  assert.equal((await snapshot()).sheets[0].rangeProtectionRules.length, 2)
+})
+
+test('protection cancellation and subsequent content or capability revisions keep drafts and reject late save events', async () => {
+  await select('D3'); await command('sheet.operation.open-range-protection')
+  const panel = page.getByRole('dialog', { name: '范围保护', exact: true }), description = panel.getByRole('textbox', { name: '说明', exact: true })
+  await description.fill('待保存草稿'); const before = await snapshot(), depth = await history()
+  await description.dispatchEvent('compositionstart')
+  await expect(panel.getByRole('button', { name: '保存规则', exact: true })).toBeDisabled()
+  await description.press('Escape'); await expect(panel).toBeVisible()
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+  await description.dispatchEvent('compositionend', { data: '待保存草稿' })
+  await page.evaluate(() => window.rangeEditorFixture.cancelProtection(true))
+  await panel.getByRole('button', { name: '保存规则', exact: true }).click()
+  await expect(panel.getByRole('alert')).toContainText('没有应用'); await expect(description).toHaveValue('待保存草稿')
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+  await page.evaluate(() => { window.rangeEditorFixture.cancelProtection(false); window.rangeEditorFixture.permissions({ createProtect: false }) })
+  await expect(panel.getByRole('button', { name: '保存规则', exact: true })).toBeDisabled()
+  await expect(description).toHaveValue('待保存草稿')
+  await panel.getByRole('button', { name: '保存规则', exact: true }).evaluate(element => element.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  assert.deepEqual((await snapshot()).sheets[0].rangeProtectionRules, before.sheets[0].rangeProtectionRules)
+  assert.equal((await history()).undo, depth.undo)
+  await panel.locator('.ant-modal-footer').getByRole('button', { name: /^关\s*闭$/ }).click(); await expect(grid()).toBeFocused()
+  await page.evaluate(() => window.rangeEditorFixture.permissions({ createProtect: true }))
+  await command('sheet.operation.open-range-protection'); await description.fill('旧版本草稿')
+  await page.evaluate(() => window.rangeEditorFixture.change())
+  await expect(description).toHaveValue('旧版本草稿'); await expect(description).toBeDisabled()
+  await expect(panel.getByRole('button', { name: '保存规则', exact: true })).toBeDisabled()
+})
+
+test('standalone protection uses the parent view and one undo callback for each rule creation and removal', async () => {
+  await page.goto(baseURL + '?standalone=1'); await select('D3')
+  const before = await snapshot(); await command('sheet.operation.open-range-protection')
+  const panel = page.getByRole('dialog', { name: '范围保护', exact: true })
+  await panel.getByRole('textbox', { name: '保护应用区域', exact: true }).fill('D3, H8')
+  await panel.getByRole('button', { name: '保存规则', exact: true }).click()
+  const saved = await snapshot(); assert.equal((await history()).emits, 1)
+  assert.deepEqual(await page.evaluate(() => window.rangeEditorFixture.standaloneHistory()), { undo: 1, redo: 0 })
+  await panel.locator('.ant-modal-footer').getByRole('button', { name: /^关\s*闭$/ }).click(); await expect(grid()).toBeFocused()
+  await command('sheet.command.undo'); assert.deepEqual((await snapshot()).sheets[0].rangeProtectionRules, before.sheets[0].rangeProtectionRules)
+  await command('sheet.command.redo'); assert.deepEqual((await snapshot()).sheets[0].rangeProtectionRules, saved.sheets[0].rangeProtectionRules)
+  const point = await page.evaluate(() => window.rangeEditorFixture.rect('D3')); await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.getByRole('menuitem', { name: '保护范围', exact: true }).hover()
+  await page.getByRole('menuitem', { name: '查看所有保护范围', exact: true }).click()
+  await panel.getByRole('button', { name: '移除所选保护规则', exact: true }).click()
+  assert.deepEqual((await snapshot()).sheets[0].rangeProtectionRules, []); assert.equal((await history()).emits, 2)
+  assert.deepEqual(await page.evaluate(() => window.rangeEditorFixture.standaloneHistory()), { undo: 2, redo: 0 })
+})
+
+test('standalone worksheet footer protection shares owner checks and the existing parent undo redo callbacks', async () => {
+  await page.goto(baseURL + '?standalone=1'); await expect(grid()).toBeVisible()
+  const before = await snapshot(), tab = page.locator('.sheet-tab[role="tab"]').first()
+  await tab.click({ button: 'right' }); await page.getByRole('menuitem', { name: '保护工作表', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: '保护工作表', exact: true })
+  await panel.getByRole('textbox', { name: '工作表保护说明', exact: true }).fill('整表规则')
+  await panel.getByRole('button', { name: '启用保护', exact: true }).click()
+  await expect(panel).toBeHidden(); await expect(grid()).toBeFocused()
+  const saved = await snapshot(), rule = saved.sheets[0].worksheetProtection
+  assert.equal(rule.description, '整表规则'); assert.equal(rule.unitType, 'worksheet')
+  assert.deepEqual(saved.sheets[0].cells, before.sheets[0].cells); assert.equal((await history()).emits, 1)
+  await command('sheet.command.undo'); assert.equal((await snapshot()).sheets[0].worksheetProtection, undefined)
+  await command('sheet.command.redo'); assert.deepEqual((await snapshot()).sheets[0].worksheetProtection, rule)
+  await tab.click({ button: 'right' }); await page.getByRole('menuitem', { name: '移除工作表保护', exact: true }).click()
+  assert.equal((await snapshot()).sheets[0].worksheetProtection, undefined); assert.equal((await history()).emits, 2)
+  assert.deepEqual(await page.evaluate(() => window.rangeEditorFixture.standaloneHistory()), { undo: 2, redo: 0 })
+  await expect(grid()).toBeFocused()
+})
 
 test('toolbar merge confirmation cancels without history and restores Canvas focus', async () => {
   await select('A1:C1'); await menu('sheet.menu.merge', '全部合并')

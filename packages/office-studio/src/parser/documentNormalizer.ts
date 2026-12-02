@@ -9,6 +9,7 @@ import { documentNumberingIndex } from './documentNumbering.ts'
 import { officeNumberingMarkerBaseline } from '../features/document/model/document-office-numbering-marker.ts'
 import { runText, sliceRuns, tableForBlock } from '../features/document/model/document-model.ts'
 import { DOCUMENT_STORY_KEYS, documentStoryDefaultStyle, documentStoryFieldCache, documentStoryTextStyle, isDocumentTextBoundary, validateDocumentStoryContent, validateDocumentStoryLocks } from '../features/document/model/document-story.ts'
+import { captureNativeWatermarkStoryBaselines } from './document-story-source-baseline.ts'
 import { storyBuffer } from '../features/document/services/story-editor.ts'
 import { validateDocumentOfficeSource } from './documentOfficeSource.ts'
 import { documentTextFieldRanges } from '../features/document/model/document-text-fields.ts'
@@ -19,9 +20,12 @@ import { projectDocumentStoryBlocks } from '../features/document/model/document-
 import { normalizeDocumentCustomXmlParts } from '../domain/document-custom-xml'
 import { normalizeNativeDocumentContentControls } from './documentContentControls'
 import { restoreNativeDocumentEmbedAnchors } from './office-embedding-interop'
+import { hydrateNativeDocumentOfficeEmbeds } from './office-native-embedding'
+import { normalizeWorkbook } from './workbookNormalizer'
 import { normalizeDocumentStructures } from './documentStructures'
 import { assertHydratedDocumentBookmarks, nativeBookmarkRetainedSource, normalizeNativeDocumentBookmarks } from './documentBookmarks'
 import { cloneModel } from '../domain/serialization'
+import { normalizeDocumentDrawingCarrierSources } from '../features/document/shapes/document-drawing-carriers'
 import { normalizeParsedDocumentSectionGeometry } from './documentSectionGeometry'
 import { parsedDocumentTextProjection, projectHiddenFieldInstructions, projectParsedDocumentFieldRanges } from './documentTextProjection'
 import { normalizeParsedDocumentNotes, parsedDocumentSectionNoteSetup, projectParsedDocumentNoteStories } from './documentNotes'
@@ -673,7 +677,6 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
     result.blocks.push(...normalizeParsedDocumentBlockGroup([raw], fallbackId, (raw, fallback) => normalizeBlock(raw, fallback, lists), fallbackId))
   }
   if (!result.blocks.length) result.blocks = createBlankDocument().blocks
-  restoreNativeDocumentEmbedAnchors(result, data.nativeEmbeddingAnchors)
   projectParsedDocumentFieldRanges(result.blocks)
   documentTextFieldRanges(result)
   const claimed = parsedDocumentBlockOwnership(result.blocks)
@@ -714,20 +717,21 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   result.wordCount = result.blocks.reduce((count, block) => count+block.runs.reduce((sum, run) => sum+run.text.length, 0), 0)
   const { customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, glossaryNumberingDefinitions, nativeBookmarks: _nativeBookmarks,
     nativeBookmarkSource: _nativeBookmarkSource, dormantStoryOwners: _dormantStoryOwners, nativeStoryOwnerSource: _nativeStoryOwnerSource, documentWatermark: _documentWatermark,
-    documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, nativeDocumentDrawings: _nativeDocumentDrawings, nativeEmbeddingAnchors: _nativeEmbeddingAnchors, ...source } = data
+    documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, documentDrawingCarrierSources: _documentDrawingCarrierSources,
+    nativeDocumentDrawings: _nativeDocumentDrawings, nativeEmbeddingAnchors: _nativeEmbeddingAnchors, ...source } = data
   const nativeGeometry = array(data.sectionLayout).map(section => record(record(section).geometry)).filter(geometry => geometry.version === 1)
   const partialGeometry = nativeGeometry.some(geometry => array(geometry.unsupportedFeatures).length)
   const documentGlossaryEntries = glossaryEntries === undefined ? undefined : normalizeGlossaryEntries(glossaryEntries, glossaryNumberingDefinitions)
   result.metadata = {
     // Real data-source parts have one authoritative owner, avoiding duplicate snapshot XML.
     source, stories, format: envelope.format, parserVersion: envelope.parserVersion,
+    ...(data.documentDrawingCarrierSources === undefined ? {} : { documentDrawingCarrierSources: normalizeDocumentDrawingCarrierSources(data.documentDrawingCarrierSources) }),
     ...(documentGlossaryEntries === undefined ? {} : { documentGlossaryEntries,
       documentGlossaryNativeIndices: documentGlossaryEntries.flatMap(entry => entry.nativeIndex === undefined ? [] : [entry.nativeIndex]) }),
     geometryStatus: nativeGeometry.length ? partialGeometry ? 'native-section-geometry-partial' : 'native-section-geometry' : data.geometryStatus,
     geometryNote: nativeGeometry.length
       ? '使用当前原生节、纸张和逐栏几何；未映射属性保留来源，尚待完整验收。'
       : 'StructuredDocument 尚未提供可核实的原生节几何；使用默认页面并保留原数据。',
-    nativeTocHydration: hydrateDocumentTocsFromNativeFields(result),
   }
   const nativeControls = normalizeNativeDocumentContentControls(result, data.nativeContentControls, {
     shapes: new Set(array(data.documentShapes).map(value => text(record(value).id)).filter(Boolean)),
@@ -749,10 +753,15 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   const structures = normalizeDocumentStructures(result)
   if (structures) result.metadata.nativeStructureSource = structures
   assertHydratedDocumentBookmarks(result)
+  result.metadata.nativeTocHydration = hydrateDocumentTocsFromNativeFields(result)
   if (data.documentWatermark !== undefined) applyImportedDocumentWatermark(result, data.documentWatermark)
   if (data.documentShapes !== undefined || data.documentCharts !== undefined || data.documentDrawingState !== undefined) applyImportedDocumentShapes(result, data.documentShapes, data.documentDrawingState, (value, shapeId) => normalizeDocument({ ...envelope,
     payload: { ...envelope.payload, data: { ...record(value), documentId: `shape-text-${shapeId}`,
       ...(data.officeSource === undefined ? {} : { officeSource: data.officeSource }), ...(data.defaultStyle === undefined ? {} : { defaultStyle: data.defaultStyle }) } } }), data.documentCharts)
   if (data.nativeDocumentDrawings !== undefined) result.metadata.nativeDocumentDrawings = JSON.parse(JSON.stringify(data.nativeDocumentDrawings))
+  // Restore after all stored stories and notes have their final editable blocks.
+  restoreNativeDocumentEmbedAnchors(result, data.nativeEmbeddingAnchors)
+  hydrateNativeDocumentOfficeEmbeds(result, child => child.model === 'spreadsheet' ? normalizeWorkbook(child) : normalizeDocument(child))
+  captureNativeWatermarkStoryBaselines(result)
   return result
 }

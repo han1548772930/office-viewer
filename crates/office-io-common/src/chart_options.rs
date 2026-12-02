@@ -100,6 +100,10 @@ pub struct Marker {
     pub size: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub border: Option<Line>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
@@ -124,6 +128,8 @@ pub struct Point {
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Series {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name_field: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
@@ -277,6 +283,8 @@ pub struct AxisTick {
 #[serde(default, rename_all = "camelCase")]
 pub struct Trendline {
     pub series_index: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_name: Option<String>,
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(flatten)]
@@ -297,6 +305,8 @@ pub struct Trendline {
 #[serde(default, rename_all = "camelCase")]
 pub struct ErrorBar {
     pub series_index: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_name: Option<String>,
     pub direction: String,
     #[serde(rename = "type")]
     pub kind: String,
@@ -472,6 +482,8 @@ pub struct Radar {
 #[serde(default, rename_all = "camelCase")]
 pub struct Area {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub smooth: Option<bool>,
 }
 
@@ -529,6 +541,8 @@ pub struct Options {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right_y_axis: Option<Axis>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_x_axis: Option<Axis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub depth_axis: Option<DepthAxis>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub trendlines: Vec<Trendline>,
@@ -558,6 +572,9 @@ impl Options {
     /// Validate every authored paint, including inactive field/name overrides.
     /// Activation and native plot-specific capabilities remain separate checks.
     pub fn validate_paints(&self) -> Result<(), String> {
+        if self.area.as_ref().and_then(|area| area.line_style.as_deref()).is_some_and(|style| !matches!(style, "line" | "smooth" | "step")) {
+            return Err("chart area line style is invalid".into());
+        }
         fn validate(color: Option<&ChartColor>, opacity: Option<f64>, pattern: Option<&Option<FillPattern>>) -> Result<(), String> {
             if let Some(color) = color { color.validate()?; }
             if opacity.is_some_and(|value| !value.is_finite() || !(0.0..=1.0).contains(&value)) { return Err("chart fill opacity must be between 0 and 1".into()); }

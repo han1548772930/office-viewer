@@ -16,7 +16,7 @@ import { chartSpecialMarkAuthorSignature, chartSpecialMarkCompatible, chartSpeci
   chartSpecialMarkPatch, deleteChartSpecialMarkDraft, resetChartSpecialMarkDraft } from './chart-special-mark-edit'
 
 export const CHART_ELEMENT_LABEL_ROTATIONS = [0, 30, 45, 60, 90] as const
-const axisLabels = { xAxis: '分类／水平轴', yAxis: '数值／垂直轴', rightYAxis: '次要数值轴' } as const
+const axisLabels = { xAxis: '分类／水平轴', yAxis: '数值／垂直轴', rightYAxis: '次要数值轴', rightXAxis: '次要水平轴' } as const
 export function chartCanvasElementCompatible(config: ChartConfig, element: ChartCanvasElement): boolean {
   return element.kind !== 'mark' || chartSpecialMarkCompatible(config, element.directEdit)
 }
@@ -31,10 +31,10 @@ export function chartCanvasElementLabel(element: ChartCanvasElement): string {
     : element.kind === 'dataPoint' ? `数据点 ${element.dataIndex + 1} · ${element.binding.sourceName}` : `数据标签 · ${element.binding.sourceName}`
 }
 function axis(config: Pick<ChartConfig, 'options' | 'xAxis' | 'yAxis'>, element: Extract<ChartCanvasElement, { axisId: unknown }>): Partial<ChartAxisOptions> | undefined {
-  return element.axisId === 'rightYAxis' ? config.options?.rightYAxis : config[element.axisId]
+  return element.axisId === 'rightYAxis' || element.axisId === 'rightXAxis' ? config.options?.[element.axisId] : config[element.axisId]
 }
 function writeAxis(config: ChartConfig, element: Extract<ChartCanvasElement, { axisId: unknown }>): Partial<ChartAxisOptions> {
-  if (element.axisId === 'rightYAxis') return (config.options ??= {}).rightYAxis ??= { scaleType: 'linear' }
+  if (element.axisId === 'rightYAxis' || element.axisId === 'rightXAxis') return (config.options ??= {})[element.axisId] ??= { scaleType: 'linear' }
   return config[element.axisId] ??= { scaleType: 'linear' }
 }
 function pointControls(element: Extract<ChartCanvasElement, { kind: 'dataPoint' }>): ChartSettingControl[] {
@@ -62,7 +62,7 @@ function pointControls(element: Extract<ChartCanvasElement, { kind: 'dataPoint' 
 export function chartCanvasElementControls(element: ChartCanvasElement, config: ChartConfig): ChartSettingControl[] {
   if (element.kind === 'mark') return chartSpecialMarkControls(element.directEdit, config)
   if (element.kind === 'axisTitle' || element.kind === 'axis' || element.kind === 'gridLine' || element.kind === 'tick') {
-    const key = element.axisId, dates = key === 'xAxis' && supportsChartDateAxis(config) && !!config.options?.mapping?.useDateAxis
+    const key = element.axisId, dates = (key === 'xAxis' || key === 'rightXAxis') && supportsChartDateAxis(config) && !!config.options?.mapping?.useDateAxis
     if (element.kind === 'gridLine' || element.kind === 'tick') {
       const group = element.kind
       const controls = chartLineControls(`${key}.${group}`, item => axis(item, element)?.[group], item => writeAxis(item, element)[group] ??= {}, element.kind === 'gridLine')
@@ -125,7 +125,7 @@ export function chartCanvasElementPatch(original: ChartRenderInput, draft: Chart
   if (element.kind === 'mark') return chartSpecialMarkPatch(original, draft, element.directEdit)
   if (chartCanvasElementAuthorSignature(original, element) === chartCanvasElementAuthorSignature(draft, element)) return {}
   if (element.kind === 'axisTitle' || element.kind === 'axis' || element.kind === 'gridLine' || element.kind === 'tick') {
-    const values = axisValues(draft, element), patch: ChartUpdatePatch = element.axisId === 'rightYAxis' ? { options: { rightYAxis: { scaleType: 'linear', ...axis(original, element), ...values } } }
+    const values = axisValues(draft, element), patch: ChartUpdatePatch = element.axisId === 'rightYAxis' || element.axisId === 'rightXAxis' ? { options: { [element.axisId]: { scaleType: 'linear', ...axis(original, element), ...values } } }
       : { [element.axisId]: { scaleType: 'linear', ...axis(original, element), ...values } }
     if (element.kind === 'axis' && element.axisId === 'xAxis' && original.options?.mapping?.useDateAxis !== draft.options?.mapping?.useDateAxis)
       patch.options = { ...patch.options, mapping: { useDateAxis: draft.options?.mapping?.useDateAxis } }

@@ -63,7 +63,7 @@ function layoutType(placement: DocumentShapePlacement): 0 | 1 | 3 | 6 {
   return placement.wrappingStyle === 'inline' ? 0 : placement.wrappingStyle === 'wrapSquare' ? 3 : placement.wrappingStyle === 'wrapTopAndBottom' ? 6 : 1
 }
 function presentation(chart: DocumentDrawingChartDTO): ChartStyleDraft {
-  return cloneModel({ type: chart.type, title: chart.title, subtitle: chart.subtitle, palette: chart.palette, options: chart.options, legend: chart.legend,
+  return cloneModel({ type: chart.type, title: chart.title, subtitle: chart.subtitle, theme: chart.theme, palette: chart.palette, options: chart.options, legend: chart.legend,
     categoryField: chart.categoryField, valueFields: chart.valueFields, seriesToCategory: chart.seriesToCategory, xAxis: chart.xAxis, yAxis: chart.yAxis })
 }
 
@@ -132,7 +132,7 @@ export class FDocumentChart extends ChartStyleFacade<DocumentDrawingChartDTO> {
   getData() { const chart = this.model(); return cloneModel(projectChartRecords(chart.data, documentChartRenderInput(chart))) }
   resolveData() { return this.getData() }
   getLayout() { const chart = this.model(), input = documentChartRenderInput(chart); return cloneModel(layoutChartData(projectChartRecords(chart.data, input), input)) }
-  getRenderCommands() { return cloneModel(drawDocumentChart(this.model())) }
+  getRenderCommands() { return cloneModel(drawDocumentChart(this.model(), {}, this.document.getChartThemeRegistry())) }
   getDescription() { const chart = this.model(); return describeChartConfiguration(chart, { id: this.getId(), fields: Object.fromEntries(chart.data.fields.map((name, index) => [index, name])) }) }
   toBuilder(type: ChartType = this.getType()): DocumentChartBuilder { return new DocumentChartBuilder(type, this.getInfo()) }
   async update(info: ChartStylePatch | DocumentChartInfo): Promise<this> {

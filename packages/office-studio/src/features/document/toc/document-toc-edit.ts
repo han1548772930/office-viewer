@@ -1,12 +1,28 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { transformDocumentCommentAnchorsForParagraphEdits, type DocumentCommentParagraphEdit } from '../comments/document-comment-anchors'
-import { blockAtPoint, createParagraph, runText, textTargets, type DocumentPoint, type DocumentSelection } from '../model/document-model'
+import { blockAtPoint, runText, textTargets, type DocumentPoint, type DocumentSelection } from '../model/document-model'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { documentDefaultStyle } from '../model/document-default-style'
 import { replaceDocumentRunRange } from '../model/document-run-range'
 import { documentTextFieldParagraphs, documentTextFieldRanges, documentTextFieldRangesForMutation, documentTextFields, setDocumentTextFields, type DocumentTextField, type DocumentTextFieldParagraph } from '../model/document-text-fields'
 import { assertContentControlBlockRemovable, transformContentControlsForBlockEdit, validateDocumentContentControlRanges } from '../services/content-controls'
+import { finalizeDocumentContentControlHostResources } from '../services/content-control-host-resources'
+import { reconcileDocumentBookmarkStructures } from '../services/document-bookmark-structures'
+import { reconcileDocumentEmbeddedEdits } from '../services/document-embedded-edits'
+import { reconcileDocumentShapesAfterTextEdit } from '../shapes/document-shape-anchors'
+import { reconcileDocumentChartsAfterTextEdit } from '../charts/document-chart-model'
+import { reconcileDocumentDrawingOwners } from '../shapes/document-drawing-state'
+import { transformDocumentTocBookmarks } from './document-toc-bookmarks'
+import { documentTocPageResultField } from './document-toc-instructions'
+import { documentBlockHostId, documentStoredBlockHosts } from '../model/document-block-host'
+import { documentBookmarkMetadata } from '../model/document-bookmark-anchors'
+import { replaceDocumentTocParagraphs } from './document-toc-structure'
+import { documentBlockChildContainers, visitDocumentBlocks } from '../model/document-structural-blocks'
+import { remapDocumentNoteBoundaryParagraph } from '../model/document-note-boundary-edit'
+import { assertDocumentNoteReferenceBoundaryRank } from '../model/document-note-boundary'
+import { documentFieldInstructionPacket, mapDocumentFieldInstructionPacket, validateDocumentFieldInstructionRange,
+  withDocumentFieldInstructionPacket, type DocumentFieldInstructionAnchor } from '../model/document-field-instruction-packet'
 
 function fieldSource(field: DocumentTextField): Record<string, unknown> {
   const source = field.metadata?.source
@@ -57,6 +73,8 @@ export function reconcileDocumentTocFieldParents(previous: DocumentModel, candid
 }
 
 export interface DocumentTocMutationPlan {
+  /** Structural edits include notes, their story anchors and other owned resources. */
+  model?: DocumentModel
   blocks: DocumentModel['blocks']
   contentControls?: DocumentModel['contentControls']
   comments?: DocumentModel['comments']
@@ -66,16 +84,31 @@ export interface DocumentTocMutationPlan {
   updatablePageFields?: number
 }
 
-/** Field/control definitions share entity ACLs with their other public commands. */
+export function documentTocMutationModel(before: DocumentModel, plan: DocumentTocMutationPlan): DocumentModel {
+  return plan.model ?? { ...before, blocks: plan.blocks,
+    ...(Object.hasOwn(plan, 'contentControls') ? { contentControls: plan.contentControls } : {}),
+    ...(Object.hasOwn(plan, 'comments') ? { comments: plan.comments } : {}) }
+}
+
+/** Field, control and bookmark definitions share entity ACLs with their other public commands. */
 export function documentTocMutationEntityIds(before: DocumentModel, plan: DocumentTocMutationPlan): string[] {
-  const after: DocumentModel = { ...before, blocks: plan.blocks, contentControls: plan.contentControls, comments: plan.comments }
+  const after = documentTocMutationModel(before, plan)
   const previous = new Map<string, unknown>(), next = new Map<string, unknown>()
-  for (const range of documentTextFieldRanges(before)) previous.set(range.field.id, { blockId: range.block.id, field: range.field })
-  for (const range of documentTextFieldRanges(after)) next.set(range.field.id, { blockId: range.block.id, field: range.field })
+  const fields = (model: DocumentModel, output: typeof previous) => {
+    for (const range of documentTextFieldRanges(model)) output.set(range.field.id, { blockId: range.block.id, field: range.field })
+    for (const owner of documentStoredBlockHosts(model)) for (const range of documentTextFieldRanges({ blocks: owner.blocks })) {
+      output.set(range.field.id, { host: documentBlockHostId(owner.host), blockId: range.block.id, field: range.field })
+    }
+  }
+  fields(before, previous); fields(after, next)
   const changed = new Set([...new Set([...previous.keys(), ...next.keys()])].filter(id => JSON.stringify(previous.get(id)) !== JSON.stringify(next.get(id))))
   previous.clear(); next.clear()
   for (const control of before.contentControls ?? []) previous.set(control.id, control)
   for (const control of after.contentControls ?? []) next.set(control.id, control)
+  for (const id of new Set([...previous.keys(), ...next.keys()])) if (JSON.stringify(previous.get(id)) !== JSON.stringify(next.get(id))) changed.add(id)
+  previous.clear(); next.clear()
+  for (const bookmark of documentBookmarkMetadata(before.metadata)) previous.set(bookmark.id, bookmark)
+  for (const bookmark of documentBookmarkMetadata(after.metadata)) next.set(bookmark.id, bookmark)
   for (const id of new Set([...previous.keys(), ...next.keys()])) if (JSON.stringify(previous.get(id)) !== JSON.stringify(next.get(id))) changed.add(id)
   return [...changed]
 }
@@ -93,9 +126,9 @@ function textEdit(before: string, after: string, blockId: string): DocumentComme
 /** Heading text and PAGEREF results have separate anchors and formatting. */
 function paragraphEdits(before: DocumentBlock, after: DocumentBlock): DocumentCommentParagraphEdit[] {
   const oldText = runText(before.runs), newText = runText(after.runs)
-  const oldPages = documentTextFields(before).filter(field => field.field.toUpperCase() === 'PAGEREF' && !field.endBlockId)
+  const oldPages = documentTextFields(before).filter(field => documentTocPageResultField(field) && !field.endBlockId)
   const oldPage = oldPages.length === 1 ? oldPages[0] : undefined
-  const newPages = documentTextFields(after).filter(field => field.field.toUpperCase() === 'PAGEREF' && !field.endBlockId)
+  const newPages = documentTextFields(after).filter(field => documentTocPageResultField(field) && !field.endBlockId)
   const newPage = oldPage && newPages.length === 1 && newPages[0]!.id === oldPage.id ? newPages[0] : undefined
   if (!oldPage || !newPage) return [textEdit(oldText, newText, before.id)]
   const prefix = textEdit(oldText.slice(0, oldPage.startOffset), newText.slice(0, newPage.startOffset), before.id)
@@ -154,10 +187,6 @@ export function prepareDocumentTocBlockMutation(
 ): DocumentTocMutationPlan {
   if (typeof timestamp !== 'number' || !Number.isFinite(new Date(timestamp).getTime())) throw new TypeError('目录更新时间无效。')
   if (!sourceBlocks.length) throw new RangeError('目录变更缺少源段落。')
-  const firstIndex = model.blocks.findIndex(block => block.id === sourceBlocks[0]!.id)
-  if (firstIndex < 0 || sourceBlocks.some((block, index) => model.blocks[firstIndex + index]?.id !== block.id)) {
-    throw new RangeError('目录段落已经不连续，请重新定位目录。')
-  }
   if (selection) for (const point of [selection.anchor, selection.focus]) {
     const block = blockAtPoint(model, point)
     if (!block || !isDocumentTextBoundary(runText(block.runs), point.offset)) throw new RangeError('目录变更选区的 UTF-16 位置无效。')
@@ -166,7 +195,8 @@ export function prepareDocumentTocBlockMutation(
   const sourceIds = new Set(sourceBlocks.map(block => block.id))
   const first = source.find(paragraph => paragraph.block.id === sourceBlocks[0]!.id)
   const last = source.find(paragraph => paragraph.block.id === sourceBlocks.at(-1)!.id)
-  if (!first || !last || sourceBlocks.some(block => !source.some(paragraph => paragraph.block.id === block.id))) {
+  const firstIndex = first && source.indexOf(first)
+  if (!first || !last || firstIndex === undefined || sourceBlocks.some((block, index) => source[firstIndex + index]?.block.id !== block.id)) {
     throw new RangeError('目录只能替换连续的文本段落。')
   }
   const deleting = replacementBlocks.length === 0
@@ -175,13 +205,11 @@ export function prepareDocumentTocBlockMutation(
   let start = first.absoluteStart, end = last.absoluteEnd
   if (deleting && next) end = next.absoluteStart
   else if (deleting && previous) start = previous.absoluteEnd
-  const candidate: DocumentModel = { ...model, blocks: cloneModel(model.blocks),
-    contentControls: model.contentControls && cloneModel(model.contentControls), comments: model.comments && cloneModel(model.comments) }
+  const candidate = cloneModel(model)
   // Source endpoints remain authoritative until all ranges have been projected.
   for (const paragraph of documentTextFieldParagraphs(candidate)) if (paragraph.block.metadata.documentTextFields !== undefined) setDocumentTextFields(paragraph.block, [])
   const replacement = cloneModel([...replacementBlocks])
-  candidate.blocks.splice(firstIndex, sourceBlocks.length, ...replacement)
-  if (!documentTextFieldParagraphs(candidate).length) candidate.blocks.splice(firstIndex, 0, createParagraph())
+  replaceDocumentTocParagraphs(candidate, sourceBlocks.map(block => block.id), replacement)
   const destination = documentTextFieldParagraphs(candidate), byId = new Map(destination.map(paragraph => [paragraph.block.id, paragraph]))
   const resultStart = replacement.find(block => documentTextFields(block).some(field => field.field.toUpperCase() === 'TOC')) ?? replacement[0]
   const boundary = resultStart ? byId.get(resultStart.id) : next ? byId.get(next.block.id) : previous ? byId.get(previous.block.id) : destination[0]
@@ -212,38 +240,102 @@ export function prepareDocumentTocBlockMutation(
   validateDocumentContentControlRanges(candidate)
   transformDocumentCommentAnchorsForParagraphEdits(candidate, source, destination, edits, timestamp)
   const plans = new Map(destination.map(paragraph => [paragraph.block.id, [...documentTextFields(paragraph.block)] as DocumentTextField[]]))
-  const text = replacement.map(block => runText(block.runs)).join('\n')
+  // Empty table/column hosts introduce real paragraph separators. Measure the
+  // final flattened text delta instead of assuming replacement.join('\n').
+  const textDelta = destination.at(-1)!.absoluteEnd - source.at(-1)!.absoluteEnd
+  const insertedLength = end - start + textDelta
+  if (insertedLength < 0) throw new RangeError('目录结构变更的正文长度无法映射。')
+  const noteTargets = destination.map(paragraph => ({ ...paragraph, id: paragraph.block.id }))
+  const sourceById = new Map(source.map(paragraph => [paragraph.block.id, paragraph]))
   for (const range of ranges) {
     const contained = range.absoluteStart >= start && range.absoluteEnd <= end
       && (deleting || range.absoluteStart > start || range.absoluteEnd < end || sourceIds.has(range.block.id) && range.absoluteStart === range.absoluteEnd)
     if (replacedFieldIds.has(range.field.id) || contained) continue
-    const mapped = fieldRangeAfterReplacement(range.absoluteStart, range.absoluteEnd, start, end, text.length)
+    const mapped = fieldRangeAfterReplacement(range.absoluteStart, range.absoluteEnd, start, end, insertedLength)
     const owner = paragraphAt(destination, mapped.start), tail = paragraphAt(destination, mapped.end)
-    const { endBlockId: _endBlockId, ...field } = range.field
-    plans.get(owner.block.id)!.push({ ...cloneModel(field), startOffset: mapped.start - owner.absoluteStart, endOffset: mapped.end - tail.absoluteStart,
-      ...(owner.block.id === tail.block.id ? {} : { endBlockId: tail.block.id }) })
+    const from = remapDocumentNoteBoundaryParagraph(range.startParagraph.noteReferences, range.field.startOffset,
+      range.field.startNoteReferenceCount, noteTargets, { paragraph: noteTargets.find(paragraph => paragraph.id === owner.block.id)!, offset: mapped.start - owner.absoluteStart })
+    const to = remapDocumentNoteBoundaryParagraph(range.endParagraph.noteReferences, range.field.endOffset,
+      range.field.endNoteReferenceCount, noteTargets, { paragraph: noteTargets.find(paragraph => paragraph.id === tail.block.id)!, offset: mapped.end - tail.absoluteStart })
+    let metadata = range.field.metadata
+    const packet = documentFieldInstructionPacket(metadata)
+    if (packet) {
+      const result: DocumentFieldInstructionAnchor = { blockId: from.paragraph.id, offset: from.offset,
+        noteReferenceCount: assertDocumentNoteReferenceBoundaryRank(from.paragraph.noteReferences, from.offset, from.rank) }
+      const mapAnchor = (anchor: DocumentFieldInstructionAnchor): DocumentFieldInstructionAnchor => {
+        if (anchor.blockId === range.block.id && anchor.offset === range.field.startOffset && anchor.noteReferenceCount === range.startNoteReferenceCount) return result
+        const original = sourceById.get(anchor.blockId)
+        if (!original) throw new RangeError('目录变更的原生指令来源锚点已不存在。')
+        const position = original.absoluteStart + anchor.offset
+        const point = fieldRangeAfterReplacement(position, position, start, end, insertedLength).start
+        const fallback = paragraphAt(destination, point)
+        const moved = remapDocumentNoteBoundaryParagraph(original.noteReferences, anchor.offset, anchor.noteReferenceCount, noteTargets,
+          { paragraph: noteTargets.find(paragraph => paragraph.id === fallback.block.id)!, offset: point - fallback.absoluteStart })
+        return { blockId: moved.paragraph.id, offset: moved.offset,
+          noteReferenceCount: assertDocumentNoteReferenceBoundaryRank(moved.paragraph.noteReferences, moved.offset, moved.rank) }
+      }
+      let next = mapDocumentFieldInstructionPacket(packet, mapAnchor)
+      try { validateDocumentFieldInstructionRange(next, result, byId, destination) }
+      catch (error) {
+        if (!(error instanceof RangeError)) throw error
+        next = mapDocumentFieldInstructionPacket(packet, () => result)
+      }
+      metadata = withDocumentFieldInstructionPacket(metadata, next)
+    }
+    const { endBlockId: _endBlockId, startNoteReferenceCount: _startRank, endNoteReferenceCount: _endRank, ...field } = range.field
+    plans.get(from.paragraph.id)!.push({ ...cloneModel(field), ...(metadata === undefined ? {} : { metadata }), startOffset: from.offset, endOffset: to.offset,
+      ...(from.rank === undefined ? {} : { startNoteReferenceCount: from.rank }), ...(to.rank === undefined ? {} : { endNoteReferenceCount: to.rank }),
+      ...(from.paragraph.id === to.paragraph.id ? {} : { endBlockId: to.paragraph.id }) })
   }
   for (const paragraph of destination) setDocumentTextFields(paragraph.block, plans.get(paragraph.block.id)!, paragraph.text)
   reconcileDocumentTocFieldParents(model, candidate)
   documentTextFieldRanges(candidate)
-  const nextSelection = selection && { anchor: mapSelectionPoint(candidate, selection.anchor, edits, byId), focus: mapSelectionPoint(candidate, selection.focus, edits, byId) }
-  return { blocks: candidate.blocks, contentControls: candidate.contentControls, comments: candidate.comments,
-    changed: JSON.stringify(candidate.blocks) !== JSON.stringify(model.blocks) || JSON.stringify(candidate.contentControls) !== JSON.stringify(model.contentControls)
-      || JSON.stringify(candidate.comments) !== JSON.stringify(model.comments), ...(nextSelection ? { selection: nextSelection } : {}) }
+  transformDocumentTocBookmarks(candidate, source, destination, edits)
+  let nextSelection = selection && { anchor: mapSelectionPoint(candidate, selection.anchor, edits, byId), focus: mapSelectionPoint(candidate, selection.focus, edits, byId) }
+  const selectionBlocks = new Map(nextSelection ? [nextSelection.anchor, nextSelection.focus].map(point => {
+    const block = blockAtPoint(candidate, point)!
+    return [block.id, cloneModel(block)] as const
+  }) : [])
+  finalizeDocumentContentControlHostResources(model, candidate)
+  if (model.shapes?.length || candidate.shapes?.length) reconcileDocumentShapesAfterTextEdit(model, candidate)
+  if (model.charts?.length || candidate.charts?.length) reconcileDocumentChartsAfterTextEdit(model, candidate)
+  reconcileDocumentDrawingOwners(model, candidate)
+  reconcileDocumentEmbeddedEdits(model, candidate)
+  reconcileDocumentBookmarkStructures(model, candidate)
+  validateDocumentContentControlRanges(candidate)
+  documentTextFieldRanges(candidate)
+  if (nextSelection) {
+    const current = new Map(documentTextFieldParagraphs(candidate).map(paragraph => [paragraph.block.id, paragraph]))
+    const resourceEdits = new Map([...selectionBlocks].flatMap(([id, block]) => {
+      const target = current.get(id)
+      return target && runText(block.runs) !== target.text ? [[id, paragraphEdits(block, target.block)] as const] : []
+    }))
+    nextSelection = { anchor: mapSelectionPoint(candidate, nextSelection.anchor, resourceEdits, current), focus: mapSelectionPoint(candidate, nextSelection.focus, resourceEdits, current) }
+  }
+  return { model: candidate, blocks: candidate.blocks, contentControls: candidate.contentControls, comments: candidate.comments,
+    changed: JSON.stringify(candidate) !== JSON.stringify(model), ...(nextSelection ? { selection: nextSelection } : {}) }
 }
 
 /** Preserve unchanged objects while publishing an already validated structural candidate. */
 export function applyDocumentTocMutation(model: DocumentModel, plan: DocumentTocMutationPlan): void {
   if (!plan.changed) return
-  const current = new Map(model.blocks.map(block => [block.id, block]))
-  const blocks = plan.blocks.map(next => {
+  const current = new Map<string, DocumentBlock>()
+  visitDocumentBlocks(model.blocks, block => current.set(block.id, block))
+  const merge = (next: DocumentBlock): DocumentBlock => {
+    for (const content of documentBlockChildContainers(next)) for (let index = 0; index < content.length; index++) content[index] = merge(content[index]!)
     const block = current.get(next.id)
     if (!block) return next
     for (const key of Object.keys(block)) if (!Object.hasOwn(next, key)) Reflect.deleteProperty(block, key)
     for (const [key, value] of Object.entries(next)) if (JSON.stringify(Reflect.get(block, key)) !== JSON.stringify(value)) Reflect.set(block, key, value)
     return block
-  })
+  }
+  const blocks = plan.blocks.map(merge)
   if (blocks.length !== model.blocks.length || blocks.some((block, index) => block !== model.blocks[index])) model.blocks = blocks
+  if (plan.model) {
+    for (const key of Object.keys(model)) if (key !== 'blocks' && !Object.hasOwn(plan.model, key)) Reflect.deleteProperty(model, key)
+    for (const [key, value] of Object.entries(plan.model)) if (key !== 'blocks' && JSON.stringify(Reflect.get(model, key)) !== JSON.stringify(value)) Reflect.set(model, key, value)
+    return
+  }
   if (JSON.stringify(model.contentControls) !== JSON.stringify(plan.contentControls)) model.contentControls = plan.contentControls
   if (JSON.stringify(model.comments) !== JSON.stringify(plan.comments)) model.comments = plan.comments
 }

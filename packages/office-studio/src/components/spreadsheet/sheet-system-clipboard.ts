@@ -12,10 +12,41 @@ export interface SheetSystemClipboard {
   canRead?(): boolean
   read(): Promise<SheetSystemClipboardContent | undefined>
   write(content: { plain: string; html: string; image?: SheetImageResource }, options?: SheetImageClipboardEncodingOptions): Promise<boolean>
+  /** Keep native user activation while Worker-generated text/HTML is pending. */
+  writePending?(content: Promise<{ plain: string; html: string }>, options?: SheetImageClipboardEncodingOptions): Promise<boolean>
 }
 
 /** Browser I/O stays outside the model planner. Undefined means no reader, rather than an empty clipboard. */
 export const sheetSystemClipboard: SheetSystemClipboard = {
+  async writePending(content, options = {}) {
+    // A browser may reject write() before consuming either MIME promise. Keep
+    // both promises observed while preserving their rejection for ClipboardItem.
+    void content.catch(() => {})
+    const current = () => !options.signal?.aborted && options.current?.() !== false
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard
+    if (!current()) return false
+    if (typeof clipboard?.write === 'function' && typeof ClipboardItem !== 'undefined') {
+      const blob = (type: 'text/plain' | 'text/html') => content.then(value => {
+        if (!current()) throw new DOMException('剪贴板任务已取消。', 'AbortError')
+        return new Blob([type === 'text/plain' ? value.plain : value.html], { type })
+      })
+      const plain = blob('text/plain'), html = blob('text/html')
+      void plain.catch(() => {}); void html.catch(() => {})
+      try {
+        await clipboard.write([new ClipboardItem({ 'text/plain': plain, 'text/html': html })])
+        return current()
+      } catch (error) {
+        if (!current()) return false
+        if (typeof clipboard.writeText !== 'function') throw error
+        const value = await content
+        if (!current()) return false
+        await clipboard.writeText(value.plain)
+        return current()
+      }
+    }
+    const value = await content
+    return current() ? sheetSystemClipboard.write(value, options) : false
+  },
   canRead() {
     const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard
     return typeof clipboard?.read === 'function' || typeof clipboard?.readText === 'function'

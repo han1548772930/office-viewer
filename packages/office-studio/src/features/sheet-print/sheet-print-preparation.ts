@@ -13,7 +13,8 @@ import { readSheetImageResources, decodeSheetImageSource } from '../sheet-images
 import { sheetImageRenderResourceKey } from '../sheet-images/sheet-image-render-cache.ts'
 import { sheetImageGeometryRange } from '../sheet-images/sheet-image-layout.ts'
 import { chartRenderCommands } from '../charts/chart-engine.ts'
-import { ChartStatisticsService, assertChartReadPermission } from '../charts/services/chart-statistics-service.ts'
+import type { ChartThemeRegistry } from '../charts/chart-theme-registry.ts'
+import { ChartStatisticsService, prepareChartReadPermissionGuard, type ChartReadPermissionGuard } from '../charts/services/chart-statistics-service.ts'
 import { chartDrawingWorldBounds } from '../charts/chart-drawing-affine.ts'
 import { assertSlicerSourceReadPermission } from '../slicer/slicer-permissions.ts'
 import { SlicerMemberQueryService, type SlicerDisplayMember } from '../slicer/slicer-member-query.ts'
@@ -36,16 +37,22 @@ import { createSheetDrawingScene } from '../sheet-drawings/sheet-drawing-host.ts
 import { effectiveSheetDrawingProperties } from '../sheet-drawings/sheet-drawing-properties.ts'
 import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
 import { effectiveFormulaImage, formulaImageCellId } from '../formula/formula-presentation.ts'
+import { readOfficeOleResource } from '../attachments/office-ole-resource'
+import { readOfficeOleOccurrence } from '../../domain/office-ole-attachment'
 
 export interface SheetPrintPreparationOptions extends SheetPrintTaskOptions {
   activeSheetId?: string; selections?: readonly SheetPrintSelection[]; userId?: string; user?: SheetWatermarkUser; locale?: string; modelRevision?: number
   chartStatisticsService?: ChartStatisticsService; slicerMemberQueryService?: SlicerMemberQueryService
+  chartThemes?: ChartThemeRegistry
   assertPrintTargets?(targets: SheetPrintPlan['targets']): void
 }
 export interface PreparedSheetPrint extends SheetPrintSceneResources { readonly estimatedWorkingBytes: number; dispose(): void }
 const intersects = (a: CellRange, b: CellRange) => a.startRow <= b.endRow && a.endRow >= b.startRow && a.startCol <= b.endCol && a.endCol >= b.startCol
 const resourceKey = sheetImageRenderResourceKey
 export async function prepareSheetPrint(workbook: WorkbookModel, settings: SheetPrintSettings, options: SheetPrintPreparationOptions = {}): Promise<PreparedSheetPrint> {
+  const chartThemeRevision = options.chartThemes?.revision.value
+  const sourceCurrent = options.current
+  options = { ...options, current: () => (!sourceCurrent || sourceCurrent()) && options.chartThemes?.revision.value === chartThemeRevision }
   assertSheetPrintTask(options)
   const maximum = options.maxWorkingBytes ?? 256 * 1024 * 1024
   if (!Number.isSafeInteger(maximum) || maximum < 1024 * 1024) throw new SheetPrintError('SHEET_PRINT_LIMIT', '打印工作内存预算无效或过小。')
@@ -60,7 +67,11 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
   options.signal?.addEventListener('abort', abortMedia, { once: true })
   if (options.signal?.aborted) abortMedia()
   const current = () => !disposed && !options.signal?.aborted && (!options.current || options.current())
-  const task = { ...options, signal: mediaController.signal, current }, assertCurrent = () => assertSheetPrintTask(task)
+  const chartReadGuards: ChartReadPermissionGuard[] = []
+  const task = { ...options, signal: mediaController.signal, current }, assertCurrent = () => {
+    assertSheetPrintTask(task)
+    for (const guard of chartReadGuards) guard.assertAllowed()
+  }
   const canRead = (sheetId: string, ranges: CellRange[]) => {
     const sheet = workbook.sheets.find(sheet => sheet.id === sheetId)
     return !!sheet && canViewWorksheetProtection(sheet, userId) && canViewProtectedRanges(sheet, ranges, userId)
@@ -84,6 +95,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     disposed = true; for (const image of ownedImages) image.src = ''; ownedImages.clear(); sources.clear()
     for (const tile of tiles.values()) tile.canvas.width = tile.canvas.height = 1; tiles.clear(); pageTiles.clear(); overlays.clear()
     for (const canvas of shapeCanvases) canvas.width = canvas.height = 1; shapeCanvases.clear()
+    chartReadGuards.length = 0
     localCharts?.dispose(); localSlicers?.dispose(); localClient?.dispose()
   }
   try {
@@ -118,8 +130,8 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
           if (data?.text) for (const run of data.text.runs?.length ? data.text.runs : [data.text]) fonts.add(`${(run.italic ?? data.text.italic) ? 'italic ' : ''}${(run.bold ?? data.text.bold) ? 'bold ' : ''}${run.fontSize ?? data.text.fontSize ?? 14}px ${run.fontFamily ?? data.text.fontFamily ?? 'Arial'}`)
           for (const child of Object.values(data?.smartArt?.presentationShapes ?? {})) collectFonts(child.data)
         }
-        collectFonts(shape.shapeData)
-        for (const resource of sheetShapePictureResources([shape])) media.set(resourceKey(resource), resource)
+        if (readOfficeOleOccurrence(shape.metadata)) fonts.add('12px Arial')
+        else { collectFonts(shape.shapeData); for (const resource of sheetShapePictureResources([shape])) media.set(resourceKey(resource), resource) }
       }
       for (const image of sheet.sheet.images ?? []) {
         if (!drawingVisible(sheetId,{kind:'image',id:image.id})) continue
@@ -146,7 +158,8 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     }
     for (const { sheetId, shape } of shapes) {
       const model = workbook.sheets.find(sheet => sheet.id === sheetId)!, axes = sheetClipboardObjectAxes(workbook, model), projected = (model.shapes ?? []).map(shape => ({ ...shape, geometry: sheetShapeDrawingGeometry(shape, axes) }))
-      const rendered = prepareSheetPrintShape(shape, maximum - residentBytes, { imageSource: resource => sources.get(resourceKey(resource)), connectors: { shapes: projected } }); shapeCanvases.add(rendered.canvas); residentBytes += rendered.bytes
+      const occurrence = readOfficeOleOccurrence(shape.metadata), oleFile = occurrence?.attachmentId ? readOfficeOleResource(workbook).files[occurrence.attachmentId] : undefined
+      const rendered = prepareSheetPrintShape(shape, maximum - residentBytes, { oleFile, imageSource: resource => sources.get(resourceKey(resource)), connectors: { shapes: projected } }); shapeCanvases.add(rendered.canvas); residentBytes += rendered.bytes
       overlays.set(sheetId, [...overlays.get(sheetId) ?? [], rendered.command]); await yieldSheetPrint(task)
     }
     for (const chart of workbook.charts ?? []) {
@@ -156,11 +169,18 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - GRID_HEADER_HEIGHT)), startCol: sheet.geometry.columns.locate(Math.max(0, bounds.left - GRID_HEADER_WIDTH)),
         endCol: sheet.geometry.columns.locate(Math.max(0, bounds.left + bounds.width - GRID_HEADER_WIDTH)) }
       if (!selected(chart.sheetId, range)) continue
-      assertRead(chart.sheetId, range); assertChartReadPermission(workbook, chart, userId)
+      assertRead(chart.sheetId, range)
+      const guard = await prepareChartReadPermissionGuard(workbook, chart, userId, { signal: mediaController.signal,
+        assertCurrent: () => assertSheetPrintTask(task), memoryBudgetBytes: Math.max(1, maximum - residentBytes) })
+      budget(guard.estimatedBytes)
+      chartReadGuards.push(guard)
       const computed = await charts().request(workbook, chart, { documentId: workbook.id!, modelRevision: options.modelRevision ?? 0, userId,
-        signal: options.signal, assertCurrent, memoryBudgetBytes: Math.max(1, maximum - residentBytes), priority: 'interactive' }).promise
+        signal: options.signal, assertCurrent, nativeSourceTrace: guard.nativeSourceTrace,
+        memoryBudgetBytes: Math.max(1, maximum - residentBytes), priority: 'interactive' }).promise
+      assertCurrent()
       budget(computed.estimatedCacheBytes); residentBytes += computed.estimatedCacheBytes
-      const local = { ...chart, position: { x: 0, y: 0 }, drawingGeometry: undefined }, raw = chartRenderCommands(workbook, local, computed.statistics), geometry = chart.drawingGeometry,
+      const local = { ...chart, position: { x: 0, y: 0 }, drawingGeometry: undefined }, presentation = options.chartThemes?.resolve(local),
+        raw = chartRenderCommands(workbook, presentation?.chart ?? local, computed.statistics, presentation?.theme), geometry = chart.drawingGeometry,
         matrix = geometry ? { a: geometry.matrix.a * geometry.width / chart.size.width, b: geometry.matrix.b * geometry.width / chart.size.width,
           c: geometry.matrix.c * geometry.height / chart.size.height, d: geometry.matrix.d * geometry.height / chart.size.height, e: geometry.matrix.e + GRID_HEADER_WIDTH, f: geometry.matrix.f + GRID_HEADER_HEIGHT }
           : { a: 1, b: 0, c: 0, d: 1, e: chart.position.x, f: chart.position.y }

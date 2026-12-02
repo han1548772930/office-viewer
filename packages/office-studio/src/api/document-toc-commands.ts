@@ -2,7 +2,7 @@ import type { OfficeStudio } from './office-studio'
 import { assertDocumentEditorCommandRequest, type DocumentEditorCommandRequest, type DocumentEditorCommandResult } from './document-editor-commands'
 import { cloneDocumentSelection } from '../features/document/model/document-table-selection'
 import type { DocumentTocInsertionRequest } from '../features/document/toc/document-toc-command'
-import { documentTocPageNumbers } from '../features/document/toc/document-toc'
+import { documentTocPageLocations, documentTocPageNumbers } from '../features/document/toc/document-toc'
 import { captureDocumentTocLayoutOwner, documentTocLayoutOwnerCurrent, documentTocLayoutSnapshotCurrent, waitForDocumentTocLayout } from './document-toc-layout'
 import { scheduleDocumentTocPagination } from './document-toc-pagination'
 
@@ -39,8 +39,8 @@ export function registerDocumentTocInsertCommand(api: OfficeStudio, commit: (req
       unitId, selection: cloneDocumentSelection(session.location.selection), selectionHost: null,
       command: { id: DOCUMENT_TOC_INSERT_COMMAND, levels: input.levels, minimumLevel: input.minimumLevel,
         showPageNumbers: input.showPageNumbers, rightAlignPageNumbers: input.rightAlignPageNumbers,
-        tabLeader: input.tabLeader, format: input.format, title: input.title, pageNumbers: input.pageNumbers,
-        hiddenPageNumberLevels: input.hiddenPageNumberLevels, pageNumberSeparator: input.pageNumberSeparator },
+        tabLeader: input.tabLeader, format: input.format, title: input.title, pageNumbers: input.pageNumbers, pageLocations: input.pageLocations,
+        hiddenPageNumberLevels: input.hiddenPageNumberLevels, pageNumberSeparator: input.pageNumberSeparator, sources: input.sources },
       expectedRevision: input.expectedRevision === undefined ? revision : input.expectedRevision,
       expectedHistoryGeneration: input.expectedHistoryGeneration === undefined ? api.editor.history.captureSavepoint(unitId).generation : input.expectedHistoryGeneration,
       inputGeneration: input.inputGeneration === undefined ? session.generation : input.inputGeneration,
@@ -62,7 +62,8 @@ export function registerDocumentTocInsertCommand(api: OfficeStudio, commit: (req
       .then(async snapshot => {
         if (!snapshot || !current() || !documentTocLayoutSnapshotCurrent(api, unitId, owner, snapshot)) return false
         if (request.command.id !== DOCUMENT_TOC_INSERT_COMMAND) return false
-        request.command = { ...request.command, pageNumbers: documentTocPageNumbers(snapshot.layout!.headings, snapshot.layout!.pages) }
+        const pageLocations = documentTocPageLocations(source, snapshot.layout!)
+        request.command = { ...request.command, pageLocations, pageNumbers: documentTocPageNumbers(snapshot.layout!.headings, snapshot.layout!.pages, pageLocations) }
         const result = commit(request)
         if (!result.changed) return false
         // Match the fixed source: insertion succeeds once committed; a later

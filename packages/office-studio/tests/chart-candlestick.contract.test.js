@@ -91,6 +91,19 @@ test('HLC defaults and explicit OHLC overlay objects preserve visibility, wick s
   assert.equal(chartCandlestickOverlayOptions(chart.options.candlestick, 'ohlc').highLowLine.visible, false)
 })
 
+test('close-marker outlines retain independent color, opacity and width, and point visibility removes the overlay', () => {
+  const { chart, data } = candlestickFixture({ mapping: { candlestick: CANDLE_HLC_MAPPING },
+    candlestick: { highLowLine: { visible: false }, closeMarker: { point: { color: 'orange', shape: 'rect', size: 8,
+      border: { color: 'navy', width: 3, opacity: 0.5, dashType: 'dashed' } } } } })
+  const before = structuredClone(chart), commands = draw(data, chart)
+  const markers = commands.filter(command => command.kind === 'rect')
+  assert.equal(markers.length, 4)
+  assert.ok(markers.every(command => command.stroke === 'rgba(0, 0, 128, 0.5)' && command.strokeWidth === 3))
+  assert.deepEqual(chart, before)
+  chart.options.candlestick.closeMarker.point.visible = false
+  assert.equal(draw(data, chart).length, 0)
+})
+
 test('ordinary and reversed Y wicks join the higher/lower value ends of the body and Doji has a horizontal outline', () => {
   const { chart, data } = candlestickFixture(), normal = draw(data, chart).filter(command => command.kind === 'line')
   assert.deepEqual(normal.slice(0, 2).map(command => [command.y1, command.y2]), [[25, 40], [50, 60]])

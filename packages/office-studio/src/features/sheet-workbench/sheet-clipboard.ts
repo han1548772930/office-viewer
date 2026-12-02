@@ -26,6 +26,7 @@ import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.
 import { sheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
 import { pasteSheetClipboardEmbeddings } from './sheet-embedding-clipboard.ts'
 import { rewriteSheetShapeFormulaBindings } from './sheet-worksheet-references.ts'
+import { drainSheetRangePlan, sheetRangePositions } from './sheet-range-execution.ts'
 
 export * from './sheet-clipboard-types.ts'
 export * from './sheet-clipboard-data.ts'
@@ -54,6 +55,13 @@ export function createSheetClipboardPastePlan(
   workbook: WorkbookModel, target: SheetClipboardLocation, incoming: SheetClipboardSnapshot, requestedMode: SheetPasteMode,
   context: SheetClipboardPasteContext,
 ): SheetClipboardPastePlan {
+  return drainSheetRangePlan(iterateSheetClipboardPastePlan(workbook, target, incoming, requestedMode, context))
+}
+export function* iterateSheetClipboardPastePlan(
+  workbook: WorkbookModel, target: SheetClipboardLocation, incoming: SheetClipboardSnapshot, requestedMode: SheetPasteMode,
+  context: SheetClipboardPasteContext,
+): Generator<number, SheetClipboardPastePlan> {
+  let processed = 0
   assertSheetClipboardSnapshot(incoming)
   const mode = sheetClipboardPasteMode(requestedMode)
   if (!target || target.unitId !== workbook.id || typeof target.sheetId !== 'string') throw new TypeError('粘贴目标不属于当前工作簿。')
@@ -130,6 +138,7 @@ export function createSheetClipboardPastePlan(
     }
   }
   const targetDraft = draftFor(originalTarget)
+  yield processed
   const validationPositions = new Map<string, Map<string, SheetValidationPosition>>()
   const includePosition = (sheetId: string, row: number, column: number): void => {
     const positions = validationPositions.get(sheetId) ?? new Map<string, SheetValidationPosition>()
@@ -160,9 +169,10 @@ export function createSheetClipboardPastePlan(
       }
     }
   } else {
-    for (let row = 0; row < geometry.rows.length; row++) for (let column = 0; column < geometry.columns.length; column++) {
-      const sourceRow = row % snapshot.rows.length, sourceCol = column % snapshot.columns.length
-      const position = { row: geometry.rows[row]!, col: geometry.columns[column]! }, key = `${position.row}:${position.col}`
+    for (const address of sheetRangePositions(geometry.rows, geometry.columns,
+      { sourceRows: snapshot.rows.length, sourceColumns: snapshot.columns.length, direction: 'copy' })) {
+      const { sourceRowOffset: sourceRow, sourceColOffset: sourceCol, rowOffset: row, colOffset: column } = address
+      const position = { row: address.row, col: address.col }, key = `${position.row}:${position.col}`
       let sourceCell = sheetClipboardCellAt(snapshot, sourceRow, sourceCol)
       if (sourceCell && move) sourceCell = moveSheetClipboardCellReferences(sourceCell, move.sourceSheetName, move.targetSheetName, workbook, move)
       const pasted = createSheetClipboardPastedCell(sourceCell, targetDraft.cells[key], position, actualMode, {
@@ -180,6 +190,7 @@ export function createSheetClipboardPastePlan(
       if (pasted) targetDraft.cells[key] = pasted
       else delete targetDraft.cells[key]
       if (actualMode !== 'formats') includePosition(targetDraft.id, position.row, position.col)
+      if (++processed % 1024 === 0) yield processed
     }
     if (!geometry.contentOnlyMerge && (actualMode === 'all' || actualMode === 'formats' || actualMode === 'exceptBorders')) {
       targetDraft.mergedRanges = [...targetDraft.mergedRanges.filter(merge => !geometry.ranges.some(range => sheetRangesIntersect(merge, range))),
@@ -187,6 +198,7 @@ export function createSheetClipboardPastePlan(
     }
     pasteSheetClipboardRangeResources(targetDraft, snapshot, geometry, actualMode, move)
   }
+  yield processed
   if (targetDraft.columnCount !== undefined) targetDraft.columnCount = Math.max(targetDraft.columnCount, geometry.columns.at(-1)! + 1)
   if (actualMode !== 'columnWidths' && targetDraft.rowCount !== undefined) targetDraft.rowCount = Math.max(targetDraft.rowCount, geometry.rows.at(-1)! + 1)
   const metadata = move ? moveSheetClipboardDefinedNames(workbook.metadata, workbook, move) : workbook.metadata
@@ -194,6 +206,7 @@ export function createSheetClipboardPastePlan(
   pasteSheetClipboardWorkbookResources(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardImages(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardEmbeddings(candidate, target, snapshot, geometry, actualMode, move)
+  yield processed
   if (snapshot.copyType !== 'cut' && actualMode !== 'formats' && actualMode !== 'columnWidths') {
     // Geometry describes actual writes, including explicit empty cells and
     // filtered gaps. Diff-only discovery would allow formula fill to replace
@@ -216,6 +229,7 @@ export function createSheetClipboardPastePlan(
     }
   }
   const changedRanges = assertSheetClipboardWorkbookChangesEditable(workbook, candidate, context.userId)
+  yield processed
   copyWorkbookFormulaClock(workbook, candidate)
   const validations = [...validationPositions].map(([sheetId, positions]) => validateSheetDataValidationChanges(candidate, sheetId,
     [...positions.values()], sheetValidationSourceReader(context.userId), context.region))

@@ -1,5 +1,6 @@
 import { assertWasmProtocol, isWasmRecord, requireWasmMemory, WasmProtocolError } from '../platform/wasm/task-protocol.ts'
 import type { WasmTaskControl } from '../platform/wasm/task-protocol.ts'
+import type { OfficeWriterOptions } from './export-contracts.ts'
 
 export interface ParserWasmModule {
   default(): Promise<unknown>
@@ -12,10 +13,18 @@ export interface WriterWasmResult {
   metadata(): unknown
   free(): void
 }
+export interface PdfWriterWasmOwner {
+  progress(): unknown
+  append_page(page: unknown, bytes: Uint8Array): unknown
+  finish(): WriterWasmResult
+  free(): void
+}
 export interface WriterWasmModule {
   default(): Promise<unknown>
   writer_protocol_version(): number
-  write_office(kind: string, data: string, context: WasmTaskControl): Promise<WriterWasmResult>
+  writer_formats(): unknown
+  write_office(kind: string, data: string, context: WasmTaskControl, options: OfficeWriterOptions): Promise<WriterWasmResult>
+  create_pdf_writer(context: WasmTaskControl, title: string): PdfWriterWasmOwner
 }
 export interface LoadedWasmModule<T> { module: T; memory: WebAssembly.Memory }
 
@@ -26,7 +35,8 @@ export function isParserWasmModule(value: unknown): value is ParserWasmModule {
 }
 export function isWriterWasmModule(value: unknown): value is WriterWasmModule {
   return isWasmRecord(value) && typeof value.default === 'function'
-    && typeof value.writer_protocol_version === 'function' && typeof value.write_office === 'function'
+    && typeof value.writer_protocol_version === 'function' && typeof value.writer_formats === 'function' && typeof value.write_office === 'function'
+    && typeof value.create_pdf_writer === 'function'
 }
 export function isWriterWasmResult(value: unknown): value is WriterWasmResult {
   return isWasmRecord(value) && typeof value.copy_bytes === 'function'
@@ -48,6 +58,10 @@ export async function initializeWriterWasm(value: unknown): Promise<LoadedWasmMo
   if (!isWriterWasmModule(value)) throw new WasmProtocolError('WASM_API_MISSING', '写出器缺少协议 2 接口，请执行 build:writer')
   const memory = requireWasmMemory(await value.default())
   assertWasmProtocol(value.writer_protocol_version(), '写出器')
+  const formats = value.writer_formats()
+  if (!Array.isArray(formats) || ['xlsx', 'csv', 'tsv', 'docx', 'pdf'].some(format => !formats.includes(format))) {
+    throw new WasmProtocolError('WASM_API_MISSING', '写出器缺少 XLSX/CSV/TSV/DOCX/PDF 格式能力，请使用匹配的新产物')
+  }
   return { module: value, memory }
 }
 export async function loadParserWasm(moduleUrl: string): Promise<LoadedWasmModule<ParserWasmModule>> {

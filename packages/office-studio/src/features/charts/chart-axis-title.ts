@@ -39,7 +39,7 @@ export function chartAxisTitleCommand(chart: ChartRenderInput, axis: TitleAxis, 
 /** Shared chrome geometry for native content and common Canvas content. It
  * binds the category/value axes to their real sides, including horizontal Bar. */
 export function chartRectangularAxisTitleCommands(chart: ChartRenderInput,
-  layout: Pick<ChartLayout, 'frame' | 'plot' | 'horizontal' | 'rightMin' | 'rightMax'>, color: string): TextCommand[] {
+  layout: Pick<ChartLayout, 'frame' | 'plot' | 'horizontal' | 'rightMin' | 'rightMax' | 'secondaryXMin' | 'secondaryXMax'>, color: string): TextCommand[] {
   const { plot, frame } = layout, horizontal = layout.horizontal
   const bottom = horizontal ? chart.yAxis : chart.xAxis, side = horizontal ? chart.xAxis : chart.yAxis
   const titleY = plot.y + plot.height + 30 + (chartAxisTitleFont(chart, bottom).fontSize ?? CHART_AXIS_TITLE_DEFAULT_FONT_SIZE) / 2
@@ -55,6 +55,11 @@ export function chartRectangularAxisTitleCommands(chart: ChartRenderInput,
     const axis = chart.options?.rightYAxis ?? { scaleType: 'linear' }, offset = chartAxisTitleSpace(chart, axis) / 2
     append(axis, horizontal ? { x: plot.x, y: plot.y - 40 - offset } : { x: plot.x + plot.width + 54 + offset, y: plot.y },
       horizontal ? { x: plot.x + plot.width, y: plot.y - 40 - offset } : { x: plot.x + plot.width + 54 + offset, y: plot.y + plot.height }, horizontal ? 0 : 90, 'rightYAxis')
+  }
+  if (layout.secondaryXMin !== undefined && layout.secondaryXMax !== undefined) {
+    const axis = chart.options?.rightXAxis ?? { scaleType: 'linear' }, offset = chartAxisTitleSpace(chart, axis) / 2
+    append(axis, horizontal ? { x: plot.x + plot.width + 54 + offset, y: plot.y } : { x: plot.x, y: plot.y - 40 - offset },
+      horizontal ? { x: plot.x + plot.width + 54 + offset, y: plot.y + plot.height } : { x: plot.x + plot.width, y: plot.y - 40 - offset }, horizontal ? 90 : 0, 'rightXAxis')
   }
   return commands
 }

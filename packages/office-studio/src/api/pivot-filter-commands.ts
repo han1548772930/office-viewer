@@ -1,6 +1,6 @@
 import type { OfficeStudio } from './office-studio.ts'
 import type { PivotTableModel, WorkbookModel } from '../domain/model.ts'
-import { cloneModel } from '../domain/serialization.ts'
+import { clonePivotCommandInput } from './pivot-command-runtime.ts'
 import { clearPivotFieldFilters, setPivotDateFilter, setPivotLabelConditionFilter, setPivotLabelFilter } from '../features/pivot/services/pivot-engine.ts'
 import { normalizePivotDateFilterInput, normalizePivotLabelConditionInput,
   type PivotDateFilterInput, type PivotLabelConditionInput } from '../features/pivot/services/pivot-filter-api.ts'
@@ -36,7 +36,7 @@ function resolveTarget<T extends PivotFilterTarget>(studio: OfficeStudio, raw: T
     || typeof raw.pivotTableId !== 'string' || !raw.pivotTableId || typeof raw.tableFieldId !== 'string' || !raw.tableFieldId) {
     throw new TypeError('透视筛选需要工作簿、报告和本地字段身份。')
   }
-  const input = cloneModel(raw), workbook = studio.getWorkbookModel(input.unitId)
+  const input = clonePivotCommandInput(raw), workbook = studio.getWorkbookModel(input.unitId)
   if (!workbook) throw new Error('透视报告的工作簿已关闭。')
   const report = requireReport(workbook, input.pivotTableId)
   if (input.subUnitId !== undefined && input.subUnitId !== report.anchor.subUnitId) throw new Error('透视报告的宿主工作表身份不一致。')

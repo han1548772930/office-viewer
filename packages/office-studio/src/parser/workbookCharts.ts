@@ -6,6 +6,8 @@ import { validateChartAxis, validateChartFont, validateChartOptions, validateCha
 import { array, finite, record } from './validation.ts'
 import { normalizeDrawingAffineGeometry, drawingAffineFrame } from '../domain/drawing-affine.ts'
 import { hydrateWorkbookChartNativeSource } from './workbookChartNativeSource.ts'
+import { readNativeChartDataProjection, type NativeChartDataProjection } from './workbookChartNativeData.ts'
+import { isChartCartesianSeriesType } from '../features/charts/chart-native-series-types.ts'
 
 interface ChartRange extends CellRange { sheetId: string }
 interface SeriesVectors {
@@ -28,6 +30,7 @@ export interface WorkbookChartImport {
   unresolved: UnresolvedOfficeChart[]
   ownedPivotHelpers?: Array<{ sheetId: string; reportId: string }>
   pivotProjectionHelpers?: string[]
+  nativeDataHelpers?: SpreadsheetSheet[]
 }
 
 export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly SpreadsheetSheet[], pivots: readonly PivotTableModel[],
@@ -35,6 +38,7 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
   const charts: ChartModel[] = [], unresolved: UnresolvedOfficeChart[] = []
   const ownedPivotHelpers: NonNullable<WorkbookChartImport['ownedPivotHelpers']> = []
   const pivotProjectionHelpers: string[] = []
+  const nativeDataHelpers: SpreadsheetSheet[] = []
   for (const [sheetIndex, sheetValue] of array(rawSheets).entries()) {
     const host = sheets[sheetIndex]
     if (!host) continue
@@ -53,8 +57,13 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
         const pivot = pivotId ? pivots.find(item => item.id === pivotId) : undefined
         if (pivotId && (!pivot || !pivot.outputRange)) throw new TypeError('CHART_PIVOT_SOURCE_UNRESOLVED')
         const authored = record(raw.authored)
-        const chart = Object.keys(authored).length ? fromAuthored(authored, raw, host, sheets) : fromNative(raw, host, sheets, pivot)
-        chart.id = `${pivot ? 'pivot-' : ''}chart-${sheetIndex + 1}-${index + 1}`
+        const chartId = `${pivot ? 'pivot-' : ''}chart-${sheetIndex + 1}-${index + 1}`
+        const nativeProjection = !Object.keys(authored).length && !pivot
+          ? readNativeChartDataProjection(raw.officeChartSource, [...sheets, ...nativeDataHelpers], chartId) : undefined
+        const availableSheets = nativeProjection ? [...sheets, ...nativeDataHelpers, nativeProjection.helper] : [...sheets, ...nativeDataHelpers]
+        const chart = Object.keys(authored).length ? fromAuthored(authored, raw, host, availableSheets)
+          : nativeProjection ? fromProjectedNative(raw, host, nativeProjection) : fromNative(raw, host, availableSheets, pivot)
+        chart.id = chartId
         const reasons = raw.unsupportedReasons ?? []
         if (!Array.isArray(reasons) || raw.unsupportedReasons === null) throw new TypeError('CHART_IMPORT_DIAGNOSTICS_INVALID')
         const codes: string[] = []
@@ -104,9 +113,10 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
           source.rowCount = Math.max(source.rowCount ?? 1_048_576, chart.source.range.endRow + 1)
           source.columnCount = Math.max(source.columnCount ?? 16_384, chart.source.range.endCol + 1)
         }
-        hydrateWorkbookChartNativeSource(chart, raw, sheets)
+        hydrateWorkbookChartNativeSource(chart, raw, availableSheets)
         if (codes.length) differences[chart.id] = { index, reasons: [...new Set(codes)] }
         charts.push(chart)
+        if (nativeProjection) nativeDataHelpers.push(nativeProjection.helper)
         if (ownedHelper && pivot) ownedPivotHelpers.push({ sheetId: ownedHelper.id, reportId: pivot.id })
         if (ownedHelper || projection) pivotProjectionHelpers.push(...helperIds)
       } catch (error) {
@@ -117,7 +127,7 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
     else if (host.metadata) delete host.metadata.officeChartDifferences
   }
   return { charts, unresolved, ...(ownedPivotHelpers.length ? { ownedPivotHelpers } : {}),
-    ...(pivotProjectionHelpers.length ? { pivotProjectionHelpers } : {}) }
+    ...(pivotProjectionHelpers.length ? { pivotProjectionHelpers } : {}), ...(nativeDataHelpers.length ? { nativeDataHelpers } : {}) }
 }
 
 function readOwnedPivotHelper(chart: ChartModel, value: unknown, sheets: readonly SpreadsheetSheet[], pivot: PivotTableModel): SpreadsheetSheet | undefined {
@@ -251,6 +261,18 @@ function fromAuthored(authored: Record<string, unknown>, raw: Record<string, unk
   return result
 }
 
+function fromProjectedNative(raw: Record<string, unknown>, host: SpreadsheetSheet, data: NativeChartDataProjection): ChartModel {
+  if (data.type !== raw.kind) throw new TypeError('CHART_NATIVE_DATA_TYPE_MISMATCH')
+  const result = base(raw, host, data.type)
+  result.source = { sheetId: data.helper.id, orientation: 'columns',
+    range: { startRow: 0, startCol: 0, endRow: data.helper.rowCount! - 1, endCol: data.helper.columnCount! - 1 } }
+  result.categoryField = data.categoryField; result.valueFields = data.valueFields
+  if (Object.keys(data.seriesToCategory).length) result.seriesToCategory = data.seriesToCategory
+  result.options = data.options
+  validateFieldRoles(result, data.helper.columnCount!)
+  return result
+}
+
 function fromNative(raw: Record<string, unknown>, host: SpreadsheetSheet, sheets: readonly SpreadsheetSheet[], pivot?: PivotTableModel): ChartModel {
   const result = base(raw, host, chartType(raw.kind)), series = array(raw.series)
   if (!series.length) throw new TypeError('CHART_NATIVE_SERIES_MISSING')
@@ -298,14 +320,14 @@ function fromNative(raw: Record<string, unknown>, host: SpreadsheetSheet, sheets
     if (fields.length !== 1) throw new TypeError('CHART_SCATTER_X_VECTOR_INVALID')
     return [field(vector.y), fields]
   }))
-  else if (vectors.some(vector => JSON.stringify(categories(vector.x)) !== JSON.stringify(categoryFields))) throw new TypeError('CHART_SERIES_CATEGORY_MISMATCH')
+  else result.seriesToCategory = Object.fromEntries(vectors.map(vector => [field(vector.y), categories(vector.x)]))
   if (categoryFields.length > 1) opts.mapping = { ...opts.mapping, categoryIndexes: categoryFields }
   const trends: unknown[] = [], errors: unknown[] = []
   for (const vector of vectors) {
     const sourceField = field(vector.y), style = { ...optionalObject(vector.raw.options, 'CHART_SERIES_OPTIONS_INVALID') }
     if (typeof vector.raw.name === 'string' && style.name === undefined) style.name = vector.raw.name
     if (raw.dataLabels === true && style.label === undefined) style.label = { visible: true, contentType: 'value' }
-    if (result.type === 'combination' && !['column', 'columnStacked', 'line', 'area', 'areaStacked'].includes(String(style.type))) throw new TypeError('CHART_COMBINATION_SERIES_TYPE_UNRESOLVED')
+    if (result.type === 'combination' && !isChartCartesianSeriesType(style.type)) throw new TypeError('CHART_COMBINATION_SERIES_TYPE_UNRESOLVED')
     // validateChartOptions checks the complete per-field style before committing.
     const checked = options({ series: { [sourceField]: style } })
     opts.series[sourceField] = checked.series![sourceField]!
@@ -345,6 +367,9 @@ function validateFieldRoles(chart: ChartModel, maximum: number): void {
   }
   for (const fields of [opts?.mapping?.categoryIndexes, opts?.mapping?.hierarchyIndexes]) for (const value of fields ?? []) integer(value, maximum)
   for (const key of Object.keys(opts?.series ?? {})) integer(Number(key), maximum)
+  for (const style of [opts?.allSeriesStyle, ...Object.values(opts?.series ?? {}), ...opts?.namedSeries?.map(entry => entry.style) ?? []]) {
+    if (style?.nameField !== undefined) integer(style.nameField, maximum)
+  }
   for (const trend of opts?.trendlines ?? []) integer(trend.seriesIndex, maximum)
   for (const error of opts?.errorBars ?? []) for (const value of [error.seriesIndex, error.plusIndex, error.minusIndex]) if (value !== undefined) integer(value, maximum)
 }

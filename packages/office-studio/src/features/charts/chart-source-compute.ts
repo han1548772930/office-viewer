@@ -6,8 +6,9 @@ import { formatSheetValue } from '../sheet-workbench/sheet-number-format'
 import { COMPUTE_LIMITS } from '../../compute/protocol.ts'
 import { ComputeError } from '../../compute/errors.ts'
 import { assertChartSourcePresent } from './chart-source-diagnostic'
-import { assertChartPreparationMemory, CHART_PREPARATION_CHUNK, consumeChartPreparation,
+import { assertChartPreparationMemory, chartPreparationBudget, CHART_PREPARATION_CHUNK, consumeChartPreparation,
   type ChartComputePreparationContext } from './chart-compute-lifecycle'
+import { chartNativeSourceTraceSteps, chartNativeSourceVisibility } from './chart-native-source.ts'
 
 export type ChartRecordSource = Pick<ChartModel, 'sheetId' | 'source' | 'pivotTableId' | 'options'> & Partial<Pick<ChartModel, 'type' | 'id' | 'ownedPivot'>>
 
@@ -58,6 +59,15 @@ export function* readChartRecordSteps(workbook: WorkbookModel, chart: ChartRecor
   assertChartPreparationMemory(estimatedBytes, context)
   // Fixed v1.6.0 IChartContext declares true as the historical default.
   const visibility = chart.options?.plotVisibleOnly !== false ? chartSourceVisibility(workbook, sheet, range) : undefined
+  const nativeTrace = context.nativeSourceTrace ?? (yield* chartNativeSourceTraceSteps(workbook, chart,
+    { ...context, memoryBudgetBytes: chartPreparationBudget(context) - estimatedBytes }))
+  // The service already deducts its retained trace from this context's budget.
+  // A standalone reader owns the footprint and admits it with the source data.
+  if (!context.nativeSourceTrace) estimatedBytes += nativeTrace?.estimatedBytes ?? 0
+  const nativeVisible = visibility && nativeTrace ? chartNativeSourceVisibility(workbook, nativeTrace) : undefined
+  const recordVisibility = nativeVisible ? { hidden: new Uint8Array(Math.ceil(fieldCount * sampleCount / 8)), fieldCount } : undefined
+  estimatedBytes += recordVisibility?.hidden.byteLength ?? 0
+  assertChartPreparationMemory(estimatedBytes, context)
   const fields: string[] = [], records: CellScalar[][] = [], visibleFields: number[] = []
   const numericFields = new Set<number>()
   const formattedRecords: Array<Array<string | null>> | undefined = retainFormatting ? [] : undefined
@@ -77,7 +87,12 @@ export function* readChartRecordSteps(workbook: WorkbookModel, chart: ChartRecor
     const formattedRecord: Array<string | null> | undefined = formattedRecords ? [] : undefined
     for (let field = 0; field < fieldCount; field++) {
       const row = byColumns ? position : range.startRow + field, column = byColumns ? range.startCol + field : position
-      const cell = sheet.cells[`${row}:${column}`], value = scalarValue(cell)
+      const cell = sheet.cells[`${row}:${column}`], originalVisible = !nativeVisible || nativeVisible(field, sample + 1)
+      const value = originalVisible ? scalarValue(cell) : null
+      if (!originalVisible && recordVisibility) {
+        const bit = records.length * fieldCount + field
+        recordVisibility.hidden[bit >>> 3]! |= 1 << (bit & 7)
+      }
       record.push(value)
       if (!numericFields.has(field) && chartNumber(value) !== null) numericFields.add(field)
       if (typeof value === 'string') estimatedBytes += value.length * 2
@@ -95,7 +110,7 @@ export function* readChartRecordSteps(workbook: WorkbookModel, chart: ChartRecor
   }
   assertChartPreparationMemory(estimatedBytes, context)
   return { fields, records, date1904: workbook.date1904, sourceNumericFields: [...numericFields].sort((a, b) => a - b),
-    ...(formattedRecords ? { formattedRecords } : {}), ...(visibility ? { visibleFields } : {}) }
+    ...(formattedRecords ? { formattedRecords } : {}), ...(visibility ? { visibleFields } : {}), ...(recordVisibility ? { recordVisibility } : {}) }
 }
 
 function scalarValue(cell: SpreadsheetCell | undefined): CellScalar {

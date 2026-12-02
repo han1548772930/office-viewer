@@ -13,6 +13,7 @@ import { documentShapePermissionTargets } from '../shapes/document-shape-permiss
 import { permissionTargetsForImage, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { documentRichClipboardHtml } from './document-clipboard-payload'
 import type { DocumentClipboardData } from './document-clipboard'
+import { projectDocumentClipboardEmbeds } from './document-embedded-copy'
 
 /** Resolve whole groups once and reject ancestor/descendant duplicates before
  * the clipboard or a cut transaction can observe a partial selection. */
@@ -81,5 +82,6 @@ export function documentDrawingClipboardData(model: DocumentModel, selection: re
     ...(model.charts ? { charts: model.charts.map(chart => ({ ...chart, placement: placement(chart.placement) })) } : {}),
     ...(model.drawingState ? { drawingState: { ...model.drawingState, groups: model.drawingState.groups.map(group => ({ ...group,
       ...(group.placement ? { placement: placement(group.placement) } : {}) })) } } : {}) }
+  projectDocumentClipboardEmbeds(model, blocks)
   return { text: labels.join('\n'), html: documentRichClipboardHtml(documentHtml(projection), blocks) }
 }

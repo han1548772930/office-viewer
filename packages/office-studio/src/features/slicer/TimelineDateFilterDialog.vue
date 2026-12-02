@@ -2,26 +2,27 @@
 import { Alert, Button, Checkbox, Form, FormItem, Modal, Select, theme } from 'antdv-next'
 import { computed, nextTick, onScopeDispose, ref, useId, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
+import type { PivotTablePanelHostContext } from '../pivot/services/pivot-table-panel-host.ts'
 import { slicerPanelOwnerCurrent, type SlicerPanelOwner } from './slicer-panel-owner.ts'
 import { TIMELINE_DATE_CONDITION_OPTIONS, timelinePanelConditionBetween, timelinePanelDateCalendarInput, timelinePanelDateFilterSummary } from './timeline-range-panel-state.ts'
 import { useTimelineDateFilter } from './use-timeline-date-filter.ts'
 import TimelineDateInput from './TimelineDateInput.vue'
 
-const props = defineProps<{ open: boolean; studio: OfficeStudio; workbookId: string; sheetId: string; timelineId: string }>()
+const props = defineProps<{ open: boolean; studio?: OfficeStudio; host?: PivotTablePanelHostContext; workbookId: string; sheetId: string; timelineId: string }>()
 const emit = defineEmits<{ 'update:open': [open: boolean]; changed: [timelineId: string] }>()
 const { token } = theme.useToken(), root = ref<HTMLElement>()
 const controlId = `timeline-filter-${useId()}`
 const appearance = computed(() => ({ '--timeline-filter-text': token.value.colorText, '--timeline-filter-muted': token.value.colorTextSecondary }))
 let focusGeneration = 0, returnFocus: { owner: SlicerPanelOwner; element: HTMLElement } | undefined
 const controls = useTimelineDateFilter({
-  get studio() { return props.studio }, get workbookId() { return props.workbookId }, get sheetId() { return props.sheetId },
+  get studio() { return props.studio }, get host() { return props.host }, get workbookId() { return props.workbookId }, get sheetId() { return props.sheetId },
   get timelineId() { return props.timelineId }, get open() { return props.open }, changed: id => emit('changed', id),
   close: owner => {
     const captured = returnFocus, request = ++focusGeneration
     returnFocus = undefined; emit('update:open', false)
     if (captured && owner) void nextTick(() => {
       if (request !== focusGeneration || props.open || props.studio !== owner.studio || props.workbookId !== owner.target.workbookId
-        || props.sheetId !== owner.target.sheetId || captured.owner.studio !== owner.studio || captured.owner.userId !== owner.userId
+        || props.sheetId !== owner.target.sheetId || (props.host ?? props.studio) !== owner.host || captured.owner.studio !== owner.studio || captured.owner.userId !== owner.userId
         || captured.owner.target.workbookId !== owner.target.workbookId || captured.owner.target.sheetId !== owner.target.sheetId
         || !slicerPanelOwnerCurrent(owner, true) || !captured.element.isConnected) return
       captured.element.focus({ preventScroll: true })
@@ -34,7 +35,7 @@ function inputValidity(key: string, valid: boolean): void {
 }
 watch([() => controls.readSession.value, () => controls.draft.value.mode, () => props.open], () => { invalidInputs.value = new Set() })
 function apply(): void { if (!invalidInputs.value.size) void controls.apply() }
-watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => props.timelineId], (current, previous) => {
+watch([() => props.open, () => props.studio, () => props.host, () => props.workbookId, () => props.sheetId, () => props.timelineId], (current, previous) => {
   if (current[0] || !previous || current.slice(1).some((value, index) => value !== previous[index + 1])) focusGeneration += 1
   returnFocus = undefined
   if (props.open && controls.snapshot.value && document.activeElement instanceof HTMLElement) returnFocus = { owner: controls.snapshot.value.owner, element: document.activeElement }

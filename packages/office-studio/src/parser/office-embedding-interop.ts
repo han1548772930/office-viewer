@@ -1,6 +1,7 @@
 import type { DocumentModel, SpreadsheetSheet } from '../domain/model'
 import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_SHEET_TAB, readOfficeEmbeddedAnchor } from '../domain/office-embedded-anchor'
 import { visitDocumentBlocks } from '../features/document/model/document-structural-blocks'
+import { documentStoredBlockHosts } from '../features/document/model/document-block-host'
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -9,13 +10,13 @@ function object(value: unknown): Record<string, unknown> | undefined {
 export function restoreNativeDocumentEmbedAnchors(model: DocumentModel, rawRegistry: unknown): void {
   const registry = object(rawRegistry)
   if (!registry) return
-  visitDocumentBlocks(model.blocks, block => {
+  const restore = (blocks: DocumentModel['blocks']): void => visitDocumentBlocks(blocks, block => {
     const details = object(object(block.metadata.source)?.details)
     const bookmarks = details?.bookmarks
     if (!Array.isArray(bookmarks)) return
     for (const bookmark of bookmarks) {
       const name = object(bookmark)?.name
-      if (typeof name !== 'string' || !Object.hasOwn(registry, name)) continue
+      if (typeof name !== 'string' || !/^office_embed_v1_\d+$/.test(name) || !Object.hasOwn(registry, name)) continue
       const anchor = readOfficeEmbeddedAnchor(registry[name])
       if (anchor) {
         block.metadata[OFFICE_EMBEDDED_DOC_BLOCK] = anchor
@@ -23,6 +24,8 @@ export function restoreNativeDocumentEmbedAnchors(model: DocumentModel, rawRegis
       }
     }
   })
+  restore(model.blocks)
+  for (const { blocks } of documentStoredBlockHosts(model)) restore(blocks)
 }
 
 const nativeSheetTabName = /^_OfficeStudio_EmbeddedTab_V1_(\d{2})_(\d{2})$/i

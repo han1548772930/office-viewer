@@ -13,6 +13,9 @@ export interface ChartComputePreparationContext {
   runChartTask?: (task: ChartStatisticsTask) => Promise<ChartStatisticsOutput>
   /** Synchronous host registry lookup; returned data remains owned by the model. */
   resolveImageResource?: (id: string) => ChartImageResource | undefined
+  /** The owning task compiles current native helper formulas once per model
+   * revision; continuation checks reuse only this permission footprint. */
+  nativeSourceTrace?: import('./chart-native-source.ts').ChartNativeSourceTrace
 }
 
 export const CHART_PREPARATION_CHUNK = 8192

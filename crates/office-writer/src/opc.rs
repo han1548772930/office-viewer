@@ -32,6 +32,31 @@ impl Package {
     pub(crate) fn contains_part(&self, path: &str) -> bool {
         office_io_common::document_custom_xml::part_name_key(path.trim_start_matches('/')).is_ok_and(|key| self.part_keys.contains(&key))
     }
+    /// Borrow current XML bytes; graph guards need no copy of an entire part.
+    pub(crate) fn xml_parts(&self) -> impl Iterator<Item = (&str, &str, &[u8])> {
+        self.parts.iter().filter(|(_, (kind, _))| kind.eq_ignore_ascii_case("application/xml") || kind.eq_ignore_ascii_case("text/xml")
+            || kind.to_ascii_lowercase().ends_with("+xml")).map(|(name, (kind, bytes))| (name.as_str(), kind.as_str(), bytes.as_slice()))
+    }
+    pub(crate) fn xml_bytes(&self, path: &str) -> Result<Option<&[u8]>, ExportError> {
+        let key = office_io_common::document_custom_xml::part_name_key(path).map_err(ExportError::invalid)?;
+        let Some(name) = self.part_names.get(&key) else { return Ok(None); };
+        let Some((kind, bytes)) = self.parts.get(name) else { return Ok(None); };
+        if !kind.eq_ignore_ascii_case("application/xml") && !kind.eq_ignore_ascii_case("text/xml") && !kind.to_ascii_lowercase().ends_with("+xml") {
+            return Err(ExportError::invalid("XML dependency requires an XML part"));
+        }
+        Ok(Some(bytes))
+    }
+    /// Generated relationships are serialized with exactly the same writer
+    /// used by finish. Preserved owners expose their real mixed XML content.
+    pub(crate) fn relationships_xml(&self, owner: &str) -> Result<Option<String>, ExportError> {
+        use office_io_common::document_custom_xml as opc;
+        let key = opc::part_name_key(owner).map_err(ExportError::invalid)?;
+        if self.preserved_relationships.contains_key(&Some(key.clone())) {
+            let path = opc::relationship_part(owner); let bytes = self.xml_bytes(&path)?.ok_or_else(|| ExportError::invalid("Preserved XML dependency relationships are missing"))?;
+            return Ok(Some(opc::decode_xml(bytes).map_err(ExportError::invalid)?.0));
+        }
+        Ok(self.relationships.get(&Some(key)).map(|relationships| relationship_xml(relationships)))
+    }
     pub(crate) fn drawing_dependencies(&self, owner: &str, drawing: &office_io_common::conditional_format_xml::Element) -> Result<office_io_common::document_drawing_package::Package, ExportError> {
         use office_io_common::{document_custom_xml as opc, document_drawing_package as native};
         let relationships = |path: &str| -> Result<Vec<native::Relationship>, String> {
@@ -64,7 +89,7 @@ impl Package {
         let target=|part:&str,relation:&native::Relationship|->Result<String,ExportError>{if relation.external{return Ok(relation.target.clone());}let name=opc::resolve_target(part,&relation.target).map_err(ExportError::invalid)?;let key=opc::part_name_key(&name).map_err(ExportError::invalid)?;names.get(&key).map(|name|format!("/{name}")).ok_or_else(||ExportError::invalid("Native drawing dependency target is missing"))};
         let mut parts=Vec::new();for part in &source.parts{let name=&names[&opc::part_name_key(&part.part_name).map_err(ExportError::invalid)?];self.add_binary(name,&part.content_type,native::decode(&part.data_base64).map_err(ExportError::invalid)?)?;let mut relationships=Vec::new();for relation in &part.relationships{let destination=target(&part.part_name,relation)?;self.add_relationship(Some(name),&relation.id,&relation.kind,&destination,relation.external)?;relationships.push(native::Relationship{target:destination,..relation.clone()});}parts.push(native::Part{part_name:name.clone(),content_type:part.content_type.clone(),data_base64:part.data_base64.clone(),relationships});}
         let mut mapping=BTreeMap::new();let mut relationships=Vec::new();for(index,relation)in source.relationships.iter().enumerate(){let id=format!("{id_prefix}Resource{index}");let destination=target(&source.owner_part,relation)?;self.add_relationship(Some(owner),&id,&relation.kind,&destination,relation.external)?;mapping.insert(relation.id.clone(),id.clone());relationships.push(native::Relationship{id,target:destination,..relation.clone()});}
-        fn rewrite(node:&mut office_io_common::conditional_format_xml::Element,mapping:&BTreeMap<String,String>){let names=node.attribute_namespaces.iter().filter(|(_,namespace)|namespace.as_str()==native::REL_NS||namespace.as_str()==native::STRICT_REL_NS).map(|(name,_)|name.clone()).collect::<Vec<_>>();for name in names{if let Some(value)=node.attrs.get_mut(&name){if let Some(next)=mapping.get(value){*value=next.clone();}}}for child in &mut node.children{rewrite(child,mapping);}}
+        fn rewrite(node:&mut office_io_common::conditional_format_xml::Element,mapping:&BTreeMap<String,String>){let names=node.attribute_namespaces.iter().filter(|(name,namespace)|native::relationship_attribute(namespace,name)).map(|(name,_)|name.clone()).collect::<Vec<_>>();for name in names{if let Some(value)=node.attrs.get_mut(&name){if let Some(next)=mapping.get(value){*value=next.clone();}}}for child in &mut node.children{rewrite(child,mapping);}}
         rewrite(drawing,&mapping);let result=native::Package{version:1,owner_part:owner.into(),relationships,parts};result.validate().map_err(ExportError::invalid)?;Ok(result)
     }
 
@@ -280,7 +305,7 @@ impl Package {
         Ok(output.into_inner())
     }
 
-    fn content_types(&self) -> String {
+    pub(crate) fn content_types(&self) -> String {
         let mut by_extension = BTreeMap::<String, Vec<(String, String)>>::new();
         for (path, (content_type, _)) in &self.parts {
             if path == "[Content_Types].xml" {

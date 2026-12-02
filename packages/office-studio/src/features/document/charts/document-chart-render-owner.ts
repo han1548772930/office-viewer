@@ -8,11 +8,13 @@ import { documentChartPermissionTargets } from './document-chart-model'
 import { resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { estimateChartDataMemory, estimateChartFinalLayoutMemory } from '../../charts/chart-compute-memory'
 import { assertChartPreparationMemory } from '../../charts/chart-compute-lifecycle'
+import type { ChartRenderTheme } from '../../charts/chart-theme'
+import type { ChartThemeRegistry } from '../../charts/chart-theme-registry'
 
 export type DocumentChartRenderSources = ReadonlyMap<string, readonly DrawCommand[]>
 interface ChartRenderEntry { signature: string; commands: DrawCommand[]; estimatedBytes: number }
-interface WantedChart { chart: DocumentDrawingChartDTO; signature: string; userId?: string }
-interface ChartRenderJob { id: string; signature: string; userId?: string; controller: AbortController; promise?: Promise<void> }
+interface WantedChart { chart: DocumentDrawingChartDTO; theme: ChartRenderTheme; signature: string; userId?: string }
+interface ChartRenderJob { id: string; signature: string; epoch: number; userId?: string; controller: AbortController; promise?: Promise<void> }
 /** A single bounded preparation queue shares the existing typed Worker/Rust
  * algorithms. Canvas frames borrow prepared commands instead of rescanning
  * the embedded matrix or recalculating statistics on every blink/scroll. */
@@ -27,6 +29,9 @@ export class DocumentChartRenderOwner {
   private active?: ChartRenderJob
   private model?: DocumentModel
   private permission?: DocumentPermissionContext
+  private themes?: ChartThemeRegistry
+  private themeRevision = 0
+  private epoch = 0
   private disposed = false
   private readonly changed: () => void;
   private readonly error: (message: string) => void;
@@ -36,8 +41,11 @@ export class DocumentChartRenderOwner {
 
     this.computer = new DocumentChartSettingsComputer(maximumBytes)
   }
-  sync(model: DocumentModel, charts: readonly DocumentDrawingChartDTO[], permission?: DocumentPermissionContext): void {
+  sync(model: DocumentModel, charts: readonly DocumentDrawingChartDTO[], permission?: DocumentPermissionContext, themes?: ChartThemeRegistry): void {
     if (this.disposed) return
+    const themeRevision = themes?.revision.value ?? 0
+    if (this.themes !== themes || this.themeRevision !== themeRevision) this.clear()
+    this.themes = themes; this.themeRevision = themeRevision
     this.model = model; this.permission = permission
     const wanted = new Map<string, WantedChart>()
     for (const chart of charts) {
@@ -47,8 +55,8 @@ export class DocumentChartRenderOwner {
       // signing the full embedded matrix would scan it on the UI thread.
       let author = this.signatures.get(chart)
       if (!author || author.revision !== chart.revision) { author = { revision: chart.revision, signature: String(++this.nextSignature) }; this.signatures.set(chart, author) }
-      const { signature } = author
-      wanted.set(chart.id, { chart, signature, userId: permission?.userId })
+      const signature = `${this.epoch}:${author.signature}`, resolved = themes?.resolve(chart) ?? { chart, theme: {} }
+      wanted.set(chart.id, { ...resolved, signature, userId: permission?.userId })
       if (this.cache.get(chart.id)?.signature !== signature) this.cache.delete(chart.id)
     }
     this.wanted = wanted
@@ -60,15 +68,16 @@ export class DocumentChartRenderOwner {
   private viewable(id: string): boolean {
     return !!this.model && (!this.permission || resolveDocumentPermission(this.model.permissionRules ?? [], this.permission, 'view', documentChartPermissionTargets(this.model, id)).allowed)
   }
+  private themeCurrent(): boolean { return this.themeRevision === (this.themes?.revision.value ?? 0) }
   private pump(): void {
-    if (this.disposed || this.active) return
+    if (this.disposed || this.active || !this.themeCurrent()) return
     const target = [...this.wanted.values()].find(row => this.cache.get(row.chart.id)?.signature !== row.signature && this.failed.get(row.chart.id) !== row.signature)
     if (!target) return
-    const controller = new AbortController(), job: ChartRenderJob = { id: target.chart.id, signature: target.signature, userId: target.userId, controller }
+    const controller = new AbortController(), job: ChartRenderJob = { id: target.chart.id, signature: target.signature, epoch: this.epoch, userId: target.userId, controller }
     this.active = job
     const current = () => {
       const wanted = this.wanted.get(job.id)
-      if (this.disposed || controller.signal.aborted || this.active !== job || wanted?.signature !== job.signature || wanted.userId !== target.userId || !this.viewable(job.id)) throw new Error('文档图表绘制来源已变化。')
+      if (this.disposed || controller.signal.aborted || this.active !== job || job.epoch !== this.epoch || !this.themeCurrent() || wanted?.signature !== job.signature || wanted.userId !== target.userId || !this.viewable(job.id)) throw new Error('文档图表绘制来源已变化。')
     }
     job.promise = this.computer.prepare(target.chart, controller.signal, current).then(async prepared => {
       current()
@@ -76,7 +85,7 @@ export class DocumentChartRenderOwner {
       const input = documentChartRenderInput(target.chart), context = { signal: controller.signal, assertCurrent: current, memoryBudgetBytes: this.maximumBytes },
         dataBytes = await estimateChartDataMemory(prepared.data, context), retainedBytes = this.estimatedBytes
       assertChartPreparationMemory(retainedBytes + dataBytes + estimateChartFinalLayoutMemory(prepared.data, input, prepared.statistics ?? {}), context)
-      const commands = drawChartData(prepared.data, input, {}, prepared.statistics)
+      const commands = drawChartData(prepared.data, input, target.theme, prepared.statistics)
       let estimatedBytes = commands.length * 256
       for (const command of commands) {
         if (command.kind === 'text') estimatedBytes += (command.text.length + command.font.length + command.color.length) * 2
@@ -89,16 +98,17 @@ export class DocumentChartRenderOwner {
       for (const [id, entry] of this.cache) { if (retained + estimatedBytes <= this.maximumBytes) break; retained -= entry.estimatedBytes; this.cache.delete(id); const wanted = this.wanted.get(id); if (wanted) this.failed.set(id, wanted.signature); this.error('当前可见图表场景总量超过缓存预算。') }
       this.cache.set(job.id, { signature: job.signature, commands, estimatedBytes }); this.changed()
     }).catch(reason => {
-      if (!controller.signal.aborted && !this.disposed && this.wanted.get(job.id)?.signature === job.signature) { this.failed.set(job.id, job.signature); this.failureReasons.set(job.id, reason); this.error(reason instanceof Error ? reason.message : String(reason)); this.changed() }
+      if (!controller.signal.aborted && !this.disposed && job.epoch === this.epoch && this.themeCurrent() && this.wanted.get(job.id)?.signature === job.signature) { this.failed.set(job.id, job.signature); this.failureReasons.set(job.id, reason); this.error(reason instanceof Error ? reason.message : String(reason)); this.changed() }
     }).finally(() => { if (this.active === job) this.active = undefined; this.pump() })
   }
-  sources(): DocumentChartRenderSources { return new Map([...this.cache].map(([id, entry]) => [id, entry.commands])) }
+  sources(): DocumentChartRenderSources { return this.themeCurrent() ? new Map([...this.cache].map(([id, entry]) => [id, entry.commands])) : new Map() }
   get estimatedBytes(): number { return [...this.cache.values()].reduce((bytes, row) => bytes + row.estimatedBytes, 0) }
   async ready(): Promise<void> {
     while (this.active) { await this.active.promise; if (this.disposed) throw new Error('文档图表绘制已释放。') }
+    if (!this.themeCurrent()) throw new Error('文档图表主题已变化，请重新准备绘制场景。')
     const missing = [...this.wanted].find(([id, row]) => this.cache.get(id)?.signature !== row.signature)
     if (missing) throw this.failureReasons.get(missing[0]) ?? new Error('文档图表尚无完整可绘制场景：' + missing[0])
   }
-  clear(): void { this.active?.controller.abort(); this.wanted.clear(); this.cache.clear(); this.failed.clear(); this.failureReasons.clear(); this.signatures = new WeakMap(); this.model = undefined; this.permission = undefined }
+  clear(): void { this.epoch++; this.active?.controller.abort(); this.wanted.clear(); this.cache.clear(); this.failed.clear(); this.failureReasons.clear(); this.signatures = new WeakMap(); this.model = undefined; this.permission = undefined; this.themes = undefined; this.themeRevision = 0 }
   dispose(): void { if (this.disposed) return; this.disposed = true; this.clear(); this.computer.dispose() }
 }

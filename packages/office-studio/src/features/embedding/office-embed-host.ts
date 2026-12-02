@@ -7,7 +7,8 @@ import { EmbedError, EmbedErrorCode, FEmbedHostSurface, type EmbedHostContext, t
 import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_SHEET_TAB,
   readOfficeEmbeddedDocBlock, readOfficeEmbeddedSheetDrawing, readOfficeEmbeddedSheetTab, type OfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
 import { findDocumentBlock, findDocumentBlockContainer, createParagraph, runText, textTargets } from '../document/model/document-model'
-import { documentBlockHostForId } from '../document/model/document-block-host'
+import { documentEditingBlockHost } from '../document/model/document-block-host'
+import { documentEmbeddedCarrier } from '../document/services/document-embedded-carriers'
 import { applyDocumentBlockHostModel, documentModelForBlockHost } from '../document/services/document-block-host'
 import { replaceSelectionText } from '../document/commands/document-commands'
 import { documentPublicBodyIndex, documentSelectionAtPublicBodyRange } from '../../api/document-public-body'
@@ -67,12 +68,15 @@ export function resolveOfficeEmbedContext(model: OfficeEmbedHostModel, descripto
   const unresolved: EmbedHostContext = { resolved: false, entry: descriptor.entry }
   if (descriptor.lifecycle === 'soft-deleted') return unresolved
   if (model.kind === 'document' && descriptor.entry === FEmbedHostSurface.DocBlock) {
-    const index = documentPublicBodyIndex(model, documentBlockHostForId(model, descriptor.hostAnchorId))
-    const block = findDocumentBlock(index.model, descriptor.hostAnchorId)
-    if (!block || readOfficeEmbeddedDocBlock(block.metadata)?.embeddingId !== descriptor.embedId) return unresolved
-    const marker = index.data.body.customBlocks?.find(value => value.blockId === block.id)
-    const container = findDocumentBlockContainer(index.model, block.id)
-    return marker && container ? { resolved: true, entry: descriptor.entry, blockId: block.id, startIndex: marker.startIndex, index: container.indexOf(block) } : unresolved
+    const carrier = documentEmbeddedCarrier(model, descriptor.hostAnchorId)
+    if (!carrier || carrier.anchor.embeddingId !== descriptor.embedId) return unresolved
+    const index = documentPublicBodyIndex(model, documentEditingBlockHost(model) ? undefined : carrier.host)
+    const marker = index.data.body.customBlocks?.find(value => value.blockId === carrier.block.id
+      || carrier.run && value.officeStudio?.runId === carrier.run.id)
+    const block = findDocumentBlock(index.model, carrier.block.id)
+    const container = block && findDocumentBlockContainer(index.model, block.id)
+    return marker && block && container ? { resolved: true, entry: descriptor.entry, blockId: block.id,
+      startIndex: marker.startIndex, index: container.indexOf(block) } : unresolved
   }
   if (model.kind === 'workbook' && descriptor.entry === FEmbedHostSurface.SheetTab) {
     const index = model.sheets.findIndex(sheet => sheet.id === descriptor.hostAnchorId)
@@ -171,8 +175,8 @@ export function assertEmbedSheetEdit(studio: OfficeStudio, model: WorkbookModel,
 }
 export function updateOfficeEmbedAnchor(studio: OfficeStudio, model: OfficeEmbedHostModel, descriptor: OfficeEmbedDescriptor,
   update: (anchor: OfficeEmbeddedAnchor) => OfficeEmbeddedAnchor): void {
-  if (model.kind === 'document') {
-    const host = documentBlockHostForId(model, descriptor.hostAnchorId)
+  if (model.kind === 'document' && !documentEditingBlockHost(model)) {
+    const host = documentEmbeddedCarrier(model, descriptor.hostAnchorId)?.host
     if (host) {
       const scoped = documentModelForBlockHost(model, host, true)
       updateOfficeEmbedAnchor(studio, scoped, descriptor, update)
@@ -185,7 +189,8 @@ export function updateOfficeEmbedAnchor(studio: OfficeStudio, model: OfficeEmbed
   if (model.kind === 'document' && context.entry === FEmbedHostSurface.DocBlock) {
     const block = findDocumentBlock(model, context.blockId)!
     assertDocumentPermission(model.permissionRules ?? [], { documentId: model.id!, userId: studio.currentUserId, readOnly: studio.isReadOnly }, 'edit', [{ scope: 'paragraph', id: block.id }])
-    block.metadata[OFFICE_EMBEDDED_DOC_BLOCK] = update(readOfficeEmbeddedDocBlock(block.metadata)!)
+    const carrier = documentEmbeddedCarrier(model, descriptor.hostAnchorId)!
+    carrier.metadata[carrier.key] = update(carrier.anchor)
   } else if (model.kind === 'workbook' && context.entry !== FEmbedHostSurface.DocBlock) {
     const sheet = model.sheets.find(sheet => sheet.id === context.subUnitId)!
     assertEmbedSheetEdit(studio, model, sheet, context.entry === FEmbedHostSurface.SheetFloating ? context.bounds : undefined)
@@ -197,8 +202,8 @@ export function updateOfficeEmbedAnchor(studio: OfficeStudio, model: OfficeEmbed
   }
 }
 export function removeOfficeEmbedAnchor(studio: OfficeStudio, model: OfficeEmbedHostModel, descriptor: OfficeEmbedDescriptor): void {
-  if (model.kind === 'document') {
-    const host = documentBlockHostForId(model, descriptor.hostAnchorId)
+  if (model.kind === 'document' && !documentEditingBlockHost(model)) {
+    const host = documentEmbeddedCarrier(model, descriptor.hostAnchorId)?.host
     if (host) {
       const scoped = documentModelForBlockHost(model, host, true)
       removeOfficeEmbedAnchor(studio, scoped, descriptor)
@@ -210,6 +215,17 @@ export function removeOfficeEmbedAnchor(studio: OfficeStudio, model: OfficeEmbed
   if (!context.resolved) return
   updateOfficeEmbedAnchor(studio, model, descriptor, anchor => anchor)
   if (model.kind === 'document' && context.entry === FEmbedHostSurface.DocBlock) {
+    const carrier = documentEmbeddedCarrier(model, descriptor.hostAnchorId)!
+    if (carrier.run) {
+      const target = textTargets(model).find(target => (target.cellBlockId ?? target.blockId) === carrier.block.id)
+      if (!target) throw new EmbedError(EmbedErrorCode.HostContextInvalid)
+      const selection = { anchor: { ...target, offset: carrier.startOffset },
+        focus: { ...target, offset: carrier.startOffset + carrier.run.text.length } }
+      assertDocumentPermission(model.permissionRules ?? [], { documentId: model.id!, userId: studio.currentUserId,
+        readOnly: studio.isReadOnly }, 'edit', permissionTargetsForSelection(model, selection))
+      replaceSelectionText(model, selection, '')
+      return
+    }
     const block = findDocumentBlock(model, context.blockId)!, container = findDocumentBlockContainer(model, block.id)!
     const index = container.indexOf(block), split = block.metadata.officeEmbedSplit
     const prefix = container[index - 1], tail = container[index + 1]

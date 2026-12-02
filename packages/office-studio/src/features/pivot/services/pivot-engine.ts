@@ -26,6 +26,10 @@ import {
   type WorkbookModel,
 } from '../../../domain/model'
 import { randomId } from '../../../api/model-utils'
+import { aggregatePivotValues } from './pivot-aggregate.ts'
+import { pivotRenderingDeferred } from './pivot-calculation-runtime.ts'
+import { consumePivotCalculation, consumePivotCalculationAsync, PIVOT_PLAN_CHUNK, sortPivotCalculationItems,
+  type PivotCalculationScheduler, type PivotCalculationSteps } from './pivot-calculation-scheduler.ts'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence.ts'
 import { isRecordValue, pivotRecordScalar, pivotRecordValueKey, type PivotRecordValue, type RecordValue } from '../../../domain/record-value.ts'
 import { sheetCellRecordValue } from '../../sheet-workbench/sheet-record-value.ts'
@@ -38,14 +42,14 @@ import { applyPivotShowDataAs, normalizePivotShowDataAs, PIVOT_SHOW_DATA_AS_BLAN
   resolvePivotShowDataAsBaseField, type PivotShowDataAsBaseItemOption, type PivotShowDataAsScope } from './pivot-show-data-as.ts'
 import { assertPivotCollapseGroupingChange, equalPivotCollapseInfo, getPivotAxisState as pivotAxisState,
   normalizePivotCollapseInfo, pivotAxisField, pivotCategoryStepField, preparePivotCategoryLevel, preparePivotCollapse,
-  projectPivotAxis, retainPivotCollapseInfo, type PivotAxisArea, type PivotAxisState } from './pivot-axis-state.ts'
+  projectPivotAxisSteps, retainPivotCollapseInfo, type PivotAxisArea, type PivotAxisState } from './pivot-axis-state.ts'
 export { getPivotCollapse } from './pivot-axis-state.ts'
 import { clearPivotFieldFilterState, clearPivotReportFilterState, compilePivotDateFilter, compilePivotLabelConditionFilter,
   compilePivotRecordSelection, getPivotFieldFilterCategories, hasPivotMultipleFilters, normalizePivotDateFilter,
   normalizePivotLabelConditionFilter, normalizePivotRecordSelection, normalizePivotValueFilter, pivotFilterSourceKey,
   replacePivotFilterCategory, testPivotNumericFilter } from './pivot-filter-predicate.ts'
 export { getPivotFieldFilterCategories, hasPivotMultipleFilters } from './pivot-filter-predicate.ts'
-import { adjustPivotValuesIndexForFieldEdit, expandPivotValuesAxis, getPivotValuesLayout, normalizePivotValuesPosition,
+import { adjustPivotValuesIndexForFieldEdit, expandPivotValuesAxisSteps, getPivotValuesLayout, normalizePivotValuesPosition,
   retainPivotValuesIndexAfterRemoval } from './pivot-values-position.ts'
 export { getPivotValuesPosition } from './pivot-values-position.ts'
 
@@ -106,7 +110,7 @@ export class PivotOutputConflictError extends Error {
 
 export const PIVOT_AGGREGATIONS: readonly PivotAggregation[] = ['average', 'count', 'countNums', 'max', 'min', 'product', 'stdDev', 'stdDevp', 'sum', 'var', 'varp']
 
-interface SourceRecord {
+export interface SourceRecord {
   row: number
   values: CellScalar[]
 }
@@ -908,16 +912,28 @@ export function refreshPivotTable(workbook: WorkbookModel, pivot: PivotTableMode
   if (!['worksheet', 'data-only', 'deferred'].includes(mode)) throw new TypeError('Invalid pivot refresh mode')
   if (mode !== 'deferred') renderPivotTable(workbook, pivot, mode)
   pivot.revision += 1
+  if (mode === 'deferred' || pivotRenderingDeferred(workbook)) delete pivot.calculatedReport
+  else if (pivot.calculatedReport) pivot.calculatedReport.revision = pivot.revision
 }
 
 export function renderPivotTable(workbook: WorkbookModel, pivot: PivotTableModel, mode: PivotRenderMode = 'worksheet'): PivotRenderResult {
   if (mode !== 'worksheet' && mode !== 'data-only') throw new TypeError('Invalid pivot render mode')
-  const result = buildPivotOutput(workbook, pivot)
+  if (pivotRenderingDeferred(workbook)) return { outputRange: pivot.outputRange,
+    generatedCellKeys: pivot.generatedCellKeys ?? [], drillDownMap: pivot.drillDownMap ?? {} }
+  const result = consumePivotCalculation(buildPivotOutputSteps(workbook, pivot))
+  return applyPivotCalculation(workbook, pivot, result, mode)
+}
+
+/** Apply a complete, validated report to a detached workbook. */
+export function applyPivotCalculation(workbook: WorkbookModel, pivot: PivotTableModel, result: PivotCalculationResult,
+  mode: PivotRenderMode = 'worksheet'): PivotRenderResult {
   if (mode === 'data-only') {
+    pivot.calculatedReport = { ...result, revision: pivot.revision }
     delete pivot.outputRange; delete pivot.generatedCellKeys; delete pivot.drillDownMap; delete pivot.axisOutput
     return { generatedCellKeys: [], drillDownMap: {} }
   }
   const target = targetSheet(workbook, pivot)
+  delete pivot.calculatedReport
   if (!result.values.length) {
     removeGeneratedCells(target, pivot)
     pivot.outputRange = undefined
@@ -979,8 +995,20 @@ export function pivotOutputValues(workbook: WorkbookModel, pivot: PivotTableMode
 }
 
 /** The same calculation engine serves worksheet reports and owned chart reports. */
-export function calculatePivotReport(workbook: WorkbookModel, pivot: PivotTableModel): PivotCalculationResult {
-  return buildPivotOutput(workbook, pivot)
+export interface PivotCalculationRuntime {
+  records?: SourceRecord[]
+  aggregateScope?: (field: PivotFieldModel, filters: PivotShowDataAsScope, peers?: { fieldId: string; items: readonly CellScalar[] }) => CellScalar
+  maxOutputCells?: number
+}
+export function calculatePivotReport(workbook: WorkbookModel, pivot: PivotTableModel, runtime?: PivotCalculationRuntime): PivotCalculationResult {
+  if (!runtime && pivot.calculatedReport?.revision === pivot.revision) return pivot.calculatedReport
+  return consumePivotCalculation(buildPivotOutputSteps(workbook, pivot, runtime))
+}
+export async function calculatePivotReportAsync(workbook: WorkbookModel, pivot: PivotTableModel, runtime: PivotCalculationRuntime | undefined,
+  scheduler: PivotCalculationScheduler): Promise<PivotCalculationResult> {
+  scheduler.check()
+  if (!runtime && pivot.calculatedReport?.revision === pivot.revision) return pivot.calculatedReport
+  return consumePivotCalculationAsync(buildPivotOutputSteps(workbook, pivot, runtime), scheduler)
 }
 
 export function pivotDrillDown(
@@ -1042,7 +1070,8 @@ export function pivotFieldIds(pivot: PivotTableModel, area: PivotFieldArea): str
   return pivot.fields.filter((field) => field.area === area).sort((a, b) => a.position - b.position).map((field) => field.id)
 }
 
-function buildPivotOutput(workbook: WorkbookModel, pivot: PivotTableModel): PivotCalculationResult {
+function* buildPivotOutputSteps(workbook: WorkbookModel, pivot: PivotTableModel, runtime?: PivotCalculationRuntime): PivotCalculationSteps<PivotCalculationResult> {
+  let work = 0
   getPivotSourceFields(workbook, pivot)
   const collapseInfo = normalizePivotCollapseInfo(pivot, pivot.collapseInfo ?? {})
   for (const field of pivot.fields) if (field.showDataAs !== undefined) {
@@ -1054,13 +1083,13 @@ function buildPivotOutput(workbook: WorkbookModel, pivot: PivotTableModel): Pivo
   const columns = sortedFields(pivot, 'column')
   const values = sortedFields(pivot, 'value')
   if (!values.length) return { values: [], headerRows: 0, drillDownMap: {}, numberFormats: {}, indentLevels: {}, rowAxis: [], columnAxis: [] }
-  const allRecords = readSourceRecords(sourceSheet(workbook, pivot), pivot)
-  const records = filteredSourceRecords(allRecords, pivot, workbook)
+  const records = runtime?.records ?? (yield* filteredSourceRecordSteps(workbook, pivot))
 
-  const rowGroups = groupsFor(records, rows, pivot, workbook.date1904)
-  const colGroups = groupsFor(records, columns, pivot, workbook.date1904)
+  const rowGroups = yield* groupPivotRecordSteps(records, rows, pivot, workbook.date1904)
+  const colGroups = yield* groupPivotRecordSteps(records, columns, pivot, workbook.date1904)
   const aggregateCache = new Map<string, CellScalar>()
   const aggregateScope = (field: PivotFieldModel, filters: PivotShowDataAsScope, peers?: { fieldId: string; items: readonly CellScalar[] }): CellScalar => {
+    if (runtime?.aggregateScope) return runtime.aggregateScope(field, filters, peers)
     const entries = Object.entries(filters).filter(([id]) => id !== peers?.fieldId).sort(([a], [b]) => a.localeCompare(b))
     const cacheKey = JSON.stringify([field.id, entries, peers])
     if (aggregateCache.has(cacheKey)) return aggregateCache.get(cacheKey)!
@@ -1087,21 +1116,30 @@ function buildPivotOutput(workbook: WorkbookModel, pivot: PivotTableModel): Pivo
   const compact = pivot.options.layout === 'compact' && rows.length > 0
   const subtotalAtTop = compact || pivot.options.layout === 'outline'
   const emptyGroup = (): Group => ({ values: [], key: '[]', memberValues: {} })
-  const rowAxis = rows.length ? projectPivotAxis(rowGroups, rows, collapseInfo, pivot.options.showRowSubtotals, subtotalAtTop, compact) : [{ group: emptyGroup() }]
-  const colAxis = columns.length ? projectPivotAxis(colGroups, columns, collapseInfo, pivot.options.showColSubtotals) : [{ group: emptyGroup() }]
-  const rowScopes: OutputRow[] = rowAxis.map(entry => ({ ...entry, total: false }))
+  const rowAxis = rows.length ? (yield* projectPivotAxisSteps(rowGroups, rows, collapseInfo, pivot.options.showRowSubtotals, subtotalAtTop, compact)) : [{ group: emptyGroup() }]
+  const colAxis = columns.length ? (yield* projectPivotAxisSteps(colGroups, columns, collapseInfo, pivot.options.showColSubtotals)) : [{ group: emptyGroup() }]
+  const rowScopes: OutputRow[] = []
+  for (const entry of rowAxis) { rowScopes.push({ ...entry, total: false }); if (++work % PIVOT_PLAN_CHUNK === 0) yield }
   if (pivot.options.showRowGrandTotal && rows.length) rowScopes.push({ group: null, total: true })
-  const colScopes: OutputColumn[] = colAxis.map(entry => ({ ...entry, total: false }))
+  const colScopes: OutputColumn[] = []
+  for (const entry of colAxis) { colScopes.push({ ...entry, total: false }); if (++work % PIVOT_PLAN_CHUNK === 0) yield }
   if (pivot.options.showColGrandTotal && columns.length) colScopes.push({ group: null, total: true })
-  const outputRows: OutputRow[] = valueRows ? expandPivotValuesAxis(rowScopes, values, valueIndex) : rowScopes
-  const outputColumns: OutputColumn[] = valueRows ? colScopes : expandPivotValuesAxis(colScopes, values, valueIndex)
+  const outputRows: OutputRow[] = valueRows ? (yield* expandPivotValuesAxisSteps(rowScopes, values, valueIndex)) : rowScopes
+  const outputColumns: OutputColumn[] = valueRows ? colScopes : (yield* expandPivotValuesAxisSteps(colScopes, values, valueIndex))
 
   const headerRows = Math.max(1, columns.length + (valueRows ? 0 : 1))
   const rowHeaderCount = (compact ? 1 : rows.length) + Number(valueRows)
   const width = rowHeaderCount + outputColumns.length
   // Allocate both the header and detail rows before populating the sparse output.
   // Pivot output is a rectangular range even when a field has no matching records.
-  const matrix: CellScalar[][] = Array.from({ length: headerRows + outputRows.length }, () => Array.from({ length: width }, () => null))
+  const outputCells = (headerRows + outputRows.length) * width
+  if (!Number.isSafeInteger(outputCells) || outputCells > (runtime?.maxOutputCells ?? 2_000_000)) throw new RangeError('透视输出超过本次报告的内存预算。')
+  const matrix: CellScalar[][] = []
+  for (let row = 0; row < headerRows + outputRows.length; row++) {
+    const cells: CellScalar[] = []
+    for (let column = 0; column < width; column++) { cells.push(null); if (++work % PIVOT_PLAN_CHUNK === 0) yield }
+    matrix.push(cells)
+  }
   const drillDownMap: Record<string, PivotDrillDownEntry> = {}
   const numberFormats: Record<string, string> = {}
   const indentLevels: Record<string, number> = {}
@@ -1113,6 +1151,7 @@ function buildPivotOutput(workbook: WorkbookModel, pivot: PivotTableModel): Pivo
   else rows.forEach((field, index) => { matrix[headerRows - 1]![rowLabelColumn(index)] = field.displayName ?? field.name })
   if (valueRows) matrix[headerRows - 1]![valueColumn] = 'Values'
   for (let colIndex = 0; colIndex < outputColumns.length; colIndex++) {
+    if (++work % PIVOT_PLAN_CHUNK === 0) yield
     const outputColumn = outputColumns[colIndex]!
     const targetColumn = rowHeaderCount + colIndex
     columns.forEach((_field, level) => {
@@ -1129,12 +1168,14 @@ function buildPivotOutput(workbook: WorkbookModel, pivot: PivotTableModel): Pivo
   }
   if (columns.length && !valueRows && values.length > 1) {
     for (let i = 0; i < outputColumns.length; i++) {
+      if (++work % PIVOT_PLAN_CHUNK === 0) yield
       const outputColumn = outputColumns[i]!
       if (outputColumn.total) matrix[valueIndex]![rowHeaderCount + i] = `Grand total ${displayValueField(byId.get(outputColumn.valueFieldId!)!, values.length)}`
     }
   }
 
   for (let rowIndex = 0; rowIndex < outputRows.length; rowIndex++) {
+    if (++work % PIVOT_PLAN_CHUNK === 0) yield
     const outputRow = outputRows[rowIndex]!
     const targetRow = headerRows + rowIndex
     const rowFieldFilters: Record<string, CellScalar> = Object.create(null)
@@ -1166,6 +1207,7 @@ function buildPivotOutput(workbook: WorkbookModel, pivot: PivotTableModel): Pivo
       matrix[targetRow]![valueColumn] = valueField.displayName ?? valueField.name
     }
     for (let colIndex = 0; colIndex < outputColumns.length; colIndex++) {
+      if (++work % PIVOT_PLAN_CHUNK === 0) yield
       const outputColumn = outputColumns[colIndex]!
       const valueFieldId = valueRows ? outputRow.valueFieldId! : outputColumn.valueFieldId!
       const colFieldFilters: Record<string, CellScalar> = Object.create(null)
@@ -1187,9 +1229,16 @@ function buildPivotOutput(workbook: WorkbookModel, pivot: PivotTableModel): Pivo
       drillDownMap[`${targetRow}:${cellColumn}`] = { fieldFilters: groupFilter, fieldMembers: groupMembers, valueFieldId }
     }
   }
-  return { values: matrix, headerRows, drillDownMap, numberFormats, indentLevels,
-    rowAxis: outputRows.map((entry, index) => pivotAxisOutputEntry(entry, rows, headerRows + index)),
-    columnAxis: outputColumns.map((entry, index) => pivotAxisOutputEntry(entry, columns, rowHeaderCount + index)) }
+  const resultRowAxis: PivotAxisOutputEntry[] = [], resultColumnAxis: PivotAxisOutputEntry[] = []
+  for (let index = 0; index < outputRows.length; index++) {
+    resultRowAxis.push(pivotAxisOutputEntry(outputRows[index]!, rows, headerRows + index))
+    if (++work % PIVOT_PLAN_CHUNK === 0) yield
+  }
+  for (let index = 0; index < outputColumns.length; index++) {
+    resultColumnAxis.push(pivotAxisOutputEntry(outputColumns[index]!, columns, rowHeaderCount + index))
+    if (++work % PIVOT_PLAN_CHUNK === 0) yield
+  }
+  return { values: matrix, headerRows, drillDownMap, numberFormats, indentLevels, rowAxis: resultRowAxis, columnAxis: resultColumnAxis }
 }
 
 function pivotAxisOutputEntry(entry: OutputRow | OutputColumn, fields: readonly PivotFieldModel[], index: number): PivotAxisOutputEntry {
@@ -1204,6 +1253,24 @@ function pivotAxisOutputEntry(entry: OutputRow | OutputColumn, fields: readonly 
 }
 
 function filteredSourceRecords(records: SourceRecord[], pivot: PivotTableModel, workbook: WorkbookModel): SourceRecord[] {
+  return consumePivotCalculation(filteredSourceRecordSteps(workbook, pivot, records))
+}
+function* filteredSourceRecordSteps(workbook: WorkbookModel, pivot: PivotTableModel, records?: SourceRecord[]): PivotCalculationSteps<SourceRecord[]> {
+  const selected = yield* selectPivotSourceRecordSteps(workbook, pivot, records)
+  return yield* filterPivotValueRecordSteps(selected, pivot, workbook)
+}
+
+/** Label/member/date predicates are shared by main-thread and Worker reports. */
+export function selectPivotSourceRecords(workbook: WorkbookModel, pivot: PivotTableModel,
+  records?: SourceRecord[]): SourceRecord[] {
+  return consumePivotCalculation(selectPivotSourceRecordSteps(workbook, pivot, records))
+}
+export async function selectPivotSourceRecordsAsync(workbook: WorkbookModel, pivot: PivotTableModel,
+  scheduler: PivotCalculationScheduler, records?: SourceRecord[]): Promise<SourceRecord[]> {
+  return consumePivotCalculationAsync(selectPivotSourceRecordSteps(workbook, pivot, records), scheduler)
+}
+function* selectPivotSourceRecordSteps(workbook: WorkbookModel, pivot: PivotTableModel,
+  records?: SourceRecord[]): PivotCalculationSteps<SourceRecord[]> {
   const dimensions = pivot.fields.filter(field => field.area !== 'value')
   const source = sourceSheet(workbook, pivot)
   const predicates = dimensions.map(field => ({ field, member: pivotMemberPredicate(field, workbook.date1904),
@@ -1211,16 +1278,41 @@ function filteredSourceRecords(records: SourceRecord[], pivot: PivotTableModel, 
     date: field.timelineDateRange ? compileTimelineSerialRange(field.timelineDateRange)
       : field.timelineDateCondition ? compileTimelineSerialCondition(field.timelineDateCondition)
         : field.dateFilter ? compilePivotDateFilter(field.dateFilter) : undefined }))
-  const selected = records.filter(record => predicates.every(({ field, member, label, date }) => {
-    const value = record.values[field.sourceColumn - pivot.source.range.startCol] ?? null
-    if (!member(value, sheetCellRecordValue(source.cells[`${record.row}:${field.sourceColumn}`], workbook.date1904))
-      || label && !label(String(groupedLabel(field, value, workbook.date1904) ?? ''))) return false
-    const serial = !date ? undefined : field.timelineDateRange || field.timelineDateCondition
-      ? sourceTimelineDateSerial(source, record.row, field, workbook.date1904)
-      : sourceDateSerial(source, record.row, field, workbook.date1904)
-    return !date || serial !== undefined && date(serial)
-  }))
-  return applyValueFilters(selected, dimensions, new Map(pivot.fields.map(field => [field.id, field])), pivot, workbook.date1904)
+  const sourceRecords = records ?? (yield* readSourceRecordSteps(source, pivot)), selected: SourceRecord[] = []
+  let work = 0
+  for (const record of sourceRecords) {
+    const accepted = predicates.every(({ field, member, label, date }) => {
+      const value = record.values[field.sourceColumn - pivot.source.range.startCol] ?? null
+      if (!member(value, sheetCellRecordValue(source.cells[`${record.row}:${field.sourceColumn}`], workbook.date1904))
+        || label && !label(String(groupedLabel(field, value, workbook.date1904) ?? ''))) return false
+      const serial = !date ? undefined : field.timelineDateRange || field.timelineDateCondition
+        ? sourceTimelineDateSerial(source, record.row, field, workbook.date1904)
+        : sourceDateSerial(source, record.row, field, workbook.date1904)
+      return !date || serial !== undefined && date(serial)
+    })
+    if (accepted) selected.push(record)
+    work += Math.max(1, predicates.length)
+    if (work >= PIVOT_PLAN_CHUNK) { work = 0; yield }
+  }
+  return selected
+}
+
+export function filterPivotValueRecords(records: SourceRecord[], pivot: PivotTableModel, workbook: WorkbookModel,
+  aggregate?: PivotCalculationRuntime['aggregateScope']): SourceRecord[] {
+  return consumePivotCalculation(filterPivotValueRecordSteps(records, pivot, workbook, aggregate))
+}
+export async function filterPivotValueRecordsAsync(records: SourceRecord[], pivot: PivotTableModel, workbook: WorkbookModel,
+  aggregate: PivotCalculationRuntime['aggregateScope'], scheduler: PivotCalculationScheduler): Promise<SourceRecord[]> {
+  return consumePivotCalculationAsync(filterPivotValueRecordSteps(records, pivot, workbook, aggregate), scheduler)
+}
+function* filterPivotValueRecordSteps(records: SourceRecord[], pivot: PivotTableModel, workbook: WorkbookModel,
+  aggregate?: PivotCalculationRuntime['aggregateScope']): PivotCalculationSteps<SourceRecord[]> {
+  return yield* applyPivotValueFilterSteps(records, pivot.fields.filter(field => field.area !== 'value'),
+    new Map(pivot.fields.map(field => [field.id, field])), pivot, workbook.date1904, aggregate)
+}
+
+export function pivotGroupedLabel(field: PivotFieldModel, value: CellScalar, date1904: boolean): CellScalar {
+  return groupedLabel(field, value, date1904)
 }
 
 /** Cross-filter availability reuses the report's actual predicates, excluding every filter of this source field. */
@@ -1230,87 +1322,117 @@ export function getPivotSourceAvailableRows(workbook: WorkbookModel, pivot: Pivo
   return filteredSourceRecords(readSourceRecords(sourceSheet(workbook, report), report), report, workbook).map(record => record.row)
 }
 
-function applyValueFilters(records: SourceRecord[], dimensionFields: PivotFieldModel[], byId: Map<string, PivotFieldModel>, pivot: PivotTableModel, date1904: boolean): SourceRecord[] {
+function* applyPivotValueFilterSteps(records: SourceRecord[], dimensionFields: PivotFieldModel[], byId: Map<string, PivotFieldModel>, pivot: PivotTableModel, date1904: boolean,
+  aggregate?: PivotCalculationRuntime['aggregateScope']): PivotCalculationSteps<SourceRecord[]> {
+  let work = 0
   const active = dimensionFields.filter((field) => field.valueFilter)
   if (!active.length) return records
-  return records.filter((record) => active.every((field) => {
-    const filter = field.valueFilter!
-    const valueField = byId.get(filter.valueFieldId)
-    if (!valueField) return false
-    const label = groupedLabel(field, record.values[field.sourceColumn - pivot.source.range.startCol] ?? null, date1904)
-    const matching = records.filter(candidate => Object.is(groupedLabel(field, candidate.values[field.sourceColumn - pivot.source.range.startCol] ?? null, date1904), label))
-    const value = aggregateValue(matching, valueField, pivot)
-    return typeof value === 'number' && testPivotNumericFilter(value, filter)
-  }))
+  const keyOf = (label: CellScalar): string => typeof label === 'number' && Object.is(label, -0) ? 'number:-0' : JSON.stringify([typeof label, label])
+  const decisions = new Map<string, Map<string, boolean>>()
+  for (const field of active) {
+    const filter = field.valueFilter!, valueField = byId.get(filter.valueFieldId)
+    const groups = new Map<string, { label: CellScalar; records: SourceRecord[] }>()
+    for (const record of records) {
+      if (++work % PIVOT_PLAN_CHUNK === 0) yield
+      const label = groupedLabel(field, record.values[field.sourceColumn - pivot.source.range.startCol] ?? null, date1904), key = keyOf(label)
+      let group = groups.get(key)
+      if (!group) { group = { label, records: [] }; groups.set(key, group) }
+      if (!aggregate) group.records.push(record)
+    }
+    const accepted = new Map<string, boolean>()
+    for (const [key, group] of groups) {
+      if (++work % PIVOT_PLAN_CHUNK === 0) yield
+      const value = !valueField ? null : aggregate ? aggregate(valueField, { [field.id]: group.label }) : aggregateValue(group.records, valueField, pivot)
+      accepted.set(key, typeof value === 'number' && testPivotNumericFilter(value, filter))
+    }
+    decisions.set(field.id, accepted)
+  }
+  const selected: SourceRecord[] = []
+  for (const record of records) {
+    if (++work % PIVOT_PLAN_CHUNK === 0) yield
+    const accepted = active.every((field) => {
+      const label = groupedLabel(field, record.values[field.sourceColumn - pivot.source.range.startCol] ?? null, date1904)
+      return decisions.get(field.id)?.get(keyOf(label)) === true
+    })
+    if (accepted) selected.push(record)
+  }
+  return selected
 }
 
-function groupsFor(records: SourceRecord[], fields: PivotFieldModel[], pivot: PivotTableModel, date1904: boolean): Group[] {
+function* groupPivotRecordSteps(records: SourceRecord[], fields: PivotFieldModel[], pivot: PivotTableModel, date1904: boolean): PivotCalculationSteps<Group[]> {
   if (!fields.length) return []
   const result = new Map<string, Group>()
+  const memberKeys = new Map<string, Map<string, Set<string>>>()
+  const scalarKey = (value: CellScalar) => typeof value === 'number' && Object.is(value, -0) ? 'number:-0' : `${typeof value}:${JSON.stringify(value)}`
+  let work = 0
   for (const record of records) {
+    work += Math.max(1, fields.length)
+    if (work >= PIVOT_PLAN_CHUNK) { work = 0; yield }
     const values = fields.map((field) => groupedLabel(field, record.values[field.sourceColumn - pivot.source.range.startCol] ?? null, date1904))
     const key = JSON.stringify(values)
     if (!result.has(key)) {
       const memberValues: Record<string, CellScalar[]> = Object.create(null)
       fields.forEach((field) => { memberValues[field.id] = [record.values[field.sourceColumn - pivot.source.range.startCol] ?? null] })
       result.set(key, { values, key, memberValues })
+      memberKeys.set(key, new Map(fields.map(field => [field.id, new Set([scalarKey(memberValues[field.id]![0]!)])])) )
     } else {
       const group = result.get(key)!
       fields.forEach((field) => {
         const sourceValue = record.values[field.sourceColumn - pivot.source.range.startCol] ?? null
         const members = group.memberValues[field.id] ?? (group.memberValues[field.id] = [])
-        if (!members.some((member) => Object.is(member, sourceValue))) members.push(sourceValue)
+        const keys = memberKeys.get(key)!.get(field.id)!, valueKey = scalarKey(sourceValue)
+        if (!keys.has(valueKey)) { keys.add(valueKey); members.push(sourceValue) }
       })
     }
   }
-  return orderGroups([...result.values()], fields, 0)
+  const groups: Group[] = []
+  for (const group of result.values()) { groups.push(group); if (++work % PIVOT_PLAN_CHUNK === 0) yield }
+  return yield* orderPivotGroupSteps(groups, fields, 0)
 }
 
-function orderGroups(groups: Group[], fields: PivotFieldModel[], level: number): Group[] {
+function* orderPivotGroupSteps(groups: Group[], fields: PivotFieldModel[], level: number): PivotCalculationSteps<Group[]> {
   if (level >= fields.length) return groups
   const siblings = new Map<string, Group[]>()
+  let work = 0
   for (const group of groups) {
+    if (++work % PIVOT_PLAN_CHUNK === 0) yield
     const key = JSON.stringify(group.values[level])
     const members = siblings.get(key) ?? []
     members.push(group)
     siblings.set(key, members)
   }
-  const ordered = [...siblings.values()]
+  let ordered: Group[][] = []
+  for (const members of siblings.values()) { ordered.push(members); if (++work % PIVOT_PLAN_CHUNK === 0) yield }
   const direction = fields[level]!.sort
-  if (direction) ordered.sort((first, second) => {
+  if (direction) ordered = yield* sortPivotCalculationItems(ordered, (first, second) => {
     const order = compareLabels(first[0]!.values[level] ?? null, second[0]!.values[level] ?? null)
     return direction === 'ascending' ? order : -order
   })
-  return ordered.flatMap(members => orderGroups(members, fields, level + 1))
+  const result: Group[] = []
+  for (const members of ordered) for (const group of (yield* orderPivotGroupSteps(members, fields, level + 1))) {
+    result.push(group); if (++work % PIVOT_PLAN_CHUNK === 0) yield
+  }
+  return result
 }
 
 function aggregateValue(records: SourceRecord[], field: PivotFieldModel, pivot: PivotTableModel): CellScalar {
   const index = field.sourceColumn - pivot.source.range.startCol
-  const values = records.map((record) => record.values[index]).filter((value) => value !== null && value !== '')
-  const aggregation = field.aggregation ?? 'sum'
-  if (aggregation === 'count') return values.length
-  const numericValues = values.filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
-  if (aggregation === 'countNums') return numericValues.length
-  if (!numericValues.length) return null
-  if (aggregation === 'product') return numericValues.reduce((product, value) => product * value, 1)
-  if (aggregation === 'stdDev' || aggregation === 'stdDevp' || aggregation === 'var' || aggregation === 'varp') {
-    if ((aggregation === 'stdDev' || aggregation === 'var') && numericValues.length < 2) return null
-    const mean = numericValues.reduce((total, value) => total + value, 0) / numericValues.length
-    const divisor = aggregation === 'stdDevp' || aggregation === 'varp' ? numericValues.length : numericValues.length - 1
-    const variance = numericValues.reduce((total, value) => total + (value - mean) ** 2, 0) / divisor
-    return aggregation === 'stdDev' || aggregation === 'stdDevp' ? Math.sqrt(variance) : variance
-  }
-  if (aggregation === 'min') return Math.min(...numericValues)
-  if (aggregation === 'max') return Math.max(...numericValues)
-  const sum = numericValues.reduce((total, value) => total + value, 0)
-  if (aggregation === 'average') return sum / numericValues.length
-  return sum
+  function* values(): Generator<CellScalar | undefined> { for (const record of records) yield record.values[index] }
+  return aggregatePivotValues(values(), field.aggregation ?? 'sum')
 }
 
 function readSourceRecords(sheet: SpreadsheetSheet, pivot: PivotTableModel): SourceRecord[] {
+  return consumePivotCalculation(readSourceRecordSteps(sheet, pivot))
+}
+function* readSourceRecordSteps(sheet: SpreadsheetSheet, pivot: PivotTableModel): PivotCalculationSteps<SourceRecord[]> {
   const records: SourceRecord[] = []
+  let work = 0
   for (let row = pivot.source.range.startRow + 1; row <= pivot.source.range.endRow; row++) {
-    records.push({ row, values: Array.from({ length: pivot.source.range.endCol - pivot.source.range.startCol + 1 }, (_, index) => cellValue(sheet, row, pivot.source.range.startCol + index)) })
+    const values: CellScalar[] = []
+    for (let col = pivot.source.range.startCol; col <= pivot.source.range.endCol; col++) {
+      values.push(cellValue(sheet, row, col)); if (++work % PIVOT_PLAN_CHUNK === 0) yield
+    }
+    records.push({ row, values })
   }
   return records
 }

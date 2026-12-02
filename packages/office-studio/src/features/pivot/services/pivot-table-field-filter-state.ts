@@ -50,16 +50,22 @@ export function readPivotTableFieldFilterSnapshot(target: PivotTableFieldFilterT
   const owner = capturePivotChartPanelOwner(target.studio, target.unitId, target.sheetId)
   const workbook = target.studio.getWorkbookModel(target.unitId), report = workbook?.pivotTables?.find(report => report.id === target.pivotId)
   if (!workbook || !report) throw new Error('数据透视表已被删除。')
-  assertPivotReportReadPermission(workbook, report, owner.userId)
+  const result = { owner, ...readPivotTableFieldFilterModelSnapshot(workbook, report, fieldId, owner.userId) }
+  if (!pivotChartPanelOwnerCurrent(owner)) throw new Error('透视字段读取已过期。')
+  return result
+}
+
+/** Model-only projection also serves the controlled workbench without a Facade. */
+export function readPivotTableFieldFilterModelSnapshot(workbook: WorkbookModel, report: PivotTableModel,
+  fieldId: string, userId: string): Omit<PivotTableFieldFilterSnapshot, 'owner'> {
+  assertPivotReportReadPermission(workbook, report, userId)
   const field = report.fields.find(field => field.id === fieldId)
   if (!field || field.area === 'value') throw new Error('当前字段不提供成员筛选。')
   let editable = true
-  try { assertPivotReportEditPermission(workbook, report, owner.userId) } catch { editable = false }
-  const result = { owner, editable, options: cloneModel(pivotTableFieldFilterFacade(target).getOptions()),
+  try { assertPivotReportEditPermission(workbook, report, userId) } catch { editable = false }
+  return { editable, options: cloneModel(report.options),
     field: { fieldId: field.id, label: field.displayName ?? field.name, area: field.area,
       filtered: getPivotFieldFilterCategories(field).size > 0, field: cloneModel(field) } }
-  if (!pivotChartPanelOwnerCurrent(owner)) throw new Error('透视字段读取已过期。')
-  return result
 }
 
 /** The same public typed setters reach the report transaction; UI never writes the report or output cells. */

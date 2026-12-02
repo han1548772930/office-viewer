@@ -14,14 +14,14 @@ pub fn fill(value: &Value,resources: &mut Vec<Resource>) -> Result<String,String
         "solid"=>Ok(format!("<a:solidFill>{}</a:solidFill>",color(string(value,"color","#4472c4"),opacity)?)),
         "gradient"=>{
             let gradient=&value["gradient"]; let stops=gradient.get("stops").and_then(Value::as_array).filter(|v|(2..=256).contains(&v.len())).ok_or_else(||invalid("invalid gradient stops"))?;
-            let mut out=String::from("<a:gradFill rotWithShape=\"1\"><a:gsLst>");
+            let mut out=format!("<a:gradFill rotWithShape=\"{}\" flip=\"{}\"><a:gsLst>",u8::from(flag(gradient,"rotateWithShape",true)),escape(string(gradient,"flip","none")));
             // Office requires ascending positions; author order remains in the
             // source metadata and is never silently rewritten in the model.
             let mut stops=stops.iter().collect::<Vec<_>>();stops.sort_by(|a,b|a["position"].as_f64().unwrap_or(-1.0).total_cmp(&b["position"].as_f64().unwrap_or(-1.0)));
             for stop in stops {let position=number(stop,"position",-1.0)?;if !(0.0..=1.0).contains(&position){return Err(invalid("invalid gradient position"));}out.push_str(&format!("<a:gs pos=\"{}\">{}</a:gs>",(position*100000.0).round() as u32,color(string(stop,"color",""),opacity*number(stop,"opacity",1.0)?)?));}
             out.push_str("</a:gsLst>");
             match string(gradient,"kind","linear") {
-                "linear"=>out.push_str(&format!("<a:lin ang=\"{}\" scaled=\"1\"/>",angle(number(gradient,"angle",0.0)?))),
+                "linear"=>out.push_str(&format!("<a:lin ang=\"{}\" scaled=\"{}\"/>",angle(number(gradient,"angle",0.0)?),u8::from(flag(gradient,"scaled",false)))),
                 "radial"|"diamond"=>{
                     let path=string(gradient,"path",if string(gradient,"kind","")=="diamond" {"rect"}else{"circle"});
                     if !["circle","rect","shape"].contains(&path){return Err(invalid("invalid gradient path"));}
@@ -29,7 +29,7 @@ pub fn fill(value: &Value,resources: &mut Vec<Resource>) -> Result<String,String
                     for (key,target) in [("left","l"),("top","t"),("right","r"),("bottom","b")] {out.push_str(&format!(" {target}=\"{}\"",(number(&gradient["focus"],key,0.5)?*100000.0).round() as i64));}out.push_str("/></a:path>");
                 },
                 _=>return Err(invalid("angular gradient requires a native mesh/raster preparation")),
-            }out.push_str("</a:gradFill>");Ok(out)
+            }if let Some(tile)=gradient.get("tileRect"){out.push_str("<a:tileRect");insets(&mut out,tile,100000.0)?;out.push_str("/>");}out.push_str("</a:gradFill>");Ok(out)
         },
         "pattern"=>{
             let pattern=&value["pattern"];let preset=string(pattern,"preset","");
@@ -47,10 +47,12 @@ pub fn fill(value: &Value,resources: &mut Vec<Resource>) -> Result<String,String
                 resource(resources,Resource{id:String::new(),kind:"image".into(),target:Some(source.into()),mime_type:None,data_base64:None})
             }else{return Err(invalid("shape image requires embedded bytes or a public HTTP resource"));};
             let attribute=if source.starts_with("data:"){"embed"}else{"link"};
-            let mut out=format!("<a:blipFill dpi=\"96\" rotWithShape=\"{}\"><a:blip r:{attribute}=\"{id}\"><a:alphaModFix amt=\"{}\"/></a:blip>",u8::from(flag(picture,"rotateWithShape",true)),(opacity*100000.0).round() as i64);
+            let mut out=format!("<a:blipFill dpi=\"{}\" rotWithShape=\"{}\"><a:blip r:{attribute}=\"{id}\">",number(&picture["tile"],"dpi",96.0)?.round() as u32,u8::from(flag(picture,"rotateWithShape",true)));
+            if let Some(effects)=picture.get("effects"){out.push_str(&crate::drawingml_shape_paint::write_bitmap_effects(effects,resources)?);}
+            if opacity!=1.0{out.push_str(&format!("<a:alphaModFix amt=\"{}\"/>",(opacity*100000.0).round() as i64));}out.push_str("</a:blip>");
             if let Some(crop)=picture.get("crop"){out.push_str("<a:srcRect");insets(&mut out,crop,100000.0)?;out.push_str("/>");}
             if string(picture,"mode","stretch")=="tile" {
-                let tile=&picture["tile"];out.push_str(&format!("<a:tile tx=\"{}\" ty=\"{}\" sx=\"{}\" sy=\"{}\" algn=\"{}\"/>",emu(number(tile,"offsetX",0.0)?)?,emu(number(tile,"offsetY",0.0)?)?,(number(tile,"scaleX",1.0)?*100000.0).round() as i64,(number(tile,"scaleY",1.0)?*100000.0).round() as i64,escape(string(tile,"alignment","tl"))));
+                let tile=&picture["tile"];out.push_str(&format!("<a:tile tx=\"{}\" ty=\"{}\" sx=\"{}\" sy=\"{}\" algn=\"{}\" flip=\"{}\"/>",emu(number(tile,"offsetX",0.0)?)?,emu(number(tile,"offsetY",0.0)?)?,(number(tile,"scaleX",1.0)?*100000.0).round() as i64,(number(tile,"scaleY",1.0)?*100000.0).round() as i64,escape(string(tile,"alignment","tl")),escape(string(tile,"flip","none"))));
             }else{out.push_str("<a:stretch><a:fillRect");insets(&mut out,&picture["stretch"],100000.0)?;out.push_str("/></a:stretch>");}out.push_str("</a:blipFill>");Ok(out)
         },_=>Err(invalid("unknown shape fill")),
     }
@@ -69,8 +71,12 @@ pub fn stroke(value: Option<&Value>,connector: Option<&Value>,resources: &mut Ve
     out.push_str(match string(value,"join","miter"){"round"=>"<a:round/>","bevel"=>"<a:bevel/>",_=>"<a:miter lim=\"800000\"/>"});
     for(key,tag)in[("startArrow","headEnd"),("endArrow","tailEnd")]{out.push_str(&arrow(connector.and_then(|c|c.get(key)).or_else(||value.get(key)).unwrap_or(&Value::Null),tag)?);}out.push_str("</a:ln>");Ok(out)
 }
-pub fn effects(value: Option<&Value>,_unmapped: &mut Vec<String>)->Result<String,String>{
-    let Some(value)=value else{return Ok(String::new());};let mut out=String::from("<a:effectLst>");
+pub fn effects(value: Option<&Value>,_unmapped: &mut Vec<String>,resources: &mut Vec<Resource>)->Result<String,String>{
+    let Some(value)=value else{return Ok(String::new());};let mut out=String::new();
+    let graph=value.get("graph");if let Some(graph)=graph{out.push_str(&crate::drawingml_shape_paint::write_effect_graph(graph,resources)?);}
+    if graph.is_some()&&["shadow","glow","softEdge","reflection","list"].iter().any(|key|value.get(*key).is_some()){return Err(invalid("effect graph and effect list need an explicit composed graph"));}
+    if graph.is_none(){out.push_str("<a:effectLst>");
+    for node in value["list"].as_array().into_iter().flatten(){out.push_str(&crate::drawingml_shape_paint::write_effect(node,resources)?);}
     if let Some(shadow)=value.get("shadow"){
         let tag=match string(shadow,"kind","outer"){"inner"=>"innerShdw","preset"=>"prstShdw",_=>"outerShdw"};
         out.push_str(&format!("<a:{tag} dist=\"{}\" dir=\"{}\"",emu(number(shadow,"distance",0.0)?)?,angle(number(shadow,"angle",0.0)?)));
@@ -78,18 +84,20 @@ pub fn effects(value: Option<&Value>,_unmapped: &mut Vec<String>)->Result<String
         else {out.push_str(&format!(" blurRad=\"{}\"",emu(number(shadow,"blur",0.0)?)?));}
         if tag=="outerShdw"{
             for (key,target,scale)in[("scaleX","sx",100000.0),("scaleY","sy",100000.0),("skewX","kx",60000.0),("skewY","ky",60000.0)]{out.push_str(&format!(" {target}=\"{}\"",(number(shadow,key,if key.starts_with("scale"){1.0}else{0.0})?*scale).round() as i64));}
-            out.push_str(&format!(" algn=\"ctr\" rotWithShape=\"{}\"",u8::from(flag(shadow,"rotateWithShape",true))));
+            out.push_str(&format!(" algn=\"{}\" rotWithShape=\"{}\"",escape(string(shadow,"alignment","b")),u8::from(flag(shadow,"rotateWithShape",true))));
         }out.push_str(&format!(">{}</a:{tag}>",color(string(shadow,"color","#000000"),number(shadow,"opacity",1.0)?)?));
     }
     if let Some(glow)=value.get("glow"){out.push_str(&format!("<a:glow rad=\"{}\">{}</a:glow>",emu(number(glow,"radius",0.0)?)?,color(string(glow,"color","#000000"),number(glow,"opacity",1.0)?)?));}
     if let Some(edge)=value.get("softEdge"){out.push_str(&format!("<a:softEdge rad=\"{}\"/>",emu(edge.as_f64().ok_or_else(||invalid("invalid soft edge"))?)?));}
     if let Some(reflection)=value.get("reflection"){
-        out.push_str(&format!("<a:reflection blurRad=\"{}\" dist=\"{}\" dir=\"{}\" stA=\"{}\" endA=\"{}\" sy=\"{}\"/>",emu(number(reflection,"blur",0.0)?)?,emu(number(reflection,"distance",0.0)?)?,angle(number(reflection,"direction",90.0)?),(number(reflection,"startAlpha",0.5)?*100000.0).round() as i64,(number(reflection,"endAlpha",0.0)?*100000.0).round() as i64,(number(reflection,"scaleY",-1.0)?*100000.0).round() as i64));
-    }out.push_str("</a:effectLst>");
+        out.push_str("<a:reflection");
+        for(key,target,scale,default)in[("blur","blurRad",9525.0,0.0),("distance","dist",9525.0,0.0),("direction","dir",60000.0,0.0),("fadeDirection","fadeDir",60000.0,90.0),("startAlpha","stA",100000.0,1.0),("endAlpha","endA",100000.0,0.0),("startPosition","stPos",100000.0,0.0),("endPosition","endPos",100000.0,1.0),("scaleX","sx",100000.0,1.0),("scaleY","sy",100000.0,1.0),("skewX","kx",60000.0,0.0),("skewY","ky",60000.0,0.0)]{out.push_str(&format!(" {target}=\"{}\"",(number(reflection,key,default)?*scale).round() as i64));}
+        out.push_str(&format!(" algn=\"{}\" rotWithShape=\"{}\"/>",escape(string(reflection,"alignment","b")),u8::from(flag(reflection,"rotateWithShape",true))));
+    }out.push_str("</a:effectLst>");}
     if let Some(scene)=value.get("scene3d"){
         out.push_str("<a:scene3d>");
         for(key,tag)in[("camera","camera"),("light","lightRig")]{
-            let item=&scene[key];out.push_str(&format!("<a:{tag} prst=\"{}\"",escape(string(item,"preset",if key=="camera"{"orthographicFront"}else{"threePt"}))));
+            let item=&scene[key];out.push_str(&format!("<a:{tag} {}=\"{}\"",if key=="camera"{"prst"}else{"rig"},escape(string(item,"preset",if key=="camera"{"orthographicFront"}else{"threePt"}))));
             if key=="camera"{if item.get("fieldOfView").is_some(){out.push_str(&format!(" fov=\"{}\"",(number(item,"fieldOfView",0.0)?*60000.0).round() as i64));}if item.get("zoom").is_some(){out.push_str(&format!(" zoom=\"{}\"",(number(item,"zoom",1.0)?*100000.0).round() as i64));}}
             else{out.push_str(&format!(" dir=\"{}\"",escape(string(item,"direction","t"))));}
             out.push('>');if let Some(rotation)=item.get("rotation"){out.push_str(&format!("<a:rot lat=\"{}\" lon=\"{}\" rev=\"{}\"/>",(number(rotation,"latitude",0.0)?*60000.0).round() as i64,(number(rotation,"longitude",0.0)?*60000.0).round() as i64,(number(rotation,"revolution",0.0)?*60000.0).round() as i64));}out.push_str(&format!("</a:{tag}>"));

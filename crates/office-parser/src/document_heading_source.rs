@@ -28,13 +28,13 @@ pub(super) struct Styles {
     defaults: Option<bool>,
     default_style: Option<String>,
     styles: HashMap<String, (Option<bool>, Option<String>)>,
+    names: HashMap<String, String>,
 }
 
 impl Styles {
     pub(super) fn read(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Self, String> {
         let part = part_for_type(archive, ".styles+xml", "word/styles.xml")?;
         let Some(xml) = read_xml(archive, &part)? else { return Ok(Self::default()); };
-        if !xml.contains("collapsed") { return Ok(Self::default()); }
         Self::from_xml(&xml)
     }
 
@@ -46,6 +46,7 @@ impl Styles {
         let mut result = Self { defaults, ..Default::default() };
         for style in root.children.iter().filter(|node| word(node, "style") && word_attribute(node, "type") == Some("paragraph")) {
             let Some(id) = word_attribute(style, "styleId") else { continue; };
+            if let Some(name) = word_child(style, "name").and_then(|node| word_attribute(node, "val")) { result.names.insert(id.into(), name.into()); }
             if matches!(word_attribute(style, "default"), Some("1" | "true" | "on")) { result.default_style = Some(id.into()); }
             let value = word_child(style, "pPr").map(collapsed).transpose()?.flatten();
             let parent = word_child(style, "basedOn").and_then(|node| word_attribute(node, "val")).map(str::to_owned);
@@ -65,6 +66,7 @@ impl Styles {
         }
         Ok(self.defaults)
     }
+    pub(super) fn name(&self, id: &str) -> Option<&str> { self.names.get(id).map(String::as_str) }
 }
 
 fn word_properties<'a>(paragraph: &'a Element, inherited: &BTreeMap<String, String>) -> Option<(&'a Element, BTreeMap<String, String>)> {

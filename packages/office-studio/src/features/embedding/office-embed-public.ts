@@ -1,10 +1,11 @@
 import type { WorkbookModel } from '../../domain/model'
 import { cloneModel } from '../../domain/serialization'
 import { FEmbedHostSurface, OFFICE_EMBED_PUBLIC_RESOURCE, type OfficeEmbedDescriptor } from '../../domain/office-embed'
-import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_SHEET_TAB, OFFICE_EMBEDDED_SHEET_DRAWING, readOfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
+import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_DOC_INLINE, OFFICE_EMBEDDED_SHEET_TAB, OFFICE_EMBEDDED_SHEET_DRAWING, readOfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
 import { readOfficeEmbedResource, publicOfficeEmbedResource } from './office-embed-model'
 import { normalizeOfficeResourceRef } from './office-resource-ref'
 import type { OfficeEmbedHostModel } from './office-embed-model'
+import { writeOfficeOlePublicResources } from '../attachments/office-ole-resource'
 
 export const OFFICE_EMBED_PUBLIC_SHEET_TAB = 'UNIVER_EMBED_SHEETS_TAB'
 function record(value: unknown): Record<string, unknown> {
@@ -19,7 +20,8 @@ function anchor(descriptor: OfficeEmbedDescriptor, prior?: unknown) {
     source: cloneModel(descriptor.source), interaction: descriptor.mode ?? 'interactive',
     ...(descriptor.displayTarget ? { displayTarget: cloneModel(descriptor.displayTarget) } : {}),
     ...(descriptor.sourceMeta ? { sourceMeta: cloneModel(descriptor.sourceMeta) } : {}),
-    ...(snapshot ? { snapshot: cloneModel(snapshot), childId: snapshot.model.id } : {}) }
+    ...(snapshot ? { snapshot: cloneModel(snapshot), childId: snapshot.model.id,
+      ...(previous?.originalSnapshot ? { originalSnapshot: cloneModel(previous.originalSnapshot) } : {}) } : {}) }
 }
 /** Fixed public customBlock/tab markers are hydrated before the body decoder.
  * They use the same descriptor as local metadata and never trigger loading. */
@@ -28,10 +30,12 @@ export function hydrateOfficeEmbedPublicDocument(input: Record<string, unknown>,
   if (!embeds.length || !Array.isArray(record(input.body).customBlocks)) return input
   const next = cloneModel(input), body = record(next.body), blocks = body.customBlocks as Array<Record<string, unknown>>
   for (const descriptor of embeds) {
-    const block = blocks.find(value => value.blockId === descriptor.hostAnchorId)
+    const block = blocks.find(value => value.blockId === descriptor.hostAnchorId
+      || record(value.officeStudio).runId === descriptor.hostAnchorId)
     if (!block) continue
     const extension = record(block.officeStudio)
-    block.officeStudio = { ...extension, version: 1, metadata: { ...record(extension.metadata), [OFFICE_EMBEDDED_DOC_BLOCK]: anchor(descriptor, record(extension.metadata)[OFFICE_EMBEDDED_DOC_BLOCK]) } }
+    const key = extension.imageAtom === true ? OFFICE_EMBEDDED_DOC_INLINE : OFFICE_EMBEDDED_DOC_BLOCK
+    block.officeStudio = { ...extension, version: 1, metadata: { ...record(extension.metadata), [key]: anchor(descriptor, record(extension.metadata)[key]) } }
   }
   return next
 }
@@ -58,7 +62,7 @@ export function writeOfficeEmbedPublicResources(model: OfficeEmbedHostModel, pri
     throw new TypeError('公开资源须为带名称和字符串数据的数组。')
   }
   const resource = publicOfficeEmbedResource(model)
-  return [...prior.filter(value => value.name !== OFFICE_EMBED_PUBLIC_RESOURCE), ...(resource ? [resource] : [])]
+  return writeOfficeOlePublicResources(model, [...prior.filter(value => value.name !== OFFICE_EMBED_PUBLIC_RESOURCE), ...(resource ? [resource] : [])])
 }
 export function writeOfficeEmbedPublicWorkbookTabs(model: WorkbookModel, sheets: Record<string, Record<string, unknown>>): void {
   for (const descriptor of Object.values(readOfficeEmbedResource(model).embeds)) {

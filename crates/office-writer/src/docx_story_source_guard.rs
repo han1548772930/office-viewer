@@ -159,6 +159,13 @@ pub(super) fn validate(content: &Value, root: &str) -> Result<(), ExportError> {
 
 pub(super) fn validate_with_controls(content: &Value, root: &str, controls: &HashMap<String, Vec<super::super::ContentControl>>) -> Result<(), ExportError> {
     let source = get(get(content, "metadata"), "officeSource");
+    validate_source_with_controls(content, root, controls, source)
+}
+
+/// A proved native carrier may be rewritten separately from the editable tree.
+/// Audit its remaining source without cloning the document or weakening the
+/// guards for unrelated objects, controls, revisions or relationships.
+pub(super) fn validate_source_with_controls(content: &Value, root: &str, controls: &HashMap<String, Vec<super::super::ContentControl>>, source: &Value) -> Result<(), ExportError> {
     if source.is_null() { return Ok(()); }
     if get(source, "version").as_u64() != Some(1) { return Err(ExportError::invalid("辅助内容区的来源版本无效。")); }
     let xml = get(source, "xml").as_str().ok_or_else(|| ExportError::invalid("辅助内容区的来源 XML 缺失。"))?;

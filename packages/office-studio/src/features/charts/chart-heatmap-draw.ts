@@ -8,6 +8,7 @@ import { chartColorOpacity, chartFont, chartLine, chartRect } from './chart-geom
 import { chartHeatmapPointStyle } from './chart-derived'
 import { chartFillPatternPaint } from './chart-fill-pattern'
 import { definedChartStyleFields } from './chart-options'
+import { chartAxisGridLine, chartAxisSplitAreas } from './chart-axis-bands'
 import { chartTitleGeometry } from './chart-titles'
 import { chartCanvasSeriesBindings, tagChartCanvasElementCommands } from './chart-element-interaction'
 import { chartHeatmapBoundaryText, chartHeatmapCellRect, chartHeatmapFieldNames, chartHeatmapLabelAnchor,
@@ -33,6 +34,8 @@ export function drawChartHeatmapAxes(commands: DrawCommand[], data: ChartData, c
   const { plot, frame } = layout, names = chartHeatmapFieldNames(data, chart)
   const axisColor = theme.axisColor ?? '#94a3b8', gridColor = theme.splitLineColor ?? '#e2e8f0'
   const xAxis = chart.xAxis, yAxis = chart.yAxis
+  commands.push(...chartAxisSplitAreas(xAxis, Array.from({ length: names.length + 1 }, (_value, index) => index / Math.max(1, names.length)), plot, 'x'),
+    ...chartAxisSplitAreas(yAxis, Array.from({ length: data.categories.length + 1 }, (_value, index) => index / Math.max(1, data.categories.length)), plot, 'y'))
   chartLine(commands, { x: plot.x, y: plot.y + plot.height }, { x: plot.x + plot.width, y: plot.y + plot.height }, xAxis.line, axisColor)
   chartLine(commands, { x: plot.x, y: plot.y }, { x: plot.x, y: plot.y + plot.height }, yAxis.line, axisColor)
   function drawCategories(axis: ChartAxisOptions, labels: string[], horizontal: boolean): void {
@@ -53,7 +56,7 @@ export function drawChartHeatmapAxes(commands: DrawCommand[], data: ChartData, c
     if (axis.gridLine?.visible) for (let index = 0; index <= labels.length; index++) {
       const coordinate = horizontal ? plot.x + index / labels.length * plot.width : plot.y + index / labels.length * plot.height
       chartLine(commands, horizontal ? { x: coordinate, y: plot.y } : { x: plot.x, y: coordinate },
-        horizontal ? { x: coordinate, y: plot.y + plot.height } : { x: plot.x + plot.width, y: coordinate }, axis.gridLine, gridColor, plot)
+        horizontal ? { x: coordinate, y: plot.y + plot.height } : { x: plot.x + plot.width, y: coordinate }, chartAxisGridLine(axis, index), gridColor, plot)
     }
   }
   drawCategories(xAxis, names, true); drawCategories(yAxis, data.categories, false)

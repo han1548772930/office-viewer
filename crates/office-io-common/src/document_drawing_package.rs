@@ -12,6 +12,13 @@ pub const MAX_PARTS: usize = 2048;
 pub const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub const STRICT_REL_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 
+/// VML's legacy Office relid has the same owning OPC relationship contract as r:id.
+pub fn relationship_attribute(namespace: &str, name: &str) -> bool {
+    matches!(namespace, REL_NS | STRICT_REL_NS)
+        || namespace == "urn:schemas-microsoft-com:office:office"
+            && name.rsplit(':').next() == Some("relid")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all="camelCase", deny_unknown_fields)]
 pub struct Relationship { pub id: String, pub kind: String, pub target: String, pub external: bool }
@@ -38,7 +45,7 @@ pub fn decode(value: &str) -> Result<Vec<u8>, String> {
 pub fn references(node: &Element) -> BTreeSet<String> {
     fn visit(node: &Element, values: &mut BTreeSet<String>) {
         for (name, value) in &node.attrs {
-            if node.attribute_namespaces.get(name).is_some_and(|namespace| matches!(namespace.as_str(), REL_NS | STRICT_REL_NS)) { values.insert(value.clone()); }
+            if node.attribute_namespaces.get(name).is_some_and(|namespace| relationship_attribute(namespace, name)) { values.insert(value.clone()); }
         }
         for child in &node.children { visit(child, values); }
     }

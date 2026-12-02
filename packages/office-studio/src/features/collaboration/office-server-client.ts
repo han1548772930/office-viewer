@@ -4,6 +4,8 @@ import { OFFICE_SERVER_PROTOCOL, OfficeServerError, cloneSyncValue, decodeOffice
   type OfficeServerCommentWrite } from './office-server-protocol'
 import { decodeOfficePresenceMember, type OfficePresencePage, type OfficePresenceValue } from './office-presence-value'
 import { decodeOfficeServerEmbedding, type OfficeServerEmbedding, type OfficeServerResolvedEmbedding } from './office-server-embedding'
+import type { OfficeOleAttachmentRef } from '../../domain/office-ole-attachment'
+import { officeOleDigest } from '../attachments/office-ole-io'
 
 export interface OfficeServerClientOptions {
   baseUrl: string
@@ -13,6 +15,9 @@ export interface OfficeServerClientOptions {
   maxResponseBytes?: number
 }
 export interface OfficeServerRequestOptions { signal?: AbortSignal }
+export interface OfficeServerPreparedMedia {
+  mediaId: string; name: string; mimeType: string; size: number; sha256: string; dataBase64: string
+}
 async function abortableToken(provider: () => string | Promise<string>, signal: AbortSignal): Promise<string> {
   let abort: (() => void) | undefined
   try {
@@ -39,7 +44,8 @@ export class OfficeServerClient {
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis)
     for (const value of [options.timeoutMs ?? 30_000, options.maxResponseBytes ?? 128 * 1024 * 1024]) if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError('后端请求预算必须为正整数。')
   }
-  private async request(path: string, method: string, body: SyncValue | undefined, options: OfficeServerRequestOptions = {}, binary = false): Promise<unknown> {
+  private async request(path: string, method: string, body: SyncValue | undefined, options: OfficeServerRequestOptions = {}, binary = false,
+    upload?: { body: File; mimeType: string; name: string }): Promise<unknown> {
     if (this.disposed) throw new OfficeServerError('DISPOSED', '后端连接已释放。')
     const controller = new AbortController(), abort = () => controller.abort(options.signal?.reason)
     this.active.add(controller); options.signal?.addEventListener('abort', abort, { once: true })
@@ -54,7 +60,9 @@ export class OfficeServerClient {
       if (controller.signal.aborted) throw new DOMException('后端请求已取消。', 'AbortError')
       const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: binary ? '*/*' : 'application/json' }
       if (body !== undefined) headers['Content-Type'] = 'application/json'
-      const response = await this.fetcher(new URL(path, this.baseUrl), { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      if (upload) { headers['Content-Type'] = upload.mimeType; headers['X-Media-Name'] = encodeURIComponent(upload.name) }
+      const response = await this.fetcher(new URL(path, this.baseUrl), { method, headers,
+        ...(upload ? { body: upload.body } : body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: controller.signal, credentials: 'omit', cache: 'no-store', redirect: 'error' })
       const max = this.options.maxResponseBytes ?? 128 * 1024 * 1024, length = Number(response.headers.get('content-length'))
       if (length > max) { controller.abort(); throw new OfficeServerError('RESOURCE_LIMIT', '后端响应超过字节预算。') }
@@ -100,6 +108,31 @@ export class OfficeServerClient {
   async createUnit(model: SyncValue, options?: OfficeServerRequestOptions): Promise<SyncSnapshot> {
     syncRecord(model, '文档模型')
     return decodeSyncSnapshot(await this.request('units', 'POST', { protocolVersion: 1, unitId: syncIdentity(model.id), model }, options))
+  }
+  /** Final Unit, media and initial snapshot become visible in one transaction. */
+  async createUnitWithMedia(model: SyncValue, media: readonly OfficeServerPreparedMedia[], options?: OfficeServerRequestOptions): Promise<SyncSnapshot> {
+    syncRecord(model, '文档模型')
+    const unitId = syncIdentity(model.id)
+    const result = decodeSyncSnapshot(await this.request('units/with-media', 'POST',
+      cloneSyncValue({ protocolVersion: 1, unitId, model, media }), options))
+    if (result.unitId !== unitId) throw new OfficeServerError('PROTOCOL_INVALID', '创建结果的文档身份不一致。')
+    return result
+  }
+  async uploadMedia(file: File, targetUnitId: string, options?: OfficeServerRequestOptions): Promise<OfficeOleAttachmentRef> {
+    const bytes = new Uint8Array(await file.arrayBuffer()), sha256 = await officeOleDigest(bytes)
+    options?.signal?.throwIfAborted()
+    const result = await this.request(this.unit(targetUnitId) + '/media', 'POST', undefined, options, false,
+      { body: file, mimeType: file.type || 'application/octet-stream', name: file.name })
+    syncRecord(result, '附件上传结果')
+    if (result.unitId !== targetUnitId || result.byteLength !== bytes.length || result.sha256 !== sha256)
+      throw new OfficeServerError('PROTOCOL_INVALID', '附件上传的目标、长度或 SHA-256 不一致。')
+    return { unitId: targetUnitId, mediaId: syncIdentity(result.mediaId), size: bytes.length, sha256 }
+  }
+  async readMedia(reference: OfficeOleAttachmentRef, options?: OfficeServerRequestOptions): Promise<Uint8Array<ArrayBuffer>> {
+    const result = await this.request(`${this.unit(reference.unitId)}/media/${encodeURIComponent(syncIdentity(reference.mediaId))}`, 'GET', undefined, options, true)
+    if (!(result instanceof Uint8Array) || result.byteLength !== reference.size) throw new OfficeServerError('PROTOCOL_INVALID', '附件原文件长度无效。')
+    // request() allocates an owned ArrayBuffer after the bounded stream read.
+    return new Uint8Array(result)
   }
   async snapshot(unitId: string, revision?: number, options?: OfficeServerRequestOptions): Promise<SyncSnapshot> {
     return decodeSyncSnapshot(await this.request(this.unit(unitId) + '/snapshot' + (revision === undefined ? '' : `?revision=${syncInteger(revision)}`), 'GET', undefined, options))

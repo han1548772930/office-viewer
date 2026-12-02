@@ -153,7 +153,7 @@ pub fn write(shape: &Shape, native_id: u32, ids: &BTreeMap<String,u32>) -> Resul
     let geometry = geometry::write(shape)?;
     let fill = paint::fill(data.get("fill").unwrap_or(&json!({"kind":"solid","color":"#4472c4"})), &mut resources)?;
     let line = paint::stroke(data.get("stroke"),data.get("connector"),&mut resources)?;
-    let effects = paint::effects(data.get("effects"),&mut unmapped)?;
+    let effects = paint::effects(data.get("effects"),&mut unmapped,&mut resources)?;
     let text = paint::text(data.get("text"),&mut resources,&mut unmapped)?;
     let connector = data.get("connector");
     let (tag,nv,connections) = if let Some(connector) = connector {

@@ -8,13 +8,15 @@ import { transformSheetAxisSpans } from '../../domain/sheet-axis-transform.ts'
 import { normalizeSheetBorderColor, normalizeSheetBorderStyle } from './sheet-cell-border.ts'
 import { resolveSheetRangeThemeStyle, type SheetRangeThemeSheet } from './sheet-range-theme-resolver.ts'
 import { resolveSheetTableStyle } from '../sheet-tables/sheet-table-style.ts'
+import { sheetFontScript } from './sheet-font-script.ts'
 
 export type SheetStyleContext = Pick<WorkbookModel, 'defaultStyle' | 'styles' | 'rangeThemes' | 'tables'> & { includeTableStyles?: boolean }
 export type SheetStyleSheet = Pick<SpreadsheetSheet, 'defaultStyle' | 'rowStyles' | 'columnStyles' | 'rowStyleSpans' | 'columnStyleSpans' | 'rowStylePriority'> & SheetRangeThemeSheet
 export type SheetStyleProperty = SheetCellStyleProperty
 export type SheetStyleInput = SheetStyleSource | Record<string, unknown>
 
-const fontKeys = ['family', 'size', 'bold', 'italic', 'underline', 'strike', 'color'] as const
+export const SHEET_FONT_STYLE_FIELDS = ['family', 'size', 'bold', 'italic', 'underline', 'strike', 'color', 'script'] as const
+const fontKeys = SHEET_FONT_STYLE_FIELDS
 const styleKeys = ['fill', 'horizontal', 'vertical', 'wrap', 'wrapStrategy', 'numberFormat', 'border', 'rotation',
   'rotationVertical', 'indent', 'shrinkToFit', 'metadata'] as const
 const own = (value: object, key: PropertyKey) => Object.hasOwn(value, key)
@@ -283,6 +285,8 @@ export function normalizeSheetStyleInput(value: SheetStyleInput): SheetStyleSour
   if (input.font !== undefined && !object(input.font)) throw new TypeError('字体样式必须是对象。')
   const rawFont = object(input.font) ? input.font : {}
   for (const key of fontKeys) if (rawFont[key] !== undefined) Object.assign(font, { [key]: rawFont[key] })
+  if (rawFont.script !== undefined) font.script = sheetFontScript(rawFont.script)
+  if (input.va !== undefined && input.va !== null) font.script = sheetFontScript(input.va)
   const aliases: Record<string, keyof FontStyle> = { ff: 'family', fs: 'size', bl: 'bold', it: 'italic', ul: 'underline', st: 'strike' }
   for (const [key, field] of Object.entries(aliases)) if (input[key] !== undefined && input[key] !== null) {
     const raw = input[key]
@@ -327,7 +331,7 @@ export function normalizeSheetStyleInput(value: SheetStyleInput): SheetStyleSour
   if (result.numberFormat !== undefined && typeof result.numberFormat !== 'string') throw new TypeError('数字格式必须是字符串。')
   if (result.border !== undefined && !object(result.border)) throw new TypeError('边框必须是对象。')
   if (result.metadata !== undefined && !object(result.metadata)) throw new TypeError('样式扩展必须是对象。')
-  const known = new Set<string>(['font', ...styleKeys, ...Object.keys(aliases), 'cl', 'bg', 'ht', 'vt', 'tb', 'n', 'bd', 'tr', 'stf'])
+  const known = new Set<string>(['font', ...styleKeys, ...Object.keys(aliases), 'va', 'cl', 'bg', 'ht', 'vt', 'tb', 'n', 'bd', 'tr', 'stf'])
   const extensions = Object.fromEntries(Object.entries(input).filter(([key]) => !known.has(key)))
   const fontExtensions = Object.fromEntries(Object.entries(rawFont).filter(([key]) => !fontKeys.includes(key as typeof fontKeys[number])))
   for (const key of ['ht', 'vt', 'tb']) if (input[key] !== undefined && input[key] !== null) extensions[key] = cloneModel(input[key])

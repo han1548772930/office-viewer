@@ -27,6 +27,7 @@ export function setPivotChartAxisSelection(studio: OfficeStudio, owner: object, 
   const value: PivotChartAxisSelection = { unitId: selection.unitId, subUnitId: selection.subUnitId, pivotChartId: selection.pivotChartId,
     fieldId: selection.fieldId, item: selection.item, collapsed: selection.collapsed, fields: cloneModel(selection.fields),
     expectedRevision: selection.expectedRevision, expectedHistoryGeneration: selection.expectedHistoryGeneration,
+    expectedNavigationGeneration: selection.expectedNavigationGeneration,
     expectedUserId: selection.expectedUserId, host: selection.host, chartSnapshot: selection.chartSnapshot, reportSnapshot: selection.reportSnapshot }
   selections.set(studio, { owner, selection: value })
 }
@@ -43,6 +44,7 @@ export function getPivotChartAxisSelection(studio: OfficeStudio): PivotChartAxis
     && studio.editor.state.activeKind === 'workbook' && workbook.activeSheetId === input.subUnitId
     && studio.getWorkbookRevision(input.unitId) === input.expectedRevision && studio.currentUserId === input.expectedUserId
     && studio.editor.history.captureSavepoint(input.unitId).generation === input.expectedHistoryGeneration
+    && (input.expectedNavigationGeneration === undefined || studio.workbenchNavigationGeneration === input.expectedNavigationGeneration)
     && JSON.stringify(chart) === input.chartSnapshot
   if (!current) { selections.delete(studio); return undefined }
   try {

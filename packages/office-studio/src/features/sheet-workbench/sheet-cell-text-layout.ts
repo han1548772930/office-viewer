@@ -1,6 +1,7 @@
 import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
 import { sheetCellShrinkToFit, sheetCellTextRotation, sheetCellWrapStrategy } from './sheet-cell-layout.ts'
 import { sheetCellNumberValue, sheetCellStoredValueType } from './sheet-number-presentation.ts'
+import { sheetFontScript } from './sheet-font-script.ts'
 
 export interface SheetTextLine {
   text: string
@@ -26,14 +27,38 @@ export interface SheetTextLayoutOptions {
 }
 export type SheetTextMeasure = (text: string, font: string) => number
 export interface SheetCellTextFontOverrides { bold?: boolean; italic?: boolean }
-export interface SheetCellTextFont { font: string; fontSize: number; lineHeight: number }
+export interface SheetCellTextFont {
+  font: string; fontSize: number; lineHeight: number
+  originFontSize: number; baselineShift: number; ascent: number; descent: number
+  stackedAscent: number; stackedDescent: number
+}
+export interface SheetCellTextLineMetrics { lineHeight: number; fontSize: number; originFontSize: number; ascent: number; descent: number }
 
 /** Office font sizes are points; render/layout measurements are CSS pixels at the editor zoom. */
 export function sheetCellTextFont(cell: ExcelCellView | undefined, zoom = 1, overrides: SheetCellTextFontOverrides = {}): SheetCellTextFont {
   const points = cell?.fontSize && Number.isFinite(cell.fontSize) && cell.fontSize > 0 ? cell.fontSize : 11
-  const fontSize = points * 4 / 3 * zoom
+  const originFontSize = points * 4 / 3 * zoom, script = sheetFontScript(cell?.fontScript) ?? 'baseline'
+  // Fixed Univer's font-cache fallback uses 0.6 script size, 0.4 superscript
+  // offset and 0.141 subscript offset. Store points unchanged; scale only glyphs.
+  const fontSize = originFontSize * (script === 'baseline' ? 1 : .6)
+  const baselineShift = script === 'superscript' ? -originFontSize * .4 : script === 'subscript' ? originFontSize * .141 : 0
+  const ascent = Math.max(originFontSize * .6, fontSize * .6 - baselineShift)
+  const descent = Math.max(originFontSize * .6, fontSize * .6 + baselineShift)
+  const stackedAscent = Math.max(originFontSize / 2, fontSize / 2 - baselineShift)
+  const stackedDescent = Math.max(originFontSize / 2, fontSize / 2 + baselineShift)
   const prefix = `${overrides.italic ?? cell?.italic ? 'italic ' : ''}${overrides.bold ?? cell?.bold ? '600 ' : ''}`
-  return { font: `${prefix}${fontSize}px ${cell?.fontFamily ?? 'Aptos, "Microsoft YaHei", sans-serif'}`, fontSize, lineHeight: fontSize * 1.2 }
+  return { font: `${prefix}${fontSize}px ${cell?.fontFamily ?? 'Aptos, "Microsoft YaHei", sans-serif'}`, fontSize,
+    lineHeight: ascent + descent, originFontSize, baselineShift, ascent, descent, stackedAscent, stackedDescent }
+}
+
+/** One normal-font baseline aligns mixed font sizes and retains the shifted glyph extents. */
+export function sheetCellTextLineMetrics(fonts: readonly SheetCellTextFont[], fallback: SheetCellTextFont): SheetCellTextLineMetrics {
+  const pieces = fonts.length ? fonts : [fallback]
+  const originFontSize = pieces.reduce((maximum, piece) => Math.max(maximum, piece.originFontSize), 0)
+  const fontSize = pieces.reduce((maximum, piece) => Math.max(maximum, piece.fontSize), 0)
+  const ascent = pieces.reduce((maximum, piece) => Math.max(maximum, piece.ascent - (originFontSize - piece.originFontSize) * .3), originFontSize * .6)
+  const descent = pieces.reduce((maximum, piece) => Math.max(maximum, piece.descent + (originFontSize - piece.originFontSize) * .3), originFontSize * .6)
+  return { fontSize, originFontSize, ascent, descent, lineHeight: ascent + descent }
 }
 
 export function sheetCellTextIndent(cell: ExcelCellView | undefined, fontSize: number): number {

@@ -22,6 +22,8 @@ import { prepareChartWordCloudLayout } from '../chart-word-cloud-layout'
 import { prepareChartRelationLayout } from '../chart-relation-layout'
 import { assertChartSourcePresent, chartSourceNotFoundDiagnostic, ChartSourceNotFoundError } from '../chart-source-diagnostic'
 import { resolveChartImageResource } from '../chart-image-resources'
+import { prepareCandidatePivotReports } from '../../pivot/services/pivot-computation.ts'
+import { readChartNativeSourceTrace, readChartNativeSourceTraceAsync, type ChartNativeSourceTrace } from '../chart-native-source.ts'
 
 export interface ChartStatisticsRequestContext extends ChartComputePreparationContext {
   documentId: string
@@ -98,6 +100,7 @@ interface Entry {
   authoring?: ChartAuthoringPlan
   controller: AbortController; consumers: Set<Consumer>; promise: Promise<ChartStatisticsSnapshot>
   snapshot?: ChartStatisticsSnapshot; failure?: ComputeError
+  nativeSourceTrace?: ChartNativeSourceTrace
   startedAt: number; memoryBudget: number; priority: 'interactive' | 'background'
   resolve(snapshot: ChartStatisticsSnapshot): void
   reject(error: ComputeError): void
@@ -171,8 +174,10 @@ export class ChartStatisticsService {
     assertChartPreparationCurrent(context)
     if (!this.isCurrent(context)) return undefined
     const entry = this.entries.get(context.documentId)?.get(chart.id)
-    return entry?.modelRevision === context.modelRevision && !entry.failure && entry.userId === (context.userId ?? 'local-user')
-      && entry.signature === chartStatisticsSignature(chart) && (entry.snapshot?.estimatedCacheBytes ?? 0) <= budget ? entry.snapshot : undefined
+    if (!entry?.snapshot || entry.modelRevision !== context.modelRevision || entry.failure || entry.userId !== (context.userId ?? 'local-user')
+      || entry.signature !== chartStatisticsSignature(chart) || entry.snapshot.estimatedCacheBytes > budget) return undefined
+    if (workbook) assertChartReadPermission(workbook, chart, context.userId ?? 'local-user', entry.nativeSourceTrace)
+    return entry.snapshot
   }
 
   request(workbook: WorkbookModel, chart: ChartModel, context: ChartStatisticsRequestContext): ChartStatisticsRequest {
@@ -190,12 +195,14 @@ export class ChartStatisticsService {
       throw new ComputeError('COMPUTE_STALE_RESULT', '图表来源、文档或配置已失效')
     }
     const signature = chartStatisticsSignature(chart), userId = context.userId ?? 'local-user'
-    assertChartReadPermission(workbook, chart, userId)
+    // The complete formula footprint is compiled cooperatively before any
+    // source values are read. Cached entries already own that revision's trace.
     let unit = this.entries.get(context.documentId)
     if (!unit) { unit = new Map(); this.entries.set(context.documentId, unit) }
     let entry = unit.get(chart.id)
     const compatible = (candidate: Entry): boolean => !candidate.failure && candidate.modelRevision === context.modelRevision
       && candidate.signature === signature && candidate.userId === userId
+    assertChartReadPermission(workbook, chart, userId, entry && compatible(entry) ? entry.nativeSourceTrace ?? null : context.nativeSourceTrace ?? null)
     if (entry && !compatible(entry)) {
       // Remove only the outgoing slot before abort/observation callbacks can
       // reenter. A callback's new request must never be overwritten below.
@@ -216,7 +223,8 @@ export class ChartStatisticsService {
       let resolve!: Entry['resolve'], reject!: Entry['reject']
       const promise = new Promise<ChartStatisticsSnapshot>((yes, no) => { resolve = yes; reject = no })
       const active: Entry = { documentId: context.documentId, modelRevision: context.modelRevision, chartId: chart.id, signature, userId,
-        controller, consumers: new Set(), promise, resolve, reject, startedAt, memoryBudget, priority: context.priority ?? 'background' }
+        controller, consumers: new Set(), promise, resolve, reject, startedAt, memoryBudget, priority: context.priority ?? 'background',
+        nativeSourceTrace: context.nativeSourceTrace }
       entry = active
       unit.set(chart.id, active)
       const scheduled: ScheduledChart = { workbook, chart: frozenChart, entry: active }
@@ -226,7 +234,7 @@ export class ChartStatisticsService {
       this.scheduleNext()
     }
     if (context.priority === 'interactive') this.promoteInteractive(entry)
-    return this.attach(entry, context, startedAt, timeoutMs)
+    return this.attach(entry, context, startedAt, timeoutMs, workbook, chart)
   }
 
   /** Compute a detached candidate without replacing a published chart's cache
@@ -276,7 +284,7 @@ export class ChartStatisticsService {
     if (!this.isCurrent(context) || workbook.id !== context.documentId || !sourceOnly && !extra.settingsOnly && !workbook.charts?.some(candidate => candidate.id === chart.id
       && chartStatisticsSignature(candidate) === chartStatisticsSignature(chart))) throw new ComputeError('COMPUTE_STALE_RESULT', '图表候选不属于当前文档版本')
     const userId = context.userId ?? 'local-user'
-    assertChartReadPermission(workbook, chart, userId)
+    assertChartReadPermission(workbook, chart, userId, context.nativeSourceTrace ?? null)
     if (this.pendingCount() >= this.maxPending) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '图表候选数据准备队列已满')
     if (!Number.isSafeInteger(this.nextCandidateId + 1)) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '图表候选会话身份超出容量')
     const candidateId = ++this.nextCandidateId, controller = new AbortController(), frozenChart = cloneModel(chart)
@@ -284,13 +292,13 @@ export class ChartStatisticsService {
     const promise = new Promise<ChartStatisticsSnapshot>((yes, no) => { resolve = yes; reject = no })
     const entry: Entry = { documentId: context.documentId, modelRevision: context.modelRevision, chartId: chart.id,
       candidateId, sourceOnly, ...cloneOptionValue(extra) as Pick<Entry, 'settingsOnly' | 'authoring'>, signature: chartStatisticsSignature(chart), userId, controller, consumers: new Set(), promise, resolve, reject,
-      startedAt, memoryBudget, priority: context.priority ?? 'interactive' }
+      startedAt, memoryBudget, priority: context.priority ?? 'interactive', nativeSourceTrace: context.nativeSourceTrace }
     this.candidates.set(candidateId, entry)
     const scheduled = { workbook, chart: frozenChart, entry }, firstBackground = this.queue.findIndex(job => job.entry.priority === 'background')
     if (entry.priority === 'interactive' && firstBackground >= 0) this.queue.splice(firstBackground, 0, scheduled)
     else this.queue.push(scheduled)
     this.scheduleNext()
-    return this.attach(entry, context, startedAt, timeoutMs)
+    return this.attach(entry, context, startedAt, timeoutMs, workbook, chart)
   }
 
   dispose(): void {
@@ -339,11 +347,32 @@ export class ChartStatisticsService {
 
   private async prepare(workbook: WorkbookModel, chart: ChartModel, entry: Entry): Promise<ChartStatisticsSnapshot> {
     this.assertEntryCurrent(entry)
-    const available = entry.memoryBudget - this.cacheBytes()
+    let available = entry.memoryBudget - this.cacheBytes()
     if (available <= 0) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '图表缓存占用了数据准备预算')
+    entry.nativeSourceTrace ??= await readChartNativeSourceTraceAsync(workbook, chart, { signal: entry.controller.signal, memoryBudgetBytes: available,
+      assertCurrent: () => { this.assertEntryCurrent(entry); assertChartReadPermission(workbook, chart, entry.userId, null) } })
+    this.assertEntryCurrent(entry)
+    assertChartReadPermission(workbook, chart, entry.userId, entry.nativeSourceTrace)
+    const sourceTraceBytes = entry.nativeSourceTrace?.estimatedBytes ?? 0
+    available -= sourceTraceBytes
+    if (available <= 0) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '原生图表来源引用占用了数据准备预算')
+    if (chart.ownedPivot && chart.ownedPivot.calculatedReport?.revision !== chart.ownedPivot.revision) {
+      const prepared = cloneModel(workbook), seed = cloneModel(chart)
+      prepared.charts = [...(prepared.charts ?? []).filter(owner=>owner.id!==seed.id),seed]
+      await prepareCandidatePivotReports(prepared,workbook,{ memoryBudgetBytes: available, submit: this.client.submit.bind(this.client) },
+        { documentId: entry.documentId, modelRevision: entry.modelRevision, userId: entry.userId,
+          onlyChartId: chart.id, readOnly: true, signal: entry.controller.signal, timeoutMs: 2_147_483_647,
+          assertCurrent: () => { this.assertEntryCurrent(entry); assertChartReadPermission(workbook,chart,entry.userId, entry.nativeSourceTrace) },
+          onProgress: progress=>this.publishProgress(entry,progress) })
+      this.assertEntryCurrent(entry)
+      // The private report cache has no author/history revision of its own.
+      chart = { ...chart, ownedPivot: { ...chart.ownedPivot, calculatedReport: seed.ownedPivot!.calculatedReport } }
+      workbook = { ...prepared, charts: [...(prepared.charts ?? []).filter(owner=>owner.id!==chart.id),chart] }
+    }
     let hierarchyMetrics: ComputeMetrics | undefined
     const preparation: ChartComputePreparationContext = { signal: entry.controller.signal, memoryBudgetBytes: available,
-      assertCurrent: () => { this.assertEntryCurrent(entry); assertChartReadPermission(workbook, chart, entry.userId) },
+      assertCurrent: () => { this.assertEntryCurrent(entry); assertChartReadPermission(workbook, chart, entry.userId, entry.nativeSourceTrace) },
+      nativeSourceTrace: entry.nativeSourceTrace,
       resolveImageResource: id => resolveChartImageResource(workbook, chart, id),
       runChartTask: async task => {
         this.assertEntryCurrent(entry)
@@ -351,7 +380,7 @@ export class ChartStatisticsService {
           ownership: 'transfer', priority: entry.priority, signal: entry.controller.signal, timeoutMs: 2_147_483_647,
           onProgress: progress => this.publishProgress(entry, progress) }).promise
         this.assertEntryCurrent(entry)
-        assertChartReadPermission(workbook, chart, entry.userId)
+        assertChartReadPermission(workbook, chart, entry.userId, entry.nativeSourceTrace)
         if (result.output.kind !== 'chartStatistics') throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '图表布局任务返回了其他类型的结果')
         hierarchyMetrics = result.metrics
         return result.output
@@ -366,7 +395,7 @@ export class ChartStatisticsService {
       chart = updateChartDefinition(workbook, entry.authoring.previous, patch, records)
       if (pivotReport) chart.revision = seed.revision
       this.assertEntryCurrent(entry)
-      assertChartReadPermission(workbook, chart, entry.userId)
+      assertChartReadPermission(workbook, chart, entry.userId, entry.nativeSourceTrace)
     }
     // Source + projection/normalization/aggregation references are charged
     // before allocating projected numeric arrays. Strings are checked by the reader.
@@ -396,7 +425,7 @@ export class ChartStatisticsService {
         signature: chartStatisticsSignature(chart), statistics: { preparedData: data }, preparationMs: performance.now() - entry.startedAt,
         metrics: hierarchyMetrics,
         ...(entry.authoring ? { authoredChart: chart } : {}),
-        decodingMs: 0, estimatedCacheBytes: dataBytes }
+        decodingMs: 0, estimatedCacheBytes: dataBytes + sourceTraceBytes }
     }
     // A no-statistics chart needs no extra bulk allocation. Keep its control
     // budget valid at an exact admission boundary; every real task is charged
@@ -431,11 +460,12 @@ export class ChartStatisticsService {
       this.assertEntryCurrent(entry)
     }
     return { documentId: entry.documentId, modelRevision: entry.modelRevision, chartId: entry.chartId, chartRevision: chart.revision,
-      signature: chartStatisticsSignature(chart), statistics, metrics, preparationMs, decodingMs, estimatedCacheBytes: dataBytes + decodedBytes,
+      signature: chartStatisticsSignature(chart), statistics, metrics, preparationMs, decodingMs, estimatedCacheBytes: dataBytes + decodedBytes + sourceTraceBytes,
       ...(entry.authoring ? { authoredChart: chart } : {}) }
   }
 
-  private attach(entry: Entry, context: ChartStatisticsRequestContext, startedAt: number, timeoutMs: number): ChartStatisticsRequest {
+  private attach(entry: Entry, context: ChartStatisticsRequestContext, startedAt: number, timeoutMs: number,
+    workbook: WorkbookModel, chart: ChartModel): ChartStatisticsRequest {
     let settled = false, removeAbort = () => {}, rejectPromise: (error: ComputeError) => void = () => {}
     let deadline: ReturnType<typeof setTimeout> | undefined
     const consumer: Consumer = { progress: context.onProgress, assertCurrent: context.assertCurrent, deadlineAt: startedAt + timeoutMs, fail: error => {
@@ -462,6 +492,7 @@ export class ChartStatisticsService {
           if (!this.isCurrent(context) || entry.failure) throw entry.failure ?? new ComputeError('COMPUTE_STALE_RESULT', '图表结果已过期')
           assertChartPreparationMemory(snapshot.estimatedCacheBytes, context)
           context.assertCurrent?.()
+          assertChartReadPermission(workbook, chart, entry.userId, entry.nativeSourceTrace)
           if (!this.isCurrent(context) || entry.failure) throw entry.failure ?? new ComputeError('COMPUTE_STALE_RESULT', '图表观察期间来源已更新')
           if (performance.now() >= consumer.deadlineAt) throw new ComputeError('COMPUTE_TIMEOUT', '图表计算请求超时')
           settled = true; detach(); resolve(snapshot)
@@ -573,7 +604,36 @@ export function chartStatisticsSignature(chart: ChartModel): string {
     chart.options, chart.xAxis, chart.yAxis])
 }
 
-export function assertChartReadPermission(workbook: WorkbookModel, chart: ChartModel, userId: string): void {
+export interface ChartReadPermissionGuard {
+  assertAllowed(): void
+  nativeSourceTrace?: ChartNativeSourceTrace
+  estimatedBytes: number
+}
+
+/** A caller owning the workbook revision can compile once before a long
+ * preparation. Every continuation still checks its owner and the live ACL.
+ * The footprint is charged to that caller's resident-memory admission. */
+export async function prepareChartReadPermissionGuard(workbook: WorkbookModel, chart: ChartModel, userId: string,
+  context: ChartComputePreparationContext & { assertCurrent(): void }): Promise<ChartReadPermissionGuard> {
+  const signature = chartStatisticsSignature(chart)
+  const assertOwner = (): void => {
+    assertChartPreparationCurrent(context)
+    if (chartStatisticsSignature(chart) !== signature) throw new ComputeError('COMPUTE_STALE_RESULT', '图表来源或配置已更新。')
+  }
+  assertOwner()
+  assertChartReadPermission(workbook, chart, userId, null)
+  const nativeSourceTrace = await readChartNativeSourceTraceAsync(workbook, chart,
+    { ...context, assertCurrent: () => { assertOwner(); assertChartReadPermission(workbook, chart, userId, null) } })
+  const assertAllowed = (): void => { assertOwner(); assertChartReadPermission(workbook, chart, userId, nativeSourceTrace) }
+  assertAllowed()
+  return { assertAllowed, nativeSourceTrace, estimatedBytes: nativeSourceTrace?.estimatedBytes ?? 0 }
+}
+
+/** A null trace is only the early host/range check while the owning service
+ * cooperatively compiles formulas. Undefined performs the complete synchronous
+ * check for commands which do not own an asynchronous preparation lifecycle. */
+export function assertChartReadPermission(workbook: WorkbookModel, chart: ChartModel, userId: string,
+  nativeTrace?: ChartNativeSourceTrace | null): void {
   assertChartSourcePresent(workbook, chart)
   const host = workbook.sheets.find(sheet => sheet.id === chart.sheetId)
   if (!host || !canViewWorksheetProtection(host, userId)) throw new ComputeError('COMPUTE_INVALID_INPUT', '没有查看图表所在工作表的权限')
@@ -592,6 +652,18 @@ export function assertChartReadPermission(workbook: WorkbookModel, chart: ChartM
     const source = workbook.sheets.find(sheet => sheet.id === (chart.source.sheetId ?? chart.sheetId))
     if (!source || !canViewWorksheetProtection(source, userId) || !canViewProtectedRanges(source, [chart.source.range], userId)) {
       throw new ComputeError('COMPUTE_INVALID_INPUT', '没有查看图表源区域的权限')
+    }
+    const trace = nativeTrace === undefined ? readChartNativeSourceTrace(workbook, chart) : nativeTrace
+    if (trace) {
+      if (trace.helperId !== source.id || trace.sourceKey !== JSON.stringify([chart.source.sheetId ?? chart.sheetId, chart.source.range, chart.source.orientation])) {
+        throw new ComputeError('COMPUTE_STALE_RESULT', '原生图表数据源的引用范围已更新。')
+      }
+      for (const read of trace.reads) {
+        const origin = workbook.sheets.find(sheet => sheet.id === read.sheetId)
+        if (!origin || !canViewWorksheetProtection(origin, userId) || !canViewProtectedRanges(origin, [read.range], userId)) {
+          throw new ComputeError('COMPUTE_INVALID_INPUT', '没有查看原生图表实际源区域的权限。')
+        }
+      }
     }
   }
 }

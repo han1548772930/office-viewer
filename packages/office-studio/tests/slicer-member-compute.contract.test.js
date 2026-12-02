@@ -158,6 +158,8 @@ test('loading rejects protocol-2 artifacts that omit the new typed member bindin
     create_checkbox_cells() { throw new Error('Unused checkbox fixture entry') },
     create_validation_list_query() { throw new Error('Unused list-query fixture entry') },
     create_formula_numeric() { throw new Error('Unused formula-numeric fixture entry') },
+    create_sheet_range_cursor() { throw new Error('Unused sheet-range fixture entry') },
+    create_pivot_aggregate_table() { throw new Error('Unused pivot fixture entry') },
     create_document_bidi() { throw new Error('Unused document-bidi fixture entry') },
     create_document_shaping() { throw new Error('Unused document-shaping fixture entry') } }
   await assert.rejects(() => initializeComputeWasm(module), error => error.code === 'COMPUTE_WASM_API_MISSING')

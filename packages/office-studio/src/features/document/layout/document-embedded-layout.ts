@@ -3,6 +3,8 @@ import { OFFICE_EMBEDDED_DOC_BLOCK, readOfficeEmbeddedDocBlock, type OfficeEmbed
 import { findDocumentBlock } from '../model/document-model'
 import { documentBlockHostId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentModelForBlockHost } from '../services/document-block-host'
+import { documentEmbeddedCarriers } from '../services/document-embedded-carriers'
+import { documentImageAtom } from '../images/document-image-atom'
 import { permissionTargetsForBlock, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 import type { DocumentLayout, LayoutLine, LayoutRect } from './document-layout-types'
 
@@ -28,6 +30,8 @@ export function documentEmbeddedBlockHeight(block: DocumentBlock, maximumHeight 
 export interface DocumentEmbeddedLayoutFrame {
   key: string
   blockId: string
+  hostAnchorId?: string
+  inline?: boolean
   anchor: OfficeEmbeddedAnchor
   rectangle: LayoutRect
   clip: LayoutRect
@@ -102,6 +106,29 @@ export function documentEmbeddedLayoutFrames(model: DocumentModel, layout: Docum
     if (seen.has(key)) continue
     seen.add(key)
     frames.push({ key, blockId, anchor, rectangle, clip, page: line.page, ...(line.host ? { host: line.host } : {}) })
+  }
+  const carriers = documentEmbeddedCarriers(model).filter(carrier => carrier.run)
+  const images = [...layout.images, ...(layout.auxiliaryContent ?? []).flatMap(content => content.images),
+    ...(layout.noteDecorations ?? []).flatMap(content => content.images)]
+  for (const image of images) {
+    const hostKey = image.host ? documentBlockHostId(image.host) : 'body'
+    const carrier = carriers.find(carrier => (carrier.host ? documentBlockHostId(carrier.host) : 'body') === hostKey
+      && carrier.run && documentImageAtom(carrier.run)?.imageId === image.blockId)
+    if (!carrier) continue
+    const source = image.host ? documentModelForBlockHost(model, image.host) : model
+    if (permission && !resolveDocumentPermission(model.permissionRules ?? [], permission, 'view',
+      permissionTargetsForBlock(source, carrier.block.id)).allowed) continue
+    const page = layout.pages[image.page]
+    if (!page) continue
+    const rectangle = { x: image.x, y: image.y, width: image.width, height: image.height }
+    const clip = intersection(rectangle, image.clip ? intersection(page, image.clip) : page)
+    if (!clip.width || !clip.height) continue
+    const key = JSON.stringify([hostKey, carrier.hostAnchorId, image.page, image.sectionId ?? page.sectionId,
+      image.sectionFragment ?? 0, image.column ?? 0])
+    if (seen.has(key)) continue
+    seen.add(key)
+    frames.push({ key, blockId: carrier.block.id, hostAnchorId: carrier.hostAnchorId, inline: true,
+      anchor: carrier.anchor, rectangle, clip, page: image.page, ...(image.host ? { host: image.host } : {}) })
   }
   return frames
 }

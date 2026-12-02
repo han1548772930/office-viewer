@@ -18,8 +18,10 @@ import { documentTableCellBlocks } from '../model/document-table-continuations'
 import { createDocumentTableViewSelection, documentTableDescendantIds, documentTableSelectedTextTargets } from '../model/document-table-selection'
 import { applySectionHeaderFooter, insertSectionPageField, type SectionHeaderFooterPatch } from '../services/section-header-footer'
 import { applyDocumentParagraphStylePatch, applyDocumentSectionSetupPatch, prepareDocumentPageSetup, type DocumentPageSetupRequest, type DocumentSectionSetupPatch } from '../services/document-settings'
-import { applyDocumentTocMutation, applyDocumentTocPageNumberUpdate, type DocumentTocPageNumbers, type DocumentTocUpdateMode } from '../toc/document-toc'
+import { applyDocumentTocMutation, applyDocumentTocPageNumberUpdate, documentTocIdAtBlock, type DocumentTocPageNumbers, type DocumentTocPageLocations, type DocumentTocUpdateMode } from '../toc/document-toc'
 import { prepareDocumentTocAction, prepareDocumentTocInsertion, type DocumentTocInsertionRequest } from '../toc/document-toc-command'
+import { ensureDocumentTocSourceBookmarks } from '../toc/document-toc-source-bookmarks'
+import { documentTocMutationEntityIds } from '../toc/document-toc-edit'
 import { documentHeadingExpansionForEdit, setDocumentHeadingCollapsed } from '../headings/heading-collapse'
 import { assertDocumentPermission, canManageDocumentPermissions, permissionTargetsForChangedBlocks, permissionTargetsForChangedStories, permissionTargetsForSelection, resolveDocumentPermission, validateDocumentPermissionRules, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { cloneModel } from '../../../domain/serialization'
@@ -63,6 +65,7 @@ import { reconcileDocumentBookmarkStructures } from '../services/document-bookma
 import { executeDocumentBookmarkCommand, isDocumentBookmarkCommand, type DocumentBookmarkCommand } from '../services/document-bookmarks'
 import { takeDocumentPasteBookmarks, publishDocumentPasteBookmarks } from '../services/document-bookmark-paste'
 import { DOCUMENT_WATERMARK_COMMAND, reconcileDocumentWatermarkSections, setDocumentWatermarks, type DocumentWatermarkCommand } from '../watermark/document-watermark'
+import { reconcileDocumentWatermarkPlacementSources } from '../watermark/document-watermark-placement'
 import { executeDocumentFontCommand, isDocumentFontCommand, type DocumentFontCommand } from './document-font-commands'
 import { replaceSelectionText } from '../services/document-text-replacement'
 export { replaceSelectionText } from '../services/document-text-replacement'
@@ -120,7 +123,7 @@ export type DocumentBodyCommand =
   | ({ id: 'doc.command.insert-page-field'; sectionId: string } & DocumentPageField)
   | { id: 'doc.command.set-document-permission-rules'; rules: DocumentPermissionRule[] }
   | ({ id: 'doc.command.insert-table-of-contents' } & DocumentTocInsertionRequest)
-  | { id: 'doc.command.update-table-of-contents'; tocId: string; mode: DocumentTocUpdateMode; pageNumbers?: DocumentTocPageNumbers; timestamp?: number; preserveInputSelection?: boolean }
+  | { id: 'doc.command.update-table-of-contents'; tocId: string; mode: DocumentTocUpdateMode; pageNumbers?: DocumentTocPageNumbers; pageLocations?: DocumentTocPageLocations; timestamp?: number; preserveInputSelection?: boolean }
   | { id: 'doc.command.delete-table-of-contents'; tocId: string; timestamp?: number; preserveInputSelection?: boolean }
   | { id: 'doc.command.set-heading-collapsed'; paragraphId: string; collapsed: boolean }
 
@@ -461,6 +464,7 @@ export function executeDocumentCommand(
   if (shapeOwners) reconcileDocumentShapesAfterTextEdit(model, candidate)
   if(model.charts?.length||candidate.charts?.length)reconcileDocumentChartsAfterTextEdit(model,candidate)
   if (bookmarkOwners) reconcileDocumentBookmarkStructures(model, candidate)
+  if (candidate.watermark) reconcileDocumentWatermarkPlacementSources(candidate)
   if (embeddedOwners) reconcileDocumentEmbeddedEdits(model, candidate)
   reconcileDocumentQuotePagination(candidate)
   assertDocumentParagraphPaginationChangesEditable(model, candidate)
@@ -520,6 +524,7 @@ function executeDocumentCommandMutation(
       next = executeDocumentCommand(scoped, selection, local, context, sourceModel)
     }
     applyDocumentBlockHostModel(draft, host, scoped)
+    reconcileDocumentWatermarkPlacementSources(draft)
     if (host.kind === 'story') assertDocumentStoryLocksPreserved(resolveSectionHeaderFooter(model, host.sectionId), resolveSectionHeaderFooter(draft, host.sectionId), host.story, model)
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(model, draft))
     Object.assign(model, draft)
@@ -909,8 +914,11 @@ function executeDocumentCommandMutation(
       const blocks = prepareDocumentTocInsertion(model, selection, command, context)
       const candidate = cloneModel(model)
       const next = insertBlocks(candidate, selection, blocks, { activeControlId: command.activeContentControlId })
+      ensureDocumentTocSourceBookmarks(candidate, documentTocIdAtBlock(blocks[0]))
       validateDocumentContentControlRanges(candidate)
       assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(model, candidate))
+      assertDocumentPermission(model.permissionRules ?? [], context, 'edit', documentTocMutationEntityIds(model,
+        { model: candidate, blocks: candidate.blocks, changed: true }).map(id => ({ scope: 'entity' as const, id })))
       Object.assign(model, candidate)
       return next
     }
@@ -919,7 +927,7 @@ function executeDocumentCommandMutation(
       const action = command.id === 'doc.command.delete-table-of-contents' ? 'delete' : command.mode
       const plan = prepareDocumentTocAction(model, selection, command.tocId, action,
         command.id === 'doc.command.update-table-of-contents' ? command.pageNumbers ?? {} : {}, context, command.timestamp,
-        command.preserveInputSelection === true)
+        command.preserveInputSelection === true, command.id === 'doc.command.update-table-of-contents' ? command.pageLocations : undefined)
       if (!plan.changed) return selection
       if (command.id === 'doc.command.update-table-of-contents' && command.mode === 'pageNumbersOnly') {
         applyDocumentTocPageNumberUpdate(model, plan)

@@ -7,6 +7,7 @@ import { setSheetCellRichTextFont, sheetCellFontValues, type SheetRichTextFontFi
 import { applySheetCellTextEdit, isSheetCellTextBoundary, projectSheetCellInputEditTrace, sameSheetCellTextEdit,
   type SheetCellInputEditRecorder, type SheetCellInputEditTrace, type SheetCellTextEditOperation } from './sheet-cell-input-trace.ts'
 import { nextSheetFontFormatSize, type SheetFontFormatAction } from './sheet-font-format-command.ts'
+import { SHEET_FONT_STYLE_FIELDS } from './sheet-style-inheritance.ts'
 
 export interface SheetCellInlineFormatEdit {
   /** Number of text edits already applied when the font command ran. */
@@ -36,7 +37,7 @@ interface InlineReplayState {
   emptyDonorPosition?: number
   payloadBudget: number
 }
-const fontFields: readonly SheetRichTextFontField[] = ['family', 'size', 'bold', 'italic', 'underline', 'strike', 'color']
+const fontFields: readonly SheetRichTextFontField[] = SHEET_FONT_STYLE_FIELDS
 
 export function readSheetCellInlineFormats(value: unknown, trace: SheetCellInputEditTrace): SheetCellInlineFormatEdit[] {
   if (!Array.isArray(value)) throw new TypeError('局部文字格式轨迹必须是数组。')
@@ -58,7 +59,8 @@ export function readSheetCellInlineFormats(value: unknown, trace: SheetCellInput
     const field = edit.field as SheetRichTextFontField, current = edit.value
     if (current !== null && (field === 'family' ? typeof current !== 'string' || !current.trim()
       : field === 'size' ? typeof current !== 'number' || !Number.isFinite(current) || current <= 0
-        : field === 'color' ? typeof current !== 'string' : typeof current !== 'boolean')) throw new TypeError('局部文字格式值无效。')
+        : field === 'color' ? typeof current !== 'string'
+          : field === 'script' ? !['baseline', 'subscript', 'superscript'].includes(String(current)) : typeof current !== 'boolean')) throw new TypeError('局部文字格式值无效。')
     previous = edit.at
     return { at: edit.at, input: edit.input, start: edit.start, end: edit.end, field, value: current as SheetRichTextFontValue }
   })
@@ -281,6 +283,12 @@ export function sheetInlineFontChangeForAction(action: SheetFontFormatAction, ce
   selection: { start: number; end: number }, typing?: SheetCellInlineFormatReplay['typing']): Pick<SheetCellInlineFormatEdit, 'field' | 'value'> | undefined {
   if (action.kind === 'color') return action.field === 'color' ? { field: 'color', value: action.value } : undefined
   if (action.kind === 'family' || action.kind === 'size') return { field: action.kind, value: action.value }
+  if (action.kind === 'script') return { field: 'script', value: action.value }
+  if (action.kind === 'script-toggle') {
+    const current = selection.start === selection.end && typing?.position === selection.start ? typing.font.script : undefined
+    const values = current === undefined ? sheetCellFontValues(cell, 'script', selection) : [current]
+    return { field: 'script', value: values.every(value => value === action.value) ? 'baseline' : action.value }
+  }
   const field = action.kind === 'mark' ? action.field : 'size'
   const caretValue = selection.start === selection.end && typing?.position === selection.start ? typing.font[field] : undefined
   const values = caretValue === undefined ? sheetCellFontValues(cell, field, selection) : [caretValue]

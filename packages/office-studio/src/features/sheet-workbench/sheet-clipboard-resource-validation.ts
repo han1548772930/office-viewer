@@ -14,6 +14,7 @@ import { normalizeSheetTableConditionInfo } from '../sheet-tables/sheet-table-co
 import { normalizeSheetTableColumnPublicSource } from '../sheet-tables/sheet-table-column-source.ts'
 import { assertCopiedTableThemes } from '../sheet-tables/sheet-table-copy-themes.ts'
 import { normalizeSheetTableTotalsRowSource } from '../sheet-tables/sheet-table-totals-source.ts'
+import { assertSheetRangeWork, sheetRangeLimit } from './sheet-range-execution.ts'
 
 export const SHEET_CLIPBOARD_RESOURCE_BUDGET = 100_000
 const identifier = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
@@ -369,7 +370,7 @@ export function assertSheetClipboardWorkbookResources(resources: SheetClipboardW
   for (const key of ['tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches'] as const) {
     const entries = resources[key]
     if (entries === undefined) continue
-    if (!Array.isArray(entries) || entries.length > SHEET_CLIPBOARD_RESOURCE_BUDGET
+    if (!Array.isArray(entries) || entries.length > sheetRangeLimit(SHEET_CLIPBOARD_RESOURCE_BUDGET, 'entries')
       || entries.some(item => !record(item) || !identifier(item.id)) || new Set(entries.map(item => item.id)).size !== entries.length) {
       throw new TypeError('剪贴板对象数量或标识无效。')
     }
@@ -391,7 +392,7 @@ export function assertSheetClipboardWorkbookResources(resources: SheetClipboardW
   for (const cache of resources.slicerCaches ?? []) {
     assertSlicerCache(cache)
     connectionCount += (cache.connections?.pivotTables.length ?? 0) + (cache.connections?.ownedPivotCharts?.length ?? 0)
-    if (connectionCount > SHEET_CLIPBOARD_RESOURCE_BUDGET) throw new RangeError('剪贴板切片器连接数量超出预算。')
+    assertSheetRangeWork(connectionCount, SHEET_CLIPBOARD_RESOURCE_BUDGET, '剪贴板切片器连接数量超出预算。', 'entries')
   }
   const names = new Set<string>()
   for (const table of resources.tables ?? []) {

@@ -167,7 +167,7 @@ export function chartEChartsOption(workbook: WorkbookModel, chart: ChartRenderIn
   const pointer = chartAxisPointerPresentation(chart, theme)
   const tooltip: TooltipComponentOption = { trigger: isPie || isScatter || isRadar || descriptor.dataShape === 'hierarchy' ? 'item' : 'axis', showContent: false, triggerOn: 'none' }
   const pointerConfig: AxisPointerComponentOption | undefined = pointerEnabled && !isRadar && chart.type !== 'heatmap' && !dates ? { show: true, type: 'line', triggerOn: 'none', animation: false,
-    lineStyle: { color: pointer.indicatorLineColor, type: pointer.indicatorLineType, width: 1 },
+    lineStyle: { color: pointer.indicatorLineColor, type: pointer.indicatorLineType, width: pointer.indicatorLineWidth },
     label: { show: true, ...chartEChartsFont(pointer.font, pointer.indicatorLabelTextColor, 10), color: pointer.indicatorLabelTextColor, backgroundColor: pointer.indicatorLabelColor } } : undefined
   // ECharts tooltip.axisPointer has priority over the component defaults for both cross axes.
   if (pointerConfig) tooltip.axisPointer = { type: 'cross', lineStyle: pointerConfig.lineStyle, crossStyle: pointerConfig.lineStyle,
@@ -185,10 +185,10 @@ export function chartEChartsOption(workbook: WorkbookModel, chart: ChartRenderIn
     ...(pointerConfig ? { axisPointer: pointerConfig } : {}),
     ...(isPie || isRadar ? {} : {
       grid,
-      xAxis: horizontal ? right ? [valueAxis, { ...secondaryValueAxis, position: 'top', splitLine: { show: false } }] : valueAxis
+      xAxis: horizontal ? right ? [valueAxis, { ...secondaryValueAxis, position: 'top', splitLine: { ...secondaryValueAxis.splitLine, show: secondAxis.gridLine?.visible ?? false } }] : valueAxis
         : dates ? baseAxis : isScatter ? numericAxis(chart.xAxis, axisColor, splitLineColor, 'x', false, inheritedFont) : baseAxis,
       yAxis: horizontal ? { ...baseAxis, inverse: !chart.xAxis.reverse }
-        : right ? [valueAxis, { ...secondaryValueAxis, position: 'right', splitLine: { show: false } }] : valueAxis,
+        : right ? [valueAxis, { ...secondaryValueAxis, position: 'right', splitLine: { ...secondaryValueAxis.splitLine, show: secondAxis.gridLine?.visible ?? false } }] : valueAxis,
     }),
     ...(isRadar ? { radar: radarComponent(data, chart, context) } : {}),
     series: isPie ? [pieSeries(data, chart, context)] : isScatter ? scatterSeries(data, chart, context)
@@ -227,7 +227,7 @@ export function chartEChartsOption(workbook: WorkbookModel, chart: ChartRenderIn
       connectNulls: chart.options?.invalidValueStrategy === 'link', lineStyle: chartEChartsLineStyle(style), itemStyle: chartEChartsMarkerStyle(chartParetoCumulativeMarkerStyle(style)), label: chartEChartsLabel(style.label, color) }
     option.series = [...categorySeries(data, chart, context, businessPercentages), cumulative]
     option.yAxis = [{ ...numericAxis(chart.yAxis, axisColor, splitLineColor, 'y', false, inheritedFont), ...(dates ? { min: sharedLayout!.min, max: sharedLayout!.max } : {}) }, { ...numericAxis(secondAxis, axisColor, splitLineColor, 'y', true, inheritedFont), min: extent.min, max: extent.max,
-      position: 'right', splitLine: { show: false } }]
+      position: 'right', splitLine: { ...secondaryValueAxis.splitLine, show: secondAxis.gridLine?.visible ?? false } }]
     option.legend = { ...(!Array.isArray(option.legend) ? option.legend : {}), data: [...seriesNames, '累计百分比'] }
   }
   if (dates) {
@@ -295,7 +295,8 @@ function requiresGraphicChart(chart: ChartRenderInput, data: ChartData, boxes?: 
       || requiresGraphicLabel(pareto.label)
       || (marker.point?.size ?? 7) > 0 && chartMarkerRequiresSharedGeometry(marker.point?.shape)
   })
-  return Boolean(resolveChartType(chart.type).threeD || ['pieOfPie', 'barOfPie', 'wordCloud', 'chord', 'waterfall', 'sankey', 'relation'].includes(chart.type)
+  return Boolean(resolveChartType(chart.type).threeD || chart.type === 'combination'
+    || ['pieOfPie', 'barOfPie', 'wordCloud', 'chord', 'waterfall', 'sankey', 'relation'].includes(chart.type)
     || resolveChartType(chart.type).family === 'pie' && Object.values(chart.options?.pie?.sliceStyles ?? {}).some(slice => slice
       && (slice.explosion !== undefined || !!slice.fillPattern))
     // Scatter and Heatmap do not support native decals; every patterned mark uses the shared geometry.
@@ -407,7 +408,7 @@ function radarComponent(data: ChartData, chart: ChartRenderInput, context: Chart
     axisLine: axis.axisLine, axisTick: axis.axisTick,
     axisLabel: { show: label.visible ?? true, showMinLabel: false, margin: 4, hideOverlap: true, rotate: chart.yAxis.label?.rotate ?? 0, ...chartEChartsFont(label, color, 12),
       formatter: (value: string | number) => formatChartNumber(Number(value), label.format) },
-    splitLine: axis.splitLine, splitArea: { show: false } }
+    splitLine: axis.splitLine, splitArea: axis.splitArea }
 }
 
 function radarSeries(data: ChartData, chart: ChartRenderInput, context: ChartEChartsContext): RadarSeriesOption[] {

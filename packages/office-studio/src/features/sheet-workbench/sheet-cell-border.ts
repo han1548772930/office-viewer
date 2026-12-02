@@ -1,5 +1,6 @@
 import type { CellRange } from '../../domain/model.ts'
 import { sheetColorHex } from './sheet-colors.ts'
+import { assertSheetRangeWork, drainSheetRangePlan, sheetRangePositions } from './sheet-range-execution.ts'
 
 export const sheetBorderLabels = {
   top: '上框线', bottom: '下框线', left: '左框线', right: '右框线', none: '无框线',
@@ -147,13 +148,11 @@ export function createSheetBorderPlan(
   source: SheetBorderSource, inputRanges: readonly CellRange[], preset: SheetBorderPreset,
   inputOptions: SheetBorderOptions = { style: 'thin', color: '#000000' },
 ): SheetBorderPlan {
-  assertSheetBorderRanges(inputRanges)
-  const type = normalizeSheetBorderPreset(preset)
-  const options: SheetBorderOptions = { style: normalizeSheetBorderStyle(inputOptions.style), color: normalizeSheetBorderColor(inputOptions.color) }
-  const merges = source.mergedRanges ?? []
-  assertSheetBorderRanges(merges)
+  return drainSheetRangePlan(iterateSheetBorderPlan(source, inputRanges, preset, inputOptions))
+}
+export function expandSheetBorderRanges(inputRanges: readonly CellRange[], merges: readonly CellRange[]): CellRange[] {
+  assertSheetBorderRanges(inputRanges); assertSheetBorderRanges(merges)
   const ranges = inputRanges.map(range => ({ ...range }))
-  // A partial API range selects the complete logical merged cell without adding its bounding gaps.
   for (let added = true; added;) {
     added = false
     for (const merge of merges) if (ranges.some(range => intersects(range, merge))
@@ -161,6 +160,21 @@ export function createSheetBorderPlan(
       ranges.push({ ...merge }); added = true
     }
   }
+  return ranges
+}
+export function* iterateSheetBorderPlan(
+  source: SheetBorderSource, inputRanges: readonly CellRange[], preset: SheetBorderPreset,
+  inputOptions: SheetBorderOptions = { style: 'thin', color: '#000000' },
+): Generator<number, SheetBorderPlan> {
+  assertSheetBorderRanges(inputRanges)
+  const type = normalizeSheetBorderPreset(preset)
+  const options: SheetBorderOptions = { style: normalizeSheetBorderStyle(inputOptions.style), color: normalizeSheetBorderColor(inputOptions.color) }
+  const merges = source.mergedRanges ?? []
+  assertSheetBorderRanges(merges)
+  // A partial API range selects the complete logical merged cell without adding its bounding gaps.
+  const ranges = expandSheetBorderRanges(inputRanges, merges)
+  if (type !== 'none') assertSheetRangeWork(ranges.reduce((cells, range) => cells + (range.endRow - range.startRow + 1)
+    * (range.endCol - range.startCol + 1), 0), 100_000, '边框范围超出同步预算，请使用异步边框命令。')
   const selected = (row: number, col: number) => ranges.some(range => contains(range, row, col))
   const mergedAt = (row: number, col: number) => merges.find(range => contains(range, row, col))
   const pending = new Map<string, SheetBorderPatch>()
@@ -197,17 +211,23 @@ export function createSheetBorderPlan(
     const offset = sideOffsets[side], nextRow = row + offset.row, nextCol = col + offset.col
     if (!selected(nextRow, nextCol)) clearSegment(nextRow, nextCol, offset.opposite)
   }
+  let processed = 0
+  yield processed
   if (type === 'none') {
     // Bare sheets stay sparse; the source also projects affected virtual cells with inherited borders.
-    for (const { row, col } of source.existingCells(ranges)) if (selected(row, col)) {
-      for (const key of [...SHEET_BORDER_SIDES, ...diagonalKeys]) set(row, col, key, undefined)
+    for (const { row, col } of source.existingCells(ranges)) {
+      if (selected(row, col)) for (const key of [...SHEET_BORDER_SIDES, ...diagonalKeys]) set(row, col, key, undefined)
+      if (++processed % 1024 === 0) yield processed
     }
     const clearNeighbor = (row: number, col: number, side: SheetBorderSide) => {
       if (selected(row, col)) return
       const offset = sideOffsets[side]
       if (selected(row + offset.row, col + offset.col)) clearSegment(row, col, side)
     }
-    for (const { row, col } of source.existingCells(ranges)) for (const side of SHEET_BORDER_SIDES) clearNeighbor(row, col, side)
+    for (const { row, col } of source.existingCells(ranges)) {
+      for (const side of SHEET_BORDER_SIDES) clearNeighbor(row, col, side)
+      if (++processed % 1024 === 0) yield processed
+    }
     // An imported merge may store only a main-cell edge, so its other physical segments are virtual.
     for (const merge of merges) if (!selected(merge.startRow, merge.startCol)) for (const side of SHEET_BORDER_SIDES) {
       const offset = sideOffsets[side]
@@ -218,7 +238,11 @@ export function createSheetBorderPlan(
     }
   } else {
     const visited = new Set<number>(), visitedDiagonals = new Set<number>()
-    for (const range of ranges) for (let row = range.startRow; row <= range.endRow; row += 1) for (let col = range.startCol; col <= range.endCol; col += 1) {
+    for (const range of ranges) for (const { row, col } of sheetRangePositions(
+      Array.from({ length: range.endRow - range.startRow + 1 }, (_, offset) => range.startRow + offset),
+      Array.from({ length: range.endCol - range.startCol + 1 }, (_, offset) => range.startCol + offset),
+      { sourceRows: 1, sourceColumns: 1, direction: 'copy' })) {
+      if (++processed % 1024 === 0) yield processed
       const index = row * (maxCol + 1) + col
       if (visited.has(index)) continue
       visited.add(index)
@@ -253,6 +277,7 @@ export function createSheetBorderPlan(
       if (values.every(value => same(value, values[0]))) set(merge.startRow, merge.startCol, side, visibleEdge(values[0]) ? values[0] : undefined)
     }
   }
+  yield processed
   const patches = [...pending.values()].filter(patch => !same(source.readBorder(patch.row, patch.col) ?? {}, patch.border))
   return { ranges, patches }
 }

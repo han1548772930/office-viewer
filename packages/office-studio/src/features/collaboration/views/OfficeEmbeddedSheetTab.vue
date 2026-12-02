@@ -30,6 +30,8 @@ const canViewSnapshot = computed(() => props.active && !!props.tab.snapshot
 const canViewLocal = computed(() => props.active && !!props.tab.source
   && canViewStoredOfficeEmbedding(props.studio, props.unitId) && store.value.blockedViews[props.unitId] !== true
   && (policy.value === undefined || policy.value.capabilities.view === true))
+const useLocalSource = computed(() => !!props.tab.source && (!props.tab.snapshot || props.tab.interaction === 'interactive'
+  && typeof props.tab.source.ref !== 'string' && props.tab.source.ref.file.kind === 'self'))
 let cachedAnchor: OfficeEmbeddedSheetTab | undefined
 const loadAnchor = computed(() => {
   // Geometry publications rebuild decoded wrappers. Reuse an equivalent
@@ -59,7 +61,7 @@ async function open(): Promise<void> {
   error.value = ''
   if (!props.active) return
   const plugin = officeServerPluginForUnit(props.studio, props.unitId)
-  if (props.tab.snapshot ? !canViewSnapshot.value : props.tab.source ? !canViewLocal.value : !plugin || !canConnect.value) {
+  if (useLocalSource.value ? !canViewLocal.value : props.tab.snapshot ? !canViewSnapshot.value : props.tab.source ? !canViewLocal.value : !plugin || !canConnect.value) {
     error.value = props.tab.snapshot ? '当前无法查看嵌入快照。' : '请连接宿主文档以加载嵌入文档。'
     return
   }
@@ -68,7 +70,8 @@ async function open(): Promise<void> {
   const { unitId, tab } = props
   loading.value = true
   try {
-    const result = tab.snapshot ? await openStoredOfficeEmbedding(props.studio, unitId, tab, owner.signal)
+    const result = useLocalSource.value ? await openLocalOfficeEmbedding(props.studio, unitId, tab, owner.signal)
+      : tab.snapshot ? await openStoredOfficeEmbedding(props.studio, unitId, tab, owner.signal)
       : tab.source ? await openLocalOfficeEmbedding(props.studio, unitId, tab, owner.signal)
       : await plugin!.openEmbedding(unitId, tab.embeddingId, owner.signal, tab.parentUnitId ?? unitId, tab.displayTarget)
     if (request !== owner || owner.signal.aborted) { result.dispose(); return }

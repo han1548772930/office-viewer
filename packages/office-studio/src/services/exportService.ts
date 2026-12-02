@@ -1,6 +1,6 @@
 import type { DocumentModel, OfficeKind, WorkbookModel } from '../domain/model.ts'
 import { isExportWarnings } from '../parser/export-contracts.ts'
-import type { ExportOutcome, ExportProgress, ExportRequest } from '../parser/export-contracts.ts'
+import type { ExportOutcome, ExportProgress, ExportRequest, OfficeExportFormat } from '../parser/export-contracts.ts'
 import { assertWorkbookConditionalFormatBudget } from '../features/conditional-formatting/conditional-format-workbook-budget.ts'
 import {
   createWasmTaskControl, isWasmErrorData, isWasmRecord, isWasmTaskMetrics, matchesWasmTaskControl, serializeWasmError,
@@ -14,8 +14,18 @@ import type { SheetWatermarkUser } from '../domain/sheet-watermark.ts'
 import { prepareSheetWatermarkExport, type SheetWatermarkExportWorkbook } from '../features/sheet-watermark/sheet-watermark-export.ts'
 import { normalizeSheetWatermarkUser } from '../features/sheet-watermark/sheet-watermark-model.ts'
 import { prepareDocumentWatermarkExport, type DocumentWatermarkExportModel } from '../features/document/watermark/document-watermark-export.ts'
+import type { ChartThemeRegistry } from '../features/charts/chart-theme-registry'
+import { materializeOfficeChartThemes } from './office-chart-theme-export'
+import { prepareSheetCellImageExport } from './office-sheet-cell-images-export.ts'
+import { exportOfficePdf, type OfficePdfOptions } from './office-pdf-export.ts'
+import { prepareOfficeOleModel, type OfficeOleAttachmentIo } from '../features/attachments/office-ole-io'
 
 export interface ExportOptions {
+  format?: OfficeExportFormat
+  sheetId?: string
+  oleAttachmentSource?: 'original' | 'online'
+  attachmentIo?: OfficeOleAttachmentIo
+  chartThemes?: ChartThemeRegistry
   onProgress?: (progress: ExportProgress) => void
   timeoutMs?: number
   signal?: AbortSignal
@@ -24,6 +34,10 @@ export interface ExportOptions {
   isCurrent?: (context: WasmTaskControl) => boolean
   /** The same real user fields used by the editor watermark renderer. */
   watermarkUser?: SheetWatermarkUser
+  userId?: string
+  locale?: string
+  pdf?: OfficePdfOptions
+  instanceDocumentWatermark?: import('../domain/sheet-watermark.ts').SheetWatermarkModel | null
 }
 export class OfficeExportError extends Error {
   readonly code: string
@@ -126,6 +140,12 @@ function snapshotBytes(snapshot: string, maximum: number): number {
 
 export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel | DocumentModel, options: ExportOptions = {}): Promise<ExportOutcome> {
   if (model.kind !== kind) throw new OfficeExportError('EXPORT_INVALID_INPUT', '导出类型与当前模型不一致')
+  const format = options.format ?? (kind === 'workbook' ? 'xlsx' : 'docx')
+  if (kind === 'workbook' ? !['xlsx', 'csv', 'tsv', 'pdf'].includes(format) : !['docx', 'pdf'].includes(format)) throw new OfficeExportError('EXPORT_INVALID_INPUT', '导出格式与当前模型不一致')
+  if (options.sheetId !== undefined && (model.kind !== 'workbook' || !model.sheets.some(sheet => sheet.id === options.sheetId))) throw new OfficeExportError('EXPORT_INVALID_INPUT', '导出工作表不存在')
+  if (options.oleAttachmentSource !== undefined && options.oleAttachmentSource !== 'original' && options.oleAttachmentSource !== 'online') throw new OfficeExportError('EXPORT_INVALID_INPUT', '嵌入附件导出来源无效')
+  const themeRevision = options.chartThemes?.revision.value, callerCurrent = options.isCurrent
+  options = { ...options, isCurrent: context => options.chartThemes?.revision.value === themeRevision && (callerCurrent?.(context) ?? true) }
   if (options.signal?.aborted) throw new OfficeExportError('CANCELLED', 'Office 文件导出已取消')
   const timeoutMs = options.timeoutMs ?? 120_000
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) throw new OfficeExportError('EXPORT_INVALID_TIMEOUT', '写出超时时间无效')
@@ -139,6 +159,27 @@ export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel |
   const generation = ++exportGeneration
   exportPreparation?.abort(); exportPreparation = undefined
   if (pending) fail(new OfficeExportError('CANCELLED', '已被新的导出任务替代'))
+  if (format === 'pdf') {
+    const controller = new AbortController(), abort = () => controller.abort()
+    exportPreparation = controller
+    let timedOut = false, preparationFailure: OfficeExportError | undefined
+    const check = () => {
+      if (preparationFailure) throw preparationFailure
+      if (generation !== exportGeneration) throw new OfficeExportError('CANCELLED', '已被新的导出任务替代')
+      if (timedOut || performance.now() - startedAt >= timeoutMs) throw new OfficeExportError('EXPORT_TIMEOUT', 'PDF 导出超过整体截止时间')
+      if (options.signal?.aborted || controller.signal.aborted) throw new OfficeExportError('CANCELLED', 'PDF 导出已取消')
+      if (options.isCurrent?.(context) === false) throw new OfficeExportError('EXPORT_STALE_RESULT', 'PDF 来源内容、主题或权限已变化')
+    }
+    options.signal?.addEventListener('abort', abort, { once: true })
+    const timeout = setTimeout(() => { timedOut = true; controller.abort() }, timeoutMs)
+    const validity = setInterval(() => { try { check() } catch (error) { preparationFailure = exportFailure(error); controller.abort() } }, 50)
+    try {
+      check()
+      const detached = cloneModel(model); check()
+      return await exportOfficePdf(detached, { ...options, signal: controller.signal }, context, startedAt + timeoutMs, check)
+    } catch (error) { check(); throw exportFailure(error) }
+    finally { clearTimeout(timeout); clearInterval(validity); options.signal?.removeEventListener('abort', abort); if (exportPreparation === controller) exportPreparation = undefined }
+  }
   let candidate: WorkbookModel | DocumentModel = model
   if (model.kind === 'workbook') {
     const { officeSheetWatermarkTile: _old, ...author } = model as SheetWatermarkExportWorkbook
@@ -147,7 +188,7 @@ export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel |
     const { officeDocumentWatermarkTiles: _old, ...author } = model as DocumentWatermarkExportModel
     candidate = author
   }
-  if (model.kind === 'document' || model.watermark !== undefined) {
+  if (format === 'docx' || format === 'xlsx') {
     const controller = new AbortController(), abort = () => controller.abort()
     let timedOut = false
     let preparationFailure: OfficeExportError | undefined
@@ -170,9 +211,9 @@ export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel |
       const watermarkUser = options.watermarkUser === undefined ? undefined : normalizeSheetWatermarkUser(options.watermarkUser)
       // Capture all content before yielding for fonts/network/raster work.
       // The caller may retain and edit its live model while preparation awaits.
-      const detached = cloneModel(candidate)
+      const detached = await prepareOfficeOleModel(candidate, 'json', options.attachmentIo, undefined, controller.signal)
       checkPreparation()
-      options.onProgress?.({ stage: 'loading', message: detached.kind === 'workbook' ? '正在准备工作表水印' : '正在准备文档字体' })
+      options.onProgress?.({ stage: 'loading', message: detached.kind === 'workbook' ? '正在准备工作表图片与水印' : '正在准备文档字体' })
       checkPreparation()
       const preparationOptions = { signal: controller.signal, deadline: startedAt + timeoutMs,
         isCurrent: () => { checkPreparation(); return true }, maxWorkingBytes: context.budget.maxWorkingBytes }
@@ -182,7 +223,11 @@ export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel |
         await prepareDocumentMathExportSources(measured, { ...preparationOptions, documentId: context.unitId, modelRevision: context.baseRevision })
         checkPreparation()
         candidate = await prepareDocumentWatermarkExport(measured, { ...preparationOptions, user: watermarkUser })
-      } else candidate = await prepareSheetWatermarkExport(detached, { ...preparationOptions, user: watermarkUser })
+      } else {
+        const watermarked = await prepareSheetWatermarkExport(detached, { ...preparationOptions, user: watermarkUser })
+        checkPreparation()
+        candidate = await prepareSheetCellImageExport(watermarked, preparationOptions)
+      }
       checkPreparation()
     } catch (error) { checkPreparation(); throw exportFailure(error) }
     finally {
@@ -191,6 +236,7 @@ export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel |
     }
   }
   if (generation !== exportGeneration) throw new OfficeExportError('CANCELLED', '已被新的导出任务替代')
+  if (options.chartThemes && (format === 'xlsx' || format === 'docx')) candidate = materializeOfficeChartThemes(candidate, options.chartThemes)
   const snapshot = JSON.stringify(candidate.kind === 'workbook' ? workbookTableThemeExportContext(candidate) : candidate)
   const inputBytes = snapshotBytes(snapshot, Math.min(context.budget.maxInputBytes, context.budget.maxWorkingBytes))
   if (snapshot.length * 2 + inputBytes > context.budget.maxWorkingBytes) throw new OfficeExportError('WASM_MEMORY_LIMIT', 'Office 快照和 UTF-8 输入超过写出工作内存预算')
@@ -210,6 +256,7 @@ export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel |
     if (remaining <= 0) { fail(new OfficeExportError('EXPORT_TIMEOUT', 'Office 文件导出超时'), task); return }
     try {
       const request: ExportRequest = { type: 'export', context, kind, data: snapshot,
+        options: { format, ...(options.sheetId === undefined ? {} : { sheetId: options.sheetId }) },
         moduleUrl: new URL(import.meta.env.BASE_URL + 'wasm-writer/office_writer.js', window.location.href).href }
       ensureWorker().postMessage(request)
     } catch (error) { fail(exportFailure(error), task) }
@@ -224,8 +271,8 @@ export function officeDownloadName(model: WorkbookModel | DocumentModel, kind: O
   const base = model.name.replace(/\.[^.]+$/, '') || (kind === 'workbook' ? '未命名工作簿' : '未命名文档')
   return base + (kind === 'workbook' ? '.xlsx' : '.docx')
 }
-export function downloadOfficeBytes(bytes: Uint8Array, fileName: string, kind: OfficeKind): void {
-  const mime = kind === 'workbook'
+export function downloadOfficeBytes(bytes: Uint8Array, fileName: string, kind: OfficeKind, format?: OfficeExportFormat): void {
+  const mime = format === 'pdf' ? 'application/pdf' : kind === 'workbook'
     ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
   let buffer: ArrayBuffer

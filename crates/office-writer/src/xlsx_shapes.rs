@@ -396,7 +396,41 @@ pub(super) fn write_sheet(
             continue;
         }
         let native_id = ids[&shape.id];
-        let mut native = contract::write(shape, native_id, &ids).map_err(ExportError::invalid)?;
+        let mut native = if let Some(presentation) = shape.metadata.as_ref()
+            .and_then(|metadata| metadata.get("nativePresentationImage")) {
+            let mut image = presentation.clone();
+            image["id"] = serde_json::json!(shape.id);
+            if let Some(name) = &shape.name { image["name"] = serde_json::json!(name); }
+            if let Some(description) = &shape.description { image["description"] = serde_json::json!(description); }
+            if let Some(visible) = shape.visible { image["visible"] = serde_json::json!(visible); }
+            let frame = shape.office_shape_transform.as_ref().unwrap_or(&shape.geometry);
+            image["officeImageGeometry"] = serde_json::to_value(frame)
+                .map_err(|error| ExportError::invalid(error.to_string()))?;
+            image["size"] = serde_json::json!({"width":frame.width,"height":frame.height});
+            if let Some(resource) = shape.shape_data.as_ref().and_then(|data|
+                data.get("fill")?.get("picture")?.get("resource")) { image["resource"] = resource.clone(); }
+            let placement = shape.placement.as_ref();
+            let marker = |value: &serde_json::Value| serde_json::json!({"row":value["row"],"column":value["column"],
+                "offsetX":value["columnOffset"],"offsetY":value["rowOffset"]});
+            match placement.and_then(|value| value["kind"].as_str()).unwrap_or("none") {
+                "position" => {
+                    image["anchorType"] = serde_json::json!("0");
+                    image["anchor"] = marker(&placement.ok_or_else(|| ExportError::invalid("OLE placement is missing"))?["from"]);
+                }
+                "both" => {
+                    let placement = placement.ok_or_else(|| ExportError::invalid("OLE placement is missing"))?;
+                    image["anchorType"] = serde_json::json!("1");
+                    image["anchor"] = marker(&placement["from"]);
+                    image["endAnchor"] = marker(&placement["to"]);
+                }
+                "none" => {
+                    image["anchorType"] = serde_json::json!("2");
+                    image["absolutePosition"] = serde_json::json!({"left":frame.matrix.e,"top":frame.matrix.f});
+                }
+                _ => return Err(ExportError::invalid("Native OLE image placement kind is invalid")),
+            }
+            office_io_common::sheet_image::write(&image, native_id).map_err(ExportError::invalid)?
+        } else { contract::write(shape, native_id, &ids).map_err(ExportError::invalid)? };
         let mut anchor = xml::parse(&native.anchor).map_err(ExportError::invalid)?;
         let mapping = write_resources(package, path, native_id, &mut native.resources)?;
         rewrite_relationships(&mut anchor, &mapping);

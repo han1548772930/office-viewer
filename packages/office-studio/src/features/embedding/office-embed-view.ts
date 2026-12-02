@@ -80,7 +80,7 @@ export async function saveLocalOfficeEmbedding(studio: OfficeStudio, unitId: str
       && (kind === 'workbook' ? studio.getWorkbookOutputPermissionGeneration(unitId) : studio.getDocumentOutputPermissionGeneration(unitId)) === permissions
   }
   allowed()
-  const result = await exportOfficeModel(kind, snapshot, { modelRevision: revision, isCurrent: current,
+  const result = await exportOfficeModel(kind, snapshot, { modelRevision: revision, isCurrent: current, chartThemes: studio.chartThemes,
     watermarkUser: { name: userId, uid: userId } })
   if (!current()) throw new Error('子文档在写出期间已改变，请重新保存。')
   allowed()

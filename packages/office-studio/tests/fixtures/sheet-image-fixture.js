@@ -1,11 +1,27 @@
-import { createBlankWorkbook } from '../../src/domain/model.ts'
+import { createBlankWorkbook, createCell } from '../../src/domain/model.ts'
 import { sheetClipboardObjectAxes } from '../../src/features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { normalizeSheetFloatingImage } from '../../src/features/sheet-images/sheet-image-model.ts'
 import { sheetImageResourceFromDataUrl } from '../../src/features/sheet-images/sheet-image-source.ts'
 import { sheetImageWithDrawingGeometry, sheetImageWithFrame } from '../../src/features/sheet-images/sheet-image-placement.ts'
+import { applySheetPublicCellBody } from '../../src/features/sheet-images/sheet-image-public.ts'
 
 export const sheetImagePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 export const sheetImageCopy = value => structuredClone(value)
+export function sheetCellBodyFixture(row = 0, col = 0) {
+  const resource = sheetImageResourceFromDataUrl(sheetImagePng, 'shared.png', 'shared-cell-media')
+  const drawing = (id, width, height) => ({ drawingId: id, drawingType: 0, source: sheetImagePng, imageSourceType: 'BASE64',
+    transform: { width, height, left: 0, top: 0 }, officeSheetImage: { id, resource, title: id, altText: `alt-${id}`,
+      metadata: { originalSource: `https://example.test/${id}.png`, retainedImage: id } }, vendorDrawing: id })
+  const cell = createCell(row, col, null)
+  applySheetPublicCellBody(cell, { id: 'shared-body', vendorBody: 9, body: { dataStream: 'A\u0008BC\u0008D\r\n',
+    customBlocks: [{ startIndex: 1, blockId: 'first', blockType: 0 }, { startIndex: 4, blockId: 'second', blockType: 0 }],
+    textRuns: [{ st: 0, ed: 3, ts: { bl: 1, ff: 'Body Font', customFont: 7 }, vendorRun: 'first-run' }, { st: 3, ed: 6, ts: { it: 1 } }],
+    customRanges: [{ startIndex: 0, endIndex: 2, rangeType: 0, rangeId: 'link', properties: { url: 'https://example.test/link', vendorLink: 3 } },
+      { startIndex: 3, endIndex: 4, rangeType: 4, rangeId: 'opaque-range' }],
+    paragraphs: [{ startIndex: 6 }], sectionBreaks: [{ startIndex: 7 }] },
+    drawings: { first: drawing('first', 24, 16), second: drawing('second', 30, 18) }, drawingsOrder: ['first', 'second'] })
+  return cell
+}
 export function sheetImageFixture() {
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
   workbook.id = 'sheet-images-book'; sheet.id = 'source'; workbook.activeSheetId = sheet.id

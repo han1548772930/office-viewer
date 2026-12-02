@@ -1,11 +1,10 @@
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../../api/office-studio.ts'
 import type { PivotPanelDraft } from '../services/pivot-panel-state.ts'
-import { pivotChartPanelOwnerContext, pivotChartPanelOwnerCurrent,
-  type PivotChartPanelOwner } from '../services/pivot-chart-panel-owner.ts'
-import { applyPivotTableFieldFilterAction, pivotTableFieldFilterDraftCompatible, pivotTableFieldFilterFacade,
-  pivotTableFieldFilterPanelSignature, readPivotTableFieldFilterSnapshot, type PivotTableFieldFilterAction,
-  type PivotTableFieldFilterSnapshot, type PivotTableFieldFilterTarget } from '../services/pivot-table-field-filter-state.ts'
+import type { PivotTablePanelOwner } from '../services/pivot-table-panel-host.ts'
+import { pivotTablePanelFilterCommand } from '../services/pivot-table-panel-commands.ts'
+import { pivotTableFieldFilterDraftCompatible, pivotTableFieldFilterPanelSignature, type PivotTableFieldFilterAction,
+  type PivotTableFieldFilterSnapshot } from '../services/pivot-table-field-filter-state.ts'
 import { createPivotChartFieldFilterDraft, setPivotChartFilterAll, setPivotChartFilterSearch, setPivotChartFilterSelection,
   type PivotChartFieldFilterDraft } from '../services/pivot-chart-field-button-state.ts'
 import { createPivotChartFieldConditionsDraft, setPivotChartDateConditionDraft, setPivotChartLabelConditionDraft,
@@ -17,36 +16,38 @@ export interface PivotTableFieldFilterOptions {
   sheetId: string
   pivotId: string
   panelDraft: PivotPanelDraft | null
-  owner?: PivotChartPanelOwner
+  owner?: PivotTablePanelOwner
   active: boolean
   sourceReady: boolean
   busy?: boolean
   restoreFocus: (fieldId: string) => void
   applied: (fieldId: string, action: PivotTableFieldFilterAction, changed: boolean) => void
 }
-interface Session { owner: PivotChartPanelOwner; draft: PivotPanelDraft; signature: string; pivotId: string; fieldId: string; generation: number }
+interface Session { owner: PivotTablePanelOwner; draft: PivotPanelDraft; signature: string; pivotId: string; fieldId: string; generation: number }
 
 export function usePivotTableFieldFilter(options: PivotTableFieldFilterOptions) {
-  const snapshot = shallowRef<PivotTableFieldFilterSnapshot>(), draft = ref<PivotChartFieldFilterDraft>(), conditions = ref<PivotChartFieldConditionsDraft>()
+  const snapshot = shallowRef<Omit<PivotTableFieldFilterSnapshot, 'owner'>>(), draft = ref<PivotChartFieldFilterDraft>(), conditions = ref<PivotChartFieldConditionsDraft>()
   const fieldId = ref(''), loading = ref(false), busy = ref(false), composing = ref(false), stale = ref(false), error = ref('')
   let session: Session | undefined, publishing: Session | undefined
+  let mutationController: AbortController | undefined
   let disposed = false, generation = 0, busyGeneration = 0, compositionGeneration = 0
   const isOpen = computed(() => Boolean(fieldId.value) && options.active)
   const field = computed(() => snapshot.value?.field)
   const readable = computed(() => isOpen.value && !stale.value && Boolean(session && current(session, busy.value && publishing === session)))
   const navigationDisabled = computed(() => busy.value || Boolean(options.busy) || composing.value || stale.value || !readable.value)
   const editDisabled = computed(() => navigationDisabled.value || loading.value || !snapshot.value?.editable)
-  function target(): PivotTableFieldFilterTarget {
-    if (!options.studio || !options.unitId || !options.pivotId) throw new Error('请先选择已创建的数据透视表。')
-    return { studio: options.studio, unitId: options.unitId, sheetId: options.sheetId, pivotId: options.pivotId }
+  function target(): PivotTablePanelOwner {
+    if (!options.owner || !options.unitId || !options.pivotId) throw new Error('请先选择已创建的数据透视表。')
+    return options.owner
   }
   function current(captured: Session, published = false): boolean {
     return !disposed && options.active && options.sourceReady && session === captured && captured.generation === generation
       && options.studio === captured.owner.studio && options.unitId === captured.owner.unitId && options.sheetId === captured.owner.sheetId
       && options.pivotId === captured.pivotId && options.panelDraft === captured.draft && options.owner === captured.owner
-      && pivotTableFieldFilterPanelSignature(captured.draft) === captured.signature && pivotChartPanelOwnerCurrent(captured.owner, published)
+      && pivotTableFieldFilterPanelSignature(captured.draft) === captured.signature && captured.owner.current(published)
   }
   function invalidate(): void {
+    mutationController?.abort(); mutationController = undefined
     generation++; busyGeneration++; compositionGeneration++; session = undefined; publishing = undefined
     fieldId.value = ''; snapshot.value = undefined; draft.value = undefined; conditions.value = undefined
     loading.value = false; busy.value = false; composing.value = false; stale.value = false; error.value = ''
@@ -59,23 +60,24 @@ export function usePivotTableFieldFilter(options: PivotTableFieldFilterOptions) 
       else invalidate()
       return
     }
-    try { snapshot.value = readPivotTableFieldFilterSnapshot(target(), captured.fieldId) }
+    if (publishing === captured && busy.value) return
+    try { snapshot.value = target().getFilterSnapshot(captured.pivotId, captured.fieldId) }
     catch (reason) { if (composing.value) { stale.value = true; error.value = message(reason) } else invalidate() }
   }
   async function open(field: string): Promise<void> {
     if (disposed || !options.active || options.busy || busy.value || composing.value) return
     let captured: Session | undefined
     try {
-      const value = target(), panel = options.panelDraft, owner = options.owner, workbook = value.studio.getWorkbookModel(value.unitId)
-      if (!panel || !owner || !options.sourceReady || !pivotChartPanelOwnerCurrent(owner)
-        || !workbook || !pivotTableFieldFilterDraftCompatible(workbook, panel, value.pivotId, field)) throw new Error('请应用当前数据源配置或重新读取后再筛选字段。')
-      const next = readPivotTableFieldFilterSnapshot(value, field)
-      invalidate(); captured = { owner, draft: panel, signature: pivotTableFieldFilterPanelSignature(panel), pivotId: value.pivotId, fieldId: field, generation }
+      const value = target(), panel = options.panelDraft, owner = options.owner, workbook = value.getWorkbook(), pivotId = options.pivotId
+      if (!panel || !owner || !options.sourceReady || !owner.current()
+        || !pivotTableFieldFilterDraftCompatible(workbook, panel, pivotId, field)) throw new Error('请应用当前数据源配置或重新读取后再筛选字段。')
+      const next = value.getFilterSnapshot(pivotId, field)
+      invalidate(); captured = { owner, draft: panel, signature: pivotTableFieldFilterPanelSignature(panel), pivotId, fieldId: field, generation }
       session = captured; fieldId.value = field; snapshot.value = next; loading.value = true
-      const pivot = pivotTableFieldFilterFacade(value), items = await pivot.getFieldItems(field)
+      const items = await value.getFieldItems(pivotId, field)
       if (!current(captured)) return
-      const fresh = readPivotTableFieldFilterSnapshot(value, field), itemState = pivot.getManualFilterItemState(field)
-      const nextConditions = createPivotChartFieldConditionsDraft(pivot.getFilterCapabilities(field), pivot.getDateFilter(field), pivot.getLabelConditionFilter(field))
+      const fresh = value.getFilterSnapshot(pivotId, field), itemState = value.getManualFilterItemState(pivotId, field), filterConditions = value.getFilterConditions(pivotId, field)
+      const nextConditions = createPivotChartFieldConditionsDraft(filterConditions.capabilities, filterConditions.date, filterConditions.label)
       const nextDraft = createPivotChartFieldFilterDraft(items, itemState)
       if (!current(captured)) return
       snapshot.value = fresh; draft.value = nextDraft; conditions.value = nextConditions
@@ -92,7 +94,7 @@ export function usePivotTableFieldFilter(options: PivotTableFieldFilterOptions) 
     void nextTick(() => {
       if (!disposed && request === generation && options.active && !isOpen.value && !composing.value
         && options.studio === captured.owner.studio && options.unitId === captured.owner.unitId && options.sheetId === captured.owner.sheetId
-        && options.pivotId === captured.pivotId && pivotChartPanelOwnerCurrent(captured.owner, published)) options.restoreFocus(captured.fieldId)
+        && options.pivotId === captured.pivotId && captured.owner.current(published)) options.restoreFocus(captured.fieldId)
     })
   }
   function close(restoreFocus = true): void {
@@ -116,27 +118,30 @@ export function usePivotTableFieldFilter(options: PivotTableFieldFilterOptions) 
   const dateChange = (patch: Partial<PivotChartDateConditionDraft>): void => updateConditions(value => setPivotChartDateConditionDraft(value, patch))
   const labelChange = (patch: Partial<PivotChartLabelConditionDraft>): void => updateConditions(value => setPivotChartLabelConditionDraft(value, patch))
   async function mutate(action: PivotTableFieldFilterAction): Promise<boolean> {
-    let captured = session, request = 0
+    const captured = session
+    let request = 0, controller: AbortController | undefined
     if (!captured || editDisabled.value) return false
     try {
       if (!current(captured)) throw new Error('字段筛选会话已过期。')
-      const next = readPivotTableFieldFilterSnapshot(target(), captured.fieldId)
+      const next = target().getFilterSnapshot(captured.pivotId, captured.fieldId)
       if (!next.editable) throw new Error('当前用户不能修改透视报告。')
-      const context = { ...pivotChartPanelOwnerContext(captured.owner), hostSheetId: captured.owner.sheetId }
+      controller = new AbortController(); mutationController = controller
+      const context = { ...captured.owner.context(), hostSheetId: captured.owner.sheetId, unitId: captured.owner.unitId,
+        pivotTableId: captured.pivotId, signal: controller.signal }
       const savedDraft = draft.value ? { ...draft.value, items: [...draft.value.items], selectedKeys: [...draft.value.selectedKeys], partialKeys: [...draft.value.partialKeys] } : undefined
       const savedConditions = conditions.value ? { capabilities: { ...conditions.value.capabilities }, date: { ...conditions.value.date }, label: { ...conditions.value.label } } : undefined
-      const pivot = pivotTableFieldFilterFacade(target()); request = ++busyGeneration; publishing = captured; busy.value = true; error.value = ''
-      await applyPivotTableFieldFilterAction(pivot, captured.fieldId, action, context, savedDraft, savedConditions)
-      if (!current(captured, true)) return false
-      const changed = captured.owner.studio.getWorkbookRevision(captured.owner.unitId) !== captured.owner.revision
+      request = ++busyGeneration; publishing = captured; busy.value = true; error.value = ''
+      const accepted = await captured.owner.execute(pivotTablePanelFilterCommand(context, captured.fieldId, action, savedDraft, savedConditions))
+      if (!accepted || controller.signal.aborted || mutationController !== controller || !current(captured, true)) return false
+      const changed = captured.owner.changed()
       invalidate(); options.applied(captured.fieldId, action, changed); restore(captured, true); return true
     } catch (reason) { if (current(captured, true)) error.value = message(reason); return false }
     finally {
-      if (!disposed && request && request === busyGeneration) { busy.value = false; if (publishing === captured) publishing = undefined }
+      if (!disposed && request && request === busyGeneration) { busy.value = false; if (publishing === captured) publishing = undefined; if (mutationController === controller) mutationController = undefined }
       if (session === captured && !current(captured)) synchronize()
     }
   }
-  function compositionStart(): void { if (session) { compositionGeneration++; composing.value = true } }
+  function compositionStart(): void { if (session) { mutationController?.abort(); compositionGeneration++; composing.value = true } }
   function compositionEnd(): void {
     const ended = compositionGeneration, captured = session
     void nextTick(() => { if (disposed || ended !== compositionGeneration || session !== captured) return; composing.value = false; synchronize() })
@@ -151,6 +156,7 @@ export function usePivotTableFieldFilter(options: PivotTableFieldFilterOptions) 
   watch([() => options.active, () => options.studio, () => options.unitId, () => options.sheetId, () => options.pivotId,
     () => options.panelDraft, () => options.owner, () => options.sourceReady,
     () => options.panelDraft ? pivotTableFieldFilterPanelSignature(options.panelDraft) : '',
+    () => options.owner?.current(publishing === session),
     () => options.studio?.currentUserId, () => options.studio?.activeWorkbookId, () => options.studio?.editor.state.activeKind,
     () => options.unitId ? options.studio?.getWorkbookModel(options.unitId)?.activeSheetId : undefined,
     () => options.unitId && options.studio?.getWorkbookModel(options.unitId) ? options.studio.editor.history.captureSavepoint(options.unitId!).generation : -1],

@@ -12,6 +12,8 @@ import { restoreNativeDocumentEmbedAnchors, restoreNativeSheetEmbedTabs } from '
 import { createBlankDocument } from '../src/domain/model.ts'
 import { readOfficeEmbeddedSnapshot } from '../src/domain/office-embedded-snapshot.ts'
 import { openStoredOfficeEmbedding } from '../src/features/collaboration/office-embedded-snapshot.ts'
+import { createParagraph } from '../src/features/document/model/document-model.ts'
+import { documentStoredBlockHosts } from '../src/features/document/model/document-block-host.ts'
 
 const reference = { embeddingId: 'live', childId: 'child', mode: 'reference' }
 const snapshot = { embeddingId: 'pinned', childId: 'workbook', mode: 'snapshot', childRevision: 4 }
@@ -184,4 +186,35 @@ test('portable snapshots reject cyclic, mismatched and non-JSON author data', ()
   const cyclic = { ...model }
   cyclic.self = cyclic
   assert.equal(readOfficeEmbeddedSnapshot({ revision: 0, model: cyclic }, 'child'), undefined)
+})
+
+test('native embed markers restore in every stored story, ordinary note and active or dormant note decoration', () => {
+  const document = createBlankDocument(), registry = {}, expected = new Map()
+  const story = id => {
+    const block = createParagraph('Object'); block.id = id
+    const marker = 'office_embed_v1_' + (expected.size + 1)
+    const anchor = { version: 1, embeddingId: 'embed-' + id, childId: 'child-' + id }
+    block.metadata.source = { details: { bookmarks: [{ name: marker }] } }
+    expected.set(id, anchor); registry[marker] = anchor
+    return { blocks: [block], runs: [], paragraphs: [] }
+  }
+  document.blocks = story('body').blocks
+  document.sectionHeaderFooters = { first: { storyContent: { defaultHeader: story('header'), evenFooter: story('footer') } } }
+  document.footnotes = { '4': { id: '4', content: story('footnote') } }
+  document.endnotes = { '8': { id: '8', content: story('endnote') } }
+  const dormant = story('dormant')
+  dormant.metadata = { univerNoteDecorationSource: { version: 1, kind: 'footnote', type: 'continuationNotice', noteId: 'dormant-note' } }
+  document.noteSettings = {
+    footnote: { separator: story('separator'), continuationSeparator: story('continuation'),
+      metadata: { officeDormantNoteDecorations: { version: 1, contents: [dormant] } } },
+    endnote: { continuationNotice: story('notice') },
+  }
+  const foreign = createParagraph('unregistered'); foreign.id = 'foreign'
+  foreign.metadata.source = { details: { bookmarks: [{ name: 'not-an-embed' }] } }
+  document.blocks.push(foreign)
+  restoreNativeDocumentEmbedAnchors(document, registry)
+  const restored = [document.blocks, ...documentStoredBlockHosts(document).map(host => host.blocks)].flat()
+  for (const [id, anchor] of expected) assert.deepEqual(readOfficeEmbeddedDocBlock(restored.find(block => block.id === id).metadata), anchor)
+  assert.equal(readOfficeEmbeddedDocBlock(foreign.metadata), undefined)
+  assert.equal(restored.filter(block => readOfficeEmbeddedDocBlock(block.metadata)).length, expected.size)
 })

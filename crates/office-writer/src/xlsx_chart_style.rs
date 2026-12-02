@@ -121,8 +121,9 @@ pub(super) fn title(title: Option<&str>, subtitle: Option<&str>, title_font: Opt
     Ok(format!("<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>{rich}</c:rich></c:tx><c:layout/><c:overlay val=\"0\"/></c:title>"))
 }
 
-pub(super) fn painted_marker(value: Option<&Marker>, fallback_color: Option<&ChartColor>, opacity: Option<f64>, pattern: Option<&FillPattern>) -> Result<String, ExportError> {
+pub(super) fn painted_marker(value: Option<&Marker>, fallback_color: Option<&ChartColor>, fallback_border: Option<&Line>, opacity: Option<f64>, pattern: Option<&FillPattern>) -> Result<String, ExportError> {
     let Some(value) = value else { return Ok(String::new()); };
+    if value.visible == Some(false) { return Ok("<c:marker><c:symbol val=\"none\"/></c:marker>".into()); }
     let symbol = match value.shape.as_deref().unwrap_or("circle") {
         "circle" => "circle", "rect" => "square", "triangle" => "triangle", "diamond" => "diamond", "none" => "none",
         _ => return Err(ExportError::invalid("chart marker shape is invalid")),
@@ -140,7 +141,13 @@ pub(super) fn painted_marker(value: Option<&Marker>, fallback_color: Option<&Cha
         Some(gradient @ ChartColor::LinearGradient(_)) => Some(gradient),
         fallback => authored.as_ref().or(fallback),
     };
-    if let Some(color) = color { out.push_str(&painted_shape(color, opacity, pattern, None, None)?); }
+    let border = if fallback_border.is_some() || value.border.is_some() {
+        Some(overlay(fallback_border, value.border.as_ref())?)
+    } else { None };
+    if let Some(color) = color {
+        let representative = color.representative().map_err(ExportError::invalid)?;
+        out.push_str(&painted_shape(color, opacity, pattern, border.as_ref(), Some(&representative))?);
+    } else if border.is_some() { out.push_str(&shape(None, None, border.as_ref(), None)?); }
     out.push_str("</c:marker>");
     Ok(out)
 }
@@ -190,7 +197,7 @@ pub(super) fn axis(axis: Option<&Axis>, id: u32, cross: u32, position: &str, kin
     let native_value = |value: f64| if percentage { value / 100.0 } else { value };
     if let Some(max) = axis.max { out.push_str(&format!("<c:max val=\"{}\"/>", native_value(max))); }
     if let Some(min) = axis.min { out.push_str(&format!("<c:min val=\"{}\"/>", native_value(min))); }
-    let hidden = secondary && (matches!(kind, "catAx" | "dateAx") || position == "b");
+    let hidden = secondary && (matches!(kind, "catAx" | "dateAx") && matches!(position, "b" | "l") || kind == "valAx" && position == "b");
     out.push_str(&format!("</c:scaling><c:delete val=\"{}\"/><c:axPos val=\"{position}\"/>", u8::from(hidden)));
     if axis.grid_line.as_ref().is_some_and(|line| line.visible != Some(false)) || axis.grid_line.is_none() && kind == "valAx" && !secondary && position != "b" && position != "t" {
         out.push_str(&format!("<c:majorGridlines>{}</c:majorGridlines>", shape(None, None, axis.grid_line.as_ref(), Some("#d9d9d9"))?));

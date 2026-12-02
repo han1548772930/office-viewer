@@ -2,6 +2,7 @@ import type { ChartModel, PivotAggregation, PivotCollapseInfo, PivotDateFilter, 
   PivotFieldFilter, PivotFieldModel, PivotLabelConditionFilter, PivotManualGroup, PivotNumberGroup, PivotSortDirection,
   PivotShowDataAsInfo, PivotTableModel, PivotTableOptions, PivotValuePosition, WorkbookModel } from '../../../domain/model.ts'
 import { cloneModel } from '../../../domain/serialization.ts'
+import { inheritPivotRenderingScope } from './pivot-calculation-runtime.ts'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence.ts'
 import { ensurePivotCache, getSlicerConnectionReports, sourceFieldId, SlicerConnectionError } from '../../slicer/slicer-connections.ts'
 import { clearPivotFieldFilters, createDetachedPivotReport, getPivotDateFilter, getPivotLabelConditionFilter, getPivotManualFilterItemState,
@@ -191,7 +192,7 @@ export function applyPivotChartEdit(workbook: WorkbookModel, chart: ChartModel, 
     sheets: workbook.sheets.map(sheet => sheet.id === outputId ? { ...sheet, cells: { ...sheet.cells } } : sheet),
     pivotTables: workbook.pivotTables?.map(report => report === current ? draft : report),
   }
-  refreshPivotTable(staged, draft, chart.ownedPivot ? 'data-only' : 'worksheet')
+  inheritPivotRenderingScope(workbook, staged, () => refreshPivotTable(staged, draft, chart.ownedPivot ? 'data-only' : 'worksheet'))
   if (outputId) {
     const output = staged.sheets.find(sheet => sheet.id === outputId)!, target = workbook.sheets.find(sheet => sheet.id === outputId)!
     target.cells = output.cells

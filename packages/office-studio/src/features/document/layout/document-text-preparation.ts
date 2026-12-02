@@ -9,6 +9,8 @@ import type { DocumentLayout, DocumentPaginationProgress } from './document-layo
 import { documentShapedText, type DocumentShapedText, type DocumentShapingContext } from './document-shaped-text'
 import type { DocumentLoadedFont, DocumentLoadedFontSet } from '../fonts/document-font-registry'
 import { DocumentMathPreparation } from '../latex/latex-math-preparation'
+import { DocumentPaginationClient } from './document-pagination-client'
+import type { DocumentPaginationMetrics } from './document-pagination-protocol'
 
 export interface DocumentPreparationProgress {
   phase: 'fonts' | 'math' | 'bidi' | 'shaping' | 'pagination' | NonNullable<DocumentPaginationProgress['phase']>
@@ -22,7 +24,9 @@ export interface DocumentTextPreparationOptions {
   signal?: AbortSignal
   isCurrent?(): boolean
   deadline?: number
+  maximumPaginationBytes?: number
   onMetrics?(result: ComputeResult): void
+  onPaginationMetrics?(result: DocumentPaginationMetrics): void
   onProgress?(progress?: DocumentPreparationProgress): void
   fonts?: DocumentLoadedFontSet
 }
@@ -54,6 +58,7 @@ export class DocumentTextPreparation {
   private residentBytes = 0
   private generation = 0
   private disposed = false
+  private pagination?: DocumentPaginationClient
   private readonly maximumCacheBytes: number;
   constructor(client?: OfficeComputeClient, maximumCacheBytes = 64 * 1024 * 1024) {
     this.maximumCacheBytes = maximumCacheBytes;
@@ -102,6 +107,21 @@ export class DocumentTextPreparation {
       this.shapes.delete(key); this.residentBytes -= (cached?.byteLength ?? 16) + key.length * 2
     }
     if (this.residentBytes + bytes > this.maximumCacheBytes) throw new DocumentTextPreparationError('DOC_TEXT_MEMORY_LIMIT', '当前文档文本与字体塑形超过布局缓存预算。')
+  }
+  async layoutModel(model: DocumentModel, base: LayoutMeasurer, options: DocumentTextPreparationOptions): Promise<DocumentLayout> {
+    this.assertCurrent(options)
+    if (typeof Worker === 'undefined') return this.layout((measurer, scheduling) => layoutDocumentCooperatively(model, measurer, scheduling), base, options)
+    this.pagination?.dispose()
+    const ownerCurrent = options.isCurrent
+    const pagination = new DocumentPaginationClient({ ...options, isCurrent: () => !this.disposed && this.pagination === pagination && ownerCurrent?.() !== false })
+    this.pagination = pagination
+    try {
+      await pagination.begin(model, this.measurer(base))
+      const result = await this.layout(async measurer => (await pagination.layout(measurer,
+        () => this.pending.size > 0 || this.pendingShapes.size > 0 || this.math.hasPending)).layout, base, options)
+      if (!result) throw new DocumentTextPreparationError('DOC_PAGINATION_PROTOCOL', '文档分页只产生了临时结果。')
+      return result
+    } finally { pagination.dispose(); if (this.pagination === pagination) this.pagination = undefined }
   }
   async layout<T>(create: (measurer: LayoutMeasurer, scheduling: DocumentLayoutScheduling) => T | Promise<T>,
     base: LayoutMeasurer, options: DocumentTextPreparationOptions): Promise<T> {
@@ -193,7 +213,7 @@ export class DocumentTextPreparation {
     }
     throw new DocumentTextPreparationError('DOC_TEXT_LAYOUT_UNSTABLE', '动态字段与双向排版未在32轮内收敛。')
   }
-  clear(): void { this.generation++; this.math.clear(); this.bidi.clear(); this.pending.clear(); this.activeKeys.clear(); this.shapes.clear(); this.pendingShapes.clear(); this.activeShapeKeys.clear(); this.residentBytes = 0 }
+  clear(): void { this.generation++; this.pagination?.dispose(); this.pagination = undefined; this.math.clear(); this.bidi.clear(); this.pending.clear(); this.activeKeys.clear(); this.shapes.clear(); this.pendingShapes.clear(); this.activeShapeKeys.clear(); this.residentBytes = 0 }
   dispose(): void { if (this.disposed) return; this.disposed = true; this.clear(); this.math.dispose(); if (this.ownsClient) this.client.dispose() }
 }
 
@@ -201,7 +221,7 @@ export async function prepareDocumentTextLayout(model: DocumentModel, base: Layo
   options: DocumentTextPreparationOptions): Promise<DocumentLayout> {
   const preparation = new DocumentTextPreparation()
   try {
-    return await preparation.layout((measurer, scheduling) => layoutDocumentCooperatively(model, measurer, scheduling), base, options)
+    return await preparation.layoutModel(model, base, options)
   }
   finally { preparation.dispose() }
 }

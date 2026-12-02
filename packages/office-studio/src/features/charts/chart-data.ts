@@ -1,6 +1,7 @@
 import type { CellScalar, ChartModel, ChartSemanticOptions } from '../../domain/model'
 import type { ChartData } from './chart-engine'
 import { resolveChartType } from './chart-catalog'
+import { chartNamedSeriesStyle } from './chart-series-selector.ts'
 import { finiteChartValue } from './chart-math'
 import { assertChartPreparationMemory, CHART_PREPARATION_CHUNK, consumeChartPreparationSync,
   type ChartComputePreparationContext } from './chart-compute-lifecycle'
@@ -9,6 +10,8 @@ import { chartHierarchyChartDataSteps, chartHierarchyResultSteps, chartHierarchy
 import { chartChordChartDataSteps, chartChordMapping, chartChordResultSteps } from './chart-chord-data'
 import { chartRelationGraphSteps, chartRelationMapping, chartRelationChartDataSteps } from './chart-relation-data'
 import type { PivotChartAxisMetadata } from './chart-pivot-axis.ts'
+import type { ChartRecordVisibility } from './chart-record-visibility.ts'
+import { chartHiddenPointsSteps, chartRecordFieldVisible } from './chart-record-visibility.ts'
 export { chartHierarchyData, chartHierarchyDataSteps, chartHierarchyValueField } from './chart-hierarchy-data'
 
 export interface ChartRecords {
@@ -25,6 +28,7 @@ export interface ChartRecords {
   sourceNumericFields?: number[]
   /** Original field indices allowed by plotVisibleOnly; record axes are already filtered. */
   visibleFields?: number[]
+  recordVisibility?: ChartRecordVisibility
   /** Pivot values placed on rows retain the legacy value-field zero shorthand. */
   syntheticValues?: boolean
   pivotAxis?: PivotChartAxisMetadata
@@ -87,26 +91,39 @@ export function* readSpecialChartDataSteps(source: ChartRecords, chart: ChartDat
   if (chart.type === 'relation') return yield* chartRelationChartDataSteps(source, chart, context)
   if (shape === 'bubble') {
     const mapping = chartBubbleMapping(source, chart)
-    const groups = new Map<string, { field: number; name: string; values: Array<number | null>; xValues: Array<number | null>; sizeValues: Array<number | null> }>()
+    const groups = new Map<string, { field: number; name: string; sourceName: string; values: Array<number | null>; xValues: Array<number | null>;
+      sizeValues: Array<number | null>; hiddenPoints: Uint8Array }>()
     const categories = yield* chartMapSteps(source.records, (record, index) => String(record[mapping.labelIndex ?? mapping.xIndex] ?? index + 1))
     for (let index = 0; index < source.records.length; index++) {
       const record = source.records[index]!
+      if (mapping.seriesIndex !== undefined && !chartRecordFieldVisible(source, index, mapping.seriesIndex)) {
+        if ((index + 1) % CHART_PREPARATION_CHUNK === 0) yield
+        continue
+      }
       const group = mapping.seriesIndex === undefined ? source.fields[mapping.yIndex]! : String(record[mapping.seriesIndex] ?? '')
       let series = groups.get(group)
       if (!series) {
         // Grouped bubbles use aligned series arrays. Reject their actual
         // quadratic peak before allocating a new group, even for sparse rows.
         assertChartPreparationMemory(chartProjectionSourceBytes(source.records.length, source.fields.length)
-          + (groups.size + 1) * (512 + source.records.length * 48), context)
+          + (groups.size + 1) * (512 + source.records.length * 48 + Math.ceil(source.records.length / 8)), context)
         const values = yield* chartMapSteps(source.records, (): number | null => null)
         const xValues = yield* chartMapSteps(source.records, (): number | null => null)
         const sizeValues = yield* chartMapSteps(source.records, (): number | null => null)
-        series = { field: mapping.yIndex, name: group, values, xValues, sizeValues }
+        const nameField = chartNamedSeriesStyle(chart.options, group)?.nameField ?? chart.options?.series?.[mapping.yIndex]?.nameField ?? chart.options?.allSeriesStyle?.nameField
+        if (nameField !== undefined) chartField(source, nameField, '系列名称字段')
+        const hiddenPoints = new Uint8Array(Math.ceil(source.records.length / 8)).fill(255)
+        series = { field: mapping.yIndex, name: nameField === undefined ? group : source.fields[nameField]!, sourceName: group, values, xValues, sizeValues, hiddenPoints }
         groups.set(group, series)
       }
-      series.values[index] = chartNumber(record[mapping.yIndex])
-      series.xValues[index] = chartNumber(record[mapping.xIndex])
-      series.sizeValues[index] = mapping.sizeIndex === undefined ? 1 : chartNumber(record[mapping.sizeIndex])
+      const pointVisible = [mapping.xIndex, mapping.yIndex, mapping.sizeIndex, mapping.labelIndex]
+        .every(field => field === undefined || chartRecordFieldVisible(source, index, field))
+      if (pointVisible) {
+        series.hiddenPoints[index >>> 3]! &= ~(1 << (index & 7))
+        series.values[index] = chartNumber(record[mapping.yIndex])
+        series.xValues[index] = chartNumber(record[mapping.xIndex])
+        series.sizeValues[index] = mapping.sizeIndex === undefined ? 1 : chartNumber(record[mapping.sizeIndex])
+      }
       if ((index + 1) % CHART_PREPARATION_CHUNK === 0) yield
     }
     const categoryValues = yield* chartMapSteps(source.records, record => record[mapping.xIndex] ?? null)
@@ -128,7 +145,10 @@ export function* readSpecialChartDataSteps(source: ChartRecords, chart: ChartDat
     const values = yield* chartMapSteps(candles, candle => candle?.close ?? null)
     const fallbackName = candleFields.openIndex === undefined ? '最高 / 最低 / 收盘' : '开盘 / 最高 / 最低 / 收盘'
     const name = source.fields[candleFields.closeIndex] || fallbackName
-    return { ...source, categories, categoryValues, series: [{ field: candleFields.closeIndex, name, sourceName: name, values }], candles, candleFields: { ...candleFields } }
+    const hiddenPoints = yield* chartHiddenPointsSteps(source, [chart.categoryField,
+      ...Object.values(candleFields).filter((field): field is number => field !== undefined)])
+    return { ...source, categories, categoryValues, series: [{ field: candleFields.closeIndex, name, sourceName: name, values,
+      ...(hiddenPoints ? { hiddenPoints } : {}) }], candles, candleFields: { ...candleFields } }
   }
   if (shape === 'hierarchy') {
     const valueField = chartHierarchyValueField(source, chart)
@@ -141,7 +161,8 @@ export function* readSpecialChartDataSteps(source: ChartRecords, chart: ChartDat
     if (mapping.labelIndex !== undefined) chartField(source, mapping.labelIndex, '仪表标签字段')
     const categories = yield* chartMapSteps(source.records, (row, index) => String(mapping.labelIndex === undefined ? source.fields[mapping.valueIndex] : row[mapping.labelIndex] ?? index + 1))
     const values = yield* chartMapSteps(source.records, row => chartNumber(row[mapping.valueIndex]))
-    return { ...source, categories, series: [{ field: mapping.valueIndex, name: source.fields[mapping.valueIndex]!, values }] }
+    const hiddenPoints = yield* chartHiddenPointsSteps(source, [mapping.valueIndex, ...(mapping.labelIndex === undefined ? [] : [mapping.labelIndex])])
+    return { ...source, categories, series: [{ field: mapping.valueIndex, name: source.fields[mapping.valueIndex]!, values, ...(hiddenPoints ? { hiddenPoints } : {}) }] }
   }
   if (shape === 'distribution') {
     const numericFields = source.sourceNumericFields ?? (yield* chartNumericFieldSteps(source.records, source.fields.length, chartNumber))
@@ -151,7 +172,8 @@ export function* readSpecialChartDataSteps(source: ChartRecords, chart: ChartDat
     const series: ChartData['series'] = []
     for (const field of fields) {
       const values = yield* chartMapSteps(source.records, row => chartNumber(row[field]))
-      series.push({ field, name: source.fields[field]!, values })
+      const hiddenPoints = yield* chartHiddenPointsSteps(source, [field])
+      series.push({ field, name: source.fields[field]!, values, ...(hiddenPoints ? { hiddenPoints } : {}) })
     }
     return { ...source, categories, series }
   }
@@ -265,6 +287,7 @@ export function chartCandlestickData(source: ChartRecords, chart: ChartDataBindi
 export function* chartCandlestickDataSteps(source: ChartRecords, chart: ChartDataBinding): Generator<void, Array<ChartCandle | null>, void> {
   const mapping = chartCandlestickMapping(source, chart)
   return yield* chartMapSteps(source.records, (row, categoryIndex): ChartCandle | null => {
+    if (!chartRecordFieldVisible(source, categoryIndex, chart.categoryField)) return null
     const high = chartNumber(row[mapping.highIndex]), low = chartNumber(row[mapping.lowIndex]), close = chartNumber(row[mapping.closeIndex])
     const open = mapping.openIndex === undefined ? undefined : chartNumber(row[mapping.openIndex])
     if (high === null || low === null || close === null || open === null) return null

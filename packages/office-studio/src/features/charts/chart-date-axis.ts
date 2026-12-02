@@ -1,5 +1,6 @@
 import type { CellScalar, ChartAxisOptions, ChartModel } from '../../domain/model'
 import type { ChartData } from './chart-engine'
+import { chartSeriesPointVisible } from './chart-record-visibility.ts'
 import { resolveChartType } from './chart-catalog'
 import { chartAxisRatio } from './chart-geometry'
 import { chartSeriesStyle } from './chart-options'
@@ -89,25 +90,26 @@ export function* chartDateDataSteps(data: ChartData, chart: ChartDateAxisConfig)
     if (++work % CHART_PREPARATION_CHUNK === 0) yield
   }
   let hasValue = false, hasPair = false
-  for (const series of data.series) for (let index = 0; index < series.values.length; index++) {
-    const value = series.values[index]
-    if (value != null && Number.isFinite(value)) { hasValue = true; if (values[index] != null) hasPair = true }
-    if (++work % CHART_PREPARATION_CHUNK === 0) yield
-  }
-  if (data.categories.length && hasValue && !hasPair) {
-    throw new RangeError('日期轴至少需要一个与数值对应的有效日期。')
-  }
-  const bubble = resolveChartType(chart.type).family === 'bubble'
+  const family = resolveChartType(chart.type).family
   const series: ChartData['series'] = []
   for (const input of data.series) {
-    const xValues: Array<number | null> = bubble ? [] : values
-    if (bubble) for (let index = 0; index < values.length; index++) {
-      xValues.push(input.xValues?.[index] != null || input.values[index] != null ? values[index]! : null)
+    const source = input.categoryValues ?? (family === 'scatter' || family === 'bubble' ? input.xValues : undefined) ?? raw
+    if (source.length !== data.categories.length) throw new RangeError('日期轴的系列分类血缘与当前数据不匹配。')
+    const xValues: Array<number | null> = []
+    for (let index = 0; index < source.length; index++) {
+      const value = source[index], visible = chartSeriesPointVisible(input, index)
+      const serial = visible ? chartDateSerial(value, data.date1904) : null
+      if (serial === null && visible && value != null && !(typeof value === 'string' && !value.trim())) {
+        throw new RangeError(`系列 ${input.name} 的第 ${index + 1} 个分类无法作为日期轴值：${String(value)}。`)
+      }
+      xValues.push(serial)
+      if (visible && input.values[index] != null && Number.isFinite(input.values[index])) { hasValue = true; if (serial !== null) hasPair = true }
       if (++work % CHART_PREPARATION_CHUNK === 0) yield
     }
-    series.push({ ...input, xValues })
+    series.push({ ...input, xValues, categoryDateValues: xValues })
     if (++work % CHART_PREPARATION_CHUNK === 0) yield
   }
+  if (data.categories.length && hasValue && !hasPair) throw new RangeError('日期轴至少需要一个与数值对应的有效日期。')
   return { ...data, categoryDateValues: values, series }
 }
 
@@ -157,7 +159,8 @@ export function chartDateAxis(data: ChartData, chart: ChartDateAxisConfig): Char
   const values = prepared.categoryDateValues ?? [], date1904 = Boolean(data.date1904)
   if (values.length !== data.categories.length) throw new RangeError('日期轴位置与当前分类数据不匹配。')
   const order = values.flatMap((value, index) => value === null ? [] : [index]).sort((a, b) => values[a]! - values[b]! || a - b)
-  const unique = [...new Set(order.map(index => values[index]!))]
+  const unique = [...new Set(prepared.series.flatMap(series => (series.categoryDateValues ?? values)
+    .flatMap((value, index) => value === null || !chartSeriesPointVisible(series, index) ? [] : [value])))].sort((a, b) => a - b)
   if (!unique.length) return undefined
   if (unique.some(value => chartDateSerial(value, date1904) === null)) throw new RangeError('日期轴值超出工作簿日期系统的范围。')
   let step = unique.length === 1 ? 1 : Infinity

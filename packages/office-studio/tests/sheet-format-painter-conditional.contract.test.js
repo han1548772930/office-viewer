@@ -320,12 +320,15 @@ test('conditional source validation rejects over-budget rule ranges before model
   assert.throws(() => assertConditionalFormatPainterSource({ sheetId: 'source-sheet', rules: [rule('too-many', Array.from({ length: 100_001 }, () => range(0, 0)))] }), /最多同步处理/)
 })
 
-test('range work limits reject an oversized rule stack atomically before painting a target', () => {
+test('an equivalent sampled stack preserves all priorities without a quadratic rule lookup', () => {
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
   sheet.conditionalFormats = Array.from({ length: 2500 }, (_, index) => rule('source-' + index, [range(0, 0)], { priority: index + 1 }))
   const source = captureSheetFormatPainterSource(sheet, range(0, 0)), before = cloneModel(sheet)
-  assert.throws(() => applySheetFormatPainterCommand(sheet, source, [range(3, 3)]), /同步预算/)
-  assert.deepEqual(sheet, before)
+  assert.equal(applySheetFormatPainterCommand(sheet, source, [range(3, 3)]).changed, true)
+  assert.deepEqual(sheet.cells, before.cells)
+  assert.deepEqual(sheet.conditionalFormats.map(rule => rule.id), before.conditionalFormats.map(rule => rule.id))
+  assert.deepEqual(sheet.conditionalFormats.map(rule => rule.priority), before.conditionalFormats.map(rule => rule.priority))
+  for (const rule of sheet.conditionalFormats) assert.deepEqual(rule.ranges, [range(0, 0), range(3, 3)])
 })
 
 test('the Canvas scene evaluates copied relative expressions against destination values and updates dynamically', () => {

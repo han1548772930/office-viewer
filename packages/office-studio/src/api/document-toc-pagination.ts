@@ -5,7 +5,7 @@ import type { DocumentModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { applyDocumentEditorCommand } from './document-editor-commands'
 import { cloneDocumentSelection } from '../features/document/model/document-table-selection'
-import { documentTocIdAtBlock, documentTocPageNumbers } from '../features/document/toc/document-toc'
+import { documentTocBlocks, documentTocIdAtBlock, documentTocPageLocations, documentTocPageNumbers } from '../features/document/toc/document-toc'
 import type { DocumentTocPaginationResult } from '../features/document/toc/document-toc-pagination'
 import { captureDocumentTocLayoutOwner, documentTocLayoutOwnerCurrent, waitForDocumentTocLayout } from './document-toc-layout'
 
@@ -38,8 +38,8 @@ export function cancelDocumentTocPagination(api: OfficeStudio, unitId?: string):
  * its exact top transaction, never a later user edit, undo/redo, save or reopen. */
 export function scheduleDocumentTocPagination(api: OfficeStudio, request: DocumentEditorCommandRequest,
   previous: DocumentModel, insertion: DocumentEditorCommandResult, afterGeneration?: number): Promise<DocumentTocPaginationResult> {
-  const unitId = request.unitId, oldIds = new Set(previous.blocks.map(documentTocIdAtBlock).filter(Boolean))
-  const source = api.getDocumentModel(unitId), insertedIds = [...new Set(source?.blocks.map(documentTocIdAtBlock).filter((id): id is string => !!id && !oldIds.has(id)) ?? [])]
+  const unitId = request.unitId, oldIds = new Set(documentTocBlocks(previous).map(documentTocIdAtBlock).filter(Boolean))
+  const source = api.getDocumentModel(unitId), insertedIds = [...new Set(source ? documentTocBlocks(source).map(documentTocIdAtBlock).filter((id): id is string => !!id && !oldIds.has(id)) : [])]
   const updating = request.command.id === 'doc.command.update-table-of-contents' ? request.command : undefined
   const tocId = updating?.tocId ?? (insertedIds.length === 1 ? insertedIds[0]! : '')
   const mode = updating?.mode ?? 'all'
@@ -74,9 +74,9 @@ export function scheduleDocumentTocPagination(api: OfficeStudio, request: Docume
       if (!updating && (input.location.kind !== 'body' || input.location.host)) return false
       return latest?.valid === true && latest.modelRevision === expectedRevision && latest.generation === input.generation
         && JSON.stringify(latest.location) === JSON.stringify(input.location) })()
-  const buildRequest = (pageNumbers: ReturnType<typeof documentTocPageNumbers>): DocumentEditorCommandRequest => ({
+  const buildRequest = (pageNumbers: ReturnType<typeof documentTocPageNumbers>, pageLocations: ReturnType<typeof documentTocPageLocations>): DocumentEditorCommandRequest => ({
     unitId, selection: cloneDocumentSelection(selection), selectionHost: null,
-    command: { id: 'doc.command.update-table-of-contents', tocId, mode, pageNumbers, preserveInputSelection: true },
+    command: { id: 'doc.command.update-table-of-contents', tocId, mode, pageNumbers, pageLocations, preserveInputSelection: true },
     expectedRevision, expectedHistoryGeneration: savepoint.generation, inputGeneration: input?.generation,
   })
   const promise = Promise.resolve().then(async () => {
@@ -89,7 +89,8 @@ export function scheduleDocumentTocPagination(api: OfficeStudio, request: Docume
           historyGeneration: savepoint.generation, afterGeneration: generation }, current, controller.signal)
         if (!snapshot || !current()) return result('canceled')
         generation = snapshot.layoutGeneration
-        const update = buildRequest(documentTocPageNumbers(snapshot.layout!.headings, snapshot.layout!.pages))
+        const pageLocations = documentTocPageLocations(expectedSource!, snapshot.layout!)
+        const update = buildRequest(documentTocPageNumbers(snapshot.layout!.headings, snapshot.layout!.pages, pageLocations), pageLocations)
         const layoutCurrent = () => {
           const latest = owner.provider.read()
           return current() && latest?.complete === true && latest.source === snapshot.source
@@ -116,7 +117,8 @@ export function scheduleDocumentTocPagination(api: OfficeStudio, request: Docume
         historyGeneration: savepoint.generation, afterGeneration: generation }, current, controller.signal)
       if (!snapshot || !current()) return result('canceled')
       const candidate = cloneModel(expectedSource!)
-      applyDocumentEditorCommand(candidate, buildRequest(documentTocPageNumbers(snapshot.layout!.headings, snapshot.layout!.pages)),
+      const pageLocations = documentTocPageLocations(expectedSource!, snapshot.layout!)
+      applyDocumentEditorCommand(candidate, buildRequest(documentTocPageNumbers(snapshot.layout!.headings, snapshot.layout!.pages, pageLocations), pageLocations),
         { documentId: unitId, userId, permissionAdminUserId: api.permissionAdminUserId })
       return result(JSON.stringify(candidate) === JSON.stringify(expectedSource) ? 'settled' : 'limit')
     } catch (error) { return current() ? result('rejected', error instanceof Error ? error.message : String(error)) : result('canceled') }

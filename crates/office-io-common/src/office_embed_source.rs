@@ -245,6 +245,10 @@ impl EmbeddedSourceMeta {
 
 /// Validates the same finite JSON, depth, node and byte boundary as the browser.
 pub(crate) fn validate_json(value: &Value) -> Result<(), String> {
+    validate_json_budget(value, JSON_BYTES)
+}
+
+pub(crate) fn validate_json_budget(value: &Value, byte_limit: usize) -> Result<(), String> {
     let mut pending = vec![(value, 0_usize)];
     let mut nodes = 0_usize;
     let mut bytes = 0_usize;
@@ -267,16 +271,16 @@ pub(crate) fn validate_json(value: &Value) -> Result<(), String> {
             }
             Value::Null | Value::Bool(_) | Value::Number(_) => {}
         }
-        if bytes > JSON_BYTES {
-            return Err("Embedded JSON exceeds its 4 MiB byte budget.".into());
+        if bytes > byte_limit {
+            return Err(format!("Embedded JSON exceeds its {byte_limit} byte budget."));
         }
     }
     if serde_json::to_vec(value)
         .map_err(|error| error.to_string())?
         .len()
-        > JSON_BYTES
+        > byte_limit
     {
-        return Err("Embedded JSON exceeds its 4 MiB byte budget.".into());
+        return Err(format!("Embedded JSON exceeds its {byte_limit} byte budget."));
     }
     Ok(())
 }

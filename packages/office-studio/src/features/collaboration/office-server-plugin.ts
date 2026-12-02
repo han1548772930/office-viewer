@@ -292,6 +292,11 @@ export class OfficeServerPlugin implements Disposable {
         assertSyncPolicyAction(policy, action)
       }
       const outputGuard = this.studio.registerOutputPermissionGuard(unitId, assertOutput, () => assertOutput('copy'))
+      const protectionGuard = this.studio.getWorkbookModel(unitId) ? this.studio.registerProtectionPermissionProvider(unitId, () => {
+        let current = authorizationValid && policy.capabilities.view && policy.capabilities.manage && policy.canManage
+        try { assertCurrent() } catch { current = false }
+        return { createProtect: current, manageProtect: current, generation: policy.generation }
+      }) : undefined
       const readGuard = this.studio.registerContentReadGuard(unitId, () => {
         assertCurrent()
         if (!authorizationValid || !policy.capabilities.view) throw new OfficeServerError('PERMISSION_DENIED', '后端登录或查看权限已失效。', 403)
@@ -300,7 +305,7 @@ export class OfficeServerPlugin implements Disposable {
         if (this.units.get(unitId)?.presence === presence) this.state.presence[unitId] = members
       })
       this.units.set(unitId, { session, policy, presence, acceptPolicy,
-        release: () => { writeGuard.dispose(); outputGuard.dispose(); readGuard.dispose(); stopAdapter?.() } })
+        release: () => { writeGuard.dispose(); outputGuard.dispose(); readGuard.dispose(); protectionGuard?.dispose(); stopAdapter?.() } })
       this.bound.add(unitId)
       this.updatePresence(unitId)
       this.state.setPolicy(policy); this.notify(() => this.options.onPolicy?.(policy))

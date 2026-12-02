@@ -34,6 +34,8 @@ pub enum DocumentModel {
 #[serde(rename_all = "camelCase")]
 pub struct DocumentPayload {
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub document_drawing_carrier_sources: std::collections::BTreeMap<String, Value>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub native_embedding_anchors: std::collections::BTreeMap<String, office_io_common::office_embed::EmbeddedAnchor>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub document_charts: Vec<Value>,
@@ -440,7 +442,7 @@ impl ParseFailure {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbookPayload {
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -487,7 +489,7 @@ pub struct LocalDefinedNamePayload {
     pub refers_to: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbookPropertiesPayload {
     pub title: Option<String>,
@@ -500,7 +502,7 @@ pub struct WorkbookPropertiesPayload {
     pub created: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetPayload {
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -740,9 +742,13 @@ pub struct ChartSeriesStylePayload {
     pub losses: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CellPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
     pub row: u32,
     pub col: u16,
     pub value: Value,

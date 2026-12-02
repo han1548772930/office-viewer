@@ -1,5 +1,6 @@
 import type { DocumentModel, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import type { SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
+import { OFFICE_OLE_DRAWING_TYPE, readOfficeOleOccurrence } from '../../domain/office-ole-attachment'
 import type { ShapeRenderInput, SheetShapeArrow, SheetShapeData, SheetShapeEffects, SheetShapeFill, SheetShapePresetGeometry, SheetShapeText, SheetSmartArtData, SheetSmartArtInstruction } from '../../domain/sheet-shapes.ts'
 import { sheetClipboardObjectAxes } from '../sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { sheetImageAnchorAt, sheetImagePublicMarker } from '../sheet-images/sheet-image-placement.ts'
@@ -106,10 +107,11 @@ export function sheetShapeToPublicSnapshot(raw: ShapeRenderInput, options: Sheet
 /** Drawing manager owns the frame; SHEET_SHAPE_PLUGIN owns only shape content.
  * The extension carries the exact affine/source data for our own snapshots. */
 export function sheetShapeToPublicDrawing(workbook: WorkbookModel, sheet: SpreadsheetSheet, raw: SheetDrawingShapeDTO, options: SheetShapePublicOptions = {}): SheetShapePublicRecord {
-  const shape = normalizeSheetShape(raw, sheet.id), axes = sheetClipboardObjectAxes(workbook, sheet), geometry = sheetShapeDrawingGeometry(shape, axes), frame = sheetShapeFrame(shape, axes),
+  const shape = normalizeSheetShape(raw, sheet.id), ole = readOfficeOleOccurrence(shape.metadata), axes = sheetClipboardObjectAxes(workbook, sheet), geometry = sheetShapeDrawingGeometry(shape, axes), frame = sheetShapeFrame(shape, axes),
     from = shape.placement?.kind === 'position' || shape.placement?.kind === 'both' ? shape.placement.from : sheetImagePublicMarker(sheetImageAnchorAt(axes, frame.left, frame.top)),
     to = shape.placement?.kind === 'both' ? shape.placement.to : sheetImagePublicMarker(sheetImageAnchorAt(axes, frame.left + frame.width, frame.top + frame.height)),
-    display = shapeAffineTransform({ ...shape, geometry }), drawing = json({ unitId: workbook.id, subUnitId: sheet.id, drawingId: shape.id, drawingType: 1, name: shape.name, description: shape.description, hidden: shape.visible === false, selectable: shape.selectable !== false,
+    display = shapeAffineTransform({ ...shape, geometry }), drawing = json({ unitId: workbook.id, subUnitId: sheet.id, drawingId: shape.id, drawingType: ole ? OFFICE_OLE_DRAWING_TYPE : 1, name: shape.name, description: shape.description, hidden: shape.visible === false, selectable: shape.selectable !== false,
+    ...(ole ? { oleAttachmentId: ole.attachmentId, oleFileName: ole.fileName, oleOnlineUnit: ole.onlineUnit } : {}),
     anchorType: shape.placement?.kind === 'none' ? '2' : shape.placement?.kind === 'both' ? '1' : '0',
     axisAlignSheetTransform: { from, to }, sheetTransform: { from, to }, transform: { left: display.left, top: display.top, width: display.width, height: display.height,
       angle: display.rotation, flipX: display.flipX, flipY: display.flipY } })
@@ -122,7 +124,7 @@ export function exportSheetShapeResource(workbook: WorkbookModel, options: Sheet
   const entries = workbook.sheets.flatMap(sheet => {
     const consumed = new Set(Array.isArray(sheet.metadata?.sheetShapePublicDrawingIds) ? sheet.metadata.sheetShapePublicDrawingIds : []), current = new Set(sheet.shapes?.map(shape => shape.id) ?? []), old = Array.isArray(source[sheet.id]) ? source[sheet.id] as unknown[] : [],
       retained = old.filter(value => { const id = value && typeof value === 'object' ? Reflect.get(value, 'id') : undefined; return typeof id !== 'string' || !consumed.has(id) && !current.has(id) }),
-      rows = [...retained, ...(sheet.shapes ?? []).map(shape => sheetShapeToPublicSnapshot(shape, options))]
+      rows = [...retained, ...(sheet.shapes ?? []).filter(shape => !readOfficeOleOccurrence(shape.metadata)).map(shape => sheetShapeToPublicSnapshot(shape, options))]
     return rows.length ? [[sheet.id, rows]] : []
   })
   return entries.length ? { name: SHEET_SHAPE_PLUGIN, data: JSON.stringify(Object.fromEntries(entries)) } : undefined

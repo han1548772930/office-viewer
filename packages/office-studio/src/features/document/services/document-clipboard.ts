@@ -155,6 +155,38 @@ export async function writeDocumentClipboard(clipboard: DocumentClipboardWriter,
   return !data.html
 }
 
+/** Create the MIME promises during the user event, before portable file reads
+ * yield. A rich-write failure preserves the source of a pending cut. */
+export async function writeDocumentClipboardPending(clipboard: DocumentClipboardWriter, pending: Promise<DocumentClipboardData>,
+  options: { signal?: AbortSignal; current(): boolean }): Promise<boolean> {
+  void pending.catch(() => {})
+  const current = () => !options.signal?.aborted && options.current()
+  if (!current()) return false
+  if (clipboard.write && typeof ClipboardItem === 'function') {
+    const blob = (type: 'text/plain' | 'text/html') => pending.then(data => {
+      if (!current()) throw new DOMException('剪贴板任务已取消。', 'AbortError')
+      return new Blob([type === 'text/html' ? data.html ?? '' : data.text], { type })
+    })
+    const plain = blob('text/plain'), html = blob('text/html')
+    void plain.catch(() => {}); void html.catch(() => {})
+    try {
+      await clipboard.write([new ClipboardItem({ 'text/plain': plain, 'text/html': html })])
+      return current()
+    } catch (error) {
+      if (!current()) return false
+      const data = await pending
+      if (!current()) return false
+      if (!clipboard.writeText) throw error
+      await clipboard.writeText(data.text)
+      return current() && !data.html
+    }
+  }
+  const data = await pending
+  if (!current()) return false
+  await clipboard.writeText(data.text)
+  return current() && !data.html
+}
+
 /** Preserve HTML at the clipboard boundary; commands receive real runs and blocks. */
 export function documentPasteCommand(data: DocumentClipboardData, plainText = false): DocumentCommand | undefined {
   if (plainText && data.text) return { id: 'doc.command.insert-text', text: data.text }

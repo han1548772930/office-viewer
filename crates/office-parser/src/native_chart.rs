@@ -9,68 +9,68 @@ use crate::model::{AnchorCellPayload, ChartErrorBarPayload, ChartPayload, ChartS
 
 #[path = "native_chart_paint.rs"]
 mod paint;
+#[path = "native_chart_theme.rs"]
+mod theme;
+#[path = "document_chart_data.rs"]
+pub(crate) mod data;
 
 pub(crate) struct NativeChart {
     pub(crate) payload: ChartPayload,
     pub(crate) pivot_source_name: Option<String>,
 }
 
+const STRICT_CHART_NS: &str = "http://purl.oclc.org/ooxml/drawingml/chart";
+
+// The native signature uses the untouched tree. Only the reader's detached
+// view normalizes Strict vocabulary and excludes foreign namespace lookalikes.
+pub(crate) fn normalize_native_vocabulary(node: &mut Node) {
+    match node.namespace.as_deref() {
+        Some(STRICT_CHART_NS) => node.namespace = Some(chart_xml::CHART_NS.into()),
+        Some(office_io_common::drawingml_color::STRICT_DRAWING_NS) => {
+            node.namespace = Some(chart_xml::DRAWING_NS.into());
+        }
+        _ => {}
+    }
+    if matches!(node.namespace.as_deref(), Some(chart_xml::CHART_NS | chart_xml::DRAWING_NS)) {
+        node.attrs.retain(|name, _| node.attr_namespaces.get(name).is_none_or(Option::is_none));
+    }
+    node.children.retain(|child| matches!(child.namespace.as_deref(),
+        Some(chart_xml::CHART_NS | chart_xml::DRAWING_NS | STRICT_CHART_NS
+            | office_io_common::drawingml_color::STRICT_DRAWING_NS | config::SOURCE_EXTENSION_NS)));
+    for child in &mut node.children {
+        normalize_native_vocabulary(child);
+    }
+}
+
 fn boolean(value: Option<&str>) -> Option<bool> { match value? { "1" | "true" | "on" => Some(true), "0" | "false" | "off" => Some(false), _ => None } }
 fn number(value: Option<&str>) -> Option<f64> { value?.parse::<f64>().ok().filter(|value| value.is_finite()) }
 fn property(node: &Node, name: &str) -> Option<f64> { number(node.value(name)) }
 
-fn color(node: Option<&Node>, theme: &HashMap<String, String>) -> Option<(String, f64)> {
+fn color(node: Option<&Node>, theme: &theme::Theme<'_>) -> Option<(String, f64)> {
     let fill = node?;
-    let drawing = |name: &str| fill.children.iter().find(|child| child.name == name && child.namespace.as_deref() == Some(chart_xml::DRAWING_NS));
-    let value = drawing("srgbClr").or_else(|| drawing("schemeClr")).or_else(|| drawing("sysClr"))?;
-    let hex = if value.name == "schemeClr" { theme.get(value.attrs.get("val")?).map(String::as_str) }
-        else if value.name == "sysClr" { value.attrs.get("lastClr").map(String::as_str) }
-        else { value.attrs.get("val").map(String::as_str) }?;
-    let hex = hex.trim_start_matches('#');
-    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) { return None; }
-    let mut channels = [0f64; 3];
-    for (index, channel) in channels.iter_mut().enumerate() { *channel = f64::from(u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).ok()?) / 255.0; }
-    let mut alpha = 1.0;
-    for transform in &value.children {
-        if transform.namespace.as_deref() != Some(chart_xml::DRAWING_NS) { continue; }
-        let amount = number(transform.attrs.get("val").map(String::as_str)).unwrap_or(0.0) / 100_000.0;
-        match transform.name.as_str() {
-            "alpha" => alpha = amount, "alphaMod" => alpha *= amount, "alphaOff" => alpha += amount,
-            "tint" => channels.iter_mut().for_each(|channel| *channel = *channel + (1.0 - *channel) * amount),
-            "shade" => channels.iter_mut().for_each(|channel| *channel *= amount),
-            "lum" => transform_luminance(&mut channels, |_: f64| amount),
-            "lumMod" => transform_luminance(&mut channels, |luminance| luminance * amount),
-            "lumOff" => transform_luminance(&mut channels, |luminance| luminance + amount),
-            _ => {}
-        }
-        // Each DrawingML transform clamps before the next transform consumes
-        // the channels. Delaying this until the final color changes HSL hue.
-        for channel in &mut channels { *channel = channel.clamp(0.0, 1.0); }
-        alpha = alpha.clamp(0.0, 1.0);
-    }
-    Some((format!("#{:02x}{:02x}{:02x}", (channels[0].clamp(0.0, 1.0) * 255.0).round() as u8, (channels[1].clamp(0.0, 1.0) * 255.0).round() as u8, (channels[2].clamp(0.0, 1.0) * 255.0).round() as u8), alpha.clamp(0.0, 1.0)))
+    let is_color = |value: &Node| {
+        matches!(value.name.as_str(), "srgbClr" | "scrgbClr" | "hslClr" | "schemeClr" | "sysClr" | "prstClr")
+            && value.namespace.as_deref().is_some_and(|namespace| matches!(namespace,
+                chart_xml::DRAWING_NS | "http://purl.oclc.org/ooxml/drawingml/main"))
+    };
+    let value = if is_color(fill) { fill } else { fill.children.iter().find(|value| is_color(value))? };
+    theme.resolve(value).ok()
 }
 
-/// DrawingML lum transforms operate on HSL lightness, preserving hue and
-/// saturation. Applying them as RGB multiplication loses saturated colors.
-fn transform_luminance(channels: &mut [f64; 3], transform: impl FnOnce(f64) -> f64) {
-    let max = channels.iter().copied().fold(f64::NEG_INFINITY, f64::max).clamp(0.0, 1.0);
-    let min = channels.iter().copied().fold(f64::INFINITY, f64::min).clamp(0.0, 1.0);
-    let lightness = (max + min) / 2.0;
-    let chroma = max - min;
-    let saturation = if chroma == 0.0 { 0.0 } else { chroma / (1.0 - (2.0 * lightness - 1.0).abs()) };
-    let hue = if chroma == 0.0 { 0.0 }
-        else if max == channels[0] { ((channels[1] - channels[2]) / chroma).rem_euclid(6.0) }
-        else if max == channels[1] { (channels[2] - channels[0]) / chroma + 2.0 }
-        else { (channels[0] - channels[1]) / chroma + 4.0 };
-    let lightness = transform(lightness).clamp(0.0, 1.0);
-    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
-    let x = chroma * (1.0 - (hue.rem_euclid(2.0) - 1.0).abs());
-    let rgb = if hue < 1.0 { [chroma, x, 0.0] } else if hue < 2.0 { [x, chroma, 0.0] }
-        else if hue < 3.0 { [0.0, chroma, x] } else if hue < 4.0 { [0.0, x, chroma] }
-        else if hue < 5.0 { [x, 0.0, chroma] } else { [chroma, 0.0, x] };
-    let offset = lightness - chroma / 2.0;
-    for (channel, component) in channels.iter_mut().zip(rgb) { *channel = (component + offset).clamp(0.0, 1.0); }
+fn color_differences(root: &Node, theme: &theme::Theme<'_>) -> Vec<String> {
+    let mut pending = vec![root];
+    let mut differences = std::collections::BTreeSet::new();
+    while let Some(node) = pending.pop() {
+        if matches!(node.name.as_str(), "srgbClr" | "scrgbClr" | "hslClr" | "schemeClr" | "sysClr" | "prstClr")
+            && node.namespace.as_deref().is_some_and(|namespace| matches!(namespace,
+                chart_xml::DRAWING_NS | office_io_common::drawingml_color::STRICT_DRAWING_NS)) {
+            if let Err(error) = theme.resolve(node) {
+                differences.insert(format!("CHART_NATIVE_COLOR_UNRESOLVED: {error}"));
+            }
+        }
+        pending.extend(&node.children);
+    }
+    differences.into_iter().collect()
 }
 
 fn css_color(value: Option<(String, f64)>) -> Option<String> {
@@ -82,7 +82,7 @@ fn css_color(value: Option<(String, f64)>) -> Option<String> {
     })
 }
 
-fn read_line(node: Option<&Node>, theme: &HashMap<String, String>) -> Option<Line> {
+fn read_line(node: Option<&Node>, theme: &theme::Theme<'_>) -> Option<Line> {
     let node = node?;
     let stroke = node.child("ln").unwrap_or(node);
     let fill = color(stroke.child("solidFill"), theme);
@@ -95,7 +95,7 @@ fn read_line(node: Option<&Node>, theme: &HashMap<String, String>) -> Option<Lin
     })
 }
 
-fn read_font(node: Option<&Node>, theme: &HashMap<String, String>) -> Option<Font> {
+fn read_font(node: Option<&Node>, theme: &theme::Theme<'_>) -> Option<Font> {
     let node = node?;
     let properties = node.descendants("rPr").into_iter().next().or_else(|| node.descendants("defRPr").into_iter().next()).or_else(|| node.descendants("endParaRPr").into_iter().next()).unwrap_or(node);
     Some(Font {
@@ -107,16 +107,20 @@ fn read_font(node: Option<&Node>, theme: &HashMap<String, String>) -> Option<Fon
     })
 }
 
-fn read_marker(node: Option<&Node>, theme: &HashMap<String, String>) -> Option<Marker> {
+fn read_marker(node: Option<&Node>, theme: &theme::Theme<'_>) -> Option<Marker> {
     let node = node?;
+    let shape = node.child("spPr");
     Some(Marker {
         shape: node.value("symbol").and_then(|value| match value { "circle" => Some("circle"), "square" => Some("rect"), "triangle" => Some("triangle"), "diamond" => Some("diamond"), "none" => Some("none"), _ => None }).map(str::to_owned),
         size: property(node, "size").map(|size| size / 0.75),
-        color: css_color(color(node.child("spPr").and_then(|shape| shape.child("solidFill")), theme)),
+        color: if shape.is_some_and(|shape| shape.child("noFill").is_some()) { Some("rgba(0, 0, 0, 0)".into()) }
+            else { css_color(color(shape.and_then(|shape| shape.child("solidFill")), theme)) },
+        visible: (node.value("symbol") == Some("none")).then_some(false),
+        border: shape.and_then(|shape| read_line(shape.child("ln"), theme)),
     })
 }
 
-fn read_label(node: Option<&Node>, theme: &HashMap<String, String>) -> Option<Label> {
+fn read_label(node: Option<&Node>, theme: &theme::Theme<'_>) -> Option<Label> {
     let node = node?;
     let value = boolean(node.value("showVal")).unwrap_or(false);
     let category = boolean(node.value("showCatName")).unwrap_or(false);
@@ -132,7 +136,7 @@ fn read_label(node: Option<&Node>, theme: &HashMap<String, String>) -> Option<La
     })
 }
 
-fn read_axis(node: Option<&Node>, theme: &HashMap<String, String>, percentage: bool) -> Result<Axis, String> {
+fn read_axis(node: Option<&Node>, theme: &theme::Theme<'_>, percentage: bool) -> Result<Axis, String> {
     let Some(node) = node else { return Ok(Axis::default()); };
     let scaling = node.child("scaling");
     let log_base = scaling.and_then(|scaling| property(scaling, "logBase"));
@@ -174,40 +178,51 @@ fn formula(node: Option<&Node>) -> Option<String> {
 
 fn plot_kind(plot: &Node) -> Option<String> { model_chart_kind(&plot.name, plot.value("grouping"), plot.value("barDir"), plot.value("ofPieType")).map(str::to_owned) }
 
-fn series_options(series: &Node, plot: &Node, theme: &HashMap<String, String>, secondary: bool) -> Result<Series, String> {
+fn series_options(series: &Node, plot: &Node, theme: &theme::Theme<'_>, secondary: bool) -> Result<Series, String> {
     let shape = series.child("spPr");
     let fill = paint::read(shape, theme)?;
     let border = shape.and_then(|shape| read_line(shape.child("ln"), theme));
     let line = matches!(plot.name.as_str(), "lineChart" | "line3DChart" | "scatterChart" | "stockChart");
     let stroke = paint::read(shape.and_then(|shape| shape.child("ln")), theme)?;
     let effective = if line && stroke.color.is_some() { stroke } else { fill };
-    let kind = plot_kind(plot).and_then(|kind| match kind.as_str() { "bar" => Some("column"), "stacked-column" => Some("columnStacked"), "line" => Some("line"), "area" => Some("area"), "areaStacked" => Some("areaStacked"), _ => None }).map(str::to_owned);
+    let kind = plot_kind(plot).and_then(|kind| {
+        if !matches!(plot.name.as_str(), "barChart" | "bar3DChart" | "lineChart" | "line3DChart" | "areaChart" | "area3DChart" | "scatterChart") { return None; }
+        Some(match kind.as_str() { "bar" => "column".to_owned(), "stacked-column" => "columnStacked".to_owned(), _ => kind })
+    });
+    let marker = read_marker(series.child("marker"), theme).or_else(|| {
+        let visible = if plot.name == "scatterChart" {
+            plot.value("scatterStyle").map(|style| matches!(style, "marker" | "lineMarker" | "smoothMarker"))
+        } else { boolean(plot.value("marker")) };
+        visible.map(|visible| Marker { visible: Some(visible), ..Default::default() })
+    });
     let mut options = Series { name: series.child("tx").map(plain_text).filter(|name| !name.is_empty()), kind,
-        color: effective.color, fill_opacity: effective.opacity, fill_pattern: effective.pattern.map(Some), border, point: read_marker(series.child("marker"), theme),
+        color: effective.color, fill_opacity: effective.opacity, fill_pattern: effective.pattern.map(Some), border, point: marker,
         right_axis: Some(secondary), label: read_label(series.child("dLbls").or_else(|| plot.child("dLbls")), theme), ..Default::default() };
     for point in series.children_named("dPt") {
         let Some(index) = point.value("idx").and_then(|index| index.parse::<usize>().ok()) else { continue; };
         let mut fill = paint::read(point.child("spPr"), theme)?;
         if fill.color.is_none() { fill = paint::read(point.child("marker").and_then(|marker| marker.child("spPr")), theme)?; }
         let marker = read_marker(point.child("marker"), theme);
+        let point_border = point.child("spPr").and_then(|shape| read_line(shape.child("ln"), theme))
+            .or_else(|| marker.as_ref().and_then(|marker| marker.border.clone()));
         options.data_points.insert(index, Point { color: fill.color.or_else(|| marker.as_ref().and_then(|marker| marker.color.clone()).map(config::ChartColor::from)), fill_opacity: fill.opacity, fill_pattern: fill.pattern.map(Some),
-            size: marker.as_ref().and_then(|marker| marker.size), shape: marker.and_then(|marker| marker.shape), border: point.child("spPr").and_then(|shape| read_line(shape.child("ln"), theme)), ..Default::default() });
+            size: marker.as_ref().and_then(|marker| marker.size), shape: marker.and_then(|marker| marker.shape), border: point_border, ..Default::default() });
     }
     Ok(options)
 }
 
-fn series_payload(index: usize, series: &Node, plot: &Node, theme: &HashMap<String, String>, secondary: bool) -> Result<ChartSeriesPayload, String> {
+fn series_payload(index: usize, series: &Node, plot: &Node, theme: &theme::Theme<'_>, secondary: bool) -> Result<ChartSeriesPayload, String> {
     let mut trendlines = Vec::new();
     for trend in series.children_named("trendline") {
         trendlines.push(config::Trendline {
-            series_index: index, kind: trend.value("trendlineType").unwrap_or("linear").into(),
+            series_index: index, series_name: None, kind: trend.value("trendlineType").unwrap_or("linear").into(),
             name: trend.child("name").map(|name| name.text.clone()), order: property(trend, "order").map(|order| order as usize), period: property(trend, "period").map(|period| period as usize),
             show_formula: boolean(trend.value("dispEq")), show_r2: boolean(trend.value("dispRSqr")), line: read_line(trend.child("spPr").and_then(|shape| shape.child("ln")), theme).unwrap_or_default(),
         });
     }
     let mut error_bars = Vec::new();
     for error in series.children_named("errBars") {
-        error_bars.push(ChartErrorBarPayload { options: config::ErrorBar { series_index: index,
+        error_bars.push(ChartErrorBarPayload { options: config::ErrorBar { series_index: index, series_name: None,
             direction: error.value("errDir").unwrap_or("y").into(), kind: error.value("errBarType").unwrap_or("both").into(), value_type: error.value("errValType").unwrap_or("fixedVal").into(),
             value: property(error, "val"), no_end_cap: boolean(error.value("noEndCap")), line: read_line(error.child("spPr").and_then(|shape| shape.child("ln")), theme), plus_index: None, minus_index: None },
             plus_formula: formula(error.child("plus")), minus_formula: formula(error.child("minus")) });
@@ -217,7 +232,7 @@ fn series_payload(index: usize, series: &Node, plot: &Node, theme: &HashMap<Stri
         bubble_sizes: formula(series.child("bubbleSize")), native_kind: plot_kind(plot), options: Some(series_options(series, plot, theme, secondary)?), trendlines, error_bars })
 }
 
-fn global_options(root: &Node, chart: &Node, plot: &Node, theme: &HashMap<String, String>) -> Options {
+fn global_options(root: &Node, chart: &Node, plot: &Node, theme: &theme::Theme<'_>) -> Options {
     let appearance = root.child("spPr");
     let title = chart.child("title");
     let mut options = Options {
@@ -259,9 +274,19 @@ fn global_options(root: &Node, chart: &Node, plot: &Node, theme: &HashMap<String
     options
 }
 
-pub(crate) fn read(index: usize, source: &str, theme: &HashMap<String, String>) -> Result<NativeChart, String> {
-    let root = chart_xml::parse(source)?;
-    if root.name != "chartSpace" || root.namespace.as_deref() != Some(chart_xml::CHART_NS) { return Err("unsupported native chart namespace".into()); }
+pub(crate) fn read_with_theme_xml(index: usize, source: &str, theme_xml: Option<&str>, override_xml: Option<&str>) -> Result<NativeChart, String> {
+    let mut colors = theme_xml.map(theme::colors).transpose()?.unwrap_or_default();
+    if let Some(source) = override_xml { colors.extend(theme::colors(source)?); }
+    read(index, source, &colors)
+}
+
+pub(crate) fn read(index: usize, source: &str, colors: &HashMap<String, String>) -> Result<NativeChart, String> {
+    let mut root = chart_xml::parse(source)?;
+    if root.name != "chartSpace" || !matches!(root.namespace.as_deref(), Some(chart_xml::CHART_NS | STRICT_CHART_NS)) { return Err("unsupported native chart namespace".into()); }
+    let native_signature = chart_xml::signature(&root);
+    normalize_native_vocabulary(&mut root);
+    let theme = theme::Theme::new(&root, colors)?;
+    let theme = &theme;
     let chart = root.child("chart").ok_or_else(|| "native chart is missing chart content".to_owned())?;
     let plot_area = chart.child("plotArea").ok_or_else(|| "native chart is missing its plot area".to_owned())?;
     let plots = plot_area.children.iter().filter(|node| node.namespace.as_deref() == Some(chart_xml::CHART_NS) && NATIVE_CHART_PLOTS.contains(&node.name.as_str())).collect::<Vec<_>>();
@@ -286,21 +311,31 @@ pub(crate) fn read(index: usize, source: &str, theme: &HashMap<String, String>) 
     if let Some(depth) = axes.iter().find(|axis| axis.name == "serAx") { options.depth_axis = Some(config::DepthAxis::from_axis(read_axis(Some(depth), theme, false)?)); }
     let mut raw_series = Vec::new();
     for plot in &plots {
-        let (_, plot_y) = plot_axes(plot);
+        let (plot_x, plot_y) = plot_axes(plot);
         let secondary = plot_y.and_then(|axis| axis.value("axId")) != y.and_then(|axis| axis.value("axId"));
         if secondary { options.right_y_axis = Some(read_axis(plot_y, theme, plot.value("grouping") == Some("percentStacked"))?); }
+        if plot_x.and_then(|axis| axis.value("axId")) != x.and_then(|axis| axis.value("axId")) {
+            options.right_x_axis = Some(read_axis(plot_x, theme, false)?);
+        }
         for series in plot.children_named("ser") { raw_series.push((property(series, "order").unwrap_or(raw_series.len() as f64), series, *plot, secondary)); }
     }
     raw_series.sort_by(|left, right| left.0.total_cmp(&right.0));
+    let line_series = raw_series.iter().filter(|(_, _, plot, _)| matches!(plot.name.as_str(), "lineChart" | "line3DChart")).collect::<Vec<_>>();
+    let smooth = line_series.iter().filter(|(_, series, _, _)| boolean(series.value("smooth")) == Some(true)).count();
+    if !line_series.is_empty() && (smooth == 0 || smooth == line_series.len()) {
+        options.area = Some(config::Area { line_style: Some(if smooth > 0 { "smooth" } else { "line" }.into()), ..Default::default() });
+    }
     let series = raw_series.iter().enumerate().map(|(position, (_, series, plot, secondary))| series_payload(position, series, plot, theme, *secondary)).collect::<Result<Vec<_>, String>>()?;
     let legend = chart.child("legend");
     let title = chart.child("title");
     let title_rows = title.map(|title| title.descendants("p").into_iter().map(plain_text).filter(|text| !text.is_empty()).collect::<Vec<_>>()).unwrap_or_default();
     let mut unsupported_reasons = paint::source_differences(&root, options.plot_area.is_some());
+    unsupported_reasons.extend(color_differences(&root, theme));
+    if smooth > 0 && smooth != line_series.len() { unsupported_reasons.push("CHART_NATIVE_MIXED_SERIES_SMOOTH_UNMAPPED".into()); }
     if series.iter().any(|series| series.values.is_empty() || series.categories.is_none()) { unsupported_reasons.push("CHART_LITERAL_OR_UNBOUND_SERIES".into()); }
     let authored = root.descendants("source").into_iter().find(|node| node.namespace.as_deref() == Some(config::SOURCE_EXTENSION_NS))
         .and_then(|node| serde_json::from_str::<serde_json::Value>(&node.text).ok()).and_then(|manifest| {
-            if manifest.get("version").and_then(serde_json::Value::as_u64) != Some(1) || manifest.get("nativeSignature").and_then(serde_json::Value::as_str) != Some(chart_xml::signature(&root).as_str()) {
+            if manifest.get("version").and_then(serde_json::Value::as_u64) != Some(1) || manifest.get("nativeSignature").and_then(serde_json::Value::as_str) != Some(native_signature.as_str()) {
                 unsupported_reasons.push("CHART_AUTHORED_SOURCE_STALE".into()); None
             } else { manifest.get("authored").cloned() }
         });
@@ -321,6 +356,42 @@ pub(crate) fn read(index: usize, source: &str, theme: &HashMap<String, String>) 
 mod tests {
     use super::*;
 
+    fn external_line_source(chart_namespace: &str, drawing_namespace: &str, marker: &str) -> String {
+        format!("<c:chartSpace xmlns:c=\"{chart_namespace}\" xmlns:a=\"{drawing_namespace}\" xmlns:x=\"urn:foreign\"><c:chart><c:plotArea><x:lineChart/><c:lineChart><c:grouping val=\"standard\"/><c:ser><c:idx val=\"0\"/><c:order val=\"0\"/>{marker}<c:cat><c:strRef><c:f>'Data'!$A$2:$A$3</c:f></c:strRef></c:cat><c:val><c:numRef><c:f>'Data'!$B$2:$B$3</c:f></c:numRef></c:val></c:ser></c:lineChart></c:plotArea></c:chart></c:chartSpace>")
+    }
+
+    #[test]
+    fn strict_and_transitional_markers_retain_independent_fill_stroke_and_foreign_namespace_rules() {
+        for (chart_namespace, drawing_namespace) in [
+            (chart_xml::CHART_NS, chart_xml::DRAWING_NS),
+            (STRICT_CHART_NS, office_io_common::drawingml_color::STRICT_DRAWING_NS),
+        ] {
+            let marker = "<x:marker><x:symbol val=\"none\"/></x:marker><c:marker><x:symbol val=\"none\"/><c:symbol val=\"square\"/><c:size val=\"9\"/><c:spPr><a:solidFill><a:srgbClr val=\"ff0000\"><x:alpha val=\"0\"/></a:srgbClr></a:solidFill><a:ln w=\"28575\"><a:solidFill><a:schemeClr val=\"accent1\"><a:alpha val=\"25000\"/></a:schemeClr></a:solidFill><a:prstDash val=\"dash\"/></a:ln></c:spPr></c:marker>";
+            let source = external_line_source(chart_namespace, drawing_namespace, marker);
+            let payload = read(0, &source, &HashMap::from([("accent1".into(), "#00ff00".into())]))
+                .expect("valid native line should parse").payload;
+            let point = payload.series[0].options.as_ref().expect("series options").point.as_ref().expect("marker");
+            assert_eq!(point.shape.as_deref(), Some("rect"));
+            assert_eq!(point.size, Some(12.0));
+            assert_eq!(point.color.as_deref(), Some("#ff0000"));
+            let border = point.border.as_ref().expect("native marker border");
+            assert_eq!(border.color.as_deref(), Some("#00ff00"));
+            assert_eq!(border.opacity, Some(0.25));
+            assert_eq!(border.width, Some(3.0));
+            assert_eq!(border.dash_type.as_deref(), Some("dashed"));
+            assert_eq!(payload.office_source.as_deref(), Some(source.as_str()));
+        }
+    }
+
+    #[test]
+    fn unresolved_theme_and_invalid_transforms_have_diagnostics_and_keep_complete_source() {
+        let source = external_line_source(chart_xml::CHART_NS, chart_xml::DRAWING_NS,
+            "<c:marker><c:spPr><a:solidFill><a:schemeClr val=\"missing\"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val=\"ff0000\"><a:shade val=\"200000\"/></a:srgbClr></a:solidFill></a:ln></c:spPr></c:marker>");
+        let payload = read(0, &source, &HashMap::new()).expect("unmapped colors retain a chart").payload;
+        assert_eq!(payload.unsupported_reasons.iter().filter(|reason| reason.starts_with("CHART_NATIVE_COLOR_UNRESOLVED:")).count(), 2);
+        assert_eq!(payload.office_source.as_deref(), Some(source.as_str()));
+    }
+
     #[test]
     fn an_external_date_axis_restores_date_mapping_and_font_without_inventing_title_position() {
         let source = format!(r#"<c:chartSpace xmlns:c="{}" xmlns:a="{}"><c:chart><c:plotArea><c:lineChart><c:grouping val="standard"/><c:ser><c:cat><c:numRef><c:f>'Data'!$A$2:$A$3</c:f></c:numRef></c:cat><c:val><c:numRef><c:f>'Data'!$B$2:$B$3</c:f></c:numRef></c:val></c:ser><c:axId val="10"/><c:axId val="11"/></c:lineChart><c:dateAx><c:axId val="10"/><c:scaling/><c:axPos val="b"/><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="r"/><a:r><a:rPr sz="1200"><a:latin typeface="Arial"/></a:rPr><a:t>Dates</a:t></a:r></a:p></c:rich></c:tx></c:title><c:numFmt formatCode="yyyy-mm-dd" sourceLinked="0"/><c:crossAx val="11"/></c:dateAx><c:valAx><c:axId val="11"/><c:scaling/><c:axPos val="l"/><c:crossAx val="10"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#, chart_xml::CHART_NS, chart_xml::DRAWING_NS);
@@ -338,15 +409,15 @@ mod tests {
         let theme = HashMap::from([("accent1".into(), "#ff0000".into())]);
         let source = format!(r#"<a:solidFill xmlns:a="{}"><a:schemeClr val="accent1"><a:lumMod val="50000"/><a:lumOff val="20000"/></a:schemeClr></a:solidFill>"#, chart_xml::DRAWING_NS);
         let root = chart_xml::parse(&source).unwrap();
-        assert_eq!(color(Some(&root), &theme), Some(("#e60000".into(), 1.0)));
+        assert_eq!(color(Some(&root), &self::theme::Theme::plain(&theme)), Some(("#e60000".into(), 1.0)));
         let source = format!(r#"<a:solidFill xmlns:a="{}"><a:srgbClr val="808080"><a:lum val="25000"/></a:srgbClr></a:solidFill>"#, chart_xml::DRAWING_NS);
-        assert_eq!(color(Some(&chart_xml::parse(&source).unwrap()), &theme), Some(("#404040".into(),1.0)));
+        assert_eq!(color(Some(&chart_xml::parse(&source).unwrap()), &self::theme::Theme::plain(&theme)), Some(("#404040".into(),1.0)));
     }
 
     #[test]
     fn every_transform_clamps_before_later_color_and_alpha_operations() {
-        let source = format!(r#"<a:solidFill xmlns:a="{}"><a:srgbClr val="ff0000"><a:shade val="200000"/><a:lumMod val="50000"/><a:alphaOff val="200000"/><a:alphaMod val="50000"/></a:srgbClr></a:solidFill>"#, chart_xml::DRAWING_NS);
-        assert_eq!(color(Some(&chart_xml::parse(&source).unwrap()), &HashMap::new()), Some(("#800000".into(), 0.5)));
+        let source = format!(r#"<a:solidFill xmlns:a="{}"><a:srgbClr val="ff0000"><a:redMod val="200000"/><a:lumMod val="50000"/><a:alphaOff val="200000"/><a:alphaMod val="50000"/></a:srgbClr></a:solidFill>"#, chart_xml::DRAWING_NS);
+        assert_eq!(color(Some(&chart_xml::parse(&source).unwrap()), &self::theme::Theme::plain(&HashMap::new())), Some(("#800000".into(), 0.5)));
     }
 
     #[test]

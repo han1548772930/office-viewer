@@ -7,6 +7,7 @@ import { hiddenSheetRows, hiddenSheetColumns, isSheetRowVisible, isSheetColumnVi
 import { positionSheetNumberFormatRuns } from './number-format-render.ts'
 import { sheetAxisSpanAt, sheetColumnWidth, sheetRowHeight } from '../../domain/sheet-axis.ts'
 import { layoutSheetCellRichText } from './sheet-cell-rich-text-layout.ts'
+import { layoutSheetCellBody } from './sheet-cell-body-layout.ts'
 import { sheetCellTextAlignment } from './sheet-cell-alignment.ts'
 import type { SheetStyleContext } from './sheet-style-inheritance.ts'
 import { layoutSheetValidationTagCell, sheetValidationCellArrowSpace, sheetValidationListRuleAt,
@@ -50,10 +51,10 @@ export function calculateSheetAxisAutoFit(sheet: ExcelSheetView, axis: 'row' | '
     if (merge && (axis === 'column' || merge.startRow !== position.row || merge.startColumn !== position.col || merge.endRow > merge.startRow)) continue
     const cell = sheet.cells[key] === source ? sheetViewCellAt(sheet, position.row, position.col, options.styleContext) : source
     const presentation = presentSheetCellNumber(cell, sheet.date1904 ?? false, options.region)
-    if (!presentation.text && !presentation.runs?.some(run => run.kind === 'fill' && run.character.trim())) continue
+    if (!cell.image && !presentation.text && !presentation.runs?.some(run => run.kind === 'fill' && run.character.trim())) continue
     hasContent = true
     const base = sheetCellTextFont(cell), direction = sheetCellTextRotation(cell)
-    const indent = sheetCellTextAlignment(cell) === 'center' ? 0 : sheetCellTextIndent(cell, base.fontSize)
+    const indent = sheetCellTextAlignment(cell) === 'center' ? 0 : sheetCellTextIndent(cell, base.originFontSize)
     let columnWidth = widthOfColumn(position.col)
     if (merge) {
       columnWidth = 0
@@ -68,12 +69,21 @@ export function calculateSheetAxisAutoFit(sheet: ExcelSheetView, axis: 'row' | '
     }
     const arrowSpace = sheetValidationCellArrowSpace(validation)
     const availableWidth = Math.max(0, columnWidth - 12 - indent - arrowSpace)
+    const body = layoutSheetCellBody(cell, { width: availableWidth, height: Infinity,
+      wrap: axis === 'row' && sheetCellWrapStrategy(cell) === 'wrap', stacked: direction === 'v', measure: options.measure })
+    if (body) {
+      const size = rotatedSheetTextSize(body.width, body.height, direction === 'v' ? 0 : direction)
+      const scale = axis === 'row' && sheetCellShrinkToFit(cell) && size.width > availableWidth && size.width > 0 ? availableWidth / size.width : 1
+      maximum = Math.max(maximum, axis === 'column' ? size.width + 12 + indent + arrowSpace : size.height * scale + 6)
+      continue
+    }
     const widthOf = (text: string) => options.measure(text, base.font)
     const rich = layoutSheetCellRichText(cell, presentation.text, { width: availableWidth, height: Infinity,
       wrap: axis === 'row' && sheetCellWrapStrategy(cell) === 'wrap', stacked: direction === 'v', measure: options.measure })
     const layout = rich ?? layoutSheetCellText(presentation.text, { width: availableWidth, lineHeight: base.lineHeight,
       wrap: axis === 'row' && sheetCellWrapStrategy(cell) === 'wrap', measure: widthOf })
-    const stacked = !rich && direction === 'v' ? layoutSheetStackedText(presentation.text, { height: Infinity, lineHeight: base.fontSize, wrap: false, measure: widthOf }) : undefined
+    const stacked = !rich && direction === 'v' ? layoutSheetStackedText(presentation.text, { height: Infinity,
+      lineHeight: base.stackedAscent + base.stackedDescent, wrap: false, measure: widthOf }) : undefined
     // Fill characters consume the current column's free space; they do not force a wider column.
     const runs = !rich && !stacked && !/[\r\n]/u.test(presentation.text) && presentation.runs
       ? positionSheetNumberFormatRuns(presentation.runs, axis === 'column' ? 0 : availableWidth, widthOf) : undefined

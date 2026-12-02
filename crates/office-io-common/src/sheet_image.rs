@@ -2,7 +2,7 @@
 //! editable author; source restoration requires the actual current picture.
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap,BTreeSet};
 use crate::{sheet_shape as shape,conditional_format_xml::{self as xml,Element}};
 #[path="sheet_image_native_merge.rs"]mod native_merge;
 pub const SOURCE_NS:&str="urn:office-studio:sheet-images:1";
@@ -13,16 +13,19 @@ pub struct Projection{pub office_sheet_id:u32,pub native_id:u32,pub fingerprint:
 #[derive(Debug,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct BackgroundProjection{pub office_sheet_id:u32,pub fingerprint:String,pub author:Value}
+#[derive(Debug,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct CellBodyProjection{pub office_sheet_id:u32,pub row:u32,pub col:u32,pub native_value:Value,#[serde(default,skip_serializing_if="Option::is_none")]pub native_formula:Option<String>,pub native_ids:Vec<u32>,pub author:Value}
 #[derive(Debug,Default,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-pub struct Source{pub version:u32,pub projections:Vec<Projection>,#[serde(default,skip_serializing_if="Vec::is_empty")]pub backgrounds:Vec<BackgroundProjection>}
+pub struct Source{pub version:u32,pub projections:Vec<Projection>,#[serde(default,skip_serializing_if="Vec::is_empty")]pub backgrounds:Vec<BackgroundProjection>,#[serde(default,skip_serializing_if="Vec::is_empty")]pub cell_bodies:Vec<CellBodyProjection>}
 impl Source{
  pub fn to_xml(&self)->Result<String,String>{let value=serde_json::to_string(self).map_err(|error|error.to_string())?;if value.len()>shape::MAX_BYTES{return Err(invalid("image sources exceed 32 MiB"));}Ok(format!("<os:sheetImages xmlns:os=\"{SOURCE_NS}\">{}</os:sheetImages>",xml::escape(&value)))}
  pub fn from_xml(value:&str)->Result<Self,String>{
   let root=xml::parse(value)?;
   if !root.is(SOURCE_NS,"sheetImages")||!root.children.is_empty()||root.text.len()>shape::MAX_BYTES{return Err(invalid("invalid image source XML"));}
   let source:Self=serde_json::from_str(&root.text).map_err(|error|invalid(&error.to_string()))?;
-  if source.version!=1||source.projections.len().saturating_add(source.backgrounds.len())>shape::MAX_SHAPES{return Err(invalid("invalid image source version/count"));}
+  if source.version!=1||source.projections.len().saturating_add(source.backgrounds.len())>shape::MAX_SHAPES||source.cell_bodies.len()>shape::MAX_SHAPES{return Err(invalid("invalid image source version/count"));}
   let mut ids=BTreeSet::new();
   for row in &source.projections{
    validate(&row.author)?;
@@ -33,6 +36,34 @@ impl Source{
    validate_background(&row.author)?;
    if row.office_sheet_id==0||row.fingerprint.is_empty()||!backgrounds.insert(row.office_sheet_id){return Err(invalid("duplicate or invalid native background identity"));}
   }
+  let projections:BTreeMap<_,_>=source.projections.iter().map(|projection|((projection.office_sheet_id,projection.native_id),projection)).collect();
+  let mut owners:BTreeMap<(u32,u32,u32),BTreeSet<u32>>=BTreeMap::new();
+  for projection in &source.projections{
+   let Some(owner)=projection.author.get("metadata").and_then(|metadata|metadata.get("officeCellBodyImage")) else{continue;};
+   let row=owner["row"].as_u64().filter(|row|*row<=1048575).ok_or_else(||invalid("invalid projected cell image row"))? as u32;
+   let col=owner["col"].as_u64().filter(|col|*col<=16383).ok_or_else(||invalid("invalid projected cell image column"))? as u32;
+   if owner["drawingId"].as_str().is_none_or(|id|id.is_empty()||id.len()>4096){return Err(invalid("projected cell picture has no drawing identity"));}
+   owners.entry((projection.office_sheet_id,row,col)).or_default().insert(projection.native_id);
+  }
+  let mut cells=BTreeSet::new();
+  for cell in &source.cell_bodies{
+   let key=(cell.office_sheet_id,cell.row,cell.col);
+   if cell.office_sheet_id==0||cell.row>1048575||cell.col>16383||!cell.author.is_object()||cell.native_ids.is_empty()||cell.native_ids.len()>shape::MAX_SHAPES||!cells.insert(key)
+    ||cell.author["row"].as_u64()!=Some(cell.row as u64)||cell.author["col"].as_u64()!=Some(cell.col as u64){return Err(invalid("invalid cell image body identity"));}
+   let mut native=BTreeSet::new();let mut drawings=BTreeSet::new();
+   for id in &cell.native_ids{
+    let projection=projections.get(&(cell.office_sheet_id,*id)).ok_or_else(||invalid("cell body references an unproven native image"))?;
+    let owner=&projection.author["metadata"]["officeCellBodyImage"];
+    if !native.insert(*id)||owner["row"].as_u64()!=Some(cell.row as u64)||owner["col"].as_u64()!=Some(cell.col as u64)
+     ||!drawings.insert(owner["drawingId"].as_str().ok_or_else(||invalid("cell image drawing identity is missing"))?.to_owned()){return Err(invalid("cell body references an unproven or repeated native image"));}
+   }
+   if owners.get(&key)!=Some(&native){return Err(invalid("cell image body does not cover every native picture"));}
+   let mut expected:BTreeSet<String>=cell.author["metadata"]["publicBody"]["drawings"].as_object().map(|drawings|drawings.iter()
+    .filter(|(_,drawing)|drawing["drawingType"].as_u64()==Some(0)).map(|(id,_)|id.clone()).collect()).unwrap_or_default();
+   if let Some(id)=cell.author["image"]["id"].as_str(){expected.insert(id.to_owned());}
+   if expected!=drawings{return Err(invalid("cell image body does not prove every authored drawing"));}
+  }
+  if owners.keys().any(|key|!cells.contains(key)){return Err(invalid("projected cell pictures have no author body owner"));}
   Ok(source)
  }
 }
@@ -93,4 +124,42 @@ pub fn read(anchor:&Element,resources:Vec<shape::Resource>,id:&str)->Result<Valu
  let mut unresolved=Vec::<String>::new();if properties.children.iter().any(|node|!shape::native::main(node,"xfrm")&&!shape::native::main(node,"prstGeom"))||shape::native::child(fill,"tile").is_some()||blip.children.iter().any(|node|!shape::native::main(node,"alphaModFix")){unresolved.push("SHEET_IMAGE_NATIVE_PROPERTIES_SOURCE".into());}
  value["name"]=json!(named.attribute_ns("","name").unwrap_or("Office image"));value["description"]=json!(named.attribute_ns("","descr").unwrap_or(""));value["visible"]=json!(!named.attribute_ns("","hidden").is_some_and(|value|value=="1"||value=="true"));value["selectable"]=json!(!picture.descendants("picLocks").iter().any(|node|node.attribute_ns("","noSelect").is_some_and(|value|value=="1"||value=="true")));
  let baseline=semantic(&value);value["metadata"]=json!({"officeImageSource":{"version":1,"anchorXml":anchor.render(),"resources":resources,"baseline":baseline,"unresolved":unresolved}});validate(&value)?;Ok(value)
+}
+
+#[cfg(test)]
+mod cell_body_tests {
+ use super::*;
+
+ fn source()->Source{
+  let mut source=Source{version:1,..Default::default()};
+  for(native_id,drawing_id)in[(1,"first"),(2,"second")]{
+   source.projections.push(Projection{office_sheet_id:1,native_id,fingerprint:format!("proof-{native_id}"),parent_native_id:None,
+    author:json!({"id":format!("native-{native_id}"),"size":{"width":24,"height":16},
+     "resource":{"id":"media","name":"image.png","mimeType":"image/png","source":"https://example.test/image.png"},
+     "metadata":{"officeCellBodyImage":{"row":0,"col":0,"drawingId":drawing_id}}})});
+  }
+  source.cell_bodies.push(CellBodyProjection{office_sheet_id:1,row:0,col:0,native_value:json!("ABCD"),native_formula:None,native_ids:vec![1,2],
+   author:json!({"row":0,"col":0,"value":"ABCD","image":{"id":"first"},"metadata":{"publicBody":{"drawings":{
+    "first":{"drawingType":0},"second":{"drawingType":0}}}}})});source
+ }
+
+ #[test]
+ fn source_roundtrip_requires_complete_native_and_authored_picture_coverage(){
+  let original=source();let restored=Source::from_xml(&original.to_xml().unwrap()).unwrap();
+  assert_eq!(restored.cell_bodies[0].native_ids,vec![1,2]);assert_eq!(restored.projections.len(),2);
+  for variant in 0..4{
+   let mut changed=source();
+   match variant{0=>{changed.cell_bodies[0].native_ids.pop();},1=>{changed.cell_bodies[0].native_ids=vec![1,1];},
+    2=>{changed.projections[1].author["metadata"]["officeCellBodyImage"]["drawingId"]=json!("first");},
+    _=>{changed.cell_bodies[0].author["metadata"]["publicBody"]["drawings"]["missing"]=json!({"drawingType":0});}}
+   assert!(Source::from_xml(&changed.to_xml().unwrap()).is_err());
+  }
+ }
+
+ #[test]
+ fn source_rejects_orphaned_pictures_and_cross_cell_owner_proofs(){
+  let mut orphaned=source();orphaned.cell_bodies.clear();assert!(Source::from_xml(&orphaned.to_xml().unwrap()).is_err());
+  let mut cross_cell=source();cross_cell.projections[1].author["metadata"]["officeCellBodyImage"]["col"]=json!(1);
+  assert!(Source::from_xml(&cross_cell.to_xml().unwrap()).is_err());
+ }
 }

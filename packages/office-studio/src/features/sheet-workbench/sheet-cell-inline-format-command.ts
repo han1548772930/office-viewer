@@ -6,6 +6,7 @@ import { editSheetCellInlineText, sheetCellInputText } from './sheet-cell-edit.t
 import { sheetCellInputCommandInput, sheetCellInputConflictMessage,
   type SheetCellInputCommandInput, type SheetCellInputDefaults, type SheetCellInputPlan } from './sheet-cell-input-command.ts'
 import { fontFormatActionForCommand } from './sheet-font-format-command.ts'
+import { SHEET_FONT_STYLE_FIELDS } from './sheet-style-inheritance.ts'
 import { isSheetCellTextBoundary, type SheetCellInputEditTrace } from './sheet-cell-input-trace.ts'
 import { readSheetCellInlineFormats, replaySheetCellInlineFormats, sheetInlineFontChangeForAction,
   type SheetCellInlineFormatEdit, type SheetCellInlineFormatReplay } from './sheet-cell-inline-format.ts'
@@ -100,7 +101,7 @@ export function planSheetCellInlineStyle(workbook: WorkbookModel, value: unknown
   if (typeof source.start !== 'number' || typeof source.end !== 'number' || source.start > source.end
     || !isSheetCellTextBoundary(text, source.start) || !isSheetCellTextBoundary(text, source.end)) throw new RangeError('局部文字选区超出单元格内容。')
   const style = object(source.style)
-  if (Object.keys(style).some(key => !['family', 'size', 'bold', 'italic', 'underline', 'strike', 'color'].includes(key))) throw new TypeError('局部文字格式包含未知字体字段。')
+  if (Object.keys(style).some(key => !(SHEET_FONT_STYLE_FIELDS as readonly string[]).includes(key))) throw new TypeError('局部文字格式包含未知字体字段。')
   const trace: SheetCellInputEditTrace = { version: 1, sessionId: 'api-cell-inline-format', source: text, operations: [] }
   const formats = readSheetCellInlineFormats(Object.entries(style).filter(([, value]) => value !== undefined).map(([field, value]) => ({
     at: 0, input: text, start: source.start, end: source.end, field, value,

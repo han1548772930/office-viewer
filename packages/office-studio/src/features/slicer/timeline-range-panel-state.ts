@@ -1,12 +1,11 @@
-import { FOffice, type FSheetTimeline } from '../../api/facade.ts'
-import type { OfficeStudio } from '../../api/office-studio.ts'
+import type { FSheetTimeline } from '../../api/facade.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { TimelineDateFilterOperator, type ITimelineDateCondition, type TimelineDateFilterState } from '../../domain/timeline-filters.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import { pivotChartFilterDateCalendarInput, pivotChartFilterDateCompatibilityDay, pivotChartFilterDateFromCalendarInput } from '../pivot/services/pivot-chart-field-filter-condition.ts'
 import { canConfigurePanelSlicer, SlicerPanelError, type SlicerPanelTarget } from './slicer-panel-state.ts'
-import { captureSlicerPanelOwner, slicerPanelOwnerContext, slicerPanelOwnerCurrent, type SlicerPanelOwner } from './slicer-panel-owner.ts'
-import { withSlicerPanelCommandOwner } from './slicer-panel-command-owner.ts'
+import { captureSlicerPanelOwner, readSlicerPanelControl, readSlicerPanelRetainedCache, slicerPanelOwnerContext, slicerPanelOwnerCurrent, type SlicerPanelOwner, type SlicerPanelHost } from './slicer-panel-owner.ts'
+import { readTimelineDateRange, readTimelineDateCondition } from './timeline-filter.ts'
 import { normalizeTimelineDateCondition, normalizeTimelineDateRange } from './timeline-date-filter.ts'
 import { SLICER_PUBLIC_COMMANDS } from './slicer-public-info.ts'
 
@@ -31,35 +30,32 @@ export const timelinePanelDateCompatibilityDay = pivotChartFilterDateCompatibili
 export const timelinePanelConditionBetween = (operator: TimelineDateFilterOperator): boolean => operator === 'between' || operator === 'notBetween'
 
 /** Retained state is readable independently of a live source query; fixed conditions stay fixed conditions. */
-export function readPanelTimelineDateFilter(studio: OfficeStudio, target: SlicerPanelTarget, timelineId: string): TimelineRangePanelSnapshot {
-  const owner = captureSlicerPanelOwner(studio, target)
-  const control = FOffice.newAPI(studio).getWorkbook(target.workbookId)?.getSheetBySheetId(target.sheetId)?.getTimeline(timelineId)
-  if (!control) throw new SlicerPanelError('TIMELINE_NOT_FOUND', '所选时间线已删除，请重新选择。')
-  const range = control.getDateRange(), condition = control.getDateCondition()
+export function readPanelTimelineDateFilter(host: SlicerPanelHost, target: SlicerPanelTarget, timelineId: string): TimelineRangePanelSnapshot {
+  const owner = captureSlicerPanelOwner(host, target), { workbook, view } = readSlicerPanelControl(owner, timelineId, 'timeline', false)
+  const range = readTimelineDateRange(workbook, view), condition = readTimelineDateCondition(workbook, view)
   if (range && condition) throw new SlicerPanelError('INVALID_TIMELINE_FILTER', '时间线不能同时保留范围和日期条件。')
   const state: TimelineDateFilterState = range ? { range: normalizeTimelineDateRange(range) }
     : condition ? { condition: normalizeTimelineDateCondition(condition) } : {}
-  if (!slicerPanelOwnerCurrent(owner)) throw new SlicerPanelError('STALE_TIMELINE_FILTER', '时间线内容已更改，请重新读取日期筛选。')
-  return { owner, timelineId, cacheId: control.getCacheId(), date1904: studio.getWorkbookModel(target.workbookId)?.date1904 === true, state: cloneModel(state) }
+  owner.assertCurrent()
+  return { owner, timelineId, cacheId: readSlicerPanelRetainedCache(workbook, view)?.id, date1904: workbook.date1904, state: cloneModel(state) }
 }
 
 export function timelineRangePanelCurrent(snapshot: TimelineRangePanelSnapshot, published = false): boolean {
   if (!slicerPanelOwnerCurrent(snapshot.owner, published)) return false
-  const { studio, target } = snapshot.owner
   try {
-    const control = FOffice.newAPI(studio).getWorkbook(target.workbookId)?.getSheetBySheetId(target.sheetId)?.getTimeline(snapshot.timelineId)
-    return Boolean(control && control.getCacheId() === snapshot.cacheId)
+    const workbook = snapshot.owner.getWorkbook(), view = workbook.slicers?.find(view => view.id === snapshot.timelineId && view.type === 'timeline' && view.hostSheetId === snapshot.owner.sheetId)
+    return Boolean(view && readSlicerPanelRetainedCache(workbook, view)?.id === snapshot.cacheId)
   } catch { return false }
 }
 
 /** Inclusive typed original-source bounds are never reconstructed from rendered members or a selection endpoint. */
-export async function readPanelTimelineDateBounds(snapshot: TimelineRangePanelSnapshot, isCurrent: () => boolean = () => true): Promise<TimelinePanelDateBounds> {
+export async function readPanelTimelineDateBounds(snapshot: TimelineRangePanelSnapshot, isCurrent: () => boolean = () => true, signal?: AbortSignal): Promise<TimelinePanelDateBounds> {
   const current = () => isCurrent() && timelineRangePanelCurrent(snapshot)
   if (!current()) throw new SlicerPanelError('STALE_TIMELINE_BOUNDS', '日期来源读取已过期，请重新读取。')
-  const { studio, target } = snapshot.owner
-  const control = FOffice.newAPI(studio).getWorkbook(target.workbookId)?.getSheetBySheetId(target.sheetId)?.getTimeline(snapshot.timelineId)
-  if (!control) throw new SlicerPanelError('TIMELINE_NOT_FOUND', '所选时间线已删除，请重新选择。')
-  const bounds = await control.getDateBounds()
+  const metadata = await snapshot.owner.readSlicerMetadata(snapshot.timelineId, signal)
+  const bounds: TimelinePanelDateBounds = { dateSystem: snapshot.date1904 ? 'date1904' : 'date1900',
+    ...(metadata.timeline?.minDate === undefined ? {} : { minDate: metadata.timeline.minDate }),
+    ...(metadata.timeline?.maxDate === undefined ? {} : { maxDate: metadata.timeline.maxDate }) }
   if (!current()) throw new SlicerPanelError('STALE_TIMELINE_BOUNDS', '日期来源已更改，旧日期边界不能用于当前筛选。')
   if ((bounds.minDate !== undefined && !Number.isFinite(bounds.minDate)) || (bounds.maxDate !== undefined && !Number.isFinite(bounds.maxDate))
     || (bounds.minDate !== undefined && bounds.maxDate !== undefined && bounds.minDate > bounds.maxDate)
@@ -115,24 +111,16 @@ export async function applyPanelTimelineDateFilter(snapshot: TimelineRangePanelS
   isCurrent: () => boolean = () => true, prepared?: (command: TimelinePanelPreparedCommand) => void): Promise<boolean> {
   const current = () => isCurrent() && timelineRangePanelCurrent(snapshot)
   if (!current()) throw new SlicerPanelError('STALE_TIMELINE_FILTER', '日期筛选已过期，请重新读取后再保存。')
-  const { studio, target } = snapshot.owner
-  if (!canConfigurePanelSlicer(studio, target, snapshot.timelineId)) return false
-  const control = FOffice.newAPI(studio).getWorkbook(target.workbookId)?.getSheetBySheetId(target.sheetId)?.getTimeline(snapshot.timelineId)
-  if (!control) throw new SlicerPanelError('TIMELINE_NOT_FOUND', '所选时间线已删除，请重新选择。')
-  const state = buildTimelinePanelDateFilter(draft), context = slicerPanelOwnerContext(snapshot.owner)
-  if (state.range) {
-    const payload = state.range, id = SLICER_PUBLIC_COMMANDS.dateRange
-    prepared?.({ id, payloadKey: 'range', payload })
-    return withSlicerPanelCommandOwner(snapshot.owner, snapshot.timelineId, id, payload, current, () => control.setDateRange(payload, context), 'range')
-  }
+  const { owner } = snapshot
+  if (!canConfigurePanelSlicer(owner.host, owner.target, snapshot.timelineId)) return false
+  const state = buildTimelinePanelDateFilter(draft), context = { ...slicerPanelOwnerContext(owner),
+    unitId: owner.unitId, hostSheetId: owner.sheetId, slicerId: snapshot.timelineId }
   if (state.condition) {
-    const payload: ITimelineDateCondition = state.condition, id = SLICER_PUBLIC_COMMANDS.dateCondition
-    const params = { unitId: target.workbookId, slicerId: snapshot.timelineId, condition: payload, ...context }
+    const id = SLICER_PUBLIC_COMMANDS.dateCondition, payload: ITimelineDateCondition = state.condition
     prepared?.({ id, payloadKey: 'condition', payload })
-    return withSlicerPanelCommandOwner(snapshot.owner, snapshot.timelineId, id, payload, current, () => studio.executeCommand(id, params), 'condition')
+    return owner.execute({ id, input: { ...context, condition: payload } }, current)
   }
-  // Undefined has no object identity. Match this exact shared-command params object so a late clear cannot cancel a newer clear.
-  const id = SLICER_PUBLIC_COMMANDS.dateRange, params = { unitId: target.workbookId, slicerId: snapshot.timelineId, range: undefined, ...context }
-  prepared?.({ id, payloadKey: 'params', payload: params })
-  return withSlicerPanelCommandOwner(snapshot.owner, snapshot.timelineId, id, params, current, () => studio.executeCommand(id, params), 'params')
+  const id = SLICER_PUBLIC_COMMANDS.dateRange, input = { ...context, range: state.range }
+  prepared?.(state.range ? { id, payloadKey: 'range', payload: state.range } : { id, payloadKey: 'params', payload: input })
+  return owner.execute({ id, input }, current)
 }

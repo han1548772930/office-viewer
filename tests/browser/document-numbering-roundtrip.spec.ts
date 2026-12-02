@@ -22,7 +22,7 @@ async function officeWorker(page: Page, request: { action: 'write'; model: strin
         const initialized = await module.default();
         if (data.action === 'write') {
           if (module.writer_protocol_version() !== 2) throw new Error('Writer WASM protocol mismatch');
-          const result = await module.write_office('document', data.model, data.context);
+          const result = await module.write_office('document', data.model, data.context, { format: 'docx' });
           try {
             const bytes = result.copy_bytes();
             const metadata = result.metadata();

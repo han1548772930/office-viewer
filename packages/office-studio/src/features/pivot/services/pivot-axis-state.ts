@@ -1,4 +1,5 @@
 import type { CellScalar, PivotCollapseInfo, PivotCollapseState, PivotFieldModel, PivotTableModel } from '../../../domain/model.ts'
+import { consumePivotCalculation, PIVOT_PLAN_CHUNK, type PivotCalculationSteps } from './pivot-calculation-scheduler.ts'
 
 export type PivotAxisArea = 'row' | 'column'
 export interface PivotAxisFieldState {
@@ -161,6 +162,11 @@ export function assertPivotCollapseGroupingChange(state: PivotCollapseState | un
 /** Project existing ordered groups; aggregation stays entirely in the original Pivot engine. */
 export function projectPivotAxis(groups: readonly PivotAxisGroup[], fields: readonly PivotFieldModel[],
   info: PivotCollapseInfo | undefined, showSubtotals: boolean, subtotalAtTop = false, showParentLabels = false): PivotAxisProjectionEntry[] {
+  return consumePivotCalculation(projectPivotAxisSteps(groups, fields, info, showSubtotals, subtotalAtTop, showParentLabels))
+}
+export function* projectPivotAxisSteps(groups: readonly PivotAxisGroup[], fields: readonly PivotFieldModel[],
+  info: PivotCollapseInfo | undefined, showSubtotals: boolean, subtotalAtTop = false, showParentLabels = false): PivotCalculationSteps<PivotAxisProjectionEntry[]> {
+  let work = 0
   const prefixes = fields.slice(0, -1).map(() => new Map<string, { group: PivotAxisGroup; members: Map<string, Set<CellScalar>> }>())
   for (const group of groups) for (let level = 0; level < fields.length - 1; level++) {
     const values = group.values.slice(0, level + 1), groupKey = JSON.stringify(values)
@@ -172,14 +178,24 @@ export function projectPivotAxis(groups: readonly PivotAxisGroup[], fields: read
     for (const field of fields.slice(0, level + 1)) {
       const members = prefix.members.get(field.id) ?? new Set<CellScalar>()
       prefix.members.set(field.id, members)
-      for (const value of group.memberValues[field.id] ?? []) members.add(value)
+      for (const value of group.memberValues[field.id] ?? []) { members.add(value); if (++work % PIVOT_PLAN_CHUNK === 0) yield }
     }
+    if (++work % PIVOT_PLAN_CHUNK === 0) yield
   }
   for (const level of prefixes) for (const prefix of level.values()) {
-    prefix.group.memberValues = Object.fromEntries([...prefix.members].map(([id, members]) => [id, [...members]]))
+    const values: Record<string, CellScalar[]> = {}
+    for (const [id, members] of prefix.members) {
+      const fieldValues: CellScalar[] = []
+      for (const value of members) { fieldValues.push(value); if (++work % PIVOT_PLAN_CHUNK === 0) yield }
+      values[id] = fieldValues
+    }
+    prefix.group.memberValues = values
+    if (++work % PIVOT_PLAN_CHUNK === 0) yield
   }
   const result: PivotAxisProjectionEntry[] = [], emitted = new Set<string>()
-  groups.forEach((group, index) => {
+  for (let index = 0; index < groups.length; index++) {
+    const group = groups[index]!
+    if (++work % PIVOT_PLAN_CHUNK === 0) yield
     const collapsed = fields.slice(0, -1).findIndex((field, level) => pivotMemberCollapsed(info, field.id, group.values[level] ?? null))
     const lastParent = collapsed < 0 ? fields.length - 2 : collapsed - 1
     if (subtotalAtTop && (showSubtotals || showParentLabels)) {
@@ -197,7 +213,7 @@ export function projectPivotAxis(groups: readonly PivotAxisGroup[], fields: read
       const identity = JSON.stringify([collapsed, prefix.key])
       if (!emitted.has(identity)) { emitted.add(identity); result.push({ group: prefix, collapsedLevel: collapsed }) }
     }
-    if (!showSubtotals || subtotalAtTop) return
+    if (!showSubtotals || subtotalAtTop) continue
     const next = groups[index + 1]
     for (let level = lastParent; level >= 0; level--) {
       const values = group.values.slice(0, level + 1)
@@ -205,6 +221,6 @@ export function projectPivotAxis(groups: readonly PivotAxisGroup[], fields: read
       const prefix = prefixes[level]!.get(JSON.stringify(values))
       if (prefix) result.push({ group: prefix.group, subtotalLevel: level })
     }
-  })
+  }
   return result
 }

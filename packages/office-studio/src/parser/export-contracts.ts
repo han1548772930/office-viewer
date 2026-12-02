@@ -2,6 +2,8 @@ import type { OfficeKind } from '../domain/model'
 import type { WasmErrorData, WasmTaskControl, WasmTaskMetrics } from '../platform/wasm/task-protocol.ts'
 
 export type ExportStage = 'loading' | 'writing'
+export type OfficeExportFormat = 'xlsx' | 'csv' | 'tsv' | 'docx' | 'pdf'
+export interface OfficeWriterOptions { format: OfficeExportFormat; sheetId?: string }
 export interface ExportProgress { stage: ExportStage; message: string }
 export interface ExportWarning { code: string; message: string }
 export interface ExportOutcome {
@@ -14,6 +16,7 @@ export interface ExportRequest {
   kind: OfficeKind
   data: string
   moduleUrl: string
+  options: OfficeWriterOptions
 }
 export type ExportResponse =
   | { context: WasmTaskControl; type: 'progress'; progress: ExportProgress }

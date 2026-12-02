@@ -68,16 +68,18 @@ impl Watermark {
         if active.is_none() { return Err(fail("missing active profile")); }
         for (kind, profile) in [(WatermarkType::Text, &self.config.text), (WatermarkType::Image, &self.config.image), (WatermarkType::UserInfo, &self.config.user_info)] {
             let Some(profile) = profile else { continue; };
-            let general = ["x", "y", "repeat", "spacingX", "spacingY", "rotate", "opacity"];
-            let font = ["fontSize", "color", "bold", "italic", "direction"];
-            let image = ["url", "width", "height", "maintainAspectRatio", "originRatio", "resource"];
+            let general = ["x", "y", "repeat", "spacingX", "spacingY", "rotate", "opacity", "flipX", "flipY", "shape"];
+            let font = ["fontSize", "color", "bold", "italic", "direction", "fontFamily", "fitWidth", "fitHeight"];
+            let image = ["url", "width", "height", "maintainAspectRatio", "originRatio", "resource", "crop", "fillRect", "tile"];
             if profile.keys().any(|key| !general.contains(&key.as_str()) && match kind {
-                WatermarkType::Image => !image.contains(&key.as_str()), WatermarkType::Text => !font.contains(&key.as_str()) && key != "content",
+                WatermarkType::Image => !image.contains(&key.as_str()), WatermarkType::Text => !font.contains(&key.as_str()) && !["content","richText"].contains(&key.as_str()),
                 WatermarkType::UserInfo => !font.contains(&key.as_str()) && !["name", "email", "phone", "uid"].contains(&key.as_str()),
             }) { return Err(fail("unknown profile field")); }
             for key in ["x", "y"] { number(profile, key, -100_000.0, 100_000.0)?; }
             for key in ["spacingX", "spacingY"] { number(profile, key, 0.0, 100_000.0)?; }
             number(profile, "rotate", -360_000.0, 360_000.0)?; number(profile, "opacity", 0.0, 1.0)?; boolean(profile, "repeat")?;
+            for key in ["flipX","flipY"] { if profile.contains_key(key) { boolean(profile,key)?; } }
+            if let Some(value) = profile.get("shape") { crate::drawingml_shape_paint::validate(value, true)?; }
             if kind == WatermarkType::Image {
                 let url = text(profile, "url", 8 * 1024 * 1024)?;
                 let prefix = url.chars().take(40).collect::<String>().to_ascii_lowercase();
@@ -90,12 +92,46 @@ impl Watermark {
                     let resource = resource.as_object().ok_or_else(|| fail("invalid embedded resource"))?;
                     image::validate_resource(resource, url)?;
                 }
+                for key in ["crop","fillRect"] {
+                    if let Some(value) = profile.get(key) {
+                        let rect = value.as_object().ok_or_else(|| fail("invalid image rectangle"))?;
+                        if rect.keys().any(|key| !["left","top","right","bottom"].contains(&key.as_str())) { return Err(fail("unknown image rectangle field")); }
+                        let left = number(rect,"left",-100.0,100.0)?; let top = number(rect,"top",-100.0,100.0)?;
+                        let right = number(rect,"right",-100.0,100.0)?; let bottom = number(rect,"bottom",-100.0,100.0)?;
+                        if 1.0-left-right <= 0.0 || 1.0-top-bottom <= 0.0 { return Err(fail("image rectangle must have positive extents")); }
+                    }
+                }
+                if let Some(value) = profile.get("tile") {
+                    if profile.contains_key("fillRect") { return Err(fail("image tile and stretched fill are mutually exclusive")); }
+                    let tile = value.as_object().ok_or_else(|| fail("invalid image tile"))?;
+                    if tile.keys().any(|key| !["offsetX","offsetY","scaleX","scaleY","align","flip","dpi"].contains(&key.as_str())) { return Err(fail("unknown image tile field")); }
+                    for key in ["offsetX","offsetY"] { number(tile,key,-100_000.0,100_000.0)?; }
+                    for key in ["scaleX","scaleY"] { number(tile,key,0.000001,100_000.0)?; }
+                    if !["tl","t","tr","l","ctr","r","bl","b","br"].contains(&text(tile,"align",3)?)
+                        || !["none","x","y","xy"].contains(&text(tile,"flip",4)?) { return Err(fail("invalid image tile alignment or flip")); }
+                    if tile.contains_key("dpi") { number(tile,"dpi",1.0,96000.0)?; }
+                }
             } else {
                 number(profile, "fontSize", 1.0, 512.0)?; let color = text(profile, "color", 128)?;
                 if color.trim().is_empty() || color.chars().any(|value| value <= '\u{1f}') { return Err(fail("invalid color")); }
                 boolean(profile, "bold")?; boolean(profile, "italic")?;
                 if !["ltr", "rtl", "inherit"].contains(&text(profile, "direction", 7)?) { return Err(fail("invalid direction")); }
-                if kind == WatermarkType::Text { if profile.contains_key("content") { text(profile, "content", 32_768)?; } }
+                if profile.contains_key("fontFamily") {
+                    let family = text(profile, "fontFamily", 256)?;
+                    if family.trim().is_empty() || family.chars().any(|ch| ch <= '\u{1f}' || ch == '\u{7f}') { return Err(fail("invalid font family")); }
+                }
+                if profile.contains_key("fitWidth") != profile.contains_key("fitHeight") { return Err(fail("text path bounds must be supplied together")); }
+                if profile.contains_key("fitWidth") {
+                    number(profile, "fitWidth", 1.0, 100_000.0)?;
+                    number(profile, "fitHeight", 1.0, 100_000.0)?;
+                }
+                if kind == WatermarkType::Text {
+                    if profile.contains_key("content") { text(profile, "content", 32_768)?; }
+                    if let Some(rich) = profile.get("richText") {
+                        if profile.contains_key("fitWidth") || profile.contains_key("fitHeight") { return Err(fail("rich text uses its own box and fit settings")); }
+                        rich_text::validate(rich,profile.get("content"))?;
+                    }
+                }
                 else { for key in ["name", "email", "phone", "uid"] { boolean(profile, key)?; } }
             }
         }
@@ -123,6 +159,14 @@ pub fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
     let height = u32::from_be_bytes(bytes[20..24].try_into().map_err(|_| fail("invalid PNG height"))?);
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 16_777_216 { return Err(fail("PNG tile exceeds decoded pixel budget")); }
     Ok((width, height))
+}
+/// The same encoded-media dimensions and pixel budget apply to native imports
+/// and authored resources.
+pub fn image_dimensions(bytes: &[u8]) -> Result<(&'static str, u32, u32), String> { image::header(bytes) }
+pub fn validate_image_resource(value: &Value) -> Result<(), String> {
+    let map = value.as_object().ok_or_else(|| fail("invalid shape image resource"))?;
+    if map.keys().any(|key| !["id", "name", "mimeType", "source", "width", "height", "byteLength", "scaleX", "scaleY", "metadata"].contains(&key.as_str())) { return Err(fail("unknown shape image resource field")); }
+    image::validate_resource(map, text(map, "source", 8 * 1024 * 1024)?)
 }
 pub fn media_fingerprint(bytes: &[u8]) -> String { let mut hash = 0xcbf29ce484222325u64; for byte in bytes { hash ^= u64::from(*byte); hash = hash.wrapping_mul(0x100000001b3); } format!("{hash:016x}") }
 /// A bounded, typed JSON fingerprint shared with the browser adapter. Numeric
@@ -209,3 +253,6 @@ impl WatermarkSource {
 #[cfg(test)]
 #[path = "sheet_watermark_tests.rs"]
 mod tests;
+
+#[path = "sheet_watermark_rich_text.rs"]
+mod rich_text;

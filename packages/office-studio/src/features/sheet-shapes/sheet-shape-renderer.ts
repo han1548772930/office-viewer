@@ -5,12 +5,21 @@ import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH } from '../../rendering/spreadshe
 import { sheetShapeCanvasPath, sheetShapeGeometry, type SheetShapeResolvedGeometry, type SheetShapeResolvedPath } from './sheet-shape-geometry.ts'
 import { normalizeShapeRenderInput, SheetShapeError } from './sheet-shape-model.ts'
 import { sheetShapeConnectorGeometry, type SheetShapeConnectorContext } from './sheet-shape-connectors.ts'
-import { drawSheetShapeText } from './sheet-shape-text-layout.ts'
+import { drawSheetShapeText, measureSheetShapeText, sheetShapeTextPaintBounds } from './sheet-shape-text-layout.ts'
 import { DRAWING_AFFINE_IDENTITY, drawingAffinePoint } from '../../domain/drawing-affine.ts'
 import { sheetSmartArtFrameGeometry, sheetSmartArtPresentationShapes } from './sheet-smart-art-presentation.ts'
-import { applySheetShapeBitmapEffects, paintSheetShapeBevel, paintSheetShapeDepth, paintSheetShapeInnerShadow, sheetShapeReflectionOffset, sheetShapeSceneProjection } from './sheet-shape-effects.ts'
+import { sheetShapeSceneProjection } from './sheet-shape-effects.ts'
+import { applySheetShapeSurfaceEffects, sheetShapeSurfaceEffectBounds, type ShapeSurfaceBounds } from './sheet-shape-surface-effects.ts'
 
-export interface SheetShapeRasterOptions { dpr?: number; maxWorkingBytes?: number; imageSource?(resource: SheetImageResource): CanvasImageSource | undefined; sourceVersion?: number; connectors?: SheetShapeConnectorContext; geometry?: SheetShapeResolvedGeometry; hostOffset?: { x: number; y: number } }
+export interface SheetShapeRasterOptions {
+  dpr?: number; maxWorkingBytes?: number; createCanvas?: () => HTMLCanvasElement
+  imageSource?(resource: SheetImageResource): CanvasImageSource | undefined
+  sourceVersion?: number; connectors?: SheetShapeConnectorContext; geometry?: SheetShapeResolvedGeometry; hostOffset?: { x: number; y: number }
+  paintContent?(context: CanvasRenderingContext2D, rect: { left: number; top: number; width: number; height: number }): void
+  contentBounds?: ShapeSurfaceBounds; clipContentToShape?: boolean
+  /** Parent rotation for an independently rasterized content host. */
+  effectRotation?: number
+}
 export interface SheetShapeRaster { canvas: HTMLCanvasElement; command: DrawCommand; bytes: number; geometry?: SheetShapeResolvedGeometry; dispose(): void }
 const patterns = new Map<string, HTMLCanvasElement>()
 function rgba(color: string, opacity: number): string {
@@ -46,7 +55,7 @@ function patternCanvas(preset: string, foreground: string, background: string): 
   if (patterns.size >= 128) { const [oldest, resource] = patterns.entries().next().value!; resource.width = resource.height = 1; patterns.delete(oldest) }
   patterns.set(key, canvas); return canvas
 }
-function paint(context: CanvasRenderingContext2D, fill: SheetShapeFill, width: number, height: number, options: SheetShapeRasterOptions, mode: SheetShapeResolvedPath['fill'] = 'norm'): string | CanvasGradient | CanvasPattern {
+export function sheetShapeFillStyle(context: CanvasRenderingContext2D, fill: SheetShapeFill, width: number, height: number, options: SheetShapeRasterOptions = {}, mode: SheetShapeResolvedPath['fill'] = 'norm'): string | CanvasGradient | CanvasPattern {
   const color = tone(fill.color ?? '#156082', mode)
   if (fill.kind === 'none') return 'rgba(0,0,0,0)'
   if (fill.kind === 'solid') return rgba(color, fill.opacity ?? 1)
@@ -70,8 +79,8 @@ function paint(context: CanvasRenderingContext2D, fill: SheetShapeFill, width: n
   for (const stop of [...gradient.stops].sort((a, b) => a.position - b.position)) result.addColorStop(stop.position, rgba(tone(stop.color, mode), (stop.opacity ?? 1) * (fill.opacity ?? 1)))
   return result
 }
-function configureStroke(context: CanvasRenderingContext2D, stroke: SheetShapeStroke, width: number, height: number, options: SheetShapeRasterOptions): void {
-  context.strokeStyle = paint(context, stroke.fill, width, height, options); context.lineWidth = stroke.width
+export function configureSheetShapeStroke(context: CanvasRenderingContext2D, stroke: SheetShapeStroke, width: number, height: number, options: SheetShapeRasterOptions = {}, resolvedStyle?: CanvasRenderingContext2D['strokeStyle']): void {
+  context.strokeStyle = resolvedStyle ?? sheetShapeFillStyle(context, stroke.fill, width, height, options); context.lineWidth = stroke.width
   context.lineJoin = stroke.join ?? 'miter'; context.lineCap = stroke.cap === 'flat' || !stroke.cap ? 'butt' : stroke.cap
   const dash: Record<NonNullable<SheetShapeStroke['dash']>, number[]> = { solid: [], roundDot: [1, 3], squareDot: [1, 3], dash: [4, 3], dashDot: [4, 3, 1, 3], longDash: [8, 3], longDashDot: [8, 3, 1, 3], longDashDotDot: [8, 3, 1, 3, 1, 3], systemDash: [3, 1], systemDashDot: [3, 1, 1, 1], systemDashDotDot: [3, 1, 1, 1, 1, 1] }
   if (stroke.dash === 'roundDot') context.lineCap = 'round'
@@ -80,7 +89,7 @@ function configureStroke(context: CanvasRenderingContext2D, stroke: SheetShapeSt
 function paintArrow(context: CanvasRenderingContext2D, arrow: SheetShapeArrow | undefined, point: { x: number; y: number }, angle: number, stroke: SheetShapeStroke, options: SheetShapeRasterOptions): void {
   if (!arrow || arrow.kind === 'none') return
   const size = { small: 2, medium: 3.5, large: 5 }, length = Math.max(5, stroke.width * size[arrow.length ?? 'medium']), halfWidth = Math.max(3, stroke.width * size[arrow.width ?? 'medium'] * .65)
-  context.save(); context.translate(point.x, point.y); context.rotate(angle); context.fillStyle = paint(context, stroke.fill, length, halfWidth * 2, options); context.strokeStyle = context.fillStyle; context.lineWidth = stroke.width; context.setLineDash([]); context.beginPath()
+  context.save(); context.translate(point.x, point.y); context.rotate(angle); context.fillStyle = sheetShapeFillStyle(context, stroke.fill, length, halfWidth * 2, options); context.strokeStyle = context.fillStyle; context.lineWidth = stroke.width; context.setLineDash([]); context.beginPath()
   if (arrow.kind === 'oval') context.ellipse(-length / 2, 0, length / 2, halfWidth, 0, 0, Math.PI * 2)
   else if (arrow.kind === 'diamond') { context.moveTo(0, 0); context.lineTo(-length / 2, -halfWidth); context.lineTo(-length, 0); context.lineTo(-length / 2, halfWidth); context.closePath() }
   else { context.moveTo(-length, -halfWidth); context.lineTo(0, 0); context.lineTo(-length, halfWidth); if (arrow.kind === 'stealth') context.lineTo(-length * .65, 0); if (arrow.kind !== 'open') context.closePath() }
@@ -113,19 +122,27 @@ export function renderSheetShapeRaster(raw: ShapeRenderInput, options: SheetShap
     scene = sheetShapeSceneProjection(width, height, data.effects),
     geometry = options.geometry ?? (options.connectors ? sheetShapeConnectorGeometry(shape, options.connectors) : sheetShapeGeometry(shape)),
     points = geometry?.paths.flatMap(path => path.commands.flatMap(command => command.kind === 'close' ? [] : command.kind === 'arc' ? [{ x: command.cx - command.rx, y: command.cy - command.ry }, { x: command.cx + command.rx, y: command.cy + command.ry }] : [{ x: command.x, y: command.y }, ...(command.kind === 'cubic' || command.kind === 'quadratic' ? [{ x: command.x1, y: command.y1 }] : []), ...(command.kind === 'cubic' ? [{ x: command.x2, y: command.y2 }] : [])])) ?? [],
-    contentPoints = [...points, ...extraContentPoints(shape), { x: 0, y: 0 }, { x: width, y: 0 }, { x: 0, y: height }, { x: width, y: height }],
-    scenePoints = contentPoints.flatMap(point => [drawingAffinePoint(scene.matrix, point.x, point.y), drawingAffinePoint(scene.matrix, point.x - scene.depth.x, point.y - scene.depth.y)]),
+    textRect = data.text?.geometry ? { left: 0, top: 0, width: data.text.geometry.width, height: data.text.geometry.height } : geometry?.textRect ?? { left: 0, top: 0, width, height },
+    textLayout = data.text?.text ? (() => {
+      const measureCanvas = (options.createCanvas ?? (() => document.createElement('canvas')))(); measureCanvas.width = measureCanvas.height = 1
+      try {
+        const target = measureCanvas.getContext('2d'); if (!target) throw new SheetShapeError('SHEET_SHAPE_CANVAS', '无法度量形状文字。')
+        return measureSheetShapeText(data.text!, textRect.width, textRect.height, { measure(content, font) { target.font = font; return target.measureText(content).width } })
+      } finally { measureCanvas.width = measureCanvas.height = 1 }
+    })() : undefined,
+    textBounds = textLayout && data.text ? sheetShapeTextPaintBounds(data.text, textLayout, options.effectRotation ?? Math.atan2(matrix.b, matrix.a) * 180 / Math.PI) : undefined,
+    textPoints = textBounds ? [[textBounds.left, textBounds.top], [textBounds.right, textBounds.top], [textBounds.right, textBounds.bottom], [textBounds.left, textBounds.bottom]].map(([x, y]) => data.text?.geometry ? drawingAffinePoint(data.text.geometry.matrix, x!, y!) : { x: x! + textRect.left, y: y! + textRect.top }) : [],
+    contentPoints = [...points, ...extraContentPoints(shape), ...textPoints, { x: 0, y: 0 }, { x: width, y: 0 }, { x: 0, y: height }, { x: width, y: height },
+      ...(options.contentBounds ? [[options.contentBounds.left, options.contentBounds.top], [options.contentBounds.right, options.contentBounds.top], [options.contentBounds.right, options.contentBounds.bottom], [options.contentBounds.left, options.contentBounds.bottom]].map(([x, y]) => ({ x: x!, y: y! })) : [])],
+    scenePoints = contentPoints.map(point => drawingAffinePoint(scene.matrix, point.x, point.y)),
     bounds = scenePoints.reduce((rect, point) => ({ left: Math.min(rect.left, point.x), top: Math.min(rect.top, point.y), right: Math.max(rect.right, point.x), bottom: Math.max(rect.bottom, point.y) }), { left: 0, top: 0, right: width, bottom: height }),
-    reflection = data.effects?.reflection, reflectionScale = Math.abs(reflection?.scaleY ?? .5), reflectedOffset = sheetShapeReflectionOffset(data.effects), reflectionBlur = (reflection?.blur ?? 0) * 2,
-    left = reflection ? Math.min(bounds.left, bounds.left + reflectedOffset.x - reflectionBlur) : bounds.left,
-    right = reflection ? Math.max(bounds.right, bounds.right + reflectedOffset.x + reflectionBlur) : bounds.right,
-    top = reflection ? Math.min(bounds.top, height + reflectedOffset.y - reflectionBlur) : bounds.top,
-    bottom = Math.max(bounds.bottom, reflection ? height + reflectedOffset.y + height * (reflectionScale > 10 ? reflectionScale / 100000 : reflectionScale) + reflectionBlur : bounds.bottom),
-    shadow = data.effects?.shadow, pad = Math.ceil(Math.max(stroke.width * 6, (shadow?.blur ?? 0) * 2 + Math.abs(shadow?.distance ?? 0), (data.effects?.glow?.radius ?? 0) * 2, data.effects?.softEdge ?? 0)),
-    originX = left - pad, originY = top - pad, extentWidth = right - left + pad * 2, extentHeight = bottom - top + pad * 2,
+    effectRotation = options.effectRotation ?? Math.atan2(matrix.b, matrix.a) * 180 / Math.PI,
+    paintedBounds = sheetShapeSurfaceEffectBounds(bounds, width, height, data.effects, effectRotation),
+    pad = Math.ceil(stroke.width * 6) + 1,
+    originX = paintedBounds.left - pad, originY = paintedBounds.top - pad, extentWidth = paintedBounds.right - paintedBounds.left + pad * 2, extentHeight = paintedBounds.bottom - paintedBounds.top + pad * 2,
     dpr = options.dpr ?? 2, pixelWidth = Math.ceil(extentWidth * dpr), pixelHeight = Math.ceil(extentHeight * dpr), bytes = pixelWidth * pixelHeight * 4
   if (!Number.isFinite(dpr) || dpr < .25 || dpr > 4 || pixelWidth > 16384 || pixelHeight > 16384 || !Number.isSafeInteger(bytes) || bytes > (options.maxWorkingBytes ?? 64 * 1024 * 1024)) throw new SheetShapeError('SHEET_SHAPE_LIMIT', '形状Canvas超过内存或尺寸预算。')
-  const canvas = document.createElement('canvas'); canvas.width = pixelWidth; canvas.height = pixelHeight
+  const canvas = (options.createCanvas ?? (() => document.createElement('canvas')))(); canvas.width = pixelWidth; canvas.height = pixelHeight
   try {
     const context = canvas.getContext('2d'); if (!context) throw new SheetShapeError('SHEET_SHAPE_CANVAS', '无法绘制形状。')
     context.setTransform(pixelWidth / extentWidth, 0, 0, pixelHeight / extentHeight, 0, 0); context.translate(-originX, -originY)
@@ -133,18 +150,8 @@ export function renderSheetShapeRaster(raw: ShapeRenderInput, options: SheetShap
     const paths = geometry ? geometry.paths.map(path => ({ ...path, path: sheetShapeCanvasPath(path.commands) })) : []
     for (const path of paths) {
       context.save()
-      if (path.fill !== 'none' && fill.kind !== 'none') paintSheetShapeDepth(context, path.path, fill.color ?? fill.gradient?.stops[0]?.color ?? '#156082', scene)
-      if (data.effects?.glow && (path.fill !== 'none' && fill.kind !== 'none' || path.stroke && stroke.fill.kind !== 'none')) {
-        const glow = data.effects.glow
-        context.save(); context.shadowColor = rgba(glow.color, glow.opacity); context.shadowBlur = glow.radius * 2; context.shadowOffsetX = context.shadowOffsetY = 0; context.fillStyle = rgba(glow.color, glow.opacity); context.strokeStyle = context.fillStyle; context.lineWidth = stroke.width
-        if (path.fill !== 'none' && fill.kind !== 'none') context.fill(path.path, path.fill === 'evenodd' ? 'evenodd' : 'nonzero'); else context.stroke(path.path)
-        context.restore()
-      }
-      if (shadow && shadow.kind !== 'inner') { context.shadowColor = rgba(shadow.color, shadow.opacity); context.shadowBlur = shadow.blur; context.shadowOffsetX = Math.cos(shadow.angle * Math.PI / 180) * shadow.distance; context.shadowOffsetY = Math.sin(shadow.angle * Math.PI / 180) * shadow.distance }
-      if (path.fill !== 'none' && fill.kind !== 'none') { context.fillStyle = paint(context, fill, width, height, options, path.fill); context.fill(path.path, path.fill === 'evenodd' ? 'evenodd' : 'nonzero') }
-      context.shadowColor = 'transparent'; context.shadowBlur = 0
-      if (path.stroke && stroke.fill.kind !== 'none' && stroke.width > 0) { configureStroke(context, stroke, width, height, options); context.stroke(path.path) }
-      if (path.fill !== 'none' && fill.kind !== 'none') { paintSheetShapeBevel(context, path.path, width, height, scene); paintSheetShapeInnerShadow(context, path.path, width, height, data.effects, path.fill === 'evenodd' ? 'evenodd' : 'nonzero') }
+      if (path.fill !== 'none' && fill.kind !== 'none') { context.fillStyle = sheetShapeFillStyle(context, fill, width, height, options, path.fill); context.fill(path.path, path.fill === 'evenodd' ? 'evenodd' : 'nonzero') }
+      if (path.stroke && stroke.fill.kind !== 'none' && stroke.width > 0) { configureSheetShapeStroke(context, stroke, width, height, options); context.stroke(path.path) }
       context.restore()
     }
     const ends = geometry && endpoints(geometry)
@@ -156,7 +163,7 @@ export function renderSheetShapeRaster(raw: ShapeRenderInput, options: SheetShap
       context.save(); context.scale(sx, sy)
       const projected = sheetSmartArtPresentationShapes({ ...shape, geometry: { width: smart.viewport.width, height: smart.viewport.height, matrix: { ...DRAWING_AFFINE_IDENTITY } } })
       for (const childShape of projected) {
-        const local = childShape.geometry, raster = renderSheetShapeRaster(childShape, { ...options, geometry: undefined, connectors: { shapes: projected }, maxWorkingBytes: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes })
+        const local = childShape.geometry, raster = renderSheetShapeRaster(childShape, { ...options, paintContent: undefined, contentBounds: undefined, geometry: undefined, connectors: { shapes: projected }, maxWorkingBytes: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes })
         try {
           const command = raster.command; if (command.kind !== 'image') throw new SheetShapeError('SHEET_SHAPE_SMARTART', 'SmartArt子形状未生成图像。')
           context.save(); context.transform(local.matrix.a, local.matrix.b, local.matrix.c, local.matrix.d, local.matrix.e, local.matrix.f); context.drawImage(raster.canvas, command.x, command.y, command.width, command.height); context.restore()
@@ -168,10 +175,22 @@ export function renderSheetShapeRaster(raw: ShapeRenderInput, options: SheetShap
     if (data.text?.text) {
       const frame = data.text.geometry
       context.save(); if (frame) context.transform(frame.matrix.a, frame.matrix.b, frame.matrix.c, frame.matrix.d, frame.matrix.e, frame.matrix.f)
-      drawSheetShapeText(context, data.text, frame ? { left: 0, top: 0, width: frame.width, height: frame.height } : geometry?.textRect ?? { left: 0, top: 0, width, height }, (target, text, w, h) => text.fill ? paint(target, text.fill, w, h, options) : text.color ?? '#000000')
+      drawSheetShapeText(context, data.text, textRect, (target, text, w, h) => text.fill ? sheetShapeFillStyle(target, text.fill, w, h, options) : text.color ?? '#000000',
+        { ...options, maxWorkingBytes: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes, prepared: textLayout })
       context.restore()
     }
-    applySheetShapeBitmapEffects(canvas, { originY, extentHeight, shapeHeight: height, dpr, budget: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes }, data.effects)
+    if (options.paintContent) {
+      context.save()
+      try {
+        if (options.clipContentToShape && paths.length) {
+          const clip = new Path2D(); for (const path of paths) clip.addPath(path.path)
+          context.clip(clip, paths.some(path => path.fill === 'evenodd') ? 'evenodd' : 'nonzero')
+        }
+        options.paintContent(context, geometry?.textRect ?? { left: 0, top: 0, width, height })
+      } finally { context.restore() }
+    }
+    applySheetShapeSurfaceEffects(canvas, { width, height, originX, originY, ratioX: pixelWidth / extentWidth, ratioY: pixelHeight / extentHeight,
+      rotation: effectRotation, createCanvas: options.createCanvas, budget: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes }, data.effects)
     return { canvas, bytes, geometry, command: { kind: 'image', source: canvas, sourceVersion: options.sourceVersion, x: originX, y: originY, width: extentWidth, height: extentHeight,
       matrix: { ...matrix, e: matrix.e + (options.hostOffset?.x ?? GRID_HEADER_WIDTH), f: matrix.f + (options.hostOffset?.y ?? GRID_HEADER_HEIGHT) }, drawingRef: { kind: 'shape', id: shape.id } }, dispose() { canvas.width = canvas.height = 1 } }
   } catch (error) { canvas.width = canvas.height = 1; throw error }

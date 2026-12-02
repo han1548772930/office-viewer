@@ -4,6 +4,8 @@ export interface OfficeEmbeddedSnapshot {
   model: Record<string, unknown> & { id: string; kind: 'workbook' | 'document' }
 }
 
+export const OFFICE_EMBEDDED_SNAPSHOT_BYTES = 16 * 1024 * 1024
+
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -34,8 +36,8 @@ export function readOfficeEmbeddedSnapshot(value: unknown, childId: string): Off
         pending.push({ value: child, depth: entry.depth + 1 })
       }
     } else return
-    if (bytes > 4 * 1024 * 1024) return
+    if (bytes > OFFICE_EMBEDDED_SNAPSHOT_BYTES) return
   }
-  if (encoder.encode(JSON.stringify(model)).byteLength > 4 * 1024 * 1024) return
+  if (encoder.encode(JSON.stringify(model)).byteLength > OFFICE_EMBEDDED_SNAPSHOT_BYTES) return
   return { revision: value.revision, model: { ...model, id: childId, kind: model.kind } }
 }

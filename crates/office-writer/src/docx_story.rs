@@ -12,6 +12,10 @@ mod field_cache;
 #[path = "docx_story_source_guard.rs"]
 mod source_guard;
 
+#[path = "docx_story_native_watermark.rs"]
+mod native_watermark;
+pub(super) use native_watermark::NativeWatermarkStories;
+
 pub(super) fn default_style(model: &Value) -> Value {
     let mut text = json!({ "fontFamily": "Aptos", "fontSize": 9, "color": "#1f2937", "bold": false, "italic": false, "underline": false, "strike": false });
     if let Some(declared) = get(get(model, "defaultStyle"), "text").as_object() {
@@ -258,6 +262,9 @@ fn render_paragraph(context: &mut WriteContext<'_>, path: &str, tokens: &[Token<
 pub(super) fn write_story(context: &mut WriteContext<'_>, path: &str, content_type: &str, story: &str, text: &str, fields: &[&Value], supplied: &Value) -> Result<(), ExportError> {
     let root = if story == "header" { "hdr" } else { "ftr" };
     if let Some(blocks) = super::block_hosts::content_blocks(supplied)? {
+        if context.native_watermark_stories.unchanged(supplied)?
+            && preserve_source(context,path,content_type,root,text,fields,supplied)? { return Ok(()); }
+        if native_watermark::write_retained(context, path, content_type, root, supplied)? { return Ok(()); }
         source_guard::validate_with_controls(supplied, root, &context.controls_by_block)?;
         return context.with_relationship_owner(path, |context| {
             let mut body = context.blocks(blocks, None)?;

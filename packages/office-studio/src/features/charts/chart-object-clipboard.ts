@@ -68,6 +68,7 @@ export interface ChartObjectPasteContext {
   /** UI prepares the same dependency closure asynchronously before committing. */
   sourceImport?: ChartSourceImportPlan
   userId?: string
+  sourceNativeTrace?: import('./chart-native-source.ts').ChartNativeSourceTrace
 }
 
 /** Same-unit copies keep live bindings. Cross-unit copies import a detached
@@ -83,7 +84,7 @@ export function chartObjectPasteDefinition(workbook: WorkbookModel, clipboard: C
   const crossWorkbook = clipboard.source.unitId !== input.unitId, sourceWorkbook = crossWorkbook ? context.sourceWorkbook : workbook
   if (!sourceWorkbook) throw new Error('跨工作簿粘贴需要可读取的来源工作簿。')
   assertChartObjectClipboardSource(sourceWorkbook, clipboard)
-  if (context.userId !== undefined) assertChartReadPermission(sourceWorkbook, clipboard.chart, context.userId)
+  if (context.userId !== undefined) assertChartReadPermission(sourceWorkbook, clipboard.chart, context.userId, context.sourceNativeTrace)
   if (crossWorkbook && (typeof context.userId !== 'string' || !context.userId.trim())) throw new TypeError('跨工作簿图表粘贴需要明确的用户权限上下文。')
   const candidate: WorkbookModel = { ...workbook, sheets: [...workbook.sheets],
     ...(workbook.pivotCaches ? { pivotCaches: [...workbook.pivotCaches] } : {}) }
@@ -92,7 +93,7 @@ export function chartObjectPasteDefinition(workbook: WorkbookModel, clipboard: C
     const plan = context.sourceImport ?? planChartSourceImport(sourceWorkbook, workbook, clipboard, { userId: context.userId!, targetSheetId: input.sheetId })
     if (plan.sourceUnitId !== sourceWorkbook.id || plan.sourceChartId !== clipboard.source.chartId || plan.sourceSnapshot !== clipboard.source.snapshot
       || plan.targetSheetId !== input.sheetId) throw new TypeError('图表依赖计划与剪贴板来源不匹配。')
-    assertChartSourceImportSource(sourceWorkbook, plan, context.userId!)
+    assertChartSourceImportSource(sourceWorkbook, plan, context.userId!, context.sourceNativeTrace)
     applyChartSourceImport(candidate, plan)
     author = cloneModel(plan.chart)
   } else if (author.ownedPivot) {

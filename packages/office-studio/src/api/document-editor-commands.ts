@@ -8,6 +8,7 @@ import { assertDocumentTableViewSelectionShape, cloneDocumentSelection, resolveD
 import type { DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host.ts'
 import { applyDocumentBlockHostModel, documentModelForBlockHost, validateDocumentBlockHost } from '../features/document/services/document-block-host.ts'
 import { cloneModel } from '../domain/serialization.ts'
+import { normalizeDocumentTocSources } from '../features/document/toc/document-toc-sources.ts'
 import { permissionTargetsForChangedBlocks } from '../features/document/permissions/document-permissions.ts'
 import { documentContentControlCommandIsTextInput, documentContentControlCommandUsesWholeCellInput, prepareDocumentContentControlTextInputSelection,
   resolveDocumentContentControlTextInputId, synchronizeDocumentContentControlsAfterEdit } from '../features/document/services/content-control-editing.ts'
@@ -90,8 +91,8 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.reset-image-size': '重置图片尺寸',
   'doc.command.arrange-image': '调整图片层级',
   'doc.command.arrange-images': '调整多张图片层级',
-  'doc.command.align-images': '????',
-  'doc.command.transform-images': '????',
+  'doc.command.align-images': '对齐图片',
+  'doc.command.transform-images': '变换图片',
   'doc.command.batch-images': '批量编辑图片',
   'doc.command.insert-divider': '插入分隔线',
   'doc.command.horizontal-line': '插入分隔线',
@@ -181,6 +182,14 @@ export function assertDocumentEditorCommandRequest(request: DocumentEditorComman
     || !request.selection || typeof request.selection !== 'object') throw new TypeError('文档命令参数无效。')
   assertPoint(request.selection.anchor)
   assertPoint(request.selection.focus)
+  if (request.command.id === 'doc.command.insert-table-of-contents' || request.command.id === 'doc.command.update-table-of-contents') {
+    if (request.command.sources !== undefined) normalizeDocumentTocSources(request.command.sources)
+    const locations = request.command.pageLocations
+    if (locations !== undefined && (!locations || typeof locations !== 'object' || Array.isArray(locations)
+      || Object.keys(locations).length > 2_000_000 || Object.entries(locations).some(([id, value]) => !id || !value
+        || !Number.isSafeInteger(value.pageIndex) || value.pageIndex < 0 || !Number.isSafeInteger(value.pageNumber) || value.pageNumber < 1
+        || !Number.isSafeInteger(value.position) || value.position < 0))) throw new TypeError('目录页面位置映射无效。')
+  }
   if (request.command.host) validateDocumentBlockHost(request.command.host)
   if (request.selectionHost !== undefined && request.selectionHost !== null) validateDocumentBlockHost(request.selectionHost)
   if (request.command.activeContentControlId !== undefined && (typeof request.command.activeContentControlId !== 'string'

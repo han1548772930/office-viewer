@@ -6,6 +6,7 @@ import { documentEditingBlockHost, documentStoredBlockHosts } from '../model/doc
 import { blockAtPoint, clampPoint, createParagraph, findDocumentBlockContainer, orderedSelection, runText, sameTarget, selectionCollapsed,
   textTargets, type DocumentPoint, type DocumentSelection } from '../model/document-model'
 import { visitDocumentBlocks } from '../model/document-structural-blocks'
+import { documentEmbeddedCarriers } from './document-embedded-carriers'
 
 function embeddedBlocks(model: DocumentModel): Map<string, DocumentBlock> {
   const blocks = new Map<string, DocumentBlock>()
@@ -16,7 +17,7 @@ function embeddedBlocks(model: DocumentModel): Map<string, DocumentBlock> {
 }
 
 export function hasDocumentEmbeddedBlocks(model: DocumentModel): boolean {
-  return embeddedBlocks(model).size > 0
+  return documentEmbeddedCarriers(model).length > 0
 }
 
 export function clearDocumentEmbeddedCarrier(block: DocumentBlock): void {
@@ -74,13 +75,15 @@ export function reconcileDocumentEmbeddedEdits(before: DocumentModel, after: Doc
     clearDocumentEmbeddedCarrier(block)
     current.delete(id)
   }
+  const previousCarriers = new Map(documentEmbeddedCarriers(before).map(carrier => [carrier.hostAnchorId, carrier]))
+  const currentCarriers = new Map(documentEmbeddedCarriers(after).map(carrier => [carrier.hostAnchorId, carrier]))
   const resource = readOfficeEmbedResource(after)
   let changed = false
   for (const descriptor of Object.values(resource.embeds)) {
     if (descriptor.entry !== FEmbedHostSurface.DocBlock || descriptor.lifecycle === 'soft-deleted') continue
-    const source = previous.get(descriptor.hostAnchorId)
-    if (!source || readOfficeEmbeddedDocBlock(source.metadata)?.embeddingId !== descriptor.embedId) continue
-    if (readOfficeEmbeddedDocBlock(current.get(descriptor.hostAnchorId)?.metadata)?.embeddingId === descriptor.embedId) continue
+    const source = previousCarriers.get(descriptor.hostAnchorId)
+    if (!source || source.anchor.embeddingId !== descriptor.embedId) continue
+    if (currentCarriers.get(descriptor.hostAnchorId)?.anchor.embeddingId === descriptor.embedId) continue
     descriptor.lifecycle = 'soft-deleted'
     descriptor.updatedAt = Date.now()
     changed = true

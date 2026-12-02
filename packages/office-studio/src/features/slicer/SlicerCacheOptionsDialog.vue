@@ -2,33 +2,34 @@
 import { Alert, Button, Form, FormItem, Modal, Select, theme } from 'antdv-next'
 import { computed, nextTick, onScopeDispose, useId, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
+import type { PivotTablePanelHostContext } from '../pivot/services/pivot-table-panel-host.ts'
 import type { SheetSlicerCacheOptions } from '../../domain/model.ts'
 import { slicerPanelOwnerCurrent, type SlicerPanelOwner } from './slicer-panel-owner.ts'
 import { SLICER_CACHE_OPTIONS_DEFAULT } from './slicer-cache-options-panel-state.ts'
 import { useSlicerCacheOptions } from './use-slicer-cache-options.ts'
 
-const props = defineProps<{ open: boolean; studio: OfficeStudio; workbookId: string; sheetId: string; slicerId: string }>()
+const props = defineProps<{ open: boolean; studio?: OfficeStudio; host?: PivotTablePanelHostContext; workbookId: string; sheetId: string; slicerId: string }>()
 const emit = defineEmits<{ 'update:open': [open: boolean]; changed: [slicerId: string] }>()
 const { token } = theme.useToken()
 const controlId = `slicer-cache-options-${useId()}`
 const appearance = computed(() => ({ '--slicer-cache-text': token.value.colorText, '--slicer-cache-muted': token.value.colorTextSecondary }))
 let focusGeneration = 0, returnFocus: { element: HTMLElement; owner: SlicerPanelOwner } | undefined
 const controls = useSlicerCacheOptions({
-  get studio() { return props.studio }, get workbookId() { return props.workbookId }, get sheetId() { return props.sheetId },
+  get studio() { return props.studio }, get host() { return props.host }, get workbookId() { return props.workbookId }, get sheetId() { return props.sheetId },
   get slicerId() { return props.slicerId }, get open() { return props.open }, changed: id => emit('changed', id),
   close: owner => {
     const captured = returnFocus, generation = ++focusGeneration
     returnFocus = undefined; emit('update:open', false)
     if (captured && owner) void nextTick(() => {
       if (focusGeneration !== generation || props.open || props.studio !== owner.studio || props.workbookId !== owner.target.workbookId
-        || props.sheetId !== owner.target.sheetId || captured.owner.studio !== owner.studio || captured.owner.userId !== owner.userId
+        || props.sheetId !== owner.target.sheetId || (props.host ?? props.studio) !== owner.host || captured.owner.studio !== owner.studio || captured.owner.userId !== owner.userId
         || captured.owner.target.workbookId !== owner.target.workbookId || captured.owner.target.sheetId !== owner.target.sheetId
         || !slicerPanelOwnerCurrent(owner, true) || !captured.element.isConnected) return
       captured.element.focus({ preventScroll: true })
     })
   },
 })
-watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => props.slicerId], (current, previous) => {
+watch([() => props.open, () => props.studio, () => props.host, () => props.workbookId, () => props.sheetId, () => props.slicerId], (current, previous) => {
   if (current[0] || !previous || current.slice(1).some((value, index) => value !== previous[index + 1])) focusGeneration += 1
   returnFocus = undefined
   if (props.open && controls.snapshot.value && document.activeElement instanceof HTMLElement) returnFocus = { element: document.activeElement, owner: controls.snapshot.value.owner }

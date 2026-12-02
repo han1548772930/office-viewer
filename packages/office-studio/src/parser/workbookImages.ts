@@ -1,7 +1,34 @@
-import type { SpreadsheetSheet } from '../domain/model.ts'
+import type { SpreadsheetCell, SpreadsheetSheet } from '../domain/model.ts'
 import { assertSheetShapeJson } from '../features/sheet-shapes/sheet-shape-model.ts'
-import { normalizeSheetFloatingImage, normalizeSheetBackgroundImage, SHEET_IMAGE_MAX_COUNT } from '../features/sheet-images/sheet-image-model.ts'
+import { normalizeSheetCellImage, normalizeSheetFloatingImage, normalizeSheetBackgroundImage, SHEET_IMAGE_MAX_COUNT } from '../features/sheet-images/sheet-image-model.ts'
+import { applySheetPublicCellBody } from '../features/sheet-images/sheet-image-public.ts'
 import { hydrateOfficeImageResource } from '../features/sheet-images/sheet-image-native-resource.ts'
+import { synchronizeSheetCellBodyTextStyles } from '../features/sheet-images/sheet-cell-body-style.ts'
+export function applyImportedWorkbookCellImages(cell: SpreadsheetCell, raw: Record<string, unknown>): void {
+  if (raw.metadata !== undefined) {
+    assertSheetShapeJson(raw.metadata)
+    if (!raw.metadata || typeof raw.metadata !== 'object' || Array.isArray(raw.metadata)) throw new TypeError('Office 单元格图片正文来源无效。')
+    const metadata = JSON.parse(JSON.stringify(raw.metadata)) as Record<string, unknown>
+    cell.metadata = { ...cell.metadata, ...metadata }
+    if (metadata.publicBody !== undefined) {
+      const nativeRuns = cell.richText
+      applySheetPublicCellBody(cell, metadata.publicBody)
+      if (metadata.officeCellBodySource && typeof metadata.officeCellBodySource === 'object') {
+        cell.richText = nativeRuns
+        const body = cell.metadata?.publicBody
+        if (body && typeof body === 'object' && !Array.isArray(body)) synchronizeSheetCellBodyTextStyles(body as Record<string, unknown>,
+          nativeRuns?.length ? nativeRuns : typeof cell.value === 'string' && cell.value ? [{ text: cell.value, ...(cell.hyperlink ? { hyperlink: cell.hyperlink } : {}) }] : undefined)
+      }
+    }
+  }
+  if (raw.image !== undefined && raw.image !== null) {
+    assertSheetShapeJson(raw.image)
+    if (!raw.image || typeof raw.image !== 'object' || Array.isArray(raw.image)) throw new TypeError('Office 单元格图片无效。')
+    const image = JSON.parse(JSON.stringify(raw.image)) as Record<string, unknown>
+    image.resource = hydrateOfficeImageResource(image.resource)
+    cell.image = normalizeSheetCellImage(image)
+  }
+}
 /** The Rust reader proves real drawing/media identity. Intrinsic dimensions
  * come from the same bounded byte decoder used by image insertion. */
 export function applyImportedWorkbookImages(sheet: SpreadsheetSheet, images: unknown, background: unknown): void {

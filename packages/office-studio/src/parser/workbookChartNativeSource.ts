@@ -27,9 +27,12 @@ function fingerprint(value: unknown): string {
 export function hydrateWorkbookChartNativeSource(chart: ChartModel, raw: Record<string, unknown>, sheets: readonly SpreadsheetSheet[]): void {
   const value = raw.officeChartSource
   if (value === undefined || value === null) return
-  assertSheetShapeJson(value)
   if (typeof value !== 'object' || Array.isArray(value)) throw new TypeError('CHART_NATIVE_SOURCE_INVALID')
   const source = value as Record<string, unknown>
+  // Imported records have already become canonical worksheet cells. Keep the
+  // OPC/native source, without retaining another copy of that data matrix.
+  const { projectedData: _projection, ...retained } = source
+  assertSheetShapeJson(retained)
   if (source.version !== 1 || typeof source.nativeChartXml !== 'string' || typeof source.graphicDataXml !== 'string'
     || !source.package || typeof source.package !== 'object' || Array.isArray(source.package)) throw new TypeError('CHART_NATIVE_SOURCE_INVALID')
   const sheet = sheets.find(sheet => sheet.id === (chart.source.sheetId ?? chart.sheetId))
@@ -43,10 +46,11 @@ export function hydrateWorkbookChartNativeSource(chart: ChartModel, raw: Record<
   }
   const baseline = cloneModel(chart)
   delete baseline.metadata
-  const hydrated = { ...cloneModel(source), baseline, baselineDataFingerprint: fingerprint({ date1904: source.date1904 === true, sheetName: sheet.name, cells,
+  const hydrated = { ...cloneModel(retained), baseline, baselineDataFingerprint: fingerprint({ date1904: source.date1904 === true, sheetName: sheet.name, cells,
     hiddenRows: [...sheet.hiddenRows ?? []].sort((a, b) => a - b), hiddenColumns: [...sheet.hiddenColumns ?? []].sort((a, b) => a - b),
     rowHiddenSpans: sheet.rowHiddenSpans ?? [], columnHiddenSpans: sheet.columnHiddenSpans ?? [], filteredRows: [...sheet.autoFilter?.filteredRows ?? []].sort((a, b) => a - b) }) }
   assertSheetShapeJson(hydrated)
   chart.metadata = { ...chart.metadata, officeChartSource: hydrated }
+  delete source.projectedData
 }
 

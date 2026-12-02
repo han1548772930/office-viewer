@@ -4,7 +4,7 @@ import type { HistorySavepoint } from '../platform/history/history-types'
 import type { DocumentModel } from '../domain/model'
 import { blockAtPoint, collapsedSelection, orderedSelection, type DocumentSelection } from '../features/document/model/document-model'
 import { cloneDocumentSelection } from '../features/document/model/document-table-selection'
-import { documentTocIdAtBlock, documentTocPageNumbers } from '../features/document/toc/document-toc'
+import { documentTocBlocks, documentTocIdAtBlock, documentTocPageLocations, documentTocPageNumbers } from '../features/document/toc/document-toc'
 import { documentTextFieldParagraphs, documentTextFieldRanges } from '../features/document/model/document-text-fields'
 import { captureDocumentTocLayoutOwner, documentTocLayoutOwnerCurrent, documentTocLayoutSnapshotCurrent, waitForDocumentTocLayout } from './document-toc-layout'
 import { cancelDocumentTocPagination, documentTocCommandAmendment, scheduleDocumentTocPagination } from './document-toc-pagination'
@@ -19,7 +19,7 @@ export interface DocumentTocUpdateCommandParams extends DocumentTocDeleteCommand
  * field. A retained native outer owner can sit outside the generated rows. */
 function resolveTocId(model: DocumentModel, rangeId: string | undefined, selection: DocumentSelection | undefined): string | undefined {
   if (rangeId === undefined) return selection && documentTocIdAtBlock(blockAtPoint(model, orderedSelection(model, selection).start))
-  const direct = model.blocks.find(block => documentTocIdAtBlock(block) === rangeId)
+  const direct = documentTocBlocks(model, rangeId)[0]
   if (direct) return documentTocIdAtBlock(direct)
   const range = documentTextFieldRanges(model).find(candidate => candidate.field.id === rangeId && candidate.field.field.toUpperCase() === 'TOC')
   if (!range) return undefined
@@ -60,7 +60,7 @@ export function registerDocumentTocActionCommands(api: OfficeStudio,
       const bodySelection = session?.valid && session.modelRevision === revision && session.location.kind === 'body' && !session.location.host
         ? session.location.selection : undefined
       const tocId = resolveTocId(source, input.rangeId, bodySelection)
-      const block = tocId && source.blocks.find(candidate => documentTocIdAtBlock(candidate) === tocId)
+      const block = tocId && documentTocBlocks(source, tocId)[0]
       if (!tocId || !block) return false
       const selection = bodySelection ? cloneDocumentSelection(bodySelection) : collapsedSelection({ blockId: block.id, offset: 0 })
       const request: DocumentEditorCommandRequest = {
@@ -90,7 +90,8 @@ export function registerDocumentTocActionCommands(api: OfficeStudio,
         () => current() && documentTocLayoutOwnerCurrent(api, unitId, owner)).then(async snapshot => {
         if (!snapshot || !current() || !documentTocLayoutSnapshotCurrent(api, unitId, owner, snapshot)
           || request.command.id !== DOCUMENT_TOC_UPDATE_COMMAND) return false
-        request.command = { ...request.command, pageNumbers: documentTocPageNumbers(snapshot.layout!.headings, snapshot.layout!.pages) }
+        const pageLocations = documentTocPageLocations(source, snapshot.layout!)
+        request.command = { ...request.command, pageLocations, pageNumbers: documentTocPageNumbers(snapshot.layout!.headings, snapshot.layout!.pages, pageLocations) }
         cancelDocumentTocPagination(api, unitId)
         const result = commit(request)
         if (!result.changed) return true

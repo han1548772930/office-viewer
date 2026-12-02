@@ -9,6 +9,8 @@ import { drawingAffinePoint, invertDrawingAffine } from '../../domain/drawing-af
 import { decodeSheetImageSource, prepareSheetImageResources } from '../../features/sheet-images/sheet-image-io.ts'
 import { sheetShapePictureResources } from '../../features/sheet-shapes/sheet-shape-media.ts'
 import type { ShapeRenderInput } from '../../domain/sheet-shapes.ts'
+import { readOfficeOleOccurrence, type OfficeOleFile } from '../../domain/office-ole-attachment'
+import { officeOleCanvasCommands } from '../../features/attachments/office-ole-canvas'
 
 interface ShapeCanvasContext {
   shapes(): readonly SheetDrawingShapeDTO[]
@@ -17,6 +19,7 @@ interface ShapeCanvasContext {
   contentPreview?(id: string): ShapeRenderInput | undefined
   visible(ref: { kind: 'shape'; id: string }, frame: SheetDrawingAffineGeometry): boolean
   render(): void
+  oleFiles?(): Readonly<Record<string, OfficeOleFile>>
 }
 interface Entry { key: string; raster: SheetShapeRaster }
 const resourceKey = (resource: SheetImageResource) => `${resource.id}\0${resource.source}`
@@ -33,6 +36,14 @@ export function useSheetShapeCanvas(context: ShapeCanvasContext) {
     const shapes = projected.value, relationVersion = shapes.filter(shape => !shape.shapeData?.connector).map(shape => ({ id: shape.id, source: shape.source, geometry: shape.geometry }))
     for (const shape of shapes) {
       if (shape.visible === false || !context.visible({ kind: 'shape', id: shape.id }, shape.geometry)) continue
+      const ole = readOfficeOleOccurrence(shape.metadata)
+      if (ole) {
+        const prior = cache.get(shape.id); prior?.raster.dispose(); cache.delete(shape.id)
+        result.push(...officeOleCanvasCommands(ole, shape.geometry.width, shape.geometry.height,
+          ole.attachmentId ? context.oleFiles?.()[ole.attachmentId] : undefined).map(command => ({ ...command,
+            matrix: shape.geometry.matrix, drawingRef: { kind: 'shape' as const, id: shape.id } })))
+        continue
+      }
       keep.add(shape.id)
       const key = JSON.stringify([shape, shape.shapeData?.connector ? relationVersion : undefined, mediaVersion.value]), prior = cache.get(shape.id)
       try {
@@ -46,7 +57,7 @@ export function useSheetShapeCanvas(context: ShapeCanvasContext) {
     errors.value = failures
     return result
   })
-  const mediaRequest = computed(() => { activation.value; return sheetShapePictureResources(context.shapes()) })
+  const mediaRequest = computed(() => { activation.value; return sheetShapePictureResources(context.shapes().filter(shape => !readOfficeOleOccurrence(shape.metadata))) })
   watch(mediaRequest, async resources => {
     // Immediate Vue watchers run before the caller finishes constructing its
     // Canvas lifecycle. Resume only after the owner has initialized that state.
@@ -75,7 +86,7 @@ export function useSheetShapeCanvas(context: ShapeCanvasContext) {
     if (!shape || shape.visible === false || shape.selectable === false) return false
     const raster = cache.get(ref.id)?.raster
     const point = drawingAffinePoint(invertDrawingAffine(shape.geometry.matrix), world.x, world.y)
-    if (shape.shapeData?.smartArt) return point.x >= 0 && point.y >= 0 && point.x <= shape.geometry.width && point.y <= shape.geometry.height
+    if (readOfficeOleOccurrence(shape.metadata) || shape.shapeData?.smartArt) return point.x >= 0 && point.y >= 0 && point.x <= shape.geometry.width && point.y <= shape.geometry.height
     if (!raster?.geometry) return false
     const canvas = document.createElement('canvas'), target = canvas.getContext('2d')
     if (!target) return false

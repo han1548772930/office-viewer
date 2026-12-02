@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="UTF-8"><title>Retained Pivot production Worker fixture</title></head>
+  <body>
+    <main id="status">loading</main>
+    <script type="module">
+      import { createPivotRetainedWorkerRuntime } from './pivot-retained-worker-runtime.js'
+      window.pivotRetainedWorkerFixture = createPivotRetainedWorkerRuntime()
+      document.querySelector('#status').textContent = 'ready'
+    </script>
+  </body>
+</html>

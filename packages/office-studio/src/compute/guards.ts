@@ -15,6 +15,10 @@ import { documentTextOutputBytes, documentTextOutputViews, readDocumentBidiOutpu
 import { readFormulaBatchOutput } from './formula-batch-tasks.ts'
 import { formulaValueBufferBytes, formulaValueBufferViews } from './formula-value-buffer.ts'
 import type { FormulaCustomTransportMetrics } from './formula-custom-protocol.ts'
+import { readSheetRangeOutput } from './sheet-range-tasks.ts'
+import { sheetRangeOutputViews } from './sheet-range-protocol.ts'
+import { pivotOutputViews } from './pivot-protocol.ts'
+import { readPivotOutput } from './pivot-tasks.ts'
 
 function isFiniteOrNull(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isFinite(value))
@@ -31,6 +35,8 @@ function isMetrics(value: unknown, expected: Pick<ComputeMetrics, 'inputBytes' |
     && value.estimatedPeakBytes === expected.estimatedPeakBytes
 }
 export function progressUnits(task: ComputeTask): Pick<ComputeProgress, 'total' | 'unit'> {
+  if (task.kind === 'pivotReport') return { total: task.params.reports.length, unit: 'jobs' }
+  if (task.kind === 'sheetRange') return { total: task.params.visitedCells, unit: 'cells' }
   if (task.kind === 'formulaBatch') return { total: task.params.expressionCount, unit: 'jobs' }
   if (task.kind === 'documentBidi') return { total: task.params.textUnits + task.params.paragraphCount, unit: 'values' }
   if (task.kind === 'documentShaping') return { total: task.params.segmentCount, unit: 'jobs' }
@@ -73,6 +79,25 @@ export function readResult(data: Record<string, unknown>, context: ComputeContex
     || !isRecord(data.output) || data.output.kind !== task.kind) return null
   const boundary = data.metrics.boundary
   const transport = data.metrics.transport
+  if (task.kind === 'pivotReport') {
+    const output = readPivotOutput(data.output, task)
+    if (!output) return null
+    const views = pivotOutputViews(output), outputBytes = views.reduce((bytes,view) => bytes+view.byteLength,0)
+    if (boundary.rustBufferClones !== 0 || boundary.jsonConversions !== 0 || boundary.controlDtoConversions < output.kernelCount * 2
+      || transport.inputBytes !== memory.inputBytes || transport.inputTransfers !== taskViews(task).length
+      || transport.outputBytes !== outputBytes || transport.outputTransfers !== views.length || transport.structuredResultMessages !== 1) return null
+    return { type: 'result', ...context, context: control, engineVersion: data.engineVersion, output, metrics: data.metrics }
+  }
+  if (task.kind === 'sheetRange') {
+    const output = readSheetRangeOutput(data.output, task)
+    if (!output) return null
+    const views = sheetRangeOutputViews(output), outputBytes = views.reduce((bytes, view) => bytes + view.byteLength, 0)
+    if (boundary.rustBufferClones !== 0 || boundary.jsonConversions !== 0 || boundary.controlDtoConversions !== output.kernelCount * 2
+      || boundary.outputBytes !== output.visitedCells * 7 * 4 || boundary.inputCopies !== output.kernelCount * 2
+      || transport.inputBytes !== memory.inputBytes || transport.inputTransfers !== taskViews(task).length
+      || transport.outputTransfers !== views.length || transport.outputBytes !== outputBytes || transport.structuredResultMessages !== 1) return null
+    return { type: 'result', ...context, context: control, engineVersion: data.engineVersion, output, metrics: data.metrics }
+  }
   if ((task.kind === 'formulaBatch' || task.kind === 'formulaRecalculation')
     && data.metrics.formulaFunctions !== undefined && !isFormulaFunctionMetrics(data.metrics.formulaFunctions)) return null
   if (task.kind === 'formulaBatch') {

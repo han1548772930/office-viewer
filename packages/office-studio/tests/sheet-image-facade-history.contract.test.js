@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
-import { sheetImageAffine, sheetImageCopy as copy, sheetImageFixture } from './fixtures/sheet-image-fixture.js'
+import { sheetImageAffine, sheetImageCopy as copy, sheetImageFixture, sheetCellBodyFixture } from './fixtures/sheet-image-fixture.js'
 
 // Deferred real Studio/Facade/command/history contracts. This file has not started Vite or executed tests.
 let server, OfficeStudio, FOffice, images, objects, geometry
@@ -147,4 +147,32 @@ test('internal and public snapshots reopen the editable affine author with crop,
     assert.equal(reopened.sheet.getImageById(original.id).setTitle('After reopen'), true)
     assert.equal(reopened.studio.undo('workbook', reopened.workbook.id), true); assert.equal(reopened.sheet.getImageById(original.id).getSnapshot().title, original.title)
   }
+})
+
+test('a whole-cell font command updates native rich aliases and preserves the ordered body through history and public reopening', () => {
+  const fixture = sheetImageFixture(), cell = sheetCellBodyFixture()
+  cell.richText = [{ text: 'ABCD', font: { name: 'Native Old', sizePt: 18, vendorFont: 7 } }]; fixture.sheet.cells[cell.id] = cell
+  const state = open(fixture.workbook), before = copy(sourceModel(state).cells[cell.id])
+  state.sheet.getRange('A1').setFontFamily('Current Family')
+  const current = sourceModel(state).cells[cell.id]
+  assert.equal(current.richText[0].font.family, 'Current Family'); assert.equal(current.richText[0].font.name, undefined)
+  assert.equal(history(state.studio, state.workbook.id).undo, 1)
+  state.workbook.undo(); assert.deepEqual(sourceModel(state).cells[cell.id], before); state.workbook.redo()
+  const reopened = open(copy(state.workbook.savePublicSnapshot()), true), restored = sourceModel(reopened).cells[cell.id]
+  assert.ok(restored.richText.every(run => run.font.family === 'Current Family'))
+  assert.deepEqual(Object.keys(restored.metadata.publicBody.drawings), ['first', 'second'])
+  assert.equal(restored.metadata.publicBody.vendorBody, 9)
+})
+
+test('a real Facade value replacement clears every body picture and undo restores the complete author', () => {
+  const fixture = sheetImageFixture(), cell = sheetCellBodyFixture(); fixture.sheet.cells[cell.id] = cell
+  cell.metadata.officeCellBodySource = { version: 1, nativeIds: [1, 2] }
+  const state = open(fixture.workbook), before = copy(sourceModel(state).cells[cell.id])
+  state.sheet.getRange('A1').setValue('replacement')
+  const current = sourceModel(state).cells[cell.id]
+  assert.equal(current.value, 'replacement'); assert.equal(current.image, undefined); assert.equal(current.metadata?.publicBody, undefined)
+  assert.equal(current.metadata?.officeCellBodySource, undefined); assert.equal(history(state.studio, state.workbook.id).undo, 1)
+  state.workbook.undo(); assert.deepEqual(sourceModel(state).cells[cell.id], before); state.workbook.redo()
+  const reopened = open(copy(state.workbook.savePublicSnapshot()), true), restored = sourceModel(reopened).cells[cell.id]
+  assert.equal(restored.value, 'replacement'); assert.equal(restored.image, undefined); assert.equal(restored.metadata?.publicBody, undefined)
 })

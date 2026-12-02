@@ -31,14 +31,6 @@ struct Node {
     children: Vec<Node>,
 }
 
-#[derive(Debug)]
-struct Relationship {
-    id: String,
-    kind: String,
-    target: String,
-    external: bool,
-}
-
 impl PivotSidecar {
     pub(crate) fn read(bytes: &[u8]) -> Self {
         match read_sidecar(bytes) {
@@ -54,101 +46,57 @@ impl PivotSidecar {
 fn read_sidecar(bytes: &[u8]) -> Result<PivotSidecar, String> {
     let mut archive = ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|_| "Invalid XLSX ZIP while reading pivot parts".to_owned())?;
-    let workbook = parse_part(&mut archive, "xl/workbook.xml")?
-        .ok_or_else(|| "Missing XLSX workbook part while reading pivots".to_owned())?;
-    let date1904 = workbook
-        .children
-        .iter()
-        .find(|node| node.name == "workbookPr")
-        .is_some_and(|properties| bool_attr(properties, "date1904", false));
-    let workbook_rels = parse_part(&mut archive, "xl/_rels/workbook.xml.rels")?.unwrap_or_default();
-    let relation_map = relationships(&workbook_rels)
-        .into_iter()
-        .filter(|rel| !rel.external)
-        .filter_map(|rel| {
-            resolve("xl/workbook.xml", &rel.target).map(|path| (rel.id, (rel.kind, path)))
-        })
-        .collect::<HashMap<_, _>>();
+    let parts = crate::xlsx_parts::workbook_parts(&mut archive)?;
+    let workbook = office_io_common::conditional_format_xml::parse(
+        &crate::xlsx_parts::required_xml_part(&mut archive, &parts.workbook_path)?)?;
+    let date1904 = workbook.children.iter().find(|node| node.name == "workbookPr"
+        && matches!(node.namespace.as_str(), office_io_common::conditional_format_xml::MAIN_NAMESPACE
+            | office_io_common::conditional_format_xml::STRICT_MAIN_NAMESPACE))
+        .and_then(|properties| properties.attribute_ns("", "date1904"))
+        .is_some_and(|value| value == "1" || value == "true");
+    let theme_xml = crate::xlsx_color_resources::read_color_resources(&mut archive)?.theme_xml;
+    let types = crate::sheet_shapes::content_types(&mut archive)?;
     let mut sidecar = PivotSidecar::default();
     let mut table_names = HashMap::<String, String>::new();
     let mut pending_chart_links = Vec::<(String, usize, String)>::new();
-    let theme = relation_map.values().find(|(kind, _)| kind == "theme").map(|(_, path)| path.clone());
-    let mut theme = theme.as_deref().map(|path| parse_part(&mut archive, path)).transpose()?.flatten()
-        .map(|theme| theme.descendants("clrScheme").into_iter().flat_map(|scheme| scheme.children.iter()).filter_map(|color| {
-            let value = color.children.iter().find_map(|node| node.attrs.get("val").filter(|value| value.len() == 6).or_else(|| node.attrs.get("lastClr")))?;
-            Some((color.name.clone(), value.clone()))
-        }).collect::<HashMap<_, _>>()).unwrap_or_default();
-    for (alias, key) in [("tx1", "dk1"), ("bg1", "lt1"), ("tx2", "dk2"), ("bg2", "lt2")] {
-        if let Some(value) = theme.get(key).cloned() { theme.insert(alias.into(), value); }
-    }
-    let sheets = workbook
-        .descendants("sheet")
-        .into_iter()
-        .filter_map(|node| {
-            Some((
-                node.attrs.get("name")?.clone(),
-                node.attrs.get("id")?.clone(),
-            ))
-        })
-        .collect::<Vec<_>>();
-    for (sheet_name, rel_id) in sheets {
-        let Some((kind, sheet_path)) = relation_map.get(&rel_id) else {
-            continue;
-        };
-        if kind != "worksheet" {
-            continue;
-        }
-        let Some(sheet_xml) = parse_part(&mut archive, sheet_path)? else {
-            continue;
-        };
-        let sheet_rels_path = relationship_part_path(sheet_path);
-        let sheet_rels = parse_part(&mut archive, &sheet_rels_path)?.unwrap_or_default();
-        let sheet_rel_map = relationships(&sheet_rels)
-            .into_iter()
-            .filter(|rel| !rel.external)
-            .filter_map(|rel| {
-                resolve(sheet_path, &rel.target).map(|path| (rel.id, (rel.kind, path)))
-            })
+    for sheet in parts.sheets {
+        let sheet_name = sheet.name;
+        let sheet_path = sheet.path.as_str();
+        let Some(sheet_xml) = parse_part(&mut archive, sheet_path)? else { continue; };
+        let sheet_rel_map = crate::sheet_shapes::relations(&mut archive, sheet_path)?
+            .into_iter().filter(|rel| !rel.external)
+            .filter_map(|rel| crate::xlsx_parts::resolve_target(sheet_path, &rel.target).map(|path| (rel.id, (rel.kind, path))))
             .collect::<HashMap<_, _>>();
-        if let Some((_, drawing_path)) = sheet_rel_map.values().find(|(kind, _)| kind == "drawing")
-        {
-            if let Some(drawing_xml) = parse_part(&mut archive, drawing_path)? {
-                let drawing_rels = parse_part(&mut archive, &relationship_part_path(drawing_path))?
-                    .unwrap_or_default();
-                let drawing_rel_map = relationships(&drawing_rels)
-                    .into_iter()
-                    .filter(|rel| !rel.external)
-                    .filter_map(|rel| resolve(drawing_path, &rel.target).map(|path| (rel.id, path)))
-                    .collect::<HashMap<_, _>>();
-                for (index, (anchor, chart_link)) in drawing_xml.children.iter().flat_map(|anchor| anchor.descendants("chart").into_iter().map(move |link| (anchor, link))).enumerate()
-                {
-                    let Some(rel_id) = chart_link.attrs.get("id") else {
-                        continue;
-                    };
-                    let Some(chart_path) = drawing_rel_map.get(rel_id) else {
-                        continue;
-                    };
-                    let Some(chart_source) = read_chart_part(&mut archive, chart_path)? else {
-                        continue;
-                    };
-                    let (mut payload, pivot_name) = match crate::native_chart::read(index, &chart_source, &theme) {
-                        Ok(native) => (native.payload, native.pivot_source_name),
-                        Err(reason) => {
-                            sidecar.warnings.push(format!("Chart {chart_path}: {reason}"));
-                            (unsupported_chart(index, chart_source, reason), None)
-                        }
-                    };
-                    let drawing = chart_anchor_payload(index, anchor);
-                    payload.from = drawing.from_cell.clone().unwrap_or_default();
-                    payload.to = drawing.to_cell.clone().unwrap_or_default();
-                    payload.drawing = Some(drawing);
-                    for reason in &payload.unsupported_reasons { sidecar.warnings.push(format!("Chart {chart_path}: {reason}")); }
-                    sidecar.native_charts.entry(sheet_name.clone()).or_default().push(payload);
-                    if let Some(source_name) = pivot_name {
-                        let table_name = source_name.rsplit('!').next().unwrap_or_default()
-                            .trim_start_matches('\'').trim_end_matches('\'').to_owned();
-                        pending_chart_links.push((sheet_name.clone(), index, table_name));
+        if let Some(drawing_path) = crate::sheet_chart_source::drawing_path(&mut archive, sheet_path)? {
+            let drawing_xml = office_io_common::conditional_format_xml::parse(
+                &crate::xlsx_parts::required_xml_part(&mut archive, &drawing_path)?)?;
+            let drawing_relations = crate::sheet_shapes::relations(&mut archive, &drawing_path)?;
+            for (index, reference) in crate::sheet_chart_source::chart_references(&drawing_xml)?.into_iter().enumerate() {
+                let chart_path = crate::sheet_chart_source::chart_part_path(&drawing_path, &drawing_relations,
+                    reference.relationship_id, &types)?;
+                let Some(chart_source) = read_chart_part(&mut archive, &chart_path)? else {
+                    return Err(format!("CHART_NATIVE_SOURCE_INVALID: actual chart part {chart_path} is missing"));
+                };
+                let native = crate::sheet_chart_source::theme_override_xml(&mut archive, &chart_path, &types)
+                    .and_then(|override_xml| crate::native_chart::read_with_theme_xml(index, &chart_source,
+                        theme_xml.as_deref(), override_xml.as_deref()));
+                let (mut payload, pivot_name) = match native {
+                    Ok(native) => (native.payload, native.pivot_source_name),
+                    Err(reason) => {
+                        sidecar.warnings.push(format!("Chart {chart_path}: {reason}"));
+                        (unsupported_chart(index, chart_source, reason), None)
                     }
+                };
+                let drawing = chart_anchor_payload(index, reference.anchor, reference.frame);
+                payload.from = drawing.from_cell.clone().unwrap_or_default();
+                payload.to = drawing.to_cell.clone().unwrap_or_default();
+                payload.drawing = Some(drawing);
+                for reason in &payload.unsupported_reasons { sidecar.warnings.push(format!("Chart {chart_path}: {reason}")); }
+                sidecar.native_charts.entry(sheet_name.clone()).or_default().push(payload);
+                if let Some(source_name) = pivot_name {
+                    let table_name = source_name.rsplit('!').next().unwrap_or_default()
+                        .trim_start_matches('\'').trim_end_matches('\'').to_owned();
+                    pending_chart_links.push((sheet_name.clone(), index, table_name));
                 }
             }
         }
@@ -166,12 +114,10 @@ fn read_sidecar(bytes: &[u8]) -> Result<PivotSidecar, String> {
                 continue;
             };
             let table_xml = parse_xml(&table_source)?;
-            let table_rels_path = relationship_part_path(table_path);
-            let table_rels = parse_part(&mut archive, &table_rels_path)?.unwrap_or_default();
-            let cache_rel = relationships(&table_rels)
+            let cache_rel = crate::sheet_shapes::relations(&mut archive, table_path)?
                 .into_iter()
                 .find(|rel| rel.kind == "pivotCacheDefinition" && !rel.external)
-                .and_then(|rel| resolve(table_path, &rel.target));
+                .and_then(|rel| crate::xlsx_parts::resolve_target(table_path, &rel.target));
             let Some(cache_path) = cache_rel else {
                 sidecar.warnings.push(format!(
                     "Pivot table part {table_path} has no pivot cache definition relation"
@@ -282,11 +228,16 @@ fn read_sidecar(bytes: &[u8]) -> Result<PivotSidecar, String> {
 }
 
 fn read_chart_part(archive: &mut ZipArchive<std::io::Cursor<&[u8]>>, path: &str) -> Result<Option<String>, String> {
-    let Ok(mut file) = archive.by_name(path) else { return Ok(None); };
-    if file.size() > office_io_common::chart_xml::MAX_XML_BYTES as u64 { return Err(format!("CHART_XML_RESOURCE_LIMIT: {path} exceeds its native chart part budget")); }
-    let mut source = String::new();
-    file.read_to_string(&mut source).map_err(|error| error.to_string())?;
-    Ok(Some(source))
+    let file = match archive.by_name(path) {
+        Ok(file) => file,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let limit = office_io_common::chart_xml::MAX_XML_BYTES;
+    if file.size() > limit as u64 { return Err(format!("CHART_XML_RESOURCE_LIMIT: {path} exceeds its native chart part budget")); }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    Ok(Some(office_io_common::document_custom_xml::decode_xml_text(&bytes, limit)?.0))
 }
 
 fn unsupported_chart(index: usize, source: String, reason: String) -> ChartPayload {
@@ -295,22 +246,41 @@ fn unsupported_chart(index: usize, source: String, reason: String) -> ChartPaylo
         x_axis_title: None, y_axis_title: None, x_axis: None, y_axis: None, from: AnchorCellPayload::default(), to: AnchorCellPayload::default(), drawing: None, pivot_table_id: None }
 }
 
-fn chart_anchor_payload(index: usize, anchor: &Node) -> ChartDrawingPayload {
-    let integer = |parent: &Node, name: &str| parent.children.iter().find(|node| node.name == name).and_then(|node| node.text.trim().parse::<i64>().ok());
-    let cell = |name: &str| anchor.children.iter().find(|node| node.name == name).and_then(|node| Some(AnchorCellPayload { row: u32::try_from(integer(node, "row")?).ok()?, col: u16::try_from(integer(node, "col")?).ok()? }));
-    let offset = |name: &str| anchor.children.iter().find(|node| node.name == name).map(|node| [integer(node, "colOff").unwrap_or(0), integer(node, "rowOff").unwrap_or(0)]);
-    let absolute = anchor.children.iter().find(|node| node.name == "pos");
-    let size = anchor.children.iter().find(|node| node.name == "ext").or_else(|| anchor.descendants("graphicFrame").into_iter().flat_map(|frame| frame.descendants("ext")).find(|node| node.attrs.get("cx").is_some_and(|value| value != "0")));
-    let names = anchor.descendants("cNvPr").into_iter().next();
-    ChartDrawingPayload { object_index: index, from_cell: cell("from"), to_cell: cell("to"),
-        from_offset_emu: absolute.map(|position| [position.attrs.get("x").and_then(|value| value.parse().ok()).unwrap_or(0), position.attrs.get("y").and_then(|value| value.parse().ok()).unwrap_or(0)]).or_else(|| offset("from")),
-        to_offset_emu: offset("to"), absolute_size_emu: size.and_then(|size| Some([size.attrs.get("cx")?.parse().ok()?, size.attrs.get("cy")?.parse().ok()?])),
-        name: names.and_then(|node| node.attrs.get("name")).cloned(), alt_text: names.and_then(|node| node.attrs.get("descr")).cloned(),
+fn chart_anchor_payload(index: usize, anchor: &office_io_common::conditional_format_xml::Element,
+    frame: &office_io_common::conditional_format_xml::Element) -> ChartDrawingPayload {
+    use office_io_common::{conditional_format_xml::Element, sheet_shape::native};
+    fn child<'a>(parent: &'a Element, name: &str) -> Option<&'a Element> {
+        parent.children.iter().find(|node| native::drawing(node, name) || native::main(node, name))
+    }
+    let integer = |parent: &Element, name: &str| child(parent, name).and_then(|node| node.text.trim().parse::<i64>().ok());
+    let cell = |name: &str| child(anchor, name).and_then(|node| Some(AnchorCellPayload {
+        row: u32::try_from(integer(node, "row")?).ok().filter(|row| *row < 1_048_576)?,
+        col: u16::try_from(integer(node, "col")?).ok().filter(|col| *col < 16_384)?,
+    }));
+    let offset = |name: &str| child(anchor, name).map(|node| [integer(node, "colOff").unwrap_or(0), integer(node, "rowOff").unwrap_or(0)]);
+    let absolute = child(anchor, "pos");
+    let size = child(anchor, "ext").or_else(|| child(frame, "xfrm").and_then(|transform| child(transform, "ext")));
+    let names = child(frame, "nvGraphicFramePr").and_then(|properties| child(properties, "cNvPr"));
+    ChartDrawingPayload {
+        object_index: index, from_cell: cell("from"), to_cell: cell("to"),
+        from_offset_emu: absolute.map(|position| [
+            position.attribute_ns("", "x").and_then(|value| value.parse().ok()).unwrap_or(0),
+            position.attribute_ns("", "y").and_then(|value| value.parse().ok()).unwrap_or(0),
+        ]).or_else(|| offset("from")),
+        to_offset_emu: offset("to"),
+        absolute_size_emu: size.and_then(|size| Some([
+            size.attribute_ns("", "cx")?.parse().ok()?, size.attribute_ns("", "cy")?.parse().ok()?,
+        ])),
+        name: names.and_then(|node| node.attribute_ns("", "name")).map(str::to_owned),
+        alt_text: names.and_then(|node| node.attribute_ns("", "descr")).map(str::to_owned),
         behavior: match anchor.name.as_str() {
             "absoluteAnchor" => "absolute", "oneCellAnchor" => "moveonly",
-            "twoCellAnchor" => match anchor.attrs.get("editAs").map(String::as_str) { Some("absolute") => "absolute", Some("oneCell") => "moveonly", _ => "moveandsize" },
+            "twoCellAnchor" => match anchor.attribute_ns("", "editAs") {
+                Some("absolute") => "absolute", Some("oneCell") => "moveonly", _ => "moveandsize",
+            },
             _ => "moveandsize",
-        }.into(), ..Default::default() }
+        }.into(), ..Default::default()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1120,41 +1090,3 @@ mod tests {
     }
 }
 
-fn relationships(root: &Node) -> Vec<Relationship> {
-    root.descendants("Relationship")
-        .into_iter()
-        .filter_map(|node| {
-            Some(Relationship {
-                id: node.attrs.get("Id")?.clone(),
-                kind: node.attrs.get("Type")?.rsplit('/').next()?.to_owned(),
-                target: node.attrs.get("Target")?.clone(),
-                external: node
-                    .attrs
-                    .get("TargetMode")
-                    .is_some_and(|value| value == "External"),
-            })
-        })
-        .collect()
-}
-fn relationship_part_path(source: &str) -> String {
-    let (folder, file) = source.rsplit_once('/').unwrap_or(("", source));
-    format!("{folder}/_rels/{file}.rels")
-}
-fn resolve(source: &str, target: &str) -> Option<String> {
-    if target.starts_with('/') {
-        return Some(target.trim_start_matches('/').to_owned());
-    }
-    let source_dir = source.rsplit_once('/').map_or("", |(folder, _)| folder);
-    let combined = format!("{source_dir}/{target}");
-    let mut components = Vec::<String>::new();
-    for component in combined.split('/') {
-        match component {
-            "" | "." => {}
-            ".." => {
-                components.pop()?;
-            }
-            value => components.push(value.to_owned()),
-        }
-    }
-    Some(components.join("/"))
-}

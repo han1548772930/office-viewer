@@ -1,9 +1,10 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import type { DocumentLayout, LayoutRect, LayoutRightTabStop, LayoutTabLeader } from '../layout/document-layout-types'
-import { runText, type DocumentSelection } from '../model/document-model'
+import { blockAtPoint, runText, type DocumentSelection } from '../model/document-model'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { documentTextFields } from '../model/document-text-fields'
-import { documentTocIdAtBlock, documentTocIdForSelection, documentTocOptionsAtBlock } from './document-toc'
+import { documentTocBlocks, documentTocIdForSelection, documentTocOptionsAtBlock } from './document-toc'
+import { documentTocPageResultField } from './document-toc-instructions'
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -25,7 +26,7 @@ export function documentTocPageTab(block: DocumentBlock): DocumentTocPageTab | u
   const metadata = record(block.metadata.documentToc), options = documentTocOptionsAtBlock(block)
   if (metadata.role !== 'entry' || !options) return undefined
   const text = runText(block.runs)
-  const page = documentTextFields(block).find(field => field.field.toUpperCase() === 'PAGEREF' && (!field.endBlockId || field.endBlockId === block.id)
+  const page = documentTextFields(block).find(field => documentTocPageResultField(field) && (!field.endBlockId || field.endBlockId === block.id)
     && field.startOffset > 0 && text[field.startOffset - 1] === '\t')
   if (!page) return undefined
   const source = record(block.metadata.source), details = record(source.details), style = record(details.style)
@@ -52,17 +53,17 @@ export function documentTocHighlightLayout(model: DocumentModel, layout: Documen
   const tocId = documentTocIdForSelection(model, selection)
   if (!tocId) return undefined
   for (const point of [selection.anchor, selection.focus]) {
-    const block = model.blocks.find(block => block.id === point.blockId)
-    if (!block || point.cellBlockId || point.row != null || point.col != null || !isDocumentTextBoundary(runText(block.runs), point.offset)) return undefined
+    const block = blockAtPoint(model, point)
+    if (!block || !isDocumentTextBoundary(runText(block.runs), point.offset)) return undefined
   }
-  const ids = new Set(model.blocks.filter(block => documentTocIdAtBlock(block) === tocId).map(block => block.id))
+  const ids = new Set(documentTocBlocks(model, tocId).map(block => block.id))
   const ranges: DocumentTocHighlightRect[] = [], bounds = new Map<string, DocumentTocHighlightRect>()
   for (const line of layout.lines) {
     const page = layout.pages[line.page]
-    if (!ids.has(line.target.blockId) || line.target.cellBlockId || !page || page.isParityBlank) continue
+    if (!ids.has(line.target.cellBlockId ?? line.target.blockId) || !page || page.isParityBlank) continue
     const range = { page: line.page, x: line.x, y: line.y, width: Math.max(2, line.width), height: line.height }
     ranges.push(range)
-    const key = `${line.page}:${line.sectionFragment ?? ''}:${line.column ?? 0}`, previous = bounds.get(key)
+    const key = `${line.page}:${line.sectionFragment ?? ''}:${line.column ?? 0}:${line.target.cellBlockId ? `${line.target.blockId}:${line.target.row}:${line.target.col}` : ''}`, previous = bounds.get(key)
     if (!previous) { bounds.set(key, { ...range }); continue }
     const left = Math.min(previous.x, range.x), top = Math.min(previous.y, range.y)
     const right = Math.max(previous.x + previous.width, range.x + range.width), bottom = Math.max(previous.y + previous.height, range.y + range.height)

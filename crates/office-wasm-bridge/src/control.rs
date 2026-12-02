@@ -65,6 +65,8 @@ pub enum TaskKind {
     DocumentShaping,
     FormulaNumeric,
     FormulaRecalculation,
+    SheetRange,
+    PivotReport,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

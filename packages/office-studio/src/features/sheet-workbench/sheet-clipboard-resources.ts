@@ -8,15 +8,16 @@ import { sheetClipboardRowsToRanges, type SheetClipboardTargetGeometry } from '.
 import { assertSheetCommandRanges, subtractSheetCommandRange } from './sheet-range-command.ts'
 import type { SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
 import type { SheetPasteMode } from './sheet-paste.ts'
+import { assertSheetRangeWork } from './sheet-range-execution.ts'
 
 const RANGE_BUDGET = 100_000, RANGE_WORK_BUDGET = 5_000_000
 interface RangeWork { count: number }
 function countWork(work: RangeWork, count = 1): void {
   work.count += count
-  if (work.count > RANGE_WORK_BUDGET) throw new RangeError('剪贴板范围资源超出当前同步计算预算。')
+  assertSheetRangeWork(work.count, RANGE_WORK_BUDGET, '剪贴板范围资源超出当前同步计算预算。')
 }
 function assertRangeBudget(ranges: readonly CellRange[]): void {
-  if (ranges.length > RANGE_BUDGET) throw new RangeError('剪贴板范围资源数量超出当前同步预算。')
+  assertSheetRangeWork(ranges.length, RANGE_BUDGET, '剪贴板范围资源数量超出当前同步预算。', 'entries')
 }
 function lowerBound(values: readonly number[], value: number): number {
   let low = 0, high = values.length
@@ -135,7 +136,7 @@ export function pasteSheetClipboardRangeResources(
       for (const rule of snapshot.dataValidations) {
         const ranges = projectedRuleRanges(rule.ranges, snapshot, geometry, work, row, col)
         if (ranges.length) additions.push({ ...copiedValidationRule(rule, ranges, snapshot, geometry, row, col, move), id: `clipboard-dv-${crypto.randomUUID()}` })
-        if (additions.length > RANGE_BUDGET) throw new RangeError('剪贴板数据验证规则数量超出当前同步预算。')
+        assertSheetRangeWork(additions.length, RANGE_BUDGET, '剪贴板数据验证规则数量超出当前同步预算。', 'entries')
       }
     }
     sheet.dataValidations = [...(sheet.dataValidations ?? []), ...additions]

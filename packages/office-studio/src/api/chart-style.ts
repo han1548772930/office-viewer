@@ -27,7 +27,7 @@ import { defaultChartLegend, type ChartConfig } from '../features/charts/chart-e
 import { chartLegendPatch, type ChartLegendSpec } from '../features/charts/chart-legend'
 import { chartTitlePatch, type ChartTitleSpec, type ChartSubtitleSpec } from '../features/charts/chart-titles'
 
-export type ChartStyleDraft = Pick<ChartConfig, 'type' | 'title' | 'subtitle' | 'palette' | 'options' | 'legend' | 'categoryField' | 'valueFields' | 'seriesToCategory' | 'xAxis' | 'yAxis'>
+export type ChartStyleDraft = Pick<ChartConfig, 'type' | 'title' | 'subtitle' | 'theme' | 'palette' | 'options' | 'legend' | 'categoryField' | 'valueFields' | 'seriesToCategory' | 'xAxis' | 'yAxis'>
 /** Shared draft editing, with placement and data owned by each host. */
 export class ChartStyleBuilder<T extends ChartStyleDraft = ChartStyleDraft> {
   protected value: T
@@ -59,6 +59,11 @@ export class ChartStyleBuilder<T extends ChartStyleDraft = ChartStyleDraft> {
   setSubtitle(subtitle: ChartSubtitleSpec | undefined): this { const patch = chartTitlePatch(subtitle, 'subtitle'); this.value = { ...this.value, ...patch, options: mergeChartOptions(this.value.options, patch.options) }; return this }
   clearSubtitle(): this { return this.setSubtitle(undefined) }
   setPalette(palette: readonly string[]): this { this.value = { ...this.value, palette: [...palette] }; return this }
+  setTheme(theme: string): this {
+    if (typeof theme !== 'string' || !theme.trim() || theme.length > 4096) throw new TypeError('图表主题名称无效。')
+    this.value = { ...this.value, theme }; return this
+  }
+  getTheme(): string | undefined { return this.value.theme }
   setOptions(options: ChartSemanticOptions): this {
     const next = mergeChartOptions(this.value.options, options)
     validateChartGradientAuthoring(this.value.type, next, this.value.options)
@@ -241,6 +246,8 @@ export class ChartStyleBuilder<T extends ChartStyleDraft = ChartStyleDraft> {
   clearDepthAxis(): this { return this.setOption('depthAxis', undefined) }
   setRightYAxis(axis: ChartNullablePatch<ChartAxisOptions> | undefined): this { return this.setOption('rightYAxis', axis === undefined ? undefined : chartAxisPatch(this.value.options?.rightYAxis, axis)) }
   clearRightYAxis(target?: ChartAxisTarget): this { return this.setOption('rightYAxis', clearChartAxis(this.value.options?.rightYAxis, target)) }
+  setRightXAxis(axis: ChartNullablePatch<ChartAxisOptions> | undefined): this { return this.setOption('rightXAxis', axis === undefined ? undefined : chartAxisPatch(this.value.options?.rightXAxis, axis)) }
+  clearRightXAxis(target?: ChartAxisTarget): this { return this.setOption('rightXAxis', clearChartAxis(this.value.options?.rightXAxis, target)) }
   setRadar(value: ChartNullablePatch<ChartRadarOptions> | undefined): this { assertChartRadarType(this.value.type); return this.setOption('radar', patchChartRadarOptions(this.value.options?.radar, value)) }
   setShape(value: ChartRadarShape | ChartWordCloudShape): this {
     if (this.value.type === 'wordCloud') return this.setOption('wordCloud', { shape: chartWordCloudShape(value) })
@@ -316,13 +323,15 @@ export class ChartStyleBuilder<T extends ChartStyleDraft = ChartStyleDraft> {
   clearYAxisTitle(): this { return this.setYAxis({ title: undefined }) }
   setRightYAxisTitle(title: string): this { return this.setOption('rightYAxis', chartAxisPatch(this.value.options?.rightYAxis, { title })) }
   clearRightYAxisTitle(): this { return this.setOption('rightYAxis', chartAxisPatch(this.value.options?.rightYAxis, { title: undefined })) }
+  setRightXAxisTitle(title: string): this { return this.setOption('rightXAxis', chartAxisPatch(this.value.options?.rightXAxis, { title })) }
+  clearRightXAxisTitle(): this { return this.setOption('rightXAxis', chartAxisPatch(this.value.options?.rightXAxis, { title: undefined })) }
   describe(context: Omit<ChartDescriptionContext, 'id'> = {}): ChartDescription {
     return describeChartConfiguration(this.value, { ...context, id: this.descriptionId })
   }
 }
 
 
-export type ChartStyleModel = Pick<ChartModel, 'type' | 'title' | 'subtitle' | 'palette' | 'options' | 'legend' | 'categoryField' | 'valueFields' | 'seriesToCategory' | 'xAxis' | 'yAxis'>
+export type ChartStyleModel = Pick<ChartModel, 'type' | 'title' | 'subtitle' | 'theme' | 'palette' | 'options' | 'legend' | 'categoryField' | 'valueFields' | 'seriesToCategory' | 'xAxis' | 'yAxis'>
 export type ChartStylePatch = Partial<ChartStyleModel>
 /** All hosts share the same chart option semantics and fluent editing API. */
 export abstract class ChartStyleFacade<T extends ChartStyleModel = ChartStyleModel> {
@@ -334,6 +343,7 @@ export abstract class ChartStyleFacade<T extends ChartStyleModel = ChartStyleMod
     return this.update({ valueFields: values })
   }
   getType(): ChartType { return this.model().type }
+  getTheme(): string | undefined { return this.model().theme }
   protected chartOptions(): ChartSemanticOptions { return cloneChartOptions(this.model().options) ?? {} }
   getAreaLineStyle(): ChartAreaLineStyle { return resolveChartAreaLineStyle(this.model()) }
   getInvalidValueStrategy(): ChartInvalidValueStrategy { return this.model().options?.invalidValueStrategy ?? CHART_INVALID_VALUE_STRATEGY_DEFAULT }
@@ -343,6 +353,10 @@ export abstract class ChartStyleFacade<T extends ChartStyleModel = ChartStyleMod
   async setSubtitle(subtitle: ChartSubtitleSpec | undefined): Promise<this> { const patch = chartTitlePatch(subtitle, 'subtitle'); return Object.keys(patch).length ? this.update(patch) : this }
   async clearSubtitle(): Promise<this> { return this.setSubtitle(undefined) }
   async setPalette(palette: readonly string[]): Promise<this> { return this.update({ palette: [...palette] }) }
+  async setTheme(theme: string): Promise<this> {
+    if (typeof theme !== 'string' || !theme.trim() || theme.length > 4096) throw new TypeError('图表主题名称无效。')
+    return this.update({ theme })
+  }
   protected async updateChartOptions(options: ChartSemanticOptions): Promise<this> {
     validateChartOptions(options, { partial: true })
     return this.update({ options: cloneOptionValue(options) as ChartSemanticOptions })
@@ -519,6 +533,8 @@ export abstract class ChartStyleFacade<T extends ChartStyleModel = ChartStyleMod
   async setErrorBars(errorBars: readonly ChartErrorBarOptions[]): Promise<this> { return this.setOption('errorBars', [...errorBars]) }
   async setRightYAxis(axis: ChartNullablePatch<ChartAxisOptions> | undefined): Promise<this> { return this.setOption('rightYAxis', axis === undefined ? undefined : chartAxisPatch(this.model().options?.rightYAxis, axis)) }
   async clearRightYAxis(target?: ChartAxisTarget): Promise<this> { return this.setOption('rightYAxis', clearChartAxis(this.model().options?.rightYAxis, target)) }
+  async setRightXAxis(axis: ChartNullablePatch<ChartAxisOptions> | undefined): Promise<this> { return this.setOption('rightXAxis', axis === undefined ? undefined : chartAxisPatch(this.model().options?.rightXAxis, axis)) }
+  async clearRightXAxis(target?: ChartAxisTarget): Promise<this> { return this.setOption('rightXAxis', clearChartAxis(this.model().options?.rightXAxis, target)) }
   async setRadar(value: ChartNullablePatch<ChartRadarOptions> | undefined): Promise<this> { const model = this.model(); assertChartRadarType(model.type); return this.setOption('radar', patchChartRadarOptions(model.options?.radar, value)) }
   async setShape(value: ChartRadarShape | ChartWordCloudShape): Promise<this> {
     if (this.model().type === 'wordCloud') return this.setOption('wordCloud', { shape: chartWordCloudShape(value) })
@@ -592,6 +608,8 @@ export abstract class ChartStyleFacade<T extends ChartStyleModel = ChartStyleMod
   async clearYAxisTitle(): Promise<this> { return this.setYAxis({ title: undefined }) }
   async setRightYAxisTitle(title: string): Promise<this> { return this.setOption('rightYAxis', chartAxisPatch(this.model().options?.rightYAxis, { title })) }
   async clearRightYAxisTitle(): Promise<this> { return this.setOption('rightYAxis', chartAxisPatch(this.model().options?.rightYAxis, { title: undefined })) }
+  async setRightXAxisTitle(title: string): Promise<this> { return this.setOption('rightXAxis', chartAxisPatch(this.model().options?.rightXAxis, { title })) }
+  async clearRightXAxisTitle(): Promise<this> { return this.setOption('rightXAxis', chartAxisPatch(this.model().options?.rightXAxis, { title: undefined })) }
 }
 
 function chartOptionPatch<K extends keyof ChartSemanticOptions>(key: K, value: ChartSemanticOptions[K]): ChartSemanticOptions {

@@ -24,14 +24,14 @@ import type { ChartComputedStatistics } from '../../charts/chart-derived'
  * It is never a worksheet or a persisted chart source. */
 export function documentChartSettingsDraft(chart: DocumentDrawingChartDTO): ChartSettingsDraft {
   const range = { startRow: 0, startCol: 0, endRow: Math.max(1, chart.data.records.length), endCol: chart.data.fields.length - 1 },
-    { type, title, subtitle, palette, options, legend, categoryField, valueFields, seriesToCategory, xAxis, yAxis } = chart,
-    config: ChartConfig = { type, title, subtitle, palette, options, legend, categoryField, valueFields, seriesToCategory, xAxis, yAxis,
+    { type, title, subtitle, theme, palette, options, legend, categoryField, valueFields, seriesToCategory, xAxis, yAxis } = chart,
+    config: ChartConfig = { type, title, subtitle, theme, palette, options, legend, categoryField, valueFields, seriesToCategory, xAxis, yAxis,
       position: { x: 0, y: 0 }, size: { width: chart.geometry.width, height: chart.geometry.height }, source: { range, orientation: 'columns' } }
   return { config: cloneChartDraftConfig(config), sourceText: `A1:${chartColumnName(range.endCol)}${range.endRow + 1}` }
 }
 export function documentChartWithSettings(chart: DocumentDrawingChartDTO, draft: ChartSettingsDraft): DocumentDrawingChartDTO {
-  const { type, title, subtitle, palette, options, legend, categoryField, valueFields, seriesToCategory, xAxis, yAxis } = draft.config
-  return { ...chart, type, title, subtitle, palette: palette ? [...palette] : undefined, options: options ? cloneChartOptions(options) : undefined,
+  const { type, title, subtitle, theme, palette, options, legend, categoryField, valueFields, seriesToCategory, xAxis, yAxis } = draft.config
+  return { ...chart, type, title, subtitle, theme, palette: palette ? [...palette] : undefined, options: options ? cloneChartOptions(options) : undefined,
     legend: { visible: true, position: 'bottom', ...legend }, categoryField: categoryField ?? 0, valueFields: [...valueFields ?? []],
     seriesToCategory: seriesToCategory ? cloneModel(seriesToCategory) : undefined,
     xAxis: { scaleType: 'linear', ...xAxis }, yAxis: { scaleType: 'linear', ...yAxis } }
@@ -51,7 +51,7 @@ export function documentChartReplacementPatch(before: DocumentDrawingChartDTO, n
         if (value && candidate && typeof value === 'object' && typeof candidate === 'object' && !Array.isArray(value) && !Array.isArray(candidate)) clearMissing(value, candidate)
       }
     }
-  for (const key of ['title', 'subtitle', 'palette', 'options', 'seriesToCategory', 'name', 'description', 'visible', 'selectable', 'metadata'] as const) if (!Object.hasOwn(patch, key)) Object.assign(patch, { [key]: undefined })
+  for (const key of ['title', 'subtitle', 'theme', 'palette', 'options', 'seriesToCategory', 'name', 'description', 'visible', 'selectable', 'metadata'] as const) if (!Object.hasOwn(patch, key)) Object.assign(patch, { [key]: undefined })
   for (const key of ['options', 'legend', 'xAxis', 'yAxis'] as const) { const old = before[key], current = patch[key]; if (old && current) clearMissing(old, current) }
   return patch
 }

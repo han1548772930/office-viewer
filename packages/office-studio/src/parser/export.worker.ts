@@ -39,11 +39,11 @@ async function write(request: ExportRequest): Promise<void> {
     moduleUrl = request.moduleUrl
     loading ??= loadWriterWasm(request.moduleUrl).catch((error: unknown) => { loading = undefined; throw error })
     const writer = await loading
-    progress('writing', request.kind === 'workbook' ? '正在生成 XLSX 工作簿' : '正在生成 DOCX 文档')
+    progress('writing', '正在生成 ' + request.options.format.toUpperCase() + ' 文件')
     // Geometry evaluation runs in this cancellable writer Worker. It shares the
     // editor's one preset/SVG evaluator; Rust only maps the numeric native DTO.
     let data = request.data, geometryConversions = 0
-    if (request.kind === 'workbook') {
+    if (request.kind === 'workbook' && request.options.format === 'xlsx') {
       const model = JSON.parse(request.data) as WorkbookModel
       geometryConversions++
       const pivots = workbookWithNativePivotCharts(model)
@@ -51,12 +51,12 @@ async function write(request: ExportRequest): Promise<void> {
       if (output !== model) {
         data = JSON.stringify(output); geometryConversions++
       }
-    } else {
+    } else if (request.kind === 'document') {
       const model = JSON.parse(request.data) as DocumentModel
       geometryConversions++
       if (model.shapes?.length) { data = JSON.stringify(documentWithOfficeShapeGeometry(model)); geometryConversions++ }
     }
-    const result: unknown = await writer.module.write_office(request.kind, data, context)
+    const result: unknown = await writer.module.write_office(request.kind, data, context, request.options)
     if (!isWriterWasmResult(result)) throw new WasmProtocolError('WASM_API_MISSING', '写出器返回的结果缺少协议 2 所有权接口')
     try {
       const bytes = result.copy_bytes()
@@ -88,7 +88,9 @@ scope.onmessage = ({ data }) => {
     if (!isWasmRecord(data) || data.type !== 'export') throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '写出请求必须使用协议 2')
     context = requireWasmTaskControl(data.context, 'export')
     if ((data.kind !== 'workbook' && data.kind !== 'document') || typeof data.data !== 'string'
-      || typeof data.moduleUrl !== 'string' || !data.moduleUrl.trim()) {
+      || typeof data.moduleUrl !== 'string' || !data.moduleUrl.trim() || !isWasmRecord(data.options)
+      || (data.kind === 'workbook' ? !['xlsx', 'csv', 'tsv'].includes(String(data.options.format)) : data.options.format !== 'docx')
+      || data.options.sheetId !== undefined && (data.kind !== 'workbook' || typeof data.options.sheetId !== 'string' || !data.options.sheetId)) {
       throw new WasmProtocolError('WASM_CONTROL_INVALID', '写出请求的模型或模块地址无效')
     }
     // JS UTF-16 length is a lower bound on UTF-8 size. Rust checks the exact
@@ -96,7 +98,10 @@ scope.onmessage = ({ data }) => {
     if (data.data.length > context.budget.maxInputBytes || data.data.length > context.budget.maxWorkingBytes) {
       throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'Office 快照超过写出内存预算')
     }
-    void write({ type: 'export', context, kind: data.kind, data: data.data, moduleUrl: data.moduleUrl })
+    const format = data.options.format
+    if (format !== 'xlsx' && format !== 'csv' && format !== 'tsv' && format !== 'docx') throw new WasmProtocolError('WASM_CONTROL_INVALID', '写出格式无效')
+    void write({ type: 'export', context, kind: data.kind, data: data.data, moduleUrl: data.moduleUrl,
+      options: { format, ...(typeof data.options.sheetId === 'string' ? { sheetId: data.options.sheetId } : {}) } })
   } catch (error) {
     const errorData = failure(error)
     scope.postMessage(context ? { type: 'error', context, error: errorData } : { type: 'protocol-error', error: errorData })

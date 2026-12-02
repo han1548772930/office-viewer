@@ -28,10 +28,11 @@ pub fn parse_office_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope
     validate_input(bytes, file_name)?;
     let format = detect_format(file_name, bytes);
     match format.as_str() {
-        "doc" | "docx" | "odt" => parse_document_impl(bytes, file_name, format),
-        "xls" | "xlsx" | "xlsb" | "ods" => parse_workbook(bytes, file_name, format),
+        "doc" | "docx" | "odt" => parse_document_impl(bytes, file_name, format, &mut crate::document_native_embeds::Budget::default()),
+        "xls" | "xlsx" | "xlsb" | "ods" => parse_workbook(bytes, file_name, format, &mut crate::document_native_embeds::Budget::default()),
+        "csv" | "tsv" => crate::delimited::parse(bytes, file_name, format),
         _ => Err(ParseFailure::unsupported(
-            "Supported formats are .doc, .docx, .odt, .xls, .xlsx, .xlsb and .ods",
+            "Supported formats are .doc, .docx, .odt, .xls, .xlsx, .xlsb, .ods, .csv and .tsv",
         )),
     }
 }
@@ -39,12 +40,13 @@ pub fn parse_office_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope
 pub fn parse_excel_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope, ParseFailure> {
     validate_input(bytes, file_name)?;
     let format = detect_format(file_name, bytes);
+    if matches!(format.as_str(), "csv" | "tsv") { return crate::delimited::parse(bytes, file_name, format); }
     if !matches!(format.as_str(), "xls" | "xlsx" | "xlsb" | "ods") {
         return Err(ParseFailure::unsupported(
-            "Expected an Excel workbook (.xls, .xlsx, .xlsb or .ods)",
+            "Expected a workbook (.xls, .xlsx, .xlsb, .ods, .csv or .tsv)",
         ));
     }
-    parse_workbook(bytes, file_name, format)
+    parse_workbook(bytes, file_name, format, &mut crate::document_native_embeds::Budget::default())
 }
 
 pub fn parse_document_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope, ParseFailure> {
@@ -55,13 +57,24 @@ pub fn parse_document_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelo
             "Expected a Word document (.doc, .docx or .odt)",
         ));
     }
-    parse_document_impl(bytes, file_name, format)
+    parse_document_impl(bytes, file_name, format, &mut crate::document_native_embeds::Budget::default())
+}
+
+pub(crate) fn parse_embedded_office(bytes: &[u8], format: &str, budget: &mut crate::document_native_embeds::Budget) -> Result<ParseEnvelope, String> {
+    let name = format!("Embedded Office.{format}");
+    validate_input(bytes, &name).map_err(|error| format!("{error:?}"))?;
+    match format {
+        "doc" | "docx" => parse_document_impl(bytes, &name, format.into(), budget),
+        "xls" | "xlsx" => parse_workbook(bytes, &name, format.into(), budget),
+        _ => return Err("OFFICE_NATIVE_EMBED_INVALID: unsupported declared Office child format".into()),
+    }.map_err(|error| format!("{error:?}"))
 }
 
 fn parse_document_impl(
     bytes: &[u8],
     file_name: &str,
     format: String,
+    budget: &mut crate::document_native_embeds::Budget,
 ) -> Result<ParseEnvelope, ParseFailure> {
     let is_docx = format == "docx";
     let mut watermark_restoration = if is_docx {
@@ -83,15 +96,22 @@ fn parse_document_impl(
         .sanitized_package
         .as_deref()
         .unwrap_or(bytes);
+    let mut native_embeds = if is_docx {
+        crate::document_native_embeds::prepare(watermark_input, budget).map_err(ParseFailure::office_file)?
+    } else { crate::document_native_embeds::Restoration::default() };
+    let native_embed_package = native_embeds.sanitized_package.take();
+    let native_input = native_embed_package.as_deref().unwrap_or(watermark_input);
     let mut shape_restoration = if is_docx {
-        crate::document_shapes::prepare(watermark_input).map_err(ParseFailure::office_file)?
+        crate::document_shapes::prepare(native_input).map_err(ParseFailure::office_file)?
     } else {
         crate::document_shapes::Restoration::default()
     };
     // The package owns bytes borrowed by Duke and the ZIP readers. Detach it
     // from the restoration state, which later receives reconstructed text.
     let shape_package = shape_restoration.sanitized_package.take();
-    let document_input = shape_package.as_deref().unwrap_or(watermark_input);
+    shape_restoration.markers.append(&mut native_embeds.markers);
+    let document_input = shape_package.as_deref().unwrap_or(native_input);
+    if is_docx { crate::document_media_budget::preflight(document_input).map_err(ParseFailure::office_file)?; }
     // DOC defaults and content share one complete conversion. Reading defaults
     // must not call parse_doc/parse_document_model a second time.
     let doc_package = if format == "doc" {
@@ -106,6 +126,9 @@ fn parse_document_impl(
     } else {
         None
     };
+    if let Some(package) = doc_package.as_ref().or(docx_package.as_ref()) {
+        crate::document_media_budget::validate_assets(package).map_err(ParseFailure::office_file)?;
+    }
     let mut source_model = match doc_package.as_ref().or(docx_package.as_ref()) {
         Some(package) => build_doc_model(package),
         None => parse_document_model(bytes).map_err(ParseFailure::office_file)?,
@@ -119,6 +142,7 @@ fn parse_document_impl(
         None
     };
     let mut format_warnings = std::mem::take(&mut watermark_restoration.warnings);
+    format_warnings.append(&mut native_embeds.warnings);
     format_warnings.append(&mut shape_restoration.warnings);
     let native_embedding_anchors = archive.as_mut().filter(|_| is_docx)
         .map(crate::document_embeds::read).transpose().map_err(ParseFailure::office_file)?
@@ -605,6 +629,7 @@ fn parse_document_impl(
         size: bytes.len(),
         model: "document".into(),
         payload: DocumentModel::Document(DocumentPayload {
+            document_drawing_carrier_sources: std::mem::take(&mut shape_restoration.carrier_sources),
             native_embedding_anchors,
             document_shapes: std::mem::take(&mut shape_restoration.shapes),
             document_charts: std::mem::take(&mut shape_restoration.charts),
@@ -981,6 +1006,7 @@ fn parse_workbook(
     bytes: &[u8],
     file_name: &str,
     format: String,
+    budget: &mut crate::document_native_embeds::Budget,
 ) -> Result<ParseEnvelope, ParseFailure> {
     let workbook =
         Workbook::open(bytes).map_err(|error| ParseFailure::office_file(error.to_string()))?;
@@ -1277,6 +1303,9 @@ fn parse_workbook(
                 )
             })?,
         );
+        warnings.extend(crate::sheet_native_embeds::restore(bytes, &mut payload, budget).map_err(|details|
+            ParseFailure::new(crate::model::ParseErrorCode::InvalidOfficeFile,
+                "Could not preserve native worksheet Office objects", Some(details)))?);
         warnings.extend(
             crate::sheet_smart_art::restore(bytes, &mut payload).map_err(|details| {
                 ParseFailure::new(
@@ -1287,7 +1316,7 @@ fn parse_workbook(
             })?,
         );
         warnings.extend(
-            crate::sheet_chart_source::restore(bytes, &mut payload).map_err(|details| {
+            crate::sheet_chart_source::restore_with_workbook(bytes, &mut payload, &workbook).map_err(|details| {
                 ParseFailure::new(
                     crate::model::ParseErrorCode::InvalidOfficeFile,
                     "Could not preserve the current XLSX chart resources",
@@ -1344,6 +1373,7 @@ fn sheet_payload(
         .map(|cell| {
             let (value, formula) = cell_value(cell.value);
             CellPayload {
+                image: None, metadata: None,
                 row: cell.row,
                 col: cell.col,
                 value,
@@ -1394,6 +1424,7 @@ fn sheet_payload(
         if known.insert((row, col)) {
             cells.push(CellPayload {
                 row, col, value: Value::Null, data_type: "blank".into(), cached_data_type: None,
+                image: None, metadata: None,
                 display: String::new(), formula: None, native_formula: None,
                 style: Some(style_payload(&sheet.resolved_cell_style(row, col).unwrap_or_else(|| style.clone()))),
                 rich_text: Vec::new(), hyperlink: None, hyperlink_tooltip: None,
@@ -1406,6 +1437,7 @@ fn sheet_payload(
         if known.insert((row, col)) {
             cells.push(CellPayload {
                 row, col, value: Value::Null, data_type: "blank".into(), cached_data_type: None,
+                image: None, metadata: None,
                 display: String::new(), formula: None, native_formula: None,
                 style: sheet.resolved_cell_style(row, col).as_ref().map(style_payload),
                 rich_text: Vec::new(), hyperlink: None, hyperlink_tooltip: None, sparkline: None,
@@ -1421,6 +1453,7 @@ fn sheet_payload(
             cells.push(CellPayload {
                 row,
                 col,
+                image: None, metadata: None,
                 value: Value::Null,
                 data_type: "blank".into(),
                 cached_data_type: None,
@@ -1923,7 +1956,9 @@ fn font_payload(font: &rxls::Font) -> FontPayload {
         strikethrough: font.strikethrough,
         color: font.color.map(color_hex),
         script: match font.script {
-            rxls::FormatScript::None => None,
+            // FontPayload is a resolved font. An explicit normal rich run must
+            // cancel a superscript/subscript cell font after native reopening.
+            rxls::FormatScript::None => Some("baseline".to_owned()),
             script => Some(format!("{:?}", script).to_ascii_lowercase()),
         },
     }
@@ -1964,6 +1999,10 @@ pub fn detect_format(file_name: &str, bytes: &[u8]) -> String {
         "xls".into()
     } else if file_name.ends_with(".ods") {
         "ods".into()
+    } else if file_name.ends_with(".csv") {
+        "csv".into()
+    } else if file_name.ends_with(".tsv") {
+        "tsv".into()
     } else if bytes.starts_with(b"PK") {
         "xlsx".into()
     } else {

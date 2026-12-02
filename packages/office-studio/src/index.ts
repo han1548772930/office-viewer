@@ -2,6 +2,14 @@ import './style.css'
 export { OfficeFontListKey, type OfficeFontList } from './platform/ribbon/ribbon-fonts'
 export { WORKBENCH_CONTROL_THEME } from './platform/workbench-theme'
 
+export { ChartThemeRegistry, type IEchartTheme, type IEchartThemeContent, type IEchartThemeAxisConfig } from './features/charts/chart-theme-registry'
+export { OfficeConversionError, OfficeConversionService, officeConversionFor } from './api/office-conversion'
+export * from './api/office-conversion-types'
+export { OFFICE_EXPORT_COMMANDS, assertOfficeExportPermission } from './api/office-export-commands'
+export type { OfficeExportCommandInput } from './api/office-export-commands'
+export * from './features/history/unit-comparison-types'
+export { FUnitComparison } from './api/facade'
+export { prepareOfficeUnitComparison } from './features/history/unit-comparison'
 export { OfficeStudio, type OfficeStudioOptions, type OfficeCommandHandler, type WorkbookCommitOptions,
   type PreparedWorkbookCandidate, type WorkbookCandidatePreparationOptions } from './api/office-studio'
 export { FFormula, FormulaExecutedStateType, type FormulaCalculationProcessingInfo } from './api/formula-facade.ts'
@@ -59,6 +67,7 @@ export { DOCUMENT_TOC_UPDATE_COMMAND, DOCUMENT_TOC_DELETE_COMMAND, type Document
 export { DOCUMENT_TOC_DIALOG_OPERATION, type DocumentTocDialogEditor, type DocumentTocDialogEditorHandle } from './api/document-toc-dialog-editors'
 export { SET_DOCUMENT_HEADING_COLLAPSED_COMMAND, type DocumentHeadingCollapsedCommandParams } from './api/document-heading-commands'
 export type { DocumentTocInsertionRequest } from './features/document/toc/document-toc-command'
+export type { DocumentTocSources } from './features/document/toc/document-toc-sources'
 export { bindDocumentTocLayout, type DocumentTocLayoutProvider, type DocumentTocLayoutSnapshot, type DocumentTocLayoutHandle } from './api/document-toc-layout'
 export { waitForDocumentTocPagination, type DocumentTocPaginationResult } from './api/document-toc-pagination'
 export type { DocumentTocLayoutPublication } from './features/document/toc/document-toc-pagination'
@@ -198,6 +207,7 @@ export { DocumentCustomXmlError, normalizeDocumentCustomXmlParts, canonicalDocum
   DOCUMENT_CUSTOM_XML_MAX_XPATH_LENGTH } from './domain/document-custom-xml'
 export { CONTENT_HISTORY_COMMANDS, CONTENT_HISTORY_COMMAND_IDS, ContentHistoryCanceledError, contentHistoryCommandAction, resolveContentHistoryTarget,
   type ContentHistoryCommandInput, type ContentHistoryDirection, type ContentHistoryTarget } from './api/content-history-commands.ts'
+export type { OfficePdfOptions } from './features/import-export/pdf/pdf-options'
 export {
   FBlob,
   FChart,
@@ -708,6 +718,8 @@ export { SHEET_WATERMARK_COMMANDS } from './features/sheet-watermark/sheet-water
 export { SHEET_INSTANCE_WATERMARK_COMMANDS } from './features/sheet-watermark/sheet-watermark-instance.ts'
 export { WORKBOOK_OUTPUT_PERMISSION_COMMAND } from './features/sheet-protection/workbook-output-permissions.ts'
 export type { WorkbookOutputPermissions, WorkbookOutputTarget } from './features/sheet-protection/workbook-output-permissions.ts'
+export { WORKBOOK_PROTECTION_PERMISSION_COMMAND } from './features/sheet-protection/workbook-protection-permissions'
+export type { WorkbookProtectionPermissions } from './features/sheet-protection/workbook-protection-permissions'
 export type { SheetPrintSettings, SheetPrintLayoutConfig, SheetPrintRenderConfig, SheetPrintSheetSettings, SheetPrintSelection } from './domain/sheet-print.ts'
 export type { PublicSheetPrintLayoutConfig, PublicSheetPrintLayoutInput as ISheetPrintLayoutConfig,
   PublicSheetPrintRenderConfig as ISheetPrintRenderConfig, PublicSheetPrintRange } from './api/sheet-print-public.ts'

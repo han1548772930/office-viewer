@@ -1,15 +1,12 @@
-import { FOffice } from '../../api/facade.ts'
-import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { SlicerModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import type { SlicerPresentationPatch } from './slicer-engine.ts'
 import { buildPanelSlicerGeometryPatch, createSlicerPanelEditDraft, type SlicerPanelEditDraft } from './slicer-settings-panel-state.ts'
 import { canConfigurePanelSlicer, SlicerPanelError, type SlicerPanelTarget } from './slicer-panel-state.ts'
-import { captureSlicerPanelOwner, slicerPanelOwnerContext, slicerPanelOwnerCurrent, type SlicerPanelOwner } from './slicer-panel-owner.ts'
-import { withSlicerPanelCommandOwner } from './slicer-panel-command-owner.ts'
+import { captureSlicerPanelOwner, readSlicerPanelControl, readSlicerPanelRetainedCache, slicerPanelOwnerContext, slicerPanelOwnerCurrent, type SlicerPanelOwner, type SlicerPanelHost } from './slicer-panel-owner.ts'
 import { normalizeTimelineLevel, toTimelinePublicLevel } from './timeline-date-filter.ts'
-import { assertTimelineSettingsAvailable, normalizeTimelineSettingsPatch, type SheetTimelineSettings } from './timeline-settings.ts'
+import { assertTimelineSettingsAvailable, normalizeTimelineSettingsPatch, readTimelineSettings, type SheetTimelineSettings } from './timeline-settings.ts'
 import { SLICER_PUBLIC_COMMANDS } from './slicer-public-info.ts'
 
 export interface TimelineSettingsPanelSnapshot {
@@ -25,13 +22,11 @@ export function createTimelinePanelEditDraft(model: SlicerModel, settings: Sheet
     caption: settings.caption ?? settings.name, captionFromName: settings.caption === undefined })
 }
 
-export function readPanelTimelineSettings(studio: OfficeStudio, target: SlicerPanelTarget, timelineId: string): TimelineSettingsPanelSnapshot {
-  const owner = captureSlicerPanelOwner(studio, target)
-  const control = FOffice.newAPI(studio).getWorkbook(target.workbookId)?.getSheetBySheetId(target.sheetId)?.getTimeline(timelineId)
-  const settings = control?.getSettings()
-  if (!settings) throw new SlicerPanelError('TIMELINE_SETTINGS_UNAVAILABLE', '时间线显示设置不可用，请重新选择。')
-  if (!slicerPanelOwnerCurrent(owner)) throw new SlicerPanelError('STALE_TIMELINE_SETTINGS', '时间线内容已更改，请重新读取设置。')
-  return { owner, timelineId, cacheId: control?.getCacheId(), settings: cloneModel(settings) }
+export function readPanelTimelineSettings(host: SlicerPanelHost, target: SlicerPanelTarget, timelineId: string): TimelineSettingsPanelSnapshot {
+  const owner = captureSlicerPanelOwner(host, target), { workbook, view } = readSlicerPanelControl(owner, timelineId, 'timeline', false)
+  const settings = readTimelineSettings(view), cacheId = readSlicerPanelRetainedCache(workbook, view)?.id
+  owner.assertCurrent()
+  return { owner, timelineId, cacheId, settings: cloneModel(settings) }
 }
 
 export function buildPanelTimelineSettingsPatch(current: SlicerPanelEditDraft, original: SlicerPanelEditDraft): Partial<SheetTimelineSettings> {
@@ -55,10 +50,9 @@ export function buildPanelTimelineGeometryPatch(current: SlicerPanelEditDraft, o
 
 export function timelineSettingsPanelCurrent(snapshot: TimelineSettingsPanelSnapshot, published = false): boolean {
   if (!slicerPanelOwnerCurrent(snapshot.owner, published)) return false
-  const { studio, target } = snapshot.owner
   try {
-    const control = FOffice.newAPI(studio).getWorkbook(target.workbookId)?.getSheetBySheetId(target.sheetId)?.getTimeline(snapshot.timelineId)
-    return Boolean(control && control.getCacheId() === snapshot.cacheId)
+    const workbook = snapshot.owner.getWorkbook(), view = workbook.slicers?.find(view => view.id === snapshot.timelineId && view.type === 'timeline' && view.hostSheetId === snapshot.owner.sheetId)
+    return Boolean(view && readSlicerPanelRetainedCache(workbook, view)?.id === snapshot.cacheId)
   } catch { return false }
 }
 
@@ -68,7 +62,7 @@ export function timelineSettingsPanelDraftError(snapshot: TimelineSettingsPanelS
       caption: current.captionFromName ? undefined : current.caption, scrollPosition: current.scrollPosition,
       showHeader: current.showHeader, showSelectionLabel: current.showSelectionLabel, showTimeLevel: current.showTimeLevel,
       showHorizontalScrollbar: current.showHorizontalScrollbar })
-    const workbook = snapshot.owner.studio.getWorkbookModel(snapshot.owner.target.workbookId), model = workbook?.slicers?.find(view => view.id === snapshot.timelineId)
+    const workbook = snapshot.owner.getWorkbook(), model = workbook?.slicers?.find(view => view.id === snapshot.timelineId)
     if (!workbook || !model) return '所选时间线已删除，请重新选择。'
     assertTimelineSettingsAvailable(workbook, model, normalizeTimelineSettingsPatch(buildPanelTimelineSettingsPatch(current, original)))
     return undefined
@@ -80,24 +74,17 @@ export async function applyPanelTimelineSettings(snapshot: TimelineSettingsPanel
   geometry: TimelinePanelGeometryPatch = {}, isCurrent: () => boolean = () => true): Promise<boolean> {
   const current = () => isCurrent() && timelineSettingsPanelCurrent(snapshot)
   if (!current()) throw new SlicerPanelError('STALE_TIMELINE_SETTINGS', '时间线设置已过期，请重新读取后再保存。')
-  const { studio, target } = snapshot.owner
-  if (!canConfigurePanelSlicer(studio, target, snapshot.timelineId)) return false
-  const workbook = studio.getWorkbookModel(target.workbookId), model = workbook?.slicers?.find(view => view.id === snapshot.timelineId)
-  const control = FOffice.newAPI(studio).getWorkbook(target.workbookId)?.getSheetBySheetId(target.sheetId)?.getTimeline(snapshot.timelineId)
-  if (!workbook || !model || !control) throw new SlicerPanelError('TIMELINE_NOT_FOUND', '所选时间线已删除，请重新选择。')
+  const { owner } = snapshot
+  if (!canConfigurePanelSlicer(owner.host, owner.target, snapshot.timelineId)) return false
+  const { workbook, view } = readSlicerPanelControl(owner, snapshot.timelineId, 'timeline', false)
   const normalized = normalizeTimelineSettingsPatch(input)
-  assertTimelineSettingsAvailable(workbook, model, normalized)
-  const context = slicerPanelOwnerContext(snapshot.owner)
-  if (Object.keys(geometry).length) {
-    const combined = { ...normalized, ...cloneModel(geometry) }
-    await withSlicerPanelCommandOwner(snapshot.owner, snapshot.timelineId, 'sheet.command.update-slicer-presentation', combined, current,
-      () => control.updatePresentation(combined, context))
-    return true
-  }
+  assertTimelineSettingsAvailable(workbook, view, normalized)
+  const context = { ...slicerPanelOwnerContext(owner), unitId: owner.unitId, hostSheetId: owner.sheetId, slicerId: snapshot.timelineId }
+  if (Object.keys(geometry).length) return owner.execute({ id: 'sheet.command.update-slicer-presentation',
+    input: { ...context, patch: { ...normalized, ...cloneModel(geometry) } } }, current)
   const patch: Partial<SheetTimelineSettings> = { ...input }
   for (const key of ['level', 'selectionLevel'] as const) if (Object.hasOwn(normalized, key)) {
     Object.assign(patch, { [key]: toTimelinePublicLevel(normalizeTimelineLevel(normalized[key])) })
   }
-  return withSlicerPanelCommandOwner(snapshot.owner, snapshot.timelineId, SLICER_PUBLIC_COMMANDS.timelineSettings, patch, current,
-    () => control.updateSettings(patch, context))
+  return owner.execute({ id: SLICER_PUBLIC_COMMANDS.timelineSettings, input: { ...context, patch } }, current)
 }

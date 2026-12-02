@@ -13,6 +13,32 @@ export interface DocumentBidiGlyph {
   text: string
   bidiLevel?: number
   bidiBaseLevel?: number
+  bidiOverride?: true
+}
+
+/** ECMA-376 17.3.2.30 is a higher-level class override, not a paragraph
+ * direction change. Only the UAX9 input changes; source UTF-16 addresses,
+ * shaping text and saved author text remain identical. Rust owns UAX9. */
+export function documentRtlBidiText(text: string, spans: readonly { start: number; end: number }[]): string {
+  if (!spans.length) return text
+  let previous = 0, output = ''
+  const insidePair = (offset: number) => offset > 0 && offset < text.length && text.charCodeAt(offset - 1) >= 0xd800 && text.charCodeAt(offset - 1) <= 0xdbff
+    && text.charCodeAt(offset) >= 0xdc00 && text.charCodeAt(offset) <= 0xdfff
+  for (const span of spans) {
+    if (!Number.isSafeInteger(span.start) || !Number.isSafeInteger(span.end) || span.start < previous || span.end < span.start || span.end > text.length || insidePair(span.start) || insidePair(span.end)) throw new RangeError('DOC_BIDI_RTL_RANGE: RTL片段的源范围无效。')
+    output += text.slice(previous, span.start)
+    const source = text.slice(span.start, span.end), hebrew = /[\u0590-\u05ff\ufb1d-\ufb4f]/u.test(source)
+    const characters = Array.from(source)
+    for (let index = 0; index < characters.length; index++) {
+      const character = characters[index]!, type = documentBidiClass(character.codePointAt(0)!)
+      const numericNeighbor = hebrew && [characters[index - 1], characters[index + 1]].some(value => value !== undefined &&
+        [BIDI_CLASS.EN, BIDI_CLASS.AN].some(type => type === documentBidiClass(value.codePointAt(0)!)))
+      const override = type === BIDI_CLASS.WS || type === BIDI_CLASS.ON || type === BIDI_CLASS.NSM || type === BIDI_CLASS.BN || type === BIDI_CLASS.ES && !numericNeighbor
+      output += override ? '\u200f'.repeat(character.length) : character
+    }
+    previous = span.end
+  }
+  return output + text.slice(previous)
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -31,7 +57,7 @@ export function documentBidiVisualOrder<T extends DocumentBidiGlyph>(source: rea
   const glyphs = source.map(glyph => ({ ...glyph, bidiLevel: glyph.bidiLevel ?? paragraphLevel }))
   let resetFrom: number | undefined = 0, previous = paragraphLevel
   for (let index = 0; index < glyphs.length; index++) {
-    const glyph = glyphs[index]!, first = documentBidiClass(glyph.text.codePointAt(0) ?? 0x20)
+    const glyph = glyphs[index]!, first = glyph.bidiOverride ? BIDI_CLASS.R : documentBidiClass(glyph.text.codePointAt(0) ?? 0x20)
     const base = glyph.bidiBaseLevel ?? paragraphLevel
     if (first === BIDI_CLASS.B || first === BIDI_CLASS.S) {
       resetFrom ??= index

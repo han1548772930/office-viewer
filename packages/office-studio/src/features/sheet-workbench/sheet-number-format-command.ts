@@ -9,6 +9,9 @@ import { classifySheetNumberFormat, formatSheetValue, isSheetTextNumberFormat, S
 import { MAX_SHEET_DECIMALS, numberFormatDecimalPlaces, rawNumberDecimalPlaces, scientificPatternForValue, setNumberFormatDecimalPlaces } from './number-format-pattern.ts'
 import { sheetCurrencyPattern } from './sheet-currency.ts'
 import { sheetCellNumberValue } from './sheet-number-presentation.ts'
+import { drainSheetRangePlan } from './sheet-range-execution.ts'
+import { sheetFormatRangePositions, sheetFormatCellPositions } from './sheet-format-range-positions.ts'
+import type { SheetRangeAsyncCommandInput } from './sheet-range-async-input.ts'
 
 export const SHEET_NUMBER_FORMAT_COMMANDS = Object.freeze({
   set: 'sheet.command.set-number-format', currency: 'sheet.command.set-currency-format', percent: 'sheet.command.set-percent-format',
@@ -21,7 +24,7 @@ export const SHEET_NUMBER_FORMAT_ALIASES = Object.freeze({
 })
 
 export interface SheetNumberFormatCellInput { row: number; col: number; pattern?: string | null }
-export interface SheetNumberFormatCommandInput {
+export interface SheetNumberFormatCommandInput extends SheetRangeAsyncCommandInput {
   unitId?: string
   sheetId?: string
   subUnitId?: string
@@ -69,42 +72,47 @@ export function assertNumberFormatRanges(ranges: readonly CellRange[]): void {
   }
 }
 
-function actionRanges(ranges: readonly CellRange[], action: SheetNumberFormatAction): CellRange[] {
+export function sheetNumberFormatActionRanges(ranges: readonly CellRange[], action: SheetNumberFormatAction): CellRange[] {
   const targets = action.kind === 'cells' ? action.values.map(value => ({ startRow: value.row, endRow: value.row, startCol: value.col, endCol: value.col })) : [...ranges]
   assertNumberFormatRanges(targets)
   return targets
 }
 
 function* positions(ranges: readonly CellRange[]): Generator<{ row: number; col: number }> {
-  const visited = new Set<number>()
-  for (const range of ranges) for (let row = range.startRow; row <= range.endRow; row += 1) for (let col = range.startCol; col <= range.endCol; col += 1) {
-    const key = row * 16_384 + col
-    if (visited.has(key)) continue
-    visited.add(key)
-    yield { row, col }
+  for (const position of sheetFormatRangePositions(ranges)) if (!position.duplicate) yield position
+}
+
+function targetDecimals(cell: FormatTarget): number {
+  return !cell.pattern || /^general$/i.test(cell.pattern) ? typeof cell.value === 'number' ? rawNumberDecimalPlaces(cell.value) : 0 : numberFormatDecimalPlaces(cell.pattern)
+}
+interface NumberFormatPlanContext { requested?: ReadonlyMap<string, string>; pattern?: string; generalDecimals: number }
+function numberFormatPatch(cell: FormatTarget, action: SheetNumberFormatAction, context: NumberFormatPlanContext): SheetNumberFormatPatch | undefined {
+  let next = context.requested?.get(`${cell.row}:${cell.col}`) ?? context.pattern
+  if (action.kind === 'decimals') {
+    const general = !cell.pattern || /^general$/i.test(cell.pattern)
+    const scientific = typeof cell.value === 'number' ? scientificPatternForValue(cell.value) : undefined
+    next = setNumberFormatDecimalPlaces(general ? scientific ?? '0' : cell.pattern,
+      general ? context.generalDecimals : numberFormatDecimalPlaces(cell.pattern) + action.delta)
   }
+  if (next === undefined || next === (cell.pattern || 'General')) return undefined
+  // Fixed-version SetNumfmt preserves General scientific values when a lossy number/date format is requested.
+  if (typeof cell.value === 'number' && scientificPatternForValue(cell.value)
+    && next !== 'General' && !isSheetTextNumberFormat(next) && classifySheetNumberFormat(next) !== 'scientific') return undefined
+  return { row: cell.row, col: cell.col, pattern: next }
+}
+function selectedNumberFormat(action: SheetNumberFormatAction, region: string): string | undefined {
+  return action.kind === 'set' ? normalizedPattern(action.pattern) : action.kind === 'currency' ? sheetCurrencyPattern(region) : action.kind === 'percent' ? '0%' : undefined
 }
 
 /** One plan is shared by domain commands and standalone Vue hosts; it never edits raw data. */
 export function createSheetNumberFormatPlan(targets: readonly FormatTarget[], action: SheetNumberFormatAction, region = 'zh-CN'): SheetNumberFormatPatch[] {
   const requested = action.kind === 'cells' ? new Map(action.values.map(value => [`${value.row}:${value.col}`, normalizedPattern(value.pattern)])) : undefined
-  const pattern = action.kind === 'set' ? normalizedPattern(action.pattern) : action.kind === 'currency' ? sheetCurrencyPattern(region) : action.kind === 'percent' ? '0%' : undefined
-  const maximum = action.kind === 'decimals' ? targets.reduce((maximum, cell) => Math.max(maximum,
-    !cell.pattern || /^general$/i.test(cell.pattern) ? typeof cell.value === 'number' ? rawNumberDecimalPlaces(cell.value) : 0 : numberFormatDecimalPlaces(cell.pattern)), 0) : 0
+  const pattern = selectedNumberFormat(action, region)
+  const maximum = action.kind === 'decimals' ? targets.reduce((maximum, cell) => Math.max(maximum, targetDecimals(cell)), 0) : 0
   const generalDecimals = action.kind === 'decimals' ? Math.max(0, Math.min(MAX_SHEET_DECIMALS, maximum + action.delta)) : 0
   return targets.flatMap(cell => {
-    let next = requested?.get(`${cell.row}:${cell.col}`) ?? pattern
-    if (action.kind === 'decimals') {
-      const general = !cell.pattern || /^general$/i.test(cell.pattern)
-      const scientific = typeof cell.value === 'number' ? scientificPatternForValue(cell.value) : undefined
-      next = setNumberFormatDecimalPlaces(general ? scientific ?? '0' : cell.pattern,
-        general ? generalDecimals : numberFormatDecimalPlaces(cell.pattern) + action.delta)
-    }
-    if (next === undefined || next === (cell.pattern || 'General')) return []
-    // Fixed-version SetNumfmt preserves General scientific values when a lossy number/date format is requested.
-    if (typeof cell.value === 'number' && scientificPatternForValue(cell.value)
-      && next !== 'General' && !isSheetTextNumberFormat(next) && classifySheetNumberFormat(next) !== 'scientific') return []
-    return [{ row: cell.row, col: cell.col, pattern: next }]
+    const patch = numberFormatPatch(cell, action, { requested, pattern, generalDecimals })
+    return patch ? [patch] : []
   })
 }
 
@@ -113,20 +121,41 @@ function assertEditable(sheet: SpreadsheetSheet | ExcelSheetView, ranges: CellRa
 }
 
 export function applySheetNumberFormatCommand(sheet: SpreadsheetSheet, ranges: readonly CellRange[], action: SheetNumberFormatAction, region = 'zh-CN', date1904 = false, userId = 'local-user', styleContext: SheetStyleContext = {}): boolean {
-  const scope = actionRanges(ranges, action)
+  return drainSheetRangePlan(iterateSheetNumberFormatCommand(sheet, ranges, action, region, date1904, userId, styleContext))
+}
+export function* iterateSheetNumberFormatCommand(sheet: SpreadsheetSheet, ranges: readonly CellRange[], action: SheetNumberFormatAction, region = 'zh-CN', date1904 = false, userId = 'local-user', styleContext: SheetStyleContext = {}): Generator<number, boolean> {
+  const scope = sheetNumberFormatActionRanges(ranges, action)
   if (!scope.length) return false
   assertEditable(sheet, scope, userId)
-  const targets = [...positions(scope)].map(({ row, col }) => ({ row, col, value: sheet.cells[`${row}:${col}`]?.value ?? null,
-    pattern: resolveSheetCellStyle(sheet, row, col, sheet.cells[`${row}:${col}`], styleContext).numberFormat }))
-  const patches = createSheetNumberFormatPlan(targets, action, region)
-  for (const { row, col, pattern } of patches) {
+  const requested = action.kind === 'cells' ? new Map<string, string>() : undefined
+  let processed = 0, maximum = 0
+  if (action.kind === 'cells') for (const value of action.values) {
+    if (++processed % 1024 === 0) yield processed
+    requested!.set(`${value.row}:${value.col}`, normalizedPattern(value.pattern))
+  }
+  const read = (row: number, col: number): FormatTarget => ({ row, col, value: sheet.cells[`${row}:${col}`]?.value ?? null,
+    pattern: resolveSheetCellStyle(sheet, row, col, sheet.cells[`${row}:${col}`], styleContext).numberFormat })
+  if (action.kind === 'decimals') for (const target of sheetFormatRangePositions(scope)) {
+    if (++processed % 1024 === 0) yield processed
+    if (!target.duplicate) maximum = Math.max(maximum, targetDecimals(read(target.row, target.col)))
+  }
+  const context: NumberFormatPlanContext = { requested, pattern: selectedNumberFormat(action, region),
+    generalDecimals: action.kind === 'decimals' ? Math.max(0, Math.min(MAX_SHEET_DECIMALS, maximum + action.delta)) : 0 }
+  let changed = false
+  for (const target of action.kind === 'cells' ? sheetFormatCellPositions(action.values) : sheetFormatRangePositions(scope)) {
+    if (++processed % 1024 === 0) yield processed
+    if (target.duplicate) continue
+    const patch = numberFormatPatch(read(target.row, target.col), action, context)
+    if (!patch) continue
+    const { row, col, pattern } = patch
     const cell = sheet.cells[`${row}:${col}`] ?? createCell(row, col)
     cell.style = resolveSheetCellStyle(sheet, row, col, sheet.cells[`${row}:${col}`], styleContext)
     setSheetCellStyleProperties(cell, { numberFormat: pattern })
     if (!cell.formula || cell.value !== null) cell.display = formatSheetValue(cell.value, pattern, date1904, region) ?? cell.display
     sheet.cells[`${row}:${col}`] = cell
+    changed = true
   }
-  return patches.length > 0
+  return changed
 }
 
 const address = (row: number, col: number) => {
@@ -135,7 +164,7 @@ const address = (row: number, col: number) => {
   return `${letters}${row + 1}`
 }
 export function applySheetViewNumberFormatCommand(sheet: ExcelSheetView, ranges: readonly CellRange[], action: SheetNumberFormatAction, region = 'zh-CN', userId = 'local-user'): boolean {
-  const scope = actionRanges(ranges, action)
+  const scope = sheetNumberFormatActionRanges(ranges, action)
   if (!scope.length) return false
   assertEditable(sheet, scope, userId)
   const targets = [...positions(scope)].map(({ row, col }) => {

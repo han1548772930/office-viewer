@@ -24,6 +24,7 @@ import { getLatexFormula, latexFormulaRangeId, DOCUMENT_LATEX_RANGE_KIND } from 
 import { documentBodyLatexConfig, isDocumentBodyLatexRange } from './document-body-latex'
 import { documentImageToDrawing } from './document-image-body'
 import { documentImageAtom } from '../features/document/images/document-image-atom'
+import { OFFICE_OLE_DRAWING_TYPE, readOfficeOleOccurrence } from '../domain/office-ole-attachment'
 import { documentBookmarkMetadata } from '../features/document/model/document-bookmark-anchors'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets } from '../features/document/model/document-note-boundary'
 import { documentClipboardBoundaryTokenSource } from '../features/document/services/document-clipboard-token-source'
@@ -226,9 +227,12 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
         } else if (imageAtom) {
           append(T.customBlock)
           customBlocks.push({ ...sourceCustom, startIndex: from, blockId: imageAtom.imageId,
-            officeStudio: { ...bodyRecord(sourceCustom.officeStudio), version: 1, imageAtom: true } })
+            officeStudio: { ...bodyRecord(sourceCustom.officeStudio), version: 1, imageAtom: true, runId: run.id,
+              ...(run.metadata?.officeEmbeddedDocInline ? { metadata: { officeEmbeddedDocInline: cloneModel(run.metadata.officeEmbeddedDocInline) } } : {}) } })
           const drawing = documentImageToDrawing(imageAtom.image, cloneModel(bodyRecord(run.metadata?.univerBodyDrawingSource)))
-          registerDrawing(imageAtom.imageId, { ...drawing, drawingId: imageAtom.imageId, drawingType: 0 }, sourceCustom.blockId)
+          const ole = readOfficeOleOccurrence(run.metadata)
+          registerDrawing(imageAtom.imageId, { ...drawing, drawingId: imageAtom.imageId, drawingType: ole ? OFFICE_OLE_DRAWING_TYPE : 0,
+            ...(ole ? { oleAttachmentId: ole.attachmentId, oleFileName: ole.fileName, oleOnlineUnit: ole.onlineUnit } : {}) }, sourceCustom.blockId)
         } else if (note) {
           const raw = bodyRecord(run.metadata?.univerBodyNoteRangeSource)
           append('\uFFFC')

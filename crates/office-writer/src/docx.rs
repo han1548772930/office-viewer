@@ -268,6 +268,12 @@ struct WriteContext<'a> {
     embedding_anchors: Vec<String>,
     table_host_widths: HashMap<String,i64>,
     physical_watermarks: HashMap<String, Vec<watermark_writer::PhysicalEvent>>,
+    native_watermark_stories: story_writer::NativeWatermarkStories,
+    // Native-only paragraphs stay at their editable block/cell owner. The
+    // source planner never moves a table-cell decoration to the story root.
+    retained_story_boundaries: HashMap<String, (String, String, String)>,
+    retained_story_cells: HashMap<(String, String, String), String>,
+    retained_story_replacements: HashMap<String, (String, String)>,
     shapes: shape_writer::Plan,
 }
 
@@ -353,6 +359,7 @@ impl<'a> WriteContext<'a> {
     fn runs(&mut self, runs: &[Value]) -> Result<String, ExportError> {
         let mut result = String::new();
         for run in runs {
+            if let Some(object) = embedded_anchors::inline(self, run)? { result.push_str(&object); continue; }
             if let Some(shape) = shape_writer::run(self,run)? {result.push_str(&shape);continue;}
             if let Some(image) = shape_writer::image_run(self,run)? {result.push_str(&image);continue;}
             if let Some(chart) = shape_writer::chart_run(self,run)? {result.push_str(&chart);continue;}
@@ -774,8 +781,17 @@ impl<'a> WriteContext<'a> {
             if available.is_some() && get(block, "type").as_str() == Some("sectionBreak") {
                 return Err(ExportError::invalid("DOCX section breaks cannot be written inside a table cell"));
             }
-            if get(block, "type").as_str() == Some("table") { table_writer::write(self, block, available) }
-            else { self.block(block) }
+            let retained = get(block,"id").as_str().and_then(|id| self.retained_story_replacements.remove(id));
+            let mut contents = if let Some((owner, xml)) = retained {
+                if owner != self.relationship_owner { return Err(ExportError::invalid("原生水印保留节点的内容区归属已改变。")); }
+                xml
+            } else if get(block, "type").as_str() == Some("table") { table_writer::write(self, block, available)? }
+            else { self.block(block)? };
+            if let Some((owner, before, after)) = get(block,"id").as_str().and_then(|id| self.retained_story_boundaries.remove(id)) {
+                if owner != self.relationship_owner { return Err(ExportError::invalid("原生水印保留段落的内容区归属已改变。")); }
+                contents = format!("{before}{contents}{after}");
+            }
+            Ok::<_, ExportError>(contents)
         }).collect::<Result<Vec<_>, _>>()?;
         control_pictures::merge_contents(blocks, &mut contents, &self.controls_by_block)?;
         control_writer::wrap_blocks(self, blocks, &contents)
@@ -797,7 +813,8 @@ impl<'a> WriteContext<'a> {
                         xml_text(&format!("[Image: {alt}]"))
                     )
                 });
-                Ok(format!("<w:p>{contents}</w:p>"))
+                let watermark = watermark_writer::object_events(self, block)?;
+                Ok(format!("<w:p>{watermark}{contents}</w:p>"))
             }
             "divider" => Ok(self.paragraph(block, true)?),
             "pageBreak" => Ok("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>".to_owned()),
@@ -1685,6 +1702,10 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         embedding_anchors: Vec::new(),
         table_host_widths: prepared.table_host_widths,
         physical_watermarks: HashMap::new(),
+        native_watermark_stories: story_writer::NativeWatermarkStories::new(&model)?,
+        retained_story_boundaries: HashMap::new(),
+        retained_story_cells: HashMap::new(),
+        retained_story_replacements: HashMap::new(),
         shapes: shape_writer::Plan::new(&model)?,
     };
     custom_xml.write(&mut context)?;
@@ -1708,6 +1729,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     context.bookmarks = bookmark_writer::Plan::prepare(&model, blocks, &auxiliary, &notes)?;
     context.text_fields = TextFieldPlan::prepare_groups(&mut context, &block_groups)?;
     context.bookmarks.allocate(&mut context.sequences.next_bookmark)?;
+    watermarks.prepare_header_sources(&mut context)?;
     let has_text_fields = context.text_fields.has_fields;
     let has_different_odd_even =
         prepare_section_header_footers(&mut context, section_header_footers, get(&model, "sectionSetup"), get(&model, "noteSettings"), blocks, &geometry, &mut watermarks)?;
@@ -1796,7 +1818,6 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         .package
         .add_xml("word/document.xml", DOCUMENT_CONTENT_TYPE, document_xml)?;
     embedded_anchors::write(&mut context)?;
-    watermarks.write_source(&mut context)?;
     let has_story_fields = section_header_footers.as_object().is_some_and(|sections| sections.values().any(|s| s["pageFields"].as_array().is_some_and(|fields| !fields.is_empty())));
     let tab_default=get(get(get(&model,"metadata"),"source"),"defaultTabStopTwips");
     let tab_settings=if tab_default.is_null(){String::new()}else{
@@ -1804,13 +1825,14 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         format!("<w:defaultTabStop w:val=\"{value}\"/>")
     };
     let has_sequence_fields = context.sequences.paragraphs.values().any(|paragraph| paragraph.sequence) || !context.preserved_markers.paragraphs.is_empty();
-    if has_different_odd_even || has_story_fields || has_text_fields || has_sequence_fields || !notes.footnotes.is_empty() || !notes.endnotes.is_empty() || !get(&model, "noteSettings").is_null() || !tab_settings.is_empty() {
+    if has_different_odd_even || has_story_fields || has_text_fields || has_sequence_fields || watermarks.has_conditional_headers() || !notes.footnotes.is_empty() || !notes.endnotes.is_empty() || !get(&model, "noteSettings").is_null() || !tab_settings.is_empty() {
         let notes_settings = note_writer::document_properties(get(&model, "noteSettings"), &notes)?;
         context
             .package
             .add_xml("word/settings.xml", SETTINGS_CONTENT_TYPE, settings_xml(has_different_odd_even, &format!("{notes_settings}{tab_settings}")))?;
         context.relationship(REL_SETTINGS, "settings.xml", false)?;
     }
+    watermarks.write_source(&mut context)?;
     // Package global resources after body, tables, stories, notes and comments
     // have all had the opportunity to import their native dependency closures.
     let numbering_xml = context.source_styles.numbering_xml(context.package)?;
@@ -1825,6 +1847,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         context.relationship(REL_THEME, "theme/theme1.xml", false)?;
     }
     shape_writer::finish(&mut context)?;
+    watermarks.finish_page_flow(&mut context)?;
     Ok(context.warnings)
 }
 

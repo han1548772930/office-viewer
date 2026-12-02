@@ -189,10 +189,10 @@ fn specification(context: &Context<'_>, chart: &ChartInput, field: usize, style_
     let style: Series = style::overlay(Some(&inherited), specific)?;
     let kind = if chart.chart_type == "combination" {
         match native_chart_kind(style.kind.as_deref().unwrap_or("column"))
-            .filter(|kind| matches!(kind.plot, "barChart" | "lineChart" | "areaChart")) {
+            .filter(|kind| matches!(kind.plot, "barChart" | "bar3DChart" | "lineChart" | "line3DChart" | "areaChart" | "area3DChart" | "scatterChart")) {
             Some(kind) => kind,
             None if !validate => native,
-            None => return Err(ExportError::invalid("combination series requires column, line or area type")),
+            None => return Err(ExportError::invalid("combination series requires a native Cartesian plot type")),
         }
     } else { native };
     let secondary = style.right_axis.unwrap_or(false);
@@ -251,10 +251,8 @@ fn resolve_specifications(context: &Context<'_>, chart: &ChartInput, validate_ac
         if !selected_fields.insert(field) { return Err(ExportError::invalid("chart source roles must use distinct value fields")); }
         let visible = |field: usize| chart.native_bindings.as_ref().and_then(|bindings| bindings.visible_fields.as_ref())
             .is_none_or(|visible| visible.contains(&field));
-        let x_field = (chart.chart_type == "scatter").then(|| chart.series_to_category.get(&field)
-            .and_then(|fields| fields.first()).copied().unwrap_or(chart.category_field));
         if validate_active && (chart.native_bindings.as_ref().is_some_and(|bindings| bindings.empty)
-            || !visible(field) || x_field.is_some_and(|field| !visible(field))) { continue; }
+            || !visible(field)) { continue; }
         // HLC and OHLC are a single logical series keyed by closeIndex in the
         // workbench. Native vectors keep their own formula field identities.
         let style_field = stock.as_ref().map_or(field, |stock| stock.close_index);
@@ -275,8 +273,10 @@ fn resolve_specifications(context: &Context<'_>, chart: &ChartInput, validate_ac
             out.push(specification(context, chart, field, style_field, native, bubble.as_ref(), None, Some(name), &named, validate_active)?);
         }
     }
-    for field in chart.series_to_category.keys() {
-        if chart.chart_type != "scatter" || !selected_fields.contains(field) { return Err(ExportError::invalid("scatter X mapping references an unselected series")); }
+    for (field, categories) in &chart.series_to_category {
+        if !selected_fields.contains(field) || categories.is_empty() { return Err(ExportError::invalid("category mapping references an unselected series")); }
+        let mut seen = BTreeSet::new();
+        for category in categories { context.coordinates(chart, *category, None)?; if !seen.insert(*category) { return Err(ExportError::invalid("category mapping contains duplicate fields")); } }
     }
     if let Some(bindings) = &chart.native_bindings {
         if bindings.empty { return Ok(Vec::new()); }

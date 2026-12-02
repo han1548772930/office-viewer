@@ -10,6 +10,7 @@ import type { ChartData } from './chart-engine'
 import type { ChartComputedStatistics } from './chart-derived'
 import { supportsChartErrorDirection, supportsChartStatistics } from './chart-catalog'
 import { chartNumber } from './chart-data'
+import { chartStatisticMatches } from './chart-native-series-types.ts'
 import { chartBoxplotStatisticOptions } from './chart-boxplot-options'
 import { validateChartOptions } from './chart-options'
 import { validateChartNamedSeriesBindings } from './chart-series-selector'
@@ -124,16 +125,17 @@ function* chartStatisticsTaskSteps(data: ChartData, chart: ChartRenderInput, con
   for (const [slot, config] of (chart.options?.trendlines ?? []).entries()) {
     for (let position = 0; position < data.series.length; position++) {
       if (++work % CHART_PREPARATION_CHUNK === 0) yield
-      if (data.series[position]!.field !== config.seriesIndex || !supportsChartStatistics(chart, config.seriesIndex, position, data.series[position]!.sourceName ?? data.series[position]!.name)) continue
+      if (!chartStatisticMatches(config, data.series[position]!) || !supportsChartStatistics(chart, config.seriesIndex, position, data.series[position]!.sourceName ?? data.series[position]!.name)) continue
       addJob({ kind: 'trendline', seriesIndex: addSeries(position), slot,
         type: config.type, ...(config.order === undefined ? {} : { order: config.order }), ...(config.period === undefined ? {} : { period: config.period }) })
     }
   }
   for (const [slot, config] of (chart.options?.errorBars ?? []).entries()) {
-    if (!supportsChartErrorDirection(chart, config.direction)) continue
     for (let position = 0; position < data.series.length; position++) {
       if (++work % CHART_PREPARATION_CHUNK === 0) yield
-      if (data.series[position]!.field !== config.seriesIndex || !supportsChartStatistics(chart, config.seriesIndex, position, data.series[position]!.sourceName ?? data.series[position]!.name)) continue
+      const input = data.series[position]!, name = input.sourceName ?? input.name
+      if (!chartStatisticMatches(config, input) || !supportsChartStatistics(chart, config.seriesIndex, position, name)
+        || !supportsChartErrorDirection(chart, config.direction, config.seriesIndex, position, name)) continue
       addJob({ kind: 'errorBars', seriesIndex: addSeries(position), slot, direction: config.direction, type: config.type, valueType: config.valueType,
         ...(config.value === undefined ? {} : { value: config.value }), ...(config.valueType !== 'cust' ? {} : {
           ...(config.type === 'minus' ? {} : { plusColumn: addCustom(config.plusIndex) }),

@@ -7,6 +7,7 @@ import type { DocumentViewport } from '../rendering/document-scene'
 import { sceneOffset } from '../rendering/document-scene'
 import { SheetWatermarkRenderCache } from '../../sheet-watermark/sheet-watermark-raster'
 import { documentWatermarkRulesForPage } from './document-watermark'
+import { documentWatermarkForPage } from './document-watermark-placement'
 
 export interface DocumentPageWatermarkSource { id: string; layer: DocumentWatermarkRule['layer']; source: CanvasImageSource; sourceVersion: number }
 export type DocumentPageWatermarkSources = ReadonlyMap<number, readonly DocumentPageWatermarkSource[]>
@@ -34,8 +35,8 @@ export class DocumentWatermarkPageCache {
     for (const page of layout.pages) {
       const left = offset.x + page.x * scale, top = offset.y + page.y * scale
       if (left + page.width * scale < -20 || top + page.height * scale < -20 || left > viewport.width + 20 || top > viewport.height + 20) continue
-      for (const rule of documentWatermarkRulesForPage(model, page, permission)) {
-        const key = `${rule.id}/${page.width}/${page.height}`
+      for (const rule of documentWatermarkRulesForPage(model, page, permission, layout.pages)) {
+        const key = `${rule.id}/${page.width}/${page.height}${rule.placement ? '/' + page.index : ''}`
         plans.push({ page, rule, key }); dimensions.set(key, page)
       }
     }
@@ -53,9 +54,9 @@ export class DocumentWatermarkPageCache {
           signature: '', error: '', width: page.width, height: page.height }
         entry = created; this.entries.set(key, entry)
       }
-      if (fresh || refreshModels) {
-        const rule = plans.find(plan => plan.key === key)!.rule, signature = JSON.stringify([rule.watermark, user])
-        if (signature !== entry.signature) { entry.signature = signature; entry.error = ''; entry.cache.sync(rule.watermark, user) }
+      if (fresh || refreshModels || plans.some(plan => plan.key === key && plan.rule.placement)) {
+        const rule = plans.find(plan => plan.key === key)!.rule, watermark = documentWatermarkForPage(model, rule, page, layout), signature = JSON.stringify([watermark, user])
+        if (signature !== entry.signature) { entry.signature = signature; entry.error = ''; entry.cache.sync(watermark, user) }
       }
     }
     this.failed([...this.entries.values()].find(entry => entry.error)?.error ?? '')

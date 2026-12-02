@@ -69,6 +69,9 @@ pub(crate) struct ContentTypes { defaults: BTreeMap<String, String>, overrides: 
 impl ContentTypes {
     pub(crate) fn read(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames) -> Result<Self, String> {
         let (xml, _, _) = contract::decode_xml(&required_bytes(archive, names, "[Content_Types].xml")?)?;
+        Self::from_xml(&xml)
+    }
+    pub(crate) fn from_xml(xml: &str) -> Result<Self, String> {
         let root = chart_xml::parse(&xml)?;
         if root.name != "Types" || root.namespace.as_deref() != Some(CONTENT_TYPES_NAMESPACE) {
             return Err("DOCX_CUSTOM_XML_INVALID_PACKAGE: invalid content-types root".into());

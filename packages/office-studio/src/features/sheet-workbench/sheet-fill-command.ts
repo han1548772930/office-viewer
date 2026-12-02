@@ -1,8 +1,9 @@
 import type { CellRange } from '../../domain/model.ts'
 import { assertSheetCommandRanges } from './sheet-range-command.ts'
 import type { SheetFillApplyType } from './sheet-fill.ts'
+import { sheetRangeAsyncOptions, type SheetRangeAsyncOptions } from './sheet-range-worker-plan.ts'
 
-export interface SheetFillCommandInput {
+export interface SheetFillCommandInput extends SheetRangeAsyncOptions {
   unitId?: string
   sheetId?: string
   subUnitId?: string
@@ -53,6 +54,7 @@ export function sheetFillApplyType(value: unknown): SheetFillApplyType | undefin
 export function parseSheetFillCommandInput(value: unknown): SheetFillCommandInput {
   if (value === undefined) return {}
   const data = record(value, '填充参数'), result: SheetFillCommandInput = {
+    ...sheetRangeAsyncOptions(data),
     unitId: identifier(data.unitId, '工作簿标识'), sheetId: identifier(data.sheetId, '工作表标识'),
     subUnitId: identifier(data.subUnitId, '工作表标识'), sessionId: identifier(data.sessionId, '填充会话标识'),
     applyType: sheetFillApplyType(data.applyType ?? data.type),

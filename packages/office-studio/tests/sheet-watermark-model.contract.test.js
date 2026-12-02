@@ -8,6 +8,7 @@ import { prepareSheetWatermarkImage } from '../src/features/sheet-watermark/shee
 import { sheetImageResourceFromDataUrl } from '../src/features/sheet-images/sheet-image-source.ts'
 import { sheetImagePng } from './fixtures/sheet-image-fixture.js'
 import { createSheetWatermarkEditorDraft, sheetWatermarkEditorValue } from '../src/features/sheet-watermark/sheet-watermark-editor-draft.ts'
+import { sheetWatermarkAuthorFingerprint } from '../src/features/sheet-watermark/sheet-watermark-export.ts'
 
 // Deferred model/DTO/IO drafts. No production module, test runner, dev server or browser was executed for this batch.
 const text = patch => createSheetWatermark('text', { content: 'Confidential', ...patch })
@@ -54,8 +55,36 @@ test('unchanged dialogs do not persist temporary default controls, while edited 
 test('unknown schema/profile/config fields and missing active profiles reject', () => {
   const model = text()
   for (const source of [{ ...model, version: 2 }, { ...model, unknown: true }, { ...model, type: 'video' }, { ...model, config: {} },
-    { ...model, config: { ...model.config, video: {} } }, { ...model, config: { text: { ...model.config.text, fontFamily: 'Other' } } }]) {
+    { ...model, config: { ...model.config, video: {} } }, { ...model, config: { text: { ...model.config.text, fontFamilies: ['Other'] } } }]) {
     assert.throws(() => normalizeSheetWatermark(source), /SHEET_WATERMARK_INVALID/)
+  }
+})
+
+test('image crop, stretched fill, tile and shape flips detach and survive JSON while each changes preparation identity', () => {
+  const base = createSheetWatermark('image', { url: 'https://example.test/native.png', width: 30, height: 20, maintainAspectRatio: false })
+  const fingerprint = sheetWatermarkAuthorFingerprint(base)
+  for (const patch of [{ flipX: true }, { flipY: true }, { crop: { left: .1, top: .25, right: .2, bottom: .25 } },
+    { fillRect: { left: -.25, top: 0, right: -.25, bottom: 0 } },
+    { tile: { offsetX: 2, offsetY: -1, scaleX: .1, scaleY: .125, align: 'br', flip: 'xy', dpi: 120 } }]) {
+    const source = createSheetWatermark('image', { ...base.config.image, ...patch }), reopened = normalizeSheetWatermark(JSON.parse(JSON.stringify(source)))
+    assert.deepEqual(reopened, source); assert.notEqual(sheetWatermarkAuthorFingerprint(source), fingerprint)
+    for (const key of ['crop', 'fillRect', 'tile']) if (source.config.image[key]) {
+      assert.notEqual(source.config.image[key], patch[key]); assert.notEqual(source.config.image[key], reopened.config.image[key])
+    }
+  }
+  assert.equal(Object.hasOwn(base.config.image, 'flipX'), false)
+  assert.equal(Object.hasOwn(base.config.image, 'crop'), false)
+})
+
+test('crop, fill and tile reject malformed geometry and conflicting modes before replacing an author', () => {
+  for (const patch of [{ flipX: 1 }, { flipY: null }, { crop: { left: .6, top: 0, right: .4, bottom: 0 } },
+    { crop: { left: 0, top: 0, right: 0 } }, { fillRect: { left: 0, top: 0, right: 0, bottom: 0, extra: true } },
+    { tile: { offsetX: 0, offsetY: 0, scaleX: 0, scaleY: 1, align: 'tl', flip: 'none' } },
+    { tile: { offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1, align: 'centre', flip: 'none' } },
+    { tile: { offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1, align: 'tl', flip: 'none', dpi: 0 } },
+    { fillRect: { left: 0, top: 0, right: 0, bottom: 0 }, tile: { offsetX: 0, offsetY: 0, scaleX: 1, scaleY: 1, align: 'tl', flip: 'xy' } }]) {
+    const before = structuredClone(patch)
+    assert.throws(() => createSheetWatermark('image', patch), /SHEET_WATERMARK_INVALID/); assert.deepEqual(patch, before)
   }
 })
 

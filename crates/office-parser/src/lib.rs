@@ -1,5 +1,6 @@
 mod model;
 mod parser;
+mod delimited;
 mod sheet_dimensions;
 mod sheet_dimension_sidecar;
 mod sheet_outline_sidecar;
@@ -9,6 +10,8 @@ mod sheet_formula_source;
 mod sheet_rich_links;
 #[cfg(test)]
 mod sheet_rich_link_roundtrip_tests;
+#[cfg(test)]
+mod sheet_font_script_roundtrip_tests;
 #[path = "sparkline_parts.rs"]
 mod xlsx_color_resources;
 mod xlsx_parts;
@@ -45,11 +48,16 @@ mod document_notes;
 mod document_comment_notes;
 mod document_bookmarks;
 mod document_embeds;
+mod document_native_embeds;
+mod document_media_budget;
+mod sheet_native_embeds;
+mod embedded_office_input;
 #[cfg(test)]
 mod office_embed_roundtrip_tests;
 mod document_story_owners;
 mod document_custom_xml;
 mod document_watermark;
+mod document_native_watermark;
 mod document_shapes;
 mod document_math;
 #[cfg(test)]

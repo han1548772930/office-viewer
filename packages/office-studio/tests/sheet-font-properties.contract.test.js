@@ -1,4 +1,5 @@
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
+import { sheetCellRichTextFontValue } from '../src/features/sheet-workbench/sheet-cell-rich-text-style.ts'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -396,4 +397,57 @@ test('font history and explicit Facade targets stay isolated while a second work
   assert.equal(studio.activeWorkbookId, first.getId())
   assert.equal(studio.editor.history.units[first.getId()].undo.length, 2)
   assert.equal(studio.editor.history.units[second.getId()].undo.length, 1)
+}))
+
+test('font-script Facade edits use one history entry and retain original values through public reopening', () => withStudio((studio, api) => {
+  const book = api.getActiveWorkbook(), target = book.getActiveSheet().getRange('A1:A3')
+  const before = [0, 1, 2].map(row => studio.getWorkbookModel(book.getId()).sheets[0].cells[`${row}:0`].value)
+  assert.equal(target.setFontScript('superscript'), target); assert.equal(target.getFontScript(), 'superscript')
+  assert.equal(studio.editor.history.units[book.getId()].undo.length, 1)
+  const saved = book.savePublicSnapshot(), reopened = api.createWorkbook({ ...saved, id: 'font-script-public-reopen' })
+  const restored = studio.getWorkbookModel(reopened.getId()).sheets[0]
+  assert.deepEqual([0, 1, 2].map(row => restored.cells[`${row}:0`].style.font.script), ['superscript', 'superscript', 'superscript'])
+  assert.deepEqual([0, 1, 2].map(row => restored.cells[`${row}:0`].value), before)
+  assert.equal(restored.cells['1:0'].formula, '=1/4')
+  book.undo(); assert.equal(target.getFontScript(), 'baseline'); book.redo(); assert.equal(target.getFontScript(), 'superscript')
+  target.setFontScript(null); assert.equal(target.getFontScript(), 'baseline')
+  assert.equal(studio.editor.history.units[book.getId()].undo.length, 2)
+}))
+
+test('precise font-script API styling keeps unselected text and supports undo and public rich reopening', () => {
+  const workbook = createBlankWorkbook(); workbook.id = 'font-script-rich-api'; workbook.calculationMode = 'manual'
+  workbook.sheets[0].cells['0:0'] = createCell(0, 0, 'H2O')
+  return withStudio((studio, api) => {
+    const book = api.getActiveWorkbook(), target = book.getActiveSheet().getRange('A1')
+    target.setRichTextStyle(1, 2, { script: 'subscript' })
+    const runs = studio.getWorkbookModel(book.getId()).sheets[0].cells['0:0'].richText
+    assert.deepEqual(runs.map(run => run.text), ['H', '2', 'O']); assert.equal(runs[1].font.script, 'subscript')
+    assert.equal(studio.editor.history.units[book.getId()].undo.length, 1)
+    book.undo(); assert.equal(studio.getWorkbookModel(book.getId()).sheets[0].cells['0:0'].richText, undefined)
+    book.redo()
+    const reopened = api.createWorkbook({ ...book.savePublicSnapshot(), id: 'font-script-rich-reopened' })
+    const cell = studio.getWorkbookModel(reopened.getId()).sheets[0].cells['0:0']
+    assert.equal(cell.value, 'H2O'); assert.equal(sheetCellRichTextFontValue(toExcelWorkbookView(studio.getWorkbookModel(reopened.getId())).sheets[0].cells.A1.richText[1], 'script'), 'subscript')
+  }, workbook)
+})
+
+test('fixed range subscript and superscript IDs cannot format a whole-cell selection without an editor session', () => withStudio((studio, api) => {
+  const book = api.getActiveWorkbook(); book.getActiveSheet().getRange('A1:A3').activate()
+  const before = structuredClone(studio.getWorkbookModel(book.getId()))
+  for (const id of ['sheet.command.set-range-subscript', 'sheet.command.set-range-superscript']) {
+    assert.equal(studio.executeCommandSync(id), false)
+    assert.equal(studio.executeCommandSync(id, { value: true }), false)
+  }
+  assert.deepEqual(studio.getWorkbookModel(book.getId()), before)
+  assert.equal(studio.editor.history.units[book.getId()]?.undo.length ?? 0, 0)
+}))
+
+test('font-script command cancellation preserves content and produces no successful formatting event', () => withStudio((studio, api) => {
+  const book = api.getActiveWorkbook(), target = book.getActiveSheet().getRange('A1:A3')
+  const before = structuredClone(studio.getWorkbookModel(book.getId())), events = []
+  studio.events.addEvent('CommandExecuted', event => events.push(event.id))
+  studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'sheet.command.set-font-script') event.cancel = true })
+  assert.doesNotThrow(() => target.setFontScript('subscript'))
+  assert.deepEqual(studio.getWorkbookModel(book.getId()), before); assert.deepEqual(events, [])
+  assert.equal(studio.editor.history.units[book.getId()]?.undo.length ?? 0, 0)
 }))

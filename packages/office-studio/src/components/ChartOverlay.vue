@@ -2,6 +2,7 @@
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Spin, Tooltip, theme } from 'antdv-next'
 import type { OfficeStudio } from '../api/office-studio'
+import type { ChartThemeRegistry } from '../features/charts/chart-theme-registry'
 import type { SheetDrawingCommandInput } from '../api/sheet-drawing-commands.ts'
 import { FOffice } from '../api/facade'
 import type { ChartModel, ChartPlotAreaOptions } from '../domain/model'
@@ -53,6 +54,7 @@ const props = withDefaults(defineProps<{
   headerHeight?: number
   computedStatistics?: Readonly<Record<string, ChartComputedStatistics>>
   studio?: OfficeStudio
+  chartThemes?: ChartThemeRegistry
   active?: boolean
   restoreFocusAllowed?: boolean
   readOnly?: boolean
@@ -253,14 +255,17 @@ const displayCharts = computed<ChartDisplay[]>(() => sheetCharts.value.map((char
   return { chart, position, size, drawingGeometry: draft?.drawingGeometry ?? chart.drawingGeometry }
 }))
 
-const chartTheme = computed(() => ({
+const chartTheme = computed(() => {
+  ;(props.chartThemes ?? props.studio?.chartThemes)?.revision.value
+  return {
   backgroundColor: token.value.colorBgContainer,
   textColor: token.value.colorText,
   axisColor: token.value.colorTextSecondary,
   splitLineColor: token.value.colorBorderSecondary,
   axisPointerLabelBackground: token.value.colorBgSpotlight,
   axisPointerLabelColor: token.value.colorTextLightSolid,
-}))
+  }
+})
 const overlayStyle = computed(() => ({
   '--chart-primary': token.value.colorPrimary,
   '--chart-focus-ring': token.value.colorPrimaryBgHover,
@@ -398,7 +403,8 @@ function renderCommands(reuseFrames = false): DrawCommand[] {
         if (titleDraft) options = mergeChartOptions(options, chartTitlePatch(titleDraft.value, titleDraft.kind).options)
         if (plotAreaDraft) options = mergeChartOptions(options, { plotArea: plotAreaDraft })
         const model = draft || titleDraft || plotAreaDraft ? { ...cloneChart(item.chart), position: { ...item.position }, size: { ...item.size }, options } : item.chart
-        frame = chartRenderer.render(item.chart.id, chartEChartsOption(workbook, model, chartTheme.value, computed), size, chartTheme.value)
+        const styled = (props.chartThemes ?? props.studio?.chartThemes)?.resolve(model, chartTheme.value) ?? { chart: model, theme: chartTheme.value }
+        frame = chartRenderer.render(item.chart.id, chartEChartsOption(workbook, styled.chart, styled.theme, computed), size, styled.theme)
       }
       frames[item.chart.id] = { version: frame.sourceVersion, width: frame.source.width, height: frame.source.height }
       commandIndexes.set(item.chart.id, commands.length)

@@ -53,6 +53,75 @@ async function select(input, start, end = start) {
 }
 const selection = input => input.evaluate(element => ({ start: element.selectionStart, end: element.selectionEnd }))
 
+async function scriptMenu(label) {
+  await button('sheet.menu.font-script').click()
+  await page.locator('.ribbon-command-menu:visible').getByRole('menuitem', { name: label, exact: true }).click()
+}
+
+test('cell script menu uses the common command and keeps Canvas, content, history and snapshot reopen', async () => {
+  await nameBox().fill('A1'); await nameBox().press('Enter')
+  const before = await snapshot(), canvas = page.locator('.canvas-surface canvas')
+  await canvas.evaluate(element => { element.dataset.scriptMount = 'original' })
+  await scriptMenu('上标')
+  const after = await snapshot(), cell = after.sheets[0].cells['0:0']
+  assert.equal(cell.style.font.script, 'superscript'); assert.equal(cell.value, before.sheets[0].cells['0:0'].value)
+  assert.equal(cell.style.font.size, before.sheets[0].cells['0:0'].style.font.size)
+  assert.equal(cell.richText.find(run => run.id === 'three').hyperlink, 'https://example.test')
+  assert.equal((await history()).undo, 1)
+  await expect(canvas).toHaveAttribute('data-script-mount', 'original'); await expect(grid()).toBeFocused()
+  await grid().press('Control+z'); assert.deepEqual((await snapshot()).sheets[0].cells['0:0'], before.sheets[0].cells['0:0'])
+  await grid().press('Control+y'); assert.deepEqual((await snapshot()).sheets[0].cells['0:0'], cell)
+  await page.evaluate(value => window.richInputFixture.reopen(value), after)
+  assert.deepEqual((await snapshot()).sheets[0].cells['0:0'], cell)
+})
+
+test('script formatting retains an emoji UTF-16 selection and commits one rich-text history record', async () => {
+  const input = await edit('D1'), before = await snapshot()
+  await select(input, 1, 3); const selected = await selection(input)
+  await scriptMenu('上标')
+  await expect(input).toBeFocused(); assert.deepEqual(await selection(input), selected)
+  assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
+  await input.press('Enter')
+  const saved = await snapshot(), cell = saved.sheets[0].cells['0:3']
+  assert.equal(cell.value, 'A🙂B')
+  assert.equal(cell.richText.filter(run => run.font?.script === 'superscript').map(run => run.text).join(''), '🙂')
+  assert.equal(cell.richText.find(run => run.text === '🙂').font.italic, true)
+  assert.equal((await history()).undo, 1)
+  await grid().press('Control+z'); assert.deepEqual((await snapshot()).sheets[0].cells['0:3'], before.sheets[0].cells['0:3'])
+  await grid().press('Control+y'); assert.deepEqual((await snapshot()).sheets[0].cells['0:3'], cell)
+})
+
+test('collapsed baseline typing overrides inherited cell superscript without changing its authored size', async () => {
+  await page.evaluate(() => window.richInputFixture.fontScript('superscript', 'D1'))
+  const input = await edit('D1'), before = await snapshot(), size = before.sheets[0].cells['0:3'].style.font.size
+  await select(input, 4); await scriptMenu('普通基线'); await input.pressSequentially('X')
+  assert.deepEqual(await snapshot(), before)
+  await input.press('Enter')
+  const cell = (await snapshot()).sheets[0].cells['0:3']
+  assert.equal(cell.value, 'A🙂BX'); assert.equal(cell.style.font.script, 'superscript'); assert.equal(cell.style.font.size, size)
+  assert.equal(cell.richText.filter(run => run.font?.script === 'baseline').map(run => run.text).join(''), 'X')
+  assert.equal((await history()).undo, 2); await expect(grid()).toBeFocused()
+})
+
+test('fixed editor-only script aliases reject nonediting and composing input, then format the retained draft', async () => {
+  const before = await snapshot()
+  for (const id of ['sheet.command.set-range-subscript', 'sheet.command.set-range-superscript']) {
+    assert.equal(await page.evaluate(value => window.richInputFixture.command(value), id), false)
+  }
+  assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
+  const input = await edit('D1'); await select(input, 1, 3)
+  await input.evaluate(element => element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
+  await page.getByTestId('workbench-ribbon').evaluate(element => element.__vueParentComponent.emit('execute', 'sheet.command.set-range-superscript'))
+  assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
+  await input.evaluate(element => element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })))
+  await select(input, 1, 3)
+  await page.getByTestId('workbench-ribbon').evaluate(element => element.__vueParentComponent.emit('execute', 'sheet.command.set-range-subscript'))
+  assert.deepEqual(await snapshot(), before)
+  await input.press('Enter')
+  assert.equal((await snapshot()).sheets[0].cells['0:3'].richText.filter(run => run.font?.script === 'subscript').map(run => run.text).join(''), '🙂')
+  assert.equal((await history()).undo, 1)
+})
+
 test('rapid plain-text input and unchanged native selection traffic keep the draft without exporting its journal', async () => {
   await edit('I2'); const before = await snapshot()
   await page.evaluate(() => window.richInputFixture.inputTraceReads(true))

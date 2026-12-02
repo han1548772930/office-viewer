@@ -27,7 +27,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function sourceFormat(value: unknown): void {
   if (!isRecord(value) || value.version !== 1 || typeof value.propertiesXml !== 'string'
     || !isRecord(value.namespaces) || Object.values(value.namespaces).some(namespace => typeof namespace !== 'string')
-    || value.paragraphStyleId !== undefined && typeof value.paragraphStyleId !== 'string') {
+    || value.paragraphStyleId !== undefined && typeof value.paragraphStyleId !== 'string'
+    || value.paragraphStyleName !== undefined && typeof value.paragraphStyleName !== 'string') {
     throw new TypeError('原生注释正文标记的文字格式来源无效。')
   }
 }

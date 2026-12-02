@@ -45,9 +45,9 @@ pub(super) fn write(
         "<ov:anchors xmlns:ov=\"{NAMESPACE}\">{}</ov:anchors>",
         anchors.concat()
     );
-    if text.len() > 16 * 1024 * 1024 {
+    if text.len() > office_io_common::office_embed::REGISTRY_BYTES {
         return Err(ExportError::invalid(
-            "Embedded worksheet registry exceeds 16 MiB.",
+            "Embedded worksheet registry exceeds 64 MiB.",
         ));
     }
     package.add_xml(

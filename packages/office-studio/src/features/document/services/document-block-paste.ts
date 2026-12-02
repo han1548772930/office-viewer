@@ -61,6 +61,7 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[], sha
   inspect(blocks, 0)
   documentTextFieldRanges({ blocks: [...blocks] })
   const copies = cloneModel([...blocks]), blockIds = new Map<string, string>(), paragraphs: DocumentBlock[] = []
+  const runIds = new Map<string, string>()
   const listIds = new Map<string, string>()
   const numberingIds = new Map<string, string>()
   const copiedNumberingId = (previous: string) => {
@@ -79,6 +80,7 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[], sha
       block.id = nextId
       block.runs = block.runs.map(run => {
         const atom = documentImageAtom(run),shape=documentShapeAtom(run),chart=documentChartAtom(run), copied = { ...run, id: documentId('run') }
+        runIds.set(run.id, copied.id)
         if (atom){const id=documentId('image');copiedImageIds.set(atom.imageId,id);setDocumentImageAtom(copied,id,cloneModel(atom.image))}
         if(shape)setDocumentShapeAtom(copied,shapeIds.get(shape.shapeId)!)
         if(chart)setDocumentChartAtom(copied,chartIds.get(chart.chartId)!)
@@ -133,6 +135,6 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[], sha
   prepareDocumentClipboardBookmarks(blocks, copies, blockIds, shapeContext?.destination)
   rebindDocumentClipboardBoundarySources(copies)
   if(shapeContext)copyDocumentShapeAuthors(shapeContext,copies,shapeIds,copiedImageIds,chartIds)
-  if (shapeContext) copyDocumentEmbeddedBlocks(copies, blockIds, shapeContext.source, shapeContext.destination, shapeContext.permission)
+  if (shapeContext) copyDocumentEmbeddedBlocks(copies, blockIds, shapeContext.source, shapeContext.destination, shapeContext.permission, runIds)
   return copies
 }

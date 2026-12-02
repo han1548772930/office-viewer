@@ -28,7 +28,8 @@ export function selectDocumentPrintPages(layout: DocumentLayout, settings: Docum
   return settings.reverse ? pages.reverse() : pages
 }
 export async function prepareDocumentPrint(input: DocumentModel, requested: DocumentPrintOptions = {}): Promise<PreparedDocumentPrint> {
-  const controller = new AbortController(), deadline = requested.deadline ?? performance.now() + 60_000
+  const controller = new AbortController(), deadline = requested.deadline ?? performance.now() + 60_000,
+    chartThemes = requested.chartThemes, themeRevision = chartThemes?.revision.value ?? 0
   const externalAbort = () => controller.abort()
   requested.signal?.addEventListener('abort', externalAbort, { once: true })
   if (requested.signal?.aborted) controller.abort()
@@ -36,8 +37,9 @@ export async function prepareDocumentPrint(input: DocumentModel, requested: Docu
   let disposed = false, residentBytes = 0, author: PreparedDocumentWatermarkRaster | undefined, instanceTile: SheetWatermarkRasterTile | undefined
   const images = new Map<string, HTMLImageElement>()
   let fontsRegistry: DocumentFontRegistry | undefined
-  const options: DocumentPrintOptions = { ...requested, deadline, signal: controller.signal,
-    isCurrent: () => !disposed && !requested.signal?.aborted && (requested.isCurrent?.() ?? true) }
+  const options: DocumentPrintOptions = { ...requested, chartThemes, deadline, signal: controller.signal,
+    isCurrent: () => !disposed && !requested.signal?.aborted && requested.chartThemes === chartThemes
+      && (chartThemes?.revision.value ?? 0) === themeRevision && (requested.isCurrent?.() ?? true) }
   const dispose = () => {
     if (disposed) return; disposed = true; controller.abort(); clearTimeout(timer); requested.signal?.removeEventListener('abort', externalAbort)
     for (const image of images.values()) image.src = ''; images.clear(); author?.dispose()
@@ -60,7 +62,7 @@ export async function prepareDocumentPrint(input: DocumentModel, requested: Docu
     const context = requested.permission ?? { documentId: model.id ?? '', userId: 'local-user' }
     assertDocumentPrintPages(model, layout, pages, context); await yieldDocumentPrint(options)
     const maximum = options.maxWorkingBytes ?? 256 * 1024 * 1024
-    const selectedIds = new Set(pages.flatMap(page => documentWatermarkRulesForPage(model, page).map(rule => rule.id)))
+    const selectedIds = new Set(pages.flatMap(page => documentWatermarkRulesForPage(model, page, undefined, layout.pages).map(rule => rule.id)))
     const selectedAuthor = model.watermark ? { version: 1 as const, rules: model.watermark.rules.filter(rule => selectedIds.has(rule.id)) } : undefined
     author = await prepareDocumentWatermarkRaster({ ...model, watermark: selectedAuthor }, { signal: options.signal, deadline, isCurrent: options.isCurrent,
       maxWorkingBytes: maximum, user: requested.user })

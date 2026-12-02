@@ -1,5 +1,6 @@
 import { assertSheetClipboardBytes, assertSheetClipboardSnapshot } from './sheet-clipboard-data.ts'
 import type { SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
+import { assertSheetRangeWork } from './sheet-range-execution.ts'
 
 /** These bounds protect the external JSON decoder, independently of measured task thresholds. */
 const MAX_JSON_DEPTH = 128
@@ -10,7 +11,8 @@ function assertPortableSnapshot(value: unknown): asserts value is SheetClipboard
   let visited = 0
   while (pending.length) {
     const current = pending.pop()!
-    if (++visited > MAX_JSON_VALUES || current.depth > MAX_JSON_DEPTH) throw new RangeError('剪贴板作者数据超出结构预算。')
+    assertSheetRangeWork(++visited, MAX_JSON_VALUES, '剪贴板作者数据超出结构预算。')
+    if (current.depth > MAX_JSON_DEPTH) throw new RangeError('剪贴板作者数据超过最大嵌套深度。')
     if (typeof current.value === 'number' && !Number.isFinite(current.value)) throw new TypeError('剪贴板作者数据包含非有限数值。')
     if (current.value !== null && typeof current.value === 'object') {
       for (const child of Object.values(current.value)) pending.push({ value: child, depth: current.depth + 1 })

@@ -1,6 +1,7 @@
 import type { SheetCellStylePatch } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { sheetBorderStyleNumber } from './sheet-cell-border.ts'
+import { sheetFontScriptPublicValue } from './sheet-font-script.ts'
 
 export interface SheetPublicColorStyle extends Record<string, unknown> { rgb?: string | null }
 export interface SheetPublicTextDecoration extends Record<string, unknown> { s: 0 | 1 }
@@ -9,6 +10,7 @@ export interface SheetPublicBorderStyle extends Record<string, unknown> { s?: nu
 export interface SheetPublicStyleData extends Record<string, unknown> {
   ff?: string
   fs?: number
+  va?: 1 | 2 | 3
   bl?: 0 | 1
   it?: 0 | 1
   ul?: SheetPublicTextDecoration
@@ -28,7 +30,7 @@ export type SheetApiStyleData = SheetCellStylePatch & SheetPublicStyleData
 
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const sourceObject = (value: unknown): Record<string, unknown> => object(value) ? cloneModel(value) : {}
-const shortKeys = ['ff', 'fs', 'bl', 'it', 'ul', 'st', 'cl', 'bg', 'ht', 'vt', 'tb', 'stf', 'tr', 'n', 'bd'] as const
+const shortKeys = ['ff', 'fs', 'va', 'bl', 'it', 'ul', 'st', 'cl', 'bg', 'ht', 'vt', 'tb', 'stf', 'tr', 'n', 'bd'] as const
 const borderNames: Readonly<Record<string, string>> = {
   top: 't', right: 'r', bottom: 'b', left: 'l', diagonalDown: 'tl_br', topLeftBottomCenter: 'tl_bc',
   topLeftMiddleRight: 'tl_mr', diagonalUp: 'bl_tr', middleLeftTopRight: 'ml_tr', bottomCenterTopRight: 'bc_tr',
@@ -62,9 +64,14 @@ function publicBorders(border: Record<string, unknown>, source: unknown): NonNul
 export function sheetStyleToPublicData(style: SheetCellStylePatch): SheetPublicStyleData {
   const source = sourceObject(style.metadata?.sourceStyle), result: SheetPublicStyleData = cloneModel(source)
   for (const key of shortKeys) delete result[key]
+  if (object(result.font)) {
+    delete result.font.script; delete result.font.va
+    if (!Object.keys(result.font).length) delete result.font
+  }
   const font = style.font
   if (font?.family !== undefined) result.ff = font.family
   if (font?.size !== undefined) result.fs = font.size
+  if (font?.script !== undefined) result.va = sheetFontScriptPublicValue(font.script)
   if (font?.bold !== undefined) result.bl = font.bold ? 1 : 0
   if (font?.italic !== undefined) result.it = font.italic ? 1 : 0
   if (font?.underline !== undefined) result.ul = { ...sourceObject(source.ul), s: font.underline ? 1 : 0 }

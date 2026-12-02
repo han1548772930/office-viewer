@@ -1,6 +1,11 @@
 import { createPinia } from 'pinia'
+import { ChartThemeRegistry } from '../features/charts/chart-theme-registry'
+import { executeSheetBorderFormatAsync } from './sheet-border-async-command.ts'
 import { createOfficeStudioContext, type OfficeStudioContextOptions } from './office-studio-context'
 import { registerOfficeEmbedCommands } from '../features/embedding/office-embed-commands'
+import { registerOfficeOleCommands } from '../features/attachments/office-ole-commands'
+import { disposeOfficeOleFor, type OfficeOleConfig } from '../features/attachments/office-ole-runtime'
+import { reconcileDocumentWatermarkPlacementSources } from '../features/document/watermark/document-watermark-placement'
 import { officeEmbedRuntimeFor, type OfficeEmbedResourceRefUnitProviderRegistration } from '../features/embedding/office-embed-runtime'
 import { prepareDocumentSnapshotInput, type DocumentSnapshotPreparationOptions } from '../features/document/services/document-snapshot-preparation'
 import type { Pinia } from 'pinia'
@@ -17,12 +22,21 @@ import '../domain/model';
 import { registerSparklineCommands } from '../features/sparkline/sparkline-command.ts'
 import { publishWorkbookSparklineChanges } from './sparkline-events.ts'
 import { registerPublicSparklineCommands } from './sparkline-public-commands.ts'
-import { applySheetFontFormatCommand, assertSheetFontFormatRanges, fontFormatActionForCommand, SHEET_FONT_FORMAT_COMMAND_IDS, sheetFontFormatCommandInput, sheetFontFormatInputRanges, type SheetFontFormatCommandParams } from '../features/sheet-workbench/sheet-font-format-command.ts'
+import { applySheetFontFormatCommand, assertSheetFontFormatRanges, fontFormatActionForCommand, SHEET_FONT_FORMAT_COMMAND_IDS, SHEET_FONT_SCRIPT_INLINE_COMMAND_IDS, sheetFontFormatCommandInput, sheetFontFormatInputRanges, type SheetFontFormatCommandParams } from '../features/sheet-workbench/sheet-font-format-command.ts'
+import { sheetFormatTaskLabel } from '../features/sheet-workbench/sheet-format-task.ts'
+import { FORMAT_SHEET_CELL_INPUT_OPERATION, type SheetCellInlineFontFormatResult } from '../features/sheet-workbench/sheet-cell-inline-format-command.ts'
 import { applySheetNumberFormatCommand, numberFormatActionForCommand, SHEET_NUMBER_FORMAT_ALIASES, SHEET_NUMBER_FORMAT_COMMANDS, type SheetNumberFormatCommandInput } from '../features/sheet-workbench/sheet-number-format-command.ts'
 import { applySheetLayoutFormatCommand, assertSheetLayoutFormatRanges, layoutFormatActionForCommand, SHEET_LAYOUT_FORMAT_COMMAND_IDS, sheetLayoutFormatInputRanges, type SheetLayoutFormatCommandInput } from '../features/sheet-workbench/sheet-layout-format-command.ts'
+import { executeSheetFormatAsync } from './sheet-format-async-command.ts'
+import { applySheetTextToNumberCommand, SHEET_TEXT_TO_NUMBER_COMMAND } from '../features/sheet-workbench/sheet-text-to-number-command.ts'
 import { applySheetBorderFormatCommand, borderFormatActionForCommand, createSheetBorderFormatState, SHEET_BORDER_FORMAT_COMMAND_IDS, sheetBorderFormatCommandInput, sheetBorderFormatInputRanges, type SheetBorderFormatCommandInput, type SheetBorderFormatState } from '../features/sheet-workbench/sheet-border-format-command.ts'
 import { SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND, setSheetCellHyperlink, removeSheetCellHyperlink, type SheetHyperlinkDraft, type RemoveSheetHyperlinkInput } from '../features/sheet-workbench/sheet-hyperlink.ts'
 import { equivalentModelData } from '../platform/commands/model-equivalence'
+import { workbookTaskLifecycle } from '../platform/commands/workbook-task-lifecycle.ts'
+import { withDeferredPivotRendering } from '../features/pivot/services/pivot-calculation-runtime.ts'
+import { invalidateStaleOwnedPivotReports, pendingPivotReports, prepareCandidatePivotReports } from '../features/pivot/services/pivot-computation.ts'
+import { commandPreparesWorkbook } from './workbook-preparation-commands.ts'
+import { clonePivotCommandInput, pivotCommandParts } from './pivot-command-runtime.ts'
 import { OPEN_FEATURE_SEARCH, TOGGLE_SHORTCUT_PANEL, type WorkbenchUiHost, type WorkbenchUiOperationHandler } from '../platform/ribbon/workbench-operations'
 import type { DocumentCommand } from '../features/document/commands/document-commands.ts'
 import { prepareDocumentStoryFieldRefresh, type DocumentStoryFieldRefreshPlan, type DocumentStoryFieldRefreshRequest } from '../features/document/services/document-story-fields.ts'
@@ -103,7 +117,7 @@ import { reconcileDocumentShapesAfterTextEdit, assertDocumentShapePlaceholders }
 import { reconcileDocumentChartsAfterTextEdit, documentChartPermissionTargets } from '../features/document/charts/document-chart-model.ts'
 import { SHEET_DRAWING_PROPERTIES_COMMAND } from './sheet-drawing-property-commands.ts'
 import { documentShapeMutationPermissionTargets, documentShapePermissionTargets } from '../features/document/shapes/document-shape-permissions.ts'
-import type { SlicerCommandContext } from './slicer-command-context.ts'
+import { slicerCommandContext, type SlicerCommandContext } from './slicer-command-context.ts'
 import { reconcileWorkbookDrawingStates } from '../features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
 import { refreshWorkbookCellStyles } from '../features/sheet-workbench/sheet-style-inheritance.ts'
 import { registerSheetClipboardCommands } from './sheet-clipboard-commands.ts'
@@ -164,6 +178,7 @@ import { refreshWorkbookAutoRowHeights } from '../features/sheet-workbench/sheet
 import type { SheetTextMeasure } from '../features/sheet-workbench/sheet-cell-text-layout.ts'
 import { measureSpreadsheetText } from '../rendering/spreadsheet/text-metrics.ts'
 import { registerSheetFormatPainterCommands } from './sheet-format-painter-commands.ts'
+import { OFFICE_EXPORT_COMMANDS, registerOfficeExportCommands, captureOfficeExportCommandTarget, officeExportCommandData } from './office-export-commands.ts'
 import { useSheetFormatPainterStore } from '../features/sheet-workbench/sheet-format-painter-store.ts'
 import { useSheetSelectionStore } from '../features/sheet-workbench/sheet-selection-store.ts'
 import { useSheetClipboardStore } from '../features/sheet-workbench/sheet-clipboard-store.ts'
@@ -236,12 +251,16 @@ import { CONFIGURE_SHEET_FILTER_COMMAND, configureFilterFromPanel, type Configur
 import { OfficeComputeClient } from '../compute/client.ts'
 import { ComputeError, normalizeComputeError } from '../compute/errors.ts'
 import { NumericIndexService } from '../features/sheet-compute/numeric-index-service.ts'
-import { assertChartReadPermission, ChartStatisticsService, type ChartAuthoringPlan, type ChartStatisticsServiceOptions } from '../features/charts/services/chart-statistics-service.ts'
+import { assertChartReadPermission, prepareChartReadPermissionGuard, ChartStatisticsService, type ChartAuthoringPlan, type ChartStatisticsServiceOptions } from '../features/charts/services/chart-statistics-service.ts'
+import { chartPreparationBudget } from '../features/charts/chart-compute-lifecycle.ts'
 import { translateFormulaReferences } from '../features/formula/formula-references.ts'
 import { registerSheetOutlineCommands } from './sheet-outline-commands.ts'
 import { validateSheetDataValidationChanges } from '../features/sheet-validation/validation-engine.ts'
 import { hasVolatileValidationSource, sheetValidationSourceReader } from '../features/sheet-validation/validation-value-read.ts'
-import { assertWorksheetProtectionChanges, canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection, removeSheetRangeProtectionRule, setSheetRangeProtectionRule, setWorksheetProtectionRule } from '../features/sheet-protection/range-protection.ts'
+import { assertRangeProtectionChanges, assertWorksheetProtectionChanges, canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection, removeSheetRangeProtectionRule, setSheetRangeProtectionRule, setWorksheetProtectionRule } from '../features/sheet-protection/range-protection.ts'
+import { assertWorkbookProtectionCapabilityChanges, sheetProtectionCommandContext, type SheetProtectionCommandTarget } from '../features/sheet-protection/sheet-protection-command-context'
+import { WORKBOOK_PROTECTION_PERMISSION_COMMAND, useWorkbookProtectionPermissions, workbookProtectionPermissionCommandInput,
+  workbookProtectionPermissionDefaults, workbookProtectionPermissionPatch, type WorkbookProtectionPermissions } from '../features/sheet-protection/workbook-protection-permissions'
 import { assertDocumentPermission, resolveDocumentPermission, permissionTargetsForRange, validateDocumentPermissionRules } from '../features/document/permissions/document-permissions.ts'
 import { registerDocumentContentControlCommands } from './document-content-control-commands'
 import { registerDocumentCustomXmlCommands } from './document-custom-xml-commands'
@@ -262,9 +281,11 @@ import { prepareDocumentCustomXmlCandidate } from '../features/document/services
 import { assertDocumentCustomXmlBindings, validateDocumentCustomXmlParts } from '../features/document/services/document-custom-xml-validation'
 
 export interface OfficeStudioOptions {
+  ole?: OfficeOleConfig
   embedding?: { resourceRefUnitProviderRegistrations?: readonly OfficeEmbedResourceRefUnitProviderRegistration[] }
   /** Host-authorized output capabilities for this studio's current user. */
   workbookOutputPermissions?: Record<string, Partial<WorkbookOutputPermissions>>
+  workbookProtectionPermissions?: Record<string, Partial<WorkbookProtectionPermissions>>
   /** Shared Sheets/Docs layer; fixed plugin user/text/image startup precedence. */
   watermark?: SheetWatermarkInstanceOptions
   locale?: string
@@ -300,6 +321,10 @@ export interface WorkbookCommitOptions {
   expectedHistoryGeneration?: number
   /** Runtime owner/cancellation context; excluded from history snapshots. */
   assertCurrent?: () => void
+  signal?: AbortSignal
+  timeoutMs?: number
+  onFormulaProgress?: (progress: ComputeProgress) => void
+  onPivotProgress?: (progress: ComputeProgress) => void
   /** Recent paste options or a continuous drawing move retain the first undo and publish the newest snapshot. */
   amend?: HistorySavepoint
   /** Receives the committed entry even if a settled listener immediately makes another edit. */
@@ -314,6 +339,8 @@ interface PreparedWorkbookChange {
   readonly candidate: WorkbookModel
   baseRevision: number
   assertCurrent(): void
+  readonly signal?: AbortSignal
+  remainingTimeoutMs(): number | undefined
   calculate(): Promise<void>
   cancelCalculation(error?: unknown): void
   publish(): boolean
@@ -337,6 +364,7 @@ export interface PreparedWorkbookCandidate {
 }
 
 export class OfficeStudio {
+  readonly oleOptions: OfficeOleConfig
   readonly regionalSettings: OfficeRegionalSettings
   readonly pinia: Pinia
   readonly editor: ReturnType<typeof useEditorStore>
@@ -346,6 +374,11 @@ export class OfficeStudio {
   private readonly instanceSheetWatermark: ReturnType<typeof useSheetWatermarkInstance>
   private readonly workbookOutputPermissions: ReturnType<typeof useWorkbookOutputPermissions>
   private readonly configuredWorkbookOutputPermissions: Map<string, Partial<WorkbookOutputPermissions>>
+  private readonly workbookProtectionPermissions: ReturnType<typeof useWorkbookProtectionPermissions>
+  private readonly configuredWorkbookProtectionPermissions: Map<string, Partial<WorkbookProtectionPermissions>>
+  private readonly protectionPermissionProviders = new Map<string, Set<() => WorkbookProtectionPermissions & { generation?: number }>>()
+  private readonly effectiveProtectionPermissions = shallowReactive(new Map<string, { signature: string; value: WorkbookProtectionPermissions; generation: number }>())
+  private protectionPermissionCounter = 0
   readonly sheetFill: ReturnType<typeof useSheetFillStore>
   readonly documentInput: ReturnType<typeof useDocumentInputStore>
   readonly documentCharacterPreferences: DocumentCharacterPreferencesStore
@@ -353,6 +386,7 @@ export class OfficeStudio {
   readonly events = new EventHub<ApiEventMap>()
   readonly numericIndexService: NumericIndexService
   readonly chartStatisticsService: ChartStatisticsService
+  readonly chartThemes = new ChartThemeRegistry()
   readonly slicerMemberQueryService: SlicerMemberQueryService
   private readonly localUserId: string
   private readonly localPermissionAdminUserId?: string
@@ -404,6 +438,7 @@ export class OfficeStudio {
   private readonly eventListenerErrors: ApiEventMap['EventListenerError'][] = []
 
   constructor(options: OfficeStudioOptions = {}) {
+    this.oleOptions = { ...options.ole }
     this.setInitialFormulaComputing(options.initialFormulaComputing ?? CalculationMode.WHEN_EMPTY)
     this.regionalSettings = new OfficeRegionalSettings(options.locale, options.region)
     this.pinia = createPinia()
@@ -416,6 +451,9 @@ export class OfficeStudio {
     this.workbookOutputPermissions = useWorkbookOutputPermissions(this.pinia)
     this.configuredWorkbookOutputPermissions = workbookOutputPermissionDefaults(options.workbookOutputPermissions ?? {})
     for (const [unitId, permissions] of this.configuredWorkbookOutputPermissions) this.workbookOutputPermissions.set(unitId, permissions)
+    this.workbookProtectionPermissions = useWorkbookProtectionPermissions(this.pinia)
+    this.configuredWorkbookProtectionPermissions = workbookProtectionPermissionDefaults(options.workbookProtectionPermissions ?? {})
+    for (const [unitId, permissions] of this.configuredWorkbookProtectionPermissions) this.workbookProtectionPermissions.set(unitId, permissions)
     this.sheetFill = useSheetFillStore(this.pinia)
     this.documentInput = useDocumentInputStore(this.pinia)
     this.documentCharacterPreferences = useDocumentCharacterPreferencesStore(this.pinia)
@@ -809,6 +847,7 @@ export class OfficeStudio {
     if (!this.workbookFormulaContextCurrent(context)) throw new ComputeError('COMPUTE_STALE_RESULT', '公式缓存的发布宿主已失效')
     const id = context.documentId, current = this.getWorkbookModel(id)!
     const result = copyWorkbookFormulaClock(candidate.workbook, cloneModel(candidate.workbook))
+    invalidateStaleOwnedPivotReports(source, result)
     if (result.id !== id) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式缓存的工作簿标识无效')
     this.refreshWorkbookDerivedState(result, source)
     result.activeSheetId = current.activeSheetId; result.modified = current.modified
@@ -876,7 +915,27 @@ export class OfficeStudio {
     for (const guard of this.contentReadGuards.get(unitId) ?? []) guard()
   }
   notifyContentReadPermissionChanged(unitId: string): void {
+    if (!this.disposed && this.getWorkbookModel(unitId)) this.getWorkbookProtectionPermissions(unitId)
     this.publishObserverEvent('ContentReadPermissionChanged', () => ({ unitId }))
+  }
+  registerProtectionPermissionProvider(unitId: string, provider: () => WorkbookProtectionPermissions & { generation?: number }): Disposable {
+    this.assertAlive()
+    if (!this.getWorkbookModel(unitId)) throw new Error(`Workbook not found: ${unitId}`)
+    const providers = this.protectionPermissionProviders.get(unitId) ?? new Set<() => WorkbookProtectionPermissions & { generation?: number }>()
+    // Each registration owns its entry, even when one host reuses a callback.
+    const read = () => provider()
+    providers.add(read); this.protectionPermissionProviders.set(unitId, providers)
+    try { this.notifyContentReadPermissionChanged(unitId) }
+    catch (error) {
+      providers.delete(read)
+      if (!providers.size && this.protectionPermissionProviders.get(unitId) === providers) this.protectionPermissionProviders.delete(unitId)
+      throw error
+    }
+    return { dispose: () => {
+      if (!providers.delete(read)) return
+      if (!providers.size && this.protectionPermissionProviders.get(unitId) === providers) this.protectionPermissionProviders.delete(unitId)
+      if (!this.disposed && this.getWorkbookModel(unitId)) this.notifyContentReadPermissionChanged(unitId)
+    } }
   }
   registerOutputPermissionGuard(unitId: string, guard: (action: 'export' | 'print') => void, copyGuard?: () => void): Disposable {
     this.assertAlive()
@@ -911,7 +970,7 @@ export class OfficeStudio {
       assertWorkbookConditionalFormatBudget(candidate.sheets)
       for (const sheet of candidate.sheets) if (!canViewWorksheetProtection(sheet, this.currentUserId)
         || !canViewProtectedRanges(sheet, [{ startRow: 0, endRow: 1_048_575, startCol: 0, endCol: 16_383 }], this.currentUserId)) throw new Error('同步快照包含当前用户不可查看的工作表或范围。')
-      if (expected.localHistory) { assertWorksheetProtectionChanges(before, candidate, this.currentUserId); this.assertChartHostChanges(before, candidate) }
+      if (expected.localHistory) { assertWorkbookProtectionCapabilityChanges(this, before, candidate); assertWorksheetProtectionChanges(before, candidate, this.currentUserId); assertRangeProtectionChanges(before, candidate, this.currentUserId); this.assertChartHostChanges(before, candidate) }
       candidate.modified = this.editor.history.isDirty(unitId)
       const publish = () => this.replaceWorkbookModel(unitId, candidate)
       if (this.editor.history.isApplying) publish(); else this.editor.history.publishDerived(unitId, publish)
@@ -1064,6 +1123,46 @@ export class OfficeStudio {
       if (configured) this.workbookOutputPermissions.set(unitId, configured)
     }
     return this.workbookOutputPermissions.snapshot(unitId)
+  }
+  getWorkbookProtectionPermissions(unitId: string): WorkbookProtectionPermissions {
+    this.assertAlive()
+    if (!this.getWorkbookModel(unitId)) throw new Error(`Workbook not found: ${unitId}`)
+    if (!this.workbookProtectionPermissions.generation(unitId)) {
+      this.workbookProtectionPermissions.ensure(unitId)
+      const configured = this.configuredWorkbookProtectionPermissions.get(unitId)
+      if (configured) this.workbookProtectionPermissions.set(unitId, configured)
+    }
+    const value = this.workbookProtectionPermissions.snapshot(unitId), signatures: unknown[] = [this.workbookProtectionPermissions.generation(unitId)]
+    for (const provider of this.protectionPermissionProviders.get(unitId) ?? []) {
+      const permissions = provider()
+      if (!permissions || typeof permissions.createProtect !== 'boolean' || typeof permissions.manageProtect !== 'boolean'
+        || permissions.generation !== undefined && (!Number.isSafeInteger(permissions.generation) || permissions.generation < 0)) throw new TypeError('保护权限提供方返回了无效能力。')
+      value.createProtect &&= permissions.createProtect; value.manageProtect &&= permissions.manageProtect
+      signatures.push(permissions.generation, permissions.createProtect, permissions.manageProtect)
+    }
+    const signature = JSON.stringify(signatures), previous = this.effectiveProtectionPermissions.get(unitId)
+    if (previous?.signature !== signature) this.effectiveProtectionPermissions.set(unitId, { signature, value, generation: ++this.protectionPermissionCounter })
+    return { ...value }
+  }
+  getWorkbookProtectionPermissionGeneration(unitId: string): number {
+    this.getWorkbookProtectionPermissions(unitId)
+    return this.effectiveProtectionPermissions.get(unitId)!.generation
+  }
+  setWorkbookProtectionPermissions(unitId: string, permissions: Partial<WorkbookProtectionPermissions>): boolean {
+    return this.executeCommandSync(WORKBOOK_PROTECTION_PERMISSION_COMMAND, { unitId, permissions: workbookProtectionPermissionPatch(permissions),
+      expectedGeneration: this.getWorkbookProtectionPermissionGeneration(unitId) })
+  }
+  assertCanCreateProtection(unitId: string, sheetId?: string): void {
+    if (this.protectionPermissionProviders.has(unitId)) this.assertContentReadAllowed(unitId)
+    else this.assertContentWriteAllowed(unitId)
+    if (!this.getWorkbookProtectionPermissions(unitId).createProtect) throw new Error('当前用户没有新建保护规则的权限。')
+    if (sheetId) this.assertCanViewWorksheet(unitId, sheetId)
+  }
+  assertCanManageProtection(unitId: string, sheetId?: string): void {
+    if (this.protectionPermissionProviders.has(unitId)) this.assertContentReadAllowed(unitId)
+    else this.assertContentWriteAllowed(unitId)
+    if (!this.getWorkbookProtectionPermissions(unitId).manageProtect) throw new Error('当前用户没有管理保护规则的权限。')
+    if (sheetId) this.assertCanViewWorksheet(unitId, sheetId)
   }
   getWorkbookOutputPermissionGeneration(unitId: string): number {
     this.getWorkbookOutputPermissions(unitId)
@@ -1434,39 +1533,65 @@ export class OfficeStudio {
     return this.prepareWorkbookChange(id, label, undefined, options, candidate)?.publish() ?? false
   }
 
+  /** Prepare formula and report dependencies before publishing one history entry. */
+  async commitWorkbookAsync(id: string, label: string, update: (draft: WorkbookModel) => void,
+    options: boolean | WorkbookCommitOptions = false): Promise<boolean> {
+    const plan = this.prepareWorkbookChange(id, label, update, options, undefined, true)
+    if (!plan) return false
+    try { await plan.calculate(); return plan.publish() }
+    catch (error) { plan.cancelCalculation(error); throw error }
+    finally { plan.cancelCalculation() }
+  }
+
   async commitChartChange(id: string, label: string, chartId: string, update: (draft: WorkbookModel) => void,
-    authoring: ChartAuthoringPlan, assertHostCurrent?: () => void, options: boolean | WorkbookCommitOptions = false): Promise<boolean> {
+    authoring: ChartAuthoringPlan, assertHostCurrent?: () => void, options: boolean | WorkbookCommitOptions = false,
+    retainedReadBytes = 0): Promise<boolean> {
+    if (!Number.isSafeInteger(retainedReadBytes) || retainedReadBytes < 0) throw new TypeError('图表来源保留内存预算无效。')
     this.assertAlive()
     this.assertContentUnitIdentity('workbook', id)
     const userId = this.currentUserId, savepoint = this.editor.history.captureSavepoint(id)
     // Prepare source-free configuration and the normal formula/filter candidate
     // first. No chart source arrays are allocated by this synchronous mutator.
-    const plan = this.prepareWorkbookChange(id, label, update, options)
+    const plan = this.prepareWorkbookChange(id, label, update, options, undefined, true)
     if (!plan) return false
     try {
     await plan.calculate()
     const seed = requireChart(plan.candidate, chartId)
-    const assertCurrent = (): void => {
+    const captured = this.getWorkbookModel(id)!, previous = captured.charts?.find(chart => chart.id === chartId)
+    const assertOwner = (): void => {
+      plan.assertCurrent()
       this.assertAlive()
       assertHostCurrent?.()
       const current = this.getWorkbookModel(id), latestSavepoint = this.editor.history.captureSavepoint(id)
-      if (!current || this.currentUserId !== userId || this.getWorkbookRevision(id) !== plan.baseRevision
+      if (!current || current !== captured || this.currentUserId !== userId || this.getWorkbookRevision(id) !== plan.baseRevision
+        || previous && current.charts?.find(chart => chart.id === chartId) !== previous
         || latestSavepoint.revision !== savepoint.revision || latestSavepoint.generation !== savepoint.generation) {
         throw new ComputeError('COMPUTE_STALE_RESULT', '图表准备期间工作簿、用户或内容历史已更新')
       }
       this.assertCanEditWorksheet(id, seed.sheetId)
-      const previous = current.charts?.find(chart => chart.id === chartId)
-      if (previous) assertChartReadPermission(current, previous, userId)
-      // Existing sources use their live permissions. Newly imported sheets and
-      // reports must be checked in the detached, fully bound candidate.
-      const permissionWorkbook: WorkbookModel = { ...plan.candidate,
-        sheets: plan.candidate.sheets.map(sheet => current.sheets.find(live => live.id === sheet.id) ?? sheet) }
-      assertChartReadPermission(permissionWorkbook, seed, userId)
-      assertChartReadPermission(plan.candidate, seed, userId)
+    }
+    const guardContext = { signal: plan.signal, assertCurrent: assertOwner }
+    const previousGuard = previous ? await prepareChartReadPermissionGuard(captured, previous, userId, guardContext) : undefined
+    const retainedPermissionBytes = retainedReadBytes + (previousGuard?.estimatedBytes ?? 0) + plan.candidate.sheets.length * 256
+    const memoryBudgetBytes = chartPreparationBudget({}) - retainedPermissionBytes
+    if (memoryBudgetBytes <= 0) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '图表权限来源占用了候选准备预算。')
+    const seedGuard = await prepareChartReadPermissionGuard(plan.candidate, seed, userId, { ...guardContext, memoryBudgetBytes })
+    // Reference formulas and source values belong to the candidate; existing
+    // worksheet/range permissions are always refreshed from the live owner.
+    const permissionWorkbook: WorkbookModel = { ...plan.candidate, sheets: plan.candidate.sheets.map(sheet => ({ ...sheet })) }
+    const assertCurrent = (): void => {
+      assertOwner(); previousGuard?.assertAllowed(); seedGuard.assertAllowed()
+      for (const sheet of permissionWorkbook.sheets) {
+        const live = captured.sheets.find(owner => owner.id === sheet.id)
+        if (live) { sheet.worksheetProtection = live.worksheetProtection; sheet.rangeProtectionRules = live.rangeProtectionRules }
+      }
+      assertChartReadPermission(permissionWorkbook, seed, userId, seedGuard.nativeSourceTrace)
     }
     assertCurrent()
     const chart = await this.chartStatisticsService.requestAuthoredCandidate(plan.candidate, seed,
-      { documentId: id, modelRevision: plan.baseRevision, userId, priority: 'interactive', assertCurrent }, authoring).promise
+      { documentId: id, modelRevision: plan.baseRevision, userId, priority: 'interactive', assertCurrent,
+        signal: plan.signal, timeoutMs: plan.remainingTimeoutMs(), memoryBudgetBytes,
+        nativeSourceTrace: seedGuard.nativeSourceTrace }, authoring).promise
     assertCurrent()
     // Check complete content equivalence once at publication, rather than
     // serializing the whole workbook at each cooperative preparation boundary.
@@ -1483,14 +1608,15 @@ export class OfficeStudio {
   }
 
   async commitWorkbookWithValidation(id: string, label: string, update: (draft: WorkbookModel) => void,
-    validate: (candidate: WorkbookModel, context: { baseRevision: number; assertCurrent(): void }) => Promise<void>,
+    validate: (candidate: WorkbookModel, context: { baseRevision: number; assertCurrent(): void; signal?: AbortSignal; timeoutMs?: number }) => Promise<void>,
     options: boolean | WorkbookCommitOptions = false): Promise<boolean> {
-    const plan = this.prepareWorkbookChange(id, label, update, options)
+    const plan = this.prepareWorkbookChange(id, label, update, options, undefined, true)
     if (!plan) return false
     try {
     await plan.calculate()
     const candidateSignature = JSON.stringify(plan.candidate)
-    await validate(plan.candidate, { baseRevision: plan.baseRevision, assertCurrent: () => plan.assertCurrent() })
+    await validate(plan.candidate, { baseRevision: plan.baseRevision, assertCurrent: () => plan.assertCurrent(),
+      signal: plan.signal, timeoutMs: plan.remainingTimeoutMs() })
     if (JSON.stringify(plan.candidate) !== candidateSignature) throw new Error('异步校验修改了工作簿候选，请重新准备编辑。')
     return plan.publish()
     } catch (error) { plan.cancelCalculation(error); throw error }
@@ -1498,7 +1624,7 @@ export class OfficeStudio {
   }
 
   private prepareWorkbookChange(id: string, label: string, update: ((draft: WorkbookModel) => void) | undefined,
-    options: boolean | WorkbookCommitOptions, preparedCandidate?: WorkbookModel): PreparedWorkbookChange | undefined {
+    options: boolean | WorkbookCommitOptions, preparedCandidate?: WorkbookModel, asynchronousPreparation = false): PreparedWorkbookChange | undefined {
     this.assertAlive()
     this.assertContentWriteAllowed(id)
     this.assertContentUnitIdentity('workbook', id)
@@ -1508,6 +1634,7 @@ export class OfficeStudio {
       historyOwner = this.editor.history.units[id], userId = this.currentUserId, region = this.regionalSettings.region.value
     if (typeof options !== 'boolean') {
       options.assertCurrent?.()
+      if (options.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '工作簿准备已取消')
       if (options.expectedRevision !== undefined && (!Number.isSafeInteger(options.expectedRevision) || options.expectedRevision < 0)) throw new TypeError('工作簿版本无效。')
       if (options.expectedHistoryGeneration !== undefined && (!Number.isSafeInteger(options.expectedHistoryGeneration) || options.expectedHistoryGeneration <= 0)) throw new TypeError('工作簿历史版本无效。')
       if (options.expectedRevision !== undefined && options.expectedRevision !== baseRevision
@@ -1520,7 +1647,9 @@ export class OfficeStudio {
     const before = cloneModel(current)
     const after = copyWorkbookFormulaClock(current, cloneModel(preparedCandidate ?? current))
     const explicitRecalculate = typeof options === 'boolean' ? options : options.recalculate === true
-    update?.(after)
+    const updateCandidate = () => update?.(after)
+    if (asynchronousPreparation) withDeferredPivotRendering(after, updateCandidate)
+    else updateCandidate()
     if (equivalentModelData(before, after)) {
       if (explicitRecalculate) this.scheduleWorkbookFormulas(id, before, true)
       return undefined
@@ -1539,8 +1668,13 @@ export class OfficeStudio {
     })
     if (removedReportResource) reconcileSlicerConnectionResources(before, after)
     normalizeSlicerCaches(after)
-    synchronizeSlicerSelections(after, before)
-    synchronizeLinkedPivotChartReports(before, after)
+    const synchronizeReports = () => {
+      synchronizeSlicerSelections(after, before)
+      synchronizeLinkedPivotChartReports(before, after)
+    }
+    if (asynchronousPreparation) withDeferredPivotRendering(after, synchronizeReports)
+    else synchronizeReports()
+    invalidateStaleOwnedPivotReports(before, after)
     for (const source of [before, after]) for (const control of source.slicers ?? []) {
       const peer = (source === before ? after : before).slicers?.find(view => view.id === control.id)
       if (!equivalentModelData(control, peer)) assertSlicerViewPermission(source, control, this.currentUserId, true)
@@ -1548,6 +1682,8 @@ export class OfficeStudio {
     refreshWorkbookCellStyles(after, before, typeof options === 'boolean' || options.preserveStyleInheritance !== true, this.regionalSettings.region.value)
     assertWorkbookConditionalFormatBudget(after.sheets)
     assertWorksheetProtectionChanges(before, after, this.currentUserId)
+    assertWorkbookProtectionCapabilityChanges(this, before, after)
+    assertRangeProtectionChanges(before, after, this.currentUserId)
     this.assertChartHostChanges(before, after)
     if (equivalentModelData(before, after)) {
       if (explicitRecalculate) this.scheduleWorkbookFormulas(id, before, true)
@@ -1558,6 +1694,8 @@ export class OfficeStudio {
     let recalculated = after
     let preparedCalculation: FormulaRecalculationCandidate | undefined
     let preparedCalculationCurrent: (() => void) | undefined
+    let preparationComplete = false
+    let taskLifecycle: ReturnType<typeof workbookTaskLifecycle> | undefined
     let preparedLifecycle: { context: WorkbookFormulaContext; generation: number; ended: boolean } | undefined
     const finishPreparedCalculation = (status: 'applied' | 'cancelled' | 'failed', error?: ComputeError): void => {
       if (!preparedLifecycle || preparedLifecycle.ended || this.disposed) return
@@ -1567,6 +1705,8 @@ export class OfficeStudio {
         generation, status, ...(error ? { error: error.toJSON() } : {}) }))
     }
     const cancelCalculation = (error?: unknown): void => {
+      taskLifecycle?.cancel(error ?? new ComputeError('COMPUTE_CANCELLED', '工作簿准备已结束'))
+      taskLifecycle?.dispose()
       const failure = error === undefined ? undefined : normalizeComputeError(error)
       const cancelled = !failure || failure.code === 'COMPUTE_CANCELLED' || failure.code === 'COMPUTE_STALE_RESULT' || failure.code === 'COMPUTE_DISPOSED'
       finishPreparedCalculation(cancelled ? 'cancelled' : 'failed', cancelled ? undefined : failure)
@@ -1611,41 +1751,86 @@ export class OfficeStudio {
       }
       if (id === this._activeWorkbookId && model) this.publishSheetSelection(id, model.activeSheetId)
     }
-    const assertCurrent = (): void => {
+    const assertOwnerCurrent = (): void => {
       this.assertAlive()
-      if (typeof options !== 'boolean') options.assertCurrent?.()
+      if (typeof options !== 'boolean') {
+        options.assertCurrent?.()
+        if (options.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '工作簿准备已取消')
+      }
       const latest = this.getWorkbookModel(id)
       const latestSavepoint = this.editor.history.captureSavepoint(id)
-      if (!latest || !equivalentModelData(before, latest, ['modified', 'activeSheetId']) || this.getWorkbookRevision(id) !== baseRevision
+      if (!latest || this.getWorkbookRevision(id) !== baseRevision
         || latestSavepoint.revision !== baseSavepoint.revision || latestSavepoint.generation !== baseSavepoint.generation
         || this.editor.history.units[id] !== historyOwner || this.currentUserId !== userId || this.regionalSettings.region.value !== region) {
-        throw new Error('准备编辑期间工作簿内容已更改，请重新执行。')
+        throw new ComputeError('COMPUTE_STALE_RESULT', '准备编辑期间工作簿、历史宿主、用户或区域已更改')
       }
     }
-    return { get candidate() { return recalculated }, baseRevision, assertCurrent, cancelCalculation, calculate: async () => {
+    const assertCurrent = (): void => { if (taskLifecycle) taskLifecycle.check(); else assertOwnerCurrent() }
+    const assertPublicationCurrent = (): void => {
       assertCurrent()
-      if (!shouldRecalculate || preparedCalculation) return
-      const context = this.captureWorkbookFormulaContext(id), generation = this.formulaCoordinator.nextGeneration(id)
-      preparedLifecycle = { context, generation, ended: false }
-      this.publishObserverEvent('FormulaCalculationStarted', () => ({ unitId: id, modelRevision: context.modelRevision, generation,
-        forceCalculation: explicitRecalculate }))
+      if (!equivalentModelData(before, this.getWorkbookModel(id), ['modified', 'activeSheetId'])) {
+        throw new ComputeError('COMPUTE_STALE_RESULT', '准备编辑期间工作簿内容已更改')
+      }
+    }
+    return { get candidate() { return recalculated }, baseRevision, assertCurrent, cancelCalculation,
+      get signal() { return taskLifecycle?.signal }, remainingTimeoutMs: () => taskLifecycle?.remainingTimeoutMs(), calculate: async () => {
+      assertCurrent()
+      if (preparationComplete) return
+      taskLifecycle ??= workbookTaskLifecycle(typeof options === 'boolean' ? {} : options, assertOwnerCurrent)
       try {
-      const prepared = await this.prepareWorkbookCandidate(recalculated, { previous: before, recalculate: true,
-        expectedRevision: baseRevision, expectedHistoryGeneration: baseSavepoint.generation, assertCurrent,
-        onProgress: progress => {
-          if (preparedLifecycle?.ended || !this.workbookFormulaContextCurrent(context)) return
-          this.publishObserverEvent('FormulaCalculationProgress', () => ({ unitId: id, modelRevision: context.modelRevision,
-            generation, progress: cloneModel(progress) }))
-        } })
-      prepared.assertCurrent()
-      recalculated = prepared.workbook
+      const calculateFormulas = async (previous: WorkbookModel) => {
+        if (!shouldRecalculate) return
+        if (!preparedLifecycle) {
+          const context = this.captureWorkbookFormulaContext(id), generation = this.formulaCoordinator.nextGeneration(id)
+          preparedLifecycle = { context, generation, ended: false }
+          this.publishObserverEvent('FormulaCalculationStarted', () => ({ unitId: id, modelRevision: context.modelRevision, generation,
+            forceCalculation: explicitRecalculate }))
+        }
+        const { context, generation } = preparedLifecycle
+        const prepared = await this.prepareWorkbookCandidate(recalculated, { previous, recalculate: true,
+          expectedRevision: baseRevision, expectedHistoryGeneration: baseSavepoint.generation, assertCurrent,
+          signal: taskLifecycle!.signal, timeoutMs: taskLifecycle!.remainingTimeoutMs(),
+          onProgress: progress => {
+            if (preparedLifecycle?.ended || !this.workbookFormulaContextCurrent(context)) return
+            if (typeof options !== 'boolean') options.onFormulaProgress?.(progress)
+            this.publishObserverEvent('FormulaCalculationProgress', () => ({ unitId: id, modelRevision: context.modelRevision,
+              generation, progress: cloneModel(progress) }))
+          } })
+        prepared.assertCurrent(); recalculated = prepared.workbook
+        invalidateStaleOwnedPivotReports(previous, recalculated)
+        preparedCalculation = prepared.calculation; preparedCalculationCurrent = prepared.assertCurrent
+      }
+      await calculateFormulas(before)
+      if (asynchronousPreparation) {
+        let previous = before
+        const reportCount = (recalculated.pivotTables?.length ?? 0) + (recalculated.charts?.filter(chart => chart.ownedPivot).length ?? 0)
+        // Acyclic report chains need at most one pass per report. The extra
+        // pass detects formula/report cycles without publishing stale caches.
+        for (let pass = 0; pass <= reportCount; pass++) {
+          assertCurrent()
+          if (!pendingPivotReports(previous, recalculated).length) break
+          if (pass === reportCount) throw new ComputeError('COMPUTE_INVALID_INPUT', '透视报告与公式数据源存在未收敛的循环依赖')
+          const sourceBefore = copyWorkbookFormulaClock(recalculated, cloneModel(recalculated))
+          await prepareCandidatePivotReports(recalculated, previous, this.computeClient, { documentId: id, modelRevision: baseRevision,
+            userId, assertCurrent, signal: taskLifecycle!.signal, timeoutMs: taskLifecycle!.remainingTimeoutMs(),
+            onProgress: typeof options === 'boolean' ? undefined : options.onPivotProgress })
+          previous = sourceBefore
+          await calculateFormulas(sourceBefore)
+        }
+      }
+      assertCurrent()
       this.refreshWorkbookDerivedState(recalculated, before)
       recalculated.modified = true
       this.assertContentWriteAllowed(id, recalculated)
-      preparedCalculation = prepared.calculation; preparedCalculationCurrent = prepared.assertCurrent
-      } catch (error) { cancelCalculation(error); throw error }
+      preparationComplete = true
+      } catch (error) {
+        let failure = error
+        try { taskLifecycle?.check() } catch (currentError) { failure = currentError }
+        cancelCalculation(failure); throw failure
+      }
     }, publish: () => {
-      assertCurrent()
+      assertPublicationCurrent()
+      if (asynchronousPreparation && !preparationComplete) throw new Error('工作簿依赖尚未完成准备。')
       preparedCalculationCurrent?.()
       if (typeof options !== 'boolean' && options.prepareView) {
         const viewPreparation: unknown = options.prepareView(cloneModel(recalculated))
@@ -1655,7 +1840,7 @@ export class OfficeStudio {
           throw new TypeError('prepareView 必须同步完成；异步视图准备请使用提交校验接口。')
         }
       }
-      assertCurrent()
+      assertPublicationCurrent()
       const latest = this.getWorkbookModel(id)!
       const retainActiveSheet = recalculated.activeSheetId === before.activeSheetId
       if (retainActiveSheet) recalculated.activeSheetId = latest.activeSheetId
@@ -1663,7 +1848,7 @@ export class OfficeStudio {
       let publishedRevision = -1
       const redo = (snapshot: WorkbookModel = recalculated, first = initial): void => {
         if (first) {
-          assertCurrent()
+          assertPublicationCurrent()
           const latest = this.getWorkbookModel(id)
           if (!latest) throw new Error(`Workbook not found: ${id}`)
           this.assertChartHostChanges(latest, snapshot)
@@ -1713,7 +1898,8 @@ export class OfficeStudio {
             ...captureFormulaCalculationResult(calculation.workbook, calculation.recalculatedCells, before) }))
           this.publishWorkbookFormulaDependencyTrees(id, publishedRevision, generation)
           finishPreparedCalculation('applied')
-        } else this.scheduleWorkbookFormulas(id, this.getWorkbookRevision(id) === publishedRevision ? before : undefined, explicitRecalculate)
+        } else if (!preparationComplete) this.scheduleWorkbookFormulas(id, this.getWorkbookRevision(id) === publishedRevision ? before : undefined, explicitRecalculate)
+        else finishPreparedCalculation('applied')
       }
       return true
     } }
@@ -1748,6 +1934,7 @@ export class OfficeStudio {
     Object.assign(after, documentShapeFieldsFromInput(after))
     reconcileDocumentShapesAfterTextEdit(before, after)
     reconcileDocumentChartsAfterTextEdit(before, after)
+    reconcileDocumentWatermarkPlacementSources(after)
     assertDocumentShapePlaceholders(after)
     prepareDocumentCustomXmlCandidate(before, after, { documentId: id, userId })
     if (!permissionAdminCommand) {
@@ -1856,23 +2043,27 @@ export class OfficeStudio {
     return result
   }
 
-  executeCommand<P = Record<string, unknown>, R = boolean>(id: string, params?: P): Promise<R> {
+  executeCommand<P = Record<string, unknown>, R = boolean>(id: string, params?: P, execution?: { cancelled: boolean }): Promise<R> {
     return Promise.resolve().then(async () => {
+      if (execution) execution.cancelled = false
       this.assertAlive()
       const handler = this.commands.get(id)
       if (!handler) throw new Error(`Unknown command: ${id}`)
       if (contentHistoryCommandAction(id)) return (handler as OfficeCommandHandler<P | undefined, R | Promise<R>>)(params)
-      const commandTarget = this.captureDocumentTransientCommandTarget(id, params) ?? this.captureChartPasteCommandTarget(id, params)
-        ?? this.captureWorkbookCommandTarget(id, params)
-      const event: ApiEventMap['BeforeCommandExecute'] = { id, params, unitId: commandTarget?.unitId ?? commandUnitId(params), kind: this.commandKind(id, params) }
-      this.events.emit('BeforeCommandExecute', event)
-      if (event.cancel) return false as R
-      commandTarget?.assertCurrent()
-      const result = await (handler as OfficeCommandHandler<P | undefined, R | Promise<R>>)(params)
-      const recheckSelection = this.captureDocumentResultSelection(params, result)
-      this.publishObserverEvent('CommandExecuted', () => ({ ...event, ...(params === undefined ? {} : { params: commandObserverPayload(id, params) }) }))
-      recheckSelection()
-      return result
+      const exportTarget = captureOfficeExportCommandTarget(this, id, params)
+      try {
+        const commandTarget = this.captureDocumentTransientCommandTarget(id, params) ?? this.captureChartPasteCommandTarget(id, params)
+          ?? this.captureWorkbookCommandTarget(id, params) ?? exportTarget
+        const event: ApiEventMap['BeforeCommandExecute'] = { id, params, unitId: commandTarget?.unitId ?? commandUnitId(params), kind: this.commandKind(id, params) }
+        this.events.emit('BeforeCommandExecute', event)
+        if (event.cancel) { if (execution) execution.cancelled = true; return false as R }
+        commandTarget?.assertCurrent()
+        const result = await (handler as OfficeCommandHandler<P | undefined, R | Promise<R>>)(params)
+        const recheckSelection = this.captureDocumentResultSelection(params, result)
+        this.publishObserverEvent('CommandExecuted', () => ({ ...event, ...(params === undefined ? {} : { params: commandObserverPayload(id, params) }) }))
+        recheckSelection()
+        return result
+      } finally { exportTarget?.release() }
     })
   }
 
@@ -2107,11 +2298,11 @@ export class OfficeStudio {
       ...(selection ? { selection } : {}), ...(host ? { host: { ...host } } : {}), ...(plan.noteId ? { noteId: plan.noteId } : {}) }
   }
 
-  registerCommand<P, R>(id: string, handler: OfficeCommandHandler<P, R>, options: { asynchronous?: boolean } = {}): Disposable {
+  registerCommand<P, R>(id: string, handler: OfficeCommandHandler<P, R | Promise<R>>, options: { asynchronous?: boolean } = {}): Disposable {
     this.assertAlive()
     if (!id || this.commands.has(id)) throw new Error(`Command already registered: ${id}`)
     this.commands.set(id, handler as OfficeCommandHandler<never, unknown>)
-    if (options.asynchronous) this.asynchronousCommands.add(id)
+    if (options.asynchronous || commandPreparesWorkbook(id)) this.asynchronousCommands.add(id)
     let active = true
     return { dispose: () => { if (active) { active = false; this.commands.delete(id); this.asynchronousCommands.delete(id) } } }
   }
@@ -2204,6 +2395,9 @@ export class OfficeStudio {
       this.borderFormatStates.delete(id)
       this.workbooks.delete(id)
       this.workbookOutputPermissions.remove(id)
+      this.workbookProtectionPermissions.remove(id)
+      this.effectiveProtectionPermissions.delete(id)
+      this.protectionPermissionProviders.delete(id)
       this.editor.history.clear(id)
       this.events.emit('WorkbookDisposed', { workbookId: id })
       if (id === this._activeWorkbookId) {
@@ -2278,6 +2472,7 @@ export class OfficeStudio {
     for (const stop of this.stopModelSync) stop()
     this.editor.parser.cancel()
     this.chartStatisticsService.dispose()
+    this.chartThemes.dispose()
     this.slicerMemberQueryService.dispose()
     this.formulaCoordinator.dispose(); this.formulaCandidateService.dispose()
     this.formulaFunctions.dispose()
@@ -2293,6 +2488,11 @@ export class OfficeStudio {
     this.workbookOutputPermissions.clear()
     this.workbookOutputPermissions.$dispose()
     this.configuredWorkbookOutputPermissions.clear()
+    this.workbookProtectionPermissions.clear()
+    this.effectiveProtectionPermissions.clear()
+    this.protectionPermissionProviders.clear()
+    this.workbookProtectionPermissions.$dispose()
+    this.configuredWorkbookProtectionPermissions.clear()
     this.instanceSheetWatermark.$dispose()
     this.borderFormatStates.clear()
     this.sheetSelections.clear()
@@ -2343,6 +2543,8 @@ export class OfficeStudio {
     update(next)
     assertWorkbookConditionalFormatBudget(next.sheets)
     assertWorksheetProtectionChanges(current, next, this.currentUserId)
+    assertWorkbookProtectionCapabilityChanges(this, current, next)
+    assertRangeProtectionChanges(current, next, this.currentUserId)
     this.assertChartHostChanges(current, next)
     if (next.activeSheetId && next.activeSheetId !== current.activeSheetId) {
       this.assertCanViewWorksheet(id, next.activeSheetId)
@@ -2691,7 +2893,10 @@ export class OfficeStudio {
   }
 
   private registerBuiltinCommands(): void {
+    this.stopModelSync.push(registerOfficeExportCommands(this).dispose)
     registerOfficeEmbedCommands(this)
+    registerOfficeOleCommands(this)
+    this.stopModelSync.push(() => disposeOfficeOleFor(this))
     for (const id of [OPEN_FEATURE_SEARCH, TOGGLE_SHORTCUT_PANEL] as const) {
       this.registerCommand<unknown, boolean>(id, params => {
         const activeId = this.editor.state.activeKind === 'workbook' ? this._activeWorkbookId : this._activeDocumentId
@@ -2791,8 +2996,8 @@ export class OfficeStudio {
     this.stopModelSync.push(registerSheetDrawingCommands(this).dispose)
     this.stopModelSync.push(registerSheetShapeCommands(this).dispose)
     this.stopModelSync.push(registerDocumentShapeUiCommands(this).dispose)
-    this.stopModelSync.push(registerSheetClipboardCommands(this).dispose)
-    this.stopModelSync.push(registerSheetFillCommands(this).dispose)
+    this.stopModelSync.push(registerSheetClipboardCommands(this, this.computeClient).dispose)
+    this.stopModelSync.push(registerSheetFillCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetLifecycleCommands(this).dispose)
     this.stopModelSync.push(registerSheetAxisDimensionCommands(this).dispose)
     this.stopModelSync.push(registerSheetAxisVisibilityCommands(this).dispose)
@@ -2809,6 +3014,14 @@ export class OfficeStudio {
     this.stopModelSync.push(registerSheetTableDesignCommands(this).dispose)
     this.stopModelSync.push(registerSheetWatermarkCommands(this).dispose)
     this.stopModelSync.push(registerSheetPrintCommands(this).dispose)
+    this.stopModelSync.push(this.registerCommand(WORKBOOK_PROTECTION_PERMISSION_COMMAND, (raw: unknown) => {
+      const input = workbookProtectionPermissionCommandInput(raw)
+      if (this.currentUserId !== this.permissionAdminUserId) throw new Error('只有权限管理员可以修改工作簿保护权限。')
+      if (!this.getWorkbookModel(input.unitId)) throw new Error(`Workbook not found: ${input.unitId}`)
+      this.getWorkbookProtectionPermissions(input.unitId)
+      if (input.expectedGeneration !== undefined && input.expectedGeneration !== this.getWorkbookProtectionPermissionGeneration(input.unitId)) throw new Error('工作簿保护权限已改变，请重新设置。')
+      return this.workbookProtectionPermissions.set(input.unitId, input.permissions)
+    }).dispose)
     this.stopModelSync.push(this.registerCommand(WORKBOOK_OUTPUT_PERMISSION_COMMAND, (raw: unknown) => {
       const input = workbookOutputPermissionCommandInput(raw)
       if (this.currentUserId !== this.permissionAdminUserId) throw new Error('只有权限管理员可以修改工作簿输出权限。')
@@ -2828,7 +3041,7 @@ export class OfficeStudio {
     this.stopModelSync.push(registerSheetValidationInputCommands(this).dispose)
     this.stopModelSync.push(registerSheetDataValidationCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetValidationDropdownOperations(this).dispose)
-    this.stopModelSync.push(registerSheetFormatPainterCommands(this).dispose)
+    this.stopModelSync.push(registerSheetFormatPainterCommands(this, this.computeClient).dispose)
     for (const id of SHEET_BORDER_FORMAT_COMMAND_IDS) {
       this.registerCommand<SheetBorderFormatCommandInput | string | number | undefined, boolean>(id, params => {
         const input = sheetBorderFormatCommandInput(params)
@@ -2856,6 +3069,18 @@ export class OfficeStudio {
         // The fixed border command reports accepted redundant mutations; history remains unchanged.
         return action.apply
       })
+      this.registerCommand<SheetBorderFormatCommandInput | string | number | undefined, boolean>(`${id}-async`, async params => {
+        const result = await executeSheetBorderFormatAsync(this, this.computeClient, id, params)
+        if (!result || !result.publicationCurrent()) return false
+        let states = this.borderFormatStates.get(result.unitId)
+        if (!states) { states = new Map(); this.borderFormatStates.set(result.unitId, states) }
+        states.set(result.sheetId, { ...result.state })
+        if (result.state.type !== result.previous.type || result.state.style !== result.previous.style
+          || result.state.color !== result.previous.color || result.state.active !== result.previous.active) {
+          this.events.emit('SheetBorderFormatStateChanged', { workbookId: result.unitId, sheetId: result.sheetId, state: { ...result.state } })
+        }
+        return result.accepted
+      }, { asynchronous: true })
     }
     for (const id of SHEET_LAYOUT_FORMAT_COMMAND_IDS) {
       this.registerCommand<SheetLayoutFormatCommandInput | undefined, boolean>(id, input => {
@@ -2882,6 +3107,7 @@ export class OfficeStudio {
           applySheetLayoutFormatCommand(sheet, ranges, action, this.currentUserId, filteredRows, model, primary)
         }, { recalculate: false })
       })
+      this.registerCommand<SheetLayoutFormatCommandInput | undefined, boolean>(`${id}-async`, params => executeSheetFormatAsync(this, this.computeClient, id, params), { asynchronous: true })
     }
     for (const id of [...Object.values(SHEET_NUMBER_FORMAT_COMMANDS), ...Object.values(SHEET_NUMBER_FORMAT_ALIASES)]) {
       this.registerCommand<SheetNumberFormatCommandInput | undefined, boolean>(id, input => {
@@ -2898,9 +3124,34 @@ export class OfficeStudio {
           applySheetNumberFormatCommand(requireSheet(model, sheetId), ranges, action, this.regionalSettings.region.value, model.date1904, this.currentUserId, model)
         })
       })
+      this.registerCommand<SheetNumberFormatCommandInput | undefined, boolean>(`${id}-async`, params => executeSheetFormatAsync(this, this.computeClient, id, params), { asynchronous: true })
     }
+    this.registerCommand<SheetNumberFormatCommandInput | undefined, boolean>(SHEET_TEXT_TO_NUMBER_COMMAND, input => {
+      const unitId = input?.unitId ?? this.activeWorkbookId
+      const workbook = this.getWorkbookModel(unitId)
+      if (!workbook) throw new Error(`Workbook not found: ${unitId}`)
+      const selected = this.getSelection()
+      const sheetId = input?.sheetId ?? input?.subUnitId ?? (selected?.unitId === unitId ? selected.sheetId : undefined) ?? workbook.activeSheetId
+      const ranges = input?.ranges ?? this.commandSelectionRanges(unitId, sheetId)
+      if (!ranges.length) return false
+      this.assertCanEditWorksheet(unitId, sheetId)
+      for (const range of ranges) this.assertCanEditRange(unitId, sheetId, range)
+      return this.commitWorkbook(unitId, '文本转数字', model => {
+        applySheetTextToNumberCommand(requireSheet(model, sheetId), ranges, this.regionalSettings.region.value,
+          model.date1904, this.currentUserId, model)
+      }, { preserveStyleInheritance: true })
+    })
+    this.registerCommand<SheetNumberFormatCommandInput | undefined, boolean>(`${SHEET_TEXT_TO_NUMBER_COMMAND}-async`,
+      params => executeSheetFormatAsync(this, this.computeClient, SHEET_TEXT_TO_NUMBER_COMMAND, params), { asynchronous: true })
     registerSheetOutlineCommands(this)
+    for (const id of SHEET_FONT_SCRIPT_INLINE_COMMAND_IDS) {
+      this.registerCommand<unknown, SheetCellInlineFontFormatResult | false>(id, input => {
+        if (!input || typeof input !== 'object' || !('session' in input) || !input.session || !('editTrace' in input) || !input.editTrace) return false
+        return this.executeCommandSync(FORMAT_SHEET_CELL_INPUT_OPERATION, { ...input, commandId: id })
+      })
+    }
     for (const id of SHEET_FONT_FORMAT_COMMAND_IDS) {
+      if (SHEET_FONT_SCRIPT_INLINE_COMMAND_IDS.includes(id)) continue
       this.registerCommand<SheetFontFormatCommandParams, boolean>(id, params => {
         const input = sheetFontFormatCommandInput(params)
         const action = fontFormatActionForCommand(id, input)
@@ -2918,17 +3169,14 @@ export class OfficeStudio {
         assertSheetFontFormatRanges(ranges)
         this.assertCanEditWorksheet(unitId, sheetId)
         for (const range of ranges) this.assertCanEditRange(unitId, sheetId, range)
-        const label = action.kind === 'mark' ? `设置${{ bold: '粗体', italic: '斜体', underline: '下划线', strike: '删除线' }[action.field]}`
-          : action.kind === 'family' ? action.value === null ? '重置字体' : '设置字体'
-            : action.kind === 'size' ? action.value === null ? '重置字号' : '设置字号'
-              : action.kind === 'size-step' ? action.direction === 1 ? '增大字号' : '减小字号'
-                : action.field === 'color' ? action.value === null ? '重置文字颜色' : '设置文字颜色' : action.value === null ? '清除填充颜色' : '设置填充颜色'
+        const label = sheetFormatTaskLabel({ operation: 'font', sheetId, ranges, action })
         return this.commitWorkbook(unitId, label, model => {
           const sheet = requireSheet(model, sheetId)
           const filteredRows = [...(sheet.autoFilter?.filteredRows ?? []), ...(model.tables ?? []).filter(table => table.sheetId === sheetId).flatMap(table => table.autoFilter?.filteredRows ?? [])]
           applySheetFontFormatCommand(sheet, ranges, action, this.currentUserId, filteredRows, primary, model)
         }, { recalculate: false })
       })
+      this.registerCommand<SheetFontFormatCommandParams, boolean>(`${id}-async`, params => executeSheetFormatAsync(this, this.computeClient, id, params), { asynchronous: true })
     }
     this.registerCommand<{ unitId: string; sheetId: string; row: number; col: number; draft: SheetHyperlinkDraft }, boolean>(SET_SHEET_HYPERLINK_COMMAND, ({ unitId, sheetId, row, col, draft }) => this.commitWorkbook(unitId, '设置单元格超链接', (model) => {
       this.assertCanEditWorksheet(unitId, sheetId)
@@ -2971,7 +3219,7 @@ export class OfficeStudio {
         context)
     })
     this.registerCommand<ConfigurePivotFromPanelInput & PivotChartCommandContext & { hostSheetId?: string }, boolean>(CONFIGURE_PIVOT_COMMAND, raw => {
-      const input = cloneModel(raw), workbook = this.getWorkbookModel(input.unitId)
+      const input = clonePivotCommandInput(raw), workbook = this.getWorkbookModel(input.unitId)
       if (!workbook) throw new Error('透视报告工作簿已关闭。')
       const prepared = createDetachedPivotReport(workbook, input.source, input.anchor, input.pivotTableId)
       assertPivotReportEditPermission(workbook, prepared, this.currentUserId)
@@ -3045,31 +3293,47 @@ export class OfficeStudio {
       return this.commitWorkbook(unitId, 'Sort worksheet range', (model) => sortRange(requireSheet(model, sheetId), range, criteria, order, options, translateFormulaReferences, model),
         { expectedRevision, assertCurrent })
     })
-    this.registerCommand<{ unitId: string; sheetId: string; rule: SheetRangeProtectionRule }, boolean>('sheet.command.set-range-protection', ({ unitId, sheetId, rule }) => this.commitWorkbook(unitId, 'Set range protection', (model) => {
+    this.registerCommand<SheetProtectionCommandTarget & { rule: SheetRangeProtectionRule }, boolean>('sheet.command.set-range-protection', input => {
+      const { unitId, sheetId, rule } = input, context = sheetProtectionCommandContext(this, input)
+      return this.commitWorkbook(unitId, 'Set range protection', (model) => {
       const sheet = requireSheet(model, sheetId)
       const existing = sheet.rangeProtectionRules?.find(item => item.id === rule.id)
+      if (existing) this.assertCanManageProtection(unitId, sheetId); else this.assertCanCreateProtection(unitId, sheetId)
       if (existing && existing.ownerUserId !== this.currentUserId) throw new Error('只有保护规则创建者可以修改该规则。')
       if (rule.ownerUserId !== this.currentUserId) throw new Error('保护规则创建者必须是当前用户。')
       setSheetRangeProtectionRule(sheet, rule)
-    }))
-    this.registerCommand<{ unitId: string; sheetId: string; ruleId: string }, boolean>('sheet.command.remove-range-protection', ({ unitId, sheetId, ruleId }) => this.commitWorkbook(unitId, 'Remove range protection', (model) => {
+      }, context)
+    })
+    this.registerCommand<SheetProtectionCommandTarget & { ruleId: string }, boolean>('sheet.command.remove-range-protection', input => {
+      const { unitId, sheetId, ruleId } = input, context = sheetProtectionCommandContext(this, input)
+      return this.commitWorkbook(unitId, 'Remove range protection', (model) => {
+      this.assertCanManageProtection(unitId, sheetId)
       removeSheetRangeProtectionRule(requireSheet(model, sheetId), ruleId, this.currentUserId)
-    }))
-    this.registerCommand<{ unitId: string; sheetId: string; rule: SheetWorksheetProtectionRule }, boolean>('sheet.command.add-worksheet-protection', ({ unitId, sheetId, rule }) => this.commitWorkbook(unitId, 'Protect worksheet', (model) => {
+      }, context)
+    })
+    this.registerCommand<SheetProtectionCommandTarget & { rule: SheetWorksheetProtectionRule }, boolean>('sheet.command.add-worksheet-protection', input => {
+      const { unitId, sheetId, rule } = input, context = sheetProtectionCommandContext(this, input)
+      return this.commitWorkbook(unitId, 'Protect worksheet', (model) => {
       const sheet = requireSheet(model, sheetId)
       const existing = sheet.worksheetProtection
+      if (existing) this.assertCanManageProtection(unitId, sheetId); else this.assertCanCreateProtection(unitId, sheetId)
       if (existing && existing.ownerUserId !== this.currentUserId) throw new Error('只有工作表保护创建者可以修改该保护。')
       if (rule.ownerUserId !== this.currentUserId) throw new Error('工作表保护创建者必须是当前用户。')
       if (rule.unitType !== 'worksheet') throw new TypeError('工作表保护范围必须是整个工作表。')
       setWorksheetProtectionRule(sheet, rule)
-    }))
-    this.registerCommand<{ unitId: string; sheetId: string }, boolean>('sheet.command.delete-worksheet-protection', ({ unitId, sheetId }) => this.commitWorkbook(unitId, 'Unprotect worksheet', (model) => {
+      }, context)
+    })
+    this.registerCommand<SheetProtectionCommandTarget, boolean>('sheet.command.delete-worksheet-protection', input => {
+      const { unitId, sheetId } = input, context = sheetProtectionCommandContext(this, input)
+      return this.commitWorkbook(unitId, 'Unprotect worksheet', (model) => {
+      this.assertCanManageProtection(unitId, sheetId)
       const sheet = requireSheet(model, sheetId)
       const rule = sheet.worksheetProtection
       if (!rule) return
       if (rule.ownerUserId !== this.currentUserId) throw new Error('只有工作表保护创建者可以移除该保护。')
       delete sheet.worksheetProtection
-    }))
+      }, context)
+    })
     registerSparklineCommands(this)
     registerPublicSparklineCommands(this)
     registerPivotChartCommands(this)
@@ -3164,7 +3428,7 @@ export class OfficeStudio {
       let sourceImport: ChartSourceImportPlan | undefined
       const newChartId = input.newChartId ?? createChartObjectId()
       const host = input.hostSessionId ? chartObjectUISession(this, input.hostSessionId) : undefined
-      const assertCurrent = (): void => {
+      const assertOwner = (): void => {
         this.assertAlive()
         assertChartObjectRevision(this.getWorkbookRevision(unitId), input.expectedRevision)
         const currentSource = this.getWorkbookModel(source.id!), currentTarget = this.getWorkbookModel(unitId)
@@ -3181,121 +3445,128 @@ export class OfficeStudio {
         if (clipboardStore.clipboard?.id !== clipboard.id || clipboardStore.request !== clipboardTicket) throw new Error('图表剪贴板已更新，请重新粘贴。')
         this.assertCanEditWorksheet(unitId, sheetId)
         assertChartObjectClipboardSource(currentSource, clipboard)
-        assertChartReadPermission(currentSource, clipboard.chart, userId)
-        if (sourceImport) assertChartSourceImportSource(currentSource, sourceImport, userId)
+        assertChartReadPermission(currentSource, clipboard.chart, userId, null)
+      }
+      const sourceGuard = await prepareChartReadPermissionGuard(source, clipboard.chart, userId, { assertCurrent: assertOwner })
+      const assertCurrent = (): void => {
+        sourceGuard.assertAllowed()
+        if (sourceImport) assertChartSourceImportSource(source, sourceImport, userId, sourceGuard.nativeSourceTrace)
       }
       assertCurrent()
-      if (source.id !== unitId) sourceImport = await planChartSourceImportAsync(source, workbook, clipboard, { userId, targetSheetId: sheetId, assertCurrent })
+      if (source.id !== unitId) sourceImport = await planChartSourceImportAsync(source, workbook, clipboard, { userId, targetSheetId: sheetId,
+        assertCurrent, nativeSourceTrace: sourceGuard.nativeSourceTrace })
       assertCurrent()
       return this.commitChartChange(unitId, 'Paste chart', newChartId, model => {
-        const created = chartObjectPasteDefinition(model, clipboard, { ...input, unitId, sheetId, newChartId }, { sourceWorkbook: source, sourceImport, userId })
+        const created = chartObjectPasteDefinition(model, clipboard, { ...input, unitId, sheetId, newChartId },
+          { sourceWorkbook: source, sourceImport, userId, sourceNativeTrace: sourceGuard.nativeSourceTrace })
         assertChartReadPermission(model, created, this.currentUserId)
         model.charts ??= []
         model.charts.push(created)
-      }, {}, assertCurrent, sourceImport ? { expectedRevision: targetRevision, expectedHistoryGeneration: targetSavepoint.generation } : false)
+      }, {}, assertCurrent, sourceImport ? { expectedRevision: targetRevision, expectedHistoryGeneration: targetSavepoint.generation } : false,
+        sourceImport?.estimatedBytes ?? sourceGuard.estimatedBytes)
     }, { asynchronous: true })
-    this.registerCommand<{ unitId: string; pivotTableId: string; source: PivotTableSourceInput; anchor: PivotTableAnchorInput }, boolean>('sheet.command.add-pivot-table', raw => {
-      const { unitId, pivotTableId, source, anchor } = cloneModel(raw), workbook = this.getWorkbookModel(unitId)
+    this.registerCommand<{ unitId: string; pivotTableId: string; source: PivotTableSourceInput; anchor: PivotTableAnchorInput } & PivotReportCommandContext, boolean>('sheet.command.add-pivot-table', raw => {
+      const input = clonePivotCommandInput(raw), { unitId, pivotTableId, source, anchor } = input, workbook = this.getWorkbookModel(unitId)
       if (!workbook) throw new Error('透视报告工作簿已关闭。')
       if (workbook.pivotTables?.some(pivot => pivot.id === pivotTableId)) throw new Error(`Pivot table already exists: ${pivotTableId}`)
       const prepared = createDetachedPivotReport(workbook, source, anchor, pivotTableId)
       return this.commitPivotChange(unitId, pivotTableId, anchor.subUnitId, 'sheet.command.add-pivot-table', 'Add pivot table', model => {
         createPivotTable(model, source, anchor, pivotTableId)
-      }, {}, undefined, prepared)
+      }, input, input.hostSheetId, prepared)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string } & PivotReportCommandContext, boolean>('sheet.command.refresh-pivot-table', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.refresh-pivot-table', 'Refresh pivot table', model => {
         refreshPivotTable(model, requirePivot(model, input.pivotTableId))
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string | number; area: PivotFieldArea; index?: number; separateInstance?: boolean } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-field', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-field', 'Set pivot field', model => {
         setPivotField(model, requirePivot(model, input.pivotTableId), input.fieldId, input.area, input.index, 'worksheet', input.separateInstance === true ? null : undefined)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; fieldIds: string[] } & PivotReportCommandContext, boolean>('sheet.command.remove-pivot-field', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.remove-pivot-field', 'Remove pivot field', model => {
         removePivotFields(model, requirePivot(model, input.pivotTableId), input.fieldIds)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; options: Partial<PivotTableOptions> } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-options', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-options', 'Set pivot options', model => {
         setPivotOptions(model, requirePivot(model, input.pivotTableId), input.options)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string; direction: 'ascending' | 'descending' | null } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-label-sort', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-label-sort', 'Sort pivot labels', model => {
         setPivotSort(model, requirePivot(model, input.pivotTableId), input.fieldId, input.direction)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string; selectedItems: string[] | null } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-label-filter', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-label-filter', 'Filter pivot labels', model => {
         setPivotLabelFilter(model, requirePivot(model, input.pivotTableId), input.fieldId, input.selectedItems)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string; setting: { displayName?: string; format?: string; subtotalType?: PivotAggregation; showDataAs?: PivotShowDataAsInfo | null } } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-field-setting', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-field-setting', 'Set pivot field setting', model => {
         setPivotFieldSetting(model, requirePivot(model, input.pivotTableId), input.fieldId, input.setting)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string; showDataAs: PivotShowDataAsInfo | null } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-show-data-as', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-show-data-as', '设置透视值显示方式', model => {
         setPivotShowDataAs(model, requirePivot(model, input.pivotTableId), input.fieldId, input.showDataAs)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string; filter: PivotFieldFilter | null } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-value-filter', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-value-filter', 'Filter pivot values', model => {
         setPivotValueFilter(model, requirePivot(model, input.pivotTableId), input.fieldId, input.filter)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string; settings: PivotNumberGroup | null } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-number-group', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-number-group', 'Group pivot numbers', model => {
         setPivotNumberGroup(model, requirePivot(model, input.pivotTableId), input.fieldId, input.settings)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; mode: PivotDateGroupingMode } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-date-grouping-mode', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-date-grouping-mode', 'Set pivot date grouping mode', model => {
         setPivotDateGroupingMode(model, requirePivot(model, input.pivotTableId), input.mode)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string; type: PivotDateGroupType | null } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-date-group-type', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-date-group-type', 'Group pivot dates', model => {
         setPivotDateGroupType(model, requirePivot(model, input.pivotTableId), input.fieldId, input.type)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string; type: PivotDateGroupType } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-excel-date-group', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-excel-date-group', 'Group pivot dates (Excel)', model => {
         setPivotExcelDateGroup(model, requirePivot(model, input.pivotTableId), input.fieldId, input.type)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string; groups: PivotManualGroup[] } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-manual-groups', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-manual-groups', 'Group pivot members', model => {
         setPivotManualGroups(model, requirePivot(model, input.pivotTableId), input.fieldId, input.groups)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; position: import('../domain/model.ts').PivotValuePosition | -1 | 1 | 2;
       index?: number } & PivotReportCommandContext, boolean>('sheet.command.update-pivot-value-position', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.update-pivot-value-position', 'Update pivot value position', model => {
         setPivotValuesPosition(model, requirePivot(model, input.pivotTableId), normalizePivotValuePositionInput(input.position), input.index === undefined ? -1 : input.index)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string } & PivotReportCommandContext, boolean>('sheet.command.remove-pivot-table', raw => {
-      const input = cloneModel(raw)
+      const input = clonePivotCommandInput(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.remove-pivot-table', 'Remove pivot table', model => {
         const pivot = requirePivot(model, input.pivotTableId), target = model.sheets.find(sheet => sheet.id === pivot.anchor.subUnitId)
         if (target) for (const key of pivot.generatedCellKeys ?? []) if (target.cells[key]?.metadata?.pivotTableId === pivot.id) delete target.cells[key]
@@ -3303,53 +3574,53 @@ export class OfficeStudio {
       }, input, input.hostSheetId)
     })
     for (const [commandId, kind] of [[SLICER_PUBLIC_COMMANDS.insert, 'slicer'], [SLICER_PUBLIC_COMMANDS.insertTimeline, 'timeline']] as const) {
-      this.registerCommand<{ unitId: string; hostSheetId: string; slicerId: string; info: ISheetSlicerInfo | ISheetTimelineInfo } & SlicerCommandContext, boolean>(commandId, ({ unitId, hostSheetId, slicerId, info, expectedRevision, host }) => {
+      this.registerCommand<{ unitId: string; hostSheetId: string; slicerId: string; info: ISheetSlicerInfo | ISheetTimelineInfo } & SlicerCommandContext, boolean>(commandId, ({ unitId, hostSheetId, slicerId, info, expectedRevision, host, ...context }) => {
         const detached = cloneModel(info)
         return this.commitSlicerChange(unitId, slicerId, hostSheetId, commandId, kind === 'timeline' ? '插入时间线' : '插入切片器',
-          model => { createSheetSlicerFromInfo(model, hostSheetId, slicerId, kind, detached) }, expectedRevision, host, true)
+          model => { createSheetSlicerFromInfo(model, hostSheetId, slicerId, kind, detached) }, expectedRevision, host, true, context)
       })
     }
     for (const [commandId, kind] of [[SLICER_PUBLIC_COMMANDS.update, 'slicer'], [SLICER_PUBLIC_COMMANDS.updateTimeline, 'timeline']] as const) {
-      this.registerCommand<{ unitId: string; slicerId: string; info: ISheetSlicerInfo | ISheetTimelineInfo } & SlicerCommandContext, boolean>(commandId, ({ unitId, slicerId, info, expectedRevision, host }) => {
+      this.registerCommand<{ unitId: string; slicerId: string; info: ISheetSlicerInfo | ISheetTimelineInfo } & SlicerCommandContext, boolean>(commandId, ({ unitId, slicerId, info, expectedRevision, host, ...context }) => {
         const detached = cloneCommandPayload(info) as ISheetSlicerInfo | ISheetTimelineInfo
         return this.commitSlicerChange(unitId, slicerId, undefined, commandId, kind === 'timeline' ? '更新时间线信息' : '更新切片器信息', model => {
           const view = requireSlicer(model, slicerId)
           if (view.type !== kind) throw new SlicerConnectionError('invalid-target', '切片器和时间线使用各自的信息命令。')
           updateSheetSlicerFromInfo(model, view, detached)
-        }, expectedRevision, host, true)
+        }, expectedRevision, host, true, context)
       })
     }
-    this.registerCommand<{ unitId: string; slicerId: string; patch: TimelineSettingsInputPatch } & SlicerCommandContext, boolean>(SLICER_PUBLIC_COMMANDS.timelineSettings, ({ unitId, slicerId, patch, expectedRevision, host }) => {
+    this.registerCommand<{ unitId: string; slicerId: string; patch: TimelineSettingsInputPatch } & SlicerCommandContext, boolean>(SLICER_PUBLIC_COMMANDS.timelineSettings, ({ unitId, slicerId, patch, expectedRevision, host, ...context }) => {
       const detached = cloneCommandPayload(patch) as TimelineSettingsInputPatch
       return this.commitSlicerChange(unitId, slicerId, undefined, SLICER_PUBLIC_COMMANDS.timelineSettings, '更新时间线显示设置',
-        model => { patchTimelineSettings(model, requireSlicer(model, slicerId), detached) }, expectedRevision, host, true)
+        model => { patchTimelineSettings(model, requireSlicer(model, slicerId), detached) }, expectedRevision, host, true, context)
     })
-    this.registerCommand<{ unitId: string; slicerId: string; range: ITimelineRange | undefined } & SlicerCommandContext, boolean>(SLICER_PUBLIC_COMMANDS.dateRange, ({ unitId, slicerId, range, expectedRevision, host }) => {
+    this.registerCommand<{ unitId: string; slicerId: string; range: ITimelineRange | undefined } & SlicerCommandContext, boolean>(SLICER_PUBLIC_COMMANDS.dateRange, ({ unitId, slicerId, range, expectedRevision, host, ...context }) => {
       let normalized: ITimelineRange | undefined
       try { normalized = range === undefined ? undefined : normalizeTimelineDateRange(range) }
       catch (error) { if (error instanceof TypeError || error instanceof RangeError) return false; throw error }
       return this.commitSlicerChange(unitId, slicerId, undefined, SLICER_PUBLIC_COMMANDS.dateRange, '筛选时间线日期范围',
-        model => { setTimelineDateRange(model, requireSlicer(model, slicerId), normalized) }, expectedRevision, host, true)
+        model => { setTimelineDateRange(model, requireSlicer(model, slicerId), normalized) }, expectedRevision, host, true, context)
     })
-    this.registerCommand<{ unitId: string; slicerId: string; condition: ITimelineDateCondition | undefined } & SlicerCommandContext, boolean>(SLICER_PUBLIC_COMMANDS.dateCondition, ({ unitId, slicerId, condition, expectedRevision, host }) => {
+    this.registerCommand<{ unitId: string; slicerId: string; condition: ITimelineDateCondition | undefined } & SlicerCommandContext, boolean>(SLICER_PUBLIC_COMMANDS.dateCondition, ({ unitId, slicerId, condition, expectedRevision, host, ...context }) => {
       let normalized: ITimelineDateCondition | undefined
       try { normalized = condition === undefined ? undefined : normalizeTimelineDateCondition(condition) }
       catch (error) { if (error instanceof TypeError || error instanceof RangeError) return false; throw error }
       return this.commitSlicerChange(unitId, slicerId, undefined, SLICER_PUBLIC_COMMANDS.dateCondition, '筛选时间线日期条件',
-        model => { setTimelineDateCondition(model, requireSlicer(model, slicerId), normalized) }, expectedRevision, host, true)
+        model => { setTimelineDateCondition(model, requireSlicer(model, slicerId), normalized) }, expectedRevision, host, true, context)
     })
-    this.registerCommand<{ unitId: string; slicerId: string; placement: SheetSlicerPlacement } & SlicerCommandContext, boolean>(SLICER_PUBLIC_COMMANDS.placement, ({ unitId, slicerId, placement, expectedRevision, host }) => {
+    this.registerCommand<{ unitId: string; slicerId: string; placement: SheetSlicerPlacement } & SlicerCommandContext, boolean>(SLICER_PUBLIC_COMMANDS.placement, ({ unitId, slicerId, placement, expectedRevision, host, ...context }) => {
       const detached = cloneModel(placement)
       return this.commitSlicerChange(unitId, slicerId, undefined, SLICER_PUBLIC_COMMANDS.placement, '更新切片器绘图位置', model => {
         const view = requireSlicer(model, slicerId)
         updateSlicerPresentation(view, sheetSlicerPlacementPatch(model, view, detached), model)
-      }, expectedRevision, host, true)
+      }, expectedRevision, host, true, context)
     })
-    this.registerCommand<{ unitId: string; slicer: SlicerCreateInput } & SlicerCommandContext, boolean>('sheet.command.add-slicer', ({ unitId, slicer, expectedRevision, host }) => this.commitSlicerChange(unitId, slicer.id, slicer.hostSheetId, 'sheet.command.add-slicer', 'Add slicer', (model) => {
+    this.registerCommand<{ unitId: string; slicer: SlicerCreateInput } & SlicerCommandContext, boolean>('sheet.command.add-slicer', ({ unitId, slicer, expectedRevision, host, ...context }) => this.commitSlicerChange(unitId, slicer.id, slicer.hostSheetId, 'sheet.command.add-slicer', 'Add slicer', (model) => {
       if (slicer.unitId !== unitId) throw new Error('Slicer workbook does not match the command workbook')
       createSlicer(model, slicer)
-    }, expectedRevision, host))
-    this.registerCommand<{ unitId: string; slicerId: string; connections: SheetSlicerConnections } & SlicerCommandContext, boolean>('sheet.command.set-slicer-connections', ({ unitId, slicerId, connections, expectedRevision, host }) => {
+    }, expectedRevision, host, false, context))
+    this.registerCommand<{ unitId: string; slicerId: string; connections: SheetSlicerConnections } & SlicerCommandContext, boolean>('sheet.command.set-slicer-connections', ({ unitId, slicerId, connections, expectedRevision, host, ...context }) => {
       const model = this.getWorkbookModel(unitId), slicer = model?.slicers?.find(control => control.id === slicerId)
       if (!model || !slicer) return false
       try {
@@ -3357,33 +3628,33 @@ export class OfficeStudio {
         assertSlicerFilterPermission(model, slicer, this.currentUserId, [...plan.reports, ...plan.removedReports])
       } catch (error) { if (error instanceof SlicerConnectionError) return false; throw error }
       return this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.set-slicer-connections', 'Update slicer report connections',
-        draft => { setSlicerConnections(draft, requireSlicer(draft, slicerId), connections) }, expectedRevision, host, true)
+        draft => { setSlicerConnections(draft, requireSlicer(draft, slicerId), connections) }, expectedRevision, host, true, context)
     })
-    this.registerCommand<{ unitId: string; slicerId: string; selectedItems: string[] | null } & SlicerCommandContext, boolean>('sheet.command.set-slicer-items', ({ unitId, slicerId, selectedItems, expectedRevision, host }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.set-slicer-items', 'Filter with slicer', (model) => {
+    this.registerCommand<{ unitId: string; slicerId: string; selectedItems: string[] | null } & SlicerCommandContext, boolean>('sheet.command.set-slicer-items', ({ unitId, slicerId, selectedItems, expectedRevision, host, ...context }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.set-slicer-items', 'Filter with slicer', (model) => {
       setSlicerItems(model, requireSlicer(model, slicerId), selectedItems)
-    }, expectedRevision, host))
-    this.registerCommand<{ unitId: string; slicerId: string; checkedItems: string[]; partialItems: string[] } & SlicerCommandContext, boolean>('sheet.command.set-slicer-item-states', ({ unitId, slicerId, checkedItems, partialItems, expectedRevision, host }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.set-slicer-item-states', 'Filter slicer members', (model) => {
+    }, expectedRevision, host, false, context))
+    this.registerCommand<{ unitId: string; slicerId: string; checkedItems: string[]; partialItems: string[] } & SlicerCommandContext, boolean>('sheet.command.set-slicer-item-states', ({ unitId, slicerId, checkedItems, partialItems, expectedRevision, host, ...context }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.set-slicer-item-states', 'Filter slicer members', (model) => {
       setSlicerItemStates(model, requireSlicer(model, slicerId), checkedItems, partialItems)
-    }, expectedRevision, host, true))
-    this.registerCommand<{ unitId: string; slicerId: string; selection: PivotRecordSelection | null } & SlicerCommandContext, boolean>('sheet.command.set-slicer-record-selection', ({ unitId, slicerId, selection, expectedRevision, host }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.set-slicer-record-selection', 'Filter typed slicer members', (model) => {
+    }, expectedRevision, host, true, context))
+    this.registerCommand<{ unitId: string; slicerId: string; selection: PivotRecordSelection | null } & SlicerCommandContext, boolean>('sheet.command.set-slicer-record-selection', ({ unitId, slicerId, selection, expectedRevision, host, ...context }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.set-slicer-record-selection', 'Filter typed slicer members', (model) => {
       setSlicerRecordSelection(model, requireSlicer(model, slicerId), selection)
-    }, expectedRevision, host, true))
-    this.registerCommand<{ unitId: string; slicerId: string; range: SlicerTimelineRange | null } & SlicerCommandContext, boolean>('sheet.command.set-timeline-range', ({ unitId, slicerId, range, expectedRevision, host }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.set-timeline-range', 'Filter with timeline', (model) => {
+    }, expectedRevision, host, true, context))
+    this.registerCommand<{ unitId: string; slicerId: string; range: SlicerTimelineRange | null } & SlicerCommandContext, boolean>('sheet.command.set-timeline-range', ({ unitId, slicerId, range, expectedRevision, host, ...context }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.set-timeline-range', 'Filter with timeline', (model) => {
       setSlicerTimelineRange(model, requireSlicer(model, slicerId), range)
-    }, expectedRevision, host))
-    this.registerCommand<{ unitId: string; slicerId: string; patch: SlicerPresentationInputPatch } & SlicerCommandContext, boolean>('sheet.command.update-slicer-presentation', ({ unitId, slicerId, patch, expectedRevision, host }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.update-slicer-presentation', 'Update slicer presentation', (model) => {
+    }, expectedRevision, host, false, context))
+    this.registerCommand<{ unitId: string; slicerId: string; patch: SlicerPresentationInputPatch } & SlicerCommandContext, boolean>('sheet.command.update-slicer-presentation', ({ unitId, slicerId, patch, expectedRevision, host, ...context }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.update-slicer-presentation', 'Update slicer presentation', (model) => {
       updateSlicerPresentation(requireSlicer(model, slicerId), patch, model)
-    }, expectedRevision, host, true))
-    this.registerCommand<{ unitId: string; slicerId: string; patch: Partial<SheetSlicerSettings> } & SlicerCommandContext, boolean>('sheet.command.update-slicer-settings', ({ unitId, slicerId, patch, expectedRevision, host }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.update-slicer-settings', 'Update slicer view settings', model => {
+    }, expectedRevision, host, true, context))
+    this.registerCommand<{ unitId: string; slicerId: string; patch: Partial<SheetSlicerSettings> } & SlicerCommandContext, boolean>('sheet.command.update-slicer-settings', ({ unitId, slicerId, patch, expectedRevision, host, ...context }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.update-slicer-settings', 'Update slicer view settings', model => {
       patchSlicerSettings(model, requireSlicer(model, slicerId), patch)
-    }, expectedRevision, host, true))
-    this.registerCommand<{ unitId: string; slicerId: string; patch: Partial<import('../domain/model.ts').SheetSlicerCacheOptions> } & SlicerCommandContext, boolean>('sheet.command.patch-slicer-cache-options', ({ unitId, slicerId, patch, expectedRevision, host }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.patch-slicer-cache-options', 'Update shared slicer cache options', model => {
+    }, expectedRevision, host, true, context))
+    this.registerCommand<{ unitId: string; slicerId: string; patch: Partial<import('../domain/model.ts').SheetSlicerCacheOptions> } & SlicerCommandContext, boolean>('sheet.command.patch-slicer-cache-options', ({ unitId, slicerId, patch, expectedRevision, host, ...context }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.patch-slicer-cache-options', 'Update shared slicer cache options', model => {
       patchSlicerCacheOptions(model, requireSlicer(model, slicerId), patch)
-    }, expectedRevision, host, true))
-    this.registerCommand<{ unitId: string; slicerId: string } & SlicerCommandContext, boolean>('sheet.command.clear-slicer-filter', ({ unitId, slicerId, expectedRevision, host }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.clear-slicer-filter', 'Clear slicer filter', (model) => {
+    }, expectedRevision, host, true, context))
+    this.registerCommand<{ unitId: string; slicerId: string } & SlicerCommandContext, boolean>('sheet.command.clear-slicer-filter', ({ unitId, slicerId, expectedRevision, host, ...context }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.clear-slicer-filter', 'Clear slicer filter', (model) => {
       clearSlicerFilter(model, requireSlicer(model, slicerId))
-    }, expectedRevision, host))
-    this.registerCommand<{ unitId: string; slicerId: string } & SlicerCommandContext, boolean>('sheet.command.remove-slicer', ({ unitId, slicerId, expectedRevision, host }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.remove-slicer', 'Remove slicer', (model) => removeSlicer(model, slicerId), expectedRevision, host))
+    }, expectedRevision, host, false, context))
+    this.registerCommand<{ unitId: string; slicerId: string } & SlicerCommandContext, boolean>('sheet.command.remove-slicer', ({ unitId, slicerId, expectedRevision, host, ...context }) => this.commitSlicerChange(unitId, slicerId, undefined, 'sheet.command.remove-slicer', 'Remove slicer', (model) => removeSlicer(model, slicerId), expectedRevision, host, false, context))
     this.registerCommand<{ unitId: string; name: string }, boolean>('doc.command.set-name', ({ unitId, name }) => this.commitDocument(unitId, 'Rename document', (model) => { model.name = name }))
     this.registerCommand<{ unitId: string; rules: DocumentModel['permissionRules'] }, boolean>('doc.command.set-document-permission-rules', ({ unitId, rules }) => this.commitDocumentPermissionRules(unitId, rules))
     this.registerCommand<{ unitId: string; index: number; text: string; expectedRevision?: number } | DocumentEditorCommandRequest, boolean | DocumentEditorCommandResult>('doc.command.insert-text', input => {
@@ -3486,7 +3757,7 @@ export class OfficeStudio {
     registerDocumentNoteCommands(this)
   }
 
-  commitPivotChange(
+  async commitPivotChange(
     unitId: string,
     pivotTableId: string,
     subUnitId: string | undefined,
@@ -3496,31 +3767,36 @@ export class OfficeStudio {
     context?: PivotChartCommandContext,
     contextHostSheetId?: string,
     creationReport?: PivotTableModel,
-  ): boolean {
+    creationWorkbook?: WorkbookModel,
+  ): Promise<boolean> {
     const current = this.getWorkbookModel(unitId)
     if (!current) throw new Error(`Workbook not found: ${unitId}`)
     const currentPivot = current.pivotTables?.find((pivot) => pivot.id === pivotTableId)
     const revision = this.getWorkbookRevision(unitId), savepoint = this.editor.history.captureSavepoint(unitId),
-      signature = JSON.stringify(current), userId = this.currentUserId
+      userId = this.currentUserId, navigation = this.workbenchNavigationGeneration
     if (context) {
       if (context.expectedRevision !== undefined && (!Number.isSafeInteger(context.expectedRevision) || context.expectedRevision < 0)
         || context.expectedHistoryGeneration !== undefined && (!Number.isSafeInteger(context.expectedHistoryGeneration) || context.expectedHistoryGeneration <= 0)
+        || context.expectedNavigationGeneration !== undefined && (!Number.isSafeInteger(context.expectedNavigationGeneration) || context.expectedNavigationGeneration < 0)
         || context.expectedUserId !== undefined && (typeof context.expectedUserId !== 'string' || !context.expectedUserId.trim())
         || context.host !== undefined && context.host !== 'workbench') throw new TypeError('透视报告交互上下文无效。')
       if (contextHostSheetId !== undefined && (typeof contextHostSheetId !== 'string' || !current.sheets.some(sheet => sheet.id === contextHostSheetId))) throw new TypeError('透视报告工作台宿主无效。')
       const permissionReport = currentPivot ?? creationReport
       if (!permissionReport) throw new Error('透视报告不存在。')
-      assertPivotReportEditPermission(current, permissionReport, userId)
+      assertPivotReportEditPermission(creationWorkbook ?? current, permissionReport, userId)
     }
     const assertCurrent = () => {
       this.assertAlive()
-      if (this.getWorkbookModel(unitId) !== current || this.getWorkbookRevision(unitId) !== revision || JSON.stringify(current) !== signature
+      if (context?.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '透视报告准备已取消')
+      if (this.getWorkbookModel(unitId) !== current || this.getWorkbookRevision(unitId) !== revision
         || this.editor.history.captureSavepoint(unitId).generation !== savepoint.generation || this.currentUserId !== userId
         || context?.expectedRevision !== undefined && context.expectedRevision !== revision
         || context?.expectedHistoryGeneration !== undefined && context.expectedHistoryGeneration !== savepoint.generation
         || context?.expectedUserId !== undefined && context.expectedUserId !== userId) {
         throw new Error('透视报告目标内容、用户或历史已更改。')
       }
+      if (context?.expectedNavigationGeneration !== undefined && this.workbenchNavigationGeneration !== context.expectedNavigationGeneration
+        || context?.host === 'workbench' && this.workbenchNavigationGeneration !== navigation) throw new ComputeError('COMPUTE_STALE_RESULT', '透视报告工作台宿主已切换')
       if (context?.host === 'workbench' && (this._activeWorkbookId !== unitId || this.editor.state.activeKind !== 'workbook'
         || current.activeSheetId !== (contextHostSheetId ?? currentPivot?.anchor.subUnitId ?? creationReport?.anchor.subUnitId))) throw new Error('透视报告工作台宿主已更改。')
     }
@@ -3535,12 +3811,13 @@ export class OfficeStudio {
     if (event.cancel) throw new Error(`Pivot table change was canceled: ${commandId}`)
     assertCurrent()
     let pivots: ApiEventMap['PivotTableRendered'][] = [], controls: ApiEventMap['SlicerChanged'][] = [], charts: ApiEventMap['PivotChartChanged'][] = []
-    const changed = this.commitWorkbook(unitId, label, draft => {
+    const changed = await this.commitWorkbookAsync(unitId, label, draft => {
       assertCurrent()
       update(draft)
       synchronizeSlicerSelections(draft, current)
     }, {
       expectedRevision: revision, expectedHistoryGeneration: savepoint.generation,
+      assertCurrent, signal: context?.signal, timeoutMs: context?.timeoutMs,
       prepareView: candidate => {
         assertCurrent()
         if (context) {
@@ -3585,9 +3862,9 @@ export class OfficeStudio {
     expectedRevision?: number,
     host?: 'workbench',
     ordinaryRefusals = false,
-  ): boolean {
-    if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)) throw new TypeError('切片器内容版本无效。')
-    if (host !== undefined && host !== 'workbench') throw new TypeError('切片器交互宿主无效。')
+    runtime: SlicerCommandContext = {},
+  ): boolean | Promise<boolean> {
+    const context = slicerCommandContext({ ...runtime, expectedRevision, host })
     const current = this.getWorkbookModel(unitId)
     if (!current) { if (ordinaryRefusals) return false; throw new Error(`Workbook not found: ${unitId}`) }
     const currentSlicer = current.slicers?.find((slicer) => slicer.id === slicerId)
@@ -3602,14 +3879,20 @@ export class OfficeStudio {
       catch (error) { if (ordinaryRefusals && error instanceof SlicerConnectionError) return false; throw error }
     }
     const revision = this.getWorkbookRevision(unitId), savepoint = this.editor.history.captureSavepoint(unitId),
-      signature = JSON.stringify(current), userId = this.currentUserId
+      historyOwner = this.editor.history.units[unitId], navigation = this.workbenchNavigationGeneration, userId = this.currentUserId
     const assertCurrent = () => {
       this.assertAlive()
-      if (host === 'workbench' && (this._activeWorkbookId !== unitId || this.editor.state.activeKind !== 'workbook'
+      if (context.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '切片器准备已取消')
+      if (host === 'workbench' && (this.workbenchNavigationGeneration !== navigation || this._activeWorkbookId !== unitId || this.editor.state.activeKind !== 'workbook'
         || current.activeSheetId !== (hostSheetId ?? currentSlicer?.hostSheetId))) throw new Error('切片器工作台宿主已更改。')
-      if (this.getWorkbookModel(unitId) !== current || this.getWorkbookRevision(unitId) !== revision || JSON.stringify(current) !== signature
-        || this.editor.history.captureSavepoint(unitId).generation !== savepoint.generation || this.currentUserId !== userId
-        || expectedRevision !== undefined && expectedRevision !== revision) throw new Error('切片器目标内容或历史已更改。')
+      if (this.getWorkbookModel(unitId) !== current || this.getWorkbookRevision(unitId) !== revision
+        || this.editor.history.units[unitId] !== historyOwner
+        || this.editor.history.captureSavepoint(unitId).generation !== savepoint.generation
+        || this.editor.history.captureSavepoint(unitId).revision !== savepoint.revision || this.currentUserId !== userId
+        || expectedRevision !== undefined && expectedRevision !== revision
+        || context.expectedHistoryGeneration !== undefined && context.expectedHistoryGeneration !== savepoint.generation
+        || context.expectedNavigationGeneration !== undefined && context.expectedNavigationGeneration !== this.workbenchNavigationGeneration
+        || context.expectedUserId !== undefined && context.expectedUserId !== userId) throw new Error('切片器目标内容、用户、历史或宿主已更改。')
     }
     assertCurrent()
     const event: ApiEventMap['BeforeSlicerChange'] = {
@@ -3623,9 +3906,11 @@ export class OfficeStudio {
     assertCurrent()
     let added: ApiEventMap['SlicerAdded'][] = [], removed: ApiEventMap['SlicerRemoved'][] = [],
       updated: ApiEventMap['SlicerChanged'][] = [], pivots: ApiEventMap['PivotTableRendered'][] = [], charts: ApiEventMap['PivotChartChanged'][] = []
-    let changed: boolean
-    try { changed = this.commitWorkbook(unitId, label, draft => { assertCurrent(); update(draft) }, {
+    let changed: boolean | Promise<boolean>
+    try { changed = this.commitWorkbookAsync(unitId, label, draft => { assertCurrent(); update(draft) }, {
       expectedRevision: revision, expectedHistoryGeneration: savepoint.generation,
+      signal: context.signal, timeoutMs: context.timeoutMs,
+      assertCurrent,
       prepareView: candidate => {
         assertCurrent()
         const beforeControls = new Map((current.slicers ?? []).map(control => [control.id, control])),
@@ -3652,6 +3937,7 @@ export class OfficeStudio {
             reportRevision: chart.ownedPivot?.revision ?? candidate.pivotTables?.find(pivot => pivot.id === chart.pivotTableId)?.revision ?? 0 }))
       },
     }) } catch (error) { if (ordinaryRefusals && error instanceof SlicerConnectionError) return false; throw error }
+    const publishEvents = (changed: boolean): boolean => {
     if (!changed) return ordinaryRefusals
     for (const payload of added) this.publishObserverEvent('SlicerAdded', () => ({ ...payload }))
     for (const payload of removed) this.publishObserverEvent('SlicerRemoved', () => ({ ...payload }))
@@ -3662,6 +3948,11 @@ export class OfficeStudio {
     }
     for (const payload of charts) this.publishObserverEvent('PivotChartChanged', () => ({ ...payload }))
     return true
+    }
+    return typeof changed === 'boolean' ? publishEvents(changed) : changed.then(publishEvents, error => {
+      if (ordinaryRefusals && error instanceof SlicerConnectionError) return false
+      throw error
+    })
   }
 
   private commandKind(commandId: string, params: unknown): OfficeKind | undefined {
@@ -3854,6 +4145,36 @@ export class OfficeStudio {
   }
 
   private captureWorkbookCommandTarget(commandId: string, params: unknown): { unitId?: string; assertCurrent(): void } | undefined {
+    if (commandPreparesWorkbook(commandId)) {
+      const initial = pivotCommandParts(params), signature = workbookCommandParamsSignature(initial.dto),
+        unitId = commandUnitId(params) ?? this._activeWorkbookId, source = this.getWorkbookModel(unitId),
+        revision = this.getWorkbookRevision(unitId), history = this.editor.history.units[unitId],
+        generation = source ? this.editor.history.captureSavepoint(unitId).generation : undefined,
+        navigation = this.workbenchNavigationGeneration, userId = this.currentUserId
+      const host = initial.dto && typeof initial.dto === 'object' && 'host' in initial.dto ? initial.dto.host : undefined
+      return { unitId, assertCurrent: () => {
+        this.assertAlive()
+        const current = pivotCommandParts(params)
+        if (current.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '透视命令已取消')
+        if (current.signal !== initial.signal || workbookCommandParamsSignature(current.dto) !== signature
+          || this.getWorkbookModel(unitId) !== source || this.getWorkbookRevision(unitId) !== revision
+          || this.editor.history.units[unitId] !== history
+          || source && this.editor.history.captureSavepoint(unitId).generation !== generation || this.currentUserId !== userId
+          || host === 'workbench' && this.workbenchNavigationGeneration !== navigation)
+          throw new ComputeError('COMPUTE_STALE_RESULT', '透视命令参数、内容、用户、历史或宿主已改变')
+      } }
+    }
+    if (commandId === WORKBOOK_PROTECTION_PERMISSION_COMMAND) {
+      const input = workbookProtectionPermissionCommandInput(params), model = this.getWorkbookModel(input.unitId), user = this.currentUserId
+      if (!model) throw new Error(`Workbook not found: ${input.unitId}`)
+      const generation = this.getWorkbookProtectionPermissionGeneration(input.unitId), signature = workbookCommandParamsSignature(params)
+      return { unitId: input.unitId, assertCurrent: () => {
+        this.assertAlive(); workbookProtectionPermissionCommandInput(params)
+        if (this.currentUserId !== user || this.getWorkbookModel(input.unitId) !== model
+          || this.getWorkbookProtectionPermissionGeneration(input.unitId) !== generation || workbookCommandParamsSignature(params) !== signature)
+          throw new Error('命令执行前工作簿保护权限、用户或参数已改变。')
+      } }
+    }
     if (Object.values(SHEET_SHAPE_COMMANDS).some(id => id === commandId) || commandId === SHEET_DRAWING_PROPERTIES_COMMAND) {
       const read = () => {
         const { signal, ...dto } = sheetShapeCommandInput(params)
@@ -3918,6 +4239,8 @@ export class OfficeStudio {
     }
     const guard = workbookCommandGuard(params)
     const inputCommand = commandId === COMMIT_SHEET_CELL_INPUT_COMMAND
+    const protectionCommand = ['sheet.command.set-range-protection', 'sheet.command.remove-range-protection',
+      'sheet.command.add-worksheet-protection', 'sheet.command.delete-worksheet-protection'].includes(commandId)
     const convertOptions = commandId === SHEET_TABLE_CONVERT_COMMAND ? sheetTableConvertOptions(params) : undefined
     const tableCommand = Object.values(SHEET_TABLE_FILTER_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_COLUMN_COMMANDS).some(id => id === commandId)
@@ -3929,6 +4252,7 @@ export class OfficeStudio {
       || Object.values(SHEET_WATERMARK_COMMANDS).some(id => id === commandId)
       || printCommand
       || commandId === SHEET_FILTER_PANEL_COMMANDS.openTable || commandId === SHEET_FILTER_PANEL_COMMANDS.closeTable
+      || protectionCommand
     if (!guard && commandId !== 'sheet.command.sort-range' && commandId !== 'sheet.command.toggle-auto-filter'
       && commandId !== CONFIGURE_SHEET_FILTER_COMMAND && !tableCommand && !inputCommand) return undefined
     const tableSort = commandId === SHEET_TABLE_FILTER_COMMANDS.sort
@@ -3938,6 +4262,7 @@ export class OfficeStudio {
     const unitId = commandUnitId(params) ?? this._activeWorkbookId
     const source = this.getWorkbookModel(unitId), revision = this.getWorkbookRevision(unitId), userId = this.currentUserId
     const outputPermissionGeneration = printCommand && source ? this.getWorkbookOutputPermissionGeneration(unitId) : undefined
+    const protectionPermissionGeneration = protectionCommand && source ? this.getWorkbookProtectionPermissionGeneration(unitId) : undefined
     const tableSelectionCommand = commandId === SHEET_TABLE_ROW_COMMANDS.insertSelection || commandId === SHEET_TABLE_ROW_COMMANDS.removeSelection
       || commandId === SHEET_TABLE_CONVERT_COMMAND
       || commandId === SHEET_TABLE_DESIGN_COMMAND
@@ -3958,6 +4283,7 @@ export class OfficeStudio {
         || (tableCommand || inputCommand) && workbookCommandParamsSignature(commandData()) !== frozenParams
         || sortParts && sheetTableSortCommandParts(params).runtime.some((value, index) => value !== sortParts.runtime[index])
         || printCommand && source && this.getWorkbookOutputPermissionGeneration(unitId) !== outputPermissionGeneration
+        || protectionCommand && source && this.getWorkbookProtectionPermissionGeneration(unitId) !== protectionPermissionGeneration
         || commandId === SHEET_TABLE_CONVERT_COMMAND && sheetTableConvertOptions(params) !== convertOptions
         || selectionSheet !== undefined && workbookCommandParamsSignature(this.getSelectionState(unitId, selectionSheet)) !== selectionSignature
         || this.getWorkbookModel(unitId) !== source || this.getWorkbookRevision(unitId) !== revision || this.editor.history.units[unitId] !== history
@@ -4043,7 +4369,9 @@ function sheetTableSortCommandParts(params: unknown): { dto: unknown; runtime: u
 }
 
 function commandObserverPayload(id: string, params: unknown): unknown {
-  return cloneCommandPayload(id === SHEET_TABLE_FILTER_COMMANDS.sort ? sheetTableSortCommandParts(params).dto : params)
+  return cloneCommandPayload(id === SHEET_TABLE_FILTER_COMMANDS.sort ? sheetTableSortCommandParts(params).dto
+    : id === OFFICE_EXPORT_COMMANDS.model || id === OFFICE_EXPORT_COMMANDS.pdf ? officeExportCommandData(params)
+    : commandPreparesWorkbook(id) ? pivotCommandParts(params).dto : params)
 }
 
 function commandUnitId(params: unknown): string | undefined {

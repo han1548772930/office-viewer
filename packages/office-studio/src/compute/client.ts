@@ -28,6 +28,8 @@ export interface SubmitComputeOptions {
   priority?: 'interactive' | 'background'
   signal?: AbortSignal
   timeoutMs?: number
+  /** A task may lower the shared client budget; it cannot raise it. */
+  memoryBudgetBytes?: number
   onProgress?: (progress: ComputeProgress) => void
   onFormulaFunction?: (call: FormulaCustomCallPacket, context: ComputeContext & { signal: AbortSignal }) => Promise<FormulaCustomResultPacket>
 }
@@ -50,6 +52,7 @@ function validDuration(value: number): boolean { return Number.isFinite(value) &
 /** One bounded calculation at a time. Feature commands must recheck the returned
  * document revision immediately before applying a result as one mutation. */
 export class OfficeComputeClient {
+  get memoryBudgetBytes(): number { return this.memoryBudget }
   private readonly options: ComputeClientOptions
   private readonly memoryBudget: number
   private readonly maxPending: number
@@ -116,7 +119,9 @@ export class OfficeComputeClient {
       }
       if (options.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '计算已取消')
       if (options.timeoutMs !== undefined && !validDuration(options.timeoutMs)) throw new ComputeError('COMPUTE_INVALID_INPUT', '超时时间超出有效范围')
-      validateTask(task, this.memoryBudget)
+      const taskBudget = options.memoryBudgetBytes ?? this.memoryBudget
+      if (!Number.isSafeInteger(taskBudget) || taskBudget < 1 || taskBudget > this.memoryBudget) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '任务内存预算必须在共享计算服务预算之内')
+      validateTask(task, taskBudget)
       const memory = estimateTaskMemory(task)
       const pending = [...this.queue, ...(this.active ? [this.active] : [])]
       // Retained inputs plus the largest concurrent WASM/output allocation.
@@ -128,13 +133,13 @@ export class OfficeComputeClient {
       // Take ownership immediately, even while the job is waiting for the Worker.
       const ownedTask = options.ownership === 'copy' ? cloneTask(task) : structuredClone(task, { transfer: transferTaskBuffers(task) })
       const control = createWasmTaskControl(ownedTask.kind, requestId, options.documentId, options.modelRevision, {
-        maxInputBytes: this.memoryBudget, maxOutputBytes: this.memoryBudget, maxWorkingBytes: this.memoryBudget,
+        maxInputBytes: taskBudget, maxOutputBytes: taskBudget, maxWorkingBytes: taskBudget,
       })
       const job: PendingJob = { requestId, documentId: options.documentId, modelRevision: options.modelRevision, control, task: ownedTask,
         options: { ...options }, resolve, reject, settled: false, memory, inputLength: ownedTask.kind === 'documentBidi' || ownedTask.kind === 'documentShaping' ? ownedTask.params.textUnits
           : ownedTask.kind === 'validationListQuery' ? ownedTask.params.rowCount
           : ownedTask.kind === 'checkboxCells' ? ownedTask.params.existingCount : ownedTask.kind === 'formulaBatch' ? ownedTask.params.expressionCount
-          : ownedTask.kind === 'formulaRecalculation' ? ownedTask.params.sourceCells
+          : ownedTask.kind === 'formulaRecalculation' || ownedTask.kind === 'sheetRange' || ownedTask.kind === 'pivotReport' ? ownedTask.params.sourceCells
           : ownedTask.kind === 'formulaNumeric' ? ownedTask.left.length : ownedTask.values.length,
         progressUnits: progressUnits(ownedTask), submittedAt, functionController: new AbortController(), functionCalls: new Set() }
       this.setDocumentRevision(options.documentId, options.modelRevision)

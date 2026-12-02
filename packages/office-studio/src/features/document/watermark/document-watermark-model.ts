@@ -1,5 +1,6 @@
 import type { DocumentWatermarkModel, DocumentWatermarkRule, DocumentWatermarkScope } from '../../../domain/document-watermark'
 import { normalizeSheetWatermark } from '../../sheet-watermark/sheet-watermark-model'
+import { normalizeDocumentWatermarkPlacement } from './document-watermark-placement'
 
 export const DOCUMENT_WATERMARK_MAX_RULES = 256
 export const DOCUMENT_WATERMARK_MAX_SOURCE_BYTES = 16 * 1024 * 1024
@@ -68,11 +69,19 @@ export function normalizeDocumentWatermark(value: unknown): DocumentWatermarkMod
   const ids = new Set<string>()
   let bytes = 24
   const rules = raw.rules.map((item): DocumentWatermarkRule => {
-    const rule = object(item, ['id', 'scope', 'layer', 'watermark']), id = identity(rule.id)
+    const rule = object(item, ['id', 'scope', 'layer', 'watermark', 'headerStories', 'placement']), id = identity(rule.id)
     if (ids.has(id)) throw new TypeError('文档水印对象标识重复。')
     ids.add(id)
     if (rule.layer !== 'behindText' && rule.layer !== 'inFrontOfText') throw new TypeError('文档水印层级无效。')
-    const result: DocumentWatermarkRule = { id, scope: normalizeDocumentWatermarkScope(rule.scope), layer: rule.layer, watermark: normalizeSheetWatermark(rule.watermark) }
+    let headerStories: DocumentWatermarkRule['headerStories']
+    if (rule.headerStories !== undefined) {
+      if (!Array.isArray(rule.headerStories) || !rule.headerStories.length || rule.headerStories.length > 3
+        || rule.headerStories.some(story => !['header', 'firstPageHeader', 'evenPageHeader'].includes(story))
+        || new Set(rule.headerStories).size !== rule.headerStories.length) throw new TypeError('原生水印页眉类型无效。')
+      headerStories = [...rule.headerStories] as NonNullable<DocumentWatermarkRule['headerStories']>
+    }
+    const result: DocumentWatermarkRule = { id, scope: normalizeDocumentWatermarkScope(rule.scope), layer: rule.layer, watermark: normalizeSheetWatermark(rule.watermark),
+      ...(headerStories ? { headerStories } : {}), ...(rule.placement === undefined ? {} : { placement: normalizeDocumentWatermarkPlacement(rule.placement) }) }
     bytes += new TextEncoder().encode(JSON.stringify(result)).byteLength + 1
     if (bytes > DOCUMENT_WATERMARK_MAX_SOURCE_BYTES) throw new RangeError('文档水印来源超过16MiB预算。')
     return result

@@ -6,17 +6,18 @@ import { chartSeriesStyle } from './chart-options'
 import { supportsChartAxisPointer } from './chart-axis-pointer'
 import { chartWaterfallUsesSecondaryAxis } from './chart-waterfall'
 import { supportsChartAreaLineStyle, supportsChartLineAndAreaSection } from './chart-line-and-area'
+import { chartXAxisSelection } from './chart-x-axis.ts'
 
 /** Public v1.6.0 route values; UI navigation is separate from authored content. */
 export const CHART_EDIT_PANEL_TABS = ['style', 'data'] as const
 export const CHART_EDIT_PANEL_SECTIONS = [
-  'chartStyle', 'chartAndAxisTitles', 'legend', 'horizontalAxis', 'verticalAxis', 'rightVerticalAxis', 'series',
+  'chartStyle', 'chartAndAxisTitles', 'legend', 'horizontalAxis', 'verticalAxis', 'rightVerticalAxis', 'rightHorizontalAxis', 'series',
   'pieStyle', 'paretoBarSeries', 'paretoLineSeries', 'waterfallSeries', 'relation', 'wordCloud', 'radar', 'funnel',
   'heatmap', 'lineAndArea', 'gridlinesAndTicks', 'indicatorLine', 'trendline', 'errorBars', 'candlestick',
   'histogram', 'treemap', 'sunburst', 'gauge', 'chord',
 ] as const
-export const CHART_EDIT_PANEL_AXES = ['xAxis', 'yAxis', 'rightYAxis'] as const
-export const CHART_EDIT_PANEL_TITLES = ['title', 'subtitle', 'xAxisTitle', 'yAxisTitle', 'rightYAxisTitle'] as const
+export const CHART_EDIT_PANEL_AXES = ['xAxis', 'yAxis', 'rightYAxis', 'rightXAxis'] as const
+export const CHART_EDIT_PANEL_TITLES = ['title', 'subtitle', 'xAxisTitle', 'yAxisTitle', 'rightYAxisTitle', 'rightXAxisTitle'] as const
 export type ChartEditPanelTab = typeof CHART_EDIT_PANEL_TABS[number]
 export type ChartEditPanelSection = typeof CHART_EDIT_PANEL_SECTIONS[number]
 export type ChartEditPanelAxis = typeof CHART_EDIT_PANEL_AXES[number]
@@ -48,9 +49,9 @@ export interface ChartEditPanelNavigation {
   waterfallRole?: ChartWaterfallStyleTarget
   pieSourcePointIndex?: number
 }
-const axisSection: Record<ChartEditPanelAxis, ChartEditPanelSection> = { xAxis: 'horizontalAxis', yAxis: 'verticalAxis', rightYAxis: 'rightVerticalAxis' }
-const axisKey: Record<ChartEditPanelAxis, string> = { xAxis: 'x', yAxis: 'y', rightYAxis: 'right' }
-const titleAxis: Partial<Record<ChartEditPanelTitle, ChartEditPanelAxis>> = { xAxisTitle: 'xAxis', yAxisTitle: 'yAxis', rightYAxisTitle: 'rightYAxis' }
+const axisSection: Record<ChartEditPanelAxis, ChartEditPanelSection> = { xAxis: 'horizontalAxis', yAxis: 'verticalAxis', rightYAxis: 'rightVerticalAxis', rightXAxis: 'rightHorizontalAxis' }
+const axisKey: Record<ChartEditPanelAxis, string> = { xAxis: 'x', yAxis: 'y', rightYAxis: 'right', rightXAxis: 'right-x' }
+const titleAxis: Partial<Record<ChartEditPanelTitle, ChartEditPanelAxis>> = { xAxisTitle: 'xAxis', yAxisTitle: 'yAxis', rightYAxisTitle: 'rightYAxis', rightXAxisTitle: 'rightXAxis' }
 const routeKeys = new Set(['tab', 'section', 'axisId', 'seriesId', 'titleKey', 'focus'])
 function member<T extends string>(value: unknown, values: readonly T[], label: string): T {
   if (typeof value !== 'string' || !values.includes(value as T)) throw new TypeError(`${label} 无效。`)
@@ -87,11 +88,12 @@ export function normalizeChartEditPanelRoute(input: unknown): ChartEditPanelRout
   }
   const resolvedSection = section ?? (titleKey ? 'chartAndAxisTitles' : axisId ? axisSection[axisId] : seriesId ? 'series' : 'chartStyle')
   if (titleKey && resolvedSection !== 'chartAndAxisTitles') throw new TypeError('标题标识必须指向图表与坐标轴标题分组。')
-  if (axisId && !['horizontalAxis', 'verticalAxis', 'rightVerticalAxis', 'chartAndAxisTitles', 'gridlinesAndTicks'].includes(resolvedSection)) throw new TypeError('坐标轴标识与图表面板分组不一致。')
+  if (axisId && !['horizontalAxis', 'verticalAxis', 'rightVerticalAxis', 'rightHorizontalAxis', 'chartAndAxisTitles', 'gridlinesAndTicks'].includes(resolvedSection)) throw new TypeError('坐标轴标识与图表面板分组不一致。')
   if (seriesId !== undefined && resolvedSection !== 'series' && resolvedSection !== 'waterfallSeries') throw new TypeError('系列标识必须指向系列或瀑布图系列分组。')
   if (focus && (focus.kind === 'waterfallRole' ? resolvedSection !== 'waterfallSeries' : resolvedSection !== 'pieStyle'))
     throw new TypeError('图表字段定位与编辑分组不一致。')
-  const expectedAxis = resolvedSection === 'horizontalAxis' ? 'xAxis' : resolvedSection === 'verticalAxis' ? 'yAxis' : resolvedSection === 'rightVerticalAxis' ? 'rightYAxis' : undefined
+  const expectedAxis = resolvedSection === 'horizontalAxis' ? 'xAxis' : resolvedSection === 'verticalAxis' ? 'yAxis'
+    : resolvedSection === 'rightVerticalAxis' ? 'rightYAxis' : resolvedSection === 'rightHorizontalAxis' ? 'rightXAxis' : undefined
   if (axisId && expectedAxis && axisId !== expectedAxis || axisId && titleKey && titleAxis[titleKey] !== axisId) throw new TypeError('坐标轴、标题与分组的目标不一致。')
   const normalizedAxis = axisId ?? expectedAxis ?? (titleKey ? titleAxis[titleKey] : undefined)
   return { tab, section: resolvedSection, ...(normalizedAxis ? { axisId: normalizedAxis } : {}),
@@ -133,10 +135,12 @@ export function chartEditPanelCapabilities(config: ChartConfig, data?: ChartData
     ? data.series.some((series, index) => chartSeriesStyle(config, series.field, index, undefined, series.sourceName ?? series.name).rightAxis)
     : config.options?.allSeriesStyle?.rightAxis || Object.values(config.options?.series ?? {}).some(style => style.rightAxis) || config.options?.namedSeries?.some(entry => entry.style.rightAxis))
   const indicator = supportsChartAxisPointer(config), statistics = supportsChartStatistics(config)
+  const rightXAxis = hasAxes && Boolean(config.options?.rightXAxis || data && chartXAxisSelection({ ...config, xAxis: { scaleType: 'linear', ...config.xAxis } }, data.series).secondary.some(Boolean))
   const sections = new Set<ChartEditPanelSection>(['chartStyle', 'chartAndAxisTitles', 'series'])
   if (chartHasLegend(config.type)) sections.add('legend')
   if (hasAxes) for (const section of ['horizontalAxis', 'verticalAxis', 'gridlinesAndTicks'] as const) sections.add(section)
   if (rightAxis) sections.add('rightVerticalAxis')
+  if (rightXAxis) sections.add('rightHorizontalAxis')
   if (indicator) sections.add('indicatorLine')
   if (statistics) { sections.add('trendline'); sections.add('errorBars') }
   const specific: Partial<Record<ChartEditPanelSection, boolean>> = {
@@ -147,7 +151,7 @@ export function chartEditPanelCapabilities(config: ChartConfig, data?: ChartData
     histogram: family === 'histogram', treemap: family === 'treemap', sunburst: family === 'sunburst', gauge: family === 'gauge', chord: family === 'chord',
   }
   for (const [section, available] of Object.entries(specific)) if (available) sections.add(section as ChartEditPanelSection)
-  return { descriptor, hasAxes, secondaryAxis, rightAxis, indicator, statistics, sections }
+  return { descriptor, hasAxes, secondaryAxis, rightAxis, rightXAxis, indicator, statistics, sections }
 }
 
 /** The existing form remains authoritative; the plan opens and focuses its real controls. */
@@ -158,7 +162,7 @@ export function planChartEditPanelRoute(config: ChartConfig, input: unknown, dat
   const section = route.section!, capabilities = chartEditPanelCapabilities(config, data)
   if (!capabilities.sections.has(section)) throw new Error('当前图表类型没有指定的编辑分组。')
   const axis = route.axisId ?? (section === 'gridlinesAndTicks' ? 'yAxis' : undefined)
-  if (axis && (!capabilities.hasAxes || axis === 'rightYAxis' && !capabilities.rightAxis)) throw new Error('指定坐标轴不属于当前图表。')
+  if (axis && (!capabilities.hasAxes || axis === 'rightYAxis' && !capabilities.rightAxis || axis === 'rightXAxis' && !capabilities.rightXAxis)) throw new Error('指定坐标轴不属于当前图表。')
   if (route.seriesId !== undefined) result.seriesTarget = chartEditPanelSeriesId(resolveChartEditPanelSeries(route.seriesId, data))
   if (section === 'chartStyle') { result.panels = ['common', 'fonts']; result.fonts = ['text', 'border']; result.optionKey = 'appearance.background' }
   else if (section === 'chartAndAxisTitles') {
@@ -209,7 +213,7 @@ export function planChartEditPanelRoute(config: ChartConfig, input: unknown, dat
 export type ChartElementPanelTarget =
   | { scope: 'chartArea' }
   | { scope: 'title'; titleKey: 'title' | 'subtitle' }
-  | { scope: 'axisTitle'; axisId: ChartEditPanelAxis; titleKey: 'xAxisTitle' | 'yAxisTitle' | 'rightYAxisTitle' }
+  | { scope: 'axisTitle'; axisId: ChartEditPanelAxis; titleKey: 'xAxisTitle' | 'yAxisTitle' | 'rightYAxisTitle' | 'rightXAxisTitle' }
   | { scope: 'axis' | 'gridLine' | 'tick'; axisId: ChartEditPanelAxis }
   | { scope: 'legend' }
   | { scope: 'series' | 'dataPoint'; seriesId: string }

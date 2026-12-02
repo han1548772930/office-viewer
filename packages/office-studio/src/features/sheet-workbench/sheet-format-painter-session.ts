@@ -1,6 +1,8 @@
 import type { CellRange } from '../../domain/model.ts'
 import { cloneSheetFormatPainterSource, type SheetFormatPainterSource } from './sheet-format-painter.ts'
 import { sheetRangeCommandInputRanges, type SheetRangeCommandInput } from './sheet-range-command.ts'
+import type { SheetRangeAsyncCommandInput } from './sheet-range-async-input.ts'
+import { sheetRangeAsyncOptions } from './sheet-range-worker-plan.ts'
 
 export type SheetFormatPainterMode = 'off' | 'once' | 'continuous'
 export const SHEET_FORMAT_PAINTER_COMMANDS = Object.freeze({
@@ -14,9 +16,13 @@ export const SHEET_FORMAT_PAINTER_ALIASES = Object.freeze({
   activate: 'ui.operation.activate-format-painter', continuous: 'ui.operation.continuous-format-painter',
   cancel: 'ui.operation.cancel-format-painter',
 })
+export const SHEET_FORMAT_PAINTER_ASYNC_COMMANDS = Object.freeze({
+  apply: `${SHEET_FORMAT_PAINTER_COMMANDS.apply}-async`, confirm: `${SHEET_FORMAT_PAINTER_COMMANDS.confirm}-async`,
+})
+export const SHEET_FORMAT_PAINTER_ASYNC_COMMAND_IDS: readonly string[] = Object.values(SHEET_FORMAT_PAINTER_ASYNC_COMMANDS)
 export const SHEET_FORMAT_PAINTER_COMMAND_IDS: readonly string[] = [...Object.values(SHEET_FORMAT_PAINTER_COMMANDS), ...Object.values(SHEET_FORMAT_PAINTER_ALIASES)]
 
-export interface SheetFormatPainterCommandInput extends SheetRangeCommandInput {
+export interface SheetFormatPainterCommandInput extends SheetRangeCommandInput, SheetRangeAsyncCommandInput {
   status?: SheetFormatPainterMode | 0 | 1 | 2
   sessionId?: string
   expectedRevision?: number
@@ -43,6 +49,7 @@ export interface SheetFormatPainterConfirmationRequest {
   baseRevision: number
   discardedContentCount: number
   input: SheetFormatPainterCommandInput
+  asynchronous?: true
 }
 export type SheetFormatPainterAction = { kind: 'activate'; continuous: boolean; legacyToggle?: boolean }
   | { kind: 'cancel' } | { kind: 'apply' } | { kind: 'confirm' } | { kind: 'cancel-confirmation' }
@@ -53,11 +60,17 @@ export function sheetFormatPainterCommandInput(params?: unknown): SheetFormatPai
   if (!params || typeof params !== 'object' || Array.isArray(params)) throw new TypeError('格式刷参数必须是对象。')
   const input = params as SheetFormatPainterCommandInput
   sheetRangeCommandInputRanges(input)
+  sheetRangeAsyncOptions(input as unknown as Record<string, unknown>)
   for (const id of [input.sessionId, input.requestId]) if (id !== undefined && (typeof id !== 'string' || !id.trim())) throw new TypeError('格式刷会话或请求标识无效。')
   if (input.expectedRevision !== undefined && (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0)) throw new TypeError('工作簿版本无效。')
   if (input.mergeConfirmed !== undefined && typeof input.mergeConfirmed !== 'boolean') throw new TypeError('格式刷合并确认选项必须是布尔值。')
   if (input.status !== undefined) painterMode(input.status)
   return input
+}
+/** Runtime signals and callbacks are never cloned into confirmation history. */
+export function sheetFormatPainterInputSnapshot(input: SheetFormatPainterCommandInput): SheetFormatPainterCommandInput {
+  const { signal: _signal, onProgress: _progress, ...snapshot } = input
+  return snapshot
 }
 function painterMode(status: unknown): SheetFormatPainterMode {
   if (status === 0 || status === 'off') return 'off'
@@ -71,8 +84,8 @@ export function formatPainterActionForCommand(id: string, input: SheetFormatPain
   if (id === SHEET_FORMAT_PAINTER_COMMANDS.infinite) return { kind: 'activate', continuous: true, legacyToggle: true }
   if (id === SHEET_FORMAT_PAINTER_COMMANDS.cancel || id === SHEET_FORMAT_PAINTER_ALIASES.cancel) return { kind: 'cancel' }
   if (id === SHEET_FORMAT_PAINTER_COMMANDS.setStatus) return { kind: 'set-mode', mode: painterMode(input.status) }
-  if (id === SHEET_FORMAT_PAINTER_COMMANDS.apply) return { kind: 'apply' }
-  if (id === SHEET_FORMAT_PAINTER_COMMANDS.confirm) return { kind: 'confirm' }
+  if (id === SHEET_FORMAT_PAINTER_COMMANDS.apply || id === SHEET_FORMAT_PAINTER_ASYNC_COMMANDS.apply) return { kind: 'apply' }
+  if (id === SHEET_FORMAT_PAINTER_COMMANDS.confirm || id === SHEET_FORMAT_PAINTER_ASYNC_COMMANDS.confirm) return { kind: 'confirm' }
   if (id === SHEET_FORMAT_PAINTER_COMMANDS.cancelConfirmation) return { kind: 'cancel-confirmation' }
   return undefined
 }

@@ -2,6 +2,8 @@ import type { SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
 import type { ShapeRenderInput, SheetShapeData, SheetShapePresetGeometry, SheetShapeText } from '../../domain/sheet-shapes.ts'
 import { normalizeDrawingAffineGeometry } from '../../domain/drawing-affine.ts'
 import { normalizeSheetImageResource } from '../sheet-images/sheet-image-model.ts'
+import { normalizeSheetShapeTextWarp } from './sheet-shape-text-warp-model.ts'
+import { assertDrawingMLEffectGraph, assertDrawingMLBitmapEffects } from './drawingml-effect-model.ts'
 
 export const SHEET_SHAPE_MAX_BYTES = 32 * 1024 * 1024
 export const SHEET_SHAPE_MAX_OBJECTS = 10000
@@ -81,7 +83,8 @@ function fill(value: unknown): void {
   object(value, ['kind', 'color', 'opacity', 'gradient', 'pattern', 'picture']); member(value.kind, ['none', 'solid', 'gradient', 'pattern', 'picture']); optional(value, ['color'], entry => text(entry, 256)); optional(value, ['opacity'], entry => number(entry, 0, 1))
   if (value.kind === 'solid' && typeof value.color !== 'string') fail('纯色填充缺少颜色。')
   if (value.gradient !== undefined) {
-    object(value.gradient, ['kind', 'angle', 'stops', 'path', 'focus']); member(value.gradient.kind, ['linear', 'radial', 'angular', 'diamond']); optional(value.gradient, ['angle'], number)
+    object(value.gradient, ['kind', 'angle', 'scaled', 'rotateWithShape', 'flip', 'tileRect', 'stops', 'path', 'focus']); member(value.gradient.kind, ['linear', 'radial', 'angular', 'diamond']); optional(value.gradient, ['angle'], number)
+    optional(value.gradient, ['scaled', 'rotateWithShape'], boolean); if (value.gradient.flip !== undefined) member(value.gradient.flip, ['none', 'x', 'y', 'xy']); if (value.gradient.tileRect !== undefined) insets(value.gradient.tileRect)
     if (value.gradient.path !== undefined) member(value.gradient.path, ['circle', 'rect', 'shape']); if (value.gradient.focus !== undefined) insets(value.gradient.focus, false, true)
     array(value.gradient.stops, 256); if (value.gradient.stops.length < 2) fail('渐变至少需要两个色标。')
     for (const stop of value.gradient.stops) { object(stop, ['position', 'color', 'opacity']); number(stop.position, 0, 1); text(stop.color, 256); optional(stop, ['opacity'], entry => number(entry, 0, 1)) }
@@ -89,14 +92,15 @@ function fill(value: unknown): void {
   if (value.pattern !== undefined) { object(value.pattern, ['preset', 'foreground', 'background']); text(value.pattern.preset, 128); text(value.pattern.foreground, 256); text(value.pattern.background, 256) }
   else if (value.kind === 'pattern') fail('图案填充缺少图案定义。')
   if (value.picture !== undefined) {
-    object(value.picture, ['resource', 'mode', 'crop', 'stretch', 'tile', 'rotateWithShape']); normalizeSheetImageResource(value.picture.resource); member(value.picture.mode, ['stretch', 'tile'])
+    object(value.picture, ['resource', 'mode', 'crop', 'stretch', 'tile', 'rotateWithShape', 'effects']); normalizeSheetImageResource(value.picture.resource); member(value.picture.mode, ['stretch', 'tile'])
     optional(value.picture, ['crop', 'stretch'], entry => insets(entry)); optional(value.picture, ['rotateWithShape'], boolean)
-    if (value.picture.tile !== undefined) { object(value.picture.tile, ['scaleX', 'scaleY', 'offsetX', 'offsetY', 'alignment']); optional(value.picture.tile, ['scaleX', 'scaleY'], entry => number(entry, .000001, 1e6)); optional(value.picture.tile, ['offsetX', 'offsetY'], number); if (value.picture.tile.alignment !== undefined) member(value.picture.tile.alignment, ['tl', 't', 'tr', 'l', 'ctr', 'r', 'bl', 'b', 'br']) }
+    if (value.picture.tile !== undefined) { object(value.picture.tile, ['scaleX', 'scaleY', 'offsetX', 'offsetY', 'alignment', 'flip', 'dpi']); optional(value.picture.tile, ['scaleX', 'scaleY'], entry => number(entry, .000001, 1e6)); optional(value.picture.tile, ['offsetX', 'offsetY'], number); if (value.picture.tile.alignment !== undefined) member(value.picture.tile.alignment, ['tl', 't', 'tr', 'l', 'ctr', 'r', 'bl', 'b', 'br']); if (value.picture.tile.flip !== undefined) member(value.picture.tile.flip, ['none', 'x', 'y', 'xy']); optional(value.picture.tile, ['dpi'], entry => number(entry, 1, 100000)) }
+    if (value.picture.effects !== undefined) assertDrawingMLBitmapEffects(value.picture.effects, fill)
   } else if (value.kind === 'picture') fail('图片填充缺少媒体。')
 }
 function arrow(value: unknown): void { object(value, ['kind', 'width', 'length']); member(value.kind, ['none', 'triangle', 'open', 'diamond', 'stealth', 'oval']); for (const field of ['width', 'length']) if (value[field] !== undefined) member(value[field], ['small', 'medium', 'large']) }
 function shapeText(value: unknown): void {
-  object(value, ['text', 'runs', 'document', 'geometry', 'fontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'fill', 'align', 'verticalAlign', 'direction', 'wrap', 'autoFit', 'overflow', 'fontScale', 'lineSpaceReduction', 'padding', 'effects'])
+  object(value, ['text', 'runs', 'document', 'geometry', 'fontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'fill', 'align', 'verticalAlign', 'direction', 'wrap', 'autoFit', 'overflow', 'fontScale', 'lineSpaceReduction', 'padding', 'effects', 'warp'])
   if (value.geometry !== undefined) normalizeDrawingAffineGeometry(value.geometry)
   text(value.text); optional(value, ['fontFamily', 'color'], entry => text(entry, 1024)); optional(value, ['fontSize'], entry => number(entry, .1, 4096)); optional(value, ['bold', 'italic', 'underline', 'strike', 'wrap'], boolean)
   if (value.fill !== undefined) fill(value.fill)
@@ -112,12 +116,16 @@ function shapeText(value: unknown): void {
     if (content !== value.text) fail('形状富文本运行与文本摘要不一致。')
   }
   if (value.effects !== undefined) effects(value.effects)
+  if (value.warp !== undefined) normalizeSheetShapeTextWarp(value.warp)
 }
 function effects(value: unknown): void {
-  object(value, ['shadow', 'glow', 'softEdge', 'reflection', 'scene3d', 'shape3d']); optional(value, ['softEdge'], entry => number(entry, 0, 10000))
-  if (value.shadow !== undefined) { object(value.shadow, ['kind', 'preset', 'color', 'opacity', 'blur', 'distance', 'angle', 'scaleX', 'scaleY', 'skewX', 'skewY', 'rotateWithShape']); text(value.shadow.color, 256); optional(value.shadow, ['preset'], entry => text(entry, 256)); for (const key of ['opacity', 'blur', 'distance', 'angle']) number(value.shadow[key], key === 'angle' ? -1e9 : 0, key === 'opacity' ? 1 : 1e9); optional(value.shadow, ['scaleX', 'scaleY', 'skewX', 'skewY'], number); optional(value.shadow, ['rotateWithShape'], boolean); if (value.shadow.kind !== undefined) member(value.shadow.kind, ['outer', 'inner', 'preset']) }
+  object(value, ['shadow', 'glow', 'softEdge', 'reflection', 'scene3d', 'shape3d', 'graph', 'list']); optional(value, ['softEdge'], entry => number(entry, 0, 10000))
+  if (value.graph !== undefined) assertDrawingMLEffectGraph(value.graph, fill)
+  if (value.list !== undefined) { array(value.list, 2); for (const node of value.list) { object(node); if (!['blur', 'fillOverlay'].includes(String(node.kind))) fail('effectLst 附加效果必须是 blur 或 fillOverlay。') }; assertDrawingMLEffectGraph({ kind: 'cont', attributes: { type: 'tree' }, children: value.list }, fill) }
+  if (value.shadow !== undefined) { object(value.shadow, ['kind', 'preset', 'color', 'opacity', 'blur', 'distance', 'angle', 'scaleX', 'scaleY', 'skewX', 'skewY', 'rotateWithShape', 'alignment']); text(value.shadow.color, 256); optional(value.shadow, ['preset'], entry => text(entry, 256)); for (const key of ['opacity', 'blur', 'distance', 'angle']) number(value.shadow[key], key === 'angle' ? -1e9 : 0, key === 'opacity' ? 1 : 1e9); optional(value.shadow, ['scaleX', 'scaleY', 'skewX', 'skewY'], number); optional(value.shadow, ['rotateWithShape'], boolean); if (value.shadow.alignment !== undefined) member(value.shadow.alignment, ['tl', 't', 'tr', 'l', 'ctr', 'r', 'bl', 'b', 'br']); if (value.shadow.kind !== undefined) member(value.shadow.kind, ['outer', 'inner', 'preset']) }
+  if (value.shadow !== undefined) { object(value.shadow); if (value.shadow.kind === 'preset' && (typeof value.shadow.preset !== 'string' || !/^shdw(?:[1-9]|1\d|20)$/.test(value.shadow.preset))) fail('未知 DrawingML 预设阴影。') }
   if (value.glow !== undefined) { object(value.glow, ['color', 'opacity', 'radius']); text(value.glow.color, 256); number(value.glow.opacity, 0, 1); number(value.glow.radius, 0, 10000) }
-  if (value.reflection !== undefined) { object(value.reflection, ['blur', 'startAlpha', 'endAlpha', 'distance', 'direction', 'scaleY']); optional(value.reflection, ['startAlpha', 'endAlpha'], entry => number(entry, 0, 1)); optional(value.reflection, ['blur', 'distance', 'direction', 'scaleY'], number) }
+  if (value.reflection !== undefined) { object(value.reflection, ['blur', 'startAlpha', 'endAlpha', 'startPosition', 'endPosition', 'distance', 'direction', 'fadeDirection', 'scaleX', 'scaleY', 'skewX', 'skewY', 'rotateWithShape', 'alignment']); optional(value.reflection, ['startAlpha', 'endAlpha', 'startPosition', 'endPosition'], entry => number(entry, 0, 1)); optional(value.reflection, ['blur', 'distance', 'direction', 'fadeDirection', 'scaleX', 'scaleY', 'skewX', 'skewY'], number); optional(value.reflection, ['rotateWithShape'], boolean); if (value.reflection.alignment !== undefined) member(value.reflection.alignment, ['tl', 't', 'tr', 'l', 'ctr', 'r', 'bl', 'b', 'br']) }
   // Camera/material are versioned named DrawingML records. They remain JSON
   // author instructions, never executable engine objects or DOM handles.
   if (value.scene3d !== undefined) {

@@ -8,6 +8,8 @@ import { chartMapSteps, chartNumericFieldSteps, chartProjectionSourceBytes } fro
 import { chartHierarchyChartDataSteps, chartHierarchyFields, chartHierarchyNumber, chartHierarchyResultAsync } from './chart-hierarchy-data'
 import { chartChordChartDataSteps, chartChordResultAsync } from './chart-chord-data'
 import { chartRelationSourceFormat } from './chart-relation-data'
+import { chartNamedSeriesStyle } from './chart-series-selector.ts'
+import { chartHiddenPointsSteps, chartSeriesPointVisible } from './chart-record-visibility.ts'
 
 interface ChartRecordProjection {
   source: ChartRecords; binding: ChartDataBinding; categories: number[]; fields: number[]; values: number[]
@@ -127,10 +129,29 @@ function* projectPreparedChartRecordSteps(plan: ChartRecordProjection,
   }
   const series: ChartData['series'] = []
   for (const field of values) {
-    const seriesValues = yield* chartMapSteps(plotted.records, record => chartNumber(record[field]))
+    const sourceCategories = binding.seriesToCategory?.[field] ?? categories
+    for (const category of sourceCategories) chartField(source, category, '系列分类字段')
+    const hiddenPoints = yield* chartHiddenPointsSteps(plotted, [field, ...sourceCategories])
+    const pointVisible = (row: number): boolean => chartSeriesPointVisible({ hiddenPoints }, row)
+    const seriesValues = yield* chartMapSteps(plotted.records, (record, row) => pointVisible(row) ? chartNumber(record[field]) : null)
     const formattedValues = shape === 'heatmap' && plotted.formattedRecords
-      ? yield* chartMapSteps(plotted.formattedRecords, record => record[field] ?? null) : undefined
-    series.push({ field, name: source.fields[field] || `Series ${field + 1}`, values: seriesValues, ...(formattedValues ? { formattedValues } : {}) })
+      ? yield* chartMapSteps(plotted.formattedRecords, (record, row) => pointVisible(row) ? record[field] ?? null : null) : undefined
+    const seriesLabels: string[] = [], seriesCategoryValues: NonNullable<ChartData['categoryValues']> = []
+    for (const record of plotted.records) {
+      const parts = yield* chartMapSteps(sourceCategories, category => String(record[category] ?? ''))
+      seriesLabels.push(parts.join(' / ')); seriesCategoryValues.push(sourceCategories.length === 1 ? record[sourceCategories[0]!] ?? null : parts.join(' / '))
+    }
+    const named = chartNamedSeriesStyle(binding.options, source.fields[field]), style = binding.options?.series?.[field]
+    const nameField = named?.nameField ?? style?.nameField ?? binding.options?.allSeriesStyle?.nameField
+    if (nameField !== undefined) chartField(source, nameField, '系列名称字段')
+    const name = source.fields[nameField ?? field] || `Series ${field + 1}`
+    const kind = named?.type ?? style?.type ?? binding.options?.allSeriesStyle?.type
+    if (binding.type === 'combination' && kind === 'scatter' && sourceCategories.length !== 1) throw new RangeError('散点系列须对应一个 X 字段。')
+    const xValues = binding.type === 'combination' && kind === 'scatter'
+      ? yield* chartMapSteps(plotted.records, (record, row) => pointVisible(row) ? chartNumber(record[sourceCategories[0]!]) : null) : undefined
+    series.push({ field, name, sourceName: source.fields[field] || `Series ${field + 1}`, values: seriesValues,
+      categories: seriesLabels, categoryValues: seriesCategoryValues, ...(hiddenPoints ? { hiddenPoints } : {}),
+      ...(xValues ? { xValues } : {}), ...(formattedValues ? { formattedValues } : {}) })
     if (++work % CHART_PREPARATION_CHUNK === 0) yield
   }
   return { ...plotted, categories: labels, categoryValues, series }
@@ -165,9 +186,11 @@ function validateChartAuxiliaryReferences(source: ChartRecords, chart: ChartData
 export function cloneChartSeriesCategories(mapping: Record<number, number[]>): Record<number, number[]> {
   return Object.fromEntries(Object.entries(mapping).map(([field, categories]) => {
     const valueField = Number(field)
-    if (!Number.isSafeInteger(valueField) || valueField < 0 || valueField > 1_048_575) throw new RangeError('散点图 Y 字段须为非负字段索引。')
-    if (!Array.isArray(categories) || categories.length !== 1 || !Number.isSafeInteger(categories[0]) || categories[0]! < 0 || categories[0]! > 1_048_575) {
-      throw new RangeError('散点图的每个 Y 系列须对应一个 X 字段。')
+    if (!/^(0|[1-9]\d*)$/.test(field) || !Number.isSafeInteger(valueField) || valueField < 0 || valueField > 1_048_575) throw new RangeError('系列字段须为非负字段索引。')
+    if (!Array.isArray(categories) || categories.length < 1 || categories.length > 1_000
+      || Object.keys(categories).length !== categories.length || categories.some(category => !Number.isSafeInteger(category) || category < 0 || category > 1_048_575)
+      || new Set(categories).size !== categories.length) {
+      throw new RangeError('每个系列须对应有效且不重复的分类字段。')
     }
     return [field, [...categories]]
   }))
@@ -179,6 +202,7 @@ function* scatterDataSteps(source: ChartRecords, chart: ChartDataBinding, select
   const xFields = new Set([chart.categoryField, ...Object.values(mapping).flat()])
   const fields = chart.valueFields.length ? chart.valueFields : selectedFields.filter(field => !xFields.has(field))
   for (const [valueField, xField] of Object.entries(mapping)) {
+    if (xField.length !== 1) throw new RangeError('散点图的每个 Y 系列须对应一个 X 字段。')
     chartValueField(source, Number(valueField), 'Y 字段'); chartValueField(source, xField[0]!, 'X 字段')
     if (!fields.includes(Number(valueField))) throw new RangeError('散点图的独立 X 字段须对应已选择的 Y 系列。')
   }
@@ -188,9 +212,15 @@ function* scatterDataSteps(source: ChartRecords, chart: ChartDataBinding, select
     if (visible && (!visible.has(field) || !visible.has(mapping[field]?.[0] ?? chart.categoryField))) continue
     chartValueField(source, field, 'Y 字段')
     const xField = mapping[field]?.[0] ?? chart.categoryField
-    const values = yield* chartMapSteps(source.records, record => chartNumber(record[field]))
-    const xValues = yield* chartMapSteps(source.records, record => chartNumber(record[xField]))
-    series.push({ field, name: source.fields[field] || `Series ${field + 1}`, values, xValues })
+    const hiddenPoints = yield* chartHiddenPointsSteps(source, [field, xField])
+    const values = yield* chartMapSteps(source.records, (record, row) => chartSeriesPointVisible({ hiddenPoints }, row) ? chartNumber(record[field]) : null)
+    const xValues = yield* chartMapSteps(source.records, (record, row) => chartSeriesPointVisible({ hiddenPoints }, row) ? chartNumber(record[xField]) : null)
+    const named = chartNamedSeriesStyle(chart.options, source.fields[field]), nameField = named?.nameField ?? chart.options?.series?.[field]?.nameField ?? chart.options?.allSeriesStyle?.nameField
+    if (nameField !== undefined) chartField(source, nameField, '系列名称字段')
+    const labels = yield* chartMapSteps(source.records, record => String(record[xField] ?? ''))
+    const categoryValues = yield* chartMapSteps(source.records, record => record[xField] ?? null)
+    series.push({ field, name: source.fields[nameField ?? field] || `Series ${field + 1}`, sourceName: source.fields[field] || `Series ${field + 1}`,
+      values, xValues, categories: labels, categoryValues, ...(hiddenPoints ? { hiddenPoints } : {}) })
   }
   return { ...source, categories, series }
 }

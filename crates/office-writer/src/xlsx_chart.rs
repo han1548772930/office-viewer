@@ -30,7 +30,7 @@ pub(super) mod native_merge;
 #[derive(Debug, Clone)]
 pub(super) struct NativeVector { formula: String, values: Vec<Option<f64>> }
 #[derive(Debug, Clone)]
-pub(super) struct NativeCategory { formula: String, values: Vec<String>, dates: Option<Vec<Option<f64>>> }
+pub(super) struct NativeCategory { formula: String, values: Vec<String>, dates: Option<Vec<Option<f64>>>, levels: Option<Vec<Vec<String>>> }
 #[derive(Debug, Clone)]
 pub(super) struct NativeGroup { name: String, vectors: BTreeMap<(usize, bool), NativeVector>, date_vectors: BTreeMap<usize, NativeVector>, default_size: Option<NativeVector> }
 #[derive(Debug, Clone)]
@@ -38,6 +38,7 @@ pub(super) struct NativeHelper { sheet_name: String, key: String }
 #[derive(Debug, Default, Clone)]
 pub(super) struct NativeBindings {
     category: Option<NativeCategory>,
+    series_categories: BTreeMap<usize, NativeCategory>,
     vectors: BTreeMap<(usize, bool), NativeVector>,
     date_vectors: BTreeMap<usize, NativeVector>,
     default_size: Option<NativeVector>,
@@ -288,8 +289,10 @@ struct SeriesSpec {
 }
 
 fn append_statistics(out: &mut String, context: &Context<'_>, chart: &ChartInput, spec: &SeriesSpec) -> Result<(), ExportError> {
-    let trends = chart.options.trendlines.iter().filter(|trend| trend.series_index == spec.field);
-    let errors = chart.options.error_bars.iter().filter(|error| error.series_index == spec.field);
+    let trends = chart.options.trendlines.iter().filter(|trend| trend.series_index == spec.field
+        && trend.series_name.as_deref().is_none_or(|name| spec.source_name.as_deref() == Some(name)));
+    let errors = chart.options.error_bars.iter().filter(|error| error.series_index == spec.field
+        && error.series_name.as_deref().is_none_or(|name| spec.source_name.as_deref() == Some(name)));
     for trend in trends {
         if spec.kind.pie || spec.kind.three_d || spec.kind.plot == "radarChart" || matches!(spec.kind.grouping, Some("stacked" | "percentStacked")) { return Err(ExportError::unsupported("this native plot cannot represent the authored trendline")); }
         if !matches!(trend.kind.as_str(), "exp" | "linear" | "log" | "movingAvg" | "poly" | "pow") { return Err(ExportError::invalid("chart trendline type is invalid")); }
@@ -339,7 +342,9 @@ fn append_statistics(out: &mut String, context: &Context<'_>, chart: &ChartInput
 }
 
 fn append_series(out: &mut String, context: &Context<'_>, chart: &ChartInput, spec: &SeriesSpec, index: usize) -> Result<(), ExportError> {
-    let (name_formula, name) = context.header(chart, spec.field)?;
+    let name_field = spec.style.name_field;
+    if name_field.is_some_and(|field| field >= context.field_count) { return Err(ExportError::invalid("chart series name field is invalid")); }
+    let (name_formula, name) = context.header(chart, name_field.unwrap_or(spec.field))?;
     let (value_formula, values) = bound_vector(context, chart, spec, spec.field, chart.options.invalid_value_strategy.as_deref() == Some("zero"))?;
     if spec.kind.pie && (!values.iter().flatten().any(|value| *value > 0.0) || values.iter().flatten().any(|value| *value < 0.0)) { return Err(ExportError::invalid("pie values must be non-negative with a positive total")); }
     let base_color = spec.style.color.clone().unwrap_or_else(|| ChartColor::from(chart.palette.get(index % chart.palette.len().max(1)).map(String::as_str).unwrap_or(DEFAULT_PALETTE[index % DEFAULT_PALETTE.len()])));
@@ -347,7 +352,8 @@ fn append_series(out: &mut String, context: &Context<'_>, chart: &ChartInput, sp
     let color = paint::series_color(chart, spec, &base_color, &spec.style, false)?;
     let representative = base_color.representative().map_err(ExportError::invalid)?;
     append_chart_xml(out, &format!("<c:ser><c:idx val=\"{index}\"/><c:order val=\"{index}\"/>"))?;
-    let literal_name = spec.style.name.as_deref().or_else(|| spec.group_index.and_then(|index| chart.native_bindings.as_ref()?.groups.get(index)).map(|group| group.name.as_str()));
+    let literal_name = spec.style.name.as_deref().or_else(|| name_field.is_none().then(|| spec.group_index
+        .and_then(|index| chart.native_bindings.as_ref()?.groups.get(index)).map(|group| group.name.as_str())).flatten());
     if let Some(name) = literal_name {
         append_chart_xml(out, "<c:tx><c:v>")?;
         append_chart_escaped(out, name)?;
@@ -362,7 +368,7 @@ fn append_series(out: &mut String, context: &Context<'_>, chart: &ChartInput, sp
     }
     append_chart_xml(out, &style::series_shape(&spec.style, &color, fill_opacity, matches!(spec.kind.plot, "lineChart" | "line3DChart" | "scatterChart" | "stockChart"))?)?;
     if matches!(spec.kind.plot, "lineChart" | "line3DChart" | "scatterChart" | "radarChart" | "stockChart") {
-        append_chart_xml(out, &style::painted_marker(spec.style.point.as_ref(), Some(&color), fill_opacity, spec.style.fill_pattern.as_ref().and_then(Option::as_ref))?)?;
+        append_chart_xml(out, &style::painted_marker(spec.style.point.as_ref(), Some(&color), spec.style.border.as_ref(), fill_opacity, spec.style.fill_pattern.as_ref().and_then(Option::as_ref))?)?;
     }
     if spec.kind.pie {
         if let Some(explosion) = chart.options.pie.as_ref().and_then(|pie| pie.explosion) { append_chart_xml(out, &format!("<c:explosion val=\"{}\"/>", style::integer(explosion, 0.0, 100.0, "pie explosion")?))?; }
@@ -382,13 +388,22 @@ fn append_series(out: &mut String, context: &Context<'_>, chart: &ChartInput, sp
         let default = office_io_common::chart_options::Point::default();
         let point = spec.style.data_points.get(point_index).unwrap_or(&default);
         let point_base = point.color.as_ref().unwrap_or(&base_color);
+        let point_border = if point.border.is_some() || spec.style.border.is_some() { Some(style::overlay(spec.style.border.as_ref(), point.border.as_ref())?) } else { None };
         let point_style = Series { fill_opacity: point.fill_opacity.or(fill_opacity),
-            fill_pattern: point.fill_pattern.clone().or_else(|| spec.style.fill_pattern.clone()), border: point.border.clone().or_else(|| spec.style.border.clone()), ..Default::default() };
+            fill_pattern: point.fill_pattern.clone().or_else(|| spec.style.fill_pattern.clone()), border: point_border, ..Default::default() };
         let point_color = paint::series_color(chart, spec, point_base, &point_style, values.get(*point_index).copied().flatten().is_some_and(|value| value < 0.0))?;
         append_chart_xml(out, &format!("<c:dPt><c:idx val=\"{point_index}\"/>"))?;
         if matches!(spec.kind.plot, "lineChart" | "line3DChart" | "scatterChart" | "radarChart" | "stockChart") {
-            let point_marker = office_io_common::chart_options::Marker { shape: point.shape.clone().or_else(|| spec.style.point.as_ref().and_then(|marker| marker.shape.clone())), size: point.size.or_else(|| spec.style.point.as_ref().and_then(|marker| marker.size)), color: point.color.as_ref().map(ChartColor::representative).transpose().map_err(ExportError::invalid)?.or_else(|| spec.style.point.as_ref().and_then(|marker| marker.color.clone())) };
-            append_chart_xml(out, &style::painted_marker(Some(&point_marker), Some(&point_color), point_style.fill_opacity, point_style.fill_pattern.as_ref().and_then(Option::as_ref))?)?;
+            let inherited_marker = spec.style.point.as_ref();
+            let marker_border = inherited_marker.and_then(|marker| marker.border.as_ref());
+            let point_marker = office_io_common::chart_options::Marker {
+                shape: point.shape.clone().or_else(|| inherited_marker.and_then(|marker| marker.shape.clone())),
+                size: point.size.or_else(|| inherited_marker.and_then(|marker| marker.size)),
+                color: point.color.as_ref().map(ChartColor::representative).transpose().map_err(ExportError::invalid)?.or_else(|| inherited_marker.and_then(|marker| marker.color.clone())),
+                visible: inherited_marker.and_then(|marker| marker.visible),
+                border: if marker_border.is_some() || point.border.is_some() { Some(style::overlay(marker_border, point.border.as_ref())?) } else { None },
+            };
+            append_chart_xml(out, &style::painted_marker(Some(&point_marker), Some(&point_color), spec.style.border.as_ref(), point_style.fill_opacity, point_style.fill_pattern.as_ref().and_then(Option::as_ref))?)?;
         }
         append_chart_xml(out, &style::painted_shape(&point_color, point_style.fill_opacity, point_style.fill_pattern.as_ref().and_then(Option::as_ref), point_style.border.as_ref(), Some(&representative))?)?;
         append_chart_xml(out, "</c:dPt>")?;
@@ -418,16 +433,31 @@ fn append_series(out: &mut String, context: &Context<'_>, chart: &ChartInput, sp
         }
     } else {
         if dates::enabled(chart, spec.kind) {
-            let category = chart.native_bindings.as_ref().and_then(|bindings| bindings.category.as_ref())
+            let category = chart.native_bindings.as_ref().and_then(|bindings| bindings.series_categories.get(&spec.field).or(bindings.category.as_ref()))
                 .ok_or_else(|| ExportError::invalid("date category formula bindings were not prepared"))?;
             let values = category.dates.as_ref().ok_or_else(|| ExportError::invalid("date categories are missing their numeric serials"))?;
             let format = chart.x_axis.as_ref().and_then(|axis| axis.format.as_deref()).unwrap_or("yyyy-mm-dd");
             append_number_reference(out, "cat", &category.formula, values, format)?;
         } else {
-            let (formula, categories): (Cow<'_, str>, Cow<'_, [String]>) = if let Some(categories) = chart.native_bindings.as_ref().and_then(|bindings| bindings.category.as_ref()) {
+            let bound = chart.native_bindings.as_ref().and_then(|bindings| bindings.series_categories.get(&spec.field).or(bindings.category.as_ref()));
+            if let Some(category) = bound.filter(|category| category.levels.is_some()) {
+                append_chart_xml(out, "<c:cat><c:multiLvlStrRef><c:f>")?; append_chart_escaped(out, &category.formula)?;
+                append_chart_xml(out, &format!("</c:f><c:multiLvlStrCache><c:ptCount val=\"{}\"/>", category.values.len()))?;
+                for level in category.levels.as_ref().unwrap().iter().rev() {
+                    append_chart_xml(out, "<c:lvl>")?;
+                    for (index, value) in level.iter().enumerate() {
+                        append_chart_xml(out, &format!("<c:pt idx=\"{index}\"><c:v>"))?; append_chart_escaped(out, value)?;
+                        append_chart_xml(out, "</c:v></c:pt>")?;
+                    }
+                    append_chart_xml(out, "</c:lvl>")?;
+                }
+                append_chart_xml(out, "</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>")?;
+            } else {
+            let (formula, categories): (Cow<'_, str>, Cow<'_, [String]>) = if let Some(categories) = bound {
                 (Cow::Borrowed(categories.formula.as_str()), Cow::Borrowed(categories.values.as_slice()))
             } else {
-                let (formula, categories) = context.category_vector(chart, chart.category_field)?;
+                let field = chart.series_to_category.get(&spec.field).and_then(|fields| fields.first()).copied().unwrap_or(chart.category_field);
+                let (formula, categories) = context.category_vector(chart, field)?;
                 (Cow::Owned(formula), Cow::Owned(categories))
             };
             append_chart_xml(out, "<c:cat><c:strRef><c:f>")?;
@@ -435,10 +465,15 @@ fn append_series(out: &mut String, context: &Context<'_>, chart: &ChartInput, sp
             append_chart_xml(out, "</c:f>")?;
             append_string_cache(out, &categories)?;
             append_chart_xml(out, "</c:strRef></c:cat>")?;
+            }
         }
         append_number_reference(out, "val", &value_formula, &values, "General")?;
     }
-    if matches!(spec.kind.plot, "lineChart" | "line3DChart" | "scatterChart" | "stockChart") { append_chart_xml(out, "<c:smooth val=\"0\"/>")?; }
+    if matches!(spec.kind.plot, "lineChart" | "line3DChart" | "scatterChart" | "stockChart") {
+        let smooth = matches!(spec.kind.plot, "lineChart" | "line3DChart")
+            && chart.options.area.as_ref().and_then(|area| area.line_style.as_deref()) == Some("smooth");
+        append_chart_xml(out, if smooth { "<c:smooth val=\"1\"/>" } else { "<c:smooth val=\"0\"/>" })?;
+    }
     append_chart_xml(out, "</c:ser>")
 }
 
@@ -529,6 +564,71 @@ fn plot_end(kind: NativeChartKind, chart: &ChartInput, series_count: usize, x: u
     out.push_str(&format!("</c:{}>", kind.plot)); Ok(out)
 }
 
+struct NativeXAxis {
+    id: u32, cross: u32, kind: &'static str, horizontal: bool,
+    secondary_y: bool, secondary_style: bool, dates: bool,
+}
+struct NativeYAxis { id: u32, cross: u32, horizontal: bool, secondary: bool, percentage: bool }
+struct NativeDepthAxis { id: u32, cross: u32 }
+struct NativePlotAxes { x: u32, y: u32, z: u32 }
+struct NativeAxesPlan {
+    plots: Vec<NativePlotAxes>, x: Vec<NativeXAxis>, y: Vec<NativeYAxis>, depth: Vec<NativeDepthAxis>,
+    primary_kind: &'static str, horizontal: bool,
+}
+
+fn native_x_axis_kind(chart: &ChartInput, kind: NativeChartKind) -> &'static str {
+    if matches!(kind.plot, "scatterChart" | "bubbleChart") { "valAx" }
+    else if dates::enabled(chart, kind) && !kind.three_d && chart.pivot_table_id.is_none() { "dateAx" }
+    else { "catAx" }
+}
+
+/// Category, date and XY plots cannot reference the same native X axis.
+/// Distinct plot orientations also own distinct Y axes. The first primary and
+/// secondary Y identifiers retain their existing contract; extra axes are
+/// allocated within this chart's reserved namespace.
+fn native_axes_plan(chart: &ChartInput, groups: &[(NativeChartKind, bool, Vec<usize>)], base: u32) -> Result<NativeAxesPlan, ExportError> {
+    let first = groups.iter().find(|group| !group.0.pie).map(|group| group.0);
+    let primary_kind = first.map_or("catAx", |kind| native_x_axis_kind(chart, kind));
+    let horizontal = first.is_some_and(|kind| kind.horizontal);
+    let mut plan = NativeAxesPlan { plots: Vec::new(), x: Vec::new(), y: Vec::new(), depth: Vec::new(), primary_kind, horizontal };
+    let mut next = 5u32;
+    let mut allocate = || -> Result<u32, ExportError> {
+        if next >= 32 { return Err(ExportError::invalid("native chart axis graph exceeds its budget")); }
+        let id = base.checked_add(next).ok_or_else(|| ExportError::invalid("too many chart axes"))?;
+        next += 1; Ok(id)
+    };
+    for (kind, secondary, _) in groups {
+        if kind.pie { plan.plots.push(NativePlotAxes { x: 0, y: 0, z: 0 }); continue; }
+        let x_kind = native_x_axis_kind(chart, *kind);
+        let y_index = if let Some(index) = plan.y.iter().position(|axis| axis.secondary == *secondary && axis.horizontal == kind.horizontal) { index }
+        else {
+            let id = if kind.horizontal == horizontal { base + if *secondary { 3 } else { 1 } } else { allocate()? };
+            plan.y.push(NativeYAxis { id, cross: 0, horizontal: kind.horizontal, secondary: *secondary, percentage: true });
+            plan.y.len() - 1
+        };
+        let y_id = plan.y[y_index].id;
+        plan.y[y_index].percentage &= kind.grouping == Some("percentStacked");
+        let x_index = if let Some(index) = plan.x.iter().position(|axis| axis.kind == x_kind && axis.horizontal == kind.horizontal && axis.secondary_y == *secondary) { index }
+        else {
+            let id = if x_kind == primary_kind && kind.horizontal == horizontal { base + if *secondary { 2 } else { 0 } } else { allocate()? };
+            plan.x.push(NativeXAxis { id, cross: y_id, kind: x_kind, horizontal: kind.horizontal, secondary_y: *secondary,
+                secondary_style: *secondary || x_kind != primary_kind || kind.horizontal != horizontal, dates: dates::enabled(chart, *kind) });
+            plan.x.len() - 1
+        };
+        let x_id = plan.x[x_index].id;
+        if plan.y[y_index].cross == 0 { plan.y[y_index].cross = x_id; }
+        let z_id = if kind.three_d {
+            if let Some(axis) = plan.depth.iter().find(|axis| axis.cross == x_id) { axis.id }
+            else {
+                let id = if plan.depth.is_empty() { base + 4 } else { allocate()? };
+                plan.depth.push(NativeDepthAxis { id, cross: x_id }); id
+            }
+        } else { 0 };
+        plan.plots.push(NativePlotAxes { x: x_id, y: y_id, z: z_id });
+    }
+    Ok(plan)
+}
+
 pub(super) fn chart_xml(workbook: &WorkbookInput, chart: &ChartInput, chart_index: usize, pivot_table_name: Option<&str>) -> Result<String, ExportError> {
     if let Some(replayed)=native_merge::replay(workbook,chart)?{return Ok(replayed);}
     let generated=generated_chart_xml(workbook,chart,chart_index,pivot_table_name)?;
@@ -550,13 +650,13 @@ pub(super) fn generated_chart_xml(workbook: &WorkbookInput, chart: &ChartInput, 
     if chart.options.mapping.as_ref().and_then(|mapping| mapping.category_indexes.as_ref()).is_some_and(|fields| fields.as_slice() != [chart.category_field])
         && !matches!(first_kind.plot, "scatterChart" | "bubbleChart" | "stockChart") && !specs.is_empty()
         && chart.native_bindings.as_ref().and_then(|bindings| bindings.category.as_ref()).is_none() { return Err(ExportError::invalid("multi-field chart category formula bindings were not prepared")); }
-    let axis_base = u32::try_from(chart_index).ok().and_then(|index| index.checked_mul(5)).and_then(|index| index.checked_add(1_000_002)).filter(|index| *index <= u32::MAX - 4).ok_or_else(|| ExportError::invalid("too many charts"))?;
+    let axis_base = u32::try_from(chart_index).ok().and_then(|index| index.checked_mul(32)).and_then(|index| index.checked_add(1_000_002)).filter(|index| *index <= u32::MAX - 31).ok_or_else(|| ExportError::invalid("too many charts"))?;
     let mut out = format!("{}<c:chartSpace xmlns:c=\"{}\" xmlns:a=\"{}\"><c:date1904 val=\"{}\"/>", xml::DECL, chart_xml::CHART_NS, chart_xml::DRAWING_NS, u8::from(workbook.date1904));
     if let Some(name) = pivot_table_name { out.push_str(&format!("<c:pivotSource><c:name>{}</c:name><c:fmtId val=\"0\"/></c:pivotSource>", xml::escape(name))); }
     out.push_str("<c:chart>");
     out.push_str(&style::title(chart.title.as_deref(), chart.subtitle.as_deref(), chart.options.title_style.as_ref(), chart.options.subtitle_style.as_ref())?);
     out.push_str("<c:autoTitleDeleted val=\"0\"/>");
-    out.push_str(&view(chart, first_kind)?);
+    out.push_str(&view(chart, specs.iter().find(|spec| spec.kind.three_d).map_or(first_kind, |spec| spec.kind))?);
     out.push_str("<c:plotArea>");
     out.push_str(&paint::plot_layout(chart.options.plot_area.as_ref())?);
     let mut groups: Vec<(NativeChartKind, bool, Vec<usize>)> = Vec::new();
@@ -567,31 +667,30 @@ pub(super) fn generated_chart_xml(workbook: &WorkbookInput, chart: &ChartInput, 
     // Native plots permit zero series. Keep a real empty chart when its source
     // roles or all samples are hidden, while the manifest retains the binding.
     if groups.is_empty() { groups.push((first_kind, false, Vec::new())); }
-    for (kind, secondary, indexes) in &groups {
+    let axes = native_axes_plan(chart, &groups, axis_base)?;
+    for ((kind, _, indexes), axis) in groups.iter().zip(&axes.plots) {
         out.push_str(&plot_start(*kind, chart)?);
         for index in indexes {
             append_series(&mut out, &context, chart, &specs[*index], *index)?;
         }
-        let base = axis_base + if *secondary { 2 } else { 0 };
-        out.push_str(&plot_end(*kind, chart, indexes.len(), base, base + 1, axis_base + 4)?);
+        out.push_str(&plot_end(*kind, chart, indexes.len(), axis.x, axis.y, axis.z)?);
     }
-    if !first_kind.pie {
-        let xy = matches!(first_kind.plot, "scatterChart" | "bubbleChart");
-        let horizontal = first_kind.horizontal;
-        let mut x_axis = chart.x_axis.clone().unwrap_or_default();
-        if date_mode && x_axis.format.is_none() { x_axis.format = Some("yyyy-mm-dd".into()); }
-        let x_kind = if xy { "valAx" } else if date_mode && !first_kind.three_d && chart.pivot_table_id.is_none() { "dateAx" } else { "catAx" };
-        for secondary in [false, true] {
-            if !(specs.is_empty() && !secondary) && !specs.iter().any(|spec| spec.secondary == secondary) { continue; }
-            let base = axis_base + if secondary { 2 } else { 0 };
-            let percentage = specs.iter().filter(|spec| spec.secondary == secondary).all(|spec| spec.kind.grouping == Some("percentStacked"));
-            out.push_str(&style::axis(Some(&x_axis), base, base + 1, if horizontal { "l" } else { "b" }, x_kind, false, secondary)?);
-            out.push_str(&style::axis(if secondary { chart.options.right_y_axis.as_ref() } else { chart.y_axis.as_ref() }, base + 1, base, if horizontal { if secondary { "t" } else { "b" } } else if secondary { "r" } else { "l" }, "valAx", percentage, secondary)?);
-        }
-        if first_kind.three_d {
-            let depth = chart.options.depth_axis.as_ref().map(|depth| depth.to_axis());
-            out.push_str(&style::axis(depth.as_ref(), axis_base + 4, axis_base, "b", "serAx", false, false)?);
-        }
+    for axis in &axes.x {
+        let mut options = if axis.secondary_style { chart.options.right_x_axis.clone().unwrap_or_default() } else { chart.x_axis.clone().unwrap_or_default() };
+        if axis.dates && options.format.is_none() { options.format = Some("yyyy-mm-dd".into()); }
+        let visible_secondary = axis.secondary_style && (chart.options.right_x_axis.is_some() || axis.kind == "valAx"
+            || axis.kind != axes.primary_kind || axis.horizontal != axes.horizontal);
+        let position = if axis.horizontal { if visible_secondary { "r" } else { "l" } } else if visible_secondary { "t" } else { "b" };
+        out.push_str(&style::axis(Some(&options), axis.id, axis.cross, position, axis.kind, false, axis.secondary_style)?);
+    }
+    for axis in &axes.y {
+        let position = if axis.horizontal { if axis.secondary { "t" } else { "b" } } else if axis.secondary { "r" } else { "l" };
+        out.push_str(&style::axis(if axis.secondary { chart.options.right_y_axis.as_ref() } else { chart.y_axis.as_ref() },
+            axis.id, axis.cross, position, "valAx", axis.percentage, axis.secondary)?);
+    }
+    let depth = chart.options.depth_axis.as_ref().map(|depth| depth.to_axis());
+    for axis in &axes.depth {
+        out.push_str(&style::axis(depth.as_ref(), axis.id, axis.cross, "b", "serAx", false, false)?);
     }
     out.push_str("</c:plotArea>");
     if !specs.is_empty() && chart.legend.as_ref().is_none_or(|legend| legend.visible) {

@@ -5,8 +5,11 @@ import { assertSheetBorderRanges, createSheetBorderPlan, normalizeSheetBorderCol
   type SheetBorderLineStyle, type SheetBorderOptions, type SheetBorderPlan, type SheetBorderPosition, type SheetBorderPreset, type SheetBorderSource } from './sheet-cell-border.ts'
 import { resolveSheetCellStyle, setSheetCellStyleProperties, type SheetStyleContext, type SheetStyleSheet } from './sheet-style-inheritance.ts'
 import { captureSheetStyleRegion } from './sheet-style-region.ts'
+import { assertSheetRangeWork, drainSheetRangePlan, sheetRangePositions } from './sheet-range-execution.ts'
+import { iterateSheetBorderPlan } from './sheet-cell-border.ts'
+import type { SheetRangeAsyncOptions } from './sheet-range-worker-plan.ts'
 
-/** A temporary synchronous budget. Larger inherited-border clears still need the Worker protocol. */
+/** Main-thread safety limit. The async command uses the same planner in a bounded Worker task. */
 export const SHEET_INHERITED_BORDER_SYNC_CELL_BUDGET = 100_000
 
 export const SHEET_BORDER_FORMAT_COMMANDS = Object.freeze({
@@ -17,7 +20,7 @@ export const SHEET_BORDER_FORMAT_COMMAND_IDS: readonly string[] = Object.values(
 export interface SheetBorderFormatState extends SheetBorderOptions { type: SheetBorderPreset; active: boolean }
 export interface SheetBorderFormatAction { state: SheetBorderFormatState; apply: boolean }
 export type SheetBorderRangeInput = CellRange | { startRow: number; startColumn: number; endRow: number; endColumn: number }
-export interface SheetBorderFormatCommandInput {
+export interface SheetBorderFormatCommandInput extends SheetRangeAsyncOptions {
   unitId?: string
   sheetId?: string
   subUnitId?: string
@@ -26,6 +29,9 @@ export interface SheetBorderFormatCommandInput {
   value?: unknown
   /** UI color/style choices explicitly select the current preset before applying its pen. */
   activate?: boolean
+  expectedRevision?: number
+  expectedHistoryGeneration?: number
+  host?: { unitId: string; sheetId: string }
 }
 
 export function createSheetBorderFormatState(): SheetBorderFormatState { return { type: 'all', style: 'thin', color: '#000000', active: false } }
@@ -96,8 +102,11 @@ function* inheritedBorderPositions(sheet: SheetStyleSheet, context: SheetStyleCo
       ...(source.rowStyleSpans ?? []).map(span => span.value), ...(source.columnStyleSpans ?? []).map(span => span.value)]
     if (!layers.some(style => style?.border && Object.keys(style.border).length)) continue
     projected += (area.endRow - area.startRow + 1) * (area.endCol - area.startCol + 1)
-    if (projected > SHEET_INHERITED_BORDER_SYNC_CELL_BUDGET) throw new RangeError('继承边框清除超出当前同步处理预算，需使用后续 Worker 路径。')
-    for (let row = area.startRow; row <= area.endRow; row++) for (let col = area.startCol; col <= area.endCol; col++) {
+    assertSheetRangeWork(projected, SHEET_INHERITED_BORDER_SYNC_CELL_BUDGET, '继承边框清除超出当前同步处理预算，请使用异步边框命令。')
+    for (const { row, col } of sheetRangePositions(
+      Array.from({ length: area.endRow - area.startRow + 1 }, (_, offset) => area.startRow + offset),
+      Array.from({ length: area.endCol - area.startCol + 1 }, (_, offset) => area.startCol + offset),
+      { sourceRows: 1, sourceColumns: 1, direction: 'copy' })) {
       const key = row * 16_384 + col
       if (visited.has(key) || !Object.keys(readBorder(row, col) ?? {}).length) continue
       visited.add(key); yield { row, col }
@@ -123,16 +132,23 @@ function viewSource(sheet: ExcelSheetView): SheetBorderSource {
 export function applySheetBorderFormatCommand(
   sheet: SpreadsheetSheet, ranges: readonly CellRange[], action: SheetBorderFormatAction, userId = 'local-user', context: SheetStyleContext = {},
 ): boolean {
+  return drainSheetRangePlan(iterateSheetBorderFormatCommand(sheet, ranges, action, userId, context))
+}
+export function* iterateSheetBorderFormatCommand(
+  sheet: SpreadsheetSheet, ranges: readonly CellRange[], action: SheetBorderFormatAction, userId = 'local-user', context: SheetStyleContext = {},
+): Generator<number, boolean> {
   if (!ranges.length) return false
   assertEditable(sheet, ranges, userId)
   if (!action.apply) return false
-  const plan = createSheetBorderPlan(modelSource(sheet, context), ranges, action.state.type, action.state)
+  const plan = yield* iterateSheetBorderPlan(modelSource(sheet, context), ranges, action.state.type, action.state)
   assertPlanEditable(sheet, plan, userId)
+  let processed = 0
   for (const patch of plan.patches) {
     const key = `${patch.row}:${patch.col}`, cell = sheet.cells[key] ?? createCell(patch.row, patch.col)
     cell.style = resolveSheetCellStyle(sheet, patch.row, patch.col, sheet.cells[key], context)
     setSheetCellStyleProperties(cell, { border: patch.border })
     sheet.cells[key] = cell
+    if (++processed % 1024 === 0) yield processed
   }
   return plan.patches.length > 0
 }

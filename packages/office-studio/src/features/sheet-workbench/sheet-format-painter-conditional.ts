@@ -2,7 +2,8 @@ import type { CellRange, SheetConditionalFormatRule, SheetConditionalFormatValue
 import { cloneModel } from '../../domain/serialization.ts'
 import { formulaRelativeReferenceSignature } from '../formula/formula-references.ts'
 import { conditionalFormatFormulaAnchor, mapConditionalFormatFormulas, reanchorConditionalFormatRule as reanchorRule } from '../conditional-formatting/conditional-format-formulas.ts'
-import { assertSheetCommandRanges, sheetRangesIntersect, subtractSheetCommandRange } from './sheet-range-command.ts'
+import { assertSheetCommandRanges, sheetRangesEqual, sheetRangesIntersect, subtractSheetCommandRange } from './sheet-range-command.ts'
+import { assertSheetRangeWork, drainSheetRangePlan } from './sheet-range-execution.ts'
 
 export interface SheetConditionalFormatPainterSource {
   readonly sheetId: string
@@ -16,10 +17,15 @@ export interface SheetConditionalFormatPainterPlan {
 
 const MAXIMUM_RULE_RANGES = 100_000
 const MAXIMUM_RANGE_WORK = 5_000_000
-interface RangeWork { operations: number }
+interface RangeWork { operations: number; yielded: number }
 function useRangeWork(work: RangeWork, count = 1): void {
   work.operations += count
-  if (work.operations > MAXIMUM_RANGE_WORK) throw new RangeError('格式刷条件格式范围计算超出当前同步预算。')
+  assertSheetRangeWork(work.operations, MAXIMUM_RANGE_WORK, '格式刷条件格式范围计算超出当前同步预算。')
+}
+function* yieldRangeWork(work: RangeWork): Generator<number> {
+  if (work.operations - work.yielded < 512) return
+  work.yielded = work.operations
+  yield work.operations
 }
 function assertJsonRule(value: unknown, ancestors = new Set<object>()): void {
   if (value === undefined || value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)) return
@@ -56,23 +62,28 @@ function assertRule(rule: SheetConditionalFormatRule): void {
   assertJsonRule(rule)
 }
 function assertRangeBudget(ranges: readonly CellRange[]): void {
-  if (ranges.length > MAXIMUM_RULE_RANGES) throw new RangeError(`格式刷当前最多同步处理 ${MAXIMUM_RULE_RANGES.toLocaleString()} 个条件格式范围。`)
+  assertSheetRangeWork(ranges.length, MAXIMUM_RULE_RANGES, `格式刷当前最多同步处理 ${MAXIMUM_RULE_RANGES.toLocaleString()} 个条件格式范围。`, 'entries')
 }
 function intersect(first: CellRange, second: CellRange): CellRange | undefined {
   return sheetRangesIntersect(first, second) ? { startRow: Math.max(first.startRow, second.startRow), endRow: Math.min(first.endRow, second.endRow),
     startCol: Math.max(first.startCol, second.startCol), endCol: Math.min(first.endCol, second.endCol) } : undefined
 }
-function subtract(ranges: readonly CellRange[], removed: readonly CellRange[], work: RangeWork): CellRange[] {
+function* subtract(ranges: readonly CellRange[], removed: readonly CellRange[], work: RangeWork): Generator<number, CellRange[]> {
   let remaining = ranges.map(range => ({ ...range }))
   for (const cut of removed) {
-    useRangeWork(work, remaining.length)
-    remaining = remaining.flatMap(range => subtractSheetCommandRange(range, cut)); assertRangeBudget(remaining)
+    const next: CellRange[] = []
+    for (const range of remaining) {
+      useRangeWork(work)
+      next.push(...subtractSheetCommandRange(range, cut)); assertRangeBudget(next)
+      yield* yieldRangeWork(work)
+    }
+    remaining = next
     if (!remaining.length) break
   }
   return remaining
 }
 /** Row events and compressed column coverage retain partial tiles and merge adjacent coverage deterministically. */
-function normalizeRanges(ranges: readonly CellRange[], work: RangeWork): CellRange[] {
+function* normalizeRanges(ranges: readonly CellRange[], work: RangeWork): Generator<number, CellRange[]> {
   assertRangeBudget(ranges)
   if (!ranges.length) return []
   const boundaries = [...new Set(ranges.flatMap(range => [range.startCol, range.endCol + 1]))].sort((left, right) => left - right)
@@ -93,8 +104,9 @@ function normalizeRanges(ranges: readonly CellRange[], work: RangeWork): CellRan
     state[node] = cover[node]! > 0 ? 2 : left === right ? 0
       : state[node * 2] === 2 && state[node * 2 + 1] === 2 ? 2 : state[node * 2] || state[node * 2 + 1] ? 1 : 0
   }
-  const columns = (node: number, left: number, right: number, output: Array<{ startCol: number; endCol: number }>): void => {
+  const columns = function* (node: number, left: number, right: number, output: Array<{ startCol: number; endCol: number }>): Generator<number> {
     useRangeWork(work)
+    yield* yieldRangeWork(work)
     if (!state[node]) return
     if (state[node] === 2) {
       const startCol = boundaries[left]!, endCol = boundaries[right + 1]! - 1, previous = output.at(-1)
@@ -103,23 +115,27 @@ function normalizeRanges(ranges: readonly CellRange[], work: RangeWork): CellRan
       return
     }
     const middle = Math.floor((left + right) / 2)
-    columns(node * 2, left, middle, output); columns(node * 2 + 1, middle + 1, right, output)
+    yield* columns(node * 2, left, middle, output); yield* columns(node * 2 + 1, middle + 1, right, output)
   }
   const result: CellRange[] = []
   let previous = new Map<string, CellRange>(), index = 0
   while (index < events.length) {
     const row = events[index]!.row
-    while (events[index]?.row === row) { const event = events[index++]!; update(1, 0, last, event.from, event.to, event.delta) }
+    while (events[index]?.row === row) {
+      const event = events[index++]!; update(1, 0, last, event.from, event.to, event.delta)
+      yield* yieldRangeWork(work)
+    }
     const endRow = events[index]?.row
     if (endRow === undefined) break
     const intervals: Array<{ startCol: number; endCol: number }> = [], current = new Map<string, CellRange>()
-    columns(1, 0, last, intervals)
+    yield* columns(1, 0, last, intervals)
     for (const interval of intervals) {
       const key = `${interval.startCol}:${interval.endCol}`, existing = previous.get(key)
       const part = existing && existing.endRow === row - 1 ? existing : { startRow: row, endRow: endRow - 1, ...interval }
       if (part === existing) part.endRow = endRow - 1
       else result.push(part)
       current.set(key, part)
+      useRangeWork(work); yield* yieldRangeWork(work)
     }
     assertRangeBudget(result); previous = current
   }
@@ -135,19 +151,19 @@ function ruleDefinition(rule: SheetConditionalFormatRule): string {
   const { id: _id, ranges: _ranges, priority: _priority, formulaAnchor: _origin, ...definition } = normalized
   return stableJson(definition)
 }
-function sameCoverage(first: readonly CellRange[], second: readonly CellRange[], work: RangeWork): boolean {
-  return stableJson(normalizeRanges(first, work)) === stableJson(normalizeRanges(second, work))
+function* sameCoverage(first: readonly CellRange[], second: readonly CellRange[], work: RangeWork): Generator<number, boolean> {
+  return stableJson(yield* normalizeRanges(first, work)) === stableJson(yield* normalizeRanges(second, work))
 }
 function losslessReanchor(rule: SheetConditionalFormatRule, ranges: CellRange[]): boolean {
   return ruleDefinition(reanchorRule(reanchorRule(rule, ranges), rule.ranges)) === ruleDefinition(rule)
 }
-function preserveEquivalentRule(original: SheetConditionalFormatRule, next: SheetConditionalFormatRule, work: RangeWork): SheetConditionalFormatRule {
-  return original.priority === next.priority && ruleDefinition(original) === ruleDefinition(next) && sameCoverage(original.ranges, next.ranges, work)
+function* preserveEquivalentRule(original: SheetConditionalFormatRule, next: SheetConditionalFormatRule, work: RangeWork): Generator<number, SheetConditionalFormatRule> {
+  return original.priority === next.priority && ruleDefinition(original) === ruleDefinition(next) && (yield* sameCoverage(original.ranges, next.ranges, work))
     ? cloneModel(original) : next
 }
 export function assertConditionalFormatPainterSource(source: SheetConditionalFormatPainterSource): void {
   if (!source || typeof source.sheetId !== 'string' || !source.sheetId.trim() || !Array.isArray(source.rules)) throw new TypeError('格式刷条件格式快照无效。')
-  if (source.rules.length > MAXIMUM_RULE_RANGES) throw new RangeError('格式刷条件格式规则数量超出当前同步预算。')
+  assertSheetRangeWork(source.rules.length, MAXIMUM_RULE_RANGES, '格式刷条件格式规则数量超出当前同步预算。', 'entries')
   const ids = new Set<string>()
   for (const rule of source.rules) { assertRule(rule); if (ids.has(rule.id)) throw new TypeError('格式刷条件格式规则标识重复。'); ids.add(rule.id) }
   assertRangeBudget(source.rules.flatMap(rule => rule.ranges))
@@ -158,14 +174,19 @@ export function captureConditionalFormatPainterSource(sheetId: string, rules: re
   const source = { sheetId, rules: captured }; assertConditionalFormatPainterSource(source)
   return source
 }
-function copiedRuleRanges(rule: SheetConditionalFormatRule, sampled: CellRange, targets: readonly CellRange[], work: RangeWork): CellRange[] {
-  const sourceRanges = normalizeRanges(rule.ranges.flatMap(range => { const part = intersect(range, sampled); return part ? [part] : [] }), work)
+function* copiedRuleRanges(rule: SheetConditionalFormatRule, sampled: CellRange, targets: readonly CellRange[], work: RangeWork): Generator<number, CellRange[]> {
+  const sourceRanges = yield* normalizeRanges(rule.ranges.flatMap(range => { const part = intersect(range, sampled); return part ? [part] : [] }), work)
   if (!sourceRanges.length) return []
   const height = sampled.endRow - sampled.startRow + 1, width = sampled.endCol - sampled.startCol + 1
   let copied: CellRange[] = []
   for (const target of targets) {
     // Later selection entries replace the earlier tiling phase in their overlap.
-    copied = subtract(copied, [target], work)
+    copied = yield* subtract(copied, [target], work)
+    // A rule covering the complete source remains one rectangle on any target.
+    // Sparse edge rules still retain their actual partial tile geometry below.
+    if (sourceRanges.length === 1 && sheetRangesEqual(sourceRanges[0]!, sampled)) {
+      copied.push({ ...target }); assertRangeBudget(copied); useRangeWork(work); yield* yieldRangeWork(work); continue
+    }
     for (let row = target.startRow; row <= target.endRow; row += height) for (let col = target.startCol; col <= target.endCol; col += width) {
       for (const source of sourceRanges) {
         useRangeWork(work)
@@ -173,11 +194,12 @@ function copiedRuleRanges(rule: SheetConditionalFormatRule, sampled: CellRange, 
           startCol: col + source.startCol - sampled.startCol, endCol: col + source.endCol - sampled.startCol }
         const part = intersect(projected, target)
         if (part) copied.push(part)
+        yield* yieldRangeWork(work)
       }
       assertRangeBudget(copied)
     }
   }
-  return normalizeRanges(copied, work)
+  return yield* normalizeRanges(copied, work)
 }
 
 /** Format painter replaces the target rule scope; source definitions and their relative formulas are snapshotted. */
@@ -185,58 +207,84 @@ export function createConditionalFormatPainterPlan(
   sheetId: string, currentRules: readonly SheetConditionalFormatRule[] | undefined, source: SheetConditionalFormatPainterSource | undefined,
   sampled: CellRange, targets: readonly CellRange[],
 ): SheetConditionalFormatPainterPlan {
+  return drainSheetRangePlan(iterateConditionalFormatPainterPlan(sheetId, currentRules, source, sampled, targets))
+}
+export function* iterateConditionalFormatPainterPlan(
+  sheetId: string, currentRules: readonly SheetConditionalFormatRule[] | undefined, source: SheetConditionalFormatPainterSource | undefined,
+  sampled: CellRange, targets: readonly CellRange[],
+): Generator<number, SheetConditionalFormatPainterPlan> {
   if (!source || !targets.length) return { changed: false, rules: currentRules ? cloneModel([...currentRules]) : undefined }
   assertConditionalFormatPainterSource(source); assertSheetCommandRanges([sampled, ...targets])
   for (const rule of currentRules ?? []) assertRule(rule)
   assertRangeBudget((currentRules ?? []).flatMap(rule => rule.ranges))
-  const original = cloneModel([...(currentRules ?? [])]), work: RangeWork = { operations: 0 }
+  const original = cloneModel([...(currentRules ?? [])]), work: RangeWork = { operations: 0, yielded: 0 }
   if (new Set(original.map(rule => rule.id)).size !== original.length) throw new TypeError('格式刷目标条件格式规则标识重复。')
   const remaining = new Map<string, CellRange[]>(), next = new Map<string, SheetConditionalFormatRule>()
   for (const rule of original) {
-    const overlaps = rule.ranges.some(range => targets.some(target => { useRangeWork(work); return sheetRangesIntersect(range, target) }))
-    const ranges = overlaps ? normalizeRanges(subtract(rule.ranges, targets, work), work) : rule.ranges
+    let overlaps = false
+    search: for (const range of rule.ranges) for (const target of targets) {
+      useRangeWork(work); yield* yieldRangeWork(work)
+      if (sheetRangesIntersect(range, target)) { overlaps = true; break search }
+    }
+    const ranges = overlaps ? yield* normalizeRanges(yield* subtract(rule.ranges, targets, work), work) : rule.ranges
     remaining.set(rule.id, ranges)
-    if (ranges.length) next.set(rule.id, overlaps ? preserveEquivalentRule(rule, reanchorRule(rule, ranges), work) : rule)
+    if (ranges.length) next.set(rule.id, overlaps ? yield* preserveEquivalentRule(rule, reanchorRule(rule, ranges), work) : rule)
+    yield* yieldRangeWork(work)
   }
-  const additions = [...source.rules].sort((left, right) => left.priority - right.priority).flatMap(rule => {
-    const ranges = copiedRuleRanges(rule, sampled, targets, work)
-    return ranges.length ? [{ rule, ranges, proposed: reanchorRule(rule, ranges) }] : []
-  })
+  const additions: Array<{ rule: SheetConditionalFormatRule; ranges: CellRange[]; proposed: SheetConditionalFormatRule }> = []
+  for (const rule of [...source.rules].sort((left, right) => left.priority - right.priority)) {
+    const ranges = yield* copiedRuleRanges(rule, sampled, targets, work)
+    if (ranges.length) additions.push({ rule, ranges, proposed: reanchorRule(rule, ranges) })
+    useRangeWork(work); yield* yieldRangeWork(work)
+  }
   // Sharing some live source rules and cloning others would change their relative target priority.
   // Reuse the full sampled stack only when every definition and its formula anchor remain equivalent.
-  const shared = additions.map(({ rule, ranges }) => {
-    useRangeWork(work, original.length)
-    const candidate = source.sheetId === sheetId ? original.find(item => item.id === rule.id && item.priority === rule.priority
-      && ruleDefinition(reanchorRule(item, rule.ranges)) === ruleDefinition(rule)) : undefined
-    const combined = candidate ? normalizeRanges([...(remaining.get(candidate.id) ?? []), ...ranges], work) : []
-    return candidate && losslessReanchor(candidate, combined) ? candidate : undefined
-  })
+  const originalById = new Map(original.map(rule => [rule.id, rule]))
+  const originalPositions = new Map(original.map((rule, index) => [rule.id, index]))
+  const shared: Array<SheetConditionalFormatRule | undefined> = []
+  for (const { rule, ranges } of additions) {
+    const live = source.sheetId === sheetId ? originalById.get(rule.id) : undefined
+    const candidate = live && live.priority === rule.priority && ruleDefinition(reanchorRule(live, rule.ranges)) === ruleDefinition(rule) ? live : undefined
+    const combined = candidate ? yield* normalizeRanges([...(remaining.get(candidate.id) ?? []), ...ranges], work) : []
+    shared.push(candidate && losslessReanchor(candidate, combined) ? candidate : undefined)
+    useRangeWork(work); yield* yieldRangeWork(work)
+  }
   const reuseShared = shared.every(rule => rule !== undefined) && shared.every((rule, index) => index === 0
     || rule!.priority > shared[index - 1]!.priority
-    || rule!.priority === shared[index - 1]!.priority && original.indexOf(rule!) > original.indexOf(shared[index - 1]!))
+    || rule!.priority === shared[index - 1]!.priority && originalPositions.get(rule!.id)! > originalPositions.get(shared[index - 1]!.id)!)
   const consumed = new Set<string>()
-  const repeated = reuseShared ? [] : additions.map(({ ranges, proposed }) => {
-    useRangeWork(work, original.length)
-    const candidate = original.find(rule => !consumed.has(rule.id) && !(remaining.get(rule.id)?.length)
-      && ruleDefinition(reanchorRule(rule, ranges)) === ruleDefinition(proposed))
-    if (candidate) consumed.add(candidate.id)
-    return candidate
-  })
+  const repeated: Array<SheetConditionalFormatRule | undefined> = []
+  if (!reuseShared) for (const { ranges, proposed } of additions) {
+    let candidate: SheetConditionalFormatRule | undefined
+    for (const rule of original) {
+      useRangeWork(work); yield* yieldRangeWork(work)
+      if (!consumed.has(rule.id) && !(remaining.get(rule.id)?.length) && ruleDefinition(reanchorRule(rule, ranges)) === ruleDefinition(proposed)) {
+        candidate = rule; consumed.add(rule.id); break
+      }
+    }
+    repeated.push(candidate)
+  }
   const reuseRepeated = repeated.every(rule => rule !== undefined) && repeated.every((rule, index) => index === 0
     || rule!.priority > repeated[index - 1]!.priority
-    || rule!.priority === repeated[index - 1]!.priority && original.indexOf(rule!) > original.indexOf(repeated[index - 1]!))
+    || rule!.priority === repeated[index - 1]!.priority && originalPositions.get(rule!.id)! > originalPositions.get(repeated[index - 1]!.id)!)
   const created: SheetConditionalFormatRule[] = []
   let priority = original.reduce((maximum, rule) => Math.max(maximum, rule.priority), 0)
   for (const [index, addition] of additions.entries()) {
     const reused = reuseShared ? shared[index] : reuseRepeated ? repeated[index] : undefined
-    const ranges = reused ? normalizeRanges([...(remaining.get(reused.id) ?? []), ...addition.ranges], work) : addition.ranges
-    const painted = reused ? preserveEquivalentRule(reused, reanchorRule(reused, ranges), work)
+    const ranges = reused ? yield* normalizeRanges([...(remaining.get(reused.id) ?? []), ...addition.ranges], work) : addition.ranges
+    const painted = reused ? yield* preserveEquivalentRule(reused, reanchorRule(reused, ranges), work)
       : { ...addition.proposed, ranges, id: `painter-cf-${crypto.randomUUID()}`, priority: ++priority }
     if (reused) next.set(reused.id, painted)
     else created.push(painted)
+    useRangeWork(work); yield* yieldRangeWork(work)
   }
   // Fully replaced rules keep their original list position when their ID is reused.
-  const resultRules = [...original.flatMap(rule => { const replacement = next.get(rule.id); return replacement ? [replacement] : [] }), ...created]
+  const resultRules: SheetConditionalFormatRule[] = []
+  for (const rule of original) {
+    const replacement = next.get(rule.id); if (replacement) resultRules.push(replacement)
+    useRangeWork(work); yield* yieldRangeWork(work)
+  }
+  for (const rule of created) { resultRules.push(rule); useRangeWork(work); yield* yieldRangeWork(work) }
   assertRangeBudget(resultRules.flatMap(rule => rule.ranges))
   const result = resultRules.length || currentRules !== undefined ? resultRules : undefined
   return { changed: stableJson(result) !== stableJson(currentRules), rules: result }

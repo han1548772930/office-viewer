@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, h, inject, nextTick, onScopeDispose, ref, shallowRef, useId, watch } from 'vue'
 import { Alert, Button, Checkbox, Form, FormItem, Input, Modal, Select, Switch, Tabs, theme } from 'antdv-next'
-import { FOffice } from '../../api/facade'
+import { randomId } from '../../api/model-utils.ts'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { CellRange, PivotChartControls, PivotFieldArea, PivotTableOptions } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -10,11 +10,13 @@ import { createPivotChartDraft, createPivotChartPanelDraft, pivotChartCreateInfo
   resetPivotChartDraftMapping, canConfigurePivotChartPanel, canViewPivotChartPanelSource,
   PIVOT_CHART_CREATION_MODES, pivotChartCreateOptions, pivotChartCreateOptionsError, setPivotChartDraftControls,
   type PivotChartCreationDraft, type PivotChartDraft, type PivotChartPanelOpenInput, type PivotChartPanelSource } from '../../features/pivot/services/pivot-chart-panel-state'
-import { capturePivotChartPanelOwner, pivotChartPanelOwnerContext, pivotChartPanelOwnerCurrent,
-  type PivotChartPanelOwner } from '../../features/pivot/services/pivot-chart-panel-owner.ts'
+import { capturePivotTablePanelOwner, readPivotTablePanelWorkbook, type PivotTablePanelHostContext,
+  type PivotTablePanelOwner, type PivotTablePanelStandaloneContext } from '../../features/pivot/services/pivot-table-panel-host.ts'
+import { PIVOT_CHART_COMMANDS } from '../../features/pivot/services/pivot-chart-api-types.ts'
+import { getPivotChartReport } from '../../features/pivot/services/pivot-chart-engine.ts'
 import { addPivotChartDraftField, movePivotChartDraftField, removePivotChartDraftFields, setPivotChartDraftField,
   pivotChartDraftShowDataAsReport, type PivotChartDraftFieldSetting } from '../../features/pivot/services/pivot-chart-field-draft.ts'
-import { getPivotShowDataAsBaseItemOptions } from '../../features/pivot/services/pivot-engine.ts'
+import { getPivotShowDataAsBaseItemOptions, getPivotSourceFields } from '../../features/pivot/services/pivot-engine.ts'
 import type { PivotShowDataAsBaseItemOption } from '../../features/pivot/services/pivot-show-data-as.ts'
 import { preparePivotShowDataAsDraft } from '../../features/pivot/services/pivot-show-data-as-ui.ts'
 import type { PivotChartFieldsConfig } from '../../features/pivot/services/pivot-chart-engine.ts'
@@ -28,27 +30,32 @@ import PivotChartFieldsForm from '../../features/pivot/views/PivotChartFieldsFor
 import { pivotChartValuesUiOptions, setPivotChartValuesUiDraft } from '../../features/pivot/services/pivot-values-position-ui.ts'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 
-const props = defineProps<{ open: boolean; studio: OfficeStudio; workbookId: string; sheetId: string; pivotTableId?: string; chartId?: string;
+const props = defineProps<{ open: boolean; studio?: OfficeStudio; workbookId?: string; sheetId: string; active?: boolean;
+  standalone?: PivotTablePanelStandaloneContext; pivotTableId?: string; chartId?: string;
   sourceKind?: 'range' | 'pivotTable'; sourceSheetId?: string; sourceRange?: CellRange; initialFieldId?: string }>()
-const emit = defineEmits<{ 'update:open': [value: boolean]; 'busy-change': [value: boolean]; 'owner-change': [owner: PivotChartPanelOwner]; applied: [chartId: string]; closed: [] }>()
+const emit = defineEmits<{ 'update:open': [value: boolean]; 'busy-change': [value: boolean]; 'owner-change': [owner: PivotTablePanelOwner]; applied: [chartId: string]; closed: [] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const { token } = theme.useToken()
 const fieldId = `pivot-chart-panel-${useId()}`
 const draft = ref<PivotChartDraft>(createPivotChartDraft())
 const panelElement = ref<HTMLElement>()
-const owner = shallowRef<PivotChartPanelOwner>(), source = shallowRef<PivotChartPanelSource>()
+const owner = shallowRef<PivotTablePanelOwner>(), source = shallowRef<PivotChartPanelSource>()
 const error = ref(''), status = ref(''), statusType = ref<'success' | 'info'>('info'), busy = ref(false), composing = ref(false)
 const modelRevision = ref(0), sourceKeyRead = ref(''), activeTab = ref('fields')
 const showAsValidity = ref<Record<string, boolean>>({})
 const filterOpen = ref(false), filterLoading = ref(false), filterId = ref(''), filterAll = ref(true), filterKeys = ref<string[]>([]), filterItems = ref<string[]>([]), filterError = ref('')
 let disposed = false, generation = 0, busyGeneration = 0, filterGeneration = 0, compositionGeneration = 0, pendingLoad = false
-const workbook = computed(() => { modelRevision.value; return props.studio.getWorkbookModel(props.workbookId) })
+let mutation: AbortController | undefined
+const host: PivotTablePanelHostContext = { studio: () => props.studio, workbookId: () => props.workbookId, sheetId: () => props.sheetId,
+  active: () => props.active ?? true, standalone: () => props.standalone }
+const workbook = computed(() => { modelRevision.value; return readPivotTablePanelWorkbook(host) })
+const panelUserId = computed(() => props.studio?.currentUserId ?? props.standalone?.read().userId ?? 'local-user')
 const sourceKey = computed(() => JSON.stringify([draft.value.chartId, draft.value.sourceKind, draft.value.pivotTableId, draft.value.sourceSheetId, draft.value.sourceRange]))
-const stale = computed(() => { modelRevision.value; return Boolean(owner.value && !pivotChartPanelOwnerCurrent(owner.value)) })
+const stale = computed(() => { modelRevision.value; return Boolean(owner.value && !owner.value.current()) })
 const sourceReady = computed(() => Boolean(source.value && sourceKeyRead.value === sourceKey.value && workbook.value
-  && canViewPivotChartPanelSource(workbook.value, source.value.report, hostSheetId.value, chart.value, props.studio.currentUserId, draft.value.sourceKind === 'pivotTable')))
-const sheets = computed(() => workbook.value?.sheets.filter(sheet => canViewWorksheetProtection(sheet, props.studio.currentUserId)) ?? [])
-const tableTargetSheets = computed(() => sheets.value.filter(sheet => canEditWorksheetProtection(sheet, props.studio.currentUserId)))
+  && canViewPivotChartPanelSource(workbook.value, source.value.report, hostSheetId.value, chart.value, panelUserId.value, draft.value.sourceKind === 'pivotTable')))
+const sheets = computed(() => workbook.value?.sheets.filter(sheet => canViewWorksheetProtection(sheet, panelUserId.value)) ?? [])
+const tableTargetSheets = computed(() => sheets.value.filter(sheet => canEditWorksheetProtection(sheet, panelUserId.value)))
 const pivotTables = computed(() => workbook.value?.pivotTables?.filter(pivot => [pivot.source.subUnitId, pivot.anchor.subUnitId].every(id =>
   sheets.value.some(sheet => sheet.id === id))) ?? [])
 const chart = computed(() => workbook.value?.charts?.find(item => item.id === draft.value.chartId))
@@ -56,30 +63,25 @@ const charts = computed(() => workbook.value?.charts?.filter(item => item.sheetI
   && sheets.value.some(sheet => sheet.id === item.sheetId)) ?? [])
 const hostSheetId = computed(() => chart.value?.sheetId ?? props.sheetId)
 const canConfigure = computed(() => Boolean(workbook.value && canConfigurePivotChartPanel(workbook.value, source.value?.report,
-  hostSheetId.value, chart.value, props.studio.currentUserId, draft.value.sourceKind === 'pivotTable')))
-const createOptionsError = computed(() => pivotChartCreateOptionsError(draft.value, workbook.value, hostSheetId.value, props.studio.currentUserId))
+  hostSheetId.value, chart.value, panelUserId.value, draft.value.sourceKind === 'pivotTable')))
+const createOptionsError = computed(() => pivotChartCreateOptionsError(draft.value, workbook.value, hostSheetId.value, panelUserId.value))
 const navigationDisabled = computed(() => busy.value || composing.value || stale.value || !canConfigure.value || !sourceReady.value)
 const inputDisabled = computed(() => busy.value || !composing.value && (!canConfigure.value || !sourceReady.value || stale.value))
 const showAsReport = computed(() => sourceReady.value && source.value ? pivotChartDraftShowDataAsReport(source.value.report, draft.value.fieldsConfig) : undefined)
 const showAsInvalid = computed(() => draft.value.fieldsConfig.fields.some(field => field.area === 'value' && showAsValidity.value[field.id] === false))
 const panelStyle = computed(() => ({ color: token.value.colorText, backgroundColor: token.value.colorBgElevated, '--panel-border': token.value.colorBorderSecondary }))
 const sourceRevision = computed(() => JSON.stringify([modelRevision.value, owner.value?.revision, owner.value?.historyGeneration,
-  props.studio.currentUserId, sourceKeyRead.value, draft.value.fieldsConfig, draft.value.createMode, draft.value.pivotTableSheetId, draft.value.pivotTableAddress]))
+  panelUserId.value, sourceKeyRead.value, draft.value.fieldsConfig, draft.value.createMode, draft.value.pivotTableSheetId, draft.value.pivotTableAddress]))
 const pivotOptions = computed(() => pivotTables.value.map((pivot, index) => ({ value: pivot.id,
   label: '透视表 ' + (index + 1) + ' · ' + (workbook.value?.sheets.find(sheet => sheet.id === pivot.anchor.subUnitId)?.name ?? pivot.source.sheetName) })))
 const chartOptions = computed(() => [{ label: '新建透视图', value: '' }, ...charts.value.map((item, index) => ({
   label: (item.title || '透视图 ' + (index + 1)) + (item.ownedPivot ? ' · 独立报告' : ' · 关联透视表'), value: item.id,
 }))])
 
-function requireWorkbook(studio = props.studio, unitId = props.workbookId) {
-  const book = FOffice.newAPI(studio).getWorkbook(unitId)
-  if (!book) throw new Error('工作簿已关闭，请重新打开透视图面板。')
-  return book
-}
-function currentSession(current: PivotChartDraft, captured: PivotChartPanelOwner, capturedGeneration: number, published = false): boolean {
+function currentSession(current: PivotChartDraft, captured: PivotTablePanelOwner, capturedGeneration: number, published = false): boolean {
   return !disposed && props.open && draft.value === current && owner.value === captured && generation === capturedGeneration
-    && props.studio === captured.studio && props.workbookId === captured.unitId && props.sheetId === captured.sheetId
-    && pivotChartPanelOwnerCurrent(captured, published)
+    && props.studio === captured.studio && (props.workbookId ?? props.standalone?.read().unitId) === captured.unitId && props.sheetId === captured.sheetId
+    && captured.current(published)
 }
 function creationSnapshot(current: PivotChartDraft): PivotChartCreationDraft {
   return { chartId: current.chartId, sourceKind: current.sourceKind, sourceSheetId: current.sourceSheetId, sourceRange: current.sourceRange,
@@ -87,28 +89,26 @@ function creationSnapshot(current: PivotChartDraft): PivotChartCreationDraft {
 }
 const loadSource = computed<ChartSettingsSourceLoader>(() => {
   const current = draft.value, captured = owner.value, capturedSource = source.value, capturedGeneration = generation
-  const fields = cloneModel(current.fieldsConfig), studio = props.studio, unitId = props.workbookId, host = hostSheetId.value
+  const fields = cloneModel(current.fieldsConfig), hostSheet = hostSheetId.value
   const creation = creationSnapshot(current)
   return async (config, options) => {
     if (!captured || !capturedSource || options.signal.aborted || !currentSession(current, captured, capturedGeneration)) throw new Error('透视图数据源读取已过期。')
-    const pairedTable = pivotChartCreateOptions(creation, workbook.value!, host, captured.userId)?.pivotTable
-    const sheet = requireWorkbook(studio, unitId).getSheetBySheetId(pairedTable?.anchor.subUnitId ?? host)
-    if (!sheet) throw new Error('预览透视图报告的工作表已被删除。')
-    const data = await sheet.getChartSettingsData(pivotChartPreviewConfig(config, fields, capturedSource, host, pairedTable), options)
+    const pairedTable = pivotChartCreateOptions(creation, workbook.value!, hostSheet, captured.userId)?.pivotTable
+    const data = await captured.readChartData(pivotChartPreviewConfig(config, fields, capturedSource, hostSheet, pairedTable),
+      pairedTable?.anchor.subUnitId ?? hostSheet, options)
     if (options.signal.aborted || !currentSession(current, captured, capturedGeneration)) throw new Error('透视图数据源读取已过期。')
     return data
   }
 })
 const loadStatistics = computed<ChartSettingsStatisticsLoader>(() => {
   const current = draft.value, captured = owner.value, capturedSource = source.value, capturedGeneration = generation
-  const fields = cloneModel(current.fieldsConfig), studio = props.studio, unitId = props.workbookId, host = hostSheetId.value
+  const fields = cloneModel(current.fieldsConfig), hostSheet = hostSheetId.value
   const creation = creationSnapshot(current)
   return async (config, options) => {
     if (!captured || !capturedSource || options.signal.aborted || !currentSession(current, captured, capturedGeneration)) throw new Error('透视图统计读取已过期。')
-    const pairedTable = pivotChartCreateOptions(creation, workbook.value!, host, captured.userId)?.pivotTable
-    const sheet = requireWorkbook(studio, unitId).getSheetBySheetId(pairedTable?.anchor.subUnitId ?? host)
-    if (!sheet) throw new Error('预览透视图报告的工作表已被删除。')
-    const data = await sheet.getChartSettingsStatistics(pivotChartPreviewConfig(config, fields, capturedSource, host, pairedTable), options)
+    const pairedTable = pivotChartCreateOptions(creation, workbook.value!, hostSheet, captured.userId)?.pivotTable
+    const data = await captured.readChartStatistics(pivotChartPreviewConfig(config, fields, capturedSource, hostSheet, pairedTable),
+      pairedTable?.anchor.subUnitId ?? hostSheet, options)
     if (options.signal.aborted || !currentSession(current, captured, capturedGeneration)) throw new Error('透视图统计读取已过期。')
     return data
   }
@@ -124,6 +124,7 @@ function openInput(): PivotChartPanelOpenInput {
     sourceSheetId: props.sourceSheetId, sourceRange: props.sourceRange }
 }
 function invalidate(): void {
+  mutation?.abort(); mutation = undefined; owner.value?.revoke()
   generation++; filterGeneration++; busyGeneration++; busy.value = false
   source.value = undefined; sourceKeyRead.value = ''; owner.value = undefined
   filterOpen.value = false; filterLoading.value = false; filterError.value = ''
@@ -135,7 +136,7 @@ function load(input = openInput()): void {
   try {
     const book = workbook.value
     if (!book) throw new Error('工作簿已经关闭。')
-    const captured = capturePivotChartPanelOwner(props.studio, props.workbookId, props.sheetId)
+    const captured = capturePivotTablePanelOwner(host)
     const current = input.chartId ? book.charts?.find(item => item.id === input.chartId) : undefined
     draft.value = createPivotChartPanelDraft(book, props.sheetId, input, chartPlacementGeometry(book, current?.sheetId ?? props.sheetId))
     owner.value = captured
@@ -148,15 +149,16 @@ function readFields(): void {
   if (busy.value || composing.value || !owner.value) return
   error.value = ''; status.value = ''
   try {
-    pivotChartPanelOwnerContext(owner.value)
+    owner.value.context()
     const book = workbook.value
     if (!book) throw new Error('工作簿已经关闭。')
-    const next = readPivotChartPanelSource(book, draft.value, props.sheetId, props.studio.currentUserId)
+    const next = readPivotChartPanelSource(book, draft.value, props.sheetId, panelUserId.value)
     if (sourceKeyRead.value && sourceKeyRead.value !== sourceKey.value) resetPivotChartDraftMapping(draft.value)
-    const existing = draft.value.chartId ? requireWorkbook().getSheetBySheetId(hostSheetId.value)?.getPivotChart(draft.value.chartId) : undefined
-    draft.value.fieldsConfig = existing ? { ...existing.getFieldsConfig(), options: existing.getReportOptions() } : pivotChartFieldsFromReport(next.report)
+    const existing = book.charts?.find(chart => chart.id === draft.value.chartId && chart.sheetId === hostSheetId.value)
+    const report = existing ? getPivotChartReport(book, existing) : next.report
+    draft.value.fieldsConfig = pivotChartFieldsFromReport(report)
     draft.value.initialFieldsConfig = cloneModel(draft.value.fieldsConfig)
-    if (existing) next.fields = existing.getSourceFieldsInfo()
+    if (existing) next.fields = getPivotSourceFields(book, report)
     source.value = next; sourceKeyRead.value = sourceKey.value
   } catch (reason) { source.value = undefined; sourceKeyRead.value = ''; error.value = message(reason) }
 }
@@ -237,7 +239,7 @@ const tabItems = computed(() => [
   { key: 'fields', label: '字段', forceRender: true, content: h(PivotChartFieldsForm, { config: sourceReady.value || composing.value ? draft.value.fieldsConfig : { fields: [] },
     sourceFields: sourceReady.value ? source.value?.fields ?? [] : [], disabled: inputDisabled.value, navigationDisabled: navigationDisabled.value,
     showDataAsReport: showAsReport.value, loadShowDataAsBaseItems: readShowAsBaseItems, showDataAsReadable: sourceReady.value && !stale.value,
-    showDataAsContextKey: JSON.stringify([generation, owner.value?.revision, owner.value?.historyGeneration, props.studio.currentUserId]),
+    showDataAsContextKey: JSON.stringify([generation, owner.value?.revision, owner.value?.historyGeneration, panelUserId.value]),
     onShowAsValidity: (id: string, valid: boolean) => { showAsValidity.value[id] = valid },
     onAdd: addField, onMove: moveField, onRemove: removeField, onSetting: setField, onFilter: openFilter, onOptions: setOptions }) },
   { key: 'appearance', label: '图表设置', forceRender: true, content: h('div', { class: 'pivot-chart-appearance' }, [h(ChartSettingsFields, { draft: draft.value.settings,
@@ -259,8 +261,7 @@ async function openFilter(id: string): Promise<void> {
   const sameRequest = (): boolean => !disposed && props.open && filterOpen.value && request === filterGeneration
   const active = (): boolean => sameRequest() && currentSession(current, captured, capturedGeneration)
   try {
-    const target = current.chartId ? requireWorkbook().getSheetBySheetId(hostSheetId.value)?.getPivotChart(current.chartId) : undefined
-    const items = target ? await target.getFieldItems(id) : readPivotChartDraftFieldItems(workbook.value!, current, capturedSource, hostSheetId.value, id)
+    const items = readPivotChartDraftFieldItems(workbook.value!, current, capturedSource, hostSheetId.value, id)
     if (!active()) { if (sameRequest()) filterError.value = '标签读取已过期，当前筛选草稿已保留。请关闭后重新读取。'; return }
     filterItems.value = [...new Set([...items, ...(field.selectedItems ?? [])])]
     filterAll.value = field.selectedItems === undefined
@@ -282,44 +283,45 @@ function setFilterKeys(value: unknown): void {
 async function mutate(kind: 'apply' | 'refresh' | 'remove'): Promise<void> {
   const current = draft.value, captured = owner.value, capturedGeneration = generation
   if (!props.open || busy.value || composing.value || stale.value || !canConfigure.value || !sourceReady.value || !captured || createOptionsError.value) return
-  const request = ++busyGeneration
+  const request = ++busyGeneration, controller = new AbortController()
+  mutation?.abort(); mutation = controller
   busy.value = true; error.value = ''; status.value = ''
   try {
-    const context = pivotChartPanelOwnerContext(captured), book = requireWorkbook(captured.studio, captured.unitId)
-    const targetSheet = book.getSheetBySheetId(hostSheetId.value)
-    if (!targetSheet) throw new Error('放置透视图的工作表已被删除。')
-    let chartId = current.chartId, accepted: unknown
+    const context = { ...captured.context(), unitId: captured.unitId, sheetId: hostSheetId.value,
+      hostSheetId: captured.sheetId, signal: controller.signal }
+    let chartId = current.chartId, accepted: boolean
+    const isCurrent = () => currentSession(current, captured, capturedGeneration) && mutation === controller
     if (kind === 'apply') {
-      validateShowAsDraft()
-      assertReady()
+      validateShowAsDraft(); assertReady()
       const geometry = chartPlacementGeometry(workbook.value, hostSheetId.value)
       if (chartId) {
-        const target = targetSheet.getPivotChart(chartId)
-        if (!target) throw new Error('所选透视图已被删除。')
-        accepted = await target.configure(pivotChartConfigureInput(current, geometry), context)
+        accepted = await captured.execute({ id: PIVOT_CHART_COMMANDS.configure,
+          input: { ...context, pivotChartId: chartId, ...pivotChartConfigureInput(current, geometry) } }, isCurrent)
       } else {
-        const options = pivotChartCreateOptions(current, workbook.value!, hostSheetId.value, captured.userId)
-        const created = await targetSheet.insertPivotChart(pivotChartCreateInfo(current, workbook.value!, hostSheetId.value, geometry, captured.userId), context, options)
-        chartId = created.getChartId()
+        chartId = randomId('pivot-chart')
+        accepted = await captured.execute({ id: PIVOT_CHART_COMMANDS.insert, input: { ...context, pivotChartId: chartId,
+          chart: pivotChartCreateInfo(current, workbook.value!, hostSheetId.value, geometry, captured.userId),
+          options: pivotChartCreateOptions(current, workbook.value!, hostSheetId.value, captured.userId) } }, isCurrent)
       }
     } else {
-      const target = chartId ? targetSheet.getPivotChart(chartId) : undefined
-      if (!target) throw new Error('请先选择已有透视图。')
-      accepted = kind === 'remove' ? await target.remove(context) : await target.refresh(context)
+      if (!chartId) throw new Error('请先选择已有透视图。')
+      accepted = await captured.execute({ id: kind === 'remove' ? PIVOT_CHART_COMMANDS.remove : PIVOT_CHART_COMMANDS.refresh,
+        input: { ...context, pivotChartId: chartId } }, isCurrent)
     }
-    if (accepted === false) throw new Error(kind === 'remove' ? '透视图未能移除。' : '透视图命令被拒绝，内容没有更新。')
-    if (!currentSession(current, captured, capturedGeneration, true)) return
-    const changed = captured.studio.getWorkbookRevision(captured.unitId) !== captured.revision
+    if (!currentSession(current, captured, capturedGeneration, true) || mutation !== controller) return
+    if (!accepted) { error.value = '透视图命令未提交，当前草稿已保留。'; return }
+    const changed = captured.changed()
+    mutation = undefined
     load({ ...pivotChartPanelInputFromDraft(current), chartId: kind === 'remove' ? undefined : chartId })
     statusType.value = changed ? 'success' : 'info'
     status.value = changed ? kind === 'remove' ? current.sourceKind === 'pivotTable' ? '透视图已移除，关联透视表和来源数据保留。' : '透视图已移除，来源数据保留。' : kind === 'refresh' ? '透视图已刷新。'
       : current.chartId ? '透视图设置已更新。' : current.createMode === 'withPivotTable' ? '数据透视表和透视图已一起创建。' : '已创建透视图。'
       : kind === 'refresh' ? '已重新读取数据源，内容设置没有变化。' : '设置没有变化。'
     if (changed) emit('applied', chartId)
-  } catch (reason) { if (currentSession(current, captured, capturedGeneration, true)) error.value = message(reason) }
-  finally { if (!disposed && request === busyGeneration) busy.value = false }
+  } catch (reason) { if (currentSession(current, captured, capturedGeneration, true) && mutation === controller) error.value = message(reason) }
+  finally { if (mutation === controller) mutation = undefined; if (!disposed && request === busyGeneration) busy.value = false }
 }
-function startComposition(): void { compositionGeneration++; composing.value = true }
+function startComposition(): void { mutation?.abort(); compositionGeneration++; composing.value = true }
 function endComposition(): void {
   const ended = compositionGeneration
   // Capture runs before Ant Input publishes its final composition text.
@@ -330,7 +332,7 @@ function endComposition(): void {
     if (!props.open) invalidate()
   })
 }
-function close(): void { if (!busy.value && !composing.value) { closeFilter(); emit('update:open', false) } }
+function close(): void { if (!composing.value) { mutation?.abort(); closeFilter(); emit('update:open', false) } }
 function locateInitialField(): void {
   const id = props.initialFieldId, current = draft.value, captured = owner.value, request = generation
   if (!id || !captured || !sourceReady.value || busy.value || composing.value) return
@@ -348,13 +350,14 @@ function opened(value: boolean): void { if (value) locateInitialField(); else if
 function message(reason: unknown): string { return reason instanceof Error ? reason.message : String(reason) }
 
 watch([() => props.open, () => props.chartId, () => props.pivotTableId, () => props.sourceKind, () => props.sourceSheetId,
-  () => props.sourceRange, () => props.workbookId, () => props.sheetId, () => props.studio], ([open]) => {
+  () => props.sourceRange, () => props.workbookId, () => props.sheetId, () => props.studio, () => props.standalone, () => props.active], ([open]) => {
   if (open) load()
   else if (!composing.value) invalidate()
 }, { immediate: true })
 watch(busy, value => emit('busy-change', value), { immediate: true, flush: 'sync' })
 watch(() => props.initialFieldId, () => { if (props.open) locateInitialField() })
 watch([() => props.studio, () => props.workbookId], ([studio, unitId], _previous, onCleanup) => {
+  if (!studio) return
   const changed = (id: string): void => { if (!disposed && id === unitId) modelRevision.value++ }
   const listeners = [
     studio.events.addEvent('CommandExecuted', event => { if (event.unitId) changed(event.unitId) }),
@@ -368,12 +371,17 @@ watch([() => props.studio, () => props.workbookId], ([studio, unitId], _previous
   ]
   onCleanup(() => listeners.forEach(listener => listener.dispose()))
 }, { immediate: true })
+watch(() => props.studio ? undefined : props.standalone?.read(), () => {
+  modelRevision.value++
+  if (owner.value && !owner.value.current(true)) mutation?.abort()
+}, { deep: true, flush: 'sync' })
+watch(stale, value => { if (value && owner.value && !owner.value.current(true)) mutation?.abort() }, { flush: 'sync' })
 onScopeDispose(() => { disposed = true; invalidate() })
 </script>
 
 <template>
   <Modal :open="open" :title="t('sheet.pivot-chart.title', '透视图')" :width="860" :footer="null" :root-style="panelStyle"
-    :mask="{ closable: !busy && !composing }" :keyboard="!busy && !composing && !filterOpen" :closable="!busy && !composing"
+    :mask="{ closable: !composing && !filterOpen }" :keyboard="!composing && !filterOpen" :closable="!composing"
     :focus-trigger-after-close="false" @cancel="close" :after-open-change="opened">
     <div ref="panelElement">
     <Form layout="vertical" class="pivot-chart-panel" :style="panelStyle" data-testid="pivot-chart-panel" @submit.prevent="mutate('apply')"

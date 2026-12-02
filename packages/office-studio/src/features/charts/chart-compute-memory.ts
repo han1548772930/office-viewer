@@ -35,9 +35,21 @@ function* chartDataMemorySteps(data: ChartData): Generator<void, number, void> {
     }
   }
   if (data.categoryDateValues) bytes += 32 + data.categoryDateValues.length * 16
+  if (data.recordVisibility) bytes += 64 + data.recordVisibility.hidden.byteLength
   for (const series of data.series) {
     bytes += 128 + series.name.length * 2
-      + (series.values.length + (series.xValues?.length ?? 0) + (series.sizeValues?.length ?? 0) + (series.formattedValues?.length ?? 0)) * 16
+      + (series.sourceName?.length ?? 0) * 2
+      + (series.hiddenPoints ? 64 + series.hiddenPoints.byteLength : 0)
+      + (series.values.length + (series.xValues?.length ?? 0) + (series.sizeValues?.length ?? 0) + (series.formattedValues?.length ?? 0)
+        + (series.categories?.length ?? 0) + (series.categoryValues?.length ?? 0) + (series.categoryDateValues?.length ?? 0)) * 16
+    for (const category of series.categories ?? []) {
+      bytes += 32 + category.length * 2
+      if (++work % CHART_PREPARATION_CHUNK === 0) yield
+    }
+    for (const value of series.categoryValues ?? []) {
+      if (typeof value === 'string') bytes += 32 + value.length * 2
+      if (++work % CHART_PREPARATION_CHUNK === 0) yield
+    }
     for (const value of series.formattedValues ?? []) {
       if (value !== null) bytes += 32 + value.length * 2
       if (++work % CHART_PREPARATION_CHUNK === 0) yield

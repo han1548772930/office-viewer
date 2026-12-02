@@ -2,7 +2,7 @@ import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, shal
 import type { FDocument } from '../../api/facade'
 import type { DocumentWatermarkEditorHandle } from '../../api/document-watermark-editors'
 import type { DocumentModel } from '../../domain/model'
-import type { DocumentWatermarkModel } from '../../domain/document-watermark'
+import type { DocumentWatermarkModel, DocumentWatermarkRule } from '../../domain/document-watermark'
 import type { SheetWatermarkUser } from '../../domain/sheet-watermark'
 import { resolveDocumentPermission, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import type { DocumentWatermarkDialogRequest } from './document-watermark-dialog-types'
@@ -11,10 +11,15 @@ import { documentWatermarkCommandState } from '../../features/document/watermark
 import { documentWatermarkRuleTargets } from '../../features/document/watermark/document-watermark-permissions'
 import { normalizeDocumentWatermark } from '../../features/document/watermark/document-watermark-model'
 import { prepareSheetWatermarkImage } from '../../features/sheet-watermark/sheet-watermark-io'
+import { documentWatermarkForPage, documentWatermarkSourceParagraphs } from '../../features/document/watermark/document-watermark-placement'
+import { documentWatermarkRulesForPage } from '../../features/document/watermark/document-watermark'
+import { resolveDocumentBlockHost } from '../../features/document/services/document-block-host'
+import { runText } from '../../features/document/model/document-model'
+import type { DocumentLayout } from '../../features/document/layout/document-layout-types'
 
 interface Pending { source: DocumentModel; api?: FDocument; revision?: number; history?: number; input?: number; request: DocumentWatermarkDialogRequest }
 export function useDocumentWatermarkEditor(context: { model(): DocumentModel; api(): FDocument | undefined; permission(): DocumentPermissionContext;
-  composing(): boolean; user(): SheetWatermarkUser; pageIndex(): number; apply(value: DocumentWatermarkModel | null): void; focus(): void }) {
+  composing(): boolean; user(): SheetWatermarkUser; pageIndex(): number; layout?(): DocumentLayout | undefined; apply(value: DocumentWatermarkModel | null): void; focus(): void }) {
   const pending = shallowRef<Pending>(), busy = ref(false), error = ref('')
   let generation = 0, controller: AbortController | undefined, mounted = false, active = true, binding: DocumentWatermarkEditorHandle | undefined
   let closedOwner: { api?: FDocument; id?: string } | undefined
@@ -40,9 +45,35 @@ export function useDocumentWatermarkEditor(context: { model(): DocumentModel; ap
   function open(): boolean {
     if (!active || context.composing() || pending.value || !canView()) return false
     const source = context.model(), api = context.api(), permission = context.permission()
+    const sources: NonNullable<DocumentWatermarkDialogRequest['sources']> = []
+    for (const sectionId of documentSectionIds(source)) for (const story of ['header', 'firstPageHeader', 'evenPageHeader'] as const) {
+      const view = resolveDocumentBlockHost(source, { kind: 'story', sectionId, story })
+      documentWatermarkSourceParagraphs(view.content.blocks ?? []).forEach((block, paragraphIndex) => {
+        const text = runText(block.runs)
+        sources.push({ sectionId, story, blockId: block.id, paragraphIndex, length: text.length, label: `${paragraphIndex + 1}. ${text.slice(0, 48) || '空段落'}` })
+      })
+    }
+    const layout = context.layout?.(), page = layout?.pages[context.pageIndex()], resolvedPositions: NonNullable<DocumentWatermarkDialogRequest['resolvedPositions']> = {}
+    const resolvePosition = (rule: DocumentWatermarkRule) => {
+      const state = pending.value, currentLayout = context.layout?.()
+      if (!state || state.source !== source || !current(state) || !currentLayout) return undefined
+      const candidate: DocumentModel = { ...source, watermark: { version: 1, rules: [rule] } }, currentPage = currentLayout.pages[context.pageIndex()]
+      const target = currentPage && documentWatermarkRulesForPage(candidate, currentPage, undefined, currentLayout.pages).length ? currentPage
+        : currentLayout.pages.find(page => documentWatermarkRulesForPage(candidate, page, undefined, currentLayout.pages).length)
+      if (!target) return undefined
+      const watermark = documentWatermarkForPage(source, rule, target, currentLayout), profile = watermark.type === 'image' ? watermark.config.image! : watermark.type === 'text' ? watermark.config.text! : watermark.config.userInfo!
+      return { x: profile.x, y: profile.y }
+    }
+    if (layout) for (const rule of source.watermark?.rules ?? []) {
+      const targetPage = page && documentWatermarkRulesForPage(source, page, undefined, layout.pages).some(candidate => candidate.id === rule.id) ? page
+        : layout.pages.find(page => documentWatermarkRulesForPage(source, page, undefined, layout.pages).some(candidate => candidate.id === rule.id))
+      if (!targetPage) continue
+      const watermark = documentWatermarkForPage(source, rule, targetPage, layout), profile = watermark.type === 'image' ? watermark.config.image! : watermark.type === 'text' ? watermark.config.text! : watermark.config.userInfo!
+      Object.defineProperty(resolvedPositions, rule.id, { value: { x: profile.x, y: profile.y }, enumerable: true })
+    }
     const request: DocumentWatermarkDialogRequest = { key: ++generation, watermark: source.watermark ? normalizeDocumentWatermark(source.watermark) : { version: 1, rules: [] },
       sections: documentSectionIds(source).map((id, index) => ({ id, label: `第 ${index + 1} 节` })),
-      page: { width: source.page.width, height: source.page.height, index: context.pageIndex() }, userId: permission.userId, user: context.user() }
+      page: { width: page?.width ?? source.page.width, height: page?.height ?? source.page.height, index: context.pageIndex() }, userId: permission.userId, user: context.user(), sources, resolvedPositions, resolvePosition }
     pending.value = { source, api, revision: api?.getModelRevision(), history: api?.getHistoryGeneration(), input: api?.getInputState()?.generation, request }
     error.value = ''; return true
   }

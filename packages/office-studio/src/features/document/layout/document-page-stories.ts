@@ -6,17 +6,18 @@ import { documentStoryDisplay } from '../services/story-rendering'
 import type { DocumentTextLayoutDisplay, LayoutMeasurer, LayoutPage, LayoutPageHeaderFooter, LayoutStoryLine } from './document-layout-types'
 import { paragraphLineHeight, positionLine, wrapRuns } from './document-text-layout'
 import { layoutDocumentAuxiliaryBlocks } from './document-auxiliary-layout'
+import { documentPageStorySectionId, documentPageStorySectionPageIndex } from './document-page-story-owner'
 
 export function layoutDocumentPageStories(model: DocumentModel, pages: readonly LayoutPage[], settings: ReadonlyMap<string, EffectiveDocumentSectionSetup>, measurer: LayoutMeasurer,
   noteDisplay?: DocumentTextLayoutDisplay): LayoutPageHeaderFooter[] {
   return pages.map(page => {
-    const section = resolveSectionHeaderFooter(model, page.sectionId), setup = settings.get(page.sectionId)!
-    const firstPage = section.differentFirstPage && page.sectionPageIndex === 0
+    const sectionId = documentPageStorySectionId(page), section = resolveSectionHeaderFooter(model, sectionId), setup = settings.get(sectionId)!
+    const firstPage = section.differentFirstPage && documentPageStorySectionPageIndex(page, pages) === 0
     const evenPage = section.differentOddEven && page.pageNumber % 2 === 0
     const headerStory: DocumentPageField['story'] = firstPage ? 'firstPageHeader' : evenPage ? 'evenPageHeader' : 'header'
     const footerStory: DocumentPageField['story'] = firstPage ? 'firstPageFooter' : evenPage ? 'evenPageFooter' : 'footer'
     const headerTop = page.y + setup.marginHeader, footerBottom = page.y + page.height - setup.marginFooter
-    const base = { page: page.index, sectionId: page.sectionId, pageNumber: page.pageNumber, pageNumberStart: page.pageNumberStart,
+    const base = { page: page.index, sectionId, pageNumber: page.pageNumber, pageNumberStart: page.pageNumberStart,
       isParityBlank: page.isParityBlank, headerStory, footerStory, x: page.content.x, y: page.y + 6, width: page.content.width,
       height: Math.max(0, page.content.y - page.y - 12), headerTop, footerBottom }
     if (page.isParityBlank) return { ...base, header: '', footer: '', headerLines: [], footerLines: [], headerLayoutLines: [], footerLayoutLines: [] }
@@ -52,9 +53,9 @@ export function layoutDocumentPageStories(model: DocumentModel, pages: readonly 
       return output.map(line => ({ ...line, y: line.y + shift, baseline: line.baseline + shift,
         glyphs: line.glyphs.map(glyph => ({ ...glyph, y: glyph.y + shift })) }))
     }
-    const headerBlockLayout = section.storyContent?.[headerStory]?.blocks !== undefined ? layoutDocumentAuxiliaryBlocks(model, { kind: 'story', sectionId: page.sectionId, story: headerStory },
+    const headerBlockLayout = section.storyContent?.[headerStory]?.blocks !== undefined ? layoutDocumentAuxiliaryBlocks(model, { kind: 'story', sectionId, story: headerStory },
       { x: page.content.x, y: headerTop, width: page.content.width, height: Math.max(1, page.height - setup.marginHeader - setup.marginFooter) }, page.index, page.pageNumber, pages.length, measurer, false, noteDisplay) : undefined
-    const footerBlockLayout = section.storyContent?.[footerStory]?.blocks !== undefined ? layoutDocumentAuxiliaryBlocks(model, { kind: 'story', sectionId: page.sectionId, story: footerStory },
+    const footerBlockLayout = section.storyContent?.[footerStory]?.blocks !== undefined ? layoutDocumentAuxiliaryBlocks(model, { kind: 'story', sectionId, story: footerStory },
       { x: page.content.x, y: page.y + setup.marginHeader, width: page.content.width, height: Math.max(1, page.height - setup.marginHeader - setup.marginFooter) }, page.index, page.pageNumber, pages.length, measurer, true, noteDisplay) : undefined
     const headerLayoutLines = headerBlockLayout?.lines ?? storyLines(headerStory, headerTop), footerLayoutLines = footerBlockLayout?.lines ?? storyLines(footerStory, footerBottom, true)
     return { ...base, header: renderSectionStory(section, headerStory, page.pageNumber, pages.length), footer: renderSectionStory(section, footerStory, page.pageNumber, pages.length),

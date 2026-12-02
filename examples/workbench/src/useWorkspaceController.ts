@@ -3,13 +3,15 @@ import {
   captureOfficeEmbedSnapshot,
   ContentHistoryCanceledError,
   downloadOfficeBytes,
-  exportOfficeModel,
+  OFFICE_EXPORT_COMMANDS,
   officeDownloadName,
   toExcelWorkbookView,
   useEditorStore,
   type DocumentModel,
   type ExcelWorkbookView,
   type WorkbookModel,
+  type ExportOutcome,
+  type OfficeExportCommandInput,
 } from '@office-studio/office-studio'
 import { studio, officeAPI } from './runtime'
 import { createWorkspaceFileOperations, workspaceFileNameError, type ExportTask, type FileAction, type FileSnapshot, type NoticeType, type WorkspaceKind } from './workspace-file-operations'
@@ -113,19 +115,25 @@ export function useWorkspaceController() {
         savepoint: { kind, ...studio.editor.history.captureSavepoint(id) } }
     },
     isCurrent: fileSnapshotCurrent,
-    write: (snapshot, options) => exportOfficeModel(snapshot.kind, snapshot.model, {
+    write: (snapshot, options) => studio.executeCommand<OfficeExportCommandInput, ExportOutcome>(
+      snapshot.format === 'pdf' ? OFFICE_EXPORT_COMMANDS.pdf : OFFICE_EXPORT_COMMANDS.model, { model: snapshot.model, options: {
       ...options,
+      format: snapshot.format,
+      chartThemes: studio.chartThemes,
+      userId: studio.currentUserId,
+      locale: studio.regionalSettings.region.value,
+      ...(snapshot.format === 'pdf' && snapshot.kind === 'document' ? { instanceDocumentWatermark: studio.getInstanceSheetWatermark() } : {}),
       watermarkUser: { name: workbookExportPresentations.get(snapshot.model)?.userId ?? studio.currentUserId,
         uid: workbookExportPresentations.get(snapshot.model)?.userId ?? studio.currentUserId },
       modelRevision: snapshot.modelRevision,
       isCurrent: context => context.unitId === snapshot.savepoint.unitId && context.baseRevision === snapshot.modelRevision
         && fileSnapshotCurrent(snapshot),
-    }),
+    } }),
     download: (bytes, snapshot) => {
       if (!fileSnapshotCurrent(snapshot)) throw new Error('文档或嵌入内容在写出期间已变化，请重新保存。')
       if (snapshot.kind === 'workbook') studio.assertCanExportWorkbook(snapshot.savepoint.unitId)
       else studio.assertCanExportDocument(snapshot.savepoint.unitId)
-      downloadOfficeBytes(bytes, snapshot.fileName, snapshot.kind)
+      downloadOfficeBytes(bytes, snapshot.fileName, snapshot.kind, snapshot.format)
     },
     markSaved: (savepoint) => editor.markSaved(savepoint),
     onExportTask: (task) => { exportTask.value = task },

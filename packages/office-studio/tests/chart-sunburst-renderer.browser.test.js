@@ -173,3 +173,23 @@ test('native theme, resize, DPR replacement and retain/dispose keep source versi
   for (let index = 1; index < result.versions.length; index++) assert.ok(result.versions[index] > result.versions[index - 1])
   assert.deepEqual(result.oldSize, [1, 1]); assert.deepEqual(result.released, [1, 1])
 })
+
+test('anonymous native themes change actual line paint on the same retained ECharts instance', async () => {
+  const result = await page.evaluate(() => {
+    const f = window.sunburstRendererDraft, option = { xAxis: { type: 'category', data: ['A', 'B'] },
+      yAxis: { type: 'value' }, series: [{ type: 'line', data: [1, 2] }] }, before = JSON.stringify(option)
+    const first = f.renderer.render('native-theme-only', option, f.size, { nativeTheme: { color: ['#ff0000'], line: { lineStyle: { width: 2 } } } })
+    const original = f.getInstanceByDom(first.source), read = instance => {
+      const series = instance.getModel().getSeriesByIndex(0), line = instance.getZr().storage.getDisplayList().find(item => item.type === 'ec-polyline')
+      return { color: series.getData().getVisual('style').stroke, width: line?.style.lineWidth }
+    }
+    const initial = read(original)
+    const second = f.renderer.render('native-theme-only', option, f.size, { nativeTheme: { color: ['#00ff00'], line: { lineStyle: { width: 5 } } } })
+    const current = f.getInstanceByDom(second.source), updated = read(current)
+    const answer = { same: original === current && first.source === second.source, initial, updated,
+      advanced: second.sourceVersion > first.sourceVersion, author: before === JSON.stringify(option) }
+    f.renderer.retain(new Set()); return answer
+  })
+  assert.equal(result.same, true); assert.equal(result.advanced, true); assert.equal(result.author, true)
+  assert.deepEqual(result.initial, { color: '#ff0000', width: 2 }); assert.deepEqual(result.updated, { color: '#00ff00', width: 5 })
+})

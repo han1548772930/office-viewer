@@ -90,11 +90,17 @@ export function supportsChartStatistics(chart: Pick<ChartModel, 'type' | 'option
   if (descriptor.family !== 'combination' || field === undefined) return true
   const seriesType = chartNamedSeriesStyle(chart.options, sourceName)?.type ?? chart.options?.series?.[field]?.type
     ?? chart.options?.allSeriesStyle?.type ?? (position === 0 ? 'column' : 'line')
-  return !seriesType.endsWith('Stacked')
+  const seriesDescriptor = resolveChartType(seriesType)
+  return !seriesDescriptor.stacked && !seriesDescriptor.threeD
 }
 
-export function supportsChartErrorDirection(chart: Pick<ChartModel, 'type' | 'options'>, direction: 'x' | 'y'): boolean {
-  return supportsChartStatistics(chart) && (direction === 'y' || ['xy', 'bubble'].includes(resolveChartType(chart.type).dataShape))
+export function supportsChartErrorDirection(chart: Pick<ChartModel, 'type' | 'options'>, direction: 'x' | 'y', field?: number, position = 0, sourceName?: string): boolean {
+  if (chart.type === 'combination' && field !== undefined) {
+    const type = chartNamedSeriesStyle(chart.options, sourceName)?.type ?? chart.options?.series?.[field]?.type
+      ?? chart.options?.allSeriesStyle?.type ?? (position === 0 ? 'column' : 'line')
+    return supportsChartStatistics(chart, field, position, sourceName) && (direction === 'y' || resolveChartType(type).family === 'scatter')
+  }
+  return supportsChartStatistics(chart) && (direction === 'y' || chart.type === 'combination' || ['xy', 'bubble'].includes(resolveChartType(chart.type).dataShape))
 }
 
 export function chartDataHint(type: ChartType): string {

@@ -4,9 +4,12 @@ import { assertSheetClipboardArea, assertSheetClipboardBytes, assertSheetClipboa
 import type { SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
 import { sheetImageResourceFromDataUrl } from '../sheet-images/sheet-image-source.ts'
 import { normalizeSheetCellImage } from '../sheet-images/sheet-image-model.ts'
-import { SheetImageSourceNeedsPreparationError } from '../sheet-images/sheet-image-public.ts'
+import { applySheetPublicCellBody, SheetImageSourceNeedsPreparationError, type UniverSheetImageDrawing } from '../sheet-images/sheet-image-public.ts'
+import { sheetCellBodyContent } from '../sheet-images/sheet-cell-body-content.ts'
 import { effectiveFormulaHyperlink, effectiveFormulaImage, readFormulaPresentation } from '../formula/formula-presentation.ts'
 import { parsePortableSheetClipboard, serializePortableSheetClipboard } from './sheet-clipboard-portable.ts'
+import { drainSheetRangePlan, sheetRangePositions } from './sheet-range-execution.ts'
+import { sheetCellRichTextFontValue } from './sheet-cell-rich-text-style.ts'
 
 const HTML_ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 const CSS_UNIT_FACTORS: Readonly<Record<string, number>> = { px: 1, pt: 4 / 3, in: 96, cm: 96 / 2.54, mm: 96 / 25.4 }
@@ -15,6 +18,9 @@ const cellKey = (row: number, col: number): string => `${row}:${col}`
 
 /** Quoted TSV carries tabs, quotes and line breaks inside one cell; a final record delimiter is not another row. */
 export function parseSheetClipboardText(text: string): SheetClipboardSnapshot | undefined {
+  return drainSheetRangePlan(iterateSheetClipboardText(text))
+}
+export function* iterateSheetClipboardText(text: string): Generator<number, SheetClipboardSnapshot | undefined> {
   if (text === '') return undefined
   assertSheetClipboardBytes(text)
   const rows: string[][] = [], row: string[] = []
@@ -28,6 +34,7 @@ export function parseSheetClipboardText(text: string): SheetClipboardSnapshot | 
     assertSheetClipboardArea(rows.length, widestRow)
   }
   for (let index = 0; index < text.length; index++) {
+    if (index % 16_384 === 0) yield index
     const character = text[index]!
     lastWasRecord = false
     if (quoted) {
@@ -52,10 +59,12 @@ export function parseSheetClipboardText(text: string): SheetClipboardSnapshot | 
   const columns = rows.reduce((width, current) => Math.max(width, current.length), 1)
   assertSheetClipboardArea(rows.length, columns)
   const cells: Record<string, SpreadsheetCell> = Object.create(null)
+  let processed = 0
   for (const [rowIndex, values] of rows.entries()) for (const [col, value] of values.entries()) {
     const id = cellKey(rowIndex, col)
     cells[id] = { id, row: rowIndex, col, value, formula: null, display: value, dataType: value === '' ? 'blank' : 'text',
       cachedDataType: null, style: defaultCellStyle() }
+    if (++processed % 1024 === 0) yield processed
   }
   return { version: 1, id: crypto.randomUUID(), copyType: 'copy', formulaOnly: false,
     rows: rows.map((_, index) => index), columns: Array.from({ length: columns }, (_, index) => index),
@@ -69,12 +78,19 @@ function displayText(cell: SpreadsheetCell | undefined, formulaOnly: boolean): s
 }
 function fontCss(cell: SpreadsheetCell, run?: Record<string, unknown>): string {
   const font = cell.style.font
-  const nested = run?.font && typeof run.font === 'object' && !Array.isArray(run.font) ? run.font as Record<string, unknown> : undefined
-  const mark = (key: string, fallback: unknown): unknown => run?.[key] ?? nested?.[key] ?? fallback
-  return [`font-family:${String(run?.fontFamily ?? nested?.family ?? font.family)}`, `font-size:${Number(run?.fontSize ?? nested?.size ?? font.size)}pt`,
+  const mark = (key: keyof typeof font, fallback: unknown): unknown => run ? sheetCellRichTextFontValue(run, key) ?? fallback : fallback
+  return [`font-family:${String(mark('family', font.family))}`, `font-size:${Number(mark('size', font.size))}pt`,
     `font-weight:${mark('bold', font.bold) ? 'bold' : 'normal'}`, `font-style:${mark('italic', font.italic) ? 'italic' : 'normal'}`,
     `color:${String(mark('color', font.color) ?? 'inherit')}`,
     `text-decoration:${[mark('underline', font.underline) ? 'underline' : '', mark('strike', font.strike) ? 'line-through' : ''].filter(Boolean).join(' ') || 'none'}`].join(';')
+}
+function fontHtml(cell: SpreadsheetCell, html: string, run?: Record<string, unknown>): string {
+  const script = (run ? sheetCellRichTextFontValue(run, 'script') : undefined) ?? cell.style.font.script ?? 'baseline'
+  const tag = script === 'superscript' ? 'sup' : script === 'subscript' ? 'sub' : undefined
+  // Keep the authored point size on the parent and use relative script scaling.
+  // Importing this semantic HTML recovers the origin size without scaling it twice.
+  const content = tag ? `<${tag} style="font-size:60%">${html}</${tag}>` : html
+  return `<span style="${escapeHtml(fontCss(cell, run))}">${content}</span>`
 }
 function cellCss(cell: SpreadsheetCell): string {
   const style = cell.style
@@ -90,14 +106,37 @@ function cellCss(cell: SpreadsheetCell): string {
 }
 function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): string {
   if (!cell) return ''
-  if (formulaOnly || cell.formula && !readFormulaPresentation(cell)) return escapeHtml(displayText(cell, formulaOnly)).replace(/\r\n?|\n/g, '<br>')
+  if (formulaOnly || cell.formula && !readFormulaPresentation(cell)) {
+    const html = escapeHtml(displayText(cell, formulaOnly)).replace(/\r\n?|\n/g, '<br>')
+    return !formulaOnly && cell.style.font.script && cell.style.font.script !== 'baseline' ? fontHtml(cell, html) : html
+  }
+  const body = sheetCellBodyContent(cell)
+  if (body) {
+    const runs = cell.richText, styled = runs?.length && runs.map(run => String(run.text ?? '')).join('') === body.text
+    const textHtml = (text: string, offset: number): string => {
+      if (!styled || !runs) {
+        const html = escapeHtml(text).replace(/\r\n?|\n/g, '<br>')
+        return cell.style.font.script && cell.style.font.script !== 'baseline' ? fontHtml(cell, html) : html
+      }
+      let cursor = 0
+      return runs.flatMap(run => {
+        const value = String(run.text), first = Math.max(offset, cursor), last = Math.min(offset + text.length, cursor + value.length)
+        const start = cursor; cursor += value.length
+        if (first >= last) return []
+        const span = fontHtml(cell, escapeHtml(value.slice(first - start, last - start)).replace(/\r\n?|\n/g, '<br>'), run)
+        return [typeof run.hyperlink === 'string' && safeHref(run.hyperlink) ? `<a href="${escapeHtml(run.hyperlink)}">${span}</a>` : span]
+      }).join('')
+    }
+    return body.atoms.map(atom => atom.kind === 'text' ? textHtml(atom.text, atom.textOffset)
+      : `<img src="${escapeHtml(atom.image.resource.source)}" width="${atom.width}" height="${atom.height}" alt="${escapeHtml(atom.image.altText)}" title="${escapeHtml(atom.image.title)}">`).join('')
+  }
   const runs = cell.richText
   const text = runs?.length && runs.every(run => typeof run.text === 'string')
     ? runs.map(run => {
-      const text = `<span style="${escapeHtml(fontCss(cell, run))}">${escapeHtml(String(run.text)).replace(/\r\n?|\n/g, '<br>')}</span>`
+      const text = fontHtml(cell, escapeHtml(String(run.text)).replace(/\r\n?|\n/g, '<br>'), run)
       return typeof run.hyperlink === 'string' && safeHref(run.hyperlink) ? `<a href="${escapeHtml(run.hyperlink)}">${text}</a>` : text
     }).join('')
-    : escapeHtml(displayText(cell, false)).replace(/\r\n?|\n/g, '<br>')
+    : fontHtml(cell, escapeHtml(displayText(cell, false)).replace(/\r\n?|\n/g, '<br>'))
   const hyperlink = effectiveFormulaHyperlink(cell)
   const linked = hyperlink && safeHref(hyperlink) ? `<a href="${escapeHtml(hyperlink)}">${text}</a>` : text
   const image = effectiveFormulaImage(cell, `clipboard-image:${cell.id}`)
@@ -110,24 +149,29 @@ function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): stri
 
 /** Plain text carries evaluated values; HTML carries a store token and a validated portable author snapshot. */
 export function sheetClipboardContent(snapshot: SheetClipboardSnapshot): { plain: string; html: string } {
+  return drainSheetRangePlan(iterateSheetClipboardContent(snapshot))
+}
+export function* iterateSheetClipboardContent(snapshot: SheetClipboardSnapshot): Generator<number, { plain: string; html: string }> {
   assertSheetClipboardSnapshot(snapshot)
   const covered = new Set<string>(), anchors = new Map(snapshot.merges.map(merge => [cellKey(merge.startRow, merge.startCol), merge]))
   for (const merge of snapshot.merges) for (let row = merge.startRow; row <= merge.endRow; row++) for (let col = merge.startCol; col <= merge.endCol; col++) {
     if (row !== merge.startRow || col !== merge.startCol) covered.add(cellKey(row, col))
   }
   const plainRows: string[] = [], htmlRows: string[] = []
-  for (let row = 0; row < snapshot.rows.length; row++) {
-    const plain: string[] = [], html: string[] = []
-    for (let col = 0; col < snapshot.columns.length; col++) {
+  let plainRow: string[] = [], htmlRow: string[] = [], processed = 0
+  for (const { row, col } of sheetRangePositions(Array.from({ length: snapshot.rows.length }, (_, index) => index),
+    Array.from({ length: snapshot.columns.length }, (_, index) => index), { sourceRows: 1, sourceColumns: 1, direction: 'copy' })) {
       const key = cellKey(row, col), cell = sheetClipboardCellAt(snapshot, row, col), merge = anchors.get(key)
-      plain.push(quoteTsv(displayText(covered.has(key) ? undefined : cell, snapshot.formulaOnly)))
-      if (covered.has(key)) continue
+      plainRow.push(quoteTsv(displayText(covered.has(key) ? undefined : cell, snapshot.formulaOnly)))
+      if (!covered.has(key)) {
       const formula = cell?.formula ? ` data-office-formula="${escapeHtml(cell.formula)}"` : ''
       const value = cell ? ` data-office-value="${escapeHtml(JSON.stringify(cell.value))}" data-office-value-type="${escapeHtml(cell.dataType ?? '')}"` : ''
-      html.push(`<td${merge ? ` rowspan="${merge.endRow - merge.startRow + 1}" colspan="${merge.endCol - merge.startCol + 1}"` : ''}${formula}${value}${cell ? ` style="${escapeHtml(cellCss(cell))}"` : ''}>${cellHtml(cell, snapshot.formulaOnly)}</td>`)
-    }
-    plainRows.push(plain.join('\t')); htmlRows.push(`<tr>${html.join('')}</tr>`)
+      htmlRow.push(`<td${merge ? ` rowspan="${merge.endRow - merge.startRow + 1}" colspan="${merge.endCol - merge.startCol + 1}"` : ''}${formula}${value}${cell ? ` style="${escapeHtml(cellCss(cell))}"` : ''}>${cellHtml(cell, snapshot.formulaOnly)}</td>`)
+      }
+    if (col === snapshot.columns.length - 1) { plainRows.push(plainRow.join('\t')); htmlRows.push(`<tr>${htmlRow.join('')}</tr>`); plainRow = []; htmlRow = [] }
+    if (++processed % 1024 === 0) yield processed
   }
+  yield processed
   const plain = plainRows.join('\r\n'), html = `<table data-office-clipboard-id="${escapeHtml(snapshot.id)}" data-office-clipboard-model="${escapeHtml(serializePortableSheetClipboard(snapshot))}"><colgroup>${snapshot.columnWidths.map(width => `<col style="width:${width}px">`).join('')}</colgroup><tbody>${htmlRows.join('')}</tbody></table>`
   assertSheetClipboardBytes(plain); assertSheetClipboardBytes(html)
   return { plain, html }
@@ -184,6 +228,9 @@ function styleView(properties: Record<string, string>, inherited: ExcelCellView 
     result.underline = decoration.includes('underline'); result.strike = decoration.includes('line-through')
   }
   const align = properties['text-align'], vertical = properties['vertical-align']
+  if (vertical === 'super' || vertical === 'superscript') result.fontScript = 'superscript'
+  else if (vertical === 'sub' || vertical === 'subscript') result.fontScript = 'subscript'
+  else if (vertical === 'baseline') result.fontScript = 'baseline'
   if (align === 'left' || align === 'center' || align === 'right' || align === 'justify') result.align = align
   if (vertical === 'top' || vertical === 'middle' || vertical === 'bottom') result.vertical = vertical
   if (properties['white-space']) {
@@ -202,21 +249,26 @@ function styleView(properties: Record<string, string>, inherited: ExcelCellView 
   if (Object.keys(borders).length) result.border = borders
   return result
 }
-function inlineHtmlRuns(root: Element, base: ExcelCellView, styles: Map<string, Record<string, string>>): { text: string; runs: Record<string, unknown>[]; hyperlink: string | null } {
+function inlineHtmlRuns(root: Element, base: ExcelCellView, styles: Map<string, Record<string, string>>): {
+  text: string; runs: Record<string, unknown>[]; hyperlink: string | null; stream: string; images: Array<{ image: Element; startIndex: number }>
+} {
   const runs: Record<string, unknown>[] = []
+  const images: Array<{ image: Element; startIndex: number }> = []
+  let stream = ''
+  const append = (run: Record<string, unknown> & { text: string }) => { runs.push(run); stream += run.text }
   let hyperlink: string | null = null
   const walk = (node: Node, inherited: ExcelCellView, href?: string | null): void => {
     if (node.nodeType === 3) {
       const text = node.nodeValue?.replace(/\r\n?/g, '\n') ?? ''
-      if (text) runs.push({ text, fontFamily: inherited.fontFamily, fontSize: inherited.fontSize, bold: inherited.bold, italic: inherited.italic,
+      if (text) append({ text, fontFamily: inherited.fontFamily, fontSize: inherited.fontSize, fontScript: inherited.fontScript, bold: inherited.bold, italic: inherited.italic,
         underline: inherited.underline, strike: inherited.strike, color: inherited.color, ...(href ? { hyperlink: href } : {}) })
       return
     }
     if (node.nodeType !== 1) return
     const element = node as Element, tag = element.tagName.toLowerCase()
     if (['script', 'style', 'iframe', 'object', 'embed', 'meta', 'link', 'title', 'base'].includes(tag)) return
-    if (tag === 'img') return
-    if (tag === 'br') { runs.push({ text: '\n' }); return }
+    if (tag === 'img') { images.push({ image: element, startIndex: stream.length }); stream += '\u0008'; return }
+    if (tag === 'br') { append({ text: '\n' }); return }
     let marks = inherited
     for (const name of element.getAttribute('class')?.split(/\s+/) ?? []) if (styles.has(name)) marks = styleView(styles.get(name)!, marks)
     marks = styleView(cssDeclarations(element.getAttribute('style') ?? ''), marks)
@@ -224,13 +276,14 @@ function inlineHtmlRuns(root: Element, base: ExcelCellView, styles: Map<string, 
     if (tag === 'i' || tag === 'em') marks = { ...marks, italic: true }
     if (tag === 'u') marks = { ...marks, underline: true }
     if (tag === 's' || tag === 'strike' || tag === 'del') marks = { ...marks, strike: true }
+    if (tag === 'sup' || tag === 'sub') marks = { ...marks, fontScript: tag === 'sup' ? 'superscript' : 'subscript' }
     const link = tag === 'a' ? safeHref(element.getAttribute('href') ?? '') : href
     if (link) hyperlink = link
-    if (['p', 'div'].includes(tag) && runs.length && runs.at(-1)?.text !== '\n') runs.push({ text: '\n' })
+    if (['p', 'div'].includes(tag) && stream && !/[\r\n]$/.test(stream)) append({ text: '\n' })
     for (const child of Array.from(element.childNodes)) walk(child, marks, link)
   }
   walk(root, base)
-  return { text: runs.map(run => String(run.text)).join(''), runs, hyperlink }
+  return { text: runs.map(run => String(run.text)).join(''), runs, hyperlink, stream, images }
 }
 function htmlTypedValue(element: Element): { value?: CellScalar; dataType?: string; formula?: string } {
   const ownValue = element.getAttribute('data-office-value'), numeric = element.getAttribute('x:num')
@@ -274,21 +327,33 @@ export function parseSheetClipboardHtml(html: string, expectedClipboardId?: stri
     sourceView.value = typed.value === undefined ? inline.text : typed.value === null ? '' : String(typed.value)
     sourceView.rawValue = typed.value === undefined ? inline.text : typed.value
     sourceView.dataType = typed.dataType ?? 'text'; sourceView.formula = typed.formula
-    sourceView.richText = !typed.formula && (inline.runs.length > 1 || inline.hyperlink || element.querySelector('b,strong,i,em,u,s,strike,span,a')) ? inline.runs : null
+    sourceView.richText = !typed.formula && (inline.runs.length > 1 || inline.hyperlink || element.querySelector('b,strong,i,em,u,s,strike,sup,sub,span,a')) ? inline.runs : null
     sourceView.hyperlink = inline.hyperlink
     sourceView.displayValue = inline.text
     const cell = applyExcelCellView({ row, col }, sourceView)
-    const images = Array.from(element.querySelectorAll('img'))
-    if (images.length > 1) throw new Error('一个剪贴板单元格包含多张图片，当前图片正文布局尚未覆盖，未修改目标区域。')
-    const image = images[0]
-    if (image) {
-      const source = image.getAttribute('src') ?? ''
-      if (!/^data:/i.test(source)) throw new SheetImageSourceNeedsPreparationError()
-      const resource = sheetImageResourceFromDataUrl(source, image.getAttribute('title') || 'clipboard-image')
-      cell.image = normalizeSheetCellImage({ id: crypto.randomUUID(), resource, title: image.getAttribute('title') ?? '', altText: image.getAttribute('alt') ?? '',
-        metadata: { clipboardHtmlImage: { width: image.getAttribute('width'), height: image.getAttribute('height'), style: image.getAttribute('style') ?? '' } } })
+    if (inline.images.length) {
+      const drawings: Record<string, UniverSheetImageDrawing> = {}, customBlocks: Array<{ startIndex: number; blockId: string; blockType: number }> = []
+      for (const { image, startIndex } of inline.images) {
+        const source = image.getAttribute('src') ?? ''
+        if (!/^data:/i.test(source)) throw new SheetImageSourceNeedsPreparationError()
+        const id = crypto.randomUUID(), resource = sheetImageResourceFromDataUrl(source, image.getAttribute('title') || 'clipboard-image')
+        const picture = normalizeSheetCellImage({ id, resource, title: image.getAttribute('title') ?? '', altText: image.getAttribute('alt') ?? '',
+          metadata: { clipboardHtmlImage: { width: image.getAttribute('width'), height: image.getAttribute('height'), style: image.getAttribute('style') ?? '',
+            originalSource: image.getAttribute('data-office-original-image-source') ?? source } } })
+        const properties = cssDeclarations(image.getAttribute('style') ?? '')
+        const requestedWidth = cssPixels(properties.width ?? image.getAttribute('width')), requestedHeight = cssPixels(properties.height ?? image.getAttribute('height'))
+        const width = requestedWidth ?? (requestedHeight ? requestedHeight * resource.width / resource.height : resource.width)
+        const height = requestedHeight ?? (requestedWidth ? requestedWidth * resource.height / resource.width : resource.height)
+        if (!(width > 0 && height > 0 && width <= 100_000 && height <= 100_000)) throw new RangeError('剪贴板图片显示尺寸无效。')
+        drawings[id] = { drawingId: id, drawingType: 0, source: resource.source, imageSourceType: 'BASE64', title: picture.title,
+          description: picture.altText, layoutType: 0, transform: { left: 0, top: 0, width, height }, officeSheetImage: picture }
+        customBlocks.push({ startIndex, blockId: id, blockType: 0 })
+      }
+      applySheetPublicCellBody(cell, { id: `clipboard-body-${crypto.randomUUID()}`, body: { dataStream: `${inline.stream}\r\n`, customBlocks,
+        paragraphs: [{ startIndex: inline.stream.length }], sectionBreaks: [{ startIndex: inline.stream.length + 1 }] }, drawings, drawingsOrder: Object.keys(drawings) })
     }
-    cell.metadata = { ...cell.metadata, clipboardHtml: element.innerHTML }
+    cell.metadata = { ...cell.metadata, clipboardHtml: element.innerHTML,
+      clipboardHtmlOriginal: element.getAttribute('data-office-original-html') ?? element.innerHTML }
     cell.style.metadata = { ...cell.style.metadata, clipboardCss: element.getAttribute('style') ?? '' }
     cells[cell.id] = cell
   }

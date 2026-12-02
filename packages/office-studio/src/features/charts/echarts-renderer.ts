@@ -71,6 +71,7 @@ interface ChartEntry {
   instance: ECharts
   canvas: HTMLCanvasElement
   signature: string
+  themeSignature: string
   sourceVersion: number
   devicePixelRatio: number
   width: number
@@ -139,7 +140,7 @@ export class EChartsCanvasRenderer {
     }
     if (!entry) {
       const canvas = document.createElement('canvas')
-      const instance = echarts.init(canvas, null, {
+      const instance = echarts.init(canvas, theme.nativeTheme ?? {}, {
         renderer: 'canvas',
         width: size.width,
         height: size.height,
@@ -149,6 +150,7 @@ export class EChartsCanvasRenderer {
         instance,
         canvas,
         signature: '',
+        themeSignature: JSON.stringify(theme.nativeTheme ?? {}),
         sourceVersion: previousVersion,
         devicePixelRatio: size.devicePixelRatio,
         width: size.width,
@@ -162,6 +164,11 @@ export class EChartsCanvasRenderer {
       this.charts.set(chartId, entry)
     }
     try {
+      const themeSignature = JSON.stringify(theme.nativeTheme ?? {})
+      if (themeSignature !== entry.themeSignature) {
+        entry.instance.setTheme(theme.nativeTheme ?? {}, { silent: true })
+        entry.themeSignature = themeSignature
+      }
       if (entry.width !== size.width || entry.height !== size.height) {
         entry.instance.resize({ width: size.width, height: size.height, silent: true, animation: { duration: 0 } })
       }

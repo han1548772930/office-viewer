@@ -2,6 +2,13 @@ import type { SheetWatermarkModel, SheetWatermarkTextConfig, SheetWatermarkUser 
 import { normalizeSheetWatermark, normalizeSheetWatermarkUser } from './sheet-watermark-model.ts'
 import { prepareSheetWatermarkImage, type SheetWatermarkPreparationOptions } from './sheet-watermark-io.ts'
 import { decodeSheetImageSource } from '../sheet-images/sheet-image-io.ts'
+import { paintSheetWatermarkImage } from './sheet-watermark-image-paint.ts'
+import { assertSheetWatermarkRichTextLayout, layoutSheetWatermarkRichTextCooperatively, paintSheetWatermarkRichText, sheetWatermarkRichTextBounds, type SheetWatermarkRichTextLayout } from './sheet-watermark-rich-text-layout.ts'
+import { DocumentTextPreparation } from '../document/layout/document-text-preparation.ts'
+import { createTextMeasurer } from '../document/layout/document-text-layout.ts'
+import { renderSheetShapeRaster, type SheetShapeRaster } from '../sheet-shapes/sheet-shape-renderer.ts'
+import type { SheetImageResource } from '../../domain/sheet-images.ts'
+import { sheetWatermarkPaintResources } from './sheet-watermark-paint-resources.ts'
 
 export const SHEET_WATERMARK_RASTER_MAX_PIXELS = 16_777_216
 export const SHEET_WATERMARK_RASTER_MAX_DRAWS = 4096
@@ -9,6 +16,9 @@ export const SHEET_WATERMARK_OFFICE_MAX_PNG_BYTES = 8 * 1024 * 1024
 export interface SheetWatermarkRasterOptions {
   image?: CanvasImageSource; user?: SheetWatermarkUser; pixelRatio?: number; maxPixels?: number; maxDraws?: number
   createCanvas?: () => HTMLCanvasElement
+  richTextLayout?: SheetWatermarkRichTextLayout
+  imageSource?(resource: SheetImageResource): CanvasImageSource | undefined
+  maxWorkingBytes?: number
 }
 export interface SheetWatermarkRasterTile {
   canvas: HTMLCanvasElement; width: number; height: number; offsetX: number; offsetY: number; repeat: boolean
@@ -16,8 +26,8 @@ export interface SheetWatermarkRasterTile {
 export interface SheetWatermarkOfficeTile {
   source: string; width: number; height: number; offsetX: number; offsetY: number; repeat: boolean
 }
-export function sheetWatermarkFont(config: Pick<SheetWatermarkTextConfig, 'fontSize' | 'bold' | 'italic'>): string {
-  return `${config.italic ? 'italic ' : ''}${config.bold ? 'bold ' : ''}${config.fontSize}px Arial`
+export function sheetWatermarkFont(config: Pick<SheetWatermarkTextConfig, 'fontSize' | 'bold' | 'italic' | 'fontFamily'>): string {
+  return `${config.italic ? 'italic ' : ''}${config.bold ? 'bold ' : ''}${config.fontSize}px ${config.fontFamily ? JSON.stringify(config.fontFamily) : 'Arial'}`
 }
 export function sheetWatermarkText(model: SheetWatermarkModel, user: SheetWatermarkUser = {}): string {
   if (model.type === 'text') return model.config.text?.content ?? ''
@@ -58,13 +68,23 @@ function rotateBounds(bounds: { left: number; top: number; right: number; bottom
  * independently of the integer PNG backing-store resolution. */
 export function createSheetWatermarkRasterTile(raw: SheetWatermarkModel, options: SheetWatermarkRasterOptions = {}): SheetWatermarkRasterTile | undefined {
   const model = normalizeSheetWatermark(raw), config = model.config[model.type]!, ratio = options.pixelRatio ?? 2
+  if (model.type === 'text' && model.config.text?.richText && options.richTextLayout) assertSheetWatermarkRichTextLayout(model.config.text.richText, options.richTextLayout)
   if (!Number.isFinite(ratio) || ratio <= 0 || ratio > 4) limit('水印像素比例无效。')
+  const workingBytes = options.maxWorkingBytes ?? 64 * 1024 * 1024
+  if (!Number.isSafeInteger(workingBytes) || workingBytes < 1) limit('水印工作内存预算必须是正整数。')
   const text = sheetWatermarkText(model, options.user), image = model.type === 'image' ? options.image : undefined
   if (model.type === 'image' ? !image : !text) return undefined
   const measureCanvas = canvasFor(1, 1, 1, options), measure = contextFor(measureCanvas)
   let contentWidth: number, contentHeight: number, bounds: { left: number; top: number; right: number; bottom: number }
+  let scaleX = 1, scaleY = 1, textX = 0, textY = 0
   const style = model.type === 'image' ? undefined : model.type === 'text' ? model.config.text! : model.config.userInfo!
   if (style) {
+    if (model.type === 'text' && model.config.text?.richText) {
+      const rich = model.config.text.richText
+      if (!options.richTextLayout) { measureCanvas.width = measureCanvas.height = 1; throw new Error('SHEET_WATERMARK_TEXT_NOT_PREPARED: 分段水印尚未完成共享文字布局。') }
+      contentWidth = options.richTextLayout.width; contentHeight = options.richTextLayout.height
+      bounds = sheetWatermarkRichTextBounds(rich, options.richTextLayout, config.rotate)
+    } else {
     measure.font = sheetWatermarkFont(style); measure.direction = style.direction; measure.textAlign = 'start'; measure.textBaseline = 'alphabetic'
     const metrics = measure.measureText(text), rtl = style.direction === 'rtl'
     contentWidth = metrics.width; contentHeight = style.fontSize
@@ -72,6 +92,17 @@ export function createSheetWatermarkRasterTile(raw: SheetWatermarkModel, options
       right: Number.isFinite(metrics.actualBoundingBoxRight) ? metrics.actualBoundingBoxRight : rtl ? 0 : metrics.width,
       top: Number.isFinite(metrics.actualBoundingBoxAscent) ? -metrics.actualBoundingBoxAscent : -style.fontSize,
       bottom: Number.isFinite(metrics.actualBoundingBoxDescent) ? metrics.actualBoundingBoxDescent : style.fontSize / 4 }
+    if (style.fitWidth !== undefined && style.fitHeight !== undefined) {
+      const natural = { ...bounds }
+      if (!(natural.right > natural.left)) { natural.left = rtl ? -Math.max(1, metrics.width) : 0; natural.right = natural.left + Math.max(1, metrics.width) }
+      if (!(natural.bottom > natural.top)) { natural.top = -style.fontSize; natural.bottom = 0 }
+      contentWidth = style.fitWidth; contentHeight = style.fitHeight
+      scaleX = contentWidth / (natural.right - natural.left); scaleY = contentHeight / (natural.bottom - natural.top)
+      // Native VML text paths rotate about the fitted shape's centre.
+      bounds = { left: -contentWidth / 2, top: -contentHeight / 2, right: contentWidth / 2, bottom: contentHeight / 2 }
+      textX = bounds.left - natural.left * scaleX; textY = bounds.top - natural.top * scaleY
+    }
+    }
   } else {
     const config = model.config.image!
     contentWidth = config.width; contentHeight = config.maintainAspectRatio ? config.width / config.originRatio : config.height
@@ -79,22 +110,61 @@ export function createSheetWatermarkRasterTile(raw: SheetWatermarkModel, options
   }
   measureCanvas.width = measureCanvas.height = 1
   if (![contentWidth, contentHeight, ...Object.values(bounds)].every(Number.isFinite)) limit('水印文字或图片边界无法表示。')
+  const rich = model.type === 'text' ? model.config.text?.richText : undefined
+  const frame = { left: rich ? -rich.width / 2 : bounds.left, top: rich ? -rich.height / 2 : bounds.top, width: contentWidth, height: contentHeight }
+  let contentRaster: SheetShapeRaster | undefined, painted = 0
+  const drawContent = (context: CanvasRenderingContext2D, workingBytes: number): void => {
+    if (rich) {
+      painted += paintSheetWatermarkRichText(context, rich, options.richTextLayout!,
+        budget(options.maxDraws, SHEET_WATERMARK_RASTER_MAX_DRAWS) - painted, { imageSource: options.imageSource, createCanvas: options.createCanvas,
+          effectRotation: config.rotate, dpr: ratio, maxWorkingBytes: workingBytes })
+    } else if (style) {
+      context.font = sheetWatermarkFont(style); context.direction = style.direction; context.textAlign = 'start'; context.textBaseline = 'alphabetic'
+      if (textX || textY) context.translate(textX, textY)
+      if (scaleX !== 1 || scaleY !== 1) context.scale(scaleX, scaleY)
+      context.fillStyle = style.color; context.fillText(text, 0, 0); painted++
+    } else painted += paintSheetWatermarkImage(context, image!, model.config.image!, contentWidth, contentHeight,
+      budget(options.maxDraws, SHEET_WATERMARK_RASTER_MAX_DRAWS) - painted)
+  }
+  try {
+  if (config.shape || rich?.paragraphs.some(paragraph => paragraph.runs.some(run => run.paint))) {
+    contentRaster = renderSheetShapeRaster({ id: 'watermark-content', source: config.shape?.source ?? { kind: 'preset', preset: 'rect' },
+      geometry: { width: contentWidth, height: contentHeight, matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } },
+      shapeData: { version: 1, fill: config.shape?.fill ?? { kind: 'none' }, stroke: config.shape?.stroke ?? { width: 0, fill: { kind: 'none' } },
+        ...(config.shape?.effects ? { effects: config.shape.effects } : {}) } },
+    { dpr: Math.max(.25, ratio), maxWorkingBytes: workingBytes, createCanvas: options.createCanvas, imageSource: options.imageSource,
+      hostOffset: { x: 0, y: 0 }, effectRotation: config.rotate, clipContentToShape: model.type === 'image',
+      contentBounds: { left: bounds.left - frame.left, top: bounds.top - frame.top, right: bounds.right - frame.left, bottom: bounds.bottom - frame.top },
+      paintContent: target => {
+        target.translate(-frame.left, -frame.top)
+        drawContent(target, workingBytes - target.canvas.width * target.canvas.height * 4)
+      } })
+    const command = contentRaster.command
+    if (command.kind !== 'image') throw new Error('SHEET_WATERMARK_CANVAS: 水印内容未生成图像。')
+    bounds = { left: frame.left + command.x, top: frame.top + command.y, right: frame.left + command.x + command.width, bottom: frame.top + command.y + command.height }
+  }
   const rotated = rotateBounds(bounds, config.rotate)
   const width = config.repeat ? contentWidth + config.spacingX : rotated.right - rotated.left
   const height = config.repeat ? contentHeight + config.spacingY : rotated.bottom - rotated.top
   if (width <= 0 || height <= 0) limit('水印重复间距须保持正向推进。')
   const canvas = canvasFor(width, height, ratio, options)
+  if (canvas.width * canvas.height * 4 + (contentRaster?.bytes ?? 0) > workingBytes) { canvas.width = canvas.height = 1; limit('水印内容与平铺位图超过聚合工作内存预算。') }
   try {
   const context = contextFor(canvas)
   context.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0)
   context.globalAlpha = config.opacity
   const draw = (x: number, y: number): void => {
-    context.save(); context.translate(x, y); context.rotate(config.rotate % 360 * Math.PI / 180)
-    if (style) {
-      context.font = sheetWatermarkFont(style); context.direction = style.direction; context.textAlign = 'start'; context.textBaseline = 'alphabetic'
-      context.fillStyle = style.color; context.fillText(text, 0, 0)
-    } else context.drawImage(image!, 0, 0, contentWidth, contentHeight)
-    context.restore()
+    context.save()
+    try {
+    context.translate(x, y); context.rotate(config.rotate % 360 * Math.PI / 180)
+    if (config.flipX || config.flipY) {
+      const centreX = frame.left + frame.width / 2, centreY = frame.top + frame.height / 2
+      context.translate(centreX, centreY); context.scale(config.flipX ? -1 : 1, config.flipY ? -1 : 1); context.translate(-centreX, -centreY)
+    }
+    if (contentRaster) { context.drawImage(contentRaster.canvas, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top); painted++ }
+    else drawContent(context, workingBytes - canvas.width * canvas.height * 4)
+    if (painted > budget(options.maxDraws, SHEET_WATERMARK_RASTER_MAX_DRAWS)) limit('水印绘制超过累计预算。')
+    } finally { context.restore() }
   }
   if (config.repeat) {
     const firstX = Math.ceil(-rotated.right / width), lastX = Math.floor((width - rotated.left) / width)
@@ -107,6 +177,7 @@ export function createSheetWatermarkRasterTile(raw: SheetWatermarkModel, options
   } else draw(-rotated.left, -rotated.top)
   return { canvas, width, height, offsetX: config.x + (config.repeat ? 0 : rotated.left), offsetY: config.y + (config.repeat ? 0 : rotated.top), repeat: config.repeat }
   } catch (reason: unknown) { canvas.width = canvas.height = 1; throw reason }
+  } finally { contentRaster?.dispose() }
 }
 
 export function paintSheetWatermarkViewport(canvas: HTMLCanvasElement, tile: SheetWatermarkRasterTile, width: number, height: number, pixelRatio = 1): void {
@@ -129,46 +200,95 @@ function userFor(options: SheetWatermarkOfficeOptions): SheetWatermarkUser {
   const name = options.userName ?? 'local-user'
   return normalizeSheetWatermarkUser({ name, uid: name, ...normalizeSheetWatermarkUser(options.user ?? {}) })
 }
-async function waitForFonts(signal?: AbortSignal): Promise<void> {
+async function waitForFonts(watermark: SheetWatermarkModel, user: SheetWatermarkUser, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) throw new DOMException('水印字体准备已取消。', 'AbortError')
   if (typeof document === 'undefined' || !document.fonts) return
   await new Promise<void>((resolve, reject) => {
     const cleanup = () => signal?.removeEventListener('abort', abort)
     const abort = () => { cleanup(); reject(new DOMException('水印字体准备已取消。', 'AbortError')) }
     signal?.addEventListener('abort', abort, { once: true })
-    void document.fonts.ready.then(() => { cleanup(); resolve() }, (reason: unknown) => { cleanup(); reject(reason) })
+    const config = watermark.type === 'text' ? watermark.config.text : watermark.type === 'userInfo' ? watermark.config.userInfo : undefined
+    const text = config ? sheetWatermarkText(watermark, user) : ''
+    let ready: Promise<unknown>
+    try {
+      const rich = watermark.type === 'text' ? watermark.config.text?.richText : undefined
+      if (rich) {
+        const samples = new Map<string, Set<string>>()
+        for (const paragraph of rich.paragraphs) for (const run of paragraph.runs) if (run.text) {
+          const font = sheetWatermarkFont(run), values = samples.get(font) ?? new Set<string>(); values.add(run.text); samples.set(font, values)
+        }
+        ready = Promise.all([document.fonts.ready, ...[...samples].map(([font, values]) => document.fonts.load(font, [...values].join('')))])
+      } else ready = config && text ? Promise.all([document.fonts.ready, document.fonts.load(sheetWatermarkFont(config), text)]) : document.fonts.ready
+    }
+    catch (reason) { cleanup(); reject(reason); return }
+    void ready.then(() => { cleanup(); resolve() }, (reason: unknown) => { cleanup(); reject(reason) })
     if (signal?.aborted) abort()
   })
 }
-function rasterPixelBudget(watermark: SheetWatermarkModel, user: SheetWatermarkUser, maxWorkingBytes?: number): number | undefined {
-  if (maxWorkingBytes === undefined) return undefined
+function rasterWorkingBudget(watermark: SheetWatermarkModel, user: SheetWatermarkUser, maxWorkingBytes = 256 * 1024 * 1024): { maxPixels: number; textCacheBytes: number; canvasWorkingBytes: number } {
   if (!Number.isSafeInteger(maxWorkingBytes) || maxWorkingBytes < 1) limit('水印工作内存预算必须是正整数。')
   const author = JSON.stringify(watermark), profile = JSON.stringify(user)
   const controls = (author.length + profile.length) * 2 + new TextEncoder().encode(author).byteLength + new TextEncoder().encode(profile).byteLength
+  const resources = new Map(sheetWatermarkPaintResources(watermark).map(resource => [resource.source, resource]))
   const resource = watermark.type === 'image' ? watermark.config.image?.resource : undefined
-  const decoded = resource ? resource.width * resource.height * 4 : 0
+  if (resource) resources.set(resource.source, resource)
+  const decoded = [...resources.values()].reduce((bytes, resource) => bytes + resource.width * resource.height * 4, 0)
+  const rich = watermark.type === 'text' ? watermark.config.text?.richText : undefined
+  const glyphs = rich?.paragraphs.reduce((count, paragraph) => count + paragraph.runs.reduce((count, run) => count + run.text.length, 0), 0) ?? 0
+  const runs = rich?.paragraphs.reduce((count, paragraph) => count + paragraph.runs.length, 0) ?? 0
+  const tabs = rich?.paragraphs.reduce((count, paragraph) => count + (paragraph.tabStops?.length ?? 0), 0) ?? 0
+  // Conservative control/layout/measurement envelope. Cache and PNG capacity
+  // share the caller's one task budget; this is not a heap measurement.
+  const layoutBytes = glyphs * 768 + runs * 256 + tabs * 128 + (rich?.paragraphs.length ?? 0) * 256
+  const remaining = maxWorkingBytes - controls - decoded - layoutBytes - 65_536
+  const textCacheBytes = rich ? Math.min(16 * 1024 * 1024, Math.floor(remaining / 4)) : 0
+  if (remaining < 20 || rich && textCacheBytes < 4096) limit('作者配置、字体布局与图片解码超过水印工作内存预算。')
   // Conservative allocation envelope: 4 bytes Canvas backing + up to 4 bytes
   // PNG encoder/output + base64 UTF-16 (about 11 bytes), rounded up to 20.
   // This preflight is a resource limit, not a measurement of browser internals.
-  const pixels = Math.min(SHEET_WATERMARK_RASTER_MAX_PIXELS, Math.floor((maxWorkingBytes - controls - decoded - 65_536) / 20))
+  const hasPaint = watermark.config[watermark.type]?.shape || rich?.paragraphs.some(paragraph => paragraph.runs.some(run => run.paint))
+  const pixels = Math.min(SHEET_WATERMARK_RASTER_MAX_PIXELS, Math.floor((remaining - textCacheBytes) / (hasPaint ? 48 : 20)))
   if (pixels < 1) limit('作者配置、用户上下文与图片解码超过水印工作内存预算。')
-  return pixels
+  return { maxPixels: pixels, textCacheBytes, canvasWorkingBytes: remaining - textCacheBytes - pixels * 16 }
 }
 async function prepareRaster(raw: SheetWatermarkModel, options: SheetWatermarkOfficeOptions): Promise<{ watermark: SheetWatermarkModel; tile: SheetWatermarkRasterTile }> {
   const current = () => { if (options.signal?.aborted || options.current && !options.current()) throw new DOMException('水印绘制已取消。', 'AbortError') }
   current()
   const watermark = await prepareSheetWatermarkImage(raw, options), config = watermark.config[watermark.type]!, user = userFor(options)
-  const maxPixels = rasterPixelBudget(watermark, user, options.maxWorkingBytes)
+  const { maxPixels, textCacheBytes, canvasWorkingBytes } = rasterWorkingBudget(watermark, user, options.maxWorkingBytes)
   let image: HTMLImageElement | undefined, tile: SheetWatermarkRasterTile | undefined, transferred = false
+  const paintImages = new Map<string, HTMLImageElement>()
   try {
-    if (watermark.type === 'image' && watermark.config.image!.url) image = await decodeSheetImageSource(watermark.config.image!.url, options.signal)
-    else await waitForFonts(options.signal)
+    for (const resource of sheetWatermarkPaintResources(watermark)) {
+      current()
+      if (!paintImages.has(resource.source)) paintImages.set(resource.source, await decodeSheetImageSource(resource.source, options.signal))
+      const decoded = paintImages.get(resource.source)!
+      if (decoded.naturalWidth !== resource.width || decoded.naturalHeight !== resource.height) throw new TypeError('水印图片填充的实际尺寸与资源声明不一致。')
+    }
+    if (watermark.type === 'image' && watermark.config.image!.url) {
+      const url = watermark.config.image!.url
+      image = paintImages.get(url) ?? await decodeSheetImageSource(url, options.signal)
+      const resource = watermark.config.image!.resource
+      if (resource && (image.naturalWidth !== resource.width || image.naturalHeight !== resource.height)) throw new TypeError('水印图片的实际尺寸与资源声明不一致。')
+    }
+    else await waitForFonts(watermark, user, options.signal)
     current()
-    tile = createSheetWatermarkRasterTile(watermark, { image, user, maxPixels })
+    const rich = watermark.type === 'text' ? watermark.config.text?.richText : undefined
+    let richTextLayout: SheetWatermarkRichTextLayout | undefined
+    if (rich) {
+      const preparation = new DocumentTextPreparation(undefined, textCacheBytes), base = createTextMeasurer(document, true)
+      try {
+        richTextLayout = await preparation.layout((measurer, scheduling) => layoutSheetWatermarkRichTextCooperatively(rich, measurer, scheduling), base,
+          { documentId: 'watermark-text', modelRevision: 0, signal: options.signal, isCurrent: () => options.current?.() !== false })
+      } finally { preparation.dispose(); base.dispose?.() }
+    }
+    current()
+    tile = createSheetWatermarkRasterTile(watermark, { image, user, maxPixels, richTextLayout, maxWorkingBytes: canvasWorkingBytes,
+      imageSource: resource => paintImages.get(resource.source) })
     current()
     transferred = true
     return { watermark, tile: tile ?? { canvas: canvasFor(1, 1, 1, { maxPixels }), width: 1, height: 1, offsetX: config.x, offsetY: config.y, repeat: false } }
-  } finally { if (image) image.src = ''; if (!transferred && tile) tile.canvas.width = tile.canvas.height = 1 }
+  } finally { if (image) image.src = ''; for (const image of paintImages.values()) image.src = ''; if (!transferred && tile) tile.canvas.width = tile.canvas.height = 1 }
 }
 
 /** Print surfaces borrow the prepared Canvas tile directly and own its release. */

@@ -22,6 +22,7 @@ import { documentStoredBlockHosts } from '../features/document/model/document-bl
 import { resolveDocumentBlockHost } from '../features/document/services/document-block-host'
 import { documentBookmarksFromContent, setDocumentBookmarks } from '../features/document/model/document-bookmark-anchors'
 import { renumberDocumentNotes } from '../features/document/notes/document-notes'
+import { importOfficeOleResource } from '../features/attachments/office-ole-resource'
 
 function plainTextBody(text: string): { dataStream: string } {
   const stream = text.replace(/\r\n?/g, '\n').replace(/\n/g, T.paragraph)
@@ -117,6 +118,7 @@ export function documentFromPublicInput(input: UniverBodyRecord, candidate: Docu
   validateDocumentContentControlRanges(candidate)
   candidate.modified = false
   const model = normalizeDocument(candidate)
+  importOfficeOleResource(model, input.resources)
   assertOfficeDocumentSnapshotCommentAnchors(model)
   return model
 }

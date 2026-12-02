@@ -3,6 +3,9 @@ import { cellKey, parseCellKey, setSheetViewCellStyleProperties, sheetViewCellAt
 import { resolveSheetCellStyle, setSheetCellStyleProperties, type SheetStyleContext } from './sheet-style-inheritance.ts'
 import { sheetCellContentKey } from './sheet-cell-edit.ts'
 import { sheetRangeContainsCell } from './sheet-range-command.ts'
+import { drainSheetRangePlan } from './sheet-range-execution.ts'
+import { sheetFormatRangePositions } from './sheet-format-range-positions.ts'
+import type { SheetRangeAsyncCommandInput } from './sheet-range-async-input.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection } from '../sheet-protection/range-protection.ts'
 import { sheetCellShrinkToFit, sheetCellTextRotation, sheetCellWrapStrategy, type SheetCellLayoutStyle, type SheetHorizontalAlignment,
   type SheetTextRotation, type SheetVerticalAlignment, type SheetWrapStrategy } from './sheet-cell-layout.ts'
@@ -28,7 +31,7 @@ const verticalIds: readonly string[] = [SHEET_LAYOUT_FORMAT_COMMANDS.vertical, S
 const defaults = defaultCellStyle()
 
 export interface SheetLayoutPrimaryPosition { row: number; col: number }
-export interface SheetLayoutFormatCommandInput {
+export interface SheetLayoutFormatCommandInput extends SheetRangeAsyncCommandInput {
   unitId?: string
   sheetId?: string
   subUnitId?: string
@@ -103,27 +106,19 @@ function assertEditable(sheet: SpreadsheetSheet | ExcelSheetView, ranges: readon
   if (!canEditWorksheetProtection(sheet, userId) || !canEditProtectedRanges(sheet, [...ranges], userId)) throw new Error('当前选区受保护，不能修改单元格布局。')
 }
 function* positions(ranges: readonly CellRange[], filteredRows: ReadonlySet<number>): Generator<{ row: number; col: number }> {
-  for (let index = 0; index < ranges.length; index++) {
-    const range = ranges[index]!
-    for (let row = range.startRow; row <= range.endRow; row++) {
-      if (filteredRows.has(row)) continue
-      for (let col = range.startCol; col <= range.endCol; col++) {
-        // Overlapping selections are one formatting transaction and each position is visited once.
-        let visited = false
-        for (let earlier = 0; earlier < index; earlier++) {
-          const previous = ranges[earlier]!
-          if (row >= previous.startRow && row <= previous.endRow && col >= previous.startCol && col <= previous.endCol) { visited = true; break }
-        }
-        if (visited) continue
-        yield { row, col }
-      }
-    }
-  }
+  for (const position of sheetFormatRangePositions(ranges, filteredRows)) if (!position.duplicate) yield position
 }
 function resolvedAction(action: SheetLayoutFormatAction, ranges: readonly CellRange[], filteredRows: ReadonlySet<number>, read: (row: number, col: number) => LayoutStyle | undefined, suppliedPrimary?: SheetLayoutPrimaryPosition): Exclude<SheetLayoutFormatAction, { kind: 'toggle-wrap' }> {
+  return drainSheetRangePlan(iterateResolvedAction(action, ranges, filteredRows, read, suppliedPrimary))
+}
+function* iterateResolvedAction(action: SheetLayoutFormatAction, ranges: readonly CellRange[], filteredRows: ReadonlySet<number>, read: (row: number, col: number) => LayoutStyle | undefined, suppliedPrimary?: SheetLayoutPrimaryPosition): Generator<number, Exclude<SheetLayoutFormatAction, { kind: 'toggle-wrap' }>> {
   if (action.kind === 'toggle-wrap') {
-    let allWrapped = true
-    for (const { row, col } of positions(ranges, filteredRows)) if (sheetCellWrapStrategy(read(row, col)) !== 'wrap') { allWrapped = false; break }
+    let allWrapped = true, processed = 0
+    for (const target of sheetFormatRangePositions(ranges, filteredRows)) {
+      if (++processed % 1024 === 0) yield processed
+      if (!target.duplicate && allWrapped && sheetCellWrapStrategy(read(target.row, target.col)) !== 'wrap') allWrapped = false
+    }
+    yield processed
     return { kind: 'wrap', value: allWrapped ? 'overflow' : 'wrap' }
   }
   if (action.kind === 'shrink' && action.value === undefined) {
@@ -181,12 +176,21 @@ export function getSheetViewLayoutFormatState(sheet: ExcelSheetView | undefined,
 }
 
 export function applySheetLayoutFormatCommand(sheet: SpreadsheetSheet, ranges: readonly CellRange[], action: SheetLayoutFormatAction, userId = 'local-user', filteredRows = sheet.autoFilter?.filteredRows ?? [], styleContext: SheetStyleContext = {}, primary?: SheetLayoutPrimaryPosition): boolean {
+  return drainSheetRangePlan(iterateSheetLayoutFormatCommand(sheet, ranges, action, userId, filteredRows, styleContext, primary))
+}
+export function* iterateSheetLayoutFormatCommand(sheet: SpreadsheetSheet, ranges: readonly CellRange[], action: SheetLayoutFormatAction, userId = 'local-user', filteredRows = sheet.autoFilter?.filteredRows ?? [], styleContext: SheetStyleContext = {}, primary?: SheetLayoutPrimaryPosition): Generator<number, boolean> {
   if (!ranges.length) return false
   assertEditable(sheet, ranges, userId)
   const filtered = new Set(filteredRows)
-  const resolved = resolvedAction(action, ranges, filtered, (row, col) => resolveSheetCellStyle(sheet, row, col, sheet.cells[`${row}:${col}`], styleContext), primary)
+  const resolving = iterateResolvedAction(action, ranges, filtered, (row, col) => resolveSheetCellStyle(sheet, row, col, sheet.cells[`${row}:${col}`], styleContext), primary)
+  let step = resolving.next(), processed = 0
+  while (!step.done) { processed = step.value; yield processed; step = resolving.next() }
+  const resolved = step.value
   let changed = false
-  for (const { row, col } of positions(ranges, filtered)) {
+  for (const target of sheetFormatRangePositions(ranges, filtered)) {
+    if (++processed % 1024 === 0) yield processed
+    if (target.duplicate) continue
+    const { row, col } = target
     const key = `${row}:${col}`, previous = sheet.cells[key], style = resolveSheetCellStyle(sheet, row, col, previous, styleContext), patch = layoutPatch(style, resolved)
     if (!patch) continue
     const cell = previous ?? createCell(row, col)

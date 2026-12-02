@@ -30,6 +30,7 @@ export const DEFAULT_SHEET_ROW_COUNT = 1000
 export const DEFAULT_SHEET_COLUMN_COUNT = 20
 
 export type CellScalar = string | number | boolean | null
+export type SheetFontScript = 'baseline' | 'superscript' | 'subscript'
 
 export interface FontStyle {
   family: string
@@ -39,6 +40,7 @@ export interface FontStyle {
   underline: boolean
   strike: boolean
   color: string | null
+  script?: SheetFontScript
 }
 
 export interface CellStyle {
@@ -546,6 +548,16 @@ export interface PivotAxisOutputEntry {
   valueFieldId?: string
 }
 
+export interface PivotCalculatedReport {
+  revision: number
+  values: CellScalar[][]
+  headerRows: number
+  numberFormats: Record<string, string>
+  indentLevels: Record<string, number>
+  rowAxis: PivotAxisOutputEntry[]
+  columnAxis: PivotAxisOutputEntry[]
+  drillDownMap: NonNullable<PivotTableModel['drillDownMap']>
+}
 export interface PivotTableModel {
   id: string
   pivotCacheId?: string
@@ -559,6 +571,9 @@ export interface PivotTableModel {
   generatedCellKeys?: string[]
   /** Derived worksheet output hit/projection metadata; never an independent aggregation state. */
   axisOutput?: { rowAxis: PivotAxisOutputEntry[]; columnAxis: PivotAxisOutputEntry[] }
+  /** The last successful owned-chart report is a retained cache of this
+   * report revision; it never creates an independent aggregation engine. */
+  calculatedReport?: PivotCalculatedReport
   drillDownMap?: Record<string, {
     fieldFilters: Record<string, CellScalar>
     fieldMembers?: Record<string, CellScalar[]>
@@ -672,7 +687,7 @@ export interface ChartChordOptions extends ChartChordLayoutOptions {
 }
 export type ChartPointShape = 'dot' | 'dash' | 'circle' | 'square' | 'triangle' | 'diamond' | 'rect' | 'roundRect' | 'pin' | 'arrow' | 'none'
   | 'emptyCircle' | 'emptySquare' | 'emptyTriangle' | 'emptyDiamond' | 'emptyRect' | 'emptyRoundRect' | 'emptyPin' | 'emptyArrow'
-export interface ChartPointOptions { shape?: ChartPointShape; size?: number; color?: string; visible?: boolean }
+export interface ChartPointOptions { shape?: ChartPointShape; size?: number; color?: string; visible?: boolean; border?: ChartLineOptions }
 export interface ChartDataPointOptions {
   color?: ChartColor
   fillOpacity?: number
@@ -695,7 +710,12 @@ export interface ChartRadarAxisLabelOptions extends ChartFontOptions { visible?:
 export interface ChartRadarOptions { shape?: ChartRadarShape; fill?: boolean; axisLabel?: ChartRadarAxisLabelOptions }
 export interface ChartSeriesOptions {
   name?: string
-  type?: 'column' | 'columnStacked' | 'line' | 'area' | 'areaStacked'
+  /** A source header supplies the default display name; explicit name wins. */
+  nameField?: number
+  type?: 'column' | 'columnStacked' | 'columnPercentStacked' | 'column3D' | 'columnStacked3D' | 'columnPercentStacked3D'
+    | 'bar-horizontal' | 'barStacked' | 'barPercentStacked' | 'bar3D' | 'barStacked3D' | 'barPercentStacked3D'
+    | 'line' | 'lineStacked' | 'linePercentStacked' | 'line3D'
+    | 'area' | 'areaStacked' | 'areaPercentStacked' | 'area3D' | 'areaStacked3D' | 'areaPercentStacked3D' | 'scatter'
   color?: ChartColor
   fillOpacity?: number
   fillPattern?: ChartSeriesFillPattern | null
@@ -719,10 +739,13 @@ export interface ChartAxisPointerOptions {
   indicatorLabelColor?: string
   indicatorLineType?: 'solid' | 'dashed' | 'dotted'
   indicatorLineColor?: string
+  indicatorLineWidth?: number
   indicatorLabelTextColor?: string
 }
 export interface ChartTrendlineOptions extends ChartLineOptions {
   seriesIndex: number
+  /** Optional exact source identity for grouped series sharing a Y field. */
+  seriesName?: string
   type: 'exp' | 'linear' | 'log' | 'movingAvg' | 'poly' | 'pow'
   name?: string
   order?: number
@@ -732,6 +755,7 @@ export interface ChartTrendlineOptions extends ChartLineOptions {
 }
 export interface ChartErrorBarOptions {
   seriesIndex: number
+  seriesName?: string
   direction: 'x' | 'y'
   type: 'both' | 'plus' | 'minus'
   valueType: 'fixedVal' | 'percentage' | 'stdDev' | 'stdErr' | 'cust'
@@ -879,6 +903,8 @@ export interface ChartSemanticOptions {
   namedSeries?: ChartNamedSeriesOptions[]
   axisPointer?: ChartAxisPointerOptions
   rightYAxis?: ChartAxisOptions
+  /** Independent secondary horizontal axis for native Cartesian series. */
+  rightXAxis?: ChartAxisOptions
   /** Categorical series-depth axis, authored independently of the 3D camera. */
   depthAxis?: ChartDepthAxisOptions
   trendlines?: ChartTrendlineOptions[]
@@ -949,7 +975,8 @@ export interface ChartAxisOptions {
   reverse?: boolean
   line?: ChartLineOptions
   label?: ChartFontOptions & { visible?: boolean; rotate?: number }
-  gridLine?: ChartLineOptions
+  gridLine?: ChartLineOptions & { colors?: string[] }
+  splitArea?: { visible?: boolean; colors?: string[]; opacity?: number }
   tick?: ChartLineOptions & { length?: number; position?: 'inside' | 'outside' }
   format?: string
 }
@@ -984,6 +1011,8 @@ export interface ChartModel extends SheetDrawingProperties {
   drawingGeometry?: DrawingAffineGeometry
   title?: string
   subtitle?: string
+  /** Runtime chart-theme registration name; explicit author styles win. */
+  theme?: string
   palette?: string[]
   options?: ChartSemanticOptions
   legend: ChartLegendOptions

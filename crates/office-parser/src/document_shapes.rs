@@ -27,11 +27,30 @@ pub(crate) struct Restoration {
     pub retained_native: Vec<Value>,
     pub warnings: Vec<String>,
     pub markers: BTreeMap<String, Value>,
+    pub carrier_sources: BTreeMap<String, Value>,
+    carrier_bytes: usize,
     equations: BTreeMap<String, Value>,
     equation_bytes: usize,
     fresh_count: usize,
     current_groups: Vec<Value>,
     current_roots: Vec<Value>,
+}
+fn word_namespace(namespace: &str) -> bool {
+    matches!(namespace, contract::WORD_NS | "http://purl.oclc.org/ooxml/wordprocessingml/main")
+}
+fn word(node: &Element, name: &str) -> bool {
+    node.name == name && word_namespace(&node.namespace)
+}
+fn wp_namespace(namespace: &str) -> bool {
+    matches!(namespace, contract::WP_NS | "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing")
+}
+fn wp(node: &Element, name: &str) -> bool {
+    node.name == name && wp_namespace(&node.namespace)
+}
+fn graphic_uri(value: &str, kind: &str) -> bool {
+    value.strip_prefix("http://schemas.openxmlformats.org/drawingml/2006/")
+        .or_else(|| value.strip_prefix("http://purl.oclc.org/ooxml/drawingml/"))
+        .is_some_and(|suffix| suffix == kind)
 }
 fn invalid(message: &str) -> String {
     format!("DOCUMENT_SHAPE_NATIVE_INVALID: {message}")
@@ -274,14 +293,14 @@ fn to_xdr_shape(node: &Element, identity: Option<&Element>) -> Result<Element, S
             if let Some(alignment) = paragraph
                 .children
                 .iter()
-                .find(|node| node.is(contract::WORD_NS, "pPr"))
+                .find(|node| word(node, "pPr"))
                 .and_then(|props| {
                     props
                         .children
                         .iter()
-                        .find(|node| node.is(contract::WORD_NS, "jc"))
+                        .find(|node| word(node, "jc"))
                 })
-                .and_then(|node| node.attribute_ns(contract::WORD_NS, "val"))
+                .and_then(|node| node.attribute_ns(&node.namespace, "val"))
             {
                 let mut properties = Element::prefixed(shapes::MAIN_NS, "a", "pPr");
                 properties.set_attr(
@@ -301,12 +320,12 @@ fn to_xdr_shape(node: &Element, identity: Option<&Element>) -> Result<Element, S
                 link: Option<&'a str>,
                 output: &mut Vec<(&'a Element, Option<&'a str>)>,
             ) {
-                if node.is(contract::WORD_NS, "r") {
+                if word(node, "r") {
                     output.push((node, link));
                     return;
                 }
-                let link = if node.is(contract::WORD_NS, "hyperlink") {
-                    node.attribute_ns(shapes::REL_NS, "id")
+                let link = if word(node, "hyperlink") {
+                    node.attribute_ns(shapes::REL_NS, "id").or_else(|| node.attribute_ns(native_package::STRICT_REL_NS, "id"))
                 } else {
                     link
                 };
@@ -324,8 +343,7 @@ fn to_xdr_shape(node: &Element, identity: Option<&Element>) -> Result<Element, S
                         if let Some(flag) = style.children.iter().find(|n| n.name == key) {
                             props.set_attr(
                                 target,
-                                if flag
-                                    .attribute_ns(contract::WORD_NS, "val")
+                                if flag.attribute_ns(&flag.namespace, "val")
                                     .is_some_and(|v| v == "0" || v == "false")
                                 {
                                     "0"
@@ -342,7 +360,7 @@ fn to_xdr_shape(node: &Element, identity: Option<&Element>) -> Result<Element, S
                         if let Some(flag) = style.children.iter().find(|node| node.name == key) {
                             props.set_attr(
                                 target,
-                                if flag.attribute_ns(contract::WORD_NS, "val").is_some_and(
+                                if flag.attribute_ns(&flag.namespace, "val").is_some_and(
                                     |value| value == "0" || value == "false" || value == "none",
                                 ) {
                                     off
@@ -356,7 +374,7 @@ fn to_xdr_shape(node: &Element, identity: Option<&Element>) -> Result<Element, S
                         .children
                         .iter()
                         .find(|n| n.name == "sz")
-                        .and_then(|n| n.attribute_ns(contract::WORD_NS, "val"))
+                        .and_then(|n| n.attribute_ns(&n.namespace, "val"))
                         .and_then(|s| s.parse::<f64>().ok())
                     {
                         props.set_attr("sz", (size * 50.0).round().to_string());
@@ -365,7 +383,7 @@ fn to_xdr_shape(node: &Element, identity: Option<&Element>) -> Result<Element, S
                         .children
                         .iter()
                         .find(|n| n.name == "rFonts")
-                        .and_then(|n| n.attribute_ns(contract::WORD_NS, "ascii"))
+                        .and_then(|n| n.attribute_ns(&n.namespace, "ascii"))
                     {
                         let mut latin = Element::prefixed(shapes::MAIN_NS, "a", "latin");
                         latin.set_attr("typeface", font);
@@ -375,7 +393,7 @@ fn to_xdr_shape(node: &Element, identity: Option<&Element>) -> Result<Element, S
                         .children
                         .iter()
                         .find(|n| n.name == "color")
-                        .and_then(|n| n.attribute_ns(contract::WORD_NS, "val"))
+                        .and_then(|n| n.attribute_ns(&n.namespace, "val"))
                     {
                         let mut fill = Element::prefixed(shapes::MAIN_NS, "a", "solidFill");
                         let mut rgb = Element::prefixed(shapes::MAIN_NS, "a", "srgbClr");
@@ -392,11 +410,11 @@ fn to_xdr_shape(node: &Element, identity: Option<&Element>) -> Result<Element, S
                 r.push(props);
                 let mut content = String::new();
                 for child in &run.children {
-                    if child.is(contract::WORD_NS, "t") {
+                    if word(child, "t") {
                         content.push_str(&child.text);
-                    } else if child.is(contract::WORD_NS, "tab") {
+                    } else if word(child, "tab") {
                         content.push('\t');
-                    } else if child.is(contract::WORD_NS, "br") || child.is(contract::WORD_NS, "cr")
+                    } else if word(child, "br") || word(child, "cr")
                     {
                         content.push('\n');
                     }
@@ -452,12 +470,9 @@ fn to_xdr_group(node: &Element, identity: Option<&Element>) -> Result<Element, S
             && ["wgp", "grpSp"].contains(&child.name.as_str())
         {
             group.push(to_xdr_group(child, None)?);
-        } else if child.is(
-            "http://schemas.openxmlformats.org/drawingml/2006/picture",
-            "pic",
-        ) {
+        } else if (child.name == "pic" && graphic_uri(&child.namespace, "picture")) {
             fn picture(node: &mut Element) {
-                if node.namespace == "http://schemas.openxmlformats.org/drawingml/2006/picture" {
+                if graphic_uri(&node.namespace, "picture") {
                     node.namespace = shapes::DRAWING_NS.into();
                     node.qualified_name = format!("xdr:{}", node.name);
                 }
@@ -513,7 +528,7 @@ fn current_placement(drawing: &Element, part: &str, id: u32) -> Result<Value, St
         .children
         .iter()
         .find(|node| {
-            node.namespace == contract::WP_NS && ["anchor", "inline"].contains(&node.name.as_str())
+            wp_namespace(&node.namespace) && ["anchor", "inline"].contains(&node.name.as_str())
         })
         .ok_or_else(|| invalid("shape has no native placement"))?;
     let mut placement = json!({"anchor":{"paragraphId":"pending-native-paragraph","runId":format!("office-shape-run-{part}-{id}")},"wrappingStyle":"inline"});
@@ -586,7 +601,7 @@ fn current_placement(drawing: &Element, part: &str, id: u32) -> Result<Value, St
 }
 fn unmapped_word_text(drawing: &Element) -> Vec<String> {
     fn inspect(node: &Element, unmapped: &mut bool) {
-        if node.namespace != contract::WORD_NS
+        if !word_namespace(&node.namespace)
             || ![
                 "txbxContent",
                 "p",
@@ -611,21 +626,19 @@ fn unmapped_word_text(drawing: &Element) -> Vec<String> {
         {
             *unmapped = true;
         }
-        if node.is(contract::WORD_NS, "u")
-            && node
-                .attribute_ns(contract::WORD_NS, "val")
+        if word(node, "u")
+            && node.attribute_ns(&node.namespace, "val")
                 .is_some_and(|value| !["single", "none", "0", "false"].contains(&value))
         {
             *unmapped = true;
         }
-        if node.is(contract::WORD_NS, "hyperlink")
-            && node.attribute_ns(shapes::REL_NS, "id").is_none()
+        if word(node, "hyperlink")
+            && node.attribute_ns(shapes::REL_NS, "id").or_else(|| node.attribute_ns(native_package::STRICT_REL_NS, "id")).is_none()
         {
             *unmapped = true;
         }
-        if node.is(contract::WORD_NS, "color")
-            && node
-                .attribute_ns(contract::WORD_NS, "val")
+        if word(node, "color")
+            && node.attribute_ns(&node.namespace, "val")
                 .is_none_or(|value| {
                     value.len() != 6 || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
                 })
@@ -728,7 +741,7 @@ fn current_group(
     let identity = drawing
         .descendants("docPr")
         .into_iter()
-        .find(|node| node.namespace == contract::WP_NS)
+        .find(|node| wp_namespace(&node.namespace))
         .ok_or_else(|| invalid("Word group has no drawing identity"))?;
     let mut anchor = Element::prefixed(shapes::DRAWING_NS, "xdr", "absoluteAnchor");
     anchor.push(to_xdr_group(&source, Some(&identity))?);
@@ -771,8 +784,7 @@ fn current_group(
                     .find(|node| shapes::native::main(node, "graphicData"))
             })
             .ok_or_else(|| invalid("Word graphic frame has no data"))?;
-        if data.attribute_ns("", "uri")
-            == Some("http://schemas.openxmlformats.org/drawingml/2006/diagram")
+        if data.attribute_ns("", "uri").is_some_and(|uri| graphic_uri(uri, "diagram"))
         {
             let transformed = anchor
                 .descendants("graphicFrame")
@@ -839,13 +851,13 @@ fn current_group(
             object.replace_children(|node| node.is(contract::WPS_NS, "cNvPr"), Vec::new());
             let mut standalone = drawing.clone();
             if let Some(wp) = standalone.children.iter_mut().find(|node| {
-                node.namespace == contract::WP_NS
+                wp_namespace(&node.namespace)
                     && ["inline", "anchor"].contains(&node.name.as_str())
             }) {
                 if let Some(identity) = wp
                     .children
                     .iter_mut()
-                    .find(|node| node.is(contract::WP_NS, "docPr"))
+                    .find(|node| wp(node, "docPr"))
                 {
                     identity.set_attr("id", native_id.to_string());
                 }
@@ -1053,7 +1065,7 @@ fn current_group(
     }
     Ok(decoded)
 }
-fn add_marker(output: &mut Restoration, author: Value) -> Result<String, String> {
+fn add_marker(output: &mut Restoration, mut author: Value, carrier: &str) -> Result<String, String> {
     if output.markers.len() >= shapes::MAX_SHAPES {
         return Err("DOCUMENT_SHAPE_LIMIT: too many native shapes".into());
     }
@@ -1065,11 +1077,12 @@ fn add_marker(output: &mut Restoration, author: Value) -> Result<String, String>
         return Err(invalid("shape has multiple native owners"));
     }
     let token = format!("shape-{}", output.markers.len());
+    author["metadata"]["officeDocumentDrawingCarrierId"] = json!(carrier);
     output.shapes.push(author.clone());
     output.markers.insert(token.clone(), author);
     Ok(token)
 }
-fn add_image_marker(output: &mut Restoration, author: Value) -> Result<String, String> {
+fn add_image_marker(output: &mut Restoration, mut author: Value, carrier: &str) -> Result<String, String> {
     if output.markers.len() >= shapes::MAX_SHAPES
         || output
             .markers
@@ -1079,10 +1092,11 @@ fn add_image_marker(output: &mut Restoration, author: Value) -> Result<String, S
         return Err(invalid("duplicate or excessive actual picture owner"));
     }
     let token = format!("shape-{}", output.markers.len());
+    author["metadata"]["officeDocumentDrawingCarrierId"] = json!(carrier);
     output.markers.insert(token.clone(), author);
     Ok(token)
 }
-fn add_chart_marker(output: &mut Restoration, author: Value) -> Result<String, String> {
+fn add_chart_marker(output: &mut Restoration, mut author: Value, carrier: &str) -> Result<String, String> {
     if output.markers.len() >= shapes::MAX_SHAPES
         || output
             .charts
@@ -1092,6 +1106,7 @@ fn add_chart_marker(output: &mut Restoration, author: Value) -> Result<String, S
         return Err(invalid("duplicate or excessive actual chart owner"));
     }
     let token = format!("shape-{}", output.markers.len());
+    author["metadata"]["officeDocumentDrawingCarrierId"] = json!(carrier);
     output.charts.push(author.clone());
     output.markers.insert(token.clone(), author);
     Ok(token)
@@ -1190,21 +1205,14 @@ fn supported_word_group(node: &Element) -> bool {
     }
     node.children.iter().all(|child| {
         child.is(contract::WPS_NS, "wsp")
-            || child.is(
-                "http://schemas.openxmlformats.org/drawingml/2006/picture",
-                "pic",
-            )
+            || (child.name == "pic" && graphic_uri(&child.namespace, "picture"))
             || child.namespace == contract::WPG_NS
                 && match child.name.as_str() {
                     "wgp" | "grpSp" => supported_word_group(child),
                     "graphicFrame" => child.descendants("graphicData").iter().any(|node| {
                         shapes::native::main(node, "graphicData")
                             && node.attribute_ns("", "uri").is_some_and(|uri| {
-                                [
-                                    "http://schemas.openxmlformats.org/drawingml/2006/diagram",
-                                    "http://schemas.openxmlformats.org/drawingml/2006/chart",
-                                ]
-                                .contains(&uri)
+                                graphic_uri(uri, "diagram") || graphic_uri(uri, "chart")
                             })
                     }),
                     "cNvPr" | "cNvGrpSpPr" => true,
@@ -1217,11 +1225,11 @@ fn supported_word_group(node: &Element) -> bool {
     })
 }
 fn drawing_host(node: &Element) -> bool {
-    node.is(contract::WORD_NS, "drawing")
+    word(node, "drawing")
         && node.descendants("graphicData").iter().any(|data| {
             shapes::native::main(data, "graphicData")
                 && data.attribute_ns("", "uri").is_some_and(|uri| {
-                    uri != "http://schemas.openxmlformats.org/drawingml/2006/picture"
+                    !graphic_uri(uri, "picture")
                 })
         })
 }
@@ -1245,13 +1253,13 @@ fn native_identity(node: &Element, identity: &Element, author: &mut Value) {
             node.children
                 .iter()
                 .find(|node| {
-                    node.namespace == contract::WP_NS
+                    wp_namespace(&node.namespace)
                         && ["inline", "anchor"].contains(&node.name.as_str())
                 })
                 .and_then(|wp| {
                     wp.children
                         .iter()
-                        .find(|node| node.is(contract::WP_NS, "cNvGraphicFramePr"))
+                        .find(|node| wp(node, "cNvGraphicFramePr"))
                 })
         });
     let locked = properties.is_some_and(|properties| {
@@ -1277,13 +1285,13 @@ fn whole_native_author(
         .children
         .iter()
         .find(|node| {
-            node.namespace == contract::WP_NS && ["inline", "anchor"].contains(&node.name.as_str())
+            wp_namespace(&node.namespace) && ["inline", "anchor"].contains(&node.name.as_str())
         })
         .ok_or_else(|| invalid("native Word drawing has no placement"))?;
     let extent = wp
         .children
         .iter()
-        .find(|node| node.is(contract::WP_NS, "extent"))
+        .find(|node| wp(node, "extent"))
         .ok_or_else(|| invalid("native Word drawing has no actual extent"))?;
     let dimension = |name: &str| {
         extent
@@ -1296,7 +1304,7 @@ fn whole_native_author(
     let identity = wp
         .children
         .iter()
-        .find(|node| node.is(contract::WP_NS, "docPr"))
+        .find(|node| wp(node, "docPr"))
         .ok_or_else(|| invalid("native Word drawing has no identity"))?;
     let shape_id = previous
         .and_then(|author| author.get("id"))
@@ -1327,7 +1335,7 @@ fn current_author(
     let wp = drawing
         .children
         .iter()
-        .find(|n| n.namespace == contract::WP_NS && ["anchor", "inline"].contains(&n.name.as_str()))
+        .find(|n| wp_namespace(&n.namespace) && ["anchor", "inline"].contains(&n.name.as_str()))
         .ok_or_else(|| invalid("shape has no native placement"))?;
     let mut anchor = Element::prefixed(shapes::DRAWING_NS, "xdr", "absoluteAnchor");
     let mut pos = Element::prefixed(shapes::DRAWING_NS, "xdr", "pos");
@@ -1346,7 +1354,7 @@ fn current_author(
     let identity = wp
         .children
         .iter()
-        .find(|node| node.is(contract::WP_NS, "docPr"))
+        .find(|node| wp(node, "docPr"))
         .ok_or_else(|| invalid("Word shape has no drawing identity"))?;
     anchor.push(to_xdr_shape(&wps, Some(identity))?);
     let mut shape = shapes::native::read(&anchor, "native-docs", resources, &BTreeMap::new())?;
@@ -1452,7 +1460,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
         let selected = xml::extract(
             BufReader::new(file),
             xml::XmlSelectionLimits::default(),
-            |_, node| Ok(node.is(contract::WORD_NS, "drawing") || document_math::is_equation(node)),
+            |_, node| Ok(word(node, "drawing") || document_math::is_equation(node)),
         )?;
         if !selected
             .fragments
@@ -1466,7 +1474,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
         let part_relations = relations(&mut archive, &part)?;
         let mut bookmark_counts = BTreeMap::<String, usize>::new();
         for node in root.descendants("bookmarkStart") {
-            if let Some(name) = node.attribute_ns(contract::WORD_NS, "name") {
+            if let Some(name) = node.attribute_ns(&node.namespace, "name") {
                 *bookmark_counts.entry(name.into()).or_default() += 1;
             }
         }
@@ -1503,12 +1511,24 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                 let identity = node
                     .descendants("docPr")
                     .into_iter()
-                    .find(|n| n.namespace == contract::WP_NS)
+                    .find(|n| wp_namespace(&n.namespace))
                     .ok_or_else(|| invalid("shape is missing native docPr"))?;
                 let id = identity
                     .attribute_ns("", "id")
                     .and_then(|s| s.parse::<u32>().ok())
                     .ok_or_else(|| invalid("invalid native docPr ID"))?;
+                // One complete carrier per actual drawing. Group members refer
+                // to this owner instead of duplicating its XML for every leaf.
+                let carrier_id = format!("{part}/{id}");
+                let carrier_xml = node.render();
+                output.carrier_bytes = output.carrier_bytes.checked_add(carrier_xml.len())
+                    .filter(|bytes| *bytes <= shapes::MAX_BYTES)
+                    .ok_or_else(|| invalid("complete drawing carrier sources exceed budget"))?;
+                if output.carrier_sources.insert(carrier_id.clone(), json!({
+                    "version": 1, "partName": part, "drawingXml": carrier_xml,
+                })).is_some() {
+                    return Err(invalid("drawing carrier has multiple native owners"));
+                }
                 let package = self::package(archive, part, node, relations)?;
                 let package_fingerprint = package.fingerprint()?;
                 let resources = package.image_resources()?;
@@ -1536,7 +1556,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                     output
                         .current_roots
                         .push(json!({"kind":"chart","id":author["id"]}));
-                    let token = add_chart_marker(output, author)?;
+                    let token = add_chart_marker(output, author, &carrier_id)?;
                     *node = marker_atom(&token);
                     return Ok(true);
                 }
@@ -1544,7 +1564,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                     .children
                     .iter()
                     .find(|child| {
-                        child.namespace == contract::WP_NS
+                        wp_namespace(&child.namespace)
                             && ["inline", "anchor"].contains(&child.name.as_str())
                     })
                     .and_then(|wp| {
@@ -1559,8 +1579,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                             .find(|child| shapes::native::main(child, "graphicData"))
                     });
                 if let Some(graphic) = top_graphic.filter(|graphic| {
-                    graphic.attribute_ns("", "uri")
-                        == Some("http://schemas.openxmlformats.org/drawingml/2006/chart")
+                    graphic.attribute_ns("", "uri").is_some_and(|uri| graphic_uri(uri, "chart"))
                 }) {
                     let author = if fresh
                         && prior.is_some_and(|projection| projection.author.get("data").is_some())
@@ -1595,7 +1614,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                                 output
                                     .current_roots
                                     .push(json!({"kind":"shape","id":author["id"]}));
-                                let token = add_marker(output, author)?;
+                                let token = add_marker(output, author, &carrier_id)?;
                                 *node = marker_atom(&token);
                                 return Ok(true);
                             }
@@ -1611,7 +1630,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                     output
                         .current_roots
                         .push(json!({"kind":"chart","id":author["id"]}));
-                    let token = add_chart_marker(output, author)?;
+                    let token = add_chart_marker(output, author, &carrier_id)?;
                     *node = marker_atom(&token);
                     return Ok(true);
                 }
@@ -1725,7 +1744,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                         output
                             .current_roots
                             .push(json!({"kind":"shape","id":author["id"]}));
-                        let token = add_marker(output, author)?;
+                        let token = add_marker(output, author, &carrier_id)?;
                         *node = marker_atom(&token);
                         output.warnings.push(format!("DOCUMENT_NATIVE_MEMBER_ADAPTER_REQUIRED: {part}/{id}; complete editable native Word group and OPC dependencies remain bound to their actual reference"));
                         return Ok(true);
@@ -1782,7 +1801,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                                 author["id"].as_str().and_then(|id| group.child_ids.get(id))
                             })
                             .copied();
-                        let token = add_marker(output, author)?;
+                        let token = add_marker(output, author, &carrier_id)?;
                         if use_bookmarks {
                             bookmark_tokens.insert(
                                 format!("_OfficeShapeRef{}", native_id.unwrap()),
@@ -1798,7 +1817,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                                 image["id"].as_str().and_then(|id| group.image_ids.get(id))
                             })
                             .copied();
-                        let token = add_image_marker(output, image)?;
+                        let token = add_image_marker(output, image, &carrier_id)?;
                         if use_bookmarks {
                             bookmark_tokens.insert(
                                 format!("_OfficeShapeRef{}", native_id.unwrap()),
@@ -1814,7 +1833,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                                 chart["id"].as_str().and_then(|id| group.chart_ids.get(id))
                             })
                             .copied();
-                        let token = add_chart_marker(output, chart)?;
+                        let token = add_chart_marker(output, chart, &carrier_id)?;
                         if use_bookmarks {
                             bookmark_tokens.insert(
                                 format!("_OfficeShapeRef{}", native_id.unwrap()),
@@ -1862,7 +1881,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                         .children
                         .iter()
                         .find(|child| {
-                            child.namespace == contract::WP_NS
+                            wp_namespace(&child.namespace)
                                 && ["inline", "anchor"].contains(&child.name.as_str())
                         })
                         .and_then(|wp| {
@@ -1877,8 +1896,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                                 .find(|child| shapes::native::main(child, "graphicData"))
                         });
                     if let Some(data) = data.filter(|data| {
-                        data.attribute_ns("", "uri")
-                            == Some("http://schemas.openxmlformats.org/drawingml/2006/diagram")
+                        data.attribute_ns("", "uri").is_some_and(|uri| graphic_uri(uri, "diagram"))
                     }) {
                         let viewport = (
                             author["geometry"]["width"].as_f64().unwrap_or(1.0),
@@ -1921,11 +1939,11 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                 output
                     .current_roots
                     .push(json!({"kind":"shape","id":author["id"]}));
-                let token = add_marker(output, author)?;
+                let token = add_marker(output, author, &carrier_id)?;
                 *node = marker_atom(&token);
                 return Ok(true);
             }
-            let is_word_run = node.is(contract::WORD_NS, "r");
+            let is_word_run = word(node, "r");
             let mut changed = false;
             for child in &mut node.children {
                 changed |= walk(
@@ -1982,9 +2000,8 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                 tokens: &BTreeMap<String, (String, String)>,
                 known: &BTreeSet<String>,
             ) {
-                if node.is(contract::WORD_NS, "bookmarkStart") {
-                    if let Some((token, owner)) = node
-                        .attribute_ns(contract::WORD_NS, "name")
+                if word(node, "bookmarkStart") {
+                    if let Some((token, owner)) = node.attribute_ns(&node.namespace, "name")
                         .and_then(|name| tokens.get(name))
                     {
                         let mut run = Element::prefixed(contract::WORD_NS, "w", "r");
@@ -1994,19 +2011,16 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                         *node = run;
                         return;
                     }
-                    if node
-                        .attribute_ns(contract::WORD_NS, "id")
+                    if node.attribute_ns(&node.namespace, "id")
                         .is_some_and(|id| known.contains(id))
-                        && node
-                            .attribute_ns(contract::WORD_NS, "name")
+                        && node.attribute_ns(&node.namespace, "name")
                             .is_some_and(|name| name.starts_with("_OfficeShapeRef"))
                     {
                         *node = Element::prefixed(contract::WORD_NS, "w", "r");
                         return;
                     }
-                } else if node.is(contract::WORD_NS, "bookmarkEnd")
-                    && node
-                        .attribute_ns(contract::WORD_NS, "id")
+                } else if word(node, "bookmarkEnd")
+                    && node.attribute_ns(&node.namespace, "id")
                         .is_some_and(|id| known.contains(id))
                 {
                     *node = Element::prefixed(contract::WORD_NS, "w", "r");

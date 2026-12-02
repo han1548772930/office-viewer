@@ -127,6 +127,20 @@ test.each(['edit', 'view'])('insertion respects %s permissions on the target or 
   assert.deepEqual(model, before)
 })
 
+test.each(['paragraph', 'entity'])('nested source heading insertion inherits its table %s permission', scope => {
+  const { model, selection, context } = fixture(), heading = model.blocks[1], table = createTable(1, 1)
+  table.rows[0].cells[0].blocks = [heading]
+  model.blocks = [model.blocks[0], { ...createParagraph(), id: 'source-table', type: 'table', runs: [], metadata: { table } }]
+  model.permissionRules = [{ id: 'deny', scope, targetId: 'source-table', action: 'view', effect: 'deny', userIds: [] }]
+  const before = cloneDocument(model)
+  assert.throws(() => prepareDocumentTocInsertion(model, selection, command(), context))
+  assert.deepEqual(model, before)
+  model.permissionRules = []
+  const blocks = prepareDocumentTocInsertion(model, selection, command(), context)
+  assert.deepEqual(blocks.map(block => block.metadata.documentToc.headingId), ['heading-first'])
+  assert.equal(documentTocHeadingTarget(model, blocks[0]), heading.id)
+})
+
 test('a locked field at the insertion point and an auxiliary host are rejected before structural edits', () => {
   const { model, selection, context } = fixture()
   setDocumentTextFields(model.blocks[0], [{ id: 'locked-date', field: 'DATE', instruction: 'DATE', startOffset: 3, endOffset: 8, locked: true }])

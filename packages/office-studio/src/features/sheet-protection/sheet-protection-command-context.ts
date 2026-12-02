@@ -1,0 +1,40 @@
+import type { OfficeStudio, WorkbookCommitOptions } from '../../api/office-studio'
+import { workbookCommandGuard } from '../../api/workbook-command-guards'
+import type { WorkbookModel } from '../../domain/model'
+import { equivalentModelData } from '../../platform/commands/model-equivalence'
+
+export interface SheetProtectionCommandTarget {
+  unitId: string
+  sheetId: string
+  expectedRevision?: number
+  expectedHistoryGeneration?: number
+  expectedUserId?: string
+}
+
+/** Runtime host guards stay outside serializable protection command DTOs. */
+export function sheetProtectionCommandContext(api: OfficeStudio, input: SheetProtectionCommandTarget): WorkbookCommitOptions {
+  const user = input.expectedUserId ?? api.currentUserId, guard = workbookCommandGuard(input)
+  const assertCurrent = (): void => {
+    guard?.()
+    if (api.currentUserId !== user) throw new Error('保护规则编辑用户已改变，请重新打开面板。')
+  }
+  assertCurrent()
+  return { expectedRevision: input.expectedRevision, expectedHistoryGeneration: input.expectedHistoryGeneration, assertCurrent }
+}
+
+/** Generic mutations and history use the explicit commands' capabilities. */
+export function assertWorkbookProtectionCapabilityChanges(api: OfficeStudio, before: WorkbookModel, after: WorkbookModel): void {
+  for (const sheetId of new Set([...before.sheets, ...after.sheets].map(sheet => sheet.id))) {
+    const previous = before.sheets.find(sheet => sheet.id === sheetId), next = after.sheets.find(sheet => sheet.id === sheetId)
+    const oldRules = new Map((previous?.rangeProtectionRules ?? []).map(rule => [rule.id, rule]))
+    const newRules = new Map((next?.rangeProtectionRules ?? []).map(rule => [rule.id, rule]))
+    for (const [id, rule] of newRules) {
+      if (equivalentModelData(oldRules.get(id), rule)) continue
+      if (oldRules.has(id)) api.assertCanManageProtection(before.id!); else api.assertCanCreateProtection(before.id!)
+    }
+    for (const id of oldRules.keys()) if (!newRules.has(id)) api.assertCanManageProtection(before.id!)
+    if (!equivalentModelData(previous?.worksheetProtection, next?.worksheetProtection)) {
+      if (previous?.worksheetProtection) api.assertCanManageProtection(before.id!); else api.assertCanCreateProtection(before.id!)
+    }
+  }
+}

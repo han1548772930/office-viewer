@@ -1,5 +1,5 @@
 export type WorkspaceKind = 'workbook' | 'document'
-export type FileAction = 'save' | 'export'
+export type FileAction = 'save' | 'export' | 'export-pdf'
 export type NoticeType = 'success' | 'error' | 'info' | 'warning'
 
 export function workspaceFileNameError(value: string): string | undefined {
@@ -23,6 +23,7 @@ export interface FileSnapshot<Model> {
   /** Monotonic model version, separate from the content-history savepoint. */
   modelRevision: number
   fileName: string
+  format?: 'pdf'
   savepoint: FileSavepoint
 }
 
@@ -93,6 +94,10 @@ export function createWorkspaceFileOperations<Model, FileInput extends { name: s
           services.onExportTask({ action, fileName: progress.fileName ?? '', message: progress.message })
         }
       } })
+      if (action === 'export-pdf') {
+        snapshot.format = 'pdf'
+        snapshot.fileName = snapshot.fileName.replace(/\.[^.]+$/, '') + '.pdf'
+      }
       if (disposed || controller.signal.aborted || generation !== exportGeneration) return false
       services.onExportTask({ action, fileName: snapshot.fileName, message: '正在准备文件' })
       if (!services.isCurrent(snapshot)) throw new Error('文档版本已变化，请重新导出')
@@ -107,7 +112,7 @@ export function createWorkspaceFileOperations<Model, FileInput extends { name: s
       services.download(result.bytes, snapshot)
       // A lossy Office export must not clear the original document's dirty state.
       if (action === 'save' && result.warnings.length === 0) services.markSaved(snapshot.savepoint)
-      const format = snapshot.kind === 'workbook' ? 'XLSX' : 'DOCX'
+      const format = snapshot.format === 'pdf' ? 'PDF' : snapshot.kind === 'workbook' ? 'XLSX' : 'DOCX'
       if (result.warnings.length) {
         services.notify('info', `${format} 已下载，有 ${result.warnings.length} 项内容未完整保留：${result.warnings[0]!.message}。请保留原文件。`)
       } else {

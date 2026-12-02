@@ -93,6 +93,8 @@ window.richInputFixture = {
     return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, updates: updates.length,
       revision: studio.getWorkbookRevision(id), dirty: studio.editor.history.isDirty(id) } },
   cancel: value => { canceled = value }, appearance: (value, layout = 'classic') => { dark.value = value; variant.value = layout },
+  command: (id, params = {}) => host.value.executeCommandSync(id, params),
+  fontScript: (value, address = 'A1') => api().getActiveWorkbook().getActiveSheet().getRange(address).setFontScript(value),
   switchSheet: index => api().getActiveWorkbook().getSheetBySheetId('rich-input-sheet-' + index).activate(),
   mutateRich: () => {
     const value = copy(current()); value.sheets[0].cells['0:0'].richText[1].vendor.keep = false

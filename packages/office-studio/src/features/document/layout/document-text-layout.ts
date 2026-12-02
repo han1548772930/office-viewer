@@ -10,7 +10,7 @@ import type { LayoutGlyph, LayoutLine, LayoutMeasurer, LayoutNoteGlyphDisplay, L
 import { completeDocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay } from './document-layout-types'
 import { documentShapeGlyph, documentShapeInlinePrimary } from './document-shape-layout'
 import {documentChartGlyph} from './document-chart-layout'
-import { documentBidiInvisible, documentBidiVisualOrder, type DocumentTextDirection } from './document-bidi-line'
+import { documentBidiInvisible, documentBidiVisualOrder, documentRtlBidiText, type DocumentTextDirection } from './document-bidi-line'
 import { documentShapingContext } from './document-shaped-text'
 import { DocumentNativeShaping } from './document-native-shaping'
 
@@ -20,9 +20,9 @@ export function paragraphLineHeight(fontHeight: number, style: DocumentBlock['st
   return Math.max(1, fontHeight * Math.max(0.01, style.lineHeight))
 }
 
-export function runFont(run: DocumentRun, scale = 1, family = run.fontFamily): string {
+export function runFont(run: DocumentRun, scale = 1, family = run.fontFamily, minimumFontSize = 1): string {
   const verticalScale = run.verticalAlign === 'subscript' || run.verticalAlign === 'superscript' ? 0.65 : 1
-  return `${run.italic ? 'italic ' : ''}${run.bold ? 'bold ' : ''}${Math.max(1, run.fontSize) * 4 / 3 * verticalScale * scale}px ${family || 'Aptos'}, "Microsoft YaHei", sans-serif`
+  return `${run.italic ? 'italic ' : ''}${run.bold ? 'bold ' : ''}${Math.max(minimumFontSize, run.fontSize) * 4 / 3 * verticalScale * scale}px ${family || 'Aptos'}, "Microsoft YaHei", sans-serif`
 }
 
 export function createTextMeasurer(hostDocument: Document = document, requireContext = false): LayoutMeasurer {
@@ -44,13 +44,17 @@ export function createTextMeasurer(hostDocument: Document = document, requireCon
   } }
 }
 
-export type RawGlyph = Omit<LayoutGlyph, 'x' | 'y' | 'height'>
-export interface RawLine { glyphs: RawGlyph[]; start: number; end: number; width: number; fontHeight: number; ascent?: number; tabBars?: number[]; leadingAdvance?: number; bidiBaseLevel?: number; embedded?: true }
+export type RawGlyph = Omit<LayoutGlyph, 'x' | 'y' | 'height'> & { bidiOverride?: true }
+export interface RawLine { glyphs: RawGlyph[]; start: number; end: number; width: number; fontHeight: number; ascent?: number; tabBars?: number[]; tabDirection?: 'ltr' | 'rtl'; leadingAdvance?: number; bidiBaseLevel?: number; embedded?: true }
 export interface TextWrappingOptions {
   softWrap?: boolean; tabSize?: number; maximumImageHeight?: number
+  /** The normal Docs path uses 1pt. CSS-pixel author adapters can retain
+   * smaller fonts while sharing the same shaping and paragraph engine. */
+  minimumRunFontPoints?: number
   codeTabGrid?: DocumentCodeTabGrid
   tabOriginPx?: (line: number) => number
   direction?: DocumentTextDirection
+  runRightToLeft?(run: DocumentRun): boolean | undefined
   /** Continuations use the entire paragraph's embeddings, including text
    * before the current physical page/column/wrap band. */
   paragraphRuns?: readonly DocumentRun[]
@@ -98,7 +102,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
   display?: Pick<DocumentTextLayoutDisplay, 'references' | 'shapes' | 'shapeGroups' | 'drawingGroups' | 'charts'> & { leading?: LayoutNoteGlyphDisplay },
   options: TextWrappingOptions = {}): Generator<DocumentPaginationProgress, RawLine[]> {
   let tokens: RawGlyph[] = []
-  const resolvedFont = (run: DocumentRun, family?: string) => { const font = runFont(run, 1, family); return measurer.font?.(font) ?? font }
+  const resolvedFont = (run: DocumentRun, family?: string) => { const font = runFont(run, 1, family, options.minimumRunFontPoints); return measurer.font?.(font) ?? font }
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
   let offset = 0
   const textUnits = runs.reduce((size, run) => size + run.text.length, 0)
@@ -191,12 +195,15 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
   if (tracked) yield { phase: 'paragraph-text', completed: textUnits, total: textUnits }
   const fullRuns = options.paragraphRuns ?? runs, projection: Array<{ source: number; length: number; display: number; displayLength: number; replaced: boolean }> = []
   let sourceLength = 0, displayLength = 0
+  const rtlSpans: Array<{ start: number; end: number }> = []
   const fullText = fullRuns.map(run => {
     const reference = display?.references?.get(run.id), value = reference?.label ?? run.text
     projection.push({ source: sourceLength, length: run.text.length, display: displayLength, displayLength: value.length, replaced: !!reference })
+    if (value.length && options.runRightToLeft?.(run)) rtlSpans.push({ start: displayLength, end: displayLength + value.length })
     sourceLength += run.text.length; displayLength += value.length; return value
   }).join('')
-  const bidi = measurer.bidi?.(fullText, options.direction ?? 'auto'), fallbackBase = options.direction === 'rtl' ? 1 : 0
+  const bidiText = documentRtlBidiText(fullText, rtlSpans)
+  const bidi = measurer.bidi?.(bidiText, options.direction ?? 'auto'), fallbackBase = options.direction === 'rtl' ? 1 : 0
   const projectedOffset = (source: number) => {
     let low = 0, high = projection.length
     while (low < high) { const middle = (low + high) >>> 1; if (projection[middle]!.source + projection[middle]!.length <= source) low = middle + 1; else high = middle }
@@ -207,6 +214,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
     const projected = projectedOffset((options.sourceOffset ?? 0) + token.offset), index = Math.min(projected, Math.max(0, fullText.length - 1))
     token.bidiLevel = bidi?.levels[index] ?? bidi?.paragraphLevel ?? fallbackBase
     token.bidiBaseLevel = bidi?.baseLevels[index] ?? bidi?.paragraphLevel ?? fallbackBase
+    if (fullText.slice(index, index + token.text.length) !== bidiText.slice(index, index + token.text.length)) token.bidiOverride = true
     token.direction = token.bidiLevel % 2 ? 'rtl' : 'ltr'
     if (!token.note && !token.imageAtom && !token.shapeAtom && !token.chartAtom && !token.latex && documentBidiInvisible(token.text)) token.width = 0
     else if (!token.note && !token.imageAtom && !token.shapeAtom && !token.chartAtom && !token.latex && token.text !== '\t' && token.text !== '\n' && token.text !== '\u2028') token.width = measurer.measure(token.text, token.font, token.direction)
@@ -221,7 +229,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
       if (!plain(first)) { prepared.push(first); displayOffset += first.text.length; start++; continue }
       let end = start + 1
       while (end < input.length && plain(input[end]!) && input[end]!.font === first.font && input[end]!.run.id === first.run.id
-        && input[end]!.direction === first.direction && input[end]!.offset === input[end - 1]!.end) end++
+        && input[end]!.direction === first.direction && input[end]!.bidiOverride === first.bidiOverride && input[end]!.offset === input[end - 1]!.end) end++
       const group = input.slice(start, end), sample = group.map(token => token.text).join(''), projected = projectedOffset((options.sourceOffset ?? 0) + first.offset),
         contextText = physicalText ?? fullText, contextStart = physicalLine ? displayOffset : projected,
         shaped = (bidi ? measurer.shape?.(sample, first.font, first.direction!, documentShapingContext(contextText, contextStart, contextStart + sample.length)) : undefined)
@@ -288,7 +296,8 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
     lines.push({ glyphs, start: lineStart, end: lineEnd, width: lineWidth + (leadingAdvance ?? 0), fontHeight: hasObject ? ascent + descent : textHeight,
       bidiBaseLevel: glyphs.find(glyph => glyph.note?.role !== 'bodyLabel')?.bidiBaseLevel ?? bidi?.paragraphLevel ?? fallbackBase,
       ...(hasObject ? { ascent } : {}), ...(options.codeTabGrid?.barsPx?.length ? {
-        tabBars: options.codeTabGrid.barsPx.map(position => position - (options.tabOriginPx?.(lines.length) ?? 0)) } : {}), ...(leadingAdvance !== undefined ? { leadingAdvance } : {}) })
+        tabBars: options.codeTabGrid.barsPx.map(position => position - (options.tabOriginPx?.(lines.length) ?? 0)) } : {}),
+      ...(options.codeTabGrid?.direction ? { tabDirection: options.codeTabGrid.direction } : {}), ...(leadingAdvance !== undefined ? { leadingAdvance } : {}) })
     glyphs = overflow; lineWidth = overflow.reduce((sum, glyph) => sum + glyph.width, 0); lineStart = lineEnd
     } while (force && glyphs.length)
   }
@@ -315,7 +324,9 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
       const placement = (): { advance: number; leader: LayoutTabLeader; aligned: boolean } => {
         const origin = options.tabOriginPx?.(lines.length) ?? 0
         const stop = grid.nativeStops?.find(stop => stop.positionPx > lineWidth + origin + 1e-7)
-        const anchor = stop?.alignment === 'right' ? followingWidth : stop?.alignment === 'center' ? followingWidth / 2 : stop?.alignment === 'decimal' ? decimalWidth : 0
+        const rtl = grid.direction === 'rtl'
+        const anchor = stop?.alignment === 'center' ? followingWidth / 2 : stop?.alignment === 'decimal' ? rtl ? followingWidth - decimalWidth : decimalWidth
+          : stop?.alignment === (rtl ? 'left' : 'right') ? followingWidth : 0
         return { advance: stop ? stop.positionPx - origin - lineWidth - anchor : documentCodeTabAdvance(grid, lineWidth, origin), leader: stop?.leader ?? 'none', aligned: anchor > 0 }
       }
       let target = placement()
@@ -363,7 +374,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
 export function positionLine(raw: RawLine, target: TextTarget, x: number, y: number, width: number, lineHeight: number, page: number, align: DocumentBlock['style']['align'], justify: boolean, marker?: string): LayoutLine {
   const tabbed = raw.leadingAdvance !== undefined || raw.glyphs.some(glyph => glyph.tab !== undefined)
   const spare = Math.max(0, width - raw.width)
-  const shift = !tabbed && align === 'center' ? spare / 2 : !tabbed && align === 'right' ? spare : 0
+  const shift = tabbed && raw.tabDirection === 'rtl' ? spare : !tabbed && align === 'center' ? spare / 2 : !tabbed && align === 'right' ? spare : 0
   const spaces = raw.glyphs.filter(glyph => glyph.text === ' ').length
   const gap = !tabbed && align === 'justify' && justify && spaces ? spare / spaces : 0
   const baseline = y + (lineHeight - raw.fontHeight) / 2 + (raw.ascent ?? raw.fontHeight * 0.82)
@@ -393,5 +404,5 @@ export function positionLine(raw: RawLine, target: TextTarget, x: number, y: num
   return { x: raw.embedded ? x : x + shift, y, width: raw.embedded ? width : Math.max(2, cursor - x - shift), height: lineHeight, glyphLineHeight: raw.fontHeight, target, start: raw.start, end: raw.end, baseline, glyphs, page, marker,
     ...(raw.embedded ? { embedded: true as const } : {}),
     direction: (raw.bidiBaseLevel ?? 0) % 2 ? 'rtl' : 'ltr',
-    ...(raw.tabBars?.length ? { tabBars: raw.tabBars.map(position => x + position) } : {}) }
+    ...(raw.tabBars?.length ? { tabBars: raw.tabBars.map(position => raw.tabDirection === 'rtl' ? x + width - position : x + position) } : {}) }
 }

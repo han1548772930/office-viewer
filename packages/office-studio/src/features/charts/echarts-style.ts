@@ -1,6 +1,6 @@
 import type { ChartAxisOptions, ChartFontOptions, ChartLabelOptions, ChartSeriesOptions } from '../../domain/model'
 import { chartColorOpacity, chartFilledMarkBorder, chartLabelText, formatChartNumber } from './chart-geometry'
-import { definedChartStyleFields } from './chart-options'
+import { chartMarkerBorder, definedChartStyleFields } from './chart-options'
 import { chartEChartsAutomaticGradient, type ChartAutomaticGradient } from './chart-auto-gradient'
 import { chartColorRepresentative } from './chart-color'
 
@@ -23,7 +23,7 @@ export function chartEChartsIndependentItemStyle(style: ChartSeriesOptions, grad
 }
 
 export function chartEChartsMarkerStyle(style: ChartSeriesOptions, gradient?: ChartAutomaticGradient) {
-  return chartEChartsItemStyle({ ...style, color: style.point?.color ?? style.color }, gradient?.authored ? undefined : gradient)
+  return chartEChartsItemStyle({ ...style, color: style.point?.color ?? style.color, border: chartMarkerBorder(style) }, gradient?.authored ? undefined : gradient)
 }
 
 export function chartEChartsLineStyle(style: ChartSeriesOptions, gradient?: ChartAutomaticGradient) {
@@ -53,6 +53,7 @@ export function chartEChartsAxisStyle(axis: ChartAxisOptions, color: string, gri
       lineStyle: { color: axis.tick?.color ?? color, width: axis.tick?.width ?? 1, type: axis.tick?.dashType ?? 'solid' as const } },
     axisLabel: { show: axis.label?.visible ?? true, rotate: axis.label?.rotate ?? 0, ...chartEChartsFont({ ...definedChartStyleFields(inheritedFont), ...definedChartStyleFields(axis.label) }, color, 10),
       ...(numeric && axis.format ? { formatter: (value: string | number) => formatChartNumber(Number(value), axis.format) } : {}) },
-    splitLine: { show: axis.gridLine?.visible ?? numeric, lineStyle: { color: axis.gridLine?.color ?? gridColor, width: axis.gridLine?.width ?? 1, opacity: axis.gridLine?.opacity ?? 1, type: axis.gridLine?.dashType ?? 'solid' as const } },
+    splitLine: { show: axis.gridLine?.visible ?? numeric, lineStyle: { color: axis.gridLine?.color ?? axis.gridLine?.colors ?? gridColor, width: axis.gridLine?.width ?? 1, opacity: axis.gridLine?.opacity ?? 1, type: axis.gridLine?.dashType ?? 'solid' as const } },
+    splitArea: { show: axis.splitArea?.visible ?? false, areaStyle: { color: axis.splitArea?.colors, opacity: axis.splitArea?.opacity ?? 1 } },
   }
 }

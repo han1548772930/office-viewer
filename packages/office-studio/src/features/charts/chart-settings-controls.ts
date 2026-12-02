@@ -12,6 +12,8 @@ import { chartAxisTitleFont, CHART_AXIS_TITLE_DEFAULT_FONT_SIZE } from './chart-
 import { supportsChartDateAxis } from './chart-date-axis'
 import { chartHasLegend, chartHasLegendSelection } from './chart-legend'
 import { chartTitleFont, type ChartTitleKind } from './chart-titles'
+import { resolveChartType } from './chart-catalog.ts'
+import { CHART_CARTESIAN_SERIES_TYPES } from './chart-native-series-types.ts'
 
 interface ControlBase { key: string; label: string; extra?: string; visible?: (config: ChartConfig) => boolean;
   reset?: (config: ChartConfig) => void; resetLabel?: string; canReset?: (config: ChartConfig) => boolean }
@@ -259,7 +261,7 @@ export function chartSeriesControls(selector?: ChartSeriesSelector, combination 
     ? { visible: true, contentType: 'category', position: 'auto', ...definedChartStyleFields(effective(config)?.label) } : read(config)?.label
   return [
     ...(selector === undefined ? [] : [textControl(`${key}.name`, '系列显示名称', config => read(config)?.name, (config, value) => { write(config).name = value })]),
-    ...(combination ? [selectControl(`${key}.type`, '系列图型', [['column', '柱形'], ['columnStacked', '堆积柱形'], ['line', '折线'], ['area', '面积'], ['areaStacked', '堆积面积']], config => read(config)?.type, (config, value) => { write(config).type = value })] : []),
+    ...(combination ? [selectControl(`${key}.type`, '系列图型', CHART_CARTESIAN_SERIES_TYPES.map(type => [type, resolveChartType(type).label]), config => read(config)?.type, (config, value) => { write(config).type = value })] : []),
     ...(secondaryAxis ? [switchControl(`${key}.rightAxis`, horizontal ? '使用顶部数值轴' : '使用右侧数值轴', config => read(config)?.rightAxis, (config, value) => { write(config).rightAxis = value })] : []),
     chartColorControl(`${key}.color`, '系列颜色', config => authored(config)?.color, (config, value) => { const style = write(config); style.color = value; style.fillPattern = null }, 'series', config => effective(config)?.color ?? chartPalette(config)[0]!),
     ...chartFillPatternControls(key, authored, write, effective),
@@ -272,17 +274,17 @@ export function chartSeriesControls(selector?: ChartSeriesSelector, combination 
   ]
 }
 
-function axisGroup(config: ChartConfig, axis: 'xAxis' | 'yAxis' | 'rightYAxis' | 'depthAxis'): Partial<ChartAxisOptions> {
+function axisGroup(config: ChartConfig, axis: 'xAxis' | 'yAxis' | 'rightYAxis' | 'rightXAxis' | 'depthAxis'): Partial<ChartAxisOptions> {
   if (axis === 'depthAxis') return optionGroup(config, 'depthAxis')
-  if (axis === 'rightYAxis') return (config.options ??= {}).rightYAxis ??= { scaleType: 'linear' }
+  if (axis === 'rightYAxis' || axis === 'rightXAxis') return (config.options ??= {})[axis] ??= { scaleType: 'linear' }
   const current = config[axis]
   const next: ChartAxisOptions = { scaleType: 'linear', ...current }
   config[axis] = next
   return next
 }
 
-export function chartAxisControls(axis: 'xAxis' | 'yAxis' | 'rightYAxis' | 'depthAxis', allowScale = true, dateAxis = false): ChartSettingControl[] {
-  const read = (config: ChartConfig): Partial<ChartAxisOptions> | undefined => axis === 'rightYAxis' || axis === 'depthAxis' ? config.options?.[axis] : config[axis]
+export function chartAxisControls(axis: 'xAxis' | 'yAxis' | 'rightYAxis' | 'rightXAxis' | 'depthAxis', allowScale = true, dateAxis = false): ChartSettingControl[] {
+  const read = (config: ChartConfig): Partial<ChartAxisOptions> | undefined => axis === 'rightYAxis' || axis === 'rightXAxis' || axis === 'depthAxis' ? config.options?.[axis] : config[axis]
   const write = (config: ChartConfig): Partial<ChartAxisOptions> => axisGroup(config, axis)
   const titleFont = (config: ChartConfig): ChartFontOptions => ({ fontSize: CHART_AXIS_TITLE_DEFAULT_FONT_SIZE, ...chartAxisTitleFont(config, read(config) ?? {}) })
   const titleReset = (control: ChartSettingControl, field: 'title' | 'titleAlignment'): ChartSettingControl => ({ ...control,
@@ -296,7 +298,7 @@ export function chartAxisControls(axis: 'xAxis' | 'yAxis' | 'rightYAxis' | 'dept
   const unitReset = (control: ChartSettingControl, field: 'baseTimeUnit' | 'majorTimeUnit' | 'majorUnit'): ChartSettingControl => ({ ...control,
     canReset: config => read(config)?.[field] !== undefined, reset: config => { const target = read(config); if (target) target[field] = undefined } })
   const timeUnits: ReadonlyArray<readonly [ChartAxisTimeUnit, string]> = [['days', '日'], ['months', '月'], ['years', '年']]
-  const dateUnits = dateAxis && axis === 'xAxis' ? [
+  const dateUnits = dateAxis && (axis === 'xAxis' || axis === 'rightXAxis') ? [
     unitReset({ ...selectControl(`${axis}.baseTimeUnit`, '日期基本单位', timeUnits, config => read(config)?.baseTimeUnit,
       (config, value) => { write(config).baseTimeUnit = value }, 'days'),
       extra: '日按实际日期间距布局；月或年使用相等的月份或年份间距。' }, 'baseTimeUnit'),

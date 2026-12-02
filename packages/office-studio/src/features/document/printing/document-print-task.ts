@@ -1,5 +1,6 @@
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../../../domain/sheet-watermark'
 import type { DocumentPermissionContext } from '../permissions/document-permissions'
+import type { ChartThemeRegistry } from '../../charts/chart-theme-registry'
 import { assertDocumentWatermarkJson } from '../watermark/document-watermark-model'
 
 export const DOCUMENT_PRINT_COMMAND = 'doc.command.print'
@@ -11,7 +12,7 @@ export interface DocumentPrintSettings {
 export interface DocumentPrintOptions {
   signal?: AbortSignal; deadline?: number; isCurrent?: () => boolean; maxWorkingBytes?: number
   permission?: DocumentPermissionContext; user?: SheetWatermarkUser; instanceWatermark?: SheetWatermarkModel | null
-  hostDocument?: Document; settings?: Partial<DocumentPrintSettings>
+  hostDocument?: Document; settings?: Partial<DocumentPrintSettings>; chartThemes?: ChartThemeRegistry
   onProgress?(stage: 'fonts' | 'layout' | 'media' | 'render', completed: number, total: number): void
   beforePrint?(): void
 }
@@ -21,7 +22,7 @@ export class DocumentPrintError extends Error {
     this.code = code;
      this.name = 'DocumentPrintError' }
 }
-export function normalizeDocumentPrintSettings(value: Partial<DocumentPrintSettings> = {}): DocumentPrintSettings {
+export function normalizeDocumentPrintSettings(value: unknown = {}): DocumentPrintSettings {
   assertDocumentWatermarkJson(value)
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['scope', 'startPage', 'endPage', 'currentPage', 'copies', 'reverse', 'color', 'dpr'].includes(key))) throw new DocumentPrintError('DOC_PRINT_INVALID_SETTINGS', '文档打印设置字段无效。')
   const settings: DocumentPrintSettings = { scope: 'all', startPage: 1, endPage: 1, currentPage: 1, copies: 1, reverse: false, color: 'color', dpr: 2, ...value }

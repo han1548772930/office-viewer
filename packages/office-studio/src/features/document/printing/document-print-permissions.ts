@@ -50,7 +50,7 @@ export function documentPrintPageTargets(model: DocumentModel, layout: DocumentL
     else if (host.kind === 'noteDecoration') add(documentNoteDecorationPermissionTargets(model, host))
     else add([{ scope: 'section', id: item.sourceHost.kind === 'story' ? item.sourceHost.sectionId : host.sectionId }, { scope: 'entity', id: `${host.sectionId}:${host.story}` }])
   }
-  for (const rule of documentWatermarkRulesForPage(model, page)) add(documentWatermarkRuleTargets(model, rule))
+  for (const rule of documentWatermarkRulesForPage(model, page, undefined, layout.pages)) add(documentWatermarkRuleTargets(model, rule))
   return [...result.values()]
 }
 export function assertDocumentPrintPages(model: DocumentModel, layout: DocumentLayout, pages: readonly LayoutPage[], context: DocumentPermissionContext): void {

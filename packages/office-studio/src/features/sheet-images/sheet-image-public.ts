@@ -11,6 +11,8 @@ import { sheetImageResourceFromDataUrl } from './sheet-image-source.ts'
 import { ensureSheetImageBodyDrawing, removeSheetImageBodyDrawing } from './sheet-image-public-body.ts'
 import { workbookShapesFromInput } from '../sheet-drawings/sheet-drawing-shape-input.ts'
 import { exportSheetShapeResource, sheetShapeToPublicDrawing, SHEET_SHAPE_PLUGIN, type SheetShapePublicOptions } from '../sheet-shapes/sheet-shape-public.ts'
+import { sheetCellRichTextFromPublicBody, synchronizeSheetCellBodyTextStyles } from './sheet-cell-body-style.ts'
+import { OFFICE_OLE_DRAWING_TYPE } from '../../domain/office-ole-attachment'
 
 export const SHEET_DRAWING_PLUGIN = 'SHEET_DRAWING_PLUGIN'
 export const SheetImageSourceTypes = { URL: 'URL', UUID: 'UUID', BASE64: 'BASE64' } as const
@@ -83,20 +85,27 @@ function imageResource(drawing: Record<string, unknown>, fallbackId: string): Sh
   if (extendedResource.source === source) return normalizeSheetCellImage({ id: fallbackId, resource: extendedResource, title: '', altText: '' }).resource
   throw new SheetImageSourceNeedsPreparationError()
 }
-export function sheetCellImageFromPublicBody(value: unknown): SheetCellImage | undefined {
-  if (value === null || value === undefined) return undefined
+export function sheetCellImagesFromPublicBody(value: unknown): SheetCellImage[] {
+  if (value === null || value === undefined) return []
   const body = sheetImageRecord(value, '单元格图片正文'), drawings = object(body.drawings)
   const order = Array.isArray(body.drawingsOrder) ? body.drawingsOrder : Object.keys(drawings)
-  for (const id of order) {
+  const images: SheetCellImage[] = [], seen = new Set<string>()
+  for (const id of [...order, ...Object.keys(drawings)]) {
     if (typeof id !== 'string') throw new TypeError('单元格绘图顺序无效。')
+    if (seen.has(id)) continue
+    seen.add(id)
     const drawing = object(drawings[id])
     if (drawing.drawingType !== 0) continue
     const extension = object(drawing.officeSheetImage), image = normalizeSheetCellImage({ ...extension, id,
       resource: imageResource(drawing, id), title: drawing.title ?? extension.title ?? '', altText: drawing.description ?? extension.altText ?? '',
-      metadata: { ...object(extension.metadata), publicDrawing: preservedDrawing(drawing) } })
-    return image
+      metadata: { ...object(drawing.officeSheetCellImageMetadata), ...object(extension.metadata), publicDrawing: preservedDrawing(drawing) } })
+    images.push(image)
+    if (images.length > SHEET_IMAGE_MAX_COUNT) throw new RangeError('单元格正文图片数量超过限制。')
   }
-  return undefined
+  return images
+}
+export function sheetCellImageFromPublicBody(value: unknown): SheetCellImage | undefined {
+  return sheetCellImagesFromPublicBody(value)[0]
 }
 /** Preserve the complete body even when the current cell image occupies only one drawing slot. */
 export function applySheetPublicCellBody(cell: SpreadsheetCell, value: unknown): void {
@@ -106,14 +115,25 @@ export function applySheetPublicCellBody(cell: SpreadsheetCell, value: unknown):
     if (cell.metadata) { delete cell.metadata.publicBody; delete cell.metadata.sheetImagePublicDrawingId }
     return
   }
-  const body = sheetImageRecord(value, '单元格正文'), image = sheetCellImageFromPublicBody(body)
+  const body = sheetImageRecord(value, '单元格正文'), images = sheetCellImagesFromPublicBody(body), image = images[0]
   const preserved = cloneModel(body)
   if (preserved.drawings && typeof preserved.drawings === 'object') preserved.drawings = Object.fromEntries(
     Object.entries(preserved.drawings).map(([id, drawing]) => [id, preservedDrawing(object(drawing))]))
+  for (const entry of images) {
+    const drawing = object(object(preserved.drawings)[entry.id])
+    // Every prepared resource survives independently; the primary image remains the legacy editing slot.
+    drawing.officeSheetImageResource = cloneModel(entry.resource)
+    const { publicDrawing: _publicDrawing, ...metadata } = entry.metadata ?? {}
+    if (Object.keys(metadata).length) drawing.officeSheetCellImageMetadata = cloneModel(metadata)
+  }
   cell.metadata = { ...cell.metadata, publicBody: preserved }
   if (image) { cell.image = image; cell.metadata.sheetImagePublicDrawingId = image.id }
   else { delete cell.image; delete cell.metadata.sheetImagePublicDrawingId }
   const stream = object(body.body).dataStream
+  if (!cell.formula) {
+    const richText = sheetCellRichTextFromPublicBody(body)
+    if (richText !== undefined) cell.richText = richText
+  }
   if (cell.value === null && typeof stream === 'string') {
     const text = stream.replace(/\r\n$/, '').replace(/\u0008/g, '')
     if (text) { cell.value = text; cell.display = text; cell.dataType = 'text' }
@@ -140,7 +160,10 @@ export function normalizeWorkbookSheetImages(workbook: WorkbookModel): void {
       if (new Set(sheet.images.map(image => image.id)).size !== sheet.images.length) throw new TypeError('工作表浮动图片 ID 重复。')
     }
     if (sheet.backgroundImage) sheet.backgroundImage = normalizeSheetBackgroundImage(sheet.backgroundImage)
-    for (const cell of Object.values(sheet.cells)) if (cell.image) cell.image = normalizeSheetCellImage(cell.image)
+    for (const cell of Object.values(sheet.cells)) {
+      if (cell.image) cell.image = normalizeSheetCellImage(cell.image)
+      if (cell.metadata?.publicBody) sheetCellImagesFromPublicBody(cell.metadata.publicBody)
+    }
   }
 }
 export function sheetFloatingImageFromPublicDrawing(value: unknown, workbook: WorkbookModel, sheet: SpreadsheetSheet): SheetFloatingImage {
@@ -263,27 +286,61 @@ export function sheetFloatingImageToPublicDrawing(workbook: WorkbookModel, sheet
       left: frame.left, top: frame.top, width: frame.width, height: frame.height, angle: image.rotation ?? 0, flipX: image.flipX ?? false, flipY: image.flipY ?? false },
     keepRatio: image.keepRatio, opacity: image.opacity }
 }
-export function sheetCellImageToPublicBody(cell: SpreadsheetCell): UniverSheetImageBody | undefined {
+export function sheetCellImageToPublicBody(cell: { image?: SheetCellImage | null; metadata?: Record<string, unknown> | null;
+  richText?: ReadonlyArray<Record<string, unknown>> | null }): UniverSheetImageBody | undefined {
   const saved = object(cell.metadata?.publicBody)
-  if (!cell.image && cell.metadata?.publicBody === undefined) return undefined
+  if (!cell.image && cell.metadata?.publicBody === undefined && !cell.richText?.length) return undefined
   const body = cloneModel(saved) as UniverSheetImageBody, priorId = cell.metadata?.sheetImagePublicDrawingId
-  if (!cell.image && typeof priorId !== 'string') return body
+  if (!body.body && cell.richText?.length) {
+    const text = cell.richText.map(run => String(run.text ?? '')).join('')
+    body.body = { dataStream: `${text}\r\n`, paragraphs: [{ startIndex: text.length }], sectionBreaks: [{ startIndex: text.length + 1 }] }
+  }
+  const finish = () => { synchronizeSheetCellBodyTextStyles(body, cell.richText); return body }
+  if (!cell.image && typeof priorId !== 'string') return finish()
   const drawings = body.drawings ??= {}, order = body.drawingsOrder ??= []
   if (typeof priorId === 'string' && priorId !== cell.image?.id) {
     delete drawings[priorId]; body.drawingsOrder = order.filter(id => id !== priorId)
     if (!cell.image && body.body) removeSheetImageBodyDrawing(body.body, priorId)
   }
-  if (!cell.image) return body
+  if (!cell.image) return finish()
   const image = cell.image, id = typeof body.id === 'string' ? body.id : `sheet-cell-image-${image.id}`
   body.id = id
-  drawings[image.id] = { ...publicDrawing(image, id, id), layoutType: 0, wrapText: 0, behindDoc: 0,
-    transform: { ...object(drawings[image.id]?.transform), left: 0, top: 0, width: image.resource.width, height: image.resource.height },
-    docTransform: { size: { width: image.resource.width, height: image.resource.height }, positionH: { posOffset: 0 }, positionV: { posOffset: 0 } } }
+  const priorDrawing = object(drawings[image.id]), priorTransform = object(priorDrawing.transform), priorDocTransform = object(priorDrawing.docTransform)
+  const width = typeof priorTransform.width === 'number' && priorTransform.width > 0 ? priorTransform.width : image.resource.width
+  const height = typeof priorTransform.height === 'number' && priorTransform.height > 0 ? priorTransform.height : image.resource.height
+  drawings[image.id] = { ...publicDrawing(image, id, id), layoutType: priorDrawing.layoutType ?? 0, wrapText: priorDrawing.wrapText ?? 0, behindDoc: priorDrawing.behindDoc ?? 0,
+    transform: { ...priorTransform, left: priorTransform.left ?? 0, top: priorTransform.top ?? 0, width, height },
+    docTransform: { ...priorDocTransform, size: { ...object(priorDocTransform.size), width, height }, positionH: priorDocTransform.positionH ?? { posOffset: 0 }, positionV: priorDocTransform.positionV ?? { posOffset: 0 } } }
   if (!body.drawingsOrder!.includes(image.id)) body.drawingsOrder!.push(image.id)
   if (!body.body) body.body = { dataStream: '\u0008\r\n', paragraphs: [{ startIndex: 1 }], sectionBreaks: [{ startIndex: 2 }],
     customBlocks: [{ startIndex: 0, blockId: image.id, blockType: 0 }] }
   else ensureSheetImageBodyDrawing(body.body, image.id, typeof priorId === 'string' ? priorId : undefined)
-  return body
+  return finish()
+}
+/** Copies remap every drawing reference while retaining the complete ordered author body. Cuts retain identities. */
+export function copySheetCellBodyImages(cell: SpreadsheetCell): void {
+  const body = sheetCellImageToPublicBody(cell)
+  if (!body) return
+  const images = sheetCellImagesFromPublicBody(body), ids = new Map(images.map(image => [image.id, crypto.randomUUID()]))
+  if (!ids.size) return
+  body.id = `sheet-cell-body-${crypto.randomUUID()}`
+  const drawings: Record<string, UniverSheetImageDrawing> = {}
+  for (const [oldId, value] of Object.entries(body.drawings ?? {})) {
+    const id = ids.get(oldId) ?? oldId, drawing = cloneModel(value)
+    drawing.drawingId = id
+    drawing.unitId = body.id
+    drawing.subUnitId = body.id
+    const extension = object(drawing.officeSheetImage)
+    if (ids.has(oldId) && Object.keys(extension).length) extension.id = id
+    drawings[id] = drawing
+  }
+  body.drawings = drawings
+  body.drawingsOrder = (body.drawingsOrder ?? Object.keys(drawings)).map(id => ids.get(id) ?? id)
+  if (body.body?.customBlocks) body.body.customBlocks = body.body.customBlocks.map(block => ({ ...block, blockId: ids.get(block.blockId) ?? block.blockId }))
+  const primary = cell.image && ids.get(cell.image.id)
+  if (primary && cell.image) cell.image = { ...cloneModel(cell.image), id: primary }
+  cell.metadata = { ...cell.metadata, publicBody: body,
+    ...(primary ? { sheetImagePublicDrawingId: primary } : {}) }
 }
 export function sheetCellDataWithPublicImage(cell: SpreadsheetCell): SpreadsheetCell & UniverSheetCellData {
   const result = { ...cloneModel(cell), v: cell.value, f: cell.formula, s: sheetStyleToPublicData(cell.style),
@@ -309,14 +366,14 @@ export function workbookWithPublicSheetImages(workbook: WorkbookModel, shapeOpti
     const table = object(drawingMap[sheet.id]), previous = object(table.data), drawings = { ...previous }, importedIds = sheet.metadata?.sheetImagePublicDrawingIds
     const managedShapes = new Set([...(sheet.shapes ?? []).map(shape => shape.id),
       ...(Array.isArray(sheet.metadata?.sheetShapePublicDrawingIds) ? sheet.metadata.sheetShapePublicDrawingIds.filter((id): id is string => typeof id === 'string') : [])])
-    for (const [id, drawing] of Object.entries(previous)) if (object(drawing).drawingType === 0 || object(drawing).drawingType === 1 && managedShapes.has(id)) delete drawings[id]
+    for (const [id, drawing] of Object.entries(previous)) if (object(drawing).drawingType === 0 || [1, OFFICE_OLE_DRAWING_TYPE].includes(Number(object(drawing).drawingType)) && managedShapes.has(id)) delete drawings[id]
     for (const id of Array.isArray(importedIds) ? importedIds : []) if (typeof id === 'string') delete drawings[id]
     const imageIds = (sheet.images ?? []).map(image => image.id), shapeIds = (sheet.shapes ?? []).map(shape => shape.id), order: string[] = []
     let imageIndex = 0, shapeIndex = 0
     for (const id of Array.isArray(table.order) ? table.order : Object.keys(previous)) {
       if (typeof id !== 'string') continue
       const next = object(previous[id]).drawingType === 0 ? imageIds[imageIndex++]
-        : object(previous[id]).drawingType === 1 && managedShapes.has(id) ? shapeIds[shapeIndex++] : Object.hasOwn(drawings, id) ? id : undefined
+        : [1, OFFICE_OLE_DRAWING_TYPE].includes(Number(object(previous[id]).drawingType)) && managedShapes.has(id) ? shapeIds[shapeIndex++] : Object.hasOwn(drawings, id) ? id : undefined
       if (next && !order.includes(next)) order.push(next)
     }
     for (const image of sheet.images ?? []) {

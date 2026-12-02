@@ -5,6 +5,7 @@ import type { ChartData, ChartLayout } from './chart-engine'
 import { resolveChartType } from './chart-catalog'
 import { normalizeChartColor } from './chart-color'
 import { chartDateAxisLabel } from './chart-date-axis'
+import { chartDateCoordinateSerial } from './chart-date-calendar.ts'
 import { chartFont, chartLine, chartPolar, formatChartNumber, type ChartVector } from './chart-geometry'
 import { chartInterpolate } from './chart-math'
 import { chartPalette, definedChartStyleFields } from './chart-options'
@@ -57,6 +58,7 @@ export function chartAxisPointerPresentation(chart: ChartRenderInput, theme: Cha
   return {
     indicatorLineColor: normalizeChartColor(authored?.indicatorLineColor ?? chart.options?.appearance?.font?.color ?? theme.textColor ?? '#334155'),
     indicatorLineType: authored?.indicatorLineType ?? 'solid',
+    indicatorLineWidth: authored?.indicatorLineWidth ?? 1,
     indicatorLabelColor: normalizeChartColor(authored?.indicatorLabelColor ?? theme.axisPointerLabelBackground ?? '#64748b'),
     indicatorLabelTextColor: normalizeChartColor(authored?.indicatorLabelTextColor ?? theme.axisPointerLabelColor ?? '#ffffff'),
     font: { fontSize: 10, ...definedChartStyleFields(chart.options?.appearance?.font) },
@@ -130,6 +132,16 @@ export function chartAxisPointerCommands(geometry: ChartAxisPointerGeometry, poi
     pointerLabel(commands, `${formatChartNumber(value, axis.format)}${chart.type === 'pareto' && !axis.format ? '%' : ''}`,
       horizontal ? { x: coordinate, y: plot.y } : { x: plot.x + plot.width, y: coordinate }, horizontal ? 'above' : 'right', geometry)
   }
+  if (layout.secondaryXMin !== undefined && layout.secondaryXMax !== undefined) {
+    const axis = chart.options?.rightXAxis ?? { scaleType: 'linear' }
+    const value = axisValue(baseRatio, layout.secondaryXMin, layout.secondaryXMax, axis)
+    const labels = layout.secondaryXCategories ?? layout.categories
+    const logical = axis.reverse ? 1 - baseRatio : baseRatio
+    const text = layout.secondaryDateAxis ? chartDateAxisLabel(chartDateCoordinateSerial(value, axis.baseTimeUnit, Boolean(layout.date1904)) ?? NaN,
+      axis, layout.date1904, (layout.secondaryDateSourceMax ?? 1) - (layout.secondaryDateSourceMin ?? 0))
+      : layout.secondaryXNumeric ? formatChartNumber(value, axis.format) : labels[Math.min(labels.length - 1, Math.max(0, Math.floor(logical * labels.length)))] ?? ''
+    pointerLabel(commands, text, horizontal ? { x: plot.x + plot.width, y: pointer.y } : { x: pointer.x, y: plot.y }, horizontal ? 'right' : 'above', geometry)
+  }
   return commands
 }
 
@@ -177,7 +189,7 @@ function inside(point: ChartVector, rect: RenderRect): boolean {
 
 function guide(commands: DrawCommand[], start: ChartVector, end: ChartVector, geometry: ChartAxisPointerGeometry): void {
   const pointer = geometry.presentation
-  chartLine(commands, start, end, { color: pointer.indicatorLineColor, width: 1, dashType: pointer.indicatorLineType }, pointer.indicatorLineColor, geometry.layout.plot)
+  chartLine(commands, start, end, { color: pointer.indicatorLineColor, width: pointer.indicatorLineWidth, dashType: pointer.indicatorLineType }, pointer.indicatorLineColor, geometry.layout.plot)
 }
 
 function pointerLabel(commands: DrawCommand[], text: string, anchor: ChartVector, placement: 'left' | 'right' | 'above' | 'below', geometry: ChartAxisPointerGeometry): void {

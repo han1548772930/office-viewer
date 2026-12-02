@@ -7,7 +7,7 @@ import { normalizeDocumentCharts } from './document-chart-model'
 export type DocumentChartPatch = Partial<Omit<DocumentDrawingChartDTO, 'id' | 'revision'>>
 export interface DocumentChartPatchEnvelope { patch: DocumentChartPatch; clear?: string[][] }
 const forbidden = new Set(['__proto__', 'prototype', 'constructor'])
-const keys = new Set(['type', 'data', 'geometry', 'placement', 'title', 'subtitle', 'palette', 'options', 'legend', 'categoryField', 'valueFields', 'seriesToCategory', 'xAxis', 'yAxis', 'name', 'description', 'visible', 'selectable', 'metadata'])
+const keys = new Set(['type', 'data', 'geometry', 'placement', 'title', 'subtitle', 'theme', 'palette', 'options', 'legend', 'categoryField', 'valueFields', 'seriesToCategory', 'xAxis', 'yAxis', 'name', 'description', 'visible', 'selectable', 'metadata'])
 
 /** Own undefined values are explicit clears in the fluent API. The command
  * envelope carries paths so persistence/Before/Worker JSON cannot erase them. */

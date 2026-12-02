@@ -2,7 +2,6 @@
 import { Alert, Button, Checkbox, Dropdown, Form, FormItem, Input, Modal, RadioGroup, Select, Switch, theme } from 'antdv-next'
 import { computed, nextTick, onScopeDispose, ref, shallowRef, useId, watch } from 'vue'
 import { ChevronDown, Ellipsis, GripVertical } from 'lucide-vue-next'
-import { FOffice } from '../../api/facade'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { CellRange, PivotAggregation, PivotShowDataAsInfo, PivotValuePosition } from '../../domain/model'
 import {
@@ -13,8 +12,9 @@ import PivotFieldToolsDialog from '../../features/pivot/views/PivotFieldToolsDia
 import { useOfficeRegion } from '../../i18n/office-i18n'
 import type { PivotFieldToolChange } from '../../features/pivot/services/pivot-field-tools'
 import { formatSheetValue, SHEET_NUMBER_FORMATS } from '../../features/sheet-workbench/sheet-number-format'
-import { capturePivotChartPanelOwner, pivotChartPanelOwnerContext, pivotChartPanelOwnerCurrent,
-  type PivotChartPanelOwner } from '../../features/pivot/services/pivot-chart-panel-owner.ts'
+import { capturePivotTablePanelOwner, readPivotTablePanelWorkbook, type PivotTablePanelOwner,
+  type PivotTablePanelStandaloneContext } from '../../features/pivot/services/pivot-table-panel-host.ts'
+import type { PivotTablePanelCommand } from '../../features/pivot/services/pivot-table-panel-commands.ts'
 import { assertPivotReportEditPermission, assertPivotReportReadPermission } from '../../features/pivot/services/pivot-report-permissions.ts'
 import { getPivotShowDataAsBaseItemOptions } from '../../features/pivot/services/pivot-engine.ts'
 import type { PivotShowDataAsBaseItemOption } from '../../features/pivot/services/pivot-show-data-as.ts'
@@ -29,27 +29,39 @@ import { adjustPivotTableValuesUiFieldEdit, pivotTableValuesUiFieldOrder, pivotV
   setPivotTableValuesUiDraft } from '../../features/pivot/services/pivot-values-position-ui.ts'
 import PivotValuesFieldCard from '../../features/pivot/views/PivotValuesFieldCard.vue'
 import PivotValuesPositionFields from '../../features/pivot/views/PivotValuesPositionFields.vue'
+import { PIVOT_CHART_COMMANDS } from '../../features/pivot/services/pivot-chart-api-types.ts'
 
-const props = defineProps<{ open: boolean; studio?: OfficeStudio; workbookId?: string; sheetId: string; sourceRange: string }>()
+const props = defineProps<{ open: boolean; studio?: OfficeStudio; workbookId?: string; sheetId: string; sourceRange: string;
+  active?: boolean; standalone?: PivotTablePanelStandaloneContext }>()
 interface PivotPanelChange { pivotId: string; sheetId: string; outputRange?: CellRange }
 const emit = defineEmits<{
   'update:open': [open: boolean]
   created: [result: PivotPanelChange]
   updated: [result: PivotPanelChange]
 }>()
-const modelRevision = ref(0), owner = shallowRef<PivotChartPanelOwner>(), composing = ref(false)
-const workbook = computed(() => { modelRevision.value; return props.studio?.getWorkbookModel(props.workbookId ?? props.studio.activeWorkbookId) })
+const hostContext = { studio: () => props.studio, workbookId: () => props.workbookId, sheetId: () => props.sheetId,
+  active: () => props.open && props.active !== false, standalone: () => props.standalone }
+const captureOwner = () => capturePivotTablePanelOwner(hostContext)
+const pivotChartPanelOwnerCurrent = (captured: PivotTablePanelOwner, published = false) => captured.current(published)
+const pivotChartPanelOwnerContext = (captured: PivotTablePanelOwner) => captured.context()
+const modelRevision = ref(0), owner = shallowRef<PivotTablePanelOwner>(), composing = ref(false)
+const workbook = computed(() => { modelRevision.value; return readPivotTablePanelWorkbook(hostContext) })
 const draft = ref<PivotPanelDraft | null>(null), selectedId = ref(''), error = ref(''), status = ref(''), busy = ref(false)
 const loadedSource = ref(''), fieldSearch = ref('')
 const draggedFieldId = ref('')
-const draggedValues = shallowRef<{ draft: PivotPanelDraft; owner: PivotChartPanelOwner; generation: number; signature: string }>()
+const draggedValues = shallowRef<{ draft: PivotPanelDraft; owner: PivotTablePanelOwner; generation: number; signature: string }>()
 const settingsFieldId = ref(''), panelElement = ref<HTMLElement>()
 const fieldDisplayName = ref(''), fieldAggregation = ref<PivotAggregation>('sum'), fieldFormat = ref('')
 const fieldDialogBusy = ref(false)
 const settingsBusy = ref(false), settingsMode = ref<'all' | 'showDataAs'>('all'), fieldShowDataAs = ref<PivotShowDataAsInfo | null>(null), fieldShowAsValid = ref(true)
-interface FieldSettingsSession { draft: PivotPanelDraft; owner: PivotChartPanelOwner; pivotId: string; fieldId: string; signature: string; generation: number }
+interface FieldSettingsSession { draft: PivotPanelDraft; owner: PivotTablePanelOwner; pivotId: string; fieldId: string; signature: string; generation: number }
 const settingsSession = shallowRef<FieldSettingsSession>()
-const settingsFocus = shallowRef<{ fieldId: string; owner: PivotChartPanelOwner; draft: PivotPanelDraft }>()
+const settingsFocus = shallowRef<{ fieldId: string; owner: PivotTablePanelOwner; draft: PivotPanelDraft }>()
+const settingsCommand = shallowRef<AbortController>(), fieldCommand = shallowRef<AbortController>()
+interface PanelCommandSession {
+  draft: PivotPanelDraft; owner: PivotTablePanelOwner; pivotId: string; signature: string; generation: number; controller: AbortController
+}
+const panelCommand = shallowRef<PanelCommandSession>()
 let disposed = false, panelGeneration = 0, settingsGeneration = 0, settingsRequest = 0, fieldActionRequest = 0, compositionGeneration = 0, pendingLoad: string | undefined
 const { token } = theme.useToken()
 const fieldId = `pivot-table-panel-${useId()}`
@@ -58,14 +70,16 @@ const panelStyle = computed(() => ({ color: token.value.colorText, backgroundCol
   '--pivot-secondary': token.value.colorTextSecondary, '--pivot-muted': token.value.colorTextTertiary, '--pivot-hover': token.value.colorFillSecondary,
   '--pivot-error': token.value.colorError, '--pivot-error-bg': token.value.colorErrorBg, '--pivot-success': token.value.colorSuccess }))
 const panelStale = computed(() => { modelRevision.value; return Boolean(owner.value && !pivotChartPanelOwnerCurrent(owner.value)) })
+const panelUserId = computed(() => props.studio?.currentUserId ?? props.standalone?.read().userId ?? '')
 const settingsDialogBusy = computed(() => fieldDialogBusy.value || settingsBusy.value || filterBusy.value)
 const panelNavigationDisabled = computed(() => busy.value || fieldDialogBusy.value || settingsBusy.value || composing.value || filterOpen.value || filterComposing.value)
+const panelCloseDisabled = computed(() => fieldDialogBusy.value || settingsBusy.value || composing.value || filterOpen.value || filterComposing.value)
 const toolsFieldId = ref(''), toolsKind = ref<'filter' | 'group'>('filter')
 const numberFormatOpen = ref(false), numberFormatDraft = ref('')
 const toolsField = computed(() => selectedPivot.value?.fields.find(field => field.id === toolsFieldId.value))
 const toolsDateSupported = computed(() => {
   if (!toolsField.value || !settingsReadable.value) return false
-  try { return requireApi().book.getPivotTables().find(pivot => pivot.getPivotTableId() === selectedId.value)?.getFilterCapabilities(toolsField.value.id).supportsDateFilter === true }
+  try { return owner.value?.getFilterConditions(selectedId.value, toolsField.value.id).capabilities.supportsDateFilter === true }
   catch { return false }
 })
 const numberFormatOptions = Object.entries(SHEET_NUMBER_FORMATS).map(([value, pattern]) => ({ value: pattern, label: ({ general: '常规', number: '数值', currency: '货币', accounting: '会计', percent: '百分比', date: '日期', time: '时间', datetime: '日期时间', text: '文本' } as Record<string, string>)[value] ?? value }))
@@ -92,7 +106,7 @@ const fieldAreas = computed(() => [
   { area: 'value' as const, label: '值', fields: draft.value?.fields.filter(field => field.area === 'value') ?? [] },
 ].map(area => ({ ...area, entries: pivotValuesUiEntries(area.fields, valuesState.value, area.area) })))
 const settingsField = computed(() => draft.value?.fields.find(field => field.fieldId === settingsFieldId.value))
-const history = computed(() => props.studio?.editor.history.units[workbook.value?.id ?? ''])
+const history = computed(() => { modelRevision.value; return owner.value?.history() })
 const settingsReport = computed(() => {
   if (!workbook.value || !draft.value || fieldsStale.value) return undefined
   try { return pivotPanelDraftReport(workbook.value, draft.value) } catch { return undefined }
@@ -100,16 +114,16 @@ const settingsReport = computed(() => {
 const settingsReadable = computed(() => {
   if (!workbook.value || !settingsReport.value) return false
   try {
-    if (selectedPivot.value) assertPivotReportReadPermission(workbook.value, selectedPivot.value, props.studio?.currentUserId ?? '')
-    assertPivotReportReadPermission(workbook.value, settingsReport.value, props.studio?.currentUserId ?? '')
+    if (selectedPivot.value) assertPivotReportReadPermission(workbook.value, selectedPivot.value, panelUserId.value)
+    assertPivotReportReadPermission(workbook.value, settingsReport.value, panelUserId.value)
     return true
   } catch { return false }
 })
 const settingsEditable = computed(() => {
   if (!settingsReadable.value || !workbook.value || !settingsReport.value) return false
   try {
-    if (selectedPivot.value) assertPivotReportEditPermission(workbook.value, selectedPivot.value, props.studio?.currentUserId ?? '')
-    assertPivotReportEditPermission(workbook.value, settingsReport.value, props.studio?.currentUserId ?? '')
+    if (selectedPivot.value) assertPivotReportEditPermission(workbook.value, selectedPivot.value, panelUserId.value)
+    assertPivotReportEditPermission(workbook.value, settingsReport.value, panelUserId.value)
     return true
   } catch { return false }
 })
@@ -127,7 +141,7 @@ const settingsDisabled = computed(() => settingsDialogBusy.value || composing.va
 const filters = usePivotTableFieldFilter({
   get studio() { return props.studio }, get unitId() { return workbook.value?.id }, get sheetId() { return props.sheetId },
   get pivotId() { return selectedId.value }, get panelDraft() { return draft.value }, get owner() { return owner.value },
-  get active() { return props.open }, get sourceReady() { return !fieldsStale.value },
+  get active() { return hostContext.active() }, get sourceReady() { return !fieldsStale.value },
   get busy() { return busy.value || fieldDialogBusy.value || settingsBusy.value || composing.value },
   restoreFocus: focusFilterField, applied: fieldFilterApplied,
 })
@@ -145,7 +159,7 @@ function fieldFilterApplied(fieldId: string, action: PivotTableFieldFilterAction
   const current = draft.value, report = selectedPivot.value, captured = owner.value
   if (!current || !report || !captured || !pivotChartPanelOwnerCurrent(captured, true)) return
   synchronizePivotTableFieldFilterDraft(current, report, fieldId, action)
-  owner.value = capturePivotChartPanelOwner(captured.studio, captured.unitId, captured.sheetId)
+  owner.value = captureOwner()
   error.value = ''; status.value = changed ? action === 'sortAscending' || action === 'sortDescending' || action === 'clearSort'
     ? '透视字段排序已应用。' : '透视字段筛选已应用。' : '设置没有变化。'
   if (changed) reportChange(report.id)
@@ -189,26 +203,28 @@ function settingsOpened(opened: boolean): void {
 }
 
 function loadDraft(pivotId = '') {
+  cancelPanelCommand()
+  cancelFieldCommands()
   if (composing.value || filterComposing.value) { pendingLoad = pivotId; return }
   filters.close(false)
   draggedValues.value = undefined
-  panelGeneration++; settingsGeneration++; settingsRequest++; fieldActionRequest++; settingsBusy.value = false; settingsSession.value = undefined; owner.value = undefined
+  panelGeneration++; settingsGeneration++; settingsRequest++; fieldActionRequest++; settingsBusy.value = false; settingsSession.value = undefined; owner.value?.revoke(); owner.value = undefined
   const model = workbook.value
   error.value = ''; status.value = ''; selectedId.value = pivotId; fieldSearch.value = ''
   settingsFieldId.value = ''; toolsFieldId.value = ''; numberFormatOpen.value = false; fieldDialogBusy.value = false
   if (!model) { draft.value = null; error.value = '当前工作台尚未连接工作簿命令接口。'; return }
   draft.value = createPivotPanelDraft(model, props.sheetId, props.sourceRange, pivotId)
   loadedSource.value = sourceKey.value
-  if (props.studio) {
-    try { owner.value = capturePivotChartPanelOwner(props.studio, model.id!, props.sheetId) }
-    catch { error.value = '透视表面板已离开原工作簿或工作表，请重新打开。' }
-  }
+  try { owner.value = captureOwner() }
+  catch { error.value = '透视表面板已离开原工作簿或工作表，请重新打开。' }
 }
-watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId], ([open]) => {
+watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => props.standalone, () => props.active], ([open]) => {
+  cancelPanelCommand()
+  cancelFieldCommands()
   if (open) loadDraft()
   else if (!composing.value && !filterComposing.value) { filters.close(false); panelGeneration++; settingsGeneration++; settingsRequest++; fieldActionRequest++;
     settingsSession.value = undefined; settingsBusy.value = false; settingsFieldId.value = ''; toolsFieldId.value = ''; numberFormatOpen.value = false; owner.value = undefined }
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
 function loadFields() {
   if (!draft.value || !workbook.value || panelNavigationDisabled.value || settingsFieldId.value || panelStale.value) return
   try {
@@ -293,27 +309,29 @@ function moveField(fieldId: string, direction: -1 | 1) {
 async function applyFieldTool(change: PivotFieldToolChange) {
   const captured = owner.value, current = draft.value, id = selectedId.value, fieldId = toolsFieldId.value, currentGeneration = panelGeneration
   if (!fieldId || !captured || !current || panelNavigationDisabled.value || panelStale.value || !settingsEditable.value) return
-  const request = ++fieldActionRequest, signature = JSON.stringify(current)
+  const request = ++fieldActionRequest, signature = JSON.stringify(current), controller = new AbortController()
+  fieldCommand.value = controller
   const stillCurrent = (published = false): boolean => !disposed && props.open && currentGeneration === panelGeneration && draft.value === current
+    && request === fieldActionRequest && fieldCommand.value === controller && !controller.signal.aborted
     && selectedId.value === id && toolsFieldId.value === fieldId && JSON.stringify(current) === signature
     && props.studio === captured.studio && workbook.value?.id === captured.unitId && props.sheetId === captured.sheetId && pivotChartPanelOwnerCurrent(captured, published)
   fieldDialogBusy.value = true; error.value = ''
   try {
-    const { book } = requireApi()
-    const pivot = book.getPivotTables().find(candidate => candidate.getPivotTableId() === id)
-    if (!pivot) throw new Error('数据透视表已被删除。')
-    const context = { ...pivotChartPanelOwnerContext(captured), hostSheetId: captured.sheetId }
-    if (change.kind === 'valueFilter') await pivot.setValueFilter(fieldId, change.filter, context)
-    else if (change.kind === 'numberGroup') await pivot.setNumberGroup(fieldId, change.settings, context)
-    else if (change.kind === 'dateGroup') await pivot.setDateGroupType(fieldId, change.type, context)
-    else await pivot.setManualGroups(fieldId, change.groups, context)
-    if (!stillCurrent(true)) return
-    const changed = captured.studio.getWorkbookRevision(captured.unitId) !== captured.revision
-    owner.value = capturePivotChartPanelOwner(captured.studio, captured.unitId, captured.sheetId)
+    const target = { ...pivotChartPanelOwnerContext(captured), unitId: captured.unitId, pivotTableId: id,
+      hostSheetId: captured.sheetId, signal: controller.signal, fieldId }
+    const command: PivotTablePanelCommand = change.kind === 'valueFilter'
+      ? { id: 'sheet.command.set-pivot-value-filter', input: { ...target, filter: change.filter } }
+      : change.kind === 'numberGroup' ? { id: 'sheet.command.set-pivot-number-group', input: { ...target, settings: change.settings } }
+      : change.kind === 'dateGroup' ? { id: 'sheet.command.set-pivot-date-group-type', input: { ...target, type: change.type } }
+      : { id: 'sheet.command.set-pivot-manual-groups', input: { ...target, groups: change.groups } }
+    const accepted = await captured.execute(command)
+    if (!accepted || !stillCurrent(true)) return
+    const changed = captured.changed()
+    owner.value = captureOwner()
     toolsFieldId.value = ''; status.value = changed ? change.kind === 'valueFilter' ? '值筛选已应用。' : '字段分组已应用。' : '设置没有变化。'
     if (changed) reportChange(id)
   } catch (reason) { if (stillCurrent(true)) error.value = reason instanceof Error ? reason.message : String(reason) }
-  finally { if (!disposed && request === fieldActionRequest) fieldDialogBusy.value = false }
+  finally { if (!disposed && request === fieldActionRequest && fieldCommand.value === controller) { fieldDialogBusy.value = false; fieldCommand.value = undefined } }
 }
 function sourceFieldMenu(field: PivotPanelField) {
   return {
@@ -396,9 +414,7 @@ async function readSettingsBaseItems(fieldId: string): Promise<PivotShowDataAsBa
   if (!captured || !report || !settingsReadable.value || !settingsCurrent(captured)) throw new Error('基准成员读取已过期，请重新读取透视表。')
   let items: PivotShowDataAsBaseItemOption[]
   if (directFieldSetting.value && captured.pivotId) {
-    const pivot = requireApi().book.getPivotTables().find(candidate => candidate.getPivotTableId() === captured.pivotId)
-    if (!pivot) throw new Error('数据透视表已被删除。')
-    items = await pivot.getShowDataAsBaseItemOptions(fieldId)
+    items = await captured.owner.getShowDataAsBaseItemOptions(captured.pivotId, fieldId)
   } else items = getPivotShowDataAsBaseItemOptions(workbook.value!, report, fieldId)
   if (!settingsReadable.value || !settingsCurrent(captured)) throw new Error('透视表基准成员读取已过期。')
   return items
@@ -406,7 +422,10 @@ async function readSettingsBaseItems(fieldId: string): Promise<PivotShowDataAsBa
 async function applyFieldSettings() {
   const captured = settingsSession.value, report = settingsReport.value
   if (!captured || !report || settingsDisabled.value || !fieldShowAsValid.value || !settingsCurrent(captured)) return
-  const request = ++settingsRequest, mode = settingsMode.value, direct = directFieldSetting.value
+  const request = ++settingsRequest, mode = settingsMode.value, direct = directFieldSetting.value, controller = new AbortController()
+  settingsCommand.value = controller
+  const stillCurrent = (published = false) => request === settingsRequest && settingsCommand.value === controller
+    && !controller.signal.aborted && settingsCurrent(captured, published)
   const displayName = fieldDisplayName.value.trim(), aggregation = fieldAggregation.value, format = fieldFormat.value
   const input = fieldShowDataAs.value ? { ...fieldShowDataAs.value } : null
   settingsBusy.value = true
@@ -415,35 +434,29 @@ async function applyFieldSettings() {
     if (mode === 'all' && !displayName) throw new Error('字段名称不能为空。')
     const items = input?.baseItem ? await readSettingsBaseItems(input.baseFieldId) : undefined
     const showDataAs = preparePivotShowDataAsDraft(report, input, items)
-    if (!settingsCurrent(captured)) throw new Error('值字段设置已过期，草稿已保留。')
+    if (!stillCurrent()) throw new Error('值字段设置已过期，草稿已保留。')
     const field = captured.draft.fields.find(candidate => candidate.fieldId === captured.fieldId)
     if (!field) throw new Error('所选字段已被移除。')
     let changed = false
     if (direct) {
-      const { book } = requireApi()
-      const pivot = book.getPivotTables().find(candidate => candidate.getPivotTableId() === captured.pivotId)
-      if (!pivot) throw new Error('数据透视表已被删除。')
-      const context = pivotChartPanelOwnerContext(captured.owner)
-      if (mode === 'showDataAs') await pivot.setShowDataAs(field.fieldId, showDataAs, context)
-      else await pivot.setFieldSetting(field.fieldId, { displayName, subtotalType: aggregation, format, showDataAs }, context)
-      if (!settingsCurrent(captured, true)) return
-      changed = captured.owner.studio.getWorkbookRevision(captured.owner.unitId) !== captured.owner.revision
-      owner.value = capturePivotChartPanelOwner(captured.owner.studio, captured.owner.unitId, captured.owner.sheetId)
+      const target = { ...pivotChartPanelOwnerContext(captured.owner), unitId: captured.owner.unitId,
+        pivotTableId: captured.pivotId, fieldId: field.fieldId, hostSheetId: captured.owner.sheetId, signal: controller.signal }
+      const command: PivotTablePanelCommand = mode === 'showDataAs'
+        ? { id: 'sheet.command.set-pivot-show-data-as', input: { ...target, showDataAs } }
+        : { id: 'sheet.command.set-pivot-field-setting', input: { ...target, setting: { displayName, subtotalType: aggregation, format, showDataAs } } }
+      const accepted = await captured.owner.execute(command)
+      if (!accepted || !stillCurrent(true)) return
+      changed = captured.owner.changed()
+      owner.value = captureOwner()
     }
     if (mode === 'all') { field.aggregation = aggregation; field.displayName = displayName; field.format = format }
     field.showDataAs = showDataAs
-    settingsBusy.value = false; closeSettings()
+    settingsBusy.value = false; settingsCommand.value = undefined; closeSettings()
     status.value = direct ? changed ? mode === 'showDataAs' ? '值显示方式已应用。' : '值字段设置已应用。' : '设置没有变化。'
       : '值字段设置已保存到当前配置，请应用字段配置。'
     if (direct && changed) reportChange(captured.pivotId)
-  } catch (reason) { if (settingsCurrent(captured, true)) error.value = reason instanceof Error ? reason.message : String(reason) }
-  finally { if (!disposed && request === settingsRequest) settingsBusy.value = false }
-}
-function requireApi() {
-  if (!props.studio || !workbook.value?.id) throw new Error('当前工作台尚未连接工作簿命令接口。')
-  const api = FOffice.newAPI(props.studio), book = api.getWorkbook(workbook.value.id)
-  if (!book) throw new Error('当前工作簿已关闭，请重新打开面板。')
-  return { api, book, model: workbook.value }
+  } catch (reason) { if (stillCurrent(true)) error.value = reason instanceof Error ? reason.message : String(reason) }
+  finally { if (!disposed && request === settingsRequest && settingsCommand.value === controller) { settingsBusy.value = false; settingsCommand.value = undefined } }
 }
 function reportChange(pivotId: string, created = false) {
   const pivot = workbook.value?.pivotTables?.find(candidate => candidate.id === pivotId)
@@ -452,69 +465,116 @@ function reportChange(pivotId: string, created = false) {
   if (created) emit('created', payload)
   else emit('updated', payload)
 }
-function applyConfiguration() {
-  const current = draft.value, captured = owner.value, currentGeneration = panelGeneration
+function cancelPanelCommand(): void {
+  const pending = panelCommand.value
+  panelCommand.value = undefined; busy.value = false
+  pending?.controller.abort()
+}
+function cancelFieldCommands(): void {
+  settingsCommand.value?.abort(); fieldCommand.value?.abort()
+  settingsCommand.value = undefined; fieldCommand.value = undefined
+  settingsRequest++; fieldActionRequest++; settingsBusy.value = false; fieldDialogBusy.value = false
+}
+function beginPanelCommand(): PanelCommandSession | undefined {
+  const current = draft.value, captured = owner.value
   if (!current || !captured || panelNavigationDisabled.value || settingsFieldId.value || panelStale.value) return
-  error.value = ''; status.value = ''; busy.value = true
+  const session = { draft: current, owner: captured, pivotId: selectedId.value, signature: JSON.stringify(current),
+    generation: panelGeneration, controller: new AbortController() }
+  panelCommand.value = session; error.value = ''; status.value = ''; busy.value = true
+  return session
+}
+function panelCommandCurrent(session: PanelCommandSession, published = false): boolean {
+  return !disposed && props.open && panelCommand.value === session && !session.controller.signal.aborted
+    && session.generation === panelGeneration && draft.value === session.draft && owner.value === session.owner
+    && selectedId.value === session.pivotId && props.studio === session.owner.studio && workbook.value?.id === session.owner.unitId
+    && props.sheetId === session.owner.sheetId && JSON.stringify(session.draft) === session.signature
+    && pivotChartPanelOwnerCurrent(session.owner, published)
+}
+function panelCommandContext(session: PanelCommandSession) {
+  return { ...pivotChartPanelOwnerContext(session.owner), hostSheetId: session.owner.sheetId, signal: session.controller.signal }
+}
+function finishPanelCommand(session: PanelCommandSession): void {
+  if (panelCommand.value !== session) return
+  panelCommand.value = undefined; busy.value = false
+}
+function panelCommandError(session: PanelCommandSession, reason: unknown): void {
+  if (panelCommandCurrent(session, true)) error.value = reason instanceof Error ? reason.message : String(reason)
+}
+async function applyConfiguration() {
+  const session = beginPanelCommand()
+  if (!session) return
+  const current = session.draft, captured = session.owner
   try {
-    const { api, model } = requireApi()
+    const model = captured.getWorkbook()
     if (fieldsStale.value) throw new Error('数据区域已改变，请重新读取字段后配置。')
     const created = !current.pivotId, id = current.pivotId || `pivot-${crypto.randomUUID()}`
-    const input = { ...preparePivotPanelInput(model, current, id), ...pivotChartPanelOwnerContext(captured), hostSheetId: captured.sheetId }
-    api.executeCommandSync(CONFIGURE_PIVOT_COMMAND, input)
-    if (disposed || !props.open || currentGeneration !== panelGeneration || draft.value !== current || !pivotChartPanelOwnerCurrent(captured, true)) return
-    const changed = captured.studio.getWorkbookRevision(captured.unitId) !== captured.revision
+    const input = { ...preparePivotPanelInput(model, current, id), ...panelCommandContext(session) }
+    const accepted = await captured.execute({ id: CONFIGURE_PIVOT_COMMAND, input })
+    if (!accepted || !panelCommandCurrent(session, true)) return
+    const changed = captured.changed()
     loadDraft(id)
     status.value = changed ? created ? '数据透视表已创建，可在画布中查看结果。' : '字段配置已应用。' : '设置没有变化。'
     if (changed) reportChange(id, created)
-  } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
-  finally { busy.value = false }
+  } catch (reason) { panelCommandError(session, reason) }
+  finally { finishPanelCommand(session) }
 }
 async function refreshPivot() {
-  if (!selectedId.value || panelNavigationDisabled.value || settingsFieldId.value || panelStale.value) return
-  error.value = ''; status.value = ''; busy.value = true
+  if (!selectedId.value) return
+  const session = beginPanelCommand()
+  if (!session) return
   try {
-    const { book } = requireApi(), pivot = book.getPivotTables().find(candidate => candidate.getPivotTableId() === selectedId.value)
-    if (!pivot) throw new Error('要刷新的数据透视表已被删除。')
-    await pivot.refresh(); status.value = '已根据当前数据源刷新结果。'; reportChange(selectedId.value)
-  } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
-  finally { busy.value = false }
+    const input = { ...panelCommandContext(session), unitId: session.owner.unitId, pivotTableId: session.pivotId }
+    const accepted = await session.owner.execute({ id: 'sheet.command.refresh-pivot-table', input })
+    if (!accepted || !panelCommandCurrent(session, true)) return
+    loadDraft(session.pivotId); status.value = '已根据当前数据源刷新结果。'; reportChange(session.pivotId)
+  } catch (reason) { panelCommandError(session, reason) }
+  finally { finishPanelCommand(session) }
 }
 async function insertPivotChart() {
-  if (!selectedId.value || panelNavigationDisabled.value || settingsFieldId.value || panelStale.value) return
-  error.value = ''; status.value = ''; busy.value = true
+  if (!selectedId.value) return
+  const session = beginPanelCommand()
+  if (!session) return
   try {
-    const { book } = requireApi()
-    const pivot = book.getPivotTables().find(candidate => candidate.getPivotTableId() === selectedId.value)
+    const pivot = session.owner.getWorkbook().pivotTables?.find(candidate => candidate.id === session.pivotId)
     if (!pivot) throw new Error('所选数据透视表已被删除。')
-    await pivot.insertChart(pivot.newChart('bar').setPosition('F2').setSize(480, 300).build())
+    const command: PivotTablePanelCommand = { id: PIVOT_CHART_COMMANDS.insert, input: { ...panelCommandContext(session), unitId: session.owner.unitId,
+      sheetId: session.owner.sheetId, pivotChartId: `pivot-chart-${crypto.randomUUID()}`, chart: { type: 'bar',
+        source: { kind: 'pivotTable', pivotTableRef: { unitId: session.owner.unitId, subUnitId: pivot.anchor.subUnitId, pivotTableId: pivot.id } },
+        positionCell: 'F2', position: { x: 0, y: 0 }, size: { width: 480, height: 300 } } } }
+    const accepted = await session.owner.execute(command)
+    if (!accepted || !panelCommandCurrent(session, true)) return
+    loadDraft(session.pivotId)
     status.value = '透视图已创建，并与此数据透视表关联。'
-    reportChange(selectedId.value)
-  } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
-  finally { busy.value = false }
+    reportChange(session.pivotId)
+  } catch (reason) { panelCommandError(session, reason) }
+  finally { finishPanelCommand(session) }
 }
 async function removePivot() {
-  if (!selectedId.value || panelNavigationDisabled.value || settingsFieldId.value || panelStale.value) return
-  error.value = ''; status.value = ''; busy.value = true
+  if (!selectedId.value) return
+  const session = beginPanelCommand()
+  if (!session) return
   try {
-    const { book } = requireApi(), pivot = book.getPivotTables().find(candidate => candidate.getPivotTableId() === selectedId.value)
-    if (!pivot) throw new Error('数据透视表已被删除。')
-    await pivot.remove(); loadDraft(); status.value = '数据透视表已删除，可撤销恢复。'
-  } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
-  finally { busy.value = false }
+    const input = { ...panelCommandContext(session), unitId: session.owner.unitId, pivotTableId: session.pivotId }
+    const accepted = await session.owner.execute({ id: 'sheet.command.remove-pivot-table', input })
+    if (!accepted || !panelCommandCurrent(session, true)) return
+    loadDraft(); status.value = '数据透视表已删除，可撤销恢复。'
+  } catch (reason) { panelCommandError(session, reason) }
+  finally { finishPanelCommand(session) }
 }
-function navigateHistory(direction: 'undo' | 'redo') {
+async function navigateHistory(direction: 'undo' | 'redo') {
   if (panelNavigationDisabled.value || settingsFieldId.value) return
   try {
-    const { book } = requireApi(), id = selectedId.value
-    book[direction]()
+    const captured = owner.value, id = selectedId.value
+    if (!captured) throw new Error('透视表历史宿主已关闭。')
+    await captured.navigateHistory(direction)
+    if (disposed || !hostContext.active() || props.studio !== captured.studio || props.sheetId !== captured.sheetId) return
     loadDraft(workbook.value?.pivotTables?.some(pivot => pivot.id === id) ? id : '')
     status.value = direction === 'undo' ? '已撤销上一步工作簿操作。' : '已重做工作簿操作。'
   } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
 }
 function onPivotSelect(value: string | number) { if (!panelNavigationDisabled.value && !settingsFieldId.value) loadDraft(String(value)) }
-function close() { if (!panelNavigationDisabled.value) { filters.close(false); closeSettings(); emit('update:open', false) } }
-function startComposition(): void { compositionGeneration++; composing.value = true }
+function close() { if (!panelCloseDisabled.value) { cancelPanelCommand(); cancelFieldCommands(); filters.close(false); closeSettings(); owner.value?.revoke(); emit('update:open', false) } }
+function startComposition(): void { cancelPanelCommand(); cancelFieldCommands(); compositionGeneration++; composing.value = true }
 function endComposition(): void {
   const ended = compositionGeneration
   void nextTick(() => {
@@ -531,8 +591,15 @@ function drainPendingLoad(): void {
   else { closeSettings(); owner.value = undefined }
 }
 watch(filterComposing, value => { if (!value) drainPendingLoad() })
-watch([() => props.studio?.currentUserId, () => props.studio && workbook.value?.id
-  ? props.studio.editor.history.captureSavepoint(workbook.value.id).generation : -1], () => { modelRevision.value++ })
+watch([() => props.studio?.currentUserId, () => props.studio?.workbenchNavigationGeneration,
+  () => props.studio?.activeWorkbookId, () => props.studio?.editor.state.activeKind, () => workbook.value?.activeSheetId,
+  () => props.studio && workbook.value?.id ? props.studio.editor.history.captureSavepoint(workbook.value.id).generation : -1,
+  () => props.standalone?.read().view, () => props.standalone?.read().revision, () => props.standalone?.read().navigationKey,
+  () => props.standalone?.read().userId, () => props.standalone?.read().region], () => {
+  modelRevision.value++
+  if (panelCommand.value && !panelCommandCurrent(panelCommand.value, true)) cancelPanelCommand()
+  if (owner.value && !owner.value.current(true)) cancelFieldCommands()
+}, { flush: 'sync' })
 watch([() => props.studio, () => props.workbookId], ([studio], _previous, onCleanup) => {
   if (!studio) return
   const changed = (id: string): void => { if (!disposed && id === workbook.value?.id) modelRevision.value++ }
@@ -544,17 +611,17 @@ watch([() => props.studio, () => props.workbookId], ([studio], _previous, onClea
     studio.events.addEvent('SheetValueChanged', event => changed(event.workbookId)),
     studio.events.addEvent('SheetStructureChanged', event => changed(event.workbookId)),
     studio.events.addEvent('WorkbookDisposed', event => {
-      if (event.workbookId === owner.value?.unitId) { modelRevision.value++; settingsGeneration++; settingsRequest++; fieldActionRequest++; settingsSession.value = undefined; owner.value = undefined; emit('update:open', false) }
+      if (event.workbookId === owner.value?.unitId) { cancelPanelCommand(); cancelFieldCommands(); modelRevision.value++; settingsGeneration++; settingsRequest++; fieldActionRequest++; settingsSession.value = undefined; owner.value?.revoke(); owner.value = undefined; emit('update:open', false) }
     }),
   ]
   onCleanup(() => listeners.forEach(listener => listener.dispose()))
 }, { immediate: true })
-onScopeDispose(() => { disposed = true; panelGeneration++; settingsGeneration++; settingsRequest++; fieldActionRequest++; settingsSession.value = undefined })
+onScopeDispose(() => { cancelPanelCommand(); cancelFieldCommands(); owner.value?.revoke(); disposed = true; panelGeneration++; settingsGeneration++; settingsRequest++; fieldActionRequest++; settingsSession.value = undefined })
 </script>
 
 <template>
-  <Modal :open="open" title="数据透视表" :width="820" :footer="null" :root-style="panelStyle" :mask="{ closable: !panelNavigationDisabled }"
-    :keyboard="!panelNavigationDisabled && !settingsFieldId && !numberFormatOpen" :closable="!panelNavigationDisabled" @cancel="close">
+  <Modal :open="open" title="数据透视表" :width="820" :footer="null" :root-style="panelStyle" :mask="{ closable: !panelCloseDisabled }"
+    :keyboard="!panelCloseDisabled && !settingsFieldId && !numberFormatOpen" :closable="!panelCloseDisabled" @cancel="close">
     <div ref="panelElement" class="pivot-panel" :style="panelStyle" data-testid="pivot-table-panel">
       <Alert v-if="panelStale" type="warning" title="内容、用户或历史已更改。当前草稿已保留，请重新读取后再应用。" show-icon>
         <template #action><Button size="small" :disabled="panelNavigationDisabled" @click="loadDraft(selectedId)">重新读取</Button></template>
@@ -622,13 +689,13 @@ onScopeDispose(() => { disposed = true; panelGeneration++; settingsGeneration++;
       <p v-if="error" class="pivot-error" role="alert">{{ error }}</p>
       <p v-if="status" class="pivot-status" role="status">{{ status }}</p>
       <div class="pivot-actions">
-        <Button size="small" :disabled="busy || !history?.undo.length" @click="navigateHistory('undo')">撤销透视操作</Button>
-        <Button size="small" :disabled="busy || !history?.redo.length" @click="navigateHistory('redo')">重做透视操作</Button>
+        <Button size="small" :disabled="busy || !history?.canUndo" @click="navigateHistory('undo')">撤销透视操作</Button>
+        <Button size="small" :disabled="busy || !history?.canRedo" @click="navigateHistory('redo')">重做透视操作</Button>
         <Button v-if="selectedId" size="small" :loading="busy" @click="refreshPivot">刷新数据</Button>
         <Button v-if="selectedId && selectedPivot?.outputRange" size="small" :disabled="busy" @click="insertPivotChart">插入关联透视图</Button>
         <Button v-if="selectedId" size="small" danger :disabled="busy" @click="removePivot">删除数据透视表</Button>
         <span class="pivot-actions-spacer" />
-        <Button :disabled="panelNavigationDisabled" @click="close">关闭</Button>
+        <Button :disabled="panelCloseDisabled" @click="close">关闭</Button>
         <Button v-if="draft" type="primary" :loading="busy" :aria-label="draft.pivotId ? '应用字段配置' : '创建数据透视表'" @click="applyConfiguration">{{ draft.pivotId ? '应用字段配置' : '创建数据透视表' }}</Button>
       </div>
       </Form>

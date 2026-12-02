@@ -54,6 +54,7 @@ export interface ChartConfig {
   drawingGeometry?: DrawingAffineGeometry
   title?: string
   subtitle?: string
+  theme?: string
   palette?: string[]
   options?: ChartSemanticOptions
   legend?: Partial<ChartLegendOptions>
@@ -78,7 +79,14 @@ export interface ChartSeriesData {
   /** Source number formatting aligned to values; statistics still consume values only. */
   formattedValues?: Array<string | null>
   xValues?: Array<number | null>
+  /** Native category vectors retain their own source labels and values. */
+  categories?: string[]
+  categoryValues?: CellScalar[]
+  /** Each native series owns its date lineage independently of the base labels. */
+  categoryDateValues?: Array<number | null>
   sizeValues?: Array<number | null>
+  /** Source visibility/non-membership stays distinct from a legitimate blank. */
+  hiddenPoints?: Uint8Array
 }
 
 export interface ChartData {
@@ -98,6 +106,7 @@ export interface ChartData {
   sourceValueFields?: number[]
   sourceNumericFields?: number[]
   visibleFields?: number[]
+  recordVisibility?: import('./chart-record-visibility.ts').ChartRecordVisibility
   syntheticValues?: boolean
   pivotAxis?: import('./chart-pivot-axis.ts').PivotChartAxisMetadata
   graph?: ChartGraphData
@@ -128,8 +137,10 @@ export interface ChartSeriesLayout {
   name: string
   color: string
   field?: number
-  type?: 'column' | 'bar' | 'line' | 'area'
+  type?: 'column' | 'bar' | 'line' | 'area' | 'scatter'
   stacked?: boolean
+  percent?: boolean
+  threeD?: boolean
   rightAxis?: boolean
   points: ChartPoint[]
 }
@@ -137,6 +148,14 @@ export interface ChartLayout {
   frame: RenderRect
   plot: RenderRect
   min: number
+  secondaryXMin?: number
+  secondaryXMax?: number
+  secondaryXNumeric?: boolean
+  secondaryXCategories?: string[]
+  secondaryDateAxis?: boolean
+  secondaryDateTicks?: Array<{ value: number; serial: number }>
+  secondaryDateSourceMin?: number
+  secondaryDateSourceMax?: number
   max: number
   xMin?: number
   xMax?: number
@@ -192,6 +211,7 @@ export function createChartDefinition(workbook: WorkbookModel, sheetId: string, 
   if (valueFields && new Set(valueFields).size !== valueFields.length) throw new RangeError('Chart value fields must be unique')
   validateChartPalette(config.palette)
   validateChartText(config.title, '标题'); validateChartText(config.subtitle, '副标题')
+  if (config.theme !== undefined && (typeof config.theme !== 'string' || !config.theme.trim() || config.theme.length > 4096)) throw new TypeError('图表主题名称无效。')
   const model: ChartModel = {
     id,
     sheetId,
@@ -202,6 +222,7 @@ export function createChartDefinition(workbook: WorkbookModel, sheetId: string, 
     drawingGeometry: config.drawingGeometry === undefined ? undefined : normalizeDrawingAffineGeometry(config.drawingGeometry),
     title: config.title,
     subtitle: config.subtitle,
+    ...(config.theme === undefined ? {} : { theme: config.theme }),
     palette: config.palette ? [...config.palette] : undefined,
     options: cloneChartOptions(config.options),
     legend: cloneChartLegend({ ...defaultChartLegend(type), ...(config.legend ?? {}) }),
@@ -277,6 +298,7 @@ export function updateChartDefinition(workbook: WorkbookModel, chart: ChartModel
   } else if (chart.drawingGeometry) next.drawingGeometry = normalizeDrawingAffineGeometry(chart.drawingGeometry)
   validateChartPalette(next.palette)
   validateChartText(next.title, '标题'); validateChartText(next.subtitle, '副标题')
+  if (next.theme !== undefined && (typeof next.theme !== 'string' || !next.theme.trim() || next.theme.length > 4096)) throw new TypeError('图表主题名称无效。')
   next.categoryField = normalizeField(next.categoryField, 'categoryField')
   next.valueFields = next.valueFields.map((field) => normalizeField(field, 'valueField'))
   if (new Set(next.valueFields).size !== next.valueFields.length) throw new RangeError('Chart value fields must be unique')

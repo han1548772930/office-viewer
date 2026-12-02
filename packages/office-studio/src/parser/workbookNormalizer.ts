@@ -22,7 +22,7 @@ import { applyWorkbookFormulaCalendarSource, normalizeWorkbookFormulaCalendarSou
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
 import { applyImportedWorkbookPrintSettings } from './workbookPrintSettings.ts'
 import { applyImportedSheetShapes, applyImportedNativeDrawingAnchors, applyImportedShapeDrawingState, rebindImportedShapeChartOwners } from './workbookShapes.ts'
-import { applyImportedWorkbookImages } from './workbookImages.ts'
+import { applyImportedWorkbookCellImages, applyImportedWorkbookImages } from './workbookImages.ts'
 import { initializeWorkbookDrawingStates } from '../features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
 import { conditionalFormatUtf8Size } from '../features/conditional-formatting/conditional-format-source-budget.ts'
 import { normalizeWorkbookNativeFormula } from './workbookNativeFormula.ts'
@@ -31,9 +31,12 @@ import { normalizeSheetTableMeta } from '../features/sheet-tables/sheet-table-me
 import { normalizeSheetTableTotalsRowSource, hydrateSheetTableTotalsStyleDependencies } from '../features/sheet-tables/sheet-table-totals-source.ts'
 import { normalizeSheetRangeThemeStyle } from '../features/sheet-workbench/sheet-range-theme-style.ts'
 import { normalizeSheetStyleInput } from '../features/sheet-workbench/sheet-style-inheritance.ts'
+import { sheetFontScript } from '../features/sheet-workbench/sheet-font-script.ts'
 import { normalizeWorkbookNativeTableTheme, normalizeWorkbookNativeTableThemes, normalizeWorkbookTableThemes,
   type WorkbookTableThemeSourceBudget } from './workbookTableThemes.ts'
 import { restoreNativeSheetEmbedTabs } from './office-embedding-interop'
+import { hydrateNativeSheetOfficeEmbeds } from './office-native-sheet-embedding'
+import { normalizeDocument } from './documentNormalizer'
 
 function normalizeCell(value: unknown): SpreadsheetCell {
   const raw = record(value)
@@ -61,6 +64,7 @@ function normalizeCell(value: unknown): SpreadsheetCell {
         family: text(font.name, base.font.family), size: positive(font.sizePt, base.font.size),
         bold: font.bold === true, italic: font.italic === true, underline: font.underline === true,
         strike: font.strikethrough === true, color: text(font.color) || null,
+        script: sheetFontScript(font.script),
       },
       fill: text(style.fill) || null,
       numberFormat: text(style.numberFormat, 'General'),
@@ -86,6 +90,7 @@ function normalizeCell(value: unknown): SpreadsheetCell {
     cell.authoredStyle = direct
     cell.styleMaterialized = true
   }
+  applyImportedWorkbookCellImages(cell, raw)
   return cell
 }
 
@@ -488,7 +493,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
   const data = envelope.payload.data
   assertWorkbookConditionalFormatBudget(data.sheets)
   const formulaCalendarSource = normalizeWorkbookFormulaCalendarSource(data.formulaCalendarSource)
-  const id = crypto.randomUUID()
+  const id = text(data.embeddedUnitId, crypto.randomUUID())
   const reconcileFilters: Array<(workbook: WorkbookModel) => void> = []
   const sheets = array(data.sheets).map((sheet, index) => normalizeSheet(sheet, index, id, reconcileFilters))
   const localNames = restoreNativeSheetEmbedTabs(sheets, array(data.localDefinedNames), data.nativeEmbeddingAnchors)
@@ -510,6 +515,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
     }], sheets, id)[0]
   })
   if (!sheets.length) throw new Error('解析结果不包含工作表，未用空白工作簿替代原文件')
+  sheets.push(...chartImport.nativeDataHelpers ?? [])
   const themeSourceBudget = { bytes: 0 }, tables = normalizeTables(data.tables, sheets, themeSourceBudget)
   const rangeThemes = normalizeWorkbookTableThemes(data.rangeThemes, data.rangeThemeOrder)
   const nativeTableThemes = normalizeWorkbookNativeTableThemes(data.nativeTableThemes, themeSourceBudget)
@@ -558,5 +564,6 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
   }
   bindNativePivotOutputCells(workbook)
   initializeWorkbookDrawingStates(workbook)
+  hydrateNativeSheetOfficeEmbeds(workbook, child => child.model === 'spreadsheet' ? normalizeWorkbook(child) : normalizeDocument(child))
   return workbook
 }

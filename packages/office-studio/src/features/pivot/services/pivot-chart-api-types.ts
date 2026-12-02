@@ -31,6 +31,8 @@ export interface PivotChartInsertOptions {
 }
 
 export interface PivotChartCommandContext {
+  signal?: AbortSignal
+  timeoutMs?: number
   expectedRevision?: number
   expectedHistoryGeneration?: number
   expectedNavigationGeneration?: number

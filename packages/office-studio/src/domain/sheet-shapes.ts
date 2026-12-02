@@ -1,6 +1,7 @@
 import type { DocumentModel, CellScalar } from './model.ts'
 import type { SheetImageResource } from './sheet-images.ts'
 import type { DrawingAffineGeometry, DrawingAffineMatrix } from './drawing-affine.ts'
+import type { DrawingMLEffect, DrawingMLEffectGraph } from './drawingml-effects.ts'
 
 /** Shape paint/behavior author data. The single SheetDrawingShapeDTO owns its
  * id, source geometry, affine frame, placement and this appearance payload. */
@@ -37,23 +38,29 @@ export type SheetShapePlacement =
 export interface SheetShapeGradientStop { position: number; color: string; opacity?: number }
 export interface SheetShapeFill {
   kind: 'none' | 'solid' | 'gradient' | 'pattern' | 'picture'; color?: string; opacity?: number
-  gradient?: { kind: 'linear' | 'radial' | 'angular' | 'diamond'; angle?: number; stops: SheetShapeGradientStop[]; path?: 'circle' | 'rect' | 'shape'; focus?: { left?: number; top?: number; right?: number; bottom?: number } }
+  gradient?: { kind: 'linear' | 'radial' | 'angular' | 'diamond'; angle?: number; scaled?: boolean; rotateWithShape?: boolean; flip?: 'none' | 'x' | 'y' | 'xy'; tileRect?: { left: number; top: number; right: number; bottom: number }; stops: SheetShapeGradientStop[]; path?: 'circle' | 'rect' | 'shape'; focus?: { left?: number; top?: number; right?: number; bottom?: number } }
   pattern?: { preset: string; foreground: string; background: string }
-  picture?: { resource: SheetImageResource; mode: 'stretch' | 'tile'; crop?: { left: number; top: number; right: number; bottom: number }; stretch?: { left: number; top: number; right: number; bottom: number }; tile?: { scaleX?: number; scaleY?: number; offsetX?: number; offsetY?: number; alignment?: 'tl' | 't' | 'tr' | 'l' | 'ctr' | 'r' | 'bl' | 'b' | 'br' }; rotateWithShape?: boolean }
+  picture?: { resource: SheetImageResource; mode: 'stretch' | 'tile'; crop?: { left: number; top: number; right: number; bottom: number }; stretch?: { left: number; top: number; right: number; bottom: number }; tile?: { scaleX?: number; scaleY?: number; offsetX?: number; offsetY?: number; alignment?: 'tl' | 't' | 'tr' | 'l' | 'ctr' | 'r' | 'bl' | 'b' | 'br'; flip?: 'none' | 'x' | 'y' | 'xy'; dpi?: number }; rotateWithShape?: boolean; effects?: DrawingMLEffectGraph }
 }
 export interface SheetShapeArrow { kind: 'none' | 'triangle' | 'open' | 'diamond' | 'stealth' | 'oval'; width?: 'small' | 'medium' | 'large'; length?: 'small' | 'medium' | 'large' }
 export interface SheetShapeStroke {
   fill: SheetShapeFill; width: number; dash?: 'solid' | 'roundDot' | 'squareDot' | 'dash' | 'dashDot' | 'longDash' | 'longDashDot' | 'longDashDotDot' | 'systemDash' | 'systemDashDot' | 'systemDashDotDot'
   join?: 'miter' | 'round' | 'bevel'; cap?: 'flat' | 'round' | 'square'; startArrow?: SheetShapeArrow; endArrow?: SheetShapeArrow
 }
-export interface SheetShapeShadow { kind?: 'outer' | 'inner' | 'preset'; preset?: string; color: string; opacity: number; blur: number; distance: number; angle: number; scaleX?: number; scaleY?: number; skewX?: number; skewY?: number; rotateWithShape?: boolean }
+export type SheetShapeEffectAlignment = 'tl' | 't' | 'tr' | 'l' | 'ctr' | 'r' | 'bl' | 'b' | 'br'
+export interface SheetShapeShadow { kind?: 'outer' | 'inner' | 'preset'; preset?: string; color: string; opacity: number; blur: number; distance: number; angle: number; scaleX?: number; scaleY?: number; skewX?: number; skewY?: number; rotateWithShape?: boolean; alignment?: SheetShapeEffectAlignment }
 export interface SheetShapeEffects {
+  graph?: DrawingMLEffectGraph
+  /** Additional native effectLst operations. Legacy fields remain the same
+   * editable owners for shadow/glow/reflection/soft edge. */
+  list?: DrawingMLEffect[]
   shadow?: SheetShapeShadow; glow?: { color: string; opacity: number; radius: number }; softEdge?: number
-  reflection?: { blur?: number; startAlpha?: number; endAlpha?: number; distance?: number; direction?: number; scaleY?: number }
+  reflection?: { blur?: number; startAlpha?: number; endAlpha?: number; startPosition?: number; endPosition?: number; distance?: number; direction?: number; fadeDirection?: number; scaleX?: number; scaleY?: number; skewX?: number; skewY?: number; rotateWithShape?: boolean; alignment?: SheetShapeEffectAlignment }
   scene3d?: { camera: { preset: string; fieldOfView?: number; zoom?: number; rotation?: { latitude?: number; longitude?: number; revolution?: number } }; light: { preset: string; direction: string; rotation?: { latitude?: number; longitude?: number; revolution?: number } }; backdrop?: { anchor: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number }; up: { x: number; y: number; z: number } } }
   shape3d?: { z?: number; depth?: number; contourWidth?: number; material?: string; extrusionColor?: string; contourColor?: string; topBevel?: { preset?: string; width?: number; height?: number }; bottomBevel?: { preset?: string; width?: number; height?: number } }
 }
 export interface SheetShapeTextRun { text: string; fontFamily?: string; fontSize?: number; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; color?: string; hyperlink?: string; fill?: SheetShapeFill }
+export interface SheetShapeTextWarp { preset: string; adjustments?: Record<string, number> }
 export interface SheetShapeText {
   text: string; runs?: SheetShapeTextRun[]; document?: DocumentModel
   /** Independent text frame; its matrix maps local text pixels into the owning
@@ -63,6 +70,7 @@ export interface SheetShapeText {
   align?: 'left' | 'center' | 'right' | 'justify' | 'distributed'; verticalAlign?: 'top' | 'middle' | 'bottom'; direction?: 'horizontal' | 'vertical' | 'vertical270' | 'stacked' | 'eastAsianVertical' | 'mongolianVertical' | 'wordArtVerticalRtl'
   wrap?: boolean; autoFit?: 'none' | 'shrink' | 'resize'; overflow?: 'overflow' | 'clip' | 'ellipsis'; fontScale?: number; lineSpaceReduction?: number
   padding?: { left: number; top: number; right: number; bottom: number }; effects?: SheetShapeEffects
+  warp?: SheetShapeTextWarp
 }
 /** x/y and connector.route are local CSS pixels before geometry.matrix.
  * A binding resolves its target's connection site without replacing the saved

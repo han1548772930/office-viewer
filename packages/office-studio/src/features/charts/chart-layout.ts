@@ -25,6 +25,7 @@ import { chartHasLegend, chartLegendDataCount, chartLegendGeometry } from './cha
 import { chartTitleGeometry } from './chart-titles'
 import { chartChordLayout, chartRelationLayout, chartSankeyLayout, chartSunburstLayout, chartTreemapLayout, chartWordCloudLayout } from './chart-special-layout'
 import { pivotChartCategoryAxisBand, pivotChartCategoryAxisDepth } from './chart-pivot-axis-layout.ts'
+import { chartXAxisSelection } from './chart-x-axis.ts'
 
 export type ChartPlotFrameSource = Pick<ChartConfig, 'type' | 'position' | 'size' | 'title' | 'subtitle' | 'options' | 'legend' | 'xAxis' | 'yAxis'>
 export type ChartPlotSourceSeries = readonly { field: number; name: string; sourceName?: string; values?: readonly (number | null)[] }[]
@@ -47,12 +48,16 @@ export function chartPlotFrame(chart: ChartPlotFrameSource, sourceSeries?: Chart
     : Object.values(chart.options?.series ?? {}).some(style => style.rightAxis) || chart.options?.namedSeries?.some(entry => entry.style.rightAxis) || chart.options?.allSeriesStyle?.rightAxis))
   const horizontal = descriptor.family === 'bar', sideAxis = (horizontal ? chart.xAxis : chart.yAxis) ?? {}, bottomAxis = (horizontal ? chart.yAxis : chart.xAxis) ?? {}
   const rightAxis = chart.options?.rightYAxis ?? { scaleType: 'linear' }
+  const secondaryX = sourceSeries ? chartXAxisSelection({ ...chart, xAxis: { scaleType: 'linear', ...chart.xAxis }, yAxis: { scaleType: 'linear', ...chart.yAxis } }, sourceSeries).secondary.some(Boolean)
+    : chart.type === 'combination' && Object.values(chart.options?.series ?? {}).some(style => style.type === 'scatter') || Boolean(secondary && chart.options?.rightXAxis)
   const hierarchyBand = pivotChartCategoryAxisBand({ options: chart.options, xAxis: chart.xAxis ?? {} })
   const extraLevels = Math.max(0, pivotCategoryDepth - 1)
   const left = (axes ? 54 + chartAxisTitleSpace(chart, sideAxis) : 14) + (legend.position === 'left' ? sideLegend : 0) + titles.left
     + (horizontal ? Math.min(frame.width * 0.5, extraLevels * hierarchyBand.columnWidth) : 0)
   const right = (secondary && !horizontal ? 54 + chartAxisTitleSpace(chart, rightAxis) : 12) + (legend.position === 'right' ? sideLegend : 0) + titles.right
+    + (secondaryX && horizontal ? 54 + chartAxisTitleSpace(chart, chart.options?.rightXAxis ?? {}) : 0)
   const top = 12 + titles.top + topLegend + (secondary && horizontal ? 40 + chartAxisTitleSpace(chart, rightAxis) : 0)
+    + (secondaryX && !horizontal ? 40 + chartAxisTitleSpace(chart, chart.options?.rightXAxis ?? {}) : 0)
   const bottom = (axes ? 40 + chartAxisTitleSpace(chart, bottomAxis) : 14) + bottomLegend + titles.bottom
     + (horizontal ? 0 : Math.min(frame.height * 0.5, extraLevels * hierarchyBand.lineHeight))
   return { frame, plot: { x: frame.x + left, y: frame.y + top, width: Math.max(1, frame.width - left - right), height: Math.max(1, frame.height - top - bottom) } }
@@ -103,21 +108,34 @@ export function layoutDerivedChartData(derived: ChartDerivedData, chart: ChartRe
       }) }
     }) }
   }
-  const dateAxis = chartDateAxis(data, chart)
+  const xSelection = chartXAxisSelection(chart, data.series), secondaryX = xSelection.secondary.some(Boolean)
+  const primarySeries = data.series.filter((_series, index) => !xSelection.secondary[index])
+  const secondarySeries = data.series.filter((_series, index) => xSelection.secondary[index])
+  const dateAxis = chartDateAxis({ ...data, series: primarySeries.length ? primarySeries : data.series }, chart)
+  const secondaryXAxis: ChartAxisOptions = chart.options?.rightXAxis ?? { scaleType: 'linear' }
+  const secondaryDateAxis = secondaryX ? chartDateAxis({ ...data, series: secondarySeries }, { ...chart, xAxis: secondaryXAxis }) : undefined
+  const dateMode = Boolean(dateAxis || secondaryDateAxis)
   const dateOrder = dateAxis ? chartDateSeriesOrder(dateAxis, chart) : undefined
   const dateSequence = dateAxis ? Array<number>(data.categories.length).fill(-1) : undefined
   dateOrder?.forEach((categoryIndex, index) => { dateSequence![categoryIndex] = index })
-  const horizontal = descriptor.family === 'bar', numericX = descriptor.dataShape === 'xy' || descriptor.dataShape === 'bubble' || Boolean(dateAxis)
   const sourceStyles = data.series.map((series, index) => chart.type === 'pareto' ? chartParetoBarStyle(chart, series.field, index, palette, series.sourceName ?? series.name)
     : chartSeriesStyle(chart, series.field, index, palette, series.sourceName ?? series.name))
   const kinds = data.series.map((series, index) => chartSeriesKind(chart, series.field, index, series.sourceName ?? series.name))
+  const horizontal = descriptor.family === 'bar' || chart.type === 'combination' && kinds[0]?.type === 'bar'
+  const numericX = xSelection.numeric || Boolean(dateAxis)
+  const sequenceIndexes: Array<Map<number, number> | undefined> = []
   const positive = new Map<string, number[]>(), negative = new Map<string, number[]>()
   const rawPoints = data.series.map((series, seriesIndex) => {
     const append = (value: number | null, categoryIndex: number) => {
       const axis = sourceStyles[seriesIndex]!.rightAxis ? chart.options?.rightYAxis ?? { scaleType: 'linear' } : chart.yAxis
-      const x = dateAxis ? dateAxis.coordinates[categoryIndex] : numericX ? series.xValues?.[categoryIndex] : categoryIndex
-      if (value === null || !Number.isFinite(value) || axis.scaleType === 'log' && value <= 0 || x == null || numericX && (!Number.isFinite(x) || chart.xAxis.scaleType === 'log' && x <= 0)) return []
-      const kind = kinds[seriesIndex]!, key = `${sourceStyles[seriesIndex]!.rightAxis ? 'right' : 'left'}:${kind.type}`
+      const xAxis = xSelection.axes[seriesIndex]!, isNumeric = xSelection.secondary[seriesIndex] ? xSelection.secondaryNumeric : numericX
+      const dates = series.categoryDateValues ?? (xSelection.secondary[seriesIndex] ? secondaryDateAxis?.values : dateAxis?.values)
+      const serial = dates?.[categoryIndex]
+      const x = dateMode ? serial == null ? null : chartDateCoordinate(serial, xAxis.baseTimeUnit, data.date1904)
+        : isNumeric ? series.xValues?.[categoryIndex] : categoryIndex
+      if (value === null || !Number.isFinite(value) || axis.scaleType === 'log' && value <= 0 || x == null
+        || isNumeric && (!Number.isFinite(x) || xAxis.scaleType === 'log' && x <= 0)) return []
+      const kind = kinds[seriesIndex]!, key = `${sourceStyles[seriesIndex]!.rightAxis ? 'right' : 'left'}:${kind.type}:${kind.percent}:${kind.threeD}`
       let base = axis.scaleType === 'log' ? axis.min ?? 1 : 0
       if (kind.stacked) {
         const stacks = value >= 0 ? positive : negative, values = stacks.get(key) ?? Array(data.categories.length).fill(0) as number[]
@@ -125,7 +143,11 @@ export function layoutDerivedChartData(derived: ChartDerivedData, chart: ChartRe
       }
       return [{ value, x, categoryIndex, base, end: kind.stacked ? base + value : value, size: series.sizeValues?.[categoryIndex] }]
     }
-    return dateOrder ? dateOrder.flatMap(categoryIndex => append(series.values[categoryIndex] ?? null, categoryIndex)) : series.values.flatMap(append)
+    const dates = series.categoryDateValues ?? (xSelection.secondary[seriesIndex] ? secondaryDateAxis?.values : dateAxis?.values)
+    const order = dates ? dates.flatMap((value, index) => value === null ? [] : [index]) : undefined
+    if (order && chart.type !== 'pareto') order.sort((a, b) => dates![a]! - dates![b]! || a - b)
+    sequenceIndexes.push(order ? new Map(order.map((category, index) => [category, index])) : undefined)
+    return order ? order.flatMap(categoryIndex => append(series.values[categoryIndex] ?? null, categoryIndex)) : series.values.flatMap(append)
   })
   const primaryValues = rawPoints.flatMap((points, index) => sourceStyles[index]!.rightAxis ? [] : points.flatMap(point => kinds[index]!.stacked ? [point.base, point.end] : [point.end]))
   const rightValues = rawPoints.flatMap((points, index) => !sourceStyles[index]!.rightAxis ? [] : points.flatMap(point => kinds[index]!.stacked ? [point.base, point.end] : [point.end]))
@@ -149,27 +171,35 @@ export function layoutDerivedChartData(derived: ChartDerivedData, chart: ChartRe
   }
   const extent = descriptor.family === 'radar' ? chartRadarExtent(data, chart.yAxis) : chartAxisExtent(primaryValues, chart.yAxis), rightAxis: ChartAxisOptions = chart.options?.rightYAxis ?? { scaleType: 'linear' }
   const rightExtent = derived.pareto ? chartParetoCumulativeExtent(chart, derived.pareto.cumulativePercent) : chartAxisExtent(rightValues, rightAxis)
-  const xValues = rawPoints.flatMap(points => points.map(point => point.x))
-  const dateExtraValues: number[] = []
+  const xValues = rawPoints.flatMap((points, index) => xSelection.secondary[index] ? [] : points.map(point => point.x))
+  const secondaryXValues = rawPoints.flatMap((points, index) => xSelection.secondary[index] ? points.map(point => point.x) : [])
+  const dateExtraValues: Array<{ value: number; secondary: boolean }> = []
   for (const error of derived.errors) if (error.config.direction === 'x') {
     for (const point of error.intervals) {
       const lower = finiteChartValue(point.x - point.minus, 'X 误差下界'), upper = finiteChartValue(point.x + point.plus, 'X 误差上界')
-      if (dateAxis) dateExtraValues.push(lower, upper)
-      else xValues.push(lower, upper)
+      if (dateMode) dateExtraValues.push({ value: lower, secondary: Boolean(xSelection.secondary[error.seriesPosition]) },
+        { value: upper, secondary: Boolean(xSelection.secondary[error.seriesPosition]) })
+      else (xSelection.secondary[error.seriesPosition] ? secondaryXValues : xValues).push(lower, upper)
     }
   }
   const xExtent = dateAxis ? { min: dateAxis.coordinateMin, max: dateAxis.coordinateMax } : chartAxisExtent(xValues, chart.xAxis)
+  const secondaryXExtent = secondaryDateAxis ? { min: secondaryDateAxis.coordinateMin, max: secondaryDateAxis.coordinateMax }
+    : chartAxisExtent(secondaryXValues, secondaryXAxis)
   const dateSourceExtent = dateAxis ? { min: dateAxis.sourceMin, max: dateAxis.sourceMax } : undefined
-  if (dateAxis) {
-    const includeDate = (value: number): void => {
+  const secondaryDateSourceExtent = secondaryDateAxis ? { min: secondaryDateAxis.sourceMin, max: secondaryDateAxis.sourceMax } : undefined
+  if (dateMode) {
+    const includeDate = (value: number, secondary: boolean): void => {
       if (chartDateSerial(value, data.date1904) === null) throw new RangeError('日期轴的趋势或 X 误差外延超出当前工作簿日期系统。')
-      const coordinate = chartDateCoordinate(value, chart.xAxis.baseTimeUnit, dateAxis.date1904)!
-      const halfBucket = chart.xAxis.baseTimeUnit === 'months' || chart.xAxis.baseTimeUnit === 'years' ? 0.5 : 0
-      if (chart.xAxis.min === undefined) { xExtent.min = Math.min(xExtent.min, coordinate - halfBucket); dateSourceExtent!.min = Math.min(dateSourceExtent!.min, value) }
-      if (chart.xAxis.max === undefined) { xExtent.max = Math.max(xExtent.max, coordinate + halfBucket); dateSourceExtent!.max = Math.max(dateSourceExtent!.max, value) }
+      const axis = secondary ? secondaryXAxis : chart.xAxis, extent = secondary ? secondaryXExtent : xExtent,
+        sourceExtent = secondary ? secondaryDateSourceExtent : dateSourceExtent
+      if (!sourceExtent) return
+      const coordinate = chartDateCoordinate(value, axis.baseTimeUnit, Boolean(data.date1904))!
+      const halfBucket = axis.baseTimeUnit === 'months' || axis.baseTimeUnit === 'years' ? 0.5 : 0
+      if (axis.min === undefined) { extent.min = Math.min(extent.min, coordinate - halfBucket); sourceExtent.min = Math.min(sourceExtent.min, value) }
+      if (axis.max === undefined) { extent.max = Math.max(extent.max, coordinate + halfBucket); sourceExtent.max = Math.max(sourceExtent.max, value) }
     }
-    for (const value of dateExtraValues) includeDate(value)
-    for (const trend of derived.trends) for (const [value] of trend.statistics.points) includeDate(value)
+    for (const point of dateExtraValues) includeDate(point.value, point.secondary)
+    for (const trend of derived.trends) for (const [value] of trend.statistics.points) includeDate(value, Boolean(xSelection.secondary[trend.seriesPosition]))
   }
   const categoryPosition = (index: number): number => {
     if (dateAxis) {
@@ -183,19 +213,28 @@ export function layoutDerivedChartData(derived: ChartDerivedData, chart: ChartRe
     const style = sourceStyles[index]!, axis = style.rightAxis ? rightAxis : chart.yAxis, min = style.rightAxis ? rightExtent.min : extent.min, max = style.rightAxis ? rightExtent.max : extent.max
     const points: ChartPoint[] = rawPoints[index]!.map(point => {
       const valueRatio = chartAxisRatio(point.end, min, max, axis), baseRatio = chartAxisRatio(axis.scaleType === 'log' ? Math.max(min, point.base) : point.base, min, max, axis)
-      const category = numericX ? chartAxisRatio(point.x, xExtent.min, xExtent.max, chart.xAxis) : categoryPosition(point.categoryIndex)
+      const xAxis = xSelection.axes[index]!, xBounds = xSelection.secondary[index] ? secondaryXExtent : xExtent
+      const isNumeric = xSelection.secondary[index] ? xSelection.secondaryNumeric : numericX
+      const category = isNumeric ? chartAxisRatio(point.x, xBounds.min, xBounds.max, xAxis)
+        : xAxis.reverse ? 1 - (point.categoryIndex + 0.5) / Math.max(1, data.categories.length) : (point.categoryIndex + 0.5) / Math.max(1, data.categories.length)
       return {
         x: plot.x + (horizontal ? valueRatio : category) * plot.width, y: plot.y + (horizontal ? category : 1 - valueRatio) * plot.height,
         baseY: plot.y + (horizontal ? category : 1 - baseRatio) * plot.height, baseX: plot.x + (horizontal ? baseRatio : category) * plot.width, baseValue: point.base,
-        value: point.value, category: data.categories[point.categoryIndex] ?? '', categoryIndex: point.categoryIndex,
-        ...(numericX ? { xValue: dateAxis ? dateAxis.values[point.categoryIndex]! : point.x } : {}),
-        ...(dateSequence ? { sequenceIndex: dateSequence[point.categoryIndex] } : {}), ...(point.size == null ? {} : { size: point.size }),
+        value: point.value, category: source.categories?.[point.categoryIndex] ?? data.categories[point.categoryIndex] ?? '', categoryIndex: point.categoryIndex,
+        ...(isNumeric ? { xValue: dateMode ? (source.categoryDateValues ?? (xSelection.secondary[index] ? secondaryDateAxis?.values : dateAxis?.values))?.[point.categoryIndex] ?? undefined : point.x } : {}),
+        ...(sequenceIndexes[index] ? { sequenceIndex: sequenceIndexes[index]!.get(point.categoryIndex) } : {}), ...(point.size == null ? {} : { size: point.size }),
       }
     })
     return { field: source.field, name: style.name ?? source.name, color: chartColorRepresentative(style.color ?? palette[index % palette.length]!), ...kinds[index]!, rightAxis: style.rightAxis, points }
   })
   const layout: ChartLayout = { frame, plot, ...extent, categories: data.categories, series, horizontal,
+    ...(dateMode ? { date1904: Boolean(data.date1904) } : {}),
     ...(numericX ? { xMin: xExtent.min, xMax: xExtent.max } : {}),
+    ...(secondaryX ? { secondaryXMin: secondaryXExtent.min, secondaryXMax: secondaryXExtent.max, secondaryXNumeric: xSelection.secondaryNumeric,
+      secondaryXCategories: secondarySeries[0]?.categories ?? data.categories } : {}),
+    ...(secondaryDateAxis ? { secondaryDateAxis: true, secondaryDateTicks: chartDateTicks({ ...secondaryXExtent,
+      sourceMin: secondaryDateSourceExtent!.min, sourceMax: secondaryDateSourceExtent!.max, date1904: secondaryDateAxis.date1904 }, secondaryXAxis),
+      secondaryDateSourceMin: secondaryDateSourceExtent!.min, secondaryDateSourceMax: secondaryDateSourceExtent!.max } : {}),
     ...(dateAxis ? { dateAxis: true, date1904: dateAxis.date1904, categoryPositions: data.categories.map((_category, index) => dateAxis.values[index] == null ? null : categoryPosition(index)),
       categoryBandwidth: Math.min(1, dateAxis.coordinateStep / (xExtent.max - xExtent.min)) * (horizontal ? plot.height : plot.width),
       dateOrder, dateSourceMin: dateSourceExtent!.min, dateSourceMax: dateSourceExtent!.max,
@@ -212,7 +251,7 @@ export function layoutDerivedChartData(derived: ChartDerivedData, chart: ChartRe
     })
     return layout
   }
-  if (descriptor.threeD) {
+  if (descriptor.threeD || kinds.some(kind => kind.threeD)) {
     const scene = chart3DScene(data, chart, layout, undefined, palette, false)
     layout.series = layout.series.map((series, index) => ({ ...series, points: scene.points[index]! }))
     return layout

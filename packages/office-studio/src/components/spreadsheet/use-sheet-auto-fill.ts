@@ -4,7 +4,7 @@ import { cloneModel } from '../../domain/serialization.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import { toExcelWorkbookView, type ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
 import { createSheetAutoFillPlan, SHEET_AUTO_FILL_COMMAND, SHEET_REFILL_COMMAND, SHEET_COPY_DOWN_COMMAND,
-  SHEET_COPY_RIGHT_COMMAND, type SheetAutoFillResult } from '../../features/sheet-workbench/sheet-auto-fill.ts'
+  SHEET_COPY_RIGHT_COMMAND, type SheetAutoFillResult, type SheetAutoFillPlan } from '../../features/sheet-workbench/sheet-auto-fill.ts'
 import { parseSheetFillCommandInput, type SheetFillCommandInput } from '../../features/sheet-workbench/sheet-fill-command.ts'
 import { sheetCopyFillRanges, sheetFillPointerTarget } from '../../features/sheet-workbench/sheet-fill-target.ts'
 import { sheetRangesEqual } from '../../features/sheet-workbench/sheet-range-command.ts'
@@ -12,6 +12,9 @@ import { sheetFillSessionIsCurrent, type SheetFillOptionsView } from '../../feat
 import type { SheetFillApplyType } from '../../features/sheet-workbench/sheet-fill.ts'
 import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
 import { captureSheetClipboardHost, type SheetClipboardHostContext } from './sheet-clipboard-ui-host.ts'
+import { useSheetRangeTask, sheetRangeArea, SHEET_RANGE_WORKER_THRESHOLD, type SheetRangeUiTask } from './use-sheet-range-task.ts'
+import { planSheetRangeInWorker } from '../../features/sheet-workbench/sheet-range-worker-plan.ts'
+import { ComputeError } from '../../compute/errors.ts'
 
 export interface SheetAutoFillUiContext extends SheetClipboardHostContext {
   userId(): string
@@ -22,6 +25,7 @@ export interface SheetAutoFillUiContext extends SheetClipboardHostContext {
   changed(options: { prepared: true; syncSelection?: boolean; current: () => boolean }): void
   focus(): void
   notify(value: { type: 'info' | 'warning' | 'error'; message: string }): void
+  rangeTask?: SheetRangeUiTask
 }
 
 let nextStandaloneFill = 0
@@ -32,6 +36,7 @@ const modelRange = (range: GridRange): CellRange => ({ startRow: range.startRow,
  * and Studio commands own fill semantics; this controller has no undo stack. */
 export function useSheetAutoFill(context: SheetAutoFillUiContext) {
   const standaloneUnitId = `sheet-fill-standalone-${++nextStandaloneFill}`
+  const rangeTask = context.rangeTask ?? useSheetRangeTask(() => [context.studio(), context.workbook().id, context.sheetId(), context.active(), context.userId(), context.region()])
   let requestNumber = 0
   const fillOptions = computed<SheetFillOptionsView | undefined>(() => {
     const studio = context.studio(), unitId = context.workbook().id
@@ -75,7 +80,13 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
           range: input.range ?? host.range, expectedRevision: input.expectedRevision ?? host.revision,
           expectedHistoryGeneration: input.expectedHistoryGeneration ?? host.historyGeneration,
           host: { unitId: host.unitId, sheetId: host.sheetId } }
-        const accepted = studio.executeCommandSync<SheetFillCommandInput, boolean>(commandId, request)
+        const recent = commandId === SHEET_REFILL_COMMAND ? studio.sheetFill.getSession(host.unitId) : undefined
+        const copied = commandId === SHEET_COPY_DOWN_COMMAND || commandId === SHEET_COPY_RIGHT_COMMAND
+          ? sheetCopyFillRanges(request.range ?? host.range, commandId === SHEET_COPY_DOWN_COMMAND ? 'down' : 'right') : undefined
+        const projected = input.targetRange ?? copied?.targetRange ?? recent?.targetRange ?? host.range
+        const accepted = sheetRangeArea(projected) > SHEET_RANGE_WORKER_THRESHOLD
+          ? await rangeTask.run('自动填充', options => studio.executeCommand<SheetFillCommandInput, boolean>(`${commandId}-async`, { ...request, ...options }))
+          : studio.executeCommandSync<SheetFillCommandInput, boolean>(commandId, request)
         const result = studio.sheetFill.getResult(host.unitId)
         if (result) report(result)
         if (!accepted || !result) return false
@@ -109,7 +120,24 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
         source = copy.sourceRange; target = copy.targetRange; input.applyType = 'COPY'
       }
       if (!source || !target) throw new TypeError('自动填充需要源范围和目标范围。')
-      const plan = createSheetAutoFillPlan(host.model, host.sheetId, source, target,
+      let plan: SheetAutoFillPlan
+      let preparedView: ExcelWorkbookView | undefined
+      if (sheetRangeArea(target) + sheetRangeArea(source) > SHEET_RANGE_WORKER_THRESHOLD) {
+        const assertCurrent = () => { if (!host.current() || task !== requestNumber) throw new ComputeError('COMPUTE_STALE_RESULT', '填充宿主已更改') }
+        const outcome = await rangeTask.run('自动填充', async options => {
+          const outcome = await planSheetRangeInWorker(host.model, { operation: 'fill', sheetId: host.sheetId,
+          source: source!, selection: target!, applyType: input.applyType }, { ...options, compute: rangeTask.compute,
+          revision: host.revision ?? 0, userId: context.userId(), region: context.region(), visitedCells: sheetRangeArea(source!) + sheetRangeArea(target!),
+          maxNewCells: sheetRangeArea(target!), assertCurrent })
+          if (outcome.details.fill?.result.accepted && outcome.details.fill.result.changed) {
+            preparedView = await context.prepareView(toExcelWorkbookView(outcome.workbook), cloneModel(host.view))
+            if (options.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '填充操作已取消')
+            assertCurrent()
+          }
+          return outcome
+        })
+        plan = { ...outcome.details.fill!, sheet: outcome.workbook.sheets.find(sheet => sheet.id === host.sheetId) }
+      } else plan = createSheetAutoFillPlan(host.model, host.sheetId, source, target,
         { applyType: input.applyType, userId: context.userId(), region: context.region() })
       report(plan.result)
       if (!plan.result.accepted || !plan.sheet || !plan.result.selection) return false
@@ -120,7 +148,7 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
         return true
       }
       const model = { ...host.model, sheets: host.model.sheets.map(sheet => sheet.id === host.sheetId ? plan.sheet! : sheet) }
-      const next = await context.prepareView(toExcelWorkbookView(model), cloneModel(host.view))
+      const next = preparedView ?? await context.prepareView(toExcelWorkbookView(model), cloneModel(host.view))
       if (!host.current() || task !== requestNumber) return false
       if (host.view.id === undefined) delete next.id
       const signature = JSON.stringify(next)
@@ -132,7 +160,7 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
       void nextTick(() => { if (current() && host.focusUnchanged()) context.focus() })
       return true
     } catch (error) {
-      if (host.sameTarget() && task === requestNumber) context.notify({ type: 'error', message: error instanceof Error ? error.message : '填充操作未能提交。' })
+      if (!(error instanceof ComputeError && error.code === 'COMPUTE_CANCELLED') && host.sameTarget() && task === requestNumber) context.notify({ type: 'error', message: error instanceof Error ? error.message : '填充操作未能提交。' })
       return false
     }
   }
@@ -154,5 +182,5 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
     void runFillCommand(key === 'd' ? SHEET_COPY_DOWN_COMMAND : SHEET_COPY_RIGHT_COMMAND)
     return true
   }
-  return { fillOptions, runFillCommand, fillSelection, refill, handleFillKeydown }
+  return { fillOptions, runFillCommand, fillSelection, refill, handleFillKeydown, rangeTask }
 }

@@ -37,6 +37,7 @@ const inColumns = (column: number, range: CellRange): boolean => column >= range
 
 /** Output hit metadata belongs to one generated matrix, never to a source/cache snapshot. */
 export function invalidatePivotSourceReportOutput(report: PivotTableModel, owned = false): void {
+  delete report.calculatedReport
   delete report.axisOutput
   if (owned) {
     delete report.outputRange; delete report.generatedCellKeys; delete report.drillDownMap

@@ -1,5 +1,6 @@
 import { remapCopiedFormulaTableReferences, type FormulaTableCopyContext } from '../formula/formula-table-copy.ts'
 import { sheetClipboardTableCopyContext } from './sheet-clipboard-table-bindings.ts'
+import { assertSheetRangeWork } from './sheet-range-execution.ts'
 import { indexFormulaDefinedNames } from '../formula/formula-defined-names.ts'
 import { assertCopiedTableThemeBinding, captureTableThemeDependencies, importTableThemeDependencies, remapCopiedTableTheme } from '../sheet-tables/sheet-table-copy-themes.ts'
 import type { CellRange, PivotTableModel, SheetAutoFilter, SheetTableModel, SlicerModel, WorkbookModel } from '../../domain/model.ts'
@@ -379,8 +380,8 @@ export function pasteSheetClipboardWorkbookResources(
         }
       }
       reconcileSheetTableTotalsRowSources({ ...candidate, tables: resources.tables?.filter(table => copiedTotalsTables.has(table.id)) }, sourceResources, copiedTotalsTables)
-      for (const entries of [resources.tables, resources.pivotTables, resources.pivotCaches, resources.charts, resources.slicers, resources.slicerCaches]) if ((entries?.length ?? 0) > RESOURCE_BUDGET) {
-        throw new RangeError('粘贴的工作簿对象数量超出当前同步预算。')
+      for (const entries of [resources.tables, resources.pivotTables, resources.pivotCaches, resources.charts, resources.slicers, resources.slicerCaches]) {
+        assertSheetRangeWork(entries?.length ?? 0, RESOURCE_BUDGET, '粘贴的工作簿对象数量超出当前同步预算。', 'entries')
       }
     }
   }

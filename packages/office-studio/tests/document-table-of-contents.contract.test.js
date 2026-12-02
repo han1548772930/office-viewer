@@ -21,10 +21,11 @@ import { executeDocumentCommand } from '../src/features/document/commands/docume
 import { documentTocActionState, prepareDocumentTocAction } from '../src/features/document/toc/document-toc-command.ts'
 import { createOfficeMessages, supportedOfficeLocales } from '../src/i18n/office-i18n.ts'
 import { createDocumentRibbon, documentTocContextMenuItems } from '../src/components/document/document-ribbon.ts'
-import { collapsedSelection, createRun, normalizeDocument, runText } from '../src/features/document/model/document-model.ts'
+import { collapsedSelection, createRun, createTable, normalizeDocument, runText } from '../src/features/document/model/document-model.ts'
 import { saveDocumentSnapshot } from '../src/features/document/services/document-facade.ts'
 import { visibleRibbonTabs } from '../src/platform/ribbon/ribbon-schema.ts'
-import { documentTextFieldRanges, documentTextFields } from '../src/features/document/model/document-text-fields.ts'
+import { documentTextFieldRanges, documentTextFields, setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
+import { documentBookmarkMetadata, setDocumentBookmarks } from '../src/features/document/model/document-bookmark-anchors.ts'
 
 const options = {
   levels: 3,
@@ -69,6 +70,133 @@ test('collects numbered heading labels and honors configured outline depth', () 
     { id: 'numbered', text: '2.4. Overview', level: 1 },
   ])
   assert.deepEqual(collectDocumentTocHeadings(document, 4).map(({ id }) => id), ['numbered', 'deep'])
+})
+
+test('body TOCs collect nested table, quote and column headings in source order and resolve their links after reopening', () => {
+  const table = createTable(1, 1)
+  table.rows[0].cells[0].blocks = [block('cell', 'Table heading', 'heading', 2)]
+  const document = model([
+    block('top', 'Top'),
+    { ...block('table', '', 'table'), runs: [], metadata: { table } },
+    { ...block('quote', '', 'quote'), runs: [], children: [block('quote-heading', 'Quoted heading', 'heading', 3)] },
+    { ...block('columns', '', 'columns'), runs: [], columns: { version: 1, layout: 'fixed', responsive: 'stack', gap: 12,
+      columns: [{ id: 'left', widthRatio: 1, blocks: [block('column-first', 'Left heading', 'heading', 2)] },
+        { id: 'right', widthRatio: 1, blocks: [block('column-second', 'Right heading', 'heading', 3)] }] } },
+    block('last', 'Last'),
+  ])
+  const ids = ['top', 'cell', 'quote-heading', 'column-first', 'column-second', 'last']
+  assert.deepEqual(collectDocumentTocHeadings(document, 3).map(heading => heading.id), ids)
+  const labels = Object.fromEntries(ids.map((id, index) => [id, index + 2]))
+  const entries = buildDocumentTocBlocks(document, options, labels, 'nested-body-toc', [], '', false)
+  document.blocks.unshift(...entries)
+  assert.deepEqual(entries.map(entry => documentTocHeadingTarget(document, entry)), ids)
+  assert.deepEqual(entries.map(entry => entry.metadata.documentToc.pageNumber), [2, 3, 4, 5, 6, 7])
+  const reopened = normalizeDocument(saveDocumentSnapshot(document))
+  assert.deepEqual(reopened.blocks.filter(entry => entry.metadata.documentToc).map(entry => documentTocHeadingTarget(reopened, entry)), ids)
+})
+
+function tocResourceFixture(emptyReference = false) {
+  const heading = block('resource-heading', 'Alpha')
+  const document = model([heading])
+  const [entry] = buildDocumentTocBlocks(document, options, { [heading.id]: 9 }, 'resource-toc', [], '', false)
+  const reference = createRun(emptyReference ? '' : '1', { metadata: { note: { type: 'footnote', noteId: 'removed' } } })
+  entry.runs = [createRun('Alpha', { italic: true }), reference,
+    createRun('\uFFFC', { metadata: { latexFormula: { version: 1, latex: 'x^2', mode: 'inline' } } }), createRun('\t'), createRun('9', { bold: true })]
+  const length = runText(entry.runs).length
+  setDocumentTextFields(entry, documentTextFields(entry).map(field => field.field === 'TOC'
+    ? { ...field, endOffset: length, cachedResult: runText(entry.runs) }
+    : { ...field, startOffset: length - 1, endOffset: length }))
+  const noteBody = block('removed-note-body', 'Removed body', 'paragraph')
+  const survivor = block('survivor-reference', '', 'paragraph')
+  survivor.runs = [createRun('2', { metadata: { note: { type: 'footnote', noteId: 'survivor' } } })]
+  document.blocks = [entry, heading, { ...block('survivor-quote', '', 'quote'), runs: [], children: [survivor] }]
+  document.footnotes = {
+    removed: { id: 'removed', text: 'Removed body', referenceBlockId: entry.id, referenceRunId: reference.id,
+      ...(emptyReference ? { customMark: '' } : {}), content: { version: 1, blocks: [noteBody], runs: [], paragraphs: [] } },
+    survivor: { id: 'survivor', text: 'Surviving body', referenceBlockId: survivor.id, referenceRunId: survivor.runs[0].id },
+  }
+  document.contentControls = [{ id: 'note-control', type: 'richText', blockId: noteBody.id, startOffset: 0, endOffset: 12 }]
+  document.comments = {
+    removed: { id: 'removed', messages: [], anchor: [{ blockId: noteBody.id, startOffset: 0, endOffset: 7, text: 'Removed' }], referenceText: 'Removed' },
+    mixed: { id: 'mixed', messages: [], anchor: [{ blockId: noteBody.id, startOffset: 0, endOffset: 7, text: 'Removed' },
+      { blockId: survivor.id, startOffset: 0, endOffset: 1, text: '2' }], referenceText: 'Removed\n2' },
+  }
+  return { document, entry, noteBody, survivor, selection: collapsedSelection({ blockId: entry.id, offset: 0 }),
+    context: { documentId: document.id, userId: 'editor' } }
+}
+
+test.each(['all', 'delete'])('TOC %s atom resources are detached, renumber nested references and persist as one complete candidate', action => {
+  const { document, entry, survivor, selection, context } = tocResourceFixture(), before = structuredClone(document)
+  const plan = prepareDocumentTocAction(document, selection, 'resource-toc', action, { 'resource-heading': 4 }, context, 0)
+  assert.deepEqual(document, before)
+  assert.equal(plan.changed, true)
+  assert.equal(plan.model.footnotes.removed, undefined)
+  applyDocumentTocMutation(document, plan)
+  assert.deepEqual(Object.keys(document.footnotes), ['survivor'])
+  const liveSurvivor = document.blocks.at(-1).children[0]
+  assert.equal(liveSurvivor.id, survivor.id); assert.equal(runText(liveSurvivor.runs), '1')
+  assert.deepEqual(document.contentControls, [])
+  assert.equal(document.comments.removed, undefined)
+  assert.deepEqual(document.comments.mixed.anchor, [{ blockId: survivor.id, startOffset: 0, endOffset: 1, text: '1' }])
+  if (action === 'all') {
+    assert.equal(runText(entry.runs), 'Alpha\t4')
+    assert.ok(entry.runs.every(run => !run.metadata?.note && !run.metadata?.noteReference && !run.metadata?.latexFormula))
+    assert.equal(documentTextFields(entry).find(field => field.field === 'PAGEREF').cachedResult, '4')
+  } else assert.equal(document.blocks.some(block => block.id === entry.id), false)
+  const reopened = normalizeDocument(saveDocumentSnapshot(document))
+  assert.deepEqual(Object.keys(reopened.footnotes), ['survivor'])
+  assert.equal(reopened.comments.removed, undefined)
+  assert.deepEqual(documentTextFieldRanges(reopened).map(range => range.field.cachedResult), action === 'all' ? ['Alpha\t4', '4'] : [])
+})
+
+test('full TOC regeneration removes zero-width note identities without copying them onto new heading text', () => {
+  const { document, entry, selection, context } = tocResourceFixture(true), before = structuredClone(document)
+  const plan = prepareDocumentTocAction(document, selection, 'resource-toc', 'all', { 'resource-heading': 3 }, context, 0)
+  assert.deepEqual(document, before)
+  applyDocumentTocMutation(document, plan)
+  assert.equal(document.footnotes.removed, undefined)
+  assert.equal(runText(entry.runs), 'Alpha\t3')
+  assert.ok(entry.runs.every(run => !run.metadata?.note && !run.metadata?.latexFormula))
+})
+
+test.each(['all', 'delete'])('TOC %s maps result bookmarks and removes bookmarks owned by deleted note scopes', action => {
+  const { document, entry, noteBody, selection, context } = tocResourceFixture()
+  const end = runText(entry.runs).length
+  setDocumentBookmarks(document, [
+    { id: 'page-bookmark', name: 'PageAnchor', start: { blockId: entry.id, offset: end - 1 }, end: { blockId: entry.id, offset: end } },
+    { id: 'note-bookmark', name: 'NoteAnchor', host: { kind: 'note', noteKind: 'footnote', noteId: 'removed' },
+      start: { blockId: noteBody.id, offset: 0 }, end: { blockId: noteBody.id, offset: 7 } },
+  ])
+  const before = structuredClone(document), plan = prepareDocumentTocAction(document, selection, 'resource-toc', action, { 'resource-heading': 4 }, context, 0)
+  assert.deepEqual(document, before)
+  applyDocumentTocMutation(document, plan)
+  const bookmarks = documentBookmarkMetadata(document.metadata)
+  assert.deepEqual(bookmarks.map(bookmark => bookmark.id), action === 'all' ? ['page-bookmark'] : [])
+  if (action === 'all') assert.deepEqual([bookmarks[0].start.offset, bookmarks[0].end.offset], [6, 7])
+})
+
+test.each(['note-lock', 'note-paragraph-acl', 'note-entity-acl', 'renumber-acl'])('TOC resource transaction rejects %s before publishing any model changes', protection => {
+  const { document, noteBody, survivor, selection, context } = tocResourceFixture()
+  if (protection === 'note-lock') document.footnotes.removed.content.locks = [{ id: 'lock', startOffset: 0, endOffset: 1, lock: 'contentLocked' }]
+  else document.permissionRules = [{ id: 'deny', scope: protection === 'note-entity-acl' ? 'entity' : 'paragraph',
+    targetId: protection === 'note-entity-acl' ? 'footnote:removed' : protection === 'renumber-acl' ? survivor.id : noteBody.id,
+    action: 'edit', effect: 'deny', userIds: [] }]
+  const before = structuredClone(document)
+  for (const action of ['all', 'delete']) {
+    assert.equal(documentTocActionState(document, selection, 'resource-toc', action, { 'resource-heading': 4 }, context).available, false)
+    assert.throws(() => prepareDocumentTocAction(document, selection, 'resource-toc', action, { 'resource-heading': 4 }, context, 0))
+    assert.deepEqual(document, before)
+  }
+})
+
+test.each(['all', 'delete'])('TOC %s cannot remap or remove a bookmark whose entity denies editing', action => {
+  const { document, entry, selection, context } = tocResourceFixture(), end = runText(entry.runs).length
+  setDocumentBookmarks(document, [{ id: 'protected-page', name: 'ProtectedPage', start: { blockId: entry.id, offset: end - 1 }, end: { blockId: entry.id, offset: end } }])
+  document.permissionRules = [{ id: 'bookmark-deny', scope: 'entity', targetId: 'protected-page', action: 'edit', effect: 'deny', userIds: [] }]
+  const before = structuredClone(document)
+  assert.equal(documentTocActionState(document, selection, 'resource-toc', action, { 'resource-heading': 42 }, context).available, false)
+  assert.throws(() => prepareDocumentTocAction(document, selection, 'resource-toc', action, { 'resource-heading': 42 }, context, 0), /permission denied/)
+  assert.deepEqual(document, before)
 })
 
 test('normalizes directory levels and persisted options without accepting invalid source heading levels', () => {

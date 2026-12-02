@@ -22,6 +22,8 @@ export interface DocumentCodeTabMetrics {
 }
 export interface DocumentCodeTabGrid {
   stepPx: number; stopsPx?: readonly number[]; defaultStepPx?: number
+  /** Native stops are measured from this logical leading edge. */
+  direction?: 'ltr' | 'rtl'
   nativeStops?: readonly DocumentCodeNativeTabStop[]
   barsPx?: readonly number[]
   decimal?: DocumentCodeDecimalFormat

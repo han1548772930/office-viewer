@@ -13,7 +13,7 @@ pub(super) fn enabled(chart: &ChartInput, kind: NativeChartKind) -> bool {
 }
 
 pub(super) fn validate_axis(chart: &ChartInput, date1904: bool) -> Result<(), ExportError> {
-    if let Some(axis) = &chart.x_axis {
+    for axis in chart.x_axis.iter().chain(chart.options.right_x_axis.iter()) {
         if axis.scale_type != "linear" { return Err(ExportError::invalid("CHART_DATE_AXIS_SCALE: date axes require a linear elapsed-time scale")); }
         if [axis.min, axis.max].into_iter().flatten().any(|value| !valid_date_serial(value, date1904)) {
             return Err(ExportError::invalid("CHART_DATE_AXIS_LIMIT: date axis limits must belong to the workbook's date system"));

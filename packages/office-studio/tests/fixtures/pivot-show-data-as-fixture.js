@@ -23,7 +23,7 @@ export function pivotShowDataAsFields() {
 export function pivotShowDataAsWorkbook({ ownership = 'owned', records = PIVOT_SHOW_DATA_AS_RECORDS, totals = true } = {}) {
   const data = createBlankSheet('Data'), host = createBlankSheet('Report'), second = createBlankSheet('Dashboard')
   data.id = 'show-data'; host.id = 'show-host'; second.id = 'show-dashboard'
-  for (const sheet of [data, host, second]) { sheet.rowCount = 300; sheet.columnCount = 60 }
+  for (const sheet of [data, host, second]) { sheet.rowCount = Math.max(300, records.length + 10); sheet.columnCount = 60 }
   const unitId = 'show-data-as-unit', rows = [['Region', 'Product', 'Year', 'Quarter', 'Amount'], ...records]
   rows.forEach((row, rowIndex) => row.forEach((value, columnIndex) => {
     const r = rowIndex + 1, c = columnIndex + 2; data.cells[`${r}:${c}`] = createCell(r, c, value)

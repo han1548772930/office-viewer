@@ -8,6 +8,7 @@ import { visitDocumentBlocks } from '../model/document-structural-blocks'
 import { assertSheetShapeJson } from '../../sheet-shapes/sheet-shape-model'
 import { resolveChartType } from '../../charts/chart-catalog'
 import { validateChartAxis,validateChartOptions,validateChartPalette } from '../../charts/chart-option-validation'
+import { chartThemeName } from '../../charts/chart-theme'
 import { permissionTargetsForBlock,type DocumentPermissionTarget } from '../permissions/document-permissions'
 import {reconcileDocumentDrawingOwners} from '../shapes/document-drawing-state'
 
@@ -34,9 +35,10 @@ export function normalizeDocumentChartData(value:unknown):DocumentChartData{
 }
 export function normalizeDocumentCharts(value:unknown,model?:DocumentModel):DocumentDrawingChartDTO[]{
   if(value===undefined)return [];assertSheetShapeJson(value);if(!Array.isArray(value)||value.length>10000)throw new RangeError('文档图表数量超过预算。')
-  const ids=new Set<string>(),charts=value.map(raw=>{if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(key=>!['id','type','data','geometry','placement','title','subtitle','palette','options','legend','categoryField','valueFields','seriesToCategory','xAxis','yAxis','revision','name','description','visible','selectable','metadata'].includes(key)))throw new TypeError('文档图表字段无效。')
+  const ids=new Set<string>(),charts=value.map(raw=>{if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(key=>!['id','type','data','geometry','placement','title','subtitle','theme','palette','options','legend','categoryField','valueFields','seriesToCategory','xAxis','yAxis','revision','name','description','visible','selectable','metadata'].includes(key)))throw new TypeError('文档图表字段无效。')
     const chart=raw as DocumentDrawingChartDTO;if(typeof chart.id!=='string'||!chart.id.trim()||ids.has(chart.id)||chart.id.length>4096)throw new TypeError('文档图表身份无效。');ids.add(chart.id);resolveChartType(chart.type)
     for(const key of ['title','subtitle','name','description']as const)if(chart[key]!==undefined&&(typeof chart[key]!=='string'||chart[key]!.length>32768))throw new TypeError('文档图表文本无效。')
+    if(chart.theme!==undefined)chartThemeName(chart.theme)
     for(const key of ['visible','selectable']as const)if(chart[key]!==undefined&&typeof chart[key]!=='boolean')throw new TypeError('文档图表状态无效。')
     const data=normalizeDocumentChartData(chart.data),field=(n:number)=>Number.isSafeInteger(n)&&n>=0&&n<data.fields.length
     if(!field(chart.categoryField)||!Array.isArray(chart.valueFields)||chart.valueFields.some(n=>!field(n))||new Set(chart.valueFields).size!==chart.valueFields.length||!Number.isSafeInteger(chart.revision)||chart.revision<0)throw new RangeError('文档图表字段绑定或版本无效。')

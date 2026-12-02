@@ -5,13 +5,15 @@ import { OfficeFontListKey } from '../platform/ribbon/ribbon-fonts'
 import { RibbonEditorFocusScopeKey } from '../platform/ribbon/ribbon-popup-scope'
 import { WORKBENCH_CONTROL_THEME } from '../platform/workbench-theme.ts'
 import { Alert, Button, Checkbox, ConfigProvider, Form, FormItem, Input, Modal, Progress, Select, Spin, Splitter, SplitterPanel, Tooltip, Upload, theme } from 'antdv-next'
-import { FOffice, type FChart } from '../api/facade'
+import { FOffice, type ChartComputationReadOptions, type FChart } from '../api/facade'
 import type { OfficeStudio } from '../api/office-studio'
 import { executeSheetWorkbenchCommand } from '../features/sheet-workbench/sheet-workbench-command.ts'
 import type { OfficePresenceMember } from '../features/collaboration/office-presence-value'
 import { readOfficeEmbeddedSheetDrawing, readOfficeEmbeddedSheetTab } from '../features/collaboration/office-server-embedding'
 import OfficeEmbeddedSheetTab from '../features/collaboration/views/OfficeEmbeddedSheetTab.vue'
 import SpreadsheetEmbeddingOverlay from './spreadsheet/SpreadsheetEmbeddingOverlay.vue'
+import OfficeOleSheetOverlay from '../features/attachments/OfficeOleSheetOverlay.vue'
+import { readOfficeOleResource } from '../features/attachments/office-ole-resource'
 import { officeEmbedHasInnerBoundary } from '../features/embedding/office-embed-client-point'
 import { sheetEmbeddingSceneWithContentHeights } from '../features/sheet-workbench/sheet-embedding-layout'
 import type { ApiSheetSelection } from '../api/events.ts'
@@ -30,7 +32,10 @@ import { applyExcelWorkbookView, parseCellKey, sheetViewCellAt, toExcelCellView,
 import { retainSheetViewCellValueSources } from '../features/sheet-workbench/sheet-drawing-view-projection.ts'
 import { createBlankWorkbook } from '../domain/model'
 import { cloneModel } from '../domain/serialization.ts'
-import type { ChartModel } from '../domain/model'
+import type { ChartModel, SlicerModel, WorkbookModel } from '../domain/model'
+import { randomId } from '../api/model-utils.ts'
+import { createChartDefinition, type ChartConfig } from '../features/charts/chart-engine.ts'
+import { prepareChartReadPermissionGuard, ChartStatisticsService } from '../features/charts/services/chart-statistics-service.ts'
 import { useSheetChartPanels } from '../features/charts/views/use-sheet-chart-panels'
 import SpreadsheetCanvas from './spreadsheet/SpreadsheetCanvas.vue'
 import ChartOverlay from './ChartOverlay.vue'
@@ -81,7 +86,7 @@ import { SHEET_MERGE_COMMAND_IDS } from '../features/sheet-workbench/sheet-merge
 import { useSheetRangeEditor } from './spreadsheet/use-sheet-range-editor.ts'
 import { useSheetSortFilterWorkbench } from './spreadsheet/use-sheet-sort-filter.ts'
 import SheetMergeConfirmationDialog from './spreadsheet/SheetMergeConfirmationDialog.vue'
-import { SHEET_AXIS_DIMENSION_COMMAND_IDS, SHEET_AXIS_DIMENSION_COMMANDS, refreshWorkbookViewAutoRowHeights, sheetAxisDimensionActionForCommand, sheetAxisDimensionCommandInput } from '../features/sheet-workbench/sheet-axis-dimensions.ts'
+import { SHEET_AXIS_DIMENSION_COMMAND_IDS, SHEET_AXIS_DIMENSION_COMMANDS, refreshWorkbookAutoRowHeights, refreshWorkbookViewAutoRowHeights, sheetAxisDimensionActionForCommand, sheetAxisDimensionCommandInput } from '../features/sheet-workbench/sheet-axis-dimensions.ts'
 import { sheetColumnWidth, sheetRowHeight } from '../domain/sheet-axis.ts'
 import { useSheetAxisDimensions } from './spreadsheet/use-sheet-axis-dimensions.ts'
 import { SHEET_AXIS_STRUCTURE_COMMAND_IDS } from '../features/sheet-workbench/sheet-axis-structure-command.ts'
@@ -146,14 +151,27 @@ import { findVisibleSheetRow, findVisibleSheetColumn } from '../features/sheet-w
 import { validateSheetDataValidationChanges } from '../features/sheet-validation/validation-engine.ts'
 import { useSheetQuickValidationWorkbench } from './spreadsheet/use-sheet-quick-validation-workbench.ts'
 import { sheetValidationSourceReader } from '../features/sheet-validation/validation-value-read.ts'
-import { copyWorkbookFormulaClock } from '../features/formula/workbook-formula-clock.ts'
+import { copyWorkbookFormulaClock, workbookFormulaClockOptions } from '../features/formula/workbook-formula-clock.ts'
+import { capturePivotTablePanelOwner, readPivotTablePanelWorkbook, type PivotTablePanelHostContext,
+  type PivotTablePanelOwner, type PivotTablePanelPreparation, type PivotTablePanelStandaloneContext } from '../features/pivot/services/pivot-table-panel-host.ts'
+import { getPivotChartConfiguredField } from '../features/pivot/services/pivot-chart-engine.ts'
+import { preparePivotTablePanelDependencies } from '../features/pivot/services/pivot-table-panel-dependencies.ts'
+import { workbookTaskLifecycle } from '../platform/commands/workbook-task-lifecycle.ts'
 import { formatValidationRange } from '../features/sheet-validation/validation-panel-state.ts'
 import { resolveSheetClipboardCommand } from '../features/sheet-workbench/sheet-clipboard.ts'
 import { useSheetClipboard } from './spreadsheet/use-sheet-clipboard.ts'
 import type { SheetClipboardCapabilitiesInput, SheetClipboardPermissionEvaluator } from '../features/sheet-workbench/sheet-clipboard-capabilities.ts'
 import { SHEET_FILL_COMMAND_IDS } from '../features/sheet-workbench/sheet-auto-fill.ts'
 import { useSheetAutoFill } from './spreadsheet/use-sheet-auto-fill.ts'
-import { canEditProtectedRanges as rangeEditAllowed, canEditWorksheetProtection as worksheetEditAllowed, canViewProtectedRanges, canViewWorksheetProtection } from '../features/sheet-protection/range-protection.ts'
+import { useSheetRangeTask, sheetRangeArea, SHEET_RANGE_WORKER_THRESHOLD } from './spreadsheet/use-sheet-range-task.ts'
+import { captureSheetClipboardHost } from './spreadsheet/sheet-clipboard-ui-host.ts'
+import { sheetFormatTaskLabel, sheetFormatTaskWork, type SheetFormatTaskRequest } from '../features/sheet-workbench/sheet-format-task.ts'
+import { planSheetRangeInWorker } from '../features/sheet-workbench/sheet-range-worker-plan.ts'
+import { expandSheetBorderRanges } from '../features/sheet-workbench/sheet-cell-border.ts'
+import { ComputeError } from '../compute/errors.ts'
+import { assertProtectionRangesAvailable, canEditProtectedRanges as rangeEditAllowed, canEditWorksheetProtection as worksheetEditAllowed, canViewProtectedRanges, canViewWorksheetProtection,
+  formatProtectionRange, parseProtectionRanges } from '../features/sheet-protection/range-protection.ts'
+import { captureSheetProtectionUiHost, type SheetProtectionStandaloneContext } from './spreadsheet/sheet-protection-ui-host.ts'
 import { SHEET_FORMAT_PAINTER_COMMAND_IDS } from '../features/sheet-workbench/sheet-format-painter-session.ts'
 import { useSheetFormatPainter } from './spreadsheet/use-sheet-format-painter.ts'
 import { applySheetConditionalFormatsCommand } from '../features/conditional-formatting/conditional-format-command.ts'
@@ -181,7 +199,11 @@ import { convertTextToNumber } from '../features/sheet-workbench/text-to-number.
 import { resolveSlicerBounds } from '../features/slicer/slicer-drawing.ts'
 import { slicerControlItemStates } from '../features/slicer/slicer-control-selection.ts'
 import { useSlicerCanvasData } from '../features/slicer/use-slicer-canvas-data.ts'
-import type { SlicerCommandContext } from '../api/slicer-command-context.ts'
+import { SlicerMemberQueryService } from '../features/slicer/slicer-member-query.ts'
+import { getSlicerItems, readSlicerItemState } from '../features/slicer/slicer-engine.ts'
+import { assertSlicerSourceReadPermission, assertSlicerViewPermission } from '../features/slicer/slicer-permissions.ts'
+import { SLICER_PUBLIC_COMMANDS } from '../features/slicer/slicer-public-info.ts'
+import type { SlicerPanelCommand } from '../features/slicer/slicer-panel-commands.ts'
 import type { SheetFillCommitContext } from '../features/sheet-workbench/sheet-fill-gesture.ts'
 import { registerSheetFilterPanelEditor, SHEET_FILTER_PANEL_COMMANDS } from '../api/sheet-filter-panel-commands.ts'
 import { registerSheetFunctionEditor, SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION } from '../api/sheet-function-commands.ts'
@@ -305,6 +327,7 @@ function canEditProtectedRanges(...args: Parameters<typeof rangeEditAllowed>): b
 const detachedFormulaService = new FormulaRecalculationService()
 const detachedFormulaDocumentId = `sheet-formulas-${useId()}`
 let detachedFormulaRevision = 0
+const standalonePivotHost = shallowRef<PivotTablePanelStandaloneContext>()
 let standaloneFormulaOwner: object = {}
 let publishingStandaloneDerived = false
 onUnmounted(() => { cancelReplacement(); detachedFormulaService.dispose(); standaloneFormulas.dispose() })
@@ -426,6 +449,8 @@ const validationPanelRange = ref('A1')
 const validationPanelRuleId = ref<string>()
 const validationPanelInitialType = ref<'checkbox' | 'list' | 'date' | 'time' | undefined>()
 const protectionPanelOpen = ref(false)
+const protectionPanelRange = ref('A1')
+const protectionPanelRanges = ref<ReturnType<typeof selectedModelRanges>>([])
 const worksheetProtectionSheetId = ref<string | null>(null)
 const protectionStartNew = ref(false)
 const sparklinePanelOpen = ref(false)
@@ -506,7 +531,8 @@ const { context: outlineContext, actionRequest: outlineActionRequest, settingsRe
 const { chartModalOpen, chartEditorOpen, pivotChartPanelOpen, chartInsertBusy, chartEditorBusy, chartError, chartEditorError,
   chartInsertContext, chartEditorContext, chartEditorRoute, chartEditorRouteKey, pivotChartContext, chartEditorChart, chartSourceRevision, chartEditorSheet, chartEditorSheets, chartInsertSheets,
   openInsertChart, openChartEditor, openPivotChart } = useSheetChartPanels({
-  studio: () => props.studio, unitId: () => workbook.value.id, sheetId: () => activeSheet.value?.id,
+  studio: () => props.studio, standalone: () => standalonePivotHost.value,
+  unitId: () => workbook.value.id ?? detachedFormulaDocumentId, sheetId: () => activeSheet.value?.id,
   sheets: () => availableSheets.value, active: () => workbenchActive.value,
   canRestoreFocus: () => !editingKey.value && !editComposing.value && !rangeThemePending.value && !cellShiftPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value
     && (!props.studio || props.studio.activeWorkbookId === workbook.value.id && props.studio.editor.state.activeKind === 'workbook'),
@@ -520,7 +546,8 @@ const activeDate1904 = computed(() => resolveSheetDate1904(activeSheet.value, wo
 const activeRenderSheet = computed(() => activeSheet.value
   ? { ...activeSheet.value, date1904: activeDate1904.value } : undefined)
 const sheetViewportHeaders = computed(() => sheetOutlineHeaderExtents(activeRenderSheet.value?.outline))
-const slicerCanvasData = useSlicerCanvasData({ studio: () => props.studio, unitId: () => workbook.value.id,
+const slicerCanvasData = useSlicerCanvasData({ studio: () => props.studio, standalone: () => standalonePivotHost.value,
+  unitId: () => workbook.value.id ?? detachedFormulaDocumentId,
   sheetId: () => activeSheetId.value, sheet: () => activeRenderSheet.value, view: () => workbook.value,
   active: () => workbenchActive.value && (!props.studio || props.studio.activeWorkbookId === workbook.value.id && props.studio.editor.state.activeKind === 'workbook') })
 const slicerControls = computed(() => slicerCanvasData.controls.value.map(control => ({ ...control, styleOwner: toRaw(workbook.value) })))
@@ -636,6 +663,7 @@ const selectionFormat = computed(() => {
   return {
     fontFamily: commonFont('family', 'Aptos') ?? null,
     fontSize: commonFont('size', 11) ?? null,
+    fontScript: commonFont('script', 'baseline') ?? null,
     numberFormat: numberFormatKind === 'custom' ? null : numberFormatKind,
     numberFormatPattern,
     bold: commonFont('bold', false), italic: commonFont('italic', false), underline: commonFont('underline', false), strike: commonFont('strike', false),
@@ -833,6 +861,7 @@ const shapeUi = useSheetShapes({ studio: () => props.studio, workbook: () => wor
 watch(shapeUi.modalOpen, value => { shapeUiOpen.value = value }, { immediate: true, flush: 'sync' })
 const drawingOrder = computed(() => drawingScene.value ? drawingPaintOrder(drawingScene.value) : undefined)
 const embeddedDrawingSheet = computed(() => drawingWorkbook.value.sheets.find(sheet => sheet.id === activeSheetId.value))
+const oleFiles = computed(() => readOfficeOleResource(drawingWorkbook.value).files)
 const embeddingInteractionBlocked = computed(() => Boolean(editingKey.value || editComposing.value || imageUiOpen.value
   || uiWatermarkPending.value || printPending.value || shapeUiOpen.value || outlineUiOpen.value || validationCellOpen.value
   || rangeThemePending.value || cellShiftPending.value || axisSizePending.value || mergeRequest.value || painterRequest.value || painterActive.value))
@@ -914,9 +943,136 @@ const { runAxisVisibilityCommand } = useSheetAxisVisibility({
   },
   changed: options => { clearPainterSession(); commitHistory({ ...options, prepared: true }) },
 })
+const sheetRangeTask = useSheetRangeTask(() => [props.studio, workbook.value.id, activeSheetId.value, workbenchActive.value,
+  userId.value, officeRegion.value, props.studio?.workbenchNavigationGeneration,
+  JSON.stringify(selectedRanges.value), selectedKey.value, activeSelectionIndex.value])
+const sheetRangeTaskState = sheetRangeTask.state
+const standaloneChartStatistics = new ChartStatisticsService(sheetRangeTask.compute)
+const standaloneSlicerMembers = new SlicerMemberQueryService({ computeClient: sheetRangeTask.compute })
+onUnmounted(() => { standaloneChartStatistics.dispose(); standaloneSlicerMembers.dispose() })
+const pivotPanelHost: PivotTablePanelHostContext = { studio: () => props.studio,
+  workbookId: () => workbook.value.id ?? detachedFormulaDocumentId, sheetId: () => activeSheetId.value,
+  active: () => workbenchActive.value, standalone: () => standalonePivotHost.value }
+async function standaloneChartReadContext(model: WorkbookModel, sheetId: string, config: ChartConfig,
+  options: ChartComputationReadOptions, preparation: PivotTablePanelPreparation) {
+  preparation.assertCurrent()
+  const chart = createChartDefinition(model, sheetId, config, randomId('chart-source-read')),
+    revision = preparation.baseRevision ?? standaloneInputGeneration, user = userId.value
+  const guard = await prepareChartReadPermissionGuard(model, chart, user, { ...options,
+    signal: preparation.signal, assertCurrent: () => preparation.assertCurrent() })
+  const assertCurrent = guard.assertAllowed
+  assertCurrent(); standaloneChartStatistics.setDocumentRevision(model.id!, revision)
+  return { chart, context: { ...options, documentId: model.id!, modelRevision: revision, userId: user,
+    signal: preparation.signal, timeoutMs: preparation.remainingTimeoutMs(), priority: options.priority ?? 'interactive' as const,
+    assertCurrent, nativeSourceTrace: guard.nativeSourceTrace } }
+}
+function cancelSheetRangeTask(): void {
+  sheetRangeTask.cancel()
+  void nextTick(() => { if (workbenchActive.value && !editingKey.value) spreadsheetCanvas.value?.focus() })
+}
+const standalonePivotContext: PivotTablePanelStandaloneContext = {
+  read: () => ({ view: workbook.value, unitId: workbook.value.id ?? detachedFormulaDocumentId, sheetId: activeSheetId.value,
+    userId: userId.value, region: officeRegion.value, revision: standaloneInputGeneration,
+    navigationKey: JSON.stringify([workbook.value.id ?? detachedFormulaDocumentId, activeSheetId.value, workbenchActive.value,
+      selectedKey.value, selectedRanges.value, activeSelectionIndex.value]),
+    active: workbenchActive.value && !props.studio }),
+  prepare: async (candidate, before, preparation) => {
+    if (contextReadOnly.value) throw new Error('此工作簿为只读。')
+    const requestGeneration = ++detachedFormulaRevision, revision = preparation.baseRevision ?? standaloneInputGeneration,
+      user = userId.value, region = officeRegion.value
+    return sheetRangeTask.run('计算数据透视表', async ui => {
+      const task = workbookTaskLifecycle({ signal: preparation.signal, timeoutMs: preparation.remainingTimeoutMs() }, () => {
+        preparation.assertCurrent()
+        if (ui.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '透视表工作台任务已取消')
+        if (requestGeneration !== detachedFormulaRevision) throw new ComputeError('COMPUTE_STALE_RESULT', '透视表的公式准备已被替代')
+      })
+      const abort = () => task.cancel(new ComputeError('COMPUTE_CANCELLED', '透视表工作台任务已取消'))
+      ui.signal?.addEventListener('abort', abort, { once: true })
+      try {
+        task.check()
+        sheetRangeTask.compute.setDocumentRevision(candidate.id!, revision)
+        const result = await preparePivotTablePanelDependencies(candidate, before, sheetRangeTask.compute, {
+          documentId: candidate.id!, modelRevision: revision, userId: user, signal: task.signal, assertCurrent: task.check,
+          remainingTimeoutMs: task.remainingTimeoutMs, onProgress: ui.onProgress,
+          recalculate: async (model, previous, timeoutMs) => {
+            const calculated = await detachedFormulaService.recalculate(model, { ...workbookFormulaClockOptions(model),
+              documentId: model.id!, modelRevision: revision, previous, userId: user, numberFormatLocale: region,
+              signal: task.signal, timeoutMs, onProgress: ui.onProgress })
+            task.check()
+            if (!detachedFormulaService.isCurrent(calculated)) throw new ComputeError('COMPUTE_STALE_RESULT', '透视表的公式结果已过期')
+            return calculated.workbook
+          },
+        })
+        task.check()
+        if (preparation.chartAuthoring) {
+          const effect = preparation.chartAuthoring, chart = result.charts?.find(chart => chart.id === effect.chartId)
+          if (!chart) throw new Error('透视图候选在准备期间已删除。')
+          standaloneChartStatistics.setDocumentRevision(result.id!, revision)
+          const authored = await standaloneChartStatistics.requestAuthoredCandidate(result, chart, {
+            documentId: result.id!, modelRevision: revision, userId: user, signal: task.signal,
+            timeoutMs: task.remainingTimeoutMs(), assertCurrent: task.check, onProgress: ui.onProgress,
+          }, effect.authoring).promise
+          task.check()
+          result.charts = result.charts!.map(chart => chart.id === effect.chartId ? authored : chart)
+        }
+        refreshWorkbookAutoRowHeights(result, before, { measure: measureSpreadsheetText, region })
+        task.check()
+        return result
+      } finally { ui.signal?.removeEventListener('abort', abort); task.dispose() }
+    })
+  },
+  publish: (candidate, owner) => {
+    if (props.studio || contextReadOnly.value || !owner.current()) return false
+    const result = toExcelWorkbookView(candidate), next = cloneWorkbook(result)
+    retainSheetViewCellValueSources(next, result, workbook.value)
+    next.activeSheetId = activeSheetId.value
+    owner.accept(next)
+    applyExternalWorkbook(next)
+    const published = workbook.value
+    const current = () => !props.studio && owner.sameTarget() && workbook.value === published
+    if (!current()) return false
+    clearPainterSession()
+    commitHistory({ prepared: true, formulasPrepared: true, syncSelection: false, current })
+    return current()
+  },
+  history: () => ({ canUndo: canUndo.value, canRedo: canRedo.value }),
+  navigateHistory: async direction => {
+    if (props.studio || !workbenchActive.value || contextReadOnly.value || (direction === 'undo' ? !canUndo.value : !canRedo.value)) return
+    emit(direction)
+    await nextTick()
+  },
+  readChartData: async (model, sheetId, config, options, preparation) => {
+    const { chart, context } = await standaloneChartReadContext(model, sheetId, config, options, preparation)
+    const data = await standaloneChartStatistics.requestSourceData(model, chart, context).promise
+    context.assertCurrent(); return data
+  },
+  readChartStatistics: async (model, sheetId, config, options, preparation) => {
+    const { chart, context } = await standaloneChartReadContext(model, sheetId, config, options, preparation)
+    const result = await standaloneChartStatistics.requestSettingsStatistics(model, chart, context).promise
+    context.assertCurrent(); return result.statistics
+  },
+  readSlicerMembers: async (model, view, options, preparation) => {
+    const revision = preparation.baseRevision ?? standaloneInputGeneration, user = userId.value
+    const assertCurrent = () => { preparation.assertCurrent(); assertSlicerSourceReadPermission(model, view, user) }
+    assertCurrent(); sheetRangeTask.compute.setDocumentRevision(model.id!, revision)
+    const result = await standaloneSlicerMembers.getDisplayMemberWindow(model, view, { ...options, signal: preparation.signal },
+      { unitId: model.id!, baseRevision: revision, locale: officeRegion.value, assertCurrent })
+    assertCurrent(); return result
+  },
+  readSlicerMetadata: async (model, view, preparation) => {
+    const revision = preparation.baseRevision ?? standaloneInputGeneration, user = userId.value
+    const assertCurrent = () => { preparation.assertCurrent(); assertSlicerSourceReadPermission(model, view, user) }
+    assertCurrent(); sheetRangeTask.compute.setDocumentRevision(model.id!, revision)
+    const result = await standaloneSlicerMembers.getSourceMetadata(model, view,
+      { unitId: model.id!, baseRevision: revision, locale: officeRegion.value, assertCurrent }, preparation.signal)
+    assertCurrent(); return result
+  },
+}
+standalonePivotHost.value = standalonePivotContext
 const { capabilities: clipboardCapabilities, copyRange: clipboardCopyRange, pasteOptions: clipboardPasteOptions,
   pasteOptionsCapabilities: clipboardPasteOptionsCapabilities, runClipboardCommand,
   handleCopy: handleSheetCopy, handlePaste: handleSheetPaste, handleClipboardKeydown } = useSheetClipboard({
+  rangeTask: sheetRangeTask,
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
   range: () => {
     const range = selectedRanges.value[activeSelectionIndex.value] ?? selectedRanges.value.at(-1)
@@ -952,6 +1108,7 @@ const { capabilities: clipboardCapabilities, copyRange: clipboardCopyRange, past
   notify: value => emit('notify', value),
 })
 const { fillOptions: sheetFillOptions, fillSelection, refill: refillSelection, runFillCommand, handleFillKeydown } = useSheetAutoFill({
+  rangeTask: sheetRangeTask,
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
   range: () => selectedModelRanges()[activeSelectionIndex.value] ?? selectedModelRanges().at(-1),
   userId: () => userId.value, region: () => officeRegion.value,
@@ -1025,6 +1182,29 @@ const canInsertFormula = computed(() => workbenchActive.value && canFormatSelect
   && !editComposing.value && selectedDrawingRefs.value.length === 0)
 const canQuickFormatSelection = computed(() => workbenchActive.value && canFormatSelection.value
   && !editingKey.value && !editComposing.value && !selectedDrawingRefs.value.length)
+const workbookProtectionPermissions = computed(() => {
+  const studio = props.studio, unitId = workbook.value.id
+  return studio && !studio.isDisposed && unitId && studio.getWorkbookModel(unitId)
+    ? studio.getWorkbookProtectionPermissions(unitId) : { createProtect: !studio, manageProtect: !studio }
+})
+const standaloneProtectionContext: SheetProtectionStandaloneContext = {
+  workbook: () => workbook.value, userId: () => userId.value, region: () => officeRegion.value,
+  commit: (candidate, owner) => {
+    if (props.studio || !owner.current()) return false
+    applyExternalWorkbook(toExcelWorkbookView(candidate))
+    const published = workbook.value
+    const current = () => !props.studio && owner.sameTarget() && workbook.value === published
+    if (!current()) return false
+    clearPainterSession()
+    commitHistory({ prepared: true, syncSelection: false, current })
+    return current()
+  },
+}
+const canCreateRangeProtection = computed(() => {
+  const sheet = activeSheet.value
+  if (props.studio && !workbook.value.id || !sheet || !canQuickFormatSelection.value || !workbookProtectionPermissions.value.createProtect) return false
+  try { if (props.studio) props.studio.assertCanCreateProtection(workbook.value.id!, sheet.id); assertProtectionRangesAvailable(sheet, selectedModelRanges()); return true } catch { return false }
+})
 const canStartRangeTheme = computed(() => canQuickFormatSelection.value && !rangeThemePending.value
   && !cellShiftPending.value)
 const canQuickFormatWorksheet = computed(() => workbenchActive.value && !!activeSheet.value
@@ -1034,6 +1214,7 @@ const canQuickFormatWorksheet = computed(() => workbenchActive.value && !!active
 const { painterActive, painterUnavailable, formatPainterCanvas, painterRequest, painterError,
   runFormatPainterCommand, cancelFormatPainter, clearPainterSession, finishFormatPainterSelection,
   confirmPainter, cancelPainterConfirmation, afterPainterClose } = useSheetFormatPainter({
+  rangeTask: sheetRangeTask,
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
   ranges: selectedModelRanges, userId: () => userId.value, region: () => officeRegion.value,
   active: () => workbenchActive.value,
@@ -1338,13 +1519,14 @@ function runInsertedFunction(name: string): boolean {
   return inserted
 }
 const slicerRibbonControl = computed<SlicerRibbonControlState | undefined>(() => {
-  const refs = selectedDrawingRefs.value, studio = props.studio, unitId = workbook.value.id, sheetId = activeSheetId.value
+  const refs = selectedDrawingRefs.value, studio = props.studio, unitId = workbook.value.id ?? detachedFormulaDocumentId, sheetId = activeSheetId.value
   const ref = refs.length === 1 ? refs[0] : undefined
-  if (!ref || (ref.kind !== 'slicer' && ref.kind !== 'timeline') || !studio || !unitId || !workbenchActive.value) return undefined
+  if (!ref || (ref.kind !== 'slicer' && ref.kind !== 'timeline') || !workbenchActive.value) return undefined
   const control = workbook.value.slicers?.find(control => control.id === ref.id && control.type === ref.kind && control.hostSheetId === sheetId)
   if (!control) return undefined
   return { id: control.id, type: control.type, style: control.style, styleOwner: toRaw(workbook.value), supportsConnections: !control.tableId,
-    revision: studio.getWorkbookRevision(unitId), canConfigure: canConfigurePanelSlicer(studio, { workbookId: unitId, sheetId }, control.id) }
+    revision: studio ? studio.getWorkbookRevision(unitId) : standaloneInputGeneration,
+    canConfigure: !contextReadOnly.value && canConfigurePanelSlicer(pivotPanelHost, { workbookId: unitId, sheetId }, control.id) }
 })
 let previousSlicerRibbonTab = 'home'
 const printUi = useSheetPrint({
@@ -1411,7 +1593,7 @@ const ribbonTabs = computed(() => createSheetRibbon({
   borderEditable: canQuickFormatSelection.value,
   layoutEditable: canQuickFormatSelection.value,
   formulaEditable: canInsertFormula.value,
-  rangeProtectionEditable: canQuickFormatSelection.value,
+  rangeProtectionEditable: canCreateRangeProtection.value,
   rangeThemeEditable: canStartRangeTheme.value,
   imageEditable: canFormatSelection.value && !editComposing.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value,
   backgroundImageEditable: Boolean(activeSheet.value && canEditWorksheetProtection(activeSheet.value, userId.value) && !editComposing.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value),
@@ -1892,7 +2074,12 @@ function getChartWorksheet(sheetId: string) {
   return FOffice.newAPI(props.studio).getWorkbook(workbook.value.id)?.getSheetBySheetId(sheetId) ?? null
 }
 
-function getSlicer(id: string) { return getChartWorksheet(activeSheet.value?.id ?? '')?.getSlicerControl(id) ?? null }
+function getSlicer(id: string): SlicerModel | undefined {
+  const model = readPivotTablePanelWorkbook(pivotPanelHost), view = model?.slicers?.find(view => view.id === id && view.hostSheetId === activeSheetId.value)
+  if (!model || !view) return undefined
+  assertSlicerViewPermission(model, view, userId.value, false)
+  return view
+}
 
 async function refreshSlicerView() {
   if (!props.studio || !workbook.value.id) return
@@ -1903,57 +2090,69 @@ async function refreshSlicerView() {
   }
 }
 
-async function applySlicerChange(id: string, change: (control: NonNullable<ReturnType<typeof getSlicer>>, context: SlicerCommandContext) => Promise<unknown>, expectedRevision?: number): Promise<void> {
-  const studio = props.studio, unitId = workbook.value.id, sheetId = activeSheet.value?.id, user = userId.value
-  if (!studio || !unitId || !sheetId || !workbenchActive.value) return
-  const current = () => props.studio === studio && workbook.value.id === unitId && activeSheet.value?.id === sheetId && userId.value === user
-    && workbenchActive.value && studio.currentUserId === user && studio.activeWorkbookId === unitId && studio.editor.state.activeKind === 'workbook'
-    && studio.getWorkbookModel(unitId)?.activeSheetId === sheetId
-  if (!current()) return
+function slicerCanvasCommandInput(owner: PivotTablePanelOwner, id: string) {
+  return { ...owner.context(), unitId: owner.unitId, hostSheetId: owner.sheetId, slicerId: id }
+}
+async function runSlicerCanvasCommand(id: string,
+  build: (owner: PivotTablePanelOwner, view: SlicerModel, model: WorkbookModel) => SlicerPanelCommand,
+  expectedRevision?: number, readsSource = false): Promise<void> {
+  if (!activeSheet.value || !workbenchActive.value || contextReadOnly.value) return
+  let owner: PivotTablePanelOwner | undefined
   try {
-    const control = FOffice.newAPI(studio).getWorkbook(unitId)?.getSheetBySheetId(sheetId)?.getSlicerControl(id)
-    if (!control) throw new Error('切片器所属的工作簿、工作表或对象已被删除。')
-    const accepted = await change(control, { host: 'workbench', expectedRevision: expectedRevision ?? studio.getWorkbookRevision(unitId) })
-    if (accepted === false) throw new Error('切片器操作未能提交。')
-    if (!current()) return
-    const model = studio.getWorkbookModel(unitId)
-    if (model) {
-      applyExternalWorkbook(toExcelWorkbookView(model))
-      commitHistory({ prepared: true, current, syncSelection: false })
+    owner = capturePivotTablePanelOwner(pivotPanelHost)
+    if (expectedRevision !== undefined && expectedRevision !== owner.revision) throw new Error('切片器的成员窗口或绘图版本已更改。')
+    const model = owner.getWorkbook(), view = model.slicers?.find(view => view.id === id && view.hostSheetId === owner!.sheetId)
+    if (!view) throw new Error('切片器所属的工作簿、工作表或对象已被删除。')
+    assertSlicerViewPermission(model, view, owner.userId, true)
+    if (readsSource) assertSlicerSourceReadPermission(model, view, owner.userId)
+    const accepted = await owner.execute(build(owner, view, model))
+    if (!accepted || !owner.current(true)) return
+    if (owner.studio) {
+      const studio = owner.studio, unitId = owner.unitId, captured = owner
+      const current = () => captured.sameTarget() && props.studio === studio && workbook.value.id === unitId
+      const published = studio.getWorkbookModel(unitId)
+      if (published && current()) {
+        applyExternalWorkbook(toExcelWorkbookView(published))
+        if (current()) commitHistory({ prepared: true, current, syncSelection: false })
+      }
     }
-  } catch (error) { if (current()) emit('notify', { type: 'error', message: error instanceof Error ? error.message : '切片器更新失败' }) }
+  } catch (error) {
+    if (workbenchActive.value && (!owner || owner.sameTarget())) emit('notify', { type: 'error', message: error instanceof Error ? error.message : '切片器更新失败' })
+  } finally { owner?.revoke() }
 }
 async function updateSlicerPresentation(id: string, patch: import('../features/slicer/slicer-engine').SlicerPresentationPatch, expectedRevision?: number) {
-  await applySlicerChange(id, (control, context) => control.updatePresentation(patch, context), expectedRevision)
+  await runSlicerCanvasCommand(id, owner => ({ id: 'sheet.command.update-slicer-presentation', input: { ...slicerCanvasCommandInput(owner, id), patch } }), expectedRevision)
 }
 
 async function handleSlicerItem(payload: { slicerId: string; value: string; index: number; anchorIndex?: number; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; multiSelect: boolean; expectedRevision?: number }) {
-  await applySlicerChange(payload.slicerId, async (control, context) => {
-    const state = slicerControlItemStates(control.getItemLabels(), control.getItemState(), payload)
-    if (!await control.setItemStates(state.checkedItems, state.partialItems, context)) throw new Error('切片器成员选择未能提交。')
-  }, payload.expectedRevision)
+  await runSlicerCanvasCommand(payload.slicerId, (owner, view, model) => {
+    const state = slicerControlItemStates(getSlicerItems(model, view, officeRegion.value), readSlicerItemState(model, view), payload)
+    return { id: 'sheet.command.set-slicer-item-states', input: { ...slicerCanvasCommandInput(owner, view.id), ...state } }
+  }, payload.expectedRevision, true)
 }
 
 async function clearSlicer(id: string, expectedRevision?: number) {
-  await applySlicerChange(id, (control, context) => control.clearFilter(context), expectedRevision)
+  await runSlicerCanvasCommand(id, owner => ({ id: 'sheet.command.clear-slicer-filter', input: slicerCanvasCommandInput(owner, id) }), expectedRevision)
 }
 
 function requestSlicerWindow(payload: { slicerId: string; start: number; count: number; expectedRevision?: number }): void {
-  const studio = props.studio, unitId = workbook.value.id, sheetId = activeSheet.value?.id
-  if (!studio || !unitId || !sheetId || !workbenchActive.value || studio.isDisposed || studio.activeWorkbookId !== unitId
-    || studio.editor.state.activeKind !== 'workbook' || studio.getWorkbookModel(unitId)?.activeSheetId !== sheetId
-    || payload.expectedRevision !== undefined && payload.expectedRevision !== studio.getWorkbookRevision(unitId)) return
+  if (!workbenchActive.value || !activeSheet.value) return
+  const studio = props.studio, unitId = workbook.value.id
+  if (studio && (!unitId || studio.isDisposed || studio.activeWorkbookId !== unitId || studio.editor.state.activeKind !== 'workbook'
+    || studio.getWorkbookModel(unitId)?.activeSheetId !== activeSheetId.value)) return
+  const revision = studio ? studio.getWorkbookRevision(unitId!) : standaloneInputGeneration
+  if (payload.expectedRevision !== undefined && payload.expectedRevision !== revision) return
   slicerCanvasData.request(payload.slicerId, payload.start, payload.count)
 }
 
 async function setSlicerTimelineRange(payload: { slicerId: string; range: import('../domain/timeline-filters.ts').ITimelineRange; expectedRevision?: number }) {
-  await applySlicerChange(payload.slicerId, (control, context) => getChartWorksheet(control.subUnitId)?.getTimeline(control.id)?.setDateRange(payload.range, context)
-    ?? Promise.resolve(false), payload.expectedRevision)
+  await runSlicerCanvasCommand(payload.slicerId, owner => ({ id: SLICER_PUBLIC_COMMANDS.dateRange,
+    input: { ...slicerCanvasCommandInput(owner, payload.slicerId), range: payload.range } }), payload.expectedRevision)
 }
 
 function openSlicerSettings(id: string) { selectSlicer(id); slicerPanelSection.value = 'settings'; slicerPanelOpen.value = true }
 function openSlicerConnections(id: string) {
-  const control = getSlicer(id)?.getModel()
+  const control = getSlicer(id)
   if (!control || control.tableId) return
   selectSlicer(id); slicerPanelSection.value = 'connections'; slicerPanelOpen.value = true
 }
@@ -1966,20 +2165,20 @@ async function handleSlicerPanelChanged(id: string) { selectedSlicerId.value = i
 function handleSlicerPanelClosed(owner?: SlicerPanelOwner): void {
   if (!owner) return
   void nextTick(() => {
-    if (props.studio !== owner.studio || workbook.value.id !== owner.target.workbookId || activeSheetId.value !== owner.target.sheetId
+    if (props.studio !== owner.studio || (workbook.value.id ?? detachedFormulaDocumentId) !== owner.target.workbookId || activeSheetId.value !== owner.target.sheetId
       || !slicerPanelOwnerCurrent(owner, true) || !workbenchActive.value || slicerPanelOpen.value || editingKey.value || editComposing.value
       || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || rangeThemePending.value || cellShiftPending.value || mergeRequest.value || painterRequest.value) return
     spreadsheetCanvas.value?.focus()
   })
 }
 function moveSlicer(payload: { slicerId: string; left: number; top: number }) {
-  const info = getSlicer(payload.slicerId)?.getModel()
+  const info = getSlicer(payload.slicerId)
   if (!info || info.lockedPosition || !activeSheet.value) return
   const bounds = resolveSlicerBounds(info, new SpreadsheetGeometry(activeSheet.value))
   void updateSlicerPresentation(payload.slicerId, { layout: { ...bounds, left: payload.left, top: payload.top } })
 }
 function resizeSlicer(payload: { slicerId: string; width: number; height: number }) {
-  const info = getSlicer(payload.slicerId)?.getModel()
+  const info = getSlicer(payload.slicerId)
   if (!info || info.lockedPosition || !activeSheet.value) return
   const bounds = resolveSlicerBounds(info, new SpreadsheetGeometry(activeSheet.value))
   const height = info.drawing?.keepRatio ? payload.width * bounds.height / bounds.width : payload.height
@@ -1987,11 +2186,11 @@ function resizeSlicer(payload: { slicerId: string; width: number; height: number
 }
 function transformSlicer(payload: { slicerId: string; geometry: SheetDrawingAffineGeometry; expectedRevision?: number }) {
   const control = getSlicer(payload.slicerId)
-  if (!control || control.getModel().lockedPosition) return
+  if (!control || control.lockedPosition) return
   void updateSlicerPresentation(payload.slicerId, { drawingGeometry: payload.geometry }, payload.expectedRevision)
 }
 function scrollSlicerTo(payload: { slicerId: string; position: number; expectedRevision?: number }) {
-  const info = getSlicer(payload.slicerId)?.getModel()
+  const info = getSlicer(payload.slicerId)
   if (!info) return
   void updateSlicerPresentation(payload.slicerId, info.type === 'timeline' ? { scrollPosition: payload.position } : { startItem: payload.position }, payload.expectedRevision)
 }
@@ -2529,13 +2728,6 @@ function handleGridKeydown(event: KeyboardEvent) {
   }
 }
 
-const maximumDirectCells = 100_000
-function checkDirectSelection(count = selectedCount.value): boolean {
-  if (count <= maximumDirectCells) return true
-  emit('notify', { type: 'warning', message: `此操作最多处理 ${maximumDirectCells.toLocaleString()} 个单元格，请缩小当前选区。` })
-  return false
-}
-
 function selectedExistingKeys(): string[] {
   return Object.keys(sheetCells.value).filter(key => { const [column, row] = splitKey(key); return containsCell(selectedRanges.value, row - 1, column) })
 }
@@ -2637,23 +2829,76 @@ function runInlineFontFormatCommand(commandId: string, params?: unknown): boolea
   }
 }
 
-function runFontFormatCommand(commandId: string, params?: unknown): boolean {
+async function runLargeFormatCommand(commandId: string, input: SheetFontFormatCommandInput | SheetLayoutFormatCommandInput | SheetNumberFormatCommandInput,
+  request: SheetFormatTaskRequest): Promise<boolean> {
+  const host = captureSheetClipboardHost({ studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
+    range: () => request.ranges[0], region: () => officeRegion.value, active: () => workbenchActive.value, editing: () => Boolean(editingKey.value) }, `sheet-format-${ribbonEditorOwner}`)
+  if (!host) return false
+  const initialUser = userId.value, initialRegion = officeRegion.value, navigation = inputNavigationState(), generation = standaloneInputGeneration
+  const sameTarget = () => host.sameTarget() && initialUser === userId.value && initialRegion === officeRegion.value
+    && inputNavigationState() === navigation
+  const assertCurrent = () => { if (!sameTarget() || generation !== standaloneInputGeneration || !host.current()) throw new ComputeError('COMPUTE_STALE_RESULT', '格式选区、内容或权限已更改') }
+  const label = sheetFormatTaskLabel(request)
+  try {
+    if (host.studio) {
+      const changed = await sheetRangeTask.run(label, options => host.studio!.executeCommand<typeof input, boolean>(`${commandId}-async`,
+        { ...input, ...host.request, ...options, ranges: request.ranges }))
+      if (!sameTarget()) return false
+      if (!changed) return true
+      const model = host.studio.getWorkbookModel(host.unitId), revision = host.studio.getWorkbookRevision(host.unitId)
+      if (!model || revision !== host.revision! + 1) return false
+      const current = () => sameTarget() && host.studio!.getWorkbookModel(host.unitId) === model && host.studio!.getWorkbookRevision(host.unitId) === revision
+      if (!current()) return false
+      applyExternalWorkbook(toExcelWorkbookView(model))
+      if (current()) commitHistory({ prepared: true, formulasPrepared: true, syncSelection: false, current })
+      return true
+    }
+    let preparedView: ExcelWorkbookView | undefined
+    const outcome = await sheetRangeTask.run(label, async options => {
+      const outcome = await planSheetRangeInWorker(host.model, request, { ...options, compute: sheetRangeTask.compute, revision: 0,
+        userId: initialUser, region: initialRegion, assertCurrent, ...sheetFormatTaskWork(request, Object.keys(host.sheet.cells).length) })
+      if (outcome.details[request.operation]?.changed) {
+        const view = toExcelWorkbookView(outcome.workbook), previous = cloneModel(host.view)
+        preparedView = request.operation === 'numberFormat' || request.operation === 'textToNumber' ? await prepareAxisWorkbookView(view, previous) : prepareObjectWorkbookView(view, previous)
+        if (options.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '格式操作已取消')
+        assertCurrent()
+      }
+      return outcome
+    })
+    assertCurrent()
+    if (outcome.details[request.operation]?.changed) {
+      const next = preparedView!
+      if (!host.view.id) delete next.id
+      applyExternalWorkbook(next)
+      const published = workbook.value, signature = JSON.stringify(published)
+      const current = () => host.sameTarget() && initialUser === userId.value && initialRegion === officeRegion.value
+        && workbook.value === published && JSON.stringify(published) === signature
+      if (current()) commitHistory({ prepared: true, current })
+    }
+    return true
+  } catch (error) { if (error instanceof ComputeError && error.code === 'COMPUTE_CANCELLED') return false; throw error }
+}
+
+async function runFontFormatCommand(commandId: string, params?: unknown): Promise<boolean> {
   const sheet = activeSheet.value
   if (!sheet || !canFormatSelection.value) return false
   const action = fontFormatActionForCommand(commandId, params)
   if (!action) return false
-  const sparseReset = (action.kind === 'color' || action.kind === 'family' || action.kind === 'size') && action.value === null
-  if (!sparseReset && !checkDirectSelection()) return false
   const ranges = selectedModelRanges()
   const [column, row] = splitKey(selectedKey.value)
   const primary = { row: row - 1, col: column }
+  const value = params && typeof params === 'object' ? 'value' in params ? params.value : undefined : params
+  const input: SheetFontFormatCommandInput = { unitId: workbook.value.id, sheetId: sheet.id, ranges,
+    ...(action.kind === 'size-step' ? { primary } : {}), ...(value !== undefined ? { value } : {}) }
+  if (ranges.reduce((cells, range) => cells + sheetRangeArea(range), 0) > SHEET_RANGE_WORKER_THRESHOLD) {
+    const memoryId = colorMemoryId.value
+    const accepted = await runLargeFormatCommand(commandId, input, { operation: 'font', sheetId: sheet.id, ranges, action, primary })
+    if (accepted && activeSheetId.value === sheet.id && colorMemoryId.value === memoryId && action.kind === 'color' && action.value !== null) rememberColor(action.field, action.value)
+    return accepted
+  }
   let changed: boolean
   if (props.studio && workbook.value.id) {
     // Preserve enum values for font-weight/style commands; the action uses booleans internally.
-    const value = params && typeof params === 'object' ? 'value' in params ? params.value : undefined : params
-    const input: SheetFontFormatCommandInput = { unitId: workbook.value.id, sheetId: sheet.id, ranges,
-      ...(action.kind === 'size-step' ? { primary } : {}),
-      ...(value !== undefined ? { value } : {}) }
     changed = props.studio.executeCommandSync<SheetFontFormatCommandInput, boolean>(commandId, input)
     if (changed) {
       const model = props.studio.getWorkbookModel(workbook.value.id)
@@ -2667,18 +2912,21 @@ function runFontFormatCommand(commandId: string, params?: unknown): boolean {
   return true
 }
 
-function runLayoutFormatCommand(commandId: string, params?: unknown): boolean {
+async function runLayoutFormatCommand(commandId: string, params?: unknown): Promise<boolean> {
   const sheet = activeSheet.value
-  if (!sheet || !canFormatSelection.value || !checkDirectSelection()) return false
+  if (!sheet || !canFormatSelection.value) return false
   const action = layoutFormatActionForCommand(commandId, params)
   if (!action) return false
   const ranges = selectedModelRanges()
   const [column, row] = splitKey(selectedKey.value)
   const primary = { row: row - 1, col: column }
+  const input: SheetLayoutFormatCommandInput = { unitId: workbook.value.id, sheetId: sheet.id, ranges,
+    ...(action.kind === 'shrink' ? { primary } : {}),
+    ...('value' in action ? { value: commandId === 'sheet.command.set-wrap' && action.kind === 'wrap' ? action.value === 'wrap' : action.value } : {}) }
+  if (ranges.reduce((cells, range) => cells + sheetRangeArea(range), 0) > SHEET_RANGE_WORKER_THRESHOLD) {
+    return runLargeFormatCommand(commandId, input, { operation: 'layout', sheetId: sheet.id, ranges, action, primary })
+  }
   if (props.studio && workbook.value.id) {
-    const input: SheetLayoutFormatCommandInput = { unitId: workbook.value.id, sheetId: sheet.id, ranges,
-      ...(action.kind === 'shrink' ? { primary } : {}),
-      ...('value' in action ? { value: commandId === 'sheet.command.set-wrap' && action.kind === 'wrap' ? action.value === 'wrap' : action.value } : {}) }
     const changed = props.studio.executeCommandSync<SheetLayoutFormatCommandInput, boolean>(commandId, input)
     if (changed) {
       const model = props.studio.getWorkbookModel(workbook.value.id)
@@ -2691,14 +2939,16 @@ function runLayoutFormatCommand(commandId: string, params?: unknown): boolean {
   if (changed) commitHistory()
   return true
 }
-function runNumberFormatCommand(commandId: string, params?: unknown, ranges = selectedModelRanges()): boolean {
+async function runNumberFormatCommand(commandId: string, params?: unknown, ranges = selectedModelRanges()): Promise<boolean> {
   const sheet = activeSheet.value
-  if (!sheet || !canFormatSelection.value || !checkDirectSelection()) return false
+  if (!sheet || !canFormatSelection.value) return false
   const action = numberFormatActionForCommand(commandId, params, officeRegion.value)
   if (!action) return false
+  const input: SheetNumberFormatCommandInput = { unitId: workbook.value.id, sheetId: sheet.id, ranges,
+    ...(action.kind === 'set' ? { pattern: action.pattern } : action.kind === 'cells' ? { values: action.values } : {}) }
+  const count = action.kind === 'cells' ? action.values.length : ranges.reduce((cells, range) => cells + sheetRangeArea(range), 0)
+  if (count > SHEET_RANGE_WORKER_THRESHOLD) return runLargeFormatCommand(commandId, input, { operation: 'numberFormat', sheetId: sheet.id, ranges, action })
   if (props.studio && workbook.value.id) {
-    const input: SheetNumberFormatCommandInput = { unitId: workbook.value.id, sheetId: sheet.id, ranges,
-      ...(action.kind === 'set' ? { pattern: action.pattern } : action.kind === 'cells' ? { values: action.values } : {}) }
     const changed = executeSheetWorkbenchCommand<SheetNumberFormatCommandInput, boolean>(props.studio, commandId, input)
     if (changed) {
       const model = props.studio.getWorkbookModel(workbook.value.id)
@@ -2725,8 +2975,8 @@ function previewNumberFormat(pattern: string | undefined): void {
   numberFormatPreview.value = customNumberFormatOpen.value && canFormatSelection.value && pattern !== undefined
     ? { pattern, ranges: selectedRanges.value.map(range => ({ ...range })) } : undefined
 }
-function applyCustomNumberFormat(pattern: string, complete: (applied: boolean) => void): void {
-  try { complete(finishEdit() && runNumberFormatCommand(SHEET_NUMBER_FORMAT_COMMANDS.set, { pattern })) }
+async function applyCustomNumberFormat(pattern: string, complete: (applied: boolean) => void): Promise<void> {
+  try { complete(finishEdit() && await runNumberFormatCommand(SHEET_NUMBER_FORMAT_COMMANDS.set, { pattern })) }
   catch (error: unknown) {
     emit('notify', { type: 'error', message: error instanceof Error ? error.message : '数字格式操作失败。' })
     complete(false)
@@ -2736,14 +2986,66 @@ function resizeSheetSidebar(sizes: number[]): void {
   const size = sizes[1]
   if (sheetSidebarOpen.value && size !== undefined && Number.isFinite(size)) sheetSidebarWidth.value = Math.max(280, Math.min(800, size))
 }
-function runBorderFormatCommand(commandId: string, params?: unknown): boolean {
+async function runBorderFormatCommand(commandId: string, params?: unknown): Promise<boolean> {
   const sheet = activeSheet.value
   if (!sheet || !canFormatSelection.value) return false
   const ranges = selectedModelRanges()
   const input: SheetBorderFormatCommandInput = { ...sheetBorderFormatCommandInput(params), ranges,
     ...(commandId === SHEET_BORDER_FORMAT_COMMANDS.color || commandId === SHEET_BORDER_FORMAT_COMMANDS.style ? { activate: true } : {}) }
   const action = borderFormatActionForCommand(commandId, input, borderFormatState.value)
-  if (!action || action.apply && action.state.type !== 'none' && !checkDirectSelection()) return false
+  if (!action) return false
+  const host = captureSheetClipboardHost({ studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
+    range: () => ranges[0], region: () => officeRegion.value, active: () => workbenchActive.value, editing: () => Boolean(editingKey.value) }, `sheet-border-${ribbonEditorOwner}`)
+  const expanded = host ? expandSheetBorderRanges(ranges, host.sheet.mergedRanges) : ranges
+  if (action.apply && expanded.reduce((cells, range) => cells + sheetRangeArea(range), 0) > SHEET_RANGE_WORKER_THRESHOLD) {
+    if (!host) return false
+    const initialUser = userId.value, initialRegion = officeRegion.value, memoryId = colorMemoryId.value
+    const assertCurrent = () => { if (!host.current() || initialUser !== userId.value || initialRegion !== officeRegion.value) throw new ComputeError('COMPUTE_STALE_RESULT', '边框宿主或权限已更改') }
+    try {
+      if (host.studio) {
+        const accepted = await sheetRangeTask.run('设置边框', options => host.studio!.executeCommand<SheetBorderFormatCommandInput, boolean>(`${commandId}-async`,
+          { ...input, ...host.request, ...options, ranges }))
+        if (!host.sameTarget() || userId.value !== initialUser || officeRegion.value !== initialRegion) return accepted
+        const model = host.studio.getWorkbookModel(host.unitId), revision = host.studio.getWorkbookRevision(host.unitId)
+        borderFormatState.value = host.studio.getSheetBorderFormatState(host.unitId, host.sheetId)
+        if (model && revision === host.revision! + 1) {
+          const current = () => host.sameTarget() && host.studio!.getWorkbookModel(host.unitId) === model
+            && host.studio!.getWorkbookRevision(host.unitId) === revision && userId.value === initialUser && officeRegion.value === initialRegion
+          applyExternalWorkbook(toExcelWorkbookView(model))
+          if (current()) commitHistory({ prepared: true, syncSelection: false, current })
+        }
+        return accepted
+      }
+      const projected = expanded.reduce((cells, range) => cells + (Math.min(1_048_575, range.endRow + 1) - Math.max(0, range.startRow - 1) + 1)
+        * (Math.min(16_383, range.endCol + 1) - Math.max(0, range.startCol - 1) + 1), 0)
+      let preparedView: ExcelWorkbookView | undefined
+      const outcome = await sheetRangeTask.run('设置边框', async options => {
+        const outcome = await planSheetRangeInWorker(host.model, { operation: 'border', sheetId: host.sheetId, ranges, action },
+          { ...options, compute: sheetRangeTask.compute, revision: 0, userId: initialUser, region: initialRegion, assertCurrent,
+            visitedCells: projected * 2, maxNewCells: projected })
+        if (outcome.details.border?.changed) {
+          preparedView = await prepareAxisWorkbookView(toExcelWorkbookView(outcome.workbook), cloneModel(host.view))
+          if (options.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '边框操作已取消')
+          assertCurrent()
+        }
+        return outcome
+      })
+      assertCurrent()
+      if (outcome.details.border!.changed) {
+        const next = preparedView!
+        assertCurrent()
+        if (!host.view.id) delete next.id
+        applyExternalWorkbook(next)
+        const published = workbook.value, signature = JSON.stringify(published)
+        const current = () => host.sameTarget() && workbook.value === published && JSON.stringify(published) === signature
+        if (current()) commitHistory({ prepared: true, current })
+      }
+      if (host.sameTarget()) {
+        borderFormatState.value = { ...action.state }; standaloneBorderStates.value.set(`${memoryId}\0${host.sheetId}`, { ...action.state })
+      }
+      return action.apply
+    } catch (error) { if (error instanceof ComputeError && error.code === 'COMPUTE_CANCELLED') return false; throw error }
+  }
   let changed = false, accepted = action.apply
   if (props.studio && workbook.value.id) {
     input.unitId = workbook.value.id
@@ -2771,7 +3073,13 @@ function changeBorderOptions(value: SheetBorderOptions): void {
 }
 
 async function convertSelectedTextCells(): Promise<void> {
-  if (!activeSheet.value || !checkDirectSelection()) return
+  if (!activeSheet.value || !canFormatSelection.value) return
+  const ranges = selectedModelRanges()
+  if (props.studio || selectedCount.value > SHEET_RANGE_WORKER_THRESHOLD) {
+    await runLargeFormatCommand('sheet.command.text-to-number', { unitId: workbook.value.id, sheetId: activeSheetId.value, ranges },
+      { operation: 'textToNumber', sheetId: activeSheetId.value, ranges })
+    return
+  }
   const previous = workbook.value, candidate = cloneWorkbook(previous), sheet = candidate.sheets.find(sheet => sheet.id === activeSheetId.value)!,
     generation = standaloneInputGeneration, navigation = inputNavigationState()
   const keys = selectedExistingKeys()
@@ -2787,7 +3095,7 @@ async function convertSelectedTextCells(): Promise<void> {
   for (const key of keys) {
     const cell = sheet.cells[key]
     if (!cell) continue
-    const converted = convertTextToNumber(cell)
+    const converted = convertTextToNumber(cell, { date1904: sheet.date1904, region: officeRegion.value })
     if (!converted) continue
     sheet.cells[key] = converted
     changed = true
@@ -2908,11 +3216,24 @@ function openWorksheetProtection(id: string) {
   worksheetProtectionSheetId.value = id
 }
 
+function restoreProtectionFocus() {
+  const studio = props.studio, view = workbook.value, sheetId = activeSheetId.value, user = userId.value
+  const model = studio && view.id ? studio.getWorkbookModel(view.id) : undefined
+  void nextTick(() => {
+    if (workbenchActive.value && props.studio === studio && workbook.value === view && activeSheetId.value === sheetId
+      && userId.value === user && (!studio || view.id && !studio.isDisposed && studio.getWorkbookModel(view.id) === model)
+      && !editingKey.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !shapeUiOpen.value) spreadsheetCanvas.value?.focus()
+  })
+}
+
 function removeWorksheetProtection(id: string) {
-  if (!workbook.value.id || !props.studio) return
   try {
-    props.studio.executeCommandSync('sheet.command.delete-worksheet-protection', { unitId: workbook.value.id, sheetId: id })
+    const target = captureSheetProtectionUiHost({ studio: () => props.studio, workbookId: () => workbook.value.id ?? 'standalone-workbook',
+      sheetId: () => id, active: () => workbenchActive.value }, props.studio ? undefined : standaloneProtectionContext)
+    if (!target) return
+    if (!target.execute('sheet.command.delete-worksheet-protection', {})) return
     refreshWorksheetProtection()
+    if (target.sameTarget()) restoreProtectionFocus()
   } catch (reason) {
     emit('notify', { type: 'error', message: reason instanceof Error ? reason.message : '无法移除工作表保护。' })
   }
@@ -2923,8 +3244,8 @@ function refreshWorksheetProtection() {
   if (!id || !props.studio) return
   const model = props.studio.getWorkbookModel(id)
   if (!model) return
-  workbook.value = toExcelWorkbookView(model)
-  commitHistory()
+  applyExternalWorkbook(toExcelWorkbookView(model))
+  commitHistory({ prepared: true, syncSelection: false })
 }
 
 function setSheetTabColor(id: string, color: string, context: WorksheetLifecycleCommandInput = {}) {
@@ -3261,17 +3582,17 @@ function openPivotPanel() {
 }
 
 function openPivotChartPanel(params?: Record<string, unknown>): boolean {
-  const studio = props.studio, sheetId = activeSheet.value?.id, unitId = workbook.value.id
-  if (!studio || !sheetId || !unitId || params?.unitId && params.unitId !== unitId
+  const sheetId = activeSheet.value?.id, unitId = workbook.value.id ?? detachedFormulaDocumentId
+  if (!sheetId || params?.unitId && params.unitId !== unitId
     || params?.subUnitId && params.subUnitId !== sheetId || params?.sheetId && params.sheetId !== sheetId) return false
-  const model = studio.getWorkbookModel(unitId)
+  const model = readPivotTablePanelWorkbook(pivotPanelHost)
   if (!model) return false
   const requestedChartId = typeof params?.pivotChartId === 'string' ? params.pivotChartId : typeof params?.chartId === 'string' ? params.chartId : undefined
   const ref = selectedDrawingRefs.value.length === 1 ? selectedDrawingRefs.value[0] : undefined
   const selectedChart = model.charts?.find(chart => chart.id === (requestedChartId ?? (ref?.kind === 'chart' ? ref.id : undefined)) && chart.sheetId === sheetId && (chart.pivotTableId || chart.ownedPivot))
   if (requestedChartId && !selectedChart) return false
   const initialFieldId = typeof params?.fieldId === 'string' ? params.fieldId : undefined
-  if (initialFieldId && (!selectedChart || !FOffice.newAPI(studio).getWorkbook(unitId)?.getPivotChartById(selectedChart.id)?.getFieldSetting(initialFieldId))) return false
+  if (initialFieldId && (!selectedChart || !getPivotChartConfiguredField(model, selectedChart, initialFieldId))) return false
   const range = selectedRanges.value.length === 1 ? selectedRanges.value[0] : undefined
   const sourceRange = range ? { startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn } : undefined
   const pivotTableId = typeof params?.pivotTableId === 'string' ? params.pivotTableId : model.pivotTables?.find(pivot => {
@@ -3462,7 +3783,7 @@ async function executeRibbon(commandId: string, params?: unknown) {
   const crosshairOperation = commandId === 'sheet.operation.toggle-crosshair-highlight' || commandId === 'sheet.operation.set-crosshair-highlight-color'
   const newRangeProtectionRequested = commandId === 'sheet.operation.open-range-protection'
     && typeof params === 'object' && params !== null && 'mode' in params && params.mode === 'add'
-  if (newRangeProtectionRequested && !canQuickFormatSelection.value) return
+  if (newRangeProtectionRequested && !canCreateRangeProtection.value) return
   if (commandId === SHEET_TABLE_COMMANDS.openSelector && !canCreateTable.value) return
   if ((commandId === OPEN_SHEET_RANGE_THEME_OPERATION || commandId === SHEET_RANGE_THEME_COMMANDS.set
     || commandId === SHEET_RANGE_THEME_COMMANDS.remove) && !canStartRangeTheme.value) return
@@ -3473,6 +3794,7 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (resolveSheetClipboardCommand(commandId)) { await runClipboardCommand(commandId, params); return }
   if (SHEET_FILL_COMMAND_IDS.some(id => id === commandId)) { await runFillCommand(commandId, params); return }
   if (SHEET_FONT_FORMAT_COMMAND_IDS.includes(commandId) && runInlineFontFormatCommand(commandId, params)) return
+  if (commandId === 'sheet.command.set-range-subscript' || commandId === 'sheet.command.set-range-superscript') return
   if (commandId === 'sheet.operation.insert-hyperlink') { openHyperlinkDialog(); return }
   if (SHEET_CLEAR_COMMAND_IDS.includes(commandId) && !canQuickFormatSelection.value) return
   if (SHEET_MERGE_COMMAND_IDS.includes(commandId) && !canQuickFormatSelection.value) return
@@ -3501,12 +3823,12 @@ async function executeRibbon(commandId: string, params?: unknown) {
     },
     'sheet.command.set-number-format': () => {
       const ranges = selectedModelRanges()
-      runNumberFormatCommand(SHEET_NUMBER_FORMAT_COMMANDS.set, params, [ranges[activeSelectionIndex.value] ?? ranges.at(-1)!])
+      return runNumberFormatCommand(SHEET_NUMBER_FORMAT_COMMANDS.set, params, [ranges[activeSelectionIndex.value] ?? ranges.at(-1)!])
     },
-    'sheet.command.set-currency-format': () => { runNumberFormatCommand(SHEET_NUMBER_FORMAT_COMMANDS.currency) },
-    'sheet.command.set-percent-format': () => { runNumberFormatCommand(SHEET_NUMBER_FORMAT_COMMANDS.percent) },
-    'sheet.command.increase-decimals': () => { runNumberFormatCommand(SHEET_NUMBER_FORMAT_COMMANDS.increase) },
-    'sheet.command.decrease-decimals': () => { runNumberFormatCommand(SHEET_NUMBER_FORMAT_COMMANDS.decrease) },
+    'sheet.command.set-currency-format': () => runNumberFormatCommand(SHEET_NUMBER_FORMAT_COMMANDS.currency),
+    'sheet.command.set-percent-format': () => runNumberFormatCommand(SHEET_NUMBER_FORMAT_COMMANDS.percent),
+    'sheet.command.increase-decimals': () => runNumberFormatCommand(SHEET_NUMBER_FORMAT_COMMANDS.increase),
+    'sheet.command.decrease-decimals': () => runNumberFormatCommand(SHEET_NUMBER_FORMAT_COMMANDS.decrease),
     'sheet.command.text-to-number': convertSelectedTextCells,
     'sheet.command.toggle-auto-filter': () => runAutoFilterCommand('sheet.command.toggle-auto-filter'),
     'sheet.command.clear-filter': () => runAutoFilterCommand('sheet.command.clear-filter'),
@@ -3551,16 +3873,17 @@ async function executeRibbon(commandId: string, params?: unknown) {
         const sheet = workbook.value.sheets.find(candidate => candidate.id === params.sheetId)
         if (sheet) {
           activateSheet(sheet.id)
-          if ('range' in params && typeof params.range === 'string') validationPanelRange.value = params.range
-          else { const bounds = selectionBounds(selectedRanges.value); if (bounds) validationPanelRange.value = rangeNotation(bounds) }
+          protectionPanelRanges.value = 'range' in params && typeof params.range === 'string'
+            ? parseProtectionRanges(params.range, sheet.name) : selectedModelRanges()
+          protectionPanelRange.value = protectionPanelRanges.value.map(formatProtectionRange).join(', ')
           protectionStartNew.value = newRangeProtectionRequested
           protectionPanelOpen.value = true
         }
         return
       }
-      const bounds = selectionBounds(selectedRanges.value)
-      if (!bounds) return
-      validationPanelRange.value = rangeNotation(bounds)
+      protectionPanelRanges.value = selectedModelRanges()
+      if (!protectionPanelRanges.value.length) return
+      protectionPanelRange.value = protectionPanelRanges.value.map(formatProtectionRange).join(', ')
       protectionStartNew.value = newRangeProtectionRequested
       protectionPanelOpen.value = true
     },
@@ -3647,9 +3970,9 @@ async function executeRibbon(commandId: string, params?: unknown) {
     : SHEET_CELL_SHIFT_COMMAND_IDS.includes(commandId) ? () => runCellShiftCommand(commandId, params)
     : commandId === SHEET_RANGE_THEME_COMMANDS.set || commandId === SHEET_RANGE_THEME_COMMANDS.remove ? () => runRangeThemeCommand(commandId, params)
     : (SHEET_AXIS_VISIBILITY_COMMAND_IDS as readonly string[]).includes(commandId) ? () => runAxisVisibilityCommand(commandId, params)
-    : SHEET_FONT_FORMAT_COMMAND_IDS.includes(commandId) ? () => { runFontFormatCommand(commandId, params) }
-    : SHEET_LAYOUT_FORMAT_COMMAND_IDS.includes(commandId) ? () => { runLayoutFormatCommand(commandId, params) }
-      : SHEET_BORDER_FORMAT_COMMAND_IDS.includes(commandId) ? () => { runBorderFormatCommand(commandId, params) }
+    : SHEET_FONT_FORMAT_COMMAND_IDS.includes(commandId) ? () => runFontFormatCommand(commandId, params)
+    : SHEET_LAYOUT_FORMAT_COMMAND_IDS.includes(commandId) ? () => runLayoutFormatCommand(commandId, params)
+      : SHEET_BORDER_FORMAT_COMMAND_IDS.includes(commandId) ? () => runBorderFormatCommand(commandId, params)
         : SHEET_CLEAR_COMMAND_IDS.includes(commandId) ? async () => {
           if (await runClear(commandId, params) && clearModeForCommand(commandId) !== 'content' && !(props.studio && workbook.value.id)) clearPainterSession()
         } : SHEET_MERGE_COMMAND_IDS.includes(commandId) ? () => runMerge(commandId, params)
@@ -3799,6 +4122,11 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       @context-command="(_key, commandId, params) => executeSheetContextCommand(commandId, params)" @shortcut-panel="value => { shortcutPanelOpen = value }" @execute="executeRibbon" />
     <SheetFormulaBar v-if="chrome.header && !embeddedTab" ref="formulaInput" :address="selectedAddress" :value="formulaValue" :editing="Boolean(editingKey)" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :composing="editComposing" :error="nameError" @input-event="handleCellNativeInput" @format-command="executeRibbon" @format-keydown="handleInlineFormatHistoryKey" @begin="beginFormulaEdit" @confirm="finishFormulaEdit" @cancel="cancelFormulaEdit" @navigate="navigateToAddress" @focus-grid="nameError = ''; spreadsheetCanvas?.focus()" />
     <div v-if="sortBusy && !embeddedTab" class="sheet-find-panel" role="status"><span>{{ sortProgress }}</span><Button size="small" aria-label="取消排序" @click="cancelSort">取消</Button></div>
+    <div v-if="sheetRangeTaskState" class="sheet-find-panel" role="status" data-testid="sheet-range-task-progress">
+      <Spin size="small" /><span>{{ sheetRangeTaskState.label }}<template v-if="sheetRangeTaskState.total !== null"> {{ sheetRangeTaskState.processed }} / {{ sheetRangeTaskState.total }}</template></span>
+      <Progress :percent="sheetRangeTaskState.percent" :show-info="false" size="small" style="width: 180px" />
+      <Button size="small" aria-label="取消区域操作" @click="cancelSheetRangeTask">取消</Button>
+    </div>
     <Form v-if="searchOpen && !embeddedTab" layout="inline" class="sheet-find-panel" role="search" @submit.prevent @keydown.stop @keydown.esc="onSearchEscape">
       <div class="find-input-row">
         <Search :size="15" />
@@ -3845,14 +4173,14 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       <SplitterPanel class="sheet-canvas-stack" :min="0" :resizable="sheetSidebarOpen" :destroy-on-hidden="false">
     <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :read-only="contextReadOnly" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
       :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="sortFilterHostBlocked" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
-      :sheet="activeRenderSheet" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata" :selected-key="selectedKey" :selected-range="emptyCellSelection" :selected-ranges="selectedRanges" :active-range-index="activeSelectionIndex"
+      :sheet="activeRenderSheet" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata" :selected-key="selectedKey" :selected-range="emptyCellSelection" :selected-ranges="selectedRanges" :active-range-index="activeSelectionIndex"
       :editing-key="editingKey" :zoom="zoom" :current-user-id="studio?.currentUserId ?? 'local-user'" :workbook-id="workbook.id"
       :crosshair-highlight="{ enabled: crosshairEnabled, color: crosshairColor }"
       :watermark="effectiveWatermark"
       :print-pages="uiPrintGridOpen && uiPrintGridVisible ? uiPrintPages : undefined"
       :watermark-user="watermarkUser"
-      :workbook-revision="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.getWorkbookRevision(workbook.id) : undefined"
-      :workbook-history-generation="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.editor.history.captureSavepoint(workbook.id).generation : undefined"
+      :workbook-revision="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.getWorkbookRevision(workbook.id) : standaloneInputGeneration"
+      :workbook-history-generation="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.editor.history.captureSavepoint(workbook.id).generation : standaloneInputGeneration + 1"
       :can-format="canFormatSelection" :format-painter="formatPainterCanvas" :search-match-at="searchMatchAt" :number-format-preview="numberFormatPreview" :conditional-format-preview="conditionalFormattingPreview"
       :copy-range="clipboardCopyRange" :paste-options="clipboardPasteOptions" :fill-options="sheetFillOptions" :clipboard-capabilities="clipboardCapabilities"
       :paste-options-capabilities="clipboardPasteOptionsCapabilities"
@@ -3874,6 +4202,9 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       @slicer-level="({ slicerId, level, expectedRevision }) => updateSlicerPresentation(slicerId, { level }, expectedRevision)" @slicer-settings="openSlicerSettings" @slicer-connections="openSlicerConnections"
       @slicer-move="moveSlicer" @slicer-resize="resizeSlicer" @slicer-geometry="transformSlicer">
       <template #overlay="{ geometry, viewport, scrollHost, cancelGesture, focusGrid, hostPointer }">
+        <OfficeOleSheetOverlay v-if="studio && workbook.id && embeddedDrawingSheet && drawingScene" :studio="studio" :unit-id="workbook.id"
+          :sheet="embeddedDrawingSheet" :scene="drawingScene" :selected="selectedDrawingRefs" :geometry="geometry" :viewport="viewport"
+          :active="workbenchActive" :disabled="embeddingInteractionBlocked" @focus="focusGrid" @notify="message => drawingError = message" />
         <SpreadsheetEmbeddingOverlay v-if="studio && workbook.id && embeddedDrawingSheet && drawingScene" :studio="studio" :unit-id="workbook.id"
           :sheet="embeddedDrawingSheet" :scene="drawingScene" :geometry="geometry" :viewport="viewport" :user-id="userId"
           :active="workbenchActive" :disabled="embeddingInteractionBlocked" :expanded-shape-id="openEmbeddingShapeId" :selected="selectedDrawingRefs"
@@ -3970,19 +4301,19 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     <SheetMergeConfirmationDialog :request="mergeRequest" :error="mergeError" @confirm="confirmMerge" @cancel="cancelMerge" @closed="afterMergeClose" />
     <SheetMergeConfirmationDialog :request="painterRequest" :error="painterError" :disabled="Boolean(editingKey) || editComposing" @confirm="confirmPainter" @cancel="cancelPainterConfirmation" @closed="afterPainterClose" />
     <SheetFooter v-if="chrome.footer" :sheets="availableSheets" :sheet-order="workbook.sheets.map(sheet => sheet.id)" :workbook-id="workbook.id" :revision="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.getWorkbookRevision(workbook.id) : undefined" :history-generation="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.editor.history.captureSavepoint(workbook.id).generation : undefined" :active-sheet-id="activeSheetId" :embedded-tab="!!embeddedTab" :zoom="zoom" :statistics="selectedStatistics" :number-format="activeCell.rawNumberFormat ?? activeCell.numberFormat" @activate="activateSheet" @add="addSheet" @rename="renameSheet" @copy="copySheet" @tab-color="setSheetTabColor" @move="moveSheet" @protect-sheet="openWorksheetProtection" @unprotect-sheet="removeWorksheetProtection" @delete="deleteSheet" @hide="hideSheet" @show="showSheet" @update:zoom="zoom = $event" />
-    <PivotTablePanel v-if="pivotPanelOpen && activeSheet" v-model:open="pivotPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="pivotSource" />
+    <PivotTablePanel v-if="pivotPanelOpen && activeSheet" v-model:open="pivotPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="pivotSource" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" />
     <PivotChartPanel v-if="pivotChartContext" :key="pivotChartContext.key" :open="pivotChartPanelOpen" :studio="pivotChartContext.studio" :workbook-id="pivotChartContext.unitId" :sheet-id="pivotChartContext.sheetId"
-      :chart-id="pivotChartContext.chartId" :pivot-table-id="pivotChartContext.pivotTableId" :source-kind="pivotChartContext.sourceKind" :source-sheet-id="pivotChartContext.sourceSheetId" :source-range="pivotChartContext.sourceRange" :initial-field-id="pivotChartContext.initialFieldId"
+      :chart-id="pivotChartContext.chartId" :pivot-table-id="pivotChartContext.pivotTableId" :source-kind="pivotChartContext.sourceKind" :source-sheet-id="pivotChartContext.sourceSheetId" :source-range="pivotChartContext.sourceRange" :initial-field-id="pivotChartContext.initialFieldId" :active="workbenchActive" :standalone="pivotChartContext.standalone"
       @update:open="pivotChartContext.setOpen" @busy-change="pivotChartContext.setBusy" @owner-change="pivotChartContext.ownerChanged" @applied="pivotChartContext.applied" @closed="pivotChartContext.closed" />
-    <SlicerPanel v-if="slicerPanelOpen && activeSheet && studio && workbook.id" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="slicerSourceRange" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
+    <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerSourceRange" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
     <SheetDataPanel v-if="dataPanelOpen && activeSheet && studio && workbook.id" v-model:open="dataPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="dataPanelRange" :source-primary="dataPanelPrimary" :initial-column="dataPanelColumn" :table-id="dataPanelTableId" :initial-mode="dataPanelMode" :editable="dataPanelEditable" :request-sort-range="selectDataPanelSortRange" :assert-current="assertDataPanelCurrent" @changed="receiveDataPanelChange" />
     <ConditionalFormattingPanel v-if="conditionalFormattingContext && activeSheet" :key="conditionalFormattingContext.key" :open="conditionalFormattingOpen"
       :rules="conditionalFormattingContext.rules" :default-range="conditionalFormattingContext.defaultRange" :selection-range="selectedModelRanges().at(-1)"
       :initial-type="conditionalFormattingContext.initialType" :submit="conditionalFormattingContext.submit" :disabled="conditionalFormattingDisabled"
       :can-create="canCreateConditionalFormat" :can-edit-rule="conditionalFormattingContext.canEditRule" :can-apply-rules="conditionalFormattingContext.canApplyRules"
       @preview="conditionalFormattingContext.preview" @update:open="conditionalFormattingContext.setOpen" @closed="conditionalFormattingContext.closed" />
-    <SheetRangeProtectionPanel v-if="protectionPanelOpen && activeSheet && studio && workbook.id" v-model:open="protectionPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="validationPanelRange" :start-new="protectionStartNew" />
-    <SheetProtectionPanel v-if="worksheetProtectionSheetId && studio && workbook.id" :open="Boolean(worksheetProtectionSheetId)" :studio="studio" :workbook-id="workbook.id" :sheet-id="worksheetProtectionSheetId" :rule="workbook.sheets.find(sheet => sheet.id === worksheetProtectionSheetId)?.worksheetProtection" @update:open="open => { if (!open) worksheetProtectionSheetId = null }" @applied="refreshWorksheetProtection" />
+    <SheetRangeProtectionPanel v-if="protectionPanelOpen && activeSheet" v-model:open="protectionPanelOpen" :studio="studio" :workbook-id="workbook.id ?? 'standalone-workbook'" :sheet-id="activeSheet.id" :source-range="protectionPanelRange" :source-ranges="protectionPanelRanges" :start-new="protectionStartNew" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" :create-allowed="workbookProtectionPermissions.createProtect" :manage-allowed="workbookProtectionPermissions.manageProtect" @restore-focus="restoreProtectionFocus" />
+    <SheetProtectionPanel v-if="worksheetProtectionSheetId" :open="Boolean(worksheetProtectionSheetId)" :studio="studio" :workbook-id="workbook.id ?? 'standalone-workbook'" :sheet-id="worksheetProtectionSheetId" :rule="workbook.sheets.find(sheet => sheet.id === worksheetProtectionSheetId)?.worksheetProtection" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" @update:open="open => { if (!open) worksheetProtectionSheetId = null }" @applied="refreshWorksheetProtection" @restore-focus="restoreProtectionFocus" />
     <SheetOutlineActionDialog v-if="outlineActionRequest" :key="outlineActionRequest.key" :open="outlineActionOpen" :studio="outlineActionRequest.studio" :workbook-id="outlineActionRequest.workbookId" :sheet-id="outlineActionRequest.sheetId" :ranges="outlineActionRequest.ranges" :operation="outlineActionRequest.operation"
       @update:open="outlineActionRequest.setOpen" @changed="outlineActionRequest.changed" />
     <SheetOutlineSettingsDialog v-if="outlineSettingsRequest" :key="outlineSettingsRequest.key" :open="outlineSettingsOpen" :studio="outlineSettingsRequest.studio" :workbook-id="outlineSettingsRequest.workbookId" :sheet-id="outlineSettingsRequest.sheetId"

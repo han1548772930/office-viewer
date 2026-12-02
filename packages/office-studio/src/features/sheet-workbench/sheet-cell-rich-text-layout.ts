@@ -1,7 +1,7 @@
 import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
 import { sheetCellRichTextMatches } from './sheet-cell-rich-text-edit.ts'
 import { sheetCellRichTextRunView } from './sheet-cell-rich-text-style.ts'
-import { layoutSheetCellText, layoutSheetStackedText, sheetCellTextFont, sheetTextGraphemes,
+import { layoutSheetCellText, layoutSheetStackedText, sheetCellTextFont, sheetCellTextLineMetrics, sheetTextGraphemes,
   type SheetCellTextFont, type SheetCellTextFontOverrides, type SheetTextLine, type SheetTextMeasure } from './sheet-cell-text-layout.ts'
 
 export interface SheetRichTextFragment extends SheetCellTextFont {
@@ -21,6 +21,9 @@ export interface SheetRichTextLine extends SheetTextLine {
   top: number
   lineHeight: number
   fontSize: number
+  originFontSize: number
+  ascent: number
+  descent: number
 }
 export interface SheetRichTextColumn {
   glyphs: Array<SheetRichTextFragment & { top: number }>
@@ -46,7 +49,9 @@ export interface SheetCellRichTextLayoutOptions {
 /** Reuse the same source-aware grapheme/paragraph breaker for paint and axis measurements. */
 export function layoutSheetCellRichText(cell: ExcelCellView | undefined, text: string,
   options: SheetCellRichTextLayoutOptions): SheetCellRichTextLayout | undefined {
-  const runs = cell?.richText
+  // A scripted plain-text cell uses the same paint/input geometry without adding author runs.
+  const runs: readonly Record<string, unknown>[] | undefined = cell?.richText?.length ? cell.richText
+    : cell?.fontScript && cell.fontScript !== 'baseline' ? [{ text }] : undefined
   if (!cell || cell.formula || typeof cell.rawValue === 'number' || typeof cell.rawValue === 'boolean'
     || !runs?.length || !sheetCellRichTextMatches(runs, text)) return undefined
   const base = sheetCellTextFont(cell, options.zoom ?? 1, options.fontOverrides)
@@ -104,22 +109,22 @@ export function layoutSheetCellRichText(cell: ExcelCellView | undefined, text: s
   let top = 0
   const lines = plain.lines.map(line => {
     const pieces = fragments(line.start, line.end), fallback = at(line.start)
-    const lineHeight = pieces.length ? pieces.reduce((maximum, piece) => Math.max(maximum, piece.lineHeight), 0) : fallback.lineHeight
-    const fontSize = pieces.length ? pieces.reduce((maximum, piece) => Math.max(maximum, piece.fontSize), 0) : fallback.fontSize
-    const result: SheetRichTextLine = { ...line, fragments: pieces, lineHeight, fontSize, top }
-    top += lineHeight
+    const metrics = sheetCellTextLineMetrics(pieces, fallback)
+    const result: SheetRichTextLine = { ...line, fragments: pieces, ...metrics, top }
+    top += metrics.lineHeight
     return result
   })
   if (!options.stacked) return { lines, width: plain.width, height: top }
-  const stacked = layoutSheetStackedText(text, { height: options.height, lineHeight: base.fontSize, wrap: options.wrap,
+  const stacked = layoutSheetStackedText(text, { height: options.height, lineHeight: base.stackedAscent + base.stackedDescent, wrap: options.wrap,
     measure: value => finiteWidth(value, base.font), measureRange: rangeWidth,
-    glyphHeight: (start, end) => fragments(start, end).reduce((maximum, fragment) => Math.max(maximum, fragment.fontSize), at(start).fontSize) })
+    glyphHeight: (start, end) => fragments(start, end).reduce((maximum, fragment) => Math.max(maximum, fragment.stackedAscent + fragment.stackedDescent),
+      at(start).stackedAscent + at(start).stackedDescent) })
   const columns: SheetRichTextColumn[] = stacked.columns.map(column => {
     let glyphTop = 0
     const glyphs = column.glyphs.flatMap(glyph => {
       const piece = fragments(glyph.start, glyph.end)[0]
       if (!piece) return []
-      const result = { ...piece, top: glyphTop }; glyphTop += piece.fontSize
+      const result = { ...piece, top: glyphTop }; glyphTop += piece.stackedAscent + piece.stackedDescent
       return [result]
     })
     return { glyphs, width: column.width, height: column.height }

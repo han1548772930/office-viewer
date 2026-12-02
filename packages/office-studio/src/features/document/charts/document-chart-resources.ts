@@ -35,7 +35,7 @@ export function documentChartDataToValues(data: DocumentChartData): CellScalar[]
   return [[...valid.fields], ...valid.records.map(row => [...row])]
 }
 
-const styleKeys = ['type', 'title', 'subtitle', 'palette', 'options', 'legend', 'categoryField', 'valueFields', 'seriesToCategory', 'xAxis', 'yAxis'] as const
+const styleKeys = ['type', 'title', 'subtitle', 'theme', 'palette', 'options', 'legend', 'categoryField', 'valueFields', 'seriesToCategory', 'xAxis', 'yAxis'] as const
 function style(chart: DocumentDrawingChartDTO) { return Object.fromEntries(styleKeys.map(key => [key, chart[key]])) }
 /** Called for the complete document after a scoped host has been merged. Data
  * sharing counts chart resources, so two drawings of one chart are one user.

@@ -1,4 +1,4 @@
-import type { ChartModel, ChartSemanticOptions, ChartSeriesOptions } from '../../domain/model'
+import type { ChartLineOptions, ChartModel, ChartSemanticOptions, ChartSeriesOptions } from '../../domain/model'
 import { validateChartOptions } from './chart-option-validation'
 import { chartNamedSeriesStyle } from './chart-series-selector'
 import { isChartLinearGradient } from './chart-color'
@@ -17,7 +17,7 @@ export function mergeChartOptions(current: ChartSemanticOptions | undefined, pat
   if (patch === undefined) return cloneChartOptions(current)
   validateChartOptions(patch, { partial: true })
   const merged: ChartSemanticOptions = { ...cloneChartOptions(current), ...cloneOptionValue(patch) as ChartSemanticOptions }
-  for (const key of ['appearance', 'titleStyle', 'subtitleStyle', 'allSeriesStyle', 'axisPointer', 'rightYAxis', 'depthAxis', 'mapping', 'threeD', 'bar', 'area', 'pie', 'radar', 'bubble', 'funnel', 'relation', 'waterfall', 'pareto', 'histogram', 'boxplot', 'candlestick', 'heatmap', 'treemap', 'sunburst', 'gauge', 'chord', 'wordCloud', 'aggregation'] as const) {
+  for (const key of ['appearance', 'titleStyle', 'subtitleStyle', 'allSeriesStyle', 'axisPointer', 'rightYAxis', 'rightXAxis', 'depthAxis', 'mapping', 'threeD', 'bar', 'area', 'pie', 'radar', 'bubble', 'funnel', 'relation', 'waterfall', 'pareto', 'histogram', 'boxplot', 'candlestick', 'heatmap', 'treemap', 'sunburst', 'gauge', 'chord', 'wordCloud', 'aggregation'] as const) {
     if (current?.[key] && patch[key]) Object.assign(merged, { [key]: mergeOptionGroup(current[key], patch[key]) })
   }
   // A shape edit or reset clears the old switch. A legacy switch-only edit
@@ -61,11 +61,23 @@ export function chartSeriesStyle(chart: Pick<ChartModel, 'options'>, field: numb
     color: palette[index % palette.length],
     ...definedChartStyleFields(shared), ...definedChartStyleFields(specific), ...definedChartStyleFields(named),
     border: { ...definedChartStyleFields(shared?.border), ...definedChartStyleFields(specific?.border), ...definedChartStyleFields(named?.border) },
-    point: { ...definedChartStyleFields(shared?.point), ...definedChartStyleFields(specific?.point), ...definedChartStyleFields(named?.point) },
+    point: mergeChartPointStyles(shared?.point, specific?.point, named?.point),
     label: { ...definedChartStyleFields(shared?.label), ...definedChartStyleFields(specific?.label), ...definedChartStyleFields(named?.label) },
     dataPoints: mergeChartSeriesDataPoints(shared?.dataPoints, specific?.dataPoints, named?.dataPoints),
     waterfallStyles: mergeChartWaterfallStyles(shared?.waterfallStyles, specific?.waterfallStyles, named?.waterfallStyles),
   }
+}
+
+/** Mark outlines can inherit a series line, then override its width independently. */
+export function chartMarkerBorder(style: ChartSeriesOptions): ChartLineOptions | undefined {
+  if (!style.border && !style.point?.border) return undefined
+  return { ...definedChartStyleFields(style.border), ...definedChartStyleFields(style.point?.border) }
+}
+
+function mergeChartPointStyles(...styles: Array<ChartSeriesOptions['point']>): NonNullable<ChartSeriesOptions['point']> {
+  const result: NonNullable<ChartSeriesOptions['point']> = Object.assign({}, ...styles.map(definedChartStyleFields))
+  if (styles.some(style => style?.border !== undefined)) result.border = Object.assign({}, ...styles.map(style => definedChartStyleFields(style?.border)))
+  return result
 }
 
 function mergeChartWaterfallStyles(...groups: Array<ChartSeriesOptions['waterfallStyles']>): ChartSeriesOptions['waterfallStyles'] {
@@ -76,7 +88,7 @@ function mergeChartWaterfallStyles(...groups: Array<ChartSeriesOptions['waterfal
     const previous = result?.[target]
     ;(result ??= {})[target] = { ...definedChartStyleFields(previous), ...definedChartStyleFields(style),
       border: { ...definedChartStyleFields(previous?.border), ...definedChartStyleFields(style.border) },
-      point: { ...definedChartStyleFields(previous?.point), ...definedChartStyleFields(style.point) },
+      point: mergeChartPointStyles(previous?.point, style.point),
       label: { ...definedChartStyleFields(previous?.label), ...definedChartStyleFields(style.label) },
       dataPoints: mergeChartSeriesDataPoints(previous?.dataPoints, style.dataPoints) }
   }

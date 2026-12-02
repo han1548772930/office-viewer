@@ -1,8 +1,9 @@
-import { FOffice } from '../../api/facade'
-import type { OfficeStudio } from '../../api/office-studio'
+import { getSlicerCache, getSlicerConnections, getSlicerConnectionCandidates } from './slicer-connections.ts'
+import { canViewWorksheetProtection, canViewProtectedRanges } from '../sheet-protection/range-protection.ts'
+import { sheetDrawingRefAffectedRanges } from '../sheet-drawings/sheet-drawing-host.ts'
 import type { SheetSlicerConnections, SlicerConnectionCandidate } from '../../domain/model'
 import { canConfigurePanelSlicer, SlicerPanelError, type SlicerPanelTarget } from './slicer-panel-state'
-import { captureSlicerPanelOwner, slicerPanelOwnerContext, slicerPanelOwnerCurrent, type SlicerPanelOwner } from './slicer-panel-owner'
+import { captureSlicerPanelOwner, readSlicerPanelControl, slicerPanelOwnerContext, slicerPanelOwnerCurrent, type SlicerPanelOwner, type SlicerPanelHost } from './slicer-panel-owner'
 
 export interface SlicerConnectionOption extends SlicerConnectionCandidate { connected: boolean }
 export interface SlicerConnectionsPanelSnapshot {
@@ -38,35 +39,42 @@ export function selectedSlicerConnections(options: readonly SlicerConnectionOpti
   }
 }
 
-export async function readPanelSlicerConnections(studio: OfficeStudio, target: SlicerPanelTarget, slicerId: string): Promise<SlicerConnectionsPanelSnapshot> {
-  const owner = captureSlicerPanelOwner(studio, target), control = FOffice.newAPI(studio).getWorkbook(target.workbookId)?.getSheetBySheetId(target.sheetId)?.getSlicerControl(slicerId)
-  if (!control) throw new SlicerPanelError('SLICER_NOT_FOUND', '所选切片器已删除，请重新选择。')
-  const connections = control.getConnections(), cacheId = control.getCacheId()
-  if (!connections || !cacheId) throw new SlicerPanelError('UNSUPPORTED_CONNECTIONS', '表格切片器使用本表筛选；请选择透视表或透视图切片器。')
-  const candidates = await control.getConnectionCandidates()
-  if (!slicerPanelOwnerCurrent(owner) || control.getCacheId() !== cacheId) throw new SlicerPanelError('STALE_CONNECTION_SOURCE', '切片器来源或工作台已更改，请重新读取连接。')
-  const connected = new Set(slicerConnectionKeys(connections))
-  const available = new Set(candidates.map(slicerConnectionKey))
+export async function readPanelSlicerConnections(host: SlicerPanelHost, target: SlicerPanelTarget, slicerId: string): Promise<SlicerConnectionsPanelSnapshot> {
+  const owner = captureSlicerPanelOwner(host, target), { workbook, view } = readSlicerPanelControl(owner, slicerId)
+  const connections = getSlicerConnections(workbook, view), cacheId = getSlicerCache(workbook, view).id
+  if (!connections) throw new SlicerPanelError('UNSUPPORTED_CONNECTIONS', '表格切片器使用本表筛选；请选择透视表或透视图切片器。')
+  const candidates = getSlicerConnectionCandidates(workbook, view).filter(candidate => {
+    const sheet = workbook.sheets.find(sheet => sheet.id === candidate.subUnitId)
+    if (!sheet || !canViewWorksheetProtection(sheet, owner.userId)) return false
+    const report = candidate.kind === 'pivotTable' ? workbook.pivotTables?.find(report => report.id === candidate.id)
+      : workbook.charts?.find(chart => chart.id === candidate.id)?.ownedPivot
+    if (!report) return false
+    const ranges = candidate.kind === 'pivotTable' ? [report.outputRange ?? { startRow: report.anchor.row, endRow: report.anchor.row, startCol: report.anchor.col, endCol: report.anchor.col }]
+      : sheetDrawingRefAffectedRanges(workbook, sheet.id, [{ kind: 'chart', id: candidate.id }])
+    return canViewProtectedRanges(sheet, ranges, owner.userId)
+  })
+  const connected = new Set(slicerConnectionKeys(connections)), available = new Set(candidates.map(slicerConnectionKey))
   if ([...connected].some(key => !available.has(key))) throw new SlicerPanelError('UNAVAILABLE_CONNECTED_REPORT', '已有连接的报表不可访问或来源已失效，请恢复报表权限或来源后重新读取。')
-  return { owner, slicerId, cacheId,
-    connections: { pivotTables: connections.pivotTables.map(ref => ({ ...ref })), ownedPivotCharts: connections.ownedPivotCharts?.map(ref => ({ ...ref })) },
-    options: candidates.map(candidate => ({ ...candidate, connected: connected.has(slicerConnectionKey(candidate)) })),
-  }
+  owner.assertCurrent()
+  return { owner, slicerId, cacheId, connections: { pivotTables: connections.pivotTables.map(ref => ({ ...ref })),
+    ownedPivotCharts: connections.ownedPivotCharts?.map(ref => ({ ...ref })) },
+    options: candidates.map(candidate => ({ ...candidate, connected: connected.has(slicerConnectionKey(candidate)) })) }
 }
 
 export function slicerConnectionsPanelCurrent(snapshot: SlicerConnectionsPanelSnapshot, published = false): boolean {
   if (!slicerPanelOwnerCurrent(snapshot.owner, published)) return false
-  const { studio, target } = snapshot.owner
   try {
-    return FOffice.newAPI(studio).getWorkbook(target.workbookId)?.getSheetBySheetId(target.sheetId)?.getSlicerControl(snapshot.slicerId)?.getCacheId() === snapshot.cacheId
+    const workbook = snapshot.owner.getWorkbook(), view = workbook.slicers?.find(view => view.id === snapshot.slicerId && view.hostSheetId === snapshot.owner.sheetId)
+    return Boolean(view && getSlicerCache(workbook, view).id === snapshot.cacheId)
   } catch { return false }
 }
 
-export async function applyPanelSlicerConnections(snapshot: SlicerConnectionsPanelSnapshot, selectedKeys: readonly string[]): Promise<boolean> {
-  if (!slicerConnectionsPanelCurrent(snapshot)) throw new SlicerPanelError('STALE_CONNECTION_SOURCE', '连接列表已过期，请重新读取后再保存。')
-  const { studio, target } = snapshot.owner
-  if (!canConfigurePanelSlicer(studio, target, snapshot.slicerId)) return false
-  const control = FOffice.newAPI(studio).getWorkbook(target.workbookId)?.getSheetBySheetId(target.sheetId)?.getSlicerControl(snapshot.slicerId)
-  if (!control) throw new SlicerPanelError('SLICER_NOT_FOUND', '所选切片器已删除，请重新选择。')
-  return control.setConnections(selectedSlicerConnections(snapshot.options, selectedKeys), slicerPanelOwnerContext(snapshot.owner))
+export async function applyPanelSlicerConnections(snapshot: SlicerConnectionsPanelSnapshot, selectedKeys: readonly string[],
+  isCurrent: () => boolean = () => true): Promise<boolean> {
+  const current = () => isCurrent() && slicerConnectionsPanelCurrent(snapshot)
+  if (!current()) throw new SlicerPanelError('STALE_CONNECTION_SOURCE', '连接列表已过期，请重新读取后再保存。')
+  const { owner } = snapshot
+  if (!canConfigurePanelSlicer(owner.host, owner.target, snapshot.slicerId)) return false
+  return owner.execute({ id: 'sheet.command.set-slicer-connections', input: { ...slicerPanelOwnerContext(owner), unitId: owner.unitId,
+    hostSheetId: owner.sheetId, slicerId: snapshot.slicerId, connections: selectedSlicerConnections(snapshot.options, selectedKeys) } }, current)
 }

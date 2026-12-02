@@ -4,8 +4,10 @@ import { inferSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { SHEET_NUMBER_FORMATS } from './sheet-number-format.ts'
 import { clearSheetViewCellContent, clearSpreadsheetCellContent } from './sheet-clear-command.ts'
 import { assertFormulaSpillMerge } from './sheet-formula-spill-protection.ts'
-import { assertSheetCommandRanges, assertSheetRangesEditable, partitionSheetCommandCells, sheetRangesEqual, sheetRangesIntersect,
+import { assertSheetCommandRanges, assertSheetRangesEditable, partitionSheetCommandCells, sheetRangesIntersect,
+  iteratePartitionSheetCommandCells, iterateSheetCommandRangeIndex, sheetCommandRangeIndexIntersections,
   type SheetRangeCommandInput } from './sheet-range-command.ts'
+import { drainSheetRangePlan } from './sheet-range-execution.ts'
 
 export const SHEET_MERGE_COMMANDS = Object.freeze({
   merge: 'sheet.command.merge', all: 'sheet.command.merge-all', horizontal: 'sheet.command.merge-horizontal',
@@ -59,29 +61,42 @@ export function mergeActionForCommand(id: string, input?: SheetMergeCommandInput
   if (mode !== 'all' && mode !== 'vertical' && mode !== 'horizontal') throw new TypeError('合并方向无效。')
   return { kind: 'merge', mode, defaultMerge: params?.defaultMerge ?? false, isForceMerge: params?.isForceMerge ?? false }
 }
-function mergeRangesForMode(ranges: readonly CellRange[], mode: SheetMergeMode): CellRange[] {
+function* iterateMergeRangesForMode(ranges: readonly CellRange[], mode: SheetMergeMode): Generator<number, CellRange[]> {
   const result: CellRange[] = []
+  const seen = new Set<string>()
+  let work = 0
   for (const range of ranges) {
     if (mode === 'horizontal') {
       if (range.startCol === range.endCol) continue
-      for (let row = range.startRow; row <= range.endRow; row++) result.push({ ...range, startRow: row, endRow: row })
+      for (let row = range.startRow; row <= range.endRow; row++) {
+        result.push({ ...range, startRow: row, endRow: row })
+        if (++work % 512 === 0) yield work
+      }
     } else if (mode === 'vertical') {
       if (range.startRow === range.endRow) continue
-      for (let col = range.startCol; col <= range.endCol; col++) result.push({ ...range, startCol: col, endCol: col })
-    } else if (range.startRow !== range.endRow || range.startCol !== range.endCol) result.push({ ...range })
+      for (let col = range.startCol; col <= range.endCol; col++) {
+        result.push({ ...range, startCol: col, endCol: col })
+        if (++work % 512 === 0) yield work
+      }
+    } else if (range.startRow !== range.endRow || range.startCol !== range.endCol) {
+      result.push({ ...range }); if (++work % 512 === 0) yield work
+    }
   }
-  const seen = new Set<string>()
-  return result.filter(range => {
+  const unique: CellRange[] = []
+  for (const range of result) {
     const key = mergeRangeKey(range)
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
+    if (!seen.has(key)) { seen.add(key); unique.push(range) }
+    if (++work % 512 === 0) yield work
+  }
+  return unique
 }
 function mergeRangeKey(range: CellRange): string {
   return [range.startRow, range.startCol, range.endRow, range.endCol].join(':')
 }
 export function createSheetMergePlan(merges: readonly CellRange[], ranges: readonly CellRange[], action: SheetMergeAction): SheetMergePlan {
+  return drainSheetRangePlan(iterateSheetMergePlan(merges, ranges, action))
+}
+export function* iterateSheetMergePlan(merges: readonly CellRange[], ranges: readonly CellRange[], action: SheetMergeAction): Generator<number, SheetMergePlan> {
   assertSheetCommandRanges(ranges)
   assertSheetCommandRanges(merges)
   if (action.kind === 'unmerge') {
@@ -89,24 +104,44 @@ export function createSheetMergePlan(merges: readonly CellRange[], ranges: reado
     const removedSet = new Set(removed)
     return { added: [], removed, next: merges.filter(merge => !removedSet.has(merge)).map(merge => ({ ...merge })), permissionRanges: [...ranges, ...removed] }
   }
-  // Check input rectangles before splitting into potentially many independent row/column merges.
-  for (let index = 0; index < ranges.length; index++) {
-    if (ranges.slice(0, index).some(previous => !sheetRangesEqual(previous, ranges[index]!) && sheetRangesIntersect(previous, ranges[index]!))) {
-      throw new RangeError('多个合并区域不能交叉。')
-    }
+  // Exact repeats remain a no-op. The disjoint index detects intersecting rectangles
+  // before row/column expansion, without a quadratic scan of merge tiles.
+  const unique: CellRange[] = [], keys = new Set<string>()
+  let work = 0
+  for (const range of ranges) {
+    const key = mergeRangeKey(range)
+    if (!keys.has(key)) { keys.add(key); unique.push(range) }
+    if (++work % 512 === 0) yield work
   }
-  const scopes = ranges.filter(range => action.mode === 'horizontal' ? range.startCol !== range.endCol
+  let root
+  try { root = yield* iterateSheetCommandRangeIndex(unique) }
+  catch (error) {
+    if (error instanceof RangeError && error.message === '合并区域不能交叉。') throw new RangeError('多个合并区域不能交叉。')
+    throw error
+  }
+  // A crossing rectangle can intersect a rectangle below/above its center.
+  // Query every unique scope so those cross-level overlaps are rejected too.
+  for (let index = 0; index < unique.length; index++) {
+    for (const other of sheetCommandRangeIndexIntersections(root, unique[index]!)) if (other !== index) throw new RangeError('多个合并区域不能交叉。')
+    if (++work % 512 === 0) yield work
+  }
+  const scopes = unique.filter(range => action.mode === 'horizontal' ? range.startCol !== range.endCol
     : action.mode === 'vertical' ? range.startRow !== range.endRow : range.startRow !== range.endRow || range.startCol !== range.endCol)
-  const candidates = mergeRangesForMode(scopes, action.mode)
-  const removed = merges.filter(merge => scopes.some(range => sheetRangesIntersect(range, merge)))
+  const candidates = yield* iterateMergeRangesForMode(scopes, action.mode)
+  const scopeKeys = new Set(scopes.map(mergeRangeKey)), removed: CellRange[] = []
+  for (const merge of merges) {
+    for (const index of sheetCommandRangeIndexIntersections(root, merge)) if (scopeKeys.has(mergeRangeKey(unique[index]!))) { removed.push(merge); break }
+    if (++work % 512 === 0) yield work
+  }
   if (removed.length && !action.isForceMerge) throw new RangeError('所选区域与现有合并单元格重叠。')
   // A repeated toolbar merge is a no-op, while the Facade's strict overlap check remains above.
   const existingKeys = new Set(merges.map(mergeRangeKey)), candidateKeys = new Set(candidates.map(mergeRangeKey))
-  const added = candidates.filter(range => !existingKeys.has(mergeRangeKey(range)))
-  const replacements = removed.filter(merge => !candidateKeys.has(mergeRangeKey(merge)))
+  const added: CellRange[] = [], replacements: CellRange[] = [], next: CellRange[] = []
+  for (const range of candidates) { if (!existingKeys.has(mergeRangeKey(range))) added.push(range); if (++work % 512 === 0) yield work }
+  for (const merge of removed) { if (!candidateKeys.has(mergeRangeKey(merge))) replacements.push(merge); if (++work % 512 === 0) yield work }
   const replacementSet = new Set(replacements)
-  const next = merges.filter(merge => !replacementSet.has(merge)).map(merge => ({ ...merge }))
-  next.push(...added)
+  for (const merge of merges) { if (!replacementSet.has(merge)) next.push({ ...merge }); if (++work % 512 === 0) yield work }
+  for (const range of added) { next.push(range); if (++work % 512 === 0) yield work }
   return { added, removed: replacements, next, permissionRanges: [...ranges, ...removed] }
 }
 
@@ -203,12 +238,30 @@ function viewMergeRanges(sheet: ExcelSheetView): CellRange[] {
 export function applySheetMergeCommand(
   sheet: SpreadsheetSheet, ranges: readonly CellRange[], action: SheetMergeAction, userId = 'local-user',
 ): SheetMergeResult {
-  const plan = createSheetMergePlan(sheet.mergedRanges, ranges, action)
+  return drainSheetRangePlan(iterateApplySheetMergePlan(sheet, createSheetMergePlan(sheet.mergedRanges, ranges, action), action, userId))
+}
+/** A prepared painter plan is reused for preview and apply; sparse member scans yield. */
+export function* iterateApplySheetMergePlan(sheet: SpreadsheetSheet, plan: SheetMergePlan, action: SheetMergeAction,
+  userId = 'local-user', preview = false): Generator<number, SheetMergeResult> {
   assertSheetRangesEditable(sheet, plan.permissionRanges, userId)
   if (action.kind === 'merge') assertFormulaSpillMerge(sheet, plan.added)
-  const groups = partitionSheetCommandCells(plan.added, Object.values(sheet.cells).map(cell => ({ row: cell.row, col: cell.col, cell })))
-  const result = resultForPlan(plan, action, groups, modelHasContent)
-  if (result.requiresConfirmation || !plan.added.length && !plan.removed.length) return result
+  const source: Array<{ row: number; col: number; cell: SpreadsheetCell }> = []
+  let work = 0
+  for (const key in sheet.cells) if (Object.hasOwn(sheet.cells, key)) {
+    const cell = sheet.cells[key]!
+    source.push({ row: cell.row, col: cell.col, cell })
+    if (++work % 512 === 0) yield work
+  }
+  const groups = yield* iteratePartitionSheetCommandCells(plan.added, source)
+  let discardedContentCount = 0
+  for (const group of groups) {
+    let content = 0
+    for (const member of group) { content += Number(modelHasContent(member.cell)); if (++work % 512 === 0) yield work }
+    discardedContentCount += Math.max(0, content - 1)
+  }
+  const result: SheetMergeResult = { changed: false, discardedContentCount, requiresConfirmation: action.kind === 'merge' && !action.defaultMerge && discardedContentCount > 0,
+    added: plan.added, removed: plan.removed }
+  if (preview || result.requiresConfirmation || !plan.added.length && !plan.removed.length) return result
   if (action.kind === 'unmerge') restoreUnmergedModelStyles(sheet, plan.removed)
   else for (const [index, range] of plan.added.entries()) {
     const members = groups[index]!
@@ -220,7 +273,9 @@ export function applySheetMergeCommand(
     for (const position of members) {
       if (position.row === range.startRow && position.col === range.startCol) continue
       sheet.cells[position.row + ':' + position.col] = clearSpreadsheetCellContent(position.cell)
+      if (++work % 512 === 0) yield work
     }
+    if (++work % 512 === 0) yield work
   }
   sheet.mergedRanges = plan.next
   for (const range of plan.added) { sheet.rowCount = Math.max(sheet.rowCount ?? 0, range.endRow + 1); sheet.columnCount = Math.max(sheet.columnCount ?? 0, range.endCol + 1) }
@@ -271,9 +326,5 @@ export function applySheetViewMergeCommand(
 export function previewSheetMergeCommand(
   sheet: SpreadsheetSheet, ranges: readonly CellRange[], action: SheetMergeAction, userId = 'local-user',
 ): SheetMergeResult {
-  const plan = createSheetMergePlan(sheet.mergedRanges, ranges, action)
-  assertSheetRangesEditable(sheet, plan.permissionRanges, userId)
-  if (action.kind === 'merge') assertFormulaSpillMerge(sheet, plan.added)
-  const groups = partitionSheetCommandCells(plan.added, Object.values(sheet.cells).map(cell => ({ row: cell.row, col: cell.col, cell })))
-  return resultForPlan(plan, action, groups, modelHasContent)
+  return drainSheetRangePlan(iterateApplySheetMergePlan(sheet, createSheetMergePlan(sheet.mergedRanges, ranges, action), action, userId, true))
 }

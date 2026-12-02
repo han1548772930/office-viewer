@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Form, FormItem, InputNumber, Modal, Select } from 'antdv-next'
-import type { DocumentWatermarkModel, DocumentWatermarkRule, DocumentWatermarkScope } from '../../domain/document-watermark'
+import type { DocumentWatermarkModel, DocumentWatermarkPlacement, DocumentWatermarkRule, DocumentWatermarkScope } from '../../domain/document-watermark'
 import type { SheetWatermarkModel } from '../../domain/sheet-watermark'
 import type { SheetImageResource } from '../../domain/sheet-images'
 import { documentId } from '../../features/document/model/document-model'
@@ -11,6 +11,7 @@ import { prepareSheetImageFiles } from '../../features/sheet-images/sheet-image-
 import type { SheetWatermarkEditorRequest } from '../spreadsheet/use-sheet-watermark'
 import SheetWatermarkDialog from '../spreadsheet/SheetWatermarkDialog.vue'
 import type { DocumentWatermarkDialogRequest } from './document-watermark-dialog-types'
+import DocumentWatermarkPlacementFields from './DocumentWatermarkPlacementFields.vue'
 
 const props = defineProps<{ request: DocumentWatermarkDialogRequest | null; busy: boolean; error: string; readonlyReason: string }>()
 const emit = defineEmits<{ apply: [value: DocumentWatermarkModel]; cancel: []; closed: [] }>()
@@ -59,6 +60,17 @@ function setSection(value: unknown) {
   if (typeof value === 'string' && props.request?.sections.some(section => section.id === value)) updateRule({ scope: { kind: 'section', sectionId: value } })
 }
 function setLayer(value: unknown) { if (value === 'behindText' || value === 'inFrontOfText') updateRule({ layer: value }) }
+function setHeaderStories(value: unknown) {
+  if (disabled.value || !selected.value || !Array.isArray(value)) return
+  if (value.some(story => story !== 'header' && story !== 'firstPageHeader' && story !== 'evenPageHeader')) return
+  const stories = value.filter((story): story is 'header' | 'firstPageHeader' | 'evenPageHeader' =>
+    story === 'header' || story === 'firstPageHeader' || story === 'evenPageHeader')
+  draft.value = { version: 1, rules: draft.value.rules.map(rule => {
+    if (rule.id !== selectedId.value) return rule
+    const { headerStories: _previous, ...current } = rule
+    return stories.length ? { ...current, headerStories: [...new Set(stories)] } : current
+  }) }
+}
 function pageRange(edge: 'startPage' | 'endPage', value: unknown) {
   if (typeof value === 'number' && selected.value?.scope.kind === 'pages') updateRule({ scope: { ...selected.value.scope, [edge]: value } })
 }
@@ -69,7 +81,37 @@ function editContent() {
 }
 function contentConfirmed(value: SheetWatermarkModel) {
   if (disabled.value || !contentRequest.value || contentOwner.value !== selected.value?.id) return
-  updateRule({ watermark: value }); cancelContent()
+  const placement = selected.value.placement, profile = value.type === 'image' ? value.config.image! : value.type === 'text' ? value.config.text! : value.config.userInfo!
+  const richText = value.type === 'text' ? value.config.text?.richText : undefined
+  const width = value.type === 'image' ? value.config.image!.width : richText?.width ?? ('fitWidth' in profile ? profile.fitWidth : undefined) ?? placement?.width
+  const height = value.type === 'image' ? value.config.image!.maintainAspectRatio ? value.config.image!.width / value.config.image!.originRatio : value.config.image!.height
+    : richText?.height ?? ('fitHeight' in profile ? profile.fitHeight : undefined) ?? placement?.height
+  updateRule({ watermark: value, ...(placement && width !== undefined && height !== undefined ? { placement: { ...placement, width, height } } : {}) }); cancelContent()
+}
+function placementChanged(value: DocumentWatermarkPlacement | undefined) {
+  if (!selected.value || disabled.value) return
+  const rule = selected.value, watermark = rule.watermark
+  const profile = watermark.type === 'image' ? watermark.config.image! : watermark.type === 'text' ? watermark.config.text! : watermark.config.userInfo!
+  const richText = watermark.type === 'text' ? watermark.config.text?.richText : undefined
+  let nextWatermark = watermark
+  if (value && richText && watermark.type === 'text') {
+    const { fitWidth: _width, fitHeight: _height, ...text } = watermark.config.text!
+    nextWatermark = { ...watermark, config: { ...watermark.config, text: { ...text, richText: { ...richText, width: value.width, height: value.height } } } }
+  } else if (value) nextWatermark = { ...watermark, config: { ...watermark.config, [watermark.type]: { ...profile,
+    ...(watermark.type === 'image' ? { width: value.width, height: value.height, maintainAspectRatio: false } : { fitWidth: value.width, fitHeight: value.height }) } } }
+  updateRule({ placement: value, watermark: nextWatermark })
+}
+function detachPlacement() {
+  if (!selected.value?.placement || disabled.value) return
+  const rule = selected.value, profile = rule.watermark.type === 'image' ? rule.watermark.config.image! : rule.watermark.type === 'text' ? rule.watermark.config.text! : rule.watermark.config.userInfo!
+  try {
+    const original = props.request?.watermark.rules.find(candidate => candidate.id === rule.id)
+    const coordinate = props.request?.resolvePosition?.(rule)
+      ?? (JSON.stringify(original?.placement) === JSON.stringify(rule.placement) ? props.request?.resolvedPositions?.[rule.id] : undefined)
+    if (!coordinate) throw new Error('当前页尚未完成来源布局，无法固定水印坐标。')
+    updateRule({ placement: undefined, watermark: { ...rule.watermark, config: { ...rule.watermark.config,
+      [rule.watermark.type]: { ...profile, x: coordinate.x, y: coordinate.y } } } }); draftError.value = ''
+  } catch (reason) { draftError.value = reason instanceof Error ? reason.message : '无法读取当前水印位置。' }
 }
 async function prepareImage(files: File[]) {
   if (disabled.value || !contentRequest.value) return
@@ -108,6 +150,9 @@ watch(disabled, value => { if (value) { imageController?.abort(); imageControlle
           <FormItem label="结束物理页"><InputNumber :value="selected.scope.endPage" :min="1" :max="40000" :precision="0" aria-label="水印结束物理页" @change="pageRange('endPage', $event)" /></FormItem>
         </div>
         <FormItem label="层级"><Select :value="selected.layer" aria-label="作者水印层级" :options="[{ value: 'behindText', label: '文字下方' }, { value: 'inFrontOfText', label: '文字上方' }]" @update:value="setLayer" /></FormItem>
+        <DocumentWatermarkPlacementFields :rule="selected" :request="request" :disabled="disabled" @change="placementChanged" @detach="detachPlacement" />
+        <FormItem label="页眉类型"><Select mode="multiple" :value="selected.headerStories ?? []" allow-clear placeholder="全部页面（包括空白页）" aria-label="水印页眉类型"
+          :options="[{ value: 'header', label: '普通页眉' }, { value: 'firstPageHeader', label: '首页页眉' }, { value: 'evenPageHeader', label: '偶数页页眉' }]" @update:value="setHeaderStories" /></FormItem>
         <FormItem label="内容与样式"><Button :disabled="busy" @click="editContent">{{ readonlyReason ? '查看水印内容' : '编辑水印内容' }}</Button></FormItem>
       </template>
       <Alert v-else type="info" title="当前没有作者水印。新增水印后可设置内容、范围和层级。" show-icon />

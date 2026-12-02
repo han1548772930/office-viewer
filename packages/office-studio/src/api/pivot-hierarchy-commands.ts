@@ -1,5 +1,5 @@
 import type { OfficeStudio } from './office-studio.ts'
-import { cloneModel } from '../domain/serialization.ts'
+import { clonePivotCommandInput } from './pivot-command-runtime.ts'
 import type { PivotTableModel, WorkbookModel } from '../domain/model.ts'
 import { setPivotCategoryLevel, setPivotCollapse, stepPivotCategoryLevel } from '../features/pivot/services/pivot-engine.ts'
 import type { PivotChartReportEdit } from '../features/pivot/services/pivot-chart-engine.ts'
@@ -19,17 +19,17 @@ function chartEdit(studio: OfficeStudio, raw: PivotChartHierarchyTarget, edit: P
 
 export function registerPivotHierarchyCommands(studio: OfficeStudio): void {
   studio.registerCommand<PivotReportHierarchyTarget & { fieldId: string; collapse: boolean; item?: string }, boolean>(PIVOT_HIERARCHY_COMMANDS.setCollapse, raw => {
-    const input = cloneModel(raw)
+    const input = clonePivotCommandInput(raw)
     return studio.commitPivotChange(input.unitId, input.pivotTableId, undefined, PIVOT_HIERARCHY_COMMANDS.setCollapse, '设置透视层级展开折叠',
       workbook => setPivotCollapse(workbook, requireReport(workbook, input.pivotTableId), input.fieldId, input.collapse, input.item), input, input.hostSheetId)
   })
   studio.registerCommand<PivotReportHierarchyTarget & { fieldId: string }, boolean>(PIVOT_HIERARCHY_COMMANDS.setCategoryLevel, raw => {
-    const input = cloneModel(raw)
+    const input = clonePivotCommandInput(raw)
     return studio.commitPivotChange(input.unitId, input.pivotTableId, undefined, PIVOT_HIERARCHY_COMMANDS.setCategoryLevel, '设置透视类别层级',
       workbook => setPivotCategoryLevel(workbook, requireReport(workbook, input.pivotTableId), input.fieldId), input, input.hostSheetId)
   })
   studio.registerCommand<PivotReportHierarchyTarget & { direction: 'expand' | 'collapse' }, boolean>(PIVOT_HIERARCHY_COMMANDS.stepCategoryLevel, raw => {
-    const input = cloneModel(raw)
+    const input = clonePivotCommandInput(raw)
     return studio.commitPivotChange(input.unitId, input.pivotTableId, undefined, PIVOT_HIERARCHY_COMMANDS.stepCategoryLevel, '切换透视类别层级',
       workbook => { stepPivotCategoryLevel(workbook, requireReport(workbook, input.pivotTableId), input.direction) }, input, input.hostSheetId)
   })
@@ -41,7 +41,7 @@ export function registerPivotHierarchyCommands(studio: OfficeStudio): void {
     chartEdit(studio, input, { type: 'stepCategoryLevel', direction: input.direction }, PIVOT_HIERARCHY_COMMANDS.chartStepCategoryLevel), { asynchronous: true })
   for (const [commandId, collapse] of [[PIVOT_HIERARCHY_COMMANDS.chartExpandItem, false], [PIVOT_HIERARCHY_COMMANDS.chartCollapseItem, true]] as const) {
     studio.registerCommand<(PivotChartHierarchyTarget & { fieldId: string; item: string }) | undefined, Promise<boolean>>(commandId, async raw => {
-      const input = raw === undefined ? getPivotChartAxisSelection(studio) : cloneModel(raw)
+      const input = raw === undefined ? getPivotChartAxisSelection(studio) : clonePivotCommandInput(raw)
       if (!input) return false
       return chartEdit(studio, input, { type: 'setCollapse', fieldId: input.fieldId, item: input.item, collapse }, commandId)
     }, { asynchronous: true })

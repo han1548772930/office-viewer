@@ -12,10 +12,11 @@ import OfficeServerPermissions from './OfficeServerPermissions.vue'
 import OfficeServerEmbeddings from './OfficeServerEmbeddings.vue'
 import OfficeServerThreads from './OfficeServerThreads.vue'
 
-const props = defineProps<{ open: boolean; studio: OfficeStudio; unitId: string }>()
-const emit = defineEmits<{ 'update:open': [value: boolean] }>()
+const props = defineProps<{ open: boolean; studio: OfficeStudio; unitId: string; requestedUnitId?: string; requestedUnitType?: 1 | 2 }>()
+const emit = defineEmits<{ 'update:open': [value: boolean]; connection: [plugin: OfficeServerPlugin | undefined] }>()
 const { token } = theme.useToken()
 const form = reactive({ baseUrl: 'http://127.0.0.1:8790', token: '', mode: 'create', remoteUnitId: '', resetHistory: false })
+try { form.baseUrl = localStorage.getItem('officeStudio.serviceEndpoint') || form.baseUrl } catch { /* Storage is optional. */ }
 const plugin = shallowRef<OfficeServerPlugin>()
 const busy = ref(false), error = ref(''), comparisonRevision = ref<number>()
 const restoreTarget = shallowRef<{ plugin: OfficeServerPlugin; owner: SyncUnitSession; unitId: string; revision: number }>()
@@ -87,14 +88,19 @@ async function connect(): Promise<void> {
     if (props.studio.needsServerIdentity) await current.signIn()
     if (form.mode === 'open') await current.open(unitId, { resetLocalHistory: form.resetHistory })
     else await current.connect(unitId, { create: form.mode === 'create', keepLocal: form.mode === 'merge', resetLocalHistory: form.resetHistory })
+    const model = props.studio.getWorkbookModel(unitId) ?? props.studio.getDocumentModel(unitId)
+    if (props.requestedUnitId === unitId && props.requestedUnitType !== undefined
+      && model?.kind !== (props.requestedUnitType === 1 ? 'document' : 'workbook')) throw new Error('共享文档的实际类型与打开链接不一致。')
     form.token = ''; await current.refresh(unitId)
+    try { localStorage.setItem('officeStudio.serviceEndpoint', form.baseUrl) } catch { /* Opening a Unit never requires browser storage. */ }
+    emit('connection', current)
   } catch (reason) {
     if (!current.session(unitId) && !Object.keys(current.state.connections).some(id => current?.session(id))) { current.dispose(); plugin.value = undefined }
     throw reason
   }
 }
 function disconnect(): void { historyTarget.value = undefined; clearTimeout(refreshTimer); plugin.value?.disconnect(props.unitId) }
-function disconnectAll(): void { historyTarget.value = undefined; clearTimeout(refreshTimer); plugin.value?.dispose(); plugin.value = undefined; form.token = '' }
+function disconnectAll(): void { historyTarget.value = undefined; clearTimeout(refreshTimer); plugin.value?.dispose(); plugin.value = undefined; form.token = ''; emit('connection', undefined) }
 async function replacePermissions(unitId: string, generation: number, grants: OfficeServerGrant[]): Promise<void> {
   const current = plugin.value
   if (!current || unitId !== props.unitId) throw new Error('共享权限的文档已切换。')
@@ -174,6 +180,9 @@ watch(() => [props.open, props.unitId] as const, () => {
   restoreTarget.value = undefined; historyTarget.value = undefined; versionPage.value = 1; conflictChoice.value = undefined; comparisonRevision.value = undefined; clearTimeout(refreshTimer)
   if (props.open && plugin.value?.session(props.unitId)) void run(refresh)
 })
+watch(() => props.requestedUnitId, id => {
+  if (id && !busy.value) { form.mode = 'open'; form.remoteUnitId = id }
+}, { immediate: true })
 watch(() => policy.value?.capabilities.view, allowed => { if (allowed === false) historyTarget.value = undefined })
 watch(() => policy.value?.capabilities.restore, allowed => { if (allowed === false) restoreTarget.value = undefined })
 watch(() => versions.value.length, count => { versionPage.value = Math.min(versionPage.value, Math.max(1, Math.ceil(count / 10))) })
@@ -277,7 +286,7 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
     <Divider v-if="plugin" /><Button v-if="plugin" :disabled="busy" @click="disconnectAll">退出服务连接</Button>
     <Modal :open="!!restoreTarget" title="恢复历史版本" ok-text="恢复" cancel-text="取消" :confirm-loading="busy" @ok="run(restore)" @cancel="restoreTarget = undefined"><p>将版本 {{ restoreTarget?.revision }} 的内容保存为新版本，现有版本记录会保留。</p></Modal>
     <Modal :open="!!conflictChoice" title="处理同步冲突" ok-text="应用" cancel-text="取消" :confirm-loading="busy" @ok="run(resolveConflict)" @cancel="conflictChoice = undefined"><p>{{ conflictChoice === 'remote' ? '采用当前服务端版本。本地内容和未确认事务会先保存在离线恢复记录中。' : '以当前工作台内容生成新的合并事务，服务端版本记录会保留。本地内容和原事务会先保存为恢复记录。' }}</p></Modal>
-    <OfficeHistoryViewer v-if="historyTarget" :open="true" :client="historyTarget.plugin.client" :unit-id="historyTarget.unitId" :source-revision="historyTarget.sourceRevision"
+    <OfficeHistoryViewer v-if="historyTarget" :open="true" :studio="studio" :client="historyTarget.plugin.client" :unit-id="historyTarget.unitId" :source-revision="historyTarget.sourceRevision"
       :from-revision="historyTarget.fromRevision" :job-id="historyTarget.jobId" :versions="versions" :owner="historyTarget.owner" :current="historyCurrent"
       :user-id="studio.currentUserId" :permission-admin-user-id="studio.permissionAdminUserId" :can-copy="policy?.capabilities.copy === true" :locale="studio.regionalSettings.locale.value"
       :history-has-more="historyHasMore" :history-loading="historyLoading" :load-more-history="loadMoreHistory"

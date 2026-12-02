@@ -68,9 +68,9 @@ export function officeEmbedRuntimeFor(studio: OfficeStudio): OfficeEmbedRuntime 
   return runtime
 }
 export function captureOfficeEmbedSnapshot<T extends OfficeEmbedHostModel>(studio: OfficeStudio, model: T,
-  purpose: OfficeEmbedSnapshotPurpose = 'snapshot', selectedEmbedIds?: ReadonlySet<string>): OfficeEmbedSnapshotCapture<T> {
+  purpose: OfficeEmbedSnapshotPurpose = 'snapshot', selectedEmbedIds?: ReadonlySet<string>, attachmentSource: 'original' | 'online' = 'online'): OfficeEmbedSnapshotCapture<T> {
   const runtime = officeEmbedRuntimeFor(studio)
-  return captureOfficeEmbedModel(studio, model, (hostId, descriptor) => runtime.snapshotChild(hostId, descriptor), purpose, selectedEmbedIds)
+  return captureOfficeEmbedModel(studio, model, (hostId, descriptor) => runtime.snapshotChild(hostId, descriptor), purpose, selectedEmbedIds, attachmentSource)
 }
 export function officeEmbedSourceIdentity(source: OfficeEmbedDescriptor['source']): string {
   return JSON.stringify([normalizeOfficeResourceRef(source.ref), source.unitType, source.creationConfig ?? null], (_key, value: unknown) =>

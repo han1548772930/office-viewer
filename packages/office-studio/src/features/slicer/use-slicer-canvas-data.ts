@@ -1,7 +1,8 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
-import { FOffice } from '../../api/facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
-import type { SlicerModel } from '../../domain/model.ts'
+import type { SlicerModel, WorkbookModel } from '../../domain/model.ts'
+import { capturePivotTablePanelOwner, readPivotTablePanelWorkbook, type PivotTablePanelHostContext,
+  type PivotTablePanelOwner, type PivotTablePanelStandaloneContext } from '../pivot/services/pivot-table-panel-host.ts'
 import { SpreadsheetGeometry, type SpreadsheetRenderSheet } from '../../rendering/spreadsheet/layout.ts'
 import { slicerDrawingGeometry } from './slicer-drawing.ts'
 import { SlicerCanvasDataCache, sameSlicerCanvasDataOwner, type SlicerCanvasDataLoader,
@@ -10,10 +11,11 @@ import { assertSlicerCanvasWindow } from './slicer-canvas-data-validation.ts'
 import { slicerMemberViewport } from './slicer-member-viewport.ts'
 import type { SlicerCanvasControl } from './slicer-renderer.ts'
 import { SlicerConnectionError } from './slicer-connections.ts'
-import { assertSlicerSourceReadPermission } from './slicer-permissions.ts'
+import { assertSlicerSourceReadPermission, assertSlicerViewPermission } from './slicer-permissions.ts'
 
 export interface SlicerCanvasDataContext {
   studio(): OfficeStudio | undefined
+  standalone?(): PivotTablePanelStandaloneContext | undefined
   unitId(): string | undefined
   sheetId(): string
   sheet(): SpreadsheetRenderSheet | undefined
@@ -22,9 +24,10 @@ export interface SlicerCanvasDataContext {
 }
 interface RequestedWindow { start: number; count?: number }
 interface Binding { owner: SlicerCanvasDataOwner; identity: string; loader: SlicerCanvasDataLoader }
+interface CanvasOwner extends SlicerCanvasDataOwner { panel: PivotTablePanelOwner; workbook: WorkbookModel }
 
-function sourceIdentity(studio: OfficeStudio, unitId: string, model: SlicerModel): string {
-  const cache = studio.getWorkbookModel(unitId)?.slicerCaches?.find(cache => cache.id === model.cacheId)
+function sourceIdentity(workbook: WorkbookModel, model: SlicerModel): string {
+  const cache = workbook.slicerCaches?.find(cache => cache.id === model.cacheId)
   return JSON.stringify([model.id, model.type, model.hostSheetId, model.cacheId, model.sourceFieldId,
     model.tableId, model.pivotTableId, cache?.source, cache?.options])
 }
@@ -35,13 +38,16 @@ export function useSlicerCanvasData(context: SlicerCanvasDataContext, options: O
     cache = new SlicerCanvasDataCache({ ...options, onChange: () => { changed.value += 1 } }),
     bindings = new Map<string, Binding>()
   let previousOwner: SlicerCanvasDataOwner | undefined
+  const host: PivotTablePanelHostContext = { studio: context.studio, workbookId: context.unitId,
+    sheetId: context.sheetId, active: context.active, standalone: () => context.standalone?.() }
   const candidates = computed<SlicerModel[]>(() => {
     void sourceChanged.value; void context.view()
     const studio = context.studio(), unitId = context.unitId(), sheetId = context.sheetId()
-    if (!studio || !unitId || studio.isDisposed || !context.active()) return []
-    const sheet = FOffice.newAPI(studio).getWorkbook(unitId)?.getSheetBySheetId(sheetId)
-    return (studio.getWorkbookModel(unitId)?.slicers ?? []).filter(model => model.hostSheetId === sheetId).flatMap(model => {
-      try { const hosted = sheet?.getSlicerControl(model.id)?.getModel(); return hosted ? [hosted] : [] }
+    if (!unitId || studio?.isDisposed || !context.active()) return []
+    const workbook = readPivotTablePanelWorkbook(host), userId = studio?.currentUserId ?? context.standalone?.()?.read().userId
+    if (!workbook || !userId) return []
+    return (workbook.slicers ?? []).filter(model => model.hostSheetId === sheetId).flatMap(model => {
+      try { assertSlicerViewPermission(workbook, model, userId, false); return [model] }
       catch (error) { if (error instanceof SlicerConnectionError) return []; throw error }
     })
   })
@@ -57,21 +63,22 @@ export function useSlicerCanvasData(context: SlicerCanvasDataContext, options: O
     onCleanup(() => listeners.forEach(listener => listener.dispose()))
   }, { immediate: true, flush: 'sync' })
 
-  function owner(): SlicerCanvasDataOwner | undefined {
+  function owner(): CanvasOwner | undefined {
     const studio = context.studio(), unitId = context.unitId(), sheetId = context.sheetId()
-    if (!studio || !unitId || studio.isDisposed || !context.active()) return undefined
-    const workbook = studio.getWorkbookModel(unitId)
+    if (!unitId || studio?.isDisposed || !context.active()) return undefined
+    const standalone = context.standalone?.(), snapshot = studio ? undefined : standalone?.read()
+    if (!studio && (!snapshot?.active || snapshot.unitId !== unitId || snapshot.sheetId !== sheetId)) return undefined
+    const workbook = readPivotTablePanelWorkbook(host)
     if (!workbook || !workbook.sheets.some(sheet => sheet.id === sheetId)) return undefined
-    const revision = studio.getWorkbookRevision(unitId), userId = studio.currentUserId, locale = studio.regionalSettings.locale.value,
-      historyGeneration = studio.editor.history.captureSavepoint(unitId).generation
-    return { instance: studio, model: workbook, unitId, sheetId, revision, historyGeneration, userId, locale, assertCurrent: () => {
-      if (context.studio() !== studio || context.unitId() !== unitId || context.sheetId() !== sheetId || !context.active() || studio.isDisposed
-        || studio.currentUserId !== userId || studio.getWorkbookModel(unitId) !== workbook || studio.getWorkbookRevision(unitId) !== revision
-        || studio.editor.history.captureSavepoint(unitId).generation !== historyGeneration
-        || studio.regionalSettings.locale.value !== locale || !workbook.sheets.some(sheet => sheet.id === sheetId)) {
-        throw new Error('切片器画布来源、权限用户或历史代次已改变。')
-      }
-    } }
+    const panel = capturePivotTablePanelOwner(host), locale = studio?.regionalSettings.locale.value ?? snapshot!.region
+    return { instance: studio ?? standalone!, model: studio ? workbook : snapshot!.view, workbook, panel,
+      unitId, sheetId, revision: panel.revision, historyGeneration: panel.historyGeneration, userId: panel.userId, locale,
+      assertCurrent: () => {
+        panel.assertCurrent()
+        if (context.unitId() !== unitId || (studio?.regionalSettings.locale.value ?? standalone!.read().region) !== locale) {
+          throw new Error('切片器画布来源、区域设置或历史代次已改变。')
+        }
+      } }
   }
   function targetWindow(model: SlicerModel, sheet: SpreadsheetRenderSheet, value?: RequestedWindow) {
     const geometry = slicerDrawingGeometry(model, new SpreadsheetGeometry(sheet)), state = cache.state(model.id),
@@ -106,17 +113,14 @@ export function useSlicerCanvasData(context: SlicerCanvasDataContext, options: O
     for (const id of [...bindings.keys()]) if (!ids.has(id)) bindings.delete(id)
     if ([...requested.value.keys()].some(id => !ids.has(id))) requested.value = new Map([...requested.value].filter(([id]) => ids.has(id)))
     if (!current) return
-    const studio = context.studio()!, sheet = FOffice.newAPI(studio).getWorkbook(current.unitId)?.getSheetBySheetId(current.sheetId)
     for (const model of models) {
-      const identity = sourceIdentity(studio, current.unitId, model), before = bindings.get(model.id)
+      const identity = sourceIdentity(current.workbook, model), before = bindings.get(model.id)
       if (!before || before.identity !== identity || !sameSlicerCanvasDataOwner(before.owner, current)) {
-        const control = sheet?.getSlicerControl(model.id)
-        if (!control) continue
-        const loader: SlicerCanvasDataLoader = { members: (start, count, signal) => control.getDisplayMemberWindow({ start, count, signal }),
-          metadata: signal => control.getCanvasSourceMetadata(signal), assertCurrent: () => {
+        const loader: SlicerCanvasDataLoader = { members: (start, count, signal) => current.panel.readSlicerMembers(model.id, { start, count, signal }),
+          metadata: signal => current.panel.readSlicerMetadata(model.id, signal), assertCurrent: () => {
             current.assertCurrent()
-            const workbook = studio.getWorkbookModel(current.unitId)!, hosted = workbook.slicers?.find(candidate => candidate.id === model.id)
-            if (!hosted || hosted.hostSheetId !== current.sheetId || sourceIdentity(studio, current.unitId, hosted) !== identity) {
+            const workbook = current.panel.getWorkbook(), hosted = workbook.slicers?.find(candidate => candidate.id === model.id)
+            if (!hosted || hosted.hostSheetId !== current.sheetId || sourceIdentity(workbook, hosted) !== identity) {
               throw new Error('切片器绘图宿主或绑定来源已改变。')
             }
             assertSlicerSourceReadPermission(workbook, hosted, current.userId)

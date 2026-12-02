@@ -13,6 +13,7 @@ import { createOfficeEmbedAnchor, normalizeEmbedHostContext, removeOfficeEmbedAn
 import { captureOfficeEmbedSnapshot } from './office-embed-runtime'
 import { officeEmbedStoredAnchor, setOfficeEmbedStoredAnchor } from './office-embed-storage'
 import { copyOfficeEmbedCarrier } from './office-embed-copy'
+import { readOfficeEmbeddedSnapshot } from '../../domain/office-embedded-snapshot'
 
 export const OFFICE_EMBED_COMMANDS = Object.freeze({
   create: 'embed.command.create', copy: 'embed.command.copy', remove: 'embed.command.remove',
@@ -66,11 +67,21 @@ function create(studio: OfficeStudio, raw: OfficeEmbedCreateCommandInput): Offic
     hostAnchorId, entry: input.entry, source: { ...source, ref }, mode: input.mode ?? 'interactive', lifecycle: 'active', createdAt: now, updatedAt: now,
     ...(input.sourceMeta === undefined ? {} : { sourceMeta: input.sourceMeta }),
     ...(input.displayTarget === undefined ? {} : { displayTarget: embedDisplayTarget(input.displayTarget, childType) }) }
+  const child = ref.file.kind === 'self' ? studio.getWorkbookModel(ref.unit.selector) ?? studio.getDocumentModel(ref.unit.selector) : undefined
+  const original = child ? captureOfficeEmbedSnapshot(studio, child, 'snapshot') : undefined
+  original?.assertAllowed()
+  if (original && !original.isCurrent()) throw new EmbedError(EmbedErrorCode.HostContextInvalid, { reason: 'attachment changed during insertion' })
   const changed = commitHost(studio, input.hostUnitId, '插入嵌入文档', candidate => {
     const resource = readOfficeEmbedResource(candidate)
     if (resource.embeds[input.embedId]) throw new EmbedError(EmbedErrorCode.CreateFailed, { reason: 'duplicate embed id' })
     createOfficeEmbedAnchor(studio, candidate, descriptor, context)
     resource.embeds[input.embedId] = descriptor
+    if (original && child) {
+      const snapshot = readOfficeEmbeddedSnapshot({ revision: child.kind === 'workbook' ? studio.getWorkbookRevision(child.id!) : studio.getDocumentRevision(child.id!), model: original.model }, child.id!)
+      const anchor = officeEmbedStoredAnchor(candidate, descriptor)
+      if (!snapshot || !anchor) throw new EmbedError(EmbedErrorCode.HostContextInvalid, { reason: 'attachment cannot be retained' })
+      setOfficeEmbedStoredAnchor(candidate, descriptor, { ...anchor, childId: child.id!, snapshot: cloneModel(snapshot), originalSnapshot: cloneModel(snapshot) })
+    }
     writeOfficeEmbedResource(candidate, resource)
   })
   if (!changed) throw new EmbedError(EmbedErrorCode.CreateFailed)

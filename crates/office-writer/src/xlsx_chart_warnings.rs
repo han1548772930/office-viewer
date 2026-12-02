@@ -32,8 +32,11 @@ pub(super) fn append(chart: &ChartInput, warnings: &mut Vec<ExportWarning>) -> R
     if kind.plot == "radarChart" && options.radar.as_ref().is_some_and(|radar| radar.shape.as_deref() == Some("circle")) {
         report(warnings, "CHART_NATIVE_RADAR_GRID", "the traditional native radar chart uses a polygon grid".into());
     }
-    if matches!(kind.plot, "areaChart" | "area3DChart") && options.area.as_ref().is_some_and(|area| area.smooth == Some(true)) {
+    if matches!(kind.plot, "areaChart" | "area3DChart") && options.area.as_ref().is_some_and(|area| area.line_style.as_deref() == Some("smooth") || area.line_style.is_none() && area.smooth == Some(true)) {
         report(warnings, "CHART_NATIVE_AREA_SMOOTH", "traditional native areas do not carry a smooth-boundary setting".into());
+    }
+    if options.area.as_ref().and_then(|area| area.line_style.as_deref()) == Some("step") {
+        report(warnings, "CHART_NATIVE_STEP_LINE", "traditional native plots require a source-vector adapter for the authored step path".into());
     }
     if kind.pie {
         if let Some(pie) = &options.pie {
@@ -55,7 +58,7 @@ pub(super) fn append(chart: &ChartInput, warnings: &mut Vec<ExportWarning>) -> R
     if !unmapped.is_empty() {
         report(warnings, "CHART_NATIVE_UNMAPPED_SETTING", format!("native settings adapters have not mapped {}", unmapped.join(", ")));
     }
-    for axis in [chart.x_axis.as_ref(), chart.y_axis.as_ref(), options.right_y_axis.as_ref()].into_iter().flatten() { axis_warnings(axis, chart, warnings); }
+    for axis in [chart.x_axis.as_ref(), chart.y_axis.as_ref(), options.right_y_axis.as_ref(), options.right_x_axis.as_ref()].into_iter().flatten() { axis_warnings(axis, chart, warnings); }
     if let Some(depth) = &options.depth_axis { axis_warnings(&depth.to_axis(), chart, warnings); }
     // Diagnostics may be reached through both an inherited and a field-specific
     // style. Return one instance of each distinct message per chart.

@@ -3,6 +3,7 @@ import { Alert, Button, Checkbox, CheckboxGroup, Drawer, Form, FormItem, Input, 
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronDown, Link } from 'lucide-vue-next'
 import type { OfficeStudio } from '../../api/office-studio'
+import { readPivotTablePanelWorkbook, type PivotTablePanelHostContext, type PivotTablePanelStandaloneContext } from '../../features/pivot/services/pivot-table-panel-host.ts'
 import type { CellRange, SlicerModel, SlicerType } from '../../domain/model'
 import { slicerPalette } from '../../features/slicer/slicer-renderer'
 import {
@@ -27,14 +28,16 @@ import TimelineDateFilterDialog from '../../features/slicer/TimelineDateFilterDi
 
 const props = withDefaults(defineProps<{
   open: boolean
-  studio: OfficeStudio
+  studio?: OfficeStudio
+  standalone?: PivotTablePanelStandaloneContext
+  active?: boolean
   workbookId: string
   sheetId: string
   sourceRange?: CellRange
   initialKind?: SlicerType
   selectedSlicerId?: string
   initialSection?: 'settings' | 'styles' | 'connections'
-}>(), { initialKind: 'slicer', initialSection: 'settings' })
+}>(), { initialKind: 'slicer', initialSection: 'settings', active: true })
 const emit = defineEmits<{
   'update:open': [open: boolean]
   changed: [slicerId: string]
@@ -80,11 +83,20 @@ let busyGeneration = 0
 let disposed = false
 let compositionDraft: SlicerPanelEditDraft | undefined
 let connectionReturnFocus: { owner: SlicerPanelOwner; element: HTMLElement } | undefined
+let actionController: AbortController | undefined
+let executingOwner: SlicerPanelOwner | undefined
+const host: PivotTablePanelHostContext = { studio: () => props.studio, workbookId: () => props.workbookId, sheetId: () => props.sheetId,
+  active: () => props.active, standalone: () => props.standalone }
+const workbook = computed(() => readPivotTablePanelWorkbook(host))
 const target = computed(() => ({ workbookId: props.workbookId, sheetId: props.sheetId }))
+function cancelPending(): void {
+  actionController?.abort(); actionController = undefined
+  for (const owner of [executingOwner, panelOwner.value, settingsOwner.value, connectionsSnapshot.value?.owner, timelineFilterSnapshot.value?.owner]) owner?.cancelPending()
+}
 const setting = computed(() => snapshot.value?.controls.find(({ info }) => info.id === settingsId.value))
 const arrangement = computed(() => {
   if (!snapshot.value || !settingsId.value) return { forward: false, backward: false, front: false, back: false }
-  return readPanelSlicerArrangement(props.studio, target.value, settingsId.value)
+  return readPanelSlicerArrangement(host, target.value, settingsId.value)
 })
 const selectedRangeSource = computed(() => {
   const range = props.sourceRange
@@ -103,8 +115,8 @@ const fieldOptions = computed(() => insertionSource.value?.fields.flatMap(({ id,
 }) ?? [])
 const styleOptions = computed(() => {
   void snapshot.value?.revision
-  const type = draft.value?.type === 'timeline' ? 'timeline' : 'slicer', workbook = props.studio.getWorkbookModel(props.workbookId)
-  const styles = workbook ? listSlicerStyleNames(workbook, type) : [...SLICER_STYLE_NAMES[type]]
+  const type = draft.value?.type === 'timeline' ? 'timeline' : 'slicer', model = workbook.value
+  const styles = model ? listSlicerStyleNames(model, type) : [...SLICER_STYLE_NAMES[type]]
   const options = [{ label: '文档默认值', value: '' }, ...styles.map((value, index) =>
     ({ label: SLICER_STYLE_NAMES[type].includes(value) ? `样式 ${index + 1}` : value, value }))]
   const current = draft.value?.style
@@ -154,11 +166,11 @@ const timelineLevels = [{ label: '年', value: 0 }, { label: '季度', value: 1 
 function refresh(): void {
   if (!props.open || disposed) return
   try {
-    snapshot.value = readSlicerPanelState(props.studio, target.value)
+    snapshot.value = readSlicerPanelState(host, target.value, { includeItems: false })
     const current = snapshot.value.controls.find(({ info }) => info.id === settingsId.value)?.info
     if (!settingsId.value) return
     if (current?.type === 'timeline') {
-      try { timelineFilterSnapshot.value = readPanelTimelineDateFilter(props.studio, target.value, current.id) }
+      try { timelineFilterSnapshot.value = readPanelTimelineDateFilter(host, target.value, current.id) }
       catch (failure) { timelineFilterSnapshot.value = undefined; error.value = failure instanceof Error ? failure.message : String(failure) }
     }
     if (!current && !composing.value) {
@@ -186,19 +198,20 @@ function loadDraft(info: SlicerModel): void {
   const layout = info.layout ? { ...info.layout } : { left: 200, top: 200, width: info.type === 'timeline' ? 420 : 220, height: info.type === 'timeline' ? 140 : 280 }
   settingsSnapshot.value = undefined; timelineSettingsSnapshot.value = undefined
   try {
-    if (info.type === 'slicer') settingsSnapshot.value = readPanelSlicerSettings(props.studio, target.value, info.id)
-    else timelineSettingsSnapshot.value = readPanelTimelineSettings(props.studio, target.value, info.id)
+    if (info.type === 'slicer') settingsSnapshot.value = readPanelSlicerSettings(host, target.value, info.id)
+    else timelineSettingsSnapshot.value = readPanelTimelineSettings(host, target.value, info.id)
   } catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
   draft.value = info.type === 'timeline' && timelineSettingsSnapshot.value
     ? createTimelinePanelEditDraft({ ...info, layout }, timelineSettingsSnapshot.value.settings)
     : createSlicerPanelEditDraft({ ...info, layout }, settingsSnapshot.value?.settings)
   draftGeneration.value += 1
   originalDraft.value = cloneModel(draft.value)
-  settingsOwner.value = settingsSnapshot.value?.owner ?? timelineSettingsSnapshot.value?.owner ?? captureSlicerPanelOwner(props.studio, target.value, snapshot.value?.revision)
+  settingsOwner.value = settingsSnapshot.value?.owner ?? timelineSettingsSnapshot.value?.owner ?? captureSlicerPanelOwner(host, target.value, snapshot.value?.revision)
 }
 
 watch(() => props.studio, (studio) => {
   unsubscribe?.()
+  if (!studio) { refresh(); return }
   const subscriptions = [
     studio.events.addEvent('CommandExecuted', (event) => { if (event.unitId === props.workbookId) refresh() }),
     studio.events.addEvent('Undo', (event) => { if (event.unitId === props.workbookId) refresh() }),
@@ -209,7 +222,8 @@ watch(() => props.studio, (studio) => {
   unsubscribe = () => { subscriptions.forEach((subscription) => subscription.dispose()); stop() }
   refresh()
 }, { immediate: true })
-watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => JSON.stringify(props.sourceRange), () => props.initialKind, () => props.initialSection], () => {
+watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => JSON.stringify(props.sourceRange), () => props.initialKind, () => props.initialSection, () => props.standalone, () => props.active], () => {
+  cancelPending()
   requestGeneration += 1
   connectionGeneration += 1
   busyGeneration += 1
@@ -237,7 +251,7 @@ watch([() => props.open, () => props.studio, () => props.workbookId, () => props
   error.value = ''
   refresh()
   if (props.open) {
-    try { panelOwner.value = captureSlicerPanelOwner(props.studio, target.value) }
+    try { panelOwner.value = captureSlicerPanelOwner(host, target.value) }
     catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
   }
   sourceId.value = selectedRangeSource.value ? slicerPanelSourceKey(selectedRangeSource.value) : sourceOptions.value[0]?.value ?? ''
@@ -245,6 +259,7 @@ watch([() => props.open, () => props.studio, () => props.workbookId, () => props
   styleGalleryOpen.value = props.open && props.initialSection === 'styles'
 }, { immediate: true })
 watch(() => props.selectedSlicerId, (id) => {
+  cancelPending()
   requestGeneration += 1
   connectionGeneration += 1
   busyGeneration += 1
@@ -275,20 +290,30 @@ watch(setting, (value) => {
   if (!value || !settingsId.value || settingsDirty.value || composing.value) return
   loadDraft(value.info)
 })
-onBeforeUnmount(() => { disposed = true; requestGeneration += 1; connectionGeneration += 1; compositionDraft = undefined; unsubscribe?.() })
+watch(() => props.studio ? undefined : props.standalone?.read(), () => {
+  if (executingOwner && !executingOwner.current(true)) cancelPending()
+  if (!busy.value) refresh()
+}, { deep: true, flush: 'sync' })
+onBeforeUnmount(() => { cancelPending(); disposed = true; requestGeneration += 1; connectionGeneration += 1; compositionDraft = undefined; unsubscribe?.() })
 
-async function perform(action: (owner: SlicerPanelOwner) => Promise<string | void>, expectedRevision?: number): Promise<void> {
+async function perform(action: (owner: SlicerPanelOwner, signal: AbortSignal) => Promise<string | void>,
+  expectedRevision?: number, retainedOwner?: SlicerPanelOwner): Promise<void> {
   if (busy.value) return
-  const generation = requestGeneration, studio = props.studio, workbookId = props.workbookId, sheetId = props.sheetId, userId = props.studio.currentUserId
+  const generation = requestGeneration, studio = props.studio, standalone = props.standalone, workbookId = props.workbookId, sheetId = props.sheetId
+  const controller = new AbortController(); actionController?.abort(); actionController = controller
   const busyToken = ++busyGeneration
   busy.value = true
   error.value = ''
   const samePanel = () => !disposed && props.open && requestGeneration === generation && props.studio === studio
-    && props.workbookId === workbookId && props.sheetId === sheetId && studio.currentUserId === userId
+    && props.standalone === standalone && props.workbookId === workbookId && props.sheetId === sheetId && (props.active ?? true)
+  let owner: SlicerPanelOwner | undefined
   try {
-    const owner = captureSlicerPanelOwner(studio, { workbookId, sheetId }, expectedRevision)
+    owner = retainedOwner ?? captureSlicerPanelOwner(host, { workbookId, sheetId }, expectedRevision)
+    owner.assertCurrent()
+    if (expectedRevision !== undefined && expectedRevision !== owner.revision) throw new Error('切片器面板版本已更改。')
     panelOwner.value = owner
-    const id = await action(owner)
+    executingOwner = owner
+    const id = await action(owner, controller.signal)
     if (!samePanel() || !slicerPanelOwnerCurrent(owner, true)) return
     refresh()
     if (id) { emit('changed', id); if (!settingsId.value) close() }
@@ -296,15 +321,20 @@ async function perform(action: (owner: SlicerPanelOwner) => Promise<string | voi
     if (!samePanel()) return
     error.value = failure instanceof Error ? failure.message : String(failure)
     emit('error', error.value)
-  } finally { if (!disposed && busyToken === busyGeneration) busy.value = false }
+  } finally {
+    if (executingOwner === owner) executingOwner = undefined
+    if (actionController === controller) actionController = undefined
+    if (!disposed && busyToken === busyGeneration) busy.value = false
+  }
 }
 
 function insert(): void {
   const source = insertionSource.value
   if (!source) return
   const input = { ...(source.kind === 'pivot' ? { pivotTableId: source.id } : source.kind === 'ownedPivotChart' ? { ownedPivotChartId: source.id } : { tableId: source.id }), sourceFieldId: fieldId.value, type: props.initialKind }
-  void perform(async (owner) => {
-    const id = await insertPanelSlicer(owner.studio, owner.target, input, slicerPanelOwnerContext(owner))
+  void perform(async (owner, signal) => {
+    const id = await insertPanelSlicer(owner.host, owner.target, input, { ...slicerPanelOwnerContext(owner), signal },
+      { owner, current: () => !disposed && props.open && executingOwner === owner })
     return id
   })
 }
@@ -323,16 +353,17 @@ function saveSettings(): void {
         () => !disposed && props.open && requestGeneration === generation && settingsId.value === current.id)) throw new Error('时间线显示设置未接受，请检查修改权限和来源。')
     } else throw new Error('显示设置尚未读取，请重新读取后再保存。')
     if (generation === requestGeneration && slicerPanelOwnerCurrent(owner, true)) {
-      snapshot.value = readSlicerPanelState(owner.studio, owner.target)
+      snapshot.value = readSlicerPanelState(owner.host, owner.target, { includeItems: false })
       const latest = snapshot.value.controls.find(control => control.info.id === current.id)
       if (latest) loadDraft(latest.info)
     }
     return current.id
-  }, settingsOwner.value.revision)
+  }, settingsOwner.value.revision, current.type === 'slicer' ? settings?.owner : timeline?.owner)
 }
 
 function close(): void {
   if (composing.value) return
+  cancelPending()
   const owner = connectionsSnapshot.value?.owner ?? settingsOwner.value ?? panelOwner.value
   requestGeneration += 1; connectionGeneration += 1; busyGeneration += 1; busy.value = false; settingsId.value = ''; connectionsOpen.value = false
   connectionReturnFocus = undefined
@@ -345,7 +376,7 @@ function close(): void {
 function stylePreview(style: string): Record<string, string> {
   const palette = slicerPalette(style || undefined, draft.value?.type === 'timeline', {
     background: token.value.colorBgContainer, text: token.value.colorText, secondaryFill: token.value.colorFillSecondary, mutedText: token.value.colorTextTertiary,
-  }, props.studio.getWorkbookModel(props.workbookId))
+  }, workbook.value)
   return { '--preview-header': palette.header, '--preview-item': palette.item, '--preview-border': palette.itemBorder, '--preview-text': palette.text }
 }
 function chooseStyle(style: string): void {
@@ -383,23 +414,24 @@ function updateSizeDimension(dimension: 'width' | 'height', value: unknown): voi
 function arrange(action: 'forward' | 'backward' | 'front' | 'back'): void {
   if (!draft.value || settingsDisabled.value) return
   const slicerId = draft.value.id
-  void perform(async (owner) => {
-    await applyPanelSlicerPresentation(owner.studio, owner.target, slicerId, { arrange: action }, slicerPanelOwnerContext(owner))
+  void perform(async (owner, signal) => {
+    await applyPanelSlicerPresentation(owner.host, owner.target, slicerId, { arrange: action }, { ...slicerPanelOwnerContext(owner), signal },
+      { owner, current: () => !disposed && props.open && executingOwner === owner })
     return slicerId
   })
 }
 
 async function loadConnections(): Promise<void> {
   if (!props.open || !settingsId.value || !supportsConnections.value) return
-  const generation = ++connectionGeneration, studio = props.studio, workbookId = props.workbookId, sheetId = props.sheetId, slicerId = settingsId.value, userId = props.studio.currentUserId
+  const generation = ++connectionGeneration, studio = props.studio, workbookId = props.workbookId, sheetId = props.sheetId, slicerId = settingsId.value
   connectionsLoading.value = true
   connectionsError.value = ''
   const current = () => !disposed && props.open && connectionsOpen.value && connectionGeneration === generation && props.studio === studio
-    && props.workbookId === workbookId && props.sheetId === sheetId && settingsId.value === slicerId && studio.currentUserId === userId
+    && props.workbookId === workbookId && props.sheetId === sheetId && settingsId.value === slicerId && (props.active ?? true)
   try {
-    const next = await readPanelSlicerConnections(studio, { workbookId, sheetId }, slicerId)
+    const next = await readPanelSlicerConnections(host, { workbookId, sheetId }, slicerId)
     if (!current()) return
-    snapshot.value = readSlicerPanelState(studio, { workbookId, sheetId })
+    snapshot.value = readSlicerPanelState(host, { workbookId, sheetId }, { includeItems: false })
     connectionsSnapshot.value = next
     connectionKeys.value = slicerConnectionKeys(next.connections)
   } catch (failure) {
@@ -462,6 +494,7 @@ function settingsKey(event: KeyboardEvent): void {
 function cacheOptionsChanged(id: string): void { refresh(); emit('changed', id) }
 function timelineFilterChanged(id: string): void { refresh(); emit('changed', id) }
 function closeConnections(): void {
+  connectionsSnapshot.value?.owner.cancelPending()
   if (props.initialSection === 'connections') { close(); return }
   const returnFocus = connectionReturnFocus, generation = requestGeneration
   connectionReturnFocus = undefined
@@ -483,11 +516,12 @@ async function saveConnections(): Promise<void> {
   const generation = connectionGeneration, keys = [...connectionKeys.value], busyToken = ++busyGeneration
   const samePanel = () => !disposed && generation === connectionGeneration && props.open && props.studio === current.owner.studio
     && props.workbookId === current.owner.target.workbookId && props.sheetId === current.owner.target.sheetId
-    && settingsId.value === current.slicerId && current.owner.studio.currentUserId === current.owner.userId
+    && settingsId.value === current.slicerId && current.owner.sameTarget()
   busy.value = true
+  executingOwner = current.owner; panelOwner.value = current.owner
   connectionsError.value = ''
   try {
-    const accepted = await applyPanelSlicerConnections(current, keys)
+    const accepted = await applyPanelSlicerConnections(current, keys, samePanel)
     if (!samePanel() || !slicerConnectionsPanelCurrent(current, true)) return
     if (!accepted) { connectionsError.value = '连接更新未接受，请检查报表兼容性和编辑权限。'; return }
     refresh()
@@ -495,7 +529,10 @@ async function saveConnections(): Promise<void> {
     closeConnections()
   } catch (failure) {
     if (samePanel()) connectionsError.value = failure instanceof Error ? failure.message : String(failure)
-  } finally { if (!disposed && busyToken === busyGeneration) busy.value = false }
+  } finally {
+    if (executingOwner === current.owner) executingOwner = undefined
+    if (!disposed && busyToken === busyGeneration) busy.value = false
+  }
 }
 </script>
 
@@ -617,9 +654,9 @@ async function saveConnections(): Promise<void> {
     </Form>
   </Modal>
 
-  <SlicerCacheOptionsDialog :open="open && cacheOptionsOpen && !!settingsId && draft?.type === 'slicer'" :studio="studio" :workbook-id="workbookId" :sheet-id="sheetId" :slicer-id="settingsId"
+  <SlicerCacheOptionsDialog :open="open && cacheOptionsOpen && !!settingsId && draft?.type === 'slicer'" :studio="studio" :host="host" :workbook-id="workbookId" :sheet-id="sheetId" :slicer-id="settingsId"
     @update:open="cacheOptionsOpen = $event" @changed="cacheOptionsChanged" />
-  <TimelineDateFilterDialog :open="open && timelineFilterOpen && !!settingsId && draft?.type === 'timeline'" :studio="studio" :workbook-id="workbookId" :sheet-id="sheetId" :timeline-id="settingsId"
+  <TimelineDateFilterDialog :open="open && timelineFilterOpen && !!settingsId && draft?.type === 'timeline'" :studio="studio" :host="host" :workbook-id="workbookId" :sheet-id="sheetId" :timeline-id="settingsId"
     @update:open="timelineFilterOpen = $event" @changed="timelineFilterChanged" />
 </template>
 

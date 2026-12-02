@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
-import { collapsedSelection, createParagraph, runText } from '../src/features/document/model/document-model.ts'
+import { collapsedSelection, createParagraph, createTable, runText } from '../src/features/document/model/document-model.ts'
 import { documentTextFields, documentTextFieldRanges, setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
 import { hydrateDocumentTocsFromNativeFields } from '../src/features/document/toc/document-native-toc.ts'
 import { applyDocumentTocMutation, buildDocumentTocBlocks, buildDocumentTocInstruction, DEFAULT_DOCUMENT_TOC_OPTIONS,
@@ -38,6 +38,20 @@ function withoutContext(model) {
   for (const block of copy.blocks) delete block.metadata.documentToc
   return copy
 }
+
+test('native PAGEREF bookmark aliases resolve headings inside tables and structured body containers', () => {
+  const { model, first, second, one, two, selection, context } = nativeFixture()
+  const table = createTable(1, 1); table.rows[0].cells[0].blocks = [one]
+  model.blocks = [first, second, { ...createParagraph(), id: 'heading-table', type: 'table', runs: [], metadata: { table } },
+    { ...createParagraph(), id: 'heading-quote', type: 'quote', runs: [], children: [two] }]
+  const source = structuredClone(model), report = hydrateDocumentTocsFromNativeFields(model)
+  assert.equal(report.recognized.length, 1); assert.deepEqual(withoutContext(model), source)
+  assert.equal(documentTocHeadingTarget(model, first), one.id); assert.equal(documentTocHeadingTarget(model, second), two.id)
+  const plan = prepareDocumentTocAction(model, selection, 'native-toc', 'all', { one: 6, two: 8 }, context, 0)
+  applyDocumentTocMutation(model, plan)
+  assert.deepEqual([runText(first.runs), runText(second.runs)], ['Alpha\t6', 'Beta\t8'])
+  assert.deepEqual(documentTextFieldRanges(model).map(range => range.field.id), ['native-toc', 'page-one', 'page-two'])
+})
 
 test('native TOC hydration derives stable context and bookmark navigation without editing text, fields or source', () => {
   const { model, first, second, selection } = nativeFixture(), source = structuredClone(model)
@@ -98,30 +112,34 @@ test('full update maps controls through longer headings and shorter numeric resu
   assert.deepEqual(model.contentControls.map(control => [control.startOffset, control.endOffset]), [[16, 17], [5, 6]])
 })
 
-test('native custom sources keep page-only and deletion available while full rebuilding reports unsupported semantics', () => {
-  const { model, first, selection, context } = nativeFixture('TOC \\t "Custom,1" \\h')
+test('native custom style names rebuild the actual mapped source and preserve native page-only/deletion commands', () => {
+  const { model, first, one, selection, context } = nativeFixture('TOC \\t "Custom,1" \\h')
+  one.metadata.source.details.sourceFormat = { paragraphStyleId: 'CustomStyleId', paragraphStyleName: 'Custom' }
   const report = hydrateDocumentTocsFromNativeFields(model), source = structuredClone(model)
-  assert.ok(report.recognized[0].fullUpdateUnavailableReason)
+  assert.equal(report.recognized[0].fullUpdateUnavailableReason, undefined)
   assert.equal(documentTocActionState(model, selection, 'native-toc', 'pageNumbersOnly', { one: 2, two: 3 }, context).available, true)
-  const unavailable = documentTocActionState(model, selection, 'native-toc', 'all', { one: 2, two: 3 }, context)
-  assert.equal(unavailable.available, false); assert.equal(unavailable.reason, report.recognized[0].fullUpdateUnavailableReason)
-  assert.throws(() => prepareDocumentTocAction(model, selection, 'native-toc', 'all', { one: 2, two: 3 }, context), error => error.message === unavailable.reason)
+  assert.equal(documentTocActionState(model, selection, 'native-toc', 'all', { one: 2 }, context).available, true)
   assert.deepEqual(model, source)
+  const plan = prepareDocumentTocAction(model, selection, 'native-toc', 'all', { one: 2 }, context, 0)
+  applyDocumentTocMutation(model, plan)
+  assert.deepEqual(model.blocks.filter(block => block.metadata.documentToc).map(block => runText(block.runs)), ['Alpha\t2'])
   assert.equal(documentTocActionState(model, selection, 'native-toc', 'delete', {}, context).available, true)
   applyDocumentTocMutation(model, prepareDocumentTocAction(model, selection, 'native-toc', 'delete', {}, context, 0))
   assert.deepEqual(model.blocks.map(block => block.id), ['one', 'two']); assert.equal(documentTextFieldRanges(model).length, 0)
   assert.equal(first.metadata.documentTextFields.fields[0].instruction, source.blocks[0].metadata.documentTextFields.fields[0].instruction)
 })
 
-test('nontext native TOC ranges remain unchanged and explicitly unmapped', () => {
-  for (const form of ['pageBreak']) {
-    const { model, first } = nativeFixture()
-    if (form === 'partial') documentTextFields(first)[0].startOffset = 1
-    else model.blocks.splice(1, 0, { ...createParagraph(), id: 'break', type: 'pageBreak', runs: [] })
-    const source = structuredClone(model), report = hydrateDocumentTocsFromNativeFields(model)
-    assert.equal(report.recognized.length, 0); assert.equal(report.unmapped.length, 1)
-    assert.ok(report.unmapped[0].reason); assert.deepEqual(model, source)
-  }
+test('native TOC hydration and updates preserve an authored page break between result paragraphs', () => {
+  const { model, first, second, selection, context } = nativeFixture()
+  const pageBreak = { ...createParagraph(), id: 'break', type: 'pageBreak', runs: [] }
+  model.blocks.splice(1, 0, pageBreak)
+  const source = structuredClone(model), report = hydrateDocumentTocsFromNativeFields(model)
+  assert.equal(report.recognized.length, 1); assert.equal(report.unmapped.length, 0)
+  assert.deepEqual(report.recognized[0].blockIds, [first.id, second.id])
+  assert.deepEqual(withoutContext(model), source)
+  applyDocumentTocMutation(model, prepareDocumentTocAction(model, selection, 'native-toc', 'all', { one: 3, two: 4 }, context, 0))
+  assert.equal(model.blocks[1], pageBreak)
+  assert.deepEqual([runText(first.runs), runText(second.runs)], ['Alpha\t3', 'Beta\t4'])
 })
 
 test.each(['all', 'delete'])('a native TOC sharing author paragraphs preserves outside text during %s', action => {
@@ -241,6 +259,44 @@ test('native relative nested-field provenance remains preserved and blocks updat
   assert.deepEqual(withoutContext(model), source)
 })
 
+test.each(['all', 'pageNumbersOnly'])('complete native cache-relative PAGEREFs become ordinary field ranges during %s', action => {
+  for (const keepExplicitChildren of [false, true]) {
+    const { model, first, second, selection, context } = nativeFixture()
+    const outer = documentTextFields(first)[0], pages = [documentTextFields(first)[1], documentTextFields(second)[0]]
+    const nested = [{ field: 'PAGEREF', instruction: pages[0].instruction, startOffset: 6, endOffset: 7, locked: false, containsNestedFields: false },
+      { field: 'PAGEREF', instruction: pages[1].instruction, startOffset: 13, endOffset: 15, locked: false, containsNestedFields: false }]
+    outer.metadata.source.nestedFields = structuredClone(nested)
+    if (!keepExplicitChildren) { setDocumentTextFields(first, [outer]); setDocumentTextFields(second, []) }
+    hydrateDocumentTocsFromNativeFields(model)
+    const before = structuredClone(model), plan = prepareDocumentTocAction(model, selection, 'native-toc', action, { one: 2, two: 3 }, context, 0)
+    assert.deepEqual(model, before)
+    applyDocumentTocMutation(model, plan)
+    assert.deepEqual([runText(first.runs), runText(second.runs)], ['Alpha\t2', 'Beta\t3'])
+    const ranges = documentTextFieldRanges(model), result = ranges.find(range => range.field.id === 'native-toc').field
+    assert.equal(result.metadata.source.nestedFields, undefined)
+    assert.deepEqual(result.metadata.officeTocNativeNestedFields.nestedFields, nested)
+    assert.equal(result.metadata.officeTocNativeNestedFields.cachedResult, 'Alpha\t9\nBeta\t99')
+    assert.equal(ranges.filter(range => range.field.field === 'PAGEREF').length, 2)
+    if (keepExplicitChildren) assert.deepEqual(ranges.map(range => range.field.id), ['native-toc', 'page-one', 'page-two'])
+    assert.ok(ranges.filter(range => range.field.field === 'PAGEREF').every(range => range.field.metadata.source.parentFieldId === 'native-toc'))
+  }
+})
+
+test('a cache-relative graph conversion with unchanged page text retains controls and comments', () => {
+  const { model, first, selection, context } = nativeFixture()
+  documentTextFields(first)[0].metadata.source.nestedFields = [
+    { field: 'PAGEREF', instruction: documentTextFields(first)[1].instruction, startOffset: 6, endOffset: 7, locked: false, containsNestedFields: false },
+  ]
+  model.contentControls = [{ id: 'page-control', type: 'richText', blockId: first.id, startOffset: 6, endOffset: 7 }]
+  model.comments = { page: { id: 'page', messages: [], anchor: [{ blockId: first.id, startOffset: 6, endOffset: 7, text: '9' }], referenceText: '9' } }
+  hydrateDocumentTocsFromNativeFields(model)
+  const controls = structuredClone(model.contentControls), comments = structuredClone(model.comments)
+  const plan = prepareDocumentTocAction(model, selection, 'native-toc', 'pageNumbersOnly', { one: 9, two: 99 }, context, 0)
+  assert.equal(plan.changed, true)
+  applyDocumentTocMutation(model, plan)
+  assert.deepEqual(model.contentControls, controls); assert.deepEqual(model.comments, comments)
+})
+
 test('native hydration retains existing app-created TOC metadata and does not manufacture hyperlink behavior', () => {
   const { model, first, selection } = nativeFixture('TOC \\o "1-3"')
   hydrateDocumentTocsFromNativeFields(model)
@@ -250,4 +306,92 @@ test('native hydration retains existing app-created TOC metadata and does not ma
   const source = structuredClone(model), report = hydrateDocumentTocsFromNativeFields(model)
   assert.equal(report.recognized.length, 0); assert.equal(report.retained.length, 1); assert.equal(report.retained[0].tocId, 'app-toc')
   assert.deepEqual(model, source)
+})
+
+function nestedPageFixture() {
+  const fixture = nativeFixture(), { first } = fixture
+  const [outer, page] = documentTextFields(first)
+  page.metadata.source.parentFieldId = 'visible-if'
+  setDocumentTextFields(first, [outer,
+    { id: 'visible-if', field: 'IF', instruction: 'IF 1 = 1 "Alpha" ""', cachedResult: 'Alpha\t9', startOffset: 0, endOffset: 7,
+      containsNestedFields: true, metadata: { source: { parentFieldId: outer.id } } },
+    page,
+    { id: 'instruction-page', field: 'PAGEREF', instruction: 'PAGEREF Missing \\# "0.00"', cachedResult: '', startOffset: 0, endOffset: 0,
+      locked: true, metadata: { source: { parentFieldId: 'visible-if', nestedInInstruction: true } } },
+  ])
+  return fixture
+}
+
+test('an instruction-only PAGEREF cannot become a page result, source bookmark or number-picture ACL dependency', () => {
+  const { model, first, second, selection, context } = nestedPageFixture()
+  model.permissionRules = [{ id: 'hidden-source-denied', scope: 'entity', targetId: 'instruction-page', action: 'view', effect: 'deny', userIds: [] }]
+  const report = hydrateDocumentTocsFromNativeFields(model)
+  assert.equal(report.recognized[0].pageUpdateUnavailableReason, undefined)
+  assert.equal(documentTocHeadingTarget(model, first), 'one')
+  const before = structuredClone(documentTextFields(first).find(field => field.id === 'instruction-page'))
+  const plan = prepareDocumentTocAction(model, selection, 'native-toc', 'pageNumbersOnly', { one: 12, two: 3 }, context, 0)
+  applyDocumentTocMutation(model, plan)
+  assert.deepEqual([runText(first.runs), runText(second.runs)], ['Alpha\t12', 'Beta\t3'])
+  assert.deepEqual(documentTextFields(first).find(field => field.id === 'instruction-page'), before)
+  assert.equal(documentTextFields(first).find(field => field.id === 'visible-if').cachedResult, 'Alpha\t12')
+  assert.equal(documentTextFields(first).find(field => field.id === 'page-one').metadata.source.parentFieldId, 'visible-if')
+})
+
+test('nested visible PAGEREF edits keep title and page comment anchors separate and retain the outer current cache', () => {
+  const { model, first, second, selection, context } = nestedPageFixture()
+  model.comments = {
+    title: { id: 'title', messages: [], anchor: [{ blockId: first.id, startOffset: 0, endOffset: 5, text: 'Alpha' }], referenceText: 'Alpha' },
+    page: { id: 'page', messages: [], anchor: [{ blockId: first.id, startOffset: 6, endOffset: 7, text: '9' }], referenceText: '9' },
+    secondPage: { id: 'secondPage', messages: [], anchor: [{ blockId: second.id, startOffset: 5, endOffset: 7, text: '99' }], referenceText: '99' },
+  }
+  model.contentControls = [{ id: 'page-control', type: 'richText', blockId: first.id, startOffset: 6, endOffset: 7 }]
+  hydrateDocumentTocsFromNativeFields(model)
+  const original = structuredClone(model), plan = prepareDocumentTocAction(model, selection, 'native-toc', 'pageNumbersOnly', { one: 123, two: 4 }, context, 0)
+  assert.deepEqual(model, original)
+  applyDocumentTocMutation(model, plan)
+  assert.deepEqual([runText(first.runs), runText(second.runs)], ['Alpha\t123', 'Beta\t4'])
+  assert.deepEqual(model.comments.title.anchor, original.comments.title.anchor)
+  assert.deepEqual(model.comments.page.anchor.map(anchor => [anchor.blockId, anchor.startOffset, anchor.endOffset]), [[first.id, 6, 9]])
+  assert.deepEqual(model.comments.secondPage.anchor.map(anchor => [anchor.blockId, anchor.startOffset, anchor.endOffset]), [[second.id, 5, 6]])
+  assert.deepEqual(model.contentControls.map(control => [control.startOffset, control.endOffset]), [[6, 9]])
+  assert.equal(documentTextFields(first).find(field => field.id === 'native-toc').cachedResult, 'Alpha\t123\nBeta\t4')
+})
+
+test.each(['paragraph', 'entity'])('nested page updates enforce %s permissions before publishing either the visible or ancestor cache', scope => {
+  const { model, first, selection, context } = nestedPageFixture()
+  hydrateDocumentTocsFromNativeFields(model)
+  model.permissionRules = [{ id: 'deny-current-page', scope, targetId: scope === 'paragraph' ? first.id : 'page-one', action: 'edit', effect: 'deny', userIds: [] }]
+  const original = structuredClone(model)
+  assert.equal(documentTocActionState(model, selection, 'native-toc', 'pageNumbersOnly', { one: 12, two: 3 }, context).available, false)
+  assert.throws(() => prepareDocumentTocAction(model, selection, 'native-toc', 'pageNumbersOnly', { one: 12, two: 3 }, context, 0), error => error.code === 'DOCUMENT_PERMISSION_DENIED')
+  assert.deepEqual(model, original)
+})
+
+test('full native update reads only surviving sources and removes a deleted heading and its page field in one mutation', () => {
+  const { model, first, one, selection, context } = nativeFixture()
+  hydrateDocumentTocsFromNativeFields(model)
+  model.blocks = model.blocks.filter(block => block.id !== one.id)
+  model.permissionRules = [{ id: 'deleted-source-denied', scope: 'paragraph', targetId: one.id, action: 'view', effect: 'deny', userIds: [] }]
+  const original = structuredClone(model), plan = prepareDocumentTocAction(model, selection, 'native-toc', 'all', { two: 8 }, context, 0)
+  assert.deepEqual(model, original)
+  applyDocumentTocMutation(model, plan)
+  const result = model.blocks.filter(block => block.metadata.documentToc)
+  assert.equal(result.length, 1); assert.equal(result[0].metadata.documentToc.headingId, 'two')
+  assert.equal(runText(result[0].runs), 'Beta\t8')
+  assert.equal(documentTextFieldRanges(model).some(range => range.field.id === 'page-one'), false)
+  assert.equal(documentTextFieldRanges(model).find(range => range.field.id === 'native-toc').field.cachedResult, 'Beta\t8')
+  assert.equal(documentTocHeadingTarget(model, result[0]), 'two')
+  assert.equal(documentTocActionState(model, collapsedSelection({ blockId: result[0].id, offset: 0 }), 'native-toc', 'delete', {}, context).available, true)
+  assert.equal(first.id, 'native-row-one')
+})
+
+test.each(['all', 'pageNumbersOnly'])('native %s rejects protected current heading sources without mutating the retained row or fields', action => {
+  const { model, one, selection, context } = nativeFixture()
+  hydrateDocumentTocsFromNativeFields(model)
+  model.permissionRules = [{ id: 'source-view-denied', scope: 'paragraph', targetId: one.id, action: 'view', effect: 'deny', userIds: [] }]
+  const original = structuredClone(model)
+  assert.equal(documentTocActionState(model, selection, 'native-toc', action, { one: 12, two: 3 }, context).available, false)
+  assert.throws(() => prepareDocumentTocAction(model, selection, 'native-toc', action, { one: 12, two: 3 }, context, 0), error => error.code === 'DOCUMENT_PERMISSION_DENIED')
+  assert.deepEqual(model, original)
+  assert.equal(documentTocActionState(model, selection, 'native-toc', 'delete', {}, context).available, true)
 })

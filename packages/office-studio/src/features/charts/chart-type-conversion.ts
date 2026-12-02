@@ -104,6 +104,7 @@ export function convertChartType<T extends Pick<ChartConfig, 'type' | 'options' 
   if (Boolean(previous.percent) !== Boolean(descriptor.percent)) {
     next.yAxis = { ...next.yAxis, min: undefined, max: undefined }
     if (next.options?.rightYAxis) { next.options.rightYAxis.min = undefined; next.options.rightYAxis.max = undefined }
+    if (next.options?.rightXAxis) { next.options.rightXAxis.min = undefined; next.options.rightXAxis.max = undefined }
   }
   return next
 }

@@ -1,9 +1,27 @@
+import { slicerCommandContext } from './slicer-command-context.ts'
 import { ChartStyleBuilder, ChartStyleFacade } from './chart-style.ts'
+import type { IEchartTheme, ChartThemeRegistry } from '../features/charts/chart-theme-registry'
+export type { IEchartTheme, IEchartThemeContent, IEchartThemeAxisConfig } from '../features/charts/chart-theme-registry'
+import { officeConversionFor } from './office-conversion'
+import { workbookToPublicSnapshot } from './workbook-snapshot'
+import { prepareOfficeUnitComparison } from '../features/history/unit-comparison'
+import type { IUnitComparisonInput, IUnitComparisonQuery, IUnitComparisonResult } from '../features/history/unit-comparison-types'
+import { UnitComparisonFidelity, UnitComparisonChangeKind, UnitComparisonDetailLevel, UnitComparisonSegmentKind,
+  UnitComparisonValueType, UnitComparisonEntityType, UnitComparisonReadiness, UnitComparisonDiagnosticCode } from '../features/history/unit-comparison-types'
+export * from '../features/history/unit-comparison-types'
+export class FUnitComparison {
+  private readonly prepared: ReturnType<typeof prepareOfficeUnitComparison>
+  constructor(input: Omit<IUnitComparisonInput, 'query'>) { this.prepared = prepareOfficeUnitComparison(input) }
+  query(query?: IUnitComparisonQuery): IUnitComparisonResult { return this.prepared.query(query) }
+}
+import { ExchangeFormat, ExchangeDocType, type IExchangeDocImportOption, type IExchangeOleExportOption,
+  type ISnapshotBlockJson, type ISnapshotBlockJsonResponse } from './office-conversion-types'
+export { ExchangeFormat, ExchangeDocType } from './office-conversion-types'
+export type { IExchangeDocImportOption, IExchangeOleExportOption, ISnapshotBlockJson, ISnapshotBlockJsonResponse } from './office-conversion-types'
 import { FEmbed, createOfficeEmbed, type OfficeCreateEmbedParams, type OfficeEmbedTarget, type FUnitFacade } from './office-embeds'
 import { FEmbedHostSurface, UniverInstanceType, EmbedError, EmbedErrorCode, type FUnitRef } from '../domain/office-embed'
 import { OFFICE_EMBED_COMMANDS, officeEmbedDescriptor } from '../features/embedding/office-embed-commands'
 import { readOfficeEmbedResource } from '../features/embedding/office-embed-model'
-import { writeOfficeEmbedPublicResources, writeOfficeEmbedPublicWorkbookTabs } from '../features/embedding/office-embed-public'
 import { captureOfficeEmbedSnapshot, officeEmbedRuntimeFor, type OfficeLoadUnitOptions } from '../features/embedding/office-embed-runtime'
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model'
 import type { ApiRange } from './events'
@@ -69,7 +87,7 @@ import '../features/charts/chart-gradient';
 import { describeChartConfiguration, type ChartDescription } from '../features/charts/chart-description';
 import { chartDescriptionSourceContext } from './chart-description-host'
 import type { ChartComputedStatistics } from '../features/charts/chart-derived'
-import { assertChartReadPermission, chartStatisticsSignature, type ChartStatisticsRequestContext } from '../features/charts/services/chart-statistics-service'
+import { assertChartReadPermission, prepareChartReadPermissionGuard, chartStatisticsSignature, type ChartStatisticsRequestContext } from '../features/charts/services/chart-statistics-service'
 import { ComputeError } from '../compute/errors'
 import { SHEET_DATA_VALIDATION_ASYNC_COMMANDS } from '../features/sheet-validation/validation-rule-command.ts'
 import type { SheetDataValidationAsyncOptions } from '../features/sheet-validation/validation-checkbox-rule-cells-async.ts'
@@ -162,7 +180,7 @@ export type { DocumentNoteInfo, DocumentNoteContentInput, PublicDocumentNoteInpu
 import { FEventName, type ApiEventMap, type Disposable } from './events'
 import { applyCellValue, randomId, type ApiCellValue, type WorkbookInput } from './model-utils'
 import { SHEET_IMAGE_COMMANDS } from '../features/sheet-images/sheet-image-commands.ts'
-import { sheetBackgroundImageFromPublic, sheetBackgroundImageToPublic, sheetCellDataWithPublicImage, workbookWithPublicSheetImages,
+import { sheetBackgroundImageFromPublic, sheetBackgroundImageToPublic, sheetCellDataWithPublicImage,
   SheetImageSourceTypes, type SheetImageSourceType, type UniverWorksheetBackgroundImage, type UniverWorkbookData, type UniverSheetCellData,
   type UniverSheetImageDrawing } from '../features/sheet-images/sheet-image-public.ts'
 import { sheetImageSaveConfig, type SaveCellImagesOptions } from '../features/sheet-images/sheet-image-save.ts'
@@ -189,14 +207,15 @@ import { createSparklineGroupId } from '../features/sparkline/sparkline-model.ts
 import { SparklineTypeEnum, SparklineThemeTypeEnum, SparklineExtremumTypeEnum, SpacialShowAsEnum, sparklineTypeFromPublic, type ISparklineGroup } from '../features/sparkline/sparkline-api-types.ts'
 import { FSparkline, FSparklineGroup, sparklineApiRangeReference, sparklineGroupToPublic } from './sparklines.ts'
 import { sparklineCellAddress } from '../features/sparkline/sparkline-reference.ts'
-import { SHEET_SPARKLINE_PLUGIN, serializeWorkbookSparklineResource } from '../features/sparkline/sparkline-resources.ts'
-import { getSheetDimensionOutlines, serializeWorkbookOutlineResource, sheetOutlinePublicAddRange, sheetOutlineScope } from '../features/sheet-outline/sheet-outline-resources.ts'
-import { DimensionOutlineAxis, SHEET_OUTLINE_PLUGIN, isIgnoredOutlineAddError, type IDimensionOutline } from '../features/sheet-outline/sheet-outline-types.ts'
+import { getSheetDimensionOutlines, sheetOutlinePublicAddRange, sheetOutlineScope } from '../features/sheet-outline/sheet-outline-resources.ts'
+import { DimensionOutlineAxis, isIgnoredOutlineAddError, type IDimensionOutline } from '../features/sheet-outline/sheet-outline-types.ts'
 import { parseSheetHyperlinkTarget, sheetDefinedNameHyperlink, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND, type SheetHyperlinkDraft } from '../features/sheet-workbench/sheet-hyperlink.ts'
 import { readFormulaDefinedNames } from '../features/formula/formula-defined-names.ts'
 import { formatProtectionRange } from '../features/sheet-protection/range-protection.ts'
 import { sheetRichTextHyperlinks, type SheetHyperlinkSpan, type SheetRichTextHyperlink } from '../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 import { SHEET_NUMBER_FORMAT_COMMANDS, type SheetNumberFormatCellInput } from '../features/sheet-workbench/sheet-number-format-command.ts'
+import { SHEET_TEXT_TO_NUMBER_COMMAND } from '../features/sheet-workbench/sheet-text-to-number-command.ts'
+import { yieldFormulaHost } from '../compute/formula-workbook-codec.ts'
 import { SHEET_FONT_FORMAT_COMMANDS } from '../features/sheet-workbench/sheet-font-format-command.ts'
 import { SHEET_DEFAULT_STYLE_COMMANDS } from './sheet-default-style-commands.ts'
 import { SHEET_RANGE_THEME_COMMANDS } from './sheet-range-theme-commands.ts'
@@ -303,6 +322,7 @@ import { createSheetWatermark, normalizeSheetWatermark } from '../features/sheet
 import { SHEET_WATERMARK_COMMANDS } from '../features/sheet-watermark/sheet-watermark-commands.ts'
 import { SHEET_INSTANCE_WATERMARK_COMMANDS } from '../features/sheet-watermark/sheet-watermark-instance.ts'
 import type { WorkbookOutputPermissions } from '../features/sheet-protection/workbook-output-permissions.ts'
+import type { WorkbookProtectionPermissions } from '../features/sheet-protection/workbook-protection-permissions'
 import type { DocumentWatermarkModel } from '../domain/document-watermark.ts'
 import { normalizeDocumentWatermark } from '../features/document/watermark/document-watermark-model.ts'
 import { documentWatermarkRuleTargets } from '../features/document/watermark/document-watermark-permissions.ts'
@@ -371,7 +391,9 @@ export class FOffice {
       DRAWING_CHART: 2, DRAWING_TABLE: 3, DRAWING_SMART_ART: 4, DRAWING_VIDEO: 5, DRAWING_GROUP: 6, DRAWING_UNIT: 7,
       DRAWING_DOM: 8, DRAWING_BLOCK: 9, DRAWING_SLICER: 10, DRAWING_TIMELINE: 11, DRAWING_OLE: 12 } as const),
     Dimension: SheetCellShiftDimensions,
-    FEmbedHostSurface, UniverInstanceType,
+    FEmbedHostSurface, UniverInstanceType, ExchangeFormat, ExchangeDocType,
+    UnitComparisonFidelity, UnitComparisonChangeKind, UnitComparisonDetailLevel, UnitComparisonSegmentKind,
+    UnitComparisonValueType, UnitComparisonEntityType, UnitComparisonReadiness, UnitComparisonDiagnosticCode,
     WorksheetHiddenState: Object.freeze({ VISIBLE: 0, HIDDEN: 1, VERY_HIDDEN: 2 } as const),
     AUTO_FILL_APPLY_TYPE: Object.freeze({ COPY: 'COPY', SERIES: 'SERIES', ONLY_FORMAT: 'ONLY_FORMAT', NO_FORMAT: 'NO_FORMAT' } as const),
     ChartGaugeMode: ChartGaugeModes, ChartGaugePointerShape: ChartGaugePointerShapes, ChartRadarShape: ChartRadarShapes,
@@ -404,6 +426,36 @@ export class FOffice {
   }
 
   setLocale(locale: string): void { this.studio.regionalSettings.setLocale(locale) }
+  registerTheme(name: string, theme: IEchartTheme): void { this.studio.chartThemes.registerTheme(name, theme) }
+  compareUnitData(input: IUnitComparisonInput): IUnitComparisonResult { return this.prepareUnitComparison(input).query(input.query) }
+  prepareUnitComparison(input: Omit<IUnitComparisonInput, 'query'>): FUnitComparison {
+    if (this.studio.isDisposed) throw new Error('工作台已释放。')
+    return new FUnitComparison(input)
+  }
+  downloadFile(file: File | Blob, filename: string, fileExt: string): void { officeConversionFor(this.studio).downloadFile(file, filename, fileExt) }
+  importSheetToUnitIdAsync(file: File | string): Promise<string | undefined> { return officeConversionFor(this.studio).importSheetToUnitId(file) }
+  importSheetToSnapshotAsync(file: File | string): Promise<UniverWorkbookData | undefined> { return officeConversionFor(this.studio).importSheetToSnapshot(file) }
+  exportSheetByUnitIdAsync(unitId: string, format: ExchangeFormat = ExchangeFormat.XLSX, sheetId?: string, options?: IExchangeOleExportOption): Promise<File | undefined> {
+    return officeConversionFor(this.studio).exportSheetByUnitId(unitId, format, sheetId, options)
+  }
+  exportSheetBySnapshotAsync(snapshot: WorkbookInput, format: ExchangeFormat = ExchangeFormat.XLSX, sheetId?: string, options?: IExchangeOleExportOption): Promise<File | undefined> {
+    return officeConversionFor(this.studio).exportSheetBySnapshot(snapshot, format, sheetId, options)
+  }
+  transformSnapshotJsonToWorkbookDataAsync(json: ISnapshotBlockJsonResponse): Promise<UniverWorkbookData> { return officeConversionFor(this.studio).transformSnapshotJsonToWorkbookData(json) }
+  transformWorkbookDataToSnapshotJsonAsync(workbookData: WorkbookInput): Promise<ISnapshotBlockJson> { return officeConversionFor(this.studio).transformWorkbookDataToSnapshotJson(workbookData) }
+  importDocToUnitIdAsync(file: File | string, options?: IExchangeDocImportOption): Promise<string | undefined> { return officeConversionFor(this.studio).importDocToUnitId(file, options) }
+  importDocToSnapshotAsync(file: File | string, options?: IExchangeDocImportOption): Promise<UniverDocumentData | undefined> { return officeConversionFor(this.studio).importDocToSnapshot(file, options) }
+  exportDocByUnitIdAsync(unitId: string, options?: IExchangeOleExportOption): Promise<File | undefined> { return officeConversionFor(this.studio).exportDocByUnitId(unitId, options) }
+  exportPdfAsync(unitId?: string, options: IExchangeOleExportOption = {}): Promise<File> {
+    const id = unitId ?? (this.studio.editor.state.activeKind === 'workbook' ? this.studio.activeWorkbookId : this.studio.activeDocumentId)
+    if (this.studio.getWorkbookModel(id)) return officeConversionFor(this.studio).exportSheetByUnitId(id, ExchangeFormat.PDF, undefined, options)
+    const document = this.studio.getDocumentModel(id)
+    if (!document?.id) throw new Error('没有可导出 PDF 的文档。')
+    return officeConversionFor(this.studio).exportDocByUnitId(document.id, { ...options, format: ExchangeFormat.PDF })
+  }
+  exportDocBySnapshotAsync(snapshot: Partial<DocumentModel> & Record<string, unknown>, options?: IExchangeOleExportOption): Promise<File | undefined> { return officeConversionFor(this.studio).exportDocBySnapshot(snapshot, options) }
+  transformSnapshotJsonToDocumentDataAsync(json: ISnapshotBlockJsonResponse): Promise<UniverDocumentData> { return officeConversionFor(this.studio).transformSnapshotJsonToDocumentData(json) }
+  transformDocumentDataToSnapshotJsonAsync(documentData: Partial<DocumentModel> & Record<string, unknown>): Promise<ISnapshotBlockJson> { return officeConversionFor(this.studio).transformDocumentDataToSnapshotJson(documentData) }
   addWatermark(type: 'text', config: Partial<SheetWatermarkTextConfig>): this
   addWatermark(type: 'image', config: Partial<SheetWatermarkImageConfig>): this
   addWatermark(type: 'text' | 'image', config: Partial<SheetWatermarkTextConfig> | Partial<SheetWatermarkImageConfig>): this {
@@ -540,6 +592,8 @@ export class FWorkbook {
   }
   getName(): string { return this.model().name }
   getOutputPermissions(): WorkbookOutputPermissions { return this.api.getWorkbookOutputPermissions(this.id) }
+  getProtectionPermissions(): WorkbookProtectionPermissions { return this.api.getWorkbookProtectionPermissions(this.id) }
+  setProtectionPermissions(permissions: Partial<WorkbookProtectionPermissions>): this { this.api.setWorkbookProtectionPermissions(this.id, permissions); return this }
   setOutputPermissions(permissions: Partial<WorkbookOutputPermissions>): this { this.api.setWorkbookOutputPermissions(this.id, permissions); return this }
   updatePrintConfig(config: PublicSheetPrintLayoutInput): this {
     this.api.executeCommandSync(SHEET_PRINT_COMMANDS.updateLayout, { unitId: this.id, layoutConfig: config }); return this
@@ -643,16 +697,10 @@ export class FWorkbook {
   }
   getSnapshot(): UniverWorkbookData {
     for (const sheet of this.model().sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
-    const workbook = captureOfficeEmbedSnapshot(this.api, this.model()).model, snapshot = this.api.applyInstanceSheetWatermark(workbookWithPublicSheetImages(workbook,
-      { encodeDocument: document => documentToPublicSnapshot(document, 0) }))
+    const workbook = captureOfficeEmbedSnapshot(this.api, this.model()).model
     for (const sheet of workbook.sheets) assertSparklineReadPermission(sheet, readSparklineGroups(sheet).flatMap(group => group.targetRanges), this.api.currentUserId)
     for (const sheet of workbook.sheets) new FWorksheet(this.api, this.id, sheet.id).getDimensionOutlines()
-    snapshot.resources = [...(snapshot.resources ?? []).filter(resource => resource.name !== SHEET_SPARKLINE_PLUGIN && resource.name !== SHEET_OUTLINE_PLUGIN),
-      { name: SHEET_SPARKLINE_PLUGIN, data: JSON.stringify(serializeWorkbookSparklineResource(workbook)) },
-      { name: SHEET_OUTLINE_PLUGIN, data: JSON.stringify(serializeWorkbookOutlineResource(workbook)) }]
-    snapshot.resources = writeOfficeEmbedPublicResources(workbook, snapshot.resources)
-    writeOfficeEmbedPublicWorkbookTabs(workbook, snapshot.sheets)
-    return snapshot
+    return this.api.applyInstanceSheetWatermark(workbookToPublicSnapshot(workbook))
   }
   savePublicSnapshot(): UniverWorkbookData {
     const snapshot = this.getSnapshot()
@@ -1116,8 +1164,15 @@ export class FWorksheet {
     return cloneModel((this.sheet().rangeProtectionRules ?? []).filter(rule => rule.ranges.some(item => rangesIntersect(item, bounds))))
   }
   setRangeProtection(range: FRange | FRangeCoordinates | string, draft: SheetRangeProtectionDraft): SheetRangeProtectionRule {
-    const rule = createSheetRangeProtectionRule(draft, [this.ownedRange(range)], this.api.currentUserId)
-    this.api.executeCommandSync('sheet.command.set-range-protection', { unitId: this.unitId, sheetId: this.id, rule })
+    return this.setRangeProtectionRanges([this.ownedRange(range)], draft)
+  }
+  setRangeProtectionRanges(ranges: readonly CellRange[], draft: SheetRangeProtectionDraft): SheetRangeProtectionRule {
+    const normalized = ranges.map(range => this.ownedRange({ startRow: range.startRow, endRow: range.endRow,
+      startColumn: range.startCol, endColumn: range.endCol }))
+    const rule = createSheetRangeProtectionRule(draft, normalized, this.api.currentUserId)
+    this.api.executeCommandSync('sheet.command.set-range-protection', { unitId: this.unitId, sheetId: this.id, rule,
+      expectedRevision: this.api.getWorkbookRevision(this.unitId), expectedHistoryGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation,
+      expectedUserId: this.api.currentUserId })
     return cloneModel(rule)
   }
   removeRangeProtection(ruleId: string): boolean {
@@ -1281,7 +1336,7 @@ export class FWorksheet {
   newPivotChart(type: ChartType): PivotChartConfigBuilder { return new PivotChartConfigBuilder(this.api, this.unitId, this.id, type) }
   /** Local draft-source read; it never inserts a chart or changes content history. */
   async getChartSettingsData(config: ChartConfig, options: ChartComputationReadOptions = {}): Promise<ChartData> {
-    const { workbook, chart, context } = this.chartSettingsReadContext(config, options)
+    const { workbook, chart, context } = await this.chartSettingsReadContext(config, options)
     const data = await this.api.chartStatisticsService.requestSourceData(workbook, chart, context).promise
     context.assertCurrent?.()
     // This request owns its ephemeral data; no cache or other consumer shares it.
@@ -1289,14 +1344,14 @@ export class FWorksheet {
   }
   /** Local read of materialized statistical identities for an unpublished draft. */
   async getChartSettingsStatistics(config: ChartConfig, options: ChartComputationReadOptions = {}): Promise<ChartComputedStatistics> {
-    const { workbook, chart, context } = this.chartSettingsReadContext(config, options)
+    const { workbook, chart, context } = await this.chartSettingsReadContext(config, options)
     const snapshot = await this.api.chartStatisticsService.requestSettingsStatistics(workbook, chart, context).promise
     context.assertCurrent?.()
     return snapshot.statistics
   }
-  private chartSettingsReadContext(config: ChartConfig, options: ChartComputationReadOptions): {
+  private async chartSettingsReadContext(config: ChartConfig, options: ChartComputationReadOptions): Promise<{
     workbook: WorkbookModel; chart: ChartModel; context: ChartStatisticsRequestContext
-  } {
+  }> {
     const workbook = this.workbook(), sheet = this.sheet(), userId = this.api.currentUserId
     const modelRevision = this.api.getWorkbookRevision(this.unitId)
     const chart = createChartDefinition(workbook, this.id, config, randomId('chart-source-read'))
@@ -1309,9 +1364,12 @@ export class FWorksheet {
           throw new ComputeError('COMPUTE_STALE_RESULT', '图表设置来源已在数据准备期间更新')
         }
         this.api.assertCanViewWorksheet(this.unitId, this.id)
-        assertChartReadPermission(current, chart, userId)
+        assertChartReadPermission(current, chart, userId, null)
       } }
     context.assertCurrent?.()
+    const guard = await prepareChartReadPermissionGuard(workbook, chart, userId, { ...context, assertCurrent: context.assertCurrent! })
+    context.assertCurrent = guard.assertAllowed
+    context.nativeSourceTrace = guard.nativeSourceTrace
     return { workbook, chart, context }
   }
   async insertChart(info: ChartInfo): Promise<FChart> {
@@ -1337,14 +1395,14 @@ export class FWorksheet {
   async insertSlicer(info: ISheetSlicerInfo, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<FSheetSlicer> {
     const slicerId = randomId('slicer')
     const accepted = await this.api.executeCommand(SLICER_PUBLIC_COMMANDS.insert, { unitId: this.unitId, hostSheetId: this.id, slicerId, info,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
     if (!accepted || !this.getSlicer(slicerId)) throw new Error('切片器插入未能提交。')
     return new FSheetSlicer(this.api, this.unitId, slicerId)
   }
   async insertTimeline(info: ISheetTimelineInfo, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<FSheetTimeline> {
     const slicerId = randomId('timeline')
     const accepted = await this.api.executeCommand(SLICER_PUBLIC_COMMANDS.insertTimeline, { unitId: this.unitId, hostSheetId: this.id, slicerId, info,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
     if (!accepted || !this.getTimeline(slicerId)) throw new Error('时间线插入未能提交。')
     return new FSheetTimeline(this.api, this.unitId, slicerId)
   }
@@ -1353,7 +1411,7 @@ export class FWorksheet {
     const slicerId = info.id ?? randomId(info.type === 'timeline' ? 'timeline' : 'slicer')
     const slicer: SlicerCreateInput = { ...info, id: slicerId, unitId: this.unitId, hostSheetId: this.id }
     const accepted = await this.api.executeCommand('sheet.command.add-slicer', { unitId: this.unitId, slicer,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
     if (!accepted || !this.getSlicerControl(slicerId)) throw new Error('切片器或时间线插入未能提交。')
     return new FSheetSlicer(this.api, this.unitId, slicerId)
   }
@@ -1753,19 +1811,19 @@ class ChartVisualFacade extends ChartStyleFacade<ChartModel> {
     return cloneModel(chartRenderCommands(this.workbook(), model, computed))
   }
   async getComputedData(options: ChartComputationReadOptions = {}): Promise<ReturnType<typeof readChartData>> {
-    const model = this.model(), context = this.computationContext(model, options)
+    const model = this.model(), context = await this.preparedComputationContext(model, options)
     const snapshot = await this.api.chartStatisticsService.request(this.workbook(), model, context).promise
     context.assertCurrent?.()
     return cloneModel(snapshot.statistics.preparedData ?? readChartData(this.workbook(), model))
   }
   async getComputedLayout(options: ChartComputationReadOptions = {}): Promise<ReturnType<typeof chartLayout>> {
-    const model = this.model(), context = this.computationContext(model, options)
+    const model = this.model(), context = await this.preparedComputationContext(model, options)
     const snapshot = await this.api.chartStatisticsService.request(this.workbook(), model, context).promise
     context.assertCurrent?.()
     return cloneModel(chartLayout(this.workbook(), model, snapshot.statistics))
   }
   async getComputedRenderCommands(options: ChartComputationReadOptions = {}): Promise<ReturnType<typeof chartRenderCommands>> {
-    const model = this.model(), context = this.computationContext(model, options)
+    const model = this.model(), context = await this.preparedComputationContext(model, options)
     const snapshot = await this.api.chartStatisticsService.request(this.workbook(), model, context).promise
     context.assertCurrent?.()
     return cloneModel(chartRenderCommands(this.workbook(), model, snapshot.statistics))
@@ -1791,8 +1849,14 @@ class ChartVisualFacade extends ChartStyleFacade<ChartModel> {
     const sourceSheetId = chart.pivotTableId ? this.workbook().pivotTables?.find(pivot => pivot.id === chart.pivotTableId)?.source.subUnitId : chart.source.sheetId ?? chart.sheetId
     if (sourceSheetId) this.api.assertCanViewWorksheet(this.unitId, sourceSheetId)
   }
-  private computationContext(chart: ChartModel, options: ChartComputationReadOptions = {}): ChartStatisticsRequestContext {
-    this.assertCanReadSource(chart)
+  private async preparedComputationContext(chart: ChartModel, options: ChartComputationReadOptions): Promise<ChartStatisticsRequestContext> {
+    const workbook = this.workbook(), context = this.computationContext(chart, options, true)
+    const guard = await prepareChartReadPermissionGuard(workbook, chart, context.userId!, { ...context, assertCurrent: context.assertCurrent! })
+    return { ...context, assertCurrent: guard.assertAllowed, nativeSourceTrace: guard.nativeSourceTrace }
+  }
+  private computationContext(chart: ChartModel, options: ChartComputationReadOptions = {}, preparing = false): ChartStatisticsRequestContext {
+    if (preparing) assertChartReadPermission(this.workbook(), chart, this.api.currentUserId, null)
+    else this.assertCanReadSource(chart)
     const modelRevision = this.api.getWorkbookRevision(this.unitId), signature = chartStatisticsSignature(chart)
     const signal = options.signal, userId = this.api.currentUserId
     return { ...options, documentId: this.unitId, modelRevision, userId,
@@ -1802,7 +1866,8 @@ class ChartVisualFacade extends ChartStyleFacade<ChartModel> {
         if (!workbook || !current || this.api.currentUserId !== userId || this.api.getWorkbookRevision(this.unitId) !== modelRevision || chartStatisticsSignature(current) !== signature) {
           throw new ComputeError('COMPUTE_STALE_RESULT', '图表或来源已在计算期间更新')
         }
-        this.assertCanReadSource(current)
+        if (preparing) assertChartReadPermission(workbook, current, userId, null)
+        else this.assertCanReadSource(current)
       } }
   }
   protected workbook(): WorkbookModel {
@@ -2325,8 +2390,30 @@ export class FRange {
       throw new RangeError('自动填充的目标必须包含源范围。')
     }
     resolveSheetFillTarget(source, target, false)
-    return this.api.executeCommand(SHEET_AUTO_FILL_COMMAND, { unitId: this.unitId, subUnitId: this.sheetId,
+    const command = (target.endRow - target.startRow + 1) * (target.endCol - target.startCol + 1) > 100_000
+      ? `${SHEET_AUTO_FILL_COMMAND}-async` : SHEET_AUTO_FILL_COMMAND
+    return this.api.executeCommand(command, { unitId: this.unitId, subUnitId: this.sheetId,
       sourceRange: source, targetRange: target, applyType: sheetFillApplyType(applyType) })
+  }
+  autoFillAsync(targetRange: FRange, applyType?: SheetFillApplyType,
+    options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<boolean> {
+    if (!(targetRange instanceof FRange) || targetRange.api !== this.api || targetRange.unitId !== this.unitId || targetRange.sheetId !== this.sheetId) {
+      throw new TypeError('自动填充的源范围和目标范围必须属于同一工作簿及工作表。')
+    }
+    const source = toCellRange(this.range), target = toCellRange(targetRange.getRange())
+    if (target.startRow > source.startRow || target.endRow < source.endRow || target.startCol > source.startCol || target.endCol < source.endCol) throw new RangeError('自动填充的目标必须包含源范围。')
+    resolveSheetFillTarget(source, target, false)
+    return this.api.executeCommand(`${SHEET_AUTO_FILL_COMMAND}-async`, { ...options, unitId: this.unitId, sheetId: this.sheetId,
+      sourceRange: source, targetRange: target, applyType: sheetFillApplyType(applyType) })
+  }
+  copyAsync(options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions
+    & { copyType?: 'copy' | 'cut'; formulaOnly?: boolean } = {}): Promise<import('../features/sheet-workbench/sheet-clipboard-types.ts').SheetClipboardCopyResult> {
+    const command = options.copyType === 'cut' ? 'sheet.command.cut-async' : options.formulaOnly ? 'sheet.command.copy-formulas-async' : 'sheet.command.copy-async'
+    return this.api.executeCommand(command, { ...options, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) })
+  }
+  pasteAsync(options: Omit<import('../features/sheet-workbench/sheet-clipboard-types.ts').SheetClipboardCommandInput,
+    'unitId' | 'sheetId' | 'subUnitId' | 'range' | 'target' | 'host'> = {}): Promise<import('../features/sheet-workbench/sheet-clipboard-types.ts').SheetClipboardPasteResult> {
+    return this.api.executeCommand('sheet.command.paste-async', { ...options, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) })
   }
   getDataValidation(): DataValidationRule | null { return new FWorksheet(this.api, this.unitId, this.sheetId).getDataValidation(this.range) }
   setDataValidation(rule: DataValidationRuleInput | null): this {
@@ -2407,8 +2494,22 @@ export class FRange {
   }
   setFormula(formula: string): this { return this.setValue({ f: formula }) }
   setFormulas(formulas: string[][]): this { return this.setValues(formulas.map((row) => row.map((formula) => ({ f: formula || null }))) as ApiCellValue[][]) }
+  convertToNumber(): this {
+    this.api.executeCommandSync(SHEET_TEXT_TO_NUMBER_COMMAND, { unitId: this.unitId, sheetId: this.sheetId, ranges: [toCellRange(this.range)] })
+    return this
+  }
+  async convertToNumberAsync(options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> {
+    await this.api.executeCommand(`${SHEET_TEXT_TO_NUMBER_COMMAND}-async`, { ...options, unitId: this.unitId, sheetId: this.sheetId,
+      ranges: [toCellRange(this.range)] })
+    return this
+  }
   setNumberFormat(pattern: string): this {
     this.api.executeCommandSync(SHEET_NUMBER_FORMAT_COMMANDS.set, { unitId: this.unitId, sheetId: this.sheetId, ranges: [toCellRange(this.range)], pattern })
+    return this
+  }
+  async setNumberFormatAsync(pattern: string, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> {
+    await this.api.executeCommand(`${SHEET_NUMBER_FORMAT_COMMANDS.set}-async`, { ...options, unitId: this.unitId, sheetId: this.sheetId,
+      ranges: [toCellRange(this.range)], pattern })
     return this
   }
   setNumberFormats(patterns: string[][]): this {
@@ -2420,6 +2521,31 @@ export class FRange {
       values.push({ row: this.range.startRow + row, col: this.range.startColumn + col, pattern })
     }
     this.api.executeCommandSync(SHEET_NUMBER_FORMAT_COMMANDS.setCells, { unitId: this.unitId, subUnitId: this.sheetId, values })
+    return this
+  }
+  async setNumberFormatsAsync(patterns: string[][], options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> {
+    assertMatrixSize(patterns, this.getHeight(), this.getWidth())
+    const source = patterns.map(row => [...row]), model = this.api.getWorkbookModel(this.unitId)
+    if (!model) throw new Error(`Workbook not found: ${this.unitId}`)
+    const revision = this.api.getWorkbookRevision(this.unitId), history = this.api.editor.history.captureSavepoint(this.unitId).generation,
+      userId = this.api.currentUserId, region = this.api.regionalSettings.region.value
+    const assertCurrent = () => {
+      if (options.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '数字格式矩阵已取消')
+      if (this.api.isDisposed || this.api.getWorkbookModel(this.unitId) !== model || this.api.getWorkbookRevision(this.unitId) !== revision
+        || this.api.editor.history.captureSavepoint(this.unitId).generation !== history || this.api.currentUserId !== userId
+        || this.api.regionalSettings.region.value !== region) throw new ComputeError('COMPUTE_STALE_RESULT', '数字格式矩阵的工作簿、历史或权限已更改')
+    }
+    assertCurrent()
+    const values: SheetNumberFormatCellInput[] = []
+    for (let row = 0; row < this.getHeight(); row++) for (let col = 0; col < this.getWidth(); col++) {
+      const pattern = source[row]![col]!
+      if (typeof pattern !== 'string') throw new TypeError('数字格式矩阵必须包含字符串。')
+      values.push({ row: this.range.startRow + row, col: this.range.startColumn + col, pattern })
+      if (values.length % 512 === 0) { await yieldFormulaHost(); assertCurrent() }
+    }
+    assertCurrent()
+    await this.api.executeCommand(`${SHEET_NUMBER_FORMAT_COMMANDS.setCells}-async`, { ...options, unitId: this.unitId, sheetId: this.sheetId,
+      expectedRevision: revision, expectedHistoryGeneration: history, values })
     return this
   }
   getNumberFormat(): string {
@@ -2439,6 +2565,13 @@ export class FRange {
   setFontStyle(style: 'normal' | 'italic' | null): this { return this.formatFont(SHEET_FONT_FORMAT_COMMANDS.fontStyle, style) }
   setFontFamily(family: string | null): this { return this.formatFont(SHEET_FONT_FORMAT_COMMANDS.fontFamily, family) }
   setFontSize(size: number | null): this { return this.formatFont(SHEET_FONT_FORMAT_COMMANDS.fontSize, size) }
+  setFontScript(script: import('../domain/model').SheetFontScript | null): this { return this.formatFont(SHEET_FONT_FORMAT_COMMANDS.fontScript, script) }
+  getFontScript(): import('../domain/model').SheetFontScript { return this.styleAt(this.range.startRow, this.range.startColumn).font.script ?? 'baseline' }
+  setFontWeightAsync(weight: 'normal' | 'bold' | null, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> { return this.formatFontAsync(SHEET_FONT_FORMAT_COMMANDS.fontWeight, weight, options) }
+  setFontStyleAsync(style: 'normal' | 'italic' | null, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> { return this.formatFontAsync(SHEET_FONT_FORMAT_COMMANDS.fontStyle, style, options) }
+  setFontFamilyAsync(family: string | null, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> { return this.formatFontAsync(SHEET_FONT_FORMAT_COMMANDS.fontFamily, family, options) }
+  setFontSizeAsync(size: number | null, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> { return this.formatFontAsync(SHEET_FONT_FORMAT_COMMANDS.fontSize, size, options) }
+  setFontScriptAsync(script: import('../domain/model').SheetFontScript | null, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> { return this.formatFontAsync(SHEET_FONT_FORMAT_COMMANDS.fontScript, script, options) }
   /** UTF-16 offsets in a text cell; shares the editor's font/runs planner and workbook history. */
   setRichTextStyle(start: number, end: number, style: SheetCellInlineStylePatch): SheetCellInputCommandResult {
     if (this.getHeight() !== 1 || this.getWidth() !== 1) {
@@ -2451,6 +2584,8 @@ export class FRange {
   }
   setFontColor(color: string | null): this { return this.formatFont(color === null ? SHEET_FONT_FORMAT_COMMANDS.resetTextColor : SHEET_FONT_FORMAT_COMMANDS.fontColor, color) }
   setBackground(color: string | null): this { return this.formatFont(color === null ? SHEET_FONT_FORMAT_COMMANDS.resetBackground : SHEET_FONT_FORMAT_COMMANDS.background, color) }
+  setFontColorAsync(color: string | null, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> { return this.formatFontAsync(color === null ? SHEET_FONT_FORMAT_COMMANDS.resetTextColor : SHEET_FONT_FORMAT_COMMANDS.fontColor, color, options) }
+  setBackgroundAsync(color: string | null, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> { return this.formatFontAsync(color === null ? SHEET_FONT_FORMAT_COMMANDS.resetBackground : SHEET_FONT_FORMAT_COMMANDS.background, color, options) }
   /** Border topology is relative to this complete range, including merged cells and shared edges. */
   setBorder(type: SheetBorderType | SheetBorderPreset, style: SheetBorderStyleType | SheetBorderLineStyle, color?: string): this {
     this.api.executeCommandSync(SHEET_BORDER_FORMAT_COMMANDS.basic, {
@@ -2458,8 +2593,18 @@ export class FRange {
     })
     return this
   }
+  async setBorderAsync(type: SheetBorderType | SheetBorderPreset, style: SheetBorderStyleType | SheetBorderLineStyle, color?: string,
+    options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> {
+    await this.api.executeCommand(`${SHEET_BORDER_FORMAT_COMMANDS.basic}-async`, { ...options, unitId: this.unitId, sheetId: this.sheetId,
+      ranges: [toCellRange(this.range)], value: { type, style, ...(color !== undefined ? { color } : {}) } })
+    return this
+  }
   private formatFont(command: string, value: unknown): this {
     this.api.executeCommandSync(command, { unitId: this.unitId, sheetId: this.sheetId, ranges: [toCellRange(this.range)], value })
+    return this
+  }
+  private async formatFontAsync(command: string, value: unknown, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions): Promise<this> {
+    await this.api.executeCommand(`${command}-async`, { ...options, unitId: this.unitId, sheetId: this.sheetId, ranges: [toCellRange(this.range)], value })
     return this
   }
   setHorizontalAlignment(alignment: 'general' | 'left' | 'center' | 'right' | 'justify'): this { return this.formatLayout('sheet.command.set-horizontal-alignment', alignment) }
@@ -2468,6 +2613,12 @@ export class FRange {
   setWrapStrategy(strategy: SheetWrapStrategy): this { return this.formatLayout(SHEET_LAYOUT_FORMAT_COMMANDS.wrapStrategy, strategy) }
   setShrinkToFit(enabled: boolean): this { return this.formatLayout(SHEET_LAYOUT_FORMAT_COMMANDS.shrink, enabled) }
   setTextRotation(rotation: SheetTextRotation): this { return this.formatLayout(SHEET_LAYOUT_FORMAT_COMMANDS.rotation, rotation) }
+  setHorizontalAlignmentAsync(alignment: 'general' | 'left' | 'center' | 'right' | 'justify', options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> { return this.formatLayoutAsync('sheet.command.set-horizontal-alignment', alignment, options) }
+  setVerticalAlignmentAsync(alignment: 'top' | 'middle' | 'bottom', options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> { return this.formatLayoutAsync('sheet.command.set-vertical-alignment', alignment, options) }
+  setWrapAsync(enabled: boolean, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> { return this.formatLayoutAsync(SHEET_LAYOUT_FORMAT_COMMANDS.wrap, enabled, options) }
+  setWrapStrategyAsync(strategy: SheetWrapStrategy, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> { return this.formatLayoutAsync(SHEET_LAYOUT_FORMAT_COMMANDS.wrapStrategy, strategy, options) }
+  setShrinkToFitAsync(enabled: boolean, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> { return this.formatLayoutAsync(SHEET_LAYOUT_FORMAT_COMMANDS.shrink, enabled, options) }
+  setTextRotationAsync(rotation: SheetTextRotation, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> { return this.formatLayoutAsync(SHEET_LAYOUT_FORMAT_COMMANDS.rotation, rotation, options) }
   getHorizontalAlignment(): 'general' | 'left' | 'center' | 'right' | 'justify' { return this.styleAt(this.range.startRow, this.range.startColumn).horizontal }
   getVerticalAlignment(): 'top' | 'middle' | 'bottom' { return this.styleAt(this.range.startRow, this.range.startColumn).vertical }
   getWrap(): boolean { return this.getWrapStrategy() === 'wrap' }
@@ -2475,6 +2626,10 @@ export class FRange {
   getTextRotation(): SheetTextRotation { return sheetCellTextRotation(this.styleAt(this.range.startRow, this.range.startColumn)) }
   private formatLayout(command: string, value: unknown): this {
     this.api.executeCommandSync(command, { unitId: this.unitId, sheetId: this.sheetId, ranges: [toCellRange(this.range)], value })
+    return this
+  }
+  private async formatLayoutAsync(command: string, value: unknown, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions): Promise<this> {
+    await this.api.executeCommand(`${command}-async`, { ...options, unitId: this.unitId, sheetId: this.sheetId, ranges: [toCellRange(this.range)], value })
     return this
   }
   getBackground(): string { return this.styleAt(this.range.startRow, this.range.startColumn).fill ?? '#ffffff' }
@@ -2649,9 +2804,9 @@ export class FPivotTable {
     return new FWorksheet(this.api, this.unitId, sheetId)
   }
   newChart(type: ChartType): ChartConfigBuilder { return new ChartConfigBuilder(type).setPivotTableId(this.id) }
-  async insertChart(info: ChartInfo): Promise<FSheetPivotChart> {
+  async insertChart(info: ChartInfo, context: PivotChartCommandContext = {}): Promise<FSheetPivotChart> {
     const sheet = new FWorksheet(this.api, this.unitId, this.model().anchor.subUnitId)
-    return sheet.insertPivotChart({ ...info, pivotTableId: this.id })
+    return sheet.insertPivotChart({ ...info, pivotTableId: this.id }, context)
   }
   getSourceFieldsInfo(): ReturnType<typeof readPivotTableSourceFields> {
     const workbook = this.workbook()
@@ -2783,16 +2938,16 @@ export class FPivotTable {
   }
   async refresh(context: PivotReportCommandContext = {}): Promise<this> { return this.execute('sheet.command.refresh-pivot-table', { ...context }) }
   async remove(context: PivotReportCommandContext = {}): Promise<void> {
-    await this.api.executeCommand('sheet.command.remove-pivot-table', { ...context, unitId: this.unitId, pivotTableId: this.id })
+    await this.execute('sheet.command.remove-pivot-table', { ...context })
   }
   drillDown(rowOffset: number, columnOffset: number): { headers: string[]; rows: CellScalar[][] } {
     return pivotDrillDown(this.workbook(), this.model(), rowOffset, columnOffset)
   }
 
   private async execute(commandId: string, params: Record<string, unknown>): Promise<this> {
-    // A successful command can leave identical content and return false. The
-    // command itself still rejects cancellation, permissions and stale owners.
-    await this.api.executeCommand(commandId, { ...params, unitId: this.unitId, pivotTableId: this.id })
+    const execution = { cancelled: false }
+    await this.api.executeCommand(commandId, { ...params, unitId: this.unitId, pivotTableId: this.id }, execution)
+    if (execution.cancelled) throw new DOMException('透视报告命令已取消。', 'AbortError')
     return this
   }
   private model(workbook = this.workbook()): PivotTableModel {
@@ -2853,7 +3008,7 @@ export class FSheetSlicer {
   toBuilder(): FBoundSheetSlicerBuilder { return FSheetSlicerBuilder.fromInfo(this.api, this.unitId, this.getInfo()) }
   async update(info: ISheetSlicerInfo, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<this> {
     const accepted = await this.api.executeCommand(SLICER_PUBLIC_COMMANDS.update, { unitId: this.unitId, slicerId: this.id, info,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
     if (!accepted) throw new Error('切片器信息更新未能提交。')
     return this
   }
@@ -2942,11 +3097,11 @@ export class FSheetSlicer {
   }
   async updateSettings(patch: Partial<SheetSlicerSettings>, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<boolean> {
     return this.api.executeCommand('sheet.command.update-slicer-settings', { unitId: this.unitId, slicerId: this.id, patch,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
   }
   async setCacheOptions(patch: Partial<import('../domain/model.ts').SheetSlicerCacheOptions>, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<boolean> {
     return this.api.executeCommand('sheet.command.patch-slicer-cache-options', { unitId: this.unitId, slicerId: this.id, patch,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
   }
   setName(name: string): Promise<boolean> { return this.updateSettings({ name }) }
   setCaption(caption: string): Promise<boolean> { return this.updateSettings({ caption }) }
@@ -2997,11 +3152,11 @@ export class FSheetSlicer {
   }
   async setConnections(connections: SheetSlicerConnections, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<boolean> {
     return this.api.executeCommand('sheet.command.set-slicer-connections', { unitId: this.unitId, slicerId: this.id, connections,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
   }
   async setItems(items: string[] | null, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<this> {
     const accepted = await this.api.executeCommand('sheet.command.set-slicer-items', { unitId: this.unitId, slicerId: this.id, selectedItems: items,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
     if (!accepted) throw new Error('切片器成员筛选未能提交。')
     return this
   }
@@ -3013,31 +3168,31 @@ export class FSheetSlicer {
   }
   async setItemStates(checkedItems: string[], partialItems: string[], context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<boolean> {
     return this.api.executeCommand('sheet.command.set-slicer-item-states', { unitId: this.unitId, slicerId: this.id, checkedItems, partialItems,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
   }
   async setRecordSelection(selection: PivotRecordSelection | null, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<boolean> {
     return this.api.executeCommand('sheet.command.set-slicer-record-selection', { unitId: this.unitId, slicerId: this.id, selection,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
   }
   async setTimelineRange(range: SlicerTimelineRange | null, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<this> {
     const accepted = await this.api.executeCommand('sheet.command.set-timeline-range', { unitId: this.unitId, slicerId: this.id, range,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
     if (!accepted) throw new Error('时间线筛选未能提交。')
     return this
   }
   async updatePresentation(patch: import('../features/slicer/slicer-engine').SlicerPresentationPatch, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<this> {
     const accepted = await this.api.executeCommand('sheet.command.update-slicer-presentation', { unitId: this.unitId, slicerId: this.id, patch,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
     if (!accepted) throw new Error('切片器显示设置未能提交。')
     return this
   }
   async clearFilter(context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<boolean> {
     return this.api.executeCommand('sheet.command.clear-slicer-filter', { unitId: this.unitId, slicerId: this.id,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
   }
   async remove(context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<boolean> {
     return this.api.executeCommand('sheet.command.remove-slicer', { unitId: this.unitId, slicerId: this.id,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
   }
   private optionalCache(): import('../domain/model.ts').SlicerCacheModel | undefined {
     const workbook = this.api.getWorkbookModel(this.unitId), model = this.optionalModel()
@@ -3135,13 +3290,13 @@ export class FSheetTimeline {
   toBuilder(): FBoundSheetTimelineBuilder { return FSheetTimelineBuilder.fromInfo(this.api, this.unitId, this.getInfo()) }
   async update(info: ISheetTimelineInfo, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<this> {
     const accepted = await this.api.executeCommand(SLICER_PUBLIC_COMMANDS.updateTimeline, { unitId: this.unitId, slicerId: this.id, info,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
     if (!accepted) throw new Error('时间线信息更新未能提交。')
     return this
   }
   updateSettings(patch: TimelineSettingsInputPatch, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<boolean> {
     return this.api.executeCommand(SLICER_PUBLIC_COMMANDS.timelineSettings, { unitId: this.unitId, slicerId: this.id, patch,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
   }
   setName(name: string): Promise<boolean> { return this.updateSettings({ name }) }
   setCaption(caption: string): Promise<boolean> { return this.updateSettings({ caption }) }
@@ -3177,7 +3332,7 @@ export class FSheetTimeline {
   }
   setDateRange(range: ITimelineRange | undefined, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<boolean> {
     return this.api.executeCommand(SLICER_PUBLIC_COMMANDS.dateRange, { unitId: this.unitId, slicerId: this.id, range,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
   }
   async getDateBounds(): Promise<{ minDate?: number; maxDate?: number; dateSystem: 'date1900' | 'date1904' }> {
     const dateSystem = this.workbook().date1904 ? 'date1904' : 'date1900'
@@ -3188,7 +3343,7 @@ export class FSheetTimeline {
   /** Local combined properties transaction for Canvas/property-panel geometry and settings. */
   async updatePresentation(patch: TimelinePresentationPatch, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<this> {
     const accepted = await this.api.executeCommand('sheet.command.update-slicer-presentation', { unitId: this.unitId, slicerId: this.id, patch,
-      expectedRevision: context.expectedRevision, host: context.host })
+      ...slicerCommandContext(context) })
     if (!accepted) throw new Error('时间线显示设置未能提交。')
     return this
   }
@@ -3197,6 +3352,7 @@ export class FSheetTimeline {
 }
 
 export class FDocument {
+  getChartThemeRegistry(): ChartThemeRegistry { this.model(); return this.api.chartThemes }
   get isDisposed(): boolean { return this.api.isDisposed || !this.api.hasDocument(this.id) }
   get regionalSettings() { return this.api.regionalSettings }
   workbenchUiHost() { return this.api.workbenchUiHost(this.id) }

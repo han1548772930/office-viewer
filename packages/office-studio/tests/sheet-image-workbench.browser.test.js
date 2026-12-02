@@ -41,6 +41,15 @@ async function clickImage(id = 'a', options = {}) {
   const point = await page.evaluate(id => window.sheetImageFixture.point(id), id); await page.mouse.click(point.x, point.y, options)
 }
 async function editImage() { await clickImage('a', { clickCount: 2 }); await expect(editor()).toBeVisible() }
+async function pasteBody() {
+  await page.evaluate(() => {
+    const fixture = window.sheetImageFixture, source = fixture.png
+    fixture.setBoard({ text: 'ABCD', html: `<table><tr><td><b>A</b><img src="${source}" width="24" height="16">BC<img src="${source}" width="30" height="18">D</td></tr></table>` })
+    fixture.pasteTarget()
+  })
+  await page.locator('.spreadsheet-canvas').focus(); await page.getByRole('button', { name: '粘贴', exact: true }).first().click()
+  await page.waitForFunction(() => !!window.sheetImageFixture.cell()?.metadata?.publicBody?.drawings)
+}
 
 test('double-click opens the Ant image Form and publishes flip/title edits into one history transaction', async () => {
   const before = await datum('a'); await editImage()
@@ -89,6 +98,32 @@ test('the workbench Paste action reads HTML affine media after the previous Stud
   assert.deepEqual(pasted.crop, before.crop); assert.equal(pasted.flipX, before.flipX); assert.equal(pasted.flipY, before.flipY)
   for (const key of ['a', 'b', 'c', 'd']) near(pasted.drawingGeometry.matrix[key], before.drawingGeometry.matrix[key], 1e-7)
   assert.equal((await history()).undo, 1)
+})
+
+test('Ribbon HTML paste retains two inline pictures and rich text through one history entry and public reopening', async () => {
+  await pasteBody()
+  const cell = await page.evaluate(() => window.sheetImageFixture.cell()), body = cell.metadata.publicBody
+  assert.equal(cell.value, 'ABCD'); assert.equal(Object.keys(body.drawings).length, 2); assert.equal(body.body.customBlocks.length, 2)
+  assert.equal(cell.richText[0].font.bold, true); assert.equal((await history()).undo, 1)
+  await page.evaluate(() => window.sheetImageFixture.undo()); assert.equal(await page.evaluate(() => !!window.sheetImageFixture.cell()), false)
+  await page.evaluate(() => window.sheetImageFixture.redo()); await page.evaluate(() => window.sheetImageFixture.reopenPublic())
+  const reopened = await page.evaluate(() => window.sheetImageFixture.cell())
+  assert.equal(reopened.value, 'ABCD'); assert.deepEqual(reopened.metadata.publicBody.drawingsOrder, body.drawingsOrder)
+  assert.equal(Object.keys(reopened.metadata.publicBody.drawings).length, 2); assert.equal(reopened.richText[0].font.bold, true)
+})
+
+test('Canvas text replacement uses the Ant input and undo restores all original body pictures', async () => {
+  await pasteBody(); const original = await page.evaluate(() => window.sheetImageFixture.cell())
+  await page.locator('.spreadsheet-canvas').focus(); await page.locator('.spreadsheet-canvas').press('F2')
+  const input = page.locator('.canvas-cell-input input, .canvas-cell-input textarea'); await expect(input).toBeFocused()
+  await input.fill('replacement'); await input.press('Enter')
+  await page.waitForFunction(() => window.sheetImageFixture.cell()?.value === 'replacement')
+  const current = await page.evaluate(() => window.sheetImageFixture.cell()); assert.equal(current.image, undefined); assert.equal(current.metadata?.publicBody, undefined)
+  assert.equal((await history()).undo, 2)
+  await page.evaluate(() => window.sheetImageFixture.undo())
+  const restored = await page.evaluate(() => window.sheetImageFixture.cell())
+  assert.equal(restored.value, 'ABCD'); assert.deepEqual(restored.metadata.publicBody.drawingsOrder, original.metadata.publicBody.drawingsOrder)
+  assert.equal(Object.keys(restored.metadata.publicBody.drawings).length, 2)
 })
 
 test('a live Ant dialog follows light/dark tokens and cancel restores Canvas focus without content history', async () => {

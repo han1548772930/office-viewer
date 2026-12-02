@@ -55,6 +55,8 @@ mod images;
 mod rich_links;
 #[path = "xlsx_embeds.rs"]
 mod embedded_snapshots;
+#[path = "xlsx_native_embeds.rs"]
+mod native_embeds;
 use chart::chart_xml;
 
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -481,6 +483,24 @@ struct FontInput {
     strikethrough: bool,
     #[serde(default)]
     color: Option<String>,
+    #[serde(default)]
+    script: Option<FontScriptInput>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+enum FontScriptInput {
+    #[serde(alias = "normal", alias = "none")]
+    Baseline,
+    #[serde(alias = "super")]
+    Superscript,
+    #[serde(alias = "sub")]
+    Subscript,
+}
+impl FontScriptInput {
+    fn xml_value(self) -> &'static str {
+        match self { Self::Baseline => "baseline", Self::Superscript => "superscript", Self::Subscript => "subscript" }
+    }
 }
 
 fn default_true() -> bool {
@@ -510,6 +530,7 @@ struct FontKey {
     underline: bool,
     strike: bool,
     color: String,
+    script: FontScriptInput,
 }
 
 #[derive(Debug, Clone)]
@@ -556,6 +577,7 @@ impl StyleRegistry {
             underline: false,
             strike: false,
             color: "none".to_owned(),
+            script: FontScriptInput::Baseline,
         };
         registry.fonts.push(default_font.clone());
         registry.font_ids.insert(default_font, 0);
@@ -632,6 +654,7 @@ fn style_key(style: Option<&StyleInput>) -> StyleKey {
         underline: false,
         strike: false,
         color: "none".to_owned(),
+        script: FontScriptInput::Baseline,
     };
     let Some(style) = style else {
         return StyleKey {
@@ -706,6 +729,7 @@ fn font_key(font: &FontInput) -> FontKey {
         underline: font.underline,
         strike: font.strike || font.strikethrough,
         color: normalize_color(font.color.as_deref().unwrap_or("none")),
+        script: font.script.unwrap_or(FontScriptInput::Baseline),
     }
 }
 
@@ -881,6 +905,9 @@ fn style_xml(registry: &StyleRegistry) -> String {
         }
         if font.strike {
             xml_out.push_str("<strike/>");
+        }
+        if font.script != FontScriptInput::Baseline {
+            xml_out.push_str(&format!("<vertAlign val=\"{}\"/>", font.script.xml_value()));
         }
         xml_out.push_str("</font>");
     }
@@ -1508,7 +1535,7 @@ fn cell_xml(
     let mut out = format!("<c r=\"{}\" s=\"{}\"", reference, style_id);
     let formula = cell.formula.as_deref().filter(|value| !value.is_empty());
     let rich_text = if formula.is_none() {
-        rich_runs(&cell.rich_text)
+        rich_runs(&cell.rich_text, &style_key(cell.style.as_ref()).font)
     } else {
         None
     };
@@ -1650,7 +1677,56 @@ fn error_text(value: Option<&Value>, display: &str) -> Option<String> {
     }
 }
 
-fn rich_runs(runs: &[Value]) -> Option<String> {
+fn rich_font_value<'a>(run: &'a Map<String, Value>, field: &str, alias: Option<&str>, native: Option<&str>) -> Option<&'a Value> {
+    alias.and_then(|alias| run.get(alias)).or_else(|| {
+        let font = run.get("font").and_then(Value::as_object)?;
+        font.get(field).or_else(|| native.and_then(|native| font.get(native)))
+    })
+}
+fn rich_font_script_value(run: &Map<String, Value>) -> Option<&Value> {
+    run.get("fontScript").filter(|value| !value.is_null())
+        .or_else(|| run.get("verticalAlign").filter(|value| !value.is_null()))
+        .or_else(|| run.get("va").filter(|value| !value.is_null()))
+        .or_else(|| run.get("font").and_then(Value::as_object).and_then(|font| {
+            font.get("script").filter(|value| !value.is_null()).or_else(|| font.get("va").filter(|value| !value.is_null()))
+        }))
+}
+fn rich_font_script(value: &Value) -> Result<FontScriptInput, ExportError> {
+    match value.as_u64() {
+        Some(1) => Ok(FontScriptInput::Baseline), Some(2) => Ok(FontScriptInput::Subscript), Some(3) => Ok(FontScriptInput::Superscript),
+        _ => serde_json::from_value(value.clone()).map_err(|_| ExportError::invalid("单元格富文本上下标值无效")),
+    }
+}
+fn validate_rich_font_scripts(workbook: &WorkbookInput) -> Result<(), ExportError> {
+    for sheet in &workbook.sheets {
+        for cell in sheet.cells.values() {
+            if let Some(value) = cell.get("style").and_then(|style| style.get("font")).and_then(|font| font.get("script")).filter(|value| !value.is_null()) {
+                serde_json::from_value::<FontScriptInput>(value.clone()).map_err(|_| ExportError::invalid("单元格字体上下标值无效"))?;
+            }
+            if let Some(runs) = cell.get("richText").and_then(Value::as_array) {
+                for run in runs {
+                    if let Some(value) = run.as_object().and_then(rich_font_script_value) { rich_font_script(value)?; }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+fn rich_font_key(run: &Map<String, Value>, base: &FontKey) -> FontKey {
+    let mark = |field: &str, native: Option<&str>, fallback: bool| rich_font_value(run, field, Some(field), native)
+        .and_then(|value| value.as_bool().or_else(|| value.as_u64().filter(|value| *value <= 1).map(|value| value == 1)))
+        .unwrap_or(fallback);
+    FontKey {
+        family: rich_font_value(run, "family", Some("fontFamily"), Some("name")).and_then(Value::as_str).unwrap_or(&base.family).to_owned(),
+        size: rich_font_value(run, "size", Some("fontSize"), Some("sizePt")).and_then(Value::as_f64).filter(|value| value.is_finite() && *value > 0.0)
+            .map(format_number).unwrap_or_else(|| base.size.clone()),
+        bold: mark("bold", None, base.bold), italic: mark("italic", None, base.italic), underline: mark("underline", None, base.underline),
+        strike: mark("strike", Some("strikethrough"), base.strike),
+        color: rich_font_value(run, "color", Some("color"), None).map(|value| normalize_color(value.as_str().unwrap_or("none"))).unwrap_or_else(|| base.color.clone()),
+        script: rich_font_script_value(run).and_then(|value| rich_font_script(value).ok()).unwrap_or(base.script),
+    }
+}
+fn rich_runs(runs: &[Value], base: &FontKey) -> Option<String> {
     if runs.is_empty() {
         return None;
     }
@@ -1660,62 +1736,16 @@ fn rich_runs(runs: &[Value]) -> Option<String> {
             continue;
         };
         let text = map.get("text").and_then(Value::as_str).unwrap_or("");
-        let font = map.get("font").and_then(Value::as_object);
+        let font = rich_font_key(map, base);
         out.push_str("<r>");
-        if let Some(font) = font {
-            let bold = font.get("bold").and_then(Value::as_bool).unwrap_or(false);
-            let italic = font.get("italic").and_then(Value::as_bool).unwrap_or(false);
-            let underline = font
-                .get("underline")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let strike = font
-                .get("strike")
-                .or_else(|| font.get("strikethrough"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let family = font
-                .get("family")
-                .or_else(|| font.get("name"))
-                .and_then(Value::as_str);
-            let size = font
-                .get("size")
-                .or_else(|| font.get("sizePt"))
-                .and_then(Value::as_f64);
-            let color = font.get("color").and_then(Value::as_str);
-            if bold
-                || italic
-                || underline
-                || strike
-                || family.is_some()
-                || size.is_some()
-                || color.is_some()
-            {
-                out.push_str("<rPr>");
-                if bold {
-                    out.push_str("<b/>");
-                }
-                if italic {
-                    out.push_str("<i/>");
-                }
-                if underline {
-                    out.push_str("<u/>");
-                }
-                if strike {
-                    out.push_str("<strike/>");
-                }
-                if let Some(family) = family {
-                    out.push_str(&format!("<rFont val=\"{}\"/>", esc(family)));
-                }
-                if let Some(size) = size {
-                    out.push_str(&format!("<sz val=\"{}\"/>", format_number(size)));
-                }
-                if let Some(color) = color {
-                    out.push_str(&format!("<color rgb=\"{}\"/>", normalize_color(color)));
-                }
-                out.push_str("</rPr>");
-            }
-        }
+        out.push_str("<rPr>");
+        out.push_str(if font.bold { "<b/>" } else { "<b val=\"0\"/>" });
+        out.push_str(if font.italic { "<i/>" } else { "<i val=\"0\"/>" });
+        out.push_str(if font.underline { "<u/>" } else { "<u val=\"none\"/>" });
+        out.push_str(if font.strike { "<strike/>" } else { "<strike val=\"0\"/>" });
+        out.push_str(&format!("<rFont val=\"{}\"/><sz val=\"{}\"/><vertAlign val=\"{}\"/>", esc(&font.family), font.size, font.script.xml_value()));
+        out.push_str(&if font.color == "none" { "<color auto=\"1\"/>".to_owned() } else { format!("<color rgb=\"{}\"/>", font.color) });
+        out.push_str("</rPr>");
         out.push_str(&format!("<t xml:space=\"preserve\">{}</t></r>", esc(text).replace('\r', "&#13;")));
     }
     Some(out)
@@ -1886,6 +1916,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let renamed_sheets = sheet_names_projection::prepare(&mut snapshot)?;
     let mut workbook: WorkbookInput = serde_json::from_value(snapshot)
         .map_err(|error| ExportError::invalid(format!("workbook JSON is invalid: {error}")))?;
+    validate_rich_font_scripts(&workbook)?;
     for sheet in &mut workbook.sheets { sheet.filter_date1904 = workbook.date1904; }
     if workbook
         .kind
@@ -1972,10 +2003,11 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     table::prepare_identities(&mut workbook.tables, &[])?;
     let formula_calendar_source = formula_calendar::prepare(&mut workbook, &mut warnings)?;
     calculated_columns::prepare(&mut workbook, &mut warnings)?;
+    let cell_image_bodies = images::prepare_cells(&mut workbook)?;
     shapes::validate(&workbook)?;
     images::validate(&workbook)?;
     let mut shape_source = office_io_common::sheet_shape::Source {version:1,..Default::default()};
-    let mut image_source = office_io_common::sheet_image::Source {version:1,..Default::default()};
+    let mut image_source = office_io_common::sheet_image::Source {version:1,cell_bodies:cell_image_bodies,..Default::default()};
     let prepared_print = print::prepare(&mut workbook, &mut warnings)?;
     print::write_resources(&mut workbook, package)?;
     add_unsupported_warnings(&workbook, &mut warnings);
@@ -2108,11 +2140,6 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             let insertion=content.find("<legacyDrawingHF").or_else(||content.find("<tableParts")).or_else(||content.find("<extLst")).unwrap_or_else(||content.find("</worksheet>").unwrap_or(content.len()));
             content.insert_str(insertion,&background);
         }
-        package.add_xml(
-            &path,
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
-            content,
-        )?;
         package.add_relationship(
             Some("xl/workbook.xml"),
             &format!("rIdSheet{}", index + 1),
@@ -2173,6 +2200,21 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             }
             package.add_xml(&drawing_path,"application/vnd.openxmlformats-officedocument.drawing+xml",drawing_content)?;
         }
+        if let Some(objects) = native_embeds::write_sheet(sheet, index, &shape_source, package, &path)? {
+            if let Some(legacy) = &objects.legacy_drawing {
+                let insertion = ["<legacyDrawingHF", "<drawingHF", "<picture", "<oleObjects", "<controls",
+                    "<webPublishItems", "<tableParts", "<extLst", "</worksheet>"]
+                    .iter().filter_map(|tag| content.find(tag)).min()
+                    .ok_or_else(|| ExportError::invalid("Native OLE worksheet has no closing element"))?;
+                content.insert_str(insertion, legacy);
+            }
+            let insertion = ["<controls", "<webPublishItems", "<tableParts", "<extLst", "</worksheet>"]
+                .iter().filter_map(|tag| content.find(tag)).min()
+                .ok_or_else(|| ExportError::invalid("Native OLE worksheet has no closing element"))?;
+            content.insert_str(insertion, &objects.objects);
+        }
+        package.add_xml(&path,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml", content)?;
         for (link_index, link) in hyperlinks.iter().enumerate() {
             if !link.target.starts_with('#') {
                 package.add_relationship(

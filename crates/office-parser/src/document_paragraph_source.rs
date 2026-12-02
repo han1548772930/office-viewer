@@ -81,6 +81,9 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, mut 
                                     Err(error) => warnings.push(format!("DOCX heading collapse for {} could not be mapped: {error}; paragraph source was retained.", block.id)),
                                 }
                                 details["sourceFormat"] = property(properties, "pPr", xml, style_id, &namespaces);
+                                if let Some(name) = style_id.and_then(|id| heading_styles.name(id)) {
+                                    details["sourceFormat"]["paragraphStyleName"] = json!(name);
+                                }
                                 match tab_source::read(&root,xml,&inherited,tab_styles,source.style.as_ref().and_then(|style|style.style_id.as_deref()),source.style.as_ref().and_then(|style|style.tab_stops.as_deref())){
                                     Ok(Some(value))=>{
                                         if value["directionSpecified"].as_bool()==Some(true) {
@@ -92,6 +95,9 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, mut 
                                 }
                                 let mark_scope = properties.map(|properties| scope(properties, &namespaces)).unwrap_or_else(|| namespaces.clone());
                                 details["paragraphMarkSourceFormat"] = property(properties.and_then(|properties| properties.child("rPr")), "rPr", xml, style_id, &mark_scope);
+                                if let Some(name) = style_id.and_then(|id| heading_styles.name(id)) {
+                                    details["paragraphMarkSourceFormat"]["paragraphStyleName"] = json!(name);
+                                }
                                 if !xml.contains("fldChar") && !xml.contains("fldSimple") {
                                     if let Err(error) = crate::document_text_fields::restore_run_formats(&mut details, xml, &block.content, &namespaces) {
                                         warnings.push(format!("DOCX run provenance for {} could not be mapped: {error}; paragraph source was retained.", block.id));

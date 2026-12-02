@@ -15,11 +15,12 @@ import { prepareOfficeHistoryQuery, type OfficeHistoryQueryItem } from '../offic
 import { compareOfficeHistoryText, previewHistoryText } from '../office-history-text'
 import { OfficeHistorySession, type OfficeHistoryProgress } from '../office-history-session'
 import OfficeHistoryCanvas from './OfficeHistoryCanvas.vue'
+import type { OfficeStudio } from '../../../api/office-studio'
 
 const props = defineProps<{ open: boolean; client: OfficeServerClient; unitId: string; sourceRevision: number; fromRevision?: number; jobId?: string;
   versions: readonly SyncVersion[]; userId: string; permissionAdminUserId?: string; owner: object; current: () => boolean; canCopy: boolean;
   historyHasMore?: boolean; historyLoading?: boolean; loadMoreHistory?: () => Promise<void>; locale?: string;
-  canRestore?: boolean; currentRevision?: number }>()
+  canRestore?: boolean; currentRevision?: number; studio?: OfficeStudio }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; restore: [revision: number] }>()
 const { token } = theme.useToken()
 const mode = ref<'single' | 'compare'>(props.fromRevision === undefined ? 'single' : 'compare')
@@ -158,8 +159,8 @@ onBeforeUnmount(() => { disposed = true; cancel(); session.dispose(); releaseDoc
         <Pagination v-if="rows.length > 30" v-model:current="page" :page-size="30" :total="rows.length" :show-size-changer="false" size="small" />
       </aside>
       <div class="history-version-panes">
-        <div v-if="before" class="history-version-pane"><p :style="{ color: token.colorTextSecondary }">版本 {{ fromRevision }} · {{ beforeTimestamp === undefined ? '' : new Date(beforeTimestamp).toLocaleString() }}</p><OfficeHistoryCanvas :model="before" :revision="fromRevision" :user-id="userId" :permission-admin-user-id="permissionAdminUserId" :zoom="zoom" :location="selected?.before" :can-copy="canCopy" :locale="locale" :text-changes="runTextChange?.before" :text-prefix-length="runTextChange?.prefixLength" /></div>
-        <div class="history-version-pane"><p :style="{ color: token.colorTextSecondary }">版本 {{ sourceRevision }} · {{ sourceTimestamp === undefined ? '' : new Date(sourceTimestamp).toLocaleString() }}</p><OfficeHistoryCanvas :model="source" :revision="sourceRevision" :user-id="userId" :permission-admin-user-id="permissionAdminUserId" :zoom="zoom" :location="selected?.after" :can-copy="canCopy" :locale="locale" :text-changes="runTextChange?.after" :text-prefix-length="runTextChange?.prefixLength" /></div>
+        <div v-if="before" class="history-version-pane"><p :style="{ color: token.colorTextSecondary }">版本 {{ fromRevision }} · {{ beforeTimestamp === undefined ? '' : new Date(beforeTimestamp).toLocaleString() }}</p><OfficeHistoryCanvas :studio="studio" :model="before" :revision="fromRevision" :user-id="userId" :permission-admin-user-id="permissionAdminUserId" :zoom="zoom" :location="selected?.before" :can-copy="canCopy" :locale="locale" :text-changes="runTextChange?.before" :text-prefix-length="runTextChange?.prefixLength" /></div>
+        <div class="history-version-pane"><p :style="{ color: token.colorTextSecondary }">版本 {{ sourceRevision }} · {{ sourceTimestamp === undefined ? '' : new Date(sourceTimestamp).toLocaleString() }}</p><OfficeHistoryCanvas :studio="studio" :model="source" :revision="sourceRevision" :user-id="userId" :permission-admin-user-id="permissionAdminUserId" :zoom="zoom" :location="selected?.after" :can-copy="canCopy" :locale="locale" :text-changes="runTextChange?.after" :text-prefix-length="runTextChange?.prefixLength" /></div>
         <div v-if="selected" class="history-change-values" :style="{ background: token.colorBgContainer, borderColor: token.colorBorderSecondary,
           userSelect: canCopy ? undefined : 'none' }" @copy="event => { if (!canCopy) event.preventDefault() }">
           <span>{{ changeLabel(selected.change) }}</span>

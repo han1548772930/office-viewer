@@ -2,15 +2,19 @@
 
 use super::*;
 use office_io_common::chart_xml;
+use std::collections::HashMap;
+use super::super::theme::Theme;
 
 fn shape(body: &str) -> Node {
-    chart_xml::parse(&format!("<c:spPr xmlns:c=\"{CHART_NS}\" xmlns:a=\"{DRAWING_NS}\" xmlns:x=\"urn:extension\">{body}</c:spPr>")).unwrap()
+    let mut source = chart_xml::parse(&format!("<c:spPr xmlns:c=\"{CHART_NS}\" xmlns:a=\"{DRAWING_NS}\" xmlns:x=\"urn:extension\">{body}</c:spPr>")).unwrap();
+    super::super::normalize_native_vocabulary(&mut source);
+    source
 }
 
 #[test]
 fn linear_gradient_preserves_native_stop_order_transforms_and_opacity() {
     let native = shape("<a:gradFill><a:gsLst><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs><a:gs pos=\"0\"><a:srgbClr val=\"FF0000\"><a:alpha val=\"50000\"/></a:srgbClr></a:gs></a:gsLst><a:lin ang=\"16200000\" scaled=\"1\"/></a:gradFill>");
-    let paint = read(Some(&native),&HashMap::new()).unwrap();
+    let paint = read(Some(&native),&Theme::plain(&HashMap::new())).unwrap();
     let ChartColor::LinearGradient(gradient) = paint.color.unwrap() else { panic!("linear fill was flattened"); };
     assert_eq!(gradient.stops[0].offset,1.0);
     assert_eq!(gradient.stops[1].offset,0.0);
@@ -22,7 +26,7 @@ fn linear_gradient_preserves_native_stop_order_transforms_and_opacity() {
 #[test]
 fn native_pattern_keeps_preset_both_alpha_colors_and_theme_resolution() {
     let native = shape("<a:pattFill prst=\"diagCross\"><a:fgClr><a:schemeClr val=\"accent1\"><a:alpha val=\"50000\"/></a:schemeClr></a:fgClr><a:bgClr><a:srgbClr val=\"0000FF\"><a:alpha val=\"25000\"/></a:srgbClr></a:bgClr></a:pattFill>");
-    let paint = read(Some(&native),&HashMap::from([("accent1".into(),"#ff0000".into())])).unwrap();
+    let paint = read(Some(&native),&Theme::plain(&HashMap::from([("accent1".into(),"#ff0000".into())]))).unwrap();
     let pattern = paint.pattern.unwrap();
     assert_eq!(pattern.preset,"diagCross");
     assert_eq!(pattern.foreground_color,"rgba(255, 0, 0, 0.5)");
@@ -32,14 +36,14 @@ fn native_pattern_keeps_preset_both_alpha_colors_and_theme_resolution() {
 #[test]
 fn namespace_collisions_cannot_replace_fills_colors_or_color_transforms() {
     let native = shape("<x:gradFill><x:lin/></x:gradFill><a:solidFill><x:srgbClr val=\"000000\"/><a:srgbClr val=\"FF0000\"><x:alpha val=\"0\"/></a:srgbClr></a:solidFill>");
-    let paint = read(Some(&native),&HashMap::new()).unwrap();
+    let paint = read(Some(&native),&Theme::plain(&HashMap::new())).unwrap();
     assert_eq!(paint.color.as_ref().and_then(ChartColor::as_solid),Some("#ff0000"));
     assert_eq!(paint.opacity,Some(1.0));
 }
 
 #[test]
 fn transparent_native_fill_does_not_inherit_the_palette() {
-    let paint = read(Some(&shape("<a:noFill/>")),&HashMap::new()).unwrap();
+    let paint = read(Some(&shape("<a:noFill/>")),&Theme::plain(&HashMap::new())).unwrap();
     assert_eq!(paint.color.as_ref().and_then(ChartColor::as_solid),Some("transparent"));
 }
 
@@ -47,11 +51,11 @@ fn transparent_native_fill_does_not_inherit_the_palette() {
 fn invalid_stops_angles_and_path_gradients_report_specific_mapping_errors() {
     let stops = "<a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"FF0000\"/></a:gs><a:gs pos=\"100000\"><a:srgbClr val=\"0000FF\"/></a:gs></a:gsLst>";
     let path = shape(&format!("<a:gradFill>{stops}<a:path path=\"circle\"/></a:gradFill>"));
-    assert_eq!(read(Some(&path),&HashMap::new()).err().unwrap(),"CHART_NATIVE_GRADIENT_PATH_UNMAPPED");
+    assert_eq!(read(Some(&path),&Theme::plain(&HashMap::new())).err().unwrap(),"CHART_NATIVE_GRADIENT_PATH_UNMAPPED");
     let invalid = shape(&format!("<a:gradFill>{stops}<a:lin ang=\"NaN\"/></a:gradFill>"));
-    assert!(read(Some(&invalid),&HashMap::new()).is_err());
+    assert!(read(Some(&invalid),&Theme::plain(&HashMap::new())).is_err());
     let invalid = shape("<a:gradFill><a:gsLst><a:gs pos=\"100001\"><a:srgbClr val=\"FF0000\"/></a:gs><a:gs pos=\"0\"><a:srgbClr val=\"0000FF\"/></a:gs></a:gsLst><a:lin/></a:gradFill>");
-    assert!(read(Some(&invalid),&HashMap::new()).is_err());
+    assert!(read(Some(&invalid),&Theme::plain(&HashMap::new())).is_err());
 }
 
 #[test]

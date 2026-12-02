@@ -376,6 +376,7 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
           const extension = bodyRecord(raw.officeStudio)
           if ((extension.blockType ?? extension.type) !== 'image' || extension.imageAtom === true) {
             append(DOCUMENT_IMAGE_ATOM, from, cursor, { imageAtom: { version: 1, imageId: id, image },
+              ...bodyRecord(extension.metadata),
               univerBodyCustomBlock: cloneModel(raw), univerBodyDrawingSource: cloneModel(drawing) })
             continue
           }

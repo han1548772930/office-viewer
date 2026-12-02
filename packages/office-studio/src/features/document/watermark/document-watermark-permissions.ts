@@ -7,8 +7,7 @@ export const documentWatermarkEntityId = (id: string) => `watermark:${id}`
 export function documentWatermarkRuleTargets(model: DocumentModel, rule: DocumentWatermarkRule): DocumentPermissionTarget[] {
   const sections = rule.scope.kind === 'section' ? [rule.scope.sectionId] : documentSectionIds(model)
   return [{ scope: 'entity', id: documentWatermarkEntityId(rule.id) }, ...sections.flatMap(id => [
-    { scope: 'section' as const, id }, { scope: 'entity' as const, id: `${id}:header` },
-    { scope: 'entity' as const, id: `${id}:firstPageHeader` }, { scope: 'entity' as const, id: `${id}:evenPageHeader` },
+    { scope: 'section' as const, id }, ...(rule.headerStories ?? ['header', 'firstPageHeader', 'evenPageHeader']).map(story => ({ scope: 'entity' as const, id: `${id}:${story}` })),
   ])]
 }
 export function documentWatermarkChangedTargets(model: DocumentModel, next?: DocumentWatermarkModel): DocumentPermissionTarget[] {

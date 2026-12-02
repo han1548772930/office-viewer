@@ -15,7 +15,8 @@ pub const DOCX_PART: &str = "word/officeStudioEmbeds.xml";
 pub const DOCX_CONTENT_TYPE: &str = "application/vnd.office-studio.embed-anchors+xml";
 pub const BOOKMARK_PREFIX: &str = "office_embed_v1_";
 pub const SHEET_DRAWING_KEY: &str = "officeEmbeddedSheetDrawing";
-pub const SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+pub const SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
+pub const REGISTRY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Server identity carried by an Office paragraph, worksheet tab, or drawing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +32,8 @@ pub struct EmbeddedAnchor {
     display_target: Option<DisplayTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     snapshot: Option<Snapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original_snapshot: Option<Snapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<EmbeddedSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,9 +89,9 @@ impl EmbeddedAnchor {
         if let Some(meta) = &self.source_meta {
             meta.validate()?;
         }
-        if let Some(snapshot) = &self.snapshot {
+        for (current, snapshot) in [(true, &self.snapshot), (false, &self.original_snapshot)].into_iter().filter_map(|(current, snapshot)| snapshot.as_ref().map(|snapshot| (current, snapshot))) {
             let model = &snapshot.model;
-            office_embed_source::validate_json(model)?;
+            office_embed_source::validate_json_budget(model, SNAPSHOT_BYTES)?;
             let valid_kind = match model.get("kind").and_then(Value::as_str) {
                 Some("workbook") => model.get("sheets").is_some_and(Value::is_array),
                 Some("document") => {
@@ -97,7 +100,9 @@ impl EmbeddedAnchor {
                 }
                 _ => false,
             };
-            if model.get("id").and_then(Value::as_str) != Some(self.child_id.as_str())
+            let model_id = model.get("id").and_then(Value::as_str);
+            if model_id.is_none_or(|id| id.trim().is_empty() || id.len() > 256 || id.chars().any(char::is_control))
+                || current && model_id != Some(self.child_id.as_str())
                 || !valid_kind
                 || snapshot.revision > 9_007_199_254_740_991
                 || serde_json::to_vec(model)
@@ -151,6 +156,10 @@ impl EmbeddedAnchor {
             .map(|value| json_element("source", value))
             .transpose()?
             .unwrap_or_default();
+        let original = self.original_snapshot.as_ref().map(|snapshot| {
+            serde_json::to_vec(&snapshot.model).map(|data| format!("<ov:originalSnapshot revision=\"{}\">{}</ov:originalSnapshot>", snapshot.revision, STANDARD.encode(data)))
+                .map_err(|error| error.to_string())
+        }).transpose()?.unwrap_or_default();
         let meta = self
             .source_meta
             .as_ref()
@@ -161,14 +170,14 @@ impl EmbeddedAnchor {
             format!(" interaction=\"{}\"", value.as_str())
         });
         Ok(format!(
-            "<ov:anchor xmlns:ov=\"{NAMESPACE}\"{marker} childId=\"{child}\" embeddingId=\"{embedding}\"{parent}{target}{interaction}>{source}{meta}{payload}</ov:anchor>"
+            "<ov:anchor xmlns:ov=\"{NAMESPACE}\"{marker} childId=\"{child}\" embeddingId=\"{embedding}\"{parent}{target}{interaction}>{source}{meta}{payload}{original}</ov:anchor>"
         ))
     }
 
     /// Reads one namespaced anchor element from a package or DrawingML extension.
     pub fn from_element(element: &Element) -> Result<Self, String> {
         if !element.is(NAMESPACE, "anchor")
-            || element.children.len() > 3
+            || element.children.len() > 4
             || !element.text.trim().is_empty()
         {
             return Err("Unknown Office embed anchor element.".into());
@@ -190,6 +199,7 @@ impl EmbeddedAnchor {
                 }
             }),
             snapshot: None,
+            original_snapshot: None,
             source: None,
             source_meta: None,
             interaction: match element.attribute_ns("", "interaction") {
@@ -214,6 +224,9 @@ impl EmbeddedAnchor {
                 anchor.source = Some(read_json_element(child)?);
             } else if child.is(NAMESPACE, "sourceMeta") && anchor.source_meta.is_none() {
                 anchor.source_meta = Some(read_json_element(child)?);
+            } else if child.is(NAMESPACE, "originalSnapshot") && anchor.original_snapshot.is_none() {
+                let revision = child.attribute_ns("", "revision").ok_or("Missing original snapshot revision")?.parse().map_err(|_| "Invalid original snapshot revision")?;
+                anchor.original_snapshot = Some(Snapshot { revision, model: read_json_element(child)? });
             } else {
                 return Err("Unknown or duplicate embedded anchor payload.".into());
             }

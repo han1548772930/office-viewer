@@ -24,7 +24,28 @@ pub enum Scope {
 pub enum Layer { BehindText, InFrontOfText }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Rule { pub id: String, pub scope: Scope, pub layer: Layer, pub watermark: Watermark }
+pub struct Rule {
+    pub id: String, pub scope: Scope, pub layer: Layer, pub watermark: Watermark,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_stories: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<Placement>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct PositionAxis { pub relative_to:String, pub align:String, pub offset:f64 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct PlacementSource { pub paragraph_index:u32, pub offset:usize,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub block_id:Option<String> }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct Placement {
+    pub width:f64, pub height:f64, pub base_x:f64, pub base_y:f64,
+    pub horizontal:PositionAxis, pub vertical:PositionAxis,
+    pub mirror_margins:bool, pub gutter:f64, pub gutter_at_top:bool, pub bidi:bool,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub source:Option<PlacementSource>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Author { pub version: u32, pub rules: Vec<Rule> }
@@ -38,12 +59,33 @@ impl Author {
         let mut ids = BTreeSet::new();
         for rule in &self.rules {
             if !valid_id(&rule.id) || !ids.insert(&rule.id) { return Err(fail("invalid or repeated author identity")); }
+            if let Some(stories) = &rule.header_stories {
+                let mut seen = BTreeSet::new();
+                if stories.is_empty() || stories.len() > 3 || stories.iter().any(|story|
+                    !["header", "firstPageHeader", "evenPageHeader"].contains(&story.as_str()) || !seen.insert(story)) {
+                    return Err(fail("invalid or repeated header story"));
+                }
+            }
             match &rule.scope {
                 Scope::Section { section_id } if !valid_id(section_id) => return Err(fail("invalid section identity")),
                 Scope::Pages { start_page, end_page } if *start_page == 0 || start_page > end_page || *end_page > 40_000 => return Err(fail("invalid physical page scope")),
                 _ => {},
             }
             rule.watermark.validate()?;
+            if let Some(placement)=&rule.placement {
+                if ![placement.width,placement.height].iter().all(|value|value.is_finite() && (1.0..=100_000.0).contains(value))
+                    || ![placement.base_x,placement.base_y].iter().all(|value|value.is_finite() && value.abs()<=100_000.0)
+                    || !placement.gutter.is_finite() || !(0.0..=100_000.0).contains(&placement.gutter) { return Err(fail("native placement geometry")); }
+                for (axis,horizontal) in [(&placement.horizontal,true),(&placement.vertical,false)] {
+                    let bases: &[&str]=if horizontal { &["page","margin","leftMargin","rightMargin","insideMargin","outsideMargin","column","character"] }
+                        else { &["page","margin","topMargin","bottomMargin","insideMargin","outsideMargin","paragraph","line"] };
+                    if !bases.contains(&axis.relative_to.as_str()) || !["absolute","start","center","end","inside","outside"].contains(&axis.align.as_str())
+                        || !axis.offset.is_finite() || axis.offset.abs()>100_000.0 { return Err(fail("native placement axis")); }
+                    if ["column","character","paragraph","line"].contains(&axis.relative_to.as_str()) && placement.source.is_none() { return Err(fail("native placement source")); }
+                }
+                if placement.source.as_ref().is_some_and(|source|source.paragraph_index>1_000_000 || source.offset>1_000_000
+                    || source.block_id.as_ref().is_some_and(|id|!valid_id(id))) { return Err(fail("native placement source address")); }
+            }
         }
         Ok(())
     }
@@ -77,6 +119,10 @@ pub struct Source {
     /// section geometry and notes still have these layout inputs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub physical_layout_sources: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_flows: Vec<crate::document_watermark_page_flow::PageFlow>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub page_flow_dependencies: BTreeMap<String, String>,
     /// These objects remain authored source until a faithful native placement
     /// is available. A writer must report each such scope, never claim output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -107,6 +153,15 @@ impl Source {
         for (part, signature_value) in &self.physical_layout_sources {
             document_custom_xml::canonical_part_name(part)?;
             if !signature(signature_value) { return Err(fail("physical layout source identity")); }
+        }
+        crate::document_watermark_page_flow::validate(&self.page_flows, &self.page_flow_dependencies)?;
+        let mut derived = BTreeSet::new();
+        for flow in &self.page_flows {
+            let part = document_custom_xml::part_name_key(&flow.part_name)?;
+            for id in &flow.derived_drawing_ids {
+                if !derived.insert((&flow.part_name, id)) || !self.projections.iter().any(|projection| projection.drawing_id == *id
+                    && document_custom_xml::part_name_key(&projection.part_name).is_ok_and(|owner| owner == part)) { return Err(fail("derived page-flow drawing proof")); }
+            }
         }
         serialized_budget(self, MAX_MODEL_BYTES + 1024 * 1024)
     }

@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value};
 
 const MAX_BYTES: usize = 5 * 1024 * 1024;
-fn header(bytes: &[u8]) -> Result<(&'static str, u32, u32), String> {
+pub(super) fn header(bytes: &[u8]) -> Result<(&'static str, u32, u32), String> {
     let invalid = || fail("invalid encoded author image header");
     let result = if bytes.len() >= 33 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
         ("image/png", u32::from_be_bytes(bytes[16..20].try_into().map_err(|_| invalid())?), u32::from_be_bytes(bytes[20..24].try_into().map_err(|_| invalid())?))

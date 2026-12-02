@@ -22,6 +22,7 @@ import { equivalentModelData } from '../../platform/commands/model-equivalence.t
 import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
 import { sheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
 import { readFormulaPresentation } from '../formula/formula-presentation.ts'
+import { assertSheetRangeWork, drainSheetRangePlan, sheetRangePositions } from './sheet-range-execution.ts'
 
 export const SHEET_AUTO_FILL_COMMAND = 'sheet.command.auto-fill'
 export const SHEET_REFILL_COMMAND = 'sheet.command.refill'
@@ -156,6 +157,10 @@ function mergeRange(snapshot: SheetClipboardSnapshot, merge: CellRange): CellRan
 /** A detached candidate includes content, styles, validation, CF and merges before any publication. */
 export function createSheetAutoFillPlan(workbook: WorkbookModel, sheetId: string, source: CellRange, selection: CellRange,
   options: { applyType?: SheetFillApplyType; userId?: string; region?: string; allowClear?: boolean } = {}): SheetAutoFillPlan {
+  return drainSheetRangePlan(iterateSheetAutoFillPlan(workbook, sheetId, source, selection, options))
+}
+export function* iterateSheetAutoFillPlan(workbook: WorkbookModel, sheetId: string, source: CellRange, selection: CellRange,
+  options: { applyType?: SheetFillApplyType; userId?: string; region?: string; allowClear?: boolean } = {}): Generator<number, SheetAutoFillPlan> {
   const applyType = options.applyType ?? 'COPY', result: SheetAutoFillResult = { accepted: false, changed: false,
     ranges: [], issues: [], applyType, supportsSeries: false }
   const target = resolveSheetFillTarget(source, selection, options.allowClear ?? true)
@@ -164,7 +169,7 @@ export function createSheetAutoFillPlan(workbook: WorkbookModel, sheetId: string
   if (!original) return { result: { ...result, reason: 'stale-target' } }
   const work = (source.endRow - source.startRow + 1) * (source.endCol - source.startCol + 1)
     + (target.destination.endRow - target.destination.startRow + 1) * (target.destination.endCol - target.destination.startCol + 1)
-  if (work > SHEET_FILL_SYNC_CELL_BUDGET) throw new RangeError('填充范围超出当前同步预算，需要分块 Worker 填充。')
+  assertSheetRangeWork(work, SHEET_FILL_SYNC_CELL_BUDGET, '填充范围超出当前同步预算，请使用异步填充。')
   const userId = options.userId ?? 'local-user'
   if (!canViewWorksheetProtection(original, userId) || !canViewProtectedRanges(original, [source], userId)) throw new Error('没有读取填充源区域的权限。')
   assertCompleteMerges(original, source); assertCompleteMerges(original, target.destination)
@@ -179,9 +184,12 @@ export function createSheetAutoFillPlan(workbook: WorkbookModel, sheetId: string
   assertSheetRangesEditable(original, ranges, userId)
   if (target.clear || applyType !== 'ONLY_FORMAT') assertFormulaSpillContentEdit(original, ranges)
   const sheet = cloneModel(original), index = cellIndex(original)
+  let processed = 0
+  yield processed
   if (target.clear) {
-    for (const [key, cell] of Object.entries(sheet.cells)) if (ranges.some(range => sheetRangeContainsCell(range, cell.row, cell.col))) {
-      sheet.cells[key] = clearSpreadsheetCellContent(cell)
+    for (const [key, cell] of Object.entries(sheet.cells)) {
+      if (ranges.some(range => sheetRangeContainsCell(range, cell.row, cell.col))) sheet.cells[key] = clearSpreadsheetCellContent(cell)
+      if (++processed % 1024 === 0) yield processed
     }
     return { sheet, target, result: { ...result, accepted: true, changed: !equivalentModelData(sheet, original), selection: target.selection, ranges } }
   }
@@ -195,12 +203,9 @@ export function createSheetAutoFillPlan(workbook: WorkbookModel, sheetId: string
   const effectiveType = options.applyType ?? (patterns.every(pattern => pattern.preferredApplyType === 'COPY') ? 'COPY' : 'SERIES')
   if (effectiveType !== 'NO_FORMAT') sheet.mergedRanges = sheet.mergedRanges.filter(merge => !ranges.some(range => sheetRangesIntersect(range, merge)))
   const changedPositions: Array<{ row: number; column: number }> = []
-  for (let r = 0; r < destinationRows.length; r++) for (let c = 0; c < destinationColumns.length; c++) {
-    const row = destinationRows[r]!, col = destinationColumns[c]!
-    const ordinal = vertical ? target.direction === 'up' ? r - destinationRows.length : sourceRows.length + r
-      : target.direction === 'left' ? c - destinationColumns.length : sourceColumns.length + c
-    const sourceRowOffset = vertical ? mod(ordinal, sourceRows.length) : r
-    const sourceColOffset = vertical ? c : mod(ordinal, sourceColumns.length)
+  for (const address of sheetRangePositions(destinationRows, destinationColumns,
+    { sourceRows: sourceRows.length, sourceColumns: sourceColumns.length, direction: target.direction })) {
+    const { row, col, ordinal, sourceRowOffset, sourceColOffset, rowOffset: r, colOffset: c } = address
     const sourceRow = sourceRows[sourceRowOffset]!, sourceCol = sourceColumns[sourceColOffset]!
     const seed = sheetClipboardCellAt(snapshot, sourceRowOffset, sourceColOffset), existing = index.get(`${row}:${col}`)
     const sourceIsVirtual = !snapshot.cells[`${sourceRowOffset}:${sourceColOffset}`]
@@ -249,8 +254,11 @@ export function createSheetAutoFillPlan(workbook: WorkbookModel, sheetId: string
     if (cell) sheet.cells[key] = cell
     else delete sheet.cells[key]
     changedPositions.push({ row, column: col })
+    if (++processed % 1024 === 0) yield processed
   }
+  yield processed
   applyRangeResources(sheet, snapshot, destinationRows, destinationColumns, target, effectiveType)
+  yield processed
   if (effectiveType !== 'ONLY_FORMAT') {
     const validationPositions = changedPositions.filter(({ row, column }) => {
       const merge = sheet.mergedRanges.find(item => sheetRangeContainsCell(item, row, column))
