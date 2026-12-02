@@ -22,6 +22,17 @@ PowerShell 若禁止执行 `pnpm.ps1`，使用 `pnpm.cmd` 执行相同命令。�
 
 Netlify 按根 `packageManager` 使用 pnpm 12.4.1，并安装 Rust 1.100.1 的 wasm32 target，依次生成四个 WASM 包后构建示例。Vite 直接引用本项目库源码，并将 `public/` 的 WASM 资源复制到发布目录。该站点运行浏览器中的工作台；协作服务仍通过工作台的服务连接配置使用。
 
+已有站点若仍显示 `commandOrigin: ui`、Base 为 `packages/office-studio`，说明本次部署没有加载根配置。在 **Project configuration → Build settings** 核对部署仓库和分支，重新部署包含根 `netlify.toml` 的提交，并将旧设置改为：
+
+| 设置 | 值 |
+| --- | --- |
+| Base directory | 留空（仓库根目录） |
+| Package directory | 留空 |
+| Build command | `pnpm run build:netlify` |
+| Publish directory | `examples/workbench/dist` |
+
+根配置生效后，构建日志应显示从配置文件读取命令，且发布路径位于 `/opt/build/repo/examples/workbench/dist`。示例构建只调用工作台的 Vite 入口；库的声明文件构建由根 `build` 脚本承担。若日志仍执行 `pnpm --filter @office-studio/office-studio... run build` 或发布 `dist/client`，先修正部署入口，再排查具体编译错误。仅凭退出码 134 无法确认中止原因，需要结合此前的内存或进程错误日志判断。
+
 ## 代码位置
 
 - `packages/office-studio/src/api`：公共 Facade、统一命令和应用装配。

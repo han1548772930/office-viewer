@@ -2,7 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import type { DocumentLayout } from '../layout/document-layout-types'
 import type { DocumentViewport } from '../rendering/document-scene'
 import { documentLayoutShapes, type DocumentLayoutShape } from '../layout/document-shape-layout'
-import { renderSheetShapeRasterAsync, type SheetShapeRaster } from '../../sheet-shapes/sheet-shape-renderer'
+import { renderSheetShapeRaster, renderSheetShapeRasterAsync, type SheetShapeRaster } from '../../sheet-shapes/sheet-shape-renderer'
 import { sheetShapeMediaKey, sheetShapePictureResources } from '../../sheet-shapes/sheet-shape-media'
 import { sameDocumentBlockHost } from '../model/document-block-host'
 import { documentShapePermissionTargets } from './document-shape-permissions'
@@ -83,6 +83,20 @@ export class DocumentShapeRasterOwner {
       if (!entry) {
         const resources = sheetShapePictureResources([projected])
         if (resources.some(resource => this.pending.has(sheetShapeMediaKey(resource)) || this.mediaErrors.has(sheetShapeMediaKey(resource)))) continue
+        const rasterOptions = { hostOffset: { x: 0, y: 0 }, dpr,
+          maxWorkingBytes: Math.max(0, this.maximumBytes - this.estimatedBytes - signatureBytes), sourceVersion: ++this.version, connectors: { shapes },
+          imageSource: (resource: Parameters<typeof sheetShapeMediaKey>[0]) => { const image = this.media.get(sheetShapeMediaKey(resource)); return image?.complete && image.naturalWidth ? image : undefined } }
+        const waiting = this.rasterPending.get(shape.key)
+        if (waiting?.signature === signature) { retained.add(shape.key); continue }
+        try {
+          const raster = renderSheetShapeRaster(projected, rasterOptions)
+          entry = { shape, raster, signature, rank: properties.get('shape:'+shape.shape.id)?.rank }; this.entries.set(shape.key, entry)
+        } catch (error) {
+          if (!(error instanceof Error) || !error.message.startsWith('DRAWINGML_ASYNC_REQUIRED')) {
+            const message = error instanceof Error ? error.message : String(error); this.rasterErrors.set(shape.key, message); this.failed(message); continue
+          }
+        }
+        if (!entry) {
         const previous = this.rasterPending.get(shape.key)
         if (previous?.signature !== signature) {
           previous?.controller.abort()
@@ -105,6 +119,7 @@ export class DocumentShapeRasterOwner {
         }
         retained.add(shape.key)
         continue
+        }
       }
       bytes += entry.raster.bytes + signatureBytes
       if (bytes > this.maximumBytes) { entry.raster.dispose(); this.entries.delete(shape.key); const message = '可见形状绘制超出内存预算。'; this.rasterErrors.set(shape.key, message); this.failed(message); continue }

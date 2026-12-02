@@ -3,14 +3,7 @@
   publish = "examples/workbench/dist"
   # Vite aliases the library to its source; the example needs the four WASM
   # packages but does not require a separate library distribution build.
-  command = """
-    rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown &&
-    pnpm run build:wasm &&
-    pnpm run build:compute &&
-    pnpm run build:writer &&
-    pnpm run build:bridge &&
-    pnpm --filter @office-studio/workbench build
-  """
+  command = "pnpm run build:netlify"
 
 [build.environment]
   NODE_VERSION = "24.18.1"

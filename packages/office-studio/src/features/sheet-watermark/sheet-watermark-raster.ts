@@ -6,11 +6,11 @@ import { paintSheetWatermarkImage } from './sheet-watermark-image-paint.ts'
 import { assertSheetWatermarkRichTextLayout, layoutSheetWatermarkRichTextCooperatively, sheetWatermarkRichTextBounds, type SheetWatermarkRichTextLayout } from './sheet-watermark-rich-text-layout.ts'
 import { DocumentTextPreparation } from '../document/layout/document-text-preparation.ts'
 import { createTextMeasurer } from '../document/layout/document-text-layout.ts'
-import { renderSheetShapeRasterSteps, type SheetShapeRaster } from '../sheet-shapes/sheet-shape-renderer.ts'
+import { renderSheetShapeRasterSteps, type SheetShapeRaster, type SheetShapeRasterOptions } from '../sheet-shapes/sheet-shape-renderer.ts'
 import { paintSheetWatermarkRichTextSteps } from './sheet-watermark-rich-text-paint'
 import { runRasterSteps, runRasterStepsAsync, type DrawingMLRasterStep } from '../sheet-shapes/drawingml-effect-raster'
 import type { SheetImageResource } from '../../domain/sheet-images.ts'
-import { sheetWatermarkPaintResources } from './sheet-watermark-paint-resources.ts'
+import { sheetWatermarkPaintFills, sheetWatermarkPaintResources } from './sheet-watermark-paint-resources.ts'
 
 export const SHEET_WATERMARK_RASTER_MAX_PIXELS = 16_777_216
 export const SHEET_WATERMARK_RASTER_MAX_DRAWS = 4096
@@ -122,10 +122,10 @@ function* sheetWatermarkRasterSteps(raw: SheetWatermarkModel, options: SheetWate
   const rich = model.type === 'text' ? model.config.text?.richText : undefined
   const frame = { left: rich ? -rich.width / 2 : bounds.left, top: rich ? -rich.height / 2 : bounds.top, width: contentWidth, height: contentHeight }
   let contentRaster: SheetShapeRaster | undefined, painted = 0
-  function* drawContent(context: CanvasRenderingContext2D, workingBytes: number): Generator<DrawingMLRasterStep, void, void> {
+  function* drawContent(context: CanvasRenderingContext2D, workingBytes: number, prepared: SheetShapeRasterOptions = {}): Generator<DrawingMLRasterStep, void, void> {
     if (rich) {
       painted += yield* paintSheetWatermarkRichTextSteps(context, rich, options.richTextLayout!,
-        budget(options.maxDraws, SHEET_WATERMARK_RASTER_MAX_DRAWS) - painted, { imageSource: options.imageSource, createCanvas: options.createCanvas,
+        budget(options.maxDraws, SHEET_WATERMARK_RASTER_MAX_DRAWS) - painted, { ...prepared, imageSource: options.imageSource, createCanvas: options.createCanvas,
           effectRotation: config.rotate, dpr: ratio, maxWorkingBytes: workingBytes, signal: options.signal })
     } else if (style) {
       context.font = sheetWatermarkFont(style); context.direction = style.direction; context.textAlign = 'start'; context.textBaseline = 'alphabetic'
@@ -142,11 +142,12 @@ function* sheetWatermarkRasterSteps(raw: SheetWatermarkModel, options: SheetWate
       shapeData: { version: 1, fill: config.shape?.fill ?? { kind: 'none' }, stroke: config.shape?.stroke ?? { width: 0, fill: { kind: 'none' } },
         ...(config.shape?.effects ? { effects: config.shape.effects } : {}) } },
     { dpr: Math.max(.25, ratio), maxWorkingBytes: workingBytes, createCanvas: options.createCanvas, imageSource: options.imageSource, signal: options.signal,
+      paintFills: sheetWatermarkPaintFills(model),
       hostOffset: { x: 0, y: 0 }, effectRotation: config.rotate, clipContentToShape: model.type === 'image',
       contentBounds: { left: bounds.left - frame.left, top: bounds.top - frame.top, right: bounds.right - frame.left, bottom: bounds.bottom - frame.top },
-      paintContentSteps: function* (target) {
+      paintContentSteps: function* (target, _rect, prepared) {
         target.translate(-frame.left, -frame.top)
-        yield* drawContent(target, workingBytes - target.canvas.width * target.canvas.height * 4)
+        yield* drawContent(target, workingBytes - target.canvas.width * target.canvas.height * 4, prepared)
       } })
     const command = contentRaster.command
     if (command.kind !== 'image') throw new Error('SHEET_WATERMARK_CANVAS: 水印内容未生成图像。')

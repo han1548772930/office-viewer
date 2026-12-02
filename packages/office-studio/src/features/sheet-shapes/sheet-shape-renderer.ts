@@ -17,8 +17,9 @@ export interface SheetShapeRasterOptions {
   dpr?: number; maxWorkingBytes?: number; createCanvas?: () => HTMLCanvasElement
   imageSource?(resource: SheetImageResource): CanvasImageSource | undefined
   sourceVersion?: number; connectors?: SheetShapeConnectorContext; geometry?: SheetShapeResolvedGeometry; hostOffset?: { x: number; y: number }
-  paintContent?(context: CanvasRenderingContext2D, rect: { left: number; top: number; width: number; height: number }): void
-  paintContentSteps?(context: CanvasRenderingContext2D, rect: { left: number; top: number; width: number; height: number }): Generator<DrawingMLRasterStep, void, void>
+  paintContent?(context: CanvasRenderingContext2D, rect: { left: number; top: number; width: number; height: number }, prepared: SheetShapeRasterOptions): void
+  paintContentSteps?(context: CanvasRenderingContext2D, rect: { left: number; top: number; width: number; height: number }, prepared: SheetShapeRasterOptions): Generator<DrawingMLRasterStep, void, void>
+  paintFills?: readonly SheetShapeFill[]
   contentBounds?: ShapeSurfaceBounds; clipContentToShape?: boolean
   /** Parent rotation for an independently rasterized content host. */
   effectRotation?: number
@@ -160,7 +161,7 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
   const bitmapEffects: HTMLCanvasElement[] = [], preparedPictures = new Map(options.preparedPictures)
   let complete = false
   try {
-    const fills = [data.fill, data.stroke?.fill, data.text?.fill, ...data.text?.runs?.map(run => run.fill) ?? [],
+    const fills = [data.fill, data.stroke?.fill, data.text?.fill, ...data.text?.runs?.map(run => run.fill) ?? [], ...options.paintFills ?? [],
       ...drawingMLEffectFills(data.effects?.graph), ...data.effects?.list?.flatMap(effect => drawingMLEffectFills(effect)) ?? [],
       ...drawingMLEffectFills(data.text?.effects?.graph)]
     for (const fill of fills) if (fill?.picture?.effects) {
@@ -185,6 +186,7 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
     const paths = geometry ? geometry.paths.map(path => ({ ...path, path: sheetShapeCanvasPath(path.commands) })) : []
     const graph = data.effects?.graph ?? (data.effects?.list?.length ? drawingMLEffectGraphForList(data.effects.list) : undefined)
     for (const name of graph ? drawingMLEffectSources(graph) : []) {
+      if ((Object.keys(effectSources).length + 2) * bytes + bitmapEffects.reduce((sum, item) => sum + item.width * item.height * 4, 0) > (options.maxWorkingBytes ?? 64 * 1024 * 1024)) throw new SheetShapeError('SHEET_SHAPE_LIMIT', '效果来源超过聚合画布预算。')
       const layer = (options.createCanvas ?? (() => canvas.ownerDocument.createElement('canvas')))(); layer.width = pixelWidth; layer.height = pixelHeight
       effectSources[name] = layer
       const target = layer.getContext('2d'); if (!target) throw new SheetShapeError('SHEET_SHAPE_CANVAS', '无法准备效果来源。')
@@ -240,14 +242,14 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
           context.clip(clip, paths.some(path => path.fill === 'evenodd') ? 'evenodd' : 'nonzero')
         }
         const rect = geometry?.textRect ?? { left: 0, top: 0, width, height }
-        if (options.paintContentSteps) yield* options.paintContentSteps(context, rect)
-        else options.paintContent?.(context, rect)
+        if (options.paintContentSteps) yield* options.paintContentSteps(context, rect, options)
+        else options.paintContent?.(context, rect, options)
       } finally { context.restore() }
     }
     applySheetShapeSurfaceEffects(canvas, { width, height, originX, originY, ratioX: pixelWidth / extentWidth, ratioY: pixelHeight / extentHeight,
       rotation: effectRotation, createCanvas: options.createCanvas, budget: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes }, data.effects)
     if (graph) yield () => applyDrawingMLEffectRaster(canvas, graph, { width, height, originX, originY, ratioX: pixelWidth / extentWidth, ratioY: pixelHeight / extentHeight,
-      rotation: effectRotation, createCanvas: options.createCanvas, budget: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes,
+      rotation: effectRotation, createCanvas: options.createCanvas, budget: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes * (1 + Object.keys(effectSources).length) - bitmapEffects.reduce((sum, item) => sum + item.width * item.height * 4, 0),
       signal: options.signal, sources: effectSources, paintFill(target, fill) { target.fillStyle = sheetShapeFillStyle(target, fill, width, height, options); target.fillRect(originX, originY, extentWidth, extentHeight) } })
     if (options.signal?.aborted) throw new DOMException('形状准备已取消。', 'AbortError')
     complete = true

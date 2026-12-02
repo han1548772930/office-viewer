@@ -188,18 +188,22 @@ export function* paintSheetWatermarkRichTextSteps(context: CanvasRenderingContex
     if (!author.warp || author.warp.preset === 'textNoShape') { context.translate(layout.offsetX, layout.offsetY); context.scale(layout.scaleX, layout.scaleY) }
     for (const group of runs) {
       if (!group.style?.paint && !group.warp) { context.save(); try { context.translate(group.bounds.left, group.bounds.top); paintGroup(context, group, rotatedOptions) } finally { context.restore() }; continue }
-      const bounds = group.warp?.bounds ?? group.bounds, width = bounds.right - bounds.left, height = bounds.bottom - bounds.top, source = group.warp ? sourceCanvas(group, rotatedOptions) : undefined
-      try {
-        const raster = yield* renderSheetShapeRasterSteps({ id: 'watermark-run', source: { kind: 'preset', preset: 'none' },
+      const bounds = group.warp?.bounds ?? group.bounds, width = bounds.right - bounds.left, height = bounds.bottom - bounds.top
+      const raster = yield* renderSheetShapeRasterSteps({ id: 'watermark-run', source: { kind: 'preset', preset: 'none' },
           geometry: { width, height, matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } },
-          shapeData: { version: 1, fill: { kind: 'none' }, stroke: { width: 0, fill: { kind: 'none' } },
+          shapeData: { version: 1, fill: group.style?.paint?.fill ?? { kind: 'none' }, stroke: { width: 0, fill: { kind: 'none' } },
             ...(group.style?.paint?.effects ? { effects: group.style.paint.effects } : {}) } },
-        { ...rotatedOptions, dpr: Math.max(.25, options.dpr ?? 2), maxWorkingBytes: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - (source?.bytes ?? 0),
+        { ...rotatedOptions, dpr: Math.max(.25, options.dpr ?? 2), maxWorkingBytes: options.maxWorkingBytes ?? 64 * 1024 * 1024,
           geometry: undefined, connectors: undefined, hostOffset: { x: 0, y: 0 }, contentBounds: { left: 0, top: 0, right: width, bottom: height }, clipContentToShape: false,
-          paintContent: target => { if (source && group.warp) paintSheetShapeTextWarpMesh(target, source.canvas, group.bounds, group.warp, { x: bounds.left, y: bounds.top }); else paintGroup(target, group, rotatedOptions) } })
+          paintFills: [group.style?.paint?.fill, group.style?.paint?.stroke?.fill].filter((fill): fill is NonNullable<typeof fill> => !!fill),
+          paintContent: (target, _rect, prepared) => {
+            if (!group.warp) { paintGroup(target, group, prepared); return }
+            const source = sourceCanvas(group, { ...prepared, maxWorkingBytes: (prepared.maxWorkingBytes ?? 64 * 1024 * 1024) - target.canvas.width * target.canvas.height * 4 })
+            try { paintSheetShapeTextWarpMesh(target, source.canvas, group.bounds, group.warp, { x: bounds.left, y: bounds.top }) }
+            finally { source.canvas.width = source.canvas.height = 1 }
+          } })
         try { const command = raster.command; if (command.kind !== 'image') throw new Error('SHEET_WATERMARK_CANVAS: 水印文字片段未生成图像。'); context.drawImage(raster.canvas, bounds.left + command.x, bounds.top + command.y, command.width, command.height) }
         finally { raster.dispose() }
-      } finally { if (source) source.canvas.width = source.canvas.height = 1 }
     }
     return count
   } finally { context.restore() }

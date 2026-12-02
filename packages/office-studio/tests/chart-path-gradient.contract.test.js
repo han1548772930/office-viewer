@@ -92,5 +92,5 @@ for (const type of ['column', 'line', 'area', 'pie', 'scatter', 'radar']) test(`
   const scene = drawChartData(data, chart)
   assert.ok(new Set(scene.filter(command => command.kind === 'polygon').map(command => command.fill)).size > 5)
   const option = chartEChartsOption({ id: 'book', sheets: [] }, chart, {}, { preparedData: data })
-  assert.ok(Array.isArray(option.graphic) && option.graphic.length > 0)
+  assert.ok(Array.isArray(option.graphic?.elements) && option.graphic.elements.length > 0)
 })
