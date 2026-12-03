@@ -119,7 +119,7 @@ export function prepareDocumentStoryClearFormatting(model: DocumentModel, reques
     const metadata = { ...field.metadata }, cache = documentStoryFieldCache(field)
     // A field is one selected object, but its cached text can contain links and
     // other entities. Clear every cached run without collapsing those ranges.
-    if (cache) metadata.officeStoryFieldCache = { version: 1, runs: cache.runs.map(run => clearedRun(run, defaults.text)) }
+    if (cache) metadata.officeStoryFieldCache = { version: 1, runs: cache.runs.map(run => clearDocumentFormattingRun(run, defaults.text)) }
     if (hasStorySourceFormat(metadata)) metadata.officeStoryTextFormatCleared = true
     return { ...field, textStyle: { ...defaults.text }, ...(Object.keys(metadata).length ? { metadata } : {}) }
   })
@@ -145,7 +145,7 @@ function hasStorySourceFormat(metadata: Record<string, unknown>): boolean {
   return Reflect.get(source, 'sourceFormat') !== undefined || !!details && typeof details === 'object' && !Array.isArray(details) && Reflect.get(details, 'sourceFormat') !== undefined
 }
 
-function clearedRun(run: DocumentRun, defaults: DocumentDefaultStyle['text'], disableCodeSyntax = false): DocumentRun {
+export function clearDocumentFormattingRun(run: DocumentRun, defaults: DocumentDefaultStyle['text'], disableCodeSyntax = false): DocumentRun {
   const next: DocumentRun = { ...run, ...defaults }
   // An omitted East Asian slot already uses the Latin family. Keep that
   // representation stable so clearing an unformatted run stays a no-op.
@@ -180,7 +180,7 @@ export function clearDocumentFormattingRuns(runs: readonly DocumentRun[], start:
     const from = Math.max(0, start - offset), to = Math.min(run.text.length, end - offset)
     offset += run.text.length
     if (to <= from) { result.push(run); continue }
-    const next = clearedRun(run, defaults, disableCodeSyntax)
+    const next = clearDocumentFormattingRun(run, defaults, disableCodeSyntax)
     if (JSON.stringify(next) === JSON.stringify(run)) { result.push(run); continue }
     if (from > 0) result.push({ ...run, text: run.text.slice(0, from) })
     result.push({ ...next, id: from > 0 ? documentId('run') : run.id, text: run.text.slice(from, to) })

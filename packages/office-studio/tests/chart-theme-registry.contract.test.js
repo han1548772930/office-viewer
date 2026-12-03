@@ -94,7 +94,10 @@ test('alternating grid lines and split areas retain explicit overrides, clipping
 test('time and secondary axes resolve their own theme, and the right-axis bands reach both render adapters', () => {
   const { workbook, chart, registry } = fixture('line'), definition = content()
   definition.axes[2].axisLineColor = '#abcdef'; definition.axes[2].splitLineShow = false
+  definition.symbol = 'circle'
   registry.registerTheme('all-fields', { version: 1, themeName: 'all-fields', theme: definition })
+  workbook.sheets[0].cells['1:0'].value = '2026-01-01'
+  workbook.sheets[0].cells['2:0'].value = '2026-01-03'
   chart.options = { mapping: { useDateAxis: true }, series: { 1: { rightAxis: true } } }
   const before = structuredClone(chart), resolved = registry.resolve(chart)
   assert.equal(resolved.chart.xAxis.line.color, '#abcdef'); assert.equal(resolved.chart.xAxis.gridLine.visible, false)

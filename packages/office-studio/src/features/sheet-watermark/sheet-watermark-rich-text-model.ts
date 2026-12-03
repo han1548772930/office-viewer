@@ -13,9 +13,10 @@ function numeric(raw: unknown, min: number, max: number): number {
 }
 function flag(raw: unknown): boolean { if (typeof raw !== 'boolean') invalid(); return raw }
 function string(raw: unknown, maximum: number): string { if (typeof raw !== 'string' || raw.length > maximum) invalid(); return raw }
-function choice<T extends string>(raw: unknown, values: readonly T[]): T {
-  if (typeof raw !== 'string' || !values.includes(raw as T)) invalid()
-  return raw as T
+function choice<const T extends string>(raw: unknown, values: readonly T[]): T {
+  const value = values.find(value => value === raw)
+  if (value === undefined) invalid()
+  return value
 }
 export function sheetWatermarkRichTextContent(value: SheetWatermarkRichText): string {
   return value.paragraphs.map(paragraph => paragraph.runs.map(run => run.text).join('')).join('\n')

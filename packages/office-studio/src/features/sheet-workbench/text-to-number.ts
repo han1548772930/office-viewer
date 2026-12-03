@@ -16,9 +16,10 @@ export function convertTextToNumber(cell: ExcelCellView, options: SheetNumberEdi
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
   const pattern = parsed?.numberFormat && (isTextFormat || !cell.rawNumberFormat || /^general$/i.test(cell.rawNumberFormat))
     ? parsed.numberFormat : isTextFormat ? 'General' : undefined
+  const format = pattern ? classifySheetNumberFormat(pattern) : undefined
   const metadata = cell.metadata ? { ...cell.metadata } : undefined
   if (metadata) for (const key of ['publicBody', 'sheetImagePublicDrawingId', 'clipboardHtml', 'clipboardHtmlOriginal', 'officeCellBodySource', 'officeSheetCellImageProjection']) delete metadata[key]
   return { ...cell, value: String(value), rawValue: value, dataType: 'number', cachedDataType: null,
     displayValue: undefined, richText: null, image: null, metadata,
-    ...(pattern ? { numberFormat: classifySheetNumberFormat(pattern) === 'custom' ? undefined : classifySheetNumberFormat(pattern), rawNumberFormat: pattern } : {}) }
+    ...(pattern ? { numberFormat: format === 'custom' ? undefined : format, rawNumberFormat: pattern } : {}) }
 }

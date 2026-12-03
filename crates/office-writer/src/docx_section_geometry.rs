@@ -1,7 +1,7 @@
 //! One nominal geometry plan for native sections and their real content hosts.
 //! This mirrors documentEffectiveSectionSetup; physical pagination stays in the
 //! layout engine. Repeated notes/special stories use a documented static width.
-use std::collections::{HashMap,HashSet};
+use std::collections::{BTreeSet,HashMap,HashSet};
 
 use serde_json::{Value, json};
 
@@ -190,6 +190,27 @@ impl Plan{
     pub fn story_width(&self,id:&str,story:&str)->Result<f64,ExportError>{
         self.section(id)?;self.story_widths.get(&(id.to_owned(),story.to_owned())).copied().ok_or_else(||invalid("stored header/footer has no actual section consumer"))
     }
+    fn endnote_destination(&self, model: &Value, index: usize) -> usize {
+        let own = get(get(&self.sections[index].setup, "noteProperties"), "endnote");
+        let document = get(get(model, "noteSettings"), "endnote");
+        let position = get(own, "position").as_str()
+            .or_else(|| get(document, "position").as_str()).unwrap_or("docEnd");
+        if position == "sectEnd" { self.endnote_destinations[index] }
+        else { self.sections.len() - 1 }
+    }
+    /// Actual endnote consumers share the same suppression and destination
+    /// contract as nominal table geometry, including linked story references.
+    pub fn endnote_destination_sections(&self, model: &Value) -> BTreeSet<usize> {
+        let mut destinations = BTreeSet::new();
+        for ((kind, _), references) in &self.note_sections {
+            if *kind == NoteKind::Endnote {
+                for index in references {
+                    destinations.insert(self.endnote_destination(model, *index));
+                }
+            }
+        }
+        destinations
+    }
     pub fn note_width(&self,model:&Value,kind:NoteKind,id:&str)->Result<f64,ExportError>{
         let indices=self.note_sections.get(&(kind,id.to_owned())).cloned().unwrap_or_else(||HashSet::from([0]));
         let mut widths=Vec::new();
@@ -204,10 +225,8 @@ impl Plan{
                 let width=reference.content_width();let gap=if count==reference.count{f64::from(reference.gap)/15.0}else{48.0f64.min(width/(count.max(1)*2)as f64)};
                 widths.push((width-gap*(count-1)as f64)/count as f64);
             }else{
-                let own=get(get(&reference.setup,"noteProperties"),"endnote");let document=get(get(model,"noteSettings"),"endnote");
-                let position=get(own,"position").as_str().or_else(||get(document,"position").as_str()).unwrap_or("docEnd");
-                let owner=if position=="sectEnd"{&self.sections[self.endnote_destinations[index]]}else{self.sections.last().expect("first section exists")};
-                widths.push(owner.body_width());
+                let owner = &self.sections[self.endnote_destination(model, index)];
+                widths.push(owner.content_width());
             }
         }
         Ok(widths.into_iter().fold(f64::INFINITY,f64::min))

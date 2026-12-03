@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { Alert, Button, Divider, FormItem, Select } from 'antdv-next'
 import type { ChartColor } from '../../../domain/model'
 import type { ChartConfig } from '../chart-engine'
@@ -12,6 +12,7 @@ import ChartOptionFields from './ChartOptionFields.vue'
 
 const props = defineProps<{ config: ChartConfig; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:config': [value: ChartConfig] }>()
+const fieldId = `chart-sunburst-${useId()}`
 const error = ref(''), nodeControls = chartSunburstNodeLabelControls(), centerControls = chartSunburstCenterLabelControls()
 const node = computed(() => resolveChartSunburstLabel(props.config)), backgroundMode = computed(() => chartSunburstBackgroundMode(props.config))
 const colorBackground = computed(() => chartSunburstColorBackground(props.config)), patternControls = computed(() => chartSunburstPatternControls(props.config))
@@ -34,7 +35,7 @@ function reset(target: 'label' | 'centerLabel' | 'all'): void { edit(config => c
     <Divider />
     <ChartOptionFields :config="config" :controls="nodeControls" :disabled="disabled" @update:config="emit('update:config', $event)" />
     <template v-if="node.visible">
-      <FormItem label="节点标签背景类型"><Select :value="backgroundMode" :options="backgroundModes" aria-label="节点标签背景类型" :disabled="disabled" @update:value="backgroundType" /></FormItem>
+      <FormItem label="节点标签背景类型" :html-for="`${fieldId}-background`"><Select :id="`${fieldId}-background`" :value="backgroundMode" :options="backgroundModes" aria-label="节点标签背景类型" :disabled="disabled" @update:value="backgroundType" /></FormItem>
       <FormItem v-if="backgroundMode === 'color'" label="节点标签背景"><ChartColorInput :value="colorBackground" label="节点标签背景" :gradient-allowed="true" :disabled="disabled" @update:value="background" /></FormItem>
       <ChartOptionFields v-else :config="config" :controls="patternControls" :disabled="disabled" @update:config="emit('update:config', $event)" />
     </template>

@@ -57,6 +57,7 @@ pub enum TaskKind {
     Filter,
     ChartStatistics,
     SlicerMembers,
+    SparklineSamples,
     CheckboxCells,
     ValidationListQuery,
     Layout,
@@ -85,19 +86,34 @@ pub struct TaskControl {
 impl TaskControl {
     pub fn validate(&self, expected: TaskKind) -> Result<(), BridgeError> {
         if self.protocol_version != CONTROL_VERSION {
-            return Err(BridgeError::new("WASM_PROTOCOL_MISMATCH", "Unsupported WASM control protocol"));
+            return Err(BridgeError::new(
+                "WASM_PROTOCOL_MISMATCH",
+                "Unsupported WASM control protocol",
+            ));
         }
         if self.kind != expected {
-            return Err(BridgeError::new("WASM_CONTROL_INVALID", "Task kind does not match the entry point"));
+            return Err(BridgeError::new(
+                "WASM_CONTROL_INVALID",
+                "Task kind does not match the entry point",
+            ));
         }
         if self.request_id.trim().is_empty() || self.unit_id.trim().is_empty() {
-            return Err(BridgeError::new("WASM_CONTROL_INVALID", "Request and unit IDs must be nonempty"));
+            return Err(BridgeError::new(
+                "WASM_CONTROL_INVALID",
+                "Request and unit IDs must be nonempty",
+            ));
         }
         if self.base_revision > JS_SAFE_INTEGER {
-            return Err(BridgeError::new("WASM_CONTROL_INVALID", "Revision exceeds the JavaScript safe integer range"));
+            return Err(BridgeError::new(
+                "WASM_CONTROL_INVALID",
+                "Revision exceeds the JavaScript safe integer range",
+            ));
         }
         if self.budget.max_working_bytes == 0 {
-            return Err(BridgeError::new("WASM_MEMORY_LIMIT", "Working memory budget must be positive"));
+            return Err(BridgeError::new(
+                "WASM_MEMORY_LIMIT",
+                "Working memory budget must be positive",
+            ));
         }
         Ok(())
     }
@@ -143,7 +159,11 @@ pub struct BridgeError {
 
 impl BridgeError {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { code: code.into(), message: message.into(), details: None }
+        Self {
+            code: code.into(),
+            message: message.into(),
+            details: None,
+        }
     }
 
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
@@ -166,8 +186,11 @@ mod tests {
 
     fn context() -> TaskControl {
         TaskControl {
-            protocol_version: CONTROL_VERSION, request_id: "request".into(),
-            unit_id: "workbook".into(), base_revision: 7, kind: TaskKind::Sort,
+            protocol_version: CONTROL_VERSION,
+            request_id: "request".into(),
+            unit_id: "workbook".into(),
+            base_revision: 7,
+            kind: TaskKind::Sort,
             budget: TaskBudget::default(),
         }
     }
@@ -188,7 +211,11 @@ mod tests {
         let mut value = serde_json::to_value(context()).unwrap();
         value["unexpected"] = serde_json::json!(true);
         assert!(serde_json::from_value::<TaskControl>(value).is_err());
-        let budget = TaskBudget { max_input_bytes: 4, max_output_bytes: 8, max_working_bytes: 12 };
+        let budget = TaskBudget {
+            max_input_bytes: 4,
+            max_output_bytes: 8,
+            max_working_bytes: 12,
+        };
         assert!(budget.check_input(4).is_ok());
         assert!(budget.check_input(5).is_err());
         assert!(budget.check_output(9).is_err());

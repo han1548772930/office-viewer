@@ -153,15 +153,20 @@ fn graphic_data(drawing: &source_xml::Element) -> Option<&source_xml::Element> {
     single(graphic, source_xml::DRAWING_NAMESPACE, "graphicData")
 }
 
+// Native OPC sources use absolute PartNames as well as archive-relative paths.
+// Canonicalize only at this source-comparison boundary.
+fn source_part_key(part: &str) -> Result<String, ExportError> {
+    office_io_common::document_custom_xml::part_name_key(part.strip_prefix('/').unwrap_or(part))
+        .map_err(ExportError::invalid)
+}
+
 impl LegacyDrawingSources {
     pub(super) fn new(content: &Value, part: &str) -> Result<Option<Self>, ExportError> {
         let metadata = get(content, "metadata");
         let owner = get(metadata, "officeStoryBlockSource");
         let Some(owner_part) = get(owner, "partName").as_str() else { return Ok(None); };
-        let part = office_io_common::document_custom_xml::part_name_key(part)
-            .map_err(ExportError::invalid)?;
-        if office_io_common::document_custom_xml::part_name_key(owner_part)
-            .map_err(ExportError::invalid)? != part { return Ok(None); }
+        let part = source_part_key(part)?;
+        if source_part_key(owner_part)? != part { return Ok(None); }
         let Some(xml) = get(get(metadata, "officeSource"), "xml").as_str() else {
             return Ok(None);
         };
@@ -179,11 +184,9 @@ impl LegacyDrawingSources {
         let owner = get(source, "partName").as_str()
             .or_else(|| get(package, "ownerPart").as_str());
         let Some(owner) = owner else { return Ok(None); };
-        if office_io_common::document_custom_xml::part_name_key(owner)
-            .map_err(ExportError::invalid)? != self.part { return Ok(None); }
+        if source_part_key(owner)? != self.part { return Ok(None); }
         if let Some(owner) = get(package, "ownerPart").as_str() {
-            if office_io_common::document_custom_xml::part_name_key(owner)
-                .map_err(ExportError::invalid)? != self.part { return Ok(None); }
+            if source_part_key(owner)? != self.part { return Ok(None); }
         }
         let chart = get(source, "graphicDataXml").as_str();
         let image = get(get(source, "sheetImageSource"), "anchorXml").as_str();

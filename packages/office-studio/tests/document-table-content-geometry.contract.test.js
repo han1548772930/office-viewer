@@ -185,12 +185,23 @@ test('a note nested inside another note uses the parents real reference section 
   assert.equal(documentNoteReferenceRecords(model).find(reference => reference.note.id === 'inner').sectionId, 'first')
 })
 
-test.each(['pageBreak', 'columnBreak', 'sectionBreak', 'noteReference'])('note content validation checks a %s hidden below structural containers', kind => {
+test.each(['sectionBreak', 'noteReference'])('note content validation rejects a %s hidden below structural containers', kind => {
   const leaf = paragraph('invalid-leaf')
   if (kind === 'noteReference') { leaf.runs = [createRun('1')]; leaf.runs[0].metadata = { note: { type: 'footnote', noteId: 'nested-new-note' } } }
   else { leaf.type = kind; leaf.runs = []; if (kind === 'sectionBreak') leaf.sectionBreak = { type: 'nextPage' } }
   const blocks = [structure('quote', 'quote', [structure('callout', 'callout', [structure('code', 'code', [leaf])])])]
   const content = { blocks, runs: [], paragraphs: [] }, before = cloneModel(content)
   assert.throws(() => validateDocumentNoteContent(content), /注释内容不包含|不能嵌套/)
+  assert.deepEqual(content, before)
+})
+
+test.each(['pageBreak', 'columnBreak'])('note content retains a %s below structural containers without inventing author text', kind => {
+  const leaf = { ...paragraph('note-boundary'), type: kind, runs: [] }
+  const blocks = [structure('quote', 'quote', [structure('callout', 'callout', [structure('code', 'code', [leaf, paragraph('after-boundary', 'After break')])])])]
+  const content = { blocks, runs: [], paragraphs: [] }, before = cloneModel(content)
+  assert.doesNotThrow(() => validateDocumentNoteContent(content))
+  const projection = projectDocumentStoryBlocks(content, 'display')
+  assert.equal(projection.text, 'After break')
+  assert.deepEqual(projection.content.blocks, before.blocks)
   assert.deepEqual(content, before)
 })

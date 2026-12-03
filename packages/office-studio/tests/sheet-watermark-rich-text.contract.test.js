@@ -18,7 +18,7 @@ const measurer = { measure: (text, font) => Array.from(text).length * Number(/([
 function context(throws = false) {
   let depth = 0
   const value = { calls: [], save() { depth++; this.calls.push('save') }, restore() { depth--; this.calls.push('restore') },
-    translate() {}, scale() {}, beginPath() {}, rect() {}, clip() {}, moveTo() {}, lineTo() {}, stroke() {},
+    translate() {}, scale() {}, transform() {}, beginPath() {}, rect() {}, clip() {}, moveTo() {}, lineTo() {}, stroke() {},
     fillText() { if (throws) throw new Error('paint failure'); this.calls.push('text') }, get depth() { return depth } }
   return value
 }

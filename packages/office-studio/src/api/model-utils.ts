@@ -48,8 +48,10 @@ import { importSlicerStyleResources } from '../features/slicer/slicer-style-reso
 import { importSheetRangeThemeResources, normalizeWorkbookRangeThemes } from '../features/sheet-workbench/sheet-range-theme-model.ts'
 import { applySheetPublicCellBody, importWorkbookSheetImageResources, normalizeWorkbookSheetImages, sheetBackgroundImageFromPublic,
   type UniverSheetImageBody, type UniverWorkbookData } from '../features/sheet-images/sheet-image-public.ts'
+import type { UniverDocumentData } from './document-snapshot-types'
 
-export type WorkbookInput = (Partial<WorkbookModel> & Record<string, unknown>) | UniverWorkbookData
+export type WorkbookInput = WorkbookModel | (Partial<WorkbookModel> & Record<string, unknown>) | UniverWorkbookData
+export type DocumentInput = DocumentModel | (Partial<DocumentModel> & Record<string, unknown>) | UniverDocumentData
 
 export type ApiCellData = {
   v?: CellScalar
@@ -57,6 +59,9 @@ export type ApiCellData = {
   s?: SheetStyleInput
   t?: SheetCellTypeInput
   p?: UniverSheetImageBody | null
+  /** Author types retained beside the fixed Univer v/f/s/t projection. */
+  dataType?: SpreadsheetCell['dataType']
+  cachedDataType?: SpreadsheetCell['cachedDataType']
 }
 
 export type ApiCellValue = CellScalar | ApiCellData
@@ -95,7 +100,10 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
     sheet.visible ??= true
     sheet.showGridlines ??= true
     sheet.rangeProtectionRules ??= []
-    for (const cell of Object.values(sheet.cells)) if (cell.sparkline !== undefined) cell.sparkline = normalizeWorkbookSparkline(cell.sparkline, cell.row, cell.col)
+    for (const cell of Object.values(sheet.cells)) {
+      cell.style ??= defaultCellStyle()
+      if (cell.sparkline !== undefined) cell.sparkline = normalizeWorkbookSparkline(cell.sparkline, cell.row, cell.col)
+    }
     if (sheet.worksheetProtection) setWorksheetProtectionRule(sheet, sheet.worksheetProtection)
   })
   next.activeSheetId = next.sheets.some((sheet) => sheet.id === next.activeSheetId) ? next.activeSheetId : next.sheets[0]!.id
@@ -128,13 +136,36 @@ export function ensureDocumentId(model: DocumentModel): DocumentModel {
   return next
 }
 
-export function workbookFromInput(input: WorkbookInput = {}): WorkbookModel {
-  if (input.kind === 'workbook' && Array.isArray(input.sheets)) {
-    const workbook = ensureWorkbookId(input as WorkbookModel)
-    importWorkbookSparklineResources(workbook, input.resources)
-    importWorkbookOutlineResources(workbook, input.resources)
-    importOfficeEmbedResource(workbook, input.resources)
-    importOfficeOleResource(workbook, input.resources)
+function inputRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+function isInternalWorkbookInput(input: WorkbookInput): input is WorkbookModel {
+  const value: unknown = input
+  if (!inputRecord(value) || value.kind !== 'workbook' || typeof value.name !== 'string'
+    || typeof value.activeSheetId !== 'string' || typeof value.date1904 !== 'boolean'
+    || typeof value.modified !== 'boolean' || !Array.isArray(value.sheets)) return false
+  return value.sheets.every((sheet: unknown) => inputRecord(sheet) && typeof sheet.id === 'string'
+    && typeof sheet.name === 'string' && typeof sheet.visible === 'boolean'
+    && typeof sheet.showGridlines === 'boolean' && typeof sheet.frozenRows === 'number'
+    && typeof sheet.frozenCols === 'number' && Array.isArray(sheet.mergedRanges)
+    && inputRecord(sheet.columnWidths) && inputRecord(sheet.rowHeights) && inputRecord(sheet.cells)
+    && Object.values(sheet.cells).every(cell => inputRecord(cell) && typeof cell.id === 'string'
+      && typeof cell.row === 'number' && typeof cell.col === 'number' && typeof cell.display === 'string'
+      && (cell.formula === null || typeof cell.formula === 'string') && inputRecord(cell.style)
+      && (cell.value === null || ['string', 'number', 'boolean'].includes(typeof cell.value))))
+}
+
+export function workbookFromInput(value: WorkbookInput = {}): WorkbookModel {
+  // Public resources and internal model fields have different contracts. The
+  // shallow boundary record preserves both without requiring model indexers.
+  const input: Record<string, unknown> = { ...value }
+  const resources = 'resources' in input ? input.resources : undefined
+  if (isInternalWorkbookInput(value)) {
+    const workbook = ensureWorkbookId(value)
+    importWorkbookSparklineResources(workbook, resources)
+    importWorkbookOutlineResources(workbook, resources)
+    importOfficeEmbedResource(workbook, resources)
+    importOfficeOleResource(workbook, resources)
     hydrateOfficeEmbedWorkbook(workbook, input.sheets)
     return workbook
   }
@@ -185,29 +216,30 @@ export function workbookFromInput(input: WorkbookInput = {}): WorkbookModel {
   }
   if (!base.sheets.length) base.sheets = [createBlankSheet()]
   base.activeSheetId = typeof input.activeSheetId === 'string' ? input.activeSheetId : base.sheets[0]!.id
-  importSheetRangeThemeResources(base, input.resources)
-  importWorkbookSheetImageResources(base, input.resources)
-  importWorkbookSheetShapeResources(base, input.resources, { decodeDocument: snapshot => documentFromInput(snapshot) })
-  importWorkbookSparklineResources(base, input.resources)
-  importWorkbookOutlineResources(base, input.resources)
-  importOfficeEmbedResource(base, input.resources)
-  importOfficeOleResource(base, input.resources)
+  importSheetRangeThemeResources(base, resources)
+  importWorkbookSheetImageResources(base, resources)
+  importWorkbookSheetShapeResources(base, resources, { decodeDocument: snapshot => documentFromInput(snapshot) })
+  importWorkbookSparklineResources(base, resources)
+  importWorkbookOutlineResources(base, resources)
+  importOfficeEmbedResource(base, resources)
+  importOfficeOleResource(base, resources)
   hydrateOfficeEmbedWorkbook(base, input.sheets)
   return ensureWorkbookId(base)
 }
 
-export function documentFromInput(input: Partial<DocumentModel> & Record<string, unknown> = {}): DocumentModel {
+export function documentFromInput(input: DocumentInput = {}): DocumentModel {
   if (documentSnapshotNeedsNativePreparation(input)) throw new DocumentSnapshotPreparationRequiredError()
   if (input.kind === 'document' && Array.isArray(input.blocks)) {
     const model = normalizeDocument(upgradeDocumentLegacyStoryBlocks(ensureDocumentId(input as DocumentModel)))
-    importOfficeEmbedResource(model, input.resources)
-    importOfficeOleResource(model, input.resources)
+    const resources = 'resources' in input ? input.resources : undefined
+    importOfficeEmbedResource(model, resources)
+    importOfficeOleResource(model, resources)
     return model
   }
   const base = createBlankDocument()
   base.id = typeof input.id === 'string' ? input.id : randomId('document')
-  base.name = typeof input.name === 'string' ? input.name : typeof input.title === 'string' ? input.title : base.name
-  return documentFromPublicInput(input, ensureDocumentId(base))
+  base.name = typeof input.name === 'string' ? input.name : 'title' in input && typeof input.title === 'string' ? input.title : base.name
+  return documentFromPublicInput({ ...input }, ensureDocumentId(base))
 }
 
 function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknown>, context: SheetStyleContext): SpreadsheetSheet {
@@ -305,8 +337,11 @@ export function applyCellValue(cell: SpreadsheetCell | undefined, row: number, c
   next.value = next.formula && !source ? null : scalar
   next.display = next.formula && next.value === null ? next.formula : next.value === null ? '' : String(next.value)
   delete next.image
+  delete next.richText
   if (next.metadata) {
     delete next.metadata.publicBody; delete next.metadata.sheetImagePublicDrawingId; delete next.metadata.publicTableValueNull; delete next.metadata.publicTableValueMissing
+    delete next.metadata.officeCellBodySource; delete next.metadata.officeSheetCellImageProjection
+    delete next.metadata.clipboardHtml; delete next.metadata.clipboardHtmlOriginal
     delete next.metadata.tableCalculatedColumn; delete next.metadata.nativeFormula; delete next.metadata.unresolvedNativeFormula
     delete next.metadata.formulaSpill; delete next.metadata.formulaSpillOwner; delete next.metadata.formulaPresentation
     delete next.metadata.formulaError; delete next.metadata.formulaHyperlink; delete next.metadata.formulaImage
@@ -331,6 +366,9 @@ function apiCellSource(value: unknown): ApiCellData | undefined {
   if (source.t !== undefined && source.t !== null && typeof source.t !== 'string' && ![1, 2, 3, 4].includes(source.t)) {
     throw new TypeError('单元格数据类型无效。')
   }
+  for (const type of [source.dataType, source.cachedDataType]) {
+    if (type !== undefined && type !== null && typeof type !== 'string') throw new TypeError('单元格作者数据类型无效。')
+  }
   return source
 }
 
@@ -346,9 +384,17 @@ function apiCellScalar(value: unknown, type?: SheetCellTypeInput): CellScalar {
 
 function applyApiCellTypes(cell: SpreadsheetCell, source: ApiCellData | undefined): void {
   const declared = normalizeSheetCellValueType(source?.t)
-  const type = declared === 'formula' ? undefined : declared ?? (typeof source?.t === 'string' ? source.t : undefined)
+  const authorType = normalizeSheetCellValueType(cell.formula ? source?.cachedDataType : source?.dataType)
+  // Univer has no numeric ERROR enum. Keep the explicit Office error type while
+  // its public projection remains STRING; ordinary error-looking text stays text.
+  if (authorType === 'error' && (typeof source?.v !== 'string' || isForcedSheetCellValueType(source?.t)
+    || declared !== undefined && declared !== 'text' && declared !== 'error')) {
+    throw new TypeError('单元格错误类型与公开值或类型不一致。')
+  }
+  const type = authorType === 'error' ? 'error' : declared === 'formula' ? undefined : declared ?? (typeof source?.t === 'string' ? source.t : undefined)
   cell.dataType = cell.formula ? 'formula' : isForcedSheetCellValueType(source?.t) ? 'force_string' : type ?? inferSheetCellValueType(cell.value)
-  cell.cachedDataType = cell.formula ? type ?? (cell.value === null ? null : inferSheetCellValueType(cell.value)) : null
+  cell.cachedDataType = cell.formula ? cell.value === null && source?.cachedDataType === null ? null
+    : type ?? (cell.value === null ? null : inferSheetCellValueType(cell.value)) : null
 }
 
 export function emptyCellStyle(): CellStyle {

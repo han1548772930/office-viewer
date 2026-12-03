@@ -41,7 +41,8 @@ export type DocumentPaginationResponse = DocumentPaginationContext & (
   | { type: 'error'; code: string; message: string }
 )
 export class DocumentPaginationError extends Error {
-  constructor(readonly code: string, message: string) { super(message); this.name = 'DocumentPaginationError' }
+  readonly code: string
+  constructor(code: string, message: string) { super(message); this.code = code; this.name = 'DocumentPaginationError' }
 }
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)

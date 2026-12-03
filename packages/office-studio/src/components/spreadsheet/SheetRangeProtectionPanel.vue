@@ -10,9 +10,9 @@ import { createSheetRangeProtectionRule, formatProtectionRange, formatProtection
 import { captureSheetProtectionUiHost, type SheetProtectionStandaloneContext, type SheetProtectionUiHost } from './sheet-protection-ui-host.ts'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 
-const props = defineProps<{ open: boolean; studio?: OfficeStudio; workbookId: string; sheetId: string; sourceRange: string;
+const props = withDefaults(defineProps<{ open: boolean; studio?: OfficeStudio; workbookId: string; sheetId: string; sourceRange: string;
   sourceRanges?: readonly CellRange[]; startNew?: boolean; active?: boolean; createAllowed?: boolean; manageAllowed?: boolean;
-  standalone?: SheetProtectionStandaloneContext }>()
+  standalone?: SheetProtectionStandaloneContext }>(), { active: true, createAllowed: true, manageAllowed: true })
 const emit = defineEmits<{ 'update:open': [value: boolean]; applied: []; 'restore-focus': [] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const controlId = useId()

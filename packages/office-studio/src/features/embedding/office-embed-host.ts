@@ -5,7 +5,7 @@ import { drawingAffineFromFrame, drawingAffineWithFrame, type DrawingAffineBound
 import { EmbedError, EmbedErrorCode, FEmbedHostSurface, type EmbedHostContext, type OfficeEmbedDescriptor,
   type OfficeEmbedPlacement, type OfficeEmbedPlacementInput } from '../../domain/office-embed'
 import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_SHEET_TAB,
-  readOfficeEmbeddedDocBlock, readOfficeEmbeddedSheetDrawing, readOfficeEmbeddedSheetTab, type OfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
+  readOfficeEmbeddedSheetDrawing, readOfficeEmbeddedSheetTab, type OfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
 import { findDocumentBlock, findDocumentBlockContainer, createParagraph, runText, textTargets } from '../document/model/document-model'
 import { documentEditingBlockHost } from '../document/model/document-block-host'
 import { documentEmbeddedCarrier } from '../document/services/document-embedded-carriers'
@@ -72,7 +72,8 @@ export function resolveOfficeEmbedContext(model: OfficeEmbedHostModel, descripto
     if (!carrier || carrier.anchor.embeddingId !== descriptor.embedId) return unresolved
     const index = documentPublicBodyIndex(model, documentEditingBlockHost(model) ? undefined : carrier.host)
     const marker = index.data.body.customBlocks?.find(value => value.blockId === carrier.block.id
-      || carrier.run && value.officeStudio?.runId === carrier.run.id)
+      || carrier.run && value.officeStudio && typeof value.officeStudio === 'object'
+        && 'runId' in value.officeStudio && value.officeStudio.runId === carrier.run.id)
     const block = findDocumentBlock(index.model, carrier.block.id)
     const container = block && findDocumentBlockContainer(index.model, block.id)
     return marker && block && container ? { resolved: true, entry: descriptor.entry, blockId: block.id,

@@ -159,7 +159,7 @@ test('border input capability disables the split root and all fallback choices w
     { borderEditable: true, hasSheet: false, disabled: true },
   ]) {
     const font = createSheetRibbon({ ...state, ...context, borderPreset: 'outside' }).find(tab => tab.id === 'home').groups.find(group => group.id === 'font')
-    const root = font.items[10]
+    const root = font.items.find(item => item.id === 'sheet.menu.borders')
     assert.equal(root.id, 'sheet.menu.borders'); assert.equal(root.type, 'split')
     assert.deepEqual(root.gridLayout, { row: 2, column: 5 })
     assert.equal(root.popupCommandId, 'sheet.command.set-borders'); assert.equal(root.popupProps.preset, 'outside')
@@ -174,7 +174,7 @@ test('border input capability disables the split root and all fallback choices w
   for (const drawingFocused of [false, true]) {
     const tabs = createSheetRibbon({ ...state, drawingFocused })
     const font = tabs.find(tab => tab.id === 'home').groups.find(group => group.id === 'font')
-    assert.equal(font.items[10].hidden, drawingFocused)
+    assert.equal(font.items.find(item => item.id === 'sheet.menu.borders').hidden, drawingFocused)
     assert.equal(visibleRibbonTabs(tabs).find(tab => tab.id === 'home').groups.find(group => group.id === 'font').items.some(item => item.id === 'sheet.menu.borders'), !drawingFocused)
   }
 })

@@ -223,6 +223,49 @@ fn first_paragraph(table: &Value) -> Option<&Value> {
     } } None
 }
 
+/// Resolve an author container/column cursor against this export's actual
+/// native projection. Generated row and empty-paragraph IDs stay Rust-owned.
+pub(super) fn watermark_row_source<'a>(
+    model: &Value, table: &'a Value, id: &str, kind: &str, row: usize, column_id: Option<&str>,
+) -> Result<(&'a Value, &'a Value), ExportError> {
+    let boundaries = get(model, "contentControls").as_array().map_or(&[][..], Vec::as_slice);
+    let mut matches = boundaries.iter().filter(|control| {
+        let source = get(get(control, "metadata"), "officeStructure");
+        get(source, "version").as_u64() == Some(1)
+            && get(source, "kind").as_str() == Some(kind)
+            && get(get(source, "block"), "id").as_str() == Some(id)
+            && get(get(control, "blockRange"), "blockIds").as_array()
+                .is_some_and(|ids| ids.len() == 1 && ids[0].as_str() == Some(id))
+    });
+    let control = matches.next().ok_or_else(|| error("watermark container source is missing"))?;
+    if matches.next().is_some() { return Err(error("watermark container source has multiple native owners")); }
+    let source = get(get(control, "metadata"), "officeStructure");
+    let stacked = get(get(source, "presentation"), "mode").as_str() == Some("stacked");
+    if kind == "columns" {
+        if let Some(column_id) = column_id {
+            if !stacked || get(get(get(source, "block"), "columns"), "columns").as_array()
+                .and_then(|columns| columns.get(row)).and_then(|column| get(column, "id").as_str()) != Some(column_id) {
+                return Err(error("watermark row does not belong to its author column"));
+            }
+        } else if stacked || row != 0 { return Err(error("watermark horizontal column row is invalid")); }
+    } else if !["quote", "callout", "code"].contains(&kind) || row != 0 || column_id.is_some() {
+        return Err(error("watermark decorated row is invalid"));
+    }
+    let native_row = get(table, "rows").as_array().and_then(|rows| rows.get(row))
+        .ok_or_else(|| error("watermark native structure row disappeared"))?;
+    for cell in get(native_row, "cells").as_array().into_iter().flatten() {
+        for block in super::cell_blocks(cell) {
+            let paragraph = if get(block, "type").as_str() == Some("table") {
+                first_paragraph(get(get(block, "metadata"), "table"))
+            } else if matches!(get(block, "type").as_str(), Some("paragraph" | "heading" | "bullet" | "numbered" | "checklist" | "quote")) {
+                Some(block)
+            } else { None };
+            if let Some(paragraph) = paragraph { return Ok((native_row, paragraph)); }
+        }
+    }
+    Err(error("watermark structure has no actual native input paragraph"))
+}
+
 fn has_text_anchor(blocks: &[Value]) -> Result<bool, ExportError> {
     for block in blocks {
         if structured(block) {

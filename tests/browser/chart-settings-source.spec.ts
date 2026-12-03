@@ -1,4 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { chooseChartValue, selectChartSettingsTab } from './helpers/chart-statistical-settings'
+import { openRenderedChartSettings } from './helpers/chart-statistical-settings'
 
 // P24 workbench drafts only. No runner, server, browser, pixel, theme/IME,
 // Office, Worker/WASM or performance acceptance has run in this phase.
@@ -26,7 +28,7 @@ async function setup(page: Page, title: string, options: { chart?: boolean; twoS
     sheet.getRange(range).setValues([[options.pareto ? 'Cause' : 'Sample', 'Measurements A'], ...samples])
     if (options.twoSources) sheet.getRange(`D1:E${count + 1}`).setValues([['Sample', 'Measurements B'],
       ...Array.from({ length: count }, (_value, index) => [`Source B ${index + 1}`, index === 1 ? null : index === count - 1 ? 200 : 2])])
-    sheet.getRange(range).activate()
+    sheet.getRange('A1').activate()
     if (options.chart !== false) {
       const builder = sheet.newChart(options.pareto ? 'pareto' : 'boxplot').setSource(range).setCategoryField(0).setValueFields([1])
         .setAbsolutePosition(110, 90).setSize(560, 420).setTitle(title).setLegend({ visible: false })
@@ -94,12 +96,12 @@ async function releaseRead(page: Page, index: number) {
 }
 async function waitReady(panel: Locator) { await expect(panel.getByText('正在读取图表数据源…', { exact: true })).toHaveCount(0) }
 async function editor(page: Page, title: string) {
-  await page.getByRole('button', { name: title, exact: true }).click({ position: { x: 24, y: 18 } })
-  const panel = page.getByRole('dialog', { name: '图表设置', exact: true })
+  const panel = await openRenderedChartSettings(page, page.getByRole('button', { name: title, exact: true }))
   await expect(panel).toBeVisible()
   return panel
 }
 async function seriesPoints(page: Page, panel: Locator, raw = true) {
+  await selectChartSettingsTab(panel, '样式')
   await panel.getByText('系列、标记与数据标签', { exact: true }).click()
   await panel.getByText('单独设置系列', { exact: true }).click()
   const header = raw ? '单个原始样本' : '单个数据项目'
@@ -111,11 +113,10 @@ async function number(panel: Locator, label: string, value: string) {
   await control.fill(value); await control.press('Tab')
 }
 function selected(page: Page, panel: Locator, label: string) {
-  return panel.locator('.ant-form-item').filter({ has: page.getByRole('combobox', { name: label, exact: true }) }).last().locator('.ant-select-selection-item')
+  return panel.locator('.ant-form-item').filter({ has: page.getByRole('combobox', { name: label, exact: true }) }).last().locator('.ant-select-content-has-value')
 }
 async function choose(page: Page, panel: Locator, label: string, value: string) {
-  await panel.getByRole('combobox', { name: label, exact: true }).click()
-  await page.getByRole('option', { name: value, exact: true }).click()
+  await chooseChartValue(page, panel, label, value)
 }
 async function applyAndClose(panel: Locator) {
   await panel.getByRole('button', { name: '应用', exact: true }).click()
@@ -128,12 +129,16 @@ async function snapshot(page: Page, reopen = false) {
     const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
     const { officeAPI } = await import(resource.name), current = officeAPI.getActiveWorkbook()!
     const workbook = createCopy ? officeAPI.createWorkbook({ ...current.save(), id: crypto.randomUUID() }, { makeCurrent: false }) : current
-    const chart = workbook.getActiveSheet()!.getCharts()[0]!, info = chart.getInfo()
-    const [data, layout, commands] = await Promise.all([chart.getComputedData(), chart.getComputedLayout(), chart.getComputedRenderCommands()])
-    return { revision: info.revision, source: info.source, pivotTableId: info.pivotTableId, options: chart.getOptions(),
-      raw: { count: data.categories.length, first: data.categories[0], last: data.categories.at(-1),
-        firstValue: data.series[0]?.values[0], secondValue: data.series[0]?.values[1], lastValue: data.series[0]?.values.at(-1) },
-      categories: layout.categories, paint: JSON.stringify(commands) }
+    try {
+      const chart = workbook.getActiveSheet()!.getCharts()[0]!, info = chart.getInfo()
+      const [data, layout, commands] = await Promise.all([chart.getComputedData(), chart.getComputedLayout(), chart.getComputedRenderCommands()])
+      return { revision: info.revision, source: info.source, pivotTableId: info.pivotTableId, options: chart.getOptions(),
+        raw: { count: data.categories.length, first: data.categories[0], last: data.categories.at(-1),
+          firstValue: data.series[0]?.values[0], secondValue: data.series[0]?.values[1], lastValue: data.series[0]?.values.at(-1) },
+        categories: layout.categories, paint: JSON.stringify(commands) }
+    } finally {
+      if (createCopy) officeAPI.disposeUnit(workbook.getId())
+    }
   }, reopen)
 }
 async function history(page: Page, action: 'undo' | 'redo') {
@@ -176,6 +181,7 @@ test('a held old source cannot overwrite a later over-budget range binding or it
   await trackReads(page); await armRead(page, 'source', 'hold')
   const panel = await editor(page, title)
   await expect.poll(async () => (await reads(page)).calls[0]?.phase).toBe('held')
+  await selectChartSettingsTab(panel, '数据')
   await panel.getByRole('textbox', { name: '图表数据区域', exact: true }).fill('D1:E40001')
   await expect.poll(async () => (await reads(page)).calls[0]?.aborted).toBe(true)
   await expect.poll(async () => (await reads(page)).calls.at(-1)?.phase).toBe('returned'); await waitReady(panel)
@@ -203,7 +209,12 @@ test('closing cancels a pending full-source read and reopening starts a fresh re
   await expect(selected(page, points, '选择数据项目')).toHaveText('40000 · Source A 40000 · 100')
   await releaseRead(page, 0); await expect.poll(async () => (await reads(page)).calls[0]?.phase).toBe('returned')
   await expect(selected(page, points, '选择数据项目')).toHaveText('40000 · Source A 40000 · 100')
-  expect((await reads(page)).calls).toHaveLength(2); expect((await reads(page)).synchronousDataReads).toBe(0)
+  const completed = await reads(page), current = completed.calls.filter(call => !call.aborted)
+  expect(current).toHaveLength(1)
+  expect(current[0]).toMatchObject({ kind: 'source', phase: 'returned', type: 'boxplot', sourceCount: SAMPLE_COUNT, firstCategory: 'Source A 1' })
+  expect(completed.calls[0]).toMatchObject({ aborted: true, phase: 'returned', sourceCount: SAMPLE_COUNT })
+  for (const call of completed.calls.slice(1).filter(call => call.aborted)) expect(call).toMatchObject({ kind: 'source', phase: 'failed', code: 'COMPUTE_CANCELLED', type: 'boxplot' })
+  expect(completed.synchronousDataReads).toBe(0)
   await panel.getByRole('button', { name: '关闭', exact: true }).last().click(); await expect(panel).toBeHidden()
 })
 
@@ -263,8 +274,8 @@ test('Pareto panels share one Rust materialization and reject held zero/Top N st
   expect((await reads(page)).calls.map((call: any) => call.kind)).toEqual(['statistics'])
   await panel.getByText('图型专属设置', { exact: true }).click()
   await panel.getByText('帕累托柱形样式', { exact: true }).click(); await panel.getByText('帕累托累计线样式', { exact: true }).click()
-  const bar = panel.locator('.chart-pareto-settings > .ant-collapse-item').filter({ has: page.getByText('帕累托柱形样式', { exact: true }) })
-  const line = panel.locator('.chart-pareto-settings > .ant-collapse-item').filter({ has: page.getByText('帕累托累计线样式', { exact: true }) })
+  const bar = panel.locator('[data-chart-pareto-group="barStyle"]')
+  const line = panel.locator('[data-chart-pareto-group="cumulativeLineStyle"]')
   await number(bar, '选择帕累托柱形数据项目序号', '1'); await number(line, '选择帕累托累计线数据项目序号', '1')
   await expect(selected(page, bar, '选择帕累托柱形数据项目')).toHaveText('1 · Other causes')
   await expect(selected(page, line, '选择帕累托累计线数据项目')).toHaveText('1 · Other causes')
@@ -274,10 +285,14 @@ test('Pareto panels share one Rust materialization and reject held zero/Top N st
   expect((await reads(page)).calls).toHaveLength(1); expect((await snapshot(page)).options).toEqual(before.options)
   await armRead(page, 'statistics', 'hold'); await panel.getByRole('switch', { name: '保留零权重分类', exact: true }).click()
   await expect.poll(async () => (await reads(page)).calls[1]?.phase).toBe('held')
+  await selectChartSettingsTab(panel, '数据')
   await panel.getByText('分类聚合与前 N 项', { exact: true }).click()
   await panel.getByRole('switch', { name: '显示前 N 项', exact: true }).click()
   await expect.poll(async () => (await reads(page)).calls[1]?.aborted).toBe(true)
   await expect.poll(async () => (await reads(page)).calls[2]?.phase).toBe('returned'); await waitReady(panel)
+  await selectChartSettingsTab(panel, '样式')
+  await panel.getByText('图型专属设置', { exact: true }).click()
+  await panel.getByText('帕累托柱形样式', { exact: true }).click()
   await number(bar, '选择帕累托柱形数据项目序号', '4')
   await expect(selected(page, bar, '选择帕累托柱形数据项目')).toHaveText('4 · zero')
   await releaseRead(page, 1); await expect.poll(async () => (await reads(page)).calls[1]?.phase).toBe('returned')
@@ -295,19 +310,25 @@ test('Pareto panels share one Rust materialization and reject held zero/Top N st
 
 test('the actual PivotChart panel loads a large pivot output and persists a far-sample draft with its pivot association', async ({ page }) => {
   await setup(page, 'Unused pivot fixture title', { chart: false })
-  const pivotId = await page.evaluate(async () => {
+  const linkedPivot = await page.evaluate(async () => {
     const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
     const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, sheet = workbook.getActiveSheet()!
     const pivot = await workbook.addPivotTable({ unitId: workbook.getId(), subUnitId: sheet.getSheetId(), sheetName: sheet.getSheetName(),
       range: { startRow: 0, startColumn: 0, endRow: 40_000, endColumn: 1 } }, 'existing',
     { unitId: workbook.getId(), subUnitId: sheet.getSheetId(), row: 0, col: 3 })
     await pivot.addField(0, 'row'); await pivot.addField(1, 'value')
-    return pivot.getPivotTableId()
+    sheet.getRange('A1').activate()
+    return { id: pivot.getPivotTableId(), label: `透视表 1 · ${sheet.getSheetName()}` }
   })
   await trackReads(page)
   await page.getByTestId('workbench-ribbon').getByRole('tab', { name: '数据', exact: true }).click()
-  const open = page.getByRole('button', { name: '透视图', exact: true }); await expect(open).toBeEnabled(); await open.click()
-  const panel = page.getByRole('dialog', { name: '透视图', exact: true }); await expect(panel).toBeVisible()
+  const open = page.getByRole('button', { name: '数据透视图', exact: true }); await expect(open).toBeEnabled(); await open.click()
+  const panel = page.getByRole('dialog', { name: '数据透视图', exact: true }); await expect(panel).toBeVisible()
+  await choose(page, panel, '透视图来源方式', '关联已有透视表')
+  await choose(page, panel, '关联透视表', linkedPivot.label)
+  await expect(selected(page, panel, '关联透视表')).toHaveText(linkedPivot.label)
+  const appearance = panel.getByRole('tab', { name: '图表设置', exact: true })
+  await appearance.click(); await expect(appearance).toHaveAttribute('aria-selected', 'true')
   await choose(page, panel, '图表类型', '箱线图'); await waitReady(panel)
   await expect.poll(async () => (await reads(page)).calls.at(-1)?.sourceCount).toBeGreaterThanOrEqual(SAMPLE_COUNT)
   const points = await seriesPoints(page, panel)
@@ -315,13 +336,14 @@ test('the actual PivotChart panel loads a large pivot output and persists a far-
   await expect(selected(page, points, '选择数据项目')).toContainText('40000 · Source A')
   await number(points, '项目标记大小', '17')
   await panel.getByRole('button', { name: '创建透视图', exact: true }).click()
-  await expect(panel.getByText('已创建并关联透视图。', { exact: true })).toBeVisible()
-  await expect(panel.getByRole('button', { name: '关闭', exact: true })).toBeEnabled()
-  await panel.getByRole('button', { name: '关闭', exact: true }).click(); await expect(panel).toBeHidden()
+  await expect(panel.getByText('已创建透视图。', { exact: true })).toBeVisible()
+  const close = panel.getByRole('button', { name: '关闭', exact: true }).last()
+  await expect(close).toBeEnabled()
+  await close.click(); await expect(panel).toBeHidden()
   const applied = await snapshot(page)
-  expect(applied.pivotTableId).toBe(pivotId)
+  expect(applied.pivotTableId).toBe(linkedPivot.id)
   expect(Object.values(applied.options.series ?? {}).some(style => style.dataPoints?.[39999]?.size === 17)).toBe(true)
-  const copy = await snapshot(page, true); expect(copy.pivotTableId).toBe(pivotId); expect(copy.options).toEqual(applied.options)
+  const copy = await snapshot(page, true); expect(copy.pivotTableId).toBe(linkedPivot.id); expect(copy.options).toEqual(applied.options)
   await history(page, 'undo')
   await expect.poll(async () => page.evaluate(async () => {
     const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!

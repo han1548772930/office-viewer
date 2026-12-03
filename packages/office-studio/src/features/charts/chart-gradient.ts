@@ -101,6 +101,7 @@ export function createChartMarkGradient(
     validateChartColor(style.color)
     return createChartColorPaint(style.color, style.fillOpacity ?? 1, bounds, direction.shade ?? 1)
   }
+  if (direction.symbol) return undefined
   const color = style.color === undefined ? undefined : shadeColor(style.color, direction.shade ?? 1)
   return createChartAutomaticGradient(chart, { ...style, color }, mark, direction, bounds)
 }

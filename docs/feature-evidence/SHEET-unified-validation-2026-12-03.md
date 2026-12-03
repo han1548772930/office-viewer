@@ -1,0 +1,133 @@
+# Sheets 统一验证续接记录（2026-12-03）
+
+固定参考仍为 Univer v1.6.0，提交 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。本记录续接既有入口清点及实现，不重新计算按钮总数，不改变 Sheets、Docs 或 Pro 的完整交付范围。
+
+## 已执行的定向验证
+
+前一轮 Sheets 持有的单元与契约结果按文件去重为 **64 个文件、1935 个用例全部通过、失败 0、跳过 0**。以下续批新增及重跑结果逐项列出，尚未与这项历史统计重新去重相加。原始结果来自本次统一验证目录中的 Sheets / Charts 定向 JSON，未用较晚结束但较早加载旧代码的全量报告覆盖后续回归。
+
+合并过程可用 [merge-sheets-evidence.mjs](../../test-results/unified-validation-2026-12-03/merge-sheets-evidence.mjs) 重现；[去重明细](../../test-results/unified-validation-2026-12-03/sheets-current-file-results-final.json) 每个文件记录实际来源。主任务接手的 `sheet-drawing-commands` 旧失败从该统计中排除，其实际回归由主任务单独汇报。
+
+下表是该统计及浏览器证据的重点子集，彼此可能重叠，不能相加当作新的总数：
+
+| 场景 | 实际结果 | 本次结果来源 |
+| --- | --- | --- |
+| 159 个 SmartArt 正式目录布局及身份/缓存/标签保真 | 160/160 通过 | [第十轮 Sheets 回归](../../test-results/unified-validation-2026-12-03/sheets-tenth-recheck.json) |
+| 剪贴板 UI、异步文件拒绝、保留输入/导航/用户、实际 Worker/WASM | 66/66 通过 | [剪贴板 UI 最终回归](../../test-results/unified-validation-2026-12-03/sheets-clipboard-ui-final.json) |
+| Canvas 切表、切片器/时间线释放与重载、旧 owner 拒绝 | 102/102 通过 | [Canvas 生命周期回归](../../test-results/unified-validation-2026-12-03/sheets-canvas-lifecycle-recheck.json) |
+| 超链接命令、快速数据验证、整表保护冷加载后独立复跑 | 18/18 通过，无跳过 | [冷加载回归](../../test-results/unified-validation-2026-12-03/sheets-cold-load-recheck.json) |
+| 数据验证弹层、来源/目标权限撤销与恢复、历史和焦点 lease | 31/31 通过 | [权限宿主回归](../../test-results/unified-validation-2026-12-03/sheets-validation-host-recheck.json) |
+| 格式刷 5 个切表、3 个主题、8 个列表颜色编辑/历史/重开场景 | 定向 16/16 通过；其余 91 项本次未选中 | [组件定向回归](../../test-results/unified-validation-2026-12-03/sheets-painter-panels-recheck.json) |
+| 正式工作台切产品/切表与隔离历史、恢复视口及 Canvas、工作表名称/隐藏 | 3/3 通过 | [正式工作台日志](../../test-results/unified-validation-2026-12-03/sheets-navigation-browser.log) |
+
+正式工作台回归复用原 `office-workbench.spec.ts`，使用隔离端口 4194。日志显示 `3 passed`；PowerShell 对 webServer stderr 的包装命令返回 1，不能将该外层状态写为退出 0。其余上述 Vitest 定向命令的进程实际退出 0。
+
+## 本次浏览器与提交回执收尾
+
+| 场景 | 实际结果与选中范围 | 原始结果 |
+| --- | --- | --- |
+| 实际剪贴板浏览器入口 | 该文件完整 27/27 通过；同报告另外两个文件当时有失败，后续单独收尾 | [number/range/clipboard 初轮](../../test-results/unified-validation-2026-12-03/sheets-number-range-clipboard-recheck.json) |
+| 数字格式、合并/保护等范围入口 | 两文件完整 69 项中先为 66 通过、3 失败；随后数字格式两项定向通过，最终 standalone 保护删除一项定向通过；69 个场景已有 66+2+1 个跨批通过证据 | [完整 69 项](../../test-results/unified-validation-2026-12-03/sheets-number-range-final.json)、[owner 定向结果](../../test-results/unified-validation-2026-12-03/sheets-number-range-owner-final.json)、[standalone 最后单项](../../test-results/unified-validation-2026-12-03/sheets-standalone-protection-dto-final.json) |
+| 数据验证输入候选与 owner | 6 项定向通过，47 项未选中 | [validation-cell 定向](../../test-results/unified-validation-2026-12-03/sheets-validation-cell-recheck.json) |
+| 打印保存后的 preview、后续编辑及撤销权限 | controller 完整 9/9、正式打印浏览器完整 6/6 通过 | [controller](../../test-results/unified-validation-2026-12-03/sheets-print-save-contract-final.json)、[正式打印](../../test-results/unified-validation-2026-12-03/sheets-print-final.json) |
+| 大纲正式入口与切表旧弹窗 | 完整 7 项首轮 6 通过、1 失败；更新实际切表关闭契约后，该项定向 1/1 通过，七个场景有独立通过证据 | [完整大纲](../../test-results/unified-validation-2026-12-03/sheets-outline-final.json)、[切表定向](../../test-results/unified-validation-2026-12-03/sheets-outline-owner-final.json) |
+| 正式快速数据验证 | 该组完整 6/6 通过；同报告另有打印/大纲旧失败，后续分别复验 | [正式入口批次](../../test-results/unified-validation-2026-12-03/sheets-formal-remainder.json) |
+| 透视表/图面板 Boolean active 默认值 | 3 项与后续 3 项分别定向通过，不将未选中项计为通过 | [active](../../test-results/unified-validation-2026-12-03/sheets-pivot-active-recheck.json)、[inactive](../../test-results/unified-validation-2026-12-03/sheets-pivot-inactive-final.json) |
+| 透视值显示与字段筛选 | 完整 206 项先为 155 通过、51 失败；49 个旧延迟 gate 失败在实际生产 owner/command 边界定向 49/49 通过，157 未选中；另外重复 normal 与 Excel day 60 两项定向 2/2 通过，204 未选中 | [完整报告](../../test-results/unified-validation-2026-12-03/sheets-pivot-show-as-field-filter-full.json)、[49 项回归](../../test-results/unified-validation-2026-12-03/sheets-pivot-gate-failures-final.json)、[no-op/day 60](../../test-results/unified-validation-2026-12-03/sheets-pivot-noop-day60-final.json) |
+| 透视 host、字段筛选 controller 与严格提交回执 | 原 host/controller 共 98 项通过；新回执首轮 3 通过、5 为测试上下文错误，修正后新文件完整 8/8 通过 | [98 项及首轮回执](../../test-results/unified-validation-2026-12-03/sheets-pivot-owner-receipt-final.json)、[新回执 8/8](../../test-results/unified-validation-2026-12-03/sheets-pivot-receipt-recheck.json) |
+| 工作表保护 JSON 删除、来源保留与 standalone 父历史 | 新 DTO 4 项与原保护 11 项完整 15/15 通过；实际 standalone 创建/删除/undo/redo/Canvas 焦点单项 1/1 通过，该文件另外 29 项本次未选中 | [保护 DTO/host](../../test-results/unified-validation-2026-12-03/sheets-protection-dto-recheck.json)、[实际 standalone 浏览器](../../test-results/unified-validation-2026-12-03/sheets-standalone-protection-dto-final.json) |
+
+透视完整 206 个场景目前都已有上述不同批次的真实通过证据，**不是同一次完整 206 项全绿报告**。49 项回归的 JSON 为 `success: true`、两文件均 `passed`，日志为 `49 passed`；PowerShell 外层返回 1，未将外层状态虚报为退出 0。
+
+## 修复及接口边界
+
+- [sheet-smart-art-catalog.ts](../../packages/office-studio/src/features/sheet-shapes/sheet-smart-art-catalog.ts) 将同名形状与文本呈现节点的 role 纳入新对象稳定身份，保留既有可匹配对象 ID；未改变公共命令与模型协议。
+- [use-sheet-clipboard.ts](../../packages/office-studio/src/components/spreadsheet/use-sheet-clipboard.ts) 在文件粘贴分支等待异步结果，使错误进入已有 UI 反馈；不削弱底层 stale 拒绝。测试接入显式共享计算客户端及正式公式重算 Worker。
+- [use-slicer-canvas-data.ts](../../packages/office-studio/src/features/slicer/use-slicer-canvas-data.ts) 在模型和视图切表的过渡期返回空候选，无控件时不捕获严格面板 owner；命令层 stale guard 继续有效。实际工作台切换回归已通过。
+- [sheet-validation-cell-host.contract.test.js](../../packages/office-studio/tests/sheet-validation-cell-host.contract.test.js) 使用 peer 的真实保护命令生成含 `permissionId` 的有效规则，再通过接收端现有历史/模型发布边界更新宿主。来源撤销/恢复沿当前弹层更新候选；目标撤销永久终止旧 owner，不暴露旧候选及保存选中值，不新增本地历史。
+- 上述权限夹具只验证宿主到达模型后的缓存/权限边界，**不替代真实服务权限投影与双客户端测试**。生产创建者校验、唯一公式读取及候选身份契约未改。
+- [sheet-format-painter.browser.test.js](../../packages/office-studio/tests/sheet-format-painter.browser.test.js) 通过实际 `studio.toggleDarkMode` 切换拥有 Studio 的工作台主题，standalone 同步外层 ConfigProvider。颜色、焦点及内容历史期望保持原验收要求。
+- [CustomNumberFormatPanel.vue](../../packages/office-studio/src/components/spreadsheet/CustomNumberFormatPanel.vue) 在真实父异步回调内接收提交结果，以 applying/generation/selection 生命周期拒绝重复或过期回执；[ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) 将数字格式 selection key 的缺省 `rangeType` 归一为 0，避免非语义变化提前作废已提交结果。
+- [use-sheet-print.ts](../../packages/office-studio/src/components/spreadsheet/use-sheet-print.ts) 在来源 watcher 中先检查当前 preview 的完整 owner 契约，使保存产生的排队通知保留刚打开的有效 preview；后续真正编辑或权限撤销仍关闭旧 preview。controller 与正式打印回归均通过。
+- [pivot-panel-browser-gates.js](../../packages/office-studio/tests/fixtures/pivot-panel-browser-gates.js) 延迟实际 mounted panel owner 的成员读取或 Studio 的实际命令入口，释放后继续原实现及 stale guard；不再延迟已退出生产路径的 Facade 方法。
+- [pivot-table-panel-host.ts](../../packages/office-studio/src/features/pivot/services/pivot-table-panel-host.ts) 的 `execute` 返回是否接受提交，合法 no-op 返回 true，由 `changed()` 单独报告实际内容变化。Studio 回执同时匹配本次 Before 参数引用、命令 ID、工作簿及去除 signal 后的完整 DTO，并校验 current/uiCurrent；取消返回 false，失效拒绝。Standalone 同语义。面板/筛选传入自己的会话判断，no-op 不发内容变化。
+- [excelViewAdapter.ts](../../packages/office-studio/src/services/excelViewAdapter.ts) 的 `ExcelSheetView.worksheetProtection` 增加可序列化删除协议：null 显式移除，undefined 保留原来源。完整模型投影中的无保护状态输出 null，领域模型仍归一为 undefined；只读权限/大纲/条件格式/剪贴板载体接受这项 DTO 状态，UI 入参和 font view→domain 边界归一为 undefined。真实 JSON 父回写、未提供字段保真、撤销/重做合同通过。
+- [ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) 的 Studio 作者模型读取已接主任务的 `takePreparedWorkbookView`；只命中同一 raw 作者模型、私有 UI owner、unit/revision/region，candidate/plan 保持原转换。[use-sheet-format-painter.ts](../../packages/office-studio/src/components/spreadsheet/use-sheet-format-painter.ts) 先拒绝外部 unitId 再读取 revision，并使用注入的 Studio view reader。共享 publication/painter 契约由主任务记录。
+
+本次 DTO 类型适配后，`pnpm exec vue-tsc -p packages/office-studio/tsconfig.json --noEmit` 实际退出 0，日志见 [source 类型回归](../../test-results/unified-validation-2026-12-03/sheets-protection-dto-types-recheck.log)。这不替代 tests tsconfig、完整前端构建、Rust/WASM 或 Office 验收。
+
+本次收尾静态检查覆盖 13 个 TS/JS 文件及 114 个相对引用，失败 0；这两份 Sheets 文档的 102 个本地链接均存在，持有修改的 `git diff --check` 通过。以上仅为语法/引用/链接/diff 证据，不追加为行为验收计数。
+
+## 尚在处理及未完成验收
+
+standalone 工作表保护删除曾在 [删除定向报告](../../test-results/unified-validation-2026-12-03/sheets-standalone-protection-final.json) 失败；修正 JSON DTO 恢复旧规则后，[最终实际浏览器](../../test-results/unified-validation-2026-12-03/sheets-standalone-protection-dto-final.json) 单项通过、进程退出 0，覆盖创建后 cells 保真、一次父历史、undo/redo、右键移除后的第二父历史及 Canvas 焦点。该局部通过不代替真实服务权限和 Office 保护样本验收。
+
+100001 个目标单元格的 Studio 格式刷正式独立回归此前在完整快照轮询中出现浏览器执行上下文销毁，[保留原失败报告](../../test-results/unified-validation-2026-12-03/sheets-large-painter-studio-recheck.json)。后续诊断使用同样目标规模、100010 个实际单元格，确认末格填充、mode off、undo 1/emits 1；[after-store 无 CPU 采样结果](../../test-results/unified-validation-2026-12-03/large-painter-diagnostic-studio-after-store.json) 记录 Windows 10.0.26300 / Ryzen 7 9800X3D / 33,878,798,336 bytes RAM / Edge 158.0.4370.45 / Canvas2D / 1800×900，动作 21,560 ms、末状态 heap 1,403,100,991 bytes、最长主线程任务 17,421 ms、最大帧间隔 17,439.2 ms。计算总计 2,627.4 ms，其中 Worker/WASM 1,473.3 ms；WASM 边界入站 2 次/400,008 bytes、出站 98 次/2,800,028 bytes，Worker 入站 12 次/7,402 bytes、出站 7 次/4,107,694 bytes。未把这些复制或 transferable 记作完整零拷贝。
+
+这些结果仍未达到性能验收。后续行高失效、raw JSON clone、分片预备 view/cache 改动已经落盘，由主任务在重浏览器批次空闲后复测；不得将上面旧诊断值写为最新改动的结果。完整 undo/redo/重开、standalone 大范围、主线程与内存指标要求均保持不变。
+
+本记录的局部通过不提升完整功能组为已验收。全项目类型、构建、Rust/WASM 浏览器绑定、完整浏览器入口、真实 Office 文件往返、打印/视觉和大样本性能仍由主任务与 Docs 子任务统一推进；未经对应真实样本或浏览器验证的条目保持“未验收”。尚无本续批同一数据集的完整端到端性能前后对照，不声称已优化或达标。
+
+## 作者模型输入及 Slicer 回执续批
+
+正式 [App.vue](../../examples/workbench/src/App.vue) 直接传入 `editor.state.workbook` 的 `studio-workbook-model`，父层不再同步建立投影视图。[workspace-unit-key.ts](../../examples/workbench/src/workspace-unit-key.ts) 按 raw history owner 建立工作台身份：内容快照变化保留实例，同 ID 重开并更换历史 owner 时重建实例。[workbook-workbench-view-source.ts](../../packages/office-studio/src/services/workbook-workbench-view-source.ts) 持有 raw 作者、Studio、unit、history owner、revision 和 region，由私有 owner 消费 prepared publication；同内容 revision 的视图状态变化保留 cells 身份，内容变化才消费新预备视图。Legacy / standalone DTO 路径保留。
+
+切片器设置、缓存选项、连接和时间线写入在提交前保留完整 snapshot/source 校验，提交 callback 只判断面板 UI 会话；日期 bounds 读取的前后 current 校验保留。[pivot-table-panel-host.ts](../../packages/office-studio/src/features/pivot/services/pivot-table-panel-host.ts) 的 Slicer 回执除原 Before 参数引用及完整 DTO 外，还要求本次 `BeforeSlicerChange` 精确匹配 command、unit、hostSheet、slicer ID，且未取消。历史 owner 更换永久使旧会话失效。成功发布后的 `markSaved` 只有真实 savedRevision、modified 从 true 变 false、其他 root 字段身份保留时才延续会话；伪 dirty alias、嵌套复制或新历史 owner 均拒绝。
+
+[slicer-panel-commands.ts](../../packages/office-studio/src/features/slicer/slicer-panel-commands.ts) 明确区分内容变化返回值与 acceptance：legacy add / items / timeline-range / clear / remove 命令通过域准入后允许 false no-op，其余命令的 false 为拒绝。合法 no-op 被接受，但 `changed()` 为 false，既不预备新快照也不写历史。新增 [Slicer 回执合同](../../packages/office-studio/tests/slicer-panel-receipt.contract.test.js) 19 项覆盖准入、错误类型、缺失或异域回执、取消、source/history/user/host/UI 失效、保存和 undo/redo。
+
+[边框合同](../../packages/office-studio/tests/sheet-border-format.contract.test.js) 两处漏 await 的 `withStudio()` 已修，原全量报告的 unhandled error 因此转为可追踪的正式断言。固定版 [Univer FWorkbook](../../../univer/packages/sheets/src/facade/f-workbook.ts) 的 `undo()` / `redo()` 先 `focusUnit(this.id)` 再执行历史命令；本项目生产逻辑符合这一公开契约，测试修正为聚焦指定工作簿，并保留两个工作簿的内容及历史隔离检查，未修改生产历史实现。
+
+续批按文件收取的完整结果如下；每个文件无未选中项，混合来源报告自身的失败不被抹除：
+
+| 文件 | 通过 | 本次有效来源 |
+| --- | ---: | --- |
+| pivot-table-panel-receipt.contract.test.js | 8 | [Slicer 第三批](../../test-results/unified-validation-2026-12-03/sheets-slicer-receipts-third.json) |
+| pivot-table-panel-host.contract.test.js | 11 | 同上 |
+| slicer-connections-panel.contract.test.js | 35 | 同上 |
+| slicer-settings-ui.contract.test.js | 64 | 同上 |
+| slicer-timeline.contract.test.js | 12 | 同上 |
+| timeline-settings-ui.contract.test.js | 97 | 同上 |
+| timeline-filter.contract.test.js | 193 | 同上 |
+| slicer-standalone-panel-host.contract.test.js | 14 | 同上 |
+| slicer-panel-receipt.contract.test.js | 19 | [回执及边框最终批](../../test-results/unified-validation-2026-12-03/sheets-slicer-border-final.json) |
+| sheet-border-format.contract.test.js | 38 | 同上 |
+| sheet-font-properties.contract.test.js | 31 | [字体所在混合批](../../test-results/unified-validation-2026-12-03/sheets-slicer-font-current-first.json) |
+| workbook-view-publication.contract.test.js | 8 | [作者输入合同](../../test-results/unified-validation-2026-12-03/sheets-author-input-contracts-first.json) |
+| workbook-workbench-view-source.contract.test.js | 6 | 同上 |
+
+原八个 Slicer / Pivot 文件为 **434 项**；加最终新回执为 **九文件 453 项**，再加边框为 **491 项**，再加字体 31 与作者输入 14 为 **13 文件 536 项**。这只是本续批按文件合并，失败 0、未选中 0，见 [逐文件结果](../../test-results/unified-validation-2026-12-03/sheets-author-slicer-current-file-results.json)；**不与前述旧 1935 相加**，也不声称所有混合来源批次整体通过。Slicer 第三批自身为 449/450，其唯一新回执 dirty 期望错误已由最终完整 19/19 替代；字体所在首批的其他 Slicer 旧失败同样保留在原报告中。
+
+正式 App 浏览器 [第二轮 JSON](../../test-results/unified-validation-2026-12-03/sheets-author-app-browser-second.json) 与 [日志](../../test-results/unified-validation-2026-12-03/sheets-author-app-browser-second.log) 为 **7/7 通过、errors 为空、flaky 0、skipped 0**，覆盖作者 prop 输入、预备提交保留实例与 cells 身份、同 ID 重开、切产品/切表历史、视口、真实 XLSX 保存及失败导入。fixture 在 D7 验证身份后先返回 A1 再提交，undo / redo 均检查公式状态。PowerShell 外层退出 **1**，没有将其写成退出 0。
+
+普通格式刷 [最终 JSON](../../test-results/unified-validation-2026-12-03/sheets-author-painter-browser-final.json) 与 [日志](../../test-results/unified-validation-2026-12-03/sheets-author-painter-browser-final.log) 为 **选中 3/3 通过、进程退出 0**：单击格式刷的内容/历史/undo/redo/重开、standalone 原位模型更新后的编辑及一次 echo、standalone 格式刷一次 change emission。文件共有 108 项，其中 **105 项本批未选中**，两个 100001 格大范围案例未计入此通过结果，完整性能验收另行记录。
+
+作者 / Slicer 最终静态复查覆盖 **20 文件、350 个相对引用，失败 0**，包含 Vue SFC parse/compile、TS/JS transpile 与引用存在性；本记录和 Sheets readiness 的 **119 个本地链接均存在**。这只是静态证据，不增加行为验收计数。
+
+## 作者 prop 路径的原 100001 格复测
+
+原正式用例和 100001 个目标单元格、120 秒轮询 / 180 秒用例时限及全部断言均保留，两个案例分别执行：
+
+| 宿主 | 实际结果 | 原始报告 |
+| --- | --- | --- |
+| Studio | 选中 0/1 通过、进程退出 1；27,896.6 ms 在完整 snapshot 轮询处报 `Execution context was destroyed` | [Studio 正式 JSON](../../test-results/unified-validation-2026-12-03/sheets-author-large-painter-studio-formal.json)、[日志](../../test-results/unified-validation-2026-12-03/sheets-author-large-painter-studio-formal.log) |
+| standalone | 选中 0/1 通过、进程退出 1；183,969.1 ms 达到原 180,000 ms 用例超时 | [standalone 正式 JSON](../../test-results/unified-validation-2026-12-03/sheets-author-large-painter-standalone-formal.json)、[日志](../../test-results/unified-validation-2026-12-03/sheets-author-large-painter-standalone-formal.log) |
+
+每份正式报告的另 107 项均本批未选中，没有将普通格式刷通过记成这两个大范围案例通过。
+
+随后复用原无 CPU 采样诊断脚本，仍是 100001 个目标 / 100010 个实际单元格、Windows 10.0.26300 / Ryzen 7 9800X3D / 33,878,798,336 bytes RAM / Edge 158.0.4370.45 / Canvas2D / 1800×900。Studio [作者输入诊断](../../test-results/unified-validation-2026-12-03/large-painter-diagnostic-studio-author-input.json) 实际退出 0、无 crash/pageerror，末格填充 `#abcdef`、mode off、undo 1 / emits 1，通知为空。原同数据诊断与本次实测值分别保留：
+
+| 指标 | 原 after-store 无采样诊断 | 作者 prop 输入诊断 |
+| --- | ---: | ---: |
+| 动作耗时 | 21,560 ms | 18,227 ms |
+| 最长主线程任务 | 17,421 ms | 7,024 ms |
+| 最大帧间隔 | 17,439.2 ms | 7,042.2 ms |
+| 末态 JS heap | 1,403,100,991 bytes | 1,534,764,446 bytes |
+| Worker/WASM 计算 | 1,473.3 ms | 1,347.3 ms |
+| 计算含排队总计 | 2,627.4 ms | 2,539.4 ms |
+
+本次主线程长任务合计 9,409 ms；WASM 边界入站 2 次 / 400,008 bytes、出站 98 次 / 2,800,028 bytes，Worker 入站 12 次 / 7,402 bytes、出站 7 次 / 4,107,694 bytes，prepared input copies 为 0。上述局部缓冲区复用不表示端到端零拷贝。
+
+standalone 的原诊断第二次页面状态读取悬挂，超过脚本原 190,000 ms 预算后中断，外层退出 1，没有 final 指标。保留 [原日志](../../test-results/unified-validation-2026-12-03/large-painter-diagnostic-standalone-author-input.log) 和 [不完整观测记录](../../test-results/unified-validation-2026-12-03/large-painter-diagnostic-standalone-author-input-incomplete.json)。原脚本监听 fixture Studio 的 painter / compute，而实际 standalone 使用独立 painter store / range-task compute，不能把其观测到的 Studio `mode off` 推断为 standalone 完成。最后可读状态只有 9 格，不据此推断最终内容或内存。
+
+两侧原正式案例仍失败，完整 undo/redo/重开、standalone 大范围和内存 / 主线程指标均保持未验收；诊断成功不替代正式验收，也不据此声称性能达标。汇总及失败来源见 [大范围验证明细](../../test-results/unified-validation-2026-12-03/sheets-author-large-painter-validation-summary.json)，图表定向修复完成后继续性能闭环。

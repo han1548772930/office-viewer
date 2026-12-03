@@ -105,6 +105,8 @@ test('module initializers require protocol 2 interfaces and a real memory handle
     create_formula_numeric() { throw new Error('Unused formula-numeric fixture entry') },
     create_sheet_range_cursor() { throw new Error('Unused sheet-range fixture entry') },
     create_pivot_aggregate_table() { throw new Error('Unused pivot fixture entry') },
+    create_sparkline_samples() { throw new Error('Unused sparkline fixture entry') },
+    create_drawingml_effects() { throw new Error('Unused DrawingML fixture entry') },
     create_document_bidi() { throw new Error('Unused document-bidi fixture entry') },
     create_document_shaping() { throw new Error('Unused document-shaping fixture entry') } }
   await assert.rejects(() => initializeComputeWasm(compute), error => error.code === 'COMPUTE_PROTOCOL_MISMATCH')
@@ -114,7 +116,8 @@ test('module initializers require protocol 2 interfaces and a real memory handle
   const { create_validation_list_query: _query, ...missingQuery } = compute
   await assert.rejects(() => initializeComputeWasm({ ...missingQuery, compute_protocol_version: () => 2 }),
     error => error.code === 'COMPUTE_WASM_API_MISSING')
-  for (const binding of ['create_formula_numeric', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_document_bidi', 'create_document_shaping']) {
+  for (const binding of ['create_formula_numeric', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_sparkline_samples',
+    'create_drawingml_effects', 'create_document_bidi', 'create_document_shaping']) {
     const incomplete = { ...compute, compute_protocol_version: () => 2 }; delete incomplete[binding]
     await assert.rejects(() => initializeComputeWasm(incomplete), error => error.code === 'COMPUTE_WASM_API_MISSING')
   }
@@ -182,6 +185,10 @@ test('chart tasks transfer three owned inputs and return two independent bulk ou
     assert.deepEqual(result.output.segments.map(segment => [segment.kind, segment.field, segment.slot]), [['histogram', 7, 2], ['boxplot', 7, 5]])
     assert.equal(result.output.values.buffer === result.output.indices.buffer, false)
     assert.deepEqual(progress.map(value => [value.unit, value.total, value.processed]), [['jobs', 2, 1]])
+    assert.deepEqual(Object.keys(progress[0]).sort(), ['documentId', 'modelRevision', 'phase', 'processed', 'ratio', 'requestId', 'total', 'type', 'unit'].sort())
+    assert.deepEqual(Object.keys(result).sort(), ['context', 'documentId', 'engineVersion', 'metrics', 'modelRevision', 'output', 'requestId', 'type'].sort())
+    assert.deepEqual(structuredClone(progress), progress)
+    assert.deepEqual(structuredClone(result), result)
     assert.equal(result.metrics.preparedInputCopies, 0)
     assert.equal(result.metrics.ownershipTransfers, 3)
     assert.equal(result.metrics.boundary.inputBytes, 39)

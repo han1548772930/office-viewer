@@ -37,9 +37,9 @@ const observations = [], copies = [], notices = [], events = [], paints = { chil
 let rememberedView
 
 function childWorkbench() {
-  const input = document.querySelector('[data-sheet-embedding] .sheet-embedding-runtime .document-workbench textarea.document-input-bridge')
+  const input = document.querySelector('[data-sheet-embedding] .sheet-embedding-runtime textarea.document-input-bridge')
   let component = input?.__vueParentComponent
-  while (component && !component.props.documentApi) component = component.parent
+  while (component && component.type.__name !== 'DocumentWorkbench') component = component.parent
   return component
 }
 function childView() {
@@ -78,8 +78,32 @@ function layout(owner = 'child') {
 }
 function canvasReady(owner = 'child') {
   const element = document.querySelector((owner === 'child' ? '[data-sheet-embedding] .sheet-embedding-runtime' : '[data-author-view]') + ' .document-scroll')
+  const component = owner === 'child' ? childWorkbench() : authorWorkbench.value?.$
+  const publication = component?.setupState?.footerLayoutPublication
   return !!element?.clientWidth && !!element?.clientHeight
+    && publication?.complete === true && publication.source === component.setupState.model
     && !!layout(owner)?.lines.find(line => line.target.blockId === ids.body && line.glyphs.length)
+}
+function canvasDiagnostic(owner = 'child') {
+  const prefix = owner === 'child' ? '[data-sheet-embedding] .sheet-embedding-runtime' : '[data-author-view]'
+  const input = document.querySelector(prefix + ' textarea.document-input-bridge'), element = document.querySelector(prefix + ' .document-scroll')
+  const component = owner === 'child' ? childWorkbench() : authorWorkbench.value?.$, canvas = component?.proxy?.$refs.canvasRef?.$
+  const core = canvas?.setupState, publication = component?.setupState?.tocLayoutPublication, chain = []
+  for (let current = input?.__vueParentComponent; current; current = current.parent) {
+    chain.push({ name: current.type.__name ?? current.type.name, documentApi: !!current.props.documentApi,
+      refs: Object.keys(current.refs ?? {}) })
+  }
+  return copy({ owner, chain, viewport: { width: element?.clientWidth, height: element?.clientHeight },
+    workbenchFound: !!component, canvasFound: !!canvas, modelId: component?.setupState?.model?.id,
+    modelMatches: !!component && component.props.documentApi?.getModel() === component.setupState?.model,
+    layout: layout(owner) && { lines: layout(owner).lines.map(line => ({ blockId: line.target.blockId, glyphs: line.glyphs.length })),
+      pages: layout(owner).pages.length },
+    publication: publication && { complete: publication.complete, pending: publication.pending, generation: publication.layoutGeneration,
+      sourceMatches: publication.source === component.setupState.model, lines: publication.layout?.lines?.length },
+    canvas: core && { error: core.error, active: core.active, disposed: core.disposed,
+      fontsReady: core.fontsReady, fontStatus: core.fontSet?.status, fontVersion: core.fontVersion, generation: core.layoutGeneration,
+      sourceMatches: core.layoutSource === core.displayModel, propMatches: canvas.props.model === component.setupState.model,
+      layoutLines: core.sourceLayout?.lines?.length, displayLines: core.layout?.lines?.length } })
 }
 function canvasPoint(owner = 'child', caret = 1) {
   const component = owner === 'child' ? childWorkbench() : authorWorkbench.value?.$
@@ -133,6 +157,7 @@ function tryCommentWrites() {
 }
 async function boot() {
   studio.value = new OfficeStudio({ currentUserId: 'fixture-owner', permissionAdminUserId: 'fixture-owner' })
+  studio.value.toggleDarkMode(dark.value)
   studio.value.events.addEvent('ContentChanged', event => events.push({ unitId: event.unitId, kind: event.kind }))
   office.value = FOffice.newAPI(studio.value)
   const child = createBlankDocument(); child.id = ids.child; child.name = 'Local source Docs'
@@ -158,7 +183,7 @@ document.addEventListener('office-canvas-rendered', event => {
   paints[event.target.closest('[data-author-view]') ? 'author' : 'child']++
 })
 window.documentLocalEmbeddingFixture = {
-  boot, ids, state, history, childText, canvasReady, canvasPoint, invokeRibbon, setMode, tryWrites, tryCommentWrites,
+  boot, ids, state, history, childText, canvasReady, canvasDiagnostic, canvasPoint, invokeRibbon, setMode, tryWrites, tryCommentWrites,
   model: () => copy(authorModel.value), host: () => copy(hostModel.value), notices: () => [...notices],
   descriptor: () => copy(office.value.getEmbed({ hostUnitId: ids.host, embedId: ids.embed })?.getDescriptor()),
   anchor: () => copy(readOfficeEmbeddedSheetDrawing(hostModel.value.sheets[0].shapes.find(shape => shape.id === ids.shape).metadata)),
@@ -176,7 +201,7 @@ window.documentLocalEmbeddingFixture = {
     event => copies.push({ prevented: event.defaultPrevented, text: event.clipboardData?.getData('text/plain') })),
   copies: () => copy(copies),
   setCopyDenied: denied => documentApi.value.setPermissionRules(denied ? [{ id: 'copy-denial', scope: 'document', action: 'copy', effect: 'deny', userIds: ['fixture-owner'] }] : []),
-  setActive: value => active.value = value, setDark: value => dark.value = value,
+  setActive: value => active.value = value, setDark: value => { dark.value = value; studio.value?.toggleDarkMode(value) },
   remove: () => embed.value.remove(), undoHost: () => studio.value.undo('workbook', ids.host),
 }
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {

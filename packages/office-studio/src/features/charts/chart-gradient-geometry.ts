@@ -107,7 +107,7 @@ function appendGradient(commands: DrawCommand[], triangles: readonly (readonly P
       if (work.samples > CHART_PATH_GRADIENT_SAMPLE_WORK_BUDGET) throw new RangeError('图表路径渐变超出采样工作预算。')
       return chartPathGradientPosition(untransform(point), gradient.path!, gradient.focus!, space, shape)
     }
-    const pending = valid.map(points => ({ points, depth: 0 }))
+    const pending = valid.map(points => ({ points: [...points], depth: 0 }))
     while (pending.length) {
       const { points, depth } = pending.pop()!, a = points[0]!, b = points[1]!, c = points[2]!
       const center = { x: (a.x + b.x + c.x) / 3, y: (a.y + b.y + c.y) / 3 }

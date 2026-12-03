@@ -70,10 +70,10 @@ test('print scene reuses content and page-watermark ordering without selection/c
   assert.equal(scene.commands.some(command => command.fill === '#dce1e8' || command.fill === '#24569c' || command.stroke === '#d9dfe7'), false)
   assert.deepEqual(scene.commands[0], { kind: 'rect', x: 0, y: 0, width: page.width, height: page.height, fill: '#ffffff' })
 })
-test('physical projections use fresh source paragraphs and keep continuation-only pages as explicit native gaps', () => {
+test('physical projections use real paragraph boundaries on every continuation page', () => {
   const model = fixture(), layout = layoutDocument(model, measurer), source = copy(model), authored = author({ kind: 'pages', startPage: 1, endPage: 3 })
   const plan = documentWatermarkPageAnchors(model, authored, layout)
-  assert.deepEqual(plan.anchors.map(anchor => anchor.pageIndex), [0]); assert.deepEqual(plan.unprojectedPages.map(page => page.pageIndex), [1, 2])
+  assert.deepEqual(plan.anchors.map(anchor => anchor.pageIndex), [0, 1, 2]); assert.deepEqual(plan.unprojectedPages, [])
   for (const anchor of plan.anchors) {
     assert.equal(anchor.blockId, 'body'); assert.equal(anchor.owner, 'document')
     const line = layout.pageContent[anchor.pageIndex].lines.find(line => !line.repeatedHeader)
@@ -82,10 +82,18 @@ test('physical projections use fresh source paragraphs and keep continuation-onl
   assert.deepEqual(model, source)
 })
 test('physical parity blank pages remain explicit projection gaps instead of acquiring fabricated text anchors', () => {
-  const model = fixture(), layout = layoutDocument(model, measurer)
-  layout.pages[1].isParityBlank = true
+  const model = fixture()
+  model.blocks[0].runs = [{ ...model.blocks[0].runs[0], text: 'Before' }]
+  model.blocks[1].sectionBreak.type = 'oddPage'
+  delete model.blocks[1].sectionBreak.setup.pageNumberStart
+  const layout = layoutDocument(model, measurer), blank = layout.pages[1], following = layout.pages[2]
+  assert.equal(blank.isParityBlank, true)
+  assert.equal(blank.sectionId, 'second'); assert.equal(following.sectionId, 'second')
+  assert.equal(layout.pageContent[1].lines.length, 0)
   const plan = documentWatermarkPageAnchors(model, author({ kind: 'pages', startPage: 2, endPage: 2 }), layout)
-  assert.deepEqual(plan.anchors, []); assert.deepEqual(plan.unprojectedPages, [{ ruleId: 'author', pageIndex: 1, reason: 'parityBlank' }])
+  assert.deepEqual(plan.anchors, []); assert.deepEqual(plan.unprojectedPages, [])
+  assert.deepEqual(plan.blankPages, [{ ruleId: 'author', pageIndex: blank.index, sectionId: blank.sectionId,
+    width: blank.width, height: blank.height, pageNumber: blank.pageNumber, followingPageNumber: following.pageNumber }])
 })
 test('print waits reject stale/aborted/over-budget ownership and release cancellation without waiting for the underlying operation', async () => {
   assert.throws(() => assertDocumentPrintTask({ isCurrent: () => false })); assert.throws(() => assertDocumentPrintTask({ maxWorkingBytes: 1 }))

@@ -206,7 +206,7 @@ window.documentStructuredFixture = {
   },
   source: () => findDocumentBlock(api.value?.getModel() ?? model.value, 'code').children.map(block => block.runs.map(run => run.text).join('')).join('\\n'),
   history: () => studio ? { undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0 } : undefined,
-  select, dark: value => dark.value = value, variant: value => variant.value = value,
+  select, dark: value => { dark.value = value; studio?.toggleDarkMode(value) }, variant: value => variant.value = value,
   selection: () => copy(api.value.getInputState().location),
   inputState: () => copy(api.value.getInputState()),
   operation: (id, params) => document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', id, params),
@@ -389,9 +389,19 @@ test('symbol and emoji popups execute the fixed value command in body and header
       await button.click()
       const popup = page.getByRole('dialog', { name: title, exact: true })
       await expect(popup.locator('.ant-form')).toHaveCount(3)
-      const cell = popup.locator('button[data-character-key]').first(), character = await cell.textContent()
+      await expect(popup.locator('.document-character-picker .ant-spin')).toHaveCount(0)
+      const cell = popup.locator('button[data-character-key]').first(), characterTitle = await cell.getAttribute('aria-label')
       await expect.poll(() => cell.evaluate(element => Math.round(element.getBoundingClientRect().height))).toBe(32)
-      await cell.hover(); await expect(page.getByRole('tooltip')).toContainText(character)
+      await page.mouse.move(0, 0); await cell.hover()
+      try { await expect(page.getByRole('tooltip', { name: characterTitle, exact: true })).toBeVisible() }
+      catch (error) {
+        const state = await cell.evaluate(element => {
+          const rect = element.getBoundingClientRect(), hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+          return { value: element.dataset.characterValue, label: element.getAttribute('aria-label'), disabled: element.disabled,
+            hit: hit?.outerHTML.slice(0, 500), tooltips: [...document.querySelectorAll('[role="tooltip"]')].map(item => item.textContent) }
+        })
+        throw new Error(JSON.stringify({ variant, title, value, characterTitle, state }), { cause: error })
+      }
       await popup.getByRole('textbox', { name: '自定义字符', exact: true }).fill(value)
       await popup.getByRole('button', { name: /^插\s*入$/ }).click()
       await expect(popup).toBeHidden(); await expect(input).toBeFocused()
@@ -647,7 +657,22 @@ test('code property dialog rejects a stale revision and a reopened document API'
 })
 
 test('standalone code settings accept a missing ID and reject replacement by an identical parent snapshot', async () => {
-  await page.goto(baseURL + '?standalone=1'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
+  await page.goto(baseURL + '?standalone=1')
+  try { await page.waitForFunction(() => window.documentStructuredFixture?.ready()) }
+  catch (error) {
+    const state = await page.evaluate(() => {
+      let view = document.querySelector('.document-input-bridge')?.__vueParentComponent
+      while (view && view.type.__name !== 'DocumentCanvasViewport') view = view.parent
+      let owner = view
+      while (owner && owner.type.__name !== 'DocumentWorkbench') owner = owner.parent
+      const v = view?.setupState, w = owner?.setupState
+      return { viewError: v?.error, fonts: document.fonts.status, modelId: w?.model?.id,
+        publication: w?.tocLayoutPublication && { complete: w.tocLayoutPublication.complete, pending: w.tocLayoutPublication.pending,
+          currentSource: w.tocLayoutPublication.source === w.model },
+        footer: !!w?.footerLayoutPublication, preview: !!v?.preview, inputActive: w?.inputStateActive }
+    })
+    throw new Error(error.message + '\n' + JSON.stringify(state))
+  }
   let dialog = await contextProperty('code-p', '代码块属性')
   await dialog.locator('textarea').fill('accepted draft')
   await dialog.getByRole('button', { name: /^应\s*用$/ }).click(); await expect(dialog).toBeHidden()
@@ -880,7 +905,17 @@ test('nowrap code Slider keeps a stable maximum and view-only history, then allo
     assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot()), before); assert.deepEqual(await history(), previous)
     const offset = Number(await slider.getAttribute('aria-valuenow')), text = await page.evaluate(() => window.documentStructuredFixture.longSource())
     const point = await page.evaluate(({ length, offset }) => window.documentStructuredFixture.point('long-code-p', length, offset), { length: text.length, offset })
-    await page.mouse.click(point.x - 1, point.y); await page.keyboard.press('End'); await page.keyboard.insertText('Z')
+    await page.mouse.click(point.x - 1, point.y)
+    try { await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused() }
+    catch (error) {
+      const state = await page.evaluate(point => {
+        const element = document.elementFromPoint(point.x - 1, point.y), viewport = document.querySelector('.document-scroll')
+        return { target: element?.outerHTML.slice(0, 400), active: document.activeElement?.outerHTML.slice(0, 200),
+          selection: window.documentStructuredFixture.inputState(), scroll: { left: viewport.scrollLeft, top: viewport.scrollTop } }
+      }, point)
+      throw new Error(error.message + '\n' + JSON.stringify({ dark, point, offset, textLength: text.length, state }))
+    }
+    await page.keyboard.press('End'); await page.keyboard.insertText('Z')
     await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.longSource())).toBe(text + 'Z')
     assert.equal((await history()).undo, previous.undo + 1)
   }

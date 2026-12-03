@@ -512,10 +512,10 @@ test('canceled, invalid and protected API requests preserve pen, model, events a
   assert.deepEqual(states, [])
 }))
 
-test('pen state and history stay isolated across worksheets and workbooks and disposal clears state', () => {
+test('pen state and history stay isolated while targeted undo focuses its workbook and disposal clears state', async () => {
   const initial = sample(), extra = createBlankSheet('Second')
   extra.id = 'border-second-sheet'; initial.sheets.push(extra)
-  withStudio((studio, api) => {
+  await withStudio((studio, api) => {
     const first = api.getActiveWorkbook(), firstSheet = first.getActiveSheet()
     firstSheet.getRange('A1').setBorder('left', 'double', '#ff0000')
     assert.equal(studio.executeCommandSync(commands.color, { unitId: first.getId(), sheetId: extra.id, ranges: [range(0)], value: '#00ff00' }), false)
@@ -523,12 +523,17 @@ test('pen state and history stay isolated across worksheets and workbooks and di
     assert.deepEqual(studio.getSheetBorderFormatState(first.getId(), extra.id), { type: 'all', style: 'thin', color: '#00ff00', active: false })
     const second = api.createWorkbook({ ...sample(), id: 'border-second-book' })
     second.getActiveSheet().getRange('A1').setBorder('bottom', 'thin', '#0000ff')
+    assert.equal(studio.activeWorkbookId, second.getId())
     first.undo()
     assert.equal(border(studio.getWorkbookModel(first.getId()).sheets[0], 0).left, undefined)
     assert.equal(border(studio.getWorkbookModel(second.getId()).sheets[0], 0).bottom.color, '#0000ff')
-    assert.equal(studio.activeWorkbookId, second.getId())
+    // Fixed Univer FWorkbook.undo/redo focusUnit(this.id) before the command.
+    assert.equal(studio.activeWorkbookId, first.getId())
+    assert.equal(historySize(studio, first.getId()), 0); assert.equal(historySize(studio, second.getId()), 1)
     first.redo()
     assert.equal(border(studio.getWorkbookModel(first.getId()).sheets[0], 0).left.color, '#ff0000')
+    assert.equal(studio.activeWorkbookId, first.getId())
+    assert.equal(historySize(studio, first.getId()), 1); assert.equal(historySize(studio, second.getId()), 1)
     api.disposeUnit(first.getId())
     const recreated = api.createWorkbook({ ...sample(), id: first.getId() })
     assert.deepEqual(studio.getSheetBorderFormatState(recreated.getId(), firstSheet.getSheetId()), createSheetBorderFormatState())
@@ -550,10 +555,10 @@ test('explicit UI activation applies a configured pen and accepted repeated bord
   assert.equal(studio.getSheetBorderFormatState(workbook.getId(), sheet.getSheetId()).type, 'all')
 }))
 
-test('merge segment nulls survive history and saved snapshot reopening', () => {
+test('merge segment nulls survive history and saved snapshot reopening', async () => {
   const initial = sample(), merge = range(0, 2, 1, 1)
   initial.sheets[0].mergedRanges = [merge]
-  withStudio((studio, api) => {
+  await withStudio((studio, api) => {
     const workbook = api.getActiveWorkbook(), sheet = workbook.getActiveSheet()
     sheet.getRange('B1:B3').setBorder('all', 'thin', '#aabbcc')
     sheet.getRange('A2').setBorder('none', 'thin')

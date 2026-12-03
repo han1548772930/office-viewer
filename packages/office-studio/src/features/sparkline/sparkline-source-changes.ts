@@ -4,7 +4,10 @@ import { equivalentModelData } from '../../platform/commands/model-equivalence.t
 import { sheetAxisViewHiddenSpans } from '../sheet-workbench/sheet-row-visibility.ts'
 import type { SparklineGroupInfo } from './sparkline-model.ts'
 import { parseSparklineReference } from './sparkline-reference.ts'
-import { resolveSparklineSource } from './sparkline-source.ts'
+import { resolveSparklineSource, sparklineSourceReadAreas, type SparklineSourceResolution, type SparklineSourceInput } from './sparkline-source.ts'
+import { readSparklineDateAxis } from './sparkline-date-axis.ts'
+import { FormulaIterationPending } from '../formula/formula-iteration.ts'
+import { FormulaCustomPending } from '../formula/formula-custom-runtime.ts'
 
 interface SourceChanges {
   rows: number[]
@@ -62,23 +65,48 @@ function clip(intervals: readonly SheetAxisInterval[], start: number, end: numbe
 /** One sparse delta per source sheet; never enumerate every cell in an A1 range. */
 export function createSparklineSourceChangeDetector(before: WorkbookModel, after: WorkbookModel): (hostSheetId: string, group: SparklineGroupInfo) => boolean {
   const cache = new Map<string, SourceChanges>()
+  const ready = (source: SparklineSourceResolution<SpreadsheetSheet>) => source.status === 'resolved' || source.status === 'calculated'
+  const changedSource = (oldSource: SparklineSourceResolution<SpreadsheetSheet>, source: SparklineSourceResolution<SpreadsheetSheet>, hidden: boolean) => {
+    if (oldSource.status !== source.status) return true
+    if (!ready(oldSource) || !ready(source)) {
+      if ((oldSource.status === 'broken' || oldSource.status === 'unresolved') && (source.status === 'broken' || source.status === 'unresolved')) {
+        if (oldSource.reason !== source.reason) return true
+        return source.status === 'unresolved' && !equivalentModelData(before.metadata, after.metadata)
+      }
+      return false
+    }
+    if (oldSource.status === 'calculated' && source.status === 'calculated'
+      && (oldSource.rows !== source.rows || oldSource.columns !== source.columns || !equivalentModelData(oldSource.values, source.values))) return true
+    const previousAreas = sparklineSourceReadAreas(oldSource), areas = sparklineSourceReadAreas(source)
+    const signature = (value: typeof areas) => value.map(area => ({ unitId: area.unitId, sheetId: area.sheet.id, range: area.range }))
+    if (!equivalentModelData(signature(previousAreas), signature(areas))) return true
+    return areas.some((area, index) => {
+      const previous = previousAreas[index]!.sheet, next = area.sheet
+      let delta = cache.get(next.id)
+      if (!delta) { delta = changes(previous, next); cache.set(next.id, delta) }
+      const { range } = area
+      return changedValues(delta, range) || !hidden && (
+        !equivalentModelData(clip(delta.beforeRows, range.startRow, range.endRow), clip(delta.afterRows, range.startRow, range.endRow))
+        || !equivalentModelData(clip(delta.beforeColumns, range.startCol, range.endCol), clip(delta.afterColumns, range.startCol, range.endCol)))
+    })
+  }
   return (hostSheetId, group) => group.sourceRanges.some((sourceRange, index) => {
     const oldHost = before.sheets.find(sheet => sheet.id === hostSheetId), host = after.sheets.find(sheet => sheet.id === hostSheetId)
     if (!oldHost || !host) return oldHost !== host
-    const member = group.members[index], target = member && parseSparklineReference(member.address)
-    const key = target ? `${target.range.startRow}:${target.range.startCol}` : ''
-    const oldSource = resolveSparklineSource({ sourceRange, sourceReference: oldHost.cells[key]?.sparkline?.sourceReference }, oldHost, before)
-    const source = resolveSparklineSource({ sourceRange, sourceReference: host.cells[key]?.sparkline?.sourceReference }, host, after)
-    if (oldSource.status !== 'resolved' || source.status !== 'resolved') {
-      return oldSource.status !== source.status || oldSource.status !== 'resolved' && source.status !== 'resolved' && oldSource.reason !== source.reason
+    const member = group.members[index], target = member && parseSparklineReference(member.address), key = target ? `${target.range.startRow}:${target.range.startCol}` : ''
+    const previousSpec = oldHost.cells[key]?.sparkline, spec = host.cells[key]?.sparkline
+    const previousInput: SparklineSourceInput = { sourceRange, sourceReference: previousSpec?.sourceReference, targetRange: member?.address }
+    const input: SparklineSourceInput = { sourceRange, sourceReference: spec?.sourceReference, targetRange: member?.address }
+    try {
+      if (changedSource(resolveSparklineSource(previousInput, oldHost, before), resolveSparklineSource(input, host, after), group.settings.containHiddenCells)) return true
+      const previousDate = previousSpec && readSparklineDateAxis(previousSpec), date = spec && readSparklineDateAxis(spec)
+      if (previousDate?.source !== date?.source) return true
+      return Boolean(previousDate && date && changedSource(resolveSparklineSource(previousDate.source, oldHost, before),
+        resolveSparklineSource(date.source, host, after), group.settings.containHiddenCells))
+    } catch (error) {
+      // A pending evaluator invalidates render data; events never synchronously complete its async work.
+      if (error instanceof FormulaIterationPending || error instanceof FormulaCustomPending) return true
+      throw error
     }
-    const previous = oldSource.sheet, next = source.sheet
-    if (previous.id !== next.id || !equivalentModelData(oldSource.range, source.range)) return true
-    let delta = cache.get(next.id)
-    if (!delta) { delta = changes(previous, next); cache.set(next.id, delta) }
-    const { range } = source
-    return changedValues(delta, range) || !group.settings.containHiddenCells && (
-      !equivalentModelData(clip(delta.beforeRows, range.startRow, range.endRow), clip(delta.afterRows, range.startRow, range.endRow))
-      || !equivalentModelData(clip(delta.beforeColumns, range.startCol, range.endCol), clip(delta.afterColumns, range.startCol, range.endCol)))
   })
 }

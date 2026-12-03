@@ -13,7 +13,11 @@ export class OfficePdfWriterClient {
   private readonly timeout: ReturnType<typeof setTimeout>
   private readonly abort = () => this.dispose(new WasmProtocolError('CANCELLED', 'PDF 写出已取消。'))
   private readonly started = performance.now()
-  private constructor(private readonly context: WasmTaskControl, private readonly titleBytes: number, private readonly options: PdfWriterClientOptions) {
+  private readonly context: WasmTaskControl
+  private readonly titleBytes: number
+  private readonly options: PdfWriterClientOptions
+  private constructor(context: WasmTaskControl, titleBytes: number, options: PdfWriterClientOptions) {
+    this.context = context; this.titleBytes = titleBytes; this.options = options
     this.inputBytes = titleBytes
     this.worker = new Worker(new URL('../../../parser/pdf.worker.ts', import.meta.url), { type: 'module', name: 'office-pdf-writer' })
     this.worker.onmessage = ({ data }: MessageEvent<unknown>) => this.accept(data)

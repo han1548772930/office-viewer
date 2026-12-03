@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { Button, FormItem, Select } from 'antdv-next'
 import type { ChartConfig, ChartData } from '../chart-engine'
 import { chartCandlestickMode, CHART_CANDLESTICK_STATE_CHOICES, type ChartCandlestickState } from '../chart-candlestick'
@@ -10,6 +10,7 @@ import ChartOptionFields from './ChartOptionFields.vue'
 
 const props = defineProps<{ config: ChartConfig; data?: ChartData; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:config': [value: ChartConfig] }>()
+const fieldId = `chart-candlestick-${useId()}`
 // Choosing a state inspects one layer; it does not change the document/history.
 const selectedState = ref<ChartCandlestickState>('rising')
 const stateOptions = CHART_CANDLESTICK_STATE_CHOICES.map(([value, label]) => ({ value, label }))
@@ -34,7 +35,7 @@ function reset(target: ChartCandlestickResetTarget): void {
   <div class="chart-candlestick-settings">
     <div v-if="mode === 'ohlc'" class="chart-candlestick-state-settings">
       <div class="chart-candlestick-state-row">
-        <FormItem label="K 线状态"><Select :value="selectedState" :options="stateOptions" aria-label="K 线状态" :disabled="disabled" @update:value="selectState" /></FormItem>
+        <FormItem label="K 线状态" :html-for="`${fieldId}-state`"><Select :id="`${fieldId}-state`" :value="selectedState" :options="stateOptions" aria-label="K 线状态" :disabled="disabled" @update:value="selectState" /></FormItem>
         <ChartOptionFields :config="config" :controls="widthControls" :disabled="disabled" @update:config="emit('update:config', $event)" />
       </div>
       <ChartOptionFields v-if="bodyControls.length" :config="config" :controls="bodyControls.slice(0, 2)" :disabled="disabled" @update:config="emit('update:config', $event)" />

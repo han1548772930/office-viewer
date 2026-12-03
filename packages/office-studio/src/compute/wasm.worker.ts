@@ -12,6 +12,7 @@ import type { DocumentShapingParams } from './document-shaping-protocol.ts'
 import type { SheetRangeCursorParams } from './sheet-range-protocol.ts'
 import type { PivotAggregateParams } from './pivot-protocol.ts'
 import type { DrawingMLEffectParams } from './drawingml-effect-protocol'
+import type { SparklineSamplesParams } from './sparkline-samples-protocol'
 
 export interface WasmAggregate {
   step(budget: number): boolean
@@ -25,6 +26,10 @@ export interface WasmSlicerMemberResult { copy_indices(): Uint32Array; copy_has_
 export interface WasmCheckboxCellsResult { copy_runs(): Uint32Array; metadata(): unknown; free(): void }
 export interface WasmFormulaNumericResult { copy_values(): Float64Array; metadata(): unknown; free(): void }
 export interface WasmDrawingMLEffectResult { copy_pixels(): Uint8Array; metadata(): unknown; free(): void }
+export interface WasmSparklineSamplesResult {
+  copy_values(): Float64Array; copy_x(): Float64Array; copy_indices(): Uint32Array
+  copy_flags(): Uint8Array; copy_offsets(): Uint32Array; metadata(): unknown; free(): void
+}
 export interface WasmSheetRangeCursor { next_batch(cells: number): Uint32Array; metadata(): unknown; free(): void }
 export interface WasmPivotAggregateBatch { copy_values(): Float64Array; copy_states(): Uint8Array; metadata(): unknown; free(): void }
 export interface WasmPivotAggregateTable {
@@ -46,6 +51,8 @@ export interface ComputeWasmModule {
   compute_protocol_version(): number
   compute_version(): string
   compute_yield(): Promise<void>
+  create_sparkline_samples(values: Float64Array, states: Uint8Array, dates: Float64Array, offsets: Uint32Array,
+    control: { context: WasmTaskControl; params: SparklineSamplesParams }): WasmStepper<WasmSparklineSamplesResult>
   create_drawingml_effects(layers: Uint8Array, control: { context: WasmTaskControl; params: DrawingMLEffectParams }): WasmStepper<WasmDrawingMLEffectResult>
   create_pivot_aggregate_table(values: Float64Array, states: Uint8Array, labels: Uint32Array,
     control: { context: WasmTaskControl; params: PivotAggregateParams }): WasmPivotAggregateTable
@@ -78,7 +85,7 @@ export interface LoadedComputeWasm { module: ComputeWasmModule; memory: WebAssem
 export function isComputeWasmModule(value: unknown): value is ComputeWasmModule {
   return isRecord(value) && ['default', 'compute_protocol_version', 'compute_version', 'compute_yield',
     'create_numeric_aggregate', 'create_numeric_sort', 'create_numeric_filter', 'create_chart_statistics',
-    'create_slicer_members', 'create_checkbox_cells', 'create_validation_list_query', 'create_formula_numeric',
+    'create_slicer_members', 'create_sparkline_samples', 'create_checkbox_cells', 'create_validation_list_query', 'create_formula_numeric',
     'create_document_bidi', 'create_document_shaping', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_drawingml_effects'].every((key) => typeof value[key] === 'function')
 }
 export async function initializeComputeWasm(value: unknown): Promise<LoadedComputeWasm> {

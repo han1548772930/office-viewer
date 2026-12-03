@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { applyStatisticalSettings, chooseChartValue, openRenderedChartSettings } from './helpers/chart-statistical-settings'
 
 // P16 workbench drafts. No dev server, browser, screenshots or pixels have run.
 test('an explicit gradient editor keeps vector, alpha and stop order in one undoable apply and internal reopen', async ({ page }) => {
@@ -25,11 +26,10 @@ test('an explicit gradient editor keeps vector, alpha and stop order in one undo
       revision: chart.getInfo().revision, paint: JSON.stringify(chart.getRenderCommands()), data: chart.getData() }
   })
   const before = await snapshot(), version = Number(await hitbox.getAttribute('data-source-version'))
-  await hitbox.click()
-  const editor = page.getByRole('dialog', { name: '图表设置' })
+  const editor = await openRenderedChartSettings(page, hitbox)
   await editor.getByText('系列、标记与数据标签', { exact: true }).click()
   await editor.getByText('所有系列', { exact: true }).click()
-  await expect(editor.getByLabel('系列颜色填充方式', { exact: true })).toBeVisible()
+  await expect(editor.getByRole('combobox', { name: '系列颜色填充方式', exact: true })).toBeVisible()
   const start = editor.getByRole('spinbutton', { name: '系列颜色渐变起点 X', exact: true })
   await start.fill('-0.25')
   await start.press('Tab')
@@ -41,8 +41,7 @@ test('an explicit gradient editor keeps vector, alpha and stop order in one undo
   await third.fill('0.75')
   await third.press('Tab')
   expect((await snapshot()).contents).toBe(before.contents)
-  await editor.getByRole('button', { name: '应用', exact: true }).click()
-  await expect(editor).toBeHidden()
+  await applyStatisticalSettings(editor)
   await expect.poll(async () => (await snapshot()).revision).toBe(before.revision + 1)
   await expect.poll(async () => Number(await hitbox.getAttribute('data-source-version'))).toBeGreaterThan(version)
   const applied = await snapshot()
@@ -94,30 +93,25 @@ test('a type switch retains a solid-only point gradient until the author resets 
   })
   const before = await snapshot(), hitbox = page.getByRole('button', { name: 'Inactive gradient draft', exact: true })
   async function openLinePoint() {
-    await hitbox.click()
-    const editor = page.getByRole('dialog', { name: '图表设置' })
-    await editor.getByLabel('图表类型', { exact: true }).click()
-    await page.getByText('折线图', { exact: true }).last().click()
+    const editor = await openRenderedChartSettings(page, hitbox)
+    await chooseChartValue(page, editor, '图表类型', '折线图')
     await editor.getByText('系列、标记与数据标签', { exact: true }).click()
     await editor.getByText('单独设置系列', { exact: true }).click()
     await editor.getByText('单个数据项目', { exact: true }).click()
-    await editor.getByLabel('选择数据项目', { exact: true }).click()
-    await page.getByText('1 · A', { exact: true }).last().click()
+    await chooseChartValue(page, editor, '选择数据项目', '1 · A')
     await expect(editor.getByRole('spinbutton', { name: '项目颜色渐变起点 X', exact: true })).toBeDisabled()
     await expect(editor.getByText('该图型的此颜色只接受纯色。已有渐变会保留，切换填充方式可继续编辑。', { exact: true })).toBeVisible()
     return editor
   }
   let editor = await openLinePoint()
-  await editor.getByLabel('项目颜色填充方式', { exact: true }).click()
-  await page.getByText('纯色', { exact: true }).last().click()
+  await chooseChartValue(page, editor, '项目颜色填充方式', '纯色')
   await expect(editor.getByRole('spinbutton', { name: '项目颜色渐变起点 X', exact: true })).toHaveCount(0)
   expect((await snapshot()).contents).toBe(before.contents)
   await editor.getByRole('button', { name: '关闭', exact: true }).last().click()
   await expect(editor).toBeHidden()
   expect((await snapshot()).contents).toBe(before.contents)
   editor = await openLinePoint()
-  await editor.getByLabel('项目颜色填充方式', { exact: true }).click()
-  await page.getByText('继承颜色', { exact: true }).last().click()
+  await chooseChartValue(page, editor, '项目颜色填充方式', '继承颜色')
   await editor.getByRole('button', { name: '应用', exact: true }).click()
   await expect.poll(async () => (await snapshot()).type).toBe('line')
   await expect.poll(async () => (await snapshot()).pointColor).toBeUndefined()

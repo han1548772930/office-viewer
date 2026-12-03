@@ -124,7 +124,8 @@ fn unresolved_theme_bindings_keep_native_content_while_different_script_faces_ha
         (text().replace("<w14:alpha w14:val=\"50000\"/>","<w14:unsupported w14:val=\"50000\"/>"),theme(),"TextColorTransform")] {
         let bytes = themed_package(&drawing,&theme); let result = import(&bytes); let payload = result.watermark.unwrap();
         assert!(payload["author"]["rules"].as_array().unwrap().is_empty()); assert!(result.sanitized_package.is_none());
-        assert!(payload["nativeSource"]["retained"][0]["reason"].as_str().unwrap().contains(reason));
+        assert!(payload["nativeSource"]["retained"][0]["reason"].as_str().unwrap().contains(reason),
+            "expected {reason}, received {}", payload["nativeSource"]["retained"][0]["reason"]);
         assert!(xml_part(&bytes,"word/header1.xml").contains("wp:anchor"));
     }
     let bytes=themed_package(&drawing_text("<a:latin typeface=\"+mj-lt\"/><a:ea typeface=\"+mj-ea\"/>","CONFIDENTIAL机密"),&theme());
@@ -184,11 +185,11 @@ fn normal_header_picture_and_a_name_without_compatible_native_geometry_are_not_r
     assert!(result.sanitized_package.is_none()); assert!(result.watermark.unwrap()["nativeSource"]["retained"][0]["reason"].as_str().unwrap().contains("WrapChangesBody"));
 }
 #[test]
-fn external_media_invalid_crop_flip_and_layout_dependent_positions_keep_current_native_drawing_bytes() {
+fn external_media_invalid_crop_flip_and_relative_positions_keep_current_native_drawing_bytes() {
     for (drawing, external, reason) in [
         (image(), true, "AmbiguousWatermarkMedia"),
         (image().replace("<a:stretch>", "<a:srcRect l=\"100000\"/><a:stretch>"), false, "ImageFillRectExtent"),
-        (image().replace("relativeFrom=\"page\"", "relativeFrom=\"column\""), false, "RelativePositionNeedsLayout"),
+        (image().replace("relativeFrom=\"page\"", "relativeFrom=\"column\""), false, "RelativePositionBase"),
         (image().replace("<a:xfrm rot=", "<a:xfrm flipH=\"maybe\" rot="), false, "WatermarkFlipValue"),
     ] {
         let bytes = package(&drawing, external); let result = import(&bytes); let payload = result.watermark.unwrap();
@@ -256,7 +257,11 @@ fn a_transparent_textbox_has_real_author_layout_and_unsupported_warp_keeps_its_a
     assert_eq!(rich["fit"],"none");assert_eq!(rich["wrap"],true);assert_eq!(rich["marginLeft"],9.6);
     assert_eq!(rich["paragraphs"][0]["runs"][0]["text"],"CONFIDENTIAL 中文");
     assert!(result.sanitized_package.is_some());
-    for (drawing, reason) in [(text().replace("prst=\"textPlain\"", "prst=\"textWave1\""), "WarpedWatermarkText")] {
+    let supported = import(&package(&text().replace("prst=\"textPlain\"", "prst=\"textWave1\""), false));
+    let payload = supported.watermark.expect("supported wave text should produce an author");
+    assert_eq!(payload["author"]["rules"][0]["watermark"]["config"]["text"]["richText"]["warp"]["preset"], "textWave1");
+    assert!(supported.sanitized_package.is_some(), "the supported warp has one editable owner");
+    for (drawing, reason) in [(text().replace("prst=\"textPlain\"", "prst=\"unknownTextWarp\""), "unknown paint option")] {
         let result = import(&package(&drawing, false)); let payload = result.watermark.unwrap();
         assert!(result.sanitized_package.is_none()); assert!(payload["author"]["rules"].as_array().unwrap().is_empty());
         assert!(payload["nativeSource"]["retained"][0]["reason"].as_str().unwrap().contains(reason));

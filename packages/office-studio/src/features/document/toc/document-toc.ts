@@ -20,6 +20,7 @@ import { documentFieldNumberPicture } from '../model/document-field-number-pictu
 import { ensureDocumentTocSourceBookmarks } from './document-toc-source-bookmarks'
 import { documentFieldInstructionPacket, mapDocumentFieldInstructionPacket, withDocumentFieldInstructionPacket } from '../model/document-field-instruction-packet'
 import { assertDocumentNoteReferenceBoundaryRank } from '../model/document-note-boundary'
+import { documentTextFieldTopologyParents } from '../model/document-text-field-topology'
 export { applyDocumentTocMutation, type DocumentTocMutationPlan } from './document-toc-edit'
 export { documentTocPageLocations } from './document-toc-page-locations'
 export type { DocumentTocPageLocation, DocumentTocPageLocations } from './document-toc-instructions'
@@ -252,6 +253,7 @@ export function collectDocumentTocHeadings(model: DocumentModel, levels: number,
 }
 
 function remapTocEntryRuns(previous: DocumentBlock, text: string, options: DocumentTocOptions, pageText: string | undefined, model: DocumentModel): DocumentRun[] {
+  if (runText(previous.runs) === text) return cloneModel(previous.runs as DocumentRun[])
   const pages = documentTextFields(previous).filter(field => documentTocPageResultField(field) && !field.endBlockId)
   const page = pages.length === 1 ? pages[0] : undefined
   if (!page) return remapDocumentStoryFieldRuns(previous.runs as DocumentRun[], text, documentDefaultStyle(model).text)
@@ -469,7 +471,17 @@ export function prepareDocumentTocFullUpdate(
   const replacement = headings.length ? buildDocumentTocBlocks(model, options, pageNumbers, tocId, blocks, titleMetadata?.titleText ?? 'Contents', Boolean(title), pageLocations)
     : [...(title ? [cloneModel(title)] : []), createTocBlock(tocId, 'entry', outerFields[0]?.field.language?.toLowerCase().startsWith('zh')
       ? '未找到目录项。' : 'No table of contents entries found.', options, {}, blocks.find(block => tocMetadata(block)?.role === 'entry')?.id)]
-  if (!headings.length) installDocumentTocFields(replacement, options, blocks)
+  if (!headings.length) {
+    const native = blocks.map(tocMetadata).find(metadata => metadata?.native)?.native
+    for (const block of replacement) {
+      const previous = blocks.find(previous => previous.id === block.id)
+      if (previous && !tocMetadata(previous)?.headingId && runText(previous.runs) === runText(block.runs)) block.runs = cloneModel(tocFormatTemplate(previous).runs)
+      if (native && tocMetadata(block)?.role === 'entry') (block.metadata[TOC_METADATA_KEY] as DocumentTocMetadata).native = {
+        fieldId: native.fieldId, instruction: native.instruction, hyperlinks: native.hyperlinks,
+      }
+    }
+    installDocumentTocFields(replacement, options, blocks)
+  }
   const plan = prepareDocumentTocBlockMutation(model, blocks, replacement, new Set(outerFields.map(range => range.field.id)), selection, timestamp)
   const candidate = documentTocMutationModel(model, plan)
   if (outerFields.length) {
@@ -566,11 +578,13 @@ export function prepareDocumentTocPageNumberUpdate(
     if (!block || !isDocumentTextBoundary(runText(block.runs), point.offset)) throw new RangeError('目录更新选区的 UTF-16 位置无效。')
   }
   const paragraphs = documentTextFieldParagraphs(model), ranges = documentTextFieldRanges(model)
+  const parents = documentTextFieldTopologyParents(ranges)
   const tocIds = new Set(tocBlocks.map(block => block.id))
   const outerFields = ranges.filter(range => range.field.field.toUpperCase() === 'TOC'
     && paragraphs.some(paragraph => tocIds.has(paragraph.block.id) && paragraph.absoluteStart >= range.startParagraph.absoluteStart
       && paragraph.absoluteStart <= range.endParagraph.absoluteStart))
   if (outerFields.some(range => documentFieldLocked(range.field) || documentFieldRetainsNestedFields(range.field))) return undefined
+  const cacheFieldIds = new Set(outerFields.map(range => range.field.id))
   const replacements: Array<{ blockId: string; metadata: DocumentTocMetadata; pageNumber: number; pageText: string; start: number; end: number; text: string; fieldId: string; createField: boolean }> = []
   let updatablePageFields = 0
   for (const block of tocBlocks) {
@@ -592,12 +606,21 @@ export function prepareDocumentTocPageNumberUpdate(
     if (!paragraph) throw new TypeError('目录页码必须属于文本段落。')
     const absoluteStart = paragraph.absoluteStart + start, absoluteEnd = paragraph.absoluteStart + end
     const overlapping = ranges.filter(range => documentTextFieldRangeIntersects(range, absoluteStart, absoluteEnd))
+    const ancestorIds = new Set<string>()
+    let parent = pageField ? parents[ranges.indexOf(pageField)] : undefined
+    while (parent !== undefined) {
+      ancestorIds.add(ranges[parent]!.field.id)
+      parent = parents[parent]
+    }
     if (overlapping.some(range => documentFieldLocked(range.field)
-      || range.field.field.toUpperCase() !== 'TOC' && range.field.id !== pageField?.field.id)) continue
+      || documentFieldRetainsNestedFields(range.field)
+      || range.field.id !== pageField?.field.id && !ancestorIds.has(range.field.id)
+        && !(pageField === undefined && range.field.field.toUpperCase() === 'TOC'))) continue
     const targetLocation = tocPageLocation(pageLocations, headingId, pageField?.field)
     const pageNumber = targetLocation?.pageNumber ?? pageNumbers[headingId]
     if (pageNumber == null || !Number.isSafeInteger(pageNumber) || pageNumber < 1) return undefined
     updatablePageFields++
+    for (const id of ancestorIds) cacheFieldIds.add(id)
     const pageText = documentTocPageReferenceResult(pageField?.field, pageNumber, targetLocation, pageField && pageLocations[pageField.field.id] || pageLocations[block.id], documentTocNumberPictureResolver(model, pageField?.field)), result = !pageField && separatorIndex < 0 ? `${separator}${pageText}` : pageText
     if (text.slice(start, end) === result && metadata.pageNumber === pageNumber
       && pageField?.field.cachedResult === pageText) continue
@@ -605,8 +628,8 @@ export function prepareDocumentTocPageNumberUpdate(
       fieldId: pageField?.field.id ?? documentId('field'), createField: !pageField })
     }
   }
-  const repairsOuterCache = outerFields.some(range => range.field.cachedResult !== fieldResultText(range, paragraphs))
-  if (!replacements.length && !repairsOuterCache) return { blocks: model.blocks, changed: false, updatablePageFields, ...(selection ? { selection } : {}) }
+  const repairsCache = ranges.some(range => cacheFieldIds.has(range.field.id) && range.field.cachedResult !== fieldResultText(range, paragraphs))
+  if (!replacements.length && !repairsCache) return { blocks: model.blocks, changed: false, updatablePageFields, ...(selection ? { selection } : {}) }
   const candidate = cloneModel(model)
   const candidateBlocks = new Map(documentTextFieldParagraphs(candidate).map(paragraph => [paragraph.block.id, paragraph.block]))
   let nextSelection = selection && cloneModel(selection)
@@ -655,8 +678,7 @@ export function prepareDocumentTocPageNumberUpdate(
   }
   assignGeneratedTocPageParents(candidate, new Set(replacements.filter(replacement => replacement.createField).map(replacement => replacement.fieldId)))
   const currentParagraphs = documentTextFieldParagraphs(candidate)
-  for (const outer of outerFields) {
-    const range = documentTextFieldRanges(candidate).find(range => range.field.id === outer.field.id)!
+  for (const range of documentTextFieldRanges(candidate).filter(range => cacheFieldIds.has(range.field.id))) {
     const cachedResult = fieldResultText(range, currentParagraphs)
     if (range.field.cachedResult !== cachedResult) setDocumentTextFields(range.block, documentTextFields(range.block).map(field => field.id === range.field.id
       ? { ...field, cachedResult } : field))

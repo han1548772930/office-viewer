@@ -41,6 +41,12 @@ const commandIds: ReadonlySet<string> = new Set([...Object.values(SLICER_PUBLIC_
   'sheet.command.set-slicer-record-selection', 'sheet.command.set-timeline-range', 'sheet.command.update-slicer-presentation',
   'sheet.command.update-slicer-settings', 'sheet.command.patch-slicer-cache-options', 'sheet.command.clear-slicer-filter', 'sheet.command.remove-slicer'])
 export function isSlicerPanelCommand(command: { id: string }): command is SlicerPanelCommand { return commandIds.has(command.id) }
+/** These legacy Studio commands return content change; the remaining Slicer
+ * commands return acceptance, including true for a valid unchanged setting. */
+export function slicerPanelCommandReturnsContentChange(command: { id: string }): boolean {
+  return ['sheet.command.add-slicer', 'sheet.command.set-slicer-items', 'sheet.command.set-timeline-range',
+    'sheet.command.clear-slicer-filter', 'sheet.command.remove-slicer'].includes(command.id)
+}
 function requireControl(workbook: WorkbookModel, id: string): SlicerModel {
   const control = workbook.slicers?.find(control => control.id === id)
   if (!control) throw new Error('切片器或时间线已被删除。')

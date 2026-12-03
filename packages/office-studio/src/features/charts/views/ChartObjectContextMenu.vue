@@ -2,11 +2,14 @@
 import { computed, h, nextTick, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Button, Dropdown, Tooltip } from 'antdv-next'
 import { CHART_OBJECT_MENU, type ChartObjectAction, type ChartObjectCapabilities, type ChartObjectTarget } from '../chart-object-commands'
+import type { ChartVector } from '../chart-geometry'
 
 const props = defineProps<{
   selected: boolean
   disabled?: boolean
   chartId: string
+  menuHost?: HTMLElement | null
+  menuPosition?: ChartVector
   capture(): ChartObjectTarget | undefined
   current(target: ChartObjectTarget): boolean
   capabilities(target?: ChartObjectTarget): ChartObjectCapabilities
@@ -86,17 +89,25 @@ defineExpose({ openKeyboard: () => open('context', true), close })
       @update:open="value => open('context', value)" @menu-click="choose">
       <slot />
     </Dropdown>
-    <Dropdown v-if="selected && !disabled" :trigger="['click']" :open="moreOpen" :menu="{ items, selectable: false }" auto-focus destroy-on-hidden
-      @update:open="value => open('more', value)" @menu-click="choose">
-      <Tooltip title="图表菜单">
-        <Button class="chart-object-more" type="default" size="small" aria-label="图表菜单" :aria-expanded="moreOpen"
-          @pointerdown.stop @click.stop>···</Button>
-      </Tooltip>
-    </Dropdown>
+    <Teleport :to="menuHost ?? 'body'" :disabled="!menuHost">
+      <div v-if="selected && !disabled && (!menuHost || menuPosition)" class="chart-context-more-controls" :class="{ 'chart-menu-viewport-anchor': menuHost }"
+        :data-chart-menu-id="chartId" :style="menuHost && menuPosition ? { left: `${menuPosition.x}px`, top: `${menuPosition.y}px` } : undefined" @keydown="keyboard">
+        <Dropdown :trigger="['click']" :open="moreOpen" :menu="{ items, selectable: false }" auto-focus destroy-on-hidden
+          @update:open="value => open('more', value)" @menu-click="choose">
+          <Tooltip title="图表菜单">
+            <Button class="chart-object-more" type="default" size="small" aria-label="图表菜单" :aria-expanded="moreOpen"
+              @pointerdown.stop @click.stop>···</Button>
+          </Tooltip>
+        </Dropdown>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
 .chart-context-controls { position: absolute; inset: 0; pointer-events: none; }
+.chart-context-more-controls { position: absolute; inset: 0; pointer-events: none; }
+.chart-menu-viewport-anchor { inset: auto; width: 32px; height: 24px; z-index: var(--chart-author-layer); }
 .chart-object-more { position: absolute; right: 8px; top: 8px; min-width: 32px; pointer-events: auto; }
+.chart-menu-viewport-anchor .chart-object-more { position: static; }
 </style>

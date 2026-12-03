@@ -150,7 +150,11 @@ async function sampleCanvasContext(blockId) {
 }
 window.documentSectionFixture = {
   diagnose: () => { const state = mountedWorkbench.value.$.setupState; return copy({ selection: state.selection, host: state.editingHost, selectedToc: state.selectedTocId,
-    activeTab: state.activeTab, toolbar: state.toolbarState, tocActions: state.selectedTocActionStates, notices, input: documentApi.value.getInputState() }) },
+    activeTab: state.activeTab, toolbar: state.toolbarState, tocActions: state.selectedTocActionStates, notices, input: documentApi.value.getInputState(),
+    story: { location: state.storyLocation, range: state.currentStoryRange, key: state.storyKey, page: state.storyPage?.page },
+    layout: { complete: state.tocLayoutPublication?.complete, pending: state.tocLayoutPublication?.pending,
+      sourceCurrent: state.tocLayoutPublication?.source === state.model, layoutSourceCurrent: state.layoutSource === state.model,
+      stories: state.layout?.pageHeaderFooters?.map(entry => ({ page: entry.page, sectionId: entry.sectionId, headerStory: entry.headerStory })) } }) },
   canvasStatus: blockId => { const state = mountedWorkbench.value?.$.setupState, current = mountedWorkbench.value?.$refs?.canvasRef?.getLayout(); return copy({ model: model.value.id,
     active: state?.model?.id, source: state?.footerLayoutPublication?.source?.id, same: state?.footerLayoutPublication?.source === state?.model,
     complete: state?.footerLayoutPublication?.complete, pending: state?.footerLayoutPublication?.pending, lines: current?.lines.map(line => line.target),
@@ -325,9 +329,13 @@ window.documentSectionFixture = {
     })
   },
   reentrantReplacements: () => reentrantReplacements,
-  appearance: (isDark, ribbonVariant, colorPrimary) => { dark.value = isDark; variant.value = ribbonVariant; if (colorPrimary) primary.value = colorPrimary },
+  appearance: (isDark, ribbonVariant, colorPrimary) => {
+    dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = ribbonVariant
+    if (colorPrimary) { primary.value = colorPrimary; const current = studio.getCurrentTheme(); current.primary[600] = colorPrimary; studio.setTheme(current) }
+  },
   saveReopen: () => {
     const saved = copy(documentApi.value.save()), next = new OfficeStudio({ document: saved, currentUserId: 'local-user' })
+    next.setTheme(studio.getCurrentTheme()); next.toggleDarkMode(dark.value)
     stopWatching?.(); studio.dispose(); studio = next; studio.activateDocument(saved.id)
     documentApi.value = new FDocument(studio, saved.id); model.value = documentApi.value.getModel()
     fieldCacheAdapter.value = studio.getDocumentFieldCacheAdapter(saved.id); workbenchGeneration.value++; observe()

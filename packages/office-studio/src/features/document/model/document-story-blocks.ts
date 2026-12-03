@@ -8,7 +8,7 @@ import { documentStructuredChildContainers, validateDocumentStructuredBlock } fr
 import { splitDocumentRunRange } from './document-run-range'
 import { documentTextFieldParagraphs, documentTextFieldRanges, setDocumentTextFields, type DocumentTextFieldRange } from './document-text-fields'
 import { documentBlockHostId, type DocumentAuxiliaryBlockHost } from './document-block-host'
-import { documentStoryFieldDisplayRuns } from './document-story'
+import { documentStoryFieldCache, documentStoryFieldDisplayRuns, documentStoryTextStyle } from './document-story'
 
 const PAGE_FIELD_TYPES = new Set<string>(['PAGE', 'NUMPAGES', 'DATE', 'TIME'])
 
@@ -125,9 +125,9 @@ export function projectDocumentStoryBlocks(content: DocumentStoryContent, mode: 
     projectedRuns.push(...sliceProjectionRuns(runs, cursor, range.absoluteStart))
     const selectedCache = sliceProjectionRuns(runs, range.absoluteStart, range.absoluteEnd)
     const cache = range.absoluteStart === range.absoluteEnd && range.field.metadata?.officeStoryFieldCache
-      ? documentStoryFieldDisplayRuns({ story: 'header', field: range.field.field.toUpperCase() as DocumentPageField['field'],
-        cachedResult: '', metadata: range.field.metadata }, '', documentDefaultStyle().text) : selectedCache
-    const textStyle = cache[0] ? documentDefaultStyle({ defaultStyle: { version: 1, text: cache[0], paragraph: range.block.style } }).text : undefined
+      ? documentStoryFieldCache({ story: 'header', field: range.field.field.toUpperCase() as DocumentPageField['field'],
+        cachedResult: '', metadata: range.field.metadata })!.runs : selectedCache
+    const textStyle = cache[0] ? documentStoryTextStyle(cache[0], documentDefaultStyle().text) : undefined
     pageFields.push({ story: 'header', field: range.field.field.toUpperCase() as DocumentPageField['field'],
       offset: range.absoluteStart - removedLength, instruction: range.field.instruction, cachedResult: displayText.slice(range.absoluteStart, range.absoluteEnd),
       locked: range.field.locked, containsNestedFields: range.field.containsNestedFields,

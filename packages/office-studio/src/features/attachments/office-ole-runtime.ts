@@ -55,7 +55,10 @@ export class OfficeOleRuntime implements Disposable {
   private previewOwner?: Pending
   private parser?: OfficeParserClient
   private disposed = false
-  constructor(private readonly studio: OfficeStudio, readonly config: OfficeOleConfig) {
+  private readonly studio: OfficeStudio
+  readonly config: OfficeOleConfig
+  constructor(studio: OfficeStudio, config: OfficeOleConfig) {
+    this.studio = studio; this.config = config
     this.subscriptions.push(
       studio.events.addEvent('ContentChanged', () => this.reconcile()),
       studio.events.addEvent('ContentReadPermissionChanged', () => this.reconcile()),

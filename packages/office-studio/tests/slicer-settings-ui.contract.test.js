@@ -7,6 +7,7 @@ import { createServer } from 'vite'
 import { effectScope, nextTick, shallowReactive } from 'vue'
 import { slicerSettingsUiWorkbook } from './fixtures/slicer-settings-ui-fixture.js'
 import { connectionFixtureIds as ids } from './fixtures/slicer-connections-fixture.js'
+import { preparePivotFixtureReports } from './fixtures/prepare-pivot-fixture.js'
 
 // Deferred real Facade/model/command/history/controller contracts. No checks have run.
 let server, api, settings, cache, panel, hooks, rendering, computeOptions
@@ -29,6 +30,8 @@ function setup(options = {}) {
   const computeClient = new OfficeComputeClient(computeOptions)
   const studio = new api.OfficeStudio({ workbook: slicerSettingsUiWorkbook(options), currentUserId: 'local-user', computeClient })
   const book = api.FOffice.newAPI(studio).getActiveWorkbook(), target = { workbookId: book.getId(), sheetId: ids.host }, commands = []
+  // Admission discards untrusted report caches; these invariance cases use a warm live report.
+  preparePivotFixtureReports(studio.getWorkbookModel(book.getId()))
   studio.events.addEvent('CommandExecuted', event => commands.push(event))
   const model = () => studio.getWorkbookModel(book.getId()), control = (id = ids.slicer) => book.getSlicerControl(id)
   const state = () => json(book.save()), history = () => studio.editor.history.units[book.getId()]?.undo.length ?? 0
@@ -43,9 +46,15 @@ function retained(f) {
     selections: [ids.slicer, ids.shared, ids.table].map(id => f.control(id).getSelection()) })
 }
 function gate(method) {
-  const original = api.FSheetSlicer.prototype[method], pending = []
-  api.FSheetSlicer.prototype[method] = async function(...args) { await new Promise(resolve => pending.push(resolve)); return original.apply(this, args) }
-  return { pending, release(index = 0) { pending.splice(index, 1)[0]?.() }, restore() { api.FSheetSlicer.prototype[method] = original; pending.splice(0).forEach(resolve => resolve()) } }
+  const commandId = { updateSettings: 'sheet.command.update-slicer-settings', setCacheOptions: 'sheet.command.patch-slicer-cache-options' }[method]
+  assert.ok(commandId, `Unsupported command gate: ${method}`)
+  const original = api.OfficeStudio.prototype.executeCommand, pending = []
+  api.OfficeStudio.prototype.executeCommand = async function(id, params) {
+    if (id === commandId) await new Promise(resolve => pending.push(resolve))
+    return original.call(this, id, params)
+  }
+  return { pending, execute: (studio, id, params) => original.call(studio, id, params),
+    release(index = 0) { pending.splice(index, 1)[0]?.() }, restore() { api.OfficeStudio.prototype.executeCommand = original; pending.splice(0).forEach(resolve => resolve()) } }
 }
 function controller(f, id = ids.slicer) {
   const calls = [], scope = effectScope(), options = shallowReactive({ studio: f.studio, ...f.target, slicerId: id, open: true,
@@ -255,7 +264,7 @@ test.each(['settings', 'cache'].flatMap(kind => ['source', 'history', 'user', 'h
       if (change === 'closed') active = false; else if (change === 'disposed') f.dispose(); else await changeOwner(f, change)
       const before = change === 'disposed' ? undefined : f.state(), history = change === 'disposed' ? undefined : f.history()
       delayed.release(); const outcome = await completion
-      if (change === 'disposed') assert.ok(outcome.error); else assert.deepEqual(outcome, { value: false })
+      assert.equal(outcome.error?.code, 'COMPUTE_STALE_RESULT'); assert.equal(Object.hasOwn(outcome, 'value'), false)
       if (before) { assert.deepEqual(f.state(), before); assert.equal(f.history(), history) }
     } finally { delayed.restore(); if (change !== 'disposed') f.dispose() }
   })
@@ -290,7 +299,7 @@ test.each(['history', 'external cache command'])('an old cache guard and finally
   try {
     c.controls.set('sortOrder', 'descending'); const old = c.controls.apply(); assert.equal(delayed.pending.length, 1)
     if (change === 'history') f.studio.editor.history.clear(f.target.workbookId)
-    else await f.studio.executeCommand('sheet.command.patch-slicer-cache-options', { unitId: f.target.workbookId, slicerId: ids.slicer,
+    else await delayed.execute(f.studio, 'sheet.command.patch-slicer-cache-options', { unitId: f.target.workbookId, slicerId: ids.slicer,
       patch: { sortOrder: 'ascending' }, expectedRevision: c.controls.snapshot.value.owner.revision, host: 'workbench' })
     await nextTick(); assert.equal(c.controls.busy.value, false); assert.equal(c.controls.stale.value, true)
     const baseline = f.history()

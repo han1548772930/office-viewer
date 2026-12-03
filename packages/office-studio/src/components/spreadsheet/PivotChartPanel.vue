@@ -30,9 +30,9 @@ import PivotChartFieldsForm from '../../features/pivot/views/PivotChartFieldsFor
 import { pivotChartValuesUiOptions, setPivotChartValuesUiDraft } from '../../features/pivot/services/pivot-values-position-ui.ts'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 
-const props = defineProps<{ open: boolean; studio?: OfficeStudio; workbookId?: string; sheetId: string; active?: boolean;
+const props = withDefaults(defineProps<{ open: boolean; studio?: OfficeStudio; workbookId?: string; sheetId: string; active?: boolean;
   standalone?: PivotTablePanelStandaloneContext; pivotTableId?: string; chartId?: string;
-  sourceKind?: 'range' | 'pivotTable'; sourceSheetId?: string; sourceRange?: CellRange; initialFieldId?: string }>()
+  sourceKind?: 'range' | 'pivotTable'; sourceSheetId?: string; sourceRange?: CellRange; initialFieldId?: string }>(), { active: true })
 const emit = defineEmits<{ 'update:open': [value: boolean]; 'busy-change': [value: boolean]; 'owner-change': [owner: PivotTablePanelOwner]; applied: [chartId: string]; closed: [] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const { token } = theme.useToken()

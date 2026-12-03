@@ -1,6 +1,8 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets print contracts</title><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
 import { createApp, h, nextTick, ref, watch } from 'vue'
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { ConfigProvider, theme } from 'antdv-next'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio.ts'
@@ -42,12 +44,12 @@ window.sheetPrintFixture = {
   clipboard: () => facade().saveScreenshotToClipboard(), captures: () => copy(captures), notices: () => copy(notices),
   revoke: () => studio.setWorkbookOutputPermissions(original.id, { print: false }),
   pageGrid: () => studio.executeCommand(SHEET_PRINT_COMMANDS.openGrid, { unitId: original.id, sheetId: 'data' }),
-  appearance: value => { dark.value = value }, undo: () => studio.undo('workbook', original.id),
+  appearance: value => { dark.value = value; studio.toggleDarkMode(value) }, undo: () => studio.undo('workbook', original.id),
 }
 createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
   default: () => h(ExcelWorkbench, { modelValue: view.value, studio, showHeader: true, ribbonVariant: layout.value,
     'onUpdate:modelValue': value => studio.editor.replaceWorkbookFromView(value, studio.regionalSettings.region.value),
     onNotify: value => notices.push(value), style: { height: '100%' } }),
-}) }).mount('#app')
+}) }).use(studio.pinia).mount('#app')
 await nextTick(); window.addEventListener('pagehide', () => { observer.disconnect(); studio.dispose() }, { once: true })
 </script></body></html>

@@ -28,7 +28,9 @@ beforeEach(async () => {
 })
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 async function load(query = '?multi') {
-  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentImageFixture); await page.waitForFunction(() => window.documentImageFixture.ready())
+  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentImageFixture)
+  try { await page.waitForFunction(() => window.documentImageFixture.ready()) }
+  catch (error) { console.log('Docs image Canvas readiness', await page.evaluate(() => window.documentImageFixture.diagnose())); throw error }
   await expect(input()).toBeAttached()
 }
 const input = () => page.getByRole('textbox', { name: '文档文字输入', exact: true })

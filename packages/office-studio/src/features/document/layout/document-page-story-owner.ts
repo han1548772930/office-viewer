@@ -8,5 +8,6 @@ export function documentPageStorySectionId(page: Pick<LayoutPage, 'sectionId'> &
 
 export function documentPageStorySectionPageIndex(page: Pick<LayoutPage, 'index' | 'sectionId'> & Partial<Pick<LayoutPage, 'sections'>>, pages: readonly LayoutPage[]): number {
   const id = documentPageStorySectionId(page)
-  return pages.filter(previous => previous.index < page.index && (previous.sectionId === id || previous.sections.some(section => section.sectionId === id))).length
+  return pages.filter(previous => previous.index < page.index && !previous.isParityBlank
+    && (previous.sectionId === id || previous.sections.some(section => section.sectionId === id))).length
 }

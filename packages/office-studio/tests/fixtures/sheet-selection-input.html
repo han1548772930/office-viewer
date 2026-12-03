@@ -72,7 +72,7 @@ window.selectionInputFixture = {
   fillCommand: (id, params = {}) => api.executeCommandSync(id, { unitId: studio.activeWorkbookId,
     subUnitId: current().activeSheetId, ...params }),
   errors: () => studio.getEventListenerErrors().map(item => ({ name: item.eventName, error: String(item.error) })),
-  appearance: (value, layout = 'classic') => { dark.value = value; variant.value = layout },
+  appearance: (value, layout = 'classic') => { dark.value = value; studio.toggleDarkMode(value); variant.value = layout },
   accent: value => { accent.value = value },
   cancel: value => { canceled = value }, observer: mode => { observerMode = mode },
   select: (addresses, options = {}) => {

@@ -11,7 +11,7 @@ const fixturePath = '/__sheet-format-painter-test__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets format painter</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
 import 'antdv-next/dist/reset.css'
 import 'antdv-next/dist/antd.css'
-import { computed, createApp, h, ref, watch } from 'vue'
+import { computed, createApp, h, ref } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FOffice } from '/packages/office-studio/src/api/facade'
@@ -20,6 +20,7 @@ import { createBlankWorkbook, createCell, defaultCellStyle } from '/packages/off
 import { applyExcelWorkbookView, parseCellKey, toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter'
 import { SpreadsheetGeometry } from '/packages/office-studio/src/rendering/spreadsheet/layout'
 import { createSpreadsheetScene } from '/packages/office-studio/src/rendering/spreadsheet/scene'
+import { createWorkspaceUnitKey } from '/examples/workbench/src/workspace-unit-key'
 const copy = value => JSON.parse(JSON.stringify(value))
 const initial = createBlankWorkbook(), sheet = initial.sheets[0]
 initial.id = 'painter-browser'; initial.name = '格式刷'; initial.calculationMode = 'manual'; initial.activeSheetId = sheet.id = 'painter-main'
@@ -44,15 +45,16 @@ for (const sheet of initial.sheets) for (const cell of Object.values(sheet.cells
 Object.assign(initial, applyExcelWorkbookView(initial, toExcelWorkbookView(initial)))
 const standalone = new URLSearchParams(location.search).has('standalone'), studio = new OfficeStudio({ workbook: initial }), api = FOffice.newAPI(studio)
 let base = copy(initial), pointerId = 0
-const view = ref(toExcelWorkbookView(initial)), dark = ref(false), variant = ref('classic'), workbenchRef = ref(), notices = [], executed = [], requests = [], emitted = [], valueChanges = [], canceled = new Set()
+const view = ref(standalone ? toExcelWorkbookView(initial) : undefined), dark = ref(false), variant = ref('classic'), workbenchRef = ref(), notices = [], executed = [], requests = [], emitted = [], valueChanges = [], canceled = new Set()
+const unitKey = createWorkspaceUnitKey()
 const direction = computed(() => studio.regionalSettings.locale.value === 'ar-SA' ? 'rtl' : 'ltr')
-watch(() => studio.editor.workbook.model, model => { if (!standalone) view.value = toExcelWorkbookView(model) }, { flush: 'sync' })
 studio.events.addEvent('CommandExecuted', event => executed.push(copy(event)))
 studio.events.addEvent('SheetValueChanged', event => valueChanges.push(copy(event)))
 studio.events.addEvent('SheetFormatPainterConfirmationRequested', event => requests.push(copy(event)))
 studio.events.addEvent('BeforeCommandExecute', event => { if (canceled.has(event.id)) event.cancel = true })
 document.addEventListener('pointerdown', event => { pointerId = event.pointerId }, true)
 const current = () => standalone ? base : studio.editor.workbook.model
+const renderedWorkbook = () => standalone ? view.value : workbenchRef.value?.$?.setupState.workbook
 const active = () => current().sheets.find(item => item.id === current().activeSheetId) ?? current().sheets[0]
 const replace = model => { if (standalone) { base = model; view.value = toExcelWorkbookView(model) } else studio.editor.workbook.replace(model) }
 // Observe real component wiring through the fixture; no product-only testing API is exported.
@@ -92,7 +94,7 @@ window.painterFixture = {
     })
   },
   cancel: (id, enabled) => { if (enabled) canceled.add(id); else canceled.delete(id) },
-  appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.regionalSettings.setLocale(language) },
+  appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.toggleDarkMode(isDark); studio.regionalSettings.setLocale(language) },
   variant: value => { variant.value = value },
   selections: (ranges, options = {}) => studio.setSelections(current().id, active().id, ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startCol ?? range.startColumn, endCol: range.endCol ?? range.endColumn })), options),
   command: (id, ranges, extra = {}) => studio.executeCommandSync(id, { unitId: current().id, sheetId: active().id, ...(ranges ? { ranges } : {}), ...extra }),
@@ -101,8 +103,9 @@ window.painterFixture = {
   setSourceSize: value => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('A1').setFontSize(value),
   mutate: () => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('N11').setValue('new revision'),
   mutateStandalone: () => { const model = copy(current()); model.sheets[0].cells['10:13'] = createCell(10, 13, 'new standalone revision'); replace(model) },
+  mutateStandaloneView: value => { const cell = view.value.sheets[0].cells.N11; cell.value = value; cell.rawValue = value },
   mutateSourceConditional: () => { const model = copy(current()); model.sheets[0].conditionalFormats[0].style.fill = '#3344dd'; replace(model) },
-  activateSheet: id => { if (standalone) { base.activeSheetId = id; view.value = toExcelWorkbookView(base) } else { api.getActiveWorkbook().setActiveSheet(id); view.value = toExcelWorkbookView(studio.editor.workbook.model) } },
+  activateSheet: id => { if (standalone) { base.activeSheetId = id; view.value = toExcelWorkbookView(base) } else api.getActiveWorkbook().setActiveSheet(id) },
   activateWorkbook: id => studio.activateWorkbook(id),
   newWorkbook: () => api.createWorkbook({ ...copy(initial), id: 'painter-other-book' }),
   reopen: model => api.createWorkbook({ ...model, id: 'painter-reopened' }),
@@ -181,7 +184,7 @@ window.painterFixture = {
   removeSource: () => { const model = copy(current()); model.sheets = model.sheets.filter(item => item.id !== 'painter-main'); model.activeSheetId = 'painter-second'; replace(model) },
   pointerId: () => pointerId,
   sceneAt: (address, sheetId) => {
-    const position = parseCellKey(address), rendered = view.value.sheets.find(item => item.id === (sheetId ?? current().activeSheetId)) ?? view.value.sheets[0]
+    const view = renderedWorkbook(), position = parseCellKey(address), rendered = view.sheets.find(item => item.id === (sheetId ?? current().activeSheetId)) ?? view.sheets[0]
     const geometry = new SpreadsheetGeometry(rendered), viewport = { width: 1600, height: 800, scrollLeft: 0, scrollTop: 0, zoom: 1 }
     const rect = geometry.cellRect(position.row, position.col, viewport)
     const scene = createSpreadsheetScene(geometry, viewport, { activeCell: '', selectedCells: [], selectedRanges: [], suppressFillHandle: true })
@@ -198,7 +201,7 @@ window.painterFixture = {
   },
   rect: (address, header) => {
     const position = parseCellKey(address), element = document.querySelector('.spreadsheet-canvas'), scroll = element.querySelector('.canvas-scroll'), bounds = element.getBoundingClientRect()
-    const sheet = view.value.sheets.find(item => item.id === current().activeSheetId) ?? view.value.sheets[0], geometry = new SpreadsheetGeometry(sheet)
+    const view = renderedWorkbook(), sheet = view.sheets.find(item => item.id === current().activeSheetId) ?? view.sheets[0], geometry = new SpreadsheetGeometry(sheet)
     const rect = geometry.cellRect(position.row, position.col, { width: bounds.width, height: bounds.height, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: Number(document.querySelector('.sheet-zoom-value')?.textContent?.replace('%', '')) / 100 || 1 })
     return { x: bounds.left + (header === 'row' ? 12 : rect.x + Math.min(12, rect.width / 2)), y: bounds.top + (header === 'column' ? 12 : rect.y + rect.height / 2) }
   },
@@ -210,7 +213,10 @@ window.painterFixture = {
   },
 }
 createApp({ render: () => h(ConfigProvider, { direction: direction.value, theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, {
-  default: () => h(ExcelWorkbench, { ref: workbenchRef, modelValue: view.value, studio: standalone ? undefined : studio, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
+  default: () => h(ExcelWorkbench, { ref: workbenchRef,
+    key: standalone ? 'standalone-painter' : unitKey('workbook', studio.editor.workbook.model.id, studio.editor.history.units[studio.editor.workbook.model.id]),
+    modelValue: standalone ? view.value : undefined, studioWorkbookModel: standalone ? undefined : studio.editor.workbook.model,
+    studio: standalone ? undefined : studio, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
     'onUpdate:modelValue': value => { emitted.push(copy(value)); if (standalone) { base = applyExcelWorkbookView(base, value); view.value = value } else studio.editor.replaceWorkbookFromView(value, studio.regionalSettings.region.value) },
     onUndo: () => api.getActiveWorkbook().undo(), onRedo: () => api.getActiveWorkbook().redo(), onNotify: value => notices.push(copy(value)),
   }),
@@ -282,6 +288,21 @@ test('single-click brush expands the target block and shares history, undo/redo 
   await command('sheet.command.redo'); await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('D4:E5')
   const saved = await snapshot(); await page.evaluate(model => window.painterFixture.reopen(model), saved)
   await expect.poll(async () => (await cell('3:3')).style.font.size).toBe(18); assert.deepEqual(contents(await snapshot()), before)
+})
+
+test('standalone in-place host updates remain editable and a model echo publishes only one snapshot', async () => {
+  await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible()
+  await page.evaluate(() => window.painterFixture.mutateStandaloneView('external in-place value'))
+  await select('N11')
+  await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue('external in-place value')
+  await grid().press('F2'); await expect(editor()).toHaveValue('external in-place value')
+  await editor().fill('edited after external update'); await editor().press('Enter')
+  await expect.poll(async () => (await cell('10:13')).value).toBe('edited after external update')
+  await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('N12')
+  assert.equal((await history()).emits, 1)
+  assert.deepEqual(await page.evaluate(() => window.painterFixture.notifications()), [])
+  const saved = JSON.parse(JSON.stringify(await snapshot()))
+  assert.equal(saved.sheets[0].cells['10:13'].value, 'edited after external update')
 })
 
 for (const standalone of [false, true]) test(`large ${standalone ? 'standalone' : 'Studio'} UI painter publishes one complete Worker result`, async () => {

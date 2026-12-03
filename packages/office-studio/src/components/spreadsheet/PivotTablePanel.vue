@@ -31,8 +31,8 @@ import PivotValuesFieldCard from '../../features/pivot/views/PivotValuesFieldCar
 import PivotValuesPositionFields from '../../features/pivot/views/PivotValuesPositionFields.vue'
 import { PIVOT_CHART_COMMANDS } from '../../features/pivot/services/pivot-chart-api-types.ts'
 
-const props = defineProps<{ open: boolean; studio?: OfficeStudio; workbookId?: string; sheetId: string; sourceRange: string;
-  active?: boolean; standalone?: PivotTablePanelStandaloneContext }>()
+const props = withDefaults(defineProps<{ open: boolean; studio?: OfficeStudio; workbookId?: string; sheetId: string; sourceRange: string;
+  active?: boolean; standalone?: PivotTablePanelStandaloneContext }>(), { active: true })
 interface PivotPanelChange { pivotId: string; sheetId: string; outputRange?: CellRange }
 const emit = defineEmits<{
   'update:open': [open: boolean]
@@ -324,7 +324,7 @@ async function applyFieldTool(change: PivotFieldToolChange) {
       : change.kind === 'numberGroup' ? { id: 'sheet.command.set-pivot-number-group', input: { ...target, settings: change.settings } }
       : change.kind === 'dateGroup' ? { id: 'sheet.command.set-pivot-date-group-type', input: { ...target, type: change.type } }
       : { id: 'sheet.command.set-pivot-manual-groups', input: { ...target, groups: change.groups } }
-    const accepted = await captured.execute(command)
+    const accepted = await captured.execute(command, () => stillCurrent(true))
     if (!accepted || !stillCurrent(true)) return
     const changed = captured.changed()
     owner.value = captureOwner()
@@ -444,7 +444,7 @@ async function applyFieldSettings() {
       const command: PivotTablePanelCommand = mode === 'showDataAs'
         ? { id: 'sheet.command.set-pivot-show-data-as', input: { ...target, showDataAs } }
         : { id: 'sheet.command.set-pivot-field-setting', input: { ...target, setting: { displayName, subtotalType: aggregation, format, showDataAs } } }
-      const accepted = await captured.owner.execute(command)
+      const accepted = await captured.owner.execute(command, () => stillCurrent(true))
       if (!accepted || !stillCurrent(true)) return
       changed = captured.owner.changed()
       owner.value = captureOwner()
@@ -509,7 +509,7 @@ async function applyConfiguration() {
     if (fieldsStale.value) throw new Error('数据区域已改变，请重新读取字段后配置。')
     const created = !current.pivotId, id = current.pivotId || `pivot-${crypto.randomUUID()}`
     const input = { ...preparePivotPanelInput(model, current, id), ...panelCommandContext(session) }
-    const accepted = await captured.execute({ id: CONFIGURE_PIVOT_COMMAND, input })
+    const accepted = await captured.execute({ id: CONFIGURE_PIVOT_COMMAND, input }, () => panelCommandCurrent(session, true))
     if (!accepted || !panelCommandCurrent(session, true)) return
     const changed = captured.changed()
     loadDraft(id)
@@ -524,9 +524,11 @@ async function refreshPivot() {
   if (!session) return
   try {
     const input = { ...panelCommandContext(session), unitId: session.owner.unitId, pivotTableId: session.pivotId }
-    const accepted = await session.owner.execute({ id: 'sheet.command.refresh-pivot-table', input })
+    const accepted = await session.owner.execute({ id: 'sheet.command.refresh-pivot-table', input }, () => panelCommandCurrent(session, true))
     if (!accepted || !panelCommandCurrent(session, true)) return
-    loadDraft(session.pivotId); status.value = '已根据当前数据源刷新结果。'; reportChange(session.pivotId)
+    const changed = session.owner.changed()
+    loadDraft(session.pivotId); status.value = '已根据当前数据源刷新结果。'
+    if (changed) reportChange(session.pivotId)
   } catch (reason) { panelCommandError(session, reason) }
   finally { finishPanelCommand(session) }
 }
@@ -541,7 +543,7 @@ async function insertPivotChart() {
       sheetId: session.owner.sheetId, pivotChartId: `pivot-chart-${crypto.randomUUID()}`, chart: { type: 'bar',
         source: { kind: 'pivotTable', pivotTableRef: { unitId: session.owner.unitId, subUnitId: pivot.anchor.subUnitId, pivotTableId: pivot.id } },
         positionCell: 'F2', position: { x: 0, y: 0 }, size: { width: 480, height: 300 } } } }
-    const accepted = await session.owner.execute(command)
+    const accepted = await session.owner.execute(command, () => panelCommandCurrent(session, true))
     if (!accepted || !panelCommandCurrent(session, true)) return
     loadDraft(session.pivotId)
     status.value = '透视图已创建，并与此数据透视表关联。'
@@ -555,7 +557,7 @@ async function removePivot() {
   if (!session) return
   try {
     const input = { ...panelCommandContext(session), unitId: session.owner.unitId, pivotTableId: session.pivotId }
-    const accepted = await session.owner.execute({ id: 'sheet.command.remove-pivot-table', input })
+    const accepted = await session.owner.execute({ id: 'sheet.command.remove-pivot-table', input }, () => panelCommandCurrent(session, true))
     if (!accepted || !panelCommandCurrent(session, true)) return
     loadDraft(); status.value = '数据透视表已删除，可撤销恢复。'
   } catch (reason) { panelCommandError(session, reason) }

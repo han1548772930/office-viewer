@@ -4,10 +4,14 @@ import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
-import { planSparklineMutation, readSparklineGroups, resolveSparklineSettings, sparklineSettingsInput, SPARKLINE_POINT_ORDER, SPARKLINE_THEMES,
+import { readSparklineGroups, resolveSparklineSettings, sparklineSettingsInput, SPARKLINE_POINT_ORDER, SPARKLINE_THEMES,
   type ResolvedSparklineSettings, type SparklineGroupInfo, type SparklineMutationRequest, type SparklineSettingsInput } from './sparkline-model.ts'
 import { parseSparklineRangeList, parseSparklineReference } from './sparkline-reference.ts'
-import { parseSparklineSourceList, resolveSparklineSource } from './sparkline-source.ts'
+import { parseSparklineSourceList, resolveSparklineSource, sparklineSourceReadAreas } from './sparkline-source.ts'
+import { createSparklineStudioSourceScope } from './sparkline-studio-source.ts'
+import { prepareSparklineMutation } from './sparkline-command.ts'
+import { FormulaIterationPending } from '../formula/formula-iteration.ts'
+import { FormulaCustomPending } from '../formula/formula-custom-runtime.ts'
 
 export interface SparklinePanelTarget { workbookId: string; sheetId: string }
 export interface SparklinePanelOwner {
@@ -127,11 +131,18 @@ export function sparklinePanelRepairsRetainedSource(owner: SparklinePanelOwner, 
 }
 
 export function readSparklinePanelSourceStatus(owner: SparklinePanelOwner, draft: SparklinePanelDraft, ranges: readonly string[]): { type: 'warning' | 'info'; title: string } | undefined {
+  sparklinePanelOwnerContext(owner)
   const workbook = owner.studio.getWorkbookModel(owner.target.workbookId), sheet = currentSheet(owner)
   if (!workbook) return undefined
   const groups = draft.dataOperation === 'settings' ? readSparklineGroups(sheet, ranges) : []
   const sources = groups.length ? groups.flatMap(group => group.members) : parseSparklineSourceList(draft.sourceText)
-  const unavailable = sources.map(source => resolveSparklineSource(source, sheet, workbook)).filter(source => source.status !== 'resolved')
+  const scope = createSparklineStudioSourceScope(owner.studio, workbook, { assertCurrent: () => { sparklinePanelOwnerContext(owner) } })
+  let unavailable
+  try { unavailable = sources.map(source => resolveSparklineSource(source, sheet, scope)).filter(source => source.status !== 'resolved' && source.status !== 'calculated') }
+  catch (error) {
+    if (error instanceof FormulaIterationPending || error instanceof FormulaCustomPending) return { type: 'info', title: '动态来源将在应用时通过同一公式服务准备并核对权限。' }
+    return { type: 'warning', title: error instanceof Error ? error.message : '迷你图来源当前不可读取。' }
+  }
   if (unavailable.length) {
     const broken = unavailable.some(source => source.status === 'broken')
     return { type: 'warning', title: broken ? '部分迷你图来源已断开，现有设置和原文仍保留。可选择“修改数据来源”后填写有效范围或名称并应用。'
@@ -151,20 +162,25 @@ export function canEditSparklinePanelRanges(owner: SparklinePanelOwner, ranges: 
     && canViewProtectedRanges(sheet, parsed, owner.userId) && canEditProtectedRanges(sheet, parsed, owner.userId)
 }
 
-/** Same full target and source footprint as the command, rechecked immediately before publication. */
+/** Check known source footprints now; dynamic sources are checked after async preparation. */
 export function assertSparklinePanelMutation(owner: SparklinePanelOwner, request: SparklineMutationRequest): void {
-  sparklinePanelOwnerContext(owner)
-  const workbook = owner.studio.getWorkbookModel(owner.target.workbookId)!, sheet = currentSheet(owner)
-  const plan = planSparklineMutation(sheet, request, { workbook })
-  if (!canViewWorksheetProtection(sheet, owner.userId) || !canEditWorksheetProtection(sheet, owner.userId)
-    || !canViewProtectedRanges(sheet, plan.affectedRanges, owner.userId) || !canEditProtectedRanges(sheet, plan.affectedRanges, owner.userId)) {
-    throw new Error('迷你图操作涉及受保护的目标或整组成员。')
+  const prepared = prepareSparklineMutation(owner.studio, { unitId: owner.target.workbookId, sheetId: owner.target.sheetId,
+    request, ...sparklinePanelOwnerContext(owner) }, { deferSources: true })
+  prepared.assertTargetPermission()
+  for (const [address, next] of Object.entries(prepared.patches)) {
+    if (!next) continue
+    const target = parseSparklineReference(address)!.range
+    const previous = prepared.sheet.cells[`${target.startRow}:${target.startCol}`]?.sparkline
+    for (const spec of [previous, next]) {
+      if (!spec) continue
+      const source = resolveSparklineSource(spec, prepared.sheet, prepared.scope)
+      for (const area of sparklineSourceReadAreas(source)) {
+        const scope = area.unitId ? prepared.scope.externalWorkbooks?.find(book => book.unitId === area.unitId) : prepared.scope
+        if (!scope || scope.canReadSource?.(area.sheet, area.range, area.unitId) === false
+          || !canViewWorksheetProtection(area.sheet, owner.userId) || !canViewProtectedRanges(area.sheet, [area.range], owner.userId)) {
+          throw new Error('没有查看迷你图数据来源范围的权限。')
+        }
+      }
+    }
   }
-  for (const spec of Object.values(plan.patches)) {
-    if (!spec) continue
-    const resolved = resolveSparklineSource(spec, sheet, workbook)
-    if (resolved.status !== 'resolved') continue
-    if (!canViewWorksheetProtection(resolved.sheet, owner.userId) || !canViewProtectedRanges(resolved.sheet, [resolved.range], owner.userId)) throw new Error('当前用户无权查看迷你图源数据。')
-  }
-  sparklinePanelOwnerContext(owner)
 }

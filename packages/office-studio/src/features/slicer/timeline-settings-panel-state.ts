@@ -81,10 +81,10 @@ export async function applyPanelTimelineSettings(snapshot: TimelineSettingsPanel
   assertTimelineSettingsAvailable(workbook, view, normalized)
   const context = { ...slicerPanelOwnerContext(owner), unitId: owner.unitId, hostSheetId: owner.sheetId, slicerId: snapshot.timelineId }
   if (Object.keys(geometry).length) return owner.execute({ id: 'sheet.command.update-slicer-presentation',
-    input: { ...context, patch: { ...normalized, ...cloneModel(geometry) } } }, current)
+    input: { ...context, patch: { ...normalized, ...cloneModel(geometry) } } }, isCurrent)
   const patch: Partial<SheetTimelineSettings> = { ...input }
   for (const key of ['level', 'selectionLevel'] as const) if (Object.hasOwn(normalized, key)) {
     Object.assign(patch, { [key]: toTimelinePublicLevel(normalizeTimelineLevel(normalized[key])) })
   }
-  return owner.execute({ id: SLICER_PUBLIC_COMMANDS.timelineSettings, input: { ...context, patch } }, current)
+  return owner.execute({ id: SLICER_PUBLIC_COMMANDS.timelineSettings, input: { ...context, patch } }, isCurrent)
 }

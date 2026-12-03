@@ -4,11 +4,12 @@ import { Alert, Button, Popover, theme , TextArea } from 'antdv-next'
 import type { DocumentModel } from '../../domain/model'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { ChartThemeRegistry } from '../../features/charts/chart-theme-registry'
+import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-colors'
 import { readOfficeEmbeddedDocBlock } from '../../features/collaboration/office-server-embedding'
 import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
 import type { RenderSurface } from '../../rendering/contracts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
-import { parseColor } from '../../rendering/geometry'
+import { interactionTint } from '../../rendering/interaction-colors'
 import { blockAtPoint, documentTabCommand, graphemeOffsets, type DocumentCommand } from '../../features/document/commands/document-commands'
 import { applyDocumentEditorCommand } from '../../api/document-editor-commands'
 import { caretRect, createTextMeasurer, documentPhysicalLineNavigation, documentVisualHorizontalNavigation, documentStoryCaretRect, documentStoryLayoutLines, emptyLayout, hitTestDocument, hitTestDocumentStory, lineForPoint, type DocumentLayout } from '../../features/document/layout/document-layout'
@@ -67,7 +68,7 @@ import { assertDocumentImageEditable, type DocumentImageCommand } from '../../fe
 import { documentImageBatchMembers, assertDocumentImageBatchMembers, documentImageBatchBounds, type DocumentImageAlign } from '../../features/document/images/document-image-batch'
 import type { DocumentImageArrange } from '../../features/document/images/document-image-model'
 import { permissionTargetsForImage } from '../../features/document/permissions/document-permissions'
-import { captureDocumentImageCanvasTarget, documentImageCanvasTargetCurrent, documentImageCanvasCommandMatchesTarget, documentImageAtPoint, documentImageResizeCorner, documentImageAtRotationHandle, documentImageGestureResult, documentImageBatchGestureResult,
+import { captureDocumentImageCanvasTarget, documentImageCanvasTargetCurrent, documentImageCanvasCommandMatchesTarget, documentImageAtPoint, documentImageResizeCorner, documentImageAtRotationHandle, documentImageGestureResult, documentImageBatchGestureResult, documentImageKeyboardCommand,
   type DocumentImageCanvasTarget, type DocumentImageCanvasCommandRequest, type DocumentImageCanvasOperationRequest, type DocumentImageGesture, type DocumentImageGestureResult, type DocumentImageBatchGesture, type DocumentImageBatchGestureResult } from '../../features/document/controllers/document-image-canvas'
 import DocumentImageOverlay from './DocumentImageOverlay.vue'
 import { officeOleCarriers } from '../../features/attachments/office-ole-carriers'
@@ -149,11 +150,9 @@ const emit = defineEmits<{
   notify: [message: string]
 }>()
 const { token } = theme.useToken()
+const workbenchColors = useWorkbenchThemeColorTokens()
+const documentChartTheme = computed(() => ({ tokenColors: workbenchColors.value }))
 const viewportStyle = computed(() => ({ '--document-viewport-background': token.value.colorBgLayout }))
-function interactionTint(color: string, opacity: number): string {
-  const [red, green, blue, alpha] = parseColor(color)
-  return `rgba(${Math.round(red * 255)}, ${Math.round(green * 255)}, ${Math.round(blue * 255)}, ${alpha * opacity})`
-}
 const interactionTheme = computed<DocumentSceneInteractionTheme>(() => ({
   background: token.value.colorBgLayout,
   pageBorder: token.value.colorBorderSecondary,
@@ -291,7 +290,7 @@ const shapeRaster = useDocumentShapeRaster({ owner: () => props.watermarkOwner ?
   model: () => props.model, layout: () => layout.value, viewport: () => viewport.value, permission: () => props.permissionContext })
 const chartRender = useDocumentChartRender({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
   model: () => props.model, layout: () => layout.value, viewport: () => viewport.value, permission: () => props.permissionContext,
-  chartThemes: () => props.chartThemes ?? props.studio?.chartThemes })
+  chartThemes: () => props.chartThemes ?? props.studio?.chartThemes, renderTheme: () => documentChartTheme.value })
 const shapeGesture = shallowRef<DocumentShapeGesture>(), shapePreview = shallowRef<DrawingAffineGeometry>()
 const drawingObjects=computed(()=>documentDrawingCanvasObjects(props.model,layout.value,props.host)),selectedDrawings=computed(()=>documentDrawingSelectedObjects(drawingObjects.value,props.selectedDrawingRefs??[])),
   drawingGesture=shallowRef<{object:DocumentCanvasDrawing;source:DocumentModel;host?:DocumentAuxiliaryBlockHost;input?:DocumentInputSession;selection:DocumentSelection;drawingSelection:DocumentDrawingRef[];start:{x:number;y:number};handle?:'nw'|'ne'|'sw'|'se'|'rotate';pointerId:number}>(),drawingGeometryPreview=shallowRef<DrawingAffineGeometry>()
@@ -621,6 +620,10 @@ function scrollCode(request: { source: DocumentModel; key: string; value: number
   const region = documentCodeScrollRegions(sourceLayout.value).find(region => region.key === request.key)
   if (!region) return
   codeScrollOffsets.value = { ...codeScrollOffsets.value, [request.key]: Math.max(0, Math.min(region.maxScroll, request.value)) }
+  // A user scroll supersedes caret reveals queued by an earlier selection or
+  // font/layout pass. The next real selection still requests its own reveal.
+  pendingCaretReveal = false
+  viewportRestoreVersion++
 }
 const displaySelection = computed(() => compositionSelection.value ?? props.selection)
 const contentControlGeometries = computed(() => documentContentControlGeometry(displayEditingModel.value, editingLayout.value))
@@ -1845,7 +1848,7 @@ function keydown(event: KeyboardEvent) {
       event.preventDefault()
       if (!imageReadOnly.value && imageGeometryState.value.available) {
         const step = event.shiftKey ? 10 : 1
-        imageCommand({ id: 'doc.command.transform-images', members: selectedImageMembers.value, transform: { x: delta[0] * step, y: delta[1] * step } })
+        imageCommand(documentImageKeyboardCommand(editingModel.value, selectedImageMembers.value, delta[0] * step, delta[1] * step))
       }
       return
     }
@@ -1856,10 +1859,8 @@ function keydown(event: KeyboardEvent) {
       move(direction, event.shiftKey, command); return
     }
     if (delta && !command && selectedImageRectangle.value && imageEditable()) {
-      event.preventDefault(); const target = imageTarget()!, rectangle = selectedImageRectangle.value, page = layout.value.pages[rectangle.page], step = event.shiftKey ? 10 : 1
-      const result = documentImageGestureResult({ target, image: selectedImage.value.image, rectangle, start: { x: 0, y: 0 },
-        pageOrigin: { x: page?.x ?? 0, y: page?.y ?? 0 }, pointerId: -1, zoom: props.zoom }, delta[0] * step, delta[1] * step)
-      imageCommand({ id: 'doc.command.update-image', imageId: target.imageId, patch: result.patch }); return
+      event.preventDefault(); const step = event.shiftKey ? 10 : 1
+      imageCommand(documentImageKeyboardCommand(editingModel.value, selectedImageMembers.value, delta[0] * step, delta[1] * step)); return
     }
   }
   const paragraphShortcut = command && event.shiftKey && !event.altKey ? paragraphShortcutCommands[event.code] : undefined

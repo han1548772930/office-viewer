@@ -68,7 +68,7 @@ function select(id, start = 0, end = start, host) {
 window.documentLatexFixture = {
   inputValid: () => api.value?.getInputState()?.valid === true,
   ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
-  noteId, notices, select, dark: value => dark.value = value,
+  noteId, notices, select, dark: value => { dark.value = value; studio?.toggleDarkMode(value) },
   setLocale(value) { locale.value = value; i18n.global.locale.value = value },
   openPopup: (request = {}, local = false) => studio?.executeCommandSync(local ? DOCUMENT_LATEX_POPUP_OPERATIONS.localOpen : DOCUMENT_LATEX_POPUP_OPERATIONS.open,
     { unitId: api.value.id, ...request }) ?? false,
@@ -110,7 +110,7 @@ window.documentLatexFixture = {
   replaceSameSnapshot: () => { model.value = copy(model.value) },
   saveAndReopen: () => {
     const saved = api.value.save(); studio.dispose(); studio = new OfficeStudio({ document: copy(saved), currentUserId: 'editor' })
-    studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); sync(); return copy(saved)
+    studio.toggleDarkMode(dark.value); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); sync(); return copy(saved)
   },
   diagnose: (id, host) => {
     const state = workbench.value.$.setupState, layout = documentLayoutForBlockHost(workbench.value.$refs.canvasRef.getLayout(), host)

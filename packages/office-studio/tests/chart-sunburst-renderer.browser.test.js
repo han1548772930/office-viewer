@@ -181,7 +181,7 @@ test('anonymous native themes change actual line paint on the same retained ECha
     const first = f.renderer.render('native-theme-only', option, f.size, { nativeTheme: { color: ['#ff0000'], line: { lineStyle: { width: 2 } } } })
     const original = f.getInstanceByDom(first.source), read = instance => {
       const series = instance.getModel().getSeriesByIndex(0), line = instance.getZr().storage.getDisplayList().find(item => item.type === 'ec-polyline')
-      return { color: series.getData().getVisual('style').stroke, width: line?.style.lineWidth }
+      return { color: line?.style.stroke, width: line?.style.lineWidth }
     }
     const initial = read(original)
     const second = f.renderer.render('native-theme-only', option, f.size, { nativeTheme: { color: ['#00ff00'], line: { lineStyle: { width: 5 } } } })

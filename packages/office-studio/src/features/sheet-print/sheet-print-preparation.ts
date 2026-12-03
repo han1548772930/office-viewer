@@ -1,4 +1,5 @@
-import type { CellRange, WorkbookModel } from '../../domain/model.ts'
+import type { CellRange, SparklineSpec, WorkbookModel } from '../../domain/model.ts'
+import type { ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import type { SheetPrintSelection, SheetPrintSettings } from '../../domain/sheet-print.ts'
 import type { SheetImageResource } from '../../domain/sheet-images.ts'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../../domain/sheet-watermark.ts'
@@ -21,7 +22,8 @@ import { SlicerMemberQueryService, type SlicerDisplayMember } from '../slicer/sl
 import { slicerDrawingGeometry } from '../slicer/slicer-drawing.ts'
 import { slicerMemberViewport } from '../slicer/slicer-member-viewport.ts'
 import { slicerObjectDrawCommands, slicerObjectLayouts, type SlicerCanvasControl } from '../slicer/slicer-renderer.ts'
-import { resolveSparklineSource } from '../sparkline/sparkline-source.ts'
+import { SparklineSamplesService } from '../sparkline/sparkline-samples-service.ts'
+import type { SparklinePreparedBatch, SparklineWorkbookContext } from '../sparkline/sparkline-compute-types.ts'
 import { prepareSheetWatermarkRasterTile, type SheetWatermarkRasterTile } from '../sheet-watermark/sheet-watermark-raster.ts'
 import { normalizeSheetWatermarkUser } from '../sheet-watermark/sheet-watermark-model.ts'
 import { SheetPrintError } from './sheet-print-model.ts'
@@ -43,6 +45,9 @@ import { readOfficeOleOccurrence } from '../../domain/office-ole-attachment'
 export interface SheetPrintPreparationOptions extends SheetPrintTaskOptions {
   activeSheetId?: string; selections?: readonly SheetPrintSelection[]; userId?: string; user?: SheetWatermarkUser; locale?: string; modelRevision?: number
   chartStatisticsService?: ChartStatisticsService; slicerMemberQueryService?: SlicerMemberQueryService
+  sparklineSamplesService?: SparklineSamplesService; sparklineContext?: SparklineWorkbookContext
+  assertSparklineCurrent?(): void
+  canReadSparklineSource?(sheet: ExcelSheetView, range: CellRange, unitId?: string): boolean
   chartThemes?: ChartThemeRegistry
   assertPrintTargets?(targets: SheetPrintPlan['targets']): void
 }
@@ -62,6 +67,9 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
   const sources = new Map<string, HTMLImageElement>(), ownedImages = new Set<HTMLImageElement>(), tiles = new Map<SheetWatermarkModel, SheetWatermarkRasterTile>(),
     pageTiles = new Map<string, SheetWatermarkRasterTile>(), overlays = new Map<string, DrawCommand[]>(), media = new Map<string, SheetImageResource>(), fonts = new Set<string>(['13px Arial']), shapeCanvases = new Set<HTMLCanvasElement>(),
     shapes: Array<{ sheetId: string; shape: NonNullable<WorkbookModel['sheets'][number]['shapes']>[number] }> = []
+  const sparklineContext: SparklineWorkbookContext = { ...options.sparklineContext, sheets: plan.sourceSheets,
+    metadata: workbook.metadata, tables: workbook.tables, formulaWorkbook: workbook }
+  const sparklineRequests = new Map<string, Set<SparklineSpec>>(), sparklineSamples = new Map<string, SparklinePreparedBatch>()
   let disposed = false, residentBytes = 0, localClient: OfficeComputeClient | undefined, localCharts: ChartStatisticsService | undefined, localSlicers: SlicerMemberQueryService | undefined
   const mediaController = new AbortController(), abortMedia = () => mediaController.abort()
   options.signal?.addEventListener('abort', abortMedia, { once: true })
@@ -70,6 +78,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
   const chartReadGuards: ChartReadPermissionGuard[] = []
   const task = { ...options, signal: mediaController.signal, current }, assertCurrent = () => {
     assertSheetPrintTask(task)
+    options.assertSparklineCurrent?.()
     for (const guard of chartReadGuards) guard.assertAllowed()
   }
   const canRead = (sheetId: string, ranges: CellRange[]) => {
@@ -79,6 +88,14 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
   const assertRead = (sheetId: string, range: CellRange) => {
     const sheet = workbook.sheets.find(sheet => sheet.id === sheetId), merged = sheet?.mergedRanges.filter(merge => intersects(merge, range)) ?? []
     if (!canRead(sheetId, [range, ...merged])) throw new SheetPrintError('SHEET_PRINT_PERMISSION', '没有查看打印内容或其完整来源的权限。')
+  }
+  const canReadSparkline = (sheet: ExcelSheetView, range: CellRange, unitId?: string): boolean => {
+    assertCurrent()
+    if (options.canReadSparklineSource) return options.canReadSparklineSource(sheet, range, unitId)
+    if (unitId === undefined || unitId === workbook.id) { assertRead(sheet.id, range); return true }
+    const external = sparklineContext.externalWorkbooks?.find(book => book.unitId === unitId)
+    const source = external?.formulaWorkbook?.sheets.find(item => item.id === sheet.id) ?? external?.sheets.find(item => item.id === sheet.id)
+    return !!source && canViewWorksheetProtection(source, userId) && canViewProtectedRanges(source, [range], userId)
   }
   const selected = (sheetId: string, range: CellRange) => plan.targets.some(target => target.sheetId === sheetId && intersects(target.range, range))
   const budget = (bytes: number) => { if (!Number.isSafeInteger(bytes) || bytes < 0 || residentBytes + bytes > maximum) throw new SheetPrintError('SHEET_PRINT_LIMIT', '字体、图片、图表或水印超过打印内存预算。') }
@@ -96,6 +113,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     for (const tile of tiles.values()) tile.canvas.width = tile.canvas.height = 1; tiles.clear(); pageTiles.clear(); overlays.clear()
     for (const canvas of shapeCanvases) canvas.width = canvas.height = 1; shapeCanvases.clear()
     chartReadGuards.length = 0
+    sparklineSamples.clear(); sparklineRequests.clear()
     localCharts?.dispose(); localSlicers?.dispose(); localClient?.dispose()
   }
   try {
@@ -114,9 +132,8 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         const image = effectiveFormulaImage(cell, formulaImageCellId(sheetId, position.row, position.column))
         if (image) media.set(resourceKey(image.resource), image.resource)
         if (cell.sparkline) {
-          const resolved = resolveSparklineSource(cell.sparkline, sheet.sheet, { sheets: plan.sourceSheets, metadata: workbook.metadata })
-          if (resolved.status !== 'resolved') throw new SheetPrintError('SHEET_PRINT_SPARKLINE_SOURCE', '无法解析打印迷你图的完整来源。')
-          assertRead(resolved.sheet.id, resolved.range)
+          const requested = sparklineRequests.get(sheetId) ?? new Set<SparklineSpec>()
+          requested.add(cell.sparkline); sparklineRequests.set(sheetId, requested)
         }
       }
       for (const shape of workbook.sheets.find(item => item.id === sheetId)?.shapes ?? []) {
@@ -138,6 +155,20 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         const range = sheetImageGeometryRange(sheet.geometry, image)
         if (!selected(sheetId, range)) continue
         assertRead(sheetId, range); media.set(resourceKey(image.resource), image.resource)
+      }
+    }
+    if (sparklineRequests.size) {
+      const samplesService = options.sparklineSamplesService ?? new SparklineSamplesService(client())
+      for (const [sheetId, specs] of sparklineRequests) {
+        const batch = await samplesService.prepare(sparklineContext, sheetId, [...specs], { documentId: workbook.id!,
+          modelRevision: options.modelRevision ?? 0, signal: mediaController.signal, assertCurrent, canReadSource: canReadSparkline,
+          memoryBudgetBytes: Math.max(1, maximum - residentBytes), maxPoints: 8192, strictSources: true })
+        assertCurrent()
+        let bytes = 0
+        for (const sample of batch.samples.values()) bytes += sample.samples.length * 8 + sample.x.byteLength + sample.flags.byteLength
+          + sample.indices.byteLength + sample.sources.length * 128 + 256
+        budget(bytes); residentBytes += bytes; sparklineSamples.set(sheetId, batch)
+        await yieldSheetPrint(task)
       }
     }
     if (fonts.size > 512) throw new SheetPrintError('SHEET_PRINT_LIMIT', '单次打印字体组合超过512种。')
@@ -238,7 +269,11 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
       return source
     }, checkboxState: createSheetPrintCheckboxReader(workbook, (sheetId, range) => { assertRead(sheetId, range); return true }),
       canViewCell: (sheetId, row, col) => canRead(sheetId, [{ startRow: row, endRow: row, startCol: col, endCol: col }]),
-      canReadSource: (sheetId, range) => { assertRead(sheetId, range); return true }, overlayCommands: overlays,
+      canReadSource: (sheetId, range, unitId) => {
+        const source = (unitId === undefined || unitId === workbook.id ? sparklineContext.sheets
+          : sparklineContext.externalWorkbooks?.find(book => book.unitId === unitId)?.sheets)?.find(sheet => sheet.id === sheetId)
+        return !!source && canReadSparkline(source, range, unitId)
+      }, sparklineContext, sparklineSamples, overlayCommands: overlays,
       watermark: (page: SheetPrintPage) => pageTiles.get(page.id), dispose }
   } catch (error) { dispose(); throw error }
 }

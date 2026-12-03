@@ -25,6 +25,21 @@ afterAll(async () => {
   await server?.close()
 })
 
+test('root theme Facade updates appearance without creating document content history', () => {
+  const studio = createStudio(), officeApi = apiModule.FOffice.newAPI(studio)
+  const workbook = studio.getWorkbookModel(studio.activeWorkbookId), document = studio.getDocumentModel(studio.activeDocumentId)
+  const before = JSON.stringify({ workbook, document, undo: studio.editor.canUndo, redo: studio.editor.canRedo })
+  const custom = officeApi.getCurrentTheme(); custom.primary[600] = '#123456'; custom.gray[0] = '#fff8ee'
+  officeApi.setTheme(custom); officeApi.toggleDarkMode(true)
+  assert.equal(officeApi.getCurrentTheme().primary[600], '#123456')
+  assert.equal(officeApi.isDarkMode(), true)
+  assert.equal(JSON.stringify({ workbook: studio.getWorkbookModel(studio.activeWorkbookId), document: studio.getDocumentModel(studio.activeDocumentId),
+    undo: studio.editor.canUndo, redo: studio.editor.canRedo }), before)
+  studio.dispose()
+  assert.throws(() => officeApi.getCurrentTheme(), /OfficeStudio has been disposed/)
+  assert.throws(() => officeApi.setTheme(custom), /OfficeStudio has been disposed/)
+})
+
 test('public FOffice API creates units, edits ranges, and tracks selection', () => {
   const studio = createStudio()
   const officeApi = apiModule.FOffice.newAPI(studio)

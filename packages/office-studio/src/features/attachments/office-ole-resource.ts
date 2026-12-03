@@ -3,8 +3,7 @@ import { cloneModel } from '../../domain/serialization'
 import { OFFICE_NATIVE_EMBED_SOURCE_KEY, OFFICE_OLE_DRAWING, OFFICE_OLE_PUBLIC_RESOURCE, OFFICE_OLE_RESOURCE,
   OfficeOleError, normalizeOfficeOleFile, normalizeOfficeOleResource, oleRecord, readOfficeOleOccurrence,
   type OfficeOleFile, type OfficeOleResource } from '../../domain/office-ole-attachment'
-import { documentStoredBlockHosts } from '../document/model/document-block-host'
-import { visitDocumentBlocks } from '../document/model/document-structural-blocks'
+import { officeOleNativeMetadata } from './office-ole-carriers'
 import { assertOfficeOlePublicResourceBytes, bindOfficeOlePublicObject, collectOfficeOleNativeFiles,
   normalizeOfficeOlePublicObjects, publicOfficeOleObjects } from './office-ole-native'
 import { ensureOfficeOlePublicCarrier } from './office-ole-public-carriers'
@@ -42,10 +41,7 @@ export function hydrateNativeOfficeOleAttachments(model: OfficeOleHostModel): vo
     collectOfficeOleNativeFiles(metadata, resource.files, true)
     changed = true
   }
-  if (model.kind === 'workbook') for (const sheet of model.sheets) for (const shape of sheet.shapes ?? []) hydrate(shape.metadata)
-  else for (const { blocks } of [{ blocks: model.blocks }, ...documentStoredBlockHosts(model)]) visitDocumentBlocks(blocks, block => {
-    for (const run of block.runs) if (run.metadata) hydrate(run.metadata)
-  })
+  for (const metadata of officeOleNativeMetadata(model)) hydrate(metadata)
   if (changed) writeOfficeOleResource(model, resource)
 }
 export function importOfficeOleResource(model: OfficeOleHostModel, resources: unknown): void {

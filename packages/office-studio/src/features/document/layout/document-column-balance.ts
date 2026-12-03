@@ -61,6 +61,8 @@ export function balanceDocumentSection(layout: DocumentLayout, flow: DocumentSec
   layout.dividers = [...layout.dividers.filter(divider => !belongs(divider)), ...candidate.dividers.map(divider => ({ ...divider, ...location }))]
   if (layout.tableFragments || candidate.tableFragments) layout.tableFragments = [...(layout.tableFragments ?? []).filter(table => !belongs(table)), ...(candidate.tableFragments ?? []).map(table => ({ ...table, ...location }))]
   if (layout.containers || candidate.containers) layout.containers = [...(layout.containers ?? []).filter(container => !belongs(container)), ...(candidate.containers ?? []).map(container => ({ ...container, ...location }))]
+  if (layout.sourceBreaks || candidate.sourceBreaks) layout.sourceBreaks = [...(layout.sourceBreaks ?? []).filter(source => !belongs(source)), ...(candidate.sourceBreaks ?? []).map(source => ({ ...source, ...location }))]
+  if (layout.structureFragments || candidate.structureFragments) layout.structureFragments = [...(layout.structureFragments ?? []).filter(source => !belongs(source)), ...(candidate.structureFragments ?? []).map(source => ({ ...source, ...location }))]
   layout.headings = [...layout.headings.filter(heading => heading.page !== flow.page.index || !replacedHeadings.has(heading.id)), ...candidate.headings]
   return true
 }

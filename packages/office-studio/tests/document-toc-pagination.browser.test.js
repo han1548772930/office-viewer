@@ -40,7 +40,7 @@ window.tocFixture = {
   history: () => ({ undo: studio.editor.history.units[api.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.id]?.redo.length ?? 0 }),
   settle: () => waitForDocumentTocPagination(studio, api.id),
   undo: () => api.undo(), redo: () => api.redo(), show: value => { visible.value = value },
-  appearance: (isDark, layout) => { dark.value = isDark; variant.value = layout },
+  appearance: (isDark, layout) => { dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = layout },
   insert: () => studio.executeCommand('doc.command.insert-table-of-contents', { unitId: api.id, title: '目录' }),
   openDialog: () => api.openTableOfContentsDialog(),
   tocText: () => api.getModel().blocks.filter(block => block.metadata.documentToc?.role === 'entry').map(block => runText(block.runs)),

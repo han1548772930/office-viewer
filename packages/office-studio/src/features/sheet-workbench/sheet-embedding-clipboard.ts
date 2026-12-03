@@ -54,7 +54,7 @@ export function captureSheetClipboardEmbeddings(workbook: WorkbookModel, sheet: 
     const storedDescriptor = descriptor ? cloneModel(descriptor) : undefined
     if (storedDescriptor) delete storedDescriptor.childUnitId
     return [{ shape: captured, bounds: footprint, ...(storedDescriptor ? { descriptor: storedDescriptor } : {}),
-      ...(ole ? { files: captureOfficeOleCopyFiles(workbook, captured.metadata) } : {}) }]
+      ...(ole ? { files: captureOfficeOleCopyFiles(workbook, captured.metadata ?? {}) } : {}) }]
   })
 }
 export function assertSheetClipboardEmbeddings(snapshot: SheetClipboardSnapshot): void {
@@ -71,7 +71,7 @@ export function assertSheetClipboardEmbeddings(snapshot: SheetClipboardSnapshot)
     const bounds = boundsFor(shape)
     if ((!anchor && !ole) || shapes.has(shape.id) || anchor && (embeds.has(anchor.embeddingId)
       || anchor.parentUnitId !== undefined && anchor.parentUnitId !== snapshot.source.unitId)) throw new TypeError('嵌入剪贴板身份无效。')
-    if (ole) assertOfficeOleCopyFiles(shape.metadata, entry.files)
+    if (ole) assertOfficeOleCopyFiles(shape.metadata ?? {}, entry.files)
     else if (entry.files !== undefined) throw new TypeError('非附件对象不能携带附件文件。')
     if (snapshot.sourceOrigin.left !== snapshot.sourceBounds.left
       || snapshot.sourceOrigin.top !== snapshot.sourceBounds.top) throw new TypeError('嵌入剪贴板源几何无效。')
@@ -141,7 +141,7 @@ export function pasteSheetClipboardEmbeddings(candidate: WorkbookModel, target: 
         const context = shape.metadata?.officeEmbedHostContext
         if (context && typeof context === 'object' && !Array.isArray(context)) shape.metadata!.officeEmbedHostContext = { ...context, unitId: candidate.id!, subUnitId: destination.id }
         const presentation = shape.metadata?.nativePresentationImage
-        if (presentation && typeof presentation === 'object' && !Array.isArray(presentation)) shape.metadata.nativePresentationImage = { ...presentation, id }
+        if (presentation && typeof presentation === 'object' && !Array.isArray(presentation)) (shape.metadata ??= {}).nativePresentationImage = { ...presentation, id }
         ids.add(id); destination.shapes.push(shape)
         const footprint = sheetClipboardObjectRange(candidate, destination.id, boundsFor(shape))
         if (destination.rowCount !== undefined) destination.rowCount = Math.max(destination.rowCount, footprint.endRow + 1)

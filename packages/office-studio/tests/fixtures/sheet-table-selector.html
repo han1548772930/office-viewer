@@ -30,7 +30,7 @@ window.tableFixture = {
   snapshot: (id = studio.activeWorkbookId) => copy(studio.getWorkbookModel(id)),
   history: (id = studio.activeWorkbookId) => { const unit = studio.editor.history.units[id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0 } },
   requests: () => copy(requests), commands: () => copy(commands), notifications: () => copy(notices),
-  appearance: (value, layout = 'classic') => { dark.value = value; variant.value = layout },
+  appearance: (value, layout = 'classic') => { dark.value = value; studio.toggleDarkMode(value); variant.value = layout },
   attachStudio: value => { attached.value = value },
   selections: ranges => studio.setSelections(studio.activeWorkbookId, studio.editor.workbook.model.activeSheetId, ranges),
   command: (id, input) => studio.executeCommandSync(id, input),

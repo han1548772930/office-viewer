@@ -120,17 +120,18 @@ test('line/area/combination and derived routes reach the real shape control whil
   assert.equal(typeControls.chartTypeSettingsControls(chart('scatter')).some(control => control.key === 'area.lineStyle'), false)
 })
 
-test('the 27 declared sections have explicit applicable chart families and reject requests against incompatible families', () => {
+test('the 28 declared sections have explicit applicable chart families and reject requests against incompatible families', () => {
   const cases = [
     ['chartStyle', 'line'], ['chartAndAxisTitles', 'line'], ['legend', 'line'], ['horizontalAxis', 'line'], ['verticalAxis', 'line'],
-    ['rightVerticalAxis', 'line'], ['series', 'line'], ['pieStyle', 'pie'], ['paretoBarSeries', 'pareto'], ['paretoLineSeries', 'pareto'],
+    ['rightVerticalAxis', 'line'], ['rightHorizontalAxis', 'scatter'], ['series', 'line'], ['pieStyle', 'pie'], ['paretoBarSeries', 'pareto'], ['paretoLineSeries', 'pareto'],
     ['waterfallSeries', 'waterfall'], ['relation', 'relation'], ['wordCloud', 'wordCloud'], ['radar', 'radar'], ['funnel', 'funnel'],
     ['heatmap', 'heatmap'], ['lineAndArea', 'line'], ['gridlinesAndTicks', 'line'], ['indicatorLine', 'line'], ['trendline', 'line'],
     ['errorBars', 'line'], ['candlestick', 'candlestick'], ['histogram', 'histogram'], ['treemap', 'treemap'], ['sunburst', 'sunburst'], ['gauge', 'gauge'], ['chord', 'chord'],
   ]
   assert.deepEqual(cases.map(([section]) => section), [...routes.CHART_EDIT_PANEL_SECTIONS])
   for (const [section, type] of cases) {
-    const model = chart(type, section === 'rightVerticalAxis' ? { series: { 2: { rightAxis: true } } } : {}), before = json(model)
+    const model = chart(type, section === 'rightVerticalAxis' ? { series: { 2: { rightAxis: true } } }
+      : section === 'rightHorizontalAxis' ? { series: { 2: { rightAxis: true } } } : {}), before = json(model)
     assert.ok(plan(model, { tab: 'style', section }).panels.length > 0); assert.deepEqual(model, before)
   }
   for (const section of ['pieStyle', 'paretoBarSeries', 'paretoLineSeries', 'waterfallSeries', 'relation', 'wordCloud', 'radar', 'funnel', 'heatmap', 'candlestick', 'histogram', 'treemap', 'sunburst', 'gauge', 'chord']) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
-import { createChart, readChartData, updateChart } from '../src/features/charts/chart-engine.ts'
+import { chartLayout, chartRenderCommands, createChart, readChartData, updateChart } from '../src/features/charts/chart-engine.ts'
 import { deriveChartData } from '../src/features/charts/chart-derived.ts'
 import { buildChartHistogram, chartHistogramBinGap, chartHistogramCategories, chartHistogramRuntimeOptions,
   chartHistogramSampleStandardDeviation } from '../src/features/charts/chart-histogram.ts'
@@ -11,6 +11,7 @@ import { chartHistogramDataControls, chartHistogramStyleControls } from '../src/
 import { chartSettingsBindingKey, chartSettingsPreparedStatistics } from '../src/features/charts/chart-settings-data.ts'
 import { chartSettingsPatch, createChartSettingsDraft } from '../src/features/charts/chart-settings-draft.ts'
 import { validateChartOptions } from '../src/features/charts/chart-options.ts'
+import { chartCanvasCommandElement } from '../src/features/charts/chart-element-interaction.ts'
 
 // P25 contract drafts. No test, compiler, Worker, browser or benchmark ran.
 const json = value => JSON.parse(JSON.stringify(value))
@@ -30,6 +31,18 @@ function packet(values, indices, count, available = count > 0) {
       valueOffset: 0, valueLength: values.length, indexOffset: 0, indexLength: indices.length, validSampleCount: count, available }] }
 }
 const getControl = (controls, key) => { const value = controls.find(item => item.key === key); assert.ok(value, key); return value }
+
+test.each([0, 0.007, 0.25, 0.5])('Histogram Canvas bin gap %s applies to the full category band without an extra pixel gutter', gap => {
+  const { workbook, chart, data } = fixture([0, 1, 2, 3, 4], { binning: { mode: 'count', count: 4 }, binGap: gap })
+  const before = structuredClone(chart), computed = { histogram: buildChartHistogram(data.series[0].values, chart.options.histogram) }
+  const layout = chartLayout(workbook, chart, computed)
+  const bars = chartRenderCommands(workbook, chart, computed).filter(command => command.kind === 'rect' && chartCanvasCommandElement(command)?.kind === 'dataPoint')
+  const expectedWidth = layout.plot.width / computed.histogram.bins.length * (1 - gap)
+  assert.equal(bars.length, computed.histogram.bins.length)
+  for (const bar of bars) assert.ok(Math.abs(bar.width - expectedWidth) < 1e-10,
+    `bin gap ${gap} must produce width ${expectedWidth}, received ${bar.width}`)
+  assert.deepEqual(chart, before)
+})
 
 test('Scott uses sample deviation, while count bins cover the observed range and include edge bins in the total', () => {
   assert.equal(chartHistogramSampleStandardDeviation([0, 1, 2]), 1)

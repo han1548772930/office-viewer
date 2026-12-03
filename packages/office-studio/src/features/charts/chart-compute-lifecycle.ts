@@ -1,7 +1,7 @@
 import { ComputeError } from '../../compute/errors.ts'
 import { COMPUTE_LIMITS } from '../../compute/protocol.ts'
 import type { ChartStatisticsOutput, ChartStatisticsTask } from '../../compute/chart-protocol'
-import type { ChartImageResource } from '../../domain/model'
+import type { CellRange, ChartImageResource } from '../../domain/model'
 
 export interface ChartComputePreparationContext {
   signal?: AbortSignal
@@ -16,6 +16,9 @@ export interface ChartComputePreparationContext {
   /** The owning task compiles current native helper formulas once per model
    * revision; continuation checks reuse only this permission footprint. */
   nativeSourceTrace?: import('./chart-native-source.ts').ChartNativeSourceTrace
+  /** Dynamic native helper references use the same live source permission
+   * check before reading formula parameters or any referenced cell. */
+  assertNativeSourceRead?: (sheetId: string, range: CellRange) => void
 }
 
 export const CHART_PREPARATION_CHUNK = 8192

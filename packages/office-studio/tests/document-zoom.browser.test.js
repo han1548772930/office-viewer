@@ -34,13 +34,13 @@ window.documentZoomFixture = {
     const previousStudio = studio
     for (const subscription of subscriptions) subscription.dispose(); subscriptions = []
     studio = new OfficeStudio({ document: saved, currentUserId: 'reader' }); studio.createDocument(source('zoom-b'), false); studio.activateDocument(saved.id)
-    api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); variant.value = layout; dark.value = isDark; observe()
+    api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); variant.value = layout; dark.value = isDark; studio.toggleDarkMode(isDark); observe()
     await nextTick(); previousStudio.dispose()
   },
   switchUnit: id => { studio.activateDocument(id); api.value = new FDocument(studio, id); model.value = api.value.getModel(); observe() },
-  saveReopen: async () => { const saved = api.value.save(); for (const subscription of subscriptions) subscription.dispose(); subscriptions = []; const previousStudio = studio; studio = new OfficeStudio({ document: saved, currentUserId: 'reader' }); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); observe(); await nextTick(); previousStudio.dispose(); return saved },
+  saveReopen: async () => { const saved = api.value.save(); for (const subscription of subscriptions) subscription.dispose(); subscriptions = []; const previousStudio = studio; studio = new OfficeStudio({ document: saved, currentUserId: 'reader' }); studio.toggleDarkMode(dark.value); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); observe(); await nextTick(); previousStudio.dispose(); return saved },
   setZoom: ratio => api.value.setZoomRatio(ratio),
-  setDark: value => { dark.value = value },
+  setDark: value => { dark.value = value; studio.toggleDarkMode(value) },
   notices: () => [...notices],
   denyZoom: () => { cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.operation.set-zoom-ratio') event.cancel = true }) },
   permitZoom: () => { cancel?.dispose(); cancel = undefined },

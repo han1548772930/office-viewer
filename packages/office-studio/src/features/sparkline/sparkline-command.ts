@@ -5,10 +5,13 @@ import { cloneModel } from '../../domain/serialization.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
 import { assertSparklineGroupConsistency, normalizeSparklineSpec, planSparklineMutation, type SparklineMutationRequest } from './sparkline-model.ts'
 import { parseSparklineReference, sparklineCellAddress } from './sparkline-reference.ts'
-import { resolveSparklineSource } from './sparkline-source.ts'
+import { resolveSparklineSource, sparklineSourceReadAreas, type SparklineSourceWorkbook } from './sparkline-source.ts'
+import { createSparklineStudioSourceScope } from './sparkline-studio-source.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
+import { readSparklineDateAxis } from './sparkline-date-axis.ts'
 
 export const SET_SPARKLINES_COMMAND = 'sheet.command.set-sparklines'
+export const SET_SPARKLINES_ASYNC_COMMAND = 'sheet.command.set-sparklines-async'
 export interface SparklineMutationContext {
   host?: 'workbench'
   expectedRevision?: number
@@ -52,29 +55,43 @@ export function assertSparklineReadPermission(sheet: SpreadsheetSheet, addresses
   assertViewRange(sheet, addresses.map(address => targetRange(sheet, address)), userId)
 }
 
-function assertSourceRead(workbook: WorkbookModel, host: SpreadsheetSheet, spec: SparklineSpec, userId: string, retained: boolean): void {
-  const source = resolveSparklineSource(spec, host, workbook)
+/** Only the same existing data and native date source may retain a broken reference during a style edit. */
+export function sparklineSourceRetained(previous: SparklineSpec | undefined, next: SparklineSpec): boolean {
+  if (!previous || previous.sourceRange !== next.sourceRange || !equivalentModelData(previous.sourceReference, next.sourceReference)) return false
+  try {
+    const before = readSparklineDateAxis(previous), after = readSparklineDateAxis(next)
+    return before?.dateAxis === after?.dateAxis && before?.source === after?.source
+  } catch { return false }
+}
+
+function assertSourceRead(workbook: WorkbookModel, host: SpreadsheetSheet, spec: SparklineSpec, userId: string, retained: boolean,
+  scope?: SparklineSourceWorkbook<SpreadsheetSheet>): void {
+  const source = resolveSparklineSource(spec, host, scope ?? { ...workbook, formulaWorkbook: workbook,
+    canReadSource: (sheet, range) => canViewWorksheetProtection(sheet, userId) && canViewProtectedRanges(sheet, [range], userId) })
   // A broken retained reference may be repaired or deleted. New authoring must name a real source.
-  if (source.status !== 'resolved') {
-    if (retained) return
+  if (source.status !== 'resolved' && source.status !== 'calculated') {
+    if (retained && (source.status === 'broken' || source.status === 'unresolved')) return
     throw new Error('迷你图数据来源工作表或范围已不存在。')
   }
-  assertViewRange(source.sheet, [source.range], userId)
+  for (const area of sparklineSourceReadAreas(source)) assertViewRange(area.sheet, [area.range], userId)
 }
 
 export function assertSparklineMutationPermission(workbook: WorkbookModel, sheet: SpreadsheetSheet,
-  patches: Readonly<Record<string, SparklineSpec | null>>, userId: string): void {
-  const ranges = Object.keys(patches).map(address => targetRange(sheet, address))
-  assertViewRange(sheet, ranges, userId)
-  if (!canEditWorksheetProtection(sheet, userId) || !canEditProtectedRanges(sheet, ranges, userId)) throw new Error('没有编辑迷你图完整目标范围的权限。')
+  patches: Readonly<Record<string, SparklineSpec | null>>, userId: string, scope?: SparklineSourceWorkbook<SpreadsheetSheet>): void {
+  assertSparklineTargetPermission(sheet, patches, userId)
   for (const [address, spec] of Object.entries(patches)) {
     if (!spec) continue
     const range = targetRange(sheet, address), previous = sheet.cells[`${range.startRow}:${range.startCol}`]?.sparkline
-    if (previous) assertSourceRead(workbook, sheet, previous, userId, true)
-    const retained = spec.sourceReference !== undefined || spec.officeSource !== undefined
-      || previous !== undefined && previous.sourceRange === spec.sourceRange && equivalentModelData(previous.sourceReference, spec.sourceReference)
-    assertSourceRead(workbook, sheet, spec, userId, retained)
+    if (previous) assertSourceRead(workbook, sheet, previous, userId, true, scope)
+    const retained = sparklineSourceRetained(previous, spec)
+    assertSourceRead(workbook, sheet, spec, userId, retained, scope)
   }
+}
+
+export function assertSparklineTargetPermission(sheet: SpreadsheetSheet, patches: Readonly<Record<string, SparklineSpec | null>>, userId: string): void {
+  const ranges = Object.keys(patches).map(address => targetRange(sheet, address))
+  assertViewRange(sheet, ranges, userId)
+  if (!canEditWorksheetProtection(sheet, userId) || !canEditProtectedRanges(sheet, ranges, userId)) throw new Error('没有编辑迷你图完整目标范围的权限。')
 }
 
 export function applySparklinePatches(sheet: SpreadsheetSheet, patches: Readonly<Record<string, SparklineSpec | null>>): void {
@@ -90,8 +107,8 @@ export function applySparklinePatches(sheet: SpreadsheetSheet, patches: Readonly
   }
 }
 
-export function registerSparklineCommands(studio: OfficeStudio): void {
-  studio.registerCommand<SparklineCommandParams, boolean>(SET_SPARKLINES_COMMAND, input => {
+/** Shared candidate planner. Async callers defer expression reads to the strict preparation validator. */
+export function prepareSparklineMutation(studio: OfficeStudio, input: SparklineCommandParams, options: { deferSources?: boolean } = {}) {
     if (!input || typeof input !== 'object' || typeof input.unitId !== 'string' || !input.unitId
       || typeof input.sheetId !== 'string' || !input.sheetId || (input.request === undefined) === (input.patches === undefined)) {
       throw new TypeError('迷你图命令须指定工作簿、工作表及一种修改数据。')
@@ -113,19 +130,33 @@ export function registerSparklineCommands(studio: OfficeStudio): void {
         || workbook.activeSheetId !== input.sheetId)) throw new Error('迷你图工作台宿主已改变。')
     }
     assertCurrent()
+    const scope = createSparklineStudioSourceScope(studio, workbook, { ...options, assertCurrent })
     const patches = normalizeSparklinePatches(sheet, input.request === undefined ? input.patches!
-      : planSparklineMutation(sheet, input.request, { sheets: workbook.sheets, workbook }).patches)
-    assertSparklineMutationPermission(workbook, sheet, patches, userId)
+      : planSparklineMutation(sheet, input.request, { sheets: workbook.sheets, workbook: scope }).patches)
+    const assertTargetPermission = (candidate: WorkbookModel = workbook) => {
+      assertCurrent(); scope.assertCurrent?.()
+      const target = candidate.sheets.find(value => value.id === input.sheetId)
+      if (!target) throw new Error('迷你图目标工作表已关闭。')
+      assertSparklineTargetPermission(target, patches, userId)
+    }
+    assertTargetPermission()
+    return { workbook, sheet, patches, revision, generation, userId, scope, assertCurrent, assertTargetPermission }
+}
+
+export function registerSparklineCommands(studio: OfficeStudio): void {
+  studio.registerCommand<SparklineCommandParams, boolean>(SET_SPARKLINES_COMMAND, input => {
+    const { workbook, sheet, patches, revision, generation, userId, scope, assertCurrent } = prepareSparklineMutation(studio, input)
+    assertSparklineMutationPermission(workbook, sheet, patches, userId, scope)
     return studio.commitWorkbook(input.unitId, '编辑迷你图', candidate => {
       assertCurrent()
       const target = candidate.sheets.find(sheet => sheet.id === input.sheetId)!
-      assertSparklineMutationPermission(candidate, target, patches, userId)
+      assertSparklineMutationPermission(candidate, target, patches, userId, createSparklineStudioSourceScope(studio, candidate, { assertCurrent }))
       applySparklinePatches(target, patches)
       assertSparklineGroupConsistency(target)
     }, { expectedRevision: revision, expectedHistoryGeneration: generation, prepareView: candidate => {
       assertCurrent()
       const target = candidate.sheets.find(sheet => sheet.id === input.sheetId)!
-      assertSparklineMutationPermission(candidate, target, patches, userId)
+      assertSparklineMutationPermission(candidate, target, patches, userId, createSparklineStudioSourceScope(studio, candidate, { assertCurrent }))
       assertSparklineGroupConsistency(target)
     } })
   })

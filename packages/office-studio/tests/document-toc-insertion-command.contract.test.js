@@ -5,7 +5,7 @@ import { cloneDocument, collapsedSelection, createParagraph, createTable, runTex
 import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
 import { documentTocInsertionState, prepareDocumentTocInsertion } from '../src/features/document/toc/document-toc-command.ts'
 import { documentTocHeadingTarget, documentTocIdAtBlock } from '../src/features/document/toc/document-toc.ts'
-import { documentTextFieldRanges, setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
+import { documentTextFieldParagraphs, documentTextFieldRanges, setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
 import { documentContentControlCommandIsTextInput } from '../src/features/document/services/content-control-editing.ts'
 import { documentCommandFromRibbon } from '../src/components/document/document-ribbon.ts'
 
@@ -98,24 +98,41 @@ test.each([
   assert.deepEqual(model, before)
 })
 
-test.each(['modern', 'range', 'table', 'nested', 'existing-toc'])('insertion rejects the %s context using the same capability and command checks', kind => {
+test.each(['modern', 'range', 'existing-toc'])('insertion rejects the %s context using the same capability and command checks', kind => {
   const { model, context } = fixture()
   let selection = collapsedSelection({ blockId: 'body', offset: 2 })
   if (kind === 'modern') model.metadata = { documentFlavor: 2, documentFlavorContract: 'univer' }
   else if (kind === 'range') selection = { anchor: { blockId: 'body', offset: 0 }, focus: { blockId: 'body', offset: 2 } }
-  else if (kind === 'table') {
-    const table = createTable(1, 1), cell = table.rows[0].cells[0].blocks[0]
-    model.blocks.unshift({ ...createParagraph(), id: 'table', type: 'table', runs: [], metadata: { table } })
-    selection = collapsedSelection({ blockId: 'table', row: 0, col: 0, cellBlockId: cell.id, offset: 0 })
-  } else if (kind === 'nested') {
-    const child = { ...createParagraph('Nested'), id: 'nested' }
-    model.blocks.unshift({ ...createParagraph(), type: 'quote', children: [child] })
-    selection = collapsedSelection({ blockId: child.id, offset: 0 })
-  } else model.blocks[0].metadata.documentToc = { id: 'existing', role: 'entry', headingId: 'heading-first' }
+  else model.blocks[0].metadata.documentToc = { id: 'existing', role: 'entry', headingId: 'heading-first' }
   const before = cloneDocument(model)
   assert.equal(documentTocInsertionState(model, selection, context).available, false)
   assert.throws(() => executeDocumentCommand(model, selection, command(), context))
   assert.deepEqual(model, before)
+})
+
+test.each(['table', 'nested'])('insertion into a %s paragraph retains its owning container and outside content', kind => {
+  const { model, context } = fixture(), outside = cloneDocument(model).blocks
+  let selection, container
+  if (kind === 'table') {
+    const table = createTable(1, 1), cell = table.rows[0].cells[0].blocks[0]
+    model.blocks.unshift({ ...createParagraph(), id: 'table', type: 'table', runs: [], metadata: { table } })
+    selection = collapsedSelection({ blockId: 'table', row: 0, col: 0, cellBlockId: cell.id, offset: 0 })
+    container = table.rows[0].cells[0].blocks
+  } else {
+    const child = { ...createParagraph('Nested'), id: 'nested' }
+    container = [child]
+    model.blocks.unshift({ ...createParagraph(), id: 'quote', type: 'quote', children: container })
+    selection = collapsedSelection({ blockId: child.id, offset: 0 })
+  }
+  assert.equal(documentTocInsertionState(model, selection, context).available, true)
+  executeDocumentCommand(model, selection, command(), context)
+  const entries = documentTextFieldParagraphs(model).map(value => value.block).filter(block => documentTocIdAtBlock(block))
+  assert.deepEqual(entries.map(block => runText(block.runs)), ['First heading\t4', 'Second heading\t19'])
+  const current = kind === 'table' ? model.blocks[0].metadata.table.rows[0].cells[0].blocks : model.blocks[0].children
+  assert.ok(entries.every(entry => current.includes(entry)))
+  assert.deepEqual(model.blocks.slice(1), outside)
+  assert.equal(documentTextFieldRanges(model).filter(range => range.field.field === 'TOC').length, 1)
+  assert.equal(documentTextFieldRanges(model).filter(range => range.field.field === 'PAGEREF').length, 2)
 })
 
 test.each(['edit', 'view'])('insertion respects %s permissions on the target or copied source heading', action => {

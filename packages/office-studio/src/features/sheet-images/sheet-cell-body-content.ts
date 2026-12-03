@@ -6,7 +6,7 @@ export type SheetCellBodyAtom =
   | { kind: 'text'; text: string; start: number; end: number; textOffset: number }
   | { kind: 'image'; image: SheetCellImage; start: number; end: number; textOffset: number; width: number; height: number }
 export interface SheetCellBodyContent { stream: string; text: string; atoms: SheetCellBodyAtom[]; images: SheetCellImage[] }
-type CellBodySource = Pick<ExcelCellView, 'image' | 'metadata' | 'formula'>
+type CellBodySource = Pick<ExcelCellView, 'image' | 'metadata'> & { formula?: string | null }
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const cache = new WeakMap<object, { image: CellBodySource['image']; content: SheetCellBodyContent | undefined }>()
 

@@ -185,7 +185,7 @@ window.documentStoryFixture = {
     section.storyContent = { ...section.storyContent, header: content }
     replace(next, true)
   },
-  appearance: (isDark, layout) => { dark.value = isDark; variant.value = layout },
+  appearance: (isDark, layout) => { dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = layout },
   cancelEdits: value => { cancelEdits = value },
   cancelUndo: value => { cancelUndo = value },
   point: geometry,
@@ -196,7 +196,7 @@ window.documentStoryFixture = {
   show: value => { visible.value = value },
   saveReopen: () => {
     const saved = copy(documentApi.value.saveModel()), next = new OfficeStudio({ document: saved, currentUserId: 'local-user' })
-    stopWatching?.(); studio.dispose(); studio = next; studio.activateDocument(saved.id)
+    stopWatching?.(); studio.dispose(); studio = next; studio.toggleDarkMode(dark.value); studio.activateDocument(saved.id)
     documentApi.value = new FDocument(studio, saved.id); model.value = documentApi.value.getModel(); observe()
     return saved
   },

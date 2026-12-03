@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { applyStatisticalSettings, openStatisticalSettings } from './helpers/chart-statistical-settings'
 
 // P11 workbench drafts. No server, browser, screenshot or pixel check has run.
 async function insertRadar(page: Page, title: string, configured = false) {
@@ -31,8 +32,7 @@ async function snapshot(page: Page) {
 }
 
 async function openSettings(page: Page, title: string) {
-  await page.getByRole('button', { name: title, exact: true }).click({ position: { x: 24, y: 18 } })
-  const editor = page.getByRole('dialog', { name: '图表设置' })
+  const editor = await openStatisticalSettings(page, title)
   await expect(editor).toBeVisible()
   await editor.getByText('图型专属设置', { exact: true }).click()
   const section = editor.locator('.ant-collapse-item').filter({ has: page.getByText('图型专属设置', { exact: true }) }).last()
@@ -77,8 +77,7 @@ test('Radar defaults expose five labeled intervals and antd label edits preserve
   await toggle.click()
   await expect(section.getByRole('textbox', { name: '刻度数字格式', exact: true })).toHaveValue('0.0')
   expect((await snapshot(page)).contents).toBe(before.contents)
-  await editor.getByRole('button', { name: '应用', exact: true }).click()
-  await expect(editor).toBeHidden()
+  await applyStatisticalSettings(editor)
   const applied = await snapshot(page)
   expect(applied.revision).toBe(before.revision + 1)
   expect(applied.options.radar.axisLabel).toMatchObject({ visible: true, fontSize: 18, format: '0.0' })
@@ -114,8 +113,7 @@ test('Radar shape, fill and whole-label resets cancel without history and restor
   await expect(editor).toBeHidden()
   expect((await snapshot(page)).contents).toBe(before.contents)
   editor = await resetDraft()
-  await editor.getByRole('button', { name: '应用', exact: true }).click()
-  await expect(editor).toBeHidden()
+  await applyStatisticalSettings(editor)
   const reset = await snapshot(page)
   expect(reset.revision).toBe(before.revision + 1)
   expect(reset.options.radar?.shape).toBeUndefined()

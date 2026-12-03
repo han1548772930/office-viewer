@@ -7,7 +7,7 @@ import { encodeFormulaWorkbook, yieldFormulaHost } from '../../../compute/formul
 import { formulaWorkbookByteLength } from '../../../compute/formula-workbook-protocol.ts'
 import { decodeFormulaValues } from '../../../compute/formula-value-buffer.ts'
 import { estimatePivotMemory } from '../../../compute/pivot-tasks.ts'
-import type { PivotReportRequest, PivotReportTask } from '../../../compute/pivot-protocol.ts'
+import type { PivotReportRequest, PivotReportTask, PivotWireReport } from '../../../compute/pivot-protocol.ts'
 import { applyPivotCalculation, calculatePivotReport, type PivotCalculationResult } from './pivot-engine.ts'
 import { assertPivotReportEditPermission, assertPivotReportReadPermission } from './pivot-report-permissions.ts'
 import { synchronizeLinkedPivotChartReports } from './pivot-chart-report-lifecycle.ts'
@@ -63,8 +63,11 @@ function axis(value: unknown): value is PivotAxisOutputEntry {
     &&Array.isArray(value.labels)&&value.labels.every(scalar)&&scalarMap(value.fieldFilters)&&memberMap(value.fieldMembers)
     &&(value.fieldId===undefined||typeof value.fieldId==='string')&&(value.valueFieldId===undefined||typeof value.valueFieldId==='string')
 }
-function resultMetadata(value: unknown): value is Omit<PivotCalculationResult,'values'> {
-  return isRecord(value)&&integer(value.headerRows)&&isRecord(value.numberFormats)&&Object.values(value.numberFormats).every(item=>typeof item==='string')
+function resultMetadata(value: unknown): value is PivotWireReport {
+  return isRecord(value)&&typeof value.id==='string'&&!!value.id.trim()
+    &&(value.chartId===undefined||typeof value.chartId==='string'&&!!value.chartId.trim())
+    &&integer(value.revision)&&integer(value.rows)&&integer(value.columns)&&integer(value.start)
+    &&integer(value.headerRows)&&isRecord(value.numberFormats)&&Object.values(value.numberFormats).every(item=>typeof item==='string')
     &&isRecord(value.indentLevels)&&Object.values(value.indentLevels).every(item=>integer(item,255))
     &&Array.isArray(value.rowAxis)&&value.rowAxis.every(axis)&&Array.isArray(value.columnAxis)&&value.columnAxis.every(axis)
     &&isRecord(value.drillDownMap)&&Object.values(value.drillDownMap).every(entry=>isRecord(entry)&&typeof entry.valueFieldId==='string'
@@ -97,7 +100,12 @@ export async function prepareCandidatePivotReports(workbook:WorkbookModel,before
       return { request, report, result: calculatePivotReport(workbook, report, { maxOutputCells: 4096 }) }
     })
     check()
-    for (const item of prepared) applyPivotCalculation(workbook,item.report,item.result,item.request.chartId===undefined?'worksheet':'data-only')
+    for (const item of prepared) {
+      applyPivotCalculation(workbook,item.report,item.result,item.request.chartId===undefined?'worksheet':'data-only')
+      // The detached result can extend beyond the previous footprint. Validate
+      // its actual worksheet output before the candidate can be published.
+      if (item.request.chartId === undefined) assertPermission(item.report,item.request)
+    }
     synchronizeLinkedPivotChartReports(before,workbook); check()
     return {changed:true}
   }
@@ -152,7 +160,8 @@ export async function prepareCandidatePivotReports(workbook:WorkbookModel,before
   for(const item of prepared){const report=owners.find(owner=>owner.report.id===item.request.id&&owner.chartId===item.request.chartId)?.report
     if(!report||report.revision!==item.request.revision)throw new ComputeError('COMPUTE_STALE_RESULT','透视候选版本已更改')
     assertPermission(report,item.request)
-    applyPivotCalculation(workbook,report,item.result,item.request.chartId===undefined?'worksheet':'data-only')}
+    applyPivotCalculation(workbook,report,item.result,item.request.chartId===undefined?'worksheet':'data-only')
+    if (item.request.chartId === undefined) assertPermission(report,item.request)}
   synchronizeLinkedPivotChartReports(before,workbook)
   check()
   return {changed:true,metrics:{...result.metrics,totalMs:performance.now()-started}}

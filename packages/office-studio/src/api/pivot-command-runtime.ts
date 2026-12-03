@@ -1,4 +1,4 @@
-import { cloneModel } from '../domain/serialization.ts'
+import { cloneCommandPayload } from '../platform/commands/command-payload.ts'
 
 /** Abort signals are runtime owners, never snapshot or event payload data. */
 export function pivotCommandParts(value: unknown): { dto: unknown; signal?: AbortSignal } {
@@ -25,5 +25,5 @@ export function pivotCommandParts(value: unknown): { dto: unknown; signal?: Abor
 export function clonePivotCommandInput<T extends object>(value: T): T {
   const { dto, signal } = pivotCommandParts(value)
   if (!dto || typeof dto !== 'object' || Array.isArray(dto)) throw new TypeError('透视命令参数必须是对象。')
-  return { ...cloneModel(dto), ...(signal === undefined ? {} : { signal }) } as T
+  return { ...cloneCommandPayload(dto), ...(signal === undefined ? {} : { signal }) } as T
 }

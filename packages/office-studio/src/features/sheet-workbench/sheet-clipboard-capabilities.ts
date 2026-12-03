@@ -1,5 +1,6 @@
 import type { CellRange, SheetAutoFilter, SheetTableModel, SpreadsheetSheet } from '../../domain/model.ts'
-import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
+import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection,
+  type SheetWorksheetProtectionState } from '../sheet-protection/range-protection.ts'
 import { resolveSheetClipboardCommand } from './sheet-clipboard-command.ts'
 import { expandSheetClipboardRange, SHEET_CLIPBOARD_SYNC_CELL_BUDGET } from './sheet-clipboard-data.ts'
 import { sheetCommandRangesWithoutFilteredRows, sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
@@ -8,7 +9,7 @@ import type { SheetPasteMode } from './sheet-paste.ts'
 import type { SheetImageObjectClipboard } from '../sheet-images/sheet-image-object-clipboard.ts'
 
 /** Cells are deliberately absent: entry prediction does not normalize or clone the workbook. */
-export interface SheetClipboardCapabilitySheet extends Pick<SpreadsheetSheet, 'id' | 'worksheetProtection' | 'rangeProtectionRules' | 'rowCount' | 'columnCount'> {
+export interface SheetClipboardCapabilitySheet extends Pick<SpreadsheetSheet, 'id' | 'rangeProtectionRules' | 'rowCount' | 'columnCount'>, SheetWorksheetProtectionState {
   visible?: boolean
   mergedRanges?: CellRange[]
   filteredRows?: readonly number[]

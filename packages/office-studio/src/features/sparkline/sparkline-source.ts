@@ -1,26 +1,46 @@
-import type { CellRange, SheetTableModel, SparklineSpec } from '../../domain/model.ts'
+import type { CellRange, SheetTableModel, SparklineSpec, WorkbookModel } from '../../domain/model.ts'
 import type { SparklineBrokenSourceRange, SparklineSourceReference } from '../../domain/sparkline-source.ts'
 import { parseSparklineReference, shiftSparklineReference, sparklineCellAddress, type SparklineReference } from './sparkline-reference.ts'
 import { parseFormula } from '../formula/formula-parser.ts'
 import { resolveFormulaStructuredRange } from '../formula/formula-structured-references.ts'
+import type { FormulaValue } from '../formula/formula-types.ts'
+import { createSparklineExpressionResolver } from './sparkline-source-expression.ts'
+import { translateFormulaReferences } from '../formula/formula-references.ts'
+import type { FormulaCustomFunctionSnapshot } from '../formula/formula-custom-functions.ts'
 
 export interface SparklineSourceSheet { id: string; name: string }
+export interface SparklineSourceArea<S extends SparklineSourceSheet = SparklineSourceSheet> { sheet: S; range: CellRange; unitId?: string }
+export type SparklineExpressionSource<S extends SparklineSourceSheet> =
+  | { status: 'resolved'; sheet: S; range: CellRange; reference: SparklineReference; areas: SparklineSourceArea<S>[]; readRanges?: readonly SparklineSourceArea<S>[]; cellValues?: ReadonlyMap<string, FormulaValue> }
+  | { status: 'calculated'; values: readonly FormulaValue[]; rows: number; columns: number; areas: SparklineSourceArea<S>[]; readRanges?: readonly SparklineSourceArea<S>[] }
+export interface SparklineSourceExternalWorkbook<S extends SparklineSourceSheet> extends SparklineSourceWorkbook<S> { unitId: string; aliases?: readonly string[] }
 export interface SparklineSourceWorkbook<S extends SparklineSourceSheet = SparklineSourceSheet> {
   sheets: readonly S[]
   metadata?: Record<string, unknown>
   tables?: readonly SheetTableModel[]
+  formulaWorkbook?: WorkbookModel
+  customFunctions?: FormulaCustomFunctionSnapshot
+  userId?: string
+  externalWorkbooks?: readonly SparklineSourceExternalWorkbook<S>[]
+  expressionResolver?: (expression: string, sheet: S, address?: { row: number; column: number }) => SparklineExpressionSource<S> | undefined
+  canReadSource?: (sheet: S, range: CellRange, unitId?: string) => boolean
+  signal?: AbortSignal
+  assertCurrent?: () => void
+  memoryBudgetBytes?: number
 }
 export type SparklineSource =
   | { kind: 'a1'; text: string; reference: SparklineReference }
   | { kind: 'name'; text: string; name: string; sheetName?: string }
   | { kind: 'structured'; text: string; tableName?: string; specifier: string; sheetName?: undefined }
-  | { kind: 'external'; text: string; qualifier?: string; addressText?: string; unitId?: string; sheetName?: string }
-  | { kind: 'three-dimensional'; text: string; qualifier: string; addressText?: string }
+  | { kind: 'external'; text: string; qualifier?: string; addressText?: string; unitId?: string; sheetName?: string; name?: string }
+  | { kind: 'three-dimensional'; text: string; qualifier: string; addressText?: string; name?: string }
+  | { kind: 'expression'; text: string; formula: string }
   | { kind: 'broken'; text: string }
 export type SparklineSourceResolution<S extends SparklineSourceSheet = SparklineSourceSheet> =
-  | { status: 'resolved'; source: SparklineSource; sheet: S; range: CellRange; reference: SparklineReference; viaName?: string }
+  | { status: 'resolved'; source: SparklineSource; sheet: S; range: CellRange; reference: SparklineReference; viaName?: string; areas?: SparklineSourceArea<S>[]; readRanges?: readonly SparklineSourceArea<S>[]; cellValues?: ReadonlyMap<string, FormulaValue> }
+  | { status: 'calculated'; source: SparklineSource; values: readonly FormulaValue[]; rows: number; columns: number; areas: SparklineSourceArea<S>[]; readRanges?: readonly SparklineSourceArea<S>[]; viaName?: string }
   | { status: 'broken' | 'unresolved'; source: SparklineSource; reason: 'deleted-range' | 'deleted-sheet' | 'external-workbook' | 'three-dimensional'
-      | 'name-not-found' | 'name-ambiguous' | 'name-cycle' | 'name-definition-not-range' | 'table-not-found' | 'table-reference-invalid' }
+      | 'name-not-found' | 'name-ambiguous' | 'name-cycle' | 'name-definition-not-range' | 'table-not-found' | 'table-reference-invalid' | 'expression-not-range' }
 export interface SparklinePublicSourceRange {
   startRow: number
   endRow: number
@@ -95,6 +115,11 @@ export function parseSparklineSource(input: string): SparklineSource {
   }
   const text = input.trim().replace(/^=/, '').trim(), reference = parseSparklineReference(text)
   if (reference) return { kind: 'a1', text: input, reference }
+  try {
+    const node = parseFormula(text)
+    if (node.kind === 'structured') return { kind: 'structured', text: input, tableName: node.tableName, specifier: node.specifier }
+    if (!['literal', 'name', 'error', 'reference', 'range'].includes(node.kind)) return { kind: 'expression', text: input, formula: text }
+  } catch { /* External, 3D and broken references retain their separate lexical contracts. */ }
   const split = splitSource(text)
   if (!split) throw new TypeError('迷你图来源的工作表引号或范围结构无效。')
   if (split.broken) return { kind: 'broken', text: input }
@@ -106,22 +131,18 @@ export function parseSparklineSource(input: string): SparklineSource {
     if (qualifier.includes('[')) {
       if (!/\[[^\[\]]+\]/.test(qualifier) || /[\[\]]/.test(qualifier.replace(/\[[^\[\]]+\]/, ''))) throw new TypeError('迷你图外部来源的工作簿限定无效。')
       const bracket = /\[([^\[\]]+)\]/.exec(qualifier)!, sheetName = qualifier.slice(bracket.index + bracket[0].length)
-      return { kind: 'external', text: input, qualifier: split.qualifier, unitId: bracket[1], ...(sheetName ? { sheetName } : {}), ...(bodyReference ? { addressText: split.body } : {}) }
+      return { kind: 'external', text: input, qualifier: split.qualifier, unitId: bracket[1], ...(sheetName ? { sheetName } : {}), ...(bodyReference ? { addressText: split.body } : { name: split.body }) }
     }
     if (qualifier.includes(':')) {
       const sheets = qualifier.split(':')
       if (sheets.length !== 2 || sheets.some(sheet => !sheet || /[\[\]\\/?*]/.test(sheet))) throw new TypeError('迷你图三维来源的工作表边界无效。')
-      return { kind: 'three-dimensional', text: input, qualifier: split.qualifier, ...(bodyReference ? { addressText: split.body } : {}) }
+      return { kind: 'three-dimensional', text: input, qualifier: split.qualifier, ...(bodyReference ? { addressText: split.body } : { name: split.body }) }
     }
     if (/[\[\]:\\/?*]/.test(qualifier) || !bodyName) throw new TypeError('迷你图命名来源的工作表限定无效。')
     return { kind: 'name', text: input, name: split.body, sheetName: qualifier }
   }
   const externalName = /^\[([^\[\]]+)\]/.exec(text)
-  if (externalName && name(text.slice(externalName[0].length))) return { kind: 'external', text: input, unitId: externalName[1] }
-  try {
-    const node = parseFormula(text)
-    if (node.kind === 'structured') return { kind: 'structured', text: input, tableName: node.tableName, specifier: node.specifier }
-  } catch { /* Other admitted sources use their own lexical contracts below. */ }
+  if (externalName && name(text.slice(externalName[0].length))) return { kind: 'external', text: input, unitId: externalName[1], name: text.slice(externalName[0].length) }
   if (name(text)) return { kind: 'name', text: input, name: text }
   throw new TypeError('迷你图来源必须是有效范围、名称或保留的断开来源。')
 }
@@ -135,23 +156,30 @@ export function normalizeSparklineSourceText(input: string): string {
 export function parseSparklineSourceList(input: string): string[] {
   if (typeof input !== 'string') throw new TypeError('请填写迷你图数据来源。')
   const result: string[] = []
-  let quoted = false, brackets = 0, start = 0
+  let quoted = false, string = false, brackets = 0, parentheses = 0, braces = 0, start = 0
   for (let index = 0; index < input.length; index += 1) {
     const character = input[index]
-    if (character === "'") {
+    if (character === '"' && !quoted) {
+      if (string && input[index + 1] === '"') { index += 1; continue }
+      string = !string
+    } else if (character === "'" && !string) {
       if (quoted && input[index + 1] === "'") { index += 1; continue }
       quoted = !quoted
-    } else if (!quoted) {
+    } else if (!quoted && !string) {
       if (character === '[') brackets += 1
       else if (character === ']') { if (!brackets) throw new TypeError('迷你图外部来源的括号未匹配。'); brackets -= 1 }
-      else if (!brackets && (character === ',' || character === ';' || character === '\n' || character === '\r')) {
+      else if (!brackets && character === '(') parentheses += 1
+      else if (!brackets && character === ')') { if (!parentheses) throw new TypeError('迷你图来源的函数括号未匹配。'); parentheses -= 1 }
+      else if (!brackets && character === '{') braces += 1
+      else if (!brackets && character === '}') { if (!braces) throw new TypeError('迷你图来源的数组括号未匹配。'); braces -= 1 }
+      else if (!brackets && !parentheses && !braces && (character === ',' || character === ';' || character === '\n' || character === '\r')) {
         const item = input.slice(start, index).trim()
         if (item) result.push(normalizeSparklineSourceText(item))
         start = index + 1
       }
     }
   }
-  if (quoted || brackets) throw new TypeError('迷你图来源的引号或括号未闭合。')
+  if (quoted || string || brackets || parentheses || braces) throw new TypeError('迷你图来源的引号或括号未闭合。')
   const last = input.slice(start).trim()
   if (last) result.push(normalizeSparklineSourceText(last))
   if (!result.length) throw new TypeError('请填写迷你图数据来源。')
@@ -163,7 +191,38 @@ function findSheet<S extends SparklineSourceSheet>(sheets: readonly S[], identit
 function resolve<S extends SparklineSourceSheet>(source: SparklineSource, host: S, workbook: SparklineSourceWorkbook<S>, visited: Set<string>,
   cell?: { row: number; column: number }): SparklineSourceResolution<S> {
   if (source.kind === 'broken') return { status: 'broken', source, reason: 'deleted-range' }
-  if (source.kind === 'external' || source.kind === 'three-dimensional') return { status: 'unresolved', source, reason: source.kind === 'external' ? 'external-workbook' : 'three-dimensional' }
+  if (source.kind === 'external') {
+    const matches = workbook.externalWorkbooks?.filter(book => [book.unitId, ...(book.aliases ?? [])].some(identity => identity.toLocaleLowerCase() === source.unitId?.toLocaleLowerCase())) ?? []
+    if (matches.length !== 1 || visited.size >= 32) return { status: 'unresolved', source, reason: 'external-workbook' }
+    const book = matches[0]!, sheet = source.sheetName ? findSheet(book.sheets, source.sheetName) : book.sheets[0]
+    if (!sheet) return { status: 'broken', source, reason: 'deleted-sheet' }
+    const identity = `external:${book.unitId}:${source.text}`
+    if (visited.has(identity)) return { status: 'unresolved', source, reason: 'name-cycle' }
+    visited.add(identity)
+    const result = resolve(parseSparklineSource(source.addressText ?? source.name!), sheet, book, visited, cell)
+    if (result.status === 'resolved' || result.status === 'calculated') return { ...result, source,
+      areas: sparklineResolvedAreas(result).map(area => ({ ...area, unitId: area.unitId ?? book.unitId })),
+      readRanges: sparklineSourceReadAreas(result).map(area => ({ ...area, unitId: area.unitId ?? book.unitId })) }
+    return { ...result, source }
+  }
+  if (source.kind === 'three-dimensional') {
+    const endpoints = unquote(source.qualifier)!.split(':'), first = findSheet(workbook.sheets, endpoints[0]!), last = findSheet(workbook.sheets, endpoints[1]!)
+    if (!first || !last) return { status: 'broken', source, reason: 'deleted-sheet' }
+    const firstIndex = workbook.sheets.indexOf(first), lastIndex = workbook.sheets.indexOf(last), areas: SparklineSourceArea<S>[] = [], readRanges: SparklineSourceArea<S>[] = []
+    let reference: SparklineReference | undefined
+    for (let index = Math.min(firstIndex, lastIndex); index <= Math.max(firstIndex, lastIndex); index++) {
+      const sheet = workbook.sheets[index]!, result = resolve(parseSparklineSource(source.addressText ?? source.name!), sheet, workbook, new Set(visited), cell)
+      if (result.status !== 'resolved') return { status: 'unresolved', source, reason: 'three-dimensional' }
+      reference ??= result.reference; areas.push(...sparklineResolvedAreas(result)); readRanges.push(...sparklineSourceReadAreas(result))
+    }
+    return { status: 'resolved', source, sheet: areas[0]!.sheet, range: areas[0]!.range, reference: reference!, areas, readRanges }
+  }
+  if (source.kind === 'expression') {
+    const authority = workbook.formulaWorkbook ?? ('kind' in workbook && workbook.kind === 'workbook' ? workbook as unknown as WorkbookModel : undefined)
+    const evaluator = workbook.expressionResolver ?? (authority ? createSparklineExpressionResolver(authority, workbook) : undefined)
+    const result = evaluator?.(source.formula, host, cell)
+    return result ? { ...result, source } : { status: 'unresolved', source, reason: 'expression-not-range' }
+  }
   if (source.kind === 'structured') {
     const table = source.tableName ? workbook.tables?.find(table => table.name.toLowerCase() === source.tableName!.toLowerCase())
       : cell ? workbook.tables?.find(table => table.sheetId === host.id && cell.row >= table.range.startRow && cell.row <= table.range.endRow
@@ -194,7 +253,14 @@ function resolve<S extends SparklineSourceSheet>(source: SparklineSource, host: 
   let target: SparklineSource
   try { target = parseSparklineSource(definition.refersTo) } catch { return { status: 'unresolved', source, reason: 'name-definition-not-range' } }
   const result = resolve(target, sheet, workbook, visited, cell)
-  return result.status === 'resolved' ? { ...result, source, viaName: source.name } : { ...result, source }
+  return result.status === 'resolved' || result.status === 'calculated' ? { ...result, source, viaName: source.name } : { ...result, source }
+}
+
+export function sparklineResolvedAreas<S extends SparklineSourceSheet>(source: SparklineSourceResolution<S>): SparklineSourceArea<S>[] {
+  return source.status === 'resolved' ? source.areas ?? [{ sheet: source.sheet, range: source.range }] : source.status === 'calculated' ? source.areas : []
+}
+export function sparklineSourceReadAreas<S extends SparklineSourceSheet>(source: SparklineSourceResolution<S>): readonly SparklineSourceArea<S>[] {
+  return source.status === 'resolved' || source.status === 'calculated' ? source.readRanges ?? sparklineResolvedAreas(source) : []
 }
 
 /** One source resolver serves Canvas, Facade, source-change events and permission footprints. */
@@ -213,18 +279,19 @@ export function sparklineSourceToPublicRange<S extends SparklineSourceSheet>(inp
   const retained = typeof input === 'string' ? undefined : normalizeSparklineSourceReference(input.sourceReference)
   let range: Omit<SparklinePublicSourceRange, 'officeStudioSourceReference' | 'officeStudioSourceMetadata'>
   if (retained) range = { ...retained.invalidRange }
-  else if (resolved.status === 'resolved') range = { startRow: resolved.range.startRow, endRow: resolved.range.endRow,
-    startColumn: resolved.range.startCol, endColumn: resolved.range.endCol,
-    ...(resolved.sheet.id === host.id && resolved.source.kind === 'a1' && resolved.source.reference.sheetName === undefined ? {} : { sheetId: resolved.sheet.id }) }
-  else if (resolved.source.kind === 'a1') range = { startRow: resolved.source.reference.range.startRow, endRow: resolved.source.reference.range.endRow,
-    startColumn: resolved.source.reference.range.startCol, endColumn: resolved.source.reference.range.endCol,
-    ...(resolved.source.reference.sheetName === undefined ? {} : { sheetId: resolved.source.reference.sheetName }) }
   else if ((resolved.source.kind === 'external' || resolved.source.kind === 'three-dimensional') && resolved.source.addressText) {
     const reference = parseSparklineReference(resolved.source.addressText)!
     range = { startRow: reference.range.startRow, endRow: reference.range.endRow, startColumn: reference.range.startCol, endColumn: reference.range.endCol,
       ...(resolved.source.kind === 'external' ? { ...(resolved.source.unitId ? { unitId: resolved.source.unitId } : {}), ...(resolved.source.sheetName ? { sheetId: resolved.source.sheetName } : {}) }
         : { sheetId: unquote(resolved.source.qualifier) }) }
   }
+  else if (resolved.status === 'resolved') range = { startRow: resolved.range.startRow, endRow: resolved.range.endRow,
+    startColumn: resolved.range.startCol, endColumn: resolved.range.endCol,
+    ...(resolved.source.kind === 'external' ? { unitId: resolved.source.unitId, sheetId: resolved.source.sheetName ?? resolved.sheet.id }
+      : resolved.sheet.id === host.id && resolved.source.kind === 'a1' && resolved.source.reference.sheetName === undefined ? {} : { sheetId: resolved.sheet.id }) }
+  else if (resolved.source.kind === 'a1') range = { startRow: resolved.source.reference.range.startRow, endRow: resolved.source.reference.range.endRow,
+    startColumn: resolved.source.reference.range.startCol, endColumn: resolved.source.reference.range.endCol,
+    ...(resolved.source.reference.sheetName === undefined ? {} : { sheetId: resolved.source.reference.sheetName }) }
   else range = { startRow: -9999, endRow: -9999, startColumn: -9999, endColumn: -9999, rangeType: 0 }
   return { ...range, officeStudioSourceReference: text, ...(retained ? { officeStudioSourceMetadata: retained } : {}) }
 }
@@ -234,6 +301,7 @@ export function shiftSparklineSource(input: string, rowDelta: number, columnDelt
   if (!Number.isSafeInteger(rowDelta) || !Number.isSafeInteger(columnDelta)) throw new TypeError('迷你图移动距离无效。')
   const source = parseSparklineSource(input)
   if (source.kind === 'a1') return shiftSparklineReference(input, rowDelta, columnDelta)
+  if (source.kind === 'expression') return translateFormulaReferences(source.text, rowDelta, columnDelta)
   if ((source.kind === 'external' || source.kind === 'three-dimensional') && source.addressText && source.qualifier) {
     return `${source.qualifier}!${shiftSparklineReference(source.addressText, rowDelta, columnDelta)}`
   }

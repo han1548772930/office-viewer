@@ -76,12 +76,13 @@ test('whole-cell script changes preserve values, formulas, points and unknown ri
   }
   assert.deepEqual([sheet.cells['0:0'].value, sheet.cells['1:0'].value, sheet.cells['1:0'].formula], before)
   assert.deepEqual([0, 1].map(row => sheet.cells[`${row}:0`].style.font.size), [18, 18])
-  assert.deepEqual([view.cells.A1.fontScript, view.cells.A2.fontScript], ['baseline', 'baseline'])
+  assert.deepEqual([view.cells.A1.fontScript, view.cells.A2.fontScript], [undefined, undefined])
+  assert.deepEqual([view.cells.A1, view.cells.A2].map(cell => sheetCellFontValues(cell, 'script')), [['baseline'], ['baseline']])
   assert.equal(sheet.cells['0:0'].richText[0].id, 'run'); assert.deepEqual(sheet.cells['0:0'].richText[0].vendor, { retained: true })
   assert.equal(sheet.cells['0:0'].richText[0].font.script, undefined)
   assert.equal(sheet.cells['2:0'].style.font.script, undefined)
   const reopened = applyExcelWorkbookView(workbook, { ...toExcelWorkbookView(workbook), sheets: [view] })
-  assert.equal(reopened.sheets[0].cells['1:0'].style.font.script, 'baseline')
+  assert.equal(reopened.sheets[0].cells['1:0'].style.font.script, undefined)
   assert.equal(reopened.sheets[0].cells['1:0'].formula, '=1+1')
 })
 

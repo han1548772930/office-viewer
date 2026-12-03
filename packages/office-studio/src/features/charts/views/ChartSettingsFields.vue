@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, useId, watch } from 'vue'
-import { Alert, Collapse, CollapsePanel, FormItem, Input, Select } from 'antdv-next'
+import { Alert, Collapse, CollapsePanel, ConfigProvider, FormItem, Input, Select } from 'antdv-next'
 import type { ChartConfig, ChartData } from '../chart-engine'
 import { chartDataHint, chartTypeSelectOptions, isChartType, resolveChartType, supportsChartErrorDirection, supportsChartStatistics } from '../chart-catalog'
 import { chartAxisControls, chartAxisPointerControls, chartCommonControls, chartDateAxisControls, chartFontControls, chartLegendFont, chartLineControls, chartSeriesControls, chartTitleFontControls, optionGroup } from '../chart-settings-controls'
@@ -37,8 +37,9 @@ import ChartStatisticsSettings from './ChartStatisticsSettings.vue'
 import ChartCollectionSettings from './ChartCollectionSettings.vue'
 import { chartEditPanelCapabilities, type ChartEditPanelNavigation, type ChartEditPanelTab } from '../chart-edit-panel-route'
 import { chartXAxisSelection } from '../chart-x-axis.ts'
+import { chartSettingsPopupConfig, chartSettingsPopupContainer } from './chart-settings-popup-container'
 
-const props = defineProps<{ draft: ChartSettingsDraft; sheets?: ChartSettingsSourceSheet[]; hostSheetId?: string; data?: ChartData; projection?: ChartSettingsProjection; date1904?: boolean; lockedSource?: boolean; active?: boolean; sessionKey?: number | string; panelTab?: ChartEditPanelTab; navigation?: ChartEditPanelNavigation; navigationKey?: number; navigationReady?: boolean; navigationCurrent?: () => boolean; disabled?: boolean }>()
+const props = withDefaults(defineProps<{ draft: ChartSettingsDraft; sheets?: ChartSettingsSourceSheet[]; hostSheetId?: string; data?: ChartData; projection?: ChartSettingsProjection; date1904?: boolean; lockedSource?: boolean; active?: boolean; sessionKey?: number | string; panelTab?: ChartEditPanelTab; navigation?: ChartEditPanelNavigation; navigationKey?: number; navigationReady?: boolean; navigationCurrent?: () => boolean; disabled?: boolean }>(), { active: true })
 const emit = defineEmits<{ 'update:draft': [value: ChartSettingsDraft]; 'resource-loading': [value: boolean] }>()
 const fieldId = `chart-settings-${useId()}`
 const config = computed(() => props.draft.config), descriptor = computed(() => resolveChartType(config.value.type))
@@ -223,6 +224,7 @@ function chartType(value: unknown): void { if (isChartType(value)) change(conver
 </script>
 
 <template>
+  <ConfigProvider :get-popup-container="chartSettingsPopupContainer" :select="chartSettingsPopupConfig" :color-picker="chartSettingsPopupConfig" :theme="{ token: { motion: false } }" popup-overflow="viewport">
   <div ref="root" class="chart-settings-fields" :data-chart-route-tab="panelTab" :data-chart-route-section="navigation?.route.section" @compositionstart.capture="compositionStart" @compositionend.capture="composing = false">
     <FormItem label="图表类型" :html-for="`${fieldId}-type`"><Select :id="`${fieldId}-type`" :value="descriptor.value" :options="typeOptions" show-search option-filter-prop="label" aria-label="图表类型" :disabled="disabled" @update:value="chartType" /></FormItem>
     <Alert type="info" :message="chartDataHint(config.type)" show-icon />
@@ -294,6 +296,7 @@ function chartType(value: unknown): void { if (isChartType(value)) change(conver
       <CollapsePanel v-if="visiblePanel('collections')" key="collections" header="配色与项目设置"><ChartCollectionSettings :config="config" :series-fields="seriesFields" :categories="pointCategories" :disabled="disabled" @update:config="change" /></CollapsePanel>
     </Collapse>
   </div>
+  </ConfigProvider>
 </template>
 
 <style scoped>

@@ -76,5 +76,5 @@ export async function applyPanelSlicerConnections(snapshot: SlicerConnectionsPan
   const { owner } = snapshot
   if (!canConfigurePanelSlicer(owner.host, owner.target, snapshot.slicerId)) return false
   return owner.execute({ id: 'sheet.command.set-slicer-connections', input: { ...slicerPanelOwnerContext(owner), unitId: owner.unitId,
-    hostSheetId: owner.sheetId, slicerId: snapshot.slicerId, connections: selectedSlicerConnections(snapshot.options, selectedKeys) } }, current)
+    hostSheetId: owner.sheetId, slicerId: snapshot.slicerId, connections: selectedSlicerConnections(snapshot.options, selectedKeys) } }, isCurrent)
 }

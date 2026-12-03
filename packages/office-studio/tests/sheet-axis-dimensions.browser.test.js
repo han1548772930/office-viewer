@@ -32,7 +32,7 @@ const current = () => standalone ? base : studio.editor.workbook.model
 window.axisFixture = {
   snapshot: () => copy(current()), selection: () => copy(studio.getSelection()),
   history: () => { const value = studio.editor.history.units[studio.activeWorkbookId]; return { undo: value?.undo.length ?? 0, emits: emitted.length } },
-  appearance: (value, layout) => { dark.value = value; variant.value = layout },
+  appearance: (value, layout) => { dark.value = value; studio.toggleDarkMode(value); variant.value = layout },
   height: row => sheetRowHeight(current().sheets[0], row), width: column => sheetColumnWidth(current().sheets[0], column),
   automatic: row => sheetRowIsAutoHeight(current().sheets[0], row),
   save: () => JSON.stringify(current()), reopen: value => api.createWorkbook({ ...JSON.parse(value), id: 'axis-reopened' }).save(),

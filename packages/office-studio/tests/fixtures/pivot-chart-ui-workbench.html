@@ -13,6 +13,7 @@ import { pivotChartUIIds as ids, pivotChartUIRange as sourceRange, pivotChartUIW
 
 // Deferred real Ant/Canvas/Facade/history fixture. Delays always release into the real API.
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })
+watch([dark, slot], ([isDark, studio]) => studio?.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
 const commands = [], notices = [], pendingMembers = [], pendingMutations = []
 const originals = { members: FSheetPivotChart.prototype.getFieldItems, configure: FSheetPivotChart.prototype.configure,
   refresh: FSheetPivotChart.prototype.refresh, remove: FSheetPivotChart.prototype.remove, insert: FWorksheet.prototype.insertPivotChart }

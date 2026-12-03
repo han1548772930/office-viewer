@@ -80,7 +80,9 @@ export function documentHostContentGeometry(model: DocumentModel, host: Document
     const destination = settings.position === 'sectEnd'
       ? ids.slice(ids.indexOf(sectionId)).find(id => !documentSectionSuppressesEndnotes(model, id)) ?? ids.at(-1)!
       : ids.at(-1)!
-    return { sectionId: destination, width: bodyWidth(model, destination) }
+    // Fixed Univer endnote-layout.ts lays out both note bodies and decorations
+    // in one column spanning the destination page's content width.
+    return { sectionId: destination, width: contentWidth(model, destination) }
   }))
 }
 

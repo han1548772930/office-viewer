@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from '@playwright/test'
+import { chartSelectDropdown, chooseChartValue, openRenderedChartSettings } from './helpers/chart-statistical-settings'
 
 // P17/P19 workbench drafts. No server, browser, screenshot or pixel check has run.
 async function applyAndClose(editor: Locator) {
@@ -35,33 +36,27 @@ test('Pareto hollow markers and combined label masks apply atomically and surviv
         ? [{ x1: command.x1, x2: command.x2, y1: command.y1, y2: command.y2 }] : []) }
   })
   const before = await snapshot()
-  await hitbox.click()
-  const editor = page.getByRole('dialog', { name: '图表设置' })
+  const editor = await openRenderedChartSettings(page, hitbox)
   await editor.getByText('图型专属设置', { exact: true }).click()
   await editor.getByText('帕累托柱形样式', { exact: true }).click()
-  const bar = editor.locator('.chart-pareto-settings > .ant-collapse-item').filter({ has: page.getByText('帕累托柱形样式', { exact: true }) })
-  const choose = async (control: ReturnType<typeof page.getByLabel>, title: string) => {
-    await control.click()
-    await page.locator('.ant-select-dropdown:visible').getByText(title, { exact: true }).last().click()
-    await control.press('Escape')
-  }
+  const bar = editor.locator('[data-chart-pareto-group="barStyle"]')
   const combined = async (panel: typeof bar) => {
-    const control = panel.getByLabel('标签内容', { exact: true })
+    const control = panel.getByRole('combobox', { name: '标签内容', exact: true })
     await control.click()
-    const dropdown = page.locator('.ant-select-dropdown:visible')
-    await dropdown.getByText('数值', { exact: true }).last().click()
-    for (const title of ['系列', '分类', '百分比']) await dropdown.getByText(title, { exact: true }).last().click()
+    const dropdown = await chartSelectDropdown(page, control)
+    await dropdown.getByText('数值', { exact: true }).click()
+    for (const title of ['系列', '分类', '百分比']) await dropdown.getByText(title, { exact: true }).click()
     await control.press('Escape')
   }
   await combined(bar)
-  await choose(bar.getByLabel('标签位置', { exact: true }), '内部基线')
+  await chooseChartValue(page, bar, '标签位置', '内部基线')
   await editor.getByText('帕累托累计线样式', { exact: true }).click()
-  const line = editor.locator('.chart-pareto-settings > .ant-collapse-item').filter({ has: page.getByText('帕累托累计线样式', { exact: true }) })
+  const line = editor.locator('[data-chart-pareto-group="cumulativeLineStyle"]')
   await line.getByRole('switch', { name: '显示数据标签', exact: true }).click()
   await combined(line)
-  await choose(line.getByLabel('累计线标记形状', { exact: true }), '空心圆角矩形')
-  await choose(line.getByLabel('选择帕累托累计线数据项目', { exact: true }), '2 · B')
-  await choose(line.getByLabel('累计线项目标记形状', { exact: true }), '空心图钉')
+  await chooseChartValue(page, line, '累计线标记形状', '空心圆角矩形')
+  await chooseChartValue(page, line, '选择帕累托累计线数据项目', '2 · B')
+  await chooseChartValue(page, line, '累计线项目标记形状', '空心图钉')
   expect((await snapshot()).contents).toBe(before.contents)
   await applyAndClose(editor)
   await expect.poll(async () => (await snapshot()).revision).toBe(before.revision + 1)
@@ -124,8 +119,7 @@ test('Pareto bar, cumulative-line and materialized-point settings publish one is
   })
   const before = await snapshot(), version = Number(await hitbox.getAttribute('data-source-version'))
   expect(before.categories).toEqual(['B', 'A'])
-  await hitbox.click()
-  const editor = page.getByRole('dialog', { name: '图表设置' })
+  const editor = await openRenderedChartSettings(page, hitbox)
   await editor.getByText('图型专属设置', { exact: true }).click()
   await editor.getByText('帕累托柱形样式', { exact: true }).click()
   const opacity = editor.getByRole('spinbutton', { name: '柱形不透明度', exact: true })
@@ -148,13 +142,11 @@ test('Pareto bar, cumulative-line and materialized-point settings publish one is
   await size.fill('11')
   await size.press('Tab')
   await editor.getByRole('switch', { name: '保留零权重分类', exact: true }).click()
-  await editor.getByLabel('选择帕累托累计线数据项目', { exact: true }).click()
-  await page.getByText('2 · A', { exact: true }).last().click()
+  await chooseChartValue(page, editor, '选择帕累托累计线数据项目', '2 · A')
   const pointSize = editor.getByRole('spinbutton', { name: '累计线项目标记大小', exact: true })
   await pointSize.fill('13')
   await pointSize.press('Tab')
-  await editor.getByLabel('累计线项目标记形状', { exact: true }).click()
-  await page.getByText('菱形', { exact: true }).last().click()
+  await chooseChartValue(page, editor, '累计线项目标记形状', '菱形')
   const pointBorder = editor.getByRole('spinbutton', { name: '累计线项目边框线宽', exact: true })
   await pointBorder.fill('0')
   await pointBorder.press('Tab')
@@ -220,8 +212,7 @@ test('Pareto reset buttons clear complete dedicated styles while cancel and undo
     return { contents: JSON.stringify(workbook.save()), options: chart.getOptions(), layout: chart.getLayout(), paint: chart.getRenderCommands() }
   })
   async function open() {
-    await hitbox.click()
-    const editor = page.getByRole('dialog', { name: '图表设置' })
+    const editor = await openRenderedChartSettings(page, hitbox)
     await editor.getByText('图型专属设置', { exact: true }).click()
     await editor.getByText('帕累托柱形样式', { exact: true }).click()
     await editor.getByText('帕累托累计线样式', { exact: true }).click()

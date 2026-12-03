@@ -1,11 +1,13 @@
 ﻿import type { CellRange, SparklineSpec } from '../../domain/model.ts'
-import { normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
-import { sheetAxisSpanAt } from '../../domain/sheet-axis.ts'
+import type { SheetTableModel, WorkbookModel } from '../../domain/model.ts'
 import type { ExcelCellView, ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import type { DrawCommand, RenderRect } from '../../rendering/contracts.ts'
 import { resolveSparklineSettings, type ResolvedSparklineSettings, type SparklinePointName } from './sparkline-model.ts'
-import { parseSparklineReference, sparklineCellAddress } from './sparkline-reference.ts'
-import { resolveSparklineSource } from './sparkline-source.ts'
+import { parseSparklineReference } from './sparkline-reference.ts'
+import { readSparklineSeries } from './sparkline-read-series.ts'
+import type { SparklineExternalWorkbook, SparklinePreparedSamples } from './sparkline-compute-types.ts'
+import type { SparklineSourceArea } from './sparkline-source.ts'
+import type { FormulaCustomFunctionSnapshot } from '../formula/formula-custom-functions.ts'
 
 interface SparklineRange { startRow: number; endRow: number; startColumn: number; endColumn: number }
 interface SparklinePoint { x: number; y: number; value: number; sourceIndex: number }
@@ -15,10 +17,22 @@ export interface SparklineRenderContext {
   sheets?: readonly ExcelSheetView[]
   /** Existing workbook name definitions; no second name or formula engine is maintained here. */
   metadata?: Record<string, unknown>
+  tables?: readonly SheetTableModel[]
+  formulaWorkbook?: WorkbookModel
+  customFunctions?: FormulaCustomFunctionSnapshot
+  userId?: string
+  externalWorkbooks?: readonly SparklineExternalWorkbook[]
+  preparedSamples?: ReadonlyMap<SparklineSpec, SparklinePreparedSamples>
+  preparedGroups?: ReadonlyMap<string, SparklineExtrema>
+  suppressUnprepared?: boolean
+  suppressUnpreparedHeavy?: boolean
+  seriesCache?: Map<SparklineSpec, SparklinePreparedSamples>
   /** Frame-scoped caches: rebuilding the scene or changing source permissions requires a fresh context. */
   groupCache?: Map<string, SparklineExtrema>
   sampleCache?: Map<SparklineSpec, SparklineSample[]>
-  canReadSource?: (sheet: ExcelSheetView, range: CellRange) => boolean
+  /** Optional only for a context created for this frame; never reuse after ACL or model changes. */
+  sourceReadCache?: Map<readonly SparklineSourceArea<ExcelSheetView>[], boolean>
+  canReadSource?: (sheet: ExcelSheetView, range: CellRange, unitId?: string) => boolean
 }
 
 export function parseSparklineRange(sourceRange: string): SparklineRange | undefined {
@@ -28,44 +42,9 @@ export function parseSparklineRange(sourceRange: string): SparklineRange | undef
 }
 
 function missing(mode: 'gap' | 'zero' | 'connect'): SparklineSample { return mode === 'zero' ? 0 : mode }
-function readSample(cell: ExcelCellView | undefined, settings: ResolvedSparklineSettings): SparklineSample {
-  if (!cell) return missing(settings.emptyCells)
-  const type = normalizeSheetCellValueType(cell.formula ? cell.cachedDataType : cell.dataType)
-  const cached = cell.formula && (cell.rawValue === undefined || cell.rawValue === null) ? cell.cachedValue : undefined
-  const value = cached !== undefined ? cached : cell.rawValue !== undefined ? cell.rawValue : cell.value === '' ? null : cell.value
-  if (value === null || value === undefined || type === 'blank') return missing(settings.emptyCells)
-  if (type === 'text' || type === 'error') return missing(settings.nonNumericCells)
-  if (typeof value === 'boolean') return value ? 1 : 0
-  if (type === 'boolean') return /^(true|1)$/i.test(String(value)) ? 1 : /^(false|0)$/i.test(String(value)) ? 0 : missing(settings.nonNumericCells)
-  if (typeof value === 'number') return Number.isFinite(value) ? value : missing(settings.nonNumericCells)
-  if (type === 'number' && typeof value === 'string' && value.trim()) {
-    const number = Number(value)
-    return Number.isFinite(number) ? number : missing(settings.nonNumericCells)
-  }
-  return missing(settings.nonNumericCells)
-}
-function hiddenSource(sheet: ExcelSheetView, row: number, column: number): boolean {
-  return sheet.hiddenRows?.includes(row) === true || sheet.outlineHiddenRows?.includes(row) === true || sheet.filteredRows?.includes(row) === true
-    || sheet.hiddenColumns?.includes(column) === true || sheet.outlineHiddenColumns?.includes(column) === true
-    || sheetAxisSpanAt(sheet.rowHiddenSpans, row)?.value === true || sheetAxisSpanAt(sheet.columnHiddenSpans, column)?.value === true
-    || sheetAxisSpanAt(sheet.outlineHiddenRowSpans, row)?.value === true || sheetAxisSpanAt(sheet.outlineHiddenColumnSpans, column)?.value === true
-}
 
 export function readSparklineSamples(spec: SparklineSpec, sheet: ExcelSheetView, context: SparklineRenderContext = {}): SparklineSample[] {
-  const resolved = resolveSparklineSource(spec, sheet, { sheets: context.sheets ?? [sheet], metadata: context.metadata })
-  if (resolved.status !== 'resolved' || context.canReadSource?.(resolved.sheet, resolved.range) === false) return []
-  const source = resolved.sheet, range = resolved.range
-  const cached = context.sampleCache?.get(spec)
-  if (cached) return cached
-  const settings = resolveSparklineSettings(spec), values: SparklineSample[] = []
-  for (let row = range.startRow; row <= range.endRow; row += 1) {
-    for (let column = range.startCol; column <= range.endCol; column += 1) {
-      if (!settings.containHiddenCells && hiddenSource(source, row, column)) continue
-      values.push(readSample(source.cells[sparklineCellAddress(row, column)], settings))
-    }
-  }
-  context.sampleCache?.set(spec, values)
-  return values
+  return readSparklineSeries(spec, sheet, context)?.samples ?? []
 }
 
 /** Compatibility read exposes missing points as null; the renderer keeps gap and connect distinct. */
@@ -83,15 +62,15 @@ function extrema(values: readonly SparklineSample[], winloss: boolean): Sparklin
 function groupExtrema(spec: SparklineSpec, sheet: ExcelSheetView, context: SparklineRenderContext): SparklineExtrema | undefined {
   if (!spec.groupId) return undefined
   const members = Object.values(sheet.cells).flatMap(cell => cell.sparkline && cell.sparkline.groupId === spec.groupId ? [cell.sparkline] : [])
-  const permissionMask = members.map(member => {
-    const resolved = resolveSparklineSource(member, sheet, { sheets: context.sheets ?? [sheet], metadata: context.metadata })
-    return resolved.status === 'resolved' && context.canReadSource?.(resolved.sheet, resolved.range) !== false ? '1' : '0'
-  }).join('')
+  const data = members.map(member => readSparklineSeries(member, sheet, context))
+  const permissionMask = data.map(value => value ? '1' : '0').join('')
   const key = `${sheet.id}:${spec.groupId}:${permissionMask}`, cached = context.groupCache?.get(key)
   if (cached) return cached
+  const prepared = context.preparedGroups?.get(`${sheet.id}:${spec.groupId}`)
+  if (prepared && data.every(Boolean)) { context.groupCache?.set(key, prepared); return prepared }
   let min = Infinity, max = -Infinity
-  for (const member of members) {
-    const range = extrema(readSparklineSamples(member, sheet, context), spec.type === 'winloss')
+  for (const member of data) {
+    const range = member?.extrema ?? (member ? extrema(member.samples, spec.type === 'winloss') : undefined)
     if (range) { min = Math.min(min, range.min); max = Math.max(max, range.max) }
   }
   if (min === Infinity) return undefined
@@ -101,15 +80,15 @@ function groupExtrema(spec: SparklineSpec, sheet: ExcelSheetView, context: Spark
 }
 
 export function createSparklineCommands(spec: SparklineSpec, input: readonly (SparklineSample | null)[], bounds: RenderRect,
-  options: { groupExtrema?: SparklineExtrema } = {}): DrawCommand[] {
+  options: { groupExtrema?: SparklineExtrema; extrema?: SparklineExtrema; x?: ArrayLike<number>; flags?: ArrayLike<number>; sampleCount?: number } = {}): DrawCommand[] {
   if (spec.axis === 'custom' && spec.extremumMin === undefined && spec.extremumMax === undefined && Number.isFinite(spec.min) && Number.isFinite(spec.max) && spec.min! >= spec.max!) return []
   const settings = resolveSparklineSettings(spec), inset = Math.min(4, bounds.width / 8, bounds.height / 8)
   const rect = { x: bounds.x + inset, y: bounds.y + inset, width: Math.max(0, bounds.width - inset * 2), height: Math.max(0, bounds.height - inset * 2) }
   if (rect.width < 2 || rect.height < 2 || !input.length) return []
   const values: SparklineSample[] = input.map(value => value === null ? missing(settings.emptyCells) : typeof value === 'number' && !Number.isFinite(value) ? missing(settings.nonNumericCells) : value)
-  if (settings.type === 'pie') return pieCommands(values, rect)
+  if (settings.type === 'pie') return pieCommands(values, rect, options.flags)
   const transformed = settings.type === 'winloss' ? values.map(value => typeof value === 'number' ? Math.sign(value) : value) : values
-  const own = extrema(transformed, false)
+  const own = options.extrema ?? extrema(transformed, false)
   if (!own) return []
   const extent = (end: 'Min' | 'Max') => {
     const axis = settings[`extremum${end}`], property = end === 'Min' ? 'min' : 'max'
@@ -128,7 +107,8 @@ export function createSparklineCommands(spec: SparklineSpec, input: readonly (Sp
     const finiteRatio = Number.isFinite(ratio) ? Math.max(-1_000_000, Math.min(1_000_000, ratio)) : value > max ? 1_000_000 : -1_000_000
     return rect.y + rect.height - finiteRatio * rect.height
   }
-  const commands = settings.type === 'line' ? lineCommands(settings, transformed, rect, yFor) : columnCommands(settings, transformed, rect, min, max, yFor)
+  const commands = settings.type === 'line' ? lineCommands(settings, transformed, rect, yFor, options.x, options.flags, own)
+    : columnCommands(settings, transformed, rect, min, max, yFor, options.x, options.flags, own, options.sampleCount)
   if (settings.axisOptions.visible) {
     const zero = Math.max(rect.y, Math.min(rect.y + rect.height, yFor(0)))
     commands.push({ kind: 'line', x1: rect.x, y1: zero, x2: rect.x + rect.width, y2: zero, color: settings.axisOptions.color, width: 1, clip: rect })
@@ -138,35 +118,38 @@ export function createSparklineCommands(spec: SparklineSpec, input: readonly (Sp
 
 export function sparklineCommandsForCell(sheet: ExcelSheetView, cell: ExcelCellView | undefined, bounds: RenderRect, context: SparklineRenderContext = {}): DrawCommand[] {
   if (!cell?.sparkline) return []
-  const spec = cell.sparkline, samples = readSparklineSamples(spec, sheet, context), settings = resolveSparklineSettings(spec)
+  const spec = cell.sparkline, data = readSparklineSeries(spec, sheet, context), settings = resolveSparklineSettings(spec)
+  if (!data) return []
   const group = settings.extremumMin.type === 'group' || settings.extremumMax.type === 'group' ? groupExtrema(spec, sheet, context) : undefined
-  return createSparklineCommands(spec, samples, bounds, { groupExtrema: group })
+  return createSparklineCommands(spec, data.samples, bounds, { groupExtrema: group, extrema: data.extrema, x: data.x, flags: data.flags, sampleCount: data.sampleCount })
 }
 
-function lineCommands(settings: ResolvedSparklineSettings, values: readonly SparklineSample[], rect: RenderRect, yFor: (value: number) => number): DrawCommand[] {
+function lineCommands(settings: ResolvedSparklineSettings, values: readonly SparklineSample[], rect: RenderRect, yFor: (value: number) => number,
+  positions?: ArrayLike<number>, flags?: ArrayLike<number>, extent?: SparklineExtrema): DrawCommand[] {
   const points: SparklinePoint[] = []
   values.forEach((value, sourceIndex) => {
     if (typeof value !== 'number') return
-    const ratio = values.length === 1 ? .5 : sourceIndex / (values.length - 1)
+    const ratio = positions?.[sourceIndex] ?? (values.length === 1 ? .5 : sourceIndex / (values.length - 1))
     points.push({ x: rect.x + (settings.axisOptions.reverse ? 1 - ratio : ratio) * rect.width, y: yFor(value), value, sourceIndex })
   })
   if (!points.length) return []
   const strokes: DrawCommand[] = [], fills: DrawCommand[] = []
   for (let index = 1; index < points.length; index += 1) {
     const previous = points[index - 1]!, current = points[index]!
-    let disconnected = false
+    let disconnected = Boolean((flags?.[current.sourceIndex] ?? 0) & 4)
     for (let offset = previous.sourceIndex + 1; offset < current.sourceIndex; offset += 1) if (values[offset] === 'gap') { disconnected = true; break }
     if (disconnected) continue
     if (settings.showGradient) fills.push(...gradientSegment(previous, current, rect, settings.color))
     strokes.push({ kind: 'line', x1: previous.x, y1: previous.y, x2: current.x, y2: current.y, color: settings.color, width: settings.lineWidth, clip: rect })
   }
-  const commands = [...fills, ...strokes], range = extrema(values, false)!
+  const commands = [...fills, ...strokes], range = extent ?? extrema(values, false)!
   const markerNames: SparklinePointName[] = ['markersPoint', 'firstPoint', 'lastPoint', 'highPoint', 'lowPoint', 'negativePoint']
   for (const name of markerNames) {
     const pointSetting = settings.points[name]
     if (!pointSetting.visible) continue
     for (const point of points) {
-      if (name === 'firstPoint' && point !== points[0] || name === 'lastPoint' && point !== points[points.length - 1]
+      if (name === 'firstPoint' && (flags?.[point.sourceIndex] ? !(flags[point.sourceIndex]! & 8) : point !== points[0])
+        || name === 'lastPoint' && (flags?.[point.sourceIndex] ? !(flags[point.sourceIndex]! & 16) : point !== points[points.length - 1])
         || name === 'highPoint' && point.value !== range.max || name === 'lowPoint' && point.value !== range.min || name === 'negativePoint' && point.value >= 0) continue
       commands.push({ kind: 'polygon', points: circlePoints(point.x, point.y, 2, 12), fill: pointSetting.color, clip: rect })
     }
@@ -175,9 +158,9 @@ function lineCommands(settings: ResolvedSparklineSettings, values: readonly Spar
 }
 
 function columnCommands(settings: ResolvedSparklineSettings, values: readonly SparklineSample[], rect: RenderRect, min: number, max: number,
-  yFor: (value: number) => number): DrawCommand[] {
+  yFor: (value: number) => number, positions?: ArrayLike<number>, flags?: ArrayLike<number>, extent?: SparklineExtrema, sampleCount?: number): DrawCommand[] {
   const zero = min <= 0 && max >= 0 ? yFor(0) : min >= 0 ? rect.y + rect.height : rect.y
-  const step = rect.width / values.length, width = Math.min(step, Math.max(.5, step * .66)), range = extrema(values, false)!
+  const step = rect.width / (sampleCount ?? values.length), width = Math.min(Math.max(.5, step), Math.max(.5, step * .66)), range = extent ?? extrema(values, false)!
   const first = values.findIndex(value => typeof value === 'number'), commands: DrawCommand[] = []
   let last = -1
   for (let index = values.length - 1; index >= 0; index -= 1) if (typeof values[index] === 'number') { last = index; break }
@@ -187,10 +170,12 @@ function columnCommands(settings: ResolvedSparklineSettings, values: readonly Sp
     let color = settings.color
     for (const name of ['firstPoint', 'lastPoint', 'highPoint', 'lowPoint', 'negativePoint'] as const) {
       if (!settings.points[name].visible) continue
-      if (name === 'firstPoint' && index === first || name === 'lastPoint' && index === last || name === 'highPoint' && value === range.max
+      if (name === 'firstPoint' && (flags?.[index] ? Boolean(flags[index]! & 8) : index === first) || name === 'lastPoint' && (flags?.[index] ? Boolean(flags[index]! & 16) : index === last) || name === 'highPoint' && value === range.max
         || name === 'lowPoint' && value === range.min || name === 'negativePoint' && value < 0) color = settings.points[name].color
     }
-    const bar = { x: rect.x + position * step + (step - width) / 2, y: top, width, height }
+    const ratio = positions?.[index]
+    const center = ratio === undefined ? position * step + step / 2 : (settings.axisOptions.reverse ? 1 - ratio : ratio) * (rect.width - step) + step / 2
+    const bar = { x: rect.x + center - width / 2, y: top, width, height }
     commands.push(settings.showRadius ? { kind: 'polygon', points: roundedRectPoints(bar, Math.min(2, width / 2, height / 2)), fill: color, clip: rect }
       : { kind: 'rect', ...bar, fill: color, clip: rect })
   })
@@ -239,17 +224,18 @@ function gradientSegment(a: SparklinePoint, b: SparklinePoint, rect: RenderRect,
   }
   return output
 }
-function pieCommands(values: readonly SparklineSample[], rect: RenderRect): DrawCommand[] {
-  const slices = values.filter((value): value is number => typeof value === 'number' && value !== 0).map(Math.abs)
-  const total = slices.reduce((sum, value) => sum + value, 0)
+function pieCommands(values: readonly SparklineSample[], rect: RenderRect, flags?: ArrayLike<number>): DrawCommand[] {
+  const slices = values.flatMap((value, index) => typeof value === 'number' && value !== 0 ? [{ value: Math.abs(value), sourceIndex: index }] : [])
+  const scale = slices.reduce((maximum, value) => Math.max(maximum, value.value), 0)
+  const total = slices.reduce((sum, value) => sum + value.value / scale, 0)
   if (!Number.isFinite(total) || total === 0) return []
   const palette = ['#FF6384', '#36A2EB', '#FFCE56', '#4BC0C0', '#9966FF', '#FF9F40', '#E7E9ED', '#B4A0E5'], radius = Math.min(rect.width, rect.height) / 2
   const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, output: DrawCommand[] = []
   let angle = -Math.PI / 2
   slices.forEach((value, index) => {
-    const sweep = value / total * Math.PI * 2, segments = Math.max(2, Math.ceil(sweep / (Math.PI * 2) * 64)), points = [center]
+    const sweep = value.value / scale / total * Math.PI * 2, segments = Math.max(2, Math.ceil(sweep / (Math.PI * 2) * 64)), points = [center]
     for (let step = 0; step <= segments; step += 1) { const next = angle + sweep * step / segments; points.push({ x: center.x + Math.cos(next) * radius, y: center.y + Math.sin(next) * radius }) }
-    output.push({ kind: 'polygon', points, fill: palette[index % palette.length]!, clip: rect })
+    output.push({ kind: 'polygon', points, fill: palette[flags ? ((flags[value.sourceIndex] ?? 0) >> 2) & 7 : index % palette.length]!, clip: rect })
     if (slices.length > 1) output.push({ kind: 'line', x1: center.x, y1: center.y, x2: points[1]!.x, y2: points[1]!.y, color: '#ffffff', width: 1, clip: rect })
     angle += sweep
   })

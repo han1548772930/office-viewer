@@ -367,10 +367,27 @@ test.each(['paragraph', 'entity'])('nested page updates enforce %s permissions b
   assert.deepEqual(model, original)
 })
 
+test.each(['visible-if', 'native-toc'])('a denied %s ancestor prevents the entire nested page-cache transaction', targetId => {
+  const { model, selection, context } = nestedPageFixture()
+  hydrateDocumentTocsFromNativeFields(model)
+  model.permissionRules = [{ id: 'deny-ancestor', scope: 'entity', targetId, action: 'edit', effect: 'deny', userIds: [] }]
+  const original = structuredClone(model)
+  assert.equal(documentTocActionState(model, selection, 'native-toc', 'pageNumbersOnly', { one: 12, two: 3 }, context).available, false)
+  assert.throws(() => prepareDocumentTocAction(model, selection, 'native-toc', 'pageNumbersOnly', { one: 12, two: 3 }, context, 0),
+    error => error.code === 'DOCUMENT_PERMISSION_DENIED')
+  assert.deepEqual(model, original)
+})
+
 test('full native update reads only surviving sources and removes a deleted heading and its page field in one mutation', () => {
   const { model, first, one, selection, context } = nativeFixture()
   hydrateDocumentTocsFromNativeFields(model)
   model.blocks = model.blocks.filter(block => block.id !== one.id)
+  for (let refresh = 0; refresh < 2; refresh++) {
+    const report = hydrateDocumentTocsFromNativeFields(model)
+    assert.equal(report.recognized[0].fullUpdateUnavailableReason, undefined)
+    assert.match(report.recognized[0].pageUpdateUnavailableReason, /书签/)
+    assert.equal(first.metadata.documentToc.native.pageHeadingIds['page-one'], one.id)
+  }
   model.permissionRules = [{ id: 'deleted-source-denied', scope: 'paragraph', targetId: one.id, action: 'view', effect: 'deny', userIds: [] }]
   const original = structuredClone(model), plan = prepareDocumentTocAction(model, selection, 'native-toc', 'all', { two: 8 }, context, 0)
   assert.deepEqual(model, original)

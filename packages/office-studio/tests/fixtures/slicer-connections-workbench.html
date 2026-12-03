@@ -14,6 +14,7 @@ import { slicerSettingsUiWorkbook } from './slicer-settings-ui-fixture.js'
 
 // Deferred real Ant/Canvas/Facade/history fixture; no app/browser/server has been started for this draft.
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })
+watch([dark, slot], ([isDark, studio]) => studio?.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
 const commands = [], notices = [], originalCandidates = FSheetSlicer.prototype.getConnectionCandidates
 const originalConnections = FSheetSlicer.prototype.setConnections, originalPresentation = FSheetSlicer.prototype.updatePresentation
 const originalSettings = FSheetSlicer.prototype.updateSettings, originalCacheOptions = FSheetSlicer.prototype.setCacheOptions

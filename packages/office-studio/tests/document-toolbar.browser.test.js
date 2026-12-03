@@ -446,6 +446,7 @@ for (const backwards of [false, true]) test('paragraph controls and the Ant sett
   await page.locator('[data-ribbon-item="doc-align"]:visible').getByRole('button').click()
   await expect(page.locator('.ribbon-command-menu:visible .ant-menu-item-selected')).toHaveCount(0)
   await page.keyboard.press('Escape')
+  await page.waitForFunction(() => window.documentToolbarFixture.ready())
   const point = await page.evaluate(() => window.documentToolbarFixture.paragraphPoint(0))
   await page.mouse.click(point.x, point.y, { button: 'right' })
   await page.locator('.document-context-menu').getByRole('menuitem', { name: '段落设置', exact: true }).click()
@@ -506,6 +507,7 @@ test('named paragraph styles retain checklist identity, Canvas toggles and rever
   assert.equal(styled.blocks[0].type, 'checklist')
   assert.deepEqual(styled.blocks[0].checklist, before.blocks[0].checklist)
   await expect(page.getByRole('button', { name: /^清\s*单$/ })).toHaveAttribute('aria-pressed', 'true')
+  await page.waitForFunction(() => window.documentToolbarFixture.ready())
   const position = await page.evaluate(id => window.documentToolbarFixture.checklistPosition(id), styled.blocks[0].id)
   assert.equal(position.hit, styled.blocks[0].id)
   await page.mouse.click(position.x, position.y)
@@ -558,12 +560,21 @@ test('checklist Ribbon command creates editable task items with Canvas toggles a
   await page.waitForFunction(() => window.documentToolbarFixture.ready())
   let position = await page.evaluate((id) => window.documentToolbarFixture.checklistPosition(id), taskId)
   assert.equal(position.hit, taskId)
-  await page.getByRole('checkbox', { name: '切换清单状态', exact: true }).first().check()
+  try { await page.getByRole('checkbox', { name: '切换清单状态', exact: true }).first().check() }
+  catch (error) {
+    const diagnostic = await page.evaluate(() => ({ model: window.documentToolbarFixture.snapshot(),
+      history: window.documentToolbarFixture.historyDepth(),
+      checked: document.querySelector('.document-checklist-control input')?.checked }))
+    throw new Error(error.message + '\n' + JSON.stringify(diagnostic))
+  }
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].checklist.checked)).toBe(true)
+  await expect(page.getByRole('checkbox', { name: '切换清单状态', exact: true }).first()).toBeChecked()
   await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].checklist.checked)).toBe(false)
+  await expect(page.getByRole('checkbox', { name: '切换清单状态', exact: true }).first()).not.toBeChecked()
   await page.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].checklist.checked)).toBe(true)
+  await expect(page.getByRole('checkbox', { name: '切换清单状态', exact: true }).first()).toBeChecked()
   const roundtrip = await page.evaluate(() => window.documentToolbarFixture.checklistHtmlRoundtrip())
   assert.deepEqual(roundtrip, [{ type: 'checklist', checked: true, listId: model.blocks[0].checklist.listId, text: '甲乙丙丁' }])
 

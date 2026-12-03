@@ -6,11 +6,11 @@ import { pivotChartUIIds as ids, pivotChartUIRange as sourceRange, pivotChartUIO
   pivotChartUIWorkbook, pivotChartUIReport } from './fixtures/pivot-chart-ui-fixture.js'
 
 // Deferred contracts. No test, Vite hook, type check, build or browser below has been run.
-let server, api, panel, fields, owners, hooks, vue, ribbon
+let server, api, panel, fields, owners, hooks, vue, ribbon, hostOwners
 beforeAll(async () => {
   server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, panel, fields, owners, hooks, vue, ribbon] = await Promise.all([
+  ;[api, panel, fields, owners, hooks, vue, ribbon, hostOwners] = await Promise.all([
     server.ssrLoadModule('/packages/office-studio/src/index.ts'),
     server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-chart-panel-state.ts'),
     server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-chart-field-draft.ts'),
@@ -18,6 +18,7 @@ beforeAll(async () => {
     server.ssrLoadModule('/packages/office-studio/src/features/charts/views/use-sheet-chart-panels.ts'),
     import('vue'),
     server.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/sheet-ribbon.ts'),
+    server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-table-panel-host.ts'),
   ])
 })
 afterAll(async () => { await server?.close() })
@@ -296,16 +297,18 @@ test('an owner accepts only its own one-revision publication and rejects closed 
 
 test('reread synchronizes the hook owner while old session callbacks cannot modify a newer panel', async () => {
   const f = setup(), scope = vue.effectScope(); let refreshes = 0, focuses = 0, panels
+  const captureOwner = () => hostOwners.capturePivotTablePanelOwner({ studio: () => f.studio, workbookId: () => f.unitId,
+    sheetId: () => ids.host, active: () => true, standalone: () => undefined })
   try {
     scope.run(() => { panels = hooks.useSheetChartPanels({ studio: () => f.studio, unitId: () => f.unitId, sheetId: () => ids.host,
       sheets: () => model(f).sheets, active: () => true, canRestoreFocus: () => true,
       refresh: () => { refreshes++ }, focus: () => { focuses++ }, notify: message => assert.fail(message) }) })
     assert.equal(panels.openPivotChart({ chartId: ids.owned }), true); const first = panels.pivotChartContext.value
     f.book.getSheetBySheetId(ids.source).getRange('E4').setValue(12)
-    first.ownerChanged(owner(f)); first.applied(); assert.equal(refreshes, 1)
+    first.ownerChanged(captureOwner()); first.applied(); assert.equal(refreshes, 1)
     first.setOpen(false); first.closed(); assert.equal(focuses, 1)
     assert.equal(panels.openPivotChart({ chartId: ids.linked }), true); const second = panels.pivotChartContext.value
-    first.setBusy(true); first.ownerChanged(owner(f)); first.applied(); first.closed()
+    first.setBusy(true); first.ownerChanged(captureOwner()); first.applied(); first.closed()
     assert.equal(panels.pivotChartContext.value, second); assert.equal(panels.pivotChartPanelOpen.value, true); assert.equal(refreshes, 1); assert.equal(focuses, 1)
   } finally { scope.stop(); f.dispose() }
 })

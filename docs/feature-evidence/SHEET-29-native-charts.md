@@ -1,6 +1,6 @@
 # SHEET-22 / SHEET-24 / SHEET-29 原生图表读写
 
-更新：2026-11-24。开发中，未验收。用户要求先实现、后统一测试；本批只阅读源码、修改代码和编写测试草稿，没有执行类型检查、测试、构建、WASM 重建、浏览器或基准。
+更新：2026-12-03。历史原生读写批从 2026-11-24 开始；当前实现收口见本页后续记录及 [Sheets 交接](SHEET-implementation-readiness.md)。未验收。本续批只阅读源码、修改代码和编写测试草稿，没有执行类型检查、测试、构建、WASM 重建、浏览器或基准。
 
 ## 来源与范围
 
@@ -80,14 +80,14 @@
 
 ## 剩余差异与未核实项
 
-- literal/unbound、headerless/disjoint、多个独立 native bubble series、重复 Y field 的独立系列、超出五类本地组合系列的 native imports 仍需适配；保留具体 unresolved reason。
+- canonical helper 已有 literal/unbound、headerless/disjoint、多个独立 native bubble series、重复 Y field 及扩展组合的导入投影；旧五类限制已由后续实现替代，见 [当前交接](SHEET-implementation-readiness.md)。这些不是本续批新增实现，真实文件和独立 Office 重开仍待验收。
 - table filter 的 stored filteredRows 可能陈旧，尚需将本项目唯一 filter evaluator 的当前结果接入 export preparation；不能宣称表筛选源即时导出已经验收。
 - aggregation/top-N、非饼图百分比标签仍缺 native formula adapter；独立 tick 样式/长度、circle radar、smooth area、rose/half pie 等有明确诊断。
 - marker、hole、bubble scale、3D 尺寸和 stock gap 的 native 限制会 clamp。manifest 保存原值不等于 Office 表现完全相同。
 - helper 的新增组、源可见性变化和数字分类的 Office 文本转换存在刷新/格式边界，返回 warning；仍需 Office 样本核验。
 - drawing behavior 已解析，领域图表仍以像素 position/size 编辑；轴结构变换和再次 native 写出 behavior 闭环尚未完整。
 - per-chart color map override、其他 DrawingML 色彩变换及原生类型专属完整参数还须补齐。
-- path/radial 渐变和 patterned line 的当前真实实现见下节；非默认 tile/unscaled 几何、非标准方向/部分图型的 fill bounds、复杂 shape 与独立 Office 视觉仍有差异或待验收。
+- path/radial 渐变、patterned line、tileRect/翻转及 scaled=false 已有真实几何/读写实现，见后续记录；非标准方向/部分图型的 fill bounds、复杂 shape 与独立 Office 视觉仍有差异或待验收。
 - 无实测性能、复制/峰值内存和独立 Office 验证，保持未验收。
 
 <a id="path-stroke-paint-2026-12-02"></a>
@@ -100,6 +100,22 @@
 
 `chart-path-gradient.ts` 将外部色阶 0 到焦点色阶 1 映射为矩形、椭圆和实际三角化形状的路径场；区域焦点不会被压成一个点。`chart-gradient-geometry.ts` 将场自适应分成有界三角形，最多 262144 条绘制指令，预算失败不发布该次 append 的部分结果。旋转标签保逆变换；环形/扇形共享完整形状三角形；3D 面复用作者空间。所有命令沿已有 Canvas2D/WebGPU 后端，ECharts 对不能用其单点 radial 表达的 Office 路径与纹理线条使用同一共享图形桥。柱/条/线/面积/饼、XY/气泡/雷达、stock 及现有特殊填充宿主均接真实绘制，独立描边纹理沿实际线条宽度和 dash 裁剪，前景/背景 alpha 不重复叠乘。wordCloud/graph/flow 的公开专属样式没有因此伪造一个 Office 图型。
 
-Rust `chart_color.rs/chart_options.rs`、`native_chart_paint.rs/native_chart.rs` 与 `xlsx_chart_paint.rs/xlsx_chart_style.rs` 读写真实 `a:gradFill/a:path/a:fillToRect`、色标和 `a:ln/a:pattFill`；Strict 的 detached namespace 归一化复用原入口。线纹理不再误投影为表面填充，已实现项不再产生旧 PATH_UNMAPPED/PATTERNED_LINE_STROKE 诊断；无效纹理、非默认 tile/unscaled 和未能映射的布局仍保具体诊断与来源。原生 angle/比例舍入、复杂凹形 focus、抗锯齿边界、Office 各图型 fill bounds 仍需真实样本对照，不能从几何代码或 XML 保留推出像素等价。
+Rust `chart_color.rs/chart_options.rs`、`native_chart_paint.rs/native_chart.rs` 与 `xlsx_chart_paint.rs/xlsx_chart_style.rs` 读写真实 `a:gradFill/a:path/a:fillToRect`、色标和 `a:ln/a:pattFill`；Strict 的 detached namespace 归一化复用原入口。线纹理不再误投影为表面填充，已实现项不再产生旧 PATH_UNMAPPED/PATTERNED_LINE_STROKE 诊断；tile/unscaled 的后续实现见下节，无效纹理和未能映射的布局仍保具体诊断与来源。原生 angle/比例舍入、复杂凹形 focus、抗锯齿边界、Office 各图型 fill bounds 仍需真实样本对照，不能从几何代码或 XML 保留推出像素等价。
 
 新增 [路径/纹理合同草稿](../../packages/office-studio/tests/chart-path-gradient.contract.test.js)，复用 [公开 Builder/历史/保存专项](../../packages/office-studio/tests/chart-explicit-gradient-facade.contract.test.js)，并扩展 Rust paint、Strict/Transitional 和实际 ZIP writer→parser 草稿。覆盖区域/中心焦点、ellipse/rect/shape 差异、独立 alpha、模型保原、预算失败、六类真实图形输出、undo/redo 和保存重开。所有新增草稿均未运行；只做语法/引用与 rustfmt 只读核对，测试、类型、构建、dev、浏览器、Office 和基准继续后置。没有性能优化或零拷贝达标声明，SHEET-22/29 与完整 65 组保持 **未验收**。
+
+<a id="native-source-close-2026-12-03"></a>
+
+## 2026-12-03 当前来源、权限与跨簿依赖收口
+
+固定 OSS 的 `packages/engine-formula/src/functions/lookup/{indirect,offset,index}/index.ts` 将动态地址保持为 reference，并保留调用格的行列上下文；固定发布 `engine-chart/lib/types/types.d.ts::IChartContext.plotVisibleOnly` 的默认 true 继续作为公开声明依据。本项目复用既有公式求值器解析这些引用，不推断闭源 chart runtime 如何实现追踪。顶部目录、命令 ID 和入口计数没有变化。
+
+`chart-native-formula-source.ts` 为一次当前图源准备复用 `createFormulaExpressionSession`。`readExpressionReference` 使用真实 helper/owner 地址及导入别名；范围策略在 INDIRECT 文本、OFFSET/INDEX 参数、选择分支、公式依赖和最终源值读入前校验。直接转发到公式格、纯算术中继与合并区域也用同会话追踪，避免读取未经许可的旧缓存；拒绝、取消和预算错误保留原始原因。普通计算错误保留已经读取的足迹，计算数组不虚构一个工作表坐标作为可见性来源。
+
+`chart-native-source.ts` 保持现有 affine spans 压缩，动态 reference 和合法 spill 子格映射到当前源点；源行/列的手动隐藏、筛选、表级筛选及 outline 折叠同用 `chartSourceVisibility`。spill owner 必须属于当前 helper，坐标/offset/保存 footprint 一致；owner 在图源之外仍进入读取权限，当前返回范围缩小时拒绝旧子格。`ChartStatisticsService` 与公开/打印准备守卫均接内部 `assertNativeSourceRead`，继续在 continuation 检查当前 owner 和完整足迹。稀疏公式索引、实际 `calculatedCells` 的 48 字节/格保守估值、读域与 trace 共用预算；估算不是实测内存。没有调用 finish，没有修改作者模型、计算缓存或内容历史。
+
+跨簿导入原先将 helper 标志只放进 `chartDependencyImport.sourceMetadata`，复制后丢失当前来源追踪。`chart-source-import.ts` 现在保留 `officeNativeChartData.version=1` 的角色和 veryHidden，旧 bindings 留在 provenance；合法 spill 的 anchor/完整当前 footprint 进入同一依赖闭包和 ACL，owner sheetId 同其他依赖一起重映射。复制后的公式、名称、动态别名、隐藏原因与内部保存重开沿现有模型/候选事务，不从原工作簿取可变数据。
+
+继承的 tile/unscaled 收口已在现有 `chart-gradient-space.ts/chart-gradient-geometry.ts`：真实 tileRect、负 tile 索引、相邻翻转、scaled=false 的角度和按实际图形裁剪；Rust 颜色/paint 读写及 Ant 属性已有对应字段，`chart-gradient-tiles.contract.test.js` 也已存在。本续批只更新旧缺口描述，不重复改写这套实现。Office 图型的 fill bounds、复杂凹形/焦点和抗锯齿效果仍须真实样本核验。
+
+新增 [当前原生来源合同草稿](../../packages/office-studio/tests/chart-native-source.contract.test.js) 覆盖两种源方向、独立隐藏点、动态/命名/表源、R1C1 实际地址、选择分支、递归拒绝、合并/空白/参数 ACL、别名、spill 映射及收缩、取消/owner/数组预算、跨簿角色/owner 重映射和内部重开、服务在 Worker 分配前拒绝。草稿尚未运行。实际 UI 编辑→重算→图表→undo/redo→Office 导出/独立重开及真实性能仍在统一验证范围内；JSON 重开不作为 Office 互操作证据。SHEET-08/09/11/22/29/30 和全部 65 组仍 **未验收**。

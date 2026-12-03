@@ -20,6 +20,13 @@ import { sheetRangeOutputViews } from './sheet-range-protocol.ts'
 import { pivotOutputViews } from './pivot-protocol.ts'
 import { readPivotOutput } from './pivot-tasks.ts'
 import { readDrawingMLEffectOutput } from './drawingml-effect-tasks'
+import { readSparklineSamplesOutput } from './sparkline-samples-results'
+import { sparklineSamplesOutputViews } from './sparkline-samples-protocol'
+
+/** Callers may pass a private job owner; publish only the protocol identity. */
+function publicComputeContext(context: ComputeContext): ComputeContext {
+  return { requestId: context.requestId, documentId: context.documentId, modelRevision: context.modelRevision }
+}
 
 function isFiniteOrNull(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isFinite(value))
@@ -36,6 +43,7 @@ function isMetrics(value: unknown, expected: Pick<ComputeMetrics, 'inputBytes' |
     && value.estimatedPeakBytes === expected.estimatedPeakBytes
 }
 export function progressUnits(task: ComputeTask): Pick<ComputeProgress, 'total' | 'unit'> {
+  if (task.kind === 'sparklineSamples') return { total: task.params.series.reduce((sum, series) => sum + series.sourceCount, 0), unit: 'values' }
   if (task.kind === 'drawingmlEffects') return { total: task.params.width * task.params.height, unit: 'values' }
   if (task.kind === 'pivotReport') return { total: task.params.reports.length, unit: 'jobs' }
   if (task.kind === 'sheetRange') return { total: task.params.visitedCells, unit: 'cells' }
@@ -53,6 +61,7 @@ export function progressUnits(task: ComputeTask): Pick<ComputeProgress, 'total' 
   return { total: task.rowCount < 2 ? 0 : task.rowCount * Math.ceil(Math.log2(task.rowCount)), unit: 'merge-writes' }
 }
 export function readProgress(data: Record<string, unknown>, context: ComputeContext, expected: Pick<ComputeProgress, 'total' | 'unit'>): ComputeProgress | null {
+  context = publicComputeContext(context)
   if (data.type !== 'progress' || typeof data.ratio !== 'number' || !Number.isFinite(data.ratio) || data.ratio < 0 || data.ratio > 1
     || !isUnsignedCount(data.processed) || data.total !== expected.total || data.unit !== expected.unit
     || data.processed > expected.total || (data.phase !== 'initializing' && data.phase !== 'computing' && data.phase !== 'completed')) return null
@@ -76,11 +85,22 @@ function isFormulaFunctionMetrics(value: unknown): value is FormulaCustomTranspo
 }
 export function readResult(data: Record<string, unknown>, context: ComputeContext, control: WasmTaskControl, task: ComputeTask,
   memory: Pick<ComputeMetrics, 'inputBytes' | 'estimatedPeakBytes'>, inputLength: number): ComputeResult | null {
+  context = publicComputeContext(context)
   if (data.type !== 'result' || !matchesWasmTaskControl(data.context, control)
     || typeof data.engineVersion !== 'string' || !data.engineVersion.trim() || !isMetrics(data.metrics, memory)
     || !isRecord(data.output) || data.output.kind !== task.kind) return null
   const boundary = data.metrics.boundary
   const transport = data.metrics.transport
+  if (task.kind === 'sparklineSamples') {
+    const output = readSparklineSamplesOutput(data.output, task.params)
+    if (!output) return null
+    const views = sparklineSamplesOutputViews(output), outputBytes = views.reduce((sum, view) => sum + view.byteLength, 0)
+    if (boundary.inputCopies !== 4 || boundary.inputBytes !== memory.inputBytes || boundary.outputCopies !== 5 || boundary.outputBytes !== outputBytes
+      || boundary.rustBufferClones !== 0 || boundary.jsonConversions !== 0 || boundary.controlDtoConversions !== 2
+      || transport.inputBytes !== memory.inputBytes || transport.inputTransfers !== 4 || transport.outputBytes !== outputBytes
+      || transport.outputTransfers !== 5 || transport.structuredResultMessages !== 1) return null
+    return { type: 'result', ...context, context: control, engineVersion: data.engineVersion, output, metrics: data.metrics }
+  }
   if (task.kind === 'drawingmlEffects') {
     const output = readDrawingMLEffectOutput(data.output, task.params)
     if (!output || boundary.inputCopies !== 1 || boundary.inputBytes !== memory.inputBytes || boundary.outputCopies !== 1 || boundary.outputBytes !== output.pixels.byteLength

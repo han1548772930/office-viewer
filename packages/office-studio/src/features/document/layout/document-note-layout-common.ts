@@ -81,7 +81,8 @@ export class DocumentNoteDecorationLayout {
   }
 
   /** All fragments retain the real decoration host and reuse the normal paragraph/table/image kernel. */
-  append(flow: DocumentSectionFlow, result: DocumentLayout, kind: DocumentNoteKind, decoration: DocumentNoteDecorationKind, sectionId: string): LayoutNoteDecoration[] {
+  append(flow: DocumentSectionFlow, result: DocumentLayout, kind: DocumentNoteKind, decoration: DocumentNoteDecorationKind, sectionId: string,
+    sourceNoteId?: string): LayoutNoteDecoration[] {
     const source = this.content(kind, decoration)
     if (!source) return []
     const host: DocumentAuxiliaryBlockHost = { kind: 'noteDecoration', noteKind: kind, decoration }
@@ -91,7 +92,9 @@ export class DocumentNoteDecorationLayout {
     const fragments = documentFlowContentFragments(laidOut, flow, host, sectionId).map(fragment => ({
       x: fragment.x, y: fragment.y, width: fragment.width, height: fragment.height, page: fragment.page,
       noteKind: kind, kind: decoration, continuedBefore: fragment.continuedBefore, continuedAfter: fragment.continuedAfter,
+      ...(sourceNoteId ? { sourceNoteId } : {}),
       lines: fragment.lines, cells: fragment.cells, images: fragment.images, dividers: fragment.dividers, tableFragments: fragment.tableFragments,
+      containers: fragment.containers, sourceBreaks: fragment.sourceBreaks, structureFragments: fragment.structureFragments,
     }))
     result.noteDecorations ??= []
     result.noteDecorations.push(...fragments)
@@ -116,6 +119,7 @@ export class DocumentNoteDecorationLayout {
     appendDocumentBlocks(scoped.blocks, flow, result, this.measurer, { textDisplay: documentShapeLayoutContext(this.model) })
     const measured: LayoutNoteDecoration = { x: 0, y: 0, width, height: Math.max(0, flow.cursor), page: 0, noteKind: kind, kind: decoration,
       lines: result.lines, cells: result.cells, images: result.images, dividers: result.dividers, tableFragments: result.tableFragments ?? [] }
+    measured.containers = result.containers; measured.sourceBreaks = result.sourceBreaks; measured.structureFragments = result.structureFragments
     if (!Number.isFinite(measured.height)) throw new RangeError('注释分隔内容产生了无效的排版高度。')
     this.cache.set(key, measured)
     return measured
@@ -124,7 +128,8 @@ export class DocumentNoteDecorationLayout {
 
 /** Before-page hooks only repeat a separator/notice after actual note content made progress. */
 export function documentNoteFlowHasContentOnPage(results: readonly DocumentLayout[], page: number): boolean {
-  return results.some(result => [...result.lines, ...result.cells, ...result.images, ...result.dividers, ...(result.tableFragments ?? [])]
+  return results.some(result => [...result.lines, ...result.cells, ...result.images, ...result.dividers, ...(result.tableFragments ?? []),
+    ...(result.containers ?? []), ...(result.sourceBreaks ?? []), ...(result.structureFragments ?? [])]
     .some(item => item.page === page))
 }
 
@@ -132,7 +137,8 @@ export function translateDocumentNoteDecoration(content: LayoutNoteDecoration, d
   const shifted = translateDocumentNoteContent({ ...content, host: { kind: 'noteDecoration', noteKind: content.noteKind, decoration: content.kind },
     sourceHost: { kind: 'noteDecoration', noteKind: content.noteKind, decoration: content.kind } }, dy, bounds)
   return { ...content, y: shifted.y, lines: shifted.lines, cells: shifted.cells, images: shifted.images,
-    dividers: shifted.dividers, tableFragments: shifted.tableFragments }
+    dividers: shifted.dividers, tableFragments: shifted.tableFragments, containers: shifted.containers,
+    sourceBreaks: shifted.sourceBreaks, structureFragments: shifted.structureFragments }
 }
 
 export function positionDocumentNoteDecoration(source: LayoutNoteDecoration, page: LayoutPage, x: number, y: number): LayoutNoteDecoration {
@@ -146,14 +152,18 @@ export function positionDocumentNoteDecoration(source: LayoutNoteDecoration, pag
     clip: line.clip ? intersectTableRect(translateTableRect(line.clip, x, y), clip) : { ...clip } })),
     cells: source.cells.map(item => ({ ...rect(item), page: page.index })), images: source.images.map(item => ({ ...rect(item), page: page.index })),
     dividers: source.dividers.map(item => ({ ...rect(item), page: page.index })), tableFragments: source.tableFragments.map(item => ({ ...rect(item),
-      page: page.index, rows: item.rows.map(row => ({ ...row, y: row.y + y })) })) }
+      page: page.index, rows: item.rows.map(row => ({ ...row, y: row.y + y })) })),
+    containers: source.containers?.map(item => ({ ...rect(item), page: page.index })),
+    sourceBreaks: source.sourceBreaks?.map(item => ({ ...rect(item), page: page.index })),
+    structureFragments: source.structureFragments?.map(item => ({ ...rect(item), page: page.index })) }
 }
 
 /** One fragment per physical column keeps input and table geometry in its actual block host. */
 export function documentFlowContentFragments(result: DocumentLayout, flow: DocumentSectionFlow, host: DocumentAuxiliaryBlockHost,
   sectionId: string, sourceHost = host): LayoutAuxiliaryContent[] {
   const groups = new Map<string, { page: number; column: number; fragment?: number }>()
-  for (const item of [...result.lines, ...result.cells, ...result.images, ...result.dividers, ...(result.tableFragments ?? [])]) {
+  for (const item of [...result.lines, ...result.cells, ...result.images, ...result.dividers, ...(result.tableFragments ?? []),
+    ...(result.containers ?? []), ...(result.sourceBreaks ?? []), ...(result.structureFragments ?? [])]) {
     const column = item.column ?? 0
     groups.set(`${item.page}:${item.sectionFragment}:${column}`, { page: item.page, column, fragment: item.sectionFragment })
   }
@@ -164,13 +174,16 @@ export function documentFlowContentFragments(result: DocumentLayout, flow: Docum
     const belongs = (item: { page: number; column?: number; sectionFragment?: number }) => item.page === index && (item.column ?? 0) === columnIndex && item.sectionFragment === fragment
     const lines = result.lines.filter(belongs), cells = result.cells.filter(belongs), images = result.images.filter(belongs), dividers = result.dividers.filter(belongs)
     const tableFragments = (result.tableFragments ?? []).filter(belongs)
-    const all = [...lines, ...cells, ...images, ...dividers, ...tableFragments], top = Math.min(...all.map(item => item.y)), bottom = Math.max(...all.map(item => item.y + item.height))
+    const containers = result.containers?.filter(belongs), sourceBreaks = result.sourceBreaks?.filter(belongs), structureFragments = result.structureFragments?.filter(belongs)
+    const all = [...lines, ...cells, ...images, ...dividers, ...tableFragments, ...(containers ?? []), ...(sourceBreaks ?? []), ...(structureFragments ?? [])],
+      top = Math.min(...all.map(item => item.y)), bottom = Math.max(...all.map(item => item.y + item.height))
     const clip = { x: column.x, y: column.y, width: column.width, height: column.height }
     const tagged = <T extends LayoutRect & { clip?: LayoutRect }>(item: T) => ({ ...item, host: { ...host }, sectionId,
       clip: item.clip ? intersectTableRect(item.clip, clip) : { ...clip } })
     return { x: column.x, y: top, width: column.width, height: Math.max(1, bottom - top), page: index, host: { ...host }, sourceHost: { ...sourceHost },
       continuedBefore: order > 0, continuedAfter: order < entries.length - 1, columns: [{ ...column }], lines: lines.map(tagged), cells: cells.map(tagged),
-      images: images.map(tagged), dividers: dividers.map(tagged), tableFragments: tableFragments.map(tagged) }
+      images: images.map(tagged), dividers: dividers.map(tagged), tableFragments: tableFragments.map(tagged),
+      containers: containers?.map(tagged), sourceBreaks: sourceBreaks?.map(tagged), structureFragments: structureFragments?.map(tagged) }
   })
 }
 
@@ -188,7 +201,8 @@ export function translateDocumentNoteContent(content: LayoutAuxiliaryContent, dy
   return { ...content, y: content.y + dy, columns: content.columns?.map(column => shifted(column)),
     lines: content.lines.map(line => { const translated = translateTableLine(line, 0, dy); return { ...translated,
       ...(bounds ? { clip: translated.clip ? intersectTableRect(translated.clip, bounds) : { ...bounds } } : {}) } }), cells: content.cells.map(shifted), images: content.images.map(shifted),
-    dividers: content.dividers.map(shifted), tableFragments: content.tableFragments.map(table => ({ ...shifted(table), rows: table.rows.map(row => ({ ...row, y: row.y + dy })) })) }
+    dividers: content.dividers.map(shifted), tableFragments: content.tableFragments.map(table => ({ ...shifted(table), rows: table.rows.map(row => ({ ...row, y: row.y + dy })) })),
+    containers: content.containers?.map(shifted), sourceBreaks: content.sourceBreaks?.map(shifted), structureFragments: content.structureFragments?.map(shifted) }
 }
 
 /** Repeated table headers do not allocate a second note or restart its numbering. */

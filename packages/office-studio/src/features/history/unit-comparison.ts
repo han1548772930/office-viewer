@@ -20,6 +20,33 @@ interface AxisRun { origin: string; first: number; length: number; position: num
 interface ProductIndex { entities: Map<string, Entity>; sheets: Map<string, SpreadsheetSheet>; paragraphs: Entity[] }
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const syncObject = (value: SyncValue | undefined): value is SyncRecord => !!value && typeof value === 'object' && !Array.isArray(value)
+function omitFields(value: SyncRecord, fields: readonly string[]): SyncRecord {
+  const result = { ...value }
+  for (const field of fields) delete result[field]
+  return result
+}
+/** Source positions and generated IDs describe reconstruction, not a paragraph
+ * edit. Keep unknown authored properties inside the retained source records. */
+function semanticMetadata(value: SyncValue): SyncValue {
+  if (!syncObject(value)) return value
+  const result = { ...value }
+  const run = result.univerBodyRunSource
+  if (syncObject(run)) {
+    const source = omitFields(run, ['runId', 'start', 'end'])
+    if (syncObject(source.textRun)) {
+      source.textRun = omitFields(source.textRun, ['st', 'ed'])
+      if (syncObject(source.textRun.officeStudio)) source.textRun.officeStudio = omitFields(source.textRun.officeStudio, ['runId'])
+    }
+    result.univerBodyRunSource = source
+  }
+  const paragraph = result.univerBodyParagraphSource
+  if (syncObject(paragraph)) {
+    const source = omitFields(paragraph, ['start', 'end', 'spans', 'baselineText'])
+    if (syncObject(source.paragraph)) source.paragraph = omitFields(source.paragraph, ['startIndex', 'paragraphId'])
+    result.univerBodyParagraphSource = source
+  }
+  return result
+}
 function stable(value: unknown, name: string): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 4096) throw new TypeError(name + '身份无效。')
   return value
@@ -107,12 +134,15 @@ function indexProduct(model: WorkbookModel | DocumentModel, publicDocument: bool
     for (const [key, field] of Object.entries(raw)) {
       if (key === 'id' || key === 'modified' || key === 'activeSheetId' || key === 'revision' || key === 'rev') continue
       if (type === 'worksheet' && ['zoom', 'rowAutoHeights'].includes(key)) continue
+      if (type === 'worksheet' && ['rowHeightSpans', 'columnWidthSpans', 'rowAutoHeightSpans', 'rowHiddenSpans', 'columnHiddenSpans'].includes(key)
+        && Array.isArray(field) && field.length === 0) continue
       if (key === 'runs' && Array.isArray(field) && (type === 'paragraph' || type === 'doc-code')) {
         let text = '', offset = 0
         const spans: SyncValue[] = []
         for (const run of field) {
           if (!syncObject(run) || typeof run.text !== 'string') throw new TypeError('比较段落文本无效。')
           const { id: _id, text: runText, ...style } = run
+          if (style.metadata !== undefined) style.metadata = semanticMetadata(style.metadata)
           text += runText
           if (Object.keys(style).length) spans.push({ start: offset, end: offset + runText.length, style })
           offset += runText.length
@@ -153,7 +183,7 @@ function indexProduct(model: WorkbookModel | DocumentModel, publicDocument: bool
         }
         continue
       }
-      value[key] = field
+      value[key] = key === 'metadata' ? semanticMetadata(field) : field
     }
     add(type, id, path, value, parent, position, scope, label)
   }
@@ -181,7 +211,7 @@ function indexProduct(model: WorkbookModel | DocumentModel, publicDocument: bool
         const runs = axis === 'row' ? rowRuns : columnRuns
         add('row-column', sheet.id + ':' + axis, ['sheets', sheet.id, axis + 'Identity'], { runs: runs.map(({ position: _position, ...run }) => run) }, sheet.id, undefined, scope,
           axis, { kind: 'sheet-axis', entityType: 'row-column', stableId: sheet.id + ':' + axis, comparisonStableId: sheet.id + ':' + axis, parentStableId: sheet.id,
-            axis, start: 0, end: axis === 'row' ? sheet.rowCount - 1 : sheet.columnCount - 1 })
+            axis, start: 0, end: axis === 'row' ? (sheet.rowCount ?? 1_048_576) - 1 : (sheet.columnCount ?? 16_384) - 1 })
       }
     }
   } else {
@@ -276,7 +306,7 @@ function reorderedEntities(left: ProductIndex, right: ProductIndex, explicitMove
     if (!next) continue
     if (entity.parent !== next.parent) { moved.add(entity.key); continue }
     if (entity.position === undefined || next.position === undefined) continue
-    const group = JSON.stringify([entity.type,entity.parent,entity.scope]), values = groups.get(group) ?? []
+    const group = JSON.stringify([entity.type,entity.parent,entity.type === 'worksheet' ? undefined : entity.scope]), values = groups.get(group) ?? []
     values.push(entity); groups.set(group,values)
   }
   for (const entities of groups.values()) {

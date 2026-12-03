@@ -133,8 +133,10 @@ export function setChartChordSettingsField(config: ChartConfig, role: keyof Char
   if (!['sourceIndex', 'targetIndex', 'valueIndex'].includes(role)) throw new TypeError('和弦字段角色无效。')
   if (value === undefined && role !== 'valueIndex') return
   if (value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value >= fieldCount)) throw new RangeError('字段须位于当前数据区域内。')
-  const current = chartChordSettingsMapping(config, fieldCount), next = { ...current, [role]: value }
-  if (value === undefined) delete next.valueIndex
+  // A full settings draft is applied through the same partial option merge as
+  // the API. Keep a cleared weight explicit so an old canonical weight cannot
+  // reappear when the user then swaps the two endpoint fields.
+  const current = chartChordSettingsMapping(config, fieldCount), next = { ...current, valueIndex: current.valueIndex, [role]: value }
   const mapping = optionGroup(config, 'mapping')
   mapping.chord = next
   mapping.edge = undefined

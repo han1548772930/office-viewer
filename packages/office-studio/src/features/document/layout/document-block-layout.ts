@@ -9,7 +9,7 @@ import { documentPictureInputAnchors, layoutDocumentPictureInputAnchor } from '.
 import { isDocumentStructuredBlock } from '../model/document-structural-blocks'
 import { layoutDocumentStructuredBlock } from './document-structural-layout'
 import type { DocumentSectionFlow } from './document-section-flow'
-import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay, type LayoutMeasurer } from './document-layout-types'
+import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay, type LayoutMeasurer, type LayoutSourceBreak } from './document-layout-types'
 import { documentParagraphSuccessorHeight, prepareDocumentBlockPagination } from './document-pagination-layout'
 import { documentImageBox, documentImageObstacle, positionDocumentImage } from './document-image-layout'
 import type { DocumentTableContinuation } from './document-table-reflow'
@@ -41,8 +41,25 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
   for (const [index, block] of blocks.entries()) {
     yield { completed: index, total: blocks.length }
     if (anchorIds.has(block.id)) continue
-    if (block.type === 'pageBreak') { flow.pageBreak(); continue }
-    if (block.type === 'columnBreak') { flow.nextColumn(true); continue }
+    const sourceBreak = (side: 'before' | 'after') => {
+      if (block.type !== 'pageBreak' && block.type !== 'columnBreak' && block.type !== 'sectionBreak') return
+      const sources = result.sourceBreaks ?? (result.sourceBreaks = [])
+      const source: LayoutSourceBreak = { blockId: block.id, kind: block.type, side, page: flow.page.index, transition: 'none',
+        x: flow.column.x, y: flow.cursor, width: flow.column.width, height: 0, ...flow.location }
+      sources.push(source)
+      return source
+    }
+    const finishBreak = (before: LayoutSourceBreak | undefined) => {
+      const after = sourceBreak('after')
+      if (!before || !after) return
+      before.transition = after.transition = before.page !== after.page ? 'page' : before.column !== after.column ? 'column' : 'none'
+      if (block.type === 'sectionBreak' && before.transition === 'none' && ['unspecified', 'nextPage'].includes(block.sectionBreak?.type ?? 'nextPage')
+        && blocks[index - 1]?.type === 'pageBreak') {
+        before.replacesPageBreakId = after.replacesPageBreakId = blocks[index - 1]!.id
+      }
+    }
+    if (block.type === 'pageBreak') { const before = sourceBreak('before'); flow.pageBreak(); finishBreak(before); continue }
+    if (block.type === 'columnBreak') { const before = sourceBreak('before'); flow.nextColumn(true); finishBreak(before); continue }
     if (block.type === 'sectionBreak') {
       const type = block.sectionBreak?.type ?? 'nextPage'
       if (options.balanceColumns !== false && type === 'continuous' && flow.columnsChange(block.id)) {
@@ -55,7 +72,9 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
         })
       }
       options.beforeSectionBreak?.(block.id, type)
+      const before = sourceBreak('before')
       flow.startSection(block.id, type)
+      finishBreak(before)
       continue
     }
     const continuation = index === 0 ? options.continuation : undefined

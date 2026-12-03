@@ -32,7 +32,7 @@ function carrier(model: OfficeEmbedHostModel, descriptor: OfficeEmbedDescriptor)
       if (sheet?.metadata) return { metadata: sheet.metadata, key: OFFICE_EMBEDDED_SHEET_TAB }
     } else if (descriptor.entry === FEmbedHostSurface.SheetFloating) {
       const shape = model.sheets.flatMap(value => value.shapes ?? []).find(value => value.id === descriptor.hostAnchorId)
-      if (shape) return { metadata: shape.metadata, key: OFFICE_EMBEDDED_SHEET_DRAWING }
+      if (shape?.metadata) return { metadata: shape.metadata, key: OFFICE_EMBEDDED_SHEET_DRAWING }
     }
   }
 }
@@ -48,9 +48,17 @@ export function setOfficeEmbedStoredAnchor(model: OfficeEmbedHostModel, descript
   }
   host.metadata[host.key] = anchor
 }
-function storedModel(snapshot: OfficeEmbeddedSnapshot): OfficeEmbedHostModel {
+export function officeEmbeddedSnapshotModel(snapshot: OfficeEmbeddedSnapshot): OfficeEmbedHostModel {
   return snapshot.model.kind === 'workbook' ? workbookFromInput({ ...snapshot.model, kind: 'workbook' })
     : documentFromInput({ ...snapshot.model, kind: 'document' })
+}
+/** Write prepared domain data back into the JSON snapshot without changing its
+ * Unit identity or discarding retained input fields. */
+export function writeOfficeEmbeddedSnapshotModel(snapshot: OfficeEmbeddedSnapshot, model: OfficeEmbedHostModel): void {
+  if (model.id !== snapshot.model.id || model.kind !== snapshot.model.kind) {
+    throw new EmbedError(EmbedErrorCode.HostContextInvalid, { reason: 'snapshot identity changed' })
+  }
+  snapshot.model = { ...snapshot.model, ...model, id: snapshot.model.id, kind: snapshot.model.kind }
 }
 function assertReadable(studio: OfficeStudio, model: OfficeEmbedHostModel, purpose: OfficeEmbedSnapshotPurpose): void {
   const id = model.id!
@@ -111,7 +119,7 @@ export function captureOfficeEmbedModel<T extends OfficeEmbedHostModel>(studio: 
       let snapshot: OfficeEmbeddedSnapshot | undefined
       const original = anchor.originalSnapshot ?? anchor.snapshot
       if (attachmentSource === 'original' && original) {
-        const prior = storedModel(original), candidate = capture(prior, nested)
+        const prior = officeEmbeddedSnapshotModel(original), candidate = capture(prior, nested)
         snapshot = readOfficeEmbeddedSnapshot({ revision: original.revision, model: candidate }, prior.id!)
         if (!snapshot) throw new RangeError('原始嵌入附件不符合可移植 JSON 契约。')
       } else if (child) {
@@ -123,7 +131,7 @@ export function captureOfficeEmbedModel<T extends OfficeEmbedHostModel>(studio: 
       } else if (anchor.snapshot) {
         // An owned archived copy can be retained offline. A registered provider
         // still controls live loading; this copy never supplies its authorization.
-        const prior = storedModel(anchor.snapshot), candidate = capture(prior, nested)
+        const prior = officeEmbeddedSnapshotModel(anchor.snapshot), candidate = capture(prior, nested)
         snapshot = readOfficeEmbeddedSnapshot({ revision: anchor.snapshot.revision, model: cloneModel(candidate) }, prior.id!)
         if (!snapshot) throw new RangeError('已有嵌入快照不符合可移植 JSON 契约。')
       } else if (purpose === 'copy') throw new EmbedError(EmbedErrorCode.MaterializedChildUnitNotLoaded, { embedId: descriptor.embedId })
@@ -169,7 +177,7 @@ export function cloneOfficeEmbedDependencyGraph(captured: OfficeEmbedHostModel):
       if (descriptor.lifecycle === 'soft-deleted') continue
       const anchor = officeEmbedStoredAnchor(model, descriptor)
       if (!anchor?.snapshot) throw new EmbedError(EmbedErrorCode.MaterializedChildUnitNotLoaded, { embedId: descriptor.embedId })
-      collect(storedModel(anchor.snapshot), nested)
+      collect(officeEmbeddedSnapshotModel(anchor.snapshot), nested)
     }
   }
   collect(captured, new Set())
@@ -198,8 +206,12 @@ export function cloneOfficeEmbedDependencyGraph(captured: OfficeEmbedHostModel):
     }
     writeOfficeEmbedResource(copy, resource)
     const publicResource = publicOfficeEmbedResource(copy)
-    if (Array.isArray(copy.resources)) copy.resources = [...copy.resources.filter(value => value.name !== OFFICE_EMBED_PUBLIC_RESOURCE),
-      ...(publicResource ? [publicResource] : [])]
+    const rawResources: unknown = Reflect.get(copy, 'resources')
+    if (Array.isArray(rawResources)) {
+      const resources: readonly unknown[] = rawResources
+      Reflect.set(copy, 'resources', [...resources.filter(value => !value || typeof value !== 'object'
+        || Reflect.get(value, 'name') !== OFFICE_EMBED_PUBLIC_RESOURCE), ...(publicResource ? [publicResource] : [])])
+    }
     return copy
   }
   const root = populate(captured.id!, new Set())

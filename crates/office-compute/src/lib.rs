@@ -1,83 +1,115 @@
 mod aggregate;
 mod chart;
-mod error;
-mod filter;
-mod sort;
-mod slicer;
+#[cfg(target_arch = "wasm32")]
+mod chart_wasm;
 mod checkbox;
-mod validation_list_query;
-mod formula_numeric;
+#[cfg(target_arch = "wasm32")]
+mod checkbox_wasm;
 mod document_bidi;
+#[cfg(target_arch = "wasm32")]
+mod document_bidi_wasm;
 mod document_shaping;
+#[cfg(target_arch = "wasm32")]
+mod document_shaping_wasm;
 mod drawingml_effects;
-mod drawingml_effects_plan;
 mod drawingml_effects_pixels;
+mod drawingml_effects_plan;
 #[cfg(target_arch = "wasm32")]
 mod drawingml_effects_wasm;
-mod sheet_range;
+mod error;
+mod filter;
+mod formula_numeric;
+#[cfg(target_arch = "wasm32")]
+mod formula_numeric_wasm;
 mod pivot;
 #[cfg(target_arch = "wasm32")]
 mod pivot_wasm;
+mod sheet_range;
 #[cfg(target_arch = "wasm32")]
-mod wasm_api;
-#[cfg(target_arch = "wasm32")]
-mod chart_wasm;
+mod sheet_range_wasm;
+mod slicer;
 #[cfg(target_arch = "wasm32")]
 mod slicer_wasm;
+mod sort;
+mod sparkline;
 #[cfg(target_arch = "wasm32")]
-mod checkbox_wasm;
+mod sparkline_wasm;
+mod validation_list_query;
 #[cfg(target_arch = "wasm32")]
 mod validation_list_query_wasm;
 #[cfg(target_arch = "wasm32")]
-mod formula_numeric_wasm;
-#[cfg(target_arch = "wasm32")]
-mod document_bidi_wasm;
-#[cfg(target_arch = "wasm32")]
-mod document_shaping_wasm;
-#[cfg(target_arch = "wasm32")]
-mod sheet_range_wasm;
+mod wasm_api;
 
 pub use aggregate::{NumericAggregate, NumericStatistics};
-pub use pivot::{PivotAggregateParams, PivotAggregateTable, PivotAggregateBatch};
-#[cfg(target_arch = "wasm32")]
-pub use pivot_wasm::*;
-pub use chart::{ChartJob, ChartMemoryEstimate, ChartSegment, ChartSeries, ChartStatistics,
-    ChartStatisticsParams, ChartStatisticsResult, ChartTrendlineFit, ErrorDirection,
-    ErrorSides, ErrorValueType, HistogramBinning, QuartileMethod, TrendType, WaterfallStackType};
-pub use error::{ComputeError, MAX_ELEMENTS, MAX_KEYS, MAX_ROWS};
-pub use filter::NumericFilter;
-pub use checkbox::{CheckboxCells, CheckboxCellsParams, CheckboxCellsResult, CheckboxCellsMemory};
-pub use validation_list_query::{ValidationListQuery, ValidationListQueryParams, ValidationListQueryResult, ValidationListQueryMemory};
-pub use formula_numeric::{FormulaNumeric, FormulaNumericMemory, FormulaNumericOperation, FormulaNumericParams, FormulaNumericResult};
-pub use document_bidi::{DocumentBidi, DocumentBidiParams, DocumentBidiResult, DocumentBidiMemory, DOCUMENT_BIDI_UNICODE_VERSION};
-pub use document_shaping::{DocumentShaping, DocumentShapingParams, DocumentShapingResult, DocumentShapingMemory, DocumentShapingVariation, DOCUMENT_SHAPING_ENGINE_VERSION};
-pub use drawingml_effects::{DrawingMLEffectMemory, DrawingMLEffectParams, DrawingMLEffects, DRAWINGML_EFFECT_ENGINE};
-pub use drawingml_effects_plan::{EffectColor, EffectNode};
-#[cfg(target_arch = "wasm32")]
-pub use drawingml_effects_wasm::{create_drawingml_effects, DrawingMLEffectResult, DrawingMLEffectStepper};
-pub use sort::StableNumericSort;
-pub use sheet_range::{SheetRangeCursor, SheetRangeParams, SheetRangeDirection, SHEET_RANGE_POSITION_STRIDE, SHEET_RANGE_BATCH_CELLS};
-pub use slicer::{SlicerMembers, SlicerMembersParams, SlicerMembersResult, SlicerMembersMemory,
-    SlicerQueryMode, SlicerSortOrder, SlicerCrossFilter, SLICER_NO_TEXT, SLICER_BLANK, SLICER_NUMBER,
-    SLICER_DATE, SLICER_STRING, SLICER_BOOLEAN, SLICER_ERROR};
-#[cfg(target_arch = "wasm32")]
-pub use wasm_api::*;
+pub use chart::{
+    ChartJob, ChartMemoryEstimate, ChartSegment, ChartSeries, ChartStatistics,
+    ChartStatisticsParams, ChartStatisticsResult, ChartTrendlineFit, ErrorDirection, ErrorSides,
+    ErrorValueType, HistogramBinning, QuartileMethod, TrendType, WaterfallStackType,
+};
 #[cfg(target_arch = "wasm32")]
 pub use chart_wasm::*;
-#[cfg(target_arch = "wasm32")]
-pub use slicer_wasm::*;
+pub use checkbox::{CheckboxCells, CheckboxCellsMemory, CheckboxCellsParams, CheckboxCellsResult};
 #[cfg(target_arch = "wasm32")]
 pub use checkbox_wasm::*;
+pub use document_bidi::{
+    DOCUMENT_BIDI_UNICODE_VERSION, DocumentBidi, DocumentBidiMemory, DocumentBidiParams,
+    DocumentBidiResult,
+};
+#[cfg(target_arch = "wasm32")]
+pub use document_bidi_wasm::*;
+pub use document_shaping::{
+    DOCUMENT_SHAPING_ENGINE_VERSION, DocumentShaping, DocumentShapingMemory, DocumentShapingParams,
+    DocumentShapingResult, DocumentShapingVariation,
+};
+#[cfg(target_arch = "wasm32")]
+pub use document_shaping_wasm::*;
+pub use drawingml_effects::{
+    DRAWINGML_EFFECT_ENGINE, DrawingMLEffectMemory, DrawingMLEffectParams, DrawingMLEffects,
+};
+pub use drawingml_effects_plan::{EffectColor, EffectNode};
+#[cfg(target_arch = "wasm32")]
+pub use drawingml_effects_wasm::{
+    DrawingMLEffectResult, DrawingMLEffectStepper, create_drawingml_effects,
+};
+pub use error::{ComputeError, MAX_ELEMENTS, MAX_KEYS, MAX_ROWS};
+pub use filter::NumericFilter;
+pub use formula_numeric::{
+    FormulaNumeric, FormulaNumericMemory, FormulaNumericOperation, FormulaNumericParams,
+    FormulaNumericResult,
+};
+#[cfg(target_arch = "wasm32")]
+pub use formula_numeric_wasm::*;
+pub use pivot::{PivotAggregateBatch, PivotAggregateParams, PivotAggregateTable};
+#[cfg(target_arch = "wasm32")]
+pub use pivot_wasm::*;
+pub use sheet_range::{
+    SHEET_RANGE_BATCH_CELLS, SHEET_RANGE_POSITION_STRIDE, SheetRangeCursor, SheetRangeDirection,
+    SheetRangeParams,
+};
+#[cfg(target_arch = "wasm32")]
+pub use sheet_range_wasm::*;
+pub use slicer::{
+    SLICER_BLANK, SLICER_BOOLEAN, SLICER_DATE, SLICER_ERROR, SLICER_NO_TEXT, SLICER_NUMBER,
+    SLICER_STRING, SlicerCrossFilter, SlicerMembers, SlicerMembersMemory, SlicerMembersParams,
+    SlicerMembersResult, SlicerQueryMode, SlicerSortOrder,
+};
+#[cfg(target_arch = "wasm32")]
+pub use slicer_wasm::*;
+pub use sort::StableNumericSort;
+pub use sparkline::{
+    SparklineSamples, SparklineSamplesMemory, SparklineSamplesParams, SparklineSamplesResult,
+    SparklineSamplesSeries, SparklineSamplesSummary,
+};
+#[cfg(target_arch = "wasm32")]
+pub use sparkline_wasm::*;
+pub use validation_list_query::{
+    ValidationListQuery, ValidationListQueryMemory, ValidationListQueryParams,
+    ValidationListQueryResult,
+};
 #[cfg(target_arch = "wasm32")]
 pub use validation_list_query_wasm::*;
 #[cfg(target_arch = "wasm32")]
-pub use formula_numeric_wasm::*;
-#[cfg(target_arch = "wasm32")]
-pub use document_bidi_wasm::*;
-#[cfg(target_arch = "wasm32")]
-pub use document_shaping_wasm::*;
-#[cfg(target_arch = "wasm32")]
-pub use sheet_range_wasm::*;
+pub use wasm_api::*;
 
 #[cfg(test)]
 mod tests;

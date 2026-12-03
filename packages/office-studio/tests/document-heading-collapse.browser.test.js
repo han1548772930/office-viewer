@@ -36,7 +36,7 @@ window.headingFixture={
   lines:()=>workbench.value?.$.setupState.canvasRef?.getLayout().lines.map(line=>line.target.cellBlockId??line.target.blockId),
   select:id=>api.value.setInputSelection(collapsedSelection({blockId:id,offset:0})),
   fold:(id,collapsed)=>api.value.setHeadingCollapsed(id,collapsed),
-  undo:()=>api.value.undo(),redo:()=>api.value.redo(),appearance:(isDark,layout)=>{dark.value=isDark;variant.value=layout},
+  undo:()=>api.value.undo(),redo:()=>api.value.redo(),appearance:(isDark,layout)=>{dark.value=isDark;studio.toggleDarkMode(isDark);variant.value=layout},
   readonly:()=>{api.value.executeCommand({id:'doc.command.set-document-permission-rules',rules:[{id:'readonly',scope:'document',action:'edit',effect:'deny',userIds:[]}]},collapsedSelection({blockId:'parent',offset:0}))},
   show:value=>{visible.value=value},
   nested:async()=>{
@@ -47,10 +47,10 @@ window.headingFixture={
       {...paragraph('columns',''),type:'columns',runs:[],columns:{version:1,layout:'fixed',responsive:'shrink',gap:20,columns:[
         {id:'left',widthRatio:1,blocks:[heading('column-heading','栏内标题',2),paragraph('column-body','栏内正文')]},
         {id:'right',widthRatio:1,blocks:[paragraph('right-body','右栏正文')]}]}},heading('next','下一标题')]
-    stop?.();const previousStudio=studio;studio=new OfficeStudio({document:next,currentUserId:'editor'});studio.activateDocument(next.id)
+    stop?.();const previousStudio=studio;studio=new OfficeStudio({document:next,currentUserId:'editor'});studio.toggleDarkMode(dark.value);studio.activateDocument(next.id)
     api.value=new FDocument(studio,next.id);model.value=api.value.getModel();observe();api.value.setInputSelection(collapsedSelection({blockId:'parent',offset:0}));await nextTick();previousStudio.dispose()
   },
-  saveReopen:async()=>{const snapshot=api.value.save();stop?.();const previousStudio=studio;studio=new OfficeStudio({document:snapshot,currentUserId:'editor'});studio.activateDocument(initial.id);api.value=new FDocument(studio,initial.id);model.value=api.value.getModel();observe();api.value.setInputSelection(collapsedSelection({blockId:'parent',offset:0}));await nextTick();previousStudio.dispose();return snapshot},
+  saveReopen:async()=>{const snapshot=api.value.save();stop?.();const previousStudio=studio;studio=new OfficeStudio({document:snapshot,currentUserId:'editor'});studio.toggleDarkMode(dark.value);studio.activateDocument(initial.id);api.value=new FDocument(studio,initial.id);model.value=api.value.getModel();observe();api.value.setInputSelection(collapsedSelection({blockId:'parent',offset:0}));await nextTick();previousStudio.dispose();return snapshot},
 }
 const app=createApp({render:()=>h(ConfigProvider,{theme:{algorithm:dark.value?theme.darkAlgorithm:theme.defaultAlgorithm}},{
  default:()=>h(KeepAlive,null,{default:()=>visible.value?h(DocumentWorkbench,{ref:workbench,modelValue:model.value,documentApi:api.value,ribbonVariant:variant.value,canUndo:studio.editor.canUndo,canRedo:studio.editor.canRedo,

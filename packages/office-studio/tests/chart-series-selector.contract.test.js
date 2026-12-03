@@ -145,7 +145,7 @@ test('settings expose independent source names, retain inactive targets and limi
   fieldsForNorth.find(control => control.key.endsWith('.point.size')).write(model, 16)
   assert.equal(selectors.chartSeriesOverride(model.options, { name: 'North' }).point.size, 16)
   assert.equal(model.options.series[1].point.size, 8)
-  const duplicate = { ...data, series: [{ ...data.series[0], name: 'Duplicate' }, { ...data.series[1], name: 'Duplicate' }] }
+  const duplicate = { ...data, series: data.series.map(series => ({ ...series, name: 'Duplicate', sourceName: 'Duplicate' })) }
   assert.equal(settings.chartSeriesSettingTargets(model, fields, duplicate).find(target => target.selector.name === 'Duplicate').disabled, true)
   const recoverable = chart('bubble', { namedSeries: [{ name: 'Duplicate', style: { color: 'red' } }] })
   const recoverableTarget = settings.chartSeriesSettingTargets(recoverable, fields, duplicate).find(target => target.selector.name === 'Duplicate')
@@ -173,7 +173,7 @@ test('named combination types control stacking and statistical eligibility and c
   const data = { categories: ['A', 'B', 'C', 'D'], series: [{ field: 1, name: 'North', values: [1, 2, 3, 4] }, { field: 2, name: 'South', values: [2, 4, 6, 8] }] }
   const model = chart('combination', { series: { 2: { type: 'line' } }, namedSeries: [{ name: 'South', style: { type: 'areaStacked', rightAxis: true } }],
     trendlines: [{ seriesIndex: 1, type: 'linear' }, { seriesIndex: 2, type: 'linear' }] })
-  assert.deepEqual(derived.chartSeriesKind(model, 2, 1, 'South'), { type: 'area', stacked: true })
+  assert.deepEqual(derived.chartSeriesKind(model, 2, 1, 'South'), { type: 'area', stacked: true, percent: false, threeD: false })
   assert.equal(catalog.supportsChartStatistics(model, 2, 1, 'South'), false)
   assert.equal(catalog.supportsChartStatistics(model, 1, 0, 'North'), true)
   assert.deepEqual(prepared(data, model).trends.map(trend => trend.field), [1])

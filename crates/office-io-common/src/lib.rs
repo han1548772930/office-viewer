@@ -194,4 +194,6 @@ pub mod document_section_migration;
 pub mod sheet_watermark;
 pub mod sheet_print;
 pub mod document_watermark;
+pub mod document_watermark_package_proof;
+pub mod document_watermark_package_equivalence;
 pub mod document_watermark_page_flow;

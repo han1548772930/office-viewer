@@ -37,7 +37,7 @@ window.sheetFontFixture = {
   history: (id = studio.activeWorkbookId) => { const unit = studio.editor.history.units[id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0 } },
   commands: () => copy(commands), notifications: () => copy(notifications), cancellations: () => [...cancellations],
   cancel: value => { canceled.value = value },
-  appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.regionalSettings.setLocale(language) },
+  appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.toggleDarkMode(isDark); studio.regionalSettings.setLocale(language) },
   variant: value => { variant.value = value },
   apiFont: (field, value, address = 'A1') => { const target = api.getActiveWorkbook().getActiveSheet().getRange(address); if (field === 'family') target.setFontFamily(value); else target.setFontSize(value) },
   fullWorksheet: () => { const next = copy(studio.editor.workbook.model); next.sheets[0].rowCount = 1048576; next.sheets[0].columnCount = 16384; studio.editor.workbook.replace(next); studio.editor.history.clear(studio.activeWorkbookId) },

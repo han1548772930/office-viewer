@@ -34,6 +34,21 @@ function chart(patch = {}) {
     xAxis: { scaleType: 'linear' }, yAxis: { scaleType: 'linear', min: -120, max: 120 }, revision: 0, ...patch,
     options: { ...patch.options, boxplot: { quartileMethod: 'inclusive', whiskerMethod: 'iqr', ...patch.options?.boxplot } } }
 }
+
+test('worksheet-backed Boxplot samples retain category labels, duplicate rows and null positions in the real source projection', () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  const rows = [['Sample', 'Measurements'], ['First sample', 100], ['Empty sample', null], ['Second sample', 100]]
+  sheet.cells = Object.fromEntries(rows.flatMap((row, r) => row.map((value, c) => [`${r}:${c}`, createCell(r, c, value)])))
+  const model = createChart(workbook, sheet.id, { type: 'boxplot', categoryField: 0, valueFields: [1],
+    position: { x: 0, y: 0 }, size: { width: 520, height: 360 },
+    source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: 3, endCol: 1 } } })
+  const data = readChartData(workbook, model)
+  assert.deepEqual(data.categories, ['First sample', 'Empty sample', 'Second sample'])
+  assert.deepEqual(data.series[0].values, [100, null, 100])
+  assert.equal(chartSeriesSettingSample(1, 0, data).label, '1 · First sample · 100')
+  assert.equal(chartSeriesSettingSample(1, 1, data), undefined)
+  assert.equal(chartSeriesSettingSample(1, 2, data).label, '3 · Second sample · 100')
+})
 function prepare(data, model) { return deriveChartData(data, model, { preparedData: data }) }
 function computed(data, derived) {
   return { preparedData: data, boxplots: derived.boxes.map(box => ({ field: box.field, seriesPosition: box.seriesPosition, statistics: box.statistics })) }

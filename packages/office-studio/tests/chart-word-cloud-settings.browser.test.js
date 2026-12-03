@@ -13,10 +13,10 @@ import { Button, ConfigProvider, Form, theme } from 'antdv-next'
 import ChartWordCloudSettings from '/packages/office-studio/src/features/charts/views/ChartWordCloudSettings.vue'
 import { createChartWordCloudCanvas, drawChartWordCloudMaskImage } from '/packages/office-studio/src/features/charts/chart-word-cloud-mask.ts'
 const empty = () => ({ type:'wordCloud',source:{range:{startRow:0,startCol:0,endRow:1,endCol:1},orientation:'columns'},position:{x:0,y:0},size:{width:560,height:400},options:{} })
-const config=ref(empty()),active=ref(true),session=ref(1),loading=ref(false),dark=ref(false),updates=[]
+const config=ref(empty()),active=ref(undefined),session=ref(1),loading=ref(false),dark=ref(false),updates=[]
 const app=createApp({setup:()=>()=>h(ConfigProvider,{theme:{algorithm:dark.value?theme.darkAlgorithm:theme.defaultAlgorithm}},
   {default:()=>h(Form,{layout:'vertical'}, {default:()=>[
-    h(ChartWordCloudSettings,{config:config.value,active:active.value,sessionKey:session.value,
+    h(ChartWordCloudSettings,{config:config.value,...(active.value===undefined?{}:{active:active.value}),sessionKey:session.value,
       'onUpdate:config':value=>{config.value=value;updates.push(value)},'onResource-loading':value=>loading.value=value}),
     h(Button,{disabled:loading.value,'aria-label':'应用词云草稿'},()=> '应用')
   ]})})})

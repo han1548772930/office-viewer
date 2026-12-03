@@ -9,7 +9,7 @@ import { readChartImageFile } from '../chart-image-resources'
 import { CHART_WORD_CLOUD_MASK_CHOICES } from '../chart-word-cloud-mask'
 import { CHART_WORD_CLOUD_DEFAULTS, ChartWordCloudShapes } from '../chart-word-cloud'
 
-const props = defineProps<{ config: ChartConfig; active?: boolean; sessionKey?: number | string; disabled?: boolean }>()
+const props = withDefaults(defineProps<{ config: ChartConfig; active?: boolean; sessionKey?: number | string; disabled?: boolean }>(), { active: true })
 const emit = defineEmits<{ 'update:config': [value: ChartConfig]; 'resource-loading': [value: boolean] }>()
 const fieldId = `chart-word-cloud-${useId()}`
 const options = computed(() => props.config.options?.wordCloud ?? {})

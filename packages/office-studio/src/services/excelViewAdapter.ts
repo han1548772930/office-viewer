@@ -25,6 +25,7 @@ import { sheetShapesFromInput, workbookShapesFromInput } from '../features/sheet
 import type { ISlicerStylesDefinition, ITimelineStylesDefinition } from '../domain/slicer-styles.ts'
 import { composeSheetCellStyles, mergeSheetCellStylePatch, refreshWorkbookCellStyles, resolveSheetCellStyle, sheetStyleResetsAfterPatch,
   type SheetStyleContext } from '../features/sheet-workbench/sheet-style-inheritance.ts'
+import { workbookPreparationSlice, type WorkbookPreparationSliceOptions } from './workbook-preparation-slice.ts'
 
 export interface ExcelCellView {
   value: string
@@ -129,7 +130,8 @@ export interface ExcelSheetView {
   date1904?: boolean
   dataValidations?: SheetDataValidationRule[]
   rangeProtectionRules?: SheetRangeProtectionRule[]
-  worksheetProtection?: SheetWorksheetProtectionRule
+  /** null explicitly removes protection; an omitted value preserves its source. */
+  worksheetProtection?: SheetWorksheetProtectionRule | null
   conditionalFormats?: SheetConditionalFormatRule[]
 }
 export interface ExcelWorkbookView { id?: string; name: string; sheets: ExcelSheetView[]; activeSheetId?: string; watermark?: SheetWatermarkModel | null; printSettings?: SheetPrintSettings | null; charts?: ChartModel[]; pivotTables?: PivotTableModel[]; pivotCaches?: PivotCacheModel[]; slicers?: SlicerModel[]; slicerCaches?: SlicerCacheModel[]; slicerStyles?: ISlicerStylesDefinition; timelineStyles?: ITimelineStylesDefinition; tables?: SheetTableModel[]; date1904?: boolean; calculationMode?: 'automatic' | 'manual'; calculationSettings?: IWorkbookCalculationSettings; metadata?: Record<string, unknown>; defaultStyle?: SheetStyleSource; styles?: Record<string, SheetCellStylePatch>; rangeThemes?: Record<string, SheetRangeThemeStyle> }
@@ -170,7 +172,7 @@ export const toExcelCellView = (cell: SpreadsheetCell): ExcelCellView => ({
   metadata: cell.metadata ? cloneModel(cell.metadata) : undefined,
   formulaCacheSource: formulaCellCacheSource(cell),
 })
-export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
+function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
   const shapes = workbookShapesFromInput(workbook.sheets)
   return {
     id: workbook.id, name: workbook.name, activeSheetId: workbook.activeSheetId, date1904: workbook.date1904, calculationMode: workbook.calculationMode ?? 'automatic',
@@ -191,13 +193,8 @@ export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView 
     tables: workbook.tables?.map(cloneSheetTable),
     sheets: workbook.sheets.map((sheet, index) => {
       const cells: Record<string, ExcelCellView> = {}
-      let rowCount = Math.max(1, sheet.rowCount ?? DEFAULT_SHEET_ROW_COUNT)
-      let columnCount = Math.max(1, sheet.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT)
-      for (const cell of Object.values(sheet.cells)) {
-        cells[cellKey(cell.row, cell.col)] = toExcelCellView({ ...cell, style: resolveSheetCellStyle(sheet, cell.row, cell.col, cell, workbook) })
-        rowCount = Math.max(rowCount, cell.row+1)
-        columnCount = Math.max(columnCount, cell.col+1)
-      }
+      const rowCount = Math.max(1, sheet.rowCount ?? DEFAULT_SHEET_ROW_COUNT)
+      const columnCount = Math.max(1, sheet.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT)
       return {
         id: sheet.id, name: sheet.name, tabColor: sheet.tabColor, cells, rowCount, columnCount,
         watermark: workbook.watermark ? cloneModel(workbook.watermark) : undefined,
@@ -240,11 +237,45 @@ export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView 
         date1904: workbook.date1904,
         dataValidations: sheet.dataValidations ? cloneModel(sheet.dataValidations) : undefined,
         rangeProtectionRules: sheet.rangeProtectionRules?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })), allowedUserIds: [...rule.allowedUserIds] })),
-        worksheetProtection: sheet.worksheetProtection ? { ...sheet.worksheetProtection, allowedUserIds: [...sheet.worksheetProtection.allowedUserIds] } : undefined,
+        worksheetProtection: sheet.worksheetProtection ? { ...sheet.worksheetProtection, allowedUserIds: [...sheet.worksheetProtection.allowedUserIds] } : null,
         conditionalFormats: sheet.conditionalFormats?.map(cloneConditionalFormatRule),
       }
     }),
   }
+}
+function projectExcelCell(workbook: WorkbookModel, sheet: SpreadsheetSheet, view: ExcelSheetView, cell: SpreadsheetCell): void {
+  view.cells[cellKey(cell.row, cell.col)] = toExcelCellView({ ...cell, style: resolveSheetCellStyle(sheet, cell.row, cell.col, cell, workbook) })
+  view.rowCount = Math.max(view.rowCount, cell.row + 1)
+  view.columnCount = Math.max(view.columnCount, cell.col + 1)
+}
+function completeExcelSheetView(sheet: SpreadsheetSheet, view: ExcelSheetView): void {
+  if (!sheet.outline) return
+  view.outlineHiddenRowSpans = getSheetOutlineHiddenSpans(sheet.outline, 'row', view.rowCount)
+  view.outlineHiddenColumnSpans = getSheetOutlineHiddenSpans(sheet.outline, 'column', view.columnCount)
+}
+export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
+  const result = emptyExcelWorkbookView(workbook)
+  workbook.sheets.forEach((sheet, index) => {
+    const view = result.sheets[index]!
+    for (const key in sheet.cells) if (Object.hasOwn(sheet.cells, key)) projectExcelCell(workbook, sheet, view, sheet.cells[key]!)
+    completeExcelSheetView(sheet, view)
+  })
+  return result
+}
+/** The same projection as the synchronous adapter, prepared in bounded host slices. */
+export async function toExcelWorkbookViewAsync(workbook: WorkbookModel, options: WorkbookPreparationSliceOptions = {}): Promise<ExcelWorkbookView> {
+  const slice = workbookPreparationSlice(options), result = emptyExcelWorkbookView(workbook)
+  for (let index = 0; index < workbook.sheets.length; index++) {
+    const sheet = workbook.sheets[index]!, view = result.sheets[index]!
+    for (const key in sheet.cells) {
+      if (!Object.hasOwn(sheet.cells, key)) continue
+      projectExcelCell(workbook, sheet, view, sheet.cells[key]!)
+      if (slice.shouldYield()) await slice.yield()
+    }
+    completeExcelSheetView(sheet, view)
+  }
+  slice.check()
+  return result
 }
 function rawValue(cell: ExcelCellView, original?: SpreadsheetCell): CellScalar {
   if (cell.formula) {
@@ -401,7 +432,8 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
         dataValidations: source.dataValidations ? cloneModel(source.dataValidations) : original?.dataValidations,
         conditionalFormats: (source.conditionalFormats ?? original?.conditionalFormats)?.map(cloneConditionalFormatRule),
         rangeProtectionRules: source.rangeProtectionRules?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })), allowedUserIds: [...rule.allowedUserIds] })) ?? original?.rangeProtectionRules,
-        worksheetProtection: source.worksheetProtection ? { ...source.worksheetProtection, allowedUserIds: [...source.worksheetProtection.allowedUserIds] } : original?.worksheetProtection,
+        worksheetProtection: source.worksheetProtection === null ? undefined : source.worksheetProtection === undefined ? original?.worksheetProtection
+          : { ...source.worksheetProtection, allowedUserIds: [...source.worksheetProtection.allowedUserIds] },
         rowCount: source.rowCount, columnCount: source.columnCount,
         columnWidths: { ...(source.columnWidths ?? original?.columnWidths) }, rowHeights: { ...(source.rowHeights ?? original?.rowHeights) },
         axisUnit: 'cssPixel',

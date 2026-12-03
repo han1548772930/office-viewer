@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { applyStatisticalSettings, chooseChartValue, openStatisticalSettings } from './helpers/chart-statistical-settings'
 
 // P12 workbench drafts only. No server, browser, pixel or Office check has run.
 async function insertChart(page: Page, title: string, configured = false) {
@@ -38,9 +39,7 @@ async function snapshot(page: Page) {
 }
 
 async function openAxes(page: Page, title: string, both = false) {
-  await page.getByRole('button', { name: title, exact: true }).click({ position: { x: 24, y: 18 } })
-  const editor = page.getByRole('dialog', { name: '图表设置' })
-  await expect(editor).toBeVisible()
+  const editor = await openStatisticalSettings(page, title)
   await editor.getByText('坐标轴', { exact: true }).click()
   await editor.getByText('X 轴 / 分类轴', { exact: true }).click()
   const x = editor.locator('.ant-collapse-item').filter({ has: page.getByText('X 轴 / 分类轴', { exact: true }) }).last()
@@ -80,13 +79,11 @@ test('antd axis title alignment, inherited font and reverse edits apply once aga
   await expect(titleSize).toHaveValue('18')
   await expect(x.getByRole('button', { name: '字号恢复默认', exact: true })).toBeDisabled()
   await titleSize.fill('22'); await titleSize.press('Tab')
-  await x.getByRole('combobox', { name: '轴标题对齐', exact: true }).click()
-  await page.getByRole('option', { name: '终点', exact: true }).click()
+  await chooseChartValue(page, x, '轴标题对齐', '终点')
   await x.getByRole('switch', { name: '反向轴', exact: true }).click()
   await y.getByRole('switch', { name: '反向轴', exact: true }).click()
   expect((await snapshot(page)).contents).toBe(before.contents)
-  await editor.getByRole('button', { name: '应用', exact: true }).click()
-  await expect(editor).toBeHidden()
+  await applyStatisticalSettings(editor)
   const applied = await snapshot(page), horizontal = applied.titles.find((command: { text: string }) => command.text === 'Physical months')!,
     vertical = applied.titles.find((command: { text: string }) => command.text === 'Physical units')!
   expect(applied.revision).toBe(before.revision + 1)
@@ -133,8 +130,7 @@ test('axis title font and alignment reset independently, and whole-title reset p
   await expect(editor).toBeHidden()
   expect((await snapshot(page)).contents).toBe(before.contents)
   editor = await resetFields()
-  await editor.getByRole('button', { name: '应用', exact: true }).click()
-  await expect(editor).toBeHidden()
+  await applyStatisticalSettings(editor)
   const fieldsReset = await snapshot(page)
   expect(fieldsReset.revision).toBe(before.revision + 1)
   expect(fieldsReset.axes.x.title).toBe('Physical months')
@@ -157,8 +153,7 @@ test('axis title font and alignment reset independently, and whole-title reset p
   await expect(editor).toBeHidden()
   expect((await snapshot(page)).contents).toBe(fieldsReset.contents)
   editor = await resetGroup()
-  await editor.getByRole('button', { name: '应用', exact: true }).click()
-  await expect(editor).toBeHidden()
+  await applyStatisticalSettings(editor)
   const groupReset = await snapshot(page)
   expect(groupReset.revision).toBe(fieldsReset.revision + 1)
   expect(groupReset.axes.x.title).toBeUndefined()

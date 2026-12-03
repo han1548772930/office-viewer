@@ -1,6 +1,7 @@
 import type { ChartNativeTheme } from './chart-native-theme'
 
 export interface ChartRenderTheme {
+  tokenColors?: Readonly<Record<string, string>>
   backgroundColor?: string
   textColor?: string
   axisColor?: string

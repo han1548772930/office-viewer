@@ -58,6 +58,8 @@ function doc(texts) {
 }
 test('public documents align inserted paragraphs and retain multiple UTF-16 text edits', () => {
   const left = documentToPublicSnapshot(doc(['First', '中文 😀 middle end', 'Last']), 0), right = documentToPublicSnapshot(doc(['Intro', 'First', '中文 😀 changed finish', 'Last']), 0)
+  // Plain upstream snapshots carry no local authoritative block/run identity.
+  delete left.officeStudio; delete right.officeStudio
   const result = prepare(left, right, 1).query({ detail: 'full' }), paragraphs = result.items.filter(item => item.entityType === 'paragraph')
   assert.equal(paragraphs.filter(item => item.kind === 'insert').length, 1)
   assert.equal(paragraphs.filter(item => item.kind === 'update').length, 1)

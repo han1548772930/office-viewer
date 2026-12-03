@@ -8,7 +8,7 @@ import { sameDocumentInputLocation, type DocumentInputSession } from '../model/d
 import type { DocumentImageCommand } from '../commands/document-image-commands'
 import type { DocumentLayout, LayoutImage } from '../layout/document-layout-types'
 import { documentImageFrameCorners, documentImageRotationHandle, type DocumentImageFrame } from '../layout/document-image-layout'
-import { documentImageBatchBounds, transformDocumentImageBatch, type DocumentImageBatchMember, type DocumentImageBatchTransform, type DocumentImageBatchUpdate } from '../images/document-image-batch'
+import { assertDocumentImageBatchMembers, documentImageBatchBounds, transformDocumentImageBatch, type DocumentImageBatchMember, type DocumentImageBatchTransform, type DocumentImageBatchUpdate } from '../images/document-image-batch'
 import {drawingAffinePoint,invertDrawingAffine,multiplyDrawingAffine,drawingAffineBounds,drawingAffineFrame} from '../../../domain/drawing-affine'
 import {documentImageRelativeGeometry} from '../images/document-image-geometry'
 import {documentDrawingGestureGeometry} from './document-drawing-canvas'
@@ -20,6 +20,27 @@ export interface DocumentImageGesture { target: DocumentImageCanvasTarget; image
 export interface DocumentImageGestureResult { patch: DocumentImagePatch; rectangle: DocumentImageFrame }
 export interface DocumentImageBatchGesture { target: DocumentImageCanvasTarget; members: DocumentImageBatchMember[]; rectangle: DocumentImageFrame; start: { x: number; y: number }; corner?: DocumentImageGesture['corner']; rotate?: boolean; pointerId: number; zoom: number }
 export interface DocumentImageBatchGestureResult { transform: DocumentImageBatchTransform; updates: DocumentImageBatchUpdate[]; rectangle: DocumentImageFrame }
+
+/** Keyboard offsets use current author positions while asynchronous layout catches up. */
+export function documentImageKeyboardCommand(model: DocumentModel, members: readonly DocumentImageBatchMember[], x: number, y: number): DocumentImageCommand {
+  assertDocumentImageBatchMembers(model, members)
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new RangeError('图片键盘位移无效。')
+  const commands = members.map((member): Extract<DocumentImageCommand, { id: 'doc.command.update-image' }> => {
+    const image = member.image, inline = (image.wrappingStyle ?? 'inline') === 'inline'
+    const horizontal = image.positionH, vertical = image.positionV
+    return { id: 'doc.command.update-image', imageId: member.imageId, patch: {
+      ...(inline ? { width: member.rectangle.paintWidth ?? image.width, height: member.rectangle.paintHeight ?? image.height } : {}),
+      wrappingStyle: inline ? 'inFrontOfText' : image.wrappingStyle,
+      positionH: !inline && horizontal?.align === undefined && typeof horizontal?.posOffset === 'number'
+        ? { ...horizontal, posOffset: horizontal.posOffset + x }
+        : { relativeFrom: 0, posOffset: member.rectangle.x - member.pageOrigin.x + x },
+      positionV: !inline && vertical?.align === undefined && typeof vertical?.posOffset === 'number'
+        ? { ...vertical, posOffset: vertical.posOffset + y }
+        : { relativeFrom: 0, posOffset: member.rectangle.y - member.pageOrigin.y + y },
+    } }
+  })
+  return commands.length === 1 ? commands[0]! : { id: 'doc.command.batch-images', commands }
+}
 
 export function documentImageCanvasCommandIds(command: DocumentImageCommand): string[] {
   if (command.id === 'doc.command.batch-images') return command.commands.map(item => item.imageId)

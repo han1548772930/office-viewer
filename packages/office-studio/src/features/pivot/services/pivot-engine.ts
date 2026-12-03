@@ -1,6 +1,5 @@
 import {
   createCell,
-  defaultCellStyle,
   type CellRange,
   type CellScalar,
   type PivotAggregation,
@@ -38,6 +37,7 @@ import type { ITimelineDateCondition, ITimelineRange } from '../../../domain/tim
 import { compileTimelineSerialCondition, compileTimelineSerialRange, normalizeTimelineDateCondition, normalizeTimelineDateRange,
   timelineDateConditionToPivot } from '../../slicer/timeline-date-filter.ts'
 import { classifySheetNumberFormat, formatSheetValue } from '../../sheet-workbench/sheet-number-format'
+import { resolveSheetCellStyle } from '../../sheet-workbench/sheet-style-inheritance.ts'
 import { applyPivotShowDataAs, normalizePivotShowDataAs, PIVOT_SHOW_DATA_AS_BLANK_ITEM, pivotShowDataAsItemKey, pivotShowDataAsNumberFormat,
   resolvePivotShowDataAsBaseField, type PivotShowDataAsBaseItemOption, type PivotShowDataAsScope } from './pivot-show-data-as.ts'
 import { assertPivotCollapseGroupingChange, equalPivotCollapseInfo, getPivotAxisState as pivotAxisState,
@@ -957,13 +957,12 @@ export function applyPivotCalculation(workbook: WorkbookModel, pivot: PivotTable
       const targetCol = output.startCol + col
       const key = `${targetRow}:${targetCol}`
       const cell = createCell(targetRow, targetCol, result.values[row]![col] ?? null)
-      cell.style = { ...defaultCellStyle(), font: { ...defaultCellStyle().font, bold: row < result.headerRows } }
       const numberFormat = result.numberFormats[`${row}:${col}`]
-      if (numberFormat) cell.style.numberFormat = numberFormat
       const indent = result.indentLevels[`${row}:${col}`]
-      if (indent) cell.style.indent = indent
       cell.authoredStyle = { ...(row < result.headerRows ? { font: { bold: true } } : {}),
         ...(numberFormat ? { numberFormat } : {}), ...(indent ? { indent } : {}) }
+      cell.style = resolveSheetCellStyle(target, targetRow, targetCol, cell, workbook)
+      cell.styleMaterialized = true
       cell.display = formatSheetValue(cell.value, cell.style.numberFormat, workbook.date1904) ?? cell.display
       cell.metadata = { pivotTableId: pivot.id, pivotGenerated: true }
       target.cells[key] = cell
@@ -1001,14 +1000,34 @@ export interface PivotCalculationRuntime {
   maxOutputCells?: number
 }
 export function calculatePivotReport(workbook: WorkbookModel, pivot: PivotTableModel, runtime?: PivotCalculationRuntime): PivotCalculationResult {
-  if (!runtime && pivot.calculatedReport?.revision === pivot.revision) return pivot.calculatedReport
+  const cached = !runtime && cachedPivotCalculation(workbook, pivot)
+  if (cached) return cached
   return consumePivotCalculation(buildPivotOutputSteps(workbook, pivot, runtime))
 }
 export async function calculatePivotReportAsync(workbook: WorkbookModel, pivot: PivotTableModel, runtime: PivotCalculationRuntime | undefined,
   scheduler: PivotCalculationScheduler): Promise<PivotCalculationResult> {
   scheduler.check()
-  if (!runtime && pivot.calculatedReport?.revision === pivot.revision) return pivot.calculatedReport
+  const cached = !runtime && cachedPivotCalculation(workbook, pivot)
+  if (cached) return cached
   return consumePivotCalculationAsync(buildPivotOutputSteps(workbook, pivot, runtime), scheduler)
+}
+
+function cachedPivotCalculation(workbook: WorkbookModel, pivot: PivotTableModel): PivotCalculationResult | undefined {
+  const cached = pivot.calculatedReport
+  if (!cached || cached.revision !== pivot.revision) return undefined
+  validatePivotCalculationConfig(workbook, pivot)
+  const { values, headerRows, drillDownMap, numberFormats, indentLevels, rowAxis, columnAxis } = cached
+  return { values, headerRows, drillDownMap, numberFormats, indentLevels, rowAxis, columnAxis }
+}
+
+function validatePivotCalculationConfig(workbook: WorkbookModel, pivot: PivotTableModel) {
+  getPivotSourceFields(workbook, pivot)
+  const collapseInfo = normalizePivotCollapseInfo(pivot, pivot.collapseInfo ?? {})
+  for (const field of pivot.fields) if (field.showDataAs !== undefined) {
+    if (field.area !== 'value') throw new Error('Show Values As requires a value field')
+    normalizePivotShowDataAs(pivot, field.showDataAs)
+  }
+  return collapseInfo
 }
 
 export function pivotDrillDown(
@@ -1072,12 +1091,7 @@ export function pivotFieldIds(pivot: PivotTableModel, area: PivotFieldArea): str
 
 function* buildPivotOutputSteps(workbook: WorkbookModel, pivot: PivotTableModel, runtime?: PivotCalculationRuntime): PivotCalculationSteps<PivotCalculationResult> {
   let work = 0
-  getPivotSourceFields(workbook, pivot)
-  const collapseInfo = normalizePivotCollapseInfo(pivot, pivot.collapseInfo ?? {})
-  for (const field of pivot.fields) if (field.showDataAs !== undefined) {
-    if (field.area !== 'value') throw new Error('Show Values As requires a value field')
-    normalizePivotShowDataAs(pivot, field.showDataAs)
-  }
+  const collapseInfo = validatePivotCalculationConfig(workbook, pivot)
   const byId = new Map(pivot.fields.map((field) => [field.id, field]))
   const rows = sortedFields(pivot, 'row')
   const columns = sortedFields(pivot, 'column')

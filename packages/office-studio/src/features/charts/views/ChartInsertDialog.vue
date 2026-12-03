@@ -30,7 +30,7 @@ function opened(value: boolean): void { if (!value && !props.open) emit('closed'
 </script>
 
 <template>
-  <Modal :open="open" title="插入图表" ok-text="插入" cancel-text="取消" :width="760" :confirm-loading="busy" :ok-button-props="{ disabled: sourceLoading || imageLoading }" :mask-closable="!busy" :keyboard="!busy" :closable="!busy" :focus-trigger-after-close="false" @ok="apply" @cancel="close" @after-open-change="opened">
+  <Modal :open="open" title="插入图表" ok-text="插入" cancel-text="取消" :width="760" :confirm-loading="busy" :ok-button-props="{ disabled: sourceLoading || imageLoading, 'aria-label': '插入' }" :cancel-button-props="{ 'aria-label': '取消' }" :mask-closable="!busy" :keyboard="!busy" :closable="!busy" :focus-trigger-after-close="false" @ok="apply" @cancel="close" @after-open-change="opened">
     <Form v-if="draft" layout="vertical" class="chart-insert-form" @submit.prevent="apply">
       <ChartSettingsFields v-model:draft="draft" :sheets="sheets" :host-sheet-id="hostSheetId" :projection="projection" :date1904="date1904 ?? projection.data?.date1904" :active="open" :session-key="imageSession" :disabled="busy" @resource-loading="imageLoading = $event" />
       <Alert v-if="sourceLoading" type="info" message="正在读取图表数据源…" show-icon role="status" />

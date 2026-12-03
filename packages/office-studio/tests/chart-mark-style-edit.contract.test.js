@@ -116,7 +116,7 @@ test('pieSliceStyle is the highest independent author layer and preserves legacy
   assert.deepEqual(effective.border, { width: 2, opacity: 0.6 }); assert.equal(next.pie.sliceStyles[2].explosion, 22)
   assert.deepEqual(next.series, chart.options.series); assert.deepEqual(next.pie.sliceStyles[0], chart.options.pie.sliceStyles[0])
   assert.deepEqual(next.pie.aggregateStyle, chart.options.pie.aggregateStyle)
-  assert.equal(chartCanvasElementControls(element, chart).length, 11)
+  assert.equal(chartCanvasElementControls(element, chart).length, 14)
   const reset = merged(chart, resetChartCanvasElementDraft(chart, element), element)
   assert.equal(chartPieSliceStyle({ options: reset }, source().series[0], 2, palette).color, '#112233')
   assert.deepEqual(reset.series, chart.options.series); assert.deepEqual(reset.pie.aggregateStyle, chart.options.pie.aggregateStyle)
@@ -128,7 +128,7 @@ test('a Bar-of-Pie secondary segment hides explosion, ignores it in scoped signa
     secondaryPlot: { split: { type: 'position', count: 2 } } } }), element = slice(2, 'secondary'), draft = cloneChartDraftConfig(chart)
   assert.equal(chartPieSliceAllowsExplosion(chart, 2, source(), 'secondary'), false)
   const controls = chartCanvasElementControls(element, chart)
-  assert.equal(controls.length, 10); assert.ok(controls.every(control => !control.key.endsWith('.explosion')))
+  assert.equal(controls.length, 13); assert.ok(controls.every(control => !control.key.endsWith('.explosion')))
   draft.options.pie.sliceStyles[2].explosion = 5
   assert.equal(chartCanvasElementAuthorSignature(chart, element), chartCanvasElementAuthorSignature(draft, element))
   assert.deepEqual(chartCanvasElementPatch(chart, draft, element), {})
@@ -178,8 +178,9 @@ test('new mark metadata reconstructs exact ownership, rejects malformed indices 
   assert.deepEqual(chartCanvasElementPatch(chart, cloneChartDraftConfig(chart), element), {})
 })
 
-test('local exact focus preserves the fixed 27 sections and five original route fields while validating its optional sixth DTO', () => {
-  assert.equal(CHART_EDIT_PANEL_SECTIONS.length, 27)
+test('local exact focus preserves the 28 declared sections including the secondary horizontal axis while validating its optional sixth DTO', () => {
+  assert.equal(CHART_EDIT_PANEL_SECTIONS.length, 28)
+  assert.equal(CHART_EDIT_PANEL_SECTIONS.includes('rightHorizontalAxis'), true)
   const focuses = [{ kind: 'pieAggregate' }, { kind: 'pieConnector' }, { kind: 'pieLabel' }, { kind: 'pieSlice', sourcePointIndex: 2 }]
   for (const focus of focuses) {
     const route = { tab: 'style', section: 'pieStyle', focus }, normalized = normalizeChartEditPanelRoute(route)

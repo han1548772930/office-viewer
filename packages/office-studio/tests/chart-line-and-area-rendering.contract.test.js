@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { resolve } from 'node:path'
 import { createServer } from 'vite'
+import { chartGraphicGeometry } from './fixtures/chart-graphic-geometry.js'
 
 // P18 rendering drafts only. Real chart projection/drawing is used when run later.
 let server, model, engine, native, paths, geometry
@@ -97,14 +98,20 @@ test('Combination changes only line/area shapes while column data and secondary 
   const value = make('combination', input, { area: { smooth: true }, series: {
     1: { type: 'column' }, 2: { type: 'line', rightAxis: true }, 3: { type: 'area' },
   }, rightYAxis: { scaleType: 'linear' } }, [1, 2, 3])
-  const legacy = nativeSeries(value), bars = json(legacy[0]), original = layout(value).series
-  assert.equal(legacy[1].smooth, false); assert.equal(legacy[2].smooth, true)
-  for (const shape of ['line', 'smooth', 'step']) {
+  const field = command => command.chartCanvasElement?.binding?.field ?? command.chartCanvasElement?.directEdit?.binding?.field
+  const initial = commands(value), bars = initial.filter(command => field(command) === 1), original = layout(value).series
+  assert.equal(bars.filter(command => command.kind === 'rect').length, 3)
+  assert.equal(initial.filter(command => field(command) === 2 && command.kind === 'line').length, 2)
+  assert.equal(original[1].rightAxis, true); assert.equal(Boolean(original[2].rightAxis), false)
+  for (const [shape, lineCount] of [['line', 2], ['smooth', 24], ['step', 6]]) {
     value.chart.options.area = { lineStyle: shape }
-    const series = nativeSeries(value)
-    assert.deepEqual(json(series[0]), bars); assert.equal(series[0].type, 'bar')
-    for (const item of series.slice(1)) { assert.equal(item.smooth, shape === 'smooth'); assert.equal(item.step, shape === 'step' ? 'middle' : false) }
-    assert.equal(series[1].yAxisIndex, 1); assert.equal(series[2].yAxisIndex, 0)
+    const scene = commands(value), option = native.chartEChartsOption(value.workbook, value.chart)
+    assert.deepEqual(scene.filter(command => field(command) === 1), bars)
+    assert.equal(scene.filter(command => field(command) === 2 && command.kind === 'line').length, lineCount)
+    assert.ok(scene.some(command => field(command) === 3 && command.kind === 'polygon'))
+    const nativeLines = chartGraphicGeometry(option.graphic.elements).filter(element => element.type === 'line')
+    assert.deepEqual(nativeLines.map(({ shape }) => [shape.x1, shape.y1, shape.x2, shape.y2]),
+      scene.filter(command => command.kind === 'line').map(command => [command.x1, command.y1, command.x2, command.y2]))
     assert.deepEqual(layout(value).series, original)
   }
 })

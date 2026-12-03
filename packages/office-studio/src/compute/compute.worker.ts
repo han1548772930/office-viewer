@@ -13,10 +13,7 @@ import { prepareSlicerTextRanks } from './slicer-member.worker.ts'
 import { calculateFormulaNumeric } from './formula-numeric.worker.ts'
 import { calculateFormulaRecalculation } from './formula-recalculation.worker.ts'
 import { calculateDocumentText } from './document-text.worker.ts'
-import { documentTextOutputBytes } from './document-text-results.ts'
-import { formulaWorkbookByteLength } from './formula-workbook-protocol.ts'
 import { calculateFormulaBatch } from './formula-batch.worker.ts'
-import { formulaValueBufferBytes } from './formula-value-buffer.ts'
 import { FormulaFunctionBroker } from './formula-function-broker.worker.ts'
 import type { FormulaCustomTransportMetrics } from './formula-custom-protocol.ts'
 import {
@@ -26,8 +23,8 @@ import {
 import type { BoundaryCopyStats, WasmTaskControl } from '../platform/wasm/task-protocol.ts'
 import { calculateSheetRange } from './sheet-range.worker.ts'
 import { calculatePivotReports } from './pivot.worker.ts'
-import { sheetRangeOutputViews } from './sheet-range-protocol.ts'
 import { calculateDrawingMLEffects } from './drawingml-effect.worker'
+import { calculateSparklineSamples } from './sparkline-samples.worker'
 
 interface WorkerScope {
   postMessage(message: ComputeWorkerEvent, transfer?: Transferable[]): void
@@ -85,6 +82,7 @@ async function calculate(loaded: LoadedComputeWasm, task: ComputeTask, context: 
   await module.compute_yield()
   checkCancellation(context)
   if (task.kind === 'drawingmlEffects') return calculateDrawingMLEffects(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
+  if (task.kind === 'sparklineSamples') return calculateSparklineSamples(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'pivotReport') return calculatePivotReports(loaded,task,context,()=>checkCancellation(context),ratio=>progress(ratio))
   if (task.kind === 'sheetRange') return calculateSheetRange(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'documentBidi' || task.kind === 'documentShaping') return calculateDocumentText(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
@@ -279,20 +277,17 @@ async function handle(request: ComputeWorkerRequest): Promise<void> {
     const memory = estimateTaskMemory(request.task)
     const { output, boundary, buffers, formulaFunctions } = await calculate(wasm, request.task, context)
     checkCancellation(context)
-    const outputBytes = output.kind === 'drawingmlEffects' ? output.pixels.byteLength : output.kind === 'sheetRange' ? sheetRangeOutputViews(output).reduce((bytes, view) => bytes + view.byteLength, 0)
-      : output.kind === 'documentBidi' || output.kind === 'documentShaping' ? documentTextOutputBytes(output)
-      : output.kind === 'aggregate' ? 0 : output.kind === 'formulaBatch' ? output.positions.byteLength + formulaValueBufferBytes(output.data) : output.kind === 'formulaRecalculation'
-      ? formulaWorkbookByteLength(output.snapshot) + output.calculatedPositions.byteLength + output.detailsBytes.byteLength
-      : output.kind === 'formulaNumeric' ? output.values.byteLength : output.kind === 'checkboxCells' ? output.runs.byteLength : output.kind === 'chartStatistics'
-      ? output.values.byteLength + output.indices.byteLength : output.kind === 'slicerMembers'
-      ? output.indices.byteLength + output.hasData.byteLength : output.indices.byteLength
+    // Every kernel returns independent buffers for its actual output intervals.
+    // Measure the transferred bytes for every task kind from that common contract.
+    const outputBytes = buffers.reduce((bytes, buffer) => bytes + buffer.byteLength, 0)
     scope.postMessage({ type: 'result', context, engineVersion: wasm.module.compute_version(), output, metrics: {
       elapsedMs: performance.now() - started, ...memory, boundary, ...(formulaFunctions ? { formulaFunctions } : {}),
       transport: { inputTransfers: taskViews(request.task).length, inputBytes: memory.inputBytes,
         outputTransfers: buffers.length, outputBytes,
         structuredResultMessages: output.kind === 'aggregate' || output.kind === 'chartStatistics' || output.kind === 'slicerMembers' || output.kind === 'checkboxCells'
           || output.kind === 'validationListQuery' || output.kind === 'formulaNumeric' || output.kind === 'formulaRecalculation' || output.kind === 'formulaBatch'
-          || output.kind === 'documentBidi' || output.kind === 'documentShaping' || output.kind === 'sheetRange' || output.kind === 'drawingmlEffects' ? 1 : 0 },
+          || output.kind === 'documentBidi' || output.kind === 'documentShaping' || output.kind === 'sheetRange' || output.kind === 'drawingmlEffects'
+          || output.kind === 'pivotReport' || output.kind === 'sparklineSamples' ? 1 : 0 },
     } }, buffers)
   } catch (error) {
     const failure = normalizeComputeError(error)
@@ -314,7 +309,8 @@ scope.addEventListener('message', (event) => {
     if (!isRecord(data.context) || (data.context.kind !== 'aggregate' && data.context.kind !== 'sort' && data.context.kind !== 'filter'
       && data.context.kind !== 'chartStatistics' && data.context.kind !== 'slicerMembers' && data.context.kind !== 'checkboxCells'
       && data.context.kind !== 'validationListQuery' && data.context.kind !== 'formulaNumeric' && data.context.kind !== 'formulaRecalculation' && data.context.kind !== 'formulaBatch'
-      && data.context.kind !== 'documentBidi' && data.context.kind !== 'documentShaping' && data.context.kind !== 'sheetRange')) {
+      && data.context.kind !== 'documentBidi' && data.context.kind !== 'documentShaping' && data.context.kind !== 'sheetRange'
+      && data.context.kind !== 'drawingmlEffects' && data.context.kind !== 'pivotReport' && data.context.kind !== 'sparklineSamples')) {
       throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '计算请求的计算域无效')
     }
     context = requireWasmTaskControl(data.context, data.context.kind)

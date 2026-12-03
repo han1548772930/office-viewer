@@ -60,6 +60,7 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('history grid and continuous painter preserve data across two applications and cancel on Escape', async ({ page }) => {
+  const errors: string[] = []; page.on('pageerror', error => errors.push(error.message))
   const painter = await control(page, '格式刷')
   const undo = ribbon(page).getByRole('button', { name: /^撤\s*销$/ })
   await expect(undo.locator('svg')).toHaveCSS('width', '18px')
@@ -69,8 +70,28 @@ test('history grid and continuous painter preserve data across two applications 
   await expect(painter).toHaveAttribute('aria-pressed', 'true')
   const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
   await grid.press('ArrowRight')
+  // The shared v1.6.0 painter session commits completed pointer gestures;
+  // keyboard selection keeps the session armed without applying a target.
+  expect(Boolean((await cell(page, '0:1'))?.style.font.bold)).toBe(false)
+  await expect(painter).toHaveAttribute('aria-pressed', 'true')
+  const bounds = await grid.boundingBox()
+  expect(bounds).not.toBeNull()
+  if (!bounds) return
+  const points = await page.evaluate(async () => {
+    const resources = performance.getEntriesByType('resource')
+    const loaded = (suffix: string) => resources.filter(entry => new URL(entry.name).pathname.replace(/\.ts$/, '').endsWith(suffix)).at(-1)!.name
+    const { studio } = await import(loaded('/src/runtime')) as RuntimeModule
+    const { toExcelWorkbookView } = await import(loaded('/services/excelViewAdapter')) as typeof import('../../packages/office-studio/src/services/excelViewAdapter')
+    const { SpreadsheetGeometry } = await import(loaded('/rendering/spreadsheet/layout')) as typeof import('../../packages/office-studio/src/rendering/spreadsheet/layout')
+    const sheet = toExcelWorkbookView(studio.getWorkbookModel(studio.activeWorkbookId)!).sheets[0]!
+    const scroll = document.querySelector<HTMLElement>('.excel-workbench .canvas-scroll')!, geometry = new SpreadsheetGeometry(sheet)
+    const viewport = { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 1 }
+    return [geometry.cellRect(0, 1, viewport), geometry.cellRect(1, 1, viewport)]
+      .map(rect => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }))
+  })
+  await page.mouse.click(bounds.x + points[0]!.x, bounds.y + points[0]!.y)
   await expect.poll(async () => (await cell(page, '0:1'))?.style.font.bold).toBe(true)
-  await grid.press('ArrowDown')
+  await page.mouse.click(bounds.x + points[1]!.x, bounds.y + points[1]!.y)
   await expect.poll(async () => (await cell(page, '1:1'))?.style.font.bold).toBe(true)
   expect((await cell(page, '1:1'))?.value).toBe(20)
   await grid.press('Escape')
@@ -78,6 +99,7 @@ test('history grid and continuous painter preserve data across two applications 
   await undo.click()
   await expect.poll(async () => Boolean((await cell(page, '1:1'))?.style.font.bold)).toBe(false)
   expect((await cell(page, '0:1'))?.style.font.bold).toBe(true)
+  expect(errors).toEqual([])
 })
 
 test('View tab separates display and visibility tools and toggles real fullscreen state', async ({ page }) => {

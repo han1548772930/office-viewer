@@ -353,6 +353,7 @@ export class ChartStatisticsService {
     let available = entry.memoryBudget - this.cacheBytes()
     if (available <= 0) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '图表缓存占用了数据准备预算')
     entry.nativeSourceTrace ??= await readChartNativeSourceTraceAsync(workbook, chart, { signal: entry.controller.signal, memoryBudgetBytes: available,
+      assertNativeSourceRead: nativeSourceReadPermission(workbook, entry.userId),
       assertCurrent: () => { this.assertEntryCurrent(entry); assertChartReadPermission(workbook, chart, entry.userId, null) } })
     this.assertEntryCurrent(entry)
     assertChartReadPermission(workbook, chart, entry.userId, entry.nativeSourceTrace)
@@ -628,7 +629,8 @@ export async function prepareChartReadPermissionGuard(workbook: WorkbookModel, c
   assertOwner()
   assertChartReadPermission(workbook, chart, userId, null)
   const nativeSourceTrace = await readChartNativeSourceTraceAsync(workbook, chart,
-    { ...context, assertCurrent: () => { assertOwner(); assertChartReadPermission(workbook, chart, userId, null) } })
+    { ...context, assertNativeSourceRead: nativeSourceReadPermission(workbook, userId, context.assertNativeSourceRead),
+      assertCurrent: () => { assertOwner(); assertChartReadPermission(workbook, chart, userId, null) } })
   const assertAllowed = (): void => { assertOwner(); assertChartReadPermission(workbook, chart, userId, nativeSourceTrace) }
   assertAllowed()
   return { assertAllowed, nativeSourceTrace, estimatedBytes: nativeSourceTrace?.estimatedBytes ?? 0 }
@@ -658,7 +660,8 @@ export function assertChartReadPermission(workbook: WorkbookModel, chart: ChartM
     if (!source || !canViewWorksheetProtection(source, userId) || !canViewProtectedRanges(source, [chart.source.range], userId)) {
       throw new ComputeError('COMPUTE_INVALID_INPUT', '没有查看图表源区域的权限')
     }
-    const trace = nativeTrace === undefined ? readChartNativeSourceTrace(workbook, chart) : nativeTrace
+    const trace = nativeTrace === undefined ? readChartNativeSourceTrace(workbook, chart,
+      { assertNativeSourceRead: nativeSourceReadPermission(workbook, userId) }) : nativeTrace
     if (trace) {
       if (trace.helperId !== source.id || trace.sourceKey !== JSON.stringify([chart.source.sheetId ?? chart.sheetId, chart.source.range, chart.source.orientation])) {
         throw new ComputeError('COMPUTE_STALE_RESULT', '原生图表数据源的引用范围已更新。')
@@ -670,5 +673,17 @@ export function assertChartReadPermission(workbook: WorkbookModel, chart: ChartM
         }
       }
     }
+  }
+}
+
+function nativeSourceReadPermission(workbook: WorkbookModel, userId: string,
+  additional?: ChartComputePreparationContext['assertNativeSourceRead']): NonNullable<ChartComputePreparationContext['assertNativeSourceRead']> {
+  const sheets = new Map(workbook.sheets.map(sheet => [sheet.id, sheet]))
+  return (sheetId, range) => {
+    const sheet = sheets.get(sheetId)
+    if (!sheet || !canViewWorksheetProtection(sheet, userId) || !canViewProtectedRanges(sheet, [range], userId)) {
+      throw new ComputeError('COMPUTE_INVALID_INPUT', '没有查看原生图表实际源区域的权限。')
+    }
+    additional?.(sheetId, range)
   }
 }

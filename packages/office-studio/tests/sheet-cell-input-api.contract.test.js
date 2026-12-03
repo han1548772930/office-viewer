@@ -180,7 +180,7 @@ test('preparation detects a nested content edit while retaining navigation that 
   const { studio, book, first, second } = runtime(t)
   assert.throws(() => studio.commitWorkbook(book.getId(), 'stale prepared edit', candidate => {
     candidate.sheets[0].cells['0:0'] = module.createCell(0, 0, 10)
-  }, { prepareView: () => { first.getRange('C3').setInputText('later') } }), /准备编辑期间工作簿内容已更改/)
+  }, { prepareView: () => { first.getRange('C3').setInputText('later') } }), error => error.name === 'ComputeError' && error.code === 'COMPUTE_STALE_RESULT')
   assert.equal(first.getRange('A1').getValue(), null); assert.equal(first.getRange('C3').getValue(), 'later')
   assert.equal(history(studio).undo, 1)
   studio.commitWorkbook(book.getId(), 'prepared navigation', candidate => {

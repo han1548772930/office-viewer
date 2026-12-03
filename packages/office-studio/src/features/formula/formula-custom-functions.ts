@@ -51,6 +51,8 @@ interface Entry extends FormulaCustomFunctionDescriptor {
 export interface FormulaCustomHostOptions {
   userId?: string; now?: Date; randomSeed?: number; numberFormatLocale?: string; maxCalculatedCells?: number
   maxBytes?: number; checkCurrent?: () => void
+  /** Additional actual-read policy for source expressions and callback LAMBDA captures. */
+  canReadRange?: FormulaEvaluationOptions['canReadRange']
 }
 export interface FormulaCustomFunctionHost {
   invoke(packet: FormulaCustomCallPacket, signal?: AbortSignal): Promise<FormulaCustomResultPacket>
@@ -167,6 +169,8 @@ function createCustomHost(workbook: WorkbookModel, entries: ReadonlyMap<string, 
   }
   const calculated = (): FormulaRecalculationSession => session ??= createFormulaRecalculationSession(workbook, undefined, {
     ...sheetFormulaHostPolicy(options.userId ?? 'local-user'), now, randomSeed: options.randomSeed, numberFormatLocale: options.numberFormatLocale,
+    ...(options.canReadRange ? { canReadRange: (sheet, range) => sheetFormulaHostPolicy(options.userId ?? 'local-user').canReadRange?.(sheet, range) !== false
+      && options.canReadRange!(sheet, range) } : {}),
     maxCalculatedCells: maxCells, customFunctions: descriptors, customKernel: call => {
       const entry = lookup(call), cached = cache.get(call.callKey)
       if (cached?.functionId === call.functionId) return cached.result

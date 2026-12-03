@@ -29,6 +29,7 @@ import { sheetImagePng } from './sheet-image-fixture.js'
 
 // Draft fixture: real Workbench/Pinia/Ant/Canvas/ECharts/native commands. It has not been opened in a browser.
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })
+watch([dark, slot], ([isDark, studio]) => studio?.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
 const renderers = new Map(), commands = [], notices = [], originalRender = EChartsCanvasRenderer.prototype.render
 const chartRenderCalls = new Map()
 let canvasPaints = 0

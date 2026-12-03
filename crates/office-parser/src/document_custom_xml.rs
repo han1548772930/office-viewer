@@ -5,7 +5,7 @@ use office_io_common::{chart_xml, document_custom_xml::{self as contract, Custom
 use zip::ZipArchive;
 
 const CONTENT_TYPES_NAMESPACE: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
-const SOURCE_CLASSIFICATION_BYTES: usize = office_io_common::document_watermark::MAX_SOURCE_BYTES;
+const SOURCE_CLASSIFICATION_BYTES: usize = office_io_common::document_watermark_package_proof::MAX_XML_BYTES;
 
 pub(crate) struct PackageNames { entries: BTreeMap<String, Option<usize>> }
 impl PackageNames {
@@ -116,6 +116,7 @@ fn editor_sidecar(xml: &str) -> Result<bool, String> {
         | ("stories", Some("urn:office-studio:document-story-owners:1"))
         | ("tables", Some("urn:office-studio:document-tables:1"))
         | ("documentWatermarks", Some("urn:office-studio:document-watermark:1"))
+        | ("documentWatermarkPackageProof", Some("urn:office-studio:document-watermark-package-proof:1"))
         | ("documentShapes", Some("urn:office-studio:document-shapes:1"))
         | ("controls", Some("urn:office-studio:content-controls:1"))))
 }

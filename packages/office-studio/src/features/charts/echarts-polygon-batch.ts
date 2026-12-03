@@ -39,7 +39,6 @@ export function chartGraphicCommandBatches(commands: readonly DrawCommand[]): Ch
 let registered = false
 export function registerChartPolygonBatch(): void {
   if (registered) return
-  registered = true
   graphic.registerShape(CHART_POLYGON_BATCH_TYPE, graphic.extendShape({
     shape: { polygons: [] },
     buildPath(context, shape) {
@@ -53,4 +52,5 @@ export function registerChartPolygonBatch(): void {
       }
     },
   }))
+  registered = true
 }

@@ -10,7 +10,7 @@ import { documentImageBox, documentImageRotationHandle } from '../src/features/d
 import { emptyLayout, layoutDocument } from '../src/features/document/layout/document-layout.ts'
 import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
 import { captureDocumentImageCanvasTarget, documentImageAtRotationHandle, documentImageBatchGestureResult, documentImageCanvasCommandMatchesTarget,
-  documentImageCanvasTargetCurrent, documentImageGestureResult } from '../src/features/document/controllers/document-image-canvas.ts'
+  documentImageCanvasTargetCurrent, documentImageGestureResult, documentImageKeyboardCommand } from '../src/features/document/controllers/document-image-canvas.ts'
 import { documentImagesClipboardData } from '../src/features/document/services/document-clipboard.ts'
 import { DOCUMENT_RICH_CLIPBOARD_ATTRIBUTE, readDocumentRichClipboardPayload } from '../src/features/document/services/document-clipboard-payload.ts'
 import { copyDocumentBlocksForPaste } from '../src/features/document/services/document-block-paste.ts'
@@ -40,6 +40,34 @@ function controlledLayout(model) {
 }
 const members = (model, ids = ['a', 'b', 'c']) => documentImageBatchMembers(model, controlledLayout(model), ids)
 const execute = (model, command, selected = selection) => executeDocumentCommand(model, selected, command, permission)
+
+test('consecutive keyboard commands accumulate author offsets before layout republishes and preserve local size and rotation', () => {
+  const model = document(), before = copy(model), layout = controlledLayout(model), ids = ['a', 'b', 'c']
+  const move = (x, y) => execute(model, documentImageKeyboardCommand(model, documentImageBatchMembers(model, layout, ids), x, y))
+  move(1, 0); move(0, 10)
+  for (const id of ids) {
+    const original = datum(before, id), actual = datum(model, id)
+    near(actual.positionH.posOffset, original.positionH.posOffset + 1)
+    near(actual.positionV.posOffset, original.positionV.posOffset + 10)
+    assert.deepEqual([actual.width, actual.height, actual.angle, actual.resourceId], [original.width, original.height, original.angle, original.resourceId])
+  }
+  move(-1, 0); move(0, -10)
+  assert.deepEqual(model, before)
+})
+
+test('keyboard translation retains explicit relative anchors and refuses a stale author snapshot without publishing a partial batch', () => {
+  const model = document(), first = datum(model, 'a')
+  first.positionH.relativeFrom = 1; first.positionV.relativeFrom = 2
+  const old = members(model), initial = copy(model)
+  execute(model, documentImageKeyboardCommand(model, old, 1, -10))
+  assert.deepEqual(datum(model, 'a').positionH, { relativeFrom: 1, posOffset: 51 })
+  assert.deepEqual(datum(model, 'a').positionV, { relativeFrom: 2, posOffset: 80 })
+  const after = copy(model)
+  assert.throws(() => documentImageKeyboardCommand(model, old, 0, 10), /已变化/)
+  assert.deepEqual(model, after); assert.notDeepEqual(after, initial)
+  assert.throws(() => documentImageKeyboardCommand(model, members(model), Infinity, 0), /位移无效/)
+  assert.deepEqual(model, after)
+})
 
 test('all six alignments use visible rotated bounds and leave local dimensions, resource identity and the other axis intact', () => {
   const cases = [

@@ -67,7 +67,7 @@ window.documentHomeFixture = {
   },
   apiCommands: () => copy(apiCommands.filter(event => !event.id.startsWith('doc.operation.'))),
   cancelClear: value => { cancelClear = value },
-  appearance: (isDark, language) => { dark.value = isDark; locale.value = language },
+  appearance: (isDark, language) => { dark.value = isDark; studio?.toggleDarkMode(isDark); locale.value = language },
   variant: value => { variant.value = value },
   show: value => { visible.value = value },
   setColor: color => { const next = copy(model.value); next.blocks[0].runs.forEach(run => { run.color = color }); replaceFixtureModel(next) },

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
 import { effectScope, ref } from 'vue'
+import { EventHub } from '../src/api/events.ts'
 vi.mock('../src/api/facade.ts', () => ({ FWorkbook: class { constructor(api, id) { this.api = api; this.id = id } getSheetBySheetId(id) { return this.api.getWorkbookModel(this.id)?.sheets.some(sheet => sheet.id === id) ? { getSheetId: () => id } : null } } }))
 vi.mock('../src/features/sheet-print/sheet-print-preparation.ts', () => ({ prepareSheetPrint: vi.fn() }))
 vi.mock('../src/features/sheet-print/sheet-print-output.ts', () => ({ outputSheetPrint: vi.fn() }))
@@ -17,13 +18,22 @@ const flush = async () => { for (let count = 0; count < 12; count++) await Promi
 afterEach(() => { for (const scope of scopes) scope.stop(); scopes.clear(); vi.clearAllMocks(); vi.useRealTimers() })
 function host() {
   const book = createBlankWorkbook(); book.id = 'controller'; book.activeSheetId = book.sheets[0].id = 's'; book.sheets[0].cells['0:0'] = createCell(0, 0, 'Print')
+  const eventHub = new EventHub()
   const view = ref(toExcelWorkbookView(book)), active = ref(true), user = ref('reader'), outputGeneration = ref(0), revision = ref(0), notices = [], events = [], listeners = new Map(), results = [],
+    history = { generation: 1, revision: 0 },
     api = { isDisposed: false, activeWorkbookId: book.id, instanceSheetWatermarkGeneration: 0,
+      get currentUserId() { return user.value }, regionalSettings: { region: ref('zh-CN') },
+      getWorkbookIds: () => [book.id], getWorkbookProtectionPermissionGeneration: () => 0,
+      getFormulaCustomFunctionGeneration: () => 0, assertContentReadAllowed: vi.fn(),
       getWorkbookModel: () => book, getWorkbookRevision: () => revision.value, getWorkbookOutputPermissionGeneration: () => outputGeneration.value,
       getWorkbookOutputPermissions: () => ({ print: true, export: false }), assertCanViewWorksheet: vi.fn(), assertCanEditWorksheet: () => { throw new Error('read-only') },
       assertCanPrintWorkbook: vi.fn(), applyInstanceSheetWatermark: value => value, sheetSelections: { get: () => ({ ranges: [range] }) },
-      editor: { state: { activeKind: 'workbook' }, history: { captureSavepoint: () => ({ generation: 1 }) } },
-      events: { emit: (name, payload) => { events.push(name); listeners.get(name)?.(payload) } }, publishObserverEvent: (name, payload, current) => { if (!current || current()) { events.push(name); listeners.get(name)?.(payload()) } },
+      editor: { state: { activeKind: 'workbook' }, history: { units: { [book.id]: history }, captureSavepoint: () => ({ ...history }) } },
+      chartThemes: { revision: ref(0) },
+      getFormulaCustomFunctions: () => ({ onInvalidated: listener => eventHub.addEvent('FormulaFunctionsInvalidated', listener) }),
+      events: { addEvent: (name, listener) => eventHub.addEvent(name, listener),
+        emit: (name, payload) => { events.push(name); listeners.get(name)?.(payload); eventHub.emit(name, payload) } },
+      publishObserverEvent: (name, payload, current) => { if (!current || current()) api.events.emit(name, payload()) },
       executeCommand: async (id, input) => requestSheetPrintAction(api, book.id, Object.keys(commands).find(action => commands[action] === id), input),
       executeCommandSync: (id, input) => { const action = Object.keys(commands).find(action => commands[action] === id); if (action === 'preview') updateSheetPrintRuntimeSettings(api, book.id, input); return requestSheetPrintAction(api, book.id, action, input) } }
   prepareSheetPrint.mockImplementation(async (workbook, settings, options) => {
@@ -55,6 +65,30 @@ test('configuration changes dispose old resources and only publish the latest de
   h.ui.update(next); assert.equal(old.dispose.mock.calls.length, 1); assert.equal(h.ui.prepared.value, undefined)
   const final = structuredClone(next); final.layout.direction = 'Landscape'; h.ui.update(final)
   await vi.advanceTimersByTimeAsync(180); assert.equal(h.ui.prepared.value.plan.settings.layout.direction, 'Landscape'); assert.equal(prepareSheetPrint.mock.calls.length, 2)
+})
+
+test('saved page settings keep their new preview across the queued content notification and a later edit closes it', async () => {
+  const h = host(); await h.ui.run(commands.open)
+  const run = h.api.executeCommandSync
+  h.api.executeCommandSync = (id, input) => {
+    if (id !== commands.set) return run(id, input)
+    assert.equal(input.expectedRevision, h.revision.value)
+    h.book.printSettings = structuredClone(input.settings)
+    h.revision.value++
+    return true
+  }
+  h.ui.settings.value = { ...h.ui.settings.value, layout: { ...h.ui.settings.value.layout, scale: 'FitPage' } }
+  assert.equal(await h.ui.saveSettings(), true)
+  const prepared = h.ui.prepared.value
+  assert.ok(prepared); assert.equal(h.ui.open.value, true)
+  assert.equal(prepared.plan.settings.layout.scale, 'FitPage')
+  assert.equal(h.context.changed.mock.calls.length, 1)
+  h.api.events.emit('ContentChanged', { kind: 'workbook', workbookId: h.book.id })
+  assert.equal(h.ui.open.value, true); assert.equal(h.ui.prepared.value, prepared)
+  assert.equal(prepared.dispose.mock.calls.length, 0)
+  h.revision.value++
+  assert.equal(h.ui.open.value, false); assert.equal(h.ui.prepared.value, undefined)
+  assert.equal(prepared.dispose.mock.calls.length, 1)
 })
 test('output failures settle false with observable error and leave no unhandled print promise', async () => {
   const h = host(); outputSheetPrint.mockRejectedValue(new Error('ENCODING_FAILED')); await h.ui.run(commands.open)

@@ -6,6 +6,8 @@
 
 当前完整交接表：[共享12组](COMMON-implementation-readiness.md)、[Sheets30组](SHEET-implementation-readiness.md)、[Docs23组](DOC-implementation-readiness.md)。各表区分已核实生产链路、开发差项和待运行验证；完整65组仍未验收。
 
+本轮执行记录：[2026-12-03 完整工作台统一验证](COMMON-unified-validation-2026-12-03.md)。
+
 ## 共享能力
 
 | 专题 | 记录 |
@@ -102,6 +104,7 @@
 | [Docs 代码字体、原生停站与字段布局](DOC-13-code-layout.md) | 7 份记录合并 |
 | [Docs LaTeX 编辑、模板、菜单与原生 OfficeMath](DOC-15-formulas.md) | 4 份记录合并 |
 | [Docs 形状、组合与原生 DrawingML](DOC-18-drawings.md) | 2 份记录合并 |
+| [DOC-19 图表主题与共享绘制链路](DOC-19-charts.md) | 专项记录 |
 | [Docs 实例水印、作者水印与分页打印](DOC-20-21-watermark-print.md) | 2 份记录合并 |
 | [Docs 原生表格、编号、XML 与旧快照恢复](DOC-22-office-preservation.md) | 4 份记录合并 |
 | [DOC-23 字词统计与排版状态](DOC-23-statistics-layout-status-2026-11-30.md) | 专项记录 |

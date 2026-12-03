@@ -52,7 +52,7 @@ export function hydrateOfficeEmbedWorkbook(model: WorkbookModel, publicSheets?: 
       sheet.metadata = { ...sheet.metadata, [OFFICE_EMBEDDED_SHEET_TAB]: anchor(descriptor, sheet.metadata?.[OFFICE_EMBEDDED_SHEET_TAB]) }
     } else if (descriptor.entry === FEmbedHostSurface.SheetFloating) {
       const shape = model.sheets.flatMap(value => value.shapes ?? []).find(value => value.id === descriptor.hostAnchorId)
-      if (shape) shape.metadata = { ...shape.metadata, [OFFICE_EMBEDDED_SHEET_DRAWING]: anchor(descriptor, shape.metadata[OFFICE_EMBEDDED_SHEET_DRAWING]) }
+      if (shape) shape.metadata = { ...shape.metadata, [OFFICE_EMBEDDED_SHEET_DRAWING]: anchor(descriptor, shape.metadata?.[OFFICE_EMBEDDED_SHEET_DRAWING]) }
     }
   }
 }

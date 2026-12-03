@@ -183,7 +183,7 @@ export function assertDocumentEditorCommandRequest(request: DocumentEditorComman
   assertPoint(request.selection.anchor)
   assertPoint(request.selection.focus)
   if (request.command.id === 'doc.command.insert-table-of-contents' || request.command.id === 'doc.command.update-table-of-contents') {
-    if (request.command.sources !== undefined) normalizeDocumentTocSources(request.command.sources)
+    if (request.command.id === 'doc.command.insert-table-of-contents' && request.command.sources !== undefined) normalizeDocumentTocSources(request.command.sources)
     const locations = request.command.pageLocations
     if (locations !== undefined && (!locations || typeof locations !== 'object' || Array.isArray(locations)
       || Object.keys(locations).length > 2_000_000 || Object.entries(locations).some(([id, value]) => !id || !value

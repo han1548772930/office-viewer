@@ -9,6 +9,7 @@ import { normalizeSheetBorderColor, normalizeSheetBorderStyle } from './sheet-ce
 import { resolveSheetRangeThemeStyle, type SheetRangeThemeSheet } from './sheet-range-theme-resolver.ts'
 import { resolveSheetTableStyle } from '../sheet-tables/sheet-table-style.ts'
 import { sheetFontScript } from './sheet-font-script.ts'
+import { workbookPreparationSlice, type WorkbookPreparationSliceOptions } from '../../services/workbook-preparation-slice.ts'
 
 export type SheetStyleContext = Pick<WorkbookModel, 'defaultStyle' | 'styles' | 'rangeThemes' | 'tables'> & { includeTableStyles?: boolean }
 export type SheetStyleSheet = Pick<SpreadsheetSheet, 'defaultStyle' | 'rowStyles' | 'columnStyles' | 'rowStyleSpans' | 'columnStyleSpans' | 'rowStylePriority'> & SheetRangeThemeSheet
@@ -257,19 +258,35 @@ export function transformSheetDefaultStyles(sheet: SpreadsheetSheet, edit: Sheet
 }
 
 /** One materialization path serves commands, snapshots, formula/layout readers and Office writer DTOs. */
+function refreshCellStyle(workbook: WorkbookModel, sheet: SpreadsheetSheet, cell: SpreadsheetCell, original: SpreadsheetCell | undefined,
+  captureEdits: boolean, numberFormatLocale: string): void {
+  if (captureEdits) captureSheetCellStyleEdits(cell, original)
+  const oldPattern = cell.style.numberFormat
+  cell.style = resolveSheetCellStyle(sheet, cell.row, cell.col, cell, workbook)
+  cell.styleMaterialized = true
+  if (oldPattern !== cell.style.numberFormat && (!cell.formula || cell.value !== null)) {
+    cell.display = formatSheetValue(cell.value, cell.style.numberFormat, workbook.date1904, numberFormatLocale) ?? cell.display
+  }
+}
 export function refreshWorkbookCellStyles(workbook: WorkbookModel, previous?: WorkbookModel, captureEdits = true, numberFormatLocale = 'zh-CN'): void {
   for (const sheet of workbook.sheets) {
     const original = previous?.sheets.find(item => item.id === sheet.id)
-    for (const cell of Object.values(sheet.cells)) {
-      if (captureEdits) captureSheetCellStyleEdits(cell, original?.cells[cell.id])
-      const oldPattern = cell.style.numberFormat
-      cell.style = resolveSheetCellStyle(sheet, cell.row, cell.col, cell, workbook)
-      cell.styleMaterialized = true
-      if (oldPattern !== cell.style.numberFormat && (!cell.formula || cell.value !== null)) {
-        cell.display = formatSheetValue(cell.value, cell.style.numberFormat, workbook.date1904, numberFormatLocale) ?? cell.display
-      }
+    for (const cell of Object.values(sheet.cells)) refreshCellStyle(workbook, sheet, cell, original?.cells[cell.id], captureEdits, numberFormatLocale)
+  }
+}
+export async function refreshWorkbookCellStylesAsync(workbook: WorkbookModel, previous: WorkbookModel | undefined, captureEdits: boolean,
+  numberFormatLocale: string, options: WorkbookPreparationSliceOptions): Promise<void> {
+  const slice = workbookPreparationSlice(options)
+  for (const sheet of workbook.sheets) {
+    const original = previous?.sheets.find(item => item.id === sheet.id)
+    for (const key in sheet.cells) {
+      if (!Object.hasOwn(sheet.cells, key)) continue
+      const cell = sheet.cells[key]!
+      refreshCellStyle(workbook, sheet, cell, original?.cells[cell.id], captureEdits, numberFormatLocale)
+      if (slice.shouldYield()) await slice.yield()
     }
   }
+  slice.check()
 }
 
 /** Accept the project's typed style and the fixed Univer short-property public DTO. */

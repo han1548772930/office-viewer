@@ -99,6 +99,22 @@ export interface LayoutTableFragment extends LayoutRect, Partial<LayoutFlowLocat
   columnWidths: number[]; rows: LayoutTableRowMetric[]; repeatedHeader: boolean; continuedBefore: boolean; continuedAfter: boolean
   clip?: LayoutRect
 }
+/** Real positions on either side of an authored break, published by the same
+ * pagination pass. These cursors are transient and never enter author data. */
+export interface LayoutSourceBreak extends LayoutRect, Partial<LayoutFlowLocation> {
+  blockId: string; kind: 'pageBreak' | 'columnBreak' | 'sectionBreak'; side: 'before' | 'after'; page: number
+  transition: 'none' | 'column' | 'page'
+  /** A next-page section reuses this immediately preceding explicit boundary. */
+  replacesPageBreakId?: string
+  host?: DocumentAuxiliaryBlockHost; clip?: LayoutRect
+}
+/** A native layout-table row has an author container ID, even when its
+ * physical frame contains only minimum-height space and no text target. */
+export interface LayoutStructureFragment extends LayoutRect, Partial<LayoutFlowLocation> {
+  blockId: string; kind: 'quote' | 'callout' | 'code' | 'columns'; page: number; row: number; columnId?: string
+  consumedHeight: number; rowHeight: number; contentComplete: boolean; first: boolean; last: boolean
+  host?: DocumentAuxiliaryBlockHost; clip?: LayoutRect
+}
 export interface LayoutPageContent {
   lines: LayoutLine[]; cells: LayoutCell[]; images: LayoutImage[]; dividers: LayoutDivider[]; columnSeparators: LayoutDivider[]
   containers?: LayoutContainerDecoration[]
@@ -117,14 +133,21 @@ export interface LayoutAuxiliaryContent extends LayoutRect {
   lines: LayoutLine[]; cells: LayoutCell[]; images: LayoutImage[]; dividers: LayoutDivider[]; tableFragments: LayoutTableFragment[]
   columns?: LayoutColumn[]
   containers?: LayoutContainerDecoration[]
+  sourceBreaks?: LayoutSourceBreak[]
+  structureFragments?: LayoutStructureFragment[]
   continuedBefore?: boolean; continuedAfter?: boolean
 }
 /** Separators are independent stories, with no ordinary note editing/hit host. */
 export interface LayoutNoteDecoration extends LayoutRect {
   noteKind: DocumentNoteKind; kind: 'separator' | 'continuationSeparator' | 'continuationNotice'; page: number
+  /** One real paginated invocation belongs to this normal note, even when
+   * the separator/notice alone occupies a preceding or following page. */
+  sourceNoteId?: string
   lines: LayoutLine[]; cells: LayoutCell[]; images: LayoutImage[]; dividers: LayoutDivider[]; tableFragments: LayoutTableFragment[]
   continuedBefore?: boolean; continuedAfter?: boolean
   containers?: LayoutContainerDecoration[]
+  sourceBreaks?: LayoutSourceBreak[]
+  structureFragments?: LayoutStructureFragment[]
 }
 export interface DocumentLayout {
   width: number; height: number; pages: LayoutPage[]; pageContent: LayoutPageContent[]
@@ -132,6 +155,8 @@ export interface DocumentLayout {
   pageHeaderFooters: LayoutPageHeaderFooter[]; headings: Array<{ id: string; text: string; level: number; y: number; page: number }>
   tableFragments?: LayoutTableFragment[]
   containers?: LayoutContainerDecoration[]
+  sourceBreaks?: LayoutSourceBreak[]
+  structureFragments?: LayoutStructureFragment[]
   auxiliaryContent?: LayoutAuxiliaryContent[]
   noteDecorations?: LayoutNoteDecoration[]
   noteLabels?: Map<string, DocumentNoteLabel>

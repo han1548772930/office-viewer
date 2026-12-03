@@ -7,7 +7,6 @@ import { ComputeError } from '../compute/errors.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { yieldFormulaHost } from '../compute/formula-workbook-codec.ts'
 import { workbookTaskLifecycle } from '../platform/commands/workbook-task-lifecycle.ts'
-import { toExcelWorkbookView } from '../services/excelViewAdapter.ts'
 import { resolveSheetRangeCommandTarget } from './sheet-range-editor-commands.ts'
 import { applySheetFormatPainterCommand, captureSheetFormatPainterSource, previewSheetFormatPainterCommand,
   sheetFormatPainterTaskWork, sheetFormatPainterTargetRanges, type SheetFormatPainterSource } from '../features/sheet-workbench/sheet-format-painter.ts'
@@ -133,10 +132,11 @@ async function applyCapturedFormatAsync(api: OfficeStudio, compute: OfficeComput
       assertCurrent()
       const index = model.sheets.findIndex(value => value.id === target.sheetId)
       if (index < 0) throw new ComputeError('COMPUTE_STALE_RESULT', '格式刷目标工作表已移除')
-      model.sheets[index] = cloneModel(next)
+      // The decoded Worker candidate is a detached owner local to this command.
+      model.sheets[index] = next
     }, { expectedRevision: revision, expectedHistoryGeneration: history, assertCurrent, preserveStyleInheritance: true,
       recalculate: result.contentChanged, selections, signal: lifecycle.signal, timeoutMs: Math.floor(lifecycle.remainingTimeoutMs()),
-      onFormulaProgress: options.onProgress, onPivotProgress: options.onProgress, prepareView: model => { toExcelWorkbookView(model) } })
+      onFormulaProgress: options.onProgress, onPivotProgress: options.onProgress, prepareAsyncView: true })
     if (changed && result.contentChanged) api.events.emit('SheetValueChanged', { workbookId: target.unitId, sheetId: target.sheetId,
       ranges: [...result.ranges, ...result.added, ...result.removed].map(range => apiRange(target.unitId, target.sheetId, range)) })
     return true

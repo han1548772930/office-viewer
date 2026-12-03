@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { openStatisticalDataPanel } from './helpers/chart-statistical-settings'
 import { applyStatisticalSettings, bootStatisticalWorkbench, changeChartNumber, chartSettingsPanel, chooseChartValue,
   openStatisticalSettings, openStatisticalTypePanel, selectedChartValue, statisticalChartHistory,
   statisticalChartSnapshot, statisticalPaint } from './helpers/chart-statistical-settings'
@@ -35,7 +36,7 @@ test('Histogram data controls precede paint and materialized bin point edits app
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message))
   const title = 'Histogram materialized bins draft'
   await insertHistogram(page, title)
-  const before = await statisticalChartSnapshot(page), editor = await openStatisticalSettings(page, title), data = chartSettingsPanel(page, editor, '数据源与字段')
+  const before = await statisticalChartSnapshot(page), editor = await openStatisticalSettings(page, title), data = await openStatisticalDataPanel(page, editor)
   expect(before.legend.visible).toBe(false)
   expect(before.layout.categories).toEqual(['≤ 1', '[2, 2.5]', '(2.5, 3]', '> 3'])
   expect(before.layout.series[0].points.map((point: { value: number }) => point.value)).toEqual([2, 1, 1, 1])
@@ -79,7 +80,7 @@ test('Histogram data controls precede paint and materialized bin point edits app
 test('Width uses threshold origin and truncates its last bin, while Count/threshold/gap resets restore Scott Auto through the real settings command', async ({ page }) => {
   const title = 'Histogram binning restore draft'
   await insertHistogram(page, title)
-  const before = await statisticalChartSnapshot(page), editor = await openStatisticalSettings(page, title), data = chartSettingsPanel(page, editor, '数据源与字段')
+  const before = await statisticalChartSnapshot(page), editor = await openStatisticalSettings(page, title), data = await openStatisticalDataPanel(page, editor)
   await chooseChartValue(page, data, '分箱方式', '按箱宽')
   await expect(data.getByRole('spinbutton', { name: '箱数', exact: true })).toHaveCount(0)
   await changeChartNumber(data, '箱宽', '0.75')
@@ -89,7 +90,7 @@ test('Width uses threshold origin and truncates its last bin, while Count/thresh
   expect(width.options.histogram.binning).toEqual({ mode: 'width', width: 0.75 })
   expect(width.layout.categories).toEqual(['≤ 1', '(1, 1.75]', '(1.75, 2.5]', '(2.5, 3]', '> 3'])
   expect(width.layout.series[0].points.map((point: { value: number }) => point.value)).toEqual([2, 0, 1, 1, 1])
-  const defaultsEditor = await openStatisticalSettings(page, title), defaultsData = chartSettingsPanel(page, defaultsEditor, '数据源与字段')
+  const defaultsEditor = await openStatisticalSettings(page, title), defaultsData = await openStatisticalDataPanel(page, defaultsEditor)
   await chooseChartValue(page, defaultsData, '分箱方式', '按箱数'); await changeChartNumber(defaultsData, '箱数', '4')
   await defaultsData.getByRole('button', { name: '箱数恢复默认', exact: true }).click()
   await expect(selectedChartValue(page, defaultsData, '分箱方式')).toHaveText('Scott 自动')

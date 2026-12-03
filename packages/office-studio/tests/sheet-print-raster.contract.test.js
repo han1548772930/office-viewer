@@ -20,13 +20,14 @@ function platform() {
   } })
   return { canvases, paths, calls, encoded }
 }
-const shape = source => ({ id: 'shape', sheetId: 's', geometry: { width: 100, height: 50, matrix: { a: 0, b: 1, c: -1, d: 0, e: 30, f: 40 } }, source, style: { fill: '#f00', stroke: '#000', strokeWidth: 2 } })
+const shape = source => ({ id: 'shape', sheetId: 's', geometry: { width: 100, height: 50, matrix: { a: 0, b: 1, c: -1, d: 0, e: 30, f: 40 } }, source,
+  shapeData: { version: 1, fill: { kind: 'solid', color: '#f00' }, stroke: { fill: { kind: 'solid', color: '#000' }, width: 2 } } })
 const context = () => ({ sheet: { id: 's', name: 'Data', rowCount: 5, columnCount: 5, defaultRowHeight: 20, defaultColumnWidth: 40, cells: { A1: { value: 'Actual cell', rawValue: 'Actual cell' } } },
   range: { startRow: 0, endRow: 1, startCol: 0, endCol: 1 }, imageSource: () => undefined, canViewCell: () => true })
 test('SVG shape paths retain their actual curves, viewbox and authored affine transform', () => {
   const p = platform(), source = { kind: 'path', path: 'M0 0 C10 0 10 10 20 10 Z', viewBox: { left: 0, top: 0, width: 20, height: 10 } }, output = prepareSheetPrintShape(shape(source), 1024 * 1024)
   assert.ok(p.paths[0].operations.some(operation => operation[0] === 'bezierCurveTo')); assert.equal(p.calls[0][0], 'pathFill'); assert.deepEqual(output.command.matrix, { a: 0, b: 1, c: -1, d: 0, e: 74, f: 66 })
-  assert.equal(output.bytes, 224 * 124 * 4)
+  assert.equal(output.bytes, 252 * 152 * 4)
 })
 test('real ellipse presets use an ellipse path and unsupported geometry refuses a placeholder', () => {
   const p = platform(); prepareSheetPrintShape(shape({ kind: 'preset', preset: 'ellipse' }), 1024 * 1024)

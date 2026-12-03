@@ -28,6 +28,7 @@ beforeEach(async () => {
 })
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 const host = () => page.locator('[data-sheet-embedding="doc-source-shape"]').first()
+const frame = () => page.locator('[data-sheet-embedding-host="doc-source-shape"]').first()
 const childInput = () => host().locator('.sheet-embedding-runtime').getByRole('textbox', { name: '文档文字输入', exact: true })
 const authorInput = () => page.locator('[data-author-view]').getByRole('textbox', { name: '文档文字输入', exact: true })
 const state = () => page.evaluate(() => window.documentLocalEmbeddingFixture.state())
@@ -37,9 +38,14 @@ async function load(query = '') {
   await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentLocalEmbeddingFixture)
   await page.evaluate(() => window.documentLocalEmbeddingFixture.boot())
   await expect(host()).toBeVisible()
-  await host().getByRole('button', { name: '进入嵌入编辑', exact: true }).click()
+  await frame().getByRole('button', { name: '进入嵌入编辑', exact: true }).click()
   await expect(childInput()).toBeVisible()
-  await page.waitForFunction(() => window.documentLocalEmbeddingFixture.canvasReady())
+  try { await page.waitForFunction(() => window.documentLocalEmbeddingFixture.canvasReady()) }
+  catch (error) {
+    console.log('Docs embedded Canvas readiness', JSON.stringify(await page.evaluate(() => ({
+      child: window.documentLocalEmbeddingFixture.canvasDiagnostic(), author: window.documentLocalEmbeddingFixture.canvasDiagnostic('author') }))))
+    throw error
+  }
 }
 async function clickText(owner = 'child', caret = 1) {
   await page.waitForFunction(owner => window.documentLocalEmbeddingFixture.canvasReady(owner), owner)
@@ -162,7 +168,7 @@ test('local Docs host removal and KeepAlive disposal release scoped views withou
     console.log('Docs host undo diagnostic', JSON.stringify(await state()), JSON.stringify(await page.evaluate(() => window.documentLocalEmbeddingFixture.host())))
     throw error
   })
-  await host().getByRole('button', { name: '进入嵌入编辑', exact: true }).click()
+  await frame().getByRole('button', { name: '进入嵌入编辑', exact: true }).click()
   await expect(childInput()).toBeVisible(); await expect(childInput()).not.toBeEditable()
   assert.notEqual((await state()).identity, before.identity); assert.deepEqual((await state()).childHistory, before.childHistory)
   await page.evaluate(() => window.documentLocalEmbeddingFixture.setActive(false))
@@ -170,7 +176,7 @@ test('local Docs host removal and KeepAlive disposal release scoped views withou
   await expect(authorInput()).toBeEditable(); assert.equal(await text(), 'Child textA')
   await page.evaluate(() => window.documentLocalEmbeddingFixture.setActive(true))
   await expect(host()).toBeVisible()
-  await host().getByRole('button', { name: '进入嵌入编辑', exact: true }).click()
+  await frame().getByRole('button', { name: '进入嵌入编辑', exact: true }).click()
   await expect(childInput()).toBeVisible(); await expect(childInput()).not.toBeEditable()
   assert.deepEqual((await state()).childHistory, before.childHistory)
 })

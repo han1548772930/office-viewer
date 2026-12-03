@@ -17,6 +17,7 @@ import { getPivotChartReport } from '/packages/office-studio/src/features/pivot/
 // Uses the production Workbench/ChartOverlay route, real APIs and real content history.
 // Member/edit gates call their original methods when released. No hook or browser has run.
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })
+watch([dark, slot], ([isDark, studio]) => studio?.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
 const commands = [], notices = [], pendingMembers = [], pendingEdits = []
 const originalMembers = FSheetPivotChart.prototype.getFieldItems, originalEdit = FSheetPivotChart.prototype.applyReportEdit
 const originalDate = FSheetPivotChart.prototype.setDateFilter, originalLabel = FSheetPivotChart.prototype.setLabelConditionFilter

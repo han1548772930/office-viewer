@@ -113,7 +113,7 @@ export class DocumentTextPreparation {
     if (typeof Worker === 'undefined') return this.layout((measurer, scheduling) => layoutDocumentCooperatively(model, measurer, scheduling), base, options)
     this.pagination?.dispose()
     const ownerCurrent = options.isCurrent
-    const pagination = new DocumentPaginationClient({ ...options, isCurrent: () => !this.disposed && this.pagination === pagination && ownerCurrent?.() !== false })
+    const pagination: DocumentPaginationClient = new DocumentPaginationClient({ ...options, isCurrent: (): boolean => !this.disposed && this.pagination === pagination && ownerCurrent?.() !== false })
     this.pagination = pagination
     try {
       await pagination.begin(model, this.measurer(base))

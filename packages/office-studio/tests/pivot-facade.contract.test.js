@@ -395,7 +395,7 @@ test('pivot panel field sorting is applied, persisted through history, and clear
   draft.fields.find(field => field.fieldId === '2').area = 'value'
 
   const input = pivotPanelState.preparePivotPanelInput(model, draft, 'pivot-panel-sort')
-  studio.executeCommandSync(pivotPanelState.CONFIGURE_PIVOT_COMMAND, input)
+  await studio.executeCommand(pivotPanelState.CONFIGURE_PIVOT_COMMAND, input)
   let pivot = studio.getWorkbookModel(workbook.getId()).pivotTables[0]
   assert.equal(pivot.fields.find(field => field.id === '0').sort, 'descending')
   assert.equal(target.getRange('E2').getValue(), 'West')
@@ -409,7 +409,7 @@ test('pivot panel field sorting is applied, persisted through history, and clear
   const reopenedDraft = pivotPanelState.createPivotPanelDraft(studio.getWorkbookModel(workbook.getId()), source.getSheetId(), 'A1:C5', 'pivot-panel-sort')
   assert.equal(reopenedDraft.fields.find(field => field.fieldId === '0').sort, 'descending')
   reopenedDraft.fields.find(field => field.fieldId === '0').area = 'filter'
-  studio.executeCommandSync(pivotPanelState.CONFIGURE_PIVOT_COMMAND, pivotPanelState.preparePivotPanelInput(studio.getWorkbookModel(workbook.getId()), reopenedDraft, 'pivot-panel-sort'))
+  await studio.executeCommand(pivotPanelState.CONFIGURE_PIVOT_COMMAND, pivotPanelState.preparePivotPanelInput(studio.getWorkbookModel(workbook.getId()), reopenedDraft, 'pivot-panel-sort'))
   assert.equal(studio.getWorkbookModel(workbook.getId()).pivotTables[0].fields.find(field => field.id === '0').sort, undefined)
   studio.dispose()
 })
@@ -488,7 +488,7 @@ test('linked pivot charts follow pivot fields and filtering, and become availabl
   const draft = pivotPanelState.createPivotPanelDraft(model, source.getSheetId(), 'A1:C5', pivot.getPivotTableId())
   draft.targetSheetId = movedTarget.getSheetId()
   draft.targetAddress = 'H6'
-  studio.executeCommandSync(pivotPanelState.CONFIGURE_PIVOT_COMMAND, pivotPanelState.preparePivotPanelInput(model, draft, pivot.getPivotTableId()))
+  await studio.executeCommand(pivotPanelState.CONFIGURE_PIVOT_COMMAND, pivotPanelState.preparePivotPanelInput(model, draft, pivot.getPivotTableId()))
   assert.deepEqual(chart.getData().categories, ['West'])
   assert.deepEqual(chart.getData().series.map((series) => series.values), [[80], [130]])
 

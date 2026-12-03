@@ -88,7 +88,7 @@ for (const scenario of ['revision', 'history', 'user', 'region', 'navigation', '
   if (scenario === 'revision') h.data.getRange('D8').setValue('later')
   if (scenario === 'history') h.studio.editor.history.clear(h.book.getId())
   if (scenario === 'user') Object.defineProperty(h.studio, 'currentUserId', { configurable: true, get: () => 'changed-user' })
-  if (scenario === 'region') h.studio.regionalSettings.region.value = h.studio.regionalSettings.region.value === 'zh-CN' ? 'en-US' : 'zh-CN'
+  if (scenario === 'region') h.studio.regionalSettings.setRegion(h.studio.regionalSettings.region.value === 'zh-CN' ? 'en-US' : 'zh-CN')
   if (scenario === 'navigation') { h.book.getSheetBySheetId('other').activate(); h.data.activate() }
   if (scenario === 'session') h.studio.sheetFormatPainter.cancel()
   const before = h.cells(), depth = h.history().undo.length
@@ -165,7 +165,7 @@ for (const scenario of ['revision', 'history', 'user', 'region', 'navigation']) 
   if (scenario === 'revision') h.data.getRange('D8').setValue('later')
   if (scenario === 'history') h.studio.editor.history.clear(h.book.getId())
   if (scenario === 'user') Object.defineProperty(h.studio, 'currentUserId', { configurable: true, get: () => 'changed-user' })
-  if (scenario === 'region') h.studio.regionalSettings.region.value = h.studio.regionalSettings.region.value === 'zh-CN' ? 'en-US' : 'zh-CN'
+  if (scenario === 'region') h.studio.regionalSettings.setRegion(h.studio.regionalSettings.region.value === 'zh-CN' ? 'en-US' : 'zh-CN')
   if (scenario === 'navigation') { h.book.getSheetBySheetId('other').activate(); h.data.activate() }
   const before = h.cells(), depth = h.history().undo.length
   gate.resolve(); await assert.rejects(() => pending, error => error.code === 'COMPUTE_STALE_RESULT')

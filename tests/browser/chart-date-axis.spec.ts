@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { chooseChartValue, openStatisticalSettings } from './helpers/chart-statistical-settings'
 
 // P22 workbench drafts only. No server, browser, pixels, theme/IME or Office sample has run.
 async function applyAndClose(editor: Locator) {
@@ -44,8 +45,7 @@ async function snapshot(page: Page) {
 }
 
 async function openAxes(page: Page, title: string, both = false) {
-  await page.getByRole('button', { name: title, exact: true }).click({ position: { x: 24, y: 18 } })
-  const editor = page.getByRole('dialog', { name: '图表设置' })
+  const editor = await openStatisticalSettings(page, title)
   await expect(editor).toBeVisible()
   await editor.getByText('坐标轴', { exact: true }).click()
   await editor.getByText('X 轴 / 分类轴', { exact: true }).click()
@@ -56,11 +56,10 @@ async function openAxes(page: Page, title: string, both = false) {
 }
 
 async function choose(page: Page, panel: Locator, name: string, value: string) {
-  await panel.getByRole('combobox', { name, exact: true }).click()
-  await page.getByRole('option', { name: value, exact: true }).click()
+  await chooseChartValue(page, panel, name, value)
 }
 function selected(page: Page, panel: Locator, name: string) {
-  return panel.locator('.ant-form-item').filter({ has: page.getByRole('combobox', { name, exact: true }) }).last().locator('.ant-select-selection-item')
+  return panel.locator('.ant-form-item').filter({ has: page.getByRole('combobox', { name, exact: true }) }).last().locator('.ant-select-content-has-value')
 }
 async function history(page: Page, action: 'undo' | 'redo') {
   await page.evaluate(async operation => {

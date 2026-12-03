@@ -49,9 +49,12 @@ document.addEventListener('office-canvas-rendered', event => {
   if (!(source instanceof HTMLCanvasElement)) return
   const mirror = paintMirror.getContext('2d')
   mirror.clearRect(0, 0, 8, 8); mirror.drawImage(source, 0, 0, 8, 8, 0, 0, 8, 8)
+  const pixel = [...mirror.getImageData(0, 0, 1, 1).data]
+  const background = getComputedStyle(target).getPropertyValue('--document-background').trim()
+  mirror.fillStyle = background; mirror.fillRect(0, 0, 1, 1)
   const owner = target.closest('[data-office-embedding-boundary]') ? 'child' : 'parent'
   canvasPaints[owner] = { count: canvasPaints[owner].count + 1, width: source.width, height: source.height,
-    pixel: [...mirror.getImageData(0, 0, 1, 1).data] }
+    pixel, background, expectedPixel: [...mirror.getImageData(0, 0, 1, 1).data] }
 })
 const history = (owner, id) => ({ undo: owner.editor.history.units[id]?.undo.length ?? 0, redo: owner.editor.history.units[id]?.redo.length ?? 0 })
 const views = () => [...(plugin.value?.embeddedViews ?? [])]
@@ -113,6 +116,7 @@ function makeEmbedded(anchor, height) {
 async function boot(config) {
   connection = config
   studio.value = new OfficeStudio({ currentUserId: 'fixture-owner' })
+  studio.value.toggleDarkMode(dark.value)
   plugin.value = new OfficeServerPlugin(studio.value, { baseUrl: config.baseUrl, token: () => config.token })
   await plugin.value.signIn()
   const book = createBlankWorkbook(); book.id = ids.book; book.name = '嵌入来源工作簿'
@@ -176,7 +180,7 @@ window.documentEmbeddingFixture = {
   childHistory: () => { const child = view(); return child?.mode === 'reference' ? history(child.studio, child.embedding.childId) : undefined },
   sessions: () => views().filter(entry => entry.active.value).length,
   scrollToEmbedding, childCanvasReady, childCanvasPoint, scrollAway: () => { const element = scroll(); element.scrollTop = element.scrollHeight; element.dispatchEvent(new Event('scroll')) },
-  setActive: value => active.value = value, setDark: value => dark.value = value, setZoom: value => api.value.setZoomRatio(value),
+  setActive: value => active.value = value, setDark: value => { dark.value = value; studio.value?.toggleDarkMode(value) }, setZoom: value => api.value.setZoomRatio(value),
   setParentDisplay: value => display.value = { ...display.value, ...value },
   displayState: () => ({ parent: copy(display.value), parentZoom: workbench.value?.$.setupState.zoom,
     childZoom: childWorkbench()?.setupState.zoom, childApiZoom: childWorkbench()?.props.documentApi.getZoomRatio() }),
@@ -228,7 +232,7 @@ window.documentEmbeddingFixture = {
   }),
   saveAndReopen: async () => {
     const saved = api.value.save(); plugin.value?.dispose(); studio.value.dispose(); plugin.value = undefined
-    studio.value = new OfficeStudio({ document: copy(saved), currentUserId: 'fixture-owner' }); studio.value.activateDocument(saved.id)
+    studio.value = new OfficeStudio({ document: copy(saved), currentUserId: 'fixture-owner' }); studio.value.toggleDarkMode(dark.value); studio.value.activateDocument(saved.id)
     api.value = new FDocument(studio.value, saved.id); epoch.value++; await nextTick(); return copy(saved)
   },
 }

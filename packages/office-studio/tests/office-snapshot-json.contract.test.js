@@ -64,7 +64,7 @@ test('document modern/traditional flavor, nested public body and styles survive 
   const model = createBlankDocument(); model.id = 'snapshot-doc'; model.blocks[0].runs[0].text = '中文 😀'
   for (const flavor of [1, 2]) {
     model.metadata = { documentFlavor: flavor, documentFlavorContract: 'univer' }
-    const source = documentToPublicSnapshot(model, 7), json = documentDataToSnapshotJson(source)
+    const source = JSON.parse(JSON.stringify(documentToPublicSnapshot(model, 7))), json = documentDataToSnapshotJson(source)
     assert.deepEqual(snapshotJsonToDocumentData(json), source)
     json.snapshot.doc.originalMeta = raw(json.snapshot.doc.originalMeta)
     assert.deepEqual(snapshotJsonToDocumentData(json), source)

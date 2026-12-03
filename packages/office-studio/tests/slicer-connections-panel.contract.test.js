@@ -100,13 +100,16 @@ test('Table slicers refuse report connection panels while retaining their local 
 })
 
 test('an inaccessible already connected report rejects the read instead of unchecking it', async () => {
-  const f = setup(), original = api.FSheetSlicer.prototype.getConnectionCandidates
+  const f = setup()
   try {
+    const workbook = model(f), report = workbook.pivotTables.find(report => report.id === ids.primary)
+    workbook.sheets.find(sheet => sheet.id === report.anchor.subUnitId).rangeProtectionRules = [{ id: 'hidden-connected-report',
+      permissionId: 'hidden-connected-report', description: '', ownerUserId: 'peer', allowedUserIds: [],
+      editState: 'onlyMe', viewState: 'noOneElseCanView', ranges: [structuredClone(report.outputRange)] }]
     const before = json(model(f))
-    api.FSheetSlicer.prototype.getConnectionCandidates = async function() { return (await original.call(this)).filter(value => value.id !== ids.primary) }
     await assert.rejects(connections.readPanelSlicerConnections(f.studio, target(f), ids.slicer), code('UNAVAILABLE_CONNECTED_REPORT'))
     assert.deepEqual(json(model(f)), before); assert.equal(history(f), 0)
-  } finally { api.FSheetSlicer.prototype.getConnectionCandidates = original; f.dispose() }
+  } finally { f.dispose() }
 })
 
 test('saving the panel applies current selection to every target and every view of its shared cache in one history entry', async () => {
@@ -194,15 +197,17 @@ for (const [name, steer] of [
   ['history replacement', f => f.studio.editor.history.clear(f.unitId)],
   ['newer content', f => f.book.getSlicer(ids.slicer).updatePresentation({ caption: 'Newer content' })],
 ]) test(`candidate completion after ${name} cannot become a current panel snapshot`, async () => {
-  const f = setup(), original = api.FSheetSlicer.prototype.getConnectionCandidates
-  let release
+  const f = setup()
   try {
-    api.FSheetSlicer.prototype.getConnectionCandidates = async function() { await new Promise(resolve => { release = resolve }); return original.call(this) }
+    // Candidate enumeration reads the captured model synchronously. Its Promise
+    // may reach the UI after navigation; the returned owner must stay revoked.
     const pending = connections.readPanelSlicerConnections(f.studio, target(f), ids.slicer)
-    await Promise.resolve(); assert.equal(typeof release, 'function'); await steer(f)
-    const before = json(model(f)), baseline = history(f); release()
-    await assert.rejects(pending, code('STALE_CONNECTION_SOURCE')); assert.deepEqual(json(model(f)), before); assert.equal(history(f), baseline)
-  } finally { release?.(); api.FSheetSlicer.prototype.getConnectionCandidates = original; f.dispose() }
+    await steer(f)
+    const before = json(model(f)), baseline = history(f), snapshot = await pending
+    assert.equal(connections.slicerConnectionsPanelCurrent(snapshot), false)
+    await assert.rejects(connections.applyPanelSlicerConnections(snapshot, snapshot.options.map(connections.slicerConnectionKey)), code('STALE_CONNECTION_SOURCE'))
+    assert.deepEqual(json(model(f)), before); assert.equal(history(f), baseline)
+  } finally { f.dispose() }
 })
 
 test('independent chart insertion uses the canonical source field instead of its report-local field instance', async () => {

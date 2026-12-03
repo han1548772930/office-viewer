@@ -80,16 +80,21 @@ function armReturnObserver() {
 }
 function replace(source) {
   subscription?.dispose(); cancellation?.dispose(); reentry?.dispose(); cancellation = undefined; reentry = undefined
-  studio.dispose(); studio = new OfficeStudio({ document: source, currentUserId: 'editor' }); studio.activateDocument(source.id)
+  studio.dispose(); studio = new OfficeStudio({ document: source, currentUserId: 'editor' }); studio.toggleDarkMode(dark.value); studio.activateDocument(source.id)
   api.value = new FDocument(studio, source.id); model.value = api.value.getModel(); observe()
 }
 window.noteWorkbenchFixture = {
   ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
+  viewportState: () => { const state = workbench.value?.$.setupState, core = workbench.value?.$refs.canvasRef?.$?.setupState
+    return copy({ inspection: state?.blockHostInspection, host: state?.editingHost,
+      viewport: core?.viewport, restore: core?.pendingScrollRestore && { offset: core.pendingScrollRestore.offset,
+        host: core.pendingScrollRestore.host, selection: core.pendingScrollRestore.selection },
+      reveal: core?.pendingCaretReveal, sourceMatches: core?.layoutSource === core?.displayModel }) },
   snapshot: () => copy(model.value), input: () => { const value = api.value.getInputState(); return value ? copy(value) : null },
   history: () => ({ undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0 }),
   commands: () => [...commands], notices: () => [...notices], observed: () => copy(observed), listenerErrors: () => studio.getEventListenerErrors().map(value => String(value.error)),
   selectBody, selectRange: selection => api.value.setInputSelection(selection), outside, armCommitObserver, armReturnObserver, setRules: rules => api.value.setPermissionRules(rules),
-  undo: () => api.value.undo(), redo: () => api.value.redo(), appearance: (isDark, layout) => { dark.value = isDark; variant.value = layout },
+  undo: () => api.value.undo(), redo: () => api.value.redo(), appearance: (isDark, layout) => { dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = layout },
   cancel: id => { cancellation?.dispose(); cancellation = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === id) event.cancel = true }) },
   clearCancellation: () => { cancellation?.dispose(); cancellation = undefined },
   saveReopen: () => { const saved = copy(api.value.saveModel()); replace(saved); return saved },
@@ -147,7 +152,10 @@ async function editDecoration(key) {
   try { await expect(inspection()).toBeVisible(); await expect(inputBridge()).toBeFocused(); return input() }
   catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await page.evaluate(() => ({ input: window.noteWorkbenchFixture.input(), notices: window.noteWorkbenchFixture.notices() })))) }
 }
-async function returnBody() { await inspection().getByRole('button', { name: '返回正文', exact: true }).click(); await expect(inspection()).toHaveCount(0); await expect(inputBridge()).toBeFocused() }
+async function returnBody() {
+  await inspection().getByRole('button', { name: '返回正文', exact: true }).click(); await expect(inspection()).toHaveCount(0)
+  await page.waitForFunction(() => window.noteWorkbenchFixture.ready()); await expect(inputBridge()).toBeFocused()
+}
 async function overlaysClosed() { await expect(page.locator('.ant-modal-wrap:visible')).toHaveCount(0) }
 async function chooseScope(dialog, label) {
   const item = dialog.locator('.ant-form-item').filter({ hasText: '应用范围' })
@@ -221,14 +229,18 @@ test('opening an orphan picture story paints its real image without model/histor
   await page.evaluate(() => window.noteWorkbenchFixture.selectBody()); await setZoom(150); await settleFrames()
   await page.locator('.document-scroll').evaluate(element => { element.scrollTop = 410; element.scrollLeft = 0 }); await settleFrames()
   const before = await snapshot(), stack = await history(), bodyInput = await input(), offset = await scroll()
-  const notes = await openNotes(); await notes.locator('[data-document-note-edit="footnote:orphan"]').click()
+  const notes = await openNotes(), trace = { before: offset, panel: await scroll() }
+  await notes.locator('[data-document-note-edit="footnote:orphan"]').click()
   try { await overlaysClosed(); await expect(inspection()).toHaveAttribute('data-document-inspection-host', 'footnote:orphan') }
   catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await page.evaluate(() => ({ input: window.noteWorkbenchFixture.input(), notices: window.noteWorkbenchFixture.notices() })))) }
   assert.deepEqual((await input()).location.host, { kind: 'note', noteKind: 'footnote', noteId: 'orphan' })
   assert.equal((await input()).location.selection.focus.blockId, 'orphan-anchor')
+  trace.inspection = await page.evaluate(() => window.noteWorkbenchFixture.viewportState())
   await expect.poll(picturePixels).toBeGreaterThan(40); assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), stack)
   await expect(inputBridge()).toBeFocused(); await returnBody(); await settleFrames()
-  assert.deepEqual((await input()).location, bodyInput.location); assert.deepEqual(await scroll(), offset)
+  assert.deepEqual((await input()).location, bodyInput.location)
+  try { assert.deepEqual(await scroll(), offset) }
+  catch (error) { throw new Error(error.message + '\n' + JSON.stringify({ ...trace, returned: await page.evaluate(() => window.noteWorkbenchFixture.viewportState()) })) }
   await expect(page.locator('.zoom-value')).toHaveText('150%'); assert.deepEqual(await history(), stack)
 })
 

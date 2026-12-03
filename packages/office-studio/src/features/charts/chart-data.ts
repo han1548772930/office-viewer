@@ -91,9 +91,10 @@ export function* readSpecialChartDataSteps(source: ChartRecords, chart: ChartDat
   if (chart.type === 'relation') return yield* chartRelationChartDataSteps(source, chart, context)
   if (shape === 'bubble') {
     const mapping = chartBubbleMapping(source, chart)
-    const groups = new Map<string, { field: number; name: string; sourceName: string; values: Array<number | null>; xValues: Array<number | null>;
+    const groups = new Map<string, { field: number; name: string; sourceName: string; values: Array<number | null>; xValues: Array<number | null>; categoryValues: CellScalar[];
       sizeValues: Array<number | null>; hiddenPoints: Uint8Array }>()
     const categories = yield* chartMapSteps(source.records, (record, index) => String(record[mapping.labelIndex ?? mapping.xIndex] ?? index + 1))
+    const categoryValues = yield* chartMapSteps(source.records, record => record[mapping.xIndex] ?? null)
     for (let index = 0; index < source.records.length; index++) {
       const record = source.records[index]!
       if (mapping.seriesIndex !== undefined && !chartRecordFieldVisible(source, index, mapping.seriesIndex)) {
@@ -113,7 +114,7 @@ export function* readSpecialChartDataSteps(source: ChartRecords, chart: ChartDat
         const nameField = chartNamedSeriesStyle(chart.options, group)?.nameField ?? chart.options?.series?.[mapping.yIndex]?.nameField ?? chart.options?.allSeriesStyle?.nameField
         if (nameField !== undefined) chartField(source, nameField, '系列名称字段')
         const hiddenPoints = new Uint8Array(Math.ceil(source.records.length / 8)).fill(255)
-        series = { field: mapping.yIndex, name: nameField === undefined ? group : source.fields[nameField]!, sourceName: group, values, xValues, sizeValues, hiddenPoints }
+        series = { field: mapping.yIndex, name: nameField === undefined ? group : source.fields[nameField]!, sourceName: group, values, xValues, categoryValues, sizeValues, hiddenPoints }
         groups.set(group, series)
       }
       const pointVisible = [mapping.xIndex, mapping.yIndex, mapping.sizeIndex, mapping.labelIndex]
@@ -126,7 +127,6 @@ export function* readSpecialChartDataSteps(source: ChartRecords, chart: ChartDat
       }
       if ((index + 1) % CHART_PREPARATION_CHUNK === 0) yield
     }
-    const categoryValues = yield* chartMapSteps(source.records, record => record[mapping.xIndex] ?? null)
     return { ...source, categories, categoryValues, series: [...groups.values()] }
   }
   if (shape === 'edge') {
@@ -168,7 +168,8 @@ export function* readSpecialChartDataSteps(source: ChartRecords, chart: ChartDat
     const numericFields = source.sourceNumericFields ?? (yield* chartNumericFieldSteps(source.records, source.fields.length, chartNumber))
     const fields = chart.valueFields.length ? chart.valueFields : chart.type === 'histogram' ? numericFields.slice(0, 1) : numericFields
     fields.forEach(field => chartValueField(source, field, '样本字段'))
-    const categories = yield* chartMapSteps(source.records, (_row, index) => String(index + 1))
+    const sampleCategory = chart.type === 'boxplot' && !fields.includes(chart.categoryField)
+    const categories = yield* chartMapSteps(source.records, (row, index) => String(sampleCategory ? row[chart.categoryField] ?? index + 1 : index + 1))
     const series: ChartData['series'] = []
     for (const field of fields) {
       const values = yield* chartMapSteps(source.records, row => chartNumber(row[field]))

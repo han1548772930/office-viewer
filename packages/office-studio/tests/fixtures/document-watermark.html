@@ -82,7 +82,7 @@ window.documentWatermarkFixture = {
   authorSet: value => api.value.setWatermark(value), authorPages: () => copy(authorPages),
   printOpen: settings => api.value.print(settings), permissions: rules => api.value.setPermissionRules(rules),
   publicSave: () => copy(api.value.save()),
-  publicReopen: () => { const saved = copy(api.value.save()); subscription?.dispose(); studio.dispose(); studio = new OfficeStudio({ document: saved, currentUserId: 'watermark-editor' }); activate(saved.id) },
+  publicReopen: () => { const saved = copy(api.value.save()); subscription?.dispose(); studio.dispose(); studio = new OfficeStudio({ document: saved, currentUserId: 'watermark-editor' }); studio.toggleDarkMode(dark.value); activate(saved.id) },
   async printTrial(backend) {
     const prepared = await prepareDocumentPrint(api.value.getModel(), { settings: { scope: 'pages', startPage: 1, endPage: 2 }, user: user.value, permission: { documentId: api.value.id, userId: 'watermark-editor' }, instanceWatermark: studio.getInstanceSheetWatermark() })
     const owner = new DocumentPrintPageRasterOwner(), host = document.createElement('div'); host.style.cssText = 'position:fixed;left:-20000px;top:0'; document.body.append(host)
@@ -117,7 +117,7 @@ window.documentWatermarkFixture = {
   userWatermark: () => studio.executeCommandSync(SHEET_INSTANCE_WATERMARK_COMMANDS.set, { watermark: createSheetWatermark('userInfo', { name: true, email: true }) }),
   hide: () => FOffice.newAPI(studio).deleteWatermark(), delegate: () => FOffice.newAPI(studio).useWorkbookWatermark(),
   fallback: content => { fallback.value = createSheetWatermark('text', { content }) }, user: value => { user.value = value },
-  switch: activate, show: value => { visible.value = value }, appearance: (isDark, layout) => { dark.value = isDark; variant.value = layout },
+  switch: activate, show: value => { visible.value = value }, appearance: (isDark, layout) => { dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = layout },
   undo: () => api.value.undo(), redo: () => api.value.redo(), zoom: value => api.value.setZoomRatio(value),
   scroll: value => { const scroll = document.querySelector('.document-scroll'); scroll.scrollTop = value; scroll.dispatchEvent(new Event('scroll')) },
   point: () => {
@@ -128,7 +128,7 @@ window.documentWatermarkFixture = {
   },
   reopen: () => {
     const saved = copy(api.value.getModel()); api.value.save(); subscription?.dispose(); studio.dispose()
-    studio = new OfficeStudio({ document: saved, currentUserId: 'watermark-editor' }); activate(saved.id)
+    studio = new OfficeStudio({ document: saved, currentUserId: 'watermark-editor' }); studio.toggleDarkMode(dark.value); activate(saved.id)
   },
   async trial(backend) {
     if (!latestSource || !presentation.available) throw new Error('No production Docs watermark raster is ready')

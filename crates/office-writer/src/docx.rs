@@ -601,7 +601,19 @@ impl<'a> WriteContext<'a> {
             Some(runs.iter().enumerate().filter(|(index, _)| !zero_indices.contains(index)).map(|(_, run)| run.clone()).collect::<Vec<_>>())
         };
         rendered.push_str(&self.render_control_range(render_runs.as_deref().unwrap_or(runs), &controls, (0, 0), (body_length, note_positions.reference_count()), None, 0, true, &mut comments)?);
-        if rendered.is_empty() {
+        // A source bookmark does not replace the empty input run of a real
+        // generated paragraph. Capture the same native paragraph for inverse
+        // whether or not its zero-width conditional source has been attached.
+        let bookmark_only_input = if !rendered.is_empty() && runs.is_empty() && preserved.is_none() {
+            let paragraph = office_io_common::conditional_format_xml::parse(&format!(
+                "<w:p {CONTENT_NAMESPACES}>{rendered}</w:p>"
+            )).map_err(ExportError::invalid)?;
+            paragraph.children.iter().all(|child| {
+                child.is(source_xml::WORD_NAMESPACE, "bookmarkStart")
+                    || child.is(source_xml::WORD_NAMESPACE, "bookmarkEnd")
+            })
+        } else { false };
+        if rendered.is_empty() || bookmark_only_input {
             rendered.push_str("<w:r><w:t></w:t></w:r>");
         }
         Ok(rendered)
@@ -817,8 +829,8 @@ impl<'a> WriteContext<'a> {
                 Ok(format!("<w:p>{watermark}{contents}</w:p>"))
             }
             "divider" => Ok(self.paragraph(block, true)?),
-            "pageBreak" => Ok("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>".to_owned()),
-            "columnBreak" => Ok("<w:p><w:r><w:br w:type=\"column\"/></w:r></w:p>".to_owned()),
+            "pageBreak" => watermark_writer::break_events(self, block, "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>".to_owned()),
+            "columnBreak" => watermark_writer::break_events(self, block, "<w:p><w:r><w:br w:type=\"column\"/></w:r></w:p>".to_owned()),
             "sectionBreak" => {
                 if self.relationship_owner != "word/document.xml" { return Err(ExportError::invalid("辅助内容区不能包含正文分节符。")); }
                 let value = string(get(get(block, "sectionBreak"), "type"))
@@ -836,7 +848,7 @@ impl<'a> WriteContext<'a> {
                 let properties = section_properties_with_headers(self.page, (value!="unspecified").then_some(value.as_str()), refs);
                 self.current_section = string(get(block, "id")).unwrap_or_default();
                 let paragraph_id = self.story_owners.paragraph_id(&self.current_section).map(|id|format!(" w14:paraId=\"{id}\"")).unwrap_or_default();
-                Ok(format!("<w:p{paragraph_id}><w:pPr>{properties}</w:pPr></w:p>"))
+                watermark_writer::break_events(self, block, format!("<w:p{paragraph_id}><w:pPr>{properties}</w:pPr></w:p>"))
             }
             _ => self.paragraph(block, false),
         }
@@ -1733,7 +1745,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let has_text_fields = context.text_fields.has_fields;
     let has_different_odd_even =
         prepare_section_header_footers(&mut context, section_header_footers, get(&model, "sectionSetup"), get(&model, "noteSettings"), blocks, &geometry, &mut watermarks)?;
-    context.physical_watermarks = watermarks.prepare_physical(&mut context, &block_groups)?;
+    context.physical_watermarks = watermarks.prepare_physical(&mut context, &block_groups, &model)?;
     let mut body = context.blocks(blocks, None)?;
     if let Some(mapping) = context.sequences.mapping_xml.take() {
         context.package.add_xml("customXml/office-numbering.xml", "application/xml", mapping)?;
@@ -1832,7 +1844,6 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             .add_xml("word/settings.xml", SETTINGS_CONTENT_TYPE, settings_xml(has_different_odd_even, &format!("{notes_settings}{tab_settings}")))?;
         context.relationship(REL_SETTINGS, "settings.xml", false)?;
     }
-    watermarks.write_source(&mut context)?;
     // Package global resources after body, tables, stories, notes and comments
     // have all had the opportunity to import their native dependency closures.
     let numbering_xml = context.source_styles.numbering_xml(context.package)?;
@@ -1846,6 +1857,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         context.package.add_xml("word/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml", theme)?;
         context.relationship(REL_THEME, "theme/theme1.xml", false)?;
     }
+    watermark_writer::prepare_office_defaults(context.package)?;
+    watermarks.write_source(&mut context)?;
     shape_writer::finish(&mut context)?;
     watermarks.finish_page_flow(&mut context)?;
     Ok(context.warnings)

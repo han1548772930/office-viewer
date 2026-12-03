@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { createBlankDocument } from '../src/domain/model.ts'
 import {
   buildDocumentTocBlocks,
   buildDocumentTocInstruction,
@@ -40,7 +41,7 @@ function block(id, text, type = 'heading', level = 1) {
 }
 
 function model(blocks) {
-  return { kind: 'document', id: 'doc-1', name: 'Document', blocks, page: {}, modified: false, wordCount: 0 }
+  return { ...createBlankDocument(), id: 'doc-1', name: 'Document', blocks }
 }
 
 test('collects eligible heading paragraphs without including body text or blank headings', () => {
@@ -171,8 +172,16 @@ test.each(['all', 'delete'])('TOC %s maps result bookmarks and removes bookmarks
   assert.deepEqual(document, before)
   applyDocumentTocMutation(document, plan)
   const bookmarks = documentBookmarkMetadata(document.metadata)
-  assert.deepEqual(bookmarks.map(bookmark => bookmark.id), action === 'all' ? ['page-bookmark'] : [])
-  if (action === 'all') assert.deepEqual([bookmarks[0].start.offset, bookmarks[0].end.offset], [6, 7])
+  assert.deepEqual(bookmarks.filter(bookmark => !bookmark.metadata?.documentTocSource).map(bookmark => bookmark.id), action === 'all' ? ['page-bookmark'] : [])
+  if (action === 'all') {
+    const page = bookmarks.find(bookmark => bookmark.id === 'page-bookmark')
+    assert.deepEqual([page.start.offset, page.end.offset], [6, 7])
+    const generated = bookmarks.filter(bookmark => bookmark.metadata?.documentTocSource)
+    assert.equal(generated.length, 1)
+    assert.deepEqual(generated[0].start, { blockId: 'resource-heading', offset: 0 })
+    assert.deepEqual(generated[0].end, generated[0].start)
+    assert.deepEqual(generated[0].metadata.documentTocSource.owners, ['resource-toc'])
+  } else assert.deepEqual(bookmarks, [])
 })
 
 test.each(['note-lock', 'note-paragraph-acl', 'note-entity-acl', 'renumber-acl'])('TOC resource transaction rejects %s before publishing any model changes', protection => {
@@ -290,12 +299,12 @@ test('rebuilds all entries in place and keeps matching paragraph identities', ()
 
   assert.equal(updateDocumentToc(document, 'toc-a', 'all', { one: 3, two: 5 }), true)
   const entries = document.blocks.filter((candidate) => candidate.metadata.documentToc?.role === 'entry')
-  assert.deepEqual(entries.map((entry) => entry.runs[0].text), ['Chapter 1\t3', 'New section\t5'])
+  assert.deepEqual(entries.map((entry) => runText(entry.runs)), ['Chapter 1\t3', 'New section\t5'])
   assert.equal(entries[0].id, previousEntryId)
   assert.equal(document.blocks.find((candidate) => candidate.id === 'one')?.id, 'one')
 })
 
-test('full update removes deleted headings and preserves the cached directory when no headings remain', () => {
+test('full update removes deleted headings and writes the native empty result when no headings remain', () => {
   const firstHeading = block('one', 'Chapter 1')
   const secondHeading = block('two', 'Chapter 2')
   const document = model([firstHeading, secondHeading])
@@ -310,8 +319,18 @@ test('full update removes deleted headings and preserves the cached directory wh
   assert.ok(originalEntryIds.includes(document.blocks.find((entry) => entry.metadata.documentToc?.role === 'entry').id))
 
   document.blocks = document.blocks.filter((entry) => entry.id !== 'two')
+  const previous = document.blocks.find(entry => entry.metadata.documentToc?.role === 'entry')
+  assert.equal(updateDocumentToc(document, 'toc-a', 'all'), true)
+  const empty = document.blocks.find(entry => entry.metadata.documentToc?.role === 'entry')
+  assert.equal(empty, previous)
+  assert.equal(empty.metadata.documentToc.headingId, undefined)
+  assert.equal(runText(empty.runs), 'No table of contents entries found.')
+  assert.equal(documentTextFieldRanges(document).filter(range => range.field.field === 'PAGEREF').length, 0)
+  assert.equal(documentTextFieldRanges(document).find(range => range.field.field === 'TOC').field.cachedResult, runText(empty.runs))
+  assert.deepEqual(documentBookmarkMetadata(document.metadata), [])
   const before = structuredClone(document)
-  assert.equal(updateDocumentToc(document, 'toc-a', 'all'), false)
+  assert.equal(prepareDocumentTocFullUpdate(document, 'toc-a').changed, false)
+  assert.equal(updateDocumentToc(document, 'toc-a', 'all'), true)
   assert.deepEqual(document, before)
 })
 

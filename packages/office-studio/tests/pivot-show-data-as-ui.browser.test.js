@@ -80,6 +80,34 @@ async function commit(kind, count, all = false) {
 }
 async function closeMain(kind) { await main(kind).getByRole('button', { name: /^关\s*闭$/ }).last().click(); await expect(main(kind)).not.toBeVisible() }
 
+test.each(surfaces)('%s/%s explicit inactive panels reject edits and acquire a fresh owner after reactivation', async (kind, ownership) => {
+  await mount({ ownership, active: false })
+  const before = await state()
+  await page.getByRole('button', { name: kind === 'table' ? '打开普通透视表' : '打开透视图', exact: true }).click()
+  await expect(main(kind)).toBeVisible()
+  await expect(main(kind).getByText(/面板已离开原工作簿或工作表/)).toBeVisible()
+  assert.deepEqual((await state()).history, before.history)
+  assert.deepEqual((await state()).model, before.model)
+  assert.equal((await state()).commands.length, 0)
+  if (kind === 'chart') await expect(main(kind).getByRole('button', { name: /创建透视图|应用透视图/, exact: true })).toBeDisabled()
+  else await expect(settings()).toHaveCount(0)
+
+  await page.evaluate(() => window.showAsUIFixture.setPanelActive(true))
+  if (kind === 'table') {
+    await main(kind).getByRole('combobox', { name: '选择数据透视表', exact: true }).click()
+    await dropdown().getByText(/^数据透视表 1 ·/).filter({ visible: true }).click()
+    await openTableSettings()
+  } else await expect(main(kind).locator(`[data-pivot-field="${ids.amount}"]`)
+    .getByRole('combobox', { name: 'Amount的值显示方式', exact: true })).toBeVisible()
+  await selectRule(kind, rule('percentOfGrandTotal'), '总计的百分比')
+  await commit(kind, before.history.undo + 1)
+  const after = await state()
+  closeNumber(after.value, .05)
+  assert.equal(after.history.undo, 1)
+  assert.equal(after.commands.filter(command => command.id === (kind === 'table'
+    ? 'sheet.command.set-pivot-show-data-as' : 'sheet.command.configure-pivot-chart')).length, 1)
+})
+
 test('the report layout Ant select updates the real pivot range and follows history', async () => {
   await mount({ ownership: 'linked' }); await openMain('table')
   const before = await state(), previous = report(before)
@@ -287,7 +315,7 @@ test.each(surfaces.flatMap(([kind, ownership]) => ['source', 'history', 'user', 
     assert.equal(after.revision, newer.revision); assert.equal(field(after).showDataAs, undefined)
   })
 
-test('ordinary Facade member completion becomes stale after a real source edit', async () => {
+test('ordinary owner member completion becomes stale after a real source edit', async () => {
   await openSurface('table'); await page.evaluate(() => window.showAsUIFixture.delayMembers())
   await choose('值显示方式', '指定项的百分比', settings()); await choose('基准字段', 'Product', settings())
   await page.waitForFunction(() => window.showAsUIFixture.state().pending.length === 1)

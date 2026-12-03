@@ -31,6 +31,9 @@ sheet.cells['0:2'] = { ...createCell(0, 2, .1225), formula: '=A1/100', dataType:
 sheet.cells['0:3'] = { ...createCell(0, 3, null), formula: '=UNSUPPORTED()', dataType: 'formula', cachedDataType: null, display: 'source 25%' }
 sheet.cells['1:0'] = createCell(1, 0, .25)
 const studio = new OfficeStudio({ workbook: initial, currentUserId: 'local-user', initialFormulaComputing: CalculationMode.NO_CALCULATION })
+const studioTheme = studio.getCurrentTheme()
+studioTheme.primary[600] = '#3064c7'
+studio.setTheme(studioTheme)
 const api = FOffice.newAPI(studio)
 // Hosts may set the date system only on the workbook; Canvas and both editors must inherit it.
 const viewFor = model => {
@@ -62,7 +65,7 @@ window.sheetFormatFixture = {
   commands: () => copy(commands),
   notifications: () => copy(notifications),
   cancelFormats: value => { canceled.value = value },
-  appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.regionalSettings.setLocale(language) },
+  appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.toggleDarkMode(isDark); studio.regionalSettings.setLocale(language) },
   region: value => { studio.regionalSettings.setRegion(value) },
   seedCells: (entries, date1904 = false, options = {}) => {
     const next = copy(studio.editor.workbook.model)

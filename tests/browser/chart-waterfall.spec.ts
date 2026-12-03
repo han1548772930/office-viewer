@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { applyStatisticalSettings, chooseChartValue, openStatisticalSettings } from './helpers/chart-statistical-settings'
 
 // P18 workbench drafts. No server, browser, screenshot or pixel check has run.
 async function snapshot(page: Page) {
@@ -30,8 +31,7 @@ async function history(page: Page, action: 'undo' | 'redo') {
 }
 
 async function openWaterfall(page: Page, title: string): Promise<Locator> {
-  await page.getByRole('button', { name: title, exact: true }).click()
-  const editor = page.getByRole('dialog', { name: '图表设置' })
+  const editor = await openStatisticalSettings(page, title)
   if (!await editor.getByRole('switch', { name: '显示自动合计', exact: true }).isVisible()) {
     await editor.getByText('图型专属设置', { exact: true }).click()
   }
@@ -45,8 +45,7 @@ async function number(editor: Locator, label: string, value: string) {
 }
 
 async function choose(page: Page, editor: Locator, label: string, value: string) {
-  await editor.getByLabel(label, { exact: true }).click()
-  await page.getByText(value, { exact: true }).last().click()
+  await chooseChartValue(page, editor, label, value)
 }
 
 test('waterfall role, source-total and connector edits publish one apply with shared cumulative geometry, history and internal reopen', async ({ page }) => {
@@ -85,8 +84,7 @@ test('waterfall role, source-total and connector edits publish one apply with sh
   await choose(page, editor, '瀑布图项目含义来源项目', '1 · A')
   await choose(page, editor, '源项目含义', '合计')
   expect((await snapshot(page)).contents).toBe(before.contents)
-  await editor.getByRole('button', { name: '应用', exact: true }).click()
-  await expect(editor).toBeHidden()
+  await applyStatisticalSettings(editor)
   await expect.poll(async () => (await snapshot(page)).revision).toBe(before.revision + 1)
   await expect.poll(async () => Number(await hitbox.getAttribute('data-source-version'))).toBeGreaterThan(version)
   const applied = await snapshot(page)
@@ -141,8 +139,7 @@ test('stacked waterfall clears source roles, paints one independently styled glo
   await choose(page, editor, '选择瀑布图角色数据项目', '自动全局合计')
   await number(editor, '角色项目不透明度', '0.6')
   expect((await snapshot(page)).contents).toBe(before.contents)
-  await editor.getByRole('button', { name: '应用', exact: true }).click()
-  await expect(editor).toBeHidden()
+  await applyStatisticalSettings(editor)
   const stacked = await snapshot(page)
   expect(stacked.revision).toBe(before.revision + 1)
   expect(stacked.options.waterfall.stackType).toBe('stacked')
@@ -159,8 +156,7 @@ test('stacked waterfall clears source roles, paints one independently styled glo
   editor = await openWaterfall(page, 'Waterfall global draft')
   await editor.getByRole('switch', { name: '显示自动合计', exact: true }).click()
   expect((await snapshot(page)).contents).toBe(stacked.contents)
-  await editor.getByRole('button', { name: '应用', exact: true }).click()
-  await expect(editor).toBeHidden()
+  await applyStatisticalSettings(editor)
   const hidden = await snapshot(page)
   expect(hidden.revision).toBe(stacked.revision + 1)
   expect(hidden.layout.categories).toEqual(['A', 'B'])
@@ -216,8 +212,7 @@ test('waterfall role, point, connector and source-total resets stay isolated on 
   expect((await snapshot(page)).contents).toBe(before.contents)
   editor = await resetDraft()
   expect((await snapshot(page)).contents).toBe(before.contents)
-  await editor.getByRole('button', { name: '应用', exact: true }).click()
-  await expect(editor).toBeHidden()
+  await applyStatisticalSettings(editor)
   const reset = await snapshot(page)
   expect(reset.revision).toBe(before.revision + 1)
   expect(reset.options.waterfall.styles?.positive).toBeUndefined()

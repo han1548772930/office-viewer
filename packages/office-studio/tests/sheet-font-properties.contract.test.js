@@ -1,5 +1,7 @@
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { sheetCellRichTextFontValue } from '../src/features/sheet-workbench/sheet-cell-rich-text-style.ts'
+import { refreshAutoFilter } from '../src/features/sheet-sort-filter/sort-filter-engine.ts'
+import { refreshSheetTableFilter } from '../src/features/sheet-tables/sheet-table-filter.ts'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -369,10 +371,15 @@ test('successful property no-ops still emit CommandExecuted while preserving his
 test('registered font commands combine sheet and table filtered rows without losing manually hidden rows', () => {
   const workbook = sample(), sheet = workbook.sheets[0]
   sheet.cells['3:0'] = createCell(3, 0, 8); setSheetCellStyleProperties(sheet.cells['3:0'], { font: { family: 'Courier New' } }); setSheetCellStyleProperties(sheet.cells['3:0'], { font: { size: 9 } })
-  sheet.autoFilter = { range: range(0, 3), columns: {}, filteredRows: [1] }; sheet.hiddenRows = [3]
-  workbook.tables = [{ id: 'font-table', name: 'FontTable', sheetId: sheet.id, range: range(0, 3), columns: [{ id: 'font-column', name: 'Value' }], showHeaderRow: true, showTotalsRow: false, styleName: 'TableStyleMedium2', autoFilter: { range: range(0, 3), columns: {}, filteredRows: [2] } }]
-  withStudio((studio, api) => {
+  sheet.autoFilter = { range: range(0, 3), columns: { 0: { kind: 'values', selectedItems: [7, 8] } }, filteredRows: [] }; sheet.hiddenRows = [3]
+  workbook.tables = [{ id: 'font-table', name: 'FontTable', sheetId: sheet.id, range: range(0, 3), columns: [{ id: 'font-column', name: '00123' }], showHeaderRow: true, showTotalsRow: false, styleName: 'TableStyleMedium2', autoFilter: { range: range(0, 3), columns: { 0: { kind: 'values', selectedItems: [.25, 8] } }, filteredRows: [] } }]
+  refreshAutoFilter(sheet, workbook)
+  refreshSheetTableFilter(sheet, workbook.tables[0], workbook)
+  return withStudio((studio, api) => {
     const book = api.getActiveWorkbook(), target = book.getActiveSheet().getRange('A1:A4')
+    const initial = studio.getWorkbookModel(book.getId())
+    assert.deepEqual(initial.sheets[0].autoFilter.filteredRows, [1])
+    assert.deepEqual(initial.tables[0].autoFilter.filteredRows, [2])
     target.setFontFamily('Arial').setFontSize(14)
     const current = studio.getWorkbookModel(book.getId()).sheets[0]
     assert.deepEqual([0, 1, 2, 3].map(row => current.cells[row + ':0'].style.font.family), ['Arial', 'Courier New', 'Courier New', 'Arial'])

@@ -283,10 +283,14 @@ test('panel selection follows authoritative pivot state and rejects controls fro
     await pivot.setLabelManualFilter('0', ['West'])
     assert.deepEqual(panel.readSlicerPanelState(studio, target).controls[0].selectedItems, ['West'])
     const foreignTarget = { workbookId: workbook.getId(), sheetId: source.getSheetId() }
+    source.activate()
     await assert.rejects(() => panel.clearPanelSlicer(studio, foreignTarget, slicer.getId()), (error) => error.code === 'SLICER_NOT_FOUND')
     assert.deepEqual(boundField(studio, workbook).selectedItems, ['West'])
     assert.equal(panel.readSlicerPanelState(studio, foreignTarget).controls.length, 0)
-    assert.throws(() => panel.readSlicerPanelState(studio, { ...target, sheetId: 'gone' }), (error) => error.code === 'WORKSHEET_NOT_FOUND')
+    output.activate()
+    const beforeMissingHost = structuredClone(studio.getWorkbookModel(workbook.getId()))
+    assert.throws(() => panel.readSlicerPanelState(studio, { ...target, sheetId: 'gone' }), /已离开原工作簿或工作表/)
+    assert.deepEqual(studio.getWorkbookModel(workbook.getId()), beforeMissingHost)
   } finally { studio.dispose() }
 })
 

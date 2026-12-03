@@ -94,11 +94,22 @@ test('Stacked/percent Area selects Step through Ant and keeps its real stacked s
 test('Combination uses the shared shape Select while keeping its column series and secondary axis untouched', async () => {
   await mount({ nativeType: 'combination', multiSeries: true,
     rows: [['Label', 'Bars', 'Line'], ['A', 4, 9], ['B', 7, 2], ['C', 2, 8]] })
-  const before = await state(), oldOption = await paint(); await route(); await select('area.lineStyle', '阶梯'); await apply(); await waitShape('step')
-  await page.waitForFunction(() => window.chartObjectFixture.renderOption().series.some(item => item.type === 'line' && item.step === 'middle'))
+  const before = await state(), oldOption = await paint(), oldScene = await scene()
+  await route(); await select('area.lineStyle', '阶梯'); await apply(); await waitShape('step')
   const option = await paint(), after = await state()
-  assert.deepEqual(option.series[0], oldOption.series[0]); assert.equal(option.series[0].type, 'bar')
-  assert.equal(option.series[1].step, 'middle'); assert.equal(option.series[1].yAxisIndex, oldOption.series[1].yAxisIndex)
+  const field = command => command.chartCanvasElement?.binding?.field ?? command.chartCanvasElement?.directEdit?.binding?.field
+  const updatedScene = await scene(), bars = commands => commands.filter(command => field(command) === 1 && command.kind === 'rect')
+  assert.equal(bars(oldScene).length, 3); assert.deepEqual(bars(updatedScene), bars(oldScene))
+  const paintedBars = value => value.graphicElements.filter(element => ['rect', 'polygon'].includes(element.type) && element.style?.fill === 'rgba(18, 52, 86, 1)')
+  assert.equal(paintedBars(option).length, 3); assert.deepEqual(paintedBars(option), paintedBars(oldOption))
+  const paintedLines = option.graphicElements.filter(element => element.type === 'line' && element.style?.lineWidth === 7)
+  assert.equal(paintedLines.length, 6)
+  const origin = chart(after).position
+  const expectedLines = lines(updatedScene).map(command => [command.x1 - origin.x, command.y1 - origin.y, command.x2 - origin.x, command.y2 - origin.y])
+  paintedLines.forEach((element, index) => [element.shape.x1, element.shape.y1, element.shape.x2, element.shape.y2].forEach((coordinate, axis) => {
+    assert.ok(Math.abs(coordinate - expectedLines[index][axis]) < 1e-7)
+  }))
+  assert.ok(lines(updatedScene).every(command => command.x1 === command.x2 || command.y1 === command.y2))
   assert.deepEqual(chart(after).options.rightYAxis, chart(before).options.rightYAxis)
   assert.equal(after.history.undo, before.history.undo + 1); assert.deepEqual(cells(after), cells(before))
   assert.equal(lines(await scene()).length, 6)

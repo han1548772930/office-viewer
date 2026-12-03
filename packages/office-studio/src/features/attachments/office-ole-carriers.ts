@@ -12,6 +12,24 @@ export type OfficeOleCarrier = { id: string; metadata: Record<string, unknown>; 
   { kind: 'sheet'; sheetId: string; shape: SheetDrawingShapeDTO }
   | { kind: 'document'; block: DocumentBlock; run: InlineRun; imageId?: string; offset: number; host?: DocumentAuxiliaryBlockHost })
 export interface OfficeOleTarget { unitId: string; carrierId: string }
+/** Raw dependency packages also belong to editable embeds and unprojected
+ * native objects, which do not have an ordinary OLE occurrence. */
+export function officeOleNativeMetadata(model: OfficeOleHostModel): Record<string, unknown>[] {
+  const result: Record<string, unknown>[] = []
+  const add = (metadata?: Record<string, unknown>) => {
+    if (metadata && oleRecord(metadata[OFFICE_NATIVE_EMBED_SOURCE_KEY])?.version === 1) result.push(metadata)
+  }
+  if (model.kind === 'workbook') {
+    for (const sheet of model.sheets) for (const shape of sheet.shapes ?? []) add(shape.metadata)
+  } else {
+    const scopedHost = documentEditingBlockHost(model)
+    const entries = [{ blocks: model.blocks }, ...(!scopedHost ? documentStoredBlockHosts(model) : [])]
+    for (const entry of entries) visitDocumentBlocks(entry.blocks, block => {
+      for (const run of block.runs) add(run.metadata)
+    })
+  }
+  return result
+}
 export function officeOleCarriers(model: OfficeOleHostModel): OfficeOleCarrier[] {
   const result: OfficeOleCarrier[] = []
   if (model.kind === 'workbook') {

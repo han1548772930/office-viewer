@@ -59,7 +59,8 @@ function runNumber(key: 'fontSize' | 'opacity', value: unknown): void {
 function runPaint(value: SheetWatermarkTextPaint | undefined): void {
   edit(author => { const run = author.paragraphs[paragraphIndex.value]?.runs[runIndex.value]; if (!run) return; if (value) run.paint = value; else delete run.paint; delete run.paintGroup })
 }
-function runString(key: 'text' | 'fontFamily' | 'color', value: string): void {
+function runString(key: 'text' | 'fontFamily' | 'color', value: unknown): void {
+  if (typeof value !== 'string') return
   edit(author => { const run = author.paragraphs[paragraphIndex.value]?.runs[runIndex.value]; if (run) run[key] = key === 'text' ? value.replace(/\r\n?|\n/gu, '\u2028') : value })
 }
 function runFlag(key: 'bold' | 'italic' | 'underline' | 'strike' | 'rightToLeft', value: unknown): void {
@@ -145,14 +146,14 @@ function move(kind: 'paragraph' | 'run', delta: -1 | 1): void {
     <FormItem :preserve="true" v-for="field in boxFields" :key="field.key" :label="`${field.label}（像素）`" :name="[...path, field.key]">
       <InputNumber :value="value[field.key]" :min="field.min" :max="100000" :disabled="disabled" :aria-label="`水印${field.label}`" @change="boxNumber(field.key, $event)" />
     </FormItem>
-    <FormItem :preserve="true" label="垂直位置" :name="[...path, 'anchor']"><Select :value="value.anchor" :options="anchors" :disabled="disabled" aria-label="水印文本框垂直位置" @update:value="boxChoice('anchor', $event)" /></FormItem>
-    <FormItem :preserve="true" label="文字适应" :name="[...path, 'fit']"><Select :value="value.fit" :options="fits" :disabled="disabled" aria-label="水印文本框文字适应" @update:value="boxChoice('fit', $event)" /></FormItem>
-    <FormItem :preserve="true" label="文本框文字方向" :name="[...path, 'direction']"><Select :value="value.direction ?? 'horizontal'" :options="writingDirections" :disabled="disabled" aria-label="水印文本框文字方向" @update:value="boxChoice('direction', $event)" /></FormItem>
+    <FormItem :preserve="true" label="垂直位置" :name="[...path, 'anchor']"><Select :value="value.anchor" :options="[...anchors]" :disabled="disabled" aria-label="水印文本框垂直位置" @update:value="boxChoice('anchor', $event)" /></FormItem>
+    <FormItem :preserve="true" label="文字适应" :name="[...path, 'fit']"><Select :value="value.fit" :options="[...fits]" :disabled="disabled" aria-label="水印文本框文字适应" @update:value="boxChoice('fit', $event)" /></FormItem>
+    <FormItem :preserve="true" label="文本框文字方向" :name="[...path, 'direction']"><Select :value="value.direction ?? 'horizontal'" :options="[...writingDirections]" :disabled="disabled" aria-label="水印文本框文字方向" @update:value="boxChoice('direction', $event)" /></FormItem>
     <FormItem :preserve="true" label="文字独立旋转（度）" :name="[...path, 'rotation']"><InputNumber :value="value.rotation ?? 0" :min="-360000" :max="360000" :disabled="disabled" aria-label="水印文字独立旋转" @change="bodyNumber('rotation', $event)" /></FormItem>
     <FormItem :preserve="true" label="文本栏数" :name="[...path, 'columnCount']"><InputNumber :value="value.columnCount ?? 1" :min="1" :max="16" :precision="0" :disabled="disabled" aria-label="水印文本栏数" @change="bodyNumber('columnCount', $event)" /></FormItem>
     <FormItem :preserve="true" label="栏间距（像素）" :name="[...path, 'columnSpacing']"><InputNumber :value="value.columnSpacing ?? 0" :min="0" :max="100000" :disabled="disabled" aria-label="水印文本栏间距" @change="bodyNumber('columnSpacing', $event)" /></FormItem>
-    <FormItem :preserve="true" label="水平溢出" :name="[...path, 'overflowX']"><Select :value="value.overflowX ?? 'clip'" :options="overflowOptions" :disabled="disabled" aria-label="水印水平溢出" @update:value="boxChoice('overflowX', $event)" /></FormItem>
-    <FormItem :preserve="true" label="垂直溢出" :name="[...path, 'overflowY']"><Select :value="value.overflowY ?? 'clip'" :options="overflowOptions" :disabled="disabled" aria-label="水印垂直溢出" @update:value="boxChoice('overflowY', $event)" /></FormItem>
+    <FormItem :preserve="true" label="水平溢出" :name="[...path, 'overflowX']"><Select :value="value.overflowX ?? 'clip'" :options="[...overflowOptions]" :disabled="disabled" aria-label="水印水平溢出" @update:value="boxChoice('overflowX', $event)" /></FormItem>
+    <FormItem :preserve="true" label="垂直溢出" :name="[...path, 'overflowY']"><Select :value="value.overflowY ?? 'clip'" :options="[...overflowOptions]" :disabled="disabled" aria-label="水印垂直溢出" @update:value="boxChoice('overflowY', $event)" /></FormItem>
     <FormItem :preserve="true" label="字号缩放（%）" :name="[...path, 'fontScale']"><InputNumber :value="(value.fontScale ?? 1) * 100" :min="0.001" :max="100" :step="1" :disabled="disabled" aria-label="水印字号缩放" @change="boxPercent('fontScale', $event)" /></FormItem>
     <FormItem :preserve="true" label="行距压缩（%）" :name="[...path, 'lineSpacingReduction']"><InputNumber :value="(value.lineSpacingReduction ?? 0) * 100" :min="0" :max="99.999" :step="1" :disabled="disabled" aria-label="水印行距压缩" @change="boxPercent('lineSpacingReduction', $event)" /></FormItem>
     <FormItem :preserve="true" label="自动换行" :name="[...path, 'wrap']"><Checkbox :checked="value.wrap" :disabled="disabled" @update:checked="checked => { if (typeof checked === 'boolean') edit(value => { value.wrap = checked }) }">在文本框中换行</Checkbox></FormItem>
@@ -169,9 +170,9 @@ function move(kind: 'paragraph' | 'run', delta: -1 | 1): void {
     </Space>
   </FormItem>
   <div v-if="paragraph" class="rich-watermark-fields">
-    <FormItem :preserve="true" label="段落对齐" :name="[...path, 'paragraphs', paragraphIndex, 'align']"><Select :value="paragraph.align" :options="alignments" :disabled="disabled" aria-label="水印段落对齐" @update:value="paragraphChoice('align', $event)" /></FormItem>
-    <FormItem :preserve="true" label="段落方向" :name="[...path, 'paragraphs', paragraphIndex, 'direction']"><Select :value="paragraph.direction" :options="directions" :disabled="disabled" aria-label="水印段落方向" @update:value="paragraphChoice('direction', $event)" /></FormItem>
-    <FormItem :preserve="true" label="行距类型" :name="[...path, 'paragraphs', paragraphIndex, 'spacingRule']"><Select :value="paragraph.spacingRule" :options="rules" :disabled="disabled" aria-label="水印段落行距类型" @update:value="paragraphChoice('spacingRule', $event)" /></FormItem>
+    <FormItem :preserve="true" label="段落对齐" :name="[...path, 'paragraphs', paragraphIndex, 'align']"><Select :value="paragraph.align" :options="[...alignments]" :disabled="disabled" aria-label="水印段落对齐" @update:value="paragraphChoice('align', $event)" /></FormItem>
+    <FormItem :preserve="true" label="段落方向" :name="[...path, 'paragraphs', paragraphIndex, 'direction']"><Select :value="paragraph.direction" :options="[...directions]" :disabled="disabled" aria-label="水印段落方向" @update:value="paragraphChoice('direction', $event)" /></FormItem>
+    <FormItem :preserve="true" label="行距类型" :name="[...path, 'paragraphs', paragraphIndex, 'spacingRule']"><Select :value="paragraph.spacingRule" :options="[...rules]" :disabled="disabled" aria-label="水印段落行距类型" @update:value="paragraphChoice('spacingRule', $event)" /></FormItem>
     <FormItem :preserve="true" label="行距" :name="[...path, 'paragraphs', paragraphIndex, 'lineHeight']"><InputNumber :value="paragraph.lineHeight" :min="0.01" :max="paragraph.spacingRule === 'auto' ? 100 : 100000" :disabled="disabled" aria-label="水印段落行距" @change="paragraphNumber('lineHeight', $event)" /></FormItem>
     <FormItem :preserve="true" label="默认制表间距（像素）" :name="[...path, 'paragraphs', paragraphIndex, 'defaultTabSize']"><InputNumber :value="paragraph.defaultTabSize ?? 48" :min="0.01" :max="100000" :disabled="disabled" aria-label="水印默认制表间距" @change="paragraphNumber('defaultTabSize', $event)" /></FormItem>
     <FormItem :preserve="true" v-for="field in paragraphFields" :key="field.key" :label="`${field.label}（像素）`" :name="[...path, 'paragraphs', paragraphIndex, field.key]">
@@ -182,8 +183,8 @@ function move(kind: 'paragraph' | 'run', delta: -1 | 1): void {
     <FormItem :preserve="true" label="制表位"><Button size="small" :disabled="disabled || tabCount >= 4096" @click="addTab">添加制表位</Button></FormItem>
     <div v-for="(tab, index) in paragraph.tabStops ?? []" :key="index" class="rich-watermark-fields">
       <FormItem :preserve="true" :label="`制表位 ${index + 1}（像素）`" :name="[...path, 'paragraphs', paragraphIndex, 'tabStops', index, 'position']"><InputNumber :value="tab.position" :min="0" :max="100000" :disabled="disabled" :aria-label="`水印制表位${index + 1}位置`" @change="tabNumber(index, $event)" /></FormItem>
-      <FormItem :preserve="true" label="制表对齐" :name="[...path, 'paragraphs', paragraphIndex, 'tabStops', index, 'align']"><Select :value="tab.align" :options="tabAlignments" :disabled="disabled" :aria-label="`水印制表位${index + 1}对齐`" @update:value="tabChoice(index, 'align', $event)" /></FormItem>
-      <FormItem :preserve="true" label="前导符" :name="[...path, 'paragraphs', paragraphIndex, 'tabStops', index, 'leader']"><Select :value="tab.leader" :options="leaders" :disabled="disabled" :aria-label="`水印制表位${index + 1}前导符`" @update:value="tabChoice(index, 'leader', $event)" /></FormItem>
+      <FormItem :preserve="true" label="制表对齐" :name="[...path, 'paragraphs', paragraphIndex, 'tabStops', index, 'align']"><Select :value="tab.align" :options="[...tabAlignments]" :disabled="disabled" :aria-label="`水印制表位${index + 1}对齐`" @update:value="tabChoice(index, 'align', $event)" /></FormItem>
+      <FormItem :preserve="true" label="前导符" :name="[...path, 'paragraphs', paragraphIndex, 'tabStops', index, 'leader']"><Select :value="tab.leader" :options="[...leaders]" :disabled="disabled" :aria-label="`水印制表位${index + 1}前导符`" @update:value="tabChoice(index, 'leader', $event)" /></FormItem>
       <FormItem :preserve="true" label="制表操作"><Button size="small" :disabled="disabled" @click="removeTab(index)">删除制表位</Button></FormItem>
     </div>
   </template>
@@ -210,7 +211,7 @@ function move(kind: 'paragraph' | 'run', delta: -1 | 1): void {
         <Checkbox :checked="run.bold" :disabled="disabled" @update:checked="runFlag('bold', $event)">加粗</Checkbox><Checkbox :checked="run.italic" :disabled="disabled" @update:checked="runFlag('italic', $event)">斜体</Checkbox>
         <Checkbox :checked="run.underline" :disabled="disabled" @update:checked="runFlag('underline', $event)">下划线</Checkbox><Checkbox :checked="run.strike" :disabled="disabled" @update:checked="runFlag('strike', $event)">删除线</Checkbox>
       </FormItem>
-      <FormItem :preserve="true" label="片段上下标" :name="[...path, 'paragraphs', paragraphIndex, 'runs', runIndex, 'verticalAlign']"><Select :value="run.verticalAlign" :options="baselines" :disabled="disabled" aria-label="水印片段上下标" @update:value="baseline" /></FormItem>
+      <FormItem :preserve="true" label="片段上下标" :name="[...path, 'paragraphs', paragraphIndex, 'runs', runIndex, 'verticalAlign']"><Select :value="run.verticalAlign" :options="[...baselines]" :disabled="disabled" aria-label="水印片段上下标" @update:value="baseline" /></FormItem>
       <FormItem :preserve="true" label="片段方向" :name="[...path, 'paragraphs', paragraphIndex, 'runs', runIndex, 'rightToLeft']"><Checkbox :checked="run.rightToLeft === true" :disabled="disabled" @update:checked="runFlag('rightToLeft', $event)">从右到左输入</Checkbox></FormItem>
     </div>
   </template>

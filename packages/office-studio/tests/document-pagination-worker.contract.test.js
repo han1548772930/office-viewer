@@ -76,6 +76,20 @@ test('optional pending text input never publishes discovery geometry and is refr
   } finally { pagination.dispose() }
 })
 
+test('a standalone model without a persisted ID uses its compute owner and preserves the complete author graph', async () => {
+  const model = fixture(); delete model.id
+  const before = structuredClone(model), { pagination, transport } = client(model, { documentId: 'standalone-layout-owner' })
+  try {
+    await pagination.begin(model, measurer)
+    assertDocumentPaginationRequest(transport.received[0])
+    assert.equal(transport.received[0].model.id, 'standalone-layout-owner')
+    const result = await pagination.layout(measurer, () => false)
+    assert.deepEqual(result.layout, layoutDocument(model, measurer))
+    assert.deepEqual(model, before)
+    assert.equal(Object.hasOwn(model, 'id'), false)
+  } finally { pagination.dispose() }
+})
+
 test('graph capture preserves aliasing, cycles, sparse arrays and overlapping typed views without detaching their owner', async () => {
   const buffer = new ArrayBuffer(96), whole = new Float64Array(buffer), bytes = new Uint8Array(buffer, 8, 8), node = { whole, bytes }
   whole[1] = 42; node.self = node

@@ -2,12 +2,12 @@
   "timings": [
     {
       "name": "individual",
-      "elapsed": 127.2000000178814,
+      "elapsed": 130.80000000447035,
       "nodes": 8493
     },
     {
       "name": "batched",
-      "elapsed": 15.400000005960464,
+      "elapsed": 18,
       "nodes": 61
     }
   ],
@@ -54,8 +54,8 @@
     "legendVisible": false
   },
   "longTasks": [],
-  "heapBefore": 159378745,
-  "heapAfter": 210247999,
+  "heapBefore": 160567846,
+  "heapAfter": 203108972,
   "workerBytes": 0,
   "wasmBytes": 0,
   "host": {

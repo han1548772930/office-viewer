@@ -48,7 +48,7 @@ export function chartPlotFrame(chart: ChartPlotFrameSource, sourceSeries?: Chart
     : Object.values(chart.options?.series ?? {}).some(style => style.rightAxis) || chart.options?.namedSeries?.some(entry => entry.style.rightAxis) || chart.options?.allSeriesStyle?.rightAxis))
   const horizontal = descriptor.family === 'bar', sideAxis = (horizontal ? chart.xAxis : chart.yAxis) ?? {}, bottomAxis = (horizontal ? chart.yAxis : chart.xAxis) ?? {}
   const rightAxis = chart.options?.rightYAxis ?? { scaleType: 'linear' }
-  const secondaryX = sourceSeries ? chartXAxisSelection({ ...chart, xAxis: { scaleType: 'linear', ...chart.xAxis }, yAxis: { scaleType: 'linear', ...chart.yAxis } }, sourceSeries).secondary.some(Boolean)
+  const secondaryX = sourceSeries ? chartXAxisSelection({ ...chart, xAxis: { scaleType: 'linear', ...chart.xAxis } }, sourceSeries).secondary.some(Boolean)
     : chart.type === 'combination' && Object.values(chart.options?.series ?? {}).some(style => style.type === 'scatter') || Boolean(secondary && chart.options?.rightXAxis)
   const hierarchyBand = pivotChartCategoryAxisBand({ options: chart.options, xAxis: chart.xAxis ?? {} })
   const extraLevels = Math.max(0, pivotCategoryDepth - 1)

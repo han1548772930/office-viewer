@@ -3,6 +3,7 @@ import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted,
 import { Alert, Button, Spin, Tooltip, theme } from 'antdv-next'
 import type { OfficeStudio } from '../api/office-studio'
 import type { ChartThemeRegistry } from '../features/charts/chart-theme-registry'
+import { useWorkbenchThemeColorTokens } from '../platform/workbench-theme-colors'
 import type { SheetDrawingCommandInput } from '../api/sheet-drawing-commands.ts'
 import { FOffice } from '../api/facade'
 import type { ChartModel, ChartPlotAreaOptions } from '../domain/model'
@@ -26,6 +27,7 @@ import { CHART_PLOT_AREA_HANDLES, chartPlotAreaDragLayout, chartPlotAreaHandlePo
   type ChartCanvasPlotAreaTarget, type ChartPlotAreaResizeHandle } from '../features/charts/chart-plot-area-interaction'
 import ChartPlotAreaFloatMenu from '../features/charts/views/ChartPlotAreaFloatMenu.vue'
 import ChartObjectContextMenu from '../features/charts/views/ChartObjectContextMenu.vue'
+import { chartObjectMenuPosition } from '../features/charts/chart-object-menu-placement'
 import { useChartObjectActions, type ChartObjectChange } from '../features/charts/views/use-chart-object-actions'
 import { CHART_OBJECT_COMMANDS, PASTE_COPIED_CHART_COMMAND, chartObjectShortcut, type ChartObjectTarget } from '../features/charts/chart-object-commands'
 import type { ChartEditPanelRoute } from '../features/charts/chart-edit-panel-route'
@@ -125,12 +127,14 @@ interface DragState {
 const root = ref<HTMLElement | null>(null)
 const objectHostActive = ref(false)
 const { token } = theme.useToken()
+const workbenchColors = useWorkbenchThemeColorTokens()
 const scrollLeft = ref(0)
 const scrollTop = ref(0)
 const selectedId = ref<string | null>(null)
 const renderError = ref('')
 const pointerError = ref('')
 const renderedFrames = ref<Record<string, { version: number; width: number; height: number }>>({})
+const menuViewport = shallowRef({ width: 0, height: 0 })
 const drafts = ref<Record<string, Pick<ChartDisplay, 'position' | 'size' | 'drawingGeometry'>>>({})
 const drag = shallowRef<DragState | null>(null)
 const contentTooltip = shallowRef<{ chartId: string; point: ChartVector; content: ChartContentTooltip }>()
@@ -208,7 +212,13 @@ const objectActions = useChartObjectActions({
 const sheetCharts = computed(() => (props.workbook.charts ?? []).filter(chart => chart.visible !== false && chart.sheetId === props.activeSheetId
   && (props.drawingVisible?.({ kind: 'chart', id: chart.id }) ?? true)))
 // Author changes invalidate these guards; pointer movement does not serialize the model.
-const chartSnapshots = computed(() => new Map(sheetCharts.value.map(chart => [chart.id, JSON.stringify(chart)])))
+const chartSnapshots = computed<Map<string, string>>(previous => {
+  const current = new Map(sheetCharts.value.map(chart => [chart.id, JSON.stringify(chart)]))
+  // Read-only cache publication can replace the workbook view without changing
+  // any author data. Keep the guard identity while all chart snapshots match.
+  return previous?.size === current.size && [...current].every(([id, snapshot]) => previous.get(id) === snapshot)
+    ? previous : current
+})
 const chartSelectable = (chart: ChartModel) => chart.selectable !== false && (props.drawingSelectable?.({ kind:'chart',id:chart.id }) ?? true)
 const domainWorkbook = computed(() => props.studio ? props.studio.getWorkbookModel(props.workbook.id ?? '') : toChartWorkbook(props.workbook))
 const { statistics, snapshots, pending, errors: computeErrors, diagnostics } = useChartStatistics({
@@ -258,6 +268,7 @@ const displayCharts = computed<ChartDisplay[]>(() => sheetCharts.value.map((char
 const chartTheme = computed(() => {
   ;(props.chartThemes ?? props.studio?.chartThemes)?.revision.value
   return {
+  tokenColors: workbenchColors.value,
   backgroundColor: token.value.colorBgContainer,
   textColor: token.value.colorText,
   axisColor: token.value.colorTextSecondary,
@@ -271,6 +282,7 @@ const overlayStyle = computed(() => ({
   '--chart-focus-ring': token.value.colorPrimaryBgHover,
   '--chart-surface': token.value.colorBgContainer,
   '--chart-author-layer': String((props.drawingOrder?.length ?? sheetCharts.value.length) + 10),
+  clipPath: `inset(${props.headerHeight ?? GRID_HEADER_HEIGHT}px 0px 0px ${props.headerWidth ?? GRID_HEADER_WIDTH}px)`,
 }))
 const contentTooltipText = computed(() => chartContentTooltipText(contentTooltip.value?.content))
 const contentTooltipStyle = computed(() => {
@@ -430,7 +442,9 @@ function renderCommands(reuseFrames = false): DrawCommand[] {
       || frame.width !== previousFrames[id]?.width || frame.height !== previousFrames[id]?.height)) renderedFrames.value = frames
   renderError.value = errorMessage
   const validFrames = new Set(Object.keys(frames))
-  chartRenderer.retain(validFrames)
+  // A live chart may await a new source/statistical result. Hide its old frame
+  // and hits while loading, but retain the raster owner until the chart leaves.
+  chartRenderer.retain(new Set(displayCharts.value.map(item => item.chart.id)))
   if (activePointerId && !validFrames.has(activePointerId)) activePointerId = undefined
   if (desiredPointer && !validFrames.has(desiredPointer.chartId)) desiredPointer = undefined
   if (contentTooltip.value && !validFrames.has(contentTooltip.value.chartId)) contentTooltip.value = undefined
@@ -483,6 +497,11 @@ function chartStyle(item: ChartDisplay): Record<string, string> {
     width: `${item.size.width * zoomScale()}px`,
     height: `${item.size.height * zoomScale()}px`,
   }
+}
+function chartMenuPosition(item: ChartDisplay): ChartVector | undefined {
+  const view = defaultChartView(), x = view.headerWidth ?? GRID_HEADER_WIDTH, y = view.headerHeight ?? GRID_HEADER_HEIGHT
+  return chartObjectMenuPosition(chartDrawingViewportBounds(item, { x: 0, y: 0, ...item.size }, view),
+    { x, y, width: menuViewport.value.width - x, height: menuViewport.value.height - y })
 }
 function chartAxisPointerLocalPoint(point: ChartVector, position: ChartVector, view: ChartDrawingViewport): ChartVector {
   const active = drag.value, item = displayCharts.value.find(item => item.position === position || item.chart.position === position
@@ -803,8 +822,12 @@ function hoverChart(event: PointerEvent, item: ChartDisplay): void {
   if (hoveredTitle.value) { hoveredTitle.value = undefined; queueOverlayFrame() }
   const element = chartRenderer.getElementHit(item.chart.id, local, event.shiftKey)
   if (element) {
-    clearChartPointer()
+    // Series marks and grid lines can lie inside the plot. Their author
+    // outline and the value/axis pointer share the same current hover point.
+    hoveredPlotArea.value = undefined
     hoveredElement.value = { chartId: item.chart.id, element: element.element }
+    desiredPointer = { chartId: item.chart.id, point: local }
+    pointerDirty = true
     queueOverlayFrame(); return
   }
   if (hoveredElement.value) { hoveredElement.value = undefined; queueOverlayFrame() }
@@ -1163,6 +1186,12 @@ function onPointerCancel(event?: Event): void {
   }
 }
 
+function onContentTooltipKeyDown(event: KeyboardEvent): void {
+  // Hover leaves keyboard focus in the editor or a toolbar control. Capture
+  // dismissal before that control handles Escape, without consuming its key.
+  if (mounted && props.active && event.key === 'Escape' && !event.isComposing && event.keyCode !== 229 && contentTooltip.value) clearChartPointer()
+}
+
 function onDragKeyDown(event: KeyboardEvent): void {
   if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
   if (!drag.value) {
@@ -1252,11 +1281,17 @@ function isTextInput(target: EventTarget | null): boolean {
 function routeNativeDrawingEvent(event: MouseEvent, item: ChartDisplay): void {
   if (props.readOnly) return
   if (routedDispatch || !(event.target instanceof Element) || !event.target.closest('.chart-hitbox, .chart-resize-handle')) return
+  // A selected chart's library-owned size control enters its resize handler.
+  // Routing it back through the content hit would turn the same gesture into a move.
+  if (event.target.closest('.chart-resize-handle')) {
+    if (event.type === 'pointerdown') authorPanes.set(item.chart.id, defaultChartView())
+    return
+  }
   if (event.type === 'pointerdown') routedClickChartId = undefined
   if (event.type === 'click' && routedClickChartId === item.chart.id) {
     routedClickChartId = undefined; event.preventDefault(); event.stopPropagation(); return
   }
-  clearChartPointer(item.chart.id)
+  if (event.type !== 'pointermove') clearChartPointer(item.chart.id)
   if (props.routeDrawingEvent?.(event, item.chart.id)) {
     if (event.type === 'pointerdown') routedClickChartId = item.chart.id
     return
@@ -1333,7 +1368,10 @@ function onScroll(): void {
   scrollTop.value = scroller.scrollTop
 }
 function onWindowBlur(): void { onPointerCancel(); closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close(); objectActions.cancel() }
-function onViewportResize(): void { onPointerCancel(); closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close(); publishOverlayCommands() }
+function onViewportResize(): void {
+  menuViewport.value = { width: root.value?.clientWidth ?? 0, height: root.value?.clientHeight ?? 0 }
+  onPointerCancel(); closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close(); publishOverlayCommands()
+}
 function onOutsidePointerDown(event: PointerEvent): void {
   if (props.selectedDrawingRefs !== undefined && event.target instanceof Element && event.target.closest('.canvas-scroll') && root.value?.parentElement?.contains(event.target)) return
   if (selectedTitle.value && event.target instanceof Node && !root.value?.contains(event.target)) closeTitleSelection()
@@ -1411,7 +1449,12 @@ function fontsChanged(): void {
 watch([sheetCharts, titleDrafts, plotAreaDrafts, chartTheme, () => props.zoom], publishOverlayCommands, { deep: true, flush: 'post' })
 watch(drafts, () => { placementDirty = true; queueOverlayFrame() }, { flush: 'sync' })
 watch(statistics, publishOverlayCommands, { flush: 'post' })
-watch([() => props.workbook, chartSnapshots, () => props.studio, () => props.zoom, chartTheme, statistics], () => {
+// Publishing cached statistics may be caused by a public read. The renderer
+// reconciles the current pointer against fresh geometry; only author/view
+// changes invalidate the interaction context.
+watch([() => props.workbook.id, chartSnapshots,
+  () => props.studio ? props.studio.getWorkbookModel(props.workbook.id ?? '') && props.studio.getWorkbookRevision(props.workbook.id ?? '') : props.workbook,
+  () => props.studio, () => props.zoom, chartTheme], () => {
   if (drag.value) onPointerCancel()
   clearChartPointer()
   if (selectedTitle.value && !titleCommit.value && !titleSelectionIsCurrent(selectedTitle.value)) closeTitleSelection()
@@ -1459,6 +1502,7 @@ watch(sheetCharts, charts => {
 onMounted(() => {
   mounted = true
   objectHostActive.value = true
+  menuViewport.value = { width: root.value?.clientWidth ?? 0, height: root.value?.clientHeight ?? 0 }
   scroller = root.value?.parentElement?.querySelector<HTMLElement>('.canvas-scroll') ?? null
   scroller?.addEventListener('scroll', onScroll, { passive: true })
   if (typeof ResizeObserver !== 'undefined' && root.value) {
@@ -1468,6 +1512,7 @@ onMounted(() => {
   window.addEventListener('pointermove', onPointerMove)
   window.addEventListener('pointerup', onPointerUp)
   window.addEventListener('pointercancel', onPointerCancel)
+  window.addEventListener('keydown', onContentTooltipKeyDown, true)
   window.addEventListener('keydown', onDragKeyDown)
   window.addEventListener('blur', onWindowBlur)
   document.addEventListener('pointerdown', onOutsidePointerDown)
@@ -1538,6 +1583,7 @@ onUnmounted(() => {
   window.removeEventListener('pointercancel', onPointerCancel); window.removeEventListener('blur', onWindowBlur)
   document.removeEventListener('pointerdown', onOutsidePointerDown)
   document.removeEventListener('paste', onChartObjectPaste, true)
+  window.removeEventListener('keydown', onContentTooltipKeyDown, true)
   window.removeEventListener('keydown', onDragKeyDown)
   emit('overlay-commands', [])
 })
@@ -1564,7 +1610,7 @@ defineExpose({ routeCanvasEvent, routeCanvasKeydown })
       @contextmenu.capture="routeNativeDrawingEvent($event, item)"
       @wheel.capture="routeNativeDrawingEvent($event, item)"
     >
-      <ChartObjectContextMenu :chart-id="item.chart.id" :selected="selectedId === item.chart.id" :disabled="readOnly"
+      <ChartObjectContextMenu :chart-id="item.chart.id" :selected="selectedId === item.chart.id" :disabled="readOnly" :menu-host="root" :menu-position="chartMenuPosition(item)"
         :capture="() => objectActions.capture(item.chart.id)" :current="objectActions.isCurrent" :capabilities="objectActions.capabilities"
         :execute="objectActions.execute" :restore-focus="objectActions.restoreFocus"
         :intercept-context="event => openPivotAxisContext(event, item)" :intercept-keyboard="event => pivotAxisKeyboard(event, item)"

@@ -25,8 +25,7 @@ export async function insertChordChart(page: Page, title: string, extraField = f
 }
 
 export async function openChordSettings(page: Page, title: string): Promise<Locator> {
-  // ExcelWorkbench captures a stationary hitbox click and calls
-  // useSheetChartPanels.openChartEditor; ChartOverlay itself only selects.
+  // Select the Canvas object, then use its registered edit menu command.
   return openStatisticalSettings(page, title)
 }
 export function chordTooltip(page: Page): Locator {

@@ -6,6 +6,7 @@ import { mapFormulaIdentifiers, visitFormulaIdentifiers, type FormulaIdentifier 
 import { readFormulaDefinedNames, type FormulaDefinedName as SourceName, type FormulaDefinedNameKey as NameKey } from '../formula/formula-defined-names'
 import { composeFormulaImportAliases, formulaCellUsesCalendar, readFormulaCalendarValue, readFormulaImportAliases, readFormulaImportSource } from '../formula/formula-import-context'
 import { rewriteFormulaImportCell } from '../formula/formula-import-context'
+import { formulaSpillRange, readFormulaSpill, readFormulaSpillOwner } from '../formula/formula-spill'
 import { parseSheetHyperlinkTarget } from '../sheet-workbench/sheet-hyperlink'
 import { moveSheetClipboardHyperlink } from '../sheet-workbench/sheet-clipboard-references'
 import { copySheetCellImage } from '../sheet-images/sheet-image-model'
@@ -18,6 +19,7 @@ import { copyPivotReportCache } from '../slicer/slicer-connections-lifecycle'
 import { prepareCopiedPivotSourceReport } from '../pivot/services/pivot-source-lifecycle'
 import { CHART_IMAGE_RESOURCE_KEY, readChartImageResources, normalizeChartImageResource, resolveChartImageResource } from './chart-image-resources'
 import { assertChartReadPermission } from './services/chart-statistics-service'
+import { isNativeChartDataSheet } from './chart-native-source'
 import type { ChartObjectClipboard } from './chart-object-clipboard'
 import { assertChartSourceImportState, chartSourceImportCatalog, type ChartSourceImportState } from './chart-source-import-state'
 import { consumeChartPreparation, consumeChartPreparationSync, type ChartComputePreparationContext } from './chart-compute-lifecycle'
@@ -280,6 +282,17 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
       const snapshot = JSON.stringify(cell)
       charge(snapshot, 64); sourceState.cells[sheetId]![key] = snapshot
       selected[key] = cloneModel(cell)
+      const spill = readFormulaSpillOwner(cell), footprint = readFormulaSpill(cell)
+      if (spill) {
+        const owner = sheet.cells[`${spill.row}:${spill.column}`], shape = readFormulaSpill(owner)
+        if (spill.sheetId !== sheetId || !owner?.formula || !shape || spill.row + spill.rowOffset !== cell.row
+          || spill.column + spill.columnOffset !== cell.col || spill.rowOffset >= shape.rows || spill.columnOffset >= shape.columns) {
+          throw new TypeError('图表依赖的溢出来源所有者或坐标无效。')
+        }
+        // Import the complete current footprint, including its anchor, so the
+        // same engine can regenerate children and preserve author blockers.
+        addRange(sheetId, formulaSpillRange(spill, shape))
+      } else if (cell.formula && footprint) addRange(sheetId, formulaSpillRange({ row: cell.row, column: cell.col }, footprint))
       if (cell.formula) {
         const sourceContext = readFormulaImportSource(cell)
         if (sourceContext?.aliasSheetId) addScopeSheet(sourceContext.aliasSheetId)
@@ -441,7 +454,10 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     const provenance: Record<string, unknown> = { version: 1, sourceUnitId: source.id,
       sourceSheetId: sourceSheet.id, sourceSheetName: sourceSheet.name, sourceChartId: clipboard.source.chartId, sourceDate1904: source.date1904,
       ranges: cloneModel(sourceRanges), ...(sourceSheet.metadata ? { sourceMetadata: cloneModel(sourceSheet.metadata) } : {}) }
-    sheet.metadata = { hiddenState: 'hidden', ...localNames.get(sheetId), chartDependencyImport: provenance }
+    sheet.metadata = { hiddenState: isNativeChartDataSheet(sourceSheet) ? 'veryHidden' : 'hidden', ...localNames.get(sheetId), chartDependencyImport: provenance,
+      // Current formulas remain authoritative; stale import bindings are kept
+      // in provenance only. Preserve the helper role for live ACL/visibility.
+      ...(isNativeChartDataSheet(sourceSheet) ? { officeNativeChartData: { version: 1 } } : {}) }
     const aliasNames: Record<string, string> = Object.fromEntries(globalNames)
     const nameSheets: Record<string, string> = {}
     for (const name of selectedNames.values()) if (!name.owner) {
@@ -466,6 +482,12 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     for (const cell of [...Object.values(sheet.cells), ...hidden]) {
       if (++work % IMPORT_CHUNK === 0) yield
       if (!hiddenCells.has(cell)) cell.style = resolveSheetCellStyle(sourceSheet, cell.row, cell.col, cell, source)
+      const spill = readFormulaSpillOwner(cell)
+      if (spill) {
+        const ownerSheetId = sheetIds.get(spill.sheetId)
+        if (!ownerSheetId) throw new TypeError('图表依赖的溢出来源所有者未导入。')
+        cell.metadata = { ...cell.metadata, formulaSpillOwner: { ...spill, sheetId: ownerSheetId } }
+      }
       const sourceFormulaContext = readFormulaImportSource(cell)
       const forced = dateRanges.get(sourceSheet.id)?.some(range => sheetRangeContainsCell(range, cell.row, cell.col)) === true
       const sourceNumeric = typeof cell.value === 'number' ? cell.value

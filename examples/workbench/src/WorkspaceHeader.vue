@@ -21,7 +21,7 @@ const props = defineProps<{
   direction: 'ltr' | 'rtl'
   dark: boolean
   region: OfficeLocale | 'auto'
-  accent: WorkbenchAccent
+  accent?: WorkbenchAccent
   chrome: WorkbenchChrome
   zoom: WorkbenchZoom
 }>()
@@ -64,7 +64,7 @@ const settingsItems = computed<MenuProps['items']>(() => [
   { key: 'language', label: setting(t('app.language'), languageLabels[props.locale]), children: localeOptions.map(({ value, label }) => ({ key: `locale:${value}`, label: h('bdi', { lang: value }, label) })) },
   { key: 'region', label: setting(t('workspace.region'), regionName(props.region)), children: (['auto', ...supportedOfficeLocales] as const).map(tag => ({ key: `region:${tag}`, label: regionName(tag) })) },
   { key: 'direction', label: setting(t('workspace.direction'), props.direction.toUpperCase()), children: [{ key: 'ltr', label: 'LTR' }, { key: 'rtl', label: 'RTL' }] },
-  { key: 'accent', label: setting(t('workspace.theme'), t(`workspace.theme-${props.accent}`)), children: Object.entries(WORKBENCH_ACCENTS).map(([name, color]) => ({ key: `theme:${name}`, label: t(`workspace.theme-${name}`), icon: h('span', { class: 'workspace-theme-swatch', style: { backgroundColor: color }, 'aria-hidden': true }) })) },
+  { key: 'accent', label: setting(t('workspace.theme'), props.accent ? t(`workspace.theme-${props.accent}`) : token.value.colorPrimary), children: Object.entries(WORKBENCH_ACCENTS).map(([name, color]) => ({ key: `theme:${name}`, label: t(`workspace.theme-${name}`), icon: h('span', { class: 'workspace-theme-swatch', style: { backgroundColor: color }, 'aria-hidden': true }) })) },
   { key: 'appearance', label: setting(t('workspace.appearance'), t(props.dark ? 'workspace.dark' : 'workspace.light')), children: [{ key: 'light', label: t('workspace.light') }, { key: 'dark', label: t('workspace.dark') }] },
   { key: 'ribbon', label: setting(t('workspace.ribbon'), t(`workspace.${props.ribbonVariant}-ribbon`)), children: RIBBON_VARIANTS.map(key => ({ key, label: t(`workspace.${key}-ribbon`) })) },
   { key: 'chrome', label: setting(t('workspace.chrome'), t(`workspace.${props.chrome}`)), children: WORKBENCH_CHROME.map(mode => ({ key: `chrome:${mode}`, label: t(`workspace.${mode}`) })) },

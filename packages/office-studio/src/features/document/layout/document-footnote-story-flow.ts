@@ -14,6 +14,7 @@ interface FootnoteStoryFrame { physical: LayoutPage; frame: DocumentFlowPageFram
 interface FootnoteStoryStream {
   flow: DocumentSectionFlow; frames: Map<number, FootnoteStoryFrame>; first: DocumentNoteLabel
   content: LayoutAuxiliaryContent[]; rawNotes: DocumentLayout[]; decorations: DocumentLayout; pagination: DocumentNoteStoryPagination
+  sourceNote: { id: string }
 }
 
 /** Oversized separator/notice stories consume the actual shared block flow; no measured tail is discarded. */
@@ -49,19 +50,21 @@ export function layoutDocumentPaginatedFootnotes(model: DocumentModel, bodyFlow:
       const scoped: DocumentModel = { ...model, blocks: [], sectionSetup: { columnCount: section.columnCount, columnGap: section.columnGap, columnProperties: section.columns },
         sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined }
       let pagination: DocumentNoteStoryPagination | undefined
+      const sourceNote = { id: label.reference.note.id }
       const flow = new DocumentSectionFlow(scoped, { pageFrame: frame,
         beforePageOverflow: target => pagination?.beforePageOverflow(target), onPageStart: target => pagination?.onPageStart(target) })
       const decorationResults = createDocumentFlowResult(flow)
       pagination = new DocumentNoteStoryPagination(rawNotes, (target, key) => {
         target.beginAuxiliarySegment({})
-        try { return decorations.append(target, decorationResults, 'footnote', key, target.page.sectionId) }
+        try { return decorations.append(target, decorationResults, 'footnote', key, target.page.sectionId, sourceNote.id) }
         finally { target.endAuxiliarySegment() }
       })
-      current = { flow, frames, first: label, rawNotes, content: [], decorations: decorationResults, pagination }
+      current = { flow, frames, first: label, rawNotes, content: [], decorations: decorationResults, pagination, sourceNote }
       streams.push(current)
       pagination.appendInitialSeparator(flow)
     }
     const scoped = documentModelForBlockHost(model, { kind: 'note', noteKind: 'footnote', noteId: label.reference.note.id })
+    current.sourceNote.id = label.reference.note.id
     const note = createDocumentFlowResult(current.flow)
     // Register before append so an overflow hook observes the note's already placed table/paragraph fragments.
     current.rawNotes.push(note)

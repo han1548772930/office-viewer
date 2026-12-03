@@ -12,10 +12,40 @@ type Positioned = LayoutRect & Partial<LayoutFlowLocation> & { page: number }
 const locationKey = (value: Pick<Positioned, 'page' | 'sectionFragment' | 'column'>) => `${value.page}:${value.sectionFragment ?? 0}:${value.column ?? 0}`
 const cursorLocation = (flow: DocumentSectionFlow) => ({ ...flow.location, page: flow.page.index, cursor: flow.cursor })
 const offsets = (layout: DocumentLayout) => ({ lines: layout.lines.length, cells: layout.cells.length, images: layout.images.length,
-  dividers: layout.dividers.length, fragments: layout.tableFragments?.length ?? 0, containers: layout.containers?.length ?? 0 })
+  dividers: layout.dividers.length, fragments: layout.tableFragments?.length ?? 0, containers: layout.containers?.length ?? 0,
+  sourceBreaks: layout.sourceBreaks?.length ?? 0, structures: layout.structureFragments?.length ?? 0 })
 const physicalColumns = (flow: DocumentSectionFlow) => flow.pages.flatMap(page => page.sections.flatMap(section => section.columns.map(column => ({
   key: locationKey({ page: page.index, sectionFragment: section.fragment, column: column.index }), column,
 }))))
+
+/** Publish the actual frames occupied by one native structure row. Source
+ * completion is captured before reserving its minimum, never inferred from
+ * the absence of glyphs in a later page. */
+function appendStructureSources(block: DocumentBlock, flow: DocumentSectionFlow, result: DocumentLayout,
+  start: ReturnType<typeof cursorLocation>, end: ReturnType<typeof cursorLocation>,
+  contentEnds: Array<ReturnType<typeof cursorLocation>>, row = 0, columnId?: string): void {
+  const frames = physicalColumns(flow), first = frames.findIndex(frame => frame.key === locationKey(start)),
+    last = frames.findIndex(frame => frame.key === locationKey(end))
+  if (first < 0 || last < first) throw new RangeError('结构行缺少真实的物理来源帧。')
+  const occupied = frames.slice(first, last + 1).map((frame, index, sequence) => ({ ...frame,
+    top: index === 0 ? start.cursor : frame.column.y,
+    bottom: index === sequence.length - 1 ? end.cursor : frame.column.y + frame.column.height }))
+  const rowHeight = occupied.reduce((sum, frame) => sum + Math.max(0, frame.bottom - frame.top), 0)
+  const endings = contentEnds.map(end => ({ frame: frames.findIndex(frame => frame.key === locationKey(end)), cursor: end.cursor }))
+  if (endings.some(end => end.frame < first || end.frame > last)) throw new RangeError('结构内容来源不在所属行的物理帧内。')
+  let consumedHeight = 0
+  const fragments = result.structureFragments ?? (result.structureFragments = [])
+  for (const [index, frame] of occupied.entries()) {
+    const [page, sectionFragment, column] = frame.key.split(':').map(Number), height = Math.max(0, frame.bottom - frame.top)
+    fragments.push({ blockId: block.id, kind: block.type as 'quote' | 'callout' | 'code' | 'columns', page: page!, row,
+      ...(columnId ? { columnId } : {}), x: frame.column.x, y: frame.top, width: frame.column.width, height,
+      sectionId: flow.pages.find(value => value.index === page)!.sections.find(section => section.fragment === sectionFragment)!.sectionId,
+      sectionFragment, column, consumedHeight, rowHeight,
+      contentComplete: endings.every(end => end.frame < first + index || end.frame === first + index && end.cursor <= frame.top + 1e-6),
+      first: index === 0, last: index === occupied.length - 1 })
+    consumedHeight += height
+  }
+}
 
 /** Large minimums occupy real subsequent frames, including empty frames, rather than overflowing one page. */
 function reserveColumnMinimum(flow: DocumentSectionFlow, start: ReturnType<typeof cursorLocation>, minHeight: number): void {
@@ -62,8 +92,9 @@ export function layoutDocumentStructuredBlock(block: DocumentBlock, flow: Docume
   if (!isDocumentStructuredBlock(block)) throw new TypeError('结构排版需要一个真实容器。')
   if (block.type === 'columns') { layoutColumns(block, flow, result, append); return }
   const from = offsets(result), start = cursorLocation(flow), { left, right, top, bottom } = documentDecoratedBlockInsets(block)
+  let contentEnd = start
   flow.withColumnInsets(left, right, () => {
-    flow.addSpace(top); append(block.children!, flow, bottom); flow.addSpace(bottom)
+    flow.addSpace(top); append(block.children!, flow, bottom); contentEnd = cursorLocation(flow); flow.addSpace(bottom)
   })
   if (block.type === 'code') {
     const paragraphs = documentTextFieldParagraphs({ blocks: block.children! }), byId = new Map(paragraphs.map(paragraph => [paragraph.block.id, paragraph]))
@@ -79,6 +110,7 @@ export function layoutDocumentStructuredBlock(block: DocumentBlock, flow: Docume
     }
   }
   appendContainerDecorations(block, flow, result, start, from)
+  appendStructureSources(block, flow, result, start, cursorLocation(flow), block.children!.length ? [contentEnd] : [])
 }
 
 interface ParentFrame { page: LayoutPage; column: LayoutColumn; location: LayoutFlowLocation; top: number; x: number; width: number; height: number }
@@ -89,16 +121,18 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
   const prepared = documentColumnWidths(group, flow.column.width), fromGroup = offsets(result), groupStart = cursorLocation(flow)
   if (prepared.stacked) {
     for (const [index, column] of group.columns.entries()) {
-      if (index) flow.addSpace(group.gap)
       flow.ensureRoom(Math.min(metrics.minHeight, flow.fullPageContentHeight))
       const start = cursorLocation(flow)
       flow.withColumnInsets(metrics.horizontalPadding, metrics.horizontalPadding, () => append(column.blocks, flow))
+      const contentEnd = cursorLocation(flow)
       reserveColumnMinimum(flow, start, metrics.minHeight)
+      if (index + 1 < group.columns.length) flow.addSpace(group.gap)
+      appendStructureSources(block, flow, result, start, cursorLocation(flow), column.blocks.length ? [contentEnd] : [], index, column.id)
     }
     appendContainerDecorations(block, flow, result, groupStart, fromGroup)
     return
   }
-  const frames: ParentFrame[] = [], endings: Array<{ frame: number; used: number }> = []
+  const frames: ParentFrame[] = [], endings: Array<{ frame: number; used: number }> = [], contentEnds: Array<ReturnType<typeof cursorLocation>> = []
   const capture = () => frames.push({ page: flow.page, column: flow.column, location: { ...flow.location }, top: flow.cursor,
     x: flow.column.x, width: flow.column.width, height: Math.max(1, flow.column.y + flow.column.height - flow.cursor) })
   capture()
@@ -116,6 +150,8 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
     })
     const childStart = cursorLocation(child)
     child.withColumnInsets(metrics.horizontalPadding, metrics.horizontalPadding, () => append(column.blocks, child))
+    const childContentEnd = cursorLocation(child), sourceFrame = frameAt(child.pages.findIndex(page => page.index === childContentEnd.page))
+    if (column.blocks.length) contentEnds.push({ ...sourceFrame.location, page: sourceFrame.page.index, cursor: childContentEnd.cursor })
     reserveColumnMinimum(child, childStart, metrics.minHeight)
     for (const page of child.pages) {
       const local = child.pages.indexOf(page), frame = frameAt(local), used = Math.max(...page.sections.map(section => section.usedHeight), 0)
@@ -134,6 +170,7 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
     }
     remap(result.lines.slice(from.lines)); remap(result.cells.slice(from.cells)); remap(result.images.slice(from.images)); remap(result.dividers.slice(from.dividers))
     remap(result.tableFragments?.slice(from.fragments) ?? []); remap(result.containers?.slice(from.containers) ?? [])
+    remap(result.sourceBreaks?.slice(from.sourceBreaks) ?? []); remap(result.structureFragments?.slice(from.structures) ?? [])
   }
   const last = frames.length - 1, frame = frames[last]!, used = Math.max(0, ...endings.filter(ending => ending.frame === last).map(ending => ending.used))
   flow.cursor = frame.top; flow.consume(used)
@@ -145,4 +182,5 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
       first: index === 0, last: index === last,
       columnGroup: { columnIds: group.columns.map(column => column.id), ...dimensions, ...metrics } })
   }
+  appendStructureSources(block, flow, result, groupStart, cursorLocation(flow), contentEnds)
 }

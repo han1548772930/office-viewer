@@ -1,5 +1,6 @@
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
+import { createSparklineSamplesHostReader, type SparklineSamplesHost } from '../../api/sparkline-samples-context.ts'
 import { FWorkbook } from '../../api/facade.ts'
 import { bindSheetPrintEditor, getSheetPrintRuntimeGeneration, getSheetPrintRuntimeSettings, type SheetPrintScreenshotOptions } from '../../api/sheet-print-editors.ts'
 import { sheetPrintPublicLayoutConfig } from '../../api/sheet-print-public.ts'
@@ -20,13 +21,16 @@ interface Context {
   studio(): OfficeStudio | undefined; workbook(): ExcelWorkbookView; sheetId(): string; userId(): string; active(): boolean; finishEdit(): boolean
   ranges(): CellRange[]; locale(): string; user(): SheetWatermarkUser; canCopy(sheetId: string, range: CellRange): boolean
   captureScreenshot(range: CellRange, includeHeaders: boolean): string | false
+  prepareScreenshot?(range: CellRange): Promise<void>
   applyView(next: ExcelWorkbookView): void; changed(options?: SheetAxisHostChangeOptions): void; focus(): void; notify(message: string): void
 }
 interface Owner {
   host: ReturnType<typeof captureSheetAxisCommandHost>; revision?: number; history?: number; output?: number; runtime?: number; watermark?: number; chartTheme?: number
   userId: string; profile: string; locale: string; signature?: string; model?: WorkbookModel; generation: number
+  sparkline: SparklineSamplesHost
 }
 export function useSheetPrint(context: Context) {
+  const readSparklineHost = createSparklineSamplesHostReader(), sparklineSourceEpoch = ref(0)
   const open = ref(false), gridOpen = ref(false), gridVisible = ref(true), busy = ref(false), printing = ref(false), outputPreparing = ref(false), error = ref(''), pageIndex = ref(0),
     progress = ref<{ stage: string; completed: number; total: number }>(), settings = shallowRef<SheetPrintSettings>(createSheetPrintSettings()), prepared = shallowRef<PreparedSheetPrint>()
   let owner: Owner | undefined, controller: AbortController | undefined, disposed = false, generation = 0, requestGeneration = 0,
@@ -36,18 +40,21 @@ export function useSheetPrint(context: Context) {
   function capture(): Owner {
     const host = captureSheetAxisCommandHost(context), studio = host.studio, id = host.view.id
     return { host, userId: context.userId(), profile: JSON.stringify(context.user()), locale: context.locale(), generation,
+      sparkline: readSparklineHost({ studio, view: host.view, userId: context.userId(), current: host.sourceCurrent }),
       ...(studio && id ? { model: studio.getWorkbookModel(id), revision: studio.getWorkbookRevision(id), history: studio.editor.history.captureSavepoint(id).generation,
         output: studio.getWorkbookOutputPermissionGeneration(id), runtime: getSheetPrintRuntimeGeneration(studio), watermark: studio.instanceSheetWatermarkGeneration, chartTheme: studio.chartThemes.revision.value }
         : { signature: JSON.stringify(host.view) }) }
   }
   function current(state: Owner): boolean {
     const studio = state.host.studio, id = state.host.view.id
-    return !disposed && state.generation === generation && state.host.sourceCurrent() && context.userId() === state.userId
+    const valid = !disposed && state.generation === generation && state.host.sourceCurrent() && context.userId() === state.userId
       && JSON.stringify(context.user()) === state.profile && context.locale() === state.locale
       && (studio && id ? !studio.isDisposed && studio.getWorkbookModel(id) === state.model && studio.getWorkbookRevision(id) === state.revision
         && studio.editor.history.captureSavepoint(id).generation === state.history && studio.getWorkbookOutputPermissionGeneration(id) === state.output
         && getSheetPrintRuntimeGeneration(studio) === state.runtime && studio.instanceSheetWatermarkGeneration === state.watermark && studio.chartThemes.revision.value === state.chartTheme
         : JSON.stringify(context.workbook()) === state.signature)
+    if (!valid) return false
+    try { state.sparkline.assertCurrent(); return true } catch { return false }
   }
   function assertCurrent(state: Owner): void { if (!current(state)) throw new Error('打印来源、用户、权限或编辑器宿主已经改变，请重新打开。') }
   function assertPrint(state: Owner, targets: Array<{ sheetId: string; range: CellRange }>): void {
@@ -88,6 +95,8 @@ export function useSheetPrint(context: Context) {
       const result = await prepareSheetPrint(source, settings.value, { signal: task.signal, current: valid, activeSheetId: state.host.sheetId,
         selections: selections(state), userId: state.userId, user: context.user(), locale: state.locale, modelRevision: state.revision ?? 0,
         chartStatisticsService: studio?.chartStatisticsService, slicerMemberQueryService: studio?.slicerMemberQueryService, chartThemes: studio?.chartThemes,
+        sparklineSamplesService: studio?.sparklineSamplesService, sparklineContext: state.sparkline.context,
+        assertSparklineCurrent: state.sparkline.assertCurrent, canReadSparklineSource: state.sparkline.canReadSource,
         assertPrintTargets: targets => assertPrint(state, targets), onProgress: (stage, completed, total) => { if (valid()) progress.value = { stage, completed, total } } })
       if (!valid()) { result.dispose(); return false }
       prepared.value = result; pageIndex.value = Math.min(pageIndex.value, result.plan.pages.length - 1); return true
@@ -213,7 +222,13 @@ export function useSheetPrint(context: Context) {
     const state = capture(), range = context.ranges()[0]
     if (!range) return false
     try {
-      const source = screenshot({ sheetId: state.host.sheetId, range }); if (!source) return false
+      const source = (async () => {
+        await context.prepareScreenshot?.(range)
+        assertCurrent(state)
+        const image = screenshot({ sheetId: state.host.sheetId, range })
+        if (!image) throw new Error('无法生成当前选区截图。')
+        return image
+      })()
       return await writeSheetScreenshotClipboard(source, () => current(state) && context.canCopy(state.host.sheetId, range))
     } catch (reason) { report(reason); return false }
   }
@@ -252,9 +267,21 @@ export function useSheetPrint(context: Context) {
     const binding = bindSheetPrintEditor(studio, id, { execute, getScreenshot: screenshot, saveScreenshotToClipboard, dispose: reset })
     cleanup(() => binding.dispose())
   }, { immediate: true, flush: 'sync' })
+  watch(context.studio, (studio, _previous, cleanup) => {
+    if (!studio) return
+    const changed = () => { sparklineSourceEpoch.value++ }
+    const listeners = [studio.events.addEvent('ContentChanged', event => { if (event.kind === 'workbook') changed() }),
+      studio.events.addEvent('ContentReadPermissionChanged', changed), studio.events.addEvent('WorkbookCreated', changed),
+      studio.events.addEvent('WorkbookDisposed', changed), studio.getFormulaCustomFunctions().onInvalidated(changed)]
+    cleanup(() => { for (const listener of listeners) listener.dispose() })
+  }, { immediate: true, flush: 'sync' })
   watch([context.active, context.sheetId, context.userId, context.locale, () => JSON.stringify(context.user()), context.workbook,
+    sparklineSourceEpoch,
     () => { const api = context.studio(), id = context.workbook().id; return api && id && !api.isDisposed && api.getWorkbookModel(id) ? [api.getWorkbookRevision(id), api.editor.history.captureSavepoint(id).generation,
       api.getWorkbookOutputPermissionGeneration(id), api.instanceSheetWatermarkGeneration, api.chartThemes.revision.value] : [] }], () => {
+    // A queued content notification may describe the owner already captured
+    // after saving this preview's settings. Recheck the actual source contract.
+    if (owner && current(owner)) return
     generation++
     const studio = context.studio(), id = context.workbook().id
     if (!context.active() || studio && (studio.isDisposed || !id || !studio.getWorkbookModel(id))) { reset(); return }

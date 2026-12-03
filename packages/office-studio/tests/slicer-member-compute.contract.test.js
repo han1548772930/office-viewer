@@ -161,7 +161,9 @@ test('loading rejects protocol-2 artifacts that omit the new typed member bindin
     create_sheet_range_cursor() { throw new Error('Unused sheet-range fixture entry') },
     create_pivot_aggregate_table() { throw new Error('Unused pivot fixture entry') },
     create_document_bidi() { throw new Error('Unused document-bidi fixture entry') },
-    create_document_shaping() { throw new Error('Unused document-shaping fixture entry') } }
+    create_document_shaping() { throw new Error('Unused document-shaping fixture entry') },
+    create_sparkline_samples() { throw new Error('Unused sparkline fixture entry') },
+    create_drawingml_effects() { throw new Error('Unused drawing-effect fixture entry') } }
   await assert.rejects(() => initializeComputeWasm(module), error => error.code === 'COMPUTE_WASM_API_MISSING')
   assert.equal((await initializeComputeWasm({ ...module, create_slicer_members() {} })).module.compute_protocol_version(), 2)
 })

@@ -689,7 +689,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       }
       if (!host.current() || task !== requestNumber) return stalePaste()
       if (content?.files?.length && sheetClipboardUsesFiles(content.html, content.files.length)
-        && !imageSource(content, input.clipboardId) && (mode === 'all' || mode === 'exceptBorders')) return pasteFiles(host, content.files, task, content)
+        && !imageSource(content, input.clipboardId) && (mode === 'all' || mode === 'exceptBorders')) return await pasteFiles(host, content.files, task, content)
       if (content?.html && /<img\b/i.test(content.html)) content = await prepareContent(host, content, task)
       if (!host.current() || task !== requestNumber) return stalePaste()
       const result = await paste(host, commandId, mode, task, content, clipboardId, input.value, input.clipboardId, type)

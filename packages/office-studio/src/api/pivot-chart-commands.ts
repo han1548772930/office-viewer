@@ -76,7 +76,7 @@ export function canEditPivotChart(workbook: WorkbookModel, chart: ChartModel, us
   catch { return false }
 }
 
-function targetGuard(studio: OfficeStudio, input: PivotChartTarget): { workbook: WorkbookModel; assertCurrent(): void } {
+function targetGuard(studio: OfficeStudio, input: PivotChartTarget): { workbook: WorkbookModel; assertCurrent(): void; assertContentCurrent(): void } {
   if (!record(input) || !identity(input.unitId) || !identity(input.sheetId) || !identity(input.pivotChartId)) throw new TypeError('透视图命令身份无效。')
   if (input.host !== undefined && input.host !== 'workbench') throw new TypeError('透视图交互宿主无效。')
   if (input.expectedRevision !== undefined && (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0)
@@ -93,7 +93,7 @@ function targetGuard(studio: OfficeStudio, input: PivotChartTarget): { workbook:
       || input.expectedNavigationGeneration !== undefined && studio.workbenchNavigationGeneration !== input.expectedNavigationGeneration) throw new Error('透视图工作台宿主已切换。')
     const current = studio.getWorkbookModel(input.unitId), currentHistory = studio.editor.history.captureSavepoint(input.unitId)
     if (studio.isDisposed || current !== workbook || studio.getWorkbookRevision(input.unitId) !== revision
-      || contentSignature(workbook) !== signature || studio.currentUserId !== userId
+      || studio.currentUserId !== userId
       || currentHistory.revision !== history.revision || currentHistory.generation !== history.generation
       || input.expectedRevision !== undefined && input.expectedRevision !== revision
       || input.expectedHistoryGeneration !== undefined && input.expectedHistoryGeneration !== history.generation
@@ -101,8 +101,15 @@ function targetGuard(studio: OfficeStudio, input: PivotChartTarget): { workbook:
     if (input.host === 'workbench' && (studio.workbenchNavigationGeneration !== navigation || studio.editor.state.activeKind !== 'workbook'
       || studio.activeWorkbookId !== input.unitId || current.activeSheetId !== input.sheetId)) throw new Error('透视图工作台宿主已切换。')
   }
+  // Cooperative source preparation checks identity and revisions frequently.
+  // Full content checks remain at observer and publication boundaries, where
+  // direct in-place mutations must also reject the detached candidate.
+  const assertContentCurrent = (): void => {
+    assertCurrent()
+    if (contentSignature(workbook) !== signature) throw new Error('透视图目标内容、历史或用户已更改。')
+  }
   assertCurrent()
-  return { workbook, assertCurrent }
+  return { workbook, assertCurrent, assertContentCurrent }
 }
 
 function beforeChange(studio: OfficeStudio, input: PivotChartTarget, commandId: string, chart?: ChartModel, reportEdit = false,
@@ -222,17 +229,18 @@ export function configurePivotChartDefinition(workbook: WorkbookModel, chart: Ch
 
 async function commitExisting(studio: OfficeStudio, input: PivotChartTarget, commandId: string,
   update: (workbook: WorkbookModel, chart: ChartModel, authoring: ChartAuthoringPlan) => void, reportEdit = true): Promise<boolean> {
-  const { workbook, assertCurrent } = targetGuard(studio, input), chart = requireChart(workbook, input)
+  const { workbook, assertCurrent, assertContentCurrent } = targetGuard(studio, input), chart = requireChart(workbook, input)
   assertEditPermission(workbook, chart, studio.currentUserId, reportEdit)
-  beforeChange(studio, input, commandId, chart, reportEdit, undefined, assertCurrent)
-  assertCurrent()
+  beforeChange(studio, input, commandId, chart, reportEdit, undefined, assertContentCurrent)
+  assertContentCurrent()
   const authoring: ChartAuthoringPlan = { previous: cloneModel(chart) }
   const changed = await studio.commitChartChange(input.unitId, '编辑透视图', input.pivotChartId, candidate => {
     assertCurrent()
     const target = requireChart(candidate, input)
     update(candidate, target, authoring)
     assertEditPermission(candidate, target, studio.currentUserId, reportEdit)
-  }, authoring, assertCurrent, { signal: input.signal, timeoutMs: input.timeoutMs })
+  }, authoring, assertCurrent, { signal: input.signal, timeoutMs: input.timeoutMs,
+    assertPublicationCurrent: assertContentCurrent, prepareAsyncView: true })
   if (changed) publishRelated(studio, workbook, studio.getWorkbookModel(input.unitId)!)
   return true
 }
@@ -247,7 +255,7 @@ export function commitPivotChartReportEdit(studio: OfficeStudio, input: PivotCha
 export function registerPivotChartCommands(studio: OfficeStudio): void {
   studio.registerCommand<PivotChartTarget & { chart: PivotChartInsertInfo; options?: PivotChartInsertOptions }, Promise<boolean>>(PIVOT_CHART_COMMANDS.insert, async input => {
     input = clonePivotCommandInput(input)
-    const { workbook, assertCurrent } = targetGuard(studio, input)
+    const { workbook, assertCurrent, assertContentCurrent } = targetGuard(studio, input)
     if (workbook.charts?.some(chart => chart.id === input.pivotChartId)) throw new PivotChartEditError('invalid-resource', '透视图 ID 已存在。')
     studio.assertCanEditWorksheet(input.unitId, input.sheetId)
     if (!record(input.chart) || !record(input.chart.source)) throw new TypeError('透视图创建信息无效。')
@@ -259,13 +267,14 @@ export function registerPivotChartCommands(studio: OfficeStudio): void {
       linkedReport = workbook.pivotTables?.find(report => report.id === reference.pivotTableId && report.anchor.subUnitId === reference.subUnitId)
       if (!linkedReport) throw new PivotChartEditError('invalid-resource', '关联透视表或其宿主不存在。')
     }
-    beforeChange(studio, input, PIVOT_CHART_COMMANDS.insert, undefined, false, linkedReport, assertCurrent)
-    assertCurrent()
+    beforeChange(studio, input, PIVOT_CHART_COMMANDS.insert, undefined, false, linkedReport, assertContentCurrent)
+    assertContentCurrent()
     const changed = await studio.commitChartChange(input.unitId, '插入透视图', input.pivotChartId, candidate => {
       assertCurrent()
       const chart = createDefinition(candidate, input, input.chart, pairedTable)
       assertEditPermission(candidate, chart, studio.currentUserId, Boolean(pairedTable) || modernSource(input.chart) && input.chart.initialFieldsConfig !== undefined)
-    }, { initializeDefaults: true }, assertCurrent, { signal: input.signal, timeoutMs: input.timeoutMs })
+    }, { initializeDefaults: true }, assertCurrent, { signal: input.signal, timeoutMs: input.timeoutMs,
+      assertPublicationCurrent: assertContentCurrent, prepareAsyncView: true })
     if (changed) publishRelated(studio, workbook, studio.getWorkbookModel(input.unitId)!)
     return changed
   }, { asynchronous: true })
@@ -293,12 +302,12 @@ export function registerPivotChartCommands(studio: OfficeStudio): void {
     }, input.fieldsConfig !== undefined)
   }, { asynchronous: true })
   studio.registerCommand<PivotChartTarget, boolean>(PIVOT_CHART_COMMANDS.remove, raw => {
-    const input = clonePivotCommandInput(raw), { workbook, assertCurrent } = targetGuard(studio, input), chart = requireChart(workbook, input)
+    const input = clonePivotCommandInput(raw), { workbook, assertContentCurrent } = targetGuard(studio, input), chart = requireChart(workbook, input)
     assertEditPermission(workbook, chart, studio.currentUserId, false)
-    beforeChange(studio, input, PIVOT_CHART_COMMANDS.remove, chart, false, undefined, assertCurrent)
-    assertCurrent()
+    beforeChange(studio, input, PIVOT_CHART_COMMANDS.remove, chart, false, undefined, assertContentCurrent)
+    assertContentCurrent()
     const changed = studio.commitWorkbook(input.unitId, '删除透视图', candidate => {
-      assertCurrent()
+      assertContentCurrent()
       removeSheetDrawings(candidate, chart.sheetId, [{ kind: 'chart', id: input.pivotChartId }])
     }, { expectedRevision: studio.getWorkbookRevision(input.unitId), expectedHistoryGeneration: studio.editor.history.captureSavepoint(input.unitId).generation })
     if (changed) publishRelated(studio, workbook, studio.getWorkbookModel(input.unitId)!)

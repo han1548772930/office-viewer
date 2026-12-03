@@ -1,4 +1,5 @@
 import { slicerCommandContext } from './slicer-command-context.ts'
+import type { WorkbenchTheme } from '../platform/workbench-theme-model'
 import { ChartStyleBuilder, ChartStyleFacade } from './chart-style.ts'
 import type { IEchartTheme, ChartThemeRegistry } from '../features/charts/chart-theme-registry'
 export type { IEchartTheme, IEchartThemeContent, IEchartThemeAxisConfig } from '../features/charts/chart-theme-registry'
@@ -179,7 +180,7 @@ import { documentNoteInputFromPublic, documentNoteSettingsFromPublic, documentNo
 export type { DocumentNoteInfo, DocumentNoteContentInput, PublicDocumentNoteInput, PublicDocumentNoteDecoration,
   PublicDocumentFootnoteSettings, PublicDocumentEndnoteSettings } from './document-note-body'
 import { FEventName, type ApiEventMap, type Disposable } from './events'
-import { applyCellValue, randomId, type ApiCellValue, type WorkbookInput } from './model-utils'
+import { applyCellValue, randomId, type ApiCellValue, type DocumentInput, type WorkbookInput } from './model-utils'
 import { SHEET_IMAGE_COMMANDS } from '../features/sheet-images/sheet-image-commands.ts'
 import { sheetBackgroundImageFromPublic, sheetBackgroundImageToPublic, sheetCellDataWithPublicImage,
   SheetImageSourceTypes, type SheetImageSourceType, type UniverWorksheetBackgroundImage, type UniverWorkbookData, type UniverSheetCellData,
@@ -203,7 +204,8 @@ import { SHEET_DRAWING_GROUP_COMMAND_IDS, drawingPaintOrder, planDrawingArrange,
 import { createSheetDrawingScene } from '../features/sheet-drawings/sheet-drawing-host.ts'
 import { registerDocumentImageEditor, type DocumentImageEditor, type DocumentImageEditorHandle } from './document-image-editors'
 import { createSparklineGroupPatches, readSparklineGroups, type SparklineGroupInfo, type SparklineGroupRequest, type SparklineMutationRequest } from '../features/sparkline/sparkline-model.ts'
-import { SET_SPARKLINES_COMMAND, assertSparklineReadPermission, type SparklineMutationContext } from '../features/sparkline/sparkline-command.ts'
+import { SET_SPARKLINES_COMMAND, SET_SPARKLINES_ASYNC_COMMAND, assertSparklineReadPermission, type SparklineMutationContext } from '../features/sparkline/sparkline-command.ts'
+import type { SparklineAsyncMutationContext } from './sparkline-async-commands.ts'
 import { createSparklineGroupId } from '../features/sparkline/sparkline-model.ts'
 import { SparklineTypeEnum, SparklineThemeTypeEnum, SparklineExtremumTypeEnum, SpacialShowAsEnum, sparklineTypeFromPublic, type ISparklineGroup } from '../features/sparkline/sparkline-api-types.ts'
 import { FSparkline, FSparklineGroup, sparklineApiRangeReference, sparklineGroupToPublic } from './sparklines.ts'
@@ -287,7 +289,7 @@ import { PivotNumericFilterOperators } from '../features/pivot/services/pivot-fi
 import { PIVOT_REPORT_FILTER_COMMANDS } from './pivot-filter-commands.ts'
 import type { PivotAxisArea, PivotAxisState } from '../features/pivot/services/pivot-axis-state.ts'
 import { pivotChartControls } from '../features/pivot/services/pivot-chart-controls.ts'
-import { chartLayout, chartRenderCommands, createChartDefinition, readChartData, type ChartData, type ChartConfig } from '../features/charts/chart-engine';
+import { chartLayout, chartRenderCommands, createChartSettingsSourceDefinition, readChartData, type ChartData, type ChartConfig } from '../features/charts/chart-engine';
 import { ChartLegendPositions, ChartLegendSelectModes, type ChartLegendSpec } from '../features/charts/chart-legend';
 import { ChartTitlePositions, ChartTextAlignments, type ChartTitleSpec, type ChartSubtitleSpec } from '../features/charts/chart-titles';
 import { getSlicerItems, readSlicerItemState, readSlicerRecordSelection, readSlicerSelection, type SlicerCreateInput } from '../features/slicer/slicer-engine';
@@ -427,6 +429,10 @@ export class FOffice {
   }
 
   setLocale(locale: string): void { this.studio.regionalSettings.setLocale(locale) }
+  getCurrentTheme(): WorkbenchTheme { return this.studio.getCurrentTheme() }
+  setTheme(value: WorkbenchTheme): void { this.studio.setTheme(value) }
+  isDarkMode(): boolean { return this.studio.isDarkMode() }
+  toggleDarkMode(value: boolean): void { this.studio.toggleDarkMode(value) }
   registerTheme(name: string, theme: IEchartTheme): void { this.studio.chartThemes.registerTheme(name, theme) }
   compareUnitData(input: IUnitComparisonInput): IUnitComparisonResult { return this.prepareUnitComparison(input).query(input.query) }
   prepareUnitComparison(input: Omit<IUnitComparisonInput, 'query'>): FUnitComparison {
@@ -454,9 +460,9 @@ export class FOffice {
     if (!document?.id) throw new Error('没有可导出 PDF 的文档。')
     return officeConversionFor(this.studio).exportDocByUnitId(document.id, { ...options, format: ExchangeFormat.PDF })
   }
-  exportDocBySnapshotAsync(snapshot: Partial<DocumentModel> & Record<string, unknown>, options?: IExchangeOleExportOption): Promise<File | undefined> { return officeConversionFor(this.studio).exportDocBySnapshot(snapshot, options) }
+  exportDocBySnapshotAsync(snapshot: DocumentInput, options?: IExchangeOleExportOption): Promise<File | undefined> { return officeConversionFor(this.studio).exportDocBySnapshot(snapshot, options) }
   transformSnapshotJsonToDocumentDataAsync(json: ISnapshotBlockJsonResponse): Promise<UniverDocumentData> { return officeConversionFor(this.studio).transformSnapshotJsonToDocumentData(json) }
-  transformDocumentDataToSnapshotJsonAsync(documentData: Partial<DocumentModel> & Record<string, unknown>): Promise<ISnapshotBlockJson> { return officeConversionFor(this.studio).transformDocumentDataToSnapshotJson(documentData) }
+  transformDocumentDataToSnapshotJsonAsync(documentData: DocumentInput): Promise<ISnapshotBlockJson> { return officeConversionFor(this.studio).transformDocumentDataToSnapshotJson(documentData) }
   addWatermark(type: 'text', config: Partial<SheetWatermarkTextConfig>): this
   addWatermark(type: 'image', config: Partial<SheetWatermarkImageConfig>): this
   addWatermark(type: 'text' | 'image', config: Partial<SheetWatermarkTextConfig> | Partial<SheetWatermarkImageConfig>): this {
@@ -496,12 +502,12 @@ export class FOffice {
     return this.studio.getWorkbookModel(id) ? new FWorkbook(this.studio, id) : null
   }
 
-  createDocument(data: Partial<DocumentModel> & Record<string, unknown> = {}, options: CreateUnitOptions = {}): FDocument {
+  createDocument(data: DocumentInput = {}, options: CreateUnitOptions = {}): FDocument {
     const model = this.studio.createDocument(data, options.makeCurrent ?? true)
     return new FDocument(this.studio, model.id!)
   }
 
-  async createDocumentAsync(data: Partial<DocumentModel> & Record<string, unknown> = {}, options: CreateUnitOptions & DocumentSnapshotPreparationOptions = {}): Promise<FDocument> {
+  async createDocumentAsync(data: DocumentInput = {}, options: CreateUnitOptions & DocumentSnapshotPreparationOptions = {}): Promise<FDocument> {
     const model = await this.studio.createDocumentAsync(data, options.makeCurrent ?? true, options)
     return new FDocument(this.studio, model.id!)
   }
@@ -811,7 +817,7 @@ export class FWorkbook {
     const pivotTableId = randomId('pivot')
     const commandId = positionType === PositionTypeEnum.New ? PIVOT_TABLE_COMMANDS.addOnNewSheet : 'sheet.command.add-pivot-table'
     const { sheetName, ...anchor } = normalizePivotAnchorInfo(anchorCellInfo, this.id)
-    const changed = this.api.executeCommandSync(commandId, {
+    const changed = await this.api.executeCommand(commandId, {
       unitId: this.id,
       pivotTableId,
       source: normalizePivotSourceInfo(sourceInfo, this.id),
@@ -1145,11 +1151,28 @@ export class FWorksheet {
       historyGeneration: context.historyGeneration ?? this.api.editor.history.captureSavepoint(this.unitId).generation,
       expectedUserId: context.expectedUserId ?? this.api.currentUserId, host: context.host })
   }
+  /** Resolve asynchronous formula sources and publish one undoable edit. */
+  applySparklineMutationAsync(request: SparklineMutationRequest, context: SparklineAsyncMutationContext = {}): Promise<boolean> {
+    this.sheet()
+    return this.api.executeCommand(SET_SPARKLINES_ASYNC_COMMAND, { ...context, unitId: this.unitId, sheetId: this.id, request,
+      expectedRevision: context.expectedRevision ?? this.api.getWorkbookRevision(this.unitId),
+      historyGeneration: context.historyGeneration ?? this.api.editor.history.captureSavepoint(this.unitId).generation,
+      expectedUserId: context.expectedUserId ?? this.api.currentUserId })
+  }
   setSparklines(request: SparklineGroupRequest): this {
     const patches = createSparklineGroupPatches(request)
     this.api.executeCommandSync(SET_SPARKLINES_COMMAND, { unitId: this.unitId, sheetId: this.id, patches,
       expectedRevision: this.api.getWorkbookRevision(this.unitId), historyGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation,
       expectedUserId: this.api.currentUserId })
+    return this
+  }
+  async setSparklinesAsync(request: SparklineGroupRequest, context: SparklineAsyncMutationContext = {}): Promise<this> {
+    this.sheet()
+    await this.api.executeCommand(SET_SPARKLINES_ASYNC_COMMAND, { ...context, unitId: this.unitId, sheetId: this.id,
+      patches: createSparklineGroupPatches(request),
+      expectedRevision: context.expectedRevision ?? this.api.getWorkbookRevision(this.unitId),
+      historyGeneration: context.historyGeneration ?? this.api.editor.history.captureSavepoint(this.unitId).generation,
+      expectedUserId: context.expectedUserId ?? this.api.currentUserId })
     return this
   }
   clearSparklines(range: FRange | FRangeCoordinates | string): this {
@@ -1358,7 +1381,7 @@ export class FWorksheet {
   }> {
     const workbook = this.workbook(), sheet = this.sheet(), userId = this.api.currentUserId
     const modelRevision = this.api.getWorkbookRevision(this.unitId)
-    const chart = createChartDefinition(workbook, this.id, config, randomId('chart-source-read'))
+    const chart = createChartSettingsSourceDefinition(workbook, this.id, config, randomId('chart-source-read'))
     const context: ChartStatisticsRequestContext = { ...options, documentId: this.unitId, modelRevision, userId,
       priority: options.priority ?? 'interactive', assertCurrent: () => {
         if (options.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '图表设置数据读取已取消')
@@ -3363,6 +3386,7 @@ export class FDocument {
   getChartThemeRegistry(): ChartThemeRegistry { this.model(); return this.api.chartThemes }
   get isDisposed(): boolean { return this.api.isDisposed || !this.api.hasDocument(this.id) }
   get regionalSettings() { return this.api.regionalSettings }
+  get workbenchTheme() { return this.api.workbenchTheme }
   workbenchUiHost() { return this.api.workbenchUiHost(this.id) }
   private readonly api: OfficeStudio
   readonly id: string

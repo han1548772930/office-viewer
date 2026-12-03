@@ -21,7 +21,7 @@ const view = ref(toExcelWorkbookView(studio.editor.workbook.model)), active = ()
 watch(() => studio.editor.workbook.model, value => { view.value = toExcelWorkbookView(value) }, { flush: 'sync' })
 window.rangeThemeFixture = {
   snapshot: () => copy(studio.editor.workbook.model), effective: address => active().getActiveSheet().getRange(address).getCellStyleData(),
-  appearance: (value, layout = 'classic') => { dark.value = value; variant.value = layout },
+  appearance: (value, layout = 'classic') => { dark.value = value; studio.toggleDarkMode(value); variant.value = layout },
   history: () => { const unit = studio.editor.history.units[studio.activeWorkbookId]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0 } },
   undo: () => active().undo(), redo: () => active().redo(),
   theme: (address, name) => active().getActiveSheet().getRange(address).useThemeStyle(name),

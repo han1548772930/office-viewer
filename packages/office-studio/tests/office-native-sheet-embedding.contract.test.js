@@ -9,6 +9,7 @@ import { FEmbedHostSurface } from '../src/domain/office-embed.ts'
 import { OFFICE_EMBEDDED_SHEET_DRAWING, readOfficeEmbeddedSheetDrawing } from '../src/domain/office-embedded-anchor.ts'
 import { readOfficeEmbedResource } from '../src/features/embedding/office-embed-model.ts'
 import { readOfficeOleResource } from '../src/features/attachments/office-ole-resource.ts'
+import { restoreOfficeOleNativeBytes } from '../src/features/attachments/office-ole-native.ts'
 import { readOfficeOleOccurrence } from '../src/domain/office-ole-attachment.ts'
 import { officeEmbedStoredAnchor } from '../src/features/embedding/office-embed-storage.ts'
 import { openLocalOfficeEmbedding } from '../src/features/embedding/office-embed-view.ts'
@@ -65,6 +66,26 @@ function parent(shapes = [shape()]) {
 }
 const normalize = value => value.model === 'spreadsheet' ? normalizeWorkbook(value) : normalizeDocument(value)
 
+function assertNativePackageRetained(model, carrier, expectedPackage) {
+  const source = carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE], resource = readOfficeOleResource(model)
+  const graph = cloneModel(expectedPackage)
+  for (const part of graph.parts) {
+    const expectedBytes = part.dataBase64, name = part.partName.replace(/^\//u, '')
+    const id = source.packageFileIds[name], file = resource.files[id]
+    assert.equal(id, createHash('sha256').update(Buffer.from(expectedBytes, 'base64')).digest('hex'))
+    assert.equal(file.dataBase64, expectedBytes)
+    assert.equal(file.size, Buffer.from(expectedBytes, 'base64').length)
+    assert.equal(file.mimeType, part.contentType)
+    delete part.dataBase64
+  }
+  assert.deepEqual(source.package, graph)
+  const before = JSON.stringify(model), portable = cloneModel(model)
+  restoreOfficeOleNativeBytes(portable, resource)
+  const portableCarrier = portable.sheets.flatMap(sheet => sheet.shapes ?? []).find(shape => shape.id === carrier.id)
+  assert.deepEqual(portableCarrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].package, expectedPackage)
+  assert.equal(JSON.stringify(model), before, 'export restoration only writes the detached portable model')
+}
+
 for (const kind of ['document', 'workbook']) test(`authored COMMON-10 worksheet ${kind} child restores its floating carrier and canonical relationship`, () => {
   const raw = shape('native-carrier', authoredSource(kind)), placement = cloneModel(raw.placement), geometry = cloneModel(raw.geometry)
   const nativeSource = cloneModel(raw.metadata[OFFICE_NATIVE_EMBED_SOURCE])
@@ -85,7 +106,7 @@ for (const kind of ['document', 'workbook']) test(`authored COMMON-10 worksheet 
     [model.id, 2, FEmbedHostSurface.SheetFloating, carrier.id, kind === 'document' ? 1 : 2])
   assert.deepEqual(officeEmbedStoredAnchor(model, descriptor), anchor)
   const retained = carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE]
-  assert.deepEqual(retained.package, nativeSource.package)
+  assertNativePackageRetained(model, carrier, nativeSource.package)
   assert.equal(retained.objectXml, nativeSource.objectXml)
   assert.equal(retained.childEnvelope, undefined)
   assert.equal(retained.anchor, undefined)
@@ -99,7 +120,7 @@ for (const kind of ['document', 'workbook']) test(`authored COMMON-10 worksheet 
   }
   const before = cloneModel(model)
   hydrateNativeSheetOfficeEmbeds(model, () => { throw new Error('import-only envelope must be consumed once') })
-  assert.deepEqual(model, before)
+  assert.deepEqual(cloneModel(model), before)
 })
 
 test('native reimport keeps the attachment baseline, revision and readonly author settings', () => {
@@ -126,7 +147,7 @@ test('an unprojectable authored COMMON-10 child retains the native package and a
   const model = normalizeWorkbook(parent([shape('invalid-child', native)])), carrier = model.sheets[0].shapes[0]
   assert.equal(readOfficeEmbeddedSheetDrawing(carrier.metadata), undefined)
   assert.equal(Object.keys(readOfficeEmbedResource(model).embeds).length, 0)
-  assert.deepEqual(carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].package, native.package)
+  assertNativePackageRetained(model, carrier, native.package)
   assert.ok(carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].projectionDiagnostic)
   assert.equal(carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].childEnvelope, undefined)
   assert.equal(model.diagnostics[0].code, 'OFFICE_NATIVE_EMBED_UNPROJECTED')
@@ -143,12 +164,12 @@ test('a fresh OLE attachment hydrates its original file once and does not create
   assert.deepEqual(readOfficeOleResource(model).files[file.sha256], file)
   assert.deepEqual(readOfficeOleOccurrence(carrier.metadata), { version: 1, attachmentId: file.sha256,
     fileName: file.name, status: 'ready' })
-  assert.deepEqual(carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].package, native.package)
+  assertNativePackageRetained(model, carrier, native.package)
   assert.equal(carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].attachment, undefined)
   assert.equal(carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE].childEnvelope, undefined)
   const before = cloneModel(model)
   hydrateNativeSheetOfficeEmbeds(model, () => { throw new Error('ordinary OLE never normalizes a child') })
-  assert.deepEqual(model, before)
+  assert.deepEqual(cloneModel(model), before)
 })
 
 test('linked native objects keep the declared external relationship without eagerly loading a child', () => {
@@ -187,6 +208,7 @@ test('native carriers copy through the real worksheet planner with a fresh relat
   assert.deepEqual(copied.source, originalAnchor.source)
   assert.deepEqual(copied.snapshot, originalAnchor.snapshot)
   assert.deepEqual(copy.shapes[0].metadata[OFFICE_NATIVE_EMBED_SOURCE], sourceSheet.shapes[0].metadata[OFFICE_NATIVE_EMBED_SOURCE])
+  assertNativePackageRetained(plan.workbook, copy.shapes[0], source().package)
   assert.equal(readOfficeEmbedResource(plan.workbook).embeds[copied.embeddingId].hostAnchorId, copy.shapes[0].id)
   assert.equal(original.sheets.length, 1)
 })

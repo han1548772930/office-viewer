@@ -62,7 +62,7 @@ window.documentContentSearchFixture = {
   history: () => { const unit = studio.editor.history.units[api.value.id]; return { undo: unit.undo.length, redo: unit.redo.length } },
   text: () => documentContentSearchHosts(model.value).map(host => (host ? documentModelForBlockHost(model.value, host) : model.value).blocks.map(block => runText(block.runs)).join('\\n')).filter(Boolean),
   snapshot: () => copy(model.value), input: () => copy(api.value.getInputState()), undo: () => api.value.undo(), redo: () => api.value.redo(),
-  dark: value => { dark.value = value }, show: value => { visible.value = value },
+  dark: value => { dark.value = value; studio.toggleDarkMode(value) }, show: value => { visible.value = value },
   reopenOther: () => { const next = copy(initial); next.id = 'other-search'; next.blocks[0].runs[0].text = 'omega'; studio.createDocument(next); studio.activateDocument(next.id); api.value = new FDocument(studio, next.id); model.value = api.value.getModel() },
   select: (start, end = start) => api.value.setInputSelection({ anchor: { blockId: 'body', offset: start }, focus: { blockId: 'body', offset: end } }),
   preview: value => { preview.value = value }, previewSnapshot: () => copy(previewModel), previewCommands: () => copy(previewCommands),

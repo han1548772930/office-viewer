@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createCell } from '../src/domain/model.ts'
 import { workbookFromInput } from '../src/api/model-utils.ts'
-import { calculatePivotReport, getPivotSourceFieldItems, pivotDrillDown, pivotOutputValues, refreshPivotTable,
+import { applyPivotCalculation, calculatePivotReport, getPivotSourceFieldItems, pivotDrillDown, pivotOutputValues, refreshPivotTable,
   renderPivotTable, setPivotField, setPivotFieldSetting, setPivotLabelFilter, setPivotManualGroups, setPivotNumberGroup,
   setPivotOptions, setPivotSort, setPivotValueFilter, PivotOutputConflictError } from '../src/features/pivot/services/pivot-engine.ts'
 import { applyPivotChartEdit, createPivotChartReport, getPivotChartFieldItems, getPivotChartReport,
@@ -69,6 +69,26 @@ test('owned data and ordinary worksheet output use the same grouping and aggrega
   configure(owned, fields); configure(linked, fields)
   assert.deepEqual(matrix(owned), pivotOutputValues(linked, effective(linked)))
   assert.deepEqual(matrix(owned), [['Region', 'Amount'], ['Outer', 80], ['South', 20]])
+})
+
+test('generated worksheet reports immediately inherit workbook, sheet and axis styles and remain stable after admission', () => {
+  const workbook = pivotChartEngineWorkbook({ ownership: 'linked' }), report = effective(workbook), target = workbook.sheets[1]
+  workbook.defaultStyle = { font: { size: 17 } }
+  target.defaultStyle = { font: { family: 'Courier New', italic: true } }
+  target.rowStyles = { 9: { font: { color: '#123456' } } }; target.columnStyles = { 2: { fill: '#ffcc00' } }
+  applyPivotCalculation(workbook, report, calculatePivotReport(workbook, report))
+  const header = target.cells['8:1'], body = target.cells['9:2']
+  assert.equal(header.style.font.bold, true); assert.equal(header.style.font.family, 'Courier New')
+  assert.equal(body.style.font.size, 17); assert.equal(body.style.font.italic, true)
+  assert.equal(body.style.font.color, '#123456'); assert.equal(body.style.fill, '#ffcc00')
+  assert.equal(body.style.wrapStrategy, 'overflow'); assert.equal(body.styleMaterialized, true)
+  const styles = Object.fromEntries(report.generatedCellKeys.map(key => [key, clone(target.cells[key].style)]))
+  const reopened = workbookFromInput(workbook)
+  for (const [key, style] of Object.entries(styles)) {
+    assert.deepEqual(reopened.sheets[1].cells[key].style, style); assert.equal(reopened.sheets[1].cells[key].styleMaterialized, true)
+  }
+  applyPivotCalculation(workbook, report, calculatePivotReport(workbook, report))
+  for (const [key, style] of Object.entries(styles)) assert.deepEqual(target.cells[key].style, style)
 })
 
 test.each([

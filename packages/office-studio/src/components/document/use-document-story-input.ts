@@ -130,6 +130,9 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
       if (task.focus && document.activeElement !== element) element.focus({ preventScroll: true })
       element.setSelectionRange(range.start, range.end)
       syncStorySelection(undefined, true)
+      // The commit guard only spans the controlled buffer restoration. Once
+      // it has settled, a later native select event owns the new caret.
+      if (committed?.scope === task.scope && committed.value === element.value) committed = undefined
     })
   }
   function focusStory(offset?: number, end = offset, location = props.story) {

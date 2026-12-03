@@ -159,7 +159,7 @@ test('timeline panel applies day ranges in the 1900 date system including Excel 
   const settings = page.getByRole('dialog', { name: '时间线设置', exact: true })
   await settings.getByRole('button', { name: '日期筛选', exact: true }).click()
   const dates = page.getByRole('dialog', { name: '时间线日期筛选', exact: true })
-  await selectOption(page, dates.getByRole('combobox', { name: '筛选方式', exact: true }), '日期范围（结束值不含）')
+  await selectOption(page, dates.getByRole('combobox', { name: '时间线筛选方式', exact: true }), '日期范围（结束值不含）')
   const startInput = dates.locator('.timeline-date-input').filter({ hasText: '开始日期（含）' })
   const endInput = dates.locator('.timeline-date-input').filter({ hasText: '结束日期（不含）' })
   await startInput.getByRole('button', { name: '精确日期值', exact: true }).click()

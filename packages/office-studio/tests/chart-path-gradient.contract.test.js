@@ -100,10 +100,10 @@ test('patterned dashed strokes paint the actual outline interior with independen
 })
 
 for (const type of ['column', 'line', 'area', 'pie', 'scatter', 'radar']) test(`${type} sends Office path colors through real shared geometry and ECharts graphic output`, () => {
-  const chart = { id: 'path', sheetId: 'sheet', type, categoryField: 0, valueFields: [1], source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: 2, endCol: 1 } },
+  const chart = { id: 'path', sheetId: 'sheet', type, categoryField: 0, valueFields: [1], source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: 3, endCol: 1 } },
     position: { x: 0, y: 0 }, size: { width: 220, height: 160 }, legend: { visible: false, position: 'bottom' }, xAxis: { scaleType: 'linear' }, yAxis: { scaleType: 'linear' },
     options: { autoGradientFill: false, allSeriesStyle: { color: path('rect'), point: { size: 8 } }, radar: { fill: true } } }
-  const data = { categories: ['A', 'B'], series: [{ field: 1, name: 'Values', values: [4, 8], xValues: [1, 2] }] }
+  const data = { categories: ['A', 'B', 'C'], series: [{ field: 1, name: 'Values', values: [4, 8, 6], xValues: [1, 2, 3] }] }
   const scene = drawChartData(data, chart)
   assert.ok(new Set(scene.filter(command => command.kind === 'polygon').map(command => command.fill)).size > 5)
   const option = chartEChartsOption({ id: 'book', sheets: [] }, chart, {}, { preparedData: data })

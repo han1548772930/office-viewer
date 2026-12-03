@@ -672,8 +672,8 @@ test('legacy header block plans replay with inline SDT and comment anchors and r
 test('a pageFields-only cache patch updates native single or cross-paragraph fields and migrates their SDT and comment suffix', () => {
   for (const cross of [false, true]) {
     const first = paragraph('field-first', cross ? 'A7' : 'A7B'), last = paragraph('field-last', '8B')
-    const packet = { version: 1, begin: { blockId: first.id, offset: 1 }, hasSeparator: true,
-      parts: [{ blockId: first.id, offset: 1, xml: '<w:instrText> PAGE </w:instrText>' }] }
+    const packet = { version: 1, begin: { blockId: first.id, offset: 1, noteReferenceCount: 0 }, hasSeparator: true,
+      parts: [{ blockId: first.id, offset: 1, noteReferenceCount: 0, xml: '<w:instrText> PAGE </w:instrText>' }] }
     setDocumentTextFields(first, [{ id: 'native-page', field: 'PAGE', instruction: 'PAGE', startOffset: 1,
       endOffset: cross ? 1 : 2, ...(cross ? { endBlockId: last.id } : {}), cachedResult: cross ? '7\n8' : '7',
       metadata: { source: { sourceFormat: 'complex', instructionPacket: packet } } }])

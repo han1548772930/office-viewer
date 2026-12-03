@@ -184,9 +184,13 @@ export function normalizeNativeDocumentContentControls(model: DocumentModel, val
     sources.set(dto.id, dto)
     sourceBytes += dto.sourceXml.length * 2 + JSON.stringify(dto.properties).length * 2
     if (sourceBytes > 64 * 1024 * 1024) throw new RangeError('原生内容控件保留数据超过归一化预算。')
-    const { value: _authoredValue, blockRange: _authoredBlockRange, tableRowRange: _authoredRowRange, checked, dateValue, ...rawProperties } = dto.properties
+    const { value: _authoredValue, blockRange: _authoredBlockRange, tableRowRange: _authoredRowRange,
+      startNoteReferenceCount: _authoredStartNoteReferenceCount, endNoteReferenceCount: _authoredEndNoteReferenceCount,
+      checked, dateValue, ...rawProperties } = dto.properties
     // One explicit DTO/domain assertion follows the shared runtime property
-    // validator. Scalar value/checked/date fields are separately validated below.
+    // validator. Native textRanges own structural boundary ranks; cached author
+    // ranks are retained in the source DTO, never submitted as a property patch.
+    // Scalar value/checked/date fields are separately validated below.
     const properties = rawProperties as ContentControlPatch
     validateContentControlPropertyPatch(properties)
     if (!properties.type) throw new TypeError('原生内容控件缺少类型。')

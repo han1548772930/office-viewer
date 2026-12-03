@@ -24,6 +24,10 @@ use serde_json::{Value, json};
 #[path = "document_section_geometry.rs"]
 pub(crate) mod section_geometry;
 
+#[cfg(test)]
+#[path = "document_manual_break_tests.rs"]
+mod document_manual_break_tests;
+
 pub fn parse_office_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope, ParseFailure> {
     validate_input(bytes, file_name)?;
     let format = detect_format(file_name, bytes);
@@ -854,54 +858,60 @@ fn insert_section_breaks(document: &mut StructuredDocument, source_model: &duke_
     }
 }
 
+fn paragraph_break_target<'a>(blocks: &'a mut [DocumentBlock], address: &crate::document_story_source::SourceAddress) -> Option<&'a mut DocumentBlock> {
+    for block in blocks {
+        if block.r#type == BlockType::Text && block.note_id == address.note_id
+            && block.source_refs.iter().any(|source| source.part_name == address.part
+                && source.story == address.story && source.node_id == address.node_id) {
+            return Some(block);
+        }
+        if let Some(found) = paragraph_break_target(&mut block.children, address) { return Some(found); }
+    }
+    None
+}
+
 fn insert_paragraph_breaks(document: &mut StructuredDocument, source_model: &duke_pages::DocModel) {
-    for (node_index, node) in source_model.nodes.iter().enumerate() {
-        let DocNode::Paragraph(paragraph) = node else {
-            continue;
-        };
-        let Some(xml) = paragraph.source_xml.as_deref() else {
-            continue;
-        };
-        let break_type = match word_break_type(xml) {
-            Ok(Some(break_type)) => break_type,
-            Ok(None) => continue,
-            Err(()) => {
-                document.warnings.push(format!(
-                    "Could not read a manual break in body node {node_index}."
-                ));
+    for story in crate::document_story_source::stories(source_model) {
+        for (address, paragraph) in crate::document_story_source::collect(&story).paragraphs {
+            let Some(xml) = paragraph.source_xml.as_deref() else { continue; };
+            let break_type = match word_break_type(xml) {
+                Ok(Some(break_type)) => break_type,
+                Ok(None) => continue,
+                Err(()) => {
+                    document.warnings.push(format!("Could not read a manual break in {} paragraph {}.", address.story, address.node_id));
+                    continue;
+                }
+            };
+            if let Some(block) = paragraph_break_target(&mut document.blocks, &address) {
+                if !block.content.trim().is_empty() {
+                    document.warnings.push(format!("Manual break in {} paragraph {} shares a paragraph with text and was retained as a line break.", address.story, address.node_id));
+                    continue;
+                }
+                let Ok(mut details) = serde_json::to_value(&block.details) else { continue; };
+                let Some(properties) = details.as_object_mut() else { continue; };
+                properties.insert(break_type.into(), json!(true));
+                // Keep the original paragraph identity, native properties, note
+                // marker and exact OPC source; only its structural kind changes.
+                block.details = BlockDetails::Raw(details);
+                block.content.clear();
+                block.words = None;
                 continue;
             }
-        };
-        let details = match break_type {
-            "pageBreak" => serde_json::json!({ "pageBreak": true }),
-            _ => serde_json::json!({ "columnBreak": true }),
-        };
-        let marker = DocumentBlock {
-            object: "block".into(),
-            id: format!("{}-{break_type}-{node_index}", document.document_id),
-            r#type: BlockType::Text,
-            content: String::new(),
-            details: BlockDetails::Raw(details),
-            note_id: None,
-            source_refs: Vec::new(),
-            parent_block_id: None,
-            children: Vec::new(),
-            words: None,
-        };
-        if let Some(position) = body_block_position(document, node_index) {
-            if !document.blocks[position].content.trim().is_empty() {
-                document.warnings.push(format!(
-                    "Manual break in body node {node_index} shares a paragraph with text and was retained as a line break."
-                ));
-                continue;
+            // Retain the existing recovery for an omitted top-level body leaf.
+            let node_index = (address.story == "body").then(|| source_model.nodes.iter().position(|node|
+                matches!(node, DocNode::Paragraph(source) if std::ptr::eq(source, paragraph)))).flatten();
+            if let Some(position) = node_index.and_then(|index| body_block_position(document, index + 1)) {
+                document.blocks.insert(position, DocumentBlock {
+                    object: "block".into(), id: address.node_id.clone(), r#type: BlockType::Text,
+                    content: String::new(), details: BlockDetails::Raw(json!({ break_type: true })),
+                    note_id: address.note_id, source_refs: vec![duke_pages::SourceRef {
+                        document_id: document.document_id.clone(), node_id: address.node_id,
+                        part_name: address.part, story: address.story, start: Some(0), end: Some(0), offset_encoding: "utf16".into(),
+                    }], parent_block_id: story.parent.clone(), children: Vec::new(), words: None,
+                });
+            } else {
+                document.warnings.push(format!("Manual break in {} paragraph {} could not be attached to an extracted block.", address.story, address.node_id));
             }
-            document.blocks[position] = marker;
-        } else if let Some(position) = body_block_position(document, node_index + 1) {
-            document.blocks.insert(position, marker);
-        } else {
-            document.warnings.push(format!(
-                "Manual break in body node {node_index} could not be attached to an extracted block."
-            ));
         }
     }
 }
@@ -1252,6 +1262,13 @@ fn parse_workbook(
     warnings.extend(dimension_sidecar.warnings);
     warnings.extend(outline_sidecar.warnings);
     if format == "xlsx" {
+        crate::sheet_rich_links::restore_font_marks(bytes, &mut payload.sheets).map_err(|details| {
+            ParseFailure::new(
+                crate::model::ParseErrorCode::InvalidOfficeFile,
+                "Could not preserve native worksheet rich font marks",
+                Some(details),
+            )
+        })?;
         match crate::sheet_rich_links::restore(bytes, &mut payload.sheets) {
             Ok(link_warnings) => warnings.extend(link_warnings),
             Err(details) => warnings.push(format!("Could not restore worksheet rich hyperlinks: {details}")),

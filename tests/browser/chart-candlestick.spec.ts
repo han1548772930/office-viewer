@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { openStatisticalDataPanel } from './helpers/chart-statistical-settings'
 import { applyStatisticalSettings, bootStatisticalWorkbench, changeChartNumber, chartSettingsPanel, chooseChartValue,
   openStatisticalSettings, openStatisticalTypePanel, selectedChartValue, statisticalChartHistory,
   statisticalChartSnapshot, statisticalPaint } from './helpers/chart-statistical-settings'
@@ -67,9 +68,10 @@ test('explicit HLC keeps an empty Open selection with four legacy value fields a
   const title = 'Candlestick HLC overlays draft'
   await insertCandlestick(page, title, 'hlc')
   const before = await statisticalChartSnapshot(page), editor = await openStatisticalSettings(page, title)
-  const data = chartSettingsPanel(page, editor, '数据源与字段'), panel = await openStatisticalTypePanel(page, editor)
+  const data = await openStatisticalDataPanel(page, editor)
   await expect(selectedChartValue(page, data, '开盘字段（可选）')).toHaveCount(0)
   await expect(selectedChartValue(page, data, '收盘字段')).toHaveText('Close')
+  const panel = await openStatisticalTypePanel(page, editor)
   await expect(panel.getByRole('combobox', { name: 'K 线状态', exact: true })).toHaveCount(0)
   await expect(panel.getByRole('spinbutton', { name: '蜡烛宽度', exact: true })).toHaveCount(0)
   await expect(panel.getByRole('switch', { name: '显示高低线', exact: true })).toBeChecked()
@@ -130,7 +132,7 @@ test('state restore retains legacy inheritance while all-state restore removes i
   const inherited = await statisticalChartSnapshot(page)
   expect(inherited.options.candlestick.rising).toBeUndefined(); expect(inherited.options.candlestick.candleWidth).toBeUndefined()
   expect(inherited.options.candlestick).toMatchObject({ risingColor: 'purple', fallingColor: 'orange', hollow: true })
-  expect(statisticalPaint(inherited.paint).some(command => command.kind === 'rect' && command.stroke === 'rgba(128, 0, 128, 1)' && command.fill === 'transparent')).toBe(true)
+  expect(statisticalPaint(inherited.paint).some(command => command.kind === 'rect' && command.stroke === 'rgba(128, 0, 128, 1)' && command.fill === 'rgba(0, 0, 0, 0)')).toBe(true)
   const allEditor = await openStatisticalSettings(page, title), allPanel = await openStatisticalTypePanel(page, allEditor)
   await allPanel.getByRole('button', { name: '恢复全部 K 线默认设置', exact: true }).click()
   expect((await statisticalChartSnapshot(page)).contents).toBe(inherited.contents)

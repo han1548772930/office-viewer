@@ -80,6 +80,7 @@ const owner = shallowRef(standalone ? undefined : connect(new OfficeStudio({ wor
 const view = ref(toExcelWorkbookView(owner.value ? owner.value.editor.workbook.model : base))
 if (standalone) delete view.value.id
 const dark = ref(false), variant = ref('classic'), outside = ref('native text')
+watch([dark, owner], ([isDark, studio]) => studio?.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
 const hidePasteOptions = ref(false), clipboardContext = ref({}), clipboardPermission = shallowRef()
 const operationPermissions = ref({})
 watch(() => owner.value?.editor.workbook.model, model => { if (model) view.value = toExcelWorkbookView(model) }, { flush: 'sync' })

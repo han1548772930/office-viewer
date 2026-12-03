@@ -194,6 +194,21 @@ test('parity filler pages contain no body, header/footer, caret or editable stor
   assert.equal(layout.pageHeaderFooters[2].header, 'Even')
 })
 
+test('a parity filler does not consume the next section first-page header or footer', () => {
+  const next = section('evenPage', { pageNumberStart: 3 }), model = documentWith([paragraph('A'), next, paragraph('B')])
+  applySectionHeaderFooter(model, 'first', { header: 'Odd', evenPageHeader: 'Even', differentOddEven: true })
+  applySectionHeaderFooter(model, next.id, { firstPageHeader: 'Cover', firstPageFooter: 'Cover footer', differentFirstPage: true, linkToPrevious: false })
+  const before = copy(model), layout = layoutDocument(model, measurer)
+  assert.deepEqual(layout.pages.map(page => [page.pageNumber, page.isParityBlank]), [[1, false], [3, true], [4, false]])
+  assert.equal(layout.pageHeaderFooters[1].header, '')
+  assert.equal(layout.pageHeaderFooters[1].footer, '')
+  assert.equal(layout.pageHeaderFooters[2].headerStory, 'firstPageHeader')
+  assert.equal(layout.pageHeaderFooters[2].footerStory, 'firstPageFooter')
+  assert.equal(layout.pageHeaderFooters[2].header, 'Cover')
+  assert.equal(layout.pageHeaderFooters[2].footer, 'Cover footer')
+  assert.deepEqual(model, before)
+})
+
 test('an explicit page boundary is reused by a section without suppressing required parity filler', () => {
   const next = section('nextPage', { pageNumberStart: 5 }), model = documentWith([paragraph('A'), marker('pageBreak'), next, paragraph('B')])
   applySectionHeaderFooter(model, 'first', { differentOddEven: true })

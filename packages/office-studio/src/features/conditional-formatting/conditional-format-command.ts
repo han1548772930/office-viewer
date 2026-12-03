@@ -1,7 +1,7 @@
 import type { CellRange, SheetConditionalFormatRule, SheetConditionalFormatValueConfig, SpreadsheetSheet } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { parseFormula } from '../formula/formula-parser.ts'
-import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
+import { canViewProtectedRanges, canViewWorksheetProtection, type SheetWorksheetProtectionState } from '../sheet-protection/range-protection.ts'
 import { assertSheetCommandRanges, assertSheetRangesEditable } from '../sheet-workbench/sheet-range-command.ts'
 import { validateConditionalIconConfig, validateConditionalThreshold } from './icon-set-config.ts'
 import { assertConditionalFormatKnownFields, conditionalFormatOfficeBaseline, conditionalFormatRuleTypes, normalizeConditionalFormatOfficeSource } from './conditional-format-office-source.ts'
@@ -28,7 +28,7 @@ export interface SheetConditionalFormatsPlan {
   changed: boolean
 }
 
-type ConditionalFormatSheet = Pick<SpreadsheetSheet, 'conditionalFormats' | 'worksheetProtection' | 'rangeProtectionRules'>
+type ConditionalFormatSheet = Pick<SpreadsheetSheet, 'conditionalFormats' | 'rangeProtectionRules'> & SheetWorksheetProtectionState
 const numberOperators = ['equal', 'notEqual', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual', 'between', 'notBetween']
 const subTypes = ['number', 'text', 'timePeriod', 'formula', 'rank', 'average', 'duplicateValues', 'uniqueValues']
 

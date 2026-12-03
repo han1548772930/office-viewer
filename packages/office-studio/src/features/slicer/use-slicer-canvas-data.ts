@@ -46,6 +46,8 @@ export function useSlicerCanvasData(context: SlicerCanvasDataContext, options: O
     if (!unitId || studio?.isDisposed || !context.active()) return []
     const workbook = readPivotTablePanelWorkbook(host), userId = studio?.currentUserId ?? context.standalone?.()?.read().userId
     if (!workbook || !userId) return []
+    if (studio && (studio.activeWorkbookId !== unitId || studio.editor.state.activeKind !== 'workbook'
+      || workbook.activeSheetId !== sheetId)) return []
     return (workbook.slicers ?? []).filter(model => model.hostSheetId === sheetId).flatMap(model => {
       try { assertSlicerViewPermission(workbook, model, userId, false); return [model] }
       catch (error) { if (error instanceof SlicerConnectionError) return []; throw error }
@@ -70,6 +72,8 @@ export function useSlicerCanvasData(context: SlicerCanvasDataContext, options: O
     if (!studio && (!snapshot?.active || snapshot.unitId !== unitId || snapshot.sheetId !== sheetId)) return undefined
     const workbook = readPivotTablePanelWorkbook(host)
     if (!workbook || !workbook.sheets.some(sheet => sheet.id === sheetId)) return undefined
+    if (studio && (studio.activeWorkbookId !== unitId || studio.editor.state.activeKind !== 'workbook'
+      || workbook.activeSheetId !== sheetId)) return undefined
     const panel = capturePivotTablePanelOwner(host), locale = studio?.regionalSettings.locale.value ?? snapshot!.region
     return { instance: studio ?? standalone!, model: studio ? workbook : snapshot!.view, workbook, panel,
       unitId, sheetId, revision: panel.revision, historyGeneration: panel.historyGeneration, userId: panel.userId, locale,
@@ -102,8 +106,8 @@ export function useSlicerCanvasData(context: SlicerCanvasDataContext, options: O
   }
   watch(() => {
     void sourceChanged.value; void context.view()
-    const current = owner()
-    return { current, models: candidates.value, sheet: context.sheet() }
+    const models = candidates.value, current = models.length ? owner() : undefined
+    return { current, models, sheet: context.sheet() }
   }, ({ current, models }) => {
     if (!sameSlicerCanvasDataOwner(current, previousOwner)) { requested.value = new Map(); bindings.clear() }
     previousOwner = current

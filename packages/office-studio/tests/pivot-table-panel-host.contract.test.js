@@ -8,8 +8,7 @@ import { preparePivotTablePanelDependencies } from '../src/features/pivot/servic
 import { CONFIGURE_PIVOT_COMMAND, createPivotPanelDraft, preparePivotPanelInput } from '../src/features/pivot/services/pivot-panel-state.ts'
 import { PIVOT_CHART_COMMANDS } from '../src/features/pivot/services/pivot-chart-api-types.ts'
 
-// Detached model and parent-history drafts; real native Worker coverage is separate.
-// None of these tests or build/type/browser/Office checks have run.
+// Detached model and parent-history contracts; real native Worker coverage is separate.
 function setup({ formulas = false, cycle = false } = {}) {
   const model = createBlankWorkbook(), data = createBlankSheet('Data'), report = createBlankSheet('Report')
   model.id = 'panel-host-unit'; data.id = 'panel-data'; report.id = 'panel-report'; model.sheets = [data, report]; model.activeSheetId = report.id
@@ -108,7 +107,8 @@ test('caller cancellation during preparation keeps the parent unchanged and a fr
 test('no-op configuration does not prepare dependencies or add a history record', async () => {
   const fixture = setup(), first = fixture.capture(); await first.execute(fixture.configuration(first))
   const before = fixture.state(), owner = fixture.capture()
-  assert.equal(await owner.execute(fixture.configuration(owner, 'panel-pivot', true)), false)
+  assert.equal(await owner.execute(fixture.configuration(owner, 'panel-pivot', true)), true)
+  assert.equal(owner.changed(), false)
   assert.deepEqual(fixture.state(), before)
 })
 

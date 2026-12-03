@@ -120,14 +120,16 @@ for (const mode of ['native', 'shared']) test(`${mode} BeforeSlicerChange cancel
 for (const mode of ['native', 'shared']) test(`${mode} reentry during BeforeSlicerChange preserves the inner change and rejects stale geometry`, async () => {
   const f = setup()
   try {
-    const before = json(model(f)), baseline = history(f); let once = false
+    const before = json(model(f)), baseline = history(f); let once = false, nestedGeometry
     f.studio.events.addEvent('BeforeSlicerChange', event => {
       if (event.slicerId !== 's' || once) return
       once = true
-      f.studio.executeCommandSync('sheet.command.update-slicer-presentation', { unitId: f.unitId, slicerId: 's', patch: { caption: 'Inner author' } })
+      f.sheet.transformDrawings([leaf(f)], { delta })
+      nestedGeometry = json(control(f).drawingGeometry)
     })
     await assert.rejects(change(f, mode), /更改|stale|内容|模型/)
-    assert.equal(control(f).caption, 'Inner author'); assert.deepEqual(json(control(f).drawingGeometry), before.slicers[0].drawingGeometry)
+    assert.equal(control(f).caption, before.slicers[0].caption); assert.deepEqual(json(control(f).drawingGeometry), nestedGeometry)
+    assert.notDeepEqual(nestedGeometry, before.slicers[0].drawingGeometry)
     assert.deepEqual(json(control(f, 't')), before.slicers[1]); assert.equal(history(f), baseline + 1)
   } finally { f.dispose() }
 })
@@ -167,11 +169,12 @@ for (const mode of ['native', 'shared']) for (const side of ['before', 'after'])
 test('shared settled events retain each committed slicer revision when the first listener edits another member', () => {
   const f = setup()
   try {
-    const before = json(model(f)), events = []; let once = false
+    const before = json(model(f)), events = []; let once = false, nestedGeometry
     f.studio.events.addEvent('SlicerChanged', event => {
       if (event.slicerId === 's' && !once) {
         once = true
-        f.studio.executeCommandSync('sheet.command.update-slicer-presentation', { unitId: f.unitId, slicerId: 't', patch: { caption: 'Nested timeline' } })
+        f.sheet.transformDrawings([leaf(f, 't')], { delta: translate })
+        nestedGeometry = json(control(f, 't').drawingGeometry)
       }
       event.revision = 9999
     })
@@ -180,25 +183,26 @@ test('shared settled events retain each committed slicer revision when the first
     const timelineEvents = events.filter(event => event.slicerId === 't')
     assert.deepEqual(timelineEvents.map(event => event.revision), [before.slicers[1].revision + 2, before.slicers[1].revision + 1])
     assert.equal(events.find(event => event.slicerId === 's').revision, before.slicers[0].revision + 1)
-    assert.equal(control(f, 't').caption, 'Nested timeline'); assert.equal(history(f), 2)
+    assert.deepEqual(json(control(f, 't').drawingGeometry), nestedGeometry); assert.equal(history(f), 2)
   } finally { f.dispose() }
 })
 
 test('native settled events isolate payload edits and preserve the outer receipt after observer reentry', async () => {
   const f = setup()
   try {
-    const revision = control(f).revision, events = []; let once = false
+    const revision = control(f).revision, events = []; let once = false, nestedGeometry
     f.studio.events.addEvent('SlicerChanged', event => {
       if (event.slicerId === 's' && !once) {
         once = true
-        f.studio.executeCommandSync('sheet.command.update-slicer-presentation', { unitId: f.unitId, slicerId: 's', patch: { caption: 'Nested slicer' } })
+        f.sheet.transformDrawings([leaf(f)], { delta })
+        nestedGeometry = json(control(f).drawingGeometry)
       }
       event.revision = 9999
     })
     f.studio.events.addEvent('SlicerChanged', event => events.push({ ...event }))
     await change(f, 'native')
     assert.deepEqual(events.map(event => event.revision), [revision + 2, revision + 1])
-    assert.equal(control(f).caption, 'Nested slicer'); assert.equal(history(f), 2)
+    assert.deepEqual(json(control(f).drawingGeometry), nestedGeometry); assert.equal(history(f), 2)
   } finally { f.dispose() }
 })
 
@@ -214,11 +218,11 @@ for (const mode of ['native', 'shared']) test(`${mode} keeps an accepted edit wh
   } finally { f.dispose() }
 })
 
-test('native arrangement and shared grouping use the same root order and restore typed selections through history', () => {
+test('native arrangement and shared grouping use the same root order and restore typed selections through history', async () => {
   const f = setup()
   try {
     broker.setSheetDrawingSelection(f.studio, f.unitId, 'data', [leaf(f), leaf(f, 't')])
-    f.studio.executeCommandSync('sheet.command.update-slicer-presentation', { unitId: f.unitId, slicerId: 's', patch: { arrange: 'back' } })
+    await f.studio.executeCommand('sheet.command.update-slicer-presentation', { unitId: f.unitId, slicerId: 's', patch: { arrange: 'back' } })
     const ordered = json(model(f).sheets[0].drawingState.rootOrder)
     assert.deepEqual(ordered[0], leaf(f))
     f.sheet.groupDrawings([leaf(f), leaf(f, 't')], 'controls')

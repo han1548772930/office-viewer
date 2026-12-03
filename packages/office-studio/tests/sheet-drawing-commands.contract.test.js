@@ -195,9 +195,9 @@ test('primary chart deletion and a separately protected chart source cannot be b
   model.sheets.push(source); model.charts[0].source.sheetId = source.id
   const protectedHost = setup(model)
   try {
-    const before = json(protectedHost.workbook.save()), count = history(protectedHost.studio, protectedHost.id)
+    const before = json(protectedHost.studio.getWorkbookModel(protectedHost.id)), count = history(protectedHost.studio, protectedHost.id)
     await assert.rejects(protectedHost.studio.executeCommand(protectedHost.ids.group, { unitId: protectedHost.id, sheetId: 'data', selection: [ref('image', 'a'), ref('chart', 'c')], groupId: 'blocked' }), /图表源区域/)
-    assert.deepEqual(json(protectedHost.workbook.save()), before); assert.equal(history(protectedHost.studio, protectedHost.id), count)
+    assert.deepEqual(json(protectedHost.studio.getWorkbookModel(protectedHost.id)), before); assert.equal(history(protectedHost.studio, protectedHost.id), count)
   } finally { protectedHost.studio.dispose() }
 })
 

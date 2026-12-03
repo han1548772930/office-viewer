@@ -14,6 +14,7 @@ import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelV
 import { serializeValidationListItems } from '/packages/office-studio/src/features/sheet-validation/validation-engine'
 import { setSheetCellStyleProperties } from '/packages/office-studio/src/features/sheet-workbench/sheet-style-inheritance'
 import { activeSheetValidationDropdown } from '/packages/office-studio/src/api/sheet-validation-dropdown-operations'
+import { createSheetRangeProtectionRule } from '/packages/office-studio/src/features/sheet-protection/range-protection'
 import { OfficeComputeClient } from '/packages/office-studio/src/compute/client'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
 const copy = value => JSON.parse(JSON.stringify(value)), area = (row, column) => ({ startRow: row, endRow: row, startCol: column, endCol: column })
@@ -73,13 +74,29 @@ OfficeComputeClient.prototype.submit = function (task, options) {
 watch(() => studio.editor.workbook.model, value => { view.value = toExcelWorkbookView(value) }, { flush: 'sync' })
 studio.events.addEvent('BeforeCommandExecute', event => { if (canceled.has(event.id)) event.cancel = true })
 function update(label, mutate) { return studio.commitWorkbook(studio.activeWorkbookId, label, mutate, { preserveStyleInheritance: true }) }
+// Author permission changes as a peer, then receive the resulting model through
+// the production history publication boundary without a local content edit.
+function publishPeerProtection(id, ranges, viewState = 'noOneElseCanView', extendListRule = false) {
+  const unitId = studio.activeWorkbookId, peer = new OfficeStudio({ workbook: copy(current()), currentUserId: 'peer' })
+  try {
+    const target = { unitId, sheetId: 'data' }
+    if (extendListRule) {
+      const rule = peer.getWorkbookModel(unitId).sheets.find(sheet => sheet.id === 'data').dataValidations.find(rule => rule.id === 'multiple')
+      peer.executeCommandSync('sheet.command.replace-data-validation', { ...target, rule: { ...rule, ranges: [...rule.ranges, ...ranges] } })
+    }
+    peer.executeCommandSync('sheet.command.set-range-protection', { ...target,
+      rule: createSheetRangeProtectionRule({ id, permissionId: id + '-permission', viewState, editState: 'onlyMe' }, ranges, 'peer') })
+    const next = copy(peer.getWorkbookModel(unitId))
+    studio.editor.history.publishDerived(unitId, () => studio.editor.workbook.replace(next))
+  } finally { peer.dispose() }
+}
 window.validationCellFixture = {
   snapshot: () => copy(current()),
   rowHeight: row => sheetRowHeight(current().sheets.find(sheet => sheet.id === 'data'), row),
   rowAutomatic: row => sheetRowIsAutoHeight(current().sheets.find(sheet => sheet.id === 'data'), row),
   columnWidth: column => sheetColumnWidth(current().sheets.find(sheet => sheet.id === 'data'), column),
   history: () => { const unit = studio.editor.history.units[studio.activeWorkbookId]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0 } },
-  notifications: () => copy(notices), appearance: (value, layout = 'classic') => { dark.value = value; variant.value = layout },
+  notifications: () => copy(notices), appearance: (value, layout = 'classic') => { dark.value = value; studio.toggleDarkMode(value); variant.value = layout },
   setDropdownUi: value => { dropdownUi.value = value === undefined ? undefined : copy(value) },
   cancelCommand: (id, value) => { if (value) canceled.add(id); else canceled.delete(id) },
   command: (id, input) => studio.executeCommandSync(id, input),
@@ -123,14 +140,12 @@ window.validationCellFixture = {
   },
   setDateSystem: value => update('Fixture calendar', model => { model.date1904 = value }),
   stopDate: () => update('Fixture STOP', model => Object.assign(model.sheets[0].dataValidations[0], { operator: 'equal', formula1: '59.125', errorStyle: 'stop', errorTitle: 'Date rule', error: 'Keep original date' })),
-  protectSource: () => update('Fixture View source', model => { model.sheets[0].rangeProtectionRules = [{ id: 'source', ranges: [area(0, 3), area(1, 3)], ownerUserId: 'owner', allowedUserIds: [], viewState: 'noOneElseCanView', editState: 'onlyMe' }] }),
-  protectRule: hidden => update('Fixture remote rule permission', model => { const target = model.sheets[0]; target.dataValidations.find(rule => rule.id === 'multiple').ranges.push(area(14, 13));
-    target.rangeProtectionRules = [{ id: 'remote-rule', ranges: [area(14, 13)], ownerUserId: 'owner', allowedUserIds: [], viewState: hidden ? 'noOneElseCanView' : 'othersCanView', editState: 'onlyMe' }] }),
+  protectSource: () => publishPeerProtection('source', [area(0, 3), area(1, 3)]),
+  protectRule: hidden => publishPeerProtection('remote-rule', [area(14, 13)], hidden ? 'noOneElseCanView' : 'othersCanView', true),
   freezeMerge: () => update('Fixture frozen merge', model => { const target = model.sheets[0]; target.frozenRows = 1; target.frozenCols = 1; target.mergedRanges = [{ startRow: 0, endRow: 1, startCol: 0, endCol: 1 }] }),
   freezeCheckbox: () => update('Fixture frozen checkbox', model => { const target = model.sheets[0]; target.frozenRows = 1; target.frozenCols = 3;
     target.mergedRanges = [{ startRow: 0, endRow: 1, startCol: 2, endCol: 3 }] }),
-  protectCheckbox: hidden => update('Fixture checkbox permission', model => { model.sheets[0].rangeProtectionRules = [{ id: 'checkbox', ranges: [area(0, 2)],
-    ownerUserId: 'peer', allowedUserIds: [], viewState: hidden ? 'noOneElseCanView' : 'othersCanView', editState: 'onlyMe' }] }),
+  protectCheckbox: hidden => publishPeerProtection('checkbox', [area(0, 2)], hidden ? 'noOneElseCanView' : 'othersCanView'),
   switchAfterChange: () => { const subscription = studio.events.addEvent('SheetValueChanged', () => { subscription.dispose(); active().getSheetBySheetId('other').activate() }) },
   switchAfterRule: () => { const subscription = studio.events.addEvent('CommandExecuted', event => {
     if (!['sheet.command.replace-data-validation', 'sheet.command.replace-data-validation-async'].includes(event.id)) return

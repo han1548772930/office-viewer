@@ -8,11 +8,13 @@ import { documentSectionIds } from '../services/section-header-footer'
 import { prepareSheetWatermarkOfficeTile, prepareSheetWatermarkRasterTile, type SheetWatermarkOfficeTile, type SheetWatermarkRasterTile } from '../../sheet-watermark/sheet-watermark-raster'
 import { sheetWatermarkAuthorFingerprint } from '../../sheet-watermark/sheet-watermark-export'
 import { prepareDocumentWatermarkPageAnchors, type DocumentWatermarkPageAnchorPlan } from './document-watermark-page-anchors'
+import type { DocumentWatermarkNoteBreakProjection } from './document-watermark-note-break-projection'
 
 export interface DocumentWatermarkExportModel extends DocumentModel {
   /** Detached writer input only. Never write to content/history/snapshots. */
   officeDocumentWatermarkTiles?: Array<{ ruleId: string; tile: SheetWatermarkOfficeTile & { authorFingerprint: string } }>
   officeDocumentWatermarkPageAnchors?: DocumentWatermarkPageAnchorPlan
+  officeDocumentNoteBreakProjections?: DocumentWatermarkNoteBreakProjection[]
 }
 function authorFor(model: DocumentModel): DocumentWatermarkModel | undefined {
   const descriptor = Object.getOwnPropertyDescriptor(model, 'watermark')
@@ -25,8 +27,13 @@ function authorFor(model: DocumentModel): DocumentWatermarkModel | undefined {
 export async function prepareDocumentWatermarkExport(model: DocumentModel, options: DocumentWatermarkPreparationOptions): Promise<DocumentWatermarkExportModel> {
   assertDocumentWatermarkPreparation(options)
   const author = authorFor(model)
-  const { officeDocumentWatermarkTiles: _old, officeDocumentWatermarkPageAnchors: _oldAnchors, ...candidate } = model as DocumentWatermarkExportModel
-  if (!author) return candidate
+  const { officeDocumentWatermarkTiles: _old, officeDocumentWatermarkPageAnchors: _oldAnchors,
+    officeDocumentNoteBreakProjections: _oldNoteBreaks, ...candidate } = model as DocumentWatermarkExportModel
+  if (!author) {
+    const plan = await prepareDocumentWatermarkPageAnchors(candidate, { version: 1, rules: [] }, options)
+    assertDocumentWatermarkPreparation(options)
+    return plan.noteBreakProjections?.length ? { ...candidate, officeDocumentNoteBreakProjections: plan.noteBreakProjections } : candidate
+  }
   let sourceBytes = new TextEncoder().encode(JSON.stringify(author)).byteLength * 4
   const tiles: NonNullable<DocumentWatermarkExportModel['officeDocumentWatermarkTiles']> = []
   for (const rule of author.rules) {

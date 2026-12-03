@@ -303,7 +303,7 @@ test('shared partial patches retain nested precedence, migrate undefined legacy 
 test('canonical mapping count clears the old edge weight, diagnoses temporary duplicate roles and allows their repair', () => {
   const chart=chordModel({mapping:{edge:{sourceIndex:0,targetIndex:1,valueIndex:2}}})
   setChartChordSettingsField(chart,'valueIndex',undefined,3)
-  assert.deepEqual(chart.options.mapping.chord,{sourceIndex:0,targetIndex:1});assert.equal(chart.options.mapping.edge,undefined);assert.deepEqual(chart.valueFields,[1])
+  assert.deepEqual(chart.options.mapping.chord,{sourceIndex:0,targetIndex:1,valueIndex:undefined});assert.equal(chart.options.mapping.edge,undefined);assert.deepEqual(chart.valueFields,[1])
   setChartChordSettingsField(chart,'sourceIndex',1,3);assert.ok(chartChordSettingsMappingError(chart,3))
   setChartChordSettingsField(chart,'targetIndex',0,3);assert.equal(chartChordSettingsMappingError(chart,3),undefined)
   const before=structuredClone(chart);assert.throws(()=>setChartChordSettingsField(chart,'valueIndex',3,3),RangeError);assert.deepEqual(chart,before)

@@ -5,7 +5,7 @@ import { FileText, FileUp, Printer, Save, X } from 'lucide-vue-next'
 import { Alert, Button, ConfigProvider, Form, FormItem, Input, Menu, Modal, Splitter, SplitterPanel, Tooltip, Upload, theme } from 'antdv-next';
 import type { MenuItemType } from 'antdv-next'
 import { createPinia, getActivePinia } from 'pinia'
-import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
+import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, useId, watch } from 'vue'
 import type { CSSProperties } from 'vue'
 import { OfficeFontListKey } from '../platform/ribbon/ribbon-fonts'
 import { selectionFontPatch } from '../features/document/model/document-font'
@@ -85,6 +85,7 @@ import WorkbenchRibbon from '../platform/ribbon/WorkbenchRibbon.vue'
 import type { RibbonGroup, RibbonItem, RibbonVariant } from '../platform/ribbon/ribbon-schema'
 import { useWorkbenchDisplay, workbenchVisibility } from '../platform/workbench-display'
 import { WORKBENCH_CONTROL_THEME } from '../platform/workbench-theme'
+import { WorkbenchThemeKey } from '../platform/workbench-theme-colors'
 import { activeOutlineIdForBlock, activeOutlineIdInViewport, buildDocumentOutline, documentOutlineEnabled, documentOutlineParagraphBounds, documentOutlinePlacement, type DocumentOutlineItem } from '../features/document/services/document-outline'
 import { createDocumentRibbon, documentCommandFromRibbon, documentRibbonSelectionHasCode, documentTableContextMenuItems, documentTocContextMenuItems, type DocumentTocContextActionStates } from './document/document-ribbon'
 import { clampDocumentZoom, documentStoryToolbarState, documentToolbarState, type DocumentToolbarState } from './document/document-toolbar-state'
@@ -192,6 +193,10 @@ const liveDocumentApi = computed(() => {
   return api && !api.isDisposed ? api : undefined
 })
 const chartThemes = computed(() => props.chartThemes ?? props.studio?.chartThemes ?? liveDocumentApi.value?.getChartThemeRegistry())
+const inheritedWorkbenchTheme = inject(WorkbenchThemeKey, undefined)
+const workbenchThemeService = computed(() => props.studio?.workbenchTheme ?? liveDocumentApi.value?.workbenchTheme)
+provide(WorkbenchThemeKey, computed(() => workbenchThemeService.value?.currentTheme.value ?? inheritedWorkbenchTheme?.value))
+const componentTheme = computed(() => workbenchThemeService.value?.config.value ?? WORKBENCH_CONTROL_THEME)
 const instanceWatermark = shallowRef<SheetWatermarkModel | null | undefined>()
 watch([() => liveDocumentApi.value, () => liveDocumentApi.value?.instanceWatermarkGeneration], () => {
   instanceWatermark.value = liveDocumentApi.value?.getInstanceWatermark()
@@ -247,7 +252,9 @@ const editingLayout = computed(() => documentLayoutForBlockHost(blockHostInspect
 const editingLayoutSource = computed(() => blockHostInspection.value ? inspectionLayoutSource.value : layoutSource.value)
 const canvasRef = ref<InstanceType<typeof DocumentCanvasViewport> | null>(null)
 const activeTab = ref('home')
-const { token: themeToken } = theme.useToken()
+const { token: inheritedDocumentThemeToken } = theme.useToken()
+const themeToken = computed(() => workbenchThemeService.value
+  ? theme.getDesignToken(componentTheme.value) : inheritedDocumentThemeToken.value)
 const workbenchStyle = computed(() => ({
   '--document-text': themeToken.value.colorText,
   '--document-secondary-text': themeToken.value.colorTextSecondary,
@@ -3793,7 +3800,10 @@ function handleStoryAction(raw: unknown, feedback?: { accepted: boolean }) {
     const patch: SectionHeaderFooterPatch = { ...options, ...(linkToPrevious === undefined ? {} : { storyLinkToPrevious: { [key]: linkToPrevious } }) }
     if (Object.keys(patch).length) {
       const result = applyHeaderFooter(patch, undefined, sectionId)
-      if (result.accepted && result.selectionCurrent && (options.differentFirstPage !== undefined || options.differentOddEven !== undefined)) restoreStoryAfterOptions(location, sectionId, range, result.modelRevision)
+      if (result.accepted && result.selectionCurrent && (options.differentFirstPage !== undefined || options.differentOddEven !== undefined)) {
+        restoreStoryAfterOptions(location, sectionId, range, result.modelRevision)
+        return
+      }
     }
   } else {
     const section = resolveSectionHeaderFooter(source, sectionId)
@@ -3850,6 +3860,7 @@ function handleBlockStoryAction(action: NonNullable<ReturnType<typeof parseHeade
       const result = applyHeaderFooter(patch, undefined, sectionId)
       if (result.accepted && result.selectionCurrent && (options.differentFirstPage !== undefined || options.differentOddEven !== undefined)) {
         restoreStoryAfterOptions(location, sectionId, storySelection.value, result.modelRevision)
+        return
       }
     }
   } else {
@@ -4163,7 +4174,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
 </script>
 
 <template>
-  <ConfigProvider :locale="componentLocale" :direction="officeDirection" :theme="WORKBENCH_CONTROL_THEME">
+  <ConfigProvider :locale="componentLocale" :direction="officeDirection" :theme="componentTheme">
   <section v-bind="$attrs" ref="workbenchRef" class="document-workbench" :class="{ 'focus-mode': isFocusMode }" :style="workbenchStyle" :dir="officeDirection" aria-label="文档工作台" @pointerdown="dismissTableContextMenu" @keydown="onWorkbenchKeydown">
     <header v-if="showHeader && chrome.header && !isFocusMode" class="document-header">
       <FileText class="document-mark" :size="20" />

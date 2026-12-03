@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useId } from 'vue'
 import { Button, ColorPicker, FormItem, InputNumber, Select } from 'antdv-next'
 import type { ChartConfig } from '../chart-engine'
 import { cloneChartDraftConfig, type ChartSettingsField } from '../chart-settings-draft'
@@ -10,6 +11,7 @@ import { applyChartGaugePreset, resetChartGaugeSettings } from '../chart-gauge-s
 
 const props = defineProps<{ config: ChartConfig; seriesFields: ChartSettingsField[]; categories: string[]; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:config': [value: ChartConfig] }>()
+const fieldId = `chart-collections-${useId()}`
 function mutate(action: (config: ChartConfig) => void): void { const config = cloneChartDraftConfig(props.config); action(config); emit('update:config', config) }
 function setPalette(index: number, value: unknown): void { if (typeof value === 'string') mutate(config => { (config.palette ??= [])[index] = value }) }
 function addColor(): void { mutate(config => { (config.palette ??= []).push('#2563eb') }) }
@@ -60,10 +62,10 @@ function removeRole(index: number): void { mutate(config => { config.options?.wa
     <template v-if="config.type === 'waterfall'">
       <FormItem label="累计与合计项目"><Button :disabled="disabled" @click="addRole">设置合计项目</Button></FormItem>
       <div v-for="(role, index) in config.options?.waterfall?.pointRoles ?? []" :key="`role-${index}`" class="chart-collection-row chart-role-row">
-        <FormItem label="系列"><Select :value="role.seriesIndex" :options="seriesFields" aria-label="瀑布图项目系列" :disabled="disabled" @update:value="roleNumber(index, 'seriesIndex', $event)" /></FormItem>
-        <FormItem label="项目"><Select :value="role.dataPointIndex" :options="chartCategorySettingPoints(categories, role.dataPointIndex)" aria-label="瀑布图项目" :disabled="disabled" @update:value="roleNumber(index, 'dataPointIndex', $event)" /></FormItem>
+        <FormItem label="瀑布图项目系列" :html-for="`${fieldId}-series-${index}`"><Select :id="`${fieldId}-series-${index}`" :value="role.seriesIndex" :options="seriesFields" aria-label="瀑布图项目系列" :disabled="disabled" @update:value="roleNumber(index, 'seriesIndex', $event)" /></FormItem>
+        <FormItem label="瀑布图项目" :html-for="`${fieldId}-point-${index}`"><Select :id="`${fieldId}-point-${index}`" :value="role.dataPointIndex" :options="chartCategorySettingPoints(categories, role.dataPointIndex)" aria-label="瀑布图项目" :disabled="disabled" @update:value="roleNumber(index, 'dataPointIndex', $event)" /></FormItem>
         <FormItem label="项目序号"><InputNumber :value="role.dataPointIndex + 1" :min="1" :max="categories.length || undefined" :precision="0" aria-label="瀑布图项目序号" :disabled="disabled || !categories.length" @update:value="rolePointNumber(index, $event)" /></FormItem>
-        <FormItem label="含义"><Select :value="role.role" :options="[{ value: 'change', label: '增减值' }, { value: 'total', label: '合计值' }]" aria-label="瀑布图项目含义" :disabled="disabled" @update:value="roleType(index, $event)" /></FormItem>
+        <FormItem label="瀑布图项目含义" :html-for="`${fieldId}-role-${index}`"><Select :id="`${fieldId}-role-${index}`" :value="role.role" :options="[{ value: 'change', label: '增减值' }, { value: 'total', label: '合计值' }]" aria-label="瀑布图项目含义" :disabled="disabled" @update:value="roleType(index, $event)" /></FormItem>
         <Button danger :disabled="disabled" @click="removeRole(index)">移除设置</Button>
       </div>
     </template>

@@ -62,15 +62,14 @@ export async function loadSheetEmbeddingPreview(studio: OfficeStudio, hostUnitId
   signal.throwIfAborted()
   if (!canViewStoredOfficeEmbedding(studio, hostUnitId)) throw new Error('当前无法查看嵌入宿主。')
   let result: SheetEmbeddingPreview
-  if (anchor.snapshot) {
-    const view = await openStoredOfficeEmbedding(studio, hostUnitId, anchor, signal)
-    result = { unitId: anchor.childId, active: view.active, view, revision: anchor.snapshot.revision, dispose: () => view.dispose() }
-  }
-  else if (anchor.source) {
+  if (anchor.source) {
     // A preview is a reader too. Keep its lease so permission changes, provider
     // removal and host deletion revoke the Canvas even while the unit stays open.
     const lease = await officeEmbedRuntimeFor(studio).acquireView(hostUnitId, anchor.embeddingId, signal)
     result = { unitId: lease.unitId, active: lease.active, studio: studio.authority, dispose: () => lease.dispose() }
+  } else if (anchor.snapshot) {
+    const view = await openStoredOfficeEmbedding(studio, hostUnitId, anchor, signal)
+    result = { unitId: anchor.childId, active: view.active, view, revision: anchor.snapshot.revision, dispose: () => view.dispose() }
   } else {
     const plugin = officeServerPluginForUnit(studio, hostUnitId)
     if (!plugin) throw new Error('请连接宿主文档以加载嵌入预览。')

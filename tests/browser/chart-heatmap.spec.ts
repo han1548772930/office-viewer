@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { applyStatisticalSettings, chooseChartValue, openStatisticalSettings } from './helpers/chart-statistical-settings'
 
 // P21 workbench drafts. No server, browser, screenshot or pixel check has run.
 async function insertHeatmap(page: Page, title: string, configured = false) {
@@ -25,8 +26,9 @@ async function snapshot(page: Page) {
   return page.evaluate(async () => {
     const resources = performance.getEntriesByType('resource')
     const runtime = resources.find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const adapter = resources.find(entry => /\/features\/charts\/echarts-option\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(runtime.name), { chartEChartsOption } = await import(adapter.name)
+    const studio = resources.find(entry => /\/packages\/office-studio\/src\/index\.ts(?:\?|$)/.test(entry.name))!
+    const adapterUrl = new URL('./features/charts/echarts-option.ts', studio.name).href
+    const { officeAPI } = await import(runtime.name), { chartEChartsOption } = await import(adapterUrl)
     const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     const info = chart.getInfo(), layout = await chart.getComputedLayout(), commands = await chart.getComputedRenderCommands()
     const option = chartEChartsOption(workbook.save(), info), legend = option.officeChartPointer.geometry.heatmap.legend
@@ -49,15 +51,13 @@ async function chartPoint(page: Page, title: string, target: 'cell' | 'colorbar'
 }
 
 async function openSettings(page: Page, title: string) {
-  await page.getByRole('button', { name: title, exact: true }).click({ position: { x: 24, y: 18 } })
-  const editor = page.getByRole('dialog', { name: '图表设置' })
+  const editor = await openStatisticalSettings(page, title)
   await expect(editor).toBeVisible()
   return editor
 }
 
 async function choose(page: Page, editor: Locator, label: string, value: string) {
-  await editor.getByLabel(label, { exact: true }).click()
-  await page.locator('.ant-select-dropdown:visible').getByText(value, { exact: true }).last().click()
+  await chooseChartValue(page, editor, label, value)
 }
 
 async function history(page: Page, action: 'undo' | 'redo') {
@@ -166,8 +166,7 @@ test('antd Heatmap range, unit, value labels and colorbar type stay isolated unt
   await expect(all.getByLabel('标签内容', { exact: true })).toHaveCount(0)
   await expect(all.getByLabel('标记形状', { exact: true })).toHaveCount(0)
   expect((await snapshot(page)).contents).toBe(before.contents)
-  await editor.getByRole('button', { name: '应用', exact: true }).click()
-  await expect(editor).toBeHidden()
+  await applyStatisticalSettings(editor)
   await expect.poll(async () => (await snapshot(page)).info.revision).toBe(before.info.revision + 1)
   const applied = await snapshot(page)
   expect(applied.options.heatmap).toMatchObject({ visualMapType: 'piecewise', min: 1, max: 6, unit: ' t ', label: { visible: true, position: 'bottom', format: '0.000' } })
@@ -205,8 +204,7 @@ test('individual range, unit, type and whole-label resets preserve content on ca
   await expect(editor).toBeHidden()
   expect((await snapshot(page)).contents).toBe(before.contents)
   editor = await resetDraft()
-  await editor.getByRole('button', { name: '应用', exact: true }).click()
-  await expect(editor).toBeHidden()
+  await applyStatisticalSettings(editor)
   const reset = await snapshot(page)
   expect(reset.info.revision).toBe(before.info.revision + 1)
   for (const key of ['min', 'max', 'visualMapType', 'unit', 'label']) expect(reset.options.heatmap?.[key]).toBeUndefined()

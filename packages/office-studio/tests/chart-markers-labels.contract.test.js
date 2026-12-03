@@ -14,6 +14,7 @@ import { chartParetoBarControls, chartParetoDataPointControls, chartParetoLineCo
 import { chartLabelControls, chartSeriesControls } from '../src/features/charts/chart-settings-controls.ts'
 import { cloneChartDraftConfig, createChartSettingsDraft } from '../src/features/charts/chart-settings-draft.ts'
 import { chartEChartsOption } from '../src/features/charts/echarts-option.ts'
+import { chartGraphicGeometry as graphics } from './fixtures/chart-graphic-geometry.js'
 
 // P19 implementation/verification drafts only. No runner, browser or build has run.
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7, String(actual) + ' ≈ ' + expected)
@@ -27,7 +28,6 @@ function model(type = 'pareto', options = {}) {
     xAxis: { scaleType: 'linear' }, yAxis: { scaleType: 'linear' }, options }
 }
 const optionFor = (data, chart) => chartEChartsOption(createBlankWorkbook(), chart, {}, { preparedData: data })
-const graphics = elements => elements.flatMap(element => element.type === 'group' ? graphics(element.children ?? []) : [element])
 function area(points) {
   return Math.abs(points.reduce((sum, point, index) => {
     const next = points[(index + 1) % points.length]
@@ -95,6 +95,22 @@ test('hollow marks contain only clipped outlines and consume fallback source alp
       assert.equal(commands.some(command => command.kind === 'polygon' || command.kind === 'rect'), true)
       assert.equal(commands.some(command => command.kind === 'line'), false)
     }
+  }
+})
+
+test.each(['line3D', 'area3D'])('%s renders explicit point markers and independent outlines, then removes every hidden marker', type => {
+  const data = source(), chart = model(type, { allSeriesStyle: { fillOpacity: 1, point: { shape: 'triangle', color: '#ff00aa', size: 7,
+    border: { color: '#00ffff', width: 2 } } } })
+  const marks = commands => commands.filter(command => command.kind === 'polygon' && command.fill === 'rgba(255, 0, 170, 1)')
+  const outlines = commands => commands.filter(command => command.kind === 'line' && command.color === 'rgba(0, 255, 255, 1)')
+  const before = structuredClone(chart), visible = drawChartData(data, chart)
+  assert.equal(marks(visible).length, 2); assert.equal(outlines(visible).length, 6)
+  assert.ok(outlines(visible).every(command => command.width === 2)); assert.deepEqual(chart, before)
+  for (const patch of [{ visible: false }, { size: 0 }, { shape: 'none' }]) {
+    chart.options.allSeriesStyle.point = { ...before.options.allSeriesStyle.point, ...patch }
+    const hidden = drawChartData(data, chart)
+    assert.deepEqual(marks(hidden), []); assert.deepEqual(outlines(hidden), [])
+    assert.ok(hidden.some(command => command.kind === 'polygon' || command.kind === 'line'))
   }
 })
 

@@ -3,6 +3,7 @@ import { createPivotTable, setPivotField, setPivotOptions } from '../../src/feat
 import { createChartDefinition } from '../../src/features/charts/chart-engine.ts'
 import { initializeWorkbookDrawingStates } from '../../src/features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
 import { sheetDrawingRefAffectedRanges } from '../../src/features/sheet-drawings/sheet-drawing-host.ts'
+import { preparePivotFixtureReports } from './prepare-pivot-fixture.js'
 
 // Real sparse cells and real report/chart models. This deferred fixture has not been executed.
 export const pivotChartUIIds = Object.freeze({ unit: 'pivot-chart-ui-book', source: 'data', host: 'reports', other: 'dashboard',
@@ -64,6 +65,7 @@ export function pivotChartUIWorkbook({ id = pivotChartUIIds.unit, existing = tru
   }
   if (hiddenSource) protect(source, 'ui-hidden-source', [{ ...pivotChartUIRange }], true)
   if (primary && (hiddenOutput || protectedOutput)) protect(reports, 'ui-output-rule', [structuredClone(primary.outputRange)], hiddenOutput)
+  preparePivotFixtureReports(workbook)
   initializeWorkbookDrawingStates(workbook)
   if (existing && protectedChart) protect(reports, 'ui-chart-rule', sheetDrawingRefAffectedRanges(workbook, ids.host, [{ kind: 'chart', id: ids.owned }]), false)
   return workbook

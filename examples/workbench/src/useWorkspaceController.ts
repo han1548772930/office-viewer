@@ -5,7 +5,6 @@ import {
   downloadOfficeBytes,
   OFFICE_EXPORT_COMMANDS,
   officeDownloadName,
-  toExcelWorkbookView,
   useEditorStore,
   type DocumentModel,
   type ExcelWorkbookView,
@@ -16,6 +15,7 @@ import {
 import { studio, officeAPI } from './runtime'
 import { createWorkspaceFileOperations, workspaceFileNameError, type ExportTask, type FileAction, type FileSnapshot, type NoticeType, type WorkspaceKind } from './workspace-file-operations'
 import { createWorkspaceHistoryOperations } from './workspace-history-operations'
+import { createWorkspaceUnitKey } from './workspace-unit-key'
 
 export function useWorkspaceController() {
   const editor = useEditorStore(studio.pinia)
@@ -31,7 +31,11 @@ export function useWorkspaceController() {
 
   const activeModel = computed(() => editor.state.activeKind === 'workbook' ? editor.state.workbook : editor.state.document)
   const activeFileName = computed(() => activeModel.value.name)
-  const excelView = computed(() => toExcelWorkbookView(editor.state.workbook))
+  const unitKey = createWorkspaceUnitKey()
+  const workbookKey = computed(() => {
+    const id = editor.state.workbook.id
+    return unitKey('workbook', id, id ? editor.history.units[id] : undefined)
+  })
   let documentFacade: ReturnType<typeof officeAPI.getDocument> | undefined
   let documentFacadeId: string | undefined
   let documentFacadeOwner: object | undefined
@@ -240,7 +244,7 @@ export function useWorkspaceController() {
   })
 
   return {
-    editor, studio, notice, activeFileName, excelView, documentApi, modified,
+    editor, studio, notice, activeFileName, workbookKey, documentApi, modified,
     exportTask, diagnosticsOpen, renameOpen, renameValue, renameError, pendingNewKind,
     files, showNotice, undoContent, redoContent, cancelImport, switchWorkspace, requestNew, createNew,
     requestRename, renameFile, onExcelChange, onDocumentChange, saveWorkbook,

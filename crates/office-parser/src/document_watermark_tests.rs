@@ -8,6 +8,8 @@ use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 #[path = "document_watermark_page_flow_tests.rs"]
 mod page_flow_tests;
+#[path = "document_watermark_package_proof_tests.rs"]
+mod package_proof_tests;
 
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
 fn watermark() -> Value { json!({ "version": 1, "type": "text", "config": { "text": { "content": "作者中文😀", "fontSize": 18, "color": "#aaaaaa", "bold": false, "italic": false,
@@ -51,10 +53,35 @@ fn native_doc_headers_have_real_anchored_tiles_and_restore_author_without_duplic
     assert!(!part(&sanitized, "word/header1.xml").contains("<w:drawing"));
     assert!(!part(&sanitized, "word/_rels/header1.xml.rels").contains("rIdOfficeWatermark"));
     let document = chart_xml::parse(&part(&sanitized, "word/document.xml")).unwrap();
-    assert_eq!(document.descendants("headerReference").into_iter().filter(|node| node.namespace.as_deref() == Some(contract::WORD_NS)).count(), 6);
+    let mut original = model(json!({ "kind": "document" }));
+    original.as_object_mut().unwrap().remove("watermark");
+    original.as_object_mut().unwrap().remove("officeDocumentWatermarkTiles");
+    let original_document = chart_xml::parse(&part(&export(&original), "word/document.xml")).unwrap();
+    assert_eq!(contract::native_signature(&document), contract::native_signature(&original_document));
+    assert_eq!(document.descendants("headerReference").into_iter().filter(|node| node.namespace.as_deref() == Some(contract::WORD_NS)).count(), 3);
     let reopened = reopen(&bytes); assert_eq!(reopened["documentWatermark"]["author"]["rules"][0]["id"], "author");
     assert!(reopened["customXmlParts"].as_array().is_none_or(|parts| !parts.iter().any(|part| part["partName"] == contract::PART_NAME)));
     assert!(!reopened["blocks"].to_string().contains("Office Studio Author Watermark"));
+}
+#[test]
+fn dedicated_projection_runs_allow_only_namespaces_and_ignorable_declarations() {
+    let namespaces = format!(
+        "xmlns:w=\"{}\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ext=\"urn:office-test\"",
+        contract::WORD_NS,
+    );
+    for (attributes, expected) in [
+        ("", true),
+        ("mc:Ignorable=\"ext\"", true),
+        ("w:rsidR=\"12345678\"", false),
+        ("ext:author=\"retained\"", false),
+        ("mc:MustUnderstand=\"ext\"", false),
+        ("mc:Ignorable=\"ext\" w:rsidR=\"12345678\"", false),
+    ] {
+        let source = format!("<w:r {namespaces} {attributes}/>");
+        let native = chart_xml::parse(&source).expect("projection run XML should parse");
+        assert_eq!(super::dedicated_projection_run_attributes(&native), expected,
+            "author or processing attributes must retain their original run: {attributes}");
+    }
 }
 #[test]
 fn current_native_drawing_or_media_changes_and_deletion_override_the_whole_stale_author_rule() {

@@ -4,9 +4,9 @@ import { normalizeOfficeOleResource } from '../../domain/office-ole-attachment'
 import { cloneModel } from '../../domain/serialization'
 import type { DocumentModel, WorkbookModel } from '../../domain/model'
 import { readOfficeOleResource, writeOfficeOleResource } from './office-ole-resource'
-import { officeEmbedStoredAnchor, setOfficeEmbedStoredAnchor } from '../embedding/office-embed-storage'
+import { officeEmbeddedSnapshotModel, officeEmbedStoredAnchor, setOfficeEmbedStoredAnchor, writeOfficeEmbeddedSnapshotModel } from '../embedding/office-embed-storage'
 import { readOfficeEmbedResource } from '../embedding/office-embed-model'
-import { officeOleCarriers } from './office-ole-carriers'
+import { officeOleNativeMetadata } from './office-ole-carriers'
 import { collectOfficeOleNativeFiles, restoreOfficeOleNativeBytes } from './office-ole-native'
 
 export interface OfficeOleAttachmentIo {
@@ -76,16 +76,23 @@ export async function visitOfficeOleModels(model: WorkbookModel | DocumentModel,
   let depth = 0
   const prepare = async (current: WorkbookModel | DocumentModel): Promise<void> => {
     signal?.throwIfAborted()
-    if (++depth > 32 || !current.id || path.has(current.id)) throw new OfficeOleError('OLE_MODEL_CYCLE', '附件快照包含循环或超过嵌套预算。')
-    path.add(current.id)
+    if (++depth > 32 || current.id && path.has(current.id)) throw new OfficeOleError('OLE_MODEL_CYCLE', '附件快照包含循环或超过嵌套预算。')
+    if (current.id) path.add(current.id)
     await visit(current)
     for (const descriptor of Object.values(readOfficeEmbedResource(current).embeds)) {
       const anchor = officeEmbedStoredAnchor(current, descriptor)
       if (!anchor) continue
-      for (const field of ['snapshot', 'originalSnapshot'] as const) if (anchor[field]) await prepare(anchor[field]!.model)
+      for (const field of ['snapshot', 'originalSnapshot'] as const) {
+        const snapshot = anchor[field]
+        if (!snapshot) continue
+        const child = officeEmbeddedSnapshotModel(snapshot)
+        await prepare(child)
+        writeOfficeEmbeddedSnapshotModel(snapshot, child)
+      }
       setOfficeEmbedStoredAnchor(current, descriptor, anchor)
     }
-    path.delete(current.id); depth--
+    if (current.id) path.delete(current.id)
+    depth--
   }
   await prepare(model)
 }
@@ -105,7 +112,7 @@ export async function prepareOfficeOleModel<T extends WorkbookModel | DocumentMo
   }
   await visitOfficeOleModels(candidate, async current => {
     const resource = readOfficeOleResource(current)
-    for (const carrier of officeOleCarriers(current)) collectOfficeOleNativeFiles(carrier.metadata, resource.files, mode === 'unit')
+    for (const metadata of officeOleNativeMetadata(current)) collectOfficeOleNativeFiles(metadata, resource.files, mode === 'unit')
     if (Object.keys(resource.files).length) {
       const prepared = await prepareOfficeOleResource(resource, mode, sharedIo, targetUnitId, signal)
       writeOfficeOleResource(current, prepared)

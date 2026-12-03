@@ -28,6 +28,7 @@ const query = new URLSearchParams(location.search), copy = value => value === un
 const ids = { parent: 'embedding-parent', sheet: 'host-sheet', book: 'child-book', first: 'child-first', active: 'child-active',
   doc: 'child-doc', shape: 'embedded-shape', embed: 'embedding-source' }
 const slot = shallowRef(), modelView = ref(), active = ref(true), dark = ref(false), workbench = ref(), display = ref({ chrome: 'full', zoom: 100 })
+watch([dark, slot], ([isDark, studio]) => studio?.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
 const model = () => slot.value.getWorkbookModel(ids.parent), api = () => FOffice.newAPI(slot.value)
 const notices = [], providerStats = { calls: 0, aborted: 0 }, paintEvents = [], retired = []
 const viewIds = new WeakMap(); let nextViewId = 1

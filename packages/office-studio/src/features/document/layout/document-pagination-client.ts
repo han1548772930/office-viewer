@@ -27,8 +27,10 @@ export class DocumentPaginationClient {
   private lastBatch = 0
   private readonly deadline: number
   private readonly maximumBytes: number
-  constructor(private readonly options: DocumentTextPreparationOptions, createWorker: () => Worker = () =>
+  private readonly options: DocumentTextPreparationOptions
+  constructor(options: DocumentTextPreparationOptions, createWorker: () => Worker = () =>
     new Worker(new URL('./document-pagination.worker.ts', import.meta.url), { type: 'module' })) {
+    this.options = options
     this.deadline = options.deadline ?? performance.now() + 120_000
     this.maximumBytes = options.maximumPaginationBytes ?? DOCUMENT_PAGINATION_MAX_BYTES
     if (!Number.isFinite(this.deadline) || !Number.isSafeInteger(this.maximumBytes) || this.maximumBytes <= 0 || this.maximumBytes > DOCUMENT_PAGINATION_MAX_BYTES)
@@ -128,7 +130,10 @@ export class DocumentPaginationClient {
   async begin(model: DocumentModel, measurer: LayoutMeasurer): Promise<void> {
     try {
       this.checkCurrent()
-      const captured = await captureDocumentGraph(model, { maximumBytes: Math.floor(this.maximumBytes / 2), checkCurrent: this.checkCurrent, unwrap: toRaw })
+      // A standalone editor may have no persisted ID. Its worker snapshot uses
+      // the current compute identity while the author graph stays unchanged.
+      const snapshot = model.id === undefined ? { ...model, id: this.options.documentId } : model
+      const captured = await captureDocumentGraph(snapshot, { maximumBytes: Math.floor(this.maximumBytes / 2), checkCurrent: this.checkCurrent, unwrap: toRaw })
       const capabilities: DocumentPaginationInput['kind'][] = ['measure']
       for (const kind of ['font', 'bidi', 'shape', 'nativeShape', 'math'] as const) if (measurer[kind]) capabilities.push(kind)
       await this.request({ ...this.context(), type: 'begin', model: captured.value, maximumBytes: this.maximumBytes, capabilities, input: captured.metrics }, captured.buffers)

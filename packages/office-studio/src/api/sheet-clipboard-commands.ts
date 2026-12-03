@@ -208,7 +208,7 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
         embeddedCapture = captureOfficeEmbedSnapshot(api, current, 'copy', ids)
         for (const entry of clipboard.embeddings ?? []) {
           const anchor = entry.descriptor && officeEmbedStoredAnchor(embeddedCapture.model, entry.descriptor)
-          if (anchor) entry.shape.metadata[OFFICE_EMBEDDED_SHEET_DRAWING] = cloneModel(anchor)
+          if (anchor) (entry.shape.metadata ??= {})[OFFICE_EMBEDDED_SHEET_DRAWING] = cloneModel(anchor)
         }
         assertCurrent(); serializationChanged = true
       }

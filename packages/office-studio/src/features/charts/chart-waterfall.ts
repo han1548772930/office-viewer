@@ -81,7 +81,8 @@ function* chartWaterfallInitializationSteps(chart: Pick<ChartModel, 'type' | 'op
 
 /** Runtime defaults: omission/false hides it; true and an object enable
  * a neutral 1px dashed connector with full opacity. */
-export function chartWaterfallConnector(chart: Pick<ChartModel, 'options'>, themeColor = '#8C8C8C'): Required<ChartWaterfallConnectorOptions> | undefined {
+export function chartWaterfallConnector(chart: Pick<ChartModel, 'options'>, themeColor = '#8C8C8C'):
+  (ChartWaterfallConnectorOptions & Required<Pick<ChartWaterfallConnectorOptions, 'color' | 'width' | 'opacity' | 'dashType'>>) | undefined {
   const authored = chart.options?.waterfall?.connector
   if (authored === undefined || authored === false) return undefined
   return { color: themeColor, width: 1, opacity: 1, dashType: 'dashed', ...(authored === true ? {} : definedChartStyleFields(authored)) }

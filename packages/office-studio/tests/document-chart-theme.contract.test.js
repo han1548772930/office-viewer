@@ -15,6 +15,7 @@ import { DocumentChartRenderOwner } from '../src/features/document/charts/docume
 import { projectChartRecords } from '../src/features/charts/chart-record-projection.ts'
 
 const copy = value => structuredClone(value)
+const copyHistory = value => ({ ...value, undo: value.undo.map(entry => ({ ...entry })), redo: value.redo.map(entry => ({ ...entry })) })
 function definition(background = '#172554', primary = '#f97316') {
   return { version: 1, themeName: 'night', theme: { backgroundColor: background, color: [primary], visualMapColor: [primary],
     titleColor: '#f8fafc', subtitleColor: '#cbd5e1', textColorShow: true, textColor: '#e2e8f0', markTextColor: '#ffffff',
@@ -83,12 +84,12 @@ test('multiple drawings of one logical chart receive the same theme change and r
 test('Canvas commands use runtime defaults while explicit author colors and save data remain authoritative', () => {
   const { chart } = fixture(), before = copy(chart), registry = themes()
   const commands = drawDocumentChart(chart, {}, registry)
-  assert.equal(commands[0].fill, '#172554')
-  assert.ok(commands.some(command => command.fill === '#f97316'))
+  assert.equal(commands[0].fill, 'rgba(23, 37, 84, 1)')
+  assert.ok(commands.some(command => command.fill === 'rgba(249, 115, 22, 1)'))
   const explicit = { ...chart, palette: ['#16a34a'], options: { appearance: { background: '#fef3c7' } } }
   const authored = drawDocumentChart(explicit, {}, registry)
-  assert.equal(authored[0].fill, '#fef3c7'); assert.ok(authored.some(command => command.fill === '#16a34a'))
-  assert.equal(drawDocumentChart(chart)[0].fill, '#ffffff'); assert.deepEqual(chart, before)
+  assert.equal(authored[0].fill, 'rgba(254, 243, 199, 1)'); assert.ok(authored.some(command => command.fill === 'rgba(22, 163, 74, 1)'))
+  assert.equal(drawDocumentChart(chart)[0].fill, 'rgba(255, 255, 255, 1)'); assert.deepEqual(chart, before)
 })
 
 test('owner preparation aborts old theme work and rebuilds for re-registration and runtime replacement', async () => {
@@ -109,11 +110,11 @@ test('owner preparation aborts old theme work and rebuilds for re-registration a
   jobs[0].resolve(prepared(jobs[0].chart)); await secondStarted
   assert.equal(published, 0)
   jobs[1].resolve(prepared(jobs[1].chart)); await owner.ready()
-  assert.equal(owner.sources().get(chart.id)[0].fill, '#312e81'); assert.equal(published, 1)
+  assert.equal(owner.sources().get(chart.id)[0].fill, 'rgba(49, 46, 129, 1)'); assert.equal(published, 1)
   owner.sync(model, [chart], undefined, replacement)
   assert.equal(owner.sources().size, 0)
   jobs[2].resolve(prepared(jobs[2].chart)); await owner.ready()
-  assert.equal(owner.sources().get(chart.id)[0].fill, '#fef3c7'); assert.equal(published, 2)
+  assert.equal(owner.sources().get(chart.id)[0].fill, 'rgba(254, 243, 199, 1)'); assert.equal(published, 2)
   assert.deepEqual(chart, before)
 })
 
@@ -127,7 +128,7 @@ test('an owner refuses cached or in-flight scenes after an unsynchronized theme 
   assert.equal(owner.sources().size, 0)
   await assert.rejects(owner.ready(), /主题已变化/)
   owner.sync(model, [chart], undefined, registry); await owner.ready()
-  assert.equal(owner.sources().get(chart.id)[0].fill, '#312e81')
+  assert.equal(owner.sources().get(chart.id)[0].fill, 'rgba(49, 46, 129, 1)')
 })
 
 test('public chart author, builder, content history and reopened snapshots retain themes while registration stays runtime-local', async () => {
@@ -138,16 +139,16 @@ test('public chart author, builder, content history and reopened snapshots retai
   const info = document.newChart('column').setSource([['Region', 'Sales'], ['North', 10]]).setTheme('night').build()
   const chart = await document.insertChart(info)
   assert.ok(chart); assert.equal(chart.getTheme(), 'night'); assert.equal(chart.getInfo().config.theme, 'night')
-  assert.equal(chart.toBuilder().build().config.theme, 'night'); assert.equal(chart.getRenderCommands()[0].fill, '#172554')
-  const revision = document.getModelRevision(), history = copy(studio.editor.history.units[document.id])
+  assert.equal(chart.toBuilder().build().config.theme, 'night'); assert.equal(chart.getRenderCommands()[0].fill, 'rgba(23, 37, 84, 1)')
+  const revision = document.getModelRevision(), history = copyHistory(studio.editor.history.units[document.id])
   api.registerTheme('night', definition('#312e81', '#a855f7'))
-  assert.equal(chart.getRenderCommands()[0].fill, '#312e81')
+  assert.equal(chart.getRenderCommands()[0].fill, 'rgba(49, 46, 129, 1)')
   assert.equal(document.getModelRevision(), revision); assert.deepEqual(studio.editor.history.units[document.id], history)
   await chart.setTheme('paper'); assert.equal(chart.getTheme(), 'paper')
   document.undo(); assert.equal(chart.getTheme(), 'night'); document.redo(); assert.equal(chart.getTheme(), 'paper')
   const snapshot = document.getSnapshot(), peer = new OfficeStudio(), peerApi = FOffice.newAPI(peer)
   onTestFinished(() => peer.dispose())
   const reopened = peerApi.createDocument(snapshot), saved = reopened.getCharts()[0]
-  assert.equal(saved.getTheme(), 'paper'); assert.equal(saved.getRenderCommands()[0].fill, '#ffffff')
+  assert.equal(saved.getTheme(), 'paper'); assert.equal(saved.getRenderCommands()[0].fill, 'rgba(255, 255, 255, 1)')
   await saved.update({ theme: undefined }); assert.equal(saved.getTheme(), undefined)
 })

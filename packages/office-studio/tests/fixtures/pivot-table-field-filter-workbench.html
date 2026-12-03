@@ -10,15 +10,18 @@ import { WorkbenchDisplayKey } from '/packages/office-studio/src/platform/workbe
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
 import { pivotChartFieldButtonsIds as ids, pivotChartFieldButtonsWorkbook } from './pivot-chart-field-buttons-fixture.js'
 import { pivotValuesUiWorkbook } from './pivot-values-ui-fixture.js'
+import { gatePivotPanelRead, gatePivotStudioCommands } from './pivot-panel-browser-gates.js'
 
 // Production Ribbon -> ExcelWorkbench -> PivotTablePanel; no duplicate hand-mounted panel.
-// Reuses the real sparse source, table/chart builders and typed/grouped fixture. All gates call original APIs.
+// Reuses the real sparse source and typed/grouped models. Gates resume the real owner or command.
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })
+watch([dark, slot], ([isDark, studio]) => studio?.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
 const commands = [], notices = [], pendingMembers = [], pendingEdits = []
-const editMethods = { manual: 'setLabelManualFilter', date: 'setDateFilter', label: 'setLabelConditionFilter', sort: 'setLabelSort',
-  clearSort: 'clearLabelSort', clear: 'clearFilters', value: 'setValueFilter', numberGroup: 'setNumberGroup', dateGroup: 'setDateGroupType', manualGroup: 'setManualGroups', values: 'updateValuePosition' }
-const originalMembers = FPivotTable.prototype.getFieldItems, originalEdits = Object.fromEntries(Object.entries(editMethods).map(([kind, method]) => [kind, FPivotTable.prototype[method]]))
-let app, stopView, pivotId = ids.primary
+const editCommands = { 'sheet.command.set-pivot-date-filter': 'date', 'sheet.command.set-pivot-label-condition-filter': 'label',
+  'sheet.command.set-pivot-value-filter': 'value', 'sheet.command.set-pivot-number-group': 'numberGroup',
+  'sheet.command.set-pivot-date-group-type': 'dateGroup', 'sheet.command.set-pivot-manual-groups': 'manualGroup',
+  'sheet.command.set-pivot-values-position': 'values' }
+let app, stopView, pivotId = ids.primary, restoreMembers, restoreEditsGate
 const json = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 const studio = () => slot.value, book = () => FOffice.newAPI(studio()).getActiveWorkbook(), model = () => studio().getWorkbookModel(book().getId())
 const pivot = (id = pivotId) => book().getPivotTables().find(value => value.getPivotTableId() === id)
@@ -33,8 +36,8 @@ function state() {
     history: { undo: history?.undo.length ?? 0, redo: history?.redo.length ?? 0, dirty: studio().editor.history.isDirty(value.id) },
     commands: json(commands), notices: json(notices) }
 }
-function restoreEdits() { for (const [kind, method] of Object.entries(editMethods)) FPivotTable.prototype[method] = originalEdits[kind] }
-function restoreMethods() { FPivotTable.prototype.getFieldItems = originalMembers; restoreEdits() }
+function restoreEdits() { restoreEditsGate?.(); restoreEditsGate = undefined }
+function restoreMethods() { restoreMembers?.(); restoreMembers = undefined; restoreEdits() }
 async function release() {
   restoreMethods(); pendingMembers.splice(0).forEach(gate => gate.resolve()); pendingEdits.splice(0).forEach(gate => gate.resolve())
   app?.unmount(); app = undefined; stopView?.(); stopView = undefined; slot.value?.dispose(); slot.value = undefined; await settled()
@@ -76,15 +79,16 @@ window.pivotTableFieldFilterFixture = { ids, mount, state,
   async appearance(value, layout = 'classic') { dark.value = value; variant.value = layout; await settled(); return state() },
   async undo() { book().undo(); await settled(); return state() }, async redo() { book().redo(); await settled(); return state() },
   async reopen() { return mount({ model: json(book().save()), currentUserId: studio().currentUserId, dark: dark.value, variant: variant.value, pivotId }) },
-  delayMembers() {
-    FPivotTable.prototype.getFieldItems = async function(...args) { await new Promise(resolve => pendingMembers.push({ pivotId: this.getPivotTableId(), fieldId: args[0], resolve })); return originalMembers.apply(this, args) }
-  },
+  delayMembers() { restoreMembers?.(); restoreMembers = gatePivotPanelRead('getFieldItems', pendingMembers, 'members') },
   pendingMembers() { return pendingMembers.map(({ pivotId, fieldId }) => ({ pivotId, fieldId })) },
-  async releaseMember(index = 0, restore = true) { if (restore) FPivotTable.prototype.getFieldItems = originalMembers; pendingMembers.splice(index, 1)[0]?.resolve(); await settled(); return state() },
+  async releaseMember(index = 0, restore = true) { if (restore) { restoreMembers?.(); restoreMembers = undefined }; pendingMembers.splice(index, 1)[0]?.resolve(); await settled(); return state() },
   delayEdits(kinds = ['manual', 'date', 'label', 'sort', 'clearSort', 'clear']) {
-    for (const kind of kinds) FPivotTable.prototype[editMethods[kind]] = async function(...args) {
-      await new Promise(resolve => pendingEdits.push({ kind, pivotId: this.getPivotTableId(), fieldId: args[0], resolve })); return originalEdits[kind].apply(this, args)
-    }
+    restoreEdits()
+    restoreEditsGate = gatePivotStudioCommands(studio(), (id, input) => {
+      const kind = id === 'sheet.command.set-pivot-filter' ? input.clearAllFilters ? 'clear' : 'manual'
+        : id === 'sheet.command.set-pivot-label-sort' ? input.direction === null ? 'clearSort' : 'sort' : editCommands[id]
+      return kinds.includes(kind) ? kind : undefined
+    }, pendingEdits)
   },
   pendingEdits() { return pendingEdits.map(({ kind, pivotId, fieldId }) => ({ kind, pivotId, fieldId })) },
   async releaseEdit(index = 0, restore = true) { if (restore) restoreEdits(); pendingEdits.splice(index, 1)[0]?.resolve(); await settled(); return state() },

@@ -16,6 +16,7 @@ import { sheetSystemClipboard } from '/packages/office-studio/src/components/spr
 import { WorkbenchDisplayKey } from '/packages/office-studio/src/platform/workbench-display'
 import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
+import { chartGraphicGeometry } from './chart-graphic-geometry.js'
 
 // Observers retain real Canvas/clipboard/download behavior. They only delay
 // completion in lifecycle scenarios and record the encoded bitmap for comparison.
@@ -84,6 +85,7 @@ function seed({ readonly = false, primary = false, empty = false, multiSeries = 
   return model
 }
 function bind(value) {
+  if (value.workbenchTheme.darkMode.value !== dark.value) value.toggleDarkMode(dark.value)
   stopView?.(); studioSlot.value = value; view.value = toExcelWorkbookView(value.editor.workbook.model)
   stopView = watch(() => studioSlot.value?.editor.workbook.model, model => { if (model) view.value = toExcelWorkbookView(model) }, { flush: 'sync' })
   value.events.addEvent('CommandExecuted', event => commands.push({ id: event.id, params: json(event.params ?? {}) }))
@@ -165,7 +167,8 @@ window.chartObjectFixture = { mount, state, encoding: () => encodings.at(-1),
     const series = Array.isArray(option.series) ? option.series : option.series ? [option.series] : []
     return { series: series.map(item => ({ type: item.type, name: item.name, smooth: item.smooth, step: item.step,
       connectNulls: item.connectNulls, stack: item.stack, yAxisIndex: item.yAxisIndex, data: json(item.data ?? []) })),
-      graphicCount: option.graphic?.elements?.length ?? 0, key: option.officeChartKey }
+      graphicCount: option.graphic?.elements?.length ?? 0,
+      graphicElements: json(chartGraphicGeometry(option.graphic?.elements ?? [])), key: option.officeChartKey }
   },
   async scene(id = 'native-object') { return json(await book().getActiveSheet().getChartById(id).getComputedRenderCommands()) },
   async data(id = 'native-object') { return json(await book().getActiveSheet().getChartById(id).getComputedData()) },
@@ -180,7 +183,7 @@ window.chartObjectFixture = { mount, state, encoding: () => encodings.at(-1),
   async invalidValues(value, id = 'native-object') { const chart = book().getActiveSheet().getChartById(id)
     await (value === undefined ? chart.resetInvalidValueStrategy() : chart.setInvalidValueStrategy(value)); await settled(); return state() },
   async switchSheet(id) { book().setActiveSheet(id); await settled(); return state() },
-  async appearance(value, layout = 'classic') { dark.value = value; variant.value = layout; await settled(); return state() },
+  async appearance(value, layout = 'classic') { dark.value = value; if (studio().workbenchTheme.darkMode.value !== value) studio().toggleDarkMode(value); variant.value = layout; await settled(); return state() },
   async undo() { book().undo(); await settled(); return state() }, async redo() { book().redo(); await settled(); return state() },
   async reopen() {
     const saved = json(book().save()), old = studio(); bind(new OfficeStudio({ workbook: saved })); old.dispose()

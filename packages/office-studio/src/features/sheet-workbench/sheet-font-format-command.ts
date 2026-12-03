@@ -7,7 +7,7 @@ import { sheetColorHex, type SheetColorField } from './sheet-colors.ts'
 import { setSheetCellRichTextFont, sheetCellFontValues } from './sheet-cell-rich-text-style.ts'
 import { adoptSheetCellStyleEdits, clearSheetCellStyleProperties, resolveSheetCellStyle, setSheetCellStyleProperties,
   sheetInheritedCellStyle, composeSheetCellStyles, hasInheritedSheetStyle, type SheetStyleContext } from './sheet-style-inheritance.ts'
-import { drainSheetRangePlan } from './sheet-range-execution.ts'
+import { assertSheetRangeWork, drainSheetRangePlan } from './sheet-range-execution.ts'
 import { sheetFormatRangePositions } from './sheet-format-range-positions.ts'
 import type { SheetRangeAsyncCommandInput } from './sheet-range-async-input.ts'
 import { sheetFontScript } from './sheet-font-script.ts'
@@ -216,6 +216,10 @@ export function applySheetFontFormatCommand(sheet: SpreadsheetSheet, ranges: rea
 export function* iterateSheetFontFormatCommand(sheet: SpreadsheetSheet, ranges: readonly CellRange[], action: SheetFontFormatAction, userId = 'local-user', filteredRows = sheet.autoFilter?.filteredRows ?? [], primary?: SheetFontPrimaryPosition, styleContext: SheetStyleContext = {}): Generator<number, boolean> {
   if (!ranges.length) return false
   assertEditable(sheet, ranges, userId)
+  const reset = 'value' in action && action.value === null
+  const work = reset ? Object.keys(sheet.cells).length
+    : ranges.reduce((count, range) => count + (range.endRow - range.startRow + 1) * (range.endCol - range.startCol + 1), 0)
+  assertSheetRangeWork(work, 100_000, '字体范围超出当前同步预算，请使用异步字体命令。')
   const filtered = new Set(filteredRows)
   let processed = 0
   if (action.kind === 'family' || action.kind === 'size' || action.kind === 'size-step' || action.kind === 'script' || action.kind === 'script-toggle') {
@@ -328,7 +332,7 @@ export function applySheetViewFontFormatCommand(sheet: ExcelSheetView, ranges: r
     mergedRanges: [], columnWidths: {}, rowHeights: {}, frozenRows: 0, frozenCols: 0, showGridlines: sheet.showGridlines !== false,
     defaultStyle: sheet.defaultStyle, rowStyles: sheet.rowStyles, columnStyles: sheet.columnStyles,
     rowStyleSpans: sheet.rowStyleSpans, columnStyleSpans: sheet.columnStyleSpans, rowStylePriority: sheet.rowStylePriority,
-    rangeProtectionRules: sheet.rangeProtectionRules, worksheetProtection: sheet.worksheetProtection }
+    rangeProtectionRules: sheet.rangeProtectionRules, worksheetProtection: sheet.worksheetProtection ?? undefined }
   const context: SheetStyleContext = { defaultStyle: sheet.workbookDefaultStyle, styles: sheet.styles }
   const signature = (cell: SpreadsheetCell) => JSON.stringify({ font: cell.style.font, fill: cell.style.fill, authored: cell.authoredStyle,
     reference: cell.authoredStyleReference, cleared: cell.clearedStyleProperties, rich: cell.richText })

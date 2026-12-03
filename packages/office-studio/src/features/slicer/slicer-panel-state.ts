@@ -193,7 +193,7 @@ export async function insertPanelSlicer(host: SlicerPanelHost, target: SlicerPan
     || context.expectedRevision !== undefined && context.expectedRevision !== owner.revision) throw new SlicerPanelError('STALE_PANEL_HOST', '切片器插入会话已更改。')
   const commandContext = { ...owner.context(), ...context }
   const model = owner.getWorkbook(), slicerId = randomId(input.type)
-  const current = () => owner.current() && (session?.current() ?? true)
+  const current = () => session?.current() ?? true
   const reference = pivot.kind === 'table' ? { subUnitId: pivot.sheetId, tableId: pivot.id }
     : pivot.kind === 'ownedPivotChart' ? { unitId: target.workbookId, subUnitId: pivot.sheetId, pivotChartId: pivot.id }
       : { unitId: target.workbookId, subUnitId: pivot.sheetId, pivotTableId: pivot.id }

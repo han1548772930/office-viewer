@@ -186,6 +186,7 @@ export function hydrateDocumentTocsFromNativeFields(model: DocumentModel): Docum
       if (!native) { report.retained.push({ fieldId: outer.field.id, tocId: existingId, blockIds: blocks.map(block => block.id) }); continue }
     }
     const parsed = nativeOptions(outer.field.instruction ?? ''), resolve = headingTargets(model, parsed.options), tocId = existingId ?? outer.field.id
+    const currentSourceIds = new Set(collectDocumentTocSourceHeadings(model, parsed.options).map(heading => heading.id))
     const pages = ranges.filter(range => range.field.field.toUpperCase() === 'PAGEREF' && record(range.field.metadata?.source).nestedInInstruction !== true
       && range.absoluteStart >= outer.absoluteStart && range.absoluteEnd <= outer.absoluteEnd)
     let fullReason = parsed.reason, pageReason: string | undefined
@@ -207,12 +208,21 @@ export function hydrateDocumentTocsFromNativeFields(model: DocumentModel): Docum
       let rowPageReason: string | undefined
       for (const item of localPages.filter(range => !documentFieldLocked(range.field))) {
         if (item.endParagraph.block.id !== block.id) rowPageReason ??= '原生目录的跨段 PAGEREF 结果不能按单行更新。'
-        else rowPageReason ??= pageReference(item).reason ?? (!pageHeadingIds[item.field.id] ? '原生目录的 PAGEREF 尚未关联到唯一的正文来源书签。' : undefined)
+        else rowPageReason ??= pageReference(item).reason ?? (!pageHeadingIds[item.field.id] ? '原生目录的 PAGEREF 尚未关联到唯一的正文来源书签（段首标题书签或显式 TC 位置）。' : undefined)
       }
       pageReason ??= rowPageReason
-      // A full update uses current source selectors. A removed source entry may
-      // legitimately no longer resolve through its old bookmark.
-      fullReason ??= reference?.reason
+      // Only a previously resolved source that has left the current selector
+      // proves an obsolete entry. Matching result text cannot prove a missing,
+      // duplicate or non-start bookmark on the first native hydration.
+      const previous = record(block.metadata.documentToc), previousNative = record(previous.native)
+      const previousPageIds = record(previousNative.pageHeadingIds)
+      for (const item of localPages) {
+        const previousId = previousPageIds[item.field.id] ?? (item === page ? previous.headingId : undefined)
+        const removedSource = previousNative.fieldId === outer.field.id && typeof previousId === 'string' && !currentSourceIds.has(previousId)
+        if (removedSource) pageHeadingIds[item.field.id] = previousId
+        if (!removedSource) fullReason ??= pageReference(item).reason ?? (!pageHeadingIds[item.field.id] ? rowPageReason
+          ?? '原生目录的 PAGEREF 尚未关联到唯一的正文来源书签。' : undefined)
+      }
       const text = page ? runText(block.runs).slice(page.field.startOffset, page.field.endOffset) : ''
       const number = /^\d+$/.test(text) && Number.isSafeInteger(Number(text)) && Number(text) > 0 ? Number(text) : undefined
       metadata.push({ id: tocId, role: 'entry', options: { ...options },
@@ -222,7 +232,7 @@ export function hydrateDocumentTocsFromNativeFields(model: DocumentModel): Docum
         ...(number !== undefined ? { pageNumber: number } : {}),
         ...(page && number === undefined ? { pageText: text } : {}),
         native: { fieldId: outer.field.id, instruction: outer.field.instruction ?? '', hyperlinks: parsed.hyperlinks || linked !== undefined,
-          ...(localPages.length > 1 ? { pageHeadingIds } : {}) } })
+          ...(localPages.length > 1 || Object.values(pageHeadingIds).some(id => !currentSourceIds.has(id)) ? { pageHeadingIds } : {}) } })
     }
     const provenance: Omit<DocumentNativeTocMetadata, 'hyperlinks'> = { fieldId: outer.field.id,
       ...(fullReason ? { fullUpdateUnavailableReason: fullReason } : {}), ...(pageReason ? { pageUpdateUnavailableReason: pageReason } : {}) }

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { chooseChartValue, openRenderedChartSettings, openStatisticalSettings } from './helpers/chart-statistical-settings'
 
 // P23 workbench drafts only. No server, browser, pixels, theme/IME, Office or benchmark has run.
 // Tests that draw independent outliers explicitly select the local inclusive/IQR extension.
@@ -19,6 +20,7 @@ async function insertBoxplot(page: Page, title: string, mode: 'ordinary' | 'larg
       : [100, null, -100, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 100, -100]
     const table = [['Sample', 'Measurements'], ...samples.map((value, index) => [`Sample ${index + 1}`, value])]
     const range = `A1:B${table.length}`
+    if (table.length > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows() - 1, table.length - sheet.getMaxRows())
     sheet.getRange(range).setValues(table)
     const builder = sheet.newChart('boxplot').setSource(range).setCategoryField(0).setValueFields([1])
       .setAbsolutePosition(110, 90).setSize(560, 420).setTitle(name).setLegend({ visible: true })
@@ -31,6 +33,7 @@ async function insertBoxplot(page: Page, title: string, mode: 'ordinary' | 'larg
         13: { color: 'blue', shape: 'square', size: 14, fillOpacity: 0.75 },
       } })
     await sheet.insertChart(builder.build())
+    sheet.getRange('A1').activate()
   }, { name: title, mode })
   const hitbox = page.getByRole('button', { name: title, exact: true })
   await expect(hitbox).toHaveAttribute('data-rendered', 'true')
@@ -64,8 +67,7 @@ async function history(page: Page, action: 'undo' | 'redo') {
   }, action)
 }
 async function openSamples(page: Page, title: string) {
-  await page.getByRole('button', { name: title, exact: true }).click({ position: { x: 24, y: 18 } })
-  const editor = page.getByRole('dialog', { name: '图表设置' })
+  const editor = await openStatisticalSettings(page, title)
   await expect(editor).toBeVisible()
   await editor.getByText('系列、标记与数据标签', { exact: true }).click()
   await editor.getByText('单独设置系列', { exact: true }).click()
@@ -78,11 +80,10 @@ async function number(panel: Locator, label: string, value: string) {
   await field.fill(value); await field.press('Tab')
 }
 async function choose(page: Page, panel: Locator, label: string, value: string) {
-  await panel.getByRole('combobox', { name: label, exact: true }).click()
-  await page.getByRole('option', { name: value, exact: true }).click()
+  await chooseChartValue(page, panel, label, value)
 }
 function selected(page: Page, panel: Locator, label: string) {
-  return panel.locator('.ant-form-item').filter({ has: page.getByRole('combobox', { name: label, exact: true }) }).last().locator('.ant-select-selection-item')
+  return panel.locator('.ant-form-item').filter({ has: page.getByRole('combobox', { name: label, exact: true }) }).last().locator('.ant-select-content-has-value')
 }
 const drawCommands = (paint: string): Array<{ kind: string; fill?: string; color?: string; width?: number; x1?: number; x2?: number; y1?: number; y2?: number; points?: Array<{ x: number; y: number }> }> => JSON.parse(paint)
 
@@ -186,8 +187,7 @@ test('a source sample beyond the bounded selector remains directly editable and 
 test('Boxplot controls restore fixed half-median/range defaults from a legacy IQR draft while preserving inactive sample author styles', async ({ page }) => {
   const title = 'Boxplot statistical defaults draft', hitbox = await insertBoxplot(page, title, 'legacy'), before = await snapshot(page)
   async function resetDraft() {
-    await hitbox.click({ position: { x: 24, y: 18 } })
-    const editor = page.getByRole('dialog', { name: '图表设置' })
+    const editor = await openRenderedChartSettings(page, hitbox)
     await expect(editor).toBeVisible(); await editor.getByText('图型专属设置', { exact: true }).click()
     const panel = editor.locator('.ant-collapse-item').filter({ has: page.getByText('图型专属设置', { exact: true }) }).last()
     await expect(selected(page, panel, '四分位方法')).toHaveText('包含中位数')

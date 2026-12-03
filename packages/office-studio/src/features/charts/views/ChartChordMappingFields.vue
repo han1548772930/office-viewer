@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { Alert, FormItem, InputNumber, Select } from 'antdv-next'
 import type { ChartChordMapping } from '../../../domain/model'
 import type { ChartConfig } from '../chart-engine'
@@ -8,6 +8,7 @@ import { chartChordSettingsMapping, chartChordSettingsMappingError, setChartChor
 
 const props = defineProps<{ config: ChartConfig; fields: ChartSettingsField[]; numericFields?: ChartSettingsField[]; fieldCount: number; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:config': [value: ChartConfig] }>()
+const fieldId = `chart-chord-mapping-${useId()}`
 const mapping = computed(() => chartChordSettingsMapping(props.config, props.fieldCount)), error = ref('')
 const diagnostic = computed(() => chartChordSettingsMappingError(props.config, props.fieldCount))
 function endChoices(role: 'sourceIndex' | 'targetIndex'): ChartSettingsField[] {
@@ -46,18 +47,18 @@ function change(role: keyof ChartChordMapping, value: unknown, oneBased = false)
 
 <template>
   <div class="chart-chord-mapping">
-    <FormItem label="来源字段">
-      <Select v-if="fields.length" :value="mapping.sourceIndex" :options="endChoices('sourceIndex')" show-search option-filter-prop="label" aria-label="和弦来源字段" :disabled="disabled" @update:value="change('sourceIndex', $event)" />
-      <InputNumber v-else :value="mapping.sourceIndex + 1" :min="1" :max="fieldCount" :precision="0" aria-label="和弦来源字段" :disabled="disabled" @update:value="change('sourceIndex', $event, true)" />
+    <FormItem label="和弦来源字段" :html-for="`${fieldId}-source`">
+      <Select v-if="fields.length" :id="`${fieldId}-source`" :value="mapping.sourceIndex" :options="endChoices('sourceIndex')" show-search option-filter-prop="label" aria-label="和弦来源字段" :disabled="disabled" @update:value="change('sourceIndex', $event)" />
+      <InputNumber v-else :id="`${fieldId}-source`" :value="mapping.sourceIndex + 1" :min="1" :max="fieldCount" :precision="0" aria-label="和弦来源字段" :disabled="disabled" @update:value="change('sourceIndex', $event, true)" />
     </FormItem>
-    <FormItem label="目标字段" :validate-status="mapping.sourceIndex === mapping.targetIndex ? 'error' : undefined" :help="mapping.sourceIndex === mapping.targetIndex ? '来源与目标须使用不同字段。' : undefined">
-      <Select v-if="fields.length" :value="mapping.targetIndex" :options="endChoices('targetIndex')" show-search option-filter-prop="label" aria-label="和弦目标字段" :disabled="disabled" @update:value="change('targetIndex', $event)" />
-      <InputNumber v-else :value="mapping.targetIndex + 1" :min="1" :max="fieldCount" :precision="0" aria-label="和弦目标字段" :disabled="disabled" @update:value="change('targetIndex', $event, true)" />
+    <FormItem label="和弦目标字段" :html-for="`${fieldId}-target`" :validate-status="mapping.sourceIndex === mapping.targetIndex ? 'error' : undefined" :help="mapping.sourceIndex === mapping.targetIndex ? '来源与目标须使用不同字段。' : undefined">
+      <Select v-if="fields.length" :id="`${fieldId}-target`" :value="mapping.targetIndex" :options="endChoices('targetIndex')" show-search option-filter-prop="label" aria-label="和弦目标字段" :disabled="disabled" @update:value="change('targetIndex', $event)" />
+      <InputNumber v-else :id="`${fieldId}-target`" :value="mapping.targetIndex + 1" :min="1" :max="fieldCount" :precision="0" aria-label="和弦目标字段" :disabled="disabled" @update:value="change('targetIndex', $event, true)" />
     </FormItem>
-    <FormItem label="权重字段">
-      <Select v-if="fields.length" :value="mapping.valueIndex ?? 'count'" :options="weights" show-search option-filter-prop="label" aria-label="和弦权重字段" :disabled="disabled" @update:value="change('valueIndex', $event)" />
+    <FormItem label="和弦权重字段" :html-for="`${fieldId}-weight`">
+      <Select v-if="fields.length" :id="`${fieldId}-weight`" :value="mapping.valueIndex ?? 'count'" :options="weights" show-search option-filter-prop="label" aria-label="和弦权重字段" :disabled="disabled" @update:value="change('valueIndex', $event)" />
       <template v-else>
-        <Select :value="mapping.valueIndex === undefined ? 'count' : 'field'" :options="[{ value: 'count', label: '计数' }, { value: 'field', label: '指定权重字段', disabled: fieldCount < 3 }]" aria-label="和弦权重字段" :disabled="disabled" @update:value="weightMode" />
+        <Select :id="`${fieldId}-weight`" :value="mapping.valueIndex === undefined ? 'count' : 'field'" :options="[{ value: 'count', label: '计数' }, { value: 'field', label: '指定权重字段', disabled: fieldCount < 3 }]" aria-label="和弦权重字段" :disabled="disabled" @update:value="weightMode" />
         <InputNumber v-if="mapping.valueIndex !== undefined" :value="mapping.valueIndex + 1" :min="1" :max="fieldCount" :precision="0" aria-label="和弦权重字段序号" :disabled="disabled" @update:value="change('valueIndex', $event, true)" />
       </template>
     </FormItem>

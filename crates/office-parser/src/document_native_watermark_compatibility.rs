@@ -65,6 +65,7 @@ fn dedicated(source: &Element, node: &Node, parent: &BTreeMap<String,String>, ta
 }
 pub(super) fn prove(shape: &Shape<'_>) -> Result<(),String> {
     if let Some(carrier)=&shape.alternate {
+        if let Some(reason)=&carrier.retained_reason { return Err(reason.clone()); }
         if !dedicated(carrier.source,carrier.native,&carrier.namespaces,shape.native,0)? {
             return Err(invalid("nativeAlternateOwnerHasIndependentVisiblePayload"));
         }

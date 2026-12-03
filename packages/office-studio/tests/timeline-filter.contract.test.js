@@ -165,7 +165,7 @@ describe('timeline filter', () => {
     const f = setup(), report = f.workbook.pivotTables[1], field = timelineReportField(report), input = rangeFor(f)
     let before = clone(f.workbook); setPivotTimelineDateRange(f.workbook, report, field.id, input); synchronizeSlicerSelections(f.workbook, before)
     assert.deepEqual(readTimelineDateRange(f.workbook, f.view), input); allTotals(f.workbook, 90)
-    before = clone(f.workbook); const condition = { operator: 'notBetween', expected: [f.first + .25, f.first + .75] }
+    before = clone(f.workbook); const condition = { operator: 'notBetween', expected: [f.first + .25, f.first + .75], useWholeDay: false }
     setPivotDateFilter(f.workbook, report, field.id, timelineDateConditionToPivot(condition)); synchronizeSlicerSelections(f.workbook, before)
     assert.deepEqual(readTimelineDateCondition(f.workbook, f.shared), condition); allTotals(f.workbook, 180)
     before = clone(f.workbook); setPivotDateFilter(f.workbook, report, field.id, null); synchronizeSlicerSelections(f.workbook, before)

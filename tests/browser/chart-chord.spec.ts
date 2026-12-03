@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { chordHistorySavepoint, chordScreenPoint, chordSourceVersion, chordTooltip, hoverChord, insertChordChart,
   openChordSettings, setChordAppearance } from './helpers/chart-chord-settings'
-import { applyStatisticalSettings, changeChartNumber, chooseChartValue, openStatisticalTypePanel,
+import { applyStatisticalSettings, changeChartNumber, chooseChartValue, openStatisticalDataPanel, openStatisticalTypePanel,
   selectedChartValue, statisticalChartHistory, statisticalChartSnapshot } from './helpers/chart-statistical-settings'
 
 // P28 drafts. Real workbench/Worker/Canvas, history, reopen and input assertions
@@ -16,10 +16,12 @@ test('28 settings, conditional labels and repairable radii commit once through A
   const title = 'Chord settings draft'; await insertChordChart(page, title)
   const before = await statisticalChartSnapshot(page), history = await chordHistorySavepoint(page)
   expect(before.raw.chord.nodes.map((node: { value: number }) => node.value)).toEqual([5, 5, 5, 5])
-  const editor = await openChordSettings(page, title), type = await openStatisticalTypePanel(page, editor)
+  const editor = await openChordSettings(page, title)
+  const data = await openStatisticalDataPanel(page, editor)
+  await expect(data.locator('.chart-chord-mapping .ant-form-item')).toHaveCount(3)
+  const type = await openStatisticalTypePanel(page, editor)
   const settings = type.locator('.chart-chord-settings')
-  await expect(editor.locator('.chart-chord-mapping .ant-form-item')).toHaveCount(3)
-  await expect(settings.locator('.ant-form-item')).toHaveCount(25)
+  await expect(settings.locator('.chart-option-fields > .ant-form-item')).toHaveCount(25)
   await expect(type.getByRole('spinbutton', { name: '内半径比例', exact: true })).toHaveValue('0.58')
   await expect(type.getByRole('spinbutton', { name: '外半径比例', exact: true })).toHaveValue('0.78')
   await expect(type.getByRole('spinbutton', { name: '节点间隔角', exact: true })).toHaveValue('2')
@@ -30,7 +32,7 @@ test('28 settings, conditional labels and repairable radii commit once through A
   expect(innerBox).not.toBeNull(); expect(outerBox).not.toBeNull()
   expect(Math.abs(innerBox!.y - outerBox!.y)).toBeLessThan(2); expect(outerBox!.x).toBeGreaterThan(innerBox!.x)
   await type.getByRole('switch', { name: '显示节点标签', exact: true }).click()
-  await expect(settings.locator('.ant-form-item')).toHaveCount(17)
+  await expect(settings.locator('.chart-option-fields > .ant-form-item')).toHaveCount(17)
   for (const label of labelDetails) await expect(settings.locator(`[aria-label="${label}"]`)).toHaveCount(0)
   await changeChartNumber(type, '内半径比例', '0.9')
   await expect(type.getByText(/内半径须小于外半径/)).toBeVisible()
@@ -60,12 +62,13 @@ test('28 settings, conditional labels and repairable radii commit once through A
 test('mapping excludes endpoints from weight choices, allows count and diagnoses a temporary role swap before Apply', async ({ page }) => {
   const title = 'Chord mapping draft'; await insertChordChart(page, title, true)
   const before = await statisticalChartSnapshot(page), editor = await openChordSettings(page, title)
+  await openStatisticalDataPanel(page, editor)
   await editor.getByRole('combobox', { name: '和弦权重字段', exact: true }).click()
-  await expect(page.getByRole('option', { name: '计数', exact: true })).toBeVisible()
-  await expect(page.getByRole('option', { name: 'Weight', exact: true })).toBeVisible()
-  await expect(page.getByRole('option', { name: 'Alternate', exact: true })).toBeVisible()
-  await expect(page.getByRole('option', { name: 'Source', exact: true })).toHaveCount(0)
-  await expect(page.getByRole('option', { name: 'Target', exact: true })).toHaveCount(0)
+  await expect(page.locator('.ant-select-dropdown:visible').getByText('计数', { exact: true })).toBeVisible()
+  await expect(page.locator('.ant-select-dropdown:visible').getByText('Weight', { exact: true })).toBeVisible()
+  await expect(page.locator('.ant-select-dropdown:visible').getByText('Alternate', { exact: true })).toBeVisible()
+  await expect(page.locator('.ant-select-dropdown:visible').getByText('Source', { exact: true })).toHaveCount(0)
+  await expect(page.locator('.ant-select-dropdown:visible').getByText('Target', { exact: true })).toHaveCount(0)
   await editor.getByRole('combobox', { name: '和弦权重字段', exact: true }).press('Escape')
   await chooseChartValue(page, editor, '和弦权重字段', '计数')
   await chooseChartValue(page, editor, '和弦来源字段', 'Target')

@@ -15,22 +15,21 @@ import PivotTablePanel from '/packages/office-studio/src/components/spreadsheet/
 import PivotChartPanel from '/packages/office-studio/src/components/spreadsheet/PivotChartPanel.vue'
 import PivotShowDataAsFields from '/packages/office-studio/src/features/pivot/views/PivotShowDataAsFields.vue'
 import { showAsUIIds as ids, showAsUIRange, showAsUIRule as rule, showAsUIValue, showAsUIWorkbook } from './pivot-show-data-as-ui-fixture.js'
+import { gatePivotPanelRead, gatePivotStudioCommands } from './pivot-panel-browser-gates.js'
 
 // Deferred fixtures use the production Ant panels, Canvas, field engine and Facade/history. Gates release into real methods.
-const slot = shallowRef(), view = ref(), open = ref(false), mode = ref('table'), chartId = ref(ids.chart), dark = ref(false), variant = ref('classic')
+const slot = shallowRef(), view = ref(), open = ref(false), mode = ref('table'), chartId = ref(ids.chart), dark = ref(false), variant = ref('classic'), panelActive = ref()
+watch([dark, slot], ([isDark, studio]) => studio?.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
 const display = ref({ chrome: 'full', zoom: 100 }), shared = ref(false), sharedValue = ref(rule('percentOf', ids.product, 'B')), sharedReadable = ref(true), sharedEpoch = ref(0), sharedValid = ref(false)
 const commands = [], notices = [], pending = [], reads = []
-const originals = { tableMembers: FPivotTable.prototype.getShowDataAsBaseItemOptions, tableSet: FPivotTable.prototype.setShowDataAs,
-  tableSettings: FPivotTable.prototype.setFieldSetting, chartConfigure: FSheetPivotChart.prototype.configure }
-let app, stopView, holdShared = false, lastLauncher
+let app, stopView, holdShared = false, lastLauncher, restoreMembers, restoreMutation
 const studio = () => slot.value, model = () => studio().getWorkbookModel(ids.unit), book = () => FOffice.newAPI(studio()).getWorkbook(ids.unit)
 const json = value => JSON.parse(JSON.stringify(value))
 const report = () => getPivotChartReport(model(), model().charts[0])
 const settled = async () => { await nextTick(); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); await nextTick() }
 function restore() {
-  FPivotTable.prototype.getShowDataAsBaseItemOptions = originals.tableMembers
-  FPivotTable.prototype.setShowDataAs = originals.tableSet; FPivotTable.prototype.setFieldSetting = originals.tableSettings
-  FSheetPivotChart.prototype.configure = originals.chartConfigure
+  restoreMembers?.(); restoreMembers = undefined
+  restoreMutation?.(); restoreMutation = undefined
 }
 async function release() {
   restore(); holdShared = false; pending.splice(0).forEach(gate => gate.resolve())
@@ -54,7 +53,7 @@ async function loadSharedItems(fieldId) {
 async function mount(options = {}) {
   await release(); commands.length = notices.length = reads.length = 0; mode.value = options.mode ?? 'table'; open.value = false
   shared.value = false; sharedReadable.value = true; sharedValue.value = rule('percentOf', ids.product, 'B'); sharedEpoch.value++
-  dark.value = options.dark ?? false; variant.value = options.variant ?? 'classic'
+  dark.value = options.dark ?? false; variant.value = options.variant ?? 'classic'; panelActive.value = options.active
   slot.value = new OfficeStudio({ workbook: options.model ?? showAsUIWorkbook(options), currentUserId: options.currentUserId ?? 'local-user' })
   view.value = toExcelWorkbookView(model())
   stopView = watch(() => studio().editor.workbook.model, value => { if (value) view.value = toExcelWorkbookView(value) }, { flush: 'sync' })
@@ -67,9 +66,9 @@ async function mount(options = {}) {
         canUndo: studio().editor.canUndo, canRedo: studio().editor.canRedo,
         'onUpdate:modelValue': value => studio().editor.replaceWorkbookFromView(value, 'en-US'),
         onUndo: () => book().undo(), onRedo: () => book().redo(), onNotify: value => notices.push(json(value)) }),
-      mode.value === 'table' ? h(PivotTablePanel, { open: open.value, studio: studio(), workbookId: ids.unit, sheetId: model().activeSheetId,
+      mode.value === 'table' ? h(PivotTablePanel, { open: open.value, ...(panelActive.value === undefined ? {} : { active: panelActive.value }), studio: studio(), workbookId: ids.unit, sheetId: model().activeSheetId,
         sourceRange: 'C2:G10', 'onUpdate:open': value => { open.value = value } })
-        : h(PivotChartPanel, { open: open.value, studio: studio(), workbookId: ids.unit, sheetId: model().activeSheetId, chartId: chartId.value,
+        : h(PivotChartPanel, { open: open.value, ...(panelActive.value === undefined ? {} : { active: panelActive.value }), studio: studio(), workbookId: ids.unit, sheetId: model().activeSheetId, chartId: chartId.value,
           sourceSheetId: ids.data, sourceRange: showAsUIRange, 'onUpdate:open': value => { open.value = value },
           onClosed: () => { if (!open.value && mode.value === 'chart' && lastLauncher?.isConnected) lastLauncher.focus({ preventScroll: true }) } }),
       shared.value ? h(Form, { layout: 'vertical', class: 'shared-picker', 'data-testid': 'shared-show-as-picker' }, () => h(PivotShowDataAsFields, {
@@ -81,6 +80,7 @@ async function mount(options = {}) {
   app.mount('#app'); await settled(); return state()
 }
 window.showAsUIFixture = { ids, mount, state,
+  async setPanelActive(value) { panelActive.value = value; await settled(); return state() },
   async open(kind = 'table') { mode.value = kind; open.value = true; await settled(); return state() },
   async closeExternally() { open.value = false; await settled(); return state() },
   async changeSource(value = 11) { book().getSheetBySheetId(ids.data).getRange('G3').setValue(value); await settled(); return state() },
@@ -92,13 +92,12 @@ window.showAsUIFixture = { ids, mount, state,
   async reopen() { return mount({ model: json(book().save()), mode: mode.value, currentUserId: studio().currentUserId, dark: dark.value, variant: variant.value }) },
   async setRule(value) { await book().getPivotTables()[0].setShowDataAs(ids.amount, value); await settled(); return state() },
   async readMembers(fieldId = ids.product) { return book().getPivotTables()[0].getShowDataAsBaseItems(fieldId) },
-  delayMembers() { FPivotTable.prototype.getShowDataAsBaseItemOptions = async function(fieldId) {
-    await new Promise(resolve => pending.push({ kind: 'table-members', fieldId, resolve })); return originals.tableMembers.call(this, fieldId)
-  } },
+  delayMembers() { restoreMembers?.(); restoreMembers = gatePivotPanelRead('getShowDataAsBaseItemOptions', pending, 'table-members') },
   delayMutation(kind = 'tableSet') {
-    const target = kind === 'chartConfigure' ? FSheetPivotChart.prototype : FPivotTable.prototype
-    const method = kind === 'chartConfigure' ? 'configure' : kind === 'tableSettings' ? 'setFieldSetting' : 'setShowDataAs'
-    target[method] = async function(...args) { await new Promise(resolve => pending.push({ kind, resolve })); return originals[kind].apply(this, args) }
+    restoreMutation?.()
+    const command = kind === 'chartConfigure' ? 'sheet.command.configure-pivot-chart'
+      : kind === 'tableSettings' ? 'sheet.command.set-pivot-field-setting' : 'sheet.command.set-pivot-show-data-as'
+    restoreMutation = gatePivotStudioCommands(studio(), id => id === command ? kind : undefined, pending)
   },
   async releaseGate(kind, index = 0, restoreMethod = true) {
     if (restoreMethod) { if (kind === 'shared-members') holdShared = false; else restore() }

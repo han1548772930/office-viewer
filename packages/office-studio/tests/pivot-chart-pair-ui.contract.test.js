@@ -4,6 +4,7 @@ import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 import { pivotChartUIIds as ids, pivotChartUIRange as sourceRange, pivotChartUIOptions as reportOptions,
   pivotChartUIWorkbook, pivotChartUIReport } from './fixtures/pivot-chart-ui-fixture.js'
+import { preparePivotFixtureReports } from './fixtures/prepare-pivot-fixture.js'
 
 // Independent paired-creation/presentation UI contracts. All hooks and cases remain unexecuted.
 let server, api, panel, fields, owners
@@ -160,6 +161,7 @@ test.each([ids.owned, ids.linked].flatMap(chartId => [[false, true], [true, fals
   ('%s presentation [%s,%s] is one configure and never changes the report authority', async (chartId, a, b) => {
     const f = setup(true); let reopened
     try {
+      preparePivotFixtureReports(f.model())
       const draft = panel.createPivotChartPanelDraft(f.model(), ids.host, { chartId })
       draft.fieldsConfig = panel.pivotChartFieldsFromReport(pivotChartUIReport(f.model(), chartId))
       const report = json(pivotChartUIReport(f.model(), chartId)), sourceCells = json(f.model().sheets.find(sheet => sheet.id === ids.source).cells), commands = []

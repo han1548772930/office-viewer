@@ -7,8 +7,9 @@ import { documentLayoutCharts } from '../../features/document/layout/document-ch
 import { DocumentChartRenderOwner } from '../../features/document/charts/document-chart-render-owner'
 import { documentDrawingEffectiveProperties } from '../../features/document/shapes/document-drawing-state'
 import type { ChartThemeRegistry } from '../../features/charts/chart-theme-registry'
+import type { ChartRenderTheme } from '../../features/charts/chart-theme'
 
-export function useDocumentChartRender(context: { owner(): unknown; model(): DocumentModel; layout(): DocumentLayout; viewport(): DocumentViewport; permission(): DocumentPermissionContext | undefined; chartThemes?(): ChartThemeRegistry | undefined }) {
+export function useDocumentChartRender(context: { owner(): unknown; model(): DocumentModel; layout(): DocumentLayout; viewport(): DocumentViewport; permission(): DocumentPermissionContext | undefined; chartThemes?(): ChartThemeRegistry | undefined; renderTheme?(): ChartRenderTheme }) {
   const version = ref(0), error = ref(''); let mounted = false, active = true
   const owner = new DocumentChartRenderOwner(() => { version.value++ }, message => { error.value = message })
   const sync = () => {
@@ -16,10 +17,10 @@ export function useDocumentChartRender(context: { owner(): unknown; model(): Doc
     const viewport = context.viewport(), scale = viewport.zoom / 100, pages = new Set(context.layout().pages.filter(page => page.y * scale <= viewport.scrollTop + viewport.height + 64
       && (page.y + page.height) * scale >= viewport.scrollTop - 64).map(page => page.index)), model = context.model(), properties = documentDrawingEffectiveProperties(model),
       ids = new Set(documentLayoutCharts(context.layout()).filter(chart => pages.has(chart.page) && properties.get('chart:'+chart.chart.id)?.visible !== false).map(chart => chart.chart.id))
-    owner.sync(model, (model.charts ?? []).filter(chart => ids.has(chart.id)), context.permission(), context.chartThemes?.()); version.value++
+    owner.sync(model, (model.charts ?? []).filter(chart => ids.has(chart.id)), context.permission(), context.chartThemes?.(), context.renderTheme?.()); version.value++
   }
   watch([context.model, context.layout, context.viewport, context.permission], sync, { flush: 'sync' })
-  watch([context.owner, () => context.chartThemes?.(), () => context.chartThemes?.()?.revision.value ?? 0], () => { owner.clear(); error.value = ''; sync() }, { flush: 'sync' })
+  watch([context.owner, () => context.chartThemes?.(), () => context.chartThemes?.()?.revision.value ?? 0, () => context.renderTheme?.()], () => { owner.clear(); error.value = ''; sync() }, { flush: 'sync' })
   const sources = computed(() => { version.value; return owner.sources() })
   const invalidate = () => { owner.clear(); error.value = ''; sync(); version.value++ }
   onMounted(() => { mounted = true; sync() })

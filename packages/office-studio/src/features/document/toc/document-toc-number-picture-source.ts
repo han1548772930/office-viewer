@@ -10,6 +10,9 @@ const record = (value: unknown): Record<string, unknown> => value && typeof valu
 /** Number pictures refer to the closest preceding real SEQ result in the same
  * body field graph. The cached source of an arbitrary later field is not used. */
 export function documentTocNumberPictureSources(model: DocumentModel, field: DocumentTextField): DocumentTextFieldRange[] {
+  // App-created Arabic results can precede their generated PAGEREF code. They
+  // have no number-picture dependencies; native nonempty codes stay strict.
+  if (!field.instruction?.trim()) return []
   const reference = documentTocPageReference(field)
   if (reference.reason) throw new RangeError(reference.reason)
   if (reference.numberPicture === undefined) return []

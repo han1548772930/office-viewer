@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
-import { createChart, updateChart } from '../src/features/charts/chart-engine.ts'
+import { createChart, readChartData, updateChart } from '../src/features/charts/chart-engine.ts'
 import { deriveChartData } from '../src/features/charts/chart-derived.ts'
 import { drawDerivedChartData } from '../src/features/charts/chart-draw.ts'
 import { chartPlotFrame, layoutDerivedChartData } from '../src/features/charts/chart-layout.ts'
@@ -95,12 +95,30 @@ test('Bubble ISO dates become real X coordinates during candidate validation and
   const model = createChart(workbook, sheet.id, { ...chart('bubble'), valueFields: [1, 2],
     source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: 2, endCol: 2 } },
     options: { mapping: { useDateAxis: true, bubble: { xIndex: 0, yIndex: 1, sizeIndex: 2 } } } })
+  const data = readChartData(workbook, model)
+  assert.deepEqual(data.series[0].categoryValues, ['1904-01-01', '1904-01-03'])
+  assert.deepEqual(prepareChartDateData(data, model).series[0].xValues, [0, 2])
   const before = structuredClone(model)
   assert.throws(() => updateChart(workbook, model, { xAxis: { scaleType: 'log' } }), /线性/)
   assert.deepEqual(model, before)
   sheet.cells['1:0'].value = 'bad date'
   assert.throws(() => updateChart(workbook, model, { title: 'Rejected' }), /无法作为日期轴值/)
   assert.deepEqual(model, before)
+})
+
+test('grouped Bubble date coordinates retain original X values separately from labels and hidden group slots', () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  const rows = [['Date', 'Y', 'Size', 'Group', 'Label'], ['1904-01-01', 4, 1, 'North', 'First'],
+    ['1904-01-03', 8, 2, 'South', 'Second'], ['1904-01-04', 6, 1, 'North', 'Third']]
+  sheet.cells = Object.fromEntries(rows.flatMap((row, r) => row.map((value, c) => [`${r}:${c}`, createCell(r, c, value)])))
+  workbook.date1904 = true
+  const model = createChart(workbook, sheet.id, { ...chart('bubble'), valueFields: [1, 2],
+    source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: 3, endCol: 4 } },
+    options: { mapping: { useDateAxis: true, bubble: { xIndex: 0, yIndex: 1, sizeIndex: 2, seriesIndex: 3, labelIndex: 4 } } } })
+  const data = readChartData(workbook, model), prepared = prepareChartDateData(data, model)
+  assert.deepEqual(data.categories, ['First', 'Second', 'Third'])
+  assert.deepEqual(prepared.series.map(series => series.xValues), [[0, null, 3], [null, 2, null]])
+  assert.deepEqual(prepared.series.map(series => series.values), [[4, null, 6], [null, 8, null]])
 })
 
 test('axis title fonts inherit defined fields and physical start/end remain stable under axis reversal', () => {

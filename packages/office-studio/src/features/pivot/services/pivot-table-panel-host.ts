@@ -1,6 +1,7 @@
 import { FOffice, type ChartComputationReadOptions } from '../../../api/facade.ts'
 import type { OfficeStudio } from '../../../api/office-studio.ts'
-import { clonePivotCommandInput } from '../../../api/pivot-command-runtime.ts'
+import type { ApiEventMap } from '../../../api/events.ts'
+import { clonePivotCommandInput, pivotCommandParts } from '../../../api/pivot-command-runtime.ts'
 import type { PivotTableModel, SlicerModel, WorkbookModel } from '../../../domain/model.ts'
 import { cloneModel } from '../../../domain/serialization.ts'
 import { ComputeError } from '../../../compute/errors.ts'
@@ -12,7 +13,7 @@ import { assertRangeProtectionChanges, assertWorksheetProtectionChanges } from '
 import { reconcileWorkbookDrawingStates } from '../../sheet-drawings/sheet-drawing-model-lifecycle.ts'
 import { synchronizeSlicerSelections } from '../../slicer/slicer-engine.ts'
 import { assertSlicerFilterPermission, assertSlicerViewPermission } from '../../slicer/slicer-permissions.ts'
-import { isSlicerPanelCommand, slicerPanelCommandChangesFilter } from '../../slicer/slicer-panel-commands.ts'
+import { isSlicerPanelCommand, slicerPanelCommandChangesFilter, slicerPanelCommandReturnsContentChange } from '../../slicer/slicer-panel-commands.ts'
 import { copyWorkbookFormulaClock } from '../../formula/workbook-formula-clock.ts'
 import { capturePivotChartPanelOwner, pivotChartPanelOwnerContext, pivotChartPanelOwnerCurrent } from './pivot-chart-panel-owner.ts'
 import { withDeferredPivotRendering } from './pivot-calculation-runtime.ts'
@@ -85,26 +86,44 @@ export function capturePivotTablePanelOwner(context: PivotTablePanelHostContext)
     throw new Error('数据透视表面板已离开原工作簿或工作表。')
   }
   const studioOwner = studio ? capturePivotChartPanelOwner(studio, unitId, sheetId) : undefined
+  const studioHistoryOwner = studio ? studio.editor.history.units[unitId] : undefined
   const userId = studioOwner?.userId ?? snapshot!.userId, revision = studioOwner?.revision ?? snapshot!.revision
   const historyGeneration = studioOwner?.historyGeneration ?? revision + 1
   const navigationGeneration = studioOwner?.navigationGeneration ?? revision
   const initialSignature = snapshot ? JSON.stringify(snapshot.view) : ''
-  let revoked = false, publishing = false, authorizedSignature = ''
+  let revoked = false, publishing = false, studioPublishing = false, authorizedSignature = ''
+  let studioPublishedWorkbook: WorkbookModel | undefined
   const commands = new Set<AbortController>()
   let published: { view: ExcelWorkbookView; revision: number } | undefined
   const sameTarget = () => {
     if (revoked || !context.active() || context.studio() !== studio || context.sheetId() !== sheetId) return false
     if (studio) return !studio.isDisposed && studio.activeWorkbookId === unitId && studio.editor.state.activeKind === 'workbook'
       && studio.currentUserId === userId && studio.workbenchNavigationGeneration === navigationGeneration
+      && studio.editor.history.units[unitId] === studioHistoryOwner
       && studio.getWorkbookModel(unitId)?.activeSheetId === sheetId
     if (context.standalone() !== standalone) return false
     const current = standalone!.read()
     return current.active && current.unitId === unitId && current.sheetId === sheetId && current.userId === userId
       && current.region === snapshot!.region && current.navigationKey === snapshot!.navigationKey
   }
+  const retainsStudioPublication = (): boolean => {
+    const source = studioPublishedWorkbook
+    if (!studio || !source || !studioHistoryOwner) return false
+    const value = studio.getWorkbookModel(unitId)
+    if (value === source) return true
+    // markSaved replaces only the root's dirty flag. Keep the receipt across
+    // that checked savepoint while requiring every other field's identity.
+    if (!value || value.modified !== false || source.modified !== true
+      || studioHistoryOwner.savedRevision !== studioHistoryOwner.revision) return false
+    const keys = new Set([...Object.keys(value), ...Object.keys(source)])
+    return [...keys].every(key => key === 'modified' || Object.hasOwn(value, key) === Object.hasOwn(source, key)
+      && Reflect.get(value, key) === Reflect.get(source, key))
+  }
   const current = (allowPublished = false): boolean => {
     if (!sameTarget()) return false
-    if (studioOwner) return pivotChartPanelOwnerCurrent(studioOwner, allowPublished)
+    if (studioOwner) return pivotChartPanelOwnerCurrent(studioOwner)
+      || allowPublished && (studioPublishing || retainsStudioPublication())
+        && pivotChartPanelOwnerCurrent(studioOwner, true)
     const value = standalone!.read()
     if (value.view === snapshot!.view && value.revision === revision && JSON.stringify(value.view) === initialSignature) return true
     if (!allowPublished) return false
@@ -231,6 +250,8 @@ export function capturePivotTablePanelOwner(context: PivotTablePanelHostContext)
         lifecycle.check(); return result
       } finally { lifecycle.dispose() }
     },
+    /** Accepted includes a completed no-op; changed() reports content publication.
+     * uiCurrent checks the UI session only: the source owner expires on publication. */
     async execute(raw: PivotTablePanelCommand, uiCurrent: () => boolean = () => true): Promise<boolean> {
       const assertCommandCurrent = () => { assertCurrent(); if (!uiCurrent()) throw new ComputeError('COMPUTE_STALE_RESULT', '透视面板命令会话已更改') }
       assertCommandCurrent()
@@ -247,7 +268,62 @@ export function capturePivotTablePanelOwner(context: PivotTablePanelHostContext)
         const lifecycle = workbookTaskLifecycle(command.input, assertCommandCurrent)
         try {
           lifecycle.check()
-          if (studio) return await studio.executeCommand<typeof command.input, boolean>(command.id, command.input)
+          if (studio) {
+            let dispatching = false, completed = false
+            let beforeEvent: ApiEventMap['BeforeCommandExecute'] | undefined
+            let slicerEvent: ApiEventMap['BeforeSlicerChange'] | undefined
+            const slicerCommand = isSlicerPanelCommand(command) ? command : undefined
+            const receiptInput = cloneModel(pivotCommandParts(command.input).dto)
+            const before = studio.events.addEvent('BeforeCommandExecute', event => {
+              if (event.id !== command.id || event.params !== command.input || event.unitId !== unitId) return
+              beforeEvent = event
+              dispatching = true; studioPublishing = true
+              if (!current() || !uiCurrent()) {
+                lifecycle.cancel(new ComputeError('COMPUTE_STALE_RESULT', '透视面板命令会话已更改')); controller.abort(); event.cancel = true
+              }
+            })
+            const preparePivot = studio.events.addEvent('BeforePivotTableChange', event => {
+              if (!dispatching || event.unitId !== unitId || event.commandId !== command.id) return
+              dispatching = false
+              if (!current() || !uiCurrent()) {
+                lifecycle.cancel(new ComputeError('COMPUTE_STALE_RESULT', '透视面板命令会话已更改')); controller.abort(); event.cancel = true
+              }
+            })
+            const prepareSlicer = studio.events.addEvent('BeforeSlicerChange', event => {
+              if (!dispatching || !slicerCommand || event.unitId !== unitId || event.commandId !== command.id
+                || event.hostSheetId !== sheetId || event.slicerId !== slicerCommand.input.slicerId) return
+              slicerEvent = event
+              dispatching = false
+              if (!current() || !uiCurrent()) {
+                lifecycle.cancel(new ComputeError('COMPUTE_STALE_RESULT', '透视面板命令会话已更改')); controller.abort(); event.cancel = true
+              }
+            })
+            const prepareChart = studio.events.addEvent('BeforePivotChartChange', event => {
+              if (!dispatching || event.unitId !== unitId || event.commandId !== command.id) return
+              if (!current() || !uiCurrent()) {
+                lifecycle.cancel(new ComputeError('COMPUTE_STALE_RESULT', '透视面板命令会话已更改')); controller.abort(); event.cancel = true
+              }
+            })
+            const executed = studio.events.addEvent('CommandExecuted', event => {
+              if (!beforeEvent || beforeEvent.cancel || event.id !== command.id || event.unitId !== unitId
+                || slicerCommand && (!slicerEvent || slicerEvent.cancel)
+                || !equivalentModelData(event.params, receiptInput) || !current(true) || !uiCurrent()) return
+              completed = true
+            })
+            try {
+              const changed = await studio.executeCommand<typeof command.input, boolean>(command.id, command.input)
+              if (!current(changed && completed) || !uiCurrent()) throw new ComputeError('COMPUTE_STALE_RESULT', '透视面板提交回执已失效')
+              if (lifecycle.signal.aborted) throw lifecycle.signal.reason
+              if (beforeEvent?.cancel || !completed) return false
+              if (slicerCommand && !changed && !slicerPanelCommandReturnsContentChange(slicerCommand)) return false
+              if (changed && studio.getWorkbookRevision(unitId) === revision + 1) studioPublishedWorkbook = studio.getWorkbookModel(unitId)
+              return changed || current()
+            } catch (reason) {
+              if (!current(completed) || !uiCurrent()) throw new ComputeError('COMPUTE_STALE_RESULT', '透视面板提交回执已失效')
+              if (lifecycle.signal.aborted) throw lifecycle.signal.reason
+              throw reason
+            } finally { studioPublishing = false; before.dispose(); preparePivot.dispose(); prepareSlicer.dispose(); prepareChart.dispose(); executed.dispose() }
+          }
           const before = getWorkbook(), candidate = copyWorkbookFormulaClock(before, cloneModel(before))
           let chartAuthoring: PivotChartPanelCommandEffect | undefined
           withDeferredPivotRendering(candidate, () => {
@@ -256,7 +332,7 @@ export function capturePivotTablePanelOwner(context: PivotTablePanelHostContext)
             synchronizeLinkedPivotChartReports(before, candidate)
           })
           lifecycle.check()
-          if (equivalentModelData(before, candidate, ['modified'])) return false
+          if (equivalentModelData(before, candidate, ['modified'])) return true
           const prepared = await standalone!.prepare(candidate, before, { signal: lifecycle.signal, assertCurrent: lifecycle.check,
             remainingTimeoutMs: lifecycle.remainingTimeoutMs, chartAuthoring, baseRevision: revision })
           lifecycle.check()
@@ -273,7 +349,7 @@ export function capturePivotTablePanelOwner(context: PivotTablePanelHostContext)
           assertWorksheetProtectionChanges(before, prepared, userId); assertRangeProtectionChanges(before, prepared, userId)
           reconcileWorkbookDrawingStates(before, prepared)
           prepared.modified = true
-          if (equivalentModelData(before, prepared, ['modified'])) return false
+          if (equivalentModelData(before, prepared, ['modified'])) return true
           lifecycle.check()
           const accepted = standalone!.publish(prepared, { current: () => { lifecycle.check(); return true }, sameTarget,
             accept: view => { lifecycle.check(); authorizedSignature = JSON.stringify(view); publishing = true } })

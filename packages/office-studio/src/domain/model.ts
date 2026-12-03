@@ -1237,6 +1237,8 @@ export interface SheetTableNativeStyleSource {
 }
 
 export interface WorkbookModel {
+  /** Import and model-level fidelity diagnostics stay with their document. */
+  diagnostics?: ParserDiagnostic[]
   kind: 'workbook'
   name: string
   watermark?: SheetWatermarkModel
@@ -1648,6 +1650,8 @@ export interface DocumentPermissionRule {
 }
 
 export interface DocumentModel {
+  /** Import and model-level fidelity diagnostics stay with their document. */
+  diagnostics?: ParserDiagnostic[]
   /** Single author owner; body/story/note atoms contain stable references only. */
   shapes?: DocumentDrawingShapeDTO[]
   charts?: DocumentDrawingChartDTO[]

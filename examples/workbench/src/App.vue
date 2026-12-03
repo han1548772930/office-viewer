@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { Alert, Button, ConfigProvider, Form, FormItem, Input, Layout, Modal, Result, Tooltip, theme, Upload } from 'antdv-next'
+import { Alert, Button, ConfigProvider, Form, FormItem, Input, Layout, Modal, Result, Tooltip, Upload } from 'antdv-next'
 import { UsersRound } from 'lucide-vue-next'
 import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { DocumentWorkbench, ExcelWorkbench, OfficeServerPanel, useOfficePresence, useOfficeServerViewBlocked, getAntdvLocale, OfficeDirectionKey, OfficeLocaleKey, OfficeRegionKey, OfficeTranslatorKey, WORKBENCH_ACCENTS, WORKBENCH_CONTROL_THEME, WorkbenchDisplayKey, type OfficeLocale } from '@office-studio/office-studio'
+import { DocumentWorkbench, ExcelWorkbench, OfficeServerPanel, useOfficePresence, useOfficeServerViewBlocked, getAntdvLocale, OfficeDirectionKey, OfficeLocaleKey, OfficeRegionKey, OfficeTranslatorKey, WorkbenchDisplayKey, type OfficeLocale } from '@office-studio/office-studio'
 import { useDisplayPreferences } from './display-preferences'
 import WorkspaceHeader, { type WorkspaceHeaderAction } from './WorkspaceHeader.vue'
 import WorkspaceFeedback from './WorkspaceFeedback.vue'
@@ -12,9 +12,10 @@ import { useWorkspaceController } from './useWorkspaceController'
 import type { FileAction } from './workspace-file-operations'
 import type { OfficeServerPlugin } from '@office-studio/office-studio'
 import { workspaceUnitRoute } from './workspace-unit-route'
+import { WorkbenchThemeKey } from '@office-studio/office-studio'
 
 const {
-  editor, studio, notice, activeFileName, excelView, documentApi, modified,
+  editor, studio, notice, activeFileName, workbookKey, documentApi, modified,
   exportTask, diagnosticsOpen, renameOpen, renameValue, renameError, pendingNewKind,
   files, showNotice, undoContent, redoContent, cancelImport, switchWorkspace, requestNew, createNew,
   requestRename, renameFile, onExcelChange, onDocumentChange, saveWorkbook,
@@ -42,7 +43,10 @@ const { members: presenceMembers, cursors: remoteCursors } = useOfficePresence(s
 const viewBlocked = useOfficeServerViewBlocked(studio, () => currentUnitId.value)
 const presenceLabel = computed(() => '在线协作者 ' + new Set(presenceMembers.value.map(member => member.userId)).size + ' 人')
 const { locale, t, te } = useI18n()
-const { p: preferences, display, reset } = useDisplayPreferences(localStorage)
+const { p: preferences, display, reset, setAccent, setDarkMode } = useDisplayPreferences(localStorage, studio.workbenchTheme)
+const workbenchTheme = studio.workbenchTheme.config
+provide(WorkbenchThemeKey, studio.workbenchTheme.currentTheme)
+const themeAccent = studio.workbenchTheme.accent
 const regional = studio.regionalSettings
 regional.setLocale(locale.value)
 regional.setDirection(preferences.value.direction)
@@ -120,14 +124,14 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
 </script>
 
 <template>
-  <ConfigProvider :locale="componentLocale" :direction="direction" :theme="{ ...WORKBENCH_CONTROL_THEME, token: { colorPrimary: WORKBENCH_ACCENTS[preferences.accent] }, algorithm: preferences.dark ? theme.darkAlgorithm : theme.defaultAlgorithm }">
+  <ConfigProvider :locale="componentLocale" :direction="direction" :theme="workbenchTheme">
   <Layout class="app-shell" @dragover="onDragOver" @drop="onDrop">
     <WorkspaceHeader
       :active-kind="editor.state.activeKind" :file-name="activeFileName" :modified="modified"
       :parser-status="editor.state.parserStatus" :parser-message="editor.state.parserMessage"
       :export-task="exportTask" :diagnostic-count="editor.state.diagnostics.length" :locale="locale as OfficeLocale"
-      :ribbon-variant="ribbonVariant" :direction="direction" :dark="preferences.dark" :accent="preferences.accent" :region="preferences.region" :chrome="preferences.chrome" :zoom="preferences.zoom"
-      @ribbon="preferences.ribbon = $event" @direction="regional.setDirection($event)" @dark="preferences.dark = $event" @accent="preferences.accent = $event" @region="setRegion" @chrome="preferences.chrome = $event" @zoom="preferences.zoom = $event" @reset="resetPreferences"
+      :ribbon-variant="ribbonVariant" :direction="direction" :dark="preferences.dark" :accent="themeAccent" :region="preferences.region" :chrome="preferences.chrome" :zoom="preferences.zoom"
+      @ribbon="preferences.ribbon = $event" @direction="regional.setDirection($event)" @dark="setDarkMode" @accent="setAccent" @region="setRegion" @chrome="preferences.chrome = $event" @zoom="preferences.zoom = $event" @reset="resetPreferences"
       @action="onHeaderAction" @switch="switchWorkspace" @locale="setLanguage"
     >
       <template #collaboration>
@@ -145,8 +149,8 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
       </Result>
       <KeepAlive v-else :max="2">
         <ExcelWorkbench
-          v-if="editor.state.activeKind === 'workbook'" :key="'workbook:' + editor.state.workbook.id" ref="workbookRef"
-          :model-value="excelView" :remote-presence="remoteCursors" :ribbon-variant="ribbonVariant" :studio="studio" :show-header="false" :can-undo="editor.canUndo" :can-redo="editor.canRedo" class="workbench"
+          v-if="editor.state.activeKind === 'workbook'" :key="workbookKey" ref="workbookRef"
+          :studio-workbook-model="editor.state.workbook" :remote-presence="remoteCursors" :ribbon-variant="ribbonVariant" :studio="studio" :show-header="false" :can-undo="editor.canUndo" :can-redo="editor.canRedo" class="workbench"
           @update:model-value="onExcelChange" @import="files.importFile" @save="(view) => saveWorkbook(view, requestedAction)" @export="(view) => saveWorkbook(view, 'export')"
           @undo="undoContent('workbook', $event?.workbookId)" @redo="redoContent('workbook', $event?.workbookId)" @notify="(payload) => showNotice(payload.type, payload.message)"
         />

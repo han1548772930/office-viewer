@@ -191,7 +191,9 @@ test('unreadable sources, protected targets and sync-budget overflow preserve th
   sheet.rangeProtectionRules[0].ranges = [range(0, 0, 1)]; sheet.rangeProtectionRules[0].viewState = 'noOneElseCanView'
   assert.throws(() => createSheetAutoFillPlan(model, 'data', range(0, 0, 1), range(0, 0, 3), { userId: 'local-user' }), /读取/)
   delete sheet.rangeProtectionRules
-  assert.throws(() => createSheetAutoFillPlan(model, 'data', range(0, 0), range(0, 0, 100_000)), /Worker/)
+  const unprotected = copy(model)
+  assert.throws(() => createSheetAutoFillPlan(model, 'data', range(0, 0), range(0, 0, 100_000)), RangeError)
+  assert.deepEqual(copy(model), unprotected)
 })
 
 test('pointer, Facade geometry and copy-down/right share a single direction and reject invalid ranges/aliases', () => {

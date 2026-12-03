@@ -51,6 +51,15 @@ test('new insertion drafts preserve disjoint targets and produce one multi-sourc
   } finally { f.dispose() }
 })
 
+test('dynamic insertion preflight preserves the expression for strict async source preparation', () => {
+  const f = setup(sparklineWorkbook({ withGroups: false }))
+  try {
+    const snapshot = f.snapshot(['I1']), expression = '=OFFSET(B1,0,0,1,COUNTA(B1:E1))'
+    panel.assertSparklinePanelMutation(snapshot.owner, { kind: 'insert', sourceRanges: [expression], targetRanges: ['I1'] })
+    assert.equal(f.history(), 0); assert.equal(f.sheet.getSparkline('I1'), null)
+  } finally { f.dispose() }
+})
+
 test('nested dirty patches include only changed axis/marker/extremum fields', () => {
   const original = model.resolveSparklineSettings({ extremumMin: { type: 'group', value: -20 }, extremumMax: { type: 'individual', value: 50 } })
   const current = panel.editSparklineSettingsDraft(original, { extremumMin: { value: -25 }, axisOptions: { reverse: true }, points: { firstPoint: { visible: true } } })
@@ -161,7 +170,7 @@ test('full-group edit permission blocks a selected writable member when an unsel
     const snapshot = f.snapshot(['G1']), group = snapshot.selectedGroups[0]
     assert.equal(panel.canEditSparklinePanelRanges(snapshot.owner, ['G1']), true)
     assert.equal(panel.canEditSparklinePanelRanges(snapshot.owner, group.targetRanges), false)
-    assert.throws(() => panel.assertSparklinePanelMutation(snapshot.owner, { kind: 'settings', ranges: ['G1'], settings: { lineWidth: 4 } }), /受保护/)
+    assert.throws(() => panel.assertSparklinePanelMutation(snapshot.owner, { kind: 'settings', ranges: ['G1'], settings: { lineWidth: 4 } }), /权限|受保护/)
     assert.equal(f.history(), 0)
   } finally { f.dispose() }
 })

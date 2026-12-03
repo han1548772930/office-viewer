@@ -1,5 +1,7 @@
 import { createPinia } from 'pinia'
 import { ChartThemeRegistry } from '../features/charts/chart-theme-registry'
+import { WorkbenchThemeService } from '../platform/workbench-theme-service'
+import type { WorkbenchTheme } from '../platform/workbench-theme-model'
 import { executeSheetBorderFormatAsync } from './sheet-border-async-command.ts'
 import { createOfficeStudioContext, type OfficeStudioContextOptions } from './office-studio-context'
 import { registerOfficeEmbedCommands } from '../features/embedding/office-embed-commands'
@@ -16,10 +18,11 @@ import type { SpreadsheetSheet } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { cloneOptionValue } from '../features/charts/chart-options'
 import { cloneCommandPayload } from '../platform/commands/command-payload'
-import { canonicalSyncContent } from '../features/collaboration/sync-content-model'
+import { canonicalSyncContent, synchronizedModelInput } from '../features/collaboration/sync-content-model'
 import { syncRecord, type SyncRecord } from '../features/collaboration/office-server-protocol'
 import '../domain/model';
 import { registerSparklineCommands } from '../features/sparkline/sparkline-command.ts'
+import { registerSparklineAsyncCommands } from './sparkline-async-commands.ts'
 import { publishWorkbookSparklineChanges } from './sparkline-events.ts'
 import { registerPublicSparklineCommands } from './sparkline-public-commands.ts'
 import { applySheetFontFormatCommand, assertSheetFontFormatRanges, fontFormatActionForCommand, SHEET_FONT_FORMAT_COMMAND_IDS, SHEET_FONT_SCRIPT_INLINE_COMMAND_IDS, sheetFontFormatCommandInput, sheetFontFormatInputRanges, type SheetFontFormatCommandParams } from '../features/sheet-workbench/sheet-font-format-command.ts'
@@ -92,7 +95,7 @@ import { applyDocumentEditorCommand, assertDocumentEditorCommandRequest, DOCUMEN
   type DocumentEditorCommandRequest, type DocumentEditorCommandResult } from './document-editor-commands.ts'
 
 import { useEditorStore } from '../stores/editorStore'
-import { applyCellValue, documentFromInput, workbookFromInput, type WorkbookInput } from './model-utils'
+import { applyCellValue, documentFromInput, workbookFromInput, type DocumentInput, type WorkbookInput } from './model-utils'
 import { prepareWorkbookSheetImageInput, type SheetImageInputPreparationOptions } from '../features/sheet-images/sheet-image-input-preparation.ts'
 import { EventHub, type ApiEventMap, type ApiRange, type ApiSheetSelection, type Disposable } from './events'
 import { registerSheetRangeEditorCommands } from './sheet-range-editor-commands.ts'
@@ -119,7 +122,9 @@ import { SHEET_DRAWING_PROPERTIES_COMMAND } from './sheet-drawing-property-comma
 import { documentShapeMutationPermissionTargets, documentShapePermissionTargets } from '../features/document/shapes/document-shape-permissions.ts'
 import { slicerCommandContext, type SlicerCommandContext } from './slicer-command-context.ts'
 import { reconcileWorkbookDrawingStates } from '../features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
-import { refreshWorkbookCellStyles } from '../features/sheet-workbench/sheet-style-inheritance.ts'
+import { refreshWorkbookCellStyles, refreshWorkbookCellStylesAsync } from '../features/sheet-workbench/sheet-style-inheritance.ts'
+import { cloneWorkbookModelAsync } from '../services/workbook-snapshot-preparation.ts'
+import { prepareWorkbookViewPublication } from '../services/workbook-view-publication.ts'
 import { registerSheetClipboardCommands } from './sheet-clipboard-commands.ts'
 import { registerPivotChartCommands } from './pivot-chart-commands.ts'
 import { registerPivotChartFieldCommands } from './pivot-chart-field-commands.ts'
@@ -251,6 +256,7 @@ import { CONFIGURE_SHEET_FILTER_COMMAND, configureFilterFromPanel, type Configur
 import { OfficeComputeClient } from '../compute/client.ts'
 import { ComputeError, normalizeComputeError } from '../compute/errors.ts'
 import { NumericIndexService } from '../features/sheet-compute/numeric-index-service.ts'
+import { SparklineSamplesService } from '../features/sparkline/sparkline-samples-service.ts'
 import { assertChartReadPermission, prepareChartReadPermissionGuard, ChartStatisticsService, type ChartAuthoringPlan, type ChartStatisticsServiceOptions } from '../features/charts/services/chart-statistics-service.ts'
 import { chartPreparationBudget } from '../features/charts/chart-compute-lifecycle.ts'
 import { translateFormulaReferences } from '../features/formula/formula-references.ts'
@@ -281,6 +287,8 @@ import { prepareDocumentCustomXmlCandidate } from '../features/document/services
 import { assertDocumentCustomXmlBindings, validateDocumentCustomXmlParts } from '../features/document/services/document-custom-xml-validation'
 
 export interface OfficeStudioOptions {
+  theme?: WorkbenchTheme
+  darkMode?: boolean
   ole?: OfficeOleConfig
   embedding?: { resourceRefUnitProviderRegistrations?: readonly OfficeEmbedResourceRefUnitProviderRegistration[] }
   /** Host-authorized output capabilities for this studio's current user. */
@@ -291,7 +299,7 @@ export interface OfficeStudioOptions {
   locale?: string
   region?: string
   workbook?: WorkbookInput
-  document?: Partial<DocumentModel> & Record<string, unknown>
+  document?: DocumentInput
   computeClient?: OfficeComputeClient
   numericIndexMinRows?: number
   chartStatisticsOptions?: ChartStatisticsServiceOptions
@@ -321,6 +329,8 @@ export interface WorkbookCommitOptions {
   expectedHistoryGeneration?: number
   /** Runtime owner/cancellation context; excluded from history snapshots. */
   assertCurrent?: () => void
+  /** Full author-content check at publication boundaries, outside cooperative preparation slices. */
+  assertPublicationCurrent?: () => void
   signal?: AbortSignal
   timeoutMs?: number
   onFormulaProgress?: (progress: ComputeProgress) => void
@@ -333,6 +343,8 @@ export interface WorkbookCommitOptions {
   selections?: { sheetId: string; before: ApiSheetSelection; after: ApiSheetSelection }
   /** Prepare detached view data before the model and history become observable. */
   prepareView?: (model: WorkbookModel) => void
+  /** Asynchronous commits prepare a detached Canvas view by default; false opts out. */
+  prepareAsyncView?: boolean
 }
 
 interface PreparedWorkbookChange {
@@ -343,6 +355,7 @@ interface PreparedWorkbookChange {
   remainingTimeoutMs(): number | undefined
   calculate(): Promise<void>
   cancelCalculation(error?: unknown): void
+  preparePublication(): Promise<void>
   publish(): boolean
 }
 
@@ -366,6 +379,7 @@ export interface PreparedWorkbookCandidate {
 export class OfficeStudio {
   readonly oleOptions: OfficeOleConfig
   readonly regionalSettings: OfficeRegionalSettings
+  readonly workbenchTheme: WorkbenchThemeService
   readonly pinia: Pinia
   readonly editor: ReturnType<typeof useEditorStore>
   readonly sheetFormatPainter: ReturnType<typeof useSheetFormatPainterStore>
@@ -386,6 +400,7 @@ export class OfficeStudio {
   readonly events = new EventHub<ApiEventMap>()
   readonly numericIndexService: NumericIndexService
   readonly chartStatisticsService: ChartStatisticsService
+  readonly sparklineSamplesService: SparklineSamplesService
   readonly chartThemes = new ChartThemeRegistry()
   readonly slicerMemberQueryService: SlicerMemberQueryService
   private readonly localUserId: string
@@ -442,6 +457,7 @@ export class OfficeStudio {
     this.setInitialFormulaComputing(options.initialFormulaComputing ?? CalculationMode.WHEN_EMPTY)
     this.regionalSettings = new OfficeRegionalSettings(options.locale, options.region)
     this.pinia = createPinia()
+    this.workbenchTheme = new WorkbenchThemeService(this.pinia, options.theme, options.darkMode)
     this.editor = useEditorStore(this.pinia)
     this.sheetFormatPainter = useSheetFormatPainterStore(this.pinia)
     this.sheetSelections = useSheetSelectionStore(this.pinia)
@@ -477,6 +493,7 @@ export class OfficeStudio {
     this.computeClient = options.computeClient ?? new OfficeComputeClient()
     this.numericIndexService = new NumericIndexService(this.computeClient, { minRows: options.numericIndexMinRows })
     this.chartStatisticsService = new ChartStatisticsService(this.computeClient, options.chartStatisticsOptions)
+    this.sparklineSamplesService = new SparklineSamplesService(this.computeClient)
     this.slicerMemberQueryService = new SlicerMemberQueryService({ ...options.slicerOptions,
       computeClient: options.slicerOptions?.computeClient ?? this.computeClient })
     const liveFormulaService = options.formulaServiceFactory?.('live') ?? new FormulaRecalculationService(options.formulaRecalculationOptions)
@@ -606,6 +623,11 @@ export class OfficeStudio {
   get workbenchNavigationGeneration(): number { return this._workbenchNavigationGeneration }
   get isDisposed(): boolean { return this.disposed }
   get isReadOnly(): boolean { return false }
+  /** Reads application appearance independently of document snapshots/history. */
+  getCurrentTheme(): WorkbenchTheme { this.assertAlive(); return this.workbenchTheme.getCurrentTheme() }
+  setTheme(value: WorkbenchTheme): void { this.assertAlive(); this.workbenchTheme.setTheme(value) }
+  isDarkMode(): boolean { this.assertAlive(); return this.workbenchTheme.isDarkMode() }
+  toggleDarkMode(value: boolean): void { this.assertAlive(); this.workbenchTheme.toggleDarkMode(value) }
   /** Computation, persisted models and history callbacks have this single owner. */
   get authority(): OfficeStudio { return this }
   /** UI context stores are separate; runtime feature stores use `pinia`. */
@@ -690,6 +712,7 @@ export class OfficeStudio {
     this.assertAlive(); return this.formulaFunctions.registerAsync(name, callback, description)
   }
   getFormulaCustomFunctions(): FormulaCustomFunctionSnapshot { this.assertAlive(); return this.formulaFunctions.capture() }
+  getFormulaCustomFunctionGeneration(): number { this.assertAlive(); return this.formulaFunctions.generation }
   setInitialFormulaComputing(mode: CalculationMode): void {
     this.assertAlive()
     if (mode !== CalculationMode.FORCED && mode !== CalculationMode.WHEN_EMPTY && mode !== CalculationMode.NO_CALCULATION) {
@@ -964,9 +987,9 @@ export class OfficeStudio {
     if (!current) throw new Error('同步文档已关闭。')
     const revision = kind === 'workbook' ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId), history = this.editor.history.captureSavepoint(unitId)
     if (revision !== expected.modelRevision || history.generation !== expected.historyGeneration) throw new Error('同步候选的本地版本或宿主已失效。')
-    if (expected.localHistory) this.assertContentWriteAllowed(unitId, input.kind === 'workbook' ? workbookFromInput(input) : documentFromInput(input))
+    if (expected.localHistory) this.assertContentWriteAllowed(unitId, input.kind === 'workbook' ? workbookFromInput(synchronizedModelInput(input)) : documentFromInput(input))
     if (kind === 'workbook') {
-      const before = this.getWorkbookModel(unitId)!, candidate = workbookFromInput({ ...input, activeSheetId: before.activeSheetId })
+      const before = this.getWorkbookModel(unitId)!, candidate = workbookFromInput(synchronizedModelInput(input, before.activeSheetId))
       assertWorkbookConditionalFormatBudget(candidate.sheets)
       for (const sheet of candidate.sheets) if (!canViewWorksheetProtection(sheet, this.currentUserId)
         || !canViewProtectedRanges(sheet, [{ startRow: 0, endRow: 1_048_575, startCol: 0, endCol: 16_383 }], this.currentUserId)) throw new Error('同步快照包含当前用户不可查看的工作表或范围。')
@@ -1266,7 +1289,7 @@ export class OfficeStudio {
     options.signal?.addEventListener('abort', cancel, { once: true })
     if (options.signal?.aborted) controller.abort()
     try {
-      const prepared = await prepareWorkbookSheetImageInput(input, { ...options, signal: controller.signal,
+      const prepared = await prepareWorkbookSheetImageInput({ ...input }, { ...options, signal: controller.signal,
         current: () => !this.disposed && (options.current?.() ?? true) })
       this.assertAlive()
       if (controller.signal.aborted) throw new DOMException('工作簿图片读取已取消。', 'AbortError')
@@ -1274,7 +1297,7 @@ export class OfficeStudio {
     } finally { options.signal?.removeEventListener('abort', cancel); this.workbookCreationTasks.delete(controller) }
   }
 
-  async createDocumentAsync(input: Partial<DocumentModel> & Record<string, unknown> = {}, makeCurrent = true, options: DocumentSnapshotPreparationOptions = {}): Promise<DocumentModel> {
+  async createDocumentAsync(input: DocumentInput = {}, makeCurrent = true, options: DocumentSnapshotPreparationOptions = {}): Promise<DocumentModel> {
     this.assertAlive()
     const controller = new AbortController(), cancel = () => controller.abort()
     this.documentCreationTasks.add(controller); options.signal?.addEventListener('abort', cancel, { once: true })
@@ -1289,7 +1312,7 @@ export class OfficeStudio {
     } finally { options.signal?.removeEventListener('abort', cancel); this.documentCreationTasks.delete(controller) }
   }
 
-  createDocument(input: Partial<DocumentModel> & Record<string, unknown> = {}, makeCurrent = true): DocumentModel {
+  createDocument(input: DocumentInput = {}, makeCurrent = true): DocumentModel {
     this.assertAlive()
     const model = documentFromInput(input)
     if (this.documents.has(model.id!)) throw new Error(`Document id already exists: ${model.id}`)
@@ -1536,9 +1559,9 @@ export class OfficeStudio {
   /** Prepare formula and report dependencies before publishing one history entry. */
   async commitWorkbookAsync(id: string, label: string, update: (draft: WorkbookModel) => void,
     options: boolean | WorkbookCommitOptions = false): Promise<boolean> {
-    const plan = this.prepareWorkbookChange(id, label, update, options, undefined, true)
+    const plan = await this.prepareWorkbookChangeAsync(id, label, update, options)
     if (!plan) return false
-    try { await plan.calculate(); return plan.publish() }
+    try { await plan.calculate(); await plan.preparePublication(); return plan.publish() }
     catch (error) { plan.cancelCalculation(error); throw error }
     finally { plan.cancelCalculation() }
   }
@@ -1552,7 +1575,7 @@ export class OfficeStudio {
     const userId = this.currentUserId, savepoint = this.editor.history.captureSavepoint(id)
     // Prepare source-free configuration and the normal formula/filter candidate
     // first. No chart source arrays are allocated by this synchronous mutator.
-    const plan = this.prepareWorkbookChange(id, label, update, options, undefined, true)
+    const plan = await this.prepareWorkbookChangeAsync(id, label, update, options)
     if (!plan) return false
     try {
     await plan.calculate()
@@ -1602,6 +1625,7 @@ export class OfficeStudio {
     Object.assign(seed, cloneModel(chart))
     publishChartImageResourceCandidate(plan.candidate, seed)
     assertHostCurrent?.()
+    await plan.preparePublication()
     return plan.publish()
     } catch (error) { plan.cancelCalculation(error); throw error }
     finally { plan.cancelCalculation() }
@@ -1610,7 +1634,7 @@ export class OfficeStudio {
   async commitWorkbookWithValidation(id: string, label: string, update: (draft: WorkbookModel) => void,
     validate: (candidate: WorkbookModel, context: { baseRevision: number; assertCurrent(): void; signal?: AbortSignal; timeoutMs?: number }) => Promise<void>,
     options: boolean | WorkbookCommitOptions = false): Promise<boolean> {
-    const plan = this.prepareWorkbookChange(id, label, update, options, undefined, true)
+    const plan = await this.prepareWorkbookChangeAsync(id, label, update, options)
     if (!plan) return false
     try {
     await plan.calculate()
@@ -1618,13 +1642,43 @@ export class OfficeStudio {
     await validate(plan.candidate, { baseRevision: plan.baseRevision, assertCurrent: () => plan.assertCurrent(),
       signal: plan.signal, timeoutMs: plan.remainingTimeoutMs() })
     if (JSON.stringify(plan.candidate) !== candidateSignature) throw new Error('异步校验修改了工作簿候选，请重新准备编辑。')
+    await plan.preparePublication()
     return plan.publish()
     } catch (error) { plan.cancelCalculation(error); throw error }
     finally { plan.cancelCalculation() }
   }
 
+  private async prepareWorkbookChangeAsync(id: string, label: string, update: (draft: WorkbookModel) => void,
+    options: boolean | WorkbookCommitOptions): Promise<PreparedWorkbookChange | undefined> {
+    this.assertAlive(); this.assertContentWriteAllowed(id); this.assertContentUnitIdentity('workbook', id)
+    const current = this.getWorkbookModel(id)
+    if (!current) throw new Error(`Workbook not found: ${id}`)
+    const revision = this.getWorkbookRevision(id), savepoint = this.editor.history.captureSavepoint(id),
+      userId = this.currentUserId, region = this.regionalSettings.region.value
+    const lifecycle = workbookTaskLifecycle(typeof options === 'boolean' ? {} : options, () => {
+      this.assertAlive()
+      if (typeof options !== 'boolean') options.assertCurrent?.()
+      const history = this.editor.history.captureSavepoint(id)
+      if (this.getWorkbookModel(id) !== current || this.getWorkbookRevision(id) !== revision || history.revision !== savepoint.revision
+        || history.generation !== savepoint.generation || this.currentUserId !== userId || this.regionalSettings.region.value !== region) {
+        throw new ComputeError('COMPUTE_STALE_RESULT', '快照准备期间工作簿、历史、用户或区域已更改')
+      }
+    })
+    try {
+      const before = await cloneWorkbookModelAsync(current, { check: lifecycle.check })
+      const after = await cloneWorkbookModelAsync(current, { check: lifecycle.check })
+      lifecycle.check()
+      const plan = this.prepareWorkbookChange(id, label, update, options, undefined, true, { before, after, check: lifecycle.check })
+      if (!plan) { lifecycle.dispose(); return undefined }
+      const cancel = plan.cancelCalculation
+      plan.cancelCalculation = error => { cancel(error); if (error !== undefined) lifecycle.cancel(error); lifecycle.dispose() }
+      return plan
+    } catch (error) { lifecycle.cancel(error); lifecycle.dispose(); throw error }
+  }
+
   private prepareWorkbookChange(id: string, label: string, update: ((draft: WorkbookModel) => void) | undefined,
-    options: boolean | WorkbookCommitOptions, preparedCandidate?: WorkbookModel, asynchronousPreparation = false): PreparedWorkbookChange | undefined {
+    options: boolean | WorkbookCommitOptions, preparedCandidate?: WorkbookModel, asynchronousPreparation = false,
+    preparedSnapshots?: { before: WorkbookModel; after: WorkbookModel; check(): void }): PreparedWorkbookChange | undefined {
     this.assertAlive()
     this.assertContentWriteAllowed(id)
     this.assertContentUnitIdentity('workbook', id)
@@ -1644,8 +1698,8 @@ export class OfficeStudio {
     if (preparedCandidate !== undefined && (!preparedCandidate || preparedCandidate.kind !== 'workbook' || preparedCandidate.id !== id)) {
       throw new TypeError('工作簿候选必须属于当前内容单元。')
     }
-    const before = cloneModel(current)
-    const after = copyWorkbookFormulaClock(current, cloneModel(preparedCandidate ?? current))
+    const before = preparedSnapshots?.before ?? cloneModel(current)
+    const after = copyWorkbookFormulaClock(current, preparedSnapshots?.after ?? cloneModel(preparedCandidate ?? current))
     const explicitRecalculate = typeof options === 'boolean' ? options : options.recalculate === true
     const updateCandidate = () => update?.(after)
     if (asynchronousPreparation) withDeferredPivotRendering(after, updateCandidate)
@@ -1679,13 +1733,18 @@ export class OfficeStudio {
       const peer = (source === before ? after : before).slicers?.find(view => view.id === control.id)
       if (!equivalentModelData(control, peer)) assertSlicerViewPermission(source, control, this.currentUserId, true)
     }
-    refreshWorkbookCellStyles(after, before, typeof options === 'boolean' || options.preserveStyleInheritance !== true, this.regionalSettings.region.value)
-    assertWorkbookConditionalFormatBudget(after.sheets)
-    assertWorksheetProtectionChanges(before, after, this.currentUserId)
-    assertWorkbookProtectionCapabilityChanges(this, before, after)
-    assertRangeProtectionChanges(before, after, this.currentUserId)
-    this.assertChartHostChanges(before, after)
-    if (equivalentModelData(before, after)) {
+    const validateNormalizedCandidate = (): void => {
+      assertWorkbookConditionalFormatBudget(after.sheets)
+      assertWorksheetProtectionChanges(before, after, this.currentUserId)
+      assertWorkbookProtectionCapabilityChanges(this, before, after)
+      assertRangeProtectionChanges(before, after, this.currentUserId)
+      this.assertChartHostChanges(before, after)
+    }
+    if (!asynchronousPreparation) {
+      refreshWorkbookCellStyles(after, before, typeof options === 'boolean' || options.preserveStyleInheritance !== true, this.regionalSettings.region.value)
+      validateNormalizedCandidate()
+    }
+    if (!asynchronousPreparation && equivalentModelData(before, after)) {
       if (explicitRecalculate) this.scheduleWorkbookFormulas(id, before, true)
       return undefined
     }
@@ -1695,6 +1754,8 @@ export class OfficeStudio {
     let preparedCalculation: FormulaRecalculationCandidate | undefined
     let preparedCalculationCurrent: (() => void) | undefined
     let preparationComplete = false
+    let normalizationNoop = false
+    let initialSnapshot: WorkbookModel | undefined
     let taskLifecycle: ReturnType<typeof workbookTaskLifecycle> | undefined
     let preparedLifecycle: { context: WorkbookFormulaContext; generation: number; ended: boolean } | undefined
     const finishPreparedCalculation = (status: 'applied' | 'cancelled' | 'failed', error?: ComputeError): void => {
@@ -1711,11 +1772,11 @@ export class OfficeStudio {
       const cancelled = !failure || failure.code === 'COMPUTE_CANCELLED' || failure.code === 'COMPUTE_STALE_RESULT' || failure.code === 'COMPUTE_DISPOSED'
       finishPreparedCalculation(cancelled ? 'cancelled' : 'failed', cancelled ? undefined : failure)
     }
-    this.refreshWorkbookDerivedState(recalculated, before)
+    if (!asynchronousPreparation) this.refreshWorkbookDerivedState(recalculated, before)
     recalculated.id = id
     this.assertContentWriteAllowed(id, recalculated)
     if (equivalentModelData(before, recalculated)) return undefined
-    recalculated.modified = true
+    if (!asynchronousPreparation) recalculated.modified = true
     const single = typeof options === 'boolean' ? undefined : options.selection
     const currentSelection = this.getSelectionState(id, current.activeSheetId)
     const selectedSheetId = current.activeSheetId
@@ -1752,6 +1813,7 @@ export class OfficeStudio {
       if (id === this._activeWorkbookId && model) this.publishSheetSelection(id, model.activeSheetId)
     }
     const assertOwnerCurrent = (): void => {
+      preparedSnapshots?.check()
       this.assertAlive()
       if (typeof options !== 'boolean') {
         options.assertCurrent?.()
@@ -1768,6 +1830,7 @@ export class OfficeStudio {
     const assertCurrent = (): void => { if (taskLifecycle) taskLifecycle.check(); else assertOwnerCurrent() }
     const assertPublicationCurrent = (): void => {
       assertCurrent()
+      if (typeof options !== 'boolean') options.assertPublicationCurrent?.()
       if (!equivalentModelData(before, this.getWorkbookModel(id), ['modified', 'activeSheetId'])) {
         throw new ComputeError('COMPUTE_STALE_RESULT', '准备编辑期间工作簿内容已更改')
       }
@@ -1778,6 +1841,13 @@ export class OfficeStudio {
       if (preparationComplete) return
       taskLifecycle ??= workbookTaskLifecycle(typeof options === 'boolean' ? {} : options, assertOwnerCurrent)
       try {
+      if (asynchronousPreparation) {
+        await refreshWorkbookCellStylesAsync(after, before, typeof options === 'boolean' || options.preserveStyleInheritance !== true,
+          region, { check: assertCurrent })
+        validateNormalizedCandidate()
+        if (equivalentModelData(before, after)) { normalizationNoop = true; preparationComplete = true; return }
+        if (shouldRecalculate) this.refreshWorkbookDerivedState(recalculated, before)
+      }
       const calculateFormulas = async (previous: WorkbookModel) => {
         if (!shouldRecalculate) return
         if (!preparedLifecycle) {
@@ -1828,9 +1898,19 @@ export class OfficeStudio {
         try { taskLifecycle?.check() } catch (currentError) { failure = currentError }
         cancelCalculation(failure); throw failure
       }
+    }, preparePublication: async () => {
+      assertCurrent()
+      if (!asynchronousPreparation || normalizationNoop) return
+      if (!preparationComplete) throw new Error('工作簿依赖尚未完成准备。')
+      initialSnapshot = copyWorkbookFormulaClock(recalculated, await cloneWorkbookModelAsync(recalculated, { check: assertCurrent }))
+      if (typeof options === 'boolean' || options.prepareAsyncView !== false) await prepareWorkbookViewPublication(initialSnapshot,
+        { unitId: id, modelRevision: baseRevision + 1, region }, { check: assertCurrent })
+      assertCurrent()
     }, publish: () => {
       assertPublicationCurrent()
       if (asynchronousPreparation && !preparationComplete) throw new Error('工作簿依赖尚未完成准备。')
+      if (normalizationNoop) { if (explicitRecalculate) this.scheduleWorkbookFormulas(id, before, true); return false }
+      if (asynchronousPreparation && !initialSnapshot) throw new Error('工作簿发布快照尚未完成准备。')
       preparedCalculationCurrent?.()
       if (typeof options !== 'boolean' && options.prepareView) {
         const viewPreparation: unknown = options.prepareView(cloneModel(recalculated))
@@ -1844,6 +1924,7 @@ export class OfficeStudio {
       const latest = this.getWorkbookModel(id)!
       const retainActiveSheet = recalculated.activeSheetId === before.activeSheetId
       if (retainActiveSheet) recalculated.activeSheetId = latest.activeSheetId
+      if (initialSnapshot && retainActiveSheet) initialSnapshot.activeSheetId = latest.activeSheetId
       let initial = true
       let publishedRevision = -1
       const redo = (snapshot: WorkbookModel = recalculated, first = initial): void => {
@@ -1852,7 +1933,9 @@ export class OfficeStudio {
           const latest = this.getWorkbookModel(id)
           if (!latest) throw new Error(`Workbook not found: ${id}`)
           this.assertChartHostChanges(latest, snapshot)
-          this.replaceWorkbookModel(id, copyWorkbookFormulaClock(recalculated, cloneModel(snapshot)), !selectionSnapshot); initial = false
+          const publication = initialSnapshot ?? copyWorkbookFormulaClock(recalculated, cloneModel(snapshot))
+          initialSnapshot = undefined
+          this.replaceWorkbookModel(id, publication, !selectionSnapshot); initial = false
           publishedRevision = this.getWorkbookRevision(id)
         }
         else this.replaceWorkbookHistorySnapshot(id, snapshot, !selectionSnapshot, retainActiveSheet)
@@ -2473,6 +2556,7 @@ export class OfficeStudio {
     this.editor.parser.cancel()
     this.chartStatisticsService.dispose()
     this.chartThemes.dispose()
+    this.workbenchTheme.dispose()
     this.slicerMemberQueryService.dispose()
     this.formulaCoordinator.dispose(); this.formulaCandidateService.dispose()
     this.formulaFunctions.dispose()
@@ -3335,6 +3419,7 @@ export class OfficeStudio {
       }, context)
     })
     registerSparklineCommands(this)
+    registerSparklineAsyncCommands(this)
     registerPublicSparklineCommands(this)
     registerPivotChartCommands(this)
     registerPivotChartFieldCommands(this)
@@ -3681,16 +3766,19 @@ export class OfficeStudio {
         const section = resolveSectionHeaderFooter(model, range.sectionId)
         const patch = replaceStoryRange(section, range.story, range.start, range.end, input.value, model,
           this.getDocumentInputMarks(unitId, undefined, range))
-        return this.commitDocumentEditorCommand('doc.command.set-section-header-footer', {
+        const caret = Math.min(range.start, range.end) + input.value.replace(/\r\n?/g, '\n').length
+        const result = this.commitDocumentEditorCommand('doc.command.set-section-header-footer', {
           unitId, selection: sanitizeDocumentInputSelection(model, { anchor: { blockId: model.blocks[0]?.id ?? '', offset: 0 },
             focus: { blockId: model.blocks[0]?.id ?? '', offset: 0 } }),
           command: { id: 'doc.command.set-section-header-footer', sectionId: range.sectionId, patch,
-            input: { range, caret: Math.min(range.start, range.end) + input.value.replace(/\r\n?/g, '\n').length,
+            input: { range, caret,
               modelRevision: session.modelRevision, generation: session.generation } },
           expectedRevision: session.modelRevision,
           expectedHistoryGeneration: this.editor.history.captureSavepoint(unitId).generation,
           inputGeneration: session.generation,
-        }).changed
+        })
+        if (result.changed) this.advanceDocumentInputMarks(unitId, result.selection, { ...range, start: caret, end: caret })
+        return result.changed
       }
       return this.commitDocumentEditorCommand('doc.command.insert-text', {
         unitId, selection: session.location.selection,
@@ -3864,7 +3952,10 @@ export class OfficeStudio {
     ordinaryRefusals = false,
     runtime: SlicerCommandContext = {},
   ): boolean | Promise<boolean> {
-    const context = slicerCommandContext({ ...runtime, expectedRevision, host })
+    const context = slicerCommandContext({ expectedRevision, host,
+      expectedHistoryGeneration: runtime.expectedHistoryGeneration,
+      expectedNavigationGeneration: runtime.expectedNavigationGeneration,
+      expectedUserId: runtime.expectedUserId, signal: runtime.signal, timeoutMs: runtime.timeoutMs })
     const current = this.getWorkbookModel(unitId)
     if (!current) { if (ordinaryRefusals) return false; throw new Error(`Workbook not found: ${unitId}`) }
     const currentSlicer = current.slicers?.find((slicer) => slicer.id === slicerId)
@@ -3880,12 +3971,14 @@ export class OfficeStudio {
     }
     const revision = this.getWorkbookRevision(unitId), savepoint = this.editor.history.captureSavepoint(unitId),
       historyOwner = this.editor.history.units[unitId], navigation = this.workbenchNavigationGeneration, userId = this.currentUserId
+    const sourceSignature = JSON.stringify(current)
     const assertCurrent = () => {
       this.assertAlive()
       if (context.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '切片器准备已取消')
       if (host === 'workbench' && (this.workbenchNavigationGeneration !== navigation || this._activeWorkbookId !== unitId || this.editor.state.activeKind !== 'workbook'
         || current.activeSheetId !== (hostSheetId ?? currentSlicer?.hostSheetId))) throw new Error('切片器工作台宿主已更改。')
       if (this.getWorkbookModel(unitId) !== current || this.getWorkbookRevision(unitId) !== revision
+        || JSON.stringify(current) !== sourceSignature
         || this.editor.history.units[unitId] !== historyOwner
         || this.editor.history.captureSavepoint(unitId).generation !== savepoint.generation
         || this.editor.history.captureSavepoint(unitId).revision !== savepoint.revision || this.currentUserId !== userId

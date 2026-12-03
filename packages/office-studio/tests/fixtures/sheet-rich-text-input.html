@@ -83,6 +83,7 @@ function connect(studio) {
 const host = shallowRef(connect(new OfficeStudio({ workbook: original })))
 const standalone = new URLSearchParams(location.search).has('standalone')
 const view = ref(toExcelWorkbookView(host.value.editor.workbook.model)), dark = ref(false), variant = ref('classic')
+watch([dark, host], ([isDark, studio]) => studio.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
 watch(() => host.value.editor.workbook.model, model => { if (!standalone) view.value = toExcelWorkbookView(model) }, { flush: 'sync' })
 const current = () => standalone ? base : host.value.editor.workbook.model
 const api = () => FOffice.newAPI(host.value)

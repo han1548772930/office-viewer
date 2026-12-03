@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createPinia } from 'pinia'
-import { reactive } from 'vue'
+import { isReactive, reactive, watch, watchEffect } from 'vue'
 import { createServer } from 'vite'
 
 let server
@@ -24,6 +24,35 @@ beforeAll(async () => {
 afterAll(async () => { await server?.close() })
 const freshEditor = () => useEditorStore(createPinia())
 const snapshot = (value) => JSON.parse(JSON.stringify(value))
+
+test('session publication observes model replacement without deeply visiting author cells', () => {
+  const editor = freshEditor(), model = snapshot(editor.workbook.model), cell = createCell(0, 0, 'preserved')
+  let reads = 0, changes = 0
+  Object.defineProperty(model.sheets[0].cells, '0:0', { enumerable: true, get() { reads++; return cell } })
+  const stop = watch(editor.state, () => changes++, { deep: true, flush: 'sync' })
+  editor.workbook.replace(model)
+  assert.equal(editor.state.workbook, model)
+  assert.equal(isReactive(editor.state.workbook), false)
+  assert.equal(reads, 0, 'a model publication must not traverse every sparse cell through the session facade')
+  assert.ok(changes > 0, 'the shallow model publication remains observable')
+  assert.equal(snapshot(editor.state.workbook).sheets[0].cells['0:0'].value, 'preserved')
+  const next = { ...model, name: 'published.xlsx' }
+  editor.workbook.replace(next)
+  assert.equal(editor.state.fileName, 'published.xlsx')
+  stop()
+})
+
+test('explicit document view notifications retain the shallow publication and JSON author data', () => {
+  const editor = freshEditor(), model = snapshot(editor.document.model), before = snapshot(model), names = []
+  editor.document.replace(model)
+  const stop = watchEffect(() => names.push(editor.state.document.name), { flush: 'sync' })
+  assert.deepEqual(snapshot(editor.state.document), before)
+  model.name = 'view-cache.docx'
+  assert.deepEqual(names, [before.name])
+  editor.document.notifyViewChange()
+  assert.deepEqual(names, [before.name, 'view-cache.docx'])
+  stop()
+})
 
 test('unchanged workbook and document view callbacks do not create edits', () => {
   const editor = freshEditor()

@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test'
+import { chooseChartValue, selectChartSettingsTab } from './helpers/chart-statistical-settings'
+import { openRenderedChartSettings } from './helpers/chart-statistical-settings'
 
 // P15: authored controls are tested through the workbench only during future unified validation.
 test('gradient reset and manual plot controls remain drafts until one undoable apply and survive reopen', async ({ page }) => {
@@ -20,8 +22,7 @@ test('gradient reset and manual plot controls remain drafts until one undoable a
     return { contents: JSON.stringify(workbook.save()), authored: chart.getOptions().autoGradientFill, gradient: chart.getDescription().autoGradientFill,
       plotArea: chart.getOptions().plotArea, plot: chart.getLayout().plot, revision: chart.getInfo().revision }
   })
-  await hitbox.click()
-  const editor = page.getByRole('dialog', { name: '图表设置' })
+  const editor = await openRenderedChartSettings(page, hitbox)
   await expect(editor).toBeVisible()
   const before = await snapshot(), version = Number(await hitbox.getAttribute('data-source-version'))
   await editor.getByText('图型专属设置', { exact: true }).click()
@@ -88,8 +89,7 @@ test('an invalid manual rectangle reports its constraint and publishes no chart 
   })
   const hitbox = page.getByRole('button', { name: 'Invalid plot draft', exact: true })
   await expect(hitbox).toHaveAttribute('data-rendered', 'true')
-  await hitbox.click()
-  const editor = page.getByRole('dialog', { name: '图表设置' })
+  const editor = await openRenderedChartSettings(page, hitbox)
   const snapshot = async () => page.evaluate(async () => {
     const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
     const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
@@ -166,9 +166,22 @@ test('hover at worksheet zoom/scroll changes only the raster and pointer cancell
   await page.mouse.move(10, 10)
   await expect.poll(async () => Number(await hitbox.getAttribute('data-source-version'))).toBeGreaterThan(hoverVersion)
   await page.mouse.move(pointer.x, pointer.y)
+  const object = page.locator('.chart-object').filter({ has: hitbox })
+  const originalDraftPosition = await object.evaluate(element => ({ left: (element as HTMLElement).style.left, top: (element as HTMLElement).style.top }))
+  await page.evaluate(() => document.addEventListener('pointerdown', event => {
+    document.documentElement.dataset.chartCancelTestPointerId = String(event.pointerId)
+  }, { once: true, capture: true }))
   await page.mouse.down()
+  const pointerId = Number(await page.locator('html').getAttribute('data-chart-cancel-test-pointer-id'))
+  expect(pointerId).toBeGreaterThan(0)
   await page.mouse.move(pointer.x + 60, pointer.y + 30)
-  await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel')))
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  const draftPosition = await object.evaluate(element => ({ left: (element as HTMLElement).style.left, top: (element as HTMLElement).style.top }))
+  expect(draftPosition).not.toEqual(originalDraftPosition)
+  await page.evaluate(id => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: id + 1 })), pointerId)
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  expect(await object.evaluate(element => ({ left: (element as HTMLElement).style.left, top: (element as HTMLElement).style.top }))).toEqual(draftPosition)
+  await page.evaluate(id => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: id })), pointerId)
   await page.mouse.up()
   await expect.poll(async () => (await snapshot()).position).toEqual(before.position)
   expect((await snapshot()).contents).toBe(before.contents)
@@ -199,24 +212,21 @@ test('pattern controls edit a detached draft, apply a real solid override, and p
   const before = await snapshot()
   expect(before.red).toBeGreaterThan(0)
   const openPatternPanel = async () => {
-    await hitbox.click()
-    const editor = page.getByRole('dialog', { name: '图表设置' })
+    const editor = await openRenderedChartSettings(page, hitbox)
     await expect(editor).toBeVisible()
     await editor.getByText('系列、标记与数据标签', { exact: true }).click()
     await editor.getByText('所有系列', { exact: true }).click()
     return editor
   }
   let editor = await openPatternPanel()
-  await editor.getByLabel('填充纹理', { exact: true }).click()
-  await page.getByText('向上对角线', { exact: true }).last().click()
+  await chooseChartValue(page, editor, '填充纹理', '向上对角线')
   await expect(editor.getByLabel('纹理前景色', { exact: true })).toBeVisible()
   expect((await snapshot()).contents).toBe(before.contents)
   await editor.getByRole('button', { name: '关闭', exact: true }).last().click()
   await expect(editor).toBeHidden()
   expect((await snapshot()).contents).toBe(before.contents)
   editor = await openPatternPanel()
-  await editor.getByLabel('填充纹理', { exact: true }).click()
-  await page.getByText('无纹理', { exact: true }).last().click()
+  await chooseChartValue(page, editor, '填充纹理', '无纹理')
   await expect(editor.getByLabel('纹理前景色', { exact: true })).toHaveCount(0)
   await editor.getByRole('button', { name: '应用', exact: true }).click()
   await expect.poll(async () => (await snapshot()).pattern).toBeNull()
@@ -254,9 +264,8 @@ test('inserts a radar chart from the worksheet and keeps its type across a saved
   await page.getByRole('button', { name: '图表', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '插入图表' })
   await dialog.getByPlaceholder('A1:C4').fill('A1:B4')
-  await dialog.locator('.chart-insert-form .ant-select').first().click()
-  await page.getByText('雷达图', { exact: true }).last().click()
-  await dialog.locator('.ant-modal-footer button').last().click()
+  await chooseChartValue(page, dialog, '图表类型', '雷达图')
+  await dialog.getByRole('button', { name: '插入', exact: true }).click()
   await expect(page.locator('.chart-hitbox')).toHaveAttribute('data-rendered', 'true')
 
   const saved = await page.evaluate(async () => {
@@ -310,7 +319,8 @@ test('inserts, moves, resizes and refreshes an editable chart on the worksheet c
   expect(bitmapSize.width).toBeGreaterThan(0)
   expect(bitmapSize.height).toBeGreaterThan(0)
   const initialSourceVersion = Number(await chart.getAttribute('data-source-version'))
-  const before = await chart.evaluate(element => (element as HTMLElement).style.left)
+  const object = page.locator('.chart-object').filter({ has: chart })
+  const before = await object.evaluate(element => (element as HTMLElement).style.left)
   const bounds = await chart.boundingBox()
   expect(bounds).not.toBeNull()
   const hitTest = await page.evaluate(({ x, y }) => {
@@ -318,22 +328,22 @@ test('inserts, moves, resizes and refreshes an editable chart on the worksheet c
     return { target: target?.outerHTML.slice(0, 180), chart: target?.closest('.chart-hitbox') !== null }
   }, { x: bounds!.x + 60, y: bounds!.y + 40 })
   expect(hitTest.chart, hitTest.target).toBe(true)
-  await page.mouse.move(bounds!.x + 60, bounds!.y + 40)
+  await page.mouse.move(bounds!.x + 4, bounds!.y + 4)
   await page.mouse.down()
-  await page.mouse.move(bounds!.x + 130, bounds!.y + 82, { steps: 4 })
+  await page.mouse.move(bounds!.x + 74, bounds!.y + 46, { steps: 4 })
   await page.mouse.up()
-  await expect.poll(() => chart.evaluate(element => (element as HTMLElement).style.left)).not.toBe(before)
+  await expect.poll(() => object.evaluate(element => (element as HTMLElement).style.left)).not.toBe(before)
   await expect(chart).toHaveAttribute('aria-pressed', 'true')
 
-  const handle = chart.getByLabel('调整图表大小')
+  const handle = object.getByRole('button', { name: '调整图表大小', exact: true })
   const resize = await handle.boundingBox()
   expect(resize).not.toBeNull()
-  const widthBefore = await chart.evaluate((element) => (element as HTMLElement).style.width)
+  const widthBefore = await object.evaluate((element) => (element as HTMLElement).style.width)
   await page.mouse.move(resize!.x + resize!.width / 2, resize!.y + resize!.height / 2)
   await page.mouse.down()
   await page.mouse.move(resize!.x + 80, resize!.y + 40, { steps: 4 })
   await page.mouse.up()
-  await expect.poll(() => chart.evaluate((element) => (element as HTMLElement).style.width)).not.toBe(widthBefore)
+  await expect.poll(() => object.evaluate((element) => (element as HTMLElement).style.width)).not.toBe(widthBefore)
 
   await nameBox.fill('B3')
   await nameBox.press('Enter')
@@ -348,29 +358,32 @@ test('inserts, moves, resizes and refreshes an editable chart on the worksheet c
   })).toBe(1000)
   await expect.poll(async () => Number(await chart.getAttribute('data-source-version'))).toBeGreaterThan(initialSourceVersion)
 
-  await chart.click()
-  const editor = page.getByRole('dialog', { name: '图表设置' })
+  const chartSettingsState = async () => page.evaluate(async () => {
+    const resource = performance.getEntriesByType('resource').find((entry) => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))
+    if (!resource) throw new Error('Workbench runtime module was not loaded')
+    const { officeAPI, studio } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+    return { chart: workbook.getActiveSheet()!.getCharts()[0]!.getInfo(), undo: studio.editor.history.units[workbook.getId()]?.undo.length ?? 0 }
+  })
+  const chartSettings = async () => (await chartSettingsState()).chart
+  const beforeSettings = await chartSettingsState()
+  const { revision: beforeSettingsRevision, ...beforeAuthorSettings } = beforeSettings.chart
+  const editor = await openRenderedChartSettings(page, chart)
   await expect(editor).toBeVisible()
   await editor.getByRole('textbox', { name: '图表标题' }).fill('Quarterly revenue')
+  await selectChartSettingsTab(editor, '数据')
   await editor.getByRole('textbox', { name: '图表数据区域' }).fill('A1:B4')
+  await selectChartSettingsTab(editor, '样式')
   await editor.getByText('坐标轴', { exact: true }).click()
   await editor.getByText('X 轴 / 分类轴', { exact: true }).click()
-  const xPanel = editor.locator('.ant-collapse-item').filter({ has: editor.getByText('X 轴 / 分类轴', { exact: true }) }).last()
+  const xPanel = editor.locator('.ant-collapse-item').filter({ has: page.getByText('X 轴 / 分类轴', { exact: true }) }).last()
   await xPanel.getByRole('textbox', { name: '轴标题', exact: true }).fill('Product')
   await editor.getByText('Y 轴 / 数值轴', { exact: true }).click()
-  const yPanel = editor.locator('.ant-collapse-item').filter({ has: editor.getByText('Y 轴 / 数值轴', { exact: true }) }).last()
+  const yPanel = editor.locator('.ant-collapse-item').filter({ has: page.getByText('Y 轴 / 数值轴', { exact: true }) }).last()
   await yPanel.getByRole('textbox', { name: '轴标题', exact: true }).fill('Revenue')
   await editor.getByRole('switch', { name: '显示图例' }).click()
   await editor.locator('.chart-editor-actions button').last().click()
   await expect.poll(() => chart.getAttribute('aria-label')).toBe('Quarterly revenue')
 
-  const chartSettings = async () => page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find((entry) => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))
-    if (!resource) throw new Error('Workbench runtime module was not loaded')
-    const { officeAPI } = await import(resource.name)
-    const workbook = officeAPI.getActiveWorkbook()!
-    return workbook.getActiveSheet()!.getCharts()[0]!.getInfo()
-  })
   expect(await chartSettings()).toMatchObject({
     title: 'Quarterly revenue',
     source: { range: { startRow: 0, startCol: 0, endRow: 3, endCol: 1 } },
@@ -378,18 +391,25 @@ test('inserts, moves, resizes and refreshes an editable chart on the worksheet c
     xAxis: { title: 'Product' },
     yAxis: { title: 'Revenue' },
   })
+  expect((await chartSettings()).revision).toBe(beforeSettingsRevision + 1)
+  expect((await chartSettingsState()).undo).toBe(beforeSettings.undo + 1)
   await page.evaluate(async () => {
     const resource = performance.getEntriesByType('resource').find((entry) => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
     const { officeAPI } = await import(resource.name)
     officeAPI.getActiveWorkbook()!.undo()
   })
-  await expect.poll(async () => (await chartSettings()).title).toBe('')
+  await expect.poll(async () => {
+    const { revision: _revision, ...author } = await chartSettings()
+    return author
+  }).toEqual(beforeAuthorSettings)
+  expect((await chartSettingsState()).undo).toBe(beforeSettings.undo)
   await page.evaluate(async () => {
     const resource = performance.getEntriesByType('resource').find((entry) => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
     const { officeAPI } = await import(resource.name)
     officeAPI.getActiveWorkbook()!.redo()
   })
   await expect.poll(async () => (await chartSettings()).title).toBe('Quarterly revenue')
+  expect((await chartSettingsState()).undo).toBe(beforeSettings.undo + 1)
   const reopenedChart = await page.evaluate(async () => {
     const resource = performance.getEntriesByType('resource').find((entry) => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
     const { officeAPI } = await import(resource.name)

@@ -194,7 +194,7 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
     <Dropdown :trigger="['click']" placement="topRight" :menu="sheetMenu(activeSheetId)"><Button class="sheet-menu" type="text" size="small" aria-label="工作表操作"><MoreHorizontal :size="16" /></Button></Dropdown>
     <div v-if="!embeddedTab" class="sheet-zoom">
       <Tooltip title="缩小"><Button type="text" size="small" aria-label="缩小工作表" :disabled="zoom <= 10" @click="emit('update:zoom', Math.max(10, zoom - 10))"><ZoomOut :size="15" /></Button></Tooltip>
-      <Slider class="zoom-slider" aria-label="工作表缩放" :min="10" :max="400" :step="10" :value="zoom" :tooltip="{ formatter: (value?: number) => `${value}%` }" @change="value => { if (typeof value === 'number') emit('update:zoom', value) }" />
+      <Slider class="zoom-slider" aria-label="工作表缩放" aria-label-for-handle="工作表缩放" :min="10" :max="400" :step="10" :value="zoom" :tooltip="{ formatter: (value?: number) => `${value}%` }" @change="value => { if (typeof value === 'number') emit('update:zoom', value) }" />
       <Tooltip title="恢复 100%"><Button type="text" size="small" class="zoom-value" aria-label="恢复工作表缩放" @click="emit('update:zoom', 100)">{{ zoom }}%</Button></Tooltip>
       <Tooltip title="放大"><Button type="text" size="small" aria-label="放大工作表" :disabled="zoom >= 400" @click="emit('update:zoom', Math.min(400, zoom + 10))"><ZoomIn :size="15" /></Button></Tooltip>
     </div>

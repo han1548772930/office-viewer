@@ -91,7 +91,7 @@ function assertListSourceOutsideTarget(sheet: SpreadsheetSheet, rule: SheetDataV
   if (rule.type !== 'list' && rule.type !== 'listMultiple') return
   // Imported definitions remain lossless when an unrelated display setting is
   // updated; a new source or target must meet the fixed upstream list contract.
-  if (previous?.formula1 === rule.formula1 && signature(previous.ranges) === signature(rule.ranges)) return
+  if (previous && previous.formula1 === rule.formula1 && signature(previous.ranges) === signature(rule.ranges)) return
   const formula = rule.formula1?.trim()
   if (!formula?.startsWith('=')) return
   const expression = formula.slice(1).trim(), match = readFormulaReferenceArea(expression, 0)

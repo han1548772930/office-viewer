@@ -52,13 +52,26 @@ test('body ranges and heading bookmarks are restored before native TOC context i
 
 test('unsupported TOC instructions keep native text and fields and report full update separately from pages', () => {
   const source = fixture(), field = source.payload.data.blocks[0].details.documentTextFields.fields[0]
-  field.instruction += ' \\t "Custom,1"'
+  field.instruction += ' \\unknown "Custom,1"'
   const model = normalizeDocument(source), entry = model.metadata.nativeTocHydration.recognized[0]
   assert.match(entry.fullUpdateUnavailableReason, /尚未接入/)
   assert.equal(entry.pageUpdateUnavailableReason, undefined)
   assert.equal(model.blocks[0].metadata.documentToc.native.instruction, field.instruction)
   assert.equal(documentTextFieldRanges(model)[0].field.instruction, field.instruction)
   assert.equal(model.modified, false)
+})
+
+test('native custom style mappings survive parser normalization and retain usable heading bookmark targets', () => {
+  const source = fixture(), field = source.payload.data.blocks[0].details.documentTextFields.fields[0]
+  field.instruction = 'TOC \\t "Heading 1,1,Heading 2,2" \\h'
+  const before = structuredClone(source), model = normalizeDocument(source), entry = model.metadata.nativeTocHydration.recognized[0]
+  assert.equal(entry.fullUpdateUnavailableReason, undefined); assert.equal(entry.pageUpdateUnavailableReason, undefined)
+  assert.deepEqual(model.blocks[0].metadata.documentToc.options.sources, { headings: false, outline: false,
+    styleMappings: [{ style: 'Heading 1', level: 1 }, { style: 'Heading 2', level: 2 }] })
+  assert.equal(documentTocHeadingTarget(model, model.blocks[0]), 'heading-one')
+  assert.equal(documentTocHeadingTarget(model, model.blocks[1]), 'heading-two')
+  assert.equal(documentTextFieldRanges(model)[0].field.instruction, field.instruction)
+  assert.deepEqual(source, before); assert.equal(model.modified, false)
 })
 
 test('a bookmark inside a heading is retained without inventing a paragraph-start target', () => {

@@ -75,7 +75,7 @@ export function applySheetSmartArtMatchingCache(data: SheetSmartArtData, preserv
   for (const shape of Object.values(data.presentationShapes)) { const key = `${shape.name ?? ''}|${shape.role}|${shape.dataNodeIds.join('|')}`; oldByKey.set(key, [...oldByKey.get(key) ?? [], shape]) }
   for (const [index, source] of variant.presentationShapes.entries()) {
     const author = { ...source, ...overlay?.presentationShapes?.[index] }, dataNodeIds = author.nodeIndexes.map(index => order[index]!).filter(Boolean), textNodeIds = (author.textNodeIndexes ?? (author.textSource === 'dataNode' || author.role === 'text' ? author.nodeIndexes : [])).map(index => order[index]!).filter(Boolean),
-      key = `${author.name ?? ''}|${author.role}|${dataNodeIds.join('|')}`, occurrence = occurrences.get(key) ?? 0, previous = oldByKey.get(key)?.[occurrence], id = previous?.id ?? sheetSmartArtStableId('smart', author.name ?? author.role, ...dataNodeIds, String(occurrence))
+      key = `${author.name ?? ''}|${author.role}|${dataNodeIds.join('|')}`, occurrence = occurrences.get(key) ?? 0, previous = oldByKey.get(key)?.[occurrence], id = previous?.id ?? sheetSmartArtStableId('smart', author.name ?? '', author.role, ...dataNodeIds, String(occurrence))
     occurrences.set(key, occurrence + 1)
     const canonical = sheetShapeDataFromPublic(author.shapeData ?? {}), suppliedText = author.shapeText ? sheetShapeTextFromPublic(author.shapeText) : canonical.text
     if (suppliedText) canonical.text = suppliedText

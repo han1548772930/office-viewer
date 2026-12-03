@@ -4,6 +4,7 @@ import { patchTimelineSettings } from '../../src/features/slicer/timeline-settin
 import { setTimelineDateCondition, setTimelineDateRange } from '../../src/features/slicer/timeline-filter.ts'
 import { synchronizeLinkedPivotChartReports } from '../../src/features/pivot/services/pivot-chart-report-lifecycle.ts'
 import { timelineFilterWorkbook, timelineFirst, timelineViews } from './timeline-filter-fixture.js'
+import { preparePivotFixtureReports } from './prepare-pivot-fixture.js'
 
 export const timelineUiIds = { primary: 'timeline-primary', shared: 'timeline-copy', slicer: 'timeline-mixed-slicer',
   host: 'dashboard', source: 'data', other: 'output' }
@@ -40,6 +41,7 @@ export function timelineSettingsUiWorkbook(options = {}) {
     editState: 'onlyMe', viewState: 'noOneElseCanView' }
   if (options.readonly) workbook.sheets.find(sheet => sheet.id === timelineUiIds.host).worksheetProtection = {
     id: 'timeline-ui-readonly', permissionId: 'timeline-ui-readonly-permission', unitType: 'worksheet', ownerUserId: 'owner', allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView' }
+  preparePivotFixtureReports(workbook)
   synchronizeLinkedPivotChartReports(workbook, workbook)
   return workbook
 }

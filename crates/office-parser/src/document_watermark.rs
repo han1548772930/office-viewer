@@ -10,6 +10,11 @@ use crate::document_format_sidecar::{Element, parse_xml};
 mod tests;
 #[path = "document_watermark_page_flow.rs"]
 mod page_flow;
+#[path = "document_watermark_package_proof.rs"]
+mod package_proof;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestorationPhase { Native, Verified, Authored }
 
 const MAX_RETAINED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
@@ -18,9 +23,15 @@ const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) struct DocumentWatermarkRestoration {
     pub watermark: Option<Value>,
     pub warnings: Vec<String>,
+    /// Auxiliary OPC equivalence is needed only after the original native
+    /// guards reject the current serialization.
+    pub(crate) native_guards_accepted: bool,
     /// Owned temporary source for the one Duke parse and all later story readers.
     /// No application/source model may observe a mixture of these two packages.
     pub sanitized_package: Option<Vec<u8>>,
+    /// Sidecar-owned art remains native if its author proof is stale. It must
+    /// not be imported a second time as a new independent author rule.
+    pub native_projection_owners: BTreeSet<(String, String)>,
 }
 pub(crate) struct Names { values: BTreeMap<String, Option<usize>> }
 impl Names {
@@ -61,10 +72,18 @@ impl Names {
 }
 
 struct NativeDrawing { part: String, id: String, relationship: String, native: String, media: String, start: usize, end: usize }
+fn dedicated_projection_run_attributes(native: &Node) -> bool {
+    // Namespace declarations are excluded by chart_xml. A copied fragment may
+    // also carry MCE Ignorable without introducing author run properties.
+    native.expanded_attrs.iter().all(|(namespace, attributes)| {
+        namespace == "http://schemas.openxmlformats.org/markup-compatibility/2006"
+            && attributes.keys().all(|name| name == "Ignorable")
+    })
+}
 fn drawing_ranges(source: &Element, native: &Node, result: &mut Vec<(usize, usize, String, String, String)>) -> Result<(), String> {
     // The writer uses a dedicated run containing only its drawing. Removing
     // that exact unchanged run leaves no derived empty header paragraph/run.
-    if native.name == "r" && native.namespace.as_deref() == Some(contract::WORD_NS) && native.attrs.is_empty()
+    if native.name == "r" && native.namespace.as_deref() == Some(contract::WORD_NS) && dedicated_projection_run_attributes(native)
         && native.text.trim().is_empty() && native.children.len() == 1 {
         if let Some((id, relationship)) = contract::drawing_identity(&native.children[0]) {
             result.push((source.start, source.end, id.into(), relationship.into(), contract::native_signature(&native.children[0])));
@@ -141,7 +160,7 @@ pub(crate) fn sanitize_package<R: Read + Seek>(archive: &mut ZipArchive<R>, name
     Ok(bytes)
 }
 
-fn restore_authored<R: Read + Seek>(archive: &mut ZipArchive<R>, restore_page_flow: bool) -> Result<DocumentWatermarkRestoration, String> {
+fn restore_authored<R: Read + Seek>(archive: &mut ZipArchive<R>, phase: RestorationPhase) -> Result<DocumentWatermarkRestoration, String> {
     let names = Names::read(archive)?;
     let root_relations = names.xml(archive, "_rels/.rels", opc::MAX_PART_BYTES)?.map(|xml| opc::relationships(&xml)).transpose()?.unwrap_or_default();
     let mains = root_relations.iter().filter(|relation| opc::relationship_is(&relation.kind, "officeDocument")).collect::<Vec<_>>();
@@ -153,21 +172,55 @@ fn restore_authored<R: Read + Seek>(archive: &mut ZipArchive<R>, restore_page_fl
     let relations = names.relationships(archive, &main)?;
     let mut source = None;
     let mut source_part = None;
+    let mut package_proof_source = None;
+    let mut package_proof_part = None;
+    let mut package_proof_warning = None;
     let mut retained = 0usize;
     for relation in relations.iter().filter(|relation| opc::relationship_is(&relation.kind, "customXml") && !relation.external) {
         let part = opc::resolve_target(&main, &relation.target)?;
-        let Some(xml) = names.xml(archive, &part, contract::MAX_SOURCE_BYTES)? else { continue; };
+        let Some(xml) = names.xml(archive, &part, office_io_common::document_watermark_package_proof::MAX_XML_BYTES)? else { continue; };
         retained = retained.checked_add(xml.len()).filter(|value| *value <= MAX_RETAINED_BYTES).ok_or("DOCX_WATERMARK_LIMIT: source classification exceeds 64 MiB")?;
         let (root, namespace) = opc::xml_root_identity(&xml)?;
         if root == "documentWatermarks" && namespace.as_deref() == Some(contract::NAMESPACE) {
             if source.is_some() { return Err("DOCX_WATERMARK_INVALID: multiple authored watermark sources".into()); }
             source = Some(contract::Source::from_xml(&xml)?);
             source_part = Some(part);
+        } else if root == "documentWatermarkPackageProof" && namespace.as_deref() == Some(office_io_common::document_watermark_package_proof::NAMESPACE) {
+            if package_proof_part.is_some() { return Err("DOCX_WATERMARK_PACKAGE_PROOF_INVALID: multiple native package proofs".into()); }
+            package_proof_part = Some(part);
+            match office_io_common::document_watermark_package_proof::PackageProof::from_xml(&xml) {
+                Ok(proof) => package_proof_source = Some(proof),
+                Err(error) => package_proof_warning = Some(error),
+            }
         }
     }
     let Some(mut source) = source else { return Ok(DocumentWatermarkRestoration::default()); };
+    if phase == RestorationPhase::Native {
+        if let (Some(proof), Some(proof_part), Some(source_part)) = (&package_proof_source, &package_proof_part, &source_part) {
+            let mut native = restore_authored(archive, RestorationPhase::Verified)?;
+            if native.native_guards_accepted {
+                return Ok(native);
+            }
+            match package_proof::normalize(archive, &names, proof, &main, source_part, proof_part, &source) {
+                Ok(Some(bytes)) => {
+                    let mut current = ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(|error| error.to_string())?;
+                    let mut result = restore_authored(&mut current, RestorationPhase::Verified)?;
+                    drop(current);
+                    if !result.native_guards_accepted {
+                        native.warnings.push("DOCX_WATERMARK_PACKAGE_NOT_EQUIVALENT: recorded package failed its original native guards".into());
+                        return Ok(native);
+                    }
+                    if result.sanitized_package.is_none() { result.sanitized_package = Some(bytes); }
+                    return Ok(result);
+                }
+                Ok(None) => {}
+                Err(error) => native.warnings.push(error),
+            }
+            return Ok(native);
+        }
+    }
     let mut stale_page_flow = false;
-    if restore_page_flow && (!source.page_flows.is_empty() || !source.page_flow_dependencies.is_empty()) {
+    if phase != RestorationPhase::Authored && (!source.page_flows.is_empty() || !source.page_flow_dependencies.is_empty()) {
         if let Some(mut replacements) = page_flow::restore(archive, &names, &source)? {
             let derived = source.page_flows.iter().flat_map(|flow| flow.derived_drawing_ids.iter().map(move |id| (flow.part_name.as_str(), id.as_str())))
                 .collect::<BTreeSet<_>>();
@@ -178,9 +231,10 @@ fn restore_authored<R: Read + Seek>(archive: &mut ZipArchive<R>, restore_page_fl
             replacements.insert(opc::part_name_key(part)?, restored_source.to_xml()?.into_bytes());
             let bytes = sanitize_package(archive, &names, &replacements)?;
             let mut current = ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(|error| error.to_string())?;
-            let mut result = restore_authored(&mut current, false)?;
+            let mut result = restore_authored(&mut current, RestorationPhase::Authored)?;
             drop(current);
             if result.sanitized_package.is_none() { result.sanitized_package = Some(bytes); }
+            if let Some(error) = package_proof_warning { result.warnings.push(error); }
             return Ok(result);
         }
         stale_page_flow = true;
@@ -288,8 +342,15 @@ fn restore_authored<R: Read + Seek>(archive: &mut ZipArchive<R>, restore_page_fl
             for rule in &source.author.rules { if matches!(rule.scope, contract::Scope::Pages { .. }) { stale.insert(rule.id.clone()); } }
         }
     }
-    let mut restoration = DocumentWatermarkRestoration::default();
+    let mut restoration = DocumentWatermarkRestoration {
+        native_guards_accepted: stale.is_empty() && !stale_page_flow,
+        native_projection_owners: source.projections.iter().map(|proof| {
+            Ok((opc::part_name_key(&proof.part_name)?, proof.drawing_id.clone()))
+        }).collect::<Result<_, String>>()?,
+        ..DocumentWatermarkRestoration::default()
+    };
     for id in &stale { restoration.warnings.push(format!("DOCX_WATERMARK_NATIVE_CHANGED: {id}; current native drawing/media or deletion is authoritative; stale author configuration was not applied.")); }
+    if let Some(error) = package_proof_warning { restoration.warnings.push(error); }
     for id in &source.unprojected_rules { restoration.warnings.push(format!("DOCX_WATERMARK_UNPROJECTED_SCOPE: {id}; authored scope is retained, but this source declared no equivalent native page projection.")); }
     let mut removals = BTreeMap::<String, Vec<(usize, usize)>>::new();
     let mut derived_relationships = BTreeMap::<String, BTreeSet<String>>::new();
@@ -355,23 +416,28 @@ fn restore_authored<R: Read + Seek>(archive: &mut ZipArchive<R>, restore_page_fl
         let xml = documents.get(&key).ok_or("DOCX_WATERMARK_INVALID: main source disappeared during link restoration")?;
         replacements.insert(key, remove_materialized_header_refs(xml, &native_links)?.into_bytes());
     }
+    let has_authored_watermark = !source.author.rules.is_empty()
+        || !source.projections.is_empty()
+        || !source.story_associations.is_empty();
     source.author.rules.retain(|rule| !stale.contains(&rule.id));
     source.section_indices.retain(|id, _| !stale.contains(id));
-    restoration.watermark = Some(json!({ "version": 1, "author": source.author, "sectionIndices": source.section_indices, "projections": projections, "storyLinks": story_links }));
+    if has_authored_watermark {
+        restoration.watermark = Some(json!({ "version": 1, "author": source.author, "sectionIndices": source.section_indices, "projections": projections, "storyLinks": story_links }));
+    }
     if !replacements.is_empty() { restoration.sanitized_package = Some(sanitize_package(archive, &names, &replacements)?); }
     Ok(restoration)
 }
 
 pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<DocumentWatermarkRestoration, String> {
-    let mut authored = restore_authored(archive, true)?;
+    let mut authored = restore_authored(archive, RestorationPhase::Native)?;
     let authored_rules = authored.watermark.as_ref().and_then(|value| value["author"]["rules"].as_array()).map_or(0, Vec::len);
     let available = 256usize.saturating_sub(authored_rules);
     let native = if let Some(bytes) = authored.sanitized_package.take() {
         let mut current = ZipArchive::new(Cursor::new(bytes.as_slice())).map_err(|error| error.to_string())?;
-        let native = crate::document_native_watermark::restore(&mut current, available)?;
+        let native = crate::document_native_watermark::restore_with_owned(&mut current, available, &authored.native_projection_owners)?;
         drop(current);
         authored.sanitized_package = Some(bytes);
         native
-    } else { crate::document_native_watermark::restore(archive, available)? };
+    } else { crate::document_native_watermark::restore_with_owned(archive, available, &authored.native_projection_owners)? };
     crate::document_native_watermark::merge(authored, native)
 }

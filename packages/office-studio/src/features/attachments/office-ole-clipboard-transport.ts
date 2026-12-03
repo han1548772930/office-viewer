@@ -5,7 +5,7 @@ import { OFFICE_OLE_RESOURCE, OfficeOleError, oleRecord, readOfficeOleOccurrence
 import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_DOC_INLINE, OFFICE_EMBEDDED_SHEET_DRAWING, readOfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
 import { officeServerPluginForUnit } from '../collaboration/office-server-plugin'
 import { readOfficeEmbedResource } from '../embedding/office-embed-model'
-import { officeEmbedStoredAnchor } from '../embedding/office-embed-storage'
+import { officeEmbeddedSnapshotModel, officeEmbedStoredAnchor, writeOfficeEmbeddedSnapshotModel } from '../embedding/office-embed-storage'
 import { captureOfficeEmbedSnapshot } from '../embedding/office-embed-runtime'
 import { documentEmbeddedCarriersInBlocks } from '../document/services/document-embedded-carriers'
 import { documentBlockChildContainers, visitDocumentBlocks } from '../document/model/document-structural-blocks'
@@ -43,7 +43,10 @@ function remote(value: unknown): boolean {
 function metadataNeedsPreparation(metadata: Record<string, unknown>): boolean {
   for (const key of [OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_DOC_INLINE, OFFICE_EMBEDDED_SHEET_DRAWING]) {
     const anchor = readOfficeEmbeddedAnchor(metadata[key])
-    if (anchor) for (const field of ['snapshot', 'originalSnapshot'] as const) if (anchor[field] && modelNeedsPreparation(anchor[field]!.model)) return true
+    if (anchor) for (const field of ['snapshot', 'originalSnapshot'] as const) {
+      const snapshot = anchor[field]
+      if (snapshot && modelNeedsPreparation(officeEmbeddedSnapshotModel(snapshot))) return true
+    }
   }
   return false
 }
@@ -56,7 +59,7 @@ function modelNeedsPreparation(model: WorkbookModel | DocumentModel, path = new 
     const anchor = officeEmbedStoredAnchor(model, descriptor)
     if (anchor) for (const field of ['snapshot', 'originalSnapshot'] as const) {
       const snapshot = anchor[field]
-      if (snapshot && modelNeedsPreparation(snapshot.model, nested, depth + 1)) return true
+      if (snapshot && modelNeedsPreparation(officeEmbeddedSnapshotModel(snapshot), nested, depth + 1)) return true
     }
   }
   return false
@@ -78,9 +81,12 @@ async function prepareMetadata(metadata: Record<string, unknown>, io: OfficeOleA
   for (const key of [OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_DOC_INLINE, OFFICE_EMBEDDED_SHEET_DRAWING]) {
     const anchor = readOfficeEmbeddedAnchor(metadata[key])
     if (!anchor) continue
-    for (const field of ['snapshot', 'originalSnapshot'] as const) if (anchor[field]) {
-      anchor[field]!.model = await prepareOfficeOleModel(anchor[field]!.model, 'json', io, undefined, signal)
+    for (const field of ['snapshot', 'originalSnapshot'] as const) {
+      const snapshot = anchor[field]
+      if (!snapshot) continue
+      const prepared = await prepareOfficeOleModel(officeEmbeddedSnapshotModel(snapshot), 'json', io, undefined, signal)
       assertCurrent()
+      writeOfficeEmbeddedSnapshotModel(snapshot, prepared)
     }
     metadata[key] = anchor
   }

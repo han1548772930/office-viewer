@@ -5,12 +5,13 @@ import type { Disposable } from '../../api/events.ts'
 import type { CellRange, SheetConditionalFormatRule, SpreadsheetSheet } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import type { ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
-import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
+import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection,
+  type SheetWorksheetProtectionState } from '../../features/sheet-protection/range-protection.ts'
 import { planSheetConditionalFormatsCommand, SET_SHEET_CONDITIONAL_FORMATS_COMMAND,
   type SetSheetConditionalFormatsInput, type SheetConditionalFormatSubmitResult } from '../../features/conditional-formatting/conditional-format-command.ts'
 import type { ConditionalFormatPanelInitialType } from '../../features/conditional-formatting/quick-conditional-formatting.ts'
 
-type ConditionalSheet = Pick<SpreadsheetSheet, 'id' | 'conditionalFormats' | 'worksheetProtection' | 'rangeProtectionRules'>
+type ConditionalSheet = Pick<SpreadsheetSheet, 'id' | 'conditionalFormats' | 'rangeProtectionRules'> & SheetWorksheetProtectionState
 interface ConditionalWorkbenchState {
   studio?: OfficeStudio; model: ExcelWorkbookView; sheet?: ConditionalSheet; sheetId: string; userId: string
   active: boolean; blocked: boolean; inputSessionId?: string; ranges: readonly CellRange[]; defaultRange: string

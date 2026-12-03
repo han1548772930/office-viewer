@@ -15,6 +15,7 @@ export type DocumentChartRenderSources = ReadonlyMap<string, readonly DrawComman
 interface ChartRenderEntry { signature: string; commands: DrawCommand[]; estimatedBytes: number }
 interface WantedChart { chart: DocumentDrawingChartDTO; theme: ChartRenderTheme; signature: string; userId?: string }
 interface ChartRenderJob { id: string; signature: string; epoch: number; userId?: string; controller: AbortController; promise?: Promise<void> }
+const defaultRenderTheme: ChartRenderTheme = Object.freeze({})
 /** A single bounded preparation queue shares the existing typed Worker/Rust
  * algorithms. Canvas frames borrow prepared commands instead of rescanning
  * the embedded matrix or recalculating statistics on every blink/scroll. */
@@ -31,6 +32,7 @@ export class DocumentChartRenderOwner {
   private permission?: DocumentPermissionContext
   private themes?: ChartThemeRegistry
   private themeRevision = 0
+  private renderTheme: ChartRenderTheme = defaultRenderTheme
   private epoch = 0
   private disposed = false
   private readonly changed: () => void;
@@ -41,11 +43,12 @@ export class DocumentChartRenderOwner {
 
     this.computer = new DocumentChartSettingsComputer(maximumBytes)
   }
-  sync(model: DocumentModel, charts: readonly DocumentDrawingChartDTO[], permission?: DocumentPermissionContext, themes?: ChartThemeRegistry): void {
+  sync(model: DocumentModel, charts: readonly DocumentDrawingChartDTO[], permission?: DocumentPermissionContext, themes?: ChartThemeRegistry, renderTheme: ChartRenderTheme = defaultRenderTheme): void {
     if (this.disposed) return
     const themeRevision = themes?.revision.value ?? 0
-    if (this.themes !== themes || this.themeRevision !== themeRevision) this.clear()
+    if (this.themes !== themes || this.themeRevision !== themeRevision || this.renderTheme !== renderTheme) this.clear()
     this.themes = themes; this.themeRevision = themeRevision
+    this.renderTheme = renderTheme
     this.model = model; this.permission = permission
     const wanted = new Map<string, WantedChart>()
     for (const chart of charts) {
@@ -55,7 +58,7 @@ export class DocumentChartRenderOwner {
       // signing the full embedded matrix would scan it on the UI thread.
       let author = this.signatures.get(chart)
       if (!author || author.revision !== chart.revision) { author = { revision: chart.revision, signature: String(++this.nextSignature) }; this.signatures.set(chart, author) }
-      const signature = `${this.epoch}:${author.signature}`, resolved = themes?.resolve(chart) ?? { chart, theme: {} }
+      const signature = `${this.epoch}:${author.signature}`, resolved = themes?.resolve(chart, renderTheme) ?? { chart, theme: renderTheme }
       wanted.set(chart.id, { ...resolved, signature, userId: permission?.userId })
       if (this.cache.get(chart.id)?.signature !== signature) this.cache.delete(chart.id)
     }

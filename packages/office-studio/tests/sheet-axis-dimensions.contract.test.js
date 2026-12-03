@@ -8,7 +8,8 @@ import { assignSheetAxisSpan, canonicalSheetAxisSpans, effectiveSheetRowSizes, s
   sheetRowHeight, sheetRowIsAutoHeight, SparseAxisIndex } from '../src/domain/sheet-axis.ts'
 import { transformSheetAxisDimensions, transformSheetAxisSpans } from '../src/domain/sheet-axis-transform.ts'
 import { normalizeWorkbookAxisDimensions } from '../src/parser/workbookAxisDimensions.ts'
-import { applyExcelWorkbookView, toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
+import { applyExcelWorkbookView, toExcelCellView, toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
+import { sheetCellBodyFixture } from './fixtures/sheet-image-fixture.js'
 import { calculateSheetAxisAutoFit, SHEET_AUTO_FIT_MAX_ROW_HEIGHT, SHEET_AUTO_FIT_MAX_COLUMN_WIDTH } from '../src/features/sheet-workbench/sheet-auto-fit.ts'
 import { applySheetAxisDimensionCommand, applySheetViewAxisDimensionCommand, refreshSheetViewAutoRowHeights, refreshWorkbookAutoRowHeights,
   SHEET_AXIS_DIMENSION_COMMANDS, sheetAxisDimensionActionForCommand, sheetAxisDimensionCommandInput,
@@ -306,6 +307,39 @@ test('an unchanged shared sheet avoids projecting or measuring its sparse cells 
   Object.defineProperty(sheet.cells['0:0'], 'value', { enumerable: true, get: () => { throw new Error('Unchanged cells must not be scanned') } })
   refreshWorkbookAutoRowHeights(next, workbook, { ...options, measure: () => { throw new Error('Unchanged cells must not be measured') } })
   assert.equal(next.sheets, workbook.sheets); assert.equal(next.sheets[0], sheet)
+})
+
+test('fill and font-color changes plus new empty formatted cells preserve heights without text measurement', () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  sheet.cells['0:0'] = createCell(0, 0, 'Wrapped text in a narrow column')
+  sheet.cells['0:0'].authoredStyle = { wrap: true, wrapStrategy: 'wrap' }; sheet.columnWidths[0] = 40
+  refreshWorkbookAutoRowHeights(workbook, undefined, options)
+  const next = copy(workbook), before = copy(workbook)
+  next.sheets[0].cells['0:0'].authoredStyle.fill = '#abcdef'
+  next.sheets[0].cells['0:0'].authoredStyle.font = { color: '#123456' }
+  for (let row = 1; row <= 4096; row++) {
+    const cell = createCell(row, 1, null)
+    cell.authoredStyle = { fill: '#abcdef', font: { size: 30, color: '#123456' } }
+    next.sheets[0].cells[cell.id] = cell
+  }
+  refreshWorkbookAutoRowHeights(next, workbook, { ...options, measure: () => { throw new Error('Paint-only edits must not measure text') } })
+  assert.deepEqual(next.sheets[0].rowAutoHeights, before.sheets[0].rowAutoHeights)
+  assert.equal(Object.keys(next.sheets[0].cells).length, 4097); assert.deepEqual(workbook, before)
+})
+
+test('a detached view ignores paint-only style/reset changes and empty null cells but remeasures image geometry', () => {
+  const sheet = view({ cells: { A1: { value: 'A', rawValue: 'A', authoredStyle: { font: { size: 24 } } } } })
+  refreshSheetViewAutoRowHeights(sheet, undefined, options)
+  let previous = copy(sheet)
+  sheet.cells.A1.authoredStyle.fill = '#abcdef'; sheet.cells.A1.authoredStyle.font.color = '#123456'
+  sheet.cells.A1.clearedStyleProperties = ['fill', 'font.color']
+  sheet.cells.B2 = { value: '', rawValue: null, authoredStyle: { font: { size: 40 }, fill: '#abcdef' } }
+  assert.equal(refreshSheetViewAutoRowHeights(sheet, previous, { ...options, measure: () => { throw new Error('Paint-only edits must not measure text') } }), false)
+  previous = copy(sheet); sheet.cells.A1 = toExcelCellView(sheetCellBodyFixture())
+  refreshSheetViewAutoRowHeights(sheet, previous, options)
+  const beforeHeight = sheetRowHeight(sheet, 0); previous = copy(sheet); sheet.cells.A1 = copy(sheet.cells.A1)
+  sheet.cells.A1.metadata.publicBody.drawings.first.transform.height = 140
+  assert.equal(refreshSheetViewAutoRowHeights(sheet, previous, options), true); assert.ok(sheetRowHeight(sheet, 0) > beforeHeight)
 })
 
 test('a referenced option label change refreshes automatic heights in a different shared target sheet', () => {

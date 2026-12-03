@@ -20,7 +20,7 @@ export function normalizeOfficeEmbedResource(value: unknown, model: OfficeEmbedH
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).length > 10000) {
     throw new EmbedError(EmbedErrorCode.HostContextInvalid, { field: 'embeds' })
   }
-  const embeds: Record<string, OfficeEmbedDescriptor> = Object.create(null)
+  const embeds: Record<string, OfficeEmbedDescriptor> = {}
   for (const [id, input] of Object.entries(raw)) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new EmbedError(EmbedErrorCode.HostContextInvalid, { embedId: id })
     const descriptor = input as OfficeEmbedDescriptor, source = readOfficeEmbedSource(descriptor.source)
@@ -40,7 +40,8 @@ export function normalizeOfficeEmbedResource(value: unknown, model: OfficeEmbedH
     }
     for (const field of ['createdAt', 'updatedAt'] as const) if (descriptor[field] !== undefined
       && (!Number.isSafeInteger(descriptor[field]) || descriptor[field]! < 0)) throw new EmbedError(EmbedErrorCode.HostContextInvalid, { field })
-    embeds[id] = cloneModel({ ...descriptor, source: { ...source, ref }, displayTarget: embedDisplayTarget(descriptor.displayTarget, childType) })
+    Object.defineProperty(embeds, id, { enumerable: true, configurable: true, writable: true,
+      value: cloneModel({ ...descriptor, source: { ...source, ref }, displayTarget: embedDisplayTarget(descriptor.displayTarget, childType) }) })
   }
   return { version: 1, embeds }
 }

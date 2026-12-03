@@ -2,7 +2,7 @@ import type { DocumentTextField } from '../model/document-text-fields'
 import { documentFieldNumberPictureItems, documentFieldNumberPictureTruncatesInteger } from '../model/document-field-number-picture'
 import { documentTocFormattedNumber, documentTocInstructionTokens, documentTocPageReference } from './document-toc-instructions'
 
-const invalid = (): never => { throw new RangeError('数字图片格式引用的 SEQ 当前编号无法无歧义映射。') }
+function invalid(): never { throw new RangeError('数字图片格式引用的 SEQ 当前编号无法无歧义映射。') }
 const numbers = new Map(['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'].map((word, index) => [word, index]))
 const tens = new Map(['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'].map((word, index) => [word, (index + 2) * 10]))
 const scales = new Map<string, number>([['thousand', 1e3], ['million', 1e6], ['billion', 1e9], ['trillion', 1e12], ['quadrillion', 1e15]])

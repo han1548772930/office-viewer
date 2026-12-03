@@ -111,12 +111,12 @@ test.each([-2, 1.5, NaN, '1', Infinity])('invalid raw UI index %s cannot enter e
 })
 
 test.each(['row', 'column'].flatMap(position => [0, 1, 2, -1].map(index => [position, index])))
-  ('ordinary %s/%s draft commits a real axis insertion in one configure and preserves history/reopen', (position, index) => {
+  ('ordinary %s/%s draft commits a real axis insertion in one configure and preserves history/reopen', async (position, index) => {
     const f = setup('linked'), draft = f.tableDraft(); let restored
     try {
       const before = json(f.book.save()), cells = source(f); draft.targetAddress = 'K30'; ui.setPivotTableValuesUiDraft(draft, position, index)
       assert.deepEqual(json(f.book.save()), before)
-      api.FOffice.newAPI(f.studio).executeCommandSync(panel.CONFIGURE_PIVOT_COMMAND,
+      await api.FOffice.newAPI(f.studio).executeCommand(panel.CONFIGURE_PIVOT_COMMAND,
         { ...panel.preparePivotPanelInput(f.model(), draft, ids.primary), ...context(f), hostSheetId: ids.host })
       assert.equal(f.history(), 1); assert.deepEqual(source(f), cells); assert.deepEqual(f.table().getValuesPosition(), { position, index })
       assertRendered(f, f.report(), position, index); const saved = json(f.book.save())

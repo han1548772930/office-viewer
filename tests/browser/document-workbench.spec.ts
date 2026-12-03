@@ -40,6 +40,7 @@ test('an antdv-next font selection retains the Canvas text range', async ({ page
   await bridge.press('Control+A')
   const font = page.locator('.document-workbench').getByRole('combobox', { name: '字体', exact: true })
   await font.click()
+  await font.fill('Georgia')
   await page.locator('.ant-select-dropdown:visible .ant-select-item').filter({ hasText: 'Georgia' }).click()
   const result = await snapshot(page)
   expect(result.text).toBe('选区保留')
@@ -120,10 +121,24 @@ test('table insertion modal applies dimensions and Ctrl+Z removes the inserted t
 })
 
 test('document context actions use the antdv-next menu and preserve paragraph/table groups', async ({ page }) => {
-  const canvas = page.getByRole('textbox', { name: '文档画布编辑区' })
-  const bounds = await canvas.boundingBox()
-  if (!bounds) throw new Error('Document canvas is not visible')
-  await page.mouse.click(bounds.x + 240, bounds.y + 100, { button: 'right' })
+  let paragraphPoint: { x: number; y: number } | undefined
+  await expect.poll(async () => {
+    paragraphPoint = await page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>('.document-workbench')
+    let component = root?.__vueParentComponent
+    while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
+    const state = component?.setupState as { canvasRef?: { getLayout?: () => { width: number; lines: Array<{ x: number; y: number; height: number }> } } }
+    const layout = state.canvasRef?.getLayout?.(), viewport = document.querySelector<HTMLElement>('.document-scroll')
+    const line = layout?.lines[0]
+    if (!layout || !viewport || !line) return undefined
+    const bounds = viewport.getBoundingClientRect(), centeredOffset = Math.max(0, (viewport.clientWidth - layout.width) / 2)
+    return { x: bounds.left + centeredOffset + line.x + 2 - viewport.scrollLeft,
+      y: bounds.top + line.y + line.height / 2 - viewport.scrollTop }
+    })
+    return paragraphPoint
+  }).toBeDefined()
+  if (!paragraphPoint) throw new Error('Document paragraph is not present in the current layout')
+  await page.mouse.click(paragraphPoint.x, paragraphPoint.y, { button: 'right' })
   const menu = page.locator('.document-context-menu .ant-menu')
   await expect(menu).toBeVisible()
   await expect(menu).toHaveAttribute('role', 'menu')
@@ -146,7 +161,9 @@ test('document context actions use the antdv-next menu and preserve paragraph/ta
   const table = page.getByRole('textbox', { name: '文档画布编辑区' })
   const tableBounds = await table.boundingBox()
   if (!tableBounds) throw new Error('Document canvas is not visible')
-  const tablePoint = await page.evaluate(() => {
+  let tablePoint: { x: number; y: number } | undefined
+  await expect.poll(async () => {
+    tablePoint = await page.evaluate(() => {
     const root = document.querySelector<HTMLElement>('.document-workbench')
     let component = root?.__vueParentComponent
     while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
@@ -165,7 +182,9 @@ test('document context actions use the antdv-next menu and preserve paragraph/ta
       y: viewport.top + firstCell.y + firstCell.height / 2 - table.scrollTop,
     }
     return point
-  })
+    })
+    return tablePoint
+  }).toBeDefined()
   if (!tablePoint) throw new Error('Inserted table cell is not present in the document layout')
   await page.mouse.click(tablePoint.x, tablePoint.y, { button: 'right' })
   const groupedMenu = page.locator('.document-context-menu .ant-menu')

@@ -42,7 +42,7 @@ window.sheetLayoutFixture = {
     studio.setSelections(model.id, model.activeSheetId, ranges, { primary })
   },
   save: () => copy(api.getActiveWorkbook().save()),
-  appearance: (isDark, layout = 'classic') => { dark.value = isDark; variant.value = layout },
+  appearance: (isDark, layout = 'classic') => { dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = layout },
   seed: (entries, options = {}) => {
     const next = copy(initial), sheet = next.sheets[0]
     sheet.cells = {}

@@ -30,8 +30,8 @@ const canViewSnapshot = computed(() => props.active && !!props.tab.snapshot
 const canViewLocal = computed(() => props.active && !!props.tab.source
   && canViewStoredOfficeEmbedding(props.studio, props.unitId) && store.value.blockedViews[props.unitId] !== true
   && (policy.value === undefined || policy.value.capabilities.view === true))
-const useLocalSource = computed(() => !!props.tab.source && (!props.tab.snapshot || props.tab.interaction === 'interactive'
-  && typeof props.tab.source.ref !== 'string' && props.tab.source.ref.file.kind === 'self'))
+const useLocalSource = computed(() => !!props.tab.source && (!props.tab.snapshot
+  || typeof props.tab.source.ref !== 'string' && props.tab.source.ref.file.kind === 'self'))
 let cachedAnchor: OfficeEmbeddedSheetTab | undefined
 const loadAnchor = computed(() => {
   // Geometry publications rebuild decoded wrappers. Reuse an equivalent

@@ -47,8 +47,9 @@ function carrierMetadata(blocks: readonly DocumentBlock[], authors: readonly Car
   return result
 }
 function registry(model: DocumentModel): DocumentDrawingCarrierSources {
-  const legacy = record(model.metadata.source) ? model.metadata.source.documentDrawingCarrierSources : undefined
-  return normalizeDocumentDrawingCarrierSources(model.metadata.documentDrawingCarrierSources ?? legacy)
+  const metadata = model.metadata ?? {}
+  const legacy = record(metadata.source) ? metadata.source.documentDrawingCarrierSources : undefined
+  return normalizeDocumentDrawingCarrierSources(metadata.documentDrawingCarrierSources ?? legacy)
 }
 
 /** Copy only carriers actually referenced by the selected blocks/authors. A
@@ -92,5 +93,5 @@ export function copyDocumentDrawingCarrierSources(source: DocumentModel, destina
   }
   const checked = normalizeDocumentDrawingCarrierSources(merged)
   for (const replacement of replacements) replacement.metadata[REFERENCE] = replacement.id
-  destination.metadata.documentDrawingCarrierSources = checked
+  destination.metadata = { ...destination.metadata, documentDrawingCarrierSources: checked }
 }

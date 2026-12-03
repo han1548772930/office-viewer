@@ -9,12 +9,14 @@ import { supportsChartExplicitGradient, supportsChartPathGradient } from '../cha
 import { resolveChartChordColor } from '../chart-chord-color'
 import ChartColorInput from './ChartColorInput.vue'
 import { chartNumberInput } from '../chart-number-input.ts'
+import { useWorkbenchThemeColorTokens } from '../../../platform/workbench-theme-colors'
 
 const props = defineProps<{ config: ChartConfig; controls: readonly ChartSettingControl[]; fields?: ChartSettingsField[]; categories?: string[]; fieldCount?: number; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:config': [value: ChartConfig] }>()
 const error = ref('')
 const fieldId = `chart-option-${useId()}`
 const { token } = theme.useToken()
+const workbenchColors = useWorkbenchThemeColorTokens()
 const visibleControls = computed(() => props.controls.filter(control => control.visible?.(props.config) !== false))
 
 function choices(control: ChartSettingControl): ChartSettingsField[] {
@@ -31,7 +33,7 @@ function colorValue(control: ChartSettingControl): string | undefined {
   // token until an explicit edit. Reading or switching theme never writes it.
   return value !== undefined && props.config.type === 'chord' && control.key.startsWith('chord.')
     ? resolveChartChordColor(value, { backgroundColor: props.config.options?.appearance?.background ?? token.value.colorBgContainer,
-      textColor: token.value.colorText }) : value
+      textColor: token.value.colorText, tokenColors: workbenchColors.value }) : value
 }
 function selectionValue(control: ChartSettingControl): string[] { return control.kind === 'multiselect' ? control.read(props.config) ?? control.fallback ?? [] : [] }
 function fieldList(control: ChartSettingControl): number[] { return control.kind === 'fields' || control.kind === 'points' ? control.read(props.config) ?? [] : [] }

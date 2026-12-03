@@ -44,7 +44,8 @@ test('chart statistics preserve authored slots and report the real bulk ownershi
 
 test('the chart service prepares real workbook data, caches its result and recomputes after source edits', async ({ page }) => {
   const result = await page.evaluate(() => window.computeRuntime.runChartService())
-  expect(result.categories).toEqual(['A', 'B', 'C'])
+  expect(result.categories).toEqual(['1', '2', '3'])
+  expect(result.sourceLabels).toEqual(['A', 'B', 'C'])
   expect(result.values).toEqual([4, 7, 9])
   expect(result.counts).toEqual([1, 2])
   expect(result.updatedCounts).toEqual([2, 1])

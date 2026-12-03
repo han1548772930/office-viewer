@@ -17,6 +17,7 @@ import { chartConfigFromDraft, cloneChartDraftConfig, createChartSettingsDraft }
 import { chartPareto } from '../src/features/charts/chart-statistics.ts'
 import { chartEChartsOption } from '../src/features/charts/echarts-option.ts'
 import { chartCanvasCommandElement } from '../src/features/charts/chart-element-interaction.ts'
+import { chartGraphicGeometry as collectGraphic } from './fixtures/chart-graphic-geometry.js'
 
 // P17 implementation drafts. No test runner, renderer, server or benchmark has run.
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7, `${actual} ≈ ${expected}`)
@@ -38,9 +39,6 @@ function fixture(rows, options = {}) {
   const config = model(options)
   config.source.range.endRow = rows.length
   return { workbook, sheet, chart: createChart(workbook, sheet.id, config) }
-}
-function collectGraphic(elements) {
-  return elements.flatMap(element => element.type === 'group' ? collectGraphic(element.children ?? []) : [element])
 }
 
 test('signed rows aggregate before filtering, while equal totals retain first-category order and truncated percentages', () => {

@@ -50,5 +50,5 @@ export async function applyPanelSlicerCacheOptions(snapshot: SlicerCacheOptionsP
   const patch = normalizeSlicerCacheOptionsPatch(input)
   prepared?.(patch)
   return owner.execute({ id: 'sheet.command.patch-slicer-cache-options', input: { ...slicerPanelOwnerContext(owner),
-    unitId: owner.unitId, hostSheetId: owner.sheetId, slicerId: snapshot.slicerId, patch } }, current)
+    unitId: owner.unitId, hostSheetId: owner.sheetId, slicerId: snapshot.slicerId, patch } }, isCurrent)
 }

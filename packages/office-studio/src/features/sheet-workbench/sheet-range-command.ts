@@ -1,5 +1,5 @@
 import type { CellRange } from '../../domain/model.ts'
-import { canEditProtectedRanges, canEditWorksheetProtection } from '../sheet-protection/range-protection.ts'
+import { canEditProtectedRanges, canEditWorksheetProtection, type SheetWorksheetProtectionState } from '../sheet-protection/range-protection.ts'
 import type { SpreadsheetSheet } from '../../domain/model.ts'
 import { drainSheetRangePlan } from './sheet-range-execution.ts'
 
@@ -40,7 +40,7 @@ export function assertSheetCommandRanges(ranges: readonly CellRange[]): void {
   }
 }
 export function assertSheetRangesEditable(
-  sheet: Pick<SpreadsheetSheet, 'worksheetProtection' | 'rangeProtectionRules'>,
+  sheet: Pick<SpreadsheetSheet, 'rangeProtectionRules'> & SheetWorksheetProtectionState,
   ranges: readonly CellRange[], userId: string,
 ): void {
   assertSheetCommandRanges(ranges)

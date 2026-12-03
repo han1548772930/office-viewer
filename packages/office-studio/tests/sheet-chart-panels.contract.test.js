@@ -31,7 +31,7 @@ function model(sheetId = 'sheet-a', id = 'chart-a') {
 function fixture(handlers = {}) {
   const makeStudio = () => {
     const hub = new EventHub(), subscriptions = new Set()
-    return { hub, subscriptions, currentUserId: 'editor',
+    return { hub, subscriptions, currentUserId: 'editor', workbenchNavigationGeneration: 0,
       get activeWorkbookId() { return unitId.value },
       getWorkbookRevision: () => 0,
       getWorkbookModel: id => id === unitId.value ? { id, activeSheetId: sheetId.value, sheets: [{ id: sheetId.value }] } : undefined,
@@ -138,7 +138,7 @@ test('a pending editor update is isolated after switching sheets', async () => {
 test('pivot callbacks cannot reopen, mark busy or refresh after deactivation', () => {
   const f = fixture()
   try {
-    f.panels.openPivotChart()
+    assert.equal(f.panels.openPivotChart(), true)
     const session = f.panels.pivotChartContext.value
     session.setBusy(true)
     f.active.value = false
@@ -192,7 +192,7 @@ test('current-session failures remain reviewable and closing restores focus only
     assert.equal(f.panels.chartError.value, '')
     assert.equal(f.focusCount(), 1)
     f.canFocus.value = false
-    f.panels.openPivotChart()
+    assert.equal(f.panels.openPivotChart(), true)
     const pivot = f.panels.pivotChartContext.value
     pivot.setOpen(false); pivot.closed()
     assert.equal(f.focusCount(), 1)

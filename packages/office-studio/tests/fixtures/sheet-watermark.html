@@ -20,6 +20,7 @@ const other = createBlankSheet('Other'); other.id = 'other'; original.sheets.pus
 original.watermark = createSheetWatermark('text', { content: 'Initial author' })
 const notices = [], exports = [], profile = { name: '测试者', email: 'author@example.test', phone: '100', uid: 'editor' }
 const owner = shallowRef(new OfficeStudio({ workbook: original, currentUserId: 'editor' })), dark = ref(false), variant = ref('classic')
+watch([dark, owner], ([isDark, studio]) => studio.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
 const current = () => owner.value.getWorkbookModel(original.id), api = () => FOffice.newAPI(owner.value)
 owner.value.setInstanceSheetWatermark(undefined)
 const view = ref(toExcelWorkbookView(current()))

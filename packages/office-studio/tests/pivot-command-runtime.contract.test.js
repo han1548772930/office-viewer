@@ -12,6 +12,18 @@ test('Pivot cloning detaches persistent input while preserving the real cancella
   controller.abort(); assert.equal(clone.signal.aborted, true)
 })
 
+test('Pivot command DTO cloning retains explicit nested resets and detached typed values', () => {
+  const raw = { unitId: 'book', range: undefined, patch: { caption: undefined, style: undefined, nested: { value: undefined } },
+    values: [undefined, new Date('2026-01-01T00:00:00Z'), new Float64Array([1, 2])] }
+  const clone = clonePivotCommandInput(raw)
+  assert.ok(Object.hasOwn(clone, 'range')); assert.equal(clone.range, undefined)
+  assert.deepEqual(Object.keys(clone.patch), ['caption', 'style', 'nested'])
+  assert.ok(Object.hasOwn(clone.patch.nested, 'value')); assert.equal(clone.patch.nested.value, undefined)
+  assert.equal(clone.values[0], undefined); assert.equal(clone.values[1].getTime(), raw.values[1].getTime())
+  clone.values[1].setUTCFullYear(2027); clone.values[2][0] = 3; clone.patch.nested.value = 'Changed'
+  assert.equal(raw.values[1].getUTCFullYear(), 2026); assert.equal(raw.values[2][0], 1); assert.equal(raw.patch.nested.value, undefined)
+})
+
 test('Pivot runtime signals require native branding and descriptors cannot execute user accessors', () => {
   let reads = 0
   const getter = Object.defineProperty({}, 'unitId', { enumerable: true, get() { reads++; return 'book' } })

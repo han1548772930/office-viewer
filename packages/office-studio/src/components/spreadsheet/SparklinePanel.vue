@@ -27,6 +27,7 @@ const { token } = theme.useToken()
 const appearance = computed(() => ({ '--sparkline-text': token.value.colorText, '--sparkline-muted': token.value.colorTextSecondary,
   '--sparkline-border': token.value.colorBorderSecondary, '--sparkline-background': token.value.colorBgElevated }))
 let disposed = false, applying = false, pendingRefresh = false
+let preparationController: AbortController | undefined
 let returnFocus: HTMLElement | undefined, closingOwner: SparklinePanelOwner | undefined
 let closingFocus: HTMLElement | undefined, closingGeneration = 0
 const ranges = computed(() => props.targetRanges?.length ? [...props.targetRanges] : parseSparklineRangeList(props.targetRange))
@@ -88,7 +89,12 @@ function loadDraft(current: SparklinePanelSnapshot, operation: SparklinePanelDra
 function refresh(force = false): void {
   if (!props.open || disposed) return
   observation.value += 1
-  if (applying) { pendingRefresh = true; return }
+  if (applying) {
+    const captured = owner.value
+    if (!captured || captured.studio !== props.studio || captured.target.workbookId !== props.workbookId || captured.target.sheetId !== props.sheetId
+      || !sparklinePanelOwnerCurrent(captured, true)) preparationController?.abort()
+    pendingRefresh = true; return
+  }
   try {
     const current = readSparklinePanelState(props.studio, { workbookId: props.workbookId, sheetId: props.sheetId }, ranges.value)
     snapshot.value = current
@@ -160,15 +166,18 @@ const bindings = computed(() => {
   }
 })
 function activeRanges(): string[] { return [...settingRanges.value] }
-function perform(request: SparklineMutationRequest, closeAfter = true): void {
+async function perform(request: SparklineMutationRequest, closeAfter = true): Promise<void> {
   const captured = owner.value, current = draft.value, actionGeneration = generation.value
   if (!captured || !current || disabled.value) return
+  const controller = new AbortController()
+  preparationController = controller
   busy.value = true; applying = true; error.value = ''; status.value = ''
   try {
     assertSparklinePanelMutation(captured, request)
     const sheet = FOffice.newAPI(props.studio).getWorkbook(props.workbookId)?.getSheetBySheetId(props.sheetId)
     if (!sheet) throw new Error('迷你图所在工作表已关闭。')
-    const accepted = sheet.applySparklineMutation(request, sparklinePanelOwnerContext(captured))
+    const accepted = await sheet.applySparklineMutationAsync(request, { ...sparklinePanelOwnerContext(captured), signal: controller.signal,
+      assertCurrent: () => { if (!sameSession(current, captured, actionGeneration)) throw new Error('迷你图面板宿主或输入会话已更改。') } })
     if (!sameSession(current, captured, actionGeneration)) return
     if (!accepted) { status.value = '当前操作没有产生内容变更。'; return }
     if (!sparklinePanelOwnerCurrent(captured, true)) { error.value = '操作结束后工作台已更改，请重新读取。'; return }
@@ -182,9 +191,11 @@ function perform(request: SparklineMutationRequest, closeAfter = true): void {
     }
   } catch (failure) { if (sameSession(current, captured, actionGeneration)) error.value = message(failure) }
   finally {
-    applying = false
-    if (generation.value === actionGeneration) busy.value = false
-    if (pendingRefresh && props.open) { pendingRefresh = false; refresh() }
+    if (preparationController === controller) {
+      preparationController = undefined; applying = false
+      if (generation.value === actionGeneration) busy.value = false
+      if (pendingRefresh && props.open) { pendingRefresh = false; refresh() }
+    }
   }
 }
 function apply(): void {
@@ -195,7 +206,8 @@ function clear(scope: 'item' | 'group'): void { if (draft.value?.primary && !dir
 function combine(): void { if (canCombine.value) perform({ kind: 'combine', ranges: activeRanges() }, false) }
 function uncombine(): void { if (canUncombine.value) perform({ kind: 'uncombine', ranges: activeRanges() }, false) }
 function close(): void {
-  if (busy.value || composing.value) return
+  if (composing.value) return
+  preparationController?.abort()
   closingOwner = owner.value; closingFocus = returnFocus; closingGeneration = generation.value
   emit('update:open', false)
 }
@@ -211,6 +223,7 @@ function closed(captured: SparklinePanelOwner | undefined, element: HTMLElement 
 }
 
 watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => props.targetRange, () => props.targetRanges], ([open]) => {
+  preparationController?.abort(); preparationController = undefined
   generation.value += 1; busy.value = false; composing.value = false; applying = false; pendingRefresh = false
   draft.value = undefined; original.value = undefined; owner.value = undefined; snapshot.value = undefined; scope.value = '*'; tab.value = 'basic'
   error.value = ''; status.value = ''
@@ -226,21 +239,21 @@ watch([() => props.open, () => props.studio, () => props.workbookId, () => props
 watch(() => props.studio, (studio, _previous, onCleanup) => {
   const changed = () => refresh()
   const listeners = [
-    studio.events.addEvent('CommandExecuted', event => { if (!event.unitId || event.unitId === props.workbookId) changed() }),
+    studio.events.addEvent('CommandExecuted', changed),
     studio.events.addEvent('Undo', event => { if (event.unitId === props.workbookId) changed() }),
     studio.events.addEvent('Redo', event => { if (event.unitId === props.workbookId) changed() }),
-    studio.events.addEvent('WorkbookDisposed', event => { if (event.workbookId === props.workbookId) changed() }),
+    studio.events.addEvent('WorkbookDisposed', changed),
     studio.events.addEvent('SelectionChanged', changed),
   ]
   const stop = watch(() => studio.editor.workbook.model, changed, { flush: 'post' })
   onCleanup(() => { listeners.forEach(listener => listener.dispose()); stop() })
 }, { immediate: true })
-onBeforeUnmount(() => { disposed = true; generation.value += 1; closingOwner = undefined; closingFocus = undefined; returnFocus = undefined })
+onBeforeUnmount(() => { disposed = true; preparationController?.abort(); preparationController = undefined; generation.value += 1; closingOwner = undefined; closingFocus = undefined; returnFocus = undefined })
 </script>
 
 <template>
   <Modal :key="modalSession" :open="open" :title="t(existing ? 'sheet.sparkline.title.edit' : 'sheet.sparkline.title.insert', existing ? '编辑迷你图' : '插入迷你图')"
-    :width="600" :footer="null" :root-style="appearance" :mask="{ closable: !busy && !composing }" :keyboard="!busy && !composing" :closable="!busy && !composing"
+    :width="600" :footer="null" :root-style="appearance" :mask="{ closable: !composing }" :keyboard="!composing" :closable="!composing"
     :focus-trigger-after-close="false" :after-close="afterClosed" destroy-on-hidden @cancel="modalBindings.cancel">
     <Form v-if="draft" :key="generation" :model="draft" layout="vertical" class="sparkline-form" data-testid="sparkline-panel" :style="appearance"
       @submit.prevent="bindings.apply" @compositionstart.capture="bindings.startComposition" @compositionend.capture="bindings.endComposition">
@@ -267,7 +280,7 @@ onBeforeUnmount(() => { disposed = true; generation.value += 1; closingOwner = u
         :can-manage="canManage" :can-combine="canCombine" :can-uncombine="canUncombine" @change="bindings.settings" @clear="bindings.clear" @combine="bindings.combine" @uncombine="bindings.uncombine" />
       <Alert v-if="validationError || error" type="error" :title="validationError || error" show-icon />
       <Alert v-if="status" type="info" :title="status" show-icon role="status" />
-      <div class="sparkline-actions"><Button :disabled="busy || composing" @click="bindings.close">{{ t('common.cancel', '取消') }}</Button><Button type="primary" :loading="busy" :disabled="disabled || !!validationError || existing && !dirty" @click="bindings.apply">{{ t('common.apply', '应用') }}</Button></div>
+      <div class="sparkline-actions"><Button :disabled="composing" @click="bindings.close">{{ t('common.cancel', '取消') }}</Button><Button type="primary" :loading="busy" :disabled="disabled || !!validationError || existing && !dirty" @click="bindings.apply">{{ t('common.apply', '应用') }}</Button></div>
     </Form>
     <template v-else><Alert v-if="error" type="error" :title="error" show-icon /><Button :disabled="busy || composing" @click="modalBindings.reload">重新读取迷你图</Button></template>
   </Modal>

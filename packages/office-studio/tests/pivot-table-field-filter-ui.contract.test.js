@@ -6,17 +6,18 @@ import { effectScope, nextTick, shallowReactive } from 'vue'
 import { pivotChartFieldButtonsIds as ids, pivotChartFieldButtonsWorkbook } from './fixtures/pivot-chart-field-buttons-fixture.js'
 
 // Deferred ordinary-report contracts. These real algorithms/Facades/controller drafts have never run.
-let server, api, state, members, conditions, panels, owners, hooks
+let server, api, state, members, conditions, panels, owners, hostOwners, hooks
 beforeAll(async () => {
   server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, state, members, conditions, panels, owners, hooks] = await Promise.all([
+  ;[api, state, members, conditions, panels, owners, hostOwners, hooks] = await Promise.all([
     server.ssrLoadModule('/packages/office-studio/src/index.ts'),
     server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-table-field-filter-state.ts'),
     server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-chart-field-button-state.ts'),
     server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-chart-field-filter-condition.ts'),
     server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-panel-state.ts'),
     server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-chart-panel-owner.ts'),
+    server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-table-panel-host.ts'),
     server.ssrLoadModule('/packages/office-studio/src/features/pivot/views/use-pivot-table-field-filter.ts'),
   ])
 })
@@ -40,14 +41,31 @@ function conditionDraft(f, name = 'Date') {
   return conditions.createPivotChartFieldConditionsDraft(pivot.getFilterCapabilities(field.id), pivot.getDateFilter(field.id), pivot.getLabelConditionFilter(field.id))
 }
 function controller(f) {
-  const scope = effectScope(), calls = [], options = shallowReactive({ ...f.target, panelDraft: f.panel(), owner: owner(f),
+  const scope = effectScope(), calls = [], options = shallowReactive({ ...f.target, panelDraft: f.panel(), owner: undefined,
     active: true, sourceReady: true, busy: false, restoreFocus: fieldId => calls.push(['focus', fieldId]),
     applied(fieldId, action, changed) {
       state.synchronizePivotTableFieldFilterDraft(options.panelDraft, f.report(), fieldId, action)
-      options.owner = owner(f); calls.push(['applied', fieldId, action, changed])
+      options.owner = captureOwner(); calls.push(['applied', fieldId, action, changed])
     } })
+  const captureOwner = () => hostOwners.capturePivotTablePanelOwner({ studio: () => options.studio, workbookId: () => options.unitId,
+    sheetId: () => options.sheetId, active: () => options.active, standalone: () => undefined })
+  options.owner = captureOwner()
   const controls = scope.run(() => hooks.usePivotTableFieldFilter(options))
-  return { options, controls, calls, stop: () => scope.stop(), reread() { options.panelDraft = f.panel(); options.owner = owner(f) } }
+  return { options, controls, calls, stop() { scope.stop(); options.owner?.revoke() },
+    reread() { options.owner?.revoke(); options.panelDraft = f.panel(); options.owner = captureOwner() } }
+}
+function gateMemberRead(mounted) {
+  const owner = mounted.options.owner, original = owner.getFieldItems, pending = []
+  owner.getFieldItems = async function(...args) { await new Promise(resolve => pending.push(resolve)); return original.apply(this, args) }
+  return { pending, release() { pending.shift()?.() }, restore() { owner.getFieldItems = original; pending.splice(0).forEach(resolve => resolve()) } }
+}
+function gatePivotCommand(f, commandId) {
+  const original = f.studio.executeCommand, pending = []
+  f.studio.executeCommand = async function(id, params) {
+    if (id === commandId) await new Promise(resolve => pending.push(resolve))
+    return original.call(this, id, params)
+  }
+  return { pending, release() { pending.shift()?.() }, restore() { f.studio.executeCommand = original; pending.splice(0).forEach(resolve => resolve()) } }
 }
 async function changeOwner(f, change) {
   if (change === 'source') f.book.getSheetBySheetId(ids.source).getRange('E4').setValue(11)
@@ -262,63 +280,59 @@ test.each([true, false])('ordinary configure multiple=%s shares category cleanup
     await f.pivot().setLabelConditionFilter(id, { operator: 'captionEqual', expected: 'North' })
     const draft = f.panel(), before = json(f.book.save()), history = f.history(); state.setPivotTablePanelMultipleFilters(draft, enabled)
     const input = { ...panels.preparePivotPanelInput(f.model(), draft, f.pivotId), ...context(f) }
-    api.FOffice.newAPI(f.studio).executeCommandSync(panels.CONFIGURE_PIVOT_COMMAND, input)
+    await api.FOffice.newAPI(f.studio).executeCommand(panels.CONFIGURE_PIVOT_COMMAND, input)
     assert.equal(f.pivot().getOptions().allowMultipleFilters, enabled)
     if (enabled) { assert.ok(f.field('Region').groupedItems); assert.ok(f.field('Region').labelFilter); assert.equal(f.history(), history) }
     else { assert.equal(f.field('Region').groupedItems, undefined); assert.equal(f.field('Region').labelFilter, undefined); assert.equal(total(f), 100); assert.equal(f.history(), history + 1) }
     const saved = json(f.book.save()), after = f.history(), repeat = f.panel()
     state.setPivotTablePanelMultipleFilters(repeat, enabled)
-    api.FOffice.newAPI(f.studio).executeCommandSync(panels.CONFIGURE_PIVOT_COMMAND, { ...panels.preparePivotPanelInput(f.model(), repeat, f.pivotId), ...context(f) })
+    await api.FOffice.newAPI(f.studio).executeCommand(panels.CONFIGURE_PIVOT_COMMAND, { ...panels.preparePivotPanelInput(f.model(), repeat, f.pivotId), ...context(f) })
     assert.equal(f.history(), after); assert.deepEqual(json(f.book.save()), saved)
     if (!enabled) { f.book.undo(); assert.deepEqual(json(f.book.save()), before) }
   } finally { f.dispose() }
 })
 
 test.each(['source', 'history', 'user', 'host'])('late ordinary member read rejects changed %s owner', async change => {
-  const f = setup(), mounted = controller(f), original = api.FPivotTable.prototype.getFieldItems; let release
-  api.FPivotTable.prototype.getFieldItems = async function(...args) { await new Promise(resolve => { release = resolve }); return original.apply(this, args) }
+  const f = setup(), mounted = controller(f), delayed = gateMemberRead(mounted)
   try {
-    const task = mounted.controls.open(f.field('Region').id); await changeOwner(f, change); release(); await task
+    const task = mounted.controls.open(f.field('Region').id); await changeOwner(f, change); delayed.release(); await task
     assert.equal(mounted.controls.fieldId.value, ''); assert.equal(mounted.controls.draft.value, undefined); assert.equal(mounted.controls.conditions.value, undefined)
-  } finally { api.FPivotTable.prototype.getFieldItems = original; release?.(); mounted.stop(); f.dispose() }
+  } finally { delayed.restore(); mounted.stop(); f.dispose() }
 })
 
 test('old ordinary member finally cannot replace a newer catalog or clear its loading state', async () => {
-  const f = setup(), mounted = controller(f), queue = [], original = api.FPivotTable.prototype.getFieldItems
-  api.FPivotTable.prototype.getFieldItems = async function(...args) { await new Promise(resolve => queue.push(resolve)); return original.apply(this, args) }
+  const f = setup(), mounted = controller(f), delayed = gateMemberRead(mounted)
   try {
     const first = mounted.controls.open(f.field('Region').id), second = mounted.controls.open(f.field('Segment').id)
-    queue[0](); await first; assert.equal(mounted.controls.fieldId.value, f.field('Segment').id); assert.equal(mounted.controls.loading.value, true)
-    queue[1](); await second; assert.deepEqual(mounted.controls.draft.value.items, ['A', 'B']); assert.equal(mounted.controls.loading.value, false)
-  } finally { api.FPivotTable.prototype.getFieldItems = original; queue.forEach(release => release()); mounted.stop(); f.dispose() }
+    delayed.release(); await first; assert.equal(mounted.controls.fieldId.value, f.field('Segment').id); assert.equal(mounted.controls.loading.value, true)
+    delayed.release(); await second; assert.deepEqual(mounted.controls.draft.value.items, ['A', 'B']); assert.equal(mounted.controls.loading.value, false)
+  } finally { delayed.restore(); mounted.stop(); f.dispose() }
 })
 
-const mutationMethods = { manual: ['setLabelManualFilter', 'applyFilter', 'Region'], date: ['setDateFilter', 'applyDateFilter', 'Date'],
-  label: ['setLabelConditionFilter', 'applyLabelCondition', 'Region'], sort: ['setLabelSort', 'sortDescending', 'Region'] }
+const mutationMethods = { manual: ['sheet.command.set-pivot-filter', 'applyFilter', 'Region'], date: ['sheet.command.set-pivot-date-filter', 'applyDateFilter', 'Date'],
+  label: ['sheet.command.set-pivot-label-condition-filter', 'applyLabelCondition', 'Region'], sort: ['sheet.command.set-pivot-label-sort', 'sortDescending', 'Region'] }
 test.each(Object.keys(mutationMethods).flatMap(kind => ['source', 'history', 'user', 'host'].map(change => [kind, change])))
   ('pending ordinary %s rejects a changed %s context without partial output/history', async (kind, change) => {
-    const f = setup(), mounted = controller(f), [method, action, name] = mutationMethods[kind], original = api.FPivotTable.prototype[method]; let release
-    api.FPivotTable.prototype[method] = async function(...args) { await new Promise(resolve => { release = resolve }); return original.apply(this, args) }
+    const f = setup(), mounted = controller(f), [commandId, action, name] = mutationMethods[kind], delayed = gatePivotCommand(f, commandId)
     try {
       await mounted.controls.open(f.field(name).id)
       if (kind === 'manual') mounted.controls.select('South', false)
       if (kind === 'date') mounted.controls.dateChange({ first: 46055 })
       if (kind === 'label') mounted.controls.labelChange({ first: 'North' })
       const task = mounted.controls.mutate(action); await changeOwner(f, change); const before = json(f.book.save()), history = f.history()
-      release(); assert.equal(await task, false); assert.deepEqual(json(f.book.save()), before); assert.equal(f.history(), history)
-    } finally { api.FPivotTable.prototype[method] = original; release?.(); mounted.stop(); f.dispose() }
+      delayed.release(); assert.equal(await task, false); assert.deepEqual(json(f.book.save()), before); assert.equal(f.history(), history)
+    } finally { delayed.restore(); mounted.stop(); f.dispose() }
   })
 
 test('old ordinary edit finally cannot clear a new busy request after history reread', async () => {
-  const f = setup(), mounted = controller(f), queue = [], original = api.FPivotTable.prototype.setLabelManualFilter
-  api.FPivotTable.prototype.setLabelManualFilter = async function(...args) { await new Promise(resolve => queue.push(resolve)); return original.apply(this, args) }
+  const f = setup(), mounted = controller(f), delayed = gatePivotCommand(f, 'sheet.command.set-pivot-filter')
   try {
     await mounted.controls.open(f.field('Region').id); mounted.controls.select('South', false); const first = mounted.controls.mutate('applyFilter')
     f.studio.editor.history.clear(f.unitId); mounted.reread(); await nextTick(); await mounted.controls.open(f.field('Segment').id)
-    mounted.controls.select('B', false); const second = mounted.controls.mutate('applyFilter'); queue[0](); assert.equal(await first, false)
+    mounted.controls.select('B', false); const second = mounted.controls.mutate('applyFilter'); delayed.release(); assert.equal(await first, false)
     assert.equal(mounted.controls.busy.value, true); assert.equal(mounted.controls.fieldId.value, f.field('Segment').id)
-    queue[1](); assert.equal(await second, true); assert.equal(total(f), 30); assert.equal(f.history(), 1)
-  } finally { api.FPivotTable.prototype.setLabelManualFilter = original; queue.forEach(release => release()); mounted.stop(); f.dispose() }
+    delayed.release(); assert.equal(await second, true); assert.equal(total(f), 30); assert.equal(f.history(), 1)
+  } finally { delayed.restore(); mounted.stop(); f.dispose() }
 })
 
 test('ordinary readonly controller permits search while members and conditions stay unchanged', async () => {
@@ -351,10 +365,9 @@ test('ordinary success restores its field trigger while a superseded close canno
 })
 
 test('ordinary controller disposal rejects late members and clears session listeners/state', async () => {
-  const f = setup(), mounted = controller(f), original = api.FPivotTable.prototype.getFieldItems; let release
-  api.FPivotTable.prototype.getFieldItems = async function(...args) { await new Promise(resolve => { release = resolve }); return original.apply(this, args) }
+  const f = setup(), mounted = controller(f), delayed = gateMemberRead(mounted)
   try {
-    const task = mounted.controls.open(f.field('Region').id); mounted.stop(); release(); await task
+    const task = mounted.controls.open(f.field('Region').id); mounted.stop(); delayed.release(); await task
     assert.equal(mounted.controls.fieldId.value, ''); assert.equal(mounted.controls.snapshot.value, undefined); assert.equal(mounted.controls.loading.value, false)
-  } finally { api.FPivotTable.prototype.getFieldItems = original; release?.(); f.dispose() }
+  } finally { delayed.restore(); f.dispose() }
 })

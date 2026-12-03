@@ -58,9 +58,49 @@ fn native_bubbles_keep_all_xy_size_vectors_and_duplicate_group_display_names() {
     assert_eq!(&value.records[1][..3], &[json!(20.0), json!(30.0), json!(4.0)]);
     assert_ne!(value.records[0][3], value.records[1][3]);
     assert_eq!(value.options.named_series.len(), 2);
-    assert!(value.options.named_series.iter().all(|series| series.style.name.as_deref() == Some("Group")));
+    for (index, series) in value.options.named_series.iter().enumerate() {
+        assert_eq!(series.name, format!("native-series-{}", index + 1));
+        assert_eq!(value.records[index][3], json!(series.name));
+        let field = series.style.name_field.expect("native display name field");
+        assert_eq!(value.fields[field], "Group");
+        assert!(series.style.name.is_none(), "native headers remain dynamically bound");
+    }
     let mapping = value.options.mapping.as_ref().unwrap().bubble.as_ref().unwrap();
     assert_eq!((mapping.x_index, mapping.y_index, mapping.size_index, mapping.series_index), (0, 1, Some(2), Some(3)));
+}
+
+#[test]
+fn grouped_bubble_names_and_vectors_bind_to_current_embedded_workbook_cells() {
+    let model = json!({"kind":"workbook","name":"Data","sheets":[{"id":"data","name":"Data","visible":true,
+        "rowCount":4,"columnCount":3,"cells":{"0:0":{"value":"Live One"},"0:1":{"value":"Live Two"},
+        "1:0":{"value":2},"1:1":{"value":3},"1:2":{"value":4},
+        "2:0":{"value":20},"2:1":{"value":30},"2:2":{"value":40}}}]});
+    let (bytes, _) = office_writer::export_xlsx_bytes(&model.to_string()).unwrap();
+    let workbook = rxls::Workbook::open(&bytes).unwrap();
+    let vector = |tag: &str, column: &str, row: usize| format!(
+        "<c:{tag}><c:numRef><c:f>'Data'!${column}${row}</c:f><c:numCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>999</c:v></c:pt></c:numCache></c:numRef></c:{tag}>");
+    let group = |index: usize, header: &str| format!(
+        "<c:ser><c:order val=\"{index}\"/><c:tx><c:strRef><c:f>'Data'!${header}$1</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>Old</c:v></c:pt></c:strCache></c:strRef></c:tx>{}{}{}</c:ser>",
+        vector("xVal", "A", index + 2), vector("yVal", "B", index + 2), vector("bubbleSize", "C", index + 2));
+    let source = source("bubbleChart", &format!("{}{}", group(0, "A"), group(1, "B")));
+    let value = projection(&source, Some(&workbook));
+    assert_eq!(&value.fields[4..], &["Live One", "Live Two"]);
+    assert_eq!(&value.records[0][..3], &[json!(2.0), json!(3.0), json!(4.0)]);
+    assert_eq!(&value.records[1][..3], &[json!(20.0), json!(30.0), json!(40.0)]);
+    let payload = crate::native_chart::read(0, &source, &HashMap::new()).unwrap().payload;
+    let root = chart_xml::parse(&source).unwrap();
+    let links = serde_json::to_value(bindings::project(&root, &workbook, &payload, &value).unwrap()).unwrap();
+    for index in 0..2 {
+        let header = links.as_array().unwrap().iter().find(|link| link["fieldIndex"] == index + 4).unwrap();
+        assert_eq!(header["targetStartRow"], 0); assert_eq!(header["count"], 1);
+        assert_eq!(header["sourceSheetName"], "Data"); assert_eq!(header["sourceStartRow"], 0);
+        assert_eq!(header["sourceStartCol"], index);
+        for field in 0..3 {
+            let vector = links.as_array().unwrap().iter().find(|link| link["fieldIndex"] == field && link["targetStartRow"] == index + 1).unwrap();
+            assert_eq!(vector["sourceStartRow"], index + 1); assert_eq!(vector["sourceStartCol"], field);
+            assert_eq!(vector["count"], 1);
+        }
+    }
 }
 
 #[test]

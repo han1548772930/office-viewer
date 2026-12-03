@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test'
+import { resolve } from 'node:path'
+import { createServer, type ViteDevServer } from 'vite'
 // Deferred actual Ant/Canvas/output contracts. The fixture intercepts only the
 // final system dialog; page planning, fonts, Canvas and PNG encoding are real.
 declare global { interface Window { sheetPrintFixture: {
@@ -6,7 +8,18 @@ declare global { interface Window { sheetPrintFixture: {
   configure(value: Record<string, unknown>): void; captures(): Array<{ pages: Array<{ width: number; height: number; ink: number; cssWidth: string; cssHeight: string }>; shell: boolean; pageStyle: string }>
   screenshot(headers: boolean): string | false; clipboard(): Promise<boolean>; revoke(): void; pageGrid(): Promise<boolean>; appearance(dark: boolean): void; undo(): boolean
 } } }
-test.beforeEach(async ({ page }) => { await page.goto('/packages/office-studio/tests/fixtures/sheet-print.html'); await page.waitForFunction(() => !!window.sheetPrintFixture) })
+let fixtureServer: ViteDevServer, fixtureURL: string
+test.beforeAll(async () => {
+  fixtureServer = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+    cacheDir: 'test-results/vite-cache/sheet-print-browser',
+    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
+  await fixtureServer.listen()
+  const address = fixtureServer.httpServer?.address()
+  if (!address || typeof address === 'string') throw new Error('No print fixture port allocated')
+  fixtureURL = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/sheet-print.html`
+})
+test.afterAll(async () => { await fixtureServer?.close() })
+test.beforeEach(async ({ page }) => { await page.goto(fixtureURL); await page.waitForFunction(() => !!window.sheetPrintFixture) })
 test('Ribbon print opens an actual Canvas preview with independent temporary preferences', async ({ page }) => {
   const before = await page.evaluate(() => ({ author: window.sheetPrintFixture.author(), history: window.sheetPrintFixture.history() }))
   await page.locator('[data-ribbon-item="sheet.menu.print"]').click(); await page.getByText('打印', { exact: true }).last().click()

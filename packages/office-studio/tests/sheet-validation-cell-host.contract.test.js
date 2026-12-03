@@ -8,8 +8,8 @@ import { cloneModel } from '../src/domain/serialization.ts'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { createSheetCellEditSession } from '../src/features/sheet-workbench/sheet-cell-edit-session.ts'
 import { COMMIT_SHEET_DATE_INPUT_COMMAND } from '../src/features/sheet-validation/validation-date-input.ts'
+import { createSheetRangeProtectionRule } from '../src/features/sheet-protection/range-protection.ts'
 
-// Implementation-phase drafts. The real OfficeStudio/SSR/effectScope harness has not been run.
 let vite, OfficeStudio, FOffice, useSheetValidationCell
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
@@ -49,6 +49,22 @@ function host(standalone = false, configure = () => {}) {
     count: () => studio?.editor.history.units[model.id]?.undo.length ?? echoes.length,
     open: () => { assert.equal(controller.entry.value?.open(), true); return controller.popup.value },
     dispose: () => { scope.stop(); studio?.dispose() } }
+}
+
+// The peer authors a valid rule through the real protection commands. The host
+// receives that model at its existing history/model publication boundary;
+// transport and server projections are covered by the collaboration suites.
+function publishPeerProtection(h, action, id, ranges) {
+  const peer = new OfficeStudio({ workbook: cloneModel(h.current()), currentUserId: 'peer' })
+  try {
+    const unitId = h.state.model.id, params = { unitId, sheetId: 'data' }
+    if (action === 'set') peer.executeCommandSync('sheet.command.set-range-protection', { ...params,
+      rule: createSheetRangeProtectionRule({ id, permissionId: `${id}-permission`, viewState: 'noOneElseCanView', editState: 'onlyMe' }, ranges, 'peer') })
+    else peer.executeCommandSync('sheet.command.remove-range-protection', { ...params, ruleId: id })
+    const next = cloneModel(peer.getWorkbookModel(unitId)), count = h.count()
+    h.studio.editor.history.publishDerived(unitId, () => h.studio.editor.workbook.replace(next))
+    assert.equal(h.count(), count)
+  } finally { peer.dispose() }
 }
 
 test('a date popup reads the authoritative serial/calendar/rule even when the projected Canvas view is older', async () => {
@@ -176,8 +192,13 @@ test('live reference candidates, casing and source permissions update a multiple
     h.book.getActiveSheet().getRange('D2').setValue('Approved'); const count = h.count()
     assert.deepEqual(owner.options.map(option => option.label), ['Red', 'Approved']); assert.deepEqual(owner.selected, ['Red']); assert.equal(h.current().sheets[0].cells['0:1'].value, 'Red')
     assert.equal((await owner.chooseList(['approved', 'RED'])).accepted, true); assert.equal(h.count(), count + 1); assert.deepEqual(owner.selected, ['Red', 'Approved'])
-    h.current().sheets[0].rangeProtectionRules = [{ id: 'private-source', ranges: [area(0, 3, 1, 3)], ownerUserId: 'owner', allowedUserIds: [], viewState: 'noOneElseCanView', editState: 'onlyMe' }]
+    publishPeerProtection(h, 'set', 'private-source', [area(0, 3, 1, 3)])
+    assert.equal(h.controller.popup.value, owner)
     assert.deepEqual(owner.options, []); assert.equal((await owner.chooseList(['Approved'])).accepted, false)
+    assert.equal(h.count(), count + 1)
+    publishPeerProtection(h, 'remove', 'private-source')
+    assert.equal(h.controller.popup.value, owner); assert.deepEqual(owner.options.map(option => option.label), ['Red', 'Approved'])
+    assert.deepEqual(owner.selected, ['Red', 'Approved']); assert.equal(h.count(), count + 1)
   } finally { h.dispose() }
 })
 
@@ -317,13 +338,12 @@ test('revoked target View ends the popup lease and never exposes inline labels o
   const h = host()
   try {
     h.state.key = 'B1'; const owner = h.open(); assert.deepEqual(owner.selected, ['Red']); assert.equal(owner.options.length, 3)
-    h.studio.commitWorkbook(h.state.model.id, 'Revoke target View', model => { model.sheets[0].rangeProtectionRules = [{ id: 'private-target', ranges: [area(0, 1)],
-      ownerUserId: 'peer', allowedUserIds: [], viewState: 'noOneElseCanView', editState: 'onlyMe' }] })
+    publishPeerProtection(h, 'set', 'private-target', [area(0, 1)])
     const before = cloneModel(h.current()), deniedCount = h.count()
     assert.equal(h.controller.popup.value, undefined); assert.equal(owner.current(), false); assert.equal(owner.queryContext(), undefined)
     assert.deepEqual(owner.options, []); assert.deepEqual(owner.selected, []); assert.equal((await owner.chooseList(['Green, dark'])).accepted, false)
     assert.deepEqual(h.current(), before); assert.equal(h.count(), deniedCount)
-    h.studio.commitWorkbook(h.state.model.id, 'Restore target View', model => { model.sheets[0].rangeProtectionRules = [] })
+    publishPeerProtection(h, 'remove', 'private-target')
     const restoredCount = h.count()
     const next = h.open(); assert.equal(next.current(), true); assert.notEqual(next.ownerKey, owner.ownerKey)
     assert.deepEqual(owner.options, []); assert.equal(h.count(), restoredCount); assert.equal(h.current().sheets[0].cells['0:1'].value, 'Red')

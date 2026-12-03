@@ -1,7 +1,7 @@
 import { createPinia } from 'pinia'
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
-import { createBlankWorkbook, type CellRange } from '../../domain/model.ts'
+import { createBlankWorkbook, type CellRange, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { applyExcelWorkbookView, toExcelWorkbookView, type ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
 import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
@@ -33,6 +33,7 @@ interface SheetFormatPainterContext {
   canStart(): boolean
   hasObjectSelection(): boolean
   prepareView?(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
+  readWorkbookView?(model: WorkbookModel, studio: OfficeStudio): ExcelWorkbookView
   applyView(view: ExcelWorkbookView): void
   selection(ranges: CellRange[]): void
   changed(recalculate: boolean, options?: SheetAxisHostChangeOptions): void
@@ -180,6 +181,7 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
   async function runFormatPainterCommand(commandId: string, params?: unknown): Promise<boolean> {
     const supplied = sheetFormatPainterCommandInput(params), action = formatPainterActionForCommand(commandId, supplied)
     if (!action || !context.active()) return false
+    if (supplied.unitId !== undefined && supplied.unitId !== unitId()) return false
     if ((action.kind === 'apply' || action.kind === 'confirm') && context.editing()) return false
     if ((action.kind === 'activate' || action.kind === 'set-mode' && action.mode !== 'off') && !painterActive.value && painterUnavailable.value) return false
     const input: SheetFormatPainterCommandInput = { ...supplied, unitId: supplied.unitId ?? unitId(),
@@ -205,7 +207,7 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
       } else accepted = studio.executeCommandSync<SheetFormatPainterCommandInput, boolean>(commandId, input)
       if (accepted && isPaint && host.sameTarget()) {
         const model = studio.getWorkbookModel(input.unitId!)
-        if (model) context.applyView(toExcelWorkbookView(model))
+        if (model) context.applyView(context.readWorkbookView?.(model, studio) ?? toExcelWorkbookView(model))
         if (studio.getWorkbookRevision(input.unitId!) !== revision) context.changed(false)
         if (actualRanges && generation === hostGeneration && input.sheetId === context.sheetId()) context.selection(actualRanges)
       }

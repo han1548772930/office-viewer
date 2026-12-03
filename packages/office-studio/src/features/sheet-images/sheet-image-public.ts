@@ -13,6 +13,7 @@ import { workbookShapesFromInput } from '../sheet-drawings/sheet-drawing-shape-i
 import { exportSheetShapeResource, sheetShapeToPublicDrawing, SHEET_SHAPE_PLUGIN, type SheetShapePublicOptions } from '../sheet-shapes/sheet-shape-public.ts'
 import { sheetCellRichTextFromPublicBody, synchronizeSheetCellBodyTextStyles } from './sheet-cell-body-style.ts'
 import { OFFICE_OLE_DRAWING_TYPE } from '../../domain/office-ole-attachment'
+import { inferSheetCellValueType, isForcedSheetCellValueType, normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 
 export const SHEET_DRAWING_PLUGIN = 'SHEET_DRAWING_PLUGIN'
 export const SheetImageSourceTypes = { URL: 'URL', UUID: 'UUID', BASE64: 'BASE64' } as const
@@ -134,7 +135,7 @@ export function applySheetPublicCellBody(cell: SpreadsheetCell, value: unknown):
     const richText = sheetCellRichTextFromPublicBody(body)
     if (richText !== undefined) cell.richText = richText
   }
-  if (cell.value === null && typeof stream === 'string') {
+  if (!cell.formula && cell.value === null && typeof stream === 'string') {
     const text = stream.replace(/\r\n$/, '').replace(/\u0008/g, '')
     if (text) { cell.value = text; cell.display = text; cell.dataType = 'text' }
   }
@@ -308,8 +309,12 @@ export function sheetCellImageToPublicBody(cell: { image?: SheetCellImage | null
   const priorDrawing = object(drawings[image.id]), priorTransform = object(priorDrawing.transform), priorDocTransform = object(priorDrawing.docTransform)
   const width = typeof priorTransform.width === 'number' && priorTransform.width > 0 ? priorTransform.width : image.resource.width
   const height = typeof priorTransform.height === 'number' && priorTransform.height > 0 ? priorTransform.height : image.resource.height
-  drawings[image.id] = { ...publicDrawing(image, id, id), layoutType: priorDrawing.layoutType ?? 0, wrapText: priorDrawing.wrapText ?? 0, behindDoc: priorDrawing.behindDoc ?? 0,
-    transform: { ...priorTransform, left: priorTransform.left ?? 0, top: priorTransform.top ?? 0, width, height },
+  const left = typeof priorTransform.left === 'number' && Number.isFinite(priorTransform.left) ? priorTransform.left : 0
+  const top = typeof priorTransform.top === 'number' && Number.isFinite(priorTransform.top) ? priorTransform.top : 0
+  drawings[image.id] = { ...publicDrawing(image, id, id), ...cloneModel(priorDrawing), unitId: id, subUnitId: id, drawingId: image.id, drawingType: 0,
+    source: image.resource.source, imageSourceType: sourceType(image.resource.source), title: image.title, description: image.altText,
+    officeSheetImage: cloneModel(image), layoutType: priorDrawing.layoutType ?? 0, wrapText: priorDrawing.wrapText ?? 0, behindDoc: priorDrawing.behindDoc ?? 0,
+    transform: { ...priorTransform, left, top, width, height },
     docTransform: { ...priorDocTransform, size: { ...object(priorDocTransform.size), width, height }, positionH: priorDocTransform.positionH ?? { posOffset: 0 }, positionV: priorDocTransform.positionV ?? { posOffset: 0 } } }
   if (!body.drawingsOrder!.includes(image.id)) body.drawingsOrder!.push(image.id)
   if (!body.body) body.body = { dataStream: '\u0008\r\n', paragraphs: [{ startIndex: 1 }], sectionBreaks: [{ startIndex: 2 }],
@@ -343,8 +348,10 @@ export function copySheetCellBodyImages(cell: SpreadsheetCell): void {
     ...(primary ? { sheetImagePublicDrawingId: primary } : {}) }
 }
 export function sheetCellDataWithPublicImage(cell: SpreadsheetCell): SpreadsheetCell & UniverSheetCellData {
+  const declared = cell.formula ? cell.cachedDataType : cell.dataType
+  const type = normalizeSheetCellValueType(declared) ?? inferSheetCellValueType(cell.value)
   const result = { ...cloneModel(cell), v: cell.value, f: cell.formula, s: sheetStyleToPublicData(cell.style),
-    t: cell.dataType === 'number' ? 2 : cell.dataType === 'boolean' ? 3 : cell.dataType === 'force_string' ? 4 : 1 } as SpreadsheetCell & UniverSheetCellData
+    t: type === 'number' ? 2 : type === 'boolean' ? 3 : isForcedSheetCellValueType(declared) ? 4 : 1 } as SpreadsheetCell & UniverSheetCellData
   const body = sheetCellImageToPublicBody(cell)
   if (body) result.p = body
   return result

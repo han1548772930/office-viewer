@@ -54,7 +54,7 @@ import { createChartPlotAreaTarget, type ChartCanvasPlotAreaTarget } from './cha
 import { resolveChartAreaLineStyle } from './chart-line-and-area'
 import { chartCanvasCommandElement, chartCanvasNativeElementRuntime, chartCanvasNativePointOrder, chartCanvasParetoLineRuntimeId, chartCanvasRuntimeSeriesId, type ChartCanvasElementRuntime } from './chart-element-interaction'
 import { pivotChartCategoryAxis, pivotChartCategoryAxisDepth, readPivotChartAxisCommand } from './chart-pivot-axis-layout.ts'
-import { chartGraphicCommandBatches, CHART_POLYGON_BATCH_TYPE } from './echarts-polygon-batch'
+import { chartGraphicCommandBatches, CHART_POLYGON_BATCH_TYPE, registerChartPolygonBatch } from './echarts-polygon-batch'
 
 export type ChartEChartsPointerRuntime = ChartAxisPointerRuntime | ChartSankeyPointerRuntime | ChartTreemapPointerRuntime | ChartSunburstPointerRuntime | ChartChordPointerRuntime | ChartRelationPointerRuntime
 
@@ -376,6 +376,7 @@ function requiresGraphicChart(chart: ChartRenderInput, data: ChartData, boxes?: 
 }
 
 export function chartGraphics(commands: DrawCommand[], chartId: string, zOffset = 0): NonNullable<GraphicComponentOption['elements']> {
+  registerChartPolygonBatch()
   return chartGraphicCommandBatches(commands).map(({ command, index, polygons }): NonNullable<GraphicComponentOption['elements']>[number] => {
     const titleLayout = isChartTitleTextCommand(command) ? command.chartTitle : undefined
     const canvasElement = chartCanvasCommandElement(command)

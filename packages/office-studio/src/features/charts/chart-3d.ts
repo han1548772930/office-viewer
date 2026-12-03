@@ -221,7 +221,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
         const { categoryIndex, sequenceIndex, value, base, x: center, y: top, baseY: bottom } = sample
         const point = project(world(center, top, depth)), basePoint = project(world(center, bottom, depth))
         points[seriesIndex]!.push({ x: point.x, y: point.y, value, category: source.categories?.[categoryIndex] ?? data.categories[categoryIndex] ?? '', categoryIndex, baseY: basePoint.y, baseX: basePoint.x, baseValue: base,
-          ...(xSelection.secondary[seriesIndex] ? layout.secondaryDateAxis : layout.dateAxis ? { xValue: ownDates?.[categoryIndex] ?? undefined, sequenceIndex } : {}) })
+          ...((xSelection.secondary[seriesIndex] ? layout.secondaryDateAxis : layout.dateAxis) ? { xValue: ownDates?.[categoryIndex] ?? undefined, sequenceIndex } : {}) })
         if (!emitCommands) return
         const pointStyle = chartPointStyle(style, categoryIndex, chart.type), color = chartColorOpacity(pointStyle.color ?? palette[seriesIndex % palette.length]!, pointStyle.fillOpacity ?? 1)
         const pattern = (shade = 1) => chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1, shade)
@@ -246,7 +246,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
           addFace([a, e, h, d], chartShade(color, 0.68), pointStyle.border, pattern(0.68), gradient(0.68)); addFace([b, f, g, c], chartShade(color, 0.88), pointStyle.border, pattern(0.88), gradient(0.88))
           addFace([d, c, g, h], chartShade(color, 1.18), pointStyle.border, pattern(1.18), gradient(1.18)); addFace([a, b, f, e], chartShade(color, 0.6), pointStyle.border, pattern(0.6), gradient(0.6))
         } else if (descriptor.family === 'scatter') {
-          faces.push({ points: [point], color: chartColorOpacity(pointStyle.point?.color ?? pointStyle.color ?? palette[seriesIndex % palette.length]!, pointStyle.fillOpacity ?? 1), border: chartMarkerBorder(pointStyle), pattern: pattern(), gradient: chartMarkerPathPaint(pointStyle),
+          if (pointStyle.point?.visible !== false) faces.push({ points: [point], color: chartColorOpacity(pointStyle.point?.color ?? pointStyle.color ?? palette[seriesIndex % palette.length]!, pointStyle.fillOpacity ?? 1), border: chartMarkerBorder(pointStyle), pattern: pattern(), gradient: chartMarkerPathPaint(pointStyle),
             marker: { size: pointStyle.point?.size ?? 8, shape: pointStyle.point?.shape ?? 'circle' } })
         } else if (pointIndex > 0) {
           const path = chartLineSegment(seriesPoints, pointIndex, lineStyle, chart.options?.invalidValueStrategy)
@@ -279,7 +279,8 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
             }
           }
         }
-        if (descriptor.family === 'line') faces.push({ points: [point], color: chartColorOpacity(pointStyle.point?.color ?? pointStyle.color!, pointStyle.fillOpacity ?? 1), border: chartMarkerBorder(pointStyle), pattern: pattern(),
+        if ((descriptor.family === 'line' || descriptor.family === 'area' && pointStyle.point?.shape !== undefined)
+          && pointStyle.point?.visible !== false) faces.push({ points: [point], color: chartColorOpacity(pointStyle.point?.color ?? pointStyle.color!, pointStyle.fillOpacity ?? 1), border: chartMarkerBorder(pointStyle), pattern: pattern(),
           gradient: chartMarkerPathPaint(pointStyle) ?? createChartMarkGradient(chart, { ...pointStyle, color: pointStyle.point?.color ?? pointStyle.color }, 'line', { reverse: axis.reverse, symbol: true }, plot),
           marker: { size: pointStyle.point?.size ?? 5, shape: pointStyle.point?.shape ?? 'circle' } })
       })

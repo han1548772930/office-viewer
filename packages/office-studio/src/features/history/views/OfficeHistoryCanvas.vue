@@ -58,6 +58,7 @@ const attachmentStudio = computed(() => {
 const workbookView = computed(() => workbook.value ? toExcelWorkbookView(workbook.value) : undefined)
 const renderSheets = computed(() => workbookView.value?.sheets.map(formulaPresentationRenderSheet) ?? [])
 const sheet = computed(() => renderSheets.value.find(item => item.id === sheetId.value))
+const sourceSheet = computed(() => workbook.value?.sheets.find(item => item.id === sheetId.value))
 const slicerData = useHistorySlicerData({ workbook: () => workbook.value, sheet: () => sheet.value,
   revision: () => props.revision, userId: () => props.userId, locale: () => props.locale ?? 'zh-CN' })
 const inspectedSlicer = computed(() => slicerData.controls.value.find(control => control.model.id === inspectedSlicerId.value))
@@ -248,7 +249,7 @@ watch(() => props.location, async location => {
         @selection-end="value => { if (!value.canceled) { ranges = value.ranges; selectedKey = value.key } }" @copy="copySheet" @open-hyperlink="openSheetLink"
         @select-drawing="refs => selectedDrawings = refs">
         <template #overlay="{ geometry, viewport, focusGrid }">
-          <OfficeOleSheetOverlay v-if="attachmentStudio && workbook.id && drawingScene" :studio="attachmentStudio" :unit-id="workbook.id" :sheet="sheet" :scene="drawingScene"
+          <OfficeOleSheetOverlay v-if="attachmentStudio && workbook.id && drawingScene && sourceSheet" :studio="attachmentStudio" :unit-id="workbook.id" :sheet="sourceSheet" :scene="drawingScene"
             :geometry="geometry" :viewport="viewport" :selected="selectedDrawings" :active="true" @focus="focusGrid" @notify="message => error = message" />
         </template>
       </SpreadsheetCanvas>

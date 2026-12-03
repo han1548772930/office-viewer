@@ -56,18 +56,20 @@ export function captureSheetScreenshot(context: SheetScreenshotContext): string 
   } finally { driver.dispose(); if (watermark) watermark.width = watermark.height = 1 }
 }
 
-export async function writeSheetScreenshotClipboard(source: string, current: () => boolean): Promise<boolean> {
-  if (!current() || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') throw new SheetPrintError('SHEET_SCREENSHOT_CLIPBOARD', '此浏览器不能写入PNG图片剪贴板。')
-  const prefix = 'data:image/png;base64,'
-  if (!source.startsWith(prefix)) throw new SheetPrintError('SHEET_SCREENSHOT_ENCODING', '截图PNG编码无效。')
-  const binary = atob(source.slice(prefix.length)), bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-  const blob = new Blob([bytes], { type: 'image/png' })
-  // Supplying a promise retains the browser's activation while still checking
-  // the owner immediately before the ClipboardItem consumes the image.
-  await navigator.clipboard.write([new ClipboardItem({ 'image/png': Promise.resolve().then(() => {
+export async function writeSheetScreenshotClipboard(source: string | Promise<string>, current: () => boolean): Promise<boolean> {
+  // Start the clipboard write in the original user gesture; the promised Blob
+  // may wait for the same Canvas/Worker preparation without losing activation.
+  const image = Promise.resolve(source).then(value => {
     if (!current()) throw new SheetPrintError('SHEET_PRINT_STALE', '截图目标或权限已经改变。')
-    return blob
-  }) })])
-  return current()
+    const prefix = 'data:image/png;base64,'
+    if (!value.startsWith(prefix)) throw new SheetPrintError('SHEET_SCREENSHOT_ENCODING', '截图PNG编码无效。')
+    const binary = atob(value.slice(prefix.length)), bytes = new Uint8Array(binary.length)
+    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+    return new Blob([bytes], { type: 'image/png' })
+  })
+  try {
+    if (!current() || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') throw new SheetPrintError('SHEET_SCREENSHOT_CLIPBOARD', '此浏览器不能写入PNG图片剪贴板。')
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': image })])
+    return current()
+  } catch (reason) { void image.catch(() => undefined); throw reason }
 }

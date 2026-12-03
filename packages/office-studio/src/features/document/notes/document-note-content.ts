@@ -1,7 +1,7 @@
 import type { DocumentContentControl, DocumentModel, DocumentStoryContent } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentDefaultStyle } from '../model/document-default-style'
-import { createParagraph, createRun, documentId, runText } from '../model/document-model'
+import { createParagraph, createRun, documentId, runText, textTargets } from '../model/document-model'
 import { documentRunHasNoteReference } from '../model/document-note-reference'
 import { migrateDocumentStoryBlocks, projectDocumentStoryBlocks, validateDocumentStoryBlocks } from '../model/document-story-blocks'
 import { documentStoryParagraphs, validateDocumentStoryContent, validateDocumentStoryLocks } from '../model/document-story'
@@ -55,7 +55,7 @@ export function validateDocumentNoteContent(content: DocumentStoryContent, kind:
   let count = 0, bytes = 0
   visitDocumentBlocks(prepared.blocks!, block => {
     if (++count > 250_000) throw new RangeError('注释内容超过块预算。')
-    if (['sectionBreak', 'pageBreak', 'columnBreak'].includes(block.type)) throw new RangeError('注释内容不包含独立的分节或页面设置。')
+    if (block.type === 'sectionBreak' || block.sectionBreak !== undefined) throw new RangeError('注释内容不包含独立的分节或页面设置。')
     for (const run of block.runs) {
       bytes += run.text.length * 2
       if (bytes > 32 * 1024 * 1024) throw new RangeError('注释内容超过文本预算。')
@@ -140,7 +140,7 @@ export function prepareDocumentNoteContentWithControls(model: DocumentModel, kin
   const source = input ?? { runs: [createRun(text, defaults.text)], paragraphs: documentStoryParagraphs(text, defaults.paragraph) }
   validateDocumentNoteContent(source, kind, id)
   const migrated = migrateDocumentStoryBlocks(cloneModel(source), [], { kind: 'note', noteKind: kind, noteId: id }, defaults)
-  if (!migrated.blocks!.length) migrated.blocks = [createParagraph('', defaults.text)]
+  if (!textTargets({ blocks: migrated.blocks! }).length) migrated.blocks = [...migrated.blocks!, createParagraph('', defaults.text)]
   const sourceControls = validateNoteContentControls(model, migrated.blocks!, contentControls)
   const drawings:DocumentModel={...model,shapes:cloneModel(model.shapes??[]),charts:cloneModel(model.charts??[]),...(model.drawingState?{drawingState:cloneModel(model.drawingState)}:{})}
   const blocks = copy ? copyDocumentBlocksForPaste(migrated.blocks!,{source:model,destination:drawings,host:destinationHost??{kind:'note',noteKind:kind,noteId:id}}) : migrated.blocks!

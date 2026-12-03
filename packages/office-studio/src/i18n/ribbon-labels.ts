@@ -23,6 +23,30 @@ const aliases: Record<string, string> = {
   'items.sheet.command.reset-background-color': 'sheet.color.no-fill',
   'items.sheet.menu.data-validation': 'sheet.validation.quick-title',
   'items.sheet.operation.add-data-validation': 'conditional.add',
+  'items.sheet.command.toggle-superscript': 'items.doc-superscript',
+  'items.sheet.command.toggle-subscript': 'items.doc-subscript',
+}
+
+const fontScript: Record<OfficeLocale, readonly [string, string]> = {
+  'ar-SA': ['مرتفع ومنخفض', 'خط الأساس العادي'],
+  'ca-ES': ['Superíndex i subíndex', 'Línia de base normal'],
+  'de-DE': ['Hoch- und tiefgestellt', 'Normale Grundlinie'],
+  'en-US': ['Superscript and Subscript', 'Normal Baseline'],
+  'es-ES': ['Superíndice y subíndice', 'Línea de base normal'],
+  'fa-IR': ['بالانویس و زیرنویس', 'خط مبنای معمولی'],
+  'fr-FR': ['Exposant et indice', 'Ligne de base normale'],
+  'id-ID': ['Superskrip dan Subskrip', 'Garis Dasar Normal'],
+  'it-IT': ['Apice e pedice', 'Linea di base normale'],
+  'ja-JP': ['上付き文字と下付き文字', '標準のベースライン'],
+  'ko-KR': ['위 첨자 및 아래 첨자', '일반 기준선'],
+  'pl-PL': ['Indeks górny i dolny', 'Zwykła linia bazowa'],
+  'pt-BR': ['Sobrescrito e subscrito', 'Linha de base normal'],
+  'ru-RU': ['Надстрочный и подстрочный', 'Обычная базовая линия'],
+  'sk-SK': ['Horný a dolný index', 'Normálna základná línia'],
+  'vi-VN': ['Chỉ số trên và chỉ số dưới', 'Đường cơ sở bình thường'],
+  'zh-CN': ['上下标', '普通基线'],
+  'zh-HK': ['上下標', '普通基線'],
+  'zh-TW': ['上下標', '普通基線'],
 }
 
 const media: Record<OfficeLocale, string> = {
@@ -105,6 +129,8 @@ const chinese: Record<string, string> = {
  * through to the Chinese literals used to construct the source Ribbon. */
 export function completeRibbonMessages(messages: Record<string, string>, locale: OfficeLocale): void {
   messages['groups.media'] = media[locale]
+  messages['items.sheet.menu.font-script'] = fontScript[locale][0]
+  messages['items.sheet.command.set-font-script'] = fontScript[locale][1]
   for (const [index, key] of ['shape-objects', 'organization', 'data-tools', 'doc-insert-structured-blocks'].entries()) {
     messages[`groups.${key}`] = groups[locale][index]!
   }

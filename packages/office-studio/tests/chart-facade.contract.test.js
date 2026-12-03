@@ -56,8 +56,8 @@ test('creates editable chart model, reads bound data and emits canvas commands',
     visibleFields: [0, 1, 2],
     categories: ['Jan', 'Feb', 'Mar'],
     series: [
-      { field: 1, name: 'North', values: [10, 20, 30] },
-      { field: 2, name: 'South', values: [15, 18, 24] },
+      { field: 1, name: 'North', sourceName: 'North', categories: ['Jan', 'Feb', 'Mar'], categoryValues: ['Jan', 'Feb', 'Mar'], values: [10, 20, 30] },
+      { field: 2, name: 'South', sourceName: 'South', categories: ['Jan', 'Feb', 'Mar'], categoryValues: ['Jan', 'Feb', 'Mar'], values: [15, 18, 24] },
     ],
   })
   const layout = chart.getLayout()

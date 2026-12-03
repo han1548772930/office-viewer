@@ -118,9 +118,9 @@ export async function applyPanelTimelineDateFilter(snapshot: TimelineRangePanelS
   if (state.condition) {
     const id = SLICER_PUBLIC_COMMANDS.dateCondition, payload: ITimelineDateCondition = state.condition
     prepared?.({ id, payloadKey: 'condition', payload })
-    return owner.execute({ id, input: { ...context, condition: payload } }, current)
+    return owner.execute({ id, input: { ...context, condition: payload } }, isCurrent)
   }
   const id = SLICER_PUBLIC_COMMANDS.dateRange, input = { ...context, range: state.range }
   prepared?.(state.range ? { id, payloadKey: 'range', payload: state.range } : { id, payloadKey: 'params', payload: input })
-  return owner.execute({ id, input }, current)
+  return owner.execute({ id, input }, isCurrent)
 }

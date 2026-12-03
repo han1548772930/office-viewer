@@ -2,15 +2,15 @@ import type { CellScalar, PivotFieldModel, PivotTableModel } from '../domain/mod
 import { ComputeError } from './errors.ts'
 import { decodeFormulaWorkbook } from './formula-workbook-codec.ts'
 import { encodeFormulaValues } from './formula-value-buffer.ts'
-import { pivotOutputViews, type PivotReportTask, type PivotReportOutput } from './pivot-protocol.ts'
+import { pivotOutputViews, type PivotReportTask, type PivotReportOutput, type PivotWireReport } from './pivot-protocol.ts'
 import type { LoadedComputeWasm, WasmPivotAggregateTable } from './wasm.worker.ts'
 import { readBoundaryCopyStats, requireIndependentOutput, requireMatchingWasmResult } from '../platform/wasm/task-protocol.ts'
 import type { BoundaryCopyStats, WasmTaskControl } from '../platform/wasm/task-protocol.ts'
 import { calculatePivotReportAsync, filterPivotValueRecordsAsync, pivotGroupedLabel, selectPivotSourceRecordsAsync,
-  type PivotCalculationResult, type PivotCalculationRuntime } from '../features/pivot/services/pivot-engine.ts'
+  type PivotCalculationRuntime } from '../features/pivot/services/pivot-engine.ts'
 import { PIVOT_AGGREGATION_CODES } from '../features/pivot/services/pivot-aggregate.ts'
 
-export interface PivotWireReport extends Omit<PivotCalculationResult, 'values'> { id: string; chartId?: string; revision: number; rows: number; columns: number; start: number }
+export type { PivotWireReport } from './pivot-protocol.ts'
 interface Query { key: string; column: number; operation: number; dimensions: Array<{ dimension: number; items: number[] }> }
 const scalarKey = (value: CellScalar): string => typeof value === 'number' && Object.is(value,-0) ? 'number:-0' : JSON.stringify([typeof value,value])
 

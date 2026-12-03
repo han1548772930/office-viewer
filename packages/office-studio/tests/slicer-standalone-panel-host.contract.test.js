@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
+import { prepareSheetViewFormulaModels } from '../src/features/sheet-workbench/sheet-view-formulas.ts'
 import { capturePivotTablePanelOwner } from '../src/features/pivot/services/pivot-table-panel-host.ts'
 import { preparePivotTablePanelDependencies } from '../src/features/pivot/services/pivot-table-panel-dependencies.ts'
 import { captureSlicerPanelOwner, readSlicerPanelControl } from '../src/features/slicer/slicer-panel-owner.ts'
@@ -17,7 +18,8 @@ import { connectionFixtureIds as ids, slicerConnectionsWorkbook } from './fixtur
 // Tests, types, builds, browser, Office samples and benchmarks have not run.
 function setup(options = {}) {
   const model = slicerConnectionsWorkbook({ affine: false, ...options })
-  let view = toExcelWorkbookView(model), revision = 0, userId = 'local-user', navigationKey = 'same-cell', gate, observer, refuse = false
+  let view = toExcelWorkbookView(prepareSheetViewFormulaModels(toExcelWorkbookView(model), undefined, 'en-US').workbook),
+    revision = 0, userId = 'local-user', navigationKey = 'same-cell', gate, observer, refuse = false
   const undo = [], redo = [], preparations = []
   const compute = { memoryBudgetBytes: 128 * 1024 * 1024, submit() { throw new Error('Small ownership fixture exceeded the canonical bounded planner') } }
   const standalone = {
@@ -162,5 +164,6 @@ test('refused publication preserves the settings draft and creates no parent his
 
 test('an empty settings patch does not prepare or publish another parent history record', async () => {
   const fixture = setup(), snapshot = readPanelSlicerSettings(fixture.host, fixture.target, ids.slicer), before = fixture.state()
-  assert.equal(await applyPanelSlicerSettings(snapshot, {}), false); assert.deepEqual(fixture.state(), before)
+  assert.equal(await applyPanelSlicerSettings(snapshot, {}), true); assert.equal(snapshot.owner.changed(), false)
+  assert.equal(snapshot.owner.current(), true); assert.deepEqual(fixture.state(), before)
 })

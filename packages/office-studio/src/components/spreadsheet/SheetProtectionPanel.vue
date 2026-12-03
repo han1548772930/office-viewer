@@ -8,7 +8,7 @@ import { equivalentModelData } from '../../platform/commands/model-equivalence.t
 import { createWorksheetProtectionRule, formatProtectionUserIds } from '../../features/sheet-protection/range-protection'
 import { captureSheetProtectionUiHost, type SheetProtectionStandaloneContext, type SheetProtectionUiHost } from './sheet-protection-ui-host.ts'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   open: boolean
   studio?: OfficeStudio
   workbookId: string
@@ -16,7 +16,7 @@ const props = defineProps<{
   rule?: SheetWorksheetProtectionRule
   active?: boolean
   standalone?: SheetProtectionStandaloneContext
-}>()
+}>(), { active: true })
 const emit = defineEmits<{ 'update:open': [value: boolean]; applied: []; 'restore-focus': [] }>()
 
 const description = ref('')

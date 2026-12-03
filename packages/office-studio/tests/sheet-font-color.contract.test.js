@@ -295,12 +295,16 @@ async function withStudio(run) {
   try { return await run(studio, FOffice.newAPI(studio)) } finally { studio.dispose() }
 }
 
-test('font ribbon retains eleven classic roots and the exact seven second-row positions', () => {
+test('font ribbon retains its classic roots and adds the script menu at the eighth second-row position', () => {
   const font = createSheetRibbon({ hasSheet: true, fontEditable: true, color: '#f05252', background: null, borderColor: null, lastTextColor: '#3f83f8', defaultBackgroundColor: '#3064c7' })[0].groups.find(group => group.id === 'font')
-  assert.equal(font.items.length, 11)
+  assert.equal(font.items.length, 12)
   assert.deepEqual(font.items.slice(4).map(item => [item.id, item.gridLayout.row, item.gridLayout.column]), [
     ['sheet.command.toggle-bold', 2, 1], ['sheet.command.toggle-italic', 2, 2], ['sheet.command.toggle-underline', 2, 3], ['sheet.command.toggle-strike', 2, 4],
+    ['sheet.menu.font-script', 2, 8],
     ['sheet.menu.text-color', 2, 7], ['sheet.menu.fill', 2, 6], ['sheet.menu.borders', 2, 5],
+  ])
+  assert.deepEqual(font.items.find(item => item.id === 'sheet.menu.font-script').children.map(item => [item.id, item.params]), [
+    ['sheet.command.toggle-superscript', undefined], ['sheet.command.toggle-subscript', undefined], ['sheet.command.set-font-script', 'baseline'],
   ])
   const text = font.items.find(item => item.id === 'sheet.menu.text-color')
   assert.equal(text.params, '#3f83f8')

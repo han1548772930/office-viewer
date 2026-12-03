@@ -85,8 +85,8 @@ test('live content edits, same-id reopening, identity, registry and watermark ch
     const { studio, input } = fixture(), controller = new AbortController(); input.options = { signal: controller.signal }
     const job = deferredWriter(), request = studio.executeCommand(OFFICE_EXPORT_COMMANDS.model, input)
     const captured = await job.beginning
-    if (change === 'edit') studio.executeCommandSync('sheet.command.set-cell-value', { unitId: input.model.id,
-      sheetId: input.model.activeSheetId, row: 0, col: 0, value: 'new content' })
+    if (change === 'edit') studio.executeCommandSync('sheet.command.set-range-values', { unitId: input.model.id,
+      sheetId: input.model.activeSheetId, range: { startRow: 0, startColumn: 0, endRow: 0, endColumn: 0 }, values: [['new content']] })
     if (change === 'reopen') { const snapshot = cloneModel(input.model); studio.disposeUnit(snapshot.id); studio.createWorkbook(snapshot) }
     if (change === 'user') vi.spyOn(studio, 'currentUserId', 'get').mockReturnValue('changed-user')
     if (change === 'theme') studio.chartThemes.registerTheme('changed', { version: 1, themeName: 'changed', theme: { color: ['#ff0000'], axes: [] } })

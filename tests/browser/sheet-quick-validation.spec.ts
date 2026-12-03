@@ -3,6 +3,12 @@ import type { WorkbookModel } from '../../packages/office-studio/src/domain/mode
 
 type RuntimeModule = typeof import('../../examples/workbench/src/runtime')
 
+async function navigateHistory(page: Page, direction: '撤销' | '重做') {
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: direction, exact: true }).click()
+}
+
 async function state(page: Page) {
   return page.evaluate(async () => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
@@ -59,9 +65,9 @@ for (const values of [['是', '否'], ['未开始', '进行中', '已完成'], [
       { startRow: 0, endRow: 0, startCol: 0, endCol: 0 },
       { startRow: 3, endRow: 3, startCol: 0, endCol: 0 },
     ])
-    await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+    await navigateHistory(page, '撤销')
     await expect.poll(async () => (await state(page)).firstOptions).toEqual([])
-    await ribbon.getByRole('button', { name: '重做', exact: true }).click()
+    await navigateHistory(page, '重做')
     await reopen(page, (await state(page)).model)
     expect((await state(page)).firstOptions).toEqual(values)
     expect((await state(page)).lastOptions).toEqual(values)
@@ -91,9 +97,9 @@ test('editing a quick list keeps commas and quotes inside each option and commit
   const expected = ['Red', 'Green, dark', 'It"s blue', 'Approved']
   await expect.poll(async () => (await state(page)).firstOptions).toEqual(expected)
   expect((await state(page)).undo).toBe(1)
-  await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  await navigateHistory(page, '撤销')
   await expect.poll(async () => (await state(page)).firstOptions).toEqual(expected.slice(0, 3))
-  await ribbon.getByRole('button', { name: '重做', exact: true }).click()
+  await navigateHistory(page, '重做')
   await reopen(page, (await state(page)).model)
   expect((await state(page)).firstOptions).toEqual(expected)
 })
@@ -113,9 +119,9 @@ for (const [label, showTime] of [['日期', false], ['日期和时间', true]] a
     expect(rule.ranges).toHaveLength(2)
     expect(rule.metadata?.showTime === true).toBe(showTime)
     expect(saved.undo).toBe(1)
-    await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+    await navigateHistory(page, '撤销')
     await expect.poll(async () => (await state(page)).model.sheets[0].dataValidations?.length ?? 0).toBe(0)
-    await ribbon.getByRole('button', { name: '重做', exact: true }).click()
+    await navigateHistory(page, '重做')
     await reopen(page, (await state(page)).model)
     expect((await state(page)).model.sheets[0].dataValidations![0]).toEqual(rule)
   })

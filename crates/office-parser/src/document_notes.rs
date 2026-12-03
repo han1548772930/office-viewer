@@ -8,6 +8,7 @@ use office_io_common::{chart_xml, document_content_controls::{word, word_attribu
     document_note_source::{self, DocumentNoteKind, DocumentNoteProperties, DocumentSectionNoteProperties, NOTE_EXTENSION_NAMESPACE, WORD_2013_NAMESPACE}};
 use quick_xml::{Reader, events::Event};
 use serde_json::{Value, json};
+use office_io_common::document_content_controls as controls;
 
 use crate::{document_format_sidecar::parse_xml, document_native_xml::{complete_fragment, scope},
     model::{DocumentNoteDecorationPayload, DocumentNotePayload, DocumentNoteSettingsKindPayload, DocumentNoteSettingsPayload}};
@@ -257,7 +258,8 @@ pub(crate) fn read_section(xml: Option<&str>, inherited: &BTreeMap<String, Strin
     let mut columns = raw.children.iter().zip(&root.children).filter(|(_, node)| node.namespace.as_deref() == Some(WORD_2013_NAMESPACE) && node.name == "footnoteColumns");
     if let Some((raw, node)) = columns.next() {
         if columns.next().is_some() { return Err("DOCX_NOTE_SETTINGS_INVALID: duplicate footnote columns".into()); }
-        let count = node.attribute_ns(WORD_2013_NAMESPACE, "val").and_then(|value| value.parse::<u8>().ok()).filter(|value| *value <= 4)
+        let count = controls::word_attribute(node, "val").or_else(|| node.attribute_ns(WORD_2013_NAMESPACE, "val"))
+            .and_then(|value| value.parse::<u8>().ok()).filter(|value| *value <= 4)
             .ok_or("DOCX_NOTE_SETTINGS_INVALID: footnote columns must be between zero and four")?;
         let marked = node.attribute_ns(NOTE_EXTENSION_NAMESPACE, "inheritedColumnsFromDocument")
             .map(|value| document_note_source::on_off(Some(value))).transpose()?.unwrap_or(false);
@@ -276,3 +278,7 @@ pub(crate) fn read_section(xml: Option<&str>, inherited: &BTreeMap<String, Strin
     if suppress_nodes.next().is_some() { return Err("DOCX_NOTE_SETTINGS_INVALID: duplicate endnote suppression".into()); }
     Ok(((properties.footnote.is_some() || properties.endnote.is_some()).then_some(properties), suppress, warnings))
 }
+
+#[cfg(test)]
+#[path = "document_note_columns_tests.rs"]
+mod column_tests;

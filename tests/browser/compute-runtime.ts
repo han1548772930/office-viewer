@@ -7,7 +7,7 @@ import { createBlankWorkbook, createCell } from '../../packages/office-studio/sr
 
 type RuntimeCheck = { indices?: number[]; recoveredIndices?: number[]; engineVersion?: string; cancelled?: string; stale?: string; disposed?: string; recoveredChart?: number[] }
 type ChartRuntimeCheck = { values: number[]; indices: number[]; segments: ChartStatisticsSegment[]; metrics: ComputeMetrics; callerDetached: boolean }
-type ChartServiceCheck = { categories: string[]; values: Array<number | null>; counts: number[]; updatedCounts: number[]; cached: boolean; invalidated: boolean; metrics?: ComputeMetrics }
+type ChartServiceCheck = { categories: string[]; sourceLabels: string[]; values: Array<number | null>; counts: number[]; updatedCounts: number[]; cached: boolean; invalidated: boolean; metrics?: ComputeMetrics }
 
 declare global {
   interface Window {
@@ -98,10 +98,10 @@ window.computeRuntime = {
   async runChartService() {
     const client = new OfficeComputeClient(), service = new ChartStatisticsService(client)
     const workbook = { ...createBlankWorkbook(), id: 'chart-source-book' }, sheet = workbook.sheets[0]!
-    sheet.cells = { '0:0': createCell('Label'), '0:1': createCell('Value') }
+    sheet.cells = { '0:0': createCell(0, 0, 'Label'), '0:1': createCell(0, 1, 'Value') }
     for (const [index, value] of [4, 7, 9].entries()) {
-      sheet.cells[`${index + 1}:0`] = createCell(['A', 'B', 'C'][index]!)
-      sheet.cells[`${index + 1}:1`] = createCell(value)
+      sheet.cells[`${index + 1}:0`] = createCell(index + 1, 0, ['A', 'B', 'C'][index]!)
+      sheet.cells[`${index + 1}:1`] = createCell(index + 1, 1, value)
     }
     const chart = createChart(workbook, sheet.id, { type: 'histogram',
       source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: 3, endCol: 1 } },
@@ -114,12 +114,14 @@ window.computeRuntime = {
     try {
       const first = await service.request(workbook, chart, context).promise
       const cached = service.getCached(chart, context) === first
-      sheet.cells['3:1'] = createCell(14)
+      sheet.cells['3:1'] = createCell(3, 1, 14)
       service.setDocumentRevision(workbook.id, 2)
       const nextContext = { ...context, modelRevision: 2 }
       const invalidated = service.getCached(chart, nextContext) === undefined
       const updated = await service.request(workbook, chart, nextContext).promise
-      return { categories: first.statistics.preparedData?.categories ?? [], values: first.statistics.preparedData?.series[0]?.values ?? [],
+      return { categories: first.statistics.preparedData?.categories ?? [],
+        sourceLabels: first.statistics.preparedData?.records.map(record => String(record[0] ?? '')) ?? [],
+        values: first.statistics.preparedData?.series[0]?.values ?? [],
         counts: first.statistics.histogram?.bins.map(bin => bin.count) ?? [], updatedCounts: updated.statistics.histogram?.bins.map(bin => bin.count) ?? [],
         cached, invalidated, metrics: first.metrics }
     } finally { service.dispose(); client.dispose() }

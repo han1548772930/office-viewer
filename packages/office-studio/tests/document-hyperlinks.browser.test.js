@@ -86,7 +86,7 @@ window.documentHyperlinkFixture = {
     replace({ ...model.value, blocks: decoded.content.blocks, metadata: decoded.content.metadata, contentControls: decoded.contentControls })
     return copy(body)
   },
-  appearance: (isDark, layout) => { dark.value = isDark; variant.value = layout },
+  appearance: (isDark, layout) => { dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = layout },
   rebind: () => { documentApi.value = new FDocument(studio, documentApi.value.id) },
   replaceSame: () => { const next = copy(model.value); next.name += ' changed'; replace(next) },
   replaceId: () => { const next = copy(initial); next.id = 'hyperlink-replacement'; studio.createDocument(next); studio.activateDocument(next.id); documentApi.value = new FDocument(studio, next.id); model.value = documentApi.value.getModel() },
@@ -102,7 +102,7 @@ window.documentHyperlinkFixture = {
   },
   saveReopen: () => {
     const saved = copy(documentApi.value.save()); stopWatching(); studio.dispose()
-    studio = new OfficeStudio({ document: saved, currentUserId: 'local-user' }); studio.activateDocument(saved.id)
+    studio = new OfficeStudio({ document: saved, currentUserId: 'local-user' }); studio.toggleDarkMode(dark.value); studio.activateDocument(saved.id)
     documentApi.value = new FDocument(studio, saved.id); model.value = documentApi.value.getModel(); observe()
     return saved
   },

@@ -3,6 +3,8 @@ import { afterAll, beforeAll, test } from 'vitest'
 import { resolve } from 'node:path'
 import { createServer } from 'vite'
 import { CHORD_TABLE, chartChordGoldenTransport } from './fixtures/chart-chord-fixtures.js'
+import { createChartSettingsDraft, chartSettingsPatch } from '../src/features/charts/chart-settings-draft.ts'
+import { setChartChordSettingsField } from '../src/features/charts/chart-chord-settings-controls.ts'
 
 // P28 drafts only. No server, compiler, runner, browser or WASM ran.
 let server, api
@@ -129,6 +131,28 @@ test('source changes refresh weighted aggregates; count mapping clears the prior
     assert.equal(chart.getOptions().mapping.chord.valueIndex,undefined);assert.equal(chart.getOptions().mapping.edge,undefined)
     assert.equal((await chart.getComputedData()).chord.weightMode,'count');assert.equal((await chart.getComputedData()).chord.links[0].value,2)
     workbook.undo();assert.equal((await chart.getComputedData()).chord.links[0].value,11);workbook.redo();assert.equal((await chart.getComputedData()).chord.links[0].value,2)
+  }finally{studio.dispose()}
+})
+
+test('a full settings draft clears a canonical weight across an endpoint swap and one live Apply with undo/redo', async () => {
+  const {studio,workbook,chart}=await setup()
+  try {
+    const before=json(chart.getInfo()),history=studio.editor.history.captureSavepoint(workbook.getId())
+    const draft=createChartSettingsDraft(chart.getInfo())
+    setChartChordSettingsField(draft.config,'valueIndex',undefined,3)
+    setChartChordSettingsField(draft.config,'sourceIndex',1,3)
+    setChartChordSettingsField(draft.config,'targetIndex',0,3)
+    assert.deepEqual(json(chart.getInfo()),before)
+    await chart.update(chartSettingsPatch(draft))
+    const applied=json(chart.getInfo()),appliedHistory=studio.editor.history.captureSavepoint(workbook.getId())
+    assert.deepEqual(applied.options.mapping.chord,{sourceIndex:1,targetIndex:0})
+    assert.deepEqual(applied.valueFields,[0]);assert.equal(applied.revision,before.revision+1)
+    assert.equal((await chart.getComputedData()).chord.weightMode,'count')
+    assert.equal((await chart.getComputedData()).chord.links[0].value,2)
+    workbook.undo();assert.deepEqual(json(chart.getInfo()),before)
+    assert.deepEqual(studio.editor.history.captureSavepoint(workbook.getId()),history)
+    workbook.redo();assert.deepEqual(json(chart.getInfo()),applied)
+    assert.deepEqual(studio.editor.history.captureSavepoint(workbook.getId()),appliedHistory)
   }finally{studio.dispose()}
 })
 

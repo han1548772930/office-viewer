@@ -17,6 +17,7 @@ import { FOffice } from '/packages/office-studio/src/api/facade'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
 import { createBlankWorkbook, createCell } from '/packages/office-studio/src/domain/model'
 import { applyExcelWorkbookView, parseCellKey, toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter'
+import { prepareSheetViewFormulaModels } from '/packages/office-studio/src/features/sheet-workbench/sheet-view-formulas'
 import { SpreadsheetGeometry } from '/packages/office-studio/src/rendering/spreadsheet/layout'
 import { createSpreadsheetScene } from '/packages/office-studio/src/rendering/spreadsheet/scene'
 const copy = value => JSON.parse(JSON.stringify(value))
@@ -33,7 +34,8 @@ for (const cell of Object.values(sheet.cells)) {
   cell.style.wrapStrategy ??= cell.style.wrap ? 'wrap' : 'overflow'
   cell.authoredStyle = copy(cell.style); cell.styleMaterialized = true
 }
-Object.assign(initial, applyExcelWorkbookView(initial, toExcelWorkbookView(initial)))
+// A standalone parent has no previous domain model; use its formal DTO path.
+Object.assign(initial, prepareSheetViewFormulaModels(toExcelWorkbookView(initial)).workbook)
 const studio = new OfficeStudio({ workbook: initial }), api = FOffice.newAPI(studio)
 const standalone = new URLSearchParams(location.search).has('standalone')
 let base = copy(initial)
@@ -51,7 +53,7 @@ window.rangeEditorFixture = {
   snapshot: () => copy(current()), notifications: () => copy(notices), requests: () => copy(requests),
   revision: () => studio.getWorkbookRevision(current().id), valueChanges: () => copy(valueChanges),
   history: () => { const unit = studio.editor.history.units[studio.activeWorkbookId]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, emits: emitted.length } },
-  appearance: (value, layout) => { dark.value = value; variant.value = layout },
+  appearance: (value, layout) => { dark.value = value; studio.toggleDarkMode(value); variant.value = layout },
   command: (id, ranges, extra = {}) => studio.executeCommandSync(id, { unitId: current().id, sheetId: current().sheets[0].id, ranges, ...extra }),
   apiClear: (method, address) => api.getActiveWorkbook().getActiveSheet().getRange(address)[method](),
   change: () => api.getActiveWorkbook().getActiveSheet().getRange('D3').setValue('new revision'),
@@ -178,7 +180,7 @@ test('protection preserves two disjoint Canvas selections, edits their areas and
   const before = await snapshot()
   await command('sheet.operation.open-range-protection')
   const panel = page.getByRole('dialog', { name: '范围保护', exact: true }), range = panel.getByRole('textbox', { name: '保护应用区域', exact: true })
-  await expect(range).toHaveValue('D3:D3, F5:F5'); await range.fill('D3:D4; H8')
+  await expect(range).toHaveValue('D3, F5'); await range.fill('D3:D4; H8')
   await panel.getByRole('textbox', { name: '说明', exact: true }).fill('分离范围')
   await panel.getByRole('button', { name: '保存规则', exact: true }).click()
   const saved = await snapshot(), rule = saved.sheets[0].rangeProtectionRules[0]
@@ -268,6 +270,7 @@ test('standalone worksheet footer protection shares owner checks and the existin
   await command('sheet.command.undo'); assert.equal((await snapshot()).sheets[0].worksheetProtection, undefined)
   await command('sheet.command.redo'); assert.deepEqual((await snapshot()).sheets[0].worksheetProtection, rule)
   await tab.click({ button: 'right' }); await page.getByRole('menuitem', { name: '移除工作表保护', exact: true }).click()
+  await expect.poll(async () => (await snapshot()).sheets[0].worksheetProtection).toBeUndefined()
   assert.equal((await snapshot()).sheets[0].worksheetProtection, undefined); assert.equal((await history()).emits, 2)
   assert.deepEqual(await page.evaluate(() => window.rangeEditorFixture.standaloneHistory()), { undo: 2, redo: 0 })
   await expect(grid()).toBeFocused()
@@ -418,7 +421,7 @@ test('toolbar protection creates a rule for the selected range and preserves exi
     await command('sheet.operation.open-range-protection')
     const panel = page.getByRole('dialog', { name: '范围保护', exact: true })
     await expect(panel).toBeVisible()
-    await expect(panel.getByRole('textbox', { name: '保护应用区域', exact: true })).toHaveValue('D3:D3')
+    await expect(panel.getByRole('textbox', { name: '保护应用区域', exact: true })).toHaveValue('D3')
     const description = panel.getByRole('textbox', { name: '说明', exact: true })
     await expect(description).toBeEnabled(); await expect(description).toHaveValue('')
     assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
@@ -476,7 +479,7 @@ test('new protection preserves cell and formula drafts and rejects protected sel
     await input.dispatchEvent('compositionend', { data: '未提交保护草稿' }); await expect(protection).toBeDisabled()
     await input.press('Escape'); await expect(grid()).toBeFocused(); await expect(protection).toBeEnabled(); await protection.click()
     await expect(panel).toBeVisible()
-    await expect(panel.getByRole('textbox', { name: '保护应用区域', exact: true })).toHaveValue('D3:D3')
+    await expect(panel.getByRole('textbox', { name: '保护应用区域', exact: true })).toHaveValue('D3')
     assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
     await panel.locator('.ant-modal-footer').getByRole('button', { name: /^关\s*闭$/ }).click(); await expect(panel).toBeHidden()
   }

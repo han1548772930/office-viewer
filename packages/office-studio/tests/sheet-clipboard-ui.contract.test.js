@@ -4,9 +4,11 @@ import { Window } from 'happy-dom'
 import { createServer } from 'vite'
 import { nextTick, shallowRef } from 'vue'
 import { sheetImagePng } from './fixtures/sheet-image-fixture.js'
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.js'
 
 // Draft only. This suite is written for the user's later unified verification pass.
 let server, sdk, clipboardUi, clipboardContent, clipboardModel, richFonts, clipboardCells, imageSource
+let formulaRecalculationOptions
 let clipboardWindow
 beforeAll(async () => {
   clipboardWindow = new Window()
@@ -22,6 +24,7 @@ beforeAll(async () => {
     '/packages/office-studio/src/features/sheet-workbench/sheet-clipboard-cell.ts',
     '/packages/office-studio/src/features/sheet-images/sheet-image-source.ts',
   ].map(path => server.ssrLoadModule(path)))
+  formulaRecalculationOptions = await nodeComputeWorkerOptions()
 })
 afterAll(async () => { await server?.close(); vi.unstubAllGlobals(); await clipboardWindow?.happyDOM.close() })
 const copy = value => JSON.parse(JSON.stringify(value))
@@ -65,9 +68,10 @@ function formatsModel() {
   return book
 }
 function host(t, options = {}) {
+  const computeClient = options.standalone ? undefined : new sdk.OfficeComputeClient(formulaRecalculationOptions)
   const original = options.model ?? model(), studio = options.standalone ? undefined
-    : new sdk.OfficeStudio({ workbook: original, sheetTextMeasure: text => [...text].length * 8 })
-  if (studio) t.onTestFinished(() => studio.dispose())
+    : new sdk.OfficeStudio({ workbook: original, sheetTextMeasure: text => [...text].length * 8, computeClient, formulaRecalculationOptions })
+  if (studio) t.onTestFinished(() => { studio.dispose(); computeClient.dispose() })
   const owner = shallowRef(studio), view = shallowRef(sdk.toExcelWorkbookView(studio ? studio.getWorkbookModel(original.id) : original))
   if (options.standalone) delete view.value.id
   const sheetId = shallowRef(view.value.activeSheetId), selected = shallowRef(range(0, 0, 0, 1)), active = shallowRef(true), editing = shallowRef(false)
@@ -136,7 +140,7 @@ test('fixed range generateHTML projects rich content without changing clipboard,
   studio.events.addEvent(api.Event.ClipboardChanged, () => after++)
   const html = range.generateHTML(), parsed = clipboardContent.parseSheetClipboardHtml(html)
   assert.equal(parsed.cells['0:0'].value, 'rich')
-  assert.equal(parsed.cells['0:0'].richText[0].font.bold, true)
+  assert.equal(richFonts.sheetCellRichTextFontValue(parsed.cells['0:0'].richText[0], 'bold'), true)
   assert.equal(parsed.cells['0:1'].formula, '=A2+$A$2')
   assert.equal(studio.sheetClipboard.getClipboard().id, existing.clipboard.id)
   assert.equal(studio.sheetClipboard.clipboardGeneration, generation)
@@ -254,7 +258,11 @@ test('file paste rejects a before-event source edit, host navigation or user rep
     studio.events.addEvent('ClipboardPasted', () => after++)
     assert.equal(await h.ui.runClipboardCommand('sheet.command.paste'), undefined)
     assert.equal(decoded, 0); assert.equal(after, 0)
-    assert.equal(h.calls.notices.some(notice => notice.type === 'error') || change === 'navigation', true)
+    assert.equal(h.calls.notices.filter(notice => notice.type === 'error').length, change === 'content' ? 1 : 0)
+    assert.equal(h.history().undo, change === 'content' ? 1 : 0)
+    if (change === 'content') assert.equal(h.cell(0, 0).value, 'observer edit')
+    else if (change === 'navigation') assert.equal(h.sheetId.value, h.current().sheets[1].id)
+    else assert.equal(h.currentUserId.value, 'replacement-user')
   }
 })
 
@@ -366,7 +374,12 @@ test('values paste copies a cell image and its public body while a following pla
   const pasted = clipboardCells.createSheetClipboardPastedCell(source, target, { row: 4, col: 4 }, 'values', options)
   assert.notEqual(pasted.image.id, source.image.id); assert.deepEqual(pasted.image.resource, source.image.resource)
   assert.deepEqual(pasted.image.vendor, source.image.vendor); assert.deepEqual(pasted.style.font, target.style.font)
-  assert.deepEqual(pasted.metadata.publicBody, source.metadata.publicBody); assert.equal(pasted.metadata.sheetImagePublicDrawingId, source.image.id)
+  assert.notEqual(pasted.metadata.publicBody.id, source.metadata.publicBody.id)
+  assert.equal(pasted.metadata.sheetImagePublicDrawingId, pasted.image.id)
+  assert.deepEqual(pasted.metadata.publicBody.drawingsOrder, [pasted.image.id])
+  assert.equal(pasted.metadata.publicBody.drawings[pasted.image.id].unitId, pasted.metadata.publicBody.id)
+  assert.equal(pasted.metadata.publicBody.drawings[pasted.image.id].source, source.image.resource.source)
+  assert.equal(pasted.metadata.publicBody.body.customBlocks[0].blockId, pasted.image.id)
   const publicBody = sdk.sheetCellImageToPublicBody(pasted)
   assert.deepEqual(publicBody.drawingsOrder, [pasted.image.id]); assert.equal(publicBody.body.customBlocks[0].blockId, pasted.image.id)
   assert.equal(Object.hasOwn(publicBody.drawings, source.image.id), false)
@@ -1099,7 +1112,8 @@ test('uniform whole-text runs use ordinary external parsing and target value fon
   const target = formatsModel().sheets[0].cells['4:4'], position = { row: 4, col: 4 }
   const options = { rowDelta: 4, columnDelta: 4, date1904: false, region: 'en-US' }
   for (const font of [{ font: { family: 'Arial', size: 24, bold: false, color: '#123456' } },
-    { fontFamily: 'Arial', fontSize: 24, bold: false, color: '#123456' }]) {
+    { fontFamily: 'Arial', fontSize: 24, bold: false, color: '#123456' },
+    ...[1, 2, 3].map(va => ({ font: { family: 'Arial', size: 24, bold: false, color: '#123456', va } }))]) {
     const source = sdk.createCell(0, 0, '00123'); source.richText = [{ id: 'uniform', text: '00123', ...font }]
     source.style.fill = '#ffeeaa'; source.authoredStyle = copy(source.style); const before = copy(source)
     const internal = clipboardCells.createSheetClipboardPastedCell(source, target, position, 'values', options)
@@ -1111,6 +1125,7 @@ test('uniform whole-text runs use ordinary external parsing and target value fon
       assert.equal(pasted.style.font.family, 'Arial'); assert.equal(pasted.style.font.size, 24); assert.equal(pasted.style.font.bold, false)
       assert.equal(pasted.style.font.color, '#123456'); assert.equal(pasted.style.fill, source.style.fill)
       assert.equal(pasted.authoredStyle.font.family, 'Arial'); assert.equal(pasted.authoredStyle.font.size, 24)
+      if (font.font?.va) assert.equal(pasted.style.font.script, { 1: 'baseline', 2: 'subscript', 3: 'superscript' }[font.font.va])
     }
     const textTarget = copy(target); textTarget.style.numberFormat = '@'; textTarget.authoredStyle.numberFormat = '@'
     const text = clipboardCells.createSheetClipboardPastedCell(source, textTarget, position, 'values', { ...options, externalFormat: 'html' })
@@ -1127,7 +1142,6 @@ test('uniform whole-text runs use ordinary external parsing and target value fon
   for (const runs of [
     [{ text: '00', font: { family: 'Arial', size: 24 } }, { text: '123', font: { family: 'Times New Roman', size: 18 } }],
     [{ text: '00123', font: { family: 'Arial', size: 24, language: 'ja-JP' } }],
-    [{ text: '00123', font: { family: 'Arial', size: 24, va: 1 } }],
     [{ text: '00123', font: { family: 'Arial', size: 24 }, vendor: { keep: 1 } }],
     [{ text: '00123', font: { family: 'Arial', size: 24 }, hyperlink: 'https://source.test/run' }],
     [{ text: '00\n123', font: { family: 'Arial', size: 24 } }],
@@ -1141,7 +1155,11 @@ test('uniform whole-text runs use ordinary external parsing and target value fon
   source.metadata = { publicBody: sdk.sheetCellImageToPublicBody(source), sheetImagePublicDrawingId: source.image.id }
   const image = clipboardCells.createSheetClipboardPastedCell(source, target, position, 'values', { ...options, externalFormat: 'html' })
   assert.equal(image.value, '00123'); assert.deepEqual(image.richText, source.richText); assert.notEqual(image.image.id, source.image.id)
-  snapshotEqual(image.metadata.publicBody, source.metadata.publicBody)
+  assert.notEqual(image.metadata.publicBody.id, source.metadata.publicBody.id)
+  assert.equal(image.metadata.sheetImagePublicDrawingId, image.image.id)
+  assert.deepEqual(image.metadata.publicBody.drawingsOrder, [image.image.id])
+  assert.equal(image.metadata.publicBody.drawings[image.image.id].source, source.image.resource.source)
+  assert.equal(image.metadata.publicBody.body.customBlocks[0].blockId, image.image.id)
   delete source.image; delete source.metadata.sheetImagePublicDrawingId
   const body = clipboardCells.createSheetClipboardPastedCell(source, target, position, 'values', { ...options, externalFormat: 'html' })
   assert.equal(body.value, '00123'); assert.deepEqual(body.richText, source.richText)

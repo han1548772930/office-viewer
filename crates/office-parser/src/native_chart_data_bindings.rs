@@ -66,8 +66,7 @@ pub(super) fn project(root: &Node, workbook: &rxls::Workbook, payload: &ChartPay
             let sizes = vector(child(series, "bubbleSize"), Some(workbook))?;
             let count = x.len().max(y.len()).max(sizes.len());
             let group = projected.options.named_series.get(index).ok_or_else(|| invalid("bubble binding has no group owner"))?;
-            let name_field = group.style.extensions.get("nameField").and_then(Value::as_u64)
-                .and_then(|field| usize::try_from(field).ok()).ok_or_else(|| invalid("bubble binding has no name owner"))?;
+            let name_field = group.style.name_field.ok_or_else(|| invalid("bubble binding has no name owner"))?;
             push_vector(&mut result, child(series, "tx"), workbook, name_field, 0, true)?;
             for (field, node) in [(0, child(series, "xVal")), (1, child(series, "yVal")), (2, child(series, "bubbleSize"))] {
                 if let Some(mut binding) = vector_binding(node, workbook, field, offset, false)? {

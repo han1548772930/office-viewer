@@ -1,5 +1,5 @@
 import type { CellRange, OutlineAxis, SheetOutlineGroup, SheetOutlineState, SpreadsheetSheet } from '../../domain/model.ts'
-import { canEditProtectedRanges, canEditWorksheetProtection } from '../sheet-protection/range-protection.ts'
+import { canEditProtectedRanges, canEditWorksheetProtection, type SheetWorksheetProtectionState } from '../sheet-protection/range-protection.ts'
 import { DimensionOutlineErrorReason, MAX_SHEET_OUTLINE_DEPTH, SheetOutlineError, type SheetOutlineExtent,
   type SheetOutlineHiddenRange, type SheetOutlineTreeNode } from './sheet-outline-types.ts'
 export type { OutlineAxis, SheetOutlineGroup, SheetOutlineState } from '../../domain/model.ts'
@@ -27,7 +27,7 @@ export const CHANGE_SHEET_OUTLINE_COMMAND = 'sheet.command.change-outline'
 export type ChangeSheetOutlineInput = { unitId: string; sheetId: string; action: SheetOutlineAction;
   expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string; host?: 'api' | 'workbench' }
 
-export type OutlineWorksheet = Pick<SpreadsheetSheet, 'outline' | 'worksheetProtection' | 'rangeProtectionRules'> & SheetOutlineExtent
+export type OutlineWorksheet = Pick<SpreadsheetSheet, 'outline' | 'rangeProtectionRules'> & SheetWorksheetProtectionState & SheetOutlineExtent
 
 export function createSheetOutlineState(): SheetOutlineState {
   return { summaryAbove: false, summaryLeft: false, groups: [] }

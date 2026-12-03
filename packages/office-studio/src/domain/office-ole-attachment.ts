@@ -31,7 +31,8 @@ export interface OfficeOleOccurrence {
 export interface OfficeOleResource { version: 1; files: Record<string, OfficeOleFile> }
 export type OfficeOleStage = 'reading' | 'uploading' | 'converting' | 'creating' | 'saving'
 export class OfficeOleError extends Error {
-  constructor(readonly code: string, message: string) { super(message); this.name = 'OfficeOleError' }
+  readonly code: string
+  constructor(code: string, message: string) { super(message); this.code = code; this.name = 'OfficeOleError' }
 }
 export function oleRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined

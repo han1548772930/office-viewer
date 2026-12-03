@@ -380,6 +380,69 @@ test('reentrant content edits from Before prevent the stale candidate and retain
   } finally { f.dispose() }
 })
 
+test.each(['BeforePivotChartChange', 'BeforePivotTableChange'])('%s in-place content edits reject a candidate even without a new revision', async eventName => {
+  const f = setup({ ownership: 'linked', configured: true })
+  try {
+    const before = json(model(f)), baseline = history(f), revision = f.studio.getWorkbookRevision(f.unitId), published = []
+    f.studio.events.addEvent(eventName, () => { model(f).name = 'Direct observer edit' })
+    f.studio.events.addEvent('PivotChartChanged', event => published.push(event))
+    await assert.rejects(f.chart.configure({ patch: { title: 'Rejected author draft' }, fieldsConfig: f.chart.getFieldsConfig() }), /目标内容|内容.*更改/)
+    assert.deepEqual(json(model(f)), { ...before, name: 'Direct observer edit' })
+    assert.equal(history(f), baseline); assert.equal(f.studio.getWorkbookRevision(f.unitId), revision)
+    assert.deepEqual(published, [])
+  } finally { f.dispose() }
+})
+
+test('an in-place owner edit after real async chart preparation is rejected before publication', async () => {
+  const f = setup({ ownership: 'linked', configured: true })
+  try {
+    const before = json(model(f)), baseline = history(f), revision = f.studio.getWorkbookRevision(f.unitId), published = []
+    const service = f.studio.chartStatisticsService, original = service.requestAuthoredCandidate.bind(service)
+    let prepared = false
+    service.requestAuthoredCandidate = (...args) => {
+      const handle = original(...args)
+      return { ...handle, promise: handle.promise.then(chart => {
+        prepared = true; model(f).name = 'Direct edit during author preparation'; return chart
+      }) }
+    }
+    f.studio.events.addEvent('PivotChartChanged', event => published.push(event))
+    await assert.rejects(f.chart.configure({ patch: { title: 'Rejected prepared title' } }), /目标内容|内容.*更改/)
+    assert.equal(prepared, true)
+    assert.deepEqual(json(model(f)), { ...before, name: 'Direct edit during author preparation' })
+    assert.equal(history(f), baseline); assert.equal(f.studio.getWorkbookRevision(f.unitId), revision)
+    assert.deepEqual(published, [])
+  } finally { f.dispose() }
+})
+
+test('a direct edit beyond the first snapshot slice cannot become the command baseline', async () => {
+  const f = setup({ ownership: 'linked', configured: true })
+  try {
+    const needed = 1200, available = f.data.getMaxRows()
+    if (available < needed) f.data.insertRowsAfter(available - 1, needed - available)
+    f.data.getRange('A21:A1044').setValues(Array.from({ length: 1024 }, (_value, index) => [`Outside source ${index}`]))
+    const before = json(model(f)), source = model(f).sheets.find(sheet => sheet.id === 'data'), baseline = history(f), revision = f.studio.getWorkbookRevision(f.unitId)
+    const prepare = f.studio.prepareWorkbookChangeAsync.bind(f.studio)
+    let snapshotsStarted = false, signalStarted
+    const started = new Promise(resolve => { signalStarted = resolve })
+    f.studio.prepareWorkbookChangeAsync = (...args) => {
+      const plan = prepare(...args)
+      snapshotsStarted = true; signalStarted()
+      return plan
+    }
+    const task = f.chart.configure({ patch: { title: 'Rejected sliced snapshot' } })
+    const rejection = assert.rejects(task, /目标内容|内容.*更改/)
+    await started
+    assert.equal(snapshotsStarted, true)
+    source.cells['900:0'].value = 'Direct edit before this cell was copied'
+    source.cells['900:0'].display = 'Direct edit before this cell was copied'
+    const intervening = json(model(f))
+    await rejection
+    assert.deepEqual(json(model(f)), intervening)
+    assert.deepEqual(model(f).charts, before.charts); assert.deepEqual(model(f).pivotTables, before.pivotTables)
+    assert.equal(history(f), baseline); assert.equal(f.studio.getWorkbookRevision(f.unitId), revision)
+  } finally { f.dispose() }
+})
+
 test('settled chart and report payloads are captured and isolated from observer mutation and failure', async () => {
   const f = setup({ ownership: 'linked', configured: true })
   try {

@@ -92,13 +92,15 @@ export class DocumentEndnoteLayout {
 
   private finishPaginatedSection(flow: DocumentSectionFlow, result: DocumentLayout, sectionId: string, references: readonly DocumentNoteLabel[]): void {
     const rawNotes: DocumentLayout[] = [], segment: DocumentAuxiliaryFlowSegment = {}
-    const pagination = new DocumentNoteStoryPagination(rawNotes, (target, key) => this.decorations.append(target, result, 'endnote', key, sectionId))
+    let sourceNoteId = references[0]!.reference.note.id
+    const pagination = new DocumentNoteStoryPagination(rawNotes, (target, key) => this.decorations.append(target, result, 'endnote', key, sectionId, sourceNoteId))
     segment.beforePageOverflow = target => pagination.beforePageOverflow(target)
     segment.onPageStart = target => pagination.onPageStart(target)
     flow.beginAuxiliarySegment(segment)
     try {
       pagination.appendInitialSeparator(flow)
       for (const label of references) {
+        sourceNoteId = label.reference.note.id
         const scoped = documentModelForBlockHost(this.model, { kind: 'note', noteKind: 'endnote', noteId: label.reference.note.id })
         const body = createDocumentFlowResult(flow)
         rawNotes.push(body)

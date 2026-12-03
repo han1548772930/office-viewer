@@ -45,7 +45,7 @@ window.cellShiftFixture = {
     candidate.sheets[0].autoFilter = { range: { startRow: 0, endRow: 6, startCol: 0, endCol: 3 },
       columns: { 0: { kind: 'values', selectedItems: ['Keep'] } }, filteredRows: [5] }
   }),
-  appearance: (value, layout = 'classic') => { dark.value = value; variant.value = layout },
+  appearance: (value, layout = 'classic') => { dark.value = value; studio.toggleDarkMode(value); variant.value = layout },
   switchSheet: () => book().getSheetBySheetId('report').activate(),
   notifications: () => copy(notices),
 }

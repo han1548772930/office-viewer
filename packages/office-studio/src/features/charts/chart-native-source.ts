@@ -4,7 +4,9 @@ import { parseFormula } from '../formula/formula-parser.ts'
 import { bindFormulaReferences } from '../formula/formula-reference-binding.ts'
 import { indexFormulaDefinedNames } from '../formula/formula-defined-names.ts'
 import type { FormulaNode, FormulaReference } from '../formula/formula-types.ts'
+import { readFormulaSpill, readFormulaSpillOwner } from '../formula/formula-spill.ts'
 import { assertChartPreparationMemory, consumeChartPreparation, consumeChartPreparationSync, type ChartComputePreparationContext } from './chart-compute-lifecycle.ts'
+import { ChartNativeFormulaSource } from './chart-native-formula-source.ts'
 import { chartSourceVisibility } from './chart-visibility.ts'
 
 type Source = Pick<ChartModel, 'sheetId' | 'source'>
@@ -32,16 +34,17 @@ export function isNativeChartDataSheet(sheet: SpreadsheetSheet): boolean {
   return Boolean(marker && typeof marker === 'object' && !Array.isArray(marker) && (marker as { version?: unknown }).version === 1)
 }
 
-export function readChartNativeSourceTrace(workbook: WorkbookModel, chart: Source): ChartNativeSourceTrace | undefined {
-  return consumeChartPreparationSync(chartNativeSourceTraceSteps(workbook, chart))
+export function readChartNativeSourceTrace(workbook: WorkbookModel, chart: Source,
+  context: ChartComputePreparationContext = {}): ChartNativeSourceTrace | undefined {
+  return consumeChartPreparationSync(chartNativeSourceTraceSteps(workbook, chart, context), context)
 }
 export function readChartNativeSourceTraceAsync(workbook: WorkbookModel, chart: Source,
   context: ChartComputePreparationContext = {}): Promise<ChartNativeSourceTrace | undefined> {
   return consumeChartPreparation(chartNativeSourceTraceSteps(workbook, chart, context), context)
 }
 
-/** Trace only reference syntax through the existing formula compiler. Values
- * and dependency recalculation remain owned by the workbook formula engine.
+/** Resolve current sources through the workbook's existing compiler/evaluator.
+ * Its temporary evaluation never publishes values or dependency recalculation.
  * A task retains this compact footprint for permission checks after yielding. */
 export function* chartNativeSourceTraceSteps(workbook: WorkbookModel, chart: Source,
   context: ChartComputePreparationContext = {}): Generator<void, ChartNativeSourceTrace | undefined, void> {
@@ -54,9 +57,40 @@ export function* chartNativeSourceTraceSteps(workbook: WorkbookModel, chart: Sou
     throw new ComputeError('COMPUTE_MEMORY_LIMIT', '原生图表数据源的引用追踪超出预算。')
   }
   const sheets = new Map(workbook.sheets.map(sheet => [sheet.name.toLowerCase(), sheet]))
+  const sheetsById = new Map(workbook.sheets.map(sheet => [sheet.id, sheet]))
   let names: ReturnType<typeof indexFormulaDefinedNames> | undefined
   const fields: ChartNativeSourceSpan[][] = [], reads: ChartNativeSourceRead[] = []
   let estimatedBytes = 256 + count * 48, work = 0
+  let formulaSource: ChartNativeFormulaSource | undefined
+  function* prepareFormulaSource(): Generator<void, ChartNativeFormulaSource, void> {
+    if (formulaSource) return formulaSource
+    // The evaluator owns only maps/memo/array results, borrowing the workbook.
+    // Admit its sparse formula index once, rather than rebuilding per helper.
+    let engineBytes = 4096 + workbook.sheets.length * 256
+    for (const sheet of workbook.sheets) for (const key in sheet.cells) {
+      if (!Object.hasOwn(sheet.cells, key)) continue
+      if (sheet.cells[key]?.formula) engineBytes += 512
+      if (++work % 256 === 0) { assertChartPreparationMemory(estimatedBytes + engineBytes, context); yield }
+    }
+    formulaSource = new ChartNativeFormulaSource(workbook, context, engineBytes, () => estimatedBytes)
+    return formulaSource
+  }
+  const takeFormulaReads = (source: ChartNativeFormulaSource): void => {
+    const currentReads = source.takeReads()
+    for (const read of currentReads) reads.push(read)
+    estimatedBytes += currentReads.length * 128
+  }
+  const append = (spans: ChartNativeSourceSpan[], origin: ChartNativeSourceSpan, offset: number): void => {
+    origin.offset = offset
+    const previous = spans.at(-1)
+    const rowStep = previous ? origin.row - (previous.row + (previous.count - 1) * previous.rowStep) : 0
+    const columnStep = previous ? origin.column - (previous.column + (previous.count - 1) * previous.columnStep) : 0
+    if (previous && previous.sheetId === origin.sheetId && previous.offset + previous.count === offset
+      && (previous.count === 1 ? Math.abs(rowStep) + Math.abs(columnStep) <= 1 : previous.rowStep === rowStep && previous.columnStep === columnStep)) {
+      if (previous.count === 1) { previous.rowStep = rowStep; previous.columnStep = columnStep }
+      previous.count++
+    } else { spans.push(origin); estimatedBytes += 192 }
+  }
   const resolve = (reference: FormulaReference): ChartNativeSourceSpan => {
     const sheet = reference.sheetName ? sheets.get(reference.sheetName.toLowerCase()) : helper
     if (!sheet) throw new ComputeError('COMPUTE_INVALID_INPUT', '原生图表公式引用的工作表不存在。', JSON.stringify({ code: 'chart.native-source-not-found', sheetName: reference.sheetName }))
@@ -67,7 +101,20 @@ export function* chartNativeSourceTraceSteps(workbook: WorkbookModel, chart: Sou
     fields.push(spans)
     for (let offset = 0; offset < samples; offset++) {
       const row = range.startRow + (columns ? offset : field), column = range.startCol + (columns ? field : offset)
-      const formula = helper.cells[`${row}:${column}`]?.formula
+      const cell = helper.cells[`${row}:${column}`], spill = readFormulaSpillOwner(cell)
+      const owner = spill?.sheetId === helper.id ? helper.cells[`${spill.row}:${spill.column}`] : undefined
+      const footprint = readFormulaSpill(owner)
+      if (spill && (!owner?.formula || !footprint || spill.row + spill.rowOffset !== row || spill.column + spill.columnOffset !== column
+        || spill.rowOffset >= footprint.rows || spill.columnOffset >= footprint.columns)) {
+        throw new ComputeError('COMPUTE_INVALID_INPUT', '原生图表溢出来源的所有者或坐标无效。', 'chart.native-source-spill-owner-invalid')
+      }
+      if (owner && spill) {
+        const ownerRange = { startRow: spill.row, endRow: spill.row, startCol: spill.column, endCol: spill.column }
+        context.assertNativeSourceRead?.(helper.id, ownerRange)
+        reads.push({ sheetId: helper.id, range: ownerRange }); estimatedBytes += 128
+      }
+      const formula = cell?.formula ?? owner?.formula
+      const address = owner && spill ? { row: spill.row, column: spill.column } : { row, column }
       if (formula) {
         if (formula.length > 32_768) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '原生图表公式超出引用追踪预算。')
         let node = parseFormula(formula)
@@ -78,43 +125,35 @@ export function* chartNativeSourceTraceSteps(workbook: WorkbookModel, chart: Sou
           if (next.kind === 'name' || next.kind === 'structured') { bind = true; break }
           nodes.push(...children(next))
         }
-        if (bind) node = bindFormulaReferences(node, workbook, helper, names ??= indexFormulaDefinedNames(workbook), { row, column })
+        if (bind) node = bindFormulaReferences(node, workbook, helper, names ??= indexFormulaDefinedNames(workbook), address)
         const reference = forwardedReference(node)
-        if (reference) {
+        if (reference && !owner) {
           const origin = resolve(reference)
-          origin.offset = offset
-          const previous = spans.at(-1)
-          const rowStep = previous ? origin.row - (previous.row + (previous.count - 1) * previous.rowStep) : 0
-          const columnStep = previous ? origin.column - (previous.column + (previous.count - 1) * previous.columnStep) : 0
-          if (previous && previous.sheetId === origin.sheetId && previous.offset + previous.count === offset
-            && (previous.count === 1 ? Math.abs(rowStep) + Math.abs(columnStep) <= 1 : previous.rowStep === rowStep && previous.columnStep === columnStep)) {
-            if (previous.count === 1) { previous.rowStep = rowStep; previous.columnStep = columnStep }
-            previous.count++
-          } else { spans.push(origin); estimatedBytes += 192 }
-        } else {
-          const pending: FormulaNode[] = [node]
-          while (pending.length) {
-            const next = pending.pop()!
-            if (next.kind === 'function' && ['INDIRECT', 'OFFSET'].includes(next.name.toUpperCase()) || next.kind === 'invocation'
-              || next.kind === 'name' || next.kind === 'structured' || next.kind === 'error' && next.code !== '#N/A') {
-              throw new ComputeError('COMPUTE_INVALID_INPUT', '原生图表数据公式的引用需要先由工作簿计算引擎解析。', 'chart.native-source-unresolved')
+          const sourceSheet = sheetsById.get(origin.sheetId)!, sourceCell = sourceSheet.cells[`${origin.row}:${origin.column}`]
+          const merged = sourceSheet.mergedRanges.some(range => origin.row >= range.startRow && origin.row <= range.endRow
+            && origin.column >= range.startCol && origin.column <= range.endCol)
+          if (sourceCell?.formula || readFormulaSpillOwner(sourceCell) || merged) {
+            const source = yield* prepareFormulaSource()
+            yield* source.resolve(formula, helper.id, address)
+            takeFormulaReads(source)
+          }
+          append(spans, origin, offset)
+        } else if (owner || requiresFormulaResolution(node)) {
+          const source = yield* prepareFormulaSource()
+          const resolved = yield* source.resolve(formula, helper.id, address)
+          takeFormulaReads(source)
+          if (resolved) {
+            const sourceRow = resolved.range.startRow + (owner && spill ? spill.rowOffset : 0)
+            const sourceColumn = resolved.range.startCol + (owner && spill ? spill.columnOffset : 0)
+            if (owner && (sourceRow > resolved.range.endRow || sourceColumn > resolved.range.endCol)) {
+              throw new ComputeError('COMPUTE_STALE_RESULT', '原生图表溢出来源已改变，需要重新计算数据。', 'chart.native-source-spill-shape-changed')
             }
-            if (next.kind === 'reference') {
-              const origin = resolve(next.reference)
-              reads.push({ sheetId: origin.sheetId, range: { startRow: origin.row, endRow: origin.row, startCol: origin.column, endCol: origin.column } })
-              estimatedBytes += 128
-            } else if (next.kind === 'range') {
-              const start = resolve(next.reference.start), end = resolve(next.reference.end)
-              if (start.sheetId !== end.sheetId) throw new ComputeError('COMPUTE_INVALID_INPUT', '图表公式区域不能跨越不同的工作表。')
-              reads.push({ sheetId: start.sheetId, range: { startRow: Math.min(start.row, end.row), endRow: Math.max(start.row, end.row),
-                startCol: Math.min(start.column, end.column), endCol: Math.max(start.column, end.column) } })
-              estimatedBytes += 128
-            }
-            pending.push(...children(next))
+            if (sourceRow <= resolved.range.endRow && sourceColumn <= resolved.range.endCol) append(spans,
+              { offset, count: 1, sheetId: resolved.sheetId, row: sourceRow, column: sourceColumn, rowStep: 0, columnStep: 0 }, offset)
           }
         }
       }
-      if (++work % 256 === 0) { assertChartPreparationMemory(estimatedBytes, context); yield }
+      if (++work % 256 === 0) { assertChartPreparationMemory(estimatedBytes + (formulaSource?.estimatedBytes ?? 0), context); yield }
     }
   }
   for (const spans of fields) for (const span of spans) {
@@ -122,11 +161,16 @@ export function* chartNativeSourceTraceSteps(workbook: WorkbookModel, chart: Sou
     reads.push({ sheetId: span.sheetId, range: { startRow: Math.min(span.row, row), endRow: Math.max(span.row, row),
       startCol: Math.min(span.column, column), endCol: Math.max(span.column, column) } })
     estimatedBytes += 128
-    if (++work % 256 === 0) { assertChartPreparationMemory(estimatedBytes, context); yield }
+    if (++work % 256 === 0) { assertChartPreparationMemory(estimatedBytes + (formulaSource?.estimatedBytes ?? 0), context); yield }
   }
-  assertChartPreparationMemory(estimatedBytes, context)
+  assertChartPreparationMemory(estimatedBytes + (formulaSource?.estimatedBytes ?? 0), context)
+  const compacted = compactReads(reads)
+  for (const read of compacted) {
+    context.assertNativeSourceRead?.(read.sheetId, read.range)
+    if (++work % 256 === 0) yield
+  }
   return { helperId: helper.id, sourceKey: JSON.stringify([chart.source.sheetId ?? chart.sheetId, chart.source.range, chart.source.orientation]),
-    fields, reads: compactReads(reads), estimatedBytes }
+    fields, reads: compacted, estimatedBytes }
 }
 
 function children(node: FormulaNode): FormulaNode[] {
@@ -136,6 +180,16 @@ function children(node: FormulaNode): FormulaNode[] {
   if (node.kind === 'array') return node.rows.flat()
   if (node.kind === 'invocation') return [node.callee, ...node.arguments]
   return []
+}
+function requiresFormulaResolution(node: FormulaNode): boolean {
+  const pending: FormulaNode[] = [node]
+  while (pending.length) {
+    const current = pending.pop()!
+    if (current.kind === 'reference' || current.kind === 'range' || current.kind === 'function' || current.kind === 'invocation' || current.kind === 'name'
+      || current.kind === 'structured' || current.kind === 'spill') return true
+    pending.push(...children(current))
+  }
+  return false
 }
 function forwardedReference(node: FormulaNode): FormulaReference | undefined {
   if (node.kind === 'reference') return node.reference

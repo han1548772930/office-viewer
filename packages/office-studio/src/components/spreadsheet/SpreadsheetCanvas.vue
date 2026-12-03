@@ -5,6 +5,7 @@ import { computed, h, inject, nextTick, onActivated, onDeactivated, onMounted, o
 import { Alert, AutoComplete, Button, Dropdown, Form, FormItem, Input, Tooltip, theme } from 'antdv-next'
 import type { RenderBackend, RenderSurface } from '../../rendering/contracts'
 import type { DrawCommand } from '../../rendering/contracts'
+import { interactionTint } from '../../rendering/interaction-colors'
 import type { CellRange, TimelineLevel, SheetTableModel } from '../../domain/model'
 import type { OfficePresenceMember } from '../../features/collaboration/office-presence-value'
 import type { ITimelineRange } from '../../domain/timeline-filters.ts'
@@ -77,6 +78,10 @@ import { sheetContextMenuFeatureSearchContext, sheetContextMenuSelectionHit, she
 import type { RibbonGroup } from '../../platform/ribbon/ribbon-schema.ts'
 import type { SheetOutlineCommandInput } from '../../features/sheet-outline/sheet-outline-command.ts'
 import { sparklineContextCapability } from '../../features/sparkline/sparkline-context-menu.ts'
+import type { SparklineSamplesService } from '../../features/sparkline/sparkline-samples-service.ts'
+import type { SparklineWorkbookContext } from '../../features/sparkline/sparkline-compute-types.ts'
+import type { SparklineRenderContext } from '../../features/sparkline/sparkline-render.ts'
+import { useSheetSparklineSamples } from './use-sheet-sparkline-samples.ts'
 import { sheetAxisVisibilityTargetHasHidden } from '../../features/sheet-workbench/sheet-axis-visibility.ts'
 import { OfficeTranslatorKey, useOfficeRegion } from '../../i18n/office-i18n'
 import { SHEET_CLIPBOARD_COMMANDS } from '../../features/sheet-workbench/sheet-clipboard.ts'
@@ -109,7 +114,15 @@ import { formulaSpillEditorKey } from '../../features/sheet-workbench/sheet-form
 const MAX_SHEET_ROWS = 1_048_576
 const MAX_SHEET_COLUMNS = 16_384
 
-const props = defineProps<{ oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+interface SparklineCanvasProps {
+  sparklineWorkbookContext?: SparklineWorkbookContext
+  sparklineSamplesService?: SparklineSamplesService
+  sparklineAssertCurrent?: () => void
+  sparklineCanReadSource?: (sheet: ExcelSheetView, range: CellRange, unitId?: string) => boolean
+  sparklinePermissionGeneration?: number
+}
+
+const props = defineProps<SparklineCanvasProps & { oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
   (event: 'select-cell', key: string, pointer: PointerEvent): void
   (event: 'extend-selection', key: string): void
@@ -172,6 +185,24 @@ const nativeInput = createSheetCellNativeInputBridge({ host: 'cell', sessionId: 
 const geometry = computed(() => new SpreadsheetGeometry(props.sheet))
 const viewport = ref<GridViewport>({ width: 1, height: 1, scrollLeft: 0, scrollTop: 0, zoom: props.zoom / 100,
   headerWidth: geometry.value.headerWidth, headerHeight: geometry.value.headerHeight })
+const sparklineWorkbookContext = computed<SparklineWorkbookContext>(() => props.sparklineWorkbookContext ?? {
+  sheets: props.sparklineSheets ?? [props.sheet], metadata: props.sparklineMetadata,
+  tables: props.filterTables ?? props.sheet.tables,
+})
+const canReadSparklineSource = (sheet: ExcelSheetView, range: CellRange, unitId?: string) => props.sparklineCanReadSource
+  ? props.sparklineCanReadSource(sheet, range, unitId)
+  : canViewWorksheetProtection(sheet, props.currentUserId ?? 'local-user')
+    && canViewProtectedRanges(sheet, [range], props.currentUserId ?? 'local-user')
+const sparklineSamples = useSheetSparklineSamples({
+  workbook: () => sparklineWorkbookContext.value, sheet: () => props.sheet, service: () => props.sparklineSamplesService,
+  documentId: () => props.workbookId ?? 'standalone-workbook', modelRevision: () => props.workbookRevision ?? 0,
+  historyGeneration: () => props.workbookHistoryGeneration, permissionGeneration: () => props.sparklinePermissionGeneration,
+  userId: () => props.currentUserId ?? 'local-user', assertCurrent: () => props.sparklineAssertCurrent?.(), canReadSource: canReadSparklineSource,
+})
+const sparklineRenderContext = computed<SparklineRenderContext>(() => ({ ...sparklineWorkbookContext.value,
+  preparedSamples: sparklineSamples.prepared.value?.samples, preparedGroups: sparklineSamples.prepared.value?.groups,
+  suppressUnprepared: true, suppressUnpreparedHeavy: true, canReadSource: canReadSparklineSource,
+}))
 const watermarkCanvas = useSheetWatermarkCanvas({
   model: () => props.watermark === undefined ? props.sheet.watermark : props.watermark,
   user: () => ({ name: props.currentUserId ?? 'local-user', uid: props.currentUserId ?? 'local-user', ...props.watermarkUser }),
@@ -221,6 +252,14 @@ const fontRevision = ref(0)
 const sceneLayers = computed(() => {
   fontRevision.value
   const result = createSpreadsheetSceneLayers(geometry.value, viewport.value, {
+    interactionTheme: {
+      primary: token.value.colorPrimary, selectionFill: interactionTint(token.value.colorPrimary, 0.09),
+      searchFill: interactionTint(token.value.colorWarning, 0.28),
+      headerBackground: token.value.colorBgLayout, headerActiveBackground: token.value.colorPrimaryBg,
+      headerText: token.value.colorTextSecondary, headerBorder: token.value.colorBorderSecondary,
+      headerCornerBackground: token.value.colorFillAlter, headerMarker: token.value.colorTextTertiary,
+      outline: token.value.colorTextTertiary, frozen: token.value.colorBorder,
+    },
     region: region.value, activeCell: props.selectedKey, editing: !props.readOnly && Boolean(props.editingKey), selectedCells: props.selectedRange,
     selectedRanges: props.selectedRanges, fillPreviewRange: fillPreview.value,
     formatPainterSource: props.formatPainter?.sourceSheetId === props.sheet.id ? props.formatPainter.sourceRange : undefined,
@@ -245,8 +284,7 @@ const sceneLayers = computed(() => {
       && canViewProtectedRanges(props.sheet, [range], props.currentUserId ?? 'local-user'),
     formatPainterColor: token.value.colorPrimary, suppressFillHandle: Boolean(props.readOnly || props.formatPainter || props.selectedImageId || props.selectedDrawingRefs?.length),
     searchMatchAt: props.searchMatchAt, numberFormatPreview: props.numberFormatPreview,
-    sparklineContext: { sheets: props.sparklineSheets, metadata: props.sparklineMetadata, canReadSource: (sheet, range) =>
-      canViewWorksheetProtection(sheet, props.currentUserId ?? 'local-user') && canViewProtectedRanges(sheet, [range], props.currentUserId ?? 'local-user') },
+    sparklineContext: sparklineRenderContext.value,
     crosshairHighlight: props.crosshairHighlight, ...imageCanvas.sceneOptions.value, ...watermarkCanvas.sceneOptions.value,
   })
   if (props.printPages?.length) {
@@ -2204,6 +2242,7 @@ function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
       return canViewWorksheetProtection(source, props.currentUserId ?? 'local-user') && canViewProtectedRanges(source, [target, ...merges.map(merge => ({ startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn }))], props.currentUserId ?? 'local-user')
     }
     if (!canRead(props.sheet, range)) throw new Error('没有读取完整截图区域的权限。')
+    sparklineSamples.assertReady(range)
     const intersects = (target: CellRange) => target.startRow <= range.endRow && target.endRow >= range.startRow && target.startCol <= range.endCol && target.endCol >= range.startCol
     const overlays = [...props.overlayCommands ?? []]
     for (const object of props.drawingScene?.objects ?? []) {
@@ -2233,8 +2272,8 @@ function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
     const result = captureSheetScreenshot({ sheet: props.sheet, range, includeHeaders, locale: region.value, imageSource: imageCanvas.sceneOptions.value.imageSource,
       overlayCommands: overlays, drawingOrder: drawingOrder.value, canViewCell: (row, column) => canRead(props.sheet, { startRow: row, endRow: row, startCol: column, endCol: column }),
       checkboxState: (row, column) => { const value = props.validationCheckboxAt?.(row, column); return value ? { checked: value.checked } : undefined },
-      sparklineContext: { sheets: props.sparklineSheets, metadata: props.sparklineMetadata, canReadSource: (sheet, target) => {
-        if (!canViewWorksheetProtection(sheet, props.currentUserId ?? 'local-user') || !canViewProtectedRanges(sheet, [target], props.currentUserId ?? 'local-user')) throw new Error('没有读取截图迷你图来源的权限。')
+      sparklineContext: { ...sparklineRenderContext.value, canReadSource: (sheet, target, unitId) => {
+        if (!canReadSparklineSource(sheet, target, unitId)) throw new Error('没有读取截图迷你图来源的权限。')
         return true
       } }, watermark: !!props.watermark, captureWatermark: (width, height) => watermarkCanvas.capture(width, height, 1.5) })
     screenshotError.value = ''; return result
@@ -2247,7 +2286,7 @@ function beginEmbeddingHostGesture(event: PointerEvent): void {
 }
 defineSlots<{ overlay(props: { geometry: SpreadsheetGeometry; viewport: GridViewport; scrollHost: typeof scrollEmbeddedHost;
   cancelGesture: typeof clearPointerGesture; focusGrid: typeof focus; hostPointer: typeof beginEmbeddingHostGesture }): unknown }>()
-defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, renderOverlayFrame, getBackend: () => surface?.backend,
+defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, prepareScreenshot: sparklineSamples.ensurePrepared, renderOverlayFrame, getBackend: () => surface?.backend,
   operateImageCrop: (...args: Parameters<typeof imageCanvas.operateImageCrop>) => props.readOnly
     ? { handled: true } : imageCanvas.operateImageCrop(...args),
   routeDrawingEvent, isShapeTextEditing:()=>!props.readOnly && !!smartArtCanvas.textEdit.value })
@@ -2382,7 +2421,7 @@ onUnmounted(() => { disposed = true; keepHyperlinkPopup(); clearValidationHover(
 <template>
   <div ref="root" class="spreadsheet-canvas"
     :class="{ 'format-painter-active': Boolean(formatPainter), 'fill-handle-hovered': fillHandleHovered, 'rich-text-editor-active': useRichTextEditor && !composing }"
-    :style="themeStyle" role="grid" aria-label="工作表画布" :aria-rowcount="sheet.rowCount" :aria-colcount="sheet.columnCount" tabindex="0"
+    :style="themeStyle" role="grid" aria-label="工作表画布" :aria-rowcount="sheet.rowCount" :aria-colcount="sheet.columnCount" :aria-busy="sparklineSamples.pending.value" tabindex="0"
     @keydown.capture="onEditorKeydownCapture" @keydown="onKeydown" @keyup.capture="onEditorSelectionCapture" @keyup="onRootKeyup"
     @beforeinput.capture="onBeforeInputCapture" @input.capture="onNativeInputCapture"
     @compositionstart.capture="onCompositionCapture($event, true)" @compositionend.capture="onCompositionCapture($event, false)"
@@ -2467,6 +2506,10 @@ onUnmounted(() => { disposed = true; keepHyperlinkPopup(); clearValidationHover(
     </Alert>
     <Alert v-if="watermarkCanvas.error.value" class="sheet-watermark-error" type="error" :title="watermarkCanvas.error.value" show-icon closable @close="watermarkCanvas.error.value = ''" @pointerdown.stop />
     <Alert v-if="screenshotError" class="sheet-watermark-error" type="error" :title="screenshotError" show-icon closable @close="screenshotError = ''" @pointerdown.stop />
+    <Alert v-if="sparklineSamples.error.value" class="sheet-watermark-error" type="error" :title="sparklineSamples.error.value" show-icon @pointerdown.stop>
+      <template #action><Button size="small" @click="sparklineSamples.retry">重新计算</Button></template>
+    </Alert>
+    <Alert v-else-if="sparklineSamples.pending.value" class="sheet-watermark-error" type="info" title="正在准备迷你图来源" show-icon @pointerdown.stop />
     <SheetFillOptions v-if="fillOptionsStyle && fillOptions" :options="fillOptions" :position="fillOptionsStyle"
       :revision="workbookRevision" :selection-key="JSON.stringify(selectedRanges)" :label="translate('sheet.fill-options', '自动填充选项')"
       :labels="{ COPY: translate('sheet.fill.copy', '复制单元格'), SERIES: translate('sheet.fill.series', '填充序列'),

@@ -106,7 +106,7 @@ fn geometry(section: &Node) -> Result<Geometry, String> {
     Ok(result)
 }
 #[derive(Clone)]
-struct AlternateCarrier<'a> { source: &'a Element, native: &'a Node, namespaces: BTreeMap<String,String> }
+struct AlternateCarrier<'a> { source: &'a Element, native: &'a Node, namespaces: BTreeMap<String,String>, retained_reason: Option<String> }
 struct Shape<'a> { source: &'a Element, native: &'a Node, namespaces: BTreeMap<String, String>, gallery: bool, grouped: bool, alternate: Option<AlternateCarrier<'a>> }
 fn shapes<'a>(source: &'a Element, native: &'a Node, inherited: &BTreeMap<String, String>, gallery: bool, grouped: bool, alternate: Option<AlternateCarrier<'a>>,
     result: &mut Vec<Shape<'a>>, types: &mut BTreeMap<String, Option<(&'a Element, &'a Node, BTreeMap<String, String>)>>) -> Result<(), String> {
@@ -116,9 +116,21 @@ fn shapes<'a>(source: &'a Element, native: &'a Node, inherited: &BTreeMap<String
         .any(|node| word(node, "docPartGallery") && word_attribute(node, "val") == Some("Watermarks"));
     let grouped = grouped || native.namespace.as_deref() == Some(VML) && native.name == "group";
     if native.namespace.as_deref()==Some(MC) && native.name=="AlternateContent" {
-        if let Some(index)=compatibility::selected(source,native,&namespaces)? {
-            let carrier=alternate.or_else(||Some(AlternateCarrier { source,native,namespaces:namespaces.clone() }));
-            shapes(&source.children[index],&native.children[index],&namespaces,gallery,grouped,carrier,result,types)?;
+        match compatibility::selected(source,native,&namespaces) {
+            Ok(Some(index)) => {
+                let carrier=alternate.or_else(||Some(AlternateCarrier { source,native,namespaces:namespaces.clone(), retained_reason:None }));
+                shapes(&source.children[index],&native.children[index],&namespaces,gallery,grouped,carrier,result,types)?;
+            },
+            Ok(None) => {},
+            Err(reason) => {
+                let mut carrier=alternate.unwrap_or_else(||AlternateCarrier {
+                    source,native,namespaces:namespaces.clone(),retained_reason:None,
+                });
+                carrier.retained_reason=Some(invalid(&format!("alternateContentNeedsNativeProof: {reason}")));
+                for (source, branch) in source.children.iter().zip(&native.children) {
+                    shapes(source,branch,&namespaces,gallery,grouped,Some(carrier.clone()),result,types)?;
+                }
+            },
         }
         return Ok(());
     }
@@ -262,6 +274,10 @@ fn remove_scaffolding(source: &Element, native: &Node, ranges: &mut Vec<(usize, 
 }
 
 pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>, maximum_rules: usize) -> Result<DocumentWatermarkRestoration, String> {
+    restore_with_owned(archive, maximum_rules, &BTreeSet::new())
+}
+pub(crate) fn restore_with_owned<R: Read + Seek>(archive: &mut ZipArchive<R>, maximum_rules: usize,
+    native_projection_owners: &BTreeSet<(String, String)>) -> Result<DocumentWatermarkRestoration, String> {
     let names = Names::read(archive)?;
     let root_relations = names.xml(archive, "_rels/.rels", opc::MAX_PART_BYTES)?.map(|xml| opc::relationships(&xml)).transpose()?.unwrap_or_default();
     let mains = root_relations.iter().filter(|relation| opc::relationship_is(&relation.kind, "officeDocument")).collect::<Vec<_>>();
@@ -328,7 +344,11 @@ pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>, maximum_rules
             let type_id = shape.native.attribute_ns("", "type").and_then(|value| value.strip_prefix('#'));
             let template = type_id.and_then(|id| types.get(id)).and_then(Option::as_ref);
             let source_xml = source_xml(&xml, &shape, template.map(|(source, node, namespaces)| (*source, *node, namespaces.clone())))?;
-            let data = if id.is_empty() || ids.get(id) != Some(&1) { Err(invalid("ambiguousNativeWatermarkIdentity")) }
+            let sidecar_owned = native_projection_owners.contains(&(part.clone(), id.into()))
+                || drawing::named(shape.native).is_some_and(|name| name.to_ascii_lowercase().starts_with("office studio author watermark"))
+                    && native_projection_owners.iter().any(|(_, drawing_id)| drawing_id == id);
+            let data = if sidecar_owned { Err(invalid("authoredNativeWatermarkChanged")) }
+                else if id.is_empty() || ids.get(id) != Some(&1) { Err(invalid("ambiguousNativeWatermarkIdentity")) }
                 else if type_id.is_some_and(|id| types.get(id).is_some_and(Option::is_none)) { Err(invalid("ambiguousNativeShapeType")) }
                 else if drawing::is_drawing(shape.native) { drawing::content(archive, &names, &part, &shape, theme.as_ref(), styles.as_ref(), default_tab_stop) }
                 else { content(archive, &names, &part, &shape, template.map(|(_, node, _)| *node)) };
@@ -425,7 +445,8 @@ pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>, maximum_rules
     let serialized = serde_json::to_vec(&watermark).map_err(|error| invalid(&error.to_string()))?;
     if serialized.len() > contract::MAX_SOURCE_BYTES { return Err(invalid("nativeImportPayloadBudget")); }
     let sanitized_package = if replacements.is_empty() { None } else { Some(sanitize_package(archive, &names, &replacements)?) };
-    Ok(DocumentWatermarkRestoration { watermark:Some(watermark), warnings, sanitized_package })
+    Ok(DocumentWatermarkRestoration { watermark:Some(watermark), warnings, sanitized_package,
+        ..DocumentWatermarkRestoration::default() })
 }
 
 /// Author restoration and native import share one final package/model owner.

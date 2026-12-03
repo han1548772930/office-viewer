@@ -4,13 +4,15 @@ import { resolve } from 'node:path'
 import { createServer } from 'vite'
 import { createCell } from '../src/domain/model.ts'
 import { slicerDrawingWorkbook } from './fixtures/slicer-drawing-model-fixture.js'
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.js'
 
 // Integration drafts use the real preparation pipeline; the gate only delays it.
-let server, api
+let server, api, computeOptions
 beforeAll(async () => {
   server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
+  computeOptions = await nodeComputeWorkerOptions()
 })
 afterAll(async () => { await server?.close() })
 const json = value => JSON.parse(JSON.stringify(value))
@@ -21,12 +23,16 @@ function deferred() {
 }
 function setup(kind) {
   const model = slicerDrawingWorkbook({ filtered: true })
+  model.calculationMode = 'automatic'
+  model.sheets[0].columnCount = 28
   const formula = createCell(0, 25, 2); formula.formula = '=1+1'
   model.sheets[0].cells['0:25'] = formula
-  const studio = new api.OfficeStudio({ workbook: model }), book = api.FOffice.newAPI(studio).getActiveWorkbook()
+  const compute = new api.OfficeComputeClient(computeOptions)
+  const studio = new api.OfficeStudio({ workbook: model, computeClient: compute, formulaRecalculationOptions: computeOptions,
+    initialFormulaComputing: api.CalculationMode.NO_CALCULATION }), book = api.FOffice.newAPI(studio).getActiveWorkbook()
   const unitId = book.getId(), target = kind === 'pivot' ? book.getPivotTableById('date-pivot') : book.getSlicer('s')
   const execute = context => kind === 'pivot' ? target.setLayout('compact', context) : target.setItems(null, context)
-  return { studio, book, unitId, execute, dispose: () => studio.dispose() }
+  return { studio, book, unitId, execute, dispose: () => { studio.dispose(); compute.dispose() } }
 }
 function gate(studio) {
   const entered = deferred(), release = deferred(), calls = []
@@ -95,9 +101,11 @@ for (const kind of ['pivot', 'slicer']) {
       await task.entered.promise; assert.equal(history(f), count)
       task.release.resolve(); await pending
       const after = json(f.book.save()); assert.notDeepEqual(after, before); assert.equal(history(f), count + 1)
+      assert.equal(f.studio.editor.state.activeKind, 'document')
+      // Univer v1.6.0 FWorkbook.undo/redo explicitly focusUnit(this.id).
       f.book.undo(); assert.deepEqual(json(f.book.save()), before)
       f.book.redo(); assert.deepEqual(json(f.book.save()), after)
-      assert.equal(f.studio.editor.state.activeKind, 'document')
+      assert.equal(f.studio.editor.state.activeKind, 'workbook'); assert.equal(f.studio.activeWorkbookId, f.unitId)
     } finally { task.release.resolve(); f.dispose() }
   })
 }
@@ -106,9 +114,9 @@ test('Slicer Facade validates all runtime context fields before firing command h
   const f = setup('slicer'), events = []
   try {
     f.studio.events.addEvent('BeforeCommandExecute', event => events.push(event))
-    for (const context of [{ expectedHistoryGeneration: 0 }, { expectedNavigationGeneration: -1 }, { expectedUserId: '' },
-      { signal: { aborted: false } }, { timeoutMs: 0 }, { host: 'foreign' }, { unknown: true }]) {
-      await assert.rejects(f.execute(context), TypeError)
+    for (const [context, error] of [[{ expectedHistoryGeneration: 0 }, TypeError], [{ expectedNavigationGeneration: -1 }, TypeError], [{ expectedUserId: '' }, TypeError],
+      [{ signal: { aborted: false } }, TypeError], [{ timeoutMs: 0 }, RangeError], [{ host: 'foreign' }, TypeError], [{ unknown: true }, TypeError]]) {
+      await assert.rejects(f.execute(context), error)
     }
     assert.equal(events.length, 0)
   } finally { f.dispose() }

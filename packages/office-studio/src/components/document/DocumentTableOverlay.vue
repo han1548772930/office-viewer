@@ -248,9 +248,12 @@ const checklistControls = computed(() => props.layout.lines.filter(line => line.
   const clip = line.clip && documentTableVisibleRect({ ...rectangle, clip: line.clip })
   if (clip && (clip.width < 16 || clip.height < 16)) return []
   const selection = collapsedSelection({ ...line.target, offset: 0, pageAffinity: line.page })
+  const block = blockAtPoint(props.model, selection.focus)
+  if (!block || block.id !== line.checklist!.blockId || block.type !== 'checklist') return []
   const allowed = !props.disabled && !props.storyActive && resolveDocumentPermission(props.model.permissionRules ?? [], context.value, 'edit', permissionTargetsForSelection(props.model, selection)).allowed
     && documentTextFormattingState(props.model, selection, context.value).available
-  return [{ key: `${line.checklist!.blockId}:${line.page}:${line.y}`, rectangle, line, selection, disabled: !allowed }]
+  return [{ key: `${line.checklist!.blockId}:${line.page}:${line.y}`, rectangle, line, selection,
+    checked: block.checklist?.checked === true, disabled: !allowed }]
 }))
 function toggleChecklist(control: typeof checklistControls.value[number]) {
   if (control.disabled) return
@@ -342,7 +345,7 @@ function namedStyle(value: unknown) {
       </template>
     </template>
     <div v-for="control in checklistControls" :key="control.key" class="document-checklist-control" :style="{ ...at(control.rectangle.x, control.rectangle.y, false), transform: `scale(${scale})` }" @pointerdown.stop @dblclick.stop>
-      <Checkbox :checked="control.line.checklist!.checked" :disabled="control.disabled" aria-label="切换清单状态" @change="toggleChecklist(control)" />
+      <Checkbox :checked="control.checked" :disabled="control.disabled" aria-label="切换清单状态" @change="toggleChecklist(control)" />
     </div>
     <div v-for="control in typedControls" :key="control.key" class="document-typed-cell-control" :style="{ ...at(control.rectangle.x, control.rectangle.y, false), width: `${control.rectangle.width * scale}px`, maxHeight: `${control.rectangle.height * scale}px` }" @pointerdown.stop @dblclick.stop>
       <Checkbox v-if="control.config.type === 'checkbox'" :checked="control.checked" :disabled="!state({ ...control.command, id: 'doc.command.table-set-cell-text', row: control.cell.row!, column: control.cell.columnIndex!, text: control.checked ? 'false' : 'true' }).available" :aria-label="`第 ${control.cell.row! + 1} 行复选框`" @change="typedValue(control, !control.checked)" />

@@ -50,6 +50,18 @@ test('ordinary complete snapshots keep synchronous APIs while only the missing n
   assert.throws(() => preparation.documentSnapshotNeedsNativePreparation(malformed), TypeError)
 })
 
+test('native preparation checks the first author setup and each later section marker independently', () => {
+  const complete = copy(fixture), columns = [{ width: 100, paddingEnd: 20 }, { width: 240, paddingEnd: 0 }]
+  complete.sectionSetup.columnProperties = copy(columns)
+  complete.metadata.source.sectionLayout.push(copy(complete.metadata.source.sectionLayout[0]))
+  complete.blocks.push({ id: 'later-section', type: 'sectionBreak', runs: [], style: {}, metadata: {}, sectionBreak: { type: 'nextPage', setup: {} } })
+  assert.equal(preparation.documentSnapshotNeedsNativePreparation(complete), true)
+  complete.blocks.at(-1).sectionBreak.setup.columnProperties = copy(columns)
+  assert.equal(preparation.documentSnapshotNeedsNativePreparation(complete), false)
+  delete complete.sectionSetup.columnProperties
+  assert.equal(preparation.documentSnapshotNeedsNativePreparation(complete), true)
+})
+
 test('the asynchronous creation path publishes its document only after checked Rust preparation and starts with clean content history', async () => {
   const studio = new OfficeStudio(); studios.add(studio)
   const api = FOffice.newAPI(studio), events = [], before = copy(fixture)

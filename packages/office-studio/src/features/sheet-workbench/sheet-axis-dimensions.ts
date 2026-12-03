@@ -8,6 +8,7 @@ import { calculateSheetAxisAutoFit, type SheetAutoFitOptions } from './sheet-aut
 import { hiddenSheetRows, hiddenSheetColumns, isSheetColumnVisible } from './sheet-row-visibility.ts'
 import type { SheetStyleContext } from './sheet-style-inheritance.ts'
 import { createSheetValidationTagOptionsResolver } from '../sheet-validation/validation-cell-options.ts'
+import { modelAutoHeightCellSignature, viewAutoHeightCellSignature } from './sheet-auto-height-input.ts'
 
 export const SHEET_AXIS_DIMENSION_COMMANDS = {
   rowHeight: 'sheet.command.set-row-height', columnWidth: 'sheet.command.set-worksheet-col-width',
@@ -250,12 +251,6 @@ export function applySheetAxisDimensionCommand(sheet: SpreadsheetSheet, ranges: 
   return changed
 }
 
-function heightCellSignature(cell: ExcelCellView | undefined): string {
-  return cell ? JSON.stringify([cell.value, cell.formula, cell.rawValue, cell.cachedValue, cell.displayValue, cell.rawNumberFormat, cell.numberFormat,
-    cell.dataType, cell.cachedDataType, cell.fontFamily, cell.fontSize, cell.bold, cell.italic, cell.align, cell.wrap, cell.wrapStrategy,
-    cell.rotation, cell.rotationVertical, cell.indent, cell.shrinkToFit, cell.richText, Boolean(cell.image),
-    cell.authoredStyle, cell.authoredStyleReference, cell.clearedStyleProperties, cell.themeStyle]) : ''
-}
 function heightRuleSignature(rule: SheetDataValidationRule, index: number): string {
   return JSON.stringify([index, rule.type, rule.ranges, rule.formula1, rule.formula2, rule.renderMode, rule.showDropDown])
 }
@@ -283,21 +278,36 @@ function heightStyleSignature(sheet: ExcelSheetView, context?: SheetStyleContext
       sheet.autoFilter?.filteredRows, sheet.outlineHiddenRows, sheet.outlineHiddenRowSpans, sheet.outline?.groups,
       sheet.rowHeights, sheet.rowHeightSpans, sheet.rowAutoHeights] : undefined])
 }
-/** Refresh in the same content transaction, after formula values settle. Only sparse populated/cache rows are measured. */
-export function refreshSheetViewAutoRowHeights(sheet: ExcelSheetView, previous: ExcelSheetView | undefined, options: SheetAxisDimensionOptions,
-  previousStyleContext: SheetStyleContext | undefined = options.styleContext, invalidatedValidationRanges: readonly CellRange[] = []): boolean {
-  const all = !previous || heightStyleSignature(sheet, options.styleContext) !== heightStyleSignature(previous, previousStyleContext) || JSON.stringify([sheet.columnWidths, sheet.columnWidthSpans, sheet.hiddenColumns, sheet.columnHiddenSpans, sheet.outlineHiddenColumns, sheet.outlineHiddenColumnSpans,
+function allAutoHeightRowsChanged(sheet: ExcelSheetView, previous: ExcelSheetView | undefined, options: SheetAxisDimensionOptions,
+  previousStyleContext: SheetStyleContext | undefined): boolean {
+  return !previous || heightStyleSignature(sheet, options.styleContext) !== heightStyleSignature(previous, previousStyleContext) || JSON.stringify([sheet.columnWidths, sheet.columnWidthSpans, sheet.hiddenColumns, sheet.columnHiddenSpans, sheet.outlineHiddenColumns, sheet.outlineHiddenColumnSpans,
     sheet.merges, sheet.defaultColumnWidth, sheet.defaultRowHeight, sheet.defaultRowAutoHeight, sheet.rowAutoHeightSpans, sheet.date1904]) !== JSON.stringify([previous.columnWidths, previous.columnWidthSpans, previous.hiddenColumns, previous.columnHiddenSpans, previous.outlineHiddenColumns, previous.outlineHiddenColumnSpans,
     previous.merges, previous.defaultColumnWidth, previous.defaultRowHeight, previous.defaultRowAutoHeight, previous.rowAutoHeightSpans, previous.date1904])
+}
+function changedAutoHeightRows<T>(cells: Record<string, T>, previous: Record<string, T>, signature: (cell: T | undefined) => string,
+  position: (key: string, cell: T | undefined) => { row: number; col: number } | null | undefined, validationRanges: readonly CellRange[]): Set<number> {
   const affected = new Set<number>()
-  const validationRanges = previous && !all ? [...validationHeightRanges(sheet, previous), ...invalidatedValidationRanges] : []
-  if (!all) for (const key of new Set([...Object.keys(sheet.cells), ...Object.keys(previous!.cells)])) {
-    const sameCell = heightCellSignature(sheet.cells[key]) === heightCellSignature(previous!.cells[key])
-    if (sameCell && !validationRanges.length) continue
-    const position = parseCellKey(key)
-    if (position && (!sameCell || validationRanges.some(range => position.row >= range.startRow && position.row <= range.endRow
-      && position.col >= range.startCol && position.col <= range.endCol))) affected.add(position.row)
+  const inspect = (key: string): void => {
+    const cell = cells[key], old = previous[key]
+    if (cell === old && !validationRanges.length) return
+    const sameCell = signature(cell) === signature(old)
+    if (sameCell && !validationRanges.length) return
+    const coordinates = position(key, cell ?? old)
+    if (coordinates && (!sameCell || validationRanges.some(range => coordinates.row >= range.startRow && coordinates.row <= range.endRow
+      && coordinates.col >= range.startCol && coordinates.col <= range.endCol))) affected.add(coordinates.row)
   }
+  for (const key in cells) if (Object.hasOwn(cells, key)) inspect(key)
+  for (const key in previous) if (Object.hasOwn(previous, key) && !Object.hasOwn(cells, key)) inspect(key)
+  return affected
+}
+/** Refresh in the same content transaction, after formula values settle. Only sparse populated/cache rows are measured. */
+export function refreshSheetViewAutoRowHeights(sheet: ExcelSheetView, previous: ExcelSheetView | undefined, options: SheetAxisDimensionOptions,
+  previousStyleContext: SheetStyleContext | undefined = options.styleContext, invalidatedValidationRanges: readonly CellRange[] = [],
+  preparedAffectedRows?: ReadonlySet<number>): boolean {
+  const all = allAutoHeightRowsChanged(sheet, previous, options, previousStyleContext)
+  const validationRanges = previous && !all ? [...validationHeightRanges(sheet, previous), ...invalidatedValidationRanges] : []
+  const affected = preparedAffectedRows ?? (!all ? changedAutoHeightRows(sheet.cells, previous!.cells, viewAutoHeightCellSignature,
+    key => parseCellKey(key), validationRanges) : new Set<number>())
   if (!all && !affected.size) return false
   const groups = groupedCells(sheet, 'row'), context = measurementContext(sheet, options), heights = { ...(sheet.rowAutoHeights ?? {}) }
   let changed = false
@@ -337,9 +347,20 @@ export function refreshWorkbookAutoRowHeights(workbook: WorkbookModel, previous:
       || tableHeightSignature(workbook, sheet.id) === tableHeightSignature(previous, sheet.id)
     // Unchanged shared sheets need no cell projection or sparse-cell scan. Source/list and table-theme changes remain observable.
     if (sheet === old && previous && sameStyleSources && workbook.date1904 === previous.date1904 && sameTables && !sourceRanges.length) return
-    const view = modelDimensionView(sheet, workbook.date1904, true, workbook), before = old && modelDimensionView(old, previous!.date1904, true, previous)
+    const view = modelDimensionView(sheet, workbook.date1904, false, workbook), before = old && modelDimensionView(old, previous!.date1904, false, previous)
+    const context = { ...options, styleContext: workbook }
+    const all = allAutoHeightRowsChanged(view, before, context, previous)
+    const affected = !all && old ? changedAutoHeightRows(sheet.cells, old.cells, modelAutoHeightCellSignature,
+      (_key, cell) => cell ? { row: cell.row, col: cell.col } : null, [...validationHeightRanges(view, before!), ...sourceRanges]) : undefined
+    if (!all && !affected?.size) return
+    // Compare domain inputs first. Blank formatting and paint-only edits need no
+    // detached cell views; changed rows project every peer needed for measurement.
+    for (const key in sheet.cells) if (Object.hasOwn(sheet.cells, key)) {
+      const cell = sheet.cells[key]!
+      if (all || affected?.has(cell.row)) view.cells[cellKey(cell.row, cell.col)] = toExcelCellView(cell)
+    }
     if (refreshSheetViewAutoRowHeights(view, before, { ...options, styleContext: workbook,
-      validationTagOptions: createSheetValidationTagOptionsResolver(workbook, sheet.id, options.userId, options.region) }, previous, sourceRanges)) {
+      validationTagOptions: createSheetValidationTagOptionsResolver(workbook, sheet.id, options.userId, options.region) }, previous, sourceRanges, affected)) {
       const target = sheet === old ? { ...sheet } : sheet
       copyDimensions(target, view)
       if (target !== sheet) { if (sheets === workbook.sheets) sheets = [...sheets]; sheets[index] = target }

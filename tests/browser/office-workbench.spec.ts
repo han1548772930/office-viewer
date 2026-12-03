@@ -6,6 +6,30 @@ import type { DocumentModel, WorkbookModel } from '../../packages/office-studio/
 type RuntimeModule = typeof import('../../examples/workbench/src/runtime')
 const runtimeErrors = new WeakMap<Page, string[]>()
 
+async function workbookAuthorInputState(page: Page, capture = false) {
+  return page.evaluate(async remember => {
+    const runtimePath = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio } = await import(runtimePath) as RuntimeModule
+    const element = document.querySelector('.excel-workbench')
+    if (!element) throw new Error('The workbook host is missing')
+    let instance = Reflect.get(element, '__vueParentComponent')
+    while (instance && (instance.type.__name ?? instance.type.name) !== 'ExcelWorkbench') instance = instance.parent
+    if (!instance) throw new Error('The workbook component owner is missing')
+    const view = instance.setupState.workbook
+    const previous = Reflect.get(window, '__officeWorkbookAuthorInputTest')
+    const result = {
+      authorInput: instance.props.studioWorkbookModel === studio.getWorkbookModel(studio.activeWorkbookId),
+      dtoInput: instance.props.modelValue !== undefined || instance.props.model !== undefined,
+      sameHost: previous?.instance === instance,
+      sameCells: previous?.cells === view.sheets[0].cells,
+      revision: studio.getWorkbookRevision(studio.activeWorkbookId),
+      history: studio.editor.history.units[studio.activeWorkbookId]?.undo.length ?? 0,
+    }
+    if (remember) Reflect.set(window, '__officeWorkbookAuthorInputTest', { instance, cells: view.sheets[0].cells })
+    return result
+  }, capture)
+}
+
 /** Reading a model must not use FWorkbook/FDocument.save(), which creates a savepoint. */
 async function models(page: Page): Promise<{ workbook: WorkbookModel; document: DocumentModel; canUndo: boolean; canRedo: boolean }> {
   return page.evaluate(async () => {
@@ -120,6 +144,45 @@ test('the application shell follows Ant theme scopes while both editors retain t
   await expect.poll(surfaceMatchesTheme).toBe(true)
   await switchWorkspace(page, '表格')
   expect(await models(page)).toEqual(before)
+})
+
+test('the public full theme updates controls and both editors, preserves input focus and survives reload', async ({ page }) => {
+  const runtimeURL = await page.evaluate(() => performance.getEntriesByType('resource')
+    .filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts')
+  const before = await models(page)
+  const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await grid.press('X')
+  const input = page.locator('.canvas-cell-input input, .canvas-cell-input textarea')
+  await expect(input).toBeFocused()
+  const custom = await page.evaluate(async url => {
+    const { officeAPI } = await import(url) as RuntimeModule
+    const value = officeAPI.getCurrentTheme()
+    value.primary[600] = '#6d28d9'; value.primary[500] = '#7c3aed'
+    value.gray[0] = '#fff8ee'; value.gray[800] = '#29221b'; value.gray[700] = '#362e25'
+    value.purple[400] = '#123456'; value['loop-color'][1] = 'purple.400'
+    value.highlight.background[1] = { color: 'purple.400', alpha: 0.7 }
+    officeAPI.setTheme(value); officeAPI.toggleDarkMode(false)
+    return value
+  }, runtimeURL)
+  await expect(page.locator('.app-shell')).toHaveCSS('background-color', 'rgb(255, 248, 238)')
+  await expect(input).toBeFocused(); await expect(input).toHaveValue('X')
+  await input.press('Escape')
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await expect(page.getByRole('menu').filter({ visible: true }).last()).toHaveCSS('background-color', 'rgb(255, 248, 238)')
+  await page.keyboard.press('Escape')
+  await switchWorkspace(page, '文档')
+  await page.evaluate(async url => { const { officeAPI } = await import(url) as RuntimeModule; officeAPI.toggleDarkMode(true) }, runtimeURL)
+  await expect(page.locator('.app-shell')).toHaveCSS('background-color', 'rgb(41, 34, 27)')
+  await switchWorkspace(page, '表格')
+  expect(await models(page)).toEqual(before)
+  await page.reload()
+  await expect(page.locator('.app-shell')).toHaveCSS('background-color', 'rgb(41, 34, 27)')
+  const restored = await page.evaluate(async () => {
+    const url = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(url) as RuntimeModule
+    return { value: officeAPI.getCurrentTheme(), dark: officeAPI.isDarkMode() }
+  })
+  expect(restored).toEqual({ value: custom, dark: true })
 })
 
 test('collapsed chooses a category in the toolbar; simple merges categories without changing selection', async ({ page }) => {
@@ -242,7 +305,9 @@ test('Sheets uses classic Ribbon, a formula header, Canvas and one product foote
   const formula = page.getByTestId('sheet-formula-bar')
   await expectHeight(formula, 28)
   const nameBox = formula.getByRole('textbox', { name: '名称框', exact: true })
-  await expect.poll(async () => (await nameBox.boundingBox())?.width).toBe(100)
+  const nameBoxFrame = formula.locator('.name-box-frame')
+  await expect.poll(async () => (await nameBoxFrame.boundingBox())?.width).toBe(100)
+  await expect.poll(async () => (await nameBox.boundingBox())?.width).toBe(99)
   await expect(nameBox).toHaveCSS('border-top-left-radius', '0px')
   await expect(formula.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveCSS('border-top-left-radius', '0px')
   const fontSelector = ribbon(page).locator('[data-ribbon-item="sheet.command.set-font-family"] .ribbon-select').filter({ visible: true })
@@ -253,7 +318,7 @@ test('Sheets uses classic Ribbon, a formula header, Canvas and one product foote
   const cellEditor = page.locator('.canvas-cell-input')
   await expect(cellEditor).toHaveCSS('border-top-left-radius', '0px')
   await expect(cellEditor).not.toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)')
-  await cellEditor.press('Escape')
+  await cellEditor.locator('input, textarea').press('Escape')
   await expectHeight(page.getByTestId('sheet-footer'), 36)
   await expect(page.getByTestId('sheet-footer')).toBeInViewport()
   await expect(page.locator('.excel-workbench footer')).toHaveCount(1)
@@ -477,6 +542,95 @@ test('switching products restores the worksheet viewport and a usable Canvas sur
   await page.getByRole('textbox', { name: '公式编辑', exact: true }).fill('恢复后编辑')
   await page.getByRole('button', { name: '确认编辑', exact: true }).click()
   await expect.poll(() => cellValue(page, 'T45')).toBe('恢复后编辑')
+})
+
+test('Studio author input preserves cell views for selection and applies prepared content with undo and redo', async ({ page }) => {
+  await page.evaluate(async () => {
+    const runtimePath = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(runtimePath) as RuntimeModule
+    officeAPI.getActiveWorkbook()!.getActiveSheet().getRange('A1').setValue('Author input')
+  })
+  await gotoCell(page, 'A1')
+  const initial = await workbookAuthorInputState(page, true)
+  expect(initial.authorInput).toBe(true); expect(initial.dtoInput).toBe(false)
+  await page.evaluate(async () => {
+    const runtimePath = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(runtimePath) as RuntimeModule
+    officeAPI.getActiveWorkbook()!.getActiveSheet().getRange('D7').activate()
+  })
+  await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('D7')
+  const selected = await workbookAuthorInputState(page)
+  expect(selected.sameHost).toBe(true); expect(selected.sameCells).toBe(true); expect(selected.revision).toBe(initial.revision)
+  await gotoCell(page, 'A1')
+  await page.evaluate(async () => {
+    const runtimePath = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio } = await import(runtimePath) as RuntimeModule
+    await studio.commitWorkbookAsync(studio.activeWorkbookId, 'Prepared author input', draft => {
+      draft.sheets[0]!.cells['0:0']!.value = 'Prepared input'; draft.sheets[0]!.cells['0:0']!.display = 'Prepared input'
+    }, { recalculate: false, prepareAsyncView: true })
+  })
+  await gotoCell(page, 'A1')
+  await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue('Prepared input')
+  expect((await workbookAuthorInputState(page)).sameHost).toBe(true)
+  await visibleRibbonButton(page, '撤销').click()
+  await expect.poll(() => cellValue(page, 'A1')).toBe('Author input')
+  await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue('Author input')
+  await visibleRibbonButton(page, '重做').click()
+  await expect.poll(() => cellValue(page, 'A1')).toBe('Prepared input')
+  await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue('Prepared input')
+})
+
+test('inactive Studio author changes appear on activation without replacing the cached worksheet host', async ({ page }) => {
+  await page.evaluate(async () => {
+    const runtimePath = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(runtimePath) as RuntimeModule
+    officeAPI.getActiveWorkbook()!.getActiveSheet().getRange('A1').setValue('Before Docs')
+  })
+  await gotoCell(page, 'T45')
+  await workbookAuthorInputState(page, true)
+  await switchWorkspace(page, '文档')
+  await page.evaluate(async () => {
+    const runtimePath = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio } = await import(runtimePath) as RuntimeModule
+    await studio.commitWorkbookAsync(studio.activeWorkbookId, 'Inactive author input', draft => {
+      draft.sheets[0]!.cells['0:0']!.value = 'While Docs active'; draft.sheets[0]!.cells['0:0']!.display = 'While Docs active'
+    }, { recalculate: false, prepareAsyncView: true })
+  })
+  await expect(page.locator('.document-workbench')).toBeVisible()
+  await switchWorkspace(page, '表格')
+  await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('T45')
+  expect((await workbookAuthorInputState(page)).sameHost).toBe(true)
+  await gotoCell(page, 'A1')
+  await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue('While Docs active')
+})
+
+test('reopening the same workbook ID mounts a fresh author host and cancels its former input draft', async ({ page }) => {
+  await page.evaluate(async () => {
+    const runtimePath = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(runtimePath) as RuntimeModule
+    officeAPI.getActiveWorkbook()!.getActiveSheet().getRange('A1').setValue('Former author')
+  })
+  await gotoCell(page, 'T45')
+  await workbookAuthorInputState(page, true)
+  await page.getByRole('textbox', { name: '公式编辑', exact: true }).fill('Former pending draft')
+  const unitId = (await models(page)).workbook.id
+  await page.evaluate(async () => {
+    const runtimePath = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio } = await import(runtimePath) as RuntimeModule
+    const saved = JSON.parse(JSON.stringify(studio.getWorkbookModel(studio.activeWorkbookId))) as WorkbookModel
+    saved.sheets[0]!.cells['0:0']!.value = 'Reopened author'; saved.sheets[0]!.cells['0:0']!.display = 'Reopened author'
+    studio.disposeUnit(saved.id!); studio.createWorkbook(saved)
+  })
+  await expect.poll(async () => (await models(page)).workbook.id).toBe(unitId)
+  await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('A1')
+  await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue('Reopened author')
+  const reopened = await workbookAuthorInputState(page)
+  expect(reopened.sameHost).toBe(false); expect(reopened.authorInput).toBe(true); expect(reopened.history).toBe(0)
+  expect((await models(page)).workbook.sheets[0]!.cells['44:19']).toBeUndefined()
+  await page.getByRole('textbox', { name: '公式编辑', exact: true }).fill('Reopened edit')
+  await page.getByRole('button', { name: '确认编辑', exact: true }).click()
+  await visibleRibbonButton(page, '撤销').click()
+  await expect.poll(() => cellValue(page, 'A1')).toBe('Reopened author')
 })
 
 test('saving an edited document downloads a real DOCX with the edited text', async ({ page }) => {

@@ -8,13 +8,14 @@ import { documentStoryDisplayToInputOffset, documentStoryInputToDisplayOffset, d
 import { documentFieldLocked, documentTextFieldParagraphs, documentTextFieldRanges, documentTextFields, setDocumentTextFields,
   type DocumentTextFieldRange } from '../model/document-text-fields'
 import { documentFieldInstructionPacket, mapDocumentFieldInstructionPacket, withDocumentFieldInstructionPacket } from '../model/document-field-instruction-packet'
+import { assertDocumentNoteReferenceBoundaryRank } from '../model/document-note-boundary'
 import { documentPointAtClampedBodyOffset } from './document-block-insertion'
 import { documentEmbeddedTextInsertionPoint } from './document-embedded-edits'
 import { replaceSelectionText } from './document-text-replacement'
 import { documentRunStyleAt, formatDocumentRunRange, validateDocumentRunPatch } from '../model/document-run-range'
 import { assertDocumentPermission, permissionTargetsForSelection, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
-import { applyDocumentClearFormatting, clearDocumentFormattingRuns, prepareDocumentClearFormatting } from './document-clear-formatting'
+import { applyDocumentClearFormatting, clearDocumentFormattingRun, clearDocumentFormattingRuns, prepareDocumentClearFormatting } from './document-clear-formatting'
 import { officeNumberingPrefixLength } from '../model/document-office-numbering-marker'
 
 /** A serializable transient plan. applySectionHeaderFooter consumes it before persistence. */
@@ -89,8 +90,10 @@ export function applyDocumentStoryBlockFormat(model: DocumentModel, content: Doc
     const style = { ...documentStoryDefaultStyle(model).text, ...request.patch }
     const cache = projectDocumentStoryBlocks({ ...content, blocks: model.blocks }).pageFields.find(field => fieldIdentity(field) === native.field.id)
     if (!cache) throw new RangeError('页眉页脚字段格式缺少原生缓存。')
-    const runs = request.clear ? clearDocumentFormattingRuns(documentStoryFieldDisplayRuns(cache,
-      native.field.cachedResult ?? '', style), 0, (native.field.cachedResult ?? '').length, style)
+    const displayed = documentStoryFieldDisplayRuns(cache, native.field.cachedResult ?? '', style)
+    const runs = request.clear ? (native.field.cachedResult ?? '').length === 0
+      ? displayed.map(run => clearDocumentFormattingRun(run, style))
+      : clearDocumentFormattingRuns(displayed, 0, (native.field.cachedResult ?? '').length, style)
       : [{ ...style, id: documentId('field-format'), text: '' }]
     setDocumentTextFields(native.block, documentTextFields(native.block).map(field => field.id === native.field.id
       ? { ...field, metadata: { ...field.metadata, officeStoryStyleBaseline: style,
@@ -193,7 +196,8 @@ export function applyDocumentStoryBlockEdit(model: DocumentModel, content: Docum
     delete metadata.officeStoryBlockField
     const packet = documentFieldInstructionPacket(metadata)
     if (packet) metadata = withDocumentFieldInstructionPacket(metadata, mapDocumentFieldInstructionPacket(packet,
-      () => ({ blockId: first.block.id, offset: begin - first.absoluteStart })))
+      () => ({ blockId: first.block.id, offset: begin - first.absoluteStart,
+        noteReferenceCount: assertDocumentNoteReferenceBoundaryRank(first.noteReferences, begin - first.absoluteStart) })))
     const id = request.nativeFieldId ?? documentId('story-field')
     if (documentTextFieldRanges(model).some(range => range.field.id === id)) throw new TypeError('页眉页脚原生字段身份重复。')
     setDocumentTextFields(first.block, [...documentTextFields(first.block), { id, field: request.insert.field,
@@ -225,7 +229,8 @@ function applyFieldCacheRuns(model: DocumentModel, range: DocumentTextFieldRange
 export function applyDocumentStoryPageFields(model: DocumentModel, content: DocumentStoryContent, story: DocumentStoryKey,
   fields: readonly DocumentPageField[]): DocumentStoryContent {
   const original = projectDocumentStoryBlocks(content), used = new Set<string>()
-  const requested = fields.filter(field => field.story === story).map(field => {
+  const requested = fields.filter(field => field.story === story).map(sourceField => {
+    let field = sourceField
     const nativeId = fieldIdentity(field)
     const prior = nativeId ? original.pageFields.find(candidate => fieldIdentity(candidate) === nativeId)
       : original.pageFields.find(candidate => !used.has(fieldIdentity(candidate)!) && candidate.field === field.field
@@ -233,6 +238,11 @@ export function applyDocumentStoryPageFields(model: DocumentModel, content: Docu
     const id = prior && fieldIdentity(prior)
     if (nativeId && !prior || id && used.has(id)) throw new TypeError('页眉页脚字段来源重复或已失效。')
     if (id) used.add(id)
+    if (prior && field.cachedResult !== prior.cachedResult && field.metadata?.officeStoryFieldCache !== undefined
+      && JSON.stringify(field.metadata.officeStoryFieldCache) === JSON.stringify(prior.metadata?.officeStoryFieldCache)) {
+      const runs = documentStoryFieldDisplayRuns({ ...field, cachedResult: prior.cachedResult }, field.cachedResult ?? '', documentStoryDefaultStyle(model).text)
+      field = { ...field, metadata: { ...field.metadata, officeStoryFieldCache: { version: 1, runs } } }
+    }
     return { field, prior, id }
   })
   const remove = (id: string) => {

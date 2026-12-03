@@ -3,7 +3,7 @@ import { validateFormulaSnapshot } from './formula-workbook-codec.ts'
 import { formulaWorkbookByteLength, formulaWorkbookViews } from './formula-workbook-protocol.ts'
 import { readFormulaValueBuffer } from './formula-value-buffer.ts'
 import { ComputeError } from './errors.ts'
-import { pivotTaskViews, pivotOutputViews, type PivotReportTask, type PivotReportOutput } from './pivot-protocol.ts'
+import { pivotOutputViews, type PivotReportTask, type PivotReportOutput } from './pivot-protocol.ts'
 
 const integer = (value: unknown, max: number): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= max
 const identity = (value: unknown): value is string => typeof value === 'string' && !!value.trim() && value.length <= 4096

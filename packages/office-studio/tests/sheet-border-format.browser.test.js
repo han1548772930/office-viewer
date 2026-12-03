@@ -46,7 +46,7 @@ window.sheetBorderFixture = {
   state: () => copy(studio.getSheetBorderFormatState(studio.activeWorkbookId, studio.editor.workbook.model.activeSheetId)),
   commands: () => copy(commands), states: () => copy(states), notifications: () => copy(notifications), cancellations: () => [...cancellations],
   cancel: value => { canceled.value = value },
-  appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.regionalSettings.setLocale(language) },
+  appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.toggleDarkMode(isDark); studio.regionalSettings.setLocale(language) },
   variant: value => { variant.value = value },
   apiBorder: (type, style, color, address = 'A1') => api.getActiveWorkbook().getActiveSheet().getRange(address).setBorder(type, style, color),
   configure: (field, value, activate = false) => studio.executeCommandSync('sheet.command.set-border-' + field, { value, ...(activate ? { activate: true } : {}) }),

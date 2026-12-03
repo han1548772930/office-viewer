@@ -1,6 +1,6 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import type { DocumentTableSourceContinuation } from '../layout/document-block-continuation'
-import type { DocumentLayout, LayoutLine } from '../layout/document-layout-types'
+import type { DocumentLayout, LayoutLine, LayoutTableFragment } from '../layout/document-layout-types'
 import { findDocumentBlock } from '../model/document-model'
 import { documentBlockChildContainers } from '../model/document-structural-blocks'
 
@@ -38,26 +38,65 @@ function contains(block: DocumentBlock, id: string, depth = 0): boolean {
   return block.id === id || documentBlockChildContainers(block).some(children => children.some(child => contains(child, id, depth + 1)))
 }
 
+function sameFlowHost(left: LayoutLine['host'], right: LayoutLine['host']): boolean {
+  return !left && !right || left?.kind === 'note' && right?.kind === 'note'
+    && left.noteKind === right.noteKind && left.noteId === right.noteId
+}
+
+function tableFragmentsForPage(layout: DocumentLayout, page: number, host?: LayoutLine['host']): LayoutTableFragment[] {
+  return [...(layout.tableFragments ?? []), ...(layout.auxiliaryContent ?? []).filter(content => content.host.kind === 'note')
+    .flatMap(content => content.tableFragments)].filter(fragment => fragment.page === page && fragment.depth === 0
+      && sameFlowHost(host, fragment.host)).sort((left, right) => left.y - right.y || left.x - right.x)
+}
+
+function continuationForFragment(fragment: LayoutTableFragment, fragments: readonly LayoutTableFragment[]): DocumentWatermarkTableContinuation | undefined {
+  if (!fragment.continuedBefore || !fragment.sourceContinuation) return undefined
+  const repeatHeader = fragments.some(header => header.tableId === fragment.tableId && header.repeatedHeader
+    && Math.abs(header.x - fragment.x) <= 1e-6 && header.y < fragment.y)
+  return { ...documentWatermarkTableContinuation(fragment.tableId, fragment.sourceContinuation), repeatHeader }
+}
+
+export interface DocumentWatermarkTablePageContinuation {
+  tableContinuation: DocumentWatermarkTableContinuation
+  /** The published row fragment position in physical-page CSS pixels. */
+  lineTop: number
+}
+
+/** An exact/minimum-height row may continue with no new text line. Retain its
+ * actual row cursor and consumed height so native IO can project that page
+ * without inventing a paragraph/PAGEREF position. The caller supplies the
+ * scoped body/note model just as it does for line-based table continuations. */
+export function documentWatermarkTablePageContinuations(model: DocumentModel, layout: DocumentLayout, pageIndex: number,
+  host?: LayoutLine['host']): DocumentWatermarkTablePageContinuation[] {
+  const page = layout.pages[pageIndex]
+  if (!page) throw new RangeError('水印表格续页的物理页面已不存在。')
+  const fragments = tableFragmentsForPage(layout, pageIndex, host), seen = new Set<string>()
+  const result: DocumentWatermarkTablePageContinuation[] = []
+  for (const fragment of fragments) {
+    if (fragment.repeatedHeader || seen.has(fragment.tableId)) continue
+    seen.add(fragment.tableId)
+    const table = findDocumentBlock(model, fragment.tableId)
+    if (!table || table.type !== 'table') throw new RangeError('水印表格续页的源表格已不存在。')
+    const tableContinuation = continuationForFragment(fragment, fragments)
+    if (!tableContinuation) continue
+    const lineTop = fragment.y - page.y
+    if (!Number.isFinite(lineTop)) throw new RangeError('水印表格续页的来源位置无效。')
+    result.push({ tableContinuation, lineTop })
+  }
+  return result
+}
+
 /** Only the first source fragment on a new physical page owns its native split.
  * Column continuations on the same page remain part of the ordinary table flow. */
 export function documentWatermarkTableFlowForLine(model: DocumentModel, layout: DocumentLayout,
   line: { target: Pick<LayoutLine['target'], 'blockId' | 'cellBlockId'>; page: number; host?: LayoutLine['host'] }): DocumentWatermarkTableContinuation | undefined {
   const id = line.target.cellBlockId ?? line.target.blockId
-  const fragments = [...(layout.tableFragments ?? []), ...(layout.auxiliaryContent ?? []).filter(content => content.host.kind === 'note')
-    .flatMap(content => content.tableFragments)].filter(fragment => fragment.page === line.page && fragment.depth === 0 && !fragment.repeatedHeader
-      && (!line.host && !fragment.host || line.host?.kind === 'note' && fragment.host?.kind === 'note'
-        && line.host.noteKind === fragment.host.noteKind && line.host.noteId === fragment.host.noteId))
-    .sort((left, right) => left.y - right.y || left.x - right.x)
+  const fragments = tableFragmentsForPage(layout, line.page, line.host)
   for (const fragment of fragments) {
+    if (fragment.repeatedHeader) continue
     const block = findDocumentBlock(model, fragment.tableId)
     if (!block || block.type !== 'table' || !contains(block, id)) continue
-    if (!fragment.continuedBefore || !fragment.sourceContinuation) return undefined
-    const repeatHeader = [...(layout.tableFragments ?? []), ...(layout.auxiliaryContent ?? []).filter(content => content.host.kind === 'note')
-      .flatMap(content => content.tableFragments)].some(header => header.page === fragment.page && header.tableId === fragment.tableId
-        && header.depth === 0 && header.repeatedHeader && Math.abs(header.x - fragment.x) <= 1e-6 && header.y < fragment.y
-        && (!line.host && !header.host || line.host?.kind === 'note' && header.host?.kind === 'note'
-          && line.host.noteKind === header.host.noteKind && line.host.noteId === header.host.noteId))
-    return { ...documentWatermarkTableContinuation(fragment.tableId, fragment.sourceContinuation), repeatHeader }
+    return continuationForFragment(fragment, fragments)
   }
   return undefined
 }

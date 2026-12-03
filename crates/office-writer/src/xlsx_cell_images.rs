@@ -110,7 +110,11 @@ mod tests {
         assert_eq!(source.cell_bodies[0].author["metadata"]["publicBody"]["drawings"].as_object().unwrap().len(), 2);
         assert!(source.cell_bodies[0].author["metadata"].get("officeSheetCellImageProjection").is_none());
         let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
-        let names: Vec<_> = archive.file_names().filter(|path| path.starts_with("xl/media/")).map(str::to_owned).collect();
+        let names: Vec<_> = archive
+            .file_names()
+            .map(|path| path.expect("valid native media path").into_owned())
+            .filter(|path| path.starts_with("xl/media/"))
+            .collect();
         assert!(!names.is_empty());
         for name in names { let mut media = Vec::new(); archive.by_name(&name).unwrap().read_to_end(&mut media).unwrap(); assert!(media.starts_with(b"\x89PNG\r\n\x1a\n")); }
     }

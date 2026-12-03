@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
-import { createChartDefinition } from '../src/features/charts/chart-engine.ts'
+import { createChartDefinition, createChartSettingsSourceDefinition } from '../src/features/charts/chart-engine.ts'
 import { readChartRecordsAsync } from '../src/features/charts/chart-source-compute.ts'
 import { projectChartRecords, projectChartRecordsAsync } from '../src/features/charts/chart-record-projection.ts'
 import { ChartStatisticsService } from '../src/features/charts/services/chart-statistics-service.ts'
@@ -97,6 +97,25 @@ test('cooperative projection preserves source numeric roles and the small synchr
   const data = await projectChartRecordsAsync(pivot, chart)
   assert.deepEqual(data.sourceNumericFields, [0, 1]); assert.deepEqual(data.sourceValueFields, [1])
   assert.deepEqual(data.series.map(series => series.field), [1])
+})
+
+test('a settings source retains an inactive point gradient after a type switch without admitting it as a new chart', async () => {
+  const { workbook, sheet, config } = fixture(3, 'column')
+  const color = { type: 'linear-gradient', start: { x: 0, y: 0 }, end: { x: 1, y: 0 },
+    stops: [{ offset: 0, color: 'red' }, { offset: 1, color: 'blue' }] }
+  config.options = { series: { 1: { dataPoints: { 0: { color } } } } }
+  config.type = 'line'
+  const before = structuredClone(config), content = structuredClone(workbook)
+  assert.throws(() => createChartDefinition(workbook, sheet.id, config), /数据点颜色只接受纯色/)
+  const chart = createChartSettingsSourceDefinition(workbook, sheet.id, config)
+  const { service, context } = serviceFor(workbook)
+  const data = await service.requestSourceData(workbook, chart, context).promise
+  assert.deepEqual(data.categories, ['Item 1', 'Item 2', 'Item 3'])
+  assert.deepEqual(data.series[0].values, [1, 2, 3])
+  assert.deepEqual(chart.options.series[1].dataPoints[0].color, color)
+  assert.deepEqual(config, before); assert.deepEqual(workbook, content)
+  assert.throws(() => createChartSettingsSourceDefinition(workbook, sheet.id,
+    { ...config, source: { ...config.source, range: { ...config.source.range, endRow: sheet.rowCount } } }), /range|范围/i)
 })
 
 test('masked, graph and hierarchy projections yield to cancellation without returning partial data', async () => {

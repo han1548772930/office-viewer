@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { encodeFormulaWorkbook, decodeFormulaWorkbook } from '../src/compute/formula-workbook-codec.ts'
 import { calculateSheetRange } from '../src/compute/sheet-range.worker.ts'
@@ -57,7 +58,7 @@ async function painterTask(book, source, ranges, mergeConfirmed) {
 test('format painter sources retain sparse inherited styles and deduplicate typed style payloads', async () => {
   const book = workbook(), sheet = book.sheets[0]
   sheet.columnStyles = { '0': { font: { family: 'Inherited', size: 17 }, fill: '#ff0000' } }
-  sheet.cells['0:0'].style.font.bold = true; sheet.cells['1:0'].style.font.bold = true
+  setSheetCellStyleProperties(sheet.cells['0:0'], { font: { bold: true } }); setSheetCellStyleProperties(sheet.cells['1:0'], { font: { bold: true } })
   const source = captureSheetFormatPainterSource(sheet, range(0, 0, 1), 'local-user', book)
   const bytes = await encodeSheetFormatPainterSource(source, budget, () => {}), decoded = await decodeSheetFormatPainterSource(bytes, () => {}, idle)
   assert.deepEqual(JSON.parse(JSON.stringify(decoded)), JSON.parse(JSON.stringify(source)))
@@ -68,7 +69,7 @@ test('format painter sources retain sparse inherited styles and deduplicate type
 
 test('format painter output remains verifiable after real transferable input buffers detach', async () => {
   const book = workbook(), sheet = book.sheets[0]
-  sheet.cells['0:0'].style.fill = '#ff0000'
+  setSheetCellStyleProperties(sheet.cells['0:0'], { fill: '#ff0000' })
   const input = await painterTask(book, captureSheetFormatPainterSource(sheet, range(0, 0)), [range(5, 1)])
   const transferred = structuredClone(input, { transfer: sheetRangeTaskViews(input).map(view => view.buffer) })
   assert.equal(input.formatPainterSource.styleOffsets.length, 0)
@@ -81,7 +82,7 @@ test('format painter output remains verifiable after real transferable input buf
 
 test('format painter above the synchronous limit retains source tiling, destination values and one complete candidate', async () => {
   const book = workbook(), sheet = book.sheets[0]
-  sheet.cells['0:0'].style.fill = '#ff0000'; sheet.cells['1:0'].style.fill = '#00ff00'
+  setSheetCellStyleProperties(sheet.cells['0:0'], { fill: '#ff0000' }); setSheetCellStyleProperties(sheet.cells['1:0'], { fill: '#00ff00' })
   sheet.cells['5:1'] = createCell(5, 1, 'destination')
   sheet.cells['6:1'] = createCell(6, 1, null); sheet.cells['6:1'].formula = '=A1+1'
   const source = captureSheetFormatPainterSource(sheet, range(0, 0, 1)), ranges = [range(5, 1, 100_005)], before = JSON.stringify(book)
@@ -96,7 +97,7 @@ test('format painter above the synchronous limit retains source tiling, destinat
 
 test('overlapping painter targets preserve the last source phase and the canonical small author model', async () => {
   const book = workbook(), sheet = book.sheets[0]
-  sheet.cells['0:0'].style.fill = '#ff0000'; sheet.cells['1:0'].style.fill = '#00ff00'
+  setSheetCellStyleProperties(sheet.cells['0:0'], { fill: '#ff0000' }); setSheetCellStyleProperties(sheet.cells['1:0'], { fill: '#00ff00' })
   sheet.cells['5:1'] = createCell(5, 1, 'ab'); sheet.cells['5:1'].richText = [{ text: 'a', font: { name: 'Old' } }, { text: 'b', bold: true }]
   const source = captureSheetFormatPainterSource(sheet, range(0, 0, 1)), ranges = [range(5, 1, 9), range(6, 1, 10)], expected = cloneModel(book)
   applySheetFormatPainterCommand(expected.sheets[0], source, ranges, { styleContext: expected })
@@ -107,7 +108,7 @@ test('overlapping painter targets preserve the last source phase and the canonic
 
 test('large merge painting previews without changing cells and only confirmed painting relocates and clears donors', async () => {
   const book = workbook(), sheet = book.sheets[0]
-  sheet.mergedRanges = [range(0, 0, 1)]; sheet.cells['0:0'].style.fill = '#ff0000'
+  sheet.mergedRanges = [range(0, 0, 1)]; setSheetCellStyleProperties(sheet.cells['0:0'], { fill: '#ff0000' })
   sheet.cells['10:1'] = createCell(10, 1, 'keep'); sheet.cells['11:1'] = createCell(11, 1, 'drop')
   sheet.cells['100011:1'] = createCell(100_011, 1, 'last donor')
   const source = captureSheetFormatPainterSource(sheet, range(0, 0)), ranges = [range(10, 1, 100_011)], before = JSON.stringify(book)
@@ -132,7 +133,7 @@ test('a complete conditional source paints a large rectangle without creating bl
 })
 
 test('format painter cancellation releases every Rust cursor and never changes its source author model', async () => {
-  const book = workbook(); book.sheets[0].cells['0:0'].style.fill = '#ff0000'
+  const book = workbook(); setSheetCellStyleProperties(book.sheets[0].cells['0:0'], { fill: '#ff0000' })
   const before = JSON.stringify(book), input = await painterTask(book, captureSheetFormatPainterSource(book.sheets[0], range(0, 0)), [range(5, 1, 100_005)])
   let cancelled = false
   const loaded = sheetRangeWasmFixture({ async yieldWorker() { if (loaded.calls.length) cancelled = true } })
@@ -141,7 +142,7 @@ test('format painter cancellation releases every Rust cursor and never changes i
 })
 
 test('painter transport rejects missing sources, duplicate coordinates, invalid dictionaries and buffer aliases', async () => {
-  const book = workbook(); book.sheets[0].cells['0:0'].style.fill = '#ff0000'
+  const book = workbook(); setSheetCellStyleProperties(book.sheets[0].cells['0:0'], { fill: '#ff0000' })
   const source = captureSheetFormatPainterSource(book.sheets[0], range(0, 0, 1)), input = await painterTask(book, source, [range(5, 1)])
   assert.throws(() => validateSheetRangeTask({ ...input, formatPainterSource: undefined }))
   assert.throws(() => validateSheetRangeTask({ ...input, params: { ...input.params, request: { ...input.params.request, source } } }))
@@ -176,7 +177,7 @@ test('copy and paste use the same author resource and formula semantics as the c
   const captured = captureSheetClipboard(book, target, { id: 'draft-copy', userId: 'local-user', revision: 3, historyGeneration: 1 })
   const copied = await run(await task(book, { operation: 'copy', target, id: 'draft-copy', copyType: 'copy', formulaOnly: false, historyGeneration: 1 }))
   const details = readSheetRangeDetails(copied.output.detailsBytes, { operation: 'copy', target, id: 'draft-copy', copyType: 'copy', formulaOnly: false, historyGeneration: 1 })
-  assert.equal(details.copy.plain, '1\n2'); assert.deepEqual(details.copy.envelope.rows, [0, 1])
+  assert.equal(details.copy.plain, '1\r\n2'); assert.deepEqual(details.copy.envelope.rows, [0, 1])
   const pasteTarget = { ...target, range: range(2, 1, 5, 1) }, plan = createSheetClipboardPastePlan(book, pasteTarget, captured, 'all', { userId: 'local-user', sourceHistoryGeneration: 1 })
   const expected = cloneModel(book); applySheetClipboardPastePlan(expected, plan)
   const result = await run(await task(book, { operation: 'paste', target: pasteTarget, mode: 'all', sourceHistoryGeneration: 1 }, captured))
@@ -268,7 +269,7 @@ test('font formatting above the synchronous budget preserves inherited style and
 test('mixed rich text and overlapping selections toggle one mark value while filtered authors stay intact', async () => {
   const book = workbook(), sheet = book.sheets[0]
   sheet.cells['0:0'].value = 'ab'; sheet.cells['0:0'].richText = [{ text: 'a', font: { bold: false } }, { text: 'b', font: { bold: true } }]
-  sheet.cells['1:0'].style.font.bold = true; sheet.cells['2:0'] = createCell(2, 0, 'filtered'); sheet.cells['2:0'].style.font.bold = false
+  setSheetCellStyleProperties(sheet.cells['1:0'], { font: { bold: true } }); sheet.cells['2:0'] = createCell(2, 0, 'filtered'); setSheetCellStyleProperties(sheet.cells['2:0'], { font: { bold: false } })
   sheet.autoFilter = { range: range(0, 0, 3), columns: [], filteredRows: [2] }
   const ranges = [range(0, 0, 3), range(0, 0)], action = { kind: 'mark', field: 'bold' }, expected = cloneModel(book)
   applySheetFontFormatCommand(expected.sheets[0], ranges, action, 'local-user', [2], undefined, expected)
@@ -282,18 +283,19 @@ test('mixed rich text and overlapping selections toggle one mark value while fil
 test('a full-sheet font reset visits stored authors without materializing blank cells', async () => {
   const book = workbook(), sheet = book.sheets[0], ranges = [range(0, 0, 1_048_575, 16_383)], action = { kind: 'color', field: 'color', value: null }
   sheet.columnStyles = { '0': { font: { color: '#123456' } } }
-  sheet.cells['0:0'].style.font.color = '#ff0000'; sheet.cells['0:0'].richText = [{ text: '1', font: { color: '#00ff00' } }]
+  setSheetCellStyleProperties(sheet.cells['0:0'], { font: { color: '#ff0000' } }); sheet.cells['0:0'].richText = [{ text: '1', font: { color: '#00ff00' } }]
   const expected = cloneModel(book); applySheetFontFormatCommand(expected.sheets[0], ranges, action, 'local-user', [], undefined, expected)
   const input = await task(book, { operation: 'font', sheetId: 'data', ranges, action }, undefined, { maxNewCells: 0, visitedCells: 4 })
   const { output } = await run(input), candidate = await decodeFormulaWorkbook(output.snapshot, budget, () => {}, idle)
   assert.equal(Object.keys(candidate.sheets[0].cells).length, 2); assert.equal(output.visitedCells, 0)
   assert.deepEqual(JSON.parse(JSON.stringify(candidate.sheets[0])), JSON.parse(JSON.stringify(expected.sheets[0])))
-  assert.equal(candidate.sheets[0].cells['0:0'].style.font.color, '#123456')
+  assert.equal(candidate.sheets[0].cells['0:0'].style.font.color, null)
+  assert.equal(candidate.sheets[0].columnStyles['0'].font.color, '#123456')
 })
 
 test('layout toggles and primary-cell shrink use one shared wrap invariant across duplicate ranges', async () => {
   const book = workbook(), sheet = book.sheets[0], ranges = [range(0, 0, 3), range(0, 0)]
-  sheet.cells['0:0'].style.shrinkToFit = true; sheet.cells['1:0'].style.wrap = true; sheet.cells['1:0'].style.wrapStrategy = 'wrap'
+  setSheetCellStyleProperties(sheet.cells['0:0'], { shrinkToFit: true }); setSheetCellStyleProperties(sheet.cells['1:0'], { wrap: true }); setSheetCellStyleProperties(sheet.cells['1:0'], { wrapStrategy: 'wrap' })
   const action = { kind: 'toggle-wrap' }, expected = cloneModel(book)
   applySheetLayoutFormatCommand(expected.sheets[0], ranges, action, 'local-user', [], expected)
   const { output } = await run(await task(book, { operation: 'layout', sheetId: 'data', ranges, action }))
@@ -345,7 +347,7 @@ test('full-sheet text conversion handles zero, locale percentages and currency w
   const book = workbook(), sheet = book.sheets[0], ranges = [range(0, 0, 1_048_575, 16_383)]
   for (const [row, value] of ['0', '12.5%', '$1,234.50', 'TRUE', '=1+2', ''].entries()) sheet.cells[`${row}:0`] = createCell(row, 0, value)
   sheet.cells['4:0'].formula = '=1+2'; sheet.columnStyles = { '0': { font: { color: '#123456' } } }
-  sheet.cells['0:0'].style.numberFormat = '@'; sheet.cells['0:0'].richText = [{ text: '0', font: { bold: true } }]
+  setSheetCellStyleProperties(sheet.cells['0:0'], { numberFormat: '@' }); sheet.cells['0:0'].richText = [{ text: '0', font: { bold: true } }]
   sheet.cells['0:0'].metadata = { publicBody: { body: { dataStream: '0\r\n' } }, clipboardHtml: '<b>0</b>', retainedAuthor: 1 }
   const expected = cloneModel(book); applySheetTextToNumberCommand(expected.sheets[0], ranges, 'en-US', false, 'local-user', expected, 2023)
   const input = await task(book, { operation: 'textToNumber', sheetId: 'data', ranges }, undefined, { maxNewCells: 0, visitedCells: 12, region: 'en-US' })

@@ -153,9 +153,9 @@ describe('Sheets preview readers use the embedding lifecycle', () => {
     other.dispose()
   })
 
-  test('closing the source clears the preview instead of retaining an old document object', async () => {
+  test.each(['child', 'host'])('closing the %s clears the preview instead of retaining an old document object', async target => {
     const fixture = previewFixture(), preview = await fixture.open()
-    fixture.studio.disposeUnit(fixture.childId)
+    fixture.studio.disposeUnit(target === 'child' ? fixture.childId : fixture.hostId)
     expect(preview.active.value).toBe(false)
     expect(sheetEmbeddingPreviewModel(preview)).toBeUndefined()
   })

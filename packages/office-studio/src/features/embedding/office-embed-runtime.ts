@@ -12,7 +12,7 @@ import { sheetClipboardObjectRange } from '../sheet-workbench/sheet-clipboard-ob
 import { resolveOfficeEmbedContext } from './office-embed-host'
 import { readOfficeEmbedResource } from './office-embed-model'
 import { normalizeOfficeResourceRef, officeResourceRefUnitType } from './office-resource-ref'
-import { officeEmbedStoredAnchor, captureOfficeEmbedModel, type OfficeEmbedSnapshotPurpose, type OfficeEmbedSnapshotCapture } from './office-embed-storage'
+import { officeEmbeddedSnapshotModel, officeEmbedStoredAnchor, captureOfficeEmbedModel, type OfficeEmbedSnapshotPurpose, type OfficeEmbedSnapshotCapture } from './office-embed-storage'
 import type { OfficeEmbedHostModel } from './office-embed-model'
 
 export interface OfficeLoadUnitOptions {
@@ -52,6 +52,7 @@ interface Registration { value: OfficeEmbedResourceRefUnitProviderRegistration; 
 interface Materialization {
   hostUnitId: string
   embedId: string
+  localSourceUnitId?: string
   fingerprint: string
   controller: AbortController
   waiters: Set<object>
@@ -116,8 +117,8 @@ export class OfficeEmbedRuntime implements Disposable {
     this.subscriptions.push(
       studio.events.addEvent('ContentChanged', () => this.reconcile()),
       studio.events.addEvent('ContentReadPermissionChanged', () => this.reconcile()),
-      studio.events.addEvent('WorkbookDisposed', () => this.reconcile()),
-      studio.events.addEvent('DocDisposed', () => this.reconcile()),
+      studio.events.addEvent('WorkbookDisposed', event => this.releaseUnit(event.workbookId)),
+      studio.events.addEvent('DocDisposed', event => this.releaseUnit(event.unitId)),
       studio.events.addEvent('LifeCycleChanged', event => { if (event.stage === 'disposed') this.dispose() }),
       { dispose: studio.editor.history.onSettled(() => this.reconcile(), error => studio.reportObserverError('ContentChanged', error)) },
       { dispose: watch(() => studio.currentUserId, () => this.reconcile(), { flush: 'sync' }) },
@@ -184,13 +185,15 @@ export class OfficeEmbedRuntime implements Disposable {
         && this.getUnitProvider(ref)?.registrationId === 'local-runtime-resource-ref-unit-provider') {
         const host = this.model(hostUnitId), snapshot = host && officeEmbedStoredAnchor(host, descriptor)?.snapshot
         if (snapshot && snapshot.model.id === ref.unit.selector && (snapshot.model.kind === 'document' ? 1 : 2) === descriptor.childType) {
-          if (snapshot.model.kind === 'workbook') this.studio.createWorkbook(cloneModel(snapshot.model), false)
-          else this.studio.createDocument(cloneModel(snapshot.model), false)
+          const child = officeEmbeddedSnapshotModel(snapshot)
+          if (child.kind === 'workbook') this.studio.createWorkbook(child, false)
+          else this.studio.createDocument(child, false)
         }
       }
       const loading = this.loadUnit(descriptor.source.ref, { signal: controller.signal, unitType: descriptor.childType,
         creationConfig: descriptor.source.creationConfig })
-      const created: Materialization = { hostUnitId, embedId, fingerprint, controller, waiters: new Set(), leases: new Set(),
+      const created: Materialization = { hostUnitId, embedId, fingerprint, controller,
+        ...(ref.file.kind === 'self' ? { localSourceUnitId: ref.unit.selector } : {}), waiters: new Set(), leases: new Set(),
         promise: loading.then(result => {
         controller.signal.throwIfAborted(); this.assertAlive()
         const current = this.descriptor(hostUnitId, embedId)
@@ -296,6 +299,14 @@ export class OfficeEmbedRuntime implements Disposable {
         if (entry.result) this.assertUnitReadable(this.model(entry.result.unitId)!)
       } catch { this.release(entry) }
     }
+  }
+  private releaseUnit(unitId: string): void {
+    // Disposal is authoritative before the editor replaces its outgoing model.
+    // Revoke readers and pending local loads using the event identity directly.
+    for (const entry of [...this.materializations.values()]) {
+      if (entry.hostUnitId === unitId || entry.localSourceUnitId === unitId || entry.result?.unitId === unitId) this.release(entry)
+    }
+    this.reconcile()
   }
   private release(entry: Materialization): void {
     const key = this.key(entry.hostUnitId, entry.embedId)

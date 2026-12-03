@@ -131,7 +131,8 @@ export function usePivotTableFieldFilter(options: PivotTableFieldFilterOptions) 
       const savedDraft = draft.value ? { ...draft.value, items: [...draft.value.items], selectedKeys: [...draft.value.selectedKeys], partialKeys: [...draft.value.partialKeys] } : undefined
       const savedConditions = conditions.value ? { capabilities: { ...conditions.value.capabilities }, date: { ...conditions.value.date }, label: { ...conditions.value.label } } : undefined
       request = ++busyGeneration; publishing = captured; busy.value = true; error.value = ''
-      const accepted = await captured.owner.execute(pivotTablePanelFilterCommand(context, captured.fieldId, action, savedDraft, savedConditions))
+      const accepted = await captured.owner.execute(pivotTablePanelFilterCommand(context, captured.fieldId, action, savedDraft, savedConditions),
+        () => request === busyGeneration && mutationController === controller && current(captured, true))
       if (!accepted || controller.signal.aborted || mutationController !== controller || !current(captured, true)) return false
       const changed = captured.owner.changed()
       invalidate(); options.applied(captured.fieldId, action, changed); restore(captured, true); return true

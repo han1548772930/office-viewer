@@ -2,7 +2,7 @@
  * Version changes are coordinated source changes; older artifacts are rejected.
  */
 export const WASM_PROTOCOL_VERSION = 2 as const
-export const WASM_TASK_KINDS = ['parse', 'export', 'aggregate', 'sort', 'filter', 'chartStatistics', 'slicerMembers', 'checkboxCells', 'validationListQuery', 'layout', 'documentSearch', 'documentBidi', 'documentShaping', 'drawingmlEffects', 'formulaNumeric', 'formulaRecalculation', 'formulaBatch', 'sheetRange', 'pivotReport'] as const
+export const WASM_TASK_KINDS = ['parse', 'export', 'aggregate', 'sort', 'filter', 'chartStatistics', 'slicerMembers', 'sparklineSamples', 'checkboxCells', 'validationListQuery', 'layout', 'documentSearch', 'documentBidi', 'documentShaping', 'drawingmlEffects', 'formulaNumeric', 'formulaRecalculation', 'formulaBatch', 'sheetRange', 'pivotReport'] as const
 export type WasmTaskKind = typeof WASM_TASK_KINDS[number]
 
 export interface WasmTaskBudget {

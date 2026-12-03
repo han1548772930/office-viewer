@@ -4,7 +4,7 @@ import type { OfficeSparklineSource } from '../../domain/sparkline-office-source
 import type { SparklineSourceReference } from '../../domain/sparkline-source.ts'
 import { normalizeOfficeSparklineSource } from './sparkline-office-source.ts'
 import { parseSparklineReference, sparklineCellAddress, sparklineRangeString, type SparklineReference } from './sparkline-reference.ts'
-import { normalizeSparklineSourceReference, normalizeSparklineSourceText, parseSparklineSource, resolveSparklineSource, shiftSparklineSource, type SparklineSourceWorkbook } from './sparkline-source.ts'
+import { normalizeSparklineSourceReference, normalizeSparklineSourceText, parseSparklineSource, resolveSparklineSource, shiftSparklineSource, sparklineResolvedAreas, type SparklineSourceSheet, type SparklineSourceWorkbook } from './sparkline-source.ts'
 
 export const SPARKLINE_POINT_ORDER = ['highPoint', 'firstPoint', 'lowPoint', 'lastPoint', 'negativePoint', 'markersPoint'] as const
 export type SparklinePointName = typeof SPARKLINE_POINT_ORDER[number]
@@ -230,8 +230,8 @@ function canonicalTargets(references: readonly SparklineReference[], host?: Pick
 }
 
 /** v1.6.0 N / Se: source rows win an ambiguous square; target orientation does not choose series direction. */
-export function createSparklinePlacementPatches(request: SparklinePlacementRequest, host?: Pick<SpreadsheetSheet, 'name' | 'id'>,
-  workbook?: SparklineSourceWorkbook): Record<string, SparklineSpec> {
+export function createSparklinePlacementPatches<S extends SparklineSourceSheet = SparklineSourceSheet>(request: SparklinePlacementRequest, host?: S,
+  workbook?: SparklineSourceWorkbook<S>): Record<string, SparklineSpec> {
   if (!Array.isArray(request.sourceRanges) || !request.sourceRanges.length) throw new Error('请指定迷你图源数据区域。')
   const sources = request.sourceRanges.map(value => {
     const expression = parseSparklineSource(value)
@@ -322,7 +322,7 @@ function checkSources(patches: Readonly<Record<string, SparklineSpec | null>>, s
   for (const [address, spec] of Object.entries(patches)) {
     if (!spec) continue
     const resolved = resolveSparklineSource(spec, sheet, workbook)
-    if (resolved.status !== 'resolved') {
+    if (resolved.status !== 'resolved' && resolved.status !== 'calculated') {
       const target = parseSparklineReference(address)!.range, previous = sheet.cells[`${target.startRow}:${target.startCol}`]?.sparkline
       const retained = previous !== undefined && previous.sourceRange === spec.sourceRange && equivalentModelData(previous.sourceReference, spec.sourceReference)
       if (resolved.status === 'broken' && (resolved.source.kind === 'a1' || resolved.source.kind === 'broken' || spec.sourceReference) && !retained) {
@@ -330,7 +330,7 @@ function checkSources(patches: Readonly<Record<string, SparklineSpec | null>>, s
       }
       continue
     }
-    sources.add(`${resolved.sheet.id}!${sparklineRangeString(resolved.range)}`)
+    for (const area of sparklineResolvedAreas(resolved)) sources.add(`${area.unitId ? `[${area.unitId}]` : ''}${area.sheet.id}!${sparklineRangeString(area.range)}`)
   }
   return [...sources]
 }

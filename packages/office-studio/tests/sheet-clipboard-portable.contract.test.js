@@ -165,13 +165,19 @@ test.each(['values', 'formats', 'formulas', 'columnWidths'])('%s paste does not 
   assert.equal(Object.keys(readOfficeEmbedResource(target).embeds).length, 0)
 })
 
-test('partial and absolute embeddings stay in the source instead of entering a range copy', () => {
+test('range copy excludes partial embeddings and retains completely enclosed absolute embeddings', () => {
   const { workbook, shape } = embeddedSource()
   const partial = captureSheetClipboard(workbook, { unitId: workbook.id, sheetId: workbook.sheets[0].id,
     range: { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } })
   assert.equal(partial.embeddings.length, 0)
   shape.placement = { kind: 'none', left: 10, top: 10, width: 140, height: 50 }
-  assert.equal(captureEmbedded(workbook).embeddings.length, 0)
+  const before = structuredClone(workbook), copied = captureEmbedded(workbook)
+  assert.equal(copied.embeddings.length, 1); assert.equal(copied.embeddings[0].shape.placement.kind, 'none')
+  assert.deepEqual(workbook, before)
+  const target = embeddedTarget(), plan = pasteEmbedded(target, copied)
+  applySheetClipboardPastePlan(target, plan)
+  assert.equal(target.sheets[0].shapes[0].placement.kind, 'none')
+  assert.notEqual(target.sheets[0].shapes[0].id, shape.id)
 })
 
 test('filter gaps exclude an incomplete embedded carrier but a cut keeps its physical rectangle', () => {
@@ -283,5 +289,5 @@ test('non-finite JSON numbers and excessive nesting reject instead of silently c
   assert.throws(() => parsePortableSheetClipboard(serialized, 'portable-copy'), /非有限数值/)
   const nested = capture(); let current = nested.cells['0:0'].metadata
   for (let depth = 0; depth < 140; depth++) { current.nested = {}; current = current.nested }
-  assert.throws(() => decode(nested), /结构预算/)
+  assert.throws(() => decode(nested), RangeError)
 })

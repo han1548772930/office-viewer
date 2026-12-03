@@ -73,7 +73,7 @@ export { blockAtPoint } from '../model/document-model'
 import {
   DOCUMENT_NAMED_PARAGRAPH_STYLES, applyNamedParagraphStyle, applyRunPatch, blockAtPoint, clampPoint, collapsedSelection, createParagraph, createRun, documentId, documentRunFormatPatch,
   marksAtPoint, orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed,
-  setTargetRuns, sliceRuns, tableForBlock, textTargets, findDocumentBlock, findDocumentBlockContainer, reconcileDocumentLatexBlockMarker, reconcileDocumentLegacyCodeSource,
+  setTargetRuns, sliceRuns, tableForBlock, textTargets, findDocumentBlock, findDocumentBlockContainer,
   type DocumentImage, type DocumentNamedParagraphStyle, type DocumentPoint, type DocumentRun, type DocumentSelection, type RunPatch, type TextTarget,
 } from '../model/document-model'
 
@@ -996,19 +996,6 @@ function deleteContent(model: DocumentModel, selection: DocumentSelection, direc
     return replaceSelectionText(model, { anchor: point, focus: neighborPoint }, '')
   }
   return selection
-}
-
-function setEditingRuns(model: DocumentModel, target: TextTarget, runs: DocumentRun[], fallback: RunPatch): void {
-  const block = blockAtPoint(model, target)
-  if (!block) return
-  block.runs = runs.length ? runs : [createRun('', fallback)]
-  reconcileDocumentLegacyCodeSource(block)
-  reconcileDocumentLatexBlockMarker(block)
-  delete block.metadata.html
-  if (target.row !== undefined) {
-    const container = findDocumentBlock(model, target.blockId)
-    if (container) delete container.metadata.html
-  }
 }
 
 function formatText(model: DocumentModel, selection: DocumentSelection, patch: RunPatch): void {

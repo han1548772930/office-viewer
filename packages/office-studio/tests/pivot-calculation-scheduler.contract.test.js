@@ -16,8 +16,8 @@ const scheduler = () => { const state = { checkpoints: 0, yields: 0 }; return { 
 test.each(PIVOT_SHOW_DATA_AS_RULES.filter(item => !item.compatibilityOnly).map(item => [item.type]))('%s cooperative planner matches the complete synchronous matrix and metadata', async type => {
   const workbook = pivotShowDataAsWorkbook(), report = owner(workbook), before = structuredClone(workbook), execution = scheduler()
   report.fields.find(field => field.id === 'amount-value').showDataAs = rule(type)
-  const authored = structuredClone(workbook), expected = calculatePivotReport(workbook, report)
-  assert.deepEqual(await calculatePivotReportAsync(workbook, report, undefined, execution), expected)
+  const authored = structuredClone(workbook), expected = calculatePivotReport(workbook, report, {})
+  assert.deepEqual(await calculatePivotReportAsync(workbook, report, {}, execution), expected)
   assert.deepEqual(workbook, authored)
   assert.deepEqual(workbook.sheets, before.sheets)
 })
@@ -27,9 +27,9 @@ test('cooperative source selection preserves typed filters and stable grouped ro
   const workbook = pivotShowDataAsWorkbook({ records }), report = owner(workbook), execution = scheduler()
   report.fields.find(field => field.id === 'region-label').selectedItems = ['North']
   report.fields.find(field => field.id === 'product-label').sort = 'descending'
-  const authored = structuredClone(workbook), expected = calculatePivotReport(workbook, report)
+  const authored = structuredClone(workbook), expected = calculatePivotReport(workbook, report, {})
   assert.deepEqual(await selectPivotSourceRecordsAsync(workbook, report, execution), selectPivotSourceRecords(workbook, report))
-  assert.deepEqual(await calculatePivotReportAsync(workbook, report, undefined, execution), expected)
+  assert.deepEqual(await calculatePivotReportAsync(workbook, report, {}, execution), expected)
   assert.ok(execution.state.yields > 8)
   assert.deepEqual(workbook, authored)
 })
@@ -38,7 +38,7 @@ test('cancellation at a source/grouping checkpoint rejects the isolated plan wit
   const records = Array.from({ length: 8192 }, (_, index) => [...PIVOT_SHOW_DATA_AS_RECORDS[index % 8]])
   const workbook = pivotShowDataAsWorkbook({ records }), authored = structuredClone(workbook)
   let yields = 0
-  await assert.rejects(() => calculatePivotReportAsync(workbook, owner(workbook), undefined, {
+  await assert.rejects(() => calculatePivotReportAsync(workbook, owner(workbook), {}, {
     check() { if (yields === 3) throw new ComputeError('COMPUTE_CANCELLED', 'cancelled at a real checkpoint') },
     async yieldWork() { yields++ },
   }), error => error.code === 'COMPUTE_CANCELLED')

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { Alert, Button, Checkbox, ColorPicker, FormItem, InputNumber, Select } from 'antdv-next'
 import type { ChartColor, ChartGradient } from '../../../domain/model'
 import { CHART_GRADIENT_MAX_STOPS, isChartGradient, isChartLinearGradient, isChartPathGradient, chartPathGradient, cloneChartGradient, validateChartColor } from '../chart-color'
@@ -7,6 +7,7 @@ import { appendChartGradientStop, chartColorForMode, chartColorMode, patchChartG
 
 const props = withDefaults(defineProps<{ value?: ChartColor; fallback?: ChartColor; label: string; gradientAllowed: boolean; pathGradientAllowed?: boolean; disabled?: boolean }>(), { pathGradientAllowed: true })
 const emit = defineEmits<{ 'update:value': [value: ChartColor | undefined] }>()
+const fieldId = `chart-color-${useId()}`
 const error = ref('')
 const mode = computed(() => chartColorMode(props.value))
 const gradient = computed(() => isChartGradient(props.value) ? props.value : undefined)
@@ -85,7 +86,7 @@ function setStop(index: number, field: 'offset' | 'color' | 'opacity', value: un
 
 <template>
   <div class="chart-color-input">
-    <Select :value="mode" :options="modes" :aria-label="`${label}填充方式`" :disabled="disabled" @update:value="setMode" />
+    <FormItem :label="`${label}填充方式`" :html-for="`${fieldId}-mode`"><Select :id="`${fieldId}-mode`" :value="mode" :options="modes" :aria-label="`${label}填充方式`" :disabled="disabled" @update:value="setMode" /></FormItem>
     <ColorPicker v-if="mode === 'solid'" :value="typeof value === 'string' ? value : undefined" value-format="rgb" format="rgb" allow-clear show-text :aria-label="label" :disabled="disabled" @update:value="setSolid" @clear="setSolid(undefined)" />
     <template v-if="gradient">
       <div v-if="isChartLinearGradient(gradient)" class="chart-gradient-coordinates">
@@ -112,8 +113,8 @@ function setStop(index: number, field: 'offset' | 'color' | 'opacity', value: un
             <InputNumber :value="gradient.tileRect[side]" :step="0.05" :disabled="gradientDisabled" :aria-label="`${label}平铺${title}边距比例`" @update:value="setTile(side, $event)" />
           </FormItem>
         </div>
-        <FormItem label="平铺翻转">
-          <Select :value="gradient.flip ?? 'none'" :options="flips" :disabled="gradientDisabled" :aria-label="`${label}平铺翻转`" @update:value="setFlip" />
+        <FormItem :label="`${label}平铺翻转`" :html-for="`${fieldId}-flip`">
+          <Select :id="`${fieldId}-flip`" :value="gradient.flip ?? 'none'" :options="flips" :disabled="gradientDisabled" :aria-label="`${label}平铺翻转`" @update:value="setFlip" />
         </FormItem>
       </template>
       <div v-for="(stop, index) in gradient.stops" :key="index" class="chart-gradient-stop">

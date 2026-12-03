@@ -415,8 +415,8 @@ const undoCount = studio => studio.editor.history.units[studio.activeWorkbookId]
 const paintInput = (studio, ranges, extra = {}) => ({ unitId: studio.activeWorkbookId, sheetId: studio.editor.workbook.model.sheets[0].id, ranges, ...extra })
 const activate = (studio, ranges = [range(0, 0, 1, 1)], id = commands.activate) => studio.executeCommandSync(id, paintInput(studio, ranges))
 
-test('UI input sessions block new sampling, pointer apply and confirmation while retaining cancellation, the source and content history', () => {
-  for (const standalone of [false, true]) withStudio(async (studio, api) => {
+test('UI input sessions block new sampling, pointer apply and confirmation while retaining cancellation, the source and content history', async () => {
+  for (const standalone of [false, true]) await withStudio(async (studio, api) => {
     const scope = effectScope(), view = shallowRef(toExcelWorkbookView(studio.editor.workbook.model))
     const selected = shallowRef([range(0, 0)]), input = reactive({ editing: false, composing: false })
     const updates = [], focused = [], notices = [], values = []
@@ -439,7 +439,7 @@ test('UI input sessions block new sampling, pointer apply and confirmation while
           [commands.setStatus, { status: 1 }], [commands.setStatus, { status: 2 }]]) {
           assert.equal((await ui.runFormatPainterCommand(id, params)), false)
         }
-        assert.equal(ui.painterActive.value, false); assert.deepEqual(view.value, beforeView)
+        assert.equal(ui.painterActive.value, false); assert.deepEqual(cloneModel(view.value), beforeView)
         input[field] = false
       }
       assert.equal((await ui.runFormatPainterCommand(commands.activate)), true)
@@ -449,7 +449,7 @@ test('UI input sessions block new sampling, pointer apply and confirmation while
         assert.equal((await ui.runFormatPainterCommand(commands.apply)), false)
         ui.finishFormatPainterSelection({ canceled: false, ranges: [coordinateRange(range(3, 3))], key: 'D4' })
         assert.equal(ui.painterRequest.value, null); assert.equal(ui.formatPainterCanvas.value.mode, 'once')
-        assert.deepEqual(view.value, beforeView); assert.deepEqual(studio.editor.workbook.model, before)
+        assert.deepEqual(cloneModel(view.value), beforeView); assert.deepEqual(studio.editor.workbook.model, before)
         input[field] = false
       }
       assert.equal((await ui.runFormatPainterCommand(commands.apply)), false)
@@ -459,7 +459,7 @@ test('UI input sessions block new sampling, pointer apply and confirmation while
         input[field] = true
         assert.equal((await ui.runFormatPainterCommand(commands.confirm, { requestId: request.requestId, expectedRevision: request.baseRevision })), false)
         assert.equal((await ui.runFormatPainterCommand(commands.cancelConfirmation, { unitId: 'other', requestId: request.requestId })), false)
-        assert.deepEqual(ui.painterRequest.value, request); assert.deepEqual(view.value, beforeView)
+        assert.deepEqual(ui.painterRequest.value, request); assert.deepEqual(cloneModel(view.value), beforeView)
         assert.deepEqual(studio.editor.workbook.model, before); assert.equal(undoCount(studio), 0)
         assert.equal(studio.getWorkbookRevision(before.id), revision); assert.deepEqual(updates, []); assert.deepEqual(values, [])
         input[field] = false
@@ -469,7 +469,7 @@ test('UI input sessions block new sampling, pointer apply and confirmation while
       assert.equal(ui.formatPainterCanvas.value.mode, 'continuous'); assert.deepEqual(ui.painterRequest.value, request)
       assert.equal((await ui.runFormatPainterCommand(commands.cancelConfirmation, { requestId: request.requestId })), true)
       assert.equal(ui.painterRequest.value, null); assert.equal(ui.formatPainterCanvas.value.mode, 'continuous')
-      assert.deepEqual(view.value, beforeView); assert.equal(undoCount(studio), 0)
+      assert.deepEqual(cloneModel(view.value), beforeView); assert.equal(undoCount(studio), 0)
       input.editing = false
       assert.equal((await ui.runFormatPainterCommand(commands.apply)), false)
       const next = ui.painterRequest.value
@@ -480,7 +480,7 @@ test('UI input sessions block new sampling, pointer apply and confirmation while
       assert.equal(ui.formatPainterCanvas.value.mode, 'continuous'); assert.deepEqual(notices, []); assert.deepEqual(focused, [])
       const cells = cloneModel(painted.sheets[0].cells)
       if (standalone) {
-        assert.deepEqual(applyExcelWorkbookView(cloneModel(before), JSON.parse(JSON.stringify(view.value))).sheets[0].cells, cells)
+        assert.deepEqual(cloneModel(applyExcelWorkbookView(cloneModel(before), JSON.parse(JSON.stringify(view.value))).sheets[0].cells), cells)
         return
       }
       const book = api.getActiveWorkbook()

@@ -43,7 +43,7 @@ window.sheetColorFixture = {
   commands: () => copy(commands), notifications: () => copy(notifications),
   cancellations: () => copy(cancellations), styleAt: (row, col) => copy(sheetViewCellAt(view.value.sheets[0], row, col)),
   cancelColors: value => { canceled.value = value },
-  appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.regionalSettings.setLocale(language) },
+  appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.toggleDarkMode(isDark); studio.regionalSettings.setLocale(language) },
   variant: value => { variant.value = value },
   apiColor: (field, value, address = 'A1') => { const range = api.getActiveWorkbook().getActiveSheet().getRange(address); if (field === 'color') range.setFontColor(value); else range.setBackground(value) },
   inheritColors: () => {

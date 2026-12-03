@@ -12,8 +12,18 @@ export function transformDocumentTocBookmarks(model: DocumentModel, source: read
   if (!bookmarks.length) return
   const targets = destination.map(paragraph => ({ ...paragraph, id: paragraph.block.id }))
   const byId = new Map(targets.map(paragraph => [paragraph.id, paragraph]))
+  const sourceIds = new Set(source.map(paragraph => paragraph.block.id))
   const next = bookmarks.flatMap(bookmark => {
     if (bookmark.host) return [bookmark]
+    const generated = bookmark.metadata?.documentTocSource
+    if (!sourceIds.has(bookmark.start.blockId) && bookmark.start.blockId === bookmark.end.blockId
+      && bookmark.start.offset === bookmark.end.offset && bookmark.start.noteReferenceCount === bookmark.end.noteReferenceCount
+      && generated && typeof generated === 'object' && !Array.isArray(generated)) {
+      const provenance = generated as Record<string, unknown>
+      if (provenance.version === 1 && typeof provenance.sourceId === 'string' && provenance.sourceId
+        && Array.isArray(provenance.owners) && provenance.owners.length && provenance.owners.every(id => typeof id === 'string' && id)
+        && (provenance.sourceId === bookmark.start.blockId || typeof provenance.sourceFieldId === 'string' && provenance.sourceFieldId)) return []
+    }
     assertDocumentBookmarkParagraphRange(bookmark, source)
     const first = source.findIndex(paragraph => paragraph.block.id === bookmark.start.blockId)
     const last = source.findIndex(paragraph => paragraph.block.id === bookmark.end.blockId)

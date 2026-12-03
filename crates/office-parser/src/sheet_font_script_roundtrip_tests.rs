@@ -96,7 +96,8 @@ fn scripted_numeric_and_formula_cells_keep_native_values_and_formulas() {
         "A2": { "value": 3, "formula": "=1+2", "dataType": "formula", "cachedDataType": "number", "style": { "font": { "script": "subscript", "size": 12 } } }
     })));
     let parsed = cells(&bytes);
-    assert_eq!(cell(&parsed, 0)["value"], 2); assert_eq!(cell(&parsed, 1)["value"], 3);
+    assert_eq!(cell(&parsed, 0)["value"].as_f64(), Some(2.0));
+    assert_eq!(cell(&parsed, 1)["value"].as_f64(), Some(3.0));
     assert!(cell(&parsed, 1)["formula"].as_str().unwrap().ends_with("1+2"));
     assert_eq!(cell(&parsed, 0)["style"]["font"]["script"], "superscript");
     assert_eq!(cell(&parsed, 1)["style"]["font"]["script"], "subscript");

@@ -5,6 +5,7 @@ import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { toExcelCellView, toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { sheetCellTextFont } from '../src/features/sheet-workbench/sheet-cell-text-layout.ts'
+import { sheetCellRichTextFontValue } from '../src/features/sheet-workbench/sheet-cell-rich-text-style.ts'
 import { layoutSheetCellRichText } from '../src/features/sheet-workbench/sheet-cell-rich-text-layout.ts'
 import { layoutSheetCellBody } from '../src/features/sheet-workbench/sheet-cell-body-layout.ts'
 import { calculateSheetAxisAutoFit } from '../src/features/sheet-workbench/sheet-auto-fit.ts'
@@ -89,15 +90,17 @@ test('ordered cell body keeps image placement while scripts alter text metrics',
 
 test('HTML superscript/subscript exports semantic tags and reopens at original point size', () => {
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  workbook.id = 'script-clipboard-book'
   sheet.cells['0:0'] = { ...createCell(0, 0, 'x2y3'), richText: [{ text: 'x', font: { size: 18 } },
     { text: '2', font: { size: 18, script: 'superscript' } }, { text: 'y', font: { size: 18 } },
     { text: '3', font: { size: 18, script: 'subscript' } }] }
-  const snapshot = captureSheetClipboard(sheet, bounds), { plain, html } = sheetClipboardContent(snapshot)
+  const snapshot = captureSheetClipboard(workbook, { unitId: workbook.id, sheetId: sheet.id, range: bounds }), { plain, html } = sheetClipboardContent(snapshot)
   assert.equal(plain, 'x2y3'); assert.match(html, /<sup\b/); assert.match(html, /<sub\b/)
   const restored = parseSheetClipboardHtml(html).cells['0:0']
   assert.equal(restored.value, 'x2y3')
-  const scripted = restored.richText.filter(run => run.fontScript && run.fontScript !== 'baseline')
-  assert.deepEqual(scripted.map(run => [run.text, run.fontScript, run.fontSize]), [['2', 'superscript', 18], ['3', 'subscript', 18]])
+  const scripted = restored.richText.filter(run => ['superscript', 'subscript'].includes(sheetCellRichTextFontValue(run, 'script')))
+  assert.deepEqual(scripted.map(run => [run.text, sheetCellRichTextFontValue(run, 'script'), sheetCellRichTextFontValue(run, 'size')]),
+    [['2', 'superscript', 18], ['3', 'subscript', 18]])
 })
 
 test('a normal format-painter source clears script on target rich text while keeping its content', () => {
@@ -108,6 +111,8 @@ test('a normal format-painter source clears script on target rich text while kee
   const source = captureSheetFormatPainterSource(sheet, bounds)
   const result = applySheetFormatPainterCommand(sheet, source, [{ startRow: 1, endRow: 1, startCol: 0, endCol: 0 }])
   assert.equal(result.changed, true); assert.equal(sheet.cells['1:0'].value, '2')
-  assert.equal(sheet.cells['1:0'].style.font.script, 'baseline'); assert.equal(sheet.cells['1:0'].richText[0].font.script, 'baseline')
+  assert.equal(sheet.cells['1:0'].style.font.script, undefined); assert.equal(sheet.cells['1:0'].richText[0].font?.script, undefined)
+  const normalFont = sheetCellTextFont(toExcelCellView(sheet.cells['1:0']))
+  assert.equal(normalFont.baselineShift, 0); assert.equal(normalFont.fontSize, normalFont.originFontSize)
   assert.equal(sheet.cells['1:0'].richText[0].vendor, 7)
 })

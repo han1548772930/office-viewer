@@ -162,6 +162,8 @@ export interface FormulaRecalculationSession {
   readonly totalArrayFormulas: number
   readonly processedArrayFormulas: number
   readonly formulaCycleIndex: number
+  /** Retained derived array cells share the caller's working-memory budget. */
+  readonly calculatedCells: number
   step(cellBudget: number): boolean
   /** Materializes the isolated candidate in bounded cell batches. */
   finishStep(cellBudget: number): boolean
@@ -169,7 +171,8 @@ export interface FormulaRecalculationSession {
   /** Evaluates expressions in their real sheet/row/column context without
    * replacing author cells, publishing results or creating history. */
   evaluateExpression(formula: string, sheetId: string, address: Pick<FormulaCellAddress, 'row' | 'column'>, expressionKey: string, stored?: boolean): FormulaCustomResult | undefined
-  readExpressionReference(formula: string, sheetId: string, visitCell?: FormulaReferenceCellVisitor): FormulaResolvedReference | FormulaErrorValue
+  readExpressionReference(formula: string, sheetId: string, visitCell?: FormulaReferenceCellVisitor,
+    address?: Pick<FormulaCellAddress, 'row' | 'column'>): FormulaResolvedReference | FormulaErrorValue
   evaluateLambda(lambda: FormulaCustomLambda, args: FormulaCustomArgument[], sheetId: string,
     address: Pick<FormulaCellAddress, 'row' | 'column'> | undefined, expressionKey: string): FormulaCustomResult
   seedEvaluationState(entries: FormulaCustomEvaluationState[]): void
@@ -177,6 +180,13 @@ export interface FormulaRecalculationSession {
 export function createFormulaRecalculationSession(workbook: WorkbookModel, previous?: WorkbookModel,
   options: FormulaEvaluationOptions = {}): FormulaRecalculationSession {
   return createFormulaSession(workbook, previous, options, true)
+}
+/** Reuses the authoritative evaluator for detached reference/expression reads.
+ * The caller owns its workbook revision; no dependency graph, author mutation,
+ * result publication or content history is produced by expression reads. */
+export function createFormulaExpressionSession(workbook: WorkbookModel,
+  options: FormulaEvaluationOptions = {}): FormulaRecalculationSession {
+  return createFormulaSession(workbook, undefined, options, false)
 }
 function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel | undefined, options: FormulaEvaluationOptions,
   buildDependencyGraph: boolean): FormulaRecalculationSession {
@@ -588,6 +598,7 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
     get totalArrayFormulas() { return arrayFormulaKeys.size },
     get processedArrayFormulas() { return processedArrayFormulas },
     get formulaCycleIndex() { return iteration.cycleIndex },
+    get calculatedCells() { return calculatedCellCount },
     step(cellBudget) {
       if (!Number.isSafeInteger(cellBudget) || cellBudget < 1) throw new FormulaEvaluationAborted('COMPUTE_INVALID_INPUT', '公式步进预算无效')
       if (iteration.pending) { iteration.step(cellBudget); return false }
@@ -631,10 +642,12 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
       if (iteration.pending) throw new FormulaIterationPending()
       return result
     },
-    readExpressionReference(formula, sheetId, visitCell) {
+    readExpressionReference(formula, sheetId, visitCell, suppliedAddress) {
       if (iteration.pending && !iteration.step(64)) throw new FormulaIterationPending()
-      const sheet = workbook.sheets.find(item => item.id === sheetId), address = options.formulaCell
+      const sheet = workbook.sheets.find(item => item.id === sheetId), address = suppliedAddress ?? options.formulaCell
       if (!sheet) return formulaError('#REF!')
+      if (address && (!Number.isSafeInteger(address.row) || address.row < 0 || address.row >= 1_048_576
+        || !Number.isSafeInteger(address.column) || address.column < 0 || address.column >= 16_384)) return formulaError('#REF!')
       try {
         const node = bindFormulaReferences(parseFormula(formula), workbook, sheet, names, address)
         const current = address ? sheet.cells[cellKey(address.row, address.column)] : undefined
@@ -648,7 +661,9 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
         if (lambdaValues.has(reference) || multiAreaValues.has(reference)) return formulaError('#CALC!')
         const range = referenceBounds(reference.reference), source = reference.sheet, calculated = formulaCalculatedArray(source)
         if (!calculated && !formulaReadRangeAllowed(source, range, options)) return formulaError('#REF!')
-        if (calculated && calculated.values.length > maxCalculatedCells - calculatedCellCount) return formulaError('#NUM!')
+        if (calculated && calculated.values.length > maxCalculatedCells - calculatedCellCount) {
+          throw new FormulaEvaluationAborted('COMPUTE_MEMORY_LIMIT', '公式引用派生数组超过当前计算内存预算')
+        }
         if (visitCell && calculated) {
           for (let row = range.startRow; row <= range.endRow; row++) for (let column = range.startCol; column <= range.endCol; column++) {
             visitCell(undefined, row, column, formulaArrayCell(source, row, column))

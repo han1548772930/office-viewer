@@ -35,7 +35,7 @@ window.styleFixture = {
   sheet: style => active().getActiveSheet().setDefaultStyle(style),
   clearFont: address => { const range = active().getActiveSheet().getRange(address); range.setFontFamily(null); range.setFontSize(null) },
   reopen: () => { const snapshot = active().save(); api.createWorkbook({ ...snapshot, id: 'style-reopened' }) },
-  appearance: (value, layout = 'classic') => { dark.value = value; variant.value = layout },
+  appearance: (value, layout = 'classic') => { dark.value = value; studio.toggleDarkMode(value); variant.value = layout },
   loadPublicAxes: () => { api.createWorkbook({ id: 'public-axis-fixture', name: '公开行列', calculationMode: 'manual', styles: { axis: { ff: 'Georgia', fs: 15 } },
     sheetOrder: ['data'], sheets: { data: { id: 'data', name: 'Data', rowCount: 80, columnCount: 12, defaultRowHeight: 32, defaultColumnWidth: 120,
       rowData: { 0: { h: 48, ia: 0, hd: 0, s: 'axis', custom: { keep: 'row' } }, 1: { h: 32, hd: 1 }, 2: { h: 36, ia: 0 } },

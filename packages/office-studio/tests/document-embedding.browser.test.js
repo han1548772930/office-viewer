@@ -339,7 +339,8 @@ test('Canvas completion events bubble from each viewport with a raster that can 
   const before = await paints()
   for (const owner of ['parent', 'child']) {
     assert.ok(before[owner].width > 0 && before[owner].height > 0)
-    assert.deepEqual(before[owner].pixel, [238, 241, 245, 255])
+    assert.ok(before[owner].background, 'Each Docs viewport must inherit the shared theme background')
+    assert.deepEqual(before[owner].pixel, before[owner].expectedPixel)
   }
   await page.evaluate(() => window.documentEmbeddingFixture.setZoom(1.25))
   await expect.poll(async () => (await paints()).parent.count).toBeGreaterThan(before.parent.count)

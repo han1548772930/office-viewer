@@ -1,6 +1,10 @@
 import './style.css'
 export { OfficeFontListKey, type OfficeFontList } from './platform/ribbon/ribbon-fonts'
-export { WORKBENCH_CONTROL_THEME } from './platform/workbench-theme'
+export { WORKBENCH_CONTROL_THEME, workbenchAntTheme } from './platform/workbench-theme'
+export { WorkbenchThemeService } from './platform/workbench-theme-service'
+export { WorkbenchThemeKey, workbenchThemeColorTokens, useWorkbenchThemeColorTokens } from './platform/workbench-theme-colors'
+export { defaultWorkbenchTheme, normalizeWorkbenchTheme, workbenchThemeAccent, workbenchThemeForAccent } from './platform/workbench-theme-model'
+export type { WorkbenchTheme, WorkbenchThemePalette, WorkbenchThemePaletteName } from './platform/workbench-theme-model'
 
 export { ChartThemeRegistry, type IEchartTheme, type IEchartThemeContent, type IEchartThemeAxisConfig } from './features/charts/chart-theme-registry'
 export { OfficeConversionError, OfficeConversionService, officeConversionFor } from './api/office-conversion'
@@ -656,9 +660,10 @@ export { createSparklineGroupPatches, createSparklineSpec, createSparklinePlacem
 export type { SparklineGroupRequest, SparklineSettingsInput, ResolvedSparklineSettings, SparklinePointName, SparklineTheme,
   SparklineExtremumMode, SparklinePlacementRequest, SparklineGroupInfo, SparklineMutationRequest, SparklineMutationPlan,
   SparklineMutationOptions } from './features/sparkline/sparkline-model.ts'
-export { SET_SPARKLINES_COMMAND, normalizeSparklinePatches, assertSparklineReadPermission, assertSparklineMutationPermission,
+export { SET_SPARKLINES_COMMAND, SET_SPARKLINES_ASYNC_COMMAND, normalizeSparklinePatches, assertSparklineReadPermission, assertSparklineMutationPermission,
   applySparklinePatches } from './features/sparkline/sparkline-command.ts'
 export type { SparklineMutationContext, SparklineCommandParams } from './features/sparkline/sparkline-command.ts'
+export type { SparklineAsyncMutationContext, SparklineAsyncCommandParams } from './api/sparkline-async-commands.ts'
 export { FSparkline, FSparklineGroup } from './api/sparklines.ts'
 export { SparklineTypeEnum, SparklineThemeTypeEnum, SpacialShowAsEnum, SparklineExtremumTypeEnum,
   sparklineTypeFromPublic, sparklineConfigFromPublic, sparklineConfigToPublic } from './features/sparkline/sparkline-api-types.ts'
@@ -674,6 +679,9 @@ export type { SparklineResource, SparklineResourceGroup } from './features/spark
 export { createSparklineSourceChangeDetector } from './features/sparkline/sparkline-source-changes.ts'
 export { createSparklineCommands, parseSparklineRange, readSparklineValues, readSparklineSamples, sparklineCommandsForCell } from './features/sparkline/sparkline-render.ts'
 export type { SparklineRenderContext, SparklineExtrema, SparklineSample } from './features/sparkline/sparkline-render.ts'
+export { SparklineSamplesService, sparklineSourceWorkload, shouldPrepareSparklineSamples } from './features/sparkline/sparkline-samples-service.ts'
+export type { SparklineWorkbookContext, SparklineExternalWorkbook, SparklinePreparedSamples, SparklinePreparedBatch,
+  SparklineSamplesPreparationOptions } from './features/sparkline/sparkline-compute-types.ts'
 export { parseSparklineReference, parseSparklineRangeList, sparklineCellAddress, sparklineRangeString,
   sparklineSheetQualifier, shiftSparklineReference } from './features/sparkline/sparkline-reference.ts'
 export type { SparklineAddress, SparklineReference } from './features/sparkline/sparkline-reference.ts'

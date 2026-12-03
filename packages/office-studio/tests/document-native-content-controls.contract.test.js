@@ -3,13 +3,14 @@ import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 
 // Deferred DOC-11/DOC-22 import contracts. These drafts have not been run.
-let server, model, projection, native, normalizer, commands, selectionModel
+let server, model, projection, native, normalizer, commands, selectionModel, propertyValidator
 beforeAll(async () => {
   server = await createServer({ cacheDir: 'node_modules/.vite/native-controls-contract', optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  ;[model, projection, native, normalizer, commands, selectionModel] = await Promise.all([
+  ;[model, projection, native, normalizer, commands, selectionModel, propertyValidator] = await Promise.all([
     'domain/model', 'parser/documentTextProjection', 'parser/documentContentControls', 'parser/documentNormalizer',
     'features/document/commands/document-commands', 'features/document/model/document-model',
+    'features/document/services/content-control-properties',
   ].map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
 })
 afterAll(async () => { await server?.close() })
@@ -57,6 +58,26 @@ test('native controls and comments after two formulas use the same projected par
   const anchor = result.comments['docx-comment-7'].anchor[0]
   assert.deepEqual([anchor.startOffset, anchor.endOffset, anchor.text], [14, 19, ' tail'])
   assert.deepEqual(input, original)
+})
+
+test('bound native header controls hydrate boundary ranks without allowing property commands to edit them', () => {
+  const paragraph = source('bound-p', 'Bound heading')
+  const table = { id: 'bound-table', type: 'table', details: { rowCount: 1, columnCount: 1 },
+    children: [{ id: 'bound-cell', type: 'table_cell', details: { rowIndex: 0, columnIndex: 0, rowSpan: 1, columnSpan: 1 }, children: [paragraph] }] }
+  const control = dto('bound-control', { type: 'text', placement: 'cell', value: 'stale author cache',
+    startNoteReferenceCount: 3, endNoteReferenceCount: 3,
+    dataBinding: { xpath: '/data/heading', storeItemID: '{11111111-2222-3333-4444-555555555555}' } },
+  { textRanges: [{ blockId: paragraph.id, startOffset: 0, endOffset: 13, startNoteReferenceCount: 0, endNoteReferenceCount: 0 }] })
+  const input = envelope([table], [control]), original = copy(input), result = normalizer.normalizeDocument(input)
+  assert.equal(result.metadata.nativeContentControlSource.hydratedCount, 1)
+  const actual = result.contentControls[0]
+  assert.equal(actual.value, 'Bound heading')
+  assert.deepEqual([actual.startNoteReferenceCount, actual.endNoteReferenceCount], [0, 0])
+  assert.deepEqual(actual.dataBinding, { ...control.properties.dataBinding, cachedResult: 'Bound heading', dirty: false })
+  assert.deepEqual(input, original)
+  for (const key of ['startNoteReferenceCount', 'endNoteReferenceCount']) {
+    assert.throws(() => propertyValidator.validateContentControlPropertyPatch({ [key]: 1 }, actual), /不能通过属性命令/)
+  }
 })
 
 test('cross-paragraph field ends are projected independently and retained source collections stay literal', () => {

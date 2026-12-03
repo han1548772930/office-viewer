@@ -121,10 +121,20 @@ function selectRange(id, start, end, host) {
 }
 window.documentImageFixture = {
   ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
-  diagnose: () => { const state = workbench.value.$.setupState; return copy({ selected: state.selectedImageIds, open: state.imagePanelOpen, localId: state.model.id,
-    selection: state.selection, host: state.editingHost, notices }) },
-  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
-  png, byteLength, noteId, notices, select, selectRange, dark: value => dark.value = value,
+  diagnose: () => {
+    const state = workbench.value?.$.setupState, canvas = workbench.value?.$refs.canvasRef?.$, core = canvas?.setupState
+    const viewport = document.querySelector('.document-scroll'), publication = state?.tocLayoutPublication
+    return copy({ selected: state?.selectedImageIds, open: state?.imagePanelOpen, localId: state?.model?.id,
+      selection: state?.selection, host: state?.editingHost, notices,
+      viewport: { width: viewport?.clientWidth, height: viewport?.clientHeight },
+      publication: publication && { complete: publication.complete, pending: publication.pending, generation: publication.layoutGeneration,
+        sourceMatches: publication.source === state.model, lines: publication.layout?.lines?.length },
+      canvas: core && { error: core.error, active: core.active, disposed: core.disposed,
+        fontsReady: core.fontsReady, fontStatus: core.fontSet?.status, fontVersion: core.fontVersion, generation: core.layoutGeneration,
+        sourceMatches: core.layoutSource === core.displayModel, propMatches: canvas.props.model === state.model,
+        layoutLines: core.sourceLayout?.lines?.length, displayLines: core.layout?.lines?.length } })
+  },
+  png, byteLength, noteId, notices, select, selectRange, dark: value => { dark.value = value; studio?.toggleDarkMode(value) },
   // Public drawing snapshots write effective defaults explicitly; compare their
   // author-visible meaning on both sides of a public save/reopen.
   images: host => copy(documentImageEntries(host ? documentModelForBlockHost(root(), host) : root()).map((entry, index) => ({ imageId: entry.imageId,
@@ -167,7 +177,7 @@ window.documentImageFixture = {
   deactivate: async () => { active.value = false; await nextTick() }, reactivate: async () => { active.value = true; await nextTick() },
   saveAndReopen: () => {
     const saved = api.value.save(); studio.dispose(); studio = new OfficeStudio({ document: copy(saved), currentUserId: 'editor' })
-    studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); sync(); return copy(saved)
+    studio.toggleDarkMode(dark.value); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); sync(); return copy(saved)
   },
   point: (id = 'image', corner, host) => {
     const viewport = document.querySelector('.document-scroll'), bounds = viewport.getBoundingClientRect()

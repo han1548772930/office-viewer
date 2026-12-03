@@ -2,7 +2,7 @@ import type { OfficeStudio } from './office-studio'
 import type { DocumentModel, WorkbookModel } from '../domain/model'
 import type { UniverDocumentData } from './document-snapshot-types'
 import type { UniverWorkbookData } from '../features/sheet-images/sheet-image-public'
-import { documentFromInput, workbookFromInput, type WorkbookInput } from './model-utils'
+import { documentFromInput, workbookFromInput, type DocumentInput, type WorkbookInput } from './model-utils'
 import { documentToPublicSnapshot } from './document-output'
 import { workbookToPublicSnapshot } from './workbook-snapshot'
 import { prepareDocumentSnapshotInput } from '../features/document/services/document-snapshot-preparation'
@@ -22,7 +22,8 @@ import { prepareOfficeOleModel } from '../features/attachments/office-ole-io'
 import { officeOleServerIo } from '../features/attachments/office-ole-online'
 
 export class OfficeConversionError extends Error {
-  constructor(readonly code: string, message: string, options?: ErrorOptions) { super(message, options); this.name = 'OfficeConversionError' }
+  readonly code: string
+  constructor(code: string, message: string, options?: ErrorOptions) { super(message, options); this.code = code; this.name = 'OfficeConversionError' }
 }
 interface ConversionTask { signal: AbortSignal; deadline: number; current(): void; remaining(): number }
 const conversions = new WeakMap<OfficeStudio, OfficeConversionService>()
@@ -77,7 +78,9 @@ async function sourceFile(source: File | string, kind: 'workbook' | 'document', 
 export class OfficeConversionService {
   private readonly tasks = new Set<AbortController>()
   private readonly subscription: { dispose(): void }
-  constructor(private readonly studio: OfficeStudio) {
+  private readonly studio: OfficeStudio
+  constructor(studio: OfficeStudio) {
+    this.studio = studio
     this.subscription = studio.events.addEvent('LifeCycleChanged', event => { if (event.stage === 'disposed') this.dispose() })
   }
   private async run<T>(options: { signal?: AbortSignal; timeoutMs?: number }, operation: (task: ConversionTask) => Promise<T>, unitId?: string): Promise<T> {
@@ -191,7 +194,8 @@ export class OfficeConversionService {
         : format === 'csv' ? 'text/csv;charset=utf-8' : 'text/tab-separated-values;charset=utf-8'
     // File/Blob takes one immutable browser snapshot of the writer-owned bytes.
     if (!(outcome.bytes.buffer instanceof ArrayBuffer)) throw new OfficeConversionError('EXPORT_INVALID_BUFFER', '写出文件未取得独立缓冲区。')
-    return new File([outcome.bytes], name, { type })
+    const bytes = new Uint8Array(outcome.bytes.buffer, outcome.bytes.byteOffset, outcome.bytes.byteLength)
+    return new File([bytes], name, { type })
   }
   private async confirmedCapture(unitId: string, task: ConversionTask, attachmentSource: 'original' | 'online') {
     const read = () => this.studio.getWorkbookModel(unitId) ?? this.studio.getDocumentModel(unitId)
@@ -229,12 +233,12 @@ export class OfficeConversionService {
   async exportSheetBySnapshot(input: WorkbookInput, format: ExchangeFormat = 'xlsx', sheetId?: string, options: IExchangeOleExportOption = {}): Promise<File> {
     if (!['xlsx', 'csv', 'tsv', 'pdf'].includes(format)) throw new OfficeConversionError('EXPORT_FORMAT_UNSUPPORTED', '工作簿导出格式无效。')
     return this.run(options, async task => {
-      const prepared = await prepareWorkbookSheetImageInput(input, { signal: task.signal, current: () => { task.current(); return true } })
+      const prepared = await prepareWorkbookSheetImageInput({ ...input }, { signal: task.signal, current: () => { task.current(); return true } })
       task.current(); const model = workbookFromInput(prepared)
       return this.exportModel(model, format as 'xlsx' | 'csv' | 'tsv' | 'pdf', sheetId, options, task, () => !this.studio.isDisposed)
     })
   }
-  async exportDocBySnapshot(input: Partial<DocumentModel> & Record<string, unknown>, options: IExchangeOleExportOption = {}): Promise<File> {
+  async exportDocBySnapshot(input: DocumentInput, options: IExchangeOleExportOption = {}): Promise<File> {
     if (options.format !== undefined && !['docx', 'pdf'].includes(options.format)) throw new OfficeConversionError('EXPORT_FORMAT_UNSUPPORTED', '文档导出格式无效。')
     return this.run(options, async task => {
       const prepared = await prepareDocumentSnapshotInput(input, { signal: task.signal, current: () => { task.current(); return true } })
@@ -243,7 +247,7 @@ export class OfficeConversionService {
   }
   async transformWorkbookDataToSnapshotJson(input: WorkbookInput): Promise<ISnapshotBlockJson> {
     return this.run({}, async task => {
-      const prepared = await prepareWorkbookSheetImageInput(input, { signal: task.signal, current: () => { task.current(); return true } })
+      const prepared = await prepareWorkbookSheetImageInput({ ...input }, { signal: task.signal, current: () => { task.current(); return true } })
       task.current()
       const model = workbookFromInput(prepared), portable = await prepareOfficeOleModel(model, 'json',
         this.studio.oleOptions.attachmentIo ?? officeOleServerIo(this.studio, model.id!), undefined, task.signal)
@@ -256,7 +260,7 @@ export class OfficeConversionService {
       task.current(); workbookFromInput(prepared); return prepared
     })
   }
-  async transformDocumentDataToSnapshotJson(input: Partial<DocumentModel> & Record<string, unknown>): Promise<ISnapshotBlockJson> {
+  async transformDocumentDataToSnapshotJson(input: DocumentInput): Promise<ISnapshotBlockJson> {
     return this.run({}, async task => {
       const prepared = await prepareDocumentSnapshotInput(input, { signal: task.signal, current: () => { task.current(); return true } })
       task.current()

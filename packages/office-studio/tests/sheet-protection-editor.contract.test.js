@@ -135,5 +135,6 @@ test('standalone whole-sheet protection and removal share the same owner and no-
   assert.equal(h.history.length, 1)
   const next = h.capture(); assert.equal(next.execute('sheet.command.add-worksheet-protection', { rule: added }), false)
   assert.equal(h.history.length, 1); assert.equal(next.execute('sheet.command.delete-worksheet-protection', {}), true)
-  assert.equal(h.history.length, 2); assert.equal(h.view().sheets[0].worksheetProtection, undefined)
+  assert.equal(h.history.length, 2); assert.equal(h.view().sheets[0].worksheetProtection, null)
+  assert.equal(next.getModel().sheets[0].worksheetProtection, undefined)
 })

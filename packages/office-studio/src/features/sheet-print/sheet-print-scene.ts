@@ -13,12 +13,15 @@ import { sheetPrintHeaderFooterCommands } from './sheet-print-header-footer.ts'
 import { SheetPrintError } from './sheet-print-model.ts'
 import type { SheetPrintPage, SheetPrintPlan, SheetPrintTaskOptions } from './sheet-print-layout.ts'
 import { assertSheetPrintTask } from './sheet-print-layout.ts'
+import type { SparklinePreparedBatch, SparklineWorkbookContext } from '../sparkline/sparkline-compute-types.ts'
 
 export interface SheetPrintSceneResources {
   workbook: WorkbookModel; plan: SheetPrintPlan; now: Date; locale?: string
   imageSource(resource: SheetImageResource): CanvasImageSource | undefined
   canViewCell?(sheetId: string, row: number, column: number): boolean
-  canReadSource?(sheetId: string, range: import('../../domain/model.ts').CellRange): boolean
+  canReadSource?(sheetId: string, range: import('../../domain/model.ts').CellRange, unitId?: string): boolean
+  sparklineContext?: SparklineWorkbookContext
+  sparklineSamples?: ReadonlyMap<string, SparklinePreparedBatch>
   checkboxState?(sheetId: string, row: number, column: number): { checked: boolean } | undefined
   overlayCommands?: ReadonlyMap<string, readonly DrawCommand[]>
   watermark(page: SheetPrintPage): SheetWatermarkRasterTile | undefined
@@ -49,8 +52,12 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
         region: resources.locale, imageSource: resources.imageSource, imageCommands, drawingOrder, overlayCommands: resources.overlayCommands?.get(page.sheetId),
         canViewCell: resources.canViewCell ? (row, col) => resources.canViewCell!(page.sheetId, row, col) : undefined,
         checkboxStaticState: resources.checkboxState ? (row, col) => resources.checkboxState!(page.sheetId, row, col) : undefined,
-        sparklineContext: { sheets: resources.plan.sourceSheets, metadata: resources.workbook.metadata,
-          canReadSource: resources.canReadSource ? (source, range) => resources.canReadSource!(source.id, range) : undefined },
+        sparklineContext: { ...resources.sparklineContext, sheets: resources.plan.sourceSheets, metadata: resources.workbook.metadata,
+          tables: resources.workbook.tables, formulaWorkbook: resources.workbook,
+          preparedSamples: resources.sparklineSamples?.get(page.sheetId)?.samples,
+          preparedGroups: resources.sparklineSamples?.get(page.sheetId)?.groups, suppressUnprepared: resources.sparklineSamples !== undefined,
+          suppressUnpreparedHeavy: true,
+          canReadSource: resources.canReadSource ? (source, range, unitId) => resources.canReadSource!(source.id, range, unitId) : undefined },
       })
     for (const command of scene.commands) { const projected = project(command, from, fragment.rect); if (projected) commands.push(projected) }
     if (page.render.rowColumnHeadings) {

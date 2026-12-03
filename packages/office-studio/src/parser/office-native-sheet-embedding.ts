@@ -26,7 +26,7 @@ export function hydrateNativeSheetOfficeEmbeds(model: WorkbookModel,
       if (source.childEnvelope !== undefined) {
         try {
           const anchor = nativeOfficeEmbeddedAnchor(source, shape.id, normalize)
-          if (anchor) shape.metadata[OFFICE_EMBEDDED_SHEET_DRAWING] = anchor
+          if (anchor) (shape.metadata ??= {})[OFFICE_EMBEDDED_SHEET_DRAWING] = anchor
         } catch (error) {
           source.projectionDiagnostic = error instanceof Error ? error.message : String(error)
           ;(model.diagnostics ??= []).push({ code: 'OFFICE_NATIVE_EMBED_UNPROJECTED', severity: 'warning',

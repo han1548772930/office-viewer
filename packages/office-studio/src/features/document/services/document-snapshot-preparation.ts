@@ -1,4 +1,5 @@
 import type { DocumentModel } from '../../../domain/model'
+import type { DocumentInput } from '../../../api/model-utils'
 import { cloneModel } from '../../../domain/serialization'
 import type { DocumentSnapshotRequest } from '../../../parser/document-snapshot-contracts'
 import { isInternalDocumentSnapshot } from '../../../parser/document-snapshot-contracts'
@@ -10,7 +11,6 @@ import type { WasmTaskBudget, WasmTaskControl, WasmTaskMetrics } from '../../../
 import { documentEffectiveSectionSetup } from './document-settings'
 import { documentSectionIds } from './section-header-footer'
 
-type DocumentInput = Partial<DocumentModel> & Record<string, unknown>
 export interface DocumentSnapshotPreparationOptions {
   /** Independent previews must not replace the live document-opening worker. */
   owner?: object
@@ -27,15 +27,17 @@ export class DocumentSnapshotPreparationRequiredError extends Error {
 const record = (value: unknown): Record<string, unknown> => isWasmRecord(value) ? value : {}
 /** Only inspect typed flags and field presence here. XML is parsed in Rust. */
 export function documentSnapshotNeedsNativePreparation(input: DocumentInput): boolean {
-  const source = record(record(input.metadata).source), sections = source.sectionLayout
-  if (input.kind !== 'document' || !Array.isArray(input.blocks) || !Array.isArray(sections)) return false
-  const markers = input.blocks.filter(block => block.type === 'sectionBreak')
-  return sections.some((value, index) => {
-    const flags = record(record(value).geometry).unsupportedFeatures
+  const value = record(input)
+  if (value.kind !== 'document' || !Array.isArray(value.blocks) || value.body !== undefined || value.documentStyle !== undefined) return false
+  const source = record(record(value.metadata).source), sections = source.sectionLayout
+  if (!Array.isArray(sections)) return false
+  const markers = value.blocks.map(record).filter(block => block.type === 'sectionBreak')
+  return sections.some((section, index) => {
+    const flags = record(record(section).geometry).unsupportedFeatures
     if (flags !== undefined && !Array.isArray(flags)) throw new TypeError('原生分节来源标志须为数组。')
-    const setup = index === 0 ? input.sectionSetup : markers[index - 1]?.sectionBreak?.setup
+    const setup = record(index === 0 ? value.sectionSetup : record(markers[index - 1]?.sectionBreak).setup)
     return Array.isArray(flags) && flags.some(flag => flag === 'explicitSectionColumnWidths' || flag === 'implicitSectionColumnGap')
-      && !setup?.columnProperties && !setup?.columnSource
+      && !setup.columnProperties && !setup.columnSource
   })
 }
 

@@ -169,7 +169,9 @@ test('direct forms reuse effective full-panel controls, and their writes reach t
   assert.equal(chartPieAggregateStyle({ options: merged(pie, pieDraft, aggregate()) }, sources().series[0], 4, palette).color, '#abcdef')
   assert.equal(pieDraft.options.pie.aggregateStyle.fillPattern, null)
   const connectorControls = chartCanvasElementControls(connector(), pie)
-  assert.equal(connectorControls.length, 5); assert.equal(connectorControls[0].fallback, true)
+  assert.equal(connectorControls.length, 8); assert.equal(connectorControls[0].fallback, true)
+  assert.deepEqual(connectorControls.slice(5).map(control => control.key), ['pie.secondaryPlot.connector.fillPattern.preset',
+    'pie.secondaryPlot.connector.fillPattern.foregroundColor', 'pie.secondaryPlot.connector.fillPattern.backgroundColor'])
   connectorControls.find(control => control.key === 'pie.secondaryPlot.connector.width').write(pieDraft, 4)
   assert.equal(chartPieConnector({ options: merged(pie, pieDraft, connector()) }, '#123456').width, 4)
 })

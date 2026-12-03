@@ -4,6 +4,9 @@ import { protectionRangesConflict } from './sheet-protection-range-conflicts.ts'
 const MAX_ROW_INDEX = 1_048_575
 const MAX_COLUMN_INDEX = 16_383
 
+/** Domain sheets and partial view DTOs share the observable permission state. */
+export interface SheetWorksheetProtectionState { worksheetProtection?: SheetWorksheetProtectionRule | null }
+
 export function parseProtectionRange(value: string): CellRange {
   const columnRange = /^\$?([A-Z]{1,3}):\$?([A-Z]{1,3})$/i.exec(value.trim())
   if (columnRange) return validateProtectionRange({ startRow: 0, endRow: MAX_ROW_INDEX,
@@ -108,7 +111,7 @@ export function validateSheetRangeProtectionRule(rule: SheetRangeProtectionRule)
     ...(rule.metadata === undefined ? {} : { metadata: { ...rule.metadata } }) }
 }
 
-export function assertProtectionRangesAvailable(sheet: Pick<SpreadsheetSheet, 'rangeProtectionRules' | 'worksheetProtection'>,
+export function assertProtectionRangesAvailable(sheet: Pick<SpreadsheetSheet, 'rangeProtectionRules'> & SheetWorksheetProtectionState,
   ranges: readonly CellRange[], ruleId?: string): void {
   const proposed = normalizeProtectionRanges(ranges)
   const existingRule = ruleId ? sheet.rangeProtectionRules?.find(rule => rule.id === ruleId) : undefined
@@ -156,7 +159,7 @@ export function canEditProtectedRanges(
 }
 
 export function canEditWorksheetProtection(
-  sheet: Pick<SpreadsheetSheet, 'worksheetProtection'>,
+  sheet: SheetWorksheetProtectionState,
   userId: string,
 ): boolean {
   const rule = sheet.worksheetProtection
@@ -165,7 +168,7 @@ export function canEditWorksheetProtection(
 }
 
 export function canViewWorksheetProtection(
-  sheet: Pick<SpreadsheetSheet, 'worksheetProtection'>,
+  sheet: SheetWorksheetProtectionState,
   userId: string,
 ): boolean {
   const rule = sheet.worksheetProtection

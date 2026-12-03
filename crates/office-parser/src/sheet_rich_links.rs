@@ -10,6 +10,13 @@ use zip::ZipArchive;
 use crate::model::{CellPayload, RichTextRunPayload, SheetPayload};
 use crate::xlsx_parts;
 
+#[path = "sheet_font_marks.rs"]
+mod font_marks;
+
+pub(crate) fn restore_font_marks(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), String> {
+    font_marks::restore(bytes, sheets)
+}
+
 const MAX_WORKSHEET_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Default)]

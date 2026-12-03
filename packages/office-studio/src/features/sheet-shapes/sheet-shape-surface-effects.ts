@@ -14,7 +14,7 @@ function alignment(value: SheetShapeEffectAlignment = 'b'): [number, number] {
 }
 /** Alignment is the fixed point of the declared scale/skew, followed by the
  * polar displacement. Coordinates are local CSS pixels until rasterization. */
-export function sheetShapeEffectMatrix(width: number, height: number, effect: Pick<SheetShapeShadow, 'scaleX' | 'scaleY' | 'skewX' | 'skewY' | 'alignment' | 'distance' | 'rotateWithShape'> & { angle?: number; direction?: number }, rotation = 0): DrawingAffineMatrix {
+export function sheetShapeEffectMatrix(width: number, height: number, effect: Partial<Pick<SheetShapeShadow, 'scaleX' | 'scaleY' | 'skewX' | 'skewY' | 'alignment' | 'distance' | 'rotateWithShape'>> & { angle?: number; direction?: number }, rotation = 0): DrawingAffineMatrix {
   const [hx, hy] = alignment(effect.alignment), x = hx * width, y = hy * height, sx = effect.scaleX ?? 1, sy = effect.scaleY ?? 1,
     angle = (effect.angle ?? effect.direction ?? 0) * Math.PI / 180, a = sx, b = Math.tan((effect.skewY ?? 0) * Math.PI / 180) * sx,
     c = Math.tan((effect.skewX ?? 0) * Math.PI / 180) * sy, d = sy

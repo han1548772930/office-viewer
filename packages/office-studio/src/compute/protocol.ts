@@ -13,6 +13,8 @@ import type { FormulaBatchTask, FormulaBatchOutput } from './formula-batch-proto
 import type { SheetRangeTask, SheetRangeOutput } from './sheet-range-protocol.ts'
 import type { PivotReportTask, PivotReportOutput } from './pivot-protocol.ts'
 import type { DrawingMLEffectTask, DrawingMLEffectOutput } from './drawingml-effect-protocol'
+import type { SparklineSamplesTask, SparklineSamplesOutput } from './sparkline-samples-protocol'
+export type { SparklineSamplesTask, SparklineSamplesOutput, SparklineSamplesParams } from './sparkline-samples-protocol'
 export type { PivotReportTask, PivotReportOutput, PivotReportParams } from './pivot-protocol.ts'
 export type { SheetRangeTask, SheetRangeOutput, SheetRangeRequest } from './sheet-range-protocol.ts'
 export type { DocumentBidiOutput, DocumentBidiParams, DocumentBidiTask } from './document-bidi-protocol.ts'
@@ -50,7 +52,7 @@ export interface FilterTask extends NumericColumn {
   kind: 'filter'; rowCount: number; operators: Uint8Array
   lower: Float64Array; upper: Float64Array; match: 'all' | 'any'
 }
-export type ComputeTask = AggregateTask | SortTask | FilterTask | ChartStatisticsTask | SlicerMembersTask | CheckboxCellsTask | ValidationListQueryTask | FormulaNumericTask | FormulaRecalculationTask | FormulaBatchTask | DocumentBidiTask | DocumentShapingTask | SheetRangeTask | PivotReportTask | DrawingMLEffectTask
+export type ComputeTask = AggregateTask | SortTask | FilterTask | ChartStatisticsTask | SlicerMembersTask | SparklineSamplesTask | CheckboxCellsTask | ValidationListQueryTask | FormulaNumericTask | FormulaRecalculationTask | FormulaBatchTask | DocumentBidiTask | DocumentShapingTask | SheetRangeTask | PivotReportTask | DrawingMLEffectTask
 export type ComputeErrorCode =
   | 'COMPUTE_INVALID_INPUT' | 'COMPUTE_MEMORY_LIMIT' | 'COMPUTE_UNSUPPORTED_TYPE'
   | 'COMPUTE_WASM_LOAD_FAILED' | 'COMPUTE_WASM_API_MISSING' | 'COMPUTE_PROTOCOL_MISMATCH'
@@ -81,7 +83,7 @@ export interface NumericStatistics {
 }
 export interface AggregateOutput { kind: 'aggregate'; statistics: NumericStatistics }
 export interface IndexOutput { kind: 'sort' | 'filter'; indices: Uint32Array }
-export type ComputeOutput = AggregateOutput | IndexOutput | ChartStatisticsOutput | SlicerMembersOutput | CheckboxCellsOutput | ValidationListQueryOutput | FormulaNumericOutput | FormulaRecalculationOutput | FormulaBatchOutput | DocumentBidiOutput | DocumentShapingOutput | SheetRangeOutput | PivotReportOutput | DrawingMLEffectOutput
+export type ComputeOutput = AggregateOutput | IndexOutput | ChartStatisticsOutput | SlicerMembersOutput | SparklineSamplesOutput | CheckboxCellsOutput | ValidationListQueryOutput | FormulaNumericOutput | FormulaRecalculationOutput | FormulaBatchOutput | DocumentBidiOutput | DocumentShapingOutput | SheetRangeOutput | PivotReportOutput | DrawingMLEffectOutput
 export interface ComputeMetrics {
   elapsedMs: number; inputBytes: number; estimatedPeakBytes: number
   boundary: BoundaryCopyStats; transport: WorkerTransportStats

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { Alert, Button, FormItem, Select } from 'antdv-next'
 import type { ChartColor } from '../../../domain/model'
 import type { ChartConfig } from '../chart-engine'
@@ -12,6 +12,7 @@ import ChartOptionFields from './ChartOptionFields.vue'
 
 const props = defineProps<{ config: ChartConfig; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:config': [value: ChartConfig] }>()
+const fieldId = `chart-treemap-${useId()}`
 const error = ref('')
 const parentControls = chartTreemapParentControls(), leafControls = chartTreemapLeafControls()
 const leaf = computed(() => resolveChartTreemapLabel(props.config))
@@ -37,7 +38,7 @@ function reset(target: 'label' | 'all'): void { edit(config => clearChartTreemap
     <ChartOptionFields :config="config" :controls="parentControls" :disabled="disabled" @update:config="emit('update:config', $event)" />
     <ChartOptionFields :config="config" :controls="leafControls" :disabled="disabled" @update:config="emit('update:config', $event)" />
     <template v-if="leaf.visible">
-      <FormItem label="叶级标签背景类型"><Select :value="backgroundMode" :options="backgroundModes" aria-label="叶级标签背景类型" :disabled="disabled" @update:value="backgroundType" /></FormItem>
+      <FormItem label="叶级标签背景类型" :html-for="`${fieldId}-background`"><Select :id="`${fieldId}-background`" :value="backgroundMode" :options="backgroundModes" aria-label="叶级标签背景类型" :disabled="disabled" @update:value="backgroundType" /></FormItem>
       <FormItem v-if="backgroundMode === 'color'" label="叶级标签背景"><ChartColorInput :value="colorBackground" label="叶级标签背景" :gradient-allowed="true" :disabled="disabled" @update:value="background" /></FormItem>
       <ChartOptionFields v-else :config="config" :controls="patternControls" :disabled="disabled" @update:config="emit('update:config', $event)" />
     </template>

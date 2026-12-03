@@ -7,6 +7,15 @@
 - [COMMON-01 Sheets 宿主初始化顺序](#common-01-sheet-host-initialization-2026-11-28)
 - [Sheets 右键菜单接入功能搜索](#common-02-sheet-context-feature-search)
 - [2026-12-02：统一 Ant 主题与公式栏边框](#workbench-ant-theme-2026-12-02)
+- [2026-12-03：完整主题和独立宿主](#workbench-full-theme-2026-12-03)
+
+<a id="workbench-full-theme-2026-12-03"></a>
+
+## 2026-12-03：完整主题和独立宿主
+
+复用固定版 `packages/themes/src/default.ts`、`packages/core/src/services/theme/theme.service.ts` 与 `packages/core/src/facade/f-univer.ts:389–431` 的公开契约，补齐 `getCurrentTheme/setTheme/isDarkMode/toggleDarkMode`、全部 palette、gray 角色、loop-color 和 highlight。主题由 Studio 的 Pinia/service 持有，返回值复制、内部 palette 冻结；应用设置持久化完整主题。Sheets 与 Docs 内部 ConfigProvider 接实际服务配置，工作台自身在 provider 外读取服务的 `theme.getDesignToken`；documentApi-only Docs 宿主也读取同一服务。
+
+图表、Docs chart owner 和纯 Canvas 交互色消费真实主题 token；作者的图表 token、单元格颜色与文档样式不被改写。主题切换取消旧 chart render owner，默认主题引用稳定。完整自定义 palette 的弹层、焦点、两产品和重载场景已写入浏览器草稿；主题/Canvas/Facade 契约草稿未运行。复杂 CSS 颜色表达式、独立挂载、真实 Windows IME 和双渲染后端均待统一验收。
 
 <a id="workbench-ant-theme-2026-12-02"></a>
 

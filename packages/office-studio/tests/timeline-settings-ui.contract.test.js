@@ -6,6 +6,7 @@ import { effectScope, nextTick, shallowReactive } from 'vue'
 import { timelineSettingsUiWorkbook, timelineUiIds as ids } from './fixtures/timeline-settings-ui-fixture.js'
 import { timelineFirst, timelineReportTotals } from './fixtures/timeline-filter-fixture.js'
 import { createSlicerMemberTestClient } from './fixtures/slicer-member-compute-fixture.js'
+import { preparePivotFixtureReports } from './fixtures/prepare-pivot-fixture.js'
 
 // Deferred real Facade/model/command/history/controller contracts. No checks have run.
 let server, api, settings, dates, panel, hooks
@@ -28,6 +29,8 @@ function setup(options = {}) {
   const computeClient = createSlicerMemberTestClient()
   const studio = new api.OfficeStudio({ workbook: options.model ?? timelineSettingsUiWorkbook(options), currentUserId: 'local-user', slicerOptions: { computeClient } })
   const book = api.FOffice.newAPI(studio).getActiveWorkbook(), target = { workbookId: book.getId(), sheetId: ids.host }, commands = []
+  // Admission discards untrusted report caches; these invariance cases use a warm live report.
+  preparePivotFixtureReports(studio.getWorkbookModel(book.getId()))
   studio.events.addEvent('CommandExecuted', event => commands.push(event))
   const model = () => studio.getWorkbookModel(book.getId()), control = (id = ids.primary) => book.getTimeline(id)
   const state = () => json(book.save()), history = () => studio.editor.history.units[book.getId()]?.undo.length ?? 0
@@ -48,18 +51,20 @@ const conditionDraft = (operator, first, second, useWholeDay) => ({ mode: 'condi
 const clearDraft = () => ({ mode: 'none', range: {}, condition: { operator: 'equal' } })
 const result = promise => promise.then(value => value, () => false)
 function gate(f, kind) {
-  const method = { settings: 'updateSettings', presentation: 'updatePresentation', range: 'setDateRange', bounds: 'getDateBounds' }[kind]
-  const pending = [], original = method ? api.FSheetTimeline.prototype[method] : f.studio.executeCommand
-  if (method) api.FSheetTimeline.prototype[method] = async function(...args) {
+  const method = kind === 'bounds' ? 'getCanvasSourceMetadata' : undefined
+  const commandId = { settings: 'sheet.command.update-timeline-settings', presentation: 'sheet.command.update-slicer-presentation',
+    range: 'sheet.command.set-timeline-date-range', clear: 'sheet.command.set-timeline-date-range', condition: 'sheet.command.set-timeline-date-condition' }[kind]
+  const pending = [], original = method ? api.FSheetSlicer.prototype[method] : f.studio.executeCommand
+  if (method) api.FSheetSlicer.prototype[method] = async function(...args) {
     await new Promise(resolve => pending.push(resolve)); return original.apply(this, args)
   }
   else f.studio.executeCommand = async function(id, params) {
-    if (id === (kind === 'condition' ? 'sheet.command.set-timeline-date-condition' : 'sheet.command.set-timeline-date-range')) await new Promise(resolve => pending.push(resolve))
+    if (id === commandId) await new Promise(resolve => pending.push(resolve))
     return original.call(this, id, params)
   }
   return { pending, execute: (id, params) => original.call(f.studio, id, params),
     release(index = 0) { pending.splice(index, 1)[0]?.() },
-    restore() { if (method) api.FSheetTimeline.prototype[method] = original; else f.studio.executeCommand = original; pending.splice(0).forEach(resolve => resolve()) } }
+    restore() { if (method) api.FSheetSlicer.prototype[method] = original; else f.studio.executeCommand = original; pending.splice(0).forEach(resolve => resolve()) } }
 }
 function controller(f, id = ids.primary) {
   const calls = [], scope = effectScope(), options = shallowReactive({ studio: f.studio, ...f.target, timelineId: id, open: true,
@@ -407,7 +412,7 @@ test.each(['range', 'condition'])('stale %s composition retains local input, blo
     c.controls.compositionStart(); await changeOwner(f, 'source'); const session = c.controls.readSession.value
     if (kind === 'range') c.controls.setRange({ startDate: first + .6 }); else c.controls.setCondition({ first: first + .6 })
     c.controls.read(); assert.equal(c.controls.readSession.value, session); assert.equal(await c.controls.apply(), false)
-    c.controls.compositionEnd(); assert.equal(c.controls.stale.value, true)
+    c.controls.compositionEnd(); await nextTick(); assert.equal(c.controls.stale.value, true)
     assert.equal(kind === 'range' ? c.controls.draft.value.range.startDate : c.controls.draft.value.condition.first, first + .6)
     assert.equal(c.calls.filter(call => call[0] === 'changed').length, 0)
     c.controls.read(); await settle(); assert.equal(c.controls.stale.value, false); assert.equal(c.controls.draft.value.mode, 'none')

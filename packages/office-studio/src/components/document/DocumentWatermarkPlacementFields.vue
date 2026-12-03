@@ -25,6 +25,10 @@ const sources = computed(() => {
 })
 const needsSource = computed(() => placement.value && [placement.value.horizontal.relativeTo, placement.value.vertical.relativeTo]
   .some(value => ['column', 'character', 'paragraph', 'line'].includes(value)))
+const sourceLength = computed(() => {
+  const blockId = placement.value?.source?.blockId
+  return sources.value.find(source => source.blockId === blockId)?.length ?? 0
+})
 function enabled(value: unknown) {
   if (props.disabled || value !== true || placement.value) return
   const watermark = props.rule.watermark, profile = watermark.type === 'image' ? watermark.config.image! : watermark.type === 'text' ? watermark.config.text! : watermark.config.userInfo!
@@ -79,7 +83,7 @@ function flag(name: 'mirrorMargins' | 'gutterAtTop' | 'bidi', value: unknown) { 
     </div>
     <template v-if="needsSource">
       <FormItem label="页眉来源段落"><Select :value="placement.source?.blockId" :options="sources.map(source => ({ value: source.blockId, label: source.label }))" :disabled="disabled" @update:value="source" /></FormItem>
-      <FormItem label="来源字符偏移"><InputNumber :value="placement.source?.offset ?? 0" :min="0" :max="sources.find(source => source.blockId === placement.source?.blockId)?.length ?? 0" :precision="0" :disabled="disabled" @update:value="offset" /></FormItem>
+      <FormItem label="来源字符偏移"><InputNumber :value="placement.source?.offset ?? 0" :min="0" :max="sourceLength" :precision="0" :disabled="disabled" @update:value="offset" /></FormItem>
     </template>
     <div class="watermark-position-grid">
       <FormItem label="装订线"><InputNumber :value="placement.gutter" :min="0" :max="100000" :disabled="disabled" @update:value="numeric('gutter', $event)" /></FormItem>

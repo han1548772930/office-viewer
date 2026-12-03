@@ -1,5 +1,4 @@
 import type { OfficeStudio } from './office-studio.ts'
-import { cloneModel } from '../domain/serialization.ts'
 import { clonePivotCommandInput } from './pivot-command-runtime.ts'
 import type { WorkbookModel, PivotTableModel } from '../domain/model.ts'
 import { planWorksheetInsert } from '../features/sheet-workbench/sheet-worksheet-lifecycle.ts'

@@ -270,8 +270,9 @@ function drawCartesian(commands: DrawCommand[], data: ChartData, chart: ChartRen
         const first = commands.length
         const pointStyle = chartPointStyle(style, point.categoryIndex, chart.type), color = chartColorOpacity(pointStyle.color ?? series.color, pointStyle.fillOpacity ?? 1)
         const center = horizontal ? point.y : point.x, offset = center - groupWidth / 2 + groupIndex * barWidth * (1 - overlap)
-        const rect = horizontal ? { x: Math.min(point.x, point.baseX!), y: offset, width: Math.abs(point.x - point.baseX!), height: Math.max(1, barWidth - 1) }
-          : { x: offset, y: Math.min(point.y, point.baseY!), width: Math.max(1, barWidth - 1), height: Math.abs(point.y - point.baseY!) }
+        const thickness = Math.max(1, barWidth - (chart.type === 'histogram' ? 0 : 1))
+        const rect = horizontal ? { x: Math.min(point.x, point.baseX!), y: offset, width: Math.abs(point.x - point.baseX!), height: thickness }
+          : { x: offset, y: Math.min(point.y, point.baseY!), width: thickness, height: Math.abs(point.y - point.baseY!) }
         const gradient = createChartMarkGradient(chart, { ...pointStyle, color: pointStyle.color ?? series.color }, horizontal ? 'bar' : 'column', { negative: point.value < 0, reverse: axis.reverse })
         const border = chart.type === 'pareto' ? chartFilledMarkBorder(pointStyle.color ?? series.color, pointStyle.border) : pointStyle.border
         chartRect(commands, rect, color, border, plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1), gradient)

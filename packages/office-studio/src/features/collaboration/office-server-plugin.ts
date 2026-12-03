@@ -6,7 +6,7 @@ import { OfficeServerClient, type OfficeServerClientOptions } from './office-ser
 import { IndexedDbSyncJournal, type SyncJournal } from './sync-journal'
 import { SyncUnitSession, type SyncConnectionState } from './sync-unit-session'
 import { OfficeServerError, syncIdentity, syncRecord, type OfficeServerGrant, type OfficeServerPolicy, type SyncRecord, type SyncValue, type SyncSnapshot } from './office-server-protocol'
-import { canonicalSyncContent } from './sync-content-model'
+import { canonicalSyncContent, synchronizedModelInput } from './sync-content-model'
 import { applySyncMutations, mergeSyncHistory } from './sync-mutations'
 import { useOfficeServerStore } from './office-server-store'
 import { OfficePresenceSession } from './office-presence-session'
@@ -331,7 +331,7 @@ export class OfficeServerPlugin implements Disposable {
     }
     this.current()
     if (this.studio.getWorkbookModel(unitId) || this.studio.getDocumentModel(unitId)) return this.connect(unitId, options)
-    const model = snapshot.model
+    const model = synchronizedModelInput(snapshot.model)
     if (model.kind === 'workbook') await this.studio.createWorkbookAsync(model)
     else await this.studio.createDocumentAsync(model)
     return this.connect(unitId, options)

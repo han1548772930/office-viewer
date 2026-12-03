@@ -96,9 +96,14 @@ test('close-marker outlines retain independent color, opacity and width, and poi
     candlestick: { highLowLine: { visible: false }, closeMarker: { point: { color: 'orange', shape: 'rect', size: 8,
       border: { color: 'navy', width: 3, opacity: 0.5, dashType: 'dashed' } } } } })
   const before = structuredClone(chart), commands = draw(data, chart)
-  const markers = commands.filter(command => command.kind === 'rect')
-  assert.equal(markers.length, 4)
-  assert.ok(markers.every(command => command.stroke === 'rgba(0, 0, 128, 0.5)' && command.strokeWidth === 3))
+  const markers = commands.filter(command => command.kind === 'polygon' && command.fill === 'orange')
+  assert.equal(markers.length, 8)
+  const area = markers.reduce((sum, { points: [a, b, c] }) => sum
+    + Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2, 0)
+  assert.equal(area, 4 * 8 * 8)
+  const outlines = commands.filter(command => command.kind === 'line')
+  assert.ok(outlines.length >= 16)
+  assert.ok(outlines.every(command => command.color === 'rgba(0, 0, 128, 0.5)' && command.width === 3))
   assert.deepEqual(chart, before)
   chart.options.candlestick.closeMarker.point.visible = false
   assert.equal(draw(data, chart).length, 0)

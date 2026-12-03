@@ -129,9 +129,11 @@ test('content clear and view replacement invalidate author body, original HTML a
 test('prepared HTML preserves two inline images, text styles and original sources while removing srcset', async () => {
   const input = `<table><tr><td><b>A</b><img src="${sheetImagePng}" width="24" height="16" srcset="https://example.test/unprepared.png 2x">BC<img src="${sheetImagePng}" style="width:30px;height:18px">D</td></tr></table>`, progress = []
   const prepared = await prepareSheetClipboardHtmlImages(input, { progress: (done, total) => progress.push([done, total]) })
-  assert.deepEqual(progress, [[1, 2], [2, 2]]); assert.ok(!/\ssrcset=/.test(prepared))
+  assert.deepEqual(progress, [[1, 2], [2, 2]])
+  const preparedDocument = new DOMParser().parseFromString(prepared, 'text/html')
+  assert.ok([...preparedDocument.querySelectorAll('img')].every(image => !image.hasAttribute('srcset')))
   const clipboard = parseSheetClipboardHtml(prepared), cell = clipboard.cells['0:0'], content = sheetCellBodyContent(cell)
-  assert.equal(content.text, 'ABCD'); assert.equal(content.images.length, 2); assert.equal(cell.richText[0].font.bold, true)
+  assert.equal(content.text, 'ABCD'); assert.equal(content.images.length, 2); assert.equal(cell.richText[0].bold, true)
   assert.deepEqual(content.atoms.filter(atom => atom.kind === 'image').map(atom => [atom.width, atom.height]), [[24, 16], [30, 18]])
   assert.ok(cell.metadata.clipboardHtmlOriginal.includes('srcset'))
   assert.ok(content.images.every(image => image.metadata.clipboardHtmlImage.originalSource === sheetImagePng))

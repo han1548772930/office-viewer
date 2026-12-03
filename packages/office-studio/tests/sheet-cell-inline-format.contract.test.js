@@ -10,6 +10,7 @@ import { SheetCellInputEditRecorder } from '../src/features/sheet-workbench/shee
 import { planSheetCellInlineFontFormat, planSheetCellInlineStyle } from '../src/features/sheet-workbench/sheet-cell-inline-format-command.ts'
 import { planSheetCellInput } from '../src/features/sheet-workbench/sheet-cell-input-command.ts'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
+import { sheetCellRichTextFromPublicBody } from '../src/features/sheet-images/sheet-cell-body-style.ts'
 import { createServer } from 'vite'
 
 describe('cell inline format', () => {
@@ -423,7 +424,11 @@ describe('cell inline format api', () => {
       const before = structuredClone(first.getRange(key).getCellData())
       assert.equal(first.getRange(key).setRichTextStyle(0, 1, { underline: true }).changed, true)
       const cell = first.getRange(key).getCellData()
-      assert.deepEqual({ ...cell, richText: before.richText }, { ...before, richText: before.richText })
+      const { richText, p, ...unchanged } = cell, { richText: priorRuns, p: priorBody, ...priorUnchanged } = before
+      assert.deepEqual(unchanged, priorUnchanged)
+      const publicRuns = sheetCellRichTextFromPublicBody(p)
+      assert.equal(publicRuns.map(run => run.text).join(''), before.value)
+      assert.equal(publicRuns[0].font.underline, true)
       assert.equal(cell.richText.map(run => run.text).join(''), before.value)
     }
     assert.equal(history(studio).undo, 2)
@@ -479,10 +484,12 @@ describe('cell inline format api', () => {
       () => first.getRange('E1').setRichTextStyle(0, 1, { bold: true }), () => first.getRange('F1').setRichTextStyle(2, 3, { bold: true }),
       () => first.getRange('A1').setRichTextStyle(0, 1, { size: NaN }), () => first.getRange('A1').setRichTextStyle(0, 1, { fill: '#ff0000' })]) assert.throws(run)
     assert.deepEqual(studio.getWorkbookModel(book.getId()), before); assert.deepEqual(history(studio), depth)
+    Object.defineProperty(studio, 'currentUserId', { value: 'remote', configurable: true })
     studio.commitWorkbook(book.getId(), 'protection fixture', model => {
       model.sheets[0].rangeProtectionRules = [{ id: 'locked', permissionId: 'locked', ownerUserId: 'remote', allowedUserIds: [],
         editState: 'onlyMe', viewState: 'othersCanView', description: '', ranges: [{ startRow: 0, endRow: 0, startCol: 0, endCol: 0 }] }]
     })
+    Object.defineProperty(studio, 'currentUserId', { value: 'local-user', configurable: true })
     const locked = history(studio)
     assert.throws(() => first.getRange('A1').setRichTextStyle(0, 1, { bold: true }), /权限/u); assert.deepEqual(history(studio), locked)
   })

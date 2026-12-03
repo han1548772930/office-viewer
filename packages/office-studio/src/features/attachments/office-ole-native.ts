@@ -1,8 +1,9 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { cloneModel } from '../../domain/serialization'
+import { canonicalDocumentCustomXmlPartName } from '../../domain/document-custom-xml'
 import { OFFICE_NATIVE_EMBED_SOURCE_KEY, OFFICE_OLE_DRAWING, OFFICE_OLE_MAX_BYTES, OfficeOleError,
   normalizeOfficeOleFile, oleRecord, readOfficeOleOccurrence, type OfficeOleFile, type OfficeOleResource } from '../../domain/office-ole-attachment'
-import { officeOleCarriers, type OfficeOleCarrier } from './office-ole-carriers'
+import { officeOleCarriers, officeOleNativeMetadata, type OfficeOleCarrier } from './office-ole-carriers'
 import type { OfficeOleHostModel } from './office-ole-resource'
 import { officeOleLegacyShapeTypes, officeOleRelationshipsFromFile, officeOleRelationshipsPart,
   officeOleRelationshipsXml } from './office-ole-opc'
@@ -33,18 +34,21 @@ function text(value: unknown, message: string, maximum = 32768): string {
 }
 function partName(value: unknown): string {
   const name = text(value, '附件 OPC 路径无效。')
-  if (!name || name.startsWith('/') || name.includes('\\') || name.split('/').some(part => !part || part === '.' || part === '..'))
+  // Native OPC PartNames may be absolute. Resource-directory keys are relative;
+  // strip only the package-root slash and keep the strict canonical validation.
+  try { return canonicalDocumentCustomXmlPartName(name.startsWith('/') ? name.slice(1) : name) }
+  catch {
     throw new OfficeOleError('OLE_INVALID_SOURCE', '附件 OPC 路径无效。')
-  return name
+  }
 }
 function fileReferences(value: unknown, resource?: OfficeOleResource): Record<string, string> {
   const raw = value === undefined ? {} : record(value, '附件 OPC 文件引用目录无效。')
-  const references: Record<string, string> = Object.create(null)
+  const references: Record<string, string> = {}
   for (const [path, id] of Object.entries(raw)) {
     const name = partName(path)
     if (typeof id !== 'string' || !HASH.test(id) || resource && !resource.files[id])
       throw new OfficeOleError('OLE_INVALID_REFERENCE', '附件 OPC 文件引用无效或缺少原文件。')
-    references[name] = id
+    Object.defineProperty(references, name, { value: id, writable: true, enumerable: true, configurable: true })
   }
   return references
 }
@@ -88,7 +92,8 @@ export function collectOfficeOleNativeFiles(metadata: Record<string, unknown>, f
         const file = fileForPart(part), existing = files[file.sha256]
         if (existing && (existing.size !== file.size || existing.dataBase64 !== undefined && existing.dataBase64 !== file.dataBase64))
           throw new OfficeOleError('OLE_FILE_CONFLICT', '附件原始 OPC part 与已有资源不一致。')
-        files[file.sha256] = existing ? { ...existing, dataBase64: file.dataBase64 } : cloneModel(file); refs[name] = file.sha256
+        files[file.sha256] = existing ? { ...existing, dataBase64: file.dataBase64 } : cloneModel(file)
+        Object.defineProperty(refs, name, { value: file.sha256, writable: true, enumerable: true, configurable: true })
         if (releaseBytes) delete part.dataBase64
       } else if (!HASH.test(refs[name] ?? '') || !files[refs[name]!]) throw new OfficeOleError('OLE_MISSING_BYTES', '附件原始 OPC part 的文件引用缺失。')
     }
@@ -96,8 +101,8 @@ export function collectOfficeOleNativeFiles(metadata: Record<string, unknown>, f
   }
 }
 export function restoreOfficeOleNativeBytes(model: OfficeOleHostModel, resource: OfficeOleResource): void {
-  for (const carrier of officeOleCarriers(model)) {
-    const source = carrier.nativeSource
+  for (const metadata of officeOleNativeMetadata(model)) {
+    const source = oleRecord(metadata[OFFICE_NATIVE_EMBED_SOURCE_KEY])
     if (!source) continue
     for (const [field, references] of packages) {
       const closure = oleRecord(source[field]), refs = oleRecord(source[references])

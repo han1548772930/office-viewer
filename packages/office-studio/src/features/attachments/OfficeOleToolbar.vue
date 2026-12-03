@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { Button, Divider, Form, FormItem, Input, Tooltip, theme } from 'antdv-next'
+import { Button, Divider, Form, FormItem, Input, Tooltip, theme, type InputRef } from 'antdv-next'
 import { Check, Download, ExternalLink, Eye, FileUp, Pencil, Trash2, X } from 'lucide-vue-next'
 import type { OfficeStudio } from '../../api/office-studio'
 import { officeOleNameParts, officeOleRename } from '../../domain/office-ole-attachment'
@@ -25,7 +25,7 @@ const name = computed(() => {
 const online = computed(() => capabilities.value.convert || capabilities.value.open)
 const width = computed(() => capabilities.value.edit ? online.value ? 195 : 159 : online.value ? 115 : 79)
 const renaming = ref(false), composing = ref(false), saving = ref(false), failure = ref(''), busy = ref<string[]>([])
-const renameModel = reactive({ base: '', extension: '' }), input = ref<InstanceType<typeof Input>>()
+const renameModel = reactive({ base: '', extension: '' }), input = ref<InputRef>()
 const invalidName = computed(() => { try { officeOleRename(renameModel.base, renameModel.extension); return '' } catch (error) { return error instanceof Error ? error.message : '名称无效。' } })
 const toolbarStyle = computed(() => {
   const w = renaming.value ? Math.min(360, Math.max(160, props.viewport.width - 16)) : width.value

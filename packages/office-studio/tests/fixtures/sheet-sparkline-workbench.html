@@ -23,6 +23,7 @@ import { sparklineCell, sparklineJson as json, sparklineWorkbook } from './spark
 // Deferred real Workbench/Pinia/Ant/Canvas2D/Facade fixture. It has not been served or opened.
 // The separately controlled production panel lets drafts retain old input callbacks without mocking commands.
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })
+watch([dark, slot], ([isDark, studio]) => studio?.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
 const controlled = ref({ open: false, workbookId: 'sparkline-book', sheetId: 'data', ranges: ['G1'] })
 const commands = [], notices = [], panelEvents = [], callbacks = new Map()
 let app, stopView

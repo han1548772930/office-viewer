@@ -14,6 +14,7 @@ import { timelineReportTotals } from './timeline-filter-fixture.js'
 
 // Real Ant/Canvas/Facade/date-source/history fixture; deferred and never started for this draft.
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })
+watch([dark, slot], ([isDark, studio]) => studio?.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
 const commands = [], notices = [], pending = [], originals = { settings: FSheetTimeline.prototype.updateSettings,
   presentation: FSheetTimeline.prototype.updatePresentation, range: FSheetTimeline.prototype.setDateRange, bounds: FSheetTimeline.prototype.getDateBounds }
 let app, stopView, originalExecute

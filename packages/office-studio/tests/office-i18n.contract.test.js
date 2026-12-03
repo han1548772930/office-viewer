@@ -139,6 +139,9 @@ test('localized production Ribbons use a non-English catalog value for every vis
           assert.equal(group.title, messages[locale][`doc.groups.${group.id}`] ?? messages[locale][`groups.${group.id}`], `${locale} group ${group.id}`)
           for (const item of group.items) {
             assert.equal(item.title, messages[locale][`doc.items.${item.id}`] ?? messages[locale][`items.${item.id}`], `${locale} item ${item.id}`)
+            if (item.id === 'sheet.menu.font-script') for (const child of item.children) {
+              assert.equal(child.title, messages[locale][`items.${child.id}`], `${locale} script ${child.id}`)
+            }
             const original = source.find(candidate => candidate.id === tab.id)?.groups
               .find(candidate => candidate.id === group.id)?.items.find(candidate => candidate.id === item.id)
             for (const [index, option] of (item.options ?? []).entries()) {

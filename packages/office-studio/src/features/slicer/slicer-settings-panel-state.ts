@@ -74,6 +74,6 @@ export async function applyPanelSlicerSettings(snapshot: SlicerSettingsPanelSnap
   assertSlicerSettingsAvailable(workbook, view, patch)
   const context = { ...slicerPanelOwnerContext(owner), unitId: owner.unitId, hostSheetId: owner.sheetId, slicerId: snapshot.slicerId }
   if (Object.keys(geometry).length) return owner.execute({ id: 'sheet.command.update-slicer-presentation',
-    input: { ...context, patch: { ...patch, ...cloneModel(geometry) } } }, current)
-  return owner.execute({ id: 'sheet.command.update-slicer-settings', input: { ...context, patch } }, current)
+    input: { ...context, patch: { ...patch, ...cloneModel(geometry) } } }, isCurrent)
+  return owner.execute({ id: 'sheet.command.update-slicer-settings', input: { ...context, patch } }, isCurrent)
 }

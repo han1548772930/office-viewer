@@ -25,6 +25,7 @@ import type { ChartComputedStatistics } from './chart-derived'
 import { convertChartType } from './chart-type-conversion'
 import { layoutChartData } from './chart-layout'
 import { drawChartData } from './chart-draw'
+import type { ChartRenderTheme } from './chart-theme'
 import { readChartRecordSteps } from './chart-source-compute'
 import { chartCellPosition, chartPlacementGeometry } from './chart-placement'
 import { validateChartGradientAuthoring } from './chart-gradient'
@@ -195,6 +196,19 @@ const DEFAULT_AXIS: ChartAxisOptions = { scaleType: 'linear' }
 /** Normalize authored configuration without reading its source. Read-only
  * settings and asynchronous creation share this exact model contract. */
 export function createChartDefinition(workbook: WorkbookModel, sheetId: string, config: ChartConfig, id = randomId('chart')): ChartModel {
+  const model = normalizeChartDefinition(workbook, sheetId, config, id)
+  validateChartGradientAuthoring(model.type, model.options)
+  return model
+}
+
+/** An unpublished settings read retains inactive colors so the author can
+ * inspect or reset them after a type switch. Source and option structure still
+ * use the same normalization; content insertion keeps its authoring checks. */
+export function createChartSettingsSourceDefinition(workbook: WorkbookModel, sheetId: string, config: ChartConfig, id = randomId('chart-source-read')): ChartModel {
+  return normalizeChartDefinition(workbook, sheetId, config, id)
+}
+
+function normalizeChartDefinition(workbook: WorkbookModel, sheetId: string, config: ChartConfig, id: string): ChartModel {
   const sheet = requireSheet(workbook, sheetId)
   const source = normalizeSource(config.source)
   if (config.pivotTableId && config.ownedPivot) throw new TypeError('透视图表不能同时拥有链接和独立报告。')
@@ -236,7 +250,6 @@ export function createChartDefinition(workbook: WorkbookModel, sheetId: string, 
     yAxis: cloneChartAxis({ ...DEFAULT_AXIS, ...(config.yAxis ?? {}) }),
     revision: 0,
   }
-  validateChartGradientAuthoring(model.type, model.options)
   validateAxis(model.xAxis, 'xAxis')
   validateAxis(model.yAxis, 'yAxis')
   if (model.pivotTableId && !workbook.pivotTables?.some((pivot) => pivot.id === model.pivotTableId)) throw new Error(`Pivot table not found: ${model.pivotTableId}`)
@@ -334,9 +347,9 @@ export function chartLayout(workbook: WorkbookModel, chart: ChartModel, computed
   return layoutChartData(computed?.preparedData ?? readChartData(workbook, chart), chart, computed)
 }
 
-export function chartRenderCommands(workbook: WorkbookModel, chart: ChartModel, computed?: ChartComputedStatistics): DrawCommand[] {
+export function chartRenderCommands(workbook: WorkbookModel, chart: ChartModel, computed?: ChartComputedStatistics, theme: ChartRenderTheme = {}): DrawCommand[] {
   assertChartSourcePresent(workbook, chart)
-  return drawChartData(computed?.preparedData ?? readChartData(workbook, chart), chart, {}, computed)
+  return drawChartData(computed?.preparedData ?? readChartData(workbook, chart), chart, theme, computed)
 }
 
 export { chartRadarExtent as radarValueExtent } from './chart-radar'
