@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 
-let server, OfficeStudio, FDocument, domain, documentModel, codeBlocks, controls, comments
+let server, OfficeStudio, FDocument, domain, documentModel, codeBlocks, controls, comments, documentLists
 const studios = new Set()
 beforeAll(async () => {
   server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
@@ -10,6 +10,7 @@ beforeAll(async () => {
   ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
   domain = await server.ssrLoadModule('/packages/office-studio/src/domain/model.ts')
   documentModel = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
+  documentLists = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-lists.ts')
   codeBlocks = await server.ssrLoadModule('/packages/office-studio/src/features/document/code-blocks/code-blocks.ts')
   controls = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-controls.ts')
   comments = await server.ssrLoadModule('/packages/office-studio/src/features/document/comments/thread-comments.ts')
@@ -357,4 +358,113 @@ test('legacy flattened insertText remains compatible and workbook events honor a
   studio.executeCommandSync('custom.command.observe', { unitId: workbook.id })
   studio.executeCommandSync('custom.command.observe', { unitId: document.id })
   assert.deepEqual(seen, ['workbook', 'document'])
+})
+
+
+// DOC-02/05: draft checks for direct character input through the registered transaction.
+test.each([
+  ['*', 'BULLET_LIST', '\u25cf'], ['1.', 'ORDER_LIST', '1.'], ['a)', 'ORDER_LIST_QUICK_2', '1)'],
+  ['a.', 'ORDER_LIST_QUICK_3', 'a.'], ['i.', 'ORDER_LIST_QUICK_4', 'i.'], ['A.', 'ORDER_LIST_3', 'A.'],
+  ['I.', 'ORDER_LIST_QUICK_6', 'A.'], ['01.', 'ORDER_LIST_5', '01.'],
+])('typing a space after %s uses the fixed quick-list preset and preserves the suffix', (prefix, preset, marker) => {
+  const { studio, document } = openDocument([paragraph('p', prefix + 'suffix')])
+  const before = copy(document.getModel())
+  const result = document.executeCommand({ id: 'doc.command.insert-text', text: ' ', autoFormat: 'space' }, selection(point('p', prefix.length)))
+  const block = document.getModel().blocks[0]
+  assert.equal(result.changed, true)
+  assert.equal(block.list.preset, preset)
+  assert.equal(documentModel.runText(block.runs), 'suffix')
+  assert.equal(documentLists.paragraphListMarkers([block]).get('p').marker.trim(), marker)
+  assert.deepEqual(result.selection, selection(point('p', 0)))
+  assert.equal(history(studio, document.id).undo, 1)
+  assert.equal(document.undo(), true)
+  assert.deepEqual(document.getModel(), before)
+  assert.equal(document.redo(), true)
+  assert.equal(document.getModel().blocks[0].list.preset, preset)
+})
+
+test.each([1, 2, 3, 4, 5])('typing a space after %s heading markers uses the named paragraph style', level => {
+  const { document } = openDocument([paragraph('p', '#'.repeat(level) + 'Heading')])
+  const result = document.executeCommand({ id: 'doc.command.insert-text', text: ' ', autoFormat: 'space' }, selection(point('p', level)))
+  const block = document.getModel().blocks[0]
+  assert.equal(result.changed, true)
+  assert.equal(block.type, 'heading')
+  assert.equal(block.level, level)
+  assert.equal(block.metadata.namedStyleType, 'heading' + level)
+  assert.equal(documentModel.runText(block.runs), 'Heading')
+})
+
+test('quick numbering continues the matching adjacent list and its ID survives internal save/reopen', () => {
+  const first = { ...paragraph('first', 'Existing'), type: 'numbered', list: { id: 'continuing', preset: 'ORDER_LIST' } }
+  const { document } = openDocument([first, paragraph('second', '1.Tail')])
+  document.executeCommand({ id: 'doc.command.insert-text', text: ' ', autoFormat: 'space' }, selection(point('second', 2)))
+  assert.equal(document.getModel().blocks[1].list.id, 'continuing')
+  assert.equal(documentLists.paragraphListMarkers(document.getModel().blocks).get('second').marker.trim(), '2.')
+  const saved = document.save()
+  const reopened = new OfficeStudio({ document: copy(saved) }); studios.add(reopened)
+  const reopenedBlocks = new FDocument(reopened, saved.id).getModel().blocks
+  assert.equal(reopenedBlocks[1].list.id, 'continuing')
+  assert.equal(documentModel.runText(reopenedBlocks[1].runs), 'Tail')
+  assert.equal(documentLists.paragraphListMarkers(reopenedBlocks).get('second').marker.trim(), '2.')
+})
+
+test.each(['bullet', 'numbered', 'checklist'])('Enter on an empty %s outdents, then exits, without splitting the paragraph', type => {
+  const marker = type === 'checklist' ? { checklist: { listId: 'nest', checked: false } }
+    : { list: { id: 'nest', preset: type === 'bullet' ? 'BULLET_LIST' : 'ORDER_LIST' } }
+  const { studio, document } = openDocument([{ ...paragraph('p', ''), type, level: 1, ...marker }])
+  const enter = { id: 'doc.command.insert-text', text: '\n', autoFormat: 'enter' }
+  const caret = selection(point('p'))
+  assert.deepEqual(document.executeCommand(enter, caret).selection, caret)
+  assert.equal(document.getModel().blocks.length, 1)
+  assert.equal(document.getModel().blocks[0].type, type)
+  assert.equal(document.getModel().blocks[0].level, 0)
+  assert.deepEqual(document.executeCommand(enter, caret).selection, caret)
+  assert.equal(document.getModel().blocks.length, 1)
+  assert.equal(document.getModel().blocks[0].type, 'paragraph')
+  assert.equal(document.getModel().blocks[0].list ?? document.getModel().blocks[0].checklist, undefined)
+  assert.equal(document.getModel().blocks[0].style.indentStart, undefined)
+  assert.equal(history(studio, document.id).undo, 2)
+  document.undo()
+  assert.equal(document.getModel().blocks[0].type, type)
+  document.undo()
+  assert.equal(document.getModel().blocks[0].level, 1)
+})
+
+test('non-direct input, selected ranges and an unrecognized prefix remain ordinary text', () => {
+  const { document } = openDocument([paragraph('plain', '1.'), paragraph('selected', '#q'), paragraph('unrecognized', '######')])
+  const plain = { id: 'doc.command.insert-text', text: ' ' }
+  const typed = { ...plain, autoFormat: 'space' }
+  document.executeCommand(plain, selection(point('plain', 2)))
+  document.executeCommand(typed, selection(point('selected', 1), point('selected', 2)))
+  document.executeCommand(typed, selection(point('unrecognized', 6)))
+  assert.deepEqual(document.getModel().blocks.map(block => [block.type, documentModel.runText(block.runs)]),
+    [['paragraph', '1. '], ['paragraph', '# '], ['paragraph', '###### ']])
+})
+
+test('a protected suffix may not be reformatted by an allowed space before its control', () => {
+  const { document } = openDocument([paragraph('p', '# Safe')], { contentControls: [
+    { id: 'keep', type: 'text', blockId: 'p', lock: 'contentLocked', startOffset: 2, endOffset: 6 },
+  ] })
+  const command = { id: 'doc.command.insert-text', text: ' ', autoFormat: 'space' }
+  assert.equal(document.executeCommand(command, selection(point('p', 1))).changed, true)
+  const [block] = document.getModel().blocks, [control] = document.getModel().contentControls
+  assert.equal(block.type, 'paragraph')
+  assert.equal(documentModel.runText(block.runs), '#  Safe')
+  assert.deepEqual([control.startOffset, control.endOffset], [3, 7])
+})
+
+
+test('explicit text-control input does not consume a quick-format prefix that crosses its boundary', () => {
+  const { studio, document } = openDocument([paragraph('p', '##X')], { contentControls: [
+    { id: 'explicit', type: 'richText', blockId: 'p', startOffset: 1, endOffset: 3 },
+  ] })
+  const command = { id: 'doc.command.insert-text', text: ' ', autoFormat: 'space', activeContentControlId: 'explicit' }
+  assert.equal(document.executeCommand(command, selection(point('p', 2))).changed, true)
+  const [block] = document.getModel().blocks, [control] = document.getModel().contentControls
+  assert.equal(block.type, 'paragraph')
+  assert.equal(documentModel.runText(block.runs), '## X')
+  assert.deepEqual([control.startOffset, control.endOffset], [1, 4])
+  assert.equal(history(studio, document.id).undo, 1)
+  document.undo()
+  assert.equal(documentModel.runText(document.getModel().blocks[0].runs), '##X')
 })

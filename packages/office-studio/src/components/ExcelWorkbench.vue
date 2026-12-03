@@ -28,6 +28,9 @@ import { WORKSHEET_LIFECYCLE_COMMANDS, planWorksheetLifecycle, type WorksheetLif
 import { COMMIT_SHEET_CELL_INPUT_COMMAND, sheetCellInputConflictMessage, type SheetCellInputCommandInput,
   type SheetCellInputCommandResult } from '../features/sheet-workbench/sheet-cell-input-command.ts'
 import { planSheetCellInputTransaction, resolveSheetCellInputNavigationSelection } from '../features/sheet-workbench/sheet-cell-input-transaction.ts'
+import { scanFormulaReferenceAreas } from '../features/formula/formula-reference-areas.ts'
+import { sheetFormulaPickedAddress, sheetFormulaReferenceGuides, sheetFormulaReferenceSlot,
+  type SheetFormulaReferenceCanvasState } from '../features/sheet-workbench/sheet-formula-reference-pick.ts'
 import { workbookCommandGuard } from '../api/workbook-command-guards.ts'
 import type { ExcelCellView, ExcelWorkbookView as DomainExcelWorkbookView } from '../services/excelViewAdapter'
 import { applyExcelWorkbookView, parseCellKey, sheetViewCellAt, toExcelCellView, toExcelWorkbookView } from '../services/excelViewAdapter'
@@ -53,12 +56,14 @@ import { ArrowDown, ArrowUp, Download, FileSpreadsheet, FolderOpen, ListRestart,
 import WorkbenchRibbon from '../platform/ribbon/WorkbenchRibbon.vue'
 import type { RibbonVariant } from '../platform/ribbon/ribbon-schema'
 import { useWorkbenchDisplay, workbenchVisibility } from '../platform/workbench-display'
+import { normalizeSheetZoomRatio, SHEET_ZOOM_COMMANDS, sheetZoomPercent } from '../domain/sheet-zoom.ts'
 import SheetFormulaBar from './spreadsheet/SheetFormulaBar.vue'
 import SheetFooter from './spreadsheet/SheetFooter.vue'
 import { createSheetRibbon, type SlicerRibbonControlState } from './spreadsheet/sheet-ribbon'
 import { canConfigurePanelSlicer } from '../features/slicer/slicer-panel-state'
 import { slicerPanelOwnerCurrent, type SlicerPanelOwner } from '../features/slicer/slicer-panel-owner'
-import { DEFAULT_CROSSHAIR_COLOR_TOKEN, sheetCrosshairPalette } from '../features/sheet-crosshair/crosshair-highlight.ts'
+import { applySheetCrosshairOperation, DEFAULT_SHEET_CROSSHAIR_STATE, SHEET_CROSSHAIR_OPERATIONS, sheetCrosshairPalette,
+  type SheetCrosshairOperation } from '../features/sheet-crosshair/crosshair-highlight.ts'
 import { selectionSheetFreeze, type SheetFreezeMode } from '../domain/sheet-freeze.ts'
 import { SHEET_FREEZE_UI_COMMANDS } from '../api/sheet-freeze-commands.ts'
 import { calculateSelectionStatistics, normalizeSheetViewState, parseSheetAddress, validateSheetName, type SheetViewState } from '../features/sheet-workbench/sheet-workbench'
@@ -394,9 +399,9 @@ const shapeUiOpen = ref(false)
 const chartOverlay = ref<InstanceType<typeof ChartOverlay> | null>(null)
 const displayPreference = useWorkbenchDisplay()
 const chrome = computed(() => workbenchVisibility(displayPreference?.value.chrome ?? 'full'))
-const zoom = ref<number>(displayPreference?.value.zoom ?? 100)
-const crosshairEnabled = ref(false)
-const crosshairToken = ref(DEFAULT_CROSSHAIR_COLOR_TOKEN)
+const standaloneZoom = ref<number>(displayPreference?.value.zoom ?? 100)
+const standaloneCrosshair = shallowRef(DEFAULT_SHEET_CROSSHAIR_STATE)
+const crosshair = computed(() => props.studio && !props.studio.isDisposed ? props.studio.getSheetCrosshairState() : standaloneCrosshair.value)
 const searchText = ref('')
 const replaceText = ref('')
 const findBy = ref<SheetFindBy>('value')
@@ -424,7 +429,7 @@ const viewSessions = new Map<string, SheetViewState>()
 watch(() => displayPreference?.value.zoom, value => {
   if (value === undefined) return
   for (const [id, session] of viewSessions) viewSessions.set(id, { ...session, zoom: value })
-  zoom.value = value
+  setActiveSheetZoom(value)
 })
 const chartCommands = shallowRef<DrawCommand[]>([])
 function publishChartCommands(commands: DrawCommand[], frameReady = false): void {
@@ -526,6 +531,52 @@ const chartWorkbook = computed(() => workbook.value as ExcelWorkbookChartView)
 const sheetCharts = computed(() => (workbook.value.charts ?? []).filter(chart => chart.sheetId === activeSheetId.value))
 const focusedChart = computed(() => sheetCharts.value.find(chart => chart.id === focusedChartId.value) ?? null)
 const activeSheet = computed(() => availableSheets.value.find((sheet) => sheet.id === activeSheetId.value && sheet.visible !== false) ?? availableSheets.value.find(sheet => sheet.visible !== false))
+const zoom = computed(() => {
+  const studio = props.studio, unitId = workbook.value.id, sheet = activeSheet.value
+  if (!studio || studio.isDisposed || !unitId || !sheet || !studio.getWorkbookModel(unitId)) return standaloneZoom.value
+  return sheetZoomPercent(studio.getWorksheetZoomRatio(unitId, sheet.id, (displayPreference?.value.zoom ?? 100) / 100))
+})
+watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previous, onCleanup) => {
+  if (!studio || studio.isDisposed || !unitId) return
+  const guard = studio.registerWorksheetZoomGuard(unitId, () => props.studio === studio && workbook.value.id === unitId && workbenchActive.value && Boolean(editingKey.value))
+  onCleanup(() => guard.dispose())
+}, { immediate: true })
+function setActiveSheetZoom(percent: number, fromToolbar = false): boolean {
+  const studio = props.studio, unitId = workbook.value.id, sheet = activeSheet.value
+  if (!Number.isFinite(percent) || !sheet || editingKey.value || !workbenchActive.value) return false
+  if (studio && !studio.isDisposed && unitId && studio.getWorkbookModel(unitId)) {
+    return fromToolbar ? studio.executeCommandSync(SHEET_ZOOM_COMMANDS.fromToolbar, { unitId, subUnitId: sheet.id, value: percent })
+      : studio.executeCommandSync(SHEET_ZOOM_COMMANDS.set, { unitId, subUnitId: sheet.id, zoomRatio: percent / 100 })
+  }
+  const ratio = normalizeSheetZoomRatio(percent / 100)
+  sheet.zoom = ratio
+  standaloneZoom.value = sheetZoomPercent(ratio)
+  return true
+}
+const formulaReferencePick = computed(() => {
+  const session = editSession.value, sheet = activeSheet.value, formula = editValue.value, selection = editTextSelection.value
+  if (!session || !sheet || session.sheetId !== sheet.id || !formula.startsWith('=') || editComposing.value || !workbenchActive.value) return undefined
+  const refs = scanFormulaReferenceAreas(formula), slot = sheetFormulaReferenceSlot(formula, selection, refs)
+  if (!slot) return undefined
+  const revision = editRecorder?.revision
+  const owner = JSON.stringify([session.sessionId, revision, selection.host, selection.start, selection.end])
+  const guides = sheetFormulaReferenceGuides(refs, sheet).filter(({ range }) => canViewProtectedRanges(sheet, [{
+    startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn,
+  }], userId.value))
+  const canvas: SheetFormulaReferenceCanvasState = { owner, guides, replacing: slot.previous ? slot.start : -1 }
+  return { canvas, session, revision, formula, slot, host: selection.host }
+})
+function pickFormulaReference(owner: string, range: GridRange): void {
+  const pick = formulaReferencePick.value, recorder = editRecorder, sheet = activeSheet.value, studio = props.studio
+  if (!pick || pick.canvas.owner !== owner || !sheet || !recorder || recorder.revision !== pick.revision || recorder.value !== pick.formula
+    || studio !== editSessionStudio || studio && (studio.activeWorkbookId !== pick.session.documentId || studio.editor.state.activeKind !== 'workbook')
+    || !canViewProtectedRanges(sheet, [{ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }], userId.value)) return
+  const { session, slot, formula, host } = pick
+  const event = { sessionId: session.sessionId!, hostId: `reference-${host}-${session.sessionId}`, host, value: formula, start: slot.start, end: slot.end }
+  if (!recorder.handle({ ...event, phase: 'bind' })) return
+  handleCellNativeInput({ ...event, phase: 'replace', text: sheetFormulaPickedAddress(range, slot.previous), inputType: 'insertReplacementText' })
+  restoreCellInputFocus(session)
+}
 const embeddedTab = computed(() => {
   const { id } = workbook.value
   const sheet = id && activeSheet.value && props.studio?.getWorkbookModel(id)?.sheets.find(item => item.id === activeSheet.value?.id)
@@ -1196,7 +1247,7 @@ const { token: inheritedSheetThemeToken } = theme.useToken()
 const sheetThemeToken = computed(() => props.studio
   ? theme.getDesignToken(componentTheme.value) : inheritedSheetThemeToken.value)
 const crosshairPalette = computed(() => sheetCrosshairPalette(sheetThemeToken.value))
-const crosshairColor = computed(() => crosshairPalette.value.find(swatch => swatch.token === crosshairToken.value)?.color ?? crosshairPalette.value[0]?.color)
+const crosshairColor = computed(() => crosshairPalette.value.find(swatch => swatch.token === crosshair.value.token)?.color ?? crosshairPalette.value[0]?.color)
 function rememberColor(field: SheetColorField, value: unknown, unitId = colorMemoryId.value): void {
   const previous = colorMemory.value.get(unitId) ?? {}
   const next = rememberSheetColor(previous, field, value)
@@ -1683,8 +1734,8 @@ const ribbonTabs = computed(() => createSheetRibbon({
   filterEnabled: activeDataTable.value ? activeDataTable.value.showAutoFilter !== false : Boolean(activeSheet.value?.autoFilter),
   filterHasCriteria: Object.keys((activeDataTable.value ? activeDataTable.value.autoFilter : activeSheet.value?.autoFilter)?.columns ?? {}).length > 0,
   filterCanToggle: canUseDataRange.value,
-  frozen: isFrozen.value, zoom: zoom.value, fullscreen: isFullscreen.value,
-  crosshairEnabled: crosshairEnabled.value, crosshairToken: crosshairToken.value, crosshairPalette: crosshairPalette.value,
+  frozen: isFrozen.value, zoom: zoom.value, zoomBlocked: Boolean(editingKey.value), fullscreen: isFullscreen.value,
+  crosshairEnabled: crosshair.value.enabled, crosshairToken: crosshair.value.token, crosshairPalette: crosshairPalette.value,
   calculationMode: workbook.value.calculationMode ?? 'automatic',
   wrapStrategy: selectionFormat.value.wrapStrategy ?? null,
   outlineSummaryAbove: activeSheet.value?.outline?.summaryAbove ?? false,
@@ -1794,7 +1845,7 @@ function applyExternalWorkbook(value: ExcelWorkbook, fingerprint?: string) {
   selectedRanges.value = next.ranges
   selectionAnchor.value = next.anchor
   activeSelectionIndex.value = next.activeRangeIndex ?? -1
-  zoom.value = session?.zoom ?? displayPreference?.value.zoom ?? next.zoom
+  standaloneZoom.value = session?.zoom ?? (activeSheet.value?.zoom === undefined ? undefined : activeSheet.value.zoom * 100) ?? displayPreference?.value.zoom ?? next.zoom
   if (nextSheetId !== previousSheetId || (editingKey.value && !parseSheetAddress(editingKey.value, sheet ?? { rowCount: 0, columnCount: 0 }))) cancelEdit()
 }
 
@@ -1814,7 +1865,7 @@ function applyStudioWorkbookViewState(model: WorkbookModel): void {
     ? { ...session, ...sheetSelectionViewState(apiSelection), anchor: session?.anchor ?? sheetSelectionViewState(apiSelection).key } : session)
   selectedKey.value = next.key; selectedRanges.value = next.ranges; selectionAnchor.value = next.anchor
   activeSelectionIndex.value = next.activeRangeIndex ?? -1
-  zoom.value = session?.zoom ?? displayPreference?.value.zoom ?? next.zoom
+  standaloneZoom.value = session?.zoom ?? (activeSheet.value?.zoom === undefined ? undefined : activeSheet.value.zoom * 100) ?? displayPreference?.value.zoom ?? next.zoom
 }
 
 function commitHistory(options: { prepared?: boolean; formulasPrepared?: boolean; syncSelection?: boolean; current?: () => boolean; onSnapshot?: (snapshot: ExcelWorkbook) => void } = {}) {
@@ -3227,7 +3278,7 @@ function activateSheet(id: string) {
   selectionAnchor.value = next.anchor
   selectedRanges.value = next.ranges
   activeSelectionIndex.value = next.activeRangeIndex ?? -1
-  zoom.value = session?.zoom ?? displayPreference?.value.zoom ?? next.zoom
+  standaloneZoom.value = session?.zoom ?? (activeSheet.value?.zoom === undefined ? undefined : activeSheet.value.zoom * 100) ?? displayPreference?.value.zoom ?? next.zoom
   if (props.studio && workbook.value.id && props.studio.getWorkbookModel(workbook.value.id)?.sheets.some(candidate => candidate.id === id)) {
     FOffice.newAPI(props.studio).getWorkbook(workbook.value.id)?.setActiveSheet(id)
   }
@@ -3552,7 +3603,7 @@ function focusFindMatch(index: number) {
     startCol: location.col, endCol: location.col }], userId.value)) return
   activeSheetId.value = match.sheetId
   selectCell(match.key, false, true)
-  spreadsheetCanvas.value?.ensureVisible(match.key)
+  void nextTick(() => { if (activeSheetId.value === match.sheetId && selectedKey.value === match.key) spreadsheetCanvas.value?.ensureVisible(match.key) })
 }
 function describeFindMatch(match: SheetFindMatch) {
   const sheet = findSheetsById.value.get(match.sheetId), cell = sheet?.cells[match.key]
@@ -3888,7 +3939,9 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (printPending.value) return
   if ((watermarkUi.pending.value || printPending.value || shapeUiOpen.value) && commandId !== SHEET_INSTANCE_WATERMARK_COMMANDS.reset) return
   if (commandId === SHEET_CALCULATION_OPTIONS_OPERATION) { calculationOptions.executeOpen(); return }
-  const crosshairOperation = commandId === 'sheet.operation.toggle-crosshair-highlight' || commandId === 'sheet.operation.set-crosshair-highlight-color'
+  const crosshairOperation = (Object.values(SHEET_CROSSHAIR_OPERATIONS) as readonly string[]).includes(commandId)
+  const zoomOperation = ['sheet.operation.zoom-in', 'sheet.operation.zoom-out', 'sheet.operation.reset-zoom', 'sheet.operation.set-zoom', SHEET_ZOOM_COMMANDS.fromToolbar].includes(commandId)
+  if (zoomOperation && editingKey.value) { if (editSession.value) restoreCellInputFocus(editSession.value); return }
   const newRangeProtectionRequested = commandId === 'sheet.operation.open-range-protection'
     && typeof params === 'object' && params !== null && 'mode' in params && params.mode === 'add'
   if (newRangeProtectionRequested && !canCreateRangeProtection.value) return
@@ -4045,17 +4098,16 @@ async function executeRibbon(commandId: string, params?: unknown) {
     'sheet.command.set-row-frozen': () => freeze('row', params), 'sheet.command.set-col-frozen': () => freeze('column', params),
     'sheet.command.freeze-first-row': () => freeze('first-row'), 'sheet.command.freeze-first-column': () => freeze('first-column'),
     'sheet.command.unfreeze': () => freeze('cancel'),
-    'sheet.operation.toggle-crosshair-highlight': () => { crosshairEnabled.value = !crosshairEnabled.value },
-    'sheet.operation.set-crosshair-highlight-color': () => {
-      const token = typeof params === 'string' ? params : params && typeof params === 'object' && 'value' in params ? params.value : undefined
-      if (typeof token !== 'string' || !crosshairPalette.value.some(swatch => swatch.token === token)) return
-      crosshairToken.value = token
-      crosshairEnabled.value = true
-    },
-    'sheet.operation.zoom-in': () => { zoom.value = Math.min(400, zoom.value + 10) },
-    'sheet.operation.zoom-out': () => { zoom.value = Math.max(10, zoom.value - 10) },
-    'sheet.operation.reset-zoom': () => { zoom.value = 100 },
-    'sheet.operation.set-zoom': () => { if (typeof params === 'number' && Number.isFinite(params)) zoom.value = Math.min(400, Math.max(10, params)) },
+    [SHEET_CROSSHAIR_OPERATIONS.toggle]: () => runCrosshairOperation(SHEET_CROSSHAIR_OPERATIONS.toggle),
+    [SHEET_CROSSHAIR_OPERATIONS.enable]: () => runCrosshairOperation(SHEET_CROSSHAIR_OPERATIONS.enable),
+    [SHEET_CROSSHAIR_OPERATIONS.disable]: () => runCrosshairOperation(SHEET_CROSSHAIR_OPERATIONS.disable),
+    [SHEET_CROSSHAIR_OPERATIONS.setColor]: () => runCrosshairOperation(SHEET_CROSSHAIR_OPERATIONS.setColor, typeof params === 'string' ? { value: params } : params),
+    'sheet.operation.zoom-in': () => setActiveSheetZoom(zoom.value + 10),
+    'sheet.operation.zoom-out': () => setActiveSheetZoom(zoom.value - 10),
+    'sheet.operation.reset-zoom': () => setActiveSheetZoom(100),
+    'sheet.operation.set-zoom': () => typeof params === 'number' && setActiveSheetZoom(params),
+    [SHEET_ZOOM_COMMANDS.fromToolbar]: () => params && typeof params === 'object' && 'value' in params
+      && typeof params.value === 'number' && setActiveSheetZoom(params.value, true),
     'sheet.operation.toggle-fullscreen': toggleFullscreen,
     'sheet.operation.find': () => openSearch(),
     'sheet.operation.find-replace': () => openSearch(true),
@@ -4093,6 +4145,15 @@ async function executeRibbon(commandId: string, params?: unknown) {
     void nextTick(() => { if (workbenchActive.value && !editingKey.value && !editComposing.value && !mergeRequest.value && !painterRequest.value
       && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() })
   }
+}
+
+function runCrosshairOperation(id: SheetCrosshairOperation, input?: unknown): boolean {
+  if (props.studio && !props.studio.isDisposed) return props.studio.executeCommandSync(id, input)
+  const token = input && typeof input === 'object' && 'value' in input ? input.value : undefined
+  const current = standaloneCrosshair.value, next = applySheetCrosshairOperation(current, id, token)
+  if (current === next) return false
+  standaloneCrosshair.value = next
+  return true
 }
 
 function handlePainterEscape(event: KeyboardEvent): void {
@@ -4282,7 +4343,8 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       :sparkline-assert-current="sparklineSourceHost?.assertCurrent" :sparkline-can-read-source="sparklineSourceHost?.canReadSource"
       :sparkline-permission-generation="sparklineSourceEpoch" :selected-key="selectedKey" :selected-range="emptyCellSelection" :selected-ranges="selectedRanges" :active-range-index="activeSelectionIndex"
       :editing-key="editingKey" :zoom="zoom" :current-user-id="studio?.currentUserId ?? 'local-user'" :workbook-id="workbook.id"
-      :crosshair-highlight="{ enabled: crosshairEnabled, color: crosshairColor }"
+      :crosshair-highlight="{ enabled: crosshair.enabled, color: crosshairColor }" :formula-reference-pick="formulaReferencePick?.canvas"
+      @formula-reference="pickFormulaReference"
       :watermark="effectiveWatermark"
       :print-pages="uiPrintGridOpen && uiPrintGridVisible ? uiPrintPages : undefined"
       :watermark-user="watermarkUser"
@@ -4296,7 +4358,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       :validation-feedback="validationFeedback" :validation-tag-options="validationTagOptions" :validation-input-owner="ribbonEditorOwner"
       :validation-current-year="new Date().getFullYear()" :overlay-commands="chartCommands" :slicers="slicerControls" :selected-slicer-id="selectedSlicerId"
       :drawing-scene="drawingScene" :selected-drawing-refs="selectedDrawingRefs" :shape-toolbar-visible="uiShapeToolbarVisible"
-      @select-drawing="selectDrawing" @drawing-command="runDrawingCommand" @chart-event="routeCanvasChartEvent" @viewport-origin="sheetViewportOrigin = $event"
+      @select-drawing="selectDrawing" @drawing-command="runDrawingCommand" @chart-event="routeCanvasChartEvent" @viewport-origin="sheetViewportOrigin = $event" @zoom="setActiveSheetZoom"
       @open-embedding="openDrawingEmbedding"
       :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" :image-interaction-blocked="imageUiOpen || Boolean(uiWatermarkPending) || printPending || shapeUiOpen || outlineUiOpen || validationPanelOpen || validationCellOpen || Boolean(rangeThemePending || cellShiftPending || axisSizePending || mergeRequest || painterRequest)"
       @select-image="selectImage" @edit-image="openImageEditor" @save-image="saveImage" @image-command="runImageCommand"
@@ -4407,7 +4469,10 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     <SheetCellShiftConfirmationDialog :request="cellShiftRequest" :error="cellShiftError" @confirm="confirmCellShift" @cancel="cancelCellShift" @closed="afterCellShiftClose" />
     <SheetMergeConfirmationDialog :request="mergeRequest" :error="mergeError" @confirm="confirmMerge" @cancel="cancelMerge" @closed="afterMergeClose" />
     <SheetMergeConfirmationDialog :request="painterRequest" :error="painterError" :disabled="Boolean(editingKey) || editComposing" @confirm="confirmPainter" @cancel="cancelPainterConfirmation" @closed="afterPainterClose" />
-    <SheetFooter v-if="chrome.footer" :sheets="availableSheets" :sheet-order="workbook.sheets.map(sheet => sheet.id)" :workbook-id="workbook.id" :revision="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.getWorkbookRevision(workbook.id) : undefined" :history-generation="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.editor.history.captureSavepoint(workbook.id).generation : undefined" :active-sheet-id="activeSheetId" :embedded-tab="!!embeddedTab" :zoom="zoom" :statistics="selectedStatistics" :number-format="activeCell.rawNumberFormat ?? activeCell.numberFormat" @activate="activateSheet" @add="addSheet" @rename="renameSheet" @copy="copySheet" @tab-color="setSheetTabColor" @move="moveSheet" @protect-sheet="openWorksheetProtection" @unprotect-sheet="removeWorksheetProtection" @delete="deleteSheet" @hide="hideSheet" @show="showSheet" @update:zoom="zoom = $event" />
+    <SheetFooter v-if="chrome.footer" :sheets="availableSheets" :sheet-order="workbook.sheets.map(sheet => sheet.id)" :workbook-id="workbook.id" :revision="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.getWorkbookRevision(workbook.id) : undefined" :history-generation="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.editor.history.captureSavepoint(workbook.id).generation : undefined" :active-sheet-id="activeSheetId" :embedded-tab="!!embeddedTab" :zoom="zoom" :statistics="selectedStatistics" :number-format="activeCell.rawNumberFormat ?? activeCell.numberFormat"
+      :gridlines="{ visible: activeSheet?.showGridlines !== false, disabled: !activeSheet || !canEditWorksheetProtection(activeSheet, userId) }"
+      :crosshair="crosshair" :crosshair-palette="crosshairPalette" :editor-owner="ribbonEditorOwner" :zoom-blocked="!!editingKey"
+      @view-command="executeRibbon" @activate="activateSheet" @add="addSheet" @rename="renameSheet" @copy="copySheet" @tab-color="setSheetTabColor" @move="moveSheet" @protect-sheet="openWorksheetProtection" @unprotect-sheet="removeWorksheetProtection" @delete="deleteSheet" @hide="hideSheet" @show="showSheet" @update:zoom="setActiveSheetZoom" />
     <PivotTablePanel v-if="pivotPanelOpen && activeSheet" v-model:open="pivotPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="pivotSource" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" />
     <PivotChartPanel v-if="pivotChartContext" :key="pivotChartContext.key" :open="pivotChartPanelOpen" :studio="pivotChartContext.studio" :workbook-id="pivotChartContext.unitId" :sheet-id="pivotChartContext.sheetId"
       :chart-id="pivotChartContext.chartId" :pivot-table-id="pivotChartContext.pivotTableId" :source-kind="pivotChartContext.sourceKind" :source-sheet-id="pivotChartContext.sourceSheetId" :source-range="pivotChartContext.sourceRange" :initial-field-id="pivotChartContext.initialFieldId" :active="workbenchActive" :standalone="pivotChartContext.standalone"

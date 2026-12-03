@@ -53,9 +53,9 @@ import { documentModelForBlockHost, documentModelForInspectionBlockHost } from '
 import { documentLayoutForBlockHost } from '../../features/document/layout/document-auxiliary-layout'
 import { layoutDocumentBlockHostInspection } from '../../features/document/layout/document-block-host-inspection'
 import DocumentContentControlOverlay from './DocumentContentControlOverlay.vue'
-import { documentContentControlGeometry } from '../../features/document/layout/content-control-geometry'
-import { appendDocumentContentControlScene } from '../../features/document/rendering/content-control-scene'
-import { selectedDocumentContentControlForSelection } from '../../features/document/services/content-controls'
+import { documentContentControlGeometry, type DocumentContentControlHighlightTarget } from '../../features/document/layout/content-control-geometry'
+import { appendDocumentContentControlScene, documentContentControlHoverTarget } from '../../features/document/rendering/content-control-scene'
+import { documentContentControlForHighlight, selectedDocumentContentControlForSelection } from '../../features/document/services/content-controls'
 import { contentControlValueCommandState } from '../../features/document/commands/content-control-command-state'
 import type { DocumentContentControlCommandRequest, DocumentContentControlPopupMode, DocumentContentControlSelectionRequest } from '../../features/document/commands/content-control-command-types'
 import { captureDocumentContentControlFocusToken, documentContentControlFocusCurrent, documentContentControlFocusTokenMatchesRequest, type DocumentContentControlFocusToken } from '../../features/document/controllers/content-control-interaction'
@@ -377,7 +377,7 @@ let dragScrollFrame = 0
 let dragScrollPointer: DocumentTableDragPointer | undefined
 let dragScrollSource: 'selection' | 'overlay' | 'image' | undefined
 let storyDragAnchor: { location: StoryLocation; offset: number } | undefined
-let pointerId: number | undefined
+const selectionPointerId = shallowRef<number>()
 let suppressCompositionInput = false
 let pendingText = ''
 let compositionModel: DocumentModel | undefined
@@ -553,7 +553,7 @@ function selectCanvasImage(imageId: string, page: number, after?: (target: Docum
   })
 }
 function cancelImageGesture() {
-  if (imageGesture.value?.pointerId === pointerId) cancelSelectionDrag()
+  if (imageGesture.value?.pointerId === selectionPointerId.value) cancelSelectionDrag()
   if (dragScrollSource === 'image') cancelDragAutoscroll()
   imageGesture.value = undefined; imageGesturePreview.value = undefined; requestDraw()
 }
@@ -630,6 +630,77 @@ const contentControlGeometries = computed(() => documentContentControlGeometry(d
 const activeContentControl = computed(() => {
   return selectedDocumentContentControlForSelection(displayEditingModel.value, displaySelection.value, props.activeContentControlId)
 })
+const selectedContentControlHighlight = computed<DocumentContentControlHighlightTarget | undefined>(() => {
+  const model = displayEditingModel.value, selection = displaySelection.value
+  if (!model.contentControls?.length) return
+  const control = documentContentControlForHighlight(model, selection, props.activeContentControlId)
+  if (!control) return
+  const page = selection.focus.pageAffinity ?? selection.anchor.pageAffinity ?? (props.host?.kind === 'story' ? props.story?.page : undefined)
+  return { controlId: control.id, page }
+})
+const contentControlHover = shallowRef<DocumentContentControlHighlightTarget>()
+const contentControlTableDrag = ref(false)
+const contentControlInteractionBlocked = computed(() => !contentControlActive.value || legacyStoryActive.value || composing.value || storyComposing.value
+  || selectionPointerId.value !== undefined || !!drawingGesture.value || !!shapeGesture.value || !!imageGesture.value
+  || contentControlTableDrag.value || !!tablePreview.value)
+const contentControlValueTarget = computed(() => contentControlInteractionBlocked.value ? undefined : selectedContentControlHighlight.value ?? contentControlHover.value)
+let contentControlHoverPointer: Pick<PointerEvent, 'clientX' | 'clientY'> | undefined
+let contentControlHoverTimer: ReturnType<typeof setTimeout> | undefined
+let contentControlAnchorHovered = false
+function contentControlHoverAt(point?: { x: number; y: number }) {
+  if (!point || contentControlInteractionBlocked.value) return
+  const hit = documentContentControlHoverTarget(contentControlGeometries.value, point, true)
+  if (hit && !documentDrawingAtPoint(drawingObjects.value, point.x, point.y)
+    && !documentShapeAtPoint(shapeRaster.sources.value, point.x, point.y, props.host)
+    && !documentImageAtPoint(editingModel.value, editingLayout.value, point.x, point.y)) return hit
+}
+function setContentControlHover(target?: DocumentContentControlHighlightTarget) {
+  if (target?.controlId === contentControlHover.value?.controlId && target?.page === contentControlHover.value?.page) return
+  contentControlHover.value = target
+  if (!selectedContentControlHighlight.value) requestDraw()
+}
+function cancelContentControlHoverTimer() {
+  clearTimeout(contentControlHoverTimer)
+  contentControlHoverTimer = undefined
+}
+function deferContentControlHoverHide() {
+  if (contentControlAnchorHovered || contentControlHoverTimer || !contentControlHover.value) return
+  // The pointer crosses from the scroll surface to its sibling Ant button.
+  contentControlHoverTimer = setTimeout(() => { contentControlHoverTimer = undefined; setContentControlHover() }, 180)
+}
+function setContentControlAnchorHovered(hovered: boolean) {
+  contentControlAnchorHovered = hovered
+  if (hovered) cancelContentControlHoverTimer()
+  else deferContentControlHoverHide()
+}
+function leaveContentControlHover() {
+  contentControlHoverPointer = undefined
+  deferContentControlHoverHide()
+}
+function clearContentControlHover() {
+  contentControlHoverPointer = undefined
+  contentControlAnchorHovered = false
+  cancelContentControlHoverTimer()
+  setContentControlHover()
+}
+function updateContentControlHover(event: PointerEvent) {
+  if (event.pointerType === 'touch' || event.buttons || contentControlInteractionBlocked.value) { clearContentControlHover(); return }
+  contentControlHoverPointer = event
+  const hit = contentControlHoverAt(coordinatesFromEvent(event, true))
+  if (!hit) { deferContentControlHoverHide(); return }
+  cancelContentControlHoverTimer()
+  setContentControlHover(hit)
+}
+watch([layout, editingLayout, viewport], () => {
+  // A physical page may have moved or disappeared under the stationary pointer.
+  const client = contentControlHoverPointer
+  clearContentControlHover()
+  if (client && !contentControlInteractionBlocked.value) {
+    contentControlHoverPointer = client
+    setContentControlHover(contentControlHoverAt(coordinatesFromEvent(client, true)))
+  }
+})
+watch(contentControlInteractionBlocked, blocked => { if (blocked) clearContentControlHover() }, { flush: 'sync' })
 function explicitInputControlId(): string | undefined {
   const selection = props.selection
   if (selection.tableSelection || !sameTarget(selection.anchor, selection.focus)) return undefined
@@ -764,7 +835,7 @@ watch(() => props.searchMatches, requestDraw, { deep: true })
 watch(() => props.remotePresence, requestDraw)
 watch(readOnly, readonly => { if (readonly) cancelInput(false); requestDraw() }, { flush: 'sync' })
 watch(codeScrollOffsets, requestDraw)
-watch(() => props.model.id, () => { codeScrollOffsets.value = {} })
+watch(() => props.model.id, () => { codeScrollOffsets.value = {}; clearContentControlHover() })
 watch(interactionTheme, requestDraw)
 watch(() => props.activeContentControlId, () => {
   if (composing.value && !bodyCompositionCurrent()) cancelBodyComposition(false)
@@ -799,6 +870,7 @@ onActivated(() => { active = true; contentControlActive.value = true; void nextT
 onDeactivated(() => {
   clearHyperlinkHover()
   active = false
+  clearContentControlHover()
   layoutController?.abort(); layoutController = undefined; clearLayoutProgress()
   cancelDrawingGesture();cancelShapeGesture()
   publishLayoutState()
@@ -814,8 +886,8 @@ onDeactivated(() => {
   focused.value = false
   inputRef.value?.blur()
   storyElement()?.blur()
-  if (pointerId != null && scrollRef.value?.hasPointerCapture(pointerId)) scrollRef.value.releasePointerCapture(pointerId)
-  pointerId = undefined
+  if (selectionPointerId.value != null && scrollRef.value?.hasPointerCapture(selectionPointerId.value)) scrollRef.value.releasePointerCapture(selectionPointerId.value)
+  selectionPointerId.value = undefined
   dragAnchor = undefined
   tableDragAnchor = undefined
   storyDragAnchor = undefined
@@ -857,6 +929,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true
+  clearContentControlHover()
   layoutController?.abort(); layoutController = undefined; clearLayoutProgress(); textPreparation.dispose()
   fontRegistry?.dispose(); glyphRaster?.dispose(); fontRegistry = undefined; glyphRaster = undefined
   measurer.dispose?.()
@@ -1026,8 +1099,13 @@ function requestDraw() {
       searchMatches: props.searchMatches, tocPrimaryColor: token.value.colorPrimary, formulaErrorColor: token.value.colorError, tableGesture: tablePreview.value,
       host: props.host, selectionModel: displayEditingModel.value, selectionLayout: editingLayout.value,
       ...(legacyStoryActive.value && props.story ? { story: { location: props.story, selection: props.storySelection ?? storyRange() } } : {}) })
-    if (!legacyStoryActive.value) appendDocumentContentControlScene(scene, contentControlGeometries.value, layout.value, viewport.value,
-      { activeControlId: activeContentControl.value?.id, primary: token.value.colorPrimary, border: token.value.colorBorder })
+    if (!legacyStoryActive.value) {
+      // A repeated story outlines only its chosen replica; a body SDT can span pages.
+      const targetForScene = (target?: DocumentContentControlHighlightTarget) => target && (props.host?.kind === 'story' ? target : { controlId: target.controlId })
+      const selected = targetForScene(selectedContentControlHighlight.value), hovered = targetForScene(contentControlHover.value)
+      if (selected || hovered) appendDocumentContentControlScene(scene, contentControlGeometries.value, layout.value, viewport.value,
+        { selected, hovered, primary: token.value.colorPrimary })
+    }
     appendDocumentWatermarkScene(scene, watermarkCanvas.sceneOptions.value)
     if (surface && viewport.value.width > 0 && viewport.value.height > 0) {
       surface.render(scene)
@@ -1065,10 +1143,11 @@ function publishViewport(reason: NonNullable<DocumentViewportLocation['reason']>
   emit('viewport-change', { ...location, reason })
 }
 
-function coordinatesFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>): { x: number; y: number } | undefined {
+function coordinatesFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>, insideViewport = false): { x: number; y: number } | undefined {
   const element = scrollRef.value
   if (!element) return undefined
   const local = officeEmbedClientPoint(element, event.clientX, event.clientY)
+  if (insideViewport && (local.x < 0 || local.y < 0 || local.x >= viewport.value.width || local.y >= viewport.value.height)) return undefined
   const offset = sceneOffset(layout.value, viewport.value)
   return { x: (local.x - offset.x) / (props.zoom / 100), y: (local.y - offset.y) / (props.zoom / 100) }
 }
@@ -1118,7 +1197,7 @@ function keepNoteHover() { if (noteHoverHide) clearTimeout(noteHoverHide); noteH
 function clearNoteHover() { keepNoteHover(); noteHover.value = undefined }
 function deferNoteHoverHide() { keepNoteHover(); noteHoverHide = setTimeout(clearNoteHover, 150) }
 function updateNoteHover(coordinates?: { x: number; y: number }) {
-  if (!active || disposed || composing.value || storyComposing.value || pointerId !== undefined) { clearNoteHover(); return }
+  if (!active || disposed || composing.value || storyComposing.value || selectionPointerId.value !== undefined) { clearNoteHover(); return }
   const glyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y)
   if (!glyph || glyph.role !== 'reference') { if (noteHover.value) deferNoteHoverHide(); return }
   keepNoteHover()
@@ -1155,6 +1234,7 @@ function storyAt(pos: { x: number; y: number } | undefined): StoryLocation | und
 }
 
 function pointerDown(event: PointerEvent) {
+  clearContentControlHover()
   if (!active || disposed || event.button !== 0 || composing.value || storyComposing.value) return
   nextPasteMode = 'source'
   tableKeyboardCursor = undefined
@@ -1185,7 +1265,7 @@ function pointerDown(event: PointerEvent) {
     if (props.story?.page === story.page && props.story.area === story.area && coordinates) {
       const offset = hitTestDocumentStory(documentStoryLayoutLines(layout.value, story), coordinates.x, coordinates.y)
       storyDragAnchor = { location: story, offset: event.shiftKey ? props.storySelection?.start ?? offset : offset }
-      pointerId = event.pointerId
+      selectionPointerId.value = event.pointerId
       dragSelectionSource = props.model
       scrollRef.value?.setPointerCapture(event.pointerId)
       focusStory(Math.min(storyDragAnchor.offset, offset), Math.max(storyDragAnchor.offset, offset))
@@ -1213,10 +1293,10 @@ function pointerDown(event: PointerEvent) {
     if (!ids.length) { imageSelectionRequest++; emit('image-selection', undefined); focus(); return }
     const primary = ids.at(-1)!, preserveSelection = ids.length > 1 || previous.includes(imageHit.blockId)
     if (!toggle && ids.every(id => imageEditable(id))) {
-      pointerId = event.pointerId; dragSelectionSource = props.model; scrollRef.value?.setPointerCapture(event.pointerId)
+      selectionPointerId.value = event.pointerId; dragSelectionSource = props.model; scrollRef.value?.setPointerCapture(event.pointerId)
     }
     selectCanvasImage(primary, imageHit.page, target => {
-      if (toggle || pointerId !== event.pointerId || dragSelectionSource !== props.model || !imageTargetCurrent(target)) return
+      if (toggle || selectionPointerId.value !== event.pointerId || dragSelectionSource !== props.model || !imageTargetCurrent(target)) return
       if (ids.length > 1) {
         try {
           const members = documentImageBatchMembers(editingModel.value, editingLayout.value, ids, imageHit.page)
@@ -1240,7 +1320,7 @@ function pointerDown(event: PointerEvent) {
   if (tableHit && (!point || line?.tableCellId !== tableHit.cell.cellId)) {
     event.preventDefault()
     select(documentTableSelectionAtHit(editingModel.value, tableHit, props.selection))
-    tableDragAnchor = tableHit; pointerId = event.pointerId
+    tableDragAnchor = tableHit; selectionPointerId.value = event.pointerId
     dragSelectionSource = props.model
     scrollRef.value?.setPointerCapture(event.pointerId)
     focus()
@@ -1266,7 +1346,7 @@ function pointerDown(event: PointerEvent) {
   dragAnchor = event.shiftKey ? { ...props.selection.anchor } : point
   if (latexDragSelection) dragAnchor = latexDragSelection.anchor
   tableDragAnchor = tableHit
-  pointerId = event.pointerId
+  selectionPointerId.value = event.pointerId
   dragSelectionSource = props.model
   scrollRef.value?.setPointerCapture(event.pointerId)
   select(latexDragSelection ?? { anchor: dragAnchor,
@@ -1368,11 +1448,12 @@ function pointerMove(event: PointerEvent) {
   if (shapePointerMove(event)) return
   if (imageGesture.value?.pointerId === event.pointerId) { event.preventDefault(); moveImageGesture(event); startDragAutoscroll(event, 'image'); return }
   const coordinates = coordinatesFromEvent(event)
+  updateContentControlHover(event)
   updateHyperlinkHover(coordinates)
   updateNoteHover(coordinates)
   const tableHit = coordinates && !legacyStoryActive.value ? hitTestDocumentTable(editingLayout.value, coordinates.x, coordinates.y) : undefined
   if (!composing.value && !storyComposing.value) hoverTable.value = tableHit
-  if (pointerId !== event.pointerId) return
+  if (selectionPointerId.value !== event.pointerId) return
   if (dragSelectionSource !== props.model) { cancelSelectionDrag(); return }
   updateDragSelection(event)
   startDragAutoscroll(event, 'selection')
@@ -1392,7 +1473,7 @@ function emitHyperlinkInfo(point: DocumentPoint, fromHover: boolean, source = pr
     ...(props.host ? { segmentId: documentSegmentIdForHost(props.model, props.host) } : {}), startIndex: range.startIndex, endIndex: range.endIndex, fromHover, source })
 }
 function updateHyperlinkHover(coordinates: { x: number; y: number } | undefined) {
-  if (!active || disposed || composing.value || storyComposing.value || pointerId !== undefined || legacyStoryActive.value || !coordinates) {
+  if (!active || disposed || composing.value || storyComposing.value || selectionPointerId.value !== undefined || legacyStoryActive.value || !coordinates) {
     clearHyperlinkHover(); emit('hyperlink-hover-end'); return
   }
   const line = editingLayout.value.lines.find(line => coordinates.y >= line.y && coordinates.y < line.y + line.height
@@ -1413,7 +1494,7 @@ function updateHyperlinkHover(coordinates: { x: number; y: number } | undefined)
 }
 
 function updateDragSelection(event: Pick<PointerEvent, 'clientX' | 'clientY' | 'pointerId'>) {
-  if (pointerId !== event.pointerId || dragSelectionSource !== props.model) return
+  if (selectionPointerId.value !== event.pointerId || dragSelectionSource !== props.model) return
   const coordinates = coordinatesFromEvent(event)
   const tableHit = coordinates && !legacyStoryActive.value ? hitTestDocumentTable(editingLayout.value, coordinates.x, coordinates.y, tableDragAnchor?.fragment.tableId) : undefined
   if (storyDragAnchor) {
@@ -1442,8 +1523,8 @@ function updateDragSelection(event: Pick<PointerEvent, 'clientX' | 'clientY' | '
 }
 
 function cancelSelectionDrag() {
-  if (pointerId !== undefined && scrollRef.value?.hasPointerCapture(pointerId)) scrollRef.value.releasePointerCapture(pointerId)
-  pointerId = undefined; dragAnchor = undefined; latexDragSelection = undefined; tableDragAnchor = undefined; storyDragAnchor = undefined; dragSelectionSource = undefined
+  if (selectionPointerId.value !== undefined && scrollRef.value?.hasPointerCapture(selectionPointerId.value)) scrollRef.value.releasePointerCapture(selectionPointerId.value)
+  selectionPointerId.value = undefined; dragAnchor = undefined; latexDragSelection = undefined; tableDragAnchor = undefined; storyDragAnchor = undefined; dragSelectionSource = undefined
   if (dragScrollSource === 'selection') cancelDragAutoscroll()
 }
 
@@ -1477,11 +1558,13 @@ function scrollDrag() {
 }
 
 function overlayDragPointer(pointer?: DocumentTableDragPointer) {
+  contentControlTableDrag.value = !!pointer
   if (pointer) startDragAutoscroll(pointer, 'overlay')
   else if (dragScrollSource === 'overlay') cancelDragAutoscroll()
 }
 
 function pointerUp(event: PointerEvent) {
+  if (event.type === 'pointercancel') clearContentControlHover()
   if(drawingPointerUp(event))return
   if (shapePointerUp(event)) return
   if (imageGesture.value?.pointerId === event.pointerId) {
@@ -1496,7 +1579,7 @@ function pointerUp(event: PointerEvent) {
     }
     cancelImageGesture(); cancelDragAutoscroll(); focus(); return
   }
-  if (pointerId !== event.pointerId) return
+  if (selectionPointerId.value !== event.pointerId) return
   if (event.type === 'pointerup' && dragSelectionSource === props.model && (dragAnchor || tableDragAnchor)) {
     updateDragSelection(event)
     emit('selection-committed')
@@ -1573,7 +1656,7 @@ function doubleClick(event: MouseEvent) {
 function ensureCaretVisible() {
   if (layoutController || layoutSource !== displayModel.value) { pendingCaretReveal = true; return }
   const element = scrollRef.value
-  if (!element || !focused.value || pointerId !== undefined || dragScrollSource || selectedImageIds.value.length) return
+  if (!element || !focused.value || selectionPointerId.value !== undefined || dragScrollSource || selectedImageIds.value.length) return
   if (!displaySelection.value.tableSelection) {
     const code = documentCodeCaretScrollOffset(sourceEditingLayout.value, displaySelection.value.focus, codeScrollOffsets.value)
     if (code && Math.abs(code.offset - (codeScrollOffsets.value[code.key] ?? 0)) > 1e-6) codeScrollOffsets.value = { ...codeScrollOffsets.value, [code.key]: code.offset }
@@ -1599,8 +1682,15 @@ function beforeInput(event: InputEvent) {
   if (!bodyEventIsCurrent(event) || readOnly.value) { event.preventDefault(); return }
   if (composing.value || event.isComposing || event.inputType === 'insertCompositionText') return
   if (suppressCompositionInput && ['insertText', 'insertFromComposition'].includes(event.inputType)) { event.preventDefault(); suppressCompositionInput = false; return }
-  if (event.inputType === 'insertText' && event.data != null) { event.preventDefault(); dispatchCommand({ id: 'doc.command.insert-text', text: event.data }) }
-  else if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') { event.preventDefault(); dispatchCommand({ id: 'doc.command.insert-text', text: event.inputType === 'insertLineBreak' ? '\u2028' : '\n' }) }
+  if (event.inputType === 'insertText' && event.data != null) {
+    event.preventDefault()
+    dispatchCommand({ id: 'doc.command.insert-text', text: event.data, ...(event.data === ' ' ? { autoFormat: 'space' } : {}) })
+  }
+  else if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') {
+    event.preventDefault()
+    dispatchCommand(event.inputType === 'insertParagraph' ? { id: 'doc.command.insert-text', text: '\n', autoFormat: 'enter' }
+      : { id: 'doc.command.insert-text', text: '\u2028' })
+  }
   else if (event.inputType.startsWith('delete')) {
     event.preventDefault()
     if (selectedImageIds.value.length && selectedImage.value) removeCanvasImages()
@@ -1617,7 +1707,7 @@ function inputFallback(event: Event) {
   const text = input.value
   input.value = ''
   if (suppressCompositionInput) { suppressCompositionInput = false; return }
-  dispatchCommand({ id: 'doc.command.insert-text', text })
+  dispatchCommand({ id: 'doc.command.insert-text', text, ...((event as InputEvent).inputType === 'insertText' && text === ' ' ? { autoFormat: 'space' } : {}) })
 }
 
 function compositionStart(event: CompositionEvent) {
@@ -1863,6 +1953,11 @@ function keydown(event: KeyboardEvent) {
       imageCommand(documentImageKeyboardCommand(editingModel.value, selectedImageMembers.value, delta[0] * step, delta[1] * step)); return
     }
   }
+  if (event.key === 'ArrowDown' && event.altKey && !command && !event.shiftKey && !selectedImageIds.value.length
+    && !selectedDrawings.value.length && !canvasShape.value && selectedContentControlHighlight.value
+    && contentControlOverlay.value?.openSelectedValue()) {
+    event.preventDefault(); event.stopPropagation(); return
+  }
   const paragraphShortcut = command && event.shiftKey && !event.altKey ? paragraphShortcutCommands[event.code] : undefined
   if (paragraphShortcut) {
     if (selectedImageIds.value.length || document.activeElement !== inputElement()) return
@@ -1923,7 +2018,9 @@ function keydown(event: KeyboardEvent) {
     emit('toggle-format', field)
   } else if (event.key === 'Enter') {
     event.preventDefault()
-    dispatchCommand(command && !props.host ? { id: 'doc.command.insert-page-break' } : { id: 'doc.command.insert-text', text: event.shiftKey ? '\u2028' : '\n' })
+    dispatchCommand(command && !props.host ? { id: 'doc.command.insert-page-break' } : {
+      id: 'doc.command.insert-text', text: event.shiftKey ? '\u2028' : '\n', ...(!event.shiftKey && !event.altKey && !command ? { autoFormat: 'enter' } : {}),
+    })
   } else if (event.key === 'Backspace' || event.key === 'Delete') { event.preventDefault(); dispatchCommand({ id: 'doc.command.delete', direction: event.key === 'Backspace' ? -1 : 1 }) }
   else if (event.key === 'Tab') {
     event.preventDefault()
@@ -2007,16 +2104,21 @@ function revealStory(target: StoryLocation) {
 }
 /** SDT navigation closes value UI without canceling the document's text/IME session. */
 function cancelContentControlPopup() { pendingContentControlFocus = undefined; contentControlOverlay.value?.cancelInteraction() }
-function cancelInput(refocus = true) { clearHyperlinkHover(); cancelDrawingGesture(); cancelShapeGesture(); imageSelectionRequest++; nextPasteMode = 'source'; clearNoteHover(); cancelImageGesture(); imageContextPoint.value = undefined; structuredOverlay.value?.cancelInteraction(); cancelContentControlPopup(); tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tableKeyboardCursor = undefined; cancelBodyComposition(refocus); cancelStoryInput(refocus) }
+function cancelInput(refocus = true) { clearHyperlinkHover(); clearContentControlHover(); cancelDrawingGesture(); cancelShapeGesture(); imageSelectionRequest++; nextPasteMode = 'source'; clearNoteHover(); cancelImageGesture(); imageContextPoint.value = undefined; structuredOverlay.value?.cancelInteraction(); cancelContentControlPopup(); tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tableKeyboardCursor = undefined; cancelBodyComposition(refocus); cancelStoryInput(refocus) }
 defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelContentControlPopup, clearImageSelection, executeContentControlCommand, scrollToPage, scrollToBlock, captureScrollOffset, restoreScrollOffset, backend, getLayout: () => layout.value, isBodyComposing: () => composing.value })
 </script>
 
 <template>
   <div ref="viewportRootRef" class="document-canvas-viewport" :style="viewportStyle">
     <div ref="hostRef" class="document-surface" aria-hidden="true" />
-    <div ref="scrollRef" class="document-scroll" role="textbox" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" :aria-readonly="readOnly" aria-multiline="true" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="doubleClick" @contextmenu="contextMenu">
+    <div ref="scrollRef" class="document-scroll" role="textbox" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" :aria-readonly="readOnly" aria-multiline="true" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="doubleClick" @contextmenu="contextMenu">
       <div class="document-scroll-spacer" :style="spacerStyle" />
     </div>
+    <DocumentContentControlOverlay ref="contentControlOverlay" :source="model" :model="displayEditingModel" :layout="layout" :geometries="contentControlGeometries"
+      :selection="displaySelection" :viewport="viewport" :value-target="contentControlValueTarget" :value-selected="!!selectedContentControlHighlight" :active-control-id="activeContentControl?.id" :popup-mode="activeContentControlPopupMode" :host="host" :permission="permissionContext"
+      :capture-input-session="captureInputSession" :inactive="legacyStoryActive || !contentControlActive" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)"
+      @anchor-hover="setContentControlAnchorHovered" @selection="selectContentControl" @command="dispatchContentControlCommand" @focus="focusContentControl" @notify="message => emit('notify', message)" />
+
     <!-- Keep child sessions alive while a new parent layout is prepared. -->
     <DocumentEmbeddingOverlay v-if="studio && model.id" :studio="studio" :model="model" :layout="layout" :viewport="viewport"
       :permission="permissionContext" :active="contentControlActive"
@@ -2045,11 +2147,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
       :host="host" :permission="permissionContext" :capture-input-session="captureInputSession" :code-scroll-offsets="codeScrollOffsets"
       :inactive="legacyStoryActive || !contentControlActive" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)"
       @command="dispatchStructuredCommand" @operation="dispatchStructuredOperation" @code-scroll="scrollCode" @focus="focusStructured" />
-    <DocumentContentControlOverlay ref="contentControlOverlay" :source="model" :model="displayEditingModel" :layout="layout" :geometries="contentControlGeometries"
-      :selection="displaySelection" :viewport="viewport" :active-control-id="activeContentControl?.id" :popup-mode="activeContentControlPopupMode" :host="host" :permission="permissionContext"
-      :capture-input-session="captureInputSession" :inactive="legacyStoryActive || !contentControlActive" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)"
-      @selection="selectContentControl" @command="dispatchContentControlCommand" @focus="focusContentControl" @notify="message => emit('notify', message)" />
-    <Popover :open="!!noteHover" placement="bottomLeft" :title="noteHover ? `${noteHover.preview.kind === 'footnote' ? '脚注' : '尾注'} ${noteHover.preview.label}` : ''">
+   <Popover :open="!!noteHover" placement="bottomLeft" :title="noteHover ? `${noteHover.preview.kind === 'footnote' ? '脚注' : '尾注'} ${noteHover.preview.label}` : ''">
       <template #content>
         <div v-if="noteHover" class="document-note-preview" data-document-note-preview :style="{ color: token.colorText }" @pointerenter="keepNoteHover" @pointerleave="deferNoteHoverHide">
           <p>{{ noteHover.preview.text || '空注释' }}</p>

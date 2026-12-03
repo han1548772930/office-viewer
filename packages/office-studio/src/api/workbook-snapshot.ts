@@ -1,4 +1,5 @@
 import type { WorkbookModel } from '../domain/model'
+import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
 import { workbookWithPublicSheetImages, type UniverWorkbookData } from '../features/sheet-images/sheet-image-public'
 import { documentToPublicSnapshot } from './document-output'
 import { SHEET_SPARKLINE_PLUGIN, serializeWorkbookSparklineResource } from '../features/sparkline/sparkline-resources'
@@ -13,6 +14,7 @@ export function workbookToPublicSnapshot(workbook: WorkbookModel): UniverWorkboo
   snapshot.resources = [...(snapshot.resources ?? []).filter(resource => resource.name !== SHEET_SPARKLINE_PLUGIN && resource.name !== SHEET_OUTLINE_PLUGIN),
     { name: SHEET_SPARKLINE_PLUGIN, data: JSON.stringify(serializeWorkbookSparklineResource(workbook)) },
     { name: SHEET_OUTLINE_PLUGIN, data: JSON.stringify(serializeWorkbookOutlineResource(workbook)) }]
+  for (const sheet of workbook.sheets) snapshot.sheets[sheet.id]!.zoomRatio = normalizeSheetZoomRatio(sheet.zoom)
   snapshot.resources = writeOfficeEmbedPublicResources(workbook, snapshot.resources)
   writeOfficeEmbedPublicWorkbookTabs(workbook, snapshot.sheets)
   return snapshot

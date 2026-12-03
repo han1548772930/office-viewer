@@ -108,3 +108,10 @@ atLeast 空续片使用完整上下边框补偿，exact 继续半边框；作者
 
 - [Canvas 线条](SHEET-02-selection-editing.md#canvas-strokes-2026-12-03)：共享像素裁切与 Docs 屏幕光标、对象、拖动导线、IME、传统表格线一起接入；旋转轮廓、现代/打印的作者线仍保留矢量形状。两个后端和实际显示缩放尚未重验。
 - [短页尾注](DOC-12-footnotes-endnotes.md)：只对有原生/布局凭据的空分页投影改变 Writer，原 Word 版式/PDF 结果不能代替修复后 18 例重跑；Word 保存后生产 Parser 恢复仍待独立验证。
+
+
+## 2026-12-03 专项续接（仅静态，待统一验证）
+
+- [DOC-02 / DOC-05](DOC-05-checklist.md#doc-input-quick-list-and-heading-2026-12-03)：补开始标签对应的 5 个直输标题和 8 个列表转换、空列表 Enter 退级/退出；沿用现有文本和段落事务，入口根数不变。
+- [DOC-11](DOC-11-controls.md#doc-11-selected-over-hovered-highlight)：补画布选中优先与悬停兜底，保留隐藏控件、命中、ACL、历史与打印分界。提示形状仍按物理片段，悬停值触发器继续是差异项。
+- 上述新变更只检查静态语法、引用和 diff。新增契约及浏览器草稿尚未执行；上文真实回归日志仍只属于当时的代码版本，不能充当本批验收。没有调整已暂存的 Word 独立重开/水印与尾注矩阵，也没有改动共享后端或 Rust。

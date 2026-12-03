@@ -58,6 +58,24 @@ export function blockListLevel(block: DocumentBlock): { index: number; maximum: 
   return { index, maximum, level: definition?.levels.find(level => level.ilvl === index) ?? (preset ? presetNumberingDefinition(preset).levels[index] : undefined) }
 }
 
+export function applyListNestingLevel(block: DocumentBlock, level: number, preserveImplicitIndent = false): void {
+  if (blockListLevel(block).index === level) return
+  const previous = blockListLevel(block).level?.indent ?? {}
+  const nextBlock = ['bullet', 'numbered', 'checklist'].includes(block.type) ? { ...block, level }
+    : { ...block, metadata: { ...block.metadata, numberingLevel: level } }
+  const next = blockListLevel(nextBlock).level?.indent ?? {}
+  const style = { ...block.style }
+  for (const [property, field] of [['indentStart', 'leftTwips'], ['indentEnd', 'rightTwips'], ['indentFirstLine', 'firstLineTwips'], ['hanging', 'hangingTwips']] as const) {
+    const oldValue = typeof previous[field] === 'number' && Number.isFinite(previous[field]) ? previous[field] / 15 : 0
+    const newValue = typeof next[field] === 'number' && Number.isFinite(next[field]) ? next[field] / 15 : 0
+    const current = style[property] ?? (property === 'indentStart' ? oldValue + style.indent * 24 : oldValue)
+    if (style[property] !== undefined || !preserveImplicitIndent && oldValue !== newValue) style[property] = newValue + current - oldValue
+  }
+  if (['bullet', 'numbered', 'checklist'].includes(block.type)) block.level = level
+  else block.metadata.numberingLevel = level
+  block.style = style
+}
+
 export interface ParagraphListMarker {
   marker: string
   ordinal?: number

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 
 // DOC-11 layout and Canvas-scene drafts; no browser or renderer acceptance is implied.
-let server, models, modelUtils, controls, geometry, rendering
+let server, models, modelUtils, controls, geometry, rendering, documentScene
 beforeAll(async () => {
   server = await createServer({ cacheDir: 'node_modules/.vite/content-control-geometry', optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
@@ -12,6 +12,7 @@ beforeAll(async () => {
   controls = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-controls.ts')
   geometry = await server.ssrLoadModule('/packages/office-studio/src/features/document/layout/content-control-geometry.ts')
   rendering = await server.ssrLoadModule('/packages/office-studio/src/features/document/rendering/content-control-scene.ts')
+  documentScene = await server.ssrLoadModule('/packages/office-studio/src/features/document/rendering/document-scene.ts')
 })
 afterAll(async () => { await server?.close() })
 
@@ -138,7 +139,7 @@ test('hidden controls retain hit geometry while producing no Canvas boundary com
   const source = layout([line('NAME')]), result = geometry.documentContentControlGeometry(model, source)
   const scene = { width: 600, height: 500, commands: [] }
   rendering.appendDocumentContentControlScene(scene, result, source, { width: 600, height: 500, scrollTop: 0, scrollLeft: 0, zoom: 100 },
-    { activeControlId: 'control', primary: '#123456', border: '#999999' })
+    { selected: { controlId: 'control' }, primary: '#123456' })
   assert.deepEqual(scene.commands, []); assert.equal(geometry.hitTestDocumentContentControl(result, 30, 25)?.control.id, 'control')
 })
 
@@ -150,13 +151,13 @@ test('screen tags snap only the true start and end brackets without shifting cli
   const viewport = { width: 600, height: 500, scrollTop: 7.25, scrollLeft: 4.5, zoom: 125 }
   const scene = { width: viewport.width, height: viewport.height, commands: [] }
   rendering.appendDocumentContentControlScene(scene, result, source, viewport,
-    { activeControlId: 'control', primary: '#123456', border: '#999999' })
+    { selected: { controlId: 'control' }, primary: '#123456' })
   assert.deepEqual(scene.commands.map(({ x1, y1, x2, y2 }) => [x1, y1, x2, y2]), [
     [145.5, 17.75, 145.5, 37.75], [145.5, 17.75, 150.5, 17.75], [145.5, 37.75, 150.5, 37.75],
     [158, 67.75, 158, 87.75], [158, 67.75, 153, 67.75], [158, 87.75, 153, 87.75],
   ])
   assert.ok(scene.commands.every(command => command.kind === 'line' && command.pixelSnap === true
-    && command.color === '#00AAFF' && command.width === 1.5))
+    && command.color === 'rgba(0, 170, 255, 0.85)' && command.width === 1))
   for (const command of scene.commands.slice(0, 3)) assert.deepEqual(command.clip, { x: 148, y: 17.75, width: 50, height: 22.5 })
 })
 
@@ -164,13 +165,78 @@ test('screen bounding boxes snap their stroke without moving the clip or hit geo
   const model = fixture('NAME'); add(model, { appearance: 'boundingBox', startOffset: 0, endOffset: 4 })
   const source = layout([line('NAME', { clip: { x: 25, y: 20, width: 30, height: 16 } })]), result = geometry.documentContentControlGeometry(model, source)
   const viewport = { width: 600, height: 500, scrollTop: 10.5, scrollLeft: 5.25, zoom: 125 }
-  const primary = '#123456', border = '#999999'
-  for (const [activeControlId, stroke, strokeWidth] of [[undefined, border, 1], ['control', primary, 1.5]]) {
+  for (const [mode, lineAlpha, fillAlpha] of [['hovered', 0.48, 0.035], ['selected', 0.85, 0.06]]) {
     const scene = { width: viewport.width, height: viewport.height, commands: [] }
-    rendering.appendDocumentContentControlScene(scene, result, source, viewport, { activeControlId, primary, border })
+    rendering.appendDocumentContentControlScene(scene, result, source, viewport, { [mode]: { controlId: 'control' }, primary: '#123456' })
     assert.deepEqual(scene.commands, [{ kind: 'rect', x: 132.25, y: 14.5, width: 50, height: 20,
-      fill: 'rgba(0,0,0,0)', stroke, strokeWidth, pixelSnap: true, clip: { x: 138.5, y: 14.5, width: 37.5, height: 20 } }])
+      fill: `rgba(18, 52, 86, ${fillAlpha})`, stroke: `rgba(18, 52, 86, ${lineAlpha})`, strokeWidth: 1,
+      pixelSnap: true, clip: { x: 138.5, y: 14.5, width: 37.5, height: 20 } }])
   }
   assert.equal(geometry.hitTestDocumentContentControl(result, 22, 25), undefined)
   assert.equal(geometry.hitTestDocumentContentControl(result, 30, 25)?.control.id, 'control')
+})
+
+
+test('inactive hints do not persist; selection overrides a different hover, including a hidden selection', () => {
+  const model = fixture()
+  add(model, { id: 'selected', startOffset: 0, endOffset: 2, color: '117744' })
+  add(model, { id: 'hovered', startOffset: 4, endOffset: 6, color: '445588' })
+  add(model, { id: 'hidden', startOffset: 6, endOffset: 8, appearance: 'hidden' })
+  const source = layout([line('ABCDEFGH')]), result = geometry.documentContentControlGeometry(model, source)
+  const viewport = { width: 600, height: 500, scrollTop: 0, scrollLeft: 0, zoom: 100 }
+  const hovered = rendering.documentContentControlHoverTarget(result, { x: 64, y: 25 }, false)
+  const hidden = rendering.documentContentControlHoverTarget(result, { x: 92, y: 25 }, false)
+  assert.deepEqual(hovered, { controlId: 'hovered' })
+  assert.deepEqual(hidden, { controlId: 'hidden' })
+  const render = options => {
+    const scene = { width: viewport.width, height: viewport.height, commands: [] }
+    rendering.appendDocumentContentControlScene(scene, result, source, viewport, { primary: '#123456', ...options })
+    return scene.commands.map(command => command.stroke)
+  }
+  assert.deepEqual(render({}), [])
+  assert.deepEqual(render({ hovered }), ['rgba(68, 85, 136, 0.48)'])
+  assert.deepEqual(render({ selected: { controlId: 'selected' }, hovered }), ['rgba(17, 119, 68, 0.85)'])
+  assert.deepEqual(render({ selected: hidden, hovered }), [])
+  assert.deepEqual(render({ hovered: hidden }), [])
+  assert.deepEqual(render({ hovered }), ['rgba(68, 85, 136, 0.48)'])
+})
+
+test('a repeated story is highlighted on the visual page that owns the hit, not on every replica', () => {
+  const model = fixture('ABCD'); add(model, { startOffset: 0, endOffset: 2 })
+  const source = layout([line('ABCD'), line('ABCD', { page: 1, y: 244 })]), result = geometry.documentContentControlGeometry(model, source)
+  assert.deepEqual(result[0].fragments.map(fragment => fragment.page), [0, 1])
+  const viewport = { width: 600, height: 500, scrollTop: 0, scrollLeft: 0, zoom: 100 }
+  const hovered = rendering.documentContentControlHoverTarget(result, { x: 32, y: 248 }, true)
+  assert.deepEqual(hovered, { controlId: 'control', page: 1 })
+  const scene = { width: viewport.width, height: viewport.height, commands: [] }
+  rendering.appendDocumentContentControlScene(scene, result, source, viewport, { hovered, primary: '#123456' })
+  assert.deepEqual(scene.commands.map(command => [command.y, command.stroke]), [[244, 'rgba(18, 52, 86, 0.48)']])
+})
+
+test('range-start lookup is screen-only; explicit ancestor selection remains first while contained', () => {
+  const model = fixture()
+  add(model, { id: 'outer', type: 'group', startOffset: 0, endOffset: 7 })
+  add(model, { id: 'inner', parentId: 'outer', startOffset: 1, endOffset: 3 })
+  const selection = { anchor: { blockId: 'p', offset: 6 }, focus: { blockId: 'p', offset: 2 } }
+  assert.equal(controls.selectedDocumentContentControlForSelection(model, selection)?.id, 'outer')
+  assert.equal(controls.documentContentControlForHighlight(model, selection)?.id, 'inner')
+  assert.equal(controls.documentContentControlForHighlight(model, selection, 'outer')?.id, 'outer')
+})
+
+
+test('the printing scene does not inherit SDT ink from the same document and selection', () => {
+  const model = fixture('NAME'); add(model, { startOffset: 0, endOffset: 4, color: '136335' })
+  const sourceLine = line('NAME'), page = { lines: [sourceLine], cells: [], images: [], dividers: [], containers: [], columnSeparators: [] }
+  const source = layout([sourceLine], { pageContent: [page, { ...page, lines: [] }] })
+  const viewport = { width: 300, height: 200, scrollTop: 0, scrollLeft: 0, zoom: 100 }
+  const selection = { anchor: { blockId: 'p', offset: 0 }, focus: { blockId: 'p', offset: 4 } }
+  const input = { printing: true, selection, focused: true, caretVisible: true, composing: false, images: new Map() }
+  const print = documentScene.sceneFromDocument(model, source, viewport, input)
+  const editor = documentScene.sceneFromDocument(model, source, viewport, { ...input, printing: false })
+  rendering.appendDocumentContentControlScene(editor, geometry.documentContentControlGeometry(model, source), source, viewport,
+    { selected: { controlId: 'control' }, primary: '#123456' })
+  const containsHint = scene => scene.commands.some(command => command.kind === 'rect' && command.stroke === 'rgba(19, 99, 53, 0.85)')
+  assert.equal(containsHint(editor), true)
+  assert.equal(containsHint(print), false)
+  assert.ok(print.commands.filter(command => command.kind === 'text').map(command => command.text).join('').includes('NAME'))
 })

@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict'
+import { afterAll, beforeAll, test } from 'vitest'
+import { createServer } from 'vite'
+import { SHEET_ZOOM_COMMANDS, sheetWheelZoomRatio } from '../src/domain/sheet-zoom.ts'
+import { SHEET_CROSSHAIR_OPERATIONS } from '../src/features/sheet-crosshair/crosshair-highlight.ts'
+import { scanFormulaReferenceAreas } from '../src/features/formula/formula-reference-areas.ts'
+import { sheetFormulaPickedAddress, sheetFormulaReferenceGuides, sheetFormulaReferenceSlot } from '../src/features/sheet-workbench/sheet-formula-reference-pick.ts'
+
+let server, runtime
+beforeAll(async () => {
+  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
+  runtime = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
+})
+afterAll(async () => { await server?.close() })
+
+function createOffice(t) {
+  const studio = new runtime.OfficeStudio()
+  t.onTestFinished(() => studio.dispose())
+  return { studio, api: runtime.FOffice.newAPI(studio) }
+}
+
+test('crosshair operations are instance-scoped across worksheets with no content history or saved preference', t => {
+  const { api, studio } = createOffice(t), other = createOffice(t)
+  const book = api.getActiveWorkbook(), sheet = book.getActiveSheet(), peer = book.insertSheet('Peer')
+  book.setActiveSheet(sheet)
+  const history = () => structuredClone(studio.editor.history.captureSavepoint(book.getId()))
+  const before = history(), changes = []
+  api.addEvent(api.Event.CrosshairHighlightEnabledChanged, event => changes.push([event.enabled, event.worksheet.getSheetId()]))
+  assert.equal(api.setCrosshairHighlightEnabled(true), api)
+  assert.equal(api.getCrosshairHighlightEnabled(), true)
+  assert.equal(api.executeCommandSync(SHEET_CROSSHAIR_OPERATIONS.enable, undefined), false)
+  assert.equal(other.api.getCrosshairHighlightEnabled(), false)
+  book.setActiveSheet(peer)
+  assert.equal(api.getCrosshairHighlightEnabled(), true)
+  api.setCrosshairHighlightEnabled(false)
+  assert.deepEqual(changes, [[true, sheet.getSheetId()], [false, peer.getSheetId()]])
+  assert.equal(api.executeCommandSync(SHEET_CROSSHAIR_OPERATIONS.setColor, { value: 'highlight.background.16' }), true)
+  assert.equal(studio.getSheetCrosshairState().enabled, true)
+  assert.equal(studio.getSheetCrosshairState().token, 'highlight.background.16')
+  assert.equal(api.executeCommandSync(SHEET_CROSSHAIR_OPERATIONS.setColor, { value: 'highlight.background.17' }), false)
+  assert.deepEqual(history(), before)
+  assert.ok(!JSON.stringify(book.getSnapshot()).includes('highlight.background.16'))
+})
+
+test('worksheet zoom targets inactive tabs, respects the editor guard, and roundtrips fractional scales without an edit', t => {
+  const { api, studio } = createOffice(t)
+  const book = api.getActiveWorkbook(), sheet = book.getActiveSheet(), peer = book.insertSheet('Peer')
+  book.setActiveSheet(sheet)
+  const unitId = book.getId(), before = studio.editor.history.captureSavepoint(unitId), revision = studio.getWorkbookRevision(unitId)
+  assert.equal(peer.zoom(0.75), peer)
+  assert.equal(book.getActiveSheet().getSheetId(), sheet.getSheetId())
+  assert.equal(sheet.getZoom(), 1)
+  assert.equal(peer.getZoom(), 0.75)
+  const guard = studio.registerWorksheetZoomGuard(unitId, () => true)
+  sheet.zoom(1.17)
+  assert.equal(sheet.getZoom(), 1)
+  guard.dispose()
+  assert.equal(api.executeCommandSync(SHEET_ZOOM_COMMANDS.fromToolbar, { value: 117 }), true)
+  assert.equal(api.executeCommandSync(SHEET_ZOOM_COMMANDS.change, { delta: 0.08 }), true)
+  assert.equal(sheet.getZoom(), 1.25)
+  assert.equal(api.executeCommandSync(SHEET_ZOOM_COMMANDS.operation, { unitId, subUnitId: 'missing', zoomRatio: 1.8 }), false)
+  assert.equal(studio.getWorkbookRevision(unitId), revision)
+  assert.deepEqual(studio.editor.history.captureSavepoint(unitId), before)
+  const snapshot = book.getSnapshot(), sheetId = sheet.getSheetId(), peerId = peer.getSheetId()
+  assert.equal(snapshot.sheets[sheetId].zoomRatio, 1.25)
+  assert.equal(snapshot.sheets[peerId].zoomRatio, 0.75)
+  const reopened = api.createWorkbook({ ...snapshot, id: 'zoom-public-reopened' })
+  assert.equal(reopened.getSheetBySheetId(sheetId).getZoom(), 1.25)
+  assert.equal(reopened.getSheetBySheetId(peerId).getZoom(), 0.75)
+  const internal = api.createWorkbook({ ...book.save(), id: 'zoom-internal-reopened' })
+  assert.equal(internal.getSheetBySheetId(peerId).getZoom(), 0.75)
+  assert.equal(sheet.zoom(9).getZoom(), 4)
+  assert.equal(peer.zoom(0.01).getZoom(), 0.1)
+})
+
+test('wheel zoom handles trackpad and wheel deltas, soft steps and bounds', () => {
+  assert.equal(sheetWheelZoomRatio(1, { deltaX: 0, deltaY: -120, deltaMode: 0 }), 1.14)
+  assert.equal(sheetWheelZoomRatio(0.9, { deltaX: 0, deltaY: 3, deltaMode: 1 }), 0.83)
+  assert.equal(sheetWheelZoomRatio(1, { deltaX: 4, deltaY: 1, deltaMode: 0 }), 0.97)
+  assert.equal(sheetWheelZoomRatio(1, { deltaX: 0, deltaY: 0, deltaMode: 0, wheelDelta: 120 }), 1.14)
+  assert.equal(sheetWheelZoomRatio(3.97, { deltaX: 0, deltaY: -1, deltaMode: 2 }), 4)
+})
+
+test('formula reference gestures use operand/token positions, skip foreign/literal guides, and keep absolute markers', () => {
+  assert.deepEqual(sheetFormulaReferenceSlot('=SUM(', { start: 5, end: 5 }), { start: 5, end: 5 })
+  assert.equal(sheetFormulaReferenceSlot('="A1+', { start: 5, end: 5 }), undefined)
+  assert.equal(sheetFormulaReferenceSlot('=Table[A1+', { start: 10, end: 10 }), undefined)
+  assert.equal(sheetFormulaReferenceSlot('=SUM(32)', { start: 5, end: 5 }), undefined)
+  const formula = `=SUM($A$1,B2:B3,"D4",'Peer'!C2,E:E)`
+  const references = scanFormulaReferenceAreas(formula)
+  const slot = sheetFormulaReferenceSlot(formula, { start: 6, end: 6 }, references)
+  assert.equal(formula.slice(slot.start, slot.end), '$A$1')
+  const ranges = sheetFormulaReferenceGuides(references, { name: 'Main', rowCount: 20, columnCount: 10 }).map(guide => guide.range)
+  assert.equal(ranges.length, 3)
+  assert.deepEqual(ranges.map(range => range.rangeType), [0, 0, 2])
+  assert.equal(sheetFormulaPickedAddress(ranges[1], slot.previous), '$B$2:$B$3')
+  assert.equal(sheetFormulaPickedAddress(ranges[2]), 'E:E')
+})

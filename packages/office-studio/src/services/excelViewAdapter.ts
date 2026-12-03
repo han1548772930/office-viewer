@@ -124,6 +124,8 @@ export interface ExcelSheetView {
   autoFilter?: SheetAutoFilter
   hiddenColumns?: number[]
   showGridlines?: boolean
+  /** Saved worksheet zoom ratio (1 = 100%). */
+  zoom?: number
   /** null explicitly clears an existing override in view patches. */
   gridlinesColor?: string | null
   visible?: boolean
@@ -234,7 +236,7 @@ function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
         autoFilter: sheet.autoFilter ? cloneModel(sheet.autoFilter) : undefined,
         tableFilterHeaders: (workbook.tables ?? []).filter(table => table.sheetId === sheet.id && table.showHeaderRow && table.showAutoFilter !== false)
           .map(table => ({ row: table.range.startRow, columns: table.columns.flatMap((column, index) => column.showFilterButton === false ? [] : [table.range.startCol + index]) })),
-        showGridlines: sheet.showGridlines, gridlinesColor: sheet.gridlinesColor ?? null, visible: sheet.visible,
+        showGridlines: sheet.showGridlines, zoom: sheet.zoom, gridlinesColor: sheet.gridlinesColor ?? null, visible: sheet.visible,
         defaultColumnWidth: sheet.defaultColumnWidth, defaultRowHeight: sheet.defaultRowHeight,
         defaultRowAutoHeight: sheet.defaultRowAutoHeight,
         date1904: workbook.date1904,
@@ -449,6 +451,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
         columnHiddenSpans: (source.columnHiddenSpans ?? original?.columnHiddenSpans)?.map(span => ({ ...span })),
         outline: source.outline ? { ...source.outline, groups: source.outline.groups.map(group => ({ ...group })) } : original?.outline ? { ...original.outline, groups: original.outline.groups.map(group => ({ ...group })) } : undefined,
         showGridlines: source.showGridlines ?? original?.showGridlines ?? true,
+        zoom: source.zoom ?? original?.zoom,
         gridlinesColor: source.gridlinesColor === null ? undefined : source.gridlinesColor ?? original?.gridlinesColor,
         defaultColumnWidth: source.defaultColumnWidth ?? original?.defaultColumnWidth,
         defaultRowHeight: source.defaultRowHeight ?? original?.defaultRowHeight,

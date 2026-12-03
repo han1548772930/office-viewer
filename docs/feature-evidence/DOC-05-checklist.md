@@ -142,3 +142,16 @@ DOC-05 保持 **未验收**；功能主清单及全局入口对照由主任务�
 [source-command]: https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/commands/commands/list.command.ts
 [source-presets]: https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/core/src/docs/data-model/preset-list-type.ts
 [source-checklist]: https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/controllers/render-controllers/doc-checklist.render-controller.ts
+
+
+<a id="doc-input-quick-list-and-heading-2026-12-03"></a>
+
+### 2026-12-03 开始：标题与列表的直输转换、空列表回车
+
+状态：**已接入，未验收**。按开始/FORMAT 的命名段落样式和开始/LAYOUT 的编号、项目、复选列表入口续接，顶部、上下文及溢出根数增量均为 0。固定 v1.6.0 [Ribbon schema](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/menu/schema.ts) 仍为原位置：`SetParagraphNamedStyleCommand` `r1c1` 跨 2 列，编号 `r2c1`、项目符号 `r1c2`、清单 `r2c2`。这次补的是可从编辑器直接到达同一模型的行为，不新建 Ribbon 按钮。
+
+- 固定 [DocAutoFormatController](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/controllers/doc-auto-format.controller.ts) 的 `_initSpaceAutoFormat` 在同段折叠选区识别段首简写；[QuickListTypeMap 与字形](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/core/src/docs/data-model/preset-list-type.ts)、[QuickHeadingCommand](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/commands/commands/set-heading.command.ts) 和 [QuickListCommand](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/commands/commands/list.command.ts) 给出两个转换：`#` 到 `#####` 共 5 个标题，`1.`、`a)`、`a.`、`i.`、`A.`、`I.`、`01.`、`*` 共 8 个列表。保留后缀且光标回段首；匹配的相邻列表继续编号。固定源码中 `a)` 首级用十进制，`I.` 首级使用大写字母；后者通过该次输入的编号定义保留，不把旧文档的 Roman 模板强改。当前只合并同预设、同容器且维持定义的相邻列表，不使用上游的 `listType` 前缀近似来合并不同编号实例。
+- `_initExitListAutoFormat` 的两条分支已接：嵌套空列表 Enter 仅退一级，根级空编号、项目或复选列表 Enter 退出列表而不插新段；非空列表 Enter 仍生成下一项，Shift+Enter 仍为软换行。[画布输入桥](../../packages/office-studio/src/components/document/DocumentCanvasViewport.vue) 只为直接输入的空格或段落回车设置触发标记；粘贴、IME 提交、普通 API 文本插入不隐式转换。[输入规则](../../packages/office-studio/src/features/document/services/document-input-auto-format.ts) 从既有 [insert-text 事务](../../packages/office-studio/src/features/document/commands/document-commands.ts) 进入，对整段检查 ACL/控件锁，不能扩大授权范围；后缀保护不阻止其外可编辑位置的普通输入。复用原有文本替换、编号模型、历史和保存路径，无新命令 ID、外部解析或 WASM 协议变化。
+- [命令契约草稿](../../packages/office-studio/tests/document-editor-commands.contract.test.js) 覆盖 8 个列表、5 个标题、相邻续号与内部重开、三类空列表逐级退出／历史、普通插入及锁定后缀；[真实按键工作台草稿](../../tests/browser/document-workbench.spec.ts) 覆盖输入、Undo/Redo、续项和退出后的标题。未运行；原生 Office 编号投影、真实 IME、复杂表格/辅助宿主组合及无障碍焦点仍未验收。
+
+主任务静态收尾对齐原输入命令的 `activeControlId` 字段；新增跨显式控件边界的简写草稿，要求只写字面空格、保留前缀、正确移动控件终点并可撤销，尚未运行。

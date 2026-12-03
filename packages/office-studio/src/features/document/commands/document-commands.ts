@@ -39,7 +39,7 @@ import { applyDocumentStoryTextFormatting } from '../services/document-story-for
 import { prepareDocumentStoryFieldRefresh, type DocumentStoryFieldRefreshRequest } from '../services/document-story-fields'
 import { assertDocumentParagraphPaginationChangesEditable, assertDocumentTextSelectionEditable } from '../services/document-text-formatting'
 import { hasManagedDocumentQuotePagination, reconcileDocumentQuotePagination } from '../model/document-paragraph-pagination'
-import { blockListLevel, blockListPreset, isListPreset, listKind, presetNumberingDefinition, type ListPreset } from '../model/document-lists'
+import { applyListNestingLevel, blockListLevel, blockListPreset, isListPreset, listKind, presetNumberingDefinition, type ListPreset } from '../model/document-lists'
 import { blockHasNumbering, blockNumberingDefinition, blockNumberingId, blockNumberingLevelIndex, clearBlockNumbering, cloneNumberingDefinition, consecutiveNumberingGroup, copyBlockNumbering, numberingDefinitionFromParts, numberingRecord } from '../model/document-numbering'
 import { officeNumberingPrefixLength } from '../model/document-office-numbering-marker'
 import { documentTextFieldRanges, documentTextFields, insertDocumentTextFields, transformDocumentTextFieldsForBlockEdit, transformDocumentTextFieldsForBlockRangeEdit } from '../model/document-text-fields'
@@ -67,6 +67,7 @@ import { takeDocumentPasteBookmarks, publishDocumentPasteBookmarks } from '../se
 import { DOCUMENT_WATERMARK_COMMAND, reconcileDocumentWatermarkSections, setDocumentWatermarks, type DocumentWatermarkCommand } from '../watermark/document-watermark'
 import { reconcileDocumentWatermarkPlacementSources } from '../watermark/document-watermark-placement'
 import { executeDocumentFontCommand, isDocumentFontCommand, type DocumentFontCommand } from './document-font-commands'
+import { applyDocumentInputAutoFormat, type DocumentInputAutoFormatTrigger } from '../services/document-input-auto-format'
 import { replaceSelectionText } from '../services/document-text-replacement'
 export { replaceSelectionText } from '../services/document-text-replacement'
 export { blockAtPoint } from '../model/document-model'
@@ -89,7 +90,7 @@ export type DocumentBodyCommand =
   | DocumentBookmarkCommand
   | DocumentWatermarkCommand
   | DocumentFontCommand
-  | { id: 'doc.command.insert-text'; text: string; marks?: RunPatch }
+  | { id: 'doc.command.insert-text'; text: string; marks?: RunPatch; autoFormat?: DocumentInputAutoFormatTrigger }
   | { id: 'doc.command.delete'; direction: -1 | 1 }
   | { id: 'doc.command.format-text'; patch: RunPatch; clearFields?: Array<'color' | 'highlight'>; story?: DocumentStoryRange }
   | { id: 'doc.command.apply-format-painter'; format: DocumentPainterFormat }
@@ -378,24 +379,6 @@ export function documentNamedParagraphStyleState(model: DocumentModel, selection
   }
 }
 
-function applyListNestingLevel(block: DocumentBlock, level: number): void {
-  if (blockListLevel(block).index === level) return
-  const previous = blockListLevel(block).level?.indent ?? {}
-  const nextBlock = ['bullet', 'numbered', 'checklist'].includes(block.type) ? { ...block, level }
-    : { ...block, metadata: { ...block.metadata, numberingLevel: level } }
-  const next = blockListLevel(nextBlock).level?.indent ?? {}
-  const style = { ...block.style }
-  for (const [property, field] of [['indentStart', 'leftTwips'], ['indentEnd', 'rightTwips'], ['indentFirstLine', 'firstLineTwips'], ['hanging', 'hangingTwips']] as const) {
-    const oldValue = typeof previous[field] === 'number' && Number.isFinite(previous[field]) ? previous[field] / 15 : 0
-    const newValue = typeof next[field] === 'number' && Number.isFinite(next[field]) ? next[field] / 15 : 0
-    const current = style[property] ?? (property === 'indentStart' ? oldValue + style.indent * 24 : oldValue)
-    if (style[property] !== undefined || oldValue !== newValue) style[property] = newValue + current - oldValue
-  }
-  if (['bullet', 'numbered', 'checklist'].includes(block.type)) block.level = level
-  else block.metadata.numberingLevel = level
-  block.style = style
-}
-
 /** Model mutation only. The application command bus owns the resulting history snapshot. */
 export function executeDocumentCommand(
   model: DocumentModel,
@@ -568,7 +551,11 @@ function executeDocumentCommandMutation(
   }
   switch (command.id) {
     case 'doc.command.set-heading-collapsed': return setDocumentHeadingCollapsed(model, selection, command.paragraphId, command.collapsed, context)
-    case 'doc.command.insert-text': return replaceSelectionText(model, selection, command.text, command.marks, { activeControlId: command.activeContentControlId })
+    case 'doc.command.insert-text': {
+      const controlEdit = { activeControlId: command.activeContentControlId }
+      return applyDocumentInputAutoFormat(model, selection, command.text, command.autoFormat, context, controlEdit)
+        ?? replaceSelectionText(model, selection, command.text, command.marks, controlEdit)
+    }
     case 'doc.command.delete': return deleteContent(model, selection, command.direction, { activeControlId: command.activeContentControlId })
     case 'doc.command.format-text': {
       const patch = documentRunFormatPatch(command.patch, command.clearFields)

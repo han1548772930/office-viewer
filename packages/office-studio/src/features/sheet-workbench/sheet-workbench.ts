@@ -21,7 +21,7 @@ function columnIndex(label: string): number {
   return index - 1
 }
 
-function columnLabel(index: number): string {
+export function columnLabel(index: number): string {
   let value = index + 1, label = ''
   while (value > 0) {
     value -= 1

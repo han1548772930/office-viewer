@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Button, Dropdown, Slider, Tooltip, theme } from 'antdv-next'
-import { ChevronDown, ChevronLeft, ChevronRight, List, Lock, MoreHorizontal, Plus, ZoomIn, ZoomOut } from 'lucide-vue-next'
+import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, Grid2X2, List, Lock, MoreHorizontal, Plus, ZoomIn, ZoomOut } from 'lucide-vue-next'
 import type { ExcelSheetView } from '../../services/excelViewAdapter'
 import { formatSelectionStatistic, selectSelectionStatistic, visibleSheetMenuEntries } from '../../features/sheet-workbench/sheet-workbench'
 import type { calculateSelectionStatistics, SelectionStatisticType } from '../../features/sheet-workbench/sheet-workbench'
@@ -10,8 +10,10 @@ import { OfficeTranslatorKey, useOfficeRegion } from '../../i18n/office-i18n.ts'
 import { sheetTabDropOrder } from '../../features/sheet-workbench/sheet-tab-drag-sort.ts'
 import type { WorksheetLifecycleCommandInput } from '../../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
 import SheetTabColorDialog from './SheetTabColorDialog.vue'
+import { SHEET_CROSSHAIR_OPERATIONS, type SheetCrosshairState, type SheetCrosshairSwatch } from '../../features/sheet-crosshair/crosshair-highlight.ts'
 
-const props = defineProps<{ sheets: ExcelSheetView[]; sheetOrder?: readonly string[]; workbookId?: string; revision?: number; historyGeneration?: number; activeSheetId: string; embeddedTab?: boolean; zoom: number; statistics: ReturnType<typeof calculateSelectionStatistics>; numberFormat?: string }>()
+const props = defineProps<{ sheets: ExcelSheetView[]; sheetOrder?: readonly string[]; workbookId?: string; revision?: number; historyGeneration?: number; activeSheetId: string; embeddedTab?: boolean; zoom: number; statistics: ReturnType<typeof calculateSelectionStatistics>; numberFormat?: string;
+  gridlines?: { visible: boolean; disabled: boolean }; crosshair?: SheetCrosshairState; crosshairPalette?: readonly SheetCrosshairSwatch[]; editorOwner?: string; zoomBlocked?: boolean }>()
 const emit = defineEmits<{
   (event: 'activate', id: string): void
   (event: 'add'): void
@@ -24,9 +26,12 @@ const emit = defineEmits<{
   (event: 'delete', id: string): void
   (event: 'hide', id: string): void
   (event: 'show', id: string): void
+  (event: 'view-command', id: string, input?: unknown): void
   (event: 'update:zoom', value: number): void
 }>()
 const tabs = ref<HTMLElement | null>(null)
+const crosshairPaletteOpen = ref(false)
+watch(() => [props.workbookId, props.activeSheetId, props.embeddedTab], () => { crosshairPaletteOpen.value = false })
 const { token } = theme.useToken()
 const footerTheme = computed(() => ({
   '--sheet-footer-bg': token.value.colorBgContainer, '--sheet-footer-text': token.value.colorTextSecondary,
@@ -192,11 +197,37 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
       <Button class="selection-statistic" type="text" size="small" aria-label="选区统计" :title="statisticCaption(statistic)"><span class="statistic-caption">{{ statisticCaption(statistic) }}</span><span class="statistic-compact" aria-hidden="true">Σ</span><ChevronDown :size="12" /></Button>
     </Dropdown>
     <Dropdown :trigger="['click']" placement="topRight" :menu="sheetMenu(activeSheetId)"><Button class="sheet-menu" type="text" size="small" aria-label="工作表操作"><MoreHorizontal :size="16" /></Button></Dropdown>
+    <div v-if="!embeddedTab" class="sheet-footer-views" :data-ribbon-editor-owner="editorOwner">
+      <template v-if="crosshair">
+        <Tooltip title="十字高亮">
+          <Button type="text" size="small" aria-label="底栏十字高亮" :aria-pressed="crosshair.enabled"
+            @click="emit('view-command', SHEET_CROSSHAIR_OPERATIONS.toggle)"><Crosshair :size="15" /></Button>
+        </Tooltip>
+        <Dropdown v-model:open="crosshairPaletteOpen" :trigger="['click']" placement="topRight" :menu="{ items: [] }">
+          <Button type="text" size="small" class="sheet-footer-palette-trigger" aria-label="底栏十字高亮颜色" :aria-expanded="crosshairPaletteOpen"><ChevronDown :size="11" /></Button>
+          <template #popupRender>
+            <div class="sheet-footer-palette" role="group" aria-label="十字高亮颜色" :style="footerTheme" :data-ribbon-editor-owner="editorOwner"
+              @keydown.esc.stop.prevent="crosshairPaletteOpen = false">
+              <Tooltip v-for="swatch in crosshairPalette" :key="swatch.token" :title="swatch.label">
+                <Button size="small" :aria-label="swatch.label" :aria-pressed="crosshair.token === swatch.token"
+                  @click="crosshairPaletteOpen = false; emit('view-command', SHEET_CROSSHAIR_OPERATIONS.setColor, { value: swatch.token })">
+                  <span class="sheet-footer-swatch" :style="{ background: swatch.color }" />
+                </Button>
+              </Tooltip>
+            </div>
+          </template>
+        </Dropdown>
+      </template>
+      <Tooltip v-if="gridlines" title="网格线">
+        <Button type="text" size="small" aria-label="底栏网格线" :disabled="gridlines.disabled" :aria-pressed="gridlines.visible"
+          @click="emit('view-command', 'sheet.command.toggle-gridlines')"><Grid2X2 :size="15" /></Button>
+      </Tooltip>
+    </div>
     <div v-if="!embeddedTab" class="sheet-zoom">
-      <Tooltip title="缩小"><Button type="text" size="small" aria-label="缩小工作表" :disabled="zoom <= 10" @click="emit('update:zoom', Math.max(10, zoom - 10))"><ZoomOut :size="15" /></Button></Tooltip>
-      <Slider class="zoom-slider" aria-label="工作表缩放" aria-label-for-handle="工作表缩放" :min="10" :max="400" :step="10" :value="zoom" :tooltip="{ formatter: (value?: number) => `${value}%` }" @change="value => { if (typeof value === 'number') emit('update:zoom', value) }" />
-      <Tooltip title="恢复 100%"><Button type="text" size="small" class="zoom-value" aria-label="恢复工作表缩放" @click="emit('update:zoom', 100)">{{ zoom }}%</Button></Tooltip>
-      <Tooltip title="放大"><Button type="text" size="small" aria-label="放大工作表" :disabled="zoom >= 400" @click="emit('update:zoom', Math.min(400, zoom + 10))"><ZoomIn :size="15" /></Button></Tooltip>
+      <Tooltip title="缩小"><Button type="text" size="small" aria-label="缩小工作表" :disabled="zoomBlocked || zoom <= 10" @click="emit('update:zoom', Math.max(10, zoom - 10))"><ZoomOut :size="15" /></Button></Tooltip>
+      <Slider class="zoom-slider" aria-label="工作表缩放" aria-label-for-handle="工作表缩放" :min="10" :max="400" :step="1" :disabled="zoomBlocked" :value="zoom" :tooltip="{ formatter: (value?: number) => `${value}%` }" @change="value => { if (typeof value === 'number') emit('update:zoom', value) }" />
+      <Tooltip title="恢复 100%"><Button type="text" size="small" class="zoom-value" aria-label="恢复工作表缩放" :disabled="zoomBlocked" @click="emit('update:zoom', 100)">{{ zoom }}%</Button></Tooltip>
+      <Tooltip title="放大"><Button type="text" size="small" aria-label="放大工作表" :disabled="zoomBlocked || zoom >= 400" @click="emit('update:zoom', Math.min(400, zoom + 10))"><ZoomIn :size="15" /></Button></Tooltip>
     </div>
     <SheetTabColorDialog :request="tabColorRequest" @confirm="confirmTabColor" @cancel="tabColorRequest = null" @closed="restoreTabFocus" />
   </footer>
@@ -220,6 +251,13 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
 .statistic-caption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .statistic-compact { display: none; }
 .sheet-menu { border-right: 1px solid var(--sheet-footer-border); border-radius: 0; }
+.sheet-footer-views { display: flex; flex-shrink: 0; align-items: center; }
+.sheet-footer-views button[aria-pressed="true"] { background: var(--sheet-tab-active-bg); color: var(--sheet-tab-active-text); }
+.sheet-footer-views .sheet-footer-palette-trigger { padding-inline: 2px; }
+.sheet-footer-palette { display: grid; grid-template-columns: repeat(8, 24px); gap: 2px; padding: 6px; border: 1px solid var(--sheet-footer-border); border-radius: 6px; background: var(--sheet-footer-bg); }
+.sheet-footer-palette button { display: grid; width: 24px; height: 24px; place-items: center; padding: 2px; }
+.sheet-footer-palette button[aria-pressed="true"] { border-color: var(--sheet-tab-active-text); }
+.sheet-footer-swatch { display: block; width: 16px; height: 16px; border-radius: 2px; }
 .zoom-slider { width: 88px; margin: 0 8px; }
 .zoom-value { min-width: 43px; font-variant-numeric: tabular-nums; }
 @media (max-width: 900px) { .zoom-slider { display: none; } }

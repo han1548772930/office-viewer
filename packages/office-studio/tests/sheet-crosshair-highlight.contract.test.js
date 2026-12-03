@@ -113,3 +113,27 @@ test('crosshair clips each visible cell once across frozen panes, hidden axes, s
   })
   assert.ok(!disabled.commands.some(command => command.kind === 'rect' && command.fill === color))
 })
+
+
+test('formula references replace normal crosshair input without replacing the edited-cell selection', () => {
+  const geometry = new SpreadsheetGeometry({ id: 'ref', name: 'Ref', cells: {}, rowCount: 6, columnCount: 6, freeze: { rows: 1, columns: 1 } })
+  const viewport = { width: 880, height: 320, scrollLeft: 0, scrollTop: 0, zoom: 1.25 }
+  const highlight = '#ce157b', outline = '#128f44'
+  const draw = formulaReferenceRanges => createSpreadsheetScene(geometry, viewport, {
+    activeCell: 'B2', editing: true, selectedCells: [], selectedRanges: [selected], formulaReferenceRanges,
+    formulaReferenceColor: outline, crosshairHighlight: { enabled: true, color: highlight },
+  }).commands
+  const normal = draw(undefined), blank = draw([]), picked = draw([{ startRow: 3, endRow: 4, startColumn: 3, endColumn: 3 }])
+  const overlays = commands => commands.filter(command => command.kind === 'rect' && command.fill === highlight)
+  const covers = (commands, row, column) => {
+    const rect = geometry.cellRect(row, column, viewport)
+    return overlays(commands).some(command => rect.x + rect.width / 2 > command.x && rect.x + rect.width / 2 < command.x + command.width
+      && rect.y + rect.height / 2 > command.y && rect.y + rect.height / 2 < command.y + command.height)
+  }
+  assert.equal(overlays(blank).length, 0)
+  assert.equal(covers(normal, 1, 0), true)
+  assert.equal(covers(picked, 1, 0), false)
+  assert.equal(covers(picked, 4, 0), true)
+  assert.ok(picked.some(command => command.kind === 'rect' && command.stroke === outline && command.clip && command.pixelSnap))
+  assert.deepEqual(overlays(draw([{ ...selected, rangeType: 1 }])), [])
+})

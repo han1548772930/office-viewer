@@ -10,12 +10,12 @@ import { sameDocumentBlockHost } from '../../features/document/model/document-bl
 import type { DocumentInputSession } from '../../features/document/model/document-input-session'
 import { sameTarget, type DocumentSelection } from '../../features/document/model/document-model'
 import { sameDocumentTableViewSelection } from '../../features/document/model/document-table-selection'
-import type { DocumentLayout } from '../../features/document/layout/document-layout-types'
-import { contentControlFragmentVisibleRect, contentControlSelectionAtFragment, type DocumentContentControlGeometry, type LayoutContentControlFragment } from '../../features/document/layout/content-control-geometry'
+import type { DocumentLayout, LayoutRect } from '../../features/document/layout/document-layout-types'
+import { contentControlFragmentVisibleRect, contentControlSelectionAtFragment, documentContentControlValueAnchor, type DocumentContentControlGeometry, type DocumentContentControlHighlightTarget, type LayoutContentControlFragment } from '../../features/document/layout/content-control-geometry'
 import { sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
 import { contentControlValueCommandState } from '../../features/document/commands/content-control-command-state'
 import type { DocumentContentControlCommandRequest, DocumentContentControlPopupMode, DocumentContentControlSelectionRequest, DocumentContentControlValueCommand } from '../../features/document/commands/content-control-command-types'
-import { formatContentControlDate, validContentControlIsoDate } from '../../features/document/services/content-control-presentation'
+import { contentControlDisplayColor, formatContentControlDate, validContentControlIsoDate } from '../../features/document/services/content-control-presentation'
 import type { DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 
 const props = defineProps<{
@@ -26,6 +26,8 @@ const props = defineProps<{
   selection: DocumentSelection
   viewport: DocumentViewport
   activeControlId?: string
+  valueTarget?: DocumentContentControlHighlightTarget
+  valueSelected?: boolean
   popupMode?: DocumentContentControlPopupMode
   host?: DocumentAuxiliaryBlockHost
   permission?: DocumentPermissionContext
@@ -35,6 +37,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   selection: [request: DocumentContentControlSelectionRequest]
+  'anchor-hover': [hovered: boolean]
   command: [request: DocumentContentControlCommandRequest]
   focus: [request: DocumentContentControlSelectionRequest]
   notify: [message: string]
@@ -47,6 +50,7 @@ const draft = reactive({ value: '' })
 const validationError = ref('')
 const saving = ref(false)
 const editorComposing = ref(false)
+let interactionVersion = 0
 function isValueForm(value: unknown): value is Pick<FormInstance, 'validateFields'> {
   return value !== null && typeof value === 'object' && 'validateFields' in value && typeof value.validateFields === 'function'
 }
@@ -68,11 +72,22 @@ function visible(fragment: LayoutContentControlFragment) {
   return rect && off.x + (rect.x + rect.width) * k > 0 && off.x + rect.x * k < props.viewport.width
     && off.y + (rect.y + rect.height) * k > 0 && off.y + rect.y * k < props.viewport.height
 }
-const anchors = computed(() => props.inactive ? [] : props.geometries.flatMap(geometry => {
+const selectedLabel = computed(() => {
+  const geometry = !props.inactive && props.geometries.find(geometry => geometry.control.id === props.activeControlId)
+  if (!geometry || geometry.control.appearance === 'hidden') return
   const fragments = geometry.fragments.filter(visible)
   const fragment = fragments.find(fragment => fragment.page === props.selection.focus.pageAffinity) ?? fragments[0]
-  return fragment ? [{ geometry, fragment, key: keyFor(geometry, fragment) }] : []
-}))
+  return fragment && { geometry, fragment }
+})
+const valueAnchor = computed(() => {
+  if (props.inactive || props.disabled || !props.valueTarget) return
+  const anchor = documentContentControlValueAnchor(props.geometries, props.valueTarget,
+    { width: props.viewport.width, height: props.viewport.height, scale: scale.value, offset: offset.value })
+  if (!anchor || !state(anchor.geometry.control).available) return
+  // Switching from hover to selection of this physical replica keeps the same Popover alive.
+  return { ...anchor, key: JSON.stringify([anchor.geometry.control.id, anchor.fragment.page]) }
+})
+type ValueAnchor = NonNullable<typeof valueAnchor.value>
 const checkboxes = computed(() => props.inactive ? [] : props.geometries.filter(geometry => geometry.control.type === 'checkbox')
   .flatMap(geometry => geometry.fragments.filter(visible).map(fragment => ({ geometry, fragment, key: keyFor(geometry, fragment) }))))
 
@@ -80,10 +95,14 @@ function rectStyle(fragment: LayoutContentControlFragment) {
   const rect = contentControlFragmentVisibleRect(fragment)!, k = scale.value, off = offset.value
   return { left: `${off.x + rect.x * k}px`, top: `${off.y + rect.y * k}px`, width: `${rect.width * k}px`, height: `${rect.height * k}px` }
 }
-function buttonStyle(fragment: LayoutContentControlFragment, tag = false) {
+function labelStyle(fragment: LayoutContentControlFragment) {
   const rect = contentControlFragmentVisibleRect(fragment)!, k = scale.value, off = offset.value
-  return { left: `${Math.max(0, Math.min(props.viewport.width - (tag ? 112 : 24), off.x + (tag ? rect.x : rect.x + rect.width) * k))}px`,
-    top: `${Math.max(0, Math.min(props.viewport.height - 24, off.y + rect.y * k + (tag ? -24 : (rect.height * k - 24) / 2)))}px` }
+  return { left: `${Math.max(0, Math.min(props.viewport.width - 112, off.x + rect.x * k))}px`,
+    top: `${Math.max(0, Math.min(props.viewport.height - 24, off.y + rect.y * k - 24))}px` }
+}
+function valueButtonStyle({ button, geometry }: { button: LayoutRect; geometry: DocumentContentControlGeometry }) {
+  return { left: `${button.x}px`, top: `${button.y}px`, width: `${button.width}px`, height: `${button.height}px`,
+    '--sdt-value-color': contentControlDisplayColor(geometry.control, token.value.colorPrimary) }
 }
 function commandFor(control: DocumentContentControl, value: string | boolean): DocumentContentControlValueCommand {
   return control.type === 'checkbox'
@@ -130,23 +149,37 @@ async function checkboxChanged(geometry: DocumentContentControlGeometry, fragmen
   emit('command', { ...request, command: commandFor(geometry.control, checked) })
   void nextTick(() => emit('focus', request))
 }
-async function openEditor(geometry: DocumentContentControlGeometry, fragment: LayoutContentControlFragment, anchorKey: string) {
-  if (!state(geometry.control).available) return
+async function openEditor(anchor: ValueAnchor) {
+  if (valueAnchor.value?.key !== anchor.key || !state(anchor.geometry.control).available) return
+  const { geometry, fragment, key } = anchor
   const source = props.source, host = props.host ? { ...props.host } : undefined
   cancelInteraction()
+  const version = interactionVersion
   selectControl(geometry, fragment)
   await nextTick()
-  if (source !== props.source || !sameDocumentBlockHost(host, props.host) || !state(geometry.control).available) return
+  if (version !== interactionVersion || source !== props.source || !sameDocumentBlockHost(host, props.host)
+    || valueAnchor.value?.key !== key || !state(geometry.control).available) return
   const request = requestFor(geometry, fragment)
   if (!requestCurrent(request)) return
-  editor.value = { request, control: geometry.control, anchorKey }
+  editor.value = { request, control: geometry.control, anchorKey: key }
   draft.value = geometry.control.showingPlaceholder ? '' : geometry.control.type === 'date'
     ? geometry.control.dateValue ?? geometry.control.value ?? '' : geometry.control.value ?? ''
   validationError.value = ''
   await nextTick()
   if (editor.value?.request === request && requestCurrent(request)) editorInput.value?.focus()
 }
-function cancelInteraction() { editor.value = undefined; validationError.value = ''; editorComposing.value = false; saving.value = false }
+function valueOpenChanged(open: boolean) {
+  if (!open) { if (editor.value) closeEditor(false); return }
+  const anchor = valueAnchor.value
+  if (anchor && !editor.value) void openEditor(anchor)
+}
+function openSelectedValue(): boolean {
+  const anchor = valueAnchor.value
+  if (!props.valueSelected || !anchor) return false
+  if (!editor.value) void openEditor(anchor)
+  return true
+}
+function cancelInteraction() { interactionVersion++; editor.value = undefined; validationError.value = ''; editorComposing.value = false; saving.value = false }
 function closeEditor(refocus = true) {
   const request = editor.value?.request
   cancelInteraction()
@@ -204,9 +237,12 @@ watch(() => props.selection, () => {
   const current = editor.value
   if (current && !requestSelectionCurrent(current.request.selection)) cancelInteraction()
 }, { deep: true })
-watch(anchors, anchors => { if (editor.value && !anchors.some(anchor => anchor.key === editor.value!.anchorKey)) cancelInteraction() })
+watch(() => valueAnchor.value?.key, (key, previous) => {
+  if (previous && key !== previous) emit('anchor-hover', false)
+  if (editor.value && key !== editor.value.anchorKey) cancelInteraction()
+})
 onBeforeUnmount(cancelInteraction)
-defineExpose({ cancelInteraction })
+defineExpose({ cancelInteraction, openSelectedValue })
 </script>
 
 <template>
@@ -217,47 +253,45 @@ defineExpose({ cancelInteraction })
         :aria-label="label(item.geometry.control)" @pointerdown.stop @dblclick.stop
         @focus="selectControl(item.geometry, item.fragment)" @change="event => checkboxChanged(item.geometry, item.fragment, event)" />
     </Tooltip>
-    <template v-for="item in anchors" :key="item.key">
-      <Popover v-if="['date', 'dropDownList', 'comboBox'].includes(item.geometry.control.type)" :open="editor?.anchorKey === item.key"
-        placement="bottomLeft" :trigger="['click']" :title="label(item.geometry.control)" destroy-on-hidden
-        @open-change="open => { if (!open && editor?.anchorKey === item.key) closeEditor(false) }">
-        <template #content>
-          <Form v-if="editor?.anchorKey === item.key" :ref="setForm" :model="draft" class="content-control-editor" :style="themeStyle" layout="vertical"
-            @finish="submitValue" @keydown.capture="editorKeys" @keydown.stop @pointerdown.stop @compositionstart="editorComposing = true" @compositionend="editorComposing = false">
-            <FormItem name="value" :label="item.geometry.control.type === 'date' ? '选择日期' : item.geometry.control.type === 'comboBox' ? '选择或输入内容' : '选择选项'" :rules="valueRules">
-              <DatePicker v-if="item.geometry.control.type === 'date'" :ref="setEditorInput" :value="pickerDate" format="YYYY-MM-DD"
-                class="content-control-value-input" :aria-label="label(item.geometry.control)" @change="updateDate" />
-              <Select v-else-if="item.geometry.control.type === 'dropDownList'" :ref="setEditorInput" :value="draft.value || undefined" :options="options" :show-search="true"
-                option-filter-prop="label" class="content-control-value-input" :aria-label="label(item.geometry.control)" @update:value="updateDraft" />
-              <AutoComplete v-else :ref="setEditorInput" :value="draft.value" :options="comboOptions" class="content-control-value-input" :aria-label="label(item.geometry.control)"
-                @update:value="updateDraft" @select="updateDraft" />
-            </FormItem>
-            <p v-if="datePreview" class="content-control-preview">显示：{{ datePreview }}</p>
-            <Alert v-if="validationError" type="error" :message="validationError" show-icon />
-            <div class="content-control-editor-actions">
-              <Button html-type="button" @click="closeEditor()">取消</Button>
-              <Button type="primary" html-type="submit" :loading="saving" :disabled="editorComposing">确定</Button>
-            </div>
-          </Form>
-        </template>
-        <Tooltip :title="state(item.geometry.control).reason ?? `编辑${label(item.geometry.control)}`">
-          <Button type="text" size="small" class="content-control-value-button" :style="buttonStyle(item.fragment)" :disabled="!state(item.geometry.control).available"
-            :data-content-control-id="item.geometry.control.id" :aria-label="`编辑${label(item.geometry.control)}`" @pointerdown.stop
-            @click="openEditor(item.geometry, item.fragment, item.key)">
-            <CalendarDays v-if="item.geometry.control.type === 'date'" :size="14" /><ChevronDown v-else :size="14" />
-          </Button>
-        </Tooltip>
-      </Popover>
-      <Tooltip v-if="item.geometry.control.id === activeControlId && item.geometry.control.appearance !== 'hidden'" :title="`选择${label(item.geometry.control)}`">
-        <Button type="text" size="small" class="content-control-label" :style="buttonStyle(item.fragment, true)" :aria-label="`选择${label(item.geometry.control)}`"
-          @pointerdown.stop @click="selectControl(item.geometry, item.fragment)">{{ label(item.geometry.control) }}</Button>
-      </Tooltip>
-    </template>
+    <Popover v-if="valueAnchor" :key="valueAnchor.key" :open="editor?.anchorKey === valueAnchor.key"
+      placement="bottomRight" :trigger="['click']" :title="label(valueAnchor.geometry.control)" destroy-on-hidden @open-change="valueOpenChanged">
+      <template #content>
+        <Form v-if="editor?.anchorKey === valueAnchor.key" :ref="setForm" :model="draft" class="content-control-editor" role="dialog" :aria-label="label(valueAnchor.geometry.control)" :style="themeStyle" layout="vertical"
+          @finish="submitValue" @keydown.capture="editorKeys" @keydown.stop @pointerdown.stop @compositionstart="editorComposing = true" @compositionend="editorComposing = false">
+          <FormItem name="value" :label="valueAnchor.geometry.control.type === 'date' ? '选择日期' : valueAnchor.geometry.control.type === 'comboBox' ? '选择或输入内容' : '选择选项'" :rules="valueRules">
+            <DatePicker v-if="valueAnchor.geometry.control.type === 'date'" :ref="setEditorInput" :value="pickerDate" format="YYYY-MM-DD"
+              class="content-control-value-input" :aria-label="label(valueAnchor.geometry.control)" @change="updateDate" />
+            <Select v-else-if="valueAnchor.geometry.control.type === 'dropDownList'" :ref="setEditorInput" :value="draft.value || undefined" :options="options" :show-search="true"
+              option-filter-prop="label" class="content-control-value-input" :aria-label="label(valueAnchor.geometry.control)" @update:value="updateDraft" />
+            <AutoComplete v-else :ref="setEditorInput" :value="draft.value" :options="comboOptions" class="content-control-value-input" :aria-label="label(valueAnchor.geometry.control)"
+              @update:value="updateDraft" @select="updateDraft" />
+          </FormItem>
+          <p v-if="datePreview" class="content-control-preview">显示：{{ datePreview }}</p>
+          <Alert v-if="validationError" type="error" :message="validationError" show-icon />
+          <div class="content-control-editor-actions">
+            <Button html-type="button" @click="closeEditor()">取消</Button>
+            <Button type="primary" html-type="submit" :loading="saving" :disabled="editorComposing">确定</Button>
+          </div>
+        </Form>
+      </template>
+      <Button type="default" size="small" class="content-control-value-button" :style="valueButtonStyle(valueAnchor)"
+        :data-content-control-id="valueAnchor.geometry.control.id" :data-content-control-page="valueAnchor.fragment.page"
+        :data-content-control-origin="valueSelected ? 'selected' : 'hover'" :tabindex="valueSelected ? undefined : -1"
+        :aria-label="`编辑${label(valueAnchor.geometry.control)}`" :aria-expanded="editor?.anchorKey === valueAnchor.key"
+        aria-haspopup="dialog" aria-keyshortcuts="Alt+ArrowDown" @pointerdown.stop @dblclick.stop
+        @pointerenter="emit('anchor-hover', true)" @pointerleave="emit('anchor-hover', false)">
+        <CalendarDays v-if="valueAnchor.geometry.control.type === 'date'" :size="14" /><ChevronDown v-else :size="14" />
+      </Button>
+    </Popover>
+    <Tooltip v-if="selectedLabel" :title="`选择${label(selectedLabel.geometry.control)}`">
+      <Button type="text" size="small" class="content-control-label" :style="labelStyle(selectedLabel.fragment)" :aria-label="`选择${label(selectedLabel.geometry.control)}`"
+        @pointerdown.stop @click="selectControl(selectedLabel.geometry, selectedLabel.fragment)">{{ label(selectedLabel.geometry.control) }}</Button>
+    </Tooltip>
   </div>
 </template>
 
 <style scoped>
-.content-control-overlay { position: absolute; z-index: 4; inset: 0; overflow: visible; pointer-events: none; color: var(--sdt-text); }
+.content-control-overlay { position: absolute; z-index: 3; inset: 0; overflow: visible; pointer-events: none; color: var(--sdt-text); }
 .content-control-checkbox, .content-control-value-button, .content-control-label { position: absolute; pointer-events: auto; }
 /* The Canvas paints the persisted Unicode style; antd Checkbox owns focus, keyboard and boolean input. */
 .content-control-checkbox { display: block; margin: 0; padding: 0; border-radius: 2px; }
@@ -265,7 +299,8 @@ defineExpose({ cancelInteraction })
 .content-control-checkbox :deep(.ant-checkbox-inner) { opacity: 0; }
 .content-control-checkbox :deep(.ant-checkbox::after) { display: none; }
 .content-control-checkbox:focus-within { outline: 2px solid var(--sdt-primary); outline-offset: 2px; }
-.content-control-value-button { width: 24px; height: 24px; padding: 0; border-radius: 3px; color: var(--sdt-primary); background: var(--sdt-background); }
+.content-control-value-button { padding: 0; border-radius: 3px; color: var(--sdt-value-color); background: var(--sdt-background); }
+.content-control-value-button:not(:disabled):hover { border-color: var(--sdt-value-color); color: var(--sdt-value-color); }
 .content-control-label { max-width: 112px; height: 24px; overflow: hidden; padding: 0 6px; text-overflow: ellipsis; white-space: nowrap; color: var(--sdt-primary); background: var(--sdt-background); border: 1px solid var(--sdt-border); }
 .content-control-editor { width: min(280px, calc(100vw - 48px)); color: var(--sdt-text); }
 .content-control-editor :deep(.ant-form-item) { margin-bottom: 8px; }

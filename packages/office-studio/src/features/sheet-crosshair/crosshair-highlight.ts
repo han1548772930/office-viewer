@@ -12,6 +12,26 @@ const CROSSHAIR_SWATCHES = [
 export const DEFAULT_CROSSHAIR_COLOR_TOKEN = 'highlight.background.1'
 export interface SheetCrosshairSwatch { token: string; label: string; color: string }
 
+export const SHEET_CROSSHAIR_OPERATIONS = {
+  toggle: 'sheet.operation.toggle-crosshair-highlight',
+  enable: 'sheet.operation.enable-crosshair-highlight',
+  disable: 'sheet.operation.disable-crosshair-highlight',
+  setColor: 'sheet.operation.set-crosshair-highlight-color',
+} as const
+export type SheetCrosshairOperation = typeof SHEET_CROSSHAIR_OPERATIONS[keyof typeof SHEET_CROSSHAIR_OPERATIONS]
+export interface SheetCrosshairState { readonly enabled: boolean; readonly token: string }
+export const DEFAULT_SHEET_CROSSHAIR_STATE: SheetCrosshairState = Object.freeze({ enabled: false, token: DEFAULT_CROSSHAIR_COLOR_TOKEN })
+
+/** The view state belongs to the editor instance, not the workbook or its history. */
+export function applySheetCrosshairOperation(state: SheetCrosshairState, id: SheetCrosshairOperation, token?: unknown): SheetCrosshairState {
+  if (id === SHEET_CROSSHAIR_OPERATIONS.setColor) {
+    if (typeof token !== 'string' || !/^highlight\.background\.(?:[1-9]|1[0-6])$/.test(token)) return state
+    return token === state.token && state.enabled ? state : { enabled: true, token }
+  }
+  const enabled = id === SHEET_CROSSHAIR_OPERATIONS.toggle ? !state.enabled : id === SHEET_CROSSHAIR_OPERATIONS.enable
+  return enabled === state.enabled ? state : { ...state, enabled }
+}
+
 type CrosshairTheme = Partial<Record<(typeof CROSSHAIR_SWATCHES)[number][0], string>>
 export function sheetCrosshairPalette(theme: CrosshairTheme = {}): SheetCrosshairSwatch[] {
   return [0.3, 0.15].flatMap((alpha, intensity) => CROSSHAIR_SWATCHES.map(([themeKey, label, fallback], index) => {
@@ -61,9 +81,9 @@ export function crosshairHighlightRanges(
   if (rowCount <= 0 || columnCount <= 0) return []
 
   const selected = selections.filter(range =>
-    range.startRow > 0 || range.endRow < rowCount - 1,
-  ).filter(range =>
-    range.startColumn > 0 || range.endColumn < columnCount - 1,
+    (range.rangeType === undefined || range.rangeType === 0)
+    && (range.startRow > 0 || range.endRow < rowCount - 1)
+    && (range.startColumn > 0 || range.endColumn < columnCount - 1),
   )
   const ranges: GridRange[] = []
 

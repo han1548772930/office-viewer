@@ -43,6 +43,7 @@ export interface ApiEventMap {
   SheetPrintSettingsChanged: { workbookId: string; settings?: SheetPrintSettings | null }
   WorkbookOutputPermissionsChanged: { workbookId: string; permissions: { print: boolean; export: boolean }; generation: number }
   SheetWatermarkChanged: { scope: 'instance' | 'workbook'; unitId?: string; watermark?: SheetWatermarkModel | null }
+  CrosshairHighlightEnabledChanged: { enabled: boolean; workbook: FWorkbook; worksheet: FWorksheet }
   LifeCycleChanged: { stage: 'ready' | 'disposed' }
   ContentChanged: { unitId: string; kind: 'workbook' | 'document'; modelRevision: number }
   ContentReadPermissionChanged: { unitId: string }
@@ -108,6 +109,7 @@ export class FEventName {
   readonly SheetPrintSettingsChanged = 'SheetPrintSettingsChanged'
   readonly WorkbookOutputPermissionsChanged = 'WorkbookOutputPermissionsChanged'
   readonly SheetWatermarkChanged = 'SheetWatermarkChanged'
+  readonly CrosshairHighlightEnabledChanged = 'CrosshairHighlightEnabledChanged'
   readonly LifeCycleChanged = 'LifeCycleChanged'
   readonly ContentChanged = 'ContentChanged'
   readonly BeforeCommandExecute = 'BeforeCommandExecute'

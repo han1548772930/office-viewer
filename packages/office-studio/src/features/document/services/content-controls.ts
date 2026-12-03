@@ -5,6 +5,7 @@ import type {
 } from '../../../domain/model'
 import { documentFieldLocked, documentTextFieldParagraphs, documentTextFieldRangeIntersects, documentTextFieldRanges, documentTextFields, insertDocumentTextFields, setDocumentTextFields, transformDocumentTextFieldsForBlockEdit, transformDocumentTextFieldsForBlockRangeEdit, type DocumentTextFieldParagraph } from '../model/document-text-fields'
 import {
+  collapsedSelection,
   compactRuns,
   createParagraph,
   createRun,
@@ -12,8 +13,10 @@ import {
   findDocumentBlock,
   findDocumentBlockContainer,
   documentId,
+  orderedSelection,
   runText,
   runsForTarget,
+  selectionCollapsed,
   setTargetRuns,
   sliceRuns,
   tableForBlock,
@@ -241,6 +244,15 @@ export function selectedDocumentContentControlForSelection(model: DocumentModel,
         || (left.tableRowRange?.rowIds.length ?? 0) - (right.tableRowRange?.rowIds.length ?? 0)
         || (left.endOffset - left.startOffset) - (right.endOffset - right.startOffset)
     })[0]
+}
+
+/** The hint follows the range start unless an explicitly picked ancestor still contains
+ * the whole selection. This is deliberately not an editable-target lookup. */
+export function documentContentControlForHighlight(model: DocumentModel, selection: DocumentSelection, activeId?: string): DocumentContentControl | undefined {
+  if (selectionCollapsed(selection)) return selectedDocumentContentControlForSelection(model, selection, activeId)
+  const explicit = activeId && model.contentControls?.find(control => control.id === activeId && !control.metadata?.officeStoryLockSource)
+  if (explicit && documentContentControlContainsSelection(model, explicit, selection)) return explicit
+  return selectedDocumentContentControlForSelection(model, collapsedSelection(orderedSelection(model, selection).start))
 }
 
 export function createDocumentContentControl(

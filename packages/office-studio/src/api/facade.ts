@@ -59,6 +59,8 @@ import { parseSheetAddress } from '../features/sheet-workbench/sheet-workbench.t
 import { readSheetFreeze, toSheetFreeze, type SheetFreezeView, type SheetFreeze } from '../domain/sheet-freeze.ts'
 import { SET_SHEET_FREEZE_COMMAND } from './sheet-freeze-commands.ts'
 import { SET_SHEET_GRIDLINES_COLOR_COMMAND, TOGGLE_SHEET_GRIDLINES_COMMAND } from './sheet-gridline-commands.ts'
+import { SHEET_CROSSHAIR_OPERATIONS } from '../features/sheet-crosshair/crosshair-highlight.ts'
+import { SHEET_ZOOM_COMMANDS } from '../domain/sheet-zoom.ts'
 import { worksheetHiddenState, type WorksheetHiddenState } from '../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
 import { SHEET_AUTO_FILL_COMMAND } from '../features/sheet-workbench/sheet-auto-fill.ts'
 import { resolveSheetFillTarget } from '../features/sheet-workbench/sheet-fill-target.ts'
@@ -523,6 +525,13 @@ export class FOffice {
     return this.studio.getDocumentModel(id) ? new FDocument(this.studio, id) : null
   }
 
+  /** The crosshair is an editor-instance preference, independent of worksheet write permission. */
+  setCrosshairHighlightEnabled(enabled: boolean): this {
+    this.studio.executeCommandSync(enabled ? SHEET_CROSSHAIR_OPERATIONS.enable : SHEET_CROSSHAIR_OPERATIONS.disable, undefined)
+    return this
+  }
+  getCrosshairHighlightEnabled(): boolean { return this.studio.getSheetCrosshairState().enabled }
+
   getActiveSheet(): { workbook: FWorkbook; worksheet: FWorksheet } | null {
     const workbook = this.getActiveWorkbook()
     const worksheet = workbook?.getActiveSheet() ?? null
@@ -703,14 +712,14 @@ export class FWorkbook {
   }
   save(): WorkbookModel {
     for (const sheet of this.model().sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
-    const snapshot = this.api.applyInstanceSheetWatermark(captureOfficeEmbedSnapshot(this.api, this.model()).model)
+    const snapshot = this.api.applyInstanceSheetWatermark(this.api.workbookWithSheetZoom(captureOfficeEmbedSnapshot(this.api, this.model()).model))
     snapshot.modified = false
     this.api.markSaved('workbook', this.id)
     return snapshot
   }
   getSnapshot(): UniverWorkbookData {
     for (const sheet of this.model().sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
-    const workbook = captureOfficeEmbedSnapshot(this.api, this.model()).model
+    const workbook = this.api.workbookWithSheetZoom(captureOfficeEmbedSnapshot(this.api, this.model()).model)
     for (const sheet of workbook.sheets) assertSparklineReadPermission(sheet, readSparklineGroups(sheet).flatMap(group => group.targetRanges), this.api.currentUserId)
     for (const sheet of workbook.sheets) new FWorksheet(this.api, this.id, sheet.id).getDimensionOutlines()
     return this.api.applyInstanceSheetWatermark(workbookToPublicSnapshot(workbook))
@@ -904,6 +913,11 @@ export class FWorksheet {
   getWorkbook(): FWorkbook { return new FWorkbook(this.api, this.unitId) }
   getUrl(): string { return `#gid=${encodeURIComponent(this.id)}` }
   getSheetName(): string { return this.sheet().name }
+  zoom(zoomRatio: number): this {
+    this.api.executeCommandSync(SHEET_ZOOM_COMMANDS.set, { unitId: this.unitId, subUnitId: this.id, zoomRatio })
+    return this
+  }
+  getZoom(): number { this.api.assertCanViewWorksheet(this.unitId, this.id); return this.api.getWorksheetZoomRatio(this.unitId, this.id) }
   insertShape(input: SheetShapePublicCreateInput): FSheetShape | FConnectorShape | null {
     return insertWorksheetShape(this.api, this.unitId, this.id, input)
   }

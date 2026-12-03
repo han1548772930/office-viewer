@@ -140,6 +140,9 @@ import { synchronizeLinkedPivotChartReports } from '../features/pivot/services/p
 import { registerSheetFillCommands } from './sheet-fill-commands.ts'
 import { registerSheetLifecycleCommands } from './sheet-lifecycle-commands.ts'
 import { registerSheetGridlineCommands } from './sheet-gridline-commands.ts'
+import { registerSheetViewOperations } from './sheet-view-operations.ts'
+import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
+import { applySheetCrosshairOperation, DEFAULT_SHEET_CROSSHAIR_STATE, type SheetCrosshairOperation } from '../features/sheet-crosshair/crosshair-highlight.ts'
 import { registerSheetFreezeCommands } from './sheet-freeze-commands.ts'
 import { CONTENT_HISTORY_COMMAND_IDS, CONTENT_HISTORY_COMMANDS, ContentHistoryCanceledError, contentHistoryCommandAction, resolveContentHistoryTarget } from './content-history-commands.ts'
 import { MOVE_SHEET_SELECTION_ENTER_TAB_COMMAND, parseSheetSelectionOperation, parseSheetSelectionShortcut, SELECT_SHEET_RANGE_COMMAND, SET_SHEET_SELECTIONS_OPERATION } from './sheet-selection-commands.ts'
@@ -412,6 +415,9 @@ export class OfficeStudio {
   readonly sheetTextMeasure: SheetTextMeasure
   private readonly workbooks = shallowReactive(new Map<string, WorkbookModel>())
   private readonly documents = shallowReactive(new Map<string, DocumentModel>())
+  private readonly sheetCrosshair = shallowRef(DEFAULT_SHEET_CROSSHAIR_STATE)
+  private readonly worksheetZoom = shallowReactive(new Map<string, ReadonlyMap<string, number>>())
+  private readonly worksheetZoomGuards = new Map<string, Set<() => boolean>>()
   private readonly commands = new Map<string, OfficeCommandHandler<never, unknown>>()
   private readonly asynchronousCommands = new Set<string>()
   private readonly workbenchUiOwners = new Map<string, WorkbenchUiOperationHandler>()
@@ -663,6 +669,48 @@ export class OfficeStudio {
     if (!userId.trim()) return false
     if (this.needsServerIdentity) this.authenticatedUserId.value = userId
     return this.currentUserId === userId
+  }
+  getSheetCrosshairState() { this.assertAlive(); return this.sheetCrosshair.value }
+  runSheetCrosshairOperation(id: SheetCrosshairOperation, token?: unknown): boolean {
+    this.assertAlive()
+    const current = this.sheetCrosshair.value, next = applySheetCrosshairOperation(current, id, token)
+    if (current === next) return false
+    this.sheetCrosshair.value = Object.freeze(next)
+    return true
+  }
+  getWorksheetZoomRatio(unitId: string, sheetId: string, fallback = 1): number {
+    const ratio = this.worksheetZoom.get(unitId)?.get(sheetId) ?? this.getWorkbookModel(unitId)?.sheets.find(sheet => sheet.id === sheetId)?.zoom
+    return normalizeSheetZoomRatio(ratio, fallback)
+  }
+  setWorksheetZoomRatio(unitId: string, sheetId: string, ratio: number): boolean {
+    this.assertAlive()
+    if (!Number.isFinite(ratio) || !this.getWorkbookModel(unitId)?.sheets.some(sheet => sheet.id === sheetId)) return false
+    this.assertCanViewWorksheet(unitId, sheetId)
+    const ratios = this.worksheetZoom.get(unitId)
+    const zoom = normalizeSheetZoomRatio(ratio)
+    if (ratios?.get(sheetId) !== zoom) this.worksheetZoom.set(unitId, new Map(ratios).set(sheetId, zoom))
+    return true
+  }
+  registerWorksheetZoomGuard(unitId: string, isEditing: () => boolean): Disposable {
+    const guards = this.worksheetZoomGuards.get(unitId) ?? new Set<() => boolean>()
+    guards.add(isEditing); this.worksheetZoomGuards.set(unitId, guards)
+    return { dispose: () => {
+      guards.delete(isEditing)
+      if (!guards.size && this.worksheetZoomGuards.get(unitId) === guards) this.worksheetZoomGuards.delete(unitId)
+    } }
+  }
+  isWorksheetZoomBlocked(unitId: string): boolean {
+    for (const isEditing of this.worksheetZoomGuards.get(unitId) ?? []) if (isEditing()) return true
+    return false
+  }
+  /** Zoom is not an edit, but a saved/exported worksheet carries its current view scale. */
+  workbookWithSheetZoom(snapshot: WorkbookModel): WorkbookModel {
+    const ratios = snapshot.id ? this.worksheetZoom.get(snapshot.id) : undefined
+    if (!ratios?.size) return snapshot
+    return { ...snapshot, sheets: snapshot.sheets.map(sheet => {
+      const zoom = ratios.get(sheet.id)
+      return zoom === undefined || zoom === sheet.zoom ? sheet : { ...sheet, zoom }
+    }) }
   }
   getInstanceSheetWatermark(): SheetWatermarkModel | null | undefined { return this.instanceSheetWatermark.snapshot() }
   get instanceSheetWatermarkGeneration(): number { return this.instanceSheetWatermark.generation }
@@ -2477,6 +2525,7 @@ export class OfficeStudio {
       this.formulaCoordinator.forgetDocument(id); this.formulaCandidateService.forgetDocument(id); this.formulaTasks.remove(id)
       this.formulaGraphs.delete(id)
       this.workbookRevisions.delete(id)
+      this.worksheetZoom.delete(id); this.worksheetZoomGuards.delete(id)
       this.borderFormatStates.delete(id)
       this.workbooks.delete(id)
       this.workbookOutputPermissions.remove(id)
@@ -2571,6 +2620,7 @@ export class OfficeStudio {
     this.asynchronousCommands.clear()
     this.workbenchUiOwners.clear()
     this.workbooks.clear()
+    this.worksheetZoom.clear(); this.worksheetZoomGuards.clear()
     this.workbookOutputPermissions.clear()
     this.workbookOutputPermissions.$dispose()
     this.configuredWorkbookOutputPermissions.clear()
@@ -3084,6 +3134,7 @@ export class OfficeStudio {
     this.stopModelSync.push(registerDocumentShapeUiCommands(this).dispose)
     this.stopModelSync.push(registerSheetClipboardCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetFillCommands(this, this.computeClient).dispose)
+    this.stopModelSync.push(registerSheetViewOperations(this).dispose)
     this.stopModelSync.push(registerSheetLifecycleCommands(this).dispose, registerSheetGridlineCommands(this).dispose, registerSheetFreezeCommands(this).dispose)
     this.stopModelSync.push(registerSheetAxisDimensionCommands(this).dispose)
     this.stopModelSync.push(registerSheetAxisVisibilityCommands(this).dispose)

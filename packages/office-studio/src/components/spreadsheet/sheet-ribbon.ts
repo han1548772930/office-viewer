@@ -1,3 +1,4 @@
+import { SHEET_ZOOM_COMMANDS } from '../../domain/sheet-zoom.ts'
 import { sheetCrosshairPalette, type SheetCrosshairSwatch } from '../../features/sheet-crosshair/crosshair-highlight.ts'
 import { h, type Component } from 'vue'
 import {
@@ -136,6 +137,7 @@ export interface SheetRibbonState {
   canEditView?: boolean
   frozen: boolean
   zoom: number
+  zoomBlocked?: boolean
   fullscreen: boolean
   calculationMode?: 'automatic' | 'manual'
   outlineSummaryAbove?: boolean
@@ -531,7 +533,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
               button(SHEET_IMAGE_COMMANDS.addBackground, '设置背景图', { icon: ImagePlus, disabled: !state.hasSheet || state.backgroundImageEditable === false }),
               button(SHEET_IMAGE_COMMANDS.deleteBackground, '删除背景图', { icon: RemoveFormatting, disabled: !state.hasBackgroundImage || state.backgroundImageEditable === false }),
             ] },
-          { id: 'sheet.operation.set-zoom', commandId: 'sheet.operation.set-zoom', type: 'select', title: '缩放', width: 88, value: state.zoom, valueParams: value => Number(value), gridLayout: { row: 1, column: 3, width: 88, showLabel: true }, options: [50, 75, 100, 125, 150, 175, 200, 400].map(value => ({ label: `${value}%`, value })) },
+          { id: 'sheet.operation.set-zoom', commandId: SHEET_ZOOM_COMMANDS.fromToolbar, type: 'select', title: '缩放', width: 88, disabled: state.zoomBlocked, value: state.zoom, valueParams: value => ({ value: Number(value) }), gridLayout: { row: 1, column: 3, width: 88, showLabel: true }, options: [50, 75, 100, 125, 150, 175, 200, 400].map(value => ({ label: `${value}%`, value })) },
           { id: 'sheet.menu.watermark', title: '水印', type: 'menu', icon: Image, order: .75,
             disabled: !state.hasSheet || state.watermarkEditable === false && state.instanceWatermarkResettable !== true, gridLayout: { row: 1, column: 4, rowSpan: 2, showLabel: true }, children: [
               button(SHEET_WATERMARK_COMMANDS.open, '设置水印', { icon: Settings2, disabled: state.watermarkEditable === false }),

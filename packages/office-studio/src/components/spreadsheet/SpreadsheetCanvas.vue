@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { readOfficeEmbeddedSheetDrawing } from '../../features/collaboration/office-server-embedding'
 import { officeEmbedClientPoint, officeEmbedHasInnerBoundary } from '../../features/embedding/office-embed-client-point'
-import { computed, h, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, useId, watch, type VNode } from 'vue'
+import { computed, h, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, useId, watch, type VNode } from 'vue'
 import { Alert, AutoComplete, Button, Dropdown, Form, FormItem, Input, Tooltip, theme } from 'antdv-next'
 import type { RenderBackend, RenderSurface } from '../../rendering/contracts'
 import type { DrawCommand } from '../../rendering/contracts'
@@ -10,6 +10,8 @@ import type { CellRange, TimelineLevel, SheetTableModel } from '../../domain/mod
 import type { OfficePresenceMember } from '../../features/collaboration/office-presence-value'
 import type { ITimelineRange } from '../../domain/timeline-filters.ts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
+import { sheetWheelZoomRatio, sheetZoomPercent } from '../../domain/sheet-zoom.ts'
+import type { SheetFormulaReferenceCanvasState } from '../../features/sheet-workbench/sheet-formula-reference-pick.ts'
 import type { GridHit, GridRange, GridViewport, SpreadsheetRenderSheet } from '../../rendering/spreadsheet/layout'
 import { cellAddress, GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, parseAddress, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout'
 import { composeSpreadsheetScene, createSpreadsheetSceneLayers, displayCell, sheetNumberFormatPreviewPatternAt } from '../../rendering/spreadsheet/scene'
@@ -122,8 +124,9 @@ interface SparklineCanvasProps {
   sparklinePermissionGeneration?: number
 }
 
-const props = defineProps<SparklineCanvasProps & { oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+const props = defineProps<SparklineCanvasProps & { oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
+  (event: 'formula-reference', owner: string, range: GridRange): void
   (event: 'select-cell', key: string, pointer: PointerEvent): void
   (event: 'extend-selection', key: string): void
   (event: 'selection-end', value: { canceled: boolean; ranges: GridRange[]; key: string }): void
@@ -165,6 +168,7 @@ const forwardEvent = defineEmits<{
   (event: 'select-drawing', ref?: SheetDrawingRef, additive?: boolean, preserve?: boolean): void
   (event: 'open-embedding', shapeId: string): void
   (event: 'drawing-command', commandId: string, input: SheetDrawingCommandInput): void
+  (event: 'zoom', percent: number): void
   (event: 'viewport-origin', origin: { x: number; y: number }): void
   (event: 'chart-event', eventValue: MouseEvent | KeyboardEvent, chartId: string, view: { scrollLeft: number; scrollTop: number; headerWidth?: number; headerHeight?: number }): void
   (event: 'clear-checkbox-error'): void
@@ -250,6 +254,14 @@ const slicerContentId = ref('')
 const focusedSlicerItems = ref(new Map<string, number>())
 const focusedTimelinePeriods = ref(new Map<string, number>())
 const fontRevision = ref(0)
+const formulaReferencePreview = shallowRef<GridRange>()
+const formulaReferenceRanges = computed(() => {
+  const pick = props.formulaReferencePick
+  if (!pick) return undefined
+  const preview = formulaReferencePreview.value
+  const guides = pick.guides.filter(guide => !preview || guide.source !== pick.replacing).map(guide => guide.range)
+  return preview ? [...guides, preview] : guides
+})
 const sceneLayers = computed(() => {
   fontRevision.value
   const result = createSpreadsheetSceneLayers(geometry.value, viewport.value, {
@@ -286,7 +298,8 @@ const sceneLayers = computed(() => {
     formatPainterColor: token.value.colorPrimary, suppressFillHandle: Boolean(props.readOnly || props.formatPainter || props.selectedImageId || props.selectedDrawingRefs?.length),
     searchMatchAt: props.searchMatchAt, numberFormatPreview: props.numberFormatPreview,
     sparklineContext: sparklineRenderContext.value,
-    crosshairHighlight: props.crosshairHighlight, ...imageCanvas.sceneOptions.value, ...watermarkCanvas.sceneOptions.value,
+    crosshairHighlight: props.crosshairHighlight, formulaReferenceRanges: formulaReferenceRanges.value, formulaReferenceColor: token.value.colorInfo,
+    ...imageCanvas.sceneOptions.value, ...watermarkCanvas.sceneOptions.value,
   })
   if (props.printPages?.length) {
     const grid = sheetPrintGridCommands(geometry.value, viewport.value, props.printPages, token.value.colorPrimary)
@@ -918,13 +931,21 @@ function featureSearchContext(): RibbonGroup[] {
   const hit = sheetContextMenuSelectionHit({ kind: 'cell', key: props.selectedKey, ...position }, contextSelection.value, props.sheet)
   return sheetContextMenuFeatureSearchContext(hit, createSheetContextMenuContext(hit), translate)
 }
+// Runtime only, matching the sheet scroll manager: keep a logical offset in
+// sheet units, so zoom does not make the visible grid jump to the selection.
 const sheetViews = new Map<string, { left: number; top: number }>()
+const sheetViewKey = computed(() => JSON.stringify([props.workbookId, props.sheet.id]))
+let viewportRestorePending = false, viewportRestoreRequest = 0
+let viewportReveal: { view: string; address: string } | undefined
 let surface: RenderSurface | undefined, observer: ResizeObserver | undefined, frame = 0, disposed = false, active = true, dragging = false
 let dprQuery: MediaQueryList | undefined
 let resizeDrag: { axis: 'row' | 'column'; index: number; size: number; origin: number } | undefined
 let fillDrag: { source: GridRange; context: SheetFillGestureContext; startPosition: { x: number; y: number }; moved: boolean; target?: { row: number; column: number } } | undefined
 let pendingFillPress: { pointerId: number; source: GridRange; origin: SheetFillGestureContext; startPosition: { x: number; y: number }; position: { x: number; y: number } } | undefined
 let selectionPress: { pointerId: number; sheetId: string; painter: boolean } | undefined
+type FormulaReferenceHit = Extract<GridHit, { kind: 'row' | 'column' | 'cell' }>
+let formulaReferencePress: { owner: string; start: FormulaReferenceHit } | undefined
+let lastReferencePickAt = -Infinity
 let headerSelectionDrag: { axis: 'row' | 'column' } | undefined
 let gesturePointerId: number | undefined
 let richTextPress: { pointerId: number; sessionId?: string; sheetId: string; key: string; value: string; anchor: number } | undefined
@@ -950,8 +971,9 @@ function draw() {
   if (disposed || !active || !surface) return
   surface.render(scene.value)
   if (viewport.value.width > 0 && viewport.value.height > 0) root.value?.dispatchEvent(new CustomEvent('office-canvas-rendered', { bubbles: true }))
-  if ((dragging || fillDrag?.moved || headerDrag.value?.moved || headerSelectionDrag) && lastPointer && scroller.value) {
-    const axis = headerDrag.value?.axis ?? headerSelectionDrag?.axis
+  if ((dragging || fillDrag?.moved || headerDrag.value?.moved || headerSelectionDrag || formulaReferencePress) && lastPointer && scroller.value) {
+    const referenceAxis = formulaReferencePress?.start.kind
+    const axis = referenceAxis === 'row' || referenceAxis === 'column' ? referenceAxis : headerDrag.value?.axis ?? headerSelectionDrag?.axis
     const dx = axis === 'row' ? 0 : lastPointer.x < geometry.value.headerWidth ? -16 : lastPointer.x > viewport.value.width - 16 ? 16 : 0
     const dy = axis === 'column' ? 0 : lastPointer.y < geometry.value.headerHeight ? -16 : lastPointer.y > viewport.value.height - 16 ? 16 : 0
     if (dx || dy) {
@@ -959,7 +981,8 @@ function draw() {
       scroller.value.scrollBy(dx, dy)
       if (oldLeft !== scroller.value.scrollLeft || oldTop !== scroller.value.scrollTop) {
         onScroll()
-        if (axis) updateHeaderGesture(lastPointer)
+        if (formulaReferencePress) updateFormulaReferenceDrag(lastPointer)
+        else if (axis) updateHeaderGesture(lastPointer)
         else if (fillDrag) updateFillDragTarget(lastPointer)
         else {
           const hit = geometry.value.hitTest(Math.max(geometry.value.headerWidth + 1, Math.min(viewport.value.width - 1, lastPointer.x)), Math.max(geometry.value.headerHeight + 1, Math.min(viewport.value.height - 1, lastPointer.y)), viewport.value)
@@ -971,7 +994,7 @@ function draw() {
   }
 }
 function resize() {
-  if (!active || !scroller.value) return
+  if (!active || !scroller.value || viewportRestorePending) return
   const width = scroller.value.clientWidth, height = scroller.value.clientHeight
   viewport.value = { ...viewport.value, width, height, scrollLeft: scroller.value.scrollLeft, scrollTop: scroller.value.scrollTop }
   surface?.resize(width, height, window.devicePixelRatio || 1)
@@ -989,18 +1012,36 @@ function onDevicePixelRatioChange() {
 function onScroll() {
   // KeepAlive detaches the DOM and can reset its native scroll offsets. Those
   // inactive events must not replace the worksheet's last visible viewport.
-  if (!active || !scroller.value) return
+  if (!active || !scroller.value || viewportRestorePending) return
   const left = scroller.value.scrollLeft, top = scroller.value.scrollTop
   if (left !== viewport.value.scrollLeft || top !== viewport.value.scrollTop) viewport.value = { ...viewport.value, scrollLeft: left, scrollTop: top }
-  sheetViews.set(props.sheet.id, { left, top }); queueRender()
+  rememberViewport(left, top)
+  queueRender()
+}
+function rememberViewport(left: number, top: number) {
+  const zoom = viewport.value.zoom
+  if (zoom > 0) sheetViews.set(sheetViewKey.value, { left: left / zoom, top: top / zoom })
 }
 function restoreViewport() {
   if (!active || !scroller.value) return
-  const view = sheetViews.get(props.sheet.id)
-  scroller.value.scrollLeft = view?.left ?? 0
-  scroller.value.scrollTop = view?.top ?? 0
+  const view = sheetViews.get(sheetViewKey.value), zoom = props.zoom / 100
+  viewport.value = { ...viewport.value, zoom }
+  scroller.value.scrollLeft = (view?.left ?? 0) * zoom
+  scroller.value.scrollTop = (view?.top ?? 0) * zoom
   resize()
   onScroll()
+}
+function scheduleViewportRestore() {
+  const request = ++viewportRestoreRequest
+  viewportRestorePending = true
+  void nextTick(() => {
+    if (request !== viewportRestoreRequest) return
+    viewportRestorePending = false
+    restoreViewport()
+    const reveal = viewportReveal
+    viewportReveal = undefined
+    if (active && reveal?.view === sheetViewKey.value) ensureVisible(reveal.address)
+  })
 }
 function point(event: MouseEvent) { return officeEmbedClientPoint(root.value!, event.clientX, event.clientY) }
 
@@ -1535,6 +1576,36 @@ function onEditorFillPointerDown(event: PointerEvent): void {
     updateFillDragTarget(press.position)
   })
 }
+function formulaReferenceHitAt(position: { x: number; y: number }): FormulaReferenceHit | undefined {
+  const hit = geometry.value.hitTest(position.x, position.y, viewport.value)
+  if (hit?.kind === 'cell' || hit?.kind === 'row' || hit?.kind === 'column') return hit
+  if (hit?.kind === 'resize-row') return { kind: 'row', row: hit.row }
+  if (hit?.kind === 'resize-column') return { kind: 'column', column: hit.column }
+  return undefined
+}
+function updateFormulaReferenceDrag(position: { x: number; y: number }): void {
+  const press = formulaReferencePress
+  if (!press || props.formulaReferencePick?.owner !== press.owner) { formulaReferencePreview.value = undefined; return }
+  const layout = geometry.value, view = viewport.value, start = press.start
+  const x = Math.max(start.kind === 'row' ? 1 : layout.headerWidth + 1, Math.min(view.width - 1, position.x))
+  const y = Math.max(start.kind === 'column' ? 1 : layout.headerHeight + 1, Math.min(view.height - 1, position.y))
+  const end = formulaReferenceHitAt({ x, y })
+  let range: GridRange | undefined
+  if (start.kind === 'row' && end && 'row' in end) {
+    range = { startRow: Math.min(start.row, end.row), endRow: Math.max(start.row, end.row), startColumn: 0, endColumn: props.sheet.columnCount - 1, rangeType: 1 }
+  } else if (start.kind === 'column' && end && 'column' in end) {
+    range = { startRow: 0, endRow: props.sheet.rowCount - 1, startColumn: Math.min(start.column, end.column), endColumn: Math.max(start.column, end.column), rangeType: 2 }
+  } else if (start.kind === 'cell' && end?.kind === 'cell') {
+    range = { startRow: Math.min(start.row, end.row), endRow: Math.max(start.row, end.row), startColumn: Math.min(start.column, end.column), endColumn: Math.max(start.column, end.column) }
+  }
+  const user = props.currentUserId ?? 'local-user'
+  if (range && (!canViewWorksheetProtection(props.sheet, user) || !canViewProtectedRanges(props.sheet, [{
+    startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn,
+  }], user))) range = undefined
+  const previous = formulaReferencePreview.value
+  if (range?.startRow === previous?.startRow && range?.endRow === previous?.endRow && range?.startColumn === previous?.startColumn && range?.endColumn === previous?.endColumn) return
+  formulaReferencePreview.value = range
+}
 function onPointerDown(event: PointerEvent) {
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   hyperlinkHover.value = undefined
@@ -1543,6 +1614,18 @@ function onPointerDown(event: PointerEvent) {
   if ((event.target as HTMLElement).closest('input, textarea')) return
   closeSlicerLevel()
   const position = point(event)
+  if (!props.readOnly && event.button === 0 && props.formulaReferencePick) {
+    const start = formulaReferenceHitAt(position)
+    if (start && root.value) {
+      // Do not focus the canvas: the cell/formula input still owns the draft and caret.
+      event.preventDefault()
+      formulaReferencePress = { owner: props.formulaReferencePick.owner, start }
+      gesturePointerId = event.pointerId; lastPointer = position
+      root.value.setPointerCapture(event.pointerId)
+      updateFormulaReferenceDrag(position)
+      return
+    }
+  }
   const selectedControl = props.selectedDrawingRefs?.length === 1 ? props.selectedDrawingRefs[0] : undefined
   if (selectedControl && drawingCanvas.hasControlAt(position)) { slicerContentId.value = ''; timelineMenuId.value = '' }
   if (!props.readOnly && shapeHandles.begin(position, event)) return
@@ -1636,6 +1719,10 @@ function onPointerDown(event: PointerEvent) {
 function onPointerMove(event: PointerEvent) {
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (gesturePointerId !== undefined) clearValidationHover()
+  if (formulaReferencePress) {
+    if (gesturePointerId === event.pointerId) { lastPointer = point(event); updateFormulaReferenceDrag(lastPointer); queueRender() }
+    return
+  }
   if (onSlicerAntScrollMove(event)) { clearValidationHover(); return }
   if (smartArtCanvas.move(point(event), event)) { clearValidationHover(); return }
   if (shapeHandles.move(point(event), event)) { clearValidationHover(); return }
@@ -1685,6 +1772,14 @@ function onPointerUp(event: PointerEvent) {
   // Child editors and Ant controls may release their own capture while the root
   // still owns the active fill. A bubbled child loss cannot end that gesture.
   if (event.type === 'lostpointercapture' && event.target !== root.value) return
+  if (formulaReferencePress && gesturePointerId === event.pointerId) {
+    const owner = formulaReferencePress.owner
+    if (event.type === 'pointerup') updateFormulaReferenceDrag(point(event))
+    const picked = event.type === 'pointerup' ? formulaReferencePreview.value : undefined
+    clearPointerGesture()
+    if (picked) { lastReferencePickAt = event.timeStamp; emit('formula-reference', owner, picked) }
+    return
+  }
   if (onSlicerAntScrollUp(event)) return
   if (smartArtCanvas.end(point(event), event)) { clearPointerGesture(); return }
   if (shapeHandles.end(point(event), event)) { clearPointerGesture(); return }
@@ -1834,6 +1929,7 @@ function clearPointerGesture() {
   gesturePointerId = undefined
   richTextPress = undefined
   richTextPointer = undefined; stopRichTextDragScroll()
+  formulaReferencePress = undefined; formulaReferencePreview.value = undefined
   selectionPress = undefined; dragging = false; fillDrag = undefined; pendingFillPress = undefined; fillPreview.value = undefined; fillHandleHovered.value = false; lastPointer = undefined; resizeDrag = undefined; slicerPress = undefined
   headerDrag.value = undefined; headerSelectionDrag = undefined
   if (root.value) root.value.style.cursor = ''
@@ -1856,7 +1952,7 @@ function onDoubleClick(event: MouseEvent) {
     }
   }
   if ((event.target as HTMLElement).closest('input, textarea')) return
-  if (props.formatPainter || event.timeStamp < painterDoubleClickUntil) { event.preventDefault(); return }
+  if (props.formatPainter || event.timeStamp < painterDoubleClickUntil || props.editingKey && event.timeStamp - lastReferencePickAt < 600) { event.preventDefault(); return }
   const p = point(event)
   const possibleEmbed = drawingCanvas.pick(p)?.leaf
   if (possibleEmbed?.kind === 'shape' && readOfficeEmbeddedSheetDrawing(props.sheet.shapes?.find(shape => shape.id === possibleEmbed.id)?.metadata)) {
@@ -2057,6 +2153,13 @@ function onShapeHandleFocusOut(event: FocusEvent): void {
 }
 function onWheel(event: WheelEvent) {
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
+  if (active && event.ctrlKey && !props.editingKey && root.value?.contains(document.activeElement)
+    && !(event.target instanceof Element && event.target.closest('input, textarea, [role="slider"]'))) {
+    event.preventDefault()
+    const next = sheetZoomPercent(sheetWheelZoomRatio(props.zoom / 100, event))
+    if (next !== props.zoom) emit('zoom', next)
+    return
+  }
   if (props.readOnly) return
   if (richTextEditorScene.value && !composing.value && (event.target as HTMLElement).closest('.canvas-cell-input')) {
     event.preventDefault()
@@ -2230,6 +2333,7 @@ function insertEditorText(text: string): void {
   focusEditor(replacement.selection)
 }
 function ensureVisible(address: string) {
+  if (viewportRestorePending) { viewportReveal = { view: sheetViewKey.value, address }; return }
   const cell = parseAddress(address), scroll = scroller.value
   if (!cell || !scroll) return
   const next = geometry.value.scrollForCell(cell.row, cell.column, viewport.value)
@@ -2306,12 +2410,12 @@ watch(scene, queueRender)
 watch([() => props.workbookId, () => props.sheet.id, () => props.workbookRevision, () => props.workbookHistoryGeneration, () => props.currentUserId], () => { contextMenuOpen.value = false })
 watch(() => [geometry.value.headerWidth, geometry.value.headerHeight] as const, ([headerWidth, headerHeight]) => {
   viewport.value = { ...viewport.value, headerWidth, headerHeight }
-  void nextTick(() => { resize(); ensureVisible(props.selectedKey) })
+  void nextTick(resize)
 }, { flush: 'sync' })
 watch([() => geometry.value.sheetOriginX, () => geometry.value.sheetOriginY], ([x, y]) => {
   forwardEvent('viewport-origin', { x, y })
 }, { immediate: true, flush: 'sync' })
-watch([() => props.sheet.id, () => geometry.value.frozenRows, () => geometry.value.frozenColumns,
+watch([sheetViewKey, () => geometry.value.frozenRows, () => geometry.value.frozenColumns,
   () => geometry.value.frozenFirstRow, () => geometry.value.frozenFirstColumn],
 ([id, rows, columns, firstRow, firstColumn], [previousId, previousRows, previousColumns, previousFirstRow, previousFirstColumn]) => {
   if (id !== previousId || !active || !scroller.value) return
@@ -2320,7 +2424,10 @@ watch([() => props.sheet.id, () => geometry.value.frozenRows, () => geometry.val
   onScroll()
 })
 watch(fullSize, () => { void nextTick(resize) })
-watch(() => props.zoom, () => { viewport.value = { ...viewport.value, zoom: props.zoom / 100 }; void nextTick(() => { resize(); ensureVisible(props.selectedKey) }) })
+watch([sheetViewKey, () => props.zoom], ([key], [previousKey]) => {
+  if (key === previousKey && active && scroller.value && !viewportRestorePending) rememberViewport(scroller.value.scrollLeft, scroller.value.scrollTop)
+  scheduleViewportRestore()
+})
 watch([() => props.editingKey, () => props.editSessionId], ([key]) => {
   changeInputComposition(false); retainedMultiline.value = false; editorHasPendingFocus = false; editorFocusRequest++
   editorScroll.value = { left: 0, top: 0 }; editorFocused.value = false; preferredEditorX = undefined
@@ -2349,11 +2456,10 @@ watch(useMultilineEditor, () => {
     void nextTick(() => { if (request === editorSwapRequest) swappingEditor = false })
   })
 })
-watch(() => props.sheet.id, () => {
+watch(sheetViewKey, () => {
   pasteOptionsOpen.value = false
   resetSlicerInteraction()
   clearPointerGesture()
-  void nextTick(restoreViewport)
 }, { flush: 'sync' })
 watch([() => props.slicers?.[0]?.model.unitId, () => props.currentUserId], () => {
   resetSlicerInteraction()
@@ -2394,8 +2500,11 @@ watch([() => props.selectedKey, () => props.selectedRanges], () => {
 }, { flush: 'sync' })
 watch([slicerControlPanes, () => props.workbookRevision, () => props.selectedSlicerId,
   () => props.sheet.id, () => props.currentUserId], restorePendingSlicerSliderFocus, { flush: 'post' })
+watch(() => props.formulaReferencePick?.owner, owner => {
+  if (formulaReferencePress && formulaReferencePress.owner !== owner) clearPointerGesture()
+})
 watch([() => props.zoom, () => props.formatPainter], () => {
-  if (fillDrag || pendingFillPress || richTextPress) clearPointerGesture()
+  if (fillDrag || pendingFillPress || richTextPress || formulaReferencePress) clearPointerGesture()
 }, { flush: 'sync' })
 watch([pasteOptionsPosition, () => props.pasteOptions], () => { pasteOptionsOpen.value = false })
 onMounted(async () => {
@@ -2418,7 +2527,7 @@ onMounted(async () => {
     surfaceError.value = reason instanceof Error ? reason.message : String(reason)
   }
 })
-onActivated(() => { active = true; void nextTick(restoreViewport) })
+onActivated(() => { active = true; scheduleViewportRestore() })
 onDeactivated(() => {
   keepHyperlinkPopup()
   hyperlinkHover.value = undefined
@@ -2426,7 +2535,7 @@ onDeactivated(() => {
   pasteOptionsOpen.value = false
   drawingContextOpen.value = false
   resetSlicerInteraction()
-  sheetViews.set(props.sheet.id, { left: viewport.value.scrollLeft, top: viewport.value.scrollTop })
+  if (!viewportRestorePending) rememberViewport(viewport.value.scrollLeft, viewport.value.scrollTop)
   active = false
   cancelAnimationFrame(frame); frame = 0
   clearPointerGesture()

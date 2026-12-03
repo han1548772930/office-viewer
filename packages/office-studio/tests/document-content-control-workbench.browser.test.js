@@ -216,6 +216,32 @@ window.contentControlFixture = {
   input: () => { const state = api.value.getInputState(); return state ? copy(state) : null }, observerInputs: () => copy(observerInputs), armObserver, armParentSelectionObserver,
   listenerErrors: () => studio.getEventListenerErrors().map(failure => String(failure.error)),
   select: id => select(id), selectLogical, logicalSelection: id => copy(documentContentControlSelectionForId(api.value.getModel(), id)),
+  selectValueLabel: label => {
+    const control = api.value.getModel().contentControls.find(control => control.alias === label)
+    if (!control) throw new Error('The value control was not found: ' + label)
+    return selectLogical(control.id, workbench.value?.$refs.canvasRef?.$props.host)
+  },
+  seedRepeatedHeaderValue: () => {
+    studio.commitDocument(api.value.id, 'Seed a repeated header value field', draft => {
+      const header = draft.sectionHeaderFooters.first
+      header.header = 'A outside'; header.storyContent.header = storyContent('header-p', header.header)
+      const control = draft.contentControls.find(control => control.id === 'header-check')
+      Object.assign(control, { type: 'dropDownList', alias: '页眉候选', value: 'A', items: [{ value: 'A' }, { value: 'B' }] })
+      delete control.checked; delete control.checkbox
+      const next = paragraph('next-page', 'Second physical body page'); next.style = { ...next.style, pageBreakBefore: true }; draft.blocks.push(next)
+    })
+    return selectRange('header-check', 3, 3, { kind: 'story', sectionId: 'first', story: 'header' })
+  },
+  scrollToPage: index => workbench.value?.$refs.canvasRef?.scrollToPage(index),
+  bodyPoint: (id, page) => {
+    const canvas = workbench.value?.$refs.canvasRef, layout = canvas?.getLayout(), scroll = document.querySelector('.document-scroll')
+    const lines = page === undefined ? layout?.lines : layout?.auxiliaryContent?.flatMap(content => content.lines)
+    const line = lines?.find(line => line.target.blockId === id && line.glyphs.length && (page === undefined || line.page === page)), glyph = line?.glyphs[0]
+    if (!line || !glyph || !scroll) return null
+    const zoom = canvas.$props.zoom / 100, rect = scroll.getBoundingClientRect()
+    return { x: rect.x + Math.max(0, (scroll.clientWidth - layout.width * zoom) / 2) - scroll.scrollLeft + (glyph.x + glyph.width / 2) * zoom,
+      y: rect.y - scroll.scrollTop + (line.y + line.height / 2) * zoom }
+  },
   selectRange, outside, prepareGlossary, prepareTableBinding, prepareParentTable, preparePicture, prepareXmlAlias, prepareRepeatingRows, prepareRepeatingTableScope, prepareRepeatingBlocks,
   holdImageReads, releaseImageReads, imageReadCount: () => pendingImageReads.length,
   selectTable: () => api.value.getTable('binding-table').selectCell(0, 0),
@@ -253,7 +279,12 @@ const history = () => page.evaluate(() => window.contentControlFixture.history()
 const control = (model, id) => model.contentControls.find(control => control.id === id)
 const blockText = (model, id) => model.blocks.find(block => block.id === id).runs.map(run => run.text).join('')
 const inputBridge = () => page.locator('.document-input-bridge')
-async function openEditor(label) { await page.getByRole('button', { name: '编辑' + label, exact: true }).click(); const editor = page.locator('.content-control-editor'); await expect(editor).toBeVisible(); return editor }
+function valueButton(label) { return page.getByRole('button', { name: '编辑' + label, exact: true }) }
+async function openEditor(label) {
+  await page.evaluate(label => window.contentControlFixture.selectValueLabel(label), label)
+  await valueButton(label).click()
+  const editor = page.locator('.content-control-editor'); await expect(editor).toBeVisible(); return editor
+}
 async function propertiesFor(id) { await page.evaluate(id => window.contentControlFixture.select(id), id); await page.getByRole('tab', { name: '内容控件', exact: true }).click(); await page.getByRole('button', { name: /^属\s*性$/ }).click(); const dialog = page.getByRole('dialog', { name: '内容控件属性', exact: true }); await expect(dialog).toBeVisible(); return dialog }
 async function resetSelected(id) {
   await page.evaluate(id => window.contentControlFixture.select(id), id)
@@ -564,12 +595,22 @@ test('an observer content commit leaves its revision and invalid input session i
   assert.deepEqual(await page.evaluate(() => window.contentControlFixture.commands()), ['doc.command.select-content-control-item', 'doc.command.update-content-control'])
 })
 
-test('content locks and permission rules disable their actual overlay controls', async () => {
-  await page.evaluate(() => window.contentControlFixture.update('check', { lock: 'contentLocked' }))
+test('content locks hide hovered value triggers and keep native checkbox permissions', async () => {
+  await page.evaluate(() => {
+    const fixture = window.contentControlFixture
+    fixture.update('check', { lock: 'contentLocked' }); fixture.update('date', { lock: 'sdtContentLocked' })
+    fixture.setRules([{ id: 'deny-list', scope: 'paragraph', targetId: 'list-p', action: 'edit', effect: 'deny', userIds: ['editor'] }])
+    fixture.outside()
+  })
   await expect(page.getByRole('checkbox', { name: /^确\s*认$/ })).toBeDisabled()
-  await page.evaluate(() => window.contentControlFixture.setRules([{ id: 'deny-list', scope: 'paragraph', targetId: 'list-p', action: 'edit', effect: 'deny', userIds: ['editor'] }]))
-  await expect(page.getByRole('button', { name: '编辑候选项', exact: true })).toBeDisabled()
-  await expect(page.getByRole('button', { name: '编辑可输入候选', exact: true })).toBeEnabled()
+  for (const [block, label] of [['list-p', '候选项'], ['date-p', '截止日期']]) {
+    const point = await page.evaluate(block => window.contentControlFixture.bodyPoint(block), block)
+    await page.mouse.move(point.x, point.y)
+    await expect(valueButton(label)).toHaveCount(0)
+  }
+  const combo = await page.evaluate(() => window.contentControlFixture.bodyPoint('combo-p'))
+  await page.mouse.move(combo.x, combo.y)
+  await expect(valueButton('可输入候选')).toBeEnabled()
 })
 
 test('list properties support reordering, insertion and validation of duplicate stored values', async () => {
@@ -701,7 +742,8 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
 })
 
 test('light/dark themes and classic/grid layouts retain interactive antd overlays', async () => {
-  const button = page.getByRole('button', { name: '编辑截止日期', exact: true }), before = await snapshot()
+  await page.evaluate(() => window.contentControlFixture.select('date'))
+  const button = valueButton('截止日期'), before = await snapshot()
   const light = await button.evaluate(element => getComputedStyle(element).backgroundColor)
   await page.evaluate(() => window.contentControlFixture.appearance(true, 'grid'))
   await expect.poll(() => button.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(light)
@@ -1278,4 +1320,132 @@ test('ordinary header and footnote input updates their control state while the b
   try { await expect.poll(async () => control(await snapshot(), 'note-list').value).toBe('Typed note') }
   catch (error) { throw new Error(error.message + '\n' + JSON.stringify({ control: control(await snapshot(), 'note-list'), note: (await snapshot()).footnotes.note, state: await page.evaluate(() => window.contentControlFixture.diagnose()) })) }
   assert.equal((await snapshot()).footnotes.note.text, 'Typed note'); assert.deepEqual((await snapshot()).blocks, body)
+})
+
+
+test('only the winning physical value trigger appears and the Ant popover stays open across hover and keyboard transitions', async () => {
+  await page.evaluate(() => window.contentControlFixture.outside())
+  await page.waitForFunction(() => window.contentControlFixture.inputReady())
+  const date = await page.evaluate(() => window.contentControlFixture.bodyPoint('date-p'))
+  const combo = await page.evaluate(() => window.contentControlFixture.bodyPoint('combo-p'))
+  const before = await history(), input = await page.evaluate(() => window.contentControlFixture.input())
+  const triggers = page.locator('.content-control-value-button'), button = valueButton('截止日期'), editor = page.locator('.content-control-editor')
+  await expect(triggers).toHaveCount(0)
+  await page.mouse.move(date.x, date.y)
+  await expect(button).toHaveAttribute('data-content-control-origin', 'hover')
+  await expect(triggers).toHaveCount(1); await expect(editor).toHaveCount(0)
+  assert.deepEqual(await page.evaluate(() => window.contentControlFixture.input()), input)
+  // Cross the canvas->button gap and stay past the unheld hide interval.
+  await button.hover()
+  await page.waitForTimeout(230)
+  await expect(button).toBeVisible()
+  await button.click()
+  await expect(editor).toBeVisible(); await expect(button).toHaveAttribute('data-content-control-origin', 'selected')
+  await page.mouse.move(combo.x, combo.y)
+  await expect(editor).toBeVisible(); await expect(triggers).toHaveCount(1); await expect(valueButton('可输入候选')).toHaveCount(0)
+  await editor.locator('.ant-picker input').focus(); await page.keyboard.press('Escape')
+  await expect(editor).toHaveCount(0); await expect(inputBridge()).toBeFocused()
+  await inputBridge().press('Alt+ArrowDown'); await expect(editor).toBeVisible()
+  await editor.getByRole('button', { name: /^取\s*消$/ }).click()
+  await expect(editor).toHaveCount(0)
+  await button.focus(); await button.press('Enter'); await expect(editor).toBeVisible()
+  await page.evaluate(() => window.contentControlFixture.outside()); await expect(editor).toHaveCount(0)
+  await page.mouse.move(2, 2); await expect(triggers).toHaveCount(0)
+  assert.deepEqual(await history(), before)
+})
+
+test('selecting hidden content and dragging over value-control text cannot leave a clickable trigger', async () => {
+  await page.evaluate(() => {
+    window.contentControlFixture.update('list', { appearance: 'hidden' })
+    window.contentControlFixture.select('list')
+  })
+  const date = await page.evaluate(() => window.contentControlFixture.bodyPoint('date-p'))
+  const before = await history(), button = valueButton('截止日期')
+  await page.mouse.move(date.x, date.y)
+  await expect(page.locator('.content-control-value-button')).toHaveCount(0)
+  await page.evaluate(() => window.contentControlFixture.outside())
+  await page.mouse.move(date.x + 1, date.y)
+  await expect(button).toHaveAttribute('data-content-control-origin', 'hover')
+  await page.mouse.down()
+  try {
+    await page.mouse.move(date.x + 18, date.y, { steps: 3 })
+    await expect(page.locator('.content-control-value-button')).toHaveCount(0)
+    await expect(page.locator('.content-control-editor')).toHaveCount(0)
+  } finally { await page.mouse.up() }
+  assert.deepEqual(await history(), before)
+})
+
+test('hovered header value is anchored on the second physical replica and commits only to the shared header', async () => {
+  await page.evaluate(() => window.contentControlFixture.seedRepeatedHeaderValue())
+  await page.waitForFunction(() => window.contentControlFixture.inputReady() && window.contentControlFixture.bodyPoint('header-p', 1))
+  await page.evaluate(() => window.contentControlFixture.scrollToPage(1))
+  const point = await page.evaluate(() => window.contentControlFixture.bodyPoint('header-p', 1))
+  const before = await snapshot(), historyBefore = await history(), commands = (await page.evaluate(() => window.contentControlFixture.commands())).length
+  const button = valueButton('页眉候选')
+  await page.mouse.move(point.x, point.y)
+  await expect(button).toHaveAttribute('data-content-control-origin', 'hover')
+  await expect(button).toHaveAttribute('data-content-control-page', '1')
+  await button.click()
+  const editor = page.locator('.content-control-editor'); await expect(editor).toBeVisible()
+  const input = await page.evaluate(() => window.contentControlFixture.input())
+  assert.deepEqual(input.location.host, { kind: 'story', sectionId: 'first', story: 'header' })
+  assert.equal(input.location.selection.focus.pageAffinity, 1)
+  await editor.getByRole('combobox').click()
+  await page.locator('.ant-select-dropdown:visible').getByText('B', { exact: true }).click()
+  await editor.getByRole('button', { name: /^确\s*定$/ }).click()
+  await expect.poll(async () => control(await snapshot(), 'header-check').value).toBe('B')
+  assert.deepEqual((await snapshot()).blocks, before.blocks)
+  assert.equal((await history()).undo, historyBefore.undo + 1)
+  assert.deepEqual((await page.evaluate(() => window.contentControlFixture.commands())).slice(commands), ['doc.command.select-content-control-item'])
+})
+
+test('screen ink follows hover, selection priority and hidden appearance without mutating document history', async () => {
+  await page.addInitScript(() => {
+    // Observe the actual Canvas2D driver, not a WebGPU request silently using fallback.
+    Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined })
+    const proto = CanvasRenderingContext2D.prototype, setTransform = proto.setTransform, fillRect = proto.fillRect
+    window.sdtInk = []
+    proto.setTransform = function (...args) {
+      if (this.canvas.dataset.renderBackend === 'canvas2d') window.sdtInk = []
+      return setTransform.apply(this, args)
+    }
+    proto.fillRect = function (...args) {
+      if (this.canvas.dataset.renderBackend === 'canvas2d' && typeof this.fillStyle === 'string') {
+        const color = this.fillStyle.replaceAll(' ', '').match(/^rgba\((19,99,53|176,64,32),([0-9.]+)\)$/)
+        if (color && Number(color[2]) > 0.3) window.sdtInk.push((color[1] === '19,99,53' ? 'text:' : 'date:') + (Number(color[2]) > 0.7 ? 'selected' : 'hovered'))
+      }
+      return fillRect.apply(this, args)
+    }
+  })
+  await page.reload()
+  await page.waitForFunction(() => window.contentControlFixture?.inputReady() && window.contentControlFixture.bodyPoint('text-p'))
+  await expect(page.locator('.document-canvas-viewport canvas[data-render-backend="canvas2d"]').first()).toBeVisible()
+  await page.evaluate(() => {
+    const fixture = window.contentControlFixture
+    fixture.update('text', { color: '#136335', appearance: 'boundingBox' })
+    fixture.update('date', { color: '#b04020', appearance: 'boundingBox' })
+    fixture.outside()
+  })
+  const ink = () => page.evaluate(() => [...new Set(window.sdtInk)])
+  const at = id => page.evaluate(id => window.contentControlFixture.bodyPoint(id), id)
+  const baseline = await history()
+  const date = await at('date-p')
+  await page.mouse.move(date.x, date.y)
+  await expect.poll(ink).toEqual(['date:hovered'])
+  await page.evaluate(() => window.contentControlFixture.selectRange('text', 1))
+  await expect.poll(ink).toEqual(['text:selected'])
+  await page.evaluate(() => window.contentControlFixture.outside())
+  await expect.poll(ink).toEqual(['date:hovered'])
+  await page.mouse.move(2, 2)
+  await expect.poll(ink).toEqual([])
+  assert.deepEqual(await history(), baseline)
+
+  await page.evaluate(() => {
+    window.contentControlFixture.update('text', { appearance: 'hidden' })
+    window.contentControlFixture.selectRange('text', 1)
+  })
+  await page.mouse.move(date.x, date.y)
+  await expect.poll(async () => (await page.evaluate(() => window.contentControlFixture.input())).location?.selection?.focus?.blockId).toBe('text-p')
+  await expect.poll(ink).toEqual([])
+  assert.equal(control(await snapshot(), 'text').appearance, 'hidden')
 })

@@ -21,6 +21,7 @@ import { importOfficeEmbedResource } from '../features/embedding/office-embed-mo
 import { importOfficeOleResource } from '../features/attachments/office-ole-resource'
 import { hydrateOfficeEmbedWorkbook } from '../features/embedding/office-embed-public'
 import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
+import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
 import { normalizeSheetTableMeta } from '../features/sheet-tables/sheet-table-meta.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
 import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
@@ -256,6 +257,8 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   sheet.columnCount = numberOrUndefined(input.columnCount) ?? DEFAULT_SHEET_COLUMN_COUNT
   sheet.visible = input.visible !== false
   sheet.showGridlines = input.showGridlines !== false
+  const zoom = typeof input.zoomRatio === 'number' && Number.isFinite(input.zoomRatio) ? input.zoomRatio : input.zoom
+  if (typeof zoom === 'number' && Number.isFinite(zoom)) sheet.zoom = normalizeSheetZoomRatio(zoom)
   if (typeof input.gridlinesColor === 'string') sheet.gridlinesColor = input.gridlinesColor
   if (input.defaultStyle !== undefined) sheet.defaultStyle = normalizeSheetStyleInput(input.defaultStyle)
   if (input.metadata) sheet.metadata = clone(input.metadata)

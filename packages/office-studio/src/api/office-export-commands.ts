@@ -58,7 +58,8 @@ export function captureOfficeExportCommandTarget(studio: OfficeStudio, id: strin
   const options: ExportOptions = { ...cloneModel(data), signal, chartThemes, onProgress, isCurrent, attachmentIo, userId: user, locale: data.locale ?? region }
   const source = model.id ? model : { ...model, id: `snapshot-${model.kind}` }
   const format = id === OFFICE_EXPORT_COMMANDS.pdf ? 'pdf' : options.format ?? (model.kind === 'workbook' ? 'xlsx' : 'docx')
-  const effective = model.kind === 'workbook' && (format === 'xlsx' || format === 'pdf') ? studio.applyInstanceSheetWatermark(source) : source
+  const effective = source.kind === 'workbook' && (format === 'xlsx' || format === 'pdf')
+    ? studio.applyInstanceSheetWatermark(studio.workbookWithSheetZoom(source)) : source
   const capture = captureOfficeEmbedSnapshot(studio, effective, 'export', undefined, options.oleAttachmentSource ?? 'original')
   const live = model.kind === 'workbook' ? studio.getWorkbookModel(capture.model.id!) : studio.getDocumentModel(capture.model.id!)
   const revision = live ? model.kind === 'workbook' ? studio.getWorkbookRevision(live.id!) : studio.getDocumentRevision(live.id!) : undefined

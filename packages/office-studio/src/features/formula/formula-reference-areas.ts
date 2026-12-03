@@ -21,7 +21,7 @@ export interface FormulaReferenceArea {
 }
 interface Qualifier { text: string; sheetName: string; end: number; external: boolean; threeDimensional: boolean }
 interface Address { row: number; column: number; absoluteRow: boolean; absoluteColumn: boolean; end: number }
-interface AreaSpan { start: number; end: number; area: FormulaReferenceArea }
+export interface FormulaReferenceAreaSpan { start: number; end: number; area: FormulaReferenceArea }
 export interface FormulaReferenceAreaMatch { end: number; area: FormulaReferenceArea }
 
 const identifier = (value: string | undefined): boolean => value !== undefined && /[\p{L}\p{N}_.\\]/u.test(value)
@@ -60,7 +60,7 @@ function readCell(source: string, start: number): Address | undefined {
     || row > MAX_ROW || column > MAX_COLUMN) return undefined
   return { row, column, absoluteRow: matched[3] === '$', absoluteColumn: matched[1] === '$', end }
 }
-function readArea(source: string, start: number): AreaSpan | undefined {
+function readArea(source: string, start: number): FormulaReferenceAreaSpan | undefined {
   const qualifier = readQualifier(source, start), addressStart = qualifier?.end ?? start
   const base = { qualifier: qualifier?.text ?? '', endQualifier: '', sheetName: qualifier?.sheetName,
     external: qualifier?.external ?? false, threeDimensional: qualifier?.threeDimensional ?? false }
@@ -98,8 +98,8 @@ function readArea(source: string, start: number): AreaSpan | undefined {
     endQualifier: secondQualifier?.text ?? '', endSheetName: secondQualifier?.sheetName,
     external: base.external || (secondQualifier?.external ?? false), threeDimensional: base.threeDimensional || (secondQualifier?.threeDimensional ?? false) } }
 }
-function areaSpans(source: string): AreaSpan[] {
-  const spans: AreaSpan[] = []
+export function scanFormulaReferenceAreas(source: string): FormulaReferenceAreaSpan[] {
+  const spans: FormulaReferenceAreaSpan[] = []
   let index = 0
   while (index < source.length) {
     if (source[index] === '"') {
@@ -151,7 +151,7 @@ export function formulaReferenceAreaSignature(formula: string, row: number, colu
   if (typeof formula !== 'string' || !Number.isSafeInteger(row) || !Number.isSafeInteger(column)) throw new TypeError('Invalid formula reference origin')
   const parts: Array<string | FormulaReferenceArea> = []
   let cursor = 0
-  for (const span of areaSpans(formula)) {
+  for (const span of scanFormulaReferenceAreas(formula)) {
     const area = span.area
     parts.push(formula.slice(cursor, span.start), {
       ...area,
@@ -171,7 +171,7 @@ export function mapFormulaReferenceAreas(formula: string, transform: (area: Read
   options: { invalidReference?: string } = {}): string {
   if (typeof formula !== 'string') throw new TypeError('公式必须是字符串。')
   const patches: Array<{ start: number; end: number; text: string }> = []
-  for (const span of areaSpans(formula)) {
+  for (const span of scanFormulaReferenceAreas(formula)) {
     const changed = transform({ ...span.area })
     if (changed !== null && JSON.stringify(changed) === JSON.stringify(span.area)) continue
     if (changed && (![changed.startRow, changed.endRow, changed.startColumn, changed.endColumn].every(Number.isSafeInteger)
@@ -190,6 +190,14 @@ export interface FormulaSheetQualifier {
   sheetName: string
   external: boolean
   threeDimensional: boolean
+}
+
+/** Serialize a sheet name for an A1 reference, escaping apostrophes exactly once. */
+export function formatFormulaSheetQualifier(name: string): string {
+  const a1 = readCell(name, 0)
+  const r1c1 = /^(?:R-?\d*C-?\d*|R(?:-?\d+)?|C(?:-?\d+)?)$/i.test(name)
+  const bare = /^\p{L}[\p{L}\p{N}_]*$/u.test(name) && a1?.end !== name.length && !r1c1
+  return bare ? `${name}!` : `'${name.replace(/'/g, "''")}'!`
 }
 
 /** Shared qualifier reader for reference and identifier transformations. */

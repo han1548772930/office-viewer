@@ -189,7 +189,7 @@ test('the View tab groups display and visibility controls and binds zoom to the 
   const zoom = view.groups[0].items.find(item => item.id === 'sheet.operation.set-zoom')
   assert.equal(zoom.value, 100)
   assert.deepEqual(zoom.options.map(option => option.value), [50, 75, 100, 125, 150, 175, 200, 400])
-  assert.deepEqual(ribbonInvocation(zoom, 150), { commandId: 'sheet.operation.set-zoom', params: 150 })
+  assert.deepEqual(ribbonInvocation(zoom, 150), { commandId: 'sheet.command.set-zoom-ratio-from-toolbar', params: { value: 150 } })
 })
 
 test('format activation and mixed selectors reflect supplied selection state', () => {

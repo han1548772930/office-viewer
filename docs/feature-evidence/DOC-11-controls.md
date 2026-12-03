@@ -454,8 +454,19 @@ setter 默认捕获当前 revision/history generation；getter 先检查查看�
 
 ### 2026-12-03 内容控件屏幕描边
 
-状态：**未验收**。固定 v1.6.0 的 S1 `ISdtRangeProperties` 公开 `appearance` / `color`，S3 `fn` / `doc.command.set-selected-sdt-appearance` 提供 `boundingBox`、`tags`、`hidden`。S3 `SdtHighlightRenderController` 的 `_update` 在编辑场景优先高亮当前选中控件，其次是悬停项；`_createTags` 画起止标记，`hidden` 清除高亮。这证明外观是屏幕提示，不是文档内容线；未据此推断 Univer 的像素对齐算法。本地仍绘制可见控件的常驻边线、按片段画边界框，并强调活动控件；触发时机和框形与 S3 不同，本轮未改。
+状态：**未验收**。固定 v1.6.0 的 S1 `ISdtRangeProperties` 公开 `appearance` / `color`，S3 `fn` / `doc.command.set-selected-sdt-appearance` 提供 `boundingBox`、`tags`、`hidden`。S3 `SdtHighlightRenderController` 的 `_update` 在编辑场景优先高亮当前选中控件，其次是悬停项；`_createTags` 画起止标记，`hidden` 清除高亮。这证明外观是屏幕提示，不是文档内容线；未据此推断 Univer 的像素对齐算法。当时本地仍绘制可见控件的常驻边线，并按片段画框；触发时机已由下节续接。
 
 [内容控件场景](../../packages/office-studio/src/features/document/rendering/content-control-scene.ts) 给矩形边框和起止括边启用既有 `pixelSnap`，由 Canvas2D / WebGPU 统一处理 backing 像素，不提前舍入 CSS 坐标；保持活动态、作者颜色、真实首尾片段、裁剪和命中几何。入口仅在 [DocumentCanvasViewport](../../packages/office-studio/src/components/document/DocumentCanvasViewport.vue) 追加；[打印场景](../../packages/office-studio/src/features/document/printing/document-print-scene.ts) 不调用它。正文制表线、脚尾注分隔线、分栏线、容器边线和作者斜线不属于此提示，未修改。
 
 [契约草稿](../../packages/office-studio/tests/content-control-geometry.contract.test.js) 覆盖 125% 缩放、分数滚动、部分裁剪、跨三行的真实首尾标记、作者色及活动态/非活动态矩形，保留隐藏控件无描边但可命中的检查。只做静态检查；实际 DPR 下两种渲染后端、操作触发时机和打印仍待统一验收。
+
+
+<a id="doc-11-selected-over-hovered-highlight"></a>
+
+#### 2026-12-03 选中优先、悬停兜底
+
+状态：**已接入，未验收**。固定 S3 `@univerjs-pro/docs-sdt-ui@1.6.0` 的 `lib/types/controllers/sdt-highlight.render-controller.d.ts` 和 `lib/es/index.js` 发行实现：`_update` 先取当前 unit/segment 的显式选中且完整包含的范围，否则按有效选区起点取内层控件，再尝试 popup service 报告的悬停控件；若胜出的控件为 `hidden` 则清空，不回退。`boundingBox` 有区间浅色填充／边框，`tags` 仅起止标记；选中和悬停的描边透明度分别为 0.85/0.48，区间填充为 0.06/0.035。源码/缓存与固定版本见 [S1–S3](#doc-11-content-controls)。
+
+- [画布入口](../../packages/office-studio/src/components/document/DocumentCanvasViewport.vue) 和 [屏幕提示绘制](../../packages/office-studio/src/features/document/rendering/content-control-scene.ts) 不再给未选中、未悬停的控件绘制常驻边线。指针离开、取消、切换宿主和卸载清理悬停；滚动、缩放与重新排版使用当前几何再命中，不缓存旧片段。同一页眉页脚重复渲染时，提示按交互页定位。框形仍按可见物理片段及其 clip 绘制，而不是用全范围外接大框跨列或跨页；主题色、原作者色及物理像素吸附保留。
+- 区间提示与可编辑目标分开：[屏幕选中解析](../../packages/office-studio/src/features/document/services/content-controls.ts) 可以按范围起点选中内层；明确选中的父控件仍优先。`hidden` 仍保留[原命中几何](../../packages/office-studio/src/features/document/layout/content-control-geometry.ts)，没有改变编辑、锁、值承载、打印或内容历史。悬停时的值下拉触发器（上游 `_createTrigger`）不在本次描边修改中；现有值入口、Popup 及其权限校验维持原状。底层 Canvas 后端、模型数据和常规／上下文根入口增量均为 0。
+- [契约草稿](../../packages/office-studio/tests/content-control-geometry.contract.test.js) 覆盖闲置、悬停、选中优先、隐藏选中不回退、重复 story 的页亲和、嵌套反向选区、剪裁与打印隔离；[浏览器草稿](../../packages/office-studio/tests/document-content-control-workbench.browser.test.js) 读取实际 Canvas2D 画笔调用并核对选区、指针离开和历史未变。实际 Canvas2D 与 WebGPU、真实 DPR 像素和 PDF/打印均未执行验收。

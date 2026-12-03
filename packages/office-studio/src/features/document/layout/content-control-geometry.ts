@@ -207,11 +207,52 @@ export function documentContentControlGeometry(model: DocumentModel, layout: Doc
   })
 }
 
+export function hitTestDocumentContentControlFragment(geometries: readonly DocumentContentControlGeometry[], x: number, y: number):
+  { geometry: DocumentContentControlGeometry; fragment: LayoutContentControlFragment } | undefined {
+  // Geometry order puts inner and source-preferred controls last.
+  for (let index = geometries.length - 1; index >= 0; index--) {
+    const geometry = geometries[index]
+    const fragment = geometry.fragments.find(fragment => {
+      const rect = contentControlFragmentVisibleRect(fragment)
+      return rect && x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height
+    })
+    if (fragment) return { geometry, fragment }
+  }
+}
+
 export function hitTestDocumentContentControl(geometries: readonly DocumentContentControlGeometry[], x: number, y: number): DocumentContentControlGeometry | undefined {
-  return [...geometries].reverse().find(geometry => geometry.fragments.some(fragment => {
+  return hitTestDocumentContentControlFragment(geometries, x, y)?.geometry
+}
+
+export interface DocumentContentControlHighlightTarget { controlId: string; page?: number }
+
+/** One screen-only value button, attached to the visible geometry of the addressed physical page. */
+export function documentContentControlValueAnchor(geometries: readonly DocumentContentControlGeometry[],
+  target: DocumentContentControlHighlightTarget, screen: { width: number; height: number; scale: number; offset: { x: number; y: number } }):
+  { geometry: DocumentContentControlGeometry; fragment: LayoutContentControlFragment; button: LayoutRect } | undefined {
+  const geometry = geometries.find(item => item.control.id === target.controlId)
+  const size = 24, gap = 2
+  if (!geometry || geometry.control.appearance === 'hidden' || screen.width < size || screen.height < size || !(screen.scale > 0)
+    || !['date', 'dropDownList', 'comboBox'].includes(geometry.control.type)) return
+  let page = target.page
+  let anchor: { fragment: LayoutContentControlFragment; bounds: LayoutRect } | undefined
+  for (const fragment of geometry.fragments) {
+    if (page !== undefined && fragment.page !== page) continue
     const rect = contentControlFragmentVisibleRect(fragment)
-    return rect && x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height
-  }))
+    if (!rect) continue
+    const bounds = { x: screen.offset.x + rect.x * screen.scale, y: screen.offset.y + rect.y * screen.scale,
+      width: rect.width * screen.scale, height: rect.height * screen.scale }
+    const right = bounds.x + bounds.width
+    if (right <= 0 || bounds.x >= screen.width || bounds.y + bounds.height <= 0 || bounds.y >= screen.height) continue
+    page = fragment.page
+    if (!anchor || right > anchor.bounds.x + anchor.bounds.width) anchor = { fragment, bounds }
+  }
+  if (!anchor) return
+  const { fragment, bounds } = anchor
+  const right = bounds.x + bounds.width + gap, left = bounds.x - gap - size
+  const x = right + size <= screen.width ? right : left >= 0 ? left : screen.width - size
+  const y = Math.max(0, Math.min(screen.height - size, bounds.y + (bounds.height - size) / 2))
+  return { geometry, fragment, button: { x, y, width: size, height: size } }
 }
 
 export function contentControlSelectionAtFragment(geometry: DocumentContentControlGeometry, fragment: LayoutContentControlFragment): DocumentSelection {

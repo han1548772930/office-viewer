@@ -97,6 +97,9 @@ export interface SpreadsheetSceneOptions {
   imageCommands?: readonly DrawCommand[]
   drawingOrder?: readonly SheetDrawingLeafRef[]
   crosshairHighlight?: { enabled: boolean; color: string }
+  /** Defined (including empty) while formula-reference selection owns the guides. */
+  formulaReferenceRanges?: readonly GridRange[]
+  formulaReferenceColor?: string
   validationTagTheme?: SheetValidationTagTheme
   /** Formatted candidates arrive from a permission/owner-aware feature reader; rendering does not evaluate list formulas. */
   validationTagOptions?: SheetValidationTagOptionsAt
@@ -325,7 +328,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
       }
     }
     if (options.crosshairHighlight?.enabled) {
-      const ranges = crosshairHighlightRanges(selectionRanges, geometry.sheet.rowCount, geometry.sheet.columnCount)
+      const ranges = crosshairHighlightRanges(options.formulaReferenceRanges ?? selectionRanges, geometry.sheet.rowCount, geometry.sheet.columnCount)
       for (const range of ranges) {
         const rows = pane.rows.filter(row => row >= range.startRow && row <= range.endRow)
         const columns = pane.columns.filter(column => column >= range.startColumn && column <= range.endColumn)
@@ -336,6 +339,10 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
       }
     }
     commands.push(...borders, ...foreground)
+    for (const range of options.formulaReferenceRanges ?? []) {
+      const outline = sheetSelectionOutlineCommand(geometry, range, viewport, pane, options.formulaReferenceColor ?? interaction.primary)
+      if (outline) commands.push(outline)
+    }
     for (let rangeIndex = 0; rangeIndex < selectionRanges.length; rangeIndex += 1) {
       const range = selectionRanges[rangeIndex]!
       const outline = sheetSelectionOutlineCommand(geometry, range, viewport, pane, interaction.primary)

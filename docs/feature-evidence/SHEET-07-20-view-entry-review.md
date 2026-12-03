@@ -2,7 +2,7 @@
 
 日期：2026-11-27。固定参考为 Univer v1.6.0，提交 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`；本次读取的 `E:\rust_test\univer` 工作树无在途改动。
 
-状态：冻结、网格线、视口、缩放和十字高亮仍未验收；下表保留首批盘点基线，最新实现见 [12 月 3 日续批](#sheet-view-implementation-2026-12-03)。
+状态：冻结、网格线、视口、缩放和十字高亮仍未验收；下表保留首批盘点基线，最新实现见 [冻结／网格线](#sheet-view-implementation-2026-12-03) 和 [底栏／缩放／引用选择](#sheet-view-session-2026-12-03)。
 
 ## 六个根入口与分类
 
@@ -81,3 +81,16 @@
 - **十字高亮：**对照 `sheets-crosshair-highlight/src/services/crosshair.service.ts` 与 `packages/themes/src/default.ts`，一个根保持不变，场景色板从 8 个常量改为 8 个主题槽 × 2 档透明度，合计 **16 个**；保留 `highlight.background.1` 至 `.16` 的 token，随活跃 `antdv-next` 主题重新解析，选择颜色自动开启，不写工作簿历史。继续使用现有菜单布局，不以每行位置当作新能力。独立 enable/disable 公共 Facade、底栏入口、公式引用选择与窗口间实例状态仍未齐。[色板](../../packages/office-studio/src/features/sheet-crosshair/crosshair-highlight.ts)
 
 新增或补写 [命令/权限/冻结几何草稿](../../packages/office-studio/tests/sheet-gridlines.contract.test.js)、[XLSX 二进制草稿](../../crates/office-parser/src/sheet_dimensions_roundtrip_tests.rs)、[色板草稿](../../packages/office-studio/tests/sheet-crosshair-highlight.contract.test.js) 和 [浏览器 View 草稿](../../tests/browser/sheet-view-toolbar.spec.ts)。只做源码语法与差异静态检查；真实 Excel Save As/重开、两种渲染后端、非零起点下的完整键盘导航/编辑/绘图、缩放与视口每表恢复尚未验收；不声明整个 SHEET-07 / SHEET-20 完成。
+
+
+<a id="sheet-view-session-2026-12-03"></a>
+## 2026-12-03 续批：工作表视图和公式引用选择
+
+| 对照入口 | 已落盘的真实操作 | 持久化与状态 |
+| --- | --- | --- |
+| [底栏宿主](../../../univer/packages/sheets-ui/src/views/sheet-container/SheetContainer.tsx)、[插件 schema][crosshair-schema]、[核心 schema][schema] | `OTHERS` 两个根按十字高亮（order 0）、网格线（order 1）排列；十字高亮是 toggle + 16 色，网格线走同一个 Ribbon 内容命令。嵌入标签不显示两项。使用 Antdv Button / Dropdown / Tooltip，主题 token 随宿主。 | 两个是不同位置的复用挂载，不新增常驻根或新功能；网格线延续 ACL 与内容历史。 |
+| [FUniver 十字高亮](../../../univer/packages/sheets-crosshair-highlight/src/facade/f-univer.ts) 与 [固定命令][crosshair-operations] | 同一 OfficeStudio 在 Ribbon、底栏、子工作台和 `setCrosshairHighlightEnabled/getCrosshairHighlightEnabled` 共用 toggle / enable / disable / set-color；重复 enable/disable 返回 false，保存上一次颜色。向 Facade 发布 `CrosshairHighlightEnabledChanged`（颜色操作同上游不发此事件）。 | 纯实例视图，不写内容撤销、文件或协作；独立 OfficeStudio 实例互不影响。 |
+| [FWorksheet 缩放](../../../univer/packages/sheets-ui/src/facade/f-worksheet.ts)、[缩放控制器](../../../univer/packages/sheets-ui/src/controllers/render-controllers/zoom.render-controller.ts)、[滚轮规则](../../../univer/packages/engine-render/src/basics/zoom.ts) | 八项 Ribbon 档位、底栏减/滑块/重置/加、画布焦点 Ctrl+滚轮使用同一工作表目标与 10–400% 范围。`zoom/getZoom` 可设置非活动表；可见单元格/公式栏会话阻止普通缩放命令。缩放保留当前逻辑滚动位置，切回标签按工作簿/表恢复，显式“查找定位”仍揭示命中。 | 按工作表保存 view ratio、不占内容历史，公开快照 `zoomRatio`、项目快照 `zoom`；原生导出在快照上叠加后交给现有 XLSX `zoomScale` 链。滚动仍是本地视图状态，不写入作者内容。 |
+| [引用选区消费][crosshair-render] | 编辑当前表公式时，在可插入操作数或已有引用的位置可点选、拖选区域和拖选整行/列；预览不移动作者选区、不提交工作簿，鼠标松手将引用写入同一个输入草稿，由原有确认命令一次提交。十字高亮读取引用选区而非普通选区，整行/列只画引用轮廓，不生成十字。轮廓使用与选框相同的冻结区域裁剪与物理像素描边。 | 复用现有公式引用扫描，不新增公式引擎。**跨表拾取、公式对话框的引用选区和 chart sheet 自动适应视口**未齐；这些不是仅需运行验证的项目。 |
+
+本续批的常规 View 根仍为 **6**，运行时/窄屏未重新盘点。新增 [公开操作、快照、滚轮和公式 slot 草稿](../../packages/office-studio/tests/sheet-view-operations.contract.test.js)，补 [双后端共用场景草稿](../../packages/office-studio/tests/sheet-crosshair-highlight.contract.test.js) 及 [底栏、逐表缩放、公式引用浏览器草稿](../../tests/browser/sheet-view-toolbar.spec.ts)。.xlsx 的真实 Excel 重开、跨后端实测、输入法、权限及缩放边界均未验收；草稿未运行。
