@@ -2,7 +2,7 @@
   "extends": "../../tsconfig.app.json",
   "compilerOptions": {
     "rootDir": "./src",
-    "noEmit": false,
+    "noEmit": true,
     "allowImportingTsExtensions": true,
     "paths": {
       "@office-studio/office-studio": ["./src/index.ts"]

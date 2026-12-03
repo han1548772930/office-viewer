@@ -52,8 +52,8 @@ export function useSheetShapeHandles(context: Context) {
       for (const control of positioned.value) {
         const { x, y } = control.point, color = control.handle.kind === 'adjust' ? context.adjustmentColor() : control.bound ? context.connectedColor() : context.color(), clip = control.pane.clip
         if (control.handle.kind === 'adjust') result.push({ kind: 'polygon', points: [{ x, y: y - 5 }, { x: x + 5, y }, { x, y: y + 5 }, { x: x - 5, y }], fill: color, clip })
-        else result.push({ kind: 'rect', x: x - 4, y: y - 4, width: 8, height: 8, fill: control.bound ? color : context.background(), stroke: color, strokeWidth: 1.5, clip })
-        if (focused.value === shapeEditHandleId(control.handle)) result.push({ kind: 'rect', x: x - 7, y: y - 7, width: 14, height: 14, fill: 'transparent', stroke: context.color(), strokeWidth: 1, clip })
+        else result.push({ kind: 'rect', x: x - 4, y: y - 4, width: 8, height: 8, fill: control.bound ? color : context.background(), stroke: color, strokeWidth: 1.5, pixelSnap: true, clip })
+        if (focused.value === shapeEditHandleId(control.handle)) result.push({ kind: 'rect', x: x - 7, y: y - 7, width: 14, height: 14, fill: 'transparent', stroke: context.color(), strokeWidth: 1, pixelSnap: true, clip })
       }
       const state = gesture.value
       if (state?.handle.kind === 'endpoint') {
@@ -61,7 +61,7 @@ export function useSheetShapeHandles(context: Context) {
         siteWarning.value = search.unresolved.length ? `${search.unresolved.length}个对象的连接点无法解析：${search.unresolved.map(value => value.shapeId).join('、')}` : ''
         for (const pane of panes) for (const site of sites) {
           const x = grid.headerWidth + site.point.x * view.zoom - (pane.frozenX ? 0 : view.scrollLeft), y = grid.headerHeight + site.point.y * view.zoom - (pane.frozenY ? 0 : view.scrollTop)
-          if (inside({ x, y }, pane.clip)) result.push({ kind: 'rect', x: x - 3, y: y - 3, width: 6, height: 6, fill: context.background(), stroke: context.connectedColor(), strokeWidth: 1, clip: pane.clip })
+          if (inside({ x, y }, pane.clip)) result.push({ kind: 'rect', x: x - 3, y: y - 3, width: 6, height: 6, fill: context.background(), stroke: context.connectedColor(), strokeWidth: 1, pixelSnap: true, clip: pane.clip })
         }
       }
       return result

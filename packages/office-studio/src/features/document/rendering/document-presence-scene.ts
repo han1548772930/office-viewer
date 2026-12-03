@@ -1,6 +1,7 @@
 import type { DocumentModel } from '../../../domain/model'
 import type { DrawCommand, RenderRect } from '../../../rendering/contracts'
 import { intersectRect } from '../../../rendering/geometry'
+import { editorCaretCommand } from '../../../rendering/editor-outline.ts'
 import { appendOfficePresenceLabel, officePresenceColor } from '../../collaboration/office-presence-style'
 import type { OfficePresenceMember } from '../../collaboration/office-presence-value'
 import { caretRect, documentStoryCaretRect } from '../layout/document-layout'
@@ -32,7 +33,7 @@ export function appendDocumentPresence(commands: DrawCommand[], model: DocumentM
     const paintCaret = (caret: RenderRect | undefined, clip: RenderRect) => {
       if (!caret || !context.visible(caret)) return
       const projected = context.rect(caret)
-      commands.push({ kind: 'rect', ...projected, width: 2, fill: color, clip })
+      commands.push(editorCaretCommand(projected, 2, color, clip))
       appendOfficePresenceLabel(commands, member.displayName, color, projected, clip)
     }
     const paintRange = (line: LayoutStoryLine, start: number, end: number, clip: RenderRect) => {

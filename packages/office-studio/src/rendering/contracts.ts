@@ -11,7 +11,7 @@ export interface DrawingCommandOwner {
   matrix?: DrawingAffineMatrix
   /** Applied in local coordinates before matrix. Useful for a rotated or sheared control's content. */
   localClip?: RenderRect
-  /** Axis-aligned editor grid strokes use complete backing-store pixels. */
+  /** Opt-in for untransformed axis-aligned strokes: uniform backing-pixel thickness and pane clipping. */
   pixelSnap?: boolean
 }
 export interface RectCommand extends RenderRect, DrawingCommandOwner { kind: 'rect'; fill: string; stroke?: string; strokeWidth?: number; clip?: RenderRect }

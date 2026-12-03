@@ -103,3 +103,8 @@ Docs 已接三项 Writer 页流修复，继续负责正式样本和 COM/PDF 复�
 atLeast 空续片使用完整上下边框补偿，exact 继续半边框；作者首片与真实内容保持。无作者 header/footer 继续最小合法原生行，恢复 standard footer 的诊断方案已撤回。对应 [table/story 合同](../../test-results/docs-unified-2026-12-03/docs-native-story-table-extents-seventh.log) 5 / 5 已通过。第八 / 九组两类 note × 四纸高 × 一 / 两个 break，各组 Word 与 PDF 作者落页 16 / 16、exit 0；仍为 diagnosticOnly，不更新正式 15 样本状态。新正式 Writer / Parser WASM 尚未重建，需同 SHA 重生成、生产浏览器、Word / PDF 全页及 expectedNoteTextPages、Word 保存文件 Parser 重开后再提升对应验收状态。
 
 多栏正文尾注已按固定上游单栏全宽契约补 [native continuous section 投影](../../crates/office-writer/src/docx_watermark_endnote_sections.rs)，依据同一 section geometry 的真实引用 / suppressed destination，不改正确的 Canvas 尾注布局。全宽 native section 与已有 table / bookmark / blank 投影使用完整 body inverse；普通无水印 Source 不发布空 documentWatermark。TS / Rust 名义尾注表格宽度和共享十一案例已同步，前端两文件最新 [52 / 52](../../test-results/docs-unified-2026-12-03/docs-note-break-columns-contract-third.json)，此前红报告保留。标准 noEndnote late suffix 和完整 settings inverse 的 Writer / Parser 最新合同为 7 / 7、7 / 7，Parser suppression / columns 4 / 4，geometry 8 / 8；旧 Parser 缺诊断失败已回归。Writer 第四轮已实际刷新三栏首段两行和原作者 suppression true / false inverse，7 / 7、exit 0。第十四组旧诊断未保留正文多栏，撤销分栏保真解释；第十八至二十一组失败保留。第二十二组新 18 样本 COM 全通过，PDF 17 / 18，两 / 三栏正文后的尾注整句单行全宽检查通过；唯一剩余是 200px / 两栏 / 双 break 作者裁切。第二十三组 mode14 对照也 17 / 18，且会损失现代 / Pro 能力，明确不用于生产。第二十四组八个 mode15 结构性诊断已生成，COM / PDF 未运行。正式新 WASM、Office / 保存重开、IME、全主题 / 权限 / 双后端与大样本继续推进，不能以诊断代替全部 23 组。
+
+## 2026-12-03 续批：Canvas 线条与短页尾注（未重验）
+
+- [Canvas 线条](SHEET-02-selection-editing.md#canvas-strokes-2026-12-03)：共享像素裁切与 Docs 屏幕光标、对象、拖动导线、IME、传统表格线一起接入；旋转轮廓、现代/打印的作者线仍保留矢量形状。两个后端和实际显示缩放尚未重验。
+- [短页尾注](DOC-12-footnotes-endnotes.md)：只对有原生/布局凭据的空分页投影改变 Writer，原 Word 版式/PDF 结果不能代替修复后 18 例重跑；Word 保存后生产 Parser 恢复仍待独立验证。

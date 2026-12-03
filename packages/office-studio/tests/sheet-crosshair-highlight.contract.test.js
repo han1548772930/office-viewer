@@ -3,7 +3,7 @@ import { test } from 'vitest'
 import { createSheetRibbon } from '../src/components/spreadsheet/sheet-ribbon.ts'
 import { ribbonInvocation } from '../src/platform/ribbon/ribbon-schema.ts'
 import { createRibbonMenuModel, ribbonMenuInvocation } from '../src/platform/ribbon/ribbon-command-menu.ts'
-import { crosshairHighlightRanges } from '../src/features/sheet-crosshair/crosshair-highlight.ts'
+import { crosshairHighlightRanges, sheetCrosshairPalette } from '../src/features/sheet-crosshair/crosshair-highlight.ts'
 import { SpreadsheetGeometry } from '../src/rendering/spreadsheet/layout.ts'
 import { createSpreadsheetScene } from '../src/rendering/spreadsheet/scene.ts'
 
@@ -49,26 +49,31 @@ test('crosshair is painted as a view overlay while the selection outline remains
   const rect = geometry.cellRect(1, 1, viewport)
   const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
   assert.ok(highlights.length > 0)
-  assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === '#246bfd'))
+  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#246bfd'))
   assert.ok(highlights.every(command => center.x < command.x || center.x >= command.x + command.width
     || center.y < command.y || center.y >= command.y + command.height))
 })
 
 test('crosshair Ribbon and color menu dispatch operations and reflect the current view state', () => {
-  const color = 'rgba(141, 99, 201, 0.16)'
+  const token = 'highlight.background.9'
+  const palette = sheetCrosshairPalette({ purple: '#123456' })
+  assert.equal(palette.length, 16)
+  assert.equal(palette[0].color, 'rgba(18, 52, 86, 0.3)')
+  assert.equal(palette[8].color, 'rgba(18, 52, 86, 0.15)')
   const view = createSheetRibbon({
     canUndo: false, canRedo: false, hasSheet: true, canMerge: false, canUnmerge: false,
     canDeleteRow: true, canDeleteColumn: true, chartAvailable: true, dataValidationAvailable: true,
     canSort: true, fontFamily: 'Aptos', fontSize: 11, numberFormat: 'general',
-    gridlines: true, frozen: false, zoom: 100, fullscreen: false, crosshairEnabled: true, crosshairColor: color,
+    gridlines: true, frozen: false, zoom: 100, fullscreen: false, crosshairEnabled: true, crosshairToken: token, crosshairPalette: palette,
   }).find(tab => tab.id === 'view')
   const item = view.groups[0].items.find(item => item.id === 'sheet.operation.toggle-crosshair-highlight')
   assert.equal(item.activated, true)
   assert.deepEqual(ribbonInvocation(item), { commandId: 'sheet.operation.toggle-crosshair-highlight', params: undefined })
   const menu = createRibbonMenuModel(item.children)
-  assert.deepEqual(menu.selectedKeys, ['sheet.operation.crosshair-color.purple'])
-  assert.deepEqual(ribbonMenuInvocation(menu, 'sheet.operation.crosshair-color.purple'), {
-    commandId: 'sheet.operation.set-crosshair-highlight-color', params: color,
+  assert.equal(item.children.length, 16)
+  assert.deepEqual(menu.selectedKeys, [`sheet.operation.crosshair-color.${token}`])
+  assert.deepEqual(ribbonMenuInvocation(menu, `sheet.operation.crosshair-color.${token}`), {
+    commandId: 'sheet.operation.set-crosshair-highlight-color', params: { value: token },
   })
 })
 

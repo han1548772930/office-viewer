@@ -451,3 +451,11 @@ setter 默认捕获当前 revision/history generation；getter 先检查查看�
 #### 物理单元格中的复合绘图
 
 读取富文本或父结构控件时，按实际块与运行核对 Word 对象。独立图片、行内图片、已水合形状与图表各自使用对应作者。有完整成员在同一控件地址的原生 Word 组只计一个物理对象，缺少成员继续保留精确来源。转存仍由真实 `w:tc` 外壳包裹文字和 WPG。合并续格只有对象时保留对应运行和输入位置，形状编辑使用同一内容权限与控件锁。新增一个模型及命令草稿和一个真实 DOCX 写出重开草稿，覆盖组合成员、锁定拒绝与原生组。标量图片控件仍沿独立图片块的替换流程，跨控件的原生绘图组合和通用 DrawingML 未知对象的独立编辑待补，运行及 Word 客户端验收继续后置。[导入归一化](../../packages/office-studio/src/parser/documentContentControls.ts) · [编辑草稿](../../packages/office-studio/tests/document-native-content-controls.contract.test.js) · [原生文件草稿](../../crates/office-parser/src/document_shapes_roundtrip_tests.rs)
+
+### 2026-12-03 内容控件屏幕描边
+
+状态：**未验收**。固定 v1.6.0 的 S1 `ISdtRangeProperties` 公开 `appearance` / `color`，S3 `fn` / `doc.command.set-selected-sdt-appearance` 提供 `boundingBox`、`tags`、`hidden`。S3 `SdtHighlightRenderController` 的 `_update` 在编辑场景优先高亮当前选中控件，其次是悬停项；`_createTags` 画起止标记，`hidden` 清除高亮。这证明外观是屏幕提示，不是文档内容线；未据此推断 Univer 的像素对齐算法。本地仍绘制可见控件的常驻边线、按片段画边界框，并强调活动控件；触发时机和框形与 S3 不同，本轮未改。
+
+[内容控件场景](../../packages/office-studio/src/features/document/rendering/content-control-scene.ts) 给矩形边框和起止括边启用既有 `pixelSnap`，由 Canvas2D / WebGPU 统一处理 backing 像素，不提前舍入 CSS 坐标；保持活动态、作者颜色、真实首尾片段、裁剪和命中几何。入口仅在 [DocumentCanvasViewport](../../packages/office-studio/src/components/document/DocumentCanvasViewport.vue) 追加；[打印场景](../../packages/office-studio/src/features/document/printing/document-print-scene.ts) 不调用它。正文制表线、脚尾注分隔线、分栏线、容器边线和作者斜线不属于此提示，未修改。
+
+[契约草稿](../../packages/office-studio/tests/content-control-geometry.contract.test.js) 覆盖 125% 缩放、分数滚动、部分裁剪、跨三行的真实首尾标记、作者色及活动态/非活动态矩形，保留隐藏控件无描边但可命中的检查。只做静态检查；实际 DPR 下两种渲染后端、操作触发时机和打印仍待统一验收。

@@ -13,6 +13,15 @@
 - [SHEET-22 / SHEET-24：P15 绘图区选择、拖动、大小与独立恢复](#sheet-22-plot-area-direct-editing)
 - [SHEET-22 / SHEET-24：Relation 与 WordCloud 资源闭环补充](#sheet-22-relation-word-cloud-resources)
 
+<a id="chart-drag-release-2026-12-03"></a>
+
+## 2026-12-03：图表松手与权威视图交接
+
+此前 `pointerup` 结束捕捉的同时删除 Canvas 临时位置；`sheet.command.update-chart` 或透视图对应配置命令尚在提交和发布视图，可能先按旧位置画一帧，再跳到新位置。固定版 `packages/drawing-ui/src/controllers/drawing-update.controller.ts::transformer.changeEnd$` 将已交互变换送入作者更新；本地同样保持松手前最终变换到宿主交接结束，保留项目的异步命令和权限模型。
+
+[ChartOverlay](../../packages/office-studio/src/components/ChartOverlay.vue) 松手立即释放 pointer capture，最终位置或尺寸的 Canvas 预览和命中框持续到 [ExcelWorkbench](../../packages/office-studio/src/components/ExcelWorkbench.vue) 完成命令并发布最新视图。期间阻止第二次对象拖动；旧宿主、活动表切换、只读或卸载撤销旧展示；未提交的拖动沿用捕捉丢失/Escape 取消逻辑。被拒绝的更新退回当前权威视图，不创建拖动历史。闭合轴对齐的标题、绘图区和元素控制边框使用设备像素投影，旋转/剪切仍是原线段；公开 `chartDrawingOutlineCommands` 的返回形状不变。
+
+[真实快拖草稿](../../tests/browser/chart-fast-drag.spec.ts) 新增挂起发布的成功和拒绝各一条：检查松手后逐帧位置、捕捉、模型 revision 和历史。草稿未运行；此前 3 条快拖通过不验证这两条松手时序。
 <a id="sheet-22-chart-edit-panel-routing"></a>
 
 <a id="sheet-22-chart-edit-panel-routing--sheet-22图表编辑面板-route-与真实表单定位"></a>

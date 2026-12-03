@@ -272,3 +272,58 @@ fn hidden_records_outside_declared_axis_counts_are_refused_and_invalid_private_r
             warning.as_str().is_some_and(|text| text.contains("hidden indices") && text.contains("limit"))));
     }
 }
+
+#[test]
+fn xlsx_gridline_view_colors_are_native_and_do_not_overwrite_an_indexed_tab_color() {
+    let source = json!({ "kind": "workbook", "sheets": [
+        { "id": "data", "name": "Data", "gridlinesColor": "#123abc", "showGridlines": false,
+            "metadata": { "nativeTabColor": { "indexed": "63" } } },
+        { "id": "peer", "name": "Peer", "gridlinesColor": "rgb(18, 58, 188)" },
+        { "id": "default", "name": "Default" },
+    ] });
+    let (bytes, warnings) = office_writer::export_xlsx_bytes(&source.to_string())
+        .expect("gridline colors should export in the native sheet view");
+    assert!(warnings.is_empty(), "unexpected gridline export warning: {warnings:?}");
+    let xml = part(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(xml.contains("defaultGridColor=\"0\" colorId=\"62\""), "{xml}");
+    assert!(xml.contains("showGridLines=\"0\""), "{xml}");
+    let peer = part(&bytes, "xl/worksheets/sheet2.xml");
+    assert!(peer.contains("defaultGridColor=\"0\" colorId=\"62\""), "{peer}");
+    let default = part(&bytes, "xl/worksheets/sheet3.xml");
+    assert!(!default.contains("defaultGridColor"), "default must not allocate a color");
+    let reopened = parsed(&bytes);
+    let sheets = &reopened["payload"]["data"]["sheets"];
+    assert_eq!(sheets[0]["gridlinesColor"], "#123ABC");
+    assert_eq!(sheets[0]["gridlines"], false);
+    assert_eq!(sheets[0]["tabColor"], "#333333");
+    assert_eq!(sheets[1]["gridlinesColor"], "#123ABC");
+    assert_eq!(sheets[1]["gridlines"], true);
+    assert!(sheets[2].get("gridlinesColor").is_none(), "default is not authored");
+
+    let edited = rewrite(&bytes, |name, xml| match name {
+        "xl/styles.xml" => (name.into(), xml.replace("FF123ABC", "FFABCDEF")),
+        "xl/worksheets/sheet1.xml" => (name.into(), xml.replace("defaultGridColor=\"0\"", "defaultGridColor=\"1\"")),
+        _ => (name.into(), xml),
+    });
+    let reopened = parsed(&edited);
+    let sheets = &reopened["payload"]["data"]["sheets"];
+    assert!(sheets[0].get("gridlinesColor").is_none(), "Office may reset one view");
+    assert_eq!(sheets[1]["gridlinesColor"], "#ABCDEF");
+    assert_eq!(sheets[0]["tabColor"], "#333333");
+}
+
+#[test]
+fn xlsx_nonzero_frozen_panes_record_view_origin_and_first_scrollable_cell_separately() {
+    let source = json!({
+        "id": "frozen", "name": "Frozen", "frozenRows": 2, "frozenCols": 3,
+        "frozenFirstRow": 4, "frozenFirstColumn": 1,
+    });
+    let bytes = export(source);
+    let xml = part(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(xml.contains("workbookViewId=\"0\" topLeftCell=\"B5\""), "{xml}");
+    assert!(xml.contains("xSplit=\"3\" ySplit=\"2\" topLeftCell=\"E7\""), "{xml}");
+    let reopened = parsed(&bytes);
+    assert_eq!(reopened["payload"]["data"]["sheets"][0]["freezePanes"], json!({
+        "rows": 2, "columns": 3, "firstRow": 4, "firstColumn": 1,
+    }));
+}

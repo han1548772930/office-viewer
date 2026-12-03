@@ -1,3 +1,4 @@
+import { sheetCrosshairPalette, type SheetCrosshairSwatch } from '../../features/sheet-crosshair/crosshair-highlight.ts'
 import { h, type Component } from 'vue'
 import {
   AArrowDown, AArrowUp, AlignCenter, AlignLeft, AlignRight, AlignVerticalJustifyCenter,
@@ -132,6 +133,7 @@ export interface SheetRibbonState {
   rotationVertical?: boolean
   shrinkToFit?: boolean
   gridlines: boolean
+  canEditView?: boolean
   frozen: boolean
   zoom: number
   fullscreen: boolean
@@ -141,7 +143,8 @@ export interface SheetRibbonState {
   outlineContext?: SheetOutlineCommandContext
   outlineSettingsAvailable?: boolean
   crosshairEnabled?: boolean
-  crosshairColor?: string
+  crosshairToken?: string
+  crosshairPalette?: readonly SheetCrosshairSwatch[]
   slicerControl?: SlicerRibbonControlState
   shapeControl?: SheetShapeRibbonState
 }
@@ -515,8 +518,10 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
     {
       id: 'view', title: '视图', order: 40, groups: [
         { id: 'display', title: '显示', order: 0, items: [
-          { ...button('sheet.command.freeze-selection', '冻结窗格', { icon: Pin, showLabel: true, activated: state.frozen, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }), type: 'split', children: [
+          { ...button('sheet.command.freeze-selection', '冻结窗格', { icon: Pin, showLabel: true, activated: state.frozen, disabled: state.canEditView === false, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }), type: 'split', children: [
             button('sheet.menu.freeze.selection', '冻结到当前单元格', { commandId: 'sheet.command.freeze-selection', icon: Pin }),
+            button('sheet.command.set-row-frozen', '冻结至当前行', { icon: Pin }),
+            button('sheet.command.set-col-frozen', '冻结至当前列', { icon: Pin }),
             button('sheet.command.freeze-first-row', '冻结首行', { icon: Pin }),
             button('sheet.command.freeze-first-column', '冻结首列', { icon: Pin }),
             button('sheet.command.unfreeze', '取消冻结', { icon: PinOff, disabled: !state.frozen }),
@@ -534,18 +539,13 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
               button(SHEET_INSTANCE_WATERMARK_COMMANDS.reset, '使用工作簿水印', { icon: RotateCcw, hidden: !state.instanceWatermarkOverride, disabled: state.instanceWatermarkResettable === false }),
             ] },
           { ...button('sheet.operation.toggle-crosshair-highlight', '十字高亮', { icon: Crosshair, activated: state.crosshairEnabled, gridLayout: { row: 2, column: 3 } }), type: 'split', children: [
-            ...[
-              ['blue', '蓝色', 'rgba(91, 141, 239, 0.18)'], ['teal', '青色', 'rgba(36, 166, 153, 0.18)'],
-              ['green', '绿色', 'rgba(65, 160, 96, 0.18)'], ['yellow', '黄色', 'rgba(235, 190, 58, 0.2)'],
-              ['orange', '橙色', 'rgba(235, 128, 55, 0.18)'], ['red', '红色', 'rgba(220, 75, 75, 0.16)'],
-              ['purple', '紫色', 'rgba(141, 99, 201, 0.16)'], ['gray', '灰色', 'rgba(105, 119, 140, 0.16)'],
-            ].map(([color, title, value]) => button(`sheet.operation.crosshair-color.${color}`, title!, {
-              commandId: 'sheet.operation.set-crosshair-highlight-color', params: value, swatch: value, activated: state.crosshairColor === value,
+            ...(state.crosshairPalette ?? sheetCrosshairPalette()).map(({ token, label, color }) => button(`sheet.operation.crosshair-color.${token}`, label, {
+              commandId: 'sheet.operation.set-crosshair-highlight-color', params: { value: token }, swatch: color, activated: state.crosshairToken === token,
             })),
           ] },
         ] },
         { id: 'visibility', title: '可见性', order: 10, items: [
-          button('sheet.command.toggle-gridlines', '网格线', { icon: Grid2X2, showLabel: true, activated: state.gridlines, gridLayout: { row: 1, column: 1, showLabel: true } }),
+          button('sheet.command.toggle-gridlines', '网格线', { icon: Grid2X2, showLabel: true, activated: state.gridlines, disabled: state.canEditView === false, gridLayout: { row: 1, column: 1, showLabel: true } }),
           button('sheet.operation.toggle-fullscreen', state.fullscreen ? '退出全屏' : '全屏', { icon: state.fullscreen ? Minimize : Expand, showLabel: true, activated: state.fullscreen, gridLayout: { row: 2, column: 1, showLabel: true } }),
         ] },
       ],

@@ -130,8 +130,7 @@ pub(super) fn merge_theme(workbook: &super::WorkbookInput, conditional_theme: Op
     Ok(selected.map(|(_, xml)| xml))
 }
 
-/// Append the authored indexed palette to generated styles, without building a tree of the full styles part.
-pub(super) fn apply_indexed_colors(workbook: &super::WorkbookInput, mut styles_xml: String) -> Result<String, ExportError> {
+pub(super) fn selected_indexed_colors(workbook: &super::WorkbookInput) -> Result<Option<Vec<String>>, ExportError> {
     let mut selected = super::table_theme::selected_palette(workbook)?;
     all_specs(workbook, |spec| {
         if spec.sparkline_type == "pie" { return Ok(()); }
@@ -149,7 +148,7 @@ pub(super) fn apply_indexed_colors(workbook: &super::WorkbookInput, mut styles_x
         Ok(())
     })?;
     super::table_theme::assert_palette(workbook, selected.as_deref())?;
-    let Some(palette) = selected else { return Ok(styles_xml); };
+    let Some(palette) = selected else { return Ok(None); };
     // Mixing a copied default-palette source with a different custom palette must never change its colors silently.
     all_specs(workbook, |spec| {
         if spec.sparkline_type == "pie" { return Ok(()); }
@@ -162,6 +161,12 @@ pub(super) fn apply_indexed_colors(workbook: &super::WorkbookInput, mut styles_x
         }
         Ok(())
     })?;
+    Ok(Some(palette))
+}
+
+/// Append the indexed palette without building a tree of the full styles part.
+pub(super) fn append_indexed_colors(mut styles_xml: String, palette: Option<Vec<String>>) -> Result<String, ExportError> {
+    let Some(palette) = palette else { return Ok(styles_xml); };
     let mut colors = Element::new(source_xml::MAIN_NAMESPACE, "colors");
     let mut indexed = Element::new(source_xml::MAIN_NAMESPACE, "indexedColors");
     for value in palette {
@@ -171,6 +176,11 @@ pub(super) fn apply_indexed_colors(workbook: &super::WorkbookInput, mut styles_x
     let position = styles_xml.rfind("</styleSheet>").ok_or_else(|| invalid("SPARKLINE_PALETTE_INVALID: generated styles closing tag is unavailable"))?;
     if styles_xml.contains("<colors") { return Err(invalid("SPARKLINE_PALETTE_CONFLICT: generated styles already contain a color palette")); }
     styles_xml.insert_str(position, &colors.render()); Ok(styles_xml)
+}
+
+#[cfg(test)]
+fn apply_indexed_colors(workbook: &super::WorkbookInput, styles: String) -> Result<String, ExportError> {
+    append_indexed_colors(styles, selected_indexed_colors(workbook)?)
 }
 
 #[cfg(test)]

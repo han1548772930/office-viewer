@@ -1,6 +1,7 @@
 import { computed, onActivated, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
 import type { SheetDrawingAffineGeometry, SheetDrawingAlignType, SheetDrawingLeafRef, SheetDrawingMoveDirection, SheetDrawingRef } from '../../domain/sheet-drawings.ts'
 import type { DrawCommand } from '../../rendering/contracts.ts'
+import { editorOutlineCommands } from '../../rendering/editor-outline.ts'
 import type { GridViewport, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout.ts'
 import { drawingDescendants, drawingGraph, drawingGroupFrame, drawingRefKey, planDrawingGroup, planDrawingSelectionTransform, planDrawingUngroup,
   SHEET_DRAWING_GROUP_COMMAND_IDS, sheetDrawingMoveDirectionForKey, type SheetDrawingScene, type SheetDrawingTransaction } from '../../features/drawing-groups/index.ts'
@@ -95,16 +96,13 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
     return !!scene && editable.value && planDrawingUngroup(scene, { selection: selection.value }).status === 'ready'
   })
   const commands = computed<DrawCommand[]>(() => layouts.value.flatMap(layout => {
-    const result: DrawCommand[] = [], corners = [layout.handles.nw, layout.handles.ne, layout.handles.se, layout.handles.sw]
-    for (let index = 0; index < corners.length; index++) {
-      const first = corners[index]!, last = corners[(index + 1) % corners.length]!
-      result.push({ kind: 'line', x1: first.x, y1: first.y, x2: last.x, y2: last.y, color: context.color(), width: 1, clip: layout.clip })
-    }
+    const corners = [layout.handles.nw, layout.handles.ne, layout.handles.se, layout.handles.sw]
+    const result: DrawCommand[] = editorOutlineCommands(corners, context.color(), 1, layout.clip)
     if (!transformable.value) return result
     result.push({ kind: 'line', x1: layout.handles.n.x, y1: layout.handles.n.y, x2: layout.handles.rotate.x, y2: layout.handles.rotate.y,
-      color: context.color(), width: 1, clip: layout.clip })
+      color: context.color(), width: 1, pixelSnap: true, clip: layout.clip })
     for (const [handle, point] of Object.entries(layout.handles)) if (allowedHandle(handle as SheetDrawingHandle)) result.push({ kind: 'rect', x: point.x - 3, y: point.y - 3, width: 6, height: 6,
-      fill: context.background(), stroke: context.color(), strokeWidth: 1, clip: layout.clip })
+      fill: context.background(), stroke: context.color(), strokeWidth: 1, pixelSnap: true, clip: layout.clip })
     return result
   }))
   const previewGeometry = computed(() => new Map((gesture.value?.transaction?.geometryChanges ?? []).map(change => [drawingRefKey(change.ref), change.after])))

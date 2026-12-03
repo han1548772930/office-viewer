@@ -1,4 +1,25 @@
 import type { GridRange } from '../../rendering/spreadsheet/layout'
+import { parseColor } from '../../rendering/geometry.ts'
+
+// Fixed v1.6.0 default theme orders two intensities of the same eight slots.
+// Resolve swatches from the active workbench's Antdv theme, not sheet content.
+const CROSSHAIR_SWATCHES = [
+  ['purple', '紫色', '#8d63c9'], ['colorError', '红色', '#dc4b4b'],
+  ['colorWarning', '橙色', '#eb8037'], ['colorSuccess', '绿色', '#41a060'],
+  ['colorInfo', '蓝色', '#5b8def'], ['colorPrimary', '主题色', '#1890ff'],
+  ['magenta', '粉色', '#e55c9c'], ['colorTextSecondary', '灰色', '#69778c'],
+] as const
+export const DEFAULT_CROSSHAIR_COLOR_TOKEN = 'highlight.background.1'
+export interface SheetCrosshairSwatch { token: string; label: string; color: string }
+
+type CrosshairTheme = Partial<Record<(typeof CROSSHAIR_SWATCHES)[number][0], string>>
+export function sheetCrosshairPalette(theme: CrosshairTheme = {}): SheetCrosshairSwatch[] {
+  return [0.3, 0.15].flatMap((alpha, intensity) => CROSSHAIR_SWATCHES.map(([themeKey, label, fallback], index) => {
+    const [red, green, blue] = parseColor(theme[themeKey] ?? fallback).map(channel => Math.round(channel * 255))
+    return { token: `highlight.background.${index + 1 + intensity * CROSSHAIR_SWATCHES.length}`,
+      label: intensity ? `浅${label}` : label, color: `rgba(${red}, ${green}, ${blue}, ${alpha})` }
+  }))
+}
 
 function intersect(left: GridRange, right: GridRange): GridRange | undefined {
   const range = {

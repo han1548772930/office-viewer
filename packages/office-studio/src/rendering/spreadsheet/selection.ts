@@ -1,10 +1,48 @@
 import type { GridRange, GridViewport, SpreadsheetGeometry } from './layout.ts'
-import type { LineCommand, RenderRect } from '../contracts.ts'
+import type { LineCommand, RectCommand, RenderRect } from '../contracts.ts'
 import { resolveSheetFillTarget, sheetFillPointerTarget } from '../../features/sheet-workbench/sheet-fill-target.ts'
 
 export const SHEET_SELECTION_STROKE_WIDTH = 1
 export const SHEET_SELECTION_HANDLE_SIZE = 6
 const SHEET_SELECTION_HANDLE_HIT_SIZE = 14
+
+type SheetRangePane = ReturnType<SpreadsheetGeometry['panes']>[number]
+
+/** Project the entire range in this pane's coordinate system. The endpoint
+ * from a scrolled pane can otherwise appear in the middle of a frozen pane. */
+function sheetRangePaneOutline(geometry: SpreadsheetGeometry, range: GridRange, viewport: GridViewport, pane: SheetRangePane) {
+  const { clip } = pane
+  if (clip.width <= 0 || clip.height <= 0
+    || !pane.rows.some(row => row >= range.startRow && row <= range.endRow)
+    || !pane.columns.some(column => column >= range.startColumn && column <= range.endColumn)) return
+  const frozenRow = pane.rows[0]! < geometry.frozenRows, frozenColumn = pane.columns[0]! < geometry.frozenColumns
+  const inset = SHEET_SELECTION_STROKE_WIDTH / 2
+  const originX = geometry.headerWidth - geometry.sheetOriginX * viewport.zoom - (frozenColumn ? 0 : viewport.scrollLeft) + inset
+  const originY = geometry.headerHeight - geometry.sheetOriginY * viewport.zoom - (frozenRow ? 0 : viewport.scrollTop) + inset
+  const left = originX + geometry.columns.offset(range.startColumn) * viewport.zoom
+  const right = originX + geometry.columns.offset(range.endColumn + 1) * viewport.zoom
+  const top = originY + geometry.rows.offset(range.startRow) * viewport.zoom
+  const bottom = originY + geometry.rows.offset(range.endRow + 1) * viewport.zoom
+  return { left, top, right, bottom,
+    ownsLeft: range.startColumn >= geometry.frozenFirstColumn && (range.startColumn < geometry.frozenColumns) === frozenColumn,
+    ownsRight: (range.endColumn < geometry.frozenColumns) === frozenColumn,
+    ownsTop: range.startRow >= geometry.frozenFirstRow && (range.startRow < geometry.frozenRows) === frozenRow,
+    ownsBottom: (range.endRow < geometry.frozenRows) === frozenRow }
+}
+
+export function sheetSelectionOutlineCommand(geometry: SpreadsheetGeometry, range: GridRange, viewport: GridViewport,
+  pane: SheetRangePane, color: string): RectCommand | undefined {
+  const outline = sheetRangePaneOutline(geometry, range, viewport, pane)
+  if (!outline) return
+  const clip = pane.clip, strokeWidth = SHEET_SELECTION_STROKE_WIDTH
+  // Unowned edges are beyond the clip, even if a hidden/tiny next cell would
+  // put a centered stroke across the seam. A single rect also closes corners.
+  const x = outline.ownsLeft ? outline.left : Math.min(outline.left, clip.x - strokeWidth)
+  const y = outline.ownsTop ? outline.top : Math.min(outline.top, clip.y - strokeWidth)
+  const right = outline.ownsRight ? outline.right : Math.max(outline.right, clip.x + clip.width + strokeWidth)
+  const bottom = outline.ownsBottom ? outline.bottom : Math.max(outline.bottom, clip.y + clip.height + strokeWidth)
+  return { kind: 'rect', x, y, width: right - x, height: bottom - y, fill: 'transparent', stroke: color, strokeWidth, pixelSnap: true, clip }
+}
 
 /** Source outlines use the same visible panes as selection and emit only visible dash segments, even for whole-sheet ranges. */
 export function sheetRangeDashedOutlineCommands(
@@ -27,26 +65,18 @@ export function sheetRangeDashedOutlineCommands(
       const from = Math.max(low, offset), to = Math.min(limit, offset + dash)
       if (to <= from) continue
       commands.push(horizontal
-        ? { kind: 'line', x1: from, y1: fixed, x2: to, y2: fixed, color, width, clip }
-        : { kind: 'line', x1: fixed, y1: from, x2: fixed, y2: to, color, width, clip })
+        ? { kind: 'line', x1: from, y1: fixed, x2: to, y2: fixed, color, width, pixelSnap: true, clip }
+        : { kind: 'line', x1: fixed, y1: from, x2: fixed, y2: to, color, width, pixelSnap: true, clip })
     }
   }
   for (const pane of geometry.panes(viewport)) {
-    if (pane.clip.width <= 0 || pane.clip.height <= 0 || !pane.rows.length || !pane.columns.length) continue
-    if (!pane.rows.some(row => row >= range.startRow && row <= range.endRow)
-      || !pane.columns.some(column => column >= range.startColumn && column <= range.endColumn)) continue
-    const frozenRowPane = pane.rows[0]! < geometry.frozenRows
-    const frozenColumnPane = pane.columns[0]! < geometry.frozenColumns
-    const originX = geometry.headerWidth - (frozenColumnPane ? 0 : viewport.scrollLeft)
-    const originY = geometry.headerHeight - (frozenRowPane ? 0 : viewport.scrollTop)
-    const left = originX + geometry.columns.offset(range.startColumn) * viewport.zoom + inset
-    const right = originX + geometry.columns.offset(range.endColumn + 1) * viewport.zoom + inset
-    const top = originY + geometry.rows.offset(range.startRow) * viewport.zoom + inset
-    const bottom = originY + geometry.rows.offset(range.endRow + 1) * viewport.zoom + inset
-    if ((range.startRow < geometry.frozenRows) === frozenRowPane) addEdge(left, right, top, true, pane.clip)
-    if ((range.endRow < geometry.frozenRows) === frozenRowPane) addEdge(left, right, bottom, true, pane.clip)
-    if ((range.startColumn < geometry.frozenColumns) === frozenColumnPane) addEdge(top, bottom, left, false, pane.clip)
-    if ((range.endColumn < geometry.frozenColumns) === frozenColumnPane) addEdge(top, bottom, right, false, pane.clip)
+    const outline = sheetRangePaneOutline(geometry, range, viewport, pane)
+    if (!outline) continue
+    const { left, right, top, bottom } = outline
+    if (outline.ownsTop) addEdge(left, right, top, true, pane.clip)
+    if (outline.ownsBottom) addEdge(left, right, bottom, true, pane.clip)
+    if (outline.ownsLeft) addEdge(top, bottom, left, false, pane.clip)
+    if (outline.ownsRight) addEdge(top, bottom, right, false, pane.clip)
   }
   return commands
 }

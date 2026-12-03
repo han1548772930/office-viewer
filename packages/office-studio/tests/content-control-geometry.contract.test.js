@@ -3,7 +3,7 @@ import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 
 // DOC-11 layout and Canvas-scene drafts; no browser or renderer acceptance is implied.
-let server, models, modelUtils, controls, geometry, rendering, documentScene
+let server, models, modelUtils, controls, geometry, rendering
 beforeAll(async () => {
   server = await createServer({ cacheDir: 'node_modules/.vite/content-control-geometry', optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
@@ -12,7 +12,6 @@ beforeAll(async () => {
   controls = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-controls.ts')
   geometry = await server.ssrLoadModule('/packages/office-studio/src/features/document/layout/content-control-geometry.ts')
   rendering = await server.ssrLoadModule('/packages/office-studio/src/features/document/rendering/content-control-scene.ts')
-  documentScene = await server.ssrLoadModule('/packages/office-studio/src/features/document/rendering/document-scene.ts')
 })
 afterAll(async () => { await server?.close() })
 
@@ -143,23 +142,35 @@ test('hidden controls retain hit geometry while producing no Canvas boundary com
   assert.deepEqual(scene.commands, []); assert.equal(geometry.hitTestDocumentContentControl(result, 30, 25)?.control.id, 'control')
 })
 
-test('tag appearance paints only the true start and end brackets across wrapped fragments', () => {
+test('screen tags snap only the true start and end brackets without shifting clipped endpoints', () => {
   const model = fixture(); add(model, { appearance: 'tags', color: '00AAFF' })
-  const source = layout([line('ABCD'), line('EFGH', { start: 4, y: 40 })]), result = geometry.documentContentControlGeometry(model, source)
-  const scene = { width: 600, height: 500, commands: [] }
-  rendering.appendDocumentContentControlScene(scene, result, source, { width: 600, height: 500, scrollTop: 0, scrollLeft: 0, zoom: 100 },
+  const source = layout([line('ABC', { clip: { x: 32, y: 20, width: 40, height: 18 } }),
+    line('DE', { start: 3, y: 40 }), line('FGH', { start: 5, y: 60 })])
+  const result = geometry.documentContentControlGeometry(model, source)
+  const viewport = { width: 600, height: 500, scrollTop: 7.25, scrollLeft: 4.5, zoom: 125 }
+  const scene = { width: viewport.width, height: viewport.height, commands: [] }
+  rendering.appendDocumentContentControlScene(scene, result, source, viewport,
     { activeControlId: 'control', primary: '#123456', border: '#999999' })
-  assert.equal(scene.commands.length, 6)
-  assert.ok(scene.commands.every(command => command.kind === 'line' && command.color === '#00AAFF' && command.width === 1.5))
+  assert.deepEqual(scene.commands.map(({ x1, y1, x2, y2 }) => [x1, y1, x2, y2]), [
+    [145.5, 17.75, 145.5, 37.75], [145.5, 17.75, 150.5, 17.75], [145.5, 37.75, 150.5, 37.75],
+    [158, 67.75, 158, 87.75], [158, 67.75, 153, 67.75], [158, 87.75, 153, 87.75],
+  ])
+  assert.ok(scene.commands.every(command => command.kind === 'line' && command.pixelSnap === true
+    && command.color === '#00AAFF' && command.width === 1.5))
+  for (const command of scene.commands.slice(0, 3)) assert.deepEqual(command.clip, { x: 148, y: 17.75, width: 50, height: 22.5 })
 })
 
-test('Canvas boundaries apply viewport zoom, scrolling and physical clipping', () => {
-  const model = fixture('NAME'); add(model, { startOffset: 0, endOffset: 4 })
+test('screen bounding boxes snap their stroke without moving the clip or hit geometry', () => {
+  const model = fixture('NAME'); add(model, { appearance: 'boundingBox', startOffset: 0, endOffset: 4 })
   const source = layout([line('NAME', { clip: { x: 25, y: 20, width: 30, height: 16 } })]), result = geometry.documentContentControlGeometry(model, source)
-  const viewport = { width: 600, height: 500, scrollTop: 10, scrollLeft: 5, zoom: 150 }, offset = documentScene.sceneOffset(source, viewport)
-  const scene = { width: 600, height: 500, commands: [] }
-  rendering.appendDocumentContentControlScene(scene, result, source, viewport, { primary: '#123456', border: '#999999' })
-  assert.equal(scene.commands.length, 1)
-  assert.deepEqual([scene.commands[0].x, scene.commands[0].y, scene.commands[0].width, scene.commands[0].height], [offset.x + 30, offset.y + 30, 60, 24])
-  assert.deepEqual(scene.commands[0].clip, { x: offset.x + 37.5, y: offset.y + 30, width: 45, height: 24 })
+  const viewport = { width: 600, height: 500, scrollTop: 10.5, scrollLeft: 5.25, zoom: 125 }
+  const primary = '#123456', border = '#999999'
+  for (const [activeControlId, stroke, strokeWidth] of [[undefined, border, 1], ['control', primary, 1.5]]) {
+    const scene = { width: viewport.width, height: viewport.height, commands: [] }
+    rendering.appendDocumentContentControlScene(scene, result, source, viewport, { activeControlId, primary, border })
+    assert.deepEqual(scene.commands, [{ kind: 'rect', x: 132.25, y: 14.5, width: 50, height: 20,
+      fill: 'rgba(0,0,0,0)', stroke, strokeWidth, pixelSnap: true, clip: { x: 138.5, y: 14.5, width: 37.5, height: 20 } }])
+  }
+  assert.equal(geometry.hitTestDocumentContentControl(result, 22, 25), undefined)
+  assert.equal(geometry.hitTestDocumentContentControl(result, 30, 25)?.control.id, 'control')
 })

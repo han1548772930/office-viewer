@@ -3,7 +3,9 @@
 use super::{SheetInput, StyleRegistry, WorkbookInput, auto_filter, cell_ref, range_bounds};
 use crate::{ExportError, ExportWarning};
 
-pub(super) fn frozen_pane_xml(rows: u32, columns: u32) -> String {
+pub(super) fn frozen_pane_xml(
+    rows: u32, columns: u32, first_row: u32, first_column: u32,
+) -> String {
     if rows == 0 && columns == 0 {
         return "<selection activeCell=\"A1\" sqref=\"A1\"/>".to_owned();
     }
@@ -19,7 +21,7 @@ pub(super) fn frozen_pane_xml(rows: u32, columns: u32) -> String {
     if rows > 0 {
         split.push_str(&format!(" ySplit=\"{rows}\""));
     }
-    let first = cell_ref(rows, columns);
+    let first = cell_ref(first_row + rows, first_column + columns);
     format!(
         "<pane{split} topLeftCell=\"{first}\" activePane=\"{pane}\" state=\"frozen\"/>\
          <selection pane=\"{pane}\" activeCell=\"{first}\" sqref=\"{first}\"/>"
@@ -78,7 +80,7 @@ mod tests {
             (0, 2, "topRight", "C1"),
             (1, 2, "bottomRight", "C2"),
         ] {
-            let xml = super::frozen_pane_xml(rows, columns);
+            let xml = super::frozen_pane_xml(rows, columns, 0, 0);
             assert!(
                 xml.contains(&format!("activePane=\"{pane}\"")),
                 "pane must exist"

@@ -165,6 +165,7 @@ const forwardEvent = defineEmits<{
   (event: 'select-drawing', ref?: SheetDrawingRef, additive?: boolean, preserve?: boolean): void
   (event: 'open-embedding', shapeId: string): void
   (event: 'drawing-command', commandId: string, input: SheetDrawingCommandInput): void
+  (event: 'viewport-origin', origin: { x: number; y: number }): void
   (event: 'chart-event', eventValue: MouseEvent | KeyboardEvent, chartId: string, view: { scrollLeft: number; scrollTop: number; headerWidth?: number; headerHeight?: number }): void
   (event: 'clear-checkbox-error'): void
   (event: 'open-filter-column', column: number): void
@@ -376,8 +377,8 @@ function changeOutlineLevel(control: (typeof outlineLevelButtons.value)[number])
   if (control.disabled || !outlineOwnerCurrent(control.owner) || !canChangeOutline(control.axis)) return
   emit('context-command', 'sheet.command.set-outline-level', { ...control.owner, axis: control.axis, level: control.level })
 }
-const fullSize = computed(() => ({ width: `${geometry.value.headerWidth + geometry.value.columns.offset(props.sheet.columnCount) * props.zoom / 100}px`,
-  height: `${geometry.value.headerHeight + geometry.value.rows.offset(props.sheet.rowCount) * props.zoom / 100}px` }))
+const fullSize = computed(() => ({ width: `${geometry.value.headerWidth + (geometry.value.columns.offset(props.sheet.columnCount) - geometry.value.sheetOriginX) * props.zoom / 100}px`,
+  height: `${geometry.value.headerHeight + (geometry.value.rows.offset(props.sheet.rowCount) - geometry.value.sheetOriginY) * props.zoom / 100}px` }))
 const editedCell = computed(() => {
   const position = props.editingKey ? parseAddress(props.editingKey) : undefined
   return position ? sheetViewCellAt(props.sheet, position.row, position.column) : undefined
@@ -879,7 +880,7 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
     return selected && Boolean(convertTextToNumber(sheetViewCellAt(props.sheet, address.row, address.column) ?? cell,
       { region: region.value, date1904: props.sheet.date1904 }))
   })
-  return { ...structure, readOnly: props.readOnly, clipboardCapabilities: props.clipboardCapabilities, canFormat: props.canFormat, canConvertText,
+  return { ...structure, readOnly: props.readOnly, canEditView: canEditWorksheetProtection(props.sheet, userId), clipboardCapabilities: props.clipboardCapabilities, canFormat: props.canFormat, canConvertText,
     table: table && props.workbookId ? { target: { unitId: props.workbookId, sheetId: props.sheet.id, tableId: table.id,
       expectedRevision: props.workbookRevision, expectedHistoryGeneration: props.workbookHistoryGeneration, expectedUserId: userId, host: 'workbench' },
       ...table.range, firstDataRow: table.range.startRow + Number(table.showHeaderRow), lastDataRow: table.range.endRow - Number(table.showTotalsRow), canEdit: tableEditable,
@@ -1066,8 +1067,9 @@ function onCanvasPointerLeave(): void {
 type DrawingHit = NonNullable<ReturnType<typeof drawingCanvas.pick>>
 function drawingContentPoint(position: { x: number; y: number }, hit?: DrawingHit, capturedPane?: { frozenX: boolean; frozenY: boolean }): { x: number; y: number } {
   const pane = capturedPane ?? hit?.layout
-  return slicerObjectContentPoint(position.x, position.y, pane ? { ...viewport.value,
-    scrollLeft: pane.frozenX ? 0 : viewport.value.scrollLeft, scrollTop: pane.frozenY ? 0 : viewport.value.scrollTop } : viewport.value)
+  return slicerObjectContentPoint(position.x, position.y, { ...viewport.value,
+    scrollLeft: geometry.value.sheetOriginX * viewport.value.zoom + (pane?.frozenX ? 0 : viewport.value.scrollLeft),
+    scrollTop: geometry.value.sheetOriginY * viewport.value.zoom + (pane?.frozenY ? 0 : viewport.value.scrollTop) })
 }
 function slicerGestureContext(controlId = props.selectedSlicerId) {
   return { unitId: props.slicers?.find(control => control.model.id === controlId)?.model.unitId,
@@ -1305,7 +1307,9 @@ function resetSlicerInteraction() {
   slicerAnchor.clear(); multiSelect.value = new Set()
 }
 function emitChartEvent(event: MouseEvent, hit: DrawingHit): void {
-  emit('chart-event', event, hit.leaf.id, { scrollLeft: hit.layout.frozenX ? 0 : viewport.value.scrollLeft, scrollTop: hit.layout.frozenY ? 0 : viewport.value.scrollTop,
+  emit('chart-event', event, hit.leaf.id, {
+    scrollLeft: geometry.value.sheetOriginX * viewport.value.zoom + (hit.layout.frozenX ? 0 : viewport.value.scrollLeft),
+    scrollTop: geometry.value.sheetOriginY * viewport.value.zoom + (hit.layout.frozenY ? 0 : viewport.value.scrollTop),
     headerWidth: geometry.value.headerWidth, headerHeight: geometry.value.headerHeight })
 }
 /** Native chart hitboxes are an input bridge. Common Canvas order decides which drawing receives the event. */
@@ -2129,7 +2133,9 @@ function onKeydown(event: KeyboardEvent) {
   if (imageCanvas.keydown(event)) return
   const selectedChart = props.selectedDrawingRefs?.length === 1 && props.selectedDrawingRefs[0]?.kind === 'chart' ? props.selectedDrawingRefs[0] : undefined
   if (selectedChart && !props.editingKey && !props.imageInteractionBlocked) {
-    emit('chart-event', event, selectedChart.id, { scrollLeft: viewport.value.scrollLeft, scrollTop: viewport.value.scrollTop,
+    emit('chart-event', event, selectedChart.id, {
+      scrollLeft: geometry.value.sheetOriginX * viewport.value.zoom + viewport.value.scrollLeft,
+      scrollTop: geometry.value.sheetOriginY * viewport.value.zoom + viewport.value.scrollTop,
       headerWidth: geometry.value.headerWidth, headerHeight: geometry.value.headerHeight })
     if (event.defaultPrevented) return
   }
@@ -2289,7 +2295,7 @@ defineSlots<{ overlay(props: { geometry: SpreadsheetGeometry; viewport: GridView
 defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, prepareScreenshot: sparklineSamples.ensurePrepared, renderOverlayFrame, getBackend: () => surface?.backend,
   operateImageCrop: (...args: Parameters<typeof imageCanvas.operateImageCrop>) => props.readOnly
     ? { handled: true } : imageCanvas.operateImageCrop(...args),
-  routeDrawingEvent, isShapeTextEditing:()=>!props.readOnly && !!smartArtCanvas.textEdit.value })
+  routeDrawingEvent, firstVisibleCell: () => geometry.value.firstVisibleCell(viewport.value), isShapeTextEditing:()=>!props.readOnly && !!smartArtCanvas.textEdit.value })
 watch(() => props.readOnly, value => {
   if (!value) return
   clearPointerGesture(); resetSlicerInteraction(); imageCanvas.cancel(); drawingCanvas.cancel(); shapeHandles.cancel(); smartArtCanvas.cancel()
@@ -2302,6 +2308,17 @@ watch(() => [geometry.value.headerWidth, geometry.value.headerHeight] as const, 
   viewport.value = { ...viewport.value, headerWidth, headerHeight }
   void nextTick(() => { resize(); ensureVisible(props.selectedKey) })
 }, { flush: 'sync' })
+watch([() => geometry.value.sheetOriginX, () => geometry.value.sheetOriginY], ([x, y]) => {
+  forwardEvent('viewport-origin', { x, y })
+}, { immediate: true, flush: 'sync' })
+watch([() => props.sheet.id, () => geometry.value.frozenRows, () => geometry.value.frozenColumns,
+  () => geometry.value.frozenFirstRow, () => geometry.value.frozenFirstColumn],
+([id, rows, columns, firstRow, firstColumn], [previousId, previousRows, previousColumns, previousFirstRow, previousFirstColumn]) => {
+  if (id !== previousId || !active || !scroller.value) return
+  if (columns !== previousColumns || firstColumn !== previousFirstColumn) scroller.value.scrollLeft = 0
+  if (rows !== previousRows || firstRow !== previousFirstRow) scroller.value.scrollTop = 0
+  onScroll()
+})
 watch(fullSize, () => { void nextTick(resize) })
 watch(() => props.zoom, () => { viewport.value = { ...viewport.value, zoom: props.zoom / 100 }; void nextTick(() => { resize(); ensureVisible(props.selectedKey) }) })
 watch([() => props.editingKey, () => props.editSessionId], ([key]) => {

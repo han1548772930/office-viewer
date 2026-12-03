@@ -2,7 +2,8 @@ import { drawingAffineBounds, drawingAffineFromFrame, drawingAffinePoint, invert
   type DrawingAffineGeometry, type DrawingAffineMatrix } from '../../domain/drawing-affine.ts'
 import { planDrawingMove, sheetDrawingMoveDirectionForKey } from '../drawing-groups/drawing-group-move.ts'
 import { SheetDrawingError } from '../drawing-groups/drawing-group-types.ts'
-import type { DrawCommand, LineCommand, RenderRect } from '../../rendering/contracts.ts'
+import type { DrawCommand, LineCommand, RectCommand, RenderRect } from '../../rendering/contracts.ts'
+import { axisAlignedOutlineBounds } from '../../rendering/editor-outline.ts'
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH } from '../../rendering/spreadsheet/layout.ts'
 import type { ChartVector } from './chart-geometry.ts'
 
@@ -86,12 +87,41 @@ function clipLine(command: LineCommand, clip?: RenderRect): [ChartVector, ChartV
 
 /** Clip in renderer space before projecting; an axis-aligned world clip would leak at rotated edges. */
 export function chartDrawingOutlineCommands(chart: ChartDrawingProjection, chartId: string, commands: readonly DrawCommand[]): LineCommand[] {
+  return projectChartDrawingOutline(chart, chartId, commands, false)
+}
+
+/** The editor can join a complete, aligned outline without changing the public line projection. */
+export function chartDrawingEditorOutlineCommands(chart: ChartDrawingProjection, chartId: string, commands: readonly DrawCommand[]): Array<LineCommand | RectCommand> {
+  const matrix = chart.drawingGeometry?.matrix
+  const snap = (!matrix || (matrix.b === 0 && matrix.c === 0) || (matrix.a === 0 && matrix.d === 0))
+    && commands.every(command => command.kind === 'line' && (command.x1 === command.x2 || command.y1 === command.y2))
+  const lines = projectChartDrawingOutline(chart, chartId, commands, snap)
+  const first = lines[0]
+  if (snap && first && lines.length === 4 && commands.length === 4 && lines.every((line, index) => {
+    const next = lines[(index + 1) % 4]!
+    return line.x2 === next.x1 && line.y2 === next.y1 && line.color === first.color && line.width === first.width
+      && commands[index]!.clip === commands[0]!.clip
+  })) {
+    const bounds = axisAlignedOutlineBounds(lines.map(line => ({ x: line.x1, y: line.y1 })))
+    if (bounds) return [{ kind: 'rect', ...bounds, fill: 'transparent', stroke: first.color, strokeWidth: first.width,
+      pixelSnap: true, clip: first.clip, drawingRef: first.drawingRef, drawingOverlay: first.drawingOverlay }]
+  }
+  return lines
+}
+
+function projectChartDrawingOutline(chart: ChartDrawingProjection, chartId: string, commands: readonly DrawCommand[], snap: boolean): LineCommand[] {
+  const owner = { drawingRef: { kind: 'chart' as const, id: chartId }, drawingOverlay: true }
+  const projectClip = (clip: RenderRect): RenderRect => {
+    const a = chartDrawingWorldPoint(chart, clip)
+    const b = chartDrawingWorldPoint(chart, { x: clip.x + clip.width, y: clip.y + clip.height })
+    return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y) }
+  }
   return commands.flatMap(command => {
     if (command.kind !== 'line') throw new TypeError('图表作者轮廓必须由线段组成。')
     const segment = clipLine(command, command.clip)
     if (!segment) return []
     const first = chartDrawingWorldPoint(chart, segment[0]), last = chartDrawingWorldPoint(chart, segment[1])
-    return [{ kind: 'line' as const, x1: first.x, y1: first.y, x2: last.x, y2: last.y, color: command.color, width: command.width,
-      drawingRef: { kind: 'chart' as const, id: chartId }, drawingOverlay: true }]
+    return [{ kind: 'line' as const, x1: first.x, y1: first.y, x2: last.x, y2: last.y, color: command.color, width: command.width, ...owner,
+      ...(snap ? { pixelSnap: true, clip: command.clip && projectClip(command.clip) } : {}) }]
   })
 }

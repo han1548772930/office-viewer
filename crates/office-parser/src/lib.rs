@@ -98,9 +98,10 @@ mod table_sidecar;
 mod wasm_api;
 
 pub use model::{
-    DocumentModel, ParseEnvelope, ParseError, ParseErrorCode, ParseStats, ParserDiagnostics,
-    SCHEMA_VERSION,
+    DocumentModel, ParseEnvelope, ParseError, ParseErrorCode, ParseFailure, ParseStats,
+    ParserDiagnostics, SCHEMA_VERSION,
 };
+pub use parser::{parse_document_bytes, parse_excel_bytes, parse_office_bytes};
 #[cfg(target_arch = "wasm32")]
 pub use wasm_api::{parse_document, parse_excel, parse_office,normalize_document_snapshot};
 pub use document_snapshot::{normalize_document_snapshot_bytes,DocumentSnapshotNormalization};

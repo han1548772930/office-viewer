@@ -55,6 +55,9 @@ struct WorksheetSidecar {
     filter_projection: Option<OfficeFilterNode>,
     native_tab_color: Option<BTreeMap<String, String>>,
     tab_color: Option<String>,
+    freeze_origin: Option<(u32, u16)>,
+    gridlines_index: Option<usize>,
+    gridlines_color: Option<String>,
     warnings: Vec<String>,
 }
 
@@ -76,6 +79,15 @@ impl SheetDimensionSidecar {
     pub(crate) fn restore(&mut self, sheet: &mut SheetPayload, date1904: bool) {
         let Some(mut supplement) = self.by_sheet.remove(&sheet.name) else { return; };
         sheet.tab_color = supplement.tab_color.take();
+        sheet.gridlines_color = supplement.gridlines_color.take();
+        if let Some((row, column)) = supplement.freeze_origin
+            && let Some(freeze) = &mut sheet.freeze_panes
+        {
+            freeze.first_row = (row > 0 && freeze.rows > 0
+                && row.saturating_add(freeze.rows) <= MAX_ROW_INDEX).then_some(row);
+            freeze.first_column = (column > 0 && freeze.columns > 0
+                && u32::from(column) + u32::from(freeze.columns) <= MAX_COLUMN_INDEX).then_some(column);
+        }
         sheet.native_tab_color = supplement
             .native_tab_color
             .take()
@@ -166,6 +178,8 @@ fn read_sidecar(bytes: &[u8]) -> Result<SheetDimensionSidecar, String> {
                 if state.state.is_some()
                     || state.filter_projection.is_some()
                     || state.native_tab_color.is_some()
+                    || state.gridlines_index.is_some()
+                    || state.freeze_origin.is_some()
                 {
                     result.by_sheet.insert(part.name, state);
                 }
@@ -178,7 +192,7 @@ fn read_sidecar(bytes: &[u8]) -> Result<SheetDimensionSidecar, String> {
         Ok(colors) => result.colors = colors,
         Err(error) => { result.warnings.push(error.clone()); result.colors.error = Some(error); }
     }
-    let tab_colors = if result
+    let worksheet_colors = if result.by_sheet.values().any(|state| state.gridlines_index.is_some()) || result
         .by_sheet
         .values()
         .filter_map(|state| state.native_tab_color.as_ref())
@@ -188,7 +202,7 @@ fn read_sidecar(bytes: &[u8]) -> Result<SheetDimensionSidecar, String> {
             Ok(colors) => colors,
             Err(error) => {
                 result.warnings.push(format!(
-                    "Could not load worksheet tab color resources: {error}"
+                    "Could not load worksheet view color resources: {error}"
                 ));
                 crate::xlsx_color_resources::ColorResources::default()
             }
@@ -197,6 +211,13 @@ fn read_sidecar(bytes: &[u8]) -> Result<SheetDimensionSidecar, String> {
         crate::xlsx_color_resources::ColorResources::default()
     };
     for (name, state) in &mut result.by_sheet {
+        if let Some(index) = state.gridlines_index {
+            let fallback = office_io_common::conditional_format_color::DEFAULT_INDEXED_RGB[index];
+            let argb = worksheet_colors.indexed_colors.as_ref()
+                .and_then(|palette| palette.get(index)).map_or(fallback, String::as_str);
+            state.gridlines_color = office_io_common::sparkline_io::argb(argb)
+                .map(|([red, green, blue], _)| format!("#{red:02X}{green:02X}{blue:02X}"));
+        }
         if let Some(attributes) = &state.native_tab_color {
             let mut color = office_io_common::conditional_format_xml::Element::new(
                 office_io_common::conditional_format_xml::MAIN_NAMESPACE,
@@ -209,7 +230,7 @@ fn read_sidecar(bytes: &[u8]) -> Result<SheetDimensionSidecar, String> {
                 .get("indexed")
                 .and_then(|value| value.parse::<usize>().ok())
             {
-                if let Some(rgb) = tab_colors
+                if let Some(rgb) = worksheet_colors
                     .indexed_colors
                     .as_ref()
                     .and_then(|palette| palette.get(index))
@@ -220,7 +241,7 @@ fn read_sidecar(bytes: &[u8]) -> Result<SheetDimensionSidecar, String> {
             }
             state.tab_color = office_io_common::conditional_format_color::color_value(
                 &color,
-                tab_colors.theme.as_ref(),
+                worksheet_colors.theme.as_ref(),
             );
         }
         match office_io_common::office_filter_fingerprint(state.filter_projection.as_ref(), |node| result.colors.signature(node)) {
@@ -248,6 +269,8 @@ fn read_worksheet_state<R: BufRead>(input: R) -> Result<WorksheetSidecar, String
     let mut warnings = Vec::new();
     let mut filter_projection = WorksheetFilterProjection::default();
     let mut native_tab_color = None;
+    let mut gridlines_index = None;
+    let mut freeze_origin = None;
     loop {
         let event = reader.read_event_into(&mut buffer).map_err(|error| error.to_string())?;
         match event {
@@ -283,6 +306,24 @@ fn read_worksheet_state<R: BufRead>(input: R) -> Result<WorksheetSidecar, String
                     });
                     if !color.is_empty() {
                         native_tab_color = Some(color);
+                    }
+                }
+                if fingerprint.path_is(&[b"worksheet", b"sheetViews"])
+                    && name.as_ref() == "sheetView"
+                    && is_sheet
+                {
+                    let view = attributes(element)?;
+                    if view.get("workbookViewId").map(String::as_str).unwrap_or("0") == "0" {
+                        freeze_origin = view.get("topLeftCell")
+                            .and_then(|cell| crate::parser::parse_cell_address(cell));
+                        gridlines_index = if matches!(
+                            view.get("defaultGridColor").map(String::as_str), Some("0" | "false")
+                        ) {
+                            view.get("colorId").and_then(|id| id.parse::<usize>().ok())
+                                .filter(|index| *index < 64)
+                        } else {
+                            None
+                        };
                     }
                 }
                 if fingerprint.path_is(&[b"worksheet", b"extLst"]) && name.as_ref() == "ext" && is_sheet {
@@ -369,6 +410,9 @@ fn read_worksheet_state<R: BufRead>(input: R) -> Result<WorksheetSidecar, String
         filter_fingerprint,
         filter_projection: filter_projection.take_root(),
         native_tab_color,
+        freeze_origin,
+        gridlines_index,
+        gridlines_color: None,
         tab_color: None,
         warnings,
     })

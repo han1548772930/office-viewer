@@ -409,7 +409,9 @@ pub enum ParseErrorCode {
     SerializationFailure,
 }
 
+/// The structured diagnostic returned by a failed native parse.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ParseFailure {
     pub error: ParseError,
 }
@@ -540,6 +542,8 @@ pub struct SheetPayload {
     pub default_column_width: Option<f64>,
     pub default_row_height: Option<f64>,
     pub gridlines: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gridlines_color: Option<String>,
     pub freeze_panes: Option<FreezePanePayload>,
     pub zoom: Option<u16>,
     pub show_headers: Option<bool>,
@@ -848,6 +852,10 @@ pub struct BorderPayload {
 pub struct FreezePanePayload {
     pub rows: u32,
     pub columns: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_row: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_column: Option<u16>,
 }
 
 #[derive(Debug, Serialize)]

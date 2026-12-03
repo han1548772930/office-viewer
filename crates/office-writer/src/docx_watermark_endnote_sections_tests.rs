@@ -140,11 +140,39 @@ fn real_endnote_export_preserves_body_columns_and_restores_one_complete_author_b
                     .expect("selective full-width note compatibility mode");
                 assert_eq!(mode.attribute_ns(WORD_NS, "val"), Some("15"));
                 let root = native::parse(&xml).expect("projected native document");
-                assert_eq!(
-                    root.descendants("p").len(),
-                    1,
-                    "a real author paragraph must carry the body section without adding a blank page"
-                );
+                let body = root.children.iter().find(|node| node.is(WORD_NS, "body")).unwrap();
+                let section = body.children.last().unwrap();
+                assert!(section.is(WORD_NS, "sectPr"));
+                let native_start = section.children.iter().find(|node| node.is(WORD_NS, "type"))
+                    .and_then(|node| node.attribute_ns(WORD_NS, "val"));
+                let note_xml = part(&bytes, "word/endnotes.xml");
+                let note_root = native::parse(&note_xml).expect("projected native notes");
+                if breaks == 2 {
+                    assert_eq!(native_start, Some("nextPage"));
+                    assert_eq!(root.descendants("p").len(), 1 + breaks);
+                    for (index, paragraph) in body.children[1..=breaks].iter().enumerate() {
+                        let [properties] = paragraph.children.as_slice() else {
+                            panic!("a carrier must have no body text or actions");
+                        };
+                        assert!(paragraph.is(WORD_NS, "p") && properties.is(WORD_NS, "pPr"));
+                        assert_eq!(
+                            properties.children.iter().find(|node| node.is(WORD_NS, "pageBreakBefore"))
+                                .and_then(|node| node.attribute_ns(WORD_NS, "val")),
+                            Some(if index == 0 { "0" } else { "1" }),
+                        );
+                    }
+                    assert!(note_root.descendants("br").is_empty());
+                    let note = note_root.children.iter().find(|node| {
+                        node.attribute_ns(WORD_NS, "id") == Some("1")
+                    }).expect("same native endnote identity");
+                    assert_eq!(note.children.len(), 1);
+                    assert_eq!(note.children[0].descendants("endnoteRef").len(), 1);
+                    assert_eq!(note.children[0].descendants("t")[0].text, "endnote author");
+                } else {
+                    assert_eq!(native_start, Some("continuous"));
+                    assert_eq!(root.descendants("p").len(), 1);
+                    assert_eq!(note_root.descendants("br").len(), 1);
+                }
                 let source =
                     Source::from_xml(&part(&bytes, contract::PART_NAME)).expect("shared source");
                 assert!(
@@ -170,6 +198,11 @@ fn real_endnote_export_preserves_body_columns_and_restores_one_complete_author_b
                 );
                 assert_eq!(inverse.replacements.len(), 1);
                 assert_eq!(inverse.replacements[0].path, vec![0]);
+                let note_inverse = source.page_flows.iter()
+                    .find(|flow| flow.part_name == "word/endnotes.xml").expect("whole note inverse");
+                let original_note = flow::restore(&note_xml, note_inverse).expect("note inverse")
+                    .expect("fresh projected note");
+                assert_eq!(native::parse(&original_note).unwrap().descendants("br").len(), breaks);
                 let original = flow::restore(&xml, inverse)
                     .expect("guarded inverse")
                     .expect("fresh complete body source");
@@ -198,7 +231,8 @@ fn real_endnote_export_preserves_body_columns_and_restores_one_complete_author_b
                     std::fs::write(&path, &bytes).expect("native diagnostic DOCX");
                     samples.push(json!({"id":id,"path":path,"diagnosticOnly":true,
                         "nativeWriter":true,"noteKind":"endnote","paperHeight":height,
-                        "breaks":breaks,"columnCount":columns,"expectedAuthorPhysicalPage":breaks+1}));
+                        "breaks":breaks,"columnCount":columns,"expectedAuthorPhysicalPage":breaks+1,
+                        "expectedPhysicalPages":breaks+1,"expectedNoteText":"endnote author"}));
                 }
             }
         }
@@ -224,6 +258,35 @@ fn real_endnote_export_preserves_body_columns_and_restores_one_complete_author_b
             .expect("native diagnostic manifest"),
         )
         .expect("native diagnostic manifest output");
+    }
+}
+
+#[test]
+fn endnote_page_carriers_do_not_move_content_or_assume_a_missing_body_page() {
+    let original = fixture(2, 200, 2);
+    let mut with_separator = original.clone();
+    with_separator["noteSettings"]["endnote"]["separator"]["blocks"] =
+        json!([paragraph("separator", "Author separator")]);
+    let mut with_intervening_text = original.clone();
+    with_intervening_text["endnotes"]["note"]["content"]["blocks"]
+        .as_array_mut().unwrap().insert(1, paragraph("between", "Intervening note text"));
+    let mut with_automatic_advance = original;
+    let first = &mut with_automatic_advance["officeDocumentNoteBreakProjections"][0];
+    first["beforeTop"] = json!(50.005);
+    first["availableHeight"] = json!(99.99);
+    for (input, content) in [
+        (with_separator, Some("Author separator")),
+        (with_intervening_text, Some("Intervening note text")),
+        (with_automatic_advance, None),
+    ] {
+        let bytes = export(&input);
+        let body = part(&bytes, "word/document.xml");
+        assert!(body.contains("w:val=\"continuous\"") && !body.contains("w:pageBreakBefore"));
+        let note_xml = part(&bytes, "word/endnotes.xml");
+        assert_eq!(native::parse(&note_xml).unwrap().descendants("br").len(), 2);
+        if let Some(content) = content {
+            assert!(note_xml.contains(content));
+        }
     }
 }
 

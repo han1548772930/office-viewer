@@ -46,5 +46,10 @@ test('cross-sheet checkbox formula permissions propagate instead of rendering a 
 test('page-grid decoration clips through the editor viewport and stays outside author settings', async () => {
   const { plan } = await setup(), sheet = plan.sheets.get('s'), before = JSON.stringify(plan.settings), commands = sheetPrintGridCommands(sheet.geometry,
     { width: 180, height: 100, scrollLeft: 10, scrollTop: 0, zoom: 1 }, plan.pages, '#123456')
-  assert.ok(commands.length); assert.ok(commands.every(command => command.clip.width <= 180 && command.clip.height <= 100)); assert.equal(JSON.stringify(plan.settings), before)
+  assert.ok(commands.length); assert.ok(commands.every(command => command.clip.width <= 180 && command.clip.height <= 100))
+  const horizontal = commands.filter(command => command.kind === 'line' && command.y1 === command.y2)
+  assert.ok(horizontal.length && horizontal.every(command => command.pixelSnap))
+  const origin = sheet.geometry.headerWidth - 10 + plan.pages[0].fragments[0].sourceX
+  for (const command of horizontal.filter(command => command.x1 > command.clip.x)) assert.equal((command.x1 - origin) % 10, 0)
+  assert.equal(JSON.stringify(plan.settings), before)
 })

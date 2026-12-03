@@ -6,6 +6,10 @@ import type { ExcelCellView, ExcelWorkbookView } from '../services/excelViewAdap
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, SpreadsheetGeometry, type GridRange, type SpreadsheetRenderSheet } from '../rendering/spreadsheet/layout'
 
 export type ExcelWorkbookChartView = ExcelWorkbookView & { charts?: ChartModel[] }
+export interface ChartLayoutChange {
+  chartId: string
+  patch: Partial<Pick<ChartModel, 'position' | 'size'>>
+}
 
 /**
  * The editor view deliberately stores display-friendly A1 keys. The chart
@@ -46,7 +50,8 @@ export function toChartWorkbook(view: ExcelWorkbookChartView): WorkbookModel {
       rowHeights: { ...(source.rowHeights ?? {}) },
       frozenRows: source.freeze?.rows ?? 0,
       frozenCols: source.freeze?.columns ?? 0,
-      showGridlines: source.showGridlines ?? true,
+      frozenFirstRow: source.freeze?.firstRow, frozenFirstColumn: source.freeze?.firstColumn,
+      showGridlines: source.showGridlines ?? true, gridlinesColor: source.gridlinesColor ?? undefined,
       hiddenRows: [...(source.hiddenRows ?? [])],
       hiddenColumns: [...(source.hiddenColumns ?? [])],
       autoFilter: source.autoFilter ? cloneModel(source.autoFilter) : undefined,

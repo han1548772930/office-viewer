@@ -75,3 +75,25 @@ test('crosshair operations keep the cell input draft and return focus without co
   await expect(editor).not.toBeVisible()
   expect(await capture(page)).toEqual(before)
 })
+
+
+test('freeze first row at a scrolled origin and undo through the same workbook history', async ({ page }) => {
+  const ribbon = page.getByTestId('workbench-ribbon')
+  const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  const scroller = page.locator('.canvas-scroll').filter({ visible: true })
+  await scroller.evaluate(element => { element.scrollTop = 212 })
+  await expect.poll(() => scroller.evaluate(element => element.scrollTop)).toBeGreaterThan(150)
+  const initial = await capture(page)
+  await ribbon.getByRole('button', { name: '冻结窗格选项', exact: true }).click()
+  const menu = page.getByRole('menu', { name: '冻结窗格', exact: true })
+  await expect(menu.getByRole('menuitem')).toHaveCount(6)
+  await menu.getByRole('menuitem', { name: '冻结首行', exact: true }).click()
+  const frozen = await capture(page), sheet = frozen.model.sheets[0]!
+  expect(sheet.frozenRows).toBe(1)
+  expect(sheet.frozenFirstRow).toBeGreaterThan(0)
+  expect(frozen.undo).toBe(initial.undo + 1)
+  await expect(grid).toBeFocused()
+  await grid.press('Control+z')
+  await expect.poll(async () => (await capture(page)).model.sheets[0]!.frozenRows).toBe(0)
+  expect((await capture(page)).model.sheets[0]!.frozenFirstRow).toBeUndefined()
+})

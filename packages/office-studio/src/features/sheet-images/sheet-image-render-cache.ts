@@ -108,7 +108,7 @@ export class SheetImageRenderCache {
     if (this.disposed || !config) { this.backgroundKey = ''; return undefined }
     const id = backgroundId(config), image = this.entries.get(id)?.source
     if (!image) return undefined
-    const signature = `${id}\0${config.scaleX}/${config.scaleY}\0${JSON.stringify(viewport)}\0${geometry.frozenRows}/${geometry.frozenColumns}\0${geometry.panes(viewport).map(pane => `${pane.clip.x},${pane.clip.y},${pane.clip.width},${pane.clip.height}`).join(';')}`
+    const signature = `${id}\0${config.scaleX}/${config.scaleY}\0${JSON.stringify(viewport)}\0${geometry.frozenFirstRow}/${geometry.frozenFirstColumn}/${geometry.frozenRows}/${geometry.frozenColumns}\0${geometry.panes(viewport).map(pane => `${pane.clip.x},${pane.clip.y},${pane.clip.width},${pane.clip.height}`).join(';')}`
     if (this.background && signature === this.backgroundKey) return this.background
     const width = Math.max(1, Math.ceil(viewport.width)), height = Math.max(1, Math.ceil(viewport.height))
     const previousBytes = this.background ? this.background.width * this.background.height * 4 : 0
@@ -124,7 +124,8 @@ export class SheetImageRenderCache {
       const frozenX = geometry.frozenColumns > 0 && pane.clip.x === geometry.headerWidth
       const frozenY = geometry.frozenRows > 0 && pane.clip.y === geometry.headerHeight
       pattern.setTransform({ a: config.scaleX * viewport.zoom, d: config.scaleY * viewport.zoom,
-        e: geometry.headerWidth - (frozenX ? 0 : viewport.scrollLeft), f: geometry.headerHeight - (frozenY ? 0 : viewport.scrollTop) })
+        e: geometry.headerWidth - geometry.sheetOriginX * viewport.zoom - (frozenX ? 0 : viewport.scrollLeft),
+        f: geometry.headerHeight - geometry.sheetOriginY * viewport.zoom - (frozenY ? 0 : viewport.scrollTop) })
       context.fillStyle = pattern; context.fillRect(pane.clip.x, pane.clip.y, pane.clip.width, pane.clip.height)
     }
     this.backgroundKey = signature

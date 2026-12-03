@@ -1,4 +1,4 @@
-import type { RenderRect } from './contracts'
+import type { LineCommand, RectCommand, RenderRect } from './contracts'
 
 export function intersectRect(a: RenderRect, b: RenderRect): RenderRect {
   const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y)
@@ -9,38 +9,78 @@ export function containsPoint(rect: RenderRect, x: number, y: number): boolean {
   return x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height
 }
 
-function pixelStroke(center: number, width: number, scale: number): { start: number; size: number } {
-  const pixels = Math.max(1, Math.round(width * scale))
+function pixelStroke(center: number, pixels: number, scale: number): { start: number; size: number } {
   return { start: Math.round(center * scale - pixels / 2) / scale, size: pixels / scale }
 }
 
-/** Grid borders keep one consistent integer thickness at fractional DPR/zoom.
- * Both drivers use their actual backing-store scales, after size rounding. */
-export function pixelAlignedRectStroke(rect: RenderRect, width: number, scaleX: number, scaleY: number): RenderRect[] {
-  if (width <= 0) return []
-  const left = pixelStroke(rect.x, width, scaleX), right = pixelStroke(rect.x + rect.width, width, scaleX)
-  const top = pixelStroke(rect.y, width, scaleY), bottom = pixelStroke(rect.y + rect.height, width, scaleY)
-  const span = Math.max(0, right.start + right.size - left.start)
-  const middleY = top.start + top.size, middleHeight = Math.max(0, bottom.start - middleY)
-  return [
+/** Quantize thickness once using the surface DPR. Use the two actual backing
+ * scales only for placement: rounding each axis's thickness can disagree. */
+export function pixelAlignedRectStroke(rect: RenderRect, width: number, scaleX: number, scaleY: number, strokeRatio: number): RenderRect[] {
+  if (!Number.isFinite(width) || width <= 0) return []
+  const pixels = Math.max(1, Math.round(width * strokeRatio))
+  const left = pixelStroke(rect.x, pixels, scaleX), right = pixelStroke(rect.x + rect.width, pixels, scaleX)
+  const top = pixelStroke(rect.y, pixels, scaleY), bottom = pixelStroke(rect.y + rect.height, pixels, scaleY)
+  const span = right.start + right.size - left.start, middleY = top.start + top.size
+  // When the frame is smaller than its stroke, paint the union once.
+  if (bottom.start <= middleY) return [{ x: left.start, y: top.start, width: span, height: bottom.start + bottom.size - top.start }]
+  const middleHeight = bottom.start - middleY
+  const sides: RenderRect[] = [
     { x: left.start, y: top.start, width: span, height: top.size },
     { x: left.start, y: bottom.start, width: span, height: bottom.size },
-    { x: left.start, y: middleY, width: left.size, height: middleHeight },
-    { x: right.start, y: middleY, width: right.size, height: middleHeight },
+    { x: left.start, y: middleY, width: right.start <= left.start + left.size ? span : left.size, height: middleHeight },
   ]
+  if (right.start > left.start + left.size) sides.push({ x: right.start, y: middleY, width: right.size, height: middleHeight })
+  return sides
 }
 
 export function pixelAlignedLineStroke(line: { x1: number; y1: number; x2: number; y2: number },
-  width: number, scaleX: number, scaleY: number): RenderRect | undefined {
-  if (width <= 0) return
+  width: number, scaleX: number, scaleY: number, strokeRatio: number): RenderRect | undefined {
+  if (!Number.isFinite(width) || width <= 0) return
+  const pixels = Math.max(1, Math.round(width * strokeRatio))
   if (line.x1 === line.x2) {
-    const stroke = pixelStroke(line.x1, width, scaleX), y = Math.round(Math.min(line.y1, line.y2) * scaleY) / scaleY
+    const stroke = pixelStroke(line.x1, pixels, scaleX), y = Math.round(Math.min(line.y1, line.y2) * scaleY) / scaleY
     return { x: stroke.start, y, width: stroke.size, height: Math.max(0, Math.round(Math.max(line.y1, line.y2) * scaleY) / scaleY - y) }
   }
   if (line.y1 === line.y2) {
-    const stroke = pixelStroke(line.y1, width, scaleY), x = Math.round(Math.min(line.x1, line.x2) * scaleX) / scaleX
+    const stroke = pixelStroke(line.y1, pixels, scaleY), x = Math.round(Math.min(line.x1, line.x2) * scaleX) / scaleX
     return { x, y: stroke.start, width: Math.max(0, Math.round(Math.max(line.x1, line.x2) * scaleX) / scaleX - x), height: stroke.size }
   }
+}
+
+/** Neighboring panes share the same half-open boundary in backing pixels. */
+export function pixelAlignedClipRect(clip: RenderRect, scaleX: number, scaleY: number): RenderRect {
+  const x = Math.round(clip.x * scaleX) / scaleX, y = Math.round(clip.y * scaleY) / scaleY
+  const right = Math.round((clip.x + clip.width) * scaleX) / scaleX, bottom = Math.round((clip.y + clip.height) * scaleY) / scaleY
+  return { x, y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) }
+}
+
+/** Undefined leaves the vector path in charge, including affine, locally
+ * clipped and diagonal strokes. A rectangle's fill keeps its own clip. */
+export function pixelAlignedStrokeRects(command: LineCommand | RectCommand,
+  scaleX: number, scaleY: number, strokeRatio: number): RenderRect[] | undefined {
+  if (!command.pixelSnap || command.matrix || command.localClip) return
+  let rects: RenderRect[]
+  if (command.kind === 'rect') {
+    if (!command.stroke || command.width < 0 || command.height < 0) return
+    rects = pixelAlignedRectStroke(command, command.strokeWidth ?? 1, scaleX, scaleY, strokeRatio)
+  } else {
+    if (command.x1 !== command.x2 && command.y1 !== command.y2) return
+    const rect = pixelAlignedLineStroke(command, command.width ?? 1, scaleX, scaleY, strokeRatio)
+    rects = rect ? [rect] : []
+  }
+  if (!command.clip) return rects
+  const clip = pixelAlignedClipRect(command.clip, scaleX, scaleY)
+  let length = 0
+  for (const rect of rects) {
+    if (rect.x >= clip.x && rect.y >= clip.y && rect.x + rect.width <= clip.x + clip.width && rect.y + rect.height <= clip.y + clip.height) {
+      if (rect.width > 0 && rect.height > 0) rects[length++] = rect
+    } else {
+      const clipped = intersectRect(rect, clip)
+      if (clipped.width > 0 && clipped.height > 0) rects[length++] = clipped
+    }
+  }
+  rects.length = length
+  return rects
 }
 
 export function parseColor(value: string): [number, number, number, number] {

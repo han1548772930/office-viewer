@@ -138,7 +138,8 @@ describe('cell rich text rendering', () => {
     const upstream = createSheetRichTextEditorScene(cell, area, area, 1, { start: 2, end: 2 }, { ...appearance, caretAffinity: 'upstream' })
     const downstream = createSheetRichTextEditorScene(cell, area, area, 1, { start: 2, end: 2 }, { ...appearance, caretAffinity: 'downstream' })
     assert.equal(upstream.commands.filter(command => command.kind === 'line').at(-1).y1, upstream.lines[0].top)
-    assert.equal(downstream.commands.filter(command => command.kind === 'line').at(-1).y1, downstream.lines[1].top)
+    const caret = downstream.commands.filter(command => command.kind === 'line').at(-1)
+    assert.equal(caret.y1, downstream.lines[1].top); assert.equal(caret.pixelSnap, true)
   })
 
   test('mouse hits at the end and start of adjacent wrapped rows share offsets while retaining their own affinity', () => {

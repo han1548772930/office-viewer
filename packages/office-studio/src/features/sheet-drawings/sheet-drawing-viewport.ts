@@ -14,6 +14,8 @@ export interface SheetDrawingPaneLayout {
   clip: RenderRect
   frozenX: boolean
   frozenY: boolean
+  sheetOriginX?: number
+  sheetOriginY?: number
   handles: Record<SheetDrawingHandle, { x: number; y: number }>
 }
 export function sheetDrawingPaneLayouts(geometry: SpreadsheetGeometry, viewport: GridViewport, frame: SheetDrawingAffineGeometry, includeOutsideFrame = false): SheetDrawingPaneLayout[] {
@@ -22,7 +24,8 @@ export function sheetDrawingPaneLayouts(geometry: SpreadsheetGeometry, viewport:
     const frozenX = geometry.frozenColumns > 0 && pane.clip.x === geometry.headerWidth,
       frozenY = geometry.frozenRows > 0 && pane.clip.y === geometry.headerHeight,
       matrix = multiplyDrawingAffine({ a: viewport.zoom, b: 0, c: 0, d: viewport.zoom,
-        e: geometry.headerWidth - (frozenX ? 0 : viewport.scrollLeft), f: geometry.headerHeight - (frozenY ? 0 : viewport.scrollTop) }, frame.matrix),
+        e: geometry.headerWidth - geometry.sheetOriginX * viewport.zoom - (frozenX ? 0 : viewport.scrollLeft),
+        f: geometry.headerHeight - geometry.sheetOriginY * viewport.zoom - (frozenY ? 0 : viewport.scrollTop) }, frame.matrix),
       projected = { ...frame, matrix }, bounds = drawingAffineBounds(projected),
       rect = { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height }, visible = intersectRect(rect, pane.clip)
     // Rotation handles can lie just outside the content's visible bounds.
@@ -33,13 +36,13 @@ export function sheetDrawingPaneLayouts(geometry: SpreadsheetGeometry, viewport:
     const center = drawingAffinePoint(matrix, frame.width / 2, frame.height / 2), top = handles.n,
       length = Math.hypot(top.x - center.x, top.y - center.y)
     handles.rotate = { x: top.x + (top.x - center.x) / length * 24, y: top.y + (top.y - center.y) / length * 24 }
-    return [{ frame: projected, bounds: rect, clip: pane.clip, frozenX, frozenY, handles }]
+    return [{ frame: projected, bounds: rect, clip: pane.clip, frozenX, frozenY, handles, sheetOriginX: geometry.sheetOriginX, sheetOriginY: geometry.sheetOriginY }]
   })
 }
-export function sheetDrawingWorldPoint(viewport: GridViewport, position: { x: number; y: number }, pane: Pick<SheetDrawingPaneLayout, 'frozenX' | 'frozenY'>): { x: number; y: number } {
+export function sheetDrawingWorldPoint(viewport: GridViewport, position: { x: number; y: number }, pane: Pick<SheetDrawingPaneLayout, 'frozenX' | 'frozenY' | 'sheetOriginX' | 'sheetOriginY'>): { x: number; y: number } {
   const headers = gridViewportHeaders(viewport)
-  return { x: (position.x - headers.width + (pane.frozenX ? 0 : viewport.scrollLeft)) / viewport.zoom,
-    y: (position.y - headers.height + (pane.frozenY ? 0 : viewport.scrollTop)) / viewport.zoom }
+  return { x: (pane.sheetOriginX ?? 0) + (position.x - headers.width + (pane.frozenX ? 0 : viewport.scrollLeft)) / viewport.zoom,
+    y: (pane.sheetOriginY ?? 0) + (position.y - headers.height + (pane.frozenY ? 0 : viewport.scrollTop)) / viewport.zoom }
 }
 export function sheetDrawingGeometryRange(geometry: SpreadsheetGeometry, frame: SheetDrawingAffineGeometry): CellRange {
   const bounds = drawingAffineBounds(frame)

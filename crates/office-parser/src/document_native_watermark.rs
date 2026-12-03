@@ -273,7 +273,11 @@ fn remove_scaffolding(source: &Element, native: &Node, ranges: &mut Vec<(usize, 
     }
 }
 
-pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>, maximum_rules: usize) -> Result<DocumentWatermarkRestoration, String> {
+#[cfg(test)]
+fn restore<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    maximum_rules: usize,
+) -> Result<DocumentWatermarkRestoration, String> {
     restore_with_owned(archive, maximum_rules, &BTreeSet::new())
 }
 pub(crate) fn restore_with_owned<R: Read + Seek>(archive: &mut ZipArchive<R>, maximum_rules: usize,

@@ -67,7 +67,7 @@ test('print scene reuses content and page-watermark ordering without selection/c
       { id: 'back', layer: 'behindText', source: back, sourceVersion: 1 }, { id: 'front', layer: 'inFrontOfText', source: front, sourceVersion: 2 }]]]) })
   const text = scene.commands.findIndex(command => command.kind === 'text')
   assert.ok(scene.commands.findIndex(command => command.source === back) < text); assert.ok(scene.commands.findIndex(command => command.source === front) > text)
-  assert.equal(scene.commands.some(command => command.fill === '#dce1e8' || command.fill === '#24569c' || command.stroke === '#d9dfe7'), false)
+  assert.equal(scene.commands.some(command => command.fill === '#dce1e8' || command.color === '#24569c' || command.stroke === '#d9dfe7'), false)
   assert.deepEqual(scene.commands[0], { kind: 'rect', x: 0, y: 0, width: page.width, height: page.height, fill: '#ffffff' })
 })
 test('physical projections use real paragraph boundaries on every continuation page', () => {

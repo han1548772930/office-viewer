@@ -300,8 +300,11 @@ test('the shared scene previews every member with the same local rotation and di
     near(command.y, offset.y + (rectangle.y + (rectangle.height - rectangle.paintHeight) / 2) * 1.5)
     near(command.rotation ?? 0, current[index].image.angle ?? 0)
   }
-  assert.ok(scene.commands.filter(command => command.kind === 'line').length >= 17)
-  assert.equal(scene.commands.some(command => command.kind === 'rect' && command.fill === '#24569c'), false)
+  const color = 'rgb(22, 119, 255)'
+  const outlines = scene.commands.filter(command => command.kind === 'rect' && command.fill === 'transparent' && command.stroke === color)
+  const edges = scene.commands.filter(command => command.kind === 'line' && command.color === color)
+  assert.equal(outlines.length * 4 + edges.length, 17, 'each member and the group retain four edges plus one group rotation stem')
+  assert.equal(scene.commands.some(command => command.kind === 'line' && command.color === '#24569c'), false)
   assert.deepEqual(model, before)
 })
 

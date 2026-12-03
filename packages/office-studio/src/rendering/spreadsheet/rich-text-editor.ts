@@ -105,7 +105,7 @@ export function createSheetRichTextEditorScene(cell: ExcelCellView, rect: Render
   if (selection.start === selection.end && !options.composing && options.focused !== false) {
     const caret = sheetRichTextEditorCaret(scene, selection.start)
     if (caret) {
-      commands.push({ kind: 'line', x1: caret.x, y1: caret.top, x2: caret.x, y2: caret.top + caret.height, color: options.accent, width: 1, clip })
+      commands.push({ kind: 'line', x1: caret.x, y1: caret.top, x2: caret.x, y2: caret.top + caret.height, color: options.accent, width: 1, pixelSnap: true, clip })
     }
   }
   return scene

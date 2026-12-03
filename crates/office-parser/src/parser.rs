@@ -28,6 +28,13 @@ pub(crate) mod section_geometry;
 #[path = "document_manual_break_tests.rs"]
 mod document_manual_break_tests;
 
+/// Detects and parses a supported Office file into the common model envelope.
+///
+/// ```
+/// let parsed = office_parser::parse_office_bytes(b"Name,Score\nA,10\n", "scores.csv")?;
+/// assert_eq!(parsed.format, "csv");
+/// # Ok::<(), office_parser::ParseFailure>(())
+/// ```
 pub fn parse_office_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope, ParseFailure> {
     validate_input(bytes, file_name)?;
     let format = detect_format(file_name, bytes);
@@ -41,6 +48,7 @@ pub fn parse_office_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope
     }
 }
 
+/// Parses a spreadsheet or delimited text file; rejects document formats.
 pub fn parse_excel_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope, ParseFailure> {
     validate_input(bytes, file_name)?;
     let format = detect_format(file_name, bytes);
@@ -53,6 +61,7 @@ pub fn parse_excel_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope,
     parse_workbook(bytes, file_name, format, &mut crate::document_native_embeds::Budget::default())
 }
 
+/// Parses a supported word-processing file; rejects spreadsheet formats.
 pub fn parse_document_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope, ParseFailure> {
     validate_input(bytes, file_name)?;
     let format = detect_format(file_name, bytes);
@@ -1537,9 +1546,12 @@ fn sheet_payload(
         default_column_width: axis.default_column,
         default_row_height: axis.default_row,
         gridlines: Some(!view.hide_gridlines),
+        gridlines_color: None,
         freeze_panes: view
             .freeze
-            .map(|(rows, columns)| FreezePanePayload { rows, columns }),
+            .map(|(rows, columns)| FreezePanePayload {
+                rows, columns, first_row: None, first_column: None,
+            }),
         zoom: view.zoom,
         show_headers: view.show_headers,
         right_to_left: view.right_to_left,

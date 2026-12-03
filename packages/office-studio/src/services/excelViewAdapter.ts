@@ -1,3 +1,4 @@
+import { readSheetFreeze, type SheetFreezeView } from '../domain/sheet-freeze.ts'
 import type { CellScalar, CellStyle, SpreadsheetSheet, ChartModel, PivotCacheModel, PivotTableModel, SheetTableModel, WorkbookModel, SpreadsheetCell, SheetDataValidationRule, SheetRangeProtectionRule, SheetWorksheetProtectionRule, SheetOutlineState, SheetAutoFilter, SparklineSpec, SheetConditionalFormatRule, SlicerCacheModel, SlicerModel } from '../domain/model.ts'
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model.ts'
 import { normalizeWorkbookCalculationSettings, type IWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
@@ -99,7 +100,7 @@ export interface ExcelSheetView {
   rowCount: number
   columnCount: number
   merges?: string[]
-  freeze?: { rows: number; columns: number }
+  freeze?: SheetFreezeView
   columnWidths?: Record<number, number>
   rowHeights?: Record<number, number>
   axisUnit?: 'cssPixel'
@@ -123,6 +124,8 @@ export interface ExcelSheetView {
   autoFilter?: SheetAutoFilter
   hiddenColumns?: number[]
   showGridlines?: boolean
+  /** null explicitly clears an existing override in view patches. */
+  gridlinesColor?: string | null
   visible?: boolean
   defaultColumnWidth?: number
   defaultRowHeight?: number
@@ -214,7 +217,7 @@ function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
         workbookDefaultStyle: workbook.defaultStyle === undefined ? undefined : cloneModel(workbook.defaultStyle),
         styles: workbook.styles ? cloneModel(workbook.styles) : undefined,
         merges: sheet.mergedRanges.map((r) => cellKey(r.startRow,r.startCol)+':'+cellKey(r.endRow,r.endCol)),
-        freeze: { rows: sheet.frozenRows, columns: sheet.frozenCols },
+        freeze: readSheetFreeze(sheet),
         columnWidths: { ...sheet.columnWidths }, rowHeights: { ...sheet.rowHeights },
         axisUnit: sheet.axisUnit ?? 'cssPixel',
         rowHeightSpans: sheet.rowHeightSpans?.map(span => ({ ...span })), columnWidthSpans: sheet.columnWidthSpans?.map(span => ({ ...span })),
@@ -231,7 +234,7 @@ function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
         autoFilter: sheet.autoFilter ? cloneModel(sheet.autoFilter) : undefined,
         tableFilterHeaders: (workbook.tables ?? []).filter(table => table.sheetId === sheet.id && table.showHeaderRow && table.showAutoFilter !== false)
           .map(table => ({ row: table.range.startRow, columns: table.columns.flatMap((column, index) => column.showFilterButton === false ? [] : [table.range.startCol + index]) })),
-        showGridlines: sheet.showGridlines, visible: sheet.visible,
+        showGridlines: sheet.showGridlines, gridlinesColor: sheet.gridlinesColor ?? null, visible: sheet.visible,
         defaultColumnWidth: sheet.defaultColumnWidth, defaultRowHeight: sheet.defaultRowHeight,
         defaultRowAutoHeight: sheet.defaultRowAutoHeight,
         date1904: workbook.date1904,
@@ -446,10 +449,13 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
         columnHiddenSpans: (source.columnHiddenSpans ?? original?.columnHiddenSpans)?.map(span => ({ ...span })),
         outline: source.outline ? { ...source.outline, groups: source.outline.groups.map(group => ({ ...group })) } : original?.outline ? { ...original.outline, groups: original.outline.groups.map(group => ({ ...group })) } : undefined,
         showGridlines: source.showGridlines ?? original?.showGridlines ?? true,
+        gridlinesColor: source.gridlinesColor === null ? undefined : source.gridlinesColor ?? original?.gridlinesColor,
         defaultColumnWidth: source.defaultColumnWidth ?? original?.defaultColumnWidth,
         defaultRowHeight: source.defaultRowHeight ?? original?.defaultRowHeight,
         defaultRowAutoHeight: source.defaultRowAutoHeight ?? original?.defaultRowAutoHeight,
         frozenRows: source.freeze?.rows ?? original?.frozenRows ?? 0, frozenCols: source.freeze?.columns ?? original?.frozenCols ?? 0,
+        frozenFirstRow: source.freeze ? source.freeze.firstRow : original?.frozenFirstRow,
+        frozenFirstColumn: source.freeze ? source.freeze.firstColumn : original?.frozenFirstColumn,
         mergedRanges: source.merges?.map((merge) => {
           const [start,end] = merge.split(':')
           const first = parseCellKey(start ?? '') ?? {row:0,col:0}

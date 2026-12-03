@@ -20,9 +20,10 @@ export function createCellEditorLayout(geometry: SpreadsheetGeometry, address: s
   if (!point || point.row >= geometry.rows.count || point.column >= geometry.columns.count) return undefined
   const merge = geometry.mergeAt(point.row, point.column)
   const row = merge?.startRow ?? point.row, column = merge?.startColumn ?? point.column
+  if (point.row < geometry.frozenFirstRow || point.column < geometry.frozenFirstColumn) return undefined
   const cellRect = geometry.cellRect(row, column, viewport)
-  const frozenRight = Math.min(viewport.width, geometry.headerWidth + geometry.columns.offset(geometry.frozenColumns) * viewport.zoom)
-  const frozenBottom = Math.min(viewport.height, geometry.headerHeight + geometry.rows.offset(geometry.frozenRows) * viewport.zoom)
+  const frozenRight = Math.min(viewport.width, geometry.headerWidth + geometry.frozenWidth * viewport.zoom)
+  const frozenBottom = Math.min(viewport.height, geometry.headerHeight + geometry.frozenHeight * viewport.zoom)
   const x = column < geometry.frozenColumns ? geometry.headerWidth : frozenRight
   const y = row < geometry.frozenRows ? geometry.headerHeight : frozenBottom
   const right = column < geometry.frozenColumns ? frozenRight : viewport.width

@@ -69,15 +69,17 @@ fn tinted(color: [u8; 3], tint: f64) -> [u8; 3] {
     channels.map(|value| ((value + offset) * 255.0).round().clamp(0.0, 255.0) as u8)
 }
 
-pub fn color_value(node: &Element, theme: Option<&Element>) -> Option<String> {
-    const INDEXED: &[&str] = &["000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF",
+/// Default SpreadsheetML palette for indexed colors 0 through 63.
+pub const DEFAULT_INDEXED_RGB: [&str; 64] = ["000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF",
         "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF", "800000", "008000", "000080", "808000", "800080", "008080", "C0C0C0", "808080",
         "9999FF", "993366", "FFFFCC", "CCFFFF", "660066", "FF8080", "0066CC", "CCCCFF", "000080", "FF00FF", "FFFF00", "00FFFF", "800080", "800000", "008080", "0000FF",
         "00CCFF", "CCFFFF", "CCFFCC", "FFFF99", "99CCFF", "FF99CC", "CC99FF", "FFCC99", "3366FF", "33CCCC", "99CC00", "FFCC00", "FF9900", "FF6600", "666699", "969696",
         "003366", "339966", "003300", "333300", "993300", "993366", "333399", "333333"];
+
+pub fn color_value(node: &Element, theme: Option<&Element>) -> Option<String> {
     let color = if let Some(value) = node.attrs.get("rgb") { rgb(value)? }
         else if let Some(value) = node.attrs.get("theme") { theme_color(theme?, value.parse().ok()?)? }
-        else if let Some(value) = node.attrs.get("indexed") { rgb(INDEXED.get(value.parse::<usize>().ok()?)?)? }
+        else if let Some(value) = node.attrs.get("indexed") { rgb(DEFAULT_INDEXED_RGB.get(value.parse::<usize>().ok()?)?)? }
         else { return None };
     let tint = node.attrs.get("tint").map(|value| value.parse::<f64>().ok()).unwrap_or(Some(0.0))?;
     if !tint.is_finite() || !(-1.0..=1.0).contains(&tint) { return None }

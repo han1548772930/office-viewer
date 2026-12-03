@@ -2,7 +2,7 @@
 
 日期：2026-11-27。固定参考为 Univer v1.6.0，提交 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`；本次读取的 `E:\rust_test\univer` 工作树无在途改动。
 
-状态：十字高亮既有工作台接线已补，测试草稿未运行。冻结、网格线、视口、缩放和十字高亮仍未验收；本次记录不代表完整 Sheets 或 Pro 功能已完成。
+状态：冻结、网格线、视口、缩放和十字高亮仍未验收；下表保留首批盘点基线，最新实现见 [12 月 3 日续批](#sheet-view-implementation-2026-12-03)。
 
 ## 六个根入口与分类
 
@@ -67,3 +67,17 @@
 [crosshair-operations]: https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-crosshair-highlight/src/commands/operations/operation.ts
 [crosshair-service]: https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-crosshair-highlight/src/services/crosshair.service.ts
 [crosshair-render]: https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-crosshair-highlight/src/views/widgets/crosshair-highlight.render-controller.ts
+
+## 2026-12-03 补查：持续可见的网格线不等于颜色契约已对齐
+
+冻结裁剪、网格/行列头和视图导线见 [线条续修](SHEET-02-selection-editing.md#canvas-strokes-2026-12-03)。固定 `packages/sheets/src/facade/f-worksheet.ts::setGridLinesColor/getGridLinesColor` 走 `sheet.command.set-gridlines-color`、worksheet config 的 `gridlinesColor` 和独立历史；`engine-render/src/components/sheets/spreadsheet.ts` 还有用户配置与默认色优先级。补查时本地只有显隐；下节记录本续批实际补齐的路径，不把实现等同于验收。
+
+<a id="sheet-view-implementation-2026-12-03"></a>
+
+## 2026-12-03 续批：冻结六项、网格线颜色、十六项十字高亮
+
+- **冻结：**固定 `set-frozen.command.ts` 将首滚动坐标和冻结数量分开，Facade 两参数为含端点的冻结区间。工作台冻结仍是一个 View 根，由 4 项补到 **6 项**；正文内部普通单元格的上下文 6 项，行、列标题各 3 项（正文处的行/列动作在首行/列可隐藏）。使用既有 `antdv-next` Ribbon / Menu 组件；独立面板或新原生控件数为 0。工作台沿选区 primary、rangeType 和实时可视起点决定动作，OfficeStudio 命令和 Facade 使用同一持久模型和文档历史；`getFrozenRows/Columns` 保留固定版返回首滚动索引的语义，`getFrozenRow/ColumnRange` 返回实际固定区间。几何同时调整 Canvas 四 pane、冻结线/表头、命中、输入与验证浮层、选区、头部拖拽和绘图投影。插删轴更新固定区间。XLSX 在 `sheetView` 写视图起点、在冻结 `pane` 写 split 和首滚动格；生产 Parser 复用已有的 worksheet XML 扫描恢复起点，不另扫大表。[命令](../../packages/office-studio/src/api/sheet-freeze-commands.ts) · [几何](../../packages/office-studio/src/rendering/spreadsheet/layout.ts) · [原生视图 Writer](../../crates/office-writer/src/xlsx_native_compat.rs)
+- **网格线颜色：**固定 `set-gridlines-color.command.ts` / `set-gridlines-color.mutation.ts` 和 `spreadsheet.ts` 的语义落在 `gridlinesColor`、`setGridLinesColor/getGridLinesColor`、命令事件、工作表编辑权限及工作簿撤销/重做；`undefined/null` 恢复默认，显隐与颜色独立。不新增上游没有的颜色按钮。共享场景把解析后的颜色送给 Canvas2D / WebGPU；边线像素规则继续见 [渲染证据](SHEET-02-selection-editing.md#canvas-strokes-2026-12-03)。XLSX 使用 `sheetView.defaultGridColor/colorId` 及共享索引色表，复用已有颜色；分配新色时避开输出中已被标签色、样式、条件格式或迷你图引用的槽。Office 互操作只承诺原生不透明色投影：半透明颜色保存 XLSX 时在白底合成并返回警告，项目快照保留原 CSS；索引耗尽明确报错，不悄悄改写已用颜色。[命令](../../packages/office-studio/src/api/sheet-gridline-commands.ts) · [Writer](../../crates/office-writer/src/xlsx_gridline_colors.rs) · [Parser](../../crates/office-parser/src/sheet_dimension_sidecar.rs) · [Open XML SheetView 规格](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.sheetview?view=openxml-3.0.1)
+- **十字高亮：**对照 `sheets-crosshair-highlight/src/services/crosshair.service.ts` 与 `packages/themes/src/default.ts`，一个根保持不变，场景色板从 8 个常量改为 8 个主题槽 × 2 档透明度，合计 **16 个**；保留 `highlight.background.1` 至 `.16` 的 token，随活跃 `antdv-next` 主题重新解析，选择颜色自动开启，不写工作簿历史。继续使用现有菜单布局，不以每行位置当作新能力。独立 enable/disable 公共 Facade、底栏入口、公式引用选择与窗口间实例状态仍未齐。[色板](../../packages/office-studio/src/features/sheet-crosshair/crosshair-highlight.ts)
+
+新增或补写 [命令/权限/冻结几何草稿](../../packages/office-studio/tests/sheet-gridlines.contract.test.js)、[XLSX 二进制草稿](../../crates/office-parser/src/sheet_dimensions_roundtrip_tests.rs)、[色板草稿](../../packages/office-studio/tests/sheet-crosshair-highlight.contract.test.js) 和 [浏览器 View 草稿](../../tests/browser/sheet-view-toolbar.spec.ts)。只做源码语法与差异静态检查；真实 Excel Save As/重开、两种渲染后端、非零起点下的完整键盘导航/编辑/绘图、缩放与视口每表恢复尚未验收；不声明整个 SHEET-07 / SHEET-20 完成。

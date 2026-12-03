@@ -2,6 +2,7 @@ import type { ExcelCellView } from '../../services/excelViewAdapter'
 import { sheetViewCellAt } from '../../services/excelViewAdapter.ts'
 import type { DrawCommand, RenderRect, RenderScene, RetainedSceneBackground } from '../contracts'
 import { intersectRect } from '../geometry.ts'
+import { sheetGridlinePaint } from './gridline-paint.ts'
 import { cellAddress, columnLabel, GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, gridViewportHeaders, parseAddress, SpreadsheetGeometry } from './layout.ts'
 import type { GridRange, GridViewport } from './layout'
 import { presentSheetCellNumber } from '../../features/sheet-workbench/sheet-number-presentation.ts'
@@ -18,7 +19,7 @@ import { conditionalIconPreset } from '../../features/conditional-formatting/con
 import { evaluateFormula } from '../../features/formula/formula-engine.ts'
 import { conditionalFormatFormulaAt } from '../../features/conditional-formatting/conditional-format-formulas.ts'
 import { createBlankSheet, defaultCellStyle, type SpreadsheetCell, type WorkbookModel } from '../../domain/model.ts'
-import { sheetRangeDashedOutlineCommands, SHEET_SELECTION_HANDLE_SIZE, SHEET_SELECTION_STROKE_WIDTH } from './selection.ts'
+import { sheetRangeDashedOutlineCommands, sheetSelectionOutlineCommand, SHEET_SELECTION_HANDLE_SIZE, SHEET_SELECTION_STROKE_WIDTH } from './selection.ts'
 import { crosshairHighlightRanges } from '../../features/sheet-crosshair/crosshair-highlight.ts'
 import { sheetMergedBorderSegments } from '../../features/sheet-workbench/sheet-cell-border.ts'
 import type { CellRange } from '../../domain/model.ts'
@@ -61,6 +62,8 @@ export function sheetNumberFormatPreviewPatternAt(preview: SheetNumberFormatPrev
 export interface SpreadsheetSceneOptions {
   /** Host appearance only; author cell colors and printed content are separate. */
   interactionTheme?: Partial<SpreadsheetInteractionTheme>
+  /** Default when the worksheet has no custom color (e.g. printing). */
+  gridlinesColor?: string
   sparklineContext?: SparklineRenderContext
   region?: string
   activeCell: string
@@ -124,6 +127,8 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
   options: Omit<SpreadsheetSceneOptions, keyof SpreadsheetDrawingSceneOptions>): SpreadsheetSceneLayers {
   const headerWidth = geometry.headerWidth, headerHeight = geometry.headerHeight
   const interaction = { ...DEFAULT_INTERACTION_THEME, ...options.interactionTheme }
+  const gridlineColor = geometry.sheet.showGridlines === false ? undefined
+    : sheetGridlinePaint(geometry.sheet.gridlinesColor ?? options.gridlinesColor)
   viewport = { ...viewport, headerWidth, headerHeight }
   const sparklineContext: SparklineRenderContext = { ...options.sparklineContext,
     groupCache: new Map(), sampleCache: new Map(), sourceReadCache: new Map() }
@@ -172,7 +177,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     if (rect.width <= 0 || rect.height <= 0 || !foregroundOnly && (visible.width <= 0 || visible.height <= 0)) return
     if (!foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: cell?.background ?? (geometry.sheet.backgroundImage ? 'transparent' : '#ffffff'), clip })
     if (options.canViewCell && !options.canViewCell(row, column)) {
-      if (geometry.sheet.showGridlines !== false && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: '#e5e9f0', strokeWidth: 1, pixelSnap: true, clip })
+      if (gridlineColor && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: gridlineColor, strokeWidth: 1, pixelSnap: true, clip })
       return
     }
     const validationRule = sheetValidationListRuleAt(geometry.sheet.dataValidations, row, column)
@@ -204,7 +209,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     }
     const conditionalIcon = conditionalStyle.icon ? conditionalIconPreset(conditionalStyle.icon.iconType, conditionalStyle.icon.iconId) : undefined
     if (conditionalIcon && !foregroundOnly) foreground.push({ kind: 'text', x: rect.x + 10 * z, y: rect.y + rect.height / 2, text: conditionalIcon.symbol, font: `${16 * z}px "Segoe UI Symbol", sans-serif`, color: conditionalIcon.color, align: 'center', baseline: 'middle', clip: intersectRect(rect, clip) })
-    if (geometry.sheet.showGridlines !== false && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: '#e5e9f0', strokeWidth: 1, pixelSnap: true, clip })
+    if (gridlineColor && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: gridlineColor, strokeWidth: 1, pixelSnap: true, clip })
     const authoredBody = sheetCellBodyContent(cell)
     const effectiveImage = effectiveFormulaImage(cell, formulaImageCellId(geometry.sheet.id, row, column))
     const decodedImage = !authoredBody && effectiveImage && (!options.imageVisible || options.imageVisible(row, column)) && options.imageSource?.(effectiveImage.resource)
@@ -258,7 +263,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
         x = rect.x + (cell?.align === 'left' ? 6 * z : cell?.align === 'right' ? rect.width - size - 6 * z : (rect.width - size) / 2),
         y = rect.y + (cell?.vertical === 'top' ? 0 : cell?.vertical === 'bottom' ? rect.height - size : (rect.height - size) / 2),
         checkboxClip = intersectRect(rect, clip)
-      foreground.push({ kind: 'rect', x, y, width: size, height: size, fill: checkbox.checked ? '#246bfd' : '#ffffff', stroke: checkbox.checked ? '#246bfd' : '#767e8a', strokeWidth: z, clip: checkboxClip })
+      foreground.push({ kind: 'rect', x, y, width: size, height: size, fill: checkbox.checked ? '#246bfd' : '#ffffff', stroke: checkbox.checked ? '#246bfd' : '#767e8a', strokeWidth: z, pixelSnap: true, clip: checkboxClip })
       if (checkbox.checked) foreground.push({ kind: 'line', x1: x + size * .2, y1: y + size * .5, x2: x + size * .43, y2: y + size * .73, color: '#ffffff', width: 2 * z, clip: checkboxClip },
         { kind: 'line', x1: x + size * .43, y1: y + size * .73, x2: x + size * .82, y2: y + size * .25, color: '#ffffff', width: 2 * z, clip: checkboxClip })
     } else if (validationTags) foreground.push(...validationTags)
@@ -312,7 +317,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     if (firstColumn !== undefined && lastColumn !== undefined) {
       for (const row of pane.rows) {
         for (const column of [geometry.contentColumnBefore(row, firstColumn), geometry.contentColumnAfter(row, lastColumn)]) {
-          if (column === undefined || (column < geometry.frozenColumns) !== (firstColumn < geometry.frozenColumns)
+          if (column === undefined || column < geometry.frozenFirstColumn || (column < geometry.frozenColumns) !== (firstColumn < geometry.frozenColumns)
             || geometry.mergeAt(row, column) || sheetValidationListRuleAt(geometry.sheet.dataValidations, row, column)
             || !canSheetCellTextOverflow(geometry.sheet.cells[cellAddress(row, column)])) continue
           paintCell(row, column, pane.clip, foreground, borders, visibleRange, true)
@@ -333,47 +338,25 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     commands.push(...borders, ...foreground)
     for (let rangeIndex = 0; rangeIndex < selectionRanges.length; rangeIndex += 1) {
       const range = selectionRanges[rangeIndex]!
-      const rows = pane.rows.filter(row => row >= range.startRow && row <= range.endRow)
-      const columns = pane.columns.filter(column => column >= range.startColumn && column <= range.endColumn)
-      if (!rows.length || !columns.length) continue
-      const rangeStart = geometry.cellRect(range.startRow, range.startColumn, viewport, false)
-      const rangeEnd = geometry.cellRect(range.endRow, range.endColumn, viewport, false)
-      const left = rangeStart.x, top = rangeStart.y
-      const right = rangeEnd.x + rangeEnd.width, bottom = rangeEnd.y + rangeEnd.height
-      const strokeOffset = SHEET_SELECTION_STROKE_WIDTH / 2
+      const outline = sheetSelectionOutlineCommand(geometry, range, viewport, pane, interaction.primary)
+      if (!outline) continue
       const editingCellRange = options.editing && active && range.startRow === range.endRow && range.startColumn === range.endColumn && active.row === range.startRow && active.column === range.startColumn
-      if (!editingCellRange) {
-        commands.push({ kind: 'line', x1: left + strokeOffset, y1: top + strokeOffset, x2: right + strokeOffset, y2: top + strokeOffset, color: interaction.primary, width: SHEET_SELECTION_STROKE_WIDTH, clip: pane.clip })
-        commands.push({ kind: 'line', x1: left + strokeOffset, y1: bottom + strokeOffset, x2: right + strokeOffset, y2: bottom + strokeOffset, color: interaction.primary, width: SHEET_SELECTION_STROKE_WIDTH, clip: pane.clip })
-        commands.push({ kind: 'line', x1: left + strokeOffset, y1: top + strokeOffset, x2: left + strokeOffset, y2: bottom + strokeOffset, color: interaction.primary, width: SHEET_SELECTION_STROKE_WIDTH, clip: pane.clip })
-        commands.push({ kind: 'line', x1: right + strokeOffset, y1: top + strokeOffset, x2: right + strokeOffset, y2: bottom + strokeOffset, color: interaction.primary, width: SHEET_SELECTION_STROKE_WIDTH, clip: pane.clip })
-      }
+      if (!editingCellRange) commands.push(outline)
       const endpointIsFrozenRow = range.endRow < geometry.frozenRows
       const endpointIsFrozenColumn = range.endColumn < geometry.frozenColumns
       const paneHasEndpoint = pane.rows.some(row => (row < geometry.frozenRows) === endpointIsFrozenRow)
         && pane.columns.some(column => (column < geometry.frozenColumns) === endpointIsFrozenColumn)
       if (rangeIndex === selectionRanges.length - 1 && !editingCellRange && !options.suppressFillHandle && paneHasEndpoint) {
         const handleSize = SHEET_SELECTION_HANDLE_SIZE
-        commands.push({ kind: 'rect', x: right - handleSize / 2, y: bottom - handleSize / 2, width: handleSize - SHEET_SELECTION_STROKE_WIDTH, height: handleSize - SHEET_SELECTION_STROKE_WIDTH, fill: interaction.primary, stroke: '#ffffff', strokeWidth: SHEET_SELECTION_STROKE_WIDTH, clip: pane.clip })
+        const rangeEnd = geometry.cellRect(range.endRow, range.endColumn, viewport, false)
+        const right = rangeEnd.x + rangeEnd.width, bottom = rangeEnd.y + rangeEnd.height
+        commands.push({ kind: 'rect', x: right - handleSize / 2, y: bottom - handleSize / 2, width: handleSize - SHEET_SELECTION_STROKE_WIDTH, height: handleSize - SHEET_SELECTION_STROKE_WIDTH, fill: interaction.primary, stroke: '#ffffff', strokeWidth: SHEET_SELECTION_STROKE_WIDTH, pixelSnap: true, clip: pane.clip })
       }
     }
     const preview = options.fillPreviewRange
     if (preview) {
-      const rows = pane.rows.filter(row => row >= preview.startRow && row <= preview.endRow)
-      const columns = pane.columns.filter(column => column >= preview.startColumn && column <= preview.endColumn)
-      if (rows.length && columns.length) {
-        const start = geometry.cellRect(preview.startRow, preview.startColumn, viewport, false)
-        const end = geometry.cellRect(preview.endRow, preview.endColumn, viewport, false)
-        const left = start.x, top = start.y
-        const right = end.x + end.width, bottom = end.y + end.height
-        const width = SHEET_SELECTION_STROKE_WIDTH
-        const strokeOffset = width / 2
-        const color = interaction.primary
-        commands.push({ kind: 'line', x1: left + strokeOffset, y1: top + strokeOffset, x2: right + strokeOffset, y2: top + strokeOffset, color, width, clip: pane.clip })
-        commands.push({ kind: 'line', x1: left + strokeOffset, y1: bottom + strokeOffset, x2: right + strokeOffset, y2: bottom + strokeOffset, color, width, clip: pane.clip })
-        commands.push({ kind: 'line', x1: left + strokeOffset, y1: top + strokeOffset, x2: left + strokeOffset, y2: bottom + strokeOffset, color, width, clip: pane.clip })
-        commands.push({ kind: 'line', x1: right + strokeOffset, y1: top + strokeOffset, x2: right + strokeOffset, y2: bottom + strokeOffset, color, width, clip: pane.clip })
-      }
+      const outline = sheetSelectionOutlineCommand(geometry, preview, viewport, pane, interaction.primary)
+      if (outline) commands.push(outline)
     }
   }
   for (const range of options.conditionalFormatPreviewRanges ?? []) commands.push(...sheetRangeDashedOutlineCommands(geometry, range, viewport, options.conditionalFormatPreviewColor))
@@ -384,24 +367,41 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
   }
   commands.push({ kind: 'rect', x: 0, y: 0, width: viewport.width, height: headerHeight, fill: interaction.headerBackground })
   commands.push({ kind: 'rect', x: 0, y: headerHeight, width: headerWidth, height: Math.max(0, viewport.height - headerHeight), fill: interaction.headerBackground })
+  // Each header spans only its own axis. The four body panes may reference
+  // the same header twice; drawing it twice darkens antialiased boundaries.
+  const paintedColumns = new Set<boolean>(), paintedRows = new Set<boolean>()
   for (const pane of panes) {
-    for (const column of pane.columns) {
-      const rect = geometry.cellRect(0, column, viewport, false), clip = { x: pane.clip.x, y: geometry.columnOutlineGutterHeight, width: pane.clip.width, height: GRID_HEADER_HEIGHT }
-      commands.push({ kind: 'rect', x: rect.x, y: geometry.columnOutlineGutterHeight, width: rect.width, height: GRID_HEADER_HEIGHT, fill: active?.column === column ? interaction.headerActiveBackground : interaction.headerBackground, stroke: interaction.headerBorder, pixelSnap: true, clip })
-      commands.push({ kind: 'text', x: rect.x + rect.width / 2, y: geometry.columnOutlineGutterHeight + GRID_HEADER_HEIGHT / 2, text: columnLabel(column), font: '12px "Segoe UI", sans-serif', color: active?.column === column ? interaction.primary : interaction.headerText, align: 'center', baseline: 'middle', clip })
+    if (pane.columns.length && pane.clip.width > 0) {
+      const fixed = pane.columns[0]! < geometry.frozenColumns
+      if (!paintedColumns.has(fixed)) {
+        paintedColumns.add(fixed)
+        const clip = { x: pane.clip.x, y: geometry.columnOutlineGutterHeight, width: pane.clip.width, height: GRID_HEADER_HEIGHT }
+        for (const column of pane.columns) {
+          const rect = geometry.cellRect(0, column, viewport, false)
+          commands.push({ kind: 'rect', x: rect.x, y: geometry.columnOutlineGutterHeight, width: rect.width, height: GRID_HEADER_HEIGHT, fill: active?.column === column ? interaction.headerActiveBackground : interaction.headerBackground, stroke: interaction.headerBorder, pixelSnap: true, clip })
+          commands.push({ kind: 'text', x: rect.x + rect.width / 2, y: geometry.columnOutlineGutterHeight + GRID_HEADER_HEIGHT / 2, text: columnLabel(column), font: '12px "Segoe UI", sans-serif', color: active?.column === column ? interaction.primary : interaction.headerText, align: 'center', baseline: 'middle', clip })
+        }
+      }
     }
-    for (const row of pane.rows) {
-      const rect = geometry.cellRect(row, 0, viewport, false), clip = { x: geometry.rowOutlineGutterWidth, y: pane.clip.y, width: GRID_HEADER_WIDTH, height: pane.clip.height }
-      commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: rect.y, width: GRID_HEADER_WIDTH, height: rect.height, fill: active?.row === row ? interaction.headerActiveBackground : interaction.headerBackground, stroke: interaction.headerBorder, pixelSnap: true, clip })
-      commands.push({ kind: 'text', x: headerWidth - 7, y: rect.y + rect.height / 2, text: String(row + 1), font: '12px "Segoe UI", sans-serif', color: active?.row === row ? interaction.primary : interaction.headerText, align: 'right', baseline: 'middle', clip })
+    if (pane.rows.length && pane.clip.height > 0) {
+      const fixed = pane.rows[0]! < geometry.frozenRows
+      if (!paintedRows.has(fixed)) {
+        paintedRows.add(fixed)
+        const clip = { x: geometry.rowOutlineGutterWidth, y: pane.clip.y, width: GRID_HEADER_WIDTH, height: pane.clip.height }
+        for (const row of pane.rows) {
+          const rect = geometry.cellRect(row, 0, viewport, false)
+          commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: rect.y, width: GRID_HEADER_WIDTH, height: rect.height, fill: active?.row === row ? interaction.headerActiveBackground : interaction.headerBackground, stroke: interaction.headerBorder, pixelSnap: true, clip })
+          commands.push({ kind: 'text', x: headerWidth - 7, y: rect.y + rect.height / 2, text: String(row + 1), font: '12px "Segoe UI", sans-serif', color: active?.row === row ? interaction.primary : interaction.headerText, align: 'right', baseline: 'middle', clip })
+        }
+      }
     }
   }
   commands.push({ kind: 'rect', x: 0, y: 0, width: headerWidth, height: headerHeight, fill: interaction.headerBackground })
   commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: geometry.columnOutlineGutterHeight, width: GRID_HEADER_WIDTH, height: GRID_HEADER_HEIGHT, fill: interaction.headerCornerBackground, stroke: interaction.headerBorder, pixelSnap: true })
   commands.push({ kind: 'line', x1: headerWidth - 13, y1: headerHeight - 5, x2: headerWidth - 5, y2: headerHeight - 13, color: interaction.headerMarker, width: 3 })
   for (const line of geometry.outlineBracketLines(viewport)) commands.push({ kind: 'line', x1: line.x1, y1: line.y1, x2: line.x2, y2: line.y2, color: interaction.outline, width: 1, pixelSnap: true })
-  if (geometry.frozenRows) { const y = headerHeight + geometry.rows.offset(geometry.frozenRows) * z; commands.push({ kind: 'line', x1: headerWidth, y1: y, x2: viewport.width, y2: y, color: interaction.frozen, width: 2, pixelSnap: true }) }
-  if (geometry.frozenColumns) { const x = headerWidth + geometry.columns.offset(geometry.frozenColumns) * z; commands.push({ kind: 'line', x1: x, y1: headerHeight, x2: x, y2: viewport.height, color: interaction.frozen, width: 2, pixelSnap: true }) }
+  if (geometry.frozenRows) { const y = headerHeight + geometry.frozenHeight * z; commands.push({ kind: 'line', x1: headerWidth, y1: y, x2: viewport.width, y2: y, color: interaction.frozen, width: 2, pixelSnap: true }) }
+  if (geometry.frozenColumns) { const x = headerWidth + geometry.frozenWidth * z; commands.push({ kind: 'line', x1: x, y1: headerHeight, x2: x, y2: viewport.height, color: interaction.frozen, width: 2, pixelSnap: true }) }
   if (options.watermarkImageSource) commands.push({ kind: 'image', x: 0, y: 0, width: viewport.width, height: viewport.height,
     source: options.watermarkImageSource, sourceVersion: options.watermarkImageVersion })
   return { width: viewport.width, height: viewport.height, background: '#ffffff', commands, hyperlinkHits, drawingOffset,
@@ -420,7 +420,9 @@ export function composeSpreadsheetScene(layers: SpreadsheetSceneLayers, geometry
       if (!pane.clip.width || !pane.clip.height) continue
       const frozenX = geometry.frozenColumns > 0 && pane.clip.x === headerWidth,
         frozenY = geometry.frozenRows > 0 && pane.clip.y === headerHeight,
-        projected = transformOverlayCommand(command, { ...viewport, scrollLeft: frozenX ? 0 : viewport.scrollLeft, scrollTop: frozenY ? 0 : viewport.scrollTop })
+        projected = transformOverlayCommand(command, { ...viewport,
+          scrollLeft: geometry.sheetOriginX * viewport.zoom + (frozenX ? 0 : viewport.scrollLeft),
+          scrollTop: geometry.sheetOriginY * viewport.zoom + (frozenY ? 0 : viewport.scrollTop) })
       projected.clip = projected.clip ? intersectRect(projected.clip, pane.clip) : pane.clip
       if (projected.clip.width > 0 && projected.clip.height > 0) drawingCommands.push(projected)
     }

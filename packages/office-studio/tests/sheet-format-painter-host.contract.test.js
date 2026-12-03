@@ -4,6 +4,7 @@ import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 import { effectScope, ref, toRaw } from 'vue'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 
 let server, painterModule, adapters, commands
 beforeAll(async () => {
@@ -24,15 +25,20 @@ function gate() {
   const waiting = new Promise(resolve => { release = resolve })
   return { started, release, async prepare(candidate) { entered(); await waiting; return candidate } }
 }
+async function enterPrepare(started, applying) {
+  await Promise.race([started, applying.then(() => { throw new Error('The format painter completed without preparing a changed workbook') })])
+}
 function setup(options = {}) {
   const model = createBlankWorkbook(); model.id = 'standalone-painter-host'; model.calculationMode = 'manual'
   const sheet = model.sheets[0]; sheet.rowCount = 30; sheet.columnCount = 20
-  sheet.cells['0:0'] = createCell(0, 0, 12); sheet.cells['0:0'].style.fill = '#abcdef'; sheet.cells['0:0'].style.font.bold = true
+  sheet.cells['0:0'] = createCell(0, 0, 12)
+  setSheetCellStyleProperties(sheet.cells['0:0'], { fill: '#abcdef', font: { bold: true } })
   sheet.cells['0:1'] = createCell(0, 1, 'source neighbour')
   sheet.cells['3:3'] = createCell(3, 3, .25); sheet.cells['3:4'] = createCell(3, 4, 'target neighbour')
   sheet.cells['10:13'] = createCell(10, 13, 'outside')
   if (options.merged) sheet.mergedRanges = [range(0, 0, 0, 1)]
   const view = ref(adapters.toExcelWorkbookView(model)), ranges = ref([range(0, 0, 0, options.merged ? 1 : 0)])
+  assert.equal(view.value.sheets[0].cells.A1.background, '#abcdef', 'the adapter must see an authored source style')
   const active = ref(true), emitted = [], scope = effectScope()
   const subject = scope.run(() => painterModule.useSheetFormatPainter({
     studio: () => undefined, workbook: () => view.value, sheetId: () => sheet.id, ranges: () => ranges.value,
@@ -69,7 +75,7 @@ test('a standalone reactive view publishes one complete format edit and retains 
 test('an unrelated in-place author edit during async preparation rejects the complete older painter candidate', async () => {
   const wait = gate(), owner = setup({ prepare: wait.prepare })
   try {
-    await owner.activate(); const applying = owner.apply(); await wait.started
+    await owner.activate(); const applying = owner.apply(); await enterPrepare(wait.started, applying)
     owner.view.value.sheets[0].cells.N11.value = 'new in-place author'; owner.view.value.sheets[0].cells.N11.rawValue = 'new in-place author'
     const current = copy(owner.view.value); wait.release()
     assert.equal(await applying, false); assert.deepEqual(copy(owner.view.value), current)
@@ -80,7 +86,7 @@ test('an unrelated in-place author edit during async preparation rejects the com
 test('a same-ID replacement revokes the preparation owner even when every serialized field remains equal', async () => {
   const wait = gate(), owner = setup({ prepare: wait.prepare })
   try {
-    await owner.activate(); const applying = owner.apply(); await wait.started
+    await owner.activate(); const applying = owner.apply(); await enterPrepare(wait.started, applying)
     const replacement = copy(owner.view.value); owner.view.value = replacement; wait.release()
     await assert.rejects(applying, /宿主或会话已更改/)
     assert.deepEqual(copy(owner.view.value), replacement); assert.equal(owner.emitted.length, 0)
@@ -91,7 +97,7 @@ test('canceling a painter session during preparation leaves the entire standalon
   const wait = gate(), owner = setup({ prepare: wait.prepare })
   try {
     const before = copy(owner.view.value)
-    await owner.activate(); const applying = owner.apply(); await wait.started
+    await owner.activate(); const applying = owner.apply(); await enterPrepare(wait.started, applying)
     owner.subject.clearPainterSession(); wait.release()
     await assert.rejects(applying, /宿主或会话已更改/)
     assert.deepEqual(copy(owner.view.value), before); assert.equal(owner.emitted.length, 0)

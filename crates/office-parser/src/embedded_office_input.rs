@@ -10,11 +10,6 @@ use crate::document_custom_xml::{self, ContentTypes, PackageNames};
 
 pub(crate) const MAX_CHILD_BYTES: usize = 16 * 1024 * 1024;
 
-pub(crate) struct OfficeInput {
-    pub bytes: Vec<u8>,
-    pub format: &'static str,
-}
-
 fn invalid(message: &str) -> String { format!("OFFICE_NATIVE_EMBED_INVALID: {message}") }
 
 fn opc_format(bytes: &[u8]) -> Result<&'static str, String> {
@@ -93,12 +88,6 @@ fn stream(compound: &mut CompoundFile<Cursor<&[u8]>>, name: &str) -> Result<Vec<
     input.take(MAX_CHILD_BYTES as u64 + 1).read_to_end(&mut result).map_err(|error| invalid(&error.to_string()))?;
     if result.len() > MAX_CHILD_BYTES { return Err(invalid("embedded CFB stream exceeds the child byte budget")); }
     Ok(result)
-}
-
-pub(crate) fn decode(bytes: &[u8]) -> Result<OfficeInput, String> {
-    let input = attachment(bytes, "attachment.bin", "application/octet-stream")?;
-    let format = input.office_format.ok_or_else(|| invalid("attachment has no supported declared Office stream"))?;
-    Ok(OfficeInput { bytes: input.bytes, format })
 }
 
 pub(crate) struct AttachmentInput {

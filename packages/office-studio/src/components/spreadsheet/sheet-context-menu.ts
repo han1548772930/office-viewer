@@ -35,6 +35,7 @@ export interface SheetContextMenuItem {
 
 export interface SheetContextMenuContext {
   readOnly?: boolean
+  canEditView?: boolean
   clipboardCapabilities?: SheetClipboardCapabilities
   sheetId: string
   canDeleteRow: boolean
@@ -175,8 +176,13 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
     return sheetCanvasReadOnlyCommandAllowed(item.commandId) || children?.length ? [{ ...item, children }] : []
   })
   const freeze: SheetContextMenuItem[] = [
-    { id: 'freeze', label: '冻结', commandId: '', icon: 'FreezeToSelectedIcon', children: [
-      { id: 'freeze-selection', label: hit.kind === 'row' ? `冻结至第 ${hit.row + 1} 行` : hit.kind === 'column' ? `冻结至第 ${hit.column + 1} 列` : hit.kind === 'cell' ? `冻结至活动单元格（${hit.row + 1}行${hit.column + 1}列）` : '冻结至活动单元格', commandId: 'sheet.command.freeze-selection', icon: hit.kind === 'row' ? 'FreezeRowIcon' : hit.kind === 'column' ? 'FreezeColumnIcon' : 'FreezeToSelectedIcon', params: hit.kind === 'row' ? { sheetId: options.sheetId, axis: 'row', index: hit.row } : hit.kind === 'column' ? { sheetId: options.sheetId, axis: 'column', index: hit.column } : undefined },
+    { id: 'freeze', label: '冻结', commandId: '', icon: 'FreezeToSelectedIcon', disabled: options.canEditView === false, children: [
+      ...(hit.kind === 'cell' || hit.kind === 'all' ? [{ id: 'freeze-selection', label: '冻结至活动单元格',
+        commandId: 'sheet.command.freeze-selection', icon: 'FreezeToSelectedIcon', params: hit.kind === 'cell' ? { row: hit.row, column: hit.column } : undefined }] : []),
+      ...(hit.kind === 'row' || hit.kind === 'cell' && hit.row > 0 ? [{ id: 'freeze-row', label: `冻结至第 ${hit.row + 1} 行`,
+        commandId: 'sheet.command.set-row-frozen', icon: 'FreezeRowIcon', params: { row: hit.row } }] : []),
+      ...(hit.kind === 'column' || hit.kind === 'cell' && hit.column > 0 ? [{ id: 'freeze-column', label: `冻结至第 ${hit.column + 1} 列`,
+        commandId: 'sheet.command.set-col-frozen', icon: 'FreezeColumnIcon', params: { column: hit.column } }] : []),
       ...(hit.kind === 'column' ? [] : [{ id: 'freeze-first-row', label: '冻结首行', commandId: 'sheet.command.freeze-first-row', icon: 'FreezeRowIcon' }]),
       ...(hit.kind === 'row' ? [] : [{ id: 'freeze-first-column', label: '冻结首列', commandId: 'sheet.command.freeze-first-column', icon: 'FreezeColumnIcon' }]),
       { id: 'unfreeze', label: '取消冻结', commandId: 'sheet.command.unfreeze', icon: 'CancelFreezeIcon', disabled: !options.frozen },

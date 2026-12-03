@@ -65,6 +65,15 @@ impl Plan {
         !self.targets.is_empty()
     }
 
+    pub fn final_page_geometry(&self) -> Option<[f64; 3]> {
+        let target = self.targets.last().filter(|target| target.index + 1 == self.author_count)?;
+        Some([
+            f64::from(target.width) / 15.0,
+            f64::from(target.height) / 15.0,
+            f64::from(target.width - target.left - target.right) / 15.0,
+        ])
+    }
+
     /// Native Word's legacy layout adds an empty note page on small paper when
     /// a multicolumn body ends in a continuous, full-width note section. Keep
     /// the authored settings subtree as an exact inverse of this selective
@@ -182,6 +191,7 @@ impl Plan {
         &mut self,
         root: &mut Element,
         automatic_blanks: &BTreeSet<u32>,
+        leading_pages: usize,
     ) -> Result<bool, ExportError> {
         if !self.has_pending() {
             return Ok(false);
@@ -202,6 +212,9 @@ impl Plan {
                     .filter(|blank| **blank as usize <= target.index)
                     .count();
             validate(&sections[index].node, target)?;
+        }
+        if leading_pages != 0 && (self.final_page_geometry().is_none() || !automatic_blanks.is_empty()) {
+            return Err(watermark::invalid("leading endnote pages have no exclusive final section"));
         }
         // The model writer retains the following author break on the closing
         // section. CT_SectPr.type describes that section's start. Blank-page
@@ -299,7 +312,20 @@ impl Plan {
                     .iter()
                     .rposition(|node| node.is(WORD_NS, "sectPr"))
                     .ok_or_else(|| watermark::invalid("endnote final section vanished"))?;
-                parent.children[final_index] = notes;
+                if leading_pages == 0 {
+                    parent.children[final_index] = notes;
+                } else {
+                    // Word honors a section's next-page start and body paragraph
+                    // breaks; keep the note itself native and at document end.
+                    let mut notes = notes;
+                    replace(&mut notes, "type", Some(value("type", "nextPage")));
+                    page_flow::order_properties(&mut notes);
+                    let mut carriers = (0..leading_pages)
+                        .map(|index| note_page_carrier(index != 0))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    carriers.push(notes);
+                    flow::splice(parent, final_index, 1, carriers).map_err(ExportError::invalid)?;
+                }
             }
         }
         self.processed = true;
@@ -509,6 +535,22 @@ fn attach_section(root: &mut Element, path: &[u32], section: Element) -> Result<
         ));
     }
     append_section(paragraph, section)
+}
+
+fn note_page_carrier(break_before: bool) -> Result<Element, ExportError> {
+    let mut paragraph = element("p");
+    minimal_spacing(&mut paragraph)?;
+    let properties = properties(&mut paragraph)?;
+    properties.push(value("pageBreakBefore", if break_before { "1" } else { "0" }));
+    for name in ["keepLines", "widowControl", "snapToGrid"] {
+        properties.push(value(name, "0"));
+    }
+    let mut numbering = element("numPr");
+    numbering.push(value("numId", "0"));
+    properties.push(numbering);
+    properties.push(value("outlineLvl", "9"));
+    page_flow::order_properties(properties);
+    Ok(paragraph)
 }
 
 fn minimal_spacing(paragraph: &mut Element) -> Result<(), ExportError> {

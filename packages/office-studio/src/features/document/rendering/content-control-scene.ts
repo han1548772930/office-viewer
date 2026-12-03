@@ -19,14 +19,15 @@ export function appendDocumentContentControlScene(scene: RenderScene, geometries
       const area = rect(visible)
       if (area.x + area.width < 0 || area.y + area.height < 0 || area.x > viewport.width || area.y > viewport.height) continue
       const bounds = rect(fragment), clip = fragment.clip ? rect(fragment.clip) : undefined, width = active ? 1.5 : 1
+      // These editor strokes snap in the renderer, without moving the viewport bounds or clip.
       if (control.appearance === 'tags') {
         for (const edge of [{ enabled: fragment.first, x: bounds.x, direction: 1 }, { enabled: fragment.last, x: bounds.x + bounds.width, direction: -1 }]) {
           if (!edge.enabled) continue
-          scene.commands.push({ kind: 'line', x1: edge.x, x2: edge.x, y1: bounds.y, y2: bounds.y + bounds.height, color, width, clip })
+          scene.commands.push({ kind: 'line', x1: edge.x, x2: edge.x, y1: bounds.y, y2: bounds.y + bounds.height, color, width, pixelSnap: true, clip })
           for (const y of [bounds.y, bounds.y + bounds.height]) scene.commands.push({ kind: 'line', x1: edge.x,
-            x2: edge.x + 4 * edge.direction * scale, y1: y, y2: y, color, width, clip })
+            x2: edge.x + 4 * edge.direction * scale, y1: y, y2: y, color, width, pixelSnap: true, clip })
         }
-      } else scene.commands.push({ kind: 'rect', ...bounds, fill: 'rgba(0,0,0,0)', stroke: color, strokeWidth: width, clip })
+      } else scene.commands.push({ kind: 'rect', ...bounds, fill: 'rgba(0,0,0,0)', stroke: color, strokeWidth: width, pixelSnap: true, clip })
     }
   }
 }

@@ -82,7 +82,9 @@ test('draws the remote sheet range in applicable frozen panes without exposing d
   const allowed = peer(presence(sheet())), foreign = peer(presence(sheet(undefined, 'another')), 'unit', { displayName: 'Foreign' })
   const commands = []
   appendSheetPresence(commands, geometry, viewport, [allowed, foreign], () => true)
-  assert.ok(new Set(commands.filter(command => command.kind === 'line').map(command => JSON.stringify(command.clip))).size > 1)
+  const lines = commands.filter(command => command.kind === 'line')
+  assert.ok(new Set(lines.map(command => JSON.stringify(command.clip))).size > 1)
+  assert.ok(lines.every(command => command.pixelSnap))
   assert.deepEqual(commands.filter(command => command.kind === 'text').map(command => command.text), [allowed.displayName])
   const denied = []
   appendSheetPresence(denied, geometry, viewport, [allowed], () => false)
@@ -102,6 +104,9 @@ test('draws remote document carets only on visible live content and respects par
   const options = { selection, focused: false, caretVisible: false, composing: false, images: new Map(), remotePresence: [member] }
   const hasName = options => sceneFromDocument(model, layout, viewport, options).commands.some(command => command.kind === 'text' && command.text === member.displayName)
   assert.equal(hasName(options), true)
+  const caret = sceneFromDocument(model, layout, viewport, options).commands.find(command => command.kind === 'line' && command.pixelSnap)
+  assert.ok(caret?.clip)
+  assert.equal(caret.x1, caret.x2); assert.equal(caret.width, 2)
   assert.equal(hasName({ ...options, printing: true }), false)
   assert.equal(hasName({ ...options, permission: { documentId: 'unit', userId: 'reader' } }), false)
 })

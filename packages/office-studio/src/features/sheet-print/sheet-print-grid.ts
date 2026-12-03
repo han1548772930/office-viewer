@@ -9,8 +9,12 @@ export function sheetPrintGridCommands(geometry: SpreadsheetGeometry, viewport: 
   const dashed = (x1: number, y1: number, x2: number, y2: number, clip: RenderRect) => {
     const horizontal = y1 === y2, start = horizontal ? Math.max(x1, clip.x) : Math.max(y1, clip.y), end = horizontal ? Math.min(x2, clip.x + clip.width) : Math.min(y2, clip.y + clip.height)
     if (horizontal ? y1 < clip.y || y1 > clip.y + clip.height : x1 < clip.x || x1 > clip.x + clip.width) return
-    for (let point = start; point < end; point += 10) result.push({ kind: 'line', x1: horizontal ? point : x1, y1: horizontal ? y1 : point,
-      x2: horizontal ? Math.min(end, point + 6) : x2, y2: horizontal ? y2 : Math.min(end, point + 6), color, width: 1, clip })
+    const origin = horizontal ? x1 : y1, period = 10, dash = 6
+    for (let point = origin + Math.floor((start - origin) / period) * period; point < end; point += period) {
+      const from = Math.max(start, point), to = Math.min(end, point + dash)
+      if (to > from) result.push({ kind: 'line', x1: horizontal ? from : x1, y1: horizontal ? y1 : from,
+        x2: horizontal ? to : x2, y2: horizontal ? y2 : to, color, width: 1, pixelSnap: true, clip })
+    }
   }
   for (const page of pages) {
     if (page.sheetId !== geometry.sheet.id) continue

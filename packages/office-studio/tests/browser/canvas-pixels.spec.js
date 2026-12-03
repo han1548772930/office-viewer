@@ -109,3 +109,86 @@ test('Sheets startup canvas exposes its actual backend and renders visible grid 
   ])
   assert.deepEqual(pageErrors, [])
 })
+
+for (const preferredBackend of ['canvas2d', 'webgpu']) {
+  test(`${preferredBackend}: fractional selection corners, pane seams and zero-width strokes`, async ({ onTestFinished, skip }) => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.5 })
+    onTestFinished(() => page.close())
+    await page.addInitScript(() => performance.setResourceTimingBufferSize(4096))
+    await page.goto(baseURL)
+    await page.locator('[role="grid"][aria-rowcount]').waitFor({ state: 'visible' })
+    if (preferredBackend === 'webgpu' && !await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter({ powerPreference: 'low-power' })))) {
+      skip('This browser does not expose a WebGPU adapter; Canvas2D is reported separately')
+    }
+    const result = await page.evaluate(async (preferredBackend) => {
+      const moduleURL = suffix => {
+        const entry = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname.endsWith(suffix))
+        if (!entry) throw new Error(`Vite did not load ${suffix}`)
+        return entry.name
+      }
+      const { createRenderSurface } = await import(moduleURL('/rendering/createRenderSurface.ts'))
+      const { SpreadsheetGeometry } = await import(moduleURL('/rendering/spreadsheet/layout.ts'))
+      const { createSpreadsheetScene } = await import(moduleURL('/rendering/spreadsheet/scene.ts'))
+      const host = document.createElement('div')
+      Object.assign(host.style, { position: 'fixed', left: '1400px', top: '0' })
+      document.body.append(host)
+      const geometry = new SpreadsheetGeometry({ id: 'edge-test', name: 'Edge test', cells: {}, rowCount: 20,
+        columnCount: 10, defaultColumnWidth: 83, defaultRowHeight: 23 })
+      const width = 601.25, height = 403.5, dpr = window.devicePixelRatio
+      const surface = await createRenderSurface(host, { preferredBackend }), samples = []
+      try {
+        surface.resize(width, height, dpr)
+        const reader = document.createElement('canvas')
+        reader.width = surface.canvas.width; reader.height = surface.canvas.height
+        const context = reader.getContext('2d')
+        if (!context) throw new Error('Canvas2D readback is unavailable')
+        const sx = reader.width / width, sy = reader.height / height
+        const capture = () => {
+          context.drawImage(surface.canvas, 0, 0)
+          const { data } = context.getImageData(0, 0, reader.width, reader.height)
+          return (x, y) => { const start = (y * reader.width + x) * 4; return Array.from(data.subarray(start, start + 3)).join(',') }
+        }
+        for (const zoom of [0.8, 1.17, 1.4]) {
+          const viewport = { width, height, scrollLeft: 17.3, scrollTop: 11.7, zoom }
+          surface.render(createSpreadsheetScene(geometry, viewport, {
+            activeCell: 'B3', selectedCells: [], suppressFillHandle: true, interactionTheme: { primary: '#cd3179' },
+          }))
+          const pixel = capture(), highlight = (x, y) => pixel(x, y) === '205,49,121'
+          const rect = geometry.cellRect(2, 1, viewport)
+          const midX = Math.round((rect.x + rect.width / 2) * sx), midY = Math.round((rect.y + rect.height / 2) * sy)
+          const left = Math.round((rect.x + .5) * sx - 1), right = Math.round((rect.x + rect.width + .5) * sx - 1)
+          const top = Math.round((rect.y + .5) * sy - 1), bottom = Math.round((rect.y + rect.height + .5) * sy - 1)
+          const band = (center, isHighlight) => {
+            let count = 0
+            for (let pixel = Math.round(center) - 3; pixel <= Math.round(center) + 3; pixel++) if (isHighlight(pixel)) count++
+            return count
+          }
+          samples.push({ zoom, corners: [highlight(left, top), highlight(right + 1, top), highlight(left, bottom + 1), highlight(right + 1, bottom + 1)], thickness: [
+            band(rect.y * sy, y => highlight(midX, y)), band((rect.y + rect.height) * sy, y => highlight(midX, y)),
+            band(rect.x * sx, x => highlight(x, midY)), band((rect.x + rect.width) * sx, x => highlight(x, midY)),
+          ] })
+        }
+        const split = 43.62, y = 40.31, stroke = { kind: 'line', x1: 4, y1: y, x2: 90, y2: y, width: 1,
+          color: 'rgba(34,80,144,0.5)', pixelSnap: true }
+        surface.render({ width, height, commands: [
+          { ...stroke, clip: { x: 0, y: 0, width: split, height } },
+          { ...stroke, clip: { x: split, y: 0, width: width - split, height } },
+          { kind: 'line', x1: 20, y1: 70, x2: 70, y2: 70, color: '#ff0000', width: 0 },
+          { kind: 'rect', x: 25, y: 90, width: 40, height: 20, fill: 'transparent', stroke: '#ff0000', strokeWidth: 0 },
+        ] })
+        const pixel = capture(), cross = Math.round(y * sy - 1), seam = Math.round(split * sx), sampleX = Math.round(37 * sx)
+        const seamInk = [-2, -1, 0, 1, 2].map(offset => pixel(seam + offset, cross))
+        const invisibleInk = [70, 90].flatMap(y => [-1, 0, 1].map(offset => pixel(sampleX, Math.round(y * sy) + offset)))
+        return { backend: surface.backend, reason: surface.canvas.dataset.renderBackendReason, samples, seamInk, invisibleInk }
+      } finally { surface.dispose(); host.remove() }
+    }, preferredBackend)
+    assert.equal(result.backend, preferredBackend, result.reason)
+    for (const sample of result.samples) {
+      assert.deepEqual(sample.thickness, [2, 2, 2, 2], `sheet zoom ${sample.zoom}`)
+      assert.deepEqual(sample.corners, [true, true, true, true], `sheet zoom ${sample.zoom}`)
+    }
+    assert.notEqual(result.seamInk[0], '255,255,255')
+    assert.equal(new Set(result.seamInk).size, 1, 'no gap or double compositing at the seam')
+    assert.ok(result.invisibleInk.every(color => color === '255,255,255'), 'width zero leaves no canvas stroke')
+  })
+}

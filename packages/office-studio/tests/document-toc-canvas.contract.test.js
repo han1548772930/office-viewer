@@ -203,7 +203,7 @@ test('TOC scene layers inherit the primary token, viewport clipping and zoom and
   const textIndex = rendered.commands.findIndex(command => command.kind === 'text' && command.text === glyph.tab.leaderText && command.y === off.y + line.baseline * 1.5)
   assert.ok(textIndex > rendered.commands.indexOf(fills[0]))
   assert.ok(rendered.commands.indexOf(outlines[0]) > textIndex)
-  const caretIndex = rendered.commands.findIndex(command => command.kind === 'rect' && command.fill === '#24569c')
+  const caretIndex = rendered.commands.findIndex(command => command.kind === 'line' && command.color === '#24569c')
   assert.ok(caretIndex > rendered.commands.indexOf(outlines[0]))
   const changed = scene(model, layout, selection, viewport, { tocPrimaryColor: '#b42850' })
   assert.ok(changed.commands.some(command => command.kind === 'rect' && command.fill === 'rgba(180, 40, 80, 0.08)'))

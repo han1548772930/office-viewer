@@ -56,6 +56,9 @@ import { SHEET_TABLE_DESIGN_COMMAND, type SheetTableDesignInput, type SheetTable
 import { TableColumnFilterTypeEnum, TableConditionTypeEnum, TableNumberCompareTypeEnum, TableStringCompareTypeEnum, TableDateCompareTypeEnum,
   isSheetTablePublicName, sheetTableInfo, type SheetTableInfoWithUnitId, type SheetTablePublicOptions, type SheetTablePublicFilter } from '../features/sheet-tables/sheet-table-public-api.ts'
 import { parseSheetAddress } from '../features/sheet-workbench/sheet-workbench.ts'
+import { readSheetFreeze, toSheetFreeze, type SheetFreezeView, type SheetFreeze } from '../domain/sheet-freeze.ts'
+import { SET_SHEET_FREEZE_COMMAND } from './sheet-freeze-commands.ts'
+import { SET_SHEET_GRIDLINES_COLOR_COMMAND, TOGGLE_SHEET_GRIDLINES_COMMAND } from './sheet-gridline-commands.ts'
 import { worksheetHiddenState, type WorksheetHiddenState } from '../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
 import { SHEET_AUTO_FILL_COMMAND } from '../features/sheet-workbench/sheet-auto-fill.ts'
 import { resolveSheetFillTarget } from '../features/sheet-workbench/sheet-fill-target.ts'
@@ -1694,35 +1697,50 @@ export class FWorksheet {
     return next ? this.getRange({ startRow: next.range.startRow, endRow: next.range.endRow, startColumn: next.range.startCol,
       endColumn: next.range.endCol, rangeType: 0 }) : null
   }
-  setFrozenRows(rows: number): this {
-    validateIndex(rows, 'rows', true)
-    this.api.mutateWorkbook(this.unitId, 'sheet.command.set-freeze', 'Freeze worksheet rows', (model) => { this.sheet(model).frozenRows = rows })
+  setFrozenRows(rows: number): this
+  setFrozenRows(first: number, last: number): this
+  setFrozenRows(rowsOrFirst: number, last?: number): this {
+    validateIndex(rowsOrFirst, 'rows', true)
+    if (last !== undefined) validateIndex(last, 'last row', true)
+    return this.setFreeze({ ...readSheetFreeze(this.sheet()), rows: last === undefined ? rowsOrFirst : Math.abs(last - rowsOrFirst) + 1,
+      firstRow: last === undefined ? 0 : Math.min(rowsOrFirst, last) })
+  }
+  setFrozenColumns(columns: number): this
+  setFrozenColumns(first: number, last: number): this
+  setFrozenColumns(columnsOrFirst: number, last?: number): this {
+    validateIndex(columnsOrFirst, 'columns', true)
+    if (last !== undefined) validateIndex(last, 'last column', true)
+    return this.setFreeze({ ...readSheetFreeze(this.sheet()), columns: last === undefined ? columnsOrFirst : Math.abs(last - columnsOrFirst) + 1,
+      firstColumn: last === undefined ? 0 : Math.min(columnsOrFirst, last) })
+  }
+  getFreeze(): SheetFreeze { return toSheetFreeze(readSheetFreeze(this.sheet())) }
+  setFreeze(freeze: Partial<SheetFreezeView> | SheetFreeze): this {
+    this.api.executeCommandSync(SET_SHEET_FREEZE_COMMAND, { unitId: this.unitId, subUnitId: this.id,
+      ...('xSplit' in freeze ? freeze : toSheetFreeze({ rows: 0, columns: 0, ...freeze })) })
     return this
   }
-  setFrozenColumns(columns: number): this {
-    validateIndex(columns, 'columns', true)
-    this.api.mutateWorkbook(this.unitId, 'sheet.command.set-freeze', 'Freeze worksheet columns', (model) => { this.sheet(model).frozenCols = columns })
-    return this
+  cancelFreeze(): this { return this.setFreeze({ rows: 0, columns: 0 }) }
+  getFrozenRows(): number { return Math.max(0, this.getFreeze().startRow) }
+  getFrozenColumns(): number { return Math.max(0, this.getFreeze().startColumn) }
+  getFrozenRowRange(): { startRow: number; endRow: number } {
+    const { startRow, ySplit } = this.getFreeze()
+    return { startRow: startRow - ySplit, endRow: startRow - 1 }
   }
-  setFreeze(freeze: { rows?: number; columns?: number }): this {
-    const rows = freeze.rows ?? 0
-    const columns = freeze.columns ?? 0
-    validateIndex(rows, 'rows', true)
-    validateIndex(columns, 'columns', true)
-    this.api.mutateWorkbook(this.unitId, 'sheet.command.set-freeze', 'Freeze worksheet panes', (model) => {
-      const sheet = this.sheet(model)
-      sheet.frozenRows = rows
-      sheet.frozenCols = columns
-    })
-    return this
+  getFrozenColumnRange(): { startColumn: number; endColumn: number } {
+    const { startColumn, xSplit } = this.getFreeze()
+    return { startColumn: startColumn - xSplit, endColumn: startColumn - 1 }
   }
-  getFrozenRows(): number { return this.sheet().frozenRows }
-  getFrozenColumns(): number { return this.sheet().frozenCols }
   setHiddenGridlines(hidden: boolean): this {
-    this.api.mutateWorkbook(this.unitId, 'sheet.command.set-gridlines', 'Set worksheet gridlines', (model) => { this.sheet(model).showGridlines = !hidden })
+    this.api.executeCommandSync(TOGGLE_SHEET_GRIDLINES_COMMAND, { unitId: this.unitId, subUnitId: this.id, showGridlines: hidden ? 0 : 1 })
     return this
   }
-  getHiddenGridlines(): boolean { return !this.sheet().showGridlines }
+  hasHiddenGridLines(): boolean { return this.sheet().showGridlines === false }
+  getHiddenGridlines(): boolean { return this.hasHiddenGridLines() }
+  setGridLinesColor(color: string | null | undefined): this {
+    this.api.executeCommandSync(SET_SHEET_GRIDLINES_COLOR_COMMAND, { unitId: this.unitId, subUnitId: this.id, color })
+    return this
+  }
+  getGridLinesColor(): string | undefined { return this.sheet().gridlinesColor }
   activate(): this { new FWorkbook(this.api, this.unitId).setActiveSheet(this); return this }
 
   /** Sheet-scoped commands must keep the identity resolved by the A1/FRange boundary. */

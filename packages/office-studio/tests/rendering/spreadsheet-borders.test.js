@@ -3,7 +3,9 @@ import { test } from 'vitest'
 import { createSheetBorderLines, sheetBorderDashPattern } from '../../src/rendering/spreadsheet/borders.ts'
 import { createSpreadsheetScene } from '../../src/rendering/spreadsheet/scene.ts'
 import { SpreadsheetGeometry } from '../../src/rendering/spreadsheet/layout.ts'
-import { pixelAlignedLineStroke, pixelAlignedRectStroke } from '../../src/rendering/geometry.ts'
+import { pixelAlignedLineStroke, pixelAlignedRectStroke, pixelAlignedStrokeRects } from '../../src/rendering/geometry.ts'
+import { editorOutlineCommands } from '../../src/rendering/editor-outline.ts'
+import { sheetHeaderDragCommands } from '../../src/rendering/spreadsheet/header-drag.ts'
 
 const round = value => Math.round(value * 1e6) / 1e6
 const viewport = { width: 420, height: 230, scrollLeft: 0, scrollTop: 0, zoom: 1 }
@@ -16,25 +18,95 @@ const colored = (result, color = '#123456') => result.commands.filter(command =>
 test('grid thickness stays uniform in backing pixels across fractional scales, scroll positions and zoom', () => {
   const whole = value => assert.ok(Math.abs(value - Math.round(value)) < 1e-7, `device coordinate ${value} must be integral`)
   for (const dpr of [1, 1.25, 1.5, 1.75, 2, 2.5, 3]) {
-    const sx = Math.round(601.25 * dpr) / 601.25, sy = Math.round(403.75 * dpr) / 403.75
+    const sx = Math.round(601.25 * dpr) / 601.25, sy = Math.round(403.5 * dpr) / 403.5
     for (const zoom of [.67, .8, 1, 1.1, 1.25, 1.75]) {
       for (let row = 0; row < 30; row++) {
         const rect = { x: 44 + 83 * zoom - 17.3, y: 26 + row * 23 * zoom - 11.7, width: 83 * zoom, height: 23 * zoom }
-        const [top, bottom, left, right] = pixelAlignedRectStroke(rect, 1, sx, sy)
+        const [top, bottom, left, right] = pixelAlignedRectStroke(rect, 1, sx, sy, dpr)
         for (const band of [top, bottom, left, right]) {
           whole(band.x * sx); whole(band.y * sy); whole(band.width * sx); whole(band.height * sy)
         }
-        assert.equal(round(top.height * sy), Math.round(sy))
-        assert.equal(round(bottom.height * sy), Math.round(sy))
-        assert.equal(round(left.width * sx), Math.round(sx))
-        assert.equal(round(right.width * sx), Math.round(sx))
-        const vertical = pixelAlignedLineStroke({ x1: rect.x, x2: rect.x, y1: rect.y, y2: rect.y + rect.height }, 1, sx, sy)
+        assert.equal(round(top.height * sy), Math.round(dpr))
+        assert.equal(round(bottom.height * sy), Math.round(dpr))
+        assert.equal(round(left.width * sx), Math.round(dpr))
+        assert.equal(round(right.width * sx), Math.round(dpr))
+        const vertical = pixelAlignedLineStroke({ x1: rect.x, x2: rect.x, y1: rect.y, y2: rect.y + rect.height }, 1, sx, sy, dpr)
         assert.equal(vertical.x, left.x); assert.equal(vertical.width, left.width)
-        const next = pixelAlignedRectStroke({ ...rect, x: rect.x + rect.width }, 1, sx, sy)
+        const next = pixelAlignedRectStroke({ ...rect, x: rect.x + rect.width }, 1, sx, sy, dpr)
         assert.equal(next[2].x, right.x); assert.equal(next[2].width, right.width)
       }
     }
   }
+})
+
+test('selection and fill preview keep all four sides equally thick on uneven backing scales', () => {
+  const width = 601.25, height = 403.5, dpr = 1.5
+  const sx = Math.round(width * dpr) / width, sy = Math.round(height * dpr) / height
+  assert.ok(sx > dpr && sy < dpr, 'the two axes must straddle the same rounding threshold')
+  const viewport = { width, height, zoom: 1.17, scrollLeft: 17.3, scrollTop: 11.7 }
+  const result = createSpreadsheetScene(geometry({}), viewport, {
+    activeCell: 'B3', selectedCells: [], fillPreviewRange: { startRow: 5, endRow: 7, startColumn: 2, endColumn: 3 },
+  })
+  const frames = result.commands.filter(command => command.kind === 'rect' && command.stroke === '#246bfd')
+  assert.equal(frames.length, 2)
+  assert.ok(frames.every(command => command.pixelSnap && command.clip))
+  for (const command of frames) {
+    const sides = pixelAlignedStrokeRects(command, sx, sy, dpr)
+    const thickness = sides.map((side, index) => round(index < 2 ? side.height * sy : side.width * sx))
+    assert.deepEqual(thickness, [2, 2, 2, 2])
+    assert.ok(sides.every(side => round(side.x * sx) % 1 === 0 && round(side.y * sy) % 1 === 0))
+    assert.equal(round((sides[0].y + sides[0].height) * sy), round(sides[2].y * sy), 'corner ink must join')
+  }
+})
+
+test('a scrolled selection does not create a false end inside the frozen pane or redraw its headers', () => {
+  const grid = geometry({}, { freeze: { rows: 1, columns: 1 } })
+  const view = { ...viewport, zoom: 1.17, scrollTop: 40.3, scrollLeft: 100.3 }
+  const source = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
+  const result = createSpreadsheetScene(grid, view, { activeCell: 'A1', selectedCells: [], selectedRanges: [source], suppressFillHandle: true })
+  const frames = result.commands.filter(command => command.kind === 'rect' && command.stroke === '#246bfd')
+  assert.equal(frames.length, 1)
+  const [frame] = frames, ink = pixelAlignedStrokeRects(frame, 1.51, 1.49, 1.5)
+  assert.equal(ink.length, 2, 'only the top and left range edges belong to the visible frozen pane')
+  assert.ok(ink.every(side => (side.x + side.width) * 1.51 <= Math.round((frame.clip.x + frame.clip.width) * 1.51) + 1e-7))
+  const headers = result.commands.filter(command => command.kind === 'text')
+  assert.equal(headers.filter(command => command.text === 'A').length, 1)
+  assert.equal(headers.filter(command => command.text === '1').length, 1)
+})
+
+test('a shared fractional pane edge partitions a translucent stroke without a duplicate pixel', () => {
+  const line = { kind: 'line', x1: 0, y1: 11.17, x2: 90, y2: 11.17, width: 1, color: 'rgba(20,30,40,.5)', pixelSnap: true }
+  const edge = 43.62, sx = 1.51, sy = 1.49, dpr = 1.5
+  const [a] = pixelAlignedStrokeRects({ ...line, clip: { x: 0, y: 0, width: edge, height: 30 } }, sx, sy, dpr)
+  const [b] = pixelAlignedStrokeRects({ ...line, clip: { x: edge, y: 0, width: 90 - edge, height: 30 } }, sx, sy, dpr)
+  assert.equal(round((a.x + a.width) * sx), Math.round(edge * sx))
+  assert.equal(round(b.x * sx), Math.round(edge * sx))
+  assert.equal(round(a.height * sy), 2); assert.equal(round(b.height * sy), 2)
+  assert.equal(pixelAlignedStrokeRects({ ...line, matrix: { a: 1, b: 0.3, c: 0, d: 1, e: 0, f: 0 } }, sx, sy, dpr), undefined)
+})
+
+test('row and column drop guides keep their full thickness on the shared frozen boundary', () => {
+  const grid = geometry({}, { freeze: { rows: 2, columns: 2 } })
+  const view = { ...viewport, zoom: 1.17, scrollTop: 4.5, scrollLeft: 3.4 }
+  const colors = { source: '#0a0a0a', target: '#123456', invalid: '#654321', preview: '#101010' }
+  for (const axis of ['row', 'column']) {
+    const commands = sheetHeaderDragCommands(grid, view, { axis, source: { start: 0, end: 0 }, destination: 2, allowed: true }, colors)
+    const guide = commands.at(-1), [stroke] = pixelAlignedStrokeRects(guide, 1.51, 1.49, 1.5)
+    assert.equal(guide.color, colors.target); assert.equal(guide.clip, undefined)
+    assert.equal(round(axis === 'row' ? stroke.height * 1.49 : stroke.width * 1.51), 6)
+    assert.ok(commands.slice(0, -1).every(command => command.kind === 'rect' && command.clip))
+  }
+})
+
+test('screen-aligned drawing frames close corners, while a shear keeps all vector edges', () => {
+  const points = [{ x: 30.5, y: 20.3 }, { x: 50.5, y: 20.3 }, { x: 50.5, y: 38.9 }, { x: 30.5, y: 38.9 }]
+  const [upright] = editorOutlineCommands(points, '#123456', 1)
+  assert.equal(upright.kind, 'rect'); assert.equal(upright.pixelSnap, true)
+  const sheared = points.map(point => ({ x: point.x + point.y * .2, y: point.y }))
+  const rotated = editorOutlineCommands(sheared, '#123456', 1)
+  assert.equal(rotated.length, 4)
+  assert.ok(rotated.every(command => command.kind === 'line' && !command.pixelSnap))
+  assert.equal(rotated[1].x2, sheared[2].x)
 })
 
 test('grid scene requests pixel alignment without changing authored border geometry', () => {
@@ -43,7 +115,7 @@ test('grid scene requests pixel alignment without changing authored border geome
   assert.ok(grid.length > 10)
   assert.ok(grid.every(command => command.pixelSnap === true))
   assert.ok(colored(result).every(command => command.pixelSnap === undefined))
-  assert.equal(pixelAlignedLineStroke({ x1: 1, y1: 1, x2: 5, y2: 3 }, 1, 1.25, 1.25), undefined)
+  assert.equal(pixelAlignedLineStroke({ x1: 1, y1: 1, x2: 5, y2: 3 }, 1, 1.25, 1.25, 1.25), undefined)
 })
 
 test('dash clipping retains its original phase even when the visible side starts inside a distant cycle', () => {

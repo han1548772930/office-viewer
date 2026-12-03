@@ -9,12 +9,12 @@
 | ID | 现有链路与证据 | 本续批确认的开发工作 / 验证工作 | 归属 |
 | --- | --- | --- | --- |
 | SHEET-01 | [表生命周期](SHEET-01-worksheets.md)：名称、顺序、颜色、两级隐藏、复制与引用变换 | 本续批未新增核实开发缺口；跨表对象/来源复制、撤销及原生重开待统一验收 | 主任务共享 workbook 生命周期 |
-| SHEET-02 | [选区与编辑](SHEET-02-selection-editing.md)：输入会话、填充、合并、清除、DPR 网格与连续快速输入 | 新输入与共享发布改动尚未验收；真实 Windows IME、冻结下拖选/填充、权限及历史闭环需执行 | 主任务 Canvas / 输入桥 |
+| SHEET-02 | [选区与编辑](SHEET-02-selection-editing.md)：输入会话、填充、合并、清除、DPR 网格与连续快速输入 | [分数 DPR、闭合选框与冻结裁剪](SHEET-02-selection-editing.md#canvas-strokes-2026-12-03) 已改；真实 Windows IME、两后端、冻结下拖选/填充、权限及历史闭环待验收 | 主任务 Canvas / 输入桥 |
 | SHEET-03 | [轴结构](SHEET-03-axis-structure.md)：行列插删、移动复制、尺寸与资源变换 | 图表当前公式来源须随既有结构变换重建；图表原生 anchor behavior 的结构编辑与写出需收口 | 主任务共享变换；Sheets 图表来源 |
 | SHEET-04 | [格式](SHEET-04-formatting.md)、[范围主题](SHEET-04-range-theme.md)、[字体](SHEET-04-05-fonts-rich-text.md) | 字体上下标与大范围格式刷已有增量；完整复杂脚本/shaping 为共享文本事项，本续批新增路径待验收 | 主任务共享样式/文本；Sheets 增量证据 |
 | SHEET-05 | [富文本输入](SHEET-04-05-fonts-rich-text.md)：运行轨迹、原生事件与同一单格历史 | 当前输入覆盖层及上下标须验证 Canvas/IME/保存；未把可输入或有运行字段当作复杂脚本已完成 | 主任务共享文本/输入桥 |
 | SHEET-06 | [数字格式与地区货币](SHEET-06-regional-currency.md) | 本续批未新增核实开发缺口；日期系统、原始值/显示值及独立 Office 格式样本待验收 | 主任务值语义 / IO |
-| SHEET-07 | [视图与冻结](SHEET-07-20-view-entry-review.md) | 本续批未新增核实开发缺口；Canvas2D/WebGPU、冻结对象/输入桥坐标、缩放与每表恢复待验收 | 主任务渲染 / 视图 |
+| SHEET-07 | [视图与冻结](SHEET-07-20-view-entry-review.md) | 六项冻结与非零起点、网格线颜色命令/历史及原生 XLSX 已接；两后端、Excel、缩放与每表恢复待验收 | 主任务渲染 / 视图 |
 | SHEET-08 | [剪贴板](SHEET-08-clipboard-ui-2026-11-22.md)、[跨簿依赖复制](SHEET-08-18-29-hidden-totals-copy-2026-11-29.md) | 原生图表已保留 canonical helper 角色、公式/名称/依赖与 spill owner 重映射；复制后的实际源 ACL、隐藏点与内部重开草稿已补，待统一验收 | 主任务资源依赖；Sheets 图表 |
 | SHEET-09 | [计算选项](SHEET-09-calculation-controls.md)、[公式目录](SHEET-09-formulas-entry-review.md) | 动态及递归来源已接唯一公式引擎的只读 expression session；不发布计算结果或创建第二引擎，当前地址/别名/数组预算与权限草稿待验收 | 主任务唯一公式引擎；Sheets 引用追踪 |
 | SHEET-10 | [公式统一验证专题](SHEET-02-04-08-09-10-25-unified-validation-2026-12-01.md) | 目录存在不等于全语义覆盖；本续批未重盘公开函数，数组/spill/volatile/迭代与大样本按既有目录验证 | 主任务公式 / Worker |
@@ -27,9 +27,9 @@
 | SHEET-17 | [线程评论与服务工作台](SHEET-17-DOC-10-server-thread-workbench-2026-11-30.md) | 复杂范围变换、并发/持久用户及服务重启场景按当前共享实现验收，不能凭旧本地 datasource 成功判完成 | 主任务共享评论 / 协作 |
 | SHEET-18 | [表结构](SHEET-18-table-structure.md)、[完整配置/API](SHEET-18-table-api.md)、[主题](SHEET-18-table-themes.md)、[汇总行](SHEET-18-table-totals.md) | 本续批未重新核实历史多格数组/未知样式差项；当前自动扩表、隐藏作者内容、转区域及原生依赖需统一验收 | 主任务表 / 引用 / IO |
 | SHEET-19 | [图片](SHEET-19-images.md)、[水印](SHEET-19-watermarks.md) | OLE/附件与原生 drawing part 来源由主任务收口；真实裁剪/替换、权限、打印和保存样本待验收 | 主任务媒体 / drawing / IO |
-| SHEET-20 | [十字高亮](SHEET-07-20-view-entry-review.md) | 本续批未新增核实开发缺口；冻结/滚动/缩放一致性及不写内容历史待验收 | 主任务视图 operation |
+| SHEET-20 | [十字高亮](SHEET-07-20-view-entry-review.md) | 16 个视图主题色已接；底栏、公开 enable/disable 和公式引用选择仍有缺口，冻结/滚动/缩放及纯视图历史待验收 | 主任务视图 operation |
 | SHEET-21 | [形状/SmartArt](SHEET-21-shapes-smartart.md)、[组合](SHEET-21-drawing-groups.md) | 完整几何/文本/复杂材质差项由共享 drawing 实现核对；不将保留 XML 算视觉实现 | 主任务共享 drawing；Docs 协调 |
-| SHEET-22 | [图表目录](SHEET-22-chart-type-audit.md)、[编辑](SHEET-22-chart-editing.md)、[原生图表](SHEET-29-native-charts.md) | 本续批已收口确认的动态/递归源 ACL、隐藏点及复制依赖；独立 X 轴、系列日期、混合 2D/3D 和 tile/unscaled paint 已有实现，进入统一验证准备；原生视觉/文件与性能未验收 | Sheets 图表独立模块 |
+| SHEET-22 | [图表目录](SHEET-22-chart-type-audit.md)、[编辑](SHEET-22-chart-editing.md)、[原生图表](SHEET-29-native-charts.md) | 本续批已收口确认的动态/递归源 ACL、隐藏点及复制依赖；独立 X 轴、系列日期、混合 2D/3D 和 tile/unscaled paint 已有实现，进入统一验证准备；[松手提交交接](SHEET-22-chart-editing.md#chart-drag-release-2026-12-03)、原生视觉/文件和性能未验收 | Sheets 图表独立模块 |
 | SHEET-23 | [透视字段](SHEET-23-pivot-fields.md)、[值显示与位置](SHEET-23-24-pivot-values.md) | standalone production host / retained Worker 已接增量；真实字段工具与 Office cache/report 往返、取消与共享预算待验收 | Sheets 透视；主任务共享提交 / IO |
 | SHEET-24 | [透视图](SHEET-24-pivot-charts.md)、[值显示](SHEET-23-24-pivot-values.md) | standalone 图源→公式→pivot→chart 一次父历史已有增量；UI 浏览器草稿及刷新/权限/undo/save/reopen 待验收 | Sheets 图表 / 透视；主任务事务 |
 | SHEET-25 | [切片器](SHEET-25-slicer-interaction.md)、[连接](SHEET-25-slicer-connectivity.md)、[时间线](SHEET-25-timeline.md) | standalone 宿主接口已有增量；完整 Pro 日期/日历与自定义样式的未公开边界继续保留，当前生产交叉筛选与原生 parts 待验收 | Sheets 宿主；主任务过滤 / IO |

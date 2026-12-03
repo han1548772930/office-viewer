@@ -45,7 +45,7 @@ import ChartOverlay from './ChartOverlay.vue'
 import { CHART_OBJECT_COMMANDS, type ChartObjectTarget } from '../features/charts/chart-object-commands'
 import type { ChartObjectChange } from '../features/charts/views/use-chart-object-actions'
 import type { ChartEditPanelRoute } from '../features/charts/chart-edit-panel-route'
-import { chartPositionForRange, chartSourceFromGridRange, type ExcelWorkbookChartView } from './chart-overlay-model'
+import { chartPositionForRange, chartSourceFromGridRange, type ChartLayoutChange, type ExcelWorkbookChartView } from './chart-overlay-model'
 import type { DrawCommand } from '../rendering/contracts'
 import { SpreadsheetGeometry, type GridHit, type GridRange, type SpreadsheetRenderSheet } from '../rendering/spreadsheet/layout'
 import { addRange, containsCell, selectionBounds, selectionCount, subtractRange } from '../rendering/spreadsheet/selection'
@@ -58,7 +58,10 @@ import SheetFooter from './spreadsheet/SheetFooter.vue'
 import { createSheetRibbon, type SlicerRibbonControlState } from './spreadsheet/sheet-ribbon'
 import { canConfigurePanelSlicer } from '../features/slicer/slicer-panel-state'
 import { slicerPanelOwnerCurrent, type SlicerPanelOwner } from '../features/slicer/slicer-panel-owner'
-import { calculateSelectionStatistics, frozenPaneCountsForSelection, normalizeSheetViewState, parseSheetAddress, validateSheetName, type SheetViewState } from '../features/sheet-workbench/sheet-workbench'
+import { DEFAULT_CROSSHAIR_COLOR_TOKEN, sheetCrosshairPalette } from '../features/sheet-crosshair/crosshair-highlight.ts'
+import { selectionSheetFreeze, type SheetFreezeMode } from '../domain/sheet-freeze.ts'
+import { SHEET_FREEZE_UI_COMMANDS } from '../api/sheet-freeze-commands.ts'
+import { calculateSelectionStatistics, normalizeSheetViewState, parseSheetAddress, validateSheetName, type SheetViewState } from '../features/sheet-workbench/sheet-workbench'
 import { normalizeSheetSelection, type SheetSelectionState } from '../features/sheet-workbench/sheet-selection.ts'
 import { planSheetSelectionShortcut, SheetSelectionDirections, type SheetSelectionShortcutKey } from '../features/sheet-workbench/sheet-selection-navigation.ts'
 import { prepareSheetViewFormulaModels, projectSheetViewFormulaResult } from '../features/sheet-workbench/sheet-view-formulas'
@@ -384,6 +387,7 @@ watch(() => props.studio, () => { cancelEdit() }, { flush: 'sync' })
 const selecting = ref(false)
 const formulaInput = ref<InstanceType<typeof SheetFormulaBar> | null>(null)
 const spreadsheetCanvas = ref<InstanceType<typeof SpreadsheetCanvas> | null>(null)
+const sheetViewportOrigin = ref({ x: 0, y: 0 })
 const printPending = ref(false)
 const workbookSnapshotPending = ref(false)
 const shapeUiOpen = ref(false)
@@ -392,7 +396,7 @@ const displayPreference = useWorkbenchDisplay()
 const chrome = computed(() => workbenchVisibility(displayPreference?.value.chrome ?? 'full'))
 const zoom = ref<number>(displayPreference?.value.zoom ?? 100)
 const crosshairEnabled = ref(false)
-const crosshairColor = ref('rgba(91, 141, 239, 0.18)')
+const crosshairToken = ref(DEFAULT_CROSSHAIR_COLOR_TOKEN)
 const searchText = ref('')
 const replaceText = ref('')
 const findBy = ref<SheetFindBy>('value')
@@ -1191,6 +1195,8 @@ const activeColorMemory = computed(() => colorMemory.value.get(colorMemoryId.val
 const { token: inheritedSheetThemeToken } = theme.useToken()
 const sheetThemeToken = computed(() => props.studio
   ? theme.getDesignToken(componentTheme.value) : inheritedSheetThemeToken.value)
+const crosshairPalette = computed(() => sheetCrosshairPalette(sheetThemeToken.value))
+const crosshairColor = computed(() => crosshairPalette.value.find(swatch => swatch.token === crosshairToken.value)?.color ?? crosshairPalette.value[0]?.color)
 function rememberColor(field: SheetColorField, value: unknown, unitId = colorMemoryId.value): void {
   const previous = colorMemory.value.get(unitId) ?? {}
   const next = rememberSheetColor(previous, field, value)
@@ -1661,6 +1667,7 @@ const ribbonTabs = computed(() => createSheetRibbon({
   drawingFocused: selectedDrawingRefs.value.length > 0,
   canDeleteRow: totalRows.value > 1, canDeleteColumn: (activeSheet.value?.columnCount ?? 0) > 1,
   chartAvailable: Boolean(props.studio && workbook.value.id), gridlines: activeSheet.value?.showGridlines !== false,
+  canEditView: Boolean(activeSheet.value && canEditWorksheetProtection(activeSheet.value, userId.value)),
   pivotChartAvailable: Boolean(props.studio && workbook.value.id && activeSheet.value),
   tableAvailable: Boolean(props.studio && workbook.value.id), tableEditable: canCreateTable.value,
   dataValidationAvailable: Boolean(props.studio && workbook.value.id),
@@ -1677,7 +1684,7 @@ const ribbonTabs = computed(() => createSheetRibbon({
   filterHasCriteria: Object.keys((activeDataTable.value ? activeDataTable.value.autoFilter : activeSheet.value?.autoFilter)?.columns ?? {}).length > 0,
   filterCanToggle: canUseDataRange.value,
   frozen: isFrozen.value, zoom: zoom.value, fullscreen: isFullscreen.value,
-  crosshairEnabled: crosshairEnabled.value, crosshairColor: crosshairColor.value,
+  crosshairEnabled: crosshairEnabled.value, crosshairToken: crosshairToken.value, crosshairPalette: crosshairPalette.value,
   calculationMode: workbook.value.calculationMode ?? 'automatic',
   wrapStrategy: selectionFormat.value.wrapStrategy ?? null,
   outlineSummaryAbove: activeSheet.value?.outline?.summaryAbove ?? false,
@@ -2280,7 +2287,7 @@ function scrollSlicerTo(payload: { slicerId: string; position: number; expectedR
   void updateSlicerPresentation(payload.slicerId, info.type === 'timeline' ? { scrollPosition: payload.position } : { startItem: payload.position }, payload.expectedRevision)
 }
 
-async function updateChartLayout(payload: { chartId: string; patch: Partial<Pick<ChartModel, 'position' | 'size'>> }) {
+async function updateChartLayout(payload: ChartLayoutChange): Promise<void> {
   await applyChartChange(payload.chartId, async chart => { await chart.update(payload.patch); return true })
 }
 
@@ -2660,7 +2667,8 @@ function moveSelection(rowOffset: number, columnOffset: number, extend = false) 
   const [column, row] = splitKey(selectedKey.value)
   const nextColumn = activeSheet.value ? findVisibleSheetColumn(activeSheet.value, column + columnOffset, columnOffset < 0 ? -1 : 1, false) : undefined
   const nextRow = activeSheet.value ? findVisibleSheetRow(activeSheet.value, row - 1 + rowOffset, rowOffset < 0 ? -1 : 1, false) : undefined
-  if (nextRow === undefined || nextColumn === undefined) return
+  if (nextRow === undefined || nextColumn === undefined || nextRow < (activeSheet.value?.freeze?.firstRow ?? 0)
+    || nextColumn < (activeSheet.value?.freeze?.firstColumn ?? 0)) return
   selectCell(`${columnName(nextColumn)}${nextRow + 1}`, extend)
 }
 
@@ -3507,9 +3515,24 @@ function finishCanvasSelection(event: { canceled: boolean; ranges: GridRange[]; 
   finishFormatPainterSelection(event)
 }
 
-function freeze(rows: number, columns: number) {
-  if (!activeSheet.value) return
-  activeSheet.value.freeze = { rows, columns }
+function freeze(mode: SheetFreezeMode, anchor?: unknown) {
+  const sheet = activeSheet.value
+  if (!sheet || !canEditWorksheetProtection(sheet, userId.value)) return
+  const range = selectedRanges.value.at(-1), position = parseAddress(selectedKey.value)
+  const firstVisible = spreadsheetCanvas.value?.firstVisibleCell() ?? { row: 0, column: 0 }
+  const row = anchor && typeof anchor === 'object' && 'row' in anchor && typeof anchor.row === 'number' ? anchor.row : undefined
+  const column = anchor && typeof anchor === 'object' && 'column' in anchor && typeof anchor.column === 'number' ? anchor.column : undefined
+  const primary = range ? { row: row ?? position?.row ?? range.startRow, column: column ?? position?.column ?? range.startColumn,
+    rangeType: mode === 'selection' && row !== undefined && column !== undefined ? 0 : range.rangeType } : undefined
+  if (props.studio) {
+    props.studio.executeCommandSync(SHEET_FREEZE_UI_COMMANDS[mode], { unitId: workbook.value.id, subUnitId: sheet.id, primary, visibleStart: firstVisible })
+    return
+  }
+  const next = selectionSheetFreeze(mode, primary, firstVisible, sheet.rowCount, sheet.columnCount)
+  if (!next) return
+  const current = sheet.freeze
+  if (current?.rows === next.rows && current?.columns === next.columns && current?.firstRow === next.firstRow && current?.firstColumn === next.firstColumn) return
+  sheet.freeze = next
   commitHistory()
 }
 
@@ -4012,25 +4035,21 @@ async function executeRibbon(commandId: string, params?: unknown) {
     'sheet.command.sort-descending': () => sortSelection(false, typeof params === 'object' && params !== null && 'extendSelection' in params && params.extendSelection === true),
     'sheet.command.recalculate': recalculateWorkbook,
     'sheet.operation.start-formula': () => { beginEdit(selectedKey.value, activeCell.value.formula ?? '=', 'formula') },
-    'sheet.command.toggle-gridlines': () => { if (activeSheet.value) { activeSheet.value.showGridlines = activeSheet.value.showGridlines === false; commitHistory() } },
-    'sheet.command.freeze-selection': () => {
-      if (typeof params === 'object' && params !== null && 'axis' in params && 'index' in params) {
-        const value = params as { axis?: unknown; index?: unknown }
-        if (value.axis === 'row' && Number.isSafeInteger(value.index)) freeze(Number(value.index) + 1, 0)
-        else if (value.axis === 'column' && Number.isSafeInteger(value.index)) freeze(0, Number(value.index) + 1)
-        return
-      }
-      const range = selectedRanges.value.at(-1)
-      if (!range) return
-      const counts = frozenPaneCountsForSelection(range)
-      freeze(counts.rows, counts.columns)
+    'sheet.command.toggle-gridlines': () => {
+      const sheet = activeSheet.value
+      if (!sheet || !canEditWorksheetProtection(sheet, userId.value)) return
+      if (props.studio) props.studio.executeCommandSync('sheet.command.toggle-gridlines', { unitId: workbook.value.id, subUnitId: sheet.id })
+      else { sheet.showGridlines = sheet.showGridlines === false; commitHistory() }
     },
-    'sheet.command.freeze-first-row': () => freeze(1, 0), 'sheet.command.freeze-first-column': () => freeze(0, 1),
-    'sheet.command.unfreeze': () => freeze(0, 0),
+    'sheet.command.freeze-selection': () => freeze('selection', params),
+    'sheet.command.set-row-frozen': () => freeze('row', params), 'sheet.command.set-col-frozen': () => freeze('column', params),
+    'sheet.command.freeze-first-row': () => freeze('first-row'), 'sheet.command.freeze-first-column': () => freeze('first-column'),
+    'sheet.command.unfreeze': () => freeze('cancel'),
     'sheet.operation.toggle-crosshair-highlight': () => { crosshairEnabled.value = !crosshairEnabled.value },
     'sheet.operation.set-crosshair-highlight-color': () => {
-      if (typeof params !== 'string') return
-      crosshairColor.value = params
+      const token = typeof params === 'string' ? params : params && typeof params === 'object' && 'value' in params ? params.value : undefined
+      if (typeof token !== 'string' || !crosshairPalette.value.some(swatch => swatch.token === token)) return
+      crosshairToken.value = token
       crosshairEnabled.value = true
     },
     'sheet.operation.zoom-in': () => { zoom.value = Math.min(400, zoom.value + 10) },
@@ -4277,7 +4296,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       :validation-feedback="validationFeedback" :validation-tag-options="validationTagOptions" :validation-input-owner="ribbonEditorOwner"
       :validation-current-year="new Date().getFullYear()" :overlay-commands="chartCommands" :slicers="slicerControls" :selected-slicer-id="selectedSlicerId"
       :drawing-scene="drawingScene" :selected-drawing-refs="selectedDrawingRefs" :shape-toolbar-visible="uiShapeToolbarVisible"
-      @select-drawing="selectDrawing" @drawing-command="runDrawingCommand" @chart-event="routeCanvasChartEvent"
+      @select-drawing="selectDrawing" @drawing-command="runDrawingCommand" @chart-event="routeCanvasChartEvent" @viewport-origin="sheetViewportOrigin = $event"
       @open-embedding="openDrawingEmbedding"
       :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" :image-interaction-blocked="imageUiOpen || Boolean(uiWatermarkPending) || printPending || shapeUiOpen || outlineUiOpen || validationPanelOpen || validationCellOpen || Boolean(rangeThemePending || cellShiftPending || axisSizePending || mergeRequest || painterRequest)"
       @select-image="selectImage" @edit-image="openImageEditor" @save-image="saveImage" @image-command="runImageCommand"
@@ -4300,11 +4319,11 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
           @host-wheel="scrollHost" @host-pointer="hostPointer" @content-height="setEmbeddingContentHeight" @return-focus="() => { closeDrawingEmbedding(); focusGrid() }" />
       </template>
     </SpreadsheetCanvas>
-        <ChartOverlay v-if="activeSheet" ref="chartOverlay" :read-only="contextReadOnly" :studio="props.studio" :workbook="chartWorkbook" :active-sheet-id="activeSheet.id" :zoom="zoom" :active="workbenchActive" :header-width="sheetViewportHeaders.width" :header-height="sheetViewportHeaders.height" :restore-focus-allowed="!rangeThemePending && !cellShiftPending && !imageUiOpen && !uiWatermarkPending && !printPending && !shapeUiOpen && !outlineUiOpen && !pivotChartPanelOpen && !chartEditorOpen && !chartModalOpen" :open-chart-editor="openFocusedChartPanel" :open-pivot-chart-settings="openPivotChartFieldSettings"
+        <ChartOverlay v-if="activeSheet" ref="chartOverlay" :read-only="contextReadOnly" :studio="props.studio" :workbook="chartWorkbook" :active-sheet-id="activeSheet.id" :zoom="zoom" :active="workbenchActive" :header-width="sheetViewportHeaders.width" :header-height="sheetViewportHeaders.height" :sheet-origin="sheetViewportOrigin" :restore-focus-allowed="!rangeThemePending && !cellShiftPending && !imageUiOpen && !uiWatermarkPending && !printPending && !shapeUiOpen && !outlineUiOpen && !pivotChartPanelOpen && !chartEditorOpen && !chartModalOpen" :open-chart-editor="openFocusedChartPanel" :open-pivot-chart-settings="openPivotChartFieldSettings"
           :selected-drawing-refs="selectedDrawingRefs" :drawing-order="drawingOrder" :drawing-visible="canViewDrawing" :drawing-selectable="ref=>!!drawingScene&&effectiveSheetDrawingProperties(drawingScene,ref).selectable!==false" :route-drawing-event="routeChartDrawingEvent"
           @drawing-command="runDrawingCommand"
           @select-chart="selectChart" @object-change="handleChartObjectChange"
-          @overlay-commands="publishChartCommands" @update-chart="updateChartLayout" @remove-chart="removeChart" />
+          :commit-chart-layout="updateChartLayout" @overlay-commands="publishChartCommands" @remove-chart="removeChart" />
       </SplitterPanel>
       <SplitterPanel class="sheet-context-panel" :size="sheetSidebarOpen ? sheetSidebarWidth : 0" :min="sheetSidebarOpen ? 280 : 0" :max="800" :resizable="sheetSidebarOpen">
         <CustomNumberFormatPanel v-if="customNumberFormatOpen" v-model:open="customNumberFormatOpen" :disabled="!canFormatSelection" :date1904="activeDate1904" :current-pattern="numberFormatSource.pattern" :sample-value="numberFormatSource.sample" :selection-key="numberFormatSelectionKey" @preview="previewNumberFormat" @apply="applyCustomNumberFormat" @preference-error="(message) => emit('notify', { type: 'warning', message })" />

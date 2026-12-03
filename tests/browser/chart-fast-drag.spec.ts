@@ -11,7 +11,12 @@ interface ChartFastDragProbe {
   captures: Array<{ kind: 'gotpointercapture' | 'lostpointercapture'; pointerId: number; trusted: boolean; time: number }>
   startedAt?: number
 }
-declare global { interface Window { __chartFastDragProbe: ChartFastDragProbe } }
+declare global {
+  interface Window {
+    __chartFastDragProbe: ChartFastDragProbe
+    __chartReleaseGate: { entered: boolean; release: () => void }
+  }
+}
 
 async function position(object: Locator): Promise<Position> {
   return object.evaluate(element => ({ left: parseFloat((element as HTMLElement).style.left), top: parseFloat((element as HTMLElement).style.top) }))
@@ -183,3 +188,58 @@ test('a workbook revision cancels a fast captured preview before pointerup and p
   expect(unrelated).toBe('Unrelated revision')
   expect((await page.evaluate(() => window.__chartFastDragProbe)).errors).toEqual([])
 })
+
+for (const outcome of ['published', 'rejected'] as const) {
+  test(`chart release holds the painted drop location until an update is ${outcome}`, async ({ page }) => {
+    const { hitbox, object } = await setup(page, `Delayed chart drop ${outcome}`)
+    const before = await author(page), initial = await position(object)
+    await page.evaluate(async ({ chartId, outcome }) => {
+      const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
+      const { studio }: typeof import('../../examples/workbench/src/runtime') = await import(resource.name)
+      const original = studio.commitChartChange
+      let release!: () => void
+      const wait = new Promise<void>(resolve => { release = resolve })
+      const gate = window.__chartReleaseGate = { entered: false, release }
+      studio.commitChartChange = async (...args: Parameters<typeof original>) => {
+        if (args[1] !== 'Update chart' || args[2] !== chartId) return original.apply(studio, args)
+        studio.commitChartChange = original
+        gate.entered = true
+        await wait
+        if (outcome === 'rejected') throw new Error('Chart drop rejected by test')
+        return original.apply(studio, args)
+      }
+    }, { chartId: await hitbox.getAttribute('data-chart-id'), outcome })
+
+    const start = await begin(page, hitbox)
+    const drop = { left: initial.left + 640, top: initial.top + 145 }
+    await page.mouse.move(start.x + 640, start.y + 145)
+    await expect.poll(() => position(object)).toEqual(drop)
+    const beforeRelease = await page.evaluate(() => performance.now())
+    await page.mouse.up()
+    await expect.poll(() => page.evaluate(() => window.__chartReleaseGate.entered)).toBe(true)
+    try {
+      await expect(hitbox).toHaveAttribute('aria-busy', 'true')
+      expect(await hitbox.evaluate(element => element.hasPointerCapture(window.__chartFastDragProbe.pointerId))).toBe(false)
+      const frames = await page.evaluate(async releaseTime => {
+        for (let frame = 0; frame < 4; frame++) await new Promise<number>(resolve => requestAnimationFrame(resolve))
+        return window.__chartFastDragProbe.paints.filter(paint => paint.time >= releaseTime)
+      }, beforeRelease)
+      expect(frames.length).toBeGreaterThan(0)
+      for (const { left, top } of frames) expect({ left, top }).toEqual(drop)
+      expect(await position(object)).toEqual(drop)
+      expect(await author(page)).toEqual(before)
+    } finally {
+      await page.evaluate(() => window.__chartReleaseGate.release())
+    }
+    const expected = outcome === 'published' ? drop : initial
+    await expect(hitbox).toHaveAttribute('aria-busy', 'false')
+    await expect.poll(() => position(object)).toEqual(expected)
+    const after = await author(page)
+    expect(after.chart.position).toEqual({ x: expected.left, y: expected.top })
+    expect(after.undo).toBe(before.undo + (outcome === 'published' ? 1 : 0))
+    if (outcome === 'published') {
+      const paints = await page.evaluate(releaseTime => window.__chartFastDragProbe.paints.filter(frame => frame.time >= releaseTime), beforeRelease)
+      for (const { left, top } of paints) expect({ left, top }).toEqual(drop)
+    }
+  })
+}

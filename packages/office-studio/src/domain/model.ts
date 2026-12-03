@@ -1208,7 +1208,12 @@ export interface SpreadsheetSheet {
   rowAutoHeights?: Record<number, number>
   frozenRows: number
   frozenCols: number
+  /** First pinned indices, not the first scrolling indices. Omitted means zero. */
+  frozenFirstRow?: number
+  frozenFirstColumn?: number
   showGridlines: boolean
+  /** Authored worksheet view color; undefined uses the renderer default. */
+  gridlinesColor?: string
   hiddenRows?: number[]
   /** Compact manual hides; legacy point arrays remain readable and are combined with these ranges. */
   rowHiddenSpans?: SheetAxisSpan<boolean>[]

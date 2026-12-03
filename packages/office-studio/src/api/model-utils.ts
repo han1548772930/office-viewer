@@ -1,3 +1,4 @@
+import { normalizeSheetFreeze, readSheetFreeze, setSheetFreeze } from '../domain/sheet-freeze.ts'
 import {
   createBlankDocument,
   createBlankSheet,
@@ -95,8 +96,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
     sheet.mergedRanges ||= []
     sheet.columnWidths ||= {}
     sheet.rowHeights ||= {}
-    sheet.frozenRows ||= 0
-    sheet.frozenCols ||= 0
+    setSheetFreeze(sheet, readSheetFreeze(sheet))
     sheet.visible ??= true
     sheet.showGridlines ??= true
     sheet.rangeProtectionRules ??= []
@@ -256,6 +256,7 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   sheet.columnCount = numberOrUndefined(input.columnCount) ?? DEFAULT_SHEET_COLUMN_COUNT
   sheet.visible = input.visible !== false
   sheet.showGridlines = input.showGridlines !== false
+  if (typeof input.gridlinesColor === 'string') sheet.gridlinesColor = input.gridlinesColor
   if (input.defaultStyle !== undefined) sheet.defaultStyle = normalizeSheetStyleInput(input.defaultStyle)
   if (input.metadata) sheet.metadata = clone(input.metadata)
   if (Array.isArray(input.images)) sheet.images = clone(input.images)
@@ -268,8 +269,14 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   if (input.columnStyleSpans) sheet.columnStyleSpans = clone(input.columnStyleSpans)
   if (input.rowStylePriority !== undefined) sheet.rowStylePriority = input.rowStylePriority
   if (input.rangeThemeRules !== undefined) sheet.rangeThemeRules = clone(input.rangeThemeRules)
-  sheet.frozenRows = numberOrZero(input.frozenRows ?? (input.freeze as Record<string, unknown> | undefined)?.rows)
-  sheet.frozenCols = numberOrZero(input.frozenCols ?? (input.freeze as Record<string, unknown> | undefined)?.columns)
+  const freeze = inputRecord(input.freeze) ? input.freeze : undefined
+  const rows = numberOrZero(input.frozenRows ?? freeze?.rows ?? freeze?.ySplit)
+  const columns = numberOrZero(input.frozenCols ?? freeze?.columns ?? freeze?.xSplit)
+  const firstRow = numberOrUndefined(input.frozenFirstRow ?? freeze?.firstRow)
+    ?? (numberOrUndefined(freeze?.startRow) ?? rows) - rows
+  const firstColumn = numberOrUndefined(input.frozenFirstColumn ?? freeze?.firstColumn)
+    ?? (numberOrUndefined(freeze?.startColumn) ?? columns) - columns
+  setSheetFreeze(sheet, normalizeSheetFreeze({ rows, columns, firstRow, firstColumn }, sheet.rowCount ?? DEFAULT_SHEET_ROW_COUNT, sheet.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT))
   if (input.cells && typeof input.cells === 'object') sheet.cells = clone(input.cells as Record<string, SpreadsheetCell>)
   const cellData = input.cellData
   if (cellData && typeof cellData === 'object') {

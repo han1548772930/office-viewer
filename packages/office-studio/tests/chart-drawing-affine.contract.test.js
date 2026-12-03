@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { drawingAffinePoint } from '../src/domain/drawing-affine.ts'
 import { GRID_HEADER_HEIGHT as H, GRID_HEADER_WIDTH as W } from '../src/rendering/spreadsheet/layout.ts'
-import { chartDrawingKeyboardTranslation, chartDrawingLocalDelta, chartDrawingLocalPoint, chartDrawingOutlineCommands,
+import { chartDrawingEditorOutlineCommands, chartDrawingKeyboardTranslation, chartDrawingLocalDelta, chartDrawingLocalPoint, chartDrawingOutlineCommands,
   chartDrawingViewportBounds, chartDrawingViewportPoint, chartDrawingWorldPoint } from '../src/features/charts/chart-drawing-affine.ts'
 
 // Deferred contracts. This file has not been run; no server, browser, type check, build or benchmark was started.
@@ -77,6 +77,19 @@ test('parallel and point outlines honor local clip boundaries without leaking or
   assert.equal(commands.length, 2)
   close(commands[0], { x1: W + 90, y1: H + 110, x2: W + 90, y2: H + 150 })
   assert.throws(() => chartDrawingOutlineCommands(chart, 'c', [{ kind: 'rect', x: 0, y: 0, width: 1, height: 1 }]), TypeError)
+})
+
+test('the screen admits a joined outline only for a complete axis-aligned chart frame', () => {
+  const clip = { x: 5, y: 8, width: 60, height: 50 }, points = [[10, 10], [50, 10], [50, 30], [10, 30]]
+  const source = points.map(([x1, y1], index) => ({ kind: 'line', x1, y1, x2: points[(index + 1) % 4][0], y2: points[(index + 1) % 4][1],
+    color: '#123456', width: 1.5, clip }))
+  const chart = legacy(), [box] = chartDrawingEditorOutlineCommands(chart, 'c', source)
+  assert.deepEqual(box, { kind: 'rect', x: chart.position.x + 10, y: chart.position.y + 10, width: 40, height: 20,
+    fill: 'transparent', stroke: '#123456', strokeWidth: 1.5, clip: { ...clip, x: chart.position.x + clip.x, y: chart.position.y + clip.y },
+    drawingRef: { kind: 'chart', id: 'c' }, drawingOverlay: true, pixelSnap: true })
+  assert.ok(chartDrawingOutlineCommands(chart, 'c', source).every(command => command.kind === 'line' && !command.pixelSnap))
+  assert.ok(chartDrawingEditorOutlineCommands(affine(), 'c', source).every(command => command.kind === 'line' && !command.pixelSnap))
+  assert.equal(chartDrawingEditorOutlineCommands(chart, 'c', source.slice(0, 3)).length, 3)
 })
 
 test('object nudges use worksheet pixels and preserve reflection, shear and renderer dimensions', () => {

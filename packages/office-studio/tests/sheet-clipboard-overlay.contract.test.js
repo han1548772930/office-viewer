@@ -47,7 +47,7 @@ test('the existing copy outline emits clipped line commands for whole-sheet and 
   const commands = sheetRangeDashedOutlineCommands(geometry, { startRow: 0, endRow: 1_048_575, startColumn: 0, endColumn: 16_383 }, view, '#3064c7')
   assert.ok(commands.length > 0 && commands.length < 500)
   for (const command of commands) {
-    assert.equal(command.kind, 'line'); assert.equal(command.color, '#3064c7')
+    assert.equal(command.kind, 'line'); assert.equal(command.color, '#3064c7'); assert.equal(command.pixelSnap, true)
     assert.ok(command.clip.x >= GRID_HEADER_WIDTH && command.clip.y >= GRID_HEADER_HEIGHT)
     assert.ok(command.clip.x + command.clip.width <= view.width && command.clip.y + command.clip.height <= view.height)
   }

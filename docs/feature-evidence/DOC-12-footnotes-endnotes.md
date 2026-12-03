@@ -41,6 +41,14 @@ scoped view 与 edit 独立判断。preview、note panel、Canvas 导航与分�
 
 分隔字段的来源与几何需要分开验收。固定 OSS `layout/footnote-layout.ts::defaultSeparatorBody`（205）使用 `U+FFFC` 及覆盖其单字符范围的 `CustomRangeType.FIELD`，fieldType 为 `FOOTNOTE_SEPARATOR` / `FOOTNOTE_CONTINUATION_SEPARATOR`；`layout/block/paragraph/shaping.ts::createNoteGlyph`（332–350）将首分隔宽度设为 `min(192,textWidth)`、续页分隔为 `textWidth`。`extensions/font-and-base-line.ts`（124–133）以 `em/20` 厚度绘制，底边在 baseline 上方 `em/4`。本地此前统一以可用文字宽度 `widthFraction` 绘制 1px divider，位置为首行底部减 2px；默认与明确 FIELD 的新实现见[分隔线字段与几何](#note-separator-field-geometry)。未标记自定义分隔内容仍保留原行为。公开字段映射、空段锚点和本次几何实现均不能证明 Office 显示已经验收。
 
+### 2026-12-03 短页全宽尾注导出（已接线，未验收）
+
+第 22 组旧诊断 [Word](../../test-results/docs-unified-2026-12-03/word-page-flow-twentysecond/report.json) 18 / 18、[PDF](../../test-results/docs-unified-2026-12-03/word-page-flow-twentysecond/pdf-text-pages.json) 17 / 18。唯一 PDF 失败是 `endnote-height-200-native-breaks-2-columns-2-writer`：仅 2 页，预期的第 3 页未出现作者尾注文字。不是移除水印页流的依据。
+
+Writer 只在末节全宽尾注投影、原生 XML 与布局回执均确认单一尾注以至少两个连续空分页开头时，用派生尾注节的 `nextPage` 和空正文承载段的 `pageBreakBefore` 表达这些空页。正文分栏、尾注原生引用与标记、单栏尾注、mode15 和原有完整逆映射保留；非空分隔故事、脚注、自动空白页及相冲突的物理页水印来源保持原路径。`docx_watermark_endnote_sections_tests.rs` 和 `document_watermark_note_break_projection_tests.rs` 草稿覆盖原生 XML、拒绝条件和受保护的双部件恢复，均未运行。
+
+待用同一源码状态的 Writer / Parser 重生成 18 个样本；失败例必须恰有 3 页且尾注文字只在第 3 页，再验证 Word `SaveAs2` 与生产 Parser 重开。Word 重写原生图后旧水印恢复仍为 0 / 15，不放宽来源守卫。细项见 [Docs 统一验证](DOC-unified-validation-2026-12-03.md)。
+
 ## 未运行的验证草稿与缺口
 
 | 草稿文件 | 断言范围 | 状态 |

@@ -1,5 +1,6 @@
 import type { ExcelSheetView } from '../../services/excelViewAdapter'
 import type { RenderRect } from '../contracts'
+import { normalizeSheetFreeze } from '../../domain/sheet-freeze.ts'
 import { hiddenSheetRows, hiddenSheetColumns, sheetAxisViewHiddenSpans } from '../../features/sheet-workbench/sheet-row-visibility.ts'
 import { isSheetCellCoverable } from '../../features/sheet-workbench/sheet-cell-text-layout.ts'
 import { getSheetOutlineLevelControls, getSheetOutlineViewModels, type SheetOutlineViewModel } from '../../features/sheet-outline/sheet-outline-view.ts'
@@ -136,8 +137,15 @@ export class SpreadsheetGeometry {
   readonly merges: GridRange[]
   private readonly mergeRowIndex: MergeRowNode | undefined
   private readonly contentColumns = new Map<number, number[]>()
+  /** Exclusive model indices; the fixed panes start at frozenFirstRow/Column. */
   readonly frozenRows: number
   readonly frozenColumns: number
+  readonly frozenFirstRow: number
+  readonly frozenFirstColumn: number
+  readonly sheetOriginX: number
+  readonly sheetOriginY: number
+  readonly frozenHeight: number
+  readonly frozenWidth: number
   readonly headerWidth: number
   readonly headerHeight: number
   readonly rowOutlineGutterWidth: number
@@ -164,8 +172,15 @@ export class SpreadsheetGeometry {
     const rowSizes = effectiveSheetRowSizes(sheet)
     this.rows = new AxisIndex(sheet.rowCount, defaultRowHeight, rowSizes.sizes, [...hiddenSheetRows(sheet)], rowSizes.spans, sheetAxisViewHiddenSpans(sheet, 'row'))
     this.columns = new AxisIndex(sheet.columnCount, defaultColumnWidth, columnWidths, [...hiddenSheetColumns(sheet)], sheet.columnWidthSpans, sheetAxisViewHiddenSpans(sheet, 'column'))
-    this.frozenRows = Math.max(0, Math.min(sheet.rowCount, sheet.freeze?.rows ?? 0))
-    this.frozenColumns = Math.max(0, Math.min(sheet.columnCount, sheet.freeze?.columns ?? 0))
+    const freeze = normalizeSheetFreeze(sheet.freeze ?? {}, sheet.rowCount, sheet.columnCount)
+    this.frozenFirstRow = freeze.firstRow ?? 0
+    this.frozenFirstColumn = freeze.firstColumn ?? 0
+    this.frozenRows = this.frozenFirstRow + freeze.rows
+    this.frozenColumns = this.frozenFirstColumn + freeze.columns
+    this.sheetOriginX = this.columns.offset(this.frozenFirstColumn)
+    this.sheetOriginY = this.rows.offset(this.frozenFirstRow)
+    this.frozenHeight = this.rows.offset(this.frozenRows) - this.sheetOriginY
+    this.frozenWidth = this.columns.offset(this.frozenColumns) - this.sheetOriginX
     this.merges = (sheet.merges ?? []).flatMap(value => { const [a, b] = value.split(':'); const start = parseAddress(a), end = parseAddress(b ?? a); return start && end ? [{ startRow: Math.min(start.row, end.row), startColumn: Math.min(start.column, end.column), endRow: Math.max(start.row, end.row), endColumn: Math.max(start.column, end.column) }] : [] })
     const bands = new Map<string, MergeBand>()
     this.merges.forEach((range, order) => {
@@ -217,7 +232,7 @@ export class SpreadsheetGeometry {
   }
   /** Content, merged ranges and frozen-column boundaries delimit a text overflow lane. */
   overflowColumnBounds(row: number, column: number): { startColumn: number; endColumn: number } {
-    const minimum = column < this.frozenColumns ? 0 : this.frozenColumns
+    const minimum = column < this.frozenColumns ? this.frozenFirstColumn : this.frozenColumns
     const maximum = column < this.frozenColumns ? this.frozenColumns - 1 : this.columns.count - 1
     const left = this.contentColumnBefore(row, column), right = this.contentColumnAfter(row, column)
     let startColumn = Math.max(minimum, left === undefined ? minimum : left + 1)
@@ -255,8 +270,8 @@ export class SpreadsheetGeometry {
     const endRow = range?.endRow ?? row, endColumn = range?.endColumn ?? column
     const scale = viewport.zoom
     return {
-      x: this.headerWidth + this.columns.offset(startColumn) * scale - (startColumn < this.frozenColumns ? 0 : viewport.scrollLeft),
-      y: this.headerHeight + this.rows.offset(startRow) * scale - (startRow < this.frozenRows ? 0 : viewport.scrollTop),
+      x: this.headerWidth + (this.columns.offset(startColumn) - this.sheetOriginX) * scale - (startColumn < this.frozenColumns ? 0 : viewport.scrollLeft),
+      y: this.headerHeight + (this.rows.offset(startRow) - this.sheetOriginY) * scale - (startRow < this.frozenRows ? 0 : viewport.scrollTop),
       width: (this.columns.offset(endColumn + 1) - this.columns.offset(startColumn)) * scale,
       height: (this.rows.offset(endRow + 1) - this.rows.offset(startRow)) * scale,
     }
@@ -281,13 +296,13 @@ export class SpreadsheetGeometry {
     return {
       scrollLeft: startColumn < this.frozenColumns ? viewport.scrollLeft : reveal(
         viewport.scrollLeft, rect.x, rect.width,
-        this.headerWidth + this.columns.offset(this.frozenColumns) * viewport.zoom, viewport.width,
-        Math.max(0, this.headerWidth + this.columns.offset(this.columns.count) * viewport.zoom - viewport.width),
+        this.headerWidth + this.frozenWidth * viewport.zoom, viewport.width,
+        Math.max(0, this.headerWidth + (this.columns.offset(this.columns.count) - this.sheetOriginX) * viewport.zoom - viewport.width),
       ),
       scrollTop: startRow < this.frozenRows ? viewport.scrollTop : reveal(
         viewport.scrollTop, rect.y, rect.height,
-        this.headerHeight + this.rows.offset(this.frozenRows) * viewport.zoom, viewport.height,
-        Math.max(0, this.headerHeight + this.rows.offset(this.rows.count) * viewport.zoom - viewport.height),
+        this.headerHeight + this.frozenHeight * viewport.zoom, viewport.height,
+        Math.max(0, this.headerHeight + (this.rows.offset(this.rows.count) - this.sheetOriginY) * viewport.zoom - viewport.height),
       ),
     }
   }
@@ -301,9 +316,9 @@ export class SpreadsheetGeometry {
     }
     if (x < this.rowOutlineGutterWidth || y < this.columnOutlineGutterHeight) return undefined
     const scale = viewport.zoom
-    const frozenWidth = this.columns.offset(this.frozenColumns) * scale, frozenHeight = this.rows.offset(this.frozenRows) * scale
-    const columnOffset = (x - this.headerWidth + (x >= this.headerWidth + frozenWidth ? viewport.scrollLeft : 0)) / scale
-    const rowOffset = (y - this.headerHeight + (y >= this.headerHeight + frozenHeight ? viewport.scrollTop : 0)) / scale
+    const frozenWidth = this.frozenWidth * scale, frozenHeight = this.frozenHeight * scale
+    const columnOffset = this.sheetOriginX + (x - this.headerWidth + (x >= this.headerWidth + frozenWidth ? viewport.scrollLeft : 0)) / scale
+    const rowOffset = this.sheetOriginY + (y - this.headerHeight + (y >= this.headerHeight + frozenHeight ? viewport.scrollTop : 0)) / scale
     // AxisIndex.locate deliberately clamps for visible-range queries. A pointer
     // in the unused canvas area must not select that clamped (possibly hidden)
     // final row or column.
@@ -340,13 +355,16 @@ export class SpreadsheetGeometry {
       const extent = axis === 'row' ? viewport.height : viewport.width
       const frozen = axis === 'row' ? this.frozenRows : this.frozenColumns
       const scroll = axis === 'row' ? viewport.scrollTop : viewport.scrollLeft
+      const origin = axis === 'row' ? this.sheetOriginY : this.sheetOriginX
+      const first = axis === 'row' ? this.frozenFirstRow : this.frozenFirstColumn
       for (const view of this.outlineViews[axis]) {
+        if (view.end < first) continue
         let center: number
         if (view.anchor !== null && index.size(view.anchor) > 0) {
-          center = header + (index.offset(view.anchor) + index.size(view.anchor) / 2) * viewport.zoom
+          center = header + (index.offset(view.anchor) - origin + index.size(view.anchor) / 2) * viewport.zoom
             - (view.anchor < frozen ? 0 : scroll)
         } else {
-          const boundary = header + index.offset(view.anchorBoundary) * viewport.zoom
+          const boundary = header + (index.offset(view.anchorBoundary) - origin) * viewport.zoom
             - (view.anchorBoundary <= frozen ? 0 : scroll)
           center = view.summaryAtStart ? boundary + 2 + SHEET_OUTLINE_CONTROL_SIZE / 2
             : boundary - 2 - SHEET_OUTLINE_CONTROL_SIZE / 2
@@ -372,14 +390,16 @@ export class SpreadsheetGeometry {
       const extent = axis === 'row' ? viewport.height : viewport.width
       const frozen = axis === 'row' ? this.frozenRows : this.frozenColumns
       const scroll = axis === 'row' ? viewport.scrollTop : viewport.scrollLeft
-      const frozenEnd = Math.min(extent, header + index.offset(frozen) * viewport.zoom)
+      const origin = axis === 'row' ? this.sheetOriginY : this.sheetOriginX
+      const first = axis === 'row' ? this.frozenFirstRow : this.frozenFirstColumn
+      const frozenEnd = Math.min(extent, header + (index.offset(frozen) - origin) * viewport.zoom)
       for (const view of this.outlineViews[axis]) {
         if (view.collapsed) continue
         const lane = 9 + (view.depth - 1) * OUTLINE_LANE_SIZE
         const add = (start: number, end: number, offset: number, low: number, high: number) => {
           if (end < start || high <= low) return
-          const rawStart = header + index.offset(start) * viewport.zoom - offset
-          const rawEnd = header + index.offset(end + 1) * viewport.zoom - offset
+          const rawStart = header + (index.offset(start) - origin) * viewport.zoom - offset
+          const rawEnd = header + (index.offset(end + 1) - origin) * viewport.zoom - offset
           const first = Math.max(low, rawStart), last = Math.min(high, rawEnd)
           if (last <= first) return
           const line = (a: number, b: number, tick = false) => lines.push({ axis, groupId: view.id,
@@ -389,18 +409,24 @@ export class SpreadsheetGeometry {
           if (rawStart >= low && start === view.start) line(first, first, true)
           if (rawEnd <= high && end === view.end) line(last, last, true)
         }
-        add(view.start, Math.min(view.end, frozen - 1), 0, header, frozenEnd)
+        add(Math.max(view.start, first), Math.min(view.end, frozen - 1), 0, header, frozenEnd)
         add(Math.max(view.start, frozen), view.end, scroll, frozenEnd, extent)
       }
     }
     return lines
   }
+  firstVisibleCell(viewport: GridViewport): { row: number; column: number } {
+    return {
+      row: this.frozenRows ? this.frozenFirstRow : this.rows.locate(Math.max(0, viewport.scrollTop / viewport.zoom)),
+      column: this.frozenColumns ? this.frozenFirstColumn : this.columns.locate(Math.max(0, viewport.scrollLeft / viewport.zoom)),
+    }
+  }
   panes(viewport: GridViewport): Array<{ rows: number[]; columns: number[]; clip: RenderRect }> {
-    const z = viewport.zoom, fw = Math.max(0, Math.min(viewport.width - this.headerWidth, this.columns.offset(this.frozenColumns) * z)), fh = Math.max(0, Math.min(viewport.height - this.headerHeight, this.rows.offset(this.frozenRows) * z))
-    const frozenRows = this.rows.visible(0, (viewport.height - this.headerHeight) / z, 0, this.frozenRows)
-    const frozenColumns = this.columns.visible(0, (viewport.width - this.headerWidth) / z, 0, this.frozenColumns)
-    const rows = this.rows.visible((viewport.scrollTop + fh) / z, (viewport.scrollTop + viewport.height - this.headerHeight) / z, this.frozenRows)
-    const columns = this.columns.visible((viewport.scrollLeft + fw) / z, (viewport.scrollLeft + viewport.width - this.headerWidth) / z, this.frozenColumns)
+    const z = viewport.zoom, fw = Math.max(0, Math.min(viewport.width - this.headerWidth, this.frozenWidth * z)), fh = Math.max(0, Math.min(viewport.height - this.headerHeight, this.frozenHeight * z))
+    const frozenRows = this.rows.visible(this.sheetOriginY, this.sheetOriginY + fh / z, this.frozenFirstRow, this.frozenRows)
+    const frozenColumns = this.columns.visible(this.sheetOriginX, this.sheetOriginX + fw / z, this.frozenFirstColumn, this.frozenColumns)
+    const rows = this.rows.visible(this.sheetOriginY + (viewport.scrollTop + fh) / z, this.sheetOriginY + (viewport.scrollTop + viewport.height - this.headerHeight) / z, this.frozenRows)
+    const columns = this.columns.visible(this.sheetOriginX + (viewport.scrollLeft + fw) / z, this.sheetOriginX + (viewport.scrollLeft + viewport.width - this.headerWidth) / z, this.frozenColumns)
     return [
       { rows, columns, clip: { x: this.headerWidth + fw, y: this.headerHeight + fh, width: viewport.width - this.headerWidth - fw, height: viewport.height - this.headerHeight - fh } },
       { rows: frozenRows, columns, clip: { x: this.headerWidth + fw, y: this.headerHeight, width: viewport.width - this.headerWidth - fw, height: fh } },

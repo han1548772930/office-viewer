@@ -1,3 +1,4 @@
+import { readSheetFreeze, setSheetFreeze, normalizeSheetFreeze } from '../../domain/sheet-freeze.ts'
 import type { CellRange, ChartModel, SheetAutoFilter, SheetConditionalFormatRule, SheetDataValidationRule, SheetTableModel, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { sheetAxisEditSegments, sheetAxisInsertionEdit, sheetAxisMaximum, sheetRangeAxisInterval, sheetRangeWithAxisInterval,
   transformSheetAxisRange, transformSheetAxisReferenceInterval, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
@@ -286,11 +287,22 @@ export function transformWorkbookAxisResources(workbook: WorkbookModel, original
       return ranges.length ? [{ ...rule, ranges }] : []
     })
     sheet.outline = transformSheetOutlineForAxisEdit(before.outline, edit, before, sheet)
-    const insertion = sheetAxisInsertionEdit(edit), count = edit.axis === 'row' ? before.frozenRows : before.frozenCols
-    if (insertion && count > insertion.start) {
-      const frozen = insertion.kind === 'insert' ? count + insertion.count : count - Math.min(insertion.count, count - insertion.start)
-      if (edit.axis === 'row') sheet.frozenRows = Math.min(sheet.rowCount ?? 1_048_576, frozen)
-      else sheet.frozenCols = Math.min(sheet.columnCount ?? 16_384, frozen)
+    const insertion = sheetAxisInsertionEdit(edit)
+    if (insertion) {
+      const freeze = readSheetFreeze(before), rows = edit.axis === 'row'
+      let first = (rows ? freeze.firstRow : freeze.firstColumn) ?? 0
+      let end = first + (rows ? freeze.rows : freeze.columns)
+      if (first < end && insertion.start < end) {
+        if (insertion.kind === 'insert') {
+          if (insertion.start < first) first += insertion.count
+          end += insertion.count
+        } else {
+          const after = (boundary: number) => boundary <= insertion.start ? boundary : Math.max(insertion.start, boundary - insertion.count)
+          first = after(first); end = after(end)
+        }
+        setSheetFreeze(sheet, normalizeSheetFreeze(rows ? { ...freeze, rows: end - first, firstRow: first }
+          : { ...freeze, columns: end - first, firstColumn: first }, sheet.rowCount ?? 1_048_576, sheet.columnCount ?? 16_384))
+      }
     }
   }
   const tableNames = new Set((original.tables ?? []).map(table => table.name.toLowerCase()))

@@ -25,7 +25,7 @@
   },
   "scripts": {
     "check:types": "vue-tsc -p tsconfig.json --noEmit && vue-tsc -p tsconfig.tests.json --noEmit",
-    "build": "vue-tsc -p tsconfig.json --declaration --emitDeclarationOnly --outDir dist/types && vite build"
+    "build": "vue-tsc -p tsconfig.build.json && vite build"
   },
   "dependencies": {
     "@mathjax/mathjax-newcm-font": "4.1.3",

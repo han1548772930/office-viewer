@@ -16,7 +16,7 @@ test('format-painter source has four dashed edges and uses the requested theme c
   assert.ok(lines.length > 4)
   assert.deepEqual([...new Set(lines.filter(line => line.y1 === line.y2).map(line => line.y1))].sort((a, b) => a - b), [26.5, 122.5])
   assert.deepEqual([...new Set(lines.filter(line => line.x1 === line.x2).map(line => line.x1))].sort((a, b) => a - b), [44.5, 364.5])
-  assert.ok(lines.every(line => line.color === '#8c6ff0' && Math.hypot(line.x2 - line.x1, line.y2 - line.y1) <= 4))
+  assert.ok(lines.every(line => line.color === '#8c6ff0' && line.pixelSnap && Math.hypot(line.x2 - line.x1, line.y2 - line.y1) <= 4))
   const top = lines.filter(line => line.y1 === 26.5 && line.y2 === 26.5)
   assert.ok(top.some((line, index) => index > 0 && line.x1 > top[index - 1].x2))
 })
@@ -54,6 +54,5 @@ test('source marking suppresses the fill handle while leaving the actual selecti
   const painting = createSpreadsheetScene(geometry(), viewport, { ...options, suppressFillHandle: true, formatPainterSource: source })
   const handles = scene => scene.commands.filter(command => command.kind === 'rect' && command.width === 5 && command.height === 5 && command.fill === '#246bfd')
   assert.equal(handles(normal).length, 1); assert.equal(handles(painting).length, 0)
-  assert.ok(painting.commands.some(command => command.kind === 'line' && command.color === '#246bfd'
-    && Math.hypot(command.x2 - command.x1, command.y2 - command.y1) > 4))
+  assert.ok(painting.commands.some(command => command.kind === 'rect' && command.stroke === '#246bfd' && command.pixelSnap && command.width > 4))
 })

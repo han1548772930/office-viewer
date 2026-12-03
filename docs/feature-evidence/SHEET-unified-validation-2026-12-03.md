@@ -171,3 +171,9 @@ standalone 格式刷 [host yield 基线诊断](../../test-results/unified-valida
 新增 [九条面板回执合同](../../packages/office-studio/tests/pivot-chart-panel-receipt.contract.test.js) 通过 Vite 加载真实 `.vue`，在 Vue 内存 renderer 挂载原 setup 和 watcher，调用真实面板的 `mutate` / `assertReady` 和 Studio 命令。草稿覆盖插入/配置、单条历史、undo/redo/保存重开、精确保存回执、no-op、四类外部变更及发布观察者关闭；不渲染 DOM 或替代原生 Worker，浏览器验收仍使用原完整来源样本。**合同和修复后的浏览器回归均尚未执行；该项仍为未验收。**
 
 回执续接的 [静态报告](../../test-results/unified-validation-2026-12-03/sheets-pivot-receipt-static.json) 覆盖七文件 SFC script/template、TS/JS parse 和 **287 个相对引用**，失败为零；[证据文件检查](../../test-results/unified-validation-2026-12-03/sheets-pivot-receipt-evidence-check.json) 的首轮 **109 个相对文件链接**均存在，未检查标题片段。快拖基准进一步记录实际隔离模块 load、WASM artifact SHA256；以 heldEndedAt 区分按住时的帧、长任务和 heap 样本，另记录包括 pointerup 提交的指标。脚本语法通过，仍未运行基准，静态结果不替代真实验收。
+
+## 续接：回执挂载与格式刷夹具（未重跑）
+
+[历史失败产物](../../test-results/unified-validation-2026-12-03/sheets-pivot-painter-host-receipts-first.json) 中九条透视图未通过 SFC setup，五条格式刷未进作者发布或 prepare。透视图内存 renderer 现注入 Vue SSR 编译器预期的模块记录上下文，不绕过真实面板 setup、命令或 watcher。格式刷种子此前仅写派生 `style`，而新单元格有作者 patch `authoredStyle: {}`，适配器据此忽略派生改动，运行的实际情况是无变化的格式刷；改为生产 `setSheetCellStyleProperties`，显式断言种子样式可见，并让没有进入 prepare 的测试直接报错而不是等待超时。原发布、撤销重做、权限和过期断言保留。上述修订未重跑，不替代大范围的正式结论。
+
+TypeScript 工程将编辑器 `noEmit` 和 `tsconfig.build.json` 的纯声明输出分开。Rust/WASM 对旧 `wasm-second.log` 的未使用包装入口按调用归属移除或归入测试，并保留真正调用的平台依赖；原生 Parser 公开入口补合同草稿。未重跑类型检查、Cargo/WASM 或前端构建，不能认定警告已清零。

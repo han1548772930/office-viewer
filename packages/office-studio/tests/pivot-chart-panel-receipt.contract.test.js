@@ -51,6 +51,9 @@ function setup({ existing = false } = {}) {
     setup(current, context) { subject = component.setup(current, context); return () => null } }
   const app = renderer().createApp({ setup: () => () => vue.h(wrapper, { ...props,
     'onUpdate:open': value => { props.open = value }, onApplied: chartId => events.push(chartId) }) })
+  // Vite's SSR transform records SFC modules even when setup is mounted in
+  // an in-memory renderer rather than through renderToString().
+  app.provide(vue.ssrContextKey, { modules: new Set() })
   app.mount({ children: [] })
   const stop = () => { if (!stopped) { stopped = true; app.unmount() } }
   onTestFinished(() => { stop(); studio.dispose() })

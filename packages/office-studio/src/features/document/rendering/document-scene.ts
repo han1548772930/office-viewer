@@ -1,6 +1,7 @@
 import type { DocumentModel } from '../../../domain/model'
 import type { DrawCommand, RenderRect, RenderScene } from '../../../rendering/contracts'
 import { intersectRect, parseColor } from '../../../rendering/geometry'
+import { editorCaretCommand, editorOutlineCommands } from '../../../rendering/editor-outline.ts'
 import type { DocumentSelection } from '../model/document-model'
 import { documentTextColor, findDocumentBlock, orderedSelection, sameTarget, selectionCollapsed, tableForBlock, targetKey, textTargets, type TextTarget } from '../model/document-model'
 import { caretRect, documentStoryCaretRect, type DocumentLayout, type LayoutStoryLine } from '../layout/document-layout'
@@ -9,6 +10,7 @@ import { documentTocHighlightLayout } from '../toc/document-toc-layout'
 import { appendDocumentTableCell } from './document-table-scene'
 import { documentTableCellsInRange, documentTableGrid, expandDocumentTableRange } from '../model/document-table-grid'
 import type { DocumentTableGesturePreview } from '../layout/document-table-interaction'
+import { documentUsesTraditionalPagination } from '../model/document-paragraph-pagination'
 import { documentBlockHostId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { resolveDocumentBlockHost } from '../services/document-block-host'
 import { appendDocumentContainerDecoration } from './document-container-scene'
@@ -56,6 +58,8 @@ export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentSha
 
 export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, options: DocumentSceneOptions): RenderScene {
   const commands: DrawCommand[] = []
+  const editor = options.printing ? undefined : options
+  const story = editor?.story
   const interaction = options.interactionTheme
   const selectionFill = options.focused ? interaction?.selection ?? '#bdd8ff' : interaction?.inactiveSelection ?? '#dde6f2'
   const primaryColor = interaction?.primary ?? options.tocPrimaryColor ?? '#1677ff'
@@ -77,7 +81,8 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     for (const position of line.tabBars ?? []) commands.push({ kind: 'line', x1: x(position), y1: y(line.y), x2: x(position), y2: y(line.y + line.height),
       color, width: Math.max(0.7, scale), clip })
   }
-  const imagePreviews = new Map([...(options.imagePreview ? [options.imagePreview] : []), ...(options.imagePreviews ?? [])].map(preview => [preview.imageId, preview]))
+  const imagePreview = editor?.imagePreview, shapePreview = editor?.shapePreview
+  const imagePreviews = new Map([...(imagePreview ? [imagePreview] : []), ...(editor?.imagePreviews ?? [])].map(preview => [preview.imageId, preview]))
   const oleImages = new Map(officeOleCarriers(model).filter(carrier => carrier.kind === 'document' && carrier.imageId)
     .map(carrier => [carrier.kind === 'document' ? carrier.imageId! : '', carrier]))
   const oleFiles = readOfficeOleResource(model).files
@@ -123,14 +128,16 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       && (entry.shape.shape.placement.wrappingStyle === 'inFrontOfText') === front).sort((a, b) => a.shape.layer - b.shape.layer)) {
       if (!visible(shape) || drawingProperties.get('shape:'+shape.shape.id)?.visible===false || raster.command.kind !== 'image') continue
       const clip = shape.clip ? intersectRect(rect(layout.pages[page]!), rect(shape.clip)) : rect(layout.pages[page]!)
-      const command = raster.command, preview = options.shapePreview?.key === shape.key ? options.shapePreview : undefined
+      const command = raster.command, preview = shapePreview?.key === shape.key ? shapePreview : undefined
       const matrix = preview ? multiplyDrawingAffine(multiplyDrawingAffine(preview.geometry.matrix,invertDrawingAffine(shape.geometry.matrix)),command.matrix!) : command.matrix!
       pushDrawing({ ...command, matrix: multiplyDrawingAffine({ a: scale, b: 0, c: 0, d: scale, e: pageOffsetX, f: pageOffsetY }, matrix), clip },page,front)
     }
   }
   const primary = parseColor(primaryColor).slice(0, 3).map(value => Math.round(value * 255)).join(', ')
-  const selectionModel = options.selectionModel ?? model, selectionLayout = options.selectionLayout ?? layout
-  const tableView = options.story ? undefined : options.selection.tableSelection
+  const selectionModel = editor?.selectionModel ?? model, selectionLayout = editor?.selectionLayout ?? layout
+  const tableView = story ? undefined : editor?.selection.tableSelection
+  // Univer v1.6.0 Documents._drawBorder snaps traditional table ink in the viewport, not its layout.
+  const snapTableBorders = editor !== undefined && documentUsesTraditionalPagination(model)
   const tableBlock = tableView && findDocumentBlock(selectionModel, tableView.tableId), table = tableBlock && tableForBlock(tableBlock)
   let selectedCells = new Set<string>()
   if (table && tableView) {
@@ -144,15 +151,15 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   for (const page of layout.pages) {
     if (!visible(page)) continue
     visiblePages.add(page.index)
-    if (!options.printing) commands.push({ kind: 'rect', ...rect({ ...page, x: page.x + 3, y: page.y + 4 }), fill: interaction?.pageShadow ?? '#dce1e8' })
-    commands.push({ kind: 'rect', ...rect(page), fill: '#ffffff', ...(options.printing ? {} : { stroke: interaction?.pageBorder ?? '#d9dfe7', strokeWidth: 1 }) })
+    if (editor) commands.push({ kind: 'rect', ...rect({ ...page, x: page.x + 3, y: page.y + 4 }), fill: interaction?.pageShadow ?? '#dce1e8' })
+    commands.push({ kind: 'rect', ...rect(page), fill: '#ffffff', ...(editor ? { stroke: interaction?.pageBorder ?? '#d9dfe7', strokeWidth: 1, pixelSnap: true } : {}) })
     appendDocumentPageWatermarks(commands, page, rect(page), options.authorWatermarks, 'behindText')
     const headerFooter = layout.pageHeaderFooters?.[page.index]
     if (headerFooter && !headerFooter.isParityBlank) {
       const append = (lines: readonly LayoutStoryLine[], area: 'header' | 'footer') => {
-        const active = options.story?.location.page === page.index && options.story.location.area === area
-        const selectedStart = active ? Math.min(options.story!.selection.start, options.story!.selection.end) : 0
-        const selectedEnd = active ? Math.max(options.story!.selection.start, options.story!.selection.end) : 0
+        const storySelection = story?.location.page === page.index && story.location.area === area ? story.selection : undefined
+        const selectedStart = storySelection ? Math.min(storySelection.start, storySelection.end) : 0
+        const selectedEnd = storySelection ? Math.max(storySelection.start, storySelection.end) : 0
         for (const line of lines) {
           if (!visibleTextLine(line)) continue
           appendTabBars(line, rect(page))
@@ -162,16 +169,16 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
             const color = documentTextColor(glyph.run.color)
             const baseline = line.baseline + (glyph.run.verticalAlign === 'superscript' ? -glyph.run.fontSize * 0.4 : glyph.run.verticalAlign === 'subscript' ? glyph.run.fontSize * 0.2 : 0)
             if (glyph.run.highlight) commands.push({ kind: 'rect', ...rect(glyph), fill: glyph.run.highlight, clip: rect(page) })
-            if (active && glyph.end > selectedStart && glyph.offset < selectedEnd) commands.push({ kind: 'rect', ...rect(glyph), fill: selectionFill, clip: rect(page) })
+            if (storySelection && glyph.end > selectedStart && glyph.offset < selectedEnd) commands.push({ kind: 'rect', ...rect(glyph), fill: selectionFill, clip: rect(page) })
             painter.append(glyph, baseline, color)
             if (glyph.run.underline) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color, width: Math.max(0.7, scale), clip: rect(page) })
             if (glyph.run.strike) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color, width: Math.max(0.7, scale), clip: rect(page) })
           }
           painter.flush(); commands.push(...textCommands, ...decorationCommands)
         }
-        if (active && options.focused && options.caretVisible && selectedStart === selectedEnd) {
+        if (storySelection && editor?.focused && editor.caretVisible && selectedStart === selectedEnd) {
           const caret = documentStoryCaretRect(lines, selectedStart)
-          if (caret && visible(caret)) commands.push({ kind: 'rect', ...rect(caret), width: Math.max(1, scale), fill: caretColor, clip: rect(page) })
+          if (caret && visible(caret)) commands.push(editorCaretCommand(rect(caret), Math.max(1, scale), caretColor, rect(page)))
         }
       }
       if (!headerFooter.headerBlockLayout) append(headerFooter.headerLayoutLines ?? [], 'header')
@@ -190,14 +197,14 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     for (const background of backgrounds) {
       if (!visible(background.item)) continue
       if (background.kind === 'cell') appendDocumentTableCell(commands, background.item, rect(background.item), rect(layout.pages[pageIndex]!), scale,
-        background.item.clip ? rect(background.item.clip) : undefined)
+        background.item.clip ? rect(background.item.clip) : undefined, snapTableBorders)
       else appendDocumentContainerDecoration(commands, background.item, rect(background.item), background.item.clip
         ? intersectRect(rect(layout.pages[pageIndex]!), rect(background.item.clip)) : rect(layout.pages[pageIndex]!), scale)
     }
     for (const cell of content.cells) {
       if (cell.tableId !== tableView?.tableId || !cell.cellId || !selectedCells.has(cell.cellId) || !visible(cell)) continue
       const clip = cell.clip ? intersectRect(rect(layout.pages[pageIndex]!), rect(cell.clip)) : rect(layout.pages[pageIndex]!)
-      commands.push({ kind: 'rect', ...rect(cell), fill: `rgba(${primary}, ${options.focused ? 0.16 : 0.10})`, stroke: `rgba(${primary}, 0.65)`, strokeWidth: Math.max(1, scale), clip })
+      commands.push({ kind: 'rect', ...rect(cell), fill: `rgba(${primary}, ${options.focused ? 0.16 : 0.10})`, stroke: `rgba(${primary}, 0.65)`, strokeWidth: Math.max(1, scale), pixelSnap: true, clip })
     }
     for (const divider of content.dividers) {
       if (!visible(divider) || divider.height <= 0) continue
@@ -230,7 +237,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     }
     appendShapes(pageIndex, false)
   }
-  const tocHighlight = options.printing || options.story || options.host || tableView ? undefined : documentTocHighlightLayout(model, layout, options.selection)
+  const tocHighlight = !editor || story || editor.host || tableView ? undefined : documentTocHighlightLayout(model, layout, editor.selection)
   for (const range of tocHighlight?.ranges ?? []) {
     if (!visiblePages.has(range.page) || !visible(range)) continue
     commands.push({ kind: 'rect', ...rect(range), fill: `rgba(${primary}, 0.08)`, clip: rect(layout.pages[range.page]!) })
@@ -256,7 +263,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     }
     return JSON.stringify([sourceId, targetKey(target)])
   }
-  for (const match of options.searchMatches ?? []) {
+  for (const match of editor?.searchMatches ?? []) {
     const key = searchTargetKey(match.target, match.host)
     if (key === undefined) continue
     const matches = matchesByTarget.get(key) ?? []
@@ -272,7 +279,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (!visibleTextLine(line) && !(line.codeBlock?.gutterClip && visible(line.codeBlock.gutterClip))) continue
     const clip = line.clip ? intersectRect(rect(layout.pages[line.page]!), rect(line.clip)) : rect(layout.pages[line.page]!)
     if (clip.width <= 0 || clip.height <= 0) continue
-    const hasSelection = !options.story && !tableView && !selectionCollapsed(options.selection) && selected.has(targetKey(line.target))
+    const hasSelection = editor && !story && !tableView && !selectionCollapsed(editor.selection) && selected.has(targetKey(line.target))
     const lineMatchKey = searchTargetKey(line.target, line.host)
     const lineMatches = lineMatchKey === undefined ? [] : matchesByTarget.get(lineMatchKey) ?? []
     const start = sameTarget(line.target, ordered.start) ? ordered.start.offset : 0
@@ -333,7 +340,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       if (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom) continue
       if (glyph.run.underline || hyperlinkStyle) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color: hyperlinkColor, width: Math.max(0.7, scale), clip })
       if (glyph.run.strike) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color: textColor, width: Math.max(0.7, scale), clip })
-      if (options.composing && sameTarget(line.target, options.selection.focus) && glyph.end <= options.selection.focus.offset) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(line.baseline + 3), x2: x(glyph.x + glyph.width), y2: y(line.baseline + 3), color: interaction?.composing ?? '#3478df', width: 1, clip })
+      if (editor?.composing && sameTarget(line.target, editor.selection.focus) && glyph.end <= editor.selection.focus.offset) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(line.baseline + 3), x2: x(glyph.x + glyph.width), y2: y(line.baseline + 3), color: interaction?.composing ?? '#3478df', width: 1, pixelSnap: true, clip })
     }
     painter.flush(); commands.push(...textCommands, ...decorationCommands)
     if (hasSelection && !line.glyphs.length && start <= line.start && end >= line.end) commands.push({ kind: 'rect', x: x(line.x), y: y(line.y), width: 5 * scale, height: line.height * scale, fill: selectionFill, clip })
@@ -353,48 +360,67 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   for (const page of visiblePages) appendShapes(page, true)
   for (const outline of tocHighlight?.outlines ?? []) {
     if (!visiblePages.has(outline.page) || !visible(outline)) continue
-    commands.push({ kind: 'rect', ...rect(outline), fill: 'rgba(0, 0, 0, 0)', stroke: `rgba(${primary}, 0.8)`, strokeWidth: Math.max(1, scale), clip: rect(layout.pages[outline.page]!) })
+    commands.push({ kind: 'rect', ...rect(outline), fill: 'rgba(0, 0, 0, 0)', stroke: `rgba(${primary}, 0.8)`, strokeWidth: Math.max(1, scale), pixelSnap: true, clip: rect(layout.pages[outline.page]!) })
   }
   for (const page of layout.pages) if (visiblePages.has(page.index)) appendDocumentPageWatermarks(commands, page, rect(page), options.authorWatermarks, 'inFrontOfText')
-  if (!options.printing && options.remotePresence?.length) {
-    appendDocumentPresence(commands, model, layout, options.remotePresence, { rect, visible, visiblePages, visibleLines, permission: options.permission })
+  if (editor?.remotePresence?.length) {
+    appendDocumentPresence(commands, model, layout, editor.remotePresence, { rect, visible, visiblePages, visibleLines, permission: options.permission })
   }
-  if (options.shapeSelection && !options.printing) {
-    const selected = options.shapeSelection, geometry = options.shapePreview?.key === selected.key ? options.shapePreview.geometry : selected.geometry
-    const corners = [[0,0],[geometry.width,0],[geometry.width,geometry.height],[0,geometry.height]].map(([cx,cy]) => drawingAffinePoint(geometry.matrix,cx!,cy!))
-    for (const [index,point] of corners.entries()) { const next = corners[(index+1)%4]!; commands.push({kind:'line',x1:x(point.x),y1:y(point.y),x2:x(next.x),y2:y(next.y),color:primaryColor,width:1}) }
-    if (options.shapeHandles) for (const handle of documentShapeCanvasHandles({geometry},viewport.zoom)) commands.push({kind:'rect',x:x(handle.x)-4,y:y(handle.y)-4,width:8,height:8,fill:handleColor,stroke:primaryColor,strokeWidth:1})
+  // Opt in at the stroke producer. The backend aligns screen ink, not the
+  // layout/hit targets, and rotated outlines retain their vector endpoints.
+  const appendEditorLine = (x1: number, y1: number, x2: number, y2: number, color: string, width: number) => {
+    commands.push({ kind: 'line', x1: x(x1), y1: y(y1), x2: x(x2), y2: y(y2), color, width,
+      ...(x1 === x2 || y1 === y2 ? { pixelSnap: true } : {}) })
   }
-  if (!options.story && !options.imageSelection && !options.shapeSelection && options.focused && options.caretVisible && selectionCollapsed(options.selection)) {
-    const caret = caretRect(selectionLayout, options.selection.focus)
-    if (caret && visible(caret)) commands.push({ kind: 'rect', ...rect(caret), width: Math.max(1, scale), fill: caretColor })
+  const appendEditorHandle = (cx: number, cy: number, radius: number, stroke: string) => {
+    commands.push({ kind: 'rect', x: x(cx) - radius, y: y(cy) - radius, width: 2 * radius, height: 2 * radius,
+      fill: handleColor, stroke, strokeWidth: 1, pixelSnap: true })
   }
-  const gesture = options.tableGesture, guideColor = gesture?.available ? `rgba(${primary}, 0.9)` : errorColor
-  if (gesture?.rectangle) commands.push({ kind: 'rect', ...rect(gesture.rectangle), fill: `rgba(${primary}, 0.08)`, stroke: guideColor, strokeWidth: Math.max(1, scale) })
-  if (gesture?.guide) commands.push({ kind: 'line', x1: x(gesture.guide.x1), y1: y(gesture.guide.y1), x2: x(gesture.guide.x2), y2: y(gesture.guide.y2), color: guideColor, width: Math.max(1, scale) })
+  const appendDrawingOutline = (geometry: DrawingAffineGeometry, handles: boolean) => {
+    const corners = ([[0, 0], [geometry.width, 0], [geometry.width, geometry.height], [0, geometry.height]] as const)
+      .map(([cx, cy]) => drawingAffinePoint(geometry.matrix, cx, cy))
+    commands.push(...editorOutlineCommands(corners.map(point => ({ x: x(point.x), y: y(point.y) })), primaryColor, 1))
+    if (handles) for (const handle of documentShapeCanvasHandles({ geometry }, viewport.zoom)) appendEditorHandle(handle.x, handle.y, 4, primaryColor)
+  }
+  if (editor?.shapeSelection) {
+    const selected = editor.shapeSelection
+    appendDrawingOutline(shapePreview?.key === selected.key ? shapePreview.geometry : selected.geometry, editor.shapeHandles === true)
+  }
+  if (editor?.focused && editor.caretVisible && !story && !editor.imageSelection && !editor.shapeSelection && selectionCollapsed(editor.selection)) {
+    const caret = caretRect(selectionLayout, editor.selection.focus)
+    if (caret && visible(caret)) commands.push(editorCaretCommand(rect(caret), Math.max(1, scale), caretColor))
+  }
+  const gesture = editor?.tableGesture, guideColor = gesture?.available ? `rgba(${primary}, 0.9)` : errorColor
+  if (gesture?.rectangle) commands.push({ kind: 'rect', ...rect(gesture.rectangle), fill: `rgba(${primary}, 0.08)`, stroke: guideColor, strokeWidth: Math.max(1, scale), pixelSnap: true })
+  if (gesture?.guide) {
+    const { x1, y1, x2, y2 } = gesture.guide
+    appendEditorLine(x1, y1, x2, y2, guideColor, Math.max(1, scale))
+  }
   const imageSelectionColor = `rgb(${primary})`
   function appendImageOutline(frame: DocumentImageFrame, handles: boolean) {
     if (!visible(frame)) return
     const corners = documentImageFrameCorners(frame), color = imageSelectionColor
-    for (const [index, point] of corners.entries()) {
-      const next = corners[(index + 1) % corners.length]!
-      commands.push({ kind: 'line', x1: x(point.x), y1: y(point.y), x2: x(next.x), y2: y(next.y), color, width: 1.5 })
-      if (handles) commands.push({ kind: 'rect', x: x(point.x) - 4, y: y(point.y) - 4, width: 8, height: 8, fill: handleColor, stroke: color, strokeWidth: 1 })
-    }
+    commands.push(...editorOutlineCommands(corners.map(point => ({ x: x(point.x), y: y(point.y) })), color, 1.5))
     if (handles) {
+      for (const point of corners) appendEditorHandle(point.x, point.y, 4, color)
       const rotation = documentImageRotationHandle(frame, viewport.zoom)
-      commands.push({ kind: 'line', x1: x(rotation.stemX), y1: y(rotation.stemY), x2: x(rotation.x), y2: y(rotation.y), color, width: 1 })
-      commands.push({ kind: 'rect', x: x(rotation.x) - 5, y: y(rotation.y) - 5, width: 10, height: 10, fill: handleColor, stroke: color, strokeWidth: 1 })
+      appendEditorLine(rotation.stemX, rotation.stemY, rotation.x, rotation.y, color, 1)
+      appendEditorHandle(rotation.x, rotation.y, 5, color)
     }
   }
-  for (const frame of options.imageSelections ?? []) appendImageOutline(frame, false)
-  if (options.imageSelection) appendImageOutline(options.imageSelection, options.imageHandles !== false)
+  for (const frame of editor?.imageSelections ?? []) appendImageOutline(frame, false)
+  if (editor?.imageSelection) appendImageOutline(editor.imageSelection, editor.imageHandles !== false)
   const order=model.drawingState?drawingDescendants(indexDrawingState(readDrawingState(model.drawingState)),model.drawingState.rootOrder).map(drawingRefKey):[],rank=new Map(order.map((key,index)=>[key,index]))
   for(const page of visiblePages)for(const front of [false,true]){const indexes=commands.map((command,index)=>({command,index})).filter(({command})=>drawingLayers.get(command)?.page===page&&drawingLayers.get(command)?.front===front),sorted=indexes.map(value=>value.command).sort((a,b)=>(rank.get(a.drawingRef?drawingRefKey(a.drawingRef):'')??Infinity)-(rank.get(b.drawingRef?drawingRefKey(b.drawingRef):'')??Infinity));indexes.forEach(({index},position)=>{commands[index]=sorted[position]!})}
-  if(options.drawingPreview){const preview=options.drawingPreview,graph=model.drawingState&&indexDrawingState(readDrawingState(model.drawingState)),refs=new Set((graph?drawingDescendants(graph,preview.refs):preview.refs).map(drawingRefKey)),scene=multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:pageOffsetX,f:pageOffsetY},multiplyDrawingAffine(preview.transform,{a:1/scale,b:0,c:0,d:1/scale,e:-pageOffsetX/scale,f:-pageOffsetY/scale}))
+  const drawingPreview = editor?.drawingPreview
+  if(drawingPreview){const preview=drawingPreview,graph=model.drawingState&&indexDrawingState(readDrawingState(model.drawingState)),refs=new Set((graph?drawingDescendants(graph,preview.refs):preview.refs).map(drawingRefKey)),scene=multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:pageOffsetX,f:pageOffsetY},multiplyDrawingAffine(preview.transform,{a:1/scale,b:0,c:0,d:1/scale,e:-pageOffsetX/scale,f:-pageOffsetY/scale}))
     for(let i=0;i<commands.length;i++){const command=commands[i]!;if(command.drawingRef&&refs.has(drawingRefKey(command.drawingRef)))commands[i]={...command,matrix:command.matrix?multiplyDrawingAffine(scene,command.matrix):scene}}}
-  for(const selected of options.drawingSelection??[]){const geometry=options.drawingPreview?{...selected.geometry,matrix:multiplyDrawingAffine(options.drawingPreview.transform,selected.geometry.matrix)}:selected.geometry,corners=[[0,0],[geometry.width,0],[geometry.width,geometry.height],[0,geometry.height]].map(([cx,cy])=>drawingAffinePoint(geometry.matrix,cx!,cy!));for(const [i,point]of corners.entries()){const next=corners[(i+1)%4]!;commands.push({kind:'line',x1:x(point.x),y1:y(point.y),x2:x(next.x),y2:y(next.y),color:primaryColor,width:1})}
-    if(options.drawingSelection?.length===1)for(const handle of documentShapeCanvasHandles({geometry},viewport.zoom))commands.push({kind:'rect',x:x(handle.x)-4,y:y(handle.y)-4,width:8,height:8,fill:handleColor,stroke:primaryColor,strokeWidth:1})}
+  const drawingSelection = editor?.drawingSelection ?? []
+  for (const selected of drawingSelection) {
+    const geometry = drawingPreview
+      ? { ...selected.geometry, matrix: multiplyDrawingAffine(drawingPreview.transform, selected.geometry.matrix) } : selected.geometry
+    appendDrawingOutline(geometry, drawingSelection.length === 1)
+  }
   return { width: viewport.width, height: viewport.height, background: interaction?.background ?? '#eef1f5', commands }
 }
 

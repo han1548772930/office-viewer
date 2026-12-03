@@ -48,7 +48,7 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
     const from = { x: geometry.headerWidth, y: geometry.headerHeight, width: fragment.rect.width, height: fragment.rect.height },
       viewport = { width: from.x + from.width, height: from.y + from.height, zoom: page.scale, scrollLeft: fragment.sourceX * page.scale, scrollTop: fragment.sourceY * page.scale },
       imageCommands = sheetImageDrawCommands(sheetImagePaneLayouts(geometry, viewport).filter(layout => effectiveSheetDrawingProperties(drawings, {kind:'image',id:layout.image.id}).visible !== false), resources.imageSource),
-      scene = createSpreadsheetScene(geometry, viewport, { activeCell: '', selectedCells: [], suppressFillHandle: true,
+      scene = createSpreadsheetScene(geometry, viewport, { activeCell: '', selectedCells: [], suppressFillHandle: true, gridlinesColor: '#d6d8db',
         region: resources.locale, imageSource: resources.imageSource, imageCommands, drawingOrder, overlayCommands: resources.overlayCommands?.get(page.sheetId),
         canViewCell: resources.canViewCell ? (row, col) => resources.canViewCell!(page.sheetId, row, col) : undefined,
         checkboxStaticState: resources.checkboxState ? (row, col) => resources.checkboxState!(page.sheetId, row, col) : undefined,

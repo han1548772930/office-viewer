@@ -4,6 +4,19 @@
 
 [返回功能证据索引](README.md) · [完整功能清单](../UNIVER_FEATURE_PARITY.md)
 
+<a id="canvas-strokes-2026-12-03"></a>
+
+## 2026-12-03：分数 DPR 线条、拐角和冻结裁切
+
+对照 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`：`packages/sheets-ui/src/services/selection/selection-control.ts` 独立维护选框四边、填充和手柄；`controllers/render-controllers/{freeze,header-move}.render-controller.ts` 区分冻结主区/标题区与行列移动导线；`packages/engine-render/src/components/sheets/spreadsheet.ts` 区分工作表网格、打印网格和原生边框，`extensions/border.ts` 保留作者线型与线宽。这里复用场景坐标和裁剪协议，不复制上游 Canvas 实现或增加 Ribbon 根。
+
+- [共享线条几何](../../packages/office-studio/src/rendering/geometry.ts) 按同一个表面 DPR 取整物理线宽，X/Y 实际 backing 比例只负责定位。两个后端用同一半开像素裁剪：相邻冻结分区不重复混合共享像素；小于线宽的框取并集，避免半透明四角重复绘制。`width: 0` 不再被 Canvas2D 当成沿用之前的 `lineWidth`。
+- 单元格选区和填充改为每个可见 pane 的一个闭合矩形；只让持有该端点的 pane 画端线。修正滚动端点落到冻结 pane 内造成的假边、四条 butt-cap 线在拐角留缺像素、双冻结时行列头重复绘制。网格、行列头、分组括线、冻结线继续共用同一规则；冻结分界上的行/列放置导线保留完整线宽。
+- 复制、格式刷、规则预览和协作范围共用既有按 pane 的虚线路径，仍从范围源坐标算 dash phase；工作表分页视图的编辑导线同样不因滚动重启虚线。这不更改实际纸面打印。Sheets 富文本光标、绘图/SmartArt 控制框与手柄、图表控制框接同一屏幕线条契约；内容画笔、富文本装饰、迷你图、ECharts 数据线、原生形状、旋转/剪切轮廓不统一取整。
+- Docs 正文 / story / 协作光标、IME 线、拖动参考线、页框和对象选择框同样接入。固定源码 `packages/engine-render/src/components/docs/document.ts::_drawBorder` 只在传统文档屏幕表格做取整；本地保留该条件，现代样式、公式/文字/段落作者线和打印原几何不变。没有修改模型、命中、作者线宽或新增可替换 UI 控件。
+
+草稿：[Sheets 几何](../../packages/office-studio/tests/rendering/spreadsheet-borders.test.js)、[Docs 场景](../../packages/office-studio/tests/rendering/document-scene.contract.test.js)、[图表投影](../../packages/office-studio/tests/chart-drawing-affine.contract.test.js)、[浏览器 backing 像素](../../packages/office-studio/tests/browser/canvas-pixels.spec.js)。浏览器草稿分开呈报 Canvas2D 和实际 WebGPU，覆盖 DPR 1.5、不同 X/Y 取整、三个工作表缩放、四角、半透明裁切缝和零线宽；缺适配器明确跳过，不能把回退计为 WebGPU 通过。上述功能、真实显示缩放、多屏切换、打印和性能都未运行验收。
+
 <a id="input-grid-retained-2026-12-01"></a>
 
 ## 2026-12-01：快速输入与不同分辨率网格线

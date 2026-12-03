@@ -139,6 +139,8 @@ import { assertPivotReportEditPermission } from '../features/pivot/services/pivo
 import { synchronizeLinkedPivotChartReports } from '../features/pivot/services/pivot-chart-report-lifecycle.ts'
 import { registerSheetFillCommands } from './sheet-fill-commands.ts'
 import { registerSheetLifecycleCommands } from './sheet-lifecycle-commands.ts'
+import { registerSheetGridlineCommands } from './sheet-gridline-commands.ts'
+import { registerSheetFreezeCommands } from './sheet-freeze-commands.ts'
 import { CONTENT_HISTORY_COMMAND_IDS, CONTENT_HISTORY_COMMANDS, ContentHistoryCanceledError, contentHistoryCommandAction, resolveContentHistoryTarget } from './content-history-commands.ts'
 import { MOVE_SHEET_SELECTION_ENTER_TAB_COMMAND, parseSheetSelectionOperation, parseSheetSelectionShortcut, SELECT_SHEET_RANGE_COMMAND, SET_SHEET_SELECTIONS_OPERATION } from './sheet-selection-commands.ts'
 import { registerSheetAxisDimensionCommands } from './sheet-axis-dimension-commands.ts'
@@ -3082,7 +3084,7 @@ export class OfficeStudio {
     this.stopModelSync.push(registerDocumentShapeUiCommands(this).dispose)
     this.stopModelSync.push(registerSheetClipboardCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetFillCommands(this, this.computeClient).dispose)
-    this.stopModelSync.push(registerSheetLifecycleCommands(this).dispose)
+    this.stopModelSync.push(registerSheetLifecycleCommands(this).dispose, registerSheetGridlineCommands(this).dispose, registerSheetFreezeCommands(this).dispose)
     this.stopModelSync.push(registerSheetAxisDimensionCommands(this).dispose)
     this.stopModelSync.push(registerSheetAxisVisibilityCommands(this).dispose)
     this.stopModelSync.push(registerSheetAxisStructureCommands(this).dispose)

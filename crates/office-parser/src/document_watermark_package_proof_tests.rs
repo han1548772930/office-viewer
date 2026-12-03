@@ -74,12 +74,8 @@ fn word_rewrite(bytes: &[u8]) -> Vec<u8> {
     ]);
     let source =
         Source::from_xml(&super::part(bytes, watermark::PART_NAME)).expect("real writer source");
-    let media_id = source
-        .projections
-        .first()
-        .expect("real writer projection")
-        .relationship_id
-        .clone();
+    let projection = source.projections.first().expect("real writer projection");
+    let media_id = &projection.relationship_id;
     let mut input = ZipArchive::new(Cursor::new(bytes)).expect("writer ZIP");
     let mut output = ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..input.len() {
@@ -108,6 +104,22 @@ fn word_rewrite(bytes: &[u8]) -> Vec<u8> {
                         &format!("r:embed=\"{media_id}\""),
                         "r:embed=\"rIdOfficeChanged99\"",
                     );
+                if name == projection.part_name {
+                    // The frozen image-subset SaveAs2 pair made exactly these
+                    // drawing metadata edits while rebinding the same PNG bytes.
+                    let doc_pr = format!(r#"<wp:docPr id="{}""#, projection.drawing_id);
+                    let property = xml.find(&doc_pr).expect("projected watermark docPr");
+                    let anchor = xml[..property].rfind("<wp:anchor ").expect("watermark anchor");
+                    let drawing = xml[..anchor].rfind("<w:drawing ").expect("watermark drawing");
+                    let opening = &xml[drawing..anchor];
+                    let updated = opening.replace(r#" officeNoteMc:Ignorable="ov officeNote""#, "");
+                    assert_ne!(updated, opening, "fixture exercises the Word markup rewrite");
+                    xml.insert_str(anchor + "<wp:anchor ".len(), concat!(
+                        r#"xmlns:wp14="http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing" "#,
+                        r#"wp14:anchorId="1D6D392E" wp14:editId="02376E3C" "#,
+                    ));
+                    xml.replace_range(drawing..anchor, &updated);
+                }
                 xml = xml
                     .replace("w:styleId=\"Normal\"", "w:styleId=\"word-normal\"")
                     .replace("w:val=\"Normal\"", "w:val=\"word-normal\"");

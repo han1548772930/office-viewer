@@ -71,19 +71,14 @@ pub(crate) fn theme_override_xml(archive: &mut ZipArchive<Cursor<&[u8]>>, chart_
     file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
     Ok(Some(opc::decode_xml_text(&bytes, limit)?.0))
 }
-pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<Vec<String>, String> {
-    restore_inner(bytes, workbook, None)
-}
 
 /// Reuse the parser's opened workbook: chart projection must not parse a second
 /// authoritative copy of the workbook or run its own formula evaluator.
-pub(crate) fn restore_with_workbook(bytes: &[u8], workbook: &mut WorkbookPayload,
-    source: &rxls::Workbook) -> Result<Vec<String>, String> {
-    restore_inner(bytes, workbook, Some(source))
-}
-
-fn restore_inner(bytes: &[u8], workbook: &mut WorkbookPayload,
-    source: Option<&rxls::Workbook>) -> Result<Vec<String>, String> {
+pub(crate) fn restore_with_workbook(
+    bytes: &[u8],
+    workbook: &mut WorkbookPayload,
+    source: &rxls::Workbook,
+) -> Result<Vec<String>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let parts = xlsx_parts::workbook_parts(&mut archive)?;
     let types = sheet_shapes::content_types(&mut archive)?;
@@ -117,19 +112,17 @@ fn restore_inner(bytes: &[u8], workbook: &mut WorkbookPayload,
                 "themeOverrideXml": override_xml, "themeOverrideDiagnostic": override_diagnostic,
                 "date1904": workbook.date1904 });
             if payload.authored.is_none() {
-                if let Some(source) = source {
-                    match crate::native_chart::data::project_workbook(&native_xml, source, payload) {
-                        Ok(projected) => {
-                            payload.unsupported_reasons.retain(|reason| reason != "CHART_LITERAL_OR_UNBOUND_SERIES");
-                            payload.unsupported_reasons.extend(projected.get("diagnostics").and_then(serde_json::Value::as_array)
-                                .into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned));
-                            payload.unsupported_reasons.sort(); payload.unsupported_reasons.dedup();
-                            value["projectedData"] = projected;
-                        }
-                        Err(reason) => {
-                            warnings.push(format!("Chart {path}: {reason}"));
-                            payload.unsupported_reasons.push(reason);
-                        }
+                match crate::native_chart::data::project_workbook(&native_xml, source, payload) {
+                    Ok(projected) => {
+                        payload.unsupported_reasons.retain(|reason| reason != "CHART_LITERAL_OR_UNBOUND_SERIES");
+                        payload.unsupported_reasons.extend(projected.get("diagnostics").and_then(serde_json::Value::as_array)
+                            .into_iter().flatten().filter_map(serde_json::Value::as_str).map(str::to_owned));
+                        payload.unsupported_reasons.sort(); payload.unsupported_reasons.dedup();
+                        value["projectedData"] = projected;
+                    }
+                    Err(reason) => {
+                        warnings.push(format!("Chart {path}: {reason}"));
+                        payload.unsupported_reasons.push(reason);
                     }
                 }
             }

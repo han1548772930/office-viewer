@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[path = "xlsx_filter.rs"]
 mod auto_filter;
+#[path = "xlsx_gridline_colors.rs"]
+mod gridline_colors;
 #[path = "xlsx_native_compat.rs"]
 mod native_compat;
 #[path = "xlsx_validation.rs"]
@@ -162,8 +164,14 @@ struct SheetInput {
     frozen_rows: u32,
     #[serde(default)]
     frozen_cols: u32,
+    #[serde(default)]
+    frozen_first_row: u32,
+    #[serde(default)]
+    frozen_first_column: u32,
     #[serde(default = "default_true")]
     show_gridlines: bool,
+    #[serde(default)]
+    gridlines_color: Option<String>,
     #[serde(default)]
     hidden_rows: Vec<u32>,
     #[serde(default)]
@@ -1107,7 +1115,11 @@ fn worksheet_xml(
         cell_ref(0, 0),
         cell_ref(max_row, max_col)
     ));
-    out.push_str("<sheetViews><sheetView workbookViewId=\"0\"");
+    if sheet.gridlines_color.is_some() {
+        out.push_str(gridline_colors::PENDING_VIEW);
+    } else {
+        out.push_str("<sheetViews><sheetView workbookViewId=\"0\"");
+    }
     if let Some(zoom) = sheet.zoom {
         let scale = if zoom <= 10.0 { zoom * 100.0 } else { zoom };
         out.push_str(&format!(
@@ -1119,8 +1131,13 @@ fn worksheet_xml(
     if !sheet.show_gridlines {
         out.push_str(" showGridLines=\"0\"");
     }
+    if sheet.frozen_first_row > 0 || sheet.frozen_first_column > 0 {
+        out.push_str(&format!(" topLeftCell=\"{}\"", cell_ref(sheet.frozen_first_row, sheet.frozen_first_column)));
+    }
     out.push('>');
-    out.push_str(&native_compat::frozen_pane_xml(sheet.frozen_rows, sheet.frozen_cols));
+    out.push_str(&native_compat::frozen_pane_xml(
+        sheet.frozen_rows, sheet.frozen_cols, sheet.frozen_first_row, sheet.frozen_first_column,
+    ));
     out.push_str("</sheetView></sheetViews>");
     let axis = dimensions::prepare(sheet)?;
     out.push_str(&outline.format_xml(&axis.format_xml())?);
@@ -1942,8 +1959,10 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             || sheet
                 .column_count
                 .is_some_and(|count| count > MAX_COLUMN_INDEX + 1)
-            || sheet.frozen_rows > MAX_ROW_INDEX
-            || sheet.frozen_cols > MAX_COLUMN_INDEX
+            || sheet.frozen_rows.saturating_add(sheet.frozen_first_row) > MAX_ROW_INDEX
+            || sheet.frozen_cols.saturating_add(sheet.frozen_first_column) > MAX_COLUMN_INDEX
+            || sheet.frozen_rows == 0 && sheet.frozen_first_row > 0
+            || sheet.frozen_cols == 0 && sheet.frozen_first_column > 0
             || sheet.hidden_rows.iter().any(|row| *row > MAX_ROW_INDEX)
             || sheet
                 .hidden_columns
@@ -2230,10 +2249,14 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     conditional_source::validate_output_resource_budget(
         conditional_source_bytes, conditional_source_elements, &registry, conditional_theme.as_deref(),
     )?;
+    let styles = style_xml(&registry);
+    let palette = gridline_colors::project(
+        &workbook, package, &styles, sparkline::selected_indexed_colors(&workbook)?, &mut warnings,
+    )?;
     package.add_xml(
         "xl/styles.xml",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
-        table_theme::append_catalog(&workbook, sparkline::apply_indexed_colors(&workbook, style_xml(&registry))?)?,
+        table_theme::append_catalog(&workbook, sparkline::append_indexed_colors(styles, palette)?)?,
     )?;
     package.add_xml(
         "xl/workbook.xml",

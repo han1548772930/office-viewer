@@ -1,11 +1,11 @@
 //! Real native paragraph boundaries for physical continuation-page anchors.
 //! Original native fragments remain separate from their disposable projection.
-use super::CONTENT_NAMESPACES;
+use super::{CONTENT_NAMESPACES, note_break_projection};
 use crate::ExportError;
 use crate::opc::Package;
 use office_io_common::conditional_format_xml::{self as native, Content, Element};
 use office_io_common::document_custom_xml as opc;
-use office_io_common::document_watermark::{Source, WORD_NS};
+use office_io_common::document_watermark::{Scope, Source, WORD_NS};
 use office_io_common::document_watermark_page_flow::{
     self as flow, DerivedLink, PageFlow, Replacement,
 };
@@ -642,6 +642,16 @@ impl Plan {
         for part in self.note_breaks.parts() {
             markers.entry(part.clone()).or_default();
         }
+        let mut leading_endnote_pages = None;
+        let exclusive_endnote_geometry = self.endnote_sections.final_page_geometry().filter(|_| {
+            // Do not move physical sources owned by blank/header, footnote or
+            // page-scoped watermark projections across story boundaries.
+            self.blanks.is_empty()
+                && !package.contains_part("word/footnotes.xml")
+                && !source.author.rules.iter().any(|rule| {
+                    matches!(rule.scope, Scope::Pages { .. }) || rule.placement.is_some()
+                })
+        });
         if !markers.is_empty() {
             for (path, _, bytes) in package
                 .xml_parts()
@@ -654,6 +664,11 @@ impl Plan {
                     invalid(&format!("native drawing identity source {path}: {error}"))
                 })?;
                 self.reserve_drawing_ids(&root)?;
+                if path == note_break_projection::ENDNOTES_PART {
+                    leading_endnote_pages = exclusive_endnote_geometry.and_then(|page| {
+                        self.note_breaks.leading_pages(&root, page).map(|leading| (page, leading))
+                    });
+                }
             }
         }
         for (part, markers) in markers {
@@ -687,8 +702,13 @@ impl Plan {
                 let note_decorations = std::mem::take(&mut self.note_decorations);
                 note_decorations.project(&part, &mut root, &original, &mut replacements, self)?;
                 self.note_decorations = note_decorations;
-                self.note_breaks
-                    .project(&part, &mut root, &original, &mut replacements)?;
+                self.note_breaks.project(
+                    &part,
+                    &mut root,
+                    &original,
+                    &mut replacements,
+                    leading_endnote_pages,
+                )?;
                 if part == "word/settings.xml" {
                     self.endnote_sections.project_settings(
                         &mut root,
@@ -715,11 +735,14 @@ impl Plan {
                     if !self.blanks.is_empty() {
                         self.project_blanks(&mut root)?;
                     }
-                    self.endnote_sections
-                        .project(&mut root, &self.blanks.keys().copied().collect())?;
-                    // Blank/full-width note sections change section ownership and
-                    // sibling indices. One body inverse owns their overlapping
-                    // paragraph, table and bookmark changes.
+                    self.endnote_sections.project(
+                        &mut root,
+                        &self.blanks.keys().copied().collect(),
+                        leading_endnote_pages.map_or(0, |(_, leading)| leading.count),
+                    )?;
+                    // One body inverse owns the section and carrier edits. If
+                    // leading endnote breaks moved here, the reader checks it
+                    // and the whole-note inverse before publishing either part.
                     replacements = vec![Replacement {
                         path: vec![body_index as u32],
                         projected_count: 1,

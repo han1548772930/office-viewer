@@ -3,6 +3,7 @@ import type { ShapeRenderInput, SheetShapeData } from '../../domain/sheet-shapes
 import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
 import type { GridViewport, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout.ts'
 import type { DrawCommand } from '../../rendering/contracts.ts'
+import { editorOutlineCommands } from '../../rendering/editor-outline.ts'
 import { drawingAffineFrame, drawingAffinePoint, invertDrawingAffine, multiplyDrawingAffine } from '../../domain/drawing-affine.ts'
 import { sheetSmartArtPresentationShapes } from '../../features/sheet-shapes/sheet-smart-art-presentation.ts'
 import { sheetShapeCanvasPath } from '../../features/sheet-shapes/sheet-shape-geometry.ts'
@@ -35,10 +36,11 @@ export function useSheetSmartArtCanvas(context: Context) {
     adjustments = computed(() => selectedChild.value ? shapeEditControls(selectedChild.value, { shapes: children.value }) : []),
     menuPosition = computed(() => { const pane = layouts.value[0], view = context.viewport(); return pane && !textEdit.value ? { left: Math.max(context.geometry().headerWidth, Math.min(view.width - 330, pane.bounds.x)), top: Math.max(context.geometry().headerHeight, Math.min(view.height - 36, pane.bounds.y - 34)) } : undefined }),
     commands = computed<DrawCommand[]>(() => layouts.value.flatMap(layout => {
-      const corners = [layout.handles.nw, layout.handles.ne, layout.handles.se, layout.handles.sw], result: DrawCommand[] = corners.map((point, index) => ({ kind: 'line', x1: point.x, y1: point.y, x2: corners[(index + 1) % 4]!.x, y2: corners[(index + 1) % 4]!.y, color: context.color(), width: 1.5, clip: layout.clip }))
-      if (editable.value) for (const point of Object.values(layout.handles)) result.push({ kind: 'rect', x: point.x - 3, y: point.y - 3, width: 6, height: 6, fill: context.background(), stroke: context.color(), strokeWidth: 1, clip: layout.clip })
+      const corners = [layout.handles.nw, layout.handles.ne, layout.handles.se, layout.handles.sw]
+      const result: DrawCommand[] = editorOutlineCommands(corners, context.color(), 1.5, layout.clip)
+      if (editable.value) for (const point of Object.values(layout.handles)) result.push({ kind: 'rect', x: point.x - 3, y: point.y - 3, width: 6, height: 6, fill: context.background(), stroke: context.color(), strokeWidth: 1, pixelSnap: true, clip: layout.clip })
       const view = context.viewport(), grid = context.geometry()
-      if (editable.value) for (const control of adjustments.value) { const x = grid.headerWidth + control.world.x * view.zoom - (layout.frozenX ? 0 : view.scrollLeft), y = grid.headerHeight + control.world.y * view.zoom - (layout.frozenY ? 0 : view.scrollTop); if (within({ x, y }, layout.clip)) result.push({ kind: 'rect', x: x - 4, y: y - 4, width: 8, height: 8, fill: context.color(), stroke: context.background(), strokeWidth: 1, clip: layout.clip }) }
+      if (editable.value) for (const control of adjustments.value) { const x = grid.headerWidth + control.world.x * view.zoom - (layout.frozenX ? 0 : view.scrollLeft), y = grid.headerHeight + control.world.y * view.zoom - (layout.frozenY ? 0 : view.scrollTop); if (within({ x, y }, layout.clip)) result.push({ kind: 'rect', x: x - 4, y: y - 4, width: 8, height: 8, fill: context.color(), stroke: context.background(), strokeWidth: 1, pixelSnap: true, clip: layout.clip }) }
       return result
     }))
   const capture = (): Owner | undefined => parent.value ? { parent: parent.value, signature: JSON.stringify(context.parents()), revision: context.revision(), generation: context.generation(), unitId: context.unitId(), sheetId: context.sheetId(), userId: context.userId(), selection: context.selection().map(ref => ({ ...ref })), viewport: { ...context.viewport() } } : undefined

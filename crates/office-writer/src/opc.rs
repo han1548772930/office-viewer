@@ -497,6 +497,26 @@ impl Package {
         Ok(())
     }
 
+    /// Replace an ASCII marker owned by the writer without reallocating an XML part.
+    pub(crate) fn replace_xml_marker(
+        &mut self, path: &str, marker: &str, replacement: &str,
+    ) -> Result<(), ExportError> {
+        if marker.is_empty() || !marker.is_ascii() || !replacement.is_ascii()
+            || marker.len() != replacement.len()
+        {
+            return Err(ExportError::invalid("Invalid fixed-width XML marker replacement"));
+        }
+        let (kind, bytes) = self.parts.get_mut(path)
+            .ok_or_else(|| ExportError::invalid("XML marker owner does not exist"))?;
+        if kind != "application/xml" && !kind.ends_with("+xml") {
+            return Err(ExportError::invalid("XML marker replacement requires an XML part"));
+        }
+        let start = bytes.windows(marker.len()).position(|text| text == marker.as_bytes())
+            .ok_or_else(|| ExportError::invalid("Owned XML marker disappeared"))?;
+        bytes[start..start + marker.len()].copy_from_slice(replacement.as_bytes());
+        Ok(())
+    }
+
     /// A materialized inherited header reuses its complete native text/fields,
     /// control wrappers and relationships before page decorations are appended.
     /// Re-running destructive field/event planners would consume them twice.

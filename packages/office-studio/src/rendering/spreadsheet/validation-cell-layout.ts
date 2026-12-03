@@ -13,8 +13,8 @@ export function sheetValidationCellVisibleRect(geometry: SpreadsheetGeometry, vi
     const columns = pane.columns.filter(column => column >= range.startColumn && column <= range.endColumn)
     if (!rows.length || !columns.length) return []
     const frozenRows = pane.rows[0]! < geometry.frozenRows, frozenColumns = pane.columns[0]! < geometry.frozenColumns
-    const x = geometry.headerWidth + geometry.columns.offset(range.startColumn) * viewport.zoom - (frozenColumns ? 0 : viewport.scrollLeft)
-    const y = geometry.headerHeight + geometry.rows.offset(range.startRow) * viewport.zoom - (frozenRows ? 0 : viewport.scrollTop)
+    const x = geometry.headerWidth + (geometry.columns.offset(range.startColumn) - geometry.sheetOriginX) * viewport.zoom - (frozenColumns ? 0 : viewport.scrollLeft)
+    const y = geometry.headerHeight + (geometry.rows.offset(range.startRow) - geometry.sheetOriginY) * viewport.zoom - (frozenRows ? 0 : viewport.scrollTop)
     const rect = intersectRect(pane.clip, { x, y,
       width: (geometry.columns.offset(range.endColumn + 1) - geometry.columns.offset(range.startColumn)) * viewport.zoom,
       height: (geometry.rows.offset(range.endRow + 1) - geometry.rows.offset(range.startRow)) * viewport.zoom })

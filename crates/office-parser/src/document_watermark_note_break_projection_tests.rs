@@ -203,6 +203,10 @@ fn fullwidth_endnote_sections_restore_author_columns_and_note_breaks_through_pro
             let bytes = page_flows::export(&input);
             page_flows::full_inverse(&bytes);
             let source = page_flows::source(&bytes);
+            let native_body = page_flows::part(&bytes, "word/document.xml");
+            let native_notes = page_flows::part(&bytes, "word/endnotes.xml");
+            assert_eq!(native_body.contains("<w:pageBreakBefore w:val=\"1\"/>"), !painted);
+            assert_eq!(native_notes.contains("<w:br w:type=\"page\"/>"), painted);
             let body = source
                 .page_flows
                 .iter()
@@ -273,6 +277,32 @@ fn fullwidth_endnote_sections_restore_author_columns_and_note_breaks_through_pro
             );
             assert_eq!(parsed["documentWatermark"].is_null(), !painted);
         }
+    }
+}
+
+#[test]
+fn leading_endnote_pages_reject_partial_inverse_after_editing_either_native_part() {
+    let mut input = fixture("endnote", false);
+    input["sectionSetup"] = json!({"columnCount":2,"columnGap":48});
+    let bytes = page_flows::export(&input);
+    let body = page_flows::part(&bytes, "word/document.xml");
+    let notes = page_flows::part(&bytes, "word/endnotes.xml");
+    assert!(body.contains("<w:pageBreakBefore w:val=\"1\"/>"));
+    assert!(!notes.contains("<w:br w:type=\"page\"/>"));
+    let fresh = page_flows::restore(&bytes);
+    let clean = fresh.sanitized_package.expect("both native parts have a fresh inverse");
+    assert!(!page_flows::part(&clean, "word/document.xml").contains("w:pageBreakBefore"));
+    assert_eq!(page_flows::part(&clean, "word/endnotes.xml")
+        .matches("<w:br w:type=\"page\"/>").count(), 2);
+    for (part, changed) in [
+        ("word/document.xml", body.replace("Note reference", "Edited body")),
+        ("word/endnotes.xml", notes.replace("endnote author", "Edited endnote")),
+    ] {
+        assert_ne!(changed, page_flows::part(&bytes, part));
+        let edited = page_flows::rewrite(&bytes, BTreeMap::from([(part.into(), changed.into_bytes())]), None);
+        let stale = page_flows::restore(&edited);
+        assert!(stale.sanitized_package.is_none());
+        assert!(stale.watermark.is_none() && !stale.warnings.is_empty());
     }
 }
 

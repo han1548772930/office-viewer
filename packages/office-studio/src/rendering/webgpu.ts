@@ -1,6 +1,6 @@
 /// <reference types="@webgpu/types" />
 import type { RenderDriver, RenderRect, RenderScene, RetainedSceneBackground, TextCommand } from './contracts'
-import { intersectRect, parseColor, pixelAlignedLineStroke, pixelAlignedRectStroke } from './geometry'
+import { intersectRect, parseColor, pixelAlignedStrokeRects } from './geometry'
 import { imageCommandGeometry } from './image-geometry.ts'
 import { multiplyDrawingAffine, type DrawingAffineMatrix } from '../domain/drawing-affine.ts'
 import { clipRenderTexturePolygon, renderLocalClipPolygon, renderLocalViewportBounds, renderProjectedVertices,
@@ -37,7 +37,7 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
     primitive: { topology: 'triangle-list' },
   }) } catch (error) { context.unconfigure(); device.destroy(); throw error }
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
-  let width = 1, height = 1, scaleX = 1, scaleY = 1, frame = 0, disposed = false
+  let width = 1, height = 1, scaleX = 1, scaleY = 1, strokeRatio = 1, frame = 0, disposed = false
   let buffer: GPUBuffer | undefined, bufferSize = 0
   const textCache = new Map<string, TextureEntry>()
   const textMetrics = new Map<string, TextMetricsEntry>()
@@ -108,12 +108,15 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
     backend: 'webgpu',
     resize(cssWidth, cssHeight, pixelRatio) {
       releaseBackground()
-      const backingWidth = Math.min(device.limits.maxTextureDimension2D, Math.max(1, Math.round(cssWidth * pixelRatio)))
-      const backingHeight = Math.min(device.limits.maxTextureDimension2D, Math.max(1, Math.round(cssHeight * pixelRatio)))
+      const requestedWidth = Math.max(1, Math.round(cssWidth * pixelRatio))
+      const requestedHeight = Math.max(1, Math.round(cssHeight * pixelRatio))
+      const backingWidth = Math.min(device.limits.maxTextureDimension2D, requestedWidth)
+      const backingHeight = Math.min(device.limits.maxTextureDimension2D, requestedHeight)
       const nextScaleX = cssWidth > 0 ? backingWidth / cssWidth : 1
       const nextScaleY = cssHeight > 0 ? backingHeight / cssHeight : 1
       if (scaleX !== nextScaleX || scaleY !== nextScaleY) clearTextTiles()
       width = cssWidth; height = cssHeight; scaleX = nextScaleX; scaleY = nextScaleY
+      strokeRatio = backingWidth < requestedWidth || backingHeight < requestedHeight ? Math.min(pixelRatio, scaleX, scaleY) : pixelRatio
       canvas.width = backingWidth; canvas.height = backingHeight
       context.configure({ device, format, alphaMode: 'opaque' })
     },
@@ -184,22 +187,23 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
         if (clip.width <= 0 || clip.height <= 0) continue
         switch (command.kind) {
           case 'rect': {
-            rect(command, command.fill, clip)
+            if (command.fill !== 'transparent') rect(command, command.fill, clip)
             if (command.stroke) {
-              if (command.pixelSnap && !command.matrix) {
-                for (const side of pixelAlignedRectStroke(command, command.strokeWidth ?? 1, scaleX, scaleY)) rect(side, command.stroke, clip)
-                break
-              }
+              const strokes = pixelAlignedStrokeRects(command, scaleX, scaleY, strokeRatio)
+              if (strokes) { for (const side of strokes) rect(side, command.stroke, clip); break }
               const s = command.strokeWidth ?? 1, half = s / 2
+              if (!Number.isFinite(s) || s <= 0) break
               for (const side of [{ x: command.x - half, y: command.y - half, width: command.width + s, height: s }, { x: command.x - half, y: command.y + command.height - half, width: command.width + s, height: s }, { x: command.x - half, y: command.y + half, width: s, height: command.height - s }, { x: command.x + command.width - half, y: command.y + half, width: s, height: command.height - s }]) rect(side, command.stroke, clip)
             }
             break
           }
           case 'line': {
-            const snapped = command.pixelSnap && !command.matrix ? pixelAlignedLineStroke(command, command.width ?? 1, scaleX, scaleY) : undefined
-            if (snapped) { rect(snapped, command.color, clip); break }
+            const strokes = pixelAlignedStrokeRects(command, scaleX, scaleY, strokeRatio)
+            if (strokes) { for (const side of strokes) rect(side, command.color, clip); break }
+            const width = command.width ?? 1
+            if (!Number.isFinite(width) || width <= 0) break
             const dx = command.x2 - command.x1, dy = command.y2 - command.y1, length = Math.hypot(dx, dy) || 1
-            const ox = -dy / length * (command.width ?? 1) / 2, oy = dx / length * (command.width ?? 1) / 2
+            const ox = -dy / length * width / 2, oy = dx / length * width / 2
             quad([command.x1 + ox, command.y1 + oy, command.x2 + ox, command.y2 + oy, command.x2 - ox, command.y2 - oy, command.x1 - ox, command.y1 - oy], command.color, white, clip)
             break
           }

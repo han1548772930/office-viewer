@@ -5,6 +5,7 @@ import { createServer } from 'vite'
 const vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom' })
 const { hitTestChecklist, layoutDocument } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/layout/document-layout.ts')
 const { sceneFromDocument } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/rendering/document-scene.ts')
+const { createTable } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
 
 afterAll(() => vite.close())
 
@@ -48,7 +49,7 @@ test('document scene emits Canvas commands for visible page text and caret', () 
   const text = scene.commands.filter(command => command.kind === 'text').map(command => command.text).join('')
   assert.ok(text.includes('First page text'))
   assert.ok(!text.includes('Second page text'))
-  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === '#24569c'))
+  assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === '#24569c' && command.pixelSnap))
   assert.equal(scene.background, '#eef1f5')
 })
 
@@ -87,30 +88,106 @@ test('resolved host tokens repaint body selection, search, composition and viewp
     })
     assert.equal(scene.background, interactionTheme.background)
     assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === interactionTheme.pageShadow))
-    assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === '#ffffff' && command.stroke === interactionTheme.pageBorder))
+    assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === '#ffffff' && command.stroke === interactionTheme.pageBorder && command.pixelSnap === true))
     assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === (focused ? interactionTheme.selection : interactionTheme.inactiveSelection)))
     assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === interactionTheme.search))
-    assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === interactionTheme.composing))
+    assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === interactionTheme.composing && command.pixelSnap === true))
     assert.ok(scene.commands.some(command => command.kind === 'text' && command.color === '#172033'))
   }
 })
 
-test('host caret, drawing handles and rejected table guides use independent theme tokens', () => {
+test('fractional scrolling keeps editor geometry while axis-aligned strokes opt into pixel snapping', () => {
   const documentModel = model()
   const layout = layoutDocument(documentModel, { measure: text => text.length * 8 })
   const selection = { anchor: { blockId: 'first', offset: 2 }, focus: { blockId: 'first', offset: 2 } }
-  const viewport = { width: 900, height: 700, scrollLeft: 0, scrollTop: 0, zoom: 100 }
+  const viewport = { width: 900, height: 700, scrollLeft: 7.25, scrollTop: 11.6, zoom: 125 }
   const options = { selection, focused: true, caretVisible: true, composing: false, images: new Map(), interactionTheme }
   const scene = sceneFromDocument(documentModel, layout, viewport, { ...options,
     tableGesture: { available: false, guide: { x1: 72, y1: 90, x2: 144, y2: 90 } },
   })
-  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === interactionTheme.caret))
-  assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === interactionTheme.error))
+  assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === interactionTheme.caret && command.pixelSnap))
+  const guide = scene.commands.find(command => command.kind === 'line' && command.color === interactionTheme.error)
+  assert.equal(guide?.pixelSnap, true)
+  assert.equal(guide.y1, 90 * 1.25 - viewport.scrollTop)
+  assert.equal(guide.y2, guide.y1)
+  assert.equal(guide.x2 - guide.x1, (144 - 72) * 1.25)
 
-  const imageScene = sceneFromDocument(documentModel, layout, viewport, { ...options,
-    imageSelection: { blockId: 'image', x: 80, y: 90, width: 100, height: 60, page: 0 }, imageHandles: true,
-  })
-  assert.ok(imageScene.commands.some(command => command.kind === 'rect' && command.fill === interactionTheme.handle && command.stroke))
+  const frame = { blockId: 'image', x: 80, y: 90, width: 100, height: 60, page: 0 }
+  for (const angle of [0, 30]) {
+    const imageScene = sceneFromDocument(documentModel, layout, viewport, { ...options, imageSelection: { ...frame, angle } })
+    const color = 'rgb(201, 145, 231)'
+    const outline = imageScene.commands.filter(command => command.kind === 'line' && command.color === color)
+    const joined = imageScene.commands.filter(command => command.kind === 'rect' && command.stroke === color && command.fill === 'transparent')
+    assert.equal(joined.length, angle === 0 ? 1 : 0)
+    assert.ok(joined.every(command => command.pixelSnap))
+    assert.equal(outline.length, angle === 0 ? 1 : 5) // The stem plus vector edges when rotated.
+    for (const line of outline) {
+      assert.equal(line.x1 === line.x2 || line.y1 === line.y2, angle === 0)
+      assert.equal(line.pixelSnap, angle === 0 ? true : undefined)
+    }
+    const handles = imageScene.commands.filter(command => command.kind === 'rect' && command.fill === interactionTheme.handle)
+    assert.equal(handles.length, 5)
+    assert.ok(handles.every(command => command.stroke && command.pixelSnap === true))
+  }
+})
+
+// Univer v1.6.0: engine-render/src/components/docs/__tests__/document.spec.ts exercises
+// whole-device-pixel table ink only in the traditional, unrotated viewport.
+test('only traditional on-screen table ink snaps; the cell outline is a separate editor stroke', () => {
+  const table = createTable(1, 1)
+  table.style = { layout: 'fixed' }
+  table.columnWidths = [123.5]
+  const cell = table.rows[0].cells[0]
+  cell.style.borders = { top: { width: 2 / 3, color: '#113355', style: 'solid' }, right: { width: 1, color: '#335577', style: 'dash' } }
+  const doc = { ...model(), metadata: { documentFlavor: 1 }, blocks: [{ ...paragraph('table', ''), type: 'table', runs: [], metadata: { table } }] }
+  const layout = layoutDocument(doc, { measure: text => text.length * 8 })
+  const viewport = { width: 900, height: 700, scrollLeft: 0.35, scrollTop: 0.7, zoom: 125 }
+  const point = { blockId: 'table', row: 0, col: 0, cellBlockId: cell.blocks[0].id, offset: 0 }
+  const selection = { anchor: point, focus: point, tableSelection: { tableId: 'table',
+    range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 } } }
+  const options = { selection, focused: true, caretVisible: false, composing: false, images: new Map(), interactionTheme }
+  const originalGeometry = structuredClone(layout.cells)
+  const traditional = sceneFromDocument(doc, layout, viewport, options)
+  // Hold layout constant to isolate the scene's flavor-dependent paint policy.
+  const modern = sceneFromDocument({ ...doc, metadata: { documentFlavor: 2 } }, layout, viewport, options)
+  const printed = sceneFromDocument(doc, layout, viewport, { ...options, printing: true })
+  const edges = scene => scene.commands.filter(command => command.kind === 'line')
+  const strokes = edges(traditional)
+  assert.equal(strokes.find(command => command.color === '#113355')?.width, 2 / 3 * 1.25)
+  assert.ok(strokes.filter(command => command.color === '#335577').length > 1)
+  assert.ok(strokes.every(command => command.pixelSnap === true))
+  const geometry = strokes.map(({ pixelSnap, ...command }) => command)
+  assert.deepEqual(edges(modern), geometry)
+  assert.deepEqual(edges(printed), geometry)
+  const outline = scene => scene.commands.find(command => command.kind === 'rect' && command.stroke === 'rgba(201, 145, 231, 0.65)')
+  assert.equal(outline(traditional)?.pixelSnap, true)
+  assert.equal(outline(modern)?.pixelSnap, true)
+  assert.equal(outline(printed), undefined)
+  assert.deepEqual(layout.cells, originalGeometry)
+})
+
+test('printing omits editing strokes without changing author underlines or diagonal vectors', () => {
+  const doc = model()
+  doc.blocks[0].runs[0].underline = true
+  const layout = layoutDocument(doc, { measure: text => text.length * 8 })
+  const glyph = layout.pageContent[0].lines[0].glyphs[0]
+  // Exercise the scene's vector formula input without needing a glyph raster host.
+  glyph.latex = { width: glyph.width, height: 12, baseline: 9,
+    primitives: [{ kind: 'line', x1: 1.2, y1: -7.5, x2: 6.3, y2: -1.25, width: 0.8 }] }
+  const viewport = { width: 900, height: 700, scrollLeft: 0.35, scrollTop: 0.7, zoom: 125 }
+  const anchor = { blockId: 'first', offset: 0 }, focus = { ...anchor, offset: 5 }
+  const options = { selection: { anchor, focus }, focused: true, caretVisible: true, composing: true, images: new Map(), interactionTheme,
+    tableGesture: { available: false, guide: { x1: 72, y1: 90, x2: 144, y2: 90 } },
+    imageSelection: { blockId: 'image', x: 80, y: 90, width: 100, height: 60, page: 0 } }
+  const editor = sceneFromDocument(doc, layout, viewport, options)
+  const printed = sceneFromDocument(doc, layout, viewport, { ...options, printing: true })
+  const authorLines = editor.commands.filter(command => command.kind === 'line' && command.color === '#172033')
+  assert.ok(authorLines.some(command => command.y1 === command.y2))
+  assert.ok(authorLines.some(command => command.x1 !== command.x2 && command.y1 !== command.y2))
+  assert.ok(editor.commands.some(command => command.kind === 'line' && command.color === interactionTheme.composing && command.pixelSnap === true))
+  assert.deepEqual(printed.commands.filter(command => command.kind === 'line'), authorLines)
+  assert.ok(printed.commands.every(command => command.pixelSnap === undefined))
+  assert.ok(printed.commands.every(command => command.kind !== 'rect' || command.stroke === undefined && command.fill !== interactionTheme.selection))
 })
 
 test('document scene switches page content with scroll without changing the model', () => {
