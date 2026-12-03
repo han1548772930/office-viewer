@@ -186,3 +186,12 @@ unsafe TypedArray::view 只出现在可审阅的边界适配中，写明所有�
 大型计算运行在 Worker/Rust/WASM；主线程 WASM 可负责 Canvas 宿主、焦点、文本选区、输入会话及短时命中。Vue/antdv-next 管理可替换 UI、表单和主题，Worker 不访问 Window/Document。异步让出、版本检查、句柄释放和输入法状态共同约束跨边界调用。
 
 是否迁移小型交互由同一数据集的端到端基准决定，记录 WASM 调用、DOM 更新、P95 输入延迟和主线程长任务。存在 WASM 或 DOM 接口不代表已优化；没有真实测量时保留未验收。
+
+### 10.9 Rust 1.100 自定义分配器
+
+2026-12-03 用户追加要求实际使用 Rust 1.100 稳定的 custom allocator 管理 WASM 内存。
+项目工具链固定 1.100.1；稳定 `Allocator` 调用、保留输入 owner、有界复用池、失败/取消释放、
+lease 与 memory.grow 约束及前后同数据集基准见
+[分配器记录](feature-evidence/COMMON-11-rust100-allocator-2026-12-03.md)。
+仅声明新工具链/依赖或仅包装 Global 不构成性能验收；缓存容量、其他 Rust allocation、
+JS/Worker/GPU 内存与实际 WASM 页数分别计量。未实测的性能继续保留未验收。

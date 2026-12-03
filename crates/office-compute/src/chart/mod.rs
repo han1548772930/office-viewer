@@ -18,6 +18,7 @@ mod word_cloud_tests;
 #[cfg(test)]
 mod relation_tests;
 
+use office_wasm_bridge::RetainedBuffer;
 use crate::{ComputeError, MAX_ELEMENTS, MAX_ROWS};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -448,9 +449,9 @@ impl Input<'_> {
 /// Whole jobs are the progress unit. A single job may include a synchronous
 /// sort/fit; the Worker/client kill-and-recreate path bounds cancellation there.
 pub struct ChartStatistics {
-    values: Vec<f64>,
-    states: Vec<u8>,
-    categories: Vec<u32>,
+    values: RetainedBuffer<f64>,
+    states: RetainedBuffer<u8>,
+    categories: RetainedBuffer<u32>,
     params: ChartStatisticsParams,
     result: Option<ChartStatisticsResult>,
     position: usize,
@@ -458,8 +459,13 @@ pub struct ChartStatistics {
 }
 
 impl ChartStatistics {
-    pub fn new(values: Vec<f64>, states: Vec<u8>, categories: Vec<u32>,
+    pub fn new(values: impl Into<RetainedBuffer<f64>>,
+        states: impl Into<RetainedBuffer<u8>>,
+        categories: impl Into<RetainedBuffer<u32>>,
         params: ChartStatisticsParams, memory_budget: usize) -> Result<Self, ComputeError> {
+        let values = values.into();
+        let states = states.into();
+        let categories = categories.into();
         params.validate_shape(values.len(), states.len(), categories.len())?;
         crate::error::validate_states(&states)?;
         if categories.iter().any(|&category| category >= params.category_count) {

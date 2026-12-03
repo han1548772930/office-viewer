@@ -157,7 +157,7 @@ test('geometry derived for a scoped host never leaks into the persisted document
   assert.equal(JSON.stringify(document.saveModel()).includes('documentEditingContentGeometry'), false)
 })
 
-test.each(['footnote-explicit-three-columns', 'endnote-document-end-uses-destination-columns', 'endnote-suppressed-section-defers-to-next-consumer'])('%s creates a table that fits the real note layout frame after one command', (name, t) => {
+test.each(['footnote-explicit-three-columns', 'endnote-document-end-spans-destination-content', 'endnote-suppressed-section-defers-to-next-fullwidth-consumer'])('%s creates a table that fits the real note layout frame after one command', (name, t) => {
   const caseData = widthCases.find(caseData => caseData.name === name), { model, host } = source(caseData), { studio, document } = open(t, model)
   const segmentId = documentSegmentIdForHost(document.getModel(), host), scope = document.getSegmentModel(segmentId), target = textTargets(scope)[0]
   const before = studio.editor.history.units[document.id]?.undo.length ?? 0
@@ -181,7 +181,9 @@ test('a note nested inside another note uses the parents real reference section 
   model.endnotes = { inner: { id: 'inner', text: 'Inner', referenceBlockId: p.id, referenceRunId: nested.id,
     content: projectDocumentStoryBlocks({ blocks: [tableBlock('inner-table')], runs: [], paragraphs: [] }, 'display').content } }
   const host = { kind: 'note', noteKind: 'endnote', noteId: 'inner' }, scope = documentModelForBlockHost(model, host)
-  close(documentHostContentGeometry(model, host).referenceWidth, 120); close(documentBlockReferenceWidth(scope, 'inner-table'), 120)
+  const fullWidth = model.page.width - model.page.marginLeft - model.page.marginRight
+  close(documentHostContentGeometry(model, host).referenceWidth, fullWidth)
+  close(documentBlockReferenceWidth(scope, 'inner-table'), fullWidth)
   assert.equal(documentNoteReferenceRecords(model).find(reference => reference.note.id === 'inner').sectionId, 'first')
 })
 

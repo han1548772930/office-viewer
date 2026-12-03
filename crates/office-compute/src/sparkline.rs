@@ -1,3 +1,4 @@
+use office_wasm_bridge::RetainedBuffer;
 use crate::ComputeError;
 use serde::{Deserialize, Serialize};
 
@@ -96,15 +97,24 @@ enum Phase { Scan, Collect, Done }
 
 /// One authority for large sample normalization and display envelopes. Author formulas and source selection are upstream.
 pub struct SparklineSamples {
-    values: Vec<f64>, states: Vec<u8>, dates: Vec<f64>, offsets: Vec<u32>, params: SparklineSamplesParams,
+    values: RetainedBuffer<f64>, states: RetainedBuffer<u8>,
+    dates: RetainedBuffer<f64>, offsets: RetainedBuffer<u32>,
+    params: SparklineSamplesParams,
     phase: Phase, series_index: usize, cursor: usize, visible_index: usize, processed: usize,
     summary: SparklineSamplesSummary, first_number: Option<usize>, last_number: Option<usize>, gaps: usize,
     pie_scale: f64, pie_scaled_total: f64, pie_nonzero: usize, pie_ordinal: usize, pie_cumulative: f64, pie_next_bucket: usize,
     buckets: Vec<Bucket>, selected: Vec<Point>, result: SparklineSamplesResult,
 }
 impl SparklineSamples {
-    pub fn new(values: Vec<f64>, states: Vec<u8>, dates: Vec<f64>, offsets: Vec<u32>, params: SparklineSamplesParams,
+    pub fn new(values: impl Into<RetainedBuffer<f64>>,
+        states: impl Into<RetainedBuffer<u8>>,
+        dates: impl Into<RetainedBuffer<f64>>,
+        offsets: impl Into<RetainedBuffer<u32>>, params: SparklineSamplesParams,
         memory_budget: usize) -> Result<Self, ComputeError> {
+        let values = values.into();
+        let states = states.into();
+        let dates = dates.into();
+        let offsets = offsets.into();
         let memory = params.memory_estimate()?;
         if memory.estimated_peak_bytes > memory_budget { return Err(ComputeError::memory()); }
         let length: usize = params.series.iter().map(|series| series.source_count).sum();

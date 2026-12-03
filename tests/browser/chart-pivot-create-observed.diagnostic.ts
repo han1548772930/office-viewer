@@ -365,7 +365,10 @@ test('the actual PivotChart panel loads a large pivot output and persists a far-
       } catch (reason) { record('snapshot-and-mutation', 'failed', reason instanceof Error ? reason.message : String(reason)); throw reason }
     }
     wrap(studio, 'commitChartChange', 'commitChartChange')
+    wrap(studio, 'prepareWorkbookChange', 'normalization-and-guard')
     wrap(studio, 'prepareWorkbookCandidate', 'prepareWorkbookCandidate')
+    wrap(studio, 'refreshWorkbookDerivedState', 'refreshDerived')
+    wrap(studio, 'replaceWorkbookModel', 'replaceWorkbookModel')
     for (const name of ['requestAuthoredCandidate', 'requestSource', 'requestStatistics']) {
       const service = (studio as any).chartStatisticsService
       if (typeof service[name] !== 'function') continue

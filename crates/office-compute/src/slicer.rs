@@ -1,3 +1,4 @@
+use office_wasm_bridge::RetainedBuffer;
 use crate::{ComputeError, MAX_ROWS};
 use office_wasm_bridge::JS_SAFE_INTEGER;
 use serde::{Deserialize, Serialize};
@@ -120,11 +121,11 @@ pub struct SlicerMembersResult {
 /// stable ordering, hide/data-at-top projection and exact Date bounds.
 /// Input Vecs move into this owner; no retained input or result Vec clone.
 pub struct SlicerMembers {
-    values: Vec<f64>,
-    states: Vec<u8>,
-    text_ids: Vec<u32>,
-    availability: Vec<u8>,
-    text_ranks: Vec<u32>,
+    values: RetainedBuffer<f64>,
+    states: RetainedBuffer<u8>,
+    text_ids: RetainedBuffer<u32>,
+    availability: RetainedBuffer<u8>,
+    text_ranks: RetainedBuffer<u32>,
     params: SlicerMembersParams,
     members: Vec<Member>,
     lookup: HashMap<MemberKey, u32>,
@@ -158,9 +159,21 @@ fn reserve<T>(length: usize) -> Result<Vec<T>, ComputeError> {
 
 impl SlicerMembers {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(values: Vec<f64>, states: Vec<u8>, text_ids: Vec<u32>, availability: Vec<u8>,
-        text_offsets: Vec<u32>, text_bytes: Vec<u8>, text_ranks: Vec<u32>, params: SlicerMembersParams,
+    pub fn new(values: impl Into<RetainedBuffer<f64>>,
+        states: impl Into<RetainedBuffer<u8>>,
+        text_ids: impl Into<RetainedBuffer<u32>>,
+        availability: impl Into<RetainedBuffer<u8>>,
+        text_offsets: impl Into<RetainedBuffer<u32>>,
+        text_bytes: impl Into<RetainedBuffer<u8>>,
+        text_ranks: impl Into<RetainedBuffer<u32>>, params: SlicerMembersParams,
         maximum_working_bytes: usize) -> Result<Self, ComputeError> {
+        let values = values.into();
+        let states = states.into();
+        let text_ids = text_ids.into();
+        let availability = availability.into();
+        let text_offsets = text_offsets.into();
+        let text_bytes = text_bytes.into();
+        let text_ranks = text_ranks.into();
         params.validate_shape(values.len(), states.len(), text_ids.len(), availability.len(),
             text_offsets.len(), text_bytes.len(), text_ranks.len())?;
         if params.memory_estimate()?.estimated_peak_bytes > maximum_working_bytes {

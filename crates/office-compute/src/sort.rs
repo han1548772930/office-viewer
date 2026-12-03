@@ -1,11 +1,12 @@
 use crate::error::{ComputeError, indices, validate_table};
+use office_wasm_bridge::RetainedBuffer;
 use std::cmp::Ordering;
 
 /// Stable bottom-up merge sort. A step does bounded writes, allowing the Worker
 /// to yield between calls rather than pretending a synchronous sort is cancellable.
 pub struct StableNumericSort {
-    values: Vec<f64>,
-    states: Vec<u8>,
+    values: RetainedBuffer<f64>,
+    states: RetainedBuffer<u8>,
     rows: usize,
     directions: Vec<u8>,
     nulls_last: bool,
@@ -24,12 +25,14 @@ pub struct StableNumericSort {
 
 impl StableNumericSort {
     pub fn new(
-        values: Vec<f64>,
-        states: Vec<u8>,
+        values: impl Into<RetainedBuffer<f64>>,
+        states: impl Into<RetainedBuffer<u8>>,
         rows: usize,
         directions: Vec<u8>,
         nulls_last: bool,
     ) -> Result<Self, ComputeError> {
+        let values = values.into();
+        let states = states.into();
         validate_table(&values, &states, rows, directions.len())?;
         if directions.iter().any(|direction| *direction > 1) {
             return Err(ComputeError::invalid(

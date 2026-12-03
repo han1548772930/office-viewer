@@ -1,3 +1,4 @@
+use office_wasm_bridge::RetainedBuffer;
 use crate::ComputeError;
 use harfrust::font::{
     Variation,
@@ -253,7 +254,7 @@ fn pre_context(text: &[u16], mut end: usize) -> Vec<u32> {
 pub struct DocumentShaping {
     params: DocumentShapingParams,
     text: Vec<u16>,
-    segments: Vec<u32>,
+    segments: RetainedBuffer<u32>,
     font: Font,
     features: Vec<Feature>,
     language: Option<Language>,
@@ -266,12 +267,14 @@ pub struct DocumentShaping {
 impl DocumentShaping {
     pub fn new(
         text: Vec<u16>,
-        segments: Vec<u32>,
-        font_bytes: Vec<u8>,
+        segments: impl Into<RetainedBuffer<u32>>,
+        font_bytes: impl Into<RetainedBuffer<u8>>,
         params: DocumentShapingParams,
         budget: usize,
         output_budget: usize,
     ) -> Result<Self, ComputeError> {
+        let segments = segments.into();
+        let font_bytes = font_bytes.into();
         if params.memory_estimate()?.estimated_peak_bytes > budget {
             return Err(ComputeError::memory());
         }
@@ -301,7 +304,7 @@ impl DocumentShaping {
             }
             previous = end;
         }
-        let font = Font::new(font_bytes, params.face_index).ok_or_else(|| {
+        let font = Font::new(font_bytes.into_vec(), params.face_index).ok_or_else(|| {
             ComputeError::invalid("Shaping font data or collection face is unreadable")
         })?;
         let variations = params

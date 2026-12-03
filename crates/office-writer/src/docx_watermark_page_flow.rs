@@ -1,19 +1,21 @@
 //! Real native paragraph boundaries for physical continuation-page anchors.
 //! Original native fragments remain separate from their disposable projection.
 use super::CONTENT_NAMESPACES;
-use crate::{ExportError, opc::Package};
-use office_io_common::{
-    conditional_format_xml::{self as native, Content, Element},
-    document_custom_xml as opc,
-    document_watermark::{Source, WORD_NS},
-    document_watermark_page_flow::{self as flow, DerivedLink, PageFlow, Replacement},
+use crate::ExportError;
+use crate::opc::Package;
+use office_io_common::conditional_format_xml::{self as native, Content, Element};
+use office_io_common::document_custom_xml as opc;
+use office_io_common::document_watermark::{Source, WORD_NS};
+use office_io_common::document_watermark_page_flow::{
+    self as flow, DerivedLink, PageFlow, Replacement,
 };
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "docx_watermark_empty_page_flow.rs"]
 mod empty_flow;
-pub(super) use empty_flow::BreakSource;
-pub(super) use empty_flow::normalization as break_normalization;
-pub(super) use empty_flow::{attach as attach_break_events, placement as break_placement};
+pub(super) use empty_flow::{
+    BreakSource, attach as attach_break_events, normalization as break_normalization,
+    placement as break_placement,
+};
 #[path = "docx_watermark_native_flow.rs"]
 mod native_flow;
 #[path = "docx_watermark_repeated_field_references.rs"]
@@ -287,6 +289,7 @@ pub(super) struct Plan {
     empty_parts: BTreeSet<String>,
     note_decorations: super::note_decoration_projection::Plan,
     note_breaks: super::note_break_projection::Plan,
+    endnote_sections: super::endnote_sections::Plan,
 }
 struct Blank {
     page_index: u32,
@@ -298,9 +301,19 @@ struct Blank {
     drawing_ids: Vec<String>,
 }
 impl Plan {
-    pub fn note_break_projections(&mut self,
-        sources: Vec<super::note_break_projection::Projection>, model: &serde_json::Value,
-        context: &super::super::WriteContext<'_>) -> Result<Vec<(String, super::PhysicalEvent)>, ExportError> {
+    pub fn endnote_sections(
+        &mut self,
+        model: &serde_json::Value,
+        geometry: &super::super::section_geometry::Plan,
+    ) -> Result<(), ExportError> {
+        self.endnote_sections.register(model, geometry)
+    }
+    pub fn note_break_projections(
+        &mut self,
+        sources: Vec<super::note_break_projection::Projection>,
+        model: &serde_json::Value,
+        context: &super::super::WriteContext<'_>,
+    ) -> Result<Vec<(String, super::PhysicalEvent)>, ExportError> {
         self.note_breaks.register(sources, model, context)
     }
     pub fn note_decoration_projections(
@@ -383,6 +396,7 @@ impl Plan {
             || !self.empty_parts.is_empty()
             || self.note_decorations.has_pending()
             || self.note_breaks.has_pending()
+            || self.endnote_sections.has_pending()
     }
     pub fn table_continuation(
         &mut self,
@@ -607,8 +621,11 @@ impl Plan {
         self.tables.prepare(package)?;
         let table_keys = self.tables.key_map().clone();
         let mut markers = std::mem::take(&mut self.markers);
-        if !self.blanks.is_empty() {
+        if !self.blanks.is_empty() || self.endnote_sections.has_pending() {
             markers.entry("word/document.xml".into()).or_default();
+        }
+        if self.endnote_sections.needs_native_settings() {
+            markers.entry("word/settings.xml".into()).or_default();
         }
         for part in self.tables.parts() {
             markers.entry(part.clone()).or_default();
@@ -670,7 +687,15 @@ impl Plan {
                 let note_decorations = std::mem::take(&mut self.note_decorations);
                 note_decorations.project(&part, &mut root, &original, &mut replacements, self)?;
                 self.note_decorations = note_decorations;
-                self.note_breaks.project(&part, &mut root, &original, &mut replacements)?;
+                self.note_breaks
+                    .project(&part, &mut root, &original, &mut replacements)?;
+                if part == "word/settings.xml" {
+                    self.endnote_sections.project_settings(
+                        &mut root,
+                        &original,
+                        &mut replacements,
+                    )?;
+                }
                 if consumed != markers {
                     return Err(invalid(
                         "some continuation page markers have no native paragraph",
@@ -679,16 +704,22 @@ impl Plan {
                 table_flow::strip_private(&mut root);
                 let mut derived_links = Vec::new();
                 let mut derived_drawing_ids = Vec::new();
-                if part == "word/document.xml" && !self.blanks.is_empty() {
+                if part == "word/document.xml"
+                    && (!self.blanks.is_empty() || self.endnote_sections.has_pending())
+                {
                     let body_index = original
                         .children
                         .iter()
                         .position(|node| word(node, "body"))
                         .ok_or_else(|| invalid("blank page has no native body"))?;
-                    self.project_blanks(&mut root)?;
-                    // Blank sections change sibling indices and section ownership.
-                    // Retain their one shared body subtree rather than overlapping
-                    // paragraph patches or replaying an unverified document part.
+                    if !self.blanks.is_empty() {
+                        self.project_blanks(&mut root)?;
+                    }
+                    self.endnote_sections
+                        .project(&mut root, &self.blanks.keys().copied().collect())?;
+                    // Blank/full-width note sections change section ownership and
+                    // sibling indices. One body inverse owns their overlapping
+                    // paragraph, table and bookmark changes.
                     replacements = vec![Replacement {
                         path: vec![body_index as u32],
                         projected_count: 1,
@@ -743,7 +774,14 @@ impl Plan {
         }
         *next_control = self.next_control;
         if self.note_breaks.has_pending() {
-            return Err(invalid("some note breaks have no complete native source owner"));
+            return Err(invalid(
+                "some note breaks have no complete native source owner",
+            ));
+        }
+        if self.endnote_sections.has_pending() {
+            return Err(invalid(
+                "some endnote sections have no complete native body owner",
+            ));
         }
         Ok(())
     }
@@ -1731,12 +1769,12 @@ impl Plan {
         Ok(dependencies)
     }
 }
-struct SectionNode {
-    node: Element,
-    path: Vec<u32>,
-    paragraph_path: Option<Vec<u32>>,
+pub(super) struct SectionNode {
+    pub(super) node: Element,
+    pub(super) path: Vec<u32>,
+    pub(super) paragraph_path: Option<Vec<u32>>,
 }
-fn collect_sections(
+pub(super) fn collect_sections(
     root: &Element,
     path: &mut Vec<u32>,
     paragraph: Option<&[u32]>,

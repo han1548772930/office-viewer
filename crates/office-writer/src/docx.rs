@@ -233,6 +233,7 @@ struct SectionHeaderFooterRefs {
     header_distance: u32,
     footer_distance: u32,
     note_properties_xml: String,
+    endnote_suppression_xml: String,
     geometry: Option<section_geometry::Section>,
 }
 
@@ -1646,6 +1647,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let page = page_geometry(get(&model, "page"))?;
     let section_header_footers = get(&model, "sectionHeaderFooters");
     let mut watermarks = watermark_writer::Plan::new(&model, &geometry.sections)?;
+    watermarks.prepare_endnote_sections(&model, &geometry)?;
     let title = string(get(&model, "name")).unwrap_or_else(|| "Document".to_owned());
     let core = core_properties(&model, &title);
     package.add_relationship(
@@ -1937,9 +1939,11 @@ fn section_properties_with_headers(
     }
     let title_page = if header_footer_refs.is_some_and(|r| r.different_first_page) { "<w:titlePg/>" } else { "" };
     let columns=geometry.map_or_else(String::new,section_geometry::Section::columns_xml);
+    let endnote_suppression = header_footer_refs
+        .map_or("", |refs| refs.endnote_suppression_xml.as_str());
     let numbering=geometry.and_then(|geometry|geometry.page_start).map(|start|format!("<w:pgNumType w:start=\"{start}\"/>")).unwrap_or_default();
     format!(
-        "<w:sectPr>{header_footer}{section_type}<w:pgSz w:w=\"{}\" w:h=\"{}\"{orientation}/><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/>{numbering}{columns}{title_page}</w:sectPr>",
+        "<w:sectPr>{header_footer}{section_type}<w:pgSz w:w=\"{}\" w:h=\"{}\"{orientation}/><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/>{numbering}{columns}{endnote_suppression}{title_page}</w:sectPr>",
         page.width, page.height, page.top, page.right, page.bottom, page.left,
         header_footer_refs.map_or(720, |r| r.header_distance), header_footer_refs.map_or(720, |r| r.footer_distance),
     )
@@ -1988,6 +1992,7 @@ fn prepare_section_header_footers(
             header_distance: geometry.section(section_id)?.header,
             footer_distance: geometry.section(section_id)?.footer,
             note_properties_xml: note_writer::section_properties(setup, note_settings)?,
+            endnote_suppression_xml: note_writer::endnote_suppression(setup)?,
             geometry: Some(geometry.section(section_id)?.clone()),
         };
         for (story, page_type, field_name, relationship_type, content_type) in [

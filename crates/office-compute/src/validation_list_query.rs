@@ -1,3 +1,4 @@
+use office_wasm_bridge::RetainedBuffer;
 use crate::error::{MAX_ELEMENTS, MAX_ROWS};
 use crate::ComputeError;
 use serde::{Deserialize, Serialize};
@@ -63,9 +64,9 @@ enum Phase { Validate, Prefix, Search, Ready, Consumed }
 /// KMP prefix fallbacks, dictionary checks and text work each consume a step
 /// budget unit. Inputs and the bounded output window have one retained owner.
 pub struct ValidationListQuery {
-    offsets: Vec<u32>,
-    text: Vec<u8>,
-    query: Vec<u8>,
+    offsets: RetainedBuffer<u32>,
+    text: RetainedBuffer<u8>,
+    query: RetainedBuffer<u8>,
     prefix: Vec<u32>,
     params: ValidationListQueryParams,
     phase: Phase,
@@ -84,8 +85,13 @@ fn unit(bytes: &[u8], index: usize) -> u16 {
 }
 
 impl ValidationListQuery {
-    pub fn new(offsets: Vec<u32>, text: Vec<u8>, query: Vec<u8>, params: ValidationListQueryParams,
+    pub fn new(offsets: impl Into<RetainedBuffer<u32>>,
+        text: impl Into<RetainedBuffer<u8>>,
+        query: impl Into<RetainedBuffer<u8>>, params: ValidationListQueryParams,
         memory_budget: usize) -> Result<Self, ComputeError> {
+        let offsets = offsets.into();
+        let text = text.into();
+        let query = query.into();
         params.validate_shape(offsets.len(), text.len(), query.len())?;
         if params.memory_estimate()?.estimated_peak_bytes > memory_budget { return Err(ComputeError::memory()); }
         if offsets.first() != Some(&0) || offsets.last().copied() != Some(params.text_byte_length) {

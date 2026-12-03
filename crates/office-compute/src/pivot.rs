@@ -2,6 +2,7 @@
 //! Report layout, calendar/manual grouping and Office labels belong to the
 //! shared report planner; this kernel owns all eleven numeric reductions.
 use crate::ComputeError;
+use office_wasm_bridge::RetainedBuffer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
@@ -28,14 +29,19 @@ fn invalid(message: &str) -> ComputeError { ComputeError::new("COMPUTE_INVALID_I
 
 pub struct PivotAggregateTable {
     params: PivotAggregateParams,
-    values: Vec<f64>, states: Vec<u8>, labels: Vec<u32>, selection: Vec<u8>,
+    values: RetainedBuffer<f64>, states: RetainedBuffer<u8>,
+    labels: RetainedBuffer<u32>, selection: RetainedBuffer<u8>,
     indexes: Vec<HashMap<u32, Vec<u32>>>, budget: usize,
 }
 pub struct PivotAggregateBatch { pub values: Vec<f64>, pub states: Vec<u8>, pub visited_rows: u64 }
 
 impl PivotAggregateTable {
-    pub fn new(values: Vec<f64>, states: Vec<u8>, labels: Vec<u32>, params: PivotAggregateParams,
+    pub fn new(values: impl Into<RetainedBuffer<f64>>, states: impl Into<RetainedBuffer<u8>>,
+        labels: impl Into<RetainedBuffer<u32>>, params: PivotAggregateParams,
         budget: usize) -> Result<Self, ComputeError> {
+        let values = values.into();
+        let states = states.into();
+        let labels = labels.into();
         if params.working_bytes()? > budget { return Err(ComputeError::memory()); }
         if values.len() != params.row_count * params.value_columns || states.len() != values.len()
             || labels.len() != params.row_count * params.dimension_count
@@ -54,10 +60,11 @@ impl PivotAggregateTable {
             }
             indexes.push(index);
         }
-        Ok(Self { params, values, states, labels, selection, indexes, budget })
+        Ok(Self { params, values, states, labels, selection: selection.into(), indexes, budget })
     }
 
-    pub fn set_selection(&mut self, selection: Vec<u8>) -> Result<(), ComputeError> {
+    pub fn set_selection(&mut self, selection: impl Into<RetainedBuffer<u8>>) -> Result<(), ComputeError> {
+        let selection = selection.into();
         if selection.len() != self.params.row_count || selection.iter().any(|&value| value > 1) {
             return Err(invalid("pivot selection must have one Boolean byte for each retained source row"));
         }

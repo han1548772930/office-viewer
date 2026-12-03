@@ -1,7 +1,7 @@
 use crate::{ComputeError, NumericAggregate, NumericFilter, NumericStatistics, StableNumericSort};
 use js_sys::{Float64Array, Uint8Array, Uint32Array};
 use office_wasm_bridge::{
-    BoundaryCopyStats, BridgeError, CONTROL_VERSION, TaskControl, TaskKind,
+    BoundaryCopyStats, BridgeError, CONTROL_VERSION, RetainedBuffer, TaskControl, TaskKind,
     copy_bytes_in, copy_indices_out, copy_numbers_in, error_to_js, from_control,
     reject_linear_memory_input, to_control, yield_to_browser,
 };
@@ -33,7 +33,7 @@ fn validate_inputs(
 
 fn retain_inputs(
     values: &Float64Array, states: &Uint8Array, context: &TaskControl, transfer: &mut BoundaryCopyStats,
-) -> Result<(Vec<f64>, Vec<u8>), JsValue> {
+) -> Result<(RetainedBuffer<f64>, RetainedBuffer<u8>), JsValue> {
     let values = copy_numbers_in(values, context.budget.max_input_bytes, transfer)?;
     let states = copy_bytes_in(states, context.budget.max_input_bytes, transfer)?;
     Ok((values, states))
@@ -51,8 +51,8 @@ pub async fn compute_yield() -> Result<(), JsValue> { yield_to_browser().await }
 #[wasm_bindgen]
 pub struct NumericAggregator {
     inner: NumericAggregate,
-    values: Vec<f64>,
-    states: Vec<u8>,
+    values: RetainedBuffer<f64>,
+    states: RetainedBuffer<u8>,
     position: usize,
     context: TaskControl,
     transfer: BoundaryCopyStats,

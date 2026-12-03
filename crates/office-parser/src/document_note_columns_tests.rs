@@ -67,3 +67,47 @@ fn footnote_columns_keep_inherited_owner_and_accept_legacy_source_values() {
         "legacy authored counts must retain their value"
     );
 }
+
+#[test]
+fn native_no_endnote_keeps_true_false_and_legacy_section_values() {
+    for (property, expected) in [
+        ("<w:noEndnote/>", true),
+        ("<w:noEndnote w:val=\"true\"/>", true),
+        ("<w:noEndnote w:val=\"0\"/>", false),
+        ("<w:noEndnote w:val=\"false\"/>", false),
+        ("<w:suppressEndnotes/>", true),
+        ("<w:suppressEndnotes w:val=\"0\"/>", false),
+    ] {
+        let xml = format!("<w:sectPr xmlns:w=\"{WORD_NS}\">{property}</w:sectPr>");
+        let (_, suppression, warnings) =
+            super::read_section(Some(&xml), &BTreeMap::new(), "word/document.xml", None)
+                .expect("native and previous author suppression must import");
+        assert_eq!(
+            suppression,
+            Some(expected),
+            "native section value: {property}"
+        );
+        assert!(
+            warnings.is_empty(),
+            "unambiguous section values have no warning"
+        );
+    }
+}
+
+#[test]
+fn duplicate_conflicting_and_invalid_native_endnote_suppression_is_rejected() {
+    for properties in [
+        "<w:noEndnote/><w:noEndnote/>",
+        "<w:noEndnote/><w:noEndnote w:val=\"0\"/>",
+        "<w:noEndnote/><w:suppressEndnotes/>",
+        "<w:noEndnote w:val=\"0\"/><w:suppressEndnotes/>",
+        "<w:suppressEndnotes/><w:suppressEndnotes/>",
+        "<w:noEndnote w:val=\"invalid\"/>",
+    ] {
+        let xml = format!("<w:sectPr xmlns:w=\"{WORD_NS}\">{properties}</w:sectPr>");
+        assert!(
+            super::read_section(Some(&xml), &BTreeMap::new(), "word/document.xml", None).is_err(),
+            "ambiguous suppression must not overwrite author settings: {properties}"
+        );
+    }
+}

@@ -1,3 +1,5 @@
+import { yieldHostTask } from '../platform/host-task-yield'
+
 export interface WorkbookPreparationSliceOptions {
   check?: () => void
   yieldHost?: () => Promise<void>
@@ -6,7 +8,7 @@ export interface WorkbookPreparationSliceOptions {
 /** Bound host work while keeping one cancellation/deadline owner across stages. */
 export function workbookPreparationSlice(options: WorkbookPreparationSliceOptions = {}) {
   const check = options.check ?? (() => {})
-  const yieldHost = options.yieldHost ?? (() => new Promise<void>(resolve => setTimeout(resolve, 0)))
+  const yieldHost = options.yieldHost ?? yieldHostTask
   let count = 0, started = performance.now()
   check()
   return {

@@ -1,11 +1,12 @@
 import { createCell, type CellStyle, type SpreadsheetCell, type WorkbookModel } from '../domain/model.ts'
 import { cloneModel } from '../domain/serialization.ts'
+import { yieldHostTask } from '../platform/host-task-yield'
 import { ComputeError } from './errors.ts'
 import { isRecord } from './protocol.ts'
 import { FORMULA_CELL_STRIDE, FORMULA_NO_STRING, FORMULA_WORKBOOK_VERSION, formulaWorkbookByteLength, formulaWorkbookViews,
   type FormulaWorkbookSnapshot } from './formula-workbook-protocol.ts'
 
-export const yieldFormulaHost = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+export const yieldFormulaHost = yieldHostTask
 export function validateFormulaSnapshot(value: unknown): asserts value is FormulaWorkbookSnapshot {
   if (!isRecord(value) || value.version !== FORMULA_WORKBOOK_VERSION || !(value.positions instanceof Uint32Array)
     || !(value.values instanceof Float64Array) || !(value.states instanceof Uint8Array) || !(value.stringOffsets instanceof Uint32Array)

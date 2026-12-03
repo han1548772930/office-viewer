@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 
 #[path = "docx_watermark_conditional_header.rs"]
 mod conditional_header;
+#[path = "docx_watermark_endnote_sections.rs"]
+mod endnote_sections;
 #[path = "docx_watermark_note_decoration_flow.rs"]
 mod note_decoration_flow;
 #[path = "docx_watermark_note_decoration_projection.rs"]
@@ -793,6 +795,18 @@ impl Plan {
             unprojected_rules,
         });
         Ok(plan)
+    }
+    /// Prepare native full-width endnote sections before any story is written.
+    pub fn prepare_endnote_sections(
+        &mut self,
+        model: &Value,
+        geometry: &super::section_geometry::Plan,
+    ) -> Result<(), ExportError> {
+        self.page_flow.endnote_sections(model, geometry)?;
+        if self.page_flow.has_pending() && self.source.is_none() {
+            self.source = Some(empty_note_page_flow_source());
+        }
+        Ok(())
     }
     /// Invoke after public bookmark allocation and before writing any header.
     /// One allocator owns both public and disposable native bookmark IDs.

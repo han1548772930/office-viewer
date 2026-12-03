@@ -1,3 +1,4 @@
+use office_wasm_bridge::RetainedBuffer;
 use crate::ComputeError;
 use serde::{Deserialize, Serialize};
 use unicode_bidi::{utf16::BidiInfo, Level};
@@ -61,11 +62,16 @@ fn splits_pair(text: &[u16], boundary: usize) -> bool {
 /// Cancellation between steps uses the shared async Worker runner. A timeout or
 /// cancellation during one long paragraph must terminate that Worker.
 pub struct DocumentBidi {
-    text: Vec<u16>, paragraphs: Vec<u32>, directions: Vec<u8>, result: Option<DocumentBidiResult>,
+    text: Vec<u16>, paragraphs: RetainedBuffer<u32>,
+    directions: RetainedBuffer<u8>, result: Option<DocumentBidiResult>,
     cursor: usize, processed_units: usize,
 }
 impl DocumentBidi {
-    pub fn new(text: Vec<u16>, paragraphs: Vec<u32>, directions: Vec<u8>, params: DocumentBidiParams, budget: usize) -> Result<Self, ComputeError> {
+    pub fn new(text: Vec<u16>, paragraphs: impl Into<RetainedBuffer<u32>>,
+        directions: impl Into<RetainedBuffer<u8>>,
+        params: DocumentBidiParams, budget: usize) -> Result<Self, ComputeError> {
+        let paragraphs = paragraphs.into();
+        let directions = directions.into();
         if params.memory_estimate()?.estimated_peak_bytes > budget { return Err(ComputeError::memory()); }
         if text.len() != params.text_units || paragraphs.len() != params.paragraph_count * 2 || directions.len() != params.paragraph_count
             || directions.iter().any(|direction| *direction > 2) { return Err(ComputeError::invalid("Bidi input buffers differ from the declared dimensions")); }

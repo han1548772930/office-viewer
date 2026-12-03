@@ -1,6 +1,9 @@
 //! Writer -> complete note inverse -> production Parser contracts.
 use super as page_flows;
-use office_io_common::document_watermark as contract;
+use office_io_common::{
+    conditional_format_xml as native, document_watermark as contract,
+    document_watermark_page_flow as flow,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -187,5 +190,231 @@ fn ordinary_note_break_projection_never_replays_old_author_over_current_native_e
         );
         assert!(page_flows::source(&edited).author.rules.is_empty());
         assert!(!page_flows::part(&edited, contract::PART_NAME).is_empty());
+    }
+}
+
+#[test]
+fn fullwidth_endnote_sections_restore_author_columns_and_note_breaks_through_production_parser() {
+    for columns in [2, 3] {
+        for painted in [false, true] {
+            let mut input = fixture("endnote", painted);
+            input["sectionSetup"] = json!({"columnCount":columns,"columnGap":48,
+                "marginHeader":5,"marginFooter":5});
+            let bytes = page_flows::export(&input);
+            page_flows::full_inverse(&bytes);
+            let source = page_flows::source(&bytes);
+            let body = source
+                .page_flows
+                .iter()
+                .find(|inverse| inverse.part_name == "word/document.xml")
+                .expect("complete author body inverse");
+            let settings_inverse = source
+                .page_flows
+                .iter()
+                .find(|inverse| inverse.part_name == "word/settings.xml")
+                .expect("complete selective compatibility inverse");
+            assert_eq!(body.replacements.len(), 1);
+            assert_eq!(body.replacements[0].path, vec![0]);
+            let restored = page_flows::restore(&bytes);
+            assert!(
+                restored.warnings.is_empty(),
+                "fresh fullwidth notes retain every source guard: {:?}",
+                restored.warnings
+            );
+            assert_eq!(
+                restored.watermark.is_some(),
+                painted,
+                "native note sections must preserve the actual watermark author state"
+            );
+            let clean = restored
+                .sanitized_package
+                .expect("fresh complete native graph");
+            assert_eq!(
+                flow::signature(
+                    &native::parse(&page_flows::part(&clean, "word/settings.xml"))
+                        .expect("sanitized native settings")
+                ),
+                settings_inverse.original_signature,
+                "compatibility projection and native body inverse restore together"
+            );
+            let expected = flow::restore(&page_flows::part(&bytes, "word/document.xml"), body)
+                .expect("complete inverse")
+                .expect("fresh original body");
+            assert_eq!(
+                flow::signature(
+                    &native::parse(&page_flows::part(&clean, "word/document.xml"))
+                        .expect("sanitized body")
+                ),
+                body.original_signature
+            );
+            assert!(
+                expected.contains("Note reference"),
+                "original body author text must remain"
+            );
+            let parsed = page_flows::reopen(&bytes);
+            let sections = parsed["sectionLayout"]
+                .as_array()
+                .expect("production native sections");
+            assert_eq!(
+                sections.len(),
+                1,
+                "derived endnote section must leave the author model"
+            );
+            assert_eq!(sections[0]["geometry"]["columnCount"], columns);
+            let notes = parsed["endnotes"]
+                .as_array()
+                .expect("production endnote model");
+            assert_eq!(notes.len(), 1);
+            assert!(
+                notes[0]["text"]
+                    .as_str()
+                    .expect("endnote author text")
+                    .contains("endnote author")
+            );
+            assert_eq!(parsed["documentWatermark"].is_null(), !painted);
+        }
+    }
+}
+
+#[test]
+fn fullwidth_endnote_suppression_restores_all_real_author_sections_and_destination() {
+    let mut input = fixture("endnote", false);
+    input["sectionSetup"] = json!({"columnCount":2,"columnGap":48,"suppressEndnotes":true});
+    input["noteSettings"]["endnote"]["position"] = json!("sectEnd");
+    input["blocks"]
+        .as_array_mut()
+        .expect("author body")
+        .extend([
+            json!({"id":"second","type":"sectionBreak","runs":[],
+            "sectionBreak":{"type":"nextPage","setup":{"columnCount":3,"columnGap":48}}}),
+            page_flows::paragraph("second-body", "Following author body"),
+            json!({"id":"third","type":"sectionBreak","runs":[],
+            "sectionBreak":{"type":"continuous","setup":{"columnCount":1}}}),
+            page_flows::paragraph("third-body", "Final author body"),
+        ]);
+    let bytes = page_flows::export(&input);
+    page_flows::full_inverse(&bytes);
+    let result = page_flows::restore(&bytes);
+    assert!(
+        result.warnings.is_empty(),
+        "fresh section graph must restore: {:?}",
+        result.warnings
+    );
+    assert!(
+        result.watermark.is_none(),
+        "ordinary section-end notes must not invent author watermarks"
+    );
+    assert!(
+        result.sanitized_package.is_some(),
+        "the complete body and note graph must restore together"
+    );
+    let parsed = page_flows::reopen(&bytes);
+    let sections = parsed["sectionLayout"]
+        .as_array()
+        .expect("production author sections");
+    assert_eq!(sections.len(), 3);
+    assert_eq!(
+        sections[0]["suppressEndnotes"], true,
+        "the native noEndnote author property survives guarded reopening"
+    );
+    assert_eq!(
+        sections
+            .iter()
+            .map(|section| section["geometry"]["columnCount"]
+                .as_u64()
+                .expect("author column count"))
+            .collect::<Vec<_>>(),
+        vec![2, 3, 1]
+    );
+    assert!(
+        parsed["blocks"]
+            .to_string()
+            .contains("Following author body"),
+        "the note destination must not consume a following author section"
+    );
+    assert!(
+        parsed["blocks"].to_string().contains("Final author body"),
+        "all body sections survive production reopening"
+    );
+}
+
+#[test]
+fn fullwidth_endnote_body_inverse_preserves_current_native_text_columns_and_comments_on_stale_source()
+ {
+    let mut input = fixture("endnote", false);
+    input["sectionSetup"] = json!({"columnCount":3,"columnGap":48});
+    let bytes = page_flows::export(&input);
+    let xml = page_flows::part(&bytes, "word/document.xml");
+    for changed in [
+        xml.replace("Note reference", "Current native author"),
+        xml.replacen("w:num=\"3\"", "w:num=\"2\"", 1),
+        xml.replace("</w:body>", "<!--current native edit--></w:body>"),
+    ] {
+        assert_ne!(
+            changed, xml,
+            "each stale-source test must actually change native content"
+        );
+        let edited = page_flows::rewrite(
+            &bytes,
+            BTreeMap::from([("word/document.xml".into(), changed.clone().into_bytes())]),
+            None,
+        );
+        let restored = page_flows::restore(&edited);
+        assert!(
+            restored.sanitized_package.is_none(),
+            "current native edits must prevent every body/note inverse from publishing"
+        );
+        assert!(
+            restored.watermark.is_none(),
+            "ordinary notes must retain an empty watermark author"
+        );
+        assert!(
+            !restored.warnings.is_empty(),
+            "stale native source must remain visible to callers"
+        );
+        assert_eq!(page_flows::part(&edited, "word/document.xml"), changed);
+    }
+}
+
+#[test]
+fn fullwidth_endnote_settings_edits_reject_the_complete_inverse_through_production_parser() {
+    for painted in [false, true] {
+        let mut input = fixture("endnote", painted);
+        input["sectionSetup"] = json!({"columnCount":2,"columnGap":48});
+        let bytes = page_flows::export(&input);
+        let settings = page_flows::part(&bytes, "word/settings.xml");
+        for changed in [
+            settings.replace("w:val=\"15\"", "w:val=\"12\""),
+            settings.replace("</w:compat>", "<!--current settings edit--></w:compat>"),
+            settings.replace("</w:settings>", "<?native settings?></w:settings>"),
+        ] {
+            assert_ne!(
+                changed, settings,
+                "each settings test must change current content"
+            );
+            let edited = page_flows::rewrite(
+                &bytes,
+                BTreeMap::from([("word/settings.xml".into(), changed.clone().into_bytes())]),
+                None,
+            );
+            let result = page_flows::restore(&edited);
+            assert!(
+                result.sanitized_package.is_none(),
+                "a stale settings token rejects body, notes and settings as one complete inverse"
+            );
+            assert!(
+                result
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains("DOCX_WATERMARK_PAGE_FLOW_NATIVE_CHANGED")),
+                "native settings changes require a diagnosis even without author watermarks: {:?}",
+                result.warnings
+            );
+            assert_eq!(
+                page_flows::part(&edited, "word/settings.xml"),
+                changed,
+                "current native settings are preserved on rejected restoration"
+            );
+        }
     }
 }

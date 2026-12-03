@@ -4,11 +4,9 @@ use super::{
     detach_content, element, flow, has_marker, invalid, marker_run, push_content, table_flow, word,
 };
 use crate::ExportError;
-use office_io_common::{
-    chart_xml,
-    conditional_format_xml::{Content, Element},
-    document_watermark::{self as contract, WORD_DRAWING_NS, WORD_NS},
-};
+use office_io_common::chart_xml;
+use office_io_common::conditional_format_xml::{Content, Element};
+use office_io_common::document_watermark::{self as contract, WORD_DRAWING_NS, WORD_NS};
 use std::collections::{BTreeMap, BTreeSet};
 
 const WORD14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";

@@ -290,7 +290,9 @@ async function mutate(kind: 'apply' | 'refresh' | 'remove'): Promise<void> {
     const context = { ...captured.context(), unitId: captured.unitId, sheetId: hostSheetId.value,
       hostSheetId: captured.sheetId, signal: controller.signal }
     let chartId = current.chartId, accepted: boolean
-    const isCurrent = () => currentSession(current, captured, capturedGeneration) && mutation === controller
+    // execute checks the original content owner until publication and then its
+    // exact command receipt. Keep this UI session through that own publication.
+    const isCurrent = () => currentSession(current, captured, capturedGeneration, true) && mutation === controller
     if (kind === 'apply') {
       validateShowAsDraft(); assertReady()
       const geometry = chartPlacementGeometry(workbook.value, hostSheetId.value)

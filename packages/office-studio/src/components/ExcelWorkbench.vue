@@ -1728,15 +1728,17 @@ const externalWorkbookManaged = computed(() => {
   const value = props.modelValue ?? props.model, studio = props.studio
   return !!value?.id && !!studio && !studio.isDisposed && !!studio.getWorkbookModel(value.id)
 })
-watch(() => {
-  if (props.studioWorkbookModel) return [undefined, undefined] as const
-  const value = props.modelValue ?? props.model
-  // Studio publishes replacement projections. Standalone hosts may instead
-  // mutate their reactive view in place, so only that path tracks its content.
-  return [value, value && !externalWorkbookManaged.value ? JSON.stringify(value) : undefined] as const
-}, ([value, fingerprint]) => {
-  if (value) receiveConditionalFormattingView(value, () => receiveValidationCellView(value, () => applyExternalWorkbook(value, fingerprint)))
+watch(() => [props.studioWorkbookModel ? undefined : props.modelValue ?? props.model, externalWorkbookManaged.value] as const, ([value]) => {
+  if (value) receiveConditionalFormattingView(value, () => receiveValidationCellView(value, () => applyExternalWorkbook(value)))
 })
+// Standalone parents may mutate their reactive DTO in place. Track those
+// mutations directly; complete equality and copies use raw JSON at publication.
+// Replacement DTOs are handled once by the identity watcher above.
+watch(() => props.studioWorkbookModel || externalWorkbookManaged.value ? undefined : props.modelValue ?? props.model,
+  (value, previous) => {
+    if (value && value === previous) receiveConditionalFormattingView(value,
+      () => receiveValidationCellView(value, () => applyExternalWorkbook(value)))
+  }, { deep: true })
 watch(() => {
   const model = props.studioWorkbookModel, studio = props.studio, unitId = model?.id
   return [model, studio, unitId ? studio?.editor.history.units[unitId] : undefined, officeRegion.value, userId.value, workbenchActive.value] as const

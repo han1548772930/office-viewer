@@ -32,6 +32,27 @@
 
 本轮新增闭环修复：协作 canonical workbook 重开保留模型结构和当前 sheet；Worker 出站进度/结果仅发布协议身份，避免夹带内部 Job、函数与缓冲区所有者；Pinia 模型沿既有 shallowRef 替换边界保持原始模型，防止 reactive session facade 再包装；新共享模型/公式/协作合同 24/24 通过。格式刷热路径、Word 页流和剩余组件失败仍按真实测量处理。
 
+## 本轮共享提交与 Office 包恢复补充
+
+- 异步工作簿提交默认在发布前按 host slice 准备独立 Canvas view；`prepareAsyncView: false` 显式退出，同步 API 仍沿原同步发布路径。新增 `WorkbookCommitOptions.assertPublicationCurrent` 只在原有发布边界调用，准备期间沿 owner/revision/history/user/cancellation 检查；原完整 `equivalentModelData` 内容检查保留。取消、stale、一次历史、undo/redo、hook 无法豁免原地内容修改与默认/退出视图合同已实际 11 / 11 通过；大数据浏览器和性能仍在复测。
+- 工作簿 slice 与公式 TypedArray codec 共用 `platform/host-task-yield.ts`：优先 feature-detected `scheduler.yield()`，保留原 owner 调用上下文；无该 API 时使用真正异步 MessageChannel 任务，并在完成、posting failure、message failure 后关闭双 port；无两者时保留 timer 路径。原 512 项 / 8ms 切片与让出前后 guard 保持。真实 Node MessageChannel 任务边界/独立所有者/释放、调度拒绝、timer fallback 和取消合同已通过；浏览器同数据集耗时、帧和内存仍待实测，不宣称性能达标。
+- DOCX 辅助原生包证明使用受限流式 JSON 写入，区分 `DOCX_WATERMARK_PACKAGE_PROOF_LIMIT` 和非法作者/协议。只有超证明预算时安全移除本次预留的 proof leaf 与固定 main edge，并刷新 Source 原已记录的两项 OPC dependency；不重新执行 page-flow 投影。完整原生作者部件和 Source 仍写出。无辅助 proof 的超预算文件仍可按原 strict guard 重开；Word 后续改名等价恢复在这一边界尚未验收。
+- 有效 proof 先运行原 strict 恢复；仅其拒绝后才核对完整原生内容/样式/资源图，生成临时 OPC 原名包后再次运行原 guards。未知关系属性、comment/PI（含根外 envelope）、新增关系 multiplicity、未知 properties/cache 扩展、歧义 relocation 和媒体变化均拒绝辅助恢复。Word 为已匹配内部 Source 附加的唯一 plain customXmlProps 及完整新 `.rels` 才可视为已验证元数据；同一个唯一且完整相同的当前 XML/media 资源可恢复全部原始 owner，不丢弃原资源。
+
+| 定向合同 | 实际结果 | 本轮证据 / 限制 |
+| --- | --- | --- |
+| 共享异步视图与发布检查 | 11 / 11，exit 0 | [结构报告](../../test-results/unified-validation-2026-12-03/root-publication-final.json)、[日志](../../test-results/unified-validation-2026-12-03/root-publication-final.log)；默认/退出/同步、取消/stale、独立 view owner、一次历史、完整内容和 undo/redo；不代表 100001 格性能通过 |
+| Host task 调度及共享发布回归 | 20 / 20，exit 0 | [结构报告](../../test-results/unified-validation-2026-12-03/root-host-yield-publication-first.json)、[日志](../../test-results/unified-validation-2026-12-03/root-host-yield-publication-first.log)；含上述同一 11 项发布合同和新增 9 项 host 边界合同，不能相加写成 31 项 |
+| Common 包证明/等价关系 | 19 / 19，exit 0 | [日志](../../test-results/docs-unified-2026-12-03/root-package-proof-common-relationships.log)；前一版 16 / 17 的属性关系失败保留于 `root-package-proof-common-final.log`，已补完整关系文件证明后重跑；不累加重跑数量 |
+| Writer 证明预算与安全移除 | 4 / 4，exit 0 | [日志](../../test-results/docs-unified-2026-12-03/root-package-proof-writer-bounded-second.log)；第一次 `watermark_package_proof` filter 选中 0 项不计作通过，随后 `package_proof` 选中 4 项 |
+| Writer → OPC 改名/default rewrite → 生产 Parser | 3 / 3，exit 0，最新 Common 变更后待刷新 | [日志](../../test-results/docs-unified-2026-12-03/root-package-proof-parser-integration-first.log)；无/有 bound SDT、真实 text/bold/page/media 修改拒绝、两个各 7MiB 作者 store 超辅助 proof 预算后的完整 strict 重开；集成通过不替代实际 Word SaveAs2 |
+| 原 Parser 水印合同 | 55 / 55，exit 0，最新 Common 与尾注变更后待刷新 | [日志](../../test-results/docs-unified-2026-12-03/root-package-proof-parser-third.log)；正式新 Writer/Parser WASM、15 样本 Word/PDF 与 Word 保存后的生产 Parser 重开尚待重跑 |
+| Rust 1.100 allocator native | 9 / 9，exit 0 | [日志](../../test-results/unified-validation-2026-12-03/root-allocator-native-first.log)；真实预算/复用/增长/缩小/失败/无复制移交，实际 1.100.1 工具链 |
+| allocator 及原 Bridge 浏览器绑定 | 23 / 23，exit 0 | [日志](../../test-results/unified-validation-2026-12-03/root-allocator-bridge-browser-second.log)；新 7、原 16，含完整入站初始化、真实 memory.grow 和 lease 消费拒绝后 owner 保留 |
+| allocator 接线后 Compute native | 125 / 125，exit 0 | [日志](../../test-results/unified-validation-2026-12-03/root-allocator-compute-native-second.log)；四项新增 managed 跨 kernel 集成合同、Compute 绑定及生产 WASM 尚待运行/刷新 |
+
+本补充仍不提升 65 个功能组的整组验收状态。正式生产产物、独立 Office 和大数据性能以本轮最终重建及实测为准。
+
 日志目录：`test-results/unified-validation-2026-12-03/`。Docs 与 Sheets 的独立批次记录由对应子任务维护；未完成批次、定向未选用例和默认跳过场景不能列作通过。
 
 ## 未验收边界

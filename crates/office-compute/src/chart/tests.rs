@@ -147,7 +147,7 @@ fn equal_boxplot_outliers_keep_original_rows_across_empty_samples() {
     assert_eq!(estimate.index_capacity, 12);
     let mut states = vec![1; 12]; states[1] = 0;
     let mut task = ChartStatistics::new(vec![100.0, 0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        states, (0..12).collect(), params, usize::MAX).unwrap();
+        states, (0..12).collect::<Vec<_>>(), params, usize::MAX).unwrap();
     assert!(task.step(1).unwrap());
     let result = task.take_result().unwrap();
     assert_eq!(result.values, vec![0.0, 0.0, 0.0, 0.0, 0.0, 100.0, 100.0]);

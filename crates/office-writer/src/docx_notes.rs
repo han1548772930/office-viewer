@@ -78,12 +78,17 @@ fn append_marker(output: &mut String, marker: &str) -> Result<bool, ExportError>
         return Ok(true);
     }
     if !output.starts_with("<w:p")
-        || !output.as_bytes().get("<w:p".len()).is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace())
+        || !output
+            .as_bytes()
+            .get("<w:p".len())
+            .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace())
     {
         return Ok(false);
     }
-    let paragraph_end = output.find('>')
-        .ok_or_else(|| ExportError::invalid("注释首段的开始标记无效。"))? + 1;
+    let paragraph_end = output
+        .find('>')
+        .ok_or_else(|| ExportError::invalid("注释首段的开始标记无效。"))?
+        + 1;
     let position = if output[paragraph_end..].starts_with("<w:pPr") {
         let opening = output[paragraph_end..]
             .find('>')
@@ -506,15 +511,23 @@ pub(super) fn section_properties(
         get(notes, "footnote"),
         get(document_settings, "footnote"),
     )?);
+    Ok(result)
+}
+
+/// CT_SectPr places noEndnote after columns and before titlePg, separately from
+/// the footnotePr/endnotePr children that precede the section's start type.
+pub(super) fn endnote_suppression(setup: &Value) -> Result<String, ExportError> {
     if let Some(value) = setup.get("suppressEndnotes") {
         let enabled = value
             .as_bool()
             .ok_or_else(|| ExportError::invalid("节尾注延后标志必须是布尔值。"))?;
-        result.push_str(if enabled {
-            "<w:suppressEndnotes/>"
+        Ok(if enabled {
+            "<w:noEndnote/>"
         } else {
-            "<w:suppressEndnotes w:val=\"0\"/>"
-        });
+            "<w:noEndnote w:val=\"0\"/>"
+        }
+        .into())
+    } else {
+        Ok(String::new())
     }
-    Ok(result)
 }

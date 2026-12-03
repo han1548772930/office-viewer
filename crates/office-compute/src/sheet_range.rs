@@ -1,3 +1,4 @@
+use office_wasm_bridge::RetainedBuffer;
 use crate::ComputeError;
 use serde::{Deserialize, Serialize};
 
@@ -18,9 +19,16 @@ pub struct SheetRangeParams {
     pub paired: bool,
 }
 
-pub struct SheetRangeCursor { rows: Vec<u32>, columns: Vec<u32>, params: SheetRangeParams, offset: usize, total: usize }
+pub struct SheetRangeCursor {
+    rows: RetainedBuffer<u32>, columns: RetainedBuffer<u32>,
+    params: SheetRangeParams, offset: usize, total: usize,
+}
 impl SheetRangeCursor {
-    pub fn new(rows: Vec<u32>, columns: Vec<u32>, params: SheetRangeParams, budget: usize) -> Result<Self, ComputeError> {
+    pub fn new(rows: impl Into<RetainedBuffer<u32>>,
+        columns: impl Into<RetainedBuffer<u32>>,
+        params: SheetRangeParams, budget: usize) -> Result<Self, ComputeError> {
+        let rows = rows.into();
+        let columns = columns.into();
         let invalid = || ComputeError::new("COMPUTE_INVALID_INPUT", "Invalid sheet range axes or source dimensions");
         if rows.len() != params.row_count || columns.len() != params.column_count || rows.is_empty() || columns.is_empty()
             || params.source_rows == 0 || params.source_columns == 0
@@ -92,7 +100,7 @@ mod tests {
     #[test]
     fn worksheet_axes_cannot_overflow_the_wasm32_task_counter() {
         let params = SheetRangeParams { row_count: 1_048_576, column_count: 4096, source_rows: 1, source_columns: 1, direction: SheetRangeDirection::Copy, paired: false };
-        assert!(SheetRangeCursor::new((0..1_048_576).collect(), (0..4096).collect(), params, usize::MAX).is_err());
+        assert!(SheetRangeCursor::new((0..1_048_576).collect::<Vec<_>>(), (0..4096).collect::<Vec<_>>(), params, usize::MAX).is_err());
     }
     #[test]
     fn left_fill_keeps_negative_series_ordinals_for_each_row() {

@@ -307,7 +307,7 @@ export function refreshSheetViewAutoRowHeights(sheet: ExcelSheetView, previous: 
   const all = allAutoHeightRowsChanged(sheet, previous, options, previousStyleContext)
   const validationRanges = previous && !all ? [...validationHeightRanges(sheet, previous), ...invalidatedValidationRanges] : []
   const affected = preparedAffectedRows ?? (!all ? changedAutoHeightRows(sheet.cells, previous!.cells, viewAutoHeightCellSignature,
-    key => parseCellKey(key), validationRanges) : new Set<number>())
+    key => parseCellKey(key) ?? null, validationRanges) : new Set<number>())
   if (!all && !affected.size) return false
   const groups = groupedCells(sheet, 'row'), context = measurementContext(sheet, options), heights = { ...(sheet.rowAutoHeights ?? {}) }
   let changed = false

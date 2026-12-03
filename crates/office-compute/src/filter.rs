@@ -1,10 +1,11 @@
 use crate::error::{ComputeError, validate_table};
+use office_wasm_bridge::RetainedBuffer;
 
 /// Predicates: eq, ne, lt, le, gt, ge, between, notBetween, isEmpty,
 /// isNotEmpty, isError. Operands are finite for numeric predicates.
 pub struct NumericFilter {
-    values: Vec<f64>,
-    states: Vec<u8>,
+    values: RetainedBuffer<f64>,
+    states: RetainedBuffer<u8>,
     rows: usize,
     operators: Vec<u8>,
     lower: Vec<f64>,
@@ -16,14 +17,16 @@ pub struct NumericFilter {
 
 impl NumericFilter {
     pub fn new(
-        values: Vec<f64>,
-        states: Vec<u8>,
+        values: impl Into<RetainedBuffer<f64>>,
+        states: impl Into<RetainedBuffer<u8>>,
         rows: usize,
         operators: Vec<u8>,
         lower: Vec<f64>,
         upper: Vec<f64>,
         all: bool,
     ) -> Result<Self, ComputeError> {
+        let values = values.into();
+        let states = states.into();
         validate_table(&values, &states, rows, operators.len())?;
         if lower.len() != operators.len() || upper.len() != operators.len() {
             return Err(ComputeError::invalid(

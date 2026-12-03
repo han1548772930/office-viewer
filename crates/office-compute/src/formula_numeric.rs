@@ -1,3 +1,4 @@
+use office_wasm_bridge::RetainedBuffer;
 use crate::ComputeError;
 use serde::{Deserialize, Serialize};
 
@@ -236,9 +237,9 @@ enum State {
 /// single matrix inversion is never an indivisible Worker step.
 pub struct FormulaNumeric {
     params: FormulaNumericParams,
-    left: Vec<f64>,
-    right: Vec<f64>,
-    output: Vec<f64>,
+    left: RetainedBuffer<f64>,
+    right: RetainedBuffer<f64>,
+    output: RetainedBuffer<f64>,
     state: State,
     processed: u64,
     work: f64,
@@ -250,11 +251,13 @@ pub struct FormulaNumeric {
 }
 impl FormulaNumeric {
     pub fn new(
-        left: Vec<f64>,
-        right: Vec<f64>,
+        left: impl Into<RetainedBuffer<f64>>,
+        right: impl Into<RetainedBuffer<f64>>,
         params: FormulaNumericParams,
         budget: usize,
     ) -> Result<Self, ComputeError> {
+        let left = left.into();
+        let right = right.into();
         let (left_length, right_length, output_length, _) = params.lengths()?;
         if left.len() != left_length || right.len() != right_length {
             return Err(ComputeError::invalid(
@@ -269,7 +272,7 @@ impl FormulaNumeric {
                 "Formula numeric inputs must already be finite and coerced",
             ));
         }
-        let mut output = zeroes(output_length)?;
+        let mut output: RetainedBuffer<f64> = zeroes(output_length)?.into();
         let rows = params.rows as f64;
         let size = params.columns + usize::from(params.constant);
         use FormulaNumericOperation::*;
@@ -877,7 +880,7 @@ impl FormulaNumeric {
         self.consumed = true;
         Ok(FormulaNumericResult {
             values: if self.status == 0 {
-                std::mem::take(&mut self.output)
+                std::mem::take(&mut self.output).into_vec()
             } else {
                 Vec::new()
             },

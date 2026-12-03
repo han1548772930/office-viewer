@@ -349,6 +349,15 @@ fn restore_authored<R: Read + Seek>(archive: &mut ZipArchive<R>, phase: Restorat
         }).collect::<Result<_, String>>()?,
         ..DocumentWatermarkRestoration::default()
     };
+    if stale_page_flow {
+        restoration.warnings.push(
+            concat!(
+                "DOCX_WATERMARK_PAGE_FLOW_NATIVE_CHANGED: current native page flow is authoritative; ",
+                "stale source inverse was not applied."
+            )
+            .into(),
+        );
+    }
     for id in &stale { restoration.warnings.push(format!("DOCX_WATERMARK_NATIVE_CHANGED: {id}; current native drawing/media or deletion is authoritative; stale author configuration was not applied.")); }
     if let Some(error) = package_proof_warning { restoration.warnings.push(error); }
     for id in &source.unprojected_rules { restoration.warnings.push(format!("DOCX_WATERMARK_UNPROJECTED_SCOPE: {id}; authored scope is retained, but this source declared no equivalent native page projection.")); }

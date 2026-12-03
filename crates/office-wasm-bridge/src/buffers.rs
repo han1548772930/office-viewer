@@ -1,4 +1,9 @@
 use crate::{BoundaryCopyStats, BridgeError, error_to_js, to_control};
+use crate::retained_buffer::UninitializedBuffer;
+use crate::{
+    BufferPoolLimits, RetainedBuffer, buffer_pool_stats, from_control,
+    set_buffer_pool_limits, trim_buffer_pool,
+};
 use js_sys::{Float64Array, Object, Uint8Array, Uint32Array, WebAssembly};
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
@@ -54,23 +59,22 @@ fn validate_input_buffer(buffer: &JsValue) -> Result<(), JsValue> {
     ))
 }
 
-pub fn copy_bytes_in(input: &Uint8Array, maximum: u32, stats: &mut BoundaryCopyStats) -> Result<Vec<u8>, JsValue> {
+pub fn copy_bytes_in(input: &Uint8Array, maximum: u32, stats: &mut BoundaryCopyStats) -> Result<RetainedBuffer<u8>, JsValue> {
     validate_input_buffer(&input.buffer())?;
     let length = input.length() as usize;
     if length > maximum as usize {
         return Err(error_to_js(BridgeError::new("WASM_MEMORY_LIMIT", "Input buffer exceeds its budget")));
     }
-    let mut output = Vec::new();
-    output.try_reserve_exact(length).map_err(|_| error_to_js(
-        BridgeError::new("WASM_MEMORY_LIMIT", "Could not reserve the input buffer"),
-    ))?;
-    output.resize(length, 0);
-    input.copy_to(&mut output);
+    let mut output = UninitializedBuffer::new(length, maximum as usize).map_err(error_to_js)?;
+    input.copy_to_uninit(output.as_mut_slice());
+    // SAFETY: the synchronous copy initialized every element of the exact-length
+    // destination; the independent input cannot be detached by WASM memory.grow.
+    let output = unsafe { output.assume_init() };
     stats.input(length);
     Ok(output)
 }
 
-pub fn copy_numbers_in(input: &Float64Array, maximum: u32, stats: &mut BoundaryCopyStats) -> Result<Vec<f64>, JsValue> {
+pub fn copy_numbers_in(input: &Float64Array, maximum: u32, stats: &mut BoundaryCopyStats) -> Result<RetainedBuffer<f64>, JsValue> {
     validate_input_buffer(&input.buffer())?;
     let length = input.length() as usize;
     let bytes = length.checked_mul(8).ok_or_else(|| error_to_js(
@@ -79,17 +83,16 @@ pub fn copy_numbers_in(input: &Float64Array, maximum: u32, stats: &mut BoundaryC
     if bytes > maximum as usize {
         return Err(error_to_js(BridgeError::new("WASM_MEMORY_LIMIT", "Numeric input exceeds its budget")));
     }
-    let mut output = Vec::new();
-    output.try_reserve_exact(length).map_err(|_| error_to_js(
-        BridgeError::new("WASM_MEMORY_LIMIT", "Could not reserve numeric input"),
-    ))?;
-    output.resize(length, 0.0);
-    input.copy_to(&mut output);
+    let mut output = UninitializedBuffer::new(length, maximum as usize).map_err(error_to_js)?;
+    input.copy_to_uninit(output.as_mut_slice());
+    // SAFETY: copy_to_uninit initialized the entire owned f64 destination before
+    // any Rust slice is exposed. There is no await or reentry during this copy.
+    let output = unsafe { output.assume_init() };
     stats.input(bytes);
     Ok(output)
 }
 
-pub fn copy_indices_in(input: &Uint32Array, maximum: u32, stats: &mut BoundaryCopyStats) -> Result<Vec<u32>, JsValue> {
+pub fn copy_indices_in(input: &Uint32Array, maximum: u32, stats: &mut BoundaryCopyStats) -> Result<RetainedBuffer<u32>, JsValue> {
     validate_input_buffer(&input.buffer())?;
     let length = input.length() as usize;
     let bytes = length.checked_mul(4).ok_or_else(|| error_to_js(
@@ -98,12 +101,11 @@ pub fn copy_indices_in(input: &Uint32Array, maximum: u32, stats: &mut BoundaryCo
     if bytes > maximum as usize {
         return Err(error_to_js(BridgeError::new("WASM_MEMORY_LIMIT", "Index input exceeds its budget")));
     }
-    let mut output = Vec::new();
-    output.try_reserve_exact(length).map_err(|_| error_to_js(
-        BridgeError::new("WASM_MEMORY_LIMIT", "Could not reserve index input"),
-    ))?;
-    output.resize(length, 0);
-    input.copy_to(&mut output);
+    let mut output = UninitializedBuffer::new(length, maximum as usize).map_err(error_to_js)?;
+    input.copy_to_uninit(output.as_mut_slice());
+    // SAFETY: the exact-length index destination is completely initialized by
+    // the preceding synchronous copy, with the allocation owner still live.
+    let output = unsafe { output.assume_init() };
     stats.input(bytes);
     Ok(output)
 }
@@ -160,7 +162,7 @@ pub fn copy_numbers_out(values: &[f64], stats: &mut BoundaryCopyStats) -> Result
 
 #[wasm_bindgen]
 pub struct ByteLeaseBuffer {
-    bytes: Option<Vec<u8>>,
+    bytes: Option<RetainedBuffer<u8>>,
     owner: u32,
     generation: u32,
     leased: bool,
@@ -172,6 +174,10 @@ pub struct ByteLeaseBuffer {
 
 impl ByteLeaseBuffer {
     pub fn from_vec(bytes: Vec<u8>, stats: BoundaryCopyStats) -> Self {
+        Self::from_retained(bytes.into(), stats)
+    }
+
+    fn from_retained(bytes: RetainedBuffer<u8>, stats: BoundaryCopyStats) -> Self {
         Self { bytes: Some(bytes), owner: owner_id(), generation: 1, leased: false,
             lease_epoch: 0, memory_epoch: Cell::new(0),
             memory_buffer: RefCell::new(current_memory_buffer()), stats }
@@ -192,13 +198,17 @@ impl ByteLeaseBuffer {
         ))
     }
 
-    pub fn into_vec(mut self) -> Result<Vec<u8>, JsValue> {
+    /// Moves unleased storage into Vec. Rejection preserves this owner and any
+    /// existing lease, so a failed attempt cannot return live storage to the pool.
+    pub fn take_vec(&mut self) -> Result<Vec<u8>, JsValue> {
         if self.leased {
             return Err(error_to_js(BridgeError::new("WASM_LEASE_ACTIVE", "Cannot consume an active buffer lease")));
         }
-        self.bytes.take().ok_or_else(|| error_to_js(
+        let bytes = self.bytes.take().ok_or_else(|| error_to_js(
             BridgeError::new("WASM_BUFFER_DISPOSED", "Buffer owner was disposed"),
-        ))
+        ))?;
+        self.generation = self.generation.wrapping_add(1).max(1);
+        Ok(bytes.into_vec())
     }
 }
 
@@ -208,7 +218,7 @@ impl ByteLeaseBuffer {
     pub fn new(input: Uint8Array, maximum_bytes: u32) -> Result<ByteLeaseBuffer, JsValue> {
         let mut stats = BoundaryCopyStats::default();
         let bytes = copy_bytes_in(&input, maximum_bytes, &mut stats)?;
-        Ok(Self::from_vec(bytes, stats))
+        Ok(Self::from_retained(bytes, stats))
     }
 
     #[wasm_bindgen(getter)]
@@ -274,6 +284,7 @@ impl ByteLeaseBuffer {
             owner_id: u32, generation: u32, byte_length: usize,
             element_type: &'static str, byte_offset: usize, length: usize,
             memory_epoch: u32, access: &'static str, transfer: &'a BoundaryCopyStats,
+            allocator: &'static str, capacity_bytes: usize,
         }
         let bytes = self.as_slice()?;
         to_control(&Metadata {
@@ -281,6 +292,10 @@ impl ByteLeaseBuffer {
             byte_length: bytes.len(), element_type: "u8", byte_offset: bytes.as_ptr() as usize,
             length: bytes.len(), memory_epoch: self.observe_memory_epoch(),
             access: "read", transfer: &self.stats,
+            allocator: if self.bytes.as_ref().is_some_and(RetainedBuffer::is_managed) {
+                "rust-1.100-bounded-pool"
+            } else { "global" },
+            capacity_bytes: self.bytes.as_ref().map_or(0, RetainedBuffer::capacity),
         })
     }
 
@@ -293,4 +308,24 @@ impl ByteLeaseBuffer {
         self.generation = self.generation.wrapping_add(1).max(1);
         Ok(())
     }
+}
+
+/// Managed capacity and reuse counters for this WASM instance and thread.
+#[wasm_bindgen]
+pub fn wasm_buffer_pool_metadata() -> Result<JsValue, JsValue> {
+    to_control(&buffer_pool_stats())
+}
+
+/// Releases unused cached blocks; live buffers and leases remain owned.
+#[wasm_bindgen]
+pub fn wasm_trim_buffer_pool() -> Result<JsValue, JsValue> {
+    to_control(&trim_buffer_pool())
+}
+
+/// Applies explicit capacity limits without changing ownership of live buffers.
+#[wasm_bindgen]
+pub fn wasm_configure_buffer_pool(limits: JsValue) -> Result<JsValue, JsValue> {
+    let limits: BufferPoolLimits = from_control(limits)?;
+    set_buffer_pool_limits(limits).map_err(error_to_js)?;
+    wasm_buffer_pool_metadata()
 }

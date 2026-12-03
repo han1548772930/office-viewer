@@ -1,9 +1,7 @@
 //! Reversible native page-flow projections. A complete current-part proof is
 //! required before replacing even one retained paragraph or section fragment.
-use crate::{
-    conditional_format_xml::{self as native, Content, Element},
-    document_custom_xml as opc,
-};
+use crate::conditional_format_xml::{self as native, Content, Element};
+use crate::document_custom_xml as opc;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -114,6 +112,8 @@ pub fn validate(flows: &[PageFlow], dependencies: &BTreeMap<String, String>) -> 
                     (flow.part_name.as_str(), root.name.as_str()),
                     ("word/footnotes.xml", "footnote") | ("word/endnotes.xml", "endnote")
                 );
+                let settings_fragment =
+                    flow.part_name == "word/settings.xml" && root.name == "compat";
                 if note_fragment
                     && (root
                         .attribute_ns(crate::document_watermark::WORD_NS, "id")
@@ -137,6 +137,7 @@ pub fn validate(flows: &[PageFlow], dependencies: &BTreeMap<String, String>) -> 
                 }
                 if root.namespace != crate::document_watermark::WORD_NS
                     || !note_fragment
+                        && !settings_fragment
                         && !["p", "tbl", "sdt", "sectPr", "style", "body"]
                             .contains(&root.name.as_str())
                 {

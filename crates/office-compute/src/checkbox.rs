@@ -1,3 +1,4 @@
+use office_wasm_bridge::RetainedBuffer;
 use crate::{ComputeError, MAX_ELEMENTS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -52,15 +53,24 @@ fn intersection(a: Rect, b: Rect) -> Option<Rect> {
  */
 pub struct CheckboxCells {
     params: CheckboxCellsParams,
-    fragments: Vec<Rect>, scratch: Vec<Rect>, merges: Vec<u32>, positions: Vec<u32>, actions: Vec<u8>,
+    fragments: Vec<Rect>, scratch: Vec<Rect>,
+    merges: RetainedBuffer<u32>,
+    positions: RetainedBuffer<u32>, actions: RetainedBuffer<u8>,
     sparse: BTreeMap<u64, u8>, sparse_cursor: usize, cut_cursor: usize, fragment_cursor: usize,
     scanning: bool, range_cursor: usize, row: u32, column: u32,
     run: Option<(u32, u32, u32, u8)>, runs: Vec<u32>, last_run: HashMap<(u32, u32, u8), usize>,
     processed: u64, changed: u32, done: bool, consumed: bool,
 }
 impl CheckboxCells {
-    pub fn new(ranges: Vec<u32>, merges: Vec<u32>, positions: Vec<u32>, actions: Vec<u8>, params: CheckboxCellsParams,
+    pub fn new(ranges: impl Into<RetainedBuffer<u32>>,
+        merges: impl Into<RetainedBuffer<u32>>,
+        positions: impl Into<RetainedBuffer<u32>>,
+        actions: impl Into<RetainedBuffer<u8>>, params: CheckboxCellsParams,
         memory_budget: usize) -> Result<Self, ComputeError> {
+        let ranges = ranges.into();
+        let merges = merges.into();
+        let positions = positions.into();
+        let actions = actions.into();
         params.validate_shape(ranges.len(), merges.len(), positions.len(), actions.len())?;
         if params.memory_estimate()?.estimated_peak_bytes > memory_budget { return Err(ComputeError::memory()); }
         let mut fragments = Vec::new();

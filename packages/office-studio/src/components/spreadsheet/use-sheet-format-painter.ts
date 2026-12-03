@@ -1,9 +1,9 @@
 import { createPinia } from 'pinia'
-import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, toRaw, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { createBlankWorkbook, type CellRange, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
-import { applyExcelWorkbookView, toExcelWorkbookView, type ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
+import { applyExcelWorkbookView, toExcelWorkbookView, toExcelWorkbookViewAsync, type ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
 import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
 import { applySheetViewFormatPainterCommand, captureSheetViewFormatPainterSource,
   sheetFormatPainterTargetRanges, sheetFormatPainterTaskWork, type SheetFormatPainterCanvasState, type SheetFormatPainterSource,
@@ -42,6 +42,10 @@ interface SheetFormatPainterContext {
 }
 type PendingPaint = { request: SheetFormatPainterConfirmationRequest; studio: OfficeStudio }
   | { request: SheetFormatPainterConfirmationRequest; signature: string }
+
+// Keep the complete JSON boundary without materializing every nested Vue proxy
+// for each command/publication check. Reactive ownership is still checked separately.
+const viewSignature = (view: ExcelWorkbookView): string => JSON.stringify(toRaw(view))
 
 /** Translates UI gestures to registered commands; it owns only confirmation and focus lifetimes. */
 export function useSheetFormatPainter(context: SheetFormatPainterContext) {
@@ -106,10 +110,10 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
   async function standalonePaint(input: SheetFormatPainterCommandInput, source: SheetFormatPainterSource, state: SheetFormatPainterState,
     signature?: string, forceWorker = false): Promise<boolean> {
     const host = captureSheetAxisCommandHost(context), current = host.view, store = painter.value,
-      user = context.userId(), region = context.region(), sourceSignature = JSON.stringify(current), rangesSignature = JSON.stringify(context.ranges()), generation = hostGeneration
+      user = context.userId(), region = context.region(), sourceSignature = viewSignature(current), rangesSignature = JSON.stringify(context.ranges()), generation = hostGeneration
     const ownerCurrent = () => host.sourceCurrent() && painter.value === store && store.state.sessionId === state.sessionId
       && context.userId() === user && context.region() === region && !context.editing() && hostGeneration === generation
-    if (signature !== undefined && JSON.stringify(current) !== signature) throw new Error('工作簿已更改，请取消后重新选择格式刷目标。')
+    if (signature !== undefined && viewSignature(current) !== signature) throw new Error('工作簿已更改，请取消后重新选择格式刷目标。')
     const targetId = input.sheetId ?? input.subUnitId ?? context.sheetId(), ranges = sheetRangeCommandInputRanges(input) ?? context.ranges()
     const useWorker = forceWorker || sheetFormatPainterTaskWork(source, ranges).visitedCells > SHEET_RANGE_WORKER_THRESHOLD
     const prepare = async (options: SheetRangeAsyncOptions) => {
@@ -118,11 +122,11 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
         if (!ownerCurrent()) throw new ComputeError('COMPUTE_STALE_RESULT', '格式刷宿主或会话已更改')
       }
       assertCurrent()
-      let candidate = cloneModel(current), sheet = candidate.sheets.find(item => item.id === targetId)
+      let candidate = cloneModel(toRaw(current)), sheet = candidate.sheets.find(item => item.id === targetId)
       if (!sheet) throw new Error('找不到目标工作表。')
       let result: SheetFormatPainterResult
       if (useWorker) {
-        const model = applyExcelWorkbookView(createBlankWorkbook(), current, region)
+        const model = applyExcelWorkbookView(createBlankWorkbook(), toRaw(current), region)
         model.id = unitId()
         const target = model.sheets.find(item => item.id === targetId)!
         const outcome = await planSheetRangeInWorker(model, { operation: 'formatPainter', sheetId: targetId, ranges, source, mergeConfirmed: input.mergeConfirmed },
@@ -132,18 +136,18 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
         if (!outcome.details.formatPainter) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '格式刷计算结果缺失')
         result = outcome.details.formatPainter.result
         assertSheetRangesEditable(sheet, outcome.details.formatPainter.permissionRanges, user)
-        candidate = toExcelWorkbookView(outcome.workbook)
+        candidate = await toExcelWorkbookViewAsync(outcome.workbook, { check: assertCurrent })
         if (current.id === undefined) delete candidate.id
       } else {
         result = applySheetViewFormatPainterCommand(sheet, source, ranges, { mergeConfirmed: input.mergeConfirmed,
           userId: user, date1904: candidate.date1904 ?? sheet.date1904, region })
         if (result.contentChanged) {
-          const before = applyExcelWorkbookView(createBlankWorkbook(), current, region)
+          const before = applyExcelWorkbookView(createBlankWorkbook(), toRaw(current), region)
           assertSheetRangeChangedValuesValid(before.sheets.find(item => item.id === targetId)!, applyExcelWorkbookView(before, candidate, region),
             targetId, { userId: user, region })
         }
       }
-      const prepared = result.applied && result.changed ? await (context.prepareView?.(candidate, cloneModel(current)) ?? candidate) : candidate
+      const prepared = result.applied && result.changed ? await (context.prepareView?.(candidate, cloneModel(toRaw(current))) ?? candidate) : candidate
       assertCurrent()
       return { result, prepared }
     }
@@ -152,7 +156,7 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
       ownsRangeTask = true
       try { outcome = await rangeTask.run('应用格式刷', prepare) } finally { ownsRangeTask = false }
     } else outcome = await prepare({})
-    if (!ownerCurrent() || JSON.stringify(context.workbook()) !== sourceSignature || JSON.stringify(context.ranges()) !== rangesSignature) return false
+    if (!ownerCurrent() || viewSignature(context.workbook()) !== sourceSignature || JSON.stringify(context.ranges()) !== rangesSignature) return false
     const { result, prepared } = outcome
     if (result.requiresConfirmation) {
       const request: SheetFormatPainterConfirmationRequest = { requestId: crypto.randomUUID(), sessionId: state.sessionId!,
@@ -162,18 +166,18 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
         ...(useWorker ? { asynchronous: true as const } : {}) }
       painter.value.requestConfirmation(request)
       if (painterState.value.sessionId !== request.sessionId || painterState.value.confirmationId !== request.requestId) return false
-      pending.value = { request, signature: JSON.stringify(current) }
+      pending.value = { request, signature: viewSignature(current) }
       painterError.value = ''
       return false
     }
     if (!result.applied) return false
     if (result.changed) {
-      const expected = JSON.stringify(prepared)
+      const expected = viewSignature(prepared)
       context.applyView(prepared)
-      if (!host.sameTarget() || JSON.stringify(context.workbook()) !== expected) return true
+      if (!host.sameTarget() || viewSignature(context.workbook()) !== expected) return true
       const published = context.workbook()
       context.changed(!context.prepareView && result.contentChanged, { current: () => host.sameTarget() && context.workbook() === published
-        && JSON.stringify(context.workbook()) === expected })
+        && viewSignature(context.workbook()) === expected })
     }
     if (host.sameTarget() && targetId === context.sheetId()) context.selection(result.ranges)
     return true

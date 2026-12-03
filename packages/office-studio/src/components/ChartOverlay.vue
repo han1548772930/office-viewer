@@ -1281,6 +1281,12 @@ function isTextInput(target: EventTarget | null): boolean {
 function routeNativeDrawingEvent(event: MouseEvent, item: ChartDisplay): void {
   if (props.readOnly) return
   if (routedDispatch || !(event.target instanceof Element) || !event.target.closest('.chart-hitbox, .chart-resize-handle')) return
+  // A captured pointer belongs to its original drag, including moves outside
+  // the authored rectangle. Re-hitting the unchanged Canvas scene here would
+  // swallow those moves before the window's drag handler can consume them.
+  const active = drag.value
+  if (event.type === 'pointermove' && event instanceof PointerEvent && active?.chartId === item.chart.id
+    && event.pointerId === active.pointerId) return
   // A selected chart's library-owned size control enters its resize handler.
   // Routing it back through the content hit would turn the same gesture into a move.
   if (event.target.closest('.chart-resize-handle')) {

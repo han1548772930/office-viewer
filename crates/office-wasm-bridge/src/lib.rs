@@ -1,5 +1,12 @@
 mod control;
 pub use control::*;
+mod buffer_allocator;
+mod retained_buffer;
+pub use buffer_allocator::{
+    BufferPoolLimits, BufferPoolStats, WorkerBufferAllocator, buffer_pool_stats,
+    set_buffer_pool_limits, trim_buffer_pool,
+};
+pub use retained_buffer::{BufferElement, RetainedBuffer};
 
 #[cfg(target_arch = "wasm32")]
 mod buffers;

@@ -92,8 +92,8 @@ fn numeric_and_index_subviews_copy_only_the_effective_region_and_survive_growth(
     assert!(!Object::is(&output_values.buffer(), &memory.buffer()));
     assert!(!Object::is(&output_indices.buffer(), &memory.buffer()));
     memory.grow(0);
-    assert_eq!(output_values.to_vec(), numbers);
-    assert_eq!(output_indices.to_vec(), indices);
+    assert_eq!(output_values.to_vec().as_slice(), numbers.as_ref());
+    assert_eq!(output_indices.to_vec().as_slice(), indices.as_ref());
     assert_eq!((stats.input_copies, stats.input_bytes, stats.output_copies, stats.output_bytes), (2, 32, 2, 32));
     assert_eq!(stats.rust_buffer_clones, 0);
 }

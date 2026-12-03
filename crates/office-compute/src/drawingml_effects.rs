@@ -1,5 +1,6 @@
 //! Bounded scanline execution of DrawingML effects over retained RGBA layers.
 
+use office_wasm_bridge::RetainedBuffer;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -42,7 +43,7 @@ pub struct DrawingMLEffectMemory {
 pub struct DrawingMLEffects {
     params: DrawingMLEffectParams,
     plan: Plan,
-    layers: Vec<u8>,
+    layers: RetainedBuffer<u8>,
     retained: Vec<Option<Vec<u8>>>,
     cursor: usize,
     scanline: usize,
@@ -127,10 +128,11 @@ impl DrawingMLEffectParams {
 
 impl DrawingMLEffects {
     pub fn new(
-        layers: Vec<u8>,
+        layers: impl Into<RetainedBuffer<u8>>,
         mut params: DrawingMLEffectParams,
         maximum_bytes: usize,
     ) -> Result<Self, ComputeError> {
+        let layers = layers.into();
         let memory = params.memory_estimate()?;
         if layers.len() != memory.input_bytes {
             return Err(invalid("packed layer length"));

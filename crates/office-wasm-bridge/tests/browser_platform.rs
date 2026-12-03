@@ -58,7 +58,7 @@ fn typed_array_offsets_have_one_inbound_and_one_effective_outbound_copy() {
     assert_eq!(stats.input_copies, 1);
     assert_eq!(stats.input_bytes, 3);
     let output = copy_bytes_out(&retained, &mut stats).unwrap();
-    assert_eq!(output.to_vec(), retained);
+    assert_eq!(output.to_vec().as_slice(), retained.as_ref());
     assert_eq!(output.byte_offset(), 0);
     assert_eq!(stats.output_copies, 1);
     assert_eq!(stats.output_bytes, 3);
