@@ -1231,6 +1231,8 @@ export interface SpreadsheetSheet {
   rowCount?: number
   columnCount?: number
   zoom?: number
+  /** Chart-sheet fitting is view state and does not change the primary chart geometry. */
+  zoomToFit?: boolean
   metadata?: Record<string, unknown>
 }
 

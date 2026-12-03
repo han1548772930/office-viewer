@@ -48,6 +48,9 @@ export interface SheetClipboardUiContext extends SheetClipboardHostContext {
   hidePasteOptions?: boolean | (() => boolean)
   exclusiveRange?(): boolean
   shapeTextEditing?(): boolean
+  /** Chart pages host drawings; their hidden worksheet cells are not a paste target. */
+  cellClipboardEnabled?(): boolean
+  pasteDrawingContent?(content?: SheetSystemClipboardContent): Promise<boolean | undefined>
   permission?: SheetClipboardPermissionEvaluator
   selectedImageIds?(): readonly string[]
   selectImageIds?(ids: readonly string[]): void
@@ -79,6 +82,7 @@ interface SheetClipboardUiInput {
 }
 let nextStandaloneClipboard = 0
 const stalePaste = (): SheetClipboardPasteResult => ({ accepted: false, changed: false, ranges: [], issues: [], reason: 'stale-target' })
+const drawingOnlyPaste = (): SheetClipboardPasteResult => ({ accepted: false, changed: false, ranges: [], issues: [], reason: 'empty-clipboard' })
 const sameRange = (first: CellRange | undefined, second: CellRange | undefined): boolean => !!first && !!second
   && first.startRow === second.startRow && first.endRow === second.endRow && first.startCol === second.startCol && first.endCol === second.endCol
 const nativeTextTarget = (event: Event): boolean => typeof Element !== 'undefined' && event.target instanceof Element
@@ -105,6 +109,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     finally { if (imageWrite === controller) imageWrite = undefined }
   }
   async function prepareContent(host: SheetClipboardHost, content: SheetSystemClipboardContent | undefined, task: number): Promise<SheetSystemClipboardContent | undefined> {
+    if (context.cellClipboardEnabled?.() === false) return content
     if (!content?.html || !/<img\b/i.test(content.html)) return content
     const token = sheetClipboardIdFromHtml(content.html)
     if (token && clipboardStore().getClipboard(token)) return content
@@ -178,18 +183,29 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       ...(clipboard ? {} : imageCapabilities.value),
       exclusiveRange: context.exclusiveRange?.(), shapeTextEditing: context.shapeTextEditing?.(), permission: context.permission, previousPasteMode, asyncRangeTasks: true }
   }
-  const capabilities = computed(() => sheetClipboardCapabilities(capabilityInput(clipboardStore().clipboard, sheetSystemClipboardAvailable(system))))
+  const capabilities = computed(() => {
+    const result = sheetClipboardCapabilities(capabilityInput(clipboardStore().clipboard, sheetSystemClipboardAvailable(system)))
+    if (context.cellClipboardEnabled?.() !== false) return result
+    const denied = { hidden: false, disabled: true, reason: '图表工作表只接受绘图对象。' }
+    const objects = !!clipboardStore().imageClipboard
+    return { ...result, copy: context.selectedImageIds?.().length ? result.copy : denied,
+      cut: context.selectedImageIds?.().length ? result.cut : denied, copySpecial: denied, copyFormulas: denied, pasteSpecial: denied,
+      paste: { all: objects ? result.paste.all : denied, exceptBorders: objects ? result.paste.exceptBorders : denied,
+        values: denied, formulas: denied, formats: denied, columnWidths: denied }, ribbonPaste: objects ? result.paste.all : denied }
+  })
   const recentPaste = () => context.studio() && context.workbook().id ? clipboardStore().recentPaste : standaloneRecent.value
   const pasteOptionsCapabilities = computed(() => {
     const recent = recentPaste()
     return recent ? sheetClipboardCapabilities(capabilityInput(recent.clipboard, false, recent.target, recent.originalSheets, recent.mode)) : undefined
   })
   const copyRange = computed(() => {
+    if (context.cellClipboardEnabled?.() === false) return undefined
     const mark = clipboardStore().copyMark
     return context.active() && !context.editing() && mark?.unitId === (context.workbook().id ?? standaloneUnitId)
       && mark.sheetId === context.sheetId() ? cloneModel(mark.range) : undefined
   })
   const pasteOptions = computed(() => {
+    if (context.cellClipboardEnabled?.() === false) return undefined
     if (typeof context.hidePasteOptions === 'function' ? context.hidePasteOptions() : context.hidePasteOptions) return undefined
     if (!context.active() || context.editing()) return undefined
     const studio = context.studio(), unitId = context.workbook().id ?? standaloneUnitId
@@ -240,6 +256,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
   }
   function copy(host: SheetClipboardHost, commandId: string, formulaOnly: boolean, cut: boolean): SheetClipboardCopyResult {
     if (!host.current()) return { accepted: false, plain: '', html: '' }
+    if (context.cellClipboardEnabled?.() === false && (formulaOnly || !context.selectedImageIds?.().length)) return { accepted: false, plain: '', html: '' }
     assertUiPermission(host, commandId)
     if (!host.current()) return { accepted: false, plain: '', html: '' }
     const imageIds = !formulaOnly ? context.selectedImageIds?.() : undefined
@@ -287,6 +304,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       && sheetRangeHasOleClipboardDependencies(host.model, host.sheet, expandSheetClipboardRange(host.sheet, host.range))
   }
   async function copyAsync(host: SheetClipboardHost, commandId: string, formulaOnly: boolean, cut: boolean, task: number): Promise<SheetClipboardCopyResult> {
+    if (context.cellClipboardEnabled?.() === false && (formulaOnly || !context.selectedImageIds?.().length)) return { accepted: false, plain: '', html: '' }
     if (!asynchronousCopy(host, formulaOnly)) return copy(host, commandId, formulaOnly, cut)
     assertUiPermission(host, commandId)
     if (host.studio) return rangeTask.run(cut ? '剪切区域' : '复制区域', options => host.studio!.executeCommand<SheetClipboardCommandInput, SheetClipboardCopyResult>(
@@ -347,6 +365,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
   async function pasteFiles(host: SheetClipboardHost, files: readonly File[], task: number,
     content: SheetSystemClipboardContent): Promise<SheetClipboardPasteResult> {
     if (!host.current() || task !== requestNumber) return stalePaste()
+    if (context.cellClipboardEnabled?.() === false) return drawingOnlyPaste()
     const paste = context.pasteImageFiles
     if (!paste) throw new Error('当前宿主没有注册图片文件粘贴接口。')
     const userId = context.userId(), navigation = host.studio?.workbenchNavigationGeneration, capturedFiles = [...files]
@@ -515,6 +534,11 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     content?: SheetSystemClipboardContent, clipboardId?: string, value?: string, explicitClipboardId?: string,
     type?: SheetClipboardCommandInput['type']): Promise<SheetClipboardPasteResult> {
     if (!host.current() || task !== requestNumber) return stalePaste()
+    if (mode === 'all') {
+      const drawing = await context.pasteDrawingContent?.(content)
+      if (drawing !== undefined) return { accepted: drawing, changed: drawing, ranges: [], issues: [] }
+      if (!host.current() || task !== requestNumber) return stalePaste()
+    }
     const objectClipboard = imageSource(content, content === undefined ? clipboardId : explicitClipboardId)
     if (objectClipboard) {
       if (mode !== 'all' && mode !== 'exceptBorders') return { accepted: false, changed: false, ranges: [], issues: [], reason: 'empty-clipboard' }
@@ -558,6 +582,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       if (result.changed && host.sameTarget() && task === requestNumber) context.selectImageIds?.(result.imageIds ?? [])
       return result
     }
+    if (context.cellClipboardEnabled?.() === false) return drawingOnlyPaste()
     const textSize = content?.text && !content.html ? await measureSheetClipboardText(content.text,
       () => { if (!host.current() || task !== requestNumber) throw new ComputeError('COMPUTE_STALE_RESULT', '粘贴宿主已更改') }) : undefined
     const largeText = !!textSize && textSize.rows * textSize.columns > SHEET_RANGE_WORKER_THRESHOLD
@@ -651,6 +676,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       const mode = sheetClipboardPasteMode(input.mode, input.value, action.mode, input.type)
       const type = input.type as SheetClipboardCommandInput['type']
       if (action.action === 'optional-paste') {
+        if (context.cellClipboardEnabled?.() === false) return drawingOnlyPaste()
         let result: SheetClipboardPasteResult
         const recent = recentPaste()
         if (recent && context.permission) {

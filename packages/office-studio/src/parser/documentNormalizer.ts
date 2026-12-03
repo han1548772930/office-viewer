@@ -202,6 +202,13 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
     style: normalizeParagraphStyle(style),
     metadata: { source: raw, sourceRefs: raw.sourceRefs, style, listLabel: details.listLabel, numbering, ...(titleStyle ? { namedStyleType: titleStyle } : {}) },
   }
+  if (details.officeParagraphBorders !== undefined) {
+    const borders = record(details.officeParagraphBorders)
+    if (borders.version !== 1 || !borders.borders || typeof borders.borders !== 'object' || Array.isArray(borders.borders)) {
+      throw new TypeError('原生段落边框来源无效。')
+    }
+    block.metadata.documentParagraphBorderSource = cloneModel(borders)
+  }
   if (block.runs.length === 1 && record(block.runs[0]?.metadata?.latexFormula).mode === 'block') {
     block.metadata.latexFormulaBlock = true
   }

@@ -15,6 +15,8 @@ mod heading_source;
 
 #[path = "document_tab_source.rs"]
 mod tab_source;
+#[path = "document_paragraph_borders.rs"]
+mod paragraph_borders;
 
 pub(crate) fn default_direction(xml: &str) -> Result<Option<String>, String> {
     Ok(tab_source::Styles::from_xml(xml)?.direction(None)?.map(|rtl| if rtl { "rtl" } else { "ltr" }.to_owned()))
@@ -43,6 +45,7 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, mut 
     let canonical = canonical_scope(source)?;
     let heading_styles = archive.as_mut().map(|archive| heading_source::Styles::read(archive)).transpose()?.unwrap_or_default();
     let tab_styles = archive.as_mut().map(|archive| tab_source::Styles::read(archive)).transpose()?.unwrap_or_default();
+    let border_styles = archive.as_mut().map(|archive| paragraph_borders::Styles::read(archive)).transpose()?.unwrap_or_default();
     let sources = stories(source).iter().flat_map(|story| collect(story).paragraphs).collect::<HashMap<_, _>>();
     let mut scopes = HashMap::<String, BTreeMap<String, String>>::new();
     for address in sources.keys() {
@@ -56,7 +59,8 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, mut 
         scopes.insert(address.part.clone(), namespaces);
     }
     fn visit(blocks: &mut [DocumentBlock], inherited_note: Option<i64>, sources: &HashMap<SourceAddress, &duke_pages::ParagraphNode>,
-        scopes: &HashMap<String, BTreeMap<String, String>>, heading_styles: &heading_source::Styles, tab_styles:&tab_source::Styles, warnings: &mut Vec<String>) {
+        scopes: &HashMap<String, BTreeMap<String, String>>, heading_styles: &heading_source::Styles, tab_styles:&tab_source::Styles,
+        border_styles: &paragraph_borders::Styles, warnings: &mut Vec<String>) {
         for block in blocks {
             let note_id = block.note_id.or(inherited_note);
             let paragraph = matches!(&block.details, BlockDetails::Paragraph(_))
@@ -81,6 +85,12 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, mut 
                                     Err(error) => warnings.push(format!("DOCX heading collapse for {} could not be mapped: {error}; paragraph source was retained.", block.id)),
                                 }
                                 details["sourceFormat"] = property(properties, "pPr", xml, style_id, &namespaces);
+                                match paragraph_borders::read(&root, xml, &inherited, border_styles,
+                                    source.style.as_ref().and_then(|style| style.style_id.as_deref())) {
+                                    Ok(Some(value)) => details["officeParagraphBorders"] = value,
+                                    Ok(None) => {},
+                                    Err(error) => warnings.push(format!("DOCX paragraph border for {} could not be projected: {error}; complete source was retained.", block.id)),
+                                }
                                 if let Some(name) = style_id.and_then(|id| heading_styles.name(id)) {
                                     details["sourceFormat"]["paragraphStyleName"] = json!(name);
                                 }
@@ -110,10 +120,10 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, mut 
                     }
                 }
             }
-            visit(&mut block.children, note_id, sources, scopes, heading_styles, tab_styles, warnings);
+            visit(&mut block.children, note_id, sources, scopes, heading_styles, tab_styles, border_styles, warnings);
         }
     }
     let mut warnings = Vec::new();
-    visit(&mut document.blocks, None, &sources, &scopes, &heading_styles, &tab_styles, &mut warnings);
+    visit(&mut document.blocks, None, &sources, &scopes, &heading_styles, &tab_styles, &border_styles, &mut warnings);
     Ok(warnings)
 }

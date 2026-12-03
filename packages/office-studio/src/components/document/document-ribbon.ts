@@ -538,8 +538,13 @@ export function documentCommandFromRibbon(id: string, params: unknown): Document
     const listType = record(params) ? params.listType : params
     return isListPreset(listType) ? { id, listType } : undefined
   }
-  if (id === 'doc.command.insert-page-break' || id === 'doc.command.insert-column-break' || id === 'doc.command.insert-divider'
-    || id === 'doc.command.horizontal-line' || id === 'doc.command.insert-horizontal-line-bellow') return { id }
+  if (id === 'doc.command.insert-page-break' || id === 'doc.command.insert-column-break') return { id }
+  if (id === 'doc.command.insert-divider' || id === 'doc.command.horizontal-line' || id === 'doc.command.insert-horizontal-line-bellow') {
+    if (params === undefined) return { id }
+    if (!record(params) || params.afterBlockId !== undefined && (typeof params.afterBlockId !== 'string'
+      || !params.afterBlockId.trim() || params.afterBlockId.length > 4096)) return undefined
+    return { id, ...(typeof params.afterBlockId === 'string' ? { afterBlockId: params.afterBlockId } : {}) }
+  }
   if (id === 'doc.command.delete' && record(params) && (params.direction === -1 || params.direction === 1)) return { id, direction: params.direction }
   if ((id === 'doc.command.insert-table' || id === 'doc.command.create-table') && record(params)) {
     const rows = id === 'doc.command.create-table' ? params.rowCount : params.rows

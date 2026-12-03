@@ -182,6 +182,11 @@ export function assertDocumentEditorCommandRequest(request: DocumentEditorComman
     || !request.selection || typeof request.selection !== 'object') throw new TypeError('文档命令参数无效。')
   assertPoint(request.selection.anchor)
   assertPoint(request.selection.focus)
+  if ((request.command.id === 'doc.command.horizontal-line' || request.command.id === 'doc.command.insert-divider'
+    || request.command.id === 'doc.command.insert-horizontal-line-bellow') && request.command.afterBlockId !== undefined
+    && (typeof request.command.afterBlockId !== 'string' || !request.command.afterBlockId.trim() || request.command.afterBlockId.length > 4096)) {
+    throw new TypeError('分隔线插入位置无效。')
+  }
   if (request.command.id === 'doc.command.insert-table-of-contents' || request.command.id === 'doc.command.update-table-of-contents') {
     if (request.command.id === 'doc.command.insert-table-of-contents' && request.command.sources !== undefined) normalizeDocumentTocSources(request.command.sources)
     const locations = request.command.pageLocations

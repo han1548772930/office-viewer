@@ -53,6 +53,8 @@ mod glossary_writer;
 mod control_ranges;
 #[path = "docx_content_control_pictures.rs"]
 mod control_pictures;
+#[path = "docx_paragraph_borders.rs"]
+mod paragraph_borders;
 
 #[path = "docx_numbering.rs"]
 mod numbering;
@@ -829,7 +831,7 @@ impl<'a> WriteContext<'a> {
                 let watermark = watermark_writer::object_events(self, block)?;
                 Ok(format!("<w:p>{watermark}{contents}</w:p>"))
             }
-            "divider" => Ok(self.paragraph(block, true)?),
+            "divider" => Ok(self.paragraph(block)?),
             "pageBreak" => watermark_writer::break_events(self, block, "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>".to_owned()),
             "columnBreak" => watermark_writer::break_events(self, block, "<w:p><w:r><w:br w:type=\"column\"/></w:r></w:p>".to_owned()),
             "sectionBreak" => {
@@ -851,11 +853,11 @@ impl<'a> WriteContext<'a> {
                 let paragraph_id = self.story_owners.paragraph_id(&self.current_section).map(|id|format!(" w14:paraId=\"{id}\"")).unwrap_or_default();
                 watermark_writer::break_events(self, block, format!("<w:p{paragraph_id}><w:pPr>{properties}</w:pPr></w:p>"))
             }
-            _ => self.paragraph(block, false),
+            _ => self.paragraph(block),
         }
     }
 
-    fn paragraph(&mut self, block: &Value, divider: bool) -> Result<String, ExportError> {
+    fn paragraph(&mut self, block: &Value) -> Result<String, ExportError> {
         let id = block as *const Value as usize;
         let preserved = self.preserved_markers.paragraphs.remove(&id);
         let sequence = self.sequences.paragraphs.get(&id).cloned();
@@ -946,12 +948,10 @@ impl<'a> WriteContext<'a> {
             _ => "left",
         };
         properties.push_str(&format!("<w:jc w:val=\"{align}\"/>"));
-        if divider {
-            properties.push_str("<w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"AAB3BF\"/></w:pBdr>");
-        }
         let paragraph_properties = self.source_styles.block_paragraph_properties(&properties, block).map_err(ExportError::invalid)?;
         let paragraph_properties = heading_writer::properties(paragraph_properties, block)?;
         let paragraph_properties = structures::paragraph_properties(paragraph_properties, block, &mut self.warnings)?;
+        let paragraph_properties = paragraph_borders::properties(&paragraph_properties, block)?;
         let source_runs = field(block, "runs")
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);

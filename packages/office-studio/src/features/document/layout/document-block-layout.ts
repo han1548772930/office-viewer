@@ -1,7 +1,7 @@
 import type { DocumentBlock, DocumentCodeConfig, DocumentSectionBreakType } from '../../../domain/model'
 import { paragraphListMarkers, type ParagraphListMarker } from '../model/document-lists'
 import { imageForBlock } from '../model/document-model'
-import { documentHorizontalLineBorder } from '../model/document-horizontal-line'
+import { documentHorizontalLineBorder, documentParagraphBottomBorder, documentParagraphBorderBands } from '../model/document-horizontal-line'
 import { balanceDocumentSection } from './document-column-balance'
 import { layoutDocumentParagraphSteps, paragraphGeometry, type DocumentParagraphContinuation } from './document-paragraph-layout'
 import { layoutDocumentTableSteps } from './document-table-layout'
@@ -13,6 +13,7 @@ import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationPro
 import { documentParagraphSuccessorHeight, prepareDocumentBlockPagination } from './document-pagination-layout'
 import { documentImageBox, documentImageObstacle, positionDocumentImage } from './document-image-layout'
 import type { DocumentTableContinuation } from './document-table-reflow'
+import { appendDocumentParagraphBottomBorder } from './document-paragraph-border'
 
 export interface DocumentBlockLayoutOptions {
   markers?: Map<string, ParagraphListMarker>
@@ -116,18 +117,32 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
         flow.column.width, flow.column.x, measurer, result.images, markers.get(inputAnchor.id), options.textDisplay))
       if (!floated) flow.consume(prepared.height)
     } else if (block.type === 'divider') {
-      const border = documentHorizontalLineBorder(block), height = Math.max(18, border.padding * 2 + border.width)
+      const border = documentHorizontalLineBorder(block), bands = documentParagraphBorderBands(border), extent = bands.reduce((sum, width) => sum + width, 0)
+      const height = Math.max(18, border.padding * 2 + extent)
       flow.ensureRoom(height)
       const fraction = typeof block.metadata.noteSeparatorWidthFraction === 'number' ? Math.max(0, Math.min(1, block.metadata.noteSeparatorWidthFraction)) : 1
       const separator = block.metadata.noteSeparatorWidthFraction !== undefined
-      result.dividers.push({ blockId: block.id, x: flow.column.x, y: flow.cursor + (separator ? 9 : border.padding + border.width / 2), width: flow.column.width * fraction,
-        height: border.width, page: flow.page.index, ...flow.location, style: border.style,
-        color: typeof block.metadata.noteSeparatorColor === 'string' ? block.metadata.noteSeparatorColor : separator ? '#b3bdca' : border.color })
+      let bandOffset = 0
+      for (const [index, width] of bands.entries()) {
+        if (index % 2 === 0) result.dividers.push({ blockId: block.id, x: flow.column.x,
+          y: flow.cursor + (separator ? 9 : border.padding + bandOffset + width / 2), width: flow.column.width * fraction,
+          height: width, page: flow.page.index, ...flow.location, style: border.style,
+          color: typeof block.metadata.noteSeparatorColor === 'string' ? block.metadata.noteSeparatorColor : separator ? '#b3bdca' : border.color })
+        bandOffset += width
+      }
       flow.consume(height)
     } else {
       const endInset = index === blocks.length - 1 && options.endInset ? options.endInset + style.spaceAfter : 0
       const successor = documentParagraphSuccessorHeight(blocks, index, flow, paginationContext)
-      yield* layoutDocumentParagraphSteps(block, markers.get(block.id), flow, result, measurer, options.textDisplay, options.code, Math.max(endInset, successor), continuation)
+      const border = documentParagraphBottomBorder(block), borderBands = border && documentParagraphBorderBands(border)
+      const borderExtent = border && borderBands?.length ? border.padding + borderBands.reduce((sum, width) => sum + width, 0) : 0
+      yield* layoutDocumentParagraphSteps(block, markers.get(block.id), flow, result, measurer, options.textDisplay, options.code, Math.max(endInset, successor) + borderExtent, continuation)
+      if (borderExtent > 0) {
+        const geometry = paragraphGeometry(block, markers.get(block.id), flow.column.width, measurer)
+        const extent = appendDocumentParagraphBottomBorder(block, result.lines.at(-1), result.dividers,
+          { x: flow.column.x + geometry.indent, width: Math.max(1, flow.column.width - geometry.indent - geometry.rightIndent) })
+        if (extent > 0) flow.consume(extent)
+      }
     }
     flow.addSpace(style.spaceAfter)
   }

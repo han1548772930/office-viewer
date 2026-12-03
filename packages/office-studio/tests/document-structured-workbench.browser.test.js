@@ -1152,6 +1152,47 @@ test('table-below Canvas menu inserts a real Quote or three-column group after t
   assert.deepEqual(await block('table'), before); assert.equal((await history()).undo, previous.undo + 1)
 })
 
+test('the actual table-below Ant menu inserts a divider in the structural gap and shares history and save/reopen', async () => {
+  await page.goto(baseURL + '?table=1'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
+  await page.evaluate(() => { window.documentStructuredFixture.dark(true); window.documentStructuredFixture.select('table-cell', 2) })
+  const before = await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), previous = await history()
+  await page.locator('[data-document-table-below-insert][data-document-table-id="table"]').getByRole('button', { name: '在表格下方插入', exact: true }).click()
+  await page.getByRole('menuitem', { name: '分隔线', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.snapshot().blocks[1].type)).toBe('divider')
+  const changed = await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks)
+  assert.deepEqual(changed[0], before[0]); assert.deepEqual(changed.slice(2), before.slice(1))
+  assert.equal((await history()).undo, previous.undo + 1)
+  assert.ok((await page.evaluate(() => window.documentStructuredFixture.commandEvents())).some(event => event.phase === 'after' && event.id === 'doc.command.insert-horizontal-line-bellow'))
+  await page.evaluate(() => window.documentStructuredFixture.undo())
+  assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), before)
+  await page.evaluate(() => window.documentStructuredFixture.redo())
+  await page.evaluate(() => window.documentStructuredFixture.saveAndReopen('after-table'))
+  assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), changed)
+})
+
+test('the content-gap line stays outside the selected complete container and a stale Ant menu cannot insert at its old target', async () => {
+  await page.evaluate(() => window.documentStructuredFixture.select('quote-p', 2))
+  const before = await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), previous = await history()
+  await page.locator('[data-document-content-insert]').getByRole('button', { name: '在下方插入内容', exact: true }).click()
+  await page.getByRole('menuitem', { name: '分隔线', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => {
+    const blocks = window.documentStructuredFixture.snapshot().blocks, index = blocks.findIndex(block => block.id === 'quote')
+    return blocks[index + 1]?.type
+  })).toBe('divider')
+  const changed = await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), index = before.findIndex(block => block.id === 'quote')
+  assert.deepEqual(changed[index], before[index]); assert.deepEqual(changed.slice(0, index + 1), before.slice(0, index + 1))
+  assert.equal((await history()).undo, previous.undo + 1)
+  await page.evaluate(() => window.documentStructuredFixture.undo())
+  assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), before)
+  await page.evaluate(() => window.documentStructuredFixture.select('quote-p', 2))
+  await page.locator('[data-document-content-insert]').getByRole('button', { name: '在下方插入内容', exact: true }).click()
+  const stale = await page.getByRole('menuitem', { name: '分隔线', exact: true }).elementHandle(); assert.ok(stale)
+  await page.evaluate(() => window.documentStructuredFixture.select('code-p'))
+  await stale.evaluate(element => element.click())
+  assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), before)
+  assert.deepEqual(await history(), previous)
+})
+
 test('auxiliary content-insert menu stays in the header and shares the root document history', async () => {
   await page.goto(baseURL + '?auxiliary=1'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const host = { kind: 'story', sectionId: 'first', story: 'header' }

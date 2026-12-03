@@ -142,6 +142,9 @@ import { registerSheetLifecycleCommands } from './sheet-lifecycle-commands.ts'
 import { registerSheetGridlineCommands } from './sheet-gridline-commands.ts'
 import { registerSheetViewOperations } from './sheet-view-operations.ts'
 import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
+import { primaryChartForSheet, readChartSheet } from '../features/charts/chart-sheet-model.ts'
+import { fitChartSheetChild } from '../features/charts/chart-sheet-presentation.ts'
+import { registerChartSheetCommands } from './chart-sheet-commands.ts'
 import { applySheetCrosshairOperation, DEFAULT_SHEET_CROSSHAIR_STATE, type SheetCrosshairOperation } from '../features/sheet-crosshair/crosshair-highlight.ts'
 import { registerSheetFreezeCommands } from './sheet-freeze-commands.ts'
 import { CONTENT_HISTORY_COMMAND_IDS, CONTENT_HISTORY_COMMANDS, ContentHistoryCanceledError, contentHistoryCommandAction, resolveContentHistoryTarget } from './content-history-commands.ts'
@@ -417,6 +420,7 @@ export class OfficeStudio {
   private readonly documents = shallowReactive(new Map<string, DocumentModel>())
   private readonly sheetCrosshair = shallowRef(DEFAULT_SHEET_CROSSHAIR_STATE)
   private readonly worksheetZoom = shallowReactive(new Map<string, ReadonlyMap<string, number>>())
+  private readonly worksheetZoomToFit = shallowReactive(new Map<string, ReadonlyMap<string, boolean>>())
   private readonly worksheetZoomGuards = new Map<string, Set<() => boolean>>()
   private readonly commands = new Map<string, OfficeCommandHandler<never, unknown>>()
   private readonly asynchronousCommands = new Set<string>()
@@ -680,15 +684,26 @@ export class OfficeStudio {
   }
   getWorksheetZoomRatio(unitId: string, sheetId: string, fallback = 1): number {
     const ratio = this.worksheetZoom.get(unitId)?.get(sheetId) ?? this.getWorkbookModel(unitId)?.sheets.find(sheet => sheet.id === sheetId)?.zoom
+    if (this.getWorksheetZoomToFit(unitId, sheetId) && typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0) return ratio
     return normalizeSheetZoomRatio(ratio, fallback)
   }
-  setWorksheetZoomRatio(unitId: string, sheetId: string, ratio: number): boolean {
+  getWorksheetZoomToFit(unitId: string, sheetId: string): boolean {
+    const sheet = this.getWorkbookModel(unitId)?.sheets.find(sheet => sheet.id === sheetId)
+    if (!sheet) return false
+    const chartSheet = readChartSheet(sheet)
+    return !!chartSheet && (this.worksheetZoomToFit.get(unitId)?.get(sheetId) ?? sheet.zoomToFit ?? chartSheet.zoomToFit ?? true)
+  }
+  setWorksheetZoomRatio(unitId: string, sheetId: string, ratio: number, zoomToFit = false): boolean {
     this.assertAlive()
-    if (!Number.isFinite(ratio) || !this.getWorkbookModel(unitId)?.sheets.some(sheet => sheet.id === sheetId)) return false
+    if (!Number.isFinite(ratio) || ratio <= 0 || !this.getWorkbookModel(unitId)?.sheets.some(sheet => sheet.id === sheetId)) return false
     this.assertCanViewWorksheet(unitId, sheetId)
     const ratios = this.worksheetZoom.get(unitId)
-    const zoom = normalizeSheetZoomRatio(ratio)
+    const chartSheet = readChartSheet(this.getWorkbookModel(unitId)!.sheets.find(sheet => sheet.id === sheetId)!)
+    const fit = zoomToFit && !!chartSheet
+    const zoom = fit ? ratio : normalizeSheetZoomRatio(ratio)
     if (ratios?.get(sheetId) !== zoom) this.worksheetZoom.set(unitId, new Map(ratios).set(sheetId, zoom))
+    const fits = this.worksheetZoomToFit.get(unitId)
+    if (chartSheet && fits?.get(sheetId) !== fit) this.worksheetZoomToFit.set(unitId, new Map(fits).set(sheetId, fit))
     return true
   }
   registerWorksheetZoomGuard(unitId: string, isEditing: () => boolean): Disposable {
@@ -706,10 +721,12 @@ export class OfficeStudio {
   /** Zoom is not an edit, but a saved/exported worksheet carries its current view scale. */
   workbookWithSheetZoom(snapshot: WorkbookModel): WorkbookModel {
     const ratios = snapshot.id ? this.worksheetZoom.get(snapshot.id) : undefined
-    if (!ratios?.size) return snapshot
+    const fits = snapshot.id ? this.worksheetZoomToFit.get(snapshot.id) : undefined
+    if (!ratios?.size && !fits?.size) return snapshot
     return { ...snapshot, sheets: snapshot.sheets.map(sheet => {
-      const zoom = ratios.get(sheet.id)
-      return zoom === undefined || zoom === sheet.zoom ? sheet : { ...sheet, zoom }
+      const zoom = ratios?.get(sheet.id), zoomToFit = fits?.get(sheet.id)
+      return (zoom === undefined || zoom === sheet.zoom) && (zoomToFit === undefined || zoomToFit === sheet.zoomToFit)
+        ? sheet : { ...sheet, ...(zoom === undefined ? {} : { zoom }), ...(zoomToFit === undefined ? {} : { zoomToFit }) }
     }) }
   }
   getInstanceSheetWatermark(): SheetWatermarkModel | null | undefined { return this.instanceSheetWatermark.snapshot() }
@@ -2525,7 +2542,7 @@ export class OfficeStudio {
       this.formulaCoordinator.forgetDocument(id); this.formulaCandidateService.forgetDocument(id); this.formulaTasks.remove(id)
       this.formulaGraphs.delete(id)
       this.workbookRevisions.delete(id)
-      this.worksheetZoom.delete(id); this.worksheetZoomGuards.delete(id)
+      this.worksheetZoom.delete(id); this.worksheetZoomToFit.delete(id); this.worksheetZoomGuards.delete(id)
       this.borderFormatStates.delete(id)
       this.workbooks.delete(id)
       this.workbookOutputPermissions.remove(id)
@@ -2620,7 +2637,7 @@ export class OfficeStudio {
     this.asynchronousCommands.clear()
     this.workbenchUiOwners.clear()
     this.workbooks.clear()
-    this.worksheetZoom.clear(); this.worksheetZoomGuards.clear()
+    this.worksheetZoom.clear(); this.worksheetZoomToFit.clear(); this.worksheetZoomGuards.clear()
     this.workbookOutputPermissions.clear()
     this.workbookOutputPermissions.$dispose()
     this.configuredWorkbookOutputPermissions.clear()
@@ -3135,6 +3152,7 @@ export class OfficeStudio {
     this.stopModelSync.push(registerSheetClipboardCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetFillCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetViewOperations(this).dispose)
+    this.stopModelSync.push(registerChartSheetCommands(this).dispose)
     this.stopModelSync.push(registerSheetLifecycleCommands(this).dispose, registerSheetGridlineCommands(this).dispose, registerSheetFreezeCommands(this).dispose)
     this.stopModelSync.push(registerSheetAxisDimensionCommands(this).dispose)
     this.stopModelSync.push(registerSheetAxisVisibilityCommands(this).dispose)
@@ -3484,6 +3502,8 @@ export class OfficeStudio {
       if (!model.sheets.some((item) => item.id === sheetId)) throw new Error(`Worksheet not found: ${sheetId}`)
       if (model.charts?.some((item) => item.id === chartId)) throw new Error(`Chart already exists: ${chartId}`)
       const created = createChartDefinition(model, sheetId, chart, chartId)
+      const primary = primaryChartForSheet(model, sheetId)
+      if (primary) fitChartSheetChild(created, primary)
       model.charts ??= []
       model.charts.push(created)
     }, { initializeDefaults: true }), { asynchronous: true })
@@ -3492,8 +3512,14 @@ export class OfficeStudio {
       return this.commitChartChange(unitId, 'Update chart', chartId, model => {
         const chart = requireChart(model, chartId)
         this.assertCanEditWorksheet(unitId, chart.sheetId)
+        if (isPrimaryChartObject(model, chart) && (['position', 'size', 'drawingGeometry'] as const).some(key =>
+          Object.hasOwn(authoring.patch!, key) && JSON.stringify(authoring.patch![key]) !== JSON.stringify(chart[key]))) {
+          throw new Error('图表工作表主图的页面位置和大小固定。')
+        }
         authoring.previous = cloneModel(chart)
         Object.assign(chart, updateChartDefinition(model, chart, authoring.patch!))
+        const primary = primaryChartForSheet(model, chart.sheetId)
+        if (primary && primary.id !== chart.id) fitChartSheetChild(chart, primary)
       }, authoring)
     }, { asynchronous: true })
     const removeChartObject = (input: ChartObjectCommandInput): boolean => {

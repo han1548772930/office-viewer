@@ -4,6 +4,8 @@ import type { ChartModel, WorkbookModel } from '../../domain/model'
 import { canEditWorksheetProtection } from '../sheet-protection/range-protection'
 import { assertChartReadPermission } from './services/chart-statistics-service'
 import type { ChartEditPanelRoute } from './chart-edit-panel-route'
+import { primaryChartForSheet } from './chart-sheet-model.ts'
+export { CHART_SHEET_METADATA_KEY } from './chart-sheet-model.ts'
 
 export const CHART_OBJECT_COMMANDS = {
   edit: 'sheet.command.chart.open-focused-panel',
@@ -54,16 +56,8 @@ export interface ChartObjectPasteInput {
 export interface ChartObjectCapability { disabled: boolean; hidden?: boolean; reason?: string }
 export type ChartObjectCapabilities = Record<ChartObjectAction, ChartObjectCapability>
 
-/** Reserved, versioned chart-sheet adapter; ordinary grid sheets omit it.
- * Chart-sheet creation/import remains a separate host feature. */
-export const CHART_SHEET_METADATA_KEY = 'officeChartSheet'
 export function isPrimaryChartObject(workbook: WorkbookModel, chart: ChartModel): boolean {
-  const descriptor = workbook.sheets.find(sheet => sheet.id === chart.sheetId)?.metadata?.[CHART_SHEET_METADATA_KEY]
-  if (descriptor === undefined) return false
-  if (!descriptor || typeof descriptor !== 'object' || Array.isArray(descriptor)
-    || !('version' in descriptor) || descriptor.version !== 1 || !('primaryChartId' in descriptor)
-    || typeof descriptor.primaryChartId !== 'string' || !descriptor.primaryChartId) throw new TypeError('图表工作表主图描述无效。')
-  return descriptor.primaryChartId === chart.id
+  return primaryChartForSheet(workbook, chart.sheetId)?.id === chart.id
 }
 
 export function chartObjectCapabilities(workbook: WorkbookModel, chart: ChartModel, userId: string,
@@ -89,6 +83,7 @@ export interface ChartObjectUIHost {
   current(target: ChartObjectTarget): boolean
   currentSheet(unitId: string, sheetId: string): boolean
   openPanel(target: ChartObjectTarget, route?: ChartEditPanelRoute): boolean
+  openMove?(target: ChartObjectTarget): boolean
   exportImage(target: ChartObjectTarget): Promise<boolean>
   writeClipboard(content: { plain: string; html: string }): Promise<boolean>
 }

@@ -3,7 +3,8 @@ import { afterAll, beforeAll, test, vi } from 'vitest'
 import { Window } from 'happy-dom'
 import { createServer } from 'vite'
 import { nextTick, shallowRef } from 'vue'
-import { sheetImagePng } from './fixtures/sheet-image-fixture.js'
+import { sheetImagePng, sheetImageAt } from './fixtures/sheet-image-fixture.js'
+import { sheetClipboardObjectAxes } from '../src/features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.js'
 
 // Draft only. This suite is written for the user's later unified verification pass.
@@ -78,12 +79,15 @@ function host(t, options = {}) {
   const currentUserId = shallowRef(options.userId ?? 'local-user')
   const hidePasteOptions = shallowRef(options.hidePasteOptions ?? false), permission = shallowRef(options.permission)
   const exclusiveRange = shallowRef(false), shapeTextEditing = shallowRef(false)
+  const cellClipboardEnabled = shallowRef(options.cellClipboardEnabled ?? true), selectedImageIds = shallowRef(options.selectedImageIds ?? [])
   const calls = { applied: [], changed: [], selected: [], focused: [], notices: [], written: [], reads: 0, commands: [] }
   studio?.events.addEvent('BeforeCommandExecute', event => calls.commands.push({ id: event.id, params: copy(event.params ?? {}) }))
   const context = {
     studio: () => owner.value, workbook: () => view.value, sheetId: () => sheetId.value, range: () => selected.value,
     userId: () => currentUserId.value, region: () => 'en-US', active: () => active.value, editing: () => editing.value,
     hidePasteOptions: () => hidePasteOptions.value, exclusiveRange: () => exclusiveRange.value, shapeTextEditing: () => shapeTextEditing.value,
+    cellClipboardEnabled: () => cellClipboardEnabled.value, selectedImageIds: () => selectedImageIds.value,
+    selectImageIds: ids => { selectedImageIds.value = [...ids] }, pasteDrawingContent: options.pasteDrawingContent,
     get permission() { return permission.value },
     finishEdit: () => !editing.value,
     prepareView: next => options.prepareView ? options.prepareView(next) : next,
@@ -119,7 +123,7 @@ function host(t, options = {}) {
     return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0 }
   }
   return { ui, context, calls, owner, view, sheetId, selected, active, editing, currentUserId, hidePasteOptions, permission,
-    exclusiveRange, shapeTextEditing, original, select, current, cell, history }
+    exclusiveRange, shapeTextEditing, cellClipboardEnabled, selectedImageIds, original, select, current, cell, history }
 }
 function clipboardEvent(content = {}) {
   const data = new Map(Object.entries(content))
@@ -129,6 +133,60 @@ function clipboardEvent(content = {}) {
 }
 function keyEvent(key, extra = {}) { return { key, ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, isComposing: false,
   keyCode: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, ...extra } }
+
+test('drawing-only clipboard hosts reject text, rich HTML, cell caches, optional paste and blank-grid copy/cut without a model write', async t => {
+  for (const standalone of [false, true]) {
+    const h = host(t, { standalone }), copied = await h.ui.runClipboardCommand('sheet.command.copy')
+    h.cellClipboardEnabled.value = false; h.select(range(5, 4))
+    const before = copy(h.current()), history = h.history(), writes = h.calls.written.length
+    for (const params of [{ text: 'bad\tgrid\n1\t2' }, { html: '<table><tr><td>bad</td></tr></table>', text: 'bad' },
+      { html: '<img src="https://example.test/untrusted.png">', text: '' }, { clipboardId: copied.clipboard.id }]) {
+      const result = await h.ui.runClipboardCommand('sheet.command.paste', params)
+      assert.equal(result.accepted, false); assert.equal(result.changed, false)
+    }
+    for (const command of ['sheet.command.copy', 'sheet.command.copy-formulas', 'sheet.command.cut']) assert.equal((await h.ui.runClipboardCommand(command)).accepted, false)
+    assert.equal((await h.ui.runClipboardCommand('sheet.command.optional-paste', { mode: 'values' })).accepted, false)
+    const copyEvent = clipboardEvent(); h.ui.handleCopy(copyEvent, true)
+    assert.equal(copyEvent.defaultPrevented, true); assert.equal(copyEvent.data.size, 0)
+    const pasteEvent = clipboardEvent({ 'text/plain': 'bad native paste', 'text/html': '<p>bad</p>' })
+    h.ui.handlePaste(pasteEvent); await nextTick(); await Promise.resolve()
+    assert.equal(pasteEvent.defaultPrevented, true)
+    snapshotEqual(h.current(), before); assert.deepEqual(h.history(), history); assert.equal(h.calls.written.length, writes)
+    assert.equal(h.ui.copyRange.value, undefined); assert.equal(h.ui.pasteOptions.value, undefined)
+    assert.equal(h.ui.capabilities.value.copy.disabled, true); assert.equal(h.ui.capabilities.value.paste.values.disabled, true)
+  }
+})
+
+test('drawing clipboard dispatch waits for the real host result and never interprets the object token as cell text', async t => {
+  for (const accepted of [false, true]) {
+    const task = deferred(), seen = []
+    const h = host(t, { cellClipboardEnabled: false, pasteDrawingContent: async content => { seen.push(copy(content)); return task.promise } })
+    const before = copy(h.current()), history = h.history(), content = { text: 'chart\n[office-chart:copy-token]', html: '<div data-office-chart-clipboard="copy-token">chart</div>' }
+    let settled = false
+    const pending = h.ui.runClipboardCommand('sheet.command.paste', content).then(result => { settled = true; return result })
+    await Promise.resolve(); assert.equal(settled, false); snapshotEqual(h.current(), before)
+    task.resolve(accepted); const result = await pending
+    assert.equal(result.accepted, accepted); assert.equal(result.changed, accepted); assert.deepEqual(seen, [content])
+    snapshotEqual(h.current(), before); assert.deepEqual(h.history(), history)
+  }
+})
+
+test('drawing-only targets retain genuine focused-image clipboard paste and its one object history without writing hidden cells', async t => {
+  for (const standalone of [false, true]) {
+    const original = model(), source = original.sheets[0]
+    source.images = [sheetImageAt('source-image', sheetClipboardObjectAxes(original, source))]
+    const h = host(t, { standalone, model: original, selectedImageIds: ['source-image'] })
+    const copied = await h.ui.runClipboardCommand('sheet.command.copy')
+    assert.equal(copied.accepted, true); assert.equal(copied.imageClipboard.entries.length, 1)
+    h.select(range(3, 2), original.sheets[1].id); h.selectedImageIds.value = []; h.cellClipboardEnabled.value = false
+    const cells = h.current().sheets.map(sheet => copy(sheet.cells)), history = h.history()
+    const result = await h.ui.runClipboardCommand('sheet.command.paste', { clipboardId: copied.imageClipboard.id })
+    assert.equal(result.accepted, true); assert.equal(result.changed, true)
+    assert.equal(h.current().sheets[1].images.length, 1)
+    assert.deepEqual(h.current().sheets.map(sheet => copy(sheet.cells)), cells)
+    assert.equal(h.history().undo, history.undo + (standalone ? 0 : 1))
+  }
+})
 
 test('fixed range generateHTML projects rich content without changing clipboard, selection, history or firing copy events', t => {
   const h = host(t), studio = h.owner.value, api = sdk.FOffice.newAPI(studio)

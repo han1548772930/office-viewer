@@ -29,8 +29,8 @@ import { COMMIT_SHEET_CELL_INPUT_COMMAND, sheetCellInputConflictMessage, type Sh
   type SheetCellInputCommandResult } from '../features/sheet-workbench/sheet-cell-input-command.ts'
 import { planSheetCellInputTransaction, resolveSheetCellInputNavigationSelection } from '../features/sheet-workbench/sheet-cell-input-transaction.ts'
 import { scanFormulaReferenceAreas } from '../features/formula/formula-reference-areas.ts'
-import { sheetFormulaPickedAddress, sheetFormulaReferenceGuides, sheetFormulaReferenceSlot,
-  type SheetFormulaReferenceCanvasState } from '../features/sheet-workbench/sheet-formula-reference-pick.ts'
+import { sheetFormulaPickedAddress, sheetFormulaReferenceGuides, sheetFormulaReferenceSlot, sheetFunctionPickedReference, sheetFunctionReferenceSlot,
+  type SheetFormulaReferenceCanvasState, type SheetFunctionReferenceRequest, type SheetFunctionReferenceResult } from '../features/sheet-workbench/sheet-formula-reference-pick.ts'
 import { workbookCommandGuard } from '../api/workbook-command-guards.ts'
 import type { ExcelCellView, ExcelWorkbookView as DomainExcelWorkbookView } from '../services/excelViewAdapter'
 import { applyExcelWorkbookView, parseCellKey, sheetViewCellAt, toExcelCellView, toExcelWorkbookView } from '../services/excelViewAdapter'
@@ -45,7 +45,7 @@ import { prepareChartReadPermissionGuard, ChartStatisticsService } from '../feat
 import { useSheetChartPanels } from '../features/charts/views/use-sheet-chart-panels'
 import SpreadsheetCanvas from './spreadsheet/SpreadsheetCanvas.vue'
 import ChartOverlay from './ChartOverlay.vue'
-import { CHART_OBJECT_COMMANDS, type ChartObjectTarget } from '../features/charts/chart-object-commands'
+import { CHART_OBJECT_COMMANDS, chartObjectCapabilities, type ChartObjectTarget } from '../features/charts/chart-object-commands'
 import type { ChartObjectChange } from '../features/charts/views/use-chart-object-actions'
 import type { ChartEditPanelRoute } from '../features/charts/chart-edit-panel-route'
 import { chartPositionForRange, chartSourceFromGridRange, type ChartLayoutChange, type ExcelWorkbookChartView } from './chart-overlay-model'
@@ -171,6 +171,8 @@ import { workbookTaskLifecycle } from '../platform/commands/workbook-task-lifecy
 import { formatValidationRange } from '../features/sheet-validation/validation-panel-state.ts'
 import { resolveSheetClipboardCommand } from '../features/sheet-workbench/sheet-clipboard.ts'
 import { useSheetClipboard } from './spreadsheet/use-sheet-clipboard.ts'
+import { chartObjectClipboardIdFromContent } from '../features/charts/chart-object-clipboard.ts'
+import { chartObjectClipboardStore } from '../features/charts/chart-object-clipboard-store.ts'
 import type { SheetClipboardCapabilitiesInput, SheetClipboardPermissionEvaluator } from '../features/sheet-workbench/sheet-clipboard-capabilities.ts'
 import { SHEET_FILL_COMMAND_IDS } from '../features/sheet-workbench/sheet-auto-fill.ts'
 import { useSheetAutoFill } from './spreadsheet/use-sheet-auto-fill.ts'
@@ -390,9 +392,11 @@ const cellEditorComposing = ref(false), formulaEditorComposing = ref(false)
 const editComposing = computed(() => cellEditorComposing.value || formulaEditorComposing.value)
 watch(() => props.studio, () => { cancelEdit() }, { flush: 'sync' })
 const selecting = ref(false)
+let cellSelectionBase: GridRange[] | undefined
 const formulaInput = ref<InstanceType<typeof SheetFormulaBar> | null>(null)
 const spreadsheetCanvas = ref<InstanceType<typeof SpreadsheetCanvas> | null>(null)
 const sheetViewportOrigin = ref({ x: 0, y: 0 })
+const sheetViewportHeaderSize = ref<{ width: number; height: number }>()
 const printPending = ref(false)
 const workbookSnapshotPending = ref(false)
 const shapeUiOpen = ref(false)
@@ -471,6 +475,10 @@ const functionCategory = ref<string | null>(null)
 const functionName = ref('SUM')
 const functionArguments = ref('')
 const functionError = ref('')
+const functionPanelTarget = shallowRef<{ studio?: OfficeStudio; unitId?: string; sheetId: string; key: string; revision: number; userId: string }>()
+const functionReferenceRequest = shallowRef<SheetFunctionReferenceRequest>()
+const functionReferenceResult = shallowRef<SheetFunctionReferenceResult>()
+let functionReferenceSequence = 0
 const validationPanelOpen = ref(false)
 const validationPanelComposing = ref(false)
 const validationPanelRange = ref('A1')
@@ -531,6 +539,26 @@ const chartWorkbook = computed(() => workbook.value as ExcelWorkbookChartView)
 const sheetCharts = computed(() => (workbook.value.charts ?? []).filter(chart => chart.sheetId === activeSheetId.value))
 const focusedChart = computed(() => sheetCharts.value.find(chart => chart.id === focusedChartId.value) ?? null)
 const activeSheet = computed(() => availableSheets.value.find((sheet) => sheet.id === activeSheetId.value && sheet.visible !== false) ?? availableSheets.value.find(sheet => sheet.visible !== false))
+const selectionMergeGeometry = computed(() => activeSheet.value ? new SpreadsheetGeometry(activeSheet.value) : undefined)
+const activeChartPage = computed(() => activeSheet.value?.chartSheet
+  ? sheetCharts.value.find(chart => chart.id === activeSheet.value!.chartSheet!.primaryChartId) : undefined)
+const editOwnerSheet = computed(() => editSession.value && workbook.value.sheets.find(sheet => sheet.id === editSession.value!.sheetId))
+function formulaEditOwnerCurrent(): boolean {
+  const session = editSession.value, sheet = editOwnerSheet.value, studio = props.studio
+  const position = session && parseCellKey(session.key)
+  return !!session && !!sheet && !!position && studio === editSessionStudio && workbook.value.id === session.documentId
+    && editingKey.value === session.key && workbenchActive.value && editValue.value.startsWith('=')
+    && canViewWorksheetProtection(sheet, userId.value) && canEditWorksheetProtection(sheet, userId.value)
+    && canViewProtectedRanges(sheet, [{ startRow: position.row, endRow: position.row, startCol: position.col, endCol: position.col }], userId.value)
+    && canEditProtectedRanges(sheet, [{ startRow: position.row, endRow: position.row, startCol: position.col, endCol: position.col }], userId.value)
+    && (!studio || !session.documentId || studio.activeWorkbookId === session.documentId && studio.editor.state.activeKind === 'workbook')
+}
+function keepFormulaEditOnSheet(sheetId: string): boolean {
+  const sheet = availableSheets.value.find(candidate => candidate.id === sheetId && candidate.visible !== false)
+  const unitId = workbook.value.id
+  const domainSheet = unitId ? props.studio?.getWorkbookModel(unitId)?.sheets.find(candidate => candidate.id === sheetId) : undefined
+  return !!sheet && formulaEditOwnerCurrent() && !sheet.chartSheet && !readOfficeEmbeddedSheetTab(domainSheet?.metadata)
+}
 const zoom = computed(() => {
   const studio = props.studio, unitId = workbook.value.id, sheet = activeSheet.value
   if (!studio || studio.isDisposed || !unitId || !sheet || !studio.getWorkbookModel(unitId)) return standaloneZoom.value
@@ -550,31 +578,59 @@ function setActiveSheetZoom(percent: number, fromToolbar = false): boolean {
   }
   const ratio = normalizeSheetZoomRatio(percent / 100)
   sheet.zoom = ratio
+  sheet.zoomToFit = false
   standaloneZoom.value = sheetZoomPercent(ratio)
   return true
 }
+function applyChartPageFit({ zoomRatio }: { zoomRatio: number }): void {
+  const sheet = activeSheet.value, studio = props.studio, unitId = workbook.value.id
+  if (!activeChartPage.value || !sheet || !workbenchActive.value || editingKey.value || !Number.isFinite(zoomRatio) || zoomRatio <= 0) return
+  if (studio && unitId && studio.getWorkbookModel(unitId)) studio.setWorksheetZoomRatio(unitId, sheet.id, zoomRatio, true)
+  else { sheet.zoom = zoomRatio; sheet.zoomToFit = true; standaloneZoom.value = sheetZoomPercent(zoomRatio) }
+}
 const formulaReferencePick = computed(() => {
+  const request = functionReferenceRequest.value, target = functionPanelTarget.value, displayed = activeSheet.value
+  if (request && target && displayed && !displayed.chartSheet && functionPanelCurrent() && !request.composing) {
+    const slot = sheetFunctionReferenceSlot(request)
+    if (!slot) return undefined
+    const author = workbook.value.sheets.find(sheet => sheet.id === target.sheetId)
+    const guides = sheetFormulaReferenceGuides(scanFormulaReferenceAreas(`=${request.text}`), displayed, author?.name)
+      .filter(({ range }) => canViewProtectedRanges(displayed, [{ startRow: range.startRow, endRow: range.endRow,
+        startCol: range.startColumn, endCol: range.endColumn }], userId.value))
+    const canvas: SheetFormulaReferenceCanvasState = { owner: JSON.stringify(['function', request, displayed.id]), guides,
+      replacing: slot.previous ? slot.start + 1 : -1 }
+    return { kind: 'function' as const, canvas, functionRequest: request }
+  }
   const session = editSession.value, sheet = activeSheet.value, formula = editValue.value, selection = editTextSelection.value
-  if (!session || !sheet || session.sheetId !== sheet.id || !formula.startsWith('=') || editComposing.value || !workbenchActive.value) return undefined
+  if (!session || !sheet || !formulaEditOwnerCurrent() || editComposing.value) return undefined
   const refs = scanFormulaReferenceAreas(formula), slot = sheetFormulaReferenceSlot(formula, selection, refs)
   if (!slot) return undefined
   const revision = editRecorder?.revision
-  const owner = JSON.stringify([session.sessionId, revision, selection.host, selection.start, selection.end])
-  const guides = sheetFormulaReferenceGuides(refs, sheet).filter(({ range }) => canViewProtectedRanges(sheet, [{
+  const owner = JSON.stringify([session.sessionId, sheet.id, revision, selection.host, selection.start, selection.end])
+  const guides = sheetFormulaReferenceGuides(refs, sheet, editOwnerSheet.value?.name).filter(({ range }) => canViewProtectedRanges(sheet, [{
     startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn,
   }], userId.value))
   const canvas: SheetFormulaReferenceCanvasState = { owner, guides, replacing: slot.previous ? slot.start : -1 }
-  return { canvas, session, revision, formula, slot, host: selection.host }
+  return { kind: 'cell' as const, canvas, session, revision, formula, slot, host: selection.host }
 })
 function pickFormulaReference(owner: string, range: GridRange): void {
   const pick = formulaReferencePick.value, recorder = editRecorder, sheet = activeSheet.value, studio = props.studio
+  if (pick?.kind === 'function') {
+    const request = pick.functionRequest, target = functionPanelTarget.value
+    if (!request || !target || !sheet || !functionPanelCurrent() || pick.canvas.owner !== owner
+      || !canViewProtectedRanges(sheet, [{ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }], userId.value)) return
+    const result = sheetFunctionPickedReference(request, range, sheet.id === target.sheetId ? undefined : sheet.name)
+    if (result) functionReferenceResult.value = { ...result, sequence: ++functionReferenceSequence }
+    return
+  }
   if (!pick || pick.canvas.owner !== owner || !sheet || !recorder || recorder.revision !== pick.revision || recorder.value !== pick.formula
     || studio !== editSessionStudio || studio && (studio.activeWorkbookId !== pick.session.documentId || studio.editor.state.activeKind !== 'workbook')
     || !canViewProtectedRanges(sheet, [{ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }], userId.value)) return
   const { session, slot, formula, host } = pick
   const event = { sessionId: session.sessionId!, hostId: `reference-${host}-${session.sessionId}`, host, value: formula, start: slot.start, end: slot.end }
   if (!recorder.handle({ ...event, phase: 'bind' })) return
-  handleCellNativeInput({ ...event, phase: 'replace', text: sheetFormulaPickedAddress(range, slot.previous), inputType: 'insertReplacementText' })
+  handleCellNativeInput({ ...event, phase: 'replace', text: sheetFormulaPickedAddress(range, slot.previous,
+    sheet.id === session.sheetId ? undefined : sheet.name), inputType: 'insertReplacementText' })
   restoreCellInputFocus(session)
 }
 const embeddedTab = computed(() => {
@@ -618,7 +674,9 @@ const { chartModalOpen, chartEditorOpen, pivotChartPanelOpen, chartInsertBusy, c
 })
 const activeDate1904 = computed(() => resolveSheetDate1904(activeSheet.value, workbook.value))
 const activeRenderSheet = computed(() => activeSheet.value
-  ? { ...activeSheet.value, date1904: activeDate1904.value } : undefined)
+  ? { ...activeSheet.value, date1904: activeDate1904.value,
+    ...(props.studio && workbook.value.id && props.studio.getWorkbookModel(workbook.value.id)
+      ? { zoomToFit: props.studio.getWorksheetZoomToFit(workbook.value.id, activeSheet.value.id) } : {}) } : undefined)
 const sparklineSourceEpoch = ref(0)
 const readSparklineSourceHost = createSparklineSamplesHostReader()
 watch(() => props.studio, (studio, _previous, onCleanup) => {
@@ -639,7 +697,8 @@ const sparklineSourceHost = computed(() => {
     && sparklineSourceEpoch.value === epoch && findWorkbookRevision.value === viewRevision
     && (studio !== undefined || standaloneInputGeneration === revision) })
 })
-const sheetViewportHeaders = computed(() => sheetOutlineHeaderExtents(activeRenderSheet.value?.outline))
+const sheetViewportHeaders = computed(() => activeChartPage.value && sheetViewportHeaderSize.value
+  ? sheetViewportHeaderSize.value : sheetOutlineHeaderExtents(activeRenderSheet.value?.outline))
 const slicerCanvasData = useSlicerCanvasData({ studio: () => props.studio, standalone: () => standalonePivotHost.value,
   unitId: () => workbook.value.id ?? detachedFormulaDocumentId,
   sheetId: () => activeSheetId.value, sheet: () => activeRenderSheet.value, view: () => workbook.value,
@@ -664,6 +723,7 @@ const numberFormatSelectionKey = computed(() => JSON.stringify([workbook.value.i
 const sheetSidebarOpen = computed(() => Boolean(activeSheet.value && (customNumberFormatOpen.value
   || validationPanelOpen.value && props.studio && workbook.value.id)))
 const selectedAddress = computed(() => {
+  if (editingKey.value) return editingKey.value
   const range = selectedRanges.value[0]
   return selectedRanges.value.length === 1 && range && (range.startRow !== range.endRow || range.startColumn !== range.endColumn) ? rangeNotation(range) : selectedKey.value
 })
@@ -1172,9 +1232,9 @@ const standalonePivotContext: PivotTablePanelStandaloneContext = {
   },
 }
 standalonePivotHost.value = standalonePivotContext
-const { capabilities: clipboardCapabilities, copyRange: clipboardCopyRange, pasteOptions: clipboardPasteOptions,
+const { capabilities: cellClipboardCapabilities, copyRange: clipboardCopyRange, pasteOptions: clipboardPasteOptions,
   pasteOptionsCapabilities: clipboardPasteOptionsCapabilities, runClipboardCommand,
-  handleCopy: handleSheetCopy, handlePaste: handleSheetPaste, handleClipboardKeydown } = useSheetClipboard({
+  handleCopy: handleCellClipboardCopy, handlePaste: handleSheetPaste, handleClipboardKeydown } = useSheetClipboard({
   rangeTask: sheetRangeTask,
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
   range: () => {
@@ -1190,6 +1250,15 @@ const { capabilities: clipboardCapabilities, copyRange: clipboardCopyRange, past
   hidePasteOptions: () => props.hidePasteOptions,
   exclusiveRange: () => props.clipboardContext?.exclusiveRange ?? false,
   shapeTextEditing: () => Boolean(props.clipboardContext?.shapeTextEditing || shapeUi.textOpen.value || shapeUi.smartArtOpen.value || spreadsheetCanvas.value?.isShapeTextEditing()),
+  cellClipboardEnabled: () => !activeSheet.value?.chartSheet,
+  pasteDrawingContent: async content => {
+    const studio = props.studio
+    if (!studio || !chartOverlay.value) return undefined
+    const clipboard = chartObjectClipboardStore(studio.pinia).clipboard
+    const token = content ? chartObjectClipboardIdFromContent(content) : undefined
+    if (!clipboard || (content ? token !== clipboard.id : !activeSheet.value?.chartSheet || !!studio.sheetClipboard.imageClipboard)) return undefined
+    return chartOverlay.value.pasteDrawingClipboard(content)
+  },
   permission: request => contextReadOnly.value && request.point !== 'copy' && request.point !== 'view'
     ? { allowed: false, reason: '此嵌入视图为只读。' } : props.clipboardPermission?.(request) ?? true,
   active: () => workbenchActive.value && !printPending.value, editing: () => Boolean(editingKey.value), finishEdit,
@@ -1210,6 +1279,24 @@ const { capabilities: clipboardCapabilities, copyRange: clipboardCopyRange, past
   focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
   notify: value => emit('notify', value),
 })
+const clipboardCapabilities = computed(() => {
+  const base = cellClipboardCapabilities.value, primary = activeChartPage.value, studio = props.studio
+  if (!primary || !studio) return base
+  const model = workbook.value.id && studio.getWorkbookModel(workbook.value.id)
+  const object = model && chartObjectCapabilities(model, focusedChart.value ?? primary, userId.value)
+  const copy = object && !contextReadOnly.value ? { ...object.copy, hidden: false } : base.copy
+  const cached = chartObjectClipboardStore(studio.pinia).clipboard
+  const paste = cached && !contextReadOnly.value && canEditWorksheetProtection(activeSheet.value!, userId.value)
+    ? { hidden: false, disabled: false } : base.paste.all
+  return { ...base, copy: selectedImageIds.value.length ? base.copy : copy, paste: { ...base.paste, all: paste }, ribbonPaste: paste }
+})
+function handleSheetCopy(event: ClipboardEvent, cut = false): void {
+  if (event.defaultPrevented || event.target instanceof Element && event.target.closest('input, textarea, [contenteditable="true"]')) return
+  if (activeSheet.value?.chartSheet && !selectedImageIds.value.length && chartOverlay.value?.routeClipboardCommand(cut ? 'cut' : 'copy')) {
+    event.preventDefault(); event.stopPropagation(); return
+  }
+  handleCellClipboardCopy(event, cut)
+}
 const { fillOptions: sheetFillOptions, fillSelection, refill: refillSelection, runFillCommand, handleFillKeydown } = useSheetAutoFill({
   rangeTask: sheetRangeTask,
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
@@ -1283,10 +1370,10 @@ watch(() => props.studio, (studio, _previous, onCleanup) => {
   onCleanup(() => { listener.dispose(); disposed.dispose() })
 }, { immediate: true, flush: 'sync' })
 const officeFonts = inject(OfficeFontListKey, undefined)
-const canFormatSelection = computed(() => !!activeSheet.value && !!selectedRanges.value.length
+const canFormatSelection = computed(() => !!activeSheet.value && !activeSheet.value.chartSheet && !!selectedRanges.value.length
   && canEditWorksheetProtection(activeSheet.value, userId.value) && canEditProtectedRanges(activeSheet.value, selectedModelRanges(), userId.value))
 const canInsertFormula = computed(() => workbenchActive.value && canFormatSelection.value
-  && !editComposing.value && selectedDrawingRefs.value.length === 0)
+  && !activeSheet.value?.chartSheet && !editComposing.value && selectedDrawingRefs.value.length === 0)
 const canQuickFormatSelection = computed(() => workbenchActive.value && canFormatSelection.value
   && !editingKey.value && !editComposing.value && !selectedDrawingRefs.value.length)
 const workbookProtectionPermissions = computed(() => {
@@ -1846,7 +1933,8 @@ function applyExternalWorkbook(value: ExcelWorkbook, fingerprint?: string) {
   selectionAnchor.value = next.anchor
   activeSelectionIndex.value = next.activeRangeIndex ?? -1
   standaloneZoom.value = session?.zoom ?? (activeSheet.value?.zoom === undefined ? undefined : activeSheet.value.zoom * 100) ?? displayPreference?.value.zoom ?? next.zoom
-  if (nextSheetId !== previousSheetId || (editingKey.value && !parseSheetAddress(editingKey.value, sheet ?? { rowCount: 0, columnCount: 0 }))) cancelEdit()
+  if ((nextSheetId !== previousSheetId && !keepFormulaEditOnSheet(nextSheetId))
+    || (editingKey.value && !parseSheetAddress(editingKey.value, editOwnerSheet.value ?? sheet ?? { rowCount: 0, columnCount: 0 }))) cancelEdit()
 }
 
 function applyStudioWorkbookViewState(model: WorkbookModel): void {
@@ -2398,7 +2486,7 @@ function setCellValue(key: string, value: string, region: string = officeRegion.
   navigation?: 'tab' | 'shift-tab', commandInput?: SheetCellInputCommandInput,
   retry?: (input: SheetCellInputCommandInput) => void): SheetCellInputCommandResult | undefined {
   const sheet = activeSheet.value
-  if (!sheet) return undefined
+  if (!sheet || sheet.chartSheet) return undefined
   const unitId = workbook.value.id, [column, row] = splitKey(key)
   const input: SheetCellInputCommandInput = commandInput ?? { unitId: unitId ?? 'standalone-input', sheetId: sheet.id,
     row: row - 1, column, input: value, region, date1904, currentYear, ...(session ? { session } : {}), ...(editTrace ? { editTrace } : {}),
@@ -2536,19 +2624,23 @@ function selectCell(key: string, extend = false, keepHidden = false) {
   if (visibleRow === undefined || column === undefined) return
   const row = visibleRow + 1
   key = `${columnName(column)}${row}`
+  let range: GridRange
   if (extend) {
     const [anchorColumn, anchorRow] = splitKey(selectionAnchor.value)
-    selectedRanges.value = [{ startRow: Math.min(anchorRow, row) - 1, endRow: Math.max(anchorRow, row) - 1, startColumn: Math.min(anchorColumn, column), endColumn: Math.max(anchorColumn, column) }]
+    range = { startRow: Math.min(anchorRow, row) - 1, endRow: Math.max(anchorRow, row) - 1, startColumn: Math.min(anchorColumn, column), endColumn: Math.max(anchorColumn, column) }
   } else {
+    cellSelectionBase = undefined
     selectionAnchor.value = key
-    selectedRanges.value = [{ startRow: row - 1, endRow: row - 1, startColumn: column, endColumn: column }]
+    range = { startRow: row - 1, endRow: row - 1, startColumn: column, endColumn: column }
   }
+  range = selectionMergeGeometry.value?.expandMergedRange(range) ?? range
+  selectedRanges.value = extend && cellSelectionBase ? addRange(cellSelectionBase, range) : [range]
   selectedKey.value = key
   syncApiSelection()
 }
 
 function beginEdit(key = selectedKey.value, initialValue?: string, target: 'cell' | 'formula' = 'cell', focusEditor = true) {
-  if (contextReadOnly.value || imageUiOpen.value || watermarkUi.pending.value || printPending.value || shapeUiOpen.value) return
+  if (contextReadOnly.value || activeSheet.value?.chartSheet || imageUiOpen.value || watermarkUi.pending.value || printPending.value || shapeUiOpen.value) return
   drawingSelection.set([])
   const sheet = activeSheet.value
   const unitId = workbook.value.id
@@ -2605,7 +2697,8 @@ function beginFormulaEdit() {
 function handleCellNativeInput(event: SheetCellNativeInputEvent): void {
   const session = editSession.value, recorder = editRecorder
   if (!session || !recorder || event.sessionId !== session.sessionId || props.studio !== editSessionStudio
-    || editingKey.value !== session.key || workbook.value.id !== session.documentId || activeSheetId.value !== session.sheetId
+    || editingKey.value !== session.key || workbook.value.id !== session.documentId
+    || activeSheetId.value !== session.sheetId && (event.host === 'cell' || !formulaEditOwnerCurrent())
     || !workbenchActive.value || props.studio && session.documentId && (props.studio.activeWorkbookId !== session.documentId
       || props.studio.editor.state.activeKind !== 'workbook')) return
   const revision = recorder.revision
@@ -2630,7 +2723,7 @@ function finishFormulaEdit(navigation?: { key: 'Enter' | 'Tab'; shift: boolean }
     && props.studio.editor.state.activeKind === 'workbook')) spreadsheetCanvas.value?.focus()
 }
 
-function cancelFormulaEdit() { cancelEdit(); spreadsheetCanvas.value?.focus() }
+function cancelFormulaEdit() { cancelEdit(true); spreadsheetCanvas.value?.focus() }
 
 function navigateToAddress(input: string) {
   const sheet = activeSheet.value
@@ -2662,6 +2755,11 @@ function finishEdit(navigation?: 'tab' | 'shift-tab', commandInput?: SheetCellIn
   if (!editingKey.value) return true
   if (tableInputConfirmation.pending.value && !commandInput) return false
   if (editComposing.value) return false
+  if (editSession.value && activeSheetId.value !== editSession.value.sheetId) {
+    if (!formulaEditOwnerCurrent()) return false
+    switchDisplayedSheet(editSession.value.sheetId)
+    if (activeSheetId.value !== editSession.value?.sheetId) return false
+  }
   const session = editSession.value
   const sheet = activeSheet.value
   const conflict = session && sheet ? getSheetCellEditConflict(session, { documentId: workbook.value.id, sheetId: sheet.id,
@@ -2702,7 +2800,8 @@ function prepareCanvasFillGesture(): SheetFillCommitContext | undefined {
   return { sheetId, workbookRevision: studio && unitId ? studio.getWorkbookRevision(unitId) : undefined }
 }
 
-function cancelEdit() {
+function cancelEdit(restoreOwner = false) {
+  const owner = restoreOwner && formulaEditOwnerCurrent() ? editSession.value?.sheetId : undefined
   editingKey.value = null
   editSession.value = null
   editRecorder = undefined
@@ -2712,6 +2811,7 @@ function cancelEdit() {
   editSessionStudio = undefined
   cellEditorComposing.value = false
   formulaEditorComposing.value = false
+  if (owner && activeSheetId.value !== owner) switchDisplayedSheet(owner)
 }
 
 function moveSelection(rowOffset: number, columnOffset: number, extend = false) {
@@ -2793,6 +2893,14 @@ function handleGridKeydown(event: KeyboardEvent) {
     switchNextSheet()
     return
   }
+  if (activeSheet.value?.chartSheet) {
+    if (!selectedImageIds.value.length && (event.ctrlKey || event.metaKey) && ['c', 'x'].includes(event.key.toLowerCase())
+      && chartOverlay.value?.routeClipboardCommand(event.key.toLowerCase() === 'x' ? 'cut' : 'copy')) {
+      event.preventDefault(); event.stopPropagation()
+    } else if (!event.ctrlKey && !event.metaKey && !event.altKey && ['Enter', 'F2'].includes(event.key)
+      && chartOverlay.value?.routeClipboardCommand('edit')) { event.preventDefault(); event.stopPropagation() }
+    return
+  }
   if (handleInlineFormatHistoryKey(event)) return
   const fontCommand = sheetFontFormatCommandForShortcut(event)
   if (fontCommand) {
@@ -2809,7 +2917,7 @@ function handleGridKeydown(event: KeyboardEvent) {
       event.preventDefault()
       spreadsheetCanvas.value?.insertEditorText('\n')
     } else if (action === 'cancel') {
-      event.preventDefault(); cancelEdit(); spreadsheetCanvas.value?.focus()
+      event.preventDefault(); cancelEdit(true); spreadsheetCanvas.value?.focus()
     } else if (action !== 'native') {
       event.preventDefault()
       let handled = false
@@ -2887,7 +2995,9 @@ function redo() {
 
 function keepCellEditFocus(target: Element | null): boolean {
   const session = editSession.value
-  if (!target || !session || !workbenchActive.value || workbook.value.id !== session.documentId || activeSheetId.value !== session.sheetId) return false
+  if (!target || !session || !workbenchActive.value || workbook.value.id !== session.documentId) return false
+  if (target.closest('.sheet-tabs [data-sheet-id]') && formulaEditOwnerCurrent()
+    && !editComposing.value && sheetFormulaReferenceSlot(editValue.value, editTextSelection.value)) return true
   if (target.closest('[data-ribbon-editor-owner]')?.getAttribute('data-ribbon-editor-owner') === ribbonEditorOwner) return true
   const popup = target.closest('.ant-select-dropdown, .ant-popover, .ant-dropdown, .ant-color-picker, .ant-picker-dropdown')
   return [...(popup?.querySelectorAll('[data-ribbon-editor-owner]') ?? [])]
@@ -2899,12 +3009,13 @@ function restoreCellInputFocus(session: SheetCellEditSession, selection = { ...e
   // Popup controls restore their trigger after closing; restore the input after that flush.
   void nextTick(() => nextTick(() => {
     if (editSession.value !== session || props.studio !== studio || !workbenchActive.value || editComposing.value
-      || editingKey.value !== session.key || workbook.value.id !== session.documentId || activeSheetId.value !== session.sheetId
+      || editingKey.value !== session.key || workbook.value.id !== session.documentId
+      || activeSheetId.value !== session.sheetId && !formulaEditOwnerCurrent()
       || studio && session.documentId && (studio.activeWorkbookId !== session.documentId || studio.editor.state.activeKind !== 'workbook')) return
     const focused = document.activeElement
     if (focused instanceof Element && focused !== document.body && !keepCellEditFocus(focused)
       && !focused.closest('.canvas-cell-input, .formula-toolbar')) return
-    if (selection.host === 'formula') formulaInput.value?.focus(selection)
+    if (selection.host === 'formula' || activeSheetId.value !== session.sheetId) formulaInput.value?.focus(selection)
     else spreadsheetCanvas.value?.focusEditor(selection)
   }))
 }
@@ -3267,7 +3378,16 @@ function activateSheet(id: string) {
     return
   }
   if (id === activeSheetId.value) return
-  if (!finishEdit()) return
+  const retainEdit = keepFormulaEditOnSheet(id) && !editComposing.value && !!sheetFormulaReferenceSlot(editValue.value, editTextSelection.value)
+  if (editComposing.value || !retainEdit && !finishEdit()) return
+  if (retainEdit) editTextSelection.value = { ...editTextSelection.value, host: 'formula' }
+  switchDisplayedSheet(id)
+  if (retainEdit && editSession.value) restoreCellInputFocus(editSession.value)
+}
+
+function switchDisplayedSheet(id: string) {
+  const sheet = availableSheets.value.find(candidate => candidate.id === id && candidate.visible !== false)
+  if (!sheet || !canViewWorksheetProtection(sheet, userId.value) || id === activeSheetId.value) return
   saveViewSession()
   activeSheetId.value = id
   workbook.value.activeSheetId = id
@@ -3493,13 +3613,29 @@ function startCellSelection(key: string, event: MouseEvent) {
   if (event.button === 2 && containsCell(selectedRanges.value, row - 1, column)) return
   focusedChartId.value = null
   selectedSlicerId.value = ''
+  cellSelectionBase = undefined
   selecting.value = event.button === 0
   if (event.ctrlKey || event.metaKey) {
+    const previousKey = selectedKey.value
     selectionAnchor.value = key
     selectedKey.value = key
-    const point = { startRow: row - 1, endRow: row - 1, startColumn: column, endColumn: column }
-    selectedRanges.value = containsCell(selectedRanges.value, row - 1, column) ? selectedRanges.value.flatMap(range => subtractRange(range, point)) : addRange(selectedRanges.value, point)
+    const point = selectionMergeGeometry.value?.expandMergedRange({ startRow: row - 1, endRow: row - 1, startColumn: column, endColumn: column })
+      ?? { startRow: row - 1, endRow: row - 1, startColumn: column, endColumn: column }
+    const remove = containsCell(selectedRanges.value, row - 1, column)
+    if (!remove) cellSelectionBase = selectedRanges.value.map(range => ({ ...range }))
+    selectedRanges.value = remove ? selectedRanges.value.flatMap(range => subtractRange(range, point)) : addRange(selectedRanges.value, point)
     if (!selectedRanges.value.length) selectedRanges.value = [point]
+    else if (remove) {
+      // A removed merge must not be reintroduced by a tiny pointer move after Ctrl+click.
+      selecting.value = false
+      const [previousColumn, previousRow] = splitKey(previousKey)
+      if (containsCell(selectedRanges.value, previousRow - 1, previousColumn)) selectedKey.value = previousKey
+      else {
+        const last = selectedRanges.value.at(-1)!, sheet = activeSheet.value
+        const visibleRow = sheet && findVisibleSheetRow(sheet, last.startRow, 1), visibleColumn = sheet && findVisibleSheetColumn(sheet, last.startColumn, 1)
+        selectedKey.value = `${columnName(visibleColumn !== undefined && visibleColumn <= last.endColumn ? visibleColumn : last.startColumn)}${(visibleRow !== undefined && visibleRow <= last.endRow ? visibleRow : last.startRow) + 1}`
+      }
+    }
   } else selectCell(key, event.shiftKey)
   syncApiSelection()
 }
@@ -3560,9 +3696,11 @@ function extendCellSelection(key: string) {
 
 function stopSelecting() {
   selecting.value = false
+  cellSelectionBase = undefined
 }
 function finishCanvasSelection(event: { canceled: boolean; ranges: GridRange[]; key: string }): void {
   selecting.value = false
+  cellSelectionBase = undefined
   finishFormatPainterSelection(event)
 }
 
@@ -3915,14 +4053,47 @@ function openFunctionPanel(category?: string): void {
   }
   functionArguments.value = ''
   functionError.value = ''
+  functionPanelTarget.value = { studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, key: selectedKey.value,
+    revision: props.studio && workbook.value.id ? props.studio.getWorkbookRevision(workbook.value.id) : standaloneInputGeneration, userId: userId.value }
+  functionReferenceRequest.value = undefined
+  functionReferenceResult.value = undefined
   functionPanelOpen.value = true
 }
+function functionPanelCurrent(): boolean {
+  const target = functionPanelTarget.value, studio = props.studio
+  const sheet = target && workbook.value.sheets.find(sheet => sheet.id === target.sheetId)
+  const position = target && parseCellKey(target.key)
+  return functionPanelOpen.value && !!target && !!sheet && !!position && target.studio === studio && target.unitId === workbook.value.id && target.userId === userId.value
+    && workbenchActive.value && !contextReadOnly.value && canViewWorksheetProtection(sheet, userId.value) && canEditWorksheetProtection(sheet, userId.value)
+    && canViewProtectedRanges(sheet, [{ startRow: position.row, endRow: position.row, startCol: position.col, endCol: position.col }], userId.value)
+    && canEditProtectedRanges(sheet, [{ startRow: position.row, endRow: position.row, startCol: position.col, endCol: position.col }], userId.value)
+    && (studio && target.unitId ? studio.activeWorkbookId === target.unitId && studio.editor.state.activeKind === 'workbook'
+      && studio.getWorkbookRevision(target.unitId) === target.revision : standaloneInputGeneration === target.revision)
+}
+function requestFunctionReference(request?: SheetFunctionReferenceRequest): void {
+  functionReferenceRequest.value = request && functionPanelCurrent() ? request : undefined
+}
+watch(functionPanelOpen, open => {
+  if (open) return
+  const target = functionPanelTarget.value
+  functionReferenceRequest.value = undefined; functionReferenceResult.value = undefined
+  if (target && props.studio === target.studio && workbook.value.id === target.unitId && workbenchActive.value) switchDisplayedSheet(target.sheetId)
+  functionPanelTarget.value = undefined
+})
+watch([() => props.studio, () => workbook.value.id, workbenchActive, userId], () => {
+  if (functionPanelOpen.value && !functionPanelCurrent()) {
+    functionPanelTarget.value = undefined; functionReferenceRequest.value = undefined; functionPanelOpen.value = false
+  }
+}, { flush: 'sync' })
 function insertFunction(): void {
-  if (!canInsertFormula.value) return
+  if (!functionPanelCurrent()) { functionError.value = '插入目标、权限或内容已更改，请重新打开插入函数。'; return }
   try {
     const formula = buildSheetFunctionFormula(functionName.value, functionArguments.value)
+    const target = functionPanelTarget.value!
+    switchDisplayedSheet(target.sheetId)
+    if (activeSheetId.value !== target.sheetId) return
     functionPanelOpen.value = false
-    beginEdit(selectedKey.value, formula, 'formula')
+    beginEdit(target.key, formula, 'formula')
   } catch (error) { functionError.value = error instanceof Error ? error.message : '无法插入函数。' }
 }
 
@@ -3952,7 +4123,13 @@ async function executeRibbon(commandId: string, params?: unknown) {
     && !canInsertFormula.value) return
   if (SHEET_IMAGE_COMMAND_IDS.includes(commandId)) { await runImageCommand(commandId, params); return }
   if (SHEET_WATERMARK_COMMAND_IDS.includes(commandId) || commandId === SHEET_INSTANCE_WATERMARK_COMMANDS.reset) { await watermarkUi.run(commandId, params); return }
-  if (resolveSheetClipboardCommand(commandId)) { await runClipboardCommand(commandId, params); return }
+  const clipboardAction = resolveSheetClipboardCommand(commandId)
+  if (clipboardAction) {
+    if (activeSheet.value?.chartSheet && !selectedImageIds.value.length && !clipboardAction.formulaOnly
+      && (clipboardAction.action === 'copy' || clipboardAction.action === 'cut')
+      && chartOverlay.value?.routeClipboardCommand(clipboardAction.action)) return
+    await runClipboardCommand(commandId, params); return
+  }
   if (SHEET_FILL_COMMAND_IDS.some(id => id === commandId)) { await runFillCommand(commandId, params); return }
   if (SHEET_FONT_FORMAT_COMMAND_IDS.includes(commandId) && runInlineFontFormatCommand(commandId, params)) return
   if (commandId === 'sheet.command.set-range-subscript' || commandId === 'sheet.command.set-range-superscript') return
@@ -4208,7 +4385,8 @@ watch(selectedRanges, (next, previous) => {
   if (!applyingHeaderSelection) resetHeaderSelection()
 }, { flush: 'sync' })
 watch([() => workbook.value.id, activeSheetId, () => activeSheet.value?.rowCount, () => activeSheet.value?.columnCount], resetHeaderSelection, { flush: 'sync' })
-watch([() => workbook.value.id, activeSheetId], cancelEdit, { flush: 'sync' })
+watch(() => workbook.value.id, () => cancelEdit(), { flush: 'sync' })
+watch(activeSheetId, id => { if (editingKey.value && !keepFormulaEditOnSheet(id)) cancelEdit() }, { flush: 'sync' })
 watch(contextReadOnly, readOnly => { if (readOnly) { cancelEdit(); clearPainterSession(); cancelSort() } }, { flush: 'sync' })
 watch([() => workbook.value.id, activeSheetId], () => { validationPanelOpen.value = false })
 watch([() => workbook.value.id, activeSheetId], closeNumberFormatPanel, { flush: 'sync' })
@@ -4285,7 +4463,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     <WorkbenchRibbon v-if="chrome.toolbar && !embeddedTab" v-model="activeTab" :data-ribbon-editor-owner="ribbonEditorOwner" :tabs="ribbonTabs" :variant="props.ribbonVariant"
       :feature-search-scope="workbenchRef" :feature-search-context="() => spreadsheetCanvas?.featureSearchContext() ?? []" :ui-host="workbenchUiHost" :shortcuts="ribbonShortcuts"
       @context-command="(_key, commandId, params) => executeSheetContextCommand(commandId, params)" @shortcut-panel="value => { shortcutPanelOpen = value }" @execute="executeRibbon" />
-    <SheetFormulaBar v-if="chrome.header && !embeddedTab" ref="formulaInput" :address="selectedAddress" :value="formulaValue" :editing="Boolean(editingKey)" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :composing="editComposing" :error="nameError" @input-event="handleCellNativeInput" @format-command="executeRibbon" @format-keydown="handleInlineFormatHistoryKey" @begin="beginFormulaEdit" @confirm="finishFormulaEdit" @cancel="cancelFormulaEdit" @navigate="navigateToAddress" @focus-grid="nameError = ''; spreadsheetCanvas?.focus()" />
+    <SheetFormulaBar v-if="chrome.header && !embeddedTab && !activeSheet?.chartSheet" ref="formulaInput" :address="selectedAddress" :value="formulaValue" :editing="Boolean(editingKey)" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :composing="editComposing" :error="nameError" @input-event="handleCellNativeInput" @format-command="executeRibbon" @format-keydown="handleInlineFormatHistoryKey" @begin="beginFormulaEdit" @confirm="finishFormulaEdit" @cancel="cancelFormulaEdit" @navigate="navigateToAddress" @focus-grid="nameError = ''; spreadsheetCanvas?.focus()" />
     <div v-if="sortBusy && !embeddedTab" class="sheet-find-panel" role="status"><span>{{ sortProgress }}</span><Button size="small" aria-label="取消排序" @click="cancelSort">取消</Button></div>
     <div v-if="sheetRangeTaskState" class="sheet-find-panel" role="status" data-testid="sheet-range-task-progress">
       <Spin size="small" /><span>{{ sheetRangeTaskState.label }}<template v-if="sheetRangeTaskState.total !== null"> {{ sheetRangeTaskState.processed }} / {{ sheetRangeTaskState.total }}</template></span>
@@ -4338,11 +4516,11 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       <SplitterPanel class="sheet-canvas-stack" :min="0" :resizable="sheetSidebarOpen" :destroy-on-hidden="false">
     <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :read-only="contextReadOnly" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
       :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="sortFilterHostBlocked" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
-      :sheet="activeRenderSheet" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"
+      :sheet="activeRenderSheet" :primary-chart="activeChartPage" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"
       :sparkline-workbook-context="sparklineSourceHost?.context" :sparkline-samples-service="studio?.sparklineSamplesService"
       :sparkline-assert-current="sparklineSourceHost?.assertCurrent" :sparkline-can-read-source="sparklineSourceHost?.canReadSource"
       :sparkline-permission-generation="sparklineSourceEpoch" :selected-key="selectedKey" :selected-range="emptyCellSelection" :selected-ranges="selectedRanges" :active-range-index="activeSelectionIndex"
-      :editing-key="editingKey" :zoom="zoom" :current-user-id="studio?.currentUserId ?? 'local-user'" :workbook-id="workbook.id"
+      :editing-key="editSession?.sheetId === activeSheetId ? editingKey : null" :zoom="zoom" :current-user-id="studio?.currentUserId ?? 'local-user'" :workbook-id="workbook.id"
       :crosshair-highlight="{ enabled: crosshair.enabled, color: crosshairColor }" :formula-reference-pick="formulaReferencePick?.canvas"
       @formula-reference="pickFormulaReference"
       :watermark="effectiveWatermark"
@@ -4359,6 +4537,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       :validation-current-year="new Date().getFullYear()" :overlay-commands="chartCommands" :slicers="slicerControls" :selected-slicer-id="selectedSlicerId"
       :drawing-scene="drawingScene" :selected-drawing-refs="selectedDrawingRefs" :shape-toolbar-visible="uiShapeToolbarVisible"
       @select-drawing="selectDrawing" @drawing-command="runDrawingCommand" @chart-event="routeCanvasChartEvent" @viewport-origin="sheetViewportOrigin = $event" @zoom="setActiveSheetZoom"
+      @viewport-headers="sheetViewportHeaderSize = $event" @chart-page-fit="applyChartPageFit"
       @open-embedding="openDrawingEmbedding"
       :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" :image-interaction-blocked="imageUiOpen || Boolean(uiWatermarkPending) || printPending || shapeUiOpen || outlineUiOpen || validationPanelOpen || validationCellOpen || Boolean(rangeThemePending || cellShiftPending || axisSizePending || mergeRequest || painterRequest)"
       @select-image="selectImage" @edit-image="openImageEditor" @save-image="saveImage" @image-command="runImageCommand"
@@ -4439,7 +4618,8 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       </Form>
     </Modal>
     <SheetFunctionDialog v-model:open="functionPanelOpen" v-model:name="functionName" v-model:category="functionCategory"
-      v-model:arguments-text="functionArguments" :disabled="!canInsertFormula" :error="functionError" @confirm="insertFunction" />
+      v-model:arguments-text="functionArguments" :disabled="functionPanelOpen && !functionPanelCurrent()" :error="functionError"
+      :reference-result="functionReferenceResult" @reference-request="requestFunctionReference" @confirm="insertFunction" />
     <SheetCalculationOptionsDialog :settings="uiCalculationSettings" :editable="uiCalculationEditable" :error="uiCalculationError"
       @confirm="uiCalculationConfirm" @cancel="uiCalculationClose()" @closed="uiCalculationAfterClose" />
     <SheetAxisSizeDialog :request="axisSizeRequest" :error="axisSizeError" @confirm="confirmAxisSize" @cancel="cancelAxisSize" @closed="afterAxisSizeClose" />

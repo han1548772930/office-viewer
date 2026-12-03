@@ -2495,7 +2495,8 @@ function runContextMenuAction(action: { id: string; commandId?: string; params?:
     return
   }
   const structure = action.commandId && documentStructureCommandFromMenu(action.commandId, action.params)
-  if (structure || ['doc.operation.edit-structured-block', 'doc.operation.edit-code-font', 'doc.operation.edit-code-settings'].includes(action.commandId ?? '')) {
+  if (structure || ['doc.operation.edit-structured-block', 'doc.operation.edit-code-font', 'doc.operation.edit-code-settings',
+    'doc.command.horizontal-line', 'doc.command.insert-horizontal-line-bellow'].includes(action.commandId ?? '')) {
     const target = context?.structuredTarget; documentContextMenu.value = undefined
     if (!target || !structuredCanvasTargetCurrent(target)) return
     if (structure) execute(structure)

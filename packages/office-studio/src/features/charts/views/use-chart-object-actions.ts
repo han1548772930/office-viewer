@@ -27,6 +27,7 @@ interface ChartObjectActionsHost {
   canExport(chartId: string): boolean
   prepareExport(target: ChartObjectTarget): HTMLCanvasElement | undefined
   openPanel(target: ChartObjectTarget, route?: ChartEditPanelRoute): boolean
+  openMove?(target: ChartObjectTarget): boolean
   changed(change: ChartObjectChange): void
   focus(chartId?: string): void
   notify(message: string): void
@@ -156,6 +157,7 @@ export function useChartObjectActions(host: ChartObjectActionsHost) {
       target: () => capture(), current: isCurrent,
       currentSheet: (id, sheet) => ownedSession === sessionId.value && currentSheet(studio, id, sheet),
       openPanel: (target, route) => isCurrent(target) && host.openPanel(target, route),
+      openMove: target => isCurrent(target) && !!host.openMove?.(target),
       async writeClipboard(content) {
         try { return await clipboardIO.write(content) }
         catch { return false }

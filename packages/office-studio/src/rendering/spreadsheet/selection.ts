@@ -11,6 +11,7 @@ type SheetRangePane = ReturnType<SpreadsheetGeometry['panes']>[number]
 /** Project the entire range in this pane's coordinate system. The endpoint
  * from a scrolled pane can otherwise appear in the middle of a frozen pane. */
 function sheetRangePaneOutline(geometry: SpreadsheetGeometry, range: GridRange, viewport: GridViewport, pane: SheetRangePane) {
+  range = geometry.expandMergedRange(range)
   const { clip } = pane
   if (clip.width <= 0 || clip.height <= 0
     || !pane.rows.some(row => row >= range.startRow && row <= range.endRow)
@@ -96,7 +97,7 @@ export function selectionFillHandleHitRect(
   ranges: readonly GridRange[],
   viewport: GridViewport,
 ): RenderRect | undefined {
-  const range = ranges.at(-1)
+  const input = ranges.at(-1), range = input && geometry.expandMergedRange(input)
   if (!range) return undefined
   const endpoint = geometry.cellRect(range.endRow, range.endColumn, viewport, false)
   const size = SHEET_SELECTION_HANDLE_HIT_SIZE
@@ -110,7 +111,7 @@ export function hitSelectionFillHandle(
   x: number,
   y: number,
 ): GridRange | undefined {
-  const range = ranges.at(-1)
+  const input = ranges.at(-1), range = input && geometry.expandMergedRange(input)
   const rect = selectionFillHandleHitRect(geometry, ranges, viewport)
   if (!range || !rect || x < rect.x || x >= rect.x + rect.width || y < rect.y || y >= rect.y + rect.height) return undefined
   return range

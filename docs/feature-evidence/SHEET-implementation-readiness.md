@@ -15,8 +15,8 @@
 | SHEET-05 | [富文本输入](SHEET-04-05-fonts-rich-text.md)：运行轨迹、原生事件与同一单格历史 | 当前输入覆盖层及上下标须验证 Canvas/IME/保存；未把可输入或有运行字段当作复杂脚本已完成 | 主任务共享文本/输入桥 |
 | SHEET-06 | [数字格式与地区货币](SHEET-06-regional-currency.md) | 本续批未新增核实开发缺口；日期系统、原始值/显示值及独立 Office 格式样本待验收 | 主任务值语义 / IO |
 | SHEET-07 | [视图与冻结](SHEET-07-20-view-entry-review.md) | 六项冻结、网格线及原生 XLSX 已接；[公开缩放、底栏和每表恢复](SHEET-07-20-view-entry-review.md#sheet-view-session-2026-12-03)已接；chart sheet 自适应未齐，双后端及 Excel 未验收 | 主任务渲染 / 视图 |
-| SHEET-08 | [剪贴板](SHEET-08-clipboard-ui-2026-11-22.md)、[跨簿依赖复制](SHEET-08-18-29-hidden-totals-copy-2026-11-29.md) | 原生图表已保留 canonical helper 角色、公式/名称/依赖与 spill owner 重映射；复制后的实际源 ACL、隐藏点与内部重开草稿已补，待统一验收 | 主任务资源依赖；Sheets 图表 |
-| SHEET-09 | [计算选项](SHEET-09-calculation-controls.md)、[公式目录](SHEET-09-formulas-entry-review.md) | 动态及递归来源已接唯一公式引擎的只读 expression session；不发布计算结果或创建第二引擎，当前地址/别名/数组预算与权限草稿待验收 | 主任务唯一公式引擎；Sheets 引用追踪 |
+| SHEET-08 | [剪贴板](SHEET-08-clipboard-ui-2026-11-22.md)、[跨簿依赖复制](SHEET-08-18-29-hidden-totals-copy-2026-11-29.md) | 原生图表已保留 canonical helper、公式/名称/依赖与 spill owner 重映射；[Chart 页对象剪贴板隔离](SHEET-07-20-view-entry-review.md#chart-sheet-clipboard-2026-12-03)已接，文本/HTML不写隐藏格，真实图表/图片复用对象命令；源ACL、原生剪贴板和重开待统一验收 | 主任务资源依赖；Sheets 图表/输入 |
+| SHEET-09 | [计算选项](SHEET-09-calculation-controls.md)、[公式目录](SHEET-09-formulas-entry-review.md) | 动态及递归来源已接唯一公式引擎的只读 expression session；[跨表与函数参数拾取](SHEET-07-20-view-entry-review.md#sheet-reference-session-2026-12-03)已接作者会话/peer轮廓/权限/单历史，运行及文件重开待验收 | 主任务唯一公式引擎；Sheets 引用追踪 |
 | SHEET-10 | [公式统一验证专题](SHEET-02-04-08-09-10-25-unified-validation-2026-12-01.md) | 目录存在不等于全语义覆盖；本续批未重盘公开函数，数组/spill/volatile/迭代与大样本按既有目录验证 | 主任务公式 / Worker |
 | SHEET-11 | [过滤](SHEET-11-12-filter-sort.md)、[Office 条件](SHEET-11-filter-office.md)、[表级过滤](SHEET-11-18-table-filters.md) | 原生图表已按当前 manual/filter/table/outline 原因逐点屏蔽；动态引用同用当前源坐标，读取/写出与原生 Office 场景待验收 | Sheets 图表；主任务过滤权威结果 |
 | SHEET-12 | [稳定排序](SHEET-11-12-filter-sort.md) | 本续批未新增核实开发缺口；排序后的公式、评论/图表源和资源变换、撤销及 Office 往返待验收 | 主任务范围事务 / Worker |
@@ -27,7 +27,7 @@
 | SHEET-17 | [线程评论与服务工作台](SHEET-17-DOC-10-server-thread-workbench-2026-11-30.md) | 复杂范围变换、并发/持久用户及服务重启场景按当前共享实现验收，不能凭旧本地 datasource 成功判完成 | 主任务共享评论 / 协作 |
 | SHEET-18 | [表结构](SHEET-18-table-structure.md)、[完整配置/API](SHEET-18-table-api.md)、[主题](SHEET-18-table-themes.md)、[汇总行](SHEET-18-table-totals.md) | 本续批未重新核实历史多格数组/未知样式差项；当前自动扩表、隐藏作者内容、转区域及原生依赖需统一验收 | 主任务表 / 引用 / IO |
 | SHEET-19 | [图片](SHEET-19-images.md)、[水印](SHEET-19-watermarks.md) | OLE/附件与原生 drawing part 来源由主任务收口；真实裁剪/替换、权限、打印和保存样本待验收 | 主任务媒体 / drawing / IO |
-| SHEET-20 | [十字高亮](SHEET-07-20-view-entry-review.md) | 16 色、底栏、公开 enable/disable 和同表公式引用选区已接；仍缺跨表与公式对话框拾取，纯视图状态、冻结和两后端待验收 | 主任务视图 operation |
+| SHEET-20 | [十字高亮](SHEET-07-20-view-entry-review.md) | 16 色、底栏、公开 enable/disable、[同表/跨表与函数参数引用选区](SHEET-07-20-view-entry-review.md#sheet-reference-session-2026-12-03)已接；纯视图状态、冻结、IME、权限和两后端待验收 | 主任务视图 operation；Sheets 编辑会话 |
 | SHEET-21 | [形状/SmartArt](SHEET-21-shapes-smartart.md)、[组合](SHEET-21-drawing-groups.md) | 完整几何/文本/复杂材质差项由共享 drawing 实现核对；不将保留 XML 算视觉实现 | 主任务共享 drawing；Docs 协调 |
 | SHEET-22 | [图表目录](SHEET-22-chart-type-audit.md)、[编辑](SHEET-22-chart-editing.md)、[原生图表](SHEET-29-native-charts.md) | 本续批已收口确认的动态/递归源 ACL、隐藏点及复制依赖；独立 X 轴、系列日期、混合 2D/3D 和 tile/unscaled paint 已有实现，进入统一验证准备；[松手提交交接](SHEET-22-chart-editing.md#chart-drag-release-2026-12-03)、原生视觉/文件和性能未验收 | Sheets 图表独立模块 |
 | SHEET-23 | [透视字段](SHEET-23-pivot-fields.md)、[值显示与位置](SHEET-23-24-pivot-values.md) | standalone production host / retained Worker 已接增量；真实字段工具与 Office cache/report 往返、取消与共享预算待验收 | Sheets 透视；主任务共享提交 / IO |

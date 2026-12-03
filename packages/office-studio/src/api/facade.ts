@@ -5,6 +5,9 @@ import type { IEchartTheme, ChartThemeRegistry } from '../features/charts/chart-
 export type { IEchartTheme, IEchartThemeContent, IEchartThemeAxisConfig } from '../features/charts/chart-theme-registry'
 import { officeConversionFor } from './office-conversion'
 import { workbookToPublicSnapshot } from './workbook-snapshot'
+import { CHART_SHEET_COMMANDS } from '../features/charts/chart-sheet-plan.ts'
+import { INSERT_CHART_SHEET_COMMAND, type InsertChartSheetCommandInput } from './chart-sheet-commands.ts'
+import { primaryChartForSheet, readChartSheet, SHEET_TYPES } from '../features/charts/chart-sheet-model.ts'
 import { generateSheetRangeHtml, generateSheetRangeHtmlAsync, pasteIntoActiveSheet } from './sheet-clipboard-api'
 import { prepareOfficeUnitComparison } from '../features/history/unit-comparison'
 import type { IUnitComparisonInput, IUnitComparisonQuery, IUnitComparisonResult } from '../features/history/unit-comparison-types'
@@ -377,7 +380,7 @@ export type DocumentContentControlPatch = ContentControlPatch
  */
 export class FOffice {
   readonly Event = new FEventName()
-  readonly Enum = Object.freeze({ BorderType: SheetBorderTypes, BorderStyleTypes: SheetBorderStyleTypes, Direction: SheetSelectionDirections,
+  readonly Enum = Object.freeze({ SheetTypes: Object.freeze(SHEET_TYPES), ChartMoveTargetType: Object.freeze({ NewSheet: 1, ExistingSheet: 2 }), BorderType: SheetBorderTypes, BorderStyleTypes: SheetBorderStyleTypes, Direction: SheetSelectionDirections,
     TableColumnFilterTypeEnum, TableConditionTypeEnum, TableNumberCompareTypeEnum, TableStringCompareTypeEnum, TableDateCompareTypeEnum,
     SparklineTypeEnum, SparklineThemeTypeEnum, SparklineExtremumTypeEnum, SpacialShowAsEnum, DimensionOutlineAxis,
     RecordValueType: Object.freeze(RecordValueType), FilterSelectionMode: Object.freeze(FilterSelectionMode), PivotValuePosition: PivotValuePositions,
@@ -613,6 +616,13 @@ export class FWorkbook {
     return this.studio
   }
   getName(): string { return this.model().name }
+  async insertChartSheet(info: ChartInfo, options: { name?: string; index?: number } = {}): Promise<FWorksheet> {
+    this.model()
+    const sheetId = await this.api.executeCommand<InsertChartSheetCommandInput, string>(INSERT_CHART_SHEET_COMMAND,
+      { unitId: this.id, chart: cloneModel(info), name: options.name, index: options.index })
+    if (!sheetId || !this.model().sheets.some(sheet => sheet.id === sheetId && readChartSheet(sheet))) throw new Error('图表工作表未能创建。')
+    return new FWorksheet(this.api, this.id, sheetId)
+  }
   getOutputPermissions(): WorkbookOutputPermissions { return this.api.getWorkbookOutputPermissions(this.id) }
   getProtectionPermissions(): WorkbookProtectionPermissions { return this.api.getWorkbookProtectionPermissions(this.id) }
   setProtectionPermissions(permissions: Partial<WorkbookProtectionPermissions>): this { this.api.setWorkbookProtectionPermissions(this.id, permissions); return this }
@@ -897,6 +907,7 @@ export class FWorkbook {
   }
 }
 
+const worksheetOwners = new WeakMap<FWorksheet, OfficeStudio>()
 export class FWorksheet {
   private readonly api: OfficeStudio
   readonly unitId: string
@@ -906,6 +917,7 @@ export class FWorksheet {
     this.api = api
     this.unitId = unitId
     this.id = id
+    worksheetOwners.set(this, api)
   }
 
   getUnitId(): string { return this.unitId }
@@ -913,6 +925,12 @@ export class FWorksheet {
   getWorkbook(): FWorkbook { return new FWorkbook(this.api, this.unitId) }
   getUrl(): string { return `#gid=${encodeURIComponent(this.id)}` }
   getSheetName(): string { return this.sheet().name }
+  getSheetType(): 0 | 3 { return readChartSheet(this.sheet()) ? SHEET_TYPES.CHART : SHEET_TYPES.GRID }
+  getPrimaryChart(): FChart | null {
+    this.sheet()
+    const primary = primaryChartForSheet(this.workbook(), this.id)
+    return primary ? new FChart(this.api, this.unitId, primary.id) : null
+  }
   zoom(zoomRatio: number): this {
     this.api.executeCommandSync(SHEET_ZOOM_COMMANDS.set, { unitId: this.unitId, subUnitId: this.id, zoomRatio })
     return this
@@ -1850,6 +1868,26 @@ class ChartVisualFacade extends ChartStyleFacade<ChartModel> {
   readonly id: string
   constructor(api: OfficeStudio, unitId: string, id: string) { super(); this.api = api; this.unitId = unitId; this.id = id }
   getChartId(): string { return this.id }
+  getWorksheet(): FWorksheet | null {
+    const workbook = this.api.getWorkbookModel(this.unitId), chart = workbook?.charts?.find(item => item.id === this.id)
+    if (!chart || !workbook?.sheets.some(sheet => sheet.id === chart.sheetId)) return null
+    this.api.assertCanViewWorksheet(this.unitId, chart.sheetId)
+    return new FWorksheet(this.api, this.unitId, chart.sheetId)
+  }
+  isPrimary(): boolean {
+    const workbook = this.api.getWorkbookModel(this.unitId), chart = workbook?.charts?.find(item => item.id === this.id)
+    return !!workbook && !!chart && primaryChartForSheet(workbook, chart.sheetId)?.id === chart.id
+  }
+  async moveTo(target: FWorksheet): Promise<this> {
+    const chart = this.model()
+    if (!(target instanceof FWorksheet) || worksheetOwners.get(target) !== this.api || target.unitId !== this.unitId) {
+      throw new Error('图表只能移动到同一实例和工作簿的工作表。')
+    }
+    const accepted = await this.api.executeCommand(CHART_SHEET_COMMANDS.move, { unitId: this.unitId,
+      subUnitId: chart.sheetId, chartId: chart.id, target: { type: 2, subUnitId: target.id } })
+    if (!accepted) throw new Error('图表未能移动。')
+    return this
+  }
   getInfo(): ChartModel { return cloneModel(this.model()) }
   /** Local live description API; upstream names describe() on its builder. */
   getDescription(): ChartDescription {

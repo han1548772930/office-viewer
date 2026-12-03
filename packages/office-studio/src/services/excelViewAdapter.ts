@@ -27,6 +27,7 @@ import type { ISlicerStylesDefinition, ITimelineStylesDefinition } from '../doma
 import { composeSheetCellStyles, mergeSheetCellStylePatch, refreshWorkbookCellStyles, resolveSheetCellStyle, sheetStyleResetsAfterPatch,
   type SheetStyleContext } from '../features/sheet-workbench/sheet-style-inheritance.ts'
 import { workbookPreparationSlice, type WorkbookPreparationSliceOptions } from './workbook-preparation-slice.ts'
+import { CHART_SHEET_METADATA_KEY, readChartSheet, type ChartSheetDescriptor } from '../features/charts/chart-sheet-model.ts'
 
 export interface ExcelCellView {
   value: string
@@ -126,6 +127,8 @@ export interface ExcelSheetView {
   showGridlines?: boolean
   /** Saved worksheet zoom ratio (1 = 100%). */
   zoom?: number
+  zoomToFit?: boolean
+  chartSheet?: ChartSheetDescriptor
   /** null explicitly clears an existing override in view patches. */
   gridlinesColor?: string | null
   visible?: boolean
@@ -236,7 +239,8 @@ function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
         autoFilter: sheet.autoFilter ? cloneModel(sheet.autoFilter) : undefined,
         tableFilterHeaders: (workbook.tables ?? []).filter(table => table.sheetId === sheet.id && table.showHeaderRow && table.showAutoFilter !== false)
           .map(table => ({ row: table.range.startRow, columns: table.columns.flatMap((column, index) => column.showFilterButton === false ? [] : [table.range.startCol + index]) })),
-        showGridlines: sheet.showGridlines, zoom: sheet.zoom, gridlinesColor: sheet.gridlinesColor ?? null, visible: sheet.visible,
+        showGridlines: sheet.showGridlines, zoom: sheet.zoom, zoomToFit: sheet.zoomToFit, chartSheet: readChartSheet(sheet),
+        gridlinesColor: sheet.gridlinesColor ?? null, visible: sheet.visible,
         defaultColumnWidth: sheet.defaultColumnWidth, defaultRowHeight: sheet.defaultRowHeight,
         defaultRowAutoHeight: sheet.defaultRowAutoHeight,
         date1904: workbook.date1904,
@@ -452,6 +456,8 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
         outline: source.outline ? { ...source.outline, groups: source.outline.groups.map(group => ({ ...group })) } : original?.outline ? { ...original.outline, groups: original.outline.groups.map(group => ({ ...group })) } : undefined,
         showGridlines: source.showGridlines ?? original?.showGridlines ?? true,
         zoom: source.zoom ?? original?.zoom,
+        zoomToFit: source.zoomToFit ?? original?.zoomToFit,
+        ...(source.chartSheet ? { metadata: { ...original?.metadata, [CHART_SHEET_METADATA_KEY]: cloneModel(source.chartSheet) } } : {}),
         gridlinesColor: source.gridlinesColor === null ? undefined : source.gridlinesColor ?? original?.gridlinesColor,
         defaultColumnWidth: source.defaultColumnWidth ?? original?.defaultColumnWidth,
         defaultRowHeight: source.defaultRowHeight ?? original?.defaultRowHeight,

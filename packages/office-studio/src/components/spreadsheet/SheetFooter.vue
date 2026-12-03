@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, h, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Button, Dropdown, Slider, Tooltip, theme } from 'antdv-next'
 import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, Grid2X2, List, Lock, MoreHorizontal, Plus, ZoomIn, ZoomOut } from 'lucide-vue-next'
 import type { ExcelSheetView } from '../../services/excelViewAdapter'
@@ -115,7 +115,8 @@ const statisticsMenu = computed(() => ({
   },
 }))
 const allSheetsMenu = computed(() => ({
-  items: menuEntries.value.map(sheet => ({ key: sheet.id, label: `${sheet.name}${sheet.hidden ? '（隐藏，点击显示）' : ''}` })),
+  items: menuEntries.value.map(sheet => ({ key: sheet.id, label: h('span', { 'data-ribbon-editor-owner': props.editorOwner },
+    `${sheet.name}${sheet.hidden ? '（隐藏，点击显示）' : ''}`) })),
   selectedKeys: [props.activeSheetId],
   onClick: ({ key }: { key: string | number }) => {
     const sheet = menuEntries.value.find(entry => entry.id === String(key))
@@ -182,7 +183,7 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
   <footer class="sheet-bar" :style="footerTheme" data-testid="sheet-footer" @keydown.stop>
     <div class="sheet-navigation">
       <Tooltip title="添加工作表"><Button type="text" size="small" aria-label="添加工作表" @click="emit('add')"><Plus :size="17" /></Button></Tooltip>
-      <Dropdown :trigger="['click']" placement="topLeft" :menu="allSheetsMenu"><Button type="text" size="small" aria-label="所有工作表"><List :size="16" /></Button></Dropdown>
+      <Dropdown :trigger="['click']" placement="topLeft" :menu="allSheetsMenu"><Button type="text" size="small" aria-label="所有工作表" :data-ribbon-editor-owner="editorOwner"><List :size="16" /></Button></Dropdown>
       <div ref="tabs" class="sheet-tabs" role="tablist" aria-label="工作表" @scroll="measureTabs">
         <Dropdown v-for="(sheet, index) in visibleSheets" :key="sheet.id" :trigger="['contextmenu']" placement="topLeft" :menu="sheetMenu(sheet.id)">
           <Button class="sheet-tab" :class="{ active: activeSheetId === sheet.id, dragging: draggingTab?.id === sheet.id, 'drop-before': tabDrop?.id === sheet.id && !tabDrop.after, 'drop-after': tabDrop?.id === sheet.id && tabDrop.after }" :style="sheet.tabColor ? { '--sheet-tab-color': sheet.tabColor } : undefined" type="text" html-type="button" role="tab" :aria-label="sheet.name" :aria-selected="activeSheetId === sheet.id" :tabindex="activeSheetId === sheet.id ? 0 : -1" :data-sheet-id="sheet.id" draggable="true" @dragstart="startTabDrag($event, sheet.id)" @dragover="overTabDrag($event, sheet.id)" @drop="dropTab($event, sheet.id)" @dragend="endTabDrag" @click="emit('activate', sheet.id)" @dblclick="emit('rename', sheet.id)" @keydown="onTabKeydown($event, index)"><Lock v-if="sheet.worksheetProtection || sheet.rangeProtectionRules?.length" :size="12" aria-label="工作表包含保护规则" /><span>{{ sheet.name }}</span></Button>

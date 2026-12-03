@@ -16,7 +16,7 @@ import { clearSheetDrawingSelections, getSheetDrawingSelection, getSheetDrawingS
 import { sheetDrawingMoveExtent } from '../features/sheet-drawings/sheet-drawing-move.ts'
 import { SheetDrawingMoveHistory, type SheetDrawingMoveHistoryContext } from '../features/drawing-groups/drawing-move-history.ts'
 import type { HistorySavepoint } from '../platform/history/history-types.ts'
-import { assertChartObjectAction } from '../features/charts/chart-object-commands.ts'
+import { assertChartObjectAction, isPrimaryChartObject } from '../features/charts/chart-object-commands.ts'
 import type { ChartObjectTarget } from '../features/charts/chart-object-commands.ts'
 
 export type SheetDrawingCommandId = typeof SHEET_DRAWING_GROUP_COMMAND_IDS[keyof typeof SHEET_DRAWING_GROUP_COMMAND_IDS]
@@ -337,6 +337,15 @@ export function runSheetDrawingCommand(api: OfficeStudio, command: SheetDrawingC
     selection = result.selection; removedRefs = result.removedRefs; removed = removedRefs.length > 0
   }
   if (!transactions.length && !removed) return false
+  const changedCharts = transactions.flatMap(transaction => transaction.geometryChanges).filter(change => change.ref.kind === 'chart')
+  for (const change of changedCharts) {
+    const chart = target.workbook.charts?.find(item => item.id === change.ref.id && item.sheetId === target.sheetId)
+    if (chart && isPrimaryChartObject(target.workbook, chart)) throw new Error('图表工作表主图的页面位置和大小固定。')
+  }
+  for (const ref of removedRefs) {
+    const chart = ref.kind === 'chart' && target.workbook.charts?.find(item => item.id === ref.id && item.sheetId === target.sheetId)
+    if (chart && isPrimaryChartObject(target.workbook, chart)) throw new Error('图表工作表主图不能独立删除。')
+  }
   const affectedRanges = uniqueRanges(ranges)
   permissionRanges = affectedRanges
   const affected = [...new Map([...transactions.flatMap(transaction => transaction.affectedRefs), ...removedRefs].map(ref => [drawingRefKey(ref), ref])).values()]

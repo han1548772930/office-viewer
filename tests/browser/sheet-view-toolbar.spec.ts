@@ -170,3 +170,111 @@ test('formula bar drag picks a range while preserving the edited cell and adds a
     return [cell?.formula, after.undo - before.undo]
   }).toEqual(['=SUM(B2:B3)', 1])
 })
+
+async function addReferencePeer(page: Page): Promise<string> {
+  return page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const book = officeAPI.getActiveWorkbook()!, owner = book.getActiveSheet()!
+    const peer = book.insertSheet("Peer's data")
+    peer.getRange('B2:B3').setValues([[7], [11]])
+    book.setActiveSheet(owner)
+    return owner.getSheetName()
+  })
+}
+async function dragReference(page: Page): Promise<void> {
+  const box = (await page.getByRole('grid', { name: '工作表画布', exact: true }).boundingBox())!
+  const x = box.x + 44 + 112 + 40, y = box.y + 26 + 26 + 10
+  await page.mouse.move(x, y); await page.mouse.down()
+  await page.mouse.move(x, y + 26, { steps: 4 }); await page.mouse.up()
+}
+
+test('peer tab formula picking keeps the authoring cell, escapes names and commits one owner-only transaction', async ({ page }) => {
+  const ownerName = await addReferencePeer(page), footer = page.getByTestId('sheet-footer')
+  const name = page.getByRole('textbox', { name: '名称框', exact: true })
+  await name.fill('C1'); await name.press('Enter')
+  const editor = page.getByRole('textbox', { name: '公式编辑', exact: true })
+  await editor.fill('=SUM(')
+  const before = await capture(page), cells = before.model.sheets.map(sheet => sheet.cells)
+  await footer.getByRole('tab', { name: "Peer's data", exact: true }).click()
+  await expect(editor).toHaveValue('=SUM('); await expect(name).toHaveValue('C1')
+  await expect(page.locator('.canvas-cell-input')).toHaveCount(0)
+  await dragReference(page)
+  await expect(editor).toHaveValue("=SUM('Peer''s data'!B2:B3"); await expect(editor).toBeFocused()
+  const picking = await capture(page)
+  expect([picking.undo, picking.revision, picking.model.sheets.map(sheet => sheet.cells)]).toEqual([before.undo, before.revision, cells])
+  await editor.press('End'); await page.keyboard.insertText(')'); await editor.press('Enter')
+  await expect(footer.getByRole('tab', { name: ownerName, exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect.poll(async () => {
+    const after = await capture(page), cell = after.model.sheets[0]!.cells['0:2']
+    return [cell?.formula, after.undo - before.undo, after.model.sheets[1]!.cells]
+  }).toEqual(["=SUM('Peer''s data'!B2:B3)", 1, before.model.sheets[1]!.cells])
+  await page.getByRole('grid', { name: '工作表画布', exact: true }).press('Control+z')
+  await expect.poll(async () => (await capture(page)).model.sheets[0]!.cells['0:2']?.formula).toBeUndefined()
+})
+
+test('peer selection Escape restores the owner without edits and ordinary tab switching still commits ordinary input', async ({ page }) => {
+  const ownerName = await addReferencePeer(page), footer = page.getByTestId('sheet-footer')
+  const editor = page.getByRole('textbox', { name: '公式编辑', exact: true }), before = await capture(page)
+  await editor.fill('=SUM(')
+  await footer.getByRole('tab', { name: "Peer's data", exact: true }).click(); await dragReference(page)
+  await editor.press('Escape')
+  await expect(footer.getByRole('tab', { name: ownerName, exact: true })).toHaveAttribute('aria-selected', 'true')
+  expect((await capture(page)).undo).toBe(before.undo)
+  expect((await capture(page)).model.sheets.map(sheet => sheet.cells)).toEqual(before.model.sheets.map(sheet => sheet.cells))
+  await page.getByRole('grid', { name: '工作表画布', exact: true }).press('F2')
+  await page.locator('.canvas-cell-input input').fill('普通编辑')
+  await footer.getByRole('tab', { name: "Peer's data", exact: true }).click()
+  await expect.poll(async () => (await capture(page)).model.sheets[0]!.cells['1:1']?.value).toBe('普通编辑')
+})
+
+test('function parameter range selector supports peer drag, cancel and restores its captured insertion cell', async ({ page }) => {
+  const ownerName = await addReferencePeer(page), footer = page.getByTestId('sheet-footer'), ribbon = page.getByTestId('workbench-ribbon')
+  const address = page.getByRole('textbox', { name: '名称框', exact: true })
+  await address.fill('C1'); await address.press('Enter')
+  await ribbon.getByRole('tab', { name: '公式', exact: true }).click()
+  await ribbon.getByRole('button', { name: '常用与统计', exact: true }).click()
+  await page.getByRole('menu', { name: '常用与统计', exact: true }).getByRole('menuitem', { name: '插入函数', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '插入函数', exact: true }), before = await capture(page)
+  await dialog.getByRole('button', { name: '选择参数 1 区域', exact: true }).click()
+  const selector = page.getByRole('dialog', { name: '选择函数参数区域', exact: true })
+  await expect(dialog).toBeHidden()
+  await footer.getByRole('tab', { name: "Peer's data", exact: true }).click(); await dragReference(page)
+  await expect(selector.getByRole('textbox', { name: '函数区域引用', exact: true })).toHaveValue("'Peer''s data'!B2:B3")
+  await selector.getByRole('button', { name: '完成区域选择', exact: true }).click()
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('textbox', { name: /^函数参数 1 / })).toHaveValue("'Peer''s data'!B2:B3")
+  await dialog.getByRole('button', { name: '选择参数 1 区域', exact: true }).click()
+  await selector.getByRole('textbox', { name: '函数区域引用', exact: true }).fill('A1')
+  await selector.getByRole('button', { name: '取消区域选择', exact: true }).click()
+  await expect(dialog.getByRole('textbox', { name: /^函数参数 1 / })).toHaveValue("'Peer''s data'!B2:B3")
+  await dialog.getByRole('button', { name: '插入到公式栏', exact: true }).click()
+  await expect(footer.getByRole('tab', { name: ownerName, exact: true })).toHaveAttribute('aria-selected', 'true')
+  const formula = page.getByRole('textbox', { name: '公式编辑', exact: true })
+  await expect(formula).toHaveValue("=SUM('Peer''s data'!B2:B3)")
+  expect((await capture(page)).undo).toBe(before.undo)
+  await formula.press('Enter')
+  await expect.poll(async () => (await capture(page)).model.sheets[0]!.cells['0:2']?.formula).toBe("=SUM('Peer''s data'!B2:B3)")
+  expect((await capture(page)).undo).toBe(before.undo + 1)
+})
+
+test('function range selection rejects a changed owner revision and cannot insert into the displayed peer', async ({ page }) => {
+  await addReferencePeer(page)
+  const ribbon = page.getByTestId('workbench-ribbon'), footer = page.getByTestId('sheet-footer')
+  await ribbon.getByRole('tab', { name: '公式', exact: true }).click()
+  await ribbon.getByRole('button', { name: '常用与统计', exact: true }).click()
+  await page.getByRole('menu', { name: '常用与统计', exact: true }).getByRole('menuitem', { name: '插入函数', exact: true }).click()
+  await page.getByRole('dialog', { name: '插入函数', exact: true }).getByRole('button', { name: '选择参数 1 区域', exact: true }).click()
+  await footer.getByRole('tab', { name: "Peer's data", exact: true }).click()
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('D5').setValue('新的外部编辑')
+  })
+  const changed = await capture(page), selector = page.getByRole('dialog', { name: '选择函数参数区域', exact: true })
+  await expect(selector.getByRole('button', { name: '完成区域选择', exact: true })).toBeDisabled()
+  await dragReference(page)
+  expect((await capture(page)).model.sheets.map(sheet => sheet.cells)).toEqual(changed.model.sheets.map(sheet => sheet.cells))
+  await selector.getByRole('button', { name: '取消区域选择', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '插入函数', exact: true }).getByRole('button', { name: '插入到公式栏', exact: true })).toBeDisabled()
+})

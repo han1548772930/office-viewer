@@ -16,6 +16,10 @@ export type SpreadsheetRenderSheet = ExcelSheetView & {
   showGridlines?: boolean
 }
 export interface GridViewport { width: number; height: number; scrollLeft: number; scrollTop: number; zoom: number; headerWidth?: number; headerHeight?: number }
+/** A non-cell page shares drawing transforms without inventing a grid selection. */
+export interface SpreadsheetPageLayout {
+  originX: number; originY: number; paddingX: number; paddingY: number; width: number; height: number
+}
 export interface GridRange { startRow: number; startColumn: number; endRow: number; endColumn: number; rangeType?: 0 | 1 | 2 | 3 }
 export type GridHit = { kind: 'cell'; row: number; column: number; key: string } | { kind: 'fill-handle'; range: GridRange } | { kind: 'row'; row: number } | { kind: 'column'; column: number } | { kind: 'all' } | { kind: 'resize-row'; row: number; size: number } | { kind: 'resize-column'; column: number; size: number } | { kind: 'outline-toggle'; axis: 'row' | 'column'; groupId: string; collapsed: boolean } | { kind: 'outline-level'; axis: 'row' | 'column'; level: number }
 export interface OutlineControlRect extends RenderRect { axis: 'row' | 'column'; groupId: string; collapsed: boolean }
@@ -137,6 +141,7 @@ export class SpreadsheetGeometry {
   readonly merges: GridRange[]
   private readonly mergeRowIndex: MergeRowNode | undefined
   private readonly contentColumns = new Map<number, number[]>()
+  private readonly expandedMergeRanges = new Map<string, GridRange>()
   /** Exclusive model indices; the fixed panes start at frozenFirstRow/Column. */
   readonly frozenRows: number
   readonly frozenColumns: number
@@ -150,18 +155,20 @@ export class SpreadsheetGeometry {
   readonly headerHeight: number
   readonly rowOutlineGutterWidth: number
   readonly columnOutlineGutterHeight: number
+  readonly page?: SpreadsheetPageLayout
   private readonly outlineViews: Record<'row' | 'column', SheetOutlineViewModel[]>
   private readonly outlineLevels: Record<'row' | 'column', ReturnType<typeof getSheetOutlineLevelControls>>
-  constructor(sheet: SpreadsheetRenderSheet) {
+  constructor(sheet: SpreadsheetRenderSheet, page?: SpreadsheetPageLayout) {
     this.sheet = sheet
-    this.outlineViews = { row: sheet.outline ? getSheetOutlineViewModels(sheet.outline, 'row', sheet.rowCount) : [],
-      column: sheet.outline ? getSheetOutlineViewModels(sheet.outline, 'column', sheet.columnCount) : [] }
-    this.outlineLevels = { row: sheet.outline ? getSheetOutlineLevelControls(sheet.outline, 'row') : [],
-      column: sheet.outline ? getSheetOutlineLevelControls(sheet.outline, 'column') : [] }
+    this.page = page
+    this.outlineViews = { row: !page && sheet.outline ? getSheetOutlineViewModels(sheet.outline, 'row', sheet.rowCount) : [],
+      column: !page && sheet.outline ? getSheetOutlineViewModels(sheet.outline, 'column', sheet.columnCount) : [] }
+    this.outlineLevels = { row: !page && sheet.outline ? getSheetOutlineLevelControls(sheet.outline, 'row') : [],
+      column: !page && sheet.outline ? getSheetOutlineLevelControls(sheet.outline, 'column') : [] }
     this.rowOutlineGutterWidth = this.outlineLevels.row.length ? this.outlineLevels.row.length * OUTLINE_LANE_SIZE + 4 : 0
     this.columnOutlineGutterHeight = this.outlineLevels.column.length ? this.outlineLevels.column.length * OUTLINE_LANE_SIZE + 4 : 0
-    this.headerWidth = GRID_HEADER_WIDTH + this.rowOutlineGutterWidth
-    this.headerHeight = GRID_HEADER_HEIGHT + this.columnOutlineGutterHeight
+    this.headerWidth = page?.paddingX ?? GRID_HEADER_WIDTH + this.rowOutlineGutterWidth
+    this.headerHeight = page?.paddingY ?? GRID_HEADER_HEIGHT + this.columnOutlineGutterHeight
     // Parsed Office sheets carry their default axis sizes. The workbench keeps
     // its wider first column only for sheets without an explicit default.
     const defaultRowHeight = sheet.defaultRowHeight ?? 26
@@ -172,15 +179,15 @@ export class SpreadsheetGeometry {
     const rowSizes = effectiveSheetRowSizes(sheet)
     this.rows = new AxisIndex(sheet.rowCount, defaultRowHeight, rowSizes.sizes, [...hiddenSheetRows(sheet)], rowSizes.spans, sheetAxisViewHiddenSpans(sheet, 'row'))
     this.columns = new AxisIndex(sheet.columnCount, defaultColumnWidth, columnWidths, [...hiddenSheetColumns(sheet)], sheet.columnWidthSpans, sheetAxisViewHiddenSpans(sheet, 'column'))
-    const freeze = normalizeSheetFreeze(sheet.freeze ?? {}, sheet.rowCount, sheet.columnCount)
+    const freeze = normalizeSheetFreeze(page ? {} : sheet.freeze ?? {}, sheet.rowCount, sheet.columnCount)
     this.frozenFirstRow = freeze.firstRow ?? 0
     this.frozenFirstColumn = freeze.firstColumn ?? 0
     this.frozenRows = this.frozenFirstRow + freeze.rows
     this.frozenColumns = this.frozenFirstColumn + freeze.columns
-    this.sheetOriginX = this.columns.offset(this.frozenFirstColumn)
-    this.sheetOriginY = this.rows.offset(this.frozenFirstRow)
-    this.frozenHeight = this.rows.offset(this.frozenRows) - this.sheetOriginY
-    this.frozenWidth = this.columns.offset(this.frozenColumns) - this.sheetOriginX
+    this.sheetOriginX = page?.originX ?? this.columns.offset(this.frozenFirstColumn)
+    this.sheetOriginY = page?.originY ?? this.rows.offset(this.frozenFirstRow)
+    this.frozenHeight = page ? 0 : this.rows.offset(this.frozenRows) - this.sheetOriginY
+    this.frozenWidth = page ? 0 : this.columns.offset(this.frozenColumns) - this.sheetOriginX
     this.merges = (sheet.merges ?? []).flatMap(value => { const [a, b] = value.split(':'); const start = parseAddress(a), end = parseAddress(b ?? a); return start && end ? [{ startRow: Math.min(start.row, end.row), startColumn: Math.min(start.column, end.column), endRow: Math.max(start.row, end.row), endColumn: Math.max(start.column, end.column) }] : [] })
     const bands = new Map<string, MergeBand>()
     this.merges.forEach((range, order) => {
@@ -276,9 +283,34 @@ export class SpreadsheetGeometry {
       height: (this.rows.offset(endRow + 1) - this.rows.offset(startRow)) * scale,
     }
   }
+  /** Cell selections include the complete transitive set of intersecting merged cells. */
+  expandMergedRange(range: GridRange): GridRange {
+    if (range.rangeType === 1 || range.rangeType === 2 || range.rangeType === 3 || !this.merges.length) return { ...range }
+    const key = `${range.startRow}:${range.startColumn}:${range.endRow}:${range.endColumn}:${range.rangeType ?? ''}`
+    const cached = this.expandedMergeRanges.get(key)
+    if (cached) return { ...cached }
+    const result = { ...range }
+    let expanded = true
+    while (expanded) {
+      expanded = false
+      for (const merge of this.merges) {
+        if (merge.startRow > result.endRow || merge.endRow < result.startRow
+          || merge.startColumn > result.endColumn || merge.endColumn < result.startColumn) continue
+        const startRow = Math.min(result.startRow, merge.startRow), startColumn = Math.min(result.startColumn, merge.startColumn)
+        const endRow = Math.max(result.endRow, merge.endRow), endColumn = Math.max(result.endColumn, merge.endColumn)
+        if (startRow !== result.startRow || startColumn !== result.startColumn || endRow !== result.endRow || endColumn !== result.endColumn) {
+          Object.assign(result, { startRow, startColumn, endRow, endColumn }); expanded = true
+        }
+      }
+    }
+    if (this.expandedMergeRanges.size >= 128) this.expandedMergeRanges.clear()
+    this.expandedMergeRanges.set(key, { ...result })
+    return result
+  }
   /** Scroll offsets in CSS pixels, shared by keyboard navigation and the input bridge. */
   scrollForCell(row: number, column: number, viewport: GridViewport): { scrollLeft: number; scrollTop: number } {
     const current = { scrollLeft: viewport.scrollLeft, scrollTop: viewport.scrollTop }
+    if (this.page) return current
     if (row < 0 || column < 0 || row >= this.rows.count || column >= this.columns.count || viewport.zoom <= 0 || !Number.isFinite(viewport.zoom)) return current
     const merge = this.mergeAt(row, column)
     const startRow = merge?.startRow ?? row, startColumn = merge?.startColumn ?? column
@@ -307,6 +339,7 @@ export class SpreadsheetGeometry {
     }
   }
   hitTest(x: number, y: number, viewport: GridViewport): GridHit | undefined {
+    if (this.page) return undefined
     if (x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) return undefined
     if (!this.rows.count || !this.columns.count) return undefined
     for (const control of this.outlineLevelRects()) if (containsPoint(control, x, y)) return { kind: 'outline-level', axis: control.axis, level: control.level }
@@ -422,6 +455,13 @@ export class SpreadsheetGeometry {
     }
   }
   panes(viewport: GridViewport): Array<{ rows: number[]; columns: number[]; clip: RenderRect }> {
+    if (this.page) {
+      const left = this.headerWidth - viewport.scrollLeft, top = this.headerHeight - viewport.scrollTop
+      const x = Math.max(0, left), y = Math.max(0, top)
+      return [{ rows: [], columns: [], clip: { x, y,
+        width: Math.max(0, Math.min(viewport.width, left + this.page.width * viewport.zoom) - x),
+        height: Math.max(0, Math.min(viewport.height, top + this.page.height * viewport.zoom) - y) } }]
+    }
     const z = viewport.zoom, fw = Math.max(0, Math.min(viewport.width - this.headerWidth, this.frozenWidth * z)), fh = Math.max(0, Math.min(viewport.height - this.headerHeight, this.frozenHeight * z))
     const frozenRows = this.rows.visible(this.sheetOriginY, this.sheetOriginY + fh / z, this.frozenFirstRow, this.frozenRows)
     const frozenColumns = this.columns.visible(this.sheetOriginX, this.sheetOriginX + fw / z, this.frozenFirstColumn, this.frozenColumns)

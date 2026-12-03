@@ -470,3 +470,16 @@ setter 默认捕获当前 revision/history generation；getter 先检查查看�
 - [画布入口](../../packages/office-studio/src/components/document/DocumentCanvasViewport.vue) 和 [屏幕提示绘制](../../packages/office-studio/src/features/document/rendering/content-control-scene.ts) 不再给未选中、未悬停的控件绘制常驻边线。指针离开、取消、切换宿主和卸载清理悬停；滚动、缩放与重新排版使用当前几何再命中，不缓存旧片段。同一页眉页脚重复渲染时，提示按交互页定位。框形仍按可见物理片段及其 clip 绘制，而不是用全范围外接大框跨列或跨页；主题色、原作者色及物理像素吸附保留。
 - 区间提示与可编辑目标分开：[屏幕选中解析](../../packages/office-studio/src/features/document/services/content-controls.ts) 可以按范围起点选中内层；明确选中的父控件仍优先。`hidden` 仍保留[原命中几何](../../packages/office-studio/src/features/document/layout/content-control-geometry.ts)，没有改变编辑、锁、值承载、打印或内容历史。悬停时的值下拉触发器（上游 `_createTrigger`）不在本次描边修改中；现有值入口、Popup 及其权限校验维持原状。底层 Canvas 后端、模型数据和常规／上下文根入口增量均为 0。
 - [契约草稿](../../packages/office-studio/tests/content-control-geometry.contract.test.js) 覆盖闲置、悬停、选中优先、隐藏选中不回退、重复 story 的页亲和、嵌套反向选区、剪裁与打印隔离；[浏览器草稿](../../packages/office-studio/tests/document-content-control-workbench.browser.test.js) 读取实际 Canvas2D 画笔调用并核对选区、指针离开和历史未变。实际 Canvas2D 与 WebGPU、真实 DPR 像素和 PDF/打印均未执行验收。
+
+<a id="doc-11-hover-value-trigger-2026-12-03"></a>
+
+#### 2026-12-03 悬停值触发器交接复核
+
+状态：**已接入，未验收**。续接线程 `01a23bae-db76-78a1-85c4-cd60faa5aad0` 时复核当前 `28d1ef9`，确认前子任务的值触发器已随该提交落盘；上一节“悬停值触发器不在本次修改中”只描述之前的描边批次。本节补交接证据，不把既有实现计作本轮新增能力。
+
+固定 S3 `lib/es/index.js` 的 `SdtHighlightRenderController._update/_createTrigger` 与 `SdtPopupService`：选中范围优先于悬停；胜出范围为 `date`、`dropDownList`、`comboBox` 且内容未锁时，沿范围边界生成日历/下拉按钮，指针进入 anchor 后维持悬停，点击才打开值编辑。`hidden` 不显示按钮。这里是上下文浮层，常规与上下文 Ribbon 根数增量均为 0。
+
+- [DocumentCanvasViewport.vue](../../packages/office-studio/src/components/document/DocumentCanvasViewport.vue) 的 `contentControlValueTarget`、`contentControlHoverAt` 与 `setContentControlAnchorHovered`，按当前权威几何、物理页及 host 选一个目标；选区拖动、IME、绘图手势、失活时清理。离开画布到旁边 Ant 按钮允许 180ms 过渡，按钮悬停取消清理；滚动/缩放/排版变化重新命中。
+- [documentContentControlValueAnchor](../../packages/office-studio/src/features/document/layout/content-control-geometry.ts) 从被选物理页的可见片段生成一个 24px 按钮，并在视口右缘移到左边或夹紧。与固定实现按范围高度生成按钮存在尺寸差异；没有越过裁剪选另一个隐藏页的片段。该几何不写内容模型或历史。
+- [DocumentContentControlOverlay.vue](../../packages/office-studio/src/components/document/DocumentContentControlOverlay.vue) 使用既有 Ant Button/Popover/Form/DatePicker/Select/AutoComplete、统一 token 和原值命令。点击先选择准确的 host/page 并重新捕获输入 generation；悬停转选中保持同一 Popover，`Alt+ArrowDown` 可打开当前选中值，Escape/取消恢复合法焦点。提交仍走共享内容权限、控件锁和文档历史；source/host/selection/权限改变即取消旧草稿。
+- 已有[几何草稿](../../packages/office-studio/tests/content-control-geometry.contract.test.js)和[工作台草稿](../../packages/office-studio/tests/document-content-control-workbench.browser.test.js)覆盖唯一胜出按钮、跨按钮间隙、隐藏/锁/拖选、键盘打开、共享页眉第二物理页提交及历史。当前未执行；真实 Windows IME、主题/动画/焦点、Canvas2D/WebGPU 和 Office 组合仍未验收。

@@ -30,7 +30,7 @@ export function chartDrawingWorldPoint(chart: ChartDrawingProjection, point: Cha
 }
 
 export function chartDrawingViewportPoint(chart: ChartDrawingProjection, point: ChartVector, view: ChartDrawingViewport): ChartVector {
-  const world = chartDrawingWorldPoint(chart, point), scale = Math.max(0.1, view.zoom / 100)
+  const world = chartDrawingWorldPoint(chart, point), scale = view.zoom > 0 && Number.isFinite(view.zoom) ? view.zoom / 100 : 1
   return { x: (view.headerWidth ?? GRID_HEADER_WIDTH) + (world.x - GRID_HEADER_WIDTH) * scale - view.scrollLeft,
     y: (view.headerHeight ?? GRID_HEADER_HEIGHT) + (world.y - GRID_HEADER_HEIGHT) * scale - view.scrollTop }
 }
@@ -43,7 +43,7 @@ export function chartDrawingViewportBounds(chart: ChartDrawingProjection, rect: 
 }
 
 export function chartDrawingLocalPoint(chart: ChartDrawingProjection, point: ChartVector, view: ChartDrawingViewport): ChartVector {
-  const scale = Math.max(0.1, view.zoom / 100), x = (point.x + view.scrollLeft - (view.headerWidth ?? GRID_HEADER_WIDTH)) / scale,
+  const scale = view.zoom > 0 && Number.isFinite(view.zoom) ? view.zoom / 100 : 1, x = (point.x + view.scrollLeft - (view.headerWidth ?? GRID_HEADER_WIDTH)) / scale,
     y = (point.y + view.scrollTop - (view.headerHeight ?? GRID_HEADER_HEIGHT)) / scale, geometry = chart.drawingGeometry
   if (!geometry) return { x: x + GRID_HEADER_WIDTH - chart.position.x, y: y + GRID_HEADER_HEIGHT - chart.position.y }
   const local = drawingAffinePoint(invertDrawingAffine(geometry.matrix), x, y)

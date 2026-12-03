@@ -94,3 +94,47 @@
 | [引用选区消费][crosshair-render] | 编辑当前表公式时，在可插入操作数或已有引用的位置可点选、拖选区域和拖选整行/列；预览不移动作者选区、不提交工作簿，鼠标松手将引用写入同一个输入草稿，由原有确认命令一次提交。十字高亮读取引用选区而非普通选区，整行/列只画引用轮廓，不生成十字。轮廓使用与选框相同的冻结区域裁剪与物理像素描边。 | 复用现有公式引用扫描，不新增公式引擎。**跨表拾取、公式对话框的引用选区和 chart sheet 自动适应视口**未齐；这些不是仅需运行验证的项目。 |
 
 本续批的常规 View 根仍为 **6**，运行时/窄屏未重新盘点。新增 [公开操作、快照、滚轮和公式 slot 草稿](../../packages/office-studio/tests/sheet-view-operations.contract.test.js)，补 [双后端共用场景草稿](../../packages/office-studio/tests/sheet-crosshair-highlight.contract.test.js) 及 [底栏、逐表缩放、公式引用浏览器草稿](../../tests/browser/sheet-view-toolbar.spec.ts)。.xlsx 的真实 Excel 重开、跨后端实测、输入法、权限及缩放边界均未验收；草稿未运行。
+
+<a id="sheet-reference-session-2026-12-03"></a>
+
+## 2026-12-03 续接：跨表与函数参数引用选区
+
+固定 [use-switch-sheet](../../../univer/packages/sheets-formula-ui/src/views/formula-editor/hooks/use-switch-sheet.ts)、[use-sheet-selection-change](../../../univer/packages/sheets-formula-ui/src/views/formula-editor/hooks/use-sheet-selection-change.ts) 和 [editor-bridge](../../../univer/packages/sheets-ui/src/controllers/render-controllers/editor-bridge.render-controller.ts) 区分作者单元格与查看的引用表：支持跨表的公式编辑器切表后刷新引用轮廓，peer 范围限定表名；进入 Chart 表先收束 Grid 编辑。此前本地切表一律 finish/cancel 的缺口，本批替换为以下生产链路，状态仍未验收。
+
+- [ExcelWorkbench](../../packages/office-studio/src/components/ExcelWorkbench.vue) 保留作者的 session/key/recorder、独立切换显示表的选区/缩放/滚动；普通单元格文本切表仍提交。合法操作数/引用位置可切到 peer，单格 Canvas 输入在 peer 隐藏，公式栏保留作者地址和草稿。确认先同步回到作者表，再复用既有单格输入事务、验证、权限、内容历史和保存；Escape 返回作者且不提交。
+- [引用 helper](../../packages/office-studio/src/features/sheet-workbench/sheet-formula-reference-pick.ts) 的轮廓以作者表解释未限定地址，以显示表筛选已限定地址；选取 peer 时复用统一表名转义和绝对标记。gesture owner 含显示 sheet ID、会话、文字版本和光标范围，旧表松手回执不写入新表；源表/范围查看权限及作者编辑权限在实际应用时重核。嵌入表、Chart 表、组字、被撤销权限和失活宿主不沿用引用选择。
+- [SheetFunctionDialog](../../packages/office-studio/src/components/spreadsheet/SheetFunctionDialog.vue) 每个实际参数增加“选择区域”，表达式页增加一个对应入口；复用 `antdv-next` Form/Input/Button/Modal，选择时收起主 Modal，使用无 mask、无焦点锁定的紧凑 Modal，允许操作 Canvas 与工作表标签。选择值属于参数草稿；完成才替换当前参数，取消保留原值，再回到主窗。标量/完整参数可显式替换，部分文字只在合法引用位置选取；IME 中暂停选择与完成。
+- 插入目标在打开函数窗时捕获，带 studio/unit/sheet/key/revision；查看 peer 不改变插入目标。插入前验证原目标与版本，返回作者表后才创建公式栏草稿；最终仍由原确认命令发布一次历史。对话框关闭、产品/用户/宿主切换清理选择，内容修订变化拒绝过期插入。[SheetFooter](../../packages/office-studio/src/components/spreadsheet/SheetFooter.vue) 的全部工作表按钮/菜单沿用统一编辑器 focus owner，避免打开目录就提前提交。
+
+本批没有新增常驻 Ribbon 根、View 根、函数名称、内容模型或 Worker/WASM 协议。函数参数入口是现有函数窗下的动态子控件（按本次实际参数槽数，每槽一个；表达式页一个），不能把 520 个名称或参数槽数当作新增功能完成数。图表工作表 fit 由共享主任务实现，本批仅接主图 props、动态 header/居中坐标、自动 fit 回执与 zoomToFit 状态；手动缩放关闭 fit，Chart 表不显示公式栏或启动单格输入。
+
+[合同草稿](../../packages/office-studio/tests/sheet-view-operations.contract.test.js) 新增 2 条，覆盖作者/peer 轮廓归属、单引号、绝对地址、参数 token/字面量/组字与整参数替换；[浏览器草稿](../../tests/browser/sheet-view-toolbar.spec.ts) 新增 4 条，覆盖跨表拖选/作者单历史及撤销、Escape/普通切表输入、参数选择完成/取消/目标恢复、外部修订后拒绝。均未运行；真实 IME、权限撤销、两后端 Canvas、文件保存重开、Chart 页完整行为和性能留待统一验证。
+
+限定只读静态检查通过：6 份生产/草稿文件、3 个 Vue 模板和 229 处相对引用无语法/缺失路径；两份 Sheets 证据的 101 条本地链接存在，持有文件 `git diff --check` 通过。没有执行类型、测试、构建、WASM、dev、浏览器、Office 或基准，后续变更不继承这次静态结果。
+
+<a id="chart-sheet-clipboard-2026-12-03"></a>
+
+## 2026-12-03 续接：图表工作表只处理对象剪贴板
+
+固定发布缓存 [sheets-chart-ui v1.6.0](../../.research.local/univer-1.6.0/packages/sheets-chart-ui/lib/es/index.js) 的 `chart-sheet-paste.onBeforePaste` 在 CHART 工作表仅接受 copy cache 的 `skipCellCopy === true`；同一控制器提供主图无 focus 时的 copy/edit 回退。这里引用的是项目内已存在的固定研究缓存，没有安装商业 SDK，也不声称知道闭源内部代码。本批不增加常驻/上下文根或新的图表类型，限制的是隐藏 Grid 的输入路径，图表与图片继续保留可执行对象操作。
+
+- [工作台](../../packages/office-studio/src/components/ExcelWorkbench.vue) 将 Chart 页的格格式化能力、单格输入、公式栏与直接 `setCellValue` 关闭；空白画布 copy/cut、Ctrl/Cmd+C/X 和 Enter/F2 转入共享主任务的 `ChartOverlay.routeClipboardCommand`。复制/编辑回退主图，已选图片保留原图像链；主图剪切不落到隐藏 A1。Ribbon 使用实际图源读取权限判断 copy，格专用的选择性复制/粘贴不可执行。
+- [剪贴板 UI controller](../../packages/office-studio/src/components/spreadsheet/use-sheet-clipboard.ts) 新增内部 `cellClipboardEnabled` 宿主能力。在 Chart 页，普通 TSV/HTML、旧单元格 cache、原始图片 HTML/files 与 recent 模式重写在格算法和入站远程图片准备前拒绝；没有更改单元格、清除缓存、生成 copy mark 或新增内容历史。经验证的 image-object token 仍复用原对象复制/粘贴、源权限和单次历史。
+- `pasteDrawingContent` 在实际系统内容读取后，仅对匹配的 chart-object token 调用 `ChartOverlay.pasteDrawingClipboard` 并等待真实 Promise 结果。普通 Grid 同样可接这个对象回调，图表页复制到普通表不把 token 当作单元格文本；图片 token 继续原分支，系统内容不匹配旧 chart cache 时不抢占。原生 paste 仍由已有 ChartOverlay capture 先识别图表对象。
+- 跨表公式输入另加晚到原单格宿主事件守卫：显示 peer 时只接受同一作者会话的公式栏事件，隐藏/卸载的 cell 输入不能回写草稿；最终事务仍先同步回作者表。嵌入表判定按真实 studio domain metadata 查找，不向 ExcelSheetView 搬运未知字段。
+
+[UI 合同草稿](../../packages/office-studio/tests/sheet-clipboard-ui.contract.test.js) 新增 3 条（两种宿主/成功拒绝分支展开），覆盖实际模型与历史不变、原生事件拦截、等待对象结果及真实图片对象粘贴；[独立浏览器草稿](../../tests/browser/sheet-chart-clipboard.spec.ts) 新增 2 条，覆盖隐藏格隔离，以及无 focus 主图复制到 Grid 后的对象数/单历史/撤销和 cell 不变。均未运行。原生剪贴板权限、图片/图表在实际双后端宿主的切换、用户和权限重入、保存/独立 Office 重开仍待统一验收。
+
+本续批限定只读检查：9 份生产/草稿文件、3 个 Vue 模板、263 处相对引用与两份证据的 107 条本地链接无失败，持有文件 diff 空白检查通过；未执行运行验证。接口增量仅为内部 UI 宿主能力和共享主任务的 ChartOverlay 方法接线，未改公开数据模型、Rust 或 WASM 协议。
+
+<a id="chart-page-move-2026-12-03"></a>
+
+## 2026-12-03 续接：图表页子对象的实际移动边界
+
+共享主任务按固定 Pro [图表页缓存](../../.research.local/univer-1.6.0/packages/sheets-chart-ui/lib/es/index.js) 收口主图页面、fit 和对象命令后，本批补上键盘移动消费端。[sheetDrawingMoveExtent](../../packages/office-studio/src/features/sheet-drawings/sheet-drawing-move.ts) 不再给 Chart 页返回整张 Grid 的行列长度，而是使用唯一 `primaryChartForSheet` 和 `chartDrawingWorldBounds`，减去相同的 44/26 内容坐标原点，得到页面的实际 `left/top/width/height`；旋转、反射和负原点保留完整仿射外包范围，缺失或坏主图明确拒绝，不回退到全网格。
+
+[planDrawingMove](../../packages/office-studio/src/features/drawing-groups/drawing-group-move.ts) 的内部 extent 增加可选 `left/top`（默认 0）及 `constrainAll`。Chart 页传 `constrainAll:true`，None 锚图片/形状也受页面约束；普通表保持原来 None 锚可越出 skeleton 的契约。所有选中叶对象或组外框计算共同可移动区间，只发布一个 world translation，因此混合选中、嵌套组与组内距离不会被逐对象夹紧破坏。页面边界在既有六位小数步长处理后再夹紧，避免小数舍入把子对象推到页外；平移无法容纳的超大选区返回 no-op，不改尺寸或跳到另一边。
+
+公开命令/Facade、普通 1px / Shift 10px 步长、统一 mutation/历史与 Office 作者模型不新增协议；主任务既有 `sheet.command.move-drawing` 和 standalone controller 复用同一 extent/planner。新增常驻、扩展、上下文和溢出根均为 0。
+
+新增 [真实领域模型与仿射边界合同草稿](../../packages/office-studio/tests/sheet-chart-page-move.contract.test.js) 6 条：非零页原点和混选共同 delta、旋转主图/反射子图、负页原点、全 None 嵌套组与逆事务、严格小数页边界/超大选区不跳位、普通 Grid 不变及坏页拒绝。未运行；真实 UI 键盘、保护、单次历史/重开、两后端和 Office 文件往返仍未验收。

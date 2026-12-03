@@ -14,7 +14,7 @@ export function registerSheetViewOperations(api: OfficeStudio): Disposable {
     return changed
   }))
   for (const id of Object.values(SHEET_ZOOM_COMMANDS)) {
-    registrations.push(api.registerCommand<{ unitId?: string; subUnitId?: string; value?: number; zoomRatio?: number; delta?: number; reset?: boolean } | undefined, boolean>(id, input => {
+    registrations.push(api.registerCommand<{ unitId?: string; subUnitId?: string; value?: number; zoomRatio?: number; zoomToFit?: boolean | 0 | 1; delta?: number; reset?: boolean } | undefined, boolean>(id, input => {
       if (!input) return false
       const unitId = input.unitId ?? api.activeWorkbookId
       const sheetId = input.subUnitId ?? api.getWorkbookModel(unitId)?.activeSheetId
@@ -22,7 +22,8 @@ export function registerSheetViewOperations(api: OfficeStudio): Disposable {
       const value = id === SHEET_ZOOM_COMMANDS.fromToolbar ? (input.value ?? NaN) / 100
         : id === SHEET_ZOOM_COMMANDS.change ? input.reset ? 1 : Math.round((api.getWorksheetZoomRatio(unitId, sheetId) + (input.delta ?? NaN)) * 100) / 100
           : input.zoomRatio
-      return typeof value === 'number' && Number.isFinite(value) && api.setWorksheetZoomRatio(unitId, sheetId, value)
+      return typeof value === 'number' && Number.isFinite(value) && api.setWorksheetZoomRatio(unitId, sheetId, value,
+        id === SHEET_ZOOM_COMMANDS.operation && (input.zoomToFit === true || input.zoomToFit === 1))
     }))
   }
   return { dispose: () => { for (const registration of registrations) registration.dispose() } }

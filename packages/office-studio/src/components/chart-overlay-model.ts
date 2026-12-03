@@ -4,6 +4,7 @@ import { cloneModel } from '../domain/serialization'
 import { cloneChartOptions } from '../features/charts/chart-options'
 import type { ExcelCellView, ExcelWorkbookView } from '../services/excelViewAdapter'
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, SpreadsheetGeometry, type GridRange, type SpreadsheetRenderSheet } from '../rendering/spreadsheet/layout'
+import { CHART_SHEET_METADATA_KEY } from '../features/charts/chart-sheet-model.ts'
 
 export type ExcelWorkbookChartView = ExcelWorkbookView & { charts?: ChartModel[] }
 export interface ChartLayoutChange {
@@ -32,6 +33,8 @@ export function toChartWorkbook(view: ExcelWorkbookChartView): WorkbookModel {
       id: source.id,
       name: source.name,
       visible: source.visible ?? true,
+      zoom: source.zoom, zoomToFit: source.zoomToFit,
+      metadata: source.chartSheet ? { [CHART_SHEET_METADATA_KEY]: cloneModel(source.chartSheet) } : undefined,
       images: source.images ? cloneModel(source.images) : undefined,
       drawingState: source.drawingState ? cloneModel(source.drawingState) : undefined,
       shapes: source.shapes ? cloneModel(source.shapes) : undefined,

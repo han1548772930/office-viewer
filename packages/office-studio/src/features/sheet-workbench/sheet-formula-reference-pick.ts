@@ -7,6 +7,26 @@ type SheetBounds = { name: string; rowCount: number; columnCount: number }
 export interface SheetFormulaReferenceSlot extends TextBounds { previous?: FormulaReferenceArea }
 export interface SheetFormulaReferenceGuide { source: number; range: GridRange }
 export interface SheetFormulaReferenceCanvasState { owner: string; guides: readonly SheetFormulaReferenceGuide[]; replacing: number }
+export interface SheetFunctionReferenceRequest extends TextBounds { id: number; text: string; composing: boolean }
+export interface SheetFunctionReferenceResult { id: number; text: string; caret: number; sequence: number }
+
+/** A parameter editor shares the same operand/reference rules as the cell formula editor. */
+export function sheetFunctionReferenceSlot(request: SheetFunctionReferenceRequest): SheetFormulaReferenceSlot | undefined {
+  if (request.composing) return undefined
+  const slot = sheetFormulaReferenceSlot(`=${request.text}`, { start: request.start + 1, end: request.end + 1 })
+  if (slot) return { ...slot, start: slot.start - 1, end: slot.end - 1 }
+  // The explicit parameter selector may replace a complete scalar/expression as well.
+  if (request.start === 0 && request.end === request.text.length) return { start: 0, end: request.end }
+  return undefined
+}
+
+export function sheetFunctionPickedReference(request: SheetFunctionReferenceRequest, range: GridRange,
+  peerName?: string): Omit<SheetFunctionReferenceResult, 'sequence'> | undefined {
+  const slot = sheetFunctionReferenceSlot(request)
+  if (!slot) return undefined
+  const text = sheetFormulaPickedAddress(range, slot.previous, peerName)
+  return { id: request.id, text: request.text.slice(0, slot.start) + text + request.text.slice(slot.end), caret: slot.start + text.length }
+}
 
 function outsideLiteral(formula: string, end: number): boolean {
   let quote = '', brackets = 0, arrays = 0

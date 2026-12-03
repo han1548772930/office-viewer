@@ -108,6 +108,49 @@ Workbench 的原 inactive/composition 守卫增加 `doc.command.horizontal-line`
 
 本批没有新增产品 UI；既有 Ribbon、输入桥与主题继续沿 Vue / `antdv-next` / ConfigProvider。完整浏览器运行、主题/RTL、焦点与原生 IME、性能/内存均未验收。前述六处上下文/gap、非空段落下边框绘制、完整继承及 Office 文件往返缺口保持原范围，未以本批禁用与输入守卫标为完成。
 
+<a id="doc-02-horizontal-line-gap-border-2026-12-03"></a>
+
+### 2026-12-03 六处上下文、结构间隔与非空段落下边框
+
+状态：**已接入，未验收**。继续读取本节固定的 `paragraph-menu.ts`、`schema.ts`、`doc-horizontal-line.command.ts`、`break-line.command.ts` 与 `docs/utils/paragraphs.ts`；绘制参照固定 `engine-render/src/components/docs/document.ts::_drawParagraphBorders` 的原始作者线宽、段落缩进和下边距。该实现没有宣称复制上游内部段落流或全部 Word 边框样式。
+
+| 原有上下文挂载 | 本地菜单位置 | 命令与目标 |
+| --- | --- | --- |
+| 段落右键下方插入 | `layout-below` | bellow；明确 `afterBlockId` |
+| 内容间隔插入 | `content-insert` | bellow；明确 `afterBlockId` |
+| 空段落菜单 | `empty-paragraph` | horizontal-line；当前文本选区 |
+| 段落浮动插入 | `quick-insert` | horizontal-line；当前文本选区 |
+| 段落浮动下方插入 | `quick-insert-below` | bellow；明确 `afterBlockId` |
+| 表格块下方插入 | `table-below` | bellow；完整表格 ID |
+
+此前确认缺失的 6 处上下文子项由 [document-structure-ribbon.ts](../../packages/office-studio/src/components/document/document-structure-ribbon.ts) 挂到既有 Ant Dropdown/Menu/Drawer。经典和窄屏沿用同一菜单定义；叶项的 order 分别保留普通 3、空段落 4、quick 5。现有结构/图片扩展的相对顺序保持，分隔线入口不另算常规根；本批为 **0 个常规根、6 处上下文子项补接**，不是 6 个功能组验收。
+
+[document-ribbon.ts](../../packages/office-studio/src/components/document/document-ribbon.ts) 与[公开命令边界](../../packages/office-studio/src/api/document-editor-commands.ts) 对三个既有 ID 的可选 `afterBlockId` 做非空/类型/长度检查；[document-commands.ts](../../packages/office-studio/src/features/document/commands/document-commands.ts) 复用原文档事务和辅助 host，不新增命令身份。新的[结构间隔服务](../../packages/office-studio/src/features/document/services/document-horizontal-line-insertion.ts) 把 divider 放在指定块的同一容器后，既有右段落可编辑时复用它，否则新增输入段落。它保留原表格、段落、字段及容器内容，不先拆最后一格；目标已经删除则拒绝。结构 gap 不吸收到左侧完整控件；落在完整块控件内部时仍由同一 reconcile 校验和拒绝内容锁。`DocumentWorkbench` 的右键调用复用捕获的 source/host/session，失效菜单不重新套用当前选区。
+
+[documentParagraphBottomBorder](../../packages/office-studio/src/features/document/model/document-horizontal-line.ts) 从现有 `univerBodyParagraphSource` 和继承来源读取 `borderBottom`，显式 width 0 优先于继承。非空 public body 在导入时同样校验边线值，作者文字、未知 border 属性及公开重开来源保持。[正文/notes/story 布局](../../packages/office-studio/src/features/document/layout/document-block-layout.ts)和[格内测量](../../packages/office-studio/src/features/document/layout/document-block-measurement.ts)共用[最终源行映射](../../packages/office-studio/src/features/document/layout/document-paragraph-border.ts)，生成已有 `LayoutDivider`、保留物理页/栏/clip，并把 padding + width 纳入实际高度。边线横向范围采用当前段落缩进与所在列/单元格宽度，Canvas 与打印仍使用相同 dividers；[场景](../../packages/office-studio/src/features/document/rendering/document-scene.ts) 不再把作者 divider 强加到最小 1px，缩放保持真实线宽，未给作者边线增加编辑提示的 pixelSnap。
+
+原无参数 horizontal-line、别名及 bellow 的旧文本插入路径保持。本地仍用独立 divider 表达插入的空边框段落，与上游单一文本流存在结构差异。当前新增下边框绘制覆盖公开段落来源；原生 `w:pBdr` 全样式、四边/相邻段落 between、主题与复杂 compound border 仍要按真实来源继续补齐和验收，不能将这一下边线当作完整段落边框编辑器。没有新增 WASM、Worker DTO 或第二套布局引擎，也没有性能改善声明。
+
+[horizontal-line 合同草稿](../../packages/office-studio/tests/document-horizontal-line.contract.test.js) 新增 6 条声明，覆盖原块保留、右段落复用、表格与嵌套容器、控件内外边界、6 挂载/坏参数/失效 owner、非空/继承/显式零下边框及作者细线宽度；[真实工作台草稿](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) 新增 2 条，覆盖表格 Ant 菜单、单历史/undo/redo/保存重开、完整容器之后插入和陈旧菜单拒绝。均未运行；测试、类型、构建、Rust/WASM、dev、浏览器、Office 和基准继续后置。
+
+该批只读静态检查：13 份 TS/JS 脚本及 231 处相对引用、1 份工作台 SFC 的脚本/模板及 168 处相对引用、1 份内嵌浏览器 JS 夹具、三份专题/交接中的 186 个本地链接均无失败；限定 `git diff --check` 通过。无类型求值、测试执行或代码产物输出；不以静态结果提升功能验收。
+
+<a id="doc-02-native-paragraph-border-2026-12-03"></a>
+
+### 2026-12-03 原生 DOCX 边框来源与写出续接
+
+状态：**已接入，未验收**。本节接续上一批确认的 `docx.rs` 硬编码缺口。固定 `core/src/types/interfaces/i-document-data.ts` 明确公开 `borderTop/borderLeft/borderBottom/borderRight/borderBetween`，`IParagraphBorder` 含 width/padding/color/dashStyle 及原生 style；`engine-render/src/components/docs/page-borders.ts::getDocumentBorderBands` 给出 single/double/triple、三种 small-gap compound 的实际墨带。原生映射使用 OOXML `w:pBdr` 的对应五个子项，宽度为八分之一 pt，space 为整数 pt；未将默认尺寸推断成文件中的作者值。
+
+- [Writer 专属适配](../../crates/office-writer/src/docx_paragraph_borders.rs) 在 [docx.rs](../../crates/office-writer/src/docx.rs) 完成原 source styles、heading 与结构 pPr 后，按当前作者来源覆盖同名边。divider 优先当前 `documentDividerBorder`，否则使用公开/继承来源及本地默认；颜色、宽度、padding、dot/dash 都进入原生属性，不再固定 AAB3BF/6/1。非空段落的五字段和原生 compound style 也使用这条路径，零宽或明确 null 写 `w:val="nil"` 以覆盖继承，输入不合法或超出 native 单位界限则拒绝。
+- 未改变的 [Parser 原生投影](../../crates/office-parser/src/document_paragraph_borders.rs) 与当前公开值相同且完整 sourceFormat 存在时，Writer 保留原生边，避免丢失 themeColor/tint/shade、shadow/frame、未知属性及其他边。仅编辑宽度时维持原主题绑定；明确改色才移除旧主题色属性。新增/编辑宽度按 `round(px × 6)` 写 sz，padding 按 `round(px × 3/4)` 写 space；Word 的整数单位存在量化，例如本地默认 5px padding 写 4pt，重开读实际 16/3px，不能声称任意小数在原生单位中完全无损。
+- [paragraph source 入口](../../crates/office-parser/src/document_paragraph_source.rs) 从每个实际编辑 host 的段落原 XML 读取五边、nil、dash、compound style，合成真实 styles/defaults/basedOn 继承并解析主题 tint/shade。保留 Strict/Transitional expanded names；重复边/非法属性不猜测，完整 pPr 来源继续保留并报告投影诊断。新 DTO 为 `details.officeParagraphBorders:{version:1,borders}`，属于来源投影，没有新增 Worker 控制协议。
+- [normalizeDocument](../../packages/office-studio/src/parser/documentNormalizer.ts) 记录 `documentParagraphBorderSource` 作为原生来源；[共享 getter](../../packages/office-studio/src/features/document/model/document-horizontal-line.ts) 优先当前公开显式值和继承值，再读取该 native 基线。公开[段落写出](../../packages/office-studio/src/api/document-body-paragraph.ts) 输出同样五个作者字段，内部/公开保存后重开仍可读取；基线不覆盖当前显式清除。
+- 下边框和空 divider 的 double/triple/thickThinSmallGap/thinThickSmallGap/thinThickThinSmallGap 由固定带宽表进入原布局，透明间隙计入真实高度，墨带仍使用同一 dividers、Canvas 和打印。原 native style 不在固定墨带表内时保留其数据/原生写出，绘制保持上游该函数的空带契约。本节实现了其余三边及 between 的原生字段读写，**没有将其 Canvas 绘制、相邻段落合并或完整四边编辑器记为完成**；该组合继续列入实际剩余项。
+
+[Writer 草稿](../../crates/office-writer/src/docx_paragraph_borders_tests.rs) 为 4 条：真实 ZIP 作者 divider、非空五边/compound、未编辑原生保原及 width-only 主题绑定、明确清除/非法参数。[Parser 草稿](../../crates/office-parser/src/document_paragraph_borders_tests.rs) 为 5 条：继承/独立边/nil、真实 Writer→Parser 空/非空、Strict/重复拒绝、真实来源连续两次写读、实际主题 tint 投影。现有 [JS 合同](../../packages/office-studio/tests/document-horizontal-line.contract.test.js) 增 1 条 native DTO→归一化→公开保存/重开→复合墨带及显式零优先草稿。共计 10 条新增声明，均未运行。
+
+四个新 Rust 源/草稿已限定 rustfmt；六个受影响 Rust 文件仅通过只读语法读取，七份 TS/JS 与 88 处相对引用静态通过，限定 diff 通过。未执行 Cargo 检查、测试、类型检查、WASM/前端构建、浏览器、Office 或基准；待生成同版本 WASM 后实际验证全部 native host、源样式/主题、作者单位、Word 改写、真实页面和历史/权限组合。本节不改变 65 组未验收状态。
+
 ---
 
 <a id="doc-02-paragraph-spacing-indent"></a>

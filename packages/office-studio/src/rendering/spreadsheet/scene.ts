@@ -60,6 +60,7 @@ export function sheetNumberFormatPreviewPatternAt(preview: SheetNumberFormatPrev
 }
 
 export interface SpreadsheetSceneOptions {
+  chartPageTheme?: { canvas: string; paper: string; border: string }
   /** Host appearance only; author cell colors and printed content are separate. */
   interactionTheme?: Partial<SpreadsheetInteractionTheme>
   /** Default when the worksheet has no custom color (e.g. printing). */
@@ -130,6 +131,17 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
   options: Omit<SpreadsheetSceneOptions, keyof SpreadsheetDrawingSceneOptions>): SpreadsheetSceneLayers {
   const headerWidth = geometry.headerWidth, headerHeight = geometry.headerHeight
   const interaction = { ...DEFAULT_INTERACTION_THEME, ...options.interactionTheme }
+  if (geometry.page) {
+    const colors = options.chartPageTheme ?? { canvas: interaction.headerBackground, paper: '#ffffff', border: interaction.headerBorder }
+    const commands: DrawCommand[] = [{ kind: 'rect', x: headerWidth - viewport.scrollLeft, y: headerHeight - viewport.scrollTop,
+      width: geometry.page.width * viewport.zoom, height: geometry.page.height * viewport.zoom,
+      fill: colors.paper, stroke: colors.border, strokeWidth: 1, pixelSnap: true }]
+    const cellBackground = { commands: [...commands] }, drawingOffset = commands.length
+    if (options.watermarkImageSource) commands.push({ kind: 'image', x: 0, y: 0, width: viewport.width, height: viewport.height,
+      source: options.watermarkImageSource, sourceVersion: options.watermarkImageVersion })
+    return { width: viewport.width, height: viewport.height, background: colors.canvas,
+      commands, hyperlinkHits: [], drawingOffset, cellBackground }
+  }
   const gridlineColor = geometry.sheet.showGridlines === false ? undefined
     : sheetGridlinePaint(geometry.sheet.gridlinesColor ?? options.gridlinesColor)
   viewport = { ...viewport, headerWidth, headerHeight }
@@ -169,10 +181,11 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     date1904: geometry.sheet.date1904 ?? false, modified: false, pivotTables: [],
   }
   const active = parseAddress(options.activeCell)
-  const selectionRanges = options.selectedRanges?.length
+  const inputSelectionRanges = options.selectedRanges?.length
     ? options.selectedRanges
     : active ? [{ startRow: active.row, endRow: active.row, startColumn: active.column, endColumn: active.column }] : []
-  const isSelected = (row: number, column: number) => selected.has(cellAddress(row, column)) || options.selectedRanges?.some(range => row >= range.startRow && row <= range.endRow && column >= range.startColumn && column <= range.endColumn)
+  const selectionRanges = inputSelectionRanges.map(range => geometry.expandMergedRange(range))
+  const isSelected = (row: number, column: number) => selected.has(cellAddress(row, column)) || selectionRanges.some(range => row >= range.startRow && row <= range.endRow && column >= range.startColumn && column <= range.endColumn)
   const paintCell = (row: number, column: number, clip: RenderRect, foreground: DrawCommand[], borders: DrawCommand[], visibleRange: CellRange, foregroundOnly = false) => {
     const key = cellAddress(row, column), cell = sheetViewCellAt(geometry.sheet, row, column), rect = geometry.cellRect(row, column, viewport)
     const merge = geometry.mergeAt(row, column)
@@ -347,7 +360,10 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
       const range = selectionRanges[rangeIndex]!
       const outline = sheetSelectionOutlineCommand(geometry, range, viewport, pane, interaction.primary)
       if (!outline) continue
-      const editingCellRange = options.editing && active && range.startRow === range.endRow && range.startColumn === range.endColumn && active.row === range.startRow && active.column === range.startColumn
+      const merge = active && geometry.mergeAt(active.row, active.column)
+      const editingCellRange = options.editing && active && (merge
+        ? range.startRow === merge.startRow && range.endRow === merge.endRow && range.startColumn === merge.startColumn && range.endColumn === merge.endColumn
+        : range.startRow === range.endRow && range.startColumn === range.endColumn && active.row === range.startRow && active.column === range.startColumn)
       if (!editingCellRange) commands.push(outline)
       const endpointIsFrozenRow = range.endRow < geometry.frozenRows
       const endpointIsFrozenColumn = range.endColumn < geometry.frozenColumns

@@ -14,6 +14,7 @@ const props = defineProps<{
   current(target: ChartObjectTarget): boolean
   capabilities(target?: ChartObjectTarget): ChartObjectCapabilities
   execute(action: ChartObjectAction, target: ChartObjectTarget): Promise<boolean>
+  move?(target: ChartObjectTarget): boolean
   restoreFocus(target?: ChartObjectTarget): void
   interceptContext?(event: MouseEvent): boolean
   interceptKeyboard?(event: KeyboardEvent): boolean
@@ -23,10 +24,12 @@ const contextOpen = ref(false), moreOpen = ref(false)
 const captured = shallowRef<ChartObjectTarget>()
 const items = computed(() => {
   const capabilities = props.capabilities(captured.value)
-  return CHART_OBJECT_MENU.filter(entry => !capabilities[entry.action].hidden).map(entry => ({
+  const entries = CHART_OBJECT_MENU.filter(entry => !capabilities[entry.action].hidden).map(entry => ({
     key: entry.action, label: h(Tooltip, { title: capabilities[entry.action].reason }, () => h('span', entry.label)),
     disabled: capabilities[entry.action].disabled, danger: entry.action === 'delete', extra: entry.shortcut,
   }))
+  return props.move ? [...entries.slice(0, 2), { key: 'move', label: h('span', '移动图表'),
+    disabled: capabilities.edit.disabled, danger: false, extra: undefined }, ...entries.slice(2)] : entries
 })
 function open(kind: 'context' | 'more', value: boolean): void {
   if (props.disabled) { close(); return }
@@ -44,6 +47,9 @@ async function choose({ key }: { key: string | number }): Promise<void> {
   if (props.disabled) { close(); return }
   const target = captured.value, action = CHART_OBJECT_MENU.find(entry => entry.action === key)?.action
   contextOpen.value = false; moreOpen.value = false
+  if (key === 'move' && target && props.current(target) && !props.capabilities(target).edit.disabled) {
+    props.move?.(target); return
+  }
   if (!target || !action || !props.current(target)) return
   const accepted = await props.execute(action, target)
   if (action !== 'edit' || !accepted) { await nextTick(); props.restoreFocus(target) }

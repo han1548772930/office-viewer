@@ -3,18 +3,19 @@ import { afterAll, afterEach, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 
 // DOC-02 drafts; execution belongs to the unified validation phase.
-let server, OfficeStudio, FDocument, domain, modelUtils, borders, codec, controls, hosts, sections, layout, scene
+let server, OfficeStudio, FDocument, domain, modelUtils, borders, codec, controls, hosts, sections, layout, scene, menus, ribbon, tableSelections, normalizer
 const studios = new Set()
 beforeAll(async () => {
   server = await createServer({ cacheDir: 'node_modules/.vite/document-horizontal-line', optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
   ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-  ;[domain, modelUtils, borders, codec, controls, hosts, sections, layout, scene] = await Promise.all([
+  ;[domain, modelUtils, borders, codec, controls, hosts, sections, layout, scene, menus, ribbon, tableSelections, normalizer] = await Promise.all([
     'domain/model', 'features/document/model/document-model', 'features/document/model/document-horizontal-line',
     'api/document-body-codec', 'features/document/services/content-controls', 'features/document/services/document-block-host',
     'features/document/services/section-header-footer', 'features/document/layout/document-layout',
-    'features/document/rendering/document-scene',
+    'features/document/rendering/document-scene', 'components/document/document-structure-ribbon',
+    'components/document/document-ribbon', 'features/document/model/document-table-selection', 'parser/documentNormalizer',
   ].map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
 })
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
@@ -178,4 +179,143 @@ test('story insertion edits the addressed header, keeps body content and restore
   assert.equal(saved[1].id, blocks[1].id)
   assert.deepEqual(borders.documentHorizontalLineBorder(saved[1]), borders.DOCUMENT_HORIZONTAL_LINE_BORDER)
   assert.deepEqual(JSON.parse(JSON.stringify(reopened.getSnapshot().body)), JSON.parse(JSON.stringify(document.getSnapshot().body)))
+})
+
+test('explicit structural gaps reuse the right paragraph and preserve both author blocks through one history and body reopen', () => {
+  for (const id of ['doc.command.horizontal-line', 'doc.command.insert-horizontal-line-bellow', 'doc.command.insert-divider']) {
+    const { studio, document } = open(), before = copy(document.getModel()), events = []
+    studio.events.addEvent('CommandExecuted', event => { if (event.kind === 'document') events.push(event.id) })
+    const result = document.executeCommand({ id, afterBlockId: 'p' }, range('p', 1, 3))
+    const blocks = document.getModel().blocks
+    assert.deepEqual(blocks.map(block => block.type), ['paragraph', 'divider', 'paragraph'])
+    assert.deepEqual(blocks[0], before.blocks[0]); assert.deepEqual(blocks[2], before.blocks[1])
+    assert.deepEqual(result.selection, range('next'))
+    assert.deepEqual(events, [id]); assert.equal(history(studio, document.id), 1)
+    assert.deepEqual(open(document.save()).document.getModel().blocks.map(text), ['ABCD', '', 'Tail'])
+    assert.equal(publicModel(document.getBody()).blocks[1].type, 'divider')
+    assert.equal(document.undo(), true); assert.deepEqual(document.getModel().blocks, before.blocks)
+    assert.equal(document.redo(), true); assert.deepEqual(document.getModel().blocks.map(text), ['ABCD', '', 'Tail'])
+  }
+})
+
+test('table and nested-container gaps insert beside the exact owner instead of splitting its final cell or paragraph', () => {
+  const { studio, document } = open(), table = modelUtils.createTable(1, 1), block = { ...paragraph('table', ''), type: 'table', runs: [], metadata: { table } }
+  table.rows[0].cells[0].blocks = [paragraph('cell-p', 'Cell author')]
+  document.executeCommand({ id: 'doc.command.paste-blocks', blocks: [block] }, range('p', 4))
+  const actual = document.getModel().blocks.find(block => block.type === 'table'), before = copy(actual)
+  const selection = tableSelections.createDocumentTableViewSelection(document.getModel(), actual.id,
+    { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }, 'table')
+  const count = history(studio, document.id)
+  document.executeCommand({ id: 'doc.command.insert-horizontal-line-bellow', afterBlockId: actual.id }, selection)
+  const blocks = document.getModel().blocks, position = blocks.findIndex(block => block.id === actual.id)
+  assert.deepEqual(blocks[position], before); assert.equal(blocks[position + 1].type, 'divider')
+  assert.equal(history(studio, document.id), count + 1)
+  assert.equal(document.undo(), true); assert.deepEqual(document.getModel().blocks.find(block => block.id === actual.id), before)
+  const nested = open().document
+  nested.executeCommand({ id: 'doc.command.wrap-structured-block', blockType: 'quote', blockIds: ['p', 'next'] }, range('p'))
+  const quote = nested.getModel().blocks.find(block => block.type === 'quote')
+  const owner = quote.children[0], neighbor = quote.children[1], source = copy(quote.children)
+  nested.executeCommand({ id: 'doc.command.insert-horizontal-line-bellow', afterBlockId: owner.id }, range(owner.id))
+  const changed = nested.getModel().blocks.find(block => block.id === quote.id)
+  assert.equal(changed.children[1].type, 'divider')
+  assert.deepEqual(changed.children[0], source[0]); assert.deepEqual(changed.children[2], neighbor)
+})
+
+test('gap insertion respects block-control interiors while an insertion after a complete locked owner stays outside it', () => {
+  for (const completeOwner of [false, true]) {
+    const model = { ...domain.createBlankDocument(), id: 'horizontal-line-api', blocks: [paragraph('p', 'ABCD'), paragraph('next', 'Tail')] }
+    controls.createDocumentContentControl(model, { id: 'locked-owner', type: 'richText', placement: 'block',
+      blockId: 'p', startOffset: 0, endOffset: 4, blockRange: { blockIds: completeOwner ? ['p'] : ['p', 'next'] }, lock: 'contentLocked' })
+    const { studio, document } = open(model), before = copy(document.getModel())
+    const insert = () => document.executeCommand({ id: 'doc.command.insert-horizontal-line-bellow', afterBlockId: 'p' }, range('p', 2))
+    if (!completeOwner) {
+      assert.throws(insert, /锁定/); assert.deepEqual(document.getModel(), before); assert.equal(history(studio, document.id), 0)
+    } else {
+      insert(); assert.deepEqual(document.getModel().contentControls, before.contentControls)
+      assert.equal(document.getModel().blocks[1].type, 'divider'); assert.equal(history(studio, document.id), 1)
+    }
+  }
+})
+
+test('all six contextual registrations dispatch existing line commands with explicit structural owner and preserve guards', () => {
+  for (const mount of ['layout-below', 'content-insert', 'empty-paragraph', 'quick-insert', 'quick-insert-below', 'table-below']) {
+    const context = { paragraphId: 'cell-p', afterBlockId: 'table', disabled: false }
+    const item = menus.documentStructuredMountedMenuItems(context, mount).find(item => item.id.endsWith('-horizontal-line'))
+    assert.ok(item, mount)
+    const below = !['empty-paragraph', 'quick-insert'].includes(mount)
+    assert.deepEqual(ribbon.documentCommandFromRibbon(item.commandId, item.params), below
+      ? { id: 'doc.command.insert-horizontal-line-bellow', afterBlockId: 'table' } : { id: 'doc.command.horizontal-line' })
+    assert.equal(menus.documentStructuredMountedMenuItems({ ...context, disabled: true }, mount).find(item => item.id.endsWith('-horizontal-line')).disabled, true)
+  }
+  for (const params of [{ afterBlockId: '' }, { afterBlockId: 3 }, { afterBlockId: ' '.repeat(2) }, { afterBlockId: 'p'.repeat(4097) }]) {
+    assert.equal(ribbon.documentCommandFromRibbon('doc.command.insert-horizontal-line-bellow', params), undefined)
+  }
+  const { studio, document } = open(), before = copy(document.getModel())
+  for (const afterBlockId of ['missing', '', 'p'.repeat(4097)]) {
+    assert.throws(() => document.executeCommand({ id: 'doc.command.insert-horizontal-line-bellow', afterBlockId }, range('p')))
+    assert.deepEqual(document.getModel(), before); assert.equal(history(studio, document.id), 0)
+  }
+})
+
+test('a nonempty public paragraph paints its source bottom rule after the final line and retains text, author thickness and history', () => {
+  for (const [dashStyle, style] of [[1, 'solid'], [2, 'dot'], [3, 'dash']]) {
+    const border = { width: 0.5, padding: 3, color: { rgb: '#a13579' }, dashStyle, authorHint: 'retained' }
+    const value = publicModel(borderBody(border, 'Author paragraph')), { studio, document } = open(value), before = copy(document.getModel())
+    const measured = layout.layoutDocument(document.getModel(), { measure: text => text.length * 8 })
+    const rule = measured.dividers.find(item => item.blockId === 'p'), last = measured.lines.filter(line => line.target.blockId === 'p').at(-1)
+    assert.equal(rule.height, 0.5); assert.equal(rule.style, style); assert.equal(rule.color, '#a13579')
+    assert.equal(rule.y, last.y + last.height + 3.25)
+    const commands = scene.sceneFromDocument(document.getModel(), measured,
+      { width: 1400, height: 1400, scrollLeft: 0.25, scrollTop: 0.75, zoom: 75 },
+      { selection: range('next'), focused: false, caretVisible: false, composing: false, images: new Map() }).commands
+      .filter(command => command.kind === 'line' && command.color === '#a13579')
+    assert.ok(commands.length > 0); assert.ok(commands.every(command => command.width === 0.375 && !command.pixelSnap))
+    assert.deepEqual(document.getBody().paragraphs[0].paragraphStyle.borderBottom, border)
+    assert.deepEqual(document.getModel(), before); assert.equal(history(studio, document.id), 0)
+    assert.equal(text(document.getModel().blocks[0]), 'Author paragraph')
+  }
+})
+
+test('nonempty inherited paragraph rules share measured cell and story geometry with explicit width-zero suppression', () => {
+  const body = borderBody({}, 'Inherited author'), inherited = { width: 2, padding: 4, color: { rgb: '#a13579' }, dashStyle: 3 }
+  delete body.paragraphs[0].paragraphStyle.borderBottom
+  body.paragraphs[0].styleId = 'border-style'
+  const value = publicModel(body, { styles: { 'border-style': { paragraphStyle: { borderBottom: inherited } } } })
+  const table = modelUtils.createTable(1, 1), cellParagraph = { ...copy(value.blocks[0]), id: 'cell-source' }
+  table.rows[0].cells[0].blocks = [cellParagraph]; table.columnWidths = [100]
+  value.blocks.push({ ...paragraph('table', ''), type: 'table', runs: [], metadata: { table } })
+  const measured = layout.layoutDocument(value, { measure: text => text.length * 8 }), rule = measured.dividers.find(item => item.blockId === 'cell-source')
+  const last = measured.lines.filter(line => line.target.cellBlockId === 'cell-source').at(-1)
+  assert.equal(rule.height, 2); assert.equal(rule.page, last.page); assert.equal(rule.y, last.y + last.height + 5)
+  assert.ok(rule.width < measured.pages[0].content.width)
+  value.blocks[0].metadata.univerBodyParagraphSource.paragraph.paragraphStyle.borderBottom = { width: 0 }
+  assert.equal(layout.layoutDocument(value, { measure: text => text.length * 8 }).dividers.filter(item => item.blockId === 'p').length, 0)
+  const storyValue = { ...domain.createBlankDocument(), id: 'horizontal-line-api', blocks: [paragraph('p', 'Body')] }
+  storyValue.sectionHeaderFooters = { first: { ...sections.EMPTY_SECTION_HEADER_FOOTER, header: 'Header',
+    storyContent: { header: { blocks: [{ ...cellParagraph, id: 'header-source' }], runs: [], paragraphs: [] } } } }
+  const storyLayout = layout.layoutDocument(storyValue, { measure: text => text.length * 8 })
+  assert.ok(storyLayout.auxiliaryContent.some(content => content.dividers.some(divider => divider.blockId === 'header-source')))
+})
+
+test('native paragraph-border DTO enters the same public snapshot and compound bottom-band layout without a second author source', () => {
+  for (const [style, widths] of [['double', [1, 1]], ['triple', [1, 1, 1]], ['thickThinSmallGap', [0.25, 1]], ['thinThickThinSmallGap', [0.25, 1, 0.25]]]) {
+    const native = { version: 1, borders: Object.fromEntries(borders.DOCUMENT_PARAGRAPH_BORDER_FIELDS.map(field => [field,
+      { width: 1, padding: 4, color: { rgb: '#A13579' }, dashStyle: 1, style }])) }
+    const envelope = { schemaVersion: 1, parserVersion: 'contract', format: 'docx', fileName: 'borders.docx', size: 100,
+      model: 'document', diagnostics: { warnings: [], errors: [], capabilities: [] },
+      payload: { modelType: 'document', data: { documentId: 'horizontal-line-api', blocks: [{ id: 'p', type: 'paragraph', content: 'Native author',
+        details: { officeParagraphBorders: native, inlines: [{ type: 'text', text: 'Native author' }] } }] } } }
+    const value = normalizer.normalizeDocument(envelope), { document } = open(value)
+    assert.deepEqual(document.getModel().blocks[0].metadata.documentParagraphBorderSource, native)
+    assert.deepEqual(document.getBody().paragraphs[0].paragraphStyle.borderTop, native.borders.borderTop)
+    const measured = layout.layoutDocument(document.getModel(), { measure: text => text.length * 8 })
+    assert.deepEqual(measured.dividers.filter(divider => divider.blockId === 'p').map(divider => divider.height), widths)
+    const reopened = publicModel(document.getBody())
+    assert.equal(text(reopened.blocks[0]), 'Native author')
+    assert.equal(borders.documentParagraphBottomBorder(reopened.blocks[0]).nativeStyle, style)
+    assert.deepEqual(layout.layoutDocument(reopened, { measure: text => text.length * 8 }).dividers.map(divider => divider.height), widths)
+    // Current public author data wins over retained native provenance.
+    const current = document.getBody(); current.paragraphs[0].paragraphStyle.borderBottom = { width: 0 }
+    assert.equal(layout.layoutDocument(publicModel(current), { measure: text => text.length * 8 }).dividers.length, 0)
+  }
 })

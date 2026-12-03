@@ -60,6 +60,7 @@ import { DOCUMENT_IMAGE_ATOM, documentImageAtom, setDocumentImageAtom } from '..
 import { synchronizeDocumentPictureControlImages } from '../services/document-image-controls'
 import { executeDocumentHyperlinkCommand, isDocumentHyperlinkCommand, type DocumentHyperlinkCommand } from '../services/document-hyperlinks'
 import { DOCUMENT_HORIZONTAL_LINE_BORDER } from '../model/document-horizontal-line'
+import { insertDocumentHorizontalLineAfter } from '../services/document-horizontal-line-insertion'
 import { documentBookmarkMetadata } from '../model/document-bookmark-anchors'
 import { reconcileDocumentBookmarkStructures } from '../services/document-bookmark-structures'
 import { executeDocumentBookmarkCommand, isDocumentBookmarkCommand, type DocumentBookmarkCommand } from '../services/document-bookmarks'
@@ -110,9 +111,9 @@ export type DocumentBodyCommand =
   | DocumentTableInsertCommand
   | DocumentTableCreateCommand
   | { id: 'doc.command.insert-image'; image: DocumentImage; imageId?: string; paragraphMenuPlacement?: 'below' }
-  | { id: 'doc.command.insert-divider' }
-  | { id: 'doc.command.horizontal-line' }
-  | { id: 'doc.command.insert-horizontal-line-bellow' }
+  | { id: 'doc.command.insert-divider'; afterBlockId?: string }
+  | { id: 'doc.command.horizontal-line'; afterBlockId?: string }
+  | { id: 'doc.command.insert-horizontal-line-bellow'; afterBlockId?: string }
   | { id: 'doc.command.paste-blocks'; blocks: DocumentBlock[]; tablePasteMode?: 'source' | 'destination'; isolateNumbering?: boolean }
   | { id: 'doc.command.insert-embedded-unit'; blockId: string; anchor: OfficeEmbeddedAnchor }
   | { id: 'doc.command.table-tab'; direction: -1 | 1 }
@@ -422,6 +423,8 @@ export function executeDocumentCommand(
     return selection
   }
   if (command.id === 'doc.command.insert-horizontal-line-bellow') {
+    if (command.afterBlockId !== undefined) return executeDocumentCommand(model, selection,
+      { ...command, id: 'doc.command.horizontal-line' }, permissionContext, sourceModel)
     if (selection.tableSelection) throw new RangeError('分隔线需要文字插入位置。')
     const scoped = command.host ? documentModelForBlockHost(model, command.host) : model
     const point = clampPoint(scoped, selection.focus)
@@ -452,7 +455,7 @@ export function executeDocumentCommand(
   reconcileDocumentQuotePagination(candidate)
   assertDocumentParagraphPaginationChangesEditable(model, candidate)
   if (blockControls) reconcileDocumentContentControlBlockEdits(model, candidate, { selection, activeControlId: command.activeContentControlId,
-    absorbAdjacentInsertions: ['doc.command.insert-text', 'doc.command.paste-blocks', 'doc.command.insert-table-of-contents', 'doc.command.insert-image',
+    absorbAdjacentInsertions: !('afterBlockId' in command && command.afterBlockId !== undefined) && ['doc.command.insert-text', 'doc.command.paste-blocks', 'doc.command.insert-table-of-contents', 'doc.command.insert-image',
       'doc.command.insert-latex-formula', 'doc.command.insert-embedded-unit',
       'doc.command.insert-table', 'doc.command.create-table', 'doc.command.insert-divider', 'doc.command.horizontal-line', 'doc.command.insert-horizontal-line-bellow', 'doc.command.insert-page-break', 'doc.command.insert-column-break',
       'doc.command.insert-section-break'].includes(command.id) })
@@ -816,6 +819,7 @@ function executeDocumentCommandMutation(
     }
     case 'doc.command.insert-divider':
     case 'doc.command.horizontal-line': {
+      if (command.afterBlockId !== undefined) return insertDocumentHorizontalLineAfter(model, command.afterBlockId, context)
       if (selection.tableSelection) throw new RangeError('分隔线需要文字插入位置。')
       const divider = createParagraph()
       divider.type = 'divider'

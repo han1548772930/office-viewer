@@ -262,6 +262,10 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   if (typeof input.gridlinesColor === 'string') sheet.gridlinesColor = input.gridlinesColor
   if (input.defaultStyle !== undefined) sheet.defaultStyle = normalizeSheetStyleInput(input.defaultStyle)
   if (input.metadata) sheet.metadata = clone(input.metadata)
+  if (input.zoomToFit === true || input.zoomToFit === 1) {
+    sheet.zoomToFit = true
+    if (typeof zoom === 'number' && Number.isFinite(zoom) && zoom > 0) sheet.zoom = zoom
+  } else if (input.zoomToFit === false || input.zoomToFit === 0) sheet.zoomToFit = false
   if (Array.isArray(input.images)) sheet.images = clone(input.images)
   if (input.drawingState !== undefined) sheet.drawingState = clone(input.drawingState)
   const shapes = sheetShapesFromInput(input, sheet.id)

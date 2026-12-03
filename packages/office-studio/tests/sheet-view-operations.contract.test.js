@@ -4,7 +4,7 @@ import { createServer } from 'vite'
 import { SHEET_ZOOM_COMMANDS, sheetWheelZoomRatio } from '../src/domain/sheet-zoom.ts'
 import { SHEET_CROSSHAIR_OPERATIONS } from '../src/features/sheet-crosshair/crosshair-highlight.ts'
 import { scanFormulaReferenceAreas } from '../src/features/formula/formula-reference-areas.ts'
-import { sheetFormulaPickedAddress, sheetFormulaReferenceGuides, sheetFormulaReferenceSlot } from '../src/features/sheet-workbench/sheet-formula-reference-pick.ts'
+import { sheetFormulaPickedAddress, sheetFormulaReferenceGuides, sheetFormulaReferenceSlot, sheetFunctionPickedReference, sheetFunctionReferenceSlot } from '../src/features/sheet-workbench/sheet-formula-reference-pick.ts'
 
 let server, runtime
 beforeAll(async () => {
@@ -95,4 +95,27 @@ test('formula reference gestures use operand/token positions, skip foreign/liter
   assert.deepEqual(ranges.map(range => range.rangeType), [0, 0, 2])
   assert.equal(sheetFormulaPickedAddress(ranges[1], slot.previous), '$B$2:$B$3')
   assert.equal(sheetFormulaPickedAddress(ranges[2]), 'E:E')
+})
+
+test('peer-sheet guides stay on their declared sheet and qualifiers escape apostrophes without losing absolute markers', () => {
+  const refs = scanFormulaReferenceAreas(`=SUM($A$1,'Peer''s data'!$B2:C$3,Main!D4)`)
+  const main = { name: 'Main', rowCount: 20, columnCount: 10 }
+  const peer = { ...main, name: "Peer's data" }
+  assert.deepEqual(sheetFormulaReferenceGuides(refs, peer, main.name).map(guide => guide.source), [10])
+  assert.equal(sheetFormulaReferenceGuides(refs, main, main.name).length, 2)
+  const previous = refs[1].area
+  assert.equal(sheetFormulaPickedAddress({ startRow: 4, endRow: 7, startColumn: 2, endColumn: 4 }, previous, peer.name), "'Peer''s data'!$C5:E$8")
+})
+
+test('function-parameter reference selection replaces only the active token, rejects literal and IME positions, and preserves all other arguments', () => {
+  const request = { id: 7, text: 'A1+$B$2', start: 4, end: 4, composing: false }
+  const range = { startRow: 2, endRow: 4, startColumn: 2, endColumn: 2 }
+  assert.deepEqual(sheetFunctionReferenceSlot(request), { start: 3, end: 7, previous: scanFormulaReferenceAreas('=$B$2')[0].area })
+  assert.deepEqual(sheetFunctionPickedReference(request, range, "Peer's data"), {
+    id: 7, text: "A1+'Peer''s data'!$C$3:$C$5", caret: 25,
+  })
+  assert.equal(sheetFunctionPickedReference({ ...request, composing: true }, range), undefined)
+  assert.equal(sheetFunctionPickedReference({ ...request, text: '"A1"', start: 2, end: 2 }, range), undefined)
+  assert.deepEqual(sheetFunctionPickedReference({ ...request, text: '', start: 0, end: 0 }, range), { id: 7, text: 'C3:C5', caret: 5 })
+  assert.deepEqual(sheetFunctionPickedReference({ ...request, text: '42', start: 0, end: 2 }, range), { id: 7, text: 'C3:C5', caret: 5 })
 })

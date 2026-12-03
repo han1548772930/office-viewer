@@ -1,7 +1,7 @@
 import {documentChartGlyph} from './document-chart-layout'
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { imageForBlock, tableForBlock, type TextTarget } from '../model/document-model'
-import { documentHorizontalLineBorder } from '../model/document-horizontal-line'
+import { documentHorizontalLineBorder, documentParagraphBorderBands } from '../model/document-horizontal-line'
 import { documentTableHorizontalOffset } from '../model/document-table-style'
 import type { ParagraphListMarker } from '../model/document-lists'
 import { codeBlockData } from '../code-blocks/code-blocks'
@@ -19,6 +19,7 @@ import type { DocumentTextLayoutDisplay, LayoutCell, LayoutContainerDecoration, 
 import type { measureDocumentTable, measureDocumentTableSteps, MeasuredDocumentTable, TableVerticalInterval } from './document-table-measurement'
 import type { DocumentBlockSourceContinuation } from './document-block-continuation'
 import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
+import { appendDocumentParagraphBottomBorder } from './document-paragraph-border'
 
 export interface DocumentBlockContentMeasurement {
   height: number
@@ -172,9 +173,13 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         }
       } else if (paragraph.type === 'divider') {
         const border = documentHorizontalLineBorder(paragraph)
-        output.dividers.push({ blockId: paragraph.id, x: left, y: cursor + border.padding + border.width / 2, width: contentWidth, height: border.width, page: 0,
-          color: border.color, style: border.style })
-        cursor += Math.max(18, border.padding * 2 + border.width)
+        let extent = 0
+        for (const [index, width] of documentParagraphBorderBands(border).entries()) {
+          if (index % 2 === 0) output.dividers.push({ blockId: paragraph.id, x: left, y: cursor + border.padding + extent + width / 2,
+            width: contentWidth, height: width, page: 0, color: border.color, style: border.style })
+          extent += width
+        }
+        cursor += Math.max(18, border.padding * 2 + extent)
       } else if (!['pageBreak', 'columnBreak', 'sectionBreak'].includes(paragraph.type)) {
         const list = markers.get(paragraph.id), code = codeBlockData(paragraph)
         const floatingShapes: DocumentFloatingShape[] = []
@@ -294,6 +299,9 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           output.lines.push(line); cursor += height
           rawIndex++; lineIndex++; heightFloor = 0
         }
+        const borderGeometry = paragraphGeometry(paragraph, markers.get(paragraph.id), contentWidth, measurer)
+        cursor += appendDocumentParagraphBottomBorder(paragraph, output.lines.at(-1), output.dividers,
+          { x: left + borderGeometry.indent, width: Math.max(1, contentWidth - borderGeometry.indent - borderGeometry.rightIndent) })
       }
       cursor += assertSpace(style.spaceAfter)
     }

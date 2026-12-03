@@ -1,4 +1,4 @@
-import { CornerDownLeft, FileCog, ImagePlus, Layers2, Trash2 } from 'lucide-vue-next'
+import { CornerDownLeft, FileCog, ImagePlus, Layers2, SeparatorHorizontal, Trash2 } from 'lucide-vue-next'
 import type { RibbonItem, RibbonTab } from '../../platform/ribbon/ribbon-schema'
 import type { DocumentCodeConfig, DocumentColumnGroup } from '../../domain/model'
 import type { DocumentStructureCommand } from '../../features/document/commands/document-structure-commands'
@@ -77,7 +77,10 @@ export function documentStructuredMountedMenuItems(context: DocumentStructuredPa
   const image: RibbonItem = { id: `doc-context-pop-${mount}-image`, type: 'button', title: '图片', icon: ImagePlus,
     order: quick ? 1 : 5, disabled: context.disabled, commandId: 'doc.command.insert-float-image',
     ...(below ? { params: { paragraphMenuPlacement: 'below' } } : {}) }
-  if (mount !== 'quick-edit') return imageMount ? quick ? [columns, image, ...structures] : [columns, ...structures, image] : [columns, ...structures]
+  const line: RibbonItem = { id: `doc-context-pop-${mount}-horizontal-line`, type: 'button', title: '分隔线', icon: SeparatorHorizontal,
+    order: mount === 'empty-paragraph' ? 4 : quick ? 5 : 3, disabled: context.disabled || !below && context.activeType === 'code',
+    commandId: below ? 'doc.command.insert-horizontal-line-bellow' : 'doc.command.horizontal-line', ...(below ? { params: after } : {}) }
+  if (mount !== 'quick-edit') return imageMount ? quick ? [columns, image, ...structures, line] : [columns, ...structures, line, image] : [columns, ...structures, line]
   const groupId = context.columnGroupId ?? (context.activeType === 'columns' ? context.activeBlockId : undefined)
   const operations = context.columns && context.columnId && groupId
     ? documentStructureContextItems({ blockId: groupId, type: 'columns', disabled: context.disabled, columns: context.columns, columnId: context.columnId }) : []

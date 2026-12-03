@@ -6,7 +6,8 @@ import { Alert, AutoComplete, Button, Dropdown, Form, FormItem, Input, Tooltip, 
 import type { RenderBackend, RenderSurface } from '../../rendering/contracts'
 import type { DrawCommand } from '../../rendering/contracts'
 import { interactionTint } from '../../rendering/interaction-colors'
-import type { CellRange, TimelineLevel, SheetTableModel } from '../../domain/model'
+import type { CellRange, TimelineLevel, SheetTableModel, ChartModel } from '../../domain/model'
+import { chartSheetFitRatio, chartSheetPageLayout } from '../../features/charts/chart-sheet-presentation.ts'
 import type { OfficePresenceMember } from '../../features/collaboration/office-presence-value'
 import type { ITimelineRange } from '../../domain/timeline-filters.ts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
@@ -124,8 +125,10 @@ interface SparklineCanvasProps {
   sparklinePermissionGeneration?: number
 }
 
-const props = defineProps<SparklineCanvasProps & { oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+const props = defineProps<SparklineCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
+  (event: 'viewport-headers', headers: { width: number; height: number }): void
+  (event: 'chart-page-fit', fit: { zoomRatio: number }): void
   (event: 'formula-reference', owner: string, range: GridRange): void
   (event: 'select-cell', key: string, pointer: PointerEvent): void
   (event: 'extend-selection', key: string): void
@@ -187,9 +190,11 @@ const nativeInput = createSheetCellNativeInputBridge({ host: 'cell', sessionId: 
   value: () => props.inputContext?.().value ?? props.editValue, contains: element => Boolean(root.value?.contains(element)
     && !officeEmbedHasInnerBoundary(root.value, element) && element.closest('.canvas-cell-input')),
   emit: event => emit('input-event', event) })
-const geometry = computed(() => new SpreadsheetGeometry(props.sheet))
-const viewport = ref<GridViewport>({ width: 1, height: 1, scrollLeft: 0, scrollTop: 0, zoom: props.zoom / 100,
-  headerWidth: geometry.value.headerWidth, headerHeight: geometry.value.headerHeight })
+const viewport = ref<GridViewport>({ width: 1, height: 1, scrollLeft: 0, scrollTop: 0, zoom: props.zoom / 100 })
+const chartPage = computed(() => props.primaryChart && props.sheet.chartSheet
+  && props.primaryChart.id === props.sheet.chartSheet.primaryChartId && props.primaryChart.sheetId === props.sheet.id
+  ? chartSheetPageLayout(props.primaryChart, viewport.value.width, viewport.value.height, props.zoom / 100) : undefined)
+const geometry = computed(() => new SpreadsheetGeometry(props.sheet, chartPage.value))
 const sparklineWorkbookContext = computed<SparklineWorkbookContext>(() => props.sparklineWorkbookContext ?? {
   sheets: props.sparklineSheets ?? [props.sheet], metadata: props.sparklineMetadata,
   tables: props.filterTables ?? props.sheet.tables,
@@ -265,6 +270,7 @@ const formulaReferenceRanges = computed(() => {
 const sceneLayers = computed(() => {
   fontRevision.value
   const result = createSpreadsheetSceneLayers(geometry.value, viewport.value, {
+    chartPageTheme: { canvas: token.value.colorBgLayout, paper: token.value.colorBgContainer, border: token.value.colorBorder },
     interactionTheme: {
       primary: token.value.colorPrimary, selectionFill: interactionTint(token.value.colorPrimary, 0.09),
       searchFill: interactionTint(token.value.colorWarning, 0.28),
@@ -390,8 +396,11 @@ function changeOutlineLevel(control: (typeof outlineLevelButtons.value)[number])
   if (control.disabled || !outlineOwnerCurrent(control.owner) || !canChangeOutline(control.axis)) return
   emit('context-command', 'sheet.command.set-outline-level', { ...control.owner, axis: control.axis, level: control.level })
 }
-const fullSize = computed(() => ({ width: `${geometry.value.headerWidth + (geometry.value.columns.offset(props.sheet.columnCount) - geometry.value.sheetOriginX) * props.zoom / 100}px`,
-  height: `${geometry.value.headerHeight + (geometry.value.rows.offset(props.sheet.rowCount) - geometry.value.sheetOriginY) * props.zoom / 100}px` }))
+const fullSize = computed(() => chartPage.value ? {
+  width: `${Math.max(viewport.value.width, chartPage.value.width * props.zoom / 100)}px`,
+  height: `${Math.max(viewport.value.height, chartPage.value.height * props.zoom / 100)}px`,
+} : { width: `${geometry.value.headerWidth + (geometry.value.columns.offset(props.sheet.columnCount) - geometry.value.sheetOriginX) * props.zoom / 100}px`,
+  height: `${geometry.value.headerHeight + (geometry.value.rows.offset(props.sheet.rowCount) - geometry.value.sheetOriginY) * props.zoom / 100}px` })
 const editedCell = computed(() => {
   const position = props.editingKey ? parseAddress(props.editingKey) : undefined
   return position ? sheetViewCellAt(props.sheet, position.row, position.column) : undefined
@@ -996,7 +1005,10 @@ function draw() {
 function resize() {
   if (!active || !scroller.value || viewportRestorePending) return
   const width = scroller.value.clientWidth, height = scroller.value.clientHeight
-  viewport.value = { ...viewport.value, width, height, scrollLeft: scroller.value.scrollLeft, scrollTop: scroller.value.scrollTop }
+  if (width !== viewport.value.width || height !== viewport.value.height
+    || scroller.value.scrollLeft !== viewport.value.scrollLeft || scroller.value.scrollTop !== viewport.value.scrollTop) {
+    viewport.value = { ...viewport.value, width, height, scrollLeft: scroller.value.scrollLeft, scrollTop: scroller.value.scrollTop }
+  }
   surface?.resize(width, height, window.devicePixelRatio || 1)
   queueRender()
 }
@@ -2193,6 +2205,10 @@ function clampOffset(value: number, max: number): number { return Math.min(max, 
 function onKeydown(event: KeyboardEvent) {
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (!active || disposed || event.defaultPrevented) return
+  if (chartPage.value && event.target === root.value && !props.selectedDrawingRefs?.length
+    && !(event.ctrlKey || event.metaKey) && event.key !== 'Escape') {
+    event.preventDefault(); event.stopPropagation(); return
+  }
   if (props.readOnly) {
     if (event.key === 'Escape') { clearPointerGesture(); contextMenuOpen.value = false }
     if (event.key === 'Delete' || event.key === 'Backspace' || event.key === 'F2'
@@ -2409,9 +2425,21 @@ watch(() => props.readOnly, value => {
 watch(scene, queueRender)
 watch([() => props.workbookId, () => props.sheet.id, () => props.workbookRevision, () => props.workbookHistoryGeneration, () => props.currentUserId], () => { contextMenuOpen.value = false })
 watch(() => [geometry.value.headerWidth, geometry.value.headerHeight] as const, ([headerWidth, headerHeight]) => {
-  viewport.value = { ...viewport.value, headerWidth, headerHeight }
+  if (viewport.value.headerWidth !== headerWidth || viewport.value.headerHeight !== headerHeight) {
+    viewport.value = { ...viewport.value, headerWidth, headerHeight }
+  }
+  forwardEvent('viewport-headers', { width: headerWidth, height: headerHeight })
   void nextTick(resize)
-}, { flush: 'sync' })
+}, { immediate: true, flush: 'sync' })
+watch([() => props.primaryChart, () => props.sheet.id, () => props.sheet.zoomToFit,
+  () => props.sheet.chartSheet?.zoomToFit, () => viewport.value.width, () => viewport.value.height, () => props.zoom], () => {
+  if (!active || disposed || !chartPage.value || !props.primaryChart
+    || (props.sheet.zoomToFit ?? props.sheet.chartSheet?.zoomToFit) === false) return
+  const zoomRatio = chartSheetFitRatio(props.primaryChart, viewport.value.width, viewport.value.height)
+  if (zoomRatio === undefined || Math.abs(zoomRatio - props.zoom / 100) < 1e-8) return
+  if (scroller.value) scroller.value.scrollLeft = scroller.value.scrollTop = 0
+  forwardEvent('chart-page-fit', { zoomRatio })
+}, { flush: 'post' })
 watch([() => geometry.value.sheetOriginX, () => geometry.value.sheetOriginY], ([x, y]) => {
   forwardEvent('viewport-origin', { x, y })
 }, { immediate: true, flush: 'sync' })

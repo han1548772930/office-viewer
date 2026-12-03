@@ -113,5 +113,11 @@ atLeast 空续片使用完整上下边框补偿，exact 继续半边框；作者
 ## 2026-12-03 专项续接（仅静态，待统一验证）
 
 - [DOC-02 / DOC-05](DOC-05-checklist.md#doc-input-quick-list-and-heading-2026-12-03)：补开始标签对应的 5 个直输标题和 8 个列表转换、空列表 Enter 退级/退出；沿用现有文本和段落事务，入口根数不变。
-- [DOC-11](DOC-11-controls.md#doc-11-selected-over-hovered-highlight)：补画布选中优先与悬停兜底，保留隐藏控件、命中、ACL、历史与打印分界。提示形状仍按物理片段，悬停值触发器继续是差异项。
+- [DOC-11](DOC-11-controls.md#doc-11-selected-over-hovered-highlight)：补画布选中优先与悬停兜底，保留隐藏控件、命中、ACL、历史与打印分界。提示形状仍按物理片段；[悬停值触发器](DOC-11-controls.md#doc-11-hover-value-trigger-2026-12-03) 已在 `28d1ef9` 生产代码接入，继续待统一验证。
 - 上述新变更只检查静态语法、引用和 diff。新增契约及浏览器草稿尚未执行；上文真实回归日志仍只属于当时的代码版本，不能充当本批验收。没有调整已暂存的 Word 独立重开/水印与尾注矩阵，也没有改动共享后端或 Rust。
+
+## 2026-12-03 续接补齐：分隔线上下文与公开段落边框
+
+[DOC-02 专题](DOC-02-paragraph-formatting.md#doc-02-horizontal-line-gap-border-2026-12-03) 已补 6 处原有上下文挂载、明确块身份的实际 gap 插入及非空公开段落下边框的正文/表格/story 布局和 Canvas/打印。常规 Ribbon 根增量 0；gap 不拆原块，复用现有单文档历史、内容控件 reconcile、host 与 source/session 守卫。新增 6 条合同声明和 2 条工作台浏览器草稿均未运行。
+
+后续[原生边框续接](DOC-02-paragraph-formatting.md#doc-02-native-paragraph-border-2026-12-03)已补 `w:pBdr` 五边公开字段、作者单位/颜色/线型、compound 原生写出及 Parser→normalize→公开保存恢复。下边框和 divider 的 fixed compound 墨带也已接布局；其余三边、between 的 Canvas 绘制/相邻合并、完整上下文清点中尚未对应的其他子行为、独立 Word 页流/保存重开矩阵及真实 IME/主题/双后端/性能继续保留实际边界，不把字段写出当作完整四边编辑器。原生续批新增 Writer 4 / Parser 5 / JS 1 条草稿声明，全部未运行，六 Rust 仅语法读取及七 TS/JS 静态通过。Docs 23 组和全局 65 组状态不提升；继续按用户要求先批量实现、后统一运行验证。

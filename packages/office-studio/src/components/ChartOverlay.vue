@@ -7,6 +7,7 @@ import { useWorkbenchThemeColorTokens } from '../platform/workbench-theme-colors
 import type { SheetDrawingCommandInput } from '../api/sheet-drawing-commands.ts'
 import { FOffice } from '../api/facade'
 import type { ChartModel, ChartPlotAreaOptions } from '../domain/model'
+import { isPrimaryChartObject } from '../features/charts/chart-object-commands.ts'
 import { chartEChartsOption } from '../features/charts/echarts-option'
 import { EChartsCanvasRenderer, type EChartsCanvasFrame } from '../features/charts/echarts-renderer'
 import type { ChartVector } from '../features/charts/chart-geometry'
@@ -27,6 +28,10 @@ import { CHART_PLOT_AREA_HANDLES, chartPlotAreaDragLayout, chartPlotAreaHandlePo
   type ChartCanvasPlotAreaTarget, type ChartPlotAreaResizeHandle } from '../features/charts/chart-plot-area-interaction'
 import ChartPlotAreaFloatMenu from '../features/charts/views/ChartPlotAreaFloatMenu.vue'
 import ChartObjectContextMenu from '../features/charts/views/ChartObjectContextMenu.vue'
+import ChartMoveDialog from '../features/charts/views/ChartMoveDialog.vue'
+import { OPEN_MOVE_CHART_DIALOG_OPERATION } from '../api/chart-sheet-commands.ts'
+import { primaryChartForSheet } from '../features/charts/chart-sheet-model.ts'
+import { fitChartSheetChild } from '../features/charts/chart-sheet-presentation.ts'
 import { chartObjectMenuPosition } from '../features/charts/chart-object-menu-placement'
 import { useChartObjectActions, type ChartObjectChange } from '../features/charts/views/use-chart-object-actions'
 import { CHART_OBJECT_COMMANDS, PASTE_COPIED_CHART_COMMAND, chartObjectShortcut, type ChartObjectTarget } from '../features/charts/chart-object-commands'
@@ -128,6 +133,17 @@ interface DragState {
 }
 
 const root = ref<HTMLElement | null>(null)
+const movingChart = shallowRef<ChartObjectTarget>()
+function openChartMove(target: ChartObjectTarget): boolean {
+  if (props.readOnly || !props.active || movingChart.value || !objectActions.isCurrent(target)
+    || objectActions.capabilities(target).edit.disabled) return false
+  movingChart.value = target
+  return true
+}
+function closeChartMove(): void { movingChart.value = undefined }
+function requestChartMove(target: ChartObjectTarget): boolean {
+  return props.studio?.executeCommandSync(OPEN_MOVE_CHART_DIALOG_OPERATION, target) ?? false
+}
 const objectHostActive = ref(false)
 const { token } = theme.useToken()
 const workbenchColors = useWorkbenchThemeColorTokens()
@@ -198,6 +214,7 @@ const objectActions = useChartObjectActions({
     return chartRenderer.getImageFrame(target.chartId)?.source
   },
   openPanel: (target, route) => !!props.openChartEditor?.(target, route),
+  openMove: openChartMove,
   changed(change) {
     closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close()
     if (change.action === 'delete' && selectedId.value === change.chartId) selectedId.value = null
@@ -469,7 +486,7 @@ function scaleRelationContent(event: WheelEvent, item: ChartDisplay): void {
   } catch (error) { pointerError.value = error instanceof Error ? error.message : '关系图视图缩放失败' }
 }
 
-function zoomScale(): number { return Math.max(0.1, props.zoom / 100) }
+function zoomScale(): number { return props.zoom > 0 && Number.isFinite(props.zoom) ? props.zoom / 100 : 1 }
 function chartPaneScrollLeft(): number { return scrollLeft.value + (props.sheetOrigin?.x ?? 0) * zoomScale() }
 function chartPaneScrollTop(): number { return scrollTop.value + (props.sheetOrigin?.y ?? 0) * zoomScale() }
 function defaultChartView(): ChartDrawingViewport {
@@ -967,6 +984,7 @@ function beginDrag(event: PointerEvent, item: ChartDisplay, mode: 'move' | 'resi
   if (dragMode === 'title' && (!titleSelection?.context || titleCommit.value || plotAreaCommit.value)) return
   if (dragMode === 'plot-area' && (!plotAreaHit || !plotAreaSelection?.context || titleCommit.value || plotAreaCommit.value)) return
   if (dragMode === 'element' && !elementSelection) return
+  if ((dragMode === 'move' || dragMode === 'resize') && domainWorkbook.value && isPrimaryChartObject(domainWorkbook.value, item.chart)) return
   if (dragMode !== 'sankey-node' && dragMode !== 'legend' && dragMode !== 'element' && !canEditChart(item.chart)) return
   const workbookId = props.workbook.id
   const frame = item.drawingGeometry ? drawingAffineFrame(item.drawingGeometry) : undefined
@@ -1090,7 +1108,11 @@ function applyPointerMove(event: Pick<PointerEvent, 'pointerId' | 'clientX' | 'c
     left: position.x - GRID_HEADER_WIDTH, top: position.y - GRID_HEADER_HEIGHT,
     width: active.mode === 'resize' ? size.width : sourceFrame.width, height: active.mode === 'resize' ? size.height : sourceFrame.height,
   }) : undefined
-  drafts.value = { ...drafts.value, [active.chartId]: { position, size, drawingGeometry } }
+  const primary = domainWorkbook.value && primaryChartForSheet(domainWorkbook.value, props.activeSheetId)
+  const next = item ? { ...item.chart, position, size, drawingGeometry } : undefined
+  if (next && primary && primary.id !== next.id) fitChartSheetChild(next, primary)
+  drafts.value = { ...drafts.value, [active.chartId]: next
+    ? { position: next.position, size: next.size, drawingGeometry: next.drawingGeometry } : { position, size, drawingGeometry } }
 }
 
 function clearPlacementDraft(chartId: string): void {
@@ -1296,6 +1318,7 @@ function chartKeyDown(event: KeyboardEvent, item: ChartDisplay): void {
   if (event.defaultPrevented || selectedTitle.value || selectedPlotArea.value || drag.value || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || anyPivotFieldBusy.value) return
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
     event.preventDefault(); event.stopPropagation()
+    if (domainWorkbook.value && isPrimaryChartObject(domainWorkbook.value, item.chart)) return
     if (!canEditChart(item.chart) || Boolean(objectActions.busy.value)) return
     const direction = sheetDrawingMoveDirectionForKey(event.key)
     if (direction !== undefined) emit('drawing-command', SHEET_DRAWING_GROUP_COMMAND_IDS.move, {
@@ -1400,6 +1423,19 @@ function onChartObjectPaste(event: ClipboardEvent): void {
   if (overlay.contains(event.target) && (selectedTitle.value || selectedPlotArea.value || selectedElement.value)) return
   closeTitleSelection(); closePlotAreaSelection(); closeElementSelection()
   objectActions.handlePasteEvent(event)
+}
+function routeClipboardCommand(action: 'copy' | 'cut' | 'paste' | 'edit'): boolean {
+  const workbook = domainWorkbook.value
+  if (props.readOnly || !mounted || !props.active || !workbook || !objectHostActive.value
+    || !workbook.sheets.some(sheet => sheet.id === props.activeSheetId && sheet.metadata?.officeChartSheet)
+    || drag.value || movingChart.value || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value) return false
+  if (action === 'paste') { void objectActions.paste(); return true }
+  // Chart-sheet cut never falls through to the invisible worksheet cells.
+  if (action === 'cut') return true
+  const target = objectActions.capture()
+  if (!target) return false
+  void objectActions.execute(action, target)
+  return true
 }
 
 function onScroll(): void {
@@ -1510,9 +1546,11 @@ watch([() => props.workbook.id, chartSnapshots,
 watch([() => props.workbook.id, () => props.studio, () => props.zoom, chartTheme], () => { closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close() }, { flush: 'sync' })
 watch([() => props.workbook.id, () => props.activeSheetId, () => props.studio], retirePlacementCommit, { flush: 'sync' })
 watch(() => props.active, active => {
+  if (!active) closeChartMove()
   if (!active) { retirePlacementCommit(); onPointerCancel(); closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close(); objectActions.cancel(); authorPanes.clear() }
 }, { flush: 'sync' })
 watch(() => props.readOnly, readOnly => {
+  if (readOnly) closeChartMove()
   if (readOnly) { retirePlacementCommit(); onPointerCancel(); closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close(); objectActions.cancel(); authorPanes.clear() }
 }, { flush: 'sync' })
 watch(() => props.selectedDrawingRefs, refs => {
@@ -1639,7 +1677,7 @@ onUnmounted(() => {
 watch(() => [props.headerWidth, props.headerHeight] as const, () => {
   onPointerCancel(); authorPanes.clear(); routedPane = undefined; queueOverlayFrame()
 })
-defineExpose({ routeCanvasEvent, routeCanvasKeydown })
+defineExpose({ routeCanvasEvent, routeCanvasKeydown, routeClipboardCommand, pasteDrawingClipboard: objectActions.paste })
 </script>
 
 <template>
@@ -1661,7 +1699,7 @@ defineExpose({ routeCanvasEvent, routeCanvasKeydown })
     >
       <ChartObjectContextMenu :chart-id="item.chart.id" :selected="selectedId === item.chart.id" :disabled="readOnly" :menu-host="root" :menu-position="chartMenuPosition(item)"
         :capture="() => objectActions.capture(item.chart.id)" :current="objectActions.isCurrent" :capabilities="objectActions.capabilities"
-        :execute="objectActions.execute" :restore-focus="objectActions.restoreFocus"
+        :execute="objectActions.execute" :move="studio ? requestChartMove : undefined" :restore-focus="objectActions.restoreFocus"
         :intercept-context="event => openPivotAxisContext(event, item)" :intercept-keyboard="event => pivotAxisKeyboard(event, item)"
         @select="selectWholeChart(item.chart.id)">
       <Button
@@ -1753,6 +1791,9 @@ defineExpose({ routeCanvasEvent, routeCanvasKeydown })
       :mouse-enter-delay="0" :mouse-leave-delay="0" :styles="{ root: { pointerEvents: 'none' }, container: { whiteSpace: 'pre-line' } }">
       <span class="chart-content-tooltip-anchor" :style="contentTooltipStyle" aria-hidden="true" />
     </Tooltip>
+    <ChartMoveDialog v-if="studio" :studio="studio" :target="movingChart" :current="objectActions.isCurrent" :active="active && !readOnly"
+      @close="closeChartMove" @closed="target => { if (restoreFocusAllowed) objectActions.restoreFocus(target) }"
+      @moved="id => { selectedId = id; emit('select-chart', id) }" />
   </div>
 </template>
 
