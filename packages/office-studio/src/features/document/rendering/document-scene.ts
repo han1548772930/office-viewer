@@ -207,18 +207,20 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       commands.push({ kind: 'rect', ...rect(cell), fill: `rgba(${primary}, ${options.focused ? 0.16 : 0.10})`, stroke: `rgba(${primary}, 0.65)`, strokeWidth: Math.max(1, scale), pixelSnap: true, clip })
     }
     for (const divider of content.dividers) {
-      if (!visible(divider) || divider.height <= 0) continue
-      const width = divider.height * scale, color = documentTextColor(divider.color ?? '#b3bdca')
+      if (!visible(divider) || divider.height <= 0 || divider.width <= 0) continue
+      const vertical = divider.vertical === true, width = (vertical ? divider.width : divider.height) * scale
+      const length = (vertical ? divider.height : divider.width) * scale
+      const color = documentTextColor(divider.color === 'auto' ? '#000000' : divider.color ?? '#b3bdca')
       const clip = divider.clip ? intersectRect(rect(layout.pages[pageIndex]!), rect(divider.clip)) : rect(layout.pages[pageIndex]!)
+      const append = (from: number, to: number) => commands.push({ kind: 'line', x1: x(divider.x) + (vertical ? 0 : from),
+        y1: y(divider.y) + (vertical ? from : 0), x2: x(divider.x) + (vertical ? 0 : to),
+        y2: y(divider.y) + (vertical ? to : 0), color, width, clip })
       if (!divider.style || divider.style === 'solid') {
-        commands.push({ kind: 'line', x1: x(divider.x), y1: y(divider.y), x2: x(divider.x + divider.width), y2: y(divider.y), color, width, clip })
+        append(0, length)
         continue
       }
       const segment = divider.style === 'dot' ? Math.max(1, width) : Math.max(4, width * 3), gap = Math.max(2, width * 2)
-      for (let from = 0; from < divider.width * scale; from += segment + gap) {
-        commands.push({ kind: 'line', x1: x(divider.x) + from, y1: y(divider.y), x2: x(divider.x) + Math.min(divider.width * scale, from + segment),
-          y2: y(divider.y), color, width, clip })
-      }
+      for (let from = 0; from < length; from += segment + gap) append(from, Math.min(length, from + segment))
     }
     for (const separator of content.columnSeparators) {
       if (visible(separator)) commands.push({ kind: 'line', x1: x(separator.x), y1: y(separator.y), x2: x(separator.x), y2: y(separator.y + separator.height),

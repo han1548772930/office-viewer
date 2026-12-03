@@ -5,7 +5,7 @@ import { documentHorizontalLineBorder, documentParagraphBorderBands } from '../m
 import { documentTableHorizontalOffset } from '../model/document-table-style'
 import type { ParagraphListMarker } from '../model/document-lists'
 import { codeBlockData } from '../code-blocks/code-blocks'
-import { isDocumentStructuredBlock } from '../model/document-structural-blocks'
+import { isDocumentStructuredBlock, isDocumentTextBlock } from '../model/document-structural-blocks'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
 import { documentQuoteLineColor } from '../model/document-structured-appearance'
 import { appendListMarker, measureDocumentImageTextRowSteps, measureDocumentParagraphSteps, paragraphGeometry } from './document-paragraph-layout'
@@ -19,7 +19,7 @@ import type { DocumentTextLayoutDisplay, LayoutCell, LayoutContainerDecoration, 
 import type { measureDocumentTable, measureDocumentTableSteps, MeasuredDocumentTable, TableVerticalInterval } from './document-table-measurement'
 import type { DocumentBlockSourceContinuation } from './document-block-continuation'
 import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
-import { appendDocumentParagraphBottomBorder } from './document-paragraph-border'
+import { appendDocumentParagraphBorders, bindDocumentParagraphBorderFrame, documentParagraphBorderPlan } from './document-paragraph-border'
 
 export interface DocumentBlockContentMeasurement {
   height: number
@@ -85,13 +85,15 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
     obstacles: DocumentImageObstacle[] = []): Generator<DocumentPaginationProgress, void> {
     if (nesting > 64) throw new RangeError('文档高级块嵌套超过预算。')
     const pictureAnchors = documentPictureInputAnchors(blocks), anchorIds = new Set([...pictureAnchors.values()].map(block => block.id))
-    for (const paragraph of blocks) {
+    for (const [index, paragraph] of blocks.entries()) {
       if (options.continuation?.complete.has(paragraph.id)) continue
       if (anchorIds.has(paragraph.id)) continue
       const inputAnchor = pictureAnchors.get(paragraph.id), style = inputAnchor?.style ?? paragraph.style
       const resumed = options.continuation?.paragraphs.get(paragraph.id)
       const started = options.continuation?.started.has(paragraph.id) || resumed !== undefined
-      if (!started) cursor += assertSpace(style.spaceBefore)
+      const borderPlan = isDocumentTextBlock(paragraph) ? documentParagraphBorderPlan(blocks, index, display?.paragraphBorderTraditional !== false) : undefined
+      const paragraphStart = cursor
+      if (!started) cursor += assertSpace(borderPlan?.spaceBefore ?? style.spaceBefore)
       if (isDocumentStructuredBlock(paragraph)) {
         const top = cursor, firstLine = output.lines.length
         if (paragraph.type === 'columns') {
@@ -181,6 +183,9 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         }
         cursor += Math.max(18, border.padding * 2 + extent)
       } else if (!['pageBreak', 'columnBreak', 'sectionBreak'].includes(paragraph.type)) {
+        const firstLine = output.lines.length
+        if (!started) cursor += borderPlan?.leading ?? 0
+        else if (resumed?.borderLeading !== undefined) cursor += assertSpace(resumed.borderLeading)
         const list = markers.get(paragraph.id), code = codeBlockData(paragraph)
         const floatingShapes: DocumentFloatingShape[] = []
         let sourceOffset = 0
@@ -229,6 +234,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
             paragraph, undefined, band.width, measurer, display, undefined, 0, 0, maximumImageHeight, nativeTable,
           )
           const line = positionLine(measured.lines[0]!, target(paragraph.id), band.x, cursor, band.width, height, 0, 'left', false)
+          bindDocumentParagraphBorderFrame(line, left, contentWidth, measured.geometry)
           if (options.tableCellId) line.tableCellId = options.tableCellId
           output.lines.push(line)
           output.indivisible.push({ start: cursor, end: cursor + height, kind: 'line' })
@@ -261,6 +267,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
                 if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8)
               }
               if (first && paragraph.type === 'checklist') line.checklist = { blockId: paragraph.id, checked: paragraph.checklist?.checked === true }
+              bindDocumentParagraphBorderFrame(line, left, contentWidth, wholeGeometry)
               bindDocumentFloatingShapeOrigins(line, floatingShapes)
               appendDocumentInlineImages(line, output.images); output.lines.push(line)
             }
@@ -294,16 +301,23 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           if (code) { line.codeBlock = { language: code.language, lineNumber: lineIndex + 1 }; line.x += 8; line.width = Math.max(1, line.width - 16); for (const glyph of line.glyphs) glyph.x += 8
             if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8) }
           if (lineIndex === 0 && paragraph.type === 'checklist') line.checklist = { blockId: paragraph.id, checked: paragraph.checklist?.checked === true }
+          bindDocumentParagraphBorderFrame(line, left, contentWidth, wholeGeometry)
           bindDocumentFloatingShapeOrigins(line, floatingShapes)
           appendDocumentInlineImages(line, output.images)
           output.lines.push(line); cursor += height
           rawIndex++; lineIndex++; heightFloor = 0
         }
-        const borderGeometry = paragraphGeometry(paragraph, markers.get(paragraph.id), contentWidth, measurer)
-        cursor += appendDocumentParagraphBottomBorder(paragraph, output.lines.at(-1), output.dividers,
-          { x: left + borderGeometry.indent, width: Math.max(1, contentWidth - borderGeometry.indent - borderGeometry.rightIndent) })
+        if (borderPlan) {
+          const lines = output.lines.slice(firstLine), first = lines.find(line => line.height > 0), last = lines.at(-1)
+          if (first) first.paragraphBorderOpeningHeight = first.y - paragraphStart
+          if (first && resumed?.borderLeading !== undefined) first.paragraphBorderContinuationOffset = resumed.borderLeading
+          appendDocumentParagraphBorders(paragraph, borderPlan, lines, output.dividers, !!started && resumed?.borderTop !== true)
+          if (first && !started && borderPlan.leading > 0) output.indivisible.push({ start: first.y - borderPlan.leading, end: first.y + first.height, kind: 'line' })
+          if (last && borderPlan.tailRoom > 0) output.indivisible.push({ start: last.y, end: last.y + last.height + borderPlan.tailRoom, kind: 'line' })
+          cursor += borderPlan.trailing
+        }
       }
-      cursor += assertSpace(style.spaceAfter)
+      cursor += assertSpace(borderPlan?.spaceAfter ?? style.spaceAfter)
     }
   }
   for (const blocks of collections) yield* appendBlocks(blocks, 0, Math.max(1, options.width), 0, options.code, rootObstacles)

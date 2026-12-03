@@ -20,6 +20,7 @@ pub(super) fn project(
         .sheets
         .iter()
         .enumerate()
+        .filter(|(_, sheet)| !super::chart_sheets::is_chart_sheet(sheet))
         .filter_map(|(index, sheet)| {
             sheet
                 .gridlines_color

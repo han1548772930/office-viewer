@@ -196,7 +196,7 @@ const layout = computed(() => projectDocumentCodeScroll(sourceLayout.value, code
 const structuredOverlay = ref<{ cancelInteraction: () => void }>()
 const inspectionActive = computed(() => !!props.inspectionHost && sameDocumentBlockHost(props.inspectionHost, props.host))
 const tableOverlay = ref<{ cancelGesture: () => void; cancelInteraction: () => void; continueGesture: (pointer: DocumentTableDragPointer) => void }>()
-const contentControlOverlay = ref<{ cancelInteraction: () => void }>()
+const contentControlOverlay = ref<{ cancelInteraction: () => void; openSelectedValue: () => boolean }>()
 const contentControlActive = ref(true)
 const hoverTable = shallowRef<DocumentTableHit>()
 const noteHover = shallowRef<{ source: DocumentModel; glyph: DocumentNoteGlyphHit; preview: DocumentNotePreview }>()

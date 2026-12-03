@@ -102,7 +102,7 @@ test('the Canvas preserves selection and cell style while valid Ant checkboxes s
   assert.equal(scene.commands.some(command => command.kind === 'text' && command.text === '0'), false)
   assert.ok(scene.commands.some(command => command.kind === 'text' && command.text === 'invalid checkbox text'))
   assert.ok(scene.commands.some(command => command.kind === 'polygon' && command.fill === '#bb3344'))
-  assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === '#246bfd'))
+  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#246bfd' && command.strokeWidth === 1))
   assert.equal(JSON.stringify(source), before)
 })
 
@@ -111,5 +111,5 @@ test('View-denied cells expose neither scalar content nor invalid markers in eit
     selectedRanges: [selection], validationInvalid: () => true, validationInvalidColor: '#bb3344', canViewCell: () => false })
   assert.equal(scene.commands.some(command => command.kind === 'polygon' && command.fill === '#bb3344'), false)
   assert.equal(scene.commands.some(command => command.kind === 'text' && command.text === 'invalid checkbox text'), false)
-  assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === '#246bfd'))
+  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#246bfd' && command.strokeWidth === 1))
 })

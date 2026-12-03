@@ -112,7 +112,7 @@ test('function-parameter reference selection replaces only the active token, rej
   const range = { startRow: 2, endRow: 4, startColumn: 2, endColumn: 2 }
   assert.deepEqual(sheetFunctionReferenceSlot(request), { start: 3, end: 7, previous: scanFormulaReferenceAreas('=$B$2')[0].area })
   assert.deepEqual(sheetFunctionPickedReference(request, range, "Peer's data"), {
-    id: 7, text: "A1+'Peer''s data'!$C$3:$C$5", caret: 25,
+    id: 7, text: "A1+'Peer''s data'!$C$3:$C$5", caret: 27,
   })
   assert.equal(sheetFunctionPickedReference({ ...request, composing: true }, range), undefined)
   assert.equal(sheetFunctionPickedReference({ ...request, text: '"A1"', start: 2, end: 2 }, range), undefined)

@@ -137,9 +137,11 @@ test('scene draws the fill preview with the 1px selection stroke at every zoom l
     const scene = createSpreadsheetScene(geometry, { width: 900, height: 500, scrollLeft: 0, scrollTop: 0, zoom }, {
       activeCell: '', selectedCells: [], fillPreviewRange: preview,
     })
-    const outline = scene.commands.filter(command => command.kind === 'line' && command.color === '#246bfd')
-    assert.equal(outline.length, 4)
-    assert.ok(outline.every(command => command.width === SHEET_SELECTION_STROKE_WIDTH && command.clip))
+    const outline = scene.commands.filter(command => command.kind === 'rect' && command.stroke === '#246bfd')
+    assert.equal(outline.length, 1)
+    assert.ok(outline.every(command => command.strokeWidth === SHEET_SELECTION_STROKE_WIDTH && command.pixelSnap && command.clip))
+    assert.deepEqual({ x: outline[0].x, y: outline[0].y, width: outline[0].width, height: outline[0].height },
+      { x: 44.5 + 80 * zoom, y: 26.5 + 48 * zoom, width: 240 * zoom, height: 96 * zoom })
   }
 })
 

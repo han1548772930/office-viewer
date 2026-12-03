@@ -14,6 +14,7 @@ import { appendDocumentInlineImages, documentImageGroupBox, documentImageObstacl
 import { bindDocumentFloatingShapeOrigins, documentShapeGlyph, positionDocumentFloatingShape, type DocumentFloatingShape } from './document-shape-layout'
 import { documentParagraphDirection } from './document-bidi-line'
 import { documentEmbeddedBlockHeight } from './document-embedded-layout'
+import { bindDocumentParagraphBorderFrame } from './document-paragraph-border'
 
 export interface ParagraphGeometry {
   indent: number
@@ -111,13 +112,13 @@ export function* measureDocumentImageTextRowSteps(block: DocumentBlock, list: Pa
  * code settings and actual line heights. Only geometry is returned here. */
 export function measureDocumentParagraphLines(block: DocumentBlock, list: ParagraphListMarker | undefined, available: number,
   measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig,
-  lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined): DocumentParagraphLineMeasurement {
-  return completeDocumentLayout(measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable))
+  lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined, leadingHeight = 0): DocumentParagraphLineMeasurement {
+  return completeDocumentLayout(measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable, leadingHeight))
 }
 
 export function* measureDocumentParagraphSteps(block: DocumentBlock, list: ParagraphListMarker | undefined, available: number,
   measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig, lineIndex = 0, baseOffset = 0,
-  maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined): Generator<DocumentPaginationProgress, DocumentParagraphLineMeasurement> {
+  maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined, leadingHeight = 0): Generator<DocumentPaginationProgress, DocumentParagraphLineMeasurement> {
   const codeData = codeBlockData(block), geometry = paragraphGeometry(block, list, available, measurer)
   const embeddedHeight = documentEmbeddedBlockHeight(block, maximumImageHeight)
   const code = parentCode ?? (codeData ? { language: codeData.language, showLineNumbers: codeData.lineNumbers, tabSize: codeData.tabSize ?? 4, wrap: codeData.wrap ?? true } : undefined)
@@ -147,8 +148,9 @@ export function* measureDocumentParagraphSteps(block: DocumentBlock, list: Parag
       fontHeight: Math.max(...lines.map(line => line.fontHeight)),
       ascent: Math.max(...lines.map(line => line.ascent ?? line.fontHeight * 0.82)) }]
   }
-  const heights = lines.map((line, index) => embeddedHeight
+  const heights = lines.map((line, index) => (embeddedHeight
     ?? paragraphLineHeight(Math.max(line.fontHeight, index + lineIndex === 0 ? geometry.markerHeight : 0), block.style))
+    + (index + lineIndex === 0 ? leadingHeight : 0))
   return { geometry, lines, heights, height: heights.reduce((sum, value) => sum + value, 0) }
 }
 
@@ -156,20 +158,22 @@ export interface DocumentParagraphContinuation { offset: number; lineIndex: numb
 
 export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: ParagraphListMarker | undefined, flow: DocumentSectionFlow,
   result: DocumentLayout, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig, trailingHeight = 0,
-  continuation?: DocumentParagraphContinuation): Generator<DocumentPaginationProgress, void> {
+  continuation?: DocumentParagraphContinuation, leadingHeight = 0): Generator<DocumentPaginationProgress, void> {
   const codeData = codeBlockData(block), text = runText(block.runs)
   const embeddedHeight = documentEmbeddedBlockHeight(block, flow.fullPageContentHeight)
   if (embeddedHeight !== undefined) {
-    flow.ensureRoom(embeddedHeight)
-    const band = flow.imageWrapBand(embeddedHeight)
+    const leading = continuation?.lineIndex ? 0 : leadingHeight
+    flow.ensureRoom(embeddedHeight + leading + trailingHeight)
+    const band = flow.imageWrapBand(embeddedHeight + leading)
     const measured = yield* measureDocumentParagraphSteps(block, undefined, band.width, measurer, display,
       undefined, 0, 0, flow.fullPageContentHeight)
     const raw = measured.lines[0]!
-    const line = positionLine(raw, { blockId: block.id }, band.x, flow.cursor, band.width,
+    const line = positionLine(raw, { blockId: block.id }, band.x, flow.cursor + leading, band.width,
       measured.heights[0]!, flow.page.index, 'left', false)
     Object.assign(line, flow.location)
+    bindDocumentParagraphBorderFrame(line, flow.column.x, flow.column.width, measured.geometry, flow.column.y, flow.column.y + flow.column.height)
     result.lines.push(line)
-    flow.consume(measured.heights[0]!)
+    flow.consume(measured.heights[0]! + leading)
     return
   }
   const flowKey = () => `${flow.page.index}:${flow.location.sectionFragment}:${flow.column.index}`
@@ -222,7 +226,8 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
   }
   let lineIndex = continuation?.lineIndex ?? 0, baseOffset = continuation?.offset ?? 0
   let available = flow.column.width
-  let measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, flow.fullPageContentHeight)
+  let measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset,
+    flow.fullPageContentHeight, parentCode !== undefined, leadingHeight)
   let geometry = measured.geometry, lines = measured.lines, rawIndex = 0, fragmentEnd = -1
   let fragmentKey = '', imageBandHeightFloor = 0
   const pagination = flow.paragraphPagination(block.style)
@@ -239,9 +244,10 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
     const currentKey = flowKey()
     if (fragmentEnd >= 0 && rawIndex === fragmentEnd && currentKey === fragmentKey) { flow.nextColumn(); fragmentEnd = -1; continue }
     const raw = lines[rawIndex]!
+    const leading = lineIndex === 0 ? leadingHeight : 0
     const wholeGeometry = paragraphGeometry(block, list, flow.column.width, measurer), wholeIndent = lineIndex === 0 ? wholeGeometry.firstIndent : wholeGeometry.indent
     const minimumHeight = paragraphLineHeight(Math.max(block.runs[0]?.fontSize ? block.runs[0].fontSize * 4 / 3 : 14.67,
-      lineIndex === 0 ? wholeGeometry.markerHeight : 0), block.style)
+      lineIndex === 0 ? wholeGeometry.markerHeight : 0), block.style) + leading
     flow.ensureRoom(Math.max(minimumHeight, imageBandHeightFloor))
     if (currentKey !== flowKey()) { fragmentEnd = -1; continue }
     const beforeWrapCursor = flow.cursor
@@ -253,15 +259,16 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
     if (readingBands.length > 1) {
       const rowStart = baseOffset + raw.start, row = yield* measureDocumentImageTextRowSteps(block, list, flow.column.width, readingBands,
         measurer, display, parentCode, lineIndex, rowStart, flow.fullPageContentHeight)
-      if (row.height > Math.max(minimumHeight, imageBandHeightFloor) + 1e-6) { imageBandHeightFloor = row.height; continue }
+      const occupiedHeight = row.height + leading
+      if (occupiedHeight > Math.max(minimumHeight, imageBandHeightFloor) + 1e-6) { imageBandHeightFloor = occupiedHeight; continue }
       const beforeFrame = flowKey(), referenceFloor = flow.referencePageFloor(row.fragments.flatMap(fragment =>
         fragment.raw.glyphs.filter(glyph => glyph.note?.role === 'reference').map(glyph => glyph.run.id)))
       flow.advanceToPage(referenceFloor)
       if (beforeFrame !== flowKey()) { fragmentEnd = -1; continue }
-      let requiredHeight = row.height + (row.complete ? trailingHeight : 0)
+      let requiredHeight = occupiedHeight + (row.complete ? trailingHeight : 0)
       if (!row.complete && flow.paginationEnabled && pagination.widowControl) {
         const nextGeometry = paragraphGeometry(block, list, flow.column.width, measurer)
-        const nextY = flow.cursor + row.height, nextBands = flow.imageWrapBandsAt(nextY, row.height, nextGeometry.indent, nextGeometry.rightIndent)
+        const nextY = flow.cursor + occupiedHeight, nextBands = flow.imageWrapBandsAt(nextY, row.height, nextGeometry.indent, nextGeometry.rightIndent)
         const following = yield* measureDocumentImageTextRowSteps(block, list, flow.column.width, nextBands, measurer, display, parentCode,
           lineIndex + 1, row.nextOffset, flow.fullPageContentHeight)
         requiredHeight += nextBands[0]!.y - nextY + following.height + (following.complete ? trailingHeight : 0)
@@ -270,13 +277,13 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
         if (requiredHeight <= flow.fullPageContentHeight + 1e-6) flow.advanceToPage(nextFloor)
       }
       if (requiredHeight <= flow.fullPageContentHeight + 1e-6) flow.ensureRoom(requiredHeight)
-      else flow.ensureRoom(row.height)
+      else flow.ensureRoom(occupiedHeight)
       if (beforeFrame !== flowKey()) { fragmentEnd = -1; continue }
       const rowKey = `${block.id}:${flow.page.index}:${flow.location.sectionFragment}:${flow.column.index}:${rowStart}`
-      if (lineIndex === 0 && block.type === 'heading') result.headings.push({ id: block.id, text, level: block.level || 1, y: flow.cursor, page: flow.page.index })
+      if (lineIndex === 0 && block.type === 'heading') result.headings.push({ id: block.id, text, level: block.level || 1, y: flow.cursor + leading, page: flow.page.index })
       for (const [fragmentIndex, fragment] of row.fragments.entries()) {
         const first = lineIndex === 0 && fragmentIndex === 0
-        const line = positionLine(fragment.raw, { blockId: block.id }, fragment.band.x, flow.cursor, fragment.band.width,
+        const line = positionLine(fragment.raw, { blockId: block.id }, fragment.band.x, flow.cursor + leading, fragment.band.width,
           row.height, flow.page.index, block.style.align, !row.complete, first ? list?.marker ?? (block.type === 'quote' ? '│' : undefined) : undefined)
         Object.assign(line, flow.location, { rowKey, fragmentIndex, fragmentCount: row.fragments.length })
         if (first) appendListMarker(line, block, list, wholeGeometry, fragment.band.x - wholeIndent, result.images)
@@ -286,20 +293,22 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
           if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8)
         }
         if (first && block.type === 'checklist') line.checklist = { blockId: block.id, checked: block.checklist?.checked === true }
+        bindDocumentParagraphBorderFrame(line, flow.column.x, flow.column.width, wholeGeometry, flow.column.y, flow.column.y + flow.column.height)
         bindDocumentFloatingShapeOrigins(line, floatingShapes)
         appendDocumentInlineImages(line, result.images)
         result.lines.push(line)
         if (first) appendNoteSeparator(block, wholeGeometry, flow, result, line)
       }
       floatingCommitted = true
-      flow.consume(row.height)
+      flow.consume(occupiedHeight)
       baseOffset = row.nextOffset; lineIndex++; rawIndex = 0; fragmentEnd = -1; imageBandHeightFloor = 0
       available = flow.column.width
-      measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, flow.fullPageContentHeight)
+      measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset,
+        flow.fullPageContentHeight, parentCode !== undefined, leadingHeight)
       geometry = measured.geometry; lines = row.complete ? [] : measured.lines
       continue
     }
-    const height = paragraphLineHeight(Math.max(raw.fontHeight, lineIndex === 0 ? geometry.markerHeight : 0), block.style)
+    const textHeight = paragraphLineHeight(Math.max(raw.fontHeight, lineIndex === 0 ? geometry.markerHeight : 0), block.style), height = textHeight + leading
     const beforeFrame = flowKey()
     flow.advanceToPage(flow.referencePageFloor(raw.glyphs.filter(glyph => glyph.note?.role === 'reference').map(glyph => glyph.run.id)))
     flow.ensureRoom(height)
@@ -316,7 +325,8 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       // Rewrap only the unplaced suffix, with its original UTF-16 positions.
       baseOffset += raw.start
       available = measurementWidth
-      measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, flow.fullPageContentHeight)
+      measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset,
+        flow.fullPageContentHeight, parentCode !== undefined, leadingHeight)
       geometry = measured.geometry; lines = measured.lines; rawIndex = 0; fragmentEnd = -1
       continue
     }
@@ -341,11 +351,11 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       if (future) take = Math.min(take, Math.max(1, future.index))
       fragmentEnd = rawIndex + take; fragmentKey = key
     }
-    if (lineIndex === 0 && block.type === 'heading') result.headings.push({ id: block.id, text, level: block.level || 1, y: flow.cursor, page: flow.page.index })
+    if (lineIndex === 0 && block.type === 'heading') result.headings.push({ id: block.id, text, level: block.level || 1, y: flow.cursor + leading, page: flow.page.index })
     const marker = lineIndex === 0 ? list?.marker ?? (block.type === 'quote' ? '│' : undefined) : undefined
     const line = positionLine({ ...raw, start: baseOffset + raw.start, end: baseOffset + raw.end,
       glyphs: raw.glyphs.map(glyph => ({ ...glyph, offset: baseOffset + glyph.offset, end: baseOffset + glyph.end })) },
-    { blockId: block.id }, imageBand.x, flow.cursor, geometry.width(lineIndex), height, flow.page.index,
+    { blockId: block.id }, imageBand.x, flow.cursor + leading, geometry.width(lineIndex), textHeight, flow.page.index,
     block.style.align, rawIndex < lines.length - 1, marker)
     Object.assign(line, flow.location)
     if (lineIndex === 0) appendListMarker(line, block, list, geometry, imageBand.x - wholeIndent, result.images)
@@ -357,6 +367,7 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8)
     }
     if (lineIndex === 0 && block.type === 'checklist') line.checklist = { blockId: block.id, checked: block.checklist?.checked === true }
+    bindDocumentParagraphBorderFrame(line, flow.column.x, flow.column.width, wholeGeometry, flow.column.y, flow.column.y + flow.column.height)
     bindDocumentFloatingShapeOrigins(line, floatingShapes)
     appendDocumentInlineImages(line, result.images)
     result.lines.push(line)

@@ -483,3 +483,13 @@ setter 默认捕获当前 revision/history generation；getter 先检查查看�
 - [documentContentControlValueAnchor](../../packages/office-studio/src/features/document/layout/content-control-geometry.ts) 从被选物理页的可见片段生成一个 24px 按钮，并在视口右缘移到左边或夹紧。与固定实现按范围高度生成按钮存在尺寸差异；没有越过裁剪选另一个隐藏页的片段。该几何不写内容模型或历史。
 - [DocumentContentControlOverlay.vue](../../packages/office-studio/src/components/document/DocumentContentControlOverlay.vue) 使用既有 Ant Button/Popover/Form/DatePicker/Select/AutoComplete、统一 token 和原值命令。点击先选择准确的 host/page 并重新捕获输入 generation；悬停转选中保持同一 Popover，`Alt+ArrowDown` 可打开当前选中值，Escape/取消恢复合法焦点。提交仍走共享内容权限、控件锁和文档历史；source/host/selection/权限改变即取消旧草稿。
 - 已有[几何草稿](../../packages/office-studio/tests/content-control-geometry.contract.test.js)和[工作台草稿](../../packages/office-studio/tests/document-content-control-workbench.browser.test.js)覆盖唯一胜出按钮、跨按钮间隙、隐藏/锁/拖选、键盘打开、共享页眉第二物理页提交及历史。当前未执行；真实 Windows IME、主题/动画/焦点、Canvas2D/WebGPU 和 Office 组合仍未验收。
+
+<a id="doc-11-hover-value-trigger-validation-2026-12-03"></a>
+
+#### 2026-12-03 本批定向浏览器验收记录
+
+四 WASM 匹配生成且主任务发出统一运行信号后，使用实际 MS Edge / Playwright、Vue 工作台与 Ant 控件执行 **6 项，全部通过，exit 0**：[docs-control-browser-final.log](../../test-results/final-batch-2026-12-03/docs-control-browser-final.log)。执行范围为 DatePicker 的 Dayjs/ISO/格式化文字及单历史、内容锁、唯一值按钮的 hover→selected 转换、跨按钮间隙、Escape/取消/键盘 `Alt+ArrowDown`、隐藏控件/拖选，以及第二物理页 header 共享值的真实命令提交。另一个场景明确关闭 WebGPU，观察真实 Canvas2D driver 的 fillRect 画笔调用，确认 idle 无常驻墨线、选中优先、当前物理点重新进入后的 hover fallback、hidden 不回退和历史不变。该场景证明 Canvas2D 实际画笔路径，不宣称完成所有 DPR 像素或双后端比较。
+
+本轮类型检查发现 Canvas 对 overlay ref 只声明 `cancelInteraction`，已补齐组件原本实际 expose 的 `openSelectedValue(): boolean`；没有新增值命令或 UI 根入口。首次浏览器失败对应草稿未等物理 layout、reload 后未建立真实输入会话及 Ant Select 的隐藏 a11y option 与可见文字重复匹配，已改为等待真实坐标/输入状态、准确选择可见 option 内容。input session 切换会清理旧 hover owner，测试在当前物理点重新进入后验证 fallback，不沿用失效坐标。第二轮只剩该重入预期，最终 6/6 完整覆盖修复后的同一场景；保留前两轮日志，不用旧结果覆盖。
+
+该文件共 77 条声明，日志中其余 71 条为本次名称筛选未执行，不计本批运行覆盖。DOC-11 全组状态不提升；真实 Windows IME、完整主题/RTL/DPR/动画、WebGPU 同场景、打印/PDF 与 Office 独立读写矩阵继续未验收。

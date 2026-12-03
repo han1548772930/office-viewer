@@ -1,4 +1,6 @@
 import { SHEET_ZOOM_COMMANDS } from '../../domain/sheet-zoom.ts'
+import { chartTypeSelectOptions, resolveChartType } from '../../features/charts/chart-catalog.ts'
+import type { ChartType } from '../../domain/model.ts'
 import { sheetCrosshairPalette, type SheetCrosshairSwatch } from '../../features/sheet-crosshair/crosshair-highlight.ts'
 import { h, type Component } from 'vue'
 import {
@@ -90,6 +92,8 @@ export interface SheetRibbonState {
   canDeleteRow: boolean
   canDeleteColumn: boolean
   chartAvailable: boolean
+  chartSheet?: boolean
+  chartTypeTarget?: { unitId: string; chartId: string; type: ChartType; revision: number; disabled: boolean }
   pivotChartAvailable?: boolean
   tableAvailable?: boolean
   tableEditable?: boolean
@@ -398,7 +402,15 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             ] },
           button('sheet.operation.insert-hyperlink', '超链接', { icon: Link, showLabel: true, disabled: !state.hyperlinkAvailable, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }),
           sheetShapeInsertRibbonItem(state.shapeControl?.editable ?? state.imageEditable !== false),
-          button('sheet.operation.insert-chart', '图表', { icon: ChartNoAxesCombined, order: 4, disabled: !state.chartAvailable, disabledReason: '图表需要绑定到已打开的工作簿' }),
+          button('sheet.operation.insert-chart', '图表', { icon: ChartNoAxesCombined, order: 4, hidden: state.chartSheet,
+            disabled: !state.chartAvailable, disabledReason: '图表需要绑定到已打开的工作簿' }),
+          { id: 'sheet.menu.change-chart-type', commandId: 'sheet.command.update-chart', type: 'select', title: '更改图表类型',
+            icon: ChartNoAxesCombined, order: 4, hidden: !state.chartSheet,
+            disabled: !state.chartTypeTarget || state.chartTypeTarget.disabled,
+            value: state.chartTypeTarget ? resolveChartType(state.chartTypeTarget.type).value : null,
+            options: chartTypeSelectOptions(), width: 150, gridLayout: { row: 1, column: 3, rowSpan: 2, showLabel: true },
+            valueParams: value => state.chartTypeTarget ? { unitId: state.chartTypeTarget.unitId, chartId: state.chartTypeTarget.chartId,
+              expectedRevision: state.chartTypeTarget.revision, patch: { type: value } } : undefined },
           button('sheet.operation.open-sparkline-selector', '迷你图', { icon: ChartLine, order: 5 }),
         ] },
         { id: 'cells', title: '单元格', order: 20, items: [

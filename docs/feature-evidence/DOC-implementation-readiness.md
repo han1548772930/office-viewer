@@ -120,4 +120,8 @@ atLeast 空续片使用完整上下边框补偿，exact 继续半边框；作者
 
 [DOC-02 专题](DOC-02-paragraph-formatting.md#doc-02-horizontal-line-gap-border-2026-12-03) 已补 6 处原有上下文挂载、明确块身份的实际 gap 插入及非空公开段落下边框的正文/表格/story 布局和 Canvas/打印。常规 Ribbon 根增量 0；gap 不拆原块，复用现有单文档历史、内容控件 reconcile、host 与 source/session 守卫。新增 6 条合同声明和 2 条工作台浏览器草稿均未运行。
 
-后续[原生边框续接](DOC-02-paragraph-formatting.md#doc-02-native-paragraph-border-2026-12-03)已补 `w:pBdr` 五边公开字段、作者单位/颜色/线型、compound 原生写出及 Parser→normalize→公开保存恢复。下边框和 divider 的 fixed compound 墨带也已接布局；其余三边、between 的 Canvas 绘制/相邻合并、完整上下文清点中尚未对应的其他子行为、独立 Word 页流/保存重开矩阵及真实 IME/主题/双后端/性能继续保留实际边界，不把字段写出当作完整四边编辑器。原生续批新增 Writer 4 / Parser 5 / JS 1 条草稿声明，全部未运行，六 Rust 仅语法读取及七 TS/JS 静态通过。Docs 23 组和全局 65 组状态不提升；继续按用户要求先批量实现、后统一运行验证。
+后续[原生边框续接](DOC-02-paragraph-formatting.md#doc-02-native-paragraph-border-2026-12-03)已补 `w:pBdr` 五边公开字段、作者单位/颜色/线型、compound 原生写出及 Parser→normalize→公开保存恢复。原生续批新增 Writer 4 / Parser 5 / JS 1 条草稿声明，全部未运行，六 Rust 仅语法读取及七 TS/JS 静态通过。
+
+[五边布局续接](DOC-02-paragraph-formatting.md#doc-02-paragraph-border-groups-2026-12-03)继续补 top/left/right/between、完整五边相邻分组、原始细线与 compound、正文/表格/story 的同一 frame/spacing/painter、跨页竖线切片/续排、空段落与打印场景；补固定 th 色表和 native 重复源覆盖拒绝。入口增量 0；新增 17 条契约、2 条真实工作台和 2 条 Writer 草稿均未运行。未把派生绘制当作完整边框设置 UI 或 OOXML 全线型证明；完整上下文清点中其他子行为、独立 Word 页流/保存重开矩阵及真实 IME/主题/双后端/性能继续未验收。Docs 23 组和全局 65 组状态不提升，继续按用户要求先批量实现、后统一运行验证。
+
+[固定入口与公共 API 核对](DOC-02-paragraph-formatting.md#doc-02-paragraph-border-public-api-2026-12-03)明确：限定 OSS/Pro 缓存未发现段落四边专用设置 UI，Word 式弹窗不作为首轮入口或进入验证的阻断；通用 `FDocumentParagraph.setStyle(IParagraphStyle)` / `doc.command.update-paragraph-style` 则是真实首轮契约。本地已补命令、边界/来源守卫、五边与文字同事务及既有本地 patch 的五边 source 写入，新增 8 条合同和 1 条工作台真实 Office 读写场景。四 WASM 统一生成后主任务已发出运行信号，验证记录见该专题与新日志目录；完整 Word 独立行为、IME、双后端与性能保持未验收。

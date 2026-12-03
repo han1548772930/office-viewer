@@ -31,7 +31,7 @@ pub(crate) fn drawing_path(archive: &mut ZipArchive<Cursor<&[u8]>>, sheet_path: 
     let file = archive.by_name(sheet_path).map_err(|error| error.to_string())?;
     if file.size() > 512 * 1024 * 1024 { return Err(invalid("worksheet drawing scan exceeds 512 MiB")); }
     let selected = xml::extract(BufReader::new(file), XmlSelectionLimits::default(), |path, node| Ok(path.len() == 2
-        && path[0].name == "worksheet" && matches!(path[0].namespace.as_str(), xml::MAIN_NAMESPACE | xml::STRICT_MAIN_NAMESPACE)
+        && matches!(path[0].name.as_str(), "worksheet" | "chartsheet") && matches!(path[0].namespace.as_str(), xml::MAIN_NAMESPACE | xml::STRICT_MAIN_NAMESPACE)
         && node.name == "drawing" && matches!(node.namespace.as_str(), xml::MAIN_NAMESPACE | xml::STRICT_MAIN_NAMESPACE)))?;
     if selected.fragments.len() > 1 { return Err(invalid("worksheet has multiple drawing owners")); }
     let Some(drawing) = selected.fragments.first() else { return Ok(None); };
@@ -85,7 +85,7 @@ pub(crate) fn restore_with_workbook(
     let theme = crate::xlsx_color_resources::read_color_resources(&mut archive)?.theme_xml;
     let mut total = 0usize;
     let mut warnings = Vec::new();
-    for part in &parts.sheets {
+    for part in parts.sheets.iter().chain(&parts.chart_sheets) {
         let Some(index) = workbook.sheets.iter().position(|sheet| sheet.name == part.name) else { continue; };
         let Some(owner) = drawing_path(&mut archive, &part.path)? else { continue; };
         let root = xml::parse(&xlsx_parts::required_xml_part(&mut archive, &owner)?)?;

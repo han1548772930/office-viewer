@@ -159,6 +159,76 @@ test('editing a visible representative of a hidden merge owner updates only its 
   assert.deepEqual(await selection(), before)
 })
 
+test('pointer selection covers the full imported merge and refreshes its cached bounds after same-sheet replacement', async () => {
+  const seed = (endRow, endCol) => page.evaluate(({ endRow, endCol }) => window.selectionInputFixture.seed({
+    entries: [{ row: 1, column: 1, value: 'Imported merge owner' }],
+    merges: [{ startRow: 1, endRow, startCol: 1, endCol }],
+  }), { endRow, endCol })
+  await seed(3, 3)
+  const before = await snapshot(), depth = await history(), target = await point(3, 3)
+  await page.mouse.click(target.x, target.y)
+  assert.deepEqual(rangeCoordinates(await selection()), [[1, 3, 1, 3]])
+  assert.deepEqual((await selection()).primary, { row: 1, column: 1 })
+  await expect(formula()).toHaveValue('Imported merge owner')
+  assert.deepEqual(await history(), depth); assert.deepEqual(await snapshot(), before)
+  await seed(4, 4)
+  const replacement = await snapshot(), replacementDepth = await history(), inside = await point(4, 4)
+  await page.mouse.click(inside.x, inside.y)
+  assert.deepEqual(rangeCoordinates(await selection()), [[1, 4, 1, 4]])
+  assert.deepEqual(await history(), replacementDepth); assert.deepEqual(await snapshot(), replacement)
+})
+
+test('Shift and pointer drag close over all intersecting imported merges instead of stopping at the clicked cell', async () => {
+  await page.evaluate(() => window.selectionInputFixture.seed({ merges: [
+    { startRow: 1, endRow: 2, startCol: 1, endCol: 3 },
+    { startRow: 3, endRow: 4, startCol: 2, endCol: 4 },
+  ] }))
+  const before = await snapshot(), depth = await history()
+  await select('A1')
+  const end = await point(3, 1)
+  await page.keyboard.down('Shift'); await page.mouse.click(end.x, end.y); await page.keyboard.up('Shift')
+  assert.deepEqual(rangeCoordinates(await selection()), [[0, 4, 0, 4]])
+  await select('A1')
+  const start = await point(0, 0)
+  await page.mouse.move(start.x, start.y); await page.mouse.down()
+  await page.mouse.move(end.x, end.y, { steps: 6 }); await page.mouse.up()
+  assert.deepEqual(rangeCoordinates(await selection()), [[0, 4, 0, 4]])
+  assert.deepEqual(await history(), depth); assert.deepEqual(await snapshot(), before)
+})
+
+test('Ctrl toggles an entire merge without leaving holes and preserves the remaining primary and content history', async () => {
+  await page.evaluate(() => window.selectionInputFixture.seed({ merges: [{ startRow: 1, endRow: 2, startCol: 1, endCol: 3 }] }))
+  const before = await snapshot(), depth = await history(), owner = await point(1, 1), peer = await point(6, 6), inside = await point(2, 2)
+  await page.mouse.click(owner.x, owner.y)
+  await page.keyboard.down('Control'); await page.mouse.click(peer.x, peer.y); await page.keyboard.up('Control')
+  assert.deepEqual(rangeCoordinates(await selection()), [[1, 2, 1, 3], [6, 6, 6, 6]])
+  await page.keyboard.down('Control'); await page.mouse.move(inside.x, inside.y); await page.mouse.down()
+  await page.mouse.move(inside.x + 1, inside.y + 1); await page.mouse.up(); await page.keyboard.up('Control')
+  assert.deepEqual(rangeCoordinates(await selection()), [[6, 6, 6, 6]])
+  assert.deepEqual((await selection()).primary, { row: 6, column: 6 })
+  await page.keyboard.down('Control'); await page.mouse.click(owner.x, owner.y); await page.keyboard.up('Control')
+  assert.deepEqual(rangeCoordinates(await selection()), [[6, 6, 6, 6], [1, 2, 1, 3]])
+  // An API/imported primary can still be a partial constituent; the painted merge remains one toggle target.
+  await page.evaluate(() => window.selectionInputFixture.select(['C3', 'G7'], { activeRangeIndex: 1, primary: { row: 6, column: 6 } }))
+  await page.keyboard.down('Control'); await page.mouse.click(owner.x, owner.y); await page.keyboard.up('Control')
+  assert.deepEqual(rangeCoordinates(await selection()), [[6, 6, 6, 6]])
+  assert.deepEqual(await history(), depth); assert.deepEqual(await snapshot(), before)
+})
+
+test('a hidden merge owner keeps a visible primary while selecting and editing the complete merged range', async () => {
+  await page.evaluate(() => window.selectionInputFixture.seed({ entries: [{ value: 'hidden owner' }],
+    merges: [{ startRow: 0, endRow: 2, startCol: 0, endCol: 2 }],
+    rowHiddenSpans: [{ start: 0, end: 0, value: true }], columnHiddenSpans: [{ start: 0, end: 0, value: true }],
+  }))
+  const before = await snapshot(), depth = await history(), target = await point(1, 1)
+  await page.mouse.click(target.x, target.y)
+  assert.deepEqual(rangeCoordinates(await selection()), [[0, 2, 0, 2]])
+  assert.deepEqual((await selection()).primary, { row: 1, column: 1 })
+  await expect(formula()).toHaveValue('hidden owner')
+  await grid().press('F2'); await expect(editor()).toHaveValue('hidden owner'); await editor().press('Escape')
+  assert.deepEqual(await history(), depth); assert.deepEqual(await snapshot(), before)
+})
+
 test('header Ctrl/Shift selection and frozen-pane pointer hits preserve the full API state without content edits', async () => {
   await page.evaluate(() => window.selectionInputFixture.seed({ freeze: { rows: 2, columns: 2 } }))
   const before = await history()
@@ -231,6 +301,10 @@ test('formula and name inputs share one theme focus frame without nested Ant bor
       window.selectionInputFixture.appearance(dark)
       window.selectionInputFixture.accent(accent)
     }, { dark, accent })
+    const appliedTheme = await page.evaluate(() => window.selectionInputFixture.themeState())
+    assert.equal(appliedTheme.dark, dark); assert.equal(appliedTheme.primary, accent)
+    await expect.poll(() => frame.evaluate(element => getComputedStyle(element).getPropertyValue('--formula-focus-shadow').trim()))
+      .toBe(appliedTheme.focusShadow)
     await nameBox().focus()
     const nameStyle = await readInput(nameBox())
     assert.deepEqual(nameStyle.borders, ['0px', '0px', '0px', '0px'])

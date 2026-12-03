@@ -108,9 +108,11 @@
 
 本批没有新增常驻 Ribbon 根、View 根、函数名称、内容模型或 Worker/WASM 协议。函数参数入口是现有函数窗下的动态子控件（按本次实际参数槽数，每槽一个；表达式页一个），不能把 520 个名称或参数槽数当作新增功能完成数。图表工作表 fit 由共享主任务实现，本批仅接主图 props、动态 header/居中坐标、自动 fit 回执与 zoomToFit 状态；手动缩放关闭 fit，Chart 表不显示公式栏或启动单格输入。
 
-[合同草稿](../../packages/office-studio/tests/sheet-view-operations.contract.test.js) 新增 2 条，覆盖作者/peer 轮廓归属、单引号、绝对地址、参数 token/字面量/组字与整参数替换；[浏览器草稿](../../tests/browser/sheet-view-toolbar.spec.ts) 新增 4 条，覆盖跨表拖选/作者单历史及撤销、Escape/普通切表输入、参数选择完成/取消/目标恢复、外部修订后拒绝。均未运行；真实 IME、权限撤销、两后端 Canvas、文件保存重开、Chart 页完整行为和性能留待统一验证。
+[合同](../../packages/office-studio/tests/sheet-view-operations.contract.test.js) 新增 2 条，覆盖作者/peer 轮廓归属、单引号、绝对地址、参数 token/字面量/组字与整参数替换；统一阶段该文件已在 [六文件定向轮](../../test-results/final-batch-2026-12-03/sheets-six-contracts-fixed.log) 通过，参数 caret 草稿由 25 修正为实际引用文本末端 27。[原浏览器专项](../../tests/browser/sheet-view-toolbar.spec.ts) 的 4 个引用场景最终 **4/4 通过**，见 [Playwright 结果](../../test-results/final-batch-2026-12-03/sheet-view-reference-playwright-final.log)，包含作者单历史及撤销、Escape/普通切表输入、参数完成/取消与目标恢复、外部修订后拒绝；其他未选 Toolbar 场景不计通过。
 
-限定只读静态检查通过：6 份生产/草稿文件、3 个 Vue 模板和 229 处相对引用无语法/缺失路径；两份 Sheets 证据的 101 条本地链接存在，持有文件 `git diff --check` 通过。没有执行类型、测试、构建、WASM、dev、浏览器、Office 或基准，后续变更不继承这次静态结果。
+新增 [独立真实 Canvas 浏览器契约](../../packages/office-studio/tests/sheet-formula-reference.browser.test.js) **3/3 通过**，见 [Vitest/Edge 结果](../../test-results/final-batch-2026-12-03/sheets-formula-reference-browser-final.log)：单引号 peer 与 `$` 绝对地址共用、作者格唯一提交/undo/redo、peer Escape 不写模型、参数取消后重新拖选并在原格确认。实际复现并修复参数选择快速重开时主 Modal 退场 mask/wrapper 吞掉 Canvas 手势、再发送关闭事件的问题；选择活跃期间移除主窗 mask、退场层 pointer events，并忽略旧主窗关闭事件。Canvas 的双击编辑同样避开当前/刚结束的引用选择，参数 picker 无需伪造 cell editingKey。以上使用 Canvas2D，真实 IME/权限撤销、WebGPU、独立 Office 保存重开与性能仍未验收。
+
+实现阶段的限定只读静态检查：6 份生产/草稿文件、3 个 Vue 模板和 229 处相对引用无语法/缺失路径；两份 Sheets 证据的 101 条本地链接存在，持有文件 `git diff --check` 通过。当时尚未执行运行验证；统一阶段以上述真实日志为准，不把历史静态结果转记为新版本验收。
 
 <a id="chart-sheet-clipboard-2026-12-03"></a>
 
@@ -123,9 +125,9 @@
 - `pasteDrawingContent` 在实际系统内容读取后，仅对匹配的 chart-object token 调用 `ChartOverlay.pasteDrawingClipboard` 并等待真实 Promise 结果。普通 Grid 同样可接这个对象回调，图表页复制到普通表不把 token 当作单元格文本；图片 token 继续原分支，系统内容不匹配旧 chart cache 时不抢占。原生 paste 仍由已有 ChartOverlay capture 先识别图表对象。
 - 跨表公式输入另加晚到原单格宿主事件守卫：显示 peer 时只接受同一作者会话的公式栏事件，隐藏/卸载的 cell 输入不能回写草稿；最终事务仍先同步回作者表。嵌入表判定按真实 studio domain metadata 查找，不向 ExcelSheetView 搬运未知字段。
 
-[UI 合同草稿](../../packages/office-studio/tests/sheet-clipboard-ui.contract.test.js) 新增 3 条（两种宿主/成功拒绝分支展开），覆盖实际模型与历史不变、原生事件拦截、等待对象结果及真实图片对象粘贴；[独立浏览器草稿](../../tests/browser/sheet-chart-clipboard.spec.ts) 新增 2 条，覆盖隐藏格隔离，以及无 focus 主图复制到 Grid 后的对象数/单历史/撤销和 cell 不变。均未运行。原生剪贴板权限、图片/图表在实际双后端宿主的切换、用户和权限重入、保存/独立 Office 重开仍待统一验收。
+[UI 合同](../../packages/office-studio/tests/sheet-clipboard-ui.contract.test.js) 新增 3 条（两种宿主/成功拒绝分支展开），覆盖实际模型与历史不变、原生事件拦截、等待对象结果及真实图片对象粘贴；该文件已在 [六文件定向轮](../../test-results/final-batch-2026-12-03/sheets-six-contracts-fixed.log) 通过。两处旧 native paste 草稿改为等待真实异步粘贴完成后再核对模型，原有新选区/不抢焦点、富文本/链接与一条历史断言保留。[独立浏览器专项](../../tests/browser/sheet-chart-clipboard.spec.ts) 的 2 条由主任务在 4208 统一运行；fixture 从 app root 404 的 `/packages/...` 改用实际 `/@fs/` 源 URL，最终结果见 [统一验证](COMMON-unified-validation-2026-12-03.md)。原生剪贴板权限、图片/图表在实际双后端宿主的切换、用户和权限重入、保存/独立 Office 重开仍待统一验收。
 
-本续批限定只读检查：9 份生产/草稿文件、3 个 Vue 模板、263 处相对引用与两份证据的 107 条本地链接无失败，持有文件 diff 空白检查通过；未执行运行验证。接口增量仅为内部 UI 宿主能力和共享主任务的 ChartOverlay 方法接线，未改公开数据模型、Rust 或 WASM 协议。
+实现阶段限定只读检查：9 份生产/草稿文件、3 个 Vue 模板、263 处相对引用与两份证据的 107 条本地链接无失败，持有文件 diff 空白检查通过；当时未执行运行验证，统一阶段见上述日志。接口增量仅为内部 UI 宿主能力和共享主任务的 ChartOverlay 方法接线，未改公开数据模型、Rust 或 WASM 协议。
 
 <a id="chart-page-move-2026-12-03"></a>
 
@@ -137,4 +139,14 @@
 
 公开命令/Facade、普通 1px / Shift 10px 步长、统一 mutation/历史与 Office 作者模型不新增协议；主任务既有 `sheet.command.move-drawing` 和 standalone controller 复用同一 extent/planner。新增常驻、扩展、上下文和溢出根均为 0。
 
-新增 [真实领域模型与仿射边界合同草稿](../../packages/office-studio/tests/sheet-chart-page-move.contract.test.js) 6 条：非零页原点和混选共同 delta、旋转主图/反射子图、负页原点、全 None 嵌套组与逆事务、严格小数页边界/超大选区不跳位、普通 Grid 不变及坏页拒绝。未运行；真实 UI 键盘、保护、单次历史/重开、两后端和 Office 文件往返仍未验收。
+新增 [真实领域模型与仿射边界合同](../../packages/office-studio/tests/sheet-chart-page-move.contract.test.js) 6 条：非零页原点和混选共同 delta、旋转主图/反射子图、负页原点、全 None 嵌套组与逆事务、严格小数页边界/超大选区不跳位、普通 Grid 不变及坏页拒绝；已在 [Sheets 定位轮](../../test-results/final-batch-2026-12-03/sheets-focused-contracts.log) **6/6 通过**。真实 UI 键盘、保护、单次历史/重开、两后端和独立 Office 文件往返仍未验收。
+
+<a id="merged-cell-selection-2026-12-03"></a>
+
+## 2026-12-03 导入合并格的交互选区同步
+
+固定 [base-selection-render.service.ts](../../../univer/packages/sheets-ui/src/services/selection/base-selection-render.service.ts) 在普通拖选/Shift 选择时使用 `skeleton.expandRangeByMerge`，primary 另保留实际活动单元格；整行列选择保持原边界。主任务的 [共享选区修复](SHEET-02-selection-editing.md) 在 `SpreadsheetGeometry.expandMergedRange`、场景轮廓和填充柄兜底后，本批补工作台的实际选区同步，未增加命令或内容历史。
+
+[ExcelWorkbench](../../packages/office-studio/src/components/ExcelWorkbench.vue) 缓存当前表的 merge geometry，将点击、Shift 和拖选得到的区域交给同一闭包扩选。Ctrl/Cmd 操作先扩原有范围，再按完整合并块加/减，避免 API/名称框留下的部分子格在画布上被完整高亮后又按单格切洞。移除后保留仍合法的 primary，必要时选剩余范围的可见代表；普通合并主格与隐藏主格的可见代表不改成第二份内容。Ctrl 加选拖动保留其他范围，减选后的小幅鼠标移动不重新加入刚删除的合并块，文档/表变化和 gesture 结束清理临时基底。右键命中已有高亮范围时保留当前 primary 并同步完整范围。公式 peer 引用继续使用独立 Canvas 引用手势。
+
+在既有 [真实工作台浏览器草稿](../../packages/office-studio/tests/sheet-selection-input.browser.test.js) 新增 4 条：合并子格点击与同 ID 数据替换后的缓存刷新、Shift/拖选的传递闭包、Ctrl 完整移除/重加及 API 子格初值、隐藏主格的可见 primary 和 F2/取消。每项都检查真实 selection，且快照/历史不变。使用规范化导入模型的 `mergedRanges` 夹具，不宣称已运行实际 Office 文件导入。运行验证、真实文件、两后端、冻结和权限场景继续未验收。

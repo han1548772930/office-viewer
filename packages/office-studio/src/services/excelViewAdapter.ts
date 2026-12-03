@@ -27,6 +27,7 @@ import type { ISlicerStylesDefinition, ITimelineStylesDefinition } from '../doma
 import { composeSheetCellStyles, mergeSheetCellStylePatch, refreshWorkbookCellStyles, resolveSheetCellStyle, sheetStyleResetsAfterPatch,
   type SheetStyleContext } from '../features/sheet-workbench/sheet-style-inheritance.ts'
 import { workbookPreparationSlice, type WorkbookPreparationSliceOptions } from './workbook-preparation-slice.ts'
+import { sheetMergedRangeExtent } from '../domain/sheet-merges.ts'
 import { CHART_SHEET_METADATA_KEY, readChartSheet, type ChartSheetDescriptor } from '../features/charts/chart-sheet-model.ts'
 
 export interface ExcelCellView {
@@ -201,8 +202,9 @@ function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
     tables: workbook.tables?.map(cloneSheetTable),
     sheets: workbook.sheets.map((sheet, index) => {
       const cells: Record<string, ExcelCellView> = {}
-      const rowCount = Math.max(1, sheet.rowCount ?? DEFAULT_SHEET_ROW_COUNT)
-      const columnCount = Math.max(1, sheet.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT)
+      const mergeExtent = sheetMergedRangeExtent(sheet.mergedRanges)
+      const rowCount = Math.max(1, sheet.rowCount ?? DEFAULT_SHEET_ROW_COUNT, mergeExtent.rows)
+      const columnCount = Math.max(1, sheet.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT, mergeExtent.columns)
       return {
         id: sheet.id, name: sheet.name, tabColor: sheet.tabColor, cells, rowCount, columnCount,
         watermark: workbook.watermark ? cloneModel(workbook.watermark) : undefined,

@@ -1,7 +1,7 @@
 import type { DocumentBlock, DocumentDefaultStyle, InlineRun } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { applyNamedParagraphStyle, createParagraph, createRun, runText, DOCUMENT_NAMED_PARAGRAPH_STYLES, type DocumentNamedParagraphStyle } from '../features/document/model/document-model'
-import { DOCUMENT_HORIZONTAL_LINE_BORDER, DOCUMENT_PARAGRAPH_BORDER_FIELDS, documentHorizontalLineBorder, documentParagraphBorderForField } from '../features/document/model/document-horizontal-line'
+import { DOCUMENT_HORIZONTAL_LINE_BORDER, DOCUMENT_PARAGRAPH_BORDER_FIELDS, documentHorizontalLineBorder, documentParagraphBorderColor, documentParagraphBorderForField } from '../features/document/model/document-horizontal-line'
 import { blockHasNumbering, blockNumberingDefinition, blockNumberingId, blockNumberingLevelIndex, clearBlockNumbering, consecutiveNumberingGroup, numberingDefinitionFromParts, numberingRecord, type DocumentNumberingDefinition } from '../features/document/model/document-numbering'
 import { blockListPreset, isListPreset, presetNumberingDefinition } from '../features/document/model/document-lists'
 import { bodyBoolean, bodyColor, bodyLength, bodyNumber, bodyRecord, documentParagraphStyleFromBody, documentParagraphStyleToBody, documentRunStyleFromBody, documentRunStyleToBody, type UniverBodyRecord } from './document-body-style'
@@ -84,7 +84,9 @@ export function documentParagraphFromBody(raw: UniverBodyRecord, runs: InlineRun
   }
   const border = bodyRecord(paragraphStyle.borderBottom)
   for (const field of DOCUMENT_PARAGRAPH_BORDER_FIELDS) documentParagraphBorderForField(block, field)
-  if (!hasText && (block.type === 'divider' || Object.keys(border).length)) {
+  const hasOtherBorders = DOCUMENT_PARAGRAPH_BORDER_FIELDS.some(field => field !== 'borderBottom' && Object.keys(bodyRecord(paragraphStyle[field])).length > 0)
+  if (block.type === 'divider' && hasOtherBorders) { block.type = paragraphType; block.level = paragraphLevel; delete block.metadata.documentDividerBorder }
+  if (!hasText && !hasOtherBorders && (block.type === 'divider' || Object.keys(border).length)) {
     const width = bodyNumber(border.width) ?? DOCUMENT_HORIZONTAL_LINE_BORDER.width
     const padding = bodyNumber(border.padding) ?? DOCUMENT_HORIZONTAL_LINE_BORDER.padding
     const dashStyle = bodyNumber(border.dashStyle) ?? 1
@@ -93,7 +95,7 @@ export function documentParagraphFromBody(raw: UniverBodyRecord, runs: InlineRun
     block.type = 'divider'
     delete block.checklist
     block.runs = []
-    block.metadata.documentDividerBorder = { width, padding, color: bodyColor(border.color) ?? DOCUMENT_HORIZONTAL_LINE_BORDER.color,
+    block.metadata.documentDividerBorder = { width, padding, color: documentParagraphBorderColor(border.color) ?? DOCUMENT_HORIZONTAL_LINE_BORDER.color,
       style: dashStyle === 2 ? 'dot' : dashStyle === 3 ? 'dash' : 'solid',
       ...(typeof border.style === 'string' ? { nativeStyle: border.style } : {}) }
   }
@@ -194,8 +196,9 @@ export function documentParagraphToBody(block: DocumentBlock, end: number, insta
   }
   if (block.type === 'divider') {
     const border = documentHorizontalLineBorder(block)
+    const sourceColor = bodyRecord(style.borderBottom).color
     style.borderBottom = { ...bodyRecord(style.borderBottom), width: border.width, padding: border.padding,
-      color: { rgb: border.color }, dashStyle: border.style === 'dot' ? 2 : border.style === 'dash' ? 3 : 1,
+      color: documentParagraphBorderColor(sourceColor) === border.color ? cloneModel(sourceColor) : { rgb: border.color }, dashStyle: border.style === 'dot' ? 2 : border.style === 'dash' ? 3 : 1,
       ...(border.nativeStyle ? { style: border.nativeStyle } : {}) }
   }
   if (typeof block.metadata.documentCodeFontFamily === 'string') {

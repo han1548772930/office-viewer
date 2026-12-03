@@ -91,6 +91,7 @@ import { documentSelectionAtBodyRange } from './document-indexed-input.ts'
 import { documentContentControlCommandIsTextInput } from '../features/document/services/content-control-editing.ts'
 import { isDocumentBookmarkCommand } from '../features/document/services/document-bookmarks'
 import { assertDocumentBodySerializable } from './document-body-codec'
+import { DOCUMENT_PARAGRAPH_STYLE_COMMAND, registerDocumentParagraphStyleCommand, captureDocumentParagraphStyleCommandTarget } from './document-paragraph-style'
 import { applyDocumentEditorCommand, assertDocumentEditorCommandRequest, DOCUMENT_EDITOR_COMMAND_LABELS, resolveDocumentEditorSelection,
   type DocumentEditorCommandRequest, type DocumentEditorCommandResult } from './document-editor-commands.ts'
 
@@ -3507,7 +3508,8 @@ export class OfficeStudio {
       model.charts ??= []
       model.charts.push(created)
     }, { initializeDefaults: true }), { asynchronous: true })
-    this.registerCommand<{ unitId: string; chartId: string; patch: ChartUpdatePatch }, Promise<boolean>>('sheet.command.update-chart', ({ unitId, chartId, patch }) => {
+    this.registerCommand<{ unitId: string; chartId: string; patch: ChartUpdatePatch; expectedRevision?: number }, Promise<boolean>>('sheet.command.update-chart', ({ unitId, chartId, patch, expectedRevision }) => {
+      if (expectedRevision !== undefined && expectedRevision !== this.getWorkbookRevision(unitId)) throw new Error('图表内容已更改，请重新选择。')
       const authoring: ChartAuthoringPlan = { patch: cloneOptionValue(patch) as ChartUpdatePatch }
       return this.commitChartChange(unitId, 'Update chart', chartId, model => {
         const chart = requireChart(model, chartId)
@@ -3912,6 +3914,7 @@ export class OfficeStudio {
       request => this.commitDocumentPasteMode(request))
     registerDocumentTocDialogOperation(this)
     registerDocumentHeadingCollapseCommand(this, request => this.commitDocumentEditorCommand(SET_DOCUMENT_HEADING_COLLAPSED_COMMAND, request))
+    registerDocumentParagraphStyleCommand(this)
     registerDocumentZoomCommands(this, params => this.publishDocumentZoomRatio(params))
     registerDocumentHeaderFooterCommands(this)
     registerDocumentHyperlinkOperations(this)
@@ -4191,6 +4194,7 @@ export class OfficeStudio {
         }
       } }
     }
+    if (commandId === DOCUMENT_PARAGRAPH_STYLE_COMMAND) return captureDocumentParagraphStyleCommandTarget(this, params)
     if (isDocumentShapeCommandId(commandId)) return this.captureDocumentShapeCommandTarget(commandId, params)
     if (isDocumentTableMutation(commandId)) return this.captureDocumentTableCommandTarget(commandId, params)
     if ((Object.hasOwn(DOCUMENT_EDITOR_COMMAND_LABELS, commandId) || commandId === 'doc.command.insert-special-character')

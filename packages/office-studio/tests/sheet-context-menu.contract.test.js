@@ -95,7 +95,7 @@ test('menu metadata preserves the fixed-version icon IDs and quick-action order'
     ['copy', 'CopyDoubleIcon'], ['cut', 'CutIcon'], ['paste', 'PasteSpecialDoubleIcon'],
   ])
   assert.deepEqual(items.find(item => item.id === 'freeze')?.children?.map(item => item.icon), [
-    'FreezeToSelectedIcon', 'FreezeRowIcon', 'FreezeColumnIcon', 'CancelFreezeIcon',
+    'FreezeToSelectedIcon', 'FreezeRowIcon', 'FreezeColumnIcon', 'FreezeRowIcon', 'FreezeColumnIcon', 'CancelFreezeIcon',
   ])
 })
 

@@ -64,6 +64,11 @@ function finishReference(accept: boolean): void {
   referenceTarget.value = undefined; emit('reference-request')
   void nextTick(() => { if (props.open) form.value?.focusField(target.slotId === undefined ? 'text' : ['values', target.slotId]) })
 }
+function changeMainOpen(open: boolean): void {
+  // The main modal can still emit a closing-mask click during its exit
+  // transition. The range picker already owns that gesture and its draft.
+  if (!referenceTarget.value) emit('update:open', open)
+}
 watch(() => props.referenceResult, result => {
   if (!result || result.id !== referenceTarget.value?.id || !props.open || props.disabled || referenceComposing.value) return
   referenceValue.value = result.text
@@ -144,9 +149,10 @@ async function confirm(): Promise<void> {
 </script>
 
 <template>
-  <Modal :open="open && !referenceTarget" title="插入函数" :width="760" ok-text="插入到公式栏" cancel-text="取消" :ok-button-props="{ disabled }"
+  <Modal :open="open && !referenceTarget" :mask="!referenceTarget" title="插入函数" :width="760" ok-text="插入到公式栏" cancel-text="取消" :ok-button-props="{ disabled }"
     :focusable="{ trap: !referenceTarget, focusTriggerAfterClose: false }"
-    @update:open="emit('update:open', $event)" @ok="confirm">
+    :styles="referenceTarget ? { wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'none' } } : undefined"
+    @update:open="changeMainOpen" @ok="confirm">
     <Form ref="form" :model="formModel" layout="vertical" :disabled="disabled" class="function-form" @submit.prevent>
       <div class="function-selectors">
         <FormItem name="category" label="函数类别"><Select v-model:value="selectedCategory" :options="categoryOptions" aria-label="函数类别" /></FormItem>

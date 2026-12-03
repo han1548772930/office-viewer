@@ -1,5 +1,7 @@
 # Univer 顶部工具栏对齐核对
 
+2026-12-03 续接补 [图表工作表条件类型根及移动上下文叶项](feature-evidence/SHEET-22-chart-editing.md#chart-sheet-page-2026-12-03)：条件根1、上下文叶1，Grid常驻根增量0；45项类型仍属既有目录，不是45项新增能力。Docs 六处分隔线上下文挂载及作者边框见 [Docs记录](feature-evidence/DOC-02-paragraph-formatting.md)。本续批只读静态，不以声明/草稿计数提升65组验收状态。
+
 核对日期：2026-11-21。固定 OSS 参考：`E:\rust_test\univer`，Univer v1.6.0，提交 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。
 
 本记录按 [完整功能清单](UNIVER_FEATURE_PARITY.md)、[源码规则](UNIVER_REFERENCE_RULES.md)核对顶部入口与实际行为。它记录部分实现及缺口，**不表示顶部所有功能或 Pro 能力已经对齐**。所有完整功能 ID 保持“未验收”；单个按钮、模型、Facade 或测试通过均不能代替整个功能的编辑、历史、保存、Office 往返、权限和性能验收。

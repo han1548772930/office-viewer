@@ -10,9 +10,9 @@ pub(crate) fn source(archive:&mut ZipArchive<Cursor<&[u8]>>,paths:&[String])->Re
 }
 pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<String>,String>{
  let mut archive=ZipArchive::new(Cursor::new(bytes)).map_err(|error|images::invalid(&error.to_string()))?;let parts=xlsx_parts::workbook_parts(&mut archive)?;let source=source(&mut archive,&parts.custom_xml)?;let types=sheet_shapes::content_types(&mut archive)?;let mut warnings=Vec::new();let mut total=0usize;let mut count=0usize;let mut fresh_pictures=std::collections::BTreeSet::new();let mut sheet_indices=std::collections::BTreeMap::new();
- for part in parts.sheets{
+ for part in parts.sheets.into_iter().chain(parts.chart_sheets){
   let Some(index)=workbook.sheets.iter().position(|sheet|sheet.name==part.name)else{continue;};sheet_indices.insert(part.office_sheet_id,index);let file=archive.by_name(&part.path).map_err(|error|images::invalid(&error.to_string()))?;if file.size()>512*1024*1024{return Err(images::invalid("worksheet picture scan exceeds 512 MiB"));}
-  let selected=xml::extract(BufReader::new(file),XmlSelectionLimits::default(),|path,node|Ok(path.len()==2&&path[0].is_main("worksheet")&&(node.is_main("drawing")||node.is_main("picture"))))?;
+  let selected=xml::extract(BufReader::new(file),XmlSelectionLimits::default(),|path,node|Ok(path.len()==2&&(path[0].is_main("worksheet")||path[0].is_main("chartsheet"))&&(node.is_main("drawing")||node.is_main("picture"))))?;
   let relationships=sheet_shapes::relations(&mut archive,&part.path)?;
   for node in selected.fragments{
    let relationship_id=node.attribute_ns(shapes::REL_NS,"id").or_else(||node.attribute_ns(office_io_common::document_drawing_package::STRICT_REL_NS,"id")).ok_or_else(||images::invalid("native picture/drawing has no relationship"))?;let relation=relationships.iter().find(|relation|relation.id==relationship_id).ok_or_else(||images::invalid("native picture relationship is missing"))?;

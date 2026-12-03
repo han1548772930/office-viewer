@@ -118,8 +118,9 @@ test('active cell selection outline keeps a one-pixel stroke aligned to the pixe
   const geometry = new SpreadsheetGeometry({ id: 's', name: 'Selection', cells: {}, rowCount: 10, columnCount: 5 })
   for (const zoom of [0.5, 1, 1.5, 2]) {
     const scene = createSpreadsheetScene(geometry, { width: 600, height: 300, scrollLeft: 0, scrollTop: 0, zoom }, { activeCell: 'A1', selectedCells: [] })
-    const outline = scene.commands.find(command => command.kind === 'line' && command.color === '#246bfd')
-    assert.equal(outline?.width, 1)
+    const outline = scene.commands.find(command => command.kind === 'rect' && command.stroke === '#246bfd')
+    assert.equal(outline?.strokeWidth, 1)
+    assert.equal(outline?.pixelSnap, true)
   }
 })
 
@@ -146,13 +147,9 @@ test('a selected range keeps its visible perimeter while a formula cell is being
   const scene = createSpreadsheetScene(geometry, { width: 600, height: 300, scrollLeft: 0, scrollTop: 0, zoom: 1 }, {
     activeCell: 'C3', editing: true, selectedCells: [], selectedRanges: [{ startRow: 0, endRow: 2, startColumn: 0, endColumn: 2 }],
   })
-  const outline = scene.commands.filter(command => command.kind === 'line' && command.color === '#246bfd')
-  assert.deepEqual(outline.map(({ x1, y1, x2, y2, width }) => ({ x1, y1, x2, y2, width })), [
-    { x1: 44.5, y1: 26.5, x2: 420.5, y2: 26.5, width: 1 },
-    { x1: 44.5, y1: 104.5, x2: 420.5, y2: 104.5, width: 1 },
-    { x1: 44.5, y1: 26.5, x2: 44.5, y2: 104.5, width: 1 },
-    { x1: 420.5, y1: 26.5, x2: 420.5, y2: 104.5, width: 1 },
-  ])
+  const outline = scene.commands.filter(command => command.kind === 'rect' && command.stroke === '#246bfd')
+  assert.deepEqual(outline.map(({ x, y, width, height, strokeWidth, pixelSnap }) => ({ x, y, width, height, strokeWidth, pixelSnap })),
+    [{ x: 44.5, y: 26.5, width: 376, height: 78, strokeWidth: 1, pixelSnap: true }])
   const handle = scene.commands.find(command => command.kind === 'rect' && command.fill === '#246bfd' && command.width === 5 && command.height === 5)
   assert.deepEqual({ x: handle?.x, y: handle?.y, stroke: handle?.stroke, strokeWidth: handle?.strokeWidth }, { x: 417, y: 101, stroke: '#ffffff', strokeWidth: 1 })
 })
@@ -165,11 +162,10 @@ test('selection perimeter and fill handle follow hidden range endpoints', () => 
   const scene = createSpreadsheetScene(geometry, { width: 600, height: 300, scrollLeft: 0, scrollTop: 0, zoom: 1 }, {
     activeCell: 'C3', selectedCells: [], selectedRanges: [{ startRow: 0, endRow: 2, startColumn: 0, endColumn: 2 }],
   })
-  const right = scene.commands.find(command => command.kind === 'line' && command.color === '#246bfd' && command.x1 === 308.5 && command.x2 === 308.5)
-  const bottom = scene.commands.find(command => command.kind === 'line' && command.color === '#246bfd' && command.y1 === 78.5 && command.y2 === 78.5)
+  const outline = scene.commands.find(command => command.kind === 'rect' && command.stroke === '#246bfd')
   const handle = scene.commands.find(command => command.kind === 'rect' && command.fill === '#246bfd' && command.width === 5 && command.height === 5)
-  assert.ok(right)
-  assert.ok(bottom)
+  assert.equal(outline.x + outline.width, 308.5)
+  assert.equal(outline.y + outline.height, 78.5)
   assert.deepEqual({ x: handle?.x, y: handle?.y, strokeWidth: handle?.strokeWidth }, { x: 305, y: 75, strokeWidth: 1 })
 })
 

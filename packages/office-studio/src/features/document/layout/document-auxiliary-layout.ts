@@ -13,6 +13,7 @@ import { splitDocumentRunRange } from '../model/document-run-range'
 import { intersectTableRect, measureDocumentTable, translateTableLine, translateTableRect } from './document-table-measurement'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutLine, LayoutMeasurer, LayoutRect } from './document-layout-types'
 import { measureDocumentBlockCollections } from './document-block-measurement'
+import { documentUsesTraditionalPagination } from '../model/document-paragraph-pagination'
 
 interface FieldDisplayMap { sourceStart: number; sourceEnd: number; start: number; end: number }
 
@@ -73,7 +74,8 @@ export function layoutDocumentAuxiliaryBlocks(model: DocumentModel, host: Docume
   const display = host.kind === 'story' ? storyPageDisplay(scoped, pageNumber, total) : { model: scoped, offsets: new Map<string, FieldDisplayMap[]>() }
   const markers = paragraphListMarkers(display.model.blocks)
   const measured = measureDocumentBlockCollections([display.model.blocks], { width: bounds.width, markers, measurer,
-    measureTable: measureDocumentTable, maximumObjectHeight: bounds.height, display: { ...noteDisplay, ...documentShapeLayoutContext(model) } })
+    measureTable: measureDocumentTable, maximumObjectHeight: bounds.height,
+    display: { ...noteDisplay, ...documentShapeLayoutContext(model), paragraphBorderTraditional: documentUsesTraditionalPagination(model) } })
   const output: LayoutAuxiliaryContent = { ...bounds, host: { ...host }, sourceHost: view.sourceHost, page,
     lines: measured.lines, cells: measured.cells, images: measured.images, dividers: measured.dividers, containers: measured.containers,
     tableFragments: measured.tables.map(table => ({ ...table, page, sourceStart: 0, sourceEnd: table.height,
@@ -89,7 +91,16 @@ export function layoutDocumentAuxiliaryBlocks(model: DocumentModel, host: Docume
     clip: item.clip ? intersectTableRect(translateTableRect(item.clip, bounds.x, top), clip) : clip })
   output.cells = output.cells.map(positioned)
   output.images = output.images.map(positioned)
-  output.dividers = output.dividers.map(positioned)
+  output.dividers = output.dividers.map(item => {
+    const translated = positioned(item)
+    if (item.paragraphBorderSide && !item.clip) {
+      const half = item.vertical ? item.width / 2 : 0
+      const start = Math.min(clip.x, translated.x - half)
+      const end = Math.max(clip.x + clip.width, translated.x + (item.vertical ? half : item.width))
+      translated.clip = { ...clip, x: start, width: end - start }
+    }
+    return translated
+  })
   output.containers = output.containers?.map(positioned)
   output.tableFragments = output.tableFragments.map(fragment => ({ ...positioned(fragment), rows: fragment.rows.map(row => ({ ...row, y: row.y + top })) }))
   return output

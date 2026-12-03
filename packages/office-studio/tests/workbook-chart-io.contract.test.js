@@ -4,13 +4,14 @@ import { resolve } from 'node:path'
 import { createServer } from 'vite'
 
 // Draft only. Run with the remaining IO contracts during unified validation.
-let server, imports, source
+let server, imports, source, normalizer
 beforeAll(async () => {
   server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[imports, source] = await Promise.all([
+  ;[imports, source, normalizer] = await Promise.all([
     server.ssrLoadModule('/packages/office-studio/src/parser/workbookCharts.ts'),
     server.ssrLoadModule('/packages/office-studio/src/features/charts/chart-source-compute.ts'),
+    server.ssrLoadModule('/packages/office-studio/src/parser/workbookNormalizer.ts'),
   ])
 })
 afterAll(async () => { await server?.close() })
@@ -115,4 +116,81 @@ test('visible-only defaults share the source reader and preserve field indexes i
   assert.deepEqual(rows.visibleFields, [0, 2]); assert.deepEqual(rows.records, [[1, 11, 21]])
   const all = await source.readChartRecordsAsync(book, { ...base, options: { plotVisibleOnly: false } })
   assert.equal(all.visibleFields, undefined); assert.equal(all.records.length, 2)
+})
+
+test('native chart-sheet primary follows the successful native ordinal and the new imported ID', () => {
+  const page = sheet('page', 'Report'), data = sheet()
+  const nativeProperties = '<sheetPr xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" codeName="Report"/>'
+  const raw = { chartSheet: { primaryChartIndex: 7, zoomToFit: false, nativeProperties }, charts: [
+    { index: 9, authored: { ...authored(), id: 'old-child-id' } },
+    { index: 7, authored: { ...authored(), id: 'old-primary-uuid' } },
+  ] }
+  page.metadata.source = raw
+  const result = imports.normalizeWorkbookCharts([raw, {}], [page, data], [])
+  assert.deepEqual(result.unresolved, [])
+  assert.equal(result.charts[1].id, 'chart-1-8')
+  assert.equal(page.metadata.officeChartSheet.primaryChartId, result.charts[1].id)
+  assert.equal(page.metadata.officeChartSheet.nativeProperties, nativeProperties)
+  assert.equal(page.zoomToFit, false); assert.equal(page.showGridlines, false)
+  assert.equal(result.charts[1].source.sheetId, data.id)
+  assert.equal(page.metadata.source.charts[1].authored.id, 'old-primary-uuid')
+})
+
+test('native chart sheets with an unresolved primary fail explicitly before an empty grid is admitted', () => {
+  const page = sheet('page', 'Report'), data = sheet()
+  for (const raw of [
+    { chartSheet: { primaryChartIndex: 0, zoomToFit: true }, charts: [] },
+    { chartSheet: { primaryChartIndex: 0, zoomToFit: true }, charts: [{ index: 0, kind: 'unknown', series: [] }] },
+  ]) assert.throws(() => imports.normalizeWorkbookCharts([raw, {}], [page, data], []), /CHART_SHEET_PRIMARY_UNRESOLVED/)
+  for (const descriptor of [null, { primaryChartIndex: -1, zoomToFit: true },
+    { primaryChartIndex: 0, zoomToFit: 1 }]) {
+    assert.throws(() => imports.normalizeWorkbookCharts([
+      { chartSheet: descriptor, charts: [{ index: 0, authored: authored() }] }, {},
+    ], [page, data], []), /CHART_SHEET_DESCRIPTOR_INVALID/)
+  }
+})
+
+test('complete workbook import keeps a native chart page, grid data, zoom and source geometry together', () => {
+  const frame = { width: 800, height: 600, matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } }
+  const workbook = normalizer.normalizeWorkbook({ schemaVersion: 1, parserVersion: 'test', format: 'xlsx',
+    fileName: 'chart-page.xlsx', size: 10, model: 'spreadsheet', payload: { modelType: 'spreadsheet', data: {
+      activeSheet: 0, sheets: [{ name: 'Report', isWorksheet: false, cells: [], zoom: 85,
+        chartSheet: { primaryChartIndex: 0, zoomToFit: true },
+        charts: [{ index: 0, authored: { ...authored(), id: 'previous-uuid' }, drawingGeometry: frame }] },
+      { name: 'Data', cells: [{ row: 1, col: 1, value: 7, display: '7' }] }],
+    } }, diagnostics: { warnings: [], errors: [], stats: {}, capabilities: [] } })
+  const page = workbook.sheets[0], chart = workbook.charts[0]
+  assert.equal(workbook.activeSheetId, page.id)
+  assert.equal(page.metadata.officeChartSheet.primaryChartId, chart.id)
+  assert.equal(page.zoomToFit, true); assert.equal(page.zoom, 0.85)
+  assert.equal(chart.source.sheetId, workbook.sheets[1].id)
+  assert.equal(workbook.sheets[1].cells['1:1'].value, 7)
+  assert.deepEqual(chart.drawingGeometry, frame)
+  assert.equal(page.metadata.source.charts[0].authored.id, 'previous-uuid')
+})
+
+test('native protected chart pages use the common edit guards and retain their native extension closure', async () => {
+  const sdk = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
+  const permissions = await server.ssrLoadModule('/packages/office-studio/src/features/sheet-protection/range-protection.ts')
+  const nativeProtection = '<sheetProtection xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" content="1" objects="1" password="ABCD"/>'
+  const nativeExtras = { version: 1, xml: '<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>',
+    package: { version: 1, ownerPart: 'xl/chartsheets/page.xml', relationships: [], parts: [] } }
+  const workbook = normalizer.normalizeWorkbook({ schemaVersion: 1, parserVersion: 'test', format: 'xlsx',
+    fileName: 'protected-chart-page.xlsx', size: 10, model: 'spreadsheet', payload: { modelType: 'spreadsheet', data: {
+      activeSheet: 0, sheets: [{ name: 'Report', isWorksheet: false, cells: [],
+        chartSheet: { primaryChartIndex: 0, zoomToFit: true, nativeProtected: true, nativeProtection, nativeExtras },
+        charts: [{ index: 0, authored: authored() }] }, { name: 'Data', cells: [] }],
+    } }, diagnostics: { warnings: [], errors: [], stats: {}, capabilities: [] } })
+  workbook.calculationMode = 'manual'
+  const page = workbook.sheets[0], chart = workbook.charts[0], studio = new sdk.OfficeStudio({ workbook })
+  try {
+    assert.equal(permissions.canViewWorksheetProtection(page, studio.currentUserId), true)
+    assert.equal(permissions.canEditWorksheetProtection(page, studio.currentUserId), false)
+    const api = sdk.FOffice.newAPI(studio), target = api.getActiveWorkbook().getSheetBySheetId(page.id).getChartById(chart.id)
+    const initial = JSON.stringify(studio.getWorkbookModel(workbook.id))
+    await assert.rejects(() => target.setTitle('Must not edit'), /保护|权限|编辑/)
+    assert.equal(JSON.stringify(studio.getWorkbookModel(workbook.id)), initial)
+    assert.deepEqual(page.metadata.officeChartSheet.nativeExtras, nativeExtras)
+    assert.notEqual(page.metadata.officeChartSheet.nativeExtras, nativeExtras)
+  } finally { studio.dispose() }
 })

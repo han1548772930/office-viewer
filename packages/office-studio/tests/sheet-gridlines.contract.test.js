@@ -92,7 +92,7 @@ test('nonzero pane origins are separate from split counts and commit through API
 test('permission denies both gridline and freeze mutations without publishing history', t => {
   const workbook = runtime.createBlankWorkbook()
   workbook.id = 'readonly-view-book'
-  workbook.sheets[0].worksheetProtection = { unitType: 'worksheet', ownerUserId: 'owner', allowedUserIds: [],
+  workbook.sheets[0].worksheetProtection = { id: 'locked', permissionId: 'locked', unitType: 'worksheet', ownerUserId: 'owner', allowedUserIds: [],
     editState: 'onlyMe', viewState: 'othersCanView' }
   const studio = new runtime.OfficeStudio({ workbook, currentUserId: 'viewer' })
   t.onTestFinished(() => studio.dispose())

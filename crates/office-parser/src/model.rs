@@ -519,6 +519,8 @@ pub struct SheetPayload {
     pub drawing_state: Option<Value>,
     pub name: String,
     pub is_worksheet: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chart_sheet: Option<ChartSheetPayload>,
     pub visible: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tab_color: Option<String>,
@@ -567,6 +569,24 @@ pub struct SheetPayload {
     /// Charts read from the worksheet drawing part. Unsupported chart
     /// constructs remain in the sidecar metadata rather than being dropped.
     pub charts: Vec<ChartPayload>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ChartSheetPayload {
+    /// Native drawing order identifies the primary independently of author IDs.
+    pub primary_chart_index: usize,
+    pub zoom_to_fit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_properties: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_protection: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_views: Option<String>,
+    pub native_protected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_extras: Option<Value>,
 }
 
 #[derive(Debug, Serialize, serde::Deserialize)]

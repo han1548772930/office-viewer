@@ -1,5 +1,21 @@
 # 图表对象、绘图区、数据标记与属性编辑
 
+<a id="chart-sheet-page-2026-12-03"></a>
+
+## 2026-12-03 图表工作表的创建、移动和页面宿主
+
+续接原线程确认的 `chart sheet` 自适应缺项，复用既有图表引擎、模型、事务和 Canvas。固定依据为缓存 `@univerjs-pro/sheets-chart@1.6.0` 的 `CreateChartSheetCommand/MoveChartCommand`、`ChartSheetService`、`getDefaultChartSheetSize` 和六个 Facade 方法，以及 `sheets-chart-ui@1.6.0` 的 `ChartSheetRenderService`、`MoveChartDialog` 和 chart-sheet 菜单。OSS 枚举由 `E:\rust_test\univer/packages/core/src/types/enum/sheet-types.ts` 复核，`CHART=3`，不是菜单目标枚举 `NewSheet=1`。
+
+- [规划器](../../packages/office-studio/src/features/charts/chart-sheet-plan.ts) 保持 chart ID、数据源和 source cells，使用版本化页描述建立主图；新页采用固定版 A4 landscape 的正文页面尺寸。Grid→新图表页、Grid→已有图表页子图、图表页主图→已有 Grid 共用候选。主图的 `NewSheet=1` 目标按固定契约重命名现有图表页；同目标不制造历史，复制图表页重映射主图 ID。主图有子图或真实单元格时拒绝移出；可移出时，附属图片/形状/控件、绘图组、名称/引用与页删除进入同一次内容历史。
+- [命令](../../packages/office-studio/src/api/chart-sheet-commands.ts) 注册固定 `sheet.command.create-chart-sheet` / `sheet.command.move-chart`，新增本地原子创建命令；[Facade](../../packages/office-studio/src/api/facade.ts) 接 `FWorkbook.insertChartSheet`、`FWorksheet.getSheetType/getPrimaryChart`、`FChart.getWorksheet/isPrimary/moveTo`，拒绝跨实例目标。源与目标权限、保护 footprint 和陈旧版本均在发布前检查。
+- [页面布局](../../packages/office-studio/src/features/charts/chart-sheet-presentation.ts) 及共享 [Canvas 场景](../../packages/office-studio/src/rendering/spreadsheet/scene.ts) 分离主图作者尺寸与视口：按实际宿主居中，自动适应保留 8px 屏幕底部间隙；手动缩放关闭 fit。普通网格不承担图表页选择和格输入；主图不能独立删除、拖动或缩放，标题/绘图区/图表内容编辑仍复用既有命令。子图入页及直接布局修改保持页内，保留已有仿射信息；[键盘移动](SHEET-07-20-view-entry-review.md#chart-page-move-2026-12-03) 对完整组选区使用同一夹紧位移。
+- [Ant 移动窗口](../../packages/office-studio/src/features/charts/views/ChartMoveDialog.vue) 由现有对象菜单和共享 operation 打开；Form/FormItem/Input/Select/Modal/Alert 使用统一主题，保留 IME、陈旧 owner 与关闭后焦点判断。新增对象上下文叶项 **1**（移动图表）。固定 `createChartSheetMenuSchema` 在 INSERT/MEDIA、order=4 注册 `sheet.menu.change-chart-type`；本地 [Ribbon](../../packages/office-studio/src/components/spreadsheet/sheet-ribbon.ts) 补该条件根 **1**，图表页同位置隐藏原插入图表根，Grid 常驻根增量 **0**。改变类型使用既有唯一 45 项目录及 `sheet.command.update-chart`，无焦点回退主图、单子图优先、多对象禁用，携带实际 chart/revision 并产生一次历史。六个方法、两个枚举、45 项选择与窗内字段分别计数，不加作功能完成数；运行态显隐和完整入口总量仍待统一清点。
+- [内部/公开快照](../../packages/office-studio/src/api/workbook-snapshot.ts) 保留主图描述、正确 sheet type、fit 标志与当前缩放；图表页 fit 可小于普通工具栏 10% 下限。[原生 XLSX 续接](SHEET-29-native-charts.md#native-chart-sheets-2026-12-03) 已接真实 `chartsheet` parts/relationships、导入后主图 ID 重建、图片/组合/打印、保护守卫和未知来源资源闭包。Office 密码解锁、分项 content/objects 策略及来源节点的编辑语义等边界保留；独立 Excel 重开尚待真实验收，不能用 Grid drawing 或内部 JSON 替代原生往返证据。
+
+新增 [12 条模型/Facade/场景/Ribbon 契约草稿](../../packages/office-studio/tests/chart-sheet-workbench.contract.test.js) 与 [5 条浏览器草稿](../../tests/browser/chart-sheet-view.spec.ts)，其中 1 条通过真实 Writer/Parser 导出再导入 XLSX，检查原生图表页身份及源表完整合并格的点击、编辑框；[独立运行配置](../../tests/browser/chart-sheet-view.playwright.config.ts) 同时收录对象剪贴板专项。真实浏览器、双后端、权限/撤销/保存重开、原生 Office 与性能仍后置。本续批有源代码实现和只读静态检查，不把草稿或方法数量当作验收证据。
+
+随后统一验证已执行：[12 条模型/Facade/场景/Ribbon 合同](../../test-results/final-batch-2026-12-03/root-contract-second.json)全部通过；[第四轮浏览器](../../test-results/final-batch-2026-12-03/chart-sheet-fourth.json)含上述 5 项及对象剪贴板 2 项，共 7 / 7、exit 0。修复 Canvas 与图表覆盖层宿主的实际 1px 偏移、chartsheet 误走 Grid 条件格式扫描及背景关系片段命名空间；更新异步、Ant Select 和公共快照的夹具。实际 [Excel 16.0 / build 20625](../../test-results/final-batch-2026-12-03/chart-sheet-excel.json)看到真实 chartsheet、图题、源系列公式及数值，另存后[工作台 Parser 重开](../../test-results/final-batch-2026-12-03/chart-sheet-excel-reimport-final.json) 1 / 1 通过。完整 Pro/图型、保护、独立 Office 多样本及性能矩阵继续未验收。
+
 合并日期：2026-12-01。按功能归并原批次证据；各节日期、来源、实现差异、测试结果及未验收项保留。历史阶段描述仅代表该节记录时点，当前状态以代码和最新专项记录为准。后续同功能进展追加到本专题，不再按日期另建文件。
 
 [返回功能证据索引](README.md) · [完整功能清单](../UNIVER_FEATURE_PARITY.md)

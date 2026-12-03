@@ -3,8 +3,8 @@ import { afterAll, beforeAll, test } from 'vitest'
 import { resolve } from 'node:path'
 import { createServer } from 'vite'
 
-// Implementation-phase drafts: these contracts have not been run.
-let server, model, plans, page, snapshot, scenes, geometry, presentation, facade
+// Chart-sheet model, rendering and public API contracts share the production modules.
+let server, model, plans, page, snapshot, scenes, geometry, presentation, facade, ribbon, copy, drawingHost
 beforeAll(async () => {
   server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
@@ -16,11 +16,15 @@ beforeAll(async () => {
   scenes = await server.ssrLoadModule('/packages/office-studio/src/rendering/spreadsheet/scene.ts')
   snapshot = await server.ssrLoadModule('/packages/office-studio/src/api/workbook-snapshot.ts')
   facade = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
+  ribbon = await server.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/sheet-ribbon.ts')
+  copy = await server.ssrLoadModule('/packages/office-studio/src/features/sheet-workbench/sheet-worksheet-copy.ts')
+  drawingHost = await server.ssrLoadModule('/packages/office-studio/src/features/sheet-drawings/sheet-drawing-host.ts')
 })
 afterAll(async () => { await server?.close() })
 
 function fixture() {
   const book = model.createBlankWorkbook(), source = book.sheets[0]
+  book.id = 'chart-sheet-contract'
   source.name = 'Data'
   source.cells['0:0'] = model.createCell(0, 0, 'Category'); source.cells['0:1'] = model.createCell(0, 1, 'Amount')
   source.cells['1:0'] = model.createCell(1, 0, 'A'); source.cells['1:1'] = model.createCell(1, 1, 7)
@@ -51,11 +55,32 @@ test('moving a primary back removes its page in the same candidate and preserves
   assert.equal(page.primaryChartForSheet(back.workbook, source.id), undefined)
 })
 
+test('copying a chart sheet remaps its primary to the copied chart without changing the data source or original role', () => {
+  const { book, source } = fixture()
+  const report = plans.planChartSheetMove(book, 'chart', source.id, { type: 1, name: 'Report', sheetId: 'report' }, 'local-user').workbook
+  const clone = copy.planWorksheetCopy(report, 'report', { userId: 'local-user', targetSheetId: 'report-copy', targetSheetName: 'Report copy' }).workbook
+  const primary = page.primaryChartForSheet(clone, 'report-copy')
+  assert.ok(primary); assert.notEqual(primary.id, 'chart'); assert.equal(primary.sheetId, 'report-copy')
+  assert.equal(primary.source.sheetId, source.id); assert.equal(page.primaryChartForSheet(clone, 'report').id, 'chart')
+})
+
+test('the new-sheet target on a primary renames its existing page while child charts keep their host', () => {
+  const { book, source } = fixture()
+  const report = plans.planChartSheetMove(book, 'chart', source.id, { type: 1, name: 'Report', sheetId: 'report' }, 'local-user').workbook
+  report.charts.push({ ...structuredClone(report.charts[0]), id: 'child' })
+  const renamed = plans.planChartSheetMove(report, 'chart', 'report', { type: 1, name: 'Renamed report' }, 'local-user').workbook
+  assert.equal(renamed.sheets.length, report.sheets.length)
+  assert.equal(renamed.sheets.find(sheet => sheet.id === 'report').name, 'Renamed report')
+  assert.equal(renamed.charts.find(chart => chart.id === 'chart').sheetId, 'report')
+  assert.equal(renamed.charts.find(chart => chart.id === 'child').sheetId, 'report')
+})
+
 test('a child fits inside its existing page without replacing the primary, and prevents premature primary removal', () => {
   const { book, source } = fixture()
   const report = plans.planChartSheetMove(book, 'chart', source.id, { type: 1, name: 'Report', sheetId: 'report' }, 'local-user').workbook
   report.charts.push({ ...structuredClone(report.charts[0]), id: 'child', sheetId: source.id, drawingGeometry: undefined,
     position: { x: 5000, y: 5000 }, size: { width: 4000, height: 3000 } })
+  drawingHost.reconcileSheetDrawingState(report, source.id)
   const child = plans.planChartSheetMove(report, 'child', source.id, { type: 2, subUnitId: 'report' }, 'local-user').workbook
   assert.equal(page.primaryChartForSheet(child, 'report').id, 'chart')
   const hosted = child.charts.find(chart => chart.id === 'child'), primary = child.charts.find(chart => chart.id === 'chart')
@@ -70,6 +95,20 @@ test('invalid names, missing destinations and protected hosts reject without pub
   assert.throws(() => plans.planChartSheetMove(book, 'chart', source.id, { type: 1, name: 'Data' }, 'local-user'))
   assert.throws(() => plans.planChartSheetMove(book, 'chart', source.id, { type: 2, subUnitId: 'missing' }, 'local-user'))
   assert.equal(JSON.stringify(book), before)
+  const report = plans.planChartSheetMove(book, 'chart', source.id, { type: 1, name: 'Report', sheetId: 'report' }, 'local-user').workbook
+  const hosted = report.sheets.find(sheet => sheet.id === 'report'), destination = report.sheets.find(sheet => sheet.id === source.id)
+  hosted.shapes = [{ id: 'companion', sheetId: hosted.id, source: { kind: 'preset', preset: 'rect' },
+    geometry: { width: 40, height: 40, matrix: { a: 1, b: 0, c: 0, d: 1, e: 700, f: 500 } },
+    style: { fill: '#123456' }, text: { content: 'Companion' }, metadata: {} }]
+  drawingHost.reconcileSheetDrawingState(report, hosted.id)
+  destination.rangeProtectionRules = [{ id: 'protected-companion', permissionId: 'companion-permission', ownerUserId: 'other', allowedUserIds: [],
+    editState: 'onlyMe', viewState: 'othersCanView', ranges: [{ startRow: 19, endRow: 21, startCol: 5, endCol: 7 }] }]
+  const protectedBefore = JSON.stringify(report)
+  assert.throws(() => plans.planChartSheetMove(report, 'chart', hosted.id, { type: 2, subUnitId: source.id }, 'local-user'), /目标图表位置受保护/)
+  assert.equal(JSON.stringify(report), protectedBefore)
+  destination.rangeProtectionRules = []
+  const moved = plans.planChartSheetMove(report, 'chart', hosted.id, { type: 2, subUnitId: source.id }, 'local-user').workbook
+  assert.equal(moved.sheets.find(sheet => sheet.id === source.id).shapes[0].sheetId, source.id)
 })
 
 test('fit ratios include eight screen pixels and centered layout shares the actual chart origin at fractional zoom', () => {
@@ -79,6 +118,19 @@ test('fit ratios include eight screen pixels and centered layout shares the actu
   const layout = presentation.chartSheetPageLayout(chart, 701.5, 503.25, 0.75)
   assert.equal(layout.originX, 40); assert.equal(layout.originY, 40)
   assert.equal(layout.paddingX, (701.5 - 360) / 2); assert.equal(layout.paddingY, (503.25 - 225) / 2)
+})
+
+test('child fitting retains affine rotation and chart content dimensions while constraining the complete world bounds', () => {
+  const { book } = fixture(), primary = book.charts[0]
+  primary.position = { x: 44, y: 26 }; primary.size = { width: 480, height: 300 }
+  const child = { ...structuredClone(primary), id: 'child', size: { width: 800, height: 600 },
+    drawingGeometry: { width: 800, height: 600, matrix: { a: 0, b: 1, c: -1, d: 0, e: 3000, f: 2000 } } }
+  presentation.fitChartSheetChild(child, primary)
+  assert.deepEqual(child.size, { width: 800, height: 600 })
+  assert.deepEqual(Object.fromEntries(['a', 'b', 'c', 'd'].map(key => [key, child.drawingGeometry.matrix[key]])), { a: 0, b: 1, c: -1, d: 0 })
+  const m = child.drawingGeometry.matrix, w = child.drawingGeometry.width, h = child.drawingGeometry.height
+  const corners = [[0, 0], [w, 0], [w, h], [0, h]].map(([x, y]) => ({ x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f }))
+  assert.ok(corners.every(point => point.x >= -1e-8 && point.y >= -1e-8 && point.x <= 480 + 1e-8 && point.y <= 300 + 1e-8))
 })
 
 test('both renderer backends consume the same themed page and drawing transform, with no grid or cell hit', () => {
@@ -104,6 +156,20 @@ test('a chart-sheet snapshot keeps the fixed type, primary descriptor and fitted
   const output = snapshot.workbookToPublicSnapshot(report)
   assert.equal(output.sheets.report.type, 3); assert.equal(output.sheets.report.zoomToFit, 1)
   assert.equal(output.sheets.report.zoomRatio, 0.03); assert.equal(output.sheets.report.metadata.officeChartSheet.primaryChartId, 'chart')
+})
+
+test('the chart-sheet type entry replaces Grid insertion, keeps all catalog choices and dispatches the captured chart revision', () => {
+  const entries = state => ribbon.createSheetRibbon(state).flatMap(tab => tab.groups.flatMap(group => group.items))
+  const grid = entries({ hasSheet: true, chartAvailable: true })
+  assert.equal(grid.find(item => item.id === 'sheet.menu.change-chart-type').hidden, true)
+  const target = { unitId: 'book', chartId: 'primary', type: 'bar', revision: 12, disabled: false }
+  const chart = entries({ hasSheet: true, chartSheet: true, chartTypeTarget: target })
+  assert.equal(chart.find(item => item.id === 'sheet.operation.insert-chart').hidden, true)
+  const menu = chart.find(item => item.id === 'sheet.menu.change-chart-type')
+  assert.equal(menu.hidden, false); assert.equal(menu.disabled, false); assert.equal(menu.value, 'column')
+  assert.equal(menu.options.length, 45)
+  assert.deepEqual(menu.valueParams('line'), { unitId: 'book', chartId: 'primary', expectedRevision: 12, patch: { type: 'line' } })
+  assert.equal(entries({ hasSheet: true, chartSheet: true }).find(item => item.id === menu.id).disabled, true)
 })
 
 test('Facade creation/move uses one history entry and refuses targets from another runtime', async () => {

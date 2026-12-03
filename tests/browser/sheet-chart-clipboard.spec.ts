@@ -1,6 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
+import { fileURLToPath } from 'node:url'
 import type { WorkbookModel } from '../../packages/office-studio/src/domain/model'
 type Runtime = typeof import('../../examples/workbench/src/runtime')
+const storeURL = '/@fs/' + fileURLToPath(new URL('../../packages/office-studio/src/features/charts/chart-object-clipboard-store.ts', import.meta.url)).replace(/\\/gu, '/')
+const contentURL = '/@fs/' + fileURLToPath(new URL('../../packages/office-studio/src/features/charts/chart-object-clipboard.ts', import.meta.url)).replace(/\\/gu, '/')
 
 async function state(page: Page) {
   return page.evaluate(async () => {
@@ -56,18 +59,16 @@ test('chart-page text, HTML, native input and cut never edit the invisible works
 test('primary-chart copy without a focused object pastes into Grid through the object clipboard without creating cell text', async ({ page }) => {
   const before = await state(page), grid = page.getByRole('grid', { name: '工作表画布', exact: true })
   await grid.focus(); await grid.press('Control+c')
-  const content = await page.evaluate(async () => {
+  const content = await page.evaluate(async ({ storePath, contentPath }) => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
     const { studio } = await import(path) as Runtime
-    const storePath = '/packages/office-studio/src/features/charts/chart-object-clipboard-store.ts'
-    const contentPath = '/packages/office-studio/src/features/charts/chart-object-clipboard.ts'
     const { chartObjectClipboardStore } = await import(storePath) as typeof import('../../packages/office-studio/src/features/charts/chart-object-clipboard-store')
     const { chartObjectClipboardContent } = await import(contentPath) as typeof import('../../packages/office-studio/src/features/charts/chart-object-clipboard')
     const store = chartObjectClipboardStore(studio.pinia)
     for (let attempts = 0; attempts < 100 && !store.clipboard; attempts++) await new Promise(resolve => setTimeout(resolve, 20))
     if (!store.clipboard) throw new Error('主图复制没有产生真实对象剪贴板。')
     return chartObjectClipboardContent(store.clipboard)
-  })
+  }, { storePath: storeURL, contentPath: contentURL })
   const ownerName = before.model.sheets.find(sheet => !sheet.metadata?.officeChartSheet)!.name
   await page.getByTestId('sheet-footer').getByRole('tab', { name: ownerName, exact: true }).click()
   const gridBefore = await state(page)

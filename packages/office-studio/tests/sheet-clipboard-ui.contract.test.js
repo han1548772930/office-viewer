@@ -580,9 +580,10 @@ test('copy-formulas uses the same snapshot command and leaves nonformula source 
   assert.deepEqual(Object.keys(result.clipboard.cells), ['0:1']); assert.equal(h.calls.written.length, 1); assert.equal(h.history().undo, 0)
 })
 
-test('a matching native HTML token keeps complete rich runs, hyperlinks, metadata and relative formula references', t => {
+test('a matching native HTML token keeps complete rich runs, hyperlinks, metadata and relative formula references', async t => {
   const h = host(t), event = clipboardEvent(), source = copy(h.cell(0, 0))
   h.ui.handleCopy(event); h.select(range(4, 4)); h.ui.handlePaste(clipboardEvent(Object.fromEntries(event.data)))
+  await vi.waitFor(() => assert.ok(h.cell(4, 4)))
   snapshotEqual(h.cell(4, 4).richText, source.richText); assert.equal(h.cell(4, 4).hyperlink, source.hyperlink)
   snapshotEqual(h.cell(4, 4).metadata.vendor, source.metadata.vendor); assert.equal(h.cell(4, 5).formula, '=E6+$A$2')
   assert.equal(h.history().undo, 1); assert.equal(h.calls.changed.length, 1)
@@ -900,6 +901,7 @@ test('standalone optional paste keeps the original single-cell target when compa
 test('standalone native paste cannot take focus after the user selects a new range before Vue flush', async t => {
   const h = host(t, { standalone: true }), event = clipboardEvent(); h.ui.handleCopy(event); h.select(range(4, 4))
   h.ui.handlePaste(clipboardEvent(Object.fromEntries(event.data))); h.select(range(8, 7)); await nextTick()
+  await vi.waitFor(() => assert.ok(h.cell(4, 4)))
   assert.equal(h.cell(4, 4).value, 'rich'); assert.deepEqual(h.selected.value, range(8, 7)); assert.equal(h.calls.focused.length, 0)
 })
 

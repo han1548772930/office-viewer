@@ -10,9 +10,9 @@ let validationEngine
 
 beforeAll(async () => {
   server = await createServer({
-    configFile: resolve(process.cwd(), 'packages/office-studio/vite.config.ts'),
+    configFile: resolve(process.cwd(), 'vite.config.ts'),
     root: process.cwd(),
-    server: { middlewareMode: true, hmr: false },
+    server: { middlewareMode: true, hmr: false, watch: null },
     appType: 'custom',
     logLevel: 'error',
   })

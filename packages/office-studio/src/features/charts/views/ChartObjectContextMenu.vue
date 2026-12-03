@@ -28,7 +28,7 @@ const items = computed(() => {
     key: entry.action, label: h(Tooltip, { title: capabilities[entry.action].reason }, () => h('span', entry.label)),
     disabled: capabilities[entry.action].disabled, danger: entry.action === 'delete', extra: entry.shortcut,
   }))
-  return props.move ? [...entries.slice(0, 2), { key: 'move', label: h('span', '移动图表'),
+  return props.move ? [...entries.slice(0, 2), { key: 'move', label: h(Tooltip, { title: capabilities.edit.reason }, () => h('span', '移动图表')),
     disabled: capabilities.edit.disabled, danger: false, extra: undefined }, ...entries.slice(2)] : entries
 })
 function open(kind: 'context' | 'more', value: boolean): void {

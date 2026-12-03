@@ -50,7 +50,7 @@ import type { ChartObjectChange } from '../features/charts/views/use-chart-objec
 import type { ChartEditPanelRoute } from '../features/charts/chart-edit-panel-route'
 import { chartPositionForRange, chartSourceFromGridRange, type ChartLayoutChange, type ExcelWorkbookChartView } from './chart-overlay-model'
 import type { DrawCommand } from '../rendering/contracts'
-import { SpreadsheetGeometry, type GridHit, type GridRange, type SpreadsheetRenderSheet } from '../rendering/spreadsheet/layout'
+import { SpreadsheetGeometry, parseAddress, type GridHit, type GridRange, type SpreadsheetRenderSheet } from '../rendering/spreadsheet/layout'
 import { addRange, containsCell, selectionBounds, selectionCount, subtractRange } from '../rendering/spreadsheet/selection'
 import { ArrowDown, ArrowUp, Download, FileSpreadsheet, FolderOpen, ListRestart, Replace, Save, Search, X } from 'lucide-vue-next'
 import WorkbenchRibbon from '../platform/ribbon/WorkbenchRibbon.vue'
@@ -229,7 +229,8 @@ defineOptions({ inheritAttrs: false })
 // Splitter recreates its DOM inside ResizeObserver; pass sizing through its semantic styles.
 const sheetSplitterStyles: { root: CSSProperties; panel: CSSProperties } = {
   root: { flex: '1 1 0', height: 'auto', minWidth: 0, minHeight: 0, overflow: 'hidden', alignItems: 'stretch' },
-  panel: { position: 'relative', display: 'flex', height: 'auto', minWidth: 0, minHeight: 0, overflow: 'hidden' },
+  // The Canvas and its sibling drawing overlay must have the same origin.
+  panel: { position: 'relative', display: 'flex', height: 'auto', minWidth: 0, minHeight: 0, overflow: 'hidden', padding: 0 },
 }
 
 const PivotTablePanel = defineAsyncComponent(() => import('./spreadsheet/PivotTablePanel.vue'))
@@ -1776,7 +1777,22 @@ const ribbonShortcuts = computed(() => [
   { title: translate.value('items.sheet.operation.find-replace', '查找并替换'), shortcut: 'Ctrl+H' },
   { title: translate.value('workspace.save', '保存'), shortcut: 'Ctrl+S' },
 ])
+const chartSheetTypeTarget = computed(() => {
+  const primary = activeChartPage.value, studio = props.studio, unitId = workbook.value.id
+  if (!primary || !studio || !unitId || studio.isDisposed || !workbenchActive.value) return undefined
+  const refs = selectedDrawingRefs.value
+  const chart = refs.length ? refs.length === 1 && refs[0]?.kind === 'chart'
+    ? sheetCharts.value.find(chart => chart.id === refs[0]!.id) : undefined : primary
+  const model = studio.getWorkbookModel(unitId)
+  if (!chart || !model) return undefined
+  const capability = chartObjectCapabilities(model, chart, userId.value,
+    { busy: Boolean(editingKey.value || chartEditorBusy.value || chartInsertBusy.value || imageUiOpen.value || printPending.value) }).edit
+  return { unitId, chartId: chart.id, type: chart.type, revision: studio.getWorkbookRevision(unitId),
+    disabled: contextReadOnly.value || capability.disabled }
+})
 const ribbonTabs = computed(() => createSheetRibbon({
+  chartSheet: !!activeSheet.value?.chartSheet,
+  chartTypeTarget: chartSheetTypeTarget.value,
   shapeControl: { editable: shapeUi.editable.value && !shapeUiOpen.value, shape: shapeUi.selectedShape.value, toolbarVisible: shapeUi.toolbarVisible.value },
   clipboardCapabilities: clipboardCapabilities.value,
   region: officeRegion.value,
@@ -3610,7 +3626,8 @@ function startCellSelection(key: string, event: MouseEvent) {
   if (!finishEdit()) return
   resetHeaderSelection()
   const [column, row] = splitKey(key)
-  if (event.button === 2 && containsCell(selectedRanges.value, row - 1, column)) return
+  const base = selectedRanges.value.map(range => selectionMergeGeometry.value?.expandMergedRange(range) ?? { ...range })
+  if (event.button === 2 && containsCell(base, row - 1, column)) { selectedRanges.value = base; syncApiSelection(); return }
   focusedChartId.value = null
   selectedSlicerId.value = ''
   cellSelectionBase = undefined
@@ -3621,9 +3638,9 @@ function startCellSelection(key: string, event: MouseEvent) {
     selectedKey.value = key
     const point = selectionMergeGeometry.value?.expandMergedRange({ startRow: row - 1, endRow: row - 1, startColumn: column, endColumn: column })
       ?? { startRow: row - 1, endRow: row - 1, startColumn: column, endColumn: column }
-    const remove = containsCell(selectedRanges.value, row - 1, column)
-    if (!remove) cellSelectionBase = selectedRanges.value.map(range => ({ ...range }))
-    selectedRanges.value = remove ? selectedRanges.value.flatMap(range => subtractRange(range, point)) : addRange(selectedRanges.value, point)
+    const remove = containsCell(base, row - 1, column)
+    if (!remove) cellSelectionBase = base
+    selectedRanges.value = remove ? base.flatMap(range => subtractRange(range, point)) : addRange(base, point)
     if (!selectedRanges.value.length) selectedRanges.value = [point]
     else if (remove) {
       // A removed merge must not be reintroduced by a tiny pointer move after Ctrl+click.
@@ -4098,6 +4115,17 @@ function insertFunction(): void {
 }
 
 async function executeRibbon(commandId: string, params?: unknown) {
+  if (commandId === 'sheet.command.update-chart') {
+    const target = chartSheetTypeTarget.value, studio = props.studio
+    if (!studio || !target || target.disabled || !params || typeof params !== 'object'
+      || !('unitId' in params) || params.unitId !== target.unitId || !('chartId' in params) || params.chartId !== target.chartId
+      || !('expectedRevision' in params) || params.expectedRevision !== target.revision || !('patch' in params)) return
+    try {
+      const accepted = await studio.executeCommand(commandId, params)
+      if (!accepted) throw new Error('图表类型未能提交。')
+    } catch (error) { emit('notify', { type: 'error', message: error instanceof Error ? error.message : '更改图表类型失败。' }) }
+    return
+  }
   if ((Object.values(SHEET_SHAPE_COMMANDS) as readonly string[]).includes(commandId)) {
     if (shapeUiOpen.value) return
     if (commandId === SHEET_SHAPE_COMMANDS.changeType && params && typeof params === 'object' && 'create' in params) {
@@ -4385,6 +4413,7 @@ watch(selectedRanges, (next, previous) => {
   if (!applyingHeaderSelection) resetHeaderSelection()
 }, { flush: 'sync' })
 watch([() => workbook.value.id, activeSheetId, () => activeSheet.value?.rowCount, () => activeSheet.value?.columnCount], resetHeaderSelection, { flush: 'sync' })
+watch([() => workbook.value.id, activeSheetId], () => { cellSelectionBase = undefined }, { flush: 'sync' })
 watch(() => workbook.value.id, () => cancelEdit(), { flush: 'sync' })
 watch(activeSheetId, id => { if (editingKey.value && !keepFormulaEditOnSheet(id)) cancelEdit() }, { flush: 'sync' })
 watch(contextReadOnly, readOnly => { if (readOnly) { cancelEdit(); clearPainterSession(); cancelSort() } }, { flush: 'sync' })

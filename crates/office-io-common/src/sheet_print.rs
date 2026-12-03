@@ -208,9 +208,9 @@ impl NativePrint {
 pub fn read_worksheet<R: BufRead>(input: R) -> Result<NativePrint, String> {
     let limits = XmlSelectionLimits { total_bytes: MAX_NATIVE_BYTES, ..XmlSelectionLimits::default() };
     let selected = xml::extract(input, limits, |path, node| Ok(
-        path.len() == 2 && path[0].is_main("worksheet") && node.is_main(&node.name) && NODE_NAMES.contains(&node.name.as_str()) && node.name != "pageSetUpPr"
+        path.len() == 2 && (path[0].is_main("worksheet") || path[0].is_main("chartsheet")) && node.is_main(&node.name) && NODE_NAMES.contains(&node.name.as_str()) && node.name != "pageSetUpPr"
         || path.len() == 3 && path[0].is_main("worksheet") && path[1].is_main("sheetPr") && node.is_main("pageSetUpPr")))?;
-    if !selected.root.is_main("worksheet") || selected.root.namespace.is_empty() { return Err(invalid("invalid worksheet root")); }
+    if !(selected.root.is_main("worksheet") || selected.root.is_main("chartsheet")) || selected.root.namespace.is_empty() { return Err(invalid("invalid worksheet/chartsheet root")); }
     let mut source = NativePrint::empty();
     for node in selected.fragments { if source.nodes.insert(node.name.clone(), node.render()).is_some() { return Err(invalid("duplicate native print node")); } }
     source.validate()?; Ok(source)

@@ -9,6 +9,8 @@ import { applyChartSourceImport, assertChartSourceImportSource, planChartSourceI
 import { copyPivotReportCache } from '../slicer/slicer-connections-lifecycle'
 import { prepareCopiedPivotSourceReport } from '../pivot/services/pivot-source-lifecycle'
 import { assertChartReadPermission } from './services/chart-statistics-service'
+import { primaryChartForSheet } from './chart-sheet-model.ts'
+import { fitChartSheetChild } from './chart-sheet-presentation.ts'
 
 export const CHART_OBJECT_CLIPBOARD_MAX_BYTES = 32 * 1024 * 1024
 export interface ChartObjectClipboard {
@@ -109,6 +111,8 @@ export function chartObjectPasteDefinition(workbook: WorkbookModel, clipboard: C
     matrix: { ...author.drawingGeometry.matrix, e: author.drawingGeometry.matrix.e + position.x - clipboard.chart.position.x,
       f: author.drawingGeometry.matrix.f + position.y - clipboard.chart.position.y } }) : undefined
   const created = createChartDefinition(candidate, input.sheetId, { ...author, source, position: { ...position }, drawingGeometry }, input.newChartId)
+  const primary = primaryChartForSheet(candidate, input.sheetId)
+  if (primary) fitChartSheetChild(created, primary)
   if (context.userId !== undefined) assertChartReadPermission(candidate, created, context.userId)
   if (crossWorkbook) {
     workbook.sheets = candidate.sheets; workbook.tables = candidate.tables; workbook.pivotTables = candidate.pivotTables

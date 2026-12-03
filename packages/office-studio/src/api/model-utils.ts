@@ -22,6 +22,7 @@ import { importOfficeOleResource } from '../features/attachments/office-ole-reso
 import { hydrateOfficeEmbedWorkbook } from '../features/embedding/office-embed-public'
 import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
+import { normalizeSheetMergedRanges, sheetMergedRangeExtent } from '../domain/sheet-merges.ts'
 import { normalizeSheetTableMeta } from '../features/sheet-tables/sheet-table-meta.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
 import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
@@ -80,6 +81,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   const watermark = model.watermark === undefined ? undefined : normalizeSheetWatermark(model.watermark)
   const printSettings = model.printSettings === undefined ? undefined : normalizeSheetPrintSettings(model.printSettings)
   const shapes = workbookShapesFromInput(model.sheets)
+  const merges = model.sheets.map(sheet => normalizeSheetMergedRanges(sheet.mergedRanges))
   const next = clone(model)
   if (watermark !== undefined) next.watermark = watermark
   if (printSettings !== undefined) next.printSettings = printSettings
@@ -94,7 +96,10 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
     sheet.cells ||= {}
     sheet.rowCount ??= DEFAULT_SHEET_ROW_COUNT
     sheet.columnCount ??= DEFAULT_SHEET_COLUMN_COUNT
-    sheet.mergedRanges ||= []
+    sheet.mergedRanges = merges[index] ?? []
+    const mergeExtent = sheetMergedRangeExtent(sheet.mergedRanges)
+    sheet.rowCount = Math.max(sheet.rowCount, mergeExtent.rows)
+    sheet.columnCount = Math.max(sheet.columnCount, mergeExtent.columns)
     sheet.columnWidths ||= {}
     sheet.rowHeights ||= {}
     setSheetFreeze(sheet, readSheetFreeze(sheet))
@@ -255,6 +260,10 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   }
   sheet.rowCount = numberOrUndefined(input.rowCount) ?? DEFAULT_SHEET_ROW_COUNT
   sheet.columnCount = numberOrUndefined(input.columnCount) ?? DEFAULT_SHEET_COLUMN_COUNT
+  sheet.mergedRanges = normalizeSheetMergedRanges(input.mergeData ?? input.mergedRanges)
+  const mergeExtent = sheetMergedRangeExtent(sheet.mergedRanges)
+  sheet.rowCount = Math.max(sheet.rowCount, mergeExtent.rows)
+  sheet.columnCount = Math.max(sheet.columnCount, mergeExtent.columns)
   sheet.visible = input.visible !== false
   sheet.showGridlines = input.showGridlines !== false
   const zoom = typeof input.zoomRatio === 'number' && Number.isFinite(input.zoomRatio) ? input.zoomRatio : input.zoom
@@ -262,10 +271,11 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   if (typeof input.gridlinesColor === 'string') sheet.gridlinesColor = input.gridlinesColor
   if (input.defaultStyle !== undefined) sheet.defaultStyle = normalizeSheetStyleInput(input.defaultStyle)
   if (input.metadata) sheet.metadata = clone(input.metadata)
-  if (input.zoomToFit === true || input.zoomToFit === 1) {
+  const inputZoomToFit: unknown = input.zoomToFit
+  if (inputZoomToFit === true || inputZoomToFit === 1) {
     sheet.zoomToFit = true
     if (typeof zoom === 'number' && Number.isFinite(zoom) && zoom > 0) sheet.zoom = zoom
-  } else if (input.zoomToFit === false || input.zoomToFit === 0) sheet.zoomToFit = false
+  } else if (inputZoomToFit === false || inputZoomToFit === 0) sheet.zoomToFit = false
   if (Array.isArray(input.images)) sheet.images = clone(input.images)
   if (input.drawingState !== undefined) sheet.drawingState = clone(input.drawingState)
   const shapes = sheetShapesFromInput(input, sheet.id)

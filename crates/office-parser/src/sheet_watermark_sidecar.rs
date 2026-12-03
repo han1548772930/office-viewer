@@ -49,7 +49,7 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<()
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| invalid(&error.to_string()))?;
     let parts = xlsx_parts::workbook_parts(&mut archive)?;
     let Some(source) = read_source(&mut archive, &parts)? else { return Ok(()); };
-    let sheets = parts.sheets.iter().map(|sheet| (sheet.office_sheet_id, sheet)).collect::<BTreeMap<_, _>>();
+    let sheets = parts.sheets.iter().chain(&parts.chart_sheets).map(|sheet| (sheet.office_sheet_id, sheet)).collect::<BTreeMap<_, _>>();
     let mut media_fingerprints = BTreeMap::<String, String>::new();
     let mut media_bytes = 0usize;
     let mut proven = 0usize;

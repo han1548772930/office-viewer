@@ -14,7 +14,7 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<Ve
     let saved = read_source(&mut archive,&parts)?;
     let mut names = read_names(&mut archive,&parts)?;
     let mut observed = Vec::new(); let mut total = 0usize;
-    for part in &parts.sheets {
+    for part in parts.sheets.iter().chain(&parts.chart_sheets) {
         if workbook.formula_calendar_source.as_ref().is_some_and(|source| source.helpers.iter().any(|helper| helper.office_sheet_id == part.office_sheet_id)) { continue; }
         if !workbook.sheets.iter().any(|sheet| sheet.name == part.name) { continue; }
         let file = archive.by_name(&part.path).map_err(|e| invalid(&e.to_string()))?;
@@ -102,7 +102,7 @@ fn read_names(archive: &mut ZipArchive<Cursor<&[u8]>>,parts: &WorkbookParts) -> 
     let mut result = BTreeMap::<usize,BTreeMap<String,String>>::new();
     for node in selected.fragments {
         let scope = node.attribute_ns("","localSheetId").and_then(|v| v.parse::<usize>().ok()).ok_or_else(|| invalid("print name has no valid local worksheet owner"))?;
-        if !parts.sheets.iter().any(|part| part.workbook_index == scope) { continue; }
+        if !parts.sheets.iter().chain(&parts.chart_sheets).any(|part| part.workbook_index == scope) { continue; }
         let name = if node.attribute_ns("","name").unwrap().eq_ignore_ascii_case(contract::PRINT_AREA) {contract::PRINT_AREA} else {contract::PRINT_TITLES};
         if result.entry(scope).or_default().insert(name.into(),node.text).is_some() { return Err(invalid("duplicate scoped print definition")); }
     } Ok(result)

@@ -1160,6 +1160,12 @@ fn parse_workbook(
             )
         })
         .collect::<Vec<_>>();
+    let native_active_sheet = if format == "xlsx" {
+        crate::chart_sheet_sidecar::restore(bytes, &mut sheets).map_err(|details| {
+            ParseFailure::new(crate::model::ParseErrorCode::InvalidOfficeFile,
+                "Could not restore native chart-sheet hosts", Some(details))
+        })?
+    } else { None };
     let native_filter_hidden_rows = sheets
         .iter()
         .map(|sheet| (sheet.name.clone(), sheet.hidden_rows.clone()))
@@ -1232,7 +1238,7 @@ fn parse_workbook(
         pivot_tables: pivot_sidecar.pivot_tables,
         tables: table_sidecar.tables,
         date1904: workbook.date1904,
-        active_sheet: metadata.active_sheet,
+        active_sheet: native_active_sheet.or(metadata.active_sheet),
         defined_names: workbook
             .defined_names
             .iter()
@@ -1526,6 +1532,7 @@ fn sheet_payload(
         drawing_state: None,
         name: sheet.name.clone(),
         is_worksheet: sheet.is_worksheet,
+        chart_sheet: None,
         visible: format!("{:?}", metadata.visible).to_ascii_lowercase(),
         tab_color: None,
         native_tab_color: None,

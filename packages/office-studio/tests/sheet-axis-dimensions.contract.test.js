@@ -8,6 +8,7 @@ import { assignSheetAxisSpan, canonicalSheetAxisSpans, effectiveSheetRowSizes, s
   sheetRowHeight, sheetRowIsAutoHeight, SparseAxisIndex } from '../src/domain/sheet-axis.ts'
 import { transformSheetAxisDimensions, transformSheetAxisSpans } from '../src/domain/sheet-axis-transform.ts'
 import { normalizeWorkbookAxisDimensions } from '../src/parser/workbookAxisDimensions.ts'
+import { normalizeWorkbook } from '../src/parser/workbookNormalizer.ts'
 import { applyExcelWorkbookView, toExcelCellView, toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { sheetCellBodyFixture } from './fixtures/sheet-image-fixture.js'
 import { calculateSheetAxisAutoFit, SHEET_AUTO_FIT_MAX_ROW_HEIGHT, SHEET_AUTO_FIT_MAX_COLUMN_WIDTH } from '../src/features/sheet-workbench/sheet-auto-fit.ts'
@@ -88,6 +89,28 @@ test('parser geometry preserves marked pixels, logical counts, automatic caches 
   assert.equal(exactDefaults.defaultColumnWidth, undefined); assert.equal(exactDefaults.defaultRowHeight, undefined)
   for (const input of [{ axisUnit: 'point' }, { rowCount: 0 }, { columnCount: 16_385 }, { rowHeights: 12 }, { rowHeights: [{ index: 2, size: 1 }, { index: 2, size: 3 }] },
     { rowHeights: { bad: 30 } }, { columnWidths: { 0: -1 } }, { hiddenRows: [1.5] }, { rowAutoHeightSpans: [{ start: 0, end: 0, value: 1 }] }]) assert.throws(() => normalizeWorkbookAxisDimensions(input))
+})
+
+// Draft: sparse imported merge bounds must reach the viewport without dense cells.
+test('merge-only extents beyond default axes remain selectable and reject invalid native coordinates', () => {
+  const source = { name: 'Sparse merges', cells: [{ row: 0, col: 0, value: 'Anchor', display: 'Anchor' }],
+    mergedRanges: [{ firstRow: 0, firstCol: 0, lastRow: 2000, lastCol: 120 }] }
+  const envelope = sheet => ({ schemaVersion: 1, parserVersion: 'test', format: 'xlsx', fileName: 'merges.xlsx',
+    size: 10, model: 'spreadsheet', payload: { modelType: 'spreadsheet', data: { sheets: [sheet] } },
+    diagnostics: { warnings: [], errors: [], stats: {}, capabilities: [] } })
+  const initial = copy(source), workbook = normalizeWorkbook(envelope(source)), sheet = workbook.sheets[0]
+  assert.ok(sheet.rowCount >= 2001); assert.ok(sheet.columnCount >= 121)
+  assert.deepEqual(sheet.mergedRanges, [range(0, 0, 2000, 120)])
+  assert.equal(Object.keys(sheet.cells).length, 1)
+  const projected = toExcelWorkbookView(workbook).sheets[0]
+  assert.ok(projected.rowCount >= 2001); assert.ok(projected.columnCount >= 121)
+  assert.deepEqual(source, initial)
+  for (const merge of [
+    { firstRow: 0, firstCol: 0, lastRow: 1_048_576, lastCol: 1 },
+    { firstRow: 0, firstCol: 0, lastRow: 1, lastCol: 16_384 },
+    { firstRow: 0.5, firstCol: 0, lastRow: 1, lastCol: 1 },
+    { firstRow: 2, firstCol: 0, lastRow: 1, lastCol: 1 },
+  ]) assert.throws(() => normalizeWorkbook(envelope({ ...source, mergedRanges: [merge] })), /合并单元格范围无效/)
 })
 
 test('header delta targets selected whole axes only when the anchor belongs to them', () => {

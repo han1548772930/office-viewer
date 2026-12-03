@@ -40,6 +40,13 @@ const standalone = new URLSearchParams(location.search).has('standalone')
 let base = copy(original)
 const view = ref(toExcelWorkbookView(studio.editor.workbook.model))
 const dark = ref(false), accent = ref('#3064c7'), variant = ref('classic'), commands = [], notices = [], emitted = []
+function setAccent(value) {
+  accent.value = value
+  const currentTheme = studio.getCurrentTheme()
+  currentTheme.primary[600] = value
+  studio.setTheme(currentTheme)
+}
+setAccent(accent.value)
 let canceled = false, observerMode = undefined
 watch(() => studio.editor.workbook.model, model => {
   if (!standalone) view.value = toExcelWorkbookView(model)
@@ -73,7 +80,12 @@ window.selectionInputFixture = {
     subUnitId: current().activeSheetId, ...params }),
   errors: () => studio.getEventListenerErrors().map(item => ({ name: item.eventName, error: String(item.error) })),
   appearance: (value, layout = 'classic') => { dark.value = value; studio.toggleDarkMode(value); variant.value = layout },
-  accent: value => { accent.value = value },
+  accent: setAccent,
+  themeState: () => {
+    const token = theme.getDesignToken(studio.workbenchTheme.config.value)
+    return { dark: studio.isDarkMode(), primary: studio.getCurrentTheme().primary[600],
+      focusShadow: `inset 0 0 0 ${token.lineWidth}px ${token.colorPrimaryHover}, inset 0 0 0 ${token.lineWidth + token.controlOutlineWidth}px ${token.controlOutline}` }
+  },
   cancel: value => { canceled = value }, observer: mode => { observerMode = mode },
   select: (addresses, options = {}) => {
     const sheet = api.getActiveWorkbook().getActiveSheet()

@@ -8,6 +8,7 @@ import { measureDocumentParagraphLines, measureDocumentParagraphSteps } from './
 import { documentDecoratedBlockInsets } from './document-structural-layout'
 import { measureDocumentBlockCollections } from './document-block-measurement'
 import { measureDocumentTable } from './document-table-measurement'
+import { documentParagraphBorderPlan } from './document-paragraph-border'
 
 export const DOCUMENT_KEEP_NEXT_SCAN_LIMIT = 32
 const EPSILON = 1e-6
@@ -34,11 +35,13 @@ function measureKeepChain(blocks: readonly DocumentBlock[], index: number, width
     if (!block || !textParagraph(block)) break
     const rules = flow.paragraphPagination(block.style)
     if (at > index && rules.pageBreakBefore) break
-    const measured = measureDocumentParagraphLines(block, context.markers.get(block.id), width, context.measurer, context.display, context.code, 0, 0, flow.fullPageContentHeight)
+    const border = documentParagraphBorderPlan(blocks, at, flow.paginationEnabled)
+    const measured = measureDocumentParagraphLines(block, context.markers.get(block.id), width, context.measurer, context.display, context.code,
+      0, 0, flow.fullPageContentHeight, context.code !== undefined, border.leading)
     const following = blocks[at + 1], linked = rules.keepNext && textParagraph(following) && !flow.paragraphPagination(following.style).pageBreakBefore
     const whole = at === index || rules.keepLines || linked
     const opening = rules.widowControl ? Math.min(2, measured.lines.length) : 1
-    height += block.style.spaceBefore + (whole ? measured.height + block.style.spaceAfter : measured.heights.slice(0, opening).reduce((sum, value) => sum + value, 0))
+    height += border.spaceBefore + (whole ? measured.height + border.trailing + border.spaceAfter : measured.heights.slice(0, opening).reduce((sum, value) => sum + value, 0))
     lines.push(...(whole ? measured.lines : measured.lines.slice(0, opening)))
     count++
     if (!linked) break
@@ -65,7 +68,9 @@ export function* prepareDocumentBlockPagination(blocks: readonly DocumentBlock[]
       const scale = sum > available - 1 ? Math.max(0, available - 1) / Math.max(1, sum) : 1, width = Math.max(1, available - sum * scale)
       if (textParagraph(first)) {
         const innerContext = { ...context, code: block.code ?? context.code }
-        const measured = yield* measureDocumentParagraphSteps(first, context.markers.get(first.id), width, context.measurer, context.display, innerContext.code, 0, 0, flow.fullPageContentHeight)
+        const border = documentParagraphBorderPlan(block.children!, 0, flow.paginationEnabled)
+        const measured = yield* measureDocumentParagraphSteps(first, context.markers.get(first.id), width, context.measurer, context.display, innerContext.code,
+          0, 0, flow.fullPageContentHeight, innerContext.code !== undefined, border.leading)
         const rules = flow.paragraphPagination(first.style), prefix = block.style.spaceBefore + inset.top
         const opening = measured.heights.slice(0, flow.paginationEnabled && rules.widowControl ? 2 : 1).reduce((height, value) => height + value, 0)
         if (flow.paginationEnabled && (rules.keepLines || rules.keepNext)) {
@@ -73,8 +78,9 @@ export function* prepareDocumentBlockPagination(blocks: readonly DocumentBlock[]
           const tail = chain.count === block.children!.length ? inset.bottom + block.style.spaceAfter : 0
           const requested = prefix + chain.height + tail
           if (requested <= flow.fullPageContentHeight + EPSILON) reserveTogether(requested, chain.lines, flow)
-          else reserveTogether(prefix + first.style.spaceBefore + measured.height + first.style.spaceAfter, measured.lines, flow)
-        } else flow.ensureRoom(prefix + first.style.spaceBefore + opening)
+          else reserveTogether(prefix + border.spaceBefore + measured.height + border.trailing + border.spaceAfter, measured.lines, flow)
+        } else flow.ensureRoom(prefix + border.spaceBefore + opening
+          + (measured.lines.length <= (flow.paginationEnabled && rules.widowControl ? 2 : 1) ? border.tailRoom : 0))
       } else {
         // Object-led containers share the existing table/image measurement;
         // this preflight only ensures that a first visible item can begin.
@@ -88,18 +94,20 @@ export function* prepareDocumentBlockPagination(blocks: readonly DocumentBlock[]
   }
   if (!textParagraph(block)) return
   const rules = flow.paragraphPagination(block.style)
+  const border = documentParagraphBorderPlan(blocks, index, flow.paginationEnabled)
   if (flow.paginationEnabled && rules.pageBreakBefore) flow.paragraphPageBreakBefore()
-  if (!block.style.spaceBefore && (!flow.paginationEnabled || !rules.keepLines && !rules.keepNext && !rules.widowControl)) return
+  if (!border.spaceBefore && !border.leading && !border.trailing && (!flow.paginationEnabled || !rules.keepLines && !rules.keepNext && !rules.widowControl)) return
   while (true) {
     const width = flow.column.width
-    const measured = yield* measureDocumentParagraphSteps(block, context.markers.get(block.id), width, context.measurer, context.display, context.code, 0, 0, flow.fullPageContentHeight)
+    const measured = yield* measureDocumentParagraphSteps(block, context.markers.get(block.id), width, context.measurer, context.display, context.code,
+      0, 0, flow.fullPageContentHeight, context.code !== undefined, border.leading)
     if (flow.paginationEnabled && (rules.keepLines || rules.keepNext)) {
       const chain = measureKeepChain(blocks, index, width, flow, context)
       if (chain.height <= flow.fullPageContentHeight + EPSILON) reserveTogether(chain.height, chain.lines, flow)
-      else reserveTogether(block.style.spaceBefore + measured.height + block.style.spaceAfter, measured.lines, flow)
+      else reserveTogether(border.spaceBefore + measured.height + border.trailing + border.spaceAfter, measured.lines, flow)
     } else {
       const opening = measured.heights.slice(0, flow.paginationEnabled && rules.widowControl ? 2 : 1).reduce((height, value) => height + value, 0)
-      flow.ensureRoom(block.style.spaceBefore + opening)
+      flow.ensureRoom(border.spaceBefore + opening + (measured.lines.length <= (flow.paginationEnabled && rules.widowControl ? 2 : 1) ? border.tailRoom : 0))
     }
     if (Math.abs(width - flow.column.width) <= EPSILON) return
   }
@@ -112,8 +120,12 @@ export function documentParagraphSuccessorHeight(blocks: readonly DocumentBlock[
   if (!flow.paginationEnabled || !flow.paragraphPagination(block.style).keepNext || !textParagraph(next)) return 0
   const rules = flow.paragraphPagination(next.style)
   if (rules.pageBreakBefore) return 0
-  const measured = measureDocumentParagraphLines(next, context.markers.get(next.id), flow.column.width, context.measurer, context.display, context.code)
-  const height = rules.keepLines && measured.height + next.style.spaceBefore + next.style.spaceAfter <= flow.fullPageContentHeight + EPSILON
-    ? measured.height + next.style.spaceAfter : measured.heights.slice(0, rules.widowControl ? 2 : 1).reduce((sum, value) => sum + value, 0)
-  return block.style.spaceAfter + next.style.spaceBefore + height
+  const border = documentParagraphBorderPlan(blocks, index + 1, flow.paginationEnabled)
+  const measured = measureDocumentParagraphLines(next, context.markers.get(next.id), flow.column.width, context.measurer, context.display, context.code,
+    0, 0, flow.fullPageContentHeight, context.code !== undefined, border.leading)
+  const opening = rules.widowControl ? 2 : 1
+  const height = rules.keepLines && measured.height + border.spaceBefore + border.trailing + border.spaceAfter <= flow.fullPageContentHeight + EPSILON
+    ? measured.height + border.trailing + border.spaceAfter : measured.heights.slice(0, opening).reduce((sum, value) => sum + value, 0)
+      + (measured.lines.length <= opening ? border.tailRoom : 0)
+  return documentParagraphBorderPlan(blocks, index, flow.paginationEnabled).spaceAfter + border.spaceBefore + height
 }

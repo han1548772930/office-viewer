@@ -24,6 +24,7 @@ import { OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_SHEET_TAB, readOfficeEmb
 import { copyOfficeEmbedCarrier } from '../embedding/office-embed-copy.ts'
 import { readOfficeEmbedResource, writeOfficeEmbedResource } from '../embedding/office-embed-model.ts'
 import { rewriteSheetShapeFormulaBindings } from './sheet-worksheet-references.ts'
+import { readChartSheet, CHART_SHEET_METADATA_KEY } from '../charts/chart-sheet-model.ts'
 
 export const COPY_WORKSHEET_COMMAND = 'sheet.command.copy-sheet'
 const fullSheet = { startRow: 0, startCol: 0, endRow: 1_048_575, endCol: 16_383 }
@@ -246,6 +247,12 @@ export function planWorksheetCopy(original: WorkbookModel, sourceSheetId: string
     return next
   })
   if (copiedCharts.length) workbook.charts = [...(workbook.charts ?? []), ...copiedCharts]
+  const chartSheet = readChartSheet(source)
+  if (chartSheet) {
+    const primaryChartId = chartIds.get(chartSheet.primaryChartId)
+    if (!primaryChartId) throw new Error('图表工作表主图缺失，不能复制不完整的页面。')
+    target.metadata = { ...target.metadata, [CHART_SHEET_METADATA_KEY]: { ...chartSheet, primaryChartId } }
+  }
   const slicerNames = new Set((original.slicers ?? []).flatMap(slicer => slicer.name ? [slicer.name.toLowerCase()] : []))
   const copiedSlicers = (original.slicers ?? []).filter(slicer => slicer.hostSheetId === source.id).map(slicer => {
     const next = cloneModel(slicer); next.id = newId('slicer'); next.hostSheetId = target.id; next.revision = 0

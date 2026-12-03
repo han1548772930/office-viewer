@@ -50,9 +50,11 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
     const columns = new SparseAxisIndex(16_384, host.defaultColumnWidth ?? 112, columnSizes,
       host.hiddenColumns, host.columnWidthSpans, host.columnHiddenSpans)
     const differences: Record<string, { index: number; reasons: string[] }> = {}
+    const importedIds = new Map<number, string>()
     for (const [chartIndex, chartValue] of array(record(sheetValue).charts).entries()) {
       const raw = record(chartValue), index = Number.isSafeInteger(raw.index) ? Number(raw.index) : chartIndex
       try {
+        if (importedIds.has(index)) throw new TypeError('CHART_IMPORT_ORDINAL_DUPLICATE')
         const pivotId = typeof raw.pivotTableId === 'string' ? raw.pivotTableId : undefined
         const pivot = pivotId ? pivots.find(item => item.id === pivotId) : undefined
         if (pivotId && (!pivot || !pivot.outputRange)) throw new TypeError('CHART_PIVOT_SOURCE_UNRESOLVED')
@@ -116,6 +118,7 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
         hydrateWorkbookChartNativeSource(chart, raw, availableSheets)
         if (codes.length) differences[chart.id] = { index, reasons: [...new Set(codes)] }
         charts.push(chart)
+        importedIds.set(index, chart.id)
         if (nativeProjection) nativeDataHelpers.push(nativeProjection.helper)
         if (ownedHelper && pivot) ownedPivotHelpers.push({ sheetId: ownedHelper.id, reportId: pivot.id })
         if (ownedHelper || projection) pivotProjectionHelpers.push(...helperIds)
@@ -125,9 +128,51 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
     }
     if (Object.keys(differences).length) (host.metadata ??= {}).officeChartDifferences = differences
     else if (host.metadata) delete host.metadata.officeChartDifferences
+    const chartSheet = record(sheetValue).chartSheet
+    if (chartSheet !== undefined) bindImportedChartSheet(host, chartSheet, importedIds)
   }
   return { charts, unresolved, ...(ownedPivotHelpers.length ? { ownedPivotHelpers } : {}),
     ...(pivotProjectionHelpers.length ? { pivotProjectionHelpers } : {}), ...(nativeDataHelpers.length ? { nativeDataHelpers } : {}) }
+}
+
+function bindImportedChartSheet(host: SpreadsheetSheet, value: unknown,
+  importedIds: ReadonlyMap<number, string>): void {
+  const raw = record(value)
+  if (!Number.isSafeInteger(raw.primaryChartIndex) || Number(raw.primaryChartIndex) < 0
+    || typeof raw.zoomToFit !== 'boolean') throw new TypeError('CHART_SHEET_DESCRIPTOR_INVALID')
+  const primaryChartId = importedIds.get(Number(raw.primaryChartIndex))
+  if (!primaryChartId) throw new TypeError('CHART_SHEET_PRIMARY_UNRESOLVED')
+  if (raw.nativeProtected !== undefined && typeof raw.nativeProtected !== 'boolean'
+    || raw.nativeProtection !== undefined && typeof raw.nativeProtected !== 'boolean') {
+    throw new TypeError('CHART_SHEET_PROTECTION_INVALID')
+  }
+  const native: Record<string, unknown> = {}
+  for (const key of ['nativeProperties', 'nativeProtection', 'nativeViews'] as const) {
+    if (raw[key] === undefined) continue
+    if (typeof raw[key] !== 'string' || raw[key].length > 16 * 1024 * 1024) {
+      throw new TypeError('CHART_SHEET_NATIVE_SOURCE_INVALID')
+    }
+    native[key] = raw[key]
+  }
+  if (raw.nativeExtras !== undefined) {
+    const extra = record(raw.nativeExtras)
+    if (extra.version !== 1 || typeof extra.xml !== 'string' || extra.xml.length > 16 * 1024 * 1024
+      || record(extra.package).version !== 1) throw new TypeError('CHART_SHEET_NATIVE_SOURCE_INVALID')
+    native.nativeExtras = cloneModel(extra)
+  }
+  if (raw.nativeProtected === true) {
+    // Native passwords have no local owner identity. Preserve the native lock
+    // through the existing worksheet capability/transaction guards; importing
+    // must never grant the active user permission to edit a locked chart page.
+    host.worksheetProtection = { id: `office-chart-protection-${host.id}`,
+      permissionId: `office-chart-protection-${host.id}`, unitType: 'worksheet',
+      ownerUserId: `office-native-chart-protection:${host.id}`, allowedUserIds: [],
+      editState: 'onlyMe', viewState: 'othersCanView', description: 'Office 图表工作表保护' }
+  }
+  host.zoomToFit = raw.zoomToFit
+  host.showGridlines = false
+  ;(host.metadata ??= {}).officeChartSheet = { version: 1, primaryChartId,
+    zoomToFit: raw.zoomToFit, ...native }
 }
 
 function readOwnedPivotHelper(chart: ChartModel, value: unknown, sheets: readonly SpreadsheetSheet[], pivot: PivotTableModel): SpreadsheetSheet | undefined {

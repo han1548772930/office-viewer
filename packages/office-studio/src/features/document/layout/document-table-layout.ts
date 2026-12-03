@@ -46,8 +46,10 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
       clip: source.clip ? intersectTableRect(translateTableRect(source.clip, dx, dy), band) : { ...band } })
   }
   for (const source of measurement.dividers) {
-    if (source.y < start - EPSILON || source.y + source.height > end + EPSILON) continue
-    result.dividers.push({ ...translateTableRect(source, dx, dy), ...location,
+    const from = source.vertical ? Math.max(start, source.y) : source.y
+    const to = source.vertical ? Math.min(end, source.y + source.height) : source.y
+    if (source.vertical ? to <= from + EPSILON : source.y < start - EPSILON || source.y >= end - EPSILON) continue
+    result.dividers.push({ ...translateTableRect(source, dx, dy), ...location, ...(source.vertical ? { y: from + dy, height: to - from } : {}),
       clip: source.clip ? intersectTableRect(translateTableRect(source.clip, dx, dy), band) : { ...band } })
   }
   result.containers ??= []

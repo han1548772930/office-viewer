@@ -1325,7 +1325,7 @@ test('ordinary header and footnote input updates their control state while the b
 
 test('only the winning physical value trigger appears and the Ant popover stays open across hover and keyboard transitions', async () => {
   await page.evaluate(() => window.contentControlFixture.outside())
-  await page.waitForFunction(() => window.contentControlFixture.inputReady())
+  await page.waitForFunction(() => window.contentControlFixture.inputReady() && window.contentControlFixture.bodyPoint('date-p') && window.contentControlFixture.bodyPoint('combo-p'))
   const date = await page.evaluate(() => window.contentControlFixture.bodyPoint('date-p'))
   const combo = await page.evaluate(() => window.contentControlFixture.bodyPoint('combo-p'))
   const before = await history(), input = await page.evaluate(() => window.contentControlFixture.input())
@@ -1359,6 +1359,7 @@ test('selecting hidden content and dragging over value-control text cannot leave
     window.contentControlFixture.update('list', { appearance: 'hidden' })
     window.contentControlFixture.select('list')
   })
+  await page.waitForFunction(() => window.contentControlFixture.inputReady() && window.contentControlFixture.bodyPoint('date-p'))
   const date = await page.evaluate(() => window.contentControlFixture.bodyPoint('date-p'))
   const before = await history(), button = valueButton('截止日期')
   await page.mouse.move(date.x, date.y)
@@ -1391,7 +1392,7 @@ test('hovered header value is anchored on the second physical replica and commit
   assert.deepEqual(input.location.host, { kind: 'story', sectionId: 'first', story: 'header' })
   assert.equal(input.location.selection.focus.pageAffinity, 1)
   await editor.getByRole('combobox').click()
-  await page.locator('.ant-select-dropdown:visible').getByText('B', { exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content').getByText('B', { exact: true }).click()
   await editor.getByRole('button', { name: /^确\s*定$/ }).click()
   await expect.poll(async () => control(await snapshot(), 'header-check').value).toBe('B')
   assert.deepEqual((await snapshot()).blocks, before.blocks)
@@ -1418,6 +1419,8 @@ test('screen ink follows hover, selection priority and hidden appearance without
     }
   })
   await page.reload()
+  await page.waitForFunction(() => !!window.contentControlFixture)
+  await page.evaluate(() => window.contentControlFixture.outside())
   await page.waitForFunction(() => window.contentControlFixture?.inputReady() && window.contentControlFixture.bodyPoint('text-p'))
   await expect(page.locator('.document-canvas-viewport canvas[data-render-backend="canvas2d"]').first()).toBeVisible()
   await page.evaluate(() => {
@@ -1435,6 +1438,12 @@ test('screen ink follows hover, selection priority and hidden appearance without
   await page.evaluate(() => window.contentControlFixture.selectRange('text', 1))
   await expect.poll(ink).toEqual(['text:selected'])
   await page.evaluate(() => window.contentControlFixture.outside())
+  // A new input session clears stale hover ownership. Re-enter at the current
+  // physical date position before checking the hover fallback again.
+  await page.mouse.move(2, 2)
+  await page.waitForFunction(() => window.contentControlFixture.inputReady() && window.contentControlFixture.bodyPoint('date-p'))
+  const resumedDate = await at('date-p')
+  await page.mouse.move(resumedDate.x, resumedDate.y)
   await expect.poll(ink).toEqual(['date:hovered'])
   await page.mouse.move(2, 2)
   await expect.poll(ink).toEqual([])

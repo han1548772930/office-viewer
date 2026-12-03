@@ -82,7 +82,7 @@ export function commonPublicDocumentExplicitTextStyle(index: DocumentPublicBodyI
   return offset < end ? {} : common
 }
 
-function patchedPublicRun(run: DocumentRun, patch: UniverDocumentTextStyle, model: DocumentModel): DocumentRun {
+export function patchedPublicRun(run: DocumentRun, patch: UniverDocumentTextStyle, model: DocumentModel): DocumentRun {
   const explicit = { ...documentRunStyleToBody(run), ...patch }, inherited = bodyRecord(bodyRecord(run.metadata?.univerTextStyleResolution).inherited)
   const resolved = documentRunStyleFromBody({ ...inherited, ...explicit }), defaults = documentDefaultStyle(model).text
   delete resolved.metadata

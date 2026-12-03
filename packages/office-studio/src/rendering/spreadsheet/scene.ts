@@ -189,6 +189,12 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
   const paintCell = (row: number, column: number, clip: RenderRect, foreground: DrawCommand[], borders: DrawCommand[], visibleRange: CellRange, foregroundOnly = false) => {
     const key = cellAddress(row, column), cell = sheetViewCellAt(geometry.sheet, row, column), rect = geometry.cellRect(row, column, viewport)
     const merge = geometry.mergeAt(row, column)
+    // A merged owner can contribute to several frozen panes. Paint its full
+    // frame in the receiving pane, then clip, just like its selection outline.
+    if (merge) {
+      if (merge.startRow < geometry.frozenRows && visibleRange.startRow >= geometry.frozenRows) rect.y -= viewport.scrollTop
+      if (merge.startColumn < geometry.frozenColumns && visibleRange.startCol >= geometry.frozenColumns) rect.x -= viewport.scrollLeft
+    }
     const visible = intersectRect(rect, clip)
     if (rect.width <= 0 || rect.height <= 0 || !foregroundOnly && (visible.width <= 0 || visible.height <= 0)) return
     if (!foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: cell?.background ?? (geometry.sheet.backgroundImage ? 'transparent' : '#ffffff'), clip })

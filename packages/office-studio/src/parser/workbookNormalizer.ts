@@ -108,6 +108,21 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
     columnCount = Math.max(columnCount, cell.col + 1)
   }
   const dimensions = record(raw.dimensions)
+  if (raw.mergedRanges !== undefined && !Array.isArray(raw.mergedRanges)) {
+    throw new TypeError('合并单元格范围无效。')
+  }
+  const mergedRanges = array(raw.mergedRanges).map(value => {
+    const range = record(value)
+    const startRow = range.firstRow ?? range.startRow, startCol = range.firstCol ?? range.startCol
+    const endRow = range.lastRow ?? range.endRow, endCol = range.lastCol ?? range.endCol
+    if (typeof startRow !== 'number' || typeof startCol !== 'number' || typeof endRow !== 'number' || typeof endCol !== 'number'
+      || ![startRow, startCol, endRow, endCol].every(Number.isSafeInteger)
+      || startRow < 0 || startCol < 0 || endRow < startRow || endCol < startCol
+      || endRow > 1_048_575 || endCol > 16_383) throw new TypeError('合并单元格范围无效。')
+    rowCount = Math.max(rowCount, endRow + 1)
+    columnCount = Math.max(columnCount, endCol + 1)
+    return { startRow, startCol, endRow, endCol }
+  })
   const frozen = record(raw.freezePanes)
   const dataValidations = normalizeWorkbookDataValidations(raw.dataValidations)
   // The workbook guard has counted this exact property representation before
@@ -250,10 +265,7 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
     id: id+'-sheet-'+index, name: text(raw.name, 'Sheet'+(index+1)),
     visible: raw.visible !== false && !['hidden', 'veryhidden'].includes(text(raw.visible).toLowerCase()),
     cells,
-    mergedRanges: array(raw.mergedRanges).map((value) => {
-      const range = record(value)
-      return { startRow: finite(range.firstRow), startCol: finite(range.firstCol), endRow: finite(range.lastRow), endCol: finite(range.lastCol) }
-    }),
+    mergedRanges,
     axisUnit: axis.axisUnit, columnWidths: axis.columnWidths, rowHeights: axis.rowHeights,
     rowHeightSpans: axis.rowHeightSpans, columnWidthSpans: axis.columnWidthSpans,
     rowAutoHeightSpans: axis.rowAutoHeightSpans, rowAutoHeights: axis.rowAutoHeights,

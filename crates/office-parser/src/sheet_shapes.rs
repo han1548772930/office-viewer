@@ -64,11 +64,11 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
     let(saved,watermark)=sources(&mut archive,&parts)?;let image_source=crate::sheet_images::source(&mut archive,&parts.custom_xml)?;let types=content_types(&mut archive)?;let theme=crate::xlsx_color_resources::read_color_resources(&mut archive)?.theme_xml;
     let theme_fingerprint=theme.as_deref().map(xml::parse).transpose()?.map(|node|node.fingerprint());
     let mut warnings=Vec::new();let mut total=0usize;let mut count=0usize;
-    for part in parts.sheets{
+    for part in parts.sheets.into_iter().chain(parts.chart_sheets){
         let Some(sheet_index)=workbook.sheets.iter().position(|s|s.name==part.name)else{continue;};
         if workbook.formula_calendar_source.as_ref().is_some_and(|s|s.helpers.iter().any(|h|h.office_sheet_id==part.office_sheet_id)){continue;}
         let file=archive.by_name(&part.path).map_err(|e|contract::invalid(&e.to_string()))?;if file.size()>512*1024*1024{return Err(contract::limit("worksheet drawing scan exceeds 512 MiB"));}
-        let selected=xml::extract(BufReader::new(file),XmlSelectionLimits::default(),|path,node|Ok(path.len()==2&&path[0].is_main("worksheet")&&node.is_main("drawing")))?;
+        let selected=xml::extract(BufReader::new(file),XmlSelectionLimits::default(),|path,node|Ok(path.len()==2&&(path[0].is_main("worksheet")||path[0].is_main("chartsheet"))&&node.is_main("drawing")))?;
         if selected.fragments.len()>1{return Err(contract::invalid("worksheet has multiple drawing owners"));}
         let Some(owner)=selected.fragments.first()else{continue;};let relations=relations(&mut archive,&part.path)?;let relation=relations.iter().find(|r|r.id==relationship_id(owner).unwrap_or("")).ok_or_else(||contract::invalid("missing worksheet drawing relationship"))?;
         if relation.external||relation.kind!="drawing"{return Err(contract::invalid("worksheet drawing must be an internal typed relationship"));}

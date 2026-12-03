@@ -3,19 +3,19 @@ import { afterAll, afterEach, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 
 // DOC-02 drafts; execution belongs to the unified validation phase.
-let server, OfficeStudio, FDocument, domain, modelUtils, borders, codec, controls, hosts, sections, layout, scene, menus, ribbon, tableSelections, normalizer
+let server, OfficeStudio, FDocument, domain, modelUtils, borders, codec, controls, hosts, sections, layout, scene, menus, ribbon, tableSelections, normalizer, pagination
 const studios = new Set()
 beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/document-horizontal-line', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
+  server = await createServer({ configFile: process.cwd() + '/vite.config.ts', root: process.cwd(), cacheDir: 'node_modules/.vite/document-horizontal-line', optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
   ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-  ;[domain, modelUtils, borders, codec, controls, hosts, sections, layout, scene, menus, ribbon, tableSelections, normalizer] = await Promise.all([
+  ;[domain, modelUtils, borders, codec, controls, hosts, sections, layout, scene, menus, ribbon, tableSelections, normalizer, pagination] = await Promise.all([
     'domain/model', 'features/document/model/document-model', 'features/document/model/document-horizontal-line',
     'api/document-body-codec', 'features/document/services/content-controls', 'features/document/services/document-block-host',
     'features/document/services/section-header-footer', 'features/document/layout/document-layout',
     'features/document/rendering/document-scene', 'components/document/document-structure-ribbon',
-    'components/document/document-ribbon', 'features/document/model/document-table-selection', 'parser/documentNormalizer',
+    'components/document/document-ribbon', 'features/document/model/document-table-selection', 'parser/documentNormalizer', 'features/document/model/document-paragraph-pagination',
   ].map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
 })
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
@@ -218,7 +218,10 @@ test('table and nested-container gaps insert beside the exact owner instead of s
   nested.executeCommand({ id: 'doc.command.insert-horizontal-line-bellow', afterBlockId: owner.id }, range(owner.id))
   const changed = nested.getModel().blocks.find(block => block.id === quote.id)
   assert.equal(changed.children[1].type, 'divider')
-  assert.deepEqual(changed.children[0], source[0]); assert.deepEqual(changed.children[2], neighbor)
+  const originalAuthor = copy(quote), changedAuthor = copy(changed)
+  pagination.clearDocumentQuotePagination(originalAuthor); pagination.clearDocumentQuotePagination(changedAuthor)
+  assert.deepEqual(changedAuthor.children[0], originalAuthor.children[0]); assert.deepEqual(changedAuthor.children[2], originalAuthor.children[1])
+  assert.equal(changed.children[0].style.keepNext, false, 'the inserted structural rule terminates the generated quote text keep-chain')
 })
 
 test('gap insertion respects block-control interiors while an insertion after a complete locked owner stays outside it', () => {
@@ -264,7 +267,7 @@ test('a nonempty public paragraph paints its source bottom rule after the final 
     const measured = layout.layoutDocument(document.getModel(), { measure: text => text.length * 8 })
     const rule = measured.dividers.find(item => item.blockId === 'p'), last = measured.lines.filter(line => line.target.blockId === 'p').at(-1)
     assert.equal(rule.height, 0.5); assert.equal(rule.style, style); assert.equal(rule.color, '#a13579')
-    assert.equal(rule.y, last.y + last.height + 3.25)
+    assert.equal(rule.y, last.y + last.height + 3)
     const commands = scene.sceneFromDocument(document.getModel(), measured,
       { width: 1400, height: 1400, scrollLeft: 0.25, scrollTop: 0.75, zoom: 75 },
       { selection: range('next'), focused: false, caretVisible: false, composing: false, images: new Map() }).commands
@@ -282,11 +285,12 @@ test('nonempty inherited paragraph rules share measured cell and story geometry 
   body.paragraphs[0].styleId = 'border-style'
   const value = publicModel(body, { styles: { 'border-style': { paragraphStyle: { borderBottom: inherited } } } })
   const table = modelUtils.createTable(1, 1), cellParagraph = { ...copy(value.blocks[0]), id: 'cell-source' }
+  cellParagraph.runs = cellParagraph.runs.map((run, index) => ({ ...run, id: 'cell-source-run-' + index }))
   table.rows[0].cells[0].blocks = [cellParagraph]; table.columnWidths = [100]
   value.blocks.push({ ...paragraph('table', ''), type: 'table', runs: [], metadata: { table } })
   const measured = layout.layoutDocument(value, { measure: text => text.length * 8 }), rule = measured.dividers.find(item => item.blockId === 'cell-source')
   const last = measured.lines.filter(line => line.target.cellBlockId === 'cell-source').at(-1)
-  assert.equal(rule.height, 2); assert.equal(rule.page, last.page); assert.equal(rule.y, last.y + last.height + 5)
+  assert.equal(rule.height, 2); assert.equal(rule.page, last.page); assert.equal(rule.y, last.y + last.height + 4)
   assert.ok(rule.width < measured.pages[0].content.width)
   value.blocks[0].metadata.univerBodyParagraphSource.paragraph.paragraphStyle.borderBottom = { width: 0 }
   assert.equal(layout.layoutDocument(value, { measure: text => text.length * 8 }).dividers.filter(item => item.blockId === 'p').length, 0)
@@ -309,13 +313,15 @@ test('native paragraph-border DTO enters the same public snapshot and compound b
     assert.deepEqual(document.getModel().blocks[0].metadata.documentParagraphBorderSource, native)
     assert.deepEqual(document.getBody().paragraphs[0].paragraphStyle.borderTop, native.borders.borderTop)
     const measured = layout.layoutDocument(document.getModel(), { measure: text => text.length * 8 })
-    assert.deepEqual(measured.dividers.filter(divider => divider.blockId === 'p').map(divider => divider.height), widths)
+    assert.deepEqual(measured.dividers.filter(divider => divider.blockId === 'p' && divider.paragraphBorderSide === 'bottom').map(divider => divider.height), widths)
     const reopened = publicModel(document.getBody())
     assert.equal(text(reopened.blocks[0]), 'Native author')
     assert.equal(borders.documentParagraphBottomBorder(reopened.blocks[0]).nativeStyle, style)
-    assert.deepEqual(layout.layoutDocument(reopened, { measure: text => text.length * 8 }).dividers.map(divider => divider.height), widths)
+    assert.deepEqual(layout.layoutDocument(reopened, { measure: text => text.length * 8 }).dividers.filter(divider => divider.paragraphBorderSide === 'bottom').map(divider => divider.height), widths)
     // Current public author data wins over retained native provenance.
     const current = document.getBody(); current.paragraphs[0].paragraphStyle.borderBottom = { width: 0 }
-    assert.equal(layout.layoutDocument(publicModel(current), { measure: text => text.length * 8 }).dividers.length, 0)
+    const suppressed = layout.layoutDocument(publicModel(current), { measure: text => text.length * 8 }).dividers
+    assert.equal(suppressed.filter(divider => divider.paragraphBorderSide === 'bottom').length, 0)
+    assert.ok(suppressed.some(divider => divider.paragraphBorderSide === 'top'))
   }
 })

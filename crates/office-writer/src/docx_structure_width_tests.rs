@@ -88,16 +88,23 @@ fn footnote_section_columns_endnote_destination_and_shared_special_story_widths_
 }
 
 #[test]
-fn endnote_structures_use_the_narrowest_actual_column_at_the_destination_section(){
+fn endnote_structures_use_full_destination_width_while_body_keeps_unequal_columns(){
     let mut first=paragraph("reference");first["runs"]=json!([{"text":"i","metadata":{"note":{"type":"endnote","noteId":"note"}}}]);
     let mut input=model(vec![first,json!({"id":"next","type":"sectionBreak","sectionBreak":{"type":"nextPage","setup":{
         "width":600,"columnProperties":[{"width":120,"paddingEnd":20},{"width":350,"paddingEnd":0}]}},"runs":[]}),paragraph("tail")]);
     input["endnotes"]=json!({"note":{"id":"note","content":{"blocks":[quote("endnote-quote")]}}});
+    input["blocks"].as_array_mut().unwrap().push(quote("destination-body-quote"));
     let original=input.clone();
-    let projected=prepare(input).unwrap();close(width(&projected["endnotes"]["note"]["content"]["blocks"][0]),120.0);
+    let projected=prepare(input).unwrap();close(width(&projected["endnotes"]["note"]["content"]["blocks"][0]),500.0);
+    close(width(projected["blocks"].as_array().unwrap().last().unwrap()),120.0);
     let (bytes,warnings)=crate::export_docx_bytes(&original.to_string()).unwrap();assert!(warnings.is_empty(),"{warnings:?}");
-    assert!(part(&bytes,"word/endnotes.xml").contains("<w:gridCol w:w=\"1800\"/>"));
-    assert!(part(&bytes,"word/document.xml").contains("<w:col w:w=\"1800\""));
+    assert!(part(&bytes,"word/endnotes.xml").contains("<w:gridCol w:w=\"7500\"/>"));
+    assert!(part(&bytes,"word/document.xml").contains("<w:gridCol w:w=\"1800\"/>"));
+    let document=super::super::source_xml::parse_xml(&part(&bytes,"word/document.xml"),true).unwrap();
+    fn has_narrow_column(element:&super::super::source_xml::Element)->bool{
+        element.is_word("col")&&element.attribute("w")==Some("1800")||element.children().any(has_narrow_column)
+    }
+    assert!(has_narrow_column(&document),"the body keeps its actual narrow column regardless of XML attribute order");
 }
 
 #[test]

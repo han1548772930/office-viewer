@@ -75,7 +75,7 @@ test('Canvas selection, fill preview and headers consume host theme without chan
     fillPreviewRange: { startRow: 0, endRow: 2, startColumn: 0, endColumn: 0 },
     interactionTheme: { primary, selectionFill: fill, headerBackground: '#f7edde', headerActiveBackground: '#f4ecff', headerText: '#654321', frozen: '#996633' },
   })
-  expect(scene.commands.some(command => command.kind === 'line' && command.color === primary)).toBe(true)
+  expect(scene.commands.some(command => command.kind === 'rect' && command.stroke === primary && command.strokeWidth === 1)).toBe(true)
   expect(scene.commands.some(command => command.kind === 'rect' && command.fill === fill)).toBe(true)
   expect(scene.commands.some(command => command.kind === 'rect' && command.fill === '#f7edde')).toBe(true)
   expect(scene.commands.some(command => command.kind === 'text' && command.text === 'author' && command.color === '#8b4513')).toBe(true)

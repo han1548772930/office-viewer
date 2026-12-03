@@ -59,7 +59,7 @@ fn read_sidecar(bytes: &[u8]) -> Result<PivotSidecar, String> {
     let mut sidecar = PivotSidecar::default();
     let mut table_names = HashMap::<String, String>::new();
     let mut pending_chart_links = Vec::<(String, usize, String)>::new();
-    for sheet in parts.sheets {
+    for sheet in parts.sheets.into_iter().chain(parts.chart_sheets) {
         let sheet_name = sheet.name;
         let sheet_path = sheet.path.as_str();
         let Some(sheet_xml) = parse_part(&mut archive, sheet_path)? else { continue; };

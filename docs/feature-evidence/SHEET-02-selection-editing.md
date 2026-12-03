@@ -1,5 +1,21 @@
 # Sheets 选区、编辑、填充与单元格移位
 
+<a id="imported-merge-selection-2026-12-03"></a>
+
+## 2026-12-03 导入合并单元格的完整选区
+
+用户反馈导入含合并单元格的 Excel 后，点击合并格只高亮其中一部分。静态调用链确认三处问题：工作台单击仍建立 1×1 选区；稀疏文件的旧维度未包含合并尾端；公开快照未保留标准 `mergeData`。Parser 的 `firstRow/lastRow/firstCol/lastCol` 已进入领域 `mergedRanges` 和视图 `merges`，本批沿既有模型修复完整选区、可见尺寸和保存重开，不制造内容历史。
+
+- 固定源依据：`packages/sheets-ui/src/services/selection/selection-render.service.ts`、其 `__tests__/base-selection-render.service.spec.ts` 的合并范围夹具，以及 `packages/engine-render/src/components/sheets/sheet.render-skeleton.ts` 的主格 `mergeInfo`。保留行/列整选语义，不将一个合并格的内部格当成独立绘图目标。
+- [SpreadsheetGeometry](../../packages/office-studio/src/rendering/spreadsheet/layout.ts) 新增 `expandMergedRange`，扩到完整相交合并范围，重复扩展至稳定；每个几何 owner 只保留有界查询缓存，返回独立对象，模型或合并范围重建后旧缓存退出。
+- [工作台](../../packages/office-studio/src/components/ExcelWorkbench.vue) 的普通选择、Shift/拖选和 Ctrl 加减使用相同完整范围；Ctrl 删除整个合并格后保留合法 primary。[场景](../../packages/office-studio/src/rendering/spreadsheet/scene.ts) 同时覆盖显式单格范围、名称/API 范围及缺省 activeCell 的绘制，避免旧会话继续画小外框。[选框与填充命中](../../packages/office-studio/src/rendering/spreadsheet/selection.ts) 使用同一合并后边界；编辑态由合并格编辑器接管，隐藏普通选框和填充柄。
+- Parser normalizer 将合并尾端计入稀疏轴尺寸；[视图适配](../../packages/office-studio/src/services/excelViewAdapter.ts) 同样扩展旧快照的显示范围，不枚举被合并覆盖的单元格。[共享归一化](../../packages/office-studio/src/domain/sheet-merges.ts) 校验整数、方向和 Excel 上限；公共输入兼容 canonical 列名与 `startColumn/endColumn`，公开保存输出 `mergeData`，显式空数组可清除合并。
+- 跨冻结 pane 的合并格底色、文字和高亮按接收 pane 的滚动坐标绘制后裁剪；隐藏轴、滚动与缩放沿原几何和 `pixelSnap` 共用 Canvas2D/WebGPU 绘图数据。这里没有真实性能优化或运行验收结论。
+
+新增 [7 条渲染/导入契约草稿](../../packages/office-studio/tests/rendering/spreadsheet-merged-selection.contract.test.js)、[3 条持久化契约草稿](../../packages/office-studio/tests/sheet-merge-persistence.contract.test.js)、[4 条选择浏览器草稿](../../packages/office-studio/tests/sheet-selection-input.browser.test.js)，并在[轴维度合同](../../packages/office-studio/tests/sheet-axis-dimensions.contract.test.js)补 1 条稀疏合并 extent 草稿。覆盖 DTO→领域→视图、超默认维度、内部/公开重开及显式清除、主格/内部格、全边框与填充柄、相交范围闭包、冻结/隐藏/分数缩放以及编辑态。草稿、真实 XLSX 导入、双后端和 Office 重开均留待统一验证，SHEET-02 保持未验收。
+
+本批之后已恢复统一验证：[渲染/持久化等定向合同](../../test-results/final-batch-2026-12-03/root-contract-second.json)中的上述 10 项全部通过；选择浏览器首轮 28 / 29，四项合并场景均通过，旧主题夹具按实际 Studio 主题 owner 修复后[主题及四合并格定向](../../test-results/final-batch-2026-12-03/sheet-selection-theme-merge-final.json) 5 / 5、exit 0。另由真实 XLSX Writer/Parser 工作台导出再导入，执行完整合并范围点击和编辑框；[实际 Excel 16.0](../../test-results/final-batch-2026-12-03/chart-sheet-excel.json)确认 `D5:F7` 与主格文字后另存，[生产 Parser 重开](../../test-results/final-batch-2026-12-03/chart-sheet-excel-reimport-final.json) 1 / 1 通过。重复运行不累加场景数；完整双后端、真实 IME、任意 Office 样本和大样本仍未验收。
+
 合并日期：2026-12-01。按功能归并原批次证据；各节日期、来源、实现差异、测试结果及未验收项保留。历史阶段描述仅代表该节记录时点，当前状态以代码和最新专项记录为准。后续同功能进展追加到本专题，不再按日期另建文件。
 
 [返回功能证据索引](README.md) · [完整功能清单](../UNIVER_FEATURE_PARITY.md)

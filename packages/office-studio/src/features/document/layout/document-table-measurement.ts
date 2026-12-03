@@ -116,7 +116,10 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     }
     result.cells.push(...content.cells.map(item => translatedClipped(item, dx, dy, clip)))
     result.images.push(...content.images.map(item => translatedClipped(item, dx, dy, clip)))
-    result.dividers.push(...content.dividers.map(item => translatedClipped(item, dx, dy, clip)))
+    // Paragraph rules extend through the author's padding into cell margins;
+    // text still clips to the content box, while rules stop at the cell box.
+    const borderClip = { x: content.x, y, width: content.width, height }
+    result.dividers.push(...content.dividers.map(item => translatedClipped(item, dx, dy, item.paragraphBorderSide ? borderClip : clip)))
     result.containers.push(...content.containers.map(item => translatedClipped(item, dx, dy, clip)))
     result.tables.push(...content.tables.map(item => ({ ...translatedClipped(item, dx, dy, clip), rows: item.rows.map(row => ({ ...row, y: row.y + dy })) })))
     for (const interval of content.indivisible) {
@@ -154,7 +157,10 @@ export function insertDocumentTablePageGap(measurement: DocumentTableMeasurement
   measurement.images = measurement.images.map(image => ({ ...image, ...(image.y >= at - EPSILON ? { y: image.y + height } : {}),
     ...(image.clip ? { clip: shiftedRect(image.clip) } : {}) }))
   measurement.cells = measurement.cells.map(shiftedClip)
-  measurement.dividers = measurement.dividers.map(shiftedClip)
+  measurement.dividers = measurement.dividers.map(divider => ({
+    ...(divider.vertical ? shiftedRect(divider) : divider.y >= at - EPSILON ? translateTableRect(divider, 0, height) : divider),
+    ...(divider.clip ? { clip: shiftedRect(divider.clip) } : {}),
+  }))
   measurement.tables = measurement.tables.map(table => ({ ...shiftedClip(table), rows: table.rows.map(row => shiftedRect({ ...row, x: 0, width: 0 })) }))
   measurement.indivisible = measurement.indivisible.map(interval => interval.start >= at - EPSILON
     ? { ...interval, start: interval.start + height, end: interval.end + height }

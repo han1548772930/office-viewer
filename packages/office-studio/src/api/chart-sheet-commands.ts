@@ -3,10 +3,11 @@ import type { OfficeStudio } from './office-studio.ts'
 import { randomId } from './model-utils.ts'
 import { createChartDefinition, type ChartConfig } from '../features/charts/chart-engine.ts'
 import { CHART_SHEET_COMMANDS, planChartSheetMove, type ChartMoveTarget } from '../features/charts/chart-sheet-plan.ts'
-import { readChartSheet } from '../features/charts/chart-sheet-model.ts'
+import { primaryChartForSheet, readChartSheet } from '../features/charts/chart-sheet-model.ts'
 import { toExcelWorkbookView } from '../services/excelViewAdapter.ts'
 import { reconcileSheetDrawingState } from '../features/sheet-drawings/sheet-drawing-host.ts'
 import { assertChartObjectAction, chartObjectUIHost, resolveChartObjectTarget, type ChartObjectCommandInput } from '../features/charts/chart-object-commands.ts'
+import { WORKSHEET_LIFECYCLE_COMMANDS } from '../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
 
 export const INSERT_CHART_SHEET_COMMAND = 'sheet.command.insert-chart-sheet'
 export const OPEN_MOVE_CHART_DIALOG_OPERATION = 'sheet.operation.open-move-chart-dialog'
@@ -31,6 +32,12 @@ export function registerChartSheetCommands(api: OfficeStudio): Disposable {
     api.assertCanEditWorksheet(unitId, sheetId)
     if (target.type === 2) api.assertCanEditWorksheet(unitId, target.subUnitId)
     const revision = api.getWorkbookRevision(unitId), history = api.editor.history.captureSavepoint(unitId)
+    if (target.type === 2 && target.subUnitId === sheetId || target.type === 1 && target.name === workbook.sheets.find(sheet => sheet.id === sheetId)?.name
+      && primaryChartForSheet(workbook, sheetId)?.id === chart.id) return true
+    if (target.type === 1 && primaryChartForSheet(workbook, sheetId)?.id === chart.id) {
+      return api.executeCommandSync(WORKSHEET_LIFECYCLE_COMMANDS.rename,
+        { unitId, sheetId, name: target.name, expectedRevision: revision, expectedHistoryGeneration: history.generation })
+    }
     const plan = planChartSheetMove(workbook, chart.id, sheetId, target, api.currentUserId)
     return api.commitWorkbook(unitId, target.type === 1 ? '创建图表工作表' : '移动图表', candidate => Object.assign(candidate, plan.workbook), {
       recalculate: false, expectedRevision: revision, expectedHistoryGeneration: history.generation,

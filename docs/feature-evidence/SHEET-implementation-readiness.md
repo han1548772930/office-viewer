@@ -14,7 +14,7 @@
 | SHEET-04 | [格式](SHEET-04-formatting.md)、[范围主题](SHEET-04-range-theme.md)、[字体](SHEET-04-05-fonts-rich-text.md) | 字体上下标与大范围格式刷已有增量；完整复杂脚本/shaping 为共享文本事项，本续批新增路径待验收 | 主任务共享样式/文本；Sheets 增量证据 |
 | SHEET-05 | [富文本输入](SHEET-04-05-fonts-rich-text.md)：运行轨迹、原生事件与同一单格历史 | 当前输入覆盖层及上下标须验证 Canvas/IME/保存；未把可输入或有运行字段当作复杂脚本已完成 | 主任务共享文本/输入桥 |
 | SHEET-06 | [数字格式与地区货币](SHEET-06-regional-currency.md) | 本续批未新增核实开发缺口；日期系统、原始值/显示值及独立 Office 格式样本待验收 | 主任务值语义 / IO |
-| SHEET-07 | [视图与冻结](SHEET-07-20-view-entry-review.md) | 六项冻结、网格线及原生 XLSX 已接；[公开缩放、底栏和每表恢复](SHEET-07-20-view-entry-review.md#sheet-view-session-2026-12-03)已接；chart sheet 自适应未齐，双后端及 Excel 未验收 | 主任务渲染 / 视图 |
+| SHEET-07 | [视图与冻结](SHEET-07-20-view-entry-review.md) | 六项冻结、网格线及原生 XLSX 已接；公开缩放和逐表恢复已有实现；[图表页居中、自动适应和手动缩放](SHEET-22-chart-editing.md#chart-sheet-page-2026-12-03)已落盘，原生 chart-sheet part 和双后端/Excel 仍未验收 | 主任务渲染 / 视图 |
 | SHEET-08 | [剪贴板](SHEET-08-clipboard-ui-2026-11-22.md)、[跨簿依赖复制](SHEET-08-18-29-hidden-totals-copy-2026-11-29.md) | 原生图表已保留 canonical helper、公式/名称/依赖与 spill owner 重映射；[Chart 页对象剪贴板隔离](SHEET-07-20-view-entry-review.md#chart-sheet-clipboard-2026-12-03)已接，文本/HTML不写隐藏格，真实图表/图片复用对象命令；源ACL、原生剪贴板和重开待统一验收 | 主任务资源依赖；Sheets 图表/输入 |
 | SHEET-09 | [计算选项](SHEET-09-calculation-controls.md)、[公式目录](SHEET-09-formulas-entry-review.md) | 动态及递归来源已接唯一公式引擎的只读 expression session；[跨表与函数参数拾取](SHEET-07-20-view-entry-review.md#sheet-reference-session-2026-12-03)已接作者会话/peer轮廓/权限/单历史，运行及文件重开待验收 | 主任务唯一公式引擎；Sheets 引用追踪 |
 | SHEET-10 | [公式统一验证专题](SHEET-02-04-08-09-10-25-unified-validation-2026-12-01.md) | 目录存在不等于全语义覆盖；本续批未重盘公开函数，数组/spill/volatile/迭代与大样本按既有目录验证 | 主任务公式 / Worker |

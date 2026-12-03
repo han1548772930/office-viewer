@@ -36,12 +36,37 @@ fn color(value: Option<&Value>) -> Result<String, ExportError> {
     {
         return Ok("auto".into());
     }
+    if value.as_str().is_none()
+        && value
+            .get("rgb")
+            .and_then(Value::as_str)
+            .filter(|color| !color.is_empty())
+            .is_none()
+    {
+        if let Some(index) = value.get("th").and_then(Value::as_u64) {
+            // Fixed Univer getColorStyle resolves public theme indices against Office.
+            let palette = [
+                "000000", "FFFFFF", "44546A", "E7E6E6", "4472C4", "ED7D31", "A5A5A5", "70AD47",
+                "5B9BD5", "70AD47", "0563C1", "954F72",
+            ];
+            return palette
+                .get(usize::try_from(index).unwrap_or(usize::MAX))
+                .map(|color| (*color).to_owned())
+                .ok_or_else(|| {
+                    ExportError::invalid("DOCX_PARAGRAPH_BORDER_INVALID: unknown theme color")
+                });
+        }
+    }
     let value = value
         .as_str()
         .or_else(|| value.get("rgb").and_then(Value::as_str))
         .ok_or_else(|| ExportError::invalid("DOCX_PARAGRAPH_BORDER_INVALID: invalid color"))?;
-    if value == "auto" {
-        return Ok(value.into());
+    if value
+        .trim()
+        .trim_start_matches('#')
+        .eq_ignore_ascii_case("auto")
+    {
+        return Ok("auto".into());
     }
     if let Some(value) = value
         .strip_prefix('#')
@@ -120,7 +145,12 @@ fn edge(
     result.set_word_attribute("space", (padding * 0.75).round().to_string());
     let next_color = color(border.get("color"))?;
     let baseline_color = baseline.and_then(|value| value.get("color"));
-    if color(baseline_color).ok().as_deref() != Some(next_color.as_str()) {
+    if color(baseline_color).ok().as_deref() != Some(next_color.as_str())
+        || border
+            .get("color")
+            .is_some_and(|value| value.get("th").is_some())
+            && border.get("color") != baseline_color
+    {
         result.attributes.retain(|attribute| {
             !(attribute.namespace == WORD_NAMESPACE
                 && matches!(
@@ -186,10 +216,32 @@ pub(super) fn properties(xml: &str, block: &Value) -> Result<String, ExportError
             "DOCX paragraph properties root is invalid",
         ));
     }
+    if properties
+        .children()
+        .filter(|child| child.is_word("pBdr"))
+        .count()
+        > 1
+    {
+        return Err(ExportError::invalid(
+            "DOCX_PARAGRAPH_BORDER_DUPLICATE: multiple native border containers",
+        ));
+    }
     let mut borders = properties
         .child("pBdr")
         .cloned()
         .unwrap_or_else(|| Element::word("pBdr"));
+    for (_, name) in EDGES {
+        if borders
+            .children()
+            .filter(|child| child.is_word(name))
+            .count()
+            > 1
+        {
+            return Err(ExportError::invalid(
+                "DOCX_PARAGRAPH_BORDER_DUPLICATE: repeated native border edge",
+            ));
+        }
+    }
     for (name, current, baseline) in updates {
         let mut changed = edge(current, borders.child(name), baseline)?;
         changed.name = format!("w:{name}");

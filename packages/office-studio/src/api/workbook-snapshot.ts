@@ -17,6 +17,8 @@ export function workbookToPublicSnapshot(workbook: WorkbookModel): UniverWorkboo
     { name: SHEET_OUTLINE_PLUGIN, data: JSON.stringify(serializeWorkbookOutlineResource(workbook)) }]
   for (const sheet of workbook.sheets) {
     const output = snapshot.sheets[sheet.id]!, chartSheet = readChartSheet(sheet)
+    output.mergeData = sheet.mergedRanges.map(range => ({ startRow: range.startRow, endRow: range.endRow,
+      startColumn: range.startCol, endColumn: range.endCol }))
     const fitting = !!chartSheet && (sheet.zoomToFit ?? chartSheet.zoomToFit) !== false
     output.zoomRatio = fitting && typeof sheet.zoom === 'number' && Number.isFinite(sheet.zoom) && sheet.zoom > 0
       ? sheet.zoom : normalizeSheetZoomRatio(sheet.zoom)

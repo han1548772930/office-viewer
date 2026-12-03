@@ -5,6 +5,30 @@
 范围继续为 COMMON 12、Sheets 30、Docs 23 共 65 组，包含全部 Pro。
 本记录续接已有实现、入口清点、修改和测试草稿；局部通过不提升整组验收状态。
 
+<a id="final-batch-2026-12-03"></a>
+
+## 22:19 续接批次：图表工作表、合并格与 Docs 边框
+
+本批 Sheets / Docs 两个子任务交接后恢复统一运行验证。四份 WASM 已生成并以 [确认轮](../../test-results/final-batch-2026-12-03/wasm-confirmed.log) exit 0 核对；随后 Writer 修复 chartsheet 扫描和背景片段的命名空间，再以 [第三轮构建](../../test-results/final-batch-2026-12-03/writer-wasm-third.log) exit 0 刷新。首轮 PowerShell 将 pnpm 的 stderr 文字记作 NativeCommandError，原始日志保留，不把该退出码写作通过；确认轮显式传递进程退出码。
+
+实现阶段最新只读检查：109 个变更文件中的 75 段脚本、8 个模板及 1878 处相对引用无语法/路径失败；11 份修改 Markdown 的 1465 个本地链接均存在；`git diff --check 28d1ef9` 通过。这些数字为运行前快照，不能作为类型、功能或性能验收。
+
+新场景覆盖合并格完整选择/跨冻结窗格/稀疏尺寸/公开重开，图表页创建/移动/复制/自适应及原生 chartsheet 读写，以及 Docs 四边/between/相邻分组/跨页布局。完整 65 组保持未验收，原生密码解锁、细粒度保护、未映射扩展交互及既有 Office/真实性能差项继续保留；不以切换验证阶段缩减范围。此节之后的旧报告只属于其原代码版本。
+
+| 当前验证 | 实际结果与证据 | 限制 |
+| --- | --- | --- |
+| 类型 / 前端两包构建 | [类型第三轮](../../test-results/final-batch-2026-12-03/types-third.log)、[构建](../../test-results/final-batch-2026-12-03/build-first.log) 均 exit 0 | Docs 随后补公开 API 参数拒绝，最终需刷新；构建仍有大 chunk 和无效动态 import 提示，不作为性能通过 |
+| Rust Parser | [最终库与入口](../../test-results/final-batch-2026-12-03/parser-final.log)：670 库测试、1 原生入口、1 doctest，exit 0 | 0 用例的 Worker target 不计通过；其中包含 native chartsheet 8 项，不重复累加 |
+| Rust Writer / 共享 IO | [Writer](../../test-results/final-batch-2026-12-03/writer-final-fixed.log) 401 / 401；[IO Common](../../test-results/final-batch-2026-12-03/common-first.log) 252 / 252，exit 0 | 旧夹具的重复 theme、XML 属性顺序、尾注全宽和已改名 API 已修；未放宽生产来源和资源校验 |
+| TS/JS 首轮全量 | [首轮 JSON](../../test-results/final-batch-2026-12-03/unit-first.json)：603 文件，9711 通过、26 失败、18 未执行，另 3 个 hook 错误 | 失败按来源修复并定向复核；单独的重跑不累加为新场景，尚无修复后一次全量通过结论 |
+| 主任务定向合同 | [12 文件定向](../../test-results/final-batch-2026-12-03/root-contract-second.json) 90 项通过；其中 3 文件的 18 项因 hook 超时未执行，之后[独立复跑](../../test-results/final-batch-2026-12-03/three-hooks-final.json) 18 / 18、exit 0 | 三夹具改用工作区 Vite 配置并停用无必要 watcher，未提高超时来掩盖初始化问题 |
+| 图表页与合并格浏览器 | [图表页第四轮](../../test-results/final-batch-2026-12-03/chart-sheet-fourth.json) 7 / 7；[选择首轮](../../test-results/final-batch-2026-12-03/merge-selection-browser.json) 28 / 29，旧主题夹具修复后[主题和四合并场景](../../test-results/final-batch-2026-12-03/sheet-selection-theme-merge-final.json) 5 / 5 | 后一轮含重复的四合并场景，不相加成 33；Canvas 内容与图表 DOM 层原 1px 偏移已由 Splitter panel 的同源零 padding 修复 |
+| Sheets 引用和受影响合同 | [新增引用浏览器](../../test-results/final-batch-2026-12-03/sheets-formula-reference-browser-final.log) 3 / 3、[原专项引用](../../test-results/final-batch-2026-12-03/sheet-view-reference-playwright-final.log) 4 / 4；[六文件合同](../../test-results/final-batch-2026-12-03/sheets-six-contracts-fixed.log) 128 / 128 | 修复函数参数窗口退场层吞手势、picker 双击误开编辑和异步夹具；表转换取消/重绑 20 项在原生产及原拒绝断言下通过，不能把初轮并行失败记作已证实的生产缺陷 |
+| Docs 合同和浏览器 | 9 文件按首次及修复后去重 131 项；其中[最终三合同](../../test-results/final-batch-2026-12-03/docs-contract-last.log) 41 / 41；[边框/gap/公开 API](../../test-results/final-batch-2026-12-03/docs-border-browser-final.log) 5 / 5、[内容控件](../../test-results/final-batch-2026-12-03/docs-control-browser-final.log) 6 / 6 | 五边公开 `setStyle` 和 `doc.command.update-paragraph-style` 复用候选、权限及单历史；41 属于 131，不重复累加；浏览器过滤未选项不算实际运行 |
+| 实际 Excel 独立重开 | [Excel 16.0 / build 20625](../../test-results/final-batch-2026-12-03/chart-sheet-excel.json) 打开真实浏览器输出，核对 1 chartsheet + 1 Grid、图题、原生系列公式和 7/3 值、D5:F7 合并与主格文字，SaveAs 后[生产 Parser 浏览器重开](../../test-results/final-batch-2026-12-03/chart-sheet-excel-reimport-final.json) 1 / 1，exit 0 | 仅此无敏感合成样本，不代替全部图型、保护或 Word 矩阵 |
+
+并行最终全量重跑遇到宿主 virtual commit 不足，Node/Vite 出现 native allocation failure；[原日志](../../test-results/final-batch-2026-12-03/unit-final.log) 保留，该次无完整 JSON，不计为运行通过。之后降低并发、按批顺序复核，不结束或修改用户应用。真实性能、Windows IME、双后端完整矩阵及全部功能组合继续未验收。
+
 ## 实现收口
 
 - 迷你图采用现有 Studio 模型与唯一公式引擎解析动态、命名、日期、3D 和显式加载的外部来源，Rust/Worker 分块采样。Canvas、截图、打印消费同一派生结果；当前帧按共享真实读取足迹核权，源、用户、历史与权限变化使旧结果失效。独立工作簿的投影缓存同时绑定视图与内容版本。

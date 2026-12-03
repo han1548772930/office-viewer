@@ -15,6 +15,9 @@ mod sheet_font_script_roundtrip_tests;
 #[path = "sparkline_parts.rs"]
 mod xlsx_color_resources;
 mod xlsx_parts;
+mod chart_sheet_sidecar;
+#[cfg(test)]
+mod chart_sheet_roundtrip_tests;
 mod formula_calendar_sidecar;
 mod sheet_watermark_sidecar;
 mod sheet_print_sidecar;

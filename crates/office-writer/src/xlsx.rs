@@ -45,6 +45,8 @@ mod conditional_formula;
 mod conditional_source;
 #[path = "xlsx_chart.rs"]
 mod chart;
+#[path = "xlsx_chart_sheets.rs"]
+mod chart_sheets;
 #[path = "xlsx_watermark.rs"]
 mod watermark;
 #[path = "xlsx_print.rs"]
@@ -200,6 +202,8 @@ struct SheetInput {
     column_count: Option<u32>,
     #[serde(default)]
     zoom: Option<f64>,
+    #[serde(default)]
+    zoom_to_fit: Option<bool>,
     #[serde(default)]
     metadata: Option<Value>,
 }
@@ -2019,6 +2023,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     }
     chart::validate_pivot_bindings(&workbook, &mut warnings)?;
     chart::prepare_native_bindings(&mut workbook, &mut warnings)?;
+    chart_sheets::validate(&workbook)?;
+    chart_sheets::prepare_drawing_order(&mut workbook);
     table::prepare_identities(&mut workbook.tables, &[])?;
     let formula_calendar_source = formula_calendar::prepare(&mut workbook, &mut warnings)?;
     calculated_columns::prepare(&mut workbook, &mut warnings)?;
@@ -2062,6 +2068,15 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             .entry(chart.sheet_id.clone())
             .or_default()
             .push((sheet_index, chart_index));
+    }
+    // The native primary graphic is first in the host drawing, independently of
+    // the workbook chart array order and of author IDs that change on import.
+    for sheet in &workbook.sheets {
+        if let Some(primary) = chart_sheets::primary_chart_id(sheet) {
+            if let Some(indices) = chart_index_by_sheet.get_mut(&sheet.id) {
+                indices.sort_by_key(|(_, chart_index)| charts[*chart_index].id != primary);
+            }
+        }
     }
     let pivot_tables = workbook.pivot_tables.as_deref().unwrap_or(&[]);
     let sheet_names = safe_sheet_names(workbook.sheets.iter().map(|sheet| sheet.name.as_str()));
@@ -2125,8 +2140,11 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             !sheet.validation_source && watermark.applies_to(sheet)
         });
         let drawing_rel_id = (!sheet_charts.is_empty() || !sheet.images.is_empty() || sheet_watermark.is_some() || shapes::has_drawings(sheet)).then_some("rIdDrawing");
-        let (mut content, hyperlinks) =
-            worksheet_xml(sheet, &workbook, index, &sheet_ids, &sheet_names, &mut registry, &mut warnings, drawing_rel_id)?;
+        let (mut content, hyperlinks) = if chart_sheets::is_chart_sheet(sheet) {
+            (chart_sheets::chartsheet_xml(sheet, &workbook, index, drawing_rel_id, package)?, Vec::new())
+        } else {
+            worksheet_xml(sheet, &workbook, index, &sheet_ids, &sheet_names, &mut registry, &mut warnings, drawing_rel_id)?
+        };
         let sheet_pivots = pivot_exports.iter().enumerate().filter(|(_, item)| item.3 == index).collect::<Vec<_>>();
         if !sheet_pivots.is_empty() {
             let mut pivot_parts = format!("<pivotTableParts count=\"{}\">", sheet_pivots.len());
@@ -2145,7 +2163,13 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             let insertion = content.find("<extLst").unwrap_or_else(|| content.find("</worksheet>").unwrap_or(content.len()));
             content.insert_str(insertion, &table_parts);
         }
-        let (source_bytes, source_elements) = conditional_source::output_source_usage(&content)?;
+        let (source_bytes, source_elements) = if chart_sheets::is_chart_sheet(sheet) {
+            // Chart hosts reject grid conditional formats before writing. Their
+            // root is outside the worksheet-only conditional source scanner.
+            (0, 0)
+        } else {
+            conditional_source::output_source_usage(&content)?
+        };
         conditional_source_bytes = conditional_source_bytes.checked_add(source_bytes)
             .ok_or_else(|| ExportError::invalid("CF_SOURCE_TOTAL_LIMIT: conditional-format workbook output byte counter overflow"))?;
         conditional_source_elements = conditional_source_elements.checked_add(source_elements)
@@ -2154,16 +2178,22 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             || conditional_source_elements > office_io_common::conditional_format_source::SOURCE_RESOURCE_ELEMENT_LIMIT {
             return Err(ExportError::invalid("CF_SOURCE_TOTAL_LIMIT: conditional-format worksheet output resources exceed the workbook budget"));
         }
-        let path = format!("xl/worksheets/sheet{}.xml", index + 1);
+        let path = chart_sheets::part_path(sheet, index);
         if let Some(background)=images::background(sheet,index,package,&path,&mut image_source)? {
-            let insertion=content.find("<legacyDrawingHF").or_else(||content.find("<tableParts")).or_else(||content.find("<extLst")).unwrap_or_else(||content.find("</worksheet>").unwrap_or(content.len()));
-            content.insert_str(insertion,&background);
+            if chart_sheets::is_chart_sheet(sheet) {
+                content = chart_sheets::insert_background(content, &background)?;
+            } else {
+                let insertion = content.find("<legacyDrawingHF").or_else(|| content.find("<tableParts"))
+                    .or_else(|| content.find("<extLst"))
+                    .unwrap_or_else(|| content.find("</worksheet>").unwrap_or(content.len()));
+                content.insert_str(insertion, &background);
+            }
         }
         package.add_relationship(
             Some("xl/workbook.xml"),
             &format!("rIdSheet{}", index + 1),
-            REL_WORKSHEET,
-            &format!("worksheets/sheet{}.xml", index + 1),
+            chart_sheets::relationship_kind(sheet),
+            &chart_sheets::relationship_target(sheet, index),
             false,
         )?;
         for (_, table_index, _, table_path) in &sheet_tables {
@@ -2232,8 +2262,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 .ok_or_else(|| ExportError::invalid("Native OLE worksheet has no closing element"))?;
             content.insert_str(insertion, &objects.objects);
         }
-        package.add_xml(&path,
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml", content)?;
+        package.add_xml(&path, chart_sheets::content_type(sheet), content)?;
         for (link_index, link) in hyperlinks.iter().enumerate() {
             if !link.target.starts_with('#') {
                 package.add_relationship(

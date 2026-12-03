@@ -191,9 +191,14 @@ const nativeInput = createSheetCellNativeInputBridge({ host: 'cell', sessionId: 
     && !officeEmbedHasInnerBoundary(root.value, element) && element.closest('.canvas-cell-input')),
   emit: event => emit('input-event', event) })
 const viewport = ref<GridViewport>({ width: 1, height: 1, scrollLeft: 0, scrollTop: 0, zoom: props.zoom / 100 })
-const chartPage = computed(() => props.primaryChart && props.sheet.chartSheet
-  && props.primaryChart.id === props.sheet.chartSheet.primaryChartId && props.primaryChart.sheetId === props.sheet.id
-  ? chartSheetPageLayout(props.primaryChart, viewport.value.width, viewport.value.height, props.zoom / 100) : undefined)
+const chartPage = computed<ReturnType<typeof chartSheetPageLayout> | undefined>(previous => {
+  const chart = props.primaryChart
+  if (!chart || !props.sheet.chartSheet || chart.id !== props.sheet.chartSheet.primaryChartId || chart.sheetId !== props.sheet.id) return undefined
+  const next = chartSheetPageLayout(chart, viewport.value.width, viewport.value.height, props.zoom / 100)
+  return previous && next.originX === previous.originX && next.originY === previous.originY
+    && next.paddingX === previous.paddingX && next.paddingY === previous.paddingY && next.width === previous.width && next.height === previous.height
+    ? previous : next
+})
 const geometry = computed(() => new SpreadsheetGeometry(props.sheet, chartPage.value))
 const sparklineWorkbookContext = computed<SparklineWorkbookContext>(() => props.sparklineWorkbookContext ?? {
   sheets: props.sparklineSheets ?? [props.sheet], metadata: props.sparklineMetadata,
@@ -1964,7 +1969,8 @@ function onDoubleClick(event: MouseEvent) {
     }
   }
   if ((event.target as HTMLElement).closest('input, textarea')) return
-  if (props.formatPainter || event.timeStamp < painterDoubleClickUntil || props.editingKey && event.timeStamp - lastReferencePickAt < 600) { event.preventDefault(); return }
+  if (props.formulaReferencePick || props.formatPainter || event.timeStamp < painterDoubleClickUntil
+    || event.timeStamp - lastReferencePickAt < 600) { event.preventDefault(); return }
   const p = point(event)
   const possibleEmbed = drawingCanvas.pick(p)?.leaf
   if (possibleEmbed?.kind === 'shape' && readOfficeEmbeddedSheetDrawing(props.sheet.shapes?.find(shape => shape.id === possibleEmbed.id)?.metadata)) {

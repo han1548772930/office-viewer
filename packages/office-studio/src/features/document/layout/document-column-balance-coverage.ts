@@ -79,7 +79,8 @@ export function sameColumnBalanceCoverage(before: Fragment, after: Fragment): bo
       image.anchor && [targetKey(image.anchor.target), image.anchor.startOffset, image.anchor.endOffset], image.objectImage, image.angle, image.flipX, image.flipY, image.crop, image.wrappingStyle, image.layer])).sort(),
     cells: keys(layout.cells.map(cell => JSON.stringify([cell.tableId, cell.cellId, targetKey(cell.target), cell.row, cell.columnIndex, cell.rowSpan, cell.colSpan, cell.depth]))),
     tables: keys((layout.tableFragments ?? []).flatMap(table => [JSON.stringify([table.tableId, table.depth]), ...table.rows.map(row => JSON.stringify([table.tableId, row.id]))])),
-    dividers: keys(layout.dividers.map(divider => JSON.stringify([divider.blockId, divider.color, divider.style, divider.height, divider.noteSeparator]))),
+    dividers: keys(layout.dividers.map(divider => JSON.stringify([divider.blockId, divider.color, divider.style,
+      divider.vertical ? divider.width : divider.height, divider.vertical, divider.paragraphBorderSide, divider.noteSeparator]))),
     containers: keys((layout.containers ?? []).map(container => JSON.stringify([container.blockId, container.kind, container.callout,
       container.quoteLineColor, container.codeWrap, container.columnGroup?.columnIds]))),
   })

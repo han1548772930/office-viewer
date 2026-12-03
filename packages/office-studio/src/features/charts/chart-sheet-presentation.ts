@@ -39,6 +39,7 @@ export function fitChartSheetChild(chart: ChartModel, primary: ChartModel): void
   const width = bounds.width * scale, height = bounds.height * scale
   const left = Math.max(page.left, Math.min(bounds.left, page.left + page.width - width))
   const top = Math.max(page.top, Math.min(bounds.top, page.top + page.height - height))
+  if (scale === 1 && left === bounds.left && top === bounds.top) return
   if (chart.drawingGeometry) {
     const previous = chart.drawingGeometry
     chart.drawingGeometry = { width: previous.width * scale, height: previous.height * scale,
@@ -47,7 +48,6 @@ export function fitChartSheetChild(chart: ChartModel, primary: ChartModel): void
         f: top - GRID_HEADER_HEIGHT - (bounds.top - GRID_HEADER_HEIGHT - previous.matrix.f) * scale } }
     const frame = drawingAffineFrame(chart.drawingGeometry)
     chart.position = { x: frame.left + GRID_HEADER_WIDTH, y: frame.top + GRID_HEADER_HEIGHT }
-    chart.size = { width: frame.width, height: frame.height }
   } else {
     chart.position = { x: left, y: top }
     chart.size = { width, height }

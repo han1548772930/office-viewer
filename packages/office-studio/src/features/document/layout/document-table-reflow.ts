@@ -43,6 +43,16 @@ export function documentTableSourceContinuation(block: DocumentBlock, measuremen
           paragraphs.set(child.id, { offset: Math.min(...remaining.map(line => line.start)),
             lineIndex: base + new Set(consumed.map(line => line.rowKey ?? line)).size })
           started.add(child.id)
+        } else if (remaining.length && remaining[0]!.y >= offset - EPSILON
+          && remaining[0]!.y - (remaining[0]!.paragraphBorderOpeningHeight ?? 0) <= offset + EPSILON) {
+          // A cut inside top clearance has not consumed the first text line.
+          // Keep only the remaining derived inset when the new column rewraps.
+          const base = previous?.content?.paragraphs.get(child.id)?.lineIndex ?? 0
+          paragraphs.set(child.id, { offset: Math.min(...remaining.map(line => line.start)), lineIndex: base,
+            borderLeading: Math.max(0, remaining[0]!.y - offset),
+            borderTop: measurement.dividers.some(divider => divider.blockId === child.id && divider.paragraphBorderSide === 'top'
+              && divider.y + divider.height / 2 > offset + EPSILON) })
+          started.add(child.id)
         }
       } else {
         const objects = [...measurement.images.filter(item => item.blockId === child.id),

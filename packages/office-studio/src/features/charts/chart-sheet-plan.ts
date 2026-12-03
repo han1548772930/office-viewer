@@ -1,15 +1,17 @@
-import { createBlankSheet, type ChartModel, type WorkbookModel } from '../../domain/model.ts'
+import { createBlankSheet, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH } from '../../rendering/spreadsheet/layout.ts'
 import { drawingAffineFromFrame } from '../../domain/drawing-affine.ts'
 import { rebindWorksheetScopedNames } from '../sheet-workbench/sheet-worksheet-references.ts'
-import { planWorksheetRemove } from '../sheet-workbench/sheet-worksheet-lifecycle.ts'
+import { planWorksheetRemove, planWorksheetRename } from '../sheet-workbench/sheet-worksheet-lifecycle.ts'
 import { createUniqueSheetName, validateSheetName } from '../sheet-workbench/sheet-workbench.ts'
-import { reconcileSheetDrawingState, sheetDrawingRefAffectedRanges } from '../sheet-drawings/sheet-drawing-host.ts'
+import { createSheetDrawingScene, reconcileSheetDrawingState, sheetDrawingRefAffectedRanges } from '../sheet-drawings/sheet-drawing-host.ts'
 import { primaryChartForSheet, readChartSheet, CHART_SHEET_METADATA_KEY } from './chart-sheet-model.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
 import { assertChartReadPermission } from './services/chart-statistics-service.ts'
 import { fitChartSheetChild } from './chart-sheet-presentation.ts'
+import { drawingGraph, drawingRefKey } from '../drawing-groups/drawing-group-model.ts'
+import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
 
 export const CHART_SHEET_COMMANDS = { create: 'sheet.command.create-chart-sheet', move: 'sheet.command.move-chart' } as const
 export type ChartMoveTarget = { type: 1; name: string; index?: number; sheetId?: string } | { type: 2; subUnitId: string }
@@ -25,7 +27,14 @@ export function planChartSheetMove(original: WorkbookModel, chartId: string, sou
   if (!current || !source) throw new Error('图表或源工作表不存在。')
   if (!canEditWorksheetProtection(source, userId)) throw new Error('当前用户不能移动源工作表中的图表。')
   assertChartReadPermission(original, current, userId)
+  const graph = drawingGraph(createSheetDrawingScene(original, sourceId))
+  if (graph.parents.get(drawingRefKey({ kind: 'chart', id: chartId }))) throw new Error('请先取消图表组合，再移动到其他工作表。')
   const primary = primaryChartForSheet(original, sourceId)?.id === chartId
+  if (primary && target.type === 1) {
+    const plan = planWorksheetRename(original, sourceId, target.name, userId)
+    return { workbook: plan.workbook, sheetId: sourceId }
+  }
+  if (target.type === 2 && target.subUnitId === sourceId) return { workbook: cloneModel(original), sheetId: sourceId }
   if (primary && (Object.keys(source.cells).length || original.charts?.some(chart => chart.sheetId === sourceId && chart.id !== chartId))) {
     throw new Error('请先移走子图表并清除图表工作表中的单元格，再移出主图。')
   }
@@ -69,6 +78,7 @@ export function planChartSheetMove(original: WorkbookModel, chartId: string, sou
   const candidateSource = candidate.sheets.find(sheet => sheet.id === sourceId)!
   // Reconcile after changing the actual owner; explicit removal preserves sibling/group identities.
   reconcileSheetDrawingState(candidate, sourceId, candidateSource.drawingState ? { removedRefs: [{ kind: 'chart', id: chartId }] } : {})
+  const movedDrawings: SheetDrawingRef[] = [{ kind: 'chart', id: chartId }, ...(primary ? candidateSource.drawingState?.rootOrder ?? [] : [])]
   if (primary) {
     // Other drawings remain editable on the destination instead of disappearing with their page host.
     destination.images = [...(destination.images ?? []), ...(candidateSource.images ?? [])]
@@ -85,7 +95,7 @@ export function planChartSheetMove(original: WorkbookModel, chartId: string, sou
   }
   const state = reconcileSheetDrawingState(candidate, destination.id)
   if (target.type === 1) state.rootOrder = [{ kind: 'chart', id: chartId }, ...state.rootOrder.filter(ref => ref.kind !== 'chart' || ref.id !== chartId)]
-  if (!canEditProtectedRanges(destination, sheetDrawingRefAffectedRanges(candidate, destination.id, [{ kind: 'chart', id: chartId }]), userId)) {
+  if (!canEditProtectedRanges(destination, sheetDrawingRefAffectedRanges(candidate, destination.id, movedDrawings), userId)) {
     throw new Error('目标图表位置受保护，不能移动。')
   }
   rebindWorksheetScopedNames(candidate.metadata, original.sheets, candidate.sheets)
@@ -93,4 +103,3 @@ export function planChartSheetMove(original: WorkbookModel, chartId: string, sou
   candidate.activeSheetId = destination.id
   return { workbook: candidate, sheetId: destination.id, ...(primary ? { removedSheetId: sourceId } : {}) }
 }
-

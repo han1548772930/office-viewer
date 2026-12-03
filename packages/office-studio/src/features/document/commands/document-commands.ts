@@ -1,4 +1,4 @@
-import type { DocumentBlock, DocumentModel, DocumentPageField, DocumentParagraphStyle, DocumentPermissionRule, DocumentSectionBreakType } from '../../../domain/model'
+import type { DocumentBlock, DocumentModel, DocumentPageField, DocumentPermissionRule, DocumentSectionBreakType } from '../../../domain/model'
 import { getDocumentContentControls, transformContentControlsForBlockEdit, validateDocumentContentControlRanges, type ContentControlRangeEditOptions } from '../services/content-controls'
 import { reconcileDocumentContentControlBlockEdits } from '../model/content-control-block-edits'
 import { transformDocumentCommentAnchorsForTextEdit } from '../comments/document-comment-anchors'
@@ -17,7 +17,7 @@ import { documentTableGrid } from '../model/document-table-grid'
 import { documentTableCellBlocks } from '../model/document-table-continuations'
 import { createDocumentTableViewSelection, documentTableDescendantIds, documentTableSelectedTextTargets } from '../model/document-table-selection'
 import { applySectionHeaderFooter, insertSectionPageField, type SectionHeaderFooterPatch } from '../services/section-header-footer'
-import { applyDocumentParagraphStylePatch, applyDocumentSectionSetupPatch, prepareDocumentPageSetup, type DocumentPageSetupRequest, type DocumentSectionSetupPatch } from '../services/document-settings'
+import { applyDocumentParagraphStylePatch, applyDocumentSectionSetupPatch, prepareDocumentPageSetup, type DocumentPageSetupRequest, type DocumentParagraphStylePatch, type DocumentSectionSetupPatch } from '../services/document-settings'
 import { applyDocumentTocMutation, applyDocumentTocPageNumberUpdate, documentTocIdAtBlock, type DocumentTocPageNumbers, type DocumentTocPageLocations, type DocumentTocUpdateMode } from '../toc/document-toc'
 import { prepareDocumentTocAction, prepareDocumentTocInsertion, type DocumentTocInsertionRequest } from '../toc/document-toc-command'
 import { ensureDocumentTocSourceBookmarks } from '../toc/document-toc-source-bookmarks'
@@ -96,7 +96,7 @@ export type DocumentBodyCommand =
   | { id: 'doc.command.format-text'; patch: RunPatch; clearFields?: Array<'color' | 'highlight'>; story?: DocumentStoryRange }
   | { id: 'doc.command.apply-format-painter'; format: DocumentPainterFormat }
   | { id: 'doc.command.clear-formatting'; story?: DocumentStoryRange }
-  | { id: 'doc.command.format-paragraph'; patch: Partial<DocumentParagraphStyle> }
+  | { id: 'doc.command.format-paragraph'; patch: DocumentParagraphStylePatch }
   | { id: 'doc.command.change-paragraph-indent'; direction: -1 | 1 }
   | { id: 'doc.command.set-paragraph-named-style'; namedStyle: DocumentNamedParagraphStyle }
   | { id: 'doc.command.set-block-type'; type: DocumentBlock['type']; level?: number }

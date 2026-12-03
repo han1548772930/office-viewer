@@ -53,7 +53,7 @@ export function createSheetDrawingScene(workbook: WorkbookModel, sheetId: string
   for (const chart of workbook.charts ?? []) if (chart.sheetId === sheetId) add({ ref: { kind: 'chart', id: chart.id }, sheetId, revision: chart.revision,
     geometry: chart.drawingGeometry ? normalizeDrawingAffineGeometry(chart.drawingGeometry) : drawingAffineFromFrame({
       left: chart.position.x - GRID_HEADER_WIDTH, top: chart.position.y - GRID_HEADER_HEIGHT, ...chart.size,
-    }), groupable: true, transformable: true,
+    }), groupable: !isPrimaryChartObject(workbook, chart), transformable: !isPrimaryChartObject(workbook, chart),
   })
   for (const shape of sheet.shapes ?? []) {
     if (shape.sheetId !== sheetId) throw new SheetDrawingError('invalid-input', '形状与宿主工作表不一致。', { kind: 'shape', id: shape.id })

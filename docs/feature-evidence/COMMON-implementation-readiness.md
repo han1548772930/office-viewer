@@ -1,5 +1,7 @@
 # 共享能力实现收口与统一验证交接
 
+2026-12-03 最新续接已锁定本批生产实现并恢复[统一批量验证](COMMON-unified-validation-2026-12-03.md#final-batch-2026-12-03)。新增共享模型/命令/视口及合并格选区见 [图表页](SHEET-22-chart-editing.md#chart-sheet-page-2026-12-03) 和 [合并格修复](SHEET-02-selection-editing.md#imported-merge-selection-2026-12-03)；[原生 XLSX chartsheet](SHEET-29-native-charts.md#native-chart-sheets-2026-12-03) 的读写、主图重建、保护守卫和扩展资源闭包已接，Docs 五边/相邻边框同批交接。原生密码解锁和未映射扩展交互等实际开发边界仍按专题保留；不能沿用历史“尾项已全部落盘”作为完整功能结论。新增代码以此次匹配产物及验证报告为准。
+
 更新：2026-12-03。固定基线 Univer v1.6.0 / `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。
 本表与 [Sheets 30 组](SHEET-implementation-readiness.md)、[Docs 23 组](DOC-implementation-readiness.md) 合为原完整 65 组责任表。
 全部仍为未验收；“已接”仅说明当前生产调用链存在，不表示完整公开行为和组合验证通过。

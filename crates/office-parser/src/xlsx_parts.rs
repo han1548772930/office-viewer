@@ -16,15 +16,17 @@ const STRICT_REL_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/relations
 
 pub(crate) struct WorksheetPart {
     /// Print defined-name localSheetId counts all workbook sheet entries,
-    /// including chart sheets that are not part of the grid payload.
+    /// including chart sheets that are outside the grid worksheet list.
     pub(crate) workbook_index: usize,
     pub(crate) name: String,
     pub(crate) path: String,
     pub(crate) office_sheet_id: u32,
+    pub(crate) visible: String,
 }
 pub(crate) struct WorkbookParts {
     pub(crate) workbook_path: String,
     pub(crate) sheets: Vec<WorksheetPart>,
+    pub(crate) chart_sheets: Vec<WorksheetPart>,
     pub(crate) custom_xml: Vec<String>,
 }
 pub(crate) struct Relationship {
@@ -59,14 +61,18 @@ pub(crate) fn workbook_parts<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Res
         }
     }
     let rels = workbook_relationships.into_iter().map(|rel| (rel.id.clone(), rel)).collect::<BTreeMap<_, _>>();
-    let sheets = workbook_sheets(&workbook)?.into_iter().enumerate().filter_map(|(workbook_index, (name, id, office_sheet_id))| {
-        let Some(rel) = rels.get(&id) else { return Some(Err(format!("Missing XLSX worksheet relationship for {name}"))); };
-        if rel.kind != "worksheet" { return None; }
-        if rel.external { return Some(Err(format!("XLSX worksheet {name} has an external relationship"))); }
-        Some(resolve_target(&workbook_path, &rel.target).map(|path| WorksheetPart { name, path, office_sheet_id, workbook_index })
-            .ok_or_else(|| "Invalid XLSX worksheet relationship target".to_owned()))
-    }).collect::<Result<Vec<_>, _>>()?;
-    Ok(WorkbookParts { workbook_path, sheets, custom_xml: custom_xml.into_iter().collect() })
+    let mut sheets = Vec::new();
+    let mut chart_sheets = Vec::new();
+    for (workbook_index, (name, id, office_sheet_id, visible)) in workbook_sheets(&workbook)?.into_iter().enumerate() {
+        let rel = rels.get(&id).ok_or_else(|| format!("Missing XLSX sheet relationship for {name}"))?;
+        if !matches!(rel.kind.as_str(), "worksheet" | "chartsheet") { continue; }
+        if rel.external { return Err(format!("XLSX sheet {name} has an external relationship")); }
+        let path = resolve_target(&workbook_path, &rel.target)
+            .ok_or_else(|| "Invalid XLSX sheet relationship target".to_owned())?;
+        let part = WorksheetPart { name, path, office_sheet_id, workbook_index, visible };
+        if rel.kind == "chartsheet" { chart_sheets.push(part); } else { sheets.push(part); }
+    }
+    Ok(WorkbookParts { workbook_path, sheets, chart_sheets, custom_xml: custom_xml.into_iter().collect() })
 }
 
 pub(crate) fn required_xml_part<R: Read + Seek>(archive: &mut ZipArchive<R>, path: &str) -> Result<String, String> {
@@ -132,7 +138,7 @@ pub(crate) fn relationships(xml: &str) -> Result<Vec<Relationship>, String> {
     Ok(result)
 }
 
-fn workbook_sheets(xml: &str) -> Result<Vec<(String, String, u32)>, String> {
+fn workbook_sheets(xml: &str) -> Result<Vec<(String, String, u32, String)>, String> {
     let mut reader = NsReader::from_str(xml);
     let mut path: Vec<Vec<u8>> = Vec::new();
     let mut root = false;
@@ -166,7 +172,9 @@ fn workbook_sheets(xml: &str) -> Result<Vec<(String, String, u32)>, String> {
                             relationship_id = Some(attribute.normalized_value(XmlVersion::Implicit1_0).map_err(|error| error.to_string())?.into_owned());
                         }
                     }
-                    result.push((name, relationship_id.ok_or_else(|| "Missing XLSX worksheet relationship ID".to_owned())?, office_sheet_id));
+                    let visible = attributes.get("state").map(String::as_str).unwrap_or("visible");
+                    if !matches!(visible, "visible" | "hidden" | "veryHidden") { return Err("Invalid XLSX sheet visibility".into()); }
+                    result.push((name, relationship_id.ok_or_else(|| "Missing XLSX worksheet relationship ID".to_owned())?, office_sheet_id, visible.to_owned()));
                 }
                 if matches!(event, Event::Start(_)) { path.push(name.as_ref().as_bytes().to_vec()); }
                 if path.len() > 64 { return Err("XLSX workbook nesting exceeds the parser limit".into()); }
@@ -220,7 +228,7 @@ mod tests {
     #[test]
     fn workbook_relationship_ids_are_namespace_resolved_and_names_decode_entities() {
         let workbook = r#"<s:workbook xmlns:s="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><s:sheets><s:sheet name="A &amp; B" sheetId="37" rel:id="moved"/></s:sheets></s:workbook>"#;
-        assert_eq!(workbook_sheets(workbook).unwrap(), [("A & B".into(), "moved".into(), 37)]);
+        assert_eq!(workbook_sheets(workbook).unwrap(), [("A & B".into(), "moved".into(), 37, "visible".into())]);
         assert!(workbook_sheets(&workbook.replace("xmlns:rel=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"", "xmlns:rel=\"urn:other\"")).is_err());
     }
 }

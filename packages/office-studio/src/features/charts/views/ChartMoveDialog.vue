@@ -5,21 +5,30 @@ import type { OfficeStudio } from '../../../api/office-studio.ts'
 import type { ChartObjectTarget } from '../chart-object-commands.ts'
 import { CHART_SHEET_COMMANDS, type ChartMoveTarget } from '../chart-sheet-plan.ts'
 import { canEditWorksheetProtection, canViewWorksheetProtection } from '../../sheet-protection/range-protection.ts'
+import { primaryChartForSheet } from '../chart-sheet-model.ts'
 
 const props = defineProps<{ studio: OfficeStudio; target?: ChartObjectTarget; current(target: ChartObjectTarget): boolean; active: boolean }>()
 const emit = defineEmits<{ (event: 'close'): void; (event: 'closed', target?: ChartObjectTarget): void; (event: 'moved', chartId: string, sheetId: string): void }>()
 const kind = ref<'new' | 'existing'>('new'), name = ref(''), destination = ref<string>()
 const error = ref(''), busy = ref(false), composing = ref(false)
 const input = ref<{ focus(): void }>(), lastTarget = ref<ChartObjectTarget>()
+const primary = computed(() => {
+  const target = props.target, workbook = target && props.studio.getWorkbookModel(target.unitId)
+  return !!workbook && !!target && primaryChartForSheet(workbook, target.sheetId)?.id === target.chartId
+})
 const options = computed(() => (props.target ? props.studio.getWorkbookModel(props.target.unitId)?.sheets ?? [] : [])
-  .filter(sheet => sheet.id !== props.target?.sheetId && sheet.visible !== false
+  .filter(sheet => sheet.visible !== false
     && canViewWorksheetProtection(sheet, props.studio.currentUserId) && canEditWorksheetProtection(sheet, props.studio.currentUserId))
   .map(sheet => ({ value: sheet.id, label: sheet.name })))
 const enabled = computed(() => !!props.target && props.active && props.current(props.target) && !composing.value
   && (kind.value === 'new' ? !!name.value.trim() : options.value.some(option => option.value === destination.value)))
 watch(() => props.target, target => {
   if (!target) return
-  lastTarget.value = target; error.value = ''; kind.value = 'new'; destination.value = options.value[0]?.value
+  lastTarget.value = target; error.value = ''; kind.value = primary.value ? 'new' : 'existing'; destination.value = target.sheetId
+  if (primary.value) {
+    name.value = props.studio.getWorkbookModel(target.unitId)?.sheets.find(sheet => sheet.id === target.sheetId)?.name ?? ''
+    return
+  }
   const names = new Set(props.studio.getWorkbookModel(target.unitId)?.sheets.map(sheet => sheet.name.toLocaleLowerCase()))
   let index = 1
   while (names.has(`图表${index}`)) index++
@@ -55,7 +64,7 @@ onDeactivated(() => emit('close'))
     @ok="apply" @cancel="cancel" :after-close="() => emit('closed', lastTarget)"
     :after-open-change="open => { if (open) void nextTick(() => input?.focus()) }">
     <Form layout="vertical" :disabled="busy" @submit.prevent>
-      <FormItem label="目标类型" name="kind"><Select v-model:value="kind" :options="[{ value: 'new', label: '新图表工作表' }, { value: 'existing', label: '已有工作表' }]" /></FormItem>
+      <FormItem label="目标类型" name="kind"><Select v-model:value="kind" :options="[{ value: 'new', label: primary ? '图表工作表名称' : '新图表工作表' }, { value: 'existing', label: '已有工作表' }]" /></FormItem>
       <FormItem v-if="kind === 'new'" label="工作表名称" name="name" required>
         <Input ref="input" v-model:value="name" :maxlength="31" @compositionstart="composing = true" @compositionend="composing = false" @press-enter="apply" />
       </FormItem>

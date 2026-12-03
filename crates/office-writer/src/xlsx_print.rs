@@ -52,6 +52,9 @@ pub(super) fn prepare(workbook: &mut WorkbookInput, warnings: &mut Vec<ExportWar
         }
         let baseline = retained.and_then(|v| v.get("baseline"));
         project(&mut native, &layout, &render, settings, baseline, sheet, &safe_names[index], warnings)?;
+        if super::chart_sheets::is_chart_sheet(sheet) {
+            super::chart_sheets::project_print(&mut native, &safe_names[index], warnings)?;
+        }
         if settings.and_then(|v| v.get("render")).and_then(|v| v.get("watermark")).or_else(|| author["render"].get("watermark")).is_some_and(|v| !v.is_null()) {
             warnings.push(ExportWarning::new("SHEET_PRINT_WATERMARK_NATIVE_PENDING",format!("{}: print-only watermark is retained as editable print author data; native Excel print projection is not yet implemented",safe_names[index])));
         }
@@ -244,10 +247,11 @@ pub(super) fn worksheet_legacy_xml(sheet: &SheetInput) -> String {
 }
 pub(super) fn write_resources(workbook: &mut WorkbookInput,package: &mut Package) -> Result<(),ExportError> {
     for (index,sheet) in workbook.sheets.iter_mut().enumerate() {
+        let owner = super::chart_sheets::part_path(sheet, index);
         if let Some(printer) = sheet.print_projection.as_mut().and_then(|native| native.printer_settings.take()) {
             let path = format!("xl/printerSettings/printerSettings{}.bin",index + 1);
             package.add_binary(&path,contract::PRINTER_CONTENT_TYPE,printer.bytes().map_err(ExportError::invalid)?)?;
-            package.add_relationship(Some(&format!("xl/worksheets/sheet{}.xml",index + 1)),&printer.relationship_id,
+            package.add_relationship(Some(&owner),&printer.relationship_id,
                 &format!("{}/printerSettings",contract::REL_NAMESPACE),&format!("../printerSettings/printerSettings{}.bin",index + 1),false)?;
         }
         let drawings = sheet.print_projection.as_mut().map(|native| [native.header_footer_drawing.take(),native.header_footer_drawingml.take()]).unwrap_or([None,None]);
@@ -258,7 +262,7 @@ pub(super) fn write_resources(workbook: &mut WorkbookInput,package: &mut Package
             let filename = format!("officeHeaderFooter{}{suffix}.{extension}",index + 1);
             let path = format!("xl/drawings/{filename}");
             package.add_xml(&path,if drawingml {contract::DRAWING_CONTENT_TYPE} else {contract::VML_CONTENT_TYPE},source.drawing_xml)?;
-            package.add_relationship(Some(&format!("xl/worksheets/sheet{}.xml",index + 1)),&source.relationship_id,
+            package.add_relationship(Some(&owner),&source.relationship_id,
                 &format!("{}/{}",contract::REL_NAMESPACE,if drawingml {"drawing"} else {"vmlDrawing"}),&format!("../drawings/{filename}"),false)?;
             for (image_index,image) in source.images.into_iter().enumerate() {
                 let target = if let Some(target) = &image.external_target { target.clone() } else {

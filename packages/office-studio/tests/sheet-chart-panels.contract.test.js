@@ -35,7 +35,9 @@ function fixture(handlers = {}) {
       get activeWorkbookId() { return unitId.value },
       getWorkbookRevision: () => 0,
       getWorkbookModel: id => id === unitId.value ? { id, activeSheetId: sheetId.value, sheets: [{ id: sheetId.value }] } : undefined,
-      editor: { state: { activeKind: 'workbook' }, history: { captureSavepoint: () => ({ generation: 1 }) } },
+      editor: { state: { activeKind: 'workbook' }, history: { captureSavepoint: () => ({ generation: 1 }),
+        units: { 'unit-a': { undo: [], redo: [], revision: 0, savedRevision: 0 },
+          'unit-b': { undo: [], redo: [], revision: 0, savedRevision: 0 } } } },
       events: { addEvent(name, listener) {
       const handle = hub.addEvent(name, listener)
       const disposable = { dispose() { handle.dispose(); subscriptions.delete(disposable) } }

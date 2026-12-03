@@ -154,6 +154,21 @@ if (query.has('native-field-lock')) {
     { story: 'header', field: 'NUMPAGES', offset: 3, instruction: 'NUMPAGES', cachedResult: '88', locked: true, textStyle: { ...initial.defaultStyle.text, fontSize: 12 } },
   ] } }
 }
+if (query.has('paragraph-borders')) {
+  const border = side => ({ width: 0.5, padding: 4, color: { rgb: { Top: '#a13579', Left: '#317951', Bottom: '#7913a5', Right: '#1357a9', Between: '#a95713' }[side] },
+    dashStyle: side === 'Left' ? 3 : 1, style: 'double' })
+  const source = Object.fromEntries(['Top', 'Left', 'Bottom', 'Right', 'Between'].map(side => ['border' + side, border(side)]))
+  const bordered = (id, text) => { const block = paragraph(id, text); Object.assign(block.style, { spaceBefore: 3, spaceAfter: 5, lineHeight: 24, spacingRule: 'exact' });
+    block.metadata.univerBodyParagraphSource = { version: 1, paragraph: { paragraphId: id, paragraphStyle: copy(source) } }; return block }
+  initial.page = { ...initial.page, marginTop: 140, marginBottom: 60 }
+  const table = createTable(1, 1); table.columnWidths = [420]; table.style = { layout: 'fixed', cellMargin: { top: 16, right: 16, bottom: 16, left: 16 } }
+  table.rows[0].cells[0].blocks = [bordered('border-cell-first', 'Cell first'), bordered('border-cell-last', 'Cell last')]
+  const lines = query.has('border-pages') ? Array.from({ length: 28 }, (_, index) => 'Border source ' + index).join('\\n') : 'Body first'
+  initial.blocks = [bordered('border-first', lines), bordered('border-last', 'Body last'),
+    { ...paragraph('border-table'), type: 'table', runs: [], metadata: { table } }, paragraph('tail', 'Outside')]
+  initial.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: 'Header first\\nHeader last', storyContent: { header: {
+    blocks: [bordered('border-header-first', 'Header first'), bordered('border-header-last', 'Header last')], runs: [], paragraphs: [] } } } }
+}
 if (standalone) delete initial.id
 let studio = standalone ? undefined : new OfficeStudio({ document: initial, currentUserId: 'editor' })
 studio?.activateDocument(initial.id)
@@ -211,6 +226,28 @@ window.documentStructuredFixture = {
   inputState: () => copy(api.value.getInputState()),
   operation: (id, params) => document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', id, params),
   publicSnapshot: () => copy(api.value.getSnapshot()),
+  paragraphBorderGeometry: async () => {
+    while (!window.documentStructuredFixture.ready()) await new Promise(resolve => requestAnimationFrame(resolve))
+    await document.fonts.ready
+    const root = api.value.getModel(), layout = workbench.value.$refs.canvasRef.getLayout()
+    const dividers = [...layout.dividers.map(divider => ({ divider, scope: layout.lines.some(line => line.tableCellId
+      && (line.target.cellBlockId ?? line.target.blockId) === divider.blockId) ? 'cell' : 'body' })),
+      ...(layout.auxiliaryContent ?? []).flatMap(content => content.dividers.map(divider => ({ divider, scope: 'story' })))]
+    const options = { selection: { anchor: { blockId: root.blocks[0].id, offset: 0 }, focus: { blockId: root.blocks[0].id, offset: 0 } },
+      focused: false, caretVisible: false, composing: false, images: new Map() }
+    const viewport = { width: 1440, height: layout.height + 100, scrollLeft: 0.25, scrollTop: 0.75, zoom: 75 }
+    const ink = printing => sceneFromDocument(root, layout, viewport, { ...options, printing }).commands
+      .filter(command => command.kind === 'line' && ['#a13579', '#317951', '#7913a5', '#1357a9', '#a95713'].includes(command.color))
+    return copy({ pages: layout.pages.map(page => ({ index: page.index, content: page.content })),
+      rules: dividers.filter(({ divider }) => divider.paragraphBorderSide).map(({ divider, scope }) => ({ id: divider.blockId, scope, side: divider.paragraphBorderSide,
+        vertical: divider.vertical, page: divider.page, x: divider.x, y: divider.y, width: divider.width, height: divider.height, clip: divider.clip })),
+      editor: ink(false), printing: ink(true) })
+  },
+  paragraphBorderPublicStyle: width => {
+    const block = api.value.getModel().blocks[0]
+    const border = block.metadata.univerBodyParagraphSource.paragraph.paragraphStyle.borderTop
+    const result = api.value.getParagraph(block.id).setStyle({ borderTop: { ...copy(border), width } }); sync(); return result
+  },
   nativeFieldGeometry: async () => {
     await document.fonts.ready
     const root = api.value.getModel(), section = Object.values(root.sectionHeaderFooters ?? {}).find(section => section.pageFields?.some(field => field.story === 'header'))
@@ -1160,6 +1197,8 @@ test('the actual table-below Ant menu inserts a divider in the structural gap an
   await page.getByRole('menuitem', { name: '分隔线', exact: true }).click()
   await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.snapshot().blocks[1].type)).toBe('divider')
   const changed = await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks)
+  const persistedContent = value => JSON.parse(JSON.stringify({ body: value.body, tableSource: value.tableSource }))
+  const publicChanged = persistedContent(await page.evaluate(() => window.documentStructuredFixture.publicSnapshot()))
   assert.deepEqual(changed[0], before[0]); assert.deepEqual(changed.slice(2), before.slice(1))
   assert.equal((await history()).undo, previous.undo + 1)
   assert.ok((await page.evaluate(() => window.documentStructuredFixture.commandEvents())).some(event => event.phase === 'after' && event.id === 'doc.command.insert-horizontal-line-bellow'))
@@ -1167,7 +1206,7 @@ test('the actual table-below Ant menu inserts a divider in the structural gap an
   assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), before)
   await page.evaluate(() => window.documentStructuredFixture.redo())
   await page.evaluate(() => window.documentStructuredFixture.saveAndReopen('after-table'))
-  assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), changed)
+  assert.deepEqual(persistedContent(await page.evaluate(() => window.documentStructuredFixture.publicSnapshot())), publicChanged)
 })
 
 test('the content-gap line stays outside the selected complete container and a stale Ant menu cannot insert at its old target', async () => {
@@ -1184,13 +1223,14 @@ test('the content-gap line stays outside the selected complete container and a s
   assert.equal((await history()).undo, previous.undo + 1)
   await page.evaluate(() => window.documentStructuredFixture.undo())
   assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), before)
+  const undoneHistory = await history()
   await page.evaluate(() => window.documentStructuredFixture.select('quote-p', 2))
   await page.locator('[data-document-content-insert]').getByRole('button', { name: '在下方插入内容', exact: true }).click()
   const stale = await page.getByRole('menuitem', { name: '分隔线', exact: true }).elementHandle(); assert.ok(stale)
   await page.evaluate(() => window.documentStructuredFixture.select('code-p'))
   await stale.evaluate(element => element.click())
   assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), before)
-  assert.deepEqual(await history(), previous)
+  assert.deepEqual(await history(), undoneHistory)
 })
 
 test('auxiliary content-insert menu stays in the header and shares the root document history', async () => {
@@ -1618,4 +1658,81 @@ test('native locked numeric caches and their actual field locks survive real Off
   const reopened = await page.evaluate(() => window.documentStructuredFixture.nativeFieldGeometry())
   assert.deepEqual(reopened.headers, before.headers); assert.deepEqual(reopened.glyphText, reopened.headers)
   assert.deepEqual(reopened.fields.map(field => field.cachedResult), ['19', '88']); assert.ok(reopened.fields.every(field => field.locked === true))
+}, 120_000)
+
+test('Canvas body, cell and header paragraph frames survive actual input, history and snapshot reopening in both themes', async () => {
+  await page.goto(baseURL + '?paragraph-borders')
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
+  const before = await page.evaluate(() => window.documentStructuredFixture.paragraphBorderGeometry()), previous = await history()
+  const owners = { 'border-first': 'top', 'border-last': 'bottom', 'border-cell-first': 'top', 'border-cell-last': 'bottom',
+    'border-header-first': 'top', 'border-header-last': 'bottom' }
+  for (const [id, side] of Object.entries(owners)) assert.equal(before.rules.filter(rule => rule.id === id && rule.side === side).length, 2)
+  for (const id of ['border-first', 'border-cell-first', 'border-header-first']) {
+    assert.equal(before.rules.filter(rule => rule.id === id && rule.side === 'between').length, 2)
+  }
+  assert.deepEqual(before.editor, before.printing)
+  assert.ok(before.editor.some(command => command.color === '#317951' && command.x1 === command.x2 && command.y2 > command.y1 && command.width === 0.375))
+  await page.evaluate(() => window.documentStructuredFixture.dark(true))
+  await expect.poll(() => page.evaluate(async () => JSON.stringify((await window.documentStructuredFixture.paragraphBorderGeometry()).rules))).toBe(JSON.stringify(before.rules))
+  const position = await page.evaluate(() => window.documentStructuredFixture.point('border-first', 0))
+  await page.mouse.click(position.x, position.y)
+  await page.keyboard.type('X')
+  await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.block('border-first').runs.map(run => run.text).join(''))).toBe('XBody first')
+  assert.equal((await history()).undo, previous.undo + 1)
+  const changed = await page.evaluate(() => window.documentStructuredFixture.paragraphBorderGeometry())
+  assert.deepEqual(changed.rules, before.rules)
+  await page.evaluate(() => window.documentStructuredFixture.undo())
+  await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.block('border-first').runs.map(run => run.text).join(''))).toBe('Body first')
+  await page.evaluate(() => window.documentStructuredFixture.redo())
+  await page.evaluate(() => window.documentStructuredFixture.saveAndReopen('border-first'))
+  await page.waitForFunction(() => window.documentStructuredFixture.ready())
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.paragraphBorderGeometry())
+  assert.deepEqual(reopened.rules, before.rules); assert.deepEqual(reopened.editor, reopened.printing)
+})
+
+test('a long Canvas paragraph keeps its original group bounds through physical pages and actual DOCX writer/parser reopening', async () => {
+  await page.goto(baseURL + '?paragraph-borders&border-pages')
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
+  const before = await page.evaluate(() => window.documentStructuredFixture.paragraphBorderGeometry())
+  assert.ok(before.pages.length >= 3)
+  assert.equal(before.rules.filter(rule => rule.id === 'border-first' && rule.side === 'top').length, 2)
+  assert.equal(before.rules.filter(rule => rule.id === 'border-last' && rule.side === 'bottom').length, 2)
+  for (const page of before.pages.slice(0, 3)) for (const side of ['left', 'right']) {
+    assert.ok(before.rules.some(rule => rule.id === 'border-first' && rule.side === side && rule.page === page.index))
+  }
+  assert.deepEqual(before.editor, before.printing)
+  const outcome = await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  assert.ok(outcome.bytes > 0)
+  await page.waitForFunction(() => window.documentStructuredFixture.ready())
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.paragraphBorderGeometry())
+  for (const scope of ['body', 'cell', 'story']) {
+    assert.ok(reopened.rules.some(rule => rule.scope === scope && rule.side === 'top'))
+    assert.ok(reopened.rules.some(rule => rule.scope === scope && rule.side === 'bottom'))
+  }
+  assert.deepEqual(reopened.editor, reopened.printing)
+  assert.ok(reopened.rules.every(rule => rule.vertical ? rule.width === 0.5 : rule.height === 0.5))
+}, 120_000)
+
+test('the public paragraph setStyle command changes the Canvas group and shares real history, snapshot and DOCX reopening', async () => {
+  await page.goto(baseURL + '?paragraph-borders')
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
+  const before = await page.evaluate(() => window.documentStructuredFixture.paragraphBorderGeometry()), previous = await history()
+  assert.equal(await page.evaluate(() => window.documentStructuredFixture.paragraphBorderPublicStyle(1)), true)
+  const changed = await page.evaluate(() => window.documentStructuredFixture.paragraphBorderGeometry())
+  assert.equal((await history()).undo, previous.undo + 1)
+  assert.ok(changed.rules.some(rule => rule.id === 'border-first' && rule.side === 'top' && rule.height === 1))
+  assert.ok(changed.rules.some(rule => rule.id === 'border-last' && rule.side === 'top'))
+  assert.equal(changed.rules.some(rule => rule.id === 'border-first' && rule.side === 'between'), false)
+  assert.deepEqual(changed.editor, changed.printing)
+  await page.evaluate(() => window.documentStructuredFixture.undo())
+  assert.deepEqual((await page.evaluate(() => window.documentStructuredFixture.paragraphBorderGeometry())).rules, before.rules)
+  await page.evaluate(() => window.documentStructuredFixture.redo())
+  await page.evaluate(() => window.documentStructuredFixture.saveAndReopen('border-first'))
+  await page.waitForFunction(() => window.documentStructuredFixture.ready())
+  assert.deepEqual((await page.evaluate(() => window.documentStructuredFixture.paragraphBorderGeometry())).rules, changed.rules)
+  await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  await page.waitForFunction(() => window.documentStructuredFixture.ready())
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.paragraphBorderGeometry())
+  assert.ok(reopened.rules.some(rule => rule.scope === 'body' && rule.side === 'top' && rule.height === 1))
+  assert.deepEqual(reopened.editor, reopened.printing)
 }, 120_000)

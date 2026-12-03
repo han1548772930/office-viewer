@@ -36,6 +36,8 @@ export interface LayoutNoteGlyphAddress { noteKind: DocumentNoteKind; noteId: st
 export interface LayoutNoteGlyphDisplay { noteKind: DocumentNoteKind; noteId: string; label: string; textStyle?: DocumentDefaultStyle['text'] }
 /** Display replacements retain source run IDs and UTF-16 spans; leading labels have no source characters. */
 export interface DocumentTextLayoutDisplay {
+  /** Derived compatibility context shared by body, cell and story measurements. */
+  paragraphBorderTraditional?: boolean
   shapes?: ReadonlyMap<string, DocumentDrawingShapeDTO>
   charts?:ReadonlyMap<string,DocumentDrawingChartDTO>
   shapeGroups?: ReadonlyMap<string, DocumentShapeLayoutGroup>
@@ -49,6 +51,10 @@ export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
   embedded?: true
   host?: DocumentAuxiliaryBlockHost
   rowKey?: string; fragmentIndex?: number; fragmentCount?: number
+  paragraphBorderFrame?: { xOffset: number; width: number; topOffset?: number; bottomOffset?: number }
+  /** Reserved border/paragraph space retained when a table suffix is rewrapped. */
+  paragraphBorderContinuationOffset?: number
+  paragraphBorderOpeningHeight?: number
   target: TextTarget; start: number; end: number; baseline: number; glyphLineHeight?: number; glyphs: LayoutGlyph[]; page: number
   direction?: 'ltr' | 'rtl'
   clip?: LayoutRect; tableCellId?: string; repeatedHeader?: boolean
@@ -82,7 +88,11 @@ export interface LayoutImage extends LayoutRect, Partial<LayoutFlowLocation> {
   anchor?: { target: TextTarget; startOffset: number; endOffset: number }
   objectImage?: boolean; angle?: number; flipX?: boolean; flipY?: boolean; crop?: DocumentImageCrop; paintWidth?: number; paintHeight?: number; wrappingStyle?: DocumentImageWrappingStyle; layer?: number
 }
-export interface LayoutDivider extends LayoutRect, Partial<LayoutFlowLocation> { page: number; blockId?: string; clip?: LayoutRect; host?: DocumentAuxiliaryBlockHost; color?: string; style?: 'solid' | 'dot' | 'dash'; noteSeparator?: boolean }
+export interface LayoutDivider extends LayoutRect, Partial<LayoutFlowLocation> {
+  page: number; blockId?: string; clip?: LayoutRect; host?: DocumentAuxiliaryBlockHost; color?: string; style?: 'solid' | 'dot' | 'dash'; noteSeparator?: boolean
+  vertical?: true
+  paragraphBorderSide?: 'top' | 'left' | 'bottom' | 'right' | 'between'
+}
 export interface LayoutContainerDecoration extends LayoutRect, Partial<LayoutFlowLocation> {
   blockId: string; kind: 'quote' | 'callout' | 'code' | 'columns'; page: number; host?: DocumentAuxiliaryBlockHost; clip?: LayoutRect
   callout?: DocumentCalloutConfig; quoteLineColor?: string; first: boolean; last: boolean; tableDepth?: number

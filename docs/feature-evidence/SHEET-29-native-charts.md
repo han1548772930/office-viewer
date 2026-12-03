@@ -1,6 +1,26 @@
 # SHEET-22 / SHEET-24 / SHEET-29 原生图表读写
 
-更新：2026-12-03。历史原生读写批从 2026-11-24 开始；当前实现收口见本页后续记录及 [Sheets 交接](SHEET-implementation-readiness.md)。未验收。本续批只阅读源码、修改代码和编写测试草稿，没有执行类型检查、测试、构建、WASM 重建、浏览器或基准。
+更新：2026-12-03。历史原生读写批从 2026-11-24 开始；当前实现收口见本页后续记录及 [Sheets 交接](SHEET-implementation-readiness.md)。整体仍未验收。实现阶段的草稿后置安排已转入统一验证，下节分别记录本批真实通过项、失败修复和未覆盖边界；历史段落保留其当时状态。
+
+<a id="native-chart-sheets-2026-12-03"></a>
+
+## 2026-12-03 原生 XLSX 图表页读写与主图重建
+
+固定公开依据为缓存 v1.6.0 的 [IChartSheetSnapshot](../../.research.local/univer-1.6.0/packages/sheets-chart/lib/types/models/chart-sheet-snapshot.d.ts)、[ChartSheetService](../../.research.local/univer-1.6.0/packages/sheets-chart/lib/types/services/chart-sheet.service.d.ts) 与 [页面尺寸声明](../../.research.local/univer-1.6.0/packages/sheets-chart/lib/types/common/chart-sheet-page.d.ts)，继续采用已有 [图表页命令及 Canvas 实现](SHEET-22-chart-editing.md#chart-sheet-page-2026-12-03)。本批没有增加 Ribbon、菜单或新的图表类型入口，常驻/扩展/上下文根增量均为 **0**。Office 宿主按 Microsoft 公开的 [Chartsheet](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.chartsheet?view=openxml-3.0.1)、[ChartSheetView](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.chartsheetview?view=openxml-3.0.1) 与 [ChartSheetProperties](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.chartsheetproperties?view=openxml-3.0.1) 结构独立实现；2026-12-03 实际读取上述三页，不推断 Univer 私有转换协议或声称 Excel 已实测。
+
+- [Writer 宿主适配](../../crates/office-writer/src/xlsx_chart_sheets.rs) 和 [统一 XLSX 入口](../../crates/office-writer/src/xlsx.rs) 将版本化 `officeChartSheet` 输出为真实 `xl/chartsheets/sheetN.xml`、chartsheet workbook relationship 和 chartsheet MIME；源 Grid 仍为独立 worksheet。主图在 drawing 和 rootOrder 中排首，附属图、图片、背景图片、形状、嵌套组合、SmartArt 和水印继续走已有原生绘图/资源链路。图表页的背景节点按原生 children 顺序插入，不能落到页眉绘图前或 XML 根外。
+- [OPC 清单](../../crates/office-parser/src/xlsx_parts.rs) 将 worksheets 与 chartsheets 分类保存，既有公式、表格、outline 消费者仍只接 Grid；[原生宿主读取](../../crates/office-parser/src/chart_sheet_sidecar.rs) 在图表/图片/形状恢复前补齐标签、按真实 workbook 顺序重排，并读取活动页、显隐、tabColor、缩放、fit 与原生属性/保护。图表、图片、组合、SmartArt、水印及打印 sidecar 同时扫描两种宿主，按实际关系解析 relocated parts，不依赖固定目录或旧 UUID。
+- [Parser DTO](../../crates/office-parser/src/model.rs) 新增可选 `chartSheet`：`primaryChartIndex`、`zoomToFit`、`nativeProperties/nativeProtection/nativeViews`、`nativeProtected` 与 `nativeExtras`。原生主图以实际 drawing ordinal 表达；[归一化](../../packages/office-studio/src/parser/workbookCharts.ts) 只在该图成功导入后绑定新生成的 chart ID，保留原 DTO 作来源。缺主图、无效标志或未解决主图会明确拒绝导入，不将图表页当空白 Grid。
+- 原生 content/objects 保护会映射到现有 `worksheetProtection` 编辑能力与候选事务守卫；当前用户不被赋予该原生锁的所有权，查看仍可用。仍保存 password/hash 等原始 XML，导出继续使用原生保护。这里实施的是保守的整页编辑限制；**Office 密码验证/解锁 UI 和分别放行 content/objects 的更细粒度策略尚未实现**，不能声称原生保护完整交互已完成，也不能只凭 XML 保留允许受保护图表被编辑。
+- 自定义视图、legacyDrawing、webPublishItems、extLst 及其他宿主节点保存在 `nativeExtras`；复用已有 `document_drawing_package` 的有界 OPC 闭包保留它们实际引用的 XML/二进制/外链和子关系，写出由 `materialize_drawing_dependencies` 重绑定关系及资源。保留节点不能覆盖可编辑的主图、属性、打印或网格字段。**这些来源的原生结构/资源保留已接通，Office customSheetViews 的工作台切换编辑、未知扩展业务语义及 VML 对象编辑未因此获得实现**；不可把来源往返等同于这些功能可编辑。
+- [打印写出](../../crates/office-writer/src/xlsx_print.rs)、[公共读取器](../../crates/office-io-common/src/sheet_print.rs) 和 [打印导入](../../crates/office-parser/src/sheet_print_sidecar.rs) 共用真实宿主路径。chartsheet 使用合法 pageMargins/pageSetup/headerFooter 与打印机/页眉媒体关系；worksheet 特有 printOptions/pageSetUpPr、fit 属性、分页符和网格打印名称在生成 native proof 前投影为图形页面，原始精确 print author 继续保存在已校验来源，存在语义投影时返回具体 warning。未放松旧 source fingerprint 判断。
+- 图表页包含 cells、合并、表格、透视输出/源或网格规则时明确拒绝导出；原生 OLE 的 worksheet-only oleObjects 适配也明确拒绝，**图表页 OLE 可编辑/原生输出仍是具体开发缺口**。这些拒绝保留原模型与来源，避免静默丢弃，不代表相关 Pro 范围被删除。普通 Grid 的对应链路继续使用既有实现。
+
+新增 [8 条 Rust 真实 ZIP/writer→parser 契约](../../crates/office-parser/src/chart_sheet_roundtrip_tests.rs)，覆盖 typed 部件、主图优先、源 Grid、native 重排/fit/显隐/tabColor、relocated part、精确打印 author 和打印机字节、图片/背景/组合、原生属性/保护、未知扩展的传递资源重绑定与拒绝丢失。统一验证阶段定向 **8/8 通过、0 忽略**，662 项过滤不计通过，日志见 [native 定向结果](../../test-results/final-batch-2026-12-03/sheets-native-chart-pages-fixed.log)。扩展 [4 条前端导入契约](../../packages/office-studio/tests/workbook-chart-io.contract.test.js)，覆盖 ordinal→新 ID、缺主图拒绝、完整 DTO+图源几何及受保护页 Facade 编辑拒绝；该文件最终 **11/11 通过**，见 [图表导入结果](../../test-results/final-batch-2026-12-03/sheets-chart-io-fixed.log)。[稀疏合并范围契约](../../packages/office-studio/tests/sheet-axis-dimensions.contract.test.js) 另新增 1 条：只存主格、合并延伸到默认轴以外时按合法末端扩展 rowCount/columnCount，不枚举区域格；该文件已在 [Sheets 定位轮](../../test-results/final-batch-2026-12-03/sheets-focused-contracts.log) 通过，相关用户高亮修正见 [SHEET-02](SHEET-02-selection-editing.md)。上述定位轮与主任务全量测试重叠，不重复累计数量。
+
+实际失败修复包括：合法 chartsheet 跳过 worksheet 专用 CF 来源扫描（其 grid CF 在前置验证中明确拒绝）；背景图片的 owner-relative `r:id` 片段在真实宿主命名空间内解析，再按 chartsheet 顺序插入。打印草稿补齐六个必填页眉页脚文本键、图片草稿明确 absolute anchor；原生保护 Facade 断言等待真实异步拒绝，避免未处理 Promise。没有放宽 XML 前缀检查、CF 规则校验或保护策略以通过测试。
+
+已执行只读 TypeScript/JavaScript 语法与相对引用检查、Rust 语法解析及三个新 leaf 的限定 rustfmt。统一阶段的类型/前端/四 WASM 构建、浏览器汇总由主任务记录于 [统一验证](COMMON-unified-validation-2026-12-03.md)；独立 Microsoft Office 重开、真实大样本性能/内存和上述实际开发缺口仍未完成。新增数据接口没有扩大 Worker 任务或产生 UI 控件；本批无性能达标、零拷贝或整体功能验收声明，SHEET-22/24/29 和完整 65 组保持 **未验收**。
 
 ## 来源与范围
 

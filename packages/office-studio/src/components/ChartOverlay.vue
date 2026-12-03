@@ -134,13 +134,30 @@ interface DragState {
 
 const root = ref<HTMLElement | null>(null)
 const movingChart = shallowRef<ChartObjectTarget>()
+let movedChartFocus: { studio: OfficeStudio; unitId: string; sheetId: string; chartId: string } | undefined
 function openChartMove(target: ChartObjectTarget): boolean {
   if (props.readOnly || !props.active || movingChart.value || !objectActions.isCurrent(target)
     || objectActions.capabilities(target).edit.disabled) return false
   movingChart.value = target
+  movedChartFocus = undefined
   return true
 }
 function closeChartMove(): void { movingChart.value = undefined }
+function chartMovePublished(chartId: string, sheetId: string): void {
+  if (props.studio && props.workbook.id) movedChartFocus = { studio: props.studio, unitId: props.workbook.id, sheetId, chartId }
+}
+function chartMoveClosed(previous?: ChartObjectTarget): void {
+  const moved = movedChartFocus
+  movedChartFocus = undefined
+  void nextTick(() => {
+    if (!props.restoreFocusAllowed || !props.active || props.readOnly || movingChart.value) return
+    if (!moved) { objectActions.restoreFocus(previous); return }
+    if (props.studio !== moved.studio || props.workbook.id !== moved.unitId || props.activeSheetId !== moved.sheetId) return
+    const target = objectActions.capture(moved.chartId)
+    if (!target) return
+    selectChart(moved.chartId); objectActions.restoreFocus(target)
+  })
+}
 function requestChartMove(target: ChartObjectTarget): boolean {
   return props.studio?.executeCommandSync(OPEN_MOVE_CHART_DIALOG_OPERATION, target) ?? false
 }
@@ -303,7 +320,8 @@ const overlayStyle = computed(() => ({
   '--chart-focus-ring': token.value.colorPrimaryBgHover,
   '--chart-surface': token.value.colorBgContainer,
   '--chart-author-layer': String((props.drawingOrder?.length ?? sheetCharts.value.length) + 10),
-  clipPath: `inset(${props.headerHeight ?? GRID_HEADER_HEIGHT}px 0px 0px ${props.headerWidth ?? GRID_HEADER_WIDTH}px)`,
+  clipPath: primaryChartForSheet(domainWorkbook.value ?? toChartWorkbook(props.workbook), props.activeSheetId)
+    ? 'inset(0px)' : `inset(${props.headerHeight ?? GRID_HEADER_HEIGHT}px 0px 0px ${props.headerWidth ?? GRID_HEADER_WIDTH}px)`,
 }))
 const contentTooltipText = computed(() => chartContentTooltipText(contentTooltip.value?.content))
 const contentTooltipStyle = computed(() => {
@@ -1748,7 +1766,8 @@ defineExpose({ routeCanvasEvent, routeCanvasKeydown, routeClipboardCommand, past
       <PivotChartHierarchyControls v-if="!readOnly && pivotAxisState[item.chart.id] && pivotAxisState[item.chart.id]!.fields.length > 1 && pivotChartControls(item.chart).showExpandCollapseButtons"
         :state="pivotAxisState[item.chart.id]!" :disabled="!pivotAxis.editable(item.chart.id)" :busy="pivotAxis.commit.value?.chartId === item.chart.id"
         :step="direction => pivotAxis.step(item.chart.id, direction)" />
-      <Tooltip v-if="!readOnly && selectedId === item.chart.id && selectedPlotArea?.chartId !== item.chart.id" title="调整图表大小；方向键微调，Shift 加速">
+      <Tooltip v-if="!readOnly && selectedId === item.chart.id && selectedPlotArea?.chartId !== item.chart.id
+        && (!domainWorkbook || !isPrimaryChartObject(domainWorkbook, item.chart))" title="调整图表大小；方向键微调，Shift 加速">
         <Button type="text" size="small" class="chart-resize-handle" aria-label="调整图表大小" :disabled="!canEditChart(item.chart) || anyPivotFieldBusy"
         @pointerdown="beginDrag($event, item, 'resize')" @lostpointercapture="onPointerCancel"
         @keydown="resizeChartWithKeyboard($event, item)" />
@@ -1792,8 +1811,7 @@ defineExpose({ routeCanvasEvent, routeCanvasKeydown, routeClipboardCommand, past
       <span class="chart-content-tooltip-anchor" :style="contentTooltipStyle" aria-hidden="true" />
     </Tooltip>
     <ChartMoveDialog v-if="studio" :studio="studio" :target="movingChart" :current="objectActions.isCurrent" :active="active && !readOnly"
-      @close="closeChartMove" @closed="target => { if (restoreFocusAllowed) objectActions.restoreFocus(target) }"
-      @moved="id => { selectedId = id; emit('select-chart', id) }" />
+      @close="closeChartMove" @closed="chartMoveClosed" @moved="chartMovePublished" />
   </div>
 </template>
 

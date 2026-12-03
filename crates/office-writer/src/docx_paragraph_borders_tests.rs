@@ -6,7 +6,67 @@ use zip::ZipArchive;
 use super::super::source_xml;
 
 fn native(xml: &str) -> source_xml::Element {
-    source_xml::parse_xml(xml, false).expect("test native pPr has valid XML")
+    source_xml::parse_xml(xml, true).expect("test native XML has a valid document or pPr root")
+}
+
+#[test]
+fn authored_overlays_reject_ambiguous_native_edges_without_rewriting_unchanged_source() {
+    let block = json!({"type":"paragraph","metadata":{"univerBodyParagraphSource":{
+        "paragraph":{"paragraphStyle":{"borderBottom":{"width":2,"color":{"rgb":"#123456"}}}}}}});
+    let untouched = json!({"type":"paragraph","metadata":{}});
+    for content in [
+        "<w:pBdr><w:bottom w:val=\"single\"/></w:pBdr><w:pBdr><w:left w:val=\"double\"/></w:pBdr>",
+        "<w:pBdr><w:bottom w:val=\"single\"/><w:bottom w:val=\"double\"/></w:pBdr>",
+        "<w:pBdr><w:top w:val=\"single\"/><w:top w:val=\"double\"/></w:pBdr>",
+    ] {
+        let xml = format!(
+            "<w:pPr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{content}</w:pPr>"
+        );
+        assert!(
+            super::properties(&xml, &block).is_err(),
+            "an authored overlay cannot silently choose one ambiguous native border"
+        );
+        assert_eq!(
+            super::properties(&xml, &untouched).expect("unchanged source is retained"),
+            xml,
+            "unmodified opaque markup is not normalized or discarded"
+        );
+    }
+}
+
+#[test]
+fn public_theme_indices_write_the_same_fixed_office_colors_as_canvas() {
+    let palette = [
+        "000000", "FFFFFF", "44546A", "E7E6E6", "4472C4", "ED7D31", "A5A5A5", "70AD47", "5B9BD5",
+        "70AD47", "0563C1", "954F72",
+    ];
+    for (index, expected) in palette.iter().enumerate() {
+        let block = json!({"type":"paragraph","metadata":{
+            "documentParagraphBorderSource":{"version":1,"borders":{"borderBottom":{
+                "width":1,"color":{"rgb":"#70AD47"}}}},
+            "univerBodyParagraphSource":{"paragraph":{"paragraphStyle":{"borderBottom":{
+                "width":1,"color":{"th":index}}}}}}});
+        let xml = super::properties(
+            "<w:pPr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:pBdr><w:bottom w:val=\"single\" w:themeColor=\"accent6\" w:color=\"70AD47\"/></w:pBdr></w:pPr>",
+            &block,
+        )
+        .expect("public theme color has a native RGB representation");
+        let root = native(&xml);
+        let edge = root
+            .child("pBdr")
+            .and_then(|borders| borders.child("bottom"))
+            .expect("native edge exists");
+        assert_eq!(
+            edge.attribute("color"),
+            Some(*expected),
+            "native RGB equals the fixed public palette"
+        );
+        assert_eq!(
+            edge.attribute("themeColor"),
+            None,
+            "an explicit public color cannot retain an unrelated native theme binding"
+        );
+    }
 }
 
 #[test]

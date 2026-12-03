@@ -210,7 +210,7 @@ test('peer tab formula picking keeps the authoring cell, escapes names and commi
     return [cell?.formula, after.undo - before.undo, after.model.sheets[1]!.cells]
   }).toEqual(["=SUM('Peer''s data'!B2:B3)", 1, before.model.sheets[1]!.cells])
   await page.getByRole('grid', { name: '工作表画布', exact: true }).press('Control+z')
-  await expect.poll(async () => (await capture(page)).model.sheets[0]!.cells['0:2']?.formula).toBeUndefined()
+  await expect.poll(async () => (await capture(page)).model.sheets[0]!.cells['0:2']?.formula ?? null).toBe(before.model.sheets[0]!.cells['0:2']?.formula ?? null)
 })
 
 test('peer selection Escape restores the owner without edits and ordinary tab switching still commits ordinary input', async ({ page }) => {

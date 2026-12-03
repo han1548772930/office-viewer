@@ -56,6 +56,15 @@ const media: Record<OfficeLocale, string> = {
   'vi-VN': 'Phương tiện', 'zh-CN': '媒体', 'zh-HK': '媒體', 'zh-TW': '媒體',
 }
 
+const changeChartType: Record<OfficeLocale, string> = {
+  'ar-SA': 'تغيير نوع المخطط', 'ca-ES': 'Canvia el tipus de gràfic', 'de-DE': 'Diagrammtyp ändern',
+  'en-US': 'Change Chart Type', 'es-ES': 'Cambiar tipo de gráfico', 'fa-IR': 'تغییر نوع نمودار',
+  'fr-FR': 'Modifier le type de graphique', 'id-ID': 'Ubah Jenis Bagan', 'it-IT': 'Cambia tipo di grafico',
+  'ja-JP': 'グラフの種類を変更', 'ko-KR': '차트 종류 변경', 'pl-PL': 'Zmień typ wykresu',
+  'pt-BR': 'Alterar Tipo de Gráfico', 'ru-RU': 'Изменить тип диаграммы', 'sk-SK': 'Zmeniť typ grafu',
+  'vi-VN': 'Thay đổi loại biểu đồ', 'zh-CN': '更改图表类型', 'zh-HK': '變更圖表類型', 'zh-TW': '變更圖表類型',
+}
+
 const groups: Record<OfficeLocale, readonly [string, string, string, string]> = {
   'ar-SA': ['أخرى', 'تنظيم البيانات', 'أدوات', 'كتل متقدمة'],
   'ca-ES': ['Altres', 'Organització de dades', 'Eines', 'Blocs avançats'],
@@ -128,6 +137,7 @@ const chinese: Record<string, string> = {
 /** Entry aliases follow their existing translated feature, without falling
  * through to the Chinese literals used to construct the source Ribbon. */
 export function completeRibbonMessages(messages: Record<string, string>, locale: OfficeLocale): void {
+  messages['items.sheet.menu.change-chart-type'] = changeChartType[locale]
   messages['groups.media'] = media[locale]
   messages['items.sheet.menu.font-script'] = fontScript[locale][0]
   messages['items.sheet.command.set-font-script'] = fontScript[locale][1]

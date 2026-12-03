@@ -178,6 +178,8 @@ import { commonPublicDocumentExplicitTextStyle, isLocalDocumentTextStyle, public
   setPublicDocumentTextStyle, validatePublicDocumentTextStyle, type UniverDocumentTextStyle, type UniverDocumentTextStyleRun,
   type UniverDocumentTextRangeDescription } from './document-text-style'
 import type { DocumentNoteKind, DocumentNoteMutationRequest } from '../features/document/notes/document-note-types'
+import { DOCUMENT_PARAGRAPH_STYLE_COMMAND, type UniverDocumentParagraphStyle } from './document-paragraph-style'
+import type { DocumentParagraphStylePatch } from '../features/document/services/document-settings'
 import { getDocumentNotesInReferenceOrder } from '../features/document/notes/document-note-references'
 import { getDocumentNoteSettings } from '../features/document/notes/document-note-settings'
 import { documentNotePermissionTargets } from '../features/document/permissions/document-note-permissions'
@@ -3549,13 +3551,18 @@ export class FDocument {
   getParagraphInfos(segmentId = ''): DocumentParagraphInfo[] { return documentPublicParagraphs(this.getPublicBodyIndex(segmentId)) }
   getParagraphs(segmentId = ''): FDocumentParagraph[] { return this.getParagraphInfos(segmentId).map((item) => new FDocumentParagraph(this, item, segmentId)) }
   /** Paragraph APIs and the settings panel share the registered content command. */
-  formatParagraph(paragraphId: string, patch: Partial<DocumentParagraphStyle>, segmentId = ''): boolean {
+  formatParagraph(paragraphId: string, patch: DocumentParagraphStylePatch, segmentId = ''): boolean {
     const scoped = this.getSegmentModel(segmentId), target = textTargets(scoped).find(candidate => (candidate.cellBlockId ?? candidate.blockId) === paragraphId)
     if (!target) throw new RangeError(`Document paragraph with id ${paragraphId} not found`)
     const host = this.getSegmentHost(segmentId)
     const effectivePatch = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) as Partial<DocumentParagraphStyle>
     return this.executeCommand({ id: 'doc.command.format-paragraph', patch: effectivePatch, ...(host ? { host } : {}) },
       { anchor: { ...target, offset: 0 }, focus: { ...target, offset: 0 } }).changed
+  }
+  setParagraphPublicStyle(paragraphId: string, style: UniverDocumentParagraphStyle, segmentId = ''): boolean {
+    const info = this.getParagraphInfos(segmentId).find(paragraph => paragraph.paragraphId === paragraphId)
+    return !!info && Boolean(this.api.executeCommandSync(DOCUMENT_PARAGRAPH_STYLE_COMMAND, { unitId: this.id, segmentId,
+      paragraphId, startOffset: info.startOffset, endOffset: info.endOffset, style }))
   }
   getParagraph(paragraphId: string, segmentId = ''): FDocumentParagraph | null { return this.findParagraphs({ paragraphId }, segmentId)[0] ?? null }
   findParagraphs(query: string | { text?: string; paragraphId?: string; blockId?: string }, segmentId = ''): FDocumentParagraph[] {
@@ -4012,8 +4019,11 @@ export class FDocumentParagraph {
     if (!style) throw new Error(`Document paragraph with id ${this.info.paragraphId} not found`)
     return style
   }
-  setParagraphStyle(style: Partial<DocumentParagraphStyle>): boolean {
+  setParagraphStyle(style: DocumentParagraphStylePatch): boolean {
     return this.document.formatParagraph(this.info.paragraphId, style, this.segmentId)
+  }
+  setStyle(style: UniverDocumentParagraphStyle): boolean {
+    return this.document.setParagraphPublicStyle(this.info.paragraphId, style, this.segmentId)
   }
 
   private identity(): DocumentParagraphIdentity {

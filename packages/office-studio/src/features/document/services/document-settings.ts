@@ -9,8 +9,9 @@ import { documentStoredBlockHosts } from '../model/document-block-host'
 import { documentTableGrid } from '../model/document-table-grid'
 import { documentTableColumnWidths } from '../model/document-table-style'
 import { documentSectionColumns, validateDocumentSectionColumns, type DocumentSectionColumn } from '../model/document-section-columns'
+import { DOCUMENT_PARAGRAPH_BORDER_FIELDS, documentParagraphBorderValue, type DocumentParagraphBorderField, type DocumentParagraphBorderValue } from '../model/document-horizontal-line'
 
-export type DocumentParagraphStylePatch = Partial<DocumentParagraphStyle>
+export type DocumentParagraphStylePatch = Partial<DocumentParagraphStyle> & Partial<Record<DocumentParagraphBorderField, DocumentParagraphBorderValue>>
 export type DocumentSectionSetupPatch = Partial<DocumentSectionSetup>
 
 export interface DocumentPageSetupRequest {
@@ -97,12 +98,14 @@ export const DOCUMENT_PARAGRAPH_STYLE_FIELDS = [
   'indentFirstLine', 'hanging', 'spacingRule', 'wordWrap', 'snapToGrid',
   'keepLines', 'keepNext', 'widowControl', 'pageBreakBefore',
 ] as const
-const paragraphStyleFields = new Set<string>(DOCUMENT_PARAGRAPH_STYLE_FIELDS)
+export const DOCUMENT_PARAGRAPH_PATCH_FIELDS = [...DOCUMENT_PARAGRAPH_STYLE_FIELDS, 'direction', ...DOCUMENT_PARAGRAPH_BORDER_FIELDS] as const
+const paragraphStyleFields = new Set<string>(DOCUMENT_PARAGRAPH_PATCH_FIELDS)
 
 export function validateDocumentParagraphStylePatch(patch: DocumentParagraphStylePatch, currentSpacingRule: NonNullable<DocumentParagraphStyle['spacingRule']> = 'auto'): void {
   if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) throw new TypeError('Paragraph style patch must be an object')
   for (const [key, value] of Object.entries(patch)) {
     if (!paragraphStyleFields.has(key)) throw new TypeError(`Unsupported paragraph setting: ${key}`)
+    if (DOCUMENT_PARAGRAPH_BORDER_FIELDS.some(field => field === key)) { documentParagraphBorderValue(value); continue }
     if (key === 'direction') {
       if (value !== 'auto' && value !== 'ltr' && value !== 'rtl') throw new TypeError('Unsupported paragraph direction')
       continue
@@ -136,8 +139,20 @@ export function applyDocumentParagraphStylePatch(block: DocumentBlock, patch: Do
   if (patch.spacingRule !== undefined && patch.lineHeight === undefined) {
     validateDocumentParagraphStylePatch({ lineHeight: block.style.lineHeight }, patch.spacingRule)
   }
-  block.style = { ...block.style, ...patch }
-  markDocumentParagraphPaginationAuthored(block, patch)
+  const local = { ...patch }
+  for (const field of DOCUMENT_PARAGRAPH_BORDER_FIELDS) if (Object.hasOwn(local, field)) {
+    const source = block.metadata.univerBodyParagraphSource
+    const record = source && typeof source === 'object' && !Array.isArray(source) ? source as Record<string, unknown> : { version: 1 }
+    const paragraph = record.paragraph && typeof record.paragraph === 'object' && !Array.isArray(record.paragraph)
+      ? record.paragraph as Record<string, unknown> : { paragraphId: block.id }
+    const style = paragraph.paragraphStyle && typeof paragraph.paragraphStyle === 'object' && !Array.isArray(paragraph.paragraphStyle)
+      ? paragraph.paragraphStyle as Record<string, unknown> : {}
+    paragraph.paragraphStyle = { ...style, [field]: cloneModel(local[field]) }
+    block.metadata.univerBodyParagraphSource = { ...record, paragraph }
+    delete local[field]
+  }
+  block.style = { ...block.style, ...local }
+  markDocumentParagraphPaginationAuthored(block, local)
 }
 
 export function validateDocumentSectionSetupPatch(patch: DocumentSectionSetupPatch): void {
