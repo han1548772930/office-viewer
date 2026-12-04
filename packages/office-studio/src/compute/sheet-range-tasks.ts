@@ -60,6 +60,7 @@ function formatAction(operation: string, value: unknown): void {
     if (value.kind === 'horizontal') { if (!['general', 'left', 'center', 'right', 'justify'].includes(String(value.value))) invalid() }
     else if (value.kind === 'vertical') { if (!['top', 'middle', 'bottom'].includes(String(value.value))) invalid() }
     else if (value.kind === 'wrap') { if (!['overflow', 'clip', 'wrap'].includes(String(value.value))) invalid() }
+    else if (value.kind === 'protection') { if (!isRecord(value.value) || !Object.keys(value.value).length || Object.entries(value.value).some(([key, flag]) => !['locked', 'hidden'].includes(key) || typeof flag !== 'boolean')) invalid() }
     else if (value.kind === 'shrink') { if (value.value !== undefined && typeof value.value !== 'boolean') invalid() }
     else if (value.kind === 'rotation') { if (value.value !== 'v' && (typeof value.value !== 'number' || !Number.isFinite(value.value) || value.value < -90 || value.value > 90)) invalid() }
     else if (value.kind !== 'toggle-wrap') invalid()

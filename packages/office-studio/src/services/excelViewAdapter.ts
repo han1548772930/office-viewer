@@ -1,3 +1,5 @@
+import { normalizeNativeSheetProtection, type NativeSheetProtection } from '../domain/sheet-native-protection.ts'
+import { normalizeNativeWorkbookProtection, type NativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
 import { readSheetFreeze, type SheetFreezeView } from '../domain/sheet-freeze.ts'
 import type { CellScalar, CellStyle, SpreadsheetSheet, ChartModel, PivotCacheModel, PivotTableModel, SheetTableModel, WorkbookModel, SpreadsheetCell, SheetDataValidationRule, SheetRangeProtectionRule, SheetWorksheetProtectionRule, SheetOutlineState, SheetAutoFilter, SparklineSpec, SheetConditionalFormatRule, SlicerCacheModel, SlicerModel } from '../domain/model.ts'
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model.ts'
@@ -61,6 +63,7 @@ export interface ExcelCellView {
   rotation?: number
   rotationVertical?: boolean
   indent?: number
+  protection?: CellStyle['protection'] | null
   shrinkToFit?: boolean
   hyperlink?: string | null
   sparkline?: SparklineSpec
@@ -140,10 +143,11 @@ export interface ExcelSheetView {
   dataValidations?: SheetDataValidationRule[]
   rangeProtectionRules?: SheetRangeProtectionRule[]
   /** null explicitly removes protection; an omitted value preserves its source. */
+  nativeProtection?: NativeSheetProtection | null
   worksheetProtection?: SheetWorksheetProtectionRule | null
   conditionalFormats?: SheetConditionalFormatRule[]
 }
-export interface ExcelWorkbookView { id?: string; name: string; sheets: ExcelSheetView[]; activeSheetId?: string; watermark?: SheetWatermarkModel | null; printSettings?: SheetPrintSettings | null; charts?: ChartModel[]; pivotTables?: PivotTableModel[]; pivotCaches?: PivotCacheModel[]; slicers?: SlicerModel[]; slicerCaches?: SlicerCacheModel[]; slicerStyles?: ISlicerStylesDefinition; timelineStyles?: ITimelineStylesDefinition; tables?: SheetTableModel[]; date1904?: boolean; calculationMode?: 'automatic' | 'manual'; calculationSettings?: IWorkbookCalculationSettings; metadata?: Record<string, unknown>; defaultStyle?: SheetStyleSource; styles?: Record<string, SheetCellStylePatch>; rangeThemes?: Record<string, SheetRangeThemeStyle> }
+export interface ExcelWorkbookView { nativeProtection?: NativeWorkbookProtection | null; id?: string; name: string; sheets: ExcelSheetView[]; activeSheetId?: string; watermark?: SheetWatermarkModel | null; printSettings?: SheetPrintSettings | null; charts?: ChartModel[]; pivotTables?: PivotTableModel[]; pivotCaches?: PivotCacheModel[]; slicers?: SlicerModel[]; slicerCaches?: SlicerCacheModel[]; slicerStyles?: ISlicerStylesDefinition; timelineStyles?: ITimelineStylesDefinition; tables?: SheetTableModel[]; date1904?: boolean; calculationMode?: 'automatic' | 'manual'; calculationSettings?: IWorkbookCalculationSettings; metadata?: Record<string, unknown>; defaultStyle?: SheetStyleSource; styles?: Record<string, SheetCellStylePatch>; rangeThemes?: Record<string, SheetRangeThemeStyle> }
 export const cellKey = (row: number, col: number): string => {
   let result = ''
   for (let index = col; index >= 0; index = Math.floor(index/26)-1) result = String.fromCharCode(index%26+65)+result
@@ -172,6 +176,7 @@ export const toExcelCellView = (cell: SpreadsheetCell): ExcelCellView => ({
   rawNumberFormat: cell.style.numberFormat, wrap: cell.style.wrap, wrapStrategy: cell.style.wrapStrategy, border: cell.style.border,
   rotation: cell.style.rotation === 255 ? 0 : cell.style.rotation,
   rotationVertical: cell.style.rotationVertical === true || cell.style.rotation === 255,
+  protection: cell.style.protection ? { ...cell.style.protection } : undefined,
   indent: cell.style.indent, shrinkToFit: cell.style.shrinkToFit,
   hyperlink: cell.hyperlink ?? undefined,
   sparkline: cell.sparkline ? { ...cell.sparkline } : undefined,
@@ -184,6 +189,7 @@ export const toExcelCellView = (cell: SpreadsheetCell): ExcelCellView => ({
 function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
   const shapes = workbookShapesFromInput(workbook.sheets)
   return {
+    nativeProtection: workbook.nativeProtection ? normalizeNativeWorkbookProtection(workbook.nativeProtection) : null,
     id: workbook.id, name: workbook.name, activeSheetId: workbook.activeSheetId, date1904: workbook.date1904, calculationMode: workbook.calculationMode ?? 'automatic',
     ...(workbook.calculationSettings === undefined ? {} : { calculationSettings: normalizeWorkbookCalculationSettings(workbook.calculationSettings) }),
     watermark: workbook.watermark ? cloneModel(workbook.watermark) : null,
@@ -248,6 +254,7 @@ function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
         date1904: workbook.date1904,
         dataValidations: sheet.dataValidations ? cloneModel(sheet.dataValidations) : undefined,
         rangeProtectionRules: sheet.rangeProtectionRules?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })), allowedUserIds: [...rule.allowedUserIds] })),
+        nativeProtection: sheet.nativeProtection ? normalizeNativeSheetProtection(sheet.nativeProtection) : null,
         worksheetProtection: sheet.worksheetProtection ? { ...sheet.worksheetProtection, allowedUserIds: [...sheet.worksheetProtection.allowedUserIds] } : null,
         conditionalFormats: sheet.conditionalFormats?.map(cloneConditionalFormatRule),
       }
@@ -389,6 +396,7 @@ export function applyExcelCellView(position: { row: number; col: number }, cell:
       horizontal: cell.align ?? previous?.style.horizontal ?? 'general', vertical: cell.vertical ?? previous?.style.vertical ?? 'middle',
       wrap: cell.wrap ?? previous?.style.wrap ?? false, wrapStrategy: cell.wrapStrategy ?? previous?.style.wrapStrategy, border: cell.border ?? previous?.style.border,
       rotation, rotationVertical, indent: cell.indent ?? previous?.style.indent,
+      protection: cell.protection === null ? undefined : cell.protection ?? previous?.style.protection,
       shrinkToFit: cell.shrinkToFit ?? previous?.style.shrinkToFit, numberFormat,
       metadata: cell.styleMetadata === null ? undefined : cell.styleMetadata ?? previous?.style.metadata,
     },
@@ -400,7 +408,8 @@ export function applyExcelCellView(position: { row: number; col: number }, cell:
 export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkbookView, numberFormatLocale?: string): WorkbookModel {
   const date1904 = view.date1904 ?? workbook.date1904
   const result: WorkbookModel = {
-    ...workbook, id: view.id ?? workbook.id, name: view.name, activeSheetId: view.activeSheetId ?? workbook.activeSheetId, date1904,
+    ...workbook,
+    nativeProtection: view.nativeProtection === null ? undefined : view.nativeProtection === undefined ? workbook.nativeProtection : normalizeNativeWorkbookProtection(view.nativeProtection), id: view.id ?? workbook.id, name: view.name, activeSheetId: view.activeSheetId ?? workbook.activeSheetId, date1904,
     watermark: view.watermark === null ? undefined : view.watermark === undefined ? workbook.watermark : normalizeSheetWatermark(view.watermark),
     printSettings: view.printSettings === null ? undefined : view.printSettings === undefined ? workbook.printSettings : normalizeSheetPrintSettings(view.printSettings),
     metadata: view.metadata ? cloneModel(view.metadata) : workbook.metadata,
@@ -444,6 +453,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
         dataValidations: source.dataValidations ? cloneModel(source.dataValidations) : original?.dataValidations,
         conditionalFormats: (source.conditionalFormats ?? original?.conditionalFormats)?.map(cloneConditionalFormatRule),
         rangeProtectionRules: source.rangeProtectionRules?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })), allowedUserIds: [...rule.allowedUserIds] })) ?? original?.rangeProtectionRules,
+        nativeProtection: source.nativeProtection === null ? undefined : source.nativeProtection === undefined ? original?.nativeProtection : normalizeNativeSheetProtection(source.nativeProtection),
         worksheetProtection: source.worksheetProtection === null ? undefined : source.worksheetProtection === undefined ? original?.worksheetProtection
           : { ...source.worksheetProtection, allowedUserIds: [...source.worksheetProtection.allowedUserIds] },
         rowCount: source.rowCount, columnCount: source.columnCount,
@@ -500,10 +510,10 @@ export function sheetViewCellStylePatch(cell: ExcelCellView | undefined): SheetC
   }
   if (Object.keys(font).length) patch.font = font
   const fields = { background: 'fill', align: 'horizontal', vertical: 'vertical', wrap: 'wrap', wrapStrategy: 'wrapStrategy',
-    border: 'border', rotation: 'rotation', rotationVertical: 'rotationVertical', indent: 'indent', shrinkToFit: 'shrinkToFit', styleMetadata: 'metadata' } as const
+    border: 'border', rotation: 'rotation', rotationVertical: 'rotationVertical', indent: 'indent', shrinkToFit: 'shrinkToFit', protection: 'protection', styleMetadata: 'metadata' } as const
   for (const [field, key] of Object.entries(fields)) {
     const value = cell[field as keyof typeof fields]
-    if (value !== undefined && !(key === 'metadata' && value === null)) Object.assign(patch, { [key]: value })
+    if (value !== undefined && !((key === 'metadata' || key === 'protection') && value === null)) Object.assign(patch, { [key]: value })
   }
   if (cell.rawNumberFormat !== undefined) patch.numberFormat = cell.rawNumberFormat
   else if (cell.numberFormat !== undefined) patch.numberFormat = SHEET_NUMBER_FORMATS[cell.numberFormat]
@@ -527,7 +537,7 @@ export function sheetViewCellAt(sheet: ExcelSheetView, row: number, col: number,
     vertical: style.vertical, rawNumberFormat: style.numberFormat, numberFormat: classifySheetNumberFormat(style.numberFormat) === 'custom' ? undefined
       : classifySheetNumberFormat(style.numberFormat) as SheetNumberFormat, wrap: style.wrap, wrapStrategy: style.wrapStrategy, border: style.border,
     rotation: style.rotation, rotationVertical: style.rotationVertical, indent: style.indent, shrinkToFit: style.shrinkToFit,
-    styleMetadata: style.metadata, authoredStyle: cell ? cell.authoredStyle ?? (cell.authoredStyleReference ? {} : inherited) : {}, themeStyle: cell?.themeStyle }
+    protection: style.protection, styleMetadata: style.metadata, authoredStyle: cell ? cell.authoredStyle ?? (cell.authoredStyleReference ? {} : inherited) : {}, themeStyle: cell?.themeStyle }
 }
 
 export function sheetModelCellViewAt(workbook: WorkbookModel, sheet: SpreadsheetSheet, row: number, col: number): ExcelCellView {

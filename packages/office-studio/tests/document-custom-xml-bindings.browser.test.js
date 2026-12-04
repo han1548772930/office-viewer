@@ -19,6 +19,10 @@ import * as bindings from '/packages/office-studio/src/features/document/service
 import * as interaction from '/packages/office-studio/src/features/document/controllers/content-control-interaction'
 import * as editor from '/packages/office-studio/src/api/document-editor-commands'
 import * as search from '/packages/office-studio/src/features/document/services/document-search'
+import * as mergeData from '/packages/office-studio/src/features/document/services/document-mail-merge-data'
+import * as mergeFields from '/packages/office-studio/src/features/document/services/document-mail-merge-fields'
+import * as textFields from '/packages/office-studio/src/features/document/model/document-text-fields'
+import * as mergeConnection from '/packages/office-studio/src/features/document/services/document-mail-merge-connection'
 const copy = value => structuredClone(value)
 const permission = { documentId: 'custom-xml-browser', userId: 'editor' }
 function paragraph(id, text) { const block = modelTools.createParagraph(text); block.id = id; return block }
@@ -48,7 +52,8 @@ const history = opened => ({ undo: opened.studio.editor.history.units[opened.doc
 const xmlValues = model => Array.from(new DOMParser().parseFromString(model.customXmlParts[0].xml, 'application/xml').documentElement.children)
   .map(element => element.textContent)
 const selection = (id, start, end = start) => ({ anchor: { blockId: id, offset: start }, focus: { blockId: id, offset: end } })
-window.xmlBindingFixture = { copy, permission, paragraph, make, open, info, text, history, xmlValues, selection, controls, bindings, interaction, editor, search }
+window.xmlBindingFixture = { copy, permission, paragraph, make, open, info, text, history, xmlValues, selection, controls, bindings, interaction, editor, search,
+  mergeData, mergeFields, textFields, mergeConnection }
 </script></body></html>`
 
 let server, browser, page, baseURL, pageErrors
@@ -71,6 +76,105 @@ beforeEach(async () => {
   await page.goto(baseURL); await page.waitForFunction(() => !!window.xmlBindingFixture)
 })
 afterEach(async () => { await page?.close(); assert.deepEqual(pageErrors, []) })
+
+test('mail merge recipients, field insertion and detached output use facade history and public snapshots', async () => {
+  const observed = await page.evaluate(() => {
+    const f = window.xmlBindingFixture, model = f.make([]); model.blocks = [f.paragraph('letter', 'Dear !')]
+    const opened = f.open(model); let reopened
+    try {
+      const data = { version: 1, fields: ['Name'], records: [['Mira &😀<'], ['']] }
+      opened.document.setMailMergeData(data)
+      const saved = opened.document.getMailMergeData(), stack = f.history(opened)
+      opened.document.undo(); const undone = opened.document.getMailMergeData()
+      opened.document.redo(); const redone = opened.document.getMailMergeData()
+      opened.document.insertMailMergeField('Name', f.selection('letter', 5))
+      const beforePreview = JSON.stringify(opened.document.getModel()), preview = opened.document.previewMailMerge(0)
+      const previewUnchanged = beforePreview === JSON.stringify(opened.document.getModel())
+      const snapshot = opened.document.getSnapshot(); reopened = f.open(snapshot)
+      const before = JSON.stringify(opened.document.getModel())
+      const generated = opened.document.createMailMergeDocument(0), result = f.copy(generated.getModel())
+      return { saved, redone, undone, stack, reopenedData: reopened.document.getMailMergeData(),
+        before, previewUnchanged, after: JSON.stringify(opened.document.getModel()), preview: f.copy(preview.model), result }
+    } finally { reopened?.dispose(); opened.dispose() }
+  })
+  assert.deepEqual(observed.saved, observed.redone); assert.deepEqual(observed.saved, observed.reopenedData)
+  assert.equal(observed.undone, undefined); assert.deepEqual(observed.stack, { undo: 1, redo: 0 })
+  assert.equal(observed.before, observed.after)
+  assert.equal(observed.previewUnchanged, true)
+  assert.equal(observed.preview.blocks[0].runs.map(run => run.text).join(''), 'Dear Mira &😀<!')
+  assert.equal(observed.result.blocks[0].runs.map(run => run.text).join(''), 'Dear Mira &😀<!')
+  assert.equal(observed.result.customXmlParts.some(part => part.storeItemID === '{6563A310-37A3-4DF1-9E41-91F314508D46}'), false)
+})
+
+test('native IF instruction XML resolves nested quoted MERGEFIELD and locked cache without executing code', async () => {
+  const observed = await page.evaluate(() => {
+    const f = window.xmlBindingFixture, context = { data: { version: 1, fields: ['Name'], records: [['Mira']] }, recordIndex: 0, sequence: 1 }
+    const make = locked => ({ id: 'condition', field: 'IF', instruction: ' IF "" = "Mira" "yes" "no" ', startOffset: 0, endOffset: 3,
+      metadata: { source: { instruction: ' IF "" = "Mira" "yes" "no" ', instructionNamespaces: { w: 'http://schemas.openxmlformats.org/wordprocessingml/2006/main' },
+        instructionXml: '<w:r><w:instrText> IF "</w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"' + (locked ? ' w:fldLock="1"' : '') + '/></w:r>'
+          + '<w:r><w:instrText> MERGEFIELD Name </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Old</w:t></w:r>'
+          + '<w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:instrText>" = "Mira" "yes" "no" </w:instrText></w:r>' } } })
+    return [false, true].map(locked => {
+      const field = make(locked), instruction = f.mergeFields.documentMailMergeNativeInstruction(field, context)
+      return f.mergeFields.evaluateDocumentMailMergeField({ ...field, instruction }, context)
+    })
+  })
+  assert.deepEqual(observed, ['yes', 'no'])
+})
+
+test('mail merge generation rejects changed templates and aborts without publishing partial recipients', async () => {
+  const observed = await page.evaluate(async () => {
+    const f = window.xmlBindingFixture, model = f.make([]); model.blocks = [f.paragraph('letter', '')]
+    const opened = f.open(model)
+    try {
+      const data = { version: 1, fields: ['Name'], records: [['A'], ['B'], ['C']] }
+      opened.document.setMailMergeData(data); opened.document.insertMailMergeField('Name', f.selection('letter', 0))
+      const before = JSON.stringify(opened.document.getModel()), controller = new AbortController()
+      let aborted = false, stale = false
+      try { await opened.document.generateMailMerge({ signal: controller.signal, onProgress: () => controller.abort() }) }
+      catch { aborted = controller.signal.aborted }
+      const afterAbort = JSON.stringify(opened.document.getModel())
+      try { await opened.document.generateMailMerge({ onProgress: done => { if (done === 1) opened.document.setMailMergeData({ ...data, name: 'changed' }) } }) }
+      catch { stale = true }
+      return { before, afterAbort, aborted, stale, name: opened.document.getMailMergeData().name }
+    } finally { opened.dispose() }
+  })
+  assert.equal(observed.aborted, true); assert.equal(observed.before, observed.afterAbort)
+  assert.equal(observed.stale, true); assert.equal(observed.name, 'changed')
+})
+
+test('native mail merge source is explicitly selected from its OPC relation without fetching during inspection', async () => {
+  const observed = await page.evaluate(async () => {
+    const f = window.xmlBindingFixture, model = f.make([])
+    model.metadata.documentMailMergeConnection = { version: 1,
+      sourceXml: '<w:mailMerge xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:dataSource r:id="data"/><w:query w:val="SELECT * FROM [Sheet1$]"/></w:mailMerge>',
+      package: { version: 1, ownerPart: 'word/settings.xml', relationships: [{ id: 'data', kind: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/mailMergeSource', target: 'data.csv', external: false }],
+        parts: [{ partName: 'word/data.csv', contentType: 'text/csv', dataBase64: btoa('Name\r\nMira') }] } }
+    const opened = f.open(model)
+    try {
+      const copy = opened.document.getMailMergeConnection(), input = f.mergeConnection.documentMailMergeConnectionInput(copy)
+      copy.package.relationships[0].target = 'mutated.csv'
+      return { text: await input.source.text(), worksheet: input.worksheet, name: input.source.name,
+        originalTarget: opened.document.getMailMergeConnection().package.relationships[0].target }
+    } finally { opened.dispose() }
+  })
+  assert.deepEqual(observed, { text: 'Name\r\nMira', worksheet: 'Sheet1', name: 'data.csv', originalTarget: 'data.csv' })
+})
+
+test('native mail merge refuses to ignore a database filter or resolve a missing OPC source', async () => {
+  const observed = await page.evaluate(() => {
+    const f = window.xmlBindingFixture, source = {
+      version: 1, sourceXml: '<w:mailMerge xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:dataSource r:id="data"/><w:query w:val="SELECT * FROM [Sheet1$] WHERE Active=1"/></w:mailMerge>',
+      package: { version: 1, ownerPart: 'word/settings.xml', relationships: [{ id: 'data', kind: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/mailMergeSource', target: 'https://example.test/data.csv', external: true }], parts: [] },
+    }
+    let filtered = false, dangling = false
+    try { f.mergeConnection.documentMailMergeConnectionInput(source) } catch { filtered = true }
+    source.package.relationships = []
+    try { f.mergeConnection.documentMailMergeConnectionInput(source) } catch { dangling = true }
+    return { filtered, dangling }
+  })
+  assert.deepEqual(observed, { filtered: true, dangling: true })
+})
 
 test('namespace and leaf-text aliases update a header peer, XML and caches in one undoable facade transaction', async () => {
   const observed = await page.evaluate(() => {

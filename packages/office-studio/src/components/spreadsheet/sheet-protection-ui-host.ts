@@ -4,6 +4,14 @@ import { createBlankWorkbook, type SheetRangeProtectionRule, type SheetWorksheet
 import { cloneModel } from '../../domain/serialization.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import { applyExcelWorkbookView, type ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
+import { OfficeComputeClient } from '../../compute/client.ts'
+import { SHEET_NATIVE_PROTECTION_COMMANDS, withSheetProtectionPassword } from '../../api/sheet-native-protection-commands.ts'
+import { WORKBOOK_NATIVE_PROTECTION_COMMANDS } from '../../api/workbook-native-protection-commands.ts'
+import type { NativeSheetProtection } from '../../domain/sheet-native-protection.ts'
+import { prepareNativeSheetProtection, prepareNativeWorkbookProtection } from '../../features/sheet-protection/native-protection-update.ts'
+import { authorizeNativeProtectionChange, assertNativeWorkbookChanges } from '../../features/sheet-protection/sheet-native-capabilities.ts'
+import { authorizeNativeWorkbookProtection } from '../../features/sheet-protection/workbook-native-capabilities.ts'
+import { canEditWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
 import { assertRangeProtectionChanges, assertWorksheetProtectionChanges, removeSheetRangeProtectionRule,
   setSheetRangeProtectionRule, setWorksheetProtectionRule } from '../../features/sheet-protection/range-protection.ts'
 
@@ -79,8 +87,36 @@ export function captureSheetProtectionUiHost(context: SheetProtectionUiContext, 
     publishedModel = candidate
     return true
   }
+  const executeNative = async (scope: 'sheet' | 'workbook', protect: boolean, password: string, flags: NativeSheetProtection['flags'], signal: AbortSignal): Promise<boolean> => {
+    const check = () => {
+      signal.throwIfAborted(); assertCurrent()
+      if (!permissions()[protect ? 'createProtect' : 'manageProtect']) throw new Error('当前用户没有修改保护设置的权限。')
+      if (scope === 'sheet' && !canEditWorksheetProtection(sheet, userId)) throw new Error('当前用户没有工作表编辑权限。')
+    }
+    check()
+    const commands = scope === 'sheet' ? SHEET_NATIVE_PROTECTION_COMMANDS : WORKBOOK_NATIVE_PROTECTION_COMMANDS
+    if (studio) return studio.executeCommand(commands[protect ? 'protect' : 'unprotect'], withSheetProtectionPassword(request({ flags }), password, { signal }))
+    const client = new OfficeComputeClient(), candidate = cloneModel(model), context = { unitId, revision: 0, assertCurrent: check }
+    try {
+      if (scope === 'sheet') {
+        const target = candidate.sheets.find(item => item.id === sheetId)!
+        const protection = await prepareNativeSheetProtection(client, sheet.nativeProtection, protect, password, flags, context, { signal })
+        if (protection) target.nativeProtection = protection; else delete target.nativeProtection
+        authorizeNativeProtectionChange(candidate, sheetId, sheet.nativeProtection)
+      } else {
+        candidate.nativeProtection = await prepareNativeWorkbookProtection(client, model.nativeProtection, protect, password, context, { signal })
+        if (candidate.metadata) candidate.metadata.structureProtected = protect
+        authorizeNativeWorkbookProtection(candidate, model.nativeProtection)
+      }
+      assertNativeWorkbookChanges(model, candidate)
+      assertWorksheetProtectionChanges(model, candidate, userId); assertRangeProtectionChanges(model, candidate, userId)
+      check()
+      if (equivalentModelData(model, candidate) || !standalone!.commit(candidate, { current, sameTarget })) return false
+      publishedModel = candidate; return true
+    } finally { client.dispose() }
+  }
   return { studio, unitId, sheetId, model, sheet, view, userId, revision, historyGeneration, permissionGeneration,
-    sameTarget, current, assertCurrent, request, execute, getModel, permissions,
+    sameTarget, current, assertCurrent, request, execute, executeNative, getModel, permissions,
     revoke: () => { revoked = true } }
 }
 

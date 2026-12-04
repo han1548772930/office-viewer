@@ -1,3 +1,4 @@
+import { calculateOfficePassword } from './office-password.worker.ts'
 import { ComputeError, normalizeComputeError } from './errors.ts'
 import { isNumericStatistics, progressUnits } from './guards.ts'
 import { COMPUTE_PROTOCOL_VERSION, isRecord } from './protocol.ts'
@@ -88,6 +89,7 @@ async function calculate(loaded: LoadedComputeWasm, task: ComputeTask, context: 
   // Large creation/copy steps remain cancellable by the client's kill/recreate.
   await module.compute_yield()
   checkCancellation(context)
+  if (task.kind === 'officePassword') return calculateOfficePassword(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'textToColumns') return calculateTextToColumns(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'removeDuplicates') return calculateRemoveDuplicates(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'drawingmlEffects') return calculateDrawingMLEffects(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
@@ -314,7 +316,7 @@ async function handle(request: ComputeWorkerRequest): Promise<void> {
           || output.kind === 'validationListQuery' || output.kind === 'formulaNumeric' || output.kind === 'formulaRecalculation' || output.kind === 'formulaBatch'
           || output.kind === 'documentBidi' || output.kind === 'documentShaping' || output.kind === 'sheetRange' || output.kind === 'drawingmlEffects'
           || output.kind === 'pivotReport' || output.kind === 'sparklineSamples' || output.kind === 'goalSeek' || output.kind === 'solver'
-          || output.kind === 'textToColumns' || output.kind === 'removeDuplicates' ? 1 : 0 },
+          || output.kind === 'officePassword' || output.kind === 'textToColumns' || output.kind === 'removeDuplicates' ? 1 : 0 },
     } }, buffers)
   } catch (error) {
     const failure = normalizeComputeError(error)
@@ -337,7 +339,7 @@ scope.addEventListener('message', (event) => {
       && data.context.kind !== 'chartStatistics' && data.context.kind !== 'slicerMembers' && data.context.kind !== 'checkboxCells'
       && data.context.kind !== 'validationListQuery' && data.context.kind !== 'formulaNumeric' && data.context.kind !== 'formulaRecalculation' && data.context.kind !== 'formulaBatch'
       && data.context.kind !== 'documentBidi' && data.context.kind !== 'documentShaping' && data.context.kind !== 'sheetRange'
-      && data.context.kind !== 'solver' && data.context.kind !== 'goalSeek' && data.context.kind !== 'textToColumns' && data.context.kind !== 'removeDuplicates'
+      && data.context.kind !== 'officePassword' && data.context.kind !== 'solver' && data.context.kind !== 'goalSeek' && data.context.kind !== 'textToColumns' && data.context.kind !== 'removeDuplicates'
       && data.context.kind !== 'drawingmlEffects' && data.context.kind !== 'pivotReport' && data.context.kind !== 'sparklineSamples')) {
       throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '计算请求的计算域无效')
     }

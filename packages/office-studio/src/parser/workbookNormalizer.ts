@@ -38,6 +38,7 @@ import { restoreNativeSheetEmbedTabs } from './office-embedding-interop'
 import { hydrateNativeSheetOfficeEmbeds } from './office-native-sheet-embedding'
 import { normalizeDocument } from './documentNormalizer'
 import { normalizeNativeSheetProtection } from '../domain/sheet-native-protection.ts'
+import { normalizeNativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
 
 function normalizeCell(value: unknown): SpreadsheetCell {
   const raw = record(value)
@@ -570,6 +571,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
   const rangeThemes = normalizeWorkbookTableThemes(data.rangeThemes, data.rangeThemeOrder)
   const nativeTableThemes = normalizeWorkbookNativeTableThemes(data.nativeTableThemes, themeSourceBudget)
   const workbook: WorkbookModel = {
+    ...(data.nativeProtection === undefined ? {} : { nativeProtection: normalizeNativeWorkbookProtection(data.nativeProtection) }),
     id, kind: 'workbook', name: envelope.fileName, sheets,
     activeSheetId: sheets[finite(data.activeSheet)]?.id ?? sheets[0]!.id,
     date1904: data.date1904 === true, modified: false,

@@ -1,3 +1,8 @@
+import { registerDocumentMailMergeCommands } from './document-mail-merge-commands.ts'
+import { registerSheetNativeProtectionCommands } from './sheet-native-protection-commands.ts'
+import { registerWorkbookNativeProtectionCommands } from './workbook-native-protection-commands.ts'
+import { assertNativeWorkbookStructure } from '../features/sheet-protection/workbook-native-capabilities.ts'
+import { assertNativeWorkbookChanges, canNativeRangeSelect, isAuthorizedNativeAxisPlan, copyNativeAxisPlan, authorizeNativeAxisPlan } from '../features/sheet-protection/sheet-native-capabilities.ts'
 import { registerSheetGoalSeekCommands, sheetGoalSeekCommandInput, SHEET_GOAL_SEEK_COMMAND } from './sheet-goal-seek-commands.ts'
 import { OPEN_SHEET_GOAL_SEEK_OPERATION } from './sheet-goal-seek-editors.ts'
 import { disposeOfficePlugins, officePluginsFor, type OfficePlugin, type OfficeServiceKey } from './office-plugins'
@@ -1083,7 +1088,7 @@ export class OfficeStudio {
       assertWorkbookConditionalFormatBudget(candidate.sheets)
       for (const sheet of candidate.sheets) if (!canViewWorksheetProtection(sheet, this.currentUserId)
         || !canViewProtectedRanges(sheet, [{ startRow: 0, endRow: 1_048_575, startCol: 0, endCol: 16_383 }], this.currentUserId)) throw new Error('同步快照包含当前用户不可查看的工作表或范围。')
-      if (expected.localHistory) { assertWorkbookProtectionCapabilityChanges(this, before, candidate); assertWorksheetProtectionChanges(before, candidate, this.currentUserId); assertRangeProtectionChanges(before, candidate, this.currentUserId); this.assertChartHostChanges(before, candidate) }
+      if (expected.localHistory) { assertNativeWorkbookChanges(before, candidate, true); assertWorkbookProtectionCapabilityChanges(this, before, candidate); assertWorksheetProtectionChanges(before, candidate, this.currentUserId); assertRangeProtectionChanges(before, candidate, this.currentUserId); this.assertChartHostChanges(before, candidate) }
       candidate.modified = this.editor.history.isDirty(unitId)
       const publish = () => this.replaceWorkbookModel(unitId, candidate)
       if (this.editor.history.isApplying) publish(); else this.editor.history.publishDerived(unitId, publish)
@@ -1523,6 +1528,9 @@ export class OfficeStudio {
     const requested = normalizeSheetSelection(ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow,
       startCol: range.startColumn, endCol: range.endColumn, ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }) })), requireSheet(workbook, sheetId), options)
     const next = this.selectionStateForSheet(workbook, sheetId, requested)
+    if (next.ranges.some(range => !canNativeRangeSelect(workbook, requireSheet(workbook, sheetId), {
+      startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn,
+    }))) throw new Error('工作表保护不允许选择此范围内的单元格。')
     const switched = unitId !== this._activeWorkbookId || workbook.activeSheetId !== sheetId || this.editor.state.activeKind !== 'workbook'
     // Complete the model operation's validation before publishing any selection state.
     if (workbook.activeSheetId !== sheetId) {
@@ -1790,10 +1798,14 @@ export class OfficeStudio {
     }
     const before = preparedSnapshots?.before ?? cloneModel(current)
     const after = copyWorkbookFormulaClock(preparedCandidate ?? current, preparedSnapshots?.after ?? cloneModel(preparedCandidate ?? current))
+    if (preparedCandidate) copyNativeAxisPlan(preparedCandidate, after)
     const explicitRecalculate = typeof options === 'boolean' ? options : options.recalculate === true
     const updateCandidate = () => update?.(after)
     if (asynchronousPreparation) withDeferredPivotRendering(after, updateCandidate)
     else updateCandidate()
+    // Capture the command's checked author transform before style/cache
+    // normalization changes its complete candidate signature.
+    const nativeAxisHistory = isAuthorizedNativeAxisPlan(before, after) ? before : undefined
     if (equivalentModelData(before, after)) {
       if (explicitRecalculate) this.scheduleWorkbookFormulas(id, before, true)
       return undefined
@@ -1825,6 +1837,8 @@ export class OfficeStudio {
     }
     const validateNormalizedCandidate = (): void => {
       assertWorkbookConditionalFormatBudget(after.sheets)
+      if (nativeAxisHistory) authorizeNativeAxisPlan(before, after)
+      assertNativeWorkbookChanges(before, after)
       assertWorksheetProtectionChanges(before, after, this.currentUserId)
       assertWorkbookProtectionCapabilityChanges(this, before, after)
       assertRangeProtectionChanges(before, after, this.currentUserId)
@@ -2028,11 +2042,11 @@ export class OfficeStudio {
           this.replaceWorkbookModel(id, publication, !selectionSnapshot); initial = false
           publishedRevision = this.getWorkbookRevision(id)
         }
-        else this.replaceWorkbookHistorySnapshot(id, snapshot, !selectionSnapshot, retainActiveSheet)
+        else this.replaceWorkbookHistorySnapshot(id, snapshot, !selectionSnapshot, retainActiveSheet, nativeAxisHistory)
         if (selectionSnapshot) restoreSelection(selectionSnapshot.after)
       }
       const undo = (snapshot: WorkbookModel = before): void => {
-        this.replaceWorkbookHistorySnapshot(id, snapshot, !selectionSnapshot, retainActiveSheet)
+        this.replaceWorkbookHistorySnapshot(id, snapshot, !selectionSnapshot, retainActiveSheet, nativeAxisHistory)
         if (selectionSnapshot) restoreSelection(selectionSnapshot.before)
       }
       const amendment = typeof options === 'boolean' ? undefined : options.amend
@@ -2721,6 +2735,7 @@ export class OfficeStudio {
     const next = cloneModel(current)
     update(next)
     assertWorkbookConditionalFormatBudget(next.sheets)
+    assertNativeWorkbookChanges(current, next)
     assertWorksheetProtectionChanges(current, next, this.currentUserId)
     assertWorkbookProtectionCapabilityChanges(this, current, next)
     assertRangeProtectionChanges(current, next, this.currentUserId)
@@ -2736,12 +2751,16 @@ export class OfficeStudio {
     return true
   }
 
-  private replaceWorkbookHistorySnapshot(id: string, snapshot: WorkbookModel, publishSelection = true, retainActiveSheet = true): void {
+  private replaceWorkbookHistorySnapshot(id: string, snapshot: WorkbookModel, publishSelection = true, retainActiveSheet = true, nativeAxisSource?: WorkbookModel): void {
     this.assertAlive()
     this.assertContentUnitIdentity('workbook', id)
     const current = this.getWorkbookModel(id)
     const next = cloneModel(snapshot)
     if (!current) throw new Error(`Workbook not found: ${id}`)
+    const nativeAxisReplay = nativeAxisSource && [current, next].every(model => nativeAxisSource.sheets.every(sheet =>
+      equivalentModelData(sheet.nativeProtection, model.sheets.find(item => item.id === sheet.id)?.nativeProtection)))
+    if (!nativeAxisReplay) assertNativeWorkbookChanges(current, next, true)
+    else assertNativeWorkbookStructure(current, next, true)
     this.assertChartHostChanges(current, next)
     if (retainActiveSheet && next.sheets.some(sheet => sheet.id === current.activeSheetId && sheet.visible !== false
       && canViewWorksheetProtection(sheet, this.currentUserId))) next.activeSheetId = current.activeSheetId
@@ -3198,6 +3217,9 @@ export class OfficeStudio {
       return changed
     })
     registerSheetRangeEditorCommands(this)
+    registerDocumentMailMergeCommands(this, this.computeClient)
+    this.stopModelSync.push(registerSheetNativeProtectionCommands(this, this.computeClient).dispose)
+    this.stopModelSync.push(registerWorkbookNativeProtectionCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetTextToColumnsCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetTextImportCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetXmlImportCommands(this).dispose)
@@ -3321,7 +3343,7 @@ export class OfficeStudio {
         assertSheetLayoutFormatRanges(ranges)
         this.assertCanEditWorksheet(unitId, sheetId)
         for (const range of ranges) this.assertCanEditRange(unitId, sheetId, range)
-        const label = action.kind === 'horizontal' ? '设置水平对齐' : action.kind === 'vertical' ? '设置垂直对齐'
+        const label = action.kind === 'protection' ? '设置单元格保护' : action.kind === 'horizontal' ? '设置水平对齐' : action.kind === 'vertical' ? '设置垂直对齐'
           : action.kind === 'rotation' ? '设置文字方向' : action.kind === 'shrink' ? '设置缩小字体填充' : '设置文本换行'
         return this.commitWorkbook(unitId, label, model => {
           const sheet = requireSheet(model, sheetId)
@@ -4487,7 +4509,8 @@ export class OfficeStudio {
     const guard = workbookCommandGuard(params)
     const inputCommand = commandId === COMMIT_SHEET_CELL_INPUT_COMMAND
     const protectionCommand = ['sheet.command.set-range-protection', 'sheet.command.remove-range-protection',
-      'sheet.command.add-worksheet-protection', 'sheet.command.delete-worksheet-protection'].includes(commandId)
+      'sheet.command.add-worksheet-protection', 'sheet.command.delete-worksheet-protection', 'sheet.command.protect-native-sheet', 'sheet.command.unprotect-native-sheet',
+      'sheet.command.protect-native-workbook', 'sheet.command.unprotect-native-workbook'].includes(commandId)
     const convertOptions = commandId === SHEET_TABLE_CONVERT_COMMAND ? sheetTableConvertOptions(params) : undefined
     const styleCatalogCommand = Object.values(SHEET_STYLE_CATALOG_COMMANDS).some(id => id === commandId)
     const textImportCommand = Object.values(SHEET_TEXT_IMPORT_COMMANDS).some(id => id === commandId)

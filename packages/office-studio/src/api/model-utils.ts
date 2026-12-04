@@ -22,6 +22,8 @@ import { importOfficeOleResource } from '../features/attachments/office-ole-reso
 import { hydrateOfficeEmbedWorkbook } from '../features/embedding/office-embed-public'
 import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
+import { normalizeNativeSheetProtection } from '../domain/sheet-native-protection.ts'
+import { normalizeNativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
 import { normalizeSheetMergedRanges, sheetMergedRangeExtent } from '../domain/sheet-merges.ts'
 import { normalizeSheetPublicEmptyRows } from '../domain/sheet-sparse-storage.ts'
 import { assertWorkbookSheetCustomMetadata, normalizeSheetCustomMetadataField, type SheetCustomMetadata } from '../features/sheet-workbench/sheet-custom-metadata.ts'
@@ -87,7 +89,10 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   const printSettings = model.printSettings === undefined ? undefined : normalizeSheetPrintSettings(model.printSettings)
   const shapes = workbookShapesFromInput(model.sheets)
   const merges = model.sheets.map(sheet => normalizeSheetMergedRanges(sheet.mergedRanges))
+  const nativeProtection = model.sheets.map(sheet => sheet.nativeProtection === undefined ? undefined : normalizeNativeSheetProtection(sheet.nativeProtection))
+  const workbookProtection = model.nativeProtection === undefined ? undefined : normalizeNativeWorkbookProtection(model.nativeProtection)
   const next = clone(model)
+  if (workbookProtection !== undefined) next.nativeProtection = workbookProtection
   if (watermark !== undefined) next.watermark = watermark
   if (printSettings !== undefined) next.printSettings = printSettings
   next.tables?.forEach((table, index) => { const meta = tableMeta?.[index]; if (meta !== undefined) table.meta = meta })
@@ -95,6 +100,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   next.id ??= randomId('workbook')
   next.sheets = next.sheets.length ? next.sheets : [createBlankSheet()]
   next.sheets.forEach((sheet, index) => {
+    if (nativeProtection[index] !== undefined) sheet.nativeProtection = nativeProtection[index]
     if (shapes[index] !== undefined) sheet.shapes = shapes[index]
     sheet.id ||= randomId(`sheet-${index + 1}`)
     sheet.name ||= `Sheet${index + 1}`
@@ -190,6 +196,7 @@ export function workbookFromInput(value: WorkbookInput = {}): WorkbookModel {
   if (input.watermark !== undefined) base.watermark = normalizeSheetWatermark(input.watermark)
   if (input.printSettings !== undefined) base.printSettings = normalizeSheetPrintSettings(input.printSettings)
   if (input.metadata) base.metadata = clone(input.metadata) as WorkbookModel['metadata']
+  if (input.nativeProtection !== undefined) base.nativeProtection = normalizeNativeWorkbookProtection(input.nativeProtection)
   if (Array.isArray(input.tables)) {
     const meta = input.tables.map((table: unknown) => table && typeof table === 'object' && 'meta' in table && table.meta !== undefined
       ? normalizeSheetTableMeta(table.meta) : undefined)
@@ -261,6 +268,7 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   if (Array.isArray(input.conditionalFormats)) sheet.conditionalFormats = clone({ conditionalFormats: input.conditionalFormats }).conditionalFormats
   if (Array.isArray(input.dataValidations)) sheet.dataValidations = clone(input.dataValidations)
   if (Array.isArray(input.rangeProtectionRules)) sheet.rangeProtectionRules = clone(input.rangeProtectionRules)
+  if (input.nativeProtection !== undefined) sheet.nativeProtection = normalizeNativeSheetProtection(input.nativeProtection)
   if (input.worksheetProtection && typeof input.worksheetProtection === 'object') {
     setWorksheetProtectionRule(sheet, input.worksheetProtection)
   }

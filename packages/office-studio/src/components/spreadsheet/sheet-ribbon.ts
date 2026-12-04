@@ -384,6 +384,14 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           button('sheet.command.decrease-decimals', '减少小数位', { icon: DecimalsArrowLeft, disabled: numberFormatDisabled, gridLayout: { row: 2, column: 4 } }),
         ] },
         { id: 'tools', title: '工具', order: 40, items: [
+          { id: 'sheet.menu.cell-protection', type: 'menu', title: '单元格保护', icon: ShieldCheck, disabled: !state.hasSheet, children: [
+            button('sheet.protection.lock', '锁定单元格', { commandId: 'sheet.command.set-cell-protection', params: { value: { locked: true } } }),
+            button('sheet.protection.unlock', '取消单元格锁定', { commandId: 'sheet.command.set-cell-protection', params: { value: { locked: false } } }),
+            button('sheet.protection.hide-formula', '隐藏公式', { commandId: 'sheet.command.set-cell-protection', params: { value: { hidden: true } } }),
+            button('sheet.protection.show-formula', '显示公式', { commandId: 'sheet.command.set-cell-protection', params: { value: { hidden: false } } }),
+          ] },
+          button('sheet.operation.open-native-protection', '工作表保护', { icon: ShieldCheck, disabled: !state.hasSheet, showLabel: true }),
+          button('sheet.operation.open-native-workbook-protection', '工作簿保护', { icon: ShieldCheck, disabled: !state.hasSheet, showLabel: true }),
           button('sheet.operation.open-range-protection', '保护范围', { icon: ShieldCheck, params: { mode: 'add' }, disabled: !state.hasSheet || state.rangeProtectionEditable === false, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
           shortcutPanelRibbonItem(tr('shortcut-panel.title', '快捷键面板'), state.shortcutPanelOpen),
           featureSearchRibbonItem(tr('feature-search.title', '搜索功能')),

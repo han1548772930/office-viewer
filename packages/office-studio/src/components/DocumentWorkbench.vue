@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import DocumentMailMergePanel from './document/DocumentMailMergePanel.vue'
+import { useDocumentMailMerge } from './document/use-document-mail-merge'
+
 import { cloneModel } from '../domain/serialization'
 import { documentDefaultStyle } from '../features/document/model/document-default-style'
 import { FileText, FileUp, Printer, Save, X } from 'lucide-vue-next'
@@ -540,6 +543,15 @@ const canManagePermissionRules = computed(() => canManageDocumentPermissions(per
 const canComment = computed(() => !permissionContext.value.readOnly
   && resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'comment').allowed)
 const documentInputComposing = computed(() => storyComposing.value || canvasRef.value?.isBodyComposing() === true)
+const mailMerge = useDocumentMailMerge({ studio: () => props.studio, api: () => liveDocumentApi.value,
+  permission: () => permissionContext.value,
+  model: () => model.value, selection: () => selection.value, host: () => editingHost.value,
+  composing: () => documentInputComposing.value, focus: () => canvasRef.value?.focus(),
+  select: (next, host) => { activateSearchSelection(next, host) } })
+const { panelOpen: mailMergeOpen, selection: mailMergeSelection, host: mailMergeHost, previewModel: mailMergePreview,
+  previewSelection: mailMergePreviewSelection, disabled: mailMergeDisabled, readOnly: mailMergeReadOnly,
+  busy: mailMergeBusy, progress: mailMergeProgress, error: mailMergeError, downloads: mailMergeDownloads } = mailMerge
+
 const watermarkEditor = useDocumentWatermarkEditor({ model: () => model.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
   layout: () => layoutSource.value === model.value ? layout.value : undefined,
   composing: () => !inputStateActive.value || documentInputComposing.value, user: () => watermarkUser.value, pageIndex: () => activePageIndex.value,
@@ -966,6 +978,7 @@ const ribbonTabs = computed(() => {
   const deleteItem = control && contentControlRepeatingItemCommandState(model.value,
     { id: 'doc.command.delete-repeating-section-item', params: { controlId: control.id } }, repeatingOptions)
   return createDocumentRibbon({
+    mailMergeDisabled: mailMergeDisabled.value,
     shapes: {canInsert:shapeEditor.canInsert.value,shape:shapeEditor.selected.value,editable:shapeEditor.editable(),toolbarVisible:shapeEditor.toolbarVisible.value},
     latex: { visible: latexPanelOpen.value, disabled: latexReadOnly.value || latexComposing.value,
       reason: !latexTargetCurrent.value ? t('document.latex.stale') : undefined },
@@ -3958,6 +3971,7 @@ function applyPainter(format?: DocumentPainterFormat) {
   if (execute({ id: 'doc.command.apply-format-painter', format }) && !painter.value?.continuous) painter.value = undefined
 }
 function onRibbonExecute(id: string, params?: unknown) {
+  if (id === 'doc.operation.open-mail-merge') { mailMerge.open(); return }
   const extensions = menuExtensions.value
   if (id === INVOKE_WORKBENCH_MENU && extensions) { void extensions.execute(params).catch(error => extensions.reportError(error)); return }
   if (id === 'doc.operation.open-font-assets') { if (!fontAssetsDisabled.value) fontsPanelOpen.value = true; return }
@@ -4357,6 +4371,17 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
         <Button :disabled="insertModalComposing" @click="modalOpen = false">{{ t('common.cancel', '取消') }}</Button>
         <Button type="primary" :disabled="insertModalComposing || !insertModalAvailable" @click="confirmModal">{{ t('common.apply', '应用') }}</Button>
       </template>
+    </Modal>
+    <DocumentMailMergePanel :open="mailMergeOpen" :document-api="liveDocumentApi" :selection="mailMergeSelection" :host="mailMergeHost"
+      :read-only="mailMergeReadOnly" :after-close="mailMerge.closed" :output-busy="mailMergeBusy" :output-progress="mailMergeProgress"
+      :output-error="mailMergeError" :downloads="mailMergeDownloads" @update:open="open => { if (!open) mailMerge.close() }"
+      @saved="mailMerge.saved" @inserted="mailMerge.inserted" @preview="mailMerge.preview" @output="mailMerge.output"
+      @cancel-output="mailMerge.cancelOutput" @download="mailMerge.download" @error="notify" />
+    <Modal :open="!!mailMergePreview" title="邮件合并预览" :width="1000" :footer="null" destroy-on-hidden @cancel="mailMerge.closePreview">
+      <div v-if="mailMergePreview && mailMergePreviewSelection" style="height: 70vh; overflow: auto">
+        <DocumentCanvasViewport :model="mailMergePreview" :selection="mailMergePreviewSelection" :zoom="100" :stories-enabled="true"
+          :permission-context="{ documentId: mailMergePreview.id, userId: permissionContext.userId, readOnly: true }" />
+      </div>
     </Modal>
     <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :inserting="chartInserting" :disabled="chartEditorDisabled" :error="chartError" @apply="applyChartEditor" @remove="removeChartEditor" @close="closeChartEditor" @closed="closedChartEditor" />
     <DocumentShapePanels :editor="shapeEditor" />

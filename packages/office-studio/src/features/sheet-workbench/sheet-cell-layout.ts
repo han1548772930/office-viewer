@@ -4,7 +4,7 @@ export type SheetHorizontalAlignment = CellStyle['horizontal']
 export type SheetVerticalAlignment = CellStyle['vertical']
 export type SheetWrapStrategy = NonNullable<CellStyle['wrapStrategy']>
 export type SheetTextRotation = number | 'v'
-export type SheetCellLayoutStyle = Partial<Pick<CellStyle, 'horizontal' | 'vertical' | 'wrap' | 'wrapStrategy' | 'shrinkToFit' | 'rotation' | 'rotationVertical'>>
+export type SheetCellLayoutStyle = Partial<Pick<CellStyle, 'horizontal' | 'vertical' | 'wrap' | 'wrapStrategy' | 'shrinkToFit' | 'rotation' | 'rotationVertical' | 'protection'>>
 
 /** Explicit strategies are authoritative; older snapshots may contain only the wrap boolean. */
 export function sheetCellWrapStrategy(style: Pick<SheetCellLayoutStyle, 'wrap' | 'wrapStrategy'> | undefined): SheetWrapStrategy {

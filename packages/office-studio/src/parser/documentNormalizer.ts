@@ -5,6 +5,7 @@ import { applyImportedDocumentShapes } from './documentShapes.ts'
 import { array, finite, positive, record, text } from './validation.ts'
 import { normalizeDocumentHighlight } from '../features/document/model/document-highlight.ts'
 import { normalizeDocumentCompatibility } from '../features/document/model/document-compatibility'
+import { normalizeDocumentMailMergeConnection } from '../features/document/model/document-mail-merge-connection'
 import { renumberDocumentNotes } from '../features/document/notes/document-notes.ts'
 import { documentNumberingIndex } from './documentNumbering.ts'
 import { officeNumberingMarkerBaseline } from '../features/document/model/document-office-numbering-marker.ts'
@@ -741,7 +742,7 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   result.comments = normalizeDocumentComments(data.comments, result.blocks)
   result.modified = false
   result.wordCount = result.blocks.reduce((count, block) => count+block.runs.reduce((sum, run) => sum+run.text.length, 0), 0)
-  const { documentCompatibility, customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, glossaryNumberingDefinitions, nativeBookmarks: _nativeBookmarks,
+  const { documentCompatibility, documentMailMergeConnection, customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, glossaryNumberingDefinitions, nativeBookmarks: _nativeBookmarks,
     nativeBookmarkSource: _nativeBookmarkSource, dormantStoryOwners: _dormantStoryOwners, nativeStoryOwnerSource: _nativeStoryOwnerSource, documentWatermark: _documentWatermark,
     documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, documentDrawingCarrierSources: _documentDrawingCarrierSources,
     nativeDocumentDrawings: _nativeDocumentDrawings, nativeEmbeddingAnchors: _nativeEmbeddingAnchors, ...source } = data
@@ -752,6 +753,7 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
     // Real data-source parts have one authoritative owner, avoiding duplicate snapshot XML.
     source, stories, format: envelope.format, parserVersion: envelope.parserVersion,
     ...(documentCompatibility === undefined ? {} : { documentCompatibility: normalizeDocumentCompatibility(documentCompatibility) }),
+    ...(documentMailMergeConnection === undefined ? {} : { documentMailMergeConnection: normalizeDocumentMailMergeConnection(documentMailMergeConnection) }),
     ...(data.documentDrawingCarrierSources === undefined ? {} : { documentDrawingCarrierSources: normalizeDocumentDrawingCarrierSources(data.documentDrawingCarrierSources) }),
     ...(documentGlossaryEntries === undefined ? {} : { documentGlossaryEntries,
       documentGlossaryNativeIndices: documentGlossaryEntries.flatMap(entry => entry.nativeIndex === undefined ? [] : [entry.nativeIndex]) }),

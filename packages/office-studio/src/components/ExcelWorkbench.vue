@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { nativeSheetRestriction } from '../domain/sheet-native-protection.ts'
+
+import SheetNativeProtectionDialog from './spreadsheet/SheetNativeProtectionDialog.vue'
+
 import { computed, defineAsyncComponent, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, toRaw, useId, watch } from 'vue'
 import type { CSSProperties } from 'vue'
 import { OfficeFontListKey } from '../platform/ribbon/ribbon-fonts'
@@ -515,6 +519,8 @@ const validationPanelComposing = ref(false)
 const validationPanelRange = ref('A1')
 const validationPanelRuleId = ref<string>()
 const validationPanelInitialType = ref<'checkbox' | 'list' | 'date' | 'time' | undefined>()
+const nativeProtectionOpen = ref(false)
+const nativeProtectionScope = ref<'sheet' | 'workbook'>('sheet')
 const protectionPanelOpen = ref(false)
 const protectionPanelRange = ref('A1')
 const protectionPanelRanges = ref<ReturnType<typeof selectedModelRanges>>([])
@@ -980,7 +986,7 @@ const effectiveWatermark = computed(() => watermarkInstanceOverride.value === un
 const watermarkHostBlocked = computed(() => editComposing.value || imageUiOpen.value || printPending.value || !!mergeRequest.value || !!painterRequest.value
   || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value || chartModalOpen.value || chartEditorOpen.value
   || tableSelectorOpen.value || functionPanelOpen.value || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value
-  || validationPanelOpen.value || conditionalFormattingOpen.value || validationCellOpen.value || protectionPanelOpen.value
+  || validationPanelOpen.value || conditionalFormattingOpen.value || validationCellOpen.value || nativeProtectionOpen.value || protectionPanelOpen.value
   || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value || pivotChartPanelOpen.value
   || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
 const watermarkEditable = computed(() => workbenchActive.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value
@@ -1471,7 +1477,7 @@ const tableHostBlocked = computed(() => editComposing.value || !!selectedDrawing
   || !!cellShiftPending.value || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value
   || functionPanelOpen.value || hyperlinkDialogOpen.value || !!renameSheetId.value
   || customNumberFormatOpen.value || validationPanelOpen.value || conditionalFormattingOpen.value || validationCellOpen.value
-  || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value
+  || nativeProtectionOpen.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value
   || pivotPanelOpen.value || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
 const { open: tableSelectorOpen, request: tableSelectorRequest, error: tableSelectorError,
   canSubmit: canSubmitTable, openSelector: openTableSelector, confirm: confirmTableSelector,
@@ -1496,7 +1502,7 @@ const conditionalFormattingHostBlocked = computed(() => !!editingKey.value || ed
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
   || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || validationPanelOpen.value
-  || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
+  || nativeProtectionOpen.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
   || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value || validationCellOpen.value)
 const { context: conditionalFormattingContext, disabled: conditionalFormattingDisabled, canCreate: canCreateConditionalFormat,
   previewRanges: conditionalFormattingPreview, openPanel: openConditionalFormattingOwner,
@@ -1531,7 +1537,7 @@ const validationFeedbackHostBlocked = computed(() => !!selectedDrawingRefs.value
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
   || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || validationPanelOpen.value || conditionalFormattingOpen.value
-  || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
+  || nativeProtectionOpen.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
   || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
 const validationCellHostBlocked = computed(() => editComposing.value || validationFeedbackHostBlocked.value)
 const { read: validationFeedback, readTagOptions: validationTagOptions } = useSheetValidationFeedback(() => ({ studio: props.studio, model: workbook.value,
@@ -1603,7 +1609,7 @@ const dataValidationPanelHostBlocked = computed(() => dataToolDialogs.blocked() 
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
   || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || conditionalFormattingOpen.value || validationCellOpen.value
-  || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
+  || nativeProtectionOpen.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
   || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
 const { context: dataValidationPanelContext, openPanel: openDataValidationOwner } = useSheetDataValidationWorkbench({
   open: validationPanelOpen,
@@ -1633,7 +1639,7 @@ const sortFilterHostBlocked = computed(() => !workbenchActive.value || !activeSh
   || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
   || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || validationPanelOpen.value
-  || conditionalFormattingOpen.value || validationCellOpen.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value
+  || conditionalFormattingOpen.value || validationCellOpen.value || nativeProtectionOpen.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value
   || sparklinePanelOpen.value || pivotPanelOpen.value || pivotChartPanelOpen.value || slicerPanelOpen.value || outlineUiOpen.value)
 const dataPanelHostBlocked = computed(() => sortFilterHostBlocked.value || !!editingKey.value)
 const { canUseDataRange, canSort: canSortDataRange, activeTable: activeDataTable, panelEditable: dataPanelEditable, openDataPanel,
@@ -1958,6 +1964,7 @@ const ribbonTabs = computed(() => createSheetRibbon({
   slicerControl: slicerRibbonControl.value,
 }, createRibbonTranslator(officeLocale.value, 'sheet')))
 const formulaValue = computed(() => {
+  if (!nativeCellAllowed(selectedKey.value, 'showFormula')) return ''
   if (editingKey.value) return editValue.value
   const sheet = activeSheet.value
   const key = sheet && formulaSpillEditorKey(sheet, sheetCellContentKey(sheet, selectedKey.value))
@@ -2736,12 +2743,22 @@ function splitKey(key: string): [number, number] {
   return [column - 1, Number(match[2])]
 }
 
+function nativeCellAllowed(key: string, action: 'edit' | 'select' | 'showFormula'): boolean {
+  const sheet = activeSheet.value, position = parseCellKey(key)
+  if (!sheet?.nativeProtection?.flags.sheet || !position) return true
+  const protection = sheetViewCellAt(sheet, position.row, position.col).protection
+  if (action === 'showFormula') return protection?.hidden !== true
+  if (action === 'edit') return protection?.locked === false
+  return !nativeSheetRestriction(sheet.nativeProtection, protection?.locked === false ? 'selectUnlockedCells' : 'selectLockedCells')
+}
+
 function getCell(key: string): ExcelCell {
   const sheet = activeSheet.value, position = parseCellKey(key)
   return sheet && position ? sheetViewCellAt(sheet, position.row, position.col) : { value: '' }
 }
 
 function selectCell(key: string, extend = false, keepHidden = false) {
+  if (!nativeCellAllowed(key, 'select')) return
   standaloneSelectionTabStart = undefined
   const [requestedColumn, requestedRow] = splitKey(key)
   const visibleRow = keepHidden ? requestedRow - 1 : activeSheet.value ? findVisibleSheetRow(activeSheet.value, requestedRow - 1, 1) : undefined
@@ -2785,6 +2802,12 @@ function beginEdit(key = selectedKey.value, initialValue?: string, target: 'cell
   if (!currentSheet || currentSheet.id !== sheet.id || workbook.value.id !== unitId || !workbenchActive.value
     || props.studio && unitId && (props.studio.activeWorkbookId !== unitId || props.studio.editor.state.activeKind !== 'workbook')) return
   key = formulaSpillEditorKey(currentSheet, sheetCellContentKey(currentSheet, key))
+  if (!nativeCellAllowed(key, 'edit')) return
+  if (!nativeCellAllowed(key, 'showFormula')) {
+    // F2/formula-bar activation must not reveal the hidden formula; typed input
+    // can still replace an unlocked cell's formula as an ordinary overwrite.
+    if (initialValue === undefined) return
+  }
   const sourceCell = getCell(key)
   const session = createSheetCellEditSession({ documentId: workbook.value.id, sheetId: currentSheet.id, key, date1904: activeDate1904.value, cell: sourceCell },
     { region: officeRegion.value, currentYear: new Date().getFullYear(), mode: initialValue === undefined ? 'edit' : 'overwrite' })
@@ -4265,6 +4288,13 @@ async function executeRibbon(commandId: string, params?: unknown) {
   }
   if (SHEET_PRINT_COMMAND_IDS.includes(commandId)) { await printUi.run(commandId, params); return }
   if (printPending.value) return
+  if (commandId === 'sheet.operation.open-native-protection' || commandId === 'sheet.operation.open-native-workbook-protection') {
+    if (activeSheet.value && !contextReadOnly.value && finishEdit()) {
+      nativeProtectionScope.value = commandId === 'sheet.operation.open-native-workbook-protection' ? 'workbook' : 'sheet'
+      nativeProtectionOpen.value = true
+    }
+    return
+  }
   if (commandId === OPEN_SHEET_SOLVER_OPERATION) { solverUi.open(); return }
   if (solverUi.request.value) return
   if (commandId === OPEN_SHEET_GOAL_SEEK_OPERATION) { goalSeekUi.open(); return }
@@ -4884,6 +4914,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       :initial-type="conditionalFormattingContext.initialType" :submit="conditionalFormattingContext.submit" :disabled="conditionalFormattingDisabled"
       :can-create="canCreateConditionalFormat" :can-edit-rule="conditionalFormattingContext.canEditRule" :can-apply-rules="conditionalFormattingContext.canApplyRules"
       @preview="conditionalFormattingContext.preview" @update:open="conditionalFormattingContext.setOpen" @closed="conditionalFormattingContext.closed" />
+    <SheetNativeProtectionDialog v-if="nativeProtectionOpen && activeSheet" v-model:open="nativeProtectionOpen" :studio="studio" :unit-id="workbook.id ?? 'standalone-workbook'" :sheet-id="activeSheet.id" :scope="nativeProtectionScope" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" @applied="refreshWorksheetProtection" @restore-focus="restoreProtectionFocus" />
     <SheetRangeProtectionPanel v-if="protectionPanelOpen && activeSheet" v-model:open="protectionPanelOpen" :studio="studio" :workbook-id="workbook.id ?? 'standalone-workbook'" :sheet-id="activeSheet.id" :source-range="protectionPanelRange" :source-ranges="protectionPanelRanges" :start-new="protectionStartNew" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" :create-allowed="workbookProtectionPermissions.createProtect" :manage-allowed="workbookProtectionPermissions.manageProtect" @restore-focus="restoreProtectionFocus" />
     <SheetProtectionPanel v-if="worksheetProtectionSheetId" :open="Boolean(worksheetProtectionSheetId)" :studio="studio" :workbook-id="workbook.id ?? 'standalone-workbook'" :sheet-id="worksheetProtectionSheetId" :rule="workbook.sheets.find(sheet => sheet.id === worksheetProtectionSheetId)?.worksheetProtection ?? undefined" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" @update:open="open => { if (!open) worksheetProtectionSheetId = null }" @applied="refreshWorksheetProtection" @restore-focus="restoreProtectionFocus" />
     <SheetOutlineActionDialog v-if="outlineActionRequest" :key="outlineActionRequest.key" :open="outlineActionOpen" :studio="outlineActionRequest.studio" :workbook-id="outlineActionRequest.workbookId" :sheet-id="outlineActionRequest.sheetId" :ranges="outlineActionRequest.ranges" :operation="outlineActionRequest.operation"

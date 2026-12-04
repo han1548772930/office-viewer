@@ -139,7 +139,7 @@ export class OfficeComputeClient {
         maxInputBytes: taskBudget, maxOutputBytes: taskBudget, maxWorkingBytes: taskBudget,
       })
       const job: PendingJob = { requestId, documentId: options.documentId, modelRevision: options.modelRevision, control, task: ownedTask,
-        options: { ...options }, resolve, reject, settled: false, memory, inputLength: ownedTask.kind === 'textToColumns' ? ownedTask.params.sourceRows
+        options: { ...options }, resolve, reject, settled: false, memory, inputLength: ownedTask.kind === 'officePassword' ? ownedTask.params.spinCount : ownedTask.kind === 'textToColumns' ? ownedTask.params.sourceRows
           : ownedTask.kind === 'documentBidi' || ownedTask.kind === 'documentShaping' ? ownedTask.params.textUnits
           : ownedTask.kind === 'drawingmlEffects' ? ownedTask.params.width * ownedTask.params.height
           : ownedTask.kind === 'validationListQuery' || ownedTask.kind === 'removeDuplicates' ? ownedTask.params.rowCount

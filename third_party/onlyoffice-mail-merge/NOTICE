@@ -1,0 +1,61 @@
+ONLYOFFICE mail merge interaction and native field reference
+Original developer: Ascensio System SIA.
+Reference repository: https://github.com/ONLYOFFICE/web-apps
+Fixed commit: f79972a400c3a696490094961772d1f86fac1b82
+
+Behavior sources:
+apps/common/main/lib/view/ReviewChanges.js, lines 119 and 526-548:
+Collaboration tab, final full-height mail-merge entry, file/URL/storage menu,
+editing, review, form, connection and document-lock state.
+apps/documenteditor/main/app/controller/Toolbar.js, lines 3752-3815:
+file/CSV URL/spreadsheet selection routes.
+apps/documenteditor/main/app/view/MailMergeSettings.js, lines 425-550:
+ordered named fields, editable recipients, one-based UI/zero-based preview,
+current/all/range selection, export actions.
+
+The applicable original copyright header is retained in SOURCE_HEADERS.
+LICENSE is copied unchanged from the fixed reference repository and includes
+the AGPL and additional terms. No upstream artwork or runtime is bundled here.
+
+Adaptation, 2026-12-04:
+TypeScript domain services use the existing document model, field ranges,
+atomic commands, permissions and isolated history. Vue/antdv-next replaces
+the Backbone panel. CSV/TSV decoding and parsing use the existing streaming
+reader and Rust textToColumns Worker. DOCX/PDF output uses the existing local
+Worker/Rust conversion service; no external conversion gateway is introduced.
+Spreadsheet-file recipients use an owned parser Worker, selected sheet and
+formatted values, including the workbook date system and retained leading zeros.
+Native Word mailMerge settings and referenced data/header/recipient parts use
+the existing bounded OPC graph capture/materialization. Unknown native XML is
+retained, relationship IDs are remapped, and output resource paths remain stable
+across repeated saves. External connections are read only by an explicit import
+action; parsing/writing a DOCX never fetches their targets. Complex database
+selection and separate header-source semantics require further implementation.
+The fixed x2t source marks Settings.cpp:2810 / Settings.h:989 mailMerge as TODO;
+this native settings adapter is independently implemented against OOXML shape,
+not presented as a port of an upstream algorithm that does not exist there.
+The recipient database is a real OPC custom XML part in the application
+namespace urn:office-studio:mail-merge:1. It is not represented as an unsupported
+Word w:mailMerge connection or a dependency on an ONLYOFFICE private service.
+
+Word MERGEFIELD/MERGEREC/MERGESEQ/IF semantics, quoted nested instruction XML,
+number/date pictures and optional affixes reuse the project's field model.
+The evaluator is independent project code, not a copy of a minified SDK
+algorithm. Output derives each record from a detached template; previews
+retain fields, materialized outputs remove resolved fields and recipient data.
+Templates, output permission, user, input and history generations are rechecked
+around asynchronous work. Recipients and output bytes have explicit budgets.
+
+Implementation paths:
+packages/office-studio/src/features/document/services/document-mail-merge*.ts
+packages/office-studio/src/platform/dom/document-field-code.ts
+packages/office-studio/src/api/document-mail-merge-commands.ts
+packages/office-studio/src/components/document/DocumentMailMergePanel.vue
+packages/office-studio/src/components/document/use-document-mail-merge.ts
+packages/office-studio/src/components/document/document-ribbon.ts
+crates/office-io-common/src/document_mail_merge.rs
+crates/office-parser/src/document_mail_merge.rs
+crates/office-writer/src/docx_mail_merge.rs
+
+Remaining functional and acceptance work is tracked only in the project's
+docs/PROJECT_FEATURES.md. Source references are not acceptance evidence.

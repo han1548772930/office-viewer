@@ -1,3 +1,4 @@
+import { officePasswordMemory, validateOfficePasswordTask } from './office-password-protocol.ts'
 import { ComputeError } from './errors.ts'
 import { COMPUTE_LIMITS, isRecord } from './protocol.ts'
 import type { ComputeTask } from './protocol.ts'
@@ -26,6 +27,7 @@ import { solverMemory, validateSolverTask } from './solver-protocol.ts'
 import { isCompleteArrayBufferView, isLiveArrayBufferView } from '../platform/wasm/task-protocol.ts'
 
 export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | Uint16Array | Uint32Array> {
+  if (task.kind === 'officePassword') return [task.input]
   if (task.kind === 'goalSeek' || task.kind === 'solver') return formulaWorkbookViews(task.snapshot)
   if (task.kind === 'removeDuplicates') return [task.keys]
   if (task.kind === 'textToColumns') return [task.text, task.offsets]
@@ -48,6 +50,7 @@ export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | 
 }
 
 export function estimateTaskMemory(task: ComputeTask): { inputBytes: number; estimatedPeakBytes: number } {
+  if (task.kind === 'officePassword') return officePasswordMemory(task.params)
   if (task.kind === 'solver') return solverMemory(task)
   if (task.kind === 'goalSeek') return goalSeekMemory(task)
   if (task.kind === 'removeDuplicates') return removeDuplicatesMemory(task.params)
@@ -92,6 +95,11 @@ export function validateTask(task: unknown, memoryBudgetBytes: number = COMPUTE_
   }
 }
 function validateTaskShape(task: unknown, memoryBudgetBytes: number): asserts task is ComputeTask {
+  if (isRecord(task) && task.kind === 'officePassword') {
+    validateOfficePasswordTask(task)
+    if (!Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes < 65536 || memoryBudgetBytes > 0xffff_ffff) throw new ComputeError('COMPUTE_MEMORY_LIMIT', 'Office 密码计算预算不足。')
+    return
+  }
   if (isRecord(task) && task.kind === 'solver') {
     validateSolverTask(task)
     if (!Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes < 1 || memoryBudgetBytes > 0xffff_ffff
@@ -277,6 +285,7 @@ function validateTaskShape(task: unknown, memoryBudgetBytes: number): asserts ta
 }
 
 export function cloneTask(task: ComputeTask): ComputeTask {
+  if (task.kind === 'officePassword') return { kind: task.kind, input: task.input.slice(), params: { ...task.params } }
   if (task.kind === 'solver') return { kind: task.kind, snapshot: cloneFormulaSnapshot(task.snapshot), params: structuredClone(task.params),
     options: structuredClone(task.options), waitAtLimits: task.waitAtLimits }
   if (task.kind === 'goalSeek') return { kind: task.kind, snapshot: cloneFormulaSnapshot(task.snapshot), params: { ...task.params,

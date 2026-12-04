@@ -10,6 +10,7 @@ import type { SparklineSourceReference } from './sparkline-source.ts'
 import type { SheetWatermarkModel } from './sheet-watermark.ts'
 import type { SheetPrintSettings } from './sheet-print.ts'
 import type { NativeSheetProtection } from './sheet-native-protection.ts'
+import type { NativeWorkbookProtection } from './workbook-native-protection.ts'
 import type { DocumentWatermarkModel } from './document-watermark.ts'
 import type { DocumentDrawingShapeDTO, DocumentDrawingState } from './document-shapes.ts'
 import type { DocumentDrawingChartDTO } from './document-charts.ts'
@@ -1248,6 +1249,7 @@ export interface SheetTableNativeStyleSource {
 }
 
 export interface WorkbookModel {
+  nativeProtection?: NativeWorkbookProtection
   /** Import and model-level fidelity diagnostics stay with their document. */
   diagnostics?: ParserDiagnostic[]
   kind: 'workbook'

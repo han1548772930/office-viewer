@@ -1,3 +1,4 @@
+import { readOfficePasswordOutput } from './office-password-protocol.ts'
 import { readGoalSeekOutput, readGoalSeekState } from './goal-seek-protocol.ts'
 import { readSolverOutput, readSolverState } from './solver-protocol.ts'
 import { isRecord } from './protocol.ts'
@@ -47,6 +48,7 @@ function isMetrics(value: unknown, expected: Pick<ComputeMetrics, 'inputBytes' |
     && value.estimatedPeakBytes === expected.estimatedPeakBytes
 }
 export function progressUnits(task: ComputeTask): Pick<ComputeProgress, 'total' | 'unit'> {
+  if (task.kind === 'officePassword') return { total: task.params.spinCount, unit: 'jobs' }
   if (task.kind === 'solver') return { total: 1_000_000, unit: 'jobs' }
   if (task.kind === 'goalSeek') return { total: task.options.maxIterations, unit: 'jobs' }
   if (task.kind === 'removeDuplicates') return { total: task.params.rowCount, unit: 'rows' }
@@ -136,6 +138,14 @@ export function readResult(data: Record<string, unknown>, context: ComputeContex
       || boundary.outputCopies !== Number(bytes > 0) || boundary.outputBytes !== bytes || boundary.rustBufferClones !== 0
       || boundary.jsonConversions !== 0 || boundary.controlDtoConversions !== 2 || transport.inputBytes !== memory.inputBytes
       || transport.inputTransfers !== 1 || transport.outputBytes !== bytes || transport.outputTransfers !== 1 || transport.structuredResultMessages !== 1) return null
+    return { type: 'result', ...context, context: control, engineVersion: data.engineVersion, output, metrics: data.metrics }
+  }
+  if (task.kind === 'officePassword') {
+    const output = readOfficePasswordOutput(data.output, task.params)
+    if (!output || boundary.inputCopies !== 1 || boundary.inputBytes !== memory.inputBytes || boundary.outputCopies !== 1 || boundary.outputBytes !== output.hash.byteLength
+      || boundary.rustBufferClones !== 0 || boundary.jsonConversions !== 0 || boundary.controlDtoConversions !== 2
+      || transport.inputBytes !== memory.inputBytes || transport.inputTransfers !== 1 || transport.outputBytes !== output.hash.byteLength
+      || transport.outputTransfers !== 1 || transport.structuredResultMessages !== 1) return null
     return { type: 'result', ...context, context: control, engineVersion: data.engineVersion, output, metrics: data.metrics }
   }
   if (task.kind === 'textToColumns') {

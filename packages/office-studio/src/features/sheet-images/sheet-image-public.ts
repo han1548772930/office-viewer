@@ -53,6 +53,7 @@ export interface UniverSheetCellData extends Record<string, unknown> {
   p?: UniverSheetImageBody | null
 }
 export interface UniverWorksheetData extends Record<string, unknown> {
+  nativeProtection?: import('../../domain/sheet-native-protection.ts').NativeSheetProtection
   /** Canonical author extension; fixed drawing resources are projected separately. */
   shapes?: import('../../domain/sheet-drawings.ts').SheetDrawingShapeDTO[]
   id: string
@@ -64,6 +65,7 @@ export interface UniverWorksheetData extends Record<string, unknown> {
   backgroundImage?: UniverWorksheetBackgroundImage
 }
 export interface UniverWorkbookData extends Record<string, unknown> {
+  nativeProtection?: import('../../domain/workbook-native-protection.ts').NativeWorkbookProtection
   calculationSettings?: import('../../domain/workbook-calculation.ts').IWorkbookCalculationSettings
   printSettings?: import('../../domain/sheet-print.ts').SheetPrintSettings
   watermark?: import('../../domain/sheet-watermark.ts').SheetWatermarkModel

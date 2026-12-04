@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { createBlankDocument, createBlankWorkbook, createCell } from '../src/domain/model.ts'
+import { createParagraph, runText } from '../src/features/document/model/document-model.ts'
+import { documentTextFields, setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
+import { normalizeDocumentMailMergeData, documentMailMergeDataFromRows, setDocumentMailMergeData } from '../src/features/document/services/document-mail-merge-data.ts'
+import { documentMailMergeFieldInstruction, evaluateDocumentMailMergeField } from '../src/features/document/services/document-mail-merge-fields.ts'
+import { generateDocumentMailMerge, insertDocumentMailMergeField, prepareDocumentMailMergeRecord } from '../src/features/document/services/document-mail-merge.ts'
+import { documentMailMergeDataFromWorkbook } from '../src/features/document/services/document-mail-merge-import.ts'
+
+// Drafts only: runtime, browser, native Office and performance validation are deferred.
+const data = { version: 1, fields: ['Name', 'Amount', 'Code'], records: [['Alice', 12.5, '001'], ['', 0, '002'], ['Bob', false, null]] }
+const context = { documentId: 'template', userId: 'editor' }
+function evaluate(instruction, recordIndex = 0, sequence = 1) {
+  return evaluateDocumentMailMergeField({ field: instruction.split(' ')[0], instruction }, { data, recordIndex, sequence, locale: 'en-US' })
+}
+function fixture(instruction = 'MERGEFIELD Name') {
+  const model = createBlankDocument(); model.id = 'template'; model.name = 'Letter'
+  const paragraph = createParagraph('Dear «Name»!'); paragraph.id = 'p'; model.blocks = [paragraph]
+  setDocumentTextFields(paragraph, [{ id: 'name', field: instruction.split(' ')[0], instruction, cachedResult: '«Name»', startOffset: 5, endOffset: 11 }])
+  return model
+}
+test('recipient validation retains zero, false, leading zeros and ordered field columns', () => {
+  assert.deepEqual(normalizeDocumentMailMergeData(data), data)
+  assert.deepEqual(documentMailMergeDataFromRows([['Name', 'Code'], ['A', '001']]).records, [['A', '001']])
+  assert.throws(() => normalizeDocumentMailMergeData({ ...data, fields: ['A', 'a'] }))
+  assert.throws(() => normalizeDocumentMailMergeData({ ...data, records: [['A']] }))
+  assert.throws(() => normalizeDocumentMailMergeData({ ...data, records: [['A', Infinity, 'x']] }))
+})
+
+test('spreadsheet recipients use the real used range and retain number and 1904 date presentation', async () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]; workbook.date1904 = true
+  const put = (row, col, value, numberFormat) => {
+    const cell = createCell(row, col, value)
+    if (numberFormat) cell.authoredStyle.numberFormat = numberFormat
+    sheet.cells[cell.id] = cell
+  }
+  put(2, 3, 'Code'); put(2, 4, 'Date'); put(3, 3, 7, '000'); put(3, 4, 0, 'yyyy-mm-dd')
+  const before = JSON.stringify(workbook)
+  const result = await documentMailMergeDataFromWorkbook(workbook, { worksheet: sheet.name, locale: 'en-US' }, 'editor', () => {})
+  assert.deepEqual(result.fields, ['Code', 'Date']); assert.deepEqual(result.records, [['007', '1904-01-01']])
+  assert.equal(JSON.stringify(workbook), before)
+})
+
+test('spreadsheet recipients reject unreadable ranges, sparse over-budget extents and cancellation', async () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  for (const cell of [createCell(0, 0, 'Name'), createCell(1, 0, 'A')]) sheet.cells[cell.id] = cell
+  sheet.rangeProtectionRules = [{ id: 'private', ownerUserId: 'other', viewState: 'noOneElseCanView', editState: 'onlyOwnerCanEdit', allowedUserIds: [],
+    ranges: [{ startRow: 1, endRow: 1, startCol: 0, endCol: 0 }] }]
+  await assert.rejects(documentMailMergeDataFromWorkbook(workbook, {}, 'editor', () => {}))
+  sheet.rangeProtectionRules = []
+  const distant = createCell(100_001, 0, 'outside'); sheet.cells[distant.id] = distant
+  await assert.rejects(documentMailMergeDataFromWorkbook(workbook, {}, 'editor', () => {}))
+  delete sheet.cells[distant.id]
+  const controller = new AbortController(); controller.abort()
+  await assert.rejects(documentMailMergeDataFromWorkbook(workbook, { signal: controller.signal }, 'editor', () => {}), error => error.name === 'AbortError')
+})
+test('merge values apply conditional affixes and Word number/general switches', () => {
+  assert.equal(evaluate('MERGEFIELD Name \\b "Hello " \\f "!"'), 'Hello Alice!')
+  assert.equal(evaluate('MERGEFIELD Name \\b "Hello " \\f "!"', 1), '')
+  assert.equal(evaluate('MERGEFIELD Amount \\# "0.00"'), '12.50')
+  assert.equal(evaluate('MERGEFIELD Amount', 1), '0')
+  assert.equal(evaluate('MERGEFIELD Amount', 2), 'false')
+  assert.equal(evaluate('MERGEFIELD Name \\* UPPER'), 'ALICE')
+  assert.equal(evaluate('MERGEFIELD name'), 'Alice')
+})
+test('record and output sequence are independent when filtering recipients', () => {
+  assert.equal(evaluate('MERGEREC', 2, 1), '3'); assert.equal(evaluate('MERGESEQ', 2, 1), '1')
+})
+test('IF evaluates typed operands, nested merge fields and wildcards without evaluating scripts', () => {
+  assert.equal(evaluate('IF { MERGEFIELD Amount } > "10" "high" "low"'), 'high')
+  assert.equal(evaluate('IF { MERGEFIELD Name } = "A*" "yes" "no"'), 'yes')
+  assert.equal(evaluate('IF "1" = "1" "globalThis.alert()" "no"'), 'globalThis.alert()')
+  assert.equal(evaluate('IF "a" = "b" "true"'), '')
+  assert.equal(evaluate('IF "a\nb" = "a?b" "yes" "no"'), 'yes')
+  assert.equal(evaluate('IF "😀" = "?" "yes" "no"'), 'yes')
+  assert.throws(() => evaluate('IF { INCLUDETEXT x } = "x" "yes" "no"'))
+  assert.throws(() => evaluate('MERGEFIELD Missing'))
+  assert.throws(() => evaluate('MERGEFIELD Name \\unknown "x"'))
+})
+test('quoted merge field names escape their literal code characters', () => {
+  assert.equal(documentMailMergeFieldInstruction('Full "Name"'), 'MERGEFIELD "Full \\"Name\\""')
+  assert.throws(() => documentMailMergeFieldInstruction('line\nbreak'))
+})
+test('preview resolves each fresh template and leaves all template content untouched', () => {
+  const source = fixture(), before = JSON.stringify(source)
+  const empty = prepareDocumentMailMergeRecord(source, data, { recordIndex: 1, keepFields: true }, context)
+  const next = prepareDocumentMailMergeRecord(source, data, { recordIndex: 2, keepFields: true }, context)
+  assert.equal(runText(empty.model.blocks[0].runs), 'Dear !')
+  assert.equal(documentTextFields(empty.model.blocks[0])[0].endOffset, 5)
+  assert.equal(runText(next.model.blocks[0].runs), 'Dear Bob!')
+  assert.equal(documentTextFields(next.model.blocks[0])[0].instruction, 'MERGEFIELD Name')
+  assert.equal(JSON.stringify(source), before)
+})
+test('output materializes merge fields into text and removes recipient data from generated documents', () => {
+  const source = fixture(); setDocumentMailMergeData(source, data)
+  const output = prepareDocumentMailMergeRecord(source, data, { recordIndex: 0 }, context)
+  assert.equal(runText(output.model.blocks[0].runs), 'Dear Alice!')
+  assert.equal(documentTextFields(output.model.blocks[0]).length, 0)
+  assert.equal(output.model.customXmlParts.length, 0)
+  assert.notEqual(output.model.id, source.id)
+  assert.equal(source.customXmlParts.length, 1)
+})
+test('merge and field insertion reject denied scopes without publishing partial changes', () => {
+  const source = fixture(); source.permissionRules = [{ id: 'no', scope: 'entity', targetId: 'name', action: 'edit', effect: 'deny', userIds: ['editor'] }]
+  const before = JSON.stringify(source)
+  assert.throws(() => prepareDocumentMailMergeRecord(source, data, { recordIndex: 0 }, context))
+  assert.equal(JSON.stringify(source), before)
+  source.permissionRules = [{ id: 'no', scope: 'paragraph', targetId: 'p', action: 'edit', effect: 'deny', userIds: ['editor'] }]
+  assert.throws(() => insertDocumentMailMergeField(source, { anchor: { blockId: 'p', offset: 0 }, focus: { blockId: 'p', offset: 0 } }, 'Code', context))
+})
+test('a locked source field retains its cached result and native identity', () => {
+  const source = fixture(); const [field] = documentTextFields(source.blocks[0]); setDocumentTextFields(source.blocks[0], [{ ...field, locked: true }])
+  const output = prepareDocumentMailMergeRecord(source, data, { recordIndex: 0 }, context)
+  assert.equal(output.updatedFields, 0); assert.equal(runText(output.model.blocks[0].runs), 'Dear «Name»!')
+  assert.equal(documentTextFields(output.model.blocks[0])[0].id, 'name')
+})
+
+test('document copy restrictions block generated recipients while allowing a detached preview', () => {
+  const source = fixture()
+  source.permissionRules = [{ id: 'no-copy', scope: 'document', action: 'copy', effect: 'deny', userIds: ['editor'] }]
+  assert.throws(() => prepareDocumentMailMergeRecord(source, data, { recordIndex: 0 }, context))
+  assert.equal(prepareDocumentMailMergeRecord(source, data, { recordIndex: 0, keepFields: true }, context).updatedFields, 1)
+})
+
+test('an empty adjacent locked field does not become a parent of an empty merge field', () => {
+  const source = fixture(); source.blocks[0].runs = [{ text: 'Dear !' }]
+  setDocumentTextFields(source.blocks[0], [
+    { id: 'locked', field: 'DOCVARIABLE', instruction: 'DOCVARIABLE x', locked: true, startOffset: 5, endOffset: 5,
+      metadata: { source: { parentFieldId: null, beginSequence: 0 } } },
+    { id: 'name', field: 'MERGEFIELD', instruction: 'MERGEFIELD Name', startOffset: 5, endOffset: 5,
+      metadata: { source: { parentFieldId: null, beginSequence: 1 } } },
+  ])
+  const result = prepareDocumentMailMergeRecord(source, data, { recordIndex: 0 }, context)
+  assert.equal(result.updatedFields, 1); assert.equal(runText(result.model.blocks[0].runs), 'Dear Alice!')
+})
+
+test('updating a merge parent replaces old nested result definitions as one detached result', () => {
+  const source = fixture('IF "1" = "1" "new" "old"')
+  const parent = documentTextFields(source.blocks[0])[0]
+  setDocumentTextFields(source.blocks[0], [
+    { ...parent, metadata: { source: { parentFieldId: null } } },
+    { id: 'nested', field: 'MERGEFIELD', instruction: 'MERGEFIELD MissingOldCache', startOffset: 6, endOffset: 9,
+      metadata: { source: { parentFieldId: 'name' } } },
+  ])
+  const before = JSON.stringify(source), output = prepareDocumentMailMergeRecord(source, data, { recordIndex: 0, keepFields: true }, context)
+  assert.equal(runText(output.model.blocks[0].runs), 'Dear new!')
+  assert.deepEqual(documentTextFields(output.model.blocks[0]).map(field => field.id), ['name'])
+  assert.equal(JSON.stringify(source), before)
+  const fields = documentTextFields(source.blocks[0]); fields[1].locked = true; setDocumentTextFields(source.blocks[0], fields)
+  const locked = prepareDocumentMailMergeRecord(source, data, { recordIndex: 0 }, context)
+  assert.equal(locked.updatedFields, 0); assert.equal(documentTextFields(locked.model.blocks[0]).length, 2)
+})
+test('generation preserves requested recipient order and aborts before returning a partial result', async () => {
+  const source = fixture('MERGESEQ'), progress = []
+  const output = await generateDocumentMailMerge(source, data, { recordIndices: [2, 0], onProgress: (...value) => progress.push(value) }, context)
+  assert.deepEqual(output.map(item => item.recordIndex), [2, 0]); assert.deepEqual(progress, [[1, 2], [2, 2]])
+  assert.equal(runText(output[1].model.blocks[0].runs), 'Dear 2!')
+  const controller = new AbortController()
+  await assert.rejects(generateDocumentMailMerge(source, data, { signal: controller.signal, onProgress: () => controller.abort() }, context), error => error.name === 'AbortError')
+  await assert.rejects(generateDocumentMailMerge(source, data, { maxOutputBytes: 1 }, context))
+  await assert.rejects(generateDocumentMailMerge(source, data, { recordIndices: [1, 1] }, context))
+})

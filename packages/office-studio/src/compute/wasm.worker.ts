@@ -52,6 +52,7 @@ export interface WasmDocumentShapingResult {
   copy_glyphs(): Uint32Array; copy_positions(): Float64Array; copy_path_offsets(): Uint32Array
   copy_path_commands(): Uint8Array; copy_path_coordinates(): Float64Array; metadata(): unknown; free(): void
 }
+export interface WasmOfficePasswordResult { copy_hash(): Uint8Array; metadata(): unknown; free(): void }
 export interface WasmStepper<Result = WasmIndexResult> { step(budget: number): boolean; progress(): number; finish(): Result; free(): void }
 export interface ComputeWasmModule {
   default(): Promise<unknown>
@@ -63,6 +64,7 @@ export interface ComputeWasmModule {
   } }): WasmLinearProgramOwner
   create_goal_seek(control: { context: WasmTaskControl; params: { initialValue: number; targetValue: number; tolerance: number; maxIterations: number } }): WasmGoalSeekOwner
   create_remove_duplicates(keys: Uint32Array, control: { context: WasmTaskControl; params: RemoveDuplicatesParams }): WasmStepper
+  create_office_password(input: Uint8Array, control: { context: WasmTaskControl; params: import('./office-password-protocol.ts').OfficePasswordParams }): WasmStepper<WasmOfficePasswordResult>
   create_text_to_columns(text: Uint32Array, offsets: Uint32Array,
     control: { context: WasmTaskControl; params: TextToColumnsParams }): WasmStepper<WasmTextToColumnsResult>
   create_sparkline_samples(values: Float64Array, states: Uint8Array, dates: Float64Array, offsets: Uint32Array,
@@ -98,7 +100,7 @@ export interface ComputeWasmModule {
 export interface LoadedComputeWasm { module: ComputeWasmModule; memory: WebAssembly.Memory }
 export function isComputeWasmModule(value: unknown): value is ComputeWasmModule {
   return isRecord(value) && ['default', 'compute_protocol_version', 'compute_version', 'compute_yield',
-    'create_linear_program', 'create_goal_seek', 'create_numeric_aggregate', 'create_numeric_sort', 'create_numeric_filter', 'create_chart_statistics', 'create_text_to_columns', 'create_remove_duplicates',
+    'create_office_password', 'create_linear_program', 'create_goal_seek', 'create_numeric_aggregate', 'create_numeric_sort', 'create_numeric_filter', 'create_chart_statistics', 'create_text_to_columns', 'create_remove_duplicates',
     'create_slicer_members', 'create_sparkline_samples', 'create_checkbox_cells', 'create_validation_list_query', 'create_formula_numeric',
     'create_document_bidi', 'create_document_shaping', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_drawingml_effects'].every((key) => typeof value[key] === 'function')
 }

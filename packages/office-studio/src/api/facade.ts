@@ -1,3 +1,7 @@
+import { SHEET_NATIVE_PROTECTION_COMMANDS, withSheetProtectionPassword } from './sheet-native-protection-commands.ts'
+import type { NativeSheetProtection } from '../domain/sheet-native-protection.ts'
+import type { NativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
+import { WORKBOOK_NATIVE_PROTECTION_COMMANDS } from './workbook-native-protection-commands.ts'
 import { SHEET_GOAL_SEEK_COMMAND, bindSheetGoalSeekRuntime } from './sheet-goal-seek-commands.ts'
 import { SHEET_SOLVER_COMMAND, SHEET_SOLVER_SETTINGS_COMMAND, SHEET_SOLVER_RESET_COMMAND, bindSheetSolverRuntime } from './sheet-solver-commands.ts'
 import { readSheetSolverSettings } from '../features/sheet-workbench/sheet-solver-persistence.ts'
@@ -699,6 +703,16 @@ export class FWorkbook {
     return this.studio
   }
   getName(): string { return this.model().name }
+  getNativeProtection(): NativeWorkbookProtection | undefined {
+    const model = this.model(); for (const sheet of model.sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
+    return model.nativeProtection ? cloneModel(model.nativeProtection) : undefined
+  }
+  protectStructure(password = ''): Promise<boolean> {
+    this.model(); return this.api.executeCommand(WORKBOOK_NATIVE_PROTECTION_COMMANDS.protect, withSheetProtectionPassword({ unitId: this.id }, password))
+  }
+  unprotectStructure(password = ''): Promise<boolean> {
+    this.model(); return this.api.executeCommand(WORKBOOK_NATIVE_PROTECTION_COMMANDS.unprotect, withSheetProtectionPassword({ unitId: this.id }, password))
+  }
   async insertChartSheet(info: ChartInfo, options: { name?: string; index?: number } = {}): Promise<FWorksheet> {
     this.model()
     const sheetId = await this.api.executeCommand<InsertChartSheetCommandInput, string>(INSERT_CHART_SHEET_COMMAND,
@@ -998,6 +1012,21 @@ export class FWorkbook {
 
 const worksheetOwners = new WeakMap<FWorksheet, OfficeStudio>()
 export class FWorksheet {
+  /** Native file protection is separate from per-user permissions. */
+  getNativeProtection(): NativeSheetProtection | undefined {
+    const value = this.api.getWorkbookModel(this.unitId)?.sheets.find(sheet => sheet.id === this.id)?.nativeProtection
+    this.api.assertCanViewWorksheet(this.unitId, this.id)
+    return value ? cloneModel(value) : undefined
+  }
+  protectSheet(password = '', flags: NativeSheetProtection['flags'] = {}): Promise<boolean> {
+    return this.api.executeCommand(SHEET_NATIVE_PROTECTION_COMMANDS.protect,
+      withSheetProtectionPassword({ unitId: this.unitId, sheetId: this.id, flags }, password))
+  }
+  unprotectSheet(password = ''): Promise<boolean> {
+    return this.api.executeCommand(SHEET_NATIVE_PROTECTION_COMMANDS.unprotect,
+      withSheetProtectionPassword({ unitId: this.unitId, sheetId: this.id }, password))
+  }
+
   private readonly api: OfficeStudio
   readonly unitId: string
   readonly id: string
@@ -3033,6 +3062,10 @@ export class FRange {
     await this.api.executeCommand(`${command}-async`, { ...options, unitId: this.unitId, sheetId: this.sheetId, ranges: [toCellRange(this.range)], value })
     return this
   }
+  setCellProtection(value: { locked?: boolean; hidden?: boolean }): this { return this.formatLayout(SHEET_LAYOUT_FORMAT_COMMANDS.protection, value) }
+  setCellProtectionAsync(value: { locked?: boolean; hidden?: boolean }, options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> {
+    return this.formatLayoutAsync(SHEET_LAYOUT_FORMAT_COMMANDS.protection, value, options)
+  }
   setHorizontalAlignment(alignment: 'general' | 'left' | 'center' | 'right' | 'justify'): this { return this.formatLayout('sheet.command.set-horizontal-alignment', alignment) }
   setVerticalAlignment(alignment: 'top' | 'middle' | 'bottom'): this { return this.formatLayout('sheet.command.set-vertical-alignment', alignment) }
   setWrap(enabled: boolean): this { return this.formatLayout(SHEET_LAYOUT_FORMAT_COMMANDS.wrap, enabled) }
@@ -4183,6 +4216,39 @@ export class FDocument {
   }
   completeForms(): import('../features/document/services/document-form-validation').DocumentFormCompletionResult {
     return this.api.executeCommandSync('doc.command.complete-form', { unitId: this.id, expectedRevision: this.getModelRevision() })
+  }
+  getMailMergeData(): import('../features/document/services/document-mail-merge-data').DocumentMailMergeData | undefined {
+    return this.api.executeCommandSync('doc.operation.get-mail-merge-data', { unitId: this.id, expectedRevision: this.getModelRevision() })
+  }
+  getMailMergeConnection(): import('../features/document/model/document-mail-merge-connection').DocumentMailMergeConnection | undefined {
+    return this.api.executeCommandSync('doc.operation.get-mail-merge-connection', { unitId: this.id, expectedRevision: this.getModelRevision() })
+  }
+  importMailMergeConnection(options: import('../features/document/services/document-mail-merge-import').DocumentMailMergeImportOptions = {}): Promise<import('../features/document/services/document-mail-merge-data').DocumentMailMergeData> {
+    return this.api.executeCommand('doc.operation.import-mail-merge-connection', { ...options, unitId: this.id, expectedRevision: this.getModelRevision(),
+      expectedHistoryGeneration: this.getHistoryGeneration(), locale: options.locale ?? this.regionalSettings.locale.value.replaceAll('_', '-') })
+  }
+  setMailMergeData(data: import('../features/document/services/document-mail-merge-data').DocumentMailMergeData | undefined): boolean {
+    return this.api.executeCommandSync('doc.command.set-mail-merge-data', { unitId: this.id, expectedRevision: this.getModelRevision(), data })
+  }
+  insertMailMergeField(name: string, selection: DocumentSelection, host?: DocumentAuxiliaryBlockHost): { id: string; selection: DocumentSelection } {
+    return this.api.executeCommandSync('doc.command.insert-mail-merge-field', { unitId: this.id, expectedRevision: this.getModelRevision(), name, selection, host })
+  }
+  previewMailMerge(recordIndex: number): import('../features/document/services/document-mail-merge').DocumentMailMergeOutput {
+    return this.api.executeCommandSync('doc.operation.preview-mail-merge', { unitId: this.id, expectedRevision: this.getModelRevision(), recordIndex,
+      locale: this.regionalSettings.locale.value.replaceAll('_', '-') })
+  }
+  createMailMergeDocument(recordIndex: number): FDocument {
+    const id = this.api.executeCommandSync<unknown, string>('doc.command.create-mail-merge-document', { unitId: this.id,
+      expectedRevision: this.getModelRevision(), recordIndex, locale: this.regionalSettings.locale.value.replaceAll('_', '-') })
+    return new FDocument(this.api, id)
+  }
+  generateMailMerge(options: import('../features/document/services/document-mail-merge').DocumentMailMergeGenerateOptions = {}): Promise<import('../features/document/services/document-mail-merge').DocumentMailMergeOutput[]> {
+    return this.api.executeCommand('doc.operation.generate-mail-merge', { ...options, unitId: this.id, expectedRevision: this.getModelRevision(),
+      expectedHistoryGeneration: this.getHistoryGeneration(), locale: options.locale ?? this.regionalSettings.locale.value.replaceAll('_', '-') })
+  }
+  importMailMergeData(source: Blob | string, options: import('../features/document/services/document-mail-merge-import').DocumentMailMergeImportOptions = {}): Promise<import('../features/document/services/document-mail-merge-data').DocumentMailMergeData> {
+    return this.api.executeCommand('doc.operation.import-mail-merge-data', { ...options, unitId: this.id, expectedRevision: this.getModelRevision(),
+      expectedHistoryGeneration: this.getHistoryGeneration(), source, locale: options.locale ?? this.regionalSettings.locale.value.replaceAll('_', '-') })
   }
   getContentControl(id: string): FDocumentContentControl | null {
     return getDocumentContentControl(this.model(), id) ? new FDocumentContentControl(this, id) : null

@@ -1,3 +1,4 @@
+import { nativeSheetRestriction } from '../../domain/sheet-native-protection.ts'
 import { createCell, defaultCellStyle, type CellRange, type SpreadsheetSheet } from '../../domain/model.ts'
 import { cellKey, parseCellKey, setSheetViewCellStyleProperties, sheetViewCellAt, type ExcelCellView, type ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import { resolveSheetCellStyle, setSheetCellStyleProperties, type SheetStyleContext } from './sheet-style-inheritance.ts'
@@ -16,6 +17,7 @@ type LayoutStyle = SheetCellLayoutStyle
 type LayoutPatch = LayoutStyle
 
 export const SHEET_LAYOUT_FORMAT_COMMANDS = Object.freeze({
+  protection: 'sheet.command.set-cell-protection',
   horizontal: 'sheet.command.set-align', vertical: 'sheet.command.set-vertical-align',
   wrapStrategy: 'sheet.command.set-wrap-strategy', wrap: 'sheet.command.set-wrap', toggleWrap: 'sheet.command.toggle-wrap',
   shrink: 'sheet.command.set-shrink-to-fit', rotation: 'sheet.command.set-text-rotation',
@@ -40,7 +42,8 @@ export interface SheetLayoutFormatCommandInput extends SheetRangeAsyncCommandInp
   primary?: SheetLayoutPrimaryPosition
   value?: unknown
 }
-export type SheetLayoutFormatAction = { kind: 'horizontal'; value: SheetHorizontalAlignment }
+export type SheetLayoutFormatAction = { kind: 'protection'; value: { locked?: boolean; hidden?: boolean } }
+  | { kind: 'horizontal'; value: SheetHorizontalAlignment }
   | { kind: 'vertical'; value: SheetVerticalAlignment }
   | { kind: 'wrap'; value: SheetWrapStrategy }
   | { kind: 'toggle-wrap' }
@@ -57,6 +60,11 @@ function booleanValue(value: unknown): boolean {
 
 export function layoutFormatActionForCommand(id: string, params?: unknown): SheetLayoutFormatAction | undefined {
   const value = commandValue(params)
+  if (id === SHEET_LAYOUT_FORMAT_COMMANDS.protection) {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.keys(value).length
+      || Object.entries(value).some(([key, flag]) => !['locked', 'hidden'].includes(key) || typeof flag !== 'boolean')) throw new TypeError('单元格保护属性无效。')
+    return { kind: 'protection', value: { ...value } }
+  }
   if (horizontalIds.includes(id)) {
     if (value === undefined) return undefined
     const alignment = typeof value === 'number' ? (['general', 'left', 'center', 'right', 'justify', 'justify'] as const)[value] : value
@@ -137,6 +145,10 @@ function* iterateResolvedAction(action: SheetLayoutFormatAction, ranges: readonl
 function layoutPatch(style: LayoutStyle | undefined, action: Exclude<SheetLayoutFormatAction, { kind: 'toggle-wrap' }>): LayoutPatch | undefined {
   let patch: LayoutPatch
   switch (action.kind) {
+    case 'protection': {
+      const protection = { locked: style?.protection?.locked ?? true, hidden: style?.protection?.hidden ?? false, ...action.value }
+      return protection.locked === (style?.protection?.locked ?? true) && protection.hidden === (style?.protection?.hidden ?? false) ? undefined : { protection }
+    }
     case 'horizontal': patch = { horizontal: action.value }; break
     case 'vertical': patch = { vertical: action.value }; break
     case 'wrap': patch = { wrap: action.value === 'wrap', wrapStrategy: action.value, ...(action.value === 'wrap' ? { shrinkToFit: false } : {}) }; break
@@ -145,11 +157,11 @@ function layoutPatch(style: LayoutStyle | undefined, action: Exclude<SheetLayout
   }
   const current: Required<LayoutStyle> = { horizontal: style?.horizontal ?? defaults.horizontal, vertical: style?.vertical ?? defaults.vertical,
     wrap: style?.wrap ?? sheetCellWrapStrategy(style) === 'wrap', wrapStrategy: sheetCellWrapStrategy(style),
-    shrinkToFit: style?.shrinkToFit ?? false, rotation: style?.rotation ?? 0, rotationVertical: style?.rotationVertical ?? false }
+    protection: style?.protection ?? {}, shrinkToFit: style?.shrinkToFit ?? false, rotation: style?.rotation ?? 0, rotationVertical: style?.rotationVertical ?? false }
   return (Object.keys(patch) as Array<keyof LayoutPatch>).some(key => patch[key] !== current[key]) ? patch : undefined
 }
 function viewLayout(cell: ExcelCellView | undefined): LayoutStyle | undefined {
-  return cell ? { horizontal: cell.align, vertical: cell.vertical, wrap: cell.wrap, wrapStrategy: cell.wrapStrategy,
+  return cell ? { protection: cell.protection ?? undefined, horizontal: cell.align, vertical: cell.vertical, wrap: cell.wrap, wrapStrategy: cell.wrapStrategy,
     shrinkToFit: cell.shrinkToFit, rotation: cell.rotation, rotationVertical: cell.rotationVertical } : undefined
 }
 
@@ -181,6 +193,7 @@ export function applySheetLayoutFormatCommand(sheet: SpreadsheetSheet, ranges: r
 export function* iterateSheetLayoutFormatCommand(sheet: SpreadsheetSheet, ranges: readonly CellRange[], action: SheetLayoutFormatAction, userId = 'local-user', filteredRows = sheet.autoFilter?.filteredRows ?? [], styleContext: SheetStyleContext = {}, primary?: SheetLayoutPrimaryPosition): Generator<number, boolean> {
   if (!ranges.length) return false
   assertEditable(sheet, ranges, userId)
+  if (sheet.nativeProtection?.flags.sheet === true && (action.kind === 'protection' || nativeSheetRestriction(sheet.nativeProtection, 'formatCells'))) throw new Error('请先撤销工作表保护再修改此格式。')
   const filtered = new Set(filteredRows)
   const resolving = iterateResolvedAction(action, ranges, filtered, (row, col) => resolveSheetCellStyle(sheet, row, col, sheet.cells[`${row}:${col}`], styleContext), primary)
   let step = resolving.next(), processed = 0
@@ -204,6 +217,7 @@ export function* iterateSheetLayoutFormatCommand(sheet: SpreadsheetSheet, ranges
 export function applySheetViewLayoutFormatCommand(sheet: ExcelSheetView, ranges: readonly CellRange[], action: SheetLayoutFormatAction, userId = 'local-user', primary?: SheetLayoutPrimaryPosition): boolean {
   if (!ranges.length) return false
   assertEditable(sheet, ranges, userId)
+  if (sheet.nativeProtection?.flags.sheet === true && (action.kind === 'protection' || nativeSheetRestriction(sheet.nativeProtection, 'formatCells'))) throw new Error('请先撤销工作表保护再修改此格式。')
   const filtered = new Set(sheet.filteredRows ?? sheet.autoFilter?.filteredRows ?? [])
   const resolved = resolvedAction(action, ranges, filtered, (row, col) => viewLayout(sheetViewCellAt(sheet, row, col)), primary)
   let changed = false

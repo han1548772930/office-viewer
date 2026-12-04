@@ -19,6 +19,9 @@ mod document_format_sidecar;
 mod document_glossary;
 #[cfg(test)]
 mod document_glossary_roundtrip_tests;
+#[cfg(test)]
+mod document_mail_merge_roundtrip_tests;
+mod document_mail_merge;
 mod document_math;
 #[cfg(test)]
 mod document_math_roundtrip_tests;
@@ -59,6 +62,8 @@ mod native_chart_roundtrip_tests;
 mod office_embed_roundtrip_tests;
 mod parser;
 mod pivot_sidecar;
+#[cfg(test)]
+mod sheet_cell_protection_roundtrip_tests;
 mod sheet_chart_source;
 mod sheet_dimension_sidecar;
 mod sheet_dimensions;
@@ -73,6 +78,7 @@ mod sheet_font_script_roundtrip_tests;
 mod sheet_formula_source;
 mod sheet_images;
 mod sheet_native_embeds;
+mod sheet_native_protection;
 #[cfg(test)]
 mod sheet_outline_roundtrip_tests;
 mod sheet_outline_sidecar;
@@ -91,6 +97,7 @@ mod sheet_validation_roundtrip_tests;
 #[cfg(test)]
 mod sheet_watermark_roundtrip_tests;
 mod sheet_watermark_sidecar;
+mod sheet_xml_data_source;
 mod smart_art_package;
 mod sparkline_sidecar;
 mod story_fields;
@@ -104,13 +111,9 @@ mod xlsx_color_resources;
 mod xlsx_parts;
 mod xml_data;
 mod xml_data_currency;
-mod xml_data_value;
-mod sheet_xml_data_source;
-mod sheet_native_protection;
-#[cfg(test)]
-mod sheet_cell_protection_roundtrip_tests;
 #[cfg(test)]
 mod xml_data_tests;
+mod xml_data_value;
 
 pub use document_snapshot::{DocumentSnapshotNormalization, normalize_document_snapshot_bytes};
 pub use model::{
@@ -120,3 +123,6 @@ pub use model::{
 pub use parser::{parse_document_bytes, parse_excel_bytes, parse_office_bytes};
 #[cfg(target_arch = "wasm32")]
 pub use wasm_api::{normalize_document_snapshot, parse_document, parse_excel, parse_office};
+
+#[cfg(test)]
+mod sheet_native_protection_roundtrip_tests;

@@ -7,6 +7,7 @@ export type { OfficePlugin, OfficePluginContext, OfficeServiceKey } from './api/
 export type { DocumentTextFormFormat, DocumentContentControlForm, DocumentContentControlTextForm, DocumentTextFormComb } from './domain/model'
 export type { DocumentFormIssue, DocumentFormValue, DocumentFormValidationResult, DocumentFormCompletionResult } from './features/document/services/document-form-validation'
 export type { NativeSheetProtection, NativeSheetProtectionFlag } from './domain/sheet-native-protection'
+export type { NativeWorkbookProtection, OfficeProtectionCredential } from './domain/workbook-native-protection'
 export { WORKBENCH_CONTROL_THEME, workbenchAntTheme } from './platform/workbench-theme'
 export { WorkbenchThemeService } from './platform/workbench-theme-service'
 export { WorkbenchThemeKey, workbenchThemeColorTokens, useWorkbenchThemeColorTokens } from './platform/workbench-theme-colors'
@@ -800,3 +801,9 @@ export type { SheetXmlImportInput, SheetXmlImportRuntime } from './api/sheet-xml
 export { registerSheetXmlImportEditor } from './api/sheet-xml-import-editors.ts'
 export type { SheetXmlImportEditor } from './api/sheet-xml-import-editors.ts'
 export type { SheetXmlImportResult } from './features/sheet-workbench/sheet-xml-import.ts'
+
+export { SHEET_NATIVE_PROTECTION_COMMANDS, withSheetProtectionPassword } from './api/sheet-native-protection-commands'
+export type { SheetNativeProtectionInput } from './api/sheet-native-protection-commands'
+export type { DocumentMailMergeData, DocumentMailMergeValue } from './features/document/services/document-mail-merge-data'
+export type { DocumentMailMergeRecordOptions, DocumentMailMergeOutput, DocumentMailMergeGenerateOptions } from './features/document/services/document-mail-merge'
+export type { DocumentMailMergeImportOptions } from './features/document/services/document-mail-merge-import'

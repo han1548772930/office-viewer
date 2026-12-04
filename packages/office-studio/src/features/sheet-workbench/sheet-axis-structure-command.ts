@@ -1,3 +1,4 @@
+import { assertNativeSheetOperation, nativeRangeHasLocked, authorizeNativeAxisPlan } from '../sheet-protection/sheet-native-capabilities.ts'
 import { createCell, type CellRange, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { transformSheetPublicEmptyRows } from '../../domain/sheet-sparse-storage.ts'
@@ -202,6 +203,14 @@ export function planWorkbookAxisStructureCommand(model: WorkbookModel, sheetId: 
     if ((edit.kind === 'move' || edit.kind === 'copy') && edit.destination > currentCount) throw new RangeError('行列目标位置超出工作表。')
     if (edit.kind === 'insert' && edit.start + edit.count > sheetAxisMaximum(edit.axis)) throw new RangeError('插入结果超出 Office 行列上限。')
     const original = cloneModel(workbook), before = original.sheets.find(item => item.id === sheetId)!
+    if (before.nativeProtection?.flags.sheet === true) {
+      assertNativeSheetOperation(before, edit.axis === 'row' ? edit.kind === 'delete' ? 'deleteRows' : 'insertRows' : edit.kind === 'delete' ? 'deleteColumns' : 'insertColumns')
+      if (edit.kind === 'delete' || edit.kind === 'move') {
+        const sourceRange = edit.axis === 'row' ? { startRow: edit.start, endRow: edit.start + edit.count - 1, startCol: 0, endCol: 16383 }
+          : { startRow: 0, endRow: 1048575, startCol: edit.start, endCol: edit.start + edit.count - 1 }
+        if (nativeRangeHasLocked(original, before, sourceRange)) throw new Error('删除或移动的行列包含锁定单元格。')
+      }
+    }
     const scope = sheetAxisStructureAffectedRange(before, edit)
     assertSheetRangesEditable(before, [scope], userId)
     assertFormulaSpillAxisEdit(before, edit)
@@ -260,5 +269,6 @@ export function planWorkbookAxisStructureCommand(model: WorkbookModel, sheetId: 
       : { startRow: 0, endRow: (sheet.rowCount ?? 1_048_576) - 1, startCol: start, endCol: end }
   }
   refreshWorkbookCellStyles(workbook, undefined, false)
+  authorizeNativeAxisPlan(model, workbook)
   return { workbook, edits: edits.map(edit => ({ ...edit })), selection, affected }
 }

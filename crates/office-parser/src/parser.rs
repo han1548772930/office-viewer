@@ -203,6 +203,16 @@ fn parse_document_impl(
         None
     };
     let mut format_warnings = std::mem::take(&mut watermark_restoration.warnings);
+    let document_mail_merge_connection = if let (Some(package), Some(archive)) =
+        (docx_package.as_ref(), archive.as_mut())
+    {
+        let name = duke_pages::related_document_part_name(package, "settings");
+        package.parts.get(&name)
+            .map(|part| crate::document_mail_merge::read(archive, &name, &part.content))
+            .transpose().map_err(ParseFailure::office_file)?.flatten()
+    } else {
+        None
+    };
     format_warnings.append(&mut native_embeds.warnings);
     format_warnings.append(&mut shape_restoration.warnings);
     let native_embedding_anchors = archive
@@ -715,6 +725,7 @@ fn parse_document_impl(
         model: "document".into(),
         payload: DocumentModel::Document(DocumentPayload {
             document_compatibility,
+            document_mail_merge_connection,
             document_drawing_carrier_sources: std::mem::take(
                 &mut shape_restoration.carrier_sources,
             ),
@@ -1349,6 +1360,7 @@ fn parse_workbook(
     table_sidecar.restore_styles(&mut sheets);
     table_sidecar.restore_filters(&mut sheets, &native_filter_hidden_rows, workbook.date1904);
     let mut payload = WorkbookPayload {
+        native_protection: if format == "xlsx" { crate::sheet_native_protection::workbook(bytes).map_err(ParseFailure::office_file)? } else { None },
         native_embedding_anchors: if format == "xlsx" {
             crate::document_embeds::read_workbook(bytes).map_err(|details| {
                 ParseFailure::new(

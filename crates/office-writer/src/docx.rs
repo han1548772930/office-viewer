@@ -6,14 +6,6 @@ use crate::{opc::Package, xml, ExportError, ExportWarning};
 
 #[path = "docx_source_xml.rs"]
 mod source_xml;
-#[path = "docx_source_styles.rs"]
-mod source_styles;
-#[path = "docx_legacy_source.rs"]
-mod legacy_source;
-#[path = "docx_default_style.rs"]
-mod default_style;
-#[path = "docx_compatibility.rs"]
-mod compatibility;
 use default_style::RunDefaultEffects;
 #[path = "docx_story.rs"]
 mod story_writer;
@@ -1851,12 +1843,36 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         format!("<w:defaultTabStop w:val=\"{value}\"/>")
     };
     let compatibility_settings = compatibility::settings(&model)?;
-    let has_sequence_fields = context.sequences.paragraphs.values().any(|paragraph| paragraph.sequence) || !context.preserved_markers.paragraphs.is_empty();
-    if has_different_odd_even || has_story_fields || has_text_fields || has_sequence_fields || watermarks.has_conditional_headers() || !notes.footnotes.is_empty() || !notes.endnotes.is_empty() || !get(&model, "noteSettings").is_null() || !tab_settings.is_empty() || !compatibility_settings.is_empty() {
+    let mail_merge_settings = mail_merge::settings(&model, &mut context.package)?;
+    let has_sequence_fields = context
+        .sequences
+        .paragraphs
+        .values()
+        .any(|paragraph| paragraph.sequence)
+        || !context.preserved_markers.paragraphs.is_empty();
+    if has_different_odd_even
+        || has_story_fields
+        || has_text_fields
+        || has_sequence_fields
+        || watermarks.has_conditional_headers()
+        || !notes.footnotes.is_empty()
+        || !notes.endnotes.is_empty()
+        || !get(&model, "noteSettings").is_null()
+        || !tab_settings.is_empty()
+        || !compatibility_settings.is_empty()
+        || !mail_merge_settings.is_empty()
+    {
         let notes_settings = note_writer::document_properties(get(&model, "noteSettings"), &notes)?;
-        context
-            .package
-            .add_xml("word/settings.xml", SETTINGS_CONTENT_TYPE, settings_xml(has_different_odd_even, &format!("{notes_settings}{tab_settings}{compatibility_settings}")))?;
+        context.package.add_xml(
+            "word/settings.xml",
+            SETTINGS_CONTENT_TYPE,
+            settings_xml(
+                has_different_odd_even,
+                &format!(
+                    "{mail_merge_settings}{notes_settings}{tab_settings}{compatibility_settings}"
+                ),
+            ),
+        )?;
         context.relationship(REL_SETTINGS, "settings.xml", false)?;
     }
     // Package global resources after body, tables, stories, notes and comments

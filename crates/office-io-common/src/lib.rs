@@ -18,6 +18,7 @@ pub mod sparkline_io;
 pub use sparkline_io::native as sparkline_native;
 pub mod document_legacy_source;
 pub mod document_compatibility;
+pub mod document_mail_merge;
 pub mod chart_kind;
 pub mod chart_options;
 pub mod chart_color;
@@ -56,6 +57,7 @@ pub mod office_ole;
 pub mod delimited;
 pub mod sheet_xml_data;
 pub mod sheet_native_protection;
+pub mod workbook_native_protection;
 mod office_embed_source;
 #[cfg(test)]
 mod office_embed_tests;

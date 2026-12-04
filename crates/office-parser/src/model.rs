@@ -35,6 +35,9 @@ pub enum DocumentModel {
 pub struct DocumentPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document_compatibility: Option<office_io_common::document_compatibility::DocumentCompatibility>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_mail_merge_connection:
+        Option<office_io_common::document_mail_merge::DocumentMailMergeConnection>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub document_drawing_carrier_sources: std::collections::BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -449,6 +452,8 @@ impl ParseFailure {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbookPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_protection: Option<office_io_common::workbook_native_protection::WorkbookProtection>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub native_embedding_anchors: std::collections::BTreeMap<String, office_io_common::office_embed::EmbeddedAnchor>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -944,6 +949,7 @@ mod tests {
     #[test]
     fn spreadsheet_payload_uses_tagged_model_type_and_data() {
         let payload = DocumentModel::Spreadsheet(WorkbookPayload {
+            native_protection: None,
             native_embedding_anchors: std::collections::BTreeMap::new(),
             print_settings: None,
             watermark: None,

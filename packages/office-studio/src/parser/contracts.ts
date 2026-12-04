@@ -58,6 +58,7 @@ export interface RawParserPayloadData extends Record<string, unknown> {
   nativeEmbeddingAnchors?: Record<string, import('../domain/office-embedded-anchor').OfficeEmbeddedAnchor>
   documentDrawingState?: import('../domain/document-shapes.ts').DocumentDrawingState
   documentWatermark?: DocumentWatermarkImportPayload
+  documentMailMergeConnection?: import('../features/document/model/document-mail-merge-connection').DocumentMailMergeConnection
   printSettings?: SheetPrintSettings | WorkbookPrintImportPayload
   defaultTabStopTwips?: number
   officeSource?: DocumentOfficeSourceDto | null

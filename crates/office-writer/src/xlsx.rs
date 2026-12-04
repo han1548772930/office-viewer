@@ -95,6 +95,8 @@ const MAX_COLUMN_INDEX: u32 = 16_383;
 #[serde(rename_all = "camelCase")]
 struct WorkbookInput {
     #[serde(default)]
+    native_protection: Option<office_io_common::workbook_native_protection::WorkbookProtection>,
+    #[serde(default)]
     print_settings: Option<Value>,
     #[serde(default)]
     watermark: Option<office_io_common::sheet_watermark::Watermark>,
@@ -2385,6 +2387,9 @@ fn workbook_xml(workbook: &WorkbookInput) -> Result<String, ExportError> {
         "<workbook xmlns=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\">"
     ));
     out.push_str(&format!("<fileVersion appName=\"xl\" lastEdited=\"7\" lowestEdited=\"7\" rupBuild=\"1\"/><workbookPr date1904=\"{}\"/>", if workbook.date1904 { 1 } else { 0 }));
+    if let Some(protection) = &workbook.native_protection {
+        out.push_str(&protection.to_xml().map_err(ExportError::invalid)?);
+    }
     out.push_str(&format!("<bookViews><workbookView xWindow=\"0\" yWindow=\"0\" windowWidth=\"24000\" windowHeight=\"12000\" activeTab=\"{}\"/></bookViews><sheets>", active_index));
     for (index, (sheet, name)) in workbook.sheets.iter().zip(&sheet_names).enumerate() {
         let hidden_state = sheet

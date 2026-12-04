@@ -5,7 +5,7 @@ export type SheetFormatTaskRequest = Extract<SheetRangeCommandRequest, { operati
 export function sheetFormatTaskLabel(request: SheetFormatTaskRequest): string {
   if (request.operation === 'textToNumber') return '文本转数字'
   if (request.operation === 'numberFormat') return request.action.kind === 'decimals' ? request.action.delta === 1 ? '增加小数位' : '减少小数位' : '设置数字格式'
-  if (request.operation === 'layout') return request.action.kind === 'horizontal' ? '设置水平对齐' : request.action.kind === 'vertical' ? '设置垂直对齐'
+  if (request.operation === 'layout') return request.action.kind === 'protection' ? '设置单元格保护' : request.action.kind === 'horizontal' ? '设置水平对齐' : request.action.kind === 'vertical' ? '设置垂直对齐'
     : request.action.kind === 'rotation' ? '设置文字方向' : request.action.kind === 'shrink' ? '设置缩小字体填充' : '设置文本换行'
   const action = request.action
   if (action.kind === 'mark') return `设置${{ bold: '粗体', italic: '斜体', underline: '下划线', strike: '删除线' }[action.field]}`

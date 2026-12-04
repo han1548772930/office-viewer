@@ -1,3 +1,5 @@
+import { assertNativeSheetOperation, nativeRangeHasLocked, authorizeNativeAxisPlan } from '../sheet-protection/sheet-native-capabilities.ts'
+import { cloneModel } from '../../domain/serialization.ts'
 import type { CellRange, CellScalar, SpreadsheetCell, SpreadsheetSheet, SheetAutoFilter, SheetFilterCriteria, SheetFilterConditionOperator, SheetConditionFilter, WorkbookModel,
   SheetSortCriterion } from '../../domain/model'
 import { sheetRowHeight, sheetAxisSpanAt } from '../../domain/sheet-axis.ts'
@@ -32,6 +34,7 @@ export function normalizeAutoFilterRange(range: CellRange, sheet: FilteredSpread
 }
 
 export function setAutoFilter(sheet: FilteredSpreadsheetSheet, range: CellRange | null, workbook?: WorkbookModel): void {
+  if (sheet.nativeProtection?.flags.sheet === true) throw new Error('保护期间只能使用现有筛选，不能添加或删除筛选区域。')
   if (range === null) { sheet.autoFilter = undefined; return }
   const normalized = normalizeAutoFilterRange(range, sheet)
   const previous = sheet.autoFilter
@@ -41,6 +44,7 @@ export function setAutoFilter(sheet: FilteredSpreadsheetSheet, range: CellRange 
 }
 
 export function setFilterCriteria(sheet: FilteredSpreadsheetSheet, column: number, criteria: SheetFilterCriteria | null, workbook?: WorkbookModel): void {
+  assertNativeSheetOperation(sheet, 'autoFilter')
   const filter = sheet.autoFilter
   if (!filter) throw new Error('Create an auto-filter before setting column criteria')
   if (!Number.isInteger(column) || column < filter.range.startCol || column > filter.range.endCol) throw new RangeError('Filter column must be inside the auto-filter range')
@@ -79,6 +83,7 @@ export function compileSheetCellFilterCriteria(criteria: SheetFilterCriteria, co
 }
 
 export function clearFilter(sheet: FilteredSpreadsheetSheet, column?: number, workbook?: WorkbookModel): void {
+  assertNativeSheetOperation(sheet, 'autoFilter')
   const filter = sheet.autoFilter
   if (!filter) return
   if (column === undefined) filter.columns = {}
@@ -113,6 +118,8 @@ export function sheetFilterColumnHiddenRows(sheet: SpreadsheetSheet, range: Cell
 }
 
 export function sortRange(sheet: FilteredSpreadsheetSheet, range: CellRange, criteria: readonly SheetSortCriterion[], order?: readonly number[], options: SortRangeOptions = {}, translateFormula?: FormulaReferenceTranslator, workbook?: WorkbookModel): void {
+  assertNativeSheetOperation(sheet, 'sort')
+  if (sheet.nativeProtection?.flags.sheet === true && (!workbook || nativeRangeHasLocked(workbook, sheet, range))) throw new Error('排序区域包含锁定单元格。')
   validateRange(range)
   if (range.endRow >= getRowCount(sheet) || range.endCol >= getColumnCount(sheet)) throw new RangeError('Sort range exceeds worksheet bounds')
   if (!criteria.length) throw new TypeError('At least one sort criterion is required')
@@ -135,6 +142,7 @@ export function sortRange(sheet: FilteredSpreadsheetSheet, range: CellRange, cri
     return cells
   })
   const orderedIndices = order ? [...order] : getSortedRowOrder(sheet, range, criteria, options, workbook)
+  const nativeSource = workbook && sheet.nativeProtection?.flags.sheet === true ? cloneModel(workbook) : undefined
   // Resolve every moved formula before mutating the sheet. A failed reference
   // translation must not leave an emptied or partially reordered range.
   const sortedCells: Array<[string, SpreadsheetCell]> = []
@@ -154,6 +162,7 @@ export function sortRange(sheet: FilteredSpreadsheetSheet, range: CellRange, cri
   }
   for (const [key, cell] of sortedCells) sheet.cells[key] = cell
   if (sheet.autoFilter && rangesIntersect(sheet.autoFilter.range, range)) refreshAutoFilter(sheet, workbook)
+  if (nativeSource && workbook) authorizeNativeAxisPlan(nativeSource, workbook)
 }
 
 /** Returns stable data-row offsets suitable for a Worker-produced order. */

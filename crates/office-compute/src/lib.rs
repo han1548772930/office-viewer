@@ -1,3 +1,8 @@
+mod office_password;
+#[cfg(target_arch = "wasm32")]
+mod office_password_wasm;
+#[cfg(target_arch = "wasm32")]
+pub use office_password_wasm::{create_office_password, OfficePasswordOwner, OfficePasswordResult};
 mod aggregate;
 mod chart;
 #[cfg(target_arch = "wasm32")]
@@ -137,3 +142,6 @@ pub use wasm_api::*;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod office_password_wasm_tests;

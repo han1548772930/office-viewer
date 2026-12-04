@@ -2,8 +2,9 @@ import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentId, blockAtPoint, runText, textTargets, type DocumentSelection } from '../model/document-model'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { documentTextFieldRanges, documentTextFields, documentFieldLocked, documentTextFieldRangeContainsNested,
+import { documentTextFieldRanges, documentTextFields, documentFieldLocked,
   insertDocumentTextFields, setDocumentTextFields, type DocumentTextFieldRange } from '../model/document-text-fields'
+import { documentTextFieldTopologyParents } from '../model/document-text-field-topology'
 import { assertDocumentPermission, permissionTargetsForSelection, permissionTargetsForChangedBlocks,
   type DocumentPermissionContext, type DocumentPermissionTarget } from '../permissions/document-permissions'
 import { documentContentSearchHosts } from './document-content-search'
@@ -11,8 +12,10 @@ import { applyDocumentBlockHostModel, documentModelForBlockHost } from './docume
 import { replaceSelectionText } from './document-text-replacement'
 import { synchronizeDocumentContentControlsAfterEdit } from './content-control-editing'
 import { synchronizeDocumentContentControlBindings } from './content-control-bindings'
-import { documentMailMergeFieldInstruction, evaluateDocumentMailMergeField } from './document-mail-merge-fields'
+import { documentMailMergeFieldInstruction, documentMailMergeNativeInstruction, evaluateDocumentMailMergeField } from './document-mail-merge-fields'
 import { normalizeDocumentMailMergeData, setDocumentMailMergeData, type DocumentMailMergeData } from './document-mail-merge-data'
+
+const MERGE_FIELDS = new Set(['MERGEFIELD', 'MERGEREC', 'MERGESEQ', 'IF'])
 
 export interface DocumentMailMergeRecordOptions { recordIndex: number; sequence?: number; locale?: string; keepFields?: boolean }
 export interface DocumentMailMergeOutput { model: DocumentModel; recordIndex: number; updatedFields: number }
@@ -33,8 +36,8 @@ export function assertDocumentMailMergeReadable(model: DocumentModel, context: D
     ? [{ scope: rule.scope, id: rule.targetId }] : [])
   assertDocumentPermission(model.permissionRules ?? [], context, 'view', targets)
   if (output) {
-    assertDocumentPermission(model.permissionRules ?? [], context, 'copy')
-    assertDocumentPermission(model.permissionRules ?? [], context, 'export')
+    assertDocumentPermission(model.permissionRules ?? [], context, 'copy', targets)
+    assertDocumentPermission(model.permissionRules ?? [], context, 'export', targets)
   }
 }
 
@@ -64,7 +67,12 @@ export function insertDocumentMailMergeField(model: DocumentModel, selection: Do
  * empty first recipient cannot erase later fields or accumulate range shifts. */
 export function prepareDocumentMailMergeRecord(source: DocumentModel, dataInput: DocumentMailMergeData,
   options: DocumentMailMergeRecordOptions, context: DocumentPermissionContext): DocumentMailMergeOutput {
-  const data = normalizeDocumentMailMergeData(dataInput), index = options.recordIndex, sequence = options.sequence ?? index + 1
+  return prepareNormalizedRecord(source, normalizeDocumentMailMergeData(dataInput), options, context)
+}
+
+function prepareNormalizedRecord(source: DocumentModel, data: DocumentMailMergeData,
+  options: DocumentMailMergeRecordOptions, context: DocumentPermissionContext): DocumentMailMergeOutput {
+  const index = options.recordIndex, sequence = options.sequence ?? index + 1
   if (!Number.isSafeInteger(index) || index < 0 || index >= data.records.length || !Number.isSafeInteger(sequence) || sequence < 1) throw new RangeError('邮件合并记录序号无效。')
   assertDocumentMailMergeReadable(source, context, options.keepFields !== true)
   const model = cloneModel(source), hosts = documentContentSearchHosts(model)
@@ -72,20 +80,39 @@ export function prepareDocumentMailMergeRecord(source: DocumentModel, dataInput:
   for (const host of hosts) {
     const scoped = host ? documentModelForBlockHost(model, host, true) : model
     const original = cloneModel(scoped), ranges = documentTextFieldRanges(scoped)
-    const ids = ranges.filter(range => ['MERGEFIELD', 'MERGEREC', 'MERGESEQ', 'IF'].includes(range.field.field.toUpperCase()))
+    const sourceParents = documentTextFieldTopologyParents(ranges)
+    const ids = ranges.filter((range, index) => {
+      if (!MERGE_FIELDS.has(range.field.field.toUpperCase())) return false
+      // Updating a parent replaces its generated result, including the old
+      // result's nested field definitions. Do not evaluate stale child caches.
+      for (let parent = sourceParents[index]; parent !== undefined; parent = sourceParents[parent]) {
+        if (MERGE_FIELDS.has(ranges[parent]!.field.field.toUpperCase())) return false
+      }
+      return true
+    })
       .sort((left, right) => right.absoluteStart - left.absoluteStart || right.absoluteEnd - left.absoluteEnd).map(range => range.field.id)
     for (const id of ids) {
       const currentRanges = documentTextFieldRanges(scoped), range = currentRanges.find(range => range.field.id === id)
       if (!range) continue
       const sourceInfo = range.field.metadata?.source as Record<string, unknown> | undefined
-      if (sourceInfo?.nestedInInstruction || documentTextFieldRangeContainsNested(range, currentRanges)) throw new RangeError('原生嵌套字段需要先解析指令层级，不能用旧缓存代替邮件合并条件：' + id)
+      const topology = documentTextFieldTopologyParents(currentRanges), rangeIndex = currentRanges.indexOf(range)
       if (documentFieldLocked(range.field)) continue
-      const parents = currentRanges.filter(parent => parent.field.id !== id && parent.absoluteStart <= range.absoluteStart && parent.absoluteEnd >= range.absoluteEnd)
+      const parents: DocumentTextFieldRange[] = []
+      for (let parent = topology[rangeIndex]; parent !== undefined; parent = topology[parent]) parents.push(currentRanges[parent]!)
       if (parents.some(parent => documentFieldLocked(parent.field))) continue
+      const descendants = currentRanges.filter((_field, index) => {
+        for (let parent = topology[index]; parent !== undefined; parent = topology[parent]) if (parent === rangeIndex) return true
+        return false
+      })
+      if (descendants.some(child => documentFieldLocked(child.field))) continue
+      if (sourceInfo?.nestedInInstruction || Array.isArray(sourceInfo?.nestedFields) && sourceInfo.nestedFields.length) throw new RangeError('合并字段仍含未转入编辑模型的嵌套定义：' + id)
       const selection = fieldSelection(scoped, range)
       assertDocumentPermission(source.permissionRules ?? [], context, 'edit', [...permissionTargetsForSelection(scoped, selection),
-        { scope: 'entity', id }, ...parents.map(parent => ({ scope: 'entity' as const, id: parent.field.id }))])
-      const result = evaluateDocumentMailMergeField(range.field, { data, recordIndex: index, sequence, locale: options.locale })!
+        { scope: 'entity', id }, ...[...parents, ...descendants].map(parent => ({ scope: 'entity' as const, id: parent.field.id }))])
+      const evaluation = { data, recordIndex: index, sequence, locale: options.locale }
+      const result = evaluateDocumentMailMergeField({ ...range.field, instruction: documentMailMergeNativeInstruction(range.field, evaluation) }, evaluation)!
+      const removed = new Set(descendants.map(child => child.field.id))
+      for (const block of new Set(descendants.map(child => child.block))) setDocumentTextFields(block, documentTextFields(block).filter(field => !removed.has(field.id)))
       replaceSelectionText(scoped, selection, result, undefined, { preserveFieldId: id })
       const owner = documentTextFieldRanges(scoped).find(range => range.field.id === id)
       if (!owner) throw new RangeError('合并字段在更新时丢失：' + id)
@@ -100,7 +127,10 @@ export function prepareDocumentMailMergeRecord(source: DocumentModel, dataInput:
   }
   synchronizeDocumentContentControlBindings(source, model, { permissionContext: context })
   assertDocumentPermission(source.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(source, model))
-  if (options.keepFields !== true) setDocumentMailMergeData(model, undefined)
+  if (options.keepFields !== true) {
+    setDocumentMailMergeData(model, undefined)
+    delete model.metadata.documentMailMergeConnection
+  }
   model.id = documentId('mail-merge'); model.name = `${source.name || '文档'} ${index + 1}`; model.modified = true
   model.wordCount = textTargets(model).reduce((count, target) => count + runText(blockAtPoint(model, target)?.runs ?? []).replace(/\s/g, '').length, 0)
   return { model, recordIndex: index, updatedFields }
@@ -117,10 +147,16 @@ export async function generateDocumentMailMerge(source: DocumentModel, dataInput
   const check = () => { options.signal?.throwIfAborted(); options.assertCurrent?.(); options.signal?.throwIfAborted() }
   check(); assertDocumentMailMergeReadable(source, context, true)
   const template = cloneModel(source), output: DocumentMailMergeOutput[] = []
+  // Validate rows once and detach the source database once. Each materialized
+  // recipient needs its template and selected row, not another copy of all rows.
+  if (options.keepFields !== true) {
+    setDocumentMailMergeData(template, undefined)
+    delete template.metadata.documentMailMergeConnection
+  }
   let bytes = 0
   for (const [sequence, recordIndex] of indices.entries()) {
     check()
-    const result = prepareDocumentMailMergeRecord(template, data, { recordIndex, sequence: sequence + 1, locale: options.locale, keepFields: options.keepFields }, context)
+    const result = prepareNormalizedRecord(template, data, { recordIndex, sequence: sequence + 1, locale: options.locale, keepFields: options.keepFields }, context)
     bytes += JSON.stringify(result.model).length * 2
     if (bytes > maximum) throw new RangeError('邮件合并输出超过内存预算，请缩小收件人范围。')
     output.push(result); options.onProgress?.(output.length, indices.length); check()

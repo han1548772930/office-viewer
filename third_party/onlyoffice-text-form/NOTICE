@@ -48,5 +48,7 @@ atomic document command/history/permission integration, antdv-next controls,
 native namespace-aware parsing and preservation of unmodeled XML extensions.
 Mask completion retains every authored scalar and reports overflow instead of
 using the upstream full-mask shortcut that discards extra characters.
+Comb cells preserve UTF-16 caret/selection ranges, remain one wrapping atom,
+and share the editor/print scene. Empty reserved cells are presentation only.
 Asc SDK globals, binary serializers and C++ platform dependencies are removed.
 No second document engine or external service is introduced.

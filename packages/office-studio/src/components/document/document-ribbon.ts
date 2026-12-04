@@ -4,7 +4,7 @@ import {
   AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowUp, Bold, Bookmark, Brush, CalendarDays, ChevronDown,
   ClipboardPaste, CodeXml, Columns3, Copy, Expand, FileCog, Grid2X2, ImagePlus,
   IndentDecrease, IndentIncrease, Italic, Layers2, Link, List, ListOrdered, ListTodo, ListTree, LockKeyhole, MessageSquarePlus,
-  Minimize, Omega, Palette, PanelTop, Printer, Redo2, RemoveFormatting, Scissors, Search, FileText,
+  Mail, Minimize, Omega, Palette, PanelTop, Printer, Redo2, RemoveFormatting, Scissors, Search, FileText,
   PaintBucket, SeparatorHorizontal, ShieldCheck, Sigma, Smile, SquareCheckBig, Strikethrough, Subscript, Superscript,
   TextCursorInput, Trash2, Underline, Undo2, X, Quote, MessageSquareText,
 } from 'lucide-vue-next'
@@ -49,6 +49,7 @@ export interface DocumentRibbonContext {
   fontsDisabled?: boolean
   shapes?: DocumentShapeRibbonState
   watermarkDisabled?: boolean
+  mailMergeDisabled?: boolean
   latex?: DocumentLatexRibbonContext
   structuredBlock?: DocumentStructureRibbonContext
   notes?: DocumentNoteRibbonContext
@@ -341,6 +342,16 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       action('doc-comment-add', '添加评论', MessageSquarePlus, 'docs.operation.start-add-comment', undefined, { disabled: !context.canCreateComment, disabledReason: '选择文本后可添加评论', gridLayout: { row: 2, column: 1, showLabel: true } }),
       action('doc-author-watermark', '作者水印', FileText, 'doc.operation.edit-document-watermarks', undefined, { order: 2, disabled: context.watermarkDisabled,
         showLabel: true, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }),
+      ] },
+    ] },
+    // ONLYOFFICE web-apps f79972a: ReviewChanges.js lines 119, 526-548 places
+    // mail merge last on Collaboration; Toolbar.js routes file/URL/storage.
+    { id: 'collaboration', title: '协作', order: 1.5, groups: [
+      { id: 'doc-mail-merge', title: '邮件合并', order: 0, items: [
+        action('doc-open-mail-merge', '邮件合并', Mail, 'doc.operation.open-mail-merge', undefined, {
+          disabled: context.mailMergeDisabled ?? context.editingDisabled, showLabel: true,
+          gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true },
+        }),
       ] },
     ] },
     { id: 'view', title: '视图', order: 2, groups: [
