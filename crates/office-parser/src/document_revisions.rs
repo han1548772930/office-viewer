@@ -168,6 +168,10 @@ mod tests {
         for settings in [
             json!({"edit": "trackedChanges", "enforcement": "1", "algorithmName": "SHA-512", "spinCount": "4", "hashValue": "AQID", "saltValue": "BAUG"}),
             json!({"edit": "trackedChanges", "enforcement": "off", "cryptProviderType": "rsaAES", "cryptAlgorithmSid": "14", "cryptSpinCount": "100000", "hash": "AQID", "salt": "BAUG"}),
+            json!({"edit": "readOnly", "enforcement": "1"}),
+            json!({"edit": "comments", "enforcement": "true"}),
+            json!({"edit": "forms", "enforcement": "1", "formatting": "0"}),
+            json!({"edit": "forms", "enforcement": "0"}),
             json!({"edit": "forms", "formatting": "0", "cryptProvider": "Publisher & Co."}),
         ] {
             let model = json!({"kind": "document", "name": "native-review-protection", "blocks": [{

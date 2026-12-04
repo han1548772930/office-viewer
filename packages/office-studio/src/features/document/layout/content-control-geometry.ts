@@ -228,12 +228,14 @@ export interface DocumentContentControlHighlightTarget { controlId: string; page
 
 /** One screen-only value button, attached to the visible geometry of the addressed physical page. */
 export function documentContentControlValueAnchor(geometries: readonly DocumentContentControlGeometry[],
-  target: DocumentContentControlHighlightTarget, screen: { width: number; height: number; scale: number; offset: { x: number; y: number } }):
+  target: DocumentContentControlHighlightTarget, screen: { width: number; height: number; scale: number; offset: { x: number; y: number } },
+  includeTextInputs = false):
   { geometry: DocumentContentControlGeometry; fragment: LayoutContentControlFragment; button: LayoutRect } | undefined {
   const geometry = geometries.find(item => item.control.id === target.controlId)
   const size = 24, gap = 2
   if (!geometry || geometry.control.appearance === 'hidden' || screen.width < size || screen.height < size || !(screen.scale > 0)
-    || !['date', 'dropDownList', 'comboBox'].includes(geometry.control.type)) return
+    || !(['date', 'dropDownList', 'comboBox'].includes(geometry.control.type)
+      || includeTextInputs && ['text', 'richText'].includes(geometry.control.type))) return
   let page = target.page
   let anchor: { fragment: LayoutContentControlFragment; bounds: LayoutRect } | undefined
   for (const fragment of geometry.fragments) {

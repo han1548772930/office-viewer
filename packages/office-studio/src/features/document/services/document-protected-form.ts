@@ -2,7 +2,7 @@ import type { DocumentContentControl, DocumentModel } from '../../../domain/mode
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { documentContentControlOwnedBlockIds, resolveDocumentContentControlBlocks } from '../model/content-control-block-range'
 import { partitionDocumentContentControlNoteRuns } from '../model/content-control-note-boundary'
-import { documentBlockHostForId } from '../model/document-block-host'
+import { documentBlockHostForId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { findDocumentBlock, type DocumentImage } from '../model/document-model'
 import { assertNativeDocumentProtectionAllows, noteRestrictedDocumentMutation } from '../model/document-review-protection'
 import { canTrackDocumentInlineRuns, documentRevisionState } from '../model/document-revisions'
@@ -87,10 +87,12 @@ export function assertDocumentProtectedFormControl(model: DocumentModel, id: str
 export function documentProtectedFormPicture(input: DocumentImage, current?: DocumentImage): DocumentImage {
   if (typeof input?.src !== 'string' || !input.src || typeof input.alt !== 'string'
     || ![input.width, input.height].every(value => typeof value === 'number' && Number.isFinite(value) && value > 0)) throw new TypeError('表单图片无效。')
+  const original: DocumentImage = current ?? { src: '', alt: '', width: input.width, height: input.height }
   const { src: _src, alt: _alt, resourceId: _resourceId, mimeType: _mimeType, byteLength: _byteLength, intrinsicWidth: _intrinsicWidth,
-    intrinsicHeight: _intrinsicHeight, originalSource: _originalSource, ...frame } = current ?? { width: input.width, height: input.height }
+    intrinsicHeight: _intrinsicHeight, originalSource: _originalSource, ...frame } = original
   const asset = { src: input.src, alt: input.alt }
-  for (const key of ['resourceId', 'mimeType', 'originalSource'] as const) {
+  // A caller cannot reuse the resource identity of an unrelated drawing.
+  for (const key of ['mimeType', 'originalSource'] as const) {
     if (input[key] !== undefined && typeof input[key] !== 'string') throw new TypeError('表单图片资源无效。')
     if (input[key] !== undefined) Object.assign(asset, { [key]: input[key] })
   }
@@ -113,6 +115,24 @@ function comparableControl(control: DocumentContentControl, filled: boolean): ob
   return { ...props, metadata, checkbox: checkboxDefinition, dataBinding: binding }
 }
 
+function unchangedOtherHosts(before: DocumentModel, after: DocumentModel, hosts: readonly DocumentAuxiliaryBlockHost[]): boolean {
+  for (const key of ['footnotes', 'endnotes'] as const) {
+    const kind = key === 'footnotes' ? 'footnote' : 'endnote'
+    const original = before[key] ?? {}, next = after[key] ?? {}
+    if (Object.keys(original).length !== Object.keys(next).length || Object.entries(original).some(([id, note]) =>
+      !equivalentModelData(note, next[id], hosts.some(host => host.kind === 'note' && host.noteKind === kind && host.noteId === id) ? ['text', 'content'] : []))) return false
+  }
+  const stories = (model: DocumentModel) => Object.fromEntries(Object.entries(model.sectionHeaderFooters ?? {}).map(([id, value]) => {
+    const edited = hosts.filter((host): host is Extract<DocumentAuxiliaryBlockHost, { kind: 'story' }> => host.kind === 'story' && host.sectionId === id)
+    if (!edited.length) return [id, value]
+    const section = { ...value, storyContent: { ...value.storyContent }, pageFields: value.pageFields?.filter(field => !edited.some(host => host.story === field.story)) }
+    for (const { story } of edited) { section[story] = ''; delete section.storyContent[story] }
+    if (!section.pageFields?.length) delete section.pageFields
+    return [id, section]
+  }))
+  return equivalentModelData(stories(before), stories(after))
+}
+
 /** Finalize a result built exclusively by existing value setters and their
  * scalar binding planner. No raw candidate XML or content-editor operation is
  * accepted here. Retain the exact verified pair for guarded history replay. */
@@ -124,21 +144,27 @@ export function finishDocumentProtectedFormEdit(before: DocumentModel, after: Do
     const candidate = nextById.get(control.id), filling = filled.has(control.id)
     return !candidate || !equivalentModelData(comparableControl(control, filling), comparableControl(candidate, filling))
   })) throw new Error('表单保护不允许修改控件定义或增删控件。')
-  const anchors = (model: DocumentModel) => Object.entries(model.comments ?? {}).map(([id, { anchor: _anchor, ...thread }]) => [id, thread])
+  const hosts = original.filter(control => filled.has(control.id)).flatMap(control => {
+    const host = documentBlockHostForId(before, control.blockRange?.blockIds[0] ?? control.blockId)
+    return host ? [host] : []
+  })
+  const threads = (model: DocumentModel) => Object.fromEntries(Object.entries(model.comments ?? {}).map(([id,
+    { anchor: _anchor, referenceText: _reference, updatedAt: _updated, ...thread }]) => [id, thread]))
   // Scalar replacement can move reference anchors; it cannot edit threads,
   // remove authors' notes, change settings, or replace unrelated object data.
-  if (!equivalentModelData(anchors(before), anchors(after)) || !equivalentModelData(before, after,
+  if (!equivalentModelData(threads(before), threads(after)) || !equivalentModelData(before, after,
     ['blocks', 'sectionHeaderFooters', 'footnotes', 'endnotes', 'comments', 'contentControls', 'customXmlParts', 'metadata', 'wordCount', 'modified'])
-    || !equivalentModelData(Object.keys(before.footnotes ?? {}), Object.keys(after.footnotes ?? {}))
-    || !equivalentModelData(Object.keys(before.endnotes ?? {}), Object.keys(after.endnotes ?? {}))
-    || !equivalentModelData(before.metadata ?? {}, after.metadata ?? {}, ['documentBookmarks'])) {
+    || !unchangedOtherHosts(before, after, hosts)
+    || !equivalentModelData(before.metadata ?? {}, after.metadata ?? {}, ['officeBookmarks'])) {
     throw new Error('表单保护不允许修改文档设置、评论或其他内容。')
   }
-  const stores = new Set(original.filter(control => filled.has(control.id)).map(control => control.dataBinding?.storeItemID?.toLowerCase()))
+  for (const [id, thread] of Object.entries(after.comments ?? {})) thread.updatedAt = before.comments![id]!.updatedAt
+  const stores = new Set(original.filter(control => filled.has(control.id)).flatMap(control =>
+    control.dataBinding?.storeItemID ? [control.dataBinding.storeItemID.toLowerCase()] : []))
   const parts = before.customXmlParts ?? [], newParts = after.customXmlParts ?? []
   if (parts.length !== newParts.length || parts.some((part, index) => {
     const next = newParts[index]
-    return !equivalentModelData(part, next, ['xml']) || part.xml !== next?.xml && !stores.has(part.storeItemID?.toLowerCase())
+    return !equivalentModelData(part, next, ['xml']) || part.xml !== next?.xml && (!part.storeItemID || !stores.has(part.storeItemID.toLowerCase()))
   })) throw new Error('表单保护仅允许更新控件映射的 XML 值。')
   assertDocumentCustomXmlBindings(after)
   noteRestrictedDocumentMutation(before, after, 'form', actor)

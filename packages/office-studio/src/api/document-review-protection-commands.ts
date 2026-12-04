@@ -51,8 +51,12 @@ export function registerDocumentReviewProtectionCommands(api: OfficeStudio, clie
       assertCurrent()
       let next: NativeDocumentReviewProtection
       if (protect) {
-        if (isDocumentReviewOnly(model)) return false
-        if (hasEnforcedNativeDocumentProtection(settings)) throw new Error('此文档已有其他类型的编辑或格式保护。')
+        const mode = reviewOnly ? 'trackedChanges' : input.mode
+        if (!mode || !DOCUMENT_PROTECTION_MODES.includes(mode)) throw new TypeError('文档保护模式无效。')
+        if (hasEnforcedNativeDocumentProtection(settings)) {
+          if (settings?.edit === mode) return false
+          throw new Error('请先解除当前的文档保护。')
+        }
         const password = await prepareDocumentReviewProtectionPassword(client, secret.password, { unitId, revision, assertCurrent }, secret)
         next = { edit: mode, enforcement: '1', ...(settings?.formatting === undefined ? {} : { formatting: settings.formatting }), ...password }
       } else {

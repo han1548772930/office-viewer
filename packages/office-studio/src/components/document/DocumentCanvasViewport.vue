@@ -57,6 +57,7 @@ import DocumentContentControlOverlay from './DocumentContentControlOverlay.vue'
 import { documentContentControlGeometry, type DocumentContentControlHighlightTarget } from '../../features/document/layout/content-control-geometry'
 import { appendDocumentContentControlScene, documentContentControlHoverTarget } from '../../features/document/rendering/content-control-scene'
 import { documentContentControlForHighlight, selectedDocumentContentControlForSelection } from '../../features/document/services/content-controls'
+import { nativeDocumentProtectionAllows } from '../../features/document/model/document-review-protection'
 import { contentControlValueCommandState } from '../../features/document/commands/content-control-command-state'
 import type { DocumentContentControlCommandRequest, DocumentContentControlPopupMode, DocumentContentControlSelectionRequest } from '../../features/document/commands/content-control-command-types'
 import { captureDocumentContentControlFocusToken, documentContentControlFocusCurrent, documentContentControlFocusTokenMatchesRequest, type DocumentContentControlFocusToken } from '../../features/document/controllers/content-control-interaction'
@@ -104,7 +105,9 @@ import { DocumentGlyphRasterOwner } from '../../features/document/rendering/docu
 import { documentNonbreakingCharacterShortcut } from '../../features/document/controllers/document-character-shortcuts'
 
 const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode }>()
-const readOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
+const hostReadOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
+const readOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'edit'))
+const contentControlReadOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'fillForm'))
 const emit = defineEmits<{
   command: [command: DocumentCommand]
   'clipboard-copy': [transfer: DataTransfer, cut: boolean]
@@ -737,7 +740,7 @@ function explicitInputControlId(): string | undefined {
 }
 function contentControlRequestCurrent(request: DocumentContentControlSelectionRequest): boolean {
   if (!active || disposed || composing.value || storyComposing.value || legacyStoryActive.value
-    || props.host?.kind === 'story' && props.storyReadonly || request.source !== props.model || !sameDocumentBlockHost(request.host, props.host)) return false
+    || contentControlReadOnly.value || request.source !== props.model || !sameDocumentBlockHost(request.host, props.host)) return false
   const control = editingModel.value.contentControls?.find(control => control.id === request.controlId)
   if (!control || !documentContentControlContainsSelection(editingModel.value, control, request.selection)) return false
   const captured = request.inputSession, current = captured && props.captureInputSession?.(request.source)
@@ -752,7 +755,7 @@ function selectContentControl(request: DocumentContentControlSelectionRequest) {
 }
 function dispatchContentControlCommand(request: DocumentContentControlCommandRequest) {
   pendingContentControlFocus = undefined
-  if (readOnly.value) return
+  if (contentControlReadOnly.value) return
   if (!contentControlRequestCurrent(request) || request.command.params.controlId !== request.controlId
     || props.captureInputSession && !request.inputSession?.valid) return
   const state = contentControlValueCommandState(props.model, request.command, { host: props.host, permission: props.permissionContext })
@@ -1922,6 +1925,16 @@ function keydown(event: KeyboardEvent) {
   if (command && !event.altKey && !event.shiftKey && ['f', 'h', 'p'].includes(key)) return
   if (readOnly.value) {
     if (command && key === 'c') return
+    const fillForm = !contentControlReadOnly.value, comment = nativeDocumentProtectionAllows(props.model, 'comment')
+    if (fillForm && event.key === 'ArrowDown' && event.altKey && !command && !event.shiftKey
+      && selectedContentControlHighlight.value && contentControlOverlay.value?.openSelectedValue()) {
+      event.preventDefault(); event.stopPropagation(); return
+    }
+    if (!hostReadOnly.value && (fillForm || comment) && command && !event.altKey && (key === 'z' || key === 'y')) {
+      event.preventDefault(); event.stopPropagation()
+      if (key === 'y' || event.shiftKey) emit('redo'); else emit('undo')
+      return
+    }
     event.preventDefault()
     if (command && key === 'a') {
       const targets = visibleDocumentTextTargets(editingModel.value), first = targets[0], last = targets.at(-1)
@@ -2160,7 +2173,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
     </div>
     <DocumentContentControlOverlay ref="contentControlOverlay" :source="model" :model="displayEditingModel" :layout="layout" :geometries="contentControlGeometries"
       :selection="displaySelection" :viewport="viewport" :value-target="contentControlValueTarget" :value-selected="!!selectedContentControlHighlight" :active-control-id="activeContentControl?.id" :popup-mode="activeContentControlPopupMode" :host="host" :permission="permissionContext"
-      :capture-input-session="captureInputSession" :inactive="legacyStoryActive || !contentControlActive" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)"
+      :capture-input-session="captureInputSession" :inactive="legacyStoryActive || !contentControlActive" :disabled="contentControlReadOnly || composing || storyComposing"
       @anchor-hover="setContentControlAnchorHovered" @selection="selectContentControl" @command="dispatchContentControlCommand" @focus="focusContentControl" @notify="message => emit('notify', message)" />
 
     <!-- Keep child sessions alive while a new parent layout is prepared. -->

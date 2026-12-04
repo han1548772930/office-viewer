@@ -17,49 +17,112 @@ const MAX_PART_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) fn address(value: &str) -> Option<(u32, u16)> {
     let split = value.find(|ch: char| ch.is_ascii_digit())?;
     let (column, row) = value.split_at(split);
-    if column.is_empty() || column.len() > 3 || !column.bytes().all(|b| b.is_ascii_alphabetic()) { return None; }
-    let col = column.bytes().fold(0u16, |value, ch| value * 26 + u16::from(ch.to_ascii_uppercase() - b'A') + 1) - 1;
+    if column.is_empty() || column.len() > 3 || !column.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    let col = column.bytes().fold(0u16, |value, ch| {
+        value * 26 + u16::from(ch.to_ascii_uppercase() - b'A') + 1
+    }) - 1;
     let row = row.parse::<u32>().ok()?.checked_sub(1)?;
     notes::valid_cell(row, col).then_some((row, col))
 }
 
 fn comments(root: &Element, remaining: usize) -> Result<BTreeMap<(u32, u16), CellNote>, String> {
-    if !root.is_main("comments") { return Err("XLSX note part does not contain a comments root".into()); }
-    let authors: Vec<String> = root.child("authors").into_iter().flat_map(|node| &node.children)
-        .filter(|node| node.is_main("author")).map(|node| notes::decode_text(&node.text)).collect();
+    if !root.is_main("comments") {
+        return Err("XLSX note part does not contain a comments root".into());
+    }
+    let authors: Vec<String> = root
+        .child("authors")
+        .into_iter()
+        .flat_map(|node| &node.children)
+        .filter(|node| node.is_main("author"))
+        .map(|node| notes::decode_text(&node.text))
+        .collect();
     let mut output = BTreeMap::new();
-    for node in root.child("commentList").into_iter().flat_map(|node| &node.children).filter(|node| node.is_main("comment")) {
-        if output.len() >= remaining { return Err("XLSX note count exceeds the workbook limit".into()); }
-        let (row, col) = node.attribute_ns("", "ref").and_then(address).ok_or("Invalid XLSX note cell reference")?;
-        let author = node.attribute_ns("", "authorId").and_then(|value| value.parse::<usize>().ok())
-            .and_then(|index| authors.get(index)).ok_or("Invalid XLSX note author index")?.clone();
+    for node in root
+        .child("commentList")
+        .into_iter()
+        .flat_map(|node| &node.children)
+        .filter(|node| node.is_main("comment"))
+    {
+        if output.len() >= remaining {
+            return Err("XLSX note count exceeds the workbook limit".into());
+        }
+        let (row, col) = node
+            .attribute_ns("", "ref")
+            .and_then(address)
+            .ok_or("Invalid XLSX note cell reference")?;
+        let author = node
+            .attribute_ns("", "authorId")
+            .and_then(|value| value.parse::<usize>().ok())
+            .and_then(|index| authors.get(index))
+            .ok_or("Invalid XLSX note author index")?
+            .clone();
         let text = node.child("text");
-        let native_text = text.filter(|value| value.children.iter().any(|child| !child.is_main("t")))
+        let native_text = text
+            .filter(|value| value.children.iter().any(|child| !child.is_main("t")))
             .map(|value| node.detached_child(value).render());
-        let note = CellNote { row, col, author, text: text.map(notes::project_note_text).unwrap_or_default(), native_text, ..Default::default() };
-        if output.insert((row, col), note).is_some() { return Err("Duplicate XLSX note for one cell".into()); }
+        let note = CellNote {
+            row,
+            col,
+            author,
+            text: text.map(notes::project_note_text).unwrap_or_default(),
+            native_text,
+            ..Default::default()
+        };
+        if output.insert((row, col), note).is_some() {
+            return Err("Duplicate XLSX note for one cell".into());
+        }
     }
     Ok(output)
 }
 
-fn note_geometry(node: &Element, notes: &mut BTreeMap<(u32, u16), CellNote>, seen: &mut BTreeSet<(u32, u16)>) {
+fn note_geometry(
+    node: &Element,
+    notes: &mut BTreeMap<(u32, u16), CellNote>,
+    seen: &mut BTreeSet<(u32, u16)>,
+) {
     if node.is(EXCEL_VML, "ClientData") && node.attribute_ns("", "ObjectType") == Some("Note") {
-        let child = |local| node.children.iter().find(|value| value.is(EXCEL_VML, local));
+        let child = |local| {
+            node.children
+                .iter()
+                .find(|value| value.is(EXCEL_VML, local))
+        };
         let row = child("Row").and_then(|value| value.text.trim().parse::<u32>().ok());
         let col = child("Column").and_then(|value| value.text.trim().parse::<u16>().ok());
-        if let Some(cell) = row.zip(col) && let Some(note) = notes.get_mut(&cell) && seen.insert(cell) {
-            note.visible = child("Visible").is_some_and(|value| matches!(value.text.trim().to_ascii_lowercase().as_str(), "" | "true" | "1" | "t"));
+        if let Some(cell) = row.zip(col)
+            && let Some(note) = notes.get_mut(&cell)
+            && seen.insert(cell)
+        {
+            note.visible = child("Visible").is_some_and(|value| {
+                matches!(
+                    value.text.trim().to_ascii_lowercase().as_str(),
+                    "" | "true" | "1" | "t"
+                )
+            });
             note.anchor = child("Anchor").and_then(|value| {
-                let values = value.text.split(',').map(|field| field.trim().parse::<u32>()).collect::<Result<Vec<_>, _>>().ok()?;
+                let values = value
+                    .text
+                    .split(',')
+                    .map(|field| field.trim().parse::<u32>())
+                    .collect::<Result<Vec<_>, _>>()
+                    .ok()?;
                 let anchor: [u32; 8] = values.try_into().ok()?;
                 notes::valid_anchor(&anchor).then_some(anchor)
             });
         }
     }
-    for child in &node.children { note_geometry(child, notes, seen); }
+    for child in &node.children {
+        note_geometry(child, notes, seen);
+    }
 }
 
-fn read_part(archive: &mut ZipArchive<Cursor<&[u8]>>, path: &str, kind: &str, used: &mut usize) -> Result<Element, String> {
+fn read_part(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    path: &str,
+    kind: &str,
+    used: &mut usize,
+) -> Result<Element, String> {
     let left = notes::MAX_NOTE_BYTES.saturating_sub(*used);
     let text = parts::required_xml_part_bounded(archive, path, MAX_PART_BYTES.min(left as u64))?;
     *used += text.len();
@@ -72,32 +135,73 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
     let mut used = 0;
     let workbook = parts::workbook_parts(&mut archive)?;
     let mut thread_budget = crate::sheet_cell_threads::ThreadBudget::default();
-    let people = crate::sheet_cell_threads::read_people(&mut archive, &workbook.workbook_path, &mut thread_budget)?;
+    let people = crate::sheet_cell_threads::read_people(
+        &mut archive,
+        &workbook.workbook_path,
+        &mut thread_budget,
+    )?;
     for sheet_part in workbook.sheets {
-        let Some(sheet) = sheets.iter_mut().find(|sheet| sheet.name == sheet_part.name) else { continue; };
+        let Some(sheet) = sheets
+            .iter_mut()
+            .find(|sheet| sheet.name == sheet_part.name)
+        else {
+            continue;
+        };
         let rel_path = parts::relationship_part_path(&sheet_part.path);
         match archive.by_name(&rel_path) {
-            Ok(_) => {}, Err(ZipError::FileNotFound) => continue, Err(error) => return Err(error.to_string()),
+            Ok(_) => {}
+            Err(ZipError::FileNotFound) => continue,
+            Err(error) => return Err(error.to_string()),
         }
         let rels = parts::relationships(&parts::required_xml_part(&mut archive, &rel_path)?)?;
-        let mut relations = rels.iter().filter(|rel| rel.kind == "comments" && !rel.external);
+        let mut relations = rels
+            .iter()
+            .filter(|rel| rel.kind == "comments" && !rel.external);
         let relation = relations.next();
-        if relations.next().is_some() { return Err("Duplicate XLSX comments relationship".into()); }
+        if relations.next().is_some() {
+            return Err("Duplicate XLSX comments relationship".into());
+        }
         let mut records = if let Some(rel) = relation {
-            let path = parts::resolve_target(&sheet_part.path, &rel.target).ok_or("Invalid XLSX note package path")?;
-            comments(&read_part(&mut archive, &path, "comments", &mut used)?, notes::MAX_NOTE_COUNT - count)?
-        } else { BTreeMap::new() };
-        sheet.cell_threads = crate::sheet_cell_threads::restore(&mut archive, &sheet_part.path, &rels, &people,
-            relation.map(|_| &mut records), &mut thread_budget)?;
+            let path = parts::resolve_target(&sheet_part.path, &rel.target)
+                .ok_or("Invalid XLSX note package path")?;
+            // A compatibility carrier belongs to a modern root and does not spend the legacy Note count.
+            comments(
+                &read_part(&mut archive, &path, "comments", &mut used)?,
+                notes::MAX_NOTE_COUNT + office_io_common::sheet_cell_threads::MAX_MESSAGES,
+            )?
+        } else {
+            BTreeMap::new()
+        };
+        sheet.cell_threads = crate::sheet_cell_threads::restore(
+            &mut archive,
+            &sheet_part.path,
+            &rels,
+            &people,
+            relation.map(|_| &mut records),
+            &mut thread_budget,
+        )?;
+        count += records.len();
+        if count > notes::MAX_NOTE_COUNT {
+            return Err("XLSX note count exceeds the workbook limit".into());
+        }
         if !records.is_empty() {
             let mut seen = BTreeSet::new();
-            for rel in rels.iter().filter(|rel| rel.kind == "vmlDrawing" && !rel.external) {
-                let path = parts::resolve_target(&sheet_part.path, &rel.target).ok_or("Invalid XLSX note VML package path")?;
-                note_geometry(&read_part(&mut archive, &path, "VML", &mut used)?, &mut records, &mut seen);
-                if seen.len() == records.len() { break; }
+            for rel in rels
+                .iter()
+                .filter(|rel| rel.kind == "vmlDrawing" && !rel.external)
+            {
+                let path = parts::resolve_target(&sheet_part.path, &rel.target)
+                    .ok_or("Invalid XLSX note VML package path")?;
+                note_geometry(
+                    &read_part(&mut archive, &path, "VML", &mut used)?,
+                    &mut records,
+                    &mut seen,
+                );
+                if seen.len() == records.len() {
+                    break;
+                }
             }
         }
-        count += records.len();
         sheet.cell_notes = records.into_values().collect();
     }
     Ok(())
@@ -110,13 +214,22 @@ mod tests {
     #[test]
     fn picks_the_native_note_shape_by_its_zero_based_address() {
         let comments_xml = "<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><authors><author>A&amp;B</author></authors><commentList><comment ref=\"XFD1048576\" authorId=\"0\"><text><r><rPr><b/></rPr><t>first</t></r><r><t xml:space=\"preserve\"> line</t></r></text></comment></commentList></comments>";
-        let mut notes = comments(&xml::parse(comments_xml).expect("valid XLSX comments"), 1).expect("one worksheet note");
+        let mut notes = comments(&xml::parse(comments_xml).expect("valid XLSX comments"), 1)
+            .expect("one worksheet note");
         let shape = xml::parse("<xml xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><x:ClientData ObjectType=\"Button\"><x:Row>1048575</x:Row><x:Column>16383</x:Column></x:ClientData><x:ClientData ObjectType=\"Note\"><x:Anchor>16380, 3, 1048574, 8, 16383, 28, 1048575, 18</x:Anchor><x:Row>1048575</x:Row><x:Column>16383</x:Column><x:Visible/></x:ClientData></xml>").expect("valid note shape");
         note_geometry(&shape, &mut notes, &mut BTreeSet::new());
         let note = notes.get(&(1_048_575, 16_383)).expect("last grid cell");
         assert_eq!(note.author, "A&B");
         assert_eq!(note.text, "first line");
-        assert!(note.visible && note.anchor.is_some(), "the Note, not the form shape, supplies presentation state");
-        assert!(note.native_text.as_ref().is_some_and(|text| text.contains("<b/>")), "rich runs are related to the note");
+        assert!(
+            note.visible && note.anchor.is_some(),
+            "the Note, not the form shape, supplies presentation state"
+        );
+        assert!(
+            note.native_text
+                .as_ref()
+                .is_some_and(|text| text.contains("<b/>")),
+            "rich runs are related to the note"
+        );
     }
 }

@@ -81,7 +81,7 @@ test('XML DTO rejects getters, unknown fields and invalid names while source ide
   assert.throws(() => sheetXmlImportCommandInput({ ...input, unsafe: true }))
   assert.equal(sheetXmlImportParamsSignature(input), sheetXmlImportParamsSignature({ ...input, text: '<changed/>' }))
 })
-function commandHost(t, beforeResult) {
+function commandHost(t, beforeResult, capabilities = ['xmlData']) {
   let workbook = createBlankWorkbook(), revision = 0, releases = 0, editable = true
   workbook.calculationMode = 'manual'
   const sheetId = workbook.sheets[0].id, unitId = workbook.id, handlers = new Map(), snapshots = []
@@ -101,13 +101,19 @@ function commandHost(t, beforeResult) {
   }
   const registration = registerSheetXmlImportCommands(api, () => ({ dispose() { releases++ }, async parse(_file, options) {
     await beforeResult?.(); options.signal.throwIfAborted(); options.isCurrent()
-    return { kind: 'workbook', format: 'xml', capabilities: ['xmlData'], model: { ...createBlankWorkbook(), sheets: [parsedSheet()] } }
+    return { kind: 'workbook', format: 'xml', capabilities, model: { ...createBlankWorkbook(), sheets: [parsedSheet()] } }
   } }))
   t.onTestFinished(() => registration.dispose())
   return { input: { unitId, sheetId, range: origin, text: '<data/>' }, run: (kind, input) => handlers.get(SHEET_XML_IMPORT_COMMANDS[kind])(input),
     model: () => workbook, depth: () => snapshots.length, releases: () => releases, revoke: () => { editable = false },
     undo() { workbook = snapshots.pop(); revision++ } }
 }
+test('an Excel 2003 XML workbook is opened intact, never flattened through the XML data command', async t => {
+  const host = commandHost(t, undefined, ['typedCells', 'spreadsheetMl2003']), before = cloneModel(host.model())
+  await assert.rejects(host.run('preview', host.input), /Excel 2003 XML 工作簿.*打开文件/)
+  await assert.rejects(host.run('apply', host.input), /Excel 2003 XML 工作簿.*打开文件/)
+  assert.deepEqual(host.model(), before); assert.equal(host.depth(), 0); assert.equal(host.releases(), 2)
+})
 test('XML new worksheet is one atomic insertion with data and undo removes the entire candidate', async t => {
   const host = commandHost(t), before = cloneModel(host.model()), input = { ...host.input, newWorksheet: true, name: 'Imported' }
   const preview = await host.run('preview', input); assert.equal(preview.rowCount, 3); assert.equal(host.depth(), 0)

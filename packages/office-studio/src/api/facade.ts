@@ -8,6 +8,9 @@ import { SHEET_NATIVE_PROTECTION_COMMANDS, withSheetProtectionPassword } from '.
 import type { NativeSheetProtection } from '../domain/sheet-native-protection.ts'
 import type { SheetCellNote } from '../domain/sheet-cell-notes'
 import { SHEET_CELL_NOTE_COMMANDS, type SheetCellNoteChange } from './sheet-cell-note-commands'
+import { SHEET_CELL_THREAD_COMMANDS } from './sheet-cell-thread-commands'
+import type { SheetCellThread } from '../domain/sheet-cell-threads'
+import type { SheetCellThreadChange } from '../features/sheet-workbench/sheet-cell-thread-edit'
 import { NATIVE_EDITABLE_RANGE_COMMANDS } from './native-editable-range-commands.ts'
 import { bindExternalWorkbookLinkRuntime, WORKBOOK_EXTERNAL_LINK_COMMANDS } from './sheet-external-link-commands.ts'
 import { externalWorkbookLinkSummaries, type ExternalWorkbookLinkChange } from '../features/sheet-workbench/sheet-external-link-service.ts'
@@ -1048,6 +1051,16 @@ export class FWorksheet {
   }
   removeCellNote(row: number, col: number): boolean {
     return this.api.executeCommandSync(SHEET_CELL_NOTE_COMMANDS.remove, { unitId: this.unitId, sheetId: this.id, row, col })
+  }
+  /** Native XLSX discussion, distinct from legacy Notes and server discussions. */
+  getCellThread(row: number, col: number): SheetCellThread | undefined {
+    return this.api.executeCommandSync(SHEET_CELL_THREAD_COMMANDS.read, { unitId: this.unitId, sheetId: this.id, row, col })
+  }
+  openCellThread(row: number, col: number): boolean {
+    return this.api.executeCommandSync(SHEET_CELL_THREAD_COMMANDS.open, { unitId: this.unitId, sheetId: this.id, row, col })
+  }
+  changeCellThread(row: number, col: number, change: SheetCellThreadChange): boolean {
+    return this.api.executeCommandSync(SHEET_CELL_THREAD_COMMANDS.change, { unitId: this.unitId, sheetId: this.id, row, col, change })
   }
   /** Native file protection is separate from per-user permissions. */
   getNativeProtection(): NativeSheetProtection | undefined {
@@ -4334,6 +4347,11 @@ export class FDocument {
   setAutoCorrectSettings(settings: import('../features/document/model/document-auto-correct').DocumentAutoCorrectSettings,
     expectedRevision = this.getModelRevision()): boolean {
     return this.api.executeCommandSync('doc.command.set-auto-correct-settings', { unitId: this.id, expectedRevision, settings })
+  }
+  /** Edit a document thread without requesting permission to edit its anchor text. */
+  editThreadComment(edit: import('../features/document/comments/document-comment-edit').DocumentCommentEdit,
+    expectedRevision = this.getModelRevision()): import('./document-comment-commands').DocumentCommentCommandResult {
+    return this.api.executeCommandSync('doc.command.edit-thread-comment', { unitId: this.id, expectedRevision, edit })
   }
   getReviewState(): import('../features/document/services/document-review').DocumentReviewState {
     return this.api.executeCommandSync('doc.operation.review-state', { unitId: this.id, expectedRevision: this.getModelRevision() })

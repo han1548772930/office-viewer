@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { reactive, watch } from 'vue'
-import { Alert, Button, Form, FormItem, Input, Modal, Space, Switch } from 'antdv-next'
+import { Alert, Button, Form, FormItem, Input, Modal, Select, Space, Switch } from 'antdv-next'
 import { SHEET_CELL_NOTE_TEXT_LIMIT, type SheetCellNote } from '../../domain/sheet-cell-notes'
 import type { SheetCellNoteChange } from '../../api/sheet-cell-note-commands'
 
-const props = defineProps<{ open: boolean; address?: string; note?: SheetCellNote; editable: boolean; error?: string }>()
-const emit = defineEmits<{ close: []; closed: []; save: [change: SheetCellNoteChange]; remove: [] }>()
+const props = defineProps<{ open: boolean; address?: string; note?: SheetCellNote; editable: boolean; anchors?: string[]; error?: string }>()
+const emit = defineEmits<{ close: []; closed: []; save: [change: SheetCellNoteChange]; remove: []; select: [key: string] }>()
 const draft = reactive({ text: '', visible: false })
 watch(() => [props.open, props.address, props.note] as const, ([open, , note]) => {
   draft.text = open ? note?.text ?? '' : ''; draft.visible = open && note?.visible === true
@@ -20,6 +20,9 @@ function save(): void {
     :width="480" :after-close="() => emit('closed')" @cancel="emit('close')">
     <Alert v-if="error" :message="error" type="error" show-icon />
     <Form :model="draft" layout="vertical" @finish="save">
+      <FormItem v-if="anchors && anchors.length > 1" label="合并区域中的批注">
+        <Select :value="address" :options="anchors.map(key => ({ value: key, label: key }))" aria-label="批注锚点" @change="value => typeof value === 'string' && emit('select', value)" />
+      </FormItem>
       <FormItem v-if="note?.author" label="作者">{{ note.author }}</FormItem>
       <FormItem name="text" label="批注">
         <Input.TextArea v-model:value="draft.text" :read-only="!editable" :rows="6" :maxlength="Math.max(SHEET_CELL_NOTE_TEXT_LIMIT, note?.text.length ?? 0)" />

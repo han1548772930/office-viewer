@@ -16,6 +16,7 @@ import type { SheetTableFilterTarget } from '../../features/sheet-tables/sheet-t
 import { OPEN_SHEET_TABLE_SETTINGS_OPERATION } from '../../features/sheet-tables/sheet-table-config.ts'
 import { sheetCanvasReadOnlyCommandAllowed } from './sheet-canvas-read-only.ts'
 import { SHEET_CELL_NOTE_COMMANDS } from '../../api/sheet-cell-note-commands'
+import { SHEET_CELL_THREAD_COMMANDS } from '../../api/sheet-cell-thread-commands'
 
 export interface SheetContextMenuItem {
   id: string
@@ -48,6 +49,7 @@ export interface SheetContextMenuContext {
   canConvertText?: boolean
   hasHyperlink?: boolean
   cellNote?: { present: boolean; editable: boolean; params: { key: string; sheetId: string; expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string } }
+  cellThread?: { present: boolean; params: NonNullable<SheetContextMenuContext['cellNote']>['params'] }
   hasCellImages?: boolean
   canSaveCellImages?: boolean
   contextImage?: { id: string; row: number; column: number }
@@ -175,9 +177,13 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
   const linkActions: SheetContextMenuItem[] = hit.kind === 'cell' && options.hasHyperlink
     ? [{ id: 'open-hyperlink', label: '打开超链接', commandId: 'sheet.operation.open-cell-hyperlink', params: { key: hit.key }, icon: 'LinkIcon', separatorBefore: true }]
     : []
-  const noteActions: SheetContextMenuItem[] = hit.kind === 'cell' && options.cellNote ? [{ id: 'open-cell-note',
+  const noteActions: SheetContextMenuItem[] = []
+  if (hit.kind === 'cell' && options.cellThread) noteActions.push({ id: 'open-cell-thread',
+    label: options.cellThread.present ? '查看评论' : '新建评论', commandId: SHEET_CELL_THREAD_COMMANDS.open,
+    params: options.cellThread.params, separatorBefore: true })
+  if (hit.kind === 'cell' && options.cellNote) noteActions.push({ id: 'open-cell-note',
     label: options.cellNote.present ? options.cellNote.editable ? '编辑批注' : '查看批注' : '添加批注',
-    commandId: SHEET_CELL_NOTE_COMMANDS.open, params: options.cellNote.params, separatorBefore: true }] : []
+    commandId: SHEET_CELL_NOTE_COMMANDS.open, params: options.cellNote.params, separatorBefore: !noteActions.length })
   if (options.readOnly) return [...clipboard, ...linkActions, ...noteActions].flatMap(item => {
     const children = item.children?.filter(child => sheetCanvasReadOnlyCommandAllowed(child.commandId))
     return sheetCanvasReadOnlyCommandAllowed(item.commandId) || children?.length ? [{ ...item, children }] : []

@@ -6,7 +6,7 @@ const READ_ONLY_EVENTS = new Set([
 ])
 const READ_ONLY_COMMANDS = new Set([
   'sheet.command.copy', 'sheet.command.copy-formulas', 'sheet.operation.open-cell-hyperlink',
-  'sheet.operation.open-cell-note',
+  'sheet.operation.open-cell-note', 'sheet.operation.open-cell-thread',
 ])
 
 export function sheetCanvasReadOnlyEventAllowed(event: string, command?: unknown): boolean {

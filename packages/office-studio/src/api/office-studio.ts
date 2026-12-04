@@ -1035,6 +1035,12 @@ export class OfficeStudio {
     return { dispose: () => { guards.delete(guard); if (!guards.size && this.contentWriteGuards.get(unitId) === guards) this.contentWriteGuards.delete(unitId) } }
   }
   private assertContentWriteAllowed(unitId: string, candidate?: WorkbookModel | DocumentModel): void { for (const guard of this.contentWriteGuards.get(unitId) ?? []) guard(candidate) }
+  /** Entry authorization only; publication still checks the candidate and its changed scopes. */
+  assertContentEditAllowed(unitId: string): void {
+    this.assertAlive()
+    if (this.isReadOnly) throw new Error('当前工作台只读。')
+    this.assertContentWriteAllowed(unitId)
+  }
   /** Service authorization is checked alongside the model's scoped view rules. */
   registerContentReadGuard(unitId: string, guard: () => void): Disposable {
     this.assertAlive()
@@ -2835,15 +2841,20 @@ export class OfficeStudio {
     this.replaceWorkbookModel(id, next, publishSelection)
   }
 
-  /** Chart mutations and history share actual old/new host-sheet authorization. */
+  /** Comment edits and relocation use actual old/new anchors and merge geometry. */
   private assertSheetCommentChanges(before: WorkbookModel, after: WorkbookModel): void {
     const previous = new Map(before.sheets.map(sheet => [sheet.id, sheet]))
     let changed = false
     for (const sheet of after.sheets) {
       const old = previous.get(sheet.id)
       if (!old) { changed ||= !!sheet.cellThreads?.length; continue }
-      const ranges = changedSheetCommentRanges(old, sheet)
-      if (!ranges.length) continue
+      const points = changedSheetCommentRanges(old, sheet)
+      if (!points.length) continue
+      const ranges = [...points]
+      for (const merges of new Set([old.mergedRanges, sheet.mergedRanges])) for (const merge of merges) {
+        if (points.some(point => point.startRow >= merge.startRow && point.startRow <= merge.endRow
+          && point.startCol >= merge.startCol && point.startCol <= merge.endCol)) ranges.push(merge)
+      }
       changed = true
       if (!canViewWorksheetProtection(old, this.currentUserId) || !canEditWorksheetProtection(old, this.currentUserId)
         || !canViewProtectedRanges(old, ranges, this.currentUserId) || !canEditProtectedRanges(old, ranges, this.currentUserId)) {

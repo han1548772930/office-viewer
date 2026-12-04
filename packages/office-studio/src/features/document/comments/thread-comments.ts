@@ -10,6 +10,7 @@ import {
   permissionTargetsForSelection,
   type DocumentPermissionContext,
 } from '../permissions/document-permissions'
+import { assertNativeDocumentProtectionAllows } from '../model/document-review-protection'
 import { documentId, findDocumentBlock, runText, runsForTarget, tableForBlock } from '../model/document-model'
 import { flattenDocumentBody } from '../services/document-facade'
 import type { DocumentSelection } from '../model/document-model'
@@ -40,7 +41,13 @@ function commentText(value: string): string {
   return text
 }
 
+function assertCommentMode(model: DocumentModel, actor: DocumentCommentActor): void {
+  assertNativeDocumentProtectionAllows(model, 'comment')
+  if (actor.readOnly) throw new Error('当前工作台只读，不能更改评论。')
+}
+
 function assertCanComment(model: DocumentModel, actor: DocumentCommentActor, startOffset = 0, endOffset = 0): void {
+  assertCommentMode(model, actor)
   const targets = startOffset === endOffset ? [] : permissionTargetsForRange(model, startOffset, endOffset)
   assertDocumentPermission(model.permissionRules ?? [], actor, 'comment', targets)
 }
@@ -112,6 +119,7 @@ export function documentCommentAnchorsForSelection(model: DocumentModel, selecti
 export function createDocumentThreadComment(
   model: DocumentModel, selection: DocumentSelection, text: string, actor: DocumentCommentActor, now = new Date().toISOString(),
 ): DocumentThreadComment {
+  assertCommentMode(model, actor)
   assertDocumentPermission(model.permissionRules ?? [], actor, 'comment', permissionTargetsForSelection(model, selection))
   const anchor = documentCommentAnchorsForSelection(model, selection)
   const view = selection.tableSelection && resolveDocumentTableViewSelection(model, selection.tableSelection)

@@ -10,6 +10,7 @@ import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-col
 import { createSpreadsheetInteractionTheme, SHEET_DEFAULT_TEXT_COLOR, sheetEditorCaretColor } from '../../rendering/spreadsheet/interaction-theme.ts'
 import { createSheetDragScrollState, stepSheetDragScroll, type SheetDragScrollState } from '../../rendering/spreadsheet/drag-scroll.ts'
 import type { CellRange, TimelineLevel, SheetTableModel, ChartModel } from '../../domain/model'
+import type { SheetCellCommentPoint } from '../../domain/sheet-cell-threads'
 import { nativeSheetRestriction } from '../../domain/sheet-native-protection'
 import { chartSheetFitRatio, chartSheetPageLayout } from '../../features/charts/chart-sheet-presentation.ts'
 import type { OfficePresenceMember } from '../../features/collaboration/office-presence-value'
@@ -363,6 +364,12 @@ const sceneLayers = computed(() => {
     validationInvalidColor: token.value.colorError,
     cellNoteAt: (row, column) => !!props.sheet.cellNotes?.length && cellNotesByAddress.value.has(cellAddress(row, column)),
     cellNoteColor: token.value.colorError,
+    cellThreadStateAt: (row, column) => {
+      const threads = props.sheet.cellThreads?.length ? cellThreadsByAddress.value.get(cellAddress(row, column)) : undefined
+      return threads?.length ? threads.some(thread => !thread.resolved) ? 'active' : 'resolved' : undefined
+    },
+    cellThreadColor: token.value.colorPrimary,
+    cellThreadResolvedColor: token.value.colorTextTertiary,
     canViewCell: (row, column) => {
       const merge = geometry.value.mergeAt(row, column)
       const range = merge ? { startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn }
@@ -553,7 +560,17 @@ const validationCellPositions = computed(() => {
   if (selected) positions.set(props.selectedKey, selected)
   return [...positions.values()]
 })
-const cellNotesByAddress = computed(() => new Map((props.sheet.cellNotes ?? []).map(note => [cellAddress(note.row, note.col), note])))
+function groupCellCommentAnchors<T extends SheetCellCommentPoint>(items?: readonly T[]): Map<string, T[]> {
+  const result = new Map<string, T[]>()
+  for (const item of items ?? []) {
+    const merge = geometry.value.mergeAt(item.row, item.col), key = cellAddress(merge?.startRow ?? item.row, merge?.startColumn ?? item.col)
+    const prior = result.get(key)
+    if (prior) prior.push(item); else result.set(key, [item])
+  }
+  return result
+}
+const cellNotesByAddress = computed(() => groupCellCommentAnchors(props.sheet.cellNotes))
+const cellThreadsByAddress = computed(() => groupCellCommentAnchors(props.sheet.cellThreads))
 const hoveredNoteAddress = ref<string>()
 function canViewCellNote(row: number, column: number): boolean {
   const merge = geometry.value.mergeAt(row, column), user = props.currentUserId ?? 'local-user'
@@ -562,12 +579,15 @@ function canViewCellNote(row: number, column: number): boolean {
   }], user)
 }
 const noteTooltips = computed(() => {
-  if (!cellNotesByAddress.value.size || props.editingKey || composing.value) return []
+  if ((!cellNotesByAddress.value.size && !cellThreadsByAddress.value.size) || props.editingKey || composing.value) return []
   return validationCellPositions.value.flatMap(({ row, column }) => {
-    const key = cellAddress(row, column), note = cellNotesByAddress.value.get(key)
-    if (!note || !note.visible && key !== hoveredNoteAddress.value || !canViewCellNote(row, column)) return []
+    const key = cellAddress(row, column), hovered = key === hoveredNoteAddress.value, notes = cellNotesByAddress.value.get(key)
+    const note = notes?.find(item => item.visible) ?? (hovered ? notes?.[0] : undefined)
+    const threads = hovered ? cellThreadsByAddress.value.get(key) : undefined
+    const thread = threads?.find(item => !item.resolved) ?? threads?.[0]
+    if ((!note && !thread) || !canViewCellNote(row, column)) return []
     const rect = sheetValidationCellVisibleRect(geometry.value, viewport.value, key)
-    return rect ? [{ key, note, style: { left: `${rect.x + rect.width - 4}px`, top: `${rect.y}px` } }] : []
+    return rect ? [{ key, note, thread, style: { left: `${rect.x + rect.width - 4}px`, top: `${rect.y}px` } }] : []
   })
 })
 watch([() => props.sheet.id, () => props.workbookId, () => props.currentUserId, () => viewport.value.scrollTop, () => viewport.value.scrollLeft], () => { hoveredNoteAddress.value = undefined })
@@ -989,8 +1009,12 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
   const merge = hit.kind === 'cell' ? geometry.value.mergeAt(hit.row, hit.column) : undefined
   const imagePosition = hit.kind === 'cell' ? { row: merge?.startRow ?? hit.row, column: merge?.startColumn ?? hit.column } : undefined
   const noteKey = imagePosition && cellAddress(imagePosition.row, imagePosition.column)
-  const note = noteKey ? cellNotesByAddress.value.get(noteKey) : undefined
-  const noteEditable = imagePosition && !props.readOnly && !composing.value && !nativeSheetRestriction(props.sheet.nativeProtection ?? undefined, 'objects')
+  const notes = noteKey ? cellNotesByAddress.value.get(noteKey) : undefined, threads = noteKey ? cellThreadsByAddress.value.get(noteKey) : undefined
+  const note = notes?.[0], thread = threads?.[0]
+  const anchorHasNote = notes?.some(item => item.row === imagePosition?.row && item.col === imagePosition?.column)
+  const anchorHasThread = threads?.some(item => item.row === imagePosition?.row && item.col === imagePosition?.column)
+  const commentsVisible = !!imagePosition && canViewCellNote(imagePosition.row, imagePosition.column)
+  const noteEditable = commentsVisible && imagePosition && !props.readOnly && !composing.value && !nativeSheetRestriction(props.sheet.nativeProtection ?? undefined, 'objects')
     && canEditWorksheetProtection(props.sheet, userId) && canEditProtectedRanges(props.sheet, [{
       startRow: imagePosition.row, endRow: merge?.endRow ?? imagePosition.row, startCol: imagePosition.column, endCol: merge?.endColumn ?? imagePosition.column,
     }], userId)
@@ -1038,8 +1062,12 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
     hasHiddenRows: sheetAxisVisibilityTargetHasHidden(props.sheet, 'row', rowRanges),
     hasHiddenColumns: sheetAxisVisibilityTargetHasHidden(props.sheet, 'column', columnRanges),
     hasHyperlink: hit.kind === 'cell' && canReadCellLink(hit) && cellHasUnambiguousLink(hit.key),
-    cellNote: imagePosition && noteKey && (note || noteEditable) && canViewCellNote(imagePosition.row, imagePosition.column) ? {
+    cellNote: commentsVisible && noteKey && (note || noteEditable && !anchorHasThread) ? {
       present: !!note, editable: !!noteEditable, params: { key: noteKey, sheetId: props.sheet.id, expectedRevision: props.workbookRevision,
+        expectedHistoryGeneration: props.workbookHistoryGeneration, expectedUserId: userId },
+    } : undefined,
+    cellThread: commentsVisible && noteKey && (thread || noteEditable && !anchorHasNote) ? {
+      present: !!thread, params: { key: noteKey, sheetId: props.sheet.id, expectedRevision: props.workbookRevision,
         expectedHistoryGeneration: props.workbookHistoryGeneration, expectedUserId: userId },
     } : undefined,
     hasCellImages: imageRanges.length > 0, canSaveCellImages: canViewProtectedRanges(props.sheet, imageRanges, userId),
@@ -1959,7 +1987,7 @@ function onPointerMove(event: PointerEvent) {
   }
   if (root.value && !dragging && !fillDrag) {
     const hover = geometry.value.hitTest(position.x, position.y, viewport.value)
-    if (cellNotesByAddress.value.size && hover?.kind === 'cell' && !props.editingKey) {
+    if ((cellNotesByAddress.value.size || cellThreadsByAddress.value.size) && hover?.kind === 'cell' && !props.editingKey) {
       const merge = geometry.value.mergeAt(hover.row, hover.column)
       hoveredNoteAddress.value = cellAddress(merge?.startRow ?? hover.row, merge?.startColumn ?? hover.column)
     } else hoveredNoteAddress.value = undefined
@@ -2967,8 +2995,12 @@ onUnmounted(() => { disposed = true; stopSelectionMotion(); stopCaretBlink(); re
       :composing="composing" :dismiss="dismissValidationPrompt" />
     <SheetValidationFeedbackPopup v-if="hoveredValidationPosition && hoveredValidationFeedback" :key="`invalid:${hoveredValidationFeedback.key}`"
       :feedback="hoveredValidationFeedback" :position="hoveredValidationPosition" mode="invalid" :input-owner="validationInputOwner ?? ''" :composing="composing" />
-    <Tooltip v-for="{ key, note, style } in noteTooltips" :key="`note:${key}`" :open="true" placement="rightTop">
-      <template #title><div class="cell-note-tooltip"><strong v-if="note.author">{{ note.author }}</strong><div>{{ note.text }}</div></div></template>
+    <Tooltip v-for="{ key, note, thread, style } in noteTooltips" :key="`note:${key}`" :open="true" placement="rightTop">
+      <template #title><div class="cell-note-tooltip">
+        <template v-if="thread"><strong>{{ thread.root.author.displayName }}{{ thread.resolved ? ' · 已解决' : '' }}</strong>
+          <div>{{ thread.root.text.slice(0, 320) }}{{ thread.root.text.length > 320 ? '…' : '' }}</div></template>
+        <template v-if="note"><strong v-if="note.author">{{ note.author }}</strong><div>{{ note.text }}</div></template>
+      </div></template>
       <span class="cell-note-anchor" :style="style" aria-hidden="true" />
     </Tooltip>
     <AutoComplete v-if="!readOnly && editingKey" :key="editSessionId ?? editingKey" ref="input" class="canvas-cell-input" :style="editStyle" :styles="editInputStyles" variant="borderless" :value="editValue" :options="(validationOptions ?? []).map(value => ({ value, label: value }))" aria-label="单元格编辑" @change="onEditValueChange" @select="onAutoCompleteSelect" @blur="onEditorBlur" @keydown.stop="onInputKeydown">

@@ -1,6 +1,8 @@
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentBlockHostForId } from '../model/document-block-host'
+import { assertNativeDocumentProtectionAllows, effectiveNativeDocumentProtectionMode } from '../model/document-review-protection'
+import { assertDocumentProtectedFormControl } from '../services/document-protected-form'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import { assertDocumentContentControlValueEditable, assertDocumentRepeatingSectionItemEditable } from '../services/content-controls'
 import { resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
@@ -32,6 +34,9 @@ export function contentControlValueCommandState(model: DocumentModel, command: D
     if (command.id === 'doc.command.reset-content-control-placeholder') {
       if (!['text', 'richText', 'date', 'dropDownList', 'comboBox', 'picture'].includes(control.type)
         || !control.placeholder) return { available: false, reason: '此控件没有可恢复的占位文字。' }
+      if (control.type === 'picture' && effectiveNativeDocumentProtectionMode(model) === 'forms') {
+        return { available: false, reason: '清除受保护的图框需要先解除表单保护。' }
+      }
       if (control.showingPlaceholder) return { available: false, reason: '此控件已经显示占位文字。' }
     }
     return undefined
@@ -48,6 +53,7 @@ export function contentControlRepeatingItemCommandState(model: DocumentModel, co
   options: ContentControlCommandOptions = {}): ContentControlCommandState {
   if (options.disabled) return { available: false, reason: '当前内容区无法编辑。' }
   try {
+    assertNativeDocumentProtectionAllows(model, 'edit')
     const scoped = options.host ? documentModelForBlockHost(model, options.host, true) : model
     const control = scoped.contentControls?.find(control => control.id === command.params.controlId)
     if (!control) return { available: false, reason: '内容控件已删除或已切换内容区。' }
@@ -63,15 +69,21 @@ export function contentControlRepeatingItemCommandState(model: DocumentModel, co
 }
 
 function contentControlEditCommandState(model: DocumentModel, controlId: string, options: ContentControlCommandOptions,
-  validateType: (control: DocumentContentControl) => ContentControlCommandState | undefined): ContentControlCommandState {
+  validateType: (control: DocumentContentControl) => ContentControlCommandState | undefined, picture = false): ContentControlCommandState {
   if (options.disabled) return { available: false, reason: '当前内容区无法编辑。' }
   try {
+    assertNativeDocumentProtectionAllows(model, 'fillForm')
     const scoped = options.host ? documentModelForBlockHost(model, options.host, true) : model
     const control = scoped.contentControls?.find(control => control.id === controlId)
     if (!control) return { available: false, reason: '内容控件已删除或已切换内容区。' }
     const unsupported = validateType(control)
     if (unsupported) return unsupported
     const permission = options.permission ?? { documentId: model.id ?? '', userId: 'local-user' }
+    if (effectiveNativeDocumentProtectionMode(model) === 'forms') {
+      const image = assertDocumentProtectedFormControl(model, control.id, permission)
+      return picture && !image && !control.blockRange
+        ? { available: false, reason: '此表单图片控件没有可替换的图片或独立值范围。' } : { available: true }
+    }
     const decision = resolveDocumentPermission(model.permissionRules ?? [], permission, 'edit', documentContentControlPermissionTargets(scoped, control, model))
     if (!decision.allowed) return { available: false, reason: '没有编辑此内容控件的权限。' }
     assertDocumentContentControlValueEditable(scoped, control.id)

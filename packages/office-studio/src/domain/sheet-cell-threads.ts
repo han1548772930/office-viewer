@@ -14,7 +14,7 @@ export interface SheetCellThreadMessage {
 export interface SheetCellThread { row: number; col: number; resolved: boolean; root: SheetCellThreadMessage; replies?: SheetCellThreadMessage[] }
 export const SHEET_CELL_THREAD_TEXT_LIMIT = 32_767
 export const SHEET_CELL_THREAD_MESSAGE_LIMIT = 100_000
-const MAX_BYTES = 64 * 1024 * 1024
+export const SHEET_CELL_THREAD_BYTE_LIMIT = 64 * 1024 * 1024
 const peopleBytes = new TextEncoder()
 const guid = /^(?:\{([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\}|([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}))$/i
 const dateTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/
@@ -26,6 +26,30 @@ export function normalizeSheetThreadId(value: unknown): string {
 }
 export const newSheetThreadId = (): string => normalizeSheetThreadId(crypto.randomUUID())
 export function sheetThreadMessages(thread: SheetCellThread): SheetCellThreadMessage[] { return [thread.root, ...(thread.replies ?? [])] }
+export interface SheetCellCommentPoint { row: number; col: number }
+
+export function sheetCellCommentsInRange<T extends SheetCellCommentPoint>(comments: readonly T[] | undefined, range: CellRange): T[] {
+  return (comments ?? []).filter(item => item.row >= range.startRow && item.row <= range.endRow && item.col >= range.startCol && item.col <= range.endCol)
+}
+
+/** The selected physical anchor wins; the same merged cell may contain other authored anchors. */
+export function sheetCellCommentAt<T extends SheetCellCommentPoint>(comments: readonly T[] | undefined, point: SheetCellCommentPoint, range: CellRange): T | undefined {
+  return comments?.find(item => item.row === point.row && item.col === point.col)
+    ?? comments?.find(item => item.row === range.startRow && item.col === range.startCol)
+    ?? comments?.find(item => item.row >= range.startRow && item.row <= range.endRow && item.col >= range.startCol && item.col <= range.endCol)
+}
+
+const personBytes = (person: SheetCellThreadPerson) => 150 + peopleBytes.encode(person.displayName).length
+  + peopleBytes.encode(person.userId ?? '').length + peopleBytes.encode(person.providerId ?? '').length
+
+export function measureSheetCellThread(thread: SheetCellThread): { bytes: number; messages: number } {
+  let bytes = 0
+  for (const message of sheetThreadMessages(thread)) {
+    bytes += 170 + peopleBytes.encode(message.text).length + personBytes(message.author)
+    for (const mention of message.mentions ?? []) bytes += 140 + personBytes(mention.person)
+  }
+  return { bytes, messages: 1 + (thread.replies?.length ?? 0) }
+}
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('单元格评论记录无效。')
@@ -40,6 +64,22 @@ function personAttribute(value: unknown): string {
 function utf16Boundary(text: string, point: number): boolean {
   const code = text.charCodeAt(point)
   return Number.isSafeInteger(point) && point >= 0 && point <= text.length && !(code >= 0xdc00 && code <= 0xdfff)
+}
+
+/** Retain native mention IDs outside the contiguous edited span, shifting a trailing span by UTF-16 units. */
+export function retainSheetThreadMentions(previous: string, next: string, mentions?: SheetCellThreadMention[]): SheetCellThreadMention[] | undefined {
+  if (!mentions?.length || previous === next) return mentions
+  let start = 0, oldEnd = previous.length, newEnd = next.length
+  while (start < oldEnd && start < newEnd && previous[start] === next[start]) start++
+  while (oldEnd > start && newEnd > start && previous[oldEnd - 1] === next[newEnd - 1]) { oldEnd--; newEnd-- }
+  const kept = mentions.flatMap(mention => {
+    const end = mention.start + mention.length
+    if (end <= start && utf16Boundary(next, mention.start) && utf16Boundary(next, end)) return [mention]
+    const shifted = mention.start + newEnd - oldEnd
+    return mention.start >= oldEnd && utf16Boundary(next, shifted) && utf16Boundary(next, shifted + mention.length)
+      ? [{ ...mention, start: shifted }] : []
+  })
+  return kept.length ? kept : undefined
 }
 function normalizePerson(value: unknown): SheetCellThreadPerson {
   const person = object(value)
@@ -91,8 +131,7 @@ export function assertWorkbookCellThreadBudget(sheets: readonly Pick<Spreadsheet
     const prior = people.get(person.id)
     if (prior && !equivalentModelData(prior, person)) throw new TypeError('同一人员 GUID 对应了不同的人员信息。')
     if (!prior) people.set(person.id, person)
-    bytes += 150 + peopleBytes.encode(person.displayName).length
-      + peopleBytes.encode(person.userId ?? '').length + peopleBytes.encode(person.providerId ?? '').length
+    bytes += personBytes(person)
   }
   for (const sheet of sheets) {
     if (!sheet.cellThreads?.length) continue
@@ -107,7 +146,7 @@ export function assertWorkbookCellThreadBudget(sheets: readonly Pick<Spreadsheet
         messageIds.add(message.id); countPerson(message.author)
         bytes += 170 + peopleBytes.encode(message.text).length
         for (const mention of message.mentions ?? []) { bytes += 140; countPerson(mention.person) }
-        if (bytes > MAX_BYTES || messageIds.size > SHEET_CELL_THREAD_MESSAGE_LIMIT) throw new RangeError('工作簿单元格评论超出内容上限。')
+        if (bytes > SHEET_CELL_THREAD_BYTE_LIMIT || messageIds.size > SHEET_CELL_THREAD_MESSAGE_LIMIT) throw new RangeError('工作簿单元格评论超出内容上限。')
       }
     }
   }

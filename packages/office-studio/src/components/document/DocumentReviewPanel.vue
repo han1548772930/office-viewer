@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { DocumentReviewPanelAction } from '../../api/document-revision-commands'
 import type { FDocument } from '../../api/facade'
 import type { DocumentModel } from '../../domain/model'
+import type { DocumentProtectionMode } from '../../features/document/model/document-review-protection'
 import { sameTarget, textTargets, type DocumentSelection } from '../../features/document/model/document-model'
 import type { DocumentReviewState, DocumentRevisionDecision, DocumentRevisionInfo, DocumentRevisionPreviewMode, DocumentRevisionScope } from '../../features/document/services/document-review'
 import DocumentCanvasViewport from './DocumentCanvasViewport.vue'
@@ -19,7 +20,17 @@ const trackingModes = [
   { value: 'local-on', label: '仅为我开启' }, { value: 'local-off', label: '仅为我关闭' },
   { value: 'global-on', label: '为所有人开启' }, { value: 'global-off', label: '为所有人关闭' },
 ] as const
+const protectionOptions = [
+  { value: 'readOnly', label: '只读', description: '可以查看和选择内容，不能编辑或评论。' },
+  { value: 'comments', label: '仅评论', description: '可以添加和处理评论，不能编辑文档正文。' },
+  { value: 'forms', label: '仅填写表单', description: '可以填写现有的可编辑控件，不能修改正文或控件定义。' },
+  { value: 'trackedChanges', label: '仅审阅', description: '编辑将记录为修订，解除保护前不能关闭跟踪或处理修订。' },
+] as const
+const protectionEnforced = computed(() => state.value?.nativeProtection.enforced === true)
 const reviewOnly = computed(() => state.value?.nativeProtection.reviewOnly === true)
+const nativeMode = computed(() => protectionOptions.find(mode => mode.value === state.value?.nativeProtection.mode))
+const selectedProtection = ref<DocumentProtectionMode>('trackedChanges')
+const protectionSummary = computed(() => protectionOptions.find(mode => mode.value === selectedProtection.value)?.description)
 const trackingMode = computed(() => reviewOnly.value ? 'review-only' : state.value?.localTracking == null
   ? (state.value?.globalTracking ? 'global-on' : 'global-off') : (state.value.localTracking ? 'local-on' : 'local-off'))
 const autoCorrectOpen = ref(false)
@@ -29,7 +40,7 @@ let protectionRequest: AbortController | undefined
 const preview = shallowRef<{ model: DocumentModel; selection: DocumentSelection; mode: DocumentRevisionPreviewMode }>()
 const current = computed(() => state.value?.items.find(item => item.id === selectedId.value))
 const mutationsDisabled = computed(() => props.readOnly || props.navigationDisabled)
-const reviewActionsDisabled = computed(() => mutationsDisabled.value || reviewOnly.value)
+const reviewActionsDisabled = computed(() => mutationsDisabled.value || protectionEnforced.value)
 const allEditable = computed(() => {
   const summary = state.value
   return !!summary && !reviewActionsDisabled.value && summary.unresolved === 0 && !!summary.items.length && summary.items.every(item => item.editable)
@@ -64,9 +75,10 @@ function closeProtection(): void {
   protectionMode.value = undefined; protectionPassword.value = ''; protectionConfirm.value = ''; protectionError.value = ''; protecting.value = false
 }
 function openProtection(): void {
-  if (mutationsDisabled.value || !state.value || (state.value.nativeProtection.enforced && !reviewOnly.value)) return
+  if (mutationsDisabled.value || !state.value) return
   closeProtection()
-  protectionMode.value = reviewOnly.value ? 'unprotect' : 'protect'
+  selectedProtection.value = nativeMode.value?.value ?? 'trackedChanges'
+  protectionMode.value = protectionEnforced.value ? 'unprotect' : 'protect'
 }
 async function applyProtection(): Promise<void> {
   const api = props.documentApi, mode = protectionMode.value
@@ -77,7 +89,7 @@ async function applyProtection(): Promise<void> {
   const request = new AbortController()
   protectionRequest = request; protecting.value = true; protectionError.value = ''
   try {
-    await api.setReviewProtection(mode === 'protect', protectionPassword.value, { signal: request.signal })
+    await api.setDocumentProtection(mode === 'protect' ? selectedProtection.value : null, protectionPassword.value, { signal: request.signal })
     if (protectionRequest !== request) return
     closeProtection(); guarded(refresh)
   } catch (cause) {
@@ -162,9 +174,12 @@ defineExpose({ invoke })
           :disabled="reviewActionsDisabled" aria-label="跟踪更改" @change="setTrackingMode" />
       </FormItem>
       <FormItem label="编辑限制">
-        <Button :disabled="mutationsDisabled || state.nativeProtection.enforced && !reviewOnly" @click="openProtection">
-          {{ reviewOnly ? '停止仅审阅保护' : '启用仅审阅保护' }}
-        </Button>
+        <Space wrap>
+          <Tag v-if="protectionEnforced">{{ nativeMode?.label ?? '原生编辑或格式限制' }}</Tag>
+          <Button :disabled="mutationsDisabled" @click="openProtection">
+            {{ reviewOnly ? '停止仅审阅保护' : protectionEnforced ? '解除编辑保护' : '设置编辑保护' }}
+          </Button>
+        </Space>
       </FormItem>
     </Form>
     <Space wrap>
@@ -204,11 +219,13 @@ defineExpose({ invoke })
       <Button :disabled="!allEditable" @click="decide('reject', { all: true })">拒绝全部</Button>
     </Space>
   </Drawer>
-  <Modal :open="!!protectionMode" :title="protectionMode === 'protect' ? '启用仅审阅保护' : '停止仅审阅保护'"
+  <Modal :open="!!protectionMode" :title="protectionMode === 'protect' ? '设置编辑保护' : reviewOnly ? '停止仅审阅保护' : '解除编辑保护'"
     ok-text="确认" cancel-text="取消" :confirm-loading="protecting" destroy-on-hidden @ok="applyProtection" @cancel="closeProtection">
     <Alert v-if="protectionError" type="error" :message="protectionError" show-icon />
-    <p v-if="protectionMode === 'protect'">编辑将记录为修订。停止保护前无法关闭跟踪或处理修订。</p>
     <Form v-if="protectionMode === 'protect' || state?.nativeProtection.passwordRequired" layout="vertical">
+      <FormItem v-if="protectionMode === 'protect'" label="允许的操作" :extra="protectionSummary">
+        <Select v-model:value="selectedProtection" :options="[...protectionOptions]" aria-label="编辑保护模式" :disabled="protecting" />
+      </FormItem>
       <FormItem :label="protectionMode === 'protect' ? '密码（可选）' : '保护密码'">
         <InputPassword v-model:value="protectionPassword" :maxlength="15" :disabled="protecting"
           :autocomplete="protectionMode === 'protect' ? 'new-password' : 'current-password'" />

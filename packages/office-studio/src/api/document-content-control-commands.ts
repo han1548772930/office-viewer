@@ -114,14 +114,14 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
         const before = cloneModel(model)
         if (protectedForm && options.fill === 'picture') {
           const picture = assertDocumentProtectedFormControl(model, input.controlId, permissionContext)
-          if (!picture && !control.blockRange) throw new Error('??????????????????????')
+          if (!picture && !control.blockRange) throw new Error('此表单图片控件没有可替换的图片或独立值范围。')
           const { image } = input as ControlInput & { image: DocumentImage }
           const asset = documentProtectedFormPicture(image, picture?.image)
           filled.add(input.controlId)
           replacePictureContentControlImage(model, input.controlId, asset)
         } else {
-          if (protectedForm && options.fill === 'placeholder' && control.type === 'picture') {
-            throw new Error('???????????????????????????')
+          if (protectedForm && options.fill === 'placeholder' && !['text', 'richText', 'date', 'dropDownList', 'comboBox'].includes(control.type)) {
+            throw new Error('此受保护的控件不支持恢复占位文字。')
           }
           assertValueWrite?.(model, input.controlId)
           mutate(model, input)

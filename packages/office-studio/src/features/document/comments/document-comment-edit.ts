@@ -28,18 +28,28 @@ export function applyDocumentCommentEdit(candidate: DocumentModel, edit: Documen
   let id: string | undefined
   if (edit.kind === 'create') {
     if (typeof edit.text !== 'string') throw new TypeError('评论内容必须为文本。')
-    const story = edit.host ? documentModelForBlockHost(candidate, edit.host, true) : candidate
+    const story = edit.host ? documentModelForBlockHost(candidate, edit.host) : candidate
     assertDocumentPermission(rules, actor, 'view', permissionTargetsForSelection(story, edit.selection))
     const thread = createDocumentThreadComment(story, edit.selection, edit.text, actor)
     id = thread.id
-    if (story !== candidate) (candidate.comments ??= {})[id] = thread
+    if (story !== candidate) {
+      assertDocumentPermission(rules, actor, 'view', thread.anchor.flatMap(anchor => permissionTargetsForBlock(candidate, anchor.blockId)))
+      const threads = candidate.comments ??= {}
+      threads[id] = thread
+    }
   } else {
     const thread = candidate.comments && Object.hasOwn(candidate.comments, edit.commentId) ? candidate.comments[edit.commentId] : undefined
     if (!thread) throw new RangeError('评论已删除。')
     assertDocumentPermission(rules, actor, 'view', thread.anchor.flatMap(anchor => permissionTargetsForBlock(candidate, anchor.blockId)))
     id = thread.id
     switch (edit.kind) {
-      case 'reply': replyToDocumentThreadComment(candidate, id, edit.text, actor, undefined, edit.mentions); break
+      case 'reply': {
+        if (edit.mentions !== undefined && (!Array.isArray(edit.mentions) || edit.mentions.some(mention =>
+          !mention || typeof mention.userId !== 'string' || typeof mention.label !== 'string'))) throw new TypeError('评论提及对象无效。')
+        const mentions = edit.mentions?.map(({ userId, label }) => ({ userId, label }))
+        replyToDocumentThreadComment(candidate, id, edit.text, actor, undefined, mentions)
+        break
+      }
       case 'edit': editDocumentCommentMessage(candidate, id, edit.messageId, edit.text, actor); break
       case 'delete': deleteDocumentThreadComment(candidate, id, actor); break
       case 'deleteMessage': deleteDocumentCommentMessage(candidate, id, edit.messageId, actor); break

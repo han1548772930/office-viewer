@@ -1,5 +1,6 @@
 import { WORKBOOK_EXTERNAL_LINK_COMMANDS } from '../../api/sheet-external-link-commands.ts'
 import { SHEET_CELL_NOTE_COMMANDS } from '../../api/sheet-cell-note-commands'
+import { SHEET_CELL_THREAD_COMMANDS } from '../../api/sheet-cell-thread-commands'
 import { SHEET_ZOOM_COMMANDS } from '../../domain/sheet-zoom.ts'
 import { chartTypeSelectOptions, resolveChartType } from '../../features/charts/chart-catalog.ts'
 import type { ChartType } from '../../domain/model.ts'
@@ -62,6 +63,7 @@ export interface SlicerRibbonControlState {
 
 export interface SheetRibbonState {
   cellNote?: { present: boolean; editable: boolean; open: boolean }
+  cellThread?: { present: boolean; open: boolean }
   clipboardCapabilities?: SheetClipboardCapabilities
   fontList?: OfficeFontList
   fontEditable?: boolean
@@ -581,9 +583,13 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
     },
     {
       id: 'collaboration', title: '协作', order: 35, groups: [
-        { id: 'cell-notes', title: '批注', order: 10, items: [
+        { id: 'cell-notes', title: '评论与批注', order: 10, items: [
+          // web-apps spreadsheet DocumentHolder / Common Comments: the selected cell owns the discussion.
+          button(SHEET_CELL_THREAD_COMMANDS.open, state.cellThread?.present ? '查看评论' : '新建评论', {
+            icon: MessageSquare, disabled: !state.cellThread?.open, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true },
+          }),
           button(SHEET_CELL_NOTE_COMMANDS.open, state.cellNote?.present ? state.cellNote.editable ? '编辑批注' : '查看批注' : '添加批注', {
-            icon: MessageSquare, disabled: !state.cellNote?.open, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true },
+            icon: MessageSquare, disabled: !state.cellNote?.open, showLabel: true, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true },
           }),
         ] },
       ],

@@ -76,6 +76,28 @@ test('crosshair operations keep the cell input draft and return focus without co
   expect(await capture(page)).toEqual(before)
 })
 
+test('workbook comments compose, reply and resolve through the same modal and retain worksheet focus', async ({ page }) => {
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '协作', exact: true }).click()
+  await ribbon.getByRole('button', { name: '新建评论', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toHaveAccessibleName(/新建评论 · B2/)
+  await dialog.getByRole('textbox', { name: '评论内容', exact: true }).fill('保留原单元格')
+  await dialog.getByRole('button', { name: '发表评论', exact: true }).click()
+  await expect(dialog.getByText('保留原单元格', { exact: true })).toBeVisible()
+  await dialog.getByRole('textbox', { name: '回复评论', exact: true }).fill('回复已处理')
+  await dialog.getByRole('button', { name: '发送回复', exact: true }).click()
+  await expect(dialog.getByText('回复已处理', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: '解决评论', exact: true }).click()
+  await expect(dialog.getByText('已解决', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('textbox', { name: '回复评论', exact: true })).toHaveCount(0)
+  await dialog.getByRole('button', { name: '关闭', exact: true }).last().click()
+  await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeFocused()
+  const { model } = await capture(page)
+  expect(model.sheets[0]?.cellThreads?.[0]?.resolved).toBe(true)
+  expect(model.sheets[0]?.cells['1:1']?.value).toBe(20)
+})
+
 
 test('freeze first row at a scrolled origin and undo through the same workbook history', async ({ page }) => {
   const ribbon = page.getByTestId('workbench-ribbon')

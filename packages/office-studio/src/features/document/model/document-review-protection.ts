@@ -1,6 +1,6 @@
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
-import { assertDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 
 const attributes = ['edit', 'enforcement', 'formatting', 'algorithmName', 'hashValue', 'saltValue', 'spinCount',
@@ -44,8 +44,9 @@ export function setNativeDocumentReviewProtection(model: SettingsOwner, value: N
 }
 
 /** Behavior reference: ONLYOFFICE/web-apps f79972a400c3a696490094961772d1f86fac1b82,
- * apps/documenteditor/main/app/controller/DocProtection.js, applyRestrictions (AGPL-3.0-only).
- * Keep the native value intact for DOCX; an unknown enforced mode cannot grant edit access. */
+ * apps/documenteditor/main/app/controller/DocProtection.js, applyRestrictions (AGPL v3 with upstream additional terms).
+ * The coordinator below uses this project's permissions and transactions. Keep the native
+ * value intact for DOCX; an unknown enforced mode cannot grant edit access. */
 export function effectiveNativeDocumentProtectionMode(model: SettingsOwner): DocumentProtectionMode | undefined {
   const settings = nativeDocumentReviewProtection(model)
   if (!hasEnforcedNativeDocumentProtection(settings)) return undefined
@@ -70,8 +71,8 @@ export function isDocumentReviewOnly(model: SettingsOwner): boolean {
 }
 
 function nativeProtectionError(mode?: DocumentProtectionMode): Error {
-  return new Error(mode === 'comments' ? '?????????' : mode === 'forms' ? '?????????????????'
-    : mode === 'trackedChanges' ? DOCUMENT_REVIEW_ONLY_ERROR : '??????????')
+  return new Error(mode === 'comments' ? '此文档仅允许评论。' : mode === 'forms' ? '此文档仅允许填写可编辑的表单控件。'
+    : mode === 'trackedChanges' ? DOCUMENT_REVIEW_ONLY_ERROR : '此文档受到只读保护。')
 }
 
 export function assertNativeDocumentProtectionAllows(model: SettingsOwner, operation: DocumentProtectionOperation): void {
@@ -102,6 +103,11 @@ export function applyAuthorizedDocumentReviewProtection(candidate: DocumentModel
   after: NativeDocumentReviewProtection): void {
   setNativeDocumentReviewProtection(candidate, after)
   authorized.set(candidate, { before, after })
+}
+
+/** Intended for the transaction coordinator to skip unrelated derived writes. */
+export function hasAuthorizedDocumentProtectionSettingsChange(candidate: DocumentModel): boolean {
+  return authorized.has(candidate)
 }
 
 /** The editing core checks settings even when called without a history publisher. */
@@ -160,11 +166,25 @@ function prepareRestrictedPublication(mutation: RestrictedMutation, settings: Na
   const check: DocumentReviewProtectionPublication = (current, next, context) => {
     const mode = effectiveNativeDocumentProtectionMode(current)
     if (!context || context.readOnly || context.documentId !== mutation.actor.documentId || context.userId !== mutation.actor.userId
-      || !equivalentModelData(settings, nativeDocumentReviewProtection(current))
-      || !(equivalentContent(current, mutation.before) && equivalentContent(next, mutation.after)
+      || !equivalentModelData(settings, nativeDocumentReviewProtection(current))) throw nativeProtectionError(mode)
+    const rules = current.permissionRules ?? []
+    if (mutation.kind === 'comment') {
+      assertNativeDocumentProtectionAllows(current, 'comment')
+      const oldThreads = mutation.before.comments, newThreads = mutation.after.comments
+      if (!equivalentModelData(comparable(current), comparable(next), ['comments', 'modified'])
+        || !(equivalentModelData(current.comments, oldThreads) && equivalentModelData(next.comments, newThreads)
+          || equivalentModelData(current.comments, newThreads) && equivalentModelData(next.comments, oldThreads))) throw nativeProtectionError(mode)
+      const ids = new Set([...Object.keys(oldThreads ?? {}), ...Object.keys(newThreads ?? {})])
+      const anchors = [...ids].filter(id => !equivalentModelData(oldThreads?.[id], newThreads?.[id]))
+        .flatMap(id => [...(oldThreads?.[id]?.anchor ?? []), ...(newThreads?.[id]?.anchor ?? [])])
+      assertDocumentPermission(rules, context, 'view', anchors.flatMap(anchor => permissionTargetsForBlock(current, anchor.blockId)))
+      assertDocumentPermission(rules, context, 'comment')
+    } else {
+      if (mode !== 'forms' || !(equivalentContent(current, mutation.before) && equivalentContent(next, mutation.after)
         || equivalentContent(current, mutation.after) && equivalentContent(next, mutation.before))) throw nativeProtectionError(mode)
-    assertDocumentPermission(current.permissionRules ?? [], context, 'view')
-    assertDocumentPermission(current.permissionRules ?? [], context, mutation.kind === 'comment' ? 'comment' : 'edit')
+      assertDocumentPermission(rules, context, 'view')
+      assertDocumentPermission(rules, context, 'edit')
+    }
   }
   return mutation.kind === 'comment' ? Object.assign(check, { permission: 'comment' as const }) : check
 }

@@ -109,6 +109,9 @@ export interface SpreadsheetSceneOptions {
   validationInvalidColor?: string
   cellNoteAt?: (row: number, column: number) => boolean
   cellNoteColor?: string
+  cellThreadStateAt?: (row: number, column: number) => 'active' | 'resolved' | undefined
+  cellThreadColor?: string
+  cellThreadResolvedColor?: string
   canViewCell?: (row: number, column: number) => boolean
 }
 export function displayCell(cell: ExcelCellView | undefined, date1904 = false, region?: string, previewPattern?: string): string {
@@ -323,9 +326,12 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     }
     if (!foregroundOnly) foreground.push(...sparklineCommandsForCell(geometry.sheet, cell, rect, sparklineContext).map(command => ({ ...command, clip: intersectRect(command.clip ?? rect, clip) })))
     const cellHasNote = options.cellNoteAt?.(row, column)
-    if (cellHasNote) foreground.push(...createSheetValidationInvalidMarker(rect, clip, z, options.cellNoteColor ?? '#c93a32'))
+    const threadState = options.cellThreadStateAt?.(row, column)
+    if (threadState) foreground.push(...createSheetValidationInvalidMarker(rect, clip, z,
+      threadState === 'resolved' ? options.cellThreadResolvedColor ?? '#737373' : options.cellThreadColor ?? '#6843bb'))
+    if (cellHasNote) foreground.push(...createSheetValidationInvalidMarker(rect, clip, z, options.cellNoteColor ?? '#c93a32', 'right', threadState ? 7 * z : 0))
     if (!foregroundOnly && options.validationInvalid?.(row, column)) foreground.push(...createSheetValidationInvalidMarker(
-      rect, clip, z, options.validationInvalidColor ?? '#fe4b4b', cellHasNote ? 'left' : 'right'))
+      rect, clip, z, options.validationInvalidColor ?? '#fe4b4b', cellHasNote || threadState ? 'left' : 'right'))
   }
   for (const pane of panes) {
     if (pane.clip.width <= 0 || pane.clip.height <= 0) continue

@@ -1,5 +1,5 @@
 import type { WorkbookModel } from '../../domain/model.ts'
-import { assertWorkbookCellThreadBudget, newSheetThreadId, normalizeSheetCellThreads, normalizeSheetThreadId,
+import { assertWorkbookCellThreadBudget, newSheetThreadId, normalizeSheetCellThreads, normalizeSheetThreadId, retainSheetThreadMentions,
   sheetThreadMessages, type SheetCellThread, type SheetCellThreadMention, type SheetCellThreadMessage,
   type SheetCellThreadPerson } from '../../domain/sheet-cell-threads.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
@@ -53,8 +53,9 @@ export function applySheetCellThreadChange(workbook: WorkbookModel, sheetId: str
       else {
         if (prior.resolved || !canEditSheetThreadMessage(message, userId)) throw new Error('只能编辑自己撰写且未解决的评论。')
         if (typeof change.text !== 'string' || !change.text.trim()) throw new TypeError('请输入评论文字。')
-        const mentions = change.mentions ?? (change.text === message.text ? message.mentions : undefined)
-        const replacement = { ...message, text: change.text, mentions }
+        const mentions = change.mentions ?? retainSheetThreadMentions(message.text, change.text, message.mentions)
+        const { mentions: _mentions, ...content } = message
+        const replacement = { ...content, text: change.text, ...(mentions?.length ? { mentions } : {}) }
         next = id === prior.root.id ? { ...prior, root: replacement }
           : { ...prior, replies: prior.replies?.map(item => item.id === id ? replacement : item) }
       }

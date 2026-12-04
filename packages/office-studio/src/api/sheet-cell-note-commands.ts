@@ -2,6 +2,7 @@ import type { OfficeStudio } from './office-studio'
 import type { CellRange, SpreadsheetSheet } from '../domain/model'
 import { SHEET_CELL_NOTE_TEXT_LIMIT, normalizeSheetCellNotes, validSheetNoteCell, type SheetCellNote } from '../domain/sheet-cell-notes'
 import { cloneModel } from '../domain/serialization'
+import { sheetCellCommentAt } from '../domain/sheet-cell-threads'
 import { assertNativeSheetOperation } from '../features/sheet-protection/sheet-native-capabilities'
 import { readChartSheet } from '../features/charts/chart-sheet-model'
 
@@ -36,9 +37,10 @@ export function sheetCellNoteRange(sheet: Pick<SpreadsheetSheet, 'mergedRanges'>
 }
 
 /** Mutate only the note record, never the cell, its value or the native source XML. */
-export function changeSheetCellNote(sheet: SpreadsheetSheet, range: CellRange, author: string, change?: SheetCellNoteChange): boolean {
-  const row = range.startRow, col = range.startCol
-  const prior = sheet.cellNotes?.find(note => note.row === row && note.col === col)
+export function changeSheetCellNote(sheet: SpreadsheetSheet, range: CellRange, author: string, change?: SheetCellNoteChange,
+  point = { row: range.startRow, col: range.startCol }): boolean {
+  const prior = sheetCellCommentAt(sheet.cellNotes, point, range)
+  const row = prior?.row ?? range.startRow, col = prior?.col ?? range.startCol
   if (change && sheet.cellThreads?.some(thread => thread.row === row && thread.col === col)) {
     throw new Error('此单元格已有线程评论，不能同时添加旧式批注。')
   }
@@ -70,7 +72,7 @@ export function captureSheetCellCommentTarget(api: OfficeStudio, target: SheetCe
     api.assertContentReadAllowed(unitId)
     api.assertCanViewRange(unitId, sheetId, range)
     if (write) {
-      if (api.isReadOnly) throw new Error('只读工作簿不能编辑批注。')
+      api.assertContentEditAllowed(unitId)
       api.assertCanEditRange(unitId, sheetId, range)
       assertNativeSheetOperation(sheet, 'objects')
     }
@@ -86,14 +88,14 @@ export function registerSheetCellNoteCommands(api: OfficeStudio): void {
   api.registerCommand(SHEET_CELL_NOTE_COMMANDS.read, (target: SheetCellNoteTarget) => {
     const context = captureSheetCellCommentTarget(api, target)
     context.check(false)
-    const note = context.sheet.cellNotes?.find(note => note.row === context.range.startRow && note.col === context.range.startCol)
+    const note = sheetCellCommentAt(context.sheet.cellNotes, target, context.range)
     return note && cloneModel(note)
   })
   const write = (target: SheetCellNoteTarget, change?: SheetCellNoteChange) => {
     const context = captureSheetCellCommentTarget(api, target)
     context.check(true)
     return api.commitWorkbook(target.unitId, change ? '编辑单元格批注' : '删除单元格批注', draft => {
-      changeSheetCellNote(draft.sheets.find(sheet => sheet.id === target.sheetId)!, context.range, context.user, change)
+      changeSheetCellNote(draft.sheets.find(sheet => sheet.id === target.sheetId)!, context.range, context.user, change, target)
     }, { expectedRevision: context.revision, expectedHistoryGeneration: context.generation, assertCurrent: () => context.check(true), recalculate: false })
   }
   api.registerCommand(SHEET_CELL_NOTE_COMMANDS.set, (input: SheetCellNoteTarget & { change: SheetCellNoteChange }) => {
