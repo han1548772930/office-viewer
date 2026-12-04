@@ -1,5 +1,11 @@
 # ONLYOFFICE 源码参考、复用与性能方案
 
+2026-12-04 续接[规划求解](feature-evidence/SHEET-solver-2026-12-04.md)：固定 web-apps 的四个 Solver 窗口及 Cell SDK `u.$e/Mmd/sDk/tDk/ld`、`e.YUj/g7j` 为行为证据；本地独立实现 Rust 两阶段 simplex 和已有公式引擎试算，没有复制 SDK 或新增第三方运行依赖。原生参数复用 `solver_*` 隐藏局部名称和现有 writer/parser。SDK 枢轴与本地 Bland 规则、作者暂写与候选提交、限额/关闭参数等差异如实登记；无性能结论。
+
+同批补[Solver结构证明](feature-evidence/SHEET-solver-2026-12-04.md#solver-affinity-2026-12-04)及[数据验证选区/相同设置批量编辑](feature-evidence/SHEET-13-validation-rules.md#sheet-13-onlyoffice-selection-batch-2026-12-04)。后者核对Cell SDK `adf/yva/Tbk/isEqual/TOk/HLf` 和窗口32/255输入长度；复用本地模型/命令/Worker，不复制SDK，实现差异与未验收项落在专题。
+
+Docs [超页故事纯试排](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-note-story-preview-2026-12-04)接入候选行底与相同分隔装饰状态机；此前“纯预览待实现”是历史状态，未知目的帧/已提交片段/动态容量联合回溯仍待完成。
+
 更新：2026-12-04。本文记录实际读取的源码、可采用的实现及性能验证方案。功能目标与现有功能纠错台账见 [ONLYOFFICE 功能对照](ONLYOFFICE_FEATURE_PARITY.md)；执行和扩展契约见 [项目标准](../PROJECT_EXECUTION_STANDARD.md#office-extension-contract)。
 
 ## 1. 最新目标与本次研究边界

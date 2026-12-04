@@ -8,12 +8,13 @@ import { layoutDocumentTableSteps } from './document-table-layout'
 import { documentPictureInputAnchors, layoutDocumentPictureInputAnchor } from './document-picture-input-anchor'
 import { isDocumentStructuredBlock, isDocumentTextBlock } from '../model/document-structural-blocks'
 import { layoutDocumentStructuredBlock } from './document-structural-layout'
-import type { DocumentParagraphDestinationFrame, DocumentParagraphFlowStart, DocumentSectionFlow } from './document-section-flow'
+import type { DocumentParagraphDestinationFrame, DocumentParagraphFlowStart, DocumentParagraphTailRequirement, DocumentSectionFlow } from './document-section-flow'
 import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay, type LayoutMeasurer, type LayoutSourceBreak } from './document-layout-types'
-import { documentParagraphSuccessorHeight, prepareDocumentBlockPagination } from './document-pagination-layout'
+import { documentParagraphSuccessorRequirement, prepareDocumentBlockPagination } from './document-pagination-layout'
 import { documentImageBox, documentImageObstacle, positionDocumentImage } from './document-image-layout'
 import type { DocumentTableContinuation } from './document-table-reflow'
 import { appendDocumentParagraphBorders, documentParagraphBorderPlan } from './document-paragraph-border'
+import { documentLayoutAppendCheckpoint } from './document-layout-checkpoint'
 
 export interface DocumentBlockLayoutOptions {
   markers?: Map<string, ParagraphListMarker>
@@ -157,20 +158,38 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
         return resolvedBefore
       }
       let tailColumn: typeof flow.column | undefined
-      const tailValues = new Map<number, number>()
-      const tail = (contentHeight = 0) => {
+      const tailValues = new Map<number, DocumentParagraphTailRequirement>()
+      const tail = (contentHeight = 0, destination?: DocumentParagraphDestinationFrame) => {
+        if (destination) {
+          const successor = documentParagraphSuccessorRequirement(blocks, index, flow, paginationContext,
+            destination.cursor + contentHeight + trailing, destination)
+          return { height: Math.max(Math.max(endInset, successor.height) + trailing, borderPlan?.tailRoom ?? 0), referenceFloor: successor.referenceFloor }
+        }
         if (tailColumn !== flow.column) {
           tailValues.clear(); tailColumn = flow.column
         }
         const afterY = flow.cursor + contentHeight + trailing
         if (!tailValues.has(afterY)) {
-          const successor = documentParagraphSuccessorHeight(blocks, index, flow, paginationContext, afterY)
-          tailValues.set(afterY, Math.max(Math.max(endInset, successor) + trailing, borderPlan?.tailRoom ?? 0))
+          const successor = documentParagraphSuccessorRequirement(blocks, index, flow, paginationContext, afterY)
+          tailValues.set(afterY, { height: Math.max(Math.max(endInset, successor.height) + trailing, borderPlan?.tailRoom ?? 0), referenceFloor: successor.referenceFloor })
         }
         return tailValues.get(afterY)!
       }
-      yield* layoutDocumentParagraphSteps(block, markers.get(block.id), flow, result, measurer, display, options.code,
-        tail, continuation, borderPlan?.leading ?? 0, before)
+      // Unknown providers become measurable only after their actual first
+      // allocation. Reflow this still-unpublished paragraph from source using
+      // retained frames and managed hook rollback, never provider replay.
+      for (let attempt = 0; ; attempt++) {
+        const checkpoint = flow.canDiscoverProviderFrames && flow.paginationEnabled && flow.paragraphPagination(block.style).widowControl
+          ? flow.checkpoint() : undefined, restoreOutput = checkpoint && documentLayoutAppendCheckpoint(result)
+        try {
+          yield* layoutDocumentParagraphSteps(block, markers.get(block.id), flow, result, measurer, display, options.code,
+            tail, continuation, borderPlan?.leading ?? 0, before)
+        } catch (error) {
+          restoreOutput?.(); checkpoint?.restore(); throw error
+        }
+        if (!checkpoint || !checkpoint.encounteredUnknown() || !checkpoint.discoveredFrames() || attempt >= 63) break
+        restoreOutput!(); checkpoint.restore(); tailValues.clear(); tailColumn = undefined; spacingColumn = undefined
+      }
       if (borderPlan) {
         appendDocumentParagraphBorders(block, borderPlan, result.lines.slice(firstLine), result.dividers, !!continuation?.lineIndex)
         if (trailing > 0) flow.consume(trailing)

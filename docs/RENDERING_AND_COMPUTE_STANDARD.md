@@ -1,5 +1,7 @@
 # Canvas / WebGPU 渲染与 Rust/WASM 计算执行标准
 
+2026-12-04 实现续接：[规划求解](feature-evidence/SHEET-solver-2026-12-04.md)采用协议 2 `solver` 域和 `create_linear_program`，公式仍走现有 Worker evaluator，Rust owner 分段推进 simplex；参数、bulk 系数和独立可转移结果分别定义预算/所有权。旧产物不兼容，新生成和全部运行验证后置；详见[平台证据](feature-evidence/COMMON-11-wasm-performance.md#solver-wasm-owner-2026-12-04)。
+
 更新日期：2026-11-23  
 用户明确要求：编辑器使用 Canvas，优先 WebGPU；可提升性能的重计算在 Rust/WASM 层完成，注意零内存拷贝；使用五个指定的 WASM 库，WASM 可以操作 DOM。
 

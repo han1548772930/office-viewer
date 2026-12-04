@@ -844,3 +844,201 @@ SDK还有Document父级、首/续片段索引、前驱、break标志、`YG`和dr
 仍未完成：超页装饰故事状态机本身的纯目的帧预览；根据目的页最终note/story位置回退已提交的上一片段以获得精确Office尾孤行效果；动态脚注容量改变正文后的联合回溯；浮动对象反向影响及数学/SDT/drawing/手动break组合优先级。自定义provider本身抛错或违反物理索引/页预算时仍传递真实错误，本节未增加外部副作用回滚承诺。所有新增功能保持**未验收**，未运行测试、类型检查、构建、Rust/WASM、浏览器、Office往返或性能基准。
 
 本批实际只读静态结果：**5个TS/JS语法文件、42个相对引用、5个本节本地证据链接均零失败**；11个新契约声明已按文本计数，涉及tracked文件的 `git diff --check` 及1个新增文件的行尾空白检查通过。未运行测试、类型检查、构建或其他运行时验证。
+
+其中超页注释故事的纯预测及确定目的位置驱动的源切点调整，在[后续纯故事试排补充](#doc-02-note-story-preview-2026-12-04)接入；未知帧、父栏候选cursor尚未提交和正文容量联合回溯仍保留未完成状态。
+
+<a id="doc-02-note-story-preview-2026-12-04"></a>
+
+### 2026-12-04 超页注释故事的纯目的帧试排与候选源切点（未验收）
+
+本节只推进既有Docs布局缺口，未重新清点UI或全量扫描Univer。常驻、扩展、溢出、上下文入口新增均0；模型、作者字段、保存格式、Facade、命令/历史和Worker/WASM ABI不变。生产修改仍在原Docs布局计算域，试排不是第二套文档引擎。
+
+#### 定点ONLYOFFICE依据与边界
+
+固定 `onlyoffice-web-comp` 提交、SDK 9.4.0 build129、hash及许可证沿用前文。本批定点复查 `sdk-all.js` 的 `RG`、自由函数 `oaa`、`XG` 和 `Xd.H7b`：`RG` 将实际行底 `Ua[ib].ga + Xb[da].Xa` 交给 `oaa`；后者以真实剩余高度布局分隔和各footnote片段，保留未完成续段，特定首注释不可放条件返回false；`XG` 可调用 `Xd.H7b(a,b-1)` 记录段落/行回退。`Xd.H7b` 对应记录 `s4c/CLd` 的状态对象，不是同名 `y.H7b=function(a)` 段落属性setter。可复查字符串偏移分别为 `RG` 5390612、调用点5401650、`oaa` 6563088、`XG` 5406534、回退状态对象5570685；偏移仅用于该固定文件。
+
+这些证据说明目的位置不能只由固定separator高度推断，候选行底与实际注释故事进展会影响结果。本批采用本项目相同块内核作派生试排，先在源切点提交前判断可确定的目的位置；未声称等价实现了SDK全部已提交内容回退或note/body联合布局状态。
+
+#### 本地生产协议与接入
+
+[document-section-flow.ts](../../packages/office-studio/src/features/document/layout/document-section-flow.ts) 增加内部 `DocumentFlowTransitionRequest`（候选cursor、afterContent）、显式 `previewNextFrame` 及私有派生 `createPreviewBranch`。试排复制当前物理框、实际栏宽/间距、已用高度、候选cursor、inset、已知预留、页码/fragment和障碍归属到独立flow；未来页仅经过纯provider，不触达实际 `pageFrame` 或原flow的提交钩子。最多探索64个未来帧，缺少纯帧或超过试排预算抛内部未确定信号；真正布局仍按原40000页预算继续。普通几何错误继续传播，未将错误一概吞成“未确定”。
+
+新的 `physicalPagePreviewSequence` 为连续虚拟页保存私有前驱，既可构造普通正文页，也可逐个请求显式纯自定义帧；已有物理页只读复用。该序列同样限制64个新增页，包含奇偶空白，避免为了跳过空白无限投机。当前单页 `previewPhysicalPage` 契约继续保留。若auxiliary预测之外还有未建模的外部page-start/overflow钩子，或options预测之外还有未知auxiliary钩子，`nextParagraphFrame` 保持未确定，不能绕过另一层宿主。
+
+[document-note-frame-provider.ts](../../packages/office-studio/src/features/document/layout/document-note-frame-provider.ts) 增加真正使用的 `previewSequence`：复制局部索引/已提交frame映射，推进仅属于该次试排的物理页前驱，复用同一frame builder与奇偶空白选择。试排中的局部页2不会变成live provider的已提交前驱；实际note frames、正文pages和模式状态不被预测登记。
+
+[document-note-story-pagination.ts](../../packages/office-studio/src/features/document/layout/document-note-story-pagination.ts) 在纯分支运行同一 `beforePageOverflow/onPageStart` 状态机及真实notice/continuationSeparator追加。当前已提交raw note继续作为正文进展依据；仅对候选切点的当前页记录“该切点将输出正文”的派生假设，不向live结果插入伪行。afterContent=false的整段移动不会凭空触发notice。装饰自身正在输出时不递归预测；装饰恰好结束在栏底时，试排继续到下一可用帧，不在纯装饰页重复分隔。其notice页、分隔类型、临时输出全部留在试排实例。
+
+[document-footnote-story-flow.ts](../../packages/office-studio/src/features/document/layout/document-footnote-story-flow.ts) 将脚注装饰begin/end auxiliary包裹抽成实际共用的 `appendFootnoteStoryDecoration`；完整脚注故事与试排调用相同入口。完整story stream挂接纯页序列及目的帧预测。[document-footnote-layout.ts](../../packages/office-studio/src/features/document/layout/document-footnote-layout.ts) 在未知目的帧触发实际story切换后也安装同一预测能力；尚未切换时保持前批有界规则。试排输出使用新建的临时layout，不进入真正注释内容、装饰和预留集合。
+
+[document-endnote-layout.ts](../../packages/office-studio/src/features/document/layout/document-endnote-layout.ts) 在原完整故事模式及动态切换后的auxiliary segment挂接相同纯状态机，保留当前source note ID。候选分支只复用只读prefix/reservedBottom语义和实际story append，不复制实际publication数组。
+
+[document-paragraph-widow-layout.ts](../../packages/office-studio/src/features/document/layout/document-paragraph-widow-layout.ts) 将每个候选源切点的真实物理行占高累计成结束cursor，再请求完整故事之后的目的page/column/cursor/高度。回退源行后会重新试排，因为notice在原页还剩多少位置可能改变它跨几页、separator最终落在哪个宽度。确定目的帧后仍以真实UTF16后缀、原生产行wrapper与至多两行判断尾孤行；整段移动另用原cursor和afterContent=false，段前规则按其实际目的帧重算。某个候选在目的帧放不下时，不再假定更早切点必然同样放不下；动态位置可继续寻找。未知试排结果回到已有有限分页，不把未知当作0高度或无装饰。
+
+[document-paragraph-layout.ts](../../packages/office-studio/src/features/document/layout/document-paragraph-layout.ts) 对有状态目的位置采用逐候选计划，不能缓存一个与结束Y无关的未来帧。源切点在当前帧首行发布前确定，真实append仅提交选中的行，因此已确定路径无需重放外部provider或撤回已发布前段。所有实际字形、浮动owner和source cursor仍由原布局输出。[document-structural-layout.ts](../../packages/office-studio/src/features/document/layout/document-structural-layout.ts) 在独立子栏尚未把候选结束Y提交给父flow时拒绝推断父级有状态换页，已捕获帧仍可复用；该嵌套协议未完成，不能用父栏旧cursor假装精确预测。
+
+#### 草稿、剩余缺口和验证状态
+
+新增 [document-note-story-preview.contract.test.js](../../packages/office-studio/tests/document-note-story-preview.contract.test.js) **10个未运行契约草稿**：脚注/尾注超页notice及separator预测与实际目的帧一致；无正文整段移动不生成装饰；候选正文进展无伪行；候选结束Y改变目的cursor；真实宽目的页驱动源切点由5行退到2行并保持两行尾段；未知纯帧不提交外部宿主且真实分页可继续；64帧预算；note虚拟前驱不进入live provider；物理序列不越过未知钩子；auxiliary预测不绕过其他外部钩子。草稿比较完整源文本、几何、fragment、预留高度、输出数组及实际提交次数，而非仅比配置结构。
+
+仍未完成：未知纯帧或预测预算外的真实目的位置出现后，回退已经提交的前段；正的剩余高度不足以放下实际首行时，首行度量与下一实际目的帧的进一步联动；独立子栏结束Y向父故事预测的完整协议；动态脚注容量与正文位置的联合回溯（现有正文/注释64轮派生固定点仍保留，未改写为已完全解决）；浮动对象反向影响及数学/SDT/drawing/手动break组合优先级。纯试排增加额外布局工作，尚无同数据集性能实测，不声称性能已优化或达标。全部新增行为保持**未验收**，未运行测试、类型检查、构建、Rust/WASM、dev、浏览器、Office往返或性能基准。
+
+本批实际只读静态结果：**10个TS/JS语法文件、94个相对引用、10个本节本地证据链接均零失败**；10个新契约声明已按文本计数，涉及tracked文件的 `git diff --check` 及1个新增文件的行尾空白检查通过。未运行测试、类型检查、构建或其他运行时验证。
+
+其中“目的帧剩余高度为正但不足实际首行”的后续推进，已在[首行占高补充](#doc-02-note-opening-preview-2026-12-04)接入；未知帧后的已提交内容回退及正文容量联合回溯仍保留。
+
+<a id="doc-02-note-opening-preview-2026-12-04"></a>
+
+### 2026-12-04 注释故事目的帧首行不足的继续推进（未验收）
+
+本节沿用前节固定ONLYOFFICE `RG → oaa → XG` 的实际行底/剩余容量依据及文件来源记录，不重新扫描上游。已确认本地触发是：分隔故事结束后尚余10px，下一注释实际行需要20px；前批纯试排只跳过剩余0px的帧，会把10px帧当作最终目的位置。实际行输出会继续换栏/换页，因此上一片段的尾孤行判断可能使用了错误的栏宽和目的行数。
+
+修改仍限Docs布局计算与草稿/证据。无新UI入口、作者字段、持久化、Facade、命令/历史或Worker/WASM ABI；没有引入另一套行测量或注释状态机。
+
+#### 实际生产修改
+
+[document-note-story-pagination.ts](../../packages/office-studio/src/features/document/layout/document-note-story-pagination.ts) 的纯故事目的帧增加内部 `advanceForOpening(height)`。它仅持有该次预测的私有flow；首行占高不足时只前进一帧，再返回新几何，由调用方按实际新宽度/对象高度重测。装饰自身没有产生note正文进展，因此继续经过纯装饰页时不会重复notice/continuationSeparator。每个预测帧缓存其后继，同一高度或另一超出当前余量的高度重复请求不会重复推进虚拟provider；仍能用较小高度读取原帧。函数不序列化、不发布到layout/model，并不提供修改live flow的接口。
+
+未知下一纯帧或超过原试排预算返回undefined，缓存该次未确定结果；真实生产provider、注释行、装饰数组及notice/separator集合都不被预测修改。非法的非正、非有限首行占高直接拒绝，不能借由NaN跳过容量判断。非预期的真实几何错误仍传递，不一概吞掉。
+
+[document-section-flow.ts](../../packages/office-studio/src/features/document/layout/document-section-flow.ts) 抽取原 `ensureRoom` 的完整空栏超高行阈值为只读 `oversizedRowThreshold`，真实布局与预测共用同一条件：有正栏容量、真实column-start、物理内容区顶部、去除已知prefix后等于整页可用高度，且行高确实超过该阈值。超过整页容量的不可拆行在完整空栏上仍允许一次放置，不因预测追求“必须装下”而无限创建虚拟页；部分空栏、装饰之后的余量和脚注正文预留造成的受限栏不能被误当作完整空栏。真实 `ensureRoom` 行为保持原条件，复用的目的在于避免两处各写一种超高规则。
+
+[document-paragraph-widow-layout.ts](../../packages/office-studio/src/features/document/layout/document-paragraph-widow-layout.ts) 在每个候选切点先通过已有生产行wrapper获得真正首行高度，包含有效首段前量、边框leading、内联对象/字体高度与环绕产生的垂直避让。若首行比当前目的余量高且该目的帧提供纯后继，则继续推进并从**同一UTF16源起点**在新栏宽、fullContentHeight、cursor和障碍上重新测量；整段移动同时重算目的段前与未提交浮动锚点。不会沿用旧宽度的行高或偷偷消费源字符。
+
+最终可放首行的目的帧进入原真实后缀两行判断，因而“80px来源栏尾部在装饰10px余量后实际到达200px页”能够在上一帧发布前退源切点，避免把最终只有一行的尾段漏判。途中每次虚拟推进协作让出；后续候选仍保留各自独立的故事试排。若完整空栏允许超高行一次放置，则停止推进并保留有限分页，不将它误判成可容纳两行的正常尾段。
+
+#### 草稿、范围和状态
+
+新增 [document-note-opening-preview.contract.test.js](../../packages/office-studio/tests/document-note-opening-preview.contract.test.js) **9个未运行契约草稿**：脚注/尾注10px余量继续到20px首行且无重复装饰；10px行恰好容纳；实际200px终点将原5行切点退到4行并留下两行尾段；每帧后继缓存且原快照仍能回答小高度请求；余量之后未知帧不提交宿主且真实分页继续；150px不可拆行在100px完整空栏只放置一次；非法首行高度；推进后更宽行包含较大字体时重测实际行高；UTF16代理对与硬换行来源连续。草稿断言真实源文本、位置、页数、外部provider提交序列和状态不变，不以接口存在替代生产行为。
+
+仍未完成：纯provider未知或预算外目标实际出现后回退已提交前段；首行能放下但尾部间距、两行opening、其他note页下限或后继keep联合要求继续移动时的完整目的联动；独立子栏候选结束Y向父故事的完整协议；动态正文/脚注容量联合回溯；浮动对象反向作用与数学/SDT/drawing/手动break组合优先级。新增继续预测会增加测量次数，尚无同数据集性能实测，不声称性能达标。所有新增行为保持**未验收**；未运行测试、类型检查、构建、Rust/WASM、dev、浏览器、Office往返或性能基准。
+
+本批实际只读静态结果：**4个TS/JS语法文件、30个相对引用、4个本节本地证据链接均零失败**；9个新契约声明已按文本计数，涉及tracked文件的 `git diff --check` 及1个新增文件的行尾空白检查通过。未运行测试、类型检查、构建或其他运行时验证。
+
+其中首行可放但两行opening、完整尾部、当前后缀note floor及可行keep要求继续推进的确定场景，在[后续联合要求补充](#doc-02-note-joint-requirement-2026-12-04)实现；未知目的帧后的已提交内容回退、后继自身note floor与全链联合回溯仍保留。
+
+<a id="doc-02-note-joint-requirement-2026-12-04"></a>
+
+### 2026-12-04 注释目的帧的两行开头、尾部、引用页下限与keep联合要求（未验收）
+
+本节继续前批剩余的确定性目的帧条件，依据仍是固定SDK `RG/oaa/XG` 的实际行底、剩余注释容量和可回退源行记录，来源/版本/hash见前节，不重新扫描上游。本地此前只用第一行高度决定是否推进；例如30px剩余空间能放20px第一行，却放不下两个20px行，或单个20px最终行及15px尾部。引用页下限也可能要求跳过一个有足够高度的页。只判断首行容量会让目的行数与实际源放置分离。
+
+无新增UI入口、公共Facade、模型字段、作者序列化或Worker/WASM ABI；新增内部要求由原Docs布局域消费，不绕过权限或修改源作者属性。
+
+#### 生产实现与复用
+
+[document-section-flow.ts](../../packages/office-studio/src/features/document/layout/document-section-flow.ts) 的派生目的帧增加内部 `advanceForRequirement({height,referenceFloor,keepTogether})`，原 `advanceForOpening` 保留并转发单行要求。高度和引用页下限分别校验有限正数/非负安全整数。[document-note-story-pagination.ts](../../packages/office-studio/src/features/document/layout/document-note-story-pagination.ts) 把页下限置于容量条件之前：即使当前帧装得下，未到引用所属物理页也继续推进；每次只前进一个真实虚拟帧，再由调用方重测新宽度，仍复用前批后继缓存、64帧预算和纯装饰页不重复notice的状态机。
+
+[document-pagination-rules.ts](../../packages/office-studio/src/features/document/layout/document-pagination-rules.ts) 抽取实际keep规则为 `documentKeepContentRequirement`：可行组合保留全高；超出整页组合先到完整栏再放宽；带固定宿主顶部空间且无法通过同样的新空页解决的组合不无限推迟。真实flow的 `keepContentTogether` 与纯目的帧使用同一函数，完整空栏超高行条件仍来自前批同一阈值。抽取未改变原实际keep语义，避免预测另写一套更强的永久不放置要求。
+
+[document-paragraph-widow-layout.ts](../../packages/office-studio/src/features/document/layout/document-paragraph-widow-layout.ts) 对每个候选后缀最多探测两行，保留容量以外的第二物理行以判断“第一行可放、两行开头不可放”。使用现有 `planDocumentParagraphFragment` 计算目的opening要求，停用只按当前宽度推断的尾孤行回退；完整后缀把目的尾部一并加入。如果前两行高度在整页内可行，二者中较大的note floor按真实生产两行opening规则一起约束；整段未发布移动且启用keepLines/keepNext时，使用完整可行组合和相关引用页下限。每次推进仍从同一UTF16边界重包，不将虚拟行输出到结果中。
+
+完整后缀的尾部预留不再沿用来源栏的固定数值。[document-paragraph-layout.ts](../../packages/office-studio/src/features/document/layout/document-paragraph-layout.ts) 将原尾部回调扩为可选目的帧参数，真实布局调用保持原形式；[document-block-layout.ts](../../packages/office-studio/src/features/document/layout/document-block-layout.ts) 在预测时用目的cursor＋实际后缀高度计算后继起点，保留原endInset、border trailing和tailRoom的组合规则。目的计算不写来源栏缓存，避免相同Y但不同物理栏共享错误结果。
+
+[document-pagination-layout.ts](../../packages/office-studio/src/features/document/layout/document-pagination-layout.ts) 的 `documentParagraphSuccessorHeight` 支持可选目的page/column/location/fullContentHeight：后继段落在实际目的宽度重包，keepLines可行性、widow两行opening、前后间距和边框沿原公式；后继自带浮动对象使用目的锚点，环绕合并目的已有障碍，整段移动的未提交前驱障碍也通过派生frame参与测量。表格后继同样以目的宽度和最大对象高度调用现有table measurement/opening。此处修正的是已确认的来源宽度误复用，不把后继所有引用页下限或任意长keep全链回溯声明完成。
+
+确定目的帧上的“完整尾行＋尾部”或两行opening不能放时，纯分支继续到下一可行帧，其实际宽度与剩余高度参与来源切点回退。来源行仍在当前片段首行发布前确定，避免通过外部provider重放来制造已提交回退；真正未知目的帧出现后的撤回/重排仍未实现。
+
+#### 草稿、静态与剩余范围
+
+[document-note-opening-preview.contract.test.js](../../packages/office-studio/tests/document-note-opening-preview.contract.test.js) 本批新增**9个未运行契约草稿**，该文件由9个增至**18个声明**：两行及尾部要求推进与真实ensureRoom一致；note floor与真实advanceToPage一致；keepNext后继80px/200px的80px/40px高度差及实际放置；完整尾部使原5行切点退到4行并保留两行尾段；超高keep到完整栏后有限放宽；表格后继目的宽度；多次虚拟页下限推进无副作用；真实引用glyph在后缀中保留物理页下限与连续源范围；非法note floor不推进。原9个首行不足、UTF16、超高行和未知后继草稿保留。草稿仅落盘，未执行。
+
+仍未完成：未知纯帧/预算外目标实际出现后已提交前段的撤回与回放；后继自身note floor与多成员keep链的联合目的约束；目的两行之后还有内容时涉及页末再次断开的完整固定点；独立子栏候选结束Y与父故事预测协议；动态正文/脚注容量联合回溯；浮动对象反向作用及数学/SDT/drawing/手动break全部优先级。预测新增重测次数，尚无同数据集性能证据，不声称性能优化或达标。全部新增行为保持**未验收**，未运行测试、类型检查、构建、Rust/WASM、dev、浏览器、Office往返或性能基准。
+
+本批实际只读静态结果：**8个TS/JS语法文件、83个相对引用、8个本节本地证据链接均零失败**；关联草稿文件18个声明（本批新增9个）已按文本计数，涉及tracked文件的 `git diff --check` 及1个尚未tracked草稿文件的行尾空白检查通过。未运行测试、类型检查、构建或其他运行时验证。
+
+<a id="doc-02-note-chain-fragments-2026-12-04"></a>
+
+### 2026-12-04 后继引用页下限、完整可行 keep 链和连续目的片段合批（未验收）
+
+本批合并前节三个确定性缺口：后继自身 note reference floor 丢失、多成员 keepNext 尾部只算直接后继、目的页只看最初两行而漏掉后续再次分段。沿用前文固定 ONLYOFFICE `RG → oaa → XG` 的实际行底、注释剩余容量与源行回退证据，以及 `vs/Fwc` 的 keep 链回退记录；版本、源码路径、hash 和许可记录不变，不重新扫描 Univer 或 SDK。算法独立适配现有模型与行测量，不引入另一套排版权威。没有新增 UI、Facade、作者字段、内容历史或 Worker/WASM ABI。
+
+#### 共享约束及真实生产放置
+
+[document-pagination-layout.ts](../../packages/office-studio/src/features/document/layout/document-pagination-layout.ts) 新增内部 `documentParagraphSuccessorRequirement`，同时返回高度和引用页下限。初始 keep 预检与末片段后继使用同一 `measureKeepChainSteps`：累计所有可容纳的链接成员，最后无链接成员按 keepLines 或 widow opening 规则测量；每个成员使用实际目的宽度、Y、fullContentHeight、已有障碍和该成员自己的浮动对象。后续成员继承前面成员的浮动障碍。表格通过现有 table measurement/opening 计入首个真实可见片段及其引用 glyph 页下限。显式 break 和 pageBreakBefore 截断链。完整链超出物理容量时放宽为直接后继可行 keep/opening，并保留原邻接边框上下文；不把已放宽的远端引用强拉到开头。数字高度接口保留为内部便利包装。
+
+[document-block-layout.ts](../../packages/office-studio/src/features/document/layout/document-block-layout.ts) 将上述结构化结果与 endInset、border trailing、tailRoom 合并后传入现有段落布局；目的帧测量不污染实际栏缓存。[document-paragraph-layout.ts](../../packages/office-studio/src/features/document/layout/document-paragraph-layout.ts) 在整段 keep、普通末段、实际环绕行和嵌入行放置前消费后继 referenceFloor，页位置变化后重新度量。可行的最后一行与后继共同受物理页下限约束；前两行受同一页下限时仍按现有 widow opening 一起移动。无环绕完整段落的自有引用也从真实 glyph 汇总，不能写成固定0。以上不是只返回预览数据，真实 append 路径已接入。
+
+#### 多目的帧路线与回传约束
+
+[document-section-flow.ts](../../packages/office-studio/src/features/document/layout/document-section-flow.ts) 的派生帧增加 `nextAfterContent(height)`，0表示尚未放置源内容的移动，正值表示候选片段实际占高。每个候选保存有限的占高路线，重新从原始纯分支重放到目的帧；候选之间不共享已消费 cursor 或装饰状态，旧快照仍可回答较小要求，同路线结果缓存。功能以不可枚举内部能力挂在几何快照上，不进入序列化 DTO。普通分页、同页多栏和注释故事共用此协议；遇到未托管外部钩子仍只返回可确定的同页下一栏或 unknown，不调用实际 page provider。保留64个未来帧预算和超高行有限进展规则。
+
+[document-note-story-pagination.ts](../../packages/office-studio/src/features/document/layout/document-note-story-pagination.ts) 通过上述路线使用同一个真实装饰状态机，只在正占高候选已放置后标记该物理页有 note 内容。每个目的片段都能按其结束Y触发 notice/continuationSeparator，纯装饰页不会凭空生成正文进展；真实 note 行、装饰结果和宿主提交序列不被试排发布。
+
+[document-paragraph-widow-layout.ts](../../packages/office-studio/src/features/document/layout/document-paragraph-widow-layout.ts) 不再固定只测两个目的行。每帧使用真实 source offset、宽度、实际行高及障碍测至容量加两个越界物理行，再用同一 fragment planner 决定可放片段。保留实际 note floors、多范围行例外和完整后缀尾部要求；之后通过 `nextAfterContent` 继续预测真正剩余来源。后续孤行无法在本帧通过退行或可容纳的整段移动解决时，显式将未解决约束返回上层候选，允许原始切点继续退行。中间栏与来源同宽但更后面改变宽度的场景也进入该路径，不能因第一目的栏宽度相同就略过。每次调用设256次测量候选预算；预算耗尽或未知纯帧返回已有有限分页，不把未定结果记为完整支持。
+
+#### 草稿与待验收范围
+
+[document-note-opening-preview.contract.test.js](../../packages/office-studio/tests/document-note-opening-preview.contract.test.js) 新增12个未运行草稿，由18增至30个声明：可行多成员链和终端引用实际同页；超高前驱末段与后继引用；表格首片段引用；三种显式 break 与 pageBreakBefore 截断；超高链不传播远端引用；各成员目的障碍；多个目的帧重复装饰与实际几何；不同占高候选隔离；未知下一帧/非法占高；长 UTF16 文本多次宽度变化无重复丢失；后续未解决孤行跨两行中间帧回传；中间成员自有 float 延续到后继且不发布图片。
+
+[document-paragraph-destination-widow.contract.test.js](../../packages/office-studio/tests/document-paragraph-destination-widow.contract.test.js) 新增2个未运行草稿，由12增至14个声明：80→80→320多栏中后续单行约束回传到原始5行切点，使原始片段保留4行并在末栏留两行；普通多栏候选路线不改变实际 usedHeight/cursor，几何与真实前进一致。
+
+仍未完成：未知纯帧或64帧/256候选预算之外目的位置实际出现后的已提交内容撤回/重放；独立子栏候选结束Y与父故事完整协议；正文/脚注动态容量联合回溯（原64轮派生固定点仍保留）；浮动反向影响及数学/SDT/drawing/手动break完整优先级。重复纯路线及更深后缀测量会增加计算，尚无同数据集性能实测，不声称性能优化或达标。所有新增行为保持**未验收**，草稿未运行，未执行类型检查、前端构建、Rust/WASM、dev、浏览器、Office往返或基准。
+
+本批实际只读静态结果：**8个TS/JS语法文件、87个相对引用、8个本节本地证据链接均零失败**；两份草稿分别30和14个声明，本批合计新增14个；涉及文件 `git diff --check` 与草稿行尾空白检查通过。以上仅语法/引用/链接/文本计数，没有执行测试或类型检查。
+
+<a id="doc-02-column-parent-replay-2026-12-04"></a>
+
+### 2026-12-04 独立子栏父故事候选位置与未知目的帧段落回退合批（未验收）
+
+本批接续前节已记录的子栏候选结束Y缺失和未知目的帧出现后的前段回退，沿用固定 SDK `RG/oaa/XG` 的实际行底、注释装饰和源行撤回依据，不重新扫描上游。额外确认本地实际错误：独立子栏通过父 provider 换页时，父 flow.cursor 可能仍停在该结构行顶部；续页提示因此使用了旧Y。后排兄弟栏还可能继续使用先排栏已触发全宽 notice 的区域。上述行为在同一布局域修正，不添加 UI、命令、Facade、模型字段或 Worker/WASM ABI。
+
+#### 内部回退事务和已提交目的帧
+
+[document-section-flow.ts](../../packages/office-studio/src/features/document/layout/document-section-flow.ts) 增加派生 `checkpoint()`，保存当前页/节/栏的对象身份与几何、光标/编号/边界、已占用状态、内边距和障碍。已有页不复制 glyph 或作者模型；恢复后复用原当前页和栏对象。任何 beforePageOverflow/onPageStart 或父级重接钩子必须显式提供 checkpoint；未知外部钩子不被擅自重放。显式拒绝检查点的 bounded-to-story 切换也不被当作可恢复。
+
+实际 page provider 首次提交的局部帧单独保留，纯目的帧预测优先读取同节已提交帧。恢复后同编号/同节/同奇偶状态重用该帧，不再次调用外部 pageFrame。内部 replayPageFrame 仅用于恢复独立子栏与受控父流的归属关系，父流仍使用自身已提交帧缓存。未知预览与新帧发现分别计数，重排只有获得了新真实几何时才能继续；纯预测仍遵守既有帧/候选预算。
+
+[document-layout-checkpoint.ts](../../packages/office-studio/src/features/document/layout/document-layout-checkpoint.ts) 保留派生输出数组身份和追加前长度，覆盖行、单元格、图片、分隔线、标题、表格/容器/结构来源、注释内容/装饰及诊断。恢复截断本轮追加，新增的可选数组恢复为原未定义状态，不复制已有字形。该工具只适用于当前 append 路径，不宣称能够撤销任意已发布结果的原地编辑。
+
+[document-block-layout.ts](../../packages/office-studio/src/features/document/layout/document-block-layout.ts) 在可发现 provider 帧且启用 widow 的段落前捕获上述事务。首次真实跨页完成后，如果本轮遇过未知预测且获得新目的帧，恢复该段落的派生输出和流，从原 UTF16 continuation 重排，实际已提交目的几何使前段切点可重新决定。每轮必须发现新帧，最多64轮；不重复作者命令或内容历史。段落内部异常恢复受控派生状态后继续抛出原错误。来源段前/尾部栏缓存一起清空，避免恢复后沿用另一帧的测量。
+
+[document-note-story-pagination.ts](../../packages/office-studio/src/features/document/layout/document-note-story-pagination.ts) 的检查点同时恢复 noticePages、separatorKinds、pending/assumed content 和装饰输出，避免保留失败候选的 notice 或重复 separator。[document-footnote-story-flow.ts](../../packages/office-studio/src/features/document/layout/document-footnote-story-flow.ts) 的完整脚注故事、[document-footnote-layout.ts](../../packages/office-studio/src/features/document/layout/document-footnote-layout.ts) 已完成动态切换后的故事，以及 [document-endnote-layout.ts](../../packages/office-studio/src/features/document/layout/document-endnote-layout.ts) 完整/已切换尾注故事均接入。尚未切换的有界故事没有伪造 checkpoint，模式切换前后整体回退仍列为缺口。
+
+#### 子栏与父故事的真实/预测联动
+
+[document-structural-layout.ts](../../packages/office-studio/src/features/document/layout/document-structural-layout.ts) 在子栏真实溢出前将候选结束Y同步到当前父帧，并考虑该帧已布局兄弟栏的占高。纯预测携带同一候选Y和 afterContent 到父故事，再将父目的页、cursor、剩余高度与障碍投影为当前独立栏的宽度和水平padding；后继 advanceForRequirement/nextAfterContent 同样沿父路线逐帧转换。嵌套独立栏按相同协议逐级传递，而不是用父栏旧光标推断。
+
+多个子栏局部帧可映射到同一物理页的不同父栏，继续以局部页对象位置定位，不按重复物理页号推断。真实全宽故事 notice 关闭该父结构行时记录 contentBottom；后排兄弟栏沿同一正文截止位置续排，避免与已发布 notice 重叠。子段落回退同时恢复父受控流和该结构行 frames/endings/contentEnds 映射，重接已分配父帧后再按新候选Y真实放置装饰。既有块最小高度、容器输出和最终编辑地址仍走原生产布局。
+
+#### 草稿、剩余问题与验收状态
+
+新增 [document-column-parent-replay.contract.test.js](../../packages/office-studio/tests/document-column-parent-replay.contract.test.js) **14个未运行契约草稿**：未知宽目的页把5行前段回退为4行且provider只提交一次；检查点保留实际对象身份；追加数组/可选字段恢复；未托管外部钩子拒绝回放；UTF16多帧与尾部预留对比已知纯provider；标题和浮动对象无重复；脚注/尾注装饰回退；子栏真实/候选结束Y；未知子栏父装饰和地址恢复；嵌套双层传递；同物理页不同父栏；兄弟栏与全宽notice不重叠；provider异常恢复；无需跨页的子栏不额外分配。草稿比较源文本、实际几何、装饰集合、对象身份和provider提交序列，未运行。
+
+仍未完成：有界故事尚未切换时发生模式改变的整体回退；未提供显式检查点的外部钩子和任意宿主副作用；外部提供者已经分配但最终重排不再使用的物理页资源回收；超过64重排轮或原64帧/256候选预测预算的任意长距离回溯；多个兄弟栏与全宽notice位置的全局最紧凑固定点（本批按已提交共享截止位置保证不重叠）；正文/脚注容量联合回溯；浮动反向影响及数学/SDT/drawing/手动break完整优先级。新增缓存/恢复/重测的性能与内存尚无实测，不声称已优化。全部新增行为保持**未验收**，未执行测试、类型检查、构建、Rust/WASM、dev、浏览器、Office往返或基准。
+
+本批实际只读静态结果：**9个TS/JS语法文件、87个相对引用、9个本节本地证据链接均零失败**；新草稿14个声明，涉及tracked文件 `git diff --check` 和2个新增文件的行尾空白检查通过。证据文本无编码替换异常。以上仅静态语法/引用/文本检查，不是类型检查或运行验收。
+
+<a id="doc-02-note-mode-replay-2026-12-04"></a>
+
+### 2026-12-04 有界注释切换故事分页的事务闭合与空尾页收尾（未验收）
+
+本批处理前节明确保留的模式切换整体回退和项目内未使用尾页。沿用固定 ONLYOFFICE `RG/oaa/XG` 的实际剩余容量、注释故事和源行回退依据，以及已有源码/许可证记录，不重新扫描上游。确认本地原动态切换直接改写 hook，回退到前段时无法同时还原模式与回调；只恢复cursor和输出不足。另有纯序列遇窄页激活故事后又遇宽页时，若继续使用live尚未切换的模式，会生成错误的有界几何。这些均在现有布局服务修正，无UI、命令、Facade、作者模型或Worker/WASM ABI变更。
+
+#### 真实页首规则与纯模式隔离
+
+[document-footnote-layout.ts](../../packages/office-studio/src/features/document/layout/document-footnote-layout.ts) 将有界→故事激活改为稳定 beforePageOverflow/onPageStart/previewNextFrame 钩子；provider只准备几何，不再在读取过程中改写回调。帧携带内部 noteStory 标志，真实进入帧后按该标志激活正确 separator 或 continuationSeparator。检查点从有界阶段开始就恢复 firstPage 与同一注释分页状态机、装饰输出，因此未知目的几何首次提交后，整个当前段落可退回切换前重新确定源切点。后继已提交帧仍复用原几何，重新进入时会再次正确激活模式。
+
+脚注纯 page sequence 自己记住模式是否已激活；后续宽页仍按故事容量准备，不能回落到live旧的有界模式。纯预览不改变真实 firstPage、provider索引/frames、装饰数组或外部页面分配。初始有界页和切换后的完整故事仍使用原共享 publication，避免同页重复输出固定分隔和故事分隔。
+
+[document-endnote-layout.ts](../../packages/office-studio/src/features/document/layout/document-endnote-layout.ts) 同样使用稳定钩子，检查点一起恢复 storyStartPage、prefix高度映射、separatorPages和分页装饰状态。纯有界页首只消费真实测得的prefix；切换时创建与实际路径一致的全宽auxiliary section，再由原生产块布局展开超页分隔故事。原本通过未知prefix终止预测的已知目的页，现在可以跟随确定的模式转换；真正未知provider仍返回未知并使用前批受控回退。
+
+[document-note-story-pagination.ts](../../packages/office-studio/src/features/document/layout/document-note-story-pagination.ts) 纯预览支持内部 `DocumentNoteStoryPreviewMode`，每个候选独立持有 active 状态、页首激活、bounded prefix和可选全宽section切换。已激活路径继续运行同一 beforePageOverflow/onPageStart 状态机；仅有候选正文进展才产生notice，不把模式切换本身当作note正文。各候选的auxiliary prefix/reservedBottom闭包同样独立，不读取被另一个候选修改的模式。
+
+[document-section-flow.ts](../../packages/office-studio/src/features/document/layout/document-section-flow.ts) 增加帧内部 noteStory 读取及纯 replay auxiliary 几何覆盖。已提交目的帧被复用时，纯序列仍观察该前驱，使模式状态不会跳过窄页；几何本身继续优先采用已提交版本。相关类型只用于派生布局，不进入作者快照或公共Facade。
+
+#### 项目尾页收尾及外部资源边界
+
+同一flow增加 `auxiliaryPageFinalizer()`，在注释处理前记录原正文页数和活动位置，完成后从尾部移除本次新增且未在最终reservation中使用、未被正文/障碍占用、section占高为0的项目页。原有空页、已占用页、真实注释或装饰使用页均保留。全部新增页都被移除时恢复原正文page/column对象与cursor；保留部分新页时恢复最后实际保留帧的编号和位置。
+
+外部provider已经发生的分配不伪造撤销：其几何仍在受控缓存中，后续实际追加或纯物理页序列复用，避免重复调用pageFrame。脚注完整故事与混合有界/故事路径都在最终reservation汇总后调用收尾。这闭合项目内无用途空尾页的呈现和状态，不宣称能释放外部服务未提供释放协议的资源。
+
+#### 草稿与剩余范围
+
+新增 [document-note-mode-replay.contract.test.js](../../packages/office-studio/tests/document-note-mode-replay.contract.test.js) **12个未运行契约草稿**：真实脚注/尾注未知模式切换对比纯provider完整几何；窄→宽后模式不回落；短note的推测激活无live副作用；后来note拥有分隔故事；独立子栏和多栏footnote模式回退；checkpoint保留noteStory元数据；空尾页恢复原正文cursor；保留实际使用页；不移除已占用或原有空页；回收后保留帧可被纯序列和真实追加复用。草稿核对源UTF16覆盖、分隔输出和外部分配序列，未执行。
+
+[document-note-dynamic-decoration.contract.test.js](../../packages/office-studio/tests/document-note-dynamic-decoration.contract.test.js) 更新一个既有草稿：已知有界→故事目的帧现在应可被纯预测解析，继续要求不发布装饰或增加物理页；不再以此前的“返回undefined”作为预期行为。
+
+仍未完成：未托管外部钩子的任意副作用回退与外部分配资源释放协议；超过64重排轮或原64帧/256候选预算的任意长距离回溯；多个独立兄弟栏与全宽notice的全局最紧凑固定点；正文/脚注动态容量联合回溯（仍为原64轮派生固定点）；跨段落/表格/结构行的任意已提交链整体回退；浮动反向影响及数学/SDT/drawing/手动break完整优先级。缓存、重测和恢复的性能/内存尚无同数据集实测，不声称优化或达标。全部行为保持**未验收**；未执行测试、类型检查、构建、Rust/WASM、dev、浏览器、Office往返或基准。
+
+本批实际只读静态结果：**6个TS/JS语法文件、56个相对引用、6个本节本地证据链接均零失败**；新增草稿12个声明，涉及tracked文件的 `git diff --check` 与新增草稿行尾空白检查通过，证据文本无编码替换异常。未运行测试或类型检查。

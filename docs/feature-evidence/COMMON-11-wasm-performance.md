@@ -1,5 +1,11 @@
 # WASM 平台、依赖、调度与性能证据
 
+<a id="solver-wasm-owner-2026-12-04"></a>
+
+后续补[Solver结构分析内存和输出预算](SHEET-solver-2026-12-04.md#solver-affinity-2026-12-04)：Worker估算计入结构证明及Rust 8MiB余量；copy_solution输出前预检，失败保留完整基。别名/共享输入、输出失败后grow/retry草稿已补，尚未运行，不能据此声称全WASM审查完成。
+
+2026-12-04 新增[规划求解 WASM owner](SHEET-solver-2026-12-04.md)：`solver` 控制域、`create_linear_program`、累计维度/内存预检、公共 `copy_numbers_in` 受控输入、单一 tableau 分段枢轴及独立结果复制。部分枢轴期间保留上一个完整可行基和同次目标值，不发布半成品；失败/取消释放，输出复制失败可重试，禁止转移整个 linear memory。既有五库职责不变；本批调用 serde 控制转换、js-sys 数值输入/输出、已有 futures/web-sys 宏任务让出；新增 wasm-bindgen-test 草稿，未运行。输入矩阵和最终向量分别计量，公式子内核复制累计，Worker 参数向量属于结构化控制数据，不宣称全链路零拷贝。旧计算模块缺少新导出直接拒绝，统一阶段重建；全 WASM 代码审阅尚未完成。
+
 合并日期：2026-12-01。按功能归并原批次证据；各节日期、来源、实现差异、测试结果及未验收项保留。历史阶段描述仅代表该节记录时点，当前状态以代码和最新专项记录为准。后续同功能进展追加到本专题，不再按日期另建文件。
 
 [返回功能证据索引](README.md) · [完整功能清单](../UNIVER_FEATURE_PARITY.md)

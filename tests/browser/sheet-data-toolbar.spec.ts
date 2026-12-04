@@ -4,6 +4,130 @@ type Runtime = typeof import('../../examples/workbench/src/runtime')
 type ViewAdapter = typeof import('../../packages/office-studio/src/services/excelViewAdapter')
 type GridLayout = typeof import('../../packages/office-studio/src/rendering/spreadsheet/layout')
 
+test('all five data dialogs exclude competing API openings in either direction and preserve history', async ({ page }) => {
+  await seed(page)
+  const name = page.getByRole('textbox', { name: '名称框', exact: true })
+  await name.fill('A1'); await name.press('Enter')
+  const commands = [
+    ['sheet.operation.open-text-import', '从文本/CSV 导入', '取消'],
+    ['sheet.operation.open-text-to-columns', '文本分列', '取消'],
+    ['sheet.operation.open-remove-duplicates', '删除重复项', '取消'],
+    ['sheet.operation.open-goal-seek', '单变量求解', '取消'],
+    ['sheet.operation.open-solver', '规划求解', '放弃参数'],
+  ] as const
+  const before = await snapshot(page), depth = (await historyState(page)).undo
+  for (const [command, title, cancel] of commands) {
+    expect(await page.evaluate(async command => {
+      const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+      const { officeAPI } = await import(path) as Runtime, book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!
+      if (command === 'sheet.operation.open-text-import') return sheet.getRange('A1').openTextImportDialog({ text: 'a;b', delimiter: 4, detectNumbers: false })
+      return officeAPI.executeCommandSync(command, { unitId: book.getId(), sheetId: sheet.getSheetId(), range: { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } })
+    }, command)).toBe(true)
+    const dialog = page.getByRole('dialog', { name: title, exact: true })
+    await expect(dialog).toBeVisible()
+    if (command === 'sheet.operation.open-text-import') {
+      await expect(dialog.getByRole('textbox', { name: '文本数据', exact: true })).toHaveValue('a;b')
+      await expect(dialog.getByRole('checkbox', { name: '自动识别分隔符', exact: true })).not.toBeChecked()
+      await expect(dialog.getByRole('checkbox', { name: '分号', exact: true })).toBeChecked()
+      await expect(dialog.getByRole('checkbox', { name: '识别数字', exact: true })).not.toBeChecked()
+    }
+    const competing = await page.evaluate(async ids => {
+      const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+      const { officeAPI } = await import(path) as Runtime, book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!
+      return ids.map(id => officeAPI.executeCommandSync(id, { unitId: book.getId(), sheetId: sheet.getSheetId(), range: { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } }))
+    }, commands.filter(([id]) => id !== command).map(([id]) => id))
+    expect(competing).toEqual([false, false, false, false])
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: cancel, exact: true }).click()
+    await expect(dialog).toBeHidden()
+  }
+  expect((await historyState(page)).undo).toBe(depth)
+  expect((await snapshot(page)).sheets).toEqual(before.sheets)
+})
+
+test('text import previews quoted file records then commits one undoable rectangle', async ({ page }) => {
+  await seed(page)
+  const name = page.getByRole('textbox', { name: '名称框', exact: true }), ribbon = page.getByTestId('workbench-ribbon')
+  await name.fill('J12'); await name.press('Enter'); await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.getByRole('button', { name: '从文本/CSV 导入', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '从文本/CSV 导入', exact: true }), before = await snapshot(page), depth = (await historyState(page)).undo
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'quoted.csv', mimeType: 'text/csv', buffer: Buffer.from('sep=;\r\n"北\r\n京";"1.234,5"\r\n"=1+1";"x""y"\r\n') })
+  await dialog.getByRole('textbox', { name: '小数分隔符', exact: true }).fill(',')
+  await dialog.getByRole('textbox', { name: '千位分隔符（可留空）', exact: true }).fill('.')
+  await dialog.getByRole('button', { name: '读取并预览', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: '导入', exact: true })).toBeEnabled()
+  expect((await historyState(page)).undo).toBe(depth); expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
+  await dialog.getByRole('button', { name: '导入', exact: true }).click(); await expect(dialog).toBeHidden()
+  const after = await snapshot(page)
+  expect(after.sheets[0]!.cells['11:9']?.value).toBe('北\r\n京'); expect(after.sheets[0]!.cells['11:10']?.value).toBe(1234.5)
+  expect(after.sheets[0]!.cells['12:9']?.value).toBe('=1+1'); expect(after.sheets[0]!.cells['12:9']?.formula).toBeNull()
+  expect(after.sheets[0]!.cells['12:10']?.value).toBe('x"y'); expect((await historyState(page)).undo).toBe(depth + 1)
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
+  expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
+})
+
+test('data validation extends a partial selection only on Apply and updates matching rules in one edit', async ({ page }) => {
+  await seed(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime, sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+    sheet.getRange('A1:A2').setDataValidation({ type: 'whole', operator: 'between', formula1: '1', formula2: '10' })
+    sheet.getRange('A8:A9').setDataValidation({ type: 'whole', operator: 'between', formula1: '1', formula2: '10' })
+  })
+  const before = await snapshot(page), depth = (await historyState(page)).undo
+  const name = page.getByRole('textbox', { name: '名称框', exact: true }), ribbon = page.getByTestId('workbench-ribbon')
+  await name.fill('A1:A4'); await name.press('Enter'); await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.getByRole('button', { name: '数据验证', exact: true }).first().click()
+  const panel = page.locator('.validation-sidebar')
+  await panel.getByRole('button', { name: '扩展现有设置', exact: true }).click()
+  expect((await snapshot(page)).sheets[0]!.dataValidations).toEqual(before.sheets[0]!.dataValidations)
+  expect((await historyState(page)).undo).toBe(depth)
+  await panel.getByRole('checkbox', { name: '将更改应用到所有相同设置的单元格', exact: true }).check()
+  await panel.getByRole('button', { name: '应用', exact: true }).click()
+  await expect.poll(async () => (await historyState(page)).undo).toBe(depth + 1)
+  const rules = (await snapshot(page)).sheets[0]!.dataValidations!
+  expect(rules).toHaveLength(1)
+  expect(rules[0]!.ranges.some(range => range.startRow === 0 && range.endRow === 3)).toBe(true)
+  expect(rules[0]!.ranges.some(range => range.startRow === 7 && range.endRow === 8)).toBe(true)
+  await panel.getByRole('button', { name: '关闭', exact: true }).click()
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
+  expect((await snapshot(page)).sheets[0]!.dataValidations).toEqual(before.sheets[0]!.dataValidations)
+})
+
+// Solver draft: needs the matching production WASM; do not run during implementation.
+test('Solver uses Ant constraint fields and accepts a reversible multivariable result', async ({ page }) => {
+  await seed(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime, workbook = officeAPI.getActiveWorkbook()!
+    workbook.setCalculationMode('manual')
+    workbook.getActiveSheet()!.getRange('A1:E1').setValues([[1, 1, { f: '=A1+B1', v: 2 }, { f: '=E1+1', v: 13 }, { f: '=3*A1+2*B1+7', v: 12 }]])
+  })
+  const name = page.getByRole('textbox', { name: '名称框', exact: true }), ribbon = page.getByTestId('workbench-ribbon')
+  await name.fill('E1'); await name.press('Enter'); await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.getByRole('button', { name: '规划求解', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '规划求解', exact: true })
+  await dialog.getByRole('button', { name: '选取', exact: true }).nth(1).click()
+  await expect(dialog).toBeHidden(); await name.fill('A1:B1'); await name.press('Enter')
+  await page.getByRole('button', { name: '使用当前选区', exact: true }).click()
+  await expect(dialog.getByRole('textbox', { name: '可变单元格区域', exact: true })).toHaveValue(/!A1:B1$/)
+  for (const [index, [left, right]] of [['C1','4'], ['A1','2'], ['B1','3']].entries()) {
+    await dialog.getByRole('button', { name: '添加约束', exact: true }).click()
+    await dialog.getByRole('textbox', { name: `约束 ${index + 1} 左侧`, exact: true }).fill(left!)
+    await dialog.getByRole('textbox', { name: `约束 ${index + 1} 右侧`, exact: true }).fill(right!)
+  }
+  const depth = (await historyState(page)).undo
+  await dialog.getByRole('button', { name: '求解', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: '保留求解结果', exact: true })).toBeEnabled()
+  expect((await snapshot(page)).sheets[0]!.cells['0:0']?.value).toBe(1); expect((await historyState(page)).undo).toBe(depth)
+  await dialog.getByRole('button', { name: '保留求解结果', exact: true }).click(); await expect(dialog).toBeHidden()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['0:3']?.value).toBe(18)
+  expect((await historyState(page)).undo).toBe(depth + 1)
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
+  expect((await snapshot(page)).sheets[0]!.cells['0:0']?.value).toBe(1)
+  await ribbon.getByRole('button', { name: /^重\s*做$/ }).click(); expect((await snapshot(page)).sheets[0]!.cells['0:4']?.value).toBe(17)
+})
+
 // Goal-seek draft: run only in the unified validation phase with fresh WASM.
 test('goal seek uses the Ant range picker and accepts one reversible edit while cancel preserves author cells', async ({ page }) => {
   await seed(page)

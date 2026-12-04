@@ -14,6 +14,14 @@ export interface DocumentParagraphFragmentOptions {
 
 const EPSILON = 1e-6
 
+/** A feasible keep requests its full height; an oversized keep starts on a
+ * full frame and then relaxes. Leading host padding must not cause a loop. */
+export function documentKeepContentRequirement(height: number, fullHeight: number, remaining: number, atFullStart: boolean): number | undefined {
+  if (!Number.isFinite(height) || height <= 0) return undefined
+  if (height <= fullHeight + EPSILON) return !atFullStart || height <= remaining + EPSILON ? height : undefined
+  return atFullStart ? undefined : Math.max(1, fullHeight)
+}
+
 /** Greedy whole-line fragments with two-line first/last pieces when feasible.
  * Impossible one-line frames and oversized lines still make finite progress. */
 export function planDocumentParagraphFragment(heights: readonly number[], start: number, room: number, fullRoom: number,

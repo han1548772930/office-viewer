@@ -1,5 +1,7 @@
 import { registerSheetGoalSeekCommands, sheetGoalSeekCommandInput, SHEET_GOAL_SEEK_COMMAND } from './sheet-goal-seek-commands.ts'
 import { OPEN_SHEET_GOAL_SEEK_OPERATION } from './sheet-goal-seek-editors.ts'
+import { registerSheetSolverCommands, sheetSolverCommandInput, SHEET_SOLVER_COMMAND, SHEET_SOLVER_SETTINGS_COMMAND, SHEET_SOLVER_RESET_COMMAND } from './sheet-solver-commands.ts'
+import { OPEN_SHEET_SOLVER_OPERATION } from './sheet-solver-editors.ts'
 import { createPinia } from 'pinia'
 import { ChartThemeRegistry } from '../features/charts/chart-theme-registry'
 import { WorkbenchThemeService } from '../platform/workbench-theme-service'
@@ -109,6 +111,7 @@ import { EventHub, type ApiEventMap, type ApiRange, type ApiSheetSelection, type
 import { registerSheetRangeEditorCommands } from './sheet-range-editor-commands.ts'
 import { registerSheetTextToColumnsCommands, sheetTextToColumnsCommandInput, SHEET_TEXT_TO_COLUMNS_COMMAND, SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND } from './sheet-text-to-columns-commands.ts'
 import { OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION } from './sheet-text-to-columns-editors.ts'
+import { registerSheetTextImportCommands, sheetTextImportCommandInput, sheetTextImportParamsSignature, SHEET_TEXT_IMPORT_COMMANDS } from './sheet-text-import-commands.ts'
 import { registerSheetRemoveDuplicatesCommands, sheetRemoveDuplicatesCommandInput, SHEET_REMOVE_DUPLICATES_COMMAND } from './sheet-remove-duplicates-commands.ts'
 import { OPEN_SHEET_REMOVE_DUPLICATES_OPERATION } from './sheet-remove-duplicates-editors.ts'
 import { registerSheetCellInputCommands } from './sheet-cell-input-commands.ts'
@@ -3194,8 +3197,10 @@ export class OfficeStudio {
     })
     registerSheetRangeEditorCommands(this)
     this.stopModelSync.push(registerSheetTextToColumnsCommands(this, this.computeClient).dispose)
+    this.stopModelSync.push(registerSheetTextImportCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetRemoveDuplicatesCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetGoalSeekCommands(this, this.computeClient).dispose)
+    this.stopModelSync.push(registerSheetSolverCommands(this, this.computeClient).dispose)
     registerSheetFilterPanelCommands(this)
     this.stopModelSync.push(registerSheetFunctionCommands(this).dispose)
     this.stopModelSync.push(registerSheetCellInputCommands(this).dispose)
@@ -4482,15 +4487,19 @@ export class OfficeStudio {
       'sheet.command.add-worksheet-protection', 'sheet.command.delete-worksheet-protection'].includes(commandId)
     const convertOptions = commandId === SHEET_TABLE_CONVERT_COMMAND ? sheetTableConvertOptions(params) : undefined
     const styleCatalogCommand = Object.values(SHEET_STYLE_CATALOG_COMMANDS).some(id => id === commandId)
+    const textImportCommand = Object.values(SHEET_TEXT_IMPORT_COMMANDS).some(id => id === commandId)
+    const textImportInput = textImportCommand ? sheetTextImportCommandInput(params) : undefined
     const textToColumnsCommand = commandId === SHEET_TEXT_TO_COLUMNS_COMMAND || commandId === SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND || commandId === OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION
     if (textToColumnsCommand) sheetTextToColumnsCommandInput(params)
     const goalSeekCommand = commandId === SHEET_GOAL_SEEK_COMMAND || commandId === OPEN_SHEET_GOAL_SEEK_OPERATION
+    const solverCommand = commandId === SHEET_SOLVER_COMMAND || commandId === SHEET_SOLVER_SETTINGS_COMMAND || commandId === SHEET_SOLVER_RESET_COMMAND || commandId === OPEN_SHEET_SOLVER_OPERATION
+    if (commandId === SHEET_SOLVER_COMMAND || commandId === SHEET_SOLVER_SETTINGS_COMMAND) sheetSolverCommandInput(params)
     if (commandId === SHEET_GOAL_SEEK_COMMAND) sheetGoalSeekCommandInput(params)
     const removeDuplicatesCommand = commandId === SHEET_REMOVE_DUPLICATES_COMMAND || commandId === OPEN_SHEET_REMOVE_DUPLICATES_OPERATION
     if (removeDuplicatesCommand) sheetRemoveDuplicatesCommandInput(params)
     if (styleCatalogCommand) sheetStyleCatalogCommandInput(commandId, params)
     if (Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)) sheetCustomMetadataCommandInput(commandId, params)
-    const tableCommand = goalSeekCommand || styleCatalogCommand || textToColumnsCommand || removeDuplicatesCommand || Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)
+    const tableCommand = textImportCommand || solverCommand || goalSeekCommand || styleCatalogCommand || textToColumnsCommand || removeDuplicatesCommand || Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_FILTER_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_COLUMN_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_ROW_COMMANDS).some(id => id === commandId) || commandId === SHEET_TABLE_CONFIG_COMMAND || commandId === DELETE_SHEET_TABLE_COMMAND
@@ -4507,7 +4516,8 @@ export class OfficeStudio {
     const tableSort = commandId === SHEET_TABLE_FILTER_COMMANDS.sort
     const sortParts = tableSort ? sheetTableSortCommandParts(params) : undefined
     const commandData = () => tableSort ? sheetTableSortCommandParts(params).dto : params
-    const frozenParams = tableCommand || inputCommand ? workbookCommandParamsSignature(commandData()) : undefined
+    const paramsSignature = () => textImportCommand ? sheetTextImportParamsSignature(params) : workbookCommandParamsSignature(commandData())
+    const frozenParams = tableCommand || inputCommand ? paramsSignature() : undefined
     const unitId = commandUnitId(params) ?? this._activeWorkbookId
     const source = this.getWorkbookModel(unitId), revision = this.getWorkbookRevision(unitId), userId = this.currentUserId
     const outputPermissionGeneration = printCommand && source ? this.getWorkbookOutputPermissionGeneration(unitId) : undefined
@@ -4525,11 +4535,12 @@ export class OfficeStudio {
     const generation = source ? this.editor.history.captureSavepoint(unitId).generation : undefined
     const history = this.editor.history.units[unitId]
     const assertCurrent = (): void => {
+      if (textImportCommand && sheetTextImportCommandInput(params).text !== textImportInput?.text) throw new Error('文本导入来源在执行前已更改。')
       if (watermarkCommand) sheetWatermarkCommandInput(params, commandId === SHEET_WATERMARK_COMMANDS.set)
       if (printCommand) sheetPrintCommandInput(params)
       guard?.()
       if ((commandUnitId(params) ?? this._activeWorkbookId) !== unitId || this.currentUserId !== userId
-        || (tableCommand || inputCommand) && workbookCommandParamsSignature(commandData()) !== frozenParams
+        || (tableCommand || inputCommand) && paramsSignature() !== frozenParams
         || sortParts && sheetTableSortCommandParts(params).runtime.some((value, index) => value !== sortParts.runtime[index])
         || printCommand && source && this.getWorkbookOutputPermissionGeneration(unitId) !== outputPermissionGeneration
         || protectionCommand && source && this.getWorkbookProtectionPermissionGeneration(unitId) !== protectionPermissionGeneration

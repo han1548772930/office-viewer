@@ -1,7 +1,17 @@
 import type { DocumentNoteDecorationKind } from '../notes/document-note-decorations'
 import { documentNoteFlowHasContentOnPage } from './document-note-layout-common'
 import type { DocumentLayout, LayoutNoteDecoration } from './document-layout-types'
-import { DocumentFlowPreviewUnavailable, type DocumentFlowTransitionRequest, type DocumentParagraphDestinationFrame, type DocumentSectionFlow } from './document-section-flow'
+import type { DocumentAuxiliaryFlowSegment, DocumentFlowTransitionRequest, DocumentParagraphDestinationFrame, DocumentSectionFlow } from './document-section-flow'
+import { documentLayoutAppendCheckpoint } from './document-layout-checkpoint'
+
+export interface DocumentNoteStoryPreviewMode {
+  active: boolean
+  activate: (flow: DocumentSectionFlow) => 'separator' | 'continuationSeparator' | undefined
+  boundedPageStart?: (flow: DocumentSectionFlow) => void
+  /** Endnote mode activation creates the same full-width section as real placement. */
+  startsAuxiliarySection?: boolean
+  auxiliary?: (active: () => boolean) => Pick<DocumentAuxiliaryFlowSegment, 'prefixHeight' | 'reservedBottom'>
+}
 
 /** Repeat page decorations only after actual note geometry made progress, never during a decoration's own overflow. */
 export class DocumentNoteStoryPagination {
@@ -23,23 +33,39 @@ export class DocumentNoteStoryPagination {
   /** A bounded story can enter this state machine at an actual continuation boundary. */
   appendContinuationSeparator(flow: DocumentSectionFlow): void { this.append(flow, 'continuationSeparator') }
 
+  /** Paragraph rollback restores managed decoration publication and state;
+   * author note contents and externally allocated frames remain untouched. */
+  checkpoint(output: DocumentLayout): () => void {
+    const restoreOutput = documentLayoutAppendCheckpoint(output), noticePages = [...this.noticePages], separatorKinds = [...this.separatorKinds],
+      renderingDecoration = this.renderingDecoration, pendingContentPage = this.pendingContentPage, assumedContentPage = this.assumedContentPage
+    return () => {
+      restoreOutput(); this.noticePages.clear(); for (const page of noticePages) this.noticePages.add(page)
+      this.separatorKinds.clear(); for (const [page, kind] of separatorKinds) this.separatorKinds.set(page, kind)
+      this.renderingDecoration = renderingDecoration; this.pendingContentPage = pendingContentPage; this.assumedContentPage = assumedContentPage
+    }
+  }
+
   /** Replay only decoration effects into an isolated flow. A candidate cut
    * may imply real note progress that has not yet been published. */
   previewNextFrame(flow: DocumentSectionFlow, request: DocumentFlowTransitionRequest,
-    appendDecoration: (flow: DocumentSectionFlow, key: DocumentNoteDecorationKind) => readonly LayoutNoteDecoration[]): DocumentParagraphDestinationFrame | undefined {
+    appendDecoration: (flow: DocumentSectionFlow, key: DocumentNoteDecorationKind) => readonly LayoutNoteDecoration[],
+    mode?: DocumentNoteStoryPreviewMode): DocumentParagraphDestinationFrame | undefined {
     if (this.renderingDecoration) return undefined
-    const replay = new DocumentNoteStoryPagination(this.notes, appendDecoration)
-    if (request.afterContent) replay.assumedContentPage = flow.page.index
-    try {
-      const branch = flow.createPreviewBranch(request.cursor ?? flow.cursor, {
-        beforePageOverflow: target => replay.beforePageOverflow(target), onPageStart: target => replay.onPageStart(target),
-      })
-      branch.nextColumn()
-      return branch.currentParagraphFrame()
-    } catch (error) {
-      if (error instanceof DocumentFlowPreviewUnavailable) return undefined
-      throw error
-    }
+    return flow.previewParagraphTransitions(request, () => {
+      const replay = new DocumentNoteStoryPagination(this.notes, appendDecoration)
+      let active = mode?.active ?? true
+      const auxiliary = mode?.auxiliary?.(() => active)
+      return { auxiliary, beforePageOverflow: target => { if (active) replay.beforePageOverflow(target) }, onPageStart: target => {
+        if (active) { replay.onPageStart(target); return }
+        const key = mode!.activate(target)
+        if (!key) { mode?.boundedPageStart?.(target); return }
+        active = true
+        if (mode?.startsAuxiliarySection) target.beginAuxiliarySegment(auxiliary ?? {})
+        if (key === 'separator') replay.appendInitialSeparator(target)
+        else replay.appendContinuationSeparator(target)
+      },
+        markContent: page => { replay.assumedContentPage = page } }
+    })
   }
 
   private hasContent(page: number): boolean { return this.assumedContentPage === page || documentNoteFlowHasContentOnPage(this.notes, page) }

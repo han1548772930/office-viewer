@@ -1,4 +1,8 @@
 import { SHEET_GOAL_SEEK_COMMAND, bindSheetGoalSeekRuntime } from './sheet-goal-seek-commands.ts'
+import { SHEET_SOLVER_COMMAND, SHEET_SOLVER_SETTINGS_COMMAND, SHEET_SOLVER_RESET_COMMAND, bindSheetSolverRuntime } from './sheet-solver-commands.ts'
+import { readSheetSolverSettings } from '../features/sheet-workbench/sheet-solver-persistence.ts'
+import type { SolverOptions } from '../compute/solver-protocol.ts'
+import type { SheetSolverRuntime, SheetSolverResult } from '../features/sheet-workbench/sheet-solver-service.ts'
 import type { SheetGoalSeekRuntime, SheetGoalSeekResult } from '../features/sheet-workbench/sheet-goal-seek-service.ts'
 import { slicerCommandContext } from './slicer-command-context.ts'
 import type { Component } from 'vue'
@@ -20,6 +24,9 @@ import { SHEET_REMOVE_DUPLICATES_COMMAND, bindSheetRemoveDuplicatesRuntime } fro
 import type { SheetRemoveDuplicatesOptions, SheetRemoveDuplicatesRuntime, SheetRemoveDuplicatesResult } from '../features/sheet-workbench/sheet-remove-duplicates.ts'
 import { SheetSplitDelimiterType, type SheetTextToColumnsOptions } from '../features/sheet-workbench/sheet-text-to-columns.ts'
 import type { SheetTextToColumnsAsyncOptions } from '../features/sheet-workbench/sheet-text-to-columns-async.ts'
+import { SHEET_TEXT_IMPORT_COMMANDS, bindSheetTextImportRuntime, sheetTextImportCommandInput } from './sheet-text-import-commands.ts'
+import { readSheetTextImportSource, type SheetTextImportPreview, type SheetTextImportResult } from '../features/sheet-workbench/sheet-text-import.ts'
+import { createComputeDeadline } from '../compute/deadline.ts'
 import { sheetDataQuery } from './sheet-data-query'
 import { SHEET_CUSTOM_METADATA_COMMANDS } from './sheet-custom-metadata-commands'
 import { sheetCustomMetadata, sheetAxisCustomMetadata, sheetCellCustomMetadata, sheetRangeCustomMetadata,
@@ -129,6 +136,7 @@ import type { ChartComputedStatistics } from '../features/charts/chart-derived'
 import { assertChartReadPermission, prepareChartReadPermissionGuard, chartStatisticsSignature, type ChartStatisticsRequestContext } from '../features/charts/services/chart-statistics-service'
 import { ComputeError } from '../compute/errors'
 import { SHEET_DATA_VALIDATION_ASYNC_COMMANDS } from '../features/sheet-validation/validation-rule-command.ts'
+import { inspectSheetValidationSelection, type SheetValidationSelection } from '../features/sheet-validation/validation-selection.ts'
 import type { SheetDataValidationAsyncOptions } from '../features/sheet-validation/validation-checkbox-rule-cells-async.ts'
 import { CONTENT_HISTORY_COMMANDS, ContentHistoryCanceledError, type ContentHistoryDirection } from './content-history-commands.ts'
 import {
@@ -1117,6 +1125,31 @@ export class FWorksheet {
     const bounds = this.ownedRange(range)
     this.api.assertCanViewRange(this.unitId, this.id, bounds)
     return this.getDataValidations().find(rule => rule.ranges.some(item => rangesIntersect(item, bounds))) ?? null
+  }
+  getDataValidationSelection(range: FRange | FRangeCoordinates | string): SheetValidationSelection {
+    const bounds = this.ownedRange(range)
+    this.api.assertCanViewRange(this.unitId, this.id, bounds)
+    const rules = this.sheet().dataValidations ?? []
+    for (const rule of rules) if (rule.ranges.some(area => rangesIntersect(area, bounds))) {
+      for (const area of rule.ranges) this.api.assertCanViewRange(this.unitId, this.id, area)
+    }
+    return inspectSheetValidationSelection(rules, [bounds])
+  }
+  /** Update all equivalent rules atomically; checkbox scalar migration shares the same transaction. */
+  async updateMatchingDataValidations(ruleId: string, input: DataValidationRuleInput,
+    options: SheetDataValidationAsyncOptions = {}): Promise<this> {
+    this.api.assertCanViewWorksheet(this.unitId, this.id)
+    const expectedRevision = this.api.getWorkbookRevision(this.unitId), expectedUserId = this.api.currentUserId,
+      expectedHistoryGeneration = this.api.editor.history.captureSavepoint(this.unitId).generation
+    const expectedRulesSignature = JSON.stringify(this.sheet().dataValidations ?? [])
+    const previous = this.sheet().dataValidations?.find(rule => rule.id === ruleId)
+    if (!previous) throw new RangeError('相同设置的来源规则不存在。')
+    for (const area of previous.ranges) this.api.assertCanViewRange(this.unitId, this.id, area)
+    const rule = createSheetDataValidationRule({ ...cloneModel(previous), ...input, id: ruleId }, previous.ranges, previous)
+    await this.api.executeCommand(SHEET_DATA_VALIDATION_ASYNC_COMMANDS.replace,
+      { ...options, unitId: this.unitId, sheetId: this.id, rule, applyToMatchingRuleId: ruleId,
+        expectedRevision, expectedUserId, expectedHistoryGeneration, expectedRulesSignature })
+    return this
   }
   setDataValidation(range: FRange | FRangeCoordinates | string, input: DataValidationRuleInput | null): this {
     const bounds = this.ownedRange(range)
@@ -2656,6 +2689,7 @@ export class FRange {
     return this.api.executeCommand('sheet.command.paste-async', { ...options, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) })
   }
   getDataValidation(): DataValidationRule | null { return new FWorksheet(this.api, this.unitId, this.sheetId).getDataValidation(this.range) }
+  getDataValidationSelection(): SheetValidationSelection { return new FWorksheet(this.api, this.unitId, this.sheetId).getDataValidationSelection(this.range) }
   setDataValidation(rule: DataValidationRuleInput | null): this {
     new FWorksheet(this.api, this.unitId, this.sheetId).setDataValidation(this.range, rule)
     return this
@@ -2743,6 +2777,32 @@ export class FRange {
       treatMultipleDelimitersAsOne, delimiter, customDelimiter })
     return this
   }
+  /** Read the worksheet's persisted native Solver model. */
+  getSolverSettings(): SolverOptions | undefined {
+    const query = sheetDataQuery(this.api, this.unitId, this.sheetId)
+    query.access.assertCurrent?.()
+    const workbook = this.api.getWorkbookModel(this.unitId)!, settings = readSheetSolverSettings(workbook, this.sheetId)
+    query.access.assertCurrent?.(); return settings
+  }
+  /** Remove only this worksheet's managed native Solver parameters. */
+  resetSolverSettings(): this {
+    this.api.executeCommandSync(SHEET_SOLVER_RESET_COMMAND, { unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) })
+    return this
+  }
+  /** Persist worksheet Solver parameters without changing any variable value. */
+  setSolverSettings(settings: Omit<SolverOptions, 'objective'>): this {
+    if (this.range.startRow !== this.range.endRow || this.range.startColumn !== this.range.endColumn) throw new RangeError('规划求解的目标范围必须只有一个单元格。')
+    this.api.executeCommandSync(SHEET_SOLVER_SETTINGS_COMMAND, { ...settings, unitId: this.unitId,
+      objective: { sheetId: this.sheetId, row: this.range.startRow, column: this.range.startColumn } })
+    return this
+  }
+  /** Optimize this formula cell using a bounded affine model and constraints. */
+  async solve(settings: Omit<SolverOptions, 'objective'>, runtime: SheetSolverRuntime = {}): Promise<SheetSolverResult | false> {
+    if (this.range.startRow !== this.range.endRow || this.range.startColumn !== this.range.endColumn) throw new RangeError('规划求解的目标范围必须只有一个单元格。')
+    const input = bindSheetSolverRuntime({ ...settings, unitId: this.unitId,
+      objective: { sheetId: this.sheetId, row: this.range.startRow, column: this.range.startColumn } }, runtime)
+    return this.api.executeCommand<typeof input, SheetSolverResult | false>(SHEET_SOLVER_COMMAND, input)
+  }
   /** Solve this single formula cell by changing one numeric or empty cell. */
   async goalSeek(targetValue: number, changingCell: string, options: SheetGoalSeekRuntime & { tolerance?: number; maxIterations?: number } = {}): Promise<SheetGoalSeekResult | false> {
     if (this.range.startRow !== this.range.endRow || this.range.startColumn !== this.range.endColumn) throw new RangeError('单变量求解的公式范围必须只有一个单元格。')
@@ -2762,6 +2822,39 @@ export class FRange {
     const input = bindSheetRemoveDuplicatesRuntime({ ...settings, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) },
       { signal, timeoutMs, onProgress })
     return this.api.executeCommand<typeof input, SheetRemoveDuplicatesResult | false>(SHEET_REMOVE_DUPLICATES_COMMAND, input)
+  }
+  /** Preview external records at this origin without creating content history. */
+  async previewTextImport(text: string, options: SheetTextToColumnsOptions & SheetTextToColumnsAsyncOptions = {}): Promise<SheetTextImportPreview | false> {
+    const { signal, timeoutMs, onProgress, ...settings } = options
+    const input = bindSheetTextImportRuntime({ ...settings, text, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) }, { signal, timeoutMs, onProgress })
+    return this.api.executeCommand<typeof input, SheetTextImportPreview | false>(SHEET_TEXT_IMPORT_COMMANDS.preview, input)
+  }
+  async importText(text: string, options: SheetTextToColumnsOptions & SheetTextToColumnsAsyncOptions & { allowOverwrite?: boolean } = {}): Promise<SheetTextImportResult | false> {
+    const { signal, timeoutMs, onProgress, ...settings } = options
+    const input = bindSheetTextImportRuntime({ ...settings, text, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) }, { signal, timeoutMs, onProgress })
+    return this.api.executeCommand<typeof input, SheetTextImportResult | false>(SHEET_TEXT_IMPORT_COMMANDS.apply, input)
+  }
+  async importTextFile(source: Blob | string, options: SheetTextToColumnsOptions & SheetTextToColumnsAsyncOptions & { encoding?: string; allowOverwrite?: boolean } = {}): Promise<SheetTextImportResult | false> {
+    const query = sheetDataQuery(this.api, this.unitId, this.sheetId), revision = this.api.getWorkbookRevision(this.unitId)
+    const { signal, timeoutMs, onProgress, encoding, ...settings } = options
+    const prepared = sheetTextImportCommandInput({ ...settings, expectedRevision: revision, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) })
+    const current = () => {
+      query.access.assertCurrent?.()
+      if (query.sheet.chartSheet) throw new Error('图表工作表不能导入单元格数据。')
+      this.api.assertCanEditWorksheet(this.unitId, this.sheetId)
+      this.api.assertCanViewRange(this.unitId, this.sheetId, prepared.range)
+      this.api.assertCanEditRange(this.unitId, this.sheetId, prepared.range)
+      query.access.assertCurrent?.()
+    }
+    current()
+    const deadline = createComputeDeadline(timeoutMs)
+    const text = await readSheetTextImportSource(source, { signal, timeoutMs: deadline.remainingMs(), encoding, assertCurrent: current })
+    current()
+    const input = bindWorkbookCommandGuard(bindSheetTextImportRuntime({ ...prepared, text }, { signal, timeoutMs: deadline.remainingMs(), onProgress }), current)
+    return this.api.executeCommand<typeof input, SheetTextImportResult | false>(SHEET_TEXT_IMPORT_COMMANDS.apply, input)
+  }
+  openTextImportDialog(options: SheetTextToColumnsOptions & { text?: string } = {}): boolean {
+    return this.api.executeCommandSync(SHEET_TEXT_IMPORT_COMMANDS.open, { ...options, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) })
   }
   /** Local async extension for qualified text, explicit overwrite and large data. */
   async splitTextToColumnsAsync(options: SheetTextToColumnsOptions & SheetTextToColumnsAsyncOptions & { allowOverwrite?: boolean } = {}): Promise<this> {

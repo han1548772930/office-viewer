@@ -1,10 +1,10 @@
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { isDocumentStructuredBlock, isDocumentTextBlock } from '../model/document-structural-blocks'
 import type { ParagraphListMarker } from '../model/document-lists'
-import type { DocumentParagraphFlowStart, DocumentSectionFlow } from './document-section-flow'
+import type { DocumentParagraphDestinationFrame, DocumentParagraphFlowStart, DocumentParagraphTailRequirement, DocumentSectionFlow } from './document-section-flow'
 import type { DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutLine, LayoutMeasurer } from './document-layout-types'
 import type { RawLine } from './document-text-layout'
-import { measureDocumentImageTextRowSteps, measureDocumentParagraphLines, measureDocumentParagraphSteps, paragraphGeometry } from './document-paragraph-layout'
+import { measureDocumentImageTextRowSteps, measureDocumentParagraphSteps } from './document-paragraph-layout'
 import { documentDecoratedBlockInsets } from './document-structural-layout'
 import { measureDocumentBlockCollections } from './document-block-measurement'
 import { measureDocumentTable, measureDocumentTableSteps } from './document-table-measurement'
@@ -12,7 +12,7 @@ import { documentTableOpeningHeight } from './document-table-opening'
 import { documentParagraphBorderPlan } from './document-paragraph-border'
 import { measureDocumentParagraphFlowSteps } from './document-paragraph-flow-measurement'
 import { documentParagraphFloatingObstacles, documentParagraphFloatingPlacement } from './document-paragraph-floating'
-import type { DocumentImageObstacle } from './document-image-layout'
+import { documentImageWrapBands, type DocumentImageObstacle } from './document-image-layout'
 import { completeDocumentLayout } from './document-layout-types'
 
 /** Cooperative progress interval, never a limit on keepNext semantics. */
@@ -35,11 +35,13 @@ function linesFloor(lines: readonly (RawLine | LayoutLine)[], flow: DocumentSect
  * Explicit break tokens and pageBreakBefore stop adjacency. A table contributes
  * its first visible fragment, through the existing table measurement path. */
 function* measureKeepChainSteps(blocks: readonly DocumentBlock[], index: number, width: number, flow: DocumentSectionFlow,
-  context: PaginationContext, origin = { x: flow.column.x, y: flow.cursor }):
+  context: PaginationContext, origin = { x: flow.column.x, y: flow.cursor },
+  destination?: DocumentParagraphDestinationFrame, firstWhole = true, openingOnly = false, singleMember = false):
   Generator<DocumentPaginationProgress, { height: number; unobstructedHeight: number; count: number; lines: Array<RawLine | LayoutLine>; referenceFloor: number }> {
   let height = 0, unobstructedHeight = 0, count = 0, firstBefore = 0, referenceFloor = 0
   const lines: Array<RawLine | LayoutLine> = []
-  const obstacles: DocumentImageObstacle[] = [], column = { ...flow.column, x: origin.x, width }
+  const frame = destination ?? flow.currentParagraphFrame(), maximum = frame.fullContentHeight
+  const obstacles: DocumentImageObstacle[] = [], column = { ...frame.column, x: origin.x, width }
   for (let at = index; at < blocks.length; at++) {
     const block = blocks[at]
     if (!block || !textParagraph(block)) break
@@ -48,24 +50,25 @@ function* measureKeepChainSteps(blocks: readonly DocumentBlock[], index: number,
     const border = documentParagraphBorderPlan(blocks, at, flow.paginationEnabled)
     if (at === index) firstBefore = border.spaceBefore
     const measured = yield* measureDocumentParagraphSteps(block, context.markers.get(block.id), width, context.measurer, context.display, context.code,
-      0, 0, flow.fullPageContentHeight, context.code !== undefined, border.leading)
-    const following = blocks[at + 1], linkedTable = rules.keepNext && following?.type === 'table'
-    const linked = rules.keepNext && textParagraph(following) && !flow.paragraphPagination(following.style).pageBreakBefore
-    const whole = at === index || rules.keepLines || linked || linkedTable
+      0, 0, maximum, context.code !== undefined, border.leading)
+    const following = blocks[at + 1], linkedTable = !openingOnly && !singleMember && rules.keepNext && following?.type === 'table'
+    const linked = !openingOnly && !singleMember && rules.keepNext && textParagraph(following) && !flow.paragraphPagination(following.style).pageBreakBefore
+    const whole = !openingOnly && (at === index && firstWhole || rules.keepLines || linked || linkedTable)
     const opening = rules.widowControl ? 2 : 1
     const plainHeight = border.spaceBefore + (whole ? measured.height + border.trailing + border.spaceAfter
       : measured.heights.slice(0, opening).reduce((sum, value) => sum + value, 0) + (measured.lines.length <= opening ? border.tailRoom : 0))
     unobstructedHeight += plainHeight
-    const placement = documentParagraphFloatingPlacement(block, flow.page, column, flow.location,
-      origin.y + height + border.spaceBefore, flow.fullPageContentHeight, context.display)
+    const placement = documentParagraphFloatingPlacement(block, frame.page, column, frame.location,
+      origin.y + height + border.spaceBefore, maximum, context.display)
     obstacles.push(...documentParagraphFloatingObstacles(placement))
-    if ((flow.hasWrapObstacles || obstacles.length) && !measured.lines[0]?.embedded) {
+    if ((frame.obstacles.length || obstacles.length) && !measured.lines[0]?.embedded) {
       const actual = yield* measureDocumentParagraphFlowSteps({ block, list: context.markers.get(block.id), flow,
         measurer: context.measurer, display: context.display, code: context.code, geometry: measured.geometry,
         openingHeight: border.spaceBefore + border.leading, spaceBefore: border.spaceBefore, startY: origin.y + height,
         available: width, maximumRows: whole ? undefined : opening,
-        maximumHeight: Math.max(0, flow.fullPageContentHeight - height + firstBefore),
-        wrapBands: (y, rowHeight, start, end) => flow.imageWrapBandsAt(y, rowHeight, start, end, obstacles, column),
+        maximumHeight: Math.max(0, maximum - height + firstBefore), maximumObjectHeight: maximum,
+        wrapBands: (y, rowHeight, start, end) => documentImageWrapBands({ ...column,
+          x: column.x + start, width: Math.max(1, column.width - start - end) }, y, rowHeight, [...frame.obstacles, ...obstacles]),
         measureRow: measureDocumentImageTextRowSteps })
       height += actual.height + (whole ? border.trailing + border.spaceAfter : actual.complete ? border.tailRoom : 0)
       referenceFloor = Math.max(referenceFloor, actual.referenceFloor)
@@ -77,21 +80,21 @@ function* measureKeepChainSteps(blocks: readonly DocumentBlock[], index: number,
     if (count % DOCUMENT_KEEP_NEXT_YIELD_INTERVAL === 0) yield { completed: at + 1, total: blocks.length }
     // No later member can make an already oversized group fit. Ignore the
     // first before-space here because a physical move can suppress it.
-    if (height - firstBefore > flow.fullPageContentHeight + EPSILON) break
+    if (height - firstBefore > maximum + EPSILON) break
     if (linkedTable) {
       const table = yield* measureDocumentTableSteps(following, width, context.markers, context.measurer, 0,
-        flow.fullPageContentHeight, context.display, context.code)
-      const opening = documentTableOpeningHeight(following, table, flow.fullPageContentHeight)
+        maximum, context.display, context.code)
+      const opening = documentTableOpeningHeight(following, table, maximum)
       height += opening; unobstructedHeight += opening; count++
       // Offset/paragraph padding precede relative table geometry; only the
       // visible first fragment contributes reference floors.
-      const contentOpening = documentTableOpeningHeight(following, table, flow.fullPageContentHeight, false)
+      const contentOpening = documentTableOpeningHeight(following, table, maximum, false)
       for (const line of table.lines) if (line.y < contentOpening) lines.push(line)
       break
     }
     if (!linked) break
   }
-  return { height, unobstructedHeight, count, lines, referenceFloor }
+  return { height, unobstructedHeight, count, lines, referenceFloor: Math.max(referenceFloor, linesFloor(lines, flow)) }
 }
 
 function reserveTogether(height: () => number, lines: readonly (RawLine | LayoutLine)[], flow: DocumentSectionFlow, referenceFloor = 0): void {
@@ -173,43 +176,37 @@ export function* prepareDocumentBlockPagination(blocks: readonly DocumentBlock[]
   }
 }
 
-/** Reserve the successor opening on the current paragraph's last fragment,
- * so even an oversized predecessor can retain a feasible keepNext boundary. */
-export function documentParagraphSuccessorHeight(blocks: readonly DocumentBlock[], index: number, flow: DocumentSectionFlow,
-  context: PaginationContext, afterY = flow.cursor): number {
-  const block = blocks[index]!, next = blocks[index + 1]
-  if (!flow.paginationEnabled || !flow.paragraphPagination(block.style).keepNext || !next) return 0
-  if (next.type === 'table') {
-    const measurement = measureDocumentTable(next, flow.column.width, context.markers, context.measurer, 0,
-      flow.fullPageContentHeight, context.display, context.code)
-    return documentParagraphBorderPlan(blocks, index, flow.paginationEnabled).spaceAfter
-      + documentTableOpeningHeight(next, measurement, flow.fullPageContentHeight)
-  }
-  if (!textParagraph(next)) return 0
-  const rules = flow.paragraphPagination(next.style)
-  if (rules.pageBreakBefore) return 0
-  const border = documentParagraphBorderPlan(blocks, index + 1, flow.paginationEnabled)
+/** Reserve the complete feasible successor chain on the predecessor's last
+ * fragment. Oversized chains relax to the immediate successor's own feasible
+ * keep/opening, and never pull an unrelated later reference backward. */
+export function documentParagraphSuccessorRequirement(blocks: readonly DocumentBlock[], index: number, flow: DocumentSectionFlow,
+  context: PaginationContext, afterY = flow.cursor, destination?: DocumentParagraphDestinationFrame): DocumentParagraphTailRequirement {
+  const block = blocks[index]!, next = blocks[index + 1], empty = { height: 0, referenceFloor: 0 }
+  if (!flow.paginationEnabled || !flow.paragraphPagination(block.style).keepNext || !next) return empty
+  const frame = destination ?? flow.currentParagraphFrame(), maximum = frame.fullContentHeight
   const previousAfter = documentParagraphBorderPlan(blocks, index, flow.paginationEnabled).spaceAfter
-  const startY = afterY + previousAfter
-  const placement = documentParagraphFloatingPlacement(next, flow.page, flow.column, flow.location,
-    startY + border.spaceBefore, flow.fullPageContentHeight, context.display)
-  const obstacles = documentParagraphFloatingObstacles(placement)
-  const measured = measureDocumentParagraphLines(next, context.markers.get(next.id), flow.column.width, context.measurer, context.display, context.code,
-    0, 0, flow.fullPageContentHeight, context.code !== undefined, border.leading)
-  const opening = rules.widowControl ? 2 : 1
-  if ((flow.hasWrapObstacles || obstacles.length) && !measured.lines[0]?.embedded) {
-    const actual = completeDocumentLayout(measureDocumentParagraphFlowSteps({ block: next, list: context.markers.get(next.id), flow,
-      measurer: context.measurer, display: context.display, code: context.code, geometry: paragraphGeometry(next, context.markers.get(next.id), flow.column.width, context.measurer),
-      openingHeight: border.spaceBefore + border.leading, spaceBefore: border.spaceBefore, startY,
-      maximumRows: rules.keepLines ? undefined : opening,
-      wrapBands: (y, height, start, end) => flow.imageWrapBandsAt(y, height, start, end, obstacles), measureRow: measureDocumentImageTextRowSteps }))
-    if (rules.keepLines && actual.complete && actual.height + border.trailing + border.spaceAfter <= flow.fullPageContentHeight + EPSILON)
-      return previousAfter + actual.height + border.trailing + border.spaceAfter
-    const rows = actual.rows.slice(0, opening), complete = actual.complete && rows.length === actual.rows.length
-    return previousAfter + rows.reduce((height, row) => height + row.height, 0) + (complete ? border.tailRoom : 0)
+  if (next.type === 'table') {
+    const measured = measureDocumentTable(next, frame.column.width, context.markers, context.measurer, 0,
+      maximum, context.display, context.code)
+    const opening = documentTableOpeningHeight(next, measured, maximum, false)
+    return { height: previousAfter + documentTableOpeningHeight(next, measured, maximum),
+      referenceFloor: linesFloor(measured.lines.filter(line => line.y < opening), flow) }
   }
-  const height = rules.keepLines && measured.height + border.spaceBefore + border.trailing + border.spaceAfter <= flow.fullPageContentHeight + EPSILON
-    ? measured.height + border.trailing + border.spaceAfter : measured.heights.slice(0, opening).reduce((sum, value) => sum + value, 0)
-      + (measured.lines.length <= opening ? border.tailRoom : 0)
-  return previousAfter + border.spaceBefore + height
+  if (!textParagraph(next) || flow.paragraphPagination(next.style).pageBreakBefore) return empty
+  const origin = { x: frame.column.x, y: afterY + previousAfter }
+  const measure = (openingOnly = false, singleMember = false) => completeDocumentLayout(
+    measureKeepChainSteps(blocks, index + 1, frame.column.width, flow, context, origin, frame, false, openingOnly, singleMember))
+  let chain = measure()
+  if (chain.height + previousAfter > maximum + EPSILON) {
+    chain = measure(false, true)
+    if (chain.height + previousAfter > maximum + EPSILON) chain = measure(true, true)
+  }
+  return { height: previousAfter + chain.height, referenceFloor: chain.referenceFloor }
+}
+
+/** Numeric convenience for consumers interested only in geometry. Production
+ * paragraph placement uses the structured height and reference-floor result. */
+export function documentParagraphSuccessorHeight(blocks: readonly DocumentBlock[], index: number, flow: DocumentSectionFlow,
+  context: PaginationContext, afterY = flow.cursor, destination?: DocumentParagraphDestinationFrame): number {
+  return documentParagraphSuccessorRequirement(blocks, index, flow, context, afterY, destination).height
 }

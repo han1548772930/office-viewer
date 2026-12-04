@@ -1,4 +1,5 @@
 import { readGoalSeekOutput, readGoalSeekState } from './goal-seek-protocol.ts'
+import { readSolverOutput, readSolverState } from './solver-protocol.ts'
 import { isRecord } from './protocol.ts'
 import type { ComputeContext, ComputeMetrics, ComputeOutput, ComputeProgress, ComputeResult, ComputeTask, NumericStatistics } from './protocol.ts'
 import { taskViews } from './tasks.ts'
@@ -46,6 +47,7 @@ function isMetrics(value: unknown, expected: Pick<ComputeMetrics, 'inputBytes' |
     && value.estimatedPeakBytes === expected.estimatedPeakBytes
 }
 export function progressUnits(task: ComputeTask): Pick<ComputeProgress, 'total' | 'unit'> {
+  if (task.kind === 'solver') return { total: 1_000_000, unit: 'jobs' }
   if (task.kind === 'goalSeek') return { total: task.options.maxIterations, unit: 'jobs' }
   if (task.kind === 'removeDuplicates') return { total: task.params.rowCount, unit: 'rows' }
   if (task.kind === 'textToColumns') return { total: task.params.textUnits + task.params.sourceRows, unit: 'values' }
@@ -84,12 +86,18 @@ export function readProgress(data: Record<string, unknown>, context: ComputeCont
       formulaCycleIndex: Number(value.formulaCycleIndex), stage: Number(value.stage) }
   }
   let goalSeek: ComputeProgress['goalSeek']
+  let solver: ComputeProgress['solver']
+  if (data.solver !== undefined) {
+    const state = readSolverState(data.solver)
+    if (!state || !isRecord(data.solver) || typeof data.solver.paused !== 'boolean' || data.processed !== state.iteration) return null
+    solver = { ...state, paused: data.solver.paused }
+  }
   if (data.goalSeek !== undefined) {
     const state = readGoalSeekState(data.goalSeek, expected.total)
     if (!state || !isRecord(data.goalSeek) || typeof data.goalSeek.paused !== 'boolean' || data.processed !== state.iteration) return null
     goalSeek = { ...state, paused: data.goalSeek.paused }
   }
-  return { type: 'progress', ...context, phase: data.phase, ratio: data.ratio, processed: data.processed, ...expected, ...(formula ? { formula } : {}), ...(goalSeek ? { goalSeek } : {}) }
+  return { type: 'progress', ...context, phase: data.phase, ratio: data.ratio, processed: data.processed, ...expected, ...(formula ? { formula } : {}), ...(goalSeek ? { goalSeek } : {}), ...(solver ? { solver } : {}) }
 }
 function isFormulaFunctionMetrics(value: unknown): value is FormulaCustomTransportMetrics {
   return isRecord(value) && ['calls', 'inputBytes', 'outputBytes', 'inputTransfers', 'outputTransfers', 'stateCells'].every(key => isUnsignedCount(value[key]))
@@ -103,6 +111,14 @@ export function readResult(data: Record<string, unknown>, context: ComputeContex
     || !isRecord(data.output) || data.output.kind !== task.kind) return null
   const boundary = data.metrics.boundary
   const transport = data.metrics.transport
+  if (task.kind === 'solver') {
+    const output = readSolverOutput(data.output, task)
+    if (!output || boundary.rustBufferClones !== 0 || boundary.jsonConversions !== 0
+      || transport.inputBytes !== memory.inputBytes || transport.inputTransfers !== taskViews(task).length
+      || transport.outputBytes !== output.values.byteLength || transport.outputTransfers !== 1 || transport.structuredResultMessages !== 1
+      || data.metrics.formulaFunctions !== undefined && !isFormulaFunctionMetrics(data.metrics.formulaFunctions)) return null
+    return { type: 'result', ...context, context: control, engineVersion: data.engineVersion, output, metrics: data.metrics }
+  }
   if (task.kind === 'goalSeek') {
     const output = readGoalSeekOutput(data.output, task)
     if (!output || boundary.rustBufferClones !== 0 || boundary.jsonConversions !== 0

@@ -10,8 +10,9 @@ import { planSheetDataValidationCommand, SHEET_DATA_VALIDATION_COMMANDS, SHEET_D
 import { sheetValidationListOptions, type SheetValidationListOption } from '../../features/sheet-validation/validation-list-input.ts'
 import type { SheetCheckboxRuleCellProgress } from '../../features/sheet-validation/validation-checkbox-rule-cells-async.ts'
 import { executeSheetWorkbenchCommand, executeSheetWorkbenchCommandAsync } from '../../features/sheet-workbench/sheet-workbench-command.ts'
+import { inspectSheetValidationSelection, matchingSheetValidationRules, type SheetValidationSelection } from '../../features/sheet-validation/validation-selection.ts'
 
-export type SheetDataValidationPanelAction = { action: 'set' | 'replace'; rule: SheetDataValidationRule }
+export type SheetDataValidationPanelAction = { action: 'set' | 'replace'; rule: SheetDataValidationRule; applyToMatchingRuleId?: string }
   | { action: 'remove'; ruleId: string } | { action: 'clear'; ranges: CellRange[] }
   | { action: 'clearTypes'; ranges: CellRange[]; types: SheetDataValidationType[] }
 interface ValidationWorkbenchState {
@@ -33,6 +34,7 @@ export interface SheetDataValidationPanelContext {
   submitAsync(action: SheetDataValidationPanelAction): Promise<SheetDataValidationSubmitResult>; cancel(): void
   canEditRule(rule: SheetDataValidationRule): boolean; canApplyRule(rule: SheetDataValidationRule): boolean
   listOptions(formula: string): readonly SheetValidationListOption[]
+  selection?(): SheetValidationSelection | undefined; canApplyMatching?(ruleId: string): boolean
   showRule(ruleId: string): boolean; showRules(): void; setComposing(value: boolean): void
 }
 interface ValidationPanelOwner extends SheetDataValidationPanelContext {
@@ -164,6 +166,20 @@ export function useSheetDataValidationWorkbench(options: ValidationWorkbenchOpti
       canApplyRule: rule => canApply(owner, rule),
       listOptions: formula => current(owner) ? sheetValidationListOptions({ id: 'validation-panel-preview', type: 'list', ranges: [], formula1: formula },
         owner.source, owner.sheetId, owner.userId, owner.studio.regionalSettings.region.value) : [],
+      selection: () => {
+        const ranges = options.state().ranges
+        if (!current(owner) || !ranges.length || !rangesAllowed(owner, ranges, true)) return undefined
+        // A rule hidden by partial coverage permission cannot be published as a seed.
+        if (owner.allRules.some(rule => !owner.rules.some(visible => visible.id === rule.id)
+          && rule.ranges.some(range => ranges.some(target => target.startRow <= range.endRow && target.endRow >= range.startRow
+            && target.startCol <= range.endCol && target.endCol >= range.startCol)))) return undefined
+        return inspectSheetValidationSelection(owner.rules, ranges)
+      },
+      canApplyMatching: ruleId => {
+        const source = owner.allRules.find(rule => rule.id === ruleId)
+        return !!source && !owner.disabled && !owner.composing && rangesAllowed(owner,
+          matchingSheetValidationRules(owner.allRules, source).flatMap(rule => rule.ranges), true)
+      },
       showRule: ruleId => { if (!current(owner) || owner.composing || !owner.rules.some(rule => rule.id === ruleId && owner.canEditRule(rule))) return false
         owner.initialType = undefined; owner.initialRuleId = ruleId; owner.navigationRevision++; return true },
       showRules: () => { if (context.value === owner && current(owner) && !owner.composing) { owner.initialType = undefined; owner.initialRuleId = undefined; owner.navigationRevision++ } },

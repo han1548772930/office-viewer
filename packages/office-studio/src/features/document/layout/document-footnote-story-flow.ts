@@ -2,8 +2,9 @@ import type { DocumentModel } from '../../../domain/model'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import { documentEffectiveSectionSetup } from '../services/document-settings'
 import type { DocumentNoteLabel } from '../notes/document-note-numbering'
+import type { DocumentNoteDecorationKind } from '../notes/document-note-decorations'
 import { appendDocumentBlocks } from './document-block-layout'
-import { DocumentSectionFlow, type DocumentFlowPageFrame } from './document-section-flow'
+import { DocumentSectionFlow, type DocumentFlowPageFrame, type DocumentSectionFlowOptions } from './document-section-flow'
 import { DocumentNoteStoryPagination } from './document-note-story-pagination'
 import { DocumentNoteFrameProvider } from './document-note-frame-provider'
 import { createDocumentFlowResult, documentNoteBodyDisplay, documentNoteContentFragments, translateDocumentNoteContent,
@@ -19,6 +20,13 @@ export interface FootnoteStoryPublication {
 interface FootnoteStoryStream extends FootnoteStoryPublication {
   content: LayoutAuxiliaryContent[]; rawNotes: DocumentLayout[]
   sourceNote: { id: string }
+}
+
+export function appendFootnoteStoryDecoration(decorations: DocumentNoteDecorationLayout, flow: DocumentSectionFlow,
+  result: DocumentLayout, key: DocumentNoteDecorationKind, sourceNoteId: string) {
+  flow.beginAuxiliarySegment({})
+  try { return decorations.append(flow, result, 'footnote', key, flow.page.sectionId, sourceNoteId) }
+  finally { flow.endAuxiliarySegment() }
 }
 
 /** Oversized separator/notice stories consume the actual shared block flow; no measured tail is discarded. */
@@ -46,14 +54,17 @@ export function layoutDocumentPaginatedFootnotes(model: DocumentModel, bodyFlow:
         sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined }
       let pagination: DocumentNoteStoryPagination | undefined
       const sourceNote = { id: label.reference.note.id }
-      const flow = new DocumentSectionFlow(scoped, { pageFrame: local => provider.read(local), previewPageFrame: local => provider.preview(local), paragraphSpacingHost: 'auxiliary',
-        beforePageOverflow: target => pagination?.beforePageOverflow(target), onPageStart: target => pagination?.onPageStart(target) })
+      const options: DocumentSectionFlowOptions = { pageFrame: local => provider.read(local), previewPageFrame: local => provider.preview(local), paragraphSpacingHost: 'auxiliary',
+        previewPageFrameSequence: () => { const sequence = provider.previewSequence(); return local => sequence(local)?.frame },
+        beforePageOverflow: target => pagination?.beforePageOverflow(target), onPageStart: target => pagination?.onPageStart(target),
+        previewNextFrame: (target, request) => pagination?.previewNextFrame(target, request, (branch, key) =>
+          appendFootnoteStoryDecoration(decorations, branch, createDocumentFlowResult(branch), key, sourceNote.id)),
+      }
+      const flow = new DocumentSectionFlow(scoped, options)
       const decorationResults = createDocumentFlowResult(flow)
-      pagination = new DocumentNoteStoryPagination(rawNotes, (target, key) => {
-        target.beginAuxiliarySegment({})
-        try { return decorations.append(target, decorationResults, 'footnote', key, target.page.sectionId, sourceNote.id) }
-        finally { target.endAuxiliarySegment() }
-      })
+      pagination = new DocumentNoteStoryPagination(rawNotes, (target, key) =>
+        appendFootnoteStoryDecoration(decorations, target, decorationResults, key, sourceNote.id))
+      options.checkpoint = () => pagination?.checkpoint(decorationResults)
       current = { flow, frames: provider.frames, first: label, rawNotes, content: [], decorations: decorationResults, pagination, sourceNote }
       streams.push(current)
       pagination.appendInitialSeparator(flow)

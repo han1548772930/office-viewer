@@ -121,6 +121,10 @@ pub struct RemoveDuplicatesOwnedResult {
 #[wasm_bindgen]
 impl RemoveDuplicatesOwnedResult {
     pub fn copy_indices(&mut self) -> Result<Uint32Array, JsValue> {
+        self.context
+            .budget
+            .check_output(self.indices.len() * 4)
+            .map_err(office_wasm_bridge::error_to_js)?;
         office_wasm_bridge::copy_indices_out(&self.indices, &mut self.transfer)
     }
     pub fn metadata(&mut self) -> Result<JsValue, JsValue> {
@@ -145,6 +149,37 @@ mod browser_tests {
     use super::*;
     use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
     wasm_bindgen_test_configure!(run_in_browser);
+
+    #[wasm_bindgen_test]
+    fn rejected_output_budget_preserves_stable_indices_for_retry() {
+        let context = TaskControl {
+            protocol_version: office_wasm_bridge::CONTROL_VERSION,
+            request_id: "dedup-budget".into(),
+            unit_id: "book".into(),
+            base_revision: 1,
+            kind: TaskKind::RemoveDuplicates,
+            budget: Default::default(),
+        };
+        let control = office_wasm_bridge::to_control(&serde_json::json!({ "context": context,
+            "params": { "rowCount": 3, "columnCount": 1 } }))
+        .expect("task control must serialize");
+        let mut owner = create_remove_duplicates(Uint32Array::from(&[7, 7, 9][..]), control)
+            .expect("duplicate fixture must fit the default budget");
+        while !owner.step(1).expect("deduplication must advance") {}
+        let mut result = owner.finish().expect("stable indices are ready");
+        result.context.budget.max_output_bytes = 7;
+        assert!(
+            result.copy_indices().is_err(),
+            "all eight result bytes must fit before allocation"
+        );
+        assert_eq!(result.transfer.output_copies, 0);
+        result.context.budget.max_output_bytes = 8;
+        let indices = result
+            .copy_indices()
+            .expect("budget failure must preserve the result");
+        assert_eq!(indices.to_vec(), vec![0, 2]);
+        assert_eq!(result.transfer.output_bytes, 8);
+    }
 
     #[wasm_bindgen_test]
     fn retained_rows_survive_owner_release_and_memory_growth() {

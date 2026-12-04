@@ -1,5 +1,13 @@
 # 功能实现与验证证据
 
+2026-12-04 新批：[文本/CSV外部数据导入](SHEET-text-import-2026-12-04.md)、[Docs完整keep链与片段](DOC-02-paragraph-formatting.md#doc-02-note-chain-fragments-2026-12-04)及[子栏父位置/回放](DOC-02-paragraph-formatting.md#doc-02-column-parent-replay-2026-12-04)。生产实现及草稿已落盘，仅静态检查，全部未验收。
+
+2026-12-04 批量续接：[Solver公式结构、约束精度与WASM输出](SHEET-solver-2026-12-04.md#solver-affinity-2026-12-04)、[Docs注释目的帧联合要求](DOC-02-paragraph-formatting.md#doc-02-note-joint-requirement-2026-12-04)。仅静态检查，保持未验收。
+
+同批[数据验证选区、相同设置批量更新及完整事务](SHEET-13-validation-rules.md#sheet-13-onlyoffice-selection-batch-2026-12-04)已接UI/命令/Facade，测试草稿后置。
+
+2026-12-04 续接：[规划求解的 Rust/WASM、公式 Worker、Ant/Facade 与原生名称](SHEET-solver-2026-12-04.md)，以及 [Docs 超页故事纯试排](DOC-02-paragraph-formatting.md#doc-02-note-story-preview-2026-12-04)已接生产代码；仍有具体差项，全部未验收，草稿未运行。
+
 2026-12-04 当前目标与差异见 [ONLYOFFICE 功能对照](../ONLYOFFICE_FEATURE_PARITY.md)；源码/性能见 [参考研究](../ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)。当前先完善实现再统一验证，以下历次结果不覆盖新目标。
 
 [文档入口](../README.md) · [完整功能清单](../UNIVER_FEATURE_PARITY.md)

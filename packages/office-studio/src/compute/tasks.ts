@@ -22,10 +22,11 @@ import { sparklineSamplesTaskViews } from './sparkline-samples-protocol'
 import { textToColumnsMemory, validateTextToColumnsTask } from './text-to-columns-protocol.ts'
 import { removeDuplicatesMemory, validateRemoveDuplicatesTask } from './remove-duplicates-protocol.ts'
 import { goalSeekMemory, validateGoalSeekTask } from './goal-seek-protocol.ts'
+import { solverMemory, validateSolverTask } from './solver-protocol.ts'
 import { isCompleteArrayBufferView, isLiveArrayBufferView } from '../platform/wasm/task-protocol.ts'
 
 export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | Uint16Array | Uint32Array> {
-  if (task.kind === 'goalSeek') return formulaWorkbookViews(task.snapshot)
+  if (task.kind === 'goalSeek' || task.kind === 'solver') return formulaWorkbookViews(task.snapshot)
   if (task.kind === 'removeDuplicates') return [task.keys]
   if (task.kind === 'textToColumns') return [task.text, task.offsets]
   if (task.kind === 'sparklineSamples') return sparklineSamplesTaskViews(task)
@@ -47,6 +48,7 @@ export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | 
 }
 
 export function estimateTaskMemory(task: ComputeTask): { inputBytes: number; estimatedPeakBytes: number } {
+  if (task.kind === 'solver') return solverMemory(task)
   if (task.kind === 'goalSeek') return goalSeekMemory(task)
   if (task.kind === 'removeDuplicates') return removeDuplicatesMemory(task.params)
   if (task.kind === 'textToColumns') return textToColumnsMemory(task.params)
@@ -90,6 +92,12 @@ export function validateTask(task: unknown, memoryBudgetBytes: number = COMPUTE_
   }
 }
 function validateTaskShape(task: unknown, memoryBudgetBytes: number): asserts task is ComputeTask {
+  if (isRecord(task) && task.kind === 'solver') {
+    validateSolverTask(task)
+    if (!Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes < 1 || memoryBudgetBytes > 0xffff_ffff
+      || solverMemory(task).estimatedPeakBytes > memoryBudgetBytes) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '规划求解预计内存超过配置预算。')
+    return
+  }
   if (isRecord(task) && task.kind === 'goalSeek') {
     validateGoalSeekTask(task)
     if (!Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes < 1 || memoryBudgetBytes > 0xffff_ffff
@@ -269,6 +277,8 @@ function validateTaskShape(task: unknown, memoryBudgetBytes: number): asserts ta
 }
 
 export function cloneTask(task: ComputeTask): ComputeTask {
+  if (task.kind === 'solver') return { kind: task.kind, snapshot: cloneFormulaSnapshot(task.snapshot), params: structuredClone(task.params),
+    options: structuredClone(task.options), waitAtLimits: task.waitAtLimits }
   if (task.kind === 'goalSeek') return { kind: task.kind, snapshot: cloneFormulaSnapshot(task.snapshot), params: { ...task.params,
     ...(task.params.customFunctions ? { customFunctions: task.params.customFunctions.map(entry => ({ ...entry })) } : {}) },
     options: { ...task.options, formulaCell: { ...task.options.formulaCell }, changingCell: { ...task.options.changingCell } } }

@@ -99,18 +99,18 @@ test('a bounded endnote switches at the narrow physical destination and preserve
   assert.deepEqual(value, before)
 })
 
-test('prediction detects a stateful continuation without publishing decoration rows or adding physical pages', () => {
-  const value = fixture('endnote'); let unresolved = 0
+test('prediction follows a bounded-to-story continuation without publishing decoration rows or adding physical pages', () => {
+  const value = fixture('endnote'); let resolved = 0
   const { result } = endnotes(value, { setup: (flow, result) => {
     const original = flow.nextParagraphFrame.bind(flow)
-    flow.nextParagraphFrame = () => {
-      const before = structuredClone(flow.pages), cursor = flow.cursor, count = result.noteDecorations.length, next = original()
-      if (flow.page.index === 0 && !next) unresolved++
+    flow.nextParagraphFrame = request => {
+      const before = structuredClone(flow.pages), cursor = flow.cursor, count = result.noteDecorations.length, next = original(request)
+      if (flow.page.index === 0 && next) resolved++
       assert.deepEqual(flow.pages, before); assert.equal(flow.cursor, cursor); assert.equal(result.noteDecorations.length, count)
       return next
     }
   } })
-  assert.ok(unresolved > 0); assertComplete(value.endnotes.note.content.blocks, notes(result))
+  assert.ok(resolved > 0); assertComplete(value.endnotes.note.content.blocks, notes(result))
 })
 
 test('moving the first endnote to a narrow page paginates its initial separator without inventing a continuation', () => {

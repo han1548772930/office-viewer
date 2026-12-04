@@ -11,6 +11,8 @@ export type FormulaCustomCapturePacket = FormulaCustomValueSlice | FormulaCustom
 export interface FormulaCustomCallPacket {
   /** Goal seek supplies its isolated trial value for host-side custom LAMBDAs. */
   goalSeekInput?: number
+  /** Bounded scalar control data for the Solver's isolated trial workbook. */
+  solverInputs?: number[]
   functionId: number; name: string; callKey: string; sheetId: string
   formulaCell?: { row: number; column: number }
   arguments: Array<FormulaCustomValueSlice | FormulaCustomLambdaPacket>

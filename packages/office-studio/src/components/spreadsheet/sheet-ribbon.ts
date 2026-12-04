@@ -106,9 +106,11 @@ export interface SheetRibbonState {
   validationPanelOpen?: boolean
   hyperlinkAvailable?: boolean
   canSort: boolean
+  textImportCanOpen?: boolean
   textToColumnsCanOpen?: boolean
   removeDuplicatesCanOpen?: boolean
   goalSeekCanOpen?: boolean
+  solverCanOpen?: boolean
   dataRangeEditable?: boolean
   filterEnabled?: boolean
   filterHasCriteria?: boolean
@@ -480,6 +482,12 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           button('sheet.operation.open-goal-seek', '单变量求解', { icon: Calculator, showLabel: true, order: 5,
             disabled: !state.hasSheet || state.goalSeekCanOpen !== true, disabledReason: '请选择一个可读单元格，并结束编辑',
             gridLayout: { row: 2, column: 3, showLabel: true } }),
+          button('sheet.operation.open-solver', '规划求解', { icon: Calculator, showLabel: true, order: 6,
+            disabled: !state.hasSheet || state.solverCanOpen !== true, disabledReason: '请选择一个可读单元格，并结束编辑',
+            gridLayout: { row: 1, column: 4, showLabel: true } }),
+          button('sheet.operation.open-text-import', '从文本/CSV 导入', { icon: TableCellsSplit, showLabel: true, order: 7,
+            disabled: !state.hasSheet || state.textImportCanOpen !== true, disabledReason: '请选择可读写的目标区域，并结束编辑',
+            gridLayout: { row: 2, column: 4, showLabel: true } }),
           ...outlineItems,
         ] },
         { id: 'rules', title: '规则', order: 20, items: [

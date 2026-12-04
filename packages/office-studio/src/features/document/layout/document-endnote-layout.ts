@@ -61,14 +61,12 @@ export class DocumentEndnoteLayout {
     flow.ensureRoom((initial?.height ?? 0) + minimum)
     firstPage = flow.page.index
     const appendSeparator = (target: DocumentSectionFlow) => {
+      if (storyStartPage !== undefined) { pagination.onPageStart(target); return }
       if (separatorPages.has(target.page.index)) return
       if (requiresStory(target.page)) {
         storyStartPage = target.page.index
         // Switch before publishing this page's separator. Existing note rows
         // remain committed; the active append loop retains its source cursor.
-        segment.beforePageOverflow = next => pagination.beforePageOverflow(next)
-        segment.onPageStart = next => pagination.onPageStart(next)
-        segment.previewPrefixHeight = undefined
         target.beginAuxiliarySegment(segment)
         if (target.page.index === firstPage) pagination.appendInitialSeparator(target)
         else pagination.appendContinuationSeparator(target)
@@ -82,9 +80,31 @@ export class DocumentEndnoteLayout {
         target.consume(decoration.height)
       }
     }
-    segment.previewPrefixHeight = page => requiresStory(page) ? undefined
-      : measure(page, page.index === firstPage ? 'separator' : 'continuationSeparator')?.height ?? 0
+    segment.beforePageOverflow = target => { if (storyStartPage !== undefined) pagination.beforePageOverflow(target) }
     segment.onPageStart = appendSeparator
+    segment.previewNextFrame = (target, request) => pagination.previewNextFrame(target, request, (branch, key) =>
+      this.decorations.append(branch, createDocumentFlowResult(branch), 'endnote', key, sectionId, sourceNoteId), {
+      active: storyStartPage !== undefined, startsAuxiliarySection: true,
+      activate: branch => requiresStory(branch.page) ? branch.page.index === firstPage ? 'separator' : 'continuationSeparator' : undefined,
+      boundedPageStart: branch => {
+        const decoration = measure(branch.page, branch.page.index === firstPage ? 'separator' : 'continuationSeparator')
+        if (decoration) branch.consume(decoration.height)
+      },
+      auxiliary: active => ({
+        reservedBottom: page => !active() && !requiresStory(page) && this.reservedNoticePages.has(page.index)
+          ? measure(page, 'continuationNotice')?.height ?? 0 : 0,
+        prefixHeight: page => active() || requiresStory(page) ? 0
+          : prefix.get(page.index) ?? measure(page, page.index === firstPage ? 'separator' : 'continuationSeparator')?.height ?? 0,
+      }),
+    })
+    segment.checkpoint = () => {
+      const restore = pagination.checkpoint(result), initialStory = storyStartPage, initialPrefix = [...prefix], initialSeparators = [...separatorPages]
+      return () => {
+        restore(); storyStartPage = initialStory
+        prefix.clear(); for (const [page, height] of initialPrefix) prefix.set(page, height)
+        separatorPages.clear(); for (const page of initialSeparators) separatorPages.add(page)
+      }
+    }
     appendSeparator(flow)
     for (const label of references) {
       sourceNoteId = label.reference.note.id
@@ -122,6 +142,9 @@ export class DocumentEndnoteLayout {
     const pagination = new DocumentNoteStoryPagination(rawNotes, (target, key) => this.decorations.append(target, result, 'endnote', key, sectionId, sourceNoteId))
     segment.beforePageOverflow = target => pagination.beforePageOverflow(target)
     segment.onPageStart = target => pagination.onPageStart(target)
+    segment.previewNextFrame = (target, request) => pagination.previewNextFrame(target, request, (branch, key) =>
+      this.decorations.append(branch, createDocumentFlowResult(branch), 'endnote', key, sectionId, sourceNoteId))
+    segment.checkpoint = () => pagination.checkpoint(result)
     flow.beginAuxiliarySegment(segment)
     try {
       pagination.appendInitialSeparator(flow)

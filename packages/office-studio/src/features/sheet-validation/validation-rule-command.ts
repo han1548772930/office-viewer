@@ -4,6 +4,8 @@ import { assertSheetCommandRanges, normalizeSheetCommandRange, sheetRangesInters
 import { applySheetDataValidationRule, clearSheetDataValidationRanges, clearSheetDataValidationTypes,
   createSheetDataValidationRule, removeSheetDataValidationRule, replaceSheetDataValidationRule } from './validation-engine.ts'
 import { readFormulaReferenceArea } from '../formula/formula-reference-areas.ts'
+import { matchingSheetValidationRules } from './validation-selection.ts'
+import { reanchorSheetDataValidationRule } from './validation-formulas.ts'
 
 export const SHEET_DATA_VALIDATION_COMMANDS = {
   set: 'sheet.command.set-data-validation', replace: 'sheet.command.replace-data-validation', remove: 'sheet.command.remove-data-validation',
@@ -18,12 +20,12 @@ export interface SheetDataValidationCommandTarget {
   host?: 'api' | 'workbench'; expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string
   expectedRulesSignature?: string
 }
-export interface SheetSetDataValidationInput extends SheetDataValidationCommandTarget { rule: SheetDataValidationRule }
+export interface SheetSetDataValidationInput extends SheetDataValidationCommandTarget { rule: SheetDataValidationRule; applyToMatchingRuleId?: string }
 export interface SheetRemoveDataValidationInput extends SheetDataValidationCommandTarget { ruleId: string }
 export interface SheetClearDataValidationInput extends SheetDataValidationCommandTarget { ranges: readonly SheetCommandRange[] }
 export interface SheetClearDataValidationTypesInput extends SheetClearDataValidationInput { types: readonly SheetDataValidationType[] }
 export type SheetDataValidationCommandInput = SheetDataValidationCommandTarget & (
-  { action: 'set'; rule: SheetDataValidationRule } | { action: 'replace'; rule: SheetDataValidationRule } | { action: 'remove'; ruleId: string }
+  { action: 'set'; rule: SheetDataValidationRule; applyToMatchingRuleId?: string } | { action: 'replace'; rule: SheetDataValidationRule; applyToMatchingRuleId?: string } | { action: 'remove'; ruleId: string }
   | { action: 'clear'; ranges: CellRange[] } | { action: 'clearTypes'; ranges: CellRange[]; types: SheetDataValidationType[] })
 export interface SheetDataValidationRulesPlan { rules: SheetDataValidationRule[]; ranges: CellRange[]; changed: boolean }
 export type SheetDataValidationSubmitResult = { accepted: true; changed: boolean } | { accepted: false; error: string }
@@ -62,7 +64,8 @@ export function sheetDataValidationCommandPayload(action: SheetDataValidationAct
     const rule = cloneModel(value) as SheetDataValidationRule
     if (!Array.isArray(rule.ranges) || !rule.ranges.length) throw new RangeError('数据验证需要有效的应用区域。')
     rule.ranges = rule.ranges.map(normalizeSheetCommandRange)
-    return { ...target, action, rule }
+    const applyToMatchingRuleId = source.applyToMatchingRuleId === undefined ? undefined : requiredText(source.applyToMatchingRuleId, '相同设置来源')
+    return { ...target, action, rule, ...(applyToMatchingRuleId ? { applyToMatchingRuleId } : {}) }
   }
   if (action === 'remove') return { ...target, action, ruleId: requiredText(source.ruleId, '数据验证规则标识') }
   const value = source.ranges
@@ -110,7 +113,16 @@ export function planSheetDataValidationCommand(sheet: SpreadsheetSheet, input: S
   if (input.action === 'set' || input.action === 'replace') {
     const canonicalId = typeof input.rule.id === 'string' ? input.rule.id.trim() : undefined
     const current = previous.find(rule => rule.id === canonicalId)
-    const rule = createSheetDataValidationRule(input.rule, input.rule.ranges, current)
+    let rule = createSheetDataValidationRule(input.rule, input.rule.ranges, current)
+    if (input.applyToMatchingRuleId) {
+      const source = previous.find(rule => rule.id === input.applyToMatchingRuleId)
+      if (!source) throw new RangeError('相同设置的来源规则已不存在，请重新打开数据验证。')
+      if (rule.id !== source.id) throw new RangeError('批量更新必须保留相同设置来源的规则标识。')
+      const matching = matchingSheetValidationRules(previous, source)
+      const expanded = [...rule.ranges, ...matching.flatMap(rule => rule.ranges)]
+      if (expanded.length > 65_536) throw new RangeError('相同设置的应用区域超过预算。')
+      rule = createSheetDataValidationRule(reanchorSheetDataValidationRule(rule, expanded), expanded, current)
+    }
     assertListSourceOutsideTarget(sheet, rule, current)
     ranges = [...(current?.ranges ?? []), ...rule.ranges].map(range => ({ ...range }))
     if (current && signature(current) === signature(rule)) return { rules: cloneModel(previous), ranges: completeRuleRanges(sheet, ranges), changed: false }

@@ -4,6 +4,7 @@ import type { OfficeComputeClient } from '../compute/client.ts'
 import { ComputeError } from '../compute/errors.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { toExcelWorkbookView } from '../services/excelViewAdapter.ts'
+import { matchingSheetValidationRules } from '../features/sheet-validation/validation-selection.ts'
 import { planSheetCheckboxRuleCells, type SheetCheckboxRuleCellPlan } from '../features/sheet-validation/validation-checkbox-rule-cells.ts'
 import { planSheetCheckboxRuleCellsAsync, type SheetDataValidationAsyncOptions } from '../features/sheet-validation/validation-checkbox-rule-cells-async.ts'
 import { planSheetDataValidationCommand, SHEET_DATA_VALIDATION_COMMANDS, SHEET_DATA_VALIDATION_ASYNC_COMMANDS, sheetDataValidationCommandPayload,
@@ -40,9 +41,14 @@ function prepareValidationCommand(api: OfficeStudio, action: SheetDataValidation
   assertAllowed()
   // apply/replace appends its canonical rule. Capability queries above never allocate cell initialization plans.
   const appliedRule = input.action === 'set' || input.action === 'replace' ? plan.rules.at(-1) : undefined
+  let previous = appliedRule ? sheet.dataValidations?.find(rule => rule.id === appliedRule.id) : undefined
+  if ((input.action === 'set' || input.action === 'replace') && input.applyToMatchingRuleId) {
+    const source = sheet.dataValidations?.find(rule => rule.id === input.applyToMatchingRuleId)
+    if (source) previous = { ...cloneModel(source), ranges: matchingSheetValidationRules(sheet.dataValidations ?? [], source).flatMap(rule => cloneModel(rule.ranges)) }
+  }
   const labels: Record<SheetDataValidationAction, string> = { set: '设置数据验证', replace: '更新数据验证规则', remove: '删除数据验证规则', clear: '清除数据验证', clearTypes: '清除快速数据验证' }
   return { source, workbook, sheet, appliedRule, userId, revision, changed: plan.changed, assertAllowed,
-    previous: appliedRule ? sheet.dataValidations?.find(rule => rule.id === appliedRule.id) : undefined,
+    previous,
     commit(cellPlan: SheetCheckboxRuleCellPlan): boolean {
       assertAllowed()
       if (!plan.changed) return false

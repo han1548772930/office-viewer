@@ -34,7 +34,7 @@ export interface SubmitComputeOptions {
   onProgress?: (progress: ComputeProgress) => void
   onFormulaFunction?: (call: FormulaCustomCallPacket, context: ComputeContext & { signal: AbortSignal }) => Promise<FormulaCustomResultPacket>
 }
-export interface ComputeJob { requestId: string; promise: Promise<ComputeResult>; cancel(): void; controlGoalSeek?(action: GoalSeekAction): boolean }
+export interface ComputeJob { requestId: string; promise: Promise<ComputeResult>; cancel(): void; controlGoalSeek?(action: GoalSeekAction): boolean; controlSolver?(action: GoalSeekAction): boolean }
 interface PendingJob extends ComputeContext {
   control: WasmTaskControl
   task: ComputeTask; options: SubmitComputeOptions
@@ -47,6 +47,7 @@ interface PendingJob extends ComputeContext {
   functionController: AbortController
   functionCalls: Set<number>
   goalSeekAction?: GoalSeekAction
+  solverAction?: GoalSeekAction
 }
 
 function validDuration(value: number): boolean { return Number.isFinite(value) && value > 0 && value <= 2_147_483_647 }
@@ -109,7 +110,7 @@ export class OfficeComputeClient {
     let resolve!: (result: ComputeResult) => void
     let reject!: (error: ComputeError) => void
     const promise = new Promise<ComputeResult>((yes, no) => { resolve = yes; reject = no })
-    const handle = { requestId, promise, cancel: () => this.cancelJob(requestId), controlGoalSeek: (action: GoalSeekAction) => this.controlGoalSeek(requestId, action) }
+    const handle = { requestId, promise, cancel: () => this.cancelJob(requestId), controlGoalSeek: (action: GoalSeekAction) => this.controlGoalSeek(requestId, action), controlSolver: (action: GoalSeekAction) => this.controlSolver(requestId, action) }
     try {
       if (this.disposed) throw new ComputeError('COMPUTE_DISPOSED', '计算服务已释放')
       if (!options) throw new ComputeError('COMPUTE_INVALID_INPUT', '必须提供计算上下文')
@@ -143,7 +144,7 @@ export class OfficeComputeClient {
           : ownedTask.kind === 'drawingmlEffects' ? ownedTask.params.width * ownedTask.params.height
           : ownedTask.kind === 'validationListQuery' || ownedTask.kind === 'removeDuplicates' ? ownedTask.params.rowCount
           : ownedTask.kind === 'checkboxCells' ? ownedTask.params.existingCount : ownedTask.kind === 'formulaBatch' ? ownedTask.params.expressionCount
-          : ownedTask.kind === 'goalSeek' || ownedTask.kind === 'formulaRecalculation' || ownedTask.kind === 'sheetRange' || ownedTask.kind === 'pivotReport' ? ownedTask.params.sourceCells
+          : ownedTask.kind === 'solver' || ownedTask.kind === 'goalSeek' || ownedTask.kind === 'formulaRecalculation' || ownedTask.kind === 'sheetRange' || ownedTask.kind === 'pivotReport' ? ownedTask.params.sourceCells
           : ownedTask.kind === 'formulaNumeric' ? ownedTask.left.length : ownedTask.values.length,
         progressUnits: progressUnits(ownedTask), submittedAt, functionController: new AbortController(), functionCalls: new Set() }
       this.setDocumentRevision(options.documentId, options.modelRevision)
@@ -170,8 +171,17 @@ export class OfficeComputeClient {
     const job = this.active?.requestId === requestId ? this.active : this.queue.find(job => job.requestId === requestId)
     if (!isGoalSeekAction(action) || !job || job.settled || job.control.kind !== 'goalSeek') return false
     if (job.goalSeekAction === 'stop') return action === 'stop'
+    job.goalSeekAction = action
     if (job === this.active) this.worker?.postMessage({ type: 'goal-seek-control', context: job.control, action })
-    else job.goalSeekAction = action
+    return true
+  }
+
+  private controlSolver(requestId: string, action: GoalSeekAction): boolean {
+    const job = this.active?.requestId === requestId ? this.active : this.queue.find(job => job.requestId === requestId)
+    if (!isGoalSeekAction(action) || !job || job.settled || job.control.kind !== 'solver') return false
+    if (job.solverAction === 'stop') return action === 'stop'
+    job.solverAction = action
+    if (job === this.active) this.worker?.postMessage({ type: 'solver-control', context: job.control, action })
     return true
   }
 
@@ -212,6 +222,7 @@ export class OfficeComputeClient {
     try {
       this.worker.postMessage({ type: 'run', context: job.control, task: job.task }, transferTaskBuffers(job.task))
       if (job.goalSeekAction) this.worker.postMessage({ type: 'goal-seek-control', context: job.control, action: job.goalSeekAction })
+      if (job.solverAction) this.worker.postMessage({ type: 'solver-control', context: job.control, action: job.solverAction })
     } catch (error) { this.failWorker(normalizeComputeError(error, 'COMPUTE_WORKER_FAILED')) }
   }
 
@@ -229,7 +240,7 @@ export class OfficeComputeClient {
     if (isRecord(data.context) && typeof data.context.requestId === 'string' && data.context.requestId !== job.requestId) return
     if (!matchesWasmTaskControl(data.context, job.control)) { protocolFailure(); return }
     if (data.type === 'formula-function') {
-      if ((job.control.kind !== 'formulaRecalculation' && job.control.kind !== 'formulaBatch' && job.control.kind !== 'goalSeek')
+      if ((job.control.kind !== 'formulaRecalculation' && job.control.kind !== 'formulaBatch' && job.control.kind !== 'goalSeek' && job.control.kind !== 'solver')
         || !Number.isSafeInteger(data.callId) || Number(data.callId) < 1 || job.functionCalls.has(Number(data.callId))
         || !isRecord(data.call) || !readFormulaValueBuffer(data.call.data, this.memoryBudget)
         || !(data.call.statePositions instanceof Uint32Array) || !job.options.onFormulaFunction) { protocolFailure(); return }

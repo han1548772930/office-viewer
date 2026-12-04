@@ -158,6 +158,7 @@ test('loading rejects protocol-2 artifacts that omit the new typed member bindin
     create_checkbox_cells() { throw new Error('Unused checkbox fixture entry') },
     create_validation_list_query() { throw new Error('Unused list-query fixture entry') },
     create_formula_numeric() { throw new Error('Unused formula-numeric fixture entry') },
+    create_linear_program() { throw new Error('Unused linear program fixture entry') },
     create_goal_seek() { throw new Error('Unused goal-seek fixture entry') },
     create_text_to_columns() { throw new Error('Unused text-to-columns fixture entry') },
     create_remove_duplicates() { throw new Error('Unused remove-duplicates fixture entry') },

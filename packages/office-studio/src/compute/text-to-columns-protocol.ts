@@ -9,6 +9,8 @@ export interface TextToColumnsParams {
   collapse: boolean
   maxColumns: number
   maxOutputCells: number
+  /** One text stream, with CR/LF records outside quotes. Omitted is cell-local. */
+  recordRows?: number
 }
 export interface TextToColumnsTask {
   kind: 'textToColumns'
@@ -27,7 +29,7 @@ export interface TextToColumnsOutput {
 }
 export function textToColumnsMemory(params: TextToColumnsParams): { inputBytes: number; outputBytes: number; estimatedPeakBytes: number } {
   const inputBytes = (params.textUnits + params.sourceRows + 1) * 4
-  const outputBytes = (params.textUnits + params.maxOutputCells + params.sourceRows + 2) * 4
+  const outputBytes = (params.textUnits + params.maxOutputCells + Math.min(params.recordRows ?? params.sourceRows, params.maxOutputCells) + 2) * 4
   return { inputBytes, outputBytes, estimatedPeakBytes: inputBytes * 2 + outputBytes * 2 + 8 * 1024 * 1024 }
 }
 function record(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value) }
@@ -42,6 +44,8 @@ export function validateTextToColumnsTask(value: unknown): asserts value is Text
     || ![0, 34, 39].includes(Number(p.qualifier)) || typeof p.collapse !== 'boolean'
     || !Array.isArray(p.delimiters) || p.delimiters.length > 6
     || !p.delimiters.every(unit => Number.isSafeInteger(unit) && unit >= 0 && unit <= 0xffff)
+    || p.recordRows !== undefined && (typeof p.recordRows !== 'number' || !Number.isSafeInteger(p.recordRows)
+      || p.recordRows < 1 || p.recordRows > 1_048_576 || p.sourceRows !== 1 || p.delimiters.some(unit => unit === 10 || unit === 13))
     || value.text.length !== p.textUnits || value.offsets.length !== Number(p.sourceRows) + 1
     || value.offsets[0] !== 0 || value.offsets[value.offsets.length - 1] !== p.textUnits) {
     throw new ComputeError('COMPUTE_INVALID_INPUT', '文本分列尺寸、分隔符或源切片无效。')
@@ -56,7 +60,8 @@ export function readTextToColumnsOutput(value: unknown, params: TextToColumnsPar
   const views = [text, fields, rows]
   if (views.some(view => !isCompleteArrayBufferView(view))
     || new Set(views.map(view => view.buffer)).size !== views.length) return null
-  if (text.length > params.textUnits || fields.length > params.maxOutputCells + 1 || rows.length !== params.sourceRows + 1
+  if (text.length > params.textUnits || fields.length > params.maxOutputCells + 1
+    || (params.recordRows === undefined ? rows.length !== params.sourceRows + 1 : rows.length < 1 || rows.length > params.recordRows + 1)
     || fields[0] !== 0 || fields[fields.length - 1] !== text.length || rows[0] !== 0 || rows[rows.length - 1] !== fields.length - 1) return null
   for (let index = 1; index < fields.length; index++) if (fields[index]! < fields[index - 1]!) return null
   for (let index = 1; index < rows.length; index++) {

@@ -134,14 +134,17 @@ pub struct TextToColumnsOwnedResult {
 #[wasm_bindgen]
 impl TextToColumnsOwnedResult {
     pub fn copy_text(&mut self) -> Result<Uint32Array, JsValue> {
+        self.check_output_budget()?;
         office_wasm_bridge::copy_indices_out(&self.result.text, &mut self.transfer)
     }
 
     pub fn copy_fields(&mut self) -> Result<Uint32Array, JsValue> {
+        self.check_output_budget()?;
         office_wasm_bridge::copy_indices_out(&self.result.fields, &mut self.transfer)
     }
 
     pub fn copy_rows(&mut self) -> Result<Uint32Array, JsValue> {
+        self.check_output_budget()?;
         office_wasm_bridge::copy_indices_out(&self.result.rows, &mut self.transfer)
     }
 
@@ -162,6 +165,17 @@ impl TextToColumnsOwnedResult {
                 * 4,
             transfer: &self.transfer,
         })
+    }
+}
+
+impl TextToColumnsOwnedResult {
+    fn check_output_budget(&self) -> Result<(), JsValue> {
+        self.context
+            .budget
+            .check_output(
+                (self.result.text.len() + self.result.fields.len() + self.result.rows.len()) * 4,
+            )
+            .map_err(office_wasm_bridge::error_to_js)
     }
 }
 
@@ -261,5 +275,50 @@ mod browser_tests {
         assert_eq!(text.get_index(1), 98);
         assert_eq!(fields.get_index(2), 2);
         assert_eq!(rows.get_index(1), 2);
+    }
+
+    #[wasm_bindgen_test]
+    fn file_record_rows_and_failed_output_budget_keep_owner_retryable() {
+        let context = TaskControl {
+            protocol_version: office_wasm_bridge::CONTROL_VERSION,
+            request_id: "file-records".into(),
+            unit_id: "book".into(),
+            base_revision: 4,
+            kind: TaskKind::TextToColumns,
+            budget: Default::default(),
+        };
+        let control = office_wasm_bridge::to_control(&serde_json::json!({
+            "context": context, "params": { "sourceRows": 1, "textUnits": 4,
+                "delimiters": [44], "qualifier": 34, "collapse": false,
+                "maxColumns": 3, "maxOutputCells": 5, "recordRows": 2 }
+        }))
+        .expect("file record control must serialize");
+        let mut owner = create_text_to_columns(
+            Uint32Array::from(&[97, 10, 98, 10][..]),
+            Uint32Array::from(&[0, 4][..]),
+            control,
+        )
+        .expect("file input must create the shared parser");
+        while !owner.step(1).expect("file rows must survive bounded steps") {}
+        let mut result = owner.finish().expect("file output must be complete");
+        result.context.budget.max_output_bytes = 1;
+        assert!(
+            result.copy_rows().is_err(),
+            "the entire result budget is checked before copying"
+        );
+        assert_eq!(result.transfer.output_copies, 0);
+        result.context.budget.max_output_bytes = 1024;
+        let rows = result
+            .copy_rows()
+            .expect("failed budget checks must preserve the owner");
+        assert_eq!(rows.length(), 3);
+        assert_eq!(rows.get_index(2), 2);
+        let text = result
+            .copy_text()
+            .expect("text is still available after retry");
+        drop(result);
+        let memory: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
+        let _ = memory.grow(1);
+        assert_eq!(text.get_index(1), 98);
     }
 }

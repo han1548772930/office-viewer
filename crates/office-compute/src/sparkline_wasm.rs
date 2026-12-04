@@ -123,11 +123,13 @@ pub fn create_sparkline_samples(
 #[wasm_bindgen]
 impl SparklineSamplesStepper {
     pub fn step(&mut self, budget: u32) -> Result<bool, JsValue> {
-        self.inner
-            .as_mut()
-            .ok_or_else(consumed)?
-            .step(budget)
-            .map_err(js_error)
+        match self.inner.as_mut().ok_or_else(consumed)?.step(budget) {
+            Ok(done) => Ok(done),
+            Err(error) => {
+                self.inner = None;
+                Err(js_error(error))
+            }
+        }
     }
     pub fn progress(&self) -> Result<f64, JsValue> {
         Ok(self.inner.as_ref().ok_or_else(consumed)?.progress())
@@ -153,21 +155,53 @@ pub struct SparklineSamplesOwnedResult {
     context: TaskControl,
     transfer: BoundaryCopyStats,
 }
+impl SparklineSamplesOwnedResult {
+    fn byte_length(&self) -> Result<usize, JsValue> {
+        let mut bytes = 0usize;
+        for (length, size) in [
+            (self.result.values.len(), 8),
+            (self.result.x.len(), 8),
+            (self.result.indices.len(), 4),
+            (self.result.flags.len(), 1),
+            (self.result.offsets.len(), 4),
+        ] {
+            bytes = bytes
+                .checked_add(
+                    length
+                        .checked_mul(size)
+                        .ok_or_else(|| js_error(ComputeError::memory()))?,
+                )
+                .ok_or_else(|| js_error(ComputeError::memory()))?;
+        }
+        Ok(bytes)
+    }
+    fn check_output_budget(&self) -> Result<(), JsValue> {
+        self.context
+            .budget
+            .check_output(self.byte_length()?)
+            .map_err(error_to_js)
+    }
+}
 #[wasm_bindgen]
 impl SparklineSamplesOwnedResult {
     pub fn copy_values(&mut self) -> Result<Float64Array, JsValue> {
+        self.check_output_budget()?;
         copy_numbers_out(&self.result.values, &mut self.transfer)
     }
     pub fn copy_x(&mut self) -> Result<Float64Array, JsValue> {
+        self.check_output_budget()?;
         copy_numbers_out(&self.result.x, &mut self.transfer)
     }
     pub fn copy_indices(&mut self) -> Result<Uint32Array, JsValue> {
+        self.check_output_budget()?;
         copy_indices_out(&self.result.indices, &mut self.transfer)
     }
     pub fn copy_flags(&mut self) -> Result<Uint8Array, JsValue> {
+        self.check_output_budget()?;
         copy_bytes_out(&self.result.flags, &mut self.transfer)
     }
     pub fn copy_offsets(&mut self) -> Result<Uint32Array, JsValue> {
+        self.check_output_budget()?;
         copy_indices_out(&self.result.offsets, &mut self.transfer)
     }
     pub fn metadata(&mut self) -> Result<JsValue, JsValue> {
@@ -181,12 +215,13 @@ impl SparklineSamplesOwnedResult {
             summaries: &'a [crate::SparklineSamplesSummary],
             transfer: &'a BoundaryCopyStats,
         }
+        let byte_length = self.byte_length()?;
         self.transfer.control_dto_conversions += 1;
         to_control(&Metadata {
             context: &self.context,
             value_length: self.result.values.len(),
             offset_length: self.result.offsets.len(),
-            byte_length: self.result.values.len() * 21 + self.result.offsets.len() * 4,
+            byte_length,
             summaries: &self.result.summaries,
             transfer: &self.transfer,
         })
@@ -196,8 +231,70 @@ impl SparklineSamplesOwnedResult {
 #[cfg(test)]
 mod browser_tests {
     use super::*;
-    use wasm_bindgen_test::*;
+    use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
     wasm_bindgen_test_configure!(run_in_browser);
+    #[wasm_bindgen_test]
+    fn every_result_buffer_checks_the_full_budget_and_can_retry() {
+        let context = TaskControl {
+            protocol_version: office_wasm_bridge::CONTROL_VERSION,
+            request_id: "sparkline-budget".into(),
+            unit_id: "book".into(),
+            base_revision: 1,
+            kind: TaskKind::SparklineSamples,
+            budget: Default::default(),
+        };
+        let control = to_control(&serde_json::json!({ "context": context,
+            "params": { "series": [{ "sourceCount": 2, "type": "line", "emptyCells": "gap",
+                "nonNumericCells": "connect", "containHiddenCells": false, "dateAxis": false, "maxPoints": 4 }] } }))
+            .expect("sample control must serialize");
+        let mut owner = create_sparkline_samples(
+            Float64Array::from(&[2.0, 3.0][..]),
+            Uint8Array::from(&[1, 1][..]),
+            Float64Array::new_with_length(2),
+            Uint32Array::from(&[0, 2][..]),
+            control,
+        )
+        .expect("two samples fit the default budget");
+        while !owner.step(1).expect("bounded samples must complete") {}
+        let mut result = owner.finish().expect("result remains independently owned");
+        result.context.budget.max_output_bytes = 49;
+        assert!(
+            result.copy_values().is_err(),
+            "values must check all 50 output bytes"
+        );
+        assert!(result.copy_x().is_err(), "x must check the combined output");
+        assert!(
+            result.copy_indices().is_err(),
+            "indices must check the combined output"
+        );
+        assert!(
+            result.copy_flags().is_err(),
+            "flags must check the combined output"
+        );
+        assert!(
+            result.copy_offsets().is_err(),
+            "offsets must check the combined output"
+        );
+        assert_eq!(result.transfer.output_copies, 0);
+        result.context.budget.max_output_bytes = 50;
+        let memory: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
+        let _ = memory.grow(1);
+        let values = result
+            .copy_values()
+            .expect("budget rejection preserves the result");
+        let x = result.copy_x().expect("x is available after memory growth");
+        let indices = result.copy_indices().expect("indices survive retry");
+        let flags = result.copy_flags().expect("flags survive retry");
+        let offsets = result.copy_offsets().expect("offsets survive retry");
+        assert_eq!(result.transfer.output_copies, 5);
+        assert_eq!(result.transfer.output_bytes, 50);
+        drop(result);
+        assert_eq!(values.to_vec(), vec![2.0, 3.0]);
+        assert_eq!(x.to_vec(), vec![0.0, 1.0]);
+        assert_eq!(indices.to_vec(), vec![0, 1]);
+        assert_eq!(offsets.to_vec(), vec![0, 2]);
+        assert_ne!(flags.get_index(1), 0);
+    }
     #[wasm_bindgen_test]
     fn empty_and_hidden_series_count_only_nonempty_copies() {
         for source_count in [0, 3] {

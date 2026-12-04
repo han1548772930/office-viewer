@@ -1,5 +1,13 @@
 # 完整功能与 Pro 对齐清单
 
+2026-12-04 批量续接[文本/CSV外部数据导入](feature-evidence/SHEET-text-import-2026-12-04.md)，共用Rust/Worker、权限、命令/Facade、覆盖确认与一次历史；数据验证补固定公式锚点和规则版本保护。Docs补[完整keep链/多目的片段](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-note-chain-fragments-2026-12-04)及[子栏父位置与当前段落回放](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-column-parent-replay-2026-12-04)。全部未验收，测试/构建继续后置，原完整范围不变。
+
+2026-12-04 本批补[Solver结构证明、严格约束精度和输出预算](feature-evidence/SHEET-solver-2026-12-04.md#solver-affinity-2026-12-04)，以及[Docs目的帧联合分页要求](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-note-joint-requirement-2026-12-04)。证明范围外公式和未知帧内容回退继续保留为差项，未运行验收。
+
+同批补[数据验证完整选区与相同设置批量事务](feature-evidence/SHEET-13-validation-rules.md#sheet-13-onlyoffice-selection-batch-2026-12-04)：Ant草稿、Facade、权限、一次历史和checkbox旧值迁移共用既有命令/Worker，Office标题/正文长度校验保留未改动的导入原文。保持未验收。
+
+2026-12-04 继续补[规划求解](feature-evidence/SHEET-solver-2026-12-04.md)：Simplex LP 的 Rust/WASM、真实公式试算、Ant 参数/区域/约束、命令/Facade、原生隐藏局部名称、接受后的完整重算和一次历史已接；关闭参数保存/恢复原值/返回参数及部分枢轴保留完整基继续补入，均未验收。Docs 接[超页故事纯试排](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-note-story-preview-2026-12-04)及[不足首行的继续推进](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-note-opening-preview-2026-12-04)，源行提交前按候选行底重算目的位置；未知目的帧、动态容量和已提交片段回退继续待补。此前“Solver/超页纯预览待实现”的记录为历史状态，不代替本条最新细项。
+
 2026-12-04继续补[PDF字节入口与页流预算](feature-evidence/COMMON-11-wasm-performance.md#pdf-wasm-input-budget-2026-12-04)、[范围游标失败重试与透视输入预检](feature-evidence/COMMON-11-wasm-performance.md#range-pivot-wasm-preflight-2026-12-04)和[单变量求解生产链路](feature-evidence/SHEET-goal-seek-2026-12-04.md)，Docs补[实际多带孤行与浮动障碍keep链](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-obstacle-pagination-2026-12-04)、[目的页栏异宽尾孤行](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-destination-widow-2026-12-04)、[宿主页纯预览](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-host-frame-preview-2026-12-04)和[动态尾注装饰切换](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-dynamic-note-decoration-2026-12-04)。生产代码及对应草稿已落，仍未验收；多变量 Solver、超页注释纯预览/联合回溯和其余全量差异继续保留，未运行测试或构建。
 
 同批续接：[未知自定义脚注实际帧切换](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-custom-footnote-story-2026-12-04)已接生产故事分页，不重放外部 provider；[Bidi/塑形 UTF-16](feature-evidence/COMMON-11-wasm-performance.md#utf16-wasm-owner-2026-12-04)接共享输入检查和实际受控 owner。均只完成实现与静态检查，未验收。

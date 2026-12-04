@@ -251,3 +251,28 @@ XLSX 将 JSON 内联候选投影为 Excel 引号字符串，现有验证 sidecar
 本批静态核对 29 个文件、16 段 TypeScript 语法、2 份 Node 脚本、1 个 Vue 模板、8 个 Rust 文件、871 个本地模块引用和 36 个本地或固定源链接。限定 `git diff --check` 通过，行为用例执行数为 0。
 
 实际 Excel 或 LibreOffice 保存后独立重开、命令间 Worker 发布、输入法、主题、超限错误和性能仍待统一运行验证。
+
+<a id="sheet-13-onlyoffice-selection-batch-2026-12-04"></a>
+
+## 2026-12-04 ONLYOFFICE 数据验证选区与相同设置批量编辑（未验收）
+
+本批一次补选区识别、草稿、批量应用、权限、历史、Facade和Office文本长度，不新增独立验证引擎。固定来源：web-apps `f79972a400c3a696490094961772d1f86fac1b82` 的 `apps/spreadsheeteditor/main/app/controller/DataTab.js:447–487`，`view/DataValidationDialog.js:168–173,187–240,407–447`；onlyoffice-web-comp `99dbe255893b82fba46b82b337c571eb7d41f668` 内9.4.0 build129 Cell SDK `sdk-all-min.js:2083,2143` 的 `Qsj/NGj` 导出，`sdk-all.js:9174–9175,9947,9972–9977,11174–11175` 的 `x7g/adf/yva/Tbk/isEqual/TOk/HLf`。
+
+上游实际行为：多种验证设置选区提供继续/取消；只有部分单元格有规则时提供扩展/新设置/取消。查询函数选择已有或空参数，不在打开窗口时删除作者规则。“应用到相同设置”通过Tbk/isEqual获取所有匹配区域，TOk只改变临时选区；最终HLf/yva才提交设置和历史。提示/错误标题上限32，正文255。
+
+入口分类：沿用数据验证常驻根1个，不新增Ribbon根/上下文根；面板新增“编辑选区”1个管理入口；混合选择2个动作、部分覆盖3个动作（二者互斥），以及“应用到相同设置”1个复选项。原规则列表、快速日期/复选框/列表扩展入口和Canvas输入保留；本计数只针对本专题新增子入口，不代表功能完成率。
+
+生产链路：
+
+- [选区服务](../../packages/office-studio/src/features/sheet-validation/validation-selection.ts)用矩形差集区分empty/uniform/partial/mixed，整列不展开单元格；规则签名忽略身份与范围，使用既有相对公式签名，保留颜色/渲染及未知扩展差异。草稿沿用真实来源身份，通过set命令裁剪覆盖并保留选区外原规则，不在打开/取消时写作者状态。
+- [Ant面板](../../packages/office-studio/src/components/spreadsheet/SheetDataValidationPanel.vue)进入数据验证时读取选区；部分覆盖可扩展或使用新设置，混合规则需继续后编辑。相同设置复选项通过提交参数带入原命令，预览无内容历史。标题使用Input，提示/错误正文改为Input.TextArea，均位于Form并沿用主题token。既有单规则管理用replace，选区编辑用set，避免替换选区外原规则。
+- [命令规划](../../packages/office-studio/src/features/sheet-validation/validation-rule-command.ts)扩展set/replace参数 `applyToMatchingRuleId?: string`；读取原始规则集合匹配全部范围，再走相同范围、公式、合并格和权限校验。匹配区域受预算约束，来源消失拒绝。所有匹配区域与新旧覆盖都须可读可写，不能只更新有权限的子集后宣称成功。
+- [提交服务](../../packages/office-studio/src/api/sheet-data-validation-commands.ts)为复选框合并旧规则覆盖，使用原小范围/Worker初始化与迁移链路，一次提交所有规则与标量变化；撤销重做及公开保存复用现有工作簿历史与metadata。大复选框继续走既有Rust/WASM，选区分析为规则矩形域，不复制整张表或引入第二计算权威。
+- [宿主](../../packages/office-studio/src/components/spreadsheet/use-sheet-data-validation-workbench.ts)绑定owner/revision/user/history；隐藏规则不作为选区种子或泄漏到面板，匹配能力核对完整范围。[Facade](../../packages/office-studio/src/api/facade.ts)新增 `FWorksheet/FRange.getDataValidationSelection`、`FWorksheet.updateMatchingDataValidations`，使用相同异步命令并捕获版本/用户/历史。
+- [规则校验](../../packages/office-studio/src/features/sheet-validation/validation-engine.ts)对新写入或实际改动的标题/正文执行32/255限制；已有导入超长原文若未修改允许保留，不截断未知源数据。UI属性与命令校验同时存在。
+
+适配差异：本地相同设置按相对引用语义比较，SDK isEqual直接比较公式文本；本地额外保留errorTitle、渲染模式、颜色及扩展差异，避免丢弃本项目能力。上游临时扩展画布选区，本地保留作者选区并在草稿/提交范围扩展；没有复制SDK/UI源码，无新增依赖或运行时，许可证记录沿用[参考规则](../ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)。选择中来源规则另有隐藏片段时不暴露该完整规则，仍可通过已有可授权范围命令独立设置；复杂规则片段语义须继续验收。
+
+草稿：[选区/匹配/相对公式/长度](../../packages/office-studio/tests/sheet-validation-selection.contract.test.js)5个声明；[真实命令/Facade/checkbox/权限/历史/公开重开](../../packages/office-studio/tests/sheet-data-validation-commands.contract.test.js)新增2个；[宿主只读选择和完整权限](../../packages/office-studio/tests/sheet-data-validation-host.contract.test.js)新增1个；[浏览器批量应用](../../tests/browser/sheet-data-toolbar.spec.ts)新增1个。全部未运行。真实XLSX读写沿用既有dataValidations writer/parser，本批未新增格式或声称Office样本已验收。
+
+静态：本批连同Solver增量18个TS/JS、880个相对引用零失败；2个Vue SFC及脚本解析、11个相对引用零失败；diff检查通过。未执行类型检查、测试、构建、Rust/WASM生成、dev、浏览器、Office往返或性能。大规则集合的主线程响应、交互焦点/输入法、多实例、源格式差异仍未验收；SHEET-13整体范围未缩减。

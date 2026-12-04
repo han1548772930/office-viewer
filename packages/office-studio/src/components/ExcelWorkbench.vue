@@ -12,8 +12,15 @@ import type { OfficeStudio } from '../api/office-studio'
 import { executeSheetWorkbenchCommand } from '../features/sheet-workbench/sheet-workbench-command.ts'
 import { useSheetTextToColumns } from './spreadsheet/use-sheet-text-to-columns.ts'
 import SheetTextToColumnsDialog from './spreadsheet/SheetTextToColumnsDialog.vue'
+import { useSheetTextImport } from './spreadsheet/use-sheet-text-import.ts'
+import { useSheetDataToolDialogs } from './spreadsheet/use-sheet-data-tool-dialogs.ts'
+import SheetTextImportDialog from './spreadsheet/SheetTextImportDialog.vue'
+import { SHEET_TEXT_IMPORT_COMMANDS } from '../api/sheet-text-import-commands.ts'
 import { useSheetGoalSeek } from './spreadsheet/use-sheet-goal-seek.ts'
 import SheetGoalSeekDialog from './spreadsheet/SheetGoalSeekDialog.vue'
+import { useSheetSolver } from './spreadsheet/use-sheet-solver.ts'
+import SheetSolverDialog from './spreadsheet/SheetSolverDialog.vue'
+import { OPEN_SHEET_SOLVER_OPERATION } from '../api/sheet-solver-editors.ts'
 import { OPEN_SHEET_GOAL_SEEK_OPERATION } from '../api/sheet-goal-seek-editors.ts'
 import { useSheetRemoveDuplicates } from './spreadsheet/use-sheet-remove-duplicates.ts'
 import SheetRemoveDuplicatesDialog from './spreadsheet/SheetRemoveDuplicatesDialog.vue'
@@ -483,6 +490,7 @@ const slicerKind = ref<'slicer' | 'timeline'>('slicer')
 const slicerPanelSection = ref<'settings' | 'styles' | 'connections'>('settings')
 const selectedSlicerId = ref('')
 const dataPanelOpen = ref(false)
+const dataToolDialogs = useSheetDataToolDialogs()
 const dataPanelMode = ref<'filter' | 'sort'>('filter')
 const dataPanelRange = ref('A1')
 const dataPanelPrimary = ref<{ row: number; column: number }>()
@@ -1586,7 +1594,7 @@ const { entryAt: validationCheckboxAt, error: validationCheckboxError, clearErro
   canRestoreFocus: () => !validationCellHostBlocked.value && !validationCellOpen.value && !editingKey.value,
   focus: () => spreadsheetCanvas.value?.focus(),
 })
-const dataValidationPanelHostBlocked = computed(() => editComposing.value || !!selectedDrawingRefs.value.length
+const dataValidationPanelHostBlocked = computed(() => dataToolDialogs.blocked() || editComposing.value || !!selectedDrawingRefs.value.length
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
   || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || conditionalFormattingOpen.value || validationCellOpen.value
@@ -1629,7 +1637,7 @@ const { canUseDataRange, canSort: canSortDataRange, activeTable: activeDataTable
   state: () => {
     const primary = parseCellKey(selectedKey.value)
     return { studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
-      active: workbenchActive.value, blocked: dataPanelHostBlocked.value, ranges: selectedModelRanges(),
+      active: workbenchActive.value, blocked: dataToolDialogs.blocked() || dataPanelHostBlocked.value, ranges: selectedModelRanges(),
       primary: primary ? { row: primary.row, column: primary.col } : undefined }
   },
   open: dataPanelOpen, mode: dataPanelMode, sourceRange: dataPanelRange, sourcePrimary: dataPanelPrimary, tableId: dataPanelTableId,
@@ -1641,9 +1649,20 @@ const { canUseDataRange, canSort: canSortDataRange, activeTable: activeDataTable
   },
   focus: () => spreadsheetCanvas.value?.focus(), notify: (type, message) => emit('notify', { type, message }),
 })
+const textImportUi = useSheetTextImport({
+  state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
+    active: workbenchActive.value, blocked: dataToolDialogs.blocked('textImport') || dataPanelHostBlocked.value || dataPanelOpen.value || !!quickSortRequest.value,
+    ranges: selectedModelRanges() }),
+  refresh: (studio, unitId, current) => {
+    const model = studio.getWorkbookModel(unitId)
+    if (model && current()) applyExternalWorkbook(readStudioWorkbookView(model))
+    if (current()) commitHistory({ prepared: true, syncSelection: false, current })
+  },
+  focus: () => spreadsheetCanvas.value?.focus(), notify: message => emit('notify', { type: 'error', message }),
+})
 const textToColumnsUi = useSheetTextToColumns({
   state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
-    active: workbenchActive.value, blocked: dataPanelHostBlocked.value || dataPanelOpen.value || !!quickSortRequest.value,
+    active: workbenchActive.value, blocked: dataToolDialogs.blocked('textToColumns') || dataPanelHostBlocked.value || dataPanelOpen.value || !!quickSortRequest.value,
     ranges: selectedModelRanges() }),
   refresh: (studio, unitId, current) => {
     const model = studio.getWorkbookModel(unitId)
@@ -1655,7 +1674,7 @@ const textToColumnsUi = useSheetTextToColumns({
 let filterPanelEditor: ReturnType<typeof registerSheetFilterPanelEditor> | undefined
 const removeDuplicatesUi = useSheetRemoveDuplicates({
   state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
-    active: workbenchActive.value, blocked: dataPanelHostBlocked.value || dataPanelOpen.value || !!quickSortRequest.value || !!textToColumnsUi.request.value,
+    active: workbenchActive.value, blocked: dataToolDialogs.blocked('removeDuplicates') || dataPanelHostBlocked.value || dataPanelOpen.value || !!quickSortRequest.value,
     ranges: selectedModelRanges() }),
   refresh: (studio, unitId, current) => {
     const model = studio.getWorkbookModel(unitId)
@@ -1666,7 +1685,7 @@ const removeDuplicatesUi = useSheetRemoveDuplicates({
 })
 const goalSeekUi = useSheetGoalSeek({
   state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
-    active: workbenchActive.value, blocked: dataPanelHostBlocked.value || dataPanelOpen.value || !!quickSortRequest.value || !!textToColumnsUi.request.value || !!removeDuplicatesUi.request.value,
+    active: workbenchActive.value, blocked: dataToolDialogs.blocked('goalSeek') || dataPanelHostBlocked.value || dataPanelOpen.value || !!quickSortRequest.value,
     ranges: selectedModelRanges() }),
   refresh: (studio, unitId, current) => {
     const model = studio.getWorkbookModel(unitId)
@@ -1675,13 +1694,29 @@ const goalSeekUi = useSheetGoalSeek({
   },
   focus: () => spreadsheetCanvas.value?.focus(), notify: (message, success) => emit('notify', { type: success ? 'success' : 'error', message }),
 })
+const solverUi = useSheetSolver({
+  state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
+    active: workbenchActive.value, blocked: dataToolDialogs.blocked('solver') || dataPanelHostBlocked.value || dataPanelOpen.value || !!quickSortRequest.value,
+    ranges: selectedModelRanges() }),
+  refresh: (studio, unitId, current) => {
+    const model = studio.getWorkbookModel(unitId)
+    if (model && current()) applyExternalWorkbook(readStudioWorkbookView(model))
+    if (current()) commitHistory({ prepared: true, syncSelection: false, current })
+  },
+  focus: () => spreadsheetCanvas.value?.focus(), notify: (message, success) => emit('notify', { type: success ? 'success' : 'error', message }),
+})
+dataToolDialogs.bind('textImport', textImportUi.request)
+dataToolDialogs.bind('textToColumns', textToColumnsUi.request)
+dataToolDialogs.bind('removeDuplicates', removeDuplicatesUi.request)
+dataToolDialogs.bind('goalSeek', goalSeekUi.request)
+dataToolDialogs.bind('solver', solverUi.request)
 watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previous, onCleanup) => {
   filterPanelEditor = undefined
   if (!studio || !unitId || !studio.getWorkbookModel(unitId)) return
   const editor = registerSheetFilterPanelEditor(studio, unitId, {
     open: target => {
-      if (target.unitId !== workbook.value.id || target.sheetId !== activeSheetId.value || sortFilterHostBlocked.value || !finishEdit()) return false
-      if (props.studio !== studio || target.unitId !== workbook.value.id || target.sheetId !== activeSheetId.value || dataPanelHostBlocked.value
+      if (dataToolDialogs.blocked() || target.unitId !== workbook.value.id || target.sheetId !== activeSheetId.value || sortFilterHostBlocked.value || !finishEdit()) return false
+      if (dataToolDialogs.blocked() || props.studio !== studio || target.unitId !== workbook.value.id || target.sheetId !== activeSheetId.value || dataPanelHostBlocked.value
         || studio.currentUserId !== target.userId || studio.editor.history.captureSavepoint(unitId).generation !== target.historyGeneration) return false
       dataPanelColumn.value = target.column
       return openDataPanel('filter', target.column, target.tableId)
@@ -1721,10 +1756,10 @@ watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previou
   if (!studio || !unitId || !studio.getWorkbookModel(unitId)) return
   let insertedSessionId: string | undefined
   const editor = registerSheetFunctionEditor(studio, unitId, {
-    canInsert: () => !dataPanelHostBlocked.value && !dataPanelOpen.value && !sortBusy.value && canInsertFormula.value,
+    canInsert: () => !dataToolDialogs.blocked() && !dataPanelHostBlocked.value && !dataPanelOpen.value && !sortBusy.value && canInsertFormula.value,
     open: target => {
       if (functionEditor !== editor || target.unitId !== workbook.value.id || target.sheetId !== activeSheetId.value
-        || dataPanelHostBlocked.value || dataPanelOpen.value || sortBusy.value || !canInsertFormula.value) return false
+        || dataToolDialogs.blocked() || dataPanelHostBlocked.value || dataPanelOpen.value || sortBusy.value || !canInsertFormula.value) return false
       const revision = studio.getWorkbookRevision(unitId), generation = studio.editor.history.captureSavepoint(unitId).generation,
         userId = studio.currentUserId, model = studio.getWorkbookModel(unitId)
       studio.setSelections(unitId, target.sheetId, [{ startRow: target.range.startRow, endRow: target.range.endRow,
@@ -1884,9 +1919,11 @@ const ribbonTabs = computed(() => createSheetRibbon({
   shortcutPanelOpen: shortcutPanelOpen.value,
   hyperlinkAvailable: canOpenHyperlinkDialog(),
   canSort: canSortDataRange.value,
+  textImportCanOpen: textImportUi.canOpen.value,
   textToColumnsCanOpen: textToColumnsUi.canOpen.value,
   removeDuplicatesCanOpen: removeDuplicatesUi.canOpen.value,
   goalSeekCanOpen: goalSeekUi.canOpen.value,
+  solverCanOpen: solverUi.canOpen.value,
   dataRangeEditable: canUseDataRange.value,
   filterEnabled: activeDataTable.value ? activeDataTable.value.showAutoFilter !== false : Boolean(activeSheet.value?.autoFilter),
   filterHasCriteria: Object.keys((activeDataTable.value ? activeDataTable.value.autoFilter : activeSheet.value?.autoFilter)?.columns ?? {}).length > 0,
@@ -4210,8 +4247,12 @@ async function executeRibbon(commandId: string, params?: unknown) {
   }
   if (SHEET_PRINT_COMMAND_IDS.includes(commandId)) { await printUi.run(commandId, params); return }
   if (printPending.value) return
+  if (commandId === OPEN_SHEET_SOLVER_OPERATION) { solverUi.open(); return }
+  if (solverUi.request.value) return
   if (commandId === OPEN_SHEET_GOAL_SEEK_OPERATION) { goalSeekUi.open(); return }
   if (goalSeekUi.request.value) return
+  if (commandId === SHEET_TEXT_IMPORT_COMMANDS.open) { textImportUi.open(); return }
+  if (textImportUi.request.value) return
   if (commandId === OPEN_SHEET_REMOVE_DUPLICATES_OPERATION) { removeDuplicatesUi.open(); return }
   if (removeDuplicatesUi.request.value) return
   if (commandId === OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION) { textToColumnsUi.open(); return }
@@ -4625,7 +4666,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     <Splitter v-if="!embeddedTab" v-show="menuExtensions?.isUIVisible('content') !== false" class="sheet-canvas-layout" :class="{ 'has-sidebar': sheetSidebarOpen }" :styles="sheetSplitterStyles" orientation="horizontal" @resize="resizeSheetSidebar">
       <SplitterPanel class="sheet-canvas-stack" :min="0" :resizable="sheetSidebarOpen" :destroy-on-hidden="false">
     <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :read-only="contextReadOnly" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
-      :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="sortFilterHostBlocked" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
+      :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="sortFilterHostBlocked || dataToolDialogs.blocked()" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
       :sheet="activeRenderSheet" :primary-chart="activeChartPage" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"
       :sparkline-workbook-context="sparklineSourceHost?.context" :sparkline-samples-service="studio?.sparklineSamplesService"
       :sparkline-assert-current="sparklineSourceHost?.assertCurrent" :sparkline-can-read-source="sparklineSourceHost?.canReadSource"
@@ -4769,9 +4810,22 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       @update:open="pivotChartContext.setOpen" @busy-change="pivotChartContext.setBusy" @owner-change="pivotChartContext.ownerChanged" @applied="pivotChartContext.applied" @closed="pivotChartContext.closed" />
     <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerSourceRange" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
     <SheetQuickSortRangeDialog v-if="quickSortRequest" :request="quickSortRequest" :editable="quickSortEditable" @choose="chooseQuickSortRange" />
+    <SheetTextImportDialog v-if="textImportUi.request.value" :request="textImportUi.request.value" :preview="textImportUi.preview.value"
+      :busy="textImportUi.busy.value" :editable="textImportUi.editable.value" :progress="textImportUi.progress.value"
+      @preview="textImportUi.load" @submit="textImportUi.submit" @change="textImportUi.invalidate" @cancel="textImportUi.close()" />
     <SheetTextToColumnsDialog v-if="textToColumnsUi.request.value" :request="textToColumnsUi.request.value" :editable="textToColumnsUi.editable.value"
       :busy="textToColumnsUi.busy.value" :progress="textToColumnsUi.progress.value" :overwrite-count="textToColumnsUi.overwriteCount.value"
       @submit="textToColumnsUi.submit" @cancel="textToColumnsUi.close()" @settings-change="textToColumnsUi.resetOverwrite" />
+    <SheetSolverDialog v-if="solverUi.request.value" :request="solverUi.request.value" :editable="solverUi.editable.value"
+      :busy="solverUi.busy.value" :progress="solverUi.progress.value" :awaiting-acceptance="solverUi.awaitingAcceptance.value"
+      :picking="solverUi.picking.value" :picked="solverUi.picked.value" @submit="solverUi.submit" @cancel="solverUi.close()"
+      @action="solverUi.action" @accept="solverUi.acceptResult" @pick="solverUi.pick" @save-close="solverUi.saveAndClose"
+      @restore="solverUi.finishResult(false)" @return-parameters="solverUi.finishResult(false, true)" />
+    <div v-if="solverUi.picking.value" class="goal-seek-picker" role="region" aria-label="选择规划求解区域">
+      <Alert type="info" message="请选择求解所需的单元格或区域" />
+      <Button type="primary" @click="solverUi.finishPick">使用当前选区</Button>
+      <Button @click="solverUi.picking.value = undefined">返回</Button>
+    </div>
     <SheetGoalSeekDialog v-if="goalSeekUi.request.value" :request="goalSeekUi.request.value" :editable="goalSeekUi.editable.value"
       :busy="goalSeekUi.busy.value" :progress="goalSeekUi.progress.value" :awaiting-acceptance="goalSeekUi.awaitingAcceptance.value"
       :picking="goalSeekUi.picking.value" :picked="goalSeekUi.picked.value" @submit="goalSeekUi.submit" @cancel="goalSeekUi.close()"

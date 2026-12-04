@@ -6,10 +6,11 @@ import type { CellRange, SheetDataValidationErrorStyle, SheetDataValidationOpera
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import { serializeValidationListCsv } from '../../features/sheet-validation/validation-engine.ts'
 import { cloneModel } from '../../domain/serialization.ts'
-import { moveValidationListItem, parseValidationRanges, validationListItemsFromCsv, validationPanelSettings, validationPickedAddress,
+import { formatValidationRange, moveValidationListItem, parseValidationRanges, validationListItemsFromCsv, validationPanelSettings, validationPickedAddress,
   validationRuleFromPanel, validationUsesOperator, validationUsesTwoFormulas, type ValidationListItem, type ValidationRangeTarget } from '../../features/sheet-validation/validation-panel-state.ts'
 import { sheetOpaqueColorHex } from '../../features/sheet-workbench/sheet-colors.ts'
 import type { SheetDataValidationPanelContext } from './use-sheet-data-validation-workbench.ts'
+import { sheetValidationSelectionDraft, type SheetValidationSelection } from '../../features/sheet-validation/validation-selection.ts'
 
 const props = defineProps<{ open: boolean; context: SheetDataValidationPanelContext; sourceRange: string; canvasRanges?: CellRange[]; selectedRange?: { target: ValidationRangeTarget; value: string } }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; applied: []; add: []; 'request-range-selection': [payload: { target: ValidationRangeTarget; active: boolean }] }>()
@@ -29,6 +30,9 @@ const errorStyles = computed<Array<{ label: string; value: SheetDataValidationEr
 const rule = shallowRef<DataValidationRule | null>(null)
 const selectedRuleId = ref<string>()
 const detailOpen = ref(false)
+const selectionChoice = shallowRef<SheetValidationSelection>()
+const matchingSourceId = ref<string>()
+const applyToMatching = ref(false)
 const advancedOptionsOpen = ref(false)
 const advancedOptionsKeys = computed({
   get: () => advancedOptionsOpen.value ? ['advanced'] : [],
@@ -81,6 +85,7 @@ watch(() => [props.open, props.context.key, props.context.navigationRevision, pr
   stopRangeSelection()
   message.value = ''
   selectedRuleId.value = undefined
+  selectionChoice.value = undefined
   if (props.context.initialRuleId) {
     const target = rules.value.find(candidate => candidate.id === props.context.initialRuleId)
     if (target) { editRule(target); return }
@@ -91,6 +96,7 @@ watch(() => [props.open, props.context.key, props.context.navigationRevision, pr
     return
   }
   loadRule(null)
+  if (props.context.navigationRevision === 0 && props.context.selection) editSelection()
 }, { immediate: true })
 
 watch(() => props.selectedRange, selected => {
@@ -127,6 +133,8 @@ onBeforeUnmount(() => { stopRangeSelection(); props.context.setComposing(false);
 
 function loadRule(current: DataValidationRule | null, initialType?: SheetDataValidationType) {
   loading = true
+  applyToMatching.value = false
+  matchingSourceId.value = current && rules.value.some(rule => rule.id === current.id) ? current.id : undefined
   rule.value = current ? cloneModel(current) : null
   rangeValue.value = current ? rangeLabel(current) : props.sourceRange
   type.value = current?.type ?? initialType ?? 'whole'
@@ -162,6 +170,26 @@ function editRule(current: DataValidationRule) {
   detailOpen.value = true
   message.value = ''
   loadRule(current)
+  selectionChoice.value = undefined
+}
+
+function editSelection(): void {
+  if (disabled.value || composing.value) return
+  try {
+    const selection = props.context.selection?.()
+    if (!selection) return
+    selectionChoice.value = selection
+    if (selection.kind === 'partial' || selection.kind === 'mixed') { detailOpen.value = false; return }
+    chooseSelection(true)
+  } catch (error) { message.value = error instanceof Error ? error.message : '无法读取选区数据验证。' }
+}
+function chooseSelection(extend: boolean): void {
+  if (disabled.value || composing.value || !props.context.isCurrent() || !selectionChoice.value) return
+  const selection = selectionChoice.value, draft = sheetValidationSelectionDraft(selection, extend)
+  loadRule(draft ?? null, 'any')
+  rangeValue.value = selection.ranges.map(range => formatValidationRange(range)).join(', ')
+  matchingSourceId.value = extend ? selection.rule?.id : undefined
+  selectedRuleId.value = undefined; selectionChoice.value = undefined; detailOpen.value = true
 }
 
 watch(listValues, value => {
@@ -218,7 +246,8 @@ async function apply(): Promise<void> {
       renderMode: ruleRenderMode.value, checkboxCustomValues: checkboxCustomValues.value, listMode: listMode.value === 'inline' ? 'custom' : 'reference',
       listItems: listItems.value, listReference: listValues.value.trim().startsWith('=') ? listValues.value.trim() : `=${listValues.value.trim()}` }, ranges,
       rule.value?.metadata || type.value === 'date' ? { metadata: { ...cloneModel(rule.value?.metadata ?? {}), ...(type.value === 'date' ? { showTime: showDateTime.value } : {}) } } : {}, rule.value)
-    const result = await owner.submitAsync({ action: 'replace', rule: updatedRule })
+    const result = await owner.submitAsync({ action: selectedRuleId.value ? 'replace' : 'set', rule: updatedRule,
+      ...(applyToMatching.value && matchingSourceId.value ? { applyToMatchingRuleId: matchingSourceId.value } : {}) })
     if (props.context !== owner) return
     if (!result.accepted) { message.value = result.error; return }
     if (!owner.isCurrent()) return
@@ -335,17 +364,26 @@ function columnLabel(index: number): string {
     <header class="validation-header">
       <strong>{{ title }}</strong>
       <div class="validation-header-actions">
-        <Button v-if="!detailOpen" type="primary" size="small" :disabled="disabled || composing || !context.canAdd" @click="emit('add')">{{ t('sheet.validation.add', '添加规则') }}</Button>
+        <Button v-if="!detailOpen && context.selection" size="small" :disabled="disabled || composing || !context.canAdd" @click="editSelection">{{ t('sheet.validation.edit-selection', '编辑选区') }}</Button>
+        <Button v-if="!detailOpen" type="primary" size="small" :disabled="disabled || composing || !context.canAdd" @click="selectionChoice = undefined; emit('add')">{{ t('sheet.validation.add', '添加规则') }}</Button>
         <Button type="text" size="small" :disabled="busy || composing" :aria-label="t('common.close', '关闭')" @click="context.setOpen(false)"><X :size="16" /></Button>
       </div>
     </header>
+    <div v-if="selectionChoice" class="validation-body">
+      <Alert type="warning" show-icon :title="selectionChoice.kind === 'mixed' ? t('sheet.validation.mixed-selection', '选区包含不同的数据验证设置。继续后可用新规则替换，应用前不会清除原规则。') : t('sheet.validation.partial-selection', '选区中部分单元格尚无数据验证，是否将现有设置扩展到这些单元格？')" />
+      <div class="validation-actions">
+        <Button :disabled="disabled || composing" @click="selectionChoice = undefined">{{ t('common.cancel', '取消') }}</Button>
+        <Button v-if="selectionChoice.kind === 'partial'" :disabled="disabled || composing" @click="chooseSelection(false)">{{ t('sheet.validation.fresh-settings', '使用新设置') }}</Button>
+        <Button type="primary" :disabled="disabled || composing" @click="chooseSelection(true)">{{ selectionChoice.kind === 'partial' ? t('sheet.validation.extend-settings', '扩展现有设置') : t('common.continue', '继续') }}</Button>
+      </div>
+    </div>
     <div v-if="context.pending" class="validation-progress" role="status" aria-live="polite">
       <Spin size="small" />
       <span>{{ t(`sheet.validation.bulk.${context.progress?.phase ?? 'processing'}`, '正在处理单元格') }}<template v-if="context.progress"> {{ context.progress.processed }}<template v-if="context.progress.total !== null"> / {{ context.progress.total }}</template></template></span>
       <Progress v-if="context.progress?.total" :percent="Math.min(100, context.progress.processed / context.progress.total * 100)" :show-info="false" />
       <Button size="small" @click="context.cancel()">{{ t('common.cancel', '取消') }}</Button>
     </div>
-    <div v-if="!detailOpen" class="validation-body validation-list" aria-label="数据验证规则">
+    <div v-if="!detailOpen && !selectionChoice" class="validation-body validation-list" aria-label="数据验证规则">
       <p v-if="!rules.length" class="validation-empty">{{ t('sheet.validation.empty', '此工作表尚无数据验证规则。') }}</p>
       <article v-for="item in rules" :key="item.id" class="validation-rule" :class="{ 'is-selected': item.id === selectedRuleId }">
         <Button type="text" class="validation-rule-main" :disabled="disabled || composing || !context.canEditRule(item)" @click="editRule(item)">
@@ -357,7 +395,7 @@ function columnLabel(index: number): string {
       <Button v-if="rules.length" danger type="text" :disabled="disabled || composing || !context.canRemoveAll" @click="clearAll">{{ t('sheet.validation.remove-all', '清除全部规则') }}</Button>
       <Alert v-if="message" type="error" :title="message" show-icon />
     </div>
-    <Form v-else class="validation-body validation-form" layout="vertical" :disabled="disabled" @submit.prevent="apply">
+    <Form v-if="detailOpen" class="validation-body validation-form" layout="vertical" :disabled="disabled" @submit.prevent="apply">
       <div class="validation-heading">
         <Button type="text" size="small" :disabled="busy || composing" @click="stopRangeSelection(); detailOpen = false">{{ t('common.back', '返回规则列表') }}</Button>
       </div>
@@ -451,15 +489,18 @@ function columnLabel(index: number): string {
             </FormItem>
           </template>
           <Checkbox v-model:checked="showInputMessage">{{ t('sheet.validation.show-input-prompt', '显示输入提示') }}</Checkbox>
-          <FormItem v-if="showInputMessage" :label="t('sheet.validation.prompt-title', '提示标题')"><Input v-model:value="promptTitle" :aria-label="t('sheet.validation.prompt-title', '数据验证提示标题')" /></FormItem>
-          <FormItem v-if="showInputMessage" :label="t('sheet.validation.input-prompt', '输入提示')"><Input v-model:value="prompt" :aria-label="t('sheet.validation.input-prompt', '数据验证输入提示')" /></FormItem>
+          <FormItem v-if="showInputMessage" :label="t('sheet.validation.prompt-title', '提示标题')"><Input v-model:value="promptTitle" :maxlength="32" :aria-label="t('sheet.validation.prompt-title', '数据验证提示标题')" /></FormItem>
+          <FormItem v-if="showInputMessage" :label="t('sheet.validation.input-prompt', '输入提示')"><Input.TextArea v-model:value="prompt" :maxlength="255" :auto-size="{ minRows: 2, maxRows: 5 }" :aria-label="t('sheet.validation.input-prompt', '数据验证输入提示')" /></FormItem>
           <FormItem :label="t('sheet.validation.invalid-action', '无效输入处理')"><Select id="sheet-validation-error-style" v-model:value="errorStyle" :options="errorStyles" :get-popup-container="getPopupContainer" :aria-label="t('sheet.validation.invalid-action', '无效输入处理')" /></FormItem>
           <Checkbox v-model:checked="showErrorMessage">{{ t('sheet.validation.show-error', '输入无效时显示消息') }}</Checkbox>
-          <FormItem v-if="showErrorMessage" :label="t('sheet.validation.error-title', '错误标题')"><Input v-model:value="errorTitle" :aria-label="t('sheet.validation.error-title', '数据验证错误标题')" /></FormItem>
-          <FormItem v-if="showErrorMessage" :label="t('sheet.validation.error-message', '错误消息')"><Input v-model:value="error" :aria-label="t('sheet.validation.error-message', '数据验证错误消息')" /></FormItem>
+          <FormItem v-if="showErrorMessage" :label="t('sheet.validation.error-title', '错误标题')"><Input v-model:value="errorTitle" :maxlength="32" :aria-label="t('sheet.validation.error-title', '数据验证错误标题')" /></FormItem>
+          <FormItem v-if="showErrorMessage" :label="t('sheet.validation.error-message', '错误消息')"><Input.TextArea v-model:value="error" :maxlength="255" :auto-size="{ minRows: 2, maxRows: 5 }" :aria-label="t('sheet.validation.error-message', '数据验证错误消息')" /></FormItem>
           </div>
         </template>
       </Collapse>
+      <FormItem v-if="matchingSourceId">
+        <Checkbox v-model:checked="applyToMatching" :disabled="disabled || composing || !context.canApplyMatching?.(matchingSourceId)">{{ t('sheet.validation.apply-matching', '将更改应用到所有相同设置的单元格') }}</Checkbox>
+      </FormItem>
       <Alert v-if="message" type="error" :title="message" show-icon />
       <div class="validation-actions">
         <Button v-if="rule" danger :disabled="disabled || composing || !context.canEditRule(rule)" @click="clearRule(rule)">{{ t('sheet.validation.clear', '清除规则') }}</Button>

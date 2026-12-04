@@ -1,4 +1,4 @@
-//! Incremental, cell-local delimited text parsing. UTF-16 code units preserve
+//! Incremental delimited text parsing for cells and file records. UTF-16 units preserve
 //! spreadsheet strings, including unpaired surrogates, across the JS boundary.
 
 use crate::ComputeError;
@@ -17,6 +17,10 @@ pub struct TextToColumnsParams {
     pub collapse: bool,
     pub max_columns: usize,
     pub max_output_cells: usize,
+    /// File mode parses one source stream into at most this many records.
+    /// Absent keeps the existing cell-local split contract.
+    #[serde(default)]
+    pub record_rows: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -39,13 +43,23 @@ impl TextToColumnsParams {
             || self.delimiters.len() > 6
             || self.delimiters.iter().any(|unit| *unit > 0xffff)
             || ![0, 34, 39].contains(&self.qualifier)
+            || self.record_rows.is_some_and(|rows| {
+                self.source_rows != 1
+                    || rows == 0
+                    || rows > 1_048_576
+                    || self.delimiters.iter().any(|unit| [10, 13].contains(unit))
+            })
         {
             return Err(ComputeError::invalid(
                 "Invalid text-to-columns dimensions or options",
             ));
         }
         let input_bytes = (self.text_units + self.source_rows + 1) * 4;
-        let output_bytes = (self.text_units + self.max_output_cells + self.source_rows + 2) * 4;
+        let output_rows = self
+            .record_rows
+            .unwrap_or(self.source_rows)
+            .min(self.max_output_cells);
+        let output_bytes = (self.text_units + self.max_output_cells + output_rows + 2) * 4;
         Ok(TextToColumnsMemory {
             input_bytes,
             output_bytes,
@@ -110,8 +124,14 @@ impl TextToColumns {
             .map_err(|_| ComputeError::memory())?;
         fields.push(0);
         let mut rows = Vec::new();
-        rows.try_reserve_exact(params.source_rows + 1)
-            .map_err(|_| ComputeError::memory())?;
+        rows.try_reserve_exact(
+            params
+                .record_rows
+                .unwrap_or(params.source_rows)
+                .min(params.max_output_cells)
+                + 1,
+        )
+        .map_err(|_| ComputeError::memory())?;
         rows.push(0);
         Ok(Self {
             source,
@@ -133,7 +153,9 @@ impl TextToColumns {
         if self.fields.len() - 1 >= self.params.max_output_cells {
             return Err(ComputeError::memory());
         }
-        if self.fields.len() - 1 - self.rows[self.row] as usize >= self.params.max_columns {
+        if self.fields.len() - 1 - *self.rows.last().expect("row sentinel exists") as usize
+            >= self.params.max_columns
+        {
             return Err(ComputeError::invalid(
                 "Text output exceeds the last spreadsheet column",
             ));
@@ -142,8 +164,26 @@ impl TextToColumns {
         Ok(())
     }
 
+    fn finish_record(&mut self) -> Result<(), ComputeError> {
+        if self
+            .params
+            .record_rows
+            .is_some_and(|limit| self.rows.len() > limit)
+        {
+            return Err(ComputeError::invalid(
+                "Text output exceeds the last spreadsheet row",
+            ));
+        }
+        self.finish_field()?;
+        self.rows.push((self.fields.len() - 1) as u32);
+        self.quoted = false;
+        self.at_start = true;
+        self.skip_delimiters = false;
+        Ok(())
+    }
+
     /// Advances a bounded number of UTF-16 units or empty-row boundaries;
-    /// one escaped qualifier pair may add one unit to the requested budget.
+    /// One escaped qualifier pair or CRLF may add one unit to the requested budget.
     pub fn step(&mut self, budget: u32) -> Result<bool, ComputeError> {
         if self.consumed || budget == 0 {
             return Err(ComputeError::invalid(
@@ -154,8 +194,21 @@ impl TextToColumns {
         while self.row < self.params.source_rows && work < budget {
             let end = self.offsets[self.row + 1] as usize;
             if self.position == end {
-                self.finish_field()?;
-                self.rows.push((self.fields.len() - 1) as u32);
+                if self.params.record_rows.is_some() && self.quoted {
+                    return Err(ComputeError::invalid("Unterminated quoted text record"));
+                }
+                let trailing_break = self.params.record_rows.is_some()
+                    && (end == 0
+                        || self
+                            .source
+                            .get(end - 1)
+                            .is_some_and(|unit| [10, 13].contains(unit)))
+                    && self.at_start
+                    && self.fields.len() - 1
+                        == *self.rows.last().expect("row sentinel exists") as usize;
+                if !trailing_break {
+                    self.finish_record()?;
+                }
                 self.row += 1;
                 self.quoted = false;
                 self.at_start = true;
@@ -164,6 +217,15 @@ impl TextToColumns {
                 continue;
             }
             let unit = self.source[self.position];
+            if self.params.record_rows.is_some() && !self.quoted && [10, 13].contains(&unit) {
+                self.finish_record()?;
+                self.position += 1;
+                if unit == 13 && self.position < end && self.source[self.position] == 10 {
+                    self.position += 1;
+                }
+                work += 1;
+                continue;
+            }
             let separator = self.params.delimiters.contains(&unit);
             if self.skip_delimiters && separator {
                 self.position += 1;
@@ -242,6 +304,7 @@ mod tests {
             collapse,
             max_columns: 16_384,
             max_output_cells: source.len() + input.len(),
+            record_rows: None,
         };
         let mut owner = TextToColumns::new(source, offsets, params, 256 * 1024 * 1024)
             .expect("small valid sample must create an owner");
@@ -303,6 +366,7 @@ mod tests {
             collapse: false,
             max_columns: 16_384,
             max_output_cells: 7,
+            record_rows: None,
         };
         let offsets = vec![0, source.len() as u32];
         let mut owner = TextToColumns::new(source, offsets, params, 256 * 1024 * 1024)
@@ -329,6 +393,7 @@ mod tests {
             collapse: false,
             max_columns: 1,
             max_output_cells: 4,
+            record_rows: None,
         };
         assert!(
             TextToColumns::new(vec![97, 44, 98], vec![0, 2], params.clone(), usize::MAX).is_err(),
@@ -344,5 +409,89 @@ mod tests {
             owner.take_result().is_err(),
             "failed partial output must never be published"
         );
+    }
+
+    fn records(text: &str, max_rows: usize, max_columns: usize) -> TextToColumns {
+        let source: Vec<u32> = text.encode_utf16().map(u32::from).collect();
+        let params = TextToColumnsParams {
+            source_rows: 1,
+            text_units: source.len(),
+            delimiters: vec![44],
+            qualifier: 34,
+            collapse: false,
+            max_columns,
+            max_output_cells: source.len() + 1,
+            record_rows: Some(max_rows),
+        };
+        let offsets = vec![0, source.len() as u32];
+        TextToColumns::new(source, offsets, params, 256 * 1024 * 1024)
+            .expect("file fixture must fit its input budget")
+    }
+
+    #[test]
+    fn file_records_preserve_multiline_quotes_escapes_and_empty_records() {
+        let mut owner = records("a,\"北\r\n京\"\r\n\r\n\"x\"\"y\",z,\n", 10, 4);
+        while !owner
+            .step(1)
+            .expect("record state survives every code-unit boundary")
+        {}
+        let result = owner
+            .take_result()
+            .expect("complete records are published together");
+        assert_eq!(result.rows, vec![0, 2, 3, 6]);
+        let fields: Vec<String> = result
+            .fields
+            .windows(2)
+            .map(|field| {
+                let units: Vec<u16> = result.text[field[0] as usize..field[1] as usize]
+                    .iter()
+                    .map(|unit| *unit as u16)
+                    .collect();
+                String::from_utf16(&units).expect("fixture is valid UTF-16")
+            })
+            .collect();
+        assert_eq!(fields, vec!["a", "北\r\n京", "", "x\"y", "z", ""]);
+    }
+
+    #[test]
+    fn file_empty_input_and_final_terminators_do_not_add_phantom_records() {
+        for (source, expected) in [
+            ("", 0),
+            ("a\n", 1),
+            ("\n", 1),
+            ("\n\n", 2),
+            ("\"\"", 1),
+            (",", 1),
+        ] {
+            let mut owner = records(source, 10, 4);
+            while !owner
+                .step(1)
+                .expect("empty and terminated records are valid")
+            {}
+            assert_eq!(
+                owner
+                    .take_result()
+                    .expect("record result must finish")
+                    .rows
+                    .len()
+                    - 1,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn record_limits_and_unterminated_quotes_reject_without_partial_output() {
+        for (source, rows, columns) in [("a\nb", 1, 2), ("a,b", 2, 1), ("\"a\nb", 2, 2)] {
+            let mut owner = records(source, rows, columns);
+            assert!(
+                owner.step(100).is_err(),
+                "invalid records cannot be partially imported"
+            );
+            assert!(
+                owner.take_result().is_err(),
+                "failed output must remain private"
+            );
+        }
     }
 }

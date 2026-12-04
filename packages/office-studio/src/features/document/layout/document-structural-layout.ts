@@ -3,7 +3,8 @@ import { runText } from '../model/document-model'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
 import { isDocumentStructuredBlock } from '../model/document-structural-blocks'
 import { documentDecoratedBlockInsets, documentColumnMetrics, documentColumnWidths } from '../model/document-structural-geometry'
-import type { DocumentSectionFlow } from './document-section-flow'
+import type { DocumentParagraphDestinationFrame, DocumentSectionFlow } from './document-section-flow'
+import { documentKeepContentRequirement } from './document-pagination-rules'
 import type { DocumentLayout, LayoutColumn, LayoutFlowLocation, LayoutPage, LayoutRect } from './document-layout-types'
 import { documentQuoteLineColor } from '../model/document-structured-appearance'
 
@@ -113,7 +114,11 @@ export function layoutDocumentStructuredBlock(block: DocumentBlock, flow: Docume
   appendStructureSources(block, flow, result, start, cursorLocation(flow), block.children!.length ? [contentEnd] : [])
 }
 
-interface ParentFrame { page: LayoutPage; column: LayoutColumn; location: LayoutFlowLocation; top: number; x: number; width: number; height: number; fullContentHeight: number }
+interface ParentFrame {
+  page: LayoutPage; column: LayoutColumn; location: LayoutFlowLocation; top: number; x: number; width: number; height: number; fullContentHeight: number
+  /** A committed full-width story notice closes every sibling's content row. */
+  contentBottom?: number
+}
 
 function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: DocumentLayout, append: AppendChildren): void {
   const group = block.columns!, metrics = documentColumnMetrics(group)
@@ -143,6 +148,8 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
   const previewFrameAt = (index: number): ParentFrame | undefined => {
     if (frames[index]) return frames[index]
     if (index !== frames.length) return undefined
+    // Stateful candidate prediction is handled by the child transition below.
+    if (flow.paragraphDestinationDependsOnCursor) return undefined
     const next = flow.nextParagraphFrame()
     return next ? { page: next.page, column: next.column, location: next.location, top: next.cursor,
       x: next.column.x, width: next.column.width, height: Math.max(1, next.column.y + next.column.height - next.cursor),
@@ -153,12 +160,80 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
     const childFrame = (frame: ParentFrame) => {
       const dimensions = documentColumnWidths(group, frame.width)
       const x = frame.x + dimensions.widths.slice(0, columnIndex).reduce((sum, width) => sum + width + dimensions.gap, 0), width = dimensions.widths[columnIndex]!
-      return { ...frame.page, content: { x, y: frame.top, width, height: frame.height }, columnCount: 1, columnGap: 0,
+      return { ...frame.page, content: { x, y: frame.top, width, height: frame.contentBottom === undefined ? frame.height
+        : Math.max(0, Math.min(frame.height, frame.contentBottom - frame.top)) }, columnCount: 1, columnGap: 0,
         maximumContentHeight: frame.fullContentHeight }
+    }
+    const mappedDestination = (parent: DocumentParagraphDestinationFrame, target: DocumentSectionFlow,
+      advance: (height: number) => DocumentParagraphDestinationFrame | undefined,
+      fragment = target.location.sectionFragment + 1): DocumentParagraphDestinationFrame => {
+      const prepared = childFrame({ page: parent.page, column: parent.column, location: parent.location, top: parent.cursor,
+        x: parent.column.x, width: parent.column.width, height: Math.max(0, parent.column.y + parent.column.height - parent.cursor),
+        fullContentHeight: parent.fullContentHeight })
+      const width = Math.max(1, prepared.content.width - 2 * metrics.horizontalPadding), mapped: DocumentParagraphDestinationFrame = {
+        page: { ...prepared, sections: [] }, column: { ...target.column, x: prepared.content.x + metrics.horizontalPadding,
+          y: prepared.content.y, width, height: prepared.content.height, usedHeight: 0, full: false },
+        location: { ...target.location, sectionFragment: fragment, column: 0 },
+        cursor: parent.cursor, fullContentHeight: parent.fullContentHeight, obstacles: parent.obstacles }
+      const mapNext = (next: DocumentParagraphDestinationFrame | undefined) => next ? mappedDestination(next, target,
+        height => next.nextAfterContent?.(height), fragment + 1) : undefined
+      mapped.nextAfterContent = height => mapNext(advance(height))
+      mapped.advanceForRequirement = requirement => {
+        if (parent.advanceForRequirement) {
+          const next = parent.advanceForRequirement(requirement)
+          return next === parent ? mapped : mapNext(next)
+        }
+        const room = mapped.column.y + mapped.column.height - mapped.cursor,
+          required = requirement.keepTogether ? documentKeepContentRequirement(requirement.height, mapped.fullContentHeight, room,
+            Math.abs(room - mapped.fullContentHeight) <= 1e-6) : requirement.height
+        return (requirement.referenceFloor ?? 0) <= mapped.page.index && (required === undefined || required <= room + 1e-6)
+          ? mapped : mapped.nextAfterContent!(0)
+      }
+      mapped.advanceForOpening = height => mapped.advanceForRequirement!({ height })
+      for (const key of ['nextAfterContent', 'advanceForRequirement', 'advanceForOpening']) Object.defineProperty(mapped, key, { enumerable: false })
+      return mapped
+    }
+    const parentDestination = (index: number, cursor: number, afterContent: boolean): DocumentParagraphDestinationFrame | undefined => {
+      const next = frames[index + 1]
+      if (next) {
+        const parent: DocumentParagraphDestinationFrame = { page: next.page, column: { ...next.column,
+          height: next.contentBottom === undefined ? next.column.height : Math.max(0, next.contentBottom - next.column.y) }, location: { ...next.location },
+          cursor: next.top, fullContentHeight: next.fullContentHeight, obstacles: [] }
+        parent.nextAfterContent = height => parentDestination(index + 1, next.top + height, height > 0)
+        return parent
+      }
+      const current = frames[index]
+      if (!current || index !== frames.length - 1) return undefined
+      const ending = Math.max(cursor, flow.cursor, current.column.y + current.column.usedHeight)
+      return flow.nextParagraphFrame({ cursor: ending, afterContent: afterContent || ending > current.top + 1e-6 })
     }
     const child = flow.fork(index => childFrame(frameAt(index)), index => {
       const preview = previewFrameAt(index)
       return preview && childFrame(preview)
+    }, {
+      beforePageOverflow: target => {
+        const local = target.pages.indexOf(target.page), parent = frames[local]
+        if (local !== frames.length - 1 || !parent) return
+        // Real and speculative transitions use the same candidate bottom.
+        // Siblings already placed in this parent frame can require a later Y.
+        const ending = Math.max(target.cursor, parent.column.y + parent.column.usedHeight)
+        if (flow.paragraphDestinationDependsOnCursor) parent.contentBottom = ending
+        if (ending > flow.cursor) flow.consume(ending - flow.cursor)
+      },
+      previewNextFrame: (target, request) => {
+        const local = target.pages.indexOf(target.page), next = parentDestination(local, request.cursor ?? target.cursor, request.afterContent === true)
+        return next && mappedDestination(next, target, height => next.nextAfterContent?.(height))
+      },
+      replayPageFrame: index => childFrame(frameAt(index)),
+      checkpoint: () => {
+        const parent = flow.checkpoint()
+        if (!parent) return undefined
+        const retained = frames.map(frame => ({ ...frame })), previousEndings = [...endings], previousContentEnds = [...contentEnds]
+        return () => {
+          parent.restore(); frames.length = 0; frames.push(...retained)
+          endings.length = 0; endings.push(...previousEndings); contentEnds.length = 0; contentEnds.push(...previousContentEnds)
+        }
+      },
     })
     const childStart = cursorLocation(child)
     child.withColumnInsets(metrics.horizontalPadding, metrics.horizontalPadding, () => append(column.blocks, child))

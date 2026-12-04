@@ -389,6 +389,10 @@ function validateRuleSettings(rule: SheetDataValidationDraft, previous?: SheetDa
   for (const key of ['formula1', 'formula2', 'errorTitle', 'error', 'promptTitle', 'prompt'] as const) {
     if (rule[key] !== undefined && typeof rule[key] !== 'string') throw new TypeError(`数据验证 ${key} 必须是文本。`)
   }
+  for (const [key, maximum] of [['errorTitle', 32], ['promptTitle', 32], ['error', 255], ['prompt', 255]] as const) {
+    const value = rule[key]
+    if (value !== undefined && value !== previous?.[key] && value.length > maximum) throw new RangeError(`数据验证 ${key} 不能超过 ${maximum} 个字符。`)
+  }
   for (const key of ['allowBlank', 'showDropDown', 'showErrorMessage', 'showInputMessage'] as const) {
     if (rule[key] !== undefined && typeof rule[key] !== 'boolean') throw new TypeError(`数据验证 ${key} 必须是布尔值。`)
   }

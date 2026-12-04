@@ -140,3 +140,24 @@ test('preview does not invoke custom page providers or page-transition hooks tha
   assert.equal(providerCalls, 1); assert.equal(flow.nextParagraphFrame(), undefined)
   assert.equal(providerCalls, 1); assert.equal(transitionCalls, 0); assert.deepEqual(flow.pages, before)
 })
+
+test('ordinary same-width intermediate columns still inspect a later wider terminal frame before committing', () => {
+  const value = fixture([80, 80, 320], 'B'.repeat(72)), flow = new DocumentSectionFlow(value), result = empty(flow)
+  flow.section.columns[1].height = 40
+  const before = structuredClone(value)
+  appendDocumentBlocks(value.blocks, flow, result, measurer, { balanceColumns: false })
+  assert.equal(at(result, 0, 0).length, 4)
+  assert.equal(at(result, 0, 1).length, 0); assert.equal(at(result, 0, 2).length, 2)
+  assert.equal(source(result), 'B'.repeat(72)); assert.deepEqual(value, before)
+})
+
+test('ordinary private content routes do not mutate actual multi-column used heights', () => {
+  const value = fixture([80, 120, 200], 'B'), flow = new DocumentSectionFlow(value)
+  flow.consume(20)
+  const before = structuredClone(flow.pages), cursor = flow.cursor, next = flow.nextParagraphFrame()
+  const later = next.nextAfterContent(40), following = later.nextAfterContent(60)
+  assert.equal(later.column.width, 200); assert.equal(following.page.index, 1)
+  assert.equal(following.column.width, 80); assert.deepEqual(flow.pages, before); assert.equal(flow.cursor, cursor)
+  flow.nextColumn(); flow.consume(40); flow.nextColumn()
+  assert.deepEqual(later.column, flow.column); assert.equal(later.cursor, flow.cursor)
+})

@@ -17,6 +17,20 @@ beforeAll(async () => {
 }, 60_000)
 afterAll(async () => { await vite?.close() })
 const area = (row = 0, column = 0, endRow = row, endCol = column) => ({ startRow: row, endRow, startCol: column, endCol })
+
+test('selection draft inspection is read-only and matching capability includes every protected target',()=>{
+  const h=host((_model,sheet)=>{
+    sheet.dataValidations.push({...cloneModel(sheet.dataValidations[0]),id:'date-copy',ranges:[area(8)]})
+    sheet.rangeProtectionRules=[{id:'read-only',ranges:[area(8)],ownerUserId:'owner',allowedUserIds:[],viewState:'othersCanView',editState:'onlyMe'}]
+  })
+  try{
+    const before=cloneModel(h.current()),owner=h.show();h.state.ranges=[area(0,0,2,0)]
+    const choice=owner.selection();assert.equal(choice.kind,'partial');assert.equal(choice.rule.id,'date')
+    assert.equal(owner.canApplyMatching('date'),false);assert.deepEqual(h.current(),before);assert.equal(h.count(),0)
+    h.state.ranges=[area(0,0,3,0)];assert.equal(owner.selection().kind,'mixed')
+    owner.setOpen(false);owner.closed();assert.deepEqual(h.current(),before)
+  }finally{h.dispose()}
+})
 function host(configure = () => {}) {
   const model = createBlankWorkbook(), sheet = model.sheets[0]
   model.id = 'validation-panel-host'; model.activeSheetId = sheet.id = 'data'; model.calculationMode = 'manual'

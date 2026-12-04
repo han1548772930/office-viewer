@@ -10,7 +10,7 @@ export class GoalSeekGate {
   onChange?: () => void
   get paused(): boolean { return this.mode === 'paused' && this.iteration >= this.stepUntil }
   get stopped(): boolean { return this.mode === 'stopped' }
-  update(state: GoalSeekState): void { this.iteration = state.iteration }
+  update(state: Pick<GoalSeekState, 'iteration'>): void { this.iteration = state.iteration }
   control(action: GoalSeekAction): void {
     if (this.stopped) return
     if (action === 'stop') this.mode = 'stopped'
@@ -18,7 +18,7 @@ export class GoalSeekGate {
     else { this.mode = 'paused'; this.stepUntil = this.iteration + Number(action === 'step') }
     this.wake?.(); this.onChange?.()
   }
-  async checkpoint(state: GoalSeekState, check: () => void): Promise<void> {
+  async checkpoint(state: Pick<GoalSeekState, 'iteration'>, check: () => void): Promise<void> {
     this.iteration = state.iteration
     while (this.paused) {
       check(); this.onChange?.()

@@ -16,6 +16,36 @@ beforeAll(async () => {
 }, 60_000)
 afterAll(async () => { await vite?.close() })
 const area = (row = 0, column = 0, endRow = row, endCol = column) => ({ startRow: row, endRow, startCol: column, endCol })
+
+test('matching settings update all ranges through Facade in one history and public reopen',async()=>{
+  const h=fixture((_model,sheet)=>sheet.dataValidations.push({...cloneModel(sheet.dataValidations[1]),id:'number-copy',ranges:[area(20,0,22,1)]}))
+  try {
+    const before=cloneModel(h.current()),worksheet=h.book.getActiveSheet()
+    assert.equal(worksheet.getRange('A9:A24').getDataValidationSelection().kind,'partial')
+    await worksheet.updateMatchingDataValidations('number',{type:'whole',operator:'between',formula1:'5',formula2:'50'})
+    assert.equal(h.count(),1);const result=cloneModel(h.current())
+    assert.equal(h.rules().filter(rule=>rule.type==='whole').length,1)
+    assert.deepEqual(h.rules().find(rule=>rule.id==='number').ranges,[area(8,0,12,1),area(20,0,22,1)])
+    h.book.undo();assert.deepEqual(h.current(),before);h.book.redo();assert.deepEqual(h.current(),result)
+    const reopened=new OfficeStudio({workbook:h.book.save()})
+    try{assert.deepEqual(reopened.getWorkbookModel(result.id).sheets[0].dataValidations,result.sheets[0].dataValidations)}finally{reopened.dispose()}
+  }finally{h.dispose()}
+})
+test('matching checkbox scalar migration is atomic and an inaccessible matching range rejects the entire edit',async()=>{
+  for(const denied of [false,true]) {
+    const h=fixture((_model,sheet)=>{
+      sheet.dataValidations=[createSheetDataValidationRule({id:'one',type:'checkbox',formula1:'YES',formula2:'NO'},[area(0)]),
+        createSheetDataValidationRule({id:'two',type:'checkbox',formula1:'YES',formula2:'NO'},[area(5)])]
+      sheet.cells['0:0']=createCell(0,0,'YES');sheet.cells['5:0']=createCell(5,0,'NO')
+      if(denied)sheet.rangeProtectionRules=[{id:'locked',ranges:[area(5)],ownerUserId:'owner',allowedUserIds:[],viewState:'othersCanView',editState:'onlyMe'}]
+    })
+    try{
+      const before=cloneModel(h.current()),pending=h.book.getActiveSheet().updateMatchingDataValidations('one',{type:'checkbox',formula1:'OK',formula2:'WAIT'})
+      if(denied){await assert.rejects(pending);assert.deepEqual(h.current(),before);assert.equal(h.count(),0)}
+      else{await pending;assert.equal(h.current().sheets[0].cells['0:0'].value,'OK');assert.equal(h.current().sheets[0].cells['5:0'].value,'WAIT');assert.equal(h.count(),1);h.book.undo();assert.deepEqual(h.current(),before)}
+    }finally{h.dispose()}
+  }
+})
 function fixture(configure = () => {}) {
   const model = createBlankWorkbook(), sheet = model.sheets[0]
   model.id = 'validation-rules'; model.activeSheetId = sheet.id = 'data'; model.calculationMode = 'manual'

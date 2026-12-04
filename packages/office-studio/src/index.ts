@@ -379,6 +379,8 @@ export { SHEET_DATA_VALIDATION_COMMANDS, SHEET_DATA_VALIDATION_ASYNC_COMMANDS, p
   type SheetSetDataValidationInput, type SheetRemoveDataValidationInput, type SheetClearDataValidationInput,
   type SheetClearDataValidationTypesInput, type SheetDataValidationSubmitResult } from './features/sheet-validation/validation-rule-command.ts'
 export type { SheetDataValidationAsyncOptions, SheetCheckboxRuleCellProgress } from './features/sheet-validation/validation-checkbox-rule-cells-async.ts'
+export { inspectSheetValidationSelection, matchingSheetValidationRules, sheetValidationSelectionDraft,
+  type SheetValidationSelection } from './features/sheet-validation/validation-selection.ts'
 export { SHEET_VALIDATION_DROPDOWN_OPERATIONS, type SheetValidationDropdownLocation, type SheetValidationDropdownRequest,
   type SheetValidationDropdownShowInput, type SheetValidationDropdownHideInput } from './features/sheet-validation/validation-dropdown.ts'
 export type { SheetFontFormatAction, SheetFontFormatCommandInput, SheetFontFormatCommandParams,
@@ -774,3 +776,15 @@ export type { SheetGoalSeekCommandInput } from './api/sheet-goal-seek-commands.t
 export { OPEN_SHEET_GOAL_SEEK_OPERATION, registerSheetGoalSeekEditor } from './api/sheet-goal-seek-editors.ts'
 export type { SheetGoalSeekRuntime, SheetGoalSeekResult } from './features/sheet-workbench/sheet-goal-seek-service.ts'
 export type { GoalSeekAction, GoalSeekOptions, GoalSeekState, GoalSeekProgress, GoalSeekOutput } from './compute/goal-seek-protocol.ts'
+export { SHEET_SOLVER_COMMAND, SHEET_SOLVER_SETTINGS_COMMAND, SHEET_SOLVER_RESET_COMMAND, registerSheetSolverCommands, sheetSolverCommandInput, bindSheetSolverRuntime } from './api/sheet-solver-commands.ts'
+export type { SheetSolverCommandInput } from './api/sheet-solver-commands.ts'
+export { OPEN_SHEET_SOLVER_OPERATION, registerSheetSolverEditor } from './api/sheet-solver-editors.ts'
+export type { SheetSolverRuntime, SheetSolverResult } from './features/sheet-workbench/sheet-solver-service.ts'
+export type { SolverAction, SolverOptions, SolverConstraint, SolverState, SolverProgress, SolverOutput } from './compute/solver-protocol.ts'
+
+export { SHEET_TEXT_IMPORT_COMMANDS, SheetTextImportOverwriteError, bindSheetTextImportRuntime, registerSheetTextImportCommands } from './api/sheet-text-import-commands.ts'
+export type { SheetTextImportInput } from './api/sheet-text-import-commands.ts'
+export { registerSheetTextImportEditor } from './api/sheet-text-import-editors.ts'
+export type { SheetTextImportEditor } from './api/sheet-text-import-editors.ts'
+export { readSheetTextImportSource } from './features/sheet-workbench/sheet-text-import.ts'
+export type { SheetTextImportReadOptions, SheetTextImportPreview, SheetTextImportResult } from './features/sheet-workbench/sheet-text-import.ts'

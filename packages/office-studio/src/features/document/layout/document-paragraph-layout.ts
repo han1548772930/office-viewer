@@ -4,7 +4,7 @@ import type { ParagraphListMarker } from '../model/document-lists'
 import { codeBlockData } from '../code-blocks/code-blocks'
 import { documentCodeTabFont, documentCodeTabGrid, documentCodeTabRun } from '../code-blocks/document-code-tabs'
 import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay, type LayoutImage, type LayoutLine, type LayoutMeasurer, type LayoutRect } from './document-layout-types'
-import type { DocumentParagraphDestinationFrame, DocumentSectionFlow } from './document-section-flow'
+import type { DocumentParagraphDestinationFrame, DocumentParagraphTailRequirement, DocumentSectionFlow } from './document-section-flow'
 import { paragraphLineHeight, positionLine, runFont, wrapRunSteps, type RawLine } from './document-text-layout'
 import { documentTocPageTab } from '../toc/document-toc-layout'
 import { planDocumentParagraphFragment } from './document-pagination-rules'
@@ -158,13 +158,18 @@ export function* measureDocumentParagraphSteps(block: DocumentBlock, list: Parag
 export interface DocumentParagraphContinuation { offset: number; lineIndex: number; spaceBefore?: number }
 
 export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: ParagraphListMarker | undefined, flow: DocumentSectionFlow,
-  result: DocumentLayout, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig, trailingHeight: number | ((contentHeight?: number) => number) = 0,
+  result: DocumentLayout, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig,
+  trailingHeight: number | ((contentHeight?: number, destination?: DocumentParagraphDestinationFrame) => number | DocumentParagraphTailRequirement) = 0,
   continuation?: DocumentParagraphContinuation, leadingHeight = 0,
   openingSpaceBefore?: (destination?: DocumentParagraphDestinationFrame) => number): Generator<DocumentPaginationProgress, void> {
   const codeData = codeBlockData(block), text = runText(block.runs)
   let spaceBefore = continuation?.lineIndex ? 0 : openingSpaceBefore?.() ?? 0
   let openingHeight = leadingHeight + spaceBefore
-  const tailHeight = (contentHeight = 0) => typeof trailingHeight === 'function' ? trailingHeight(contentHeight) : trailingHeight
+  const tailRequirement = (contentHeight = 0, destination?: DocumentParagraphDestinationFrame): DocumentParagraphTailRequirement => {
+    const value = typeof trailingHeight === 'function' ? trailingHeight(contentHeight, destination) : trailingHeight
+    return typeof value === 'number' ? { height: value, referenceFloor: 0 } : value
+  }
+  const tailHeight = (contentHeight = 0, destination?: DocumentParagraphDestinationFrame) => tailRequirement(contentHeight, destination).height
   const embeddedHeight = documentEmbeddedBlockHeight(block, flow.fullPageContentHeight)
   if (embeddedHeight !== undefined) {
     let band: ReturnType<DocumentSectionFlow['imageWrapBand']>, leading = 0
@@ -173,6 +178,9 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       spaceBefore = continuation?.lineIndex ? 0 : openingSpaceBefore?.() ?? 0
       leading = continuation?.lineIndex ? 0 : leadingHeight + spaceBefore
       const contentHeight = () => embeddedHeight + (continuation?.lineIndex ? 0 : leadingHeight + (openingSpaceBefore?.() ?? 0))
+      const tail = tailRequirement(contentHeight())
+      if (contentHeight() + tail.height <= flow.fullPageContentHeight + 1e-6) flow.advanceToPage(tail.referenceFloor)
+      if (column !== flow.column) continue
       flow.ensureRoom(embeddedHeight + leading + tailHeight(embeddedHeight + leading),
         () => contentHeight() + tailHeight(contentHeight()))
       if (column !== flow.column) continue
@@ -269,11 +277,12 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       else {
         const full = Math.abs(available - flow.column.width) < 1e-6 ? measured : yield* measureDocumentParagraphSteps(block,
           list, flow.column.width, measurer, display, parentCode, 0, 0, flow.fullPageContentHeight, parentCode !== undefined, openingHeight)
-        actual = { height: full.height, referenceFloor: 0 }
+        actual = { height: full.height, referenceFloor: flow.referencePageFloor(full.lines.flatMap(line =>
+          line.glyphs.filter(glyph => glyph.note?.role === 'reference').map(glyph => glyph.run.id))) }
       }
       checkedKeepFrame = currentKey
-      const trailing = tailHeight(actual.height), required = actual.height + trailing
-      if (required <= flow.fullPageContentHeight + 1e-6) flow.advanceToPage(actual.referenceFloor)
+      const trailing = tailRequirement(actual.height), required = actual.height + trailing.height
+      if (required <= flow.fullPageContentHeight + 1e-6) flow.advanceToPage(Math.max(actual.referenceFloor, trailing.referenceFloor))
       const currentRequired = () => {
         const height = actual.height - spaceBefore + (openingSpaceBefore?.() ?? 0)
         return height + tailHeight(height)
@@ -282,17 +291,22 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       if (currentKey !== flowKey()) { fragmentEnd = -1; continue }
     }
     if (flow.paginationEnabled && pagination.widowControl && widowDestinationKey !== currentKey) {
-      widowDestination = flow.nextParagraphFrame(); widowDestinationKey = currentKey
+      widowDestination = flow.paragraphDestinationDependsOnCursor ? undefined : flow.nextParagraphFrame(); widowDestinationKey = currentKey
     }
     if (flow.paginationEnabled && pagination.widowControl && wrappedPlanFrame !== currentKey
-      && (flow.hasWrapObstacles || widowDestination && Math.abs(widowDestination.column.width - flow.column.width) > 1e-6)) {
+      && (flow.hasWrapObstacles || flow.paragraphDestinationDependsOnCursor || widowDestination?.nextAfterContent
+        || widowDestination && Math.abs(widowDestination.column.width - flow.column.width) > 1e-6)) {
       const actual = yield* measureDocumentParagraphFlowSteps({ block, list, flow, measurer, display, code: parentCode,
         geometry: wholeGeometry, openingHeight, spaceBefore, lineIndex, offset: baseOffset + raw.start,
         maximumHeight: flow.remainingContentHeight, overflowRows: 2, measureRow: measureDocumentImageTextRowSteps })
-      const heights = actual.rows.map(row => row.height), tail = actual.complete ? tailHeight(actual.height) : 0
+      const terminal = actual.complete ? tailRequirement(actual.height) : { height: 0, referenceFloor: 0 }
+      const heights = actual.rows.map(row => row.height), tail = terminal.height
+      if (actual.complete && heights.at(-1)! + tail <= flow.fullPageContentHeight + 1e-6)
+        actual.rows.at(-1)!.referenceFloor = Math.max(actual.rows.at(-1)!.referenceFloor, terminal.referenceFloor)
       const plan = yield* planDocumentParagraphDestinationWidow({ block, list, flow, destination: widowDestination, current: actual,
-        lineIndex, openingHeight, spaceBefore, destinationSpaceBefore: widowDestination ? openingSpaceBefore?.(widowDestination) ?? 0 : spaceBefore,
-        trailingHeight: tailHeight(actual.height), measurer, display, code: parentCode, moveFloating: !floatingCommitted && lineIndex === 0,
+        lineIndex, openingHeight, spaceBefore, destinationSpaceBefore: destination => openingSpaceBefore?.(destination) ?? spaceBefore,
+        trailingHeight: tailHeight(actual.height), destinationTrailingHeight: tailRequirement,
+        measurer, display, code: parentCode, moveFloating: !floatingCommitted && lineIndex === 0,
         floatingObstacles: [...floating, ...floatingShapes].flatMap(item => item.obstacle ? [item.obstacle] : []),
         geometry: width => paragraphGeometry(block, list, width, measurer), measureRow: measureDocumentImageTextRowSteps })
       if (plan.moveToNext) { flow.nextColumn(); fragmentEnd = -1; continue }
@@ -306,6 +320,7 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       if (future >= 0 && future < 2 && heights[0]! + (heights[1] ?? 0) <= flow.fullPageContentHeight + 1e-6) {
         flow.advanceToPage(actual.rows[future]!.referenceFloor); fragmentEnd = -1; continue
       }
+      if (future === 0) { flow.advanceToPage(actual.rows[0]!.referenceFloor); fragmentEnd = -1; continue }
       if (future >= 0) take = Math.min(take, Math.max(1, future))
       wrappedPlanFrame = currentKey; wrappedPlanEnd = lineIndex + take; fragmentEnd = -1
     }
@@ -329,7 +344,10 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
         fragment.raw.glyphs.filter(glyph => glyph.note?.role === 'reference').map(glyph => glyph.run.id)))
       flow.advanceToPage(referenceFloor)
       if (beforeFrame !== flowKey()) { fragmentEnd = -1; continue }
-      const requiredHeight = occupiedHeight + (row.complete ? tailHeight(occupiedHeight) : 0)
+      const terminal = row.complete ? tailRequirement(occupiedHeight) : { height: 0, referenceFloor: 0 }
+      const requiredHeight = occupiedHeight + terminal.height
+      if (requiredHeight <= flow.fullPageContentHeight + 1e-6) flow.advanceToPage(terminal.referenceFloor)
+      if (beforeFrame !== flowKey()) { fragmentEnd = -1; continue }
       if (requiredHeight <= flow.fullPageContentHeight + 1e-6) ensureRoom(requiredHeight, row.complete, occupiedHeight)
       else ensureRoom(occupiedHeight)
       if (beforeFrame !== flowKey()) { fragmentEnd = -1; continue }
@@ -388,7 +406,7 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
     }
     const key = `${flow.page.index}:${flow.location.sectionFragment}:${flow.column.index}`
     if (wrappedPlanFrame !== key && (fragmentEnd < 0 || fragmentKey !== key)) {
-      const contentHeight = measured.heights.slice(rawIndex).reduce((sum, value) => sum + value, 0), trailing = tailHeight(contentHeight)
+      const contentHeight = measured.heights.slice(rawIndex).reduce((sum, value) => sum + value, 0), terminal = tailRequirement(contentHeight), trailing = terminal.height
       const plan = planDocumentParagraphFragment(measured.heights, rawIndex, flow.remainingContentHeight,
         flow.fullPageContentHeight, flow.paginationEnabled && pagination.widowControl, trailing)
       if (!plan.lineCount && plan.requiredHeight <= flow.fullPageContentHeight + 1e-6
@@ -400,13 +418,15 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       // A retained note reference floor is a stronger physical boundary. Move
       // a two-line opening together when the first reference would isolate it.
       const future = lines.slice(rawIndex, rawIndex + take).map((line, index) => ({ index,
-        floor: flow.referencePageFloor(line.glyphs.filter(glyph => glyph.note?.role === 'reference').map(glyph => glyph.run.id)) }))
+        floor: Math.max(flow.referencePageFloor(line.glyphs.filter(glyph => glyph.note?.role === 'reference').map(glyph => glyph.run.id)),
+          rawIndex + index === lines.length - 1 && measured.heights.at(-1)! + trailing <= flow.fullPageContentHeight + 1e-6 ? terminal.referenceFloor : 0) }))
         .find(value => value.floor > flow.page.index)
       if (future && future.index < 2 && flow.paginationEnabled && pagination.widowControl
         && (measured.heights[rawIndex]! + (measured.heights[rawIndex + 1] ?? 0)) <= flow.fullPageContentHeight + 1e-6) {
         flow.advanceToPage(future.floor); fragmentEnd = -1; continue
       }
       if (future) take = Math.min(take, Math.max(1, future.index))
+      if (future?.index === 0) { flow.advanceToPage(future.floor); fragmentEnd = -1; continue }
       fragmentEnd = rawIndex + take; fragmentKey = key
     }
     if (lineIndex === 0 && block.type === 'heading') result.headings.push({ id: block.id, text, level: block.level || 1, y: flow.cursor + leading, page: flow.page.index })
