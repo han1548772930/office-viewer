@@ -65,7 +65,9 @@ export function resolveSheetStyleSource(source: SheetStyleSource | undefined, co
   if (source == null) return undefined
   if (typeof source !== 'string') return source
   const style = context.styles && own(context.styles, source) ? context.styles[source] : undefined
-  if (!style) throw new Error(`找不到单元格样式：${source}`)
+  // Fixed Styles.get retains the binding when removeStyles deletes its entry.
+  // Missing entries contribute no properties; re-adding the same ID reconnects
+  // every default/axis/cell consumer without replacing those authored bindings.
   return style
 }
 

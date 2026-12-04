@@ -1,0 +1,248 @@
+import { shallowRef, type Component, type ComputedRef, type InjectionKey } from 'vue'
+import type { OfficeStudio } from '../../api/office-studio'
+import type { Disposable } from '../../api/events'
+import { isRibbonVariant, type RibbonGridLayout, type RibbonGroup, type RibbonItem, type RibbonTab, type RibbonVariant } from './ribbon-schema'
+
+export const INVOKE_WORKBENCH_MENU = 'ui.operation.invoke-facade-menu'
+export const BuiltInUIPart = Object.freeze({ GLOBAL: 'global', HEADER: 'header', HEADER_MENU: 'header-menu', CONTENT: 'content', FOOTER: 'footer',
+  LEFT_SIDEBAR: 'left-sidebar', FLOATING: 'floating', UNIT: 'unit', CUSTOM_HEADER: 'custom-header', CUSTOM_LEFT: 'custom-left',
+  CUSTOM_RIGHT: 'custom-right', CUSTOM_FOOTER: 'custom-footer', TOOLBAR: 'toolbar' } as const)
+export type WorkbenchUiPart = typeof BuiltInUIPart[keyof typeof BuiltInUIPart]
+export interface WorkbenchMenuItem {
+  id: string; title: string; icon?: string; tooltip?: string; order?: number; gridLayout?: RibbonGridLayout
+  action?: string | (() => void); groups?: WorkbenchMenuItem[][]
+}
+export interface WorkbenchMenuOverride {
+  title?: string; tooltip?: string; description?: string; icon?: string; commandId?: string; subId?: string;
+  hidden?: boolean; disabled?: boolean; activated?: boolean; order?: number; gridLayout?: RibbonGridLayout;
+  params?: Record<string, unknown> | (() => Record<string, unknown> | undefined)
+}
+export type WorkbenchMenuConfig = Record<string, WorkbenchMenuOverride>
+interface MenuMount { path: string[]; items: WorkbenchMenuItem[] }
+interface MenuInvocation { path: string[]; itemIds: string[] }
+export const WorkbenchMenuRegistryKey: InjectionKey<ComputedRef<WorkbenchMenuRegistry | undefined>> = Symbol('WorkbenchMenuRegistry')
+
+const tabAliases: Record<string, string> = { home: 'start' }
+const groupAliases: Record<string, string> = { clipboard: 'history', font: 'format', editing: 'others', 'doc-history': 'history',
+  'doc-font': 'format', 'doc-layout': 'layout', 'doc-paragraph': 'layout', 'doc-others': 'others', 'doc-home-extensions': 'others', 'doc-insert-media': 'media',
+  'doc-insert-content': 'edit', 'doc-insert-extensions': 'others', 'doc-view': 'display', 'data-tools': 'others' }
+const cloneItem = (item: WorkbenchMenuItem): WorkbenchMenuItem => ({ ...item, ...(item.gridLayout ? { gridLayout: { ...item.gridLayout } } : {}),
+  ...(item.groups ? { groups: item.groups.map(group => group.map(cloneItem)) } : {}) })
+const sorted = <T extends { order?: number }>(items: readonly T[]): T[] => items.map((item, index) => ({ item, index }))
+  .sort((a, b) => (a.item.order ?? 0) - (b.item.order ?? 0) || a.index - b.index).map(entry => entry.item)
+const samePath = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((value, index) => value === b[index])
+function invocationInput(value: unknown): MenuInvocation {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new TypeError('菜单调用目标无效。')
+  const descriptors = Object.getOwnPropertyDescriptors(value)
+  if (Object.getOwnPropertySymbols(value).length || Object.keys(descriptors).some(key => key !== 'path' && key !== 'itemIds')) throw new TypeError('菜单调用目标无效。')
+  const read = (key: 'path' | 'itemIds'): string[] => {
+    const descriptor = descriptors[key]
+    if (!descriptor?.enumerable || !('value' in descriptor) || !Array.isArray(descriptor.value) || !descriptor.value.length || descriptor.value.length > 128) throw new TypeError('菜单调用目标无效。')
+    const result: string[] = []
+    for (let index = 0; index < descriptor.value.length; index++) {
+      const property = Object.getOwnPropertyDescriptor(descriptor.value, String(index))
+      if (!property?.enumerable || !('value' in property) || typeof property.value !== 'string' || !property.value.trim()) throw new TypeError('菜单调用目标无效。')
+      result.push(property.value)
+    }
+    return result
+  }
+  return { path: read('path'), itemIds: read('itemIds') }
+}
+
+/** Registry belongs to OfficeStudio, so UI extensions follow every mounted unit
+ * and remain outside document snapshots and content undo history. */
+export class WorkbenchMenuRegistry {
+  readonly version = shallowRef(0)
+  readonly ribbonType = shallowRef<RibbonVariant>()
+  readonly error = shallowRef('')
+  private readonly mounts: MenuMount[] = []
+  private readonly overrides = new Map<string, WorkbenchMenuOverride>()
+  private readonly visibility = new Map<WorkbenchUiPart, boolean>()
+  private readonly components = new Map<string, Component>()
+  private readonly componentOwners = new Map<string, symbol>()
+  private readonly registration: Disposable
+  private disposed = false
+  constructor(private readonly api: OfficeStudio) {
+    this.registration = api.registerCommand<unknown, Promise<unknown>>(INVOKE_WORKBENCH_MENU, params => this.invoke(params))
+  }
+  private changed(): void { this.version.value++ }
+  private alive(): void { if (this.disposed || this.api.isDisposed) throw new Error('工作台已释放。') }
+  append(path: string | string[], item: WorkbenchMenuItem): void {
+    this.alive()
+    const parts = typeof path === 'string' ? path.split('|') : [...path]
+    if (!parts.length || parts.some(part => typeof part !== 'string' || !part.trim())) throw new TypeError('菜单挂载路径无效。')
+    if (parts.includes(item.id)) throw new TypeError('菜单不能挂载到自身的子路径。')
+    let mount = this.mounts.find(entry => samePath(entry.path, parts))
+    if (!mount) { mount = { path: parts, items: [] }; this.mounts.push(mount) }
+    const at = mount.items.findIndex(previous => previous.id === item.id), next = cloneItem(item)
+    if (at < 0) mount.items.push(next)
+    else mount.items[at] = next
+    this.changed()
+  }
+  updateMenuConfig(config: WorkbenchMenuConfig): void {
+    this.alive()
+    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new TypeError('菜单配置必须是对象。')
+    const entries = Object.entries(config).map(([id, value]) => {
+      if (!id.trim() || !value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('菜单配置条目无效。')
+      for (const flag of [value.hidden, value.disabled, value.activated]) if (flag !== undefined && typeof flag !== 'boolean') throw new TypeError('菜单状态必须是布尔值。')
+      if (value.order !== undefined && !Number.isFinite(value.order)) throw new TypeError('菜单顺序无效。')
+      return [id, { ...value, ...(value.gridLayout ? { gridLayout: { ...value.gridLayout } } : {}) }] as const
+    })
+    for (const [id, value] of entries) this.overrides.set(id, { ...this.overrides.get(id), ...value })
+    this.changed()
+  }
+  setRibbonType(value: RibbonVariant): void { this.alive(); if (!isRibbonVariant(value)) throw new TypeError('功能区布局无效。'); this.ribbonType.value = value }
+  setUIVisible(part: WorkbenchUiPart, visible: boolean): void {
+    this.alive()
+    if (!Object.values(BuiltInUIPart).includes(part) || typeof visible !== 'boolean') throw new TypeError('界面显隐参数无效。')
+    this.visibility.set(part, visible); this.changed()
+  }
+  isUIVisible(part: WorkbenchUiPart): boolean { void this.version.value; return this.visibility.get(part) !== false }
+  registerComponent(name: string, component: Component, options: { override?: boolean } = {}): Disposable {
+    this.alive()
+    if (!name.trim() || !component || !['object', 'function'].includes(typeof component)) throw new TypeError('组件注册参数无效。')
+    if (options.override === false && this.components.has(name)) throw new Error(`组件已注册：${name}`)
+    const owner = Symbol(name)
+    this.components.set(name, component); this.componentOwners.set(name, owner); this.changed()
+    let active = true
+    return { dispose: () => { if (!active) return; active = false; if (this.componentOwners.get(name) !== owner) return
+      this.components.delete(name); this.componentOwners.delete(name); this.changed() } }
+  }
+  getComponent(name: string): Component | undefined { void this.version.value; return this.components.get(name) }
+  getMenuConfig(id: string, commandId?: string): WorkbenchMenuOverride | undefined {
+    void this.version.value
+    const config = this.overrides.get(id) ?? (commandId ? this.overrides.get(commandId) : undefined)
+    return config ? { ...config } : undefined
+  }
+  private itemOverride(item: WorkbenchMenuItem): WorkbenchMenuItem & WorkbenchMenuOverride { return { ...item, ...this.overrides.get(item.id) } }
+  private item(item: WorkbenchMenuItem, path: string[], ancestors: string[] = [], depth = 0): RibbonItem {
+    if (depth > 64) throw new RangeError('菜单嵌套过深或存在循环挂载。')
+    const configured = this.itemOverride(item), itemIds = [...ancestors, item.id]
+    const declared = item.groups?.flatMap((group, index) => {
+      const visible = sorted(group.map(child => this.itemOverride(child))).filter(child => !child.hidden)
+      return [...(index && visible.length ? [{ id: `${item.id}-group-${index}`, title: '', type: 'button' as const, separator: true }] : []),
+        ...visible.map(child => this.item(child, path, itemIds, depth + 1))]
+    })
+    const mounted = this.items([[...path, ...itemIds]], true, depth + 1)
+    const children = declared || mounted.length ? [...(declared ?? []), ...mounted] : undefined
+    return { id: item.id, title: configured.title, tooltip: configured.tooltip, type: item.groups ? 'menu' : 'button',
+      icon: configured.icon ? this.getComponent(configured.icon) : undefined, order: configured.order, gridLayout: configured.gridLayout,
+      hidden: configured.hidden, disabled: configured.disabled, activated: configured.activated,
+      ...(children ? { type: 'menu' as const, children } : { commandId: INVOKE_WORKBENCH_MENU, params: { path: [...path], itemIds } satisfies MenuInvocation }) }
+  }
+  private matching(paths: readonly string[][]): MenuMount[] {
+    return this.mounts.filter(mount => paths.some(path => mount.path.length <= path.length
+      && samePath(mount.path, path.slice(path.length - mount.path.length))))
+  }
+  private items(paths: readonly string[][], nested = false, depth = 0): RibbonItem[] {
+    return this.matching(paths).filter(mount => !nested || mount.path.length > 1 || !mount.path[0]?.startsWith('ribbon.'))
+      .flatMap(mount => sorted(mount.items.map(item => this.itemOverride(item))).map(item => this.item(item, mount.path, [], depth)))
+  }
+  private overrideItem(item: RibbonItem, path: string[] = []): RibbonItem {
+    const config = this.overrides.get(item.id)
+    const childPath = [...path, item.id], mounted = path.length ? this.items([childPath], true) : []
+    const children = item.children?.map(child => this.overrideItem(child, childPath))
+    return { ...item, ...(config ? { ...config, icon: config.icon ? this.getComponent(config.icon) : item.icon } : {}),
+      ...(children || mounted.length ? { type: item.type === 'button' ? 'menu' as const : item.type, children: [...(children ?? []), ...mounted] } : {}) }
+  }
+  decorateItems(items: readonly RibbonItem[]): RibbonItem[] { void this.version.value; return items.map(item => this.overrideItem(item)) }
+  decorateTabs(tabs: readonly RibbonTab[]): RibbonTab[] {
+    void this.version.value
+    const result = tabs.map(tab => {
+      const canonicalTab = `ribbon.${tabAliases[tab.id] ?? tab.id}`
+      const tabConfig = this.overrides.get(canonicalTab) ?? this.overrides.get(tab.id)
+      const injectedGroups = new Set<string>()
+      const groups: RibbonGroup[] = tab.groups.map(group => {
+        const canonical = `${canonicalTab}.${groupAliases[group.id] ?? group.id}`
+        const groupConfig = this.overrides.get(canonical) ?? this.overrides.get(group.id)
+        const extensions = injectedGroups.has(canonical) ? [] : this.items([[canonicalTab, canonical], ['ribbon', canonicalTab, canonical]])
+        injectedGroups.add(canonical)
+        return { ...group, ...(groupConfig ? { hidden: groupConfig.hidden ?? group.hidden, order: groupConfig.order ?? group.order, title: groupConfig.title ?? group.title } : {}),
+          items: [...group.items.map(item => this.overrideItem(item, ['ribbon', canonicalTab, canonical])), ...extensions] }
+      })
+      // Public groups may be added before an editor has an item in that group.
+      for (const mount of this.mounts) {
+        const end = mount.path.at(-1)!
+        if (!/^ribbon\.[^.]+\.[^.]+$/.test(end)) continue
+        if (!end.startsWith(`${canonicalTab}.`) || groups.some(group => group.id === end || `${canonicalTab}.${groupAliases[group.id] ?? group.id}` === end)) continue
+        const config = this.overrides.get(end)
+        groups.push({ id: end, title: config?.title ?? '扩展', hidden: config?.hidden, order: config?.order ?? 100,
+          items: this.items([[canonicalTab, end], ['ribbon', canonicalTab, end]]) })
+      }
+      return { ...tab, ...(tabConfig ? { title: tabConfig.title ?? tab.title, hidden: tabConfig.hidden ?? tab.hidden, order: tabConfig.order ?? tab.order } : {}), groups }
+    })
+    for (const mount of this.mounts) {
+      const end = mount.path.at(-1)!, match = /^ribbon\.([^.]+)\./.exec(end)
+      if (!match || result.some(tab => (tabAliases[tab.id] ?? tab.id) === match[1])) continue
+      const id = match[1]!, canonicalTab = `ribbon.${id}`, config = this.overrides.get(canonicalTab)
+      const groupIds = [...new Set(this.mounts.map(entry => entry.path.at(-1)!).filter(key => key.startsWith(`${canonicalTab}.`)))]
+      result.push({ id, title: config?.title ?? '扩展', hidden: config?.hidden, order: config?.order ?? 100,
+        groups: groupIds.map(key => ({ id: key, title: this.overrides.get(key)?.title, hidden: this.overrides.get(key)?.hidden,
+          order: this.overrides.get(key)?.order, items: this.items([[canonicalTab, key], ['ribbon', canonicalTab, key]]) })) })
+    }
+    return result
+  }
+  contextGroups(position: string): RibbonGroup[] {
+    void this.version.value
+    const positionsOnly = new Set(['contextMenu.mainArea', 'contextMenu.colHeader', 'contextMenu.rowHeader', 'contextMenu.footerTabs', 'contextMenu.footerMenu', 'contextMenu.paragraph', 'contextMenu.drawing'])
+    const mounts = this.matching(this.mounts.filter(mount => mount.path.at(-1)?.startsWith('contextMenu.')
+      && (!positionsOnly.has(mount.path.at(-1)!) || mount.path.at(-1) === position))
+      .map(mount => ['contextMenu', position, mount.path.at(-1)!]))
+    const positions = [...new Set(mounts.map(mount => mount.path.at(-1)!))]
+    return positions.map(id => ({ id, title: this.overrides.get(id)?.title, hidden: this.overrides.get(id)?.hidden,
+      order: this.overrides.get(id)?.order, items: this.items([[position, id], ['contextMenu', position, id]]) }))
+  }
+  execute(params: unknown): Promise<unknown> {
+    this.alive()
+    return this.api.executeCommand(INVOKE_WORKBENCH_MENU, params)
+  }
+  private async invoke(params: unknown): Promise<unknown> {
+    this.alive()
+    const { path, itemIds } = invocationInput(params)
+    const mount = this.mounts.find(entry => samePath(entry.path, path))
+    let siblings = mount?.items, selected: WorkbenchMenuItem | undefined
+    for (const id of itemIds) {
+      selected = siblings?.find(item => item.id === id)
+      if (!selected) return false
+      const config = this.itemOverride(selected)
+      if (config.disabled || config.hidden) return false
+      siblings = selected.groups?.flat()
+    }
+    if (!selected || selected.groups) return false
+    for (const key of path) if (this.overrides.get(key)?.disabled || this.overrides.get(key)?.hidden) return false
+    const config = this.itemOverride(selected), action = config.commandId ?? selected.action
+    if (typeof action === 'function') { action(); return true }
+    if (typeof action !== 'string') return false
+    const commandParams = typeof config.params === 'function' ? config.params() : config.params
+    return this.api.executeCommand(action, commandParams)
+  }
+  reportError(error: unknown): void { this.error.value = error instanceof Error ? error.message : String(error) }
+  captureInvocation(params: unknown): { unitId: string; assertCurrent(): void } {
+    this.alive()
+    invocationInput(params)
+    const kind = this.api.editor.state.activeKind, unitId = kind === 'workbook' ? this.api.activeWorkbookId : this.api.activeDocumentId,
+      owner = kind === 'workbook' ? this.api.getWorkbookModel(unitId) : this.api.getDocumentModel(unitId),
+      revision = kind === 'workbook' ? this.api.getWorkbookRevision(unitId) : this.api.getDocumentRevision(unitId),
+      savepoint = this.api.editor.history.captureSavepoint(unitId), userId = this.api.currentUserId,
+      registrationVersion = this.version.value, signature = JSON.stringify(params)
+    return { unitId, assertCurrent: () => {
+      this.alive()
+      invocationInput(params)
+      if (kind !== this.api.editor.state.activeKind || unitId !== (kind === 'workbook' ? this.api.activeWorkbookId : this.api.activeDocumentId)
+        || owner !== (kind === 'workbook' ? this.api.getWorkbookModel(unitId) : this.api.getDocumentModel(unitId))
+        || revision !== (kind === 'workbook' ? this.api.getWorkbookRevision(unitId) : this.api.getDocumentRevision(unitId))
+        || savepoint.generation !== this.api.editor.history.captureSavepoint(unitId).generation || userId !== this.api.currentUserId
+        || registrationVersion !== this.version.value || signature !== JSON.stringify(params)) throw new Error('菜单的工作台、参数、内容或权限已更改。')
+    } }
+  }
+  dispose(): void { if (this.disposed) return; this.disposed = true; this.registration.dispose(); this.mounts.length = 0;
+    this.overrides.clear(); this.visibility.clear(); this.components.clear(); this.componentOwners.clear(); this.changed() }
+}
+
+const registries = new WeakMap<OfficeStudio, WorkbenchMenuRegistry>()
+export function workbenchMenuRegistryFor(api: OfficeStudio): WorkbenchMenuRegistry {
+  let registry = registries.get(api)
+  if (!registry) { registry = new WorkbenchMenuRegistry(api); registries.set(api, registry) }
+  return registry
+}
+export function disposeWorkbenchMenuRegistry(api: OfficeStudio): void { registries.get(api)?.dispose(); registries.delete(api) }

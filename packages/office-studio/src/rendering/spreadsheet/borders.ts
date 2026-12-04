@@ -16,10 +16,12 @@ function visibleLineInterval(x: number, y: number, dx: number, dy: number, clip:
 }
 
 export function sheetBorderDashPattern(style: string): number[] {
-  if (style.includes('dash-dot-dot')) return [4, 2, 1, 2, 1, 2]
-  if (style.includes('dash-dot')) return [4, 2, 1, 2]
-  if (style.includes('dotted')) return [1, 2]
-  if (style.includes('dashed')) return [4, 2]
+  if (style === 'hair') return [1, 1]
+  // Canvas repeats odd-length dash lists once before starting the next cycle.
+  if (style.includes('dash-dot-dot')) return [2, 2, 5, 2, 2, 2, 2, 5, 2, 2]
+  if (style.includes('dash-dot')) return [2, 5, 2, 2, 5, 2]
+  if (style.includes('dotted')) return [2, 2]
+  if (style.includes('dashed')) return [3, 3]
   return []
 }
 
@@ -29,7 +31,9 @@ export function createSheetBorderLines(
 ): LineCommand[] {
   if (![x1, y1, x2, y2, zoom, clip.x, clip.y, clip.width, clip.height].every(Number.isFinite)
     || zoom <= 0 || clip.width <= 0 || clip.height <= 0 || style === 'none') return []
-  const width = (style.startsWith('medium') ? 2 : style === 'thick' ? 3 : style === 'hair' ? 0.5 : 1) * zoom
+  // Fixed getLineWidth/setLineWidthByPrecision keep pens stable while sheet
+  // zoom scales the authored dash lengths and cell geometry.
+  const width = style.startsWith('medium') ? 2 : style === 'thick' ? 3 : 1
   const pattern = sheetBorderDashPattern(style).map(value => value * zoom)
   const dx = x2 - x1, dy = y2 - y1, length = Math.hypot(dx, dy)
   if (!Number.isFinite(width) || !Number.isFinite(length) || length <= 0 || !pattern.every(Number.isFinite)) return []

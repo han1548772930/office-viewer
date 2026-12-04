@@ -8,6 +8,8 @@ import { createPinia, getActivePinia } from 'pinia'
 import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, useId, watch } from 'vue'
 import type { CSSProperties } from 'vue'
 import { OfficeFontListKey } from '../platform/ribbon/ribbon-fonts'
+import { workbenchMenuRegistryFor, WorkbenchMenuRegistryKey, INVOKE_WORKBENCH_MENU } from '../platform/ribbon/workbench-menu-registry'
+import { createRibbonMenuModel, ribbonMenuInvocation } from '../platform/ribbon/ribbon-command-menu'
 import { selectionFontPatch } from '../features/document/model/document-font'
 import type { DocumentBlock, DocumentContentControl, DocumentContentControlType, DocumentModel, DocumentPageSetup, DocumentParagraphStyle, DocumentPermissionRule } from '../domain/model'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../domain/sheet-watermark'
@@ -197,6 +199,8 @@ const inheritedWorkbenchTheme = inject(WorkbenchThemeKey, undefined)
 const workbenchThemeService = computed(() => props.studio?.workbenchTheme ?? liveDocumentApi.value?.workbenchTheme)
 provide(WorkbenchThemeKey, computed(() => workbenchThemeService.value?.currentTheme.value ?? inheritedWorkbenchTheme?.value))
 const componentTheme = computed(() => workbenchThemeService.value?.config.value ?? WORKBENCH_CONTROL_THEME)
+const menuExtensions = computed(() => props.studio && !props.studio.isDisposed ? workbenchMenuRegistryFor(props.studio) : liveDocumentApi.value?.workbenchUiHost().extensions)
+provide(WorkbenchMenuRegistryKey, menuExtensions)
 const instanceWatermark = shallowRef<SheetWatermarkModel | null | undefined>()
 watch([() => liveDocumentApi.value, () => liveDocumentApi.value?.instanceWatermarkGeneration], () => {
   instanceWatermark.value = liveDocumentApi.value?.getInstanceWatermark()
@@ -279,7 +283,12 @@ const standaloneCharacterPreferences = useDocumentCharacterPreferencesStore(docu
 const characterPreferences = computed(() => liveDocumentApi.value?.getCharacterPreferences() ?? standaloneCharacterPreferences)
 const documentTitle = ref(props.fileName || '无标题文档')
 const displayPreference = useWorkbenchDisplay()
-const chrome = computed(() => workbenchVisibility(displayPreference?.value.chrome ?? 'full'))
+const chrome = computed(() => {
+  const chrome = workbenchVisibility(displayPreference?.value.chrome ?? 'full'), extensions = menuExtensions.value
+  return { ...chrome, header: chrome.header && extensions?.isUIVisible('header') !== false && extensions?.isUIVisible('header-menu') !== false,
+    toolbar: chrome.toolbar && extensions?.isUIVisible('toolbar') !== false, footer: chrome.footer && extensions?.isUIVisible('footer') !== false,
+    leftSidebar: chrome.leftSidebar && extensions?.isUIVisible('left-sidebar') !== false }
+})
 const zoom = ref<number>(100)
 watch(() => displayPreference?.value.zoom, value => { if (value !== undefined) setZoom(value) })
 const paperSize = ref<DocumentPaperSize>('A4')
@@ -832,12 +841,19 @@ const contextMenuActions = computed(() => {
   ] : []
   return [...quickActions, ...pasteSpecialActions, ...fieldActions, ...latexActions, ...structuredActions, ...paragraphActions, ...layoutActions, ...emptyLatexActions, ...tocActions, ...tableActions, ...noteActions]
 })
+const extensionContextGroups = computed(() => menuExtensions.value?.contextGroups('contextMenu.paragraph') ?? [])
+const extensionContextMenu = computed(() => createRibbonMenuModel(extensionContextGroups.value.filter(group => !group.hidden).flatMap(group => group.items)))
 const documentContextMenuItems = computed<MenuItemType[]>(() => {
-  const quickItems = contextMenuActions.value.filter(item => item.group === 'quick')
-  const pasteSpecialActions = contextMenuActions.value.filter(item => item.group === 'paste-special')
-  const formatItems = contextMenuActions.value.filter(item => item.group === 'format')
-  const layoutItems = contextMenuActions.value.filter(item => item.group === 'layout')
-  const tableItems = contextMenuActions.value.filter(item => item.group === 'table')
+  const actions = contextMenuActions.value.map(action => {
+    const config = menuExtensions.value?.getMenuConfig(action.id, action.commandId)
+    return { ...action, ...(config ? { title: config.title ?? action.title, hidden: config.hidden,
+      disabled: config.disabled ?? action.disabled } : {}) }
+  }).filter(action => !action.hidden)
+  const quickItems = actions.filter(item => item.group === 'quick')
+  const pasteSpecialActions = actions.filter(item => item.group === 'paste-special')
+  const formatItems = actions.filter(item => item.group === 'format')
+  const layoutItems = actions.filter(item => item.group === 'layout')
+  const tableItems = actions.filter(item => item.group === 'table')
   return [
     ...quickItems.map(action => ({ key: action.id, label: action.title, disabled: action.disabled })),
     ...(pasteSpecialActions.length || formatItems.length ? [
@@ -851,10 +867,12 @@ const documentContextMenuItems = computed<MenuItemType[]>(() => {
     ] : []),
     ...(layoutItems.length ? [{ type: 'divider' as const }, ...layoutItems.map(action => documentContextMenuItem(action))] : []),
     ...(tableItems.length ? [{ type: 'divider' as const }, ...tableItems.map(action => documentContextMenuItem(action))] : []),
+    ...(extensionContextMenu.value.items.length ? [{ type: 'divider' as const }, ...extensionContextMenu.value.items] : []),
   ]
 })
 function documentContextMenuItem(item: { id: string; title: string; disabled?: boolean; disabledReason?: string; children?: RibbonItem[] }): MenuItemType {
-  return { key: item.id, label: item.title, disabled: item.disabled, title: item.disabledReason,
+  const config = menuExtensions.value?.getMenuConfig(item.id)
+  return { key: item.id, label: config?.title ?? item.title, disabled: config?.disabled ?? item.disabled, title: item.disabledReason,
     ...(item.children?.length ? { children: item.children.filter(child => !child.hidden).map(documentContextMenuItem) } : {}) }
 }
 const currentMarks = computed(() => toolbarState.value.marks)
@@ -2519,6 +2537,12 @@ function runContextMenuAction(action: { id: string; commandId?: string; params?:
   if (!tableProperties.value?.open) void nextTick(() => canvasRef.value?.focus())
 }
 function selectDocumentContextMenuItem(info: { key: string | number; commandId?: string; params?: unknown }, context: DocumentContextTarget | undefined = documentContextMenu.value) {
+  const extensions = menuExtensions.value, invocation = ribbonMenuInvocation(extensionContextMenu.value, String(info.key))
+  if (extensions && invocation?.commandId === INVOKE_WORKBENCH_MENU) {
+    documentContextMenu.value = undefined
+    void extensions.execute(invocation.params).catch(error => extensions.reportError(error))
+    return
+  }
   const find = (items: readonly { id: string; commandId?: string; params?: unknown; disabled?: boolean; hidden?: boolean; children?: RibbonItem[] }[]): { id: string; commandId?: string; params?: unknown } | undefined => {
     for (const item of items) {
       if (item.disabled || item.hidden) continue
@@ -2529,7 +2553,11 @@ function selectDocumentContextMenuItem(info: { key: string | number; commandId?:
     return undefined
   }
   const action = find(contextMenuActions.value)
-  if (action) runContextMenuAction(info.commandId ? { ...action, commandId: info.commandId, params: info.params } : action, context)
+  const config = action && menuExtensions.value?.getMenuConfig(action.id, action.commandId)
+  if (config?.hidden || config?.disabled) return
+  if (action) runContextMenuAction(config ? { ...action, commandId: config.commandId ?? info.commandId ?? action.commandId,
+    params: typeof config.params === 'function' ? config.params() : config.params ?? info.params ?? action.params }
+    : info.commandId ? { ...action, commandId: info.commandId, params: info.params } : action, context)
 }
 function openTableProperties(params?: unknown) {
   if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !params || typeof params !== 'object' || Array.isArray(params)) return
@@ -3907,6 +3935,8 @@ function applyPainter(format?: DocumentPainterFormat) {
   if (execute({ id: 'doc.command.apply-format-painter', format }) && !painter.value?.continuous) painter.value = undefined
 }
 function onRibbonExecute(id: string, params?: unknown) {
+  const extensions = menuExtensions.value
+  if (id === INVOKE_WORKBENCH_MENU && extensions) { void extensions.execute(params).catch(error => extensions.reportError(error)); return }
   if (id === 'doc.operation.open-font-assets') { if (!fontAssetsDisabled.value) fontsPanelOpen.value = true; return }
   if(id==='doc.operation.open-chart-editor'){chartEditor.show(params&&typeof params==='object'&&'chartId'in params&&typeof params.chartId==='string'?params.chartId:undefined);return}
   if(Object.values(DOCUMENT_SHAPE_UI_COMMANDS).some(value=>value===id)||isDocumentShapeCommand({id})){shapeEditor.dispatch(id,params);return}
@@ -4176,7 +4206,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
 
 <template>
   <ConfigProvider :locale="componentLocale" :direction="officeDirection" :theme="componentTheme">
-  <section v-bind="$attrs" ref="workbenchRef" class="document-workbench" :class="{ 'focus-mode': isFocusMode }" :style="workbenchStyle" :dir="officeDirection" aria-label="文档工作台" @pointerdown="dismissTableContextMenu" @keydown="onWorkbenchKeydown">
+  <section v-show="menuExtensions?.isUIVisible('global') !== false && menuExtensions?.isUIVisible('unit') !== false" v-bind="$attrs" ref="workbenchRef" class="document-workbench" :class="{ 'focus-mode': isFocusMode }" :style="workbenchStyle" :dir="officeDirection" aria-label="文档工作台" @pointerdown="dismissTableContextMenu" @keydown="onWorkbenchKeydown">
     <header v-if="showHeader && chrome.header && !isFocusMode" class="document-header">
       <FileText class="document-mark" :size="20" />
       <Input v-model:value="documentTitle" class="document-name" aria-label="文档名称" :readonly="permissionContext.readOnly" variant="borderless" @change="updateTitle" @press-enter="($event.target as HTMLInputElement).blur()" />
@@ -4211,7 +4241,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
       <Button size="small" type="link" :disabled="!inputStateActive || documentInputComposing"
         @click="openDocumentEmbedding(selectedEmbeddingBlock.id, editingHost)">打开嵌入文档</Button>
     </div>
-    <main class="editor-workspace">
+    <main v-show="menuExtensions?.isUIVisible('content') !== false" class="editor-workspace">
       <DocumentOutline v-if="chrome.leftSidebar && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">

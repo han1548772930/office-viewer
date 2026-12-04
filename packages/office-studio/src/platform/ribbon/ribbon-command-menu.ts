@@ -39,6 +39,7 @@ export function createRibbonMenuModel(items: readonly RibbonItem[], renderItem?:
   function createItems(source: readonly RibbonItem[], ancestorDisabled = false, ancestors: readonly RibbonItem[] = []): MenuItemType[] {
     const originals = new Map(source.map(item => [item.id, item]))
     return visibleRibbonItems(source).map((item) => {
+      if (item.separator) return { type: 'divider', key: item.id }
       const original = originals.get(item.id) ?? item
       const path = [...ancestors, original]
       const icon = itemIcon(item)

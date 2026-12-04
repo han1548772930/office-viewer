@@ -1654,6 +1654,8 @@ export interface DocumentPermissionRule {
   action: DocumentPermissionAction
   effect: 'allow' | 'deny'
   userIds: string[]
+  /** Excluded identities allow an object owner/member policy without a second authority. */
+  exceptUserIds?: string[]
 }
 
 export interface DocumentModel {

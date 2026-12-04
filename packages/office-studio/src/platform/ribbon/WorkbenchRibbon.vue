@@ -14,6 +14,7 @@ import FeatureSearchDialog from './FeatureSearchDialog.vue'
 import type { FeatureSearchResult } from './feature-search'
 import ShortcutPanel from './ShortcutPanel.vue'
 import { isWorkbenchUiOperation, OPEN_FEATURE_SEARCH, workbenchUiShortcut, type WorkbenchUiHost, type WorkbenchUiOperation } from './workbench-operations'
+import { INVOKE_WORKBENCH_MENU } from './workbench-menu-registry'
 
 const props = withDefaults(defineProps<{ tabs: RibbonTab[]; modelValue?: string; direction?: 'ltr' | 'rtl'; label?: string; variant?: RibbonVariant;
   featureSearchScope?: HTMLElement | null; featureSearchContext?: () => readonly RibbonGroup[]; uiHost?: WorkbenchUiHost;
@@ -27,22 +28,24 @@ const workspaceDirection = inject(OfficeDirectionKey, ref<'ltr' | 'rtl'>('ltr'))
 const direction = computed(() => props.direction ?? workspaceDirection.value)
 const popupScope = provideRibbonPopupScope(direction)
 const themeStyle = useRibbonTheme()
+const resolvedVariant = computed(() => props.uiHost?.extensions?.ribbonType.value ?? props.variant)
+const resolvedTabs = computed(() => props.uiHost?.extensions?.decorateTabs(props.tabs) ?? props.tabs)
 const ribbonStyle = computed(() => ({
-  '--ribbon-tab-height': `${props.variant === 'grid' ? GRID_RIBBON.tabHeight : CLASSIC_RIBBON.tabHeight}px`,
-  '--ribbon-tab-button-height': `${props.variant === 'grid' ? GRID_RIBBON.tabHeight : CLASSIC_RIBBON.tabButtonHeight}px`,
-  '--ribbon-toolbar-height': `${props.variant === 'grid' ? GRID_RIBBON.toolbarHeight : CLASSIC_RIBBON.toolbarHeight}px`,
+  '--ribbon-tab-height': `${resolvedVariant.value === 'grid' ? GRID_RIBBON.tabHeight : CLASSIC_RIBBON.tabHeight}px`,
+  '--ribbon-tab-button-height': `${resolvedVariant.value === 'grid' ? GRID_RIBBON.tabHeight : CLASSIC_RIBBON.tabButtonHeight}px`,
+  '--ribbon-toolbar-height': `${resolvedVariant.value === 'grid' ? GRID_RIBBON.toolbarHeight : CLASSIC_RIBBON.toolbarHeight}px`,
   '--ribbon-button-height': `${CLASSIC_RIBBON.buttonHeight}px`,
   '--ribbon-item-gap': `${CLASSIC_RIBBON.itemGap}px`,
   '--ribbon-group-padding': `${CLASSIC_RIBBON.groupPadding}px`,
   '--ribbon-separator-width': `${CLASSIC_RIBBON.separatorWidth}px`,
-  '--ribbon-horizontal-padding': `${props.variant === 'grid' ? GRID_RIBBON.groupPadding : CLASSIC_RIBBON.horizontalPadding}px`,
+  '--ribbon-horizontal-padding': `${resolvedVariant.value === 'grid' ? GRID_RIBBON.groupPadding : CLASSIC_RIBBON.horizontalPadding}px`,
 }))
 const selectedId = ref(props.modelValue)
 const previousRegular = ref<string>()
-const tabs = computed(() => visibleRibbonTabs(props.tabs))
-const activeId = computed(() => resolveRibbonTab(props.tabs, props.modelValue ?? selectedId.value, previousRegular.value))
-const activeTab = computed(() => props.variant === 'simple' ? simpleRibbonTab(tabs.value) : tabs.value.find((tab) => tab.id === activeId.value))
-const singleRow = computed(() => props.variant === 'simple' || props.variant === 'collapsed')
+const tabs = computed(() => visibleRibbonTabs(resolvedTabs.value))
+const activeId = computed(() => resolveRibbonTab(resolvedTabs.value, props.modelValue ?? selectedId.value, previousRegular.value))
+const activeTab = computed(() => resolvedVariant.value === 'simple' ? simpleRibbonTab(tabs.value) : tabs.value.find((tab) => tab.id === activeId.value))
+const singleRow = computed(() => resolvedVariant.value === 'simple' || resolvedVariant.value === 'collapsed')
 const selector = ref<HTMLElement>()
 const selectorOpen = ref(false)
 const selectorMenu = ref<MenuRef | null>(null)
@@ -92,7 +95,7 @@ function selectTab(tabId: string) {
 }
 
 function tabStyle(tab: RibbonTab) {
-  if (props.variant !== 'grid') return undefined
+  if (resolvedVariant.value !== 'grid') return undefined
   const selected = tab.id === activeId.value
   return {
     height: `${GRID_RIBBON.tabHeight}px`,
@@ -108,7 +111,7 @@ function tabStyle(tab: RibbonTab) {
 function onTabKeydown(event: KeyboardEvent) {
   const target = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[role="tab"]') : null
   if (!target) return
-  const targetId = nextRibbonTab(props.tabs, target.dataset.tabId ?? '', event.key, direction.value)
+  const targetId = nextRibbonTab(resolvedTabs.value, target.dataset.tabId ?? '', event.key, direction.value)
   if (!targetId) return
   event.preventDefault()
   event.stopPropagation()
@@ -130,6 +133,11 @@ function openWorkbenchUi(id: WorkbenchUiOperation): boolean {
 }
 
 function execute(commandId: string, params?: unknown) {
+  const extensions = props.uiHost?.extensions
+  if (commandId === INVOKE_WORKBENCH_MENU && extensions) {
+    void extensions.execute(params).catch(error => extensions.reportError(error))
+    return
+  }
   if (isWorkbenchUiOperation(commandId)) {
     if (props.uiHost) props.uiHost.execute(commandId)
     else openWorkbenchUi(commandId)
@@ -161,7 +169,7 @@ function executeSlot(item: RibbonItem, commandId: string, params?: unknown) {
 }
 
 async function measure() {
-  if (measurePending || disposed || props.variant === 'grid') return
+  if (measurePending || disposed || resolvedVariant.value === 'grid') return
   measurePending = true
   await nextTick()
   measurePending = false
@@ -196,7 +204,7 @@ watch(activeId, (value) => {
   moreOpen.value = false
   if (value && props.modelValue !== undefined && props.modelValue !== value) emit('update:modelValue', value)
 }, { immediate: true })
-watch(() => props.variant, () => { moreOpen.value = selectorOpen.value = false; popupScope.close(); void measure() })
+watch(resolvedVariant, () => { moreOpen.value = selectorOpen.value = false; popupScope.close(); void measure() })
 watch(selector, (element, previous) => { if (previous) observer?.unobserve(previous); if (element) observer?.observe(element) }, { flush: 'post' })
 watch(selectorOpen, open => { if (open) { moreOpen.value = false; popupScope.close() } })
 watch(moreOpen, (open) => { moreTooltipOpen.value = false; if (open) popupScope.close() })
@@ -230,17 +238,17 @@ onDeactivated(() => { hostActive = featureSearchOpen.value = shortcutPanelOpen.v
 
 <template>
   <section v-if="tabs.length" class="workbench-ribbon" data-testid="workbench-ribbon" :dir="direction" :aria-label="label" :style="[ribbonStyle, themeStyle]">
-    <div v-if="!singleRow" ref="tablist" class="workbench-ribbon-tabs" :class="{ 'is-grid': variant === 'grid' }" role="tablist" :aria-label="label" aria-orientation="horizontal" @keydown="onTabKeydown">
-      <Button v-for="tab in tabs" :id="`${id}-tab-${tab.id}`" :key="tab.id" type="text" role="tab" class="workbench-ribbon-tab" :styles="{ root: { border: 0 } }" :class="{ 'is-selected': tab.id === activeId, 'is-contextual': tab.contextual, 'is-grid-tab': variant === 'grid' }" :style="tabStyle(tab)" :aria-selected="tab.id === activeId" :aria-controls="`${id}-panel`" :tabindex="tab.id === activeId ? 0 : -1" :data-tab-id="tab.id" @mousedown.prevent @click="selectTab(tab.id)">{{ tab.title }}</Button>
+    <div v-if="!singleRow" ref="tablist" class="workbench-ribbon-tabs" :class="{ 'is-grid': resolvedVariant === 'grid' }" role="tablist" :aria-label="label" aria-orientation="horizontal" @keydown="onTabKeydown">
+      <Button v-for="tab in tabs" :id="`${id}-tab-${tab.id}`" :key="tab.id" type="text" role="tab" class="workbench-ribbon-tab" :styles="{ root: { border: 0 } }" :class="{ 'is-selected': tab.id === activeId, 'is-contextual': tab.contextual, 'is-grid-tab': resolvedVariant === 'grid' }" :style="tabStyle(tab)" :aria-selected="tab.id === activeId" :aria-controls="`${id}-panel`" :tabindex="tab.id === activeId ? 0 : -1" :data-tab-id="tab.id" @mousedown.prevent @click="selectTab(tab.id)">{{ tab.title }}</Button>
       <div v-if="$slots['tab-extra']" class="ribbon-tab-extra"><slot name="tab-extra" /></div>
     </div>
     <div v-else-if="$slots['tab-extra']" class="ribbon-tab-extra ribbon-single-row-extra"><slot name="tab-extra" /></div>
-    <div :id="`${id}-panel`" ref="toolbar" class="workbench-ribbon-toolbar" :class="{ 'is-grid': variant === 'grid', 'is-single-row': singleRow }" :role="singleRow ? 'group' : 'tabpanel'" :aria-label="singleRow ? label : undefined" :aria-labelledby="singleRow ? undefined : `${id}-tab-${activeId}`">
-      <RibbonGridToolbar v-if="variant === 'grid' && activeTab" :key="activeTab.id" :groups="activeTab.groups" :title="activeTab.title" :direction="direction" :align-start="activeTab.id === 'data'" @execute="execute">
+    <div :id="`${id}-panel`" ref="toolbar" class="workbench-ribbon-toolbar" :class="{ 'is-grid': resolvedVariant === 'grid', 'is-single-row': singleRow }" :role="singleRow ? 'group' : 'tabpanel'" :aria-label="singleRow ? label : undefined" :aria-labelledby="singleRow ? undefined : `${id}-tab-${activeId}`">
+      <RibbonGridToolbar v-if="resolvedVariant === 'grid' && activeTab" :key="activeTab.id" :groups="activeTab.groups" :title="activeTab.title" :direction="direction" :align-start="activeTab.id === 'data'" @execute="execute">
         <template v-for="(_, name) in $slots" #[name]="slotProps"><slot :name="name" v-bind="slotProps" /></template>
       </RibbonGridToolbar>
       <template v-else>
-        <span v-if="variant === 'collapsed'" ref="selector" class="ribbon-category-anchor">
+        <span v-if="resolvedVariant === 'collapsed'" ref="selector" class="ribbon-category-anchor">
           <Popover v-model:open="selectorOpen" :trigger="['hover', 'click']" :placement="direction === 'rtl' ? 'bottomRight' : 'bottomLeft'">
             <Button type="text" size="small" class="ribbon-category-toggle" :styles="{ root: { border: 0 } }" aria-haspopup="menu" :aria-expanded="selectorOpen" @mousedown.prevent @keydown.down.prevent="openSelector" @keydown.esc.stop.prevent="closeSelector">{{ activeTab?.title }}<ChevronDown :size="14" /></Button>
             <template #content><Menu ref="selectorMenu" class="ribbon-category-menu" :items="categoryItems" :selected-keys="activeId ? [activeId] : []" @click="({ key }) => { selectTab(String(key)); closeSelector() }" @keydown.esc.stop.prevent="closeSelector" /></template>
@@ -266,7 +274,7 @@ onDeactivated(() => { hostActive = featureSearchOpen.value = shortcutPanelOpen.v
         </span>
       </template>
     </div>
-    <div v-if="variant !== 'grid'" ref="measurer" class="ribbon-measurer" aria-hidden="true" inert>
+    <div v-if="resolvedVariant !== 'grid'" ref="measurer" class="ribbon-measurer" aria-hidden="true" inert>
       <template v-for="group in activeTab?.groups ?? []" :key="group.id">
         <span v-for="item in group.items" :key="item.id" :data-measure-item="ribbonPlacementKey(group.id, item.id)" class="ribbon-measure-item">
           <slot v-if="$slots[`item-${item.id}`]" :name="`item-${item.id}`" :item="item" :measurement="true" :execute="() => undefined" />
@@ -274,8 +282,8 @@ onDeactivated(() => { hostActive = featureSearchOpen.value = shortcutPanelOpen.v
         </span>
       </template>
     </div>
-    <FeatureSearchDialog v-model:open="featureSearchOpen" :tabs="props.tabs" :context-groups="contextGroups" @execute="executeSearchResult" />
-    <ShortcutPanel v-model:open="shortcutPanelOpen" :tabs="props.tabs" :shortcuts="shortcuts" @keydown="onWorkbenchUiShortcut" />
+    <FeatureSearchDialog v-model:open="featureSearchOpen" :tabs="resolvedTabs" :context-groups="contextGroups" @execute="executeSearchResult" />
+    <ShortcutPanel v-model:open="shortcutPanelOpen" :tabs="resolvedTabs" :shortcuts="shortcuts" @keydown="onWorkbenchUiShortcut" />
   </section>
 </template>
 

@@ -36,7 +36,7 @@ export function registerSheetDefaultStyleCommands(api: OfficeStudio): Disposable
       const value = input.defaultStyle === undefined ? input.style : input.defaultStyle
       if (value === undefined) throw new TypeError('请提供默认样式或 null。')
       style = normalizeSheetStyleInput(value)
-      resolveSheetStyleSource(style, workbook)
+      if (typeof style === 'string' && !resolveSheetStyleSource(style, workbook)) throw new Error(`找不到单元格样式：${style}`)
     }
     const axis = kind === 'row' || kind === 'column'
     if (axis && (!Number.isSafeInteger(input.index) || input.index! < 0 || input.index! >= (kind === 'row' ? 1_048_576 : 16_384))) throw new RangeError('默认样式的行列索引越界。')

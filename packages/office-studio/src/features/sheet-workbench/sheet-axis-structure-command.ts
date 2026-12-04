@@ -1,5 +1,6 @@
 import { createCell, type CellRange, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
+import { transformSheetPublicEmptyRows } from '../../domain/sheet-sparse-storage.ts'
 import { sheetColumnWidth, sheetRowHeight } from '../../domain/sheet-axis.ts'
 import { transformSheetAxisDimensions } from '../../domain/sheet-axis-transform.ts'
 import { assertSheetAxisEdit, mergeSheetAxisIntervals, sheetAxisEditSegments, sheetAxisMaximum, sheetRangeAxisInterval,
@@ -217,6 +218,7 @@ export function planWorkbookAxisStructureCommand(model: WorkbookModel, sheetId: 
     transformSheetDefaultStyles(sheet, edit, edit.kind === 'insert' ? Math.max(0, Math.min(currentCount - 1,
       edit.start - (insertionStyle === 'after' ? 1 : 0))) : undefined)
     transformSheetPublicAxisSources(sheet, edit)
+    transformSheetPublicEmptyRows(sheet, edit)
     transformSheetAxisIdentities(sheet, edit)
     transformSheetRangeThemeRules(sheet, edit)
     sheet.cells = transformed.cells

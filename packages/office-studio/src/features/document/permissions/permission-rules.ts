@@ -14,6 +14,7 @@ export interface DocumentPermissionRuleDraft {
   action: DocumentPermissionRule['action']
   effect: DocumentPermissionRule['effect']
   userIds: readonly string[]
+  exceptUserIds?: readonly string[]
 }
 
 export interface DocumentPermissionTargetOption {
@@ -116,6 +117,7 @@ function normalizeRule(rule: DocumentPermissionRuleDraft & { id: string }): Docu
     action: rule.action,
     effect: rule.effect,
     userIds: [...new Set(rule.userIds.map(userId => userId.trim()).filter(Boolean))],
+    ...(rule.exceptUserIds === undefined ? {} : { exceptUserIds: [...new Set(rule.exceptUserIds.map(userId => userId.trim()).filter(Boolean))] }),
   }
   if (rule.scope !== 'document') normalized.targetId = rule.targetId?.trim()
   return normalized

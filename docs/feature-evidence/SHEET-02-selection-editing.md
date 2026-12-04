@@ -474,3 +474,59 @@ Canvas 另在处理 `lostpointercapture` 前核对真实事件目标，子输入
 同步将 [ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) 的壳、标题、状态与错误/提示色改为本地 `theme.useToken()`；打印/水印预览用直接 token 桥；Canvas 格式刷光标及大纲活动按钮对比色消费主题；切片器部分选中与焦点消费同一作者样式调色板，不依赖外层不一定存在的 Ant CSS 作用域。文档内容的单元格、条件格式、形状及表主题颜色保持作者值，打印纸张白底属于输出内容。
 
 在 [原输入浏览器专项](../../packages/office-studio/tests/sheet-selection-input.browser.test.js) 和 [原夹具](../../packages/office-studio/tests/fixtures/sheet-selection-input.html) 补一条真实交互草稿，覆盖 light/dark/custom accent、名称框/公式焦点、内层零边框与单外框焦点、28/80px、草稿与模型/历史不变。草稿未运行。只读检查 75 Vue、75 script、75 template、57 style、678 相对引用均无错误，未运行测试、类型、构建、dev、浏览器、Office 或性能。新增入口为 0，SHEET-02 与全部 65 组仍 **未验收**。
+
+<a id="sheet-data-region-current-cell-2026-12-04"></a>
+
+### 2026-12-04 稀疏数据查询、活动格及合并查询
+
+续接保留此前图表页、公式引用和合并输入结果，本轮按固定 `eaf4cfa04fabdbcfc922c692f3450459f8a29546` 核对公开查询/选择组。对应 SHEET-02、SHEET-29、SHEET-30 与 COMMON-05/06。新增常驻、插件扩展、溢出、上下文和子菜单入口均为 0；以下是 10 个 Facade 方法，不计为新增 Ribbon 根或功能完成数。
+
+| 固定公开入口 | 来源和可观察契约 | 本地领域/服务 |
+| --- | --- | --- |
+| `FRange.getDataRegion(dimension?)` | [f-range.ts:2814](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/facade/f-range.ts#L2814)：按上、下、左、右扩展相邻非空条带，循环至边界不变；ROWS/COLUMNS 只沿相应轴扩展 | [sheet-data-region.ts](../../packages/office-studio/src/features/sheet-workbench/sheet-data-region.ts)：仅索引存储坐标，按需读取当前条带，不按矩形面积创建单元格 |
+| `FRange.isBlank()` | [f-range.ts:2886](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/facade/f-range.ts#L2886) 及 [isNullCell:428](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/core/src/sheets/typedef.ts#L428)：空值/空字符串与仅格式空格为空，0/false/非空公式/共享公式来源/存在的文档正文不为空 | 同一模块 `isBlankSheetDataCell/sheetRangeIsBlank`，不使用显示缓存判断内容，不跳过隐藏或过滤行 |
+| `FRange.offset(...)` | [f-range.ts:2968](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/facade/f-range.ts#L2968)：创建新普通范围，省略或显式 0 的尺寸保留原高度/宽度 | `offsetSheetRange`；不修改源范围、选区、视口或内容，不静默截断坐标 |
+| `FRange.activateAsCurrentCell()` | [f-range.ts:2320](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/facade/f-range.ts#L2320)：只接受独立单格或恰等于完整合并的范围；保留包含目标的活动范围，发送单范围选择 operation | [sheet-current-cell-selection.ts](../../packages/office-studio/src/features/sheet-workbench/sheet-current-cell-selection.ts) 只返回计划，由已有 `sheet.operation.set-selections` 发布；合并以主格为逻辑 primary，现有可见性投影处理隐藏代表格 |
+| `FWorksheet.getDataRange/getLastRow/getLastColumn` | [f-worksheet.ts:2563](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/facade/f-worksheet.ts#L2563)、[ObjectMatrix.getRealRange:562](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/core/src/shared/object-matrix.ts#L562)：按实际存储行列取最小/最大坐标，包括格式空格；空表为 A1，last 为 0 基索引 | `sheetStoredDataRange`；以实现源码为准，固定方法注释中仅 J50 有值却示例 A1:J50 的文字与底层实际最小坐标有差异，不据注释强制 A1 起点 |
+| `FWorksheet.getMergeData/getMergedRanges/getCellMergeData` | [f-worksheet.ts:1803/1822/1842](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/facade/f-worksheet.ts#L1803)：前两者返回所有合并的 FRange 数组；点查询命中后返回完整合并，未命中为 undefined | `sheetMergedData/sheetCellMergeData`，保持模型顺序和分离副本，公开 FRange 绑定由主任务统一接入 |
+
+`SheetDataQueryAccess` 接收 `assertReadable/assertCurrent/signal`。blank 先授权完整请求范围；data-region 对实际探测的条带先检查权限，包括最后判断为空的边界，不能将不可读格当作空白。索引只枚举坐标，不预读其他区域的值；stored-range 和 merge-list 先检查全表查看权限，因为位置/数量本身也是查询结果。merge-point 先检查点，再检查命中合并的整个范围。检查前后保留 owner 当前性和取消检查，调用方提供 unit、sheet、revision、用户/权限上下文守卫。查询和 offset 不形成内容 mutation；活动格沿既有 operation，不增加内容历史。
+
+公开 `si` 由 `metadata.publicSharedFormulaId` 保留，[sheet-image-public.ts](../../packages/office-studio/src/features/sheet-images/sheet-image-public.ts) 投影回 `cellData.si`；[sheet-clear-command.ts](../../packages/office-studio/src/features/sheet-workbench/sheet-clear-command.ts) 的领域/standalone 两条内容清除路径同步移除该来源。`p={}` 和空文档的存在由 `metadata.publicBody` 保留，非空 canonical richText 和 image 也按对应公开正文判非空；解析器默认的空 richText 数组不凭空变成文档。此处保留共享公式来源，不宣称实现了另一套共享公式求值器。
+
+固定 ObjectMatrix 还可保留 `cellData: {3:{}}` 这样的空行桶。新增 [sheet-sparse-storage.ts](../../packages/office-studio/src/domain/sheet-sparse-storage.ts) 以 `metadata.publicCellDataEmptyRows` 保留其行身份，stored-range 计入行边界且不虚构列；仅第 3 行空桶返回 A4，与 C8 共存返回 C4:C8。公开 writer 先恢复空桶再写实际单元格，给同一行增加单元格后不会覆盖内容。行插入/删除/移动/复制在 [sheet-axis-structure-command.ts](../../packages/office-studio/src/features/sheet-workbench/sheet-axis-structure-command.ts) 与稀疏单元格变换同一候选事务中更新桶坐标；列操作不移动该行身份。输入归一化与 Facade 共享接线由主任务持有。
+
+本地差异明确保留：offset 除固定版的负坐标检查，还拒绝非安全整数、负尺寸和超出 Excel 上限，保留显式 0 尺寸的既有契约；merge-point 也按本地表尺寸和合法整数验证。当前格激活与固定源码一致收敛到一个活动范围，不擅自保留其他多选矩形。所有返回的坐标对象、数组和回调范围均为独立副本。没有新增 UI 或原生输入桥，现有 Canvas/antdv-next 选择发布和焦点链路由主任务接线复用。
+
+在既有 [领域选择契约](../../packages/office-studio/tests/sheet-selection.contract.test.js) 增加 18 个声明、[公开选择契约](../../packages/office-studio/tests/sheet-selection-api.contract.test.js) 增加 11 个声明：固定方向闭包、十字空起点、对角隔离、0/false/公式/si/p、格式空白、Office 极限稀疏范围、ACL 空边界与合并尾部、无关值不读取、当前性/取消、空行桶和结构历史、offset、跨表/工作簿当前格、多选收敛、完整合并及隐藏代表、registered operation 取消、内部/公开快照重开和内容历史。全部为 **未运行草稿**，不以静态断言作为通过结果。
+
+当前仅进行源码、只读语法/引用和 diff 检查。测试、类型、前端构建、dev、浏览器、Cargo/Rust/WASM、Office 文件往返与性能基准均未执行。本轮同步 Facade 查询仍为 TypeScript 稀疏路径，超大索引的 Worker/Rust 调度、预算/宏任务让出及同数据集测量未交付；没有宣称大规模性能达标。真实选择/焦点、系统 IME、完整 WebGPU/Canvas2D、原生 Office 样本和所有 65 组仍 **未验收**。
+
+<a id="sheet-custom-metadata-2026-12-04"></a>
+
+### 2026-12-04 单元格、工作表及行列自定义元数据
+
+继续同固定版本的公开 API 前序缺口，新增 12 个 Facade 方法对应真实模型和命令；常驻、插件扩展、溢出、上下文及子菜单根增量全部为 0。该组覆盖 SHEET-02/03/08/29/30 与 COMMON-05/06，不将方法数量当作功能完成数。
+
+| 固定公开入口 | 固定来源/行为 | 本地接线 |
+| --- | --- | --- |
+| `FRange.setCustomMetaData/setCustomMetaDatas/getCustomMetaData/getCustomMetaDatas` | [f-range.ts:1122/1156/1187/1206](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/facade/f-range.ts#L1122)：广播或尺寸匹配的矩阵写入 `cell.custom`，首格/矩阵读取，缺失格返回 null；[set-range-custom-metadata.command.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/commands/commands/set-range-custom-metadata.command.ts) 接 `{custom}` 或 `{custom}[][]` | [sheet-custom-metadata.ts](../../packages/office-studio/src/features/sheet-workbench/sheet-custom-metadata.ts) 与 [sheet-custom-metadata-commands.ts](../../packages/office-studio/src/api/sheet-custom-metadata-commands.ts)，沿固定 `sheet.command.set-range-custom-metadata` 注册 ID |
+| `FWorksheet.setCustomMetadata/getCustomMetadata` | [f-worksheet.ts:2675/2694](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/facade/f-worksheet.ts#L2675)：工作表级 `snapshot.custom`，undefined 清除 | 本地 `sheet.command.set-worksheet-custom-metadata` 和独立 reader |
+| `FWorksheet.setRowCustomMetadata/setColumnCustomMetadata/getRowCustomMetadata/getColumnCustomMetadata` | [f-worksheet.ts:2713/2733/2753/2772](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/facade/f-worksheet.ts#L2713)：按轴索引读写 `row/column.custom`，缺失返回 undefined | 本地 `sheet.command.set-row-custom-metadata/set-column-custom-metadata`，每次明确捕获索引和值 |
+| `FWorksheet.setRowCustom/setColumnCustom` | [f-worksheet.ts:1225/1762](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/facade/f-worksheet.ts#L1225)：索引映射转为 row/column data command | 共用上述两轴命令的 `customs` 映射路径，批量完成全部输入校验和权限检查后一次提交 |
+
+领域状态复用 `cell.metadata.publicCustomMetadata`、`sheet.metadata.publicCustomMetadata` 及既有 `sheet.metadata.publicAxisData.{rowData,columnData}[index].custom`，不新建第二份内容历史。单元格广播逐格分离所有权，不覆盖值、公式、富文本、样式或其他来源；元数据独立存在时该格仍为内容空白，但按实际存储范围计入 `getDataRange()`。相同内容避免建立新事务；null 是显式值，sheet/axis 的 undefined 是删除，范围 getter 将缺失/null 按固定契约返回 null。
+
+固定 `CustomData` 在 [core/sheets/typedef.ts:205](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/core/src/sheets/typedef.ts#L205) 定义为 `Nullable<Record<string, any>>`。本地定义 `SheetCustomMetadata/SheetCustomMetadataValue` 为明确 JSON 数据类型，完整保留对象、深层数组、null、布尔、有限数字和文本，拒绝 JSON 会吞掉或改变的深层 undefined、函数、符号、BigInt、Date/Map/Set、稀疏数组、循环引用、隐藏字段和访问器。`normalizeSheetCustomMetadataField` 在读取 custom 字段前检查 own descriptor；`assertWorkbookSheetCustomMetadata` 在 canonical 克隆前验证该组 author 字段，公开投影也在整本克隆前检查，不先丢字段再宣称保真。命令前置 parser 同样在 observer 参数签名前检查 DTO，避免签名遍历调用访问器。此类型边界比上游 `any` 严格，作为实际差异记录。
+
+四个命令复用同一上下文解析和注册函数。range 授权完整范围；sheet 授权整表；row/column 授权完整轴范围；batch 不允许有任意一个被拒绝的轴后仍发布其他条目。提交前复查 unit/sheet/model identity、revision、用户及查看/编辑权限，并把检查交给统一事务的发布守卫；取消、非法输入、失效上下文或预算失败不写部分结果。读取沿前文 `sheetDataQuery` 与访问守卫，任何保护尾部均按完整查询范围判断。没有额外 UI、原生表单或输入桥。
+
+历史差异：固定范围命令注释明确不支持 undo/redo，sheet 和单轴 setters 直接改模型；固定批量轴命令经 [set-row-data.command.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/commands/commands/set-row-data.command.ts) / [set-col-data.command.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/commands/commands/set-col-data.command.ts) 具有历史。本地按项目统一内容事务要求，四类写入均可撤销，一次 batch 为一次内容历史；不用直接改 Pinia 绕过 dirty、权限和保存。本轮没有占用通用 `set-row-data/set-col-data` 命令 ID，因为仅实现 custom 不能冒称支持其全部行列属性语义。
+
+公开输入由主任务在 `model-utils` 接入 cell/sheet `custom`，只含 custom 的 cell patch 保留原内容，普通 scalar 值替换保留 custom。公开输出在 [sheet-image-public.ts](../../packages/office-studio/src/features/sheet-images/sheet-image-public.ts) 投影 cell/sheet custom 和 rowData/columnData custom；删除后不回填陈旧的 imported custom。[sheet-public-axis.ts](../../packages/office-studio/src/features/sheet-workbench/sheet-public-axis.ts) 在克隆前验证 custom，且部分导入一轴保留另一轴已有来源。既有行列插删/移动/复制复用 archive 坐标变换；单元格 all 复制带源 custom，内容/格式特殊粘贴保目标 custom，清除内容保 custom，全清删除存储格。内部 canonical 与公开快照均走同一权威字段，不以内部快照宣称 Office 原生定义了对应语义。
+
+同批补齐前文共享公式来源的内容失效：[sheet-clipboard-cell.ts](../../packages/office-studio/src/features/sheet-workbench/sheet-clipboard-cell.ts) 的值/公式替换及 [excelViewAdapter.ts](../../packages/office-studio/src/services/excelViewAdapter.ts) 的实际单格编辑同步清 `publicSharedFormulaId`，仍保 custom。否则清成空值后可能继续被 `isBlank()` 当作共享公式来源。
+
+新增 [自定义元数据契约草稿](../../packages/office-studio/tests/sheet-custom-metadata.contract.test.js) 共 20 个声明，包含 JSON 边界/禁止 getter 的零调用断言、独立副本、替换/删除/no-op、广播/矩阵原子性、内容/样式/富文本保留、ACL 完整范围、row/column 导入及结构复制、三种粘贴、普通编辑清 si、model-utils patch/canonical 校验、四类 Facade/固定命令/取消、撤销重做及 canonical/公开重开。全部 **未运行**；类型检查、构建、dev、浏览器、Rust/WASM、原生 Office 往返和性能未执行。
+
+当前同步路径的明确预算为单次矩阵 250,000 格、metadata 64 MiB、深度 64，命令 observer 签名沿现有 100,000 DTO 节点结构预算。更大写入的 Worker/Rust 路径和自动分派仍为真实开发缺口，不能把预算错误当作完整大表能力；普通路径也未取得运行或性能验收。完整公共 cell-data patch 的其他字段合并语义、通用 row/col-data、原生 Office 行为和所有 65 组继续 **未验收**。

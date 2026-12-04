@@ -390,8 +390,10 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
   }
   const styles: NonNullable<WorkbookModel['styles']> = Object.create(null), styleIds = new Map<string, string>()
   for (const id of neededStyles) {
-    const style = Object.hasOwn(source.styles ?? {}, id) ? source.styles![id] : undefined
-    if (!style) throw new Error(`图表数据依赖的样式已经丢失：${id}`)
+    // A deliberately removed catalog entry contributes an empty style. Import
+    // that fallback under its own identity so a target collision cannot supply
+    // unrelated formatting to the copied chart data.
+    const style = Object.hasOwn(source.styles ?? {}, id) ? source.styles![id] : {}
     charge(style, 128)
     const mapped = Object.hasOwn(target.styles ?? {}, id) && JSON.stringify(target.styles![id]) !== JSON.stringify(style) ? randomId('chart-data-style') : id
     styles[mapped] = cloneModel(style); styleIds.set(id, mapped)

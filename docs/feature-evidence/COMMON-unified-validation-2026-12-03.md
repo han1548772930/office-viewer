@@ -5,6 +5,12 @@
 范围继续为 COMMON 12、Sheets 30、Docs 23 共 65 组，包含全部 Pro。
 本记录续接已有实现、入口清点、修改和测试草稿；局部通过不提升整组验收状态。
 
+## 2026-12-04 恢复批量实现，统一验证后置
+
+按用户最新指令，当前继续完整功能对齐并保留 Sheets / Docs 两个子任务；不运行测试、类型检查、前端构建、Rust/WASM、dev、浏览器、Office 往返或性能基准。下方 2026-12-03 日志只证明当时冻结代码，不能覆盖本日新增的样式目录、查询、元数据、段落、权限、节及 UI 扩展实现。
+
+本日新增实现、来源与未运行草稿分别记录于 [Sheets 查询/元数据](SHEET-02-selection-editing.md#sheet-data-region-current-cell-2026-12-04)、[Docs 段落](DOC-paragraph-api-2026-12-04.md)、[Docs 权限/节](DOC-permission-section-api-2026-12-04.md)、[共享目录与菜单](COMMON-style-menu-api-2026-12-04.md)。用户追加的 Canvas 线宽、颜色、文字和动画对齐正在同批落实，统一验证时必须检查合并/冻结/主题/DPR/缩放及动画释放。本批没有执行行为验证，全部 65 组继续未验收。
+
 <a id="final-batch-2026-12-03"></a>
 
 ## 22:19 续接批次：图表工作表、合并格与 Docs 边框

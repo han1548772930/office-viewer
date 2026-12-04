@@ -18,6 +18,7 @@ import { documentTableTextInputEdits } from '../features/document/commands/table
 import { documentHyperlinks } from '../features/document/services/document-hyperlinks.ts'
 import { prepareDocumentChartResourceEdit } from '../features/document/charts/document-chart-resources.ts'
 import { documentShapeMutationPermissionTargets } from '../features/document/shapes/document-shape-permissions.ts'
+import { documentParagraphBorderValue } from '../features/document/model/document-horizontal-line'
 
 export interface DocumentEditorCommandRequest {
   unitId: string
@@ -71,6 +72,10 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.restart-list-numbering': '重新开始编号',
   'doc.command.continue-list-numbering': '继续编号',
   'doc.command.toggle-checklist-item': '切换清单状态',
+  'doc.command.insert-paragraph': '插入独立段落',
+  'doc.command.remove-paragraph': '删除独立段落',
+  'doc.command.delete-public-range': '删除公开文档范围',
+  'doc.command.insert-public-rule': '插入公开段落水平线',
   'doc.command.insert-page-break': '插入分页符',
   'doc.command.insert-column-break': '插入分栏符',
   'doc.command.insert-section-break': '插入分节符',
@@ -182,6 +187,23 @@ export function assertDocumentEditorCommandRequest(request: DocumentEditorComman
     || !request.selection || typeof request.selection !== 'object') throw new TypeError('文档命令参数无效。')
   assertPoint(request.selection.anchor)
   assertPoint(request.selection.focus)
+  if (request.command.preserveInputSelection !== undefined && typeof request.command.preserveInputSelection !== 'boolean') throw new TypeError('公开命令的输入保留标志无效。')
+  if (request.command.id === 'doc.command.insert-public-rule') {
+    if (typeof request.command.paragraphId !== 'string' || !request.command.paragraphId.trim() || !request.command.border) throw new TypeError('公开水平线参数无效。')
+    documentParagraphBorderValue(request.command.border)
+    if (request.command.at) assertPoint(request.command.at)
+    for (const id of [request.command.beforeBlockId, request.command.afterBlockId]) if (id !== undefined && (typeof id !== 'string' || !id.trim())) throw new TypeError('公开水平线结构位置无效。')
+  }
+  if (request.command.id === 'doc.command.insert-paragraph') {
+    const command = request.command
+    if (typeof command.text !== 'string' || !['start', 'end', 'before', 'after'].includes(command.placement)
+      || (command.placement === 'before' || command.placement === 'after') && (typeof command.paragraphId !== 'string' || !command.paragraphId.trim())
+      || (command.placement === 'start' || command.placement === 'end') && command.paragraphId !== undefined) throw new TypeError('独立段落插入参数无效。')
+  }
+  if (request.command.id === 'doc.command.remove-paragraph' && (typeof request.command.paragraphId !== 'string'
+    || !request.command.paragraphId.trim() || typeof request.command.preserveTerminator !== 'boolean')) throw new TypeError('独立段落删除参数无效。')
+  if (request.command.id === 'doc.command.toggle-checklist-item' && (typeof request.command.blockId !== 'string' || !request.command.blockId.trim()
+    || request.command.checked !== undefined && typeof request.command.checked !== 'boolean')) throw new TypeError('任务段落参数无效。')
   if ((request.command.id === 'doc.command.horizontal-line' || request.command.id === 'doc.command.insert-divider'
     || request.command.id === 'doc.command.insert-horizontal-line-bellow') && request.command.afterBlockId !== undefined
     && (typeof request.command.afterBlockId !== 'string' || !request.command.afterBlockId.trim() || request.command.afterBlockId.length > 4096)) {
@@ -267,10 +289,18 @@ export function applyDocumentEditorCommand(model: DocumentModel, request: Docume
     || !model.contentControls?.length && request.command.activeContentControlId === undefined) {
     const before = cloneModel(model), candidate = cloneModel(model)
     const next = applyDocumentEditorCommandMutation(candidate, request, permissionContext)
+    const publicStructureEdit = request.command.id === 'doc.command.insert-paragraph' || request.command.id === 'doc.command.remove-paragraph'
+      || request.command.id === 'doc.command.delete-public-range' || request.command.id === 'doc.command.insert-public-rule'
+    const editResult = publicStructureEdit && before.contentControls?.length
+      ? synchronizeDocumentContentControlsAfterEdit(before, candidate, { origin: 'text-input' }) : undefined
+    const bindings = editResult ? synchronizeDocumentContentControlBindings(before, candidate,
+      { selection: next, host: request.command.host, editResult, permissionContext }) : undefined
     prepareDocumentChartResourceEdit(before, candidate, request.command.id === 'doc.command.update-chart' ? request.command.dataEditMode : undefined)
-    assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', documentShapeMutationPermissionTargets(before, candidate))
+    assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', [
+      ...(publicStructureEdit ? permissionTargetsForChangedBlocks(before, candidate) : []), ...documentShapeMutationPermissionTargets(before, candidate),
+    ])
     Object.assign(model, candidate)
-    return next
+    return bindings?.selection ?? next
   }
   const before = cloneModel(model), candidate = cloneModel(model)
   const scoped = request.command.host ? documentModelForBlockHost(candidate, request.command.host, true) : candidate
@@ -297,7 +327,8 @@ export function applyDocumentEditorCommand(model: DocumentModel, request: Docume
 
 function applyDocumentEditorCommandMutation(model: DocumentModel, request: DocumentEditorCommandRequest, permissionContext: DocumentPermissionContext): DocumentSelection {
   const host = request.command.host, scoped = host ? documentModelForBlockHost(cloneModel(model), host, true) : model
-  const selection = resolveDocumentEditorSelection(scoped, request.selection)
+  const selection = (request.command.id === 'doc.command.insert-paragraph' || request.command.id === 'doc.command.insert-public-rule') && !scoped.blocks.length
+    ? cloneDocumentSelection(request.selection) : resolveDocumentEditorSelection(scoped, request.selection)
   let codeSelection: DocumentSelection | undefined
   if (!selection.tableSelection && (request.command.id === 'doc.command.insert-text' || request.command.id === 'doc.command.delete')) {
     assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForSelection(scoped, selection))

@@ -156,9 +156,10 @@ export function documentHyperlinkTargetSelection(model: DocumentModel, target: s
 
 export function documentPublicParagraphs(index: DocumentPublicBodyIndex): DocumentParagraphInfo[] {
   const positions = new Map(index.positions.map(position => [position.block.id, position]))
+  const paragraphIds = new Set(index.data.body.paragraphs?.map(paragraph => paragraph.paragraphId))
   return findDocumentParagraphs(index.model, {}).flatMap(info => {
     const position = positions.get(info.paragraphId)
-    return position ? [{ ...info, text: index.data.body.dataStream.slice(position.start, position.end),
+    return position && paragraphIds.has(info.paragraphId) ? [{ ...info, text: index.data.body.dataStream.slice(position.start, position.end),
       startOffset: position.start, endOffset: position.end }] : []
   })
 }

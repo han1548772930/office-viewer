@@ -1,6 +1,7 @@
 /// <reference types="@webgpu/types" />
-import type { RenderDriver, RenderRect, RenderScene, RetainedSceneBackground, TextCommand } from './contracts'
+import type { LineCommand, RenderDriver, RenderRect, RenderScene, RetainedSceneBackground, TextCommand } from './contracts'
 import { intersectRect, parseColor, pixelAlignedStrokeRects } from './geometry'
+import { dashedStrokeLines } from './dashed-stroke'
 import { imageCommandGeometry } from './image-geometry.ts'
 import { multiplyDrawingAffine, type DrawingAffineMatrix } from '../domain/drawing-affine.ts'
 import { clipRenderTexturePolygon, renderLocalClipPolygon, renderLocalViewportBounds, renderProjectedVertices,
@@ -176,6 +177,33 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
         appendBatch(white, clip, start, 3)
       }
       const rect = (r: RenderRect, fill: string, clip: RenderRect, texture = white, opacity = 1) => quad([r.x, r.y, r.x + r.width, r.y, r.x + r.width, r.y + r.height, r.x, r.y + r.height], fill, texture, clip, opacity)
+      const strokeLine = (line: LineCommand, clip: RenderRect) => {
+        const pixels = pixelAlignedStrokeRects(line, scaleX, scaleY, strokeRatio)
+        if (pixels) { for (const pixel of pixels) rect(pixel, line.color, clip); return }
+        const size = line.width ?? 1
+        if (!Number.isFinite(size) || size <= 0) return
+        const dx = line.x2 - line.x1, dy = line.y2 - line.y1, length = Math.hypot(dx, dy), radius = size / 2
+        const arc = (x: number, y: number, from: number, span: number) => {
+          const steps = span === Math.PI * 2 ? 32 : 16
+          for (let step = 0; step < steps; step++) {
+            const first = from + span * step / steps, last = from + span * (step + 1) / steps
+            triangle([x, y, x + Math.cos(first) * radius, y + Math.sin(first) * radius,
+              x + Math.cos(last) * radius, y + Math.sin(last) * radius], line.color, clip)
+          }
+        }
+        if (!length) {
+          if (line.lineCap === 'round') arc(line.x1, line.y1, 0, Math.PI * 2)
+          else if (line.lineCap === 'square') rect({ x: line.x1 - radius, y: line.y1 - radius, width: size, height: size }, line.color, clip)
+          return
+        }
+        const ox = -dy / length * radius, oy = dx / length * radius, extension = line.lineCap === 'square' ? radius / length : 0,
+          firstX = line.x1 - dx * extension, firstY = line.y1 - dy * extension, lastX = line.x2 + dx * extension, lastY = line.y2 + dy * extension
+        quad([firstX + ox, firstY + oy, lastX + ox, lastY + oy, lastX - ox, lastY - oy, firstX - ox, firstY - oy], line.color, white, clip)
+        if (line.lineCap === 'round') {
+          const angle = Math.atan2(dy, dx)
+          arc(line.x1, line.y1, angle + Math.PI / 2, Math.PI); arc(line.x2, line.y2, angle - Math.PI / 2, Math.PI)
+        }
+      }
       if (retained && backgroundTexture) rect(viewport, '#ffffff', viewport, backgroundTexture)
       const start = retained?.commands.length ?? 0
       for (let index = start; index < scene.commands.length; index++) {
@@ -189,6 +217,8 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
           case 'rect': {
             if (command.fill !== 'transparent') rect(command, command.fill, clip)
             if (command.stroke) {
+              const dashes = dashedStrokeLines(command)
+              if (dashes) { for (const line of dashes) strokeLine(line, clip); break }
               const strokes = pixelAlignedStrokeRects(command, scaleX, scaleY, strokeRatio)
               if (strokes) { for (const side of strokes) rect(side, command.stroke, clip); break }
               const s = command.strokeWidth ?? 1, half = s / 2
@@ -198,13 +228,9 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
             break
           }
           case 'line': {
-            const strokes = pixelAlignedStrokeRects(command, scaleX, scaleY, strokeRatio)
-            if (strokes) { for (const side of strokes) rect(side, command.color, clip); break }
-            const width = command.width ?? 1
-            if (!Number.isFinite(width) || width <= 0) break
-            const dx = command.x2 - command.x1, dy = command.y2 - command.y1, length = Math.hypot(dx, dy) || 1
-            const ox = -dy / length * width / 2, oy = dx / length * width / 2
-            quad([command.x1 + ox, command.y1 + oy, command.x2 + ox, command.y2 + oy, command.x2 - ox, command.y2 - oy, command.x1 - ox, command.y1 - oy], command.color, white, clip)
+            const dashes = dashedStrokeLines(command)
+            if (dashes) { for (const line of dashes) strokeLine(line, clip); break }
+            strokeLine(command, clip)
             break
           }
           case 'polygon': {

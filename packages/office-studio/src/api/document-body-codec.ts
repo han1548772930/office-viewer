@@ -48,7 +48,7 @@ export function decodeDocumentBody(body: unknown, resources: UniverDocumentBodyR
   const source = cloneModel(bodyRecord(body))
   delete source.officeStudio
   const metadata = documentBodySourceMetadata(documentBodyOfficeSource(bodyRecord(body), '正文').metadata, '正文',
-    ['univerBodySource', 'univerBodyFirstSectionSource', 'univerDocumentSource', 'documentEditingBlockHost', 'documentEditingBlockSourceId', 'documentEditingSectionId', 'documentEditingSectionIds'])
+    ['univerBodySource', 'univerBodyFirstSectionSource', 'univerDocumentSource', 'documentEditingBlockHost', 'documentEditingBlockSourceId', 'documentEditingSectionId', 'documentEditingSectionIds', 'documentEditingPublicSectionId'])
   const content: DocumentStoryContent = { blocks: result.blocks, runs: [], paragraphs: [], metadata: {
     ...metadata,
     ...(bookmarks.length || metadata.officeBookmarks !== undefined ? { officeBookmarks: documentBookmarkMetadataPatch(bookmarks) } : {}),
@@ -68,7 +68,8 @@ export function encodeDocumentBody(content: DocumentStoryContent, defaults: Docu
 export function encodeDocumentBodyWithPositions(content: DocumentStoryContent, defaults: DocumentDefaultStyle = documentDefaultStyle(),
   contentControls: readonly DocumentContentControl[] = [], options: DocumentBodyEncodeOptions = {}): DocumentBodyEncodeResult {
   const positions: DocumentBodyEncodeResult['positions'] = []
-  return { data: writeDocumentBody(content, defaults, contentControls, positions, options), positions }
+  const structures: DocumentBodyEncodeResult['structures'] = { blocks: [], rows: [], cells: [] }
+  return { data: writeDocumentBody(content, defaults, contentControls, positions, options, structures), positions, structures }
 }
 
 /** Note and header/footer exports include only controls actually owned by their block tree. */

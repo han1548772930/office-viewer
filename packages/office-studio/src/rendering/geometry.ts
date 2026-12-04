@@ -59,6 +59,8 @@ export function pixelAlignedClipRect(clip: RenderRect, scaleX: number, scaleY: n
 export function pixelAlignedStrokeRects(command: LineCommand | RectCommand,
   scaleX: number, scaleY: number, strokeRatio: number): RenderRect[] | undefined {
   if (!command.pixelSnap || command.matrix || command.localClip) return
+  if (command.dash?.some(length => length > 0)) return
+  if (command.kind === 'line' && command.lineCap && command.lineCap !== 'butt') return
   let rects: RenderRect[]
   if (command.kind === 'rect') {
     if (!command.stroke || command.width < 0 || command.height < 0) return

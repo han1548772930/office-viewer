@@ -3,6 +3,7 @@ import { cloneModel } from '../../domain/serialization.ts'
 import { canonicalSheetAxisSpans, type SheetAxisSpan } from '../../domain/sheet-axis.ts'
 import { mapSheetAxisIndex, sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { normalizeSheetStyleInput, type SheetStyleInput } from './sheet-style-inheritance.ts'
+import { normalizeSheetCustomMetadataField } from './sheet-custom-metadata.ts'
 
 export interface SheetPublicAxisData {
   sources: Record<number, Record<string, unknown>>
@@ -35,7 +36,9 @@ export function normalizeSheetPublicAxisData(input: unknown, axis: 'row' | 'colu
   for (const [key, raw] of Object.entries(input)) {
     const index = axisIndex(key, sheetAxisMaximum(axis))
     if (!object(raw)) throw new TypeError('公开行列属性必须是对象。')
+    const custom = normalizeSheetCustomMetadataField(raw)
     result.sources[index] = cloneModel(raw)
+    if (custom !== undefined) result.sources[index]!.custom = custom
     const dimension = axis === 'row' ? raw.h : raw.w
     if (dimension !== undefined) result.sizes[index] = size(dimension)
     if (Object.hasOwn(raw, 's') && raw.s !== undefined) result.styles[index] = normalizeSheetStyleInput(raw.s as SheetStyleInput)
@@ -104,6 +107,7 @@ export function applySheetPublicAxisInput(sheet: SpreadsheetSheet, input: SheetA
   }
   if (input.axisUnit !== undefined && input.axisUnit !== 'cssPixel') throw new TypeError('行列尺寸单位必须是 cssPixel。')
   if (input.rowData !== undefined || input.columnData !== undefined) candidate.metadata = { ...sheet.metadata, publicAxisData: {
+    ...(object(sheet.metadata?.publicAxisData) ? sheet.metadata.publicAxisData : {}),
     ...(input.rowData !== undefined ? { rowData: row.sources } : {}),
     ...(input.columnData !== undefined ? { columnData: column.sources } : {}),
   } }

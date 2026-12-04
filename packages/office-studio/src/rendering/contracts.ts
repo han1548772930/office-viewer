@@ -14,8 +14,15 @@ export interface DrawingCommandOwner {
   /** Opt-in for untransformed axis-aligned strokes: uniform backing-pixel thickness and pane clipping. */
   pixelSnap?: boolean
 }
-export interface RectCommand extends RenderRect, DrawingCommandOwner { kind: 'rect'; fill: string; stroke?: string; strokeWidth?: number; clip?: RenderRect }
-export interface LineCommand extends DrawingCommandOwner { kind: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; width?: number; clip?: RenderRect }
+export interface DashedStroke {
+  /** CSS-pixel dash/gap lengths along the original unclipped path. */
+  dash?: readonly number[]
+  /** Phase advances along the path; animation owners supply time, drivers do not run timers. */
+  dashOffset?: number
+  lineCap?: 'butt' | 'round' | 'square'
+}
+export interface RectCommand extends RenderRect, DrawingCommandOwner, DashedStroke { kind: 'rect'; fill: string; stroke?: string; strokeWidth?: number; clip?: RenderRect }
+export interface LineCommand extends DrawingCommandOwner, DashedStroke { kind: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; width?: number; clip?: RenderRect }
 export interface PolygonCommand extends DrawingCommandOwner { kind: 'polygon'; points: Array<{ x: number; y: number }>; fill: string; clip?: RenderRect }
 export interface TextCommand extends DrawingCommandOwner { kind: 'text'; x: number; y: number; text: string; font: string; color: string; direction?: 'ltr' | 'rtl'; align?: 'left' | 'center' | 'right'; baseline?: 'top' | 'middle' | 'alphabetic' | 'bottom'; maxWidth?: number; rotation?: number; clip?: RenderRect }
 export interface ImageCommand extends RenderRect, DrawingCommandOwner {

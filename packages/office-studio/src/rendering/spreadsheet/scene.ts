@@ -2,6 +2,8 @@ import type { ExcelCellView } from '../../services/excelViewAdapter'
 import { sheetViewCellAt } from '../../services/excelViewAdapter.ts'
 import type { DrawCommand, RenderRect, RenderScene, RetainedSceneBackground } from '../contracts'
 import { intersectRect } from '../geometry.ts'
+import { interactionTint } from '../interaction-colors.ts'
+import { createSpreadsheetInteractionTheme, sheetThemeGridlineColor, SHEET_DEFAULT_TEXT_COLOR, SHEET_HEADER_FONT, type SpreadsheetInteractionTheme } from './interaction-theme.ts'
 import { sheetGridlinePaint } from './gridline-paint.ts'
 import { cellAddress, columnLabel, GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, gridViewportHeaders, parseAddress, SpreadsheetGeometry } from './layout.ts'
 import type { GridRange, GridViewport } from './layout'
@@ -43,16 +45,7 @@ function gradientDataBarColor(color: string, strength: number): string {
 }
 
 export interface SheetNumberFormatPreview { pattern: string; ranges: readonly GridRange[] }
-export interface SpreadsheetInteractionTheme {
-  primary: string; selectionFill: string; searchFill: string
-  headerBackground: string; headerActiveBackground: string; headerText: string; headerBorder: string
-  headerCornerBackground: string; headerMarker: string; outline: string; frozen: string
-}
-const DEFAULT_INTERACTION_THEME: SpreadsheetInteractionTheme = {
-  primary: '#246bfd', selectionFill: 'rgba(36,107,253,0.09)', searchFill: 'rgba(250,204,21,0.28)',
-  headerBackground: '#f5f7fa', headerActiveBackground: '#e8f0ff', headerText: '#69778c', headerBorder: '#dfe5ee',
-  headerCornerBackground: '#eef2f7', headerMarker: '#9aa8b9', outline: '#8593a5', frozen: '#9eacbf',
-}
+export type { SpreadsheetInteractionTheme } from './interaction-theme.ts'
 
 export function sheetNumberFormatPreviewPatternAt(preview: SheetNumberFormatPreview | undefined, row: number, column: number): string | undefined {
   return preview?.ranges.some(range => row >= range.startRow && row <= range.endRow && column >= range.startColumn && column <= range.endColumn)
@@ -60,6 +53,7 @@ export function sheetNumberFormatPreviewPatternAt(preview: SheetNumberFormatPrev
 }
 
 export interface SpreadsheetSceneOptions {
+  selectionAnimation?: { from: RenderRect; to: RenderRect; progress: number }
   chartPageTheme?: { canvas: string; paper: string; border: string }
   /** Host appearance only; author cell colors and printed content are separate. */
   interactionTheme?: Partial<SpreadsheetInteractionTheme>
@@ -71,6 +65,7 @@ export interface SpreadsheetSceneOptions {
   editing?: boolean
   selectedCells: readonly string[]
   selectedRanges?: readonly GridRange[]
+  activeRangeIndex?: number
   /** Helper outline shown while the fill handle is being dragged. */
   fillPreviewRange?: GridRange
   /** Format-painter source is a transient view mark, rendered only by its owning worksheet. */
@@ -117,8 +112,9 @@ export function displayCell(cell: ExcelCellView | undefined, date1904 = false, r
 }
 
 export type SpreadsheetScene = RenderScene & { hyperlinkHits: Array<SheetCellTextHyperlinkHit & { key: string }> }
-export type SpreadsheetDrawingSceneOptions = Pick<SpreadsheetSceneOptions, 'overlayCommands' | 'imageCommands' | 'drawingOrder'>
-export type SpreadsheetSceneLayers = SpreadsheetScene & { drawingOffset: number; cellBackground: RetainedSceneBackground }
+export type SpreadsheetDrawingSceneOptions = Pick<SpreadsheetSceneOptions, 'overlayCommands' | 'imageCommands' | 'drawingOrder' | 'selectionAnimation'>
+export type SpreadsheetSceneLayers = SpreadsheetScene & { drawingOffset: number; cellBackground: RetainedSceneBackground;
+  selectionVisuals?: Array<{ index: number; handle: boolean }> }
 
 /** Layout and hit-testing share the same sparse axes and frozen-pane transforms. */
 export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: GridViewport,
@@ -130,7 +126,7 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
 export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, viewport: GridViewport,
   options: Omit<SpreadsheetSceneOptions, keyof SpreadsheetDrawingSceneOptions>): SpreadsheetSceneLayers {
   const headerWidth = geometry.headerWidth, headerHeight = geometry.headerHeight
-  const interaction = { ...DEFAULT_INTERACTION_THEME, ...options.interactionTheme }
+  const interaction = createSpreadsheetInteractionTheme(options.interactionTheme)
   if (geometry.page) {
     const colors = options.chartPageTheme ?? { canvas: interaction.headerBackground, paper: '#ffffff', border: interaction.headerBorder }
     const commands: DrawCommand[] = [{ kind: 'rect', x: headerWidth - viewport.scrollLeft, y: headerHeight - viewport.scrollTop,
@@ -143,12 +139,13 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
       commands, hyperlinkHits: [], drawingOffset, cellBackground }
   }
   const gridlineColor = geometry.sheet.showGridlines === false ? undefined
-    : sheetGridlinePaint(geometry.sheet.gridlinesColor ?? options.gridlinesColor)
+    : sheetGridlinePaint(geometry.sheet.gridlinesColor ?? options.gridlinesColor ?? sheetThemeGridlineColor(interaction.headerBorder, interaction.headerText))
   viewport = { ...viewport, headerWidth, headerHeight }
   const sparklineContext: SparklineRenderContext = { ...options.sparklineContext,
     groupCache: new Map(), sampleCache: new Map(), sourceReadCache: new Map() }
   const commands: DrawCommand[] = options.backgroundImageSource ? [{ kind: 'image', x: 0, y: 0, width: viewport.width, height: viewport.height,
     source: options.backgroundImageSource, sourceVersion: options.backgroundImageVersion }] : []
+  const selectionVisuals: Array<{ index: number; handle: boolean }> = []
   const selected = new Set(options.selectedCells)
   const hyperlinkHits: Array<SheetCellTextHyperlinkHit & { key: string }> = []
   const tableFilterHeaders = new Set((geometry.sheet.tableFilterHeaders ?? []).flatMap(header => header.columns.map(column => `${header.row}:${column}`)))
@@ -167,7 +164,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     const style = defaultCellStyle()
     style.font.bold = cell.bold ?? false
     style.font.italic = cell.italic ?? false
-    style.font.color = cell.hyperlink ? '#0563c1' : cell.color ?? '#1f2937'
+    style.font.color = cell.hyperlink ? '#0563c1' : cell.color ?? SHEET_DEFAULT_TEXT_COLOR
     style.fill = cell.background ?? '#ffffff'
     const modelCell: SpreadsheetCell = {
       id: `${position.row}:${position.column}`, row: position.row, col: position.column,
@@ -185,6 +182,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     ? options.selectedRanges
     : active ? [{ startRow: active.row, endRow: active.row, startColumn: active.column, endColumn: active.column }] : []
   const selectionRanges = inputSelectionRanges.map(range => geometry.expandMergedRange(range))
+  const primaryRange = active ? geometry.expandMergedRange({ startRow: active.row, endRow: active.row, startColumn: active.column, endColumn: active.column }) : undefined
   const isSelected = (row: number, column: number) => selected.has(cellAddress(row, column)) || selectionRanges.some(range => row >= range.startRow && row <= range.endRow && column >= range.startColumn && column <= range.endColumn)
   const paintCell = (row: number, column: number, clip: RenderRect, foreground: DrawCommand[], borders: DrawCommand[], visibleRange: CellRange, foregroundOnly = false) => {
     const key = cellAddress(row, column), cell = sheetViewCellAt(geometry.sheet, row, column), rect = geometry.cellRect(row, column, viewport)
@@ -239,7 +237,8 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     if (decodedImage && effectiveImage && !foregroundOnly) foreground.push({ kind: 'image', ...formulaCellImageRect(rect,
       formulaImageIntrinsicSize(decodedImage, effectiveImage.resource), imagePresentation?.kind === 'image' ? imagePresentation : undefined, z),
       source: decodedImage, clip: intersectRect(rect, clip) })
-    if (isSelected(row, column) && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: interaction.selectionFill, clip })
+    const isPrimary = primaryRange && row >= primaryRange.startRow && row <= primaryRange.endRow && column >= primaryRange.startColumn && column <= primaryRange.endColumn
+    if (isSelected(row, column) && !isPrimary && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: interaction.selectionFill, clip })
     if ((cell?.border || merge) && !foregroundOnly) {
       const segments = merge ? sheetMergedBorderSegments({ startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn },
         (segmentRow, segmentCol) => sheetViewCellAt(geometry.sheet, segmentRow, segmentCol).border, visibleRange)
@@ -370,15 +369,19 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
       const editingCellRange = options.editing && active && (merge
         ? range.startRow === merge.startRow && range.endRow === merge.endRow && range.startColumn === merge.startColumn && range.endColumn === merge.endColumn
         : range.startRow === range.endRow && range.startColumn === range.endColumn && active.row === range.startRow && active.column === range.startColumn)
-      if (!editingCellRange) commands.push(outline)
+      if (!editingCellRange) {
+        if (selectionRanges.length === 1) selectionVisuals.push({ index: commands.length, handle: false })
+        commands.push(outline)
+      }
       const endpointIsFrozenRow = range.endRow < geometry.frozenRows
       const endpointIsFrozenColumn = range.endColumn < geometry.frozenColumns
       const paneHasEndpoint = pane.rows.some(row => (row < geometry.frozenRows) === endpointIsFrozenRow)
         && pane.columns.some(column => (column < geometry.frozenColumns) === endpointIsFrozenColumn)
-      if (rangeIndex === selectionRanges.length - 1 && !editingCellRange && !options.suppressFillHandle && paneHasEndpoint) {
+      if (rangeIndex === (options.activeRangeIndex ?? selectionRanges.length - 1) && !editingCellRange && !options.suppressFillHandle && paneHasEndpoint) {
         const handleSize = SHEET_SELECTION_HANDLE_SIZE
         const rangeEnd = geometry.cellRect(range.endRow, range.endColumn, viewport, false)
         const right = rangeEnd.x + rangeEnd.width, bottom = rangeEnd.y + rangeEnd.height
+        if (selectionRanges.length === 1) selectionVisuals.push({ index: commands.length, handle: true })
         commands.push({ kind: 'rect', x: right - handleSize / 2, y: bottom - handleSize / 2, width: handleSize - SHEET_SELECTION_STROKE_WIDTH, height: handleSize - SHEET_SELECTION_STROKE_WIDTH, fill: interaction.primary, stroke: '#ffffff', strokeWidth: SHEET_SELECTION_STROKE_WIDTH, pixelSnap: true, clip: pane.clip })
       }
     }
@@ -407,8 +410,11 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
         const clip = { x: pane.clip.x, y: geometry.columnOutlineGutterHeight, width: pane.clip.width, height: GRID_HEADER_HEIGHT }
         for (const column of pane.columns) {
           const rect = geometry.cellRect(0, column, viewport, false)
-          commands.push({ kind: 'rect', x: rect.x, y: geometry.columnOutlineGutterHeight, width: rect.width, height: GRID_HEADER_HEIGHT, fill: active?.column === column ? interaction.headerActiveBackground : interaction.headerBackground, stroke: interaction.headerBorder, pixelSnap: true, clip })
-          commands.push({ kind: 'text', x: rect.x + rect.width / 2, y: geometry.columnOutlineGutterHeight + GRID_HEADER_HEIGHT / 2, text: columnLabel(column), font: '12px "Segoe UI", sans-serif', color: active?.column === column ? interaction.primary : interaction.headerText, align: 'center', baseline: 'middle', clip })
+          const highlighted = selectionRanges.some(range => column >= range.startColumn && column <= range.endColumn)
+          commands.push({ kind: 'rect', x: rect.x, y: geometry.columnOutlineGutterHeight, width: rect.width, height: GRID_HEADER_HEIGHT, fill: interaction.headerBackground, stroke: interaction.headerBorder, strokeWidth: 1, pixelSnap: true, clip })
+          if (highlighted) commands.push({ kind: 'rect', x: rect.x, y: geometry.columnOutlineGutterHeight, width: rect.width, height: GRID_HEADER_HEIGHT, fill: selectionRanges.some(range => range.rangeType === 2 && column >= range.startColumn && column <= range.endColumn) ? interactionTint(interaction.primary, .3) : interaction.headerActiveBackground, clip })
+          commands.push({ kind: 'text', x: rect.x + rect.width / 2, y: geometry.columnOutlineGutterHeight + GRID_HEADER_HEIGHT / 2, text: columnLabel(column), font: SHEET_HEADER_FONT, color: interaction.headerText, align: 'center', baseline: 'middle', clip })
+          if (highlighted) commands.push({ kind: 'line', x1: rect.x, y1: headerHeight + .5, x2: rect.x + rect.width, y2: headerHeight + .5, color: interaction.primary, width: 1, pixelSnap: true, clip: { ...clip, height: clip.height + 1 } })
         }
       }
     }
@@ -419,8 +425,11 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
         const clip = { x: geometry.rowOutlineGutterWidth, y: pane.clip.y, width: GRID_HEADER_WIDTH, height: pane.clip.height }
         for (const row of pane.rows) {
           const rect = geometry.cellRect(row, 0, viewport, false)
-          commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: rect.y, width: GRID_HEADER_WIDTH, height: rect.height, fill: active?.row === row ? interaction.headerActiveBackground : interaction.headerBackground, stroke: interaction.headerBorder, pixelSnap: true, clip })
-          commands.push({ kind: 'text', x: headerWidth - 7, y: rect.y + rect.height / 2, text: String(row + 1), font: '12px "Segoe UI", sans-serif', color: active?.row === row ? interaction.primary : interaction.headerText, align: 'right', baseline: 'middle', clip })
+          const highlighted = selectionRanges.some(range => row >= range.startRow && row <= range.endRow)
+          commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: rect.y, width: GRID_HEADER_WIDTH, height: rect.height, fill: interaction.headerBackground, stroke: interaction.headerBorder, strokeWidth: 1, pixelSnap: true, clip })
+          if (highlighted) commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: rect.y, width: GRID_HEADER_WIDTH, height: rect.height, fill: selectionRanges.some(range => range.rangeType === 1 && row >= range.startRow && row <= range.endRow) ? interactionTint(interaction.primary, .3) : interaction.headerActiveBackground, clip })
+          commands.push({ kind: 'text', x: geometry.rowOutlineGutterWidth + GRID_HEADER_WIDTH / 2, y: rect.y + rect.height / 2, text: String(row + 1), font: SHEET_HEADER_FONT, color: interaction.headerText, align: 'center', baseline: 'middle', clip })
+          if (highlighted) commands.push({ kind: 'line', x1: headerWidth + .5, y1: rect.y, x2: headerWidth + .5, y2: rect.y + rect.height, color: interaction.primary, width: 1, pixelSnap: true, clip: { ...clip, width: clip.width + 1 } })
         }
       }
     }
@@ -429,11 +438,12 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
   commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: geometry.columnOutlineGutterHeight, width: GRID_HEADER_WIDTH, height: GRID_HEADER_HEIGHT, fill: interaction.headerCornerBackground, stroke: interaction.headerBorder, pixelSnap: true })
   commands.push({ kind: 'line', x1: headerWidth - 13, y1: headerHeight - 5, x2: headerWidth - 5, y2: headerHeight - 13, color: interaction.headerMarker, width: 3 })
   for (const line of geometry.outlineBracketLines(viewport)) commands.push({ kind: 'line', x1: line.x1, y1: line.y1, x2: line.x2, y2: line.y2, color: interaction.outline, width: 1, pixelSnap: true })
-  if (geometry.frozenRows) { const y = headerHeight + geometry.frozenHeight * z; commands.push({ kind: 'line', x1: headerWidth, y1: y, x2: viewport.width, y2: y, color: interaction.frozen, width: 2, pixelSnap: true }) }
-  if (geometry.frozenColumns) { const x = headerWidth + geometry.frozenWidth * z; commands.push({ kind: 'line', x1: x, y1: headerHeight, x2: x, y2: viewport.height, color: interaction.frozen, width: 2, pixelSnap: true }) }
+  const freezeWidth = 2 * Math.min(1, z)
+  if (geometry.frozenRows) { const y = headerHeight + geometry.frozenHeight * z; commands.push({ kind: 'line', x1: 0, y1: y - freezeWidth / 2, x2: viewport.width, y2: y - freezeWidth / 2, color: interaction.frozen, width: freezeWidth, pixelSnap: true }) }
+  if (geometry.frozenColumns) { const x = headerWidth + geometry.frozenWidth * z; commands.push({ kind: 'line', x1: x - freezeWidth / 2, y1: 0, x2: x - freezeWidth / 2, y2: viewport.height, color: interaction.frozen, width: freezeWidth, pixelSnap: true }) }
   if (options.watermarkImageSource) commands.push({ kind: 'image', x: 0, y: 0, width: viewport.width, height: viewport.height,
     source: options.watermarkImageSource, sourceVersion: options.watermarkImageVersion })
-  return { width: viewport.width, height: viewport.height, background: '#ffffff', commands, hyperlinkHits, drawingOffset,
+  return { width: viewport.width, height: viewport.height, background: '#ffffff', commands, hyperlinkHits, drawingOffset, selectionVisuals,
     cellBackground: { commands: commands.slice(0, drawingOffset) } }
 }
 
@@ -458,8 +468,22 @@ export function composeSpreadsheetScene(layers: SpreadsheetSceneLayers, geometry
   }
   drawingCommands.push(...(options.imageCommands ?? []))
   const { drawingOffset, cellBackground, ...scene } = layers
+  let backgroundCommands = cellBackground.commands
+  if (options.selectionAnimation && layers.selectionVisuals?.length) {
+    const { from, to } = options.selectionAnimation, remaining = 1 - Math.max(0, Math.min(1, options.selectionAnimation.progress))
+    const left = (from.x - to.x) * remaining, top = (from.y - to.y) * remaining
+    const right = (from.x + from.width - to.x - to.width) * remaining, bottom = (from.y + from.height - to.y - to.height) * remaining
+    const replacements = [...backgroundCommands]
+    for (const visual of layers.selectionVisuals) {
+      const command = replacements[visual.index]
+      if (command?.kind !== 'rect') continue
+      replacements[visual.index] = visual.handle ? { ...command, x: command.x + right, y: command.y + bottom }
+        : { ...command, x: command.x + left, y: command.y + top, width: Math.max(0, command.width + right - left), height: Math.max(0, command.height + bottom - top) }
+    }
+    backgroundCommands = replacements
+  }
   // Presence, headers and watermark retain their original order above drawings.
-  return { ...scene, commands: [...cellBackground.commands,
+  return { ...scene, commands: [...backgroundCommands,
     ...orderSheetDrawingCommands(drawingCommands, options.drawingOrder), ...layers.commands.slice(drawingOffset)] }
 }
 
@@ -473,7 +497,7 @@ function borderEdge(raw: unknown): { style: string; color: string } | undefined 
   const edge = typeof raw === 'object' ? raw as Record<string, unknown> : undefined
   const style = typeof raw === 'string' ? raw.split(':')[0] : edge?.style
   if (typeof style !== 'string' || style === 'none' || style === '') return undefined
-  const color = typeof edge?.color === 'string' ? edge.color : typeof raw === 'string' ? raw.split(':')[1] ?? '#1f2937' : '#1f2937'
+  const color = typeof edge?.color === 'string' ? edge.color : typeof raw === 'string' ? raw.split(':')[1] ?? SHEET_DEFAULT_TEXT_COLOR : SHEET_DEFAULT_TEXT_COLOR
   return { style, color }
 }
 

@@ -15,6 +15,7 @@ import { defaultDocumentNoteDecoration } from '../notes/document-note-decoration
 import { documentEffectiveSectionSetup } from './document-settings'
 import { documentHostContentGeometry } from './document-content-geometry'
 import { documentDrawingStateForHost, mergeDocumentDrawingHostState } from '../shapes/document-drawing-state'
+import { documentPublicSectionId } from '../model/document-public-section-id'
 import { mergeDocumentEmbeddedHostCopies } from './document-embedded-copy'
 
 export interface DocumentBlockHostView {
@@ -140,7 +141,7 @@ function modelForBlockHostView(model: DocumentModel, host: DocumentAuxiliaryBloc
     contentControls: controls, comments, shapes: model.shapes?.filter(shape => sameDocumentBlockHost(shape.placement.host, view.sourceHost)),charts:model.charts?.filter(chart=>sameDocumentBlockHost(chart.placement.host,view.sourceHost)),
     drawingState: documentDrawingStateForHost(model, view.sourceHost),
     metadata: { ...model.metadata, documentEditingBlockHost: { ...host }, documentEditingBlockSourceId: sourceId, documentEditingBlockSourceHost: { ...view.sourceHost }, documentEditingSectionId: view.sectionId,
-      documentEditingContentGeometry: geometry,
+      documentEditingContentGeometry: geometry, documentEditingPublicSectionId: documentPublicSectionId(model, view.sectionId),
       ...(host.kind === 'noteDecoration' ? { documentEditingSectionIds: documentSectionIds(model) } : {}) } }
 }
 

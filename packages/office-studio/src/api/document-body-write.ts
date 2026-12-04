@@ -72,7 +72,7 @@ function controlProperties(control: DocumentContentControl): UniverBodyRecord {
 
 /** The stream is rebuilt from current blocks; source arrays never override authored text. */
 export function writeDocumentBody(input: DocumentStoryContent, defaults: DocumentDefaultStyle, contentControls: readonly DocumentContentControl[] = [],
-  positionOutput?: DocumentBodyParagraphPosition[], options: DocumentBodyEncodeOptions = {}): UniverDocumentBodyData {
+  positionOutput?: DocumentBodyParagraphPosition[], options: DocumentBodyEncodeOptions = {}, structureOutput?: DocumentBodyStructureIndex): UniverDocumentBodyData {
   const content = input.blocks === undefined ? migrateDocumentStoryBlocks(cloneModel(input), [], { kind: 'note', noteKind: 'footnote', noteId: 'public-body' }, defaults) : input
   const provenance = bodyRecord(content.metadata?.univerBodySource), sourceBody = cloneModel(bodyRecord(provenance.body)), sourceResources = bodyRecord(provenance.resources)
   const paragraphs: UniverDocumentParagraph[] = [], textRuns: UniverDocumentTextRun[] = [], tables: UniverDocumentCustomTable[] = [], customBlocks: UniverDocumentCustomBlock[] = [], rawCustomBlocks: UniverDocumentCustomBlock[] = []
@@ -194,7 +194,7 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
         const start = offset; appendSection(true); structures.blocks.push({ block, container: blocks, start, end: offset })
         currentSection = documentSectionSetupToBody(block.sectionBreak?.setup, block.metadata.univerBodySectionSource)
         currentSection.officeStudio = { ...bodyRecord(currentSection.officeStudio), ...documentBodyBlockSource(block) }
-        currentSection.sectionId = block.id
+        currentSection.sectionId = typeof block.metadata.documentPublicSectionId === 'string' ? block.metadata.documentPublicSectionId : block.id
         currentSection.sectionType = DOCUMENT_BODY_SECTION_TYPES.indexOf(block.sectionBreak?.type ?? 'unspecified')
         continue
       }
@@ -515,6 +515,11 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
     spans.sort((a, b) => a.sourceStart - b.sourceStart || a.sourceEnd - b.sourceEnd)
     positionOutput.push({ block: map.block, start: beforeMarker(map.start), end: afterMarker(map.end), spans })
   }
+  if (structureOutput) {
+    structureOutput.blocks.push(...structures.blocks.map(position => ({ ...position, start: beforeMarker(position.start), end: beforeMarker(position.end) })))
+    structureOutput.rows.push(...structures.rows.map(position => ({ ...position, start: beforeMarker(position.start), end: beforeMarker(position.end) })))
+    structureOutput.cells.push(...structures.cells.map(position => ({ ...position, start: beforeMarker(position.start), end: beforeMarker(position.end) })))
+  }
   const body: UniverDocumentBody = { ...sourceBody, dataStream: inserted.join(''), paragraphs, textRuns,
     ...(tables.length ? { tables } : { tables: undefined }), ...(customBlocks.length ? { customBlocks } : { customBlocks: undefined }),
     ...(rawCustomBlocks.length ? { docxRawCustomBlocks: rawCustomBlocks } : { docxRawCustomBlocks: undefined }),
@@ -523,7 +528,7 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
   body.blockRanges = blockRanges.length ? blockRanges : undefined
   body.columnGroups = columnGroups.length ? columnGroups : undefined
   const metadata = options.includeMetadata === false ? {} : documentBodySourceMetadata(content.metadata, '正文',
-    ['univerBodySource', 'univerBodyFirstSectionSource', 'univerDocumentSource', 'documentEditingBlockHost', 'documentEditingBlockSourceId', 'documentEditingSectionId', 'documentEditingSectionIds'])
+    ['univerBodySource', 'univerBodyFirstSectionSource', 'univerDocumentSource', 'documentEditingBlockHost', 'documentEditingBlockSourceId', 'documentEditingSectionId', 'documentEditingSectionIds', 'documentEditingPublicSectionId'])
   body.officeStudio = Object.keys(metadata).length || flowBreaks.length ? { version: 1,
     ...(Object.keys(metadata).length ? { metadata } : {}), ...(flowBreaks.length ? { flowBreaks } : {}) } : undefined
   for (const key of ['customDecorations', 'docxRawBlocks'] as const) if (Array.isArray(sourceBody[key])) body[key] = sourceBody[key].map(value => {

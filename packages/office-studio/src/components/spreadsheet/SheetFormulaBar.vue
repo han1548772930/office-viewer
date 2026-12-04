@@ -8,6 +8,7 @@ import { replaceSheetCellInputSelection } from '../../features/sheet-workbench/s
 import { createSheetCellNativeInputBridge, type SheetCellInputBridgeContext } from '../../features/sheet-workbench/sheet-cell-native-input.ts'
 import type { SheetCellNativeInputEvent } from '../../features/sheet-workbench/sheet-cell-input-trace.ts'
 import { sheetFontFormatCommandForShortcut } from '../../features/sheet-workbench/sheet-font-format-command.ts'
+import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-colors'
 
 const props = defineProps<{ address: string; value: string; editing: boolean; editSessionId?: string; inputContext?: () => SheetCellInputBridgeContext; composing?: boolean; error?: string }>()
 const emit = defineEmits<{
@@ -35,10 +36,14 @@ const nativeInput = createSheetCellNativeInputBridge({ host: 'formula', sessionI
   value: () => props.inputContext?.().value ?? props.value, contains: element => Boolean(root.value?.contains(element) && element.closest('.formula-input')),
   emit: event => emit('input-event', event) })
 const { token } = theme.useToken()
+const palette = useWorkbenchThemeColorTokens()
+const formulaDivider = computed(() => palette.value
+  ? token.value.colorBgContainer.toLowerCase() === palette.value['gray.800']?.toLowerCase() ? palette.value['gray.600'] : palette.value['gray.200']
+  : token.value.colorBorder)
 const colors = computed(() => ({
   '--formula-surface': token.value.colorBgContainer,
   '--formula-text': token.value.colorText,
-  '--formula-divider': token.value.colorBorderSecondary,
+  '--formula-divider': formulaDivider.value,
   '--formula-focus-shadow': `inset 0 0 0 ${token.value.lineWidth}px ${token.value.colorPrimaryHover}, inset 0 0 0 ${token.value.lineWidth + token.value.controlOutlineWidth}px ${token.value.controlOutline}`,
   '--formula-error-shadow': `inset 0 0 0 ${token.value.lineWidthFocus}px ${token.value.colorError}`,
   '--formula-muted': token.value.colorTextSecondary,
@@ -227,7 +232,7 @@ defineExpose({ focus })
 .name-box-frame:focus-within, .formula-editor-frame:focus-within { box-shadow: var(--formula-focus-shadow); }
 .name-box-frame.has-error { box-shadow: var(--formula-error-shadow); }
 .name-box { width: 100%; }
-.formula-actions { display: flex; flex: 0 0 88px; height: 27px; align-items: center; justify-content: center; border-inline-end: 1px solid var(--formula-divider); }
+.formula-actions { display: flex; flex: 0 0 80px; height: 27px; align-items: center; justify-content: center; border-inline-end: 1px solid var(--formula-divider); }
 .formula-actions :deep(.ant-btn) { display: inline-flex; width: 27px; height: 24px; align-items: center; justify-content: center; padding: 0; }
 .formula-symbol { color: var(--formula-muted); font-family: Georgia, serif; font-size: 16px; font-style: italic; }
 .formula-editor-frame { flex: 1; min-width: 0; height: 100%; }

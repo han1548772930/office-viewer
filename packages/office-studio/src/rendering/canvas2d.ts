@@ -1,6 +1,7 @@
 import type { RenderDriver, RenderRect, RenderScene, RetainedSceneBackground } from './contracts'
 import { imageCommandGeometry, imageSourceDimensions } from './image-geometry.ts'
 import { pixelAlignedStrokeRects } from './geometry.ts'
+import { dashedStrokeLines } from './dashed-stroke'
 
 export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
   const context = canvas.getContext('2d', { alpha: false })
@@ -56,6 +57,30 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
       for (let index = start; index < scene.commands.length; index++) {
         const command = scene.commands[index]!
         if (command.kind === 'rect' || command.kind === 'line') {
+          const dashes = dashedStrokeLines(command)
+          if (dashes) {
+            context.save()
+            if (command.clip) clipRect(command.clip)
+            if (command.matrix) { const m = command.matrix; context.transform(m.a, m.b, m.c, m.d, m.e, m.f) }
+            if (command.localClip) clipRect(command.localClip)
+            if (command.kind === 'rect' && command.fill !== 'transparent') { context.fillStyle = command.fill; context.fillRect(command.x, command.y, command.width, command.height) }
+            for (const line of dashes) {
+              const pixels = pixelAlignedStrokeRects(line, scaleX, scaleY, backingRatio)
+              context.fillStyle = line.color
+              if (pixels) for (const rect of pixels) context.fillRect(rect.x, rect.y, rect.width, rect.height)
+              else {
+                context.strokeStyle = line.color; context.lineWidth = line.width!; context.lineCap = line.lineCap ?? 'butt'
+                if (line.x1 === line.x2 && line.y1 === line.y2 && line.lineCap === 'round') {
+                  context.beginPath(); context.arc(line.x1, line.y1, line.width! / 2, 0, Math.PI * 2); context.fill()
+                } else if (line.x1 === line.x2 && line.y1 === line.y2 && line.lineCap === 'square') {
+                  context.fillRect(line.x1 - line.width! / 2, line.y1 - line.width! / 2, line.width!, line.width!)
+                } else { context.beginPath(); context.moveTo(line.x1, line.y1); context.lineTo(line.x2, line.y2); context.stroke() }
+              }
+            }
+            context.restore(); continue
+          }
+        }
+        if (command.kind === 'rect' || command.kind === 'line') {
           const strokes = pixelAlignedStrokeRects(command, scaleX, scaleY, backingRatio)
           if (strokes) {
             if (command.kind === 'rect' && command.fill !== 'transparent') {
@@ -84,7 +109,8 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
           case 'line': {
             const width = command.width ?? 1
             if (!Number.isFinite(width) || width <= 0) break
-            context.strokeStyle = command.color; context.lineWidth = width; context.beginPath(); context.moveTo(command.x1, command.y1); context.lineTo(command.x2, command.y2); context.stroke()
+            context.strokeStyle = command.color; context.lineWidth = width; context.lineCap = command.lineCap ?? 'butt'
+            context.beginPath(); context.moveTo(command.x1, command.y1); context.lineTo(command.x2, command.y2); context.stroke()
             break
           }
           case 'polygon':

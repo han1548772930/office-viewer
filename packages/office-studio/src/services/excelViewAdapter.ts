@@ -356,6 +356,7 @@ export function applyExcelCellView(position: { row: number; col: number }, cell:
   if (metadata && cell.richText === null && !cacheMatches && !suppliedCalculation) delete metadata.formulaError
   if (metadata && (!sameContent && !cacheMatches && !suppliedCalculation || cell.image === null)) {
     delete metadata.publicBody; delete metadata.sheetImagePublicDrawingId
+    delete metadata.publicSharedFormulaId
     delete metadata.clipboardHtml; delete metadata.clipboardHtmlOriginal
     delete metadata.officeCellBodySource; delete metadata.officeSheetCellImageProjection
   }

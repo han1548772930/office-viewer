@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { SpreadsheetGeometry } from '../../src/rendering/spreadsheet/layout.ts'
-import { createSpreadsheetScene } from '../../src/rendering/spreadsheet/scene.ts'
-import { hitSelectionFillHandle, selectionFillHandleHitRect } from '../../src/rendering/spreadsheet/selection.ts'
+import { createSpreadsheetScene, createSpreadsheetSceneLayers, composeSpreadsheetScene } from '../../src/rendering/spreadsheet/scene.ts'
+import { hitSelectionFillHandle, selectionFillHandleHitRect, sheetCopyOutlineCommands } from '../../src/rendering/spreadsheet/selection.ts'
+import { createSpreadsheetInteractionTheme, SHEET_HEADER_FONT, sheetThemeGridlineColor, sheetEditorCaretColor } from '../../src/rendering/spreadsheet/interaction-theme.ts'
+import { canAnimateSheetSelection, nextSheetCopyDashOffset, sheetSelectionMotionProgress, sheetSelectionMotionRects } from '../../src/rendering/spreadsheet/selection-animation.ts'
+import { pixelAlignedStrokeRects } from '../../src/rendering/geometry.ts'
+import { sheetHiddenHeaderControls } from '../../src/rendering/spreadsheet/header-hidden.ts'
 import { normalizeWorkbook } from '../../src/parser/workbookNormalizer.ts'
 import { toExcelWorkbookView } from '../../src/services/excelViewAdapter.ts'
 
@@ -58,10 +62,7 @@ test('scene fallback and explicit single-member selections draw all merged edges
     assert.ok(outline, 'The selected merged cell must have an outer border')
     assert.equal(outline.x, rect.x + 0.5); assert.equal(outline.y, rect.y + 0.5)
     assert.equal(outline.width, 3 * 80.25 * 0.75); assert.equal(outline.height, 3 * 22.5 * 0.75)
-    const highlight = scene.commands.find(command => command.kind === 'rect' && command.fill === '#eeddee')
-    assert.ok(highlight, 'The merged main cell must receive the full selection highlight')
-    assert.equal(highlight.x, rect.x); assert.equal(highlight.y, rect.y)
-    assert.equal(highlight.width, rect.width); assert.equal(highlight.height, rect.height)
+    assert.equal(scene.commands.some(command => command.kind === 'rect' && command.fill === '#eeddee'), false, 'The primary merged cell remains unfilled')
     const handle = scene.commands.find(command => command.kind === 'rect' && command.fill === primary && command.width === 5)
     assert.ok(handle); assert.equal(handle.x, rect.x + rect.width - 3); assert.equal(handle.y, rect.y + rect.height - 3)
     const hit = selectionFillHandleHitRect(geometry, [point], view)
@@ -87,14 +88,7 @@ test('a merge spanning frozen panes keeps complete border extents under scroll, 
   assert.equal(outlines.length, 4)
   assert.ok(outlines.every(command => command.pixelSnap && command.clip.width > 0 && command.clip.height > 0))
   const fills = scene.commands.filter(command => command.kind === 'rect' && command.fill === '#eeddee')
-  assert.equal(fills.length, 4)
-  const fixed = geometry.cellRect(1, 1, view)
-  for (const fill of fills) {
-    const scrollingX = fill.clip.x >= geometry.headerWidth + geometry.frozenWidth * view.zoom
-    const scrollingY = fill.clip.y >= geometry.headerHeight + geometry.frozenHeight * view.zoom
-    assert.equal(fill.x, fixed.x - (scrollingX ? view.scrollLeft : 0))
-    assert.equal(fill.y, fixed.y - (scrollingY ? view.scrollTop : 0))
-  }
+  assert.equal(fills.length, 0)
   assert.deepEqual(geometry.expandMergedRange(point), full)
   const endpoint = geometry.cellRect(3, 3, view, false), hit = selectionFillHandleHitRect(geometry, [point], view)
   assert.equal(hit.x + hit.width / 2, endpoint.x + endpoint.width)
@@ -107,4 +101,92 @@ test('editing one merged cell suppresses the outer selection handle while the ed
     interactionTheme: { primary } })
   assert.equal(scene.commands.some(command => command.kind === 'rect' && command.stroke === primary), false)
   assert.equal(scene.commands.some(command => command.kind === 'rect' && command.fill === primary && command.width === 5), false)
+})
+
+test('fixed selection palette and whole selection headers retain gray text, 7 percent fill and primary-free active cell', () => {
+  const geometry = new SpreadsheetGeometry(sheet({ merges: [], cells: { B2: { value: 'plain' }, C3: { value: 'author', color: '#b02040' } } }))
+  const range = { startRow: 1, endRow: 3, startColumn: 1, endColumn: 3 }, theme = createSpreadsheetInteractionTheme()
+  assert.equal(theme.primary, '#2C53F1'); assert.equal(theme.selectionFill, 'rgba(44, 83, 241, 0.07)')
+  assert.equal(sheetThemeGridlineColor('#E3E5EA', '#1B1C1F'), '#d5d7dc')
+  const scene = createSpreadsheetScene(geometry, viewport(), { activeCell: 'B2', selectedCells: [], selectedRanges: [range] })
+  const active = geometry.cellRect(1, 1, viewport()), other = geometry.cellRect(2, 2, viewport())
+  assert.equal(scene.commands.some(command => command.kind === 'rect' && command.fill === theme.selectionFill && command.x === active.x && command.y === active.y), false)
+  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === theme.selectionFill && command.x === other.x && command.y === other.y))
+  for (const label of ['B', 'C', 'D', '2', '3', '4']) {
+    const header = scene.commands.find(command => command.kind === 'text' && command.text === label && command.font === SHEET_HEADER_FONT)
+    assert.ok(header); assert.equal(header.color, '#1B1C1F')
+  }
+  assert.equal(scene.commands.find(command => command.kind === 'text' && command.text === 'plain').color, '#000000')
+  assert.equal(scene.commands.find(command => command.kind === 'text' && command.text === 'author').color, '#b02040')
+  assert.equal(sheetEditorCaretColor('#ffffff'), '#000000'); assert.equal(sheetEditorCaretColor('#000000'), '#ffffff')
+})
+
+test('all selected headers reflect whole-axis tint and the active range index owns the only fill handle', () => {
+  const geometry = new SpreadsheetGeometry(sheet({ merges: [] })), view = viewport()
+  const ranges = [{ startRow: 0, endRow: 29, startColumn: 1, endColumn: 1, rangeType: 2 }, { startRow: 4, endRow: 4, startColumn: 0, endColumn: 19, rangeType: 1 }]
+  const scene = createSpreadsheetScene(geometry, view, { activeCell: 'B2', selectedCells: [], selectedRanges: ranges, activeRangeIndex: 0 })
+  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === 'rgba(44, 83, 241, 0.3)' && command.y === 0))
+  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === 'rgba(44, 83, 241, 0.3)' && command.x === 0))
+  const handles = scene.commands.filter(command => command.kind === 'rect' && command.fill === '#2C53F1' && command.width === 5)
+  assert.equal(handles.length, 1)
+  const end = geometry.cellRect(29, 1, view, false)
+  assert.equal(handles[0].x, end.x + end.width - 3)
+})
+
+test('selection widths stay one CSS pixel at every zoom and quantize once for fractional DPR across all frozen panes', () => {
+  const geometry = new SpreadsheetGeometry(sheet({ freeze: { rows: 2, columns: 2 } }))
+  for (const zoom of [.5, .75, 1, 1.25, 2, 4]) {
+    const scene = createSpreadsheetScene(geometry, viewport({ zoom }), { activeCell: 'B2', selectedCells: [], selectedRanges: [full], interactionTheme: { primary } })
+    const outlines = scene.commands.filter(command => command.kind === 'rect' && command.stroke === primary && command.fill === 'transparent')
+    assert.ok(outlines.length > 0)
+    for (const outline of outlines) for (const dpr of [1, 1.25, 1.5, 2]) {
+      assert.equal(outline.strokeWidth, 1)
+      const rects = pixelAlignedStrokeRects(outline, dpr, dpr, dpr)
+      assert.ok(rects.every(rect => rect.width * dpr <= Math.round(dpr) + 1e-8 || rect.height * dpr <= Math.round(dpr) + 1e-8))
+    }
+    const freeze = scene.commands.filter(command => command.kind === 'line' && command.color === '#A8B0BD')
+    assert.ok(freeze.every(command => command.width === 2 * Math.min(1, zoom)))
+    assert.ok(freeze.some(command => command.x1 === 0)); assert.ok(freeze.some(command => command.y1 === 0))
+  }
+})
+
+test('selection motion uses only fixed click conditions, cubic 120ms interpolation and preserved destination model', () => {
+  const geometry = new SpreadsheetGeometry(sheet({ merges: [], freeze: { rows: 2, columns: 2 } })), source = { startRow: 3, endRow: 3, startColumn: 3, endColumn: 3 },
+    target = { startRow: 4, endRow: 4, startColumn: 4, endColumn: 4 }, event = { button: 0, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false }, motion = { from: source, to: target, startedAt: 100 }
+  assert.equal(canAnimateSheetSelection(geometry, [source], { row: 3, column: 3 }, target, event, false), true)
+  for (const key of ['ctrlKey', 'metaKey', 'shiftKey', 'altKey']) assert.equal(canAnimateSheetSelection(geometry, [source], { row: 3, column: 3 }, target, { ...event, [key]: true }, false), false)
+  assert.equal(canAnimateSheetSelection(geometry, [source], { row: 3, column: 3 }, target, event, true), false)
+  assert.equal(canAnimateSheetSelection(geometry, [source, target], { row: 3, column: 3 }, target, event, false), false)
+  assert.equal(canAnimateSheetSelection(geometry, [source], { row: 3, column: 3 }, point, event, false), false)
+  assert.equal(sheetSelectionMotionProgress(motion, 100), 0); assert.equal(sheetSelectionMotionProgress(motion, 160), .875); assert.equal(sheetSelectionMotionProgress(motion, 220), 1)
+  const view = viewport(), options = { activeCell: 'E5', selectedCells: [], selectedRanges: [target], interactionTheme: { primary } }, layers = createSpreadsheetSceneLayers(geometry, view, options), before = JSON.stringify(layers.commands)
+  const compose = now => composeSpreadsheetScene(layers, geometry, view, { selectionAnimation: sheetSelectionMotionRects(geometry, view, motion, now) })
+  const find = value => value.commands.find(command => command.kind === 'rect' && command.stroke === primary && command.fill === 'transparent')
+  const start = find(compose(100)), finish = find(compose(220)), origin = geometry.cellRect(3, 3, view)
+  assert.equal(start.x, origin.x + .5); assert.equal(start.y, origin.y + .5)
+  assert.equal(find(compose(160)).x, finish.x + (start.x - finish.x) * .125)
+  assert.equal(JSON.stringify(layers.commands), before)
+})
+
+test('copy frames use fixed blue base and round white points while preserving an unclipped dash path in each pane', () => {
+  const geometry = new SpreadsheetGeometry(sheet({ freeze: { rows: 2, columns: 2 } })), view = viewport({ scrollLeft: 17, scrollTop: 11 })
+  const commands = sheetCopyOutlineCommands(geometry, full, view, primary, 1.2), white = commands.filter(command => command.stroke === '#ffffff')
+  assert.equal(white.length, 4)
+  for (const command of white) {
+    assert.deepEqual(command.dash, [0, 8]); assert.equal(command.lineCap, 'round'); assert.equal(command.dashOffset, -1.2)
+    assert.equal(command.strokeWidth, 3); assert.equal(command.width, 3 * 80.25); assert.equal(command.height, 3 * 22.5)
+  }
+  assert.ok(commands.filter(command => command.stroke === primary).every(command => command.strokeWidth === 1.5))
+  assert.equal(nextSheetCopyDashOffset(0), .6); assert.equal(nextSheetCopyDashOffset(160), 0)
+})
+
+test('hidden header indicators stay compact for a million manually hidden rows and preserve independent filter and outline reasons', () => {
+  const source = sheet({ merges: [], rowCount: 1_048_576, rowHiddenSpans: [{ start: 2, end: 1_000_000, value: true }], filteredRows: [1], outlineHiddenRows: [1_000_003], hiddenColumns: [2, 3] })
+  const geometry = new SpreadsheetGeometry(source), controls = sheetHiddenHeaderControls(geometry, viewport())
+  assert.equal(controls.filter(control => control.axis === 'row').length, 1)
+  const row = controls.find(control => control.axis === 'row')
+  assert.equal(row.start, 2); assert.equal(row.end, 1_000_000); assert.equal(row.width, 12); assert.equal(row.height, 24)
+  const column = controls.find(control => control.axis === 'column')
+  assert.equal(column.start, 2); assert.equal(column.end, 3); assert.equal(column.width, 24); assert.equal(column.height, 12)
+  assert.deepEqual(source.rowHiddenSpans, [{ start: 2, end: 1_000_000, value: true }])
 })

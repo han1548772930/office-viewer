@@ -129,7 +129,8 @@ export const useDocumentInputStore = defineStore('document-input', () => {
     return true
   }
   /** Restore a checked refresh session, mapping body offsets while retaining typing marks. */
-  function completeUnchangedSelection(unitId: string, source: DocumentInputSession, modelRevision: number, location: DocumentInputLocation = source.location, allowBodyTargetRelocation = false): boolean {
+  function completeUnchangedSelection(unitId: string, source: DocumentInputSession, modelRevision: number, location: DocumentInputLocation = source.location,
+    allowBodyTargetRelocation = false, allowStoryOffsetRelocation = false): boolean {
     const previous = read(unitId)
     const revalidated = revalidatedSources.get(unitId)
     const sourceLocation = previous && revalidated && revalidated.generation === previous.generation && revalidated.modelRevision === previous.modelRevision
@@ -138,7 +139,8 @@ export const useDocumentInputStore = defineStore('document-input', () => {
       || previous.modelRevision !== source.modelRevision || previous.generation !== source.generation
       || location.kind !== source.location.kind
       || !sourceLocation || !sameDocumentInputLocation(sourceLocation, source.location) || !sameDocumentInputMarks(previous.marks, source.marks)) return false
-    if (location.kind === 'story' && source.location.kind === 'story' && !sameDocumentInputLocation(location, source.location)) return false
+    if (location.kind === 'story' && source.location.kind === 'story' && (location.range.sectionId !== source.location.range.sectionId
+      || location.range.story !== source.location.range.story || !allowStoryOffsetRelocation && !sameDocumentInputLocation(location, source.location))) return false
     if (location.kind === 'body' && source.location.kind === 'body' && (location.stored !== source.location.stored || !sameDocumentBlockHost(location.host, source.location.host))) return false
     if (!allowBodyTargetRelocation && location.kind === 'body' && source.location.kind === 'body'
       && (!sameTarget(location.selection.anchor, source.location.selection.anchor) || !sameTarget(location.selection.focus, source.location.selection.focus))) return false

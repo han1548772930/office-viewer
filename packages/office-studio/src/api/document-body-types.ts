@@ -86,6 +86,8 @@ export interface DocumentBodyDecodeResult {
 export interface DocumentBodyEncodeResult {
   data: UniverDocumentBodyData
   positions: DocumentBodyParagraphPosition[]
+  /** Ephemeral model references, never part of save() or a Worker DTO. */
+  structures: DocumentBodyStructureIndex
 }
 export interface DocumentBodyEncodeOptions {
   initialSection?: { id: string; setup: DocumentSectionSetup }

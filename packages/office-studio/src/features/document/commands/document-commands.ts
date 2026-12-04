@@ -61,6 +61,11 @@ import { synchronizeDocumentPictureControlImages } from '../services/document-im
 import { executeDocumentHyperlinkCommand, isDocumentHyperlinkCommand, type DocumentHyperlinkCommand } from '../services/document-hyperlinks'
 import { DOCUMENT_HORIZONTAL_LINE_BORDER } from '../model/document-horizontal-line'
 import { insertDocumentHorizontalLineAfter } from '../services/document-horizontal-line-insertion'
+import { insertDocumentIndependentParagraph, removeDocumentIndependentParagraph, updateDocumentTaskParagraphSource, type DocumentParagraphInsertion } from '../services/document-paragraph-mutations'
+import { deleteDocumentPublicRangePlan, type DocumentPublicRangeDeletePlan } from '../services/document-public-range-mutation'
+import { getDocumentSectionPermissionObjectId } from '../permissions/document-permission-object-id'
+import { documentPublicSectionId } from '../model/document-public-section-id'
+import { insertDocumentPublicHorizontalRule, type DocumentHorizontalRuleInsert } from '../services/document-horizontal-rule-api'
 import { documentBookmarkMetadata } from '../model/document-bookmark-anchors'
 import { reconcileDocumentBookmarkStructures } from '../services/document-bookmark-structures'
 import { executeDocumentBookmarkCommand, isDocumentBookmarkCommand, type DocumentBookmarkCommand } from '../services/document-bookmarks'
@@ -104,7 +109,11 @@ export type DocumentBodyCommand =
   | { id: 'doc.command.change-list-nesting-level'; direction: -1 | 1 }
   | { id: 'doc.command.restart-list-numbering'; start?: number }
   | { id: 'doc.command.continue-list-numbering' }
-  | { id: 'doc.command.toggle-checklist-item'; blockId: string }
+  | { id: 'doc.command.toggle-checklist-item'; blockId: string; checked?: boolean }
+  | ({ id: 'doc.command.insert-paragraph'; text: string } & DocumentParagraphInsertion)
+  | { id: 'doc.command.remove-paragraph'; paragraphId: string; preserveTerminator: boolean }
+  | { id: 'doc.command.delete-public-range'; plan: DocumentPublicRangeDeletePlan }
+  | ({ id: 'doc.command.insert-public-rule' } & DocumentHorizontalRuleInsert)
   | { id: 'doc.command.insert-page-break' }
   | { id: 'doc.command.insert-column-break' }
   | { id: 'doc.command.insert-section-break'; type: DocumentSectionBreakType }
@@ -132,6 +141,8 @@ export type DocumentBodyCommand =
 /** Menus, Canvas, keyboard and API carry the same explicit auxiliary-content address. */
 export type DocumentCommand = DocumentBodyCommand & {
   host?: DocumentAuxiliaryBlockHost
+  /** Public model edits preserve the interactive caret; UI commands omit this. */
+  preserveInputSelection?: boolean
   /** Explicit inside-control affinity, captured with the source selection. */
   activeContentControlId?: string
 }
@@ -519,9 +530,12 @@ function executeDocumentCommandMutation(
   if (command.id === 'doc.command.set-document-permission-rules') {
     if (!canManageDocumentPermissions(context)) throw new Error('Only the document permission administrator can update permission rules')
   } else if (command.id !== 'doc.command.set-paragraph-named-style' && command.id !== 'doc.command.change-paragraph-indent' && command.id !== 'doc.command.refresh-header-footer-fields' && command.id !== 'doc.command.update-selected-fields'
+    && command.id !== 'doc.command.delete-public-range' && command.id !== 'doc.command.insert-paragraph' && command.id !== 'doc.command.remove-paragraph' && command.id !== 'doc.command.insert-public-rule'
     && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'doc.command.table-tab' && !isDocumentTableCommand(command) && !isDocumentStructureCommand(command) && !isDocumentLatexCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !isDocumentHyperlinkCommand(command)
     && !(selection.tableSelection && command.id === 'doc.command.paste-blocks') && !((command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text') && command.story)) {
-    assertDocumentPermission(model.permissionRules ?? [], context, 'edit', 'sectionId' in command ? [{ scope: 'section', id: command.sectionId }] : permissionTargetsForSelection(model, selection))
+    assertDocumentPermission(model.permissionRules ?? [], context, 'edit', 'sectionId' in command ? [
+      { scope: 'section', id: command.sectionId }, { scope: 'section', id: getDocumentSectionPermissionObjectId('', documentPublicSectionId(model, command.sectionId)) },
+    ] : permissionTargetsForSelection(model, selection))
   }
   if (isDocumentTableCommand(command)) return executeDocumentTableCommand(model, selection, command, context)
   if (isDocumentImageCommand(command)) return executeDocumentImageCommand(model, selection, command, context, replaceSelectionText)
@@ -553,6 +567,10 @@ function executeDocumentCommandMutation(
     return plan.selection
   }
   switch (command.id) {
+    case 'doc.command.insert-paragraph': return insertDocumentIndependentParagraph(model, command, command.text, context)
+    case 'doc.command.remove-paragraph': return removeDocumentIndependentParagraph(model, command.paragraphId, command.preserveTerminator, context)
+    case 'doc.command.delete-public-range': return deleteDocumentPublicRangePlan(model, command.plan, selection, context)
+    case 'doc.command.insert-public-rule': return insertDocumentPublicHorizontalRule(model, command, context)
     case 'doc.command.set-heading-collapsed': return setDocumentHeadingCollapsed(model, selection, command.paragraphId, command.collapsed, context)
     case 'doc.command.insert-text': {
       const controlEdit = { activeControlId: command.activeContentControlId }
@@ -616,12 +634,17 @@ function executeDocumentCommandMutation(
     case 'doc.command.toggle-checklist-item': {
       const block = findBlockById(model.blocks, command.blockId)
       if (!block || block.type !== 'checklist') throw new RangeError('The selected block is not a checklist item.')
+      if (command.checked !== undefined && typeof command.checked !== 'boolean') throw new TypeError('Checklist checked must be a boolean')
+      if (command.checked !== undefined && command.checked === (block.checklist?.checked === true)) return selection
       const target = targetForBlock(model, block)
       if (target) {
-        assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, collapsedSelection({ ...target, offset: 0 })))
+        const paragraphSelection = { anchor: { ...target, offset: 0 }, focus: { ...target, offset: runText(block.runs).length } }
+        assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, paragraphSelection))
+        assertDocumentTextSelectionEditable(model, paragraphSelection)
         selection = replaceImportedNumberingMarkers(model, [target], selection, context)
       }
-      block.checklist = { listId: block.checklist?.listId || documentId('checklist'), checked: block.checklist?.checked !== true }
+      block.checklist = { listId: block.checklist?.listId || documentId('checklist'), checked: command.checked ?? block.checklist?.checked !== true }
+      updateDocumentTaskParagraphSource(block)
       return selection
     }
     case 'doc.command.change-list-nesting-level': {
@@ -929,7 +952,8 @@ function executeDocumentCommandMutation(
     }
     case 'doc.command.set-document-permission-rules':
       validateDocumentPermissionRules(command.rules)
-      model.permissionRules = command.rules.map(rule => ({ ...rule, userIds: [...rule.userIds] }))
+      model.permissionRules = command.rules.map(rule => ({ ...rule, userIds: [...rule.userIds],
+        ...(rule.exceptUserIds === undefined ? {} : { exceptUserIds: [...rule.exceptUserIds] }) }))
       return selection
   }
   throw new TypeError(`未注册的文档编辑命令：${command.id}`)

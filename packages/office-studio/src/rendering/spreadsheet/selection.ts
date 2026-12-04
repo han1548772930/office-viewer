@@ -1,5 +1,5 @@
 import type { GridRange, GridViewport, SpreadsheetGeometry } from './layout.ts'
-import type { LineCommand, RectCommand, RenderRect } from '../contracts.ts'
+import type { DrawCommand, LineCommand, RectCommand, RenderRect } from '../contracts.ts'
 import { resolveSheetFillTarget, sheetFillPointerTarget } from '../../features/sheet-workbench/sheet-fill-target.ts'
 
 export const SHEET_SELECTION_STROKE_WIDTH = 1
@@ -78,6 +78,21 @@ export function sheetRangeDashedOutlineCommands(
     if (outline.ownsBottom) addEdge(left, right, bottom, true, pane.clip)
     if (outline.ownsLeft) addEdge(top, bottom, left, false, pane.clip)
     if (outline.ownsRight) addEdge(top, bottom, right, false, pane.clip)
+  }
+  return commands
+}
+
+/** Fixed copy selection: 1.5px primary base and a 3px round white [0,8] overlay. Keep the complete path before pane clipping. */
+export function sheetCopyOutlineCommands(geometry: SpreadsheetGeometry, range: GridRange, viewport: GridViewport,
+  color: string, offset = 0): DrawCommand[] {
+  const commands: DrawCommand[] = []
+  const expanded = geometry.expandMergedRange(range)
+  for (const pane of geometry.panes(viewport)) {
+    const outline = sheetRangePaneOutline(geometry, expanded, viewport, pane)
+    if (!outline) continue
+    const rect = { x: outline.left, y: outline.top, width: outline.right - outline.left, height: outline.bottom - outline.top }
+    commands.push({ kind: 'rect', ...rect, fill: 'rgba(178,178,178,0.10)', stroke: color, strokeWidth: 1.5, pixelSnap: true, clip: pane.clip },
+      { kind: 'rect', ...rect, fill: 'transparent', stroke: '#ffffff', strokeWidth: 3, dash: [0, 8], dashOffset: -offset, lineCap: 'round', pixelSnap: true, clip: pane.clip })
   }
   return commands
 }

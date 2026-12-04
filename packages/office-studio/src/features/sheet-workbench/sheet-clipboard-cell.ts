@@ -38,6 +38,7 @@ function presentation(value: CellScalar, cell: SpreadsheetCell, options: SheetCl
 function invalidateContentMetadata(cell: SpreadsheetCell): void {
   if (cell.metadata) {
     delete cell.metadata.formulaError; delete cell.metadata.publicBody; delete cell.metadata.sheetImagePublicDrawingId
+    delete cell.metadata.publicSharedFormulaId
     delete cell.metadata.clipboardHtml; delete cell.metadata.clipboardHtmlOriginal
     delete cell.metadata.officeCellBodySource; delete cell.metadata.officeSheetCellImageProjection
     delete cell.metadata.formulaSpill; delete cell.metadata.formulaSpillOwner; delete cell.metadata.formulaPresentation

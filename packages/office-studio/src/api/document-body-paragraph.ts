@@ -82,11 +82,15 @@ export function documentParagraphFromBody(raw: UniverBodyRecord, runs: InlineRun
       || !Object.keys(contract).length && (sourceDefinition.abstract.univerBodyPublicListType === listType || documentBodyListType(sourceDefinition, blockNumberingId(block) ?? String(effective.listId ?? listType)) === listType))
     applyBullet(block, current, lists, options.defaults, preserve ? sourceDefinition : undefined)
   }
+  if ((raw.styleId !== undefined || options.defaultParagraphStyleId !== undefined) && bullet !== null && blockHasNumbering(block)) {
+    block.metadata.univerBodyBulletResolution = { version: 1, listType: documentBodyListTypeForBlock(block),
+      baseline: documentBodyBulletState(block) }
+  }
   const border = bodyRecord(paragraphStyle.borderBottom)
   for (const field of DOCUMENT_PARAGRAPH_BORDER_FIELDS) documentParagraphBorderForField(block, field)
   const hasOtherBorders = DOCUMENT_PARAGRAPH_BORDER_FIELDS.some(field => field !== 'borderBottom' && Object.keys(bodyRecord(paragraphStyle[field])).length > 0)
   if (block.type === 'divider' && hasOtherBorders) { block.type = paragraphType; block.level = paragraphLevel; delete block.metadata.documentDividerBorder }
-  if (!hasText && !hasOtherBorders && (block.type === 'divider' || Object.keys(border).length)) {
+  if (!hasText && !hasOtherBorders && block.metadata.documentPublicHorizontalRule !== true && (block.type === 'divider' || Object.keys(border).length)) {
     const width = bodyNumber(border.width) ?? DOCUMENT_HORIZONTAL_LINE_BORDER.width
     const padding = bodyNumber(border.padding) ?? DOCUMENT_HORIZONTAL_LINE_BORDER.padding
     const dashStyle = bodyNumber(border.dashStyle) ?? 1
@@ -213,9 +217,28 @@ export function documentParagraphToBody(block: DocumentBlock, end: number, insta
     result.bullet = { ...bodyRecord(result.bullet), listId, listType: documentBodyListTypeForBlock(block), nestingLevel: blockNumberingLevelIndex(block) }
     delete bodyRecord(result.bullet).startNumber
   }
+  const numberingContract = hasNumbering ? cloneModel(result.bullet) : undefined
+  const resolution = bodyRecord(block.metadata.univerBodyBulletResolution), currentListType = documentBodyListTypeForBlock(block)
+  const taskType = (value: unknown) => value === 'CHECK_LIST' || value === 'CHECK_LIST_CHECKED'
+  // Keep the author's sparse direct bullet. Emitting the resolved listId and
+  // nestingLevel here would permanently freeze its style inheritance.
+  if (hasNumbering && resolution.version === 1 && resolution.baseline === documentBodyBulletState(block)
+    && (resolution.listType === currentListType || taskType(resolution.listType) && taskType(currentListType))) {
+    const direct = bodyRecord(source.paragraph)
+    if (resolution.listType !== currentListType) result.bullet = { ...cloneModel(bodyRecord(direct.bullet)), listType: currentListType }
+    else if (Object.hasOwn(direct, 'bullet')) result.bullet = cloneModel(direct.bullet) as UniverDocumentParagraph['bullet']
+    else delete result.bullet
+  }
   if (!hasNumbering && block.type !== 'divider') { result.bullet = null; delete result.sourceBullet; delete result.directBullet }
-  result.officeStudio = { ...documentBodyBlockSource(block), ...(result.bullet ? { numberingContract: cloneModel(result.bullet) } : {}) }
+  result.officeStudio = { ...documentBodyBlockSource(block), ...(numberingContract ? { numberingContract } : {}) }
   return result
+}
+
+/** Checked is the single mutable task property; other list changes invalidate
+ * sparse inheritance preservation and use the authored current numbering. */
+function documentBodyBulletState(block: DocumentBlock): string {
+  return JSON.stringify({ type: block.type, id: blockNumberingId(block), level: blockNumberingLevelIndex(block),
+    list: block.list, ...(block.type === 'checklist' ? {} : { definition: blockNumberingDefinition(block) }) })
 }
 
 export interface DocumentBodyListResource { id: string; value: UniverBodyRecord; listId: string; counterId?: string }

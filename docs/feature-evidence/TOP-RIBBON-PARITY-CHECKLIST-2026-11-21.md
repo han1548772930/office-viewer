@@ -1,5 +1,7 @@
 # Docs 与 Sheets 顶部功能区对齐清单
 
+2026-12-04 继续批量实现，测试后置：[Sheets 查询/合并](SHEET-02-selection-editing.md#sheet-data-region-current-cell-2026-12-04)10 API、[元数据](SHEET-02-selection-editing.md#sheet-custom-metadata-2026-12-04)12 API/4 命令、[Docs 段落](DOC-paragraph-api-2026-12-04.md)、[权限/节](DOC-permission-section-api-2026-12-04.md)及[共享样式目录/动态菜单](COMMON-style-menu-api-2026-12-04.md)已补生产链路和未运行草稿；本批固定常驻 Ribbon 根增量 0。动态插件挂载、Facade 方法和实际用户功能分开统计，不能据此提升 65 组验收。用户追加的 [Canvas 线宽/颜色/文字/动画](SHEET-02-canvas-visual-animation-2026-12-04.md)已按源码补入实现，后置真实浏览器验证。
+
 2026-11-29 形状首批最新冻结点：常规根 **Sheets76 / Docs55**（固定 OSS63/38），唯一函数215 / 8类。[Sheets形状](SHEET-21-shapes-smartart.md#sheet-21-shapes-2026-11-29)在此前74根上新增常驻2、普通context13；picker188/9、preset187和40草稿分开计数，运行0。[Docs形状](DOC-18-drawings.md#doc-18-shapes-2026-11-29)常驻2/context12及5段落挂载点已清点，批次仍在途，不提前增加冻结数量。此前[Sheets打印](SHEET-28-printing.md#sheet-28-print-2026-11-29)和[Docs作者水印](DOC-20-21-watermark-print.md#doc-20-21-22-author-watermark-print-2026-11-29)分别处于74/55冻结点。枚举/API/场景/草稿各自统计，全部功能未验收；下方历史数字保留其日期口径。
 
 审阅日期：2026-11-21  

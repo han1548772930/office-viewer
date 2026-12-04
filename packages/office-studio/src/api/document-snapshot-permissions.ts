@@ -7,6 +7,8 @@ import { documentSectionIds, resolveSectionHeaderFooter } from '../features/docu
 import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionTarget } from '../features/document/permissions/document-permissions'
 import { documentNotePermissionTargets } from '../features/document/permissions/document-note-permissions'
 import { documentWatermarkRuleTargets } from '../features/document/watermark/document-watermark-permissions'
+import { getDocumentSectionPermissionObjectId } from '../features/document/permissions/document-permission-object-id'
+import { documentPublicSectionId } from '../features/document/model/document-public-section-id'
 
 /** A public snapshot exposes every body and auxiliary segment, including hidden
  * first/even stories and dormant special notes. Read permission applies to the
@@ -15,7 +17,9 @@ export function assertDocumentSnapshotViewPermission(model: DocumentModel, userI
   const targets = new Map<string, DocumentPermissionTarget>()
   const add = (target: DocumentPermissionTarget) => { targets.set(`${target.scope}:${target.id}`, target) }
   for (const rule of model.watermark?.rules ?? []) for (const target of documentWatermarkRuleTargets(model, rule)) add(target)
-  for (const id of documentSectionIds(model)) add({ scope: 'section', id })
+  for (const id of documentSectionIds(model)) {
+    add({ scope: 'section', id }); add({ scope: 'section', id: getDocumentSectionPermissionObjectId('', documentPublicSectionId(model, id)) })
+  }
   for (const id of documentTableDescendantIds(model.blocks)) for (const target of permissionTargetsForBlock(model, id)) add(target)
   const hosts = documentStoredBlockHosts(model)
   // Resolved legacy and linked stories may not have their own stored block tree.

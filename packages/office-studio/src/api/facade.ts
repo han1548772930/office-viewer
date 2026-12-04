@@ -1,4 +1,8 @@
 import { slicerCommandContext } from './slicer-command-context.ts'
+import type { Component } from 'vue'
+import { FMenu, FSubmenu, type IFacadeMenuItem, type IFacadeSubmenuItem } from './menu-facade'
+import { workbenchMenuRegistryFor, type WorkbenchMenuConfig, type WorkbenchUiPart } from '../platform/ribbon/workbench-menu-registry'
+import type { RibbonVariant } from '../platform/ribbon/ribbon-schema'
 import type { WorkbenchTheme } from '../platform/workbench-theme-model'
 import { ChartStyleBuilder, ChartStyleFacade } from './chart-style.ts'
 import type { IEchartTheme, ChartThemeRegistry } from '../features/charts/chart-theme-registry'
@@ -8,6 +12,23 @@ import { workbookToPublicSnapshot } from './workbook-snapshot'
 import { CHART_SHEET_COMMANDS } from '../features/charts/chart-sheet-plan.ts'
 import { INSERT_CHART_SHEET_COMMAND, type InsertChartSheetCommandInput } from './chart-sheet-commands.ts'
 import { primaryChartForSheet, readChartSheet, SHEET_TYPES } from '../features/charts/chart-sheet-model.ts'
+import { SHEET_STYLE_CATALOG_COMMANDS } from './sheet-style-catalog-commands.ts'
+import { sheetDataQuery } from './sheet-data-query'
+import { SHEET_CUSTOM_METADATA_COMMANDS } from './sheet-custom-metadata-commands'
+import { sheetCustomMetadata, sheetAxisCustomMetadata, sheetCellCustomMetadata, sheetRangeCustomMetadata,
+  type SheetCustomMetadata } from '../features/sheet-workbench/sheet-custom-metadata'
+import { offsetSheetRange, sheetCellMergeData, sheetDataRegion, sheetMergedData, sheetRangeIsBlank, sheetStoredDataRange } from '../features/sheet-workbench/sheet-data-region'
+import { planSheetCurrentCellSelection } from '../features/sheet-workbench/sheet-current-cell-selection'
+import { currentDocumentParagraph, documentParagraphListState, documentParagraphOccurrence, findDocumentParagraphTextRanges,
+  insertDocumentParagraph, removeDocumentParagraph, setDocumentParagraphTaskChecked,
+  type DocumentParagraphFindOptions, type DocumentParagraphFindQuery, type DocumentParagraphTextRange, type DocumentPublicParagraphInfo } from './document-paragraph-actions'
+import { deleteDocumentPublicRange, type DocumentPublicDeleteRange } from './document-public-delete'
+import { FDocumentPermission, FDocumentObjectPermission } from './document-permission'
+import { FDocumentSection, getDocumentSections, insertPublicDocumentSection, insertPublicDocumentColumnBreak, type DocumentInsertSectionBreakOptions } from './document-section-facade'
+import { getPublicDocumentFlavor, getDocumentHeaderFooterOptions, setDocumentHeaderFooterOptions, ensureDocumentPageHeaderFooter,
+  type DocumentHeaderFooterOptions } from './document-document-properties'
+import { insertPublicDocumentHorizontalRule } from './document-horizontal-rule-api'
+import { getDocumentEntityPermissionObjectId, getDocumentParagraphPermissionObjectId, getDocumentSectionPermissionObjectId } from './document-permission-objects'
 import { generateSheetRangeHtml, generateSheetRangeHtmlAsync, pasteIntoActiveSheet } from './sheet-clipboard-api'
 import { prepareOfficeUnitComparison } from '../features/history/unit-comparison'
 import type { IUnitComparisonInput, IUnitComparisonQuery, IUnitComparisonResult } from '../features/history/unit-comparison-types'
@@ -487,6 +508,21 @@ export class FOffice {
   getCurrentLocale(): string { return this.studio.regionalSettings.locale.value.replace('-', '') }
   getCurrentRegion(): string { return this.studio.regionalSettings.region.value.replace('-', '') }
   getFormula(): FFormula { return new FFormula(this.studio) }
+  getURL(): URL { return new URL(globalThis.location.href) }
+  createMenu(item: IFacadeMenuItem): FMenu { return new FMenu(this.studio, item) }
+  createSubmenu(item: IFacadeSubmenuItem): FSubmenu { return new FSubmenu(this.studio, item) }
+  updateMenuConfig(config: WorkbenchMenuConfig): this { workbenchMenuRegistryFor(this.studio).updateMenuConfig(config); return this }
+  setRibbonType(type: RibbonVariant): this { workbenchMenuRegistryFor(this.studio).setRibbonType(type); return this }
+  setUIVisible(part: WorkbenchUiPart, visible: boolean): this { workbenchMenuRegistryFor(this.studio).setUIVisible(part, visible); return this }
+  isUIVisible(part: WorkbenchUiPart): boolean { return workbenchMenuRegistryFor(this.studio).isUIVisible(part) }
+  registerComponent(name: string, component: Component, options?: { override?: boolean }): Disposable {
+    return workbenchMenuRegistryFor(this.studio).registerComponent(name, component, options)
+  }
+  setCurrent(unitId: string): void {
+    if (this.studio.getWorkbookModel(unitId)) this.studio.activateWorkbook(unitId)
+    else if (this.studio.getDocumentModel(unitId)) this.studio.activateDocument(unitId)
+    else throw new Error(`Unit not found: ${unitId}`)
+  }
   pasteIntoSheet(htmlContent?: string, textContent?: string, files?: File[]): Promise<boolean> {
     return pasteIntoActiveSheet(this.studio, { htmlContent, textContent, files })
   }
@@ -665,6 +701,12 @@ export class FWorkbook {
     return table ? this.getSheetBySheetId(table.subUnitId)!.removeTable(tableId) : false
   }
   getDefaultStyle(): SheetStyleSource { return cloneModel(this.model().defaultStyle ?? null) }
+  addStyles(styles: Record<string, SheetStyleInput>): void {
+    this.model(); this.api.executeCommandSync(SHEET_STYLE_CATALOG_COMMANDS.add, { unitId: this.id, styles })
+  }
+  removeStyles(styleKeys: string[]): void {
+    this.model(); this.api.executeCommandSync(SHEET_STYLE_CATALOG_COMMANDS.remove, { unitId: this.id, styleKeys })
+  }
   getWatermark(): SheetWatermarkModel | undefined {
     const model = this.model(); for (const sheet of model.sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
     return model.watermark ? cloneModel(model.watermark) : undefined
@@ -1673,6 +1715,49 @@ export class FWorksheet {
       endColumn: column + numColumns - 1,
     })
   }
+  getDataRange(): FRange {
+    const { sheet, access } = sheetDataQuery(this.api, this.unitId, this.id)
+    return new FRange(this.api, this.unitId, this.id, fromCellRange(sheetStoredDataRange(sheet, access)))
+  }
+  getLastRow(): number { return this.getDataRange().getLastRow() }
+  getLastColumn(): number { return this.getDataRange().getLastColumn() }
+  getCustomMetadata(): SheetCustomMetadata | undefined {
+    const { sheet, access } = sheetDataQuery(this.api, this.unitId, this.id)
+    return sheetCustomMetadata(sheet, access)
+  }
+  setCustomMetadata(custom: SheetCustomMetadata | undefined): this {
+    this.api.executeCommandSync(SHEET_CUSTOM_METADATA_COMMANDS.worksheet, { unitId: this.unitId, subUnitId: this.id, custom }); return this
+  }
+  getRowCustomMetadata(index: number): SheetCustomMetadata | undefined {
+    const { sheet, access } = sheetDataQuery(this.api, this.unitId, this.id)
+    return sheetAxisCustomMetadata(sheet, 'row', index, access)
+  }
+  getColumnCustomMetadata(index: number): SheetCustomMetadata | undefined {
+    const { sheet, access } = sheetDataQuery(this.api, this.unitId, this.id)
+    return sheetAxisCustomMetadata(sheet, 'column', index, access)
+  }
+  setRowCustomMetadata(index: number, custom: SheetCustomMetadata | undefined): this {
+    this.api.executeCommandSync(SHEET_CUSTOM_METADATA_COMMANDS.row, { unitId: this.unitId, subUnitId: this.id, index, custom }); return this
+  }
+  setColumnCustomMetadata(index: number, custom: SheetCustomMetadata | undefined): this {
+    this.api.executeCommandSync(SHEET_CUSTOM_METADATA_COMMANDS.column, { unitId: this.unitId, subUnitId: this.id, index, custom }); return this
+  }
+  setRowCustom(customs: Record<number, SheetCustomMetadata | undefined>): this {
+    this.api.executeCommandSync(SHEET_CUSTOM_METADATA_COMMANDS.row, { unitId: this.unitId, subUnitId: this.id, customs }); return this
+  }
+  setColumnCustom(customs: Record<number, SheetCustomMetadata | undefined>): this {
+    this.api.executeCommandSync(SHEET_CUSTOM_METADATA_COMMANDS.column, { unitId: this.unitId, subUnitId: this.id, customs }); return this
+  }
+  getMergeData(): FRange[] {
+    const { sheet, access } = sheetDataQuery(this.api, this.unitId, this.id)
+    return sheetMergedData(sheet, access).map(range => new FRange(this.api, this.unitId, this.id, fromCellRange(range)))
+  }
+  getMergedRanges(): FRange[] { return this.getMergeData() }
+  getCellMergeData(row: number, column: number): FRange | undefined {
+    const { sheet, access } = sheetDataQuery(this.api, this.unitId, this.id)
+    const range = sheetCellMergeData(sheet, row, column, access)
+    return range ? new FRange(this.api, this.unitId, this.id, fromCellRange(range)) : undefined
+  }
   getActiveRange(): FRange | null {
     const selection = this.api.getSelection()
     if (!selection || selection.sheetId !== this.id || selection.unitId !== this.unitId) return null
@@ -2378,6 +2463,48 @@ export class FRange {
   getUnitId(): string { return this.unitId }
   getSheetId(): string { return this.sheetId }
   getRange(): FRangeCoordinates { return { ...this.range } }
+  getCustomMetaData(): SheetCustomMetadata {
+    const { sheet, access } = sheetDataQuery(this.api, this.unitId, this.sheetId)
+    return sheetCellCustomMetadata(sheet, this.range.startRow, this.range.startColumn, access)
+  }
+  getCustomMetaDatas(): SheetCustomMetadata[][] {
+    const { sheet, access } = sheetDataQuery(this.api, this.unitId, this.sheetId)
+    return sheetRangeCustomMetadata(sheet, toCellRange(this.range), access)
+  }
+  setCustomMetaData(custom: SheetCustomMetadata): this {
+    this.api.executeCommandSync(SHEET_CUSTOM_METADATA_COMMANDS.range, { unitId: this.unitId, subUnitId: this.sheetId,
+      range: this.range, customMetadata: { custom } }); return this
+  }
+  setCustomMetaDatas(customs: SheetCustomMetadata[][]): this {
+    assertMatrixSize(customs, this.getHeight(), this.getWidth())
+    this.api.executeCommandSync(SHEET_CUSTOM_METADATA_COMMANDS.range, { unitId: this.unitId, subUnitId: this.sheetId,
+      range: this.range, customMetadata: customs.map(row => row.map(custom => ({ custom }))) }); return this
+  }
+  isBlank(): boolean {
+    const { sheet, access } = sheetDataQuery(this.api, this.unitId, this.sheetId)
+    return sheetRangeIsBlank(sheet, toCellRange(this.range), access)
+  }
+  getDataRegion(dimension?: SheetCellShiftDimension): FRange {
+    const { sheet, access } = sheetDataQuery(this.api, this.unitId, this.sheetId)
+    return new FRange(this.api, this.unitId, this.sheetId, fromCellRange(sheetDataRegion(sheet, toCellRange(this.range), dimension, access)))
+  }
+  offset(rowOffset: number, columnOffset: number, numRows?: number, numColumns?: number): FRange {
+    return new FRange(this.api, this.unitId, this.sheetId, fromCellRange(offsetSheetRange(toCellRange(this.range), rowOffset, columnOffset, numRows, numColumns)))
+  }
+  activateAsCurrentCell(): this {
+    const { sheet, access } = sheetDataQuery(this.api, this.unitId, this.sheetId)
+    const active = this.api.getSelection()
+    const current = this.api.editor.state.activeKind === 'workbook' && active?.unitId === this.unitId && active.sheetId === this.sheetId
+      ? this.api.getSelectionState(this.unitId, this.sheetId) : null
+    const state = planSheetCurrentCellSelection(sheet, toCellRange(this.range), current ? {
+      ranges: current.ranges.map(range => ({ ...toCellRange(range), ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }) })),
+      activeRangeIndex: current.activeRangeIndex, primary: { ...current.primary },
+    } : undefined)
+    access.assertCurrent?.()
+    this.api.setSelections(this.unitId, this.sheetId, state.ranges.map(range => ({ ...fromCellRange(range),
+      ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }) })), { activeRangeIndex: state.activeRangeIndex, primary: state.primary })
+    return this
+  }
   generateHTML(): string { return generateSheetRangeHtml(this.api, { unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) }) }
   generateHTMLAsync(options: { signal?: AbortSignal } = {}): Promise<string> {
     return generateSheetRangeHtmlAsync(this.api, { unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) }, options.signal)
@@ -3530,6 +3657,9 @@ export class FDocument {
   redo(): boolean { return this.api.redo('document', this.id) }
   getText(): string { return documentBodyText(this.model()) }
   getBody(segmentId = ''): UniverDocumentBody { return this.getBodyData(segmentId).body }
+  getCustomBlockLayout(): { blocks: Array<{ blockId: string; startIndex: number; index: number }> } {
+    return { blocks: (this.getBody().customBlocks ?? []).map(({ blockId, startIndex }, index) => ({ blockId, startIndex, index })) }
+  }
   getBodyData(segmentId = ''): UniverDocumentBodyData { return this.getPublicBodyIndex(segmentId).data }
   getPublicBodyIndex(segmentId = ''): DocumentPublicBodyIndex {
     this.getSegmentModel(segmentId)
@@ -3549,6 +3679,25 @@ export class FDocument {
     return !!selection && this.executeCommand({ id: 'doc.command.insert-text', text, ...(host ? { host } : {}) }, selection).changed
   }
   getParagraphInfos(segmentId = ''): DocumentParagraphInfo[] { return documentPublicParagraphs(this.getPublicBodyIndex(segmentId)) }
+  getSections(): FDocumentSection[] { return getDocumentSections(this.api, this) }
+  getDocumentFlavor(): number { return getPublicDocumentFlavor(this) }
+  isTraditional(): boolean { return this.getDocumentFlavor() === 1 }
+  isModern(): boolean { return this.getDocumentFlavor() === 2 }
+  ensurePageHeader(pageIndex = 0): string { return ensureDocumentPageHeaderFooter(this.api, this, 'header', pageIndex) }
+  ensurePageFooter(pageIndex = 0): string { return ensureDocumentPageHeaderFooter(this.api, this, 'footer', pageIndex) }
+  getHeaderFooterOptions(): DocumentHeaderFooterOptions { return getDocumentHeaderFooterOptions(this) }
+  setHeaderFooterOptions(options: DocumentHeaderFooterOptions): boolean { return setDocumentHeaderFooterOptions(this.api, this, options) }
+  insertHorizontalRule(offset: number, border?: import('../features/document/model/document-horizontal-line').DocumentParagraphBorderValue, segmentId = ''): FDocumentParagraph | null {
+    const info = insertPublicDocumentHorizontalRule(this, offset, border, segmentId)
+    return info ? new FDocumentParagraph(this, info, segmentId) : null
+  }
+  getSection(index: number): FDocumentSection | null { return this.getSections()[index] ?? null }
+  getSectionAt(offset: number): FDocumentSection | null {
+    return this.getSections().find(section => offset >= section.getRange().startOffset && offset < section.getRange().endOffset) ?? null
+  }
+  insertSectionBreak(offset: number, options: DocumentInsertSectionBreakOptions = {}): FDocumentSection | null { return insertPublicDocumentSection(this.api, this, offset, options) }
+  insertColumnBreak(offset: number): boolean { return insertPublicDocumentColumnBreak(this.api, this, offset) }
+  deleteRange(range: DocumentPublicDeleteRange): boolean { return deleteDocumentPublicRange(this, range) }
   getParagraphs(segmentId = ''): FDocumentParagraph[] { return this.getParagraphInfos(segmentId).map((item) => new FDocumentParagraph(this, item, segmentId)) }
   /** Paragraph APIs and the settings panel share the registered content command. */
   formatParagraph(paragraphId: string, patch: DocumentParagraphStylePatch, segmentId = ''): boolean {
@@ -3565,16 +3714,19 @@ export class FDocument {
       paragraphId, startOffset: info.startOffset, endOffset: info.endOffset, style }))
   }
   getParagraph(paragraphId: string, segmentId = ''): FDocumentParagraph | null { return this.findParagraphs({ paragraphId }, segmentId)[0] ?? null }
-  findParagraphs(query: string | { text?: string; paragraphId?: string; blockId?: string }, segmentId = ''): FDocumentParagraph[] {
+  findParagraphByText(text: string, segmentId = ''): FDocumentParagraph | null { return this.findParagraphs({ text, segmentId })[0] ?? null }
+  findParagraphs(query: string | DocumentParagraphFindQuery, segmentId = ''): FDocumentParagraph[] {
     const match = typeof query === 'string' ? { text: query } : query
+    segmentId = match.segmentId ?? segmentId
     return this.getParagraphInfos(segmentId).filter(info => (!match.text || info.text.includes(match.text))
       && (!match.paragraphId || info.paragraphId === match.paragraphId) && (!match.blockId || info.blockId === match.blockId))
       .map(info => new FDocumentParagraph(this, info, segmentId))
   }
   appendParagraph(text = '', segmentId = ''): FDocumentParagraph {
-    const paragraphs = this.getParagraphInfos(segmentId), last = paragraphs.at(-1)
-    this.insertText(last?.endOffset ?? 0, `${last && (last.text.length || paragraphs.length > 1) ? '\n' : ''}${text}`, segmentId)
-    return this.getParagraphs(segmentId).at(-1)!
+    return this.insertParagraph(this.getParagraphInfos(segmentId).length, text, segmentId)
+  }
+  insertParagraph(index: number, text = '', segmentId = ''): FDocumentParagraph {
+    return new FDocumentParagraph(this, insertDocumentParagraph(this, index, text, segmentId), segmentId)
   }
   getModel(): DocumentModel { return this.model() }
   assertCanCopyContent(): void { this.api.assertCanCopyContent(this.id) }
@@ -3797,6 +3949,16 @@ export class FDocument {
       ...(options.onOpen === undefined ? {} : { onOpen: options.onOpen }) }, selection)
   }
   getPermissionRules(): DocumentModel['permissionRules'] { return cloneModel(this.model().permissionRules ?? []) }
+  getPermission(): FDocumentPermission { return new FDocumentPermission(this.api, this.id) }
+  getParagraphPermission(paragraphId: string, segmentId = ''): FDocumentObjectPermission {
+    return new FDocumentObjectPermission(this.api, this.id, getDocumentParagraphPermissionObjectId(segmentId, paragraphId))
+  }
+  getSectionPermission(sectionId: string, segmentId = ''): FDocumentObjectPermission {
+    return new FDocumentObjectPermission(this.api, this.id, getDocumentSectionPermissionObjectId(segmentId, sectionId))
+  }
+  getEntityPermission(segmentId: string, entityType: string, entityId: string): FDocumentObjectPermission {
+    return new FDocumentObjectPermission(this.api, this.id, getDocumentEntityPermissionObjectId(segmentId, entityType, entityId))
+  }
   setPermissionRules(rules: NonNullable<DocumentModel['permissionRules']>): this {
     this.api.executeCommandSync('doc.command.set-document-permission-rules', { unitId: this.id, rules })
     return this
@@ -3997,12 +4159,28 @@ export class FDocumentParagraph {
   }
   getId(): string { return this.info.paragraphId }
   getDocumentId(): string { return this.document.getId() }
-  getInfo(): DocumentParagraphInfo {
-    const current = this.document.getParagraphInfos(this.segmentId).find(info => info.paragraphId === this.info.paragraphId)
-    if (!current) throw new Error(`Document paragraph with id ${this.info.paragraphId} not found`)
-    return { ...current }
+  getSegmentId(): string { return this.segmentId }
+  getPermission(): FDocumentObjectPermission { return this.document.getParagraphPermission(this.getId(), this.segmentId) }
+  getInfo(): DocumentPublicParagraphInfo {
+    return currentDocumentParagraph(this.document.getPublicBodyIndex(this.segmentId), this.info.paragraphId)
+  }
+  getRange(): DocumentParagraphTextRange {
+    const { startOffset, endOffset } = this.getInfo()
+    return { startOffset, endOffset, segmentId: this.segmentId }
   }
   getText(): string { return this.getInfo().text }
+  findText(text: string, options: DocumentParagraphFindOptions = {}): FDocumentTextRange | null {
+    const occurrence = documentParagraphOccurrence(options)
+    return this.findAllText(text, options)[occurrence] ?? null
+  }
+  findAllText(text: string, options: Omit<DocumentParagraphFindOptions, 'occurrence'> = {}): FDocumentTextRange[] {
+    return findDocumentParagraphTextRanges(this.getInfo(), text, this.segmentId, options)
+      .map(range => this.document.getTextRange(range.startOffset, range.endOffset, range.segmentId))
+  }
+  isListItem(): boolean { return documentParagraphListState(this.document.getPublicBodyIndex(this.segmentId), this.info.paragraphId).isListItem }
+  isTask(): boolean { return documentParagraphListState(this.document.getPublicBodyIndex(this.segmentId), this.info.paragraphId).isTask }
+  setTaskChecked(checked: boolean): boolean { return setDocumentParagraphTaskChecked(this.document, this.info.paragraphId, checked, this.segmentId) }
+  remove(): boolean { return removeDocumentParagraph(this.document, this.info.paragraphId, this.segmentId) }
   getTextRange(): FDocumentTextRange {
     const info = this.getInfo()
     return this.document.getTextRange(info.startOffset, info.endOffset, this.segmentId)
@@ -4069,6 +4247,10 @@ function normalizeRange(range: FRangeCoordinates): FRangeCoordinates {
   if (next.endRow < next.startRow || next.endColumn < next.startColumn) throw new RangeError('Range end must not precede its start')
   if (next.endRow >= 1_048_576 || next.endColumn >= 16_384) throw new RangeError('Range exceeds the Office row or column limit')
   return next
+}
+
+function fromCellRange(range: CellRange): FRangeCoordinates {
+  return { startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol }
 }
 
 function normalizePivotSourceInfo(source: PivotTableSourceInfo, workbookId: string): PivotTableSourceInfo {

@@ -41,6 +41,8 @@ import { invalidateStaleOwnedPivotReports, pendingPivotReports, prepareCandidate
 import { commandPreparesWorkbook } from './workbook-preparation-commands.ts'
 import { clonePivotCommandInput, pivotCommandParts } from './pivot-command-runtime.ts'
 import { OPEN_FEATURE_SEARCH, TOGGLE_SHORTCUT_PANEL, type WorkbenchUiHost, type WorkbenchUiOperationHandler } from '../platform/ribbon/workbench-operations'
+import { workbenchMenuRegistryFor, disposeWorkbenchMenuRegistry, INVOKE_WORKBENCH_MENU } from '../platform/ribbon/workbench-menu-registry'
+import { registerSheetCustomMetadataCommands, sheetCustomMetadataCommandInput, SHEET_CUSTOM_METADATA_COMMANDS } from './sheet-custom-metadata-commands'
 import type { DocumentCommand } from '../features/document/commands/document-commands.ts'
 import { prepareDocumentStoryFieldRefresh, type DocumentStoryFieldRefreshPlan, type DocumentStoryFieldRefreshRequest } from '../features/document/services/document-story-fields.ts'
 import { applyDocumentFieldRefreshPlan, bindDocumentPasteHistorySelection, createDocumentSnapshotHistory, documentHistoryBefore, prepareDocumentHistoryCacheRebase, prepareDocumentSnapshotHistoryAmend } from '../features/document/services/document-history-cache.ts'
@@ -85,6 +87,9 @@ import { ADVANCE_DOCUMENT_INPUT_MARKS_OPERATION, CLEAR_DOCUMENT_INPUT_MARKS_OPER
   documentInputLocation, mergeDocumentInputMarks, sameDocumentInputLocation, sanitizeDocumentInputSelection, type DocumentInputLocation,
   type DocumentInputSession } from '../features/document/model/document-input-session.ts'
 import { cloneDocumentInputSession } from '../features/document/model/document-input-session.ts'
+import { mapDocumentApiInputLocation } from './document-api-input-selection'
+import { captureDocumentPermissionCommandTarget, registerDocumentPermissionCommands, SET_DOCUMENT_PERMISSION_COMMAND, SET_DOCUMENT_PERMISSIONS_COMMAND } from './document-permission'
+import { captureDocumentSectionApiTarget, registerDocumentSectionApiCommand, DOCUMENT_SECTION_API_COMMAND } from './document-section-commands'
 import { parseDocumentInputSelectionRequest, prepareCollapsedDocumentInputFormat, prepareDocumentStoryInputAdvance, resolveDocumentInputLocation,
   type DocumentInputSelectionRequest } from './document-input-commands.ts'
 import { documentSelectionAtBodyRange } from './document-indexed-input.ts'
@@ -107,6 +112,7 @@ import { registerSheetFunctionCommands, disposeSheetFunctionEditors } from './sh
 import { sheetFilterCommandContext } from './sheet-filter-command-context.ts'
 import { registerSheetCellInlineFormatCommands } from './sheet-cell-inline-format-commands.ts'
 import { registerSheetDefaultStyleCommands } from './sheet-default-style-commands.ts'
+import { SHEET_STYLE_CATALOG_COMMANDS, registerSheetStyleCatalogCommands, sheetStyleCatalogCommandInput } from './sheet-style-catalog-commands.ts'
 import { registerSheetRangeThemeCommands } from './sheet-range-theme-commands.ts'
 import { registerSheetImageCommands } from './sheet-image-commands.ts'
 import { registerSheetDrawingCommands } from './sheet-drawing-commands.ts'
@@ -1037,7 +1043,11 @@ export class OfficeStudio {
   }
   assertCanCopyContent(unitId: string): void {
     this.assertAlive()
+    const model = this.getDocumentModel(unitId)
+    const userId = this.currentUserId
+    if (model) assertDocumentPermission(model.permissionRules ?? [], { documentId: unitId, userId: this.currentUserId }, 'copy')
     for (const guard of this.outputPermissionGuards.get(unitId) ?? []) guard('copy')
+    if (model && (this.getDocumentModel(unitId) !== model || this.currentUserId !== userId)) throw new Error('复制内容的文档或权限已更改。')
   }
   getSynchronizedContent(unitId: string): SyncRecord {
     this.assertAlive()
@@ -2065,7 +2075,8 @@ export class OfficeStudio {
     return this.commitDocumentTransaction(id, 'Set document permission rules', (model) => {
       const next = rules ?? []
       validateDocumentPermissionRules(next)
-      model.permissionRules = next.map(rule => ({ ...rule, userIds: [...rule.userIds] }))
+      model.permissionRules = next.map(rule => ({ ...rule, userIds: [...rule.userIds],
+        ...(rule.exceptUserIds === undefined ? {} : { exceptUserIds: [...rule.exceptUserIds] }) }))
     }, true)
   }
 
@@ -2460,6 +2471,7 @@ export class OfficeStudio {
 
   workbenchUiHost(unitId: string): WorkbenchUiHost {
     return {
+      extensions: workbenchMenuRegistryFor(this),
       bind: run => {
         this.workbenchUiOwners.set(unitId, run)
         return { dispose: () => { if (this.workbenchUiOwners.get(unitId) === run) this.workbenchUiOwners.delete(unitId) } }
@@ -2600,6 +2612,7 @@ export class OfficeStudio {
 
   dispose(): void {
     if (this.disposed) return
+    disposeWorkbenchMenuRegistry(this)
     disposeSheetFilterPanelEditors(this)
     disposeSheetFunctionEditors(this)
     clearSheetWatermarkEditors(this)
@@ -2891,7 +2904,9 @@ export class OfficeStudio {
     const selectionModel = sourceStored ? documentModelForStoredBlockHost : documentModelForBlockHost
     const sourceModel = selectionHost ? selectionModel(current, selectionHost) : current
     const sourceSelectionUsable = sourceModel.blocks.length > 0
-    const sourceSelection = request.command.id === DOCUMENT_PAGE_SETUP_COMMAND && !textTargets(sourceModel).length
+    const sourceSelection = (request.command.id === 'doc.command.insert-paragraph' || request.command.id === 'doc.command.insert-public-rule') && !sourceModel.blocks.length
+      ? cloneDocumentSelection(request.selection)
+      : request.command.id === DOCUMENT_PAGE_SETUP_COMMAND && !textTargets(sourceModel).length
       ? sourceSelectionUsable ? { anchor: clampPoint(sourceModel, request.selection.anchor), focus: clampPoint(sourceModel, request.selection.focus) }
         : cloneDocumentSelection(request.selection)
       : resolveDocumentEditorSelection(sourceModel, request.selection)
@@ -2908,7 +2923,11 @@ export class OfficeStudio {
     // Explicit text/formula ranges can differ from the current caret. They
     // advance the input session unless a command observer already navigated.
     const replacesInput = request.command.id === 'doc.command.insert-text' || request.command.id === 'doc.command.insert-latex-formula'
-    const tracksSelection = sourceSelectionUsable && sourceCurrent
+    const preserveApiInput = request.command.preserveInputSelection === true
+      && (request.command.id === 'doc.command.insert-paragraph' || request.command.id === 'doc.command.remove-paragraph'
+        || request.command.id === 'doc.command.toggle-checklist-item' || request.command.id === 'doc.command.delete-public-range'
+        || request.command.id === 'doc.command.insert-public-rule')
+    const tracksSelection = !preserveApiInput && sourceSelectionUsable && sourceCurrent
       && (replacesInput || !session?.valid || sameDocumentInputLocation(session.location, sourceLocation))
     let input: RunPatch | undefined
     let command = request.command
@@ -2974,7 +2993,20 @@ export class OfficeStudio {
     const modelRevision = revision + (changed ? 1 : 0)
     if (this.getDocumentModel(request.unitId) && this.getDocumentRevision(request.unitId) === modelRevision
       && this.documentInput.get(request.unitId)?.generation === generation && hostCurrent()) {
-      if (!sourceSelectionUsable) {
+      if (preserveApiInput) {
+        // API mutation targets are independent of the interactive input owner.
+        // Keep a checked session on its own host and map only its real content
+        // offsets; stale/no-session callers never create a new caret or marks.
+        if (changed && session?.valid && session.modelRevision === revision) {
+          const updated = this.getDocumentModel(request.unitId)!
+          const location = mapDocumentApiInputLocation(current, updated, session.location, command)
+          const preserved = location && this.documentInput.completeUnchangedSelection(request.unitId, session, modelRevision,
+            location, location.kind === 'body', location.kind === 'story')
+          if (preserved) expectedGeneration = (generation ?? 0) + 1
+          else this.documentInput.invalidate(request.unitId)
+          this.publishDocumentInputState(request.unitId)
+        }
+      } else if (!sourceSelectionUsable) {
         fieldInputPreserved = false
         if (this.documentInput.invalidate(request.unitId)) this.publishDocumentInputState(request.unitId)
       } else if (changed && cacheInputLocation && cacheSession) {
@@ -3145,6 +3177,8 @@ export class OfficeStudio {
     this.stopModelSync.push(registerSheetCellInputCommands(this).dispose)
     this.stopModelSync.push(registerSheetCellInlineFormatCommands(this).dispose)
     this.stopModelSync.push(registerSheetDefaultStyleCommands(this).dispose)
+    this.stopModelSync.push(registerSheetStyleCatalogCommands(this).dispose)
+    this.stopModelSync.push(registerSheetCustomMetadataCommands(this).dispose)
     this.stopModelSync.push(registerSheetRangeThemeCommands(this).dispose)
     this.stopModelSync.push(registerSheetImageCommands(this).dispose)
     this.stopModelSync.push(registerSheetDrawingCommands(this).dispose)
@@ -3915,6 +3949,8 @@ export class OfficeStudio {
     registerDocumentTocDialogOperation(this)
     registerDocumentHeadingCollapseCommand(this, request => this.commitDocumentEditorCommand(SET_DOCUMENT_HEADING_COLLAPSED_COMMAND, request))
     registerDocumentParagraphStyleCommand(this)
+    registerDocumentPermissionCommands(this)
+    registerDocumentSectionApiCommand(this)
     registerDocumentZoomCommands(this, params => this.publishDocumentZoomRatio(params))
     registerDocumentHeaderFooterCommands(this)
     registerDocumentHyperlinkOperations(this)
@@ -4143,6 +4179,7 @@ export class OfficeStudio {
   /** A Before listener may reopen the same ID with revision zero. Capture the
    * model owner and history generation before dispatching view/page operations. */
   private captureDocumentTransientCommandTarget(commandId: string, params: unknown): { unitId: string; assertCurrent(): void } | undefined {
+    if (commandId === INVOKE_WORKBENCH_MENU) return workbenchMenuRegistryFor(this).captureInvocation(params)
     if (DOCUMENT_HYPERLINK_OPERATIONS.some(id => id === commandId)) {
       const operation = DOCUMENT_HYPERLINK_OPERATIONS.find(id => id === commandId)!
       if (params !== undefined) assertDocumentBodySerializable(params)
@@ -4195,6 +4232,8 @@ export class OfficeStudio {
       } }
     }
     if (commandId === DOCUMENT_PARAGRAPH_STYLE_COMMAND) return captureDocumentParagraphStyleCommandTarget(this, params)
+    if (commandId === SET_DOCUMENT_PERMISSION_COMMAND || commandId === SET_DOCUMENT_PERMISSIONS_COMMAND) return captureDocumentPermissionCommandTarget(this, commandId, params)
+    if (commandId === DOCUMENT_SECTION_API_COMMAND) return captureDocumentSectionApiTarget(this, params)
     if (isDocumentShapeCommandId(commandId)) return this.captureDocumentShapeCommandTarget(commandId, params)
     if (isDocumentTableMutation(commandId)) return this.captureDocumentTableCommandTarget(commandId, params)
     if ((Object.hasOwn(DOCUMENT_EDITOR_COMMAND_LABELS, commandId) || commandId === 'doc.command.insert-special-character')
@@ -4418,7 +4457,11 @@ export class OfficeStudio {
     const protectionCommand = ['sheet.command.set-range-protection', 'sheet.command.remove-range-protection',
       'sheet.command.add-worksheet-protection', 'sheet.command.delete-worksheet-protection'].includes(commandId)
     const convertOptions = commandId === SHEET_TABLE_CONVERT_COMMAND ? sheetTableConvertOptions(params) : undefined
-    const tableCommand = Object.values(SHEET_TABLE_FILTER_COMMANDS).some(id => id === commandId)
+    const styleCatalogCommand = Object.values(SHEET_STYLE_CATALOG_COMMANDS).some(id => id === commandId)
+    if (styleCatalogCommand) sheetStyleCatalogCommandInput(commandId, params)
+    if (Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)) sheetCustomMetadataCommandInput(commandId, params)
+    const tableCommand = styleCatalogCommand || Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)
+      || Object.values(SHEET_TABLE_FILTER_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_COLUMN_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_ROW_COMMANDS).some(id => id === commandId) || commandId === SHEET_TABLE_CONFIG_COMMAND || commandId === DELETE_SHEET_TABLE_COMMAND
       || Object.values(SHEET_TABLE_THEME_COMMANDS).some(id => id === commandId)

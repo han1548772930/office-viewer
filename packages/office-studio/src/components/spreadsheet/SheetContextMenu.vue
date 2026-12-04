@@ -7,6 +7,8 @@ import type { SheetContextMenuContext } from './sheet-context-menu.ts'
 import type { GridHit, GridRange } from '../../rendering/spreadsheet/layout.ts'
 import { createSheetContextMenuItems, translateSheetContextMenuItems } from './sheet-context-menu.ts'
 import { OfficeDirectionKey, OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
+import { WorkbenchMenuRegistryKey, INVOKE_WORKBENCH_MENU } from '../../platform/ribbon/workbench-menu-registry'
+import { createRibbonMenuModel, ribbonMenuInvocation } from '../../platform/ribbon/ribbon-command-menu'
 import type { SheetClipboardCapabilities } from '../../features/sheet-workbench/sheet-clipboard-capabilities.ts'
 
 const props = defineProps<{
@@ -50,7 +52,20 @@ const panel = ref<HTMLElement>()
 const { token } = theme.useToken()
 const translate = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const direction = inject(OfficeDirectionKey, ref<'ltr' | 'rtl'>('ltr'))
-const items = computed(() => props.hit ? translateSheetContextMenuItems(createSheetContextMenuItems(props.hit, props), translate) : [])
+const extensions = inject(WorkbenchMenuRegistryKey, undefined)
+const items = computed(() => {
+  const source = props.hit ? translateSheetContextMenuItems(createSheetContextMenuItems(props.hit, props), translate) : []
+  const configure = (item: (typeof source)[number]): (typeof source)[number] => {
+    const config = extensions?.value?.getMenuConfig(item.id, item.commandId)
+    return { ...item, ...(config ? { label: config.title ?? item.label, hidden: config.hidden ?? item.hidden,
+      disabled: config.disabled ?? item.disabled, icon: config.icon ?? item.icon, commandId: config.commandId ?? item.commandId,
+      params: config.params ?? item.params } : {}), ...(item.children ? { children: item.children.map(configure) } : {}) }
+  }
+  return source.map(configure).filter(item => !item.hidden)
+})
+const extensionGroups = computed(() => extensions?.value?.contextGroups(props.hit?.kind === 'row' ? 'contextMenu.rowHeader'
+  : props.hit?.kind === 'column' ? 'contextMenu.colHeader' : 'contextMenu.mainArea') ?? [])
+const extensionMenu = computed(() => createRibbonMenuModel(extensionGroups.value.filter(group => !group.hidden).flatMap(group => group.items)))
 const itemById = computed(() => {
   const entries = new Map<string, (typeof items.value)[number]>()
   const visit = (entry: (typeof items.value)[number]) => {
@@ -62,7 +77,8 @@ const itemById = computed(() => {
 })
 const quickItems = computed(() => items.value.filter(item => item.quick))
 const regularItems = computed(() => items.value.filter(item => !item.quick))
-const menuItems = computed<MenuItemType[]>(() => toMenuItems(regularItems.value))
+const menuItems = computed<MenuItemType[]>(() => [...toMenuItems(regularItems.value),
+  ...(extensionMenu.value.items.length ? [{ type: 'divider' as const }, ...extensionMenu.value.items] : [])])
 const position = computed(() => ({
   left: `${Math.max(4, props.x)}px`, top: `${Math.max(4, props.y)}px`,
   '--context-border': token.value.colorBorderSecondary, '--context-background': token.value.colorBgElevated,
@@ -125,10 +141,10 @@ function toMenuItem(item: (typeof items.value)[number]): MenuItemType {
   }
 }
 function iconComponent(item: (typeof items.value)[number]) {
-  return item.icon ? menuIcons[item.icon as keyof typeof menuIcons] : undefined
+  return item.icon ? extensions?.value?.getComponent(item.icon) ?? menuIcons[item.icon as keyof typeof menuIcons] : undefined
 }
 function toMenuItems(source: typeof items.value): MenuItemType[] {
-  return source.map(item => item.type === 'divider'
+  return source.filter(item => !item.hidden).map(item => item.type === 'divider'
     ? { type: 'divider' as const, key: item.id }
     : toMenuItem(item))
 }
@@ -138,7 +154,14 @@ function execute(item: (typeof items.value)[number] | undefined) {
   if (!props.open || !item || item.children?.length) return
   if (item.hidden || item.disabled) return
   close()
-  emit('command', item.commandId, item.params)
+  emit('command', item.commandId, typeof item.params === 'function' ? item.params() : item.params)
+}
+function selectMenu(key: string): void {
+  const registry = extensions?.value, invocation = ribbonMenuInvocation(extensionMenu.value, key)
+  if (registry && invocation?.commandId === INVOKE_WORKBENCH_MENU) {
+    close(); void registry.execute(invocation.params).catch(error => registry.reportError(error)); return
+  }
+  execute(itemById.value.get(key))
 }
 function onKeydown(event: KeyboardEvent) {
   if (props.open && event.key === 'Escape') { event.preventDefault(); close() }
@@ -203,7 +226,7 @@ onBeforeUnmount(() => {
           </span>
         </Tooltip>
       </div>
-      <Menu v-if="menuItems.length" ref="menuRef" mode="vertical" :aria-label="translate('sheet.context-menu.aria-label', '单元格上下文菜单')" :items="menuItems" :selectable="false" @click="({ key }) => execute(itemById.get(String(key)))" />
+      <Menu v-if="menuItems.length" ref="menuRef" mode="vertical" :aria-label="translate('sheet.context-menu.aria-label', '单元格上下文菜单')" :items="menuItems" :selectable="false" @click="({ key }) => selectMenu(String(key))" />
     </div>
   </Teleport>
 </template>

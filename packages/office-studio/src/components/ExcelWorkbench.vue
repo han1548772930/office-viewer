@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, toRaw, useId, watch } from 'vue'
 import type { CSSProperties } from 'vue'
 import { OfficeFontListKey } from '../platform/ribbon/ribbon-fonts'
+import { workbenchMenuRegistryFor, WorkbenchMenuRegistryKey, INVOKE_WORKBENCH_MENU } from '../platform/ribbon/workbench-menu-registry'
 import { RibbonEditorFocusScopeKey } from '../platform/ribbon/ribbon-popup-scope'
 import { WORKBENCH_CONTROL_THEME } from '../platform/workbench-theme.ts'
 import { WorkbenchThemeKey } from '../platform/workbench-theme-colors'
@@ -267,6 +268,8 @@ const { locale: officeLocale, region: officeRegion, direction: officeDirection, 
 const inheritedWorkbenchTheme = inject(WorkbenchThemeKey, undefined)
 provide(WorkbenchThemeKey, computed(() => props.studio?.workbenchTheme.currentTheme.value ?? inheritedWorkbenchTheme?.value))
 const componentTheme = computed(() => props.studio?.workbenchTheme.config.value ?? WORKBENCH_CONTROL_THEME)
+const menuExtensions = computed(() => props.studio && !props.studio.isDisposed ? workbenchMenuRegistryFor(props.studio) : undefined)
+provide(WorkbenchMenuRegistryKey, menuExtensions)
 
 const emit = defineEmits<{
   (event: 'update:modelValue', value: ExcelWorkbook): void
@@ -403,7 +406,11 @@ const workbookSnapshotPending = ref(false)
 const shapeUiOpen = ref(false)
 const chartOverlay = ref<InstanceType<typeof ChartOverlay> | null>(null)
 const displayPreference = useWorkbenchDisplay()
-const chrome = computed(() => workbenchVisibility(displayPreference?.value.chrome ?? 'full'))
+const chrome = computed(() => {
+  const chrome = workbenchVisibility(displayPreference?.value.chrome ?? 'full'), extensions = menuExtensions.value
+  return { ...chrome, header: chrome.header && extensions?.isUIVisible('header') !== false && extensions?.isUIVisible('header-menu') !== false,
+    toolbar: chrome.toolbar && extensions?.isUIVisible('toolbar') !== false, footer: chrome.footer && extensions?.isUIVisible('footer') !== false }
+})
 const standaloneZoom = ref<number>(displayPreference?.value.zoom ?? 100)
 const standaloneCrosshair = shallowRef(DEFAULT_SHEET_CROSSHAIR_STATE)
 const crosshair = computed(() => props.studio && !props.studio.isDisposed ? props.studio.getSheetCrosshairState() : standaloneCrosshair.value)
@@ -4115,6 +4122,8 @@ function insertFunction(): void {
 }
 
 async function executeRibbon(commandId: string, params?: unknown) {
+  const extensions = menuExtensions.value
+  if (commandId === INVOKE_WORKBENCH_MENU && extensions) { await extensions.execute(params).catch(error => extensions.reportError(error)); return }
   if (commandId === 'sheet.command.update-chart') {
     const target = chartSheetTypeTarget.value, studio = props.studio
     if (!studio || !target || target.disabled || !params || typeof params !== 'object'
@@ -4473,7 +4482,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
 
 <template>
   <ConfigProvider :locale="componentLocale" :direction="officeDirection" :theme="componentTheme">
-  <section v-bind="$attrs" ref="workbenchRef" class="excel-workbench" :dir="officeDirection" @keydown="handleWorkbenchKeydown">
+  <section v-show="menuExtensions?.isUIVisible('global') !== false && menuExtensions?.isUIVisible('unit') !== false" v-bind="$attrs" ref="workbenchRef" class="excel-workbench" :dir="officeDirection" @keydown="handleWorkbenchKeydown">
     <header v-if="showHeader && chrome.header" class="excel-header">
       <div class="document-brand">
         <div class="excel-logo"><FileSpreadsheet :size="18" /></div>
@@ -4541,7 +4550,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
         :describe="describeFindMatch" @locate="locateFindResult" />
     </Form>
 
-    <Splitter v-if="!embeddedTab" class="sheet-canvas-layout" :class="{ 'has-sidebar': sheetSidebarOpen }" :styles="sheetSplitterStyles" orientation="horizontal" @resize="resizeSheetSidebar">
+    <Splitter v-if="!embeddedTab" v-show="menuExtensions?.isUIVisible('content') !== false" class="sheet-canvas-layout" :class="{ 'has-sidebar': sheetSidebarOpen }" :styles="sheetSplitterStyles" orientation="horizontal" @resize="resizeSheetSidebar">
       <SplitterPanel class="sheet-canvas-stack" :min="0" :resizable="sheetSidebarOpen" :destroy-on-hidden="false">
     <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :read-only="contextReadOnly" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
       :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="sortFilterHostBlocked" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"

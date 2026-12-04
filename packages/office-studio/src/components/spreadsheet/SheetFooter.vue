@@ -11,6 +11,8 @@ import { sheetTabDropOrder } from '../../features/sheet-workbench/sheet-tab-drag
 import type { WorksheetLifecycleCommandInput } from '../../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
 import SheetTabColorDialog from './SheetTabColorDialog.vue'
 import { SHEET_CROSSHAIR_OPERATIONS, type SheetCrosshairState, type SheetCrosshairSwatch } from '../../features/sheet-crosshair/crosshair-highlight.ts'
+import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-colors'
+import { parseColor } from '../../rendering/geometry'
 
 const props = defineProps<{ sheets: ExcelSheetView[]; sheetOrder?: readonly string[]; workbookId?: string; revision?: number; historyGeneration?: number; activeSheetId: string; embeddedTab?: boolean; zoom: number; statistics: ReturnType<typeof calculateSelectionStatistics>; numberFormat?: string;
   gridlines?: { visible: boolean; disabled: boolean }; crosshair?: SheetCrosshairState; crosshairPalette?: readonly SheetCrosshairSwatch[]; editorOwner?: string; zoomBlocked?: boolean }>()
@@ -33,12 +35,23 @@ const tabs = ref<HTMLElement | null>(null)
 const crosshairPaletteOpen = ref(false)
 watch(() => [props.workbookId, props.activeSheetId, props.embeddedTab], () => { crosshairPaletteOpen.value = false })
 const { token } = theme.useToken()
-const footerTheme = computed(() => ({
-  '--sheet-footer-bg': token.value.colorBgContainer, '--sheet-footer-text': token.value.colorTextSecondary,
-  '--sheet-footer-border': token.value.colorBorderSecondary, '--sheet-tab-active-bg': token.value.controlItemBgActive,
-  '--sheet-tab-active-text': token.value.colorPrimary, '--sheet-tab-hover-bg': token.value.colorFillTertiary,
-  '--sheet-tab-focus': token.value.colorPrimaryBorder,
-}))
+const palette = useWorkbenchThemeColorTokens()
+const footerTheme = computed(() => {
+  const named = palette.value, dark = named && token.value.colorBgContainer.toLowerCase() === named['gray.800']?.toLowerCase()
+  return {
+    '--sheet-footer-bg': token.value.colorBgContainer, '--sheet-footer-text': token.value.colorText,
+    '--sheet-footer-border': named?.[dark ? 'gray.600' : 'gray.200'] ?? token.value.colorBorder,
+    '--sheet-tab-active-bg': named?.[dark ? 'gray.700' : 'gray.0'] ?? token.value.colorBgContainer,
+    '--sheet-tab-active-text': named?.['primary.700'] ?? token.value.colorPrimaryActive,
+    '--sheet-tab-hover-bg': named?.[dark ? 'gray.700' : 'gray.100'] ?? token.value.colorFillTertiary,
+    '--sheet-tab-focus': named?.['primary.500'] ?? token.value.colorPrimaryBorder,
+  }
+})
+function tabStyle(sheet: ExcelSheetView) {
+  if (!sheet.tabColor) return undefined
+  const [red, green, blue] = parseColor(sheet.tabColor), dark = (red * .299 + green * .587 + blue * .114) * 255 < 128
+  return { '--sheet-tab-color': sheet.tabColor, '--sheet-tab-color-text': palette.value?.[dark ? 'gray.0' : 'gray.900'] ?? (dark ? '#ffffff' : token.value.colorText) }
+}
 const translate = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const preferredStatistic = ref<SelectionStatisticType>('SUM')
 const visibleSheets = computed(() => props.sheets.filter(sheet => sheet.visible !== false))
@@ -186,7 +199,7 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
       <Dropdown :trigger="['click']" placement="topLeft" :menu="allSheetsMenu"><Button type="text" size="small" aria-label="所有工作表" :data-ribbon-editor-owner="editorOwner"><List :size="16" /></Button></Dropdown>
       <div ref="tabs" class="sheet-tabs" role="tablist" aria-label="工作表" @scroll="measureTabs">
         <Dropdown v-for="(sheet, index) in visibleSheets" :key="sheet.id" :trigger="['contextmenu']" placement="topLeft" :menu="sheetMenu(sheet.id)">
-          <Button class="sheet-tab" :class="{ active: activeSheetId === sheet.id, dragging: draggingTab?.id === sheet.id, 'drop-before': tabDrop?.id === sheet.id && !tabDrop.after, 'drop-after': tabDrop?.id === sheet.id && tabDrop.after }" :style="sheet.tabColor ? { '--sheet-tab-color': sheet.tabColor } : undefined" type="text" html-type="button" role="tab" :aria-label="sheet.name" :aria-selected="activeSheetId === sheet.id" :tabindex="activeSheetId === sheet.id ? 0 : -1" :data-sheet-id="sheet.id" draggable="true" @dragstart="startTabDrag($event, sheet.id)" @dragover="overTabDrag($event, sheet.id)" @drop="dropTab($event, sheet.id)" @dragend="endTabDrag" @click="emit('activate', sheet.id)" @dblclick="emit('rename', sheet.id)" @keydown="onTabKeydown($event, index)"><Lock v-if="sheet.worksheetProtection || sheet.rangeProtectionRules?.length" :size="12" aria-label="工作表包含保护规则" /><span>{{ sheet.name }}</span></Button>
+          <Button class="sheet-tab" :class="{ active: activeSheetId === sheet.id, dragging: draggingTab?.id === sheet.id, 'drop-before': tabDrop?.id === sheet.id && !tabDrop.after, 'drop-after': tabDrop?.id === sheet.id && tabDrop.after }" :style="tabStyle(sheet)" type="text" html-type="button" role="tab" :aria-label="sheet.name" :aria-selected="activeSheetId === sheet.id" :tabindex="activeSheetId === sheet.id ? 0 : -1" :data-sheet-id="sheet.id" draggable="true" @dragstart="startTabDrag($event, sheet.id)" @dragover="overTabDrag($event, sheet.id)" @drop="dropTab($event, sheet.id)" @dragend="endTabDrag" @click="emit('activate', sheet.id)" @dblclick="emit('rename', sheet.id)" @keydown="onTabKeydown($event, index)"><Lock v-if="sheet.worksheetProtection || sheet.rangeProtectionRules?.length" :size="12" aria-label="工作表包含保护规则" /><span>{{ sheet.name }}</span></Button>
         </Dropdown>
       </div>
       <div v-if="canScrollLeft || canScrollRight" class="sheet-scroll-controls">
@@ -240,9 +253,9 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
 .sheet-bar :deep(.ant-btn) { display: inline-flex; flex-shrink: 0; height: 28px; align-items: center; justify-content: center; padding: 0 6px; color: var(--sheet-footer-text); font-size: 12px; }
 .sheet-tabs { position: relative; display: flex; min-width: 0; height: 100%; flex: 1; align-items: stretch; overflow-x: auto; scrollbar-width: none; }
 .sheet-tabs::-webkit-scrollbar { display: none; }
-.sheet-tab.ant-btn { display: flex; flex-shrink: 0; height: 100%; align-items: center; border: 0; border-radius: 0; border-right: 1px solid transparent; border-left: 1px solid transparent; padding: 0 15px; color: var(--sheet-footer-text); background: transparent; box-shadow: inset 0 -2px 0 var(--sheet-tab-color, transparent); cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap; }
-.sheet-tab.ant-btn:hover { background: var(--sheet-tab-hover-bg); }
-.sheet-tab.ant-btn.active { color: var(--sheet-tab-active-text); background: var(--sheet-tab-active-bg); box-shadow: inset 0 -2px 0 var(--sheet-tab-color, var(--sheet-tab-active-text)); font-weight: 600; }
+.sheet-tab.ant-btn { display: flex; flex-shrink: 0; height: calc(100% - 8px); margin: 4px; align-items: center; border: 0; border-radius: 4px; border-right: 1px solid transparent; border-left: 1px solid transparent; padding: 0 8px; color: var(--sheet-tab-color-text, var(--sheet-footer-text)); background: var(--sheet-tab-color, transparent); cursor: pointer; font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; transition: background-color 150ms, color 150ms, box-shadow 150ms; }
+.sheet-tab.ant-btn:hover { background: var(--sheet-tab-color, var(--sheet-tab-hover-bg)); }
+.sheet-tab.ant-btn.active { color: var(--sheet-tab-active-text); background: var(--sheet-tab-active-bg); box-shadow: inset 0 -2px 0 var(--sheet-tab-color, transparent), 0 1px 3px rgb(0 0 0 / 10%); font-weight: 500; }
 .sheet-tab.ant-btn.dragging { opacity: 0.6; }
 .sheet-tab.ant-btn.drop-before { border-inline-start-color: var(--sheet-tab-active-text); }
 .sheet-tab.ant-btn.drop-after { border-inline-end-color: var(--sheet-tab-active-text); }

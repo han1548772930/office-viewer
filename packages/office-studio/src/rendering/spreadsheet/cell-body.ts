@@ -1,4 +1,5 @@
 import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
+import { SHEET_DEFAULT_TEXT_COLOR } from './interaction-theme.ts'
 import type { SheetCellImage, SheetImageResource } from '../../domain/sheet-images.ts'
 import type { DrawCommand, RenderRect } from '../contracts.ts'
 import { layoutSheetCellBody } from '../../features/sheet-workbench/sheet-cell-body-layout.ts'
@@ -68,12 +69,12 @@ export function createSheetCellBodyCommands(options: SheetCellBodyPaintOptions):
       else {
         const point = position(piece.left, piece.top + piece.height / 2)
         commands.push({ kind: 'text', ...point, text: options.imageLabel?.(piece.image.resource) ?? (piece.image.altText || '图片加载中'), font: base.font,
-          color: options.color ?? cell.color ?? '#243247', baseline: 'middle', rotation, clip })
+          color: options.color ?? cell.color ?? SHEET_DEFAULT_TEXT_COLOR, baseline: 'middle', rotation, clip })
       }
       continue
     }
     if (!piece.text) continue
-    const color = options.color ?? (piece.hyperlink ? '#0563c1' : piece.color) ?? cell.color ?? '#243247'
+    const color = options.color ?? (piece.hyperlink ? '#0563c1' : piece.color) ?? cell.color ?? SHEET_DEFAULT_TEXT_COLOR
     const point = position(piece.left, piece.top)
     commands.push({ kind: 'text', ...point, text: piece.text, font: piece.font, color, align: 'left', baseline: 'middle', rotation, clip })
     if (piece.hyperlink && options.hyperlinkHit) options.hyperlinkHit({ ...point, width: piece.width, height: piece.fontSize * 1.2, sine, cosine, clip,

@@ -1,4 +1,5 @@
 import type { Disposable } from '../../api/events'
+import type { WorkbenchMenuRegistry } from './workbench-menu-registry'
 
 export const OPEN_FEATURE_SEARCH = 'ui.operation.open-feature-search'
 export const TOGGLE_SHORTCUT_PANEL = 'base-ui.operation.toggle-shortcut-panel'
@@ -7,6 +8,7 @@ export type WorkbenchUiOperation = typeof OPEN_FEATURE_SEARCH | typeof TOGGLE_SH
 export type WorkbenchUiOperationHandler = (id: WorkbenchUiOperation) => boolean
 
 export interface WorkbenchUiHost {
+  extensions?: WorkbenchMenuRegistry
   bind: (run: WorkbenchUiOperationHandler) => Disposable
   execute: WorkbenchUiOperationHandler
 }

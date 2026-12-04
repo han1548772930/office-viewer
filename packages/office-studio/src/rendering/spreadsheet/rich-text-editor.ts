@@ -1,5 +1,5 @@
 import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
-import type { DrawCommand, RenderRect } from '../contracts.ts'
+import type { DrawCommand, LineCommand, RenderRect } from '../contracts.ts'
 import { layoutSheetCellRichText, type SheetRichTextFragment } from '../../features/sheet-workbench/sheet-cell-rich-text-layout.ts'
 import { sheetCellTextFont, sheetTextGraphemes, type SheetTextMeasure } from '../../features/sheet-workbench/sheet-cell-text-layout.ts'
 import { sheetCellTextAlignment } from '../../features/sheet-workbench/sheet-cell-alignment.ts'
@@ -19,6 +19,7 @@ export interface SheetRichTextEditorLine {
 }
 export interface SheetRichTextEditorScene {
   commands: DrawCommand[]
+  caret?: LineCommand
   lines: SheetRichTextEditorLine[]
   clip: RenderRect
   contentWidth: number
@@ -30,7 +31,7 @@ export type SheetRichTextEditorCaretAffinity = 'upstream' | 'downstream'
 /** The antdv input supplies text/IME events; Canvas supplies rich glyphs, selection and pointer positions. */
 export function createSheetRichTextEditorScene(cell: ExcelCellView, rect: RenderRect, clip: RenderRect, zoom: number,
   selection: { start: number; end: number }, options: { background: string; color: string; accent: string; selectionColor: string;
-    scrollLeft?: number; scrollTop?: number; composing?: boolean; focused?: boolean;
+    scrollLeft?: number; scrollTop?: number; composing?: boolean; focused?: boolean; caretVisible?: boolean;
     caretAffinity?: SheetRichTextEditorCaretAffinity; measure?: SheetTextMeasure }): SheetRichTextEditorScene | undefined {
   const rawMeasure = options.measure ?? measureSpreadsheetText
   const measure: SheetTextMeasure = (text, font) => {
@@ -105,7 +106,8 @@ export function createSheetRichTextEditorScene(cell: ExcelCellView, rect: Render
   if (selection.start === selection.end && !options.composing && options.focused !== false) {
     const caret = sheetRichTextEditorCaret(scene, selection.start)
     if (caret) {
-      commands.push({ kind: 'line', x1: caret.x, y1: caret.top, x2: caret.x, y2: caret.top + caret.height, color: options.accent, width: 1, pixelSnap: true, clip })
+      scene.caret = { kind: 'line', x1: caret.x, y1: caret.top, x2: caret.x, y2: caret.top + caret.height, color: options.accent, width: 1, pixelSnap: true, clip }
+      if (options.caretVisible !== false) commands.push(scene.caret)
     }
   }
   return scene

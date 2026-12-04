@@ -62,7 +62,7 @@ test('both backends receive the worksheet color and snapped geometry through the
   assert.ok(colored.length > 1)
   assert.ok(colored.every(cmd => cmd.pixelSnap && cmd.strokeWidth === 1 && cmd.clip))
   assert.equal(draw({ showGridlines: false }).some(cmd => cmd.stroke === '#123abc'), false)
-  assert.ok(draw({ gridlinesColor: null }).some(cmd => cmd.stroke === '#e5e9f0'))
+  assert.ok(draw({ gridlinesColor: null }).some(cmd => cmd.stroke === '#d5d7dc'))
 })
 
 

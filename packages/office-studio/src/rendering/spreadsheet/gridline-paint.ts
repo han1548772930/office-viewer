@@ -1,4 +1,4 @@
-export const DEFAULT_SHEET_GRIDLINE_COLOR = '#e5e9f0'
+export const DEFAULT_SHEET_GRIDLINE_COLOR = '#d5d7dc'
 const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
 const RGB_COLOR = /^rgba?\(\s*(?:\d+(?:\.\d+)?[,\s]+){2}\d+(?:\.\d+)?(?:\s*[,/]\s*(?:\d+(?:\.\d+)?|\.\d+))?\s*\)$/i
 const cache = new Map<string, string>()

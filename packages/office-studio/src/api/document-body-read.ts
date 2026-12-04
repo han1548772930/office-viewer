@@ -243,7 +243,20 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
           const section = nextSections.get(offset) ?? { sectionId: documentId('section') }
           const block = createParagraph(); block.runs = []; block.type = 'sectionBreak'
           block.sectionBreak = { type: documentSectionTypeFromBody(section.sectionType), setup: documentSectionSetupFromBody(section) }
-          block.id = documentBodyIdentity(section.sectionId, '分节')
+          const publicSectionId = documentBodyIdentity(section.sectionId, '分节')
+          const sourceLocalId = bodyRecord(bodyRecord(section.officeStudio).metadata).documentPublicSectionLocalId
+          const reservedIds = new Set([...paragraphs.values()].map(paragraph => paragraph.paragraphId))
+          let localSectionId = typeof sourceLocalId === 'string' ? documentBodyIdentity(sourceLocalId, '分节本地') : publicSectionId
+          if (localSectionId === 'first' || reservedIds.has(localSectionId) || identities.has(localSectionId)) {
+            let suffix = 0
+            localSectionId = `office-section:${encodeURIComponent(publicSectionId)}`
+            while (reservedIds.has(localSectionId) || identities.has(localSectionId)) localSectionId = `office-section:${encodeURIComponent(publicSectionId)}:${++suffix}`
+          }
+          block.id = localSectionId
+          if (localSectionId !== publicSectionId) {
+            block.metadata.documentPublicSectionId = publicSectionId
+            block.metadata.documentPublicSectionLocalId = localSectionId
+          }
           block.metadata.univerBodySectionSource = cloneModel(section)
           if (bodyRecord(section.officeStudio).blockType !== undefined) applyDocumentBodyBlockSource(block, section, options.defaults)
           blocks.push(reserve(block))

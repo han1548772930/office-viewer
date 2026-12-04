@@ -57,7 +57,7 @@ export function documentToPublicSnapshot(model: DocumentModel, revision = 0): Un
   }
   const metadata = cloneModel(model.metadata ?? {})
   for (const key of ['univerDocumentSource', 'univerBodySource', 'univerBodyFirstSectionSource', 'documentEditingBlockHost',
-    'documentEditingBlockSourceId', 'documentEditingBlockSourceHost', 'documentEditingContentGeometry', 'documentEditingSectionId', 'documentEditingSectionIds']) delete metadata[key]
+    'documentEditingBlockSourceId', 'documentEditingBlockSourceHost', 'documentEditingContentGeometry', 'documentEditingSectionId', 'documentEditingSectionIds', 'documentEditingPublicSectionId']) delete metadata[key]
   const snapshot: UniverDocumentData = { ...source, ...data, id: model.id, title: model.name, rev: sourceRevision + revision, documentStyle: style,
     settings: { ...bodyRecord(source.settings), zoomRatio: documentEffectiveZoomRatio(model) },
     styles: model.metadata?.documentStyles ? cloneModel(bodyRecord(model.metadata.documentStyles)) as UniverDocumentData['styles'] : undefined,

@@ -23,6 +23,8 @@ import { hydrateOfficeEmbedWorkbook } from '../features/embedding/office-embed-p
 import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
 import { normalizeSheetMergedRanges, sheetMergedRangeExtent } from '../domain/sheet-merges.ts'
+import { normalizeSheetPublicEmptyRows } from '../domain/sheet-sparse-storage.ts'
+import { assertWorkbookSheetCustomMetadata, normalizeSheetCustomMetadataField, type SheetCustomMetadata } from '../features/sheet-workbench/sheet-custom-metadata.ts'
 import { normalizeSheetTableMeta } from '../features/sheet-tables/sheet-table-meta.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
 import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
@@ -59,6 +61,8 @@ export type DocumentInput = DocumentModel | (Partial<DocumentModel> & Record<str
 export type ApiCellData = {
   v?: CellScalar
   f?: string | null
+  si?: string | null
+  custom?: SheetCustomMetadata
   s?: SheetStyleInput
   t?: SheetCellTypeInput
   p?: UniverSheetImageBody | null
@@ -74,6 +78,7 @@ export function clone<T>(value: T): T {
 }
 
 export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
+  assertWorkbookSheetCustomMetadata(model)
   assertWorkbookConditionalFormatBudget(model.sheets)
   // Validate before JSON cloning can erase undefined/holes/non-finite input.
   const tableMeta = model.tables?.map(table => table.meta === undefined ? undefined : normalizeSheetTableMeta(table.meta))
@@ -250,6 +255,7 @@ export function documentFromInput(input: DocumentInput = {}): DocumentModel {
 
 function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknown>, context: SheetStyleContext): SpreadsheetSheet {
   const sheet = createBlankSheet(typeof input.name === 'string' ? input.name : 'Sheet1')
+  assertWorkbookSheetCustomMetadata({ sheets: [{ ...sheet, metadata: input.metadata ?? {}, cells: input.cells ?? {} }] })
   sheet.id = typeof input.id === 'string' ? input.id : randomId('sheet')
   sheet.name = typeof input.name === 'string' ? input.name : sheet.name
   if (Array.isArray(input.conditionalFormats)) sheet.conditionalFormats = clone({ conditionalFormats: input.conditionalFormats }).conditionalFormats
@@ -271,6 +277,11 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   if (typeof input.gridlinesColor === 'string') sheet.gridlinesColor = input.gridlinesColor
   if (input.defaultStyle !== undefined) sheet.defaultStyle = normalizeSheetStyleInput(input.defaultStyle)
   if (input.metadata) sheet.metadata = clone(input.metadata)
+  if (Object.hasOwn(input, 'custom')) {
+    const custom = normalizeSheetCustomMetadataField(input)
+    if (custom !== undefined) sheet.metadata = { ...sheet.metadata, publicCustomMetadata: custom }
+    else if (sheet.metadata) delete sheet.metadata.publicCustomMetadata
+  }
   const inputZoomToFit: unknown = input.zoomToFit
   if (inputZoomToFit === true || inputZoomToFit === 1) {
     sheet.zoomToFit = true
@@ -297,14 +308,25 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   if (input.cells && typeof input.cells === 'object') sheet.cells = clone(input.cells as Record<string, SpreadsheetCell>)
   const cellData = input.cellData
   if (cellData && typeof cellData === 'object') {
+    const emptyRows: number[] = []
     for (const [rowKey, columns] of Object.entries(cellData as Record<string, unknown>)) {
-      if (!columns || typeof columns !== 'object') continue
+      if (!columns || typeof columns !== 'object' || Array.isArray(columns)) continue
+      const row = Number(rowKey)
+      if (!Number.isSafeInteger(row) || row < 0 || row >= 1_048_576) throw new RangeError('工作表存储行坐标无效。')
+      sheet.rowCount = Math.max(sheet.rowCount, row + 1)
+      if (!Object.keys(columns).length) emptyRows.push(row)
       for (const [columnKey, raw] of Object.entries(columns as Record<string, unknown>)) {
-        const row = Number(rowKey), col = Number(columnKey)
-        if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || col < 0) continue
+        const col = Number(columnKey)
+        if (!Number.isSafeInteger(col) || col < 0 || col >= 16_384) throw new RangeError('工作表存储列坐标无效。')
+        sheet.columnCount = Math.max(sheet.columnCount, col + 1)
         sheet.cells[`${row}:${col}`] = cellFromApi(row, col, raw, context, sheet)
       }
     }
+    if (emptyRows.length) sheet.metadata = { ...sheet.metadata, publicCellDataEmptyRows: normalizeSheetPublicEmptyRows(emptyRows, sheet.rowCount) }
+    else if (sheet.metadata) delete sheet.metadata.publicCellDataEmptyRows
+  } else {
+    const emptyRows = normalizeSheetPublicEmptyRows(sheet.metadata?.publicCellDataEmptyRows, sheet.rowCount)
+    if (emptyRows.length) sheet.metadata = { ...sheet.metadata, publicCellDataEmptyRows: emptyRows }
   }
   return sheet
 }
@@ -329,10 +351,17 @@ export function cellFromApi(row: number, col: number, raw: unknown, context: She
   // otherwise a refreshed report can no longer retire its own previous cells.
   if (source && raw && typeof raw === 'object' && 'metadata' in raw
     && raw.metadata && typeof raw.metadata === 'object' && !Array.isArray(raw.metadata)) {
+    normalizeSheetCustomMetadataField(raw.metadata as Record<string, unknown>, 'publicCustomMetadata')
     cell.metadata = clone(raw.metadata) as SpreadsheetCell['metadata']
   }
   if (source && Object.hasOwn(source, 'v') && source.v === null) cell.metadata = { ...cell.metadata, publicTableValueNull: true }
   if (source && source.v === undefined) cell.metadata = { ...cell.metadata, publicTableValueMissing: true }
+  if (source?.si !== undefined && source.si !== null) cell.metadata = { ...cell.metadata, publicSharedFormulaId: source.si }
+  if (source && Object.hasOwn(source, 'custom')) {
+    const custom = normalizeSheetCustomMetadataField(source)
+    if (custom !== undefined) cell.metadata = { ...cell.metadata, publicCustomMetadata: custom }
+    else if (cell.metadata) delete cell.metadata.publicCustomMetadata
+  }
   if (source?.f) {
     cell.formula = source.f
     cell.display = scalar === null ? source.f : String(scalar)
@@ -356,6 +385,13 @@ export function applyCellValue(cell: SpreadsheetCell | undefined, row: number, c
   context: SheetStyleContext = {}, sheet: SheetStyleSheet = {}): SpreadsheetCell {
   const next = cell ? clone(cell) : createCell(row, col, null)
   const source = apiCellSource(value)
+  if (source && Object.hasOwn(source, 'custom') && Object.keys(source).every(key => key === 'custom')) {
+    const custom = normalizeSheetCustomMetadataField(source)
+    next.metadata = { ...next.metadata }
+    if (custom === undefined) delete next.metadata.publicCustomMetadata
+    else next.metadata.publicCustomMetadata = custom
+    return next
+  }
   const scalar = apiCellScalar(source ? source.v : value, source?.t)
   next.formula = source ? source.f ?? null : typeof scalar === 'string' && scalar.startsWith('=') ? scalar : null
   next.value = next.formula && !source ? null : scalar
@@ -364,6 +400,7 @@ export function applyCellValue(cell: SpreadsheetCell | undefined, row: number, c
   delete next.richText
   if (next.metadata) {
     delete next.metadata.publicBody; delete next.metadata.sheetImagePublicDrawingId; delete next.metadata.publicTableValueNull; delete next.metadata.publicTableValueMissing
+    delete next.metadata.publicSharedFormulaId
     delete next.metadata.officeCellBodySource; delete next.metadata.officeSheetCellImageProjection
     delete next.metadata.clipboardHtml; delete next.metadata.clipboardHtmlOriginal
     delete next.metadata.tableCalculatedColumn; delete next.metadata.nativeFormula; delete next.metadata.unresolvedNativeFormula
@@ -373,6 +410,13 @@ export function applyCellValue(cell: SpreadsheetCell | undefined, row: number, c
   }
   if (source && Object.hasOwn(source, 'v') && source.v === null) next.metadata = { ...next.metadata, publicTableValueNull: true }
   if (source && source.v === undefined) next.metadata = { ...next.metadata, publicTableValueMissing: true }
+  if (source?.si !== undefined && source.si !== null) next.metadata = { ...next.metadata, publicSharedFormulaId: source.si }
+  if (source && Object.hasOwn(source, 'custom')) {
+    const custom = normalizeSheetCustomMetadataField(source)
+    next.metadata = { ...next.metadata }
+    if (custom === undefined) delete next.metadata.publicCustomMetadata
+    else next.metadata.publicCustomMetadata = custom
+  }
   applyApiCellTypes(next, source)
   if (next.metadata && 'formulaError' in next.metadata) delete next.metadata.formulaError
   if (source?.s !== undefined) applyApiCellStyle(next, source.s, context, sheet)
@@ -386,7 +430,9 @@ export function applyCellValue(cell: SpreadsheetCell | undefined, row: number, c
 function apiCellSource(value: unknown): ApiCellData | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const source = value as ApiCellData
+  if (Object.hasOwn(source, 'custom')) normalizeSheetCustomMetadataField(source)
   if (source.f !== undefined && source.f !== null && typeof source.f !== 'string') throw new TypeError('单元格公式必须是文本或空值。')
+  if (source.si !== undefined && source.si !== null && typeof source.si !== 'string') throw new TypeError('共享公式 ID 必须是文本或空值。')
   if (source.t !== undefined && source.t !== null && typeof source.t !== 'string' && ![1, 2, 3, 4].includes(source.t)) {
     throw new TypeError('单元格数据类型无效。')
   }

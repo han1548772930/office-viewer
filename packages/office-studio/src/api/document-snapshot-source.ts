@@ -31,7 +31,8 @@ function permissionRules(value: unknown): DocumentPermissionRule[] {
     return { id: documentBodyIdentity(raw.id, '权限规则'), scope: raw.scope as DocumentPermissionRule['scope'],
       action: raw.action as DocumentPermissionRule['action'], effect: raw.effect,
       ...(raw.targetId === undefined ? {} : { targetId: documentBodyIdentity(raw.targetId, '权限目标') }),
-      userIds: list(raw.userIds, '权限用户').map(value => documentBodyIdentity(value, '权限用户')) }
+      userIds: list(raw.userIds, '权限用户').map(value => documentBodyIdentity(value, '权限用户')),
+      ...(raw.exceptUserIds === undefined ? {} : { exceptUserIds: list(raw.exceptUserIds, '权限排除用户').map(value => documentBodyIdentity(value, '权限排除用户')) }) }
   })
   validateDocumentPermissionRules(rules)
   return rules
@@ -75,7 +76,7 @@ export function readOfficeDocumentSnapshotSource(value: unknown): OfficeDocument
   if (raw.version !== 1) throw new RangeError('Office 文档快照扩展版本不匹配。')
   const metadata: UniverBodyRecord | undefined = raw.metadata === undefined ? undefined : cloneModel(publicDocumentRecord(raw.metadata, 'officeStudio.metadata'))
   for (const key of ['univerDocumentSource', 'univerBodySource', 'univerBodyFirstSectionSource', 'documentEditingBlockHost',
-    'documentEditingBlockSourceId', 'documentEditingBlockSourceHost', 'documentEditingContentGeometry', 'documentEditingSectionId', 'documentEditingSectionIds']) if (metadata) delete metadata[key]
+    'documentEditingBlockSourceId', 'documentEditingBlockSourceHost', 'documentEditingContentGeometry', 'documentEditingSectionId', 'documentEditingSectionIds', 'documentEditingPublicSectionId']) if (metadata) delete metadata[key]
   return { version: 1, ...(metadata === undefined ? {} : { metadata }),
     ...documentShapeFieldsFromInput(raw),
     ...(raw.watermark === undefined ? {} : { watermark: normalizeDocumentWatermark(raw.watermark) }),

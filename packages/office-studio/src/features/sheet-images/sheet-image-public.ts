@@ -1,4 +1,6 @@
 import type { SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
+import { sheetPublicEmptyRows } from '../../domain/sheet-sparse-storage.ts'
+import { assertWorkbookSheetCustomMetadata, normalizeSheetCustomMetadataField, sheetPublicAxisCustomMetadata, type SheetCustomMetadata } from '../sheet-workbench/sheet-custom-metadata.ts'
 import type { SheetBackgroundImage, SheetCellImage, SheetFloatingImage, SheetImageAnchor, SheetImageResource } from '../../domain/sheet-images.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH } from '../../rendering/spreadsheet/layout.ts'
@@ -44,6 +46,8 @@ export interface UniverWorksheetBackgroundImage extends Record<string, unknown> 
 export interface UniverSheetCellData extends Record<string, unknown> {
   v?: SpreadsheetCell['value']
   f?: string | null
+  si?: string | null
+  custom?: SheetCustomMetadata
   s?: SheetPublicStyleData | string | null
   t?: number | string | null
   p?: UniverSheetImageBody | null
@@ -54,6 +58,9 @@ export interface UniverWorksheetData extends Record<string, unknown> {
   id: string
   name: string
   cellData: Record<string, Record<string, UniverSheetCellData>>
+  custom?: SheetCustomMetadata
+  rowData?: Record<string, Record<string, unknown> & { custom?: SheetCustomMetadata }>
+  columnData?: Record<string, Record<string, unknown> & { custom?: SheetCustomMetadata }>
   backgroundImage?: UniverWorksheetBackgroundImage
 }
 export interface UniverWorkbookData extends Record<string, unknown> {
@@ -68,6 +75,16 @@ export interface UniverWorkbookData extends Record<string, unknown> {
 }
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const sourceType = (source: string): SheetImageSourceType => /^data:/i.test(source) ? 'BASE64' : 'URL'
+function publicCustomAxis(source: UniverWorksheetData['rowData'], custom: Record<string, { custom: SheetCustomMetadata }>): UniverWorksheetData['rowData'] {
+  const result = { ...source }
+  for (const [key, value] of Object.entries(result)) {
+    const entry = { ...value }; delete entry.custom
+    if (Object.keys(entry).length) result[key] = entry
+    else delete result[key]
+  }
+  for (const [key, value] of Object.entries(custom)) result[key] = { ...result[key], ...value }
+  return Object.keys(result).length ? result : undefined
+}
 function preservedDrawing(drawing: Record<string, unknown>): Record<string, unknown> {
   const result = cloneModel(drawing)
   delete result.officeSheetImage
@@ -348,25 +365,38 @@ export function copySheetCellBodyImages(cell: SpreadsheetCell): void {
     ...(primary ? { sheetImagePublicDrawingId: primary } : {}) }
 }
 export function sheetCellDataWithPublicImage(cell: SpreadsheetCell): SpreadsheetCell & UniverSheetCellData {
+  const custom = normalizeSheetCustomMetadataField(cell.metadata, 'publicCustomMetadata')
   const declared = cell.formula ? cell.cachedDataType : cell.dataType
   const type = normalizeSheetCellValueType(declared) ?? inferSheetCellValueType(cell.value)
   const result = { ...cloneModel(cell), v: cell.value, f: cell.formula, s: sheetStyleToPublicData(cell.style),
     t: type === 'number' ? 2 : type === 'boolean' ? 3 : isForcedSheetCellValueType(declared) ? 4 : 1 } as SpreadsheetCell & UniverSheetCellData
+  const sharedFormula = cell.metadata?.publicSharedFormulaId
+  if (typeof sharedFormula === 'string' || sharedFormula === null) result.si = sharedFormula
+  delete result.custom
+  if (custom !== undefined) result.custom = custom
   const body = sheetCellImageToPublicBody(cell)
   if (body) result.p = body
   return result
 }
 /** A public snapshot is detached. The current media model replaces previously imported image slots. */
 export function workbookWithPublicSheetImages(workbook: WorkbookModel, shapeOptions: SheetShapePublicOptions = {}): UniverWorkbookData {
+  assertWorkbookSheetCustomMetadata(workbook)
   const shapes = workbookShapesFromInput(workbook.sheets)
   const snapshot = cloneModel(workbook) as unknown as UniverWorkbookData, sheets: UniverWorkbookData['sheets'] = {}
   const resources = Array.isArray(workbook.metadata?.sheetImagePublicResources) ? cloneModel(workbook.metadata.sheetImagePublicResources) as Array<{ name: string; data: string }> : []
   const prior = resources.find(resource => resource.name === SHEET_DRAWING_PLUGIN)
   const drawingMap = prior?.data ? sheetImageRecord(JSON.parse(prior.data), '公开绘图资源') : {}
   for (const [sheetIndex, sheet] of workbook.sheets.entries()) {
+    const custom = normalizeSheetCustomMetadataField(sheet.metadata, 'publicCustomMetadata')
     const data: UniverWorksheetData = { ...cloneModel(sheet), backgroundImage: undefined, id: sheet.id, name: sheet.name, cellData: {} }
     if (shapes[sheetIndex] !== undefined) data.shapes = shapes[sheetIndex]
     delete data.cells; delete data.images; delete data.backgroundImage; delete data.rangeThemeRules
+    delete data.custom
+    if (custom !== undefined) data.custom = custom
+    const rowCustom = sheetPublicAxisCustomMetadata(sheet, 'row'), columnCustom = sheetPublicAxisCustomMetadata(sheet, 'column')
+    data.rowData = publicCustomAxis(data.rowData, rowCustom)
+    data.columnData = publicCustomAxis(data.columnData, columnCustom)
+    for (const row of sheetPublicEmptyRows(sheet)) data.cellData[row] = {}
     for (const cell of Object.values(sheet.cells)) (data.cellData[cell.row] ??= {})[cell.col] = sheetCellDataWithPublicImage(cell)
     if (sheet.backgroundImage) data.backgroundImage = sheetBackgroundImageToPublic(sheet.backgroundImage)
     sheets[sheet.id] = data

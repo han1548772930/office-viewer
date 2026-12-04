@@ -566,6 +566,71 @@ test('canceling a default command leaves authored formatting, caches and savepoi
   assert.equal(studio.editor.history.units[book.id]?.undo.length ?? 0, 0)
 }))
 
+test('workbook catalog additions replace complete entries and refresh every consumer without adding direct styles', () => withStudio((studio, api) => {
+  const book = api.getActiveWorkbook(), sheet = book.getActiveSheet(), cell = sheet.getRange('A1')
+  const input = { row: { ff: 'Inter', fs: 21, bg: { rgb: '#112233' } } }
+  book.addStyles(input)
+  const current = studio.getWorkbookModel(book.id), owner = current.sheets[0].cells['0:0']
+  assert.equal(owner.style.font.family, 'Inter'); assert.equal(owner.style.font.size, 21)
+  assert.equal(owner.style.font.bold, false, 'replacement must not retain old catalog bold')
+  assert.equal(owner.authoredStyle?.font?.family, undefined); assert.equal(current.sheets[0].rowStyles[0], 'row')
+  input.row.ff = 'Mutated external draft'
+  assert.equal(cell.getFontFamily(), 'Inter')
+  book.undo(); assert.equal(cell.getFontFamily(), 'Georgia')
+  book.redo(); assert.equal(cell.getFontFamily(), 'Inter')
+}))
+
+test('removing and readding a catalog ID keeps its authored bindings across internal and public reopen', () => withStudio((studio, api) => {
+  const book = api.getActiveWorkbook(), sheet = book.getActiveSheet(), cell = sheet.getRange('B2')
+  cell.setValue({ v: 'bound', s: 'theme' })
+  book.removeStyles(['theme'])
+  const current = studio.getWorkbookModel(book.id), owner = current.sheets[0].cells['1:1']
+  assert.equal(Object.hasOwn(current.styles, 'theme'), false); assert.equal(owner.authoredStyleReference, 'theme')
+  assert.equal(owner.style.fill, null); assert.equal(owner.style.font.size, 14)
+  const canonical = book.save(), publicSnapshot = book.savePublicSnapshot()
+  const internal = api.createWorkbook({ ...canonical, id: 'removed-style-internal' })
+  const reopened = api.createWorkbook({ ...publicSnapshot, id: 'removed-style-public' })
+  for (const target of [internal, reopened]) {
+    target.addStyles({ theme: { fs: 24, bg: { rgb: '#abcdef' } } })
+    const restored = studio.getWorkbookModel(target.id).sheets[0].cells['1:1']
+    assert.equal(restored.authoredStyleReference, 'theme'); assert.equal(restored.style.font.size, 24); assert.equal(restored.style.fill, '#abcdef')
+    target.undo(); assert.equal(studio.getWorkbookModel(target.id).sheets[0].cells['1:1'].style.fill, null)
+  }
+}))
+
+test('catalog no-ops, ignored null entries and invalid input do not publish history or partial styles', () => withStudio((studio, api) => {
+  const book = api.getActiveWorkbook(), before = cloneModel(studio.getWorkbookModel(book.id)), depth = studio.editor.history.units[book.id]?.undo.length ?? 0
+  book.addStyles({}); book.addStyles({ row: before.styles.row, ignored: null }); book.removeStyles(['absent', 'absent'])
+  assertModelSnapshot(studio.getWorkbookModel(book.id), before)
+  assert.equal(studio.editor.history.units[book.id]?.undo.length ?? 0, depth)
+  for (const styles of [{ valid: { fs: 22 }, invalid: { fs: Infinity } }, { bad: 'row' }, { '': {} }]) assert.throws(() => book.addStyles(styles))
+  assertModelSnapshot(studio.getWorkbookModel(book.id), before)
+}))
+
+test('shared catalog edits check complete row consumers including empty protected cells', () => withStudio((studio, api) => {
+  const book = api.getActiveWorkbook(), sheet = studio.getWorkbookModel(book.id).sheets[0]
+  sheet.rangeProtectionRules = [{ id: 'catalog-locked', permissionId: 'catalog-permission', ownerUserId: 'other', allowedUserIds: [],
+    editState: 'onlyMe', viewState: 'othersCanView', ranges: [range(0, 0, 20)] }]
+  const before = cloneModel(studio.getWorkbookModel(book.id))
+  assert.throws(() => book.addStyles({ row: { fs: 20 } }), /保护/)
+  assert.throws(() => book.removeStyles(['row']), /保护/)
+  assertModelSnapshot(studio.getWorkbookModel(book.id), before)
+  book.addStyles({ unused: { fs: 20 } })
+  assert.equal(studio.getWorkbookModel(book.id).styles.unused.font.size, 20)
+}))
+
+test('catalog observer redirection and cancellation retain the original style and history', () => withStudio((studio, api) => {
+  const book = api.getActiveWorkbook(), before = cloneModel(studio.getWorkbookModel(book.id))
+  const listener = studio.events.addEvent('BeforeCommandExecute', event => {
+    if (event.id === 'sheet.command.add-styles') event.params.styles = { redirected: { fs: 30 } }
+  })
+  assert.throws(() => book.addStyles({ requested: { fs: 20 } }), /命令执行前/)
+  listener.dispose()
+  studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'sheet.command.remove-styles') event.cancel = true })
+  book.removeStyles(['row'])
+  assertModelSnapshot(studio.getWorkbookModel(book.id), before)
+}))
+
 test('range protection rejects a row default that would change protected cells outside the active selection', () => withStudio((studio, api) => {
   const book = api.getActiveWorkbook(), sheet = book.getActiveSheet()
   studio.editor.workbook.model.sheets[0].rangeProtectionRules = [{ id: 'protected', ranges: [range(0, 0, 20)], allowedUserIds: ['owner'] }]

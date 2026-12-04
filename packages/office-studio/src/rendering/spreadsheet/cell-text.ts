@@ -1,4 +1,5 @@
 import type { ExcelCellView } from '../../services/excelViewAdapter.ts'
+import { SHEET_DEFAULT_TEXT_COLOR } from './interaction-theme.ts'
 import type { DrawCommand, RenderRect } from '../contracts.ts'
 import { sheetCellTextAlignment } from '../../features/sheet-workbench/sheet-cell-alignment.ts'
 import { sheetCellShrinkToFit, sheetCellTextRotation, sheetCellWrapStrategy } from '../../features/sheet-workbench/sheet-cell-layout.ts'
@@ -78,7 +79,7 @@ export function createSheetCellTextCommands(options: SheetCellTextPaintOptions):
       layout = layoutFor(font, fontSize, lineHeight)
     }
   }
-  const color = options.color ?? presentation.color ?? (cell?.hyperlink ? '#0563c1' : cell?.color) ?? '#243247'
+  const color = options.color ?? presentation.color ?? (cell?.hyperlink ? '#0563c1' : cell?.color) ?? SHEET_DEFAULT_TEXT_COLOR
   const underline = options.underline ?? (cell?.hyperlink ? true : cell?.underline), strike = options.strike ?? cell?.strike
   const radians = rotation * Math.PI / 180, cosine = Math.cos(radians), sine = Math.sin(radians)
   const rotate = (x: number, y: number): [number, number] => [x * cosine - y * sine, x * sine + y * cosine]

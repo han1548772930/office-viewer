@@ -55,6 +55,7 @@ export function clearSpreadsheetCellContent(cell: SpreadsheetCell): SpreadsheetC
   const metadata = cell.metadata ? { ...cell.metadata } : undefined
   if (metadata) {
     delete metadata.formulaError; delete metadata.publicBody; delete metadata.sheetImagePublicDrawingId
+    delete metadata.publicSharedFormulaId
     delete metadata.clipboardHtml; delete metadata.clipboardHtmlOriginal
     delete metadata.officeCellBodySource; delete metadata.officeSheetCellImageProjection
     delete metadata.formulaSpill; delete metadata.formulaSpillOwner; delete metadata.formulaPresentation
@@ -66,6 +67,7 @@ export function clearSheetViewCellContent(cell: ExcelCellView): ExcelCellView {
   const metadata = cell.metadata ? { ...cell.metadata } : cell.metadata
   if (metadata) {
     delete metadata.formulaError; delete metadata.publicBody; delete metadata.sheetImagePublicDrawingId
+    delete metadata.publicSharedFormulaId
     delete metadata.clipboardHtml; delete metadata.clipboardHtmlOriginal
     delete metadata.officeCellBodySource; delete metadata.officeSheetCellImageProjection
     delete metadata.formulaSpill; delete metadata.formulaSpillOwner; delete metadata.formulaPresentation

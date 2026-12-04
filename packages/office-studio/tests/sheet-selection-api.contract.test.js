@@ -395,3 +395,219 @@ test('noncurrent workbooks select a visible viewable sheet at creation and prese
   assert.equal(studio.getSelectionState(unavailable.getId()), null)
   assert.equal(allHidden.sheets[0].visible, false)
 })
+
+test('public data-region queries preserve data, selection, revisions and content events across an analyst data island', t => {
+  const { studio, api, book, first } = runtime(t)
+  first.getRange('B2:D4').setValues([['Region', 'Revenue', 'Margin'], ['East', 1200, 0.31], ['West', 900, 0.22]])
+  for (const [address, value] of [['B1', 'Header'], ['A3', 'Neighbor'], ['E3', 'Calculated'], ['C5', 'Footer']]) first.getRange(address).setValue(value)
+  first.getRange('E4').setValue({ f: '=C4*D4', v: null })
+  first.getRange('G7:H8').setFontWeight('bold')
+  first.getRange('B2:D4').activate()
+  const before = book.save(), selection = studio.getSelectionState(), depth = history(studio), changed = []
+  const event = api.addEvent(api.Event.SheetValueChanged, value => changed.push(value))
+  t.onTestFinished(() => event.dispose())
+  const seed = first.getRange('C3'), result = seed.getDataRegion()
+  assert.equal(result.getA1Notation(), 'A1:E5')
+  assert.equal(seed.getA1Notation(), 'C3'); assert.notEqual(seed, result)
+  assert.equal(result.getUnitId(), book.getId()); assert.equal(result.getSheetId(), first.getSheetId())
+  assert.equal(seed.getDataRegion(api.Enum.Dimension.ROWS).getA1Notation(), 'C2:C5')
+  assert.equal(seed.getDataRegion(api.Enum.Dimension.COLUMNS).getA1Notation(), 'A3:E3')
+  assert.equal(first.getRange('G7:H8').isBlank(), true)
+  assert.equal(first.getRange('E4').isBlank(), false)
+  assert.deepEqual(book.save(), before); assert.deepEqual(studio.getSelectionState(), selection)
+  assert.deepEqual(history(studio), depth); assert.deepEqual(changed, [])
+})
+
+test('public offsets preserve source dimensions and identity, construct distant detached ranges and reject invalid arithmetic', t => {
+  const { studio, book, first } = runtime(t), source = first.getRange('B2:D4'), before = history(studio)
+  const selection = studio.getSelectionState()
+  assert.equal(source.offset(1, 1, 2).getA1Notation(), 'C3:E4')
+  assert.equal(source.offset(0, 0, 0, 0).getA1Notation(), 'B2:D4')
+  assert.equal(source.offset(30, 0).getA1Notation(), 'B32:D34')
+  assert.equal(source.offset(1, 1).getUnitId(), book.getId())
+  assert.equal(source.offset(1, 1).getSheetId(), first.getSheetId())
+  assert.equal(source.getA1Notation(), 'B2:D4')
+  for (const args of [[-2, 0], [0, -2], [0.5, 0], [Infinity, 0], [0, 0, -1], [0, 0, NaN], [1_048_575, 0]]) {
+    assert.throws(() => source.offset(...args), RangeError)
+  }
+  for (const dimension of [2, -1, null, 'ROWS']) assert.throws(() => source.getDataRegion(dimension), TypeError)
+  assert.deepEqual(studio.getSelectionState(), selection); assert.deepEqual(history(studio), before)
+})
+
+test('public shared-formula and empty-document blankness survives canonical/public reopen, clear, undo and scalar replacement', t => {
+  const { studio, api, book, first } = runtime(t)
+  first.getRange('A1:A6').setValues([[{ v: 0 }], [{ v: false }], [{ f: '=""', v: '' }], [{ si: 'shared-formula-source' }], [{ p: {} }], [{ v: '' }]])
+  first.getRange('A6').setFontWeight('bold')
+  const publicSnapshot = book.savePublicSnapshot()
+  assert.equal(publicSnapshot.sheets[first.getSheetId()].cellData[3][0].si, 'shared-formula-source')
+  assert.deepEqual(publicSnapshot.sheets[first.getSheetId()].cellData[4][0].p, {})
+  const canonical = api.createWorkbook({ ...book.save(), id: 'query-canonical-reopen' }, { makeCurrent: false })
+  const publicBook = api.createWorkbook({ ...publicSnapshot, id: 'query-public-reopen' }, { makeCurrent: false })
+  for (const worksheet of [first, canonical.getActiveSheet(), publicBook.getActiveSheet()]) {
+    assert.equal(worksheet.getRange('A1').getDataRegion().getA1Notation(), 'A1:A5')
+    for (const row of [1, 2, 3, 4, 5]) assert.equal(worksheet.getRange(`A${row}`).isBlank(), false)
+    assert.equal(worksheet.getRange('A6').isBlank(), true)
+  }
+  studio.editor.history.clear(book.getId())
+  first.getRange('A4').clearContent()
+  assert.equal(first.getRange('A4').isBlank(), true)
+  assert.equal(book.savePublicSnapshot().sheets[first.getSheetId()].cellData[3][0].si, undefined)
+  assert.equal(history(studio, book.getId()).undo, 1)
+  book.undo(); assert.equal(first.getRange('A4').isBlank(), false)
+  assert.equal(book.savePublicSnapshot().sheets[first.getSheetId()].cellData[3][0].si, 'shared-formula-source')
+  book.redo(); assert.equal(first.getRange('A4').isBlank(), true)
+  first.getRange('A4').setValue({ si: 'second-shared-source' })
+  first.getRange('A4').setValue('')
+  assert.equal(first.getRange('A4').isBlank(), true)
+  assert.equal(book.savePublicSnapshot().sheets[first.getSheetId()].cellData[3][0].si, undefined)
+})
+
+test('worksheet stored ranges and zero-based last indexes include formatting without forcing an A1 origin', t => {
+  const { studio, api, book, first } = runtime(t)
+  assert.equal(first.getDataRange().getA1Notation(), 'A1')
+  assert.equal(first.getLastRow(), 0); assert.equal(first.getLastColumn(), 0)
+  first.getRange('D7').setFontWeight('bold')
+  assert.equal(first.getRange('D7').isBlank(), true)
+  assert.equal(first.getDataRange().getA1Notation(), 'D7')
+  assert.equal(first.getLastRow(), 6); assert.equal(first.getLastColumn(), 3)
+  first.getRange('G3').setValue('separate island')
+  const before = history(studio), source = book.save()
+  assert.equal(first.getDataRange().getA1Notation(), 'D3:G7')
+  assert.equal(first.getLastRow(), 6); assert.equal(first.getLastColumn(), 6)
+  const detached = first.getDataRange().getRange(); detached.startRow = 0
+  assert.equal(first.getDataRange().getA1Notation(), 'D3:G7')
+  const reopened = api.createWorkbook({ ...source, id: 'query-extents-reopen' }, { makeCurrent: false }).getActiveSheet()
+  assert.equal(reopened.getDataRange().getA1Notation(), 'D3:G7')
+  assert.deepEqual(history(studio, book.getId()), before)
+})
+
+test('public empty row buckets survive snapshots, axis history and edits that add cells to the stored row', t => {
+  const { studio, api } = runtime(t)
+  const book = api.createWorkbook({ id: 'public-empty-row-book', sheetOrder: ['empty-row'], sheets: {
+    'empty-row': { id: 'empty-row', name: 'Empty row', rowCount: 20, columnCount: 8, cellData: { 3: {} } },
+  } }), first = book.getActiveSheet()
+  assert.equal(first.getDataRange().getA1Notation(), 'A4')
+  assert.equal(first.getLastRow(), 3); assert.equal(first.getLastColumn(), 0)
+  assert.equal(first.getDataRange().isBlank(), true)
+  const snapshot = book.savePublicSnapshot()
+  assert.deepEqual(snapshot.sheets['empty-row'].cellData[3], {})
+  for (const [id, input] of [['empty-row-canonical', book.save()], ['empty-row-public', snapshot]]) {
+    const reopened = api.createWorkbook({ ...input, id }, { makeCurrent: false }).getActiveSheet()
+    assert.equal(reopened.getDataRange().getA1Notation(), 'A4')
+  }
+  studio.editor.history.clear(book.getId())
+  api.executeCommandSync('sheet.command.insert-row', { unitId: book.getId(), subUnitId: first.getSheetId(), index: 1, count: 1 })
+  assert.equal(first.getDataRange().getA1Notation(), 'A5')
+  book.undo(); assert.equal(first.getDataRange().getA1Notation(), 'A4')
+  book.redo(); assert.equal(first.getDataRange().getA1Notation(), 'A5')
+  first.getRange('C5').setValue('authored')
+  assert.equal(first.getDataRange().getA1Notation(), 'C5')
+  assert.equal(book.savePublicSnapshot().sheets['empty-row'].cellData[4][2].v, 'authored')
+})
+
+test('activateAsCurrentCell retains only the containing active rectangle and switches sheets and workbooks without content history', t => {
+  const { studio, api, book, first, second } = runtime(t)
+  first.setActiveRangeList([first.getRange('B2:D4'), first.getRange('G8')], { activeRangeIndex: 0, primary: { row: 1, column: 1 } })
+  const before = history(studio), snapshot = book.save(), target = first.getRange('C3')
+  assert.equal(target.activateAsCurrentCell(), target)
+  assert.equal(book.getActiveRange().getA1Notation(), 'B2:D4')
+  assert.equal(book.getActiveCell().getA1Notation(), 'C3')
+  assert.equal(book.getActiveRangeList().length, 1)
+  first.getRange('G8').activateAsCurrentCell()
+  assert.equal(book.getActiveRange().getA1Notation(), 'G8')
+  second.getRange('D5').activateAsCurrentCell()
+  assert.equal(book.getActiveSheet().getSheetId(), second.getSheetId())
+  const neighbor = api.createWorkbook({ id: 'query-active-neighbor' })
+  neighbor.getActiveSheet().getRange('E8').activate()
+  first.getRange('C3').activateAsCurrentCell()
+  assert.equal(api.getActiveWorkbook().getId(), book.getId())
+  assert.equal(book.getActiveSheet().getSheetId(), first.getSheetId())
+  assert.equal(book.getActiveRange().getA1Notation(), 'C3')
+  assert.deepEqual(history(studio, book.getId()), before)
+  const current = book.save(); current.activeSheetId = snapshot.activeSheetId
+  assert.deepEqual(current, snapshot)
+})
+
+test('activateAsCurrentCell validates exact merged cells and uses the existing visible primary without writing cell contents', t => {
+  const { studio, book, first } = runtime(t)
+  studio.commitWorkbook(book.getId(), 'merge fixture', model => {
+    model.sheets[0].mergedRanges = [{ startRow: 1, endRow: 3, startCol: 1, endCol: 3 }]
+    model.sheets[0].hiddenRows = [1]; model.sheets[0].hiddenColumns = [1]
+  })
+  studio.editor.history.clear(book.getId())
+  const before = history(studio), snapshot = book.save()
+  first.getRange('B2:D4').activateAsCurrentCell()
+  assert.equal(first.getActiveRange().getA1Notation(), 'B2:D4')
+  assert.deepEqual(studio.getSelectionState().primary, { row: 2, column: 2 })
+  const selected = studio.getSelectionState()
+  for (const address of ['B2', 'C3', 'B2:C3', 'B2:E4', 'F6:G7']) assert.throws(() => first.getRange(address).activateAsCurrentCell(), /单元格/)
+  assert.deepEqual(studio.getSelectionState(), selected)
+  assert.deepEqual(history(studio), before); assert.deepEqual(book.save(), snapshot)
+})
+
+test('public data queries reject protected probes and stored extents while permitting an unrelated visible island', t => {
+  const { studio, book, first } = runtime(t)
+  first.getRange('B1:B2').setValues([['secret'], ['visible']])
+  const locked = book.save()
+  locked.sheets[0].rangeProtectionRules = [{ id: 'query-private', permissionId: 'query-private-p', ownerUserId: 'other-owner',
+    ranges: [{ startRow: 0, endRow: 0, startCol: 1, endCol: 1 }], editState: 'onlyMe', viewState: 'noOneElseCanView', allowedUserIds: [] }]
+  studio.editor.workbook.replace(locked)
+  const before = history(studio), selection = studio.getSelectionState(), identity = studio.getWorkbookModel(book.getId())
+  for (const query of [() => first.getRange('B1').isBlank(), () => first.getRange('B2').getDataRegion(),
+    () => first.getDataRange(), () => first.getLastRow(), () => first.getLastColumn(), () => first.getRange('B1').activateAsCurrentCell()]) {
+    assert.throws(query, /查看权限/)
+  }
+  assert.equal(first.getRange('A10').isBlank(), true)
+  assert.equal(first.getRange('A10').getDataRegion().getA1Notation(), 'A10')
+  assert.equal(studio.getWorkbookModel(book.getId()), identity)
+  assert.deepEqual(studio.getSelectionState(), selection); assert.deepEqual(history(studio), before)
+})
+
+test('current-cell activation uses the registered selection operation and honors cancellation without publishing content events', t => {
+  const { studio, api, book, first } = runtime(t)
+  first.getRange('B2:D4').activate()
+  const commands = [], before = studio.getSelectionState(), depth = history(studio)
+  const subscription = api.addEvent(api.Event.BeforeCommandExecute, event => { commands.push(event.id); if (event.id === 'sheet.operation.set-selections') event.cancel = true })
+  first.getRange('C3').activateAsCurrentCell()
+  subscription.dispose()
+  assert.deepEqual(commands, ['sheet.operation.set-selections'])
+  assert.deepEqual(studio.getSelectionState(), before); assert.deepEqual(history(studio), depth)
+  first.getRange('C3').activateAsCurrentCell()
+  assert.equal(book.getActiveCell().getA1Notation(), 'C3')
+  assert.equal(book.getActiveRange().getA1Notation(), 'B2:D4')
+  assert.deepEqual(history(studio), depth)
+})
+
+test('worksheet merge queries expose owned full ranges, preserve ordering and reopen without content or selection mutations', t => {
+  const { studio, api, book, first } = runtime(t)
+  studio.commitWorkbook(book.getId(), 'merge query fixture', model => {
+    model.sheets[0].mergedRanges = [{ startRow: 6, endRow: 7, startCol: 5, endCol: 6 }, { startRow: 1, endRow: 3, startCol: 1, endCol: 3 }]
+  })
+  const before = history(studio), snapshot = book.save(), selection = studio.getSelectionState()
+  for (const method of ['getMergeData', 'getMergedRanges']) {
+    const ranges = first[method]()
+    assert.deepEqual(ranges.map(value => value.getA1Notation()), ['F7:G8', 'B2:D4'])
+    assert.equal(ranges[0].getUnitId(), book.getId()); assert.equal(ranges[0].getSheetId(), first.getSheetId())
+    ranges[0].getRange().startRow = 0; ranges.splice(0, 1)
+    assert.deepEqual(first[method]().map(value => value.getA1Notation()), ['F7:G8', 'B2:D4'])
+  }
+  for (const [row, column] of [[1, 1], [2, 2], [3, 3]]) assert.equal(first.getCellMergeData(row, column).getA1Notation(), 'B2:D4')
+  assert.equal(first.getCellMergeData(0, 0), undefined)
+  assert.throws(() => first.getCellMergeData(-1, 0), RangeError)
+  const reopened = api.createWorkbook({ ...snapshot, id: 'query-merges-reopen' }, { makeCurrent: false }).getActiveSheet()
+  assert.deepEqual(reopened.getMergedRanges().map(value => value.getA1Notation()), ['F7:G8', 'B2:D4'])
+  assert.deepEqual(book.save(), snapshot); assert.deepEqual(studio.getSelectionState(), selection)
+  assert.deepEqual(history(studio, book.getId()), before)
+})
+
+test('worksheet merge point lookups reject protected merge tails and full lists without revealing partial topology', t => {
+  const { studio, book, first } = runtime(t), source = book.save()
+  source.sheets[0].mergedRanges = [{ startRow: 1, endRow: 3, startCol: 1, endCol: 3 }]
+  source.sheets[0].rangeProtectionRules = [{ id: 'private-merge-tail', permissionId: 'private-merge-tail-p', ownerUserId: 'other-owner',
+    ranges: [{ startRow: 3, endRow: 3, startCol: 3, endCol: 3 }], editState: 'onlyMe', viewState: 'noOneElseCanView', allowedUserIds: [] }]
+  studio.editor.workbook.replace(source)
+  const before = history(studio), selection = studio.getSelectionState()
+  assert.equal(first.getCellMergeData(0, 0), undefined)
+  for (const query of [() => first.getCellMergeData(1, 1), () => first.getMergeData(), () => first.getMergedRanges()]) assert.throws(query, /查看权限/)
+  assert.deepEqual(studio.getSelectionState(), selection); assert.deepEqual(history(studio), before)
+})

@@ -11,6 +11,8 @@ export interface RibbonItem {
   id: string
   type: 'button' | 'select' | 'menu' | 'split'
   title: string
+  /** Menu-only group separator; never an executable toolbar control. */
+  separator?: boolean
   titleKey?: string
   tooltip?: string
   icon?: Component

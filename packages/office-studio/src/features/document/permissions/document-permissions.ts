@@ -13,10 +13,19 @@ import { sameSectionStory, sectionStoryLinkedToPrevious } from '../model/documen
 import { documentImageAtom } from '../images/document-image-atom'
 import { documentShapeAtom } from '../shapes/document-shape-anchors'
 import { documentWatermarkChangedTargets } from '../watermark/document-watermark-permissions'
+import { getDocumentEntityPermissionObjectId, getDocumentParagraphPermissionObjectId, getDocumentSectionPermissionObjectId, parseDocumentPermissionObjectId } from './document-permission-object-id'
+import { documentPublicSectionId } from '../model/document-public-section-id'
 
 export interface DocumentPermissionTarget {
   scope: Exclude<DocumentPermissionScope, 'document'>
   id: string
+}
+
+/** Segment aliases use the existing canonical block-host address. */
+function addHostEntityTarget(result: Map<string, DocumentPermissionTarget>, host: DocumentAuxiliaryBlockHost | undefined, type: string, id: string): void {
+  if (!host) return
+  const encoded = getDocumentEntityPermissionObjectId(documentBlockHostId(host), type, id)
+  result.set(`entity:${encoded}`, { scope: 'entity', id: encoded })
 }
 
 export interface DocumentPermissionContext {
@@ -52,11 +61,15 @@ export class DocumentPermissionError extends Error {
 
 /** Validates permission rules before storing them in a local document snapshot. */
 export function validateDocumentPermissionRules(rules: readonly DocumentPermissionRule[]): void {
+  if (!Array.isArray(rules)) throw new TypeError('Document permission rules must be an array')
   const ids = new Set<string>()
   for (const rule of rules) {
-    if (!rule.id.trim() || ids.has(rule.id)) throw new Error('Permission rule IDs must be non-empty and unique')
+    if (!rule || typeof rule !== 'object' || typeof rule.id !== 'string' || !rule.id.trim() || ids.has(rule.id)) throw new Error('Permission rule IDs must be non-empty and unique')
     ids.add(rule.id)
-    if (!rule.userIds.every(userId => typeof userId === 'string' && userId.trim().length > 0)) {
+    if (!['document', 'section', 'paragraph', 'entity'].includes(rule.scope) || !['view', 'edit', 'copy', 'comment', 'print', 'export'].includes(rule.action)
+      || !['allow', 'deny'].includes(rule.effect)) throw new TypeError(`Permission rule ${rule.id} has an invalid scope, action or effect`)
+    if (!Array.isArray(rule.userIds) || !rule.userIds.every(userId => typeof userId === 'string' && userId.trim().length > 0)
+      || rule.exceptUserIds !== undefined && (!Array.isArray(rule.exceptUserIds) || !rule.exceptUserIds.every(userId => typeof userId === 'string' && userId.trim().length > 0))) {
       throw new Error(`Permission rule ${rule.id} contains an empty user ID`)
     }
     if (rule.scope === 'document') {
@@ -92,7 +105,7 @@ export function resolveDocumentPermission(
 
   for (const target of targets) {
     const scopedRules = rules.filter(rule =>
-      rule.scope === target.scope && rule.targetId === target.id && rule.action === action && appliesToUser(rule, context.userId),
+      rule.scope === target.scope && permissionRuleMatchesTarget(rule.targetId, target.id) && rule.action === action && appliesToUser(rule, context.userId),
     )
     const denial = scopedRules.find(rule => rule.effect === 'deny')
     if (denial) return { allowed: false, action, deniedBy: denial }
@@ -121,7 +134,7 @@ export function permissionTargetsForSelection(model: DocumentModel, selection: D
     for (const owner of owners) for (const id of documentTableDescendantIds(documentTableCellBlocks(owner.cell))) {
       addBlockPermissionTargets(model, id, result)
       const child = findDocumentBlock(model, id)
-      if (child) addInlineImagePermissionTargets(child, 0, Number.POSITIVE_INFINITY, result)
+      if (child) addInlineImagePermissionTargets(model, child, 0, Number.POSITIVE_INFINITY, result)
     }
     return [...result.values()]
   }
@@ -135,7 +148,7 @@ export function permissionTargetsForSelection(model: DocumentModel, selection: D
   for (const target of targets.slice(firstIndex, endIndex + 1)) {
     addBlockPermissionTargets(model, target.cellBlockId ?? target.blockId, result)
     const block = findDocumentBlock(model, target.cellBlockId ?? target.blockId)
-    if (block) addInlineImagePermissionTargets(block, samePoint(target, start) ? start.offset : 0,
+    if (block) addInlineImagePermissionTargets(model, block, samePoint(target, start) ? start.offset : 0,
       samePoint(target, end) ? end.offset : Number.POSITIVE_INFINITY, result)
   }
   return [...result.values()]
@@ -153,18 +166,19 @@ export function permissionTargetsForRange(model: DocumentModel, startOffset: num
     if (intersects) {
       addBlockPermissionTargets(model, segment.cellBlockId ?? segment.blockId, result)
       const block = findDocumentBlock(model, segment.cellBlockId ?? segment.blockId)
-      if (block) addInlineImagePermissionTargets(block, Math.max(0, start - segment.startOffset), end - segment.startOffset, result)
+      if (block) addInlineImagePermissionTargets(model, block, Math.max(0, start - segment.startOffset), end - segment.startOffset, result)
     }
   }
   return [...result.values()]
 }
 
-function addInlineImagePermissionTargets(block: DocumentBlock, start: number, end: number, result: Map<string, DocumentPermissionTarget>): void {
+function addInlineImagePermissionTargets(model: DocumentModel, block: DocumentBlock, start: number, end: number, result: Map<string, DocumentPermissionTarget>): void {
+  const host = documentEditingBlockHost(model) ?? documentBlockHostForId(model, block.id)
   let offset = 0
   for (const run of block.runs) {
     const next = offset + run.text.length, atom = documentImageAtom(run),shape=documentShapeAtom(run)
-    if (atom && start < next && end > offset) result.set(`entity:${atom.imageId}`, { scope: 'entity', id: atom.imageId })
-    if (shape && start < next && end > offset) result.set(`entity:${shape.shapeId}`, { scope: 'entity', id: shape.shapeId })
+    if (atom && start < next && end > offset) { result.set(`entity:${atom.imageId}`, { scope: 'entity', id: atom.imageId }); addHostEntityTarget(result, host, 'drawing', atom.imageId) }
+    if (shape && start < next && end > offset) { result.set(`entity:${shape.shapeId}`, { scope: 'entity', id: shape.shapeId }); addHostEntityTarget(result, host, 'drawing', shape.shapeId) }
     offset = next
   }
 }
@@ -177,6 +191,10 @@ function addBlockPermissionTargets(model: DocumentModel, blockId: string, result
   if (!block) return
   const sectionId = host ? permissionSectionIdForHost(model, host) : sectionIdForBlock(model, ancestry![0]!.id)
   result.set(`section:${sectionId}`, { scope: 'section', id: sectionId })
+  const publicSectionId = host && typeof model.metadata.documentEditingPublicSectionId === 'string'
+    ? model.metadata.documentEditingPublicSectionId : documentPublicSectionId(model, sectionId)
+  const encodedSection = getDocumentSectionPermissionObjectId('', publicSectionId)
+  result.set(`section:${encodedSection}`, { scope: 'section', id: encodedSection })
   if (host?.kind === 'noteDecoration') {
     const sourceIds = model.metadata?.documentEditingSectionIds
     const sections = Array.isArray(sourceIds) && sourceIds.every(id => typeof id === 'string') ? sourceIds as string[] : documentSectionIds(model)
@@ -192,7 +210,14 @@ function addBlockPermissionTargets(model: DocumentModel, blockId: string, result
   }
   for (const ancestor of ancestry!) {
     result.set(`paragraph:${ancestor.id}`, { scope: 'paragraph', id: ancestor.id })
-    if (isPermissionEntity(ancestor)) result.set(`entity:${ancestor.id}`, { scope: 'entity', id: ancestor.id })
+    if (host) {
+      const id = getDocumentParagraphPermissionObjectId(documentBlockHostId(host), ancestor.id)
+      result.set(`paragraph:${id}`, { scope: 'paragraph', id })
+    }
+    if (isPermissionEntity(ancestor)) {
+      result.set(`entity:${ancestor.id}`, { scope: 'entity', id: ancestor.id })
+      addHostEntityTarget(result, host, ancestor.type === 'image' ? 'drawing' : ancestor.type, ancestor.id)
+    }
   }
 }
 
@@ -226,6 +251,7 @@ export function permissionTargetsForImage(model: DocumentModel, imageId: string)
     if (block.type === 'image' && block.id === imageId || block.runs.some(run => documentImageAtom(run)?.imageId === imageId)) {
       addBlockPermissionTargets(model, block.id, result)
       result.set(`entity:${imageId}`, { scope: 'entity', id: imageId })
+      addHostEntityTarget(result, documentEditingBlockHost(model) ?? documentBlockHostForId(model, block.id), 'drawing', imageId)
     }
   }
   return [...result.values()]
@@ -359,5 +385,15 @@ function matchingRule(
 }
 
 function appliesToUser(rule: DocumentPermissionRule, userId: string): boolean {
-  return rule.userIds.length === 0 || rule.userIds.includes(userId)
+  return !rule.exceptUserIds?.includes(userId) && (rule.userIds.length === 0 || rule.userIds.includes(userId))
+}
+
+function permissionRuleMatchesTarget(ruleId: string | undefined, targetId: string): boolean {
+  if (ruleId === targetId) return true
+  if (!ruleId) return false
+  const rule = parseDocumentPermissionObjectId(ruleId), target = parseDocumentPermissionObjectId(targetId)
+  if (!rule) return false
+  if (!target) return rule.kind !== 'section' && !rule.segmentId && rule.id === targetId
+  return rule.kind === target.kind && rule.segmentId === target.segmentId && rule.id === target.id
+    && (rule.kind !== 'entity' || target.kind === 'entity' && rule.entityType === target.entityType)
 }
