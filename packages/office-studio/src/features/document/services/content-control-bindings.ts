@@ -81,9 +81,25 @@ export interface DocumentContentControlBindingResult {
 /** Fixed Univer 1.6.0 key: only the custom-XML store ID is case insensitive. */
 export function documentContentControlBindingKey(control: DocumentContentControl): string | undefined {
   const binding = control.dataBinding
-  if (!binding?.storeItemID || !binding.xpath) return undefined
+  if (!binding?.storeItemID || !binding.xpath) return formBindingKey(control) ?? radioBindingKey(control)
   return JSON.stringify([binding.storeItemID.toLowerCase(), binding.xpath, binding.prefixMappings ?? ''])
 }
+
+/** ONLYOFFICE groups form keys by their specific type. Prefixing keeps those
+ * groups separate from existing custom-XML identities, including in one SDT. */
+function formBindingKey(control: DocumentContentControl): string | undefined {
+  return control.form?.key && scalarTypes.has(control.type) && !radioBindingKey(control)
+    ? 'form:' + JSON.stringify([control.type, control.form.key]) : undefined
+}
+function radioBindingKey(control: DocumentContentControl): string | undefined {
+  return control.type === 'checkbox' && control.checkbox?.groupKey ? 'radio:' + JSON.stringify(control.checkbox.groupKey) : undefined
+}
+function bindingKeys(control: DocumentContentControl): string[] {
+  return [...new Set([documentContentControlBindingKey(control), formBindingKey(control), radioBindingKey(control)].filter((key): key is string => key !== undefined))]
+}
+const isFormBinding = (key: string) => key.startsWith('form:')
+const isRadioBinding = (key: string) => key.startsWith('radio:')
+const isPeerBinding = (key: string) => isFormBinding(key) || isRadioBinding(key)
 
 /** Values are independent of localized labels, date masks, and checkbox glyphs. */
 export function documentContentControlBindingValue(model: DocumentModel, control: DocumentContentControl): string | undefined {
@@ -280,6 +296,7 @@ interface BindingGroup { value: string; sourceIds: Set<string> }
 export function documentContentControlBindingSources(before: DocumentModel, after: DocumentModel,
   options: DocumentContentControlBindingOptions = {}): readonly DocumentContentControlBindingSource[] {
   const next = new Map((after.contentControls ?? []).map(control => [control.id, control]))
+  const original = new Map((before.contentControls ?? []).map(control => [control.id, control]))
   const result: DocumentContentControlBindingSource[] = []
   let preparedEdits: OriginTextEdit[] | undefined, originPrepared = false
   const originEdits = () => {
@@ -295,16 +312,24 @@ export function documentContentControlBindingSources(before: DocumentModel, afte
     throw new RangeError('绑定源编辑不能重复声明同一个内容区。')
   }
   for (const control of before.contentControls ?? []) {
-    const key = documentContentControlBindingKey(control)
-    if (!key || !scalarTypes.has(control.type) || control.metadata?.officeStoryLockSource) continue
+    const keys = bindingKeys(control)
+    if (!keys.length || !scalarTypes.has(control.type) || control.metadata?.officeStoryLockSource) continue
     const current = next.get(control.id)
-    if (current && (documentContentControlBindingKey(current) !== key || current.type !== control.type)) continue
+    if (current && current.type !== control.type) continue
     const oldValue = documentContentControlBindingValue(before, control)
     const origin = hostOrigins?.find(origin => sameDocumentBlockHost(origin.host, hostForControl(before, control)))
     const value = current ? documentContentControlBindingValue(after, current)
       : control.temporary ? removedSourceValue(before, after, control, origin?.options ?? options, origin ? () => origin.edits : originEdits) : undefined
     if (value === undefined || current && oldValue === value && control.showingPlaceholder === current.showingPlaceholder) continue
-    result.push({ control: cloneModel(current ?? control), key, value })
+    for (const key of keys) if (!current || bindingKeys(current).includes(key)) {
+      if (!isRadioBinding(key) || value === 'true') result.push({ control: cloneModel(current ?? control), key, value: isRadioBinding(key) ? control.id : value })
+    }
+  }
+  for (const control of after.contentControls ?? []) {
+    const key = radioBindingKey(control), previous = original.get(control.id)
+    if (key && (!previous || radioBindingKey(previous) !== key) && (control.checked ?? control.checkbox?.checked)) {
+      result.push({ control: cloneModel(control), key, value: control.id })
+    }
   }
   return result
 }
@@ -402,14 +427,17 @@ export function synchronizeDocumentContentControlBindings(before: DocumentModel,
   const addSources = (changes: readonly DocumentContentControlBindingSource[], initial = false) => {
     for (const source of changes) {
       const group = groups.get(source.key)
-      if (!session && group && group.value !== source.value && (initial || !equivalentScalar(source.control, source.value, group.value))) {
+      if ((!session || isPeerBinding(source.key)) && group && group.value !== source.value && (initial || isRadioBinding(source.key) || !equivalentScalar(source.control, source.value, group.value))) {
         throw new RangeError('同一编辑事务产生了冲突的绑定标量：' + source.control.id)
       }
-      if (group) { group.sourceIds.add(source.control.id); if (session) group.value = source.value }
+      if (group) { group.sourceIds.add(source.control.id); if (session && !isPeerBinding(source.key)) group.value = source.value }
       else groups.set(source.key, { value: source.value, sourceIds: new Set([source.control.id]) })
       enqueue(source.key)
     }
   }
+  const applySources = (changes: readonly DocumentContentControlBindingSource[]) => session
+    ? [...session.applySources(changes.filter(source => !isPeerBinding(source.key))), ...changes.filter(source => isPeerBinding(source.key))]
+    : changes
   const addXmlBindings = (values: readonly DocumentCustomXmlControlBinding[]) => {
     xmlBindings = new Map(values.map(binding => [binding.controlId, binding]))
     for (const binding of values) {
@@ -422,22 +450,24 @@ export function synchronizeDocumentContentControlBindings(before: DocumentModel,
   try {
     if (options.refreshCustomXml) { if (session) addXmlBindings(session.refresh()) }
     else {
-      addSources(session ? session.applySources(sources) : sources, true)
+      addSources(applySources(sources), true)
       if (session) addXmlBindings(session.bindings())
     }
     const updated = new Set<string>()
     for (let cursor = 0; cursor < pending.length; cursor++) {
       const key = pending[cursor]!, group = groups.get(key)!
+      const usesXml = session && !isPeerBinding(key)
       queued.delete(key)
-      const ids = session ? [...xmlBindings.values()].filter(binding => binding.key === key).map(binding => binding.controlId)
-        : (candidate.contentControls ?? []).filter(control => documentContentControlBindingKey(control) === key && scalarTypes.has(control.type)
+      const ids = usesXml ? [...xmlBindings.values()].filter(binding => binding.key === key).map(binding => binding.controlId)
+        : (candidate.contentControls ?? []).filter(control => bindingKeys(control).includes(key) && scalarTypes.has(control.type)
           && !control.metadata?.officeStoryLockSource).map(control => control.id)
       for (const id of ids) {
         const control = candidate.contentControls?.find(control => control.id === id)
-        if (!control || (session ? xmlBindings.get(id)?.key !== key : group.sourceIds.has(id)) || !peerNeedsUpdate(candidate, control, group.value)) continue
+        const peerValue = isRadioBinding(key) ? id === group.value ? 'true' : 'false' : group.value
+        if (!control || (usesXml ? xmlBindings.get(id)?.key !== key : group.sourceIds.has(id)) || !peerNeedsUpdate(candidate, control, peerValue)) continue
         if (updated.has(id)) throw new RangeError('绑定同步重复改变同一个内容控件：' + id)
         assertControlPermission(candidate, control, options.permissionContext)
-        const stepBefore = cloneModel(candidate), previous = cloneModel(control), value = group.value
+        const stepBefore = cloneModel(candidate), previous = cloneModel(control), value = peerValue
         setBindingScalar(candidate, control, value)
         const edit = scalarTextEdit(stepBefore, candidate, previous)
         if (edit) {
@@ -459,8 +489,8 @@ export function synchronizeDocumentContentControlBindings(before: DocumentModel,
           ...(sourceSelection && selection ? { sourceSelection, selection } : {}) })
         // This peer already reflects its XML node. Only other changed controls may write a cascade.
         // In particular, a source value predicate can now select another node without rewriting it.
-        if (session) cascades = cascades.filter(source => source.control.id !== id)
-        addSources(session ? session.applySources(cascades) : cascades)
+        if (usesXml) cascades = cascades.filter(source => source.control.id !== id || isPeerBinding(source.key))
+        addSources(applySources(cascades))
         if (session) addXmlBindings(session.bindings())
       }
     }
@@ -476,9 +506,9 @@ export function synchronizeDocumentContentControlBindings(before: DocumentModel,
         if (control?.dataBinding && (control.dataBinding.cachedResult !== binding.value || control.dataBinding.dirty !== false)
           && options.permissionContext) assertDocumentPermission(before.permissionRules ?? [], options.permissionContext, 'edit', documentContentControlPermissionTargets(scopedModel(candidate, hostForControl(candidate, control)), control, candidate))
       }
-    } else for (const group of groups.values()) for (const id of group.sourceIds) {
+    } else for (const [key, group] of groups) for (const id of group.sourceIds) {
       const control = candidate.contentControls?.find(control => control.id === id)
-      if (control?.dataBinding) control.dataBinding = { ...control.dataBinding, cachedResult: group.value, dirty: true }
+      if (control?.dataBinding && !isRadioBinding(key)) control.dataBinding = { ...control.dataBinding, cachedResult: group.value, dirty: true }
     }
     if (result.selection) {
       const scoped = scopedModel(candidate, options.host ?? documentEditingBlockHost(candidate))

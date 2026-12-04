@@ -1,5 +1,6 @@
 import type { LayoutGlyph, LayoutLine, LayoutStoryLine } from './document-layout-types'
 import type { DocumentPoint } from '../model/document-model'
+import { documentCombCaretX } from './document-form-comb-layout'
 
 export interface DocumentVisualCaret { x: number; offset: number; affinity: 'leading' | 'trailing' }
 /** Several painted glyphs can share one atomic source range (cached fields).
@@ -16,6 +17,8 @@ export function documentVisualCaretStops(line: Pick<LayoutStoryLine, 'glyphs' | 
   for (const { glyph, left, right } of spans.values()) {
     stops.push({ x: glyph.direction === 'rtl' ? right : left, offset: glyph.offset, affinity: 'leading' },
       { x: glyph.direction === 'rtl' ? left : right, offset: glyph.end, affinity: 'trailing' })
+    for (const caret of glyph.comb?.carets ?? []) stops.push({ x: glyph.x + documentCombCaretX(glyph, caret.x),
+      offset: glyph.offset + caret.offset, affinity: 'leading' })
     for (const caret of glyph.shaped?.carets ?? []) {
       const offset = glyph.offset + caret.offset
       if (offset > glyph.offset && offset < glyph.end) stops.push({ x: glyph.x + caret.x, offset, affinity: 'leading' })

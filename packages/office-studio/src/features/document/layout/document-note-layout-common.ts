@@ -17,6 +17,7 @@ import { paragraphGeometry } from './document-paragraph-layout'
 import { paragraphLineHeight, wrapRuns } from './document-text-layout'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutNoteDecoration, LayoutPage, LayoutRect } from './document-layout-types'
 import { documentShapeLayoutContext } from './document-shape-layout'
+import { documentFormCombLayoutContext } from './document-form-comb-layout'
 import { documentParagraphDirection } from './document-bidi-line'
 import { documentParagraphBorderPlan } from './document-paragraph-border'
 
@@ -90,7 +91,7 @@ export class DocumentNoteDecorationLayout {
     const host: DocumentAuxiliaryBlockHost = { kind: 'noteDecoration', noteKind: kind, decoration }
     const content = migrateDocumentStoryBlocks(cloneModel(source), [], host, documentDefaultStyle(this.model))
     const laidOut = createDocumentFlowResult(flow)
-    appendDocumentBlocks(content.blocks!, flow, laidOut, this.measurer, { textDisplay: documentShapeLayoutContext(this.model) })
+    appendDocumentBlocks(content.blocks!, flow, laidOut, this.measurer, { textDisplay: { ...documentShapeLayoutContext(this.model), combControls: documentFormCombLayoutContext(this.model) } })
     const fragments = documentFlowContentFragments(laidOut, flow, host, sectionId).map(fragment => ({
       x: fragment.x, y: fragment.y, width: fragment.width, height: fragment.height, page: fragment.page,
       noteKind: kind, kind: decoration, continuedBefore: fragment.continuedBefore, continuedAfter: fragment.continuedAfter,
@@ -118,7 +119,7 @@ export class DocumentNoteDecorationLayout {
       content: { x: 0, y: 0, width, height: Number.POSITIVE_INFINITY }, sectionId, orientation: setup.orientation,
       pageNumber: 1, pageNumberStart: 1, sectionPageIndex: 0, isParityBlank: false, maximumContentHeight: Number.POSITIVE_INFINITY }) })
     const result = createDocumentFlowResult(flow)
-    appendDocumentBlocks(scoped.blocks, flow, result, this.measurer, { textDisplay: documentShapeLayoutContext(this.model) })
+    appendDocumentBlocks(scoped.blocks, flow, result, this.measurer, { textDisplay: { ...documentShapeLayoutContext(this.model), combControls: documentFormCombLayoutContext(this.model) } })
     const measured: LayoutNoteDecoration = { x: 0, y: 0, width, height: Math.max(0, flow.cursor), page: 0, noteKind: kind, kind: decoration,
       lines: result.lines, cells: result.cells, images: result.images, dividers: result.dividers, tableFragments: result.tableFragments ?? [] }
     measured.containers = result.containers; measured.sourceBreaks = result.sourceBreaks; measured.structureFragments = result.structureFragments

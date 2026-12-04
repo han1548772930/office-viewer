@@ -1,0 +1,52 @@
+ONLYOFFICE Word text-form format and native property adaptation
+Original developer: Ascensio System SIA.
+
+Behavior and adapted mask/format algorithm:
+Repository: onlyoffice-web-comp
+Commit: 99dbe255893b82fba46b82b337c571eb7d41f668
+SDK: ONLYOFFICE 9.4.0 build 129
+File: public/packages/onlyoffice/9.4.0-develop/sdkjs/word/sdk-all.js
+Sections: lines 12224-12243, CSdtTextFormPr and AscWord.KYa/FGf;
+lines 12057-12067, form-manager completion, same-key/type grouping and radio exclusion;
+lines 12204-12208, CSdtCheckBoxPr group key and choice-name properties.
+lines 9321-9325, comb cell width, padding and unused cells (rNb/my).
+The original bundled SDK copyright header is retained in SOURCE_HEADERS.
+The bundle does not contain a separate sdkjs license file; the license supplied
+with the fixed ONLYOFFICE web-apps reference is retained as LICENSE, including
+its additional terms. This notice does not relicense the SDK bundle.
+
+Property UI reference:
+Repository: ONLYOFFICE/web-apps
+Commit: f79972a400c3a696490094961772d1f86fac1b82
+File: apps/documenteditor/main/app/view/FormSettings.js
+Sections: required/key/help text, maximum characters and text format settings.
+No upstream GUI artwork, fonts or runtime are bundled by this adaptation.
+
+Native format vocabulary:
+Repository: cryptpad/onlyoffice-x2t-wasm
+Commit: 17bd0351dd86be42e98382086938e18969a4e7ab
+File: core/OOXML/DocxFormat/Logic/Sdt.cpp
+Sections: CTextFormFormat, CFormPr, CTextFormPr, CSdtCheckBox w14:groupKey.
+File: core/OOXML/Common/SimpleTypes_Word.cpp, CTextFormFormatType.
+Original source: https://github.com/cryptpad/onlyoffice-x2t-wasm/blob/17bd0351dd86be42e98382086938e18969a4e7ab/core/OOXML/DocxFormat/Logic/Sdt.cpp
+The original file header, attribution and corresponding license are retained
+in SOURCE_HEADERS, ATTRIBUTION and X2T_LICENSE.
+
+Adapted files:
+packages/office-studio/src/features/document/services/document-text-form-format.ts
+packages/office-studio/src/features/document/services/document-form-validation.ts
+packages/office-studio/src/features/document/services/content-control-bindings.ts
+packages/office-studio/src/components/document/DocumentContentControlFormFields.vue
+packages/office-studio/src/features/document/layout/document-form-comb-layout.ts
+packages/office-studio/src/features/document/rendering/document-text-scene.ts (comb cell painting)
+crates/office-parser/src/document_content_controls.rs
+crates/office-writer/src/docx_content_control_forms.rs
+crates/office-writer/src/docx.rs (native checkbox group key)
+Modified: 2026-12-04.
+Changes: typed immutable form properties, Unicode scalar iteration, existing
+atomic document command/history/permission integration, antdv-next controls,
+native namespace-aware parsing and preservation of unmodeled XML extensions.
+Mask completion retains every authored scalar and reports overflow instead of
+using the upstream full-mask shortcut that discards extra characters.
+Asc SDK globals, binary serializers and C++ platform dependencies are removed.
+No second document engine or external service is introduced.

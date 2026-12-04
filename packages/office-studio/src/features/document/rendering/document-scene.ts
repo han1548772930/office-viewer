@@ -14,7 +14,8 @@ import { documentUsesTraditionalPagination } from '../model/document-paragraph-p
 import { documentBlockHostId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { resolveDocumentBlockHost } from '../services/document-block-host'
 import { appendDocumentContainerDecoration } from './document-container-scene'
-import type { LayoutImage } from '../layout/document-layout-types'
+import type { LayoutGlyph, LayoutImage, LayoutRect } from '../layout/document-layout-types'
+import { documentGlyphSourceRangeRect } from '../layout/document-form-comb-layout'
 import { documentImageFrameCorners, documentImageRotationHandle, type DocumentImageFrame } from '../layout/document-image-layout'
 import type { DocumentPageWatermarkSources } from '../watermark/document-watermark-page-cache'
 import { appendDocumentPageWatermarks } from './document-author-watermark-scene'
@@ -169,7 +170,8 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
             const color = documentTextColor(glyph.run.color)
             const baseline = line.baseline + (glyph.run.verticalAlign === 'superscript' ? -glyph.run.fontSize * 0.4 : glyph.run.verticalAlign === 'subscript' ? glyph.run.fontSize * 0.2 : 0)
             if (glyph.run.highlight) commands.push({ kind: 'rect', ...rect(glyph), fill: glyph.run.highlight, clip: rect(page) })
-            if (storySelection && glyph.end > selectedStart && glyph.offset < selectedEnd) commands.push({ kind: 'rect', ...rect(glyph), fill: selectionFill, clip: rect(page) })
+            const selectionRect = storySelection && documentGlyphSourceRangeRect(glyph, selectedStart, selectedEnd)
+            if (selectionRect) commands.push({ kind: 'rect', ...rect(selectionRect), fill: selectionFill, clip: rect(page) })
             painter.append(glyph, baseline, color)
             if (glyph.run.underline) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color, width: Math.max(0.7, scale), clip: rect(page) })
             if (glyph.run.strike) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color, width: Math.max(0.7, scale), clip: rect(page) })
@@ -312,8 +314,9 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       const baselineOffset = glyph.run.verticalAlign === 'superscript' ? -glyph.run.fontSize * 0.4 : glyph.run.verticalAlign === 'subscript' ? glyph.run.fontSize * 0.2 : 0
       const baseline = line.baseline + baselineOffset
       if (glyph.run.highlight) commands.push({ kind: 'rect', ...rect(glyph), fill: glyph.run.highlight, clip })
-      if (overlapsSearchMatch(lineMatches, glyph.offset, glyph.end)) commands.push({ kind: 'rect', ...rect(glyph), fill: interaction?.search ?? '#ffe58f', clip })
-      if (hasSelection && glyph.end > start && glyph.offset < end) commands.push({ kind: 'rect', ...rect(glyph), fill: selectionFill, clip })
+      for (const match of searchMatchRectangles(lineMatches, glyph)) commands.push({ kind: 'rect', ...rect(match), fill: interaction?.search ?? '#ffe58f', clip })
+      const selectionRect = hasSelection && documentGlyphSourceRangeRect(glyph, start, end)
+      if (selectionRect) commands.push({ kind: 'rect', ...rect(selectionRect), fill: selectionFill, clip })
       if (glyph.latex) {
         painter.flush()
         const formulaColor = glyph.latexError ? errorColor : textColor
@@ -342,7 +345,10 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       if (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom) continue
       if (glyph.run.underline || hyperlinkStyle) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color: hyperlinkColor, width: Math.max(0.7, scale), clip })
       if (glyph.run.strike) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color: textColor, width: Math.max(0.7, scale), clip })
-      if (editor?.composing && sameTarget(line.target, editor.selection.focus) && glyph.end <= editor.selection.focus.offset) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(line.baseline + 3), x2: x(glyph.x + glyph.width), y2: y(line.baseline + 3), color: interaction?.composing ?? '#3478df', width: 1, pixelSnap: true, clip })
+      const composingRect = editor?.composing && sameTarget(line.target, editor.selection.focus)
+        && (glyph.comb || glyph.end <= editor.selection.focus.offset)
+        && documentGlyphSourceRangeRect(glyph, glyph.offset, editor.selection.focus.offset)
+      if (composingRect) decorationCommands.push({ kind: 'line', x1: x(composingRect.x), y1: y(line.baseline + 3), x2: x(composingRect.x + composingRect.width), y2: y(line.baseline + 3), color: interaction?.composing ?? '#3478df', width: 1, pixelSnap: true, clip })
     }
     painter.flush(); commands.push(...textCommands, ...decorationCommands)
     if (hasSelection && !line.glyphs.length && start <= line.start && end >= line.end) commands.push({ kind: 'rect', x: x(line.x), y: y(line.y), width: 5 * scale, height: line.height * scale, fill: selectionFill, clip })
@@ -426,15 +432,21 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   return { width: viewport.width, height: viewport.height, background: interaction?.background ?? '#eef1f5', commands }
 }
 
-function overlapsSearchMatch(matches: readonly { start: number; end: number }[], start: number, end: number): boolean {
+function searchMatchRectangles(matches: readonly { start: number; end: number }[], glyph: LayoutGlyph): LayoutRect[] {
   let low = 0
   let high = matches.length
   while (low < high) {
     const middle = Math.floor((low + high) / 2)
-    if (matches[middle]!.end <= start) low = middle + 1
+    if (matches[middle]!.end <= glyph.offset) low = middle + 1
     else high = middle
   }
-  return low < matches.length && matches[low]!.start < end
+  const result: LayoutRect[] = []
+  for (let index = low; index < matches.length && matches[index]!.start < glyph.end; index++) {
+    const match = matches[index]!, rectangle = documentGlyphSourceRangeRect(glyph, match.start, match.end)
+    if (rectangle) result.push(rectangle)
+    if (!glyph.comb && rectangle) break
+  }
+  return result
 }
 
 function codeTokenColor(kind: CodeTokenKind): string {

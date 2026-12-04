@@ -1,0 +1,24 @@
+//! Stream native worksheet protection without allocating the cell data tree.
+use std::io::{BufReader, Cursor, Read};
+
+use office_io_common::conditional_format_xml::{self as xml, XmlSelectionLimits};
+use office_io_common::sheet_native_protection::SheetProtection;
+use zip::ZipArchive;
+
+use crate::model::SheetPayload;
+use crate::xlsx_parts;
+
+pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    for part in xlsx_parts::worksheet_parts(&mut archive)? {
+        let Some(sheet) = sheets.iter_mut().find(|sheet| sheet.name == part.name) else { continue; };
+        let entry = archive.by_name(&part.path).map_err(|error| error.to_string())?;
+        if entry.size() > 512 * 1024 * 1024 { return Err("SHEET_PROTECTION_LIMIT: worksheet part exceeds budget".into()); }
+        let selected = xml::extract(BufReader::new(entry.take(512 * 1024 * 1024 + 1)),
+            XmlSelectionLimits { fragment_bytes: 64 * 1024, fragment_elements: 64, total_bytes: 64 * 1024, total_elements: 64, ..Default::default() },
+            |path, node| Ok(path.len() == 1 && path[0].is_main("worksheet") && node.is_main("sheetProtection")))?;
+        if selected.fragments.len() > 1 { return Err("SHEET_PROTECTION_INVALID: duplicate protection element".into()); }
+        if let Some(node) = selected.fragments.first() { sheet.native_protection = Some(SheetProtection::from_xml(&node.render())?); }
+    }
+    Ok(())
+}

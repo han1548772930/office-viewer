@@ -32,7 +32,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use office_io_common::conditional_format_xml::{self, Element};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::model::{
     CellPayload, DimensionPayload, DocumentModel, ParseEnvelope, ParseFailure, ParserDiagnostics,
@@ -50,6 +50,8 @@ struct Shape {
     attributes: BTreeMap<(String, String), usize>,
     value: Option<usize>,
     repeated: bool,
+    has_text: bool,
+    has_attributes: bool,
 }
 
 #[derive(Default)]
@@ -92,6 +94,19 @@ fn attribute_key(node: &Element, name: &str) -> (String, String) {
     )
 }
 
+// Resolve every occurrence before assigning columns. An empty occurrence of a
+// container must not invent a value column absent from its populated siblings.
+fn discover(node: &Element, shape: &mut Shape) {
+    shape.has_text |= !node.text.trim().is_empty();
+    shape.has_attributes |= node
+        .attrs
+        .keys()
+        .any(|name| attribute_key(node, name).0 != XMLNS);
+    for child in &node.children {
+        discover(child, shape.children.entry(element_key(child)).or_default());
+    }
+}
+
 fn describe(node: &Element, shape: &mut Shape, columns: &mut Columns) -> Result<(), String> {
     for name in node.attrs.keys() {
         let key = attribute_key(node, name);
@@ -102,11 +117,9 @@ fn describe(node: &Element, shape: &mut Shape, columns: &mut Columns) -> Result<
             shape.attributes.insert(key, columns.add(name)?);
         }
     }
-    if node.children.is_empty() {
-        if shape.value.is_none() {
-            shape.value = Some(columns.add(&node.qualified_name)?);
-        }
-    } else if !node.text.trim().is_empty() && shape.value.is_none() {
+    if shape.value.is_none()
+        && (shape.has_text || shape.children.is_empty() && !shape.has_attributes)
+    {
         // Preserve authored mixed text; upstream drops a parent's value when
         // children exist. Keeping it in a distinct column avoids data loss.
         shape.value = Some(columns.add(&node.qualified_name)?);
@@ -257,6 +270,7 @@ fn parse_data(
         );
     }
     let mut shape = Shape::default();
+    discover(&root, &mut shape);
     let mut columns = Columns::default();
     describe(&root, &mut shape, &mut columns)?;
     let rows = records(&root, &shape, max_cells)?;
@@ -291,25 +305,7 @@ fn parse_data(
         if output_bytes > OUTPUT_BYTES {
             return Err("XML_DATA_MEMORY_LIMIT: expanded text exceeds 64 MiB".into());
         }
-        let (value, kind) = if row > 0
-            && (text.eq_ignore_ascii_case("true") || text.eq_ignore_ascii_case("false"))
-        {
-            (Value::Bool(text.eq_ignore_ascii_case("true")), "boolean")
-        } else if row > 0
-            && let Some(number) = office_io_common::delimited::number(text)
-        {
-            (json!(number), "number")
-        } else {
-            (Value::String(text.into()), "string")
-        };
-        cells.push(CellPayload {
-            row: row as u32,
-            col: col as u16,
-            value,
-            display: text.into(),
-            data_type: kind.into(),
-            ..Default::default()
-        });
+        cells.push(crate::xml_data_value::cell(row, col, text));
         Ok(())
     };
     for (col, label) in columns.labels.iter().enumerate() {

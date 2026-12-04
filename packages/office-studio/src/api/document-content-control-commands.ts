@@ -18,6 +18,7 @@ import { prepareDocumentRepeatingContentControlMutation } from '../features/docu
 import { prepareRepeatingBindingStructure } from '../features/document/services/document-custom-xml-repeating'
 import { prepareDocumentCustomXmlCandidate } from '../features/document/services/document-custom-xml-candidate'
 import { editDocumentGlossary, insertDocumentGlossaryEntry, type DocumentGlossaryEdit } from '../features/document/services/document-glossary'
+import { normalizeDocumentFormMasks, validateDocumentForms, type DocumentFormCompletionResult, type DocumentFormValidationResult } from '../features/document/services/document-form-validation'
 
 export interface DocumentContentControlExecutionContext {
   unitId: string
@@ -51,6 +52,38 @@ function assertExecutionContext(api: OfficeStudio, input: DocumentContentControl
 
 /** All UI, shortcuts and public control facades share the same guarded history transaction. */
 export function registerDocumentContentControlCommands(api: OfficeStudio): void {
+  const readableFormModel = (input: DocumentContentControlExecutionContext) => {
+    const model = assertExecutionContext(api, input), context = { documentId: input.unitId, userId: api.currentUserId }
+    assertDocumentPermission(model.permissionRules ?? [], context, 'view')
+    for (const control of model.contentControls ?? []) if (control.form || control.textForm || control.checkbox?.groupKey) {
+      const host = documentBlockHostForId(model, control.blockRange?.blockIds[0] ?? control.tableRowRange?.tableId ?? control.blockId)
+      const scoped = host ? documentModelForBlockHost(model, host, true) : model
+      assertDocumentPermission(model.permissionRules ?? [], context, 'view', documentContentControlPermissionTargets(scoped, control, model))
+    }
+    return model
+  }
+  api.registerCommand<DocumentContentControlExecutionContext, DocumentFormValidationResult>('doc.operation.validate-form', input => {
+    return validateDocumentForms(readableFormModel(input))
+  })
+  api.registerCommand<DocumentContentControlExecutionContext, DocumentFormCompletionResult>('doc.command.complete-form', input => {
+    readableFormModel(input)
+    let validation: DocumentFormValidationResult | undefined
+    const permissionContext = { documentId: input.unitId, userId: api.currentUserId }
+    const changed = api.commitDocument(input.unitId, 'Complete document forms', model => {
+      const before = cloneModel(model), normalized = normalizeDocumentFormMasks(model)
+      for (const id of normalized) {
+        const control = getDocumentContentControl(before, id)!
+        const host = documentBlockHostForId(before, control.blockId)
+        const scoped = host ? documentModelForBlockHost(before, host, true) : before
+        assertDocumentPermission(before.permissionRules ?? [], permissionContext, 'edit', documentContentControlPermissionTargets(scoped, control, before))
+      }
+      synchronizeDocumentContentControlBindings(before, model, { permissionContext })
+      assertDocumentPermission(before.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForChangedBlocks(before, model))
+      if (normalized.length) model.wordCount = textTargets(model).reduce((count, target) => count + runText(runsForTarget(model, target)).replace(/\s/g, '').length, 0)
+      validation = validateDocumentForms(model)
+    })
+    return { ...(validation ?? validateDocumentForms(readableFormModel(input))), changed }
+  })
   const register = <P extends ControlInput>(id: string, label: string, mutate: (model: DocumentModel, input: P) => void,
     scalar?: (input: P) => string | undefined) => {
     api.registerCommand<P, boolean>(id, input => {
@@ -95,6 +128,7 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
         startOffset: created.startOffset, endOffset: created.endOffset, placement: created.placement, parentId: created.id,
         ...(created.tableRowRange ? { tableRowRange: cloneModel(created.tableRowRange) } : {}),
         ...(created.blockRange ? { blockRange: cloneModel(created.blockRange) } : {}) }, undefined, host)
+      if (created.checkbox?.groupKey) synchronizeDocumentContentControlBindings(before, model, { permissionContext })
       assertDocumentPermission(before.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForChangedBlocks(before, model))
       model.wordCount = textTargets(model).reduce((count, target) => count + runText(runsForTarget(model, target)).replace(/\s/g, '').length, 0)
     })

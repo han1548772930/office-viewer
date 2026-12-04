@@ -93,7 +93,7 @@ export function registerSheetXmlImportCommands(api: OfficeStudio, parserFactory:
         }
         const target = candidate.sheets.find(sheet => sheet.id === sheetId)
         if (!target) throw new Error('XML 导入目标已关闭。')
-        applySheetXmlImport(target, plan, userId)
+        applySheetXmlImport(target, plan, userId, candidate.date1904)
         if (!blank) assertSheetRangeChangedValuesValid(query.sheet, candidate, sheetId, { userId, region: api.regionalSettings.region.value })
       }, { preserveStyleInheritance: true, expectedRevision: revision, expectedHistoryGeneration: generation, assertCurrent: () => { check(); current(plan.affected) } })
       const published = api.getWorkbookModel(input.unitId)

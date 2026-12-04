@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
-import { Alert, AutoComplete, Button, Checkbox, DatePicker, Form, FormItem, Popover, Select, Tooltip, theme } from 'antdv-next'
+import { Alert, AutoComplete, Button, Checkbox, DatePicker, Form, FormItem, Popover, Radio, Select, Tooltip, theme } from 'antdv-next'
 import type { FormInstance } from 'antdv-next'
 import dayjs from 'dayjs'
 import { CalendarDays, ChevronDown } from 'lucide-vue-next'
@@ -106,7 +106,7 @@ function valueButtonStyle({ button, geometry }: { button: LayoutRect; geometry: 
 }
 function commandFor(control: DocumentContentControl, value: string | boolean): DocumentContentControlValueCommand {
   return control.type === 'checkbox'
-    ? { id: 'doc.command.set-content-control-checked', params: { controlId: control.id, checked: Boolean(value) } }
+    ? { id: 'doc.command.set-content-control-checked', params: { controlId: control.id, checked: control.checkbox?.groupKey ? true : Boolean(value) } }
     : control.type === 'dropDownList' || control.type === 'comboBox'
       ? { id: 'doc.command.select-content-control-item', params: { controlId: control.id, value: String(value) } }
       : { id: 'doc.command.set-content-control-value', params: { controlId: control.id, value: String(value) } }
@@ -248,7 +248,7 @@ defineExpose({ cancelInteraction, openSelectedValue })
 <template>
   <div class="content-control-overlay" :style="themeStyle" :data-content-control-popup-mode="popupMode ?? 'value'">
     <Tooltip v-for="item in checkboxes" :key="item.key" :title="state(item.geometry.control).reason ?? label(item.geometry.control)">
-      <Checkbox class="content-control-checkbox" :style="rectStyle(item.fragment)" :data-content-control-id="item.geometry.control.id"
+      <component :is="item.geometry.control.checkbox?.groupKey ? Radio : Checkbox" class="content-control-checkbox" :style="rectStyle(item.fragment)" :data-content-control-id="item.geometry.control.id"
         :checked="item.geometry.control.checked ?? item.geometry.control.checkbox?.checked ?? false" :disabled="!state(item.geometry.control).available"
         :aria-label="label(item.geometry.control)" @pointerdown.stop @dblclick.stop
         @focus="selectControl(item.geometry, item.fragment)" @change="event => checkboxChanged(item.geometry, item.fragment, event)" />
@@ -298,6 +298,9 @@ defineExpose({ cancelInteraction, openSelectedValue })
 .content-control-checkbox :deep(.ant-checkbox) { position: absolute; inset: 0; width: 100%; height: 100%; }
 .content-control-checkbox :deep(.ant-checkbox-inner) { opacity: 0; }
 .content-control-checkbox :deep(.ant-checkbox::after) { display: none; }
+.content-control-checkbox :deep(.ant-radio) { position: absolute; inset: 0; width: 100%; height: 100%; }
+.content-control-checkbox :deep(.ant-radio-inner) { opacity: 0; }
+.content-control-checkbox :deep(.ant-radio::after) { display: none; }
 .content-control-checkbox:focus-within { outline: 2px solid var(--sdt-primary); outline-offset: 2px; }
 .content-control-value-button { padding: 0; border-radius: 3px; color: var(--sdt-value-color); background: var(--sdt-background); }
 .content-control-value-button:not(:disabled):hover { border-color: var(--sdt-value-color); color: var(--sdt-value-color); }

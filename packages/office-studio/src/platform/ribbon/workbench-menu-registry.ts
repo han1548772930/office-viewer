@@ -1,6 +1,10 @@
 import { shallowRef, type Component, type ComputedRef, type InjectionKey } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { Disposable } from '../../api/events'
+import { WorkbenchFontCatalog, type OfficeFontCatalogInput } from './workbench-font-catalog'
+import type { OfficeFontList } from './ribbon-fonts'
+import { FShortcut } from './workbench-shortcuts'
+import { WorkbenchUIExtensions, type OfficeUIPartOptions } from './workbench-ui-extensions'
 import { isRibbonVariant, type RibbonGridLayout, type RibbonGroup, type RibbonItem, type RibbonTab, type RibbonVariant } from './ribbon-schema'
 
 export const INVOKE_WORKBENCH_MENU = 'ui.operation.invoke-facade-menu'
@@ -18,7 +22,7 @@ export interface WorkbenchMenuOverride {
   params?: Record<string, unknown> | (() => Record<string, unknown> | undefined)
 }
 export type WorkbenchMenuConfig = Record<string, WorkbenchMenuOverride>
-interface MenuMount { path: string[]; items: WorkbenchMenuItem[] }
+interface MenuMount { path: string[]; items: WorkbenchMenuItem[]; owners: Map<string, Array<{ token: symbol; item: WorkbenchMenuItem }>> }
 interface MenuInvocation { path: string[]; itemIds: string[] }
 export const WorkbenchMenuRegistryKey: InjectionKey<ComputedRef<WorkbenchMenuRegistry | undefined>> = Symbol('WorkbenchMenuRegistry')
 
@@ -55,29 +59,46 @@ export class WorkbenchMenuRegistry {
   readonly version = shallowRef(0)
   readonly ribbonType = shallowRef<RibbonVariant>()
   readonly error = shallowRef('')
+  readonly shortcuts: FShortcut
+  readonly ui: WorkbenchUIExtensions
   private readonly mounts: MenuMount[] = []
   private readonly overrides = new Map<string, WorkbenchMenuOverride>()
   private readonly visibility = new Map<WorkbenchUiPart, boolean>()
-  private readonly components = new Map<string, Component>()
-  private readonly componentOwners = new Map<string, symbol>()
+  private readonly components = new Map<string, Array<{ owner: symbol; component: Component }>>()
+  private readonly fontCatalog = new WorkbenchFontCatalog(() => this.alive(), () => this.changed())
   private readonly registration: Disposable
   private disposed = false
   constructor(private readonly api: OfficeStudio) {
+    this.shortcuts = new FShortcut(api, error => this.reportError(error))
+    this.ui = new WorkbenchUIExtensions(() => this.alive(), () => this.changed(),
+      () => api.editor.state.activeKind === 'workbook' ? api.activeWorkbookId : api.activeDocumentId, error => this.reportError(error))
     this.registration = api.registerCommand<unknown, Promise<unknown>>(INVOKE_WORKBENCH_MENU, params => this.invoke(params))
   }
   private changed(): void { this.version.value++ }
   private alive(): void { if (this.disposed || this.api.isDisposed) throw new Error('工作台已释放。') }
-  append(path: string | string[], item: WorkbenchMenuItem): void {
+  append(path: string | string[], item: WorkbenchMenuItem): Disposable {
     this.alive()
     const parts = typeof path === 'string' ? path.split('|') : [...path]
     if (!parts.length || parts.some(part => typeof part !== 'string' || !part.trim())) throw new TypeError('菜单挂载路径无效。')
     if (parts.includes(item.id)) throw new TypeError('菜单不能挂载到自身的子路径。')
     let mount = this.mounts.find(entry => samePath(entry.path, parts))
-    if (!mount) { mount = { path: parts, items: [] }; this.mounts.push(mount) }
-    const at = mount.items.findIndex(previous => previous.id === item.id), next = cloneItem(item)
+    if (!mount) { mount = { path: parts, items: [], owners: new Map() }; this.mounts.push(mount) }
+    const at = mount.items.findIndex(previous => previous.id === item.id), next = cloneItem(item), token = Symbol(item.id)
+    const owners = mount.owners.get(item.id) ?? []; owners.push({ token, item: next }); mount.owners.set(item.id, owners)
     if (at < 0) mount.items.push(next)
     else mount.items[at] = next
     this.changed()
+    const target = mount
+    return { dispose: () => {
+      const stack = target.owners.get(item.id), owner = stack?.findIndex(entry => entry.token === token) ?? -1
+      if (!stack || owner < 0) return
+      stack.splice(owner, 1)
+      const index = target.items.findIndex(entry => entry.id === item.id)
+      if (stack.length) { if (index >= 0) target.items[index] = stack.at(-1)!.item }
+      else { target.owners.delete(item.id); if (index >= 0) target.items.splice(index, 1) }
+      if (!target.items.length) { const index = this.mounts.indexOf(target); if (index >= 0) this.mounts.splice(index, 1) }
+      this.changed()
+    } }
   }
   updateMenuConfig(config: WorkbenchMenuConfig): void {
     this.alive()
@@ -103,12 +124,23 @@ export class WorkbenchMenuRegistry {
     if (!name.trim() || !component || !['object', 'function'].includes(typeof component)) throw new TypeError('组件注册参数无效。')
     if (options.override === false && this.components.has(name)) throw new Error(`组件已注册：${name}`)
     const owner = Symbol(name)
-    this.components.set(name, component); this.componentOwners.set(name, owner); this.changed()
+    const stack = this.components.get(name) ?? []
+    stack.push({ owner, component }); this.components.set(name, stack); this.changed()
     let active = true
-    return { dispose: () => { if (!active) return; active = false; if (this.componentOwners.get(name) !== owner) return
-      this.components.delete(name); this.componentOwners.delete(name); this.changed() } }
+    return { dispose: () => { if (!active) return; active = false
+      const current = this.components.get(name), index = current?.findIndex(item => item.owner === owner) ?? -1
+      if (!current || index < 0) return
+      current.splice(index, 1); if (!current.length) this.components.delete(name); this.changed() } }
   }
-  getComponent(name: string): Component | undefined { void this.version.value; return this.components.get(name) }
+  getComponent(name: string): Component | undefined { void this.version.value; return this.components.get(name)?.at(-1)?.component }
+  hasComponent(name: string): boolean { return this.getComponent(name) !== undefined }
+  componentNames(): string[] { void this.version.value; return [...this.components.keys()] }
+  addFonts(fonts: readonly OfficeFontCatalogInput[]): Disposable { return this.fontCatalog.add(fonts) }
+  fonts(base?: OfficeFontList): OfficeFontList { void this.version.value; return this.fontCatalog.merge(base) }
+  registerUIPart(part: WorkbenchUiPart, component: string | Component, options?: OfficeUIPartOptions): Disposable {
+    if (!Object.values(BuiltInUIPart).includes(part)) throw new TypeError('界面位置无效。')
+    return this.ui.register(part, component, options)
+  }
   getMenuConfig(id: string, commandId?: string): WorkbenchMenuOverride | undefined {
     void this.version.value
     const config = this.overrides.get(id) ?? (commandId ? this.overrides.get(commandId) : undefined)
@@ -235,8 +267,12 @@ export class WorkbenchMenuRegistry {
         || registrationVersion !== this.version.value || signature !== JSON.stringify(invocationInput(params))) throw new Error('菜单的工作台、参数、内容或权限已更改。')
     } }
   }
-  dispose(): void { if (this.disposed) return; this.disposed = true; this.registration.dispose(); this.mounts.length = 0;
-    this.overrides.clear(); this.visibility.clear(); this.components.clear(); this.componentOwners.clear(); this.changed() }
+  dispose(): void { if (this.disposed) return; this.disposed = true; this.registration.dispose()
+    for (const mount of this.mounts) { mount.items.length = 0; mount.owners.clear() }
+    this.mounts.length = 0
+    this.shortcuts.dispose()
+    this.ui.dispose()
+    this.overrides.clear(); this.visibility.clear(); this.components.clear(); this.fontCatalog.clear(); this.changed() }
 }
 
 const registries = new WeakMap<OfficeStudio, WorkbenchMenuRegistry>()

@@ -74,6 +74,56 @@ fn namespaces_mixed_text_and_empty_columns_remain_distinct() {
 }
 
 #[test]
+fn empty_container_occurrences_do_not_invent_columns_or_drop_records() {
+    for source in [
+        "<r><item/><item><name>A</name></item><item/></r>",
+        "<r><item><name>A</name></item><item/><item/></r>",
+    ] {
+        let result = sheet(source);
+        assert_eq!(result["columnCount"], 1);
+        assert_eq!(result["rowCount"], 4);
+        assert_eq!(value(&result, 0, 0), "name");
+        assert_eq!(value(&result, 3, 0), Value::Null);
+    }
+    let result = sheet(r#"<r><item/><item id="A"/><item id="B"/></r>"#);
+    assert_eq!(result["columnCount"], 1);
+    assert_eq!(value(&result, 0, 0), "id");
+    assert_eq!(value(&result, 1, 0), Value::Null);
+    assert_eq!(value(&result, 2, 0), "A");
+    let empty_leaf = sheet("<r><item><name/></item><item><name/></item></r>");
+    assert_eq!(empty_leaf["columnCount"], 1);
+    assert_eq!(value(&empty_leaf, 0, 0), "name");
+}
+
+#[test]
+fn dates_currency_and_percent_are_typed_without_losing_ambiguous_text() {
+    let result = sheet(
+        "<r><date>1904-01-01T12:00:00</date><leap>1900-02-29</leap><money>$1,234.50</money><post>12.5 EUR</post><pct>25%</pct><invalid>2023-02-29</invalid><code>0012 USD</code><zone>2024-01-01T00:00:00Z</zone></r>",
+    );
+    assert_eq!(value(&result, 1, 0), json!(1462.5));
+    assert_eq!(value(&result, 1, 1), json!(60.0));
+    assert_eq!(value(&result, 1, 2), json!(1234.5));
+    assert_eq!(value(&result, 1, 3), json!(12.5));
+    assert_eq!(value(&result, 1, 4), json!(0.25));
+    assert_eq!(value(&result, 1, 5), "2023-02-29");
+    assert_eq!(value(&result, 1, 6), "0012 USD");
+    assert_eq!(value(&result, 1, 7), "2024-01-01T00:00:00Z");
+    let cells = result["cells"].as_array().expect("typed cell list");
+    let date = cells
+        .iter()
+        .find(|cell| cell["row"] == 1 && cell["col"] == 0)
+        .expect("date cell");
+    assert_eq!(date["authoredStyle"]["numberFormat"], "yyyy-mm-dd hh:mm:ss");
+    assert_eq!(date["metadata"]["xmlDataDate1900"], true);
+    for invalid in ["$1,23.50", "$NaN", "$9007199254740992", "1,234, EUR"] {
+        assert_eq!(
+            value(&sheet(&format!("<r><v>{invalid}</v></r>")), 1, 0),
+            invalid
+        );
+    }
+}
+
+#[test]
 fn utf16_and_non_bmp_text_use_the_same_import_path() {
     for little in [true, false] {
         let mut bytes = if little {
@@ -139,4 +189,39 @@ fn imported_values_roundtrip_through_the_existing_xlsx_writer() {
     assert_eq!(value(data, 1, 0), "=1+1");
     assert_eq!(value(data, 1, 1).as_f64(), Some(42.0));
     assert_eq!(value(data, 1, 2), true);
+}
+
+#[test]
+fn native_xlsx_retains_exact_xml_source_without_overriding_edited_cells() {
+    use std::io::{Cursor, Read};
+    use zip::ZipArchive;
+
+    let source =
+        "<?xml version=\"1.0\"?><r xmlns:x=\"urn:test\"><x:item><![CDATA[A<B]]></x:item></r>";
+    let snapshot = json!({"kind":"workbook","id":"xml","name":"XML","activeSheetId":"data",
+        "sheets":[{"id":"data","name":"Data","cells":{"D3":{"row":2,"col":3,"value":"edited"}},
+            "metadata":{"xmlDataImport":{"version":1,"source":source,
+                "range":{"startRow":2,"endRow":3,"startCol":3,"endCol":3}}}}]});
+    let (bytes, _) =
+        office_writer::export_xlsx_bytes(&snapshot.to_string()).expect("XML source saves");
+    let mut archive = ZipArchive::new(Cursor::new(&bytes)).expect("XLSX archive");
+    let mut saved = String::new();
+    archive
+        .by_name("customXml/officeStudioXmlSource1.xml")
+        .expect("real XML source part")
+        .read_to_string(&mut saved)
+        .expect("UTF-8 source");
+    assert_eq!(saved, source);
+    let parsed = parser::parse_office_bytes(&bytes, "reopened.xlsx").expect("source reopens");
+    let result = serde_json::to_value(parsed).expect("DTO serializes");
+    let data = &result["payload"]["data"]["sheets"][0];
+    assert_eq!(value(data, 2, 3), "edited");
+    assert_eq!(
+        data["sourceAxisDimensions"]["xmlDataImport"]["source"],
+        source
+    );
+    assert_eq!(
+        data["sourceAxisDimensions"]["xmlDataImport"]["range"]["startCol"],
+        3
+    );
 }

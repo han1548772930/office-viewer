@@ -67,6 +67,7 @@ import { replaceDocumentBlockContentControlImage, replaceDocumentBlockContentCon
 import { finalizeDocumentContentControlHostResources } from './content-control-host-resources'
 import { documentContentControlGroupEditAllowed } from '../model/content-control-group-lock'
 import { documentImageEntries, setDocumentImageEntry } from '../images/document-image-model'
+import { assertDocumentTextFormInput } from './document-text-form-format'
 
 export type ContentControlInput = Omit<DocumentContentControl, 'id'> & { id?: string }
 
@@ -370,6 +371,7 @@ export function setDocumentContentControlValue(model: DocumentModel, id: string,
     throw new RangeError(`Value is not present in dropdown content control: ${value}`)
   }
   if (control.type === 'text' && control.multiLine !== true && /[\r\n]/.test(value)) throw new RangeError('此纯文本控件未启用多行输入。')
+  assertDocumentTextFormInput(control.textForm, value.replace(/\r\n?/g, '\n'))
   if (control.type === 'date' && value !== '' && !validContentControlIsoDate(value)) throw new RangeError('Date content control value must be YYYY-MM-DD')
   const displayValue = control.type === 'date'
     ? formatContentControlDate(value, control.dateFormat, control.dateLocale, control.dateCalendar)
@@ -1513,6 +1515,7 @@ function blockContainerContaining(model: DocumentModel, blockId: string): Docume
 }
 
 function validateControl(model: DocumentModel, control: DocumentContentControl): void {
+  validateContentControlPropertyPatch({ form: control.form, textForm: control.textForm }, control)
   const block = findBlock(model, control.blockId)
   if (!block || ['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(block.type)) throw new Error(`Content control target is not a text paragraph: ${control.blockId}`)
   if (!Number.isSafeInteger(control.startOffset) || !Number.isSafeInteger(control.endOffset) || control.startOffset < 0 || control.endOffset < control.startOffset) throw new RangeError('Content control range is invalid')

@@ -34,7 +34,8 @@ impl LinearProgramParams {
         if !(1..=200).contains(&self.variables)
             || self.constraints > 20_002
             || !self.precision.is_finite()
-            || !(0.0..1.0).contains(&self.precision)
+            || self.precision <= 0.0
+            || self.precision >= 1.0
         {
             return Err(ComputeError::invalid(
                 "Invalid linear program shape or precision",
@@ -159,12 +160,14 @@ impl LinearProgram {
             }
         };
         let objective_scale = scale_for(&input[..params.variables]);
+        let mut lost_coefficient = false;
         for j in 0..n {
             let sign = if j < params.variables { 1.0 } else { -1.0 };
             let source = j % params.variables;
             nonbasic[j] = j as i32;
             table[m * width + j] =
                 input[source] / objective_scale * sign * if params.maximize { -1.0 } else { 1.0 };
+            lost_coefficient |= input[source] != 0.0 && table[m * width + j] == 0.0;
         }
         nonbasic[n] = -1;
         table[(m + 1) * width + n] = 1.0;
@@ -175,9 +178,12 @@ impl LinearProgram {
             for j in 0..n {
                 table[i * width + j] = source[j % params.variables] / scale
                     * if j < params.variables { 1.0 } else { -1.0 };
+                lost_coefficient |=
+                    source[j % params.variables] != 0.0 && table[i * width + j] == 0.0;
             }
             table[i * width + n] = -1.0;
             table[i * width + n + 1] = source[params.variables] / scale;
+            lost_coefficient |= source[params.variables] != 0.0 && table[i * width + n + 1] == 0.0;
         }
         Ok(Self {
             objective_offset: input[params.variables],
@@ -189,7 +195,11 @@ impl LinearProgram {
             nonbasic,
             phase: Phase::Start,
             pivot: None,
-            status: LinearProgramStatus::Running,
+            status: if lost_coefficient {
+                LinearProgramStatus::NumericLimit
+            } else {
+                LinearProgramStatus::Running
+            },
             iteration: 0,
             objective_scale,
         })
@@ -331,13 +341,23 @@ impl LinearProgram {
             .filter(|&j| (artificial || self.nonbasic[j] != -1) && self.at(objective, j) < -epsilon)
             .min_by_key(|&j| self.nonbasic[j]);
         let Some(column) = entering else {
+            // A reduced cost below pivot resolution is not an optimality
+            // certificate. This also catches under-scaled author objectives.
+            if (0..=n)
+                .any(|j| (artificial || self.nonbasic[j] != -1) && self.at(objective, j) < 0.0)
+            {
+                self.status = LinearProgramStatus::NumericLimit;
+                return true;
+            }
             return false;
         };
         let mut leaving = None;
         let mut minimum = f64::INFINITY;
+        let mut unresolved_bound = false;
         for row in 0..self.params.constraints {
             let coefficient = self.at(row, column);
             if coefficient <= epsilon {
+                unresolved_bound |= coefficient > 0.0;
                 continue;
             }
             let ratio = self.at(row, n + 1) / coefficient;
@@ -356,7 +376,7 @@ impl LinearProgram {
         if let Some(row) = leaving {
             self.begin_pivot(row, column);
         } else {
-            self.status = if artificial {
+            self.status = if artificial || unresolved_bound {
                 LinearProgramStatus::NumericLimit
             } else {
                 LinearProgramStatus::Unbounded

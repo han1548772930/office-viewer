@@ -54,6 +54,8 @@ pub mod document_bookmarks;
 pub mod office_embed;
 pub mod office_ole;
 pub mod delimited;
+pub mod sheet_xml_data;
+pub mod sheet_native_protection;
 mod office_embed_source;
 #[cfg(test)]
 mod office_embed_tests;

@@ -1,0 +1,30 @@
+ONLYOFFICE text encoding catalog and independent streaming adapters
+
+Catalog source: onlyoffice-web-comp@99dbe255893b82fba46b82b337c571eb7d41f668
+public/packages/onlyoffice/9.4.0-develop/sdkjs/cell/sdk-all-min.js
+Version 9.4.0 build 129, AscCommon encoding descriptor array (53 entries).
+Copyright (C) Ascensio System SIA 2009-2026. All rights reserved.
+Reference UI: web-apps@f79972a400c3a696490094961772d1f86fac1b82,
+apps/common/main/lib/view/OpenDialog.js, initCodePages.
+Original license/attribution accompany this file. No GUI assets copied.
+
+Adapted in sheet-text-encoding-catalog.ts on 2026-12-04: stable encoding labels,
+numeric code-page aliases, corrected EUC-JP code page 51932 (upstream repeats
+Big5 950), automatic BOM selection and existing GB18030 option retained.
+
+The 41 single-byte high-half mapping strings were generated from Python 3.14.7
+standard encodings cp720/cp737/cp775/cp855/cp866/cp852/cp869/cp862/cp861/cp865/
+cp874/cp857/cp850/cp858/cp860/cp863/cp437, cp1250 through cp1258, iso8859_1/2/3/
+4/5/6/7/8/9/13/14/15, koi8_r/koi8_u and mac_cyrillic. These standard Unicode
+mapping data derive from Unicode mapping files noted in the Python codec sources.
+Python's complete license is retained as PYTHON-LICENSE.txt. Bytes 0..127 remain
+ASCII; undefined bytes use a private table sentinel and throw instead of being
+silently replaced. ISO-8859-1/9 are not WHATWG Windows-1252/1254 aliases.
+
+sheet-text-decoder.ts implements UTF-7 (RFC 2152) and UTF-32 scalar decoding
+independently with strict surrogate/trailing-byte validation and bounded state.
+Other multibyte pages use the browser's fatal TextDecoder. The existing bounded,
+cancellable file/HTTP stream feeds the decoder; the existing Worker/Rust split
+pipeline remains authoritative for records/cells. No SDK engine or runtime added.
+Large-file decode timing, browser codec conformance and Office samples remain
+unverified; there is no performance or zero-copy claim.

@@ -3,6 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Checkbox, CheckboxGroup, Form, FormItem, Input, Modal, Progress, Select, Table, Upload } from 'antdv-next'
 import type { SheetTextImportDraft, SheetTextImportRequest } from './use-sheet-text-import.ts'
 import { sheetTextImportDestination, type SheetTextImportPreview } from '../../features/sheet-workbench/sheet-text-import.ts'
+import { sheetTextImportEncodings } from '../../features/sheet-workbench/sheet-text-encoding-catalog.ts'
 import { dataPanelAddress } from '../../features/sheet-sort-filter/sheet-data-panel-state.ts'
 import { normalizeSheetTextToColumnsOptions, type SheetTextToColumnsOptions } from '../../features/sheet-workbench/sheet-text-to-columns.ts'
 
@@ -47,10 +48,7 @@ const rows = computed(() => props.preview?.rows.map((values, key) => ({ key, ...
       <FormItem v-if="sourceType === 'file'" label="文本文件" name="file"><Upload :show-upload-list="false" :before-upload="selectFile" :disabled="disabled" accept=".csv,.tsv,.txt,text/*"><Button :disabled="disabled">选择文件</Button></Upload> {{ file?.name }}</FormItem>
       <FormItem v-else-if="sourceType === 'url'" label="文件 URL" name="url"><Input v-model:value="url" aria-label="文件 URL" placeholder="https://…" /></FormItem>
       <FormItem v-else label="文本数据" name="text"><Input.TextArea v-model:value="text" aria-label="文本数据" :rows="5" /></FormItem>
-      <FormItem v-if="sourceType !== 'text'" label="字符编码" name="encoding"><Select v-model:value="encoding" aria-label="字符编码" :options="[
-        { label: '自动（BOM / UTF-8）', value: 'auto' }, { label: 'UTF-8', value: 'utf-8' }, { label: 'UTF-16 LE', value: 'utf-16le' },
-        { label: 'UTF-16 BE', value: 'utf-16be' }, { label: '简体中文 GB18030', value: 'gb18030' }, { label: '繁体中文 Big5', value: 'big5' },
-        { label: '日文 Shift-JIS', value: 'shift_jis' }, { label: '西欧 Windows-1252', value: 'windows-1252' }]" /></FormItem>
+      <FormItem v-if="sourceType !== 'text'" label="字符编码" name="encoding"><Select v-model:value="encoding" aria-label="字符编码" show-search option-filter-prop="label" :options="sheetTextImportEncodings.map(entry => ({ ...entry }))" /></FormItem>
       <FormItem label="目标起始单元格" name="destination"><Input v-model:value="address" aria-label="导入目标单元格" /></FormItem>
       <FormItem name="automatic"><Checkbox v-model:checked="auto">自动识别分隔符</Checkbox></FormItem>
       <FormItem v-if="!auto" label="分隔符" name="delimiters"><CheckboxGroup v-model:value="delimiters" :options="[{ label: '制表符', value: 1 }, { label: '逗号', value: 2 }, { label: '分号', value: 4 }, { label: '空格', value: 8 }, { label: '自定义', value: 16 }, { label: '冒号', value: 32 }]" /></FormItem>

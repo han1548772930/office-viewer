@@ -43,7 +43,7 @@ function xForOffset(line: LayoutLine, offset: number): number {
 
 function fragmentForLine(control: DocumentContentControl, line: LayoutLine, layout: DocumentLayout): LayoutContentControlFragment | undefined {
   const startOffset = Math.max(control.startOffset, line.start), endOffset = Math.min(control.endOffset, line.end)
-  const glyphs = line.glyphs.filter(glyph => glyph.offset < endOffset && glyph.end > startOffset)
+  const glyphs = line.glyphs.filter(glyph => glyph.offset < endOffset && glyph.end > startOffset || glyph.comb?.controlId === control.id)
   const left = glyphs.length ? Math.min(...glyphs.map(glyph => glyph.x)) : xForOffset(line, startOffset)
   const right = glyphs.length ? Math.max(...glyphs.map(glyph => glyph.x + glyph.width)) : left
   const page = layout.pages.find(page => page.index === line.page)

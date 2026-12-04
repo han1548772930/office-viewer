@@ -36,6 +36,7 @@ export interface LayoutNoteGlyphAddress { noteKind: DocumentNoteKind; noteId: st
 export interface LayoutNoteGlyphDisplay { noteKind: DocumentNoteKind; noteId: string; label: string; textStyle?: DocumentDefaultStyle['text'] }
 /** Display replacements retain source run IDs and UTF-16 spans; leading labels have no source characters. */
 export interface DocumentTextLayoutDisplay {
+  combControls?: ReadonlyMap<string, readonly import('../../../domain/model').DocumentContentControl[]>
   /** Derived compatibility context shared by body, cell and story measurements. */
   paragraphBorderTraditional?: boolean
   /** Derived document settings for nested cell paragraph pagination. */
@@ -49,6 +50,7 @@ export interface DocumentTextLayoutDisplay {
   leadingLabels?: ReadonlyMap<string, LayoutNoteGlyphDisplay>
 }
 export interface LayoutGlyph extends LayoutRect {
+  comb?: import('./document-form-comb-layout').DocumentCombGlyph
   /** Transient physical-line substitution (SHY -> hyphen); text/offset/end remain source coordinates. */
   displayText?: string
   text: string; offset: number; end: number; run: DocumentRun; font: string; naturalWidth?: number; bidiLevel?: number; bidiBaseLevel?: number; direction?: 'ltr' | 'rtl'; shaped?: DocumentShapedCluster; latex?: LatexLayout; latexError?: { message: string; offset: number }; shapeAtom?: DocumentShapeGlyph; chartAtom?:DocumentChartGlyph; imageAtom?: { imageId: string; image: DocumentImage; box: DocumentImageBox;group?:DocumentShapeLayoutGroup;origin?:{dx:number;dy:number} }; tab?: LayoutTabGlyph; note?: LayoutNoteGlyphAddress

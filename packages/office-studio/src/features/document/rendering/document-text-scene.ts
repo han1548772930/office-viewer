@@ -28,6 +28,32 @@ export class DocumentTextScenePainter {
   }
   append(glyph: LayoutGlyph, baseline: number, color: string): void {
     const { x, y, scale, clip, raster } = this.options
+    if (glyph.comb) {
+      this.flush()
+      const border = glyph.comb.border, strokeWidth = (border?.widthPt ?? 0.5) * 4 / 3 * scale
+      const stroke = !border?.color || border.color === 'auto' ? color : '#' + border.color.replace(/^#/, '')
+      for (const cell of glyph.comb.cells) {
+        const localX = glyph.direction === 'rtl' ? glyph.width - cell.x - cell.width : cell.x
+        const left = x(glyph.x + localX), top = y(glyph.y), width = cell.width * scale, height = glyph.height * scale
+        const x1 = Math.max(clip.x, left), y1 = Math.max(clip.y, top)
+        const x2 = Math.min(clip.x + clip.width, left + width), y2 = Math.min(clip.y + clip.height, top + height)
+        if (x2 <= x1 || y2 <= y1) continue
+        const cellClip = { x: x1, y: y1, width: x2 - x1, height: y2 - y1 }
+        if (border && border.style !== 'none' && strokeWidth > 0) {
+          const dash = border.style === 'dashed' ? [strokeWidth * 3, strokeWidth * 2] : border.style === 'dotted' ? [strokeWidth, strokeWidth * 2] : undefined
+          this.commands.push({ kind: 'rect', x: left, y: top, width, height, fill: 'transparent', stroke, strokeWidth, dash, clip })
+          if (border.style === 'double' && width > strokeWidth * 4 && height > strokeWidth * 4) this.commands.push({ kind: 'rect',
+            x: left + strokeWidth * 2, y: top + strokeWidth * 2, width: width - strokeWidth * 4, height: height - strokeWidth * 4,
+            fill: 'transparent', stroke, strokeWidth, clip })
+        }
+        const painter = new DocumentTextScenePainter(this.commands, { ...this.options, clip: cellClip })
+        const inkX = glyph.x + localX + cell.inkX - cell.x
+        const cellColor = cell.glyph.run.color === glyph.run.color || cell.glyph.run.color === 'auto' ? color : cell.glyph.run.color
+        painter.append({ ...cell.glyph, x: inkX, y: glyph.y, height: glyph.height }, baseline, cellColor)
+        painter.flush()
+      }
+      return
+    }
     const font = glyph.font.replace(/([\d.]+)px/u, (_whole, size: string) => `${Number(size) * scale}px`)
     const displayed = glyph.displayText ?? glyph.text
     // Keep hidden SHY inside a native directional group so joining/kerning on

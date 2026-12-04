@@ -56,7 +56,7 @@ function noteIdentity(run: InlineRun): { id: string; kind: 'footnote' | 'endnote
 function controlProperties(control: DocumentContentControl): UniverBodyRecord {
   const source = bodyRecord(control.metadata?.univerBodySdtSource), raw = cloneModel(bodyRecord(source.properties))
   raw.kind = control.type; raw.placement = control.placement ?? 'inline'
-  for (const key of ['alias', 'title', 'tag', 'appearance', 'color', 'placeholder', 'placeholderDocPart', 'showingPlaceholder', 'temporary', 'lock', 'value', 'repeatingSection', 'docPart', 'dataBinding', 'rawSdtPr', 'rawSdtEndPr'] as const) {
+  for (const key of ['alias', 'title', 'tag', 'appearance', 'color', 'placeholder', 'placeholderDocPart', 'showingPlaceholder', 'temporary', 'lock', 'value', 'repeatingSection', 'docPart', 'dataBinding', 'rawSdtPr', 'rawSdtEndPr', 'form', 'textForm'] as const) {
     if (control[key] !== undefined) raw[key] = cloneModel(control[key]); else delete raw[key]
   }
   if (control.checkbox || control.checked !== undefined) raw.checkbox = { ...control.checkbox, checked: control.checked ?? control.checkbox?.checked ?? false }

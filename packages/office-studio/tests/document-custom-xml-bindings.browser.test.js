@@ -406,3 +406,49 @@ test('a failed XML-source refresh preserves the old parts, peer values and histo
     assert.deepEqual(sample.after, sample.before); assert.deepEqual(sample.stack, { undo: 0, redo: 0 }); assert.deepEqual(sample.events, [])
   }
 })
+
+test('same-key form peers and XML aliases compose in one undoable document transaction', async () => {
+  const observed = await page.evaluate(() => {
+    const f = window.xmlBindingFixture
+    const model = f.make([{ id: 'origin', form: { key: 'name' }, dataBinding: undefined },
+      { id: 'bridge', form: { key: 'name' } }, { id: 'xml-alias', xpath: '/root/value/text()' },
+      { id: 'form-only', form: { key: 'name' }, dataBinding: undefined }])
+    const opened = f.open(model)
+    try {
+      opened.document.getContentControl('origin').setValue('new')
+      const current = f.copy(opened.document.getModel()), stack = f.history(opened)
+      opened.document.undo(); const restored = f.copy(opened.document.getModel())
+      opened.document.redo(); const redone = f.copy(opened.document.getModel())
+      return { values: ['origin', 'bridge', 'xml-alias', 'form-only'].map(id => f.text(current, id)),
+        xml: f.xmlValues(current), stack, before: model, restored, redone }
+    } finally { opened.dispose() }
+  })
+  assert.deepEqual(observed.values, ['new', 'new', 'new', 'new'])
+  assert.deepEqual(observed.xml, ['new']); assert.deepEqual(observed.stack, { undo: 1, redo: 0 })
+  assert.deepEqual(observed.restored.contentControls, observed.before.contentControls)
+  assert.deepEqual(observed.restored.customXmlParts, observed.before.customXmlParts)
+  assert.equal(observed.redone.contentControls.every(control => control.value === 'new'), true)
+})
+
+test('XML refresh propagates into form-only peers and rejects a denied peer atomically', async () => {
+  const observed = await page.evaluate(() => {
+    const f = window.xmlBindingFixture
+    return [false, true].map(denied => {
+      const model = f.make([{ id: 'bridge', form: { key: 'name' } },
+        { id: 'form-only', form: { key: 'name' }, dataBinding: undefined }])
+      if (denied) model.permissionRules = [{ id: 'deny-form', scope: 'paragraph', targetId: 'form-only-p', action: 'edit', effect: 'deny', userIds: ['editor'] }]
+      const opened = f.open(model)
+      try {
+        const before = f.copy(opened.document.getModel()), parts = f.copy(before.customXmlParts)
+        parts[0].xml = '<root><value>new</value></root>'
+        let error
+        try { opened.document.setCustomXmlParts(parts) } catch (failure) { error = failure.message }
+        const after = f.copy(opened.document.getModel())
+        return { denied, before, after, error, value: f.text(after, 'form-only'), stack: f.history(opened) }
+      } finally { opened.dispose() }
+    })
+  })
+  assert.equal(observed[0].value, 'new'); assert.deepEqual(observed[0].stack, { undo: 1, redo: 0 })
+  assert.match(observed[1].error, /permission denied/)
+  assert.deepEqual(observed[1].after, observed[1].before); assert.deepEqual(observed[1].stack, { undo: 0, redo: 0 })
+})

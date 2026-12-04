@@ -2,6 +2,8 @@
 import { computed, defineAsyncComponent, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, toRaw, useId, watch } from 'vue'
 import type { CSSProperties } from 'vue'
 import { OfficeFontListKey } from '../platform/ribbon/ribbon-fonts'
+import WorkbenchUIPart from '../platform/ribbon/WorkbenchUIPart.vue'
+import WorkbenchExtensionHost from '../platform/ribbon/WorkbenchExtensionHost.vue'
 import { workbenchMenuRegistryFor, WorkbenchMenuRegistryKey, INVOKE_WORKBENCH_MENU } from '../platform/ribbon/workbench-menu-registry'
 import { RibbonEditorFocusScopeKey } from '../platform/ribbon/ribbon-popup-scope'
 import { WORKBENCH_CONTROL_THEME } from '../platform/workbench-theme.ts'
@@ -1897,7 +1899,7 @@ const ribbonTabs = computed(() => createSheetRibbon({
   shapeControl: { editable: shapeUi.editable.value && !shapeUiOpen.value, shape: shapeUi.selectedShape.value, toolbarVisible: shapeUi.toolbarVisible.value },
   clipboardCapabilities: clipboardCapabilities.value,
   region: officeRegion.value,
-  fontList: officeFonts?.value, fontEditable: canFormatSelection.value && !editComposing.value,
+  fontList: menuExtensions.value?.fonts(officeFonts?.value) ?? officeFonts?.value, fontEditable: canFormatSelection.value && !editComposing.value,
   clearFormatEditable: canQuickFormatSelection.value,
   clearContentEditable: canQuickFormatSelection.value,
   mergeEditable: canQuickFormatSelection.value,
@@ -4543,6 +4545,12 @@ function handleWorkbenchKeydown(event: KeyboardEvent): void {
   onWindowKeydown(event)
 }
 
+watch([workbenchRef, menuExtensions], ([root, registry], _previous, cleanup) => {
+  if (!root || !registry) return
+  const owner = registry.shortcuts.bind(root, () => workbenchActive.value && !editComposing.value && !validationPanelComposing.value)
+  cleanup(() => owner.dispose())
+}, { immediate: true, flush: 'post' })
+
 watch(selectedKey, () => {
   if (!applyingShortcutSelection) standaloneSelectionTabStart = undefined
   nameError.value = ''; void nextTick(scrollToSelected)
@@ -4614,6 +4622,10 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
 <template>
   <ConfigProvider :locale="componentLocale" :direction="officeDirection" :theme="componentTheme">
   <section v-show="menuExtensions?.isUIVisible('global') !== false && menuExtensions?.isUIVisible('unit') !== false" v-bind="$attrs" ref="workbenchRef" class="excel-workbench" :dir="officeDirection" @keydown="handleWorkbenchKeydown">
+    <WorkbenchUIPart part="global" :unit-id="workbook.id" />
+    <WorkbenchUIPart part="unit" :unit-id="workbook.id" />
+    <WorkbenchUIPart part="custom-header" :unit-id="workbook.id" />
+    <WorkbenchUIPart part="header" :unit-id="workbook.id" />
     <header v-if="showHeader && chrome.header" class="excel-header">
       <div class="document-brand">
         <div class="excel-logo"><FileSpreadsheet :size="18" /></div>
@@ -4629,6 +4641,8 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       </div>
     </header>
 
+    <WorkbenchUIPart part="header-menu" :unit-id="workbook.id" />
+    <WorkbenchUIPart part="toolbar" :unit-id="workbook.id" />
     <WorkbenchRibbon v-if="chrome.toolbar && !embeddedTab" v-model="activeTab" :data-ribbon-editor-owner="ribbonEditorOwner" :tabs="ribbonTabs" :variant="props.ribbonVariant"
       :feature-search-scope="workbenchRef" :feature-search-context="() => spreadsheetCanvas?.featureSearchContext() ?? []" :ui-host="workbenchUiHost" :shortcuts="ribbonShortcuts"
       @context-command="(_key, commandId, params) => executeSheetContextCommand(commandId, params)" @shortcut-panel="value => { shortcutPanelOpen = value }" @execute="executeRibbon" />
@@ -4681,8 +4695,11 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
         :describe="describeFindMatch" @locate="locateFindResult" />
     </Form>
 
+    <WorkbenchUIPart part="content" :unit-id="workbook.id" />
     <Splitter v-if="!embeddedTab" v-show="menuExtensions?.isUIVisible('content') !== false" class="sheet-canvas-layout" :class="{ 'has-sidebar': sheetSidebarOpen }" :styles="sheetSplitterStyles" orientation="horizontal" @resize="resizeSheetSidebar">
       <SplitterPanel class="sheet-canvas-stack" :min="0" :resizable="sheetSidebarOpen" :destroy-on-hidden="false">
+        <WorkbenchUIPart part="custom-left" :unit-id="workbook.id" />
+        <WorkbenchUIPart part="left-sidebar" :unit-id="workbook.id" />
     <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :read-only="contextReadOnly" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
       :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="sortFilterHostBlocked || dataToolDialogs.blocked()" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
       :sheet="activeRenderSheet" :primary-chart="activeChartPage" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"
@@ -4734,6 +4751,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
           @drawing-command="runDrawingCommand"
           @select-chart="selectChart" @object-change="handleChartObjectChange"
           :commit-chart-layout="updateChartLayout" @overlay-commands="publishChartCommands" @remove-chart="removeChart" />
+        <WorkbenchUIPart part="custom-right" :unit-id="workbook.id" />
       </SplitterPanel>
       <SplitterPanel class="sheet-context-panel" :size="sheetSidebarOpen ? sheetSidebarWidth : 0" :min="sheetSidebarOpen ? 280 : 0" :max="800" :resizable="sheetSidebarOpen">
         <CustomNumberFormatPanel v-if="customNumberFormatOpen" v-model:open="customNumberFormatOpen" :disabled="!canFormatSelection" :date1904="activeDate1904" :current-pattern="numberFormatSource.pattern" :sample-value="numberFormatSource.sample" :selection-key="numberFormatSelectionKey" @preview="previewNumberFormat" @apply="applyCustomNumberFormat" @preference-error="(message) => emit('notify', { type: 'warning', message })" />
@@ -4818,6 +4836,8 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     <SheetCellShiftConfirmationDialog :request="cellShiftRequest" :error="cellShiftError" @confirm="confirmCellShift" @cancel="cancelCellShift" @closed="afterCellShiftClose" />
     <SheetMergeConfirmationDialog :request="mergeRequest" :error="mergeError" @confirm="confirmMerge" @cancel="cancelMerge" @closed="afterMergeClose" />
     <SheetMergeConfirmationDialog :request="painterRequest" :error="painterError" :disabled="Boolean(editingKey) || editComposing" @confirm="confirmPainter" @cancel="cancelPainterConfirmation" @closed="afterPainterClose" />
+    <WorkbenchUIPart part="footer" :unit-id="workbook.id" />
+    <WorkbenchUIPart part="custom-footer" :unit-id="workbook.id" />
     <SheetFooter v-if="chrome.footer" :sheets="availableSheets" :sheet-order="workbook.sheets.map(sheet => sheet.id)" :workbook-id="workbook.id" :revision="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.getWorkbookRevision(workbook.id) : undefined" :history-generation="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.editor.history.captureSavepoint(workbook.id).generation : undefined" :active-sheet-id="activeSheetId" :embedded-tab="!!embeddedTab" :zoom="zoom" :statistics="selectedStatistics" :number-format="activeCell.rawNumberFormat ?? activeCell.numberFormat"
       :gridlines="{ visible: activeSheet?.showGridlines !== false, disabled: !activeSheet || !canEditWorksheetProtection(activeSheet, userId) }"
       :crosshair="crosshair" :crosshair-palette="crosshairPalette" :editor-owner="ribbonEditorOwner" :zoom-blocked="!!editingKey"
@@ -4872,6 +4892,8 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       @update:open="outlineSettingsRequest.setOpen" @changed="outlineSettingsRequest.changed" />
     <SparklinePanel v-if="sparklineContext" :key="sparklineContext.key" :open="sparklinePanelOpen" :studio="sparklineContext.studio" :workbook-id="sparklineContext.workbookId" :sheet-id="sparklineContext.sheetId" :target-range="sparklineContext.targetRange" :target-ranges="sparklineContext.targetRanges"
       @update:open="sparklineContext.setOpen" @applied="sparklineContext.applied" @closed="sparklineContext.closed" />
+    <WorkbenchUIPart part="floating" :unit-id="workbook.id" />
+    <WorkbenchExtensionHost v-if="menuExtensions && workbook.id" :unit-id="workbook.id" />
   </section>
   </ConfigProvider>
 </template>
@@ -4881,7 +4903,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
 
 .quick-validation-progress { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
 .quick-validation-progress :deep(.ant-progress) { flex: 0 1 180px; min-width: 80px; }
-.excel-workbench { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; color: v-bind('sheetThemeToken.colorText'); background: v-bind('sheetThemeToken.colorBgContainer'); font-family: v-bind('sheetThemeToken.fontFamily'); font-size: 13px; }
+.excel-workbench { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; color: v-bind('sheetThemeToken.colorText'); background: v-bind('sheetThemeToken.colorBgContainer'); font-family: v-bind('sheetThemeToken.fontFamily'); font-size: 13px; }
 .excel-header { display: flex; flex: 0 0 53px; align-items: center; justify-content: space-between; border-bottom: 1px solid v-bind('sheetThemeToken.colorBorderSecondary'); padding: 0 18px; background: v-bind('sheetThemeToken.colorBgContainer'); }
 .document-brand, .header-actions { display: flex; align-items: center; gap: 10px; }
 .excel-logo { display: grid; width: 30px; height: 30px; place-items: center; color: v-bind('sheetThemeToken.colorTextLightSolid'); border-radius: 6px; background: v-bind('sheetThemeToken.colorSuccess'); }

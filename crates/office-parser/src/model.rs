@@ -509,6 +509,8 @@ pub struct WorkbookPropertiesPayload {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_protection: Option<office_io_common::sheet_native_protection::SheetProtection>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]

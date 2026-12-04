@@ -116,7 +116,7 @@ export interface NativeCellFormulaDto {
 }
 
 export const NATIVE_CELL_STYLE_PROPERTIES = ['font', 'fill', 'border', 'numberFormat', 'horizontal', 'vertical', 'wrap',
-  'rotation', 'rotationVertical', 'indent', 'shrinkToFit'] as const
+  'rotation', 'rotationVertical', 'indent', 'shrinkToFit', 'protection'] as const
 export interface NativeCellStyleDto {
   directStyleProperties?: Array<typeof NATIVE_CELL_STYLE_PROPERTIES[number]>
   authoredStyle?: SheetCellStylePatch

@@ -14,6 +14,7 @@ import type { DocumentNoteReferenceOffset } from '../model/document-note-boundar
 import { compareDocumentNoteBoundaries, remapDocumentNoteBoundaryParagraph } from '../model/document-note-boundary-edit'
 import { documentNoteInsertionBoundary, documentNoteReferenceInsertionAffinity } from '../model/document-note-insertion-affinity'
 import { assignDocumentContentControlNoteBoundaries, documentContentControlNoteBoundaryRanks } from '../model/content-control-note-boundary'
+import { assertDocumentTextFormInput } from './document-text-form-format'
 
 /** Derived caches, property changes and formatting never use the ordinary input finalizer. */
 export const DOCUMENT_CONTENT_CONTROL_TEXT_INPUT_COMMAND_IDS = [
@@ -444,6 +445,7 @@ export function synchronizeDocumentContentControlsAfterEdit(
     } else if (control.type === 'text' || control.type === 'richText') {
       if (control.type === 'text' && control.multiLine !== true && /[\r\n]/.test(text)) throw new RangeError('此纯文本控件未启用多行输入：' + control.id)
       control.value = text.replace(/\r\n?/g, '\n')
+      assertDocumentTextFormInput(control.textForm, control.value)
     } else if (control.type === 'comboBox') {
       if (/[\r\n]/.test(text)) throw new RangeError('组合框内容不能包含段落换行：' + control.id)
       if (!explicit) control.value = text

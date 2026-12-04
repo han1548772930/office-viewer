@@ -103,6 +103,12 @@ mod workbook_reader;
 mod xlsx_color_resources;
 mod xlsx_parts;
 mod xml_data;
+mod xml_data_currency;
+mod xml_data_value;
+mod sheet_xml_data_source;
+mod sheet_native_protection;
+#[cfg(test)]
+mod sheet_cell_protection_roundtrip_tests;
 #[cfg(test)]
 mod xml_data_tests;
 

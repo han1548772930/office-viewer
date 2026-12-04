@@ -321,7 +321,9 @@ impl TableThemes {
         let mut result = BTreeMap::new();
         let mut buffer = Vec::new();
         loop {
-            let event = reader.read_event_into(&mut buffer).map_err(|error| error.to_string())?;
+            let event = reader
+                .read_event_into(&mut buffer)
+                .map_err(|error| error.to_string())?;
             let empty = matches!(&event, Event::Empty(_));
             match event {
                 Event::Start(node) | Event::Empty(node) => {
@@ -386,6 +388,11 @@ impl TableThemes {
                                             .into_iter()
                                             .map(String::from),
                                         );
+                                    }
+                                    if source::flag(xf, "applyProtection")? != Some(false)
+                                        && xf.child("protection").is_some()
+                                    {
+                                        properties.push("protection".into());
                                     }
                                     result.insert(
                                         (
@@ -535,13 +542,17 @@ fn indexed_palette(root: &Element) -> Result<Option<Vec<String>>, String> {
         .transpose()
 }
 
-pub(super) fn cell_style_indices<R: std::io::BufRead>(input: R) -> Result<BTreeMap<(u32, u16), usize>, String> {
+pub(super) fn cell_style_indices<R: std::io::BufRead>(
+    input: R,
+) -> Result<BTreeMap<(u32, u16), usize>, String> {
     let mut reader = NsReader::from_reader(input);
     let mut path = Vec::new();
     let mut result = BTreeMap::new();
     let mut buffer = Vec::new();
     loop {
-        let event = reader.read_event_into(&mut buffer).map_err(|error| error.to_string())?;
+        let event = reader
+            .read_event_into(&mut buffer)
+            .map_err(|error| error.to_string())?;
         let empty = matches!(&event, Event::Empty(_));
         match event {
             Event::Start(node) | Event::Empty(node) => {

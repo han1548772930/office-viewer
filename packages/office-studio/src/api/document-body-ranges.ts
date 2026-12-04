@@ -109,8 +109,13 @@ export function applyDocumentBodyRanges(value: unknown, positions: readonly Docu
         if (typeof item.value !== 'string' || item.displayText !== undefined && typeof item.displayText !== 'string') throw new TypeError('内容控件列表项无效。')
         return { value: item.value, ...(typeof item.displayText === 'string' ? { displayText: item.displayText } : {}) }
       })
-      for (const key of ['placeholderDocPart', 'repeatingSection', 'docPart', 'dataBinding'] as const) {
-        if (properties[key] !== undefined) Object.assign(control, { [key]: cloneModel(bodyRecord(properties[key])) })
+      for (const key of ['placeholderDocPart', 'repeatingSection', 'docPart', 'dataBinding', 'form', 'textForm'] as const) {
+        if (properties[key] !== undefined) {
+          if ((key === 'form' || key === 'textForm') && (!properties[key] || typeof properties[key] !== 'object' || Array.isArray(properties[key]))) {
+            throw new TypeError('内容控件表单属性必须为对象。')
+          }
+          Object.assign(control, { [key]: cloneModel(bodyRecord(properties[key])) })
+        }
       }
       applyDocumentBodyControlOwnership(control, raw, from, to, positions, structures, stream)
       if (first !== last && !control.blockRange && !control.tableRowRange) throw new RangeError('跨段内容控件必须拥有真实的完整连续块。')

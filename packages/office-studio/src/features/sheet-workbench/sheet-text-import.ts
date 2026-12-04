@@ -9,6 +9,7 @@ import type { SheetDataQueryAccess } from './sheet-data-region.ts'
 import { assertSheetCommandRanges, sheetRangeContainsCell } from './sheet-range-command.ts'
 import { parseSheetAddress } from './sheet-workbench.ts'
 import { detectSheetTextImportDelimiter } from './sheet-text-import-detection.ts'
+import { createSheetTextDecoder, detectSheetTextEncoding, type SheetTextDecoder } from './sheet-text-decoder.ts'
 import { normalizeSheetTextToColumnsOptions, sheetTextToColumnsDelimiters,
   sheetTextToColumnsPlanFromRows, sheetTextToColumnsValue, SheetSplitDelimiterType,
   type SheetTextToColumnsOptions, type SheetTextToColumnsPlan } from './sheet-text-to-columns.ts'
@@ -57,18 +58,18 @@ export async function readSheetTextImportSource(source: Blob | string, options: 
     reader = stream.getReader()
     const cancelRead = () => { void reader?.cancel().catch(() => undefined) }
     controller.signal.addEventListener('abort', cancelRead, { once: true })
-    let bytes = 0, text = '', prefix = new Uint8Array(0), decoder: TextDecoder | undefined
+    let bytes = 0, text = '', prefix = new Uint8Array(0), decoder: SheetTextDecoder | undefined
     const decode = (chunk: Uint8Array, final = false) => {
       if (!decoder) {
         const combined = new Uint8Array(prefix.length + chunk.length); combined.set(prefix); combined.set(chunk, prefix.length)
-        if (combined.length < 3 && !final) { prefix = combined; return }
+        if (combined.length < 4 && !final) { prefix = combined; return }
         const encoding = options.encoding && options.encoding !== 'auto' ? options.encoding
-          : combined[0] === 0xff && combined[1] === 0xfe ? 'utf-16le'
-            : combined[0] === 0xfe && combined[1] === 0xff ? 'utf-16be' : 'utf-8'
-        decoder = new TextDecoder(encoding, { fatal: true }); chunk = combined
+          : detectSheetTextEncoding(combined)
+        decoder = createSheetTextDecoder(encoding); chunk = combined; prefix = new Uint8Array(0)
       }
-      text += decoder.decode(chunk, { stream: !final })
-      if (text.length * 2 > maxBytes) throw new RangeError(limitMessage)
+      const decoded = decoder.decode(chunk, { stream: !final })
+      if ((text.length + decoded.length) * 2 > maxBytes) throw new RangeError(limitMessage)
+      text += decoded
     }
     try {
       while (true) {
@@ -90,11 +91,15 @@ export async function readSheetTextImportSource(source: Blob | string, options: 
 export function sheetTextImportSettings(text: string, options: SheetTextToColumnsOptions = {}): { text: string; settings: SheetTextToColumnsOptions } {
   if (typeof text !== 'string' || text.length * 2 > SHEET_TEXT_IMPORT_MAX_BYTES) throw new RangeError('导入文本必须在 64 MiB 以内。')
   let source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
-  const declaration = /^sep=([^\r\n])(?:\r\n|\r|\n|$)/iu.exec(source)
+  // ONLYOFFICE SDK 9.4.0 (onlyoffice-web-comp@99dbe255, cell/sdk-all-min.js,
+  // urj) recognizes both sep=; and "sep=;" before delimiter detection. Require
+  // a whole line so ordinary first-cell text is never silently discarded.
+  // The interactive split contract currently accepts one UTF-16 code unit.
+  const declaration = /^(?:sep=([^"\r\n\0\ud800-\udfff])|"sep=([^"\r\n\0\ud800-\udfff])")(?:\r\n|\r|\n|$)/iu.exec(source)
   let declared: SheetTextToColumnsOptions = {}
   if (declaration) {
     source = source.slice(declaration[0].length)
-    if (options.delimiter === undefined) declared = { delimiter: SheetSplitDelimiterType.Custom, customDelimiter: declaration[1] }
+    if (options.delimiter === undefined) declared = { delimiter: SheetSplitDelimiterType.Custom, customDelimiter: declaration[1] ?? declaration[2] }
   }
   const settings = normalizeSheetTextToColumnsOptions({ ...options, ...declared,
     textQualifier: options.textQualifier ?? '"', detectNumbers: options.detectNumbers ?? true })

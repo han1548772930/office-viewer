@@ -1292,6 +1292,12 @@ fn parse_workbook(
         .iter()
         .map(|sheet| (sheet.name.clone(), sheet.hidden_rows.clone()))
         .collect::<std::collections::BTreeMap<_, _>>();
+    if format == "xlsx" {
+        crate::sheet_xml_data_source::restore(bytes, &mut sheets)
+            .map_err(ParseFailure::office_file)?;
+        crate::sheet_native_protection::restore(bytes, &mut sheets)
+            .map_err(ParseFailure::office_file)?;
+    }
     for sheet in &mut sheets {
         validation_sidecar.restore(sheet);
         formula_source.restore(sheet);
@@ -1695,6 +1701,7 @@ fn sheet_payload(
     let axis = crate::sheet_dimensions::sheet_dimensions(sheet);
     let view = metadata.sheet_view;
     SheetPayload {
+        native_protection: None,
         shapes: Vec::new(),
         images: Vec::new(),
         background_image: None,

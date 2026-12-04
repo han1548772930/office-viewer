@@ -8,6 +8,8 @@ import { createPinia, getActivePinia } from 'pinia'
 import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, useId, watch } from 'vue'
 import type { CSSProperties } from 'vue'
 import { OfficeFontListKey } from '../platform/ribbon/ribbon-fonts'
+import WorkbenchUIPart from '../platform/ribbon/WorkbenchUIPart.vue'
+import WorkbenchExtensionHost from '../platform/ribbon/WorkbenchExtensionHost.vue'
 import { workbenchMenuRegistryFor, WorkbenchMenuRegistryKey, INVOKE_WORKBENCH_MENU } from '../platform/ribbon/workbench-menu-registry'
 import { createRibbonMenuModel, ribbonMenuInvocation } from '../platform/ribbon/ribbon-command-menu'
 import { prepareCollapsedDocumentInputFormat, prepareDocumentClearFormattingInput } from '../api/document-input-commands'
@@ -923,7 +925,8 @@ const officeFonts = inject(OfficeFontListKey, undefined)
 const documentFontList = computed(() => {
   let assets: DocumentFontAsset[] = []
   try { assets = documentFontAssets(model.value) } catch { /* The font dialog/layout reports invalid resource metadata. */ }
-  return { ...officeFonts?.value, families: [...officeFonts?.value.families ?? [], ...new Set(assets.map(asset => asset.family))].map(value =>
+  const catalog = menuExtensions.value?.fonts(officeFonts?.value) ?? officeFonts?.value
+  return { ...catalog, families: [...catalog?.families ?? [], ...new Set(assets.map(asset => asset.family))].map(value =>
     typeof value === 'string' ? { value, label: value } : value) }
 })
 function applyFontAsset(asset: DocumentFontAsset) { execute({ id: 'doc.command.set-font-asset', asset }, false) }
@@ -2689,6 +2692,11 @@ function onWorkbenchKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && documentContextMenu.value) { event.preventDefault(); documentContextMenu.value = undefined; canvasRef.value?.focus(); return }
   if (event.key === 'Escape' && editingHost.value?.kind === 'note') { event.preventDefault(); closeStory() }
 }
+watch([workbenchRef, menuExtensions], ([root, registry], _previous, cleanup) => {
+  if (!root || !registry) return
+  const owner = registry.shortcuts.bind(root, () => inputStateActive.value && !documentInputComposing.value && !searchInputComposing.value)
+  cleanup(() => owner.dispose())
+}, { immediate: true, flush: 'post' })
 const imageEditor = useDocumentImageEditor({ source: () => model.value, model: () => editingModel.value, host: () => editingHost.value, selection: () => selection.value,
   api: () => liveDocumentApi.value, session: () => captureInputSession(), permission: () => permissionContext.value,
   inactive: () => !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value,
@@ -4222,6 +4230,10 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
 <template>
   <ConfigProvider :locale="componentLocale" :direction="officeDirection" :theme="componentTheme">
   <section v-show="menuExtensions?.isUIVisible('global') !== false && menuExtensions?.isUIVisible('unit') !== false" v-bind="$attrs" ref="workbenchRef" class="document-workbench" :class="{ 'focus-mode': isFocusMode }" :style="workbenchStyle" :dir="officeDirection" aria-label="文档工作台" @pointerdown="dismissTableContextMenu" @keydown="onWorkbenchKeydown">
+    <WorkbenchUIPart part="global" :unit-id="model.id" />
+    <WorkbenchUIPart part="unit" :unit-id="model.id" />
+    <WorkbenchUIPart part="custom-header" :unit-id="model.id" />
+    <WorkbenchUIPart part="header" :unit-id="model.id" />
     <header v-if="showHeader && chrome.header && !isFocusMode" class="document-header">
       <FileText class="document-mark" :size="20" />
       <Input v-model:value="documentTitle" class="document-name" aria-label="文档名称" :readonly="permissionContext.readOnly" variant="borderless" @change="updateTitle" @press-enter="($event.target as HTMLInputElement).blur()" />
@@ -4231,6 +4243,8 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
         <Button type="primary"><FileUp :size="15" />打开文档</Button>
       </Upload>
     </header>
+    <WorkbenchUIPart part="header-menu" :unit-id="model.id" />
+    <WorkbenchUIPart part="toolbar" :unit-id="model.id" />
     <WorkbenchRibbon v-if="chrome.toolbar && !isFocusMode" v-model="activeTab" class="document-ribbon" :tabs="ribbonTabs" :variant="props.ribbonVariant"
       :feature-search-scope="workbenchRef" :feature-search-context="featureSearchContext" :ui-host="workbenchUiHost" :shortcuts="ribbonShortcuts" label="文档功能区"
       @context-command="(key, commandId, params) => selectDocumentContextMenuItem({ key, commandId, params }, featureSearchTarget)"
@@ -4256,7 +4270,10 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
       <Button size="small" type="link" :disabled="!inputStateActive || documentInputComposing"
         @click="openDocumentEmbedding(selectedEmbeddingBlock.id, editingHost)">打开嵌入文档</Button>
     </div>
+    <WorkbenchUIPart part="content" :unit-id="model.id" />
     <main v-show="menuExtensions?.isUIVisible('content') !== false" class="editor-workspace">
+      <WorkbenchUIPart part="custom-left" :unit-id="model.id" />
+      <WorkbenchUIPart part="left-sidebar" :unit-id="model.id" />
       <DocumentOutline v-if="chrome.leftSidebar && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
@@ -4303,9 +4320,12 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
           </aside>
         </SplitterPanel>
       </Splitter>
+      <WorkbenchUIPart part="custom-right" :unit-id="model.id" />
     </main>
     <OfficeAnchoredEmbedding v-if="studio && model.id" :studio="studio" :unit-id="model.id"
       :anchor="documentEmbedding" @close="closeDocumentEmbedding" />
+    <WorkbenchUIPart part="footer" :unit-id="model.id" />
+    <WorkbenchUIPart part="custom-footer" :unit-id="model.id" />
     <DocumentFooter v-if="chrome.footer" :active-page="activePageIndex" :page-count="footerLayoutPublication?.complete ? pages.length : undefined"
       :show-pages="pageMode === 'traditional'" :viewing-selection="!!footerSelection" :locale="footerLocale" :layout-pending="footerLayoutPublication?.pending"
       :layout-progress="footerLayoutPublication?.progress"
@@ -4386,6 +4406,8 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
       @update:open="setTocDialogOpen" @closed="onTocDialogClosed"
       @apply="applyTocDialog"
     />
+    <WorkbenchUIPart part="floating" :unit-id="model.id" />
+    <WorkbenchExtensionHost v-if="menuExtensions && model.id" :unit-id="model.id" />
   </section>
   </ConfigProvider>
 </template>

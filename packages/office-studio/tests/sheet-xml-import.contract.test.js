@@ -33,6 +33,46 @@ test('XML destination rejects overflow, merge and cancellation before any writes
   await assert.rejects(planSheetXmlImport(target, source, origin, () => { throw new Error('cancelled') }), /cancelled/)
   assert.deepEqual(target.cells, {})
 })
+
+test('XML inferred number formats preserve target fills and dates follow the destination calendar', async () => {
+  for (const date1904 of [false, true]) {
+    const target = createBlankSheet('Target'), source = parsedSheet()
+    source.cells['1:0'] = { ...createCell(1, 0, 1462.5), metadata: { xmlDataDate1900: true },
+      authoredStyle: { numberFormat: 'yyyy-mm-dd hh:mm' }, display: '1904-01-01 12:00' }
+    source.cells['1:1'] = { ...createCell(1, 1, 12.5), authoredStyle: { numberFormat: '"$"#,##0.00' } }
+    target.cells['3:3'] = createCell(3, 3, 'old'); target.cells['3:3'].style.fill = '#123456'
+    const plan = await planSheetXmlImport(target, source, origin, () => {})
+    applySheetXmlImport(target, plan, 'local-user', date1904)
+    assert.equal(target.cells['3:3'].value, date1904 ? 0.5 : 1462.5)
+    assert.equal(target.cells['3:3'].style.fill, '#123456')
+    assert.equal(target.cells['3:3'].style.numberFormat, 'yyyy-mm-dd hh:mm')
+    assert.equal(target.cells['3:4'].style.numberFormat, '"$"#,##0.00')
+    assert.equal(source.cells['1:0'].value, 1462.5)
+  }
+})
+
+test('successive XML imports retain each source and reject source budgets before writing', async () => {
+  const target = createBlankSheet('Target'), source = parsedSheet()
+  const first = await planSheetXmlImport(target, source, origin, () => {})
+  applySheetXmlImport(target, first, 'local-user')
+  const secondSource = parsedSheet(); secondSource.metadata.xmlDataSource = '<second/>'
+  const second = await planSheetXmlImport(target, secondSource, origin, () => {})
+  applySheetXmlImport(target, second, 'local-user')
+  assert.deepEqual(target.metadata.xmlDataImports.map(entry => entry.source), ['<data/>', '<second/>'])
+  assert.equal(target.metadata.xmlDataImport.source, '<second/>')
+  target.metadata.xmlDataImports = Array(4096).fill(target.metadata.xmlDataImport)
+  const before = cloneModel(target)
+  assert.throws(() => applySheetXmlImport(target, first, 'local-user'), /预算/)
+  assert.deepEqual(target, before)
+})
+
+test('importing into a directly opened XML sheet preserves its original source', async () => {
+  const target = parsedSheet(), source = parsedSheet(); source.metadata.xmlDataSource = '<added/>'
+  const plan = await planSheetXmlImport(target, source, origin, () => {})
+  applySheetXmlImport(target, plan, 'local-user')
+  assert.deepEqual(target.metadata.xmlDataImports.map(entry => entry.source), ['<data/>', '<added/>'])
+  assert.deepEqual(target.metadata.xmlDataImports[0].range, { startRow: 0, startCol: 0, endRow: 2, endCol: 1 })
+})
 test('XML DTO rejects getters, unknown fields and invalid names while source identity stays outside the small signature', () => {
   const input = { unitId: 'book', sheetId: 'sheet', range: origin, text: '<r/>' }
   let touched = false

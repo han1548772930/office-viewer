@@ -14,7 +14,7 @@ export const CONTENT_CONTROL_DATE_FORMATS = ['yyyy-MM-dd', 'yyyy/MM/dd', 'M/d/yy
 
 export function contentControlCheckboxStyle(control: DocumentContentControl): ContentControlCheckboxStyle | undefined {
   const raw = control.metadata?.checkboxStyle
-  const defaults = CONTENT_CONTROL_CHECKBOX_STYLES.Cross
+  const defaults = control.checkbox?.groupKey ? CONTENT_CONTROL_CHECKBOX_STYLES.Round : CONTENT_CONTROL_CHECKBOX_STYLES.Cross
   const sameState = (actual: CheckboxState | undefined, fallback: CheckboxState, expected: CheckboxState) => {
     const value = actual?.value ?? fallback.value!
     return /^(?:0x)?[\da-f]{1,6}$/i.test(value) && Number.parseInt(value.replace(/^0x/i, ''), 16) === Number.parseInt(expected.value!, 16)
@@ -34,7 +34,7 @@ export function isContentControlCheckboxStyle(value: string): value is ContentCo
 }
 
 export function contentControlCheckboxGlyph(control: DocumentContentControl, checked = control.checked ?? control.checkbox?.checked ?? false): { text: string; fontFamily: string } {
-  const defaults = CONTENT_CONTROL_CHECKBOX_STYLES.Cross
+  const defaults = control.checkbox?.groupKey ? CONTENT_CONTROL_CHECKBOX_STYLES.Round : CONTENT_CONTROL_CHECKBOX_STYLES.Cross
   const state = checked ? control.checkbox?.checkedState : control.checkbox?.uncheckedState
   const fallback = checked ? defaults.checkedState : defaults.uncheckedState
   const value = state?.value ?? fallback.value

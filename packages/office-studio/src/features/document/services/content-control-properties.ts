@@ -3,11 +3,12 @@ import type { ContentControlPatch } from './content-controls'
 import { validateContentControlCheckboxState, validateContentControlDateProperties, validateContentControlListItems } from './content-control-presentation'
 import { assertDocumentContentControlTableRowRange } from '../model/content-control-table-rows'
 import { assertDocumentContentControlBlockRange } from '../model/content-control-block-range'
+import { validateDocumentTextFormProperties } from './document-text-form-format'
 
 const propertyKeys = [
   'type', 'placement', 'alias', 'title', 'tag', 'appearance', 'color', 'placeholder', 'placeholderDocPart', 'showingPlaceholder',
   'temporary', 'lock', 'checkbox', 'multiLine', 'dateFormat', 'dateLocale', 'dateCalendar', 'dateStorage', 'items', 'parentId',
-  'repeatingSection', 'tableRowRange', 'blockRange', 'docPart', 'dataBinding', 'rawSdtPr', 'rawSdtEndPr', 'metadata',
+  'repeatingSection', 'tableRowRange', 'blockRange', 'docPart', 'dataBinding', 'rawSdtPr', 'rawSdtEndPr', 'metadata', 'form', 'textForm',
 ] as const satisfies ReadonlyArray<keyof ContentControlPatch>
 
 const stringKeys = ['alias', 'title', 'tag', 'color', 'placeholder', 'dateFormat', 'dateLocale', 'dateCalendar', 'dateStorage', 'parentId', 'rawSdtPr', 'rawSdtEndPr'] as const
@@ -29,12 +30,24 @@ export function validateContentControlPropertyPatch(patch: ContentControlPatch, 
   if (patch.checkbox !== undefined) {
     assertObject(patch.checkbox, 'checkbox')
     if (typeof patch.checkbox.checked !== 'boolean') throw new TypeError('复选框状态必须是布尔值。')
+    validateStringFields(patch.checkbox, ['groupKey'])
+    if (patch.checkbox.groupKey !== undefined && (patch.type ?? current?.type) !== 'checkbox') throw new TypeError('单选分组只能用于复选框控件。')
     for (const key of ['checkedState', 'uncheckedState'] as const) {
       const state = patch.checkbox[key]
       if (state !== undefined) { assertObject(state, key); validateContentControlCheckboxState(state) }
     }
   }
   if (patch.items !== undefined) validateContentControlListItems(patch.items)
+  if (patch.form !== undefined) {
+    assertObject(patch.form, 'form')
+    if (Object.keys(patch.form).some(key => !['required', 'key', 'label', 'helpText'].includes(key))) throw new TypeError('表单属性包含未知字段。')
+    validateBooleanField(patch.form, 'required')
+    validateStringFields(patch.form, ['key', 'label', 'helpText'])
+  }
+  if (patch.textForm !== undefined) {
+    if ((patch.type ?? current?.type) !== 'text') throw new TypeError('文本表单格式只能用于纯文本控件。')
+    validateDocumentTextFormProperties(patch.textForm)
+  }
   if (patch.tableRowRange !== undefined) assertDocumentContentControlTableRowRange(patch.tableRowRange)
   if (patch.blockRange !== undefined) assertDocumentContentControlBlockRange(patch.blockRange)
   const rowRange = Object.hasOwn(patch, 'tableRowRange') ? patch.tableRowRange : current?.tableRowRange

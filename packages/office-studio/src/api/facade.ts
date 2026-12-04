@@ -538,6 +538,31 @@ export class FOffice {
   registerComponent(name: string, component: Component, options?: { override?: boolean }): Disposable {
     return workbenchMenuRegistryFor(this.studio).registerComponent(name, component, options)
   }
+  getComponentManager() {
+    const registry = workbenchMenuRegistryFor(this.studio)
+    return { register: (name: string, component: Component, options?: { override?: boolean }) => registry.registerComponent(name, component, options),
+      get: (name: string) => registry.getComponent(name), has: (name: string) => registry.hasComponent(name), getNames: () => registry.componentNames() }
+  }
+  addFonts(fonts: readonly import('../platform/ribbon/workbench-font-catalog').OfficeFontCatalogInput[]): Disposable {
+    return workbenchMenuRegistryFor(this.studio).addFonts(fonts)
+  }
+  getFonts(): import('../platform/ribbon/ribbon-fonts').OfficeFontList['families'] { return workbenchMenuRegistryFor(this.studio).fonts().families }
+  getShortcut() { return workbenchMenuRegistryFor(this.studio).shortcuts }
+  registerPlugin(plugin: import('./office-plugins').OfficePlugin, config?: Record<string, unknown>): Promise<Disposable> { return this.studio.registerPlugin(plugin, config) }
+  unregisterPlugin(id: string): void { this.studio.unregisterPlugin(id) }
+  getInstalledPlugins(): string[] { return this.studio.getInstalledPlugins() }
+  registerUIPart(part: WorkbenchUiPart, component: string | Component, options?: import('../platform/ribbon/workbench-ui-extensions').OfficeUIPartOptions): Disposable {
+    return workbenchMenuRegistryFor(this.studio).registerUIPart(part, component, options)
+  }
+  openSidebar(options: import('../platform/ribbon/workbench-ui-extensions').OfficeOverlayOptions): Disposable {
+    return workbenchMenuRegistryFor(this.studio).ui.open('sidebar', options)
+  }
+  openDialog(options: import('../platform/ribbon/workbench-ui-extensions').OfficeOverlayOptions): Disposable {
+    return workbenchMenuRegistryFor(this.studio).ui.open('dialog', options)
+  }
+  showMessage(options: string | import('../platform/ribbon/workbench-ui-extensions').OfficeMessageOptions): Disposable {
+    return workbenchMenuRegistryFor(this.studio).ui.message(typeof options === 'string' ? { content: options } : options)
+  }
   setCurrent(unitId: string): void {
     if (this.studio.getWorkbookModel(unitId)) this.studio.activateWorkbook(unitId)
     else if (this.studio.getDocumentModel(unitId)) this.studio.activateDocument(unitId)
@@ -4152,6 +4177,12 @@ export class FDocument {
   }
   getContentControls(): FDocumentContentControl[] {
     return getDocumentContentControls(this.model()).map((control) => new FDocumentContentControl(this, control.id))
+  }
+  validateForms(): import('../features/document/services/document-form-validation').DocumentFormValidationResult {
+    return this.api.executeCommandSync('doc.operation.validate-form', { unitId: this.id, expectedRevision: this.getModelRevision() })
+  }
+  completeForms(): import('../features/document/services/document-form-validation').DocumentFormCompletionResult {
+    return this.api.executeCommandSync('doc.command.complete-form', { unitId: this.id, expectedRevision: this.getModelRevision() })
   }
   getContentControl(id: string): FDocumentContentControl | null {
     return getDocumentContentControl(this.model(), id) ? new FDocumentContentControl(this, id) : null

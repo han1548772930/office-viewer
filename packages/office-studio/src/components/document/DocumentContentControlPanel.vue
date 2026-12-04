@@ -12,6 +12,7 @@ import type { ContentControlPatch } from '../../features/document/services/conte
 import { assertContentControlPropertyDraftCurrent, contentControlPropertyDraftPatch, validateContentControlPropertyPatch } from '../../features/document/services/content-control-properties'
 import { CONTENT_CONTROL_CHECKBOX_STYLES, CONTENT_CONTROL_DATE_FORMATS, contentControlCheckboxStyle, isContentControlCheckboxStyle, validateContentControlCheckboxState, validateContentControlDateProperties, validateContentControlListItems } from '../../features/document/services/content-control-presentation'
 import { documentGlossaryChoices, type DocumentGlossaryEdit } from '../../features/document/services/document-glossary'
+import DocumentContentControlFormFields from './DocumentContentControlFormFields.vue'
 
 type ContentControlProperties = Partial<DocumentContentControl> & {
   date?: { format?: string; locale?: string; calendar?: string; storage?: string }
@@ -42,6 +43,7 @@ const propertyComposing = ref(false)
 const customCheckboxEditing = ref(false)
 const customCheckboxInput = ref<{ focus: () => void }>()
 const validationError = ref('')
+const formCheck = ref<{ valid: boolean; message: string }>()
 const glossaryEntryId = ref<string>()
 const glossaryDraft = shallowRef<Extract<DocumentGlossaryEdit, { name: string }>>()
 const listKeys = ref<string[]>([])
@@ -114,7 +116,7 @@ watch(() => [props.open, props.selectedControlId, props.documentApi] as const, (
   baseline.value = control ? cloneModel(control) : undefined
   glossaryEntryId.value = undefined
   glossaryDraft.value = undefined
-  validationError.value = ''; saving.value = false; propertyComposing.value = false; customCheckboxEditing.value = false
+  validationError.value = ''; formCheck.value = undefined; saving.value = false; propertyComposing.value = false; customCheckboxEditing.value = false
   if (control) {
     Object.assign(properties, cloneModel(control))
     properties.date = {
@@ -134,6 +136,17 @@ watch(glossaryChoices, choices => {
 function patch(next: Partial<DocumentContentControl>): void {
   if (props.readOnly) return
   Object.assign(properties, next)
+}
+
+function checkSavedForms(complete = false): void {
+  try {
+    const result = complete ? props.documentApi?.completeForms() : props.documentApi?.validateForms()
+    if (!result) return
+    formCheck.value = { valid: result.valid, message: result.valid ? `已保存的 ${result.values.length} 个表单项均通过检查。`
+      : result.issues.map(issue => `${issue.key || issue.controlId}：${issue.message}`).join('；') }
+  } catch (error) {
+    validationError.value = error instanceof Error ? error.message : String(error)
+  }
 }
 
 function patchDate(patch: NonNullable<ContentControlProperties['date']>): void {
@@ -275,6 +288,8 @@ async function save(): Promise<void> {
       color: properties.color,
       placeholder: properties.placeholder,
       temporary: properties.temporary,
+      form: properties.form,
+      textForm: properties.textForm,
       multiLine: properties.multiLine,
       dataBinding: properties.dataBinding,
       metadata: properties.metadata,
@@ -322,6 +337,7 @@ async function save(): Promise<void> {
     <Form v-if="selected" ref="form" :model="properties" :disabled="readOnly" layout="vertical" class="content-control-properties" :style="themeStyle"
       @finish="save" @compositionstart="propertyComposing = true" @compositionend="propertyComposing = false">
       <Alert v-if="validationError" type="error" :message="validationError" show-icon />
+      <Alert v-if="formCheck" :type="formCheck.valid ? 'success' : 'warning'" :message="formCheck.message" show-icon />
       <Alert v-else-if="stale" type="warning" :message="t('doc.content-control.stale-properties', '文档已更新，请重新打开属性后再编辑。')" show-icon />
       <section class="properties-grid">
         <FormItem :label="t('doc.content-control.type', '类型')">
@@ -362,6 +378,10 @@ async function save(): Promise<void> {
       <section v-if="isText" class="properties-section">
         <FormItem v-if="isPlainText" name="multiLine"><Checkbox :checked="properties.multiLine ?? false" @change="value => patch({ multiLine: checkboxValue(value) })">{{ t('doc.content-control.multiline', '允许多行') }}</Checkbox></FormItem>
         <FormItem name="temporary"><Checkbox :checked="properties.temporary ?? false" @change="value => patch({ temporary: checkboxValue(value) })">{{ t('doc.content-control.temporary', '临时控件') }}</Checkbox></FormItem>
+      </section>
+
+      <section v-if="['text', 'richText', 'checkbox', 'date', 'dropDownList', 'comboBox', 'picture'].includes(selected.type)" class="properties-section">
+        <DocumentContentControlFormFields :control="properties" :read-only="readOnly || stale || saving" @patch="patch" />
       </section>
 
       <section v-if="isCheckbox" class="properties-grid properties-section">
@@ -474,6 +494,8 @@ async function save(): Promise<void> {
       </section>
 
       <footer class="properties-footer">
+        <Button html-type="button" :disabled="saving || propertyComposing" @click="checkSavedForms()">检查已保存表单</Button>
+        <Button html-type="button" :disabled="readOnly || stale || saving || propertyComposing" @click="checkSavedForms(true)">完成填写</Button>
         <Button html-type="button" :disabled="false" @click="close">{{ t('common.cancel', '取消') }}</Button>
         <Button type="primary" html-type="submit" :loading="saving" :disabled="readOnly || propertyComposing">{{ t('common.save', '保存') }}</Button>
       </footer>

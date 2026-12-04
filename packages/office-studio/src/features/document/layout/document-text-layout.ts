@@ -14,6 +14,7 @@ import { documentBidiInvisible, documentBidiVisualOrder, documentRtlBidiText, ty
 import { documentShapingContext } from './document-shaped-text'
 import { DocumentNativeShaping } from './document-native-shaping'
 import { documentLineBreakForbidden, documentWordJoiningCharacter } from './document-line-breaking'
+import { documentCombGlyphs } from './document-form-comb-layout'
 
 export function paragraphLineHeight(fontHeight: number, style: DocumentBlock['style']): number {
   if (style.spacingRule === 'exact') return Math.max(1, style.lineHeight)
@@ -60,6 +61,7 @@ export interface TextWrappingOptions {
    * before the current physical page/column/wrap band. */
   paragraphRuns?: readonly DocumentRun[]
   sourceOffset?: number
+  combControls?: readonly import('../../../domain/model').DocumentContentControl[]
 }
 
 /** Leader text is measured decoration; the original tab remains one UTF-16 glyph. */
@@ -221,7 +223,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
     else if (!token.note && !token.imageAtom && !token.shapeAtom && !token.chartAtom && !token.latex && token.text !== '\t' && token.text !== '\n' && token.text !== '\u2028') token.width = measurer.measure(token.text, token.font, token.direction)
   }
   const prepareGlyphs = (input: readonly RawGlyph[], merge: boolean, physicalLine: boolean): RawGlyph[] => {
-    const prepared: RawGlyph[] = [], plain = (token: RawGlyph) => !token.note && !token.imageAtom && !token.shapeAtom && !token.chartAtom && !token.latex
+    const prepared: RawGlyph[] = [], plain = (token: RawGlyph) => !token.comb && !token.note && !token.imageAtom && !token.shapeAtom && !token.chartAtom && !token.latex
       && !['\t', '\n', '\u2028'].includes(token.text) && (token.text === '\u00ad' || !documentBidiInvisible(token.text))
     const physicalText = physicalLine ? input.map(token => token.displayText ?? token.text).join('') : undefined
     let displayOffset = 0
@@ -261,6 +263,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
   // Wrapping keeps graphemes editable even when a font combines several of
   // them into a ligature. The completed physical line is reshaped below.
   tokens = prepareGlyphs(tokens, false, false)
+  tokens = documentCombGlyphs(tokens, options.combControls, options.sourceOffset ?? 0, textUnits, runs[0], measurer, resolvedFont, bidi?.paragraphLevel ?? fallbackBase)
   const lines: RawLine[] = []
   let glyphs: RawGlyph[] = []
   let lineStart = 0
@@ -410,14 +413,14 @@ export function positionLine(raw: RawLine, target: TextTarget, x: number, y: num
   const tabbed = raw.leadingAdvance !== undefined || raw.glyphs.some(glyph => glyph.tab !== undefined)
   const spare = Math.max(0, width - raw.width)
   const shift = tabbed && raw.tabDirection === 'rtl' ? spare : !tabbed && align === 'center' ? spare / 2 : !tabbed && align === 'right' ? spare : 0
-  const spaces = raw.glyphs.filter(glyph => glyph.text === ' ').length
+  const spaces = raw.glyphs.filter(glyph => glyph.text === ' ' && !glyph.comb).length
   const gap = !tabbed && align === 'justify' && justify && spaces ? spare / spaces : 0
   const baseline = y + (lineHeight - raw.fontHeight) / 2 + (raw.ascent ?? raw.fontHeight * 0.82)
   let cursor = x + shift + (raw.leadingAdvance ?? 0)
   const positions = new Map<number, LayoutGlyph>()
   const visual = documentBidiVisualOrder(raw.glyphs.map((glyph, sourceIndex) => ({ ...glyph, sourceIndex })), raw.bidiBaseLevel ?? 0)
   for (const glyph of visual) {
-    const value: LayoutGlyph = { ...glyph, x: cursor, y, height: lineHeight, naturalWidth: glyph.width, width: glyph.width + (glyph.text === ' ' ? gap : 0) }
+    const value: LayoutGlyph = { ...glyph, x: cursor, y, height: lineHeight, naturalWidth: glyph.width, width: glyph.width + (glyph.text === ' ' && !glyph.comb ? gap : 0) }
     value.direction = glyph.bidiLevel! % 2 ? 'rtl' : 'ltr'
     if (glyph.latex) {
       const offset = glyph.run.verticalAlign === 'superscript' ? -glyph.run.fontSize * 0.4 : glyph.run.verticalAlign === 'subscript' ? glyph.run.fontSize * 0.2 : 0

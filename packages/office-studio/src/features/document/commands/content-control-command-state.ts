@@ -1,5 +1,6 @@
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
+import { documentBlockHostForId } from '../model/document-block-host'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import { assertDocumentContentControlValueEditable, assertDocumentRepeatingSectionItemEditable } from '../services/content-controls'
 import { resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
@@ -20,6 +21,14 @@ export function contentControlValueCommandState(model: DocumentModel, command: D
     if (command.id === 'doc.command.set-content-control-checked' && control.type !== 'checkbox'
       || command.id === 'doc.command.select-content-control-item' && !['dropDownList', 'comboBox'].includes(control.type)
       || command.id === 'doc.command.set-content-control-value' && !['text', 'richText', 'date', 'dropDownList', 'comboBox'].includes(control.type)) return { available: false, reason: '此控件不支持该值操作。' }
+    if (command.id === 'doc.command.set-content-control-checked' && command.params.checked && control.checkbox?.groupKey) {
+      for (const peer of model.contentControls ?? []) if (peer.id !== control.id && peer.type === 'checkbox'
+        && peer.checkbox?.groupKey === control.checkbox.groupKey && (peer.checked ?? peer.checkbox.checked)) {
+        const peerState = contentControlEditCommandState(model, peer.id,
+          { ...options, host: documentBlockHostForId(model, peer.blockId) }, () => undefined)
+        if (!peerState.available) return peerState
+      }
+    }
     if (command.id === 'doc.command.reset-content-control-placeholder') {
       if (!['text', 'richText', 'date', 'dropDownList', 'comboBox', 'picture'].includes(control.type)
         || !control.placeholder) return { available: false, reason: '此控件没有可恢复的占位文字。' }

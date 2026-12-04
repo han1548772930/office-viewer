@@ -37,6 +37,7 @@ import { normalizeWorkbookNativeTableTheme, normalizeWorkbookNativeTableThemes, 
 import { restoreNativeSheetEmbedTabs } from './office-embedding-interop'
 import { hydrateNativeSheetOfficeEmbeds } from './office-native-sheet-embedding'
 import { normalizeDocument } from './documentNormalizer'
+import { normalizeNativeSheetProtection } from '../domain/sheet-native-protection.ts'
 
 function normalizeCell(value: unknown): SpreadsheetCell {
   const raw = record(value)
@@ -73,8 +74,12 @@ function normalizeCell(value: unknown): SpreadsheetCell {
       wrap, rotation: sourceRotation === 255 ? 0 : sourceRotation,
       rotationVertical: style.rotationVertical === true || sourceRotation === 255, indent: finite(style.indent),
       shrinkToFit: !wrap && style.shrinkToFit === true, border: record(style.border), metadata: style,
+      ...(style.protection != null ? { protection: {
+        locked: record(style.protection).locked !== false, hidden: record(style.protection).hidden === true,
+      } } : {}),
     },
     metadata: { source: raw, ...(typeof raw.hyperlinkTooltip === 'string' ? { hyperlinkTooltip: raw.hyperlinkTooltip } : {}),
+      ...(record(raw.metadata).xmlDataDate1900 === true ? { xmlDataDate1900: true } : {}),
       ...normalizeWorkbookNativeFormula(raw.nativeFormula, { row, col, formula }) },
   }
   if (raw.directStyleProperties !== undefined) {
@@ -284,6 +289,7 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
     conditionalFormats,
     rangeProtectionRules,
     worksheetProtection,
+    ...(raw.nativeProtection == null ? {} : { nativeProtection: normalizeNativeSheetProtection(raw.nativeProtection) }),
     defaultColumnWidth: axis.defaultColumnWidth, defaultRowHeight: axis.defaultRowHeight, defaultRowAutoHeight: axis.defaultRowAutoHeight,
     rowCount: Math.max(rowCount, axis.rowExtent, finite(dimensions.lastRow, -1) + 1, autoFilter ? autoFilter.range.endRow + 1 : 0,
       Math.max(0, Math.floor(finite(frozen.firstRow) + finite(frozen.rows))) + 1),
@@ -301,6 +307,26 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
       || Number(xmlData.rows) < 1 || Number(xmlData.columns) < 1 || Number(xmlData.rows) * Number(xmlData.columns) > 250_000
       || typeof xmlData.source !== 'string') throw new TypeError('XML 数据来源或范围无效。')
     normalized.metadata = { ...normalized.metadata, xmlDataExtent: { rows: xmlData.rows, columns: xmlData.columns }, xmlDataSource: xmlData.source }
+  }
+  const xmlDataSource = record(raw.sourceAxisDimensions)
+  const xmlDataImports = xmlDataSource.xmlDataImports ?? (xmlDataSource.xmlDataImport ? [xmlDataSource.xmlDataImport] : [])
+  if (!Array.isArray(xmlDataImports) || xmlDataImports.length > 4096) throw new TypeError('XML 数据导入来源列表无效。')
+  let xmlSourceBytes = 0
+  for (const entry of xmlDataImports) {
+    const xmlDataImport = record(entry)
+    const range = record(xmlDataImport.range)
+    if (xmlDataImport.version !== 1 || typeof xmlDataImport.source !== 'string' || !xmlDataImport.source || xmlDataImport.source.length > 16 * 1024 * 1024
+      || ![range.startRow, range.endRow, range.startCol, range.endCol].every(Number.isSafeInteger)
+      || Number(range.startRow) < 0 || Number(range.startCol) < 0 || Number(range.endRow) >= 1_048_576 || Number(range.endCol) >= 16_384
+      || Number(range.startRow) > Number(range.endRow) || Number(range.startCol) > Number(range.endCol)
+      || (Number(range.endRow) - Number(range.startRow) + 1) * (Number(range.endCol) - Number(range.startCol) + 1) > 250_000) {
+      throw new TypeError('XML 数据导入来源无效。')
+    }
+    xmlSourceBytes += xmlDataImport.source.length * 3
+    if (xmlSourceBytes > 64 * 1024 * 1024) throw new TypeError('XML 数据导入来源超过保存预算。')
+  }
+  if (xmlDataImports.length) {
+    normalized.metadata = { ...normalized.metadata, xmlDataImport: cloneModel(xmlDataImports.at(-1)), xmlDataImports: cloneModel(xmlDataImports) }
   }
   applyImportedSheetShapes(normalized, raw.shapes)
   applyImportedWorkbookImages(normalized, raw.images, raw.backgroundImage)

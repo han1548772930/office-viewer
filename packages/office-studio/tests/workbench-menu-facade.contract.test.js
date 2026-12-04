@@ -82,6 +82,176 @@ test('component and UI settings remain scoped to the studio and disposal cannot 
   assert.throws(() => api.createSubmenu({ id: 'cycle', title: '循环' }).addSubmenu(null))
 })
 
+test('component manager restores the previous live owner after override unload', t => {
+  const first = runtime(t), second = runtime(t), base = { render: () => null }, override = { render: () => null }
+  const manager = first.api.getComponentManager(), owner = manager.register('shared-name', base)
+  const replacement = first.api.registerComponent('shared-name', override)
+  assert.equal(manager.get('shared-name'), override)
+  assert.equal(second.api.getComponentManager().has('shared-name'), false)
+  assert.throws(() => manager.register('shared-name', base, { override: false }))
+  replacement.dispose(); assert.equal(manager.get('shared-name'), base)
+  assert.deepEqual(manager.getNames(), ['shared-name'])
+  owner.dispose(); owner.dispose(); assert.equal(manager.has('shared-name'), false)
+})
+
+test('font catalog has disposable instance owners, stable fallback and no document history changes', t => {
+  const first = runtime(t), second = runtime(t), depth = first.studio.editor.history.units[first.studio.activeWorkbookId].undo.length
+  const source = [{ name: 'Project Sans', label: '项目字体' }]
+  const a = first.api.addFonts(source), b = first.api.addFonts([{ value: 'Project Sans', label: '替换标签' }, 'Project Serif'])
+  source[0].name = 'mutated'
+  assert.deepEqual(first.api.getFonts(), [{ value: 'Project Sans', label: '替换标签' }, { value: 'Project Serif' }])
+  assert.deepEqual(second.api.getFonts(), [])
+  const merged = first.registry.fonts({ override: true, families: [{ value: 'Host Font' }] })
+  assert.equal(merged.override, true); assert.equal(merged.families.length, 3)
+  merged.families[1].label = 'changed return'
+  assert.equal(first.api.getFonts()[0].label, '替换标签')
+  b.dispose(); assert.deepEqual(first.api.getFonts(), [{ value: 'Project Sans', label: '项目字体' }])
+  a.dispose(); assert.deepEqual(first.api.getFonts(), [])
+  assert.equal(first.studio.editor.history.units[first.studio.activeWorkbookId].undo.length, depth)
+  assert.throws(() => first.api.addFonts(['ok', { name: '' }]))
+  assert.deepEqual(first.api.getFonts(), [])
+  first.studio.dispose(); assert.throws(() => first.api.addFonts(['disposed']))
+})
+
+test('UI parts and themed overlays follow unit owners and close exactly once on unmount', t => {
+  const { api, registry } = runtime(t), closed = [], opened = [], component = { render: () => null }
+  const part = api.registerUIPart(product.BuiltInUIPart.CUSTOM_LEFT, component, { id: 'left', unitId: 'menu-workbook', order: 2 })
+  assert.equal(registry.ui.parts[0].component, component)
+  assert.throws(() => api.registerUIPart('unknown', component))
+  const first = registry.ui.bindHost('menu-workbook'), second = registry.ui.bindHost('menu-workbook')
+  assert.equal(registry.ui.ownsHost('menu-workbook', first.token), false)
+  assert.equal(registry.ui.ownsHost('menu-workbook', second.token), true)
+  const overlay = api.openDialog({ id: 'dialog', component, onOpen: () => opened.push('dialog'), onClose: () => closed.push('dialog') })
+  registry.ui.opened(registry.ui.overlays[0]); registry.ui.opened(registry.ui.overlays[0])
+  assert.deepEqual(opened, ['dialog'])
+  first.dispose(); assert.equal(registry.ui.overlays.length, 1)
+  second.dispose(); assert.deepEqual(closed, ['dialog']); assert.equal(registry.ui.overlays.length, 0)
+  overlay.dispose(); assert.deepEqual(closed, ['dialog'])
+  const notice = api.showMessage({ content: 'Saved', duration: 0, onClose: () => closed.push('message') })
+  notice.dispose(); notice.dispose(); assert.deepEqual(closed, ['dialog', 'message'])
+  part.dispose(); assert.equal(registry.ui.parts.length, 0)
+})
+
+test('overlay replacement callbacks cannot reopen entries after the instance is disposed', t => {
+  const { api, registry, studio } = runtime(t), component = { render: () => null }
+  api.openSidebar({ id: 'same', component, onClose: () => studio.dispose() })
+  assert.throws(() => api.openSidebar({ id: 'same', component }), /释放/)
+  assert.equal(registry.ui.overlays.length, 0)
+})
+
+test('plugin installation rolls back commands, UI and services and supports clean reinstall', async t => {
+  const { api, studio, registry } = runtime(t), service = Symbol('data'), released = []
+  studio.provideService(service, 'host')
+  const plugin = { id: 'example', defaults: { value: 1 }, install(context) {
+    assert.equal(context.config.value, 2)
+    context.provide(service, 'plugin')
+    context.registerCommand('plugin.command.example', () => 'result')
+    context.addFonts(['Plugin Font']); context.registerUIPart(product.BuiltInUIPart.CUSTOM_RIGHT, { render: () => null })
+    context.own({ dispose: () => released.push('last') })
+    throw new Error('install failed')
+  } }
+  await assert.rejects(api.registerPlugin(plugin, { value: 2 }), /install failed/)
+  assert.deepEqual(released, ['last']); assert.equal(studio.getService(service), 'host')
+  assert.deepEqual(api.getFonts(), []); assert.equal(registry.ui.parts.length, 0); assert.deepEqual(api.getInstalledPlugins(), [])
+  plugin.install = context => { context.provide(service, 'ready'); context.registerCommand('plugin.command.example', () => 'result') }
+  const owner = await api.registerPlugin(plugin)
+  assert.equal(await studio.executeCommand('plugin.command.example', {}), 'result')
+  assert.equal(studio.getService(service), 'ready'); owner.dispose(); assert.equal(studio.getService(service), 'host')
+  await api.registerPlugin(plugin); assert.deepEqual(api.getInstalledPlugins(), ['example'])
+})
+
+test('plugin dependencies and asynchronous disposal cannot leave late owned resources alive', async t => {
+  const { api, studio } = runtime(t), released = []
+  const base = await api.registerPlugin({ id: 'base', install() {} })
+  const dependent = await api.registerPlugin({ id: 'dependent', dependencies: ['base'], install() {} })
+  assert.throws(() => base.dispose(), /依赖/)
+  dependent.dispose(); base.dispose(); assert.deepEqual(api.getInstalledPlugins(), [])
+  let complete
+  const pending = api.registerPlugin({ id: 'late', async install(context) {
+    context.own({ dispose: () => released.push('early') })
+    await new Promise(resolve => { complete = resolve })
+    return { dispose: () => released.push('late') }
+  } })
+  studio.dispose(); complete()
+  await assert.rejects(pending, /释放|取消/)
+  assert.deepEqual(released, ['early', 'late'])
+})
+
+test('plugin configuration rejects accessors before executing them', async t => {
+  const { api } = runtime(t); let reads = 0
+  await assert.rejects(api.registerPlugin({ id: 'config', install() {} }, { get value() { reads++; return 1 } }), /访问器/)
+  assert.equal(reads, 0)
+})
+
+test('plugin cleanup cannot reenter disposal or recreate services after shutdown', async t => {
+  const { api, studio } = runtime(t); let releases = 0
+  await api.registerPlugin({ id: 'reentrant', install(context) { context.own({ dispose() {
+    releases++; studio.dispose()
+    assert.throws(() => studio.provideService('late', 1), /释放/)
+  } }) } })
+  studio.dispose(); assert.equal(releases, 1)
+  await assert.rejects(async () => api.registerPlugin({ id: 'late', install() {} }), /释放/)
+})
+
+test('throwing lifecycle observers cannot interrupt final owner cleanup', async t => {
+  const { api, studio, registry } = runtime(t); let releases = 0, notices = 0
+  await api.registerPlugin({ id: 'throw-on-release', install(context) {
+    context.own({ dispose() { releases++; throw new Error('cleanup failure') } })
+    context.createMenu({ id: 'owned', title: 'Owned', action: () => {} }).appendTo('ribbon.start.format')
+  } })
+  studio.events.addEvent('LifeCycleChanged', event => { if (event.stage === 'disposed') { notices++; throw new Error('observer failure') } })
+  studio.dispose(); studio.dispose()
+  assert.equal(releases, 1); assert.equal(notices, 1); assert.equal(studio.isDisposed, true)
+  assert.equal(studio.getWorkbookModel('menu-workbook'), undefined)
+  assert.equal(registry.decorateTabs(baseTabs())[0].groups[0].items.length, 1)
+  assert.ok(studio.getEventListenerErrors().some(entry => entry.error.message === 'observer failure'))
+  assert.ok(studio.getEventListenerErrors().some(entry => entry.error.message === 'cleanup failure'))
+})
+
+test('plugin configuration rejects sparse and extended arrays and oversized values', async t => {
+  const { api } = runtime(t)
+  for (const value of [Array(2), Object.assign([1], { extra: true }), 'x'.repeat(1024 * 1024 + 1)]) {
+    await assert.rejects(api.registerPlugin({ id: 'invalid-data', install() {} }, { value }), /数组|MiB/)
+  }
+})
+
+test('reentrant overlay and message replacement leave only the newest owner', t => {
+  const { api, registry } = runtime(t), component = { render: () => null }, closed = []
+  api.openDialog({ id: 'same', component, onClose: () => api.openDialog({ id: 'same', title: 'newest', component }) })
+  api.openDialog({ id: 'same', title: 'middle', component, onClose: () => closed.push('middle') })
+  assert.equal(registry.ui.overlays.length, 1); assert.equal(registry.ui.overlays[0].title, 'newest')
+  assert.deepEqual(closed, ['middle'])
+  api.showMessage({ id: 'same', content: 'first', onClose: () => api.showMessage({ id: 'same', content: 'newest' }) })
+  api.showMessage({ id: 'same', content: 'middle' })
+  assert.equal(registry.ui.messages.length, 1); assert.equal(registry.ui.messages[0].content, 'newest')
+})
+
+test('menu owners restore previous registrations without removing another owner', t => {
+  const { api, registry } = runtime(t)
+  const original = api.createMenu({ id: 'owned', title: 'Host', action: () => {} })
+  original.appendTo('ribbon.start.format')
+  const plugin = api.createMenu({ id: 'owned', title: 'Plugin', action: () => {} })
+  const mount = plugin.appendTo('ribbon.start.format')
+  const title = () => registry.decorateTabs(baseTabs())[0].groups[0].items.find(item => item.id === 'owned')?.title
+  assert.equal(title(), 'Plugin'); mount.dispose(); assert.equal(title(), 'Host')
+  plugin.dispose(); assert.equal(title(), 'Host')
+  original.dispose(); assert.equal(title(), undefined)
+  assert.throws(() => original.appendTo('ribbon.start.format'), /释放/)
+})
+
+test('failed plugin installation releases menu trees and overlays as well as commands', async t => {
+  const { api, registry } = runtime(t); let closed = 0
+  await assert.rejects(api.registerPlugin({ id: 'menu-plugin', install(context) {
+    const action = context.createMenu({ id: 'action', title: 'Action', action: () => {} })
+    context.createSubmenu({ id: 'tree', title: 'Tree' }).addSubmenu(action).appendTo('ribbon.plugin.extra')
+    context.openDialog({ component: { render: () => null }, onClose: () => closed++ })
+    context.showMessage('Loading')
+    throw new Error('setup failed')
+  } }), /setup failed/)
+  assert.equal(registry.decorateTabs(baseTabs()).some(tab => tab.id === 'plugin'), false)
+  assert.equal(registry.ui.overlays.length, 0); assert.equal(registry.ui.messages.length, 0); assert.equal(closed, 1)
+})
+
 test('a nested menu mount follows the complete parent path and shares its current disabled guard', async t => {
   const { api, registry } = runtime(t)
   let calls = 0

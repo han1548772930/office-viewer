@@ -5,62 +5,64 @@
 //! and ZIP implementation are supplied by the parent writer crate.
 
 use crate::{ExportError, ExportWarning, opc::Package, xml};
+use office_io_common::chart_options::Axis as ChartAxisInput;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use office_io_common::chart_options::Axis as ChartAxisInput;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[path = "xlsx_filter.rs"]
 mod auto_filter;
-#[path = "xlsx_gridline_colors.rs"]
-mod gridline_colors;
-#[path = "xlsx_native_compat.rs"]
-mod native_compat;
-#[path = "xlsx_validation.rs"]
-mod data_validation;
-#[path = "xlsx_sparkline.rs"]
-mod sparkline;
-#[path = "xlsx_pivot.rs"]
-mod pivot;
-#[path = "xlsx_table.rs"]
-mod table;
-#[path = "xlsx_defined_names.rs"]
-mod defined_names;
-#[path = "xlsx_sheet_names.rs"]
-mod sheet_names_projection;
-#[path = "xlsx_formula_calendar.rs"]
-mod formula_calendar;
 #[path = "xlsx_calculated_columns.rs"]
 mod calculated_columns;
-#[path = "xlsx_table_theme.rs"]
-mod table_theme;
-#[path = "xlsx_dimensions.rs"]
-mod dimensions;
-#[path = "xlsx_outline.rs"]
-mod outline;
-#[path = "xlsx_conditional_formula.rs"]
-mod conditional_formula;
-#[path = "xlsx_conditional_source.rs"]
-mod conditional_source;
 #[path = "xlsx_chart.rs"]
 mod chart;
 #[path = "xlsx_chart_sheets.rs"]
 mod chart_sheets;
-#[path = "xlsx_watermark.rs"]
-mod watermark;
-#[path = "xlsx_print.rs"]
-mod print;
-#[path = "xlsx_shapes.rs"]
-mod shapes;
-#[path = "xlsx_images.rs"]
-mod images;
-#[path = "xlsx_rich_links.rs"]
-mod rich_links;
+#[path = "xlsx_conditional_formula.rs"]
+mod conditional_formula;
+#[path = "xlsx_conditional_source.rs"]
+mod conditional_source;
+#[path = "xlsx_validation.rs"]
+mod data_validation;
+#[path = "xlsx_defined_names.rs"]
+mod defined_names;
+#[path = "xlsx_dimensions.rs"]
+mod dimensions;
 #[path = "xlsx_embeds.rs"]
 mod embedded_snapshots;
+#[path = "xlsx_formula_calendar.rs"]
+mod formula_calendar;
+#[path = "xlsx_gridline_colors.rs"]
+mod gridline_colors;
+#[path = "xlsx_images.rs"]
+mod images;
+#[path = "xlsx_native_compat.rs"]
+mod native_compat;
 #[path = "xlsx_native_embeds.rs"]
 mod native_embeds;
+#[path = "xlsx_outline.rs"]
+mod outline;
+#[path = "xlsx_pivot.rs"]
+mod pivot;
+#[path = "xlsx_print.rs"]
+mod print;
+#[path = "xlsx_rich_links.rs"]
+mod rich_links;
+#[path = "xlsx_shapes.rs"]
+mod shapes;
+#[path = "xlsx_sheet_names.rs"]
+mod sheet_names_projection;
+#[path = "xlsx_sparkline.rs"]
+mod sparkline;
+#[path = "xlsx_table.rs"]
+mod table;
+#[path = "xlsx_table_theme.rs"]
+mod table_theme;
+#[path = "xlsx_watermark.rs"]
+mod watermark;
+#[path = "xlsx_xml_data.rs"]
+mod xml_data;
 use chart::chart_xml;
 
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -80,18 +82,24 @@ const REL_APP: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties";
 const REL_HYPERLINK: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
-const REL_PIVOT_TABLE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable";
-const REL_PIVOT_CACHE_DEFINITION: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition";
-const REL_PIVOT_CACHE_RECORDS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheRecords";
+const REL_PIVOT_TABLE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable";
+const REL_PIVOT_CACHE_DEFINITION: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition";
+const REL_PIVOT_CACHE_RECORDS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheRecords";
 const MAX_ROW_INDEX: u32 = 1_048_575;
 const MAX_COLUMN_INDEX: u32 = 16_383;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkbookInput {
-    #[serde(default)] print_settings: Option<Value>,
-    #[serde(default)] watermark: Option<office_io_common::sheet_watermark::Watermark>,
-    #[serde(default)] office_sheet_watermark_tile: Option<office_io_common::sheet_watermark::WatermarkTile>,
+    #[serde(default)]
+    print_settings: Option<Value>,
+    #[serde(default)]
+    watermark: Option<office_io_common::sheet_watermark::Watermark>,
+    #[serde(default)]
+    office_sheet_watermark_tile: Option<office_io_common::sheet_watermark::WatermarkTile>,
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -125,11 +133,18 @@ struct WorkbookInput {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SheetInput {
-    #[serde(default)] images: Vec<Value>,
-    #[serde(default)] background_image: Option<Value>,
-    #[serde(default)] shapes: Vec<office_io_common::sheet_shape::Shape>,
-    #[serde(default)] drawing_state: Option<Value>,
-    #[serde(skip)] print_projection: Option<office_io_common::sheet_print::NativePrint>,
+    #[serde(default)]
+    native_protection: Option<office_io_common::sheet_native_protection::SheetProtection>,
+    #[serde(default)]
+    images: Vec<Value>,
+    #[serde(default)]
+    background_image: Option<Value>,
+    #[serde(default)]
+    shapes: Vec<office_io_common::sheet_shape::Shape>,
+    #[serde(default)]
+    drawing_state: Option<Value>,
+    #[serde(skip)]
+    print_projection: Option<office_io_common::sheet_print::NativePrint>,
     #[serde(skip)]
     filter_date1904: bool,
     #[serde(skip)]
@@ -263,11 +278,16 @@ struct ConditionalFormatStyleInput {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct ChartInput {
-    #[serde(default)] metadata: Option<Value>,
-    #[serde(default)] name: Option<String>,
-    #[serde(default)] description: Option<String>,
-    #[serde(default)] visible: Option<bool>,
-    #[serde(default)] selectable: Option<bool>,
+    #[serde(default)]
+    metadata: Option<Value>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    visible: Option<bool>,
+    #[serde(default)]
+    selectable: Option<bool>,
     #[serde(default)]
     drawing_geometry: Option<office_io_common::sheet_shape::Affine>,
     #[serde(default)]
@@ -363,25 +383,35 @@ struct AuthoredChartOptions {
 }
 
 impl Default for AuthoredChartOptions {
-    fn default() -> Self { Self { typed: Default::default(), source: Value::Object(Map::new()) } }
+    fn default() -> Self {
+        Self {
+            typed: Default::default(),
+            source: Value::Object(Map::new()),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for AuthoredChartOptions {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let source = Value::deserialize(deserializer)?;
-        let typed: office_io_common::chart_options::Options = serde_json::from_value(source.clone()).map_err(serde::de::Error::custom)?;
+        let typed: office_io_common::chart_options::Options =
+            serde_json::from_value(source.clone()).map_err(serde::de::Error::custom)?;
         typed.validate_paints().map_err(serde::de::Error::custom)?;
         Ok(Self { typed, source })
     }
 }
 
 impl Serialize for AuthoredChartOptions {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> { self.source.serialize(serializer) }
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.source.serialize(serializer)
+    }
 }
 
 impl std::ops::Deref for AuthoredChartOptions {
     type Target = office_io_common::chart_options::Options;
-    fn deref(&self) -> &Self::Target { &self.typed }
+    fn deref(&self) -> &Self::Target {
+        &self.typed
+    }
 }
 
 fn default_chart_orientation() -> String {
@@ -391,7 +421,6 @@ fn default_chart_orientation() -> String {
 fn default_chart_legend_position() -> String {
     "bottom".to_owned()
 }
-
 
 #[derive(Debug, Deserialize, Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
@@ -447,6 +476,8 @@ struct CellInput {
 #[serde(rename_all = "camelCase")]
 struct StyleInput {
     #[serde(default)]
+    protection: Option<CellProtectionInput>,
+    #[serde(default)]
     font: Option<FontInput>,
     #[serde(default)]
     fill: Option<String>,
@@ -470,6 +501,17 @@ struct StyleInput {
     shrink_to_fit: bool,
     #[serde(default, rename = "metadata")]
     _metadata: Option<Value>,
+}
+
+/// ONLYOFFICE XlsxFormat/Styles/Xfs.cpp CProtection: omitted locked is true,
+/// omitted hidden is false. Keep the authored presence separate from defaults.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CellProtectionInput {
+    #[serde(default)]
+    locked: Option<bool>,
+    #[serde(default)]
+    hidden: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -511,7 +553,11 @@ enum FontScriptInput {
 }
 impl FontScriptInput {
     fn xml_value(self) -> &'static str {
-        match self { Self::Baseline => "baseline", Self::Superscript => "superscript", Self::Subscript => "subscript" }
+        match self {
+            Self::Baseline => "baseline",
+            Self::Superscript => "superscript",
+            Self::Subscript => "subscript",
+        }
     }
 }
 
@@ -521,6 +567,7 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct StyleKey {
+    protection: Option<CellProtectionInput>,
     font: FontKey,
     fill: String,
     horizontal: String,
@@ -647,9 +694,14 @@ impl StyleRegistry {
         index
     }
 
-    fn register_conditional_style_xml(&mut self, style: &office_io_common::conditional_format_xml::Element) -> usize {
+    fn register_conditional_style_xml(
+        &mut self,
+        style: &office_io_common::conditional_format_xml::Element,
+    ) -> usize {
         let key = style.fingerprint();
-        if let Some(index) = self.conditional_style_ids.get(&key) { return *index }
+        if let Some(index) = self.conditional_style_ids.get(&key) {
+            return *index;
+        }
         let index = self.conditional_styles.len();
         self.conditional_styles.push(style.render());
         self.conditional_style_ids.insert(key, index);
@@ -670,6 +722,7 @@ fn style_key(style: Option<&StyleInput>) -> StyleKey {
     };
     let Some(style) = style else {
         return StyleKey {
+            protection: None,
             font: default_font,
             fill: "none".to_owned(),
             horizontal: "general".to_owned(),
@@ -706,6 +759,7 @@ fn style_key(style: Option<&StyleInput>) -> StyleKey {
         _ => "general".to_owned(),
     };
     StyleKey {
+        protection: style.protection.clone(),
         font,
         fill,
         horizontal,
@@ -753,7 +807,10 @@ fn normalize_color(value: &str) -> String {
     let upper = stripped.to_ascii_uppercase();
     if upper.len() == 3 && upper.bytes().all(|ch| ch.is_ascii_hexdigit()) {
         let mut rgb = String::from("FF");
-        for ch in upper.chars() { rgb.push(ch); rgb.push(ch); }
+        for ch in upper.chars() {
+            rgb.push(ch);
+            rgb.push(ch);
+        }
         return rgb;
     }
     if upper.len() == 6 && upper.bytes().all(|ch| ch.is_ascii_hexdigit()) {
@@ -761,7 +818,10 @@ fn normalize_color(value: &str) -> String {
     } else if upper.len() == 8 && upper.bytes().all(|ch| ch.is_ascii_hexdigit()) {
         upper
     } else if let Ok(([red, green, blue], alpha)) = office_io_common::chart_color::rgba(value) {
-        format!("{:02X}{red:02X}{green:02X}{blue:02X}", (alpha * 255.0).round() as u8)
+        format!(
+            "{:02X}{red:02X}{green:02X}{blue:02X}",
+            (alpha * 255.0).round() as u8
+        )
     } else {
         "FF000000".to_owned()
     }
@@ -785,11 +845,19 @@ fn border_key(value: Option<&Value>) -> String {
             _ => String::new(),
         }
     };
-    ["left", "right", "top", "bottom", "diagonal", "diagonalUp", "diagonalDown"]
-        .iter()
-        .map(|key| format!("{key}={}", edge(key)))
-        .collect::<Vec<_>>()
-        .join(";")
+    [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "diagonal",
+        "diagonalUp",
+        "diagonalDown",
+    ]
+    .iter()
+    .map(|key| format!("{key}={}", edge(key)))
+    .collect::<Vec<_>>()
+    .join(";")
 }
 
 fn format_number(value: f64) -> String {
@@ -849,7 +917,10 @@ fn range_ref(range: &RangeInput) -> Option<String> {
 fn cell_from_entry(key: &str, value: &Value) -> Option<CellInput> {
     let mut cell = serde_json::from_value::<CellInput>(value.clone()).ok()?;
     let (row, col) = parse_a1(key)
-        .or_else(|| key.split_once(':').and_then(|(row, col)| Some((parse_index(row)?, parse_index(col)?))))
+        .or_else(|| {
+            key.split_once(':')
+                .and_then(|(row, col)| Some((parse_index(row)?, parse_index(col)?)))
+        })
         .or_else(|| Some((cell.row?, cell.col?)))?;
     cell.row = Some(row);
     cell.col = Some(col);
@@ -968,8 +1039,13 @@ fn style_xml(registry: &StyleRegistry) -> String {
         if has_alignment {
             xf.push_str(" applyAlignment=\"1\"");
         }
-        if has_alignment {
+        if key.protection.is_some() {
+            xf.push_str(" applyProtection=\"1\"");
+        }
+        if has_alignment || key.protection.is_some() {
             xf.push('>');
+        }
+        if has_alignment {
             xf.push_str("<alignment");
             if key.horizontal != "general" {
                 xf.push_str(&attr("horizontal", &key.horizontal));
@@ -994,17 +1070,34 @@ fn style_xml(registry: &StyleRegistry) -> String {
             if key.shrink_to_fit {
                 xf.push_str(" shrinkToFit=\"1\"");
             }
-            xf.push_str("/></xf>");
+            xf.push_str("/>");
+        }
+        if let Some(protection) = &key.protection {
+            xf.push_str(&format!(
+                "<protection locked=\"{}\" hidden=\"{}\"/>",
+                u8::from(protection.locked.unwrap_or(true)),
+                u8::from(protection.hidden.unwrap_or(false))
+            ));
+        }
+        if has_alignment || key.protection.is_some() {
+            xf.push_str("</xf>");
         } else {
             xf.push_str("/>");
         }
         xml_out.push_str(&xf);
     }
     xml_out.push_str("</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>");
-    xml_out.push_str(&format!("<dxfs count=\"{}\">", registry.conditional_styles.len()));
-    for style in &registry.conditional_styles { xml_out.push_str(style); }
+    xml_out.push_str(&format!(
+        "<dxfs count=\"{}\">",
+        registry.conditional_styles.len()
+    ));
+    for style in &registry.conditional_styles {
+        xml_out.push_str(style);
+    }
     xml_out.push_str(&format!("</dxfs><tableStyles count=\"{}\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleMedium9\">", registry.table_styles.len()));
-    for style in registry.table_styles.values() { xml_out.push_str(style); }
+    for style in registry.table_styles.values() {
+        xml_out.push_str(style);
+    }
     xml_out.push_str("</tableStyles></styleSheet>");
     xml_out
 }
@@ -1025,9 +1118,13 @@ fn border_xml(value: &str) -> String {
         }
         let mut pieces = value.splitn(2, ':');
         let style = match pieces.next().unwrap_or("thin") {
-            "dash-dot" => "dashDot", "dash-dot-dot" => "dashDotDot",
-            "medium-dashed" => "mediumDashed", "medium-dash-dot" => "mediumDashDot",
-            "medium-dash-dot-dot" => "mediumDashDotDot", "slant-dash-dot" => "slantDashDot", other => other,
+            "dash-dot" => "dashDot",
+            "dash-dot-dot" => "dashDotDot",
+            "medium-dashed" => "mediumDashed",
+            "medium-dash-dot" => "mediumDashDot",
+            "medium-dash-dot-dot" => "mediumDashDotDot",
+            "slant-dash-dot" => "slantDashDot",
+            other => other,
         };
         let color = pieces.next().unwrap_or("");
         if color.is_empty() {
@@ -1050,7 +1147,16 @@ fn border_xml(value: &str) -> String {
             .iter()
             .map(|name| edge(name, name))
             .collect::<String>(),
-        edge("diagonal", if down { "diagonalDown" } else if up { "diagonalUp" } else { "diagonal" }),
+        edge(
+            "diagonal",
+            if down {
+                "diagonalDown"
+            } else if up {
+                "diagonalUp"
+            } else {
+                "diagonal"
+            }
+        ),
     )
 }
 
@@ -1065,7 +1171,9 @@ fn worksheet_xml(
     drawing_rel_id: Option<&str>,
 ) -> Result<(String, Vec<rich_links::NativeCellLink>), ExportError> {
     let outline = outline::prepare(sheet)?;
-    warnings.extend(outline.warnings.iter().map(|warning| ExportWarning::new("OUTLINE_PROJECTION", format!("{}: {warning}", sheet.name))));
+    warnings.extend(outline.warnings.iter().map(|warning| {
+        ExportWarning::new("OUTLINE_PROJECTION", format!("{}: {warning}", sheet.name))
+    }));
     let mut cells = Vec::<CellInput>::new();
     for (key, value) in &sheet.cells {
         if let Some(cell) = cell_from_entry(key, value) {
@@ -1092,7 +1200,8 @@ fn worksheet_xml(
     if limited_borders > 0 {
         warnings.push(ExportWarning::new("LIMITED_DIAGONAL_BORDER", format!("{}: {limited_borders} cell(s) have compound diagonals or different diagonal pens that standard XLSX cell borders cannot fully represent", sheet.name)));
     }
-    let (hyperlinks, rich_link_extension) = rich_links::prepare(&cells, workbook, sheet_index, sheet_names, warnings)?;
+    let (hyperlinks, rich_link_extension) =
+        rich_links::prepare(&cells, workbook, sheet_index, sheet_names, warnings)?;
     let mut max_row = sheet.row_count.unwrap_or(0).saturating_sub(1);
     let mut max_col = sheet.column_count.unwrap_or(0).saturating_sub(1);
     for cell in &cells {
@@ -1113,7 +1222,10 @@ fn worksheet_xml(
         .auto_filter
         .as_ref()
         .is_some_and(|filter| !filter.columns.is_empty());
-    out.push_str(&print::sheet_properties(sheet, outline.sheet_properties_xml(filter_mode)?)?);
+    out.push_str(&print::sheet_properties(
+        sheet,
+        outline.sheet_properties_xml(filter_mode)?,
+    )?);
     out.push_str(&format!(
         "<dimension ref=\"{}:{}\"/>",
         cell_ref(0, 0),
@@ -1136,11 +1248,17 @@ fn worksheet_xml(
         out.push_str(" showGridLines=\"0\"");
     }
     if sheet.frozen_first_row > 0 || sheet.frozen_first_column > 0 {
-        out.push_str(&format!(" topLeftCell=\"{}\"", cell_ref(sheet.frozen_first_row, sheet.frozen_first_column)));
+        out.push_str(&format!(
+            " topLeftCell=\"{}\"",
+            cell_ref(sheet.frozen_first_row, sheet.frozen_first_column)
+        ));
     }
     out.push('>');
     out.push_str(&native_compat::frozen_pane_xml(
-        sheet.frozen_rows, sheet.frozen_cols, sheet.frozen_first_row, sheet.frozen_first_column,
+        sheet.frozen_rows,
+        sheet.frozen_cols,
+        sheet.frozen_first_row,
+        sheet.frozen_first_column,
     ));
     out.push_str("</sheetView></sheetViews>");
     let axis = dimensions::prepare(sheet)?;
@@ -1161,14 +1279,35 @@ fn worksheet_xml(
     // stream spans into the XML without constructing a million-row lookup map.
     let mut manual_hidden_rows = axis.manual_hidden_row_indices().peekable();
     let mut outline_rows = outline.row_indices().peekable();
-    while let Some(row) = [cell_rows.peek().map(|(row, _)| *row), dimension_rows.peek().copied(), manual_hidden_rows.peek().copied(), outline_rows.peek().copied()]
-        .into_iter().flatten().min() {
-        let mut row_cells = if cell_rows.peek().is_some_and(|(index, _)| *index == row) { cell_rows.next().unwrap().1 } else { Vec::new() };
-        if dimension_rows.peek() == Some(&row) { dimension_rows.next(); }
-        if manual_hidden_rows.peek() == Some(&row) { manual_hidden_rows.next(); }
-        if outline_rows.peek() == Some(&row) { outline_rows.next(); }
+    while let Some(row) = [
+        cell_rows.peek().map(|(row, _)| *row),
+        dimension_rows.peek().copied(),
+        manual_hidden_rows.peek().copied(),
+        outline_rows.peek().copied(),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+    {
+        let mut row_cells = if cell_rows.peek().is_some_and(|(index, _)| *index == row) {
+            cell_rows.next().unwrap().1
+        } else {
+            Vec::new()
+        };
+        if dimension_rows.peek() == Some(&row) {
+            dimension_rows.next();
+        }
+        if manual_hidden_rows.peek() == Some(&row) {
+            manual_hidden_rows.next();
+        }
+        if outline_rows.peek() == Some(&row) {
+            outline_rows.next();
+        }
         row_cells.sort_by_key(|cell| cell.col.unwrap_or(0));
-        let hidden = hidden_rows.contains(&row) || axis.manual_row_hidden(row) || outline.row_hidden(row) || axis.row_size(row).height == 0.0;
+        let hidden = hidden_rows.contains(&row)
+            || axis.manual_row_hidden(row)
+            || outline.row_hidden(row)
+            || axis.row_size(row).height == 0.0;
         let mut attrs = format!(" r=\"{}\"", row + 1);
         attrs.push_str(&axis.row_attributes(row));
         attrs.push_str(&outline.row_attributes(row));
@@ -1184,7 +1323,16 @@ fn worksheet_xml(
         out.push_str("</row>");
     }
     out.push_str("</sheetData>");
-    out.push_str(&native_compat::worksheet_filter_xml(sheet, workbook, &sheet_ids[sheet_index], registry, warnings)?);
+    if let Some(protection) = &sheet.native_protection {
+        out.push_str(&protection.to_xml().map_err(ExportError::invalid)?);
+    }
+    out.push_str(&native_compat::worksheet_filter_xml(
+        sheet,
+        workbook,
+        &sheet_ids[sheet_index],
+        registry,
+        warnings,
+    )?);
     let mut merges = sheet
         .merged_ranges
         .iter()
@@ -1206,12 +1354,21 @@ fn worksheet_xml(
     if !hyperlinks.is_empty() {
         out.push_str("<hyperlinks>");
         for (link_index, link) in hyperlinks.iter().enumerate() {
-            let tip = link.tooltip.as_deref().map(|value| xml::attr("tooltip", value)
-                .replace('\r', "&#13;").replace('\n', "&#10;").replace('\t', "&#9;")).unwrap_or_default();
+            let tip = link
+                .tooltip
+                .as_deref()
+                .map(|value| {
+                    xml::attr("tooltip", value)
+                        .replace('\r', "&#13;")
+                        .replace('\n', "&#10;")
+                        .replace('\t', "&#9;")
+                })
+                .unwrap_or_default();
             if let Some(location) = hyperlink_location(&link.target, sheet_ids, sheet_names) {
                 out.push_str(&format!(
                     "<hyperlink ref=\"{}\" location=\"{}\"{tip}/>",
-                    link.reference, esc(&location)
+                    link.reference,
+                    esc(&location)
                 ));
             } else {
                 let id = format!("rIdHyperlink{}", link_index + 1);
@@ -1232,16 +1389,29 @@ fn worksheet_xml(
     let outline_extension = outline.extension_xml(sheet, &out)?;
     let validation_extension = data_validation::extension_xml(sheet, &validation)?;
     let mut extensions = sparkline::write_xml(&sheet.name, &sheet.cells, warnings)?;
-    let additions = format!("{}{axis_extension}{outline_extension}{validation_extension}{rich_link_extension}", conditional.extension);
-    if extensions.is_empty() { extensions = format!("<extLst>{additions}</extLst>"); }
-    else if let Some(position) = extensions.rfind("</extLst>") { extensions.insert_str(position, &additions); }
-    else { return Err(ExportError::invalid("worksheet extensions have no closing container")); }
+    let additions = format!(
+        "{}{axis_extension}{outline_extension}{validation_extension}{rich_link_extension}",
+        conditional.extension
+    );
+    if extensions.is_empty() {
+        extensions = format!("<extLst>{additions}</extLst>");
+    } else if let Some(position) = extensions.rfind("</extLst>") {
+        extensions.insert_str(position, &additions);
+    } else {
+        return Err(ExportError::invalid(
+            "worksheet extensions have no closing container",
+        ));
+    }
     out.push_str(&extensions);
     out.push_str("</worksheet>");
     Ok((out, hyperlinks))
 }
 
-fn hyperlink_location(target: &str, sheet_ids: &[String], sheet_names: &[String]) -> Option<String> {
+fn hyperlink_location(
+    target: &str,
+    sheet_ids: &[String],
+    sheet_names: &[String],
+) -> Option<String> {
     if !target.starts_with('#') {
         return None;
     }
@@ -1259,10 +1429,15 @@ fn hyperlink_location(target: &str, sheet_ids: &[String], sheet_names: &[String]
             _ => {}
         }
     }
-    let index = sheet_ids.iter().position(|id| Some(id.as_str()) == gid.as_deref())?;
+    let index = sheet_ids
+        .iter()
+        .position(|id| Some(id.as_str()) == gid.as_deref())?;
     let name = sheet_names.get(index)?;
     let range = range?;
-    let quoted_name = if name.chars().any(|character| character.is_whitespace() || character == '\'') {
+    let quoted_name = if name
+        .chars()
+        .any(|character| character.is_whitespace() || character == '\'')
+    {
         format!("'{}'", name.replace('\'', "''"))
     } else {
         name.clone()
@@ -1280,97 +1455,233 @@ fn decode_query_component(value: &str) -> Option<String> {
             decoded.push(u8::from_str_radix(hex, 16).ok()?);
             index += 3;
         } else {
-            decoded.push(if bytes[index] == b'+' { b' ' } else { bytes[index] });
+            decoded.push(if bytes[index] == b'+' {
+                b' '
+            } else {
+                bytes[index]
+            });
             index += 1;
         }
     }
     String::from_utf8(decoded).ok()
 }
 
-fn write_conditional_formats(sheet: &SheetInput, registry: &mut StyleRegistry, warnings: &mut Vec<ExportWarning>) -> Result<conditional_source::ConditionalOutput, ExportError> {
+fn write_conditional_formats(
+    sheet: &SheetInput,
+    registry: &mut StyleRegistry,
+    warnings: &mut Vec<ExportWarning>,
+) -> Result<conditional_source::ConditionalOutput, ExportError> {
     conditional_source::write(sheet, registry, warnings)
 }
 
-fn write_conditional_rule(out: &mut String, rule: &ConditionalFormatInput, dxf_id: Option<usize>, priority: u32, operator: &str) -> Result<(), ExportError> {
-    let text_rule = matches!(rule.rule_type.as_str(), "containsText" | "notContainsText" | "beginsWith" | "endsWith") || rule.sub_type.as_deref() == Some("text");
+fn write_conditional_rule(
+    out: &mut String,
+    rule: &ConditionalFormatInput,
+    dxf_id: Option<usize>,
+    priority: u32,
+    operator: &str,
+) -> Result<(), ExportError> {
+    let text_rule = matches!(
+        rule.rule_type.as_str(),
+        "containsText" | "notContainsText" | "beginsWith" | "endsWith"
+    ) || rule.sub_type.as_deref() == Some("text");
     let text_operator = match rule.rule_type.as_str() {
-        "notContainsText" => "notContainsText", "beginsWith" => "beginsWith", "endsWith" => "endsWith", _ => operator,
+        "notContainsText" => "notContainsText",
+        "beginsWith" => "beginsWith",
+        "endsWith" => "endsWith",
+        _ => operator,
     };
     let average = rule.rule_type == "average" || rule.sub_type.as_deref() == Some("average");
     let xml_type = if text_rule {
         match text_operator {
             "equal" | "notEqual" => "expression",
-            "notContains" | "notContainsText" => "notContainsText", "beginsWith" => "beginsWith", "endsWith" => "endsWith",
-            "containsBlanks" => "containsBlanks", "notContainsBlanks" => "notContainsBlanks", "containsErrors" => "containsErrors",
-            "notContainsErrors" => "notContainsErrors", _ => "containsText",
+            "notContains" | "notContainsText" => "notContainsText",
+            "beginsWith" => "beginsWith",
+            "endsWith" => "endsWith",
+            "containsBlanks" => "containsBlanks",
+            "notContainsBlanks" => "notContainsBlanks",
+            "containsErrors" => "containsErrors",
+            "notContainsErrors" => "notContainsErrors",
+            _ => "containsText",
         }
-    } else if average && matches!(operator, "equal" | "notEqual") { "expression" }
-    else {
+    } else if average && matches!(operator, "equal" | "notEqual") {
+        "expression"
+    } else {
         match rule.rule_type.as_str() {
             "cellIs" => "cellIs",
             "highlightCell" => match rule.sub_type.as_deref().unwrap_or("number") {
-                "number" => "cellIs", "formula" => "expression", "timePeriod" => "timePeriod", "duplicateValues" => "duplicateValues",
-                "uniqueValues" => "uniqueValues", "rank" => "top10", "average" => "aboveAverage",
-                _ => return Err(ExportError::invalid("unsupported conditional format subtype")),
+                "number" => "cellIs",
+                "formula" => "expression",
+                "timePeriod" => "timePeriod",
+                "duplicateValues" => "duplicateValues",
+                "uniqueValues" => "uniqueValues",
+                "rank" => "top10",
+                "average" => "aboveAverage",
+                _ => {
+                    return Err(ExportError::invalid(
+                        "unsupported conditional format subtype",
+                    ));
+                }
             },
-            "duplicateValues" => "duplicateValues", "uniqueValues" => "uniqueValues", "timePeriod" => "timePeriod",
-            "top10" | "rank" => "top10", "average" => "aboveAverage", "expression" => "expression", "dataBar" => "dataBar",
-            "colorScale" => "colorScale", "iconSet" => "iconSet",
-            _ => return Err(ExportError::invalid(format!("conditional format {} has an unsupported rule type", rule.id))),
+            "duplicateValues" => "duplicateValues",
+            "uniqueValues" => "uniqueValues",
+            "timePeriod" => "timePeriod",
+            "top10" | "rank" => "top10",
+            "average" => "aboveAverage",
+            "expression" => "expression",
+            "dataBar" => "dataBar",
+            "colorScale" => "colorScale",
+            "iconSet" => "iconSet",
+            _ => {
+                return Err(ExportError::invalid(format!(
+                    "conditional format {} has an unsupported rule type",
+                    rule.id
+                )));
+            }
         }
     };
     let visual = matches!(xml_type, "dataBar" | "colorScale" | "iconSet");
     let mut attrs = format!("type=\"{}\" priority=\"{}\"", xml_type, priority);
-    if let Some(id) = dxf_id { attrs.push_str(&format!(" dxfId=\"{id}\"")); }
+    if let Some(id) = dxf_id {
+        attrs.push_str(&format!(" dxfId=\"{id}\""));
+    }
     if xml_type == "cellIs" {
-        if !matches!(operator, "equal" | "notEqual" | "greaterThan" | "greaterThanOrEqual" | "lessThan" | "lessThanOrEqual" | "between" | "notBetween") {
-            return Err(ExportError::invalid("conditional format has an invalid number operator"));
+        if !matches!(
+            operator,
+            "equal"
+                | "notEqual"
+                | "greaterThan"
+                | "greaterThanOrEqual"
+                | "lessThan"
+                | "lessThanOrEqual"
+                | "between"
+                | "notBetween"
+        ) {
+            return Err(ExportError::invalid(
+                "conditional format has an invalid number operator",
+            ));
         }
         attrs.push_str(&format!(" operator=\"{}\"", esc(operator)));
     }
     if xml_type == "top10" {
-        if rule.is_bottom { attrs.push_str(" bottom=\"1\""); }
-        if rule.is_percent { attrs.push_str(" percent=\"1\""); }
-        let rank = rule.value.as_ref().and_then(json_scalar_string).and_then(|value| value.parse::<u32>().ok()).unwrap_or(10);
-        if rank == 0 || rank > if rule.is_percent { 100 } else { 1000 } { return Err(ExportError::invalid("conditional format rank is invalid")); }
+        if rule.is_bottom {
+            attrs.push_str(" bottom=\"1\"");
+        }
+        if rule.is_percent {
+            attrs.push_str(" percent=\"1\"");
+        }
+        let rank = rule
+            .value
+            .as_ref()
+            .and_then(json_scalar_string)
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(10);
+        if rank == 0 || rank > if rule.is_percent { 100 } else { 1000 } {
+            return Err(ExportError::invalid("conditional format rank is invalid"));
+        }
         attrs.push_str(&format!(" rank=\"{rank}\""));
     }
     if xml_type == "aboveAverage" {
-        if matches!(operator, "lessThan" | "lessThanOrEqual") { attrs.push_str(" aboveAverage=\"0\""); }
-        if matches!(operator, "greaterThanOrEqual" | "lessThanOrEqual") { attrs.push_str(" equalAverage=\"1\""); }
+        if matches!(operator, "lessThan" | "lessThanOrEqual") {
+            attrs.push_str(" aboveAverage=\"0\"");
+        }
+        if matches!(operator, "greaterThanOrEqual" | "lessThanOrEqual") {
+            attrs.push_str(" equalAverage=\"1\"");
+        }
     }
-    if xml_type == "timePeriod" { attrs.push_str(&format!(" timePeriod=\"{}\"", esc(operator))); }
-    let text = rule.value.as_ref().and_then(json_scalar_string).unwrap_or_else(|| rule.formula1.clone());
-    if matches!(xml_type, "containsText" | "notContainsText" | "beginsWith" | "endsWith") {
-        let text_operator = if xml_type == "notContainsText" { "notContains" } else { xml_type };
-        attrs.push_str(&format!(" operator=\"{}\" text=\"{}\"", text_operator, esc(&text)));
+    if xml_type == "timePeriod" {
+        attrs.push_str(&format!(" timePeriod=\"{}\"", esc(operator)));
     }
-    if rule.stop_if_true && !visual { attrs.push_str(" stopIfTrue=\"1\""); }
+    let text = rule
+        .value
+        .as_ref()
+        .and_then(json_scalar_string)
+        .unwrap_or_else(|| rule.formula1.clone());
+    if matches!(
+        xml_type,
+        "containsText" | "notContainsText" | "beginsWith" | "endsWith"
+    ) {
+        let text_operator = if xml_type == "notContainsText" {
+            "notContains"
+        } else {
+            xml_type
+        };
+        attrs.push_str(&format!(
+            " operator=\"{}\" text=\"{}\"",
+            text_operator,
+            esc(&text)
+        ));
+    }
+    if rule.stop_if_true && !visual {
+        attrs.push_str(" stopIfTrue=\"1\"");
+    }
     out.push_str(&format!("<cfRule {attrs}>"));
     match xml_type {
-        "cellIs" | "expression" | "containsText" | "notContainsText" | "beginsWith" | "endsWith" | "containsBlanks" | "notContainsBlanks" | "containsErrors" | "notContainsErrors" => {
-            let (row, column) = rule.ranges.first().and_then(range_bounds).map(|(row, column, _, _)| (row, column)).unwrap_or((0, 0));
+        "cellIs" | "expression" | "containsText" | "notContainsText" | "beginsWith"
+        | "endsWith" | "containsBlanks" | "notContainsBlanks" | "containsErrors"
+        | "notContainsErrors" => {
+            let (row, column) = rule
+                .ranges
+                .first()
+                .and_then(range_bounds)
+                .map(|(row, column, _, _)| (row, column))
+                .unwrap_or((0, 0));
             let address = cell_ref(row, column);
             let literal = text.replace('"', "\"\"");
-            let search = text.replace('~', "~~").replace('*', "~*").replace('?', "~?").replace('"', "\"\"");
+            let search = text
+                .replace('~', "~~")
+                .replace('*', "~*")
+                .replace('?', "~?")
+                .replace('"', "\"\"");
             let formula = if text_rule {
                 match text_operator {
-                    "notContains" | "notContainsText" => format!("ISERROR(SEARCH(\"{search}\",{address}))"),
+                    "notContains" | "notContainsText" => {
+                        format!("ISERROR(SEARCH(\"{search}\",{address}))")
+                    }
                     "beginsWith" => format!("LEFT({address},LEN(\"{literal}\"))=\"{literal}\""),
                     "endsWith" => format!("RIGHT({address},LEN(\"{literal}\"))=\"{literal}\""),
-                    "equal" => format!("{address}&\"\"=\"{literal}\""), "notEqual" => format!("{address}&\"\"<>\"{literal}\""),
-                    "containsBlanks" => format!("LEN(TRIM({address}))=0"), "notContainsBlanks" => format!("LEN(TRIM({address}))>0"),
-                    "containsErrors" => format!("ISERROR({address})"), "notContainsErrors" => format!("NOT(ISERROR({address}))"),
+                    "equal" => format!("{address}&\"\"=\"{literal}\""),
+                    "notEqual" => format!("{address}&\"\"<>\"{literal}\""),
+                    "containsBlanks" => format!("LEN(TRIM({address}))=0"),
+                    "notContainsBlanks" => format!("LEN(TRIM({address}))>0"),
+                    "containsErrors" => format!("ISERROR({address})"),
+                    "notContainsErrors" => format!("NOT(ISERROR({address}))"),
                     _ => format!("NOT(ISERROR(SEARCH(\"{search}\",{address})))"),
                 }
-            } else if average { conditional_source::average_predicate(rule, &address)? }
-            else { if rule.formula1.trim().is_empty() { rule.value.as_ref().and_then(json_scalar_string).unwrap_or_default() } else { rule.formula1.clone() }.trim().trim_start_matches('=').to_owned() };
-            if formula.is_empty() { return Err(ExportError::invalid("conditional format is missing its formula")); }
+            } else if average {
+                conditional_source::average_predicate(rule, &address)?
+            } else {
+                if rule.formula1.trim().is_empty() {
+                    rule.value
+                        .as_ref()
+                        .and_then(json_scalar_string)
+                        .unwrap_or_default()
+                } else {
+                    rule.formula1.clone()
+                }
+                .trim()
+                .trim_start_matches('=')
+                .to_owned()
+            };
+            if formula.is_empty() {
+                return Err(ExportError::invalid(
+                    "conditional format is missing its formula",
+                ));
+            }
             out.push_str(&format!("<formula>{}</formula>", esc(&formula)));
             if xml_type == "cellIs" && matches!(operator, "between" | "notBetween") {
-                let second = rule.formula2.as_deref().ok_or_else(|| ExportError::invalid("conditional format is missing its second operand"))?;
-                if second.trim().trim_start_matches('=').is_empty() { return Err(ExportError::invalid("conditional format has an empty second operand")); }
-                out.push_str(&format!("<formula>{}</formula>", esc(second.trim().trim_start_matches('='))));
+                let second = rule.formula2.as_deref().ok_or_else(|| {
+                    ExportError::invalid("conditional format is missing its second operand")
+                })?;
+                if second.trim().trim_start_matches('=').is_empty() {
+                    return Err(ExportError::invalid(
+                        "conditional format has an empty second operand",
+                    ));
+                }
+                out.push_str(&format!(
+                    "<formula>{}</formula>",
+                    esc(second.trim().trim_start_matches('='))
+                ));
             }
         }
         "dataBar" => write_data_bar(out, rule),
@@ -1384,60 +1695,159 @@ fn write_conditional_rule(out: &mut String, rule: &ConditionalFormatInput, dxf_i
 
 fn write_data_bar(out: &mut String, rule: &ConditionalFormatInput) {
     let config = rule.config.as_ref().and_then(Value::as_object);
-    let color = normalize_color(config.and_then(|item| item.get("positiveColor")).and_then(Value::as_str).unwrap_or("#638EC6"));
-    let min = config.and_then(|item| item.get("min")).and_then(Value::as_object);
-    let max = config.and_then(|item| item.get("max")).and_then(Value::as_object);
-    let minimum = min.and_then(|item| item.get("type")).and_then(Value::as_str).unwrap_or("min");
-    let maximum = max.and_then(|item| item.get("type")).and_then(Value::as_str).unwrap_or("max");
+    let color = normalize_color(
+        config
+            .and_then(|item| item.get("positiveColor"))
+            .and_then(Value::as_str)
+            .unwrap_or("#638EC6"),
+    );
+    let min = config
+        .and_then(|item| item.get("min"))
+        .and_then(Value::as_object);
+    let max = config
+        .and_then(|item| item.get("max"))
+        .and_then(Value::as_object);
+    let minimum = min
+        .and_then(|item| item.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("min");
+    let maximum = max
+        .and_then(|item| item.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("max");
     let minimum = if minimum == "autoMin" { "min" } else { minimum };
     let maximum = if maximum == "autoMax" { "max" } else { maximum };
-    let show_value = config.and_then(|item| item.get("isShowValue")).and_then(Value::as_bool).unwrap_or(true);
-    let min_value = min.and_then(|item| item.get("value")).and_then(json_scalar_string);
-    let max_value = max.and_then(|item| item.get("value")).and_then(json_scalar_string);
-    let min_attr = min_value.map(|value| format!(" val=\"{}\"", esc(&value))).unwrap_or_default();
-    let max_attr = max_value.map(|value| format!(" val=\"{}\"", esc(&value))).unwrap_or_default();
-    out.push_str(&format!("<dataBar showValue=\"{}\"><cfvo type=\"{}\"{} /><cfvo type=\"{}\"{} />", if show_value { 1 } else { 0 }, esc(minimum), min_attr, esc(maximum), max_attr));
+    let show_value = config
+        .and_then(|item| item.get("isShowValue"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let min_value = min
+        .and_then(|item| item.get("value"))
+        .and_then(json_scalar_string);
+    let max_value = max
+        .and_then(|item| item.get("value"))
+        .and_then(json_scalar_string);
+    let min_attr = min_value
+        .map(|value| format!(" val=\"{}\"", esc(&value)))
+        .unwrap_or_default();
+    let max_attr = max_value
+        .map(|value| format!(" val=\"{}\"", esc(&value)))
+        .unwrap_or_default();
+    out.push_str(&format!(
+        "<dataBar showValue=\"{}\"><cfvo type=\"{}\"{} /><cfvo type=\"{}\"{} />",
+        if show_value { 1 } else { 0 },
+        esc(minimum),
+        min_attr,
+        esc(maximum),
+        max_attr
+    ));
     out.push_str(&format!("<color rgb=\"{}\"/></dataBar>", color));
 }
 
 fn write_color_scale(out: &mut String, rule: &ConditionalFormatInput) {
-    let thresholds = rule.config.as_ref().and_then(|value| value.get("thresholds")).and_then(Value::as_array);
+    let thresholds = rule
+        .config
+        .as_ref()
+        .and_then(|value| value.get("thresholds"))
+        .and_then(Value::as_array);
     let Some(thresholds) = thresholds else { return };
     out.push_str("<colorScale>");
     for threshold in thresholds {
         let value = threshold.get("value");
-        let kind = value.and_then(|item| item.get("type")).and_then(Value::as_str).unwrap_or("percentile");
-        let amount = value.and_then(|item| item.get("value")).and_then(json_scalar_string).unwrap_or_default();
-        out.push_str(&format!("<cfvo type=\"{}\"{} />", esc(kind), if amount.is_empty() { String::new() } else { format!(" val=\"{}\"", esc(&amount)) }));
+        let kind = value
+            .and_then(|item| item.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("percentile");
+        let amount = value
+            .and_then(|item| item.get("value"))
+            .and_then(json_scalar_string)
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "<cfvo type=\"{}\"{} />",
+            esc(kind),
+            if amount.is_empty() {
+                String::new()
+            } else {
+                format!(" val=\"{}\"", esc(&amount))
+            }
+        ));
     }
     for threshold in thresholds {
-        let color = normalize_color(threshold.get("color").and_then(Value::as_str).unwrap_or("#FFFFFF"));
+        let color = normalize_color(
+            threshold
+                .get("color")
+                .and_then(Value::as_str)
+                .unwrap_or("#FFFFFF"),
+        );
         out.push_str(&format!("<color rgb=\"{}\"/>", color));
     }
     out.push_str("</colorScale>");
 }
 
 fn write_icon_set(out: &mut String, rule: &ConditionalFormatInput) {
-    let icons = rule.config.as_ref().and_then(|value| value.get("icons")).and_then(Value::as_array);
+    let icons = rule
+        .config
+        .as_ref()
+        .and_then(|value| value.get("icons"))
+        .and_then(Value::as_array);
     let Some(icons) = icons else { return };
     let config = rule.config.as_ref().and_then(Value::as_object);
-    let icon_set = config.and_then(|item| item.get("iconSet")).and_then(Value::as_str).unwrap_or("3TrafficLights1");
-    let show_value = config.and_then(|item| item.get("isShowValue")).and_then(Value::as_bool).unwrap_or(true);
-    let reverse = config.and_then(|item| item.get("reverse")).and_then(Value::as_bool).unwrap_or(false);
-    out.push_str(&format!("<iconSet iconSet=\"{}\" showValue=\"{}\" reverse=\"{}\">", esc(icon_set), if show_value { 1 } else { 0 }, if reverse { 1 } else { 0 }));
+    let icon_set = config
+        .and_then(|item| item.get("iconSet"))
+        .and_then(Value::as_str)
+        .unwrap_or("3TrafficLights1");
+    let show_value = config
+        .and_then(|item| item.get("isShowValue"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let reverse = config
+        .and_then(|item| item.get("reverse"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    out.push_str(&format!(
+        "<iconSet iconSet=\"{}\" showValue=\"{}\" reverse=\"{}\">",
+        esc(icon_set),
+        if show_value { 1 } else { 0 },
+        if reverse { 1 } else { 0 }
+    ));
     for (position, icon) in icons.iter().rev().enumerate() {
-        if position == 0 { out.push_str("<cfvo type=\"percent\" val=\"0\"/>"); continue }
+        if position == 0 {
+            out.push_str("<cfvo type=\"percent\" val=\"0\"/>");
+            continue;
+        }
         let value = icon.get("value");
-        let kind = value.and_then(|item| item.get("type")).and_then(Value::as_str).unwrap_or("percent");
-        let amount = value.and_then(|item| item.get("value")).and_then(json_scalar_string).unwrap_or_default();
-        out.push_str(&format!("<cfvo type=\"{}\"{}{} />", esc(kind), if amount.is_empty() { String::new() } else { format!(" val=\"{}\"", esc(&amount)) },
-            if icon.get("operator").and_then(Value::as_str) == Some("greaterThan") { " gte=\"0\"" } else { "" }));
+        let kind = value
+            .and_then(|item| item.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("percent");
+        let amount = value
+            .and_then(|item| item.get("value"))
+            .and_then(json_scalar_string)
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "<cfvo type=\"{}\"{}{} />",
+            esc(kind),
+            if amount.is_empty() {
+                String::new()
+            } else {
+                format!(" val=\"{}\"", esc(&amount))
+            },
+            if icon.get("operator").and_then(Value::as_str) == Some("greaterThan") {
+                " gte=\"0\""
+            } else {
+                ""
+            }
+        ));
     }
     out.push_str("</iconSet>");
 }
 
 fn json_scalar_string(value: &Value) -> Option<String> {
-    match value { Value::String(text) => Some(text.clone()), Value::Number(number) => Some(number.to_string()), _ => None }
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
 }
 
 fn range_bounds(range: &RangeInput) -> Option<(u32, u32, u32, u32)> {
@@ -1494,28 +1904,148 @@ fn drawing_xml(charts: &[(&ChartInput, usize)]) -> Result<String, ExportError> {
         out.push_str(&format!("<xdr:absoluteAnchor><xdr:pos x=\"{}\" y=\"{}\"/><xdr:ext cx=\"{}\" cy=\"{}\"/><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{}\" name=\"Chart {}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"rIdChart{}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:absoluteAnchor>", x, y, cx, cy, local_index + 1, local_index + 1, cx, cy, local_index + 1));
     }
     out.push_str("</xdr:wsDr>");
-    let mut root=office_io_common::conditional_format_xml::parse(&out).map_err(ExportError::invalid)?;
-    for(local_index,(anchor,(chart,_)))in root.children.iter_mut().zip(charts).enumerate(){
-        let frame=if let Some(frame)=&chart.drawing_geometry{frame.clone()}else{office_io_common::sheet_shape::Affine{width:chart.size.width,height:chart.size.height,matrix:office_io_common::sheet_shape::Matrix{a:1.0,b:0.0,c:0.0,d:1.0,e:chart.position.x,f:chart.position.y}}};
-        let(child,parent)=office_io_common::sheet_shape::geometry::split_affine(&frame).map_err(ExportError::invalid)?;
-        if let Some(parent)=parent{
-            let graphic=anchor.children.iter().find(|node|node.name=="graphicFrame").ok_or_else(||ExportError::invalid("chart has no actual frame"))?;let mut graphic=anchor.detached_child(graphic);
-            let mut transform=office_io_common::conditional_format_xml::parse(&format!("<a:root xmlns:a=\"{}\">{}</a:root>",office_io_common::sheet_shape::MAIN_NS,office_io_common::sheet_shape::geometry::transform(&child).map_err(ExportError::invalid)?)).map_err(ExportError::invalid)?.children.remove(0);transform.namespace=office_io_common::sheet_shape::DRAWING_NS.into();transform.qualified_name="xdr:xfrm".into();graphic.replace_children(|node|node.name=="xfrm",vec![transform]);
-            if let Some(properties)=graphic.children.iter_mut().find(|node|node.name=="nvGraphicFramePr").and_then(|node|node.children.iter_mut().find(|node|node.name=="cNvPr")){properties.set_attr("id",(0x80000000u32+(local_index+1)as u32).to_string());}
-            let group=office_io_common::sheet_shape::geometry::affine_group(&parent,(local_index+1)as u32,&graphic.render()).map_err(ExportError::invalid)?;
+    let mut root =
+        office_io_common::conditional_format_xml::parse(&out).map_err(ExportError::invalid)?;
+    for (local_index, (anchor, (chart, _))) in root.children.iter_mut().zip(charts).enumerate() {
+        let frame = if let Some(frame) = &chart.drawing_geometry {
+            frame.clone()
+        } else {
+            office_io_common::sheet_shape::Affine {
+                width: chart.size.width,
+                height: chart.size.height,
+                matrix: office_io_common::sheet_shape::Matrix {
+                    a: 1.0,
+                    b: 0.0,
+                    c: 0.0,
+                    d: 1.0,
+                    e: chart.position.x,
+                    f: chart.position.y,
+                },
+            }
+        };
+        let (child, parent) = office_io_common::sheet_shape::geometry::split_affine(&frame)
+            .map_err(ExportError::invalid)?;
+        if let Some(parent) = parent {
+            let graphic = anchor
+                .children
+                .iter()
+                .find(|node| node.name == "graphicFrame")
+                .ok_or_else(|| ExportError::invalid("chart has no actual frame"))?;
+            let mut graphic = anchor.detached_child(graphic);
+            let mut transform = office_io_common::conditional_format_xml::parse(&format!(
+                "<a:root xmlns:a=\"{}\">{}</a:root>",
+                office_io_common::sheet_shape::MAIN_NS,
+                office_io_common::sheet_shape::geometry::transform(&child)
+                    .map_err(ExportError::invalid)?
+            ))
+            .map_err(ExportError::invalid)?
+            .children
+            .remove(0);
+            transform.namespace = office_io_common::sheet_shape::DRAWING_NS.into();
+            transform.qualified_name = "xdr:xfrm".into();
+            graphic.replace_children(|node| node.name == "xfrm", vec![transform]);
+            if let Some(properties) = graphic
+                .children
+                .iter_mut()
+                .find(|node| node.name == "nvGraphicFramePr")
+                .and_then(|node| node.children.iter_mut().find(|node| node.name == "cNvPr"))
+            {
+                properties.set_attr("id", (0x80000000u32 + (local_index + 1) as u32).to_string());
+            }
+            let group = office_io_common::sheet_shape::geometry::affine_group(
+                &parent,
+                (local_index + 1) as u32,
+                &graphic.render(),
+            )
+            .map_err(ExportError::invalid)?;
             let author:office_io_common::sheet_shape::Shape=serde_json::from_value(serde_json::json!({"id":chart.id,"geometry":frame,"source":{"kind":"preset","preset":"rect"}})).map_err(|error|ExportError::invalid(error.to_string()))?;
-            *anchor=office_io_common::conditional_format_xml::parse(&office_io_common::sheet_shape::geometry::anchor(&author,&group,&frame).map_err(ExportError::invalid)?).map_err(ExportError::invalid)?;continue;
+            *anchor = office_io_common::conditional_format_xml::parse(
+                &office_io_common::sheet_shape::geometry::anchor(&author, &group, &frame)
+                    .map_err(ExportError::invalid)?,
+            )
+            .map_err(ExportError::invalid)?;
+            continue;
         }
-        let transform=office_io_common::sheet_shape::geometry::transform(&frame).map_err(ExportError::invalid)?;let mut transform=office_io_common::conditional_format_xml::parse(&format!("<a:root xmlns:a=\"{}\">{transform}</a:root>",office_io_common::sheet_shape::MAIN_NS)).map_err(ExportError::invalid)?.children.remove(0);
-        let world=transform.children.iter().find(|node|node.name=="off").cloned().ok_or_else(||ExportError::invalid("chart transform has no offset"))?;let extent=transform.children.iter().find(|node|node.name=="ext").cloned().ok_or_else(||ExportError::invalid("chart transform has no extent"))?;
-        if let Some(position)=anchor.children.iter_mut().find(|node|node.name=="pos"){position.set_attr("x",world.attribute_ns("","x").unwrap_or("0"));position.set_attr("y",world.attribute_ns("","y").unwrap_or("0"));}
-        if let Some(size)=anchor.children.iter_mut().find(|node|node.name=="ext"){size.set_attr("cx",extent.attribute_ns("","cx").unwrap_or("1"));size.set_attr("cy",extent.attribute_ns("","cy").unwrap_or("1"));}
-        if let Some(offset)=transform.children.iter_mut().find(|node|node.name=="off"){offset.set_attr("x","0");offset.set_attr("y","0");}
-        transform.namespace=office_io_common::sheet_shape::DRAWING_NS.into();transform.qualified_name="xdr:xfrm".into();
-        let graphic=anchor.children.iter_mut().find(|node|node.name=="graphicFrame").ok_or_else(||ExportError::invalid("chart has no actual native frame"))?;graphic.replace_children(|node|node.name=="xfrm",vec![transform]);
-        if let Some(properties)=graphic.children.iter_mut().find(|node|node.name=="nvGraphicFramePr"){
-            if let Some(named)=properties.children.iter_mut().find(|node|node.name=="cNvPr"){if let Some(name)=&chart.name{named.set_attr("name",name);}if let Some(description)=&chart.description{named.set_attr("descr",description);}if chart.visible==Some(false){named.set_attr("hidden","1");}}
-            if chart.selectable==Some(false){if let Some(visual)=properties.children.iter_mut().find(|node|node.name=="cNvGraphicFramePr"){let mut locks=office_io_common::conditional_format_xml::Element::prefixed(office_io_common::sheet_shape::MAIN_NS,"a","graphicFrameLocks");locks.set_attr("noSelect","1");visual.push(locks);}}
+        let transform = office_io_common::sheet_shape::geometry::transform(&frame)
+            .map_err(ExportError::invalid)?;
+        let mut transform = office_io_common::conditional_format_xml::parse(&format!(
+            "<a:root xmlns:a=\"{}\">{transform}</a:root>",
+            office_io_common::sheet_shape::MAIN_NS
+        ))
+        .map_err(ExportError::invalid)?
+        .children
+        .remove(0);
+        let world = transform
+            .children
+            .iter()
+            .find(|node| node.name == "off")
+            .cloned()
+            .ok_or_else(|| ExportError::invalid("chart transform has no offset"))?;
+        let extent = transform
+            .children
+            .iter()
+            .find(|node| node.name == "ext")
+            .cloned()
+            .ok_or_else(|| ExportError::invalid("chart transform has no extent"))?;
+        if let Some(position) = anchor.children.iter_mut().find(|node| node.name == "pos") {
+            position.set_attr("x", world.attribute_ns("", "x").unwrap_or("0"));
+            position.set_attr("y", world.attribute_ns("", "y").unwrap_or("0"));
+        }
+        if let Some(size) = anchor.children.iter_mut().find(|node| node.name == "ext") {
+            size.set_attr("cx", extent.attribute_ns("", "cx").unwrap_or("1"));
+            size.set_attr("cy", extent.attribute_ns("", "cy").unwrap_or("1"));
+        }
+        if let Some(offset) = transform
+            .children
+            .iter_mut()
+            .find(|node| node.name == "off")
+        {
+            offset.set_attr("x", "0");
+            offset.set_attr("y", "0");
+        }
+        transform.namespace = office_io_common::sheet_shape::DRAWING_NS.into();
+        transform.qualified_name = "xdr:xfrm".into();
+        let graphic = anchor
+            .children
+            .iter_mut()
+            .find(|node| node.name == "graphicFrame")
+            .ok_or_else(|| ExportError::invalid("chart has no actual native frame"))?;
+        graphic.replace_children(|node| node.name == "xfrm", vec![transform]);
+        if let Some(properties) = graphic
+            .children
+            .iter_mut()
+            .find(|node| node.name == "nvGraphicFramePr")
+        {
+            if let Some(named) = properties
+                .children
+                .iter_mut()
+                .find(|node| node.name == "cNvPr")
+            {
+                if let Some(name) = &chart.name {
+                    named.set_attr("name", name);
+                }
+                if let Some(description) = &chart.description {
+                    named.set_attr("descr", description);
+                }
+                if chart.visible == Some(false) {
+                    named.set_attr("hidden", "1");
+                }
+            }
+            if chart.selectable == Some(false) {
+                if let Some(visual) = properties
+                    .children
+                    .iter_mut()
+                    .find(|node| node.name == "cNvGraphicFramePr")
+                {
+                    let mut locks = office_io_common::conditional_format_xml::Element::prefixed(
+                        office_io_common::sheet_shape::MAIN_NS,
+                        "a",
+                        "graphicFrameLocks",
+                    );
+                    locks.set_attr("noSelect", "1");
+                    visual.push(locks);
+                }
+            }
         }
     }
     Ok(root.render())
@@ -1525,8 +2055,8 @@ fn append_drawing_fragments(drawing: String, fragments: &str) -> Result<String, 
     if fragments.is_empty() {
         return Ok(drawing);
     }
-    let mut root = office_io_common::conditional_format_xml::parse(&drawing)
-        .map_err(ExportError::invalid)?;
+    let mut root =
+        office_io_common::conditional_format_xml::parse(&drawing).map_err(ExportError::invalid)?;
     if !root.is(office_io_common::sheet_shape::DRAWING_NS, "wsDr") {
         return Err(ExportError::invalid("invalid worksheet drawing owner"));
     }
@@ -1535,8 +2065,8 @@ fn append_drawing_fragments(drawing: String, fragments: &str) -> Result<String, 
         office_io_common::sheet_shape::DRAWING_NS,
         office_io_common::sheet_shape::MAIN_NS,
     );
-    let additions = office_io_common::conditional_format_xml::parse(&wrapper)
-        .map_err(ExportError::invalid)?;
+    let additions =
+        office_io_common::conditional_format_xml::parse(&wrapper).map_err(ExportError::invalid)?;
     for child in &additions.children {
         root.push(additions.detached_child(child));
     }
@@ -1576,7 +2106,11 @@ fn cell_xml(
         }
         out.push('>');
         let expression = formula.unwrap_or_default().trim_start_matches('=');
-        out.push_str(&format!("<f{}>{}</f>", calculated_columns::xml_attributes(cell, &reference), esc(expression)));
+        out.push_str(&format!(
+            "<f{}>{}</f>",
+            calculated_columns::xml_attributes(cell, &reference),
+            esc(expression)
+        ));
         let cached = if cached_kind == "e" {
             error_text(cell.value.as_ref(), &cell.display)
         } else {
@@ -1698,35 +2232,57 @@ fn error_text(value: Option<&Value>, display: &str) -> Option<String> {
     }
 }
 
-fn rich_font_value<'a>(run: &'a Map<String, Value>, field: &str, alias: Option<&str>, native: Option<&str>) -> Option<&'a Value> {
+fn rich_font_value<'a>(
+    run: &'a Map<String, Value>,
+    field: &str,
+    alias: Option<&str>,
+    native: Option<&str>,
+) -> Option<&'a Value> {
     alias.and_then(|alias| run.get(alias)).or_else(|| {
         let font = run.get("font").and_then(Value::as_object)?;
-        font.get(field).or_else(|| native.and_then(|native| font.get(native)))
+        font.get(field)
+            .or_else(|| native.and_then(|native| font.get(native)))
     })
 }
 fn rich_font_script_value(run: &Map<String, Value>) -> Option<&Value> {
-    run.get("fontScript").filter(|value| !value.is_null())
+    run.get("fontScript")
+        .filter(|value| !value.is_null())
         .or_else(|| run.get("verticalAlign").filter(|value| !value.is_null()))
         .or_else(|| run.get("va").filter(|value| !value.is_null()))
-        .or_else(|| run.get("font").and_then(Value::as_object).and_then(|font| {
-            font.get("script").filter(|value| !value.is_null()).or_else(|| font.get("va").filter(|value| !value.is_null()))
-        }))
+        .or_else(|| {
+            run.get("font").and_then(Value::as_object).and_then(|font| {
+                font.get("script")
+                    .filter(|value| !value.is_null())
+                    .or_else(|| font.get("va").filter(|value| !value.is_null()))
+            })
+        })
 }
 fn rich_font_script(value: &Value) -> Result<FontScriptInput, ExportError> {
     match value.as_u64() {
-        Some(1) => Ok(FontScriptInput::Baseline), Some(2) => Ok(FontScriptInput::Subscript), Some(3) => Ok(FontScriptInput::Superscript),
-        _ => serde_json::from_value(value.clone()).map_err(|_| ExportError::invalid("单元格富文本上下标值无效")),
+        Some(1) => Ok(FontScriptInput::Baseline),
+        Some(2) => Ok(FontScriptInput::Subscript),
+        Some(3) => Ok(FontScriptInput::Superscript),
+        _ => serde_json::from_value(value.clone())
+            .map_err(|_| ExportError::invalid("单元格富文本上下标值无效")),
     }
 }
 fn validate_rich_font_scripts(workbook: &WorkbookInput) -> Result<(), ExportError> {
     for sheet in &workbook.sheets {
         for cell in sheet.cells.values() {
-            if let Some(value) = cell.get("style").and_then(|style| style.get("font")).and_then(|font| font.get("script")).filter(|value| !value.is_null()) {
-                serde_json::from_value::<FontScriptInput>(value.clone()).map_err(|_| ExportError::invalid("单元格字体上下标值无效"))?;
+            if let Some(value) = cell
+                .get("style")
+                .and_then(|style| style.get("font"))
+                .and_then(|font| font.get("script"))
+                .filter(|value| !value.is_null())
+            {
+                serde_json::from_value::<FontScriptInput>(value.clone())
+                    .map_err(|_| ExportError::invalid("单元格字体上下标值无效"))?;
             }
             if let Some(runs) = cell.get("richText").and_then(Value::as_array) {
                 for run in runs {
-                    if let Some(value) = run.as_object().and_then(rich_font_script_value) { rich_font_script(value)?; }
+                    if let Some(value) = run.as_object().and_then(rich_font_script_value) {
+                        rich_font_script(value)?;
+                    }
                 }
             }
         }
@@ -1734,17 +2290,38 @@ fn validate_rich_font_scripts(workbook: &WorkbookInput) -> Result<(), ExportErro
     Ok(())
 }
 fn rich_font_key(run: &Map<String, Value>, base: &FontKey) -> FontKey {
-    let mark = |field: &str, native: Option<&str>, fallback: bool| rich_font_value(run, field, Some(field), native)
-        .and_then(|value| value.as_bool().or_else(|| value.as_u64().filter(|value| *value <= 1).map(|value| value == 1)))
-        .unwrap_or(fallback);
+    let mark = |field: &str, native: Option<&str>, fallback: bool| {
+        rich_font_value(run, field, Some(field), native)
+            .and_then(|value| {
+                value.as_bool().or_else(|| {
+                    value
+                        .as_u64()
+                        .filter(|value| *value <= 1)
+                        .map(|value| value == 1)
+                })
+            })
+            .unwrap_or(fallback)
+    };
     FontKey {
-        family: rich_font_value(run, "family", Some("fontFamily"), Some("name")).and_then(Value::as_str).unwrap_or(&base.family).to_owned(),
-        size: rich_font_value(run, "size", Some("fontSize"), Some("sizePt")).and_then(Value::as_f64).filter(|value| value.is_finite() && *value > 0.0)
-            .map(format_number).unwrap_or_else(|| base.size.clone()),
-        bold: mark("bold", None, base.bold), italic: mark("italic", None, base.italic), underline: mark("underline", None, base.underline),
+        family: rich_font_value(run, "family", Some("fontFamily"), Some("name"))
+            .and_then(Value::as_str)
+            .unwrap_or(&base.family)
+            .to_owned(),
+        size: rich_font_value(run, "size", Some("fontSize"), Some("sizePt"))
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .map(format_number)
+            .unwrap_or_else(|| base.size.clone()),
+        bold: mark("bold", None, base.bold),
+        italic: mark("italic", None, base.italic),
+        underline: mark("underline", None, base.underline),
         strike: mark("strike", Some("strikethrough"), base.strike),
-        color: rich_font_value(run, "color", Some("color"), None).map(|value| normalize_color(value.as_str().unwrap_or("none"))).unwrap_or_else(|| base.color.clone()),
-        script: rich_font_script_value(run).and_then(|value| rich_font_script(value).ok()).unwrap_or(base.script),
+        color: rich_font_value(run, "color", Some("color"), None)
+            .map(|value| normalize_color(value.as_str().unwrap_or("none")))
+            .unwrap_or_else(|| base.color.clone()),
+        script: rich_font_script_value(run)
+            .and_then(|value| rich_font_script(value).ok())
+            .unwrap_or(base.script),
     }
 }
 fn rich_runs(runs: &[Value], base: &FontKey) -> Option<String> {
@@ -1761,13 +2338,37 @@ fn rich_runs(runs: &[Value], base: &FontKey) -> Option<String> {
         out.push_str("<r>");
         out.push_str("<rPr>");
         out.push_str(if font.bold { "<b/>" } else { "<b val=\"0\"/>" });
-        out.push_str(if font.italic { "<i/>" } else { "<i val=\"0\"/>" });
-        out.push_str(if font.underline { "<u/>" } else { "<u val=\"none\"/>" });
-        out.push_str(if font.strike { "<strike/>" } else { "<strike val=\"0\"/>" });
-        out.push_str(&format!("<rFont val=\"{}\"/><sz val=\"{}\"/><vertAlign val=\"{}\"/>", esc(&font.family), font.size, font.script.xml_value()));
-        out.push_str(&if font.color == "none" { "<color auto=\"1\"/>".to_owned() } else { format!("<color rgb=\"{}\"/>", font.color) });
+        out.push_str(if font.italic {
+            "<i/>"
+        } else {
+            "<i val=\"0\"/>"
+        });
+        out.push_str(if font.underline {
+            "<u/>"
+        } else {
+            "<u val=\"none\"/>"
+        });
+        out.push_str(if font.strike {
+            "<strike/>"
+        } else {
+            "<strike val=\"0\"/>"
+        });
+        out.push_str(&format!(
+            "<rFont val=\"{}\"/><sz val=\"{}\"/><vertAlign val=\"{}\"/>",
+            esc(&font.family),
+            font.size,
+            font.script.xml_value()
+        ));
+        out.push_str(&if font.color == "none" {
+            "<color auto=\"1\"/>".to_owned()
+        } else {
+            format!("<color rgb=\"{}\"/>", font.color)
+        });
         out.push_str("</rPr>");
-        out.push_str(&format!("<t xml:space=\"preserve\">{}</t></r>", esc(text).replace('\r', "&#13;")));
+        out.push_str(&format!(
+            "<t xml:space=\"preserve\">{}</t></r>",
+            esc(text).replace('\r', "&#13;")
+        ));
     }
     Some(out)
 }
@@ -1813,7 +2414,11 @@ fn workbook_xml(workbook: &WorkbookInput) -> Result<String, ExportError> {
     if pivot_count > 0 {
         out.push_str(&format!("<pivotCaches count=\"{pivot_count}\">"));
         for index in 0..pivot_count {
-            out.push_str(&format!("<pivotCache cacheId=\"{}\" r:id=\"rIdPivotCache{}\"/>", index + 1, index + 1));
+            out.push_str(&format!(
+                "<pivotCache cacheId=\"{}\" r:id=\"rIdPivotCache{}\"/>",
+                index + 1,
+                index + 1
+            ));
         }
         out.push_str("</pivotCaches>");
     }
@@ -1938,7 +2543,9 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let mut workbook: WorkbookInput = serde_json::from_value(snapshot)
         .map_err(|error| ExportError::invalid(format!("workbook JSON is invalid: {error}")))?;
     validate_rich_font_scripts(&workbook)?;
-    for sheet in &mut workbook.sheets { sheet.filter_date1904 = workbook.date1904; }
+    for sheet in &mut workbook.sheets {
+        sheet.filter_date1904 = workbook.date1904;
+    }
     if workbook
         .kind
         .as_deref()
@@ -1953,8 +2560,16 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             "workbook must contain at least one worksheet",
         ));
     }
-    if workbook.metadata.as_ref().and_then(|metadata| metadata.get("unresolvedOfficeCharts")).and_then(Value::as_array).is_some_and(|charts| !charts.is_empty()) {
-        return Err(ExportError::unsupported("the imported workbook contains unresolved native charts; their original source is retained and cannot be silently omitted from XLSX export"));
+    if workbook
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("unresolvedOfficeCharts"))
+        .and_then(Value::as_array)
+        .is_some_and(|charts| !charts.is_empty())
+    {
+        return Err(ExportError::unsupported(
+            "the imported workbook contains unresolved native charts; their original source is retained and cannot be silently omitted from XLSX export",
+        ));
     }
     if workbook.sheets.iter().any(|sheet| {
         sheet
@@ -2011,12 +2626,22 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             "worksheet coordinates exceed the XLSX row or column limit",
         ));
     }
-    let mut validation_budget = office_io_common::sheet_validation_source::ValidationSourceBudget::default();
+    let mut validation_budget =
+        office_io_common::sheet_validation_source::ValidationSourceBudget::default();
     for sheet in &workbook.sheets {
         auto_filter::validate(sheet)?;
         data_validation::validate_with_budget(sheet, &mut validation_budget)?;
     }
-    let conditional_theme = shapes::merge_theme(&workbook, table_theme::merge_theme(&workbook, sparkline::merge_theme(&workbook, conditional_source::theme_for_workbook(&workbook)?)?)?)?;
+    let conditional_theme = shapes::merge_theme(
+        &workbook,
+        table_theme::merge_theme(
+            &workbook,
+            sparkline::merge_theme(
+                &workbook,
+                conditional_source::theme_for_workbook(&workbook)?,
+            )?,
+        )?,
+    )?;
     let mut warnings = Vec::new();
     if renamed_sheets {
         warnings.push(ExportWarning::new("XLSX_SHEET_NAMES_NORMALIZED", "Worksheet names and their native references were normalized to valid unique XLSX names"));
@@ -2031,16 +2656,32 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let cell_image_bodies = images::prepare_cells(&mut workbook)?;
     shapes::validate(&workbook)?;
     images::validate(&workbook)?;
-    let mut shape_source = office_io_common::sheet_shape::Source {version:1,..Default::default()};
-    let mut image_source = office_io_common::sheet_image::Source {version:1,cell_bodies:cell_image_bodies,..Default::default()};
+    let mut shape_source = office_io_common::sheet_shape::Source {
+        version: 1,
+        ..Default::default()
+    };
+    let mut image_source = office_io_common::sheet_image::Source {
+        version: 1,
+        cell_bodies: cell_image_bodies,
+        ..Default::default()
+    };
     let prepared_print = print::prepare(&mut workbook, &mut warnings)?;
     print::write_resources(&mut workbook, package)?;
     add_unsupported_warnings(&workbook, &mut warnings);
     let mut registry = StyleRegistry::new();
-    if let Some(source) = workbook.default_style.as_ref().filter(|value| value.is_object()) {
-        let style: StyleInput = serde_json::from_value(source.clone()).map_err(|error| ExportError::invalid(format!("invalid workbook default style: {error}")))?;
+    if let Some(source) = workbook
+        .default_style
+        .as_ref()
+        .filter(|value| value.is_object())
+    {
+        let style: StyleInput = serde_json::from_value(source.clone()).map_err(|error| {
+            ExportError::invalid(format!("invalid workbook default style: {error}"))
+        })?;
         if let Some(font) = &style.font {
-            let font = font_key(font); registry.fonts[0] = font.clone(); registry.font_ids.clear(); registry.font_ids.insert(font, 0);
+            let font = font_key(font);
+            registry.fonts[0] = font.clone();
+            registry.font_ids.clear();
+            registry.font_ids.insert(font, 0);
         }
         registry.default_style = Some(style);
     }
@@ -2048,9 +2689,15 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     table_theme::prepare(&mut workbook, &mut registry)?;
     let mut prepared_watermark = watermark::prepare(&mut workbook)?;
     let mut watermark_projections = Vec::new();
-    if let Some(watermark) = &mut prepared_watermark { watermark.write_media(package)?; }
+    if let Some(watermark) = &mut prepared_watermark {
+        watermark.write_media(package)?;
+    }
     data_validation::prepare_list_sources(&mut workbook, &mut warnings)?;
-    let sheet_ids = workbook.sheets.iter().map(|sheet| sheet.id.clone()).collect::<Vec<_>>();
+    let sheet_ids = workbook
+        .sheets
+        .iter()
+        .map(|sheet| sheet.id.clone())
+        .collect::<Vec<_>>();
     let charts = workbook.charts.as_deref().unwrap_or(&[]);
     let mut chart_index_by_sheet = HashMap::<String, Vec<(usize, usize)>>::new();
     for (chart_index, chart) in charts.iter().enumerate() {
@@ -2083,45 +2730,157 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let workbook_filename = format!("{}.xlsx", safe_sheet_name(&workbook.name, 0));
     let mut pivot_exports = Vec::<(String, String, usize, usize, pivot::PivotParts)>::new();
     for (pivot_index, pivot_table) in pivot_tables.iter().enumerate() {
-        let source_index = workbook.sheets.iter().position(|sheet| {
-            sheet.id == pivot_table.source.sub_unit_id || sheet.name == pivot_table.source.sheet_name
-        }).ok_or_else(|| ExportError::invalid(format!("pivot table {} references an unknown source worksheet", pivot_table.id)))?;
-        let target_index = workbook.sheets.iter().position(|sheet| sheet.id == pivot_table.anchor.sub_unit_id).ok_or_else(|| ExportError::invalid(format!("pivot table {} references an unknown target worksheet", pivot_table.id)))?;
-        let source_bounds = pivot_table.source.range.bounds().ok_or_else(|| ExportError::invalid(format!("pivot table {} has no source range", pivot_table.id)))?;
-        let output_bounds = pivot_table.output_range.as_ref().and_then(pivot::RangeInput::bounds).ok_or_else(|| ExportError::invalid(format!("pivot table {} has no persisted output range", pivot_table.id)))?;
+        let source_index = workbook
+            .sheets
+            .iter()
+            .position(|sheet| {
+                sheet.id == pivot_table.source.sub_unit_id
+                    || sheet.name == pivot_table.source.sheet_name
+            })
+            .ok_or_else(|| {
+                ExportError::invalid(format!(
+                    "pivot table {} references an unknown source worksheet",
+                    pivot_table.id
+                ))
+            })?;
+        let target_index = workbook
+            .sheets
+            .iter()
+            .position(|sheet| sheet.id == pivot_table.anchor.sub_unit_id)
+            .ok_or_else(|| {
+                ExportError::invalid(format!(
+                    "pivot table {} references an unknown target worksheet",
+                    pivot_table.id
+                ))
+            })?;
+        let source_bounds = pivot_table.source.range.bounds().ok_or_else(|| {
+            ExportError::invalid(format!(
+                "pivot table {} has no source range",
+                pivot_table.id
+            ))
+        })?;
+        let output_bounds = pivot_table
+            .output_range
+            .as_ref()
+            .and_then(pivot::RangeInput::bounds)
+            .ok_or_else(|| {
+                ExportError::invalid(format!(
+                    "pivot table {} has no persisted output range",
+                    pivot_table.id
+                ))
+            })?;
         if (output_bounds.0, output_bounds.1) != (pivot_table.anchor.row, pivot_table.anchor.col) {
-            return Err(ExportError::invalid(format!("pivot table {} output range does not match its anchor", pivot_table.id)));
+            return Err(ExportError::invalid(format!(
+                "pivot table {} output range does not match its anchor",
+                pivot_table.id
+            )));
         }
         let table_name = format!("PivotTable{}", pivot_index + 1);
-        let parts = pivot::build_parts(pivot_table, &sheet_names[source_index], output_bounds, &workbook.sheets[source_index].cells, source_bounds, &table_name, pivot_index + 1)?;
+        let parts = pivot::build_parts(
+            pivot_table,
+            &sheet_names[source_index],
+            output_bounds,
+            &workbook.sheets[source_index].cells,
+            source_bounds,
+            &table_name,
+            pivot_index + 1,
+        )?;
         warnings.extend(parts.warnings.iter().cloned());
         let cache_path = format!("xl/pivotCache/pivotCacheDefinition{}.xml", pivot_index + 1);
         let records_path = format!("xl/pivotCache/pivotCacheRecords{}.xml", pivot_index + 1);
         let table_path = format!("xl/pivotTables/pivotTable{}.xml", pivot_index + 1);
-        package.add_xml(&cache_path, "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml", parts.cache_definition.clone())?;
-        package.add_xml(&records_path, "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml", parts.cache_records.clone())?;
-        package.add_xml(&table_path, "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml", parts.table_definition.clone())?;
-        package.add_relationship(Some(&cache_path), "rIdRecords", REL_PIVOT_CACHE_RECORDS, &format!("pivotCacheRecords{}.xml", pivot_index + 1), false)?;
-        package.add_relationship(Some(&table_path), "rIdCache", REL_PIVOT_CACHE_DEFINITION, &format!("../pivotCache/pivotCacheDefinition{}.xml", pivot_index + 1), false)?;
-        package.add_relationship(Some("xl/workbook.xml"), &format!("rIdPivotCache{}", pivot_index + 1), REL_PIVOT_CACHE_DEFINITION, &format!("pivotCache/pivotCacheDefinition{}.xml", pivot_index + 1), false)?;
-        package.add_relationship(Some(&format!("xl/worksheets/sheet{}.xml", target_index + 1)), &format!("rIdPivotTable{}", pivot_index + 1), REL_PIVOT_TABLE, &format!("../pivotTables/pivotTable{}.xml", pivot_index + 1), false)?;
-        pivot_exports.push((pivot_table.id.clone(), table_name, source_index, target_index, parts));
+        package.add_xml(
+            &cache_path,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml",
+            parts.cache_definition.clone(),
+        )?;
+        package.add_xml(
+            &records_path,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml",
+            parts.cache_records.clone(),
+        )?;
+        package.add_xml(
+            &table_path,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml",
+            parts.table_definition.clone(),
+        )?;
+        package.add_relationship(
+            Some(&cache_path),
+            "rIdRecords",
+            REL_PIVOT_CACHE_RECORDS,
+            &format!("pivotCacheRecords{}.xml", pivot_index + 1),
+            false,
+        )?;
+        package.add_relationship(
+            Some(&table_path),
+            "rIdCache",
+            REL_PIVOT_CACHE_DEFINITION,
+            &format!("../pivotCache/pivotCacheDefinition{}.xml", pivot_index + 1),
+            false,
+        )?;
+        package.add_relationship(
+            Some("xl/workbook.xml"),
+            &format!("rIdPivotCache{}", pivot_index + 1),
+            REL_PIVOT_CACHE_DEFINITION,
+            &format!("pivotCache/pivotCacheDefinition{}.xml", pivot_index + 1),
+            false,
+        )?;
+        package.add_relationship(
+            Some(&format!("xl/worksheets/sheet{}.xml", target_index + 1)),
+            &format!("rIdPivotTable{}", pivot_index + 1),
+            REL_PIVOT_TABLE,
+            &format!("../pivotTables/pivotTable{}.xml", pivot_index + 1),
+            false,
+        )?;
+        pivot_exports.push((
+            pivot_table.id.clone(),
+            table_name,
+            source_index,
+            target_index,
+            parts,
+        ));
     }
     let mut table_exports = Vec::<(usize, usize, table::TableInput, String)>::new();
     for table in &workbook.tables {
         if let Some(Some(filter)) = &table.auto_filter {
-            if let Some(sheet) = workbook.sheets.iter_mut().find(|sheet| sheet.id == table.sheet_id) {
-                sheet.table_filtered_rows.extend(filter.filtered_rows.iter().copied());
+            if let Some(sheet) = workbook
+                .sheets
+                .iter_mut()
+                .find(|sheet| sheet.id == table.sheet_id)
+            {
+                sheet
+                    .table_filtered_rows
+                    .extend(filter.filtered_rows.iter().copied());
             }
         }
     }
     for (table_index, table) in workbook.tables.iter().enumerate() {
-        let sheet_index = workbook.sheets.iter().position(|sheet| sheet.id == table.sheet_id)
-            .ok_or_else(|| ExportError::invalid(format!("table {} references an unknown worksheet", table.id)))?;
+        let sheet_index = workbook
+            .sheets
+            .iter()
+            .position(|sheet| sheet.id == table.sheet_id)
+            .ok_or_else(|| {
+                ExportError::invalid(format!(
+                    "table {} references an unknown worksheet",
+                    table.id
+                ))
+            })?;
         table::validate(&workbook.tables, table)?;
         let path = format!("xl/tables/table{}.xml", table_index + 1);
-        let native_id = table.office_table_id.ok_or_else(|| ExportError::invalid("TABLE_SOURCE_INVALID: table has no prepared native ID"))?;
-        package.add_xml(&path, "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml", table::write(table, native_id, &workbook.sheets[sheet_index], &mut registry, &mut warnings)?)?;
+        let native_id = table.office_table_id.ok_or_else(|| {
+            ExportError::invalid("TABLE_SOURCE_INVALID: table has no prepared native ID")
+        })?;
+        package.add_xml(
+            &path,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
+            table::write(
+                table,
+                native_id,
+                &workbook.sheets[sheet_index],
+                &mut registry,
+                &mut warnings,
+            )?,
+        )?;
         table_exports.push((sheet_index, table_index, table.clone(), path));
     }
     let mut conditional_source_bytes = 0usize;
@@ -2136,31 +2895,66 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let sheet_watermark = prepared_watermark.as_ref().filter(|watermark| {
-            !sheet.validation_source && watermark.applies_to(sheet)
-        });
-        let drawing_rel_id = (!sheet_charts.is_empty() || !sheet.images.is_empty() || sheet_watermark.is_some() || shapes::has_drawings(sheet)).then_some("rIdDrawing");
+        let sheet_watermark = prepared_watermark
+            .as_ref()
+            .filter(|watermark| !sheet.validation_source && watermark.applies_to(sheet));
+        let drawing_rel_id = (!sheet_charts.is_empty()
+            || !sheet.images.is_empty()
+            || sheet_watermark.is_some()
+            || shapes::has_drawings(sheet))
+        .then_some("rIdDrawing");
         let (mut content, hyperlinks) = if chart_sheets::is_chart_sheet(sheet) {
-            (chart_sheets::chartsheet_xml(sheet, &workbook, index, drawing_rel_id, package)?, Vec::new())
+            (
+                chart_sheets::chartsheet_xml(sheet, &workbook, index, drawing_rel_id, package)?,
+                Vec::new(),
+            )
         } else {
-            worksheet_xml(sheet, &workbook, index, &sheet_ids, &sheet_names, &mut registry, &mut warnings, drawing_rel_id)?
+            worksheet_xml(
+                sheet,
+                &workbook,
+                index,
+                &sheet_ids,
+                &sheet_names,
+                &mut registry,
+                &mut warnings,
+                drawing_rel_id,
+            )?
         };
-        let sheet_pivots = pivot_exports.iter().enumerate().filter(|(_, item)| item.3 == index).collect::<Vec<_>>();
+        let sheet_pivots = pivot_exports
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.3 == index)
+            .collect::<Vec<_>>();
         if !sheet_pivots.is_empty() {
             let mut pivot_parts = format!("<pivotTableParts count=\"{}\">", sheet_pivots.len());
-            for (pivot_index, _) in &sheet_pivots { pivot_parts.push_str(&format!("<pivotTablePart r:id=\"rIdPivotTable{}\"/>", pivot_index + 1)); }
+            for (pivot_index, _) in &sheet_pivots {
+                pivot_parts.push_str(&format!(
+                    "<pivotTablePart r:id=\"rIdPivotTable{}\"/>",
+                    pivot_index + 1
+                ));
+            }
             pivot_parts.push_str("</pivotTableParts>");
-            let insertion = content.find("<extLst").unwrap_or_else(|| content.find("</worksheet>").unwrap_or(content.len()));
+            let insertion = content
+                .find("<extLst")
+                .unwrap_or_else(|| content.find("</worksheet>").unwrap_or(content.len()));
             content.insert_str(insertion, &pivot_parts);
         }
-        let sheet_tables = table_exports.iter().filter(|item| item.0 == index).collect::<Vec<_>>();
+        let sheet_tables = table_exports
+            .iter()
+            .filter(|item| item.0 == index)
+            .collect::<Vec<_>>();
         if !sheet_tables.is_empty() {
             let mut table_parts = format!("<tableParts count=\"{}\">", sheet_tables.len());
             for (_, table_index, _, _) in &sheet_tables {
-                table_parts.push_str(&format!("<tablePart r:id=\"rIdTable{}\"/>", table_index + 1));
+                table_parts.push_str(&format!(
+                    "<tablePart r:id=\"rIdTable{}\"/>",
+                    table_index + 1
+                ));
             }
             table_parts.push_str("</tableParts>");
-            let insertion = content.find("<extLst").unwrap_or_else(|| content.find("</worksheet>").unwrap_or(content.len()));
+            let insertion = content
+                .find("<extLst")
+                .unwrap_or_else(|| content.find("</worksheet>").unwrap_or(content.len()));
             content.insert_str(insertion, &table_parts);
         }
         let (source_bytes, source_elements) = if chart_sheets::is_chart_sheet(sheet) {
@@ -2174,16 +2968,25 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             .ok_or_else(|| ExportError::invalid("CF_SOURCE_TOTAL_LIMIT: conditional-format workbook output byte counter overflow"))?;
         conditional_source_elements = conditional_source_elements.checked_add(source_elements)
             .ok_or_else(|| ExportError::invalid("CF_SOURCE_TOTAL_LIMIT: conditional-format workbook output element counter overflow"))?;
-        if conditional_source_bytes > office_io_common::conditional_format_source::SOURCE_RESOURCE_BYTE_LIMIT
-            || conditional_source_elements > office_io_common::conditional_format_source::SOURCE_RESOURCE_ELEMENT_LIMIT {
-            return Err(ExportError::invalid("CF_SOURCE_TOTAL_LIMIT: conditional-format worksheet output resources exceed the workbook budget"));
+        if conditional_source_bytes
+            > office_io_common::conditional_format_source::SOURCE_RESOURCE_BYTE_LIMIT
+            || conditional_source_elements
+                > office_io_common::conditional_format_source::SOURCE_RESOURCE_ELEMENT_LIMIT
+        {
+            return Err(ExportError::invalid(
+                "CF_SOURCE_TOTAL_LIMIT: conditional-format worksheet output resources exceed the workbook budget",
+            ));
         }
         let path = chart_sheets::part_path(sheet, index);
-        if let Some(background)=images::background(sheet,index,package,&path,&mut image_source)? {
+        if let Some(background) =
+            images::background(sheet, index, package, &path, &mut image_source)?
+        {
             if chart_sheets::is_chart_sheet(sheet) {
                 content = chart_sheets::insert_background(content, &background)?;
             } else {
-                let insertion = content.find("<legacyDrawingHF").or_else(|| content.find("<tableParts"))
+                let insertion = content
+                    .find("<legacyDrawingHF")
+                    .or_else(|| content.find("<tableParts"))
                     .or_else(|| content.find("<extLst"))
                     .unwrap_or_else(|| content.find("</worksheet>").unwrap_or(content.len()));
                 content.insert_str(insertion, &background);
@@ -2197,15 +3000,41 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             false,
         )?;
         for (_, table_index, _, table_path) in &sheet_tables {
-            package.add_relationship(Some(&path), &format!("rIdTable{}", table_index + 1), "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table", &format!("../tables/table{}.xml", table_index + 1), false)?;
+            package.add_relationship(
+                Some(&path),
+                &format!("rIdTable{}", table_index + 1),
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table",
+                &format!("../tables/table{}.xml", table_index + 1),
+                false,
+            )?;
             let _ = table_path;
         }
-        if !sheet_charts.is_empty() || !sheet.images.is_empty() || sheet_watermark.is_some() || shapes::has_drawings(sheet) {
+        if !sheet_charts.is_empty()
+            || !sheet.images.is_empty()
+            || sheet_watermark.is_some()
+            || shapes::has_drawings(sheet)
+        {
             let drawing_path = format!("xl/drawings/drawing{}.xml", index + 1);
             let mut drawing_content = drawing_xml(&sheet_charts)?;
-            let picture_xml=images::write_sheet(sheet,index,u32::try_from(sheet_charts.len()+1).map_err(|_|ExportError::invalid("picture ID overflow"))?,package,&drawing_path,&mut image_source)?;
+            let picture_xml = images::write_sheet(
+                sheet,
+                index,
+                u32::try_from(sheet_charts.len() + 1)
+                    .map_err(|_| ExportError::invalid("picture ID overflow"))?,
+                package,
+                &drawing_path,
+                &mut image_source,
+            )?;
             drawing_content = append_drawing_fragments(drawing_content, &picture_xml)?;
-            let shape_xml = shapes::write_sheet(sheet,index,sheet_charts.len()+sheet.images.len(),package,&drawing_path,&mut shape_source,&mut warnings)?;
+            let shape_xml = shapes::write_sheet(
+                sheet,
+                index,
+                sheet_charts.len() + sheet.images.len(),
+                package,
+                &drawing_path,
+                &mut shape_source,
+                &mut warnings,
+            )?;
             drawing_content = append_drawing_fragments(drawing_content, &shape_xml)?;
             package.add_relationship(
                 Some(&path),
@@ -2221,13 +3050,26 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 .enumerate()
             {
                 let chart = &charts[*chart_index];
-                let chart_path=format!("xl/charts/chart{}.xml",chart_index+1);
-                let pivot_name=chart.pivot_table_id.as_deref().and_then(|id|pivot_exports.iter().find(|item|item.0==id).map(|item|format!("[{}]{}!{}",workbook_filename,sheet_names[item.3],item.1)));
-                if !chart::native_merge::write(package,&workbook,chart,*chart_index,pivot_name.as_deref(),&chart_path)?{package.add_xml(
+                let chart_path = format!("xl/charts/chart{}.xml", chart_index + 1);
+                let pivot_name = chart.pivot_table_id.as_deref().and_then(|id| {
+                    pivot_exports.iter().find(|item| item.0 == id).map(|item| {
+                        format!("[{}]{}!{}", workbook_filename, sheet_names[item.3], item.1)
+                    })
+                });
+                if !chart::native_merge::write(
+                    package,
+                    &workbook,
+                    chart,
+                    *chart_index,
+                    pivot_name.as_deref(),
                     &chart_path,
-                    "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
-                    chart_xml(&workbook,chart,*chart_index,pivot_name.as_deref())?,
-                )?;}
+                )? {
+                    package.add_xml(
+                        &chart_path,
+                        "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
+                        chart_xml(&workbook, chart, *chart_index, pivot_name.as_deref())?,
+                    )?;
+                }
                 package.add_relationship(
                     Some(&drawing_path),
                     &format!("rIdChart{}", local_index + 1),
@@ -2236,30 +3078,92 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                     false,
                 )?;
             }
-            let first_group_id=u32::try_from(sheet_charts.len()+sheet.images.len()+shapes::native_object_count(sheet)?+1).map_err(|_|ExportError::invalid("native group ID overflow"))?;
-            drawing_content=shapes::compose_groups(sheet,drawing_content,index,first_group_id,&mut shape_source,&image_source,&sheet_charts,package,&drawing_path)?;
-            images::bind_group_proofs(&drawing_content,index,&mut image_source,package,&drawing_path)?;
+            let first_group_id = u32::try_from(
+                sheet_charts.len() + sheet.images.len() + shapes::native_object_count(sheet)? + 1,
+            )
+            .map_err(|_| ExportError::invalid("native group ID overflow"))?;
+            drawing_content = shapes::compose_groups(
+                sheet,
+                drawing_content,
+                index,
+                first_group_id,
+                &mut shape_source,
+                &image_source,
+                &sheet_charts,
+                package,
+                &drawing_path,
+            )?;
+            images::bind_group_proofs(
+                &drawing_content,
+                index,
+                &mut image_source,
+                package,
+                &drawing_path,
+            )?;
             if let Some(watermark) = sheet_watermark {
-                let group_count=sheet.drawing_state.as_ref().and_then(|state|state.get("groups")).and_then(Value::as_array).map_or(0,Vec::len);
-                let shape_id=first_group_id.checked_add(u32::try_from(group_count).map_err(|_|ExportError::invalid("watermark ID overflow"))?).ok_or_else(||ExportError::invalid("watermark ID overflow"))?;
+                let group_count = sheet
+                    .drawing_state
+                    .as_ref()
+                    .and_then(|state| state.get("groups"))
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let shape_id = first_group_id
+                    .checked_add(
+                        u32::try_from(group_count)
+                            .map_err(|_| ExportError::invalid("watermark ID overflow"))?,
+                    )
+                    .ok_or_else(|| ExportError::invalid("watermark ID overflow"))?;
                 let (anchor, projection) = watermark.anchor(sheet, (index + 1) as u32, shape_id)?;
                 drawing_content = append_drawing_fragments(drawing_content, &anchor)?;
                 watermark_projections.push(projection);
-                package.add_relationship(Some(&drawing_path), "rIdWatermarkTile", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", "../media/officeWatermark.png", false)?;
+                package.add_relationship(
+                    Some(&drawing_path),
+                    "rIdWatermarkTile",
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+                    "../media/officeWatermark.png",
+                    false,
+                )?;
             }
-            package.add_xml(&drawing_path,"application/vnd.openxmlformats-officedocument.drawing+xml",drawing_content)?;
+            package.add_xml(
+                &drawing_path,
+                "application/vnd.openxmlformats-officedocument.drawing+xml",
+                drawing_content,
+            )?;
         }
-        if let Some(objects) = native_embeds::write_sheet(sheet, index, &shape_source, package, &path)? {
+        if let Some(objects) =
+            native_embeds::write_sheet(sheet, index, &shape_source, package, &path)?
+        {
             if let Some(legacy) = &objects.legacy_drawing {
-                let insertion = ["<legacyDrawingHF", "<drawingHF", "<picture", "<oleObjects", "<controls",
-                    "<webPublishItems", "<tableParts", "<extLst", "</worksheet>"]
-                    .iter().filter_map(|tag| content.find(tag)).min()
-                    .ok_or_else(|| ExportError::invalid("Native OLE worksheet has no closing element"))?;
+                let insertion = [
+                    "<legacyDrawingHF",
+                    "<drawingHF",
+                    "<picture",
+                    "<oleObjects",
+                    "<controls",
+                    "<webPublishItems",
+                    "<tableParts",
+                    "<extLst",
+                    "</worksheet>",
+                ]
+                .iter()
+                .filter_map(|tag| content.find(tag))
+                .min()
+                .ok_or_else(|| {
+                    ExportError::invalid("Native OLE worksheet has no closing element")
+                })?;
                 content.insert_str(insertion, legacy);
             }
-            let insertion = ["<controls", "<webPublishItems", "<tableParts", "<extLst", "</worksheet>"]
-                .iter().filter_map(|tag| content.find(tag)).min()
-                .ok_or_else(|| ExportError::invalid("Native OLE worksheet has no closing element"))?;
+            let insertion = [
+                "<controls",
+                "<webPublishItems",
+                "<tableParts",
+                "<extLst",
+                "</worksheet>",
+            ]
+            .iter()
+            .filter_map(|tag| content.find(tag))
+            .min()
+            .ok_or_else(|| ExportError::invalid("Native OLE worksheet has no closing element"))?;
             content.insert_str(insertion, &objects.objects);
         }
         package.add_xml(&path, chart_sheets::content_type(sheet), content)?;
@@ -2276,16 +3180,26 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         }
     }
     conditional_source::validate_output_resource_budget(
-        conditional_source_bytes, conditional_source_elements, &registry, conditional_theme.as_deref(),
+        conditional_source_bytes,
+        conditional_source_elements,
+        &registry,
+        conditional_theme.as_deref(),
     )?;
     let styles = style_xml(&registry);
     let palette = gridline_colors::project(
-        &workbook, package, &styles, sparkline::selected_indexed_colors(&workbook)?, &mut warnings,
+        &workbook,
+        package,
+        &styles,
+        sparkline::selected_indexed_colors(&workbook)?,
+        &mut warnings,
     )?;
     package.add_xml(
         "xl/styles.xml",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
-        table_theme::append_catalog(&workbook, sparkline::append_indexed_colors(styles, palette)?)?,
+        table_theme::append_catalog(
+            &workbook,
+            sparkline::append_indexed_colors(styles, palette)?,
+        )?,
     )?;
     package.add_xml(
         "xl/workbook.xml",
@@ -2303,10 +3217,14 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         app_properties_xml(&workbook),
     )?;
     package.add_relationship(None, "rIdWorkbook", REL_WORKBOOK, "xl/workbook.xml", false)?;
-    if let Some(watermark) = prepared_watermark { watermark.finish(package, watermark_projections)?; }
-    if let Some(print) = prepared_print { print.finish(package)?; }
-    shapes::finish(shape_source,package)?;
-    images::finish(image_source,package)?;
+    if let Some(watermark) = prepared_watermark {
+        watermark.finish(package, watermark_projections)?;
+    }
+    if let Some(print) = prepared_print {
+        print.finish(package)?;
+    }
+    shapes::finish(shape_source, package)?;
+    images::finish(image_source, package)?;
     package.add_relationship(None, "rIdCore", REL_CORE, "docProps/core.xml", false)?;
     package.add_relationship(None, "rIdApp", REL_APP, "docProps/app.xml", false)?;
     package.add_relationship(
@@ -2318,14 +3236,35 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     )?;
     if let Some(source) = formula_calendar_source {
         use office_io_common::sheet_formula_calendar_source::{PART_NAME, RELATIONSHIP};
-        package.add_xml(PART_NAME, "application/xml", source.to_xml().map_err(ExportError::invalid)?)?;
-        package.add_relationship(Some("xl/workbook.xml"), "rIdFormulaCalendars", RELATIONSHIP, &format!("../{PART_NAME}"), false)?;
+        package.add_xml(
+            PART_NAME,
+            "application/xml",
+            source.to_xml().map_err(ExportError::invalid)?,
+        )?;
+        package.add_relationship(
+            Some("xl/workbook.xml"),
+            "rIdFormulaCalendars",
+            RELATIONSHIP,
+            &format!("../{PART_NAME}"),
+            false,
+        )?;
     }
     if let Some(theme) = conditional_theme {
-        package.add_xml("xl/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml", theme)?;
-        package.add_relationship(Some("xl/workbook.xml"), "rIdTheme", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme", "theme/theme1.xml", false)?;
+        package.add_xml(
+            "xl/theme/theme1.xml",
+            "application/vnd.openxmlformats-officedocument.theme+xml",
+            theme,
+        )?;
+        package.add_relationship(
+            Some("xl/workbook.xml"),
+            "rIdTheme",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme",
+            "theme/theme1.xml",
+            false,
+        )?;
     }
     embedded_snapshots::write(&workbook, &sheet_names, package)?;
+    xml_data::write(&workbook, package)?;
     Ok(warnings)
 }
 
@@ -2355,7 +3294,9 @@ mod tests {
         let value = serde_json::json!({ "diagonalDown": { "style": "medium-dash-dot", "color": "#123456" }, "diagonalUp": { "style": "medium-dash-dot", "color": "#123456" }, "bottom": { "style": "dash-dot-dot", "color": "#abcdef" } });
         let xml = border_xml(&border_key(Some(&value)));
         assert!(xml.contains("diagonalUp=\"1\" diagonalDown=\"1\""));
-        assert!(xml.contains("<diagonal style=\"mediumDashDot\"><color rgb=\"FF123456\"/></diagonal>"));
+        assert!(
+            xml.contains("<diagonal style=\"mediumDashDot\"><color rgb=\"FF123456\"/></diagonal>")
+        );
         assert!(xml.contains("<bottom style=\"dashDotDot\"><color rgb=\"FFABCDEF\"/></bottom>"));
     }
 
@@ -2367,7 +3308,9 @@ mod tests {
             "right": { "style": "thin", "color": "#abcdef" }
         });
         let xml = border_xml(&border_key(Some(&value)));
-        assert!(xml.contains("<diagonal style=\"slantDashDot\"><color rgb=\"FF123456\"/></diagonal>"));
+        assert!(
+            xml.contains("<diagonal style=\"slantDashDot\"><color rgb=\"FF123456\"/></diagonal>")
+        );
         assert!(xml.contains("<left/>"));
         assert!(xml.contains("<right style=\"thin\"><color rgb=\"FFABCDEF\"/></right>"));
         assert!(!xml.contains("style=\"none\""));
@@ -2377,6 +3320,7 @@ mod tests {
     fn styles_are_deduplicated() {
         let mut registry = StyleRegistry::new();
         let style = StyleInput {
+            protection: None,
             font: None,
             fill: Some("#ffffff".to_owned()),
             horizontal: None,
@@ -2398,8 +3342,10 @@ mod tests {
 
     #[test]
     fn reset_colors_are_distinct_from_an_explicit_white_fill_and_font() {
-        let reset: StyleInput = serde_json::from_str(r##"{"fill":null,"font":{"color":null}}"##).unwrap();
-        let white: StyleInput = serde_json::from_str(r##"{"fill":"#fff","font":{"color":"#ffffff"}}"##).unwrap();
+        let reset: StyleInput =
+            serde_json::from_str(r##"{"fill":null,"font":{"color":null}}"##).unwrap();
+        let white: StyleInput =
+            serde_json::from_str(r##"{"fill":"#fff","font":{"color":"#ffffff"}}"##).unwrap();
         let mut registry = StyleRegistry::new();
         let reset_id = registry.register(Some(&reset));
         let white_id = registry.register(Some(&white));
@@ -2441,28 +3387,90 @@ mod tests {
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         let mut worksheet = String::new();
         let mut styles = String::new();
-        std::io::Read::read_to_string(&mut archive.by_name("xl/worksheets/sheet1.xml").unwrap(), &mut worksheet).unwrap();
-        std::io::Read::read_to_string(&mut archive.by_name("xl/styles.xml").unwrap(), &mut styles).unwrap();
+        std::io::Read::read_to_string(
+            &mut archive.by_name("xl/worksheets/sheet1.xml").unwrap(),
+            &mut worksheet,
+        )
+        .unwrap();
+        std::io::Read::read_to_string(&mut archive.by_name("xl/styles.xml").unwrap(), &mut styles)
+            .unwrap();
 
         let root = office_io_common::conditional_format_xml::parse(&worksheet).unwrap();
-        let groups = root.children.iter().filter(|node| node.is_main("conditionalFormatting")).collect::<Vec<_>>();
+        let groups = root
+            .children
+            .iter()
+            .filter(|node| node.is_main("conditionalFormatting"))
+            .collect::<Vec<_>>();
         assert_eq!(groups.len(), 3);
-        for (index, (reference, operator, operand)) in [("A1:A5", "lessThan", "60"), ("A1:A5 C1:C5", "greaterThanOrEqual", "90")].into_iter().enumerate() {
+        for (index, (reference, operator, operand)) in [
+            ("A1:A5", "lessThan", "60"),
+            ("A1:A5 C1:C5", "greaterThanOrEqual", "90"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let rule = groups[index].child("cfRule").unwrap();
-            assert_eq!(groups[index].attrs.get("sqref").map(String::as_str), Some(reference));
-            assert_eq!(rule.attrs.get("priority"), Some(&(index + 1).to_string())); assert_eq!(rule.attrs.get("dxfId"), Some(&index.to_string()));
-            assert_eq!(rule.attrs.get("operator").map(String::as_str), Some(operator)); assert_eq!(rule.child("formula").unwrap().text, operand);
+            assert_eq!(
+                groups[index].attrs.get("sqref").map(String::as_str),
+                Some(reference)
+            );
+            assert_eq!(rule.attrs.get("priority"), Some(&(index + 1).to_string()));
+            assert_eq!(rule.attrs.get("dxfId"), Some(&index.to_string()));
+            assert_eq!(
+                rule.attrs.get("operator").map(String::as_str),
+                Some(operator)
+            );
+            assert_eq!(rule.child("formula").unwrap().text, operand);
         }
-        assert_eq!(groups[1].child("cfRule").unwrap().attrs.get("stopIfTrue").map(String::as_str), Some("1"));
+        assert_eq!(
+            groups[1]
+                .child("cfRule")
+                .unwrap()
+                .attrs
+                .get("stopIfTrue")
+                .map(String::as_str),
+            Some("1")
+        );
         let text = groups[2].child("cfRule").unwrap();
-        assert_eq!(groups[2].attrs.get("sqref").map(String::as_str), Some("B3:B5"));
-        assert_eq!(text.attrs.get("type").map(String::as_str), Some("containsText")); assert_eq!(text.attrs.get("text").map(String::as_str), Some("A\"B"));
-        assert_eq!(text.child("formula").unwrap().text, "NOT(ISERROR(SEARCH(\"A\"\"B\",B3)))");
-        let root = office_io_common::conditional_format_xml::parse(&styles).unwrap(); let dxfs = root.child("dxfs").unwrap();
+        assert_eq!(
+            groups[2].attrs.get("sqref").map(String::as_str),
+            Some("B3:B5")
+        );
+        assert_eq!(
+            text.attrs.get("type").map(String::as_str),
+            Some("containsText")
+        );
+        assert_eq!(text.attrs.get("text").map(String::as_str), Some("A\"B"));
+        assert_eq!(
+            text.child("formula").unwrap().text,
+            "NOT(ISERROR(SEARCH(\"A\"\"B\",B3)))"
+        );
+        let root = office_io_common::conditional_format_xml::parse(&styles).unwrap();
+        let dxfs = root.child("dxfs").unwrap();
         assert_eq!(dxfs.children.len(), 3);
-        assert_eq!(dxfs.children[0].child("fill").unwrap().child("patternFill").unwrap().child("fgColor").unwrap().attrs.get("rgb").map(String::as_str), Some("FFEE3344"));
-        let font = dxfs.children[1].child("font").unwrap(); assert!(font.child("b").is_some());
-        assert_eq!(font.child("color").unwrap().attrs.get("rgb").map(String::as_str), Some("FFFFFFFF"));
+        assert_eq!(
+            dxfs.children[0]
+                .child("fill")
+                .unwrap()
+                .child("patternFill")
+                .unwrap()
+                .child("fgColor")
+                .unwrap()
+                .attrs
+                .get("rgb")
+                .map(String::as_str),
+            Some("FFEE3344")
+        );
+        let font = dxfs.children[1].child("font").unwrap();
+        assert!(font.child("b").is_some());
+        assert_eq!(
+            font.child("color")
+                .unwrap()
+                .attrs
+                .get("rgb")
+                .map(String::as_str),
+            Some("FFFFFFFF")
+        );
     }
 
     #[test]
@@ -2587,7 +3595,9 @@ mod tests {
             &mut worksheet,
         )
         .unwrap();
-        assert!(worksheet.contains("<hyperlink ref=\"A1\" location=\"&apos;Quarter&apos;&apos;s Report&apos;!B2:C4\"/>"));
+        assert!(worksheet.contains(
+            "<hyperlink ref=\"A1\" location=\"&apos;Quarter&apos;&apos;s Report&apos;!B2:C4\"/>"
+        ));
     }
 
     #[test]
@@ -2633,25 +3643,61 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         let root = office_io_common::conditional_format_xml::parse(&worksheet).unwrap();
         let groups = root.descendants("sparklineGroup");
-        let group = groups.iter().find(|node| node.is(office_io_common::conditional_format_xml::X14_NAMESPACE, "sparklineGroup")).unwrap();
-        for (key, value) in [("type", "column"), ("displayEmptyCellsAs", "zero"), ("minAxisType", "custom"), ("maxAxisType", "custom"), ("manualMin", "-5"), ("manualMax", "20")] {
+        let group = groups
+            .iter()
+            .find(|node| {
+                node.is(
+                    office_io_common::conditional_format_xml::X14_NAMESPACE,
+                    "sparklineGroup",
+                )
+            })
+            .unwrap();
+        for (key, value) in [
+            ("type", "column"),
+            ("displayEmptyCellsAs", "zero"),
+            ("minAxisType", "custom"),
+            ("maxAxisType", "custom"),
+            ("manualMin", "-5"),
+            ("manualMax", "20"),
+        ] {
             assert_eq!(group.attribute_ns("", key), Some(value));
         }
-        for (name, color) in [("colorSeries", "FF167A55"), ("colorNegative", "FFC43B3B"), ("colorHigh", "FFF0A000"), ("colorLow", "FF2B579A")] {
-            let node = group.children.iter().find(|node| node.is(office_io_common::conditional_format_xml::X14_NAMESPACE, name)).unwrap();
+        for (name, color) in [
+            ("colorSeries", "FF167A55"),
+            ("colorNegative", "FFC43B3B"),
+            ("colorHigh", "FFF0A000"),
+            ("colorLow", "FF2B579A"),
+        ] {
+            let node = group
+                .children
+                .iter()
+                .find(|node| {
+                    node.is(
+                        office_io_common::conditional_format_xml::X14_NAMESPACE,
+                        name,
+                    )
+                })
+                .unwrap();
             assert_eq!(node.attribute_ns("", "rgb"), Some(color));
         }
         assert_eq!(group.descendants("f")[0].text, "'Data'!B1:E1");
         assert_eq!(group.descendants("sqref")[0].text, "F1");
         assert!(root.descendants("axisDimensions").len() == 1);
-        assert!(root.children.iter().filter(|node| node.is_main("extLst")).count() == 1);
+        assert!(
+            root.children
+                .iter()
+                .filter(|node| node.is_main("extLst"))
+                .count()
+                == 1
+        );
     }
 
     #[test]
     fn writes_structured_table_parts_and_sheet_relationships() {
         let read_part = |archive: &mut zip::ZipArchive<std::io::Cursor<Vec<u8>>>, path: &str| {
             let mut content = String::new();
-            std::io::Read::read_to_string(&mut archive.by_name(path).unwrap(), &mut content).unwrap();
+            std::io::Read::read_to_string(&mut archive.by_name(path).unwrap(), &mut content)
+                .unwrap();
             content
         };
         let mut package = Package::new();
@@ -2666,15 +3712,35 @@ mod tests {
         let worksheet = read_part(&mut archive, "xl/worksheets/sheet1.xml");
         let table = read_part(&mut archive, "xl/tables/table1.xml");
         let rels = read_part(&mut archive, "xl/worksheets/_rels/sheet1.xml.rels");
-        assert!(worksheet.contains("<tableParts count=\"1\"><tablePart r:id=\"rIdTable1\"/></tableParts>"));
+        assert!(
+            worksheet
+                .contains("<tableParts count=\"1\"><tablePart r:id=\"rIdTable1\"/></tableParts>")
+        );
         let table = office_io_common::sheet_table_source::parse_xml(&table).unwrap();
-        for (name, value) in [("displayName", "Orders"), ("ref", "A1:B5"), ("headerRowCount", "1"), ("totalsRowCount", "1"), ("totalsRowShown", "1")] {
+        for (name, value) in [
+            ("displayName", "Orders"),
+            ("ref", "A1:B5"),
+            ("headerRowCount", "1"),
+            ("totalsRowCount", "1"),
+            ("totalsRowShown", "1"),
+        ] {
             assert_eq!(table.attrs.get(name).map(String::as_str), Some(value));
         }
         let columns = office_io_common::sheet_table_source::columns(&table).unwrap();
         assert_eq!(columns[0].attrs.get("id").map(String::as_str), Some("1"));
-        assert_eq!(columns[0].attrs.get("name").map(String::as_str), Some("Product"));
-        assert_eq!(table.child("tableStyleInfo").unwrap().attrs.get("name").map(String::as_str), Some("TableStyleMedium4"));
+        assert_eq!(
+            columns[0].attrs.get("name").map(String::as_str),
+            Some("Product")
+        );
+        assert_eq!(
+            table
+                .child("tableStyleInfo")
+                .unwrap()
+                .attrs
+                .get("name")
+                .map(String::as_str),
+            Some("TableStyleMedium4")
+        );
         assert!(rels.contains("relationships/table"));
         assert!(rels.contains("../tables/table1.xml"));
     }
@@ -2928,7 +3994,10 @@ mod tests {
         let workbook = read_part(&mut archive, "xl/workbook.xml");
         let workbook_rels = read_part(&mut archive, "xl/_rels/workbook.xml.rels");
         let cache = read_part(&mut archive, "xl/pivotCache/pivotCacheDefinition1.xml");
-        let cache_rels = read_part(&mut archive, "xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels");
+        let cache_rels = read_part(
+            &mut archive,
+            "xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels",
+        );
         let records = read_part(&mut archive, "xl/pivotCache/pivotCacheRecords1.xml");
         let pivot_table = read_part(&mut archive, "xl/pivotTables/pivotTable1.xml");
         let table_rels = read_part(&mut archive, "xl/pivotTables/_rels/pivotTable1.xml.rels");
@@ -2941,8 +4010,14 @@ mod tests {
         assert!(records.contains("<r><x v=\"0\"/><x v=\"0\"/></r>"));
         assert!(pivot_table.contains("<rowFields count=\"1\"><field x=\"0\"/>"));
         assert!(table_rels.contains("pivotCacheDefinition1.xml"));
-        assert!(pivot_sheet.contains("<pivotTableParts count=\"1\"><pivotTablePart r:id=\"rIdPivotTable1\"/>"));
-        assert!(pivot_chart.contains("<c:pivotSource><c:name>[Pivot.xlsx]Pivot View!PivotTable1</c:name>"));
+        assert!(
+            pivot_sheet
+                .contains("<pivotTableParts count=\"1\"><pivotTablePart r:id=\"rIdPivotTable1\"/>")
+        );
+        assert!(
+            pivot_chart
+                .contains("<c:pivotSource><c:name>[Pivot.xlsx]Pivot View!PivotTable1</c:name>")
+        );
     }
 
     #[test]
@@ -3048,13 +4123,9 @@ mod tests {
         let chart = &workbook.charts.as_ref().unwrap()[0];
         let xml = chart_xml(&workbook, chart, 0, None).unwrap();
         assert!(xml.contains("<c:radarChart><c:radarStyle val=\"standard\"/>"));
-        assert!(xml.contains(
-            "<c:cat><c:strRef><c:f>&apos;Survey&apos;!$B$1:$D$1</c:f>"
-        ));
+        assert!(xml.contains("<c:cat><c:strRef><c:f>&apos;Survey&apos;!$B$1:$D$1</c:f>"));
         assert!(xml.contains("<c:val><c:numRef><c:f>&apos;Survey&apos;!$B$2:$D$2</c:f>"));
-        assert!(xml.contains(
-            "<c:axId val=\"1000002\"/><c:axId val=\"1000003\"/></c:radarChart>"
-        ));
+        assert!(xml.contains("<c:axId val=\"1000002\"/><c:axId val=\"1000003\"/></c:radarChart>"));
         assert!(xml.contains("<c:catAx><c:axId val=\"1000002\"/>"));
         assert!(xml.contains("<c:valAx><c:axId val=\"1000003\"/>"));
         assert!(xml.contains("<c:legendPos val=\"r\"/>"));
@@ -3066,7 +4137,11 @@ mod tests {
             .scale_type = "log".to_owned();
         let chart = &workbook.charts.as_ref().unwrap()[0];
         let error = chart_xml(&workbook, chart, 0, None).unwrap_err();
-        assert!(error.message.contains("radar charts require a linear value axis"));
+        assert!(
+            error
+                .message
+                .contains("radar charts require a linear value axis")
+        );
     }
 
     #[test]
@@ -3076,16 +4151,13 @@ mod tests {
             ("area", "<c:areaChart>", "<c:catAx>"),
             ("pie", "<c:pieChart>", "<c:firstSliceAng val=\"0\"/>"),
             ("doughnut", "<c:doughnutChart>", "<c:holeSize val=\"55\"/>"),
-            (
-                "stacked-column",
-                "<c:barChart>",
-                "<c:overlap val=\"100\"/>",
-            ),
+            ("stacked-column", "<c:barChart>", "<c:overlap val=\"100\"/>"),
         ];
         for (chart_type, expected_chart, expected_setting) in cases {
             let data = base.replace("\"bar\"", &format!("\"{chart_type}\""));
             let workbook: WorkbookInput = serde_json::from_str(&data).unwrap();
-            let chart = chart_xml(&workbook, &workbook.charts.as_ref().unwrap()[0], 0, None).unwrap();
+            let chart =
+                chart_xml(&workbook, &workbook.charts.as_ref().unwrap()[0], 0, None).unwrap();
             assert!(
                 chart.contains(expected_chart),
                 "missing {expected_chart} for {chart_type}"
@@ -3104,7 +4176,8 @@ mod tests {
             "\"type\":\"bar\",\"pivotTableId\":\"pivot-1\"",
         );
         let workbook: WorkbookInput = serde_json::from_str(&pivot_data).unwrap();
-        let error = chart_xml(&workbook, &workbook.charts.as_ref().unwrap()[0], 0, None).unwrap_err();
+        let error =
+            chart_xml(&workbook, &workbook.charts.as_ref().unwrap()[0], 0, None).unwrap_err();
         assert_eq!(error.code, "UNSUPPORTED_EXPORT");
         assert!(error.message.contains("pivot chart parts"));
 

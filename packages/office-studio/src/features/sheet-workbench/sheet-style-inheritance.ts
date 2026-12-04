@@ -19,7 +19,7 @@ export type SheetStyleInput = SheetStyleSource | Record<string, unknown>
 export const SHEET_FONT_STYLE_FIELDS = ['family', 'size', 'bold', 'italic', 'underline', 'strike', 'color', 'script'] as const
 const fontKeys = SHEET_FONT_STYLE_FIELDS
 const styleKeys = ['fill', 'horizontal', 'vertical', 'wrap', 'wrapStrategy', 'numberFormat', 'border', 'rotation',
-  'rotationVertical', 'indent', 'shrinkToFit', 'metadata'] as const
+  'rotationVertical', 'indent', 'shrinkToFit', 'protection', 'metadata'] as const
 const own = (value: object, key: PropertyKey) => Object.hasOwn(value, key)
 const same = (first: unknown, second: unknown) => Object.is(first, second)
   || typeof first === 'object' && typeof second === 'object' && JSON.stringify(first) === JSON.stringify(second)
@@ -350,6 +350,10 @@ export function normalizeSheetStyleInput(value: SheetStyleInput): SheetStyleSour
   if (result.numberFormat !== undefined && typeof result.numberFormat !== 'string') throw new TypeError('数字格式必须是字符串。')
   if (result.border !== undefined && !object(result.border)) throw new TypeError('边框必须是对象。')
   if (result.metadata !== undefined && !object(result.metadata)) throw new TypeError('样式扩展必须是对象。')
+  if (result.protection !== undefined) {
+    if (!object(result.protection) || Object.keys(result.protection).some(key => !['locked', 'hidden'].includes(key))
+      || Object.values(result.protection).some(value => typeof value !== 'boolean')) throw new TypeError('单元格保护属性必须是 locked/hidden 布尔值。')
+  }
   const known = new Set<string>(['font', ...styleKeys, ...Object.keys(aliases), 'va', 'cl', 'bg', 'ht', 'vt', 'tb', 'n', 'bd', 'tr', 'stf'])
   const extensions = Object.fromEntries(Object.entries(input).filter(([key]) => !known.has(key)))
   const fontExtensions = Object.fromEntries(Object.entries(rawFont).filter(([key]) => !fontKeys.includes(key as typeof fontKeys[number])))

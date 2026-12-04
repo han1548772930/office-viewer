@@ -1270,21 +1270,25 @@ fn content_control_xml(control: &ContentControl, content: &str) -> Result<Option
         }
         "richText" => {}
         "checkbox" => {
+            let group_key = string(get(get(value, "checkbox"), "groupKey"))
+                .filter(|key| !key.is_empty());
             let checked = get(get(value, "checkbox"), "checked")
                 .as_bool()
                 .or_else(|| get(value, "checked").as_bool())
                 .unwrap_or(false);
             let checked_value = string(get(get(get(value, "checkbox"), "checkedState"), "value"))
-                .unwrap_or_else(|| "2612".to_owned());
+                .unwrap_or_else(|| if group_key.is_some() { "25CF" } else { "2612" }.to_owned());
             let checked_font = string(get(get(get(value, "checkbox"), "checkedState"), "font"))
                 .unwrap_or_else(|| "MS Gothic".to_owned());
             let unchecked_value =
                 string(get(get(get(value, "checkbox"), "uncheckedState"), "value"))
-                    .unwrap_or_else(|| "2610".to_owned());
+                    .unwrap_or_else(|| if group_key.is_some() { "25CB" } else { "2610" }.to_owned());
             let unchecked_font = string(get(get(get(value, "checkbox"), "uncheckedState"), "font"))
                 .unwrap_or_else(|| "MS Gothic".to_owned());
+            let group = group_key.map(|key| format!("<w14:groupKey w14:val=\"{}\"/>", xml_attribute(&key)))
+                .unwrap_or_default();
             properties.push_str(&format!(
-                "<w14:checkbox><w14:checked w14:val=\"{}\"/><w14:checkedState w14:val=\"{}\" w14:font=\"{}\"/><w14:uncheckedState w14:val=\"{}\" w14:font=\"{}\"/></w14:checkbox>",
+                "<w14:checkbox><w14:checked w14:val=\"{}\"/><w14:checkedState w14:val=\"{}\" w14:font=\"{}\"/><w14:uncheckedState w14:val=\"{}\" w14:font=\"{}\"/>{group}</w14:checkbox>",
                 u8::from(checked),
                 xml_attribute(&checked_value),
                 xml_attribute(&checked_font),

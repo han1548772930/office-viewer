@@ -6,6 +6,8 @@ export interface DocumentNoteCapacityState {
   footnoteNotices: ReadonlySet<number>
   endnoteNotices: ReadonlySet<number>
   separators: ReadonlyMap<number, 'separator' | 'continuationSeparator'>
+  /** Source-note occupancy beyond the reference page; absent for legacy callers. */
+  notePages?: ReadonlyMap<string, readonly number[]>
 }
 export interface DocumentNoteCapacityBacktrack { runId: string; page: number; noteKey: string }
 
@@ -16,22 +18,33 @@ const number = (value: number) => {
 const entries = <K extends string | number, V>(map: ReadonlyMap<K, V>) => [...map].sort(([left], [right]) =>
   typeof left === 'number' && typeof right === 'number' ? left - right : String(left).localeCompare(String(right)))
 
-function pressureBetween(left: DocumentNoteCapacityState, right: DocumentNoteCapacityState, pressure: Set<number>): void {
+function pressureBetween(left: DocumentNoteCapacityState, right: DocumentNoteCapacityState, pressure: Set<number>, notes: Set<string>): void {
+  const changed = new Set<number>()
   for (const page of new Set([...left.reservations.keys(), ...right.reservations.keys()]))
-    if (Math.abs((left.reservations.get(page) ?? 0) - (right.reservations.get(page) ?? 0)) > 1e-6) pressure.add(page)
+    if (Math.abs((left.reservations.get(page) ?? 0) - (right.reservations.get(page) ?? 0)) > 1e-6) changed.add(page)
   for (const [a, b] of [[left.footnoteNotices, right.footnoteNotices], [left.endnoteNotices, right.endnoteNotices]] as const)
-    for (const page of new Set([...a, ...b])) if (a.has(page) !== b.has(page)) pressure.add(page)
+    for (const page of new Set([...a, ...b])) if (a.has(page) !== b.has(page)) changed.add(page)
   for (const page of new Set([...left.separators.keys(), ...right.separators.keys()]))
-    if (left.separators.get(page) !== right.separators.get(page)) pressure.add(page)
+    if (left.separators.get(page) !== right.separators.get(page)) changed.add(page)
   for (const key of new Set([...left.references.keys(), ...right.references.keys()])) {
     const a = left.references.get(key), b = right.references.get(key)
-    if (a !== b) { if (a !== undefined) pressure.add(a); if (b !== undefined) pressure.add(b) }
+    if (a !== b) { if (a !== undefined) changed.add(a); if (b !== undefined) changed.add(b) }
   }
+  for (const key of new Set([...(left.notePages?.keys() ?? []), ...(right.notePages?.keys() ?? [])])) {
+    const a = new Set(left.notePages?.get(key)), b = new Set(right.notePages?.get(key))
+    for (const page of new Set([...a, ...b])) if (a.has(page) !== b.has(page)) { changed.add(page); notes.add(key) }
+  }
+  // Attribute each changing continuation to its owner in both states. A note
+  // may disappear from the repeated state while still causing that cycle.
+  for (const state of [left, right]) for (const [key, pages] of state.notePages ?? [])
+    if (pages.some(page => changed.has(page))) notes.add(key)
+  for (const page of changed) pressure.add(page)
 }
 
 const snapshot = (state: DocumentNoteCapacityState): DocumentNoteCapacityState => ({ references: new Map(state.references),
   reservations: new Map(state.reservations), footnoteNotices: new Set(state.footnoteNotices),
-  endnoteNotices: new Set(state.endnoteNotices), separators: new Map(state.separators) })
+  endnoteNotices: new Set(state.endnoteNotices), separators: new Map(state.separators),
+  notePages: new Map([...(state.notePages ?? [])].map(([key, pages]) => [key, [...pages]])) })
 
 /** Detect actual repeated joint states, then retreat one reachable body
  * reference through the existing row/keep/table pager. Reservations are not
@@ -46,28 +59,33 @@ export class DocumentNoteCapacityBacktracking {
   private power = 1
   private length = 0
   private readonly longPressure = new Set<number>()
+  private readonly longNotes = new Set<string>()
 
   observe(state: DocumentNoteCapacityState, labels: ReadonlyMap<string, DocumentNoteLabel>, floors: ReadonlyMap<string, number>): DocumentNoteCapacityBacktrack | undefined {
     const epoch = JSON.stringify(entries(floors))
     if (epoch !== this.floorEpoch) { this.clear(); this.floorEpoch = epoch }
     const signature = JSON.stringify([entries(state.references), entries(state.reservations).map(([page, height]) => [page, number(height)]),
       [...state.footnoteNotices].sort((a, b) => a - b), [...state.endnoteNotices].sort((a, b) => a - b), entries(state.separators),
+      entries<string, readonly number[]>(state.notePages ?? new Map()).map(([key, pages]) => [key, [...new Set(pages)].sort((a, b) => a - b)]),
       entries(labels).map(([key, label]) => [key, label.label, label.number, label.page, label.recognized])])
     const previous = this.seen.get(signature)
-    const saved = snapshot(state), longCycle = this.observeLongCycle(signature, saved), pressure = new Set<number>()
+    const saved = snapshot(state), longCycle = this.observeLongCycle(signature, saved), pressure = new Set<number>(), affectedNotes = new Set<string>()
     if (previous !== undefined) {
-      for (const candidate of this.states) if (candidate.index >= previous) pressureBetween(state, candidate.state, pressure)
+      for (const candidate of this.states) if (candidate.index >= previous) pressureBetween(state, candidate.state, pressure, affectedNotes)
     } else {
       const index = this.serial++
       this.seen.set(signature, index); this.states.push({ state: saved, signature, index })
       if (this.states.length > 64) { const oldest = this.states.shift()!; this.seen.delete(oldest.signature) }
     }
-    if (longCycle) for (const page of longCycle) pressure.add(page)
+    if (longCycle) {
+      for (const page of this.longPressure) pressure.add(page)
+      for (const key of this.longNotes) affectedNotes.add(key)
+    }
     if (!pressure.size) return undefined
     const roots = new Map<string, string>()
     for (const [key] of labels) {
       const page = state.references.get(key)
-      if (page === undefined || !pressure.has(page)) continue
+      if (!affectedNotes.has(key) && (page === undefined || !pressure.has(page))) continue
       let root = key, label = labels.get(root), visited = new Set<string>()
       while (label?.reference.host?.kind === 'note' && !visited.has(root)) {
         visited.add(root); root = `${label.reference.host.noteKind}:${label.reference.host.noteId}`; label = labels.get(root)
@@ -86,21 +104,21 @@ export class DocumentNoteCapacityBacktracking {
   }
 
   /** Brent's exponentially spaced anchor detects cycles longer than the fast
-   * history window, retaining only an anchor, a previous state and the pages
+   * history window, retaining only an anchor signature, a previous state and the pages
    * that actually changed along this candidate cycle. No layouts are retained. */
-  private observeLongCycle(signature: string, state: DocumentNoteCapacityState): ReadonlySet<number> | undefined {
-    if (this.anchor === undefined) { this.anchor = signature; this.previous = state; return undefined }
-    pressureBetween(this.previous!, state, this.longPressure)
+  private observeLongCycle(signature: string, state: DocumentNoteCapacityState): boolean {
+    if (this.anchor === undefined) { this.anchor = signature; this.previous = state; return false }
+    pressureBetween(this.previous!, state, this.longPressure, this.longNotes)
     this.previous = state; this.length++
-    if (signature === this.anchor) return new Set(this.longPressure)
+    if (signature === this.anchor) return true
     if (this.length === this.power) {
-      this.anchor = signature; this.power *= 2; this.length = 0; this.longPressure.clear()
+      this.anchor = signature; this.power *= 2; this.length = 0; this.longPressure.clear(); this.longNotes.clear()
     }
-    return undefined
+    return false
   }
 
   private clear(): void {
     this.seen.clear(); this.states.length = 0; this.serial = 0
-    this.anchor = undefined; this.previous = undefined; this.power = 1; this.length = 0; this.longPressure.clear()
+    this.anchor = undefined; this.previous = undefined; this.power = 1; this.length = 0; this.longPressure.clear(); this.longNotes.clear()
   }
 }

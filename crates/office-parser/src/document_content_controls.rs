@@ -115,7 +115,7 @@ fn properties(
         return Ok(Value::Object(output));
     };
     let doc_part = child(properties, "docPartObj").or_else(|| child(properties, "docPartList"));
-    let kind = if child(properties, "text").is_some() {
+    let kind = if child(properties, "text").is_some() || child(properties, "textFormPr").is_some() {
         "text"
     } else if extension_child(properties, WORD_2010_NAMESPACE, "checkbox").is_some() {
         "checkbox"
@@ -170,6 +170,65 @@ fn properties(
             json!(word_attribute(node, "multiLine").is_some_and(|value| on_off(Some(value)))),
         );
     }
+    // ONLYOFFICE Sdt.cpp CFormPr/CTextFormPr, fixed x2t source documented in
+    // third_party/onlyoffice-text-form. Raw properties retain unmodeled comb,
+    // border, shading and relationship data for the native writer.
+    if let Some(node) = child(properties, "formPr") {
+        let mut form = Map::new();
+        for key in ["key", "label", "helpText"] {
+            insert_string(&mut form, key, word_attribute(node, key));
+        }
+        if let Some(required) = word_attribute(node, "required") {
+            form.insert("required".into(), json!(on_off(Some(required))));
+        }
+        output.insert("form".into(), Value::Object(form));
+    }
+    if let Some(node) = child(properties, "textFormPr") {
+        let mut text_form = Map::new();
+        if let Some(maximum) = property_value(node, "maxCharacters") {
+            let maximum = maximum.parse::<i64>()
+                .map_err(|_| "DOCX text-form maximum must be an integer")?;
+            text_form.insert("maxCharacters".into(), json!(maximum));
+        }
+        if let Some(format) = child(node, "format") {
+            let mut fields = Map::new();
+            fields.insert("type".into(), json!(word_attribute(format, "type").unwrap_or("none")));
+            insert_string(&mut fields, "value", word_attribute(format, "val"));
+            insert_string(&mut fields, "symbols", word_attribute(format, "symbols"));
+            text_form.insert("format".into(), Value::Object(fields));
+        }
+        if let Some(comb_node) = child(node, "comb") {
+            let mut comb = Map::new();
+            if let Some(width) = word_attribute(comb_node, "width") {
+                let width = width.parse::<i64>().map_err(|_| "DOCX comb width must be an integer")?;
+                comb.insert("widthTwips".into(), json!(width));
+            }
+            for (key, attribute) in [("widthRule", "wRule"), ("placeholderSymbol", "sym"), ("placeholderFont", "font")] {
+                insert_string(&mut comb, key, word_attribute(comb_node, attribute));
+            }
+            if let Some(border) = child(node, "combBorder") {
+                let style = match word_attribute(border, "val") {
+                    Some("nil" | "none") => Some("none"), Some("single") => Some("solid"),
+                    Some("dashed" | "dashSmallGap") => Some("dashed"), Some("dotted") => Some("dotted"),
+                    Some("double") => Some("double"), _ => None,
+                };
+                if let Some(style) = style {
+                    let mut fields = Map::new();
+                    fields.insert("style".into(), json!(style));
+                    insert_string(&mut fields, "color", word_attribute(border, "color"));
+                    if let Some(size) = word_attribute(border, "sz").and_then(|size| size.parse::<f64>().ok()) {
+                        fields.insert("widthPt".into(), json!(size / 8.0));
+                    }
+                    comb.insert("border".into(), Value::Object(fields));
+                }
+            }
+            text_form.insert("comb".into(), Value::Object(comb));
+        }
+        if let Some(multi_line) = word_attribute(node, "multiLine") {
+            output.insert("multiLine".into(), json!(on_off(Some(multi_line))));
+        }
+        output.insert("textForm".into(), Value::Object(text_form));
+    }
     if let Some(node) = child(properties, "placeholder").and_then(|node| child(node, "docPart")) {
         output.insert(
             "placeholderDocPart".into(),
@@ -188,6 +247,12 @@ fn properties(
             .is_some_and(|node| on_off(node.attribute_ns(WORD_2010_NAMESPACE, "val")));
         let mut value = Map::new();
         value.insert("checked".into(), json!(checked));
+        insert_string(
+            &mut value,
+            "groupKey",
+            extension_child(checkbox, WORD_2010_NAMESPACE, "groupKey")
+                .and_then(|node| node.attribute_ns(WORD_2010_NAMESPACE, "val")),
+        );
         for name in ["checkedState", "uncheckedState"] {
             if let Some(state) = extension_child(checkbox, WORD_2010_NAMESPACE, name) {
                 let mut attributes = Map::new();
@@ -896,3 +961,7 @@ mod structure_roundtrip_tests;
 #[cfg(test)]
 #[path = "document_control_address_tests.rs"]
 mod address_tests;
+
+#[cfg(test)]
+#[path = "document_forms_roundtrip_tests.rs"]
+mod form_roundtrip_tests;

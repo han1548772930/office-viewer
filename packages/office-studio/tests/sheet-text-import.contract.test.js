@@ -57,6 +57,16 @@ test('streamed UTF-8 split characters survive chunk boundaries and pre-cancel do
   await assert.rejects(readSheetTextImportSource({ size: 0, stream() { throw new Error('must not read') } }, { signal: controller.signal }), /abort/i)
 })
 
+test('UTF-32 automatic selection waits for the complete BOM across stream chunks', async () => {
+  const bytes = [0xff, 0xfe, 0, 0, 0x2d, 0x4e, 0, 0, 44, 0, 0, 0]
+  const source = { size: bytes.length, stream: () => new ReadableStream({ start(controller) {
+    for (const byte of bytes) controller.enqueue(new Uint8Array([byte]))
+    controller.close()
+  } }) }
+  assert.equal(await readSheetTextImportSource(source), '中,')
+  assert.equal(await readSheetTextImportSource(new Blob([new Uint8Array([0x82, 44, 97])]), { encoding: 'IBM437' }), 'é,a')
+})
+
 test('URL sources honor HTTP failures, byte budgets and cancellation of a pending stream', async t => {
   const original = globalThis.fetch; t.onTestFinished(() => { globalThis.fetch = original })
   let options, cancelled = false
@@ -95,6 +105,21 @@ test('automatic file detection ignores quoted punctuation and embedded newlines,
   assert.equal(sheetTextImportSettings('a,b\nc,d', { delimiter: 0 }).settings.delimiter, 0)
   assert.equal(sheetTextImportSettings('sep=;\na;b', { delimiter: 2 }).settings.delimiter, 2)
   assert.equal(sheetTextImportSettings("'a,b';x\n'c,d';y", { textQualifier: "'" }).settings.delimiter, 4)
+})
+
+test('interactive CSV accepts quoted separator directives without consuming ordinary text', () => {
+  for (const line of ['"sep=;"\r\n', '"SeP=;"\n', 'sep=;\r']) {
+    const result = sheetTextImportSettings(`\ufeff${line}name;amount\n"a;b";7`)
+    assert.equal(result.text, 'name;amount\n"a;b";7')
+    assert.equal(result.settings.customDelimiter, ';')
+    assert.equal(result.settings.delimiter, 16)
+  }
+  const explicit = sheetTextImportSettings('"sep=;"\na,b', { delimiter: 2 })
+  assert.equal(explicit.text, 'a,b'); assert.equal(explicit.settings.delimiter, 2)
+  for (const source of ['"sep=;"extra\na;b', 'sep=;notes\na;b', 'name\n"sep=;"', 'sep=\0\na;b', 'sep="\na;b']) {
+    assert.equal(sheetTextImportSettings(source).text, source)
+  }
+  assert.equal(sheetTextImportSettings('"sep=;"').text, '')
 })
 
 test('large sparse overwrite previews can be cancelled without publishing the counted prefix', async () => {

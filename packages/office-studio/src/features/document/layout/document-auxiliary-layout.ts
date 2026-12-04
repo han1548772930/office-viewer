@@ -1,5 +1,6 @@
 import type { DocumentModel } from '../../../domain/model'
 import { documentShapeLayoutContext } from './document-shape-layout'
+import { documentFormCombLayoutContext } from './document-form-comb-layout'
 import { cloneModel } from '../../../domain/serialization'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { paragraphListMarkers } from '../model/document-lists'
@@ -65,7 +66,9 @@ function sourceLineOffsets(line: LayoutLine, offsets: ReadonlyMap<string, readon
     return value - delta
   }
   return { ...line, start: offset(line.start), end: offset(line.end, true),
-    glyphs: line.glyphs.map(glyph => ({ ...glyph, offset: offset(glyph.offset), end: offset(glyph.end, true) })) }
+    glyphs: line.glyphs.map(glyph => ({ ...glyph, offset: offset(glyph.offset), end: offset(glyph.end, true),
+      ...(glyph.comb ? { comb: { ...glyph.comb, carets: glyph.comb.carets.map(caret => ({ ...caret,
+        offset: offset(glyph.offset + caret.offset, caret.offset > 0) - offset(glyph.offset) })) } } : {}) })) }
 }
 
 /** Auxiliary hosts share real structure/paragraph/table geometry with table-cell content. */
@@ -74,9 +77,25 @@ export function layoutDocumentAuxiliaryBlocks(model: DocumentModel, host: Docume
   const view = resolveDocumentBlockHost(model, host), scoped = documentModelForBlockHost(model, host)
   const display = host.kind === 'story' ? storyPageDisplay(scoped, pageNumber, total) : { model: scoped, offsets: new Map<string, FieldDisplayMap[]>() }
   const markers = paragraphListMarkers(display.model.blocks)
+  const combControls = new Map(documentFormCombLayoutContext(model))
+  for (const [blockId, controls] of combControls) {
+    const maps = display.offsets.get(blockId)
+    if (!maps) continue
+    const project = (value: number, end = false) => {
+      let delta = 0
+      for (const field of maps) {
+        if (value < field.sourceStart) break
+        if (value === field.sourceStart) return field.start
+        if (value < field.sourceEnd) return end ? field.end : field.start
+        delta += field.end - field.start - (field.sourceEnd - field.sourceStart)
+      }
+      return value + delta
+    }
+    combControls.set(blockId, controls.map(control => ({ ...control, startOffset: project(control.startOffset), endOffset: project(control.endOffset, true) })))
+  }
   const measured = measureDocumentBlockCollections([display.model.blocks], { width: bounds.width, markers, measurer,
     measureTable: measureDocumentTable, maximumObjectHeight: bounds.height,
-    display: { ...noteDisplay, ...documentShapeLayoutContext(model), paragraphBorderTraditional: documentUsesTraditionalPagination(model),
+    display: { ...noteDisplay, ...documentShapeLayoutContext(model), combControls, paragraphBorderTraditional: documentUsesTraditionalPagination(model),
       paragraphCompatibilityMode: documentCompatibilityMode(model), paragraphKeepLinesDefault: scoped.defaultStyle?.paragraph.keepLines ?? false } })
   const output: LayoutAuxiliaryContent = { ...bounds, host: { ...host }, sourceHost: view.sourceHost, page,
     lines: measured.lines, cells: measured.cells, images: measured.images, dividers: measured.dividers, containers: measured.containers,

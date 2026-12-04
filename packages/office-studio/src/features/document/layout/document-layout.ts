@@ -127,7 +127,7 @@ export function documentStoryCaretRect(lines: readonly LayoutStoryLine[], offset
   }
   for (const line of [...lines].reverse()) {
     const last = [...line.glyphs].reverse().find(glyph => glyph.end === offset)
-    if (last) return { x: documentVisualCaretForPoint(line, { offset, bidiAffinity: 'trailing' }).x, y: line.y, width: 1, height: line.height }
+    if (last) return { x: documentVisualCaretForPoint(line, { offset, bidiAffinity: last.comb ? 'leading' : 'trailing' }).x, y: line.y, width: 1, height: line.height }
     if (!line.glyphs.length && offset === line.end) return { x: line.x, y: line.y, width: 1, height: line.height }
   }
   const line = lines.find((line, index) => offset >= line.start && (offset < line.end || index === lines.length - 1 || offset === line.end && line.end !== lines[index + 1]?.start)) ?? lines.at(-1)

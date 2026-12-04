@@ -1,5 +1,6 @@
 import { registerSheetGoalSeekCommands, sheetGoalSeekCommandInput, SHEET_GOAL_SEEK_COMMAND } from './sheet-goal-seek-commands.ts'
 import { OPEN_SHEET_GOAL_SEEK_OPERATION } from './sheet-goal-seek-editors.ts'
+import { disposeOfficePlugins, officePluginsFor, type OfficePlugin, type OfficeServiceKey } from './office-plugins'
 import { registerSheetSolverCommands, sheetSolverCommandInput, SHEET_SOLVER_COMMAND, SHEET_SOLVER_SETTINGS_COMMAND, SHEET_SOLVER_RESET_COMMAND } from './sheet-solver-commands.ts'
 import { OPEN_SHEET_SOLVER_OPERATION } from './sheet-solver-editors.ts'
 import { createPinia } from 'pinia'
@@ -447,6 +448,7 @@ export class OfficeStudio {
   private _activeWorkbookId: string
   private _activeDocumentId: string
   private disposed = false
+  private disposing = false
   private _workbenchNavigationGeneration = 0
   private readonly workbookRevisions = shallowReactive(new Map<string, number>())
   private readonly documentRevisions = shallowReactive(new Map<string, number>())
@@ -650,7 +652,7 @@ export class OfficeStudio {
   get activeWorkbookId(): string { return this._activeWorkbookId }
   get activeDocumentId(): string { return this._activeDocumentId }
   get workbenchNavigationGeneration(): number { return this._workbenchNavigationGeneration }
-  get isDisposed(): boolean { return this.disposed }
+  get isDisposed(): boolean { return this.disposed || this.disposing }
   get isReadOnly(): boolean { return false }
   /** Reads application appearance independently of document snapshots/history. */
   getCurrentTheme(): WorkbenchTheme { this.assertAlive(); return this.workbenchTheme.getCurrentTheme() }
@@ -2479,6 +2481,12 @@ export class OfficeStudio {
     return { dispose: () => { if (active) { active = false; this.commands.delete(id); this.asynchronousCommands.delete(id) } } }
   }
 
+  registerPlugin(plugin: OfficePlugin, config?: Record<string, unknown>): Promise<Disposable> { return officePluginsFor(this).install(plugin, config) }
+  unregisterPlugin(id: string): void { officePluginsFor(this).uninstall(id) }
+  getInstalledPlugins(): string[] { return officePluginsFor(this).installed() }
+  provideService<T>(key: OfficeServiceKey<T>, value: T): Disposable { return officePluginsFor(this).provideService(key, value) }
+  getService<T>(key: OfficeServiceKey<T>): T { return officePluginsFor(this).getService(key) }
+
   workbenchUiHost(unitId: string): WorkbenchUiHost {
     return {
       extensions: workbenchMenuRegistryFor(this),
@@ -2622,18 +2630,15 @@ export class OfficeStudio {
   }
 
   dispose(): void {
-    if (this.disposed) return
-    disposeWorkbenchMenuRegistry(this)
-    disposeSheetFilterPanelEditors(this)
-    disposeSheetFunctionEditors(this)
-    clearSheetWatermarkEditors(this)
-    clearSheetShapeEditors(this)
-    clearDocumentShapeEditors(this)
-    disposeDocumentImageEditors(this)
-    disposeDocumentHeaderFooterEditors(this)
-    disposeDocumentHyperlinkEditors(this)
-    cancelDocumentTocPagination(this); disposeDocumentTocLayouts(this)
-    disposeDocumentTocDialogEditors(this)
+    if (this.disposed || this.disposing) return
+    // Close the lifecycle gate before invoking plugin/user cleanup callbacks.
+    // Retain model reads until editor tasks have cancelled their source owners.
+    this.disposing = true
+    const release = (cleanup: () => void) => { try { cleanup() } catch (error) { this.reportObserverError('LifeCycleChanged', error) } }
+    for (const cleanup of [disposeOfficePlugins, disposeWorkbenchMenuRegistry, disposeSheetFilterPanelEditors,
+      disposeSheetFunctionEditors, clearSheetWatermarkEditors, clearSheetShapeEditors, clearDocumentShapeEditors,
+      disposeDocumentImageEditors, disposeDocumentHeaderFooterEditors, disposeDocumentHyperlinkEditors,
+      cancelDocumentTocPagination, disposeDocumentTocLayouts, disposeDocumentTocDialogEditors]) release(() => cleanup(this))
     this.releaseDocumentWatermarkEditors()
     this.releaseDocumentPrintEditors()
     this.releaseSheetPrintEditors()
@@ -2643,20 +2648,16 @@ export class OfficeStudio {
     this.workbookCreationTasks.clear()
     for (const controller of this.documentCreationTasks) controller.abort()
     this.documentCreationTasks.clear()
-    disposeDocumentLatexTemplateEditors(this)
-    disposeDocumentLatexPopupEditors(this)
-    for (const stop of this.stopModelSync) stop()
-    this.editor.parser.cancel()
-    this.chartStatisticsService.dispose()
-    this.chartThemes.dispose()
-    this.workbenchTheme.dispose()
-    this.slicerMemberQueryService.dispose()
-    this.formulaCoordinator.dispose(); this.formulaCandidateService.dispose()
-    this.formulaFunctions.dispose()
+    release(() => disposeDocumentLatexTemplateEditors(this))
+    release(() => disposeDocumentLatexPopupEditors(this))
+    for (const stop of this.stopModelSync.splice(0)) release(stop)
+    release(() => this.editor.parser.cancel())
+    for (const service of [this.chartStatisticsService, this.chartThemes, this.workbenchTheme,
+      this.slicerMemberQueryService, this.formulaCoordinator, this.formulaCandidateService, this.formulaFunctions]) release(() => service.dispose())
     this.formulaGraphs.clear()
     this.formulaTasks.clear(); this.formulaTasks.$dispose()
-    if (this.ownsComputeClient) this.computeClient.dispose()
-    this.events.emit('LifeCycleChanged', { stage: 'disposed' })
+    if (this.ownsComputeClient) release(() => this.computeClient.dispose())
+    this.publishObserverEvent('LifeCycleChanged', () => ({ stage: 'disposed' }))
     this.events.clear()
     this.commands.clear()
     this.asynchronousCommands.clear()
@@ -4596,7 +4597,7 @@ export class OfficeStudio {
   }
 
   private assertAlive(): void {
-    if (this.disposed) throw new Error('OfficeStudio has been disposed')
+    if (this.isDisposed) throw new Error('OfficeStudio has been disposed')
   }
 
   private releaseDocumentWatermarkEditors(unitId?: string): void {

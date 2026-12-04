@@ -10,9 +10,11 @@ import { createDocumentFlowResult, documentLayoutReferencePages, DocumentNoteDec
 import type { DocumentLayout, DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutMeasurer } from './document-layout-types'
 import type { ParagraphListMarker } from '../model/document-lists'
 import { documentShapeLayoutContext } from './document-shape-layout'
+import { documentFormCombLayoutContext } from './document-form-comb-layout'
 import {appendDocumentGroupImages} from './document-drawing-group-layout'
 import { DocumentNoteCapacityBacktracking } from './document-note-capacity'
 import { DocumentNoteConvergenceBudget } from './document-note-convergence'
+import { documentNoteFootprint, sameDocumentNoteFootprint } from './document-note-footprint'
 
 const EPSILON = 1e-6
 
@@ -54,6 +56,7 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
   bodyMarkers?: Map<string, ParagraphListMarker>): Generator<DocumentPaginationProgress, DocumentLayout> {
   const decorations = new DocumentNoteDecorationLayout(model, measurer)
   let referencePages = new Map<string, number>(), reservations = new Map<number, number>()
+  let notePages = new Map<string, readonly number[]>()
   let footnoteNoticePages = new Set<number>(), endnoteNoticePages = new Set<number>()
   let separatorKinds = new Map<number, 'separator' | 'continuationSeparator'>()
   const referenceFloors = new Map<string, number>()
@@ -62,7 +65,7 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
   const convergence = new DocumentNoteConvergenceBudget(labels)
   let output: DocumentLayout | undefined, stable = false
   for (;;) {
-    const display = { ...documentNoteReferenceDisplay(labels), ...documentShapeLayoutContext(model) }
+    const display = { ...documentNoteReferenceDisplay(labels), ...documentShapeLayoutContext(model), combControls: documentFormCombLayoutContext(model) }
     const flow = new DocumentSectionFlow(model, { reservedPageBottom: reservations, referencePageFloors: referenceFloors })
     const result = createDocumentFlowResult(flow)
     const endnotes = new DocumentEndnoteLayout(model, measurer, labels, display, decorations, endnoteNoticePages, referencePages)
@@ -80,6 +83,7 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
       footnoteNoticePages, separatorKinds)
     refreshStories(model, result, flow, measurer, display)
     const actualPages = documentLayoutReferencePages(result), actualLabels = resolveDocumentNoteLabels(model, actualPages)
+    const actualNotePages = documentNoteFootprint(result)
     let floorsChanged = false
     for (const [key, label] of labels) {
       const page = actualPages.get(key)
@@ -90,16 +94,18 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
     stable = labels.size === 0 || !floorsChanged && sameLabels(labels, actualLabels) && sameNumberMap(referencePages, actualPages)
       && sameNumberMap(reservations, footnotes.reservations) && sameSet(footnoteNoticePages, footnotes.noticePages)
       && sameSet(endnoteNoticePages, endnotes.noticePages) && sameSeparatorMap(separatorKinds, footnotes.separatorKinds)
+      && sameDocumentNoteFootprint(notePages, actualNotePages)
     result.noteLabels = labels
     output = result
     const capacityState = { references: actualPages, reservations: footnotes.reservations,
-      footnoteNotices: footnotes.noticePages, endnoteNotices: endnotes.noticePages, separators: footnotes.separatorKinds }
+      footnoteNotices: footnotes.noticePages, endnoteNotices: endnotes.noticePages, separators: footnotes.separatorKinds, notePages: actualNotePages }
     const mayContinue = convergence.completePass(capacityState, actualLabels)
     if (stable) break
     if (!mayContinue) break
     const backtrack = capacity.observe(capacityState, actualLabels, referenceFloors)
     if (backtrack) referenceFloors.set(backtrack.runId, backtrack.page)
     referencePages = actualPages; reservations = footnotes.reservations
+    notePages = actualNotePages
     footnoteNoticePages = footnotes.noticePages; endnoteNoticePages = endnotes.noticePages; separatorKinds = footnotes.separatorKinds
     labels = actualLabels
   }

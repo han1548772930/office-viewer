@@ -128,7 +128,8 @@ export function* measureDocumentParagraphSteps(block: DocumentBlock, list: Parag
   const wrapping = { ...(code ? { softWrap: code.wrap, tabSize: code.tabSize,
     codeTabGrid,
     tabOriginPx: (index: number) => index + lineIndex === 0 ? geometry.firstIndent : geometry.indent } : {}), maximumImageHeight,
-    direction: documentParagraphDirection(block), paragraphRuns: block.runs, sourceOffset: baseOffset }
+    direction: documentParagraphDirection(block), paragraphRuns: block.runs, sourceOffset: baseOffset,
+    combControls: display?.combControls?.get(block.id) }
   const pageTab = documentTocPageTab(block)
   const rightTabs = (index: number) => !pageTab || pageTab.offset < baseOffset ? [] : pageTab.stops.map(stop => ({ ...stop,
     offset: pageTab.offset - baseOffset,

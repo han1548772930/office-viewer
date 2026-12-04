@@ -9,6 +9,7 @@ import type { OfficeSparklineSource } from './sparkline-office-source.ts'
 import type { SparklineSourceReference } from './sparkline-source.ts'
 import type { SheetWatermarkModel } from './sheet-watermark.ts'
 import type { SheetPrintSettings } from './sheet-print.ts'
+import type { NativeSheetProtection } from './sheet-native-protection.ts'
 import type { DocumentWatermarkModel } from './document-watermark.ts'
 import type { DocumentDrawingShapeDTO, DocumentDrawingState } from './document-shapes.ts'
 import type { DocumentDrawingChartDTO } from './document-charts.ts'
@@ -56,6 +57,8 @@ export interface CellStyle {
   rotationVertical?: boolean
   indent?: number
   shrinkToFit?: boolean
+  /** Native cell protection takes effect when its worksheet is protected. */
+  protection?: { locked?: boolean; hidden?: boolean }
   metadata?: Record<string, unknown>
 }
 
@@ -1224,6 +1227,7 @@ export interface SpreadsheetSheet {
   conditionalFormats?: SheetConditionalFormatRule[]
   rangeProtectionRules?: SheetRangeProtectionRule[]
   worksheetProtection?: SheetWorksheetProtectionRule
+  nativeProtection?: NativeSheetProtection
   hiddenColumns?: number[]
   defaultColumnWidth?: number
   defaultRowHeight?: number
@@ -1444,6 +1448,33 @@ export interface DocumentContentControlListItem {
   value: string
 }
 
+export interface DocumentTextFormFormat {
+  type: 'none' | 'digit' | 'letter' | 'mask' | 'regExp'
+  value?: string
+  /** An optional whitelist of Unicode code points, independent of the format. */
+  symbols?: string
+}
+export interface DocumentContentControlForm {
+  required?: boolean
+  key?: string
+  label?: string
+  helpText?: string
+}
+export interface DocumentContentControlTextForm {
+  /** Omitted or non-positive means unlimited; mask length takes precedence. */
+  maxCharacters?: number
+  format?: DocumentTextFormFormat
+  comb?: DocumentTextFormComb
+}
+export interface DocumentTextFormComb {
+  /** Positive values are twips; negative values are a percentage of font height. */
+  widthTwips?: number
+  widthRule?: 'auto' | 'atLeast' | 'exact'
+  placeholderSymbol?: string
+  placeholderFont?: string
+  border?: { color?: string; widthPt?: number; style?: 'none' | 'solid' | 'dashed' | 'dotted' | 'double' }
+}
+
 /** A real OPC custom-XML data source, separate from office-studio's own sidecars. */
 export interface DocumentCustomXmlPart {
   partName: string
@@ -1486,7 +1517,7 @@ export interface DocumentContentControl {
   lock?: 'unlocked' | 'controlLocked' | 'contentLocked' | 'sdtLocked' | 'sdtContentLocked'
   value?: string
   checked?: boolean
-  checkbox?: { checked: boolean; checkedState?: { value?: string; font?: string }; uncheckedState?: { value?: string; font?: string } }
+  checkbox?: { checked: boolean; checkedState?: { value?: string; font?: string }; uncheckedState?: { value?: string; font?: string }; groupKey?: string }
   multiLine?: boolean
   dateValue?: string
   dateFormat?: string
@@ -1494,6 +1525,8 @@ export interface DocumentContentControl {
   dateCalendar?: string
   dateStorage?: string
   items?: DocumentContentControlListItem[]
+  form?: DocumentContentControlForm
+  textForm?: DocumentContentControlTextForm
   parentId?: string
   repeatingSection?: { sectionTitle?: string; doNotAllowInsertDelete?: boolean }
   /** Row SDTs own an ordered contiguous range in one table. IDs survive edits and snapshot reopen. */

@@ -57,6 +57,13 @@ export async function prepareDocumentOutputFonts(model: DocumentModel, options: 
     }
   }
   visit(model.blocks); for (const { blocks } of documentStoredBlockHosts(model)) visit(blocks)
+  const blocksById = new Map([...seen].map(block => [block.id, block]))
+  for (const control of model.contentControls ?? []) {
+    const comb = control.textForm?.comb
+    if (!comb?.placeholderSymbol) continue
+    const block = blocksById.get(control.blockId), run = block?.runs[0] ?? { id: '', text: '', ...defaults }
+    add({ ...run, ...(comb.placeholderFont ? { fontFamily: comb.placeholderFont } : {}) }, comb.placeholderSymbol)
+  }
   add({ id: '', text: '汉字Aa😀', ...defaults })
   for (const section of Object.values(model.sectionHeaderFooters ?? {})) {
     for (const key of ['header', 'footer', 'firstPageHeader', 'firstPageFooter', 'evenPageHeader', 'evenPageFooter'] as const) {

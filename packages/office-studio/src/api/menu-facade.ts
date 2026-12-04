@@ -1,4 +1,5 @@
 import type { OfficeStudio } from './office-studio'
+import type { Disposable } from './events'
 import { workbenchMenuRegistryFor, type WorkbenchMenuItem } from '../platform/ribbon/workbench-menu-registry'
 
 export interface IFacadeSubmenuItem extends Omit<WorkbenchMenuItem, 'action' | 'groups'> {}
@@ -12,10 +13,18 @@ function itemInput<T extends IFacadeSubmenuItem>(item: T): T {
     || item.order !== undefined && !Number.isFinite(item.order)) throw new TypeError('菜单条目无效。')
   return { ...item, ...(item.gridLayout ? { gridLayout: { ...item.gridLayout } } : {}) }
 }
-abstract class FMenuBase {
+abstract class FMenuBase implements Disposable {
+  private readonly mounts = new Set<Disposable>()
+  private disposed = false
   constructor(protected readonly api: OfficeStudio) {}
   abstract __getSchema(): WorkbenchMenuItem
-  appendTo(path: string | string[]): void { workbenchMenuRegistryFor(this.api).append(path, this.__getSchema()) }
+  appendTo(path: string | string[]): Disposable {
+    if (this.disposed) throw new Error('菜单已释放。')
+    const mount = workbenchMenuRegistryFor(this.api).append(path, this.__getSchema()); this.mounts.add(mount)
+    return { dispose: () => { mount.dispose(); this.mounts.delete(mount) } }
+  }
+  dispose(): void { if (this.disposed) return; this.disposed = true
+    for (const mount of this.mounts) mount.dispose(); this.mounts.clear() }
   /** @internal Nested builders cannot cross editor owners. */
   belongsTo(api: OfficeStudio): boolean { return this.api === api }
 }

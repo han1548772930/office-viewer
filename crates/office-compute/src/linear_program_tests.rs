@@ -67,6 +67,50 @@ fn infeasible_and_unbounded_are_distinct() {
         "positive objective has no upper bound"
     );
 }
+
+#[test]
+fn unresolved_positive_bounds_are_not_reported_as_unbounded() {
+    // x * 1e-20 <= 1 has a finite upper bound. Ignoring the pivot is not
+    // evidence that the objective can grow without bound.
+    let owner = solve(LinearProgramParams::new(1, 1), vec![1., 0., 1e-20, 1.], 8);
+    assert_eq!(owner.state().status, LinearProgramStatus::NumericLimit);
+    assert!(
+        !owner.state().feasible,
+        "an unresolved numerical basis is not publishable"
+    );
+}
+
+#[test]
+fn tiny_objective_requires_scaling_before_claiming_an_optimum() {
+    let owner = solve(LinearProgramParams::new(1, 1), vec![1e-20, 0., 1., 2.], 8);
+    assert_eq!(owner.state().status, LinearProgramStatus::NumericLimit);
+    let mut params = LinearProgramParams::new(1, 1);
+    params.automatic_scaling = true;
+    let scaled = solve(params, vec![1e-20, 0., 1., 2.], 8);
+    assert_eq!(scaled.state().status, LinearProgramStatus::Optimal);
+    assert_eq!(scaled.solution().expect("scaled optimum"), &[2.]);
+    assert_eq!(scaled.state().objective, Some(2e-20));
+}
+
+#[test]
+fn scaling_cannot_silently_drop_subnormal_coefficients_or_rhs() {
+    for matrix in [vec![1., 0., 1e-320, 1e308], vec![1., 0., -1e308, -1e-320]] {
+        let mut params = LinearProgramParams::new(1, 1);
+        params.automatic_scaling = true;
+        let owner = solve(params, matrix, 8);
+        assert_eq!(owner.state().status, LinearProgramStatus::NumericLimit);
+        assert!(
+            owner.solution().is_err(),
+            "underflow cannot publish a false feasible basis"
+        );
+    }
+    let mut params = LinearProgramParams::new(1, 0);
+    params.precision = 0.0;
+    assert!(
+        params.memory().is_err(),
+        "precision must be strictly positive"
+    );
+}
 #[test]
 fn duplicate_equalities_and_scaled_rows_remain_feasible() {
     let mut params = LinearProgramParams::new(2, 4);

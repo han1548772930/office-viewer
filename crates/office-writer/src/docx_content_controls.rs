@@ -7,6 +7,9 @@ use serde_json::Value;
 use super::{CONTENT_NAMESPACES, ContentControl, WriteContext, content_control_xml, get, source_xml};
 use crate::{ExportError, xml};
 
+#[path = "docx_content_control_forms.rs"]
+mod forms;
+
 #[derive(Default)]
 pub(super) struct ControlWriteState { entries: Vec<ControlSourceEntry>, bytes: usize }
 
@@ -61,6 +64,7 @@ pub(super) fn merge_properties(control: &ContentControl, generated: &str) -> Res
     } else { source_xml::Element::word("sdtPr") };
     properties.content.retain(|node| !matches!(node, source_xml::Content::Element(node) if managed(node)));
     properties.content.extend(generated.content);
+    forms::merge(&mut properties, control)?;
     properties.empty = properties.content.is_empty();
     // Newly generated native IDs always replace the source ID, including a
     // repeated item copied from a raw SDT. Unknown properties retain their names.
