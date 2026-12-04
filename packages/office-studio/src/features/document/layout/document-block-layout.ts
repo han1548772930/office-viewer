@@ -8,7 +8,7 @@ import { layoutDocumentTableSteps } from './document-table-layout'
 import { documentPictureInputAnchors, layoutDocumentPictureInputAnchor } from './document-picture-input-anchor'
 import { isDocumentStructuredBlock, isDocumentTextBlock } from '../model/document-structural-blocks'
 import { layoutDocumentStructuredBlock } from './document-structural-layout'
-import type { DocumentParagraphFlowStart, DocumentSectionFlow } from './document-section-flow'
+import type { DocumentParagraphDestinationFrame, DocumentParagraphFlowStart, DocumentSectionFlow } from './document-section-flow'
 import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay, type LayoutMeasurer, type LayoutSourceBreak } from './document-layout-types'
 import { documentParagraphSuccessorHeight, prepareDocumentBlockPagination } from './document-pagination-layout'
 import { documentImageBox, documentImageObstacle, positionDocumentImage } from './document-image-layout'
@@ -144,7 +144,9 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
       const firstLine = result.lines.length, trailing = borderPlan?.trailing ?? 0
       const previous = blocks[index - 1], previousParagraph = !!previous && isDocumentTextBlock(previous) && !isDocumentStructuredBlock(previous)
       let spacingColumn: typeof flow.column | undefined, resolvedBefore = 0
-      const before = () => {
+      const before = (destination?: DocumentParagraphDestinationFrame) => {
+        if (destination) return flow.paragraphSpaceBefore(continuation?.spaceBefore ?? borderPlan?.spaceBefore ?? 0, paragraphStart,
+          previousParagraph, flow.paragraphPagination(block.style).pageBreakBefore, destination)
         // Wrapping around a float can consume vertical room before a first
         // glyph. That must not restore spacing already suppressed in this frame.
         if (spacingColumn !== flow.column) {
@@ -154,14 +156,18 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
         }
         return resolvedBefore
       }
-      let tailColumn: typeof flow.column | undefined, resolvedTail = 0
-      const tail = () => {
+      let tailColumn: typeof flow.column | undefined
+      const tailValues = new Map<number, number>()
+      const tail = (contentHeight = 0) => {
         if (tailColumn !== flow.column) {
-          const successor = documentParagraphSuccessorHeight(blocks, index, flow, paginationContext)
-          resolvedTail = Math.max(Math.max(endInset, successor) + trailing, borderPlan?.tailRoom ?? 0)
-          tailColumn = flow.column
+          tailValues.clear(); tailColumn = flow.column
         }
-        return resolvedTail
+        const afterY = flow.cursor + contentHeight + trailing
+        if (!tailValues.has(afterY)) {
+          const successor = documentParagraphSuccessorHeight(blocks, index, flow, paginationContext, afterY)
+          tailValues.set(afterY, Math.max(Math.max(endInset, successor) + trailing, borderPlan?.tailRoom ?? 0))
+        }
+        return tailValues.get(afterY)!
       }
       yield* layoutDocumentParagraphSteps(block, markers.get(block.id), flow, result, measurer, display, options.code,
         tail, continuation, borderPlan?.leading ?? 0, before)

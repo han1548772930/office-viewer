@@ -1,3 +1,5 @@
+import { registerSheetGoalSeekCommands, sheetGoalSeekCommandInput, SHEET_GOAL_SEEK_COMMAND } from './sheet-goal-seek-commands.ts'
+import { OPEN_SHEET_GOAL_SEEK_OPERATION } from './sheet-goal-seek-editors.ts'
 import { createPinia } from 'pinia'
 import { ChartThemeRegistry } from '../features/charts/chart-theme-registry'
 import { WorkbenchThemeService } from '../platform/workbench-theme-service'
@@ -1781,7 +1783,7 @@ export class OfficeStudio {
       throw new TypeError('工作簿候选必须属于当前内容单元。')
     }
     const before = preparedSnapshots?.before ?? cloneModel(current)
-    const after = copyWorkbookFormulaClock(current, preparedSnapshots?.after ?? cloneModel(preparedCandidate ?? current))
+    const after = copyWorkbookFormulaClock(preparedCandidate ?? current, preparedSnapshots?.after ?? cloneModel(preparedCandidate ?? current))
     const explicitRecalculate = typeof options === 'boolean' ? options : options.recalculate === true
     const updateCandidate = () => update?.(after)
     if (asynchronousPreparation) withDeferredPivotRendering(after, updateCandidate)
@@ -3193,6 +3195,7 @@ export class OfficeStudio {
     registerSheetRangeEditorCommands(this)
     this.stopModelSync.push(registerSheetTextToColumnsCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetRemoveDuplicatesCommands(this, this.computeClient).dispose)
+    this.stopModelSync.push(registerSheetGoalSeekCommands(this, this.computeClient).dispose)
     registerSheetFilterPanelCommands(this)
     this.stopModelSync.push(registerSheetFunctionCommands(this).dispose)
     this.stopModelSync.push(registerSheetCellInputCommands(this).dispose)
@@ -4481,11 +4484,13 @@ export class OfficeStudio {
     const styleCatalogCommand = Object.values(SHEET_STYLE_CATALOG_COMMANDS).some(id => id === commandId)
     const textToColumnsCommand = commandId === SHEET_TEXT_TO_COLUMNS_COMMAND || commandId === SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND || commandId === OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION
     if (textToColumnsCommand) sheetTextToColumnsCommandInput(params)
+    const goalSeekCommand = commandId === SHEET_GOAL_SEEK_COMMAND || commandId === OPEN_SHEET_GOAL_SEEK_OPERATION
+    if (commandId === SHEET_GOAL_SEEK_COMMAND) sheetGoalSeekCommandInput(params)
     const removeDuplicatesCommand = commandId === SHEET_REMOVE_DUPLICATES_COMMAND || commandId === OPEN_SHEET_REMOVE_DUPLICATES_OPERATION
     if (removeDuplicatesCommand) sheetRemoveDuplicatesCommandInput(params)
     if (styleCatalogCommand) sheetStyleCatalogCommandInput(commandId, params)
     if (Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)) sheetCustomMetadataCommandInput(commandId, params)
-    const tableCommand = styleCatalogCommand || textToColumnsCommand || removeDuplicatesCommand || Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)
+    const tableCommand = goalSeekCommand || styleCatalogCommand || textToColumnsCommand || removeDuplicatesCommand || Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_FILTER_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_COLUMN_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_ROW_COMMANDS).some(id => id === commandId) || commandId === SHEET_TABLE_CONFIG_COMMAND || commandId === DELETE_SHEET_TABLE_COMMAND

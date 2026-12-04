@@ -24,22 +24,44 @@ export interface DocumentSectionFlowOptions {
   initialSectionId?: string
   reservedPageBottom?: ReadonlyMap<number, number>
   pageFrame?: (localIndex: number) => DocumentFlowPageFrame
+  /** Pure counterpart: may compute geometry but must not allocate external pages or advance a host. */
+  previewPageFrame?: (localIndex: number) => DocumentFlowPageFrame | undefined
+  /** A private sequential preview cursor; advancing it must not commit the live host. */
+  previewPageFrameSequence?: () => (localIndex: number) => DocumentFlowPageFrame | undefined
   referencePageFloors?: ReadonlyMap<string, number>
   beforePageOverflow?: (flow: DocumentSectionFlow) => void
   onPageStart?: (flow: DocumentSectionFlow) => void
+  previewNextFrame?: DocumentFlowTransitionPreview
   /** Auxiliary stories have their own paragraph-top semantics. */
   paragraphSpacingHost?: 'document' | 'auxiliary'
 }
 
 export interface DocumentParagraphFlowStart { column: LayoutColumn }
 
+export interface DocumentParagraphDestinationFrame {
+  page: LayoutPage
+  column: LayoutColumn
+  location: LayoutFlowLocation
+  fullContentHeight: number
+  /** Start after any already scheduled page decoration, while column geometry remains physical. */
+  cursor: number
+  obstacles: readonly DocumentImageObstacle[]
+}
+
 export class DocumentColumnBalanceOverflow extends Error {}
+export class DocumentFlowPreviewUnavailable extends Error {}
+
+export interface DocumentFlowTransitionRequest { cursor?: number; afterContent?: boolean }
+export type DocumentFlowTransitionPreview = (flow: DocumentSectionFlow, request: DocumentFlowTransitionRequest) => DocumentParagraphDestinationFrame | undefined
 
 export interface DocumentAuxiliaryFlowSegment {
   beforePageOverflow?: (flow: DocumentSectionFlow) => void
   onPageStart?: (flow: DocumentSectionFlow) => void
   reservedBottom?: (page: LayoutPage) => number
   prefixHeight?: (page: LayoutPage) => number
+  /** Undefined means this destination requires stateful decoration pagination. */
+  previewPrefixHeight?: (page: LayoutPage) => number | undefined
+  previewNextFrame?: DocumentFlowTransitionPreview
 }
 
 /** Stateful layout cursor; all state belongs to the derived layout, never the document. */
@@ -106,9 +128,11 @@ export class DocumentSectionFlow {
     if (index >= 0) items.splice(index, 1)
     if (!items.length) this.imageObstacles.delete(page)
   }
-  imageWrapBandsAt(y: number, height: number, insetStart = 0, insetEnd = 0) {
-    return documentImageWrapBands({ ...this.column, x: this.column.x + insetStart,
-      width: Math.max(1, this.column.width - insetStart - insetEnd) }, y, height, this.imageObstacles.get(this.page.index) ?? [])
+  imageWrapBandsAt(y: number, height: number, insetStart = 0, insetEnd = 0,
+    additional: readonly DocumentImageObstacle[] = [], column = this.column) {
+    const existing = this.imageObstacles.get(this.page.index) ?? []
+    return documentImageWrapBands({ ...column, x: column.x + insetStart,
+      width: Math.max(1, column.width - insetStart - insetEnd) }, y, height, additional.length ? [...existing, ...additional] : existing)
   }
   imageWrapBands(height: number, insetStart = 0, insetEnd = 0, openingSpace?: () => number) {
     for (let attempt = 0; attempt <= (this.imageObstacles.get(this.page.index)?.length ?? 0) + 1; attempt++) {
@@ -136,20 +160,143 @@ export class DocumentSectionFlow {
 
   paragraphFlowStart(): DocumentParagraphFlowStart { return { column: this.column } }
 
+  /** Read-only next-frame geometry. Only explicit pure provider/decoration
+   * previews run here; committing hooks never run during look-ahead. */
+  nextParagraphFrame(request: DocumentFlowTransitionRequest = {}): DocumentParagraphDestinationFrame | undefined {
+    const next = this.section.columns[this.column.index + 1]
+    if (next) return { page: this.page, column: { ...next, ...this.insetGeometry(this.columnBases.get(next) ?? next) },
+      location: { ...this.location, column: next.index }, fullContentHeight: this.fullPageContentHeight,
+      cursor: next.y, obstacles: this.imageObstacles.get(this.page.index) ?? [] }
+    const transition = this.auxiliarySegment?.previewNextFrame ?? this.options.previewNextFrame
+    if (transition) return transition(this, request)
+    if (this.options.beforePageOverflow || this.options.onPageStart || this.auxiliarySegment?.beforePageOverflow
+      || this.auxiliarySegment?.onPageStart && !this.auxiliarySegment.previewPrefixHeight || this.pages.length >= 40_000) return undefined
+    const frame = this.options.previewPageFrame?.(this.pages.length)
+    if (this.options.pageFrame && !frame) return undefined
+    const page = this.pageGeometry(this.logicalPageNumber + 1, false, frame)
+    const section = this.sectionGeometry(page, frame?.sectionFrame?.y ?? page.content.y, frame), column = section.columns[0]!
+    const predictPrefix = this.auxiliarySegment?.previewPrefixHeight, predictedPrefix = predictPrefix?.(page)
+    if (predictPrefix && predictedPrefix === undefined) return undefined
+    const prefix = predictedPrefix ?? this.auxiliarySegment?.prefixHeight?.(page) ?? 0
+    if (!Number.isFinite(prefix) || prefix < 0) throw new RangeError('注释页首预览高度必须为非负有限值。')
+    return { page, column: { ...column, ...this.insetGeometry(column) },
+      location: { sectionId: section.sectionId, sectionFragment: section.fragment, column: column.index },
+      fullContentHeight: Math.max(0, (frame?.maximumContentHeight ?? page.content.height - this.pageReservation(page))
+        - (this.auxiliarySegment?.reservedBottom?.(page) ?? 0) - prefix), cursor: column.y + prefix,
+      obstacles: this.imageObstacles.get(page.index) ?? [] }
+  }
+
+  get paragraphDestinationDependsOnCursor(): boolean {
+    return this.column.index + 1 === this.section.columns.length && !!(this.auxiliarySegment?.previewNextFrame ?? this.options.previewNextFrame)
+  }
+
+  currentParagraphFrame(): DocumentParagraphDestinationFrame {
+    return { page: this.page, column: { ...this.column }, location: { ...this.location }, cursor: this.cursor,
+      fullContentHeight: this.fullPageContentHeight, obstacles: this.imageObstacles.get(this.page.index) ?? [] }
+  }
+
+  /** Speculative decoration layout has its own page sequence and state. Only
+   * pure providers are reachable, and at most 64 future frames are explored. */
+  createPreviewBranch(cursor: number, hooks: Pick<DocumentSectionFlowOptions, 'beforePageOverflow' | 'onPageStart'>): DocumentSectionFlow {
+    if (!Number.isFinite(cursor) || cursor < this.cursor - EPSILON || cursor > this.column.y + this.column.height + EPSILON) {
+      throw new DocumentFlowPreviewUnavailable()
+    }
+    const source = this, origin = this.pages.length - 1, page = this.page, section = this.section
+    const preview = this.options.previewPageFrameSequence?.() ?? this.options.previewPageFrame
+    const columnBases = section.columns.map(column => this.columnBases.get(column) ?? column)
+    const properties = columnBases.map((base, index) => ({ width: base.width,
+      paddingEnd: index + 1 < columnBases.length ? Math.max(0, columnBases[index + 1]!.x - base.x - base.width) : 0 }))
+    let previous = page
+    const branch = new DocumentSectionFlow(this.model, { ...hooks, initialSectionId: this.config.sectionId,
+      reservedPageBottom: this.options.reservedPageBottom, referencePageFloors: this.options.referencePageFloors,
+      paragraphSpacingHost: this.options.paragraphSpacingHost,
+      pageFrame: local => {
+        if (local > 64) throw new DocumentFlowPreviewUnavailable()
+        if (!local) return { ...page, content: { ...page.content }, columnProperties: properties,
+          sectionFrame: { x: section.x, y: section.y, width: section.width,
+            height: section.height + source.pageReservation(page) + (source.auxiliarySegment?.reservedBottom?.(page) ?? 0) },
+          maximumContentHeight: source.pageContentCapacity(page) }
+        const frame = source.options.pageFrame ? preview?.(origin + local)
+          : source.pageGeometry(source.logicalPageNumber + local, false, undefined, { index: origin + local, previous })
+        if (!frame) throw new DocumentFlowPreviewUnavailable()
+        previous = { ...frame, sections: [] }
+        return frame
+      },
+    })
+    branch.config = { ...this.config }
+    branch.logicalPageNumber = this.logicalPageNumber; branch.numberingStart = this.numberingStart
+    branch.fragment = this.fragment; branch.section.fragment = section.fragment; branch.section.columnSeparator = section.columnSeparator
+    branch.section.height = section.height
+    branch.firstSectionPages.clear(); for (const [id, first] of this.firstSectionPages) branch.firstSectionPages.set(id, first)
+    if (this.auxiliarySegment) branch.auxiliarySegment = { prefixHeight: this.auxiliarySegment.prefixHeight, reservedBottom: this.auxiliarySegment.reservedBottom }
+    section.columns.forEach((column, index) => {
+      const target = branch.section.columns[index]!
+      target.height = column.height; target.usedHeight = column.usedHeight; target.full = column.full
+      if (this.populatedColumns.has(column)) branch.populatedColumns.add(target)
+    })
+    branch.column = branch.section.columns[this.column.index]!
+    branch.columnInsets.push(...this.columnInsets.map(inset => ({ ...inset })))
+    if (branch.columnInsets.length) branch.applyColumnInsets(branch.column)
+    branch.cursor = cursor; branch.recordHeight()
+    if (cursor > branch.column.y + EPSILON) branch.populatedColumns.add(branch.column)
+    branch.columnStartReason = this.columnStartReason; branch.boundary = this.boundary
+    if (this.populatedPages.has(page.index) || cursor > this.cursor + EPSILON) branch.populatedPages.add(page.index)
+    for (const obstacle of this.imageObstacles.get(page.index) ?? []) branch.addImageObstacle({ ...obstacle }, this.imageObstacleOwners.get(obstacle))
+    return branch
+  }
+
+  /** Committed pages are reusable. Future ordinary pages or one explicit pure
+   * custom successor are geometry only; publishing still requires append. */
+  previewPhysicalPage(index: number): LayoutPage | undefined {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= 40_000) throw new RangeError('页面预览索引超出物理页预算。')
+    if (index < this.pages.length) return this.pages[index]
+    if (this.options.beforePageOverflow || this.options.onPageStart || this.auxiliarySegment) return undefined
+    if (this.options.pageFrame) {
+      if (index !== this.pages.length) return undefined
+      const frame = this.options.previewPageFrame?.(index)
+      return frame && this.pageGeometry(this.logicalPageNumber + 1, false, frame)
+    }
+    let previous = this.pages.at(-1)
+    for (let next = this.pages.length; next <= index; next++) previous = this.pageGeometry(
+      this.logicalPageNumber + next - this.pages.length + 1, false, undefined, { index: next, previous })
+    return previous
+  }
+
+  /** A pure provider may describe successive virtual pages. Unknown hooks or
+   * a missing frame stop only this private sequence, never the real layout. */
+  physicalPagePreviewSequence(): (index: number) => LayoutPage | undefined {
+    const pages = [...this.pages], origin = pages.length, source = this
+    const preview = this.options.previewPageFrameSequence?.() ?? this.options.previewPageFrame
+    return index => {
+      if (!Number.isSafeInteger(index) || index < 0 || index >= 40_000) throw new RangeError('页面预览索引超出物理页预算。')
+      if (index < pages.length) return pages[index]
+      if (source.options.beforePageOverflow || source.options.onPageStart || source.auxiliarySegment) return undefined
+      while (pages.length <= index) {
+        const local = pages.length, frame = preview?.(local)
+        if (source.options.pageFrame && !frame) return undefined
+        pages.push(source.pageGeometry(source.logicalPageNumber + local - origin + 1, false, frame, { index: local, previous: pages.at(-1) }))
+      }
+      return pages[index]
+    }
+  }
+
   /** Suppression changes only derived placement. A paragraph pushed into an
    * empty frame differs from one beginning after an author break token. */
-  paragraphSpaceBefore(height: number, start: DocumentParagraphFlowStart, previousParagraph: boolean, pageBreakBefore = false): number {
-    if (!this.paginationEnabled || !this.atColumnStart || this.auxiliarySegment
+  paragraphSpaceBefore(height: number, start: DocumentParagraphFlowStart, previousParagraph: boolean, pageBreakBefore = false,
+    destination?: DocumentParagraphDestinationFrame): number {
+    if (!this.paginationEnabled || !destination && !this.atColumnStart || this.auxiliarySegment
       || (this.options.paragraphSpacingHost ?? (this.model.metadata?.documentEditingBlockHost ? 'auxiliary' : 'document')) === 'auxiliary') return height
+    const column = destination?.column ?? this.column, page = destination?.page ?? this.page
+    const reason = destination ? page.index === this.page.index ? 'overflow-column' : 'overflow-page' : this.columnStartReason
     if (pageBreakBefore && this.compatibilityMode <= 14
-      && (start.column !== this.column || this.columnStartReason === 'paragraph-break')) return height
-    if (start.column === this.column) {
-      return this.columnStartReason === 'paragraph-break' || this.columnStartReason === 'overflow-page' && previousParagraph ? 0 : height
+      && (start.column !== column || reason === 'paragraph-break')) return height
+    if (start.column === column) {
+      return reason === 'paragraph-break' || reason === 'overflow-page' && previousParagraph ? 0 : height
     }
     // The SDK preserves a moved opening on the starting page of a later
     // section. First-section and subsequent-page overflow suppress it.
     return this.config.sectionId !== documentSectionIds(this.model)[0]
-      && this.firstSectionPages.get(this.config.sectionId) === this.page.index ? height : 0
+      && this.firstSectionPages.get(this.config.sectionId) === page.index ? height : 0
   }
 
   /** Author pageBreakBefore starts a physical page and reuses an existing blank
@@ -182,8 +329,8 @@ export class DocumentSectionFlow {
   }
 
   /** Independent column contents share parent physical frames, rather than creating document pages. */
-  fork(pageFrame: NonNullable<DocumentSectionFlowOptions['pageFrame']>): DocumentSectionFlow {
-    const child = new DocumentSectionFlow(this.model, { pageFrame, initialSectionId: this.config.sectionId, referencePageFloors: this.options.referencePageFloors,
+  fork(pageFrame: NonNullable<DocumentSectionFlowOptions['pageFrame']>, previewPageFrame?: DocumentSectionFlowOptions['previewPageFrame']): DocumentSectionFlow {
+    const child = new DocumentSectionFlow(this.model, { pageFrame, previewPageFrame, initialSectionId: this.config.sectionId, referencePageFloors: this.options.referencePageFloors,
       paragraphSpacingHost: this.options.paragraphSpacingHost })
     for (const [id, firstPage] of this.firstSectionPages) child.firstSectionPages.set(id, firstPage)
     return child
@@ -234,17 +381,26 @@ export class DocumentSectionFlow {
   private applyColumnInsets(column: LayoutColumn): void {
     if (!this.columnBases.has(column)) this.columnBases.set(column, { x: column.x, width: column.width })
     const base = this.columnBases.get(column)!
+    Object.assign(column, this.insetGeometry(base))
+  }
+
+  private insetGeometry(base: { x: number; width: number }): { x: number; width: number } {
     let x = base.x, width = base.width
     for (const inset of this.columnInsets) {
       const sum = inset.left + inset.right, scale = sum > width - 1 ? Math.max(0, width - 1) / Math.max(1, sum) : 1
       x += inset.left * scale; width = Math.max(1, width - sum * scale)
     }
-    column.x = x; column.width = width
+    return { x, width }
   }
 
   get fullPageContentHeight(): number {
-    return Math.max(0, (this.maximumHeights.get(this.page.index) ?? this.page.content.height) - (this.auxiliarySegment?.reservedBottom?.(this.page) ?? 0)
+    return Math.max(0, this.pageContentCapacity(this.page) - (this.auxiliarySegment?.reservedBottom?.(this.page) ?? 0)
       - (this.auxiliarySegment?.prefixHeight?.(this.page) ?? 0))
+  }
+
+  /** Capacity after body footnotes, before this auxiliary story's own decorations. */
+  pageContentCapacity(page: LayoutPage): number {
+    return this.maximumHeights.get(page.index) ?? page.content.height - this.pageReservation(page)
   }
 
   referencePageFloor(runIds: readonly string[]): number {
@@ -402,10 +558,20 @@ export class DocumentSectionFlow {
 
   private appendPage(pageNumber: number, isParityBlank: boolean): LayoutPage {
     if (this.pages.length >= 40_000) throw new RangeError('文档排版超过单次物理页预算。')
-    const setup = this.config.page, previous = this.pages.at(-1), index = this.pages.length
+    const frame = this.options.pageFrame?.(this.pages.length), page = this.pageGeometry(pageNumber, isParityBlank, frame)
+    const reserved = this.pageReservation(page)
+    this.maximumHeights.set(page.index, frame?.maximumContentHeight ?? page.content.height - reserved)
+    if (frame?.sectionFrame) this.sectionFrames.set(page.index, { ...frame.sectionFrame })
+    if (frame?.columnCount !== undefined || frame?.columnProperties) this.frameColumns.set(page.index, { count: frame.columnProperties?.length ?? frame.columnCount!, gap: frame.columnGap ?? 0, columns: frame.columnProperties })
+    this.pages.push(page)
+    return page
+  }
+
+  private pageGeometry(pageNumber: number, isParityBlank: boolean, frame?: DocumentFlowPageFrame,
+    sequence?: { index: number; previous?: LayoutPage }): LayoutPage {
+    const setup = this.config.page, previous = sequence?.previous ?? this.pages.at(-1), index = sequence?.index ?? this.pages.length
     const y = previous ? previous.y + previous.height + PAGE_GAP : PAGE_INSET
-    const frame = this.options.pageFrame?.(index)
-    const page: LayoutPage = {
+    return {
       index, x: PAGE_INSET, y, width: setup.width, height: setup.height, orientation: this.config.orientation,
       content: { x: PAGE_INSET + setup.marginLeft, y: y + setup.marginTop,
         width: setup.width - setup.marginLeft - setup.marginRight, height: setup.height - setup.marginTop - setup.marginBottom },
@@ -413,13 +579,12 @@ export class DocumentSectionFlow {
       sectionPageIndex: index - (this.firstSectionPages.get(this.config.sectionId) ?? index), isParityBlank,
       ...(frame ? { ...frame, content: { ...frame.content } } : {}), sections: [],
     }
+  }
+
+  private pageReservation(page: LayoutPage): number {
     const reserved = this.options.reservedPageBottom?.get(page.index) ?? 0
     if (!Number.isFinite(reserved) || reserved < 0 || reserved > page.content.height) throw new RangeError('脚注预留空间必须位于真实页面内容高度内。')
-    this.maximumHeights.set(page.index, frame?.maximumContentHeight ?? page.content.height - reserved)
-    if (frame?.sectionFrame) this.sectionFrames.set(page.index, { ...frame.sectionFrame })
-    if (frame?.columnCount !== undefined || frame?.columnProperties) this.frameColumns.set(page.index, { count: frame.columnProperties?.length ?? frame.columnCount!, gap: frame.columnGap ?? 0, columns: frame.columnProperties })
-    this.pages.push(page)
-    return page
+    return reserved
   }
 
   private activatePage(page: LayoutPage): void {
@@ -428,23 +593,30 @@ export class DocumentSectionFlow {
   }
 
   private createSection(page: LayoutPage, y: number): LayoutSection {
-    const frame = this.frameColumns.get(page.index)
-    const bounds = this.sectionFrames.get(page.index) ?? page.content
+    const section = this.sectionGeometry(page, y)
+    this.fragment++
+    page.sections.push(section)
+    return section
+  }
+
+  private sectionGeometry(page: LayoutPage, y: number, preview?: DocumentFlowPageFrame): LayoutSection {
+    const frame = preview && (preview.columnCount !== undefined || preview.columnProperties)
+      ? { count: preview.columnProperties?.length ?? preview.columnCount!, gap: preview.columnGap ?? 0, columns: preview.columnProperties }
+      : this.frameColumns.get(page.index)
+    const bounds = preview?.sectionFrame ?? this.sectionFrames.get(page.index) ?? page.content
     const dimensions = this.auxiliarySegment ? [{ width: page.content.width, paddingEnd: 0 }]
       : frame ? documentSectionColumns({ columnCount: frame.count, columnGap: frame.gap, columnProperties: frame.columns }, bounds.width)
         : documentSectionColumns({ columnProperties: this.config.columns }, bounds.width)
-    const reserved = this.options.reservedPageBottom?.get(page.index) ?? 0
+    const reserved = this.pageReservation(page)
     const height = Math.max(0, bounds.y + bounds.height - reserved - (this.auxiliarySegment?.reservedBottom?.(page) ?? 0) - y)
     let x = bounds.x
     const columns = dimensions.map((column, index): LayoutColumn => {
       const result = { index, x, y, width: column.width, height, usedHeight: 0, full: false }
       x += column.width + column.paddingEnd; return result
     })
-    const section: LayoutSection = { fragment: this.fragment++, sectionId: this.config.sectionId,
+    return { fragment: this.fragment, sectionId: this.config.sectionId,
       x: bounds.x, y, width: bounds.width, height, columns, usedHeight: 0,
       hasExplicitColumnBreak: false, columnSeparator: this.config.columnSeparator }
-    page.sections.push(section)
-    return section
   }
 
   private activateSection(section: LayoutSection, column = 0): void {

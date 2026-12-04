@@ -186,3 +186,19 @@ Rust 实现 [separator_directive.rs](../crates/office-io-common/src/delimited/se
 2026-12-04 从固定 Cell SDK 追踪 `rdj/nYj/elj/qHb` 冻结链，本地接入 Canvas 标题区命中、主题化预览、绝对冻结边界及统一命令/历史。没有直接复制 embedded SDK 或 GUI 资产；完整来源、接口和未核实差异见[轴交互证据](feature-evidence/SHEET-02-selection-editing.md#sheet-axis-onlyoffice-2026-12-04)。Univer 非零冻结起点 API 继续保留；SDK活动格相关吸附与本地最近边界规则的差异仍待核实。
 
 Docs 从 Word SDK 段落间距/分页分支核对 auto/contextual 和物理帧起因，改动本地同一布局链；详见[间距证据](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-contextual-auto-spacing-2026-12-04)及[页首栏首证据](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-physical-frame-spacing-2026-12-04)。同样以行为独立适配，保留源物理间距与样式身份，Rust解析/写出复用现有 duke-pages 和 OOXML overlay。尚无真实Office/浏览器验收或性能结论。
+
+兼容模式续接：Word SDK settings构造和 `SSc/iS/ZD`确认缺省12及≤14的段前分页间距例外，`RG/XG/vs`确认正文/单元格的分页规则不同；详见[兼容与cell证据](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-compatibility-cell-pagination-2026-12-04)。x2t固定提交的 `core/OOXML/DocxFormat/Settings/Settings.cpp:550`提供原生compatibilityMode属性识别依据；未复制该C++或SDK代码。本地新增共享 [document_compatibility.rs](../crates/office-io-common/src/document_compatibility.rs)，依赖既有serde、受限namespace XML树及Duke的 `package::related_document_part`，不重复打开整个Office包。
+
+读取发生在原生水印/页流作者来源恢复后，保存完整 `w:compat` 子树和mode；Strict命名空间转换为本项目输出使用的Transitional，未知兼容选项和扩展内容继续保留。前端唯一拥有者为 `metadata.documentCompatibility`，不在metadata.source再存一份；公开officeStudio.metadata保存、版本/值校验与布局共用该对象，index导出查询/归一化和类型。writer按mode覆盖原节点并保留其他属性，显式无mode不升级；已有多栏尾注物理投影仍可按证明临时使用15并保存逆变换，未机械覆盖该机制。全部兼容开关效果、DOC二进制转换来源及真实Office行为仍待核实；共享IO3个、parser2个、前端3个契约草稿，以及已有尾注页流专题新增1个“物理15→作者14恢复后解析”草稿均未运行。
+
+后续Word SDK尾孤行条件及前行多range例外用于核对本地[障碍分页](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-obstacle-pagination-2026-12-04)；布局复用原有物理行和浮动对象几何，目的栏/页按[异宽尾孤行](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-destination-widow-2026-12-04)重新测量原文后缀。没有复制SDK实现；后续接入[普通注释/分栏目的帧纯预览](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-host-frame-preview-2026-12-04)、[动态尾注超页装饰切换](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-dynamic-note-decoration-2026-12-04)和[未知自定义脚注实际帧切换](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-custom-footnote-story-2026-12-04)，不重放外部页提交；超页状态机纯预览和已提交前文/动态容量联合回溯仍为具体缺口。对应布局草稿均未运行。
+
+同轮WASM全域核查新增[PDF UTF-8标题与双输入预算](feature-evidence/COMMON-11-wasm-performance.md#pdf-wasm-input-budget-2026-12-04)和[范围游标/透视边界纠错](feature-evidence/COMMON-11-wasm-performance.md#range-pivot-wasm-preflight-2026-12-04)。这些改动修复本项目平台实现，不是移植x2t的PDF渲染器或SDK聚合引擎；沿用既有Rust/Worker内核、原生页流和受控buffer，没有新增第三方运行依赖。复制计量与草稿同步更新，未声明性能改善或全库审阅完成。
+
+## 单变量求解的行为适配与 Worker 入口纠错
+
+2026-12-04 核对 `web-apps` 固定提交的 `DataTab.js`、`GoalSeekDlg.js`、`GoalSeekStatusDlg.js`，以及上述固定 embedded Cell SDK 的 `f.tj/msk/pause/resume/step`，补[单变量求解](feature-evidence/SHEET-goal-seek-2026-12-04.md)。默认容差 1e-4、100 次，探针/扩大/转向/细化、暂停和接受语义由上述实际行为解释；嵌入 SDK 按其原许可证作为对照证据，未复制实现或资产，无新的第三方分发文件。依赖为现有 Rust std/serde/office-wasm-bridge、公式引擎及 Vue/antdv-next；新 Rust owner 只负责数值试值，主模型/公式/权限/历史保持单一。
+
+适配保留本项目有界状态、显式取消、原子候选提交和非有限值错误；与 SDK 临时改工作表、70 ms 定时器、逐次计数不同，完整差异见证据。并修正本地分列/去重生产 Worker 白名单漏项和结果 DTO 消息计数。这些均未运行验收，尚未生成新的 WASM 或执行性能对照。
+
+继续审阅本地 WASM 时发现 Bidi/塑形的 UTF-16 私有复制入口绕过共享 buffer、缩容越界视图及受控 allocator，已[统一到平台适配](feature-evidence/COMMON-11-wasm-performance.md#utf16-wasm-owner-2026-12-04)。原码元、算法和公式外部协议不变，只有实际输入 owner 改为 RetainedBuffer；尚无性能或浏览器实测结论。

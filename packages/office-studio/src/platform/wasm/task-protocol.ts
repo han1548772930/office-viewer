@@ -2,7 +2,7 @@
  * Version changes are coordinated source changes; older artifacts are rejected.
  */
 export const WASM_PROTOCOL_VERSION = 2 as const
-export const WASM_TASK_KINDS = ['parse', 'export', 'aggregate', 'sort', 'filter', 'chartStatistics', 'slicerMembers', 'sparklineSamples', 'textToColumns', 'removeDuplicates', 'checkboxCells', 'validationListQuery', 'layout', 'documentSearch', 'documentBidi', 'documentShaping', 'drawingmlEffects', 'formulaNumeric', 'formulaRecalculation', 'formulaBatch', 'sheetRange', 'pivotReport'] as const
+export const WASM_TASK_KINDS = ['parse', 'export', 'aggregate', 'sort', 'filter', 'chartStatistics', 'slicerMembers', 'sparklineSamples', 'textToColumns', 'removeDuplicates', 'checkboxCells', 'validationListQuery', 'layout', 'documentSearch', 'documentBidi', 'documentShaping', 'drawingmlEffects', 'formulaNumeric', 'formulaRecalculation', 'goalSeek', 'formulaBatch', 'sheetRange', 'pivotReport'] as const
 export type WasmTaskKind = typeof WASM_TASK_KINDS[number]
 
 export interface WasmTaskBudget {
@@ -48,6 +48,8 @@ export interface WasmTaskMetrics {
   elapsedMs: number
   boundary: BoundaryCopyStats
   transport: WorkerTransportStats
+  /** String encoding is separate from JS↔WASM copies and Worker transfers. */
+  encoding?: { utf8Conversions: number; utf8Bytes: number }
   totalMs?: number
 }
 export interface WasmErrorData { code: string; message: string; details?: string | null }
@@ -111,6 +113,9 @@ export function isWasmTaskMetrics(value: unknown): value is WasmTaskMetrics {
   const transport = value.transport
   return ['inputTransfers', 'inputBytes', 'outputTransfers', 'outputBytes', 'structuredResultMessages']
     .every((key) => isUnsignedCount(transport[key]))
+    && (value.encoding === undefined || isWasmRecord(value.encoding)
+      && isUnsignedCount(value.encoding.utf8Conversions) && isUnsignedCount(value.encoding.utf8Bytes)
+      && Object.keys(value.encoding).every(key => ['utf8Conversions', 'utf8Bytes'].includes(key)))
     && (value.totalMs === undefined || (typeof value.totalMs === 'number' && Number.isFinite(value.totalMs) && value.totalMs >= 0))
 }
 export function isWasmErrorData(value: unknown): value is WasmErrorData {

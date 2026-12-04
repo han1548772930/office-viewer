@@ -1,0 +1,47 @@
+use super::{LinearProgram, LinearProgramParams, LinearProgramStatus};
+
+fn solve(params: LinearProgramParams, matrix: Vec<f64>, chunk: u32) -> LinearProgram {
+    let mut owner = LinearProgram::new(matrix, params, 256 * 1024 * 1024).expect("valid bounded LP");
+    for _ in 0..100_000 {
+        if owner.step(chunk).expect("valid step").status != LinearProgramStatus::Running { return owner; }
+    }
+    panic!("small LP did not terminate");
+}
+#[test]
+fn bounded_optimum_is_independent_of_step_size() {
+    // max 3x+2y+7: x+y<=4, x<=2, y<=3 -> (2,2), 17.
+    for chunk in [1, 4096] {
+        let owner = solve(LinearProgramParams::new(2, 3), vec![3.,2.,7., 1.,1.,4., 1.,0.,2., 0.,1.,3.], chunk);
+        assert_eq!(owner.state().status, LinearProgramStatus::Optimal, "bounded model has an optimum");
+        assert_eq!(owner.solution().expect("feasible"), vec![2.,2.]);
+        assert_eq!(owner.state().objective, Some(17.));
+    }
+}
+#[test]
+fn negative_rhs_phase_one_and_unrestricted_minimum() {
+    let mut params = LinearProgramParams::new(1, 2); params.non_negative = false; params.maximize = false;
+    let owner = solve(params, vec![1., 0., 1., -2., -1., 5.], 1);
+    assert_eq!(owner.state().status, LinearProgramStatus::Optimal, "-5<=x<=-2 is feasible");
+    assert!((owner.solution().expect("feasible")[0] + 5.).abs() < 1e-9, "free variable must attain -5");
+}
+#[test]
+fn infeasible_and_unbounded_are_distinct() {
+    let owner = solve(LinearProgramParams::new(1, 2), vec![1.,0., 1.,1., -1.,-2.], 8);
+    assert_eq!(owner.state().status, LinearProgramStatus::Infeasible, "x<=1 and x>=2 conflict");
+    assert!(owner.solution().is_err(), "infeasible model cannot return author values");
+    let owner = solve(LinearProgramParams::new(1, 0), vec![1.,0.], 8);
+    assert_eq!(owner.state().status, LinearProgramStatus::Unbounded, "positive objective has no upper bound");
+}
+#[test]
+fn duplicate_equalities_and_scaled_rows_remain_feasible() {
+    let mut params = LinearProgramParams::new(2, 4); params.automatic_scaling = true;
+    let owner = solve(params, vec![1.,1.,0., 1e9,1e9,3e9, -1.,-1.,-3., 1.,1.,3., 2.,2.,6.], 3);
+    assert_eq!(owner.state().status, LinearProgramStatus::Optimal, "redundant equality rows must not cycle");
+    assert!((owner.state().objective.expect("objective") - 3.).abs() < 1e-8, "scaled objective preserves units");
+}
+#[test]
+fn invalid_dimensions_nonfinite_and_budget_are_rejected() {
+    assert!(LinearProgram::new(vec![1.,0.], LinearProgramParams::new(1,0), 1).is_err(), "budget is enforced before tableau allocation");
+    assert!(LinearProgram::new(vec![f64::NAN,0.], LinearProgramParams::new(1,0), usize::MAX).is_err(), "NaN cannot enter tableau");
+    assert!(LinearProgramParams::new(201,0).memory().is_err(), "Office variable bound is explicit");
+}

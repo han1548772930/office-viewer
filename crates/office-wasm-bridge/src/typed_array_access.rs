@@ -33,7 +33,7 @@ extern "C" {
 }
 
 pub(crate) fn validate_view(view: &JsValue) -> Result<(), JsValue> {
-    // All three callers provide a numeric TypedArray. The generic intrinsic
+    // All callers provide a numeric TypedArray. The generic intrinsic
     // checks its internal buffer/offset/length without reading payload values.
     view.unchecked_ref::<FallibleByteArray>()
         .checked_values()

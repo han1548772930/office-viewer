@@ -13,7 +13,7 @@ pub(crate) mod xml;
 
 pub use error::{ExportError, ExportWarning};
 #[cfg(target_arch = "wasm32")]
-pub use wasm_api::write_office;
+pub use wasm_api::write_office_utf8;
 
 /// Export a workbook model to a native XLSX package and return export diagnostics.
 pub fn export_xlsx_bytes(data: &str) -> Result<(Vec<u8>, Vec<ExportWarning>), ExportError> {

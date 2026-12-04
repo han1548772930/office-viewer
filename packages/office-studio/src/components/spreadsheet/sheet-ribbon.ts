@@ -108,6 +108,7 @@ export interface SheetRibbonState {
   canSort: boolean
   textToColumnsCanOpen?: boolean
   removeDuplicatesCanOpen?: boolean
+  goalSeekCanOpen?: boolean
   dataRangeEditable?: boolean
   filterEnabled?: boolean
   filterHasCriteria?: boolean
@@ -476,6 +477,9 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           button('sheet.operation.open-remove-duplicates', '删除重复项', { icon: TableCellsSplit, showLabel: true, order: 4,
             disabled: !state.hasSheet || state.removeDuplicatesCanOpen !== true,
             disabledReason: '请选择一个可读写的数据区域，并结束单元格编辑', gridLayout: { row: 1, column: 3, showLabel: true } }),
+          button('sheet.operation.open-goal-seek', '单变量求解', { icon: Calculator, showLabel: true, order: 5,
+            disabled: !state.hasSheet || state.goalSeekCanOpen !== true, disabledReason: '请选择一个可读单元格，并结束编辑',
+            gridLayout: { row: 2, column: 3, showLabel: true } }),
           ...outlineItems,
         ] },
         { id: 'rules', title: '规则', order: 20, items: [

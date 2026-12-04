@@ -5,7 +5,9 @@ use crate::{
     BufferPoolLimits, RetainedBuffer, buffer_pool_stats, from_control, set_buffer_pool_limits,
     trim_buffer_pool,
 };
-use js_sys::{ArrayBuffer, Float64Array, Object, Uint8Array, Uint32Array, WebAssembly};
+use js_sys::{
+    ArrayBuffer, Float64Array, Object, Uint8Array, Uint16Array, Uint32Array, WebAssembly,
+};
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::{JsCast, prelude::*};
@@ -128,6 +130,40 @@ pub fn copy_numbers_in(
     input.copy_to_uninit(output.as_mut_slice());
     // SAFETY: copy_to_uninit initialized the entire owned f64 destination before
     // any Rust slice is exposed. There is no await or reentry during this copy.
+    let output = unsafe { output.assume_init() };
+    stats.input(bytes);
+    Ok(output)
+}
+
+/// Copy independent UTF-16 code units into the same bounded allocator used by
+/// other bulk inputs. Code units (including isolated surrogates) are preserved.
+/// Shared, detached, WASM-aliased and resized out-of-bounds views are rejected
+/// before allocation. A valid subview copies only its own interval.
+pub fn copy_text_units_in(
+    input: &Uint16Array,
+    maximum: u32,
+    stats: &mut BoundaryCopyStats,
+) -> Result<RetainedBuffer<u16>, JsValue> {
+    validate_input_buffer(&input.buffer())?;
+    typed_array_access::validate_view(input.as_ref())?;
+    let length = input.length() as usize;
+    let bytes = length.checked_mul(2).ok_or_else(|| {
+        error_to_js(BridgeError::new(
+            "WASM_MEMORY_LIMIT",
+            "UTF-16 byte size overflow",
+        ))
+    })?;
+    if bytes > maximum as usize {
+        return Err(error_to_js(BridgeError::new(
+            "WASM_MEMORY_LIMIT",
+            "UTF-16 input exceeds its budget",
+        )));
+    }
+    let mut output = UninitializedBuffer::new(length, maximum as usize).map_err(error_to_js)?;
+    input.copy_to_uninit(output.as_mut_slice());
+    // SAFETY: this synchronous copy initialized the complete exact-length u16
+    // allocation. The input is independent, cannot change from another agent,
+    // and no await/reentry occurs before the initialized owner is returned.
     let output = unsafe { output.assume_init() };
     stats.input(bytes);
     Ok(output)

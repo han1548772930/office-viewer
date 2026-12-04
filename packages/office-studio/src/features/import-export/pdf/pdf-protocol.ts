@@ -20,8 +20,8 @@ export function isPdfPlainRecord(value: unknown): value is Record<string, unknow
     && Object.values(Object.getOwnPropertyDescriptors(value)).every(field => field.enumerable && 'value' in field)
 }
 
-/** Match wasm-bindgen's UTF-8 String input without allocating a second encoded
- * title. Reject malformed UTF-16 before it crosses the public boundary. */
+/** Count the UTF-8 input before encoding or allocating a WASM title.
+ * Reject malformed UTF-16 before it crosses the public boundary. */
 export function pdfTitleByteLength(title: string): number {
   if (typeof title !== 'string') throw new WasmProtocolError('EXPORT_INVALID_INPUT', 'PDF 标题须为文本。')
   let bytes = 0

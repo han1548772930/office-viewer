@@ -44,10 +44,10 @@ test('production Office WASM writes DOCX and XLSX without requiring a host clock
           ['document', { kind: 'document', name: 'Worker DOCX', blocks: [{ type: 'paragraph', runs: [{ text: 'Browser WASM DOCX' }] }] }],
           ['workbook', { kind: 'workbook', name: 'Worker XLSX', sheets: [{ id: 'data', name: 'Data', cells: { '0:0': { row: 0, col: 0, value: 'Browser WASM XLSX' } } }] }],
         ]) {
-          const first = await writer.write_office(kind, JSON.stringify(model), { ...context, requestId: kind + '-first' }, { format: kind === 'workbook' ? 'xlsx' : 'docx' });
+          const first = await writer.write_office_utf8(kind, new TextEncoder().encode(JSON.stringify(model)), { ...context, requestId: kind + '-first' }, { format: kind === 'workbook' ? 'xlsx' : 'docx' });
           let second;
           try {
-            second = await writer.write_office(kind, JSON.stringify(model), { ...context, requestId: kind + '-second' }, { format: kind === 'workbook' ? 'xlsx' : 'docx' });
+            second = await writer.write_office_utf8(kind, new TextEncoder().encode(JSON.stringify(model)), { ...context, requestId: kind + '-second' }, { format: kind === 'workbook' ? 'xlsx' : 'docx' });
             const a = first.copy_bytes();
             const b = second.copy_bytes();
             const metadata = first.metadata();
@@ -96,7 +96,7 @@ test('production XLSX Worker preserves AutoFilter criteria and both filter/manua
           const writer = await import(${JSON.stringify(moduleURL)});
           const initialized = await writer.default();
           if (writer.writer_protocol_version() !== 2) throw new Error('Writer WASM protocol mismatch');
-          const result = await writer.write_office('workbook', JSON.stringify(data), ${JSON.stringify(context)}, { format: 'xlsx' });
+          const result = await writer.write_office_utf8('workbook', new TextEncoder().encode(JSON.stringify(data)), ${JSON.stringify(context)}, { format: 'xlsx' });
           try {
             const bytes = result.copy_bytes();
             const metadata = result.metadata();

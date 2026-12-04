@@ -21,6 +21,7 @@ web-sys = { version = "0.3.107", features = [
   "Window", "WorkerGlobalScope", "Document", "Node", "Element", "HtmlElement",
   "HtmlCanvasElement", "HtmlInputElement", "HtmlTextAreaElement",
   "CssStyleDeclaration", "Event", "EventTarget", "FocusOptions", "MessageChannel", "MessagePort",
+  "ShadowRoot", "ShadowRootInit", "ShadowRootMode",
 ] }
 
 [dev-dependencies]

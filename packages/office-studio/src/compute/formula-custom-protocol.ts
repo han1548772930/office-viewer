@@ -9,6 +9,8 @@ export interface FormulaCustomLambdaPacket {
 export type FormulaCustomCapturePacket = FormulaCustomValueSlice | FormulaCustomLambdaPacket
   | { kind: 'reference'; sheetId: string; reference: FormulaRangeReference }
 export interface FormulaCustomCallPacket {
+  /** Goal seek supplies its isolated trial value for host-side custom LAMBDAs. */
+  goalSeekInput?: number
   functionId: number; name: string; callKey: string; sheetId: string
   formulaCell?: { row: number; column: number }
   arguments: Array<FormulaCustomValueSlice | FormulaCustomLambdaPacket>

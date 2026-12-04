@@ -390,6 +390,7 @@ export type { DocumentFieldCacheAdapter, DocumentFieldCacheState, DocumentFieldC
 export type { DocumentCommand } from './features/document/commands/document-commands.ts'
 export type { DocumentFontSizeDirection } from './features/document/model/document-font-size.ts'
 export type { DocumentParagraphSpacingPosition } from './features/document/model/document-paragraph-spacing.ts'
+export { documentCompatibilityMode, normalizeDocumentCompatibility, type DocumentCompatibility } from './features/document/model/document-compatibility'
 export type { DocumentStructureCommand, DocumentColumnGroupCreateOptions } from './features/document/commands/document-structure-commands.ts'
 export { registerDocumentCodeFontFamilies, type DocumentCodeFontFamilyOption } from './features/document/code-blocks/document-code-fonts.ts'
 export { DOCUMENT_STRUCTURED_CODE_LANGUAGES, type DocumentStructuredCodeLanguage } from './features/document/code-blocks/document-code-languages.ts'
@@ -767,3 +768,9 @@ export { normalizeSheetWatermark, createSheetWatermark } from './features/sheet-
 export { captureFormulaCalculationResult } from './api/formula-results.ts'
 export type { FormulaCalculationCellData, FormulaResultMatrix, FormulaSourceDataItem, IRuntimeUnitDataPrimitiveType,
   IRuntimeOtherUnitDataType, ISetFormulaCalculationResultMutation } from './api/formula-results.ts'
+
+export { SHEET_GOAL_SEEK_COMMAND, registerSheetGoalSeekCommands, sheetGoalSeekCommandInput, bindSheetGoalSeekRuntime } from './api/sheet-goal-seek-commands.ts'
+export type { SheetGoalSeekCommandInput } from './api/sheet-goal-seek-commands.ts'
+export { OPEN_SHEET_GOAL_SEEK_OPERATION, registerSheetGoalSeekEditor } from './api/sheet-goal-seek-editors.ts'
+export type { SheetGoalSeekRuntime, SheetGoalSeekResult } from './features/sheet-workbench/sheet-goal-seek-service.ts'
+export type { GoalSeekAction, GoalSeekOptions, GoalSeekState, GoalSeekProgress, GoalSeekOutput } from './compute/goal-seek-protocol.ts'

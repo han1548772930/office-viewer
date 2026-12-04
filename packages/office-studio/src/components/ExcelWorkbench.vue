@@ -12,6 +12,9 @@ import type { OfficeStudio } from '../api/office-studio'
 import { executeSheetWorkbenchCommand } from '../features/sheet-workbench/sheet-workbench-command.ts'
 import { useSheetTextToColumns } from './spreadsheet/use-sheet-text-to-columns.ts'
 import SheetTextToColumnsDialog from './spreadsheet/SheetTextToColumnsDialog.vue'
+import { useSheetGoalSeek } from './spreadsheet/use-sheet-goal-seek.ts'
+import SheetGoalSeekDialog from './spreadsheet/SheetGoalSeekDialog.vue'
+import { OPEN_SHEET_GOAL_SEEK_OPERATION } from '../api/sheet-goal-seek-editors.ts'
 import { useSheetRemoveDuplicates } from './spreadsheet/use-sheet-remove-duplicates.ts'
 import SheetRemoveDuplicatesDialog from './spreadsheet/SheetRemoveDuplicatesDialog.vue'
 import { OPEN_SHEET_REMOVE_DUPLICATES_OPERATION } from '../api/sheet-remove-duplicates-editors.ts'
@@ -1661,6 +1664,17 @@ const removeDuplicatesUi = useSheetRemoveDuplicates({
   },
   focus: () => spreadsheetCanvas.value?.focus(), notify: (message, success) => emit('notify', { type: success ? 'success' : 'error', message }),
 })
+const goalSeekUi = useSheetGoalSeek({
+  state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
+    active: workbenchActive.value, blocked: dataPanelHostBlocked.value || dataPanelOpen.value || !!quickSortRequest.value || !!textToColumnsUi.request.value || !!removeDuplicatesUi.request.value,
+    ranges: selectedModelRanges() }),
+  refresh: (studio, unitId, current) => {
+    const model = studio.getWorkbookModel(unitId)
+    if (model && current()) applyExternalWorkbook(readStudioWorkbookView(model))
+    if (current()) commitHistory({ prepared: true, syncSelection: false, current })
+  },
+  focus: () => spreadsheetCanvas.value?.focus(), notify: (message, success) => emit('notify', { type: success ? 'success' : 'error', message }),
+})
 watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previous, onCleanup) => {
   filterPanelEditor = undefined
   if (!studio || !unitId || !studio.getWorkbookModel(unitId)) return
@@ -1872,6 +1886,7 @@ const ribbonTabs = computed(() => createSheetRibbon({
   canSort: canSortDataRange.value,
   textToColumnsCanOpen: textToColumnsUi.canOpen.value,
   removeDuplicatesCanOpen: removeDuplicatesUi.canOpen.value,
+  goalSeekCanOpen: goalSeekUi.canOpen.value,
   dataRangeEditable: canUseDataRange.value,
   filterEnabled: activeDataTable.value ? activeDataTable.value.showAutoFilter !== false : Boolean(activeSheet.value?.autoFilter),
   filterHasCriteria: Object.keys((activeDataTable.value ? activeDataTable.value.autoFilter : activeSheet.value?.autoFilter)?.columns ?? {}).length > 0,
@@ -4195,6 +4210,8 @@ async function executeRibbon(commandId: string, params?: unknown) {
   }
   if (SHEET_PRINT_COMMAND_IDS.includes(commandId)) { await printUi.run(commandId, params); return }
   if (printPending.value) return
+  if (commandId === OPEN_SHEET_GOAL_SEEK_OPERATION) { goalSeekUi.open(); return }
+  if (goalSeekUi.request.value) return
   if (commandId === OPEN_SHEET_REMOVE_DUPLICATES_OPERATION) { removeDuplicatesUi.open(); return }
   if (removeDuplicatesUi.request.value) return
   if (commandId === OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION) { textToColumnsUi.open(); return }
@@ -4755,6 +4772,15 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     <SheetTextToColumnsDialog v-if="textToColumnsUi.request.value" :request="textToColumnsUi.request.value" :editable="textToColumnsUi.editable.value"
       :busy="textToColumnsUi.busy.value" :progress="textToColumnsUi.progress.value" :overwrite-count="textToColumnsUi.overwriteCount.value"
       @submit="textToColumnsUi.submit" @cancel="textToColumnsUi.close()" @settings-change="textToColumnsUi.resetOverwrite" />
+    <SheetGoalSeekDialog v-if="goalSeekUi.request.value" :request="goalSeekUi.request.value" :editable="goalSeekUi.editable.value"
+      :busy="goalSeekUi.busy.value" :progress="goalSeekUi.progress.value" :awaiting-acceptance="goalSeekUi.awaitingAcceptance.value"
+      :picking="goalSeekUi.picking.value" :picked="goalSeekUi.picked.value" @submit="goalSeekUi.submit" @cancel="goalSeekUi.close()"
+      @action="goalSeekUi.action" @accept="goalSeekUi.acceptResult" @pick="goalSeekUi.pick" />
+    <div v-if="goalSeekUi.picking.value" class="goal-seek-picker" role="region" aria-label="选择求解单元格">
+      <Alert type="info" :message="goalSeekUi.picking.value === 'formula' ? '请选择一个公式单元格' : '请选择一个可变单元格'" />
+      <Button type="primary" @click="goalSeekUi.finishPick">使用当前选区</Button>
+      <Button @click="goalSeekUi.picking.value = undefined">返回</Button>
+    </div>
     <SheetRemoveDuplicatesDialog v-if="removeDuplicatesUi.request.value" :request="removeDuplicatesUi.request.value" :editable="removeDuplicatesUi.editable.value"
       :busy="removeDuplicatesUi.busy.value" :progress="removeDuplicatesUi.progress.value" @submit="removeDuplicatesUi.submit" @cancel="removeDuplicatesUi.close()" />
     <SheetDataPanel v-if="dataPanelOpen && activeSheet && studio && workbook.id" v-model:open="dataPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="dataPanelRange" :source-primary="dataPanelPrimary" :initial-column="dataPanelColumn" :table-id="dataPanelTableId" :initial-mode="dataPanelMode" :editable="dataPanelEditable" :request-sort-range="selectDataPanelSortRange" :assert-current="assertDataPanelCurrent" @changed="receiveDataPanelChange" />
@@ -4776,6 +4802,8 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
 </template>
 
 <style scoped>
+.goal-seek-picker { position: absolute; right: 24px; bottom: 56px; z-index: 110; display: flex; align-items: center; gap: 8px; }
+
 .quick-validation-progress { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
 .quick-validation-progress :deep(.ant-progress) { flex: 0 1 180px; min-width: 80px; }
 .excel-workbench { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; color: v-bind('sheetThemeToken.colorText'); background: v-bind('sheetThemeToken.colorBgContainer'); font-family: v-bind('sheetThemeToken.fontFamily'); font-size: 13px; }

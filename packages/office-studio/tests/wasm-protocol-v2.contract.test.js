@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test, vi } from 'vitest'
-import { createWasmTaskControl, isWasmTaskControl, matchesWasmTaskControl, requireIndependentOutput, serializeWasmError } from '../src/platform/wasm/task-protocol.ts'
+import { createWasmTaskControl, isWasmTaskControl, isWasmTaskMetrics, matchesWasmTaskControl, requireIndependentOutput, serializeWasmError } from '../src/platform/wasm/task-protocol.ts'
 import { initializeParserWasm, initializeWriterWasm } from '../src/parser/wasm-modules.ts'
 import { initializeComputeWasm } from '../src/compute/wasm.worker.ts'
 import { OfficeComputeClient } from '../src/compute/client.ts'
@@ -26,6 +26,16 @@ const copies = extra => ({ inputCopies: 0, inputBytes: 0, outputCopies: 0, outpu
   rustBufferClones: 0, controlDtoConversions: 2, jsonConversions: 0, ...extra })
 const transport = extra => ({ inputTransfers: 0, inputBytes: 0, outputTransfers: 0, outputBytes: 0, structuredResultMessages: 0, ...extra })
 const memory = () => new WebAssembly.Memory({ initial: 1 })
+
+test('UTF-8 preparation is counted independently of buffer copies and transfers', () => {
+  const metrics = { elapsedMs: 0, boundary: copies({ inputCopies: 1, inputBytes: 10 }), transport: transport(),
+    encoding: { utf8Conversions: 1, utf8Bytes: 10 } }
+  assert.equal(isWasmTaskMetrics(metrics), true)
+  for (const encoding of [null, { utf8Conversions: -1, utf8Bytes: 10 }, { utf8Conversions: 1, utf8Bytes: NaN },
+    { utf8Conversions: 1, utf8Bytes: 10, unknown: 0 }]) assert.equal(isWasmTaskMetrics({ ...metrics, encoding }), false)
+  const { encoding: _encoding, ...otherTask } = metrics
+  assert.equal(isWasmTaskMetrics(otherTask), true)
+})
 const task = () => ({ kind: 'aggregate', values: new Float64Array([4, 7, 9]), states: new Uint8Array([1, 1, 1]) })
 const statistics = { numericCount: 3, nonEmptyCount: 3, emptyCount: 0, errorCount: 0, invalidNumericCount: 0,
   sum: 20, mean: 20 / 3, min: 4, max: 9, populationVariance: 38 / 9, sampleVariance: 19 / 3,
@@ -86,14 +96,17 @@ test('module initializers require protocol 2 interfaces and a real memory handle
   await assert.rejects(() => initializeParserWasm({ default: async () => ({}), parse_office: () => '{}' }), error => error.code === 'WASM_API_MISSING')
   await assert.rejects(() => initializeWriterWasm({ default: async () => ({}), write_office: () => ({ bytes: [] }) }), error => error.code === 'WASM_API_MISSING')
   const writer = { default: async () => ({ memory: memory() }), writer_protocol_version: () => 2,
-    writer_formats: () => ['xlsx', 'csv', 'tsv', 'docx', 'pdf'], write_office: async () => ({}),
-    create_pdf_writer() { throw new Error('Unused PDF fixture entry') } }
+    writer_formats: () => ['xlsx', 'csv', 'tsv', 'docx', 'pdf'], write_office_utf8: async () => ({}),
+    create_pdf_writer_utf8() { throw new Error('Unused PDF fixture entry') } }
   assert.equal((await initializeWriterWasm(writer)).module, writer)
+  const { write_office_utf8: _utf8, ...oldStringWriter } = writer
+  await assert.rejects(() => initializeWriterWasm({ ...oldStringWriter, write_office: async () => ({}) }), error => error.code === 'WASM_API_MISSING')
   await assert.rejects(() => initializeWriterWasm({ ...writer, writer_protocol_version: () => 1 }), error => error.code === 'WASM_PROTOCOL_MISMATCH')
   const { writer_formats: _formats, ...staleWriter } = writer
   await assert.rejects(() => initializeWriterWasm(staleWriter), error => error.code === 'WASM_API_MISSING')
   await assert.rejects(() => initializeWriterWasm({ ...writer, writer_formats: () => ['xlsx', 'docx'] }), error => error.code === 'WASM_API_MISSING')
-  const { create_pdf_writer: _pdf, ...missingPdf } = writer
+  const { create_pdf_writer_utf8: _pdf, ...missingPdf } = writer
+  await assert.rejects(initializeWriterWasm({ ...missingPdf, create_pdf_writer() {} }), error => error.code === 'WASM_API_MISSING')
   await assert.rejects(() => initializeWriterWasm(missingPdf), error => error.code === 'WASM_API_MISSING')
   await assert.rejects(() => initializeWriterWasm({ ...writer, writer_formats: () => ['xlsx', 'csv', 'tsv', 'docx'] }), error => error.code === 'WASM_API_MISSING')
   const parser = { default: async () => ({ memory: memory() }), parser_protocol_version: () => 1, parse_office: async () => ({}), normalize_document_snapshot: async () => ({}) }
@@ -103,6 +116,7 @@ test('module initializers require protocol 2 interfaces and a real memory handle
     create_checkbox_cells() { throw new Error('Unused checkbox fixture entry') },
     create_validation_list_query() { throw new Error('Unused list-query fixture entry') },
     create_formula_numeric() { throw new Error('Unused formula-numeric fixture entry') },
+    create_goal_seek() { throw new Error('Unused goal-seek fixture entry') },
     create_sheet_range_cursor() { throw new Error('Unused sheet-range fixture entry') },
     create_pivot_aggregate_table() { throw new Error('Unused pivot fixture entry') },
     create_sparkline_samples() { throw new Error('Unused sparkline fixture entry') },
@@ -118,7 +132,7 @@ test('module initializers require protocol 2 interfaces and a real memory handle
   const { create_validation_list_query: _query, ...missingQuery } = compute
   await assert.rejects(() => initializeComputeWasm({ ...missingQuery, compute_protocol_version: () => 2 }),
     error => error.code === 'COMPUTE_WASM_API_MISSING')
-  for (const binding of ['create_formula_numeric', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_sparkline_samples', 'create_text_to_columns', 'create_remove_duplicates',
+  for (const binding of ['create_goal_seek', 'create_formula_numeric', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_sparkline_samples', 'create_text_to_columns', 'create_remove_duplicates',
     'create_drawingml_effects', 'create_document_bidi', 'create_document_shaping']) {
     const incomplete = { ...compute, compute_protocol_version: () => 2 }; delete incomplete[binding]
     await assert.rejects(() => initializeComputeWasm(incomplete), error => error.code === 'COMPUTE_WASM_API_MISSING')

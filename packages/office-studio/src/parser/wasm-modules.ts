@@ -23,8 +23,8 @@ export interface WriterWasmModule {
   default(): Promise<unknown>
   writer_protocol_version(): number
   writer_formats(): unknown
-  write_office(kind: string, data: string, context: WasmTaskControl, options: OfficeWriterOptions): Promise<WriterWasmResult>
-  create_pdf_writer(context: WasmTaskControl, title: string): PdfWriterWasmOwner
+  write_office_utf8(kind: string, data: Uint8Array, context: WasmTaskControl, options: OfficeWriterOptions): Promise<WriterWasmResult>
+  create_pdf_writer_utf8(context: WasmTaskControl, title: Uint8Array): PdfWriterWasmOwner
 }
 export interface LoadedWasmModule<T> { module: T; memory: WebAssembly.Memory }
 
@@ -35,8 +35,8 @@ export function isParserWasmModule(value: unknown): value is ParserWasmModule {
 }
 export function isWriterWasmModule(value: unknown): value is WriterWasmModule {
   return isWasmRecord(value) && typeof value.default === 'function'
-    && typeof value.writer_protocol_version === 'function' && typeof value.writer_formats === 'function' && typeof value.write_office === 'function'
-    && typeof value.create_pdf_writer === 'function'
+    && typeof value.writer_protocol_version === 'function' && typeof value.writer_formats === 'function' && typeof value.write_office_utf8 === 'function'
+    && typeof value.create_pdf_writer_utf8 === 'function'
 }
 export function isWriterWasmResult(value: unknown): value is WriterWasmResult {
   return isWasmRecord(value) && typeof value.copy_bytes === 'function'

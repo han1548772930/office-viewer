@@ -113,7 +113,7 @@ export function layoutDocumentStructuredBlock(block: DocumentBlock, flow: Docume
   appendStructureSources(block, flow, result, start, cursorLocation(flow), block.children!.length ? [contentEnd] : [])
 }
 
-interface ParentFrame { page: LayoutPage; column: LayoutColumn; location: LayoutFlowLocation; top: number; x: number; width: number; height: number }
+interface ParentFrame { page: LayoutPage; column: LayoutColumn; location: LayoutFlowLocation; top: number; x: number; width: number; height: number; fullContentHeight: number }
 
 function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: DocumentLayout, append: AppendChildren): void {
   const group = block.columns!, metrics = documentColumnMetrics(group)
@@ -134,23 +134,37 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
   }
   const frames: ParentFrame[] = [], endings: Array<{ frame: number; used: number }> = [], contentEnds: Array<ReturnType<typeof cursorLocation>> = []
   const capture = () => frames.push({ page: flow.page, column: flow.column, location: { ...flow.location }, top: flow.cursor,
-    x: flow.column.x, width: flow.column.width, height: Math.max(1, flow.column.y + flow.column.height - flow.cursor) })
+    x: flow.column.x, width: flow.column.width, height: Math.max(1, flow.column.y + flow.column.height - flow.cursor), fullContentHeight: flow.fullPageContentHeight })
   capture()
   const frameAt = (index: number) => {
     while (frames.length <= index) { flow.nextColumn(); capture() }
     return frames[index]!
   }
+  const previewFrameAt = (index: number): ParentFrame | undefined => {
+    if (frames[index]) return frames[index]
+    if (index !== frames.length) return undefined
+    const next = flow.nextParagraphFrame()
+    return next ? { page: next.page, column: next.column, location: next.location, top: next.cursor,
+      x: next.column.x, width: next.column.width, height: Math.max(1, next.column.y + next.column.height - next.cursor),
+      fullContentHeight: next.fullContentHeight } : undefined
+  }
   for (const [columnIndex, column] of group.columns.entries()) {
     const from = offsets(result)
-    const child = flow.fork(index => {
-      const frame = frameAt(index), dimensions = documentColumnWidths(group, frame.width)
+    const childFrame = (frame: ParentFrame) => {
+      const dimensions = documentColumnWidths(group, frame.width)
       const x = frame.x + dimensions.widths.slice(0, columnIndex).reduce((sum, width) => sum + width + dimensions.gap, 0), width = dimensions.widths[columnIndex]!
       return { ...frame.page, content: { x, y: frame.top, width, height: frame.height }, columnCount: 1, columnGap: 0,
-        maximumContentHeight: flow.fullPageContentHeight }
+        maximumContentHeight: frame.fullContentHeight }
+    }
+    const child = flow.fork(index => childFrame(frameAt(index)), index => {
+      const preview = previewFrameAt(index)
+      return preview && childFrame(preview)
     })
     const childStart = cursorLocation(child)
     child.withColumnInsets(metrics.horizontalPadding, metrics.horizontalPadding, () => append(column.blocks, child))
-    const childContentEnd = cursorLocation(child), sourceFrame = frameAt(child.pages.findIndex(page => page.index === childContentEnd.page))
+    // Several child frames can map to different parent columns on the same
+    // physical page. Preserve the actual local frame, not its repeated index.
+    const childContentEnd = cursorLocation(child), sourceFrame = frameAt(child.pages.indexOf(child.page))
     if (column.blocks.length) contentEnds.push({ ...sourceFrame.location, page: sourceFrame.page.index, cursor: childContentEnd.cursor })
     reserveColumnMinimum(child, childStart, metrics.minHeight)
     for (const page of child.pages) {

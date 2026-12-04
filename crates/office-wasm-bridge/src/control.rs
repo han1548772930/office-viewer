@@ -69,6 +69,8 @@ pub enum TaskKind {
     DrawingmlEffects,
     FormulaNumeric,
     FormulaRecalculation,
+    GoalSeek,
+    Solver,
     SheetRange,
     PivotReport,
 }

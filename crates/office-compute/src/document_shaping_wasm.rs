@@ -1,8 +1,7 @@
 use crate::{ComputeError, DocumentShaping, DocumentShapingParams, DocumentShapingResult, DOCUMENT_SHAPING_ENGINE_VERSION};
-use crate::document_bidi_wasm::copy_document_text_units;
 use js_sys::{Float64Array, Uint8Array, Uint16Array, Uint32Array};
 use office_wasm_bridge::{BoundaryCopyStats, BridgeError, TaskControl, TaskKind, copy_bytes_in, copy_bytes_out, copy_indices_in,
-    copy_indices_out, copy_numbers_out, error_to_js, from_control, to_control};
+    copy_indices_out, copy_numbers_out, copy_text_units_in, error_to_js, from_control, to_control};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 fn js_error(error: ComputeError) -> JsValue { error_to_js(BridgeError::new(error.code, error.message)) }
@@ -22,7 +21,7 @@ pub fn create_document_shaping(text: Uint16Array, segments: Uint32Array, font_by
     if text.length() as usize != control.params.text_units || segments.length() as usize != control.params.segment_count * 3
         || font_bytes.length() as usize != control.params.font_bytes_length { return Err(js_error(ComputeError::invalid("Shaping input length mismatch"))); }
     let mut transfer = BoundaryCopyStats { control_dto_conversions: 1, ..Default::default() };
-    let text = copy_document_text_units(&text, control.context.budget.max_input_bytes, &mut transfer)?;
+    let text = copy_text_units_in(&text, control.context.budget.max_input_bytes, &mut transfer)?;
     let segments = copy_indices_in(&segments, control.context.budget.max_input_bytes, &mut transfer)?;
     let font_bytes = copy_bytes_in(&font_bytes, control.context.budget.max_input_bytes, &mut transfer)?;
     let inner = DocumentShaping::new(text, segments, font_bytes, control.params, control.context.budget.max_working_bytes as usize,

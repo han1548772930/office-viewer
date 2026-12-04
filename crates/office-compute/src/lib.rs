@@ -18,6 +18,12 @@ mod drawingml_effects_plan;
 mod drawingml_effects_wasm;
 mod error;
 mod filter;
+mod goal_seek;
+#[cfg(target_arch = "wasm32")]
+mod goal_seek_wasm;
+mod linear_program;
+#[cfg(target_arch = "wasm32")]
+mod linear_program_wasm;
 mod formula_numeric;
 #[cfg(target_arch = "wasm32")]
 mod formula_numeric_wasm;
@@ -79,6 +85,12 @@ pub use drawingml_effects_wasm::{
 };
 pub use error::{ComputeError, MAX_ELEMENTS, MAX_KEYS, MAX_ROWS};
 pub use filter::NumericFilter;
+pub use goal_seek::{GoalSeek, GoalSeekParams, GoalSeekState, GoalSeekStatus};
+#[cfg(target_arch = "wasm32")]
+pub use goal_seek_wasm::{GoalSeekOwner, create_goal_seek};
+pub use linear_program::{LinearProgram, LinearProgramParams, LinearProgramState, LinearProgramStatus};
+#[cfg(target_arch = "wasm32")]
+pub use linear_program_wasm::{LinearProgramOwner, create_linear_program};
 pub use formula_numeric::{
     FormulaNumeric, FormulaNumericMemory, FormulaNumericOperation, FormulaNumericParams,
     FormulaNumericResult,

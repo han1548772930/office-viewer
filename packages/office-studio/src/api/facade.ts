@@ -1,3 +1,5 @@
+import { SHEET_GOAL_SEEK_COMMAND, bindSheetGoalSeekRuntime } from './sheet-goal-seek-commands.ts'
+import type { SheetGoalSeekRuntime, SheetGoalSeekResult } from '../features/sheet-workbench/sheet-goal-seek-service.ts'
 import { slicerCommandContext } from './slicer-command-context.ts'
 import type { Component } from 'vue'
 import { FMenu, FSubmenu, type IFacadeMenuItem, type IFacadeSubmenuItem } from './menu-facade'
@@ -2740,6 +2742,19 @@ export class FRange {
     this.api.executeCommandSync(SHEET_TEXT_TO_COLUMNS_COMMAND, { unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range),
       treatMultipleDelimitersAsOne, delimiter, customDelimiter })
     return this
+  }
+  /** Solve this single formula cell by changing one numeric or empty cell. */
+  async goalSeek(targetValue: number, changingCell: string, options: SheetGoalSeekRuntime & { tolerance?: number; maxIterations?: number } = {}): Promise<SheetGoalSeekResult | false> {
+    if (this.range.startRow !== this.range.endRow || this.range.startColumn !== this.range.endColumn) throw new RangeError('单变量求解的公式范围必须只有一个单元格。')
+    const reference = splitSheetA1Reference(changingCell), workbook = this.api.getWorkbookModel(this.unitId)
+    const sheet = workbook?.sheets.find(sheet => reference.sheetName === undefined ? sheet.id === this.sheetId : sheet.name === reference.sheetName)
+    if (!sheet) throw new RangeError('可变格的工作表不存在。')
+    const range = parseSheetA1Range(reference.reference, sheet)
+    if (range.startRow !== range.endRow || range.startColumn !== range.endColumn) throw new RangeError('可变格必须只有一个单元格。')
+    const { tolerance, maxIterations, ...runtime } = options
+    const input = bindSheetGoalSeekRuntime({ unitId: this.unitId, formulaCell: { sheetId: this.sheetId, row: this.range.startRow, column: this.range.startColumn },
+      changingCell: { sheetId: sheet.id, row: range.startRow, column: range.startColumn }, targetValue, tolerance, maxIterations }, runtime)
+    return this.api.executeCommand<typeof input, SheetGoalSeekResult | false>(SHEET_GOAL_SEEK_COMMAND, input)
   }
   /** Remove repeated formatted rows in this rectangle, preserving the first occurrence. */
   async removeDuplicates(options: SheetRemoveDuplicatesOptions & SheetRemoveDuplicatesRuntime = {}): Promise<SheetRemoveDuplicatesResult | false> {

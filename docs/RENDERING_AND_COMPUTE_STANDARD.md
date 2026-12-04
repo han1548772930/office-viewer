@@ -11,6 +11,8 @@
 
 适合的 C++ 实现允许直接移植为 Rust，按 [.agent/AGENTS.md](../.agent/AGENTS.md) 和既有计算域/IO职责接入；转换数值类型、编码、所有权与平台 API 时保留功能语义，不机械复制全局文件系统/指针生命周期。移植前后相同样本的功能、内存、取消和性能统一后置验证，不要求先引入 C++/Emscripten 运行时。
 
+2026-12-04 单变量求解接入同一 `goalSeek` Worker/Rust 控制域，数值试值 owner 与原公式引擎分工，复用既有 DTO、宏任务让出和自定义函数 RPC；具体复制、预算、取消及旧产物拒绝契约见[专项证据](feature-evidence/SHEET-goal-seek-2026-12-04.md)。仅有静态检查，尚未生成新 WASM 或执行性能验收。
+
 ## 1. 渲染路径
 
 - Sheets 网格/行列头/选区/冻结区域/绘图，以及 Docs 页面/文字/表格/对象/选区，以 Canvas 为编辑内容的渲染载体。
@@ -135,7 +137,9 @@ WebGPU 的适配器、设备、Canvas 配置、设备丢失和错误处理以 [W
 
 `serde-wasm-bindgen` DTO 显式选择 maps-as-objects 与 missing/null 语义，以匹配现有 parser/writer 契约；需要 BigInt 的字段单独版本化，不能把 unsafe integer 静默转 JS number。解析 DTO 仍经过 TypeScript schema 校验/归一化，结构化对象不是可信领域模型。
 
-按用户要求直接重写 Rust 导出、Worker、客户端和类型，全部使用协议 2；不保留旧 WASM 产物兼容，不提供旧 API 或 JSON 字符串结果的回退。加载时校验唯一协议和所需接口，旧产物或缺失新接口返回明确版本/构建错误。测试后置阶段不生成 WASM；统一验证时先生成匹配的新产物。writer 的持久化快照 JSON 是当前输入格式，与旧 WASM 接口兼容无关，JSON/UTF-8 转换仍须计量。错误保留稳定 code/message/details，并区分解析、格式、预算、取消、过期、Worker trap 和平台失败。
+按用户要求直接重写 Rust 导出、Worker、客户端和类型，全部使用协议 2；不保留旧 WASM 产物兼容，不提供旧 API 或 JSON 字符串结果的回退。加载时校验唯一协议和所需接口，旧产物或缺失新接口返回明确版本/构建错误。测试后置阶段不生成 WASM；统一验证时先生成匹配的新产物。writer 的持久化快照仍采用JSON，2026-12-04已改由 `write_office_utf8` 接收受控UTF-8 TypedArray，以便在复制进WASM前校验预算；JSON/UTF-8转换和一次入站复制分别计量，缺少新接口的旧String产物拒绝加载。错误保留稳定 code/message/details，并区分解析、格式、预算、取消、过期、Worker trap 和平台失败。
+
+PDF标题同步改为 `create_pdf_writer_utf8`，不保留String入口；标题编码、页transfer和入站/出站复制分别计量。页流预算包含JS/WASM两份JPEG和输出扩容的已知存活容量，详见[当前实现证据](feature-evidence/COMMON-11-wasm-performance.md#pdf-wasm-input-budget-2026-12-04)。此预算不等于浏览器全部对象与GC峰值已受控，运行验收仍后置。
 
 ### 10.4 可实现的零拷贝边界
 

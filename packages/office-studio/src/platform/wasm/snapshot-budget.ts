@@ -7,7 +7,8 @@ export function writerSnapshotBytes(text: string, budget: WasmTaskControl['budge
   // UTF-16 storage is a conservative bound for the JS strings. This does not
   // account for the JSON graph, OPC parts, ZIP buffers or allocator overhead.
   const strings = (text.length + retainedCodeUnits) * 2
-  const maximum = Math.min(budget.maxInputBytes, budget.maxWorkingBytes - strings)
+  // Both the independent encoded array and retained WASM input coexist.
+  const maximum = Math.min(budget.maxInputBytes, Math.floor((budget.maxWorkingBytes - strings) / 2))
   if (text.length > maximum) throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'Office 快照超过写出输入或字符串内存预算')
   let bytes = 0
   for (let index = 0; index < text.length; index++) {

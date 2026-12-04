@@ -4,6 +4,55 @@ type Runtime = typeof import('../../examples/workbench/src/runtime')
 type ViewAdapter = typeof import('../../packages/office-studio/src/services/excelViewAdapter')
 type GridLayout = typeof import('../../packages/office-studio/src/rendering/spreadsheet/layout')
 
+// Goal-seek draft: run only in the unified validation phase with fresh WASM.
+test('goal seek uses the Ant range picker and accepts one reversible edit while cancel preserves author cells', async ({ page }) => {
+  await seed(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const book = officeAPI.getActiveWorkbook()!
+    book.setCalculationMode('manual')
+    book.getActiveSheet()!.getRange('A1:C1').setValues([[1, { f: '=A1*2', v: 2 }, { f: '=B1+1', v: 3 }]])
+  })
+  const name = page.getByRole('textbox', { name: '名称框', exact: true }), ribbon = page.getByTestId('workbench-ribbon')
+  await name.fill('B1'); await name.press('Enter')
+  await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.getByRole('button', { name: '单变量求解', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '单变量求解', exact: true })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('spinbutton', { name: '目标值', exact: true }).fill('10')
+  await dialog.getByRole('button', { name: '选取', exact: true }).nth(1).click()
+  await expect(dialog).toBeHidden()
+  await name.fill('A1'); await name.press('Enter')
+  await page.getByRole('button', { name: '使用当前选区', exact: true }).click()
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('textbox', { name: '可变单元格', exact: true })).toHaveValue(/!A1$/)
+  const before = await snapshot(page), depth = (await historyState(page)).undo
+  await dialog.getByRole('button', { name: '开始求解', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: '接受结果', exact: true })).toBeEnabled()
+  expect((await snapshot(page)).sheets[0]!.cells['0:0']?.value).toBe(1)
+  expect((await historyState(page)).undo).toBe(depth)
+  await dialog.getByRole('button', { name: '接受结果', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(async () => Number((await snapshot(page)).sheets[0]!.cells['0:2']?.value)).toBeCloseTo(11, 3)
+  expect((await historyState(page)).undo).toBe(depth + 1)
+  await name.fill('B1'); await name.press('Enter')
+  await ribbon.getByRole('button', { name: '单变量求解', exact: true }).click()
+  await dialog.getByRole('spinbutton', { name: '目标值', exact: true }).fill('12')
+  await dialog.getByRole('textbox', { name: '可变单元格', exact: true }).fill('A1')
+  await dialog.getByRole('button', { name: '开始求解', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: '接受结果', exact: true })).toBeEnabled()
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect((await historyState(page)).undo).toBe(depth + 1)
+  expect(Number((await snapshot(page)).sheets[0]!.cells['0:0']?.value)).toBeCloseTo(5, 3)
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['0:0']?.value).toBe(before.sheets[0]!.cells['0:0']?.value)
+  await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
+  await expect.poll(async () => Number((await snapshot(page)).sheets[0]!.cells['0:0']?.value)).toBeCloseTo(5, 3)
+})
+
 test('text wizard previews qualified numeric fields and confirms overwrite before one reversible edit', async ({ page }) => {
   await seed(page)
   await page.evaluate(async () => {

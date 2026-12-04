@@ -2,11 +2,11 @@
 
 use js_sys::{
     Array, ArrayBuffer, ArrayBufferOptions, Float64Array, Function, Object, Reflect, Uint8Array,
-    Uint32Array, WebAssembly,
+    Uint16Array, Uint32Array, WebAssembly,
 };
 use office_wasm_bridge::{
     BoundaryCopyStats, ByteLeaseBuffer, EditorInputHost, copy_bytes_in, copy_bytes_out,
-    copy_indices_in, copy_indices_out, copy_numbers_in, copy_numbers_out,
+    copy_indices_in, copy_indices_out, copy_numbers_in, copy_numbers_out, copy_text_units_in,
     office_wasm_bridge_capabilities, yield_to_browser,
 };
 use std::cell::{Cell, RefCell};
@@ -167,6 +167,12 @@ fn numeric_and_index_subviews_copy_only_the_effective_region_and_survive_growth(
 #[wasm_bindgen_test]
 fn numeric_budgets_reject_before_copy_and_valid_empty_buffers_are_not_detached() {
     let mut stats = BoundaryCopyStats::default();
+    assert!(
+        copy_text_units_in(&Uint16Array::new_with_length(0), 0, &mut stats)
+            .expect("valid empty UTF-16 input")
+            .is_empty(),
+        "ordinary empty input is valid"
+    );
     assert_eq!(
         error_code(copy_numbers_in(&Float64Array::new_with_length(2), 15, &mut stats).unwrap_err()),
         "WASM_MEMORY_LIMIT"
@@ -193,10 +199,18 @@ fn transferred_inputs_are_rejected_instead_of_becoming_successful_empty_copies()
     let values = Float64Array::new_with_length(2);
     let indices = Uint32Array::new_with_length(2);
     let bytes = Uint8Array::new_with_length(2);
+    let text = Uint16Array::new_with_length(2);
     detach(values.as_ref(), &values.buffer());
     detach(indices.as_ref(), &indices.buffer());
     detach(bytes.as_ref(), &bytes.buffer());
+    detach(text.as_ref(), &text.buffer());
     let mut stats = BoundaryCopyStats::default();
+    assert_eq!(
+        error_code(
+            copy_text_units_in(&text, 4, &mut stats).expect_err("detached UTF-16 is not empty")
+        ),
+        "WASM_BUFFER_DETACHED"
+    );
     assert_eq!(
         error_code(copy_numbers_in(&values, 16, &mut stats).unwrap_err()),
         "WASM_BUFFER_DETACHED"
@@ -225,6 +239,7 @@ fn resized_out_of_bounds_views_are_not_successful_empty_inputs() {
     let bytes = Uint8Array::new_with_byte_offset_and_length(buffer.as_ref(), 16, 2);
     let indices = Uint32Array::new_with_byte_offset_and_length(buffer.as_ref(), 16, 2);
     let numbers = Float64Array::new_with_byte_offset_and_length(buffer.as_ref(), 16, 2);
+    let text = Uint16Array::new_with_byte_offset_and_length(buffer.as_ref(), 16, 2);
     let empty = Uint8Array::new_with_byte_offset_and_length(buffer.as_ref(), 0, 0);
     buffer.resize(8).expect("fixture buffer must shrink");
     assert_eq!(
@@ -233,6 +248,12 @@ fn resized_out_of_bounds_views_are_not_successful_empty_inputs() {
         "the buffer is attached, only its views are invalid"
     );
     let mut stats = BoundaryCopyStats::default();
+    assert_eq!(
+        error_code(
+            copy_text_units_in(&text, 4, &mut stats).expect_err("out-of-bounds UTF-16 must fail")
+        ),
+        "WASM_BUFFER_OUT_OF_BOUNDS"
+    );
     assert_eq!(
         error_code(
             copy_bytes_in(&bytes, 2, &mut stats).expect_err("out-of-bounds bytes must fail")
@@ -266,6 +287,12 @@ fn resized_out_of_bounds_views_are_not_successful_empty_inputs() {
         .resize(64)
         .expect("fixture buffer must recover its size");
     assert_eq!(
+        copy_text_units_in(&text, 4, &mut stats)
+            .expect("restored UTF-16 view")
+            .len(),
+        2
+    );
+    assert_eq!(
         copy_bytes_in(&bytes, 2, &mut stats)
             .expect("restored byte view is readable")
             .len(),
@@ -283,7 +310,7 @@ fn resized_out_of_bounds_views_are_not_successful_empty_inputs() {
             .len(),
         2
     );
-    assert_eq!((stats.input_copies, stats.input_bytes), (3, 26));
+    assert_eq!((stats.input_copies, stats.input_bytes), (4, 30));
 }
 
 #[wasm_bindgen_test]
@@ -367,6 +394,13 @@ fn output_allocation_errors_preserve_owners_and_copy_accounting() {
 fn every_bulk_input_rejects_the_current_linear_memory_buffer() {
     let memory: WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
     let mut stats = BoundaryCopyStats::default();
+    let text = Uint16Array::new_with_byte_offset_and_length(&memory.buffer(), 0, 1);
+    assert_eq!(
+        error_code(
+            copy_text_units_in(&text, 2, &mut stats).expect_err("UTF-16 alias may detach on grow")
+        ),
+        "WASM_INPUT_ALIAS"
+    );
     let numbers = Float64Array::new_with_byte_offset_and_length(&memory.buffer(), 0, 1);
     assert_eq!(
         error_code(copy_numbers_in(&numbers, 8, &mut stats).unwrap_err()),
@@ -400,7 +434,15 @@ fn shared_inputs_cannot_bypass_the_ordinary_worker_buffer_contract() {
         let bytes = Uint8Array::new(shared.as_ref());
         let numbers = Float64Array::new(shared.as_ref());
         let indices = Uint32Array::new(shared.as_ref());
+        let text = Uint16Array::new(shared.as_ref());
         let mut stats = BoundaryCopyStats::default();
+        assert_eq!(
+            error_code(
+                copy_text_units_in(&text, 16, &mut stats)
+                    .expect_err("shared UTF-16 is not a snapshot")
+            ),
+            "WASM_INPUT_SHARED"
+        );
         assert_eq!(
             error_code(
                 copy_bytes_in(&bytes, 16, &mut stats)

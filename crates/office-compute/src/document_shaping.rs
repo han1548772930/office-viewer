@@ -253,7 +253,7 @@ fn pre_context(text: &[u16], mut end: usize) -> Vec<u32> {
 
 pub struct DocumentShaping {
     params: DocumentShapingParams,
-    text: Vec<u16>,
+    text: RetainedBuffer<u16>,
     segments: RetainedBuffer<u32>,
     font: Font,
     features: Vec<Feature>,
@@ -266,13 +266,14 @@ pub struct DocumentShaping {
 }
 impl DocumentShaping {
     pub fn new(
-        text: Vec<u16>,
+        text: impl Into<RetainedBuffer<u16>>,
         segments: impl Into<RetainedBuffer<u32>>,
         font_bytes: impl Into<RetainedBuffer<u8>>,
         params: DocumentShapingParams,
         budget: usize,
         output_budget: usize,
     ) -> Result<Self, ComputeError> {
+        let text = text.into();
         let segments = segments.into();
         let font_bytes = font_bytes.into();
         if params.memory_estimate()?.estimated_peak_bytes > budget {

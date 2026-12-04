@@ -15,6 +15,7 @@ import type { DrawingMLEffectParams } from './drawingml-effect-protocol'
 import type { SparklineSamplesParams } from './sparkline-samples-protocol'
 import type { TextToColumnsParams } from './text-to-columns-protocol.ts'
 import type { RemoveDuplicatesParams } from './remove-duplicates-protocol.ts'
+export interface WasmGoalSeekOwner { state(): unknown; observe(value: number): unknown; stop(): unknown; metadata(): unknown; free(): void }
 export interface WasmTextToColumnsResult {
   copy_text(): Uint32Array; copy_fields(): Uint32Array; copy_rows(): Uint32Array; metadata(): unknown; free(): void
 }
@@ -56,6 +57,7 @@ export interface ComputeWasmModule {
   compute_protocol_version(): number
   compute_version(): string
   compute_yield(): Promise<void>
+  create_goal_seek(control: { context: WasmTaskControl; params: { initialValue: number; targetValue: number; tolerance: number; maxIterations: number } }): WasmGoalSeekOwner
   create_remove_duplicates(keys: Uint32Array, control: { context: WasmTaskControl; params: RemoveDuplicatesParams }): WasmStepper
   create_text_to_columns(text: Uint32Array, offsets: Uint32Array,
     control: { context: WasmTaskControl; params: TextToColumnsParams }): WasmStepper<WasmTextToColumnsResult>
@@ -92,7 +94,7 @@ export interface ComputeWasmModule {
 export interface LoadedComputeWasm { module: ComputeWasmModule; memory: WebAssembly.Memory }
 export function isComputeWasmModule(value: unknown): value is ComputeWasmModule {
   return isRecord(value) && ['default', 'compute_protocol_version', 'compute_version', 'compute_yield',
-    'create_numeric_aggregate', 'create_numeric_sort', 'create_numeric_filter', 'create_chart_statistics', 'create_text_to_columns', 'create_remove_duplicates',
+    'create_goal_seek', 'create_numeric_aggregate', 'create_numeric_sort', 'create_numeric_filter', 'create_chart_statistics', 'create_text_to_columns', 'create_remove_duplicates',
     'create_slicer_members', 'create_sparkline_samples', 'create_checkbox_cells', 'create_validation_list_query', 'create_formula_numeric',
     'create_document_bidi', 'create_document_shaping', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_drawingml_effects'].every((key) => typeof value[key] === 'function')
 }

@@ -1,8 +1,14 @@
 # 完整功能与 Pro 对齐清单
 
+2026-12-04继续补[PDF字节入口与页流预算](feature-evidence/COMMON-11-wasm-performance.md#pdf-wasm-input-budget-2026-12-04)、[范围游标失败重试与透视输入预检](feature-evidence/COMMON-11-wasm-performance.md#range-pivot-wasm-preflight-2026-12-04)和[单变量求解生产链路](feature-evidence/SHEET-goal-seek-2026-12-04.md)，Docs补[实际多带孤行与浮动障碍keep链](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-obstacle-pagination-2026-12-04)、[目的页栏异宽尾孤行](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-destination-widow-2026-12-04)、[宿主页纯预览](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-host-frame-preview-2026-12-04)和[动态尾注装饰切换](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-dynamic-note-decoration-2026-12-04)。生产代码及对应草稿已落，仍未验收；多变量 Solver、超页注释纯预览/联合回溯和其余全量差异继续保留，未运行测试或构建。
+
+同批续接：[未知自定义脚注实际帧切换](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-custom-footnote-story-2026-12-04)已接生产故事分页，不重放外部 provider；[Bidi/塑形 UTF-16](feature-evidence/COMMON-11-wasm-performance.md#utf16-wasm-owner-2026-12-04)接共享输入检查和实际受控 owner。均只完成实现与静态检查，未验收。
+
 2026-12-04 ONLYOFFICE 续接：[高级分列及 Worker](feature-evidence/SHEET-02-selection-editing.md#sheet-text-to-columns-onlyoffice-2026-12-04)和 [WASM 内存与复制核查](feature-evidence/COMMON-11-wasm-performance.md#wasm-onlyoffice-review-2026-12-04)已落盘；Docs 补字号、大小写与表格坐标纠错。继续使用已有 Univer 证据，主要对照 ONLYOFFICE 源码；所有本批功能未验收，运行验证后置。
 
 同日续接补入[删除重复项的 Rust/Worker、命令/Facade、Ant入口及一次历史](feature-evidence/SHEET-11-12-filter-sort.md#onlyoffice-remove-duplicates-2026-12-04)，并纠正分列数字格式写入领域 `style.numberFormat`。Docs补[自动/同样式段落间距与原生读写](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-contextual-auto-spacing-2026-12-04)。去重/异步分列共享准备至提交的截止时间；原有完整范围和全部未验收状态不变。
+
+继续补[兼容模式和单元格段落分页](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-compatibility-cell-pagination-2026-12-04)、keepNext长链及后接表格，并贯通原生兼容设置、公开快照和writer保真。WASM写出已改受控UTF-8输入、异步后预算复验与编码/复制分别计量，见[全部WASM续查](feature-evidence/COMMON-11-wasm-performance.md#wasm-onlyoffice-review-2026-12-04)。新生产代码和草稿继续未验收，不复用旧产物或历史运行结果代替验证。
 
 2026-12-04 最新目标：在达到 Univer v1.6.0 灵活性、可配置性与插件/Facade/命令契约的前提下实现 ONLYOFFICE 对应办公功能；前端统一 `antdv-next`。本清单保留原 65 组完整基线，新增与已有能力的 ONLYOFFICE 对照、确认差异、修正及源码采用记录见 [ONLYOFFICE 功能对照](ONLYOFFICE_FEATURE_PARITY.md)，性能与版本来源见 [参考研究](ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)。用户已授权直接采用有用源码；已有功能也必须对比并修正不正确的行为。以下历史批次只说明当时状态，不代表新目标已完成；当前先完善实现再统一验证。
 

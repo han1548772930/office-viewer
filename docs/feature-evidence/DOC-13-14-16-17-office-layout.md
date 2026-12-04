@@ -216,7 +216,7 @@ body、实际输出的 header/footer 六类 story、普通 footnote/endnote 及 
 | Pro [docs-quote ES](../../.research.local/univer-1.6.0/packages/docs-quote/lib/es/index.js)，`b()` / `x()`、插入 `z`、退出 `B`、解包 `V`、样式 `H` / `S()` | 三项由插入 mutation 合并；Quote style 公开项为 lineColor / textColor；退出路径清理 keep 样式 | 保留既有颜色命令；本地用明确来源恢复引用前格式，保留作者覆盖，避免删除不能确认由 Quote 生成的属性；这属于更保守的保真差异 |
 | OSS [IParagraphStyle](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/core/src/types/interfaces/i-document-data.ts#L1310)，1310–1357 行 | `keepLines`、`keepNext`、`pageBreakBefore`、`widowControl`；undefined 继承、FALSE 覆盖继承；传统模式应用 | 领域使用可选 boolean；公共 body 接收 boolean / BooleanNumber，作者写出为 0 / 1；四项均纳入 patch 和默认格式校验 |
 | OSS [DocumentFlavor](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/core/src/types/interfaces/i-document-data.ts) | 0 Unspecified、1 Traditional、2 Modern、3 DrawingML | 公共来源及新切换使用 1；旧本地无公共来源的 0 保留传统兼容，导出公共快照转为 1；公共 0 保留不应用 |
-| OSS [linebreaking.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/engine-render/src/components/docs/layout/block/paragraph/linebreaking.ts) 与 [quote-block-layout.spec.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/engine-render/src/components/docs/layout/block/paragraph/__tests__/quote-block-layout.spec.ts) | keepLines / keepNext / widow 优先关系、32 段扫描预算、显式 break 边界、可容纳和超高样本 | 本地树/行测量/section flow 独立实现相关规则，保留扫描预算；未宣称复刻上游全部兼容优先级 |
+| OSS [linebreaking.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/engine-render/src/components/docs/layout/block/paragraph/linebreaking.ts) 与 [quote-block-layout.spec.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/engine-render/src/components/docs/layout/block/paragraph/__tests__/quote-block-layout.spec.ts) | keepLines / keepNext / widow 优先关系、32 段扫描预算、显式 break 边界、可容纳和超高样本 | 初版保留32段上限；2026-12-04已按[ONLYOFFICE续修](DOC-02-paragraph-formatting.md#doc-02-pagination-keeps-2026-12-04)改为32段让出间隔及实际容量停止，避免截断可容纳长链；完整优先级仍未验收 |
 | Pro [Quote UI schema](../../.research.local/univer-1.6.0/packages/docs-quote-ui/lib/es/index.js)，初批 [根及六种挂载清点](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-structured-blocks--2-固定版-pro-入口清点) | 常规 INSERT → MEDIA，order 6，grid row 1 / column 6；六种 paragraph 挂载及 desktop/mobile PopMenu | 沿用前三批入口和命令；本批没有新增 Quote 分页专属 Ribbon 根 |
 
 本批的四个 Checkbox 属于已有通用段落设置面板的**作者便利扩展**，不是上游新增的四个 Quote 根入口。常驻、扩展、溢出、上下文入口和 classic/grid 位置仍采用前三批清点口径；不以控件数量证明功能完成。已有 Quote / Callout 的常规分组布局差异仍保留。
@@ -276,7 +276,7 @@ body、实际输出的 header/footer 六类 story、普通 footnote/endnote 及 
 已写规则：
 
 1. 传统模式 `pageBreakBefore` 在已有实际内容时转下一物理页；当前已是空页边界时复用，不制造二次空页。显式 page/column/section break 仍保持自身语义。
-2. 可容纳的 keepLines 段或 keepNext 相邻链整体移到可用页/栏；扫描最多 32 段，显式 break、非文本宿主、后段 pageBreakBefore 截断。
+2. 可容纳的 keepLines 段或 keepNext 相邻链整体移到可用页/栏。初版最多32段的限制已由[2026-12-04续修](DOC-02-paragraph-formatting.md#doc-02-pagination-keeps-2026-12-04)替换为分批让出、按实际容量停止；后接表格首片段也参与预留，显式break和后段pageBreakBefore仍截断。
 3. keepNext 链末段没有 keepLines 时只预留其一行开头；有 widowControl 时预留两行。超高前段的最后可行分片为后段开头预留空间。
 4. 超高 keepLines 段在满高栏开始后允许拆分；使用真实可变行高，尽量避免首/末片段仅一行。只能容纳一行或超高单行时允许有限推进。
 5. Quote 在消费外间距和捕获装饰起点前，以缩窄后的实际宽度与上下 padding 预检；能容纳的组一起移动。只有 padding 的新栏不误判为已有内容，避免超高 Quote 再跳一空页。

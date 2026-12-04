@@ -62,14 +62,15 @@ fn splits_pair(text: &[u16], boundary: usize) -> bool {
 /// Cancellation between steps uses the shared async Worker runner. A timeout or
 /// cancellation during one long paragraph must terminate that Worker.
 pub struct DocumentBidi {
-    text: Vec<u16>, paragraphs: RetainedBuffer<u32>,
+    text: RetainedBuffer<u16>, paragraphs: RetainedBuffer<u32>,
     directions: RetainedBuffer<u8>, result: Option<DocumentBidiResult>,
     cursor: usize, processed_units: usize,
 }
 impl DocumentBidi {
-    pub fn new(text: Vec<u16>, paragraphs: impl Into<RetainedBuffer<u32>>,
+    pub fn new(text: impl Into<RetainedBuffer<u16>>, paragraphs: impl Into<RetainedBuffer<u32>>,
         directions: impl Into<RetainedBuffer<u8>>,
         params: DocumentBidiParams, budget: usize) -> Result<Self, ComputeError> {
+        let text = text.into();
         let paragraphs = paragraphs.into();
         let directions = directions.into();
         if params.memory_estimate()?.estimated_peak_bytes > budget { return Err(ComputeError::memory()); }

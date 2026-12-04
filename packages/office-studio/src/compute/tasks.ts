@@ -21,9 +21,11 @@ import { estimateSparklineSamplesMemory, validateSparklineSamplesTask } from './
 import { sparklineSamplesTaskViews } from './sparkline-samples-protocol'
 import { textToColumnsMemory, validateTextToColumnsTask } from './text-to-columns-protocol.ts'
 import { removeDuplicatesMemory, validateRemoveDuplicatesTask } from './remove-duplicates-protocol.ts'
+import { goalSeekMemory, validateGoalSeekTask } from './goal-seek-protocol.ts'
 import { isCompleteArrayBufferView, isLiveArrayBufferView } from '../platform/wasm/task-protocol.ts'
 
 export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | Uint16Array | Uint32Array> {
+  if (task.kind === 'goalSeek') return formulaWorkbookViews(task.snapshot)
   if (task.kind === 'removeDuplicates') return [task.keys]
   if (task.kind === 'textToColumns') return [task.text, task.offsets]
   if (task.kind === 'sparklineSamples') return sparklineSamplesTaskViews(task)
@@ -45,6 +47,7 @@ export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | 
 }
 
 export function estimateTaskMemory(task: ComputeTask): { inputBytes: number; estimatedPeakBytes: number } {
+  if (task.kind === 'goalSeek') return goalSeekMemory(task)
   if (task.kind === 'removeDuplicates') return removeDuplicatesMemory(task.params)
   if (task.kind === 'textToColumns') return textToColumnsMemory(task.params)
   if (task.kind === 'sparklineSamples') return estimateSparklineSamplesMemory(task.params)
@@ -87,6 +90,12 @@ export function validateTask(task: unknown, memoryBudgetBytes: number = COMPUTE_
   }
 }
 function validateTaskShape(task: unknown, memoryBudgetBytes: number): asserts task is ComputeTask {
+  if (isRecord(task) && task.kind === 'goalSeek') {
+    validateGoalSeekTask(task)
+    if (!Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes < 1 || memoryBudgetBytes > 0xffff_ffff
+      || goalSeekMemory(task).estimatedPeakBytes > memoryBudgetBytes) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '单变量求解预计内存超过配置预算。')
+    return
+  }
   if (isRecord(task) && task.kind === 'removeDuplicates') {
     validateRemoveDuplicatesTask(task)
     if (!Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes < 1 || memoryBudgetBytes > 0xffff_ffff
@@ -260,6 +269,9 @@ function validateTaskShape(task: unknown, memoryBudgetBytes: number): asserts ta
 }
 
 export function cloneTask(task: ComputeTask): ComputeTask {
+  if (task.kind === 'goalSeek') return { kind: task.kind, snapshot: cloneFormulaSnapshot(task.snapshot), params: { ...task.params,
+    ...(task.params.customFunctions ? { customFunctions: task.params.customFunctions.map(entry => ({ ...entry })) } : {}) },
+    options: { ...task.options, formulaCell: { ...task.options.formulaCell }, changingCell: { ...task.options.changingCell } } }
   if (task.kind === 'removeDuplicates') return { kind: task.kind, keys: task.keys.slice(), params: { ...task.params } }
   if (task.kind === 'textToColumns') return { kind: task.kind, text: task.text.slice(), offsets: task.offsets.slice(), params: { ...task.params, delimiters: [...task.params.delimiters] } }
   if (task.kind === 'sparklineSamples') return { kind: task.kind, values: task.values.slice(), states: task.states.slice(),

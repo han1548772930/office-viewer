@@ -57,10 +57,14 @@ async function write(request: ExportRequest, originalUtf8Bytes: number): Promise
       geometryConversions++
       if (model.shapes?.length) { data = JSON.stringify(documentWithOfficeShapeGeometry(model)); geometryConversions++ }
     }
-    // Native geometry adaptation may enlarge the snapshot. Check its exact
-    // encoded extent before wasm-bindgen allocates/copies the String argument.
+    // Native geometry adaptation may enlarge the snapshot. Budget the JS
+    // encoding and retained WASM copy before allocating either buffer.
     const inputBytes = data === request.data ? originalUtf8Bytes : writerSnapshotBytes(data, context.budget, request.data.length)
-    const result: unknown = await writer.module.write_office(request.kind, data, context, request.options)
+    let encoded: Uint8Array
+    try { encoded = new TextEncoder().encode(data) }
+    catch (error) { throw new WasmProtocolError('WASM_MEMORY_LIMIT', '无法分配 Office 快照 UTF-8 输入', String(error)) }
+    if (encoded.byteLength !== inputBytes) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Office 快照 UTF-8 长度与预算不符')
+    const result: unknown = await writer.module.write_office_utf8(request.kind, encoded, context, request.options)
     if (!isWriterWasmResult(result)) throw new WasmProtocolError('WASM_API_MISSING', '写出器返回的结果缺少协议 2 所有权接口')
     try {
       const bytes = result.copy_bytes()
@@ -78,6 +82,7 @@ async function write(request: ExportRequest, originalUtf8Bytes: number): Promise
       }
       scope.postMessage({ context, type: 'success', bytes, warnings: metadata.warnings, metrics: {
         elapsedMs: performance.now() - started, boundary: { ...boundary, jsonConversions: boundary.jsonConversions + geometryConversions },
+        encoding: { utf8Conversions: 1, utf8Bytes: inputBytes },
         transport: { inputTransfers: 0, inputBytes: 0, outputTransfers: 1,
           outputBytes: bytes.byteLength, structuredResultMessages: 0 },
       } }, [buffer])

@@ -1,10 +1,12 @@
 #![cfg(target_arch = "wasm32")]
 
-use js_sys::{Float64Array, Object, Promise, Reflect, Uint8Array, Uint32Array, WebAssembly};
+use js_sys::{
+    Float64Array, Object, Promise, Reflect, Uint8Array, Uint16Array, Uint32Array, WebAssembly,
+};
 use office_wasm_bridge::{
     BoundaryCopyStats, BufferPoolLimits, ByteLeaseBuffer, RetainedBuffer, buffer_pool_stats,
-    copy_bytes_in, copy_bytes_out, copy_indices_in, copy_numbers_in, from_control,
-    set_buffer_pool_limits, to_control, trim_buffer_pool, wasm_buffer_pool_metadata,
+    copy_bytes_in, copy_bytes_out, copy_indices_in, copy_numbers_in, copy_text_units_in,
+    from_control, set_buffer_pool_limits, to_control, trim_buffer_pool, wasm_buffer_pool_metadata,
     wasm_configure_buffer_pool, yield_to_browser,
 };
 use wasm_bindgen::{JsCast, JsValue};
@@ -32,6 +34,47 @@ fn code(error: JsValue) -> String {
         .expect("stable code")
         .as_string()
         .expect("code is a string")
+}
+
+#[wasm_bindgen_test]
+fn utf16_ingress_preserves_code_units_and_releases_the_managed_owner() {
+    reset_pool();
+    let mut transfer = BoundaryCopyStats::default();
+    let source = Uint16Array::from(&[65, 0xD83D, 0xDE00, 0xD800, 66][..]);
+    let before = buffer_pool_stats();
+    assert_eq!(
+        code(
+            copy_text_units_in(&source.subarray(1, 4), 5, &mut transfer)
+                .expect_err("three code units need six bytes")
+        ),
+        "WASM_MEMORY_LIMIT"
+    );
+    assert_eq!(
+        buffer_pool_stats().allocation_requests,
+        before.allocation_requests,
+        "budget failure precedes allocation"
+    );
+    let units = copy_text_units_in(&source.subarray(1, 4), 6, &mut transfer)
+        .expect("exact UTF-16 interval");
+    assert!(
+        units.is_managed(),
+        "UTF-16 must use the stable custom allocator"
+    );
+    assert_eq!(
+        units.as_ref(),
+        &[0xD83D, 0xDE00, 0xD800],
+        "copy preserves surrogate pairs and lone units"
+    );
+    assert_eq!((transfer.input_copies, transfer.input_bytes), (1, 6));
+    assert_eq!(buffer_pool_stats().live_bytes, 6);
+    source.set_index(1, 0);
+    assert_eq!(units[0], 0xD83D, "owned input is independent");
+    drop(units);
+    assert_eq!(
+        buffer_pool_stats().live_bytes,
+        0,
+        "final owner release returns managed storage"
+    );
 }
 
 #[wasm_bindgen_test]

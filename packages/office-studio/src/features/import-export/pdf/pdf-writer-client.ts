@@ -1,7 +1,8 @@
 import { isWasmErrorData, isWasmTaskMetrics, matchesWasmTaskControl, requireWasmTaskControl, WasmProtocolError, type WasmTaskControl } from '../../../platform/wasm/task-protocol.ts'
 import type { ExportOutcome } from '../../../parser/export-contracts.ts'
 import type { PdfPageGeometry, PdfWriterProgress, PdfWriterRequest } from './pdf-protocol.ts'
-import { isPdfPageGeometry, isPdfPlainRecord, isPdfWriterProgress, pdfTitleByteLength } from './pdf-protocol.ts'
+import { isPdfPageGeometry, isPdfPlainRecord, isPdfWriterProgress } from './pdf-protocol.ts'
+import { pdfTitleInputBytes } from './pdf-title-input.ts'
 
 export interface PdfWriterClientOptions { signal?: AbortSignal; deadline: number; check(): void; onProgress?(pages: number): void }
 /** One Worker and one retained WASM stream belong to one export. Cancel,
@@ -29,9 +30,9 @@ export class OfficePdfWriterClient {
   static async create(context: WasmTaskControl, title: string, options: PdfWriterClientOptions): Promise<OfficePdfWriterClient> {
     options.check()
     requireWasmTaskControl(context, 'export')
-    const titleBytes = pdfTitleByteLength(title)
-    if (titleBytes > context.budget.maxInputBytes || !Number.isFinite(options.deadline) || performance.now() >= options.deadline) {
-      throw new WasmProtocolError(titleBytes > context.budget.maxInputBytes ? 'WASM_MEMORY_LIMIT' : 'EXPORT_TIMEOUT', 'PDF 标题预算或截止时间无效。')
+    const titleBytes = pdfTitleInputBytes(title, context.budget)
+    if (!Number.isFinite(options.deadline) || performance.now() >= options.deadline) {
+      throw new WasmProtocolError('EXPORT_TIMEOUT', 'PDF 转换截止时间无效。')
     }
     const client = new OfficePdfWriterClient(context, titleBytes, options)
     try {
@@ -99,6 +100,7 @@ export class OfficePdfWriterClient {
       if (!(value.bytes instanceof Uint8Array) || !(value.bytes.buffer instanceof ArrayBuffer) || value.bytes.byteOffset !== 0
         || value.bytes.byteLength !== value.bytes.buffer.byteLength || !value.bytes.byteLength || value.bytes.byteLength > this.context.budget.maxOutputBytes
         || !isWasmTaskMetrics(value.metrics) || value.metrics.boundary.inputCopies !== this.pages + (this.titleBytes > 0 ? 1 : 0) || value.metrics.boundary.inputBytes !== this.inputBytes
+        || value.metrics.encoding?.utf8Conversions !== 1 || value.metrics.encoding.utf8Bytes !== this.titleBytes
         || value.metrics.boundary.outputCopies !== 1 || value.metrics.boundary.outputBytes !== value.bytes.byteLength
         || value.metrics.transport.inputTransfers !== this.pages || value.metrics.transport.inputBytes !== this.inputBytes - this.titleBytes
         || value.metrics.transport.outputTransfers !== 1 || value.metrics.transport.outputBytes !== value.bytes.byteLength) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'PDF 输出或传输计量不匹配。')

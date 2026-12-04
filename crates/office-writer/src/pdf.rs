@@ -113,6 +113,16 @@ impl PdfDocument {
         maximum_output: usize,
         maximum_working: usize,
     ) -> Result<Self, ExportError> {
+        Self::new_with_external_input(title, maximum_output, maximum_working, 0)
+    }
+    /// Include a caller-owned input that remains live during construction.
+    /// The title allocation itself moves into the document without copying.
+    pub(crate) fn new_with_external_input(
+        title: String,
+        maximum_output: usize,
+        maximum_working: usize,
+        external_input_bytes: usize,
+    ) -> Result<Self, ExportError> {
         if title.len() > 65_536 || maximum_output == 0 || maximum_working == 0 {
             return Err(invalid("title or budget is invalid"));
         }
@@ -131,13 +141,13 @@ impl PdfDocument {
             &mut document.offsets,
             4,
             retained,
-            0,
+            external_input_bytes,
             maximum_working,
             120_004,
             &mut document.peak_working,
         )?;
         document.offsets.extend([0; 4]);
-        document.append(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n", 0)?;
+        document.append(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n", external_input_bytes)?;
         Ok(document)
     }
     pub fn retained_bytes(&self) -> usize {
@@ -204,10 +214,43 @@ impl PdfDocument {
         pixel_height: u32,
         jpeg: &[u8],
     ) -> Result<(), ExportError> {
+        self.append_page_with_external_input(
+            width_css,
+            height_css,
+            pixel_width,
+            pixel_height,
+            jpeg,
+            0,
+        )
+    }
+    /// Count the borrowed JPEG and its caller-owned source during every output
+    /// growth. Native callers have no second JS buffer and pass through above.
+    pub(crate) fn append_page_with_external_input(
+        &mut self,
+        width_css: f64,
+        height_css: f64,
+        pixel_width: u32,
+        pixel_height: u32,
+        jpeg: &[u8],
+        external_input_bytes: usize,
+    ) -> Result<(), ExportError> {
         if self.failed {
             return Err(failed());
         }
-        let result = self.append_page_inner(width_css, height_css, pixel_width, pixel_height, jpeg);
+        let result = jpeg
+            .len()
+            .checked_add(external_input_bytes)
+            .ok_or_else(memory)
+            .and_then(|input| {
+                self.append_page_inner(
+                    width_css,
+                    height_css,
+                    pixel_width,
+                    pixel_height,
+                    jpeg,
+                    input,
+                )
+            });
         if result.is_err() {
             self.failed = true;
         }
@@ -220,6 +263,7 @@ impl PdfDocument {
         pixel_width: u32,
         pixel_height: u32,
         jpeg: &[u8],
+        input: usize,
     ) -> Result<(), ExportError> {
         if self.pages.len() >= 40_000
             || !width_css.is_finite()
@@ -240,7 +284,7 @@ impl PdfDocument {
             &mut self.offsets,
             3,
             retained,
-            jpeg.len(),
+            input,
             self.maximum_working,
             120_004,
             &mut self.peak_working,
@@ -250,40 +294,40 @@ impl PdfDocument {
             &mut self.pages,
             1,
             retained,
-            jpeg.len(),
+            input,
             self.maximum_working,
             40_000,
             &mut self.peak_working,
         )?;
         self.offsets.extend([0; 3]);
         let (w, h) = (width_css * 0.75, height_css * 0.75);
-        self.begin_object(page, jpeg.len())?;
-        self.write(jpeg.len(), format_args!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /XObject << /PageImage {image} 0 R >> >> /Contents {contents} 0 R >>\nendobj\n"))?;
+        self.begin_object(page, input)?;
+        self.write(input, format_args!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /XObject << /PageImage {image} 0 R >> >> /Contents {contents} 0 R >>\nendobj\n"))?;
         let space = if components == 1 {
             "/DeviceGray"
         } else {
             "/DeviceRGB"
         };
-        self.begin_object(image, jpeg.len())?;
-        self.write(jpeg.len(), format_args!("<< /Type /XObject /Subtype /Image /Width {pixel_width} /Height {pixel_height} /ColorSpace {space} /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n", jpeg.len()))?;
-        self.append(jpeg, jpeg.len())?;
-        self.append(b"\nendstream\nendobj\n", jpeg.len())?;
+        self.begin_object(image, input)?;
+        self.write(input, format_args!("<< /Type /XObject /Subtype /Image /Width {pixel_width} /Height {pixel_height} /ColorSpace {space} /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n", jpeg.len()))?;
+        self.append(jpeg, input)?;
+        self.append(b"\nendstream\nendobj\n", input)?;
         // Count and format directly into the retained stream without a second
         // page-content String. The formatting arguments borrow stack values.
         let mut painting = FormatLength(0);
         painting
             .write_fmt(format_args!("q\n{w} 0 0 {h} 0 0 cm\n/PageImage Do\nQ\n"))
             .map_err(|_| memory())?;
-        self.begin_object(contents, jpeg.len())?;
+        self.begin_object(contents, input)?;
         self.write(
-            jpeg.len(),
+            input,
             format_args!("<< /Length {} >>\nstream\n", painting.0),
         )?;
         self.write(
-            jpeg.len(),
+            input,
             format_args!("q\n{w} 0 0 {h} 0 0 cm\n/PageImage Do\nQ\n"),
         )?;
-        self.append(b"endstream\nendobj\n", jpeg.len())?;
+        self.append(b"endstream\nendobj\n", input)?;
         self.pages.push(page);
         Ok(())
     }

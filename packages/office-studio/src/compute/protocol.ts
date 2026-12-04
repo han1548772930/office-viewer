@@ -1,4 +1,5 @@
 import { WASM_PROTOCOL_VERSION } from '../platform/wasm/task-protocol.ts'
+import type { GoalSeekTask, GoalSeekOutput, GoalSeekProgress, GoalSeekAction } from './goal-seek-protocol.ts'
 import type { RemoveDuplicatesTask, RemoveDuplicatesOutput } from './remove-duplicates-protocol.ts'
 export type { RemoveDuplicatesTask, RemoveDuplicatesOutput, RemoveDuplicatesParams } from './remove-duplicates-protocol.ts'
 import type { TextToColumnsTask, TextToColumnsOutput } from './text-to-columns-protocol.ts'
@@ -56,7 +57,7 @@ export interface FilterTask extends NumericColumn {
   kind: 'filter'; rowCount: number; operators: Uint8Array
   lower: Float64Array; upper: Float64Array; match: 'all' | 'any'
 }
-export type ComputeTask = AggregateTask | SortTask | FilterTask | ChartStatisticsTask | SlicerMembersTask | SparklineSamplesTask | CheckboxCellsTask | ValidationListQueryTask | FormulaNumericTask | FormulaRecalculationTask | FormulaBatchTask | DocumentBidiTask | DocumentShapingTask | SheetRangeTask | PivotReportTask | DrawingMLEffectTask | TextToColumnsTask | RemoveDuplicatesTask
+export type ComputeTask = GoalSeekTask | AggregateTask | SortTask | FilterTask | ChartStatisticsTask | SlicerMembersTask | SparklineSamplesTask | CheckboxCellsTask | ValidationListQueryTask | FormulaNumericTask | FormulaRecalculationTask | FormulaBatchTask | DocumentBidiTask | DocumentShapingTask | SheetRangeTask | PivotReportTask | DrawingMLEffectTask | TextToColumnsTask | RemoveDuplicatesTask
 export type ComputeErrorCode =
   | 'COMPUTE_INVALID_INPUT' | 'COMPUTE_MEMORY_LIMIT' | 'COMPUTE_UNSUPPORTED_TYPE'
   | 'COMPUTE_WASM_LOAD_FAILED' | 'COMPUTE_WASM_API_MISSING' | 'COMPUTE_PROTOCOL_MISMATCH'
@@ -76,6 +77,7 @@ export interface ComputeProgress extends ComputeContext {
   ratio: number; processed: number; total: number
   unit: 'values' | 'rows' | 'merge-writes' | 'jobs' | 'cells'
   formula?: FormulaCalculationProgress
+  goalSeek?: GoalSeekProgress
 }
 export type ComputeWorkerProgress = Omit<ComputeProgress, keyof ComputeContext> & { context: WasmTaskControl }
 export interface NumericStatistics {
@@ -87,7 +89,7 @@ export interface NumericStatistics {
 }
 export interface AggregateOutput { kind: 'aggregate'; statistics: NumericStatistics }
 export interface IndexOutput { kind: 'sort' | 'filter'; indices: Uint32Array }
-export type ComputeOutput = AggregateOutput | IndexOutput | ChartStatisticsOutput | SlicerMembersOutput | SparklineSamplesOutput | CheckboxCellsOutput | ValidationListQueryOutput | FormulaNumericOutput | FormulaRecalculationOutput | FormulaBatchOutput | DocumentBidiOutput | DocumentShapingOutput | SheetRangeOutput | PivotReportOutput | DrawingMLEffectOutput | TextToColumnsOutput | RemoveDuplicatesOutput
+export type ComputeOutput = GoalSeekOutput | AggregateOutput | IndexOutput | ChartStatisticsOutput | SlicerMembersOutput | SparklineSamplesOutput | CheckboxCellsOutput | ValidationListQueryOutput | FormulaNumericOutput | FormulaRecalculationOutput | FormulaBatchOutput | DocumentBidiOutput | DocumentShapingOutput | SheetRangeOutput | PivotReportOutput | DrawingMLEffectOutput | TextToColumnsOutput | RemoveDuplicatesOutput
 export interface ComputeMetrics {
   elapsedMs: number; inputBytes: number; estimatedPeakBytes: number
   boundary: BoundaryCopyStats; transport: WorkerTransportStats
@@ -105,6 +107,7 @@ export type ComputeWorkerRequest =
   | { type: 'init'; protocolVersion: number; moduleUrl: string }
   | { type: 'run'; context: WasmTaskControl; task: ComputeTask }
   | { type: 'cancel'; context: WasmTaskControl }
+  | { type: 'goal-seek-control'; context: WasmTaskControl; action: GoalSeekAction }
   | { type: 'formula-function-result'; context: WasmTaskControl; callId: number; result: FormulaCustomResultPacket }
   | { type: 'formula-function-error'; context: WasmTaskControl; callId: number; error: ComputeErrorData }
 export type ComputeWorkerEvent =

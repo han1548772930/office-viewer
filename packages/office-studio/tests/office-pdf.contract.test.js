@@ -55,7 +55,7 @@ test('PDF settings use the existing print semantics and reject invalid selection
   }
 })
 
-test('title String and page buffer copies have distinct transfer accounting', async () => {
+test('title UTF-8 and page buffer copies have distinct transfer accounting', async () => {
   const { client, port, control, titleBytes } = await opened()
   const input = new Uint8Array(738), promise = client.append(geometry, input)
   assert.equal(input.byteLength, 0)
@@ -63,11 +63,34 @@ test('title String and page buffer copies have distinct transfer accounting', as
   assert.equal((await promise).inputBytes, titleBytes + 738)
   const finishing = client.finish(), bytes = new TextEncoder().encode('%PDF-1.7\n%%EOF\n')
   port.send({ type: 'success', context: control, bytes, metrics: { elapsedMs: 2,
+    encoding: { utf8Conversions: 1, utf8Bytes: titleBytes },
     boundary: { inputCopies: 2, inputBytes: titleBytes + 738, outputCopies: 1, outputBytes: bytes.length,
       rustBufferClones: 0, controlDtoConversions: 5, jsonConversions: 0 },
     transport: { inputTransfers: 1, inputBytes: 738, outputTransfers: 1, outputBytes: bytes.length, structuredResultMessages: 2 } } })
   const output = await finishing
   assert.equal(output.bytes, bytes); assert.equal(port.terminated, true)
+})
+
+test('title working budget rejects before a Worker is created', async () => {
+  const control = context()
+  control.budget.maxInputBytes = 6; control.budget.maxWorkingBytes = 15
+  await assert.rejects(OfficePdfWriterClient.create(control, '中文', options()), error => error.code === 'WASM_MEMORY_LIMIT')
+  assert.equal(ports.length, 0)
+})
+
+test('PDF success must include the actual single UTF-8 encoding count', async () => {
+  for (const encoding of [undefined, { utf8Conversions: 0, utf8Bytes: 0 }, { utf8Conversions: 1, utf8Bytes: 7 }]) {
+    const { client, port, control, titleBytes } = await opened('中文')
+    const append = client.append(geometry, new Uint8Array(738))
+    port.send({ type: 'page', context: control, progress: progress(1, titleBytes + 738) }); await append
+    const finish = client.finish(), bytes = new Uint8Array(1)
+    port.send({ type: 'success', context: control, bytes, metrics: { elapsedMs: 1, ...(encoding ? { encoding } : {}),
+      boundary: { inputCopies: 2, inputBytes: titleBytes + 738, outputCopies: 1, outputBytes: 1,
+        rustBufferClones: 0, controlDtoConversions: 5, jsonConversions: 0 },
+      transport: { inputTransfers: 1, inputBytes: 738, outputTransfers: 1, outputBytes: 1, structuredResultMessages: 2 } } })
+    await assert.rejects(finish, error => error.code === 'WASM_PROTOCOL_MISMATCH')
+    assert.equal(port.terminated, true)
+  }
 })
 
 test('standalone finish releases on stale checks and worker rejection', async () => {

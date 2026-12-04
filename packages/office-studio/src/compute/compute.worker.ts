@@ -27,6 +27,9 @@ import { calculateDrawingMLEffects } from './drawingml-effect.worker'
 import { calculateSparklineSamples } from './sparkline-samples.worker'
 import { calculateTextToColumns } from './text-to-columns.worker.ts'
 import { calculateRemoveDuplicates } from './remove-duplicates.worker.ts'
+import { calculateGoalSeek } from './goal-seek.worker.ts'
+import { GoalSeekGate } from './goal-seek-gate.ts'
+import { isGoalSeekAction } from './goal-seek-protocol.ts'
 
 interface WorkerScope {
   postMessage(message: ComputeWorkerEvent, transfer?: Transferable[]): void
@@ -41,6 +44,7 @@ let initializing = false
 let active: WasmTaskControl | null = null
 const cancelled = new Set<string>()
 let formulaFunctionBroker: FormulaFunctionBroker | undefined
+let goalSeekGate: GoalSeekGate | undefined
 
 function checkCancellation(context: WasmTaskControl): void {
   if (cancelled.has(context.requestId)) throw new ComputeError('COMPUTE_CANCELLED', '计算已取消')
@@ -90,7 +94,7 @@ async function calculate(loaded: LoadedComputeWasm, task: ComputeTask, context: 
   if (task.kind === 'pivotReport') return calculatePivotReports(loaded,task,context,()=>checkCancellation(context),ratio=>progress(ratio))
   if (task.kind === 'sheetRange') return calculateSheetRange(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'documentBidi' || task.kind === 'documentShaping') return calculateDocumentText(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
-  if (task.kind === 'formulaRecalculation' || task.kind === 'formulaBatch') {
+  if (task.kind === 'formulaRecalculation' || task.kind === 'formulaBatch' || task.kind === 'goalSeek') {
     const check = () => checkCancellation(context)
     const broker = new FormulaFunctionBroker(context, check, (message, transfer) => scope.postMessage(message, transfer))
     formulaFunctionBroker = broker
@@ -104,6 +108,10 @@ async function calculate(loaded: LoadedComputeWasm, task: ComputeTask, context: 
       } else if (!formula) progress(ratio)
     }
     try {
+      if (task.kind === 'goalSeek') return await calculateGoalSeek(loaded, task, context, goalSeekGate!, check, state => {
+        scope.postMessage({ type: 'progress', context, phase: state.status === 'running' ? 'computing' : 'completed',
+          ratio: state.iteration / task.options.maxIterations, processed: state.iteration, total, unit, goalSeek: state })
+      }, broker.invoke)
       return task.kind === 'formulaRecalculation'
         ? await calculateFormulaRecalculation(loaded, task, context, check, formulaProgress, broker.invoke)
         : await calculateFormulaBatch(loaded, task, context, check, ratio => progress(ratio), broker.invoke)
@@ -264,7 +272,11 @@ async function handle(request: ComputeWorkerRequest): Promise<void> {
     return
   }
   if (request.type === 'cancel') {
-    if (active && matchesWasmTaskControl(request.context, active)) { cancelled.add(active.requestId); formulaFunctionBroker?.dispose() }
+    if (active && matchesWasmTaskControl(request.context, active)) { cancelled.add(active.requestId); formulaFunctionBroker?.dispose(); goalSeekGate?.dispose() }
+    return
+  }
+  if (request.type === 'goal-seek-control') {
+    if (active?.kind === 'goalSeek' && matchesWasmTaskControl(request.context, active)) goalSeekGate?.control(request.action)
     return
   }
   if (request.type === 'formula-function-result' || request.type === 'formula-function-error') return
@@ -274,6 +286,7 @@ async function handle(request: ComputeWorkerRequest): Promise<void> {
     return
   }
   active = context
+  goalSeekGate = request.task.kind === 'goalSeek' ? new GoalSeekGate() : undefined
   const started = performance.now()
   try {
     if (!wasm) throw new ComputeError('COMPUTE_NOT_READY', '计算 Worker 尚未就绪')
@@ -291,13 +304,14 @@ async function handle(request: ComputeWorkerRequest): Promise<void> {
         structuredResultMessages: output.kind === 'aggregate' || output.kind === 'chartStatistics' || output.kind === 'slicerMembers' || output.kind === 'checkboxCells'
           || output.kind === 'validationListQuery' || output.kind === 'formulaNumeric' || output.kind === 'formulaRecalculation' || output.kind === 'formulaBatch'
           || output.kind === 'documentBidi' || output.kind === 'documentShaping' || output.kind === 'sheetRange' || output.kind === 'drawingmlEffects'
-          || output.kind === 'pivotReport' || output.kind === 'sparklineSamples' ? 1 : 0 },
+          || output.kind === 'pivotReport' || output.kind === 'sparklineSamples' || output.kind === 'goalSeek'
+          || output.kind === 'textToColumns' || output.kind === 'removeDuplicates' ? 1 : 0 },
     } }, buffers)
   } catch (error) {
     const failure = normalizeComputeError(error)
     if (failure.code === 'COMPUTE_CANCELLED') scope.postMessage({ type: 'cancelled', context })
     else scope.postMessage({ type: 'error', context, error: failure.toJSON() })
-  } finally { cancelled.delete(context.requestId); active = null }
+  } finally { cancelled.delete(context.requestId); goalSeekGate?.dispose(); goalSeekGate = undefined; active = null }
 }
 
 scope.addEventListener('message', (event) => {
@@ -309,15 +323,20 @@ scope.addEventListener('message', (event) => {
     if (data.type === 'init' && typeof data.moduleUrl === 'string' && data.moduleUrl.trim() && typeof data.protocolVersion === 'number') {
       void handle({ type: 'init', moduleUrl: data.moduleUrl, protocolVersion: data.protocolVersion }); return
     }
-    if (data.type !== 'run' && data.type !== 'cancel') throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '计算请求必须使用协议 2')
+    if (data.type !== 'run' && data.type !== 'cancel' && data.type !== 'goal-seek-control') throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '计算请求必须使用协议 2')
     if (!isRecord(data.context) || (data.context.kind !== 'aggregate' && data.context.kind !== 'sort' && data.context.kind !== 'filter'
       && data.context.kind !== 'chartStatistics' && data.context.kind !== 'slicerMembers' && data.context.kind !== 'checkboxCells'
       && data.context.kind !== 'validationListQuery' && data.context.kind !== 'formulaNumeric' && data.context.kind !== 'formulaRecalculation' && data.context.kind !== 'formulaBatch'
       && data.context.kind !== 'documentBidi' && data.context.kind !== 'documentShaping' && data.context.kind !== 'sheetRange'
+      && data.context.kind !== 'goalSeek' && data.context.kind !== 'textToColumns' && data.context.kind !== 'removeDuplicates'
       && data.context.kind !== 'drawingmlEffects' && data.context.kind !== 'pivotReport' && data.context.kind !== 'sparklineSamples')) {
       throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '计算请求的计算域无效')
     }
     context = requireWasmTaskControl(data.context, data.context.kind)
+    if (data.type === 'goal-seek-control') {
+      if (context.kind !== 'goalSeek' || !isGoalSeekAction(data.action)) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '求解控制参数无效')
+      void handle({ type: 'goal-seek-control', context, action: data.action }); return
+    }
     if (data.type === 'cancel') { void handle({ type: 'cancel', context }); return }
     validateTask(data.task, context.budget.maxWorkingBytes)
     if (data.task.kind !== context.kind) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '任务上下文与计算参数不匹配')

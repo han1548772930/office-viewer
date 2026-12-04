@@ -71,6 +71,36 @@ fn author_baseline(input: &Value) -> Vec<u8> {
 }
 
 #[test]
+fn projected_endnote_mode_restores_author_compatibility_before_parser_hydration() {
+    let mut input = fixture("endnote", false);
+    input["sectionSetup"] =
+        json!({"marginHeader":5,"marginFooter":5,"columnCount":2,"columnGap":48});
+    input["metadata"] = json!({ "documentCompatibility": { "version": 1, "mode": 14,
+        "sourceXml": "<w:compat xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:e=\"urn:author\"><w:useFELayout/><e:flag e:value=\"keep\"/></w:compat>" } });
+    let bytes = page_flows::export(&input);
+    let settings = page_flows::part(&bytes, "word/settings.xml");
+    let native = office_io_common::document_compatibility::from_settings(Some(&settings))
+        .expect("physical settings");
+    assert_eq!(
+        native.mode,
+        Some(15),
+        "derived full-width endnotes retain the existing modern native projection"
+    );
+    let parsed = page_flows::reopen(&bytes);
+    assert_eq!(
+        parsed["documentCompatibility"]["mode"], 14,
+        "the live model reads restored author settings, not the physical output projection"
+    );
+    let source = parsed["documentCompatibility"]["sourceXml"]
+        .as_str()
+        .expect("compatibility source");
+    assert!(
+        source.contains("useFELayout") && source.contains("keep"),
+        "the selective inverse retains other compatibility flags and extensions"
+    );
+}
+
+#[test]
 fn ordinary_note_break_projection_restores_both_notes_without_inventing_empty_watermark() {
     for kind in ["footnote", "endnote"] {
         let input = fixture(kind, false);
@@ -205,7 +235,10 @@ fn fullwidth_endnote_sections_restore_author_columns_and_note_breaks_through_pro
             let source = page_flows::source(&bytes);
             let native_body = page_flows::part(&bytes, "word/document.xml");
             let native_notes = page_flows::part(&bytes, "word/endnotes.xml");
-            assert_eq!(native_body.contains("<w:pageBreakBefore w:val=\"1\"/>"), !painted);
+            assert_eq!(
+                native_body.contains("<w:pageBreakBefore w:val=\"1\"/>"),
+                !painted
+            );
             assert_eq!(native_notes.contains("<w:br w:type=\"page\"/>"), painted);
             let body = source
                 .page_flows
@@ -290,16 +323,32 @@ fn leading_endnote_pages_reject_partial_inverse_after_editing_either_native_part
     assert!(body.contains("<w:pageBreakBefore w:val=\"1\"/>"));
     assert!(!notes.contains("<w:br w:type=\"page\"/>"));
     let fresh = page_flows::restore(&bytes);
-    let clean = fresh.sanitized_package.expect("both native parts have a fresh inverse");
+    let clean = fresh
+        .sanitized_package
+        .expect("both native parts have a fresh inverse");
     assert!(!page_flows::part(&clean, "word/document.xml").contains("w:pageBreakBefore"));
-    assert_eq!(page_flows::part(&clean, "word/endnotes.xml")
-        .matches("<w:br w:type=\"page\"/>").count(), 2);
+    assert_eq!(
+        page_flows::part(&clean, "word/endnotes.xml")
+            .matches("<w:br w:type=\"page\"/>")
+            .count(),
+        2
+    );
     for (part, changed) in [
-        ("word/document.xml", body.replace("Note reference", "Edited body")),
-        ("word/endnotes.xml", notes.replace("endnote author", "Edited endnote")),
+        (
+            "word/document.xml",
+            body.replace("Note reference", "Edited body"),
+        ),
+        (
+            "word/endnotes.xml",
+            notes.replace("endnote author", "Edited endnote"),
+        ),
     ] {
         assert_ne!(changed, page_flows::part(&bytes, part));
-        let edited = page_flows::rewrite(&bytes, BTreeMap::from([(part.into(), changed.into_bytes())]), None);
+        let edited = page_flows::rewrite(
+            &bytes,
+            BTreeMap::from([(part.into(), changed.into_bytes())]),
+            None,
+        );
         let stale = page_flows::restore(&edited);
         assert!(stale.sanitized_package.is_none());
         assert!(stale.watermark.is_none() && !stale.warnings.is_empty());

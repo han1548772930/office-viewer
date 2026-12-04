@@ -3,10 +3,12 @@ import { documentModelForBlockHost } from '../services/document-block-host'
 import { documentEffectiveSectionSetup } from '../services/document-settings'
 import type { DocumentNoteLabel } from '../notes/document-note-numbering'
 import { appendDocumentBlocks } from './document-block-layout'
-import { layoutDocumentPaginatedFootnotes } from './document-footnote-story-flow'
-import { DocumentSectionFlow, type DocumentFlowPageFrame } from './document-section-flow'
+import { layoutDocumentPaginatedFootnotes, publishDocumentFootnoteStoryPages } from './document-footnote-story-flow'
+import { DocumentSectionFlow, type DocumentFlowPageFrame, type DocumentSectionFlowOptions } from './document-section-flow'
+import { DocumentNoteStoryPagination } from './document-note-story-pagination'
 import { createDocumentFlowResult, documentNoteBodyDisplay, documentNoteContentFragments, positionDocumentNoteDecoration,
   translateDocumentNoteContent, type DocumentNoteDecorationLayout } from './document-note-layout-common'
+import { DocumentNoteFrameProvider } from './document-note-frame-provider'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutNoteDecoration, LayoutPage } from './document-layout-types'
 
 export interface DocumentFootnoteLayoutResult {
@@ -14,8 +16,13 @@ export interface DocumentFootnoteLayoutResult {
 }
 interface FootnoteFrame {
   physical: LayoutPage; frame: DocumentFlowPageFrame; separator?: LayoutNoteDecoration; notice?: LayoutNoteDecoration; minimumBody: number
+  story: boolean; separatorKind: 'separator' | 'continuationSeparator'
 }
-interface FootnoteStream { flow: DocumentSectionFlow; frames: Map<number, FootnoteFrame>; content: LayoutAuxiliaryContent[]; first: DocumentNoteLabel }
+interface FootnoteStream {
+  flow: DocumentSectionFlow; frames: Map<number, FootnoteFrame>; content: LayoutAuxiliaryContent[]; first: DocumentNoteLabel
+  rawNotes: DocumentLayout[]; decorations: DocumentLayout; pagination: DocumentNoteStoryPagination; sourceNote: { id: string }
+  story: { firstPage?: number; pending?: 'separator' | 'continuationSeparator' }
+}
 
 /** Per-layout streams reserve physical pages and share paragraph/table/image pagination with body flow. */
 export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: DocumentSectionFlow, result: DocumentLayout, measurer: LayoutMeasurer,
@@ -31,49 +38,85 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
     if (line.repeatedHeader || !line.glyphs.some(glyph => glyph.note?.role === 'reference' && glyph.note.noteKind === 'footnote')) continue
     minimumBody.set(line.page, Math.max(minimumBody.get(line.page) ?? 0, line.height))
   }
-  if (bodyFlow.pages.some(page => page.index >= ordered[0]!.page && !page.isParityBlank && decorations.requiresPagination('footnote',
+  // A continuous section can retain an old wide physical page while its next
+  // ordinary page uses narrower margins. Include that known continuation
+  // geometry before choosing bounded versus real decoration-story layout.
+  const nextPhysical = bodyFlow.pages.length < 40_000 ? bodyFlow.previewPhysicalPage(bodyFlow.pages.length) : undefined
+  const possiblePages = nextPhysical ? [...bodyFlow.pages, nextPhysical] : bodyFlow.pages
+  if (possiblePages.some(page => page.index >= ordered[0]!.page && !page.isParityBlank && decorations.requiresPagination('footnote',
     page.content.width, page.sectionId, page.content.height - Math.min(Math.max(0, page.content.height - 1), minimumBody.get(page.index) ?? 0)))) {
     return layoutDocumentPaginatedFootnotes(model, bodyFlow, result, measurer, labels, display, ordered, minimumBody, decorations)
   }
   const streams: FootnoteStream[] = []
   let current: FootnoteStream | undefined
-  const physicalPage = (index: number) => {
-    while (bodyFlow.pages.length <= index) {
-      if (bodyFlow.pages.length >= 40_000) throw new RangeError('注释排版超过单次物理页预算。')
-      bodyFlow.appendAuxiliaryPage()
-    }
-    return bodyFlow.pages[index]!
-  }
   for (const { label, page: referencePage } of ordered) {
     if (!current || referencePage > current.flow.page.index) {
-      const frames = new Map<number, FootnoteFrame>(), indices = new Map<number, number>(), section = documentEffectiveSectionSetup(model, label.reference.sectionId)
-      const frame = (local: number): DocumentFlowPageFrame => {
-        let physical = local === 0 ? referencePage : indices.get(local - 1)! + 1
-        while (physicalPage(physical).isParityBlank) physical++
-        indices.set(local, physical)
-        const page = physicalPage(physical), settings = documentEffectiveSectionSetup(model, page.sectionId)
+      const section = documentEffectiveSectionSetup(model, label.reference.sectionId)
+      const story: FootnoteStream['story'] = {}, rawNotes: DocumentLayout[] = [], sourceNote = { id: label.reference.note.id }
+      const provider = new DocumentNoteFrameProvider<FootnoteFrame>(bodyFlow, referencePage, (page, local) => {
+        const physical = page.index, settings = documentEffectiveSectionSetup(model, page.sectionId)
         const count = label.settings.columnCount === 0 ? settings.columnCount : label.settings.columnCount
         const gap = count === settings.columnCount ? settings.columnGap : Math.min(48, page.content.width / (Math.max(1, count) * 2))
         const separatorKind = reservedSeparatorKinds.get(physical) ?? (local === 0 ? 'separator' : 'continuationSeparator')
+        const body = Math.min(Math.max(0, page.content.height - 1), minimumBody.get(physical) ?? 0)
+        const frameColumns = { columnCount: Math.max(1, count), columnGap: gap,
+          ...(label.settings.columnCount === 0 ? { columnProperties: settings.columns } : {}) }
+        if (story.firstPage !== undefined || decorations.requiresPagination('footnote', page.content.width, page.sectionId, page.content.height - body)) {
+          return { physical: page, frame: { ...page, ...frameColumns,
+            content: { ...page.content, height: Math.max(0, page.content.height - body) }, maximumContentHeight: page.content.height },
+            minimumBody: body, story: true, separatorKind }
+        }
         const separator = decorations.measure('footnote', separatorKind, page.content.width, page.sectionId)
         const notice = reservedNoticePages.has(physical) ? decorations.measure('footnote', 'continuationNotice', page.content.width, page.sectionId) : undefined
         const prefix = separator?.height ?? 0, suffix = notice?.height ?? 0
         const maximum = page.content.height - prefix - suffix
         if (maximum <= 0) throw new RangeError('脚注分隔内容和续页提示需要留下正的注释高度。')
-        const body = Math.min(Math.max(0, page.content.height - 1), minimumBody.get(physical) ?? 0)
         const content = { x: page.content.x, y: page.content.y + prefix, width: page.content.width, height: Math.max(0, maximum - body) }
-        const prepared: DocumentFlowPageFrame = { ...page, content, columnCount: Math.max(1, count), columnGap: gap,
-          ...(label.settings.columnCount === 0 ? { columnProperties: settings.columns } : {}), maximumContentHeight: maximum }
-        frames.set(physical, { physical: page, frame: prepared, separator, notice, minimumBody: body })
-        return prepared
-      }
+        const prepared: DocumentFlowPageFrame = { ...page, content, ...frameColumns, maximumContentHeight: maximum }
+        return { physical: page, frame: prepared, separator, notice, minimumBody: body, story: false, separatorKind }
+      })
       const scoped: DocumentModel = { ...model, blocks: [], sectionSetup: { columnCount: section.columnCount, columnGap: section.columnGap, columnProperties: section.columns },
         sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined }
-      current = { flow: new DocumentSectionFlow(scoped, { pageFrame: frame, paragraphSpacingHost: 'auxiliary' }), frames, content: [], first: label }
+      let pagination: DocumentNoteStoryPagination | undefined
+      const startStoryPage = (target: DocumentSectionFlow) => {
+        const pending = story.pending; story.pending = undefined
+        if (pending === 'separator') pagination?.appendInitialSeparator(target)
+        else if (pending === 'continuationSeparator') pagination?.appendContinuationSeparator(target)
+        else pagination?.onPageStart(target)
+      }
+      const options: DocumentSectionFlowOptions = {
+        paragraphSpacingHost: 'auxiliary',
+        pageFrame: local => {
+          const frame = provider.read(local), prepared = provider.frames.get(frame.index)!
+          // This is an actual host commit. Pure prediction must never flip
+          // the mode or install stateful callbacks on the live stream.
+          if (prepared.story && story.firstPage === undefined) {
+            story.firstPage = frame.index; story.pending = prepared.separatorKind
+            options.beforePageOverflow = target => pagination?.beforePageOverflow(target)
+            options.onPageStart = startStoryPage
+          }
+          return frame
+        },
+        previewPageFrame: local => {
+          const prepared = provider.previewPrepared(local)
+          return prepared && !prepared.story ? prepared.frame : undefined
+        },
+      }
+      const flow = new DocumentSectionFlow(scoped, options), decorationResults = createDocumentFlowResult(flow)
+      pagination = new DocumentNoteStoryPagination(rawNotes, (target, key) => {
+        target.beginAuxiliarySegment({})
+        try { return decorations.append(target, decorationResults, 'footnote', key, target.page.sectionId, sourceNote.id) }
+        finally { target.endAuxiliarySegment() }
+      })
+      current = { flow, frames: provider.frames, content: [], first: label, rawNotes, decorations: decorationResults,
+        pagination, sourceNote, story }
       streams.push(current)
+      if (story.pending) startStoryPage(flow)
     }
     const host = { kind: 'note' as const, noteKind: 'footnote' as const, noteId: label.reference.note.id }
     const scoped = documentModelForBlockHost(model, host), note = createDocumentFlowResult(current.flow)
+    current.sourceNote.id = label.reference.note.id
+    current.rawNotes.push(note)
     appendDocumentBlocks(scoped.blocks, current.flow, note, measurer, { textDisplay: documentNoteBodyDisplay(model, label, display) })
     current.content.push(...documentNoteContentFragments(note, current.flow, label))
   }
@@ -81,6 +124,7 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
     const usedPages = [...new Set(stream.content.map(content => content.page))].sort((a, b) => a - b), last = usedPages.at(-1)
     for (const index of usedPages) {
       const prepared = stream.frames.get(index)!, page = prepared.physical, content = stream.content.filter(content => content.page === index)
+      if (prepared.story) continue
       const local = stream.flow.pages.find(page => page.index === index)!
       const used = Math.max(0, ...local.sections.map(section => section.usedHeight))
       const firstContent = content[0]!, kind = firstContent.continuedBefore ? 'continuationSeparator' : 'separator'
@@ -104,6 +148,12 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
           noteId: firstContent.host.kind === 'note' ? firstContent.host.noteId : undefined })
       }
     }
+    if (stream.story.firstPage !== undefined) publishDocumentFootnoteStoryPages(stream, result, labels, output, stream.story.firstPage)
+  }
+  if (streams.some(stream => stream.story.firstPage !== undefined)) {
+    result.diagnostics ??= []
+    result.diagnostics.push({ code: 'DOCUMENT_NOTE_DECORATION_PAGINATED', noteKind: 'footnote',
+      message: '脚注实际目的帧的装饰超过有界容量，已沿原来源位置切入故事分页；最终 Office 位置尚待文件样本验收。' })
   }
   return output
 }

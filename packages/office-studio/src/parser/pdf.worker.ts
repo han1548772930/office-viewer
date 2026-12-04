@@ -1,5 +1,6 @@
 import { isPdfPageGeometry, isPdfPlainRecord, isPdfWriterProgress, pdfTitleByteLength, type PdfWriterRequest, type PdfWriterResponse } from '../features/import-export/pdf/pdf-protocol.ts'
 import { loadWriterWasm, isWriterWasmResult, type PdfWriterWasmOwner } from './wasm-modules.ts'
+import { encodePdfTitle } from '../features/import-export/pdf/pdf-title-input.ts'
 import { isWasmRecord, requireWasmTaskControl, matchesWasmTaskControl, requireIndependentOutput, readBoundaryCopyStats,
   requireMatchingWasmResult, serializeWasmError, WasmProtocolError, type WasmTaskControl } from '../platform/wasm/task-protocol.ts'
 
@@ -21,7 +22,8 @@ async function handle(request: PdfWriterRequest): Promise<void> {
       context = request.context; started = performance.now(); titleBytes = pdfTitleByteLength(request.title)
       if (titleBytes > context.budget.maxInputBytes) throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'PDF 标题超过输入预算。')
       const loaded = await loadWriterWasm(request.moduleUrl)
-      const value: unknown = loaded.module.create_pdf_writer(context, request.title)
+      const title = encodePdfTitle(request.title, context.budget)
+      const value: unknown = loaded.module.create_pdf_writer_utf8(context, title)
       if (!isPdfOwner(value)) throw new WasmProtocolError('WASM_API_MISSING', 'PDF 写出器没有返回可释放的页流所有者。')
       owner = value; memory = loaded.memory
       const progress = owner.progress()
@@ -50,6 +52,7 @@ async function handle(request: PdfWriterRequest): Promise<void> {
       if (metadata.byteLength !== bytes.byteLength || bytes.byteLength > context.budget.maxOutputBytes || boundary.inputCopies !== pages + (titleBytes > 0 ? 1 : 0)
         || boundary.inputBytes !== inputBytes || boundary.outputCopies !== 1 || boundary.outputBytes !== bytes.byteLength || boundary.jsonConversions !== 0) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'PDF 结果或实际复制计量无效。')
       scope.postMessage({ type: 'success', context, bytes, metrics: { elapsedMs: performance.now() - started, boundary,
+        encoding: { utf8Conversions: 1, utf8Bytes: titleBytes },
         transport: { inputTransfers: pages, inputBytes: inputBytes - titleBytes, outputTransfers: 1, outputBytes: bytes.byteLength, structuredResultMessages: pages + 1 } } }, [buffer])
     } finally { try { result.free() } finally { dispose() } }
   } finally { busy = false }

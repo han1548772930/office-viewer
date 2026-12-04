@@ -42,12 +42,16 @@ export class DocumentEndnoteLayout {
       this.finishPaginatedSection(flow, result, sectionId, references)
       return
     }
-    const separatorPages = new Set<number>(), groupPages = new Set<number>(), prefix = new Map<number, number>()
-    let firstPage: number | undefined
+    const separatorPages = new Set<number>(), groupPages = new Set<number>(), prefix = new Map<number, number>(), rawNotes: DocumentLayout[] = []
+    let firstPage: number | undefined, storyStartPage: number | undefined, sourceNoteId = references[0]!.reference.note.id
     const measure = (page: LayoutPage, key: 'separator' | 'continuationSeparator' | 'continuationNotice') =>
       this.decorations.measure('endnote', key, page.content.width, sectionId)
+    const requiresStory = (page: LayoutPage) => this.decorations.requiresPagination('endnote', page.content.width, sectionId, flow.pageContentCapacity(page))
+    const pagination = new DocumentNoteStoryPagination(rawNotes, (target, key) =>
+      this.decorations.append(target, result, 'endnote', key, sectionId, sourceNoteId))
     const segment: DocumentAuxiliaryFlowSegment = {
-      reservedBottom: page => this.reservedNoticePages.has(page.index) ? measure(page, 'continuationNotice')?.height ?? 0 : 0,
+      reservedBottom: page => storyStartPage === undefined && !requiresStory(page) && this.reservedNoticePages.has(page.index)
+        ? measure(page, 'continuationNotice')?.height ?? 0 : 0,
       prefixHeight: page => prefix.get(page.index) ?? 0,
     }
     flow.beginAuxiliarySegment(segment)
@@ -58,6 +62,18 @@ export class DocumentEndnoteLayout {
     firstPage = flow.page.index
     const appendSeparator = (target: DocumentSectionFlow) => {
       if (separatorPages.has(target.page.index)) return
+      if (requiresStory(target.page)) {
+        storyStartPage = target.page.index
+        // Switch before publishing this page's separator. Existing note rows
+        // remain committed; the active append loop retains its source cursor.
+        segment.beforePageOverflow = next => pagination.beforePageOverflow(next)
+        segment.onPageStart = next => pagination.onPageStart(next)
+        segment.previewPrefixHeight = undefined
+        target.beginAuxiliarySegment(segment)
+        if (target.page.index === firstPage) pagination.appendInitialSeparator(target)
+        else pagination.appendContinuationSeparator(target)
+        return
+      }
       const key = target.page.index === firstPage ? 'separator' : 'continuationSeparator', decoration = measure(target.page, key)
       separatorPages.add(target.page.index)
       prefix.set(target.page.index, decoration?.height ?? 0)
@@ -66,11 +82,15 @@ export class DocumentEndnoteLayout {
         target.consume(decoration.height)
       }
     }
-    appendSeparator(flow)
+    segment.previewPrefixHeight = page => requiresStory(page) ? undefined
+      : measure(page, page.index === firstPage ? 'separator' : 'continuationSeparator')?.height ?? 0
     segment.onPageStart = appendSeparator
+    appendSeparator(flow)
     for (const label of references) {
+      sourceNoteId = label.reference.note.id
       const scoped = documentModelForBlockHost(this.model, { kind: 'note', noteKind: 'endnote', noteId: label.reference.note.id })
       const body = createDocumentFlowResult(flow)
+      rawNotes.push(body)
       appendDocumentBlocks(scoped.blocks, flow, body, this.measurer, { textDisplay: documentNoteBodyDisplay(this.model, label, this.display) })
       const fragments = documentNoteContentFragments(body, flow, label, sectionId)
       result.auxiliaryContent!.push(...fragments)
@@ -79,7 +99,7 @@ export class DocumentEndnoteLayout {
     }
     const last = Math.max(...groupPages)
     for (const pageIndex of groupPages) {
-      if (pageIndex >= last) continue
+      if (pageIndex >= last || storyStartPage !== undefined && pageIndex >= storyStartPage) continue
       this.noticePages.add(pageIndex)
       const page = flow.pages[pageIndex]!, notice = measure(page, 'continuationNotice')
       if (!notice) continue
@@ -87,7 +107,13 @@ export class DocumentEndnoteLayout {
       const bottom = Math.max(page.content.y, ...contents.map(content => content.y + content.height))
       result.noteDecorations!.push(positionDocumentNoteDecoration(notice, page, page.content.x, bottom))
     }
+    for (const page of pagination.noticePages) this.noticePages.add(page)
     flow.endAuxiliarySegment()
+    if (storyStartPage !== undefined) {
+      result.diagnostics ??= []
+      result.diagnostics.push({ code: 'DOCUMENT_NOTE_DECORATION_PAGINATED', noteKind: 'endnote',
+        message: '尾注目的页的装饰已超出有界高度，按实际故事流继续分页；最终 Office 位置尚待文件样本验收。' })
+    }
   }
 
   private finishPaginatedSection(flow: DocumentSectionFlow, result: DocumentLayout, sectionId: string, references: readonly DocumentNoteLabel[]): void {

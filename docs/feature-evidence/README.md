@@ -31,6 +31,7 @@
 | 专题 | 记录 |
 | --- | --- |
 | [Sheets 工作表生命周期与复制](SHEET-01-worksheets.md) | 2 份记录合并 |
+| [ONLYOFFICE 单变量求解](SHEET-goal-seek-2026-12-04.md) | 生产链路及待验收证据 |
 | [Sheets 输入、剪贴板、公式与时间线统一验证](SHEET-02-04-08-09-10-25-unified-validation-2026-12-01.md) | 专项记录 |
 | [Sheets 选区、编辑、填充与单元格移位](SHEET-02-selection-editing.md) | 4 份记录合并 |
 | [Sheets 行列结构、公开尺寸与表格公式变换](SHEET-03-axis-structure.md) | 2 份记录合并 |
