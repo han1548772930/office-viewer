@@ -1,0 +1,84 @@
+<script setup lang="ts">
+import { Alert, Button, Drawer, Form, FormItem, Input, Select, Space, Spin, Switch, Tag, theme } from 'antdv-next'
+import { computed, ref, watch } from 'vue'
+import { BUNDLED_DOCUMENT_SPELLING_LANGUAGES } from '../../features/document/spelling/document-spelling-dictionaries'
+import { validDocumentSpellingReplacement, type DocumentSpellingIssue, type DocumentSpellingOptions } from '../../features/document/spelling/document-spelling-model'
+import type { DocumentSpellingState } from '../../features/document/spelling/document-spelling-session'
+
+const props = defineProps<{ open: boolean; state: DocumentSpellingState; issue?: DocumentSpellingIssue; suggestions: readonly string[]; suggestionsLoading: boolean; canReplace: boolean; error?: string }>()
+const emit = defineEmits<{ 'update:open': [value: boolean]; select: [id: string]; ignore: [id: string, all: boolean];
+  replace: [id: string, value: string]; configure: [options: Partial<DocumentSpellingOptions>]; refresh: [] }>()
+const { token } = theme.useToken()
+const replacement = ref('')
+const current = computed(() => props.state.issues.findIndex(item => item.id === props.issue?.id))
+const languages = computed(() => Array.from(new Set([...BUNDLED_DOCUMENT_SPELLING_LANGUAGES, props.state.options.defaultLanguage, ...props.state.missingLanguages]))
+  .filter(language => language !== 'und').map(value => ({ value, label: languageName(value) })))
+function languageName(value: string): string {
+  if (value === 'und') return '未指定语言'
+  try { return new Intl.DisplayNames(['zh-CN'], { type: 'language' }).of(value) ?? value } catch { return value }
+}
+function selectLanguage(value: unknown): void { if (typeof value === 'string') emit('configure', { defaultLanguage: value }) }
+function navigate(direction: -1 | 1): void {
+  const list = props.state.issues
+  if (!list.length) return
+  const index = current.value < 0 ? (direction === 1 ? 0 : list.length - 1) : (current.value + direction + list.length) % list.length
+  emit('select', list[index]!.id)
+}
+watch(() => props.issue?.id, () => { replacement.value = props.issue?.word ?? '' }, { immediate: true })
+watch(() => props.suggestions, values => { if (values[0] && replacement.value === props.issue?.word) replacement.value = values[0] })
+function apply(): void { if (props.issue && props.canReplace && validDocumentSpellingReplacement(replacement.value)) emit('replace', props.issue.id, replacement.value) }
+</script>
+
+<template>
+  <Drawer :open="open" title="拼写检查" :size="390" :mask="false" destroy-on-hidden @close="emit('update:open', false)">
+    <Form layout="vertical" :model="state.options" class="document-spelling-settings">
+      <FormItem label="键入时检查拼写"><Switch :checked="state.options.enabled" @update:checked="value => emit('configure', { enabled: value === true })" /></FormItem>
+      <FormItem label="默认校对语言" extra="用于没有指定校对语言的文本。">
+        <Select :value="state.options.defaultLanguage" :options="languages" show-search option-filter-prop="label" @update:value="selectLanguage" />
+      </FormItem>
+      <FormItem label="忽略全大写词"><Switch :checked="state.options.ignoreUppercase" @update:checked="value => emit('configure', { ignoreUppercase: value === true })" /></FormItem>
+      <FormItem label="忽略含数字的词"><Switch :checked="state.options.ignoreDigits" @update:checked="value => emit('configure', { ignoreDigits: value === true })" /></FormItem>
+    </Form>
+    <Space direction="vertical" :size="12" class="document-spelling-content" aria-live="polite">
+      <Alert v-if="error || state.error" type="error" :message="error || state.error" show-icon />
+      <Alert v-if="state.missingLanguages.length" type="warning" :message="'未安装词典：' + state.missingLanguages.map(languageName).join('、')" show-icon />
+      <Alert v-for="entry in state.failedLanguages" :key="entry.language" type="error" :message="languageName(entry.language) + '：' + entry.message" show-icon />
+      <Space wrap>
+        <Button :disabled="!state.options.enabled || state.status === 'checking'" @click="emit('refresh')">重新检查</Button>
+        <Button :disabled="!state.issues.length" @click="navigate(-1)">上一处</Button>
+        <Button :disabled="!state.issues.length" @click="navigate(1)">下一处</Button>
+      </Space>
+      <Space v-if="state.status === 'checking'"><Spin size="small" /> 正在检查拼写</Space>
+      <div v-else-if="state.status === 'disabled'">拼写检查已关闭。</div>
+      <div v-else-if="state.status === 'ready' && !state.issues.length && !state.missingLanguages.length && !state.failedLanguages.length">未发现拼写问题。</div>
+      <Alert v-if="state.truncated" type="info" message="只显示最先找到的 2,000 处。处理这些标记后将继续检查。" />
+      <template v-if="issue">
+        <div class="document-spelling-current" :style="{ color: token.colorText }">
+          <strong>{{ issue.word }}</strong><Tag>{{ languageName(issue.language) }}</Tag><span>{{ current + 1 }} / {{ state.issues.length }}</span>
+        </div>
+        <Space v-if="suggestionsLoading"><Spin size="small" /> 正在查找建议</Space>
+        <Space v-else-if="suggestions.length" wrap>
+          <Button v-for="sample in suggestions" :key="sample" size="small" :type="replacement === sample ? 'primary' : 'default'" :disabled="!canReplace" @click="replacement = sample">{{ sample }}</Button>
+        </Space>
+        <div v-else>词典没有提供候选。</div>
+        <Form :model="{ replacement }" layout="vertical" @finish="apply">
+          <FormItem label="替换为" name="replacement">
+            <Input v-model:value="replacement" :disabled="!canReplace" :maxlength="160" spellcheck="false" />
+          </FormItem>
+          <Space wrap>
+            <Button type="primary" html-type="submit" :disabled="!canReplace || replacement === issue.word || !validDocumentSpellingReplacement(replacement)">替换</Button>
+            <Button @click="emit('ignore', issue.id, false)">忽略</Button>
+            <Button @click="emit('ignore', issue.id, true)">全部忽略</Button>
+          </Space>
+        </Form>
+      </template>
+    </Space>
+  </Drawer>
+</template>
+
+<style scoped>
+.document-spelling-settings { display: grid; grid-template-columns: 1fr 1fr; column-gap: 12px; }
+.document-spelling-settings > :nth-child(2) { grid-row: 2; grid-column: 1 / -1; }
+.document-spelling-content { width: 100%; }
+.document-spelling-current { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+</style>

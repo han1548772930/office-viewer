@@ -468,3 +468,116 @@ test('explicit text-control input does not consume a quick-format prefix that cr
   document.undo()
   assert.equal(documentModel.runText(document.getModel().blocks[0].runs), '##X')
 })
+
+// Deferred AutoCorrect acceptance: registered settings and the same text command as keyboard input.
+test('typed substitutions form one undo step and settings survive a document snapshot reopen', () => {
+  const { studio, document } = openDocument([paragraph('p', 'teh')])
+  const initial = document.getAutoCorrectSettings()
+  document.setAutoCorrectSettings({ ...initial, replacements: [{ from: 'teh', to: 'the' }] })
+  const prior = history(studio, document.id).undo
+  const range = selection(point('p', 3))
+  const result = document.executeCommand({ id: 'doc.command.insert-text', text: ' ', autoFormat: 'space' }, range)
+  assert.deepEqual(result.selection, selection(point('p', 4)))
+  assert.equal(history(studio, document.id).undo, prior + 1)
+  assert.equal(documentModel.runText(document.getModel().blocks[0].runs), 'the ')
+  document.undo()
+  assert.equal(documentModel.runText(document.getModel().blocks[0].runs), 'teh')
+  document.redo()
+  const snapshot = copy(document.save())
+  const reopened = openDocument([], { ...snapshot, id: 'reopened-auto-correct' }).document
+  assert.deepEqual(reopened.getAutoCorrectSettings().replacements, [{ from: 'teh', to: 'the' }])
+  assert.equal(documentModel.runText(reopened.getModel().blocks[0].runs), 'the ')
+})
+
+test.each([
+  ['Quote', '"', 'typing', 'Quote”'], ['word -', '-', 'typing', 'word —'], ['word -', ' ', 'space', 'word – '],
+  ['Hello ', ' ', 'space', 'Hello. '], ['Done. ', 'h', 'typing', 'Done. h'],
+  ['Done. hello', ' ', 'space', 'Done. Hello '], ['Dr. maria', ' ', 'space', 'Dr. maria '],
+  ['Done. hello', ' ', undefined, 'Done. hello '],
+])('AutoCorrect treats %s and %s as live input only when a trigger is present', (before, text, autoFormat, expected) => {
+  const { document } = openDocument([paragraph('p', before)])
+  document.setAutoCorrectSettings({ ...document.getAutoCorrectSettings(), smartQuotes: true,
+    hyphens: true, doubleSpacePeriod: true, capitalizeSentences: true })
+  document.executeCommand({ id: 'doc.command.insert-text', text, autoFormat }, selection(point('p', before.length)))
+  assert.equal(documentModel.runText(document.getModel().blocks[0].runs), expected)
+})
+
+test.each([
+  ['Read (https://example.com/a(b)).', ' ', 'space', 'https://example.com/a(b)', 'https://example.com/a(b)'],
+  ['Contact desk@example.com', '\n', 'enter', 'desk@example.com', 'mailto:desk@example.com'],
+  ['www.example.com', ' ', 'space', 'www.example.com', 'https://www.example.com'],
+])('finishing %s with %j creates a native range link in the same edit', (before, text, autoFormat, label, href) => {
+  const { studio, document } = openDocument([paragraph('p', before)])
+  const initial = history(studio, document.id).undo
+  const linked = (doc = document) => doc.getModel().blocks.flatMap(block => block.runs.filter(run => !!run.href))
+  document.executeCommand({ id: 'doc.command.insert-text', text, autoFormat }, selection(point('p', before.length)))
+  assert.equal(linked().map(run => run.text).join(''), label)
+  assert.ok(linked().every(run => run.href === href))
+  assert.equal(history(studio, document.id).undo, initial + 1)
+  assert.equal(document.undo(), true)
+  assert.deepEqual(linked(), [])
+  assert.equal(document.redo(), true)
+  const reopened = openDocument([], { ...copy(document.save()), id: 'reopened-auto-link' }).document
+  assert.equal(linked(reopened).map(run => run.text).join(''), label)
+  assert.ok(linked(reopened).every(run => run.href === href))
+})
+
+test('French smart quotes insert the nonbreaking space inside the marked span', () => {
+  const { document } = openDocument([paragraph('p', '')])
+  document.setAutoCorrectSettings({ ...document.getAutoCorrectSettings(), locale: 'fr-FR' })
+  const start = document.executeCommand({ id: 'doc.command.insert-text', text: '"', autoFormat: 'typing' }, selection(point('p', 0)))
+  const middle = document.executeCommand({ id: 'doc.command.insert-text', text: 'Bonjour' }, start.selection)
+  const end = document.executeCommand({ id: 'doc.command.insert-text', text: '"', autoFormat: 'typing' }, middle.selection)
+  assert.equal(documentModel.runText(document.getModel().blocks[0].runs), '«\u00a0Bonjour\u00a0»')
+  assert.equal(end.selection.focus.offset, 11)
+})
+
+test('automatic hyperlinks are opt-out and only convert eligible typed addresses', () => {
+  for (const [address, trigger, disabled] of [
+    ['https://example.com', undefined, false], ['https://example.com', 'space', true],
+    ['javascript:alert(1)', 'space', false], ['https://user:secret@example.com', 'space', false],
+  ]) {
+    const { document } = openDocument([paragraph('p', address)])
+    if (disabled) document.setAutoCorrectSettings({ ...document.getAutoCorrectSettings(), autoHyperlinks: false })
+    document.executeCommand({ id: 'doc.command.insert-text', text: ' ', autoFormat: trigger }, selection(point('p', address.length)))
+    assert.equal(documentModel.runText(document.getModel().blocks[0].runs), `${address} `)
+    assert.ok(document.getModel().blocks[0].runs.every(run => !run.href))
+  }
+})
+
+test('local tracking stays with the open editor while its revisions survive save and reopen', () => {
+  const { studio, document } = openDocument([paragraph('p', 'A')])
+  const initial = history(studio, document.id)
+  assert.equal(document.setLocalRevisionTracking(true), true)
+  assert.deepEqual(history(studio, document.id), initial)
+  assert.equal(document.getReviewState().tracking, true)
+  assert.equal(document.getReviewState().globalTracking, false)
+  document.executeCommand({ id: 'doc.command.insert-text', text: '!' }, selection(point('p', 1)))
+  const [tracked] = document.getReviewState().items
+  assert.equal(tracked.text, '!')
+  const reopened = openDocument([], copy(document.save())).document
+  assert.equal(reopened.getReviewState().localTracking, null)
+  assert.equal(reopened.getReviewState().tracking, false)
+  assert.equal(reopened.getReviewState().items[0].id, tracked.id)
+  assert.equal(document.undo(), true)
+  assert.equal(document.getReviewState().localTracking, true)
+  assert.deepEqual(document.getReviewState().items, [])
+})
+
+test('an explicitly local off overrides global tracking until following the document again', () => {
+  const { document } = openDocument([paragraph('p', 'A')])
+  assert.equal(document.setRevisionTracking(true), true)
+  assert.equal(document.setLocalRevisionTracking(false), true)
+  document.executeCommand({ id: 'doc.command.insert-text', text: 'B' }, selection(point('p', 1)))
+  assert.deepEqual(document.getReviewState().items, [])
+  const peer = openDocument([], copy(document.save())).document
+  assert.equal(peer.getReviewState().globalTracking, true)
+  assert.equal(peer.getReviewState().tracking, true)
+  assert.equal(document.setLocalRevisionTracking(null), true)
+  document.executeCommand({ id: 'doc.command.insert-text', text: 'C' }, selection(point('p', 2)))
+  assert.deepEqual(document.getReviewState().items.map(item => item.text), ['C'])
+  assert.equal(document.setLocalRevisionTracking(false), true)
+  assert.equal(document.setRevisionTracking(true), true)
+  assert.equal(document.getReviewState().localTracking, null)
+  assert.equal(document.getReviewState().tracking, true)
+})

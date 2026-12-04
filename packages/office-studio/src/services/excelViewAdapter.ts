@@ -4,6 +4,7 @@ import { normalizeNativeWorkbookProtection, type NativeWorkbookProtection } from
 import { readSheetFreeze, type SheetFreezeView } from '../domain/sheet-freeze.ts'
 import type { CellScalar, CellStyle, SpreadsheetSheet, ChartModel, PivotCacheModel, PivotTableModel, SheetTableModel, WorkbookModel, SpreadsheetCell, SheetDataValidationRule, SheetRangeProtectionRule, SheetWorksheetProtectionRule, SheetOutlineState, SheetAutoFilter, SparklineSpec, SheetConditionalFormatRule, SlicerCacheModel, SlicerModel } from '../domain/model.ts'
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model.ts'
+import { normalizeWorkbookExternalLinks, type WorkbookExternalLinks } from '../domain/sheet-external-links.ts'
 import { normalizeWorkbookCalculationSettings, type IWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { classifySheetNumberFormat, formatSheetValue, isSheetTextNumberFormat, SHEET_NUMBER_FORMATS, type SheetNumberFormat } from '../features/sheet-workbench/sheet-number-format.ts'
 import { refreshAutoFilter } from '../features/sheet-sort-filter/sort-filter-engine.ts'
@@ -149,7 +150,7 @@ export interface ExcelSheetView {
   worksheetProtection?: SheetWorksheetProtectionRule | null
   conditionalFormats?: SheetConditionalFormatRule[]
 }
-export interface ExcelWorkbookView { nativeProtection?: NativeWorkbookProtection | null; id?: string; name: string; sheets: ExcelSheetView[]; activeSheetId?: string; watermark?: SheetWatermarkModel | null; printSettings?: SheetPrintSettings | null; charts?: ChartModel[]; pivotTables?: PivotTableModel[]; pivotCaches?: PivotCacheModel[]; slicers?: SlicerModel[]; slicerCaches?: SlicerCacheModel[]; slicerStyles?: ISlicerStylesDefinition; timelineStyles?: ITimelineStylesDefinition; tables?: SheetTableModel[]; date1904?: boolean; calculationMode?: 'automatic' | 'manual'; calculationSettings?: IWorkbookCalculationSettings; metadata?: Record<string, unknown>; defaultStyle?: SheetStyleSource; styles?: Record<string, SheetCellStylePatch>; rangeThemes?: Record<string, SheetRangeThemeStyle> }
+export interface ExcelWorkbookView { externalLinks?: WorkbookExternalLinks | null; nativeProtection?: NativeWorkbookProtection | null; id?: string; name: string; sheets: ExcelSheetView[]; activeSheetId?: string; watermark?: SheetWatermarkModel | null; printSettings?: SheetPrintSettings | null; charts?: ChartModel[]; pivotTables?: PivotTableModel[]; pivotCaches?: PivotCacheModel[]; slicers?: SlicerModel[]; slicerCaches?: SlicerCacheModel[]; slicerStyles?: ISlicerStylesDefinition; timelineStyles?: ITimelineStylesDefinition; tables?: SheetTableModel[]; date1904?: boolean; calculationMode?: 'automatic' | 'manual'; calculationSettings?: IWorkbookCalculationSettings; metadata?: Record<string, unknown>; defaultStyle?: SheetStyleSource; styles?: Record<string, SheetCellStylePatch>; rangeThemes?: Record<string, SheetRangeThemeStyle> }
 export const cellKey = (row: number, col: number): string => {
   let result = ''
   for (let index = col; index >= 0; index = Math.floor(index/26)-1) result = String.fromCharCode(index%26+65)+result
@@ -192,6 +193,7 @@ function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
   const shapes = workbookShapesFromInput(workbook.sheets)
   return {
     nativeProtection: workbook.nativeProtection ? normalizeNativeWorkbookProtection(workbook.nativeProtection) : null,
+    ...(workbook.externalLinks === undefined ? {} : { externalLinks: cloneModel(workbook.externalLinks) }),
     id: workbook.id, name: workbook.name, activeSheetId: workbook.activeSheetId, date1904: workbook.date1904, calculationMode: workbook.calculationMode ?? 'automatic',
     ...(workbook.calculationSettings === undefined ? {} : { calculationSettings: normalizeWorkbookCalculationSettings(workbook.calculationSettings) }),
     watermark: workbook.watermark ? cloneModel(workbook.watermark) : null,
@@ -412,6 +414,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
   const date1904 = view.date1904 ?? workbook.date1904
   const result: WorkbookModel = {
     ...workbook,
+    externalLinks: view.externalLinks === null ? undefined : view.externalLinks === undefined ? workbook.externalLinks : normalizeWorkbookExternalLinks(view.externalLinks),
     nativeProtection: view.nativeProtection === null ? undefined : view.nativeProtection === undefined ? workbook.nativeProtection : normalizeNativeWorkbookProtection(view.nativeProtection), id: view.id ?? workbook.id, name: view.name, activeSheetId: view.activeSheetId ?? workbook.activeSheetId, date1904,
     watermark: view.watermark === null ? undefined : view.watermark === undefined ? workbook.watermark : normalizeSheetWatermark(view.watermark),
     printSettings: view.printSettings === null ? undefined : view.printSettings === undefined ? workbook.printSettings : normalizeSheetPrintSettings(view.printSettings),

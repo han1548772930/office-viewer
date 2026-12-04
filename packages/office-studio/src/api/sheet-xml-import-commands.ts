@@ -78,7 +78,7 @@ export function registerSheetXmlImportCommands(api: OfficeStudio, parserFactory:
       const imported = await parser.parse(file, { signal: controller.signal, timeoutMs: deadline.remainingMs(), unitId: input.unitId, baseRevision: revision,
         onProgress: runtime?.onProgress, isCurrent: () => { check(); return true } })
       check()
-      if (imported.kind !== 'workbook' || imported.format !== 'xml' || !imported.capabilities.includes('xmlData') || imported.model.sheets.length !== 1) throw new Error('XML 解析器没有返回有效的数据工作表。')
+      if (imported.kind === 'workbook' && imported.capabilities.includes('spreadsheetMl2003')) throw new Error('该文件是 Excel 2003 XML 工作簿，请使用 || !imported.capabilities.includes('xmlData') || imported.model.sheets.length !== 1) throw new Error('XML 解析器没有返回有效的数据工作表。')
       const source = imported.model.sheets[0]!, blank = input.newWorksheet ? createBlankSheet(input.name ?? '工作表') : undefined
       const plan = await planSheetXmlImport(blank ?? query.sheet, source, input.newWorksheet ? { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } : input.range, check)
       current(plan.affected)

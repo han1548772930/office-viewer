@@ -1,4 +1,7 @@
 import type { CellRange, SpreadsheetSheet, WorkbookModel } from '../../domain/model'
+import { workbookLinkQualifier } from '../../domain/sheet-external-links.ts'
+import { resolveFormulaExternalName } from './formula-external-sources.ts'
+import { mapExternalFormulaSlots } from './formula-external-slots.ts'
 import { parseFormula } from './formula-parser'
 import { resolveFormulaDefinedName, type FormulaDefinedName } from './formula-defined-names'
 import { findFormulaStructuredTable, resolveFormulaStructuredRange } from './formula-structured-references'
@@ -27,7 +30,8 @@ interface BindingTask {
  * never evaluates values and never maintains another calculation engine.
  * An explicit work stack handles long name chains and reports name cycles. */
 export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel, currentSheet: SpreadsheetSheet,
-  names: ReadonlyMap<string, FormulaDefinedName>, cell?: Pick<FormulaCellAddress, 'row' | 'column'>): FormulaNode {
+  names: ReadonlyMap<string, FormulaDefinedName>, cell?: Pick<FormulaCellAddress, 'row' | 'column'>,
+  externalSlot?: (slot: number) => void): FormulaNode {
   let result: FormulaNode = node, work = 0
   const active = new Set<string>(), bound = new Map<string, FormulaNode>()
   const sheets = new Map(workbook.sheets.map(sheet => [sheet.name.toLowerCase(), sheet]))
@@ -38,6 +42,8 @@ export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel
     if (++work > 65_536) throw new RangeError('公式名称与结构化引用展开超出计算预算。')
     const node = task.node
     if (node.kind === 'name') {
+      const external = node.sheetName && workbookLinkQualifier(node.sheetName)
+      if (external) { externalSlot?.(external.slot); task.assign(resolveFormulaExternalName(workbook, node.sheetName!, node.name)); continue }
       if (!node.sheetName && task.functionValue && ['SUM', 'COUNT', 'COUNTA', 'PERCENTOF', 'MIN', 'MAX', 'ARRAYTOTEXT'].includes(node.name.toUpperCase())) { task.assign(node); continue }
       if (!node.sheetName && task.lexical?.has(node.name.toUpperCase())) { task.assign(node); continue }
       const scope = node.sheetName ? sheets.get(node.sheetName.toLowerCase()) : task.sheet
@@ -71,6 +77,10 @@ export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel
       continue
     }
     if (node.kind === 'reference' || node.kind === 'range') {
+      if (externalSlot) {
+        const names = node.kind === 'range' ? [node.reference.sheetName, node.reference.start.sheetName, node.reference.end.sheetName] : [node.reference.sheetName]
+        for (const name of names) { const reference = workbookLinkQualifier(name); if (reference) externalSlot(reference.slot) }
+      }
       if (!task.qualify || node.reference.sheetName) { task.assign(node); continue }
       task.assign(node.kind === 'reference' ? { ...node, reference: { ...node.reference, sheetName: task.sheet.name } }
         : { ...node, reference: { ...node.reference, sheetName: task.sheet.name,
@@ -106,6 +116,10 @@ export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel
       tasks.push({ ...task, node: node.left, assign(value) { next.left = value } }); continue
     }
     if (node.kind === 'function') {
+      const first = node.arguments[0]
+      if (externalSlot && node.name === 'INDIRECT' && first?.kind === 'literal' && typeof first.value === 'string') {
+        mapExternalFormulaSlots(first.value, slot => { externalSlot(slot); return undefined })
+      }
       const next = { ...node, arguments: [...node.arguments] }; task.assign(next)
       const lexical = new Set(task.lexical), argumentScopes: Array<ReadonlySet<string> | undefined> = []
       const declarations = new Set<number>()

@@ -1,3 +1,4 @@
+import { WORKBOOK_EXTERNAL_LINK_COMMANDS } from '../../api/sheet-external-link-commands.ts'
 import { SHEET_ZOOM_COMMANDS } from '../../domain/sheet-zoom.ts'
 import { chartTypeSelectOptions, resolveChartType } from '../../features/charts/chart-catalog.ts'
 import type { ChartType } from '../../domain/model.ts'
@@ -108,6 +109,7 @@ export interface SheetRibbonState {
   hyperlinkAvailable?: boolean
   canSort: boolean
   textImportCanOpen?: boolean
+  externalLinksCanOpen?: boolean
   xmlImportCanOpen?: boolean
   textToColumnsCanOpen?: boolean
   removeDuplicatesCanOpen?: boolean
@@ -504,6 +506,9 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           button('sheet.operation.open-xml-import', '从 XML 导入', { icon: TableCellsSplit, showLabel: true, order: 8,
             disabled: !state.hasSheet || state.xmlImportCanOpen !== true, disabledReason: '请选择可读工作表，并结束编辑',
             gridLayout: { row: 1, column: 5, showLabel: true } }),
+          button(WORKBOOK_EXTERNAL_LINK_COMMANDS.open, '工作簿链接', { icon: Link, showLabel: true, order: 9,
+            disabled: !state.hasSheet || state.externalLinksCanOpen !== true, disabledReason: '当前权限、输入状态或打开的弹窗不允许管理链接。',
+            gridLayout: { row: 2, column: 5, showLabel: true } }),
           ...outlineItems,
         ] },
         { id: 'rules', title: '规则', order: 20, items: [

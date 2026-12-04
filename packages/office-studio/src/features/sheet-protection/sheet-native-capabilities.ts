@@ -114,6 +114,20 @@ export function nativeCellLocked(workbook: WorkbookModel, sheet: SpreadsheetShee
 export function nativeFormulaHidden(workbook: WorkbookModel, sheet: SpreadsheetSheet, row: number, col: number): boolean {
   return sheet.nativeProtection?.flags.sheet === true && resolveSheetCellStyle(sheet, row, col, sheet.cells[`${row}:${col}`], workbook).protection?.hidden === true
 }
+/** A cell interaction may disclose the evaluated value, not a hidden formula or its edit metadata. */
+export function nativeFormulaValueOnly(cell: SpreadsheetCell): SpreadsheetCell {
+  const metadata = cell.metadata && { ...cell.metadata }
+  // The importer retains a complete raw cell in `source`, including the authored
+  // formula. Drop it only from this interaction copy, not from save snapshots.
+  if (metadata) for (const key of ['source', 'nativeFormula', 'unresolvedNativeFormula', 'tableCalculatedColumn',
+    'formulaSpill', 'formulaSpillOwner', 'formulaHyperlink', 'formulaImage', 'formulaPresentation',
+    'chartDependencyDateSource', 'chartDependencyFormulaSource']) delete metadata[key]
+  const dataType = cell.cachedDataType ?? (cell.dataType !== 'formula' ? cell.dataType
+    : cell.value === null ? 'empty' : typeof cell.value === 'string' ? 'text' : typeof cell.value)
+  return { ...cell, formula: null, dataType, cachedDataType: undefined,
+    metadata: metadata && Object.keys(metadata).length ? metadata : undefined }
+}
+
 export function canNativeCellEdit(workbook: WorkbookModel, sheet: SpreadsheetSheet, row: number, col: number, access?: NativeEditableRangeAccess): boolean {
   return sheet.nativeProtection?.flags.sheet !== true || !nativeCellLocked(workbook, sheet, row, col)
     || nativeEditableRangeCandidates(sheet, row, col).some(rule => nativeEditableRangePermits(rule) || access?.(sheet, rule) === true)

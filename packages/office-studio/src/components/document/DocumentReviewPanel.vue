@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Alert, Button, Drawer, Empty, Form, FormItem, Modal, Pagination, Space, Switch, Tag, theme } from 'antdv-next'
+import { Alert, Button, Drawer, Empty, Form, FormItem, Modal, Pagination, Select, Space, Tag, theme } from 'antdv-next'
 import { computed, ref, shallowRef, watch } from 'vue'
 import type { DocumentReviewPanelAction } from '../../api/document-revision-commands'
 import type { FDocument } from '../../api/facade'
@@ -7,6 +7,7 @@ import type { DocumentModel } from '../../domain/model'
 import { sameTarget, textTargets, type DocumentSelection } from '../../features/document/model/document-model'
 import type { DocumentReviewState, DocumentRevisionDecision, DocumentRevisionInfo, DocumentRevisionPreviewMode, DocumentRevisionScope } from '../../features/document/services/document-review'
 import DocumentCanvasViewport from './DocumentCanvasViewport.vue'
+import DocumentAutoCorrectDialog from './DocumentAutoCorrectDialog.vue'
 
 const props = defineProps<{ open: boolean; documentApi?: FDocument; modelRevision?: number; userId: string;
   readOnly?: boolean; navigationDisabled?: boolean; selection?: DocumentSelection }>()
@@ -14,11 +15,19 @@ const emit = defineEmits<{ 'update:open': [open: boolean]; navigate: [selection:
 const { token } = theme.useToken()
 const state = shallowRef<DocumentReviewState>(), selectedId = ref<string>(), error = ref(''), page = ref(1)
 const pageSize = 32
+const trackingModes = [
+  { value: 'local-on', label: '仅为我开启' }, { value: 'local-off', label: '仅为我关闭' },
+  { value: 'global-on', label: '为所有人开启' }, { value: 'global-off', label: '为所有人关闭' },
+] as const
+const trackingMode = computed(() => state.value?.localTracking == null
+  ? (state.value?.globalTracking ? 'global-on' : 'global-off') : (state.value.localTracking ? 'local-on' : 'local-off'))
+const autoCorrectOpen = ref(false)
 const preview = shallowRef<{ model: DocumentModel; selection: DocumentSelection; mode: DocumentRevisionPreviewMode }>()
 const current = computed(() => state.value?.items.find(item => item.id === selectedId.value))
+const mutationsDisabled = computed(() => props.readOnly || props.navigationDisabled)
 const allEditable = computed(() => {
   const summary = state.value
-  return !!summary && !props.readOnly && summary.unresolved === 0 && !!summary.items.length && summary.items.every(item => item.editable)
+  return !!summary && !mutationsDisabled.value && summary.unresolved === 0 && !!summary.items.length && summary.items.every(item => item.editable)
 })
 const visibleItems = computed(() => state.value?.items.slice((page.value - 1) * pageSize, page.value * pageSize) ?? [])
 let loadedRevision: number | undefined
@@ -39,6 +48,7 @@ function refresh(): void {
 watch(() => [props.open, props.documentApi, props.modelRevision, props.userId], () => {
   preview.value = undefined
   if (props.open) guarded(refresh)
+  else autoCorrectOpen.value = false
 }, { immediate: true })
 watch(() => [props.documentApi, props.userId], () => { selectedId.value = undefined; state.value = undefined; page.value = 1; if (props.open) guarded(refresh) })
 
@@ -54,16 +64,20 @@ function navigate(direction: -1 | 1): void {
   const index = items.findIndex(item => item.id === selectedId.value)
   select(items[index < 0 ? (direction > 0 ? 0 : items.length - 1) : (index + direction + items.length) % items.length])
 }
-function toggle(enabled: boolean): void {
+function setTrackingMode(mode: unknown): void {
+  const option = trackingModes.find(entry => entry.value === mode)
+  if (!option) return
   guarded(() => {
-    if (props.readOnly || !props.documentApi || loadedRevision === undefined) return
-    props.documentApi.setRevisionTracking(enabled, loadedRevision)
+    if (mutationsDisabled.value || !props.documentApi || loadedRevision === undefined) return
+    const enabled = option.value.endsWith('-on')
+    if (option.value.startsWith('local-')) props.documentApi.setLocalRevisionTracking(enabled, loadedRevision)
+    else props.documentApi.setRevisionTracking(enabled, loadedRevision)
     refresh()
   })
 }
 function decide(decision: DocumentRevisionDecision, scope: DocumentRevisionScope, move = false): void {
   guarded(() => {
-    if (props.readOnly || !props.documentApi || loadedRevision === undefined || 'all' in scope && !allEditable.value) return
+    if (mutationsDisabled.value || !props.documentApi || loadedRevision === undefined || 'all' in scope && !allEditable.value) return
     const index = state.value?.items.findIndex(item => item.id === selectedId.value) ?? -1
     const result = props.documentApi.resolveRevisions(decision, scope, loadedRevision)
     refresh()
@@ -87,11 +101,13 @@ function openPreview(mode: DocumentRevisionPreviewMode): void {
   })
 }
 function invoke(action: DocumentReviewPanelAction): void {
+  if (action === 'autocorrect') { autoCorrectOpen.value = true; return }
   guarded(refresh)
   if (action === 'open') return
-  if (action === 'toggle') { if (state.value) toggle(!state.value.tracking); return }
+  if (action === 'toggle') { if (state.value) setTrackingMode(state.value.tracking ? 'local-off' : 'local-on'); return }
+  if (trackingModes.some(mode => mode.value === action)) { setTrackingMode(action); return }
   if (action === 'previous' || action === 'next') { navigate(action === 'next' ? 1 : -1); return }
-  if (action === 'original' || action === 'final') { openPreview(action); return }
+  if (action === 'original' || action === 'final' || action === 'markup') { openPreview(action); return }
   const decision = action.startsWith('accept') ? 'accept' : 'reject'
   if (action.endsWith('-all')) decide(decision, { all: true })
   else if (action.endsWith('-selection')) { if (props.selection) decide(decision, { selection: props.selection }) }
@@ -107,7 +123,7 @@ defineExpose({ invoke })
     <Alert v-if="error" type="error" :message="error" show-icon />
     <Form v-if="state" layout="vertical">
       <FormItem label="跟踪更改">
-        <Switch :checked="state.tracking" :disabled="readOnly" aria-label="跟踪更改" @update:checked="toggle" />
+        <Select :value="trackingMode" :options="[...trackingModes]" :disabled="mutationsDisabled" aria-label="跟踪更改" @change="setTrackingMode" />
       </FormItem>
     </Form>
     <Space wrap>
@@ -115,6 +131,7 @@ defineExpose({ invoke })
       <Button :disabled="navigationDisabled || !state?.items.length" @click="navigate(1)">下一处</Button>
       <Button :disabled="!state || !!state.unresolved" @click="openPreview('original')">原始版</Button>
       <Button :disabled="!state || !!state.unresolved" @click="openPreview('final')">最终版</Button>
+      <Button :disabled="!state || !!state.unresolved" @click="openPreview('markup')">完整标记</Button>
     </Space>
     <Alert v-if="state?.unresolved" class="review-section" type="warning" show-icon
       :message="`此文档还有 ${state.unresolved} 处未支持的原生修订，当前可逐项处理下方列出的正文修订。`" />
@@ -130,29 +147,30 @@ defineExpose({ invoke })
         <p class="revision-text" :aria-label="item.kind === 'insertion' ? '插入内容' : '删除内容'">{{ item.text }}</p>
         <Space wrap>
           <Button size="small" :type="selectedId === item.id ? 'primary' : 'default'" :disabled="navigationDisabled" @click="select(item)">定位</Button>
-          <Button size="small" :disabled="readOnly || !item.editable" @click="decide('accept', { id: item.id })">接受</Button>
-          <Button size="small" :disabled="readOnly || !item.editable" @click="decide('reject', { id: item.id })">拒绝</Button>
+          <Button size="small" :disabled="mutationsDisabled || !item.editable" @click="decide('accept', { id: item.id })">接受</Button>
+          <Button size="small" :disabled="mutationsDisabled || !item.editable" @click="decide('reject', { id: item.id })">拒绝</Button>
         </Space>
       </div>
     </div>
     <Pagination v-if="state && state.items.length > pageSize" v-model:current="page" class="review-section" size="small"
       :total="state.items.length" :page-size="pageSize" :show-size-changer="false" />
     <Space v-if="state?.items.length" class="review-section" wrap>
-      <Button :disabled="readOnly || !current?.editable" @click="decideCurrent('accept', true)">接受并到下一处</Button>
-      <Button :disabled="readOnly || !current?.editable" @click="decideCurrent('reject', true)">拒绝并到下一处</Button>
-      <Button :disabled="readOnly || !selection" @click="invoke('accept-selection')">接受选区</Button>
-      <Button :disabled="readOnly || !selection" @click="invoke('reject-selection')">拒绝选区</Button>
+      <Button :disabled="mutationsDisabled || !current?.editable" @click="decideCurrent('accept', true)">接受并到下一处</Button>
+      <Button :disabled="mutationsDisabled || !current?.editable" @click="decideCurrent('reject', true)">拒绝并到下一处</Button>
+      <Button :disabled="mutationsDisabled || !selection" @click="invoke('accept-selection')">接受选区</Button>
+      <Button :disabled="mutationsDisabled || !selection" @click="invoke('reject-selection')">拒绝选区</Button>
       <Button :disabled="!allEditable" @click="decide('accept', { all: true })">接受全部</Button>
       <Button :disabled="!allEditable" @click="decide('reject', { all: true })">拒绝全部</Button>
     </Space>
   </Drawer>
-  <Modal :open="!!preview" :title="preview?.mode === 'original' ? '原始版预览' : '最终版预览'" :width="1000" :footer="null"
+  <Modal :open="!!preview" :title="preview?.mode === 'original' ? '原始版预览' : preview?.mode === 'markup' ? '完整标记预览' : '最终版预览'" :width="1000" :footer="null"
     destroy-on-hidden @cancel="preview = undefined">
     <div v-if="preview" class="review-canvas">
       <DocumentCanvasViewport :model="preview.model" :selection="preview.selection" :zoom="100" :stories-enabled="true"
         :permission-context="{ documentId: preview.model.id, userId, readOnly: true }" />
     </div>
   </Modal>
+  <DocumentAutoCorrectDialog v-model:open="autoCorrectOpen" :document-api="documentApi" :read-only="mutationsDisabled" />
 </template>
 
 <style scoped>

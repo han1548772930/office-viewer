@@ -33,6 +33,7 @@ pub(crate) struct Relationship {
     pub(crate) id: String,
     pub(crate) target: String,
     pub(crate) kind: String,
+    pub(crate) type_uri: String,
     pub(crate) external: bool,
 }
 
@@ -123,7 +124,7 @@ pub(crate) fn relationships(xml: &str) -> Result<Vec<Relationship>, String> {
                     let external = match attributes.get("TargetMode").map(String::as_str) {
                         None | Some("Internal") => false, Some("External") => true, _ => return Err("Invalid XLSX relationship target mode".into()),
                     };
-                    result.push(Relationship { id, target, kind, external });
+                    result.push(Relationship { id, target, kind, type_uri: relation_type.clone(), external });
                 }
                 if matches!(event, Event::Start(_)) { depth += 1; }
                 if depth > 64 { return Err("XLSX relationships nesting exceeds the parser limit".into()); }

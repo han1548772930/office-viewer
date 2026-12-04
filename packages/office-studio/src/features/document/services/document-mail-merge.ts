@@ -2,7 +2,9 @@ import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentId, blockAtPoint, runText, textTargets, type DocumentSelection } from '../model/document-model'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { documentTextFieldRanges, documentTextFields, documentFieldLocked,
+import { documentRevisionState, rebaseDocumentRevisionsForFieldCaches, reconcileDocumentRevisionsAfterEdit,
+  type DocumentRevisionFieldCacheEdit } from '../model/document-revisions'
+import { documentTextFieldParagraphs, documentTextFieldRanges, documentTextFields, documentFieldLocked,
   insertDocumentTextFields, setDocumentTextFields, type DocumentTextFieldRange } from '../model/document-text-fields'
 import { documentTextFieldTopologyParents } from '../model/document-text-field-topology'
 import { assertDocumentPermission, permissionTargetsForSelection, permissionTargetsForChangedBlocks,
@@ -12,7 +14,7 @@ import { applyDocumentBlockHostModel, documentModelForBlockHost } from './docume
 import { replaceSelectionText } from './document-text-replacement'
 import { synchronizeDocumentContentControlsAfterEdit } from './content-control-editing'
 import { synchronizeDocumentContentControlBindings } from './content-control-bindings'
-import { documentMailMergeFieldInstruction, documentMailMergeNativeInstruction, evaluateDocumentMailMergeField } from './document-mail-merge-fields'
+import { documentMailMergeFieldInstruction, evaluateDocumentMailMergeField } from './document-mail-merge-fields'
 import { normalizeDocumentMailMergeData, setDocumentMailMergeData, type DocumentMailMergeData } from './document-mail-merge-data'
 
 const MERGE_FIELDS = new Set(['MERGEFIELD', 'MERGEREC', 'MERGESEQ', 'IF'])
@@ -63,6 +65,13 @@ export function insertDocumentMailMergeField(model: DocumentModel, selection: Do
   return { id, selection: next }
 }
 
+function revisionFieldParagraphs(model: DocumentModel, range: DocumentTextFieldRange): Array<{ blockId: string; offset: number; length: number }> {
+  const first = range.startParagraph, last = range.endParagraph
+  const paragraphs = first === last ? [first] : documentTextFieldParagraphs(model).filter(paragraph =>
+    paragraph.absoluteStart >= first.absoluteStart && paragraph.absoluteStart <= last.absoluteStart)
+  return paragraphs.map(paragraph => ({ blockId: paragraph.block.id, offset: paragraph.absoluteStart - first.absoluteStart, length: paragraph.text.length }))
+}
+
 /** Preview and output derive from a fresh detached template each time, so an
  * empty first recipient cannot erase later fields or accumulate range shifts. */
 export function prepareDocumentMailMergeRecord(source: DocumentModel, dataInput: DocumentMailMergeData,
@@ -76,6 +85,8 @@ function prepareNormalizedRecord(source: DocumentModel, data: DocumentMailMergeD
   if (!Number.isSafeInteger(index) || index < 0 || index >= data.records.length || !Number.isSafeInteger(sequence) || sequence < 1) throw new RangeError('邮件合并记录序号无效。')
   assertDocumentMailMergeReadable(source, context, options.keepFields !== true)
   const model = cloneModel(source), hosts = documentContentSearchHosts(model)
+  const trackAnchors = documentRevisionState(model).changes.length > 0
+  const revisionEdits: DocumentRevisionFieldCacheEdit[] = []
   let updatedFields = 0
   for (const host of hosts) {
     const scoped = host ? documentModelForBlockHost(model, host, true) : model
@@ -110,12 +121,16 @@ function prepareNormalizedRecord(source: DocumentModel, data: DocumentMailMergeD
       assertDocumentPermission(source.permissionRules ?? [], context, 'edit', [...permissionTargetsForSelection(scoped, selection),
         { scope: 'entity', id }, ...[...parents, ...descendants].map(parent => ({ scope: 'entity' as const, id: parent.field.id }))])
       const evaluation = { data, recordIndex: index, sequence, locale: options.locale }
-      const result = evaluateDocumentMailMergeField({ ...range.field, instruction: documentMailMergeNativeInstruction(range.field, evaluation) }, evaluation)!
+      const result = evaluateDocumentMailMergeField(range.field, evaluation)!
+      const revisionSource = !host && trackAnchors ? revisionFieldParagraphs(scoped, range) : undefined
       const removed = new Set(descendants.map(child => child.field.id))
       for (const block of new Set(descendants.map(child => child.block))) setDocumentTextFields(block, documentTextFields(block).filter(field => !removed.has(field.id)))
       replaceSelectionText(scoped, selection, result, undefined, { preserveFieldId: id })
       const owner = documentTextFieldRanges(scoped).find(range => range.field.id === id)
       if (!owner) throw new RangeError('合并字段在更新时丢失：' + id)
+      if (revisionSource) revisionEdits.push({ paragraphs: revisionSource, start: range.field.startOffset,
+        end: range.absoluteEnd - range.startParagraph.absoluteStart, resultLength: owner.absoluteEnd - owner.absoluteStart,
+        ...(owner.startParagraph !== owner.endParagraph ? { resultParagraphs: revisionFieldParagraphs(scoped, owner) } : {}) })
       setDocumentTextFields(owner.block, documentTextFields(owner.block).flatMap(field => field.id !== id ? [field]
         : options.keepFields === true ? [{ ...field, cachedResult: result }] : []))
       updatedFields++
@@ -125,7 +140,11 @@ function prepareNormalizedRecord(source: DocumentModel, data: DocumentMailMergeD
       if (host) applyDocumentBlockHostModel(model, host, scoped)
     }
   }
-  synchronizeDocumentContentControlBindings(source, model, { permissionContext: context })
+  rebaseDocumentRevisionsForFieldCaches(model, revisionEdits)
+  const bindingBase = model.contentControls?.length && documentRevisionState(model).changes.length
+    ? { ...model, blocks: cloneModel(model.blocks), metadata: { ...model.metadata } } : model
+  const bindings = synchronizeDocumentContentControlBindings(source, model, { permissionContext: context })
+  if (bindings.textEdits.length) reconcileDocumentRevisionsAfterEdit(bindingBase, model, { userId: context.userId, trackingOverride: false })
   assertDocumentPermission(source.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(source, model))
   if (options.keepFields !== true) {
     setDocumentMailMergeData(model, undefined)

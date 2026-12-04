@@ -19,6 +19,7 @@ export function assertNativeWorkbookStructure(before: WorkbookModel, after: Work
     }
   }
   if (canNativeWorkbookStructure(before)) return
+  if (!equivalentModelData(before.externalLinks, after.externalLinks)) throw new Error('工作簿结构已保护，不能修改外部链接。')
   const structure = (model: WorkbookModel) => model.sheets.map(sheet => ({ id: sheet.id, name: sheet.name,
     visible: sheet.visible !== false, hiddenState: sheet.metadata?.hiddenState === 2 || sheet.metadata?.hiddenState === 'veryHidden' ? 2
       : sheet.visible === false || sheet.metadata?.hiddenState === 1 || sheet.metadata?.hiddenState === 'hidden' ? 1 : 0,

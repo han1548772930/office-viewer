@@ -1,5 +1,6 @@
 import type { FormulaNode, FormulaRangeReference, FormulaReference } from './formula-types.ts'
-import { readFormulaReferenceArea, readFormulaSheetQualifier } from './formula-reference-areas.ts'
+import { workbookLinkQualifier } from '../../domain/sheet-external-links.ts'
+import { readBareFormulaExternalName, readFormulaReferenceArea, readFormulaSheetQualifier } from './formula-reference-areas.ts'
 import { readFormulaStructuredSpecifier } from './formula-structured-references.ts'
 
 export type FormulaTokenKind = 'number' | 'string' | 'reference' | 'range' | 'identifier' | 'structured' | 'operator' | 'leftParen' | 'rightParen' | 'leftBrace' | 'rightBrace' | 'separator' | 'colon' | 'percent' | 'spill' | 'error' | 'eof'
@@ -55,7 +56,7 @@ function tokenize(source: string, allowUnresolvedReference = false): PositionedT
     const axisSpan = readFormulaReferenceArea(source, start)
     if (axisSpan) {
       const area = axisSpan.area
-      if (!allowUnresolvedReference && (area.external || area.threeDimensional)) throw new FormulaSyntaxError('FORMULA_REFERENCE', 'This workbook has no resolved external or three-dimensional formula source', start)
+      if (!allowUnresolvedReference && (area.threeDimensional || area.external && [area.sheetName, area.endSheetName].filter(Boolean).some(name => !workbookLinkQualifier(name)?.sheetName))) throw new FormulaSyntaxError('FORMULA_REFERENCE', 'This workbook has no resolved external or three-dimensional formula source', start)
       if (area.sheetName && area.endSheetName && area.sheetName.toLocaleLowerCase() !== area.endSheetName.toLocaleLowerCase()) {
         throw new FormulaSyntaxError('FORMULA_RANGE', 'A range cannot span different sheets', start)
       }
@@ -74,7 +75,7 @@ function tokenize(source: string, allowUnresolvedReference = false): PositionedT
     }
     const qualifier = readFormulaSheetQualifier(source, start)
     if (qualifier) {
-      if (!allowUnresolvedReference && (qualifier.external || qualifier.threeDimensional)) throw new FormulaSyntaxError('FORMULA_REFERENCE', 'Unresolved external or three-dimensional name scope', start)
+      if (!allowUnresolvedReference && (qualifier.threeDimensional || qualifier.external && !workbookLinkQualifier(qualifier.sheetName))) throw new FormulaSyntaxError('FORMULA_REFERENCE', 'Unresolved external or three-dimensional name scope', start)
       index = qualifier.end
       const error = /^#(?:DIV\/0!|N\/A|NAME\?|NULL!|NUM!|REF!|VALUE!|CIRCULAR!|SPILL!|CALC!|GETTING_DATA)/i.exec(source.slice(index))
       if (error) { index += error[0].length; push('error', error[0].toUpperCase(), start); continue }
@@ -85,6 +86,8 @@ function tokenize(source: string, allowUnresolvedReference = false): PositionedT
       continue
     }
     if (character === '[') {
+      const external = readBareFormulaExternalName(source, start)
+      if (external) { index = external.end; push('identifier', external.name, start, { sheetName: external.qualifier }); continue }
       const parsed = readFormulaStructuredSpecifier(source, index)
       if (!parsed) throw new FormulaSyntaxError('FORMULA_REFERENCE', 'Unclosed structured reference', index)
       index = parsed.end; push('structured', parsed.specifier, start); continue

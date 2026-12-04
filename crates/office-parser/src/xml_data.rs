@@ -192,12 +192,45 @@ fn records<'a>(
     Ok(rows)
 }
 
+/// `.xls`-named exports can be SpreadsheetML rather than an OLE workbook.
+pub(super) fn has_spreadsheetml_signature(bytes: &[u8]) -> bool {
+    let prefix = &bytes[..bytes.len().min(8192)];
+    let matches = |text: &str| {
+        text.trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with('<')
+            && text.contains(crate::spreadsheetml::SS)
+    };
+    let utf16 = match prefix {
+        [0xff, 0xfe, ..] | [b'<', 0, ..] => Some(true),
+        [0xfe, 0xff, ..] | [0, b'<', ..] => Some(false),
+        _ => None,
+    };
+    if let Some(little) = utf16 {
+        let units = prefix.chunks_exact(2).map(|pair| {
+            if little {
+                u16::from_le_bytes([pair[0], pair[1]])
+            } else {
+                u16::from_be_bytes([pair[0], pair[1]])
+            }
+        });
+        return matches(
+            &char::decode_utf16(units)
+                .map(|value| value.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect::<String>(),
+        );
+    }
+    let text = std::str::from_utf8(prefix)
+        .or_else(|error| std::str::from_utf8(&prefix[..error.valid_up_to()]));
+    text.is_ok_and(matches)
+}
+
 fn decode(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
     if bytes.len() > INPUT_LIMIT {
         return Err("XML_DATA_INPUT_LIMIT: XML exceeds 16 MiB".into());
     }
-    let little = bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[b'<', 0, b'?', 0]);
-    let big = bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0, b'<', 0, b'?']);
+    let little = bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[b'<', 0]);
+    let big = bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0, b'<']);
     if little || big {
         let payload = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
             &bytes[2..]
@@ -264,10 +297,24 @@ fn parse_data(
         return Err("XML_DATA_MEMORY_LIMIT: task has no XML cell capacity".into());
     }
     let root = conditional_format_xml::parse(&text)?;
-    if root.namespace == "urn:schemas-microsoft-com:office:spreadsheet" {
-        return Err(
-            "XML_DATA_FORMAT: SpreadsheetML workbook import requires its workbook adapter".into(),
-        );
+    if root.namespace == crate::spreadsheetml::SS {
+        let (payload, warnings) = crate::spreadsheetml::read(
+            &root,
+            &text,
+            output_limit.min(working_limit - retained).min(OUTPUT_BYTES),
+        )?;
+        let mut diagnostics = ParserDiagnostics::spreadsheet(&payload, warnings);
+        diagnostics.capabilities.push("spreadsheetMl2003".into());
+        return Ok(ParseEnvelope {
+            schema_version: SCHEMA_VERSION,
+            parser_version: env!("CARGO_PKG_VERSION").into(),
+            format: "xml".into(),
+            file_name: file_name.into(),
+            size: bytes.len(),
+            model: "spreadsheet".into(),
+            payload: DocumentModel::Spreadsheet(payload),
+            diagnostics,
+        });
     }
     let mut shape = Shape::default();
     discover(&root, &mut shape);
@@ -317,6 +364,7 @@ fn parse_data(
         }
     }
     let payload = WorkbookPayload {
+        external_links: None,
         active_sheet: Some(0),
         sheets: vec![SheetPayload {
             name: "Sheet1".into(),

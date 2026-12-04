@@ -95,9 +95,9 @@ export async function importDocumentMailMergeData(source: Blob | string, client:
   if (options.fields) normalizeDocumentMailMergeData({ version: 1, fields: options.fields, records: [] })
   if (typeof source === 'string') {
     const url = new URL(source)
-    if (/\.(?:xlsx|xls|xlsb|ods)$/i.test(url.pathname)) source = await fetchRecipientWorkbook(url, options.signal, check)
+    if (/\.(?:xlsx|xls|xlsm|xlsb|ods)$/i.test(url.pathname)) source = await fetchRecipientWorkbook(url, options.signal, check)
   }
-  if (source instanceof File && /\.(?:xlsx|xls|xlsb|ods)$/i.test(source.name)) {
+  if (source instanceof File && /\.(?:xlsx|xls|xlsm|xlsb|ods)$/i.test(source.name)) {
     if (source.size > 32 * 1024 * 1024) throw new RangeError('收件人工作簿超过 32 MiB 文件预算。')
     const parser = createOfficeParserClient()
     try {

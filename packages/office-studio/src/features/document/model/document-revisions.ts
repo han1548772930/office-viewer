@@ -32,8 +32,17 @@ export interface DocumentRevisionState {
   changes: DocumentTrackedRevision[]
   unresolved: DocumentUnresolvedNativeRevision[]
 }
-export interface DocumentRevisionActor { userId: string; author?: string; date?: string }
+export interface DocumentRevisionActor { userId: string; author?: string; date?: string; trackingOverride?: boolean }
 interface TextEdit { beforeStart: number; beforeEnd: number; afterStart: number; afterEnd: number }
+export interface DocumentRevisionFieldCacheEdit {
+  /** Coordinates in the field's source paragraphs immediately before this replacement. */
+  paragraphs: ReadonlyArray<{ blockId: string; offset: number }>
+  /** Present when the generated result splits into multiple destination paragraphs. */
+  resultParagraphs?: ReadonlyArray<{ blockId: string; offset: number; length: number }>
+  start: number
+  end: number
+  resultLength: number
+}
 interface DocumentRevisionTextEditHint {
   start: number
   end: number
@@ -47,6 +56,8 @@ const changeLimit = 20_000
 const removedTextLimit = 2_000_000
 const trackedEditHints = new WeakMap<DocumentModel, Map<string, DocumentRevisionTextEditHint[]>>()
 const decidedCandidates = new WeakSet<DocumentModel>()
+const fieldCacheBases = new WeakMap<DocumentModel, DocumentModel>()
+const locallyTrackedCandidates = new WeakSet<DocumentModel>()
 
 export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): DocumentRevisionState {
   const state = model.metadata?.documentRevisions as DocumentRevisionState | undefined
@@ -75,10 +86,15 @@ export function documentRevisionTargets(model: Pick<DocumentModel, 'blocks'>): M
   return new Map(textTargets(model).map(target => [target.cellBlockId ?? target.blockId, target]))
 }
 
+export function prepareDocumentRevisionCandidate(model: DocumentModel, actor: DocumentRevisionActor): DocumentRevisionActor {
+  if (actor.trackingOverride === true) locallyTrackedCandidates.add(model)
+  return actor
+}
+
 /** Keep concrete edit ranges through same-character replacements and distinguish
  * derived cache refreshes from the author's edits in the same transaction. */
 export function noteDocumentRevisionTextEdit(model: DocumentModel, blockId: string, edit: DocumentRevisionTextEditHint): void {
-  if (model.metadata?.documentRevisions === undefined) return
+  if (model.metadata?.documentRevisions === undefined && !locallyTrackedCandidates.has(model)) return
   let hints = trackedEditHints.get(model)
   if (!hints) { hints = new Map(); trackedEditHints.set(model, hints) }
   const edits = hints.get(blockId) ?? []
@@ -156,6 +172,75 @@ export function rebaseDocumentRevisionsForEdit(changes: readonly DocumentTracked
   return result
 }
 
+function distributeFieldResultRevisions(changes: readonly DocumentTrackedRevision[],
+  paragraphs: NonNullable<DocumentRevisionFieldCacheEdit['resultParagraphs']>): DocumentTrackedRevision[] {
+  return changes.flatMap(change => {
+    const result: DocumentTrackedRevision[] = []
+    for (const { blockId, offset, length } of paragraphs) {
+      if (offset > change.endOffset) break
+      if (offset + length < change.startOffset) continue
+      if (change.kind === 'deletion') {
+        const point = change.startOffset - offset
+        return [{ ...change, blockId, startOffset: point, endOffset: point }]
+      }
+      const startOffset = Math.max(0, change.startOffset - offset), endOffset = Math.min(length, change.endOffset - offset)
+      if (startOffset < endOffset) result.push({ ...change, id: result.length ? documentId('revision') : change.id, blockId, startOffset, endOffset })
+    }
+    return result
+  })
+}
+
+/** Apply generated field text without attributing it to the current editor. A
+ * multi-paragraph result moves surviving tail revisions into its first block. */
+export function rebaseDocumentRevisionsForFieldCaches(model: DocumentModel, edits: readonly DocumentRevisionFieldCacheEdit[],
+  cacheBlocks?: DocumentModel['blocks']): void {
+  trackedEditHints.delete(model)
+  if (!edits.length) return
+  const state = documentRevisionState(model)
+  if (!state.tracking && !state.changes.length && !locallyTrackedCandidates.has(model)) return
+  if (state.changes.length) {
+    const byBlock = new Map<string, DocumentTrackedRevision[]>()
+    for (const change of state.changes) {
+      const block = byBlock.get(change.blockId) ?? []
+      block.push(change); byBlock.set(change.blockId, block)
+    }
+    for (const { paragraphs, resultParagraphs, start, end, resultLength } of edits) {
+      const first = paragraphs[0]!
+      const affected = paragraphs.flatMap(({ blockId, offset }) => {
+        const changes = byBlock.get(blockId) ?? []
+        if (blockId !== first.blockId) byBlock.delete(blockId)
+        return changes.map(change => ({ ...change, blockId: first.blockId,
+          startOffset: offset + change.startOffset, endOffset: offset + change.endOffset }))
+      })
+      if (!affected.length) continue
+      const edit = { beforeStart: start, beforeEnd: end, afterStart: start, afterEnd: start + resultLength }
+      const mapped = affected.flatMap(change => {
+        // An existing insertion that owns the whole result keeps that result
+        // after refresh, with its original author and revision ID.
+        if (change.kind === 'insertion' && change.startOffset <= start && change.endOffset >= end
+          && (start < end || change.startOffset < start && change.endOffset > end)) {
+          const endOffset = change.endOffset + resultLength - (end - start)
+          return endOffset > change.startOffset ? [{ ...change, endOffset }] : []
+        }
+        return rebaseDocumentRevisionsForEdit([change], edit)
+      })
+      if (resultParagraphs) {
+        byBlock.delete(first.blockId)
+        for (const change of distributeFieldResultRevisions(mapped, resultParagraphs)) {
+          const block = byBlock.get(change.blockId) ?? []
+          block.push(change); byBlock.set(change.blockId, block)
+        }
+      } else byBlock.set(first.blockId, sortDocumentRevisions(mapped))
+    }
+    const changes = [...documentRevisionTargets(model).keys()].flatMap(blockId => sortDocumentRevisions(byBlock.get(blockId) ?? []))
+    if (changes.length !== [...byBlock.values()].reduce((count, block) => count + block.length, 0)) throw new RangeError('字段更新后无法定位全部修订。')
+    setDocumentRevisionState(model, { ...state, changes })
+  }
+  // The plan retains a separate copy of the refreshed blocks. A later hook in
+  // the explicit command can still record edits against this cache baseline.
+  if (cacheBlocks) fieldCacheBases.set(model, { ...model, blocks: cacheBlocks, metadata: { ...model.metadata } })
+}
+
 function outsidePendingInsertions(start: number, end: number, changes: readonly DocumentTrackedRevision[]): Array<[number, number]> {
   const ranges: Array<[number, number]> = []
   let position = start
@@ -183,11 +268,16 @@ export function canTrackDocumentInlineRuns(runs: readonly DocumentRun[], allowSo
 /** The transaction invokes this on its final candidate before history is
  * published. Undo/redo uses already reconciled snapshots and does not retrack. */
 export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after: DocumentModel, actor: DocumentRevisionActor): void {
-  if (decidedCandidates.has(after) || before.metadata?.documentRevisions === undefined) return
-  const oldState = documentRevisionState(before), state = documentRevisionState(after)
-  if (!oldState.tracking && !oldState.changes.length) return
-  const oldTargets = documentRevisionTargets(before), newTargets = documentRevisionTargets(after)
+  const cacheBase = fieldCacheBases.get(after)
+  if (cacheBase) { before = cacheBase; fieldCacheBases.delete(after) }
   const hints = trackedEditHints.get(after)
+  trackedEditHints.delete(after)
+  locallyTrackedCandidates.delete(after)
+  if (decidedCandidates.has(after) || before.metadata?.documentRevisions === undefined && actor.trackingOverride !== true) return
+  const oldState = documentRevisionState(before), state = documentRevisionState(after)
+  const tracking = actor.trackingOverride ?? oldState.tracking
+  if (!tracking && !oldState.changes.length) return
+  const oldTargets = documentRevisionTargets(before), newTargets = documentRevisionTargets(after)
   const byBlock = new Map<string, DocumentTrackedRevision[]>()
   for (const change of oldState.changes) {
     const entries = byBlock.get(change.blockId) ?? []
@@ -197,7 +287,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   // Do not represent changes to paragraph boundaries as text deletion and
   // reinsertion. The shared document structure still applies normally.
   const sameTopology = oldTargets.size === newTargets.size && [...oldTargets.keys()].every(id => newTargets.has(id))
-  const capture = oldState.tracking && sameTopology
+  const capture = tracking && sameTopology
   const date = actor.date ?? new Date().toISOString()
   const changes: DocumentTrackedRevision[] = []
   for (const [blockId, target] of newTargets) {

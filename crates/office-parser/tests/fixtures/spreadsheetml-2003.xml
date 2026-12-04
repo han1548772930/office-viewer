@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+          xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
+          xmlns:x="urn:schemas-microsoft-com:office:excel"
+          xmlns:o="urn:schemas-microsoft-com:office:office"
+          xmlns:html="http://www.w3.org/TR/REC-html40">
+  <o:DocumentProperties><o:Author>Ada</o:Author></o:DocumentProperties>
+  <x:ExcelWorkbook><x:Date1904/><x:ActiveSheet>0</x:ActiveSheet></x:ExcelWorkbook>
+  <Styles>
+    <Style ss:ID="Default" ss:Name="Normal"><Font ss:FontName="Arial" ss:Size="11"/></Style>
+    <Style ss:ID="base"><Font ss:Bold="1" ss:Color="#405060"/><Alignment ss:Horizontal="Center" ss:Vertical="Top"/></Style>
+    <Style ss:ID="currency" ss:Parent="base"><Font ss:Underline="Single" ss:StrikeThrough="1"/><NumberFormat ss:Format="$#,##0.00"/></Style>
+  </Styles>
+  <Names><NamedRange ss:Name="Amount" ss:RefersTo="=Ledger!R4C3"/></Names>
+  <Worksheet ss:Name="Ledger">
+    <Names><NamedRange ss:Name="First" ss:RefersTo="=Ledger!R2C2"/></Names>
+    <Table ss:ExpandedRowCount="12" ss:ExpandedColumnCount="6" ss:DefaultRowHeight="15">
+      <Column ss:Index="2" ss:Span="1" ss:Width="72" ss:StyleID="base"/>
+      <Row ss:Index="2">
+        <Cell ss:Index="2" ss:MergeAcross="1" ss:HRef="#Ledger!D2"><Data ss:Type="String">pre<html:B>bold</html:B><html:BR/>post</Data></Cell>
+        <Cell><Data ss:Type="Boolean">1</Data></Cell>
+      </Row>
+      <Row ss:Index="4" ss:Span="1" ss:Height="18" ss:Hidden="1" ss:StyleID="currency">
+        <Cell ss:Index="2" ss:Formula="=RC[1]*2"><Data ss:Type="Number">24</Data></Cell>
+        <Cell ss:StyleID="currency"><Data ss:Type="Number">12</Data></Cell>
+        <Cell><Data ss:Type="Error">#N/A</Data></Cell>
+      </Row>
+      <Row ss:Index="8"><Cell><Data ss:Type="DateTime">1904-01-02T12:00:00</Data></Cell></Row>
+    </Table>
+    <x:WorksheetOptions><x:Selected/><x:FreezePanes/><x:SplitHorizontal>2</x:SplitHorizontal><x:SplitVertical>1</x:SplitVertical><x:DoNotDisplayGridlines/><x:Zoom>120</x:Zoom></x:WorksheetOptions>
+  </Worksheet>
+  <Worksheet ss:Name="Hidden"><Table><Row><Cell><Data ss:Type="String">=literal</Data></Cell></Row></Table><x:WorksheetOptions><x:Visible>SheetVeryHidden</x:Visible></x:WorksheetOptions></Worksheet>
+</Workbook>

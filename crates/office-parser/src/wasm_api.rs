@@ -62,7 +62,7 @@ async fn parse(
         .max_input_bytes
         .min(context.budget.max_working_bytes);
     let input = copy_bytes_in(&bytes, maximum, &mut transfer)?;
-    let envelope = if xml_data && file_name.to_ascii_lowercase().ends_with(".xml") {
+    let envelope = if xml_data && crate::parser::detect_format(&file_name, &input) == "xml" {
         crate::xml_data::parse_with_budget(
             &input,
             &file_name,

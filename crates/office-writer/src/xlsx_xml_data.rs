@@ -42,26 +42,15 @@ pub(super) fn write(workbook: &WorkbookInput, package: &mut Package) -> Result<(
         }
         for import in imports {
             import.validate().map_err(ExportError::invalid)?;
-            total = total.saturating_add(import.source.len());
-            if total > 64 * 1024 * 1024 {
-                return Err(ExportError::invalid("XML source package exceeds 64 MiB"));
-            }
-            let id = format!("rIdSource{}", entries.len() + 1);
-            let source_name = format!("officeStudioXmlSource{}.xml", entries.len() + 1);
-            package.add_binary(
-                &format!("customXml/{source_name}"),
-                "application/xml",
-                sheet_xml_data::source_bytes(&import.source).map_err(ExportError::invalid)?,
-            )?;
-            package.add_relationship(
-                Some(registry_path),
-                &id,
-                sheet_xml_data::SOURCE_RELATIONSHIP,
-                &source_name,
-                false,
-            )?;
+            let id = add_source(package, registry_path, entries.len(), &import.source, &mut total)?;
             entries.push(json!({"sheetId":index+1,"relationshipId":id,"range":import.range}));
         }
+    }
+    if let Some(source) = workbook.metadata.as_ref().and_then(|data| data.get("spreadsheetMlSource")) {
+        let source = source.as_str().ok_or_else(|| ExportError::invalid("Invalid SpreadsheetML source"))?;
+        sheet_xml_data::validate_spreadsheetml_source(source).map_err(ExportError::invalid)?;
+        let id = add_source(package, registry_path, entries.len(), source, &mut total)?;
+        entries.push(json!({"kind":"spreadsheetMl2003","relationshipId":id}));
     }
     if entries.is_empty() {
         return Ok(());
@@ -86,4 +75,26 @@ pub(super) fn write(workbook: &WorkbookInput, package: &mut Package) -> Result<(
         "../customXml/officeStudioXmlImports.xml",
         false,
     )
+}
+
+fn add_source(
+    package: &mut Package,
+    registry: &str,
+    index: usize,
+    source: &str,
+    total: &mut usize,
+) -> Result<String, ExportError> {
+    *total = total.saturating_add(source.len());
+    if *total > sheet_xml_data::RETAINED_SOURCE_LIMIT {
+        return Err(ExportError::invalid("XML source package exceeds 64 MiB"));
+    }
+    let id = format!("rIdSource{}", index + 1);
+    let name = format!("officeStudioXmlSource{}.xml", index + 1);
+    package.add_binary(
+        &format!("customXml/{name}"),
+        "application/xml",
+        sheet_xml_data::source_bytes(source).map_err(ExportError::invalid)?,
+    )?;
+    package.add_relationship(Some(registry), &id, sheet_xml_data::SOURCE_RELATIONSHIP, &name, false)?;
+    Ok(id)
 }

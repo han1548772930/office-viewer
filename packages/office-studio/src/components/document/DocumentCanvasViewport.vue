@@ -78,6 +78,7 @@ import DocumentPasteOptions from './DocumentPasteOptions.vue'
 import { normalizeDocumentHeadingSelection, visibleDocumentTextTargets } from '../../features/document/headings/heading-collapse'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../../domain/sheet-watermark'
 import { appendDocumentWatermarkScene } from '../../features/document/rendering/document-watermark-scene'
+import { documentRevisionMarkers } from '../../features/document/rendering/document-revision-markers'
 import { useDocumentWatermarkCanvas } from './use-document-watermark-canvas'
 import { useDocumentAuthorWatermark } from './use-document-author-watermark'
 import { useDocumentShapeRaster } from './use-document-shape-raster'
@@ -475,6 +476,8 @@ function storyFocusChanged(event: FocusEvent) {
   else requestDraw()
 }
 const displayModel = computed(() => preview.value ?? props.model)
+const revisionMarkers = computed(() => displayModel.value === props.model && props.permissionContext
+  ? documentRevisionMarkers(props.model, props.permissionContext) : undefined)
 const editingModel = computed(() => props.host ? (inspectionActive.value ? documentModelForInspectionBlockHost : documentModelForBlockHost)(props.model, props.host) : props.model)
 const displayEditingModel = computed(() => props.host ? (inspectionActive.value ? documentModelForInspectionBlockHost : documentModelForBlockHost)(displayModel.value, props.host) : displayModel.value)
 const editingLayout = computed(() => documentLayoutForBlockHost(layout.value, props.host))
@@ -855,6 +858,7 @@ watch([composing, storyComposing], ([body, story]) => {
   else if (!disposed && active) publishLayoutState(true)
 }, { flush: 'sync' })
 watch(() => props.searchMatches, requestDraw, { deep: true })
+watch(revisionMarkers, requestDraw)
 watch(() => props.remotePresence, requestDraw)
 watch(readOnly, readonly => { if (readonly) cancelInput(false); requestDraw() }, { flush: 'sync' })
 watch(codeScrollOffsets, requestDraw)
@@ -1100,6 +1104,7 @@ function requestDraw() {
     if (layoutSource !== displayModel.value) return
     const scene = sceneFromDocument(displayModel.value, layout.value, viewport.value, { selection: displaySelection.value, focused: focused.value, caretVisible: caretVisible.value, composing: composing.value || storyComposing.value, images,
       interactionTheme: interactionTheme.value,
+      revisionMarkers: revisionMarkers.value,
       glyphRaster,
       remotePresence: displayModel.value === props.model ? props.remotePresence : undefined,
       authorWatermarks: authorWatermarkCanvas.sources.value,
@@ -1707,7 +1712,7 @@ function beforeInput(event: InputEvent) {
   if (suppressCompositionInput && ['insertText', 'insertFromComposition'].includes(event.inputType)) { event.preventDefault(); suppressCompositionInput = false; return }
   if (event.inputType === 'insertText' && event.data != null) {
     event.preventDefault()
-    dispatchCommand({ id: 'doc.command.insert-text', text: event.data, ...(event.data === ' ' ? { autoFormat: 'space' } : {}) })
+    dispatchCommand({ id: 'doc.command.insert-text', text: event.data, autoFormat: event.data === ' ' ? 'space' : 'typing' })
   }
   else if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') {
     event.preventDefault()
@@ -1730,7 +1735,7 @@ function inputFallback(event: Event) {
   const text = input.value
   input.value = ''
   if (suppressCompositionInput) { suppressCompositionInput = false; return }
-  dispatchCommand({ id: 'doc.command.insert-text', text, ...((event as InputEvent).inputType === 'insertText' && text === ' ' ? { autoFormat: 'space' } : {}) })
+  dispatchCommand({ id: 'doc.command.insert-text', text, ...((event as InputEvent).inputType === 'insertText' ? { autoFormat: text === ' ' ? 'space' : 'typing' } : {}) })
 }
 
 function compositionStart(event: CompositionEvent) {

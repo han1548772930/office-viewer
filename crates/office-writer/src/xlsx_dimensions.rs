@@ -207,12 +207,26 @@ impl WorksheetAxisPlan {
             format_number(pixels_to_stored_character_width(self.default_column_width)), format_number(pixels_to_points(self.default_row_height)),
             if self.default_row_automatic { 0 } else { 1 }, if self.default_row_height == 0.0 { " zeroHeight=\"1\"" } else { "" })
     }
-    pub fn columns_xml(&self) -> String {
-        if self.columns.is_empty() { return String::new(); }
+    pub fn columns_xml_with_styles(&self, styles: &[super::axis_styles::StyleRun]) -> String {
+        if self.columns.is_empty() && styles.is_empty() { return String::new(); }
+        let mut boundaries = BTreeSet::new();
+        for run in &self.columns { boundaries.extend([run.start, run.end + 1]); }
+        for run in styles { boundaries.extend([run.start, run.end + 1]); }
+        let boundaries = boundaries.into_iter().collect::<Vec<_>>();
         let mut output = "<cols>".to_owned();
-        for run in &self.columns {
-            output.push_str(&format!("<col min=\"{}\" max=\"{}\" width=\"{}\" customWidth=\"1\"{} />", run.start + 1, run.end + 1,
-                format_number(pixels_to_stored_character_width(run.size.width)), if run.size.hidden { " hidden=\"1\"" } else { "" }));
+        for edge in boundaries.windows(2) {
+            let start = edge[0];
+            let pos = self.columns.partition_point(|run| run.start <= start);
+            let size = self.columns.get(pos.wrapping_sub(1)).filter(|run| start <= run.end).map(|run| run.size);
+            let style = super::axis_styles::style_at(styles, start);
+            if size.is_none() && style.is_none() { continue; }
+            output.push_str(&format!("<col min=\"{}\" max=\"{}\"", start + 1, edge[1]));
+            if let Some(size) = size {
+                output.push_str(&format!(" width=\"{}\" customWidth=\"1\"{}", format_number(pixels_to_stored_character_width(size.width)),
+                    if size.hidden { " hidden=\"1\"" } else { "" }));
+            }
+            if let Some(style) = style { output.push_str(&format!(" style=\"{style}\"")); }
+            output.push_str(" />");
         }
         output.push_str("</cols>"); output
     }
@@ -263,7 +277,7 @@ mod tests {
         let value = sheet(json!({ "defaultColumnWidth": 112, "columnWidthSpans": [{ "start": 1, "end": 9, "value": 0 }],
             "rowAutoHeightSpans": [{ "start": 4, "end": 4, "value": true }], "rowAutoHeights": { "4": 48 }, "rowHeights": { "5": 48 } }));
         let plan = prepare(&value).unwrap();
-        assert!(plan.columns_xml().contains("min=\"2\" max=\"10\" width=\"0\" customWidth=\"1\" hidden=\"1\""));
+        assert!(plan.columns_xml_with_styles(&[]).contains("min=\"2\" max=\"10\" width=\"0\" customWidth=\"1\" hidden=\"1\""));
         assert_eq!(plan.row_attributes(4), " ht=\"36\" customHeight=\"0\"");
         assert_eq!(plan.row_attributes(5), " ht=\"36\" customHeight=\"1\"");
     }

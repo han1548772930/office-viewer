@@ -1251,6 +1251,7 @@ export interface SheetTableNativeStyleSource {
 }
 
 export interface WorkbookModel {
+  externalLinks?: import('./sheet-external-links.ts').WorkbookExternalLinks
   nativeProtection?: NativeWorkbookProtection
   /** Import and model-level fidelity diagnostics stay with their document. */
   diagnostics?: ParserDiagnostic[]

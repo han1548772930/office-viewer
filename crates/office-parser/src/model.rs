@@ -455,6 +455,8 @@ impl ParseFailure {
 #[serde(rename_all = "camelCase")]
 pub struct WorkbookPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_links: Option<office_io_common::sheet_external_links::ExternalLinks>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub native_protection: Option<office_io_common::workbook_native_protection::WorkbookProtection>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub native_embedding_anchors: std::collections::BTreeMap<String, office_io_common::office_embed::EmbeddedAnchor>,
@@ -464,6 +466,13 @@ pub struct WorkbookPayload {
     pub watermark: Option<office_io_common::sheet_watermark::Watermark>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_font: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_style: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_workbook_default_style: Option<StylePayload>,
+    /// Original XML Spreadsheet workbook; it is never a second editable model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spreadsheet_ml_source: Option<String>,
     #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
     pub range_themes: serde_json::Map<String, Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -953,11 +962,15 @@ mod tests {
     #[test]
     fn spreadsheet_payload_uses_tagged_model_type_and_data() {
         let payload = DocumentModel::Spreadsheet(WorkbookPayload {
+            external_links: None,
             native_protection: None,
             native_embedding_anchors: std::collections::BTreeMap::new(),
             print_settings: None,
             watermark: None,
             default_font: None,
+            default_style: None,
+            native_workbook_default_style: None,
+            spreadsheet_ml_source: None,
             range_themes: serde_json::Map::new(),
             range_theme_order: Vec::new(),
             native_table_themes: std::collections::BTreeMap::new(),

@@ -560,7 +560,7 @@ const documentReviewPanel = ref<InstanceType<typeof DocumentReviewPanel> | null>
 const documentReviewDisabled = computed(() => !liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value)
 const documentReviewReadOnly = computed(() => permissionContext.value.readOnly
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'edit').allowed)
-const documentReviewTracking = computed(() => documentRevisionState(model.value).tracking)
+const documentReviewTracking = computed(() => liveDocumentApi.value?.getRevisionTrackingOverride() ?? documentRevisionState(model.value).tracking)
 const documentReviewRevision = computed(() => {
   void model.value; void inputStateVersion.value
   return liveDocumentApi.value?.getModelRevision()
@@ -573,7 +573,7 @@ function reviewRibbonOperation(params: unknown): void {
   if (!isDocumentReviewPanelAction(action)) return
   if (action === 'toggle') {
     if (documentReviewReadOnly.value) return
-    try { api.setRevisionTracking(!api.getReviewState().tracking) }
+    try { api.setLocalRevisionTracking(!documentReviewTracking.value) }
     catch (error) { notify(error instanceof Error ? error.message : '未能改变修订跟踪设置。') }
     return
   }

@@ -17,6 +17,7 @@ import { sanitizeDocumentInputSelection } from '../model/document-input-session'
 import { documentBlockHostId, documentEditingBlockHost, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { applyDocumentBlockHostModel, documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost, documentModelForStoredBlockHost, resolveDocumentBlockHost, validateDocumentBlockHost } from './document-block-host'
 import { assertDocumentStoryLocksPreserved } from './document-story-locks'
+import type { DocumentRevisionFieldCacheEdit } from '../model/document-revisions'
 
 export interface DocumentStoryFieldRefreshRequest {
   locale: string
@@ -37,6 +38,9 @@ export interface DocumentStoryFieldRefreshRequest {
 export interface DocumentStoryFieldRefreshPlan {
   sectionHeaderFooters: DocumentModel['sectionHeaderFooters']
   blocks?: DocumentModel['blocks']
+  /** Main body cache replacements in execution order; auxiliary hosts have separate addresses. */
+  bodyRevisionCacheEdits?: readonly DocumentRevisionFieldCacheEdit[]
+  onOpen?: boolean
   contentControls?: DocumentModel['contentControls']
   comments?: DocumentModel['comments']
   footnotes?: DocumentModel['footnotes']
@@ -408,9 +412,9 @@ export function prepareDocumentStoryFieldRefresh(model: DocumentModel, request: 
   const finalModel = (host?: DocumentAuxiliaryBlockHost, stored = false) => host ? (stored ? documentModelForStoredBlockHost : documentModelForBlockHost)(candidate, host) : candidate
   if (nextSelection) nextSelection = sanitizeDocumentInputSelection(finalModel(currentHost, selectionStored), nextSelection)
   const finalAdditional = mappedAdditional.map((range, index) => sanitizeDocumentInputSelection(finalModel(additional[index]?.host, additional[index]?.stored), range))
-  return { sectionHeaderFooters: candidate.sectionHeaderFooters, updatedFields,
+  return { sectionHeaderFooters: candidate.sectionHeaderFooters, updatedFields, onOpen: request.onOpen,
     contentControls: candidate.contentControls, comments: candidate.comments,
-    ...(bodyUpdated ? { blocks: candidate.blocks } : {}),
+    ...(bodyUpdated ? { blocks: candidate.blocks, bodyRevisionCacheEdits: bodyPlan?.bodyRevisionCacheEdits } : {}),
     ...(notesUpdated ? { footnotes: candidate.footnotes, endnotes: candidate.endnotes } : {}),
     ...(nextSelection ? { selection: nextSelection, ...(currentHost ? { host: { ...currentHost } } : {}), ...(selectionStored ? { stored: true } : {}) } : {}),
     ...(additionalBodySelections !== undefined ? { mappedAdditionalBodySelections: finalAdditional,
@@ -456,6 +460,8 @@ function prepareScopedDocumentStoryFieldRefresh(model: DocumentModel, request: D
   let updatedFields = 0
   let nextSelection = currentSelection && cloneDocumentSelection(currentSelection)
   let nextAdditionalBodySelections = additionalBodySelections?.map(cloneDocumentSelection)
+  const bodyRevisionCacheEdits: DocumentRevisionFieldCacheEdit[] = []
+  const recordRevisionEdits = !documentEditingBlockHost(model) && (!request.onOpen || model.metadata.documentRevisions !== undefined)
   for (const sourceRange of [...bodyFields].sort((a, b) => b.absoluteStart - a.absoluteStart)) {
     const range = documentTextFieldRanges(candidate).find(current => current.field.id === sourceRange.field.id)!
     const block = range.block, field = range.field, paragraphs = documentTextFieldParagraphs(candidate)
@@ -472,6 +478,12 @@ function prepareScopedDocumentStoryFieldRefresh(model: DocumentModel, request: D
     const codeBlock = block.metadata.codeBlock
     if (isRecord(codeBlock) && typeof codeBlock.source === 'string' && codeBlock.source !== runText(block.runs)) throw new Error('代码源文本与字段结果范围不一致。')
     const crossParagraph = range.startParagraph.block.id !== range.endParagraph.block.id
+    if (recordRevisionEdits) {
+      const origin = range.startParagraph.absoluteStart
+      const source = crossParagraph ? bodyFieldParagraphs(range, paragraphs) : [range.startParagraph]
+      bodyRevisionCacheEdits.push({ paragraphs: source.map(paragraph => ({ blockId: paragraph.block.id, offset: paragraph.absoluteStart - origin })),
+        start: range.absoluteStart - origin, end: range.absoluteEnd - origin, resultLength: result.length })
+    }
     if (!crossParagraph) transformContentControlsForBlockEdit(candidate, block.id, field.startOffset, field.endOffset, result.length, undefined, true)
     const mapBodySelection = (current: DocumentSelection): DocumentSelection => ({
       ...cloneDocumentSelection(current),
@@ -522,7 +534,8 @@ function prepareScopedDocumentStoryFieldRefresh(model: DocumentModel, request: D
   assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(model, candidate))
   if (nextSelection?.tableSelection) nextSelection = sanitizeDocumentInputSelection(candidate, nextSelection)
   nextAdditionalBodySelections = nextAdditionalBodySelections?.map(current => current.tableSelection ? sanitizeDocumentInputSelection(candidate, current) : current)
-  return { sectionHeaderFooters: candidate.sectionHeaderFooters, updatedFields, ...(nextSelection ? { selection: nextSelection } : {}),
+  return { sectionHeaderFooters: candidate.sectionHeaderFooters, updatedFields, onOpen: request.onOpen, ...(nextSelection ? { selection: nextSelection } : {}),
     ...(nextAdditionalBodySelections ? { mappedAdditionalBodySelections: nextAdditionalBodySelections } : {}),
-    ...(bodyUpdated ? { blocks: candidate.blocks, contentControls: candidate.contentControls, comments: candidate.comments } : {}) }
+    ...(bodyUpdated ? { blocks: candidate.blocks, contentControls: candidate.contentControls, comments: candidate.comments } : {}),
+    ...(bodyRevisionCacheEdits.length ? { bodyRevisionCacheEdits } : {}) }
 }

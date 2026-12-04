@@ -1,6 +1,6 @@
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
-import { blockAtPoint, documentId, orderedSelection, runText, type DocumentSelection } from '../model/document-model'
+import { blockAtPoint, documentId, orderedSelection, runText, type DocumentRun, type DocumentSelection } from '../model/document-model'
 import { documentRevisionState, documentRevisionTargets, markDocumentRevisionDecision, rebaseDocumentRevisionsForEdit,
   setDocumentRevisionState, sortDocumentRevisions, type DocumentTrackedRevision } from '../model/document-revisions'
 import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionContext } from '../permissions/document-permissions'
@@ -8,7 +8,7 @@ import { replaceSelectionText } from './document-text-replacement'
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 
 export type DocumentRevisionDecision = 'accept' | 'reject'
-export type DocumentRevisionPreviewMode = 'original' | 'final'
+export type DocumentRevisionPreviewMode = 'original' | 'final' | 'markup'
 export type DocumentRevisionScope = { id: string } | { selection: DocumentSelection } | { all: true }
 export interface DocumentRevisionInfo {
   id: string
@@ -20,7 +20,14 @@ export interface DocumentRevisionInfo {
   selection: DocumentSelection
   editable: boolean
 }
-export interface DocumentReviewState { tracking: boolean; items: DocumentRevisionInfo[]; unresolved: number }
+export interface DocumentReviewState {
+  /** Effective tracking for this editor; a session override takes precedence. */
+  tracking: boolean
+  globalTracking: boolean
+  localTracking: boolean | null
+  items: DocumentRevisionInfo[]
+  unresolved: number
+}
 export interface DocumentRevisionDecisionResult { resolved: string[] }
 
 type Lookup = ReturnType<typeof documentRevisionTargets>
@@ -36,7 +43,8 @@ export function setDocumentRevisionTracking(model: DocumentModel, enabled: boole
   if (enabled !== state.tracking) setDocumentRevisionState(model, { ...state, tracking: enabled })
 }
 
-export function readDocumentReview(model: DocumentModel, permission: DocumentPermissionContext, showUnresolved: boolean): DocumentReviewState {
+export function readDocumentReview(model: DocumentModel, permission: DocumentPermissionContext, showUnresolved: boolean,
+  trackingOverride?: boolean): DocumentReviewState {
   assertDocumentPermission(model.permissionRules ?? [], permission, 'view')
   const state = documentRevisionState(model), targets = documentRevisionTargets(model)
   const items: DocumentRevisionInfo[] = []
@@ -57,7 +65,8 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
     const { id, kind, author, authorId, date } = change
     items.push({ id, kind, author, authorId, date, text, selection, editable: access.edit })
   }
-  return { tracking: state.tracking, items, unresolved: showUnresolved ? state.unresolved.length : 0 }
+  return { tracking: trackingOverride ?? state.tracking, globalTracking: state.tracking, localTracking: trackingOverride ?? null,
+    items, unresolved: showUnresolved ? state.unresolved.length : 0 }
 }
 
 function selectedDocumentRevisions(model: DocumentModel, targets: Lookup, changes: readonly DocumentTrackedRevision[], scope: DocumentRevisionScope): DocumentTrackedRevision[] {
@@ -78,7 +87,8 @@ function selectedDocumentRevisions(model: DocumentModel, targets: Lookup, change
   })
 }
 
-function rejectSelected(model: DocumentModel, changes: readonly DocumentTrackedRevision[], selected: ReadonlySet<string>): DocumentTrackedRevision[] {
+function rejectSelected(model: DocumentModel, changes: readonly DocumentTrackedRevision[], selected: ReadonlySet<string>,
+  projection?: 'original' | 'markup'): DocumentTrackedRevision[] {
   const targets = documentRevisionTargets(model)
   const blocks = new Map<string, DocumentTrackedRevision[]>()
   for (const change of changes) {
@@ -93,9 +103,10 @@ function rejectSelected(model: DocumentModel, changes: readonly DocumentTrackedR
       if (!change) throw new Error('修订的位置已改变。')
       const selection = range(targets, change)
       if (!selection) throw new RangeError('修订的段落已失效。')
-      const runs = change.kind === 'deletion' ? cloneModel(change.runs).map(run => ({ ...run, id: documentId('run') })) : undefined
+      const runs = change.kind === 'deletion' ? cloneModel(change.runs).map(run => ({ ...run, id: documentId('run'),
+        ...(projection === 'markup' ? { strike: true } : {}) })) : undefined
       const replacement = runs ? runText(runs) : ''
-      replaceSelectionText(model, selection, replacement, undefined, {}, runs)
+      replaceSelectionText(model, selection, replacement, undefined, projection ? { cacheUpdate: true } : {}, runs)
       pending = sortDocumentRevisions(rebaseDocumentRevisionsForEdit(pending, {
         beforeStart: change.startOffset, beforeEnd: change.endOffset,
         afterStart: change.startOffset, afterEnd: change.startOffset + replacement.length,
@@ -132,12 +143,55 @@ export function resolveDocumentRevisions(model: DocumentModel, decision: Documen
   return { resolved: [...ids] }
 }
 
+function underlineProjectedInsertions(model: DocumentModel, changes: readonly DocumentTrackedRevision[]): void {
+  const targets = documentRevisionTargets(model), byBlock = new Map<string, DocumentTrackedRevision[]>()
+  for (const change of changes) if (change.kind === 'insertion') {
+    const group = byBlock.get(change.blockId) ?? []
+    group.push(change); byBlock.set(change.blockId, group)
+  }
+  for (const [blockId, group] of byBlock) {
+    const target = targets.get(blockId), block = target && blockAtPoint(model, target)
+    if (!block) continue
+    const runs: DocumentRun[] = [], intervals = sortDocumentRevisions(group)
+    let position = 0, index = 0
+    for (const run of block.runs) {
+      const start = position, end = start + run.text.length
+      position = end
+      if (start === end) { runs.push(run); continue }
+      let from = start
+      const originalCount = runs.length
+      const piece = (to: number, underline: boolean) => {
+        if (to <= from) return
+        runs.push({ ...run, id: runs.length === originalCount ? run.id : documentId('run'),
+          text: run.text.slice(from - start, to - start), ...(underline ? { underline: true } : {}) })
+        from = to
+      }
+      while (index < intervals.length && intervals[index]!.startOffset < end) {
+        const change = intervals[index]!
+        if (change.endOffset <= from) { index++; continue }
+        piece(change.startOffset, false)
+        piece(Math.min(end, change.endOffset), true)
+        if (change.endOffset > end) break
+        index++
+      }
+      piece(end, false)
+    }
+    block.runs = runs
+  }
+}
+
+/** ONLYOFFICE ReviewChanges.js display modes project text without applying a decision. */
 export function createDocumentRevisionPreview(model: DocumentModel, mode: DocumentRevisionPreviewMode): DocumentModel {
-  if (mode !== 'original' && mode !== 'final') throw new TypeError('修订预览方式无效。')
+  if (!['original', 'final', 'markup'].includes(mode)) throw new TypeError('修订预览方式无效。')
   const state = documentRevisionState(model)
   if (state.unresolved.length) throw new Error('此文档含有尚不支持的原生修订，无法生成完整的修订预览。')
   const detached = cloneModel(model)
-  if (mode === 'original') rejectSelected(detached, state.changes, new Set(state.changes.map(change => change.id)))
+  if (mode === 'original') rejectSelected(detached, state.changes, new Set(state.changes.map(change => change.id)), 'original')
+  if (mode === 'markup') {
+    const deleted = new Set(state.changes.filter(change => change.kind === 'deletion').map(change => change.id))
+    const withDeletedText = rejectSelected(detached, state.changes, deleted, 'markup')
+    underlineProjectedInsertions(detached, withDeletedText)
+  }
   setDocumentRevisionState(detached, { ...state, tracking: false, changes: [] })
   return detached
 }

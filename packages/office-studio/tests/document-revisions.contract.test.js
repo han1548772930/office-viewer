@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { createParagraph, createRun, runText } from '../src/features/document/model/document-model.ts'
@@ -7,6 +7,7 @@ import { documentRevisionState, noteDocumentRevisionTextEdit, reconcileDocumentR
 import { createDocumentRevisionPreview, readDocumentReview, resolveDocumentRevisions, setDocumentRevisionTracking } from '../src/features/document/services/document-review.ts'
 import { replaceSelectionText } from '../src/features/document/services/document-text-replacement.ts'
 import { applyImportedDocumentRevisions } from '../src/parser/document-native-revisions.ts'
+import { documentRevisionMarkers, documentRevisionOnLine } from '../src/features/document/rendering/document-revision-markers.ts'
 
 // Drafts; real command, history, Canvas and DOCX acceptance are deferred.
 const editor = { documentId: 'd', userId: 'editor', author: 'Mira', date: '2026-12-04T01:02:00Z' }
@@ -131,4 +132,25 @@ test('a Word cache refresh has no tracked entries when applied to a paragraph by
   noteDocumentRevisionTextEdit(draft, 'p', { start: 7, end: 8, text: 'linked' })
   reconcileDocumentRevisionsAfterEdit(before, draft, editor)
   assert.deepEqual(revisions(draft), [])
+})
+
+test('marked preview decorates inserted and deleted text using offsets from the same detached model', () => {
+  const base = fixture('AxB')
+  const candidate = edit(base, 1, 2, '🙂')
+  const marked = createDocumentRevisionPreview(candidate, 'markup')
+  assert.deepEqual(marked.blocks[0].runs.filter(run => run.text).map(run => [run.text, !!run.underline, !!run.strike]), [
+    ['A', false, false], ['x', false, true], ['🙂', true, false], ['B', false, false],
+  ])
+  assert.equal(text(candidate), 'A🙂B')
+  assert.equal(revisions(candidate).length, 2)
+})
+
+test('the live Canvas marker follows a rewrapped deletion at the line start and a deletion at paragraph end', () => {
+  let draft = edit(fixture('abcdef'), 2, 3, '')
+  draft = edit(draft, 4, 5, '')
+  const marks = documentRevisionMarkers(draft, editor)
+  assert.equal(documentRevisionOnLine(marks, 'p', 0, 2), false)
+  assert.equal(documentRevisionOnLine(marks, 'p', 2, 3), true)
+  assert.equal(documentRevisionOnLine(marks, 'p', 3, 4), true)
+  assert.equal(documentRevisionOnLine(marks, 'different', 0, 4), false)
 })

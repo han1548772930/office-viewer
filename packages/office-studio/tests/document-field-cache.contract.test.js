@@ -248,6 +248,78 @@ describe('field cache history', () => {
     } finally { studio.dispose() }
   })
 
+  test('reopening relocates pending insertions and deletions in live content and both history branches', () => {
+    const { studio, document, id } = fixture()
+    try {
+      document.setRevisionTracking(true)
+      document.executeCommand({ id: 'doc.command.insert-text', text: '??' }, selection(4))
+      const [insertion] = document.getReviewState().items
+      document.executeCommand({ id: 'doc.command.insert-text', text: '' }, { anchor: point(6), focus: point(7) })
+      const deletion = document.getReviewState().items.find(item => item.kind === 'deletion')
+      assert.equal(deletion.text, 'a')
+      assert.equal(document.undo(), true)
+      document.save()
+      const stack = studio.editor.history.units[id]
+      const savepoint = [stack.revision, stack.savedRevision, stack.undo.length, stack.redo.length]
+
+      assert.equal(document.refreshFields({ locale: 'en-US', timestamp, onOpen: true }).changed, true)
+      assert.equal(document.getText(), '2030-06-15T??ail')
+      const anchors = () => document.getReviewState().items.map(item =>
+        [item.id, item.text, item.selection.anchor.blockId, item.selection.anchor.offset, item.selection.focus.offset])
+      assert.deepEqual(anchors(), [[insertion.id, '??', 'body', 11, 13]])
+      assert.deepEqual([stack.revision, stack.savedRevision, stack.undo.length, stack.redo.length], savepoint)
+      assert.equal(document.undo(), true)
+      assert.deepEqual(anchors(), [])
+      assert.equal(document.getText(), '2030-06-15Tail')
+      assert.equal(document.redo(), true)
+      assert.deepEqual(anchors(), [[insertion.id, '??', 'body', 11, 13]])
+      assert.equal(document.redo(), true)
+      assert.deepEqual(anchors(), [[insertion.id, '??', 'body', 11, 13], [deletion.id, 'a', 'body', 13, 13]])
+      const reopened = new OfficeStudio({ document: document.save() })
+      try {
+        assert.deepEqual(new FDocument(reopened, document.id).getReviewState().items.map(item =>
+          [item.id, item.selection.anchor.offset]), [[insertion.id, 11], [deletion.id, 13]])
+      } finally { reopened.dispose() }
+    } finally { studio.dispose() }
+  })
+
+  test('explicit field refresh also stays untracked in a local-only session without revision metadata', () => {
+    const { studio, document } = fixture()
+    try {
+      document.setLocalRevisionTracking(true)
+      assert.equal(document.refreshFields({ locale: 'en-US', timestamp }).changed, true)
+      assert.equal(document.getText(), '2030-06-15Tail')
+      assert.deepEqual(document.getReviewState().items, [])
+      document.executeCommand({ id: 'doc.command.insert-text', text: '!' }, selection(11))
+      assert.deepEqual(document.getReviewState().items.map(item => item.text), ['!'])
+    } finally { studio.dispose() }
+  })
+
+  test('explicit cross-paragraph refresh moves the tail revision and records only the cache undo', () => {
+    const model = { ...createBlankDocument(), id: 'cross-paragraph-field-revisions' }
+    const first = { ...createParagraph('old'), id: 'body' }, tail = { ...createParagraph('Tail'), id: 'tail' }
+    setDocumentTextFields(first, [{ id: 'date', field: 'DATE', instruction: 'DATE \\@ "yyyy-MM-dd"',
+      startOffset: 0, endOffset: 0, endBlockId: tail.id, cachedResult: 'old\n' }])
+    model.blocks = [first, tail]
+    const studio = new OfficeStudio({ document: model }), document = new FDocument(studio, model.id)
+    try {
+      document.setRevisionTracking(true)
+      const caret = { blockId: 'tail', offset: 1 }
+      document.executeCommand({ id: 'doc.command.insert-text', text: '!' }, { anchor: caret, focus: caret })
+      const [before] = document.getReviewState().items
+      assert.equal(document.refreshFields({ locale: 'en-US', timestamp }).changed, true)
+      const [after] = document.getReviewState().items
+      assert.equal(document.getText(), '2030-06-15T!ail')
+      assert.equal(document.getReviewState().items.length, 1)
+      assert.equal(after.id, before.id)
+      assert.deepEqual(after.selection.anchor, point(11))
+      assert.equal(document.undo(), true)
+      assert.deepEqual(document.getReviewState().items[0].selection.anchor, caret)
+      assert.equal(document.redo(), true)
+      assert.deepEqual(document.getReviewState().items[0].selection.anchor, point(11))
+    } finally { studio.dispose() }
+  })
+
   test('a failed cache projection cannot partially rewrite retained history snapshots', () => {
     const before = { ...createBlankDocument(), id: 'cache-before', name: 'Before' }
     const after = { ...before, name: 'After' }

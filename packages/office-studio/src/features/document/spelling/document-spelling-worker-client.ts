@@ -1,0 +1,85 @@
+import { documentSpellingDictionaries, type DocumentSpellingWorkerOptions } from './document-spelling-dictionaries'
+import { DOCUMENT_SPELLING_TASK_TIMEOUT, packDocumentSpellingWords, type DocumentSpellingWorkerRequest, type DocumentSpellingWorkerReply, type DocumentSpellingWorkerMetrics } from './document-spelling-protocol'
+
+interface Pending { language: string; type: 'checked' | 'suggestions'; resolve: (reply: DocumentSpellingWorkerReply) => void; reject: (error: unknown) => void }
+export interface DocumentSpellingLexicon {
+  has(language: string): boolean
+  check(language: string, words: readonly string[], signal?: AbortSignal): Promise<Uint8Array>
+  suggest(language: string, word: string, signal?: AbortSignal): Promise<string[]>
+  dispose(): void
+}
+
+type Job = Exclude<DocumentSpellingWorkerRequest, { type: 'cancel' }>
+type Payload = Pick<Extract<Job, { type: 'check' }>, 'type' | 'text' | 'offsets'> | Pick<Extract<Job, { type: 'suggest' }>, 'type' | 'word'>
+const abortError = (signal?: AbortSignal) => signal?.reason ?? new DOMException('拼写检查已取消。', 'AbortError')
+
+export class DocumentSpellingWorker implements DocumentSpellingLexicon {
+  private readonly source: ReturnType<typeof documentSpellingDictionaries>
+  private readonly wasmModuleUrl: string
+  private readonly pending = new Map<number, Pending>()
+  private worker?: Worker
+  private nextId = 0
+  private closed = false
+  lastMetrics?: DocumentSpellingWorkerMetrics
+
+  constructor(private readonly options: DocumentSpellingWorkerOptions = {}) {
+    const base = new URL(import.meta.env?.BASE_URL ?? '/', globalThis.location?.href ?? 'http://localhost/')
+    this.source = documentSpellingDictionaries(new URL(options.dictionaryRoot ?? 'document-spelling/', base).href, options.dictionaries)
+    this.wasmModuleUrl = new URL(options.wasmModuleUrl ?? 'compute/office_compute.js', base).href
+  }
+  has(language: string): boolean { return this.source.has(language) }
+  async check(language: string, words: readonly string[], signal?: AbortSignal): Promise<Uint8Array> {
+    const packed = packDocumentSpellingWords(words)
+    const result = await this.request(language, { type: 'check', ...packed }, signal, [packed.text.buffer, packed.offsets.buffer])
+    if (result.type !== 'checked' || !(result.flags instanceof Uint8Array) || result.flags.length !== words.length || result.flags.some(flag => flag > 1)) throw new TypeError('拼写检查 Worker 返回的词标记无效。')
+    return result.flags
+  }
+  async suggest(language: string, word: string, signal?: AbortSignal): Promise<string[]> {
+    const result = await this.request(language, { type: 'suggest', word }, signal)
+    if (result.type !== 'suggestions' || !Array.isArray(result.candidates) || result.candidates.length > 16 || result.candidates.some(item => typeof item !== 'string')) throw new TypeError('拼写建议无效。')
+    return result.candidates
+  }
+  dispose(): void { this.closed = true; this.stop(abortError()) }
+
+  private start(): Worker {
+    if (this.worker) return this.worker
+    const worker = this.options.workerFactory ? this.options.workerFactory() : new Worker(new URL('./document-spelling.worker.ts', import.meta.url), { type: 'module' })
+    this.worker = worker
+    worker.onmessage = ({ data }: MessageEvent<DocumentSpellingWorkerReply>) => {
+      if (this.worker !== worker || !data) return
+      const entry = this.pending.get(data.id)
+      if (!entry) return
+      if (entry.language !== data.language || data.type !== entry.type && data.type !== 'error') entry.reject(new TypeError('拼写 Worker 响应与请求不符。'))
+      else if (data.type === 'error') entry.reject(new Error(data.error))
+      else { this.lastMetrics = data.metrics; entry.resolve(data) }
+    }
+    worker.onerror = event => { if (this.worker === worker) this.stop(new Error(event.message || '拼写 Worker 无法加载。')) }
+    worker.onmessageerror = () => { if (this.worker === worker) this.stop(new Error('拼写 Worker 结果无法读取。')) }
+    return worker
+  }
+  private stop(error: unknown): void {
+    this.worker?.terminate(); this.worker = undefined
+    for (const entry of this.pending.values()) entry.reject(error)
+    this.pending.clear()
+  }
+  private request(language: string, payload: Payload, signal?: AbortSignal, transfers: Transferable[] = []): Promise<DocumentSpellingWorkerReply> {
+    if (this.closed || signal?.aborted) return Promise.reject(abortError(signal))
+    const source = this.source.get(language)
+    if (!source) return Promise.reject(new Error(`未安装校对词典：${language}`))
+    const worker = this.start(), id = ++this.nextId
+    return new Promise((resolve, reject) => {
+      const finish = () => { this.pending.delete(id); clearTimeout(timer); signal?.removeEventListener('abort', cancel) }
+      const fail = (error: unknown) => { finish(); reject(error) }
+      const cancel = () => { fail(abortError(signal)); worker.postMessage({ type: 'cancel', id } satisfies DocumentSpellingWorkerRequest) }
+      const timer = setTimeout(() => this.stop(new Error('拼写词典请求超时。')), DOCUMENT_SPELLING_TASK_TIMEOUT)
+      this.pending.set(id, { language, type: payload.type === 'check' ? 'checked' : 'suggestions', resolve: data => { finish(); resolve(data) }, reject: fail })
+      signal?.addEventListener('abort', cancel, { once: true })
+      if (signal?.aborted) { cancel(); return }
+      try {
+        const job: Job = { ...payload, id, language, aff: new URL(source.aff, globalThis.location?.href ?? this.wasmModuleUrl).href,
+          dic: new URL(source.dic, globalThis.location?.href ?? this.wasmModuleUrl).href, wasmUrl: this.wasmModuleUrl, deadline: Date.now() + DOCUMENT_SPELLING_TASK_TIMEOUT }
+        worker.postMessage(job, transfers)
+      } catch (error) { fail(error) }
+    })
+  }
+}

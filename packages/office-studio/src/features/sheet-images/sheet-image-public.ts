@@ -65,6 +65,7 @@ export interface UniverWorksheetData extends Record<string, unknown> {
   backgroundImage?: UniverWorksheetBackgroundImage
 }
 export interface UniverWorkbookData extends Record<string, unknown> {
+  externalLinks?: import('../../domain/sheet-external-links.ts').WorkbookExternalLinks
   nativeProtection?: import('../../domain/workbook-native-protection.ts').NativeWorkbookProtection
   calculationSettings?: import('../../domain/workbook-calculation.ts').IWorkbookCalculationSettings
   printSettings?: import('../../domain/sheet-print.ts').SheetPrintSettings

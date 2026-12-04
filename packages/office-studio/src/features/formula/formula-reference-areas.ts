@@ -44,7 +44,7 @@ function readQualifier(source: string, start: number): Qualifier | undefined {
       break
     }
   } else {
-    const matched = /^(?:\[[^\]\r\n]+\])?[\p{L}\p{N}_\\][\p{L}\p{N}_.\\]*(?::[\p{L}\p{N}_\\][\p{L}\p{N}_.\\]*)?!/u.exec(source.slice(start))
+    const matched = /^(?:(?:\[[^\]\r\n]+\])?[\p{L}\p{N}_\\][\p{L}\p{N}_.\\]*(?::[\p{L}\p{N}_\\][\p{L}\p{N}_.\\]*)?|\[[1-9]\d*\])!/u.exec(source.slice(start))
     if (matched) { end = start + matched[0].length - 1; text = matched[0].slice(0, -1) }
   }
   if (text === undefined) return undefined
@@ -207,6 +207,15 @@ export function readFormulaSheetQualifier(source: string, start: number): (Formu
   return qualifier ? { sheetName: qualifier.sheetName, external: qualifier.external, threeDimensional: qualifier.threeDimensional, end: qualifier.end } : undefined
 }
 
+/** Native external names also occur without a sheet or exclamation mark. */
+export function readBareFormulaExternalName(formula: string, start: number): { qualifier: string; name: string; end: number } | undefined {
+  if (formula[start] !== '[' || identifier(formula[start - 1])) return undefined
+  const match = /^(\[[1-9]\d{0,6}\])([\p{L}_\\][\p{L}\p{M}\p{N}_.\\]*)/u.exec(formula.slice(start))
+  if (!match) return undefined
+  const end = start + match[0].length
+  return formula[end] === '!' || formula[end] === '[' ? undefined : { qualifier: match[1]!, name: match[2]!, end }
+}
+
 /** The same lexical boundary also covers sheet-local names, which are not A1 reference areas. */
 export function mapFormulaSheetQualifiers(formula: string,
   transform: (qualifier: Readonly<FormulaSheetQualifier>) => string | null): string {
@@ -224,6 +233,13 @@ export function mapFormulaSheetQualifiers(formula: string,
       continue
     }
     const qualifier = !identifier(formula[index - 1]) ? readQualifier(formula, index) : undefined
+    const bareExternal = !qualifier && readBareFormulaExternalName(formula, index)
+    if (bareExternal) {
+      const name = transform({ sheetName: bareExternal.qualifier, external: true, threeDimensional: false })
+      if (name !== bareExternal.qualifier) patches.push({ start: index, end: bareExternal.end,
+        text: name === null ? '#REF!' : `${name}${bareExternal.name}` })
+      index = bareExternal.end; continue
+    }
     if (qualifier) {
       const name = transform({ sheetName: qualifier.sheetName, external: qualifier.external,
         threeDimensional: qualifier.threeDimensional })

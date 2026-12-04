@@ -1,4 +1,5 @@
 import type { OfficeStudio } from './office-studio.ts'
+import { nativeFormulaHidden } from '../features/sheet-protection/sheet-native-capabilities.ts'
 import type { WorkbookModel } from '../domain/model.ts'
 import type { FormulaDependencyGraph, FormulaReference, FormulaRangeReference } from '../features/formula/formula-types.ts'
 import { sheetFormulaHostPolicy } from '../features/sheet-workbench/sheet-formula-policy.ts'
@@ -81,7 +82,7 @@ export class FormulaPublicQueryService {
       for (const [key, references] of source.graph.dependencies) {
         const separator = key.lastIndexOf('!'), sheetId = key.slice(0, separator), coordinates = key.slice(separator + 1).split(':')
         const row = Number(coordinates[0]), column = Number(coordinates[1]), sheet = sheets.get(sheetId), cell = sheet?.cells[`${row}:${column}`]
-        if (!sheet || !cell?.formula || policy.canReadCell?.(sheet, row, column) === false) { await pause(); continue }
+        if (!sheet || !cell?.formula || policy.canReadCell?.(sheet, row, column) === false || nativeFormulaHidden(source.workbook, sheet, row, column)) { await pause(); continue }
         const rangeList: FormulaUnitRange[] = [], seen = new Set<string>()
         for (const reference of references) {
           const range = referenceRange(source.id, sheetId, source.workbook, reference)

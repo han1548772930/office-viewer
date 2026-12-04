@@ -57,6 +57,7 @@ pub mod office_ole;
 pub mod delimited;
 pub mod sheet_xml_data;
 pub mod sheet_editable_ranges;
+pub mod sheet_external_links;
 pub mod sheet_native_protection;
 pub mod workbook_native_protection;
 mod office_embed_source;

@@ -20,6 +20,7 @@ import { cloneModel } from '../domain/serialization'
 import { importOfficeEmbedResource } from '../features/embedding/office-embed-model'
 import { importOfficeOleResource } from '../features/attachments/office-ole-resource'
 import { hydrateOfficeEmbedWorkbook } from '../features/embedding/office-embed-public'
+import { normalizeWorkbookExternalLinks } from '../domain/sheet-external-links.ts'
 import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
 import { normalizeNativeEditableRanges } from '../domain/sheet-native-editable-ranges.ts'
@@ -127,6 +128,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
     if (sheet.worksheetProtection) setWorksheetProtectionRule(sheet, sheet.worksheetProtection)
   })
   next.activeSheetId = next.sheets.some((sheet) => sheet.id === next.activeSheetId) ? next.activeSheetId : next.sheets[0]!.id
+  if (model.externalLinks !== undefined) next.externalLinks = normalizeWorkbookExternalLinks(model.externalLinks)
   next.calculationMode ??= 'automatic'
   next.calculationSettings = normalizeWorkbookCalculationSettings(model.calculationSettings)
   next.pivotTables ??= []
@@ -199,6 +201,7 @@ export function workbookFromInput(value: WorkbookInput = {}): WorkbookModel {
   if (input.watermark !== undefined) base.watermark = normalizeSheetWatermark(input.watermark)
   if (input.printSettings !== undefined) base.printSettings = normalizeSheetPrintSettings(input.printSettings)
   if (input.metadata) base.metadata = clone(input.metadata) as WorkbookModel['metadata']
+  if (input.externalLinks !== undefined) base.externalLinks = normalizeWorkbookExternalLinks(input.externalLinks)
   if (input.nativeProtection !== undefined) base.nativeProtection = normalizeNativeWorkbookProtection(input.nativeProtection)
   if (Array.isArray(input.tables)) {
     const meta = input.tables.map((table: unknown) => table && typeof table === 'object' && 'meta' in table && table.meta !== undefined

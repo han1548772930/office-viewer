@@ -1,0 +1,5 @@
+# Match the pinned upstream blobs byte for byte.
+*.aff -text
+*.dic -text
+*.txt -text
+*.md -text

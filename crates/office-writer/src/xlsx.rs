@@ -29,6 +29,8 @@ mod data_validation;
 mod defined_names;
 #[path = "xlsx_dimensions.rs"]
 mod dimensions;
+#[path = "xlsx_axis_styles.rs"]
+mod axis_styles;
 #[path = "xlsx_embeds.rs"]
 mod embedded_snapshots;
 #[path = "xlsx_formula_calendar.rs"]
@@ -95,6 +97,8 @@ const MAX_COLUMN_INDEX: u32 = 16_383;
 #[serde(rename_all = "camelCase")]
 struct WorkbookInput {
     #[serde(default)]
+    external_links: Option<office_io_common::sheet_external_links::ExternalLinks>,
+    #[serde(default)]
     native_protection: Option<office_io_common::workbook_native_protection::WorkbookProtection>,
     #[serde(default)]
     print_settings: Option<Value>,
@@ -130,6 +134,8 @@ struct WorkbookInput {
     table_theme_catalog: Vec<office_io_common::table_theme::ThemeCatalogEntry>,
     #[serde(default)]
     default_style: Option<Value>,
+    #[serde(default)]
+    styles: Map<String, Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -169,6 +175,16 @@ struct SheetInput {
     column_widths: BTreeMap<String, f64>,
     #[serde(default)]
     row_heights: BTreeMap<String, f64>,
+    #[serde(default)]
+    default_style: Option<Value>,
+    #[serde(default)]
+    row_styles: BTreeMap<String, Value>,
+    #[serde(default)]
+    column_styles: BTreeMap<String, Value>,
+    #[serde(default)]
+    row_style_spans: Vec<dimensions::AxisSpanInput<Value>>,
+    #[serde(default)]
+    column_style_spans: Vec<dimensions::AxisSpanInput<Value>>,
     #[serde(default)]
     axis_unit: Option<String>,
     #[serde(default)]
@@ -1266,8 +1282,9 @@ fn worksheet_xml(
     ));
     out.push_str("</sheetView></sheetViews>");
     let axis = dimensions::prepare(sheet)?;
+    let styles = axis_styles::prepare(workbook, sheet, registry)?;
     out.push_str(&outline.format_xml(&axis.format_xml())?);
-    out.push_str(&outline.columns_xml(&axis.columns_xml())?);
+    out.push_str(&outline.columns_xml(&axis.columns_xml_with_styles(&styles.columns))?);
     out.push_str("<sheetData>");
     let mut by_row = BTreeMap::<u32, Vec<CellInput>>::new();
     for cell in cells {
@@ -1283,11 +1300,13 @@ fn worksheet_xml(
     // stream spans into the XML without constructing a million-row lookup map.
     let mut manual_hidden_rows = axis.manual_hidden_row_indices().peekable();
     let mut outline_rows = outline.row_indices().peekable();
+    let mut styled_rows = styles.row_indices().peekable();
     while let Some(row) = [
         cell_rows.peek().map(|(row, _)| *row),
         dimension_rows.peek().copied(),
         manual_hidden_rows.peek().copied(),
         outline_rows.peek().copied(),
+        styled_rows.peek().copied(),
     ]
     .into_iter()
     .flatten()
@@ -1307,12 +1326,18 @@ fn worksheet_xml(
         if outline_rows.peek() == Some(&row) {
             outline_rows.next();
         }
+        if styled_rows.peek() == Some(&row) {
+            styled_rows.next();
+        }
         row_cells.sort_by_key(|cell| cell.col.unwrap_or(0));
         let hidden = hidden_rows.contains(&row)
             || axis.manual_row_hidden(row)
             || outline.row_hidden(row)
             || axis.row_size(row).height == 0.0;
         let mut attrs = format!(" r=\"{}\"", row + 1);
+        if let Some(style) = styles.row_style(row) {
+            attrs.push_str(&format!(" s=\"{style}\" customFormat=\"1\""));
+        }
         attrs.push_str(&axis.row_attributes(row));
         attrs.push_str(&outline.row_attributes(row));
         if hidden {
@@ -2090,8 +2115,11 @@ fn cell_xml(
     let row = cell.row.unwrap_or(0);
     let col = cell.col.unwrap_or(0);
     let reference = cell_ref(row, col);
-    let style_id = registry.register(cell.style.as_ref());
-    let mut out = format!("<c r=\"{}\" s=\"{}\"", reference, style_id);
+    let mut out = format!("<c r=\"{reference}\"");
+    if let Some(style) = cell.style.as_ref() {
+        let style_id = registry.register(Some(style));
+        out.push_str(&format!(" s=\"{style_id}\""));
+    }
     let formula = cell.formula.as_deref().filter(|value| !value.is_empty());
     let rich_text = if formula.is_none() {
         rich_runs(&cell.rich_text, &style_key(cell.style.as_ref()).font)
@@ -2392,7 +2420,9 @@ fn workbook_xml(workbook: &WorkbookInput) -> Result<String, ExportError> {
     out.push_str(&format!(
         "<workbook xmlns=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\">"
     ));
-    out.push_str(&format!("<fileVersion appName=\"xl\" lastEdited=\"7\" lowestEdited=\"7\" rupBuild=\"1\"/><workbookPr date1904=\"{}\"/>", if workbook.date1904 { 1 } else { 0 }));
+    let update_links = workbook.external_links.as_ref().and_then(|links| links.update_mode.as_deref())
+        .map(|mode| format!(" updateLinks=\"{}\"", esc(mode))).unwrap_or_default();
+    out.push_str(&format!("<fileVersion appName=\"xl\" lastEdited=\"7\" lowestEdited=\"7\" rupBuild=\"1\"/><workbookPr date1904=\"{}\"{update_links}/>", if workbook.date1904 { 1 } else { 0 }));
     if let Some(protection) = &workbook.native_protection {
         out.push_str(&protection.to_xml().map_err(ExportError::invalid)?);
     }
@@ -2421,6 +2451,15 @@ fn workbook_xml(workbook: &WorkbookInput) -> Result<String, ExportError> {
         ));
     }
     out.push_str("</sheets>");
+    if let Some(links) = &workbook.external_links && !links.links.is_empty() {
+        out.push_str("<externalReferences>");
+        for index in 1..=links.links.len() {
+            out.push_str(&format!("<externalReference r:id=\"rIdExternalLink{index}\"/>"));
+        }
+        out.push_str("</externalReferences>");
+    }
+    out.push_str(&defined_names::write(workbook, &sheet_names)?);
+    out.push_str("<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\" forceFullCalc=\"1\"/>");
     let pivot_count = workbook.pivot_tables.as_ref().map_or(0, Vec::len);
     if pivot_count > 0 {
         out.push_str(&format!("<pivotCaches count=\"{pivot_count}\">"));
@@ -2433,8 +2472,7 @@ fn workbook_xml(workbook: &WorkbookInput) -> Result<String, ExportError> {
         }
         out.push_str("</pivotCaches>");
     }
-    out.push_str(&defined_names::write(workbook, &sheet_names)?);
-    out.push_str("<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\" forceFullCalc=\"1\"/></workbook>");
+    out.push_str("</workbook>");
     Ok(out)
 }
 
@@ -3212,6 +3250,28 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             sparkline::append_indexed_colors(styles, palette)?,
         )?,
     )?;
+    if let Some(links) = &workbook.external_links {
+        links.validate().map_err(ExportError::invalid)?;
+        let mut link_bytes: usize = 0;
+        for (index, link) in links.links.iter().enumerate() {
+            let slot = index + 1;
+            let path = format!("xl/externalLinks/externalLink{slot}.xml");
+            let content = office_io_common::sheet_external_links::write_link(link).map_err(ExportError::invalid)?;
+            link_bytes = link_bytes.saturating_add(content.len());
+            for relation in &link.relationships {
+                link_bytes = link_bytes.saturating_add(relation.target.len() + relation.kind.len() + relation.id.len());
+            }
+            if link_bytes > office_io_common::sheet_external_links::MAX_LINK_BYTES {
+                return Err(ExportError::invalid("External links exceed the package budget"));
+            }
+            package.add_xml(&path, "application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml", content)?;
+            package.add_relationship(Some("xl/workbook.xml"), &format!("rIdExternalLink{slot}"),
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink", &path[3..], false)?;
+            for relation in &link.relationships {
+                package.add_relationship(Some(&path), &relation.id, &relation.kind, &relation.target, true)?;
+            }
+        }
+    }
     package.add_xml(
         "xl/workbook.xml",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",

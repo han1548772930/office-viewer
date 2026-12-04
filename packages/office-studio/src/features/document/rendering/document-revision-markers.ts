@@ -1,0 +1,51 @@
+import type { DocumentModel } from '../../../domain/model'
+import { isDocumentTextBoundary } from '../model/document-story'
+import { blockAtPoint, runText } from '../model/document-model'
+import { documentRevisionState, documentRevisionTargets } from '../model/document-revisions'
+import { permissionTargetsForBlock, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
+
+interface Interval { start: number; end: number }
+interface ParagraphMarks { length: number; intervals: Interval[] }
+export type DocumentRevisionMarkerIndex = ReadonlyMap<string, ParagraphMarks>
+
+/** Layout chrome only. The live editable model still contains only the final text. */
+export function documentRevisionMarkers(model: DocumentModel, permission: DocumentPermissionContext): DocumentRevisionMarkerIndex {
+  const marks = new Map<string, ParagraphMarks>(), changes = documentRevisionState(model).changes
+  if (!changes.length) return marks
+  const targets = documentRevisionTargets(model), sources = new Map<string, string | undefined>()
+  for (const change of changes) {
+    const blockId = change.blockId
+    if (!sources.has(blockId)) {
+      const allowed = resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', permissionTargetsForBlock(model, blockId)).allowed
+      const target = allowed && targets.get(blockId), block = target && blockAtPoint(model, target)
+      sources.set(blockId, block ? runText(block.runs) : undefined)
+    }
+    const text = sources.get(blockId), start = change.startOffset, end = change.endOffset
+    if (text === undefined || start > end || !isDocumentTextBoundary(text, start) || !isDocumentTextBoundary(text, end)) continue
+    const row = marks.get(blockId) ?? { length: text.length, intervals: [] }
+    row.intervals.push({ start, end }); marks.set(blockId, row)
+  }
+  for (const row of marks.values()) row.intervals.sort((a, b) => a.end - b.end)
+  return marks
+}
+
+export function documentRevisionOnLine(index: DocumentRevisionMarkerIndex, blockId: string, start: number, end: number): boolean {
+  const row = index.get(blockId)
+  if (!row) return false
+  let first = 0, limit = row.intervals.length
+  while (first < limit) {
+    const middle = (first + limit) >>> 1
+    if (row.intervals[middle]!.end < start) first = middle + 1
+    else limit = middle
+  }
+  for (let cursor = first; cursor < row.intervals.length; cursor++) {
+    const mark = row.intervals[cursor]!
+    if (mark.start === mark.end) {
+      if (mark.start >= start && (mark.start < end || mark.start === end && end === row.length)) return true
+    } else if (mark.end > start && mark.start < end) return true
+    // Pending insertion ranges do not overlap; after the first interval
+    // strictly to the right of the line, all remaining intervals are later.
+    if (mark.start > end) break
+  }
+  return false
+}

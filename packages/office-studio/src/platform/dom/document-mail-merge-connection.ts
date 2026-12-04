@@ -9,7 +9,7 @@ export interface DocumentMailMergeConnectionDetails {
   table?: string
   sourceType?: string
   firstRowHeader?: boolean
-  hasRecipientSelection: boolean
+  recipientSelection?: { partName: string }
 }
 
 /** Read only native Word namespaces; untrusted extension elements cannot
@@ -26,11 +26,14 @@ export function readDocumentMailMergeConnection(connection: DocumentMailMergeCon
     return matches[0]
   }
   const value = (node: Element | undefined) => (node && word.map(namespace => node.getAttributeNS(namespace, 'val')).find(value => value !== null)) ?? undefined
-  const relation = (node: Element | undefined) => {
+  const relation = (node: Element | undefined, recipient = false) => {
     if (!node) return undefined
     const id = relationships.map(namespace => node.getAttributeNS(namespace, 'id')).find(value => value !== null)
     const edge = connection.package.relationships.find(edge => edge.id === id)
     if (!id || !edge) throw new TypeError('邮件合并数据源关系已丢失。')
+    if (recipient && (edge.external || !relationships.some(namespace => edge.kind === `${namespace}/recipientData` || edge.kind === `${namespace}/mailMergeRecipientData`))) {
+      throw new TypeError('原生收件人筛选必须指向文档内的收件人部件。')
+    }
     if (edge.external) return { target: edge.target, external: true }
     const partName = resolveDocumentCustomXmlTarget(connection.package.ownerPart, edge.target)
     if (!connection.package.parts.some(part => documentCustomXmlPartKey(part.partName) === documentCustomXmlPartKey(partName))) throw new TypeError('邮件合并数据源部件已丢失。')
@@ -38,8 +41,12 @@ export function readDocumentMailMergeConnection(connection: DocumentMailMergeCon
   }
   const odso = child(root, 'odso'), firstRow = odso && child(odso, 'fHdr'), headerValue = value(firstRow)
   if (headerValue !== undefined && !['true', 'false', '1', '0', 'on', 'off'].includes(headerValue)) throw new TypeError('原生邮件合并的首行表头设置无效。')
-  const firstRowHeader = odso ? !!firstRow && (headerValue === undefined || ['true', '1', 'on'].includes(headerValue)) : undefined
-  const hasRecipientSelection = !!odso && Array.from(odso.children).some(node => word.includes(node.namespaceURI ?? '') && node.localName === 'recipientData')
-  return { dataSource: relation(child(root, 'dataSource') ?? (odso && child(odso, 'src'))), headerSource: relation(child(root, 'headerSource')),
-    query: value(child(root, 'query')), table: odso ? value(child(odso, 'table')) : undefined, sourceType: value(child(root, 'dataType')), firstRowHeader, hasRecipientSelection }
+  const dataSource = relation(child(root, 'dataSource') ?? (odso && child(odso, 'src')))
+  const selection = relation(odso && child(odso, 'recipientData'), true)
+  // MS-OI29500 §2.1.368: Word applies fHdr only to Excel data sources.
+  const excel = /\.(?:xlsx|xls|xlsm|xlsb)(?:$|[?#])/iu.test(dataSource?.partName ?? dataSource?.target ?? '')
+  const firstRowHeader = odso && excel ? !!firstRow && (headerValue === undefined || ['true', '1', 'on'].includes(headerValue)) : undefined
+  return { dataSource, headerSource: relation(child(root, 'headerSource')),
+    query: value(child(root, 'query')), table: odso ? value(child(odso, 'table')) : undefined, sourceType: value(child(root, 'dataType')), firstRowHeader,
+    ...(selection?.partName ? { recipientSelection: { partName: selection.partName } } : {}) }
 }

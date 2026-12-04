@@ -3,9 +3,11 @@
 use serde::{Deserialize, Serialize};
 
 pub const NAMESPACE: &str = "urn:office-studio:xml-data-import:1";
+pub const SPREADSHEETML_NAMESPACE: &str = "urn:schemas-microsoft-com:office:spreadsheet";
 pub const SOURCE_LIMIT: usize = 16 * 1024 * 1024;
 pub const SOURCE_PART_LIMIT: usize = 32 * 1024 * 1024;
 pub const REGISTRY_LIMIT: usize = 1024 * 1024;
+pub const RETAINED_SOURCE_LIMIT: usize = 64 * 1024 * 1024;
 pub const SOURCE_RELATIONSHIP: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml";
 
@@ -54,6 +56,18 @@ impl Import {
         crate::conditional_format_xml::parse(&self.source)?;
         Ok(())
     }
+}
+
+/// Validate retained legacy workbook XML, which is provenance, not live sheet data.
+pub fn validate_spreadsheetml_source(source: &str) -> Result<(), String> {
+    if source.is_empty() || source.len() > SOURCE_LIMIT {
+        return Err("Invalid retained SpreadsheetML source size".into());
+    }
+    let root = crate::conditional_format_xml::parse(source.trim_start_matches('\u{feff}'))?;
+    if !root.is(SPREADSHEETML_NAMESPACE, "Workbook") {
+        return Err("Retained SpreadsheetML source must be a legacy XML Workbook".into());
+    }
+    Ok(())
 }
 
 /// Encode the retained decoded source according to its XML declaration.

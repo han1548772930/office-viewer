@@ -1,0 +1,84 @@
+/** Native cache DTO. `links[0]` is the `[1]` operand in workbook formulas. */
+export type WorkbookLinkUpdateMode = 'userSet' | 'always' | 'never'
+export interface WorkbookExternalLinks { updateMode?: WorkbookLinkUpdateMode; links: WorkbookExternalLink[] }
+export interface WorkbookExternalLink {
+  relationshipId?: string
+  relationships: WorkbookExternalRelationship[]
+  sheetNames: string[]
+  definedNames: WorkbookExternalName[]
+  sheets: WorkbookExternalSheet[]
+  opaqueXml?: string
+}
+export interface WorkbookExternalRelationship { id: string; kind: string; target: string }
+export interface WorkbookExternalName { name: string; refersTo?: string; sheetId?: number }
+export interface WorkbookExternalSheet { sheetId: number; refreshError?: boolean; cells: WorkbookExternalCell[] }
+export type WorkbookExternalCellType = 'n' | 'b' | 'e' | 's' | 'str' | 'd' | 'inlineStr'
+export interface WorkbookExternalCell { row: number; col: number; kind: WorkbookExternalCellType; value?: string; metadataIndex?: number }
+export const EXTERNAL_LINK_PATH_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath'
+export const WORKBOOK_EXTERNAL_LINK_LIMIT = 1024
+export const WORKBOOK_EXTERNAL_CACHE_CELLS = 1_000_000
+
+export function workbookExternalLinkTarget(link: WorkbookExternalLink): string | undefined {
+  return link.relationships.find(relation => relation.id === link.relationshipId && relation.kind.endsWith('/externalLinkPath'))?.target
+}
+
+/** Excel declares external workbook catalog indices as positive decimal numbers. */
+export function workbookLinkQualifier(value: string | undefined): { slot: number; sheetName: string } | undefined {
+  const match = value && /^\[([1-9]\d{0,6})\](.*)$/u.exec(value)
+  return match ? { slot: Number(match[1]), sheetName: match[2]! } : undefined
+}
+
+export function normalizeWorkbookExternalLinks(input: unknown): WorkbookExternalLinks {
+  const invalid = (): never => { throw new TypeError('工作簿外部链接数据无效或超出预算。') }
+  const object = (value: unknown) => !value || typeof value !== 'object' || Array.isArray(value) ? invalid() : value as Record<string, unknown>
+  const array = (value: unknown, limit: number) => !Array.isArray(value) || value.length > limit ? invalid() : value as unknown[]
+  const integer = (value: unknown, end: number) => typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value >= end ? invalid() : value
+  let textUnits = 0, cellCount = 0
+  const text = (value: unknown, limit: number, empty = false) => {
+    if (typeof value !== 'string' || value.length > limit || !empty && !value.length || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/u.test(value)) return invalid()
+    textUnits += value.length
+    if (textUnits > 64 * 1024 * 1024) return invalid()
+    return value
+  }
+  const inputRecord = object(input), updateMode = inputRecord.updateMode
+  if (updateMode !== undefined && updateMode !== 'userSet' && updateMode !== 'always' && updateMode !== 'never') return invalid()
+  const links = array(inputRecord.links, WORKBOOK_EXTERNAL_LINK_LIMIT).map((value): WorkbookExternalLink => {
+    const entry = object(value)
+    const relationships = array(entry.relationships, 4096).map(value => {
+      const relation = object(value)
+      return { id: text(relation.id, 1024), kind: text(relation.kind, 4096), target: text(relation.target, 8192) }
+    })
+    if (new Set(relationships.map(relation => relation.id)).size !== relationships.length) return invalid()
+    const relationshipId = entry.relationshipId === undefined ? undefined : text(entry.relationshipId, 1024)
+    const opaqueXml = entry.opaqueXml === undefined ? undefined : text(entry.opaqueXml, 32 * 1024 * 1024)
+    if (opaqueXml === undefined && relationshipId !== undefined && !relationships.some(relation => relation.id === relationshipId && relation.kind.endsWith('/externalLinkPath'))) return invalid()
+    const sheetNames = array(entry.sheetNames, 65536).map(value => text(value, 255))
+    if (new Set(sheetNames.map(name => name.toLowerCase())).size !== sheetNames.length) return invalid()
+    const definedNames = array(entry.definedNames, 65536).map(value => {
+      const name = object(value)
+      return { name: text(name.name, 1024),
+        ...(name.refersTo === undefined ? {} : { refersTo: text(name.refersTo, 262144, true) }),
+        ...(name.sheetId === undefined ? {} : { sheetId: integer(name.sheetId, sheetNames.length) }) }
+    })
+    const sheets = array(entry.sheets, sheetNames.length).map(value => {
+      const sheet = object(value), sheetId = integer(sheet.sheetId, sheetNames.length), seen = new Set<number>()
+      if (sheet.refreshError !== undefined && typeof sheet.refreshError !== 'boolean') return invalid()
+      const cells = array(sheet.cells, WORKBOOK_EXTERNAL_CACHE_CELLS - cellCount).map((value): WorkbookExternalCell => {
+        const cell = object(value), row = integer(cell.row, 1_048_576), col = integer(cell.col, 16_384)
+        const key = row * 16_384 + col, kind = cell.kind
+        if (seen.has(key) || !['n', 'b', 'e', 's', 'str', 'd', 'inlineStr'].includes(kind as string)) return invalid()
+        seen.add(key); cellCount++
+        const scalar = cell.value === undefined ? undefined : text(cell.value, 262144, true)
+        if (scalar && (kind === 'n' && (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(scalar.trim()) || !Number.isFinite(Number(scalar)))
+          || kind === 'b' && !['0', '1', 'true', 'false'].includes(scalar.trim()))) return invalid()
+        return { row, col, kind: kind as WorkbookExternalCellType,
+          ...(scalar === undefined ? {} : { value: scalar }),
+          ...(cell.metadataIndex === undefined ? {} : { metadataIndex: integer(cell.metadataIndex, 2 ** 32) }) }
+      })
+      return { sheetId, cells, ...(sheet.refreshError ? { refreshError: true } : {}) }
+    })
+    if (new Set(sheets.map(sheet => sheet.sheetId)).size !== sheets.length) return invalid()
+    return { ...(relationshipId === undefined ? {} : { relationshipId }), ...(opaqueXml === undefined ? {} : { opaqueXml }), relationships, sheetNames, definedNames, sheets }
+  })
+  return { ...(updateMode === undefined ? {} : { updateMode }), links }
+}

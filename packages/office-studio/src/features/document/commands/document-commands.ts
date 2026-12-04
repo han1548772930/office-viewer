@@ -580,7 +580,7 @@ function executeDocumentCommandMutation(
     case 'doc.command.set-heading-collapsed': return setDocumentHeadingCollapsed(model, selection, command.paragraphId, command.collapsed, context)
     case 'doc.command.insert-text': {
       const controlEdit = { activeControlId: command.activeContentControlId }
-      return applyDocumentInputAutoFormat(model, selection, command.text, command.autoFormat, context, controlEdit)
+      return applyDocumentInputAutoFormat(model, selection, command.text, command.autoFormat, context, controlEdit, command.marks)
         ?? replaceSelectionText(model, selection, command.text, command.marks, controlEdit)
     }
     case 'doc.command.delete': return deleteContent(model, selection, command.direction, { activeControlId: command.activeContentControlId })

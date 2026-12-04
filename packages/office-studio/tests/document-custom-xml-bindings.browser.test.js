@@ -114,12 +114,31 @@ test('native IF instruction XML resolves nested quoted MERGEFIELD and locked cac
         instructionXml: '<w:r><w:instrText> IF "</w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"' + (locked ? ' w:fldLock="1"' : '') + '/></w:r>'
           + '<w:r><w:instrText> MERGEFIELD Name </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Old</w:t></w:r>'
           + '<w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:instrText>" = "Mira" "yes" "no" </w:instrText></w:r>' } } })
-    return [false, true].map(locked => {
-      const field = make(locked), instruction = f.mergeFields.documentMailMergeNativeInstruction(field, context)
-      return f.mergeFields.evaluateDocumentMailMergeField({ ...field, instruction }, context)
-    })
+    return [false, true].map(locked => f.mergeFields.evaluateDocumentMailMergeField(make(locked), context))
   })
   assert.deepEqual(observed, ['yes', 'no'])
+})
+
+test('native conditional merge uses only the selected branch and keeps each embedded value literal', async () => {
+  const observed = await page.evaluate(() => {
+    const f = window.xmlBindingFixture, model = f.make([]), block = f.paragraph('p', 'old')
+    model.blocks = [block]
+    const code = ' IF 1 = 1 "To: " "" '
+    const field = { id: 'native-if', field: 'IF', instruction: code, cachedResult: 'old', startOffset: 0, endOffset: 3,
+      metadata: { source: { instruction: code, instructionXml: '<w:r><w:instrText> IF 1 = 1 "To: </w:instrText></w:r>'
+        + '<w:fldSimple w:instr="MERGEFIELD Name"><w:r><w:t>Stale</w:t></w:r></w:fldSimple>'
+        + '<w:r><w:instrText>" "</w:instrText></w:r>'
+        + '<w:fldSimple w:instr="MERGEFIELD NotInThisSource"><w:r><w:t>Other</w:t></w:r></w:fldSimple><w:r><w:instrText>" </w:instrText></w:r>' } } }
+    block.metadata.documentTextFields = { version: 1, fields: [field] }
+    const opened = f.open(model)
+    try {
+      opened.document.setMailMergeData({ version: 1, fields: ['Name'], records: [['Mira "{MERGEFIELD Leak}"']] })
+      const output = opened.document.createMailMergeDocument(0).getModel()
+      return { source: opened.document.getText(), result: output.blocks[0].runs.map(run => run.text).join(''),
+        fields: output.blocks[0].metadata.documentTextFields?.fields.length ?? 0 }
+    } finally { opened.dispose() }
+  })
+  assert.deepEqual(observed, { source: 'old', result: 'To: Mira "{MERGEFIELD Leak}"', fields: 0 })
 })
 
 test('mail merge generation rejects changed templates and aborts without publishing partial recipients', async () => {

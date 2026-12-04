@@ -39,6 +39,7 @@ pub fn parse(bytes: &[u8], file_name: &str, format: String) -> Result<ParseEnvel
         .map(|(name, _)| name)
         .unwrap_or(file_name);
     let payload = WorkbookPayload {
+        external_links: None,
         active_sheet: Some(0),
         sheets: vec![SheetPayload {
             name: if name.is_empty() {

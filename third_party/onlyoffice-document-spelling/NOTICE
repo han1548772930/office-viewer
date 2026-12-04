@@ -1,0 +1,22 @@
+ONLYOFFICE document spelling integration
+
+Behavior reference: ONLYOFFICE web-apps f79972a400c3a696490094961772d1f86fac1b82
+(apps/documenteditor/main/app/view/DocumentHolder.js, apps/documenteditor/main/app/controller/LeftMenu.js,
+apps/common/main/lib/controller/ReviewChanges.js) and ONLYOFFICE x2t-wasm
+17bd0351dd86be42e98382086938e18969a4e7ab (core/Common/3dParty/hunspell/wasm).
+The product implements its own model, commands, UI, and Worker integration. No SDK or upstream JS glue is shipped.
+
+Data: https://github.com/ONLYOFFICE/dictionaries/tree/d3223bbb777883db66ac3cd249f71c6ebdc992c7
+Unmodified Hunspell .aff/.dic pairs in public/document-spelling, keeping their original directory and file names:
+- en_US: SCOWL-derived American English; upstream README_en_US.txt, license.txt, WordNet_license.txt.
+- en_GB: British English; upstream README_en_GB.txt, license.txt, WordNet_license.txt.
+- fr_FR: Dicollecte 6.3; original fr_FR_README.txt (MPL-2.0) and MPL-2.0.txt.
+- es_ES: RLA-ES; original LICENSE.md, distributed under the offered MPL-1.1 option (es_ES_MPL-1.1.txt).
+No thesaurus or hyphenation databases are bundled here. The separate per-language notices travel with the dictionaries.
+
+Engine: Spellbook 0.4.2 (MPL-2.0), an independent Rust Hunspell-format implementation,
+https://github.com/helix-editor/spellbook/tree/v0.4.2, unmodified crates.io release;
+Cargo.lock pins the engine and its dependencies. The MPL-2.0 text is also shipped in
+public/document-spelling/fr_FR/MPL-2.0.txt. Source for the release is available from
+https://crates.io/crates/spellbook/0.4.2. Engine integration in crates/office-compute
+loads UTF-8 .aff and .dic files, checks batches, and obtains suggestions on demand.

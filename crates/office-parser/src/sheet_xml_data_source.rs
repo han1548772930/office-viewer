@@ -17,17 +17,38 @@ use crate::xlsx_parts;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Entry {
+struct SheetEntry {
     sheet_id: u32,
     relationship_id: String,
     range: Range,
 }
 
-pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), String> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkbookEntry {
+    kind: WorkbookSourceKind,
+    relationship_id: String,
+}
+
+#[derive(Deserialize)]
+enum WorkbookSourceKind {
+    #[serde(rename = "spreadsheetMl2003")]
+    SpreadsheetMl2003,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Entry {
+    Sheet(SheetEntry),
+    Workbook(WorkbookEntry),
+}
+
+pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<Option<String>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let parts = xlsx_parts::workbook_parts(&mut archive)?;
     let mut seen = BTreeSet::new();
     let mut total = 0usize;
+    let mut workbook_source = None;
     for path in parts.custom_xml {
         if !is_registry(&mut archive, &path) {
             continue;
@@ -50,26 +71,34 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
         )?;
         let rels = xlsx_parts::relationships(&rels)?;
         for entry in entries {
-            if !seen.insert((path.clone(), entry.relationship_id.clone())) {
+            let relationship_id = match &entry {
+                Entry::Sheet(entry) => &entry.relationship_id,
+                Entry::Workbook(entry) => &entry.relationship_id,
+            };
+            if !seen.insert((path.clone(), relationship_id.clone())) {
                 return Err("XML_DATA_REGISTRY: duplicate XML source relationship".into());
             }
-            entry.range.validate()?;
-            // Deleted worksheets leave orphan custom parts in some Office apps.
-            let Some(part) = parts
-                .sheets
-                .iter()
-                .find(|part| part.office_sheet_id == entry.sheet_id)
-            else {
-                continue;
-            };
-            let Some(sheet) = sheets.iter_mut().find(|sheet| sheet.name == part.name) else {
-                continue;
+            let attachment = match entry {
+                Entry::Sheet(ref entry) => {
+                    entry.range.validate()?;
+                    // Some editors leave orphan custom parts after sheet deletion.
+                    let Some(sheet) = parts.sheets.iter()
+                        .find(|part| part.office_sheet_id == entry.sheet_id)
+                        .and_then(|part| sheets.iter_mut().find(|sheet| sheet.name == part.name)) else {
+                        continue;
+                    };
+                    Some((sheet, &entry.range))
+                }
+                Entry::Workbook(ref entry) => match entry.kind {
+                    WorkbookSourceKind::SpreadsheetMl2003 if workbook_source.is_some() => {
+                        return Err("XML_DATA_REGISTRY: duplicate SpreadsheetML source".into());
+                    }
+                    WorkbookSourceKind::SpreadsheetMl2003 => None,
+                },
             };
             let rel = rels
                 .iter()
-                .find(|rel| {
-                    rel.id == entry.relationship_id && rel.kind == "customXml" && !rel.external
-                })
+                .find(|rel| &rel.id == relationship_id && rel.kind == "customXml" && !rel.external)
                 .ok_or("XML_DATA_REGISTRY: missing internal XML source relationship")?;
             let source_path = xlsx_parts::resolve_target(&path, &rel.target)
                 .ok_or("XML_DATA_REGISTRY: invalid source path")?;
@@ -83,11 +112,16 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
                 .map_err(|e| e.to_string())?;
             let source = sheet_xml_data::decode_source(&source_bytes)?;
             total = total.saturating_add(source.len());
-            if total > 64 * 1024 * 1024 {
+            if total > sheet_xml_data::RETAINED_SOURCE_LIMIT {
                 return Err("XML_DATA_SOURCE: retained sources exceed 64 MiB".into());
             }
+            let Some((sheet, range)) = attachment else {
+                sheet_xml_data::validate_spreadsheetml_source(&source)?;
+                workbook_source = Some(source);
+                continue;
+            };
             let import: Import =
-                serde_json::from_value(json!({"version":1,"range":entry.range,"source":source}))
+                serde_json::from_value(json!({"version":1,"range":range,"source":source}))
                     .map_err(|e| e.to_string())?;
             import.validate()?;
             let value = serde_json::to_value(import).map_err(|e| e.to_string())?;
@@ -106,7 +140,7 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
             imports.push(value);
         }
     }
-    Ok(())
+    Ok(workbook_source)
 }
 
 // Inspect only a bounded root prefix. Unrelated custom XML can be large, use

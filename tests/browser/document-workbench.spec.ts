@@ -252,7 +252,7 @@ test('Canvas revisions persist and decisions are one undoable edit', async ({ pa
     const api = component?.setupState.liveDocumentApi as Api | undefined
     const studio = component?.props.studio as Studio | undefined
     if (!api || !studio) throw new Error('Workbench with the shared document API is required')
-    const data = JSON.parse(JSON.stringify(api.saveModel())) as ReturnType<Api['saveModel']>
+    const data = JSON.parse(JSON.stringify(api.save())) as ReturnType<Api['save']>
     const unit = studio.createDocument({ ...data, id: 'document-review-reopened' }, false)
     const state: Review = studio.executeCommandSync('doc.operation.review-state', { unitId: unit.id! })
     return { tracking: state.tracking, text: unit.blocks.flatMap(block => block.runs.map(run => run.text)).join(''),

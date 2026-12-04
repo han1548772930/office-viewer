@@ -3,6 +3,8 @@ import { test } from 'vitest'
 import { createBlankDocument, createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { createParagraph, runText } from '../src/features/document/model/document-model.ts'
 import { documentTextFields, setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
+import { documentRevisionState, setDocumentRevisionState } from '../src/features/document/model/document-revisions.ts'
+import { readDocumentReview } from '../src/features/document/services/document-review.ts'
 import { normalizeDocumentMailMergeData, documentMailMergeDataFromRows, setDocumentMailMergeData } from '../src/features/document/services/document-mail-merge-data.ts'
 import { documentMailMergeFieldInstruction, evaluateDocumentMailMergeField } from '../src/features/document/services/document-mail-merge-fields.ts'
 import { generateDocumentMailMerge, insertDocumentMailMergeField, prepareDocumentMailMergeRecord } from '../src/features/document/services/document-mail-merge.ts'
@@ -137,6 +139,26 @@ test('output materializes merge fields into text and removes recipient data from
   assert.notEqual(output.model.id, source.id)
   assert.equal(source.customXmlParts.length, 1)
 })
+test('a multi-line merge result relocates pending field and tail revisions without creating a merge-author entry', () => {
+  const source = fixture(), author = { blockId: 'p', author: 'Template author' }
+  setDocumentRevisionState(source, { version: 1, tracking: true, unresolved: [], changes: [
+    { ...author, id: 'field-insertion', kind: 'insertion', startOffset: 5, endOffset: 11 },
+    { ...author, id: 'tail-deletion', kind: 'deletion', startOffset: 11, endOffset: 11, runs: createParagraph('?').runs },
+    { ...author, id: 'tail-insertion', kind: 'insertion', startOffset: 11, endOffset: 12 },
+  ] })
+  const before = JSON.stringify(source)
+  const output = prepareDocumentMailMergeRecord(source, { version: 1, fields: ['Name'], records: [['Al\n🙂']] }, { recordIndex: 0 }, context).model
+  assert.deepEqual(output.blocks.map(block => runText(block.runs)), ['Dear Al', '🙂!'])
+  const tail = output.blocks[1].id
+  assert.deepEqual(readDocumentReview(output, context, true).items.map(item =>
+    [item.kind, item.text, item.author, item.selection.anchor.blockId, item.selection.anchor.offset, item.selection.focus.offset]), [
+    ['insertion', 'Al', author.author, 'p', 5, 7], ['insertion', '🙂', author.author, tail, 0, 2],
+    ['deletion', '?', author.author, tail, 2, 2], ['insertion', '!', author.author, tail, 2, 3],
+  ])
+  assert.equal(documentRevisionState(output).changes[0].id, 'field-insertion')
+  assert.equal(JSON.stringify(source), before)
+})
+
 test('merge and field insertion reject denied scopes without publishing partial changes', () => {
   const source = fixture(); source.permissionRules = [{ id: 'no', scope: 'entity', targetId: 'name', action: 'edit', effect: 'deny', userIds: ['editor'] }]
   const before = JSON.stringify(source)
@@ -196,4 +218,17 @@ test('generation preserves requested recipient order and aborts before returning
   await assert.rejects(generateDocumentMailMerge(source, data, { signal: controller.signal, onProgress: () => controller.abort() }, context), error => error.name === 'AbortError')
   await assert.rejects(generateDocumentMailMerge(source, data, { maxOutputBytes: 1 }, context))
   await assert.rejects(generateDocumentMailMerge(source, data, { recordIndices: [1, 1] }, context))
+})
+
+test('a saved Word recipient exclusion removes the matching whole record after the two native inputs are read', async () => {
+  const connection = { source: 'https://example.test/data.csv', headerSource: 'https://example.test/header.csv',
+    recipientSelection: { hashes: new Map([[1_124_178, false]]) } }
+  const header = { version: 1, fields: ['One', 'Empty', 'Two'], records: [] }
+  const data = { ...header, records: [['BC', '', 'D'], ['AB', '', 'C'], ['AA', '', 'A']] }
+  const read = async source => source === connection.headerSource ? header : data
+  const filtered = await readDocumentMailMergeConnectionData(connection, {}, () => {}, read)
+  assert.deepEqual(filtered.records, [data.records[0], data.records[2]])
+  assert.equal(data.records.length, 3)
+  await assert.rejects(readDocumentMailMergeConnectionData({ ...connection,
+    recipientSelection: { hashes: new Map([[42, false]]) } }, {}, () => {}, read), /不匹配/)
 })

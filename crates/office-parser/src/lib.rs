@@ -78,6 +78,7 @@ mod sheet_font_script_roundtrip_tests;
 mod sheet_formula_source;
 mod sheet_images;
 mod sheet_native_embeds;
+mod sheet_external_links;
 mod sheet_native_protection;
 #[cfg(test)]
 mod sheet_outline_roundtrip_tests;
@@ -109,6 +110,7 @@ mod workbook_reader;
 #[path = "sparkline_parts.rs"]
 mod xlsx_color_resources;
 mod xlsx_parts;
+mod spreadsheetml;
 mod xml_data;
 mod xml_data_currency;
 #[cfg(test)]

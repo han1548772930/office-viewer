@@ -1,10 +1,11 @@
-import { registerDocumentRevisionCommands } from './document-revision-commands.ts'
+import { prepareDocumentRevisionActor, registerDocumentRevisionCommands } from './document-revision-commands.ts'
 import { reconcileDocumentRevisionsAfterEdit } from '../features/document/model/document-revisions.ts'
 import { registerDocumentMailMergeCommands } from './document-mail-merge-commands.ts'
 import { registerSheetNativeProtectionCommands } from './sheet-native-protection-commands.ts'
 import { registerNativeEditableRangeCommands } from './native-editable-range-commands.ts'
 import { NativeEditableRangeSessions, type NativeEditableRangeAccess } from '../features/sheet-protection/sheet-native-editable-range-access.ts'
 import { registerWorkbookNativeProtectionCommands } from './workbook-native-protection-commands.ts'
+import { registerWorkbookExternalLinkCommands } from './sheet-external-link-commands.ts'
 import { assertNativeWorkbookStructure } from '../features/sheet-protection/workbook-native-capabilities.ts'
 import { assertNativeWorkbookChanges, canNativeRangeSelect, isAuthorizedNativeAxisPlan, copyNativeAxisPlan, copyNativeEditableRangeTransition, authorizeNativeAxisPlan } from '../features/sheet-protection/sheet-native-capabilities.ts'
 import { registerSheetGoalSeekCommands, sheetGoalSeekCommandInput, SHEET_GOAL_SEEK_COMMAND } from './sheet-goal-seek-commands.ts'
@@ -1498,8 +1499,8 @@ export class OfficeStudio {
     const sheet = workbook.sheets.find(item => item.id === (sheetId ?? workbook.activeSheetId))
     if (!sheet || sheet.visible === false || !canViewWorksheetProtection(sheet, this.currentUserId)) return null
     const saved = this.sheetSelections.get(unitId, sheet.id)
-    const state = this.selectionStateForSheet(workbook, sheet.id,
-      saved ?? normalizeSheetSelection([{ startRow: 0, startCol: 0, endRow: 0, endCol: 0 }], sheet))
+    const state = this.restrictSavedSheetSelection(workbook, sheet.id, this.selectionStateForSheet(workbook, sheet.id,
+      saved ?? normalizeSheetSelection([{ startRow: 0, startCol: 0, endRow: 0, endCol: 0 }], sheet)))
     return this.apiSheetSelection(unitId, sheet.id, state)
   }
 
@@ -1565,11 +1566,28 @@ export class OfficeStudio {
       filteredRows: sheet.autoFilter?.filteredRows }, filtered)
   }
 
+  private restrictSavedSheetSelection(workbook: WorkbookModel, sheetId: string, state: SheetSelectionState): SheetSelectionState {
+    const sheet = requireSheet(workbook, sheetId)
+    const ranges = state.ranges.filter(range => canNativeRangeSelect(workbook, sheet, range))
+    if (ranges.length === state.ranges.length) return state
+    const primary = state.primary
+    if (primary) {
+      const index = ranges.findIndex(range => range.startRow <= primary.row && primary.row <= range.endRow
+        && range.startCol <= primary.column && primary.column <= range.endCol)
+      if (index !== -1) return normalizeSheetSelection(ranges, sheet, { primary, activeRangeIndex: index })
+      if (!ranges.length) {
+        const point = { startRow: primary.row, endRow: primary.row, startCol: primary.column, endCol: primary.column }
+        if (canNativeRangeSelect(workbook, sheet, point)) return normalizeSheetSelection([point], sheet)
+      }
+    }
+    return this.selectionStateForSheet(workbook, sheetId, normalizeSheetSelection(ranges, sheet))
+  }
+
   private reconcileWorkbookSelections(unitId: string, workbook: WorkbookModel): void {
     this.sheetSelections.retainSheets(unitId, workbook.sheets.map(sheet => sheet.id))
     for (const sheet of workbook.sheets) {
       const saved = this.sheetSelections.get(unitId, sheet.id)
-      if (saved) this.sheetSelections.set(unitId, sheet.id, this.selectionStateForSheet(workbook, sheet.id, saved))
+      if (saved) this.sheetSelections.set(unitId, sheet.id, this.restrictSavedSheetSelection(workbook, sheet.id, this.selectionStateForSheet(workbook, sheet.id, saved)))
     }
   }
 
@@ -2131,6 +2149,7 @@ export class OfficeStudio {
     if (amendment && !this.editor.history.canAmend(id, amendment)) throw new Error('原编辑已不在撤销栈顶，不能合并修改。')
     const before = cloneModel(current)
     const after = cloneModel(draftBase ?? current)
+    const revisionActor = prepareDocumentRevisionActor(this, id, userId, after)
     update(after)
     Object.assign(after, documentShapeFieldsFromInput(after))
     reconcileDocumentShapesAfterTextEdit(before, after)
@@ -2138,7 +2157,7 @@ export class OfficeStudio {
     reconcileDocumentWatermarkPlacementSources(after)
     assertDocumentShapePlaceholders(after)
     prepareDocumentCustomXmlCandidate(before, after, { documentId: id, userId })
-    reconcileDocumentRevisionsAfterEdit(before, after, { userId })
+    reconcileDocumentRevisionsAfterEdit(draftBase ?? before, after, revisionActor)
     if (!permissionAdminCommand) {
       if (JSON.stringify(before.permissionRules ?? []) !== JSON.stringify(after.permissionRules ?? [])) throw new Error('请通过文档权限命令修改权限规则。')
       assertDocumentPermission(current.permissionRules ?? [], { documentId: id, userId }, 'edit',
@@ -3278,6 +3297,7 @@ export class OfficeStudio {
     this.stopModelSync.push(registerSheetTableDesignCommands(this).dispose)
     this.stopModelSync.push(registerSheetWatermarkCommands(this).dispose)
     this.stopModelSync.push(registerSheetPrintCommands(this).dispose)
+    this.stopModelSync.push(registerWorkbookExternalLinkCommands(this).dispose)
     this.stopModelSync.push(this.registerCommand(WORKBOOK_PROTECTION_PERMISSION_COMMAND, (raw: unknown) => {
       const input = workbookProtectionPermissionCommandInput(raw)
       if (this.currentUserId !== this.permissionAdminUserId) throw new Error('只有权限管理员可以修改工作簿保护权限。')

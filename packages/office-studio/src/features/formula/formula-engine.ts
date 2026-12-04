@@ -1,4 +1,6 @@
 import type { CellScalar, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
+import { resolveFormulaExternalSheet } from './formula-external-sources.ts'
+import { workbookLinkQualifier } from '../../domain/sheet-external-links.ts'
 import { createCell } from '../../domain/model.ts'
 import { normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { formulaCellKey, formulaError, isFormulaError } from './formula-types.ts'
@@ -3308,6 +3310,7 @@ function getSparseRangeTargets(sheet: SpreadsheetSheet, reference: FormulaRangeR
 
 function resolveSheet(workbook: WorkbookModel, sheetName: string | undefined, current: SpreadsheetSheet, cache?: Map<string, SpreadsheetSheet>): SpreadsheetSheet | undefined {
   if (!sheetName) return current
+  if (workbookLinkQualifier(sheetName)) return resolveFormulaExternalSheet(workbook, sheetName)
   return cache?.get(sheetName.toLocaleLowerCase()) ?? workbook.sheets.find((sheet) => sheet.name.toLocaleLowerCase() === sheetName.toLocaleLowerCase())
 }
 

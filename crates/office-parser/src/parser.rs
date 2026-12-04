@@ -1312,12 +1312,15 @@ fn parse_workbook(
         .iter()
         .map(|sheet| (sheet.name.clone(), sheet.hidden_rows.clone()))
         .collect::<std::collections::BTreeMap<_, _>>();
-    if format == "xlsx" {
-        crate::sheet_xml_data_source::restore(bytes, &mut sheets)
+    let spreadsheet_ml_source = if format == "xlsx" {
+        let source = crate::sheet_xml_data_source::restore(bytes, &mut sheets)
             .map_err(ParseFailure::office_file)?;
         crate::sheet_native_protection::restore(bytes, &mut sheets)
             .map_err(ParseFailure::office_file)?;
-    }
+        source
+    } else {
+        None
+    };
     for sheet in &mut sheets {
         validation_sidecar.restore(sheet);
         formula_source.restore(sheet);
@@ -1369,6 +1372,7 @@ fn parse_workbook(
     table_sidecar.restore_styles(&mut sheets);
     table_sidecar.restore_filters(&mut sheets, &native_filter_hidden_rows, workbook.date1904);
     let mut payload = WorkbookPayload {
+        external_links: if format == "xlsx" { crate::sheet_external_links::read(bytes).map_err(ParseFailure::office_file)? } else { None },
         native_protection: if format == "xlsx" { crate::sheet_native_protection::workbook(bytes).map_err(ParseFailure::office_file)? } else { None },
         native_embedding_anchors: if format == "xlsx" {
             crate::document_embeds::read_workbook(bytes).map_err(|details| {
@@ -1384,6 +1388,12 @@ fn parse_workbook(
         print_settings: None,
         watermark: None,
         default_font: table_sidecar.default_font,
+        default_style: None,
+        native_workbook_default_style: if format == "xlsx" {
+            workbook.sheets.iter().filter(|sheet| sheet.is_worksheet)
+                .find_map(|sheet| sheet.default_cell_style()).map(style_payload)
+        } else { None },
+        spreadsheet_ml_source,
         range_themes: table_sidecar.range_themes,
         range_theme_order: table_sidecar.range_theme_order,
         native_table_themes: table_sidecar.native_table_themes,
@@ -1719,7 +1729,13 @@ fn sheet_payload(
             last_col,
         })
         .collect();
-    let axis = crate::sheet_dimensions::sheet_dimensions(sheet);
+    let mut axis = crate::sheet_dimensions::sheet_dimensions(sheet);
+    if !sheet.row_styles().is_empty() || !sheet.column_styles().is_empty() {
+        axis.source["nativeAxisStyles"] = json!({
+            "rowStyles": native_axis_styles(sheet.row_styles().iter().map(|(&row, style)| (row, style))),
+            "columnStyles": native_axis_styles(sheet.column_styles().iter().map(|(&col, style)| (u32::from(col), style))),
+        });
+    }
     let view = metadata.sheet_view;
     SheetPayload {
         native_editable_ranges: Vec::new(),
@@ -2100,6 +2116,24 @@ fn cell_type(cell: &Cell) -> &'static str {
     }
 }
 
+fn native_axis_styles<'a>(
+    entries: impl IntoIterator<Item = (u32, &'a rxls::CellStyle)>,
+) -> Vec<crate::model::AxisSpanPayload<StylePayload>> {
+    let mut spans = Vec::<crate::model::AxisSpanPayload<StylePayload>>::new();
+    let mut previous = None;
+    for (index, style) in entries {
+        if let Some(span) = spans.last_mut()
+            && span.end + 1 == index && previous == Some(style)
+        {
+            span.end = index;
+        } else {
+            spans.push(crate::model::AxisSpanPayload { start: index, end: index, value: style_payload(style) });
+            previous = Some(style);
+        }
+    }
+    spans
+}
+
 fn style_payload(style: &rxls::CellStyle) -> StylePayload {
     let font = style.font.as_ref().map(font_payload);
     let fill = style
@@ -2232,7 +2266,7 @@ pub fn detect_format(file_name: &str, bytes: &[u8]) -> String {
     } else if file_name.ends_with(".xlsb") {
         "xlsb".into()
     } else if file_name.ends_with(".xls") {
-        "xls".into()
+        if crate::xml_data::has_spreadsheetml_signature(bytes) { "xml".into() } else { "xls".into() }
     } else if file_name.ends_with(".ods") {
         "ods".into()
     } else if file_name.ends_with(".csv") {

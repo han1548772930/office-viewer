@@ -2,6 +2,7 @@ import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { CellRange } from '../../domain/model.ts'
 import { createBlankWorkbook } from '../../domain/model.ts'
 import { applyExcelWorkbookView, toExcelWorkbookView, type ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
+import { assertNativeWorkbookChanges } from '../../features/sheet-protection/sheet-native-capabilities.ts'
 import { canViewWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { captureSheetAxisCommandHost, type SheetAxisHostChangeOptions } from './sheet-axis-command-host.ts'
@@ -20,6 +21,7 @@ interface SheetAxisStructureUiContext {
   finishEdit(): boolean
   prepareView(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void
+  publishAuthorizedAxisView(view: ExcelWorkbookView): void
   selection(range: CellRange): void
   changed(options?: SheetAxisHostChangeOptions): void
 }
@@ -64,13 +66,14 @@ export function useSheetAxisStructure(context: SheetAxisStructureUiContext) {
     const after = input.direction === 'after' || input.direction === 'down' || input.direction === 'right'
       || input.direction === 1 || input.direction === 2 || input.direction === undefined && action.position === 'after'
     const plan = planWorkbookAxisStructureCommand(model, sheetId, edits, context.userId(), after ? 'after' : 'before')
+    assertNativeWorkbookChanges(model, plan.workbook)
     const next = await context.prepareView(toExcelWorkbookView(plan.workbook), cloneModel(view))
     if (!host.sourceCurrent() || JSON.stringify(context.workbook()) !== sourceSignature) return false
     // A detached standalone host has no studio unit ID; conversion must keep that identity.
     if (view.id === undefined) delete next.id
     else next.id = view.id
     const preparedSignature = JSON.stringify(next)
-    context.applyView(next)
+    context.publishAuthorizedAxisView(next)
     if (!host.sameTarget() || JSON.stringify(context.workbook()) !== preparedSignature) return true
     const current = host.publishedCurrent()
     if (sheetId === context.sheetId()) context.selection(plan.selection)

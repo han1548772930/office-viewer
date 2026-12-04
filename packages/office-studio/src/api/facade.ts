@@ -1,6 +1,13 @@
+import { documentRevisionTrackingOverride } from './document-revision-commands.ts'
+import { bindDocumentSpellingPanel, canReplaceDocumentSpellingIssue, captureDocumentSpellingContext, documentSpellingSession, DOCUMENT_SPELLING_COMMANDS, type DocumentSpellingCommandRequest } from './document-spelling-commands.ts'
+import type { DocumentSpellingIssue, DocumentSpellingOptions } from '../features/document/spelling/document-spelling-model'
+import type { DocumentSpellingState } from '../features/document/spelling/document-spelling-session'
 import { SHEET_NATIVE_PROTECTION_COMMANDS, withSheetProtectionPassword } from './sheet-native-protection-commands.ts'
 import type { NativeSheetProtection } from '../domain/sheet-native-protection.ts'
 import { NATIVE_EDITABLE_RANGE_COMMANDS } from './native-editable-range-commands.ts'
+import { bindExternalWorkbookLinkRuntime, WORKBOOK_EXTERNAL_LINK_COMMANDS } from './sheet-external-link-commands.ts'
+import { externalWorkbookLinkSummaries, type ExternalWorkbookLinkChange } from '../features/sheet-workbench/sheet-external-link-service.ts'
+import { nativeFormulaHidden, nativeFormulaValueOnly } from '../features/sheet-protection/sheet-native-capabilities.ts'
 import type { NativeEditableRangeChange } from '../features/sheet-protection/native-editable-range-update.ts'
 import type { NativeSheetEditableRange } from '../domain/sheet-native-editable-ranges.ts'
 import type { NativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
@@ -833,6 +840,20 @@ export class FWorkbook {
     this.api.markSaved('workbook', this.id)
     return snapshot
   }
+  getExternalWorkbookLinks(): ReturnType<typeof externalWorkbookLinkSummaries> {
+    const model = this.model()
+    this.api.assertContentReadAllowed(this.id)
+    if (!model.sheets.some(sheet => canViewWorksheetProtection(sheet, this.api.currentUserId))) throw new Error('无权查看此工作簿的链接。')
+    return externalWorkbookLinkSummaries(model)
+  }
+  openExternalWorkbookLinks(): boolean {
+    return this.api.executeCommandSync(WORKBOOK_EXTERNAL_LINK_COMMANDS.open, { unitId: this.id })
+  }
+  changeExternalWorkbookLink(change: ExternalWorkbookLinkChange, selection?: File | readonly File[], signal?: AbortSignal): Promise<boolean> {
+    const runtime = selection instanceof File ? { file: selection, signal } : { files: selection, signal }
+    return this.api.executeCommand(WORKBOOK_EXTERNAL_LINK_COMMANDS.change, bindExternalWorkbookLinkRuntime({ ...change, unitId: this.id }, runtime))
+  }
+
   getSnapshot(): UniverWorkbookData {
     for (const sheet of this.model().sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
     const workbook = this.api.workbookWithSheetZoom(captureOfficeEmbedSnapshot(this.api, this.model()).model)
@@ -2673,7 +2694,7 @@ export class FRange {
   getDisplayValue(): string { return this.formattedCell(this.cellAt(this.range.startRow, this.range.startColumn)) }
   getDisplayValues(): string[][] { return this.mapCells(cell => this.formattedCell(cell)) }
   getFormula(): string { return this.cellAt(this.range.startRow, this.range.startColumn)?.formula ?? '' }
-  getFormulas(): string[][] { return this.mapCells((cell) => cell?.formula ?? '') }
+  getFormulas(): string[][] { return this.mapCells((cell) => cell?.formula ?? '', true) }
   getUrl(): string {
     const first = cellAddress(this.range.startRow, this.range.startColumn), last = cellAddress(this.range.endRow, this.range.endColumn)
     return `#gid=${encodeURIComponent(this.sheetId)}&range=${encodeURIComponent(first === last ? first : `${first}:${last}`)}`
@@ -2791,7 +2812,7 @@ export class FRange {
     return this
   }
   getCellData(): (SpreadsheetCell & UniverSheetCellData) | null { const cell = this.cellAt(this.range.startRow, this.range.startColumn); return cell ? sheetCellDataWithPublicImage(cell) : null }
-  getCellDatas(): ((SpreadsheetCell & UniverSheetCellData) | null)[][] { return this.mapCells((cell) => cell ? sheetCellDataWithPublicImage(cell) : null) }
+  getCellDatas(): ((SpreadsheetCell & UniverSheetCellData) | null)[][] { return this.mapCells((cell) => cell ? sheetCellDataWithPublicImage(cell) : null, true) }
   insertCellImageAsync(source: string | File, options: SheetImageAsyncOptions = {}): Promise<boolean> {
     return this.api.executeCommand(SHEET_IMAGE_COMMANDS.insertCell, { ...options, unitId: this.unitId, sheetId: this.sheetId,
       row: this.range.startRow, column: this.range.startColumn, ranges: [toCellRange(this.range)],
@@ -3148,9 +3169,13 @@ export class FRange {
   private mutate(id: string, label: string, update: (model: WorkbookModel) => void, params: unknown = { range: this.range }): void {
     this.api.mutateWorkbook(this.unitId, id, label, update, { ...asRecord(params), unitId: this.unitId, sheetId: this.sheetId })
   }
-  private mapCells<T>(read: (cell: SpreadsheetCell | undefined) => T): T[][] {
-    const sheet = this.sheet()
-    return Array.from({ length: this.getHeight() }, (_, row) => Array.from({ length: this.getWidth() }, (_, column) => read(sheet.cells[`${this.range.startRow + row}:${this.range.startColumn + column}`])))
+  private mapCells<T>(read: (cell: SpreadsheetCell | undefined) => T, redactNativeFormula = false): T[][] {
+    const model = this.api.getWorkbookModel(this.unitId), sheet = this.sheet(model)
+    return Array.from({ length: this.getHeight() }, (_, offsetRow) => Array.from({ length: this.getWidth() }, (_, offsetColumn) => {
+      const row = this.range.startRow + offsetRow, column = this.range.startColumn + offsetColumn
+      const cell = sheet.cells[`${row}:${column}`]
+      return read(cell && redactNativeFormula && nativeFormulaHidden(model!, sheet, row, column) ? nativeFormulaValueOnly(cell) : cell)
+    }))
   }
   private styleAt(row: number, column: number): CellStyle {
     const sheet = this.sheet()
@@ -3161,8 +3186,10 @@ export class FRange {
       read(this.styleAt(this.range.startRow + row, this.range.startColumn + column))))
   }
   private cellAt(row: number, column: number): SpreadsheetCell | undefined {
-    const cell = this.sheet().cells[`${row}:${column}`]
-    return cell ? { ...cell, style: this.styleAt(row, column) } : undefined
+    const model = this.api.getWorkbookModel(this.unitId), sheet = this.sheet(model), cell = sheet.cells[`${row}:${column}`]
+    if (!cell) return undefined
+    const view = { ...cell, style: resolveSheetCellStyle(sheet, row, column, cell, model) }
+    return nativeFormulaHidden(model!, sheet, row, column) ? nativeFormulaValueOnly(view) : view
   }
   private setHyperlinkAtTopLeft(draft: SheetHyperlinkDraft): Promise<boolean> {
     return this.api.executeCommand(SET_SHEET_HYPERLINK_COMMAND, { unitId: this.unitId, sheetId: this.sheetId,
@@ -4127,6 +4154,35 @@ export class FDocument {
   getInputMarks(selection?: DocumentSelection, story?: DocumentStoryRange, host?: DocumentAuxiliaryBlockHost): RunPatch { return this.api.getDocumentInputMarks(this.id, selection, story, host) }
   getModelRevision(): number { return this.api.getDocumentRevision(this.id) }
   getHistoryGeneration(): number { return this.api.editor.history.captureSavepoint(this.id).generation }
+  private spellingRequest(host?: DocumentAuxiliaryBlockHost): DocumentSpellingCommandRequest {
+    return { unitId: this.id, host, expectedRevision: this.getModelRevision(), expectedHistoryGeneration: this.getHistoryGeneration(), expectedUserId: this.getCurrentUserId() }
+  }
+  watchSpelling(listener: (state: DocumentSpellingState) => void): () => void { return documentSpellingSession(this.api, this.id).subscribe(listener) }
+  suspendSpelling(): void { if (!this.isDisposed) documentSpellingSession(this.api, this.id).pause() }
+  bindSpellingPanel(open: (point?: DocumentSelection['focus'], host?: DocumentAuxiliaryBlockHost) => boolean): () => void {
+    return bindDocumentSpellingPanel(this.api, this.id, open)
+  }
+  openSpelling(point?: DocumentSelection['focus'], host?: DocumentAuxiliaryBlockHost): boolean {
+    return this.api.executeCommandSync(DOCUMENT_SPELLING_COMMANDS.open, { ...this.spellingRequest(host), point })
+  }
+  checkSpelling(host?: DocumentAuxiliaryBlockHost, options: { refresh?: boolean; debounce?: boolean } = {}): Promise<DocumentSpellingState> {
+    return this.api.executeCommand(DOCUMENT_SPELLING_COMMANDS.scan, { ...this.spellingRequest(host), ...options })
+  }
+  configureSpelling(options: Partial<DocumentSpellingOptions>, host?: DocumentAuxiliaryBlockHost): Promise<DocumentSpellingState> {
+    return this.api.executeCommand(DOCUMENT_SPELLING_COMMANDS.configure, { ...this.spellingRequest(host), options })
+  }
+  spellingSuggestions(issueId: string, host?: DocumentAuxiliaryBlockHost): Promise<string[]> {
+    return this.api.executeCommand(DOCUMENT_SPELLING_COMMANDS.suggest, { ...this.spellingRequest(host), issueId })
+  }
+  ignoreSpelling(issueId: string, all = false, host?: DocumentAuxiliaryBlockHost): boolean {
+    return this.api.executeCommandSync(DOCUMENT_SPELLING_COMMANDS.ignore, { ...this.spellingRequest(host), issueId, all })
+  }
+  canReplaceSpelling(issue: DocumentSpellingIssue): boolean {
+    try { return canReplaceDocumentSpellingIssue(this.api, captureDocumentSpellingContext(this.api, this.spellingRequest(issue.host)), issue) } catch { return false }
+  }
+  replaceSpelling(issueId: string, replacement: string, host?: DocumentAuxiliaryBlockHost): DocumentEditorCommandResult {
+    return this.api.executeCommandSync(DOCUMENT_SPELLING_COMMANDS.replace, { ...this.spellingRequest(host), issueId, replacement })
+  }
   /** Local multi-content search uses stable block/cell coordinates and detached results. */
   findMatches(query: string, options: Omit<DocumentContentSearchOptions, 'permissionContext'> = {}): DocumentContentSearchMatch[] {
     return cloneModel(findDocumentContentMatches(this.model(), query, { locale: this.regionalSettings.locale.value.replaceAll('_', '-'),
@@ -4235,11 +4291,23 @@ export class FDocument {
   completeForms(): import('../features/document/services/document-form-validation').DocumentFormCompletionResult {
     return this.api.executeCommandSync('doc.command.complete-form', { unitId: this.id, expectedRevision: this.getModelRevision() })
   }
+  getAutoCorrectSettings(): import('../features/document/model/document-auto-correct').DocumentAutoCorrectSettings {
+    return this.api.executeCommandSync('doc.operation.get-auto-correct-settings', { unitId: this.id, expectedRevision: this.getModelRevision() })
+  }
+  setAutoCorrectSettings(settings: import('../features/document/model/document-auto-correct').DocumentAutoCorrectSettings,
+    expectedRevision = this.getModelRevision()): boolean {
+    return this.api.executeCommandSync('doc.command.set-auto-correct-settings', { unitId: this.id, expectedRevision, settings })
+  }
   getReviewState(): import('../features/document/services/document-review').DocumentReviewState {
     return this.api.executeCommandSync('doc.operation.review-state', { unitId: this.id, expectedRevision: this.getModelRevision() })
   }
   setRevisionTracking(enabled: boolean, expectedRevision = this.getModelRevision()): boolean {
     return this.api.executeCommandSync('doc.command.set-revision-tracking', { unitId: this.id, expectedRevision,
+      expectedHistoryGeneration: this.getHistoryGeneration(), enabled })
+  }
+  getRevisionTrackingOverride(): boolean | undefined { return documentRevisionTrackingOverride(this.api, this.id) }
+  setLocalRevisionTracking(enabled: boolean | null, expectedRevision = this.getModelRevision()): boolean {
+    return this.api.executeCommandSync('doc.operation.set-local-revision-tracking', { unitId: this.id, expectedRevision,
       expectedHistoryGeneration: this.getHistoryGeneration(), enabled })
   }
   resolveRevisions(decision: import('../features/document/services/document-review').DocumentRevisionDecision,

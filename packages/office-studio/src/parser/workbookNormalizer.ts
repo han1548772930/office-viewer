@@ -1,4 +1,4 @@
-import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT, defaultCellStyle, type CellScalar, type PivotShowDataAsInfo, type PivotTableModel, type SheetTableModel, type SheetConditionalFormatRule, type SheetRangeProtectionRule, type SheetWorksheetProtectionRule, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../domain/model.ts'
+import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT, defaultCellStyle, type CellScalar, type CellStyle, type PivotShowDataAsInfo, type PivotTableModel, type SheetTableModel, type SheetConditionalFormatRule, type SheetRangeProtectionRule, type SheetWorksheetProtectionRule, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../domain/model.ts'
 import { normalizeWorkbookSparkline } from './workbookSparkline.ts'
 import { conditionalFormatRuleTypes, normalizeConditionalFormatOfficeSource } from '../features/conditional-formatting/conditional-format-office-source.ts'
 import { assertWorkbookConditionalFormatBudget } from '../features/conditional-formatting/conditional-format-workbook-budget.ts'
@@ -6,6 +6,7 @@ import { NATIVE_CELL_STYLE_PROPERTIES, type ParseEnvelope } from './contracts.ts
 import { cloneModel } from '../domain/serialization.ts'
 import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { array, finite, positive, record, text } from './validation.ts'
+import { canonicalSheetAxisSpans } from '../domain/sheet-axis.ts'
 import { normalizeWorkbookAxisDimensions } from './workbookAxisDimensions.ts'
 import { normalizeWorkbookAutoFilter } from './workbookAutoFilter.ts'
 import { normalizeWorkbookDataValidations } from './workbookDataValidation.ts'
@@ -39,17 +40,39 @@ import { hydrateNativeSheetOfficeEmbeds } from './office-native-sheet-embedding'
 import { normalizeDocument } from './documentNormalizer'
 import { normalizeNativeEditableRanges } from '../domain/sheet-native-editable-ranges.ts'
 import { normalizeNativeSheetProtection } from '../domain/sheet-native-protection.ts'
+import { normalizeWorkbookExternalLinks } from '../domain/sheet-external-links.ts'
 import { normalizeNativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
+
+function normalizeParsedCellStyle(style: Record<string, unknown>, axis = false): CellStyle {
+  const font = record(style.font)
+  const sourceRotation = finite(style.rotation)
+  const wrap = style.wrap === true
+  const base = defaultCellStyle()
+  return {
+    ...base,
+    font: {
+      family: text(font.name, base.font.family), size: positive(font.sizePt, base.font.size),
+      bold: font.bold === true, italic: font.italic === true, underline: font.underline === true,
+      strike: font.strikethrough === true, color: text(font.color) || null,
+      script: sheetFontScript(font.script),
+    },
+    fill: text(style.fill) || null,
+    numberFormat: text(style.numberFormat, 'General'),
+    horizontal: style.horizontal === 'left' || style.horizontal === 'center' || style.horizontal === 'right' || style.horizontal === 'justify' ? style.horizontal : 'general',
+    vertical: style.vertical === 'top' || style.vertical === 'bottom' ? style.vertical : 'middle',
+    wrap, rotation: sourceRotation === 255 ? 0 : sourceRotation,
+    rotationVertical: style.rotationVertical === true || sourceRotation === 255, indent: finite(style.indent),
+    shrinkToFit: !wrap && style.shrinkToFit === true, border: record(style.border), metadata: style,
+    ...(axis || style.protection != null ? { protection: {
+      locked: record(style.protection).locked !== false, hidden: record(style.protection).hidden === true,
+    } } : {}),
+  }
+}
 
 function normalizeCell(value: unknown): SpreadsheetCell {
   const raw = record(value)
   const row = Math.max(0, Math.floor(finite(raw.row)))
   const col = Math.max(0, Math.floor(finite(raw.col)))
-  const style = record(raw.style)
-  const font = record(style.font)
-  const sourceRotation = finite(style.rotation)
-  const wrap = style.wrap === true
-  const base = defaultCellStyle()
   const scalar: CellScalar = raw.value === null || typeof raw.value === 'string' ||
     typeof raw.value === 'boolean' || (typeof raw.value === 'number' && Number.isFinite(raw.value)) ? raw.value : null
   const formula = typeof raw.formula === 'string' && raw.formula.length ? (raw.formula.startsWith('=') ? raw.formula : '='+raw.formula) : null
@@ -61,25 +84,7 @@ function normalizeCell(value: unknown): SpreadsheetCell {
     richText: array(raw.richText).map(record),
     hyperlink: typeof raw.hyperlink === 'string' ? raw.hyperlink : null,
     sparkline: normalizeWorkbookSparkline(raw.sparkline, row, col),
-    style: {
-      ...base,
-      font: {
-        family: text(font.name, base.font.family), size: positive(font.sizePt, base.font.size),
-        bold: font.bold === true, italic: font.italic === true, underline: font.underline === true,
-        strike: font.strikethrough === true, color: text(font.color) || null,
-        script: sheetFontScript(font.script),
-      },
-      fill: text(style.fill) || null,
-      numberFormat: text(style.numberFormat, 'General'),
-      horizontal: style.horizontal === 'left' || style.horizontal === 'center' || style.horizontal === 'right' || style.horizontal === 'justify' ? style.horizontal : 'general',
-      vertical: style.vertical === 'top' || style.vertical === 'bottom' ? style.vertical : 'middle',
-      wrap, rotation: sourceRotation === 255 ? 0 : sourceRotation,
-      rotationVertical: style.rotationVertical === true || sourceRotation === 255, indent: finite(style.indent),
-      shrinkToFit: !wrap && style.shrinkToFit === true, border: record(style.border), metadata: style,
-      ...(style.protection != null ? { protection: {
-        locked: record(style.protection).locked !== false, hidden: record(style.protection).hidden === true,
-      } } : {}),
-    },
+    style: normalizeParsedCellStyle(record(raw.style)),
     metadata: { source: raw, ...(typeof raw.hyperlinkTooltip === 'string' ? { hyperlinkTooltip: raw.hyperlinkTooltip } : {}),
       ...(record(raw.metadata).xmlDataDate1900 === true ? { xmlDataDate1900: true } : {}),
       ...normalizeWorkbookNativeFormula(raw.nativeFormula, { row, col, formula }) },
@@ -304,15 +309,31 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
       ...(raw.nativeTabColor ? { nativeTabColor: record(raw.nativeTabColor) } : {}),
       axisDimensions: { sourceUnit: axis.compatibility, valuesKeptForLegacyView: axis.compatibility === 'legacyUnspecified' } },
   }
-  const xmlData = record(record(raw.sourceAxisDimensions).xmlData)
+  const axisSource = record(raw.sourceAxisDimensions)
+  const spreadsheetMl = record(axisSource.spreadsheetMl), nativeStyles = record(axisSource.nativeAxisStyles)
+  if (spreadsheetMl.defaultStyle != null) normalized.defaultStyle = normalizeSheetStyleInput(record(spreadsheetMl.defaultStyle))
+  for (const [source, key, limit] of [['rowStyles', 'rowStyleSpans', 1_048_576], ['columnStyles', 'columnStyleSpans', 16_384]] as const) {
+    const native = spreadsheetMl[source] === undefined
+    const spans = native ? nativeStyles[source] : spreadsheetMl[source]
+    if (spans === undefined) continue
+    if (!Array.isArray(spans)) throw new TypeError('导入的行列样式来源必须是数组。')
+    normalized[key] = canonicalSheetAxisSpans(spans.map(input => {
+      const entry = record(input)
+      const { start, end } = entry
+      if (typeof start !== 'number' || typeof end !== 'number' || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)
+        || start < 0 || start > end || end >= limit) throw new RangeError('导入的行列样式坐标无效。')
+      const value = native ? normalizeParsedCellStyle(record(entry.value), true) : normalizeSheetStyleInput(record(entry.value))
+      return { start, end, value }
+    }))
+  }
+  const xmlData = record(axisSource.xmlData)
   if (xmlData.version === 1) {
     if (!Number.isSafeInteger(xmlData.rows) || !Number.isSafeInteger(xmlData.columns)
       || Number(xmlData.rows) < 1 || Number(xmlData.columns) < 1 || Number(xmlData.rows) * Number(xmlData.columns) > 250_000
       || typeof xmlData.source !== 'string') throw new TypeError('XML 数据来源或范围无效。')
     normalized.metadata = { ...normalized.metadata, xmlDataExtent: { rows: xmlData.rows, columns: xmlData.columns }, xmlDataSource: xmlData.source }
   }
-  const xmlDataSource = record(raw.sourceAxisDimensions)
-  const xmlDataImports = xmlDataSource.xmlDataImports ?? (xmlDataSource.xmlDataImport ? [xmlDataSource.xmlDataImport] : [])
+  const xmlDataImports = axisSource.xmlDataImports ?? (axisSource.xmlDataImport ? [axisSource.xmlDataImport] : [])
   if (!Array.isArray(xmlDataImports) || xmlDataImports.length > 4096) throw new TypeError('XML 数据导入来源列表无效。')
   let xmlSourceBytes = 0
   for (const entry of xmlDataImports) {
@@ -573,6 +594,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
   const rangeThemes = normalizeWorkbookTableThemes(data.rangeThemes, data.rangeThemeOrder)
   const nativeTableThemes = normalizeWorkbookNativeTableThemes(data.nativeTableThemes, themeSourceBudget)
   const workbook: WorkbookModel = {
+    ...(data.externalLinks === undefined ? {} : { externalLinks: normalizeWorkbookExternalLinks(data.externalLinks) }),
     ...(data.nativeProtection === undefined ? {} : { nativeProtection: normalizeNativeWorkbookProtection(data.nativeProtection) }),
     id, kind: 'workbook', name: envelope.fileName, sheets,
     activeSheetId: sheets[finite(data.activeSheet)]?.id ?? sheets[0]!.id,
@@ -580,13 +602,16 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
     calculationMode: data.calculationMode === 'manual' ? 'manual' : 'automatic',
     calculationSettings: normalizeWorkbookCalculationSettings(data.calculationSettings),
     ...(data.watermark === undefined ? {} : { watermark: normalizeSheetWatermark(data.watermark) }),
-    ...(data.defaultFont !== undefined ? { defaultStyle: normalizeSheetStyleInput({ font: record(data.defaultFont) }) } : {}),
+    ...(data.defaultStyle !== undefined ? { defaultStyle: normalizeSheetStyleInput(record(data.defaultStyle)) }
+      : data.nativeWorkbookDefaultStyle !== undefined ? { defaultStyle: normalizeParsedCellStyle(record(data.nativeWorkbookDefaultStyle), true) }
+      : data.defaultFont !== undefined ? { defaultStyle: normalizeSheetStyleInput({ font: record(data.defaultFont) }) } : {}),
     pivotTables,
     tables,
     ...(rangeThemes ? { rangeThemes } : {}), ...(nativeTableThemes ? { nativeTableThemes } : {}),
     charts: chartImport.charts,
     metadata: {
       format: envelope.format, parserVersion: envelope.parserVersion,
+      ...(typeof data.spreadsheetMlSource === 'string' ? { spreadsheetMlSource: data.spreadsheetMlSource } : {}),
       definedNames: array(data.definedNames), localDefinedNames: localNames,
       properties: record(data.properties), structureProtected: data.structureProtected, textTruncated: data.textTruncated,
       ...(data.calculationSource ? { nativeCalculationSource: cloneModel(data.calculationSource) } : {}),

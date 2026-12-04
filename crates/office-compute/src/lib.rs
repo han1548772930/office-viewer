@@ -12,6 +12,10 @@ mod checkbox;
 mod checkbox_wasm;
 mod document_bidi;
 #[cfg(target_arch = "wasm32")]
+mod document_spelling_wasm;
+#[cfg(target_arch = "wasm32")]
+pub use document_spelling_wasm::{DocumentSpellingDictionary, create_document_spelling_dictionary};
+#[cfg(target_arch = "wasm32")]
 mod document_bidi_wasm;
 mod document_shaping;
 #[cfg(target_arch = "wasm32")]

@@ -359,9 +359,15 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
     // display, previous/next and accept/reject before compare and mail merge.
     { id: 'collaboration', title: '协作', order: 1.5, groups: [
       { id: 'doc-review', title: '修订', order: 0, items: [
-        { ...reviewRibbonAction(context, 'toggle', '跟踪更改', TextCursorInput, 1, true), activated: context.reviewTracking },
+        { ...reviewRibbonAction(context, 'toggle', '跟踪更改', TextCursorInput, 1, true), activated: context.reviewTracking, type: 'split', children: [
+          reviewRibbonAction(context, 'local-on', '仅为我开启', undefined, 0, true),
+          reviewRibbonAction(context, 'local-off', '仅为我关闭', undefined, 0, true),
+          reviewRibbonAction(context, 'global-on', '为所有人开启', undefined, 0, true),
+          reviewRibbonAction(context, 'global-off', '为所有人关闭', undefined, 0, true),
+        ] },
         { ...reviewRibbonAction(context, 'open', '审阅显示', FileText, 2), type: 'split', children: [
           { ...reviewRibbonAction(context, 'open', '审阅列表', undefined, 0), id: 'doc-review-list' },
+          reviewRibbonAction(context, 'markup', '完整标记', undefined, 0),
           reviewRibbonAction(context, 'original', '原始版', undefined, 0),
           reviewRibbonAction(context, 'final', '最终版', undefined, 0),
         ] },
@@ -375,6 +381,9 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
             reviewRibbonAction(context, `${decision}-all`, `${title}全部`, undefined, 0, true),
           ] }
         }),
+      ] },
+      { id: 'doc-proofing', title: '校对', order: 8, items: [
+        reviewRibbonAction(context, 'autocorrect', '自动更正选项', TextCursorInput, 1),
       ] },
       // ReviewChanges.js:119,526-548 places mail merge last on Collaboration.
       { id: 'doc-mail-merge', title: '邮件合并', order: 9, items: [

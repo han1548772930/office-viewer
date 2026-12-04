@@ -34,6 +34,7 @@ import {drawingDescendants,drawingRefKey,indexDrawingState,readDrawingState} fro
 import {documentDrawingEffectiveProperties} from '../shapes/document-drawing-state'
 import type { DocumentGlyphRasterOwner } from './document-glyph-raster'
 import { DocumentTextScenePainter } from './document-text-scene'
+import { documentRevisionOnLine, type DocumentRevisionMarkerIndex } from './document-revision-markers'
 import type { OfficePresenceMember } from '../../collaboration/office-presence-value'
 import { appendDocumentPresence } from './document-presence-scene'
 import { officeOleCarriers } from '../../attachments/office-ole-carriers'
@@ -47,7 +48,7 @@ export interface DocumentSceneInteractionTheme {
   selection: string; inactiveSelection: string; caret: string; search: string; composing: string; error: string
   placeholderBackground: string; placeholderBorder: string; placeholderText: string; fontFamily: string
 }
-export interface DocumentSceneOptions { interactionTheme?: DocumentSceneInteractionTheme }
+export interface DocumentSceneOptions { interactionTheme?: DocumentSceneInteractionTheme; revisionMarkers?: DocumentRevisionMarkerIndex }
 export interface DocumentSceneOptions { shapeSelection?: DocumentLayoutShape; shapePreview?: { key: string; geometry: DrawingAffineGeometry }; shapeHandles?: boolean }
 export interface DocumentSceneOptions {permission?:DocumentPermissionContext}
 export interface DocumentSceneOptions {charts?:DocumentChartRenderSources}
@@ -283,6 +284,11 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (!visibleTextLine(line) && !(line.codeBlock?.gutterClip && visible(line.codeBlock.gutterClip))) continue
     const clip = line.clip ? intersectRect(rect(layout.pages[line.page]!), rect(line.clip)) : rect(layout.pages[line.page]!)
     if (clip.width <= 0 || clip.height <= 0) continue
+    if (editor?.revisionMarkers && !line.host && documentRevisionOnLine(editor.revisionMarkers, line.target.cellBlockId ?? line.target.blockId, line.start, line.end)) {
+      const markX = Math.max(clip.x + 2, x(line.x) - Math.max(3, 5 * scale))
+      commands.push({ kind: 'line', x1: markX, x2: markX, y1: y(line.y) + 1, y2: y(line.y + line.height) - 1,
+        color: errorColor, width: Math.max(1.5, 2 * scale), clip })
+    }
     const hasSelection = editor && !story && !tableView && !selectionCollapsed(editor.selection) && selected.has(targetKey(line.target))
     const lineMatchKey = searchTargetKey(line.target, line.host)
     const lineMatches = lineMatchKey === undefined ? [] : matchesByTarget.get(lineMatchKey) ?? []

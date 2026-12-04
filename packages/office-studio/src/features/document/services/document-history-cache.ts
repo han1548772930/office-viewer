@@ -3,6 +3,7 @@ import { cloneModel } from '../../../domain/serialization.ts'
 import type { HistoryEntry } from '../../../platform/history/history-types.ts'
 import { runText, runsForTarget, textTargets } from '../model/document-model.ts'
 import type { DocumentStoryFieldRefreshPlan } from './document-story-fields.ts'
+import { rebaseDocumentRevisionsForFieldCaches } from '../model/document-revisions.ts'
 
 interface DocumentSnapshotPair {
   before: DocumentModel
@@ -62,6 +63,9 @@ export function applyDocumentFieldRefreshPlan(model: DocumentModel, plan: Docume
   if (plan.comments !== undefined) model.comments = cloneModel(plan.comments)
   if (Object.hasOwn(plan, 'footnotes')) model.footnotes = plan.footnotes === undefined ? undefined : cloneModel(plan.footnotes)
   if (Object.hasOwn(plan, 'endnotes')) model.endnotes = plan.endnotes === undefined ? undefined : cloneModel(plan.endnotes)
+  if (plan.blocks && plan.bodyRevisionCacheEdits?.length) {
+    rebaseDocumentRevisionsForFieldCaches(model, plan.bodyRevisionCacheEdits, plan.onOpen ? undefined : plan.blocks)
+  }
 }
 
 /** Prepare every retained undo/redo cache before publishing the live update.
