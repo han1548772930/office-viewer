@@ -16,13 +16,36 @@ const number = (value: number) => {
 const entries = <K extends string | number, V>(map: ReadonlyMap<K, V>) => [...map].sort(([left], [right]) =>
   typeof left === 'number' && typeof right === 'number' ? left - right : String(left).localeCompare(String(right)))
 
+function pressureBetween(left: DocumentNoteCapacityState, right: DocumentNoteCapacityState, pressure: Set<number>): void {
+  for (const page of new Set([...left.reservations.keys(), ...right.reservations.keys()]))
+    if (Math.abs((left.reservations.get(page) ?? 0) - (right.reservations.get(page) ?? 0)) > 1e-6) pressure.add(page)
+  for (const [a, b] of [[left.footnoteNotices, right.footnoteNotices], [left.endnoteNotices, right.endnoteNotices]] as const)
+    for (const page of new Set([...a, ...b])) if (a.has(page) !== b.has(page)) pressure.add(page)
+  for (const page of new Set([...left.separators.keys(), ...right.separators.keys()]))
+    if (left.separators.get(page) !== right.separators.get(page)) pressure.add(page)
+  for (const key of new Set([...left.references.keys(), ...right.references.keys()])) {
+    const a = left.references.get(key), b = right.references.get(key)
+    if (a !== b) { if (a !== undefined) pressure.add(a); if (b !== undefined) pressure.add(b) }
+  }
+}
+
+const snapshot = (state: DocumentNoteCapacityState): DocumentNoteCapacityState => ({ references: new Map(state.references),
+  reservations: new Map(state.reservations), footnoteNotices: new Set(state.footnoteNotices),
+  endnoteNotices: new Set(state.endnoteNotices), separators: new Map(state.separators) })
+
 /** Detect actual repeated joint states, then retreat one reachable body
  * reference through the existing row/keep/table pager. Reservations are not
  * permanently enlarged, and author reference text/positions remain intact. */
 export class DocumentNoteCapacityBacktracking {
   private readonly seen = new Map<string, number>()
-  private readonly states: DocumentNoteCapacityState[] = []
+  private readonly states: Array<{ state: DocumentNoteCapacityState; signature: string; index: number }> = []
   private floorEpoch = ''
+  private serial = 0
+  private anchor?: string
+  private previous?: DocumentNoteCapacityState
+  private power = 1
+  private length = 0
+  private readonly longPressure = new Set<number>()
 
   observe(state: DocumentNoteCapacityState, labels: ReadonlyMap<string, DocumentNoteLabel>, floors: ReadonlyMap<string, number>): DocumentNoteCapacityBacktrack | undefined {
     const epoch = JSON.stringify(entries(floors))
@@ -31,27 +54,16 @@ export class DocumentNoteCapacityBacktracking {
       [...state.footnoteNotices].sort((a, b) => a - b), [...state.endnoteNotices].sort((a, b) => a - b), entries(state.separators),
       entries(labels).map(([key, label]) => [key, label.label, label.number, label.page, label.recognized])])
     const previous = this.seen.get(signature)
-    if (previous === undefined) {
-      this.seen.set(signature, this.states.length)
-      this.states.push({ references: new Map(state.references), reservations: new Map(state.reservations),
-        footnoteNotices: new Set(state.footnoteNotices), endnoteNotices: new Set(state.endnoteNotices), separators: new Map(state.separators) })
-      // Dependency progress can permit more passes; cycle history stays bounded
-      // independently and never retains complete layout geometry.
-      if (this.states.length > 64) this.clear()
-      return undefined
+    const saved = snapshot(state), longCycle = this.observeLongCycle(signature, saved), pressure = new Set<number>()
+    if (previous !== undefined) {
+      for (const candidate of this.states) if (candidate.index >= previous) pressureBetween(state, candidate.state, pressure)
+    } else {
+      const index = this.serial++
+      this.seen.set(signature, index); this.states.push({ state: saved, signature, index })
+      if (this.states.length > 64) { const oldest = this.states.shift()!; this.seen.delete(oldest.signature) }
     }
-    const pressure = new Set<number>(), cycle = [...this.states.slice(previous), state]
-    for (const candidate of cycle) {
-      for (const page of new Set([...state.reservations.keys(), ...candidate.reservations.keys()]))
-        if (Math.abs((state.reservations.get(page) ?? 0) - (candidate.reservations.get(page) ?? 0)) > 1e-6) pressure.add(page)
-      for (const [left, right] of [[state.footnoteNotices, candidate.footnoteNotices], [state.endnoteNotices, candidate.endnoteNotices]] as const)
-        for (const page of new Set([...left, ...right])) if (left.has(page) !== right.has(page)) pressure.add(page)
-      for (const page of new Set([...state.separators.keys(), ...candidate.separators.keys()]))
-        if (state.separators.get(page) !== candidate.separators.get(page)) pressure.add(page)
-      for (const [key, page] of candidate.references) if (state.references.get(key) !== page) {
-        pressure.add(page); const actual = state.references.get(key); if (actual !== undefined) pressure.add(actual)
-      }
-    }
+    if (longCycle) for (const page of longCycle) pressure.add(page)
+    if (!pressure.size) return undefined
     const roots = new Map<string, string>()
     for (const [key] of labels) {
       const page = state.references.get(key)
@@ -73,5 +85,22 @@ export class DocumentNoteCapacityBacktracking {
     return undefined
   }
 
-  private clear(): void { this.seen.clear(); this.states.length = 0 }
+  /** Brent's exponentially spaced anchor detects cycles longer than the fast
+   * history window, retaining only an anchor, a previous state and the pages
+   * that actually changed along this candidate cycle. No layouts are retained. */
+  private observeLongCycle(signature: string, state: DocumentNoteCapacityState): ReadonlySet<number> | undefined {
+    if (this.anchor === undefined) { this.anchor = signature; this.previous = state; return undefined }
+    pressureBetween(this.previous!, state, this.longPressure)
+    this.previous = state; this.length++
+    if (signature === this.anchor) return new Set(this.longPressure)
+    if (this.length === this.power) {
+      this.anchor = signature; this.power *= 2; this.length = 0; this.longPressure.clear()
+    }
+    return undefined
+  }
+
+  private clear(): void {
+    this.seen.clear(); this.states.length = 0; this.serial = 0
+    this.anchor = undefined; this.previous = undefined; this.power = 1; this.length = 0; this.longPressure.clear()
+  }
 }

@@ -11,6 +11,7 @@ import { createDocumentFlowResult, documentNoteBodyDisplay, documentNoteContentF
   translateDocumentNoteDecoration, type DocumentNoteDecorationLayout } from './document-note-layout-common'
 import type { DocumentFootnoteLayoutResult } from './document-footnote-layout'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutPage } from './document-layout-types'
+import { DocumentLayoutReplayJournal } from './document-layout-replay-journal'
 
 export interface FootnoteStoryFrame { physical: LayoutPage; frame: DocumentFlowPageFrame; minimumBody: number }
 export interface FootnoteStoryPublication {
@@ -20,6 +21,7 @@ export interface FootnoteStoryPublication {
 interface FootnoteStoryStream extends FootnoteStoryPublication {
   content: LayoutAuxiliaryContent[]; rawNotes: DocumentLayout[]
   sourceNote: { id: string }
+  journal: DocumentLayoutReplayJournal
 }
 
 export function appendFootnoteStoryDecoration(decorations: DocumentNoteDecorationLayout, flow: DocumentSectionFlow,
@@ -65,17 +67,24 @@ export function layoutDocumentPaginatedFootnotes(model: DocumentModel, bodyFlow:
       pagination = new DocumentNoteStoryPagination(rawNotes, (target, key) =>
         appendFootnoteStoryDecoration(decorations, target, decorationResults, key, sourceNote.id))
       options.checkpoint = () => pagination?.checkpoint(decorationResults)
-      current = { flow, frames: provider.frames, first: label, rawNotes, content: [], decorations: decorationResults, pagination, sourceNote }
+      const content: LayoutAuxiliaryContent[] = [], journal = new DocumentLayoutReplayJournal(flow, [decorationResults], () => {
+        const source = sourceNote.id
+        return () => { rawNotes.length = 0; content.length = 0; sourceNote.id = source }
+      })
+      current = { flow, frames: provider.frames, first: label, rawNotes, content, decorations: decorationResults, pagination, sourceNote, journal }
       streams.push(current)
-      pagination.appendInitialSeparator(flow)
+      journal.append(() => pagination!.appendInitialSeparator(flow))
     }
     const scoped = documentModelForBlockHost(model, { kind: 'note', noteKind: 'footnote', noteId: label.reference.note.id })
-    current.sourceNote.id = label.reference.note.id
-    const note = createDocumentFlowResult(current.flow)
-    // Register before append so an overflow hook observes the note's already placed table/paragraph fragments.
-    current.rawNotes.push(note)
-    appendDocumentBlocks(scoped.blocks, current.flow, note, measurer, { textDisplay: documentNoteBodyDisplay(model, label, display) })
-    current.content.push(...documentNoteContentFragments(note, current.flow, label))
+    const stream = current
+    stream.journal.append(() => {
+      stream.sourceNote.id = label.reference.note.id
+      const note = createDocumentFlowResult(stream.flow)
+      // Register before append so a notice sees this source's real progress.
+      stream.rawNotes.push(note)
+      appendDocumentBlocks(scoped.blocks, stream.flow, note, measurer, { textDisplay: documentNoteBodyDisplay(model, label, display) })
+      stream.content.push(...documentNoteContentFragments(note, stream.flow, label))
+    })
   }
   for (const stream of streams) publishDocumentFootnoteStoryPages(stream, result, labels, output)
   result.diagnostics ??= []

@@ -9,6 +9,7 @@ import { createDocumentFlowResult, documentNoteBodyDisplay, documentNoteContentF
   positionDocumentNoteDecoration, type DocumentNoteDecorationLayout } from './document-note-layout-common'
 import type { DocumentSectionFlow, DocumentAuxiliaryFlowSegment } from './document-section-flow'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutMeasurer, LayoutPage } from './document-layout-types'
+import { DocumentLayoutReplayJournal } from './document-layout-replay-journal'
 
 /** Endnote stories occupy the same physical flow that later sections and body text use. */
 export class DocumentEndnoteLayout {
@@ -115,17 +116,23 @@ export class DocumentEndnoteLayout {
         separatorPages.clear(); for (const page of initialSeparators) separatorPages.add(page)
       }
     }
-    appendSeparator(flow)
+    const journal = new DocumentLayoutReplayJournal(flow, [result], () => {
+      const restore = this.checkpoint(), source = sourceNoteId
+      return () => { restore(); rawNotes.length = 0; groupPages.clear(); sourceNoteId = source }
+    })
+    journal.append(() => appendSeparator(flow))
     for (const label of references) {
-      sourceNoteId = label.reference.note.id
       const scoped = documentModelForBlockHost(this.model, { kind: 'note', noteKind: 'endnote', noteId: label.reference.note.id })
-      const body = createDocumentFlowResult(flow)
-      rawNotes.push(body)
-      appendDocumentBlocks(scoped.blocks, flow, body, this.measurer, { textDisplay: documentNoteBodyDisplay(this.model, label, this.display) })
-      const fragments = documentNoteContentFragments(body, flow, label, sectionId)
-      result.auxiliaryContent!.push(...fragments)
-      for (const content of fragments) groupPages.add(content.page)
-      this.placed.add(label.reference.note.id)
+      journal.append(() => {
+        sourceNoteId = label.reference.note.id
+        const body = createDocumentFlowResult(flow)
+        rawNotes.push(body)
+        appendDocumentBlocks(scoped.blocks, flow, body, this.measurer, { textDisplay: documentNoteBodyDisplay(this.model, label, this.display) })
+        const fragments = documentNoteContentFragments(body, flow, label, sectionId)
+        result.auxiliaryContent!.push(...fragments)
+        for (const content of fragments) groupPages.add(content.page)
+        this.placed.add(label.reference.note.id)
+      })
     }
     const last = Math.max(...groupPages)
     for (const pageIndex of groupPages) {
@@ -157,15 +164,21 @@ export class DocumentEndnoteLayout {
     segment.checkpoint = () => pagination.checkpoint(result)
     flow.beginAuxiliarySegment(segment)
     try {
-      pagination.appendInitialSeparator(flow)
+      const journal = new DocumentLayoutReplayJournal(flow, [result], () => {
+        const restore = this.checkpoint(), source = sourceNoteId
+        return () => { restore(); rawNotes.length = 0; sourceNoteId = source }
+      })
+      journal.append(() => pagination.appendInitialSeparator(flow))
       for (const label of references) {
-        sourceNoteId = label.reference.note.id
         const scoped = documentModelForBlockHost(this.model, { kind: 'note', noteKind: 'endnote', noteId: label.reference.note.id })
-        const body = createDocumentFlowResult(flow)
-        rawNotes.push(body)
-        appendDocumentBlocks(scoped.blocks, flow, body, this.measurer, { textDisplay: documentNoteBodyDisplay(this.model, label, this.display) })
-        result.auxiliaryContent!.push(...documentNoteContentFragments(body, flow, label, sectionId))
-        this.placed.add(label.reference.note.id)
+        journal.append(() => {
+          sourceNoteId = label.reference.note.id
+          const body = createDocumentFlowResult(flow)
+          rawNotes.push(body)
+          appendDocumentBlocks(scoped.blocks, flow, body, this.measurer, { textDisplay: documentNoteBodyDisplay(this.model, label, this.display) })
+          result.auxiliaryContent!.push(...documentNoteContentFragments(body, flow, label, sectionId))
+          this.placed.add(label.reference.note.id)
+        })
       }
       for (const page of pagination.noticePages) this.noticePages.add(page)
     } finally { flow.endAuxiliarySegment() }

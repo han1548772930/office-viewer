@@ -5,8 +5,8 @@ import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
 
 // Real ant TextArea / Workbench drafts. DOM composition events below do not
-// claim coverage of a real Windows Chinese IME. Actual complete run evidence
-// is recorded in docs/feature-evidence/DOC-unified-validation-2026-12-01.md.
+// claim coverage of a real Windows Chinese IME. Validation status is tracked
+// in docs/PROJECT_FEATURES.md; historical results do not validate new changes.
 const fixturePath = '/__document-story-input-test__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Docs story input contract</title><style>body{margin:0}#app{height:100vh;min-width:0}.fixture-away{height:100vh}</style></head><body><div id="app"></div><script type="module">
 import 'antdv-next/dist/reset.css'

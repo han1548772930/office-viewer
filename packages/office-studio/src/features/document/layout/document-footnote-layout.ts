@@ -10,6 +10,7 @@ import { createDocumentFlowResult, documentNoteBodyDisplay, documentNoteContentF
   translateDocumentNoteContent, type DocumentNoteDecorationLayout } from './document-note-layout-common'
 import { DocumentNoteFrameProvider } from './document-note-frame-provider'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutNoteDecoration, LayoutPage } from './document-layout-types'
+import { DocumentLayoutReplayJournal } from './document-layout-replay-journal'
 
 export interface DocumentFootnoteLayoutResult {
   reservations: Map<number, number>; noticePages: Set<number>; separatorKinds: Map<number, 'separator' | 'continuationSeparator'>
@@ -22,6 +23,7 @@ interface FootnoteStream {
   flow: DocumentSectionFlow; frames: Map<number, FootnoteFrame>; content: LayoutAuxiliaryContent[]; first: DocumentNoteLabel
   rawNotes: DocumentLayout[]; decorations: DocumentLayout; pagination: DocumentNoteStoryPagination; sourceNote: { id: string }
   story: { firstPage?: number }
+  journal: DocumentLayoutReplayJournal
 }
 
 /** Per-layout streams reserve physical pages and share paragraph/table/image pagination with body flow. */
@@ -120,17 +122,24 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
         const restore = pagination!.checkpoint(decorationResults), first = story.firstPage
         return () => { restore(); story.firstPage = first }
       }
-      current = { flow, frames: provider.frames, content: [], first: label, rawNotes, decorations: decorationResults,
-        pagination, sourceNote, story }
+      const content: LayoutAuxiliaryContent[] = [], journal = new DocumentLayoutReplayJournal(flow, [decorationResults], () => {
+        const source = sourceNote.id
+        return () => { rawNotes.length = 0; content.length = 0; sourceNote.id = source }
+      })
+      current = { flow, frames: provider.frames, content, first: label, rawNotes, decorations: decorationResults,
+        pagination, sourceNote, story, journal }
       streams.push(current)
-      if (flow.noteStoryFrame) startStoryPage(flow)
+      journal.append(() => { if (flow.noteStoryFrame) startStoryPage(flow) })
     }
     const host = { kind: 'note' as const, noteKind: 'footnote' as const, noteId: label.reference.note.id }
-    const scoped = documentModelForBlockHost(model, host), note = createDocumentFlowResult(current.flow)
-    current.sourceNote.id = label.reference.note.id
-    current.rawNotes.push(note)
-    appendDocumentBlocks(scoped.blocks, current.flow, note, measurer, { textDisplay: documentNoteBodyDisplay(model, label, display) })
-    current.content.push(...documentNoteContentFragments(note, current.flow, label))
+    const scoped = documentModelForBlockHost(model, host), stream = current
+    stream.journal.append(() => {
+      const note = createDocumentFlowResult(stream.flow)
+      stream.sourceNote.id = label.reference.note.id
+      stream.rawNotes.push(note)
+      appendDocumentBlocks(scoped.blocks, stream.flow, note, measurer, { textDisplay: documentNoteBodyDisplay(model, label, display) })
+      stream.content.push(...documentNoteContentFragments(note, stream.flow, label))
+    })
   }
   for (const stream of streams) {
     const usedPages = [...new Set(stream.content.map(content => content.page))].sort((a, b) => a - b), last = usedPages.at(-1)

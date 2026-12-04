@@ -170,12 +170,12 @@ test('same physical page child frames retain local sequence and do not allocate 
   assert.ok(state.result.containers.filter(item => item.blockId === 'group').every(item => item.page === 0))
 })
 
-test('later siblings cannot overlap a full-width notice committed at an earlier sibling cut', () => {
+test('later siblings and following continuation content cannot overlap a full-width notice', () => {
   const state = setup({ kind: 'endnote', widths: [160, 400] })
   append(state, [columns('group', [paragraph('subject', 'B'.repeat(56))], [paragraph('sibling', 'S'.repeat(80))])])
   const notices = state.decorations.noteDecorations.filter(item => item.kind === 'continuationNotice')
   for (const notice of notices) for (const line of state.result.lines.filter(line => line.page === notice.page))
-    assert.ok(line.y + line.height <= notice.y + 1e-6)
+    assert.ok(line.y + line.height <= notice.y + 1e-6 || line.y >= notice.y + notice.height - 1e-6)
   assert.equal(text(lines(state)), 'B'.repeat(56)); assert.equal(text(lines(state, 'sibling')), 'S'.repeat(80))
 })
 

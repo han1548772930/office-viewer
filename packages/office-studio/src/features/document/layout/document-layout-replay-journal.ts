@@ -1,5 +1,5 @@
 import type { DocumentLayout } from './document-layout-types'
-import type { DocumentSectionFlow } from './document-section-flow'
+import type { DocumentFlowCheckpoint, DocumentSectionFlow } from './document-section-flow'
 import { documentLayoutAppendCheckpoint } from './document-layout-checkpoint'
 
 /** One owned story can be appended through multiple independent note models.
@@ -8,27 +8,30 @@ import { documentLayoutAppendCheckpoint } from './document-layout-checkpoint'
 export class DocumentLayoutReplayJournal {
   private readonly jobs: Array<() => void> = []
   private failed = false
-  private readonly flowCheckpoint
+  private readonly flowCheckpoint: DocumentFlowCheckpoint | undefined
   private readonly restoreLayouts: Array<() => void>
   private readonly restoreState: () => void
 
   constructor(flow: DocumentSectionFlow, layouts: readonly DocumentLayout[], checkpointState: () => (() => void)) {
-    this.flowCheckpoint = flow.checkpoint({ allPages: true })
-    if (!this.flowCheckpoint) throw new RangeError('跨来源故事回放需要受控的完整检查点。')
-    this.restoreLayouts = layouts.map(documentLayoutAppendCheckpoint)
-    this.restoreState = checkpointState()
+    const checkpoint = flow.checkpoint({ allPages: true })
+    this.flowCheckpoint = checkpoint
+    this.restoreLayouts = checkpoint ? layouts.map(documentLayoutAppendCheckpoint) : []
+    this.restoreState = checkpoint ? checkpointState() : () => {}
   }
 
   append(source: () => void): void {
     if (this.failed) throw new RangeError('已失败的故事事务不能继续追加来源。')
+    // Unmanaged external effects retain the ordinary append path; a journal
+    // never silently replays callbacks that did not provide a checkpoint.
+    if (!this.flowCheckpoint) { source(); return }
     this.jobs.push(source)
-    let version = this.flowCheckpoint!.frameVersion()
+    let version = this.flowCheckpoint.frameVersion()
     try {
       source()
-      for (let attempt = 0; this.flowCheckpoint!.frameVersion() !== version; attempt++) {
+      for (let attempt = 0; this.flowCheckpoint.frameVersion() !== version; attempt++) {
         if (attempt >= 63) throw new RangeError('跨来源注释故事超过实际目的帧重排预算。')
         this.restore()
-        version = this.flowCheckpoint!.frameVersion()
+        version = this.flowCheckpoint.frameVersion()
         for (const replay of this.jobs) replay()
       }
     } catch (error) {
@@ -39,7 +42,7 @@ export class DocumentLayoutReplayJournal {
 
   private restore(): void {
     for (const restore of this.restoreLayouts) restore()
-    this.flowCheckpoint!.restore()
+    this.flowCheckpoint?.restore()
     this.restoreState()
   }
 }

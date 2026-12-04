@@ -4,7 +4,7 @@
 
 表单使用 Form / Form.Item 与对应输入组件，主题/语言/尺寸/方向通过统一 ConfigProvider。Modal/message/notification 静态方法不会自动继承上下文，使用 App/hook/context holder 或统一适配器。原生输入桥仅在组件无法承载必要事件/IME能力时保留，并记录依据；不将 DOM 输入值作为持久模型。
 
-完整规则见 [项目标准](../PROJECT_EXECUTION_STANDARD.md#office-extension-contract) 与 [功能纠错台账](ONLYOFFICE_FEATURE_PARITY.md)。下文保留原外部资料及各段 URL；站点根链接应结合对应上游 URL 阅读，不作为本地文件路径。2026-12-04 已通过 Context7 复核 Ant 官方 ConfigProvider/主题及弹层上下文说明；这不替代当前安装版本的统一验证。
+完整规则见 [项目约束](PROJECT_CONSTRAINTS.md#office-extension-contract)，实现状态只见 [项目功能清单](PROJECT_FEATURES.md)。下文保留外部组件资料及各段 URL；站点根链接应结合对应上游 URL 阅读，不作为本地文件路径。这些资料不替代当前安装版本的统一验证。
 
 ---
 Title: Antdv Next Component Semantic Descriptions

@@ -6,22 +6,21 @@
 
 按顺序阅读：
 
-1. [PROJECT_EXECUTION_STANDARD.md](PROJECT_EXECUTION_STANDARD.md)
-2. [docs/UNIVER_REFERENCE_RULES.md](docs/UNIVER_REFERENCE_RULES.md)
-3. [docs/UNIVER_FEATURE_PARITY.md](docs/UNIVER_FEATURE_PARITY.md)
-4. [docs/RENDERING_AND_COMPUTE_STANDARD.md](docs/RENDERING_AND_COMPUTE_STANDARD.md)
+1. [项目功能清单](docs/PROJECT_FEATURES.md)：唯一功能范围、实现状态和待办。
+2. [项目开发约束](docs/PROJECT_CONSTRAINTS.md)：架构、源码采用和对外可定制约定。
+3. [渲染与计算标准](docs/RENDERING_AND_COMPUTE_STANDARD.md)：Canvas、Worker、Rust/WASM 与内存协议。
 
-完成上述四项后，按 [完整工作台架构](PROJECT_EXECUTION_STANDARD.md#workbench-architecture) 和 [WASM 平台与内存契约](docs/RENDERING_AND_COMPUTE_STANDARD.md#wasm-platform-contract) 确认模块归属、计算域及跨边界协议。
+按 [模块归属](docs/PROJECT_CONSTRAINTS.md#workbench-architecture) 和 [WASM 平台与内存契约](docs/RENDERING_AND_COMPUTE_STANDARD.md#wasm-platform-contract) 确认计算域及跨边界协议；Rust 代码同时遵守 [.agent/AGENTS.md](.agent/AGENTS.md)。
 
-用户最新目标是：在达到 Univer v1.6.0 的灵活性、可配置性和插件/Facade/命令扩展能力的前提下，实现 ONLYOFFICE 的办公功能；Vue / `antdv-next` 统一前端控件，Rust/WASM 按现有架构承担计算。原 Sheets / Docs 全部 Pro 范围继续保留，功能目录按两者并集核对。不得自行交付精简版、仅展示版、仅最小解析流程，或以缺少上游源码为由删除能力。
+用户最新目标是：直接对照 ONLYOFFICE 实现办公功能，保留 Univer 已约定的对外可定制能力（配置、插件、Facade、命令、主题、多实例和 UI 扩展），不得再查看 Univer 源码。Vue / `antdv-next` 统一控件，Rust/WASM 按现有架构承担计算。原 Sheets / Docs 全部功能与 Pro 范围保留，不得交付精简版、展示版、最小解析流程或因缺少上游源码删除能力。
 
-读完上述四份标准后，继续阅读 [ONLYOFFICE 功能对照与已有实现纠错](docs/ONLYOFFICE_FEATURE_PARITY.md) 和 [源码复用与性能方案](docs/ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)，执行 [开放与配置契约](PROJECT_EXECUTION_STANDARD.md#office-extension-contract)。现有功能同样需要对照 ONLYOFFICE；发现行为不正确后修正，不能只补缺失按钮。
+执行 [对外可定制约定](docs/PROJECT_CONSTRAINTS.md#office-extension-contract)。现有功能同样对照 ONLYOFFICE，发现错误直接纠正，不能只补按钮。功能清单每项简短描述，标明状态和待办；不再新建分散的对照、功能证据或进度 Markdown。
 
 ## 执行方式
 
 - 按完整目标直接批量核对和修改；目标内的常规、多文件和架构改动不需要精简计划或逐批确认，已有授权持续有效。
 - 按入口从上到下、从左到右推进，依据固定源码和现有实现完成真实功能链路；已核实的差异及时落盘，不反复推演或重复检查同一事实。
-- 全量对齐使用两个子任务分别推进 Sheets 和 Docs；主任务负责共享边界、接口协调和全局清单。明确文件归属，共享文件协调交接，避免覆盖在途改动。
+- 只开启一个 Docs 子任务；主任务负责 Sheets、共享边界、接口协调和唯一功能清单。明确文件归属，共享文件协调交接，避免覆盖在途改动。
 - 续接优先恢复原线程、摘要、现有改动和子任务状态，复用已完成且仍有效的清点和实现；每批结果不能替代完整目标，继续推进尚未完成项。
 - 用户最新明确要求优先；需求细节可从上下文和源码确定时直接处理，真正缺失关键信息时再询问，并继续独立可做的工作。
 
@@ -29,15 +28,15 @@
 
 - 项目固定在本目录；Rust crate、WASM 协议、构建入口和必要的协作服务均放在本项目内。
 - JavaScript 包管理仅用 pnpm；不得生成 npm/yarn/bun 锁文件，不擅自打包发布或替用户安装商业 SDK。
-- Univer 后续以已落盘的功能/入口/API/实现证据为基线，不再将重新通读、重复清点 `E:\rust_test\univer` 源码作为开发前置。保留可配置、可定制、插件/命令/Facade/主题/多实例约定；只有现有记录缺少具体关键契约或出现兼容冲突时才定点查源，不开展新一轮全量 Univer 扫描。
-- ONLYOFFICE 参考仓库为 `E:\rust_test\web-apps`、`E:\rust_test\onlyoffice-x2t-wasm`、`E:\rust_test\onlyoffice-web-comp`，固定提交及职责见源码复用文档。用户已授权直接采用有用实现，未完成功能有对应源码时可复用；记录来源、许可证、依赖、修改和适配，UI 迁移到 `antdv-next`，复用现有模型/命令/历史，不引入第二套权威引擎或强制 SDK 工作台。
+- 不再查看 Univer 源码。保留可配置、可定制、插件/命令/Facade/主题/多实例约定，按项目约束、现有公共类型和契约草稿维护兼容。
+- ONLYOFFICE 参考仓库为 `E:\rust_test\web-apps`、`E:\rust_test\onlyoffice-x2t-wasm`、`E:\rust_test\onlyoffice-web-comp`，固定提交及职责见项目开发约束。用户已授权直接采用有用实现；源码及 third_party 保留来源、许可证、依赖、修改和适配，UI 迁移到 `antdv-next`，复用现有模型/命令/历史，不引入第二套权威引擎或强制 SDK 工作台。
 - 适合移植的 ONLYOFFICE C++ 算法和格式处理可以直接转为 Rust，放入项目内对应 parser/writer/compute/IO 模块，遵循 `.agent/AGENTS.md`。保留数值、边界、编码、错误和文件语义，移除平台/全局状态耦合并接统一 Worker/WASM 协议；按需移植真实功能，不要求引入整套 C++/Emscripten 运行时或全部从零重写。
-- 新增功能和已有功能都按两份功能清单审阅：记录上游实际行为、本地生产链路、确认差异/待核实项、纠错方案及验证；纯外观或架构差异不能自动算功能错误。可用实现可以直接采用，不要求全部重写。
-- 功能实现以 ONLYOFFICE 对照为主；Univer 的入口、命令、状态与数据契约先复用已记录证据。功能语义或最终交互效果可按对应 Microsoft Office 的公开行为解释，不要求复刻 Univer 内部实现或像素细节。对照结论记录来源、实现差异和未核实项，不凭按钮名称推断完成。
+- 新增和已有功能都按唯一功能清单审阅，简短更新已实现部分、确认差异及验收状态；来源和适配细节放相关代码/许可声明。纯外观或架构差异不能自动算功能错误，可用实现直接采用，不要求全部重写。
+- 功能实现对照 ONLYOFFICE；公开配置、命令、状态与数据契约复用本项目现有约定。功能语义可按 Microsoft Office 公开行为解释，不要求复刻上游内部实现或像素细节，不凭按钮名称推断完成。
 - 开始实现顶部工作区前，先按 Sheets、Docs、插件扩展和上下文工具栏分别清点所有入口。记录标签、分组顺序、按钮/菜单项、网格行列或 classic 布局位置、显隐/禁用条件、命令 ID 和上游来源；同时给出可复查的分类计数，区分常驻、扩展、溢出和上下文入口，不能把按钮总数当成功能完成证明。完成清点后逐入口追踪到命令、模型/服务、撤销重做和保存/重开行为，再实现对应功能。
 - Docs 与 Sheets 使用同一完整清点和实现标准，所有 Pro 入口也必须纳入，不能只盘点基础功能或只补可见按钮。没有公开源码的 Pro 能力按公开规格、演示和 Microsoft Office 可观察行为反推，记录证据、差异和未核实项，并按真实功能闭环验收；不得添加空操作或提示消息充当实现。
 - Sheets / Docs 的所有 Pro 功能都在交付范围内。无公开源码时，用公开文档、类型、可访问演示和标准 Office 样本反推行为，记录证据和未核实项，在本项目内独立实现并验收。
-- Office 转换复用本项目的解析与写出链路，必要时扩展已有后端；对齐 Univer 的公开转换行为，不依赖 Univer Server、Exchange 或私有协议。协作、权限和历史按需使用本项目服务。
+- Office 转换复用本项目前端 Worker/Rust/WASM 解析与写出链路，保留既有公开转换契约，不依赖外部商业服务或私有协议。协作、权限、持久历史和同步作业使用本项目 Rust/ntex 服务。
 - 先检查现有实现和在途改动，明确文件归属；未经协调不要覆盖其他任务的文件。
 - 按 feature 和依赖方向分层。App.vue 只负责装配；组件不实现解析、文件写出或公式引擎；store 不收纳全部业务。
 - Pinia 管理响应式应用状态；模型、服务、命令保持可测试。解析 DTO、领域模型、布局数据与渲染结果分离。
@@ -45,7 +44,7 @@
 - 全项目 UI 组件库统一使用 `antdv-next`，适用于现有界面的迁移和所有新增界面，主任务和所有子任务均须执行。覆盖应用壳、Sheets / Docs 工作台、Ribbon、菜单、右键菜单、工具提示、弹窗、抽屉、侧栏、状态栏和文件选择/上传等全部可替换控件。
 - 表单统一使用 `antdv-next` 的 Form / Form.Item 及对应输入组件；按钮、文本/多行文本、数字、颜色、日期、选择、勾选、开关、滑块、标签页、折叠和反馈等交互控件均使用库中对应组件。原生表单控件、自绘交互控件及其他组件库提供的已有实现统一迁移到 `antdv-next`。
 - Sheets / Docs 的 Canvas 内部或覆盖层中的可替换控件同样使用 `antdv-next`，包括单元格编辑、公式输入、文档输入、批注、内容控件和浮动操作区。Canvas 绘制、命中、选区和拖拽等编辑器内核按渲染标准实现；文本/IME 输入桥优先使用 `antdv-next` 的 Input / Input.TextArea，仅在原生事件或输入法能力确有必要且组件无法承载时保留最小原生桥接，并记录具体技术依据。
-- 所有 `antdv-next` 控件通过统一 ConfigProvider 和主题 token 适配主题，覆盖弹层、明暗主题、尺寸及禁用/悬浮/焦点状态。布局和交互按固定版本 Univer 源码依据对齐，样式调整须保持主题切换能力。
+- 所有 `antdv-next` 控件通过统一 ConfigProvider 和主题 token 适配主题，覆盖弹层、明暗主题、尺寸及禁用/悬浮/焦点状态。布局和交互对照 ONLYOFFICE 并保留既有可配置约定，样式调整须保持主题切换能力。
 - 办公画布使用 Canvas 并按编辑器需要实现绘制和输入交互；禁止用组件库 Table 或整页 contenteditable 替代完整编辑器内核。
 - 内容渲染统一 Canvas，优先 WebGPU，提供 Canvas2D 回退；特别大的计算优先 Worker 中的 Rust/WASM，执行性能/内存/取消标准。
 - WASM 平台层必须实际使用 `wasm-bindgen-futures`（Promise/Future 与异步让出）、`serde-wasm-bindgen`（类型化控制 DTO）、`web-sys`（浏览器/Worker API）、`js-sys`（TypedArray/Promise/内存视图）；浏览器绑定与内存生命周期测试使用 `wasm-bindgen-test`。按职责集中在可复用适配层，不能只列依赖而没有调用与测试场景。

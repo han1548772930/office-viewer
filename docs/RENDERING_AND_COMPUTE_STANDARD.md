@@ -1,19 +1,17 @@
 # Canvas / WebGPU 渲染与 Rust/WASM 计算执行标准
 
-2026-12-04 实现续接：[规划求解](feature-evidence/SHEET-solver-2026-12-04.md)采用协议 2 `solver` 域和 `create_linear_program`，公式仍走现有 Worker evaluator，Rust owner 分段推进 simplex；参数、bulk 系数和独立可转移结果分别定义预算/所有权。旧产物不兼容，新生成和全部运行验证后置；详见[平台证据](feature-evidence/COMMON-11-wasm-performance.md#solver-wasm-owner-2026-12-04)。
-
-更新日期：2026-11-23  
+更新日期：2026-12-04
 用户明确要求：编辑器使用 Canvas，优先 WebGPU；可提升性能的重计算在 Rust/WASM 层完成，注意零内存拷贝；使用五个指定的 WASM 库，WASM 可以操作 DOM。
 
-本文件与[总标准](../PROJECT_EXECUTION_STANDARD.md)、[源码规则](UNIVER_REFERENCE_RULES.md)、[功能对齐清单](UNIVER_FEATURE_PARITY.md)共同执行。技术路径不能用来降低 Office 功能、布局、编辑与保真目标。
+本文件与[项目开发约束](PROJECT_CONSTRAINTS.md)、[唯一功能清单](PROJECT_FEATURES.md)共同执行。技术路径不能用来降低 Office 功能、布局、编辑与保真目标。
 
-模块和依赖见 [完整工作台架构](../PROJECT_EXECUTION_STANDARD.md#workbench-architecture)；具体库调用、缓冲所有权与边界复制见 [WASM 平台与内存契约](RENDERING_AND_COMPUTE_STANDARD.md#wasm-platform-contract)。
+模块和依赖见 [模块归属](PROJECT_CONSTRAINTS.md#workbench-architecture)；具体库调用、缓冲所有权与边界复制见 [WASM 平台与内存契约](#wasm-platform-contract)。
 
-2026-12-04 补充：在保持 Univer 开放配置和单一模型/命令契约的前提下，采用 ONLYOFFICE 中有用的功能及性能实现；已有能力也需要对照并纠错，见 [功能台账](ONLYOFFICE_FEATURE_PARITY.md) 和 [源码/性能研究](ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)。可以直接采用独立算法或适配格式代码，前端 UI 必须迁移为 `antdv-next`；上游 iframe/SDK/Editor.bin 不能变成第二份权威模型或历史。Worker、缓存和 WASM 已有实现先复用和测量，不把“参考项目有此机制”当成本项目缺少它或已证明更快。
+保留 Univer 对外可定制约定，功能及已有行为直接对照 ONLYOFFICE，不再查看 Univer 源码。可直接采用独立算法和格式代码，UI 迁移为 `antdv-next`；iframe/SDK/Editor.bin 不能成为第二份权威模型或历史。Worker、缓存和 WASM 先复用现有实现，不以参考项目存在某机制推定本项目缺失或性能更优。进度只记入[功能清单](PROJECT_FEATURES.md#wasm)。
 
 适合的 C++ 实现允许直接移植为 Rust，按 [.agent/AGENTS.md](../.agent/AGENTS.md) 和既有计算域/IO职责接入；转换数值类型、编码、所有权与平台 API 时保留功能语义，不机械复制全局文件系统/指针生命周期。移植前后相同样本的功能、内存、取消和性能统一后置验证，不要求先引入 C++/Emscripten 运行时。
 
-2026-12-04 单变量求解接入同一 `goalSeek` Worker/Rust 控制域，数值试值 owner 与原公式引擎分工，复用既有 DTO、宏任务让出和自定义函数 RPC；具体复制、预算、取消及旧产物拒绝契约见[专项证据](feature-evidence/SHEET-goal-seek-2026-12-04.md)。仅有静态检查，尚未生成新 WASM 或执行性能验收。
+求解等新增计算域复用统一 DTO、宏任务让出、原公式求值和自定义函数 RPC；明确控制数据、bulk 缓冲和结果的预算及所有权，旧产物与协议不匹配时拒绝调用。
 
 ## 1. 渲染路径
 
@@ -99,7 +97,7 @@
 
 2026-11-20 续作检查：代码现位于 `packages/office-studio/src`。Sheets/Docs 主路径已分别接入 `SpreadsheetCanvas.vue` 和 `DocumentCanvasViewport.vue`；布局、场景与 Canvas2D/WebGPU 后端分离，正文输入通过最小输入桥提交命令。不能再把现状概括为 DOM 网格或整页 contenteditable 草稿，也不能据此宣称全部绘制、复杂排版和大文件目标已完成。
 
-`services/wasmAdapter.ts` 已通过 `parser/parser.worker.ts` 调用解析 WASM，使用 transferable ArrayBuffer，并在取消/超时/替换任务时终止 Worker；计算和写出拥有各自 Worker。各协议仍须分别验收版本、内存、过期结果及真实大样本行为；已有 Worker 或测试不等于性能优化达标。基准执行方式及验收口径见 [COMMON-11 基准记录](feature-evidence/COMMON-11-wasm-performance.md#common-11-compute-benchmark)。
+解析、计算和写出保留各自 Worker，通过 transferable ArrayBuffer 和统一生命周期处理取消、超时及任务替换。各协议分别验收版本、内存、过期结果和大样本行为；已有 Worker 或测试不等于性能达标。待办见[功能清单](PROJECT_FEATURES.md#wasm)，测量遵守本文件第 7 节。
 
 ## 9. 技术依据
 
@@ -111,7 +109,7 @@ WebGPU 的适配器、设备、Canvas 配置、设备丢失和错误处理以 [W
 
 更新日期：2026-11-23。用户要求使用 `wasm-bindgen-futures`、`serde-wasm-bindgen`、`web-sys`、`js-sys`、`wasm-bindgen-test`；能改善性能的重操作在 WASM 层实现，注意零内存拷贝；WASM 可以操作 DOM。
 
-配套：[完整架构](../PROJECT_EXECUTION_STANDARD.md#workbench-architecture)、[渲染/计算标准](RENDERING_AND_COMPUTE_STANDARD.md)、[功能清单](UNIVER_FEATURE_PARITY.md)。以下是可执行契约，性能达标必须有实测，接口存在不等于验收。
+配套：[架构约束](PROJECT_CONSTRAINTS.md#workbench-architecture)、[功能清单](PROJECT_FEATURES.md)。以下是可执行契约，性能达标必须有实测，接口存在不等于验收。
 
 ### 10.1 五个库的实际职责
 
@@ -141,7 +139,7 @@ WebGPU 的适配器、设备、Canvas 配置、设备丢失和错误处理以 [W
 
 按用户要求直接重写 Rust 导出、Worker、客户端和类型，全部使用协议 2；不保留旧 WASM 产物兼容，不提供旧 API 或 JSON 字符串结果的回退。加载时校验唯一协议和所需接口，旧产物或缺失新接口返回明确版本/构建错误。测试后置阶段不生成 WASM；统一验证时先生成匹配的新产物。writer 的持久化快照仍采用JSON，2026-12-04已改由 `write_office_utf8` 接收受控UTF-8 TypedArray，以便在复制进WASM前校验预算；JSON/UTF-8转换和一次入站复制分别计量，缺少新接口的旧String产物拒绝加载。错误保留稳定 code/message/details，并区分解析、格式、预算、取消、过期、Worker trap 和平台失败。
 
-PDF标题同步改为 `create_pdf_writer_utf8`，不保留String入口；标题编码、页transfer和入站/出站复制分别计量。页流预算包含JS/WASM两份JPEG和输出扩容的已知存活容量，详见[当前实现证据](feature-evidence/COMMON-11-wasm-performance.md#pdf-wasm-input-budget-2026-12-04)。此预算不等于浏览器全部对象与GC峰值已受控，运行验收仍后置。
+PDF 标题通过受控 UTF-8 输入；标题编码、页面 transfer 和入站/出站复制分别计量。页流预算包含 JS/WASM 两份 JPEG 和输出扩容的已知存活容量。此预算不等于浏览器全部对象与 GC 峰值已受控，验收状态见[功能清单](PROJECT_FEATURES.md#wasm)。
 
 ### 10.4 可实现的零拷贝边界
 
@@ -203,6 +201,6 @@ unsafe TypedArray::view 只出现在可审阅的边界适配中，写明所有�
 2026-12-03 用户追加要求实际使用 Rust 1.100 稳定的 custom allocator 管理 WASM 内存。
 项目工具链固定 1.100.1；稳定 `Allocator` 调用、保留输入 owner、有界复用池、失败/取消释放、
 lease 与 memory.grow 约束及前后同数据集基准见
-[分配器记录](feature-evidence/COMMON-11-rust100-allocator-2026-12-03.md)。
+[WASM 功能与验收清单](PROJECT_FEATURES.md#wasm)。
 仅声明新工具链/依赖或仅包装 Global 不构成性能验收；缓存容量、其他 Rust allocation、
 JS/Worker/GPU 内存与实际 WASM 页数分别计量。未实测的性能继续保留未验收。

@@ -1,10 +1,10 @@
 # Office Viewer / Office Studio
 
-使用 Vue 3、TypeScript、Pinia 与 Rust/WASM 实现 Sheets / Docs 办公工作台。目标是在达到 Univer v1.6.0 的灵活性、可配置性和插件/Facade/命令契约的前提下，实现 ONLYOFFICE 对应办公功能，并保留原全部 Pro 范围。界面控件使用 `antdv-next`，正文与网格使用 Canvas；WebGPU 优先、Canvas2D 回退。已有功能也需比对纠错，未完成能力可采用适合架构的上游源码，见 [功能对照](docs/ONLYOFFICE_FEATURE_PARITY.md) 和 [源码/性能参考](docs/ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)。当前均未完成完整验收，先实现再统一测试。
+使用 Vue 3、TypeScript、Pinia 与 Rust/WASM 实现 Sheets / Docs 办公工作台。功能直接对照 ONLYOFFICE，保留 Univer 对外配置、插件、Facade、命令和多实例约定，不再查看 Univer 源码。原全部功能及 Pro 范围保留；控件统一 `antdv-next`，内容使用 Canvas，优先 WebGPU、回退 Canvas2D。功能和进度只见 [项目功能清单](docs/PROJECT_FEATURES.md)，架构及源码采用见 [项目开发约束](docs/PROJECT_CONSTRAINTS.md)。先完成实现，再统一验收。
 
 ## 开始开发
 
-先按 [AGENTS.md](AGENTS.md) 顺序阅读项目标准、参考规则、功能清单与渲染计算标准。JavaScript 包管理只使用 pnpm。
+先按 [AGENTS.md](AGENTS.md) 阅读功能清单、项目约束与渲染计算标准。JavaScript 包管理只使用 pnpm。
 
 准备支持 `--experimental-strip-types` 的 Node.js、pnpm 与 Rust 工具链。`wasm-pack` 已固定为项目开发依赖，`pnpm install` 会安装对应工具，无需全局安装。`pnpm dev` 会先并行打包 parser、compute、writer 和 bridge 四个 WASM 模块，全部成功后再启动开发服务器：
 
@@ -62,4 +62,4 @@ pnpm test:browser:production
 
 工作台浏览器测试使用本机 Microsoft Edge 的 headless 模式；计算专项配置使用 Chrome。实际 Office 保存/重导入测试还需要上面的 WASM 构建产物。`test:browser:features` 覆盖切片器、时间线与内容控件；`test:browser:toolbars` 联合覆盖 Sheets 样式/格式/函数/筛选排序、Docs 剪贴板/符号/表格上下文和 Pro 控件。内部快照测试不代替 XLSX/DOCX 往返保真。
 
-文档按功能归并，见 [文档入口](docs/README.md) 和 [测试说明](packages/office-studio/tests/README.md)。完整范围、逐项证据及剩余缺口见 [功能对齐清单](docs/UNIVER_FEATURE_PARITY.md)。性能与完整 Office 互操作分别验收。
+文档见 [文档入口](docs/README.md) 和 [测试说明](packages/office-studio/tests/README.md)。功能、状态及待办只维护 [项目功能清单](docs/PROJECT_FEATURES.md)，不再新增分散的功能对照或进度 Markdown。性能与 Office 互操作分别验收。

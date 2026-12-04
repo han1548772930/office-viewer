@@ -7,6 +7,8 @@ import type { DocumentParagraphDestinationFrame, DocumentSectionFlow } from './d
 import { documentKeepContentRequirement } from './document-pagination-rules'
 import type { DocumentLayout, LayoutColumn, LayoutFlowLocation, LayoutPage, LayoutRect } from './document-layout-types'
 import { documentQuoteLineColor } from '../model/document-structured-appearance'
+import { documentLayoutAppendCheckpoint } from './document-layout-checkpoint'
+import { DocumentColumnNoteCapacity } from './document-column-note-capacity'
 
 type AppendChildren = (blocks: DocumentBlock[], flow: DocumentSectionFlow, trailingInset?: number) => void
 type Positioned = LayoutRect & Partial<LayoutFlowLocation> & { page: number }
@@ -118,9 +120,26 @@ interface ParentFrame {
   page: LayoutPage; column: LayoutColumn; location: LayoutFlowLocation; top: number; x: number; width: number; height: number; fullContentHeight: number
   /** A committed full-width story notice closes every sibling's content row. */
   contentBottom?: number
+  contentUsed?: number
 }
 
 function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: DocumentLayout, append: AppendChildren): void {
+  const checkpoint = flow.paragraphDestinationDependsOnCursor ? flow.checkpoint({ allPages: true }) : undefined
+  if (!checkpoint) { layoutColumnsPass(block, flow, result, append); return }
+  const restore = documentLayoutAppendCheckpoint(result), capacity = new DocumentColumnNoteCapacity()
+  for (let attempt = 0; ; attempt++) {
+    const version = capacity.version
+    try { layoutColumnsPass(block, flow, result, append, capacity) } catch (error) {
+      restore(); checkpoint.restore(); throw error
+    }
+    if (capacity.version === version) break
+    restore(); checkpoint.restore()
+    if (attempt >= 63) throw new RangeError('兄弟栏共享注释容量超过受控重排预算。')
+  }
+}
+
+function layoutColumnsPass(block: DocumentBlock, flow: DocumentSectionFlow, result: DocumentLayout, append: AppendChildren,
+  capacity?: DocumentColumnNoteCapacity): void {
   const group = block.columns!, metrics = documentColumnMetrics(group)
   flow.ensureRoom(Math.min(metrics.minHeight, flow.fullPageContentHeight))
   const prepared = documentColumnWidths(group, flow.column.width), fromGroup = offsets(result), groupStart = cursorLocation(flow)
@@ -160,7 +179,7 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
     const childFrame = (frame: ParentFrame) => {
       const dimensions = documentColumnWidths(group, frame.width)
       const x = frame.x + dimensions.widths.slice(0, columnIndex).reduce((sum, width) => sum + width + dimensions.gap, 0), width = dimensions.widths[columnIndex]!
-      return { ...frame.page, content: { x, y: frame.top, width, height: frame.contentBottom === undefined ? frame.height
+      return { ...frame.page, content: { x, y: frame.top, width, height: capacity || frame.contentBottom === undefined ? frame.height
         : Math.max(0, Math.min(frame.height, frame.contentBottom - frame.top)) }, columnCount: 1, columnGap: 0,
         maximumContentHeight: frame.fullContentHeight }
     }
@@ -197,7 +216,7 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
       const next = frames[index + 1]
       if (next) {
         const parent: DocumentParagraphDestinationFrame = { page: next.page, column: { ...next.column,
-          height: next.contentBottom === undefined ? next.column.height : Math.max(0, next.contentBottom - next.column.y) }, location: { ...next.location },
+          height: capacity || next.contentBottom === undefined ? next.column.height : Math.max(0, next.contentBottom - next.column.y) }, location: { ...next.location },
           cursor: next.top, fullContentHeight: next.fullContentHeight, obstacles: [] }
         parent.nextAfterContent = height => parentDestination(index + 1, next.top + height, height > 0)
         return parent
@@ -216,7 +235,8 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
         if (local !== frames.length - 1 || !parent) return
         // Real and speculative transitions use the same candidate bottom.
         // Siblings already placed in this parent frame can require a later Y.
-        const ending = Math.max(target.cursor, parent.column.y + parent.column.usedHeight)
+        const ending = Math.max(target.cursor, capacity ? parent.top + (parent.contentUsed ?? 0) : parent.column.y + parent.column.usedHeight,
+          capacity?.requiredBottom(parent) ?? parent.top)
         if (flow.paragraphDestinationDependsOnCursor) parent.contentBottom = ending
         if (ending > flow.cursor) flow.consume(ending - flow.cursor)
       },
@@ -244,6 +264,7 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
     reserveColumnMinimum(child, childStart, metrics.minHeight)
     for (const page of child.pages) {
       const local = child.pages.indexOf(page), frame = frameAt(local), used = Math.max(...page.sections.map(section => section.usedHeight), 0)
+      frame.contentUsed = Math.max(frame.contentUsed ?? 0, used)
       frame.column.usedHeight = Math.max(frame.column.usedHeight, frame.top - frame.column.y + used)
       const section = frame.page.sections.find(section => section.fragment === frame.location.sectionFragment)!
       section.usedHeight = Math.max(...section.columns.map(column => column.usedHeight))
@@ -261,6 +282,7 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
     remap(result.tableFragments?.slice(from.fragments) ?? []); remap(result.containers?.slice(from.containers) ?? [])
     remap(result.sourceBreaks?.slice(from.sourceBreaks) ?? []); remap(result.structureFragments?.slice(from.structures) ?? [])
   }
+  for (const frame of frames) capacity?.observe(frame, frame.contentUsed ?? 0, frame.contentBottom)
   const last = frames.length - 1, frame = frames[last]!, used = Math.max(0, ...endings.filter(ending => ending.frame === last).map(ending => ending.used))
   flow.cursor = frame.top; flow.consume(used)
   const containers = result.containers ?? (result.containers = [])
