@@ -346,6 +346,14 @@ export { evaluateFormula, evaluateFormulaReference, type FormulaEvaluationOption
 export { SET_SHEET_CONDITIONAL_FORMATS_COMMAND, type SetSheetConditionalFormatsInput,
   type SheetConditionalFormatSubmitResult } from './features/conditional-formatting/conditional-format-command.ts'
 export { registerSheetValidationInputCommands } from './api/sheet-validation-input-commands.ts'
+export { SHEET_TEXT_TO_COLUMNS_COMMAND, SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND, SheetTextToColumnsOverwriteError, registerSheetTextToColumnsCommands,
+  bindSheetTextToColumnsRuntime, sheetTextToColumnsCommandInput } from './api/sheet-text-to-columns-commands.ts'
+export type { SheetTextToColumnsCommandInput } from './api/sheet-text-to-columns-commands.ts'
+export { SheetSplitDelimiterType } from './features/sheet-workbench/sheet-text-to-columns.ts'
+export type { SheetTextToColumnsOptions } from './features/sheet-workbench/sheet-text-to-columns.ts'
+export type { SheetTextToColumnsAsyncOptions } from './features/sheet-workbench/sheet-text-to-columns-async.ts'
+export { OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION, registerSheetTextToColumnsEditor } from './api/sheet-text-to-columns-editors.ts'
+export type { SheetTextToColumnsEditor } from './api/sheet-text-to-columns-editors.ts'
 export { resolveSheetValidationDropdownUi } from './features/sheet-validation/validation-dropdown-ui.ts'
 export type { SheetValidationDropdownUiOptions, SheetValidationDropdownUiState } from './features/sheet-validation/validation-dropdown-ui.ts'
 export { registerSheetDataValidationCommands } from './api/sheet-data-validation-commands.ts'

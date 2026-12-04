@@ -41,6 +41,7 @@ import { createDocumentShapeRibbon, documentShapeInsertRibbonItem, documentShape
 import type { DocumentHyperlinkSelectionState } from '../../features/document/services/document-hyperlinks'
 import { documentZoomOptions } from '../../features/document/services/document-zoom'
 import { DOCUMENT_HEADER_FOOTER_COMMANDS } from '../../features/document/controllers/document-header-footer-editor'
+import { assertDocumentTextCaseRequest, isDocumentTextCaseMode } from '../../features/document/services/document-text-case'
 
 export interface DocumentTocContextActionStates { update: DocumentTocActionState; delete: DocumentTocActionState }
 
@@ -209,8 +210,12 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         format('doc-bold', '加粗', Bold, 'bold'), format('doc-italic', '斜体', Italic, 'italic'), format('doc-underline', '下划线', Underline, 'underline'), format('doc-strike', '删除线', Strikethrough, 'strike'),
         verticalFormat('doc-superscript', '上标', Superscript, 'superscript'), verticalFormat('doc-subscript', '下标', Subscript, 'subscript'),
         palette('doc-highlight', '文本高亮', 'highlight', PaintBucket), palette('doc-text-color', '字体颜色', 'color', Palette),
+        { id: 'doc-change-case', type: 'menu', title: '更改大小写', icon: TextCursorInput, order: 9.5,
+          disabled: textFormattingDisabled, gridLayout: { row: 2, column: 9, width: 32, minWidth: 28 }, children: [
+            ['sentence', '句首字母大写'], ['lower', '小写'], ['upper', '大写'], ['capitalize', '每个单词首字母大写'], ['toggle', '切换大小写'],
+          ].map(([mode, label]) => action(`doc-change-case-${mode}`, label!, undefined, 'doc.command.change-text-case', { mode }, { disabled: textFormattingDisabled })) },
         action('doc-font-assets', '文档字体资源', FileCog, 'doc.operation.open-font-assets', undefined,
-          { order: 10, disabled: context.fontsDisabled, gridLayout: { row: 1, column: 9, rowSpan: 2, showLabel: true } }),
+          { order: 10, disabled: context.fontsDisabled, gridLayout: { row: 1, column: 10, rowSpan: 2, showLabel: true } }),
       ] },
       { id: 'doc-layout', title: '段落与列表', order: 2, items: [
         { id: 'doc-align', type: 'menu', title: '段落对齐', disabled: context.editingDisabled, icon: alignments.find((item) => item.value === state.paragraph.align)?.icon ?? AlignLeft, gridLayout: { row: 1, column: 1 }, children: alignments.map((item) => action(`doc-align-${item.value}`, item.title, item.icon, 'doc.command.format-paragraph', { patch: { align: item.value } }, { activated: state.paragraph.align === item.value, shortcut: item.shortcut })) },
@@ -516,6 +521,11 @@ function record(value: unknown): value is Record<string, unknown> { return typeo
 
 /** Validate toolbar parameters before they enter the same command path as Canvas input. */
 export function documentCommandFromRibbon(id: string, params: unknown): DocumentCommand | undefined {
+  if (id === 'doc.command.change-text-case') {
+    if (!record(params) || !isDocumentTextCaseMode(params.mode) || params.locale !== undefined && typeof params.locale !== 'string') return undefined
+    const request = { mode: params.mode, ...(typeof params.locale === 'string' ? { locale: params.locale } : {}) }
+    try { assertDocumentTextCaseRequest(request); return { id, ...request } } catch { return undefined }
+  }
   const structure = documentStructureCommandFromMenu(id, params)
   if (structure) return structure
   if (isDocumentTableCommand({ id })) return documentTableCommandFromRibbon(id, params)

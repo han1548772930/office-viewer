@@ -1462,7 +1462,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
       || command.id === 'doc.command.insert-column-break'
       || command.id === 'doc.command.insert-section-break')) return false
   if ((isDocumentStructureCommand(command) || isDocumentImageCommand(command) || isDocumentShapeCommand(command) || isDocumentChartCommand(command)||isDocumentDrawingCommand(command)|| isDocumentTableCommand(command)
-    || ['doc.command.format-text', 'doc.command.format-paragraph', 'doc.command.set-block-type', 'doc.command.change-list-type',
+    || ['doc.command.format-text', 'doc.command.change-text-case', 'doc.command.format-paragraph', 'doc.command.set-block-type', 'doc.command.change-list-type',
       'doc.command.restart-list-numbering', 'doc.command.continue-list-numbering', 'doc.command.change-paragraph-indent',
       'doc.command.horizontal-line', 'doc.command.insert-divider', 'doc.command.insert-horizontal-line-bellow',
       'doc.command.create-table', 'doc.command.insert-table', 'docs.command.page-setup', DOCUMENT_WATERMARK_COMMAND].includes(command.id) || isDocumentBookmarkCommand(command))

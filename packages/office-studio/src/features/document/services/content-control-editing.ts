@@ -18,6 +18,7 @@ import { assignDocumentContentControlNoteBoundaries, documentContentControlNoteB
 /** Derived caches, property changes and formatting never use the ordinary input finalizer. */
 export const DOCUMENT_CONTENT_CONTROL_TEXT_INPUT_COMMAND_IDS = [
   'doc.command.insert-text', 'doc.command.delete', 'doc.command.paste-blocks', 'doc.command.insert-table-of-contents',
+  'doc.command.change-text-case',
   'doc.command.table-set-cell-text', 'doc.command.table-set-range-text',
   'doc.command.replace-range',
   'doc.command.insert-latex-formula', 'doc.command.remove-latex-formula', 'doc.command.replace-latex-formula-with-text',
@@ -33,7 +34,7 @@ export function documentContentControlCommandIsTextInput(command: string | { id:
 export function documentContentControlCommandUsesWholeCellInput(command: string | { id: string }, selection: DocumentSelection): boolean {
   const id = typeof command === 'string' ? command : command.id
   return id === 'doc.command.table-set-cell-text' || id === 'doc.command.table-set-range-text'
-    || !!selection.tableSelection && (id === 'doc.command.insert-text' || id === 'doc.command.delete')
+    || !!selection.tableSelection && (id === 'doc.command.insert-text' || id === 'doc.command.delete' || id === 'doc.command.change-text-case')
 }
 
 export const CONTENT_CONTROL_LAST_KNOWN_DATE_METADATA = 'contentControlLastKnownDate'

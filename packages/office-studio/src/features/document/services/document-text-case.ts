@@ -1,0 +1,120 @@
+import type { DocumentModel } from '../../../domain/model'
+import { cloneModel } from '../../../domain/serialization'
+import {
+  orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed, sliceRuns, textTargets,
+  type DocumentPoint, type DocumentSelection, type TextTarget,
+} from '../model/document-model'
+import { documentTableSelectedTextTargets } from '../model/document-table-selection'
+import { assertDocumentPermission, permissionTargetsForSelection, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { assertDocumentTextSelectionEditable } from './document-text-formatting'
+import { replaceSelectionText } from './document-text-replacement'
+import { isDocumentTextBoundary } from '../model/document-story'
+
+/** ONLYOFFICE Toolbar's five observable choices; independent of SDK enum values. */
+export const DOCUMENT_TEXT_CASE_MODES = ['sentence', 'lower', 'upper', 'capitalize', 'toggle'] as const
+export type DocumentTextCaseMode = typeof DOCUMENT_TEXT_CASE_MODES[number]
+export interface DocumentTextCaseRequest { mode: DocumentTextCaseMode; locale?: string }
+interface CaseEdit { target: TextTarget; start: number; end: number; text: string }
+
+export function isDocumentTextCaseMode(value: unknown): value is DocumentTextCaseMode {
+  return typeof value === 'string' && DOCUMENT_TEXT_CASE_MODES.some(mode => mode === value)
+}
+
+export function assertDocumentTextCaseRequest(request: DocumentTextCaseRequest): void {
+  if (!isDocumentTextCaseMode(request.mode) || request.locale !== undefined
+    && (typeof request.locale !== 'string' || !request.locale || Intl.getCanonicalLocales(request.locale).length !== 1)) {
+    throw new TypeError('更改大小写的模式或语言无效。')
+  }
+}
+
+const cased = (text: string) => /\p{Cased}/u.test(text)
+const upper = (text: string, locale?: string) => locale ? text.toLocaleUpperCase(locale) : text.toUpperCase()
+const lower = (text: string, locale?: string) => locale ? text.toLocaleLowerCase(locale) : text.toLowerCase()
+
+/** Keep source UTF-16 addresses so expansions (ß → SS) can transform anchors. */
+export function documentTextCaseEdits(text: string, start: number, end: number, request: DocumentTextCaseRequest): Array<Omit<CaseEdit, 'target'>> {
+  assertDocumentTextCaseRequest(request)
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > text.length
+    || !isDocumentTextBoundary(text, start) || !isDocumentTextBoundary(text, end)) throw new RangeError('大小写转换的文字范围无效。')
+  const starts = new Set<number>()
+  if (request.mode === 'capitalize') for (const word of new Intl.Segmenter(request.locale, { granularity: 'word' }).segment(text)) {
+    if (!word.isWordLike) continue
+    let offset = word.index
+    for (const char of word.segment) { if (cased(char)) { starts.add(offset); break }; offset += char.length }
+  }
+  const edits: Array<Omit<CaseEdit, 'target'>> = []
+  let offset = 0, sentenceStart = true
+  for (const char of text) {
+    const length = char.length, isCased = cased(char)
+    if (offset >= start && offset + length <= end && isCased) {
+      let changed: string
+      switch (request.mode) {
+        case 'upper': changed = upper(char, request.locale); break
+        case 'lower': changed = lower(char, request.locale); break
+        case 'toggle': changed = char === lower(char, request.locale) ? upper(char, request.locale) : lower(char, request.locale); break
+        case 'capitalize': changed = starts.has(offset) ? upper(char, request.locale) : lower(char, request.locale); break
+        case 'sentence': changed = sentenceStart ? upper(char, request.locale) : lower(char, request.locale); break
+      }
+      // Unicode lowercasing of a final capital sigma depends on the complete
+      // word, including adjacent characters outside the selected run.
+      if (changed === 'σ' && char === 'Σ' && request.mode !== 'upper'
+        && /\p{Cased}\p{Case_Ignorable}*$/u.test(text.slice(0, offset))
+        && !/^\p{Case_Ignorable}*\p{Cased}/u.test(text.slice(offset + length))) changed = 'ς'
+      if (changed !== char) edits.push({ start: offset, end: offset + length, text: changed })
+    }
+    if (isCased) sentenceStart = false
+    else if (/[.!?。！？\r\n]/u.test(char)) sentenceStart = true
+    offset += length
+  }
+  return edits
+}
+
+function wordSelection(model: DocumentModel, selection: DocumentSelection, locale?: string): DocumentSelection {
+  if (!selectionCollapsed(selection)) return selection
+  const point = selection.focus, text = runText(runsForTarget(model, point))
+  const word = [...new Intl.Segmenter(locale, { granularity: 'word' }).segment(text)]
+    .find(word => word.isWordLike && point.offset >= word.index && point.offset <= word.index + word.segment.length)
+  return word ? { anchor: { ...point, offset: word.index }, focus: { ...point, offset: word.index + word.segment.length } } : selection
+}
+
+function mappedPoint(point: DocumentPoint, edits: readonly CaseEdit[]): DocumentPoint {
+  let delta = 0
+  for (const edit of edits) {
+    if (!sameTarget(point, edit.target) || point.offset <= edit.start) continue
+    if (point.offset < edit.end) return { ...point, offset: edit.start + delta + Math.min(point.offset - edit.start, edit.text.length) }
+    delta += edit.text.length - (edit.end - edit.start)
+  }
+  return { ...point, offset: point.offset + delta }
+}
+
+/** The caller owns the detached candidate and the single content transaction.
+ * Each changed code point uses the existing rich-text mutation, keeping all
+ * control, bookmark, comment, field and note-reference transforms authoritative. */
+export function changeDocumentTextCase(model: DocumentModel, selection: DocumentSelection, request: DocumentTextCaseRequest,
+  context: DocumentPermissionContext, activeContentControlId?: string): DocumentSelection {
+  assertDocumentTextCaseRequest(request)
+  const range = wordSelection(model, selection, request.locale)
+  assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, range))
+  assertDocumentTextSelectionEditable(model, range)
+  const ordered = orderedSelection(model, range), all = textTargets(model)
+  const selected = range.tableSelection ? documentTableSelectedTextTargets(model, range.tableSelection)
+    : all.slice(all.findIndex(target => sameTarget(target, ordered.start)), all.findIndex(target => sameTarget(target, ordered.end)) + 1)
+  const edits: CaseEdit[] = []
+  for (const target of selected) {
+    const text = runText(runsForTarget(model, target)), start = !range.tableSelection && sameTarget(target, ordered.start) ? ordered.start.offset : 0
+    const end = !range.tableSelection && sameTarget(target, ordered.end) ? ordered.end.offset : text.length
+    for (const edit of documentTextCaseEdits(text, start, end, request)) edits.push({ ...edit, target })
+  }
+  if (!edits.length) return selection
+  const candidate = cloneModel(model)
+  for (const edit of [...edits].reverse()) {
+    const anchor = { ...edit.target, offset: edit.start }, focus = { ...edit.target, offset: edit.end }
+    const runs = sliceRuns(runsForTarget(candidate, edit.target), edit.start, edit.end)
+    // A case expansion belongs to the original base character's formatting.
+    const first = runs[0]
+    if (!first) throw new RangeError('大小写转换的源字符已不存在。')
+    replaceSelectionText(candidate, { anchor, focus }, edit.text, undefined, { activeControlId: activeContentControlId }, [{ ...first, text: edit.text }])
+  }
+  Object.assign(model, candidate)
+  return { ...selection, anchor: mappedPoint(selection.anchor, edits), focus: mappedPoint(selection.focus, edits) }
+}

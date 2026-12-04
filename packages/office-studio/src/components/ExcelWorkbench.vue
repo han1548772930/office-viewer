@@ -10,6 +10,9 @@ import { Alert, Button, Checkbox, ConfigProvider, Form, FormItem, Input, Modal, 
 import { FOffice, type ChartComputationReadOptions, type FChart } from '../api/facade'
 import type { OfficeStudio } from '../api/office-studio'
 import { executeSheetWorkbenchCommand } from '../features/sheet-workbench/sheet-workbench-command.ts'
+import { useSheetTextToColumns } from './spreadsheet/use-sheet-text-to-columns.ts'
+import SheetTextToColumnsDialog from './spreadsheet/SheetTextToColumnsDialog.vue'
+import { OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION } from '../api/sheet-text-to-columns-editors.ts'
 import type { OfficePresenceMember } from '../features/collaboration/office-presence-value'
 import { readOfficeEmbeddedSheetDrawing, readOfficeEmbeddedSheetTab } from '../features/collaboration/office-server-embedding'
 import OfficeEmbeddedSheetTab from '../features/collaboration/views/OfficeEmbeddedSheetTab.vue'
@@ -241,6 +244,7 @@ const ChartInsertDialog = defineAsyncComponent(() => import('../features/charts/
 const SparklinePanel = defineAsyncComponent(() => import('./spreadsheet/SparklinePanel.vue'))
 const SlicerPanel = defineAsyncComponent(() => import('./spreadsheet/SlicerPanel.vue'))
 const SheetDataPanel = defineAsyncComponent(() => import('./spreadsheet/SheetDataPanel.vue'))
+const SheetQuickSortRangeDialog = defineAsyncComponent(() => import('./spreadsheet/SheetQuickSortRangeDialog.vue'))
 const SheetDataValidationPanel = defineAsyncComponent(() => import('./spreadsheet/SheetDataValidationPanel.vue'))
 const SheetRangeProtectionPanel = defineAsyncComponent(() => import('./spreadsheet/SheetRangeProtectionPanel.vue'))
 const SheetProtectionPanel = defineAsyncComponent(() => import('./spreadsheet/SheetProtectionPanel.vue'))
@@ -1614,6 +1618,7 @@ const sortFilterHostBlocked = computed(() => !workbenchActive.value || !activeSh
   || sparklinePanelOpen.value || pivotPanelOpen.value || pivotChartPanelOpen.value || slicerPanelOpen.value || outlineUiOpen.value)
 const dataPanelHostBlocked = computed(() => sortFilterHostBlocked.value || !!editingKey.value)
 const { canUseDataRange, canSort: canSortDataRange, activeTable: activeDataTable, panelEditable: dataPanelEditable, openDataPanel,
+  quickSortRequest, quickSortEditable, chooseQuickSortRange,
   selectDataPanelSortRange, assertDataPanelCurrent, receiveDataPanelChange, sortSelection, runAutoFilterCommand, cancelSort } = useSheetSortFilterWorkbench({
   state: () => {
     const primary = parseCellKey(selectedKey.value)
@@ -1629,6 +1634,17 @@ const { canUseDataRange, canSort: canSortDataRange, activeTable: activeDataTable
     if (current()) commitHistory({ prepared: true, syncSelection: false, current })
   },
   focus: () => spreadsheetCanvas.value?.focus(), notify: (type, message) => emit('notify', { type, message }),
+})
+const textToColumnsUi = useSheetTextToColumns({
+  state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
+    active: workbenchActive.value, blocked: dataPanelHostBlocked.value || dataPanelOpen.value || !!quickSortRequest.value,
+    ranges: selectedModelRanges() }),
+  refresh: (studio, unitId, current) => {
+    const model = studio.getWorkbookModel(unitId)
+    if (model && current()) applyExternalWorkbook(readStudioWorkbookView(model))
+    if (current()) commitHistory({ prepared: true, syncSelection: false, current })
+  },
+  focus: () => spreadsheetCanvas.value?.focus(), notify: message => emit('notify', { type: 'error', message }),
 })
 let filterPanelEditor: ReturnType<typeof registerSheetFilterPanelEditor> | undefined
 watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previous, onCleanup) => {
@@ -1840,6 +1856,7 @@ const ribbonTabs = computed(() => createSheetRibbon({
   shortcutPanelOpen: shortcutPanelOpen.value,
   hyperlinkAvailable: canOpenHyperlinkDialog(),
   canSort: canSortDataRange.value,
+  textToColumnsCanOpen: textToColumnsUi.canOpen.value,
   dataRangeEditable: canUseDataRange.value,
   filterEnabled: activeDataTable.value ? activeDataTable.value.showAutoFilter !== false : Boolean(activeSheet.value?.autoFilter),
   filterHasCriteria: Object.keys((activeDataTable.value ? activeDataTable.value.autoFilter : activeSheet.value?.autoFilter)?.columns ?? {}).length > 0,
@@ -4145,6 +4162,8 @@ async function executeRibbon(commandId: string, params?: unknown) {
   }
   if (SHEET_PRINT_COMMAND_IDS.includes(commandId)) { await printUi.run(commandId, params); return }
   if (printPending.value) return
+  if (commandId === OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION) { textToColumnsUi.open(); return }
+  if (textToColumnsUi.request.value) return
   if ((watermarkUi.pending.value || printPending.value || shapeUiOpen.value) && commandId !== SHEET_INSTANCE_WATERMARK_COMMANDS.reset) return
   if (commandId === SHEET_CALCULATION_OPTIONS_OPERATION) { calculationOptions.executeOpen(); return }
   const crosshairOperation = (Object.values(SHEET_CROSSHAIR_OPERATIONS) as readonly string[]).includes(commandId)
@@ -4298,8 +4317,8 @@ async function executeRibbon(commandId: string, params?: unknown) {
       if (!params || typeof params !== 'object' || !('value' in params) || typeof params.value !== 'string') return
       runInsertedFunction(params.value)
     },
-    'sheet.command.sort-ascending': () => sortSelection(true, typeof params === 'object' && params !== null && 'extendSelection' in params && params.extendSelection === true),
-    'sheet.command.sort-descending': () => sortSelection(false, typeof params === 'object' && params !== null && 'extendSelection' in params && params.extendSelection === true),
+    'sheet.command.sort-ascending': () => sortSelection(true, typeof params === 'object' && params !== null && 'extendSelection' in params ? params.extendSelection === true : undefined),
+    'sheet.command.sort-descending': () => sortSelection(false, typeof params === 'object' && params !== null && 'extendSelection' in params ? params.extendSelection === true : undefined),
     'sheet.command.recalculate': recalculateWorkbook,
     'sheet.operation.start-formula': () => { beginEdit(selectedKey.value, activeCell.value.formula ?? '=', 'formula') },
     'sheet.command.toggle-gridlines': () => {
@@ -4696,6 +4715,10 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       :chart-id="pivotChartContext.chartId" :pivot-table-id="pivotChartContext.pivotTableId" :source-kind="pivotChartContext.sourceKind" :source-sheet-id="pivotChartContext.sourceSheetId" :source-range="pivotChartContext.sourceRange" :initial-field-id="pivotChartContext.initialFieldId" :active="workbenchActive" :standalone="pivotChartContext.standalone"
       @update:open="pivotChartContext.setOpen" @busy-change="pivotChartContext.setBusy" @owner-change="pivotChartContext.ownerChanged" @applied="pivotChartContext.applied" @closed="pivotChartContext.closed" />
     <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerSourceRange" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
+    <SheetQuickSortRangeDialog v-if="quickSortRequest" :request="quickSortRequest" :editable="quickSortEditable" @choose="chooseQuickSortRange" />
+    <SheetTextToColumnsDialog v-if="textToColumnsUi.request.value" :request="textToColumnsUi.request.value" :editable="textToColumnsUi.editable.value"
+      :busy="textToColumnsUi.busy.value" :progress="textToColumnsUi.progress.value" :overwrite-count="textToColumnsUi.overwriteCount.value"
+      @submit="textToColumnsUi.submit" @cancel="textToColumnsUi.close()" @settings-change="textToColumnsUi.resetOverwrite" />
     <SheetDataPanel v-if="dataPanelOpen && activeSheet && studio && workbook.id" v-model:open="dataPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="dataPanelRange" :source-primary="dataPanelPrimary" :initial-column="dataPanelColumn" :table-id="dataPanelTableId" :initial-mode="dataPanelMode" :editable="dataPanelEditable" :request-sort-range="selectDataPanelSortRange" :assert-current="assertDataPanelCurrent" @changed="receiveDataPanelChange" />
     <ConditionalFormattingPanel v-if="conditionalFormattingContext && activeSheet" :key="conditionalFormattingContext.key" :open="conditionalFormattingOpen"
       :rules="conditionalFormattingContext.rules" :default-range="conditionalFormattingContext.defaultRange" :selection-range="selectedModelRanges().at(-1)"

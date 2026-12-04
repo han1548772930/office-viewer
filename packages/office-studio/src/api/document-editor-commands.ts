@@ -57,6 +57,7 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.insert-text': '输入文本',
   'doc.command.delete': '删除内容',
   'doc.command.format-text': '设置字符格式',
+  'doc.command.change-text-case': '更改大小写',
   'docs.command.add-hyper-link': '插入链接',
   'docs.command.update-hyper-link': '修改链接',
   'docs.command.delete-hyper-link': '移除链接',
@@ -191,6 +192,11 @@ export function assertDocumentEditorCommandRequest(request: DocumentEditorComman
   assertPoint(request.selection.anchor)
   assertPoint(request.selection.focus)
   if (request.command.preserveInputSelection !== undefined && typeof request.command.preserveInputSelection !== 'boolean') throw new TypeError('公开命令的输入保留标志无效。')
+  if (request.command.id === 'doc.command.change-text-case') {
+    if (!['sentence', 'lower', 'upper', 'capitalize', 'toggle'].includes(request.command.mode)
+      || request.command.locale !== undefined && typeof request.command.locale !== 'string') throw new TypeError('大小写转换模式或地区无效。')
+    if (request.command.locale !== undefined) Intl.getCanonicalLocales(request.command.locale)
+  }
   if (request.command.id === 'doc.command.insert-public-rule') {
     if (typeof request.command.paragraphId !== 'string' || !request.command.paragraphId.trim() || !request.command.border) throw new TypeError('公开水平线参数无效。')
     documentParagraphBorderValue(request.command.border)

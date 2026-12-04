@@ -115,6 +115,11 @@ window.documentStoryFixture = {
   externalBodySelection: (start, end = start) => documentApi.value.setInputSelection(bodySelection(start, end)),
   externalStorySelection: (start, end = start, story = 'header') => documentApi.value.setInputSelection(bodySelection(), { sectionId: 'first', story, start, end }),
   formatBody, formatStory,
+  caseDocument: () => {
+    const next = copy(initial); next.blocks[0].runs = [createRun('pre ', { italic: true }), createRun('straße', { bold: true }), createRun(' post', { underline: true })]
+    replace(next, true)
+  },
+  caseDispatch: mode => workbench.value.$.setupState.onRibbonExecute('doc.command.change-text-case', { mode }),
   rebindSame: () => { documentApi.value = new FDocument(studio, documentApi.value.id) },
   navigateOnStoryCommit: () => { navigateAfterStoryInput = true },
   closeOnStoryCommit: () => { closeAfterStoryInput = true },
@@ -1275,4 +1280,34 @@ test('a canceled UI undo keeps its captured input preferences and a successful r
   assert.deepEqual((await inputState()).marks, {})
   assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.historyRequests()), [{ direction: 'undo', unitId: 'story-browser' }, { direction: 'undo', unitId: 'story-browser' }])
   assert.deepEqual(await history(), { undo: 0, redo: 1, dirty: false })
+})
+
+test.each(['classic', 'grid'])('ONLYOFFICE case menu preserves rich selection, one production history and reopening in %s', async variant => {
+  await page.evaluate(value => { window.documentStoryFixture.caseDocument(); window.documentStoryFixture.appearance(value === 'grid', value); window.documentStoryFixture.externalBodySelection(4, 10) }, variant)
+  await expect(bodyBridge()).toBeFocused()
+  await (await homeItem('doc-change-case')).getByRole('button').click()
+  await page.getByRole('menuitem', { name: '大写', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => window.documentStoryFixture.bodyText())).toBe('pre STRASSE post')
+  assert.deepEqual(await history(), { undo: 1, redo: 0, dirty: true })
+  const after = await snapshot()
+  assert.deepEqual(after.blocks[0].runs.map(run => [run.text, run.bold, run.italic, run.underline]), [['pre ', false, true, false], ['STRASSE', true, false, false], [' post', false, false, true]])
+  await expect(bodyBridge()).toBeFocused()
+  await bodyBridge().press('Control+z'); await expect.poll(() => page.evaluate(() => window.documentStoryFixture.bodyText())).toBe('pre straße post')
+  await bodyBridge().press('Control+y'); await expect.poll(() => page.evaluate(() => window.documentStoryFixture.bodyText())).toBe('pre STRASSE post')
+  const reopened = await page.evaluate(() => window.documentStoryFixture.saveReopen())
+  assert.deepEqual(reopened.blocks, after.blocks)
+})
+
+test('case commands preserve the original candidate during composition and an inactive workbench', async () => {
+  await page.evaluate(() => { window.documentStoryFixture.caseDocument(); window.documentStoryFixture.externalBodySelection(4, 10) })
+  await expect(bodyBridge()).toBeFocused()
+  await bodyBridge().evaluate(element => element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' })))
+  const before = await snapshot(), depth = await history()
+  await expect((await homeItem('doc-change-case')).getByRole('button')).toBeDisabled()
+  await page.evaluate(() => window.documentStoryFixture.caseDispatch('upper'))
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+  await page.evaluate(() => window.documentStoryFixture.show(false))
+  await expect(bodyBridge()).toHaveCount(0)
+  await page.evaluate(() => window.documentStoryFixture.caseDispatch('upper'))
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
 })

@@ -31,6 +31,9 @@ mod slicer;
 #[cfg(target_arch = "wasm32")]
 mod slicer_wasm;
 mod sort;
+mod text_to_columns;
+#[cfg(target_arch = "wasm32")]
+mod text_to_columns_wasm;
 mod sparkline;
 #[cfg(target_arch = "wasm32")]
 mod sparkline_wasm;
@@ -96,6 +99,9 @@ pub use slicer::{
 #[cfg(target_arch = "wasm32")]
 pub use slicer_wasm::*;
 pub use sort::StableNumericSort;
+pub use text_to_columns::{TextToColumns, TextToColumnsMemory, TextToColumnsParams, TextToColumnsResult};
+#[cfg(target_arch = "wasm32")]
+pub use text_to_columns_wasm::{create_text_to_columns, TextToColumnsOwnedResult, TextToColumnsStepper};
 pub use sparkline::{
     SparklineSamples, SparklineSamplesMemory, SparklineSamplesParams, SparklineSamplesResult,
     SparklineSamplesSeries, SparklineSamplesSummary,

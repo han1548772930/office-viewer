@@ -25,6 +25,7 @@ import { calculateSheetRange } from './sheet-range.worker.ts'
 import { calculatePivotReports } from './pivot.worker.ts'
 import { calculateDrawingMLEffects } from './drawingml-effect.worker'
 import { calculateSparklineSamples } from './sparkline-samples.worker'
+import { calculateTextToColumns } from './text-to-columns.worker.ts'
 
 interface WorkerScope {
   postMessage(message: ComputeWorkerEvent, transfer?: Transferable[]): void
@@ -81,6 +82,7 @@ async function calculate(loaded: LoadedComputeWasm, task: ComputeTask, context: 
   // Large creation/copy steps remain cancellable by the client's kill/recreate.
   await module.compute_yield()
   checkCancellation(context)
+  if (task.kind === 'textToColumns') return calculateTextToColumns(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'drawingmlEffects') return calculateDrawingMLEffects(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'sparklineSamples') return calculateSparklineSamples(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'pivotReport') return calculatePivotReports(loaded,task,context,()=>checkCancellation(context),ratio=>progress(ratio))

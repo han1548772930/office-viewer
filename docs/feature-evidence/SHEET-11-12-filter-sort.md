@@ -357,3 +357,31 @@
 - 颜色比较当前明确覆盖常用 hex/RGB 与原始同名字符串；全部 CSS 颜色等价、源主题/条件格式各分支和外部 Office 修改的往返必须继续补样本。
 - 颜色投影复用已有 TypeScript 计算路径；大型筛选/条件规则热点的 Worker/Rust 分派、取消与同数据集性能测量尚未完成，不宣称已优化。
 - 完整函数/数组/高级公式、Pro 深层行为和其余 65 个功能组继续按全局清单推进，本批不是完整功能交付。
+
+<a id="onlyoffice-quick-sort-2026-12-04"></a>
+
+## ONLYOFFICE 普通排序的区域决策（2026-12-04）
+
+状态：**已实现未验收**。本节替代 OO-SORT-01 中“普通排序入口只接受两行、需要手动另点扩展”的旧开发描述，不提升 SHEET-12 或其余功能组的验收状态。
+
+上游固定 `ONLYOFFICE/web-apps@f79972a400c3a696490094961772d1f86fac1b82`：`apps/spreadsheeteditor/main/app/controller/Toolbar.js::onSortTypeCallback` 从 `asc_sortCellsRangeExpand` 的四种结果分别执行扩展/当前区域/选择框/受保护提示；选择框取消不调用排序。继续定点追踪 web-comp 固定 `99dbe255893b82fba46b82b337c571eb7d41f668` 中 9.4.0 build 129 的 `public/packages/onlyoffice/9.4.0-develop/sdkjs/cell/sdk-all-min.js`（`asc_sortCellsRangeExpand → XJj → ock`）及 `sdk-all.js::prototype.ock`：单格默认允许扩展；显式二维矩形保持原区域；单列或单行仅在候选含相邻列时请求用户选择。两个来源版本不同，只将可读分支作为该行为的证据，不宣称私有接口跨版本兼容。
+
+上游许可证来源为 web-apps 根 `LICENSE` 及 SDK 文件头。本批仅参考可观察分支，在本项目现有数据区域、权限、命令和历史上独立实现；未复制 SDK、字体、Backbone/Common.UI 组件或第二套内容引擎，没有新增依赖。
+
+入口复用现有 DATA → 数据整理 → 排序菜单，classic 菜单顺序为升序、扩展升序、降序、扩展降序、自定义排序；grid 根位置仍 row 1 / column 1。普通两子项不再因仅选中一个单元格禁用；多选区、编辑/组合输入、绘图焦点、宿主失活及权限仍经原共同能力判断。常驻/扩展/溢出/上下文根增量均为 0；菜单两普通子项沿用原 ID，显式扩展两子项和自定义入口继续可调用。另有本批主线分列根增加，计数与来源由 OO-SPLIT 专题记录，不混作本节排序新增入口。
+
+实际生产链：
+
+- [sheet-quick-sort-range.ts](../../packages/office-studio/src/features/sheet-sort-filter/sheet-quick-sort-range.ts) 返回原区域、扩展候选、是否确认及已有 auto-filter 标题状态。普通单格用连续数据区域，显式二维矩形保持当前区域；单列旁有相关列时请用户选择。`extendSelection:true` 仍可强制扩展，显式 false 保持精确原范围；公开 `FWorksheet.sortRange` 的显式范围契约没有改变。
+- [use-sheet-sort-filter.ts](../../packages/office-studio/src/components/spreadsheet/use-sheet-sort-filter.ts) 先捕获 Studio/unit/sheet、用户、内容版本、历史 generation、真实选区签名和 owner 生命周期。扩展目标有额外 edit/view 检查；相邻列不能写时仍可选择当前可写选区。确认前不写内容或选区；取消/失活/关闭释放等待请求。确认后再次核对 owner，再发布合法范围并调用同一 `FWorksheet.sortRange → sheet.command.sort-range`。已有结构表继续走自身单一排序命令，标题/汇总行规则保持。
+- 已有 auto-filter 范围内的普通排序使用其完整记录宽度，向既有排序服务传 `hasHeader:true`，不会将真实筛选标题行当数据。没有筛选的普通区域尚未推测任意标题文本，不能据此宣称已对齐全部自动标题推断。
+- [SheetQuickSortRangeDialog.vue](../../packages/office-studio/src/components/spreadsheet/SheetQuickSortRangeDialog.vue) 使用 Ant Modal/Form/FormItem/RadioGroup/Radio/Button 和主题 token，提供默认扩展、仅当前选区及取消。区域受保护时说明原因；组字期间防止取消或提交覆盖输入。局部对话框选择是临时视图状态，没有另建撤销栈。
+- [ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) 装配对话框并将“未指定扩展策略”和“显式 false”分开传递；[sheet-ribbon.ts](../../packages/office-studio/src/components/spreadsheet/sheet-ribbon.ts) 两普通子项复用同一命令和能力。真正的排序继续进入一份候选事务、内容历史和已有保存/重开/Office writer。
+
+草稿与检查分别记录：
+
+- [sheet-data-range.contract.test.js](../../packages/office-studio/tests/sheet-data-range.contract.test.js) 新增 2 个声明，覆盖单格、二维范围、单列确认、精确范围覆盖、筛选标题和非法参数；原纯区域算法的既有草稿保留。
+- [sheet-quick-sort-host.contract.test.js](../../packages/office-studio/tests/sheet-quick-sort-host.contract.test.js) 新增 7 个声明、循环展开 8 例，覆盖扩展/只当前列、取消、真实一条历史/撤销重做/保存重开、受保护邻列、旧内容版本、owner 失活以及筛选标题。
+- [sheet-data-toolbar.spec.ts](../../tests/browser/sheet-data-toolbar.spec.ts) 新增 2 个声明、循环展开 3 例，覆盖普通菜单真实打开、取消后模型/历史/选区保持、两种选择和单格直接扩展。
+
+以上草稿均**未运行**。当前仅允许只读语法/引用/diff/来源检查；没有执行测试、类型检查、前端构建、Rust/WASM、dev、浏览器、Office 往返或性能测量。复杂合并边界、自动标题推断、空缓存公式的数据区域身份、受保护排序的细分 Office 语义、筛选/表格跨资源引用、真实焦点/IME/主题及大样本行为继续未验收或待对照；没有性能改进声明。ONLYOFFICE 的其余功能和原完整目标继续推进。

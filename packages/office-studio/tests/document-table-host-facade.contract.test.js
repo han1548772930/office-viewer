@@ -14,7 +14,7 @@ import { documentBlockHostId, documentStoredBlockHosts } from '../src/features/d
 import { projectDocumentStoryBlocks } from '../src/features/document/model/document-story-blocks.ts'
 import { defaultDocumentCalloutConfig, defaultDocumentCodeConfig } from '../src/features/document/model/document-structural-blocks.ts'
 import { setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
-import { flattenDocumentBody } from '../src/features/document/services/document-facade.ts'
+import { DOCUMENT_BODY_TOKENS as BODY } from '../src/api/document-body-types.ts'
 import { EMPTY_SECTION_HEADER_FOOTER } from '../src/features/document/services/section-header-footer.ts'
 import { applyDocumentBlockHostModel, documentModelForBlockHost } from '../src/features/document/services/document-block-host.ts'
 import { createSheetWatermark } from '../src/features/sheet-watermark/sheet-watermark-model.ts'
@@ -125,10 +125,12 @@ test.each(hostCases)('%s batch axes retain cell IDs and one history entry per co
 test.each(hostCases)('%s ranges, selected-table lookup and returned source use scoped coordinates', (label, host, t) => {
   const { studio, document } = open(t, fixture(host)), segmentId = documentSegmentIdForHost(document.getModel(), host), table = document.getTableAt(0, segmentId)
   document.setInputSelection(caret('body'))
-  const before = undoCount(studio, document), body = flattenDocumentBody(document.getSegmentModel(segmentId)), range = table.getCellContentRange(1, 1)
-  const target = body.segments.find(segment => segment.cellBlockId === 'table-p-1-1')
+  const before = undoCount(studio, document), body = document.getBody(segmentId), range = table.getCellContentRange(1, 1)
+  const target = table.getRange().rows[1].cells[1]
   assert.equal(table.getSegmentId(), segmentId); assert.equal(range.segmentId, segmentId)
-  assert.deepEqual([range.startOffset, range.endOffset], [target.startOffset, target.endOffset])
+  assert.deepEqual([range.startOffset, range.endOffset], [target.startOffset + 1, target.endOffset - 1])
+  assert.equal(body.dataStream.slice(range.startOffset, range.endOffset), '1,1\r')
+  assert.equal(table.getCellInsertOffset(1, 1), range.endOffset - 1)
   assert.equal(table.selectRows(1, 2), true)
   assert.deepEqual(document.getInputState().location.host, document.getSegmentHost(segmentId))
   assert.deepEqual(document.getInputState().location.selection.tableSelection.range, rect(1, 0, 2, 2))
@@ -136,6 +138,64 @@ test.each(hostCases)('%s ranges, selected-table lookup and returned source use s
   assert.equal(document.getTableAtSelection().getId(), 'table'); assert.equal(undoCount(studio, document), before)
   const detached = table.getSource(); detached.rows[0].cells[0].blocks[0].runs[0].text = 'Detached'
   assert.equal(table.getCellText(0, 0), '0,0')
+})
+
+test('public table, row and cell ranges retain distinct delimiter inclusion and UTF-16 offsets', t => {
+  const model = createBlankDocument(); model.id = 'table-public-offsets'
+  model.blocks = [paragraph('before', 'Prefix😀'), tableBlock('outer', 2, 2), paragraph('after', 'After')]
+  const source = tableForBlock(model.blocks[1]), cell = source.rows[0].cells[0]
+  cell.blocks = [paragraph('first-line', 'A😀'), tableBlock('nested', 1, 1), paragraph('last-line', 'Tail')]
+  const { document } = open(t, model), table = document.getTable('outer'), body = document.getBody(), range = table.getRange()
+  const native = body.tables.find(candidate => candidate.tableId === 'outer')
+  assert.equal(range.offsetContract, 'public-body-tokens')
+  assert.deepEqual([range.startOffset, range.endOffset], [native.startIndex, native.endIndex])
+  assert.equal(body.dataStream[range.startOffset], BODY.tableStart)
+  assert.equal(body.dataStream[range.endOffset - 1], BODY.tableEnd)
+  assert.equal(range.rows.length, 2); assert.deepEqual(range.rows.map(row => row.cells.length), [2, 2])
+  for (const row of range.rows) {
+    assert.equal(body.dataStream[row.startOffset], BODY.rowStart); assert.equal(body.dataStream[row.endOffset], BODY.rowEnd)
+    for (const cell of row.cells) {
+      assert.equal(body.dataStream[cell.startOffset], BODY.cellStart); assert.equal(body.dataStream[cell.endOffset], BODY.cellEnd)
+    }
+  }
+  const content = table.getCellContentRange(0, 0), nested = document.getTable('nested').getRange()
+  assert.ok(content.startOffset < nested.startOffset && content.endOffset > nested.endOffset)
+  assert.equal(body.dataStream[content.endOffset - 1], BODY.paragraph)
+  assert.equal(body.dataStream[content.endOffset], BODY.section)
+  assert.equal(body.dataStream[table.getCell(0, 0).getInsertOffset()], BODY.paragraph)
+  assert.ok(content.endOffset - content.startOffset > 'A😀Tail'.length)
+  range.rows[0].cells[0].startOffset = -1; range.tableSource.rows[0].cells[0].blocks = []
+  assert.equal(table.getRange().rows[0].cells[0].startOffset, content.startOffset - 1)
+  assert.equal(table.getCellText(0, 0), 'A😀\n0,0\nTail')
+})
+
+test.each([['body', undefined], ...hostCases])('%s cell insertion uses the final paragraph and re-resolves after history and public reopen', (label, host, t) => {
+  const model = host ? fixture(host) : fixture(), { studio, document } = open(t, model)
+  const segmentId = host ? documentSegmentIdForHost(document.getModel(), host) : ''
+  const table = host ? document.getTable('table', segmentId) : document.getTable('body-table')
+  const cell = table.getCell(0, 0), id = cell.getId(), initial = undoCount(studio, document), offset = cell.getInsertOffset()
+  assert.equal(document.insertText(offset, '尾😀', segmentId), true)
+  assert.equal(cell.getText(), '0,0尾😀'); assert.equal(undoCount(studio, document), initial + 1)
+  assert.equal(cell.getInsertOffset(), offset + '尾😀'.length)
+  assert.equal(document.undo(), true); assert.equal(cell.getText(), '0,0'); assert.equal(cell.getInsertOffset(), offset)
+  assert.equal(document.redo(), true); assert.equal(cell.getText(), '0,0尾😀')
+  const reopened = open(t, document.save()).document, savedCell = reopened.getTable(table.getId(), segmentId).getCellById(id)
+  assert.equal(savedCell.getText(), cell.getText()); assert.equal(savedCell.getInsertOffset(), cell.getInsertOffset())
+  assert.deepEqual(savedCell.getContentRange(), cell.getContentRange())
+})
+
+test('covered merge slots expose their own tokens while editable content resolves to the stable owner', t => {
+  const model = createBlankDocument(); model.id = 'table-public-merge'; model.blocks = [tableBlock('merged', 2, 2)]
+  const source = tableForBlock(model.blocks[0]), owner = source.rows[0].cells[0]
+  owner.colSpan = 2; owner.rowSpan = 2; source.rows[0].cells = [owner]; source.rows[1].cells = []
+  const { document } = open(t, model), table = document.getTable('merged'), range = table.getRange(), body = document.getBody()
+  const physical = range.rows.flatMap(row => row.cells)
+  assert.equal(new Set(physical.map(cell => cell.startOffset)).size, 4)
+  for (const cell of physical) {
+    assert.equal(body.dataStream[cell.startOffset], BODY.cellStart); assert.equal(body.dataStream[cell.endOffset], BODY.cellEnd)
+    assert.deepEqual(table.getCellContentRange(cell.row, cell.column), table.getCellContentRange(0, 0))
+    assert.equal(table.getCell(cell.row, cell.column).getInsertOffset(), table.getCellInsertOffset(0, 0))
+  }
 })
 
 test.each(stories)('%s formatting, merge, numeric sort and public save reopen preserve the actual segment', (story, t) => {

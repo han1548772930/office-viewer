@@ -3,6 +3,7 @@ import { test } from 'vitest'
 import { createBlankSheet, createCell } from '../src/domain/model.ts'
 import { expandSheetDataRange, prepareSmartSheetFilterRange, sheetCellHasData } from '../src/features/sheet-sort-filter/sheet-data-range.ts'
 import { prepareDataPanelSortRange } from '../src/features/sheet-sort-filter/sheet-data-panel-state.ts'
+import { prepareSheetQuickSortRange } from '../src/features/sheet-sort-filter/sheet-quick-sort-range.ts'
 
 // Implementation-phase drafts, not executed.
 const range = (row, col, endRow = row, endCol = col) => ({ startRow: row, startCol: col, endRow, endCol })
@@ -64,4 +65,31 @@ test('custom sort keep/extend choices preserve the original active cell and leav
   assert.throws(() => prepareDataPanelSortRange(model, source, 'extend', { row: 1, column: 0 }), RangeError)
   assert.throws(() => prepareDataPanelSortRange(model, range(0, 1), 'keep', { row: 0, column: 1 }), RangeError)
   assert.deepEqual(source, range(0, 1, 2, 1)); assert.deepEqual(primary, { row: 1, column: 1 }); assert.deepEqual(model, original)
+})
+
+test('ONLYOFFICE quick sort expands a cell, keeps explicit rectangles and asks for a partial adjacent column', () => {
+  const model = sheet([[0, 0, 'c'], [0, 1, 3], [1, 0, 'a'], [1, 1, 1], [2, 0, 'b'], [2, 1, 2]])
+  const before = structuredClone(model)
+  const cell = prepareSheetQuickSortRange(model, range(1, 1), { row: 1, column: 1 })
+  assert.deepEqual(cell.range, range(0, 0, 2, 1)); assert.equal(cell.requiresConfirmation, false)
+  const partial = prepareSheetQuickSortRange(model, range(0, 1, 2, 1), { row: 1, column: 1 })
+  assert.equal(partial.requiresConfirmation, true); assert.deepEqual(partial.expandedRange, range(0, 0, 2, 1))
+  assert.deepEqual(partial.range, range(0, 1, 2, 1))
+  const rectangle = prepareSheetQuickSortRange(model, range(0, 0, 1, 1), { row: 1, column: 1 })
+  assert.equal(rectangle.requiresConfirmation, false); assert.deepEqual(rectangle.range, range(0, 0, 1, 1))
+  assert.deepEqual(model, before)
+})
+
+test('quick-sort explicit overrides preserve scope and existing auto-filter headers stay attached to their data', () => {
+  const model = sheet([[0, 0, 'label'], [0, 1, 'value'], [1, 0, 'c'], [1, 1, 3], [2, 0, 'a'], [2, 1, 1]])
+  const source = range(1, 1), primary = { row: 1, column: 1 }
+  assert.deepEqual(prepareSheetQuickSortRange(model, source, primary, false).range, source)
+  assert.deepEqual(prepareSheetQuickSortRange(model, source, primary, true).range, range(0, 0, 2, 1))
+  model.autoFilter = { range: range(0, 0, 2, 1), columns: {}, filteredRows: [] }
+  const plan = prepareSheetQuickSortRange(model, source, primary)
+  assert.equal(plan.hasHeader, true); assert.equal(plan.requiresConfirmation, false); assert.deepEqual(plan.range, model.autoFilter.range)
+  assert.equal(prepareSheetQuickSortRange(model, source, primary, false).hasHeader, false)
+  assert.deepEqual(prepareSheetQuickSortRange(model, source, primary, false).range, source)
+  assert.throws(() => prepareSheetQuickSortRange(model, source, { row: 0, column: 1 }), RangeError)
+  assert.throws(() => prepareSheetQuickSortRange(model, source, primary, 'yes'), TypeError)
 })

@@ -105,6 +105,8 @@ import { applyCellValue, documentFromInput, workbookFromInput, type DocumentInpu
 import { prepareWorkbookSheetImageInput, type SheetImageInputPreparationOptions } from '../features/sheet-images/sheet-image-input-preparation.ts'
 import { EventHub, type ApiEventMap, type ApiRange, type ApiSheetSelection, type Disposable } from './events'
 import { registerSheetRangeEditorCommands } from './sheet-range-editor-commands.ts'
+import { registerSheetTextToColumnsCommands, sheetTextToColumnsCommandInput, SHEET_TEXT_TO_COLUMNS_COMMAND, SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND } from './sheet-text-to-columns-commands.ts'
+import { OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION } from './sheet-text-to-columns-editors.ts'
 import { registerSheetCellInputCommands } from './sheet-cell-input-commands.ts'
 import { COMMIT_SHEET_CELL_INPUT_COMMAND } from '../features/sheet-workbench/sheet-cell-input-command.ts'
 import { registerSheetFilterPanelCommands, disposeSheetFilterPanelEditors, SHEET_FILTER_PANEL_COMMANDS } from './sheet-filter-panel-commands.ts'
@@ -3174,6 +3176,7 @@ export class OfficeStudio {
       return changed
     })
     registerSheetRangeEditorCommands(this)
+    this.stopModelSync.push(registerSheetTextToColumnsCommands(this, this.computeClient).dispose)
     registerSheetFilterPanelCommands(this)
     this.stopModelSync.push(registerSheetFunctionCommands(this).dispose)
     this.stopModelSync.push(registerSheetCellInputCommands(this).dispose)
@@ -4460,9 +4463,11 @@ export class OfficeStudio {
       'sheet.command.add-worksheet-protection', 'sheet.command.delete-worksheet-protection'].includes(commandId)
     const convertOptions = commandId === SHEET_TABLE_CONVERT_COMMAND ? sheetTableConvertOptions(params) : undefined
     const styleCatalogCommand = Object.values(SHEET_STYLE_CATALOG_COMMANDS).some(id => id === commandId)
+    const textToColumnsCommand = commandId === SHEET_TEXT_TO_COLUMNS_COMMAND || commandId === SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND || commandId === OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION
+    if (textToColumnsCommand) sheetTextToColumnsCommandInput(params)
     if (styleCatalogCommand) sheetStyleCatalogCommandInput(commandId, params)
     if (Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)) sheetCustomMetadataCommandInput(commandId, params)
-    const tableCommand = styleCatalogCommand || Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)
+    const tableCommand = styleCatalogCommand || textToColumnsCommand || Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_FILTER_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_COLUMN_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_ROW_COMMANDS).some(id => id === commandId) || commandId === SHEET_TABLE_CONFIG_COMMAND || commandId === DELETE_SHEET_TABLE_COMMAND

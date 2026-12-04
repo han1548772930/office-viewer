@@ -76,6 +76,7 @@ import { reconcileDocumentWatermarkPlacementSources } from '../watermark/documen
 import { executeDocumentFontCommand, isDocumentFontCommand, type DocumentFontCommand } from './document-font-commands'
 import { applyDocumentInputAutoFormat, type DocumentInputAutoFormatTrigger } from '../services/document-input-auto-format'
 import { replaceSelectionText } from '../services/document-text-replacement'
+import { changeDocumentTextCase, type DocumentTextCaseRequest } from '../services/document-text-case'
 export { replaceSelectionText } from '../services/document-text-replacement'
 export { blockAtPoint } from '../model/document-model'
 import {
@@ -100,6 +101,7 @@ export type DocumentBodyCommand =
   | { id: 'doc.command.insert-text'; text: string; marks?: RunPatch; autoFormat?: DocumentInputAutoFormatTrigger }
   | { id: 'doc.command.delete'; direction: -1 | 1 }
   | { id: 'doc.command.format-text'; patch: RunPatch; clearFields?: Array<'color' | 'highlight'>; story?: DocumentStoryRange }
+  | ({ id: 'doc.command.change-text-case' } & DocumentTextCaseRequest)
   | { id: 'doc.command.apply-format-painter'; format: DocumentPainterFormat }
   | { id: 'doc.command.clear-formatting'; story?: DocumentStoryRange }
   | { id: 'doc.command.format-paragraph'; patch: DocumentParagraphStylePatch }
@@ -569,6 +571,7 @@ function executeDocumentCommandMutation(
     return plan.selection
   }
   switch (command.id) {
+    case 'doc.command.change-text-case': return changeDocumentTextCase(model, selection, command, context, command.activeContentControlId)
     case 'doc.command.insert-paragraph': return insertDocumentIndependentParagraph(model, command, command.text, context)
     case 'doc.command.remove-paragraph': return removeDocumentIndependentParagraph(model, command.paragraphId, command.preserveTerminator, context)
     case 'doc.command.delete-public-range': return deleteDocumentPublicRangePlan(model, command.plan, selection, context)

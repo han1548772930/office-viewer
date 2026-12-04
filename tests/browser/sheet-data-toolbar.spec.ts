@@ -90,6 +90,64 @@ async function option(page: Page, control: Locator, label: string): Promise<void
   await popup.locator('.ant-select-item-option-content').getByText(label, { exact: true }).click()
 }
 
+for (const choice of ['keep', 'extend'] as const) test(`ordinary sort offers ONLYOFFICE range choices and ${choice} uses one history`, async ({ page }) => {
+  await seed(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+    sheet.getRange('A1:C5').clearContent(); sheet.getRange('A1:B3').setValues([['row-c', 'c'], ['row-a', 'a'], ['row-b', 'b']])
+  })
+  const name = page.getByRole('textbox', { name: '名称框', exact: true })
+  await name.fill('B1:B3'); await name.press('Enter')
+  const before = await snapshot(page), history = await historyState(page), ribbon = page.getByTestId('workbench-ribbon')
+  async function ordinary(): Promise<void> {
+    await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+    await ribbon.locator('[data-ribbon-item="sheet.menu.sort"]').getByRole('button', { name: '排序和筛选', exact: true }).click()
+    await page.getByRole('menuitem', { name: '升序', exact: true }).click()
+  }
+  await ordinary()
+  const dialog = page.getByRole('dialog', { name: '排序区域', exact: true })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
+  expect(await historyState(page)).toEqual(history)
+  await expect(name).toHaveValue('B1:B3')
+  await ordinary()
+  await dialog.getByRole('radio', { name: choice === 'extend' ? /^扩展选定区域/ : /^仅对当前选区排序/ }).check()
+  await dialog.getByRole('button', { name: '升序排序', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['0:1']?.value).toBe('a')
+  const sorted = await snapshot(page)
+  expect([0, 1, 2].map(row => sorted.sheets[0]!.cells[`${row}:0`]?.value)).toEqual(choice === 'keep' ? ['row-c', 'row-a', 'row-b'] : ['row-a', 'row-b', 'row-c'])
+  expect((await historyState(page)).undo).toBe(history.undo + 1)
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
+  await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['0:1']?.value).toBe('a')
+})
+
+test('ordinary sort from one cell expands related records without the range-choice dialog', async ({ page }) => {
+  await seed(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+    sheet.getRange('A1:C5').clearContent(); sheet.getRange('A1:B3').setValues([['row-c', 'c'], ['row-a', 'a'], ['row-b', 'b']])
+  })
+  const name = page.getByRole('textbox', { name: '名称框', exact: true })
+  await name.fill('B2'); await name.press('Enter')
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.locator('[data-ribbon-item="sheet.menu.sort"]').getByRole('button', { name: '排序和筛选', exact: true }).click()
+  const ascending = page.getByRole('menuitem', { name: '升序', exact: true })
+  await expect(ascending).toBeEnabled(); await ascending.click()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['0:0']?.value).toBe('row-a')
+  await expect(page.getByRole('dialog', { name: '排序区域', exact: true })).not.toBeVisible()
+})
+
 test('toolbar value filtering, clearing, undo and snapshot reopening use the live worksheet', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message))
   await seed(page)

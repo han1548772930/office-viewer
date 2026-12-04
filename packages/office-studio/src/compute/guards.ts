@@ -22,6 +22,7 @@ import { readPivotOutput } from './pivot-tasks.ts'
 import { readDrawingMLEffectOutput } from './drawingml-effect-tasks'
 import { readSparklineSamplesOutput } from './sparkline-samples-results'
 import { sparklineSamplesOutputViews } from './sparkline-samples-protocol'
+import { readTextToColumnsOutput } from './text-to-columns-protocol.ts'
 
 /** Callers may pass a private job owner; publish only the protocol identity. */
 function publicComputeContext(context: ComputeContext): ComputeContext {
@@ -43,6 +44,7 @@ function isMetrics(value: unknown, expected: Pick<ComputeMetrics, 'inputBytes' |
     && value.estimatedPeakBytes === expected.estimatedPeakBytes
 }
 export function progressUnits(task: ComputeTask): Pick<ComputeProgress, 'total' | 'unit'> {
+  if (task.kind === 'textToColumns') return { total: task.params.textUnits + task.params.sourceRows, unit: 'values' }
   if (task.kind === 'sparklineSamples') return { total: task.params.series.reduce((sum, series) => sum + series.sourceCount, 0), unit: 'values' }
   if (task.kind === 'drawingmlEffects') return { total: task.params.width * task.params.height, unit: 'values' }
   if (task.kind === 'pivotReport') return { total: task.params.reports.length, unit: 'jobs' }
@@ -91,6 +93,16 @@ export function readResult(data: Record<string, unknown>, context: ComputeContex
     || !isRecord(data.output) || data.output.kind !== task.kind) return null
   const boundary = data.metrics.boundary
   const transport = data.metrics.transport
+  if (task.kind === 'textToColumns') {
+    const output = readTextToColumnsOutput(data.output, task.params)
+    if (!output) return null
+    const bytes = output.text.byteLength + output.fields.byteLength + output.rows.byteLength
+    if (boundary.inputCopies !== 2 || boundary.inputBytes !== memory.inputBytes || boundary.outputCopies !== 3 || boundary.outputBytes !== bytes
+      || boundary.rustBufferClones !== 0 || boundary.jsonConversions !== 0 || boundary.controlDtoConversions !== 2
+      || transport.inputBytes !== memory.inputBytes || transport.inputTransfers !== 2 || transport.outputBytes !== bytes
+      || transport.outputTransfers !== 3 || transport.structuredResultMessages !== 1) return null
+    return { type: 'result', ...context, context: control, engineVersion: data.engineVersion, output, metrics: data.metrics }
+  }
   if (task.kind === 'sparklineSamples') {
     const output = readSparklineSamplesOutput(data.output, task.params)
     if (!output) return null

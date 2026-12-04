@@ -3,14 +3,24 @@ import type { Disposable } from './events.ts'
 import type { SheetRangeCommandInput } from '../features/sheet-workbench/sheet-range-command.ts'
 import { normalizeSheetCommandRange, sheetRangeCommandInputRanges } from '../features/sheet-workbench/sheet-range-command.ts'
 import { applySheetTextToColumns, normalizeSheetTextToColumnsOptions, planSheetTextToColumns,
-  type SheetTextToColumnsOptions } from '../features/sheet-workbench/sheet-text-to-columns.ts'
+  sheetTextToColumnsOverwriteCount, type SheetTextToColumnsOptions, type SheetTextToColumnsPlan } from '../features/sheet-workbench/sheet-text-to-columns.ts'
+import { planSheetTextToColumnsAsync, type SheetTextToColumnsAsyncOptions } from '../features/sheet-workbench/sheet-text-to-columns-async.ts'
+import type { OfficeComputeClient } from '../compute/client.ts'
+import { OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION, openSheetTextToColumnsEditor, disposeSheetTextToColumnsEditors } from './sheet-text-to-columns-editors.ts'
 import { assertSheetRangeChangedValuesValid } from '../features/sheet-workbench/sheet-range-editor-validation.ts'
 import { resolveSheetRangeCommandTarget } from './sheet-range-editor-commands.ts'
 import { sheetDataQuery } from './sheet-data-query.ts'
 import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook-command-guards.ts'
 
 export const SHEET_TEXT_TO_COLUMNS_COMMAND = 'sheet.command.split-text-to-columns'
-export interface SheetTextToColumnsCommandInput extends SheetRangeCommandInput, SheetTextToColumnsOptions { expectedRevision?: number }
+export const SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND = `${SHEET_TEXT_TO_COLUMNS_COMMAND}-async`
+export interface SheetTextToColumnsCommandInput extends SheetRangeCommandInput, SheetTextToColumnsOptions { expectedRevision?: number; allowOverwrite?: boolean }
+const runtimes = new WeakMap<object, SheetTextToColumnsAsyncOptions>()
+export function bindSheetTextToColumnsRuntime<T extends object>(input: T, runtime: SheetTextToColumnsAsyncOptions): T { runtimes.set(input, runtime); return input }
+export class SheetTextToColumnsOverwriteError extends Error {
+  readonly code = 'SHEET_TEXT_TO_COLUMNS_OVERWRITE'
+  constructor(readonly count: number) { super(`分列结果将覆盖右侧 ${count} 个非空单元格，请确认后继续。`); this.name = 'SheetTextToColumnsOverwriteError' }
+}
 function plainFields(value: unknown, fields: readonly string[], label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))
     || Object.getOwnPropertySymbols(value).length) throw new TypeError(`${label}必须是普通对象。`)
@@ -37,7 +47,7 @@ function coordinate(value: unknown): number {
  * evaluated while normalizing the serializable command DTO. */
 export function sheetTextToColumnsCommandInput(value: unknown): SheetTextToColumnsCommandInput {
   const input = plainFields(value, ['unitId', 'sheetId', 'subUnitId', 'range', 'delimiter', 'customDelimiter',
-    'treatMultipleDelimitersAsOne', 'expectedRevision'], '文本分列命令参数')
+    'treatMultipleDelimitersAsOne', 'textQualifier', 'expectedRevision', 'allowOverwrite'], '文本分列命令参数')
   const range = plainFields(input.range, ['startRow', 'endRow', 'startCol', 'endCol', 'startColumn', 'endColumn', 'rangeType', 'unitId', 'sheetId'], '文本分列源范围')
   if (range.startCol !== undefined && range.startColumn !== undefined && range.startCol !== range.startColumn
     || range.endCol !== undefined && range.endColumn !== undefined && range.endCol !== range.endColumn) throw new TypeError('文本分列源范围的列坐标不一致。')
@@ -46,20 +56,23 @@ export function sheetTextToColumnsCommandInput(value: unknown): SheetTextToColum
     startCol: coordinate(range.startCol ?? range.startColumn), endCol: coordinate(range.endCol ?? range.endColumn) })
   if (normalized.startCol !== normalized.endCol) throw new RangeError('文本分列的源范围必须位于同一列。')
   if (input.treatMultipleDelimitersAsOne !== undefined && typeof input.treatMultipleDelimitersAsOne !== 'boolean') throw new TypeError('合并连续分隔符选项必须是布尔值。')
+  if (input.allowOverwrite !== undefined && typeof input.allowOverwrite !== 'boolean') throw new TypeError('覆盖确认必须是布尔值。')
+  const textQualifier = stringField(input.textQualifier, '文本限定符')
+  if (textQualifier !== undefined && textQualifier !== '' && textQualifier !== '"' && textQualifier !== "'") throw new TypeError('文本限定符无效。')
   const options = normalizeSheetTextToColumnsOptions({ delimiter: numberField(input.delimiter, '分隔符'),
-    customDelimiter: stringField(input.customDelimiter, '自定义分隔符'), treatMultipleDelimitersAsOne: input.treatMultipleDelimitersAsOne })
+    customDelimiter: stringField(input.customDelimiter, '自定义分隔符'), treatMultipleDelimitersAsOne: input.treatMultipleDelimitersAsOne, textQualifier })
   if (input.sheetId !== undefined && input.subUnitId !== undefined && input.sheetId !== input.subUnitId) throw new TypeError('文本分列的工作表标识不一致。')
   const result: SheetTextToColumnsCommandInput = { ...options, range: normalized, unitId: stringField(input.unitId, '工作簿标识'),
     sheetId: stringField(input.sheetId, '工作表标识'), subUnitId: stringField(input.subUnitId, '工作表标识'),
-    expectedRevision: numberField(input.expectedRevision, '工作簿版本') }
+    expectedRevision: numberField(input.expectedRevision, '工作簿版本'), ...(input.allowOverwrite === undefined ? {} : { allowOverwrite: input.allowOverwrite }) }
   if (range.unitId !== undefined && range.unitId !== result.unitId
     || range.sheetId !== undefined && range.sheetId !== (result.sheetId ?? result.subUnitId)) throw new TypeError('文本分列源范围与命令标识不一致。')
   sheetRangeCommandInputRanges(result)
   if (result.expectedRevision !== undefined && (!Number.isSafeInteger(result.expectedRevision) || result.expectedRevision < 0)) throw new TypeError('文本分列的工作簿版本无效。')
   return result
 }
-export function registerSheetTextToColumnsCommands(api: OfficeStudio): Disposable {
-  return api.registerCommand<unknown, boolean>(SHEET_TEXT_TO_COLUMNS_COMMAND, raw => {
+export function registerSheetTextToColumnsCommands(api: OfficeStudio, client: OfficeComputeClient): Disposable {
+  const prepare = (raw: unknown) => {
     const guard = workbookCommandGuard(raw), input = sheetTextToColumnsCommandInput(raw), signature = workbookCommandParamsSignature(raw)
     guard?.()
     const target = resolveSheetRangeCommandTarget(api, input), query = sheetDataQuery(api, target.unitId, target.sheetId),
@@ -69,21 +82,29 @@ export function registerSheetTextToColumnsCommands(api: OfficeStudio): Disposabl
       guard?.(); query.access.assertCurrent?.()
       if (workbookCommandParamsSignature(raw) !== signature) throw new Error('文本分列参数已更改，请重试。')
     }
-    const plan = planSheetTextToColumns(target.sheet, target.ranges[0]!, input, query.access)
-    const assertAllowed = () => {
+    const runtime = raw !== null && typeof raw === 'object' ? runtimes.get(raw) : undefined
+    const assertAllowed = (plan?: SheetTextToColumnsPlan) => {
+      runtime?.signal?.throwIfAborted()
       assertCurrent(); api.assertCanEditWorksheet(target.unitId, target.sheetId)
-      for (const range of plan.affected) { api.assertCanViewRange(target.unitId, target.sheetId, range); api.assertCanEditRange(target.unitId, target.sheetId, range) }
+      for (const range of plan?.affected ?? [target.ranges[0]!]) { api.assertCanViewRange(target.unitId, target.sheetId, range); api.assertCanEditRange(target.unitId, target.sheetId, range) }
       assertCurrent()
     }
     assertAllowed()
+    return { target, input, query, revision, userId, historyOwner, assertAllowed, runtime }
+  }
+  const publish = (prepared: ReturnType<typeof prepare>, plan: SheetTextToColumnsPlan, maxWrites?: number): boolean => {
+    const { target, input, revision, userId, historyOwner, assertAllowed } = prepared
+    assertAllowed(plan)
     if (!plan.destination) return false
+    const overwrite = sheetTextToColumnsOverwriteCount(target.sheet, plan)
+    if (overwrite && !input.allowOverwrite) throw new SheetTextToColumnsOverwriteError(overwrite)
     const changed = api.commitWorkbook(target.unitId, '文本分列', candidate => {
-      assertAllowed()
+      assertAllowed(plan)
       const sheet = candidate.sheets.find(value => value.id === target.sheetId)
       if (!sheet) throw new Error('文本分列的目标工作表已关闭。')
-      applySheetTextToColumns(sheet, plan, userId)
+      applySheetTextToColumns(sheet, plan, userId, maxWrites)
       assertSheetRangeChangedValuesValid(target.sheet, candidate, target.sheetId, { userId, region: api.regionalSettings.region.value })
-    }, { preserveStyleInheritance: true, assertCurrent: assertAllowed })
+    }, { preserveStyleInheritance: true, assertCurrent: () => assertAllowed(plan) })
     const published = api.getWorkbookModel(target.unitId), publishedRevision = api.getWorkbookRevision(target.unitId)
     if (changed) api.publishObserverEvent('SheetValueChanged', () => ({ workbookId: target.unitId, sheetId: target.sheetId,
       ranges: plan.affected.map(range => ({ unitId: target.unitId, sheetId: target.sheetId, startRow: range.startRow,
@@ -91,5 +112,23 @@ export function registerSheetTextToColumnsCommands(api: OfficeStudio): Disposabl
           && api.getWorkbookModel(target.unitId) === published && api.getWorkbookRevision(target.unitId) === publishedRevision
           && publishedRevision === revision + 1 && api.editor.history.units[target.unitId] === historyOwner)
     return changed
+  }
+  const sync = api.registerCommand<unknown, boolean>(SHEET_TEXT_TO_COLUMNS_COMMAND, raw => {
+    const prepared = prepare(raw)
+    return publish(prepared, planSheetTextToColumns(prepared.target.sheet, prepared.target.ranges[0]!, prepared.input, prepared.query.access))
   })
+  const async = api.registerCommand<unknown, boolean>(SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND, async raw => {
+    const prepared = prepare(raw)
+    const { target, input, query, revision, runtime, assertAllowed } = prepared
+    const plan = await planSheetTextToColumnsAsync(target.sheet, target.ranges[0]!, input, {
+      ...runtime, unitId: target.unitId, revision, client, access: { ...query.access, assertCurrent: () => assertAllowed() },
+    })
+    return publish(prepared, plan, Math.min(16_000_000, Math.floor(client.memoryBudgetBytes / 256)))
+  }, { asynchronous: true })
+  const open = api.registerCommand<unknown, boolean>(OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION, raw => {
+    const prepared = prepare(raw)
+    return openSheetTextToColumnsEditor(api, prepared.target.unitId, { ...prepared.input, unitId: prepared.target.unitId,
+      sheetId: prepared.target.sheetId, expectedRevision: prepared.revision })
+  })
+  return { dispose: () => { sync.dispose(); async.dispose(); open.dispose(); disposeSheetTextToColumnsEditors(api) } }
 }

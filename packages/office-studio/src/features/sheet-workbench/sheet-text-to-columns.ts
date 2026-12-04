@@ -6,12 +6,18 @@ import type { SheetDataQueryAccess } from './sheet-data-region.ts'
 
 /** Fixed SplitDelimiterEnum values are a public bit mask, not ordinal options. */
 export enum SheetSplitDelimiterType { Tab = 1, Comma = 2, Semicolon = 4, Space = 8, Custom = 16 }
-export interface SheetTextToColumnsOptions { delimiter?: SheetSplitDelimiterType; customDelimiter?: string; treatMultipleDelimitersAsOne?: boolean }
+export interface SheetTextToColumnsOptions {
+  delimiter?: SheetSplitDelimiterType
+  customDelimiter?: string
+  treatMultipleDelimitersAsOne?: boolean
+  /** Omitted preserves the fixed Facade's literal split behavior. */
+  textQualifier?: '"' | "'" | ''
+}
 export interface SheetTextToColumnsPlan {
   source: CellRange
   destination?: CellRange
   delimiter: SheetSplitDelimiterType
-  rows: Array<{ row: number; values: string[] }>
+  rows: Array<{ row: number; values: string[]; rewriteSource?: boolean }>
   affected: CellRange[]
   outputCellCount: number
 }
@@ -20,12 +26,47 @@ const delimiters = [[SheetSplitDelimiterType.Tab, '\t'], [SheetSplitDelimiterTyp
 const MAX_OUTPUT_CELLS = 250_000, MAX_TEXT_BYTES = 64 * 1024 * 1024
 export function normalizeSheetTextToColumnsOptions(options: SheetTextToColumnsOptions = {}): SheetTextToColumnsOptions {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('文本分列选项必须是对象。')
-  const { delimiter, customDelimiter, treatMultipleDelimitersAsOne } = options
+  const { delimiter, customDelimiter, treatMultipleDelimitersAsOne, textQualifier } = options
   if (delimiter !== undefined && (!Number.isSafeInteger(delimiter) || delimiter < 0 || delimiter > 31)) throw new RangeError('分隔符必须是有效的位掩码。')
   if (customDelimiter !== undefined && typeof customDelimiter !== 'string') throw new TypeError('自定义分隔符必须是文本。')
   if (delimiter !== undefined && delimiter & SheetSplitDelimiterType.Custom && customDelimiter?.length !== 1) throw new RangeError('自定义分隔符必须是一个 UTF-16 字符。')
   if (treatMultipleDelimitersAsOne !== undefined && typeof treatMultipleDelimitersAsOne !== 'boolean') throw new TypeError('合并连续分隔符选项必须是布尔值。')
-  return { delimiter, customDelimiter, treatMultipleDelimitersAsOne: treatMultipleDelimitersAsOne ?? false }
+  if (textQualifier !== undefined && textQualifier !== '' && textQualifier !== '"' && textQualifier !== "'") throw new TypeError('文本限定符必须为双引号、单引号或无。')
+  return { delimiter, customDelimiter, treatMultipleDelimitersAsOne: treatMultipleDelimitersAsOne ?? false, ...(textQualifier === undefined ? {} : { textQualifier }) }
+}
+export function sheetTextToColumnsDelimiters(options: SheetTextToColumnsOptions): string[] {
+  const selected: string[] = delimiters.filter(([flag]) => (options.delimiter ?? 0) & flag).map(([, character]) => character)
+  if ((options.delimiter ?? 0) & SheetSplitDelimiterType.Custom) selected.push(options.customDelimiter!)
+  return selected
+}
+/** Cell-local delimited text: quoted separators and doubled qualifiers remain
+ * data; line breaks never create additional spreadsheet source rows. */
+export function splitSheetTextToColumns(text: string, options: SheetTextToColumnsOptions, maxColumns = 16_384): string[] {
+  const separators = new Set(sheetTextToColumnsDelimiters(options)), quote = options.textQualifier ?? ''
+  const values: string[] = []
+  let value = '', quoted = false, atStart = true
+  for (let index = 0; index < text.length; index++) {
+    const character = text[index]!
+    if (quote && character === quote && (quoted || atStart)) {
+      if (quoted && text[index + 1] === quote) { value += quote; index++ }
+      else quoted = !quoted
+      atStart = false
+    } else if (!quoted && separators.has(character)) {
+      values.push(value)
+      if (values.length >= maxColumns) throw new RangeError('文本分列的输出超出 Excel 最大列数。')
+      value = ''; atStart = true
+      if (options.treatMultipleDelimitersAsOne) while (separators.has(text[index + 1] ?? '')) index++
+    } else { value += character; atStart = false }
+  }
+  values.push(value)
+  return values
+}
+export function detectSheetTextToColumnsDelimiter(texts: Iterable<string>): SheetSplitDelimiterType {
+  const counts = [0, 0, 0, 0]
+  for (const text of texts) for (const [index, [, value]] of delimiters.entries()) {
+    if ((value === ' ' ? text.trim() : text).includes(value)) counts[index] = counts[index]! + 1
+  }
+  return delimiters[counts.indexOf(Math.max(...counts))]![0]
 }
 /** Public rich body text takes precedence over a stale scalar value, as in the
  * fixed Worksheet reader. Canonical rich runs use their model scalar text. */
@@ -52,7 +93,7 @@ export function planSheetTextToColumns(sheet: SpreadsheetSheet, range: CellRange
   if (range.startCol !== range.endCol) throw new RangeError('文本分列的源范围必须位于同一列。')
   const normalized = normalizeSheetTextToColumnsOptions(options)
   access.assertCurrent?.(); access.assertReadable?.(range)
-  const sourceRows: Array<{ row: number; text: string }> = [], counts = [0, 0, 0, 0]
+  const sourceRows: Array<{ row: number; text: string }> = []
   let bytes = 0
   for (const cell of Object.values(sheet.cells)) {
     access.signal?.throwIfAborted(); access.assertCurrent?.()
@@ -63,30 +104,39 @@ export function planSheetTextToColumns(sheet: SpreadsheetSheet, range: CellRange
     if (bytes > MAX_TEXT_BYTES) throw new RangeError('文本分列的同步输入超过 64 MiB 预算。')
     if (sourceRows.length >= MAX_OUTPUT_CELLS) throw new RangeError('文本分列的同步输出超过 250,000 格预算。')
     sourceRows.push({ row: cell.row, text })
-    if (normalized.delimiter === undefined) for (const [index, [, value]] of delimiters.entries()) {
-      if ((value === ' ' ? text.trim() : text).includes(value)) counts[index] = counts[index]! + 1
-    }
   }
-  const delimiter = normalized.delimiter ?? delimiters[counts.indexOf(Math.max(...counts))]![0]
-  const selected: string[] = delimiters.filter(([flag]) => delimiter & flag).map(([, character]) => character)
-  if (delimiter & SheetSplitDelimiterType.Custom) selected.push(normalized.customDelimiter!)
-  const expression = selected.length ? new RegExp(`[${selected.map(character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`).join('')}]${normalized.treatMultipleDelimitersAsOne ? '+' : ''}`) : undefined
+  const delimiter = normalized.delimiter ?? detectSheetTextToColumnsDelimiter(sourceRows.map(row => row.text))
   const rows: SheetTextToColumnsPlan['rows'] = []
-  let width = 0, endRow = -1, outputCellCount = 0
+  let outputCellCount = 0
   for (const source of sourceRows) {
-    const limit = Math.min(16_384 - range.startCol, MAX_OUTPUT_CELLS - outputCellCount) + 1
-    const values = expression ? source.text.split(expression, limit) : [source.text]
+    const values = splitSheetTextToColumns(source.text, { ...normalized, delimiter }, 16_384 - range.startCol)
     if (values.length > 16_384 - range.startCol) throw new RangeError('文本分列的输出超出 Excel 最大列数。')
     outputCellCount += values.length
     if (outputCellCount > MAX_OUTPUT_CELLS) throw new RangeError('文本分列的同步输出超过 250,000 格预算。')
-    rows.push({ row: source.row, values }); width = Math.max(width, values.length); endRow = Math.max(endRow, source.row)
+    rows.push({ row: source.row, values, ...(values.length === 1 && values[0] !== source.text ? { rewriteSource: true } : {}) })
   }
+  return sheetTextToColumnsPlanFromRows(sheet, range, delimiter, rows, outputCellCount, access)
+}
+export function sheetTextToColumnsPlanFromRows(sheet: SpreadsheetSheet, range: CellRange, delimiter: SheetSplitDelimiterType,
+  rows: SheetTextToColumnsPlan['rows'], outputCellCount: number, access: SheetDataQueryAccess = {}): SheetTextToColumnsPlan {
+  const width = rows.reduce((maximum, row) => Math.max(maximum, row.values.length), 0)
+  const endRow = rows.reduce((maximum, row) => Math.max(maximum, row.row), -1)
   if (range.startCol + width > 16_384) throw new RangeError('文本分列的输出超出 Excel 最大列数。')
   const destination = width ? { startRow: range.startRow, endRow, startCol: range.startCol, endCol: range.startCol + width - 1 } : undefined
   if (destination && sheet.mergedRanges.some(merge => sheetRangesIntersect(merge, destination))) throw new Error('文本分列的目标包含合并单元格，请先取消合并。')
   const affected = destination ? [destination, ...sheetFormulaSpillRanges(sheet).filter(spill => sheetRangeContainsCell(destination, spill.startRow, spill.startCol))] : []
   access.assertCurrent?.(); for (const target of affected) access.assertReadable?.(target)
   return { source: { ...range }, destination, delimiter, rows: rows.sort((a, b) => a.row - b.row), affected, outputCellCount }
+}
+export function sheetTextToColumnsOverwriteCount(sheet: SpreadsheetSheet, plan: SheetTextToColumnsPlan): number {
+  if (!plan.destination) return 0
+  let count = 0
+  for (const cell of Object.values(sheet.cells)) {
+    if (cell.col === plan.source.startCol || !sheetRangeContainsCell(plan.destination, cell.row, cell.col)) continue
+    if (cell.formula || cell.value != null && cell.value !== '' || cell.richText?.some(run => run.text)
+      || sheetTextToColumnsCellText(cell)) count++
+  }
+  return count
 }
 function outputCell(previous: SpreadsheetCell | undefined, row: number, col: number, value: string): SpreadsheetCell {
   const cell = clearSpreadsheetCellContent(previous ?? createCell(row, col, null))
@@ -102,26 +152,26 @@ function outputCell(previous: SpreadsheetCell | undefined, row: number, col: num
 /** Preserve target formats and non-content provenance. Writes and padding
  * clears are prepared before publication; one-part source cells retain their
  * existing rich text/formula/custom data, also at nonzero source columns. */
-export function applySheetTextToColumns(sheet: SpreadsheetSheet, plan: SheetTextToColumnsPlan, userId = 'local-user'): boolean {
+export function applySheetTextToColumns(sheet: SpreadsheetSheet, plan: SheetTextToColumnsPlan, userId = 'local-user', maxWrites = MAX_OUTPUT_CELLS): boolean {
   if (!plan.destination) return false
   assertSheetCommandRanges([plan.source, plan.destination])
   assertSheetRangesEditable(sheet, plan.affected, userId)
   assertFormulaSpillContentEdit(sheet, [plan.destination])
-  const rows = new Map(plan.rows.map(row => [row.row, row.values])), writes = new Map<string, SpreadsheetCell>()
+  const rows = new Map(plan.rows.map(row => [row.row, row])), writes = new Map<string, SpreadsheetCell>()
   for (const [key, cell] of Object.entries(sheet.cells)) {
     if (!sheetRangeContainsCell(plan.destination, cell.row, cell.col)) continue
-    const values = rows.get(cell.row), offset = cell.col - plan.source.startCol
+    const source = rows.get(cell.row), values = source?.values, offset = cell.col - plan.source.startCol
     // Keep a nontext source value and the complete author model of an unsplit
     // source. Output padding on its right still belongs to this task.
-    if (offset === 0 && (!values || values.length === 1)) continue
+    if (offset === 0 && (!values || values.length === 1 && !source?.rewriteSource)) continue
     writes.set(key, outputCell(cell, cell.row, cell.col, values?.[offset] ?? ''))
-    if (writes.size > MAX_OUTPUT_CELLS) throw new RangeError('文本分列的同步写入超过 250,000 格预算。')
+    if (writes.size > maxWrites) throw new RangeError('文本分列的写入超过当前任务预算。')
   }
   for (const row of plan.rows) for (let index = 0; index < row.values.length; index++) {
-    if (index === 0 && row.values.length === 1) continue
+    if (index === 0 && row.values.length === 1 && !row.rewriteSource) continue
     const column = plan.source.startCol + index, key = `${row.row}:${column}`
     if (row.values[index] || sheet.cells[key]) writes.set(key, outputCell(sheet.cells[key], row.row, column, row.values[index]!))
-    if (writes.size > MAX_OUTPUT_CELLS) throw new RangeError('文本分列的同步写入超过 250,000 格预算。')
+    if (writes.size > maxWrites) throw new RangeError('文本分列的写入超过当前任务预算。')
   }
   let changed = false
   for (const [key, cell] of writes) if (JSON.stringify(sheet.cells[key]) !== JSON.stringify(cell)) { sheet.cells[key] = cell; changed = true }

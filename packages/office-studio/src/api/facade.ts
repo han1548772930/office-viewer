@@ -13,6 +13,9 @@ import { CHART_SHEET_COMMANDS } from '../features/charts/chart-sheet-plan.ts'
 import { INSERT_CHART_SHEET_COMMAND, type InsertChartSheetCommandInput } from './chart-sheet-commands.ts'
 import { primaryChartForSheet, readChartSheet, SHEET_TYPES } from '../features/charts/chart-sheet-model.ts'
 import { SHEET_STYLE_CATALOG_COMMANDS } from './sheet-style-catalog-commands.ts'
+import { SHEET_TEXT_TO_COLUMNS_COMMAND, SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND, bindSheetTextToColumnsRuntime } from './sheet-text-to-columns-commands.ts'
+import { SheetSplitDelimiterType, type SheetTextToColumnsOptions } from '../features/sheet-workbench/sheet-text-to-columns.ts'
+import type { SheetTextToColumnsAsyncOptions } from '../features/sheet-workbench/sheet-text-to-columns-async.ts'
 import { sheetDataQuery } from './sheet-data-query'
 import { SHEET_CUSTOM_METADATA_COMMANDS } from './sheet-custom-metadata-commands'
 import { sheetCustomMetadata, sheetAxisCustomMetadata, sheetCellCustomMetadata, sheetRangeCustomMetadata,
@@ -404,7 +407,7 @@ export type DocumentContentControlPatch = ContentControlPatch
  */
 export class FOffice {
   readonly Event = new FEventName()
-  readonly Enum = Object.freeze({ SheetTypes: Object.freeze(SHEET_TYPES), ChartMoveTargetType: Object.freeze({ NewSheet: 1, ExistingSheet: 2 }), BorderType: SheetBorderTypes, BorderStyleTypes: SheetBorderStyleTypes, Direction: SheetSelectionDirections,
+  readonly Enum = Object.freeze({ SheetTypes: Object.freeze(SHEET_TYPES), SplitDelimiterType: SheetSplitDelimiterType, ChartMoveTargetType: Object.freeze({ NewSheet: 1, ExistingSheet: 2 }), BorderType: SheetBorderTypes, BorderStyleTypes: SheetBorderStyleTypes, Direction: SheetSelectionDirections,
     TableColumnFilterTypeEnum, TableConditionTypeEnum, TableNumberCompareTypeEnum, TableStringCompareTypeEnum, TableDateCompareTypeEnum,
     SparklineTypeEnum, SparklineThemeTypeEnum, SparklineExtremumTypeEnum, SpacialShowAsEnum, DimensionOutlineAxis,
     RecordValueType: Object.freeze(RecordValueType), FilterSelectionMode: Object.freeze(FilterSelectionMode), PivotValuePosition: PivotValuePositions,
@@ -2727,6 +2730,18 @@ export class FRange {
   setFormulas(formulas: string[][]): this { return this.setValues(formulas.map((row) => row.map((formula) => ({ f: formula || null }))) as ApiCellValue[][]) }
   convertToNumber(): this {
     this.api.executeCommandSync(SHEET_TEXT_TO_NUMBER_COMMAND, { unitId: this.unitId, sheetId: this.sheetId, ranges: [toCellRange(this.range)] })
+    return this
+  }
+  splitTextToColumns(treatMultipleDelimitersAsOne = false, delimiter?: SheetSplitDelimiterType, customDelimiter?: string): this {
+    this.api.executeCommandSync(SHEET_TEXT_TO_COLUMNS_COMMAND, { unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range),
+      treatMultipleDelimitersAsOne, delimiter, customDelimiter })
+    return this
+  }
+  /** Local async extension for qualified text, explicit overwrite and large data. */
+  async splitTextToColumnsAsync(options: SheetTextToColumnsOptions & SheetTextToColumnsAsyncOptions & { allowOverwrite?: boolean } = {}): Promise<this> {
+    const { signal, timeoutMs, onProgress, ...settings } = options
+    const input = bindSheetTextToColumnsRuntime({ ...settings, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) }, { signal, timeoutMs, onProgress })
+    await this.api.executeCommand(SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND, input)
     return this
   }
   async convertToNumberAsync(options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions = {}): Promise<this> {

@@ -19,8 +19,10 @@ import { estimateSheetRangeMemory, validateSheetRangeTask } from './sheet-range-
 import { estimateDrawingMLEffectMemory, validateDrawingMLEffectTask } from './drawingml-effect-tasks'
 import { estimateSparklineSamplesMemory, validateSparklineSamplesTask } from './sparkline-samples-tasks'
 import { sparklineSamplesTaskViews } from './sparkline-samples-protocol'
+import { textToColumnsMemory, validateTextToColumnsTask } from './text-to-columns-protocol.ts'
 
 export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | Uint16Array | Uint32Array> {
+  if (task.kind === 'textToColumns') return [task.text, task.offsets]
   if (task.kind === 'sparklineSamples') return sparklineSamplesTaskViews(task)
   if (task.kind === 'drawingmlEffects') return [task.layers]
   if (task.kind === 'pivotReport') return pivotTaskViews(task)
@@ -40,6 +42,7 @@ export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | 
 }
 
 export function estimateTaskMemory(task: ComputeTask): { inputBytes: number; estimatedPeakBytes: number } {
+  if (task.kind === 'textToColumns') return textToColumnsMemory(task.params)
   if (task.kind === 'sparklineSamples') return estimateSparklineSamplesMemory(task.params)
   if (task.kind === 'drawingmlEffects') return estimateDrawingMLEffectMemory(task.params)
   if (task.kind === 'pivotReport') return estimatePivotMemory(task)
@@ -74,6 +77,12 @@ export function estimateTaskMemory(task: ComputeTask): { inputBytes: number; est
 }
 
 export function validateTask(task: unknown, memoryBudgetBytes: number = COMPUTE_LIMITS.defaultMemoryBudget): asserts task is ComputeTask {
+  if (isRecord(task) && task.kind === 'textToColumns') {
+    validateTextToColumnsTask(task)
+    if (!Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes < 1 || memoryBudgetBytes > 0xffff_ffff
+      || textToColumnsMemory(task.params).estimatedPeakBytes > memoryBudgetBytes) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '文本分列预计内存超过配置预算。')
+    return
+  }
   if (isRecord(task) && task.kind === 'sparklineSamples') {
     validateSparklineSamplesTask(task)
     const memory = estimateSparklineSamplesMemory(task.params)
@@ -235,6 +244,7 @@ export function validateTask(task: unknown, memoryBudgetBytes: number = COMPUTE_
 }
 
 export function cloneTask(task: ComputeTask): ComputeTask {
+  if (task.kind === 'textToColumns') return { kind: task.kind, text: task.text.slice(), offsets: task.offsets.slice(), params: { ...task.params, delimiters: [...task.params.delimiters] } }
   if (task.kind === 'sparklineSamples') return { kind: task.kind, values: task.values.slice(), states: task.states.slice(),
     dates: task.dates.slice(), offsets: task.offsets.slice(), params: structuredClone(task.params) }
   if (task.kind === 'drawingmlEffects') return { kind: task.kind, layers: task.layers.slice(), params: structuredClone(task.params) }

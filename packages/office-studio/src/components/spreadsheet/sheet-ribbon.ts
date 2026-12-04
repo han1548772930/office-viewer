@@ -106,6 +106,7 @@ export interface SheetRibbonState {
   validationPanelOpen?: boolean
   hyperlinkAvailable?: boolean
   canSort: boolean
+  textToColumnsCanOpen?: boolean
   dataRangeEditable?: boolean
   filterEnabled?: boolean
   filterHasCriteria?: boolean
@@ -454,9 +455,9 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
       id: 'data', title: '数据', order: 30, groups: [
         { id: 'organization', title: '数据整理', order: 10, items: [
           { id: 'sheet.menu.sort', type: 'menu', title: '排序', icon: ArrowDownWideNarrow, disabled: !state.hasSheet || state.dataRangeEditable === false, gridLayout: { row: 1, column: 1 }, children: [
-            button('sheet.command.sort-ascending', '升序', { icon: ArrowUpAZ, disabled: !state.canSort, disabledReason: '请选择至少两行的数据范围' }),
+            button('sheet.command.sort-ascending', '升序', { icon: ArrowUpAZ, disabled: !state.canSort, disabledReason: '请选择一个可编辑的数据区域或单元格' }),
             button('sheet.command.sort-ascending-extended', '扩展选定区域升序', { commandId: 'sheet.command.sort-ascending', params: { extendSelection: true }, icon: ArrowUpAZ, disabled: !state.hasSheet || state.dataRangeEditable === false }),
-            button('sheet.command.sort-descending', '降序', { icon: ArrowDownAZ, disabled: !state.canSort, disabledReason: '请选择至少两行的数据范围' }),
+            button('sheet.command.sort-descending', '降序', { icon: ArrowDownAZ, disabled: !state.canSort, disabledReason: '请选择一个可编辑的数据区域或单元格' }),
             button('sheet.command.sort-descending-extended', '扩展选定区域降序', { commandId: 'sheet.command.sort-descending', params: { extendSelection: true }, icon: ArrowDownAZ, disabled: !state.hasSheet || state.dataRangeEditable === false }),
             button('sheet.operation.open-data-panel', '自定义排序', { params: 'sort', icon: ArrowDownWideNarrow, disabled: !state.hasSheet || state.dataRangeEditable === false }),
           ] },
@@ -468,6 +469,9 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           button(SHEET_TABLE_COMMANDS.openSelector, '创建表格', { icon: TableProperties, order: 2,
             disabled: !state.hasSheet || state.tableAvailable === false || state.tableEditable === false || state.drawingFocused === true,
             gridLayout: { row: 1, column: 2 } }),
+          button('sheet.operation.open-text-to-columns', '文本分列', { icon: TableCellsSplit, showLabel: true, order: 3,
+            disabled: !state.hasSheet || state.textToColumnsCanOpen !== true,
+            disabledReason: '请选择一个可读写的单列区域，并结束单元格编辑', gridLayout: { row: 2, column: 2, showLabel: true } }),
           ...outlineItems,
         ] },
         { id: 'rules', title: '规则', order: 20, items: [

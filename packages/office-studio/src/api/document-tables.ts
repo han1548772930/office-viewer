@@ -25,6 +25,8 @@ import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermi
 import { documentSegmentIdForHost } from './document-segments'
 import { documentTableApiScope, documentTableApiSelection, type DocumentTableApiScope } from './document-table-scope'
 import { assertDocumentTableRequestData } from './document-table-command-host'
+import { documentPublicBodyIndex } from './document-public-body'
+import { DOCUMENT_BODY_TOKENS as BODY } from './document-body-types'
 
 export const DocsTableSelectionKinds = { Table: 'table', Row: 'row', Column: 'column', Cell: 'cell', Range: 'range' } as const
 export const DocsTableRowInsertPositions = { Above: 'before', Below: 'after' } as const
@@ -47,13 +49,58 @@ export interface DocumentTableDescription {
   columns: Array<{ index: number; type?: string; width?: number }>
   sampleRows: string[][]
 }
-/** Half-open project body offsets; no Univer TABLE/CELL delimiter characters. */
+/** Half-open UTF-16 public stream range, excluding cell tokens and its final section LF. */
 export interface DocumentTableCellContentRange { startOffset: number; endOffset: number; segmentId: string }
 export interface DocumentTableCellOffsetRange { row: number; column: number; startOffset: number | null; endOffset: number | null }
 export interface DocumentTableOffsetRange {
   tableId: string; startOffset: number; endOffset: number; rowCount: number; columnCount: number; tableSource: DocumentTable
-  offsetContract: 'body-synthetic-newline'
+  offsetContract: 'public-body-tokens'
   rows: Array<{ row: number; startOffset: number | null; endOffset: number | null; cells: DocumentTableCellOffsetRange[] }>
+}
+
+/** Table bounds are half-open; row and cell bounds include their closing token.
+ * Only immediate children contribute: nested table delimiters belong to their
+ * own table. Covered merge slots still have independent public stream tokens. */
+function publicTableRange(document: FDocument, source: DocumentTable, tableId: string,
+  host?: DocumentAuxiliaryBlockHost): DocumentTableOffsetRange | null {
+  const index = documentPublicBodyIndex(document.getModel(), host), stream = index.data.body.dataStream
+  const table = index.data.body.tables?.find(candidate => candidate.tableId === tableId)
+  if (!table || stream[table.startIndex] !== BODY.tableStart || stream[table.endIndex - 1] !== BODY.tableEnd) return null
+  const grid = documentTableGrid(source), rows: DocumentTableOffsetRange['rows'] = []
+  let depth = 0, current: DocumentTableOffsetRange['rows'][number] | undefined, cellStart: number | undefined
+  for (let offset = table.startIndex + 1; offset < table.endIndex - 1; offset++) {
+    const token = stream[offset]
+    if (token === BODY.tableStart) { depth++; continue }
+    if (token === BODY.tableEnd) { if (!depth) return null; depth--; continue }
+    if (depth) continue
+    if (token === BODY.rowStart) {
+      if (current || rows.length >= grid.rowCount) return null
+      current = { row: rows.length, startOffset: offset, endOffset: null, cells: [] }
+    } else if (token === BODY.cellStart) {
+      if (!current || cellStart !== undefined) return null
+      cellStart = offset
+    } else if (token === BODY.cellEnd) {
+      if (!current || cellStart === undefined) return null
+      // Omitted grid-before/after cells have no public token pair.
+      let column = current.cells.length
+      while (column < grid.columnCount && grid.cellAt(current.row, column)?.cell.style.univerBodyOmittedCell) {
+        current.cells.push({ row: current.row, column, startOffset: null, endOffset: null }); column++
+      }
+      if (column >= grid.columnCount) return null
+      current.cells.push({ row: current.row, column, startOffset: cellStart, endOffset: offset }); cellStart = undefined
+    } else if (token === BODY.rowEnd) {
+      if (!current || cellStart !== undefined) return null
+      while (current.cells.length < grid.columnCount) {
+        const column = current.cells.length
+        if (!grid.cellAt(current.row, column)?.cell.style.univerBodyOmittedCell) return null
+        current.cells.push({ row: current.row, column, startOffset: null, endOffset: null })
+      }
+      current.endOffset = offset; rows.push(current); current = undefined
+    }
+  }
+  return depth || current || cellStart !== undefined || rows.length !== grid.rowCount ? null
+    : { tableId, startOffset: table.startIndex, endOffset: table.endIndex, rowCount: grid.rowCount,
+      columnCount: grid.columnCount, tableSource: cloneModel(source), offsetContract: 'public-body-tokens', rows }
 }
 
 function tableBlocks(blocks: readonly DocumentBlock[]): DocumentBlock[] {
@@ -114,7 +161,7 @@ export function insertDocumentTable(document: FDocument, rows: number | undefine
 /** Stable table ID; every getter and command resolves the current snapshot. */
 export class FDocumentTable {
   private readonly host?: DocumentAuxiliaryBlockHost
-  private cache?: { source: DocumentModel; revision: number; history: number; user: string; scope: DocumentTableApiScope; viewed: boolean }
+  private cache?: { source: DocumentModel; revision: number; history: number; user: string; scope: DocumentTableApiScope; viewed: boolean; range?: DocumentTableOffsetRange | null }
   private readonly document: FDocument;
   private readonly tableId: string;
   private readonly segmentId: string;
@@ -202,26 +249,28 @@ export class FDocumentTable {
   getCellContentRange(row: number, column: number): DocumentTableCellContentRange | null {
     const owner = this.owner(row, column)
     if (!owner) return null
-    const ids = documentTableDescendantIds(documentTableCellBlocks(owner.cell)), segments = flattenDocumentBody(this.model()).segments.filter(segment => ids.has(segment.cellBlockId ?? segment.blockId))
-    const first = segments[0], last = segments.at(-1)
-    return first && last ? { startOffset: first.startOffset, endOffset: last.endOffset, segmentId: this.segmentId } : null
+    const cell = this.offsetRange()?.rows[owner.row]?.cells[owner.column]
+    if (!cell || cell.startOffset === null || cell.endOffset === null) return null
+    return { startOffset: cell.startOffset + 1, endOffset: cell.endOffset - 1, segmentId: this.segmentId }
   }
-  getCellInsertOffset(row: number, column: number): number | null { return this.getCellContentRange(row, column)?.startOffset ?? null }
-  getRange(): DocumentTableOffsetRange | null {
+  getCellInsertOffset(row: number, column: number): number | null {
+    const range = this.getCellContentRange(row, column)
+    if (!range) return null
+    const index = documentPublicBodyIndex(this.document.getModel(), this.scope().host)
+    if (index.data.body.dataStream[range.endOffset - 1] === BODY.paragraph) return range.endOffset - 1
+    // Local structured/nested-only cells may end in a block/table token rather
+    // than CR. Insert at their final real paragraph, never at a closing token.
+    const last = index.positions.filter(position => position.start >= range.startOffset && position.end <= range.endOffset).at(-1)
+    return last?.end ?? range.startOffset
+  }
+  private offsetRange(): DocumentTableOffsetRange | null {
     const source = this.source()
     if (!source) return null
-    const grid = documentTableGrid(source), ids = documentTableDescendantIds([findDocumentBlock(this.model(), this.tableId)!])
-    const paragraphs = flattenDocumentBody(this.model()).segments.filter(segment => ids.has(segment.cellBlockId ?? segment.blockId))
-    const first = paragraphs[0], last = paragraphs.at(-1)
-    if (!first || !last) return null
-    return { tableId: this.tableId, startOffset: first.startOffset, endOffset: last.endOffset, rowCount: grid.rowCount, columnCount: grid.columnCount,
-      tableSource: cloneModel(source), offsetContract: 'body-synthetic-newline', rows: grid.rows.map((owners, row) => {
-        const cells = owners.map(owner => { const range = this.getCellContentRange(owner.row, owner.column); return { row: owner.row, column: owner.column,
-          startOffset: range?.startOffset ?? null, endOffset: range?.endOffset ?? null } })
-        const ranges = cells.filter((cell): cell is DocumentTableCellOffsetRange & { startOffset: number; endOffset: number } => cell.startOffset !== null && cell.endOffset !== null)
-        return { row, startOffset: ranges[0]?.startOffset ?? null, endOffset: ranges.at(-1)?.endOffset ?? null, cells }
-      }) }
+    const scope = this.scope()
+    if (this.cache!.range === undefined) this.cache!.range = publicTableRange(this.document, source, this.tableId, scope.host)
+    return this.cache!.range ?? null
   }
+  getRange(): DocumentTableOffsetRange | null { const range = this.offsetRange(); return range && cloneModel(range) }
   getTableRange(): DocumentTableCellRange | null { const source = this.source(); return source ? documentTableWholeRange(documentTableGrid(source)) : null }
   getCellRange(row: number, column: number): DocumentTableCellRange | null {
     const owner = this.owner(row, column)
@@ -335,7 +384,7 @@ export class FDocumentTableCell {
   getColumnIndex(): number { return this.owner()?.column ?? -1 }
   getText(): string { const owner = this.owner(); return owner ? this.table.getCellText(owner.row, owner.column) : '' }
   getContentRange(): DocumentTableCellContentRange | null { const owner = this.owner(); return owner ? this.table.getCellContentRange(owner.row, owner.column) : null }
-  getInsertOffset(): number | null { return this.getContentRange()?.startOffset ?? null }
+  getInsertOffset(): number | null { const owner = this.owner(); return owner ? this.table.getCellInsertOffset(owner.row, owner.column) : null }
   getMargin(): DocumentTableCellMargin | null { const owner = this.owner(); return owner ? this.table.getCellMargin(owner.row, owner.column) : null }
   getMarginOverride(): DocumentTableCellMargin | null { const owner = this.owner(); return owner ? this.table.getCellMarginOverride(owner.row, owner.column) : null }
   private range(): DocumentTableCellRange | null { const owner = this.owner(); return owner ? this.table.getCellRange(owner.row, owner.column) : null }

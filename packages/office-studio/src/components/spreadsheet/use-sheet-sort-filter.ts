@@ -4,7 +4,8 @@ import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { CellRange } from '../../domain/model.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
 import { assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesEqual } from '../../features/sheet-workbench/sheet-range-command.ts'
-import { expandSheetDataRange, prepareSmartSheetFilterRange } from '../../features/sheet-sort-filter/sheet-data-range.ts'
+import { prepareSmartSheetFilterRange } from '../../features/sheet-sort-filter/sheet-data-range.ts'
+import { prepareSheetQuickSortRange } from '../../features/sheet-sort-filter/sheet-quick-sort-range.ts'
 import { dataPanelAddress, type PanelSortRangeSelection } from '../../features/sheet-sort-filter/sheet-data-panel-state.ts'
 import { sheetFilterPermissionRanges } from '../../features/sheet-sort-filter/sheet-filter-column.ts'
 import { SHEET_TABLE_FILTER_COMMANDS, sheetTableDataRange, sheetTableHeaderFilterVisible } from '../../features/sheet-tables/sheet-table-filter.ts'
@@ -47,10 +48,20 @@ export interface SheetSortFilterWorkbenchOptions {
   focus(): void
   notify(type: 'error' | 'info', message: string): void
 }
+export interface SheetQuickSortRangeRequest {
+  sourceRange: CellRange
+  expandedRange: CellRange
+  ascending: boolean
+  canExtend: boolean
+  extendDisabledReason?: string
+}
 
 /** Owns UI requests and cancellation only; all content uses the registered Studio commands. */
 export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOptions) {
   const pending = shallowRef<SheetSortFilterOwner>()
+  const quickSortRequest = shallowRef<SheetQuickSortRangeRequest>()
+  let quickSortOwner: SheetSortFilterOwner | undefined
+  let resolveQuickSort: ((range: CellRange | undefined) => void) | undefined
   let lifetime = 0, sortGeneration = 0, controller: AbortController | undefined
   const signature = (studio: OfficeStudio, unitId: string, sheetId: string) => {
     const selection = studio.getSelectionState(unitId, sheetId)
@@ -109,11 +120,28 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
       && source.startRow >= table.range.startRow && source.endRow <= table.range.endRow
       && source.startCol >= table.range.startCol && source.endCol <= table.range.endCol) : undefined
   })
-  const canSort = computed(() => canUseDataRange.value && (activeTable.value ? !!sheetTableDataRange(activeTable.value)
-    : options.state().ranges[0]!.endRow > options.state().ranges[0]!.startRow))
+  const canSort = computed(() => canUseDataRange.value && (!activeTable.value || !!sheetTableDataRange(activeTable.value)))
   const panelEditable = computed(() => !!pending.value && options.open.value && current(pending.value))
+  const quickSortEditable = computed(() => !!quickSortRequest.value && !!quickSortOwner && current(quickSortOwner, true))
 
-  function cancelSort(): void { sortGeneration++; controller?.abort(); controller = undefined; options.busy.value = false }
+  function finishQuickSort(range?: CellRange): void {
+    const resolve = resolveQuickSort
+    resolveQuickSort = undefined; quickSortRequest.value = undefined; quickSortOwner = undefined
+    resolve?.(range)
+  }
+  function cancelSort(): void { sortGeneration++; controller?.abort(); controller = undefined; finishQuickSort(); options.busy.value = false }
+  function chooseQuickSortRange(choice: 'keep' | 'extend' | 'cancel'): void {
+    const request = quickSortRequest.value, owner = quickSortOwner
+    if (!request || !owner) return
+    if (choice === 'cancel') {
+      cancelSort()
+      void nextTick(() => { if (current(owner)) options.focus() })
+      return
+    }
+    if (!current(owner, true)) { cancelSort(); options.notify('error', '数据、选区或权限已改变，请重新执行排序。'); return }
+    if (choice === 'extend' && !request.canExtend) return
+    finishQuickSort(choice === 'extend' ? request.expandedRange : request.sourceRange)
+  }
   function retire(): void { lifetime++; cancelSort(); pending.value = undefined; options.open.value = false; options.tableId.value = undefined }
   watch([() => options.state().studio, () => options.state().unitId, () => options.state().sheetId,
     () => options.state().userId, () => options.state().active], retire, { flush: 'sync' })
@@ -137,6 +165,7 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
     if (!current(owner, true)) throw new Error('数据、选区或编辑状态已改变，请重新选择数据区域。')
     const sheet = owner.studio.getWorkbookModel(owner.unitId)!.sheets.find(sheet => sheet.id === owner.sheetId)!
     assertSheetRangesEditable(sheet, [owner.sourceRange, range], owner.userId)
+    if (!canViewProtectedRanges(sheet, [range], owner.userId)) throw new Error('目标区域受保护，当前用户没有查看权限。')
     if (sheetRangesEqual(owner.sourceRange, range)) return
     owner.studio.setSelections(owner.unitId, owner.sheetId, [{ startRow: range.startRow, endRow: range.endRow,
       startColumn: range.startCol, endColumn: range.endCol }], { primary: owner.primary, activeRangeIndex: 0 })
@@ -210,7 +239,7 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
       options.refresh(owner.studio, owner.unitId, () => current(owner))
     }
   }
-  async function sortSelection(ascending: boolean, extendSelection = false): Promise<void> {
+  async function sortSelection(ascending: boolean, extendSelection?: boolean): Promise<void> {
     if (!canUseDataRange.value) return
     const table = activeTable.value
     if (table) {
@@ -229,8 +258,24 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
       return
     }
     const owner = capture(), sheet = owner.studio.getWorkbookModel(owner.unitId)!.sheets.find(sheet => sheet.id === owner.sheetId)!
-    const range = extendSelection ? expandSheetDataRange(sheet, owner.sourceRange) : owner.sourceRange
-    if (range.endRow <= range.startRow) throw new RangeError('请选择至少两行的数据区域后再排序，或扩展到相邻连续区域。')
+    const plan = prepareSheetQuickSortRange(sheet, owner.sourceRange, owner.primary, extendSelection)
+    let range: CellRange | undefined = plan.range
+    if (plan.requiresConfirmation) {
+      const canExtend = canViewProtectedRanges(sheet, [plan.expandedRange], owner.userId) && canEditProtectedRanges(sheet, [plan.expandedRange], owner.userId)
+      const requestVersion = ++sortGeneration
+      range = await new Promise<CellRange | undefined>(resolve => {
+        resolveQuickSort = resolve; quickSortOwner = owner
+        quickSortRequest.value = { sourceRange: plan.sourceRange, expandedRange: plan.expandedRange, ascending, canExtend,
+          ...(!canExtend ? { extendDisabledReason: '相邻区域受保护，只能对当前选区排序。' } : {}) }
+        options.busy.value = true; options.progress.value = '请选择排序区域…'
+      })
+      if (requestVersion !== sortGeneration) return
+      options.busy.value = false
+      if (!range) return
+      if (!current(owner, true)) throw new Error('数据、选区或编辑状态已改变，请重新执行排序。')
+    }
+    // A legal one-row selection has no row permutation and must not create content history.
+    if (range.endRow <= range.startRow) return
     publishRange(owner, range)
     const worksheet = FOffice.newAPI(owner.studio).getWorkbook(owner.unitId)?.getSheetBySheetId(owner.sheetId)
     if (!worksheet) return
@@ -242,7 +287,7 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
     }
     try {
       await worksheet.sortRange(dataPanelAddress(range), [{ column: owner.primary.column, direction: ascending ? 'ascending' : 'descending' }], {
-        signal: task.signal, assertCurrent,
+        signal: task.signal, assertCurrent, hasHeader: plan.hasHeader,
         onProgress: progress => { if (version === sortGeneration && current(owner)) options.progress.value = progress.phase === 'initializing'
           ? '正在准备排序…' : `排序：${progress.processed.toLocaleString()} / ${progress.total.toLocaleString()}` },
       })
@@ -273,6 +318,6 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
       if (current(owner)) options.refresh(owner.studio, owner.unitId, () => current(owner))
     } catch (failure) { options.notify('error', failure instanceof Error ? failure.message : String(failure)) }
   }
-  return { canUseDataRange, canSort, activeTable, panelEditable, openDataPanel, selectDataPanelSortRange,
+  return { canUseDataRange, canSort, activeTable, panelEditable, quickSortRequest, quickSortEditable, chooseQuickSortRange, openDataPanel, selectDataPanelSortRange,
     assertDataPanelCurrent, receiveDataPanelChange, sortSelection, runAutoFilterCommand, cancelSort }
 }

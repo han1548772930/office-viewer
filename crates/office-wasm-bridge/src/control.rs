@@ -58,6 +58,7 @@ pub enum TaskKind {
     ChartStatistics,
     SlicerMembers,
     SparklineSamples,
+    TextToColumns,
     CheckboxCells,
     ValidationListQuery,
     Layout,
