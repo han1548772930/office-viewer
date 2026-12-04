@@ -1,12 +1,14 @@
 # 功能实现与验证证据
 
+2026-12-04 当前目标与差异见 [ONLYOFFICE 功能对照](../ONLYOFFICE_FEATURE_PARITY.md)；源码/性能见 [参考研究](../ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)。当前先完善实现再统一验证，以下历次结果不覆盖新目标。
+
 [文档入口](../README.md) · [完整功能清单](../UNIVER_FEATURE_PARITY.md)
 
 同一功能的历次实现记录集中在专题内，保留原始日期、固定源码依据、接口变化和验证状态。新增进展更新已有专题；只有独立功能域才新增文件。入口数、测试数与文件数均不代表完整功能验收。
 
-当前完整交接表：[共享12组](COMMON-implementation-readiness.md)、[Sheets30组](SHEET-implementation-readiness.md)、[Docs23组](DOC-implementation-readiness.md)。各表区分已核实生产链路、开发差项和待运行验证；完整65组仍未验收。
+当前完整交接表：[共享12组](IMPLEMENTATION_READINESS.md#common-readiness)、[Sheets30组](IMPLEMENTATION_READINESS.md#sheet-readiness)、[Docs23组](IMPLEMENTATION_READINESS.md#doc-readiness)。各表区分已核实生产链路、开发差项和待运行验证；完整65组仍未验收。
 
-本轮执行记录：[2026-12-03 完整工作台统一验证](COMMON-unified-validation-2026-12-03.md)。
+历史执行记录：[2026-12-03 完整工作台统一验证](COMMON-unified-validation-2026-12-03.md)。
 
 ## 共享能力
 
@@ -117,3 +119,16 @@
 | --- | --- |
 | [Docs 与 Sheets 顶部功能区对齐清单](TOP-RIBBON-PARITY-CHECKLIST-2026-11-21.md) | 专项记录 |
 | [工作台源码续接：2026-11-28](WORKBENCH-CONTINUATION-2026-11-28.md) | 专项记录 |
+
+## 2026-12-04 文档归并
+
+10 份分散记录已合并到以下 4 个功能专题，旧正文、来源、接口和验证状态均保留；仓库内 Markdown 引用同时迁移到新文件及明确锚点。
+
+| 原记录 | 当前专题 |
+| --- | --- |
+| COMMON / SHEET / DOC 三份 implementation-readiness | [统一交接汇总](IMPLEMENTATION_READINESS.md) |
+| COMMON-style-menu-api-2026-12-04 | [共享工作台的样式与菜单 API](COMMON-01-02-workbench.md#common-style-menu-api-2026-12-04) |
+| SHEET-02-canvas-visual-animation / text-to-columns-2026-12-04 | [选区/动画](SHEET-02-selection-editing.md#sheet-canvas-visual-animation-2026-12-04)及[文本分列](SHEET-02-selection-editing.md#sheet-text-to-columns-2026-12-04) |
+| DOC-paragraph-api / permission-section-api / document-properties-rule-api / public-text-api-2026-12-04 | [Docs 公开 API](DOC-public-api.md) |
+
+新增研究/目标文档不计为功能完成，统一测试继续后置。

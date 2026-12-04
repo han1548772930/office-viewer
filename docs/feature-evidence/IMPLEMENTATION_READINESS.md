@@ -1,4 +1,126 @@
-# Docs 实现收口与统一验证交接
+# 实现交接与历史验证汇总
+
+整理：2026-12-04。最新执行目标见 [ONLYOFFICE 功能对照](../ONLYOFFICE_FEATURE_PARITY.md) 和 [项目开放配置契约](../../PROJECT_EXECUTION_STANDARD.md#office-extension-contract)。原共享/Sheets/Docs 三份交接合并于此，保留原日期、来源、接口和真实验证结果。
+
+下文“已进入统一验证”“本轮已验证”等文字仅属于各节记录的历史版本。当前安排是先完成已有能力纠错及全部实现，再统一测试；历史通过结果不覆盖新目标或在途修改。65 组仍为原 Univer 范围，不能当作 ONLYOFFICE 全量功能数。
+
+- [共享交接](#common-readiness)
+- [Sheets 交接](#sheet-readiness)
+- [Docs 交接](#doc-readiness)
+
+<a id="common-readiness"></a>
+
+<a id="common-readiness--共享能力实现收口与统一验证交接"></a>
+## 共享能力实现收口与统一验证交接
+
+2026-12-03 最新续接已锁定本批生产实现并恢复[统一批量验证](COMMON-unified-validation-2026-12-03.md#final-batch-2026-12-03)。新增共享模型/命令/视口及合并格选区见 [图表页](SHEET-22-chart-editing.md#chart-sheet-page-2026-12-03) 和 [合并格修复](SHEET-02-selection-editing.md#imported-merge-selection-2026-12-03)；[原生 XLSX chartsheet](SHEET-29-native-charts.md#native-chart-sheets-2026-12-03) 的读写、主图重建、保护守卫和扩展资源闭包已接，Docs 五边/相邻边框同批交接。原生密码解锁和未映射扩展交互等实际开发边界仍按专题保留；不能沿用历史“尾项已全部落盘”作为完整功能结论。新增代码以此次匹配产物及验证报告为准。
+
+更新：2026-12-03。固定基线 Univer v1.6.0 / `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。
+本表与 [Sheets 30 组](#sheet-readiness)、[Docs 23 组](#doc-readiness) 合为原完整 65 组责任表。
+全部仍为未验收；“已接”仅说明当前生产调用链存在，不表示完整公开行为和组合验证通过。
+旧专题中的待实施文字必须与最新代码及续节结合阅读，不能把过时缺口重新开发。
+
+| ID | 当前生产链路及本次核实 | 实际开发收口 / 统一验证工作 |
+| --- | --- | --- |
+| COMMON-01 | 同一应用壳、Sheets / Docs、Ribbon、Canvas 和各产品 Footer；完整 palette/highlight、Facade 四个主题方法及独立挂载的自身 token 已接，见[主题专题](COMMON-01-02-workbench.md#workbench-full-theme-2026-12-03) | 实际明暗/完整自定义主题/RTL/窄屏/焦点/IME 与双后端组合待回归，不能由无固定 hex 判定验收 |
+| COMMON-02 | 统一 command/mutation/operation、菜单和 Facade；本轮补[公开剪贴板 API/四事件](SHEET-08-clipboard-ui-2026-11-22.md#sheet-clipboard-public-facade-2026-12-02) | 新核对接口与历史 API 清点分开；取消、observer 异常、参数/权限重入及入口一致性待测，其余未核实 API 不宣称已齐 |
+| COMMON-03 | 单格/Docs 输入会话、逻辑选区、共享历史、系统/portable 剪贴板；实时嵌入捕获和远程附件准备已有调用 | 新增纯 HTML 读取/取消草稿未运行；图片文件实际解码、系统激活、真实 Windows IME、跨簿资源/剪切与导航仍需完整矩阵 |
+| COMMON-04 | ConfigProvider、Ant locale/token、方向/地区与字体；纯 Canvas 引擎由宿主传主题 DTO | 本轮 Vue/CSS 界面颜色迁移已落；打印纸张及作者内容色保留。字体/RTL/shaping、主题切换不改内容及 Teleport 作用域待验收 |
+| COMMON-05 | 领域/公开快照、输入归一化、原子候选、内容历史/savepoint；修复 outline 常量导入 | [共享保存捕获](COMMON-10-embedded-unit-workbench-2026-11-30.md) 与新字段/资源须统一内部、公开、Office 重开；旧报告不覆盖新代码 |
+| COMMON-06 | 范围/story/对象保护、服务端授权、provider 交集及权限变化广播已接 | 双身份、复制来源/异步撤销、对象尾部/多范围及服务重启继续回归，不能由 UI disabled 验收权限 |
+| COMMON-07 | ntex/SQLite、确认日志、离线队列/重连、changeset 重基、presence 与评论，见[协作专题](COMMON-06-07-collaboration.md) | 结构/文本/资源并发和重放按真实双客户端验证；原子附件创建新增 SQL 中途失败/幂等/重启草稿，未运行 |
+| COMMON-08 | 持久版本、快照/日志、历史查询与隔离 viewer 已存在 | 恢复广播、分页边界、历史媒体拥有者及服务重启按[版本专题](COMMON-08-09-history-comparison-2026-11-30.md)验收 |
+| COMMON-09 | 语义比较、定位和恢复、Facade compareUnitData / prepareUnitComparison 已接 | 复杂资源/文本/结构和权限差异、恢复新版本与真实编辑器定位待测，旧 Office 结果不外推新模型 |
+| COMMON-10 | 实时/快照嵌入、子工作台、lease、保存捕获、DOCX/XLSX carrier、原生 OLE/普通附件已有生产模块 | 本轮 HTML/远程附件复用已有捕获；原生 occurrence 名称/onlineUnit、link-only、跨 story、离线 Office 激活与来源 proof 组合仍需样本和验收 |
+| COMMON-11 | WebGPU/Canvas2D、四 WASM、预算/取消/lease 已接；12-02 [定向打包](COMMON-11-wasm-performance.md#wasm-build-repair-2026-12-02)是历史验证。DrawingML 效果 Worker 已接四个 Rust 效果模块；迷你图新增分块 Rust/Worker 任务和宿主接线 | 当前新协议须统一重新生成匹配产物。完整分页 Worker 已调用同一完整布局；字体往返/过期/主线程、取消和内存仍需真实测量，不能把历史构建外推到本批 |
+| COMMON-12 | 媒体/OPC 来源、附件目录、几何/剪贴板依赖、原生 shape/chart/group/SmartArt 与共享 registry 已存在；图表主题消费者与 Docs effect Worker 生产链已接 | 组合效果、复杂来源 proof、结构变换、Office 外部改写与大样本预算继续验收；保留 XML 不替代绘制 |
+
+<a id="common-readiness--当前源码证据与进入统一验证的条件"></a>
+### 当前源码证据与进入统一验证的条件
+
+- `features/document/layout/document-text-preparation.ts` 的 `layoutModel` 在 Worker 可用时使用 `DocumentPaginationClient`；`document-pagination.worker.ts` 调用同一完整 `layoutDocumentCooperatively`，主线程提供真实度量。无 Worker 时才走同引擎本线程路径。不能继续把旧“完整分页 Worker 尚未接入”当现状。
+- `services/office-server/src/store_attachment_creation.rs` 在同一 SQLite transaction 插入模型、初始快照、二进制与引用；`store_attachment_creation_tests.rs` 新增真实 SQL trigger 中途失败、重启和重试冲突草稿，未运行。
+- Netlify 当前只配置示例静态站点；协作服务继续通过工作台连接，不把静态托管表述为服务端已部署。
+
+两产品与共享模块的确认开发尾项已落盘，2026-12-03 进入统一验证；未核实的边界保持完整范围，由真实验证继续确认和修复。先生成匹配四 WASM，再按类型、合同、Rust/browser 绑定、前端构建、真实交互、Office、双客户端与同数据集性能执行，见 [本轮执行记录](COMMON-unified-validation-2026-12-03.md)。一个构建、接口数或文件数不证明全部功能完成。
+
+<a id="sheet-readiness"></a>
+
+<a id="sheet-readiness--sheets-实现收口与统一验证入口"></a>
+## Sheets 实现收口与统一验证入口
+
+更新：2026-12-03。固定参考为 `E:\rust_test\univer` 的 v1.6.0 / `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。复用 [既有顶部入口清点](SHEET-RIBBON-SOURCE-INVENTORY-2026-11-21.md) 和 [完整功能责任图](../../PROJECT_EXECUTION_STANDARD.md#workbench-architecture)，本续批不重新计数按钮。全部 30 个 Sheets 功能组保持 **未验收**。
+
+本表是当前实现交接台账，区分已存在的生产链路、已确认的开发缺口与仅待运行验证。未在本续批持有模块内重新确认的旧专题缺口，不凭历史文字推断仍缺，也不宣称已闭环。跨模块事项由主任务核对共享实现；例如旧打印专题的“独立 PDF 未实现”已有 `crates/office-writer/src/pdf.rs` / `pdf_wasm.rs`，需验收实际调用链，不能继续把旧句子当当前无实现证据。
+
+<a id="sheet-readiness--30-组交接"></a>
+### 30 组交接
+
+| ID | 现有链路与证据 | 本续批确认的开发工作 / 验证工作 | 归属 |
+| --- | --- | --- | --- |
+| SHEET-01 | [表生命周期](SHEET-01-worksheets.md)：名称、顺序、颜色、两级隐藏、复制与引用变换 | 本续批未新增核实开发缺口；跨表对象/来源复制、撤销及原生重开待统一验收 | 主任务共享 workbook 生命周期 |
+| SHEET-02 | [选区与编辑](SHEET-02-selection-editing.md)：输入会话、填充、合并、清除、DPR 网格与连续快速输入 | [分数 DPR、闭合选框与冻结裁剪](SHEET-02-selection-editing.md#canvas-strokes-2026-12-03) 已改；真实 Windows IME、两后端、冻结下拖选/填充、权限及历史闭环待验收 | 主任务 Canvas / 输入桥 |
+| SHEET-03 | [轴结构](SHEET-03-axis-structure.md)：行列插删、移动复制、尺寸与资源变换 | 图表当前公式来源须随既有结构变换重建；图表原生 anchor behavior 的结构编辑与写出需收口 | 主任务共享变换；Sheets 图表来源 |
+| SHEET-04 | [格式](SHEET-04-formatting.md)、[范围主题](SHEET-04-range-theme.md)、[字体](SHEET-04-05-fonts-rich-text.md) | 字体上下标与大范围格式刷已有增量；完整复杂脚本/shaping 为共享文本事项，本续批新增路径待验收 | 主任务共享样式/文本；Sheets 增量证据 |
+| SHEET-05 | [富文本输入](SHEET-04-05-fonts-rich-text.md)：运行轨迹、原生事件与同一单格历史 | 当前输入覆盖层及上下标须验证 Canvas/IME/保存；未把可输入或有运行字段当作复杂脚本已完成 | 主任务共享文本/输入桥 |
+| SHEET-06 | [数字格式与地区货币](SHEET-06-regional-currency.md) | 本续批未新增核实开发缺口；日期系统、原始值/显示值及独立 Office 格式样本待验收 | 主任务值语义 / IO |
+| SHEET-07 | [视图与冻结](SHEET-07-20-view-entry-review.md) | 六项冻结、网格线及原生 XLSX 已接；公开缩放和逐表恢复已有实现；[图表页居中、自动适应和手动缩放](SHEET-22-chart-editing.md#chart-sheet-page-2026-12-03)已落盘，原生 chart-sheet part 和双后端/Excel 仍未验收 | 主任务渲染 / 视图 |
+| SHEET-08 | [剪贴板](SHEET-08-clipboard-ui-2026-11-22.md)、[跨簿依赖复制](SHEET-08-18-29-hidden-totals-copy-2026-11-29.md) | 原生图表已保留 canonical helper、公式/名称/依赖与 spill owner 重映射；[Chart 页对象剪贴板隔离](SHEET-07-20-view-entry-review.md#chart-sheet-clipboard-2026-12-03)已接，文本/HTML不写隐藏格，真实图表/图片复用对象命令；源ACL、原生剪贴板和重开待统一验收 | 主任务资源依赖；Sheets 图表/输入 |
+| SHEET-09 | [计算选项](SHEET-09-calculation-controls.md)、[公式目录](SHEET-09-formulas-entry-review.md) | 动态及递归来源已接唯一公式引擎的只读 expression session；[跨表与函数参数拾取](SHEET-07-20-view-entry-review.md#sheet-reference-session-2026-12-03)已接作者会话/peer轮廓/权限/单历史，运行及文件重开待验收 | 主任务唯一公式引擎；Sheets 引用追踪 |
+| SHEET-10 | [公式统一验证专题](SHEET-02-04-08-09-10-25-unified-validation-2026-12-01.md) | 目录存在不等于全语义覆盖；本续批未重盘公开函数，数组/spill/volatile/迭代与大样本按既有目录验证 | 主任务公式 / Worker |
+| SHEET-11 | [过滤](SHEET-11-12-filter-sort.md)、[Office 条件](SHEET-11-filter-office.md)、[表级过滤](SHEET-11-18-table-filters.md) | 原生图表已按当前 manual/filter/table/outline 原因逐点屏蔽；动态引用同用当前源坐标，读取/写出与原生 Office 场景待验收 | Sheets 图表；主任务过滤权威结果 |
+| SHEET-12 | [稳定排序](SHEET-11-12-filter-sort.md) | 本续批未新增核实开发缺口；排序后的公式、评论/图表源和资源变换、撤销及 Office 往返待验收 | 主任务范围事务 / Worker |
+| SHEET-13 | [验证规则](SHEET-13-validation-rules.md)、[输入控件](SHEET-13-validation-controls.md)、[候选查询](SHEET-13-validation-query.md) | 本续批未新增核实开发缺口；全部输入路径、动态候选、日期/多选与原生保真待验收 | 主任务验证 / 输入桥 |
+| SHEET-14 | [条件格式](SHEET-14-conditional-formatting.md) | 本续批未新增核实开发缺口；规则优先级、动态依赖、结构变换、两后端与 Office 样本待验收 | 主任务条件计算 / 样式 |
+| SHEET-15 | [查找替换](SHEET-15-find-replace.md)、[替换及链接续修](SHEET-08-15-16-links-replace-completion-2026-11-30.md) | 本续批未新增核实开发缺口；方向、跨表、受保护替换、取消与单历史待验收 | 主任务索引 / 命令 |
+| SHEET-16 | [单格与运行链接](SHEET-16-cell-hyperlink.md) | 本续批未新增核实开发缺口；原生链接、内部目标变换、真实弹层/焦点与保存重开待验收 | 主任务链接 / IO |
+| SHEET-17 | [线程评论与服务工作台](SHEET-17-DOC-10-server-thread-workbench-2026-11-30.md) | 复杂范围变换、并发/持久用户及服务重启场景按当前共享实现验收，不能凭旧本地 datasource 成功判完成 | 主任务共享评论 / 协作 |
+| SHEET-18 | [表结构](SHEET-18-table-structure.md)、[完整配置/API](SHEET-18-table-api.md)、[主题](SHEET-18-table-themes.md)、[汇总行](SHEET-18-table-totals.md) | 本续批未重新核实历史多格数组/未知样式差项；当前自动扩表、隐藏作者内容、转区域及原生依赖需统一验收 | 主任务表 / 引用 / IO |
+| SHEET-19 | [图片](SHEET-19-images.md)、[水印](SHEET-19-watermarks.md) | OLE/附件与原生 drawing part 来源由主任务收口；真实裁剪/替换、权限、打印和保存样本待验收 | 主任务媒体 / drawing / IO |
+| SHEET-20 | [十字高亮](SHEET-07-20-view-entry-review.md) | 16 色、底栏、公开 enable/disable、[同表/跨表与函数参数引用选区](SHEET-07-20-view-entry-review.md#sheet-reference-session-2026-12-03)已接；纯视图状态、冻结、IME、权限和两后端待验收 | 主任务视图 operation；Sheets 编辑会话 |
+| SHEET-21 | [形状/SmartArt](SHEET-21-shapes-smartart.md)、[组合](SHEET-21-drawing-groups.md) | 完整几何/文本/复杂材质差项由共享 drawing 实现核对；不将保留 XML 算视觉实现 | 主任务共享 drawing；Docs 协调 |
+| SHEET-22 | [图表目录](SHEET-22-chart-type-audit.md)、[编辑](SHEET-22-chart-editing.md)、[原生图表](SHEET-29-native-charts.md) | 本续批已收口确认的动态/递归源 ACL、隐藏点及复制依赖；独立 X 轴、系列日期、混合 2D/3D 和 tile/unscaled paint 已有实现，进入统一验证准备；[松手提交交接](SHEET-22-chart-editing.md#chart-drag-release-2026-12-03)、原生视觉/文件和性能未验收 | Sheets 图表独立模块 |
+| SHEET-23 | [透视字段](SHEET-23-pivot-fields.md)、[值显示与位置](SHEET-23-24-pivot-values.md) | standalone production host / retained Worker 已接增量；真实字段工具与 Office cache/report 往返、取消与共享预算待验收 | Sheets 透视；主任务共享提交 / IO |
+| SHEET-24 | [透视图](SHEET-24-pivot-charts.md)、[值显示](SHEET-23-24-pivot-values.md) | standalone 图源→公式→pivot→chart 一次父历史已有增量；UI 浏览器草稿及刷新/权限/undo/save/reopen 待验收 | Sheets 图表 / 透视；主任务事务 |
+| SHEET-25 | [切片器](SHEET-25-slicer-interaction.md)、[连接](SHEET-25-slicer-connectivity.md)、[时间线](SHEET-25-timeline.md) | standalone 宿主接口已有增量；完整 Pro 日期/日历与自定义样式的未公开边界继续保留，当前生产交叉筛选与原生 parts 待验收 | Sheets 宿主；主任务过滤 / IO |
+| SHEET-26 | [迷你图](SHEET-26-sparklines.md) | 专题保留大范围 Worker 与外部/命名/3D 源、日期轴差项，须主任务按当前算法核对；默认单项删除已接，运行待验收 | 主任务 sparkline / Worker |
+| SHEET-27 | [大纲](SHEET-27-outlines.md) | 当前图表可见性复用折叠原因；大纲层级/汇总方向、相交保护、Office 与视图恢复待验收 | 主任务 outline；Sheets 图表消费 |
+| SHEET-28 | [打印](SHEET-28-printing.md) | 当前独立 PDF writer 存在；矢量文字/完整材质及打印专用重布局核对共享生产链路，页资源/权限/取消/两后端/外部 PDF 待验收 | 主任务打印 / PDF / 共享绘制 |
+| SHEET-29 | [原生图表 IO](SHEET-29-native-charts.md)、[全功能 IO 范围](../UNIVER_FEATURE_PARITY.md) | canonical helper 投影已替换旧 disjoint/重复 Y/多 bubble 五类组合限制；源隐藏缓存/axis grouping、真实 carrier/OPC 来源和独立 Office 全样本仍需完成或验收 | Sheets 图表 IO；主任务 parser / 资源 |
+| SHEET-30 | [范围保护](SHEET-30-range-protection-toolbar.md) | 多范围及独立宿主增量已落，旧外包矩形/无 standalone 缺口不再作为当前结论；全部入口/异步 source ACL、服务/历史/Office 仍待验收 | 主任务权限 / 服务；Sheets 图表源 ACL |
+
+<a id="sheet-readiness--图表当前确认的开发收口"></a>
+### 图表当前确认的开发收口
+
+1. `chart-native-source.ts` 从 canonical helper 的**当前公式**编译引用足迹。2026-12-03 新增 `chart-native-formula-source.ts`，用唯一公式引擎的 `createFormulaExpressionSession/readExpressionReference` 解析 INDIRECT/OFFSET/INDEX、选择分支、名称/结构化引用、导入别名和递归公式；`assertNativeSourceRead` 在动态参数及源值读取前校验 ACL，普通错误仍保留已读足迹。纯算术中继和合并源不再漏掉递归/完整几何；spill 子格检查实际 owner 坐标及当前范围，owner 超出图源也纳入权限。会话实际 `calculatedCells`、稀疏索引、足迹与 trace 共用预算，不调用 finish、不修改模型。服务/Facade/打印守卫沿已有 revision/signature/user 边界；运行待验收。
+2. `chart-record-visibility.ts` 的逐系列 `hiddenPoints` 已进入 projection、zero normalization、aggregation/Top-N 与统计准备；`chart-input-preparation.ts` 显式阻止隐藏点被零值策略恢复。原生 helper/cache 的完整 Office 样本与结构变换仍待验收，不再将上述生产链路记为尚未实现。
+3. `rightXAxis` 已接 TS/Rust、parser/writer、layout/draw/pointer、Ant 设置面板与 public config；`chart-x-axis.ts` 有混合 category/scatter 轴选择。各系列类别/typed `nameField`、23 类组合 type、趋势/误差 source selector 同属已有生产实现；独立 `catAx`/`valAx` 的复杂组合与 Office 轴交叉语义仍需实际文件验收。
+4. `chart-date-axis.ts` 已保存各系列独立 `categoryDateValues`，并从全系列日期联合范围确定轴边界，未将所有 X 值替换为第一类别列。该链路与日期系统、隐藏点和逆序组合待验收。
+5. `chart-3d.ts` 已按系列 descriptor 区分真实挤出与 depth=0 的平面系列，混合 2D/3D 已有实现、待验收。[Office path/radial gradient 与独立 patterned line](SHEET-29-native-charts.md#path-stroke-paint-2026-12-02) 已有 typed 领域、Ant 属性、共享 Canvas/WebGPU 几何、ECharts 共享桥及 Rust 读写。2026-12-03 复核现有 `chart-gradient-space.ts/chart-gradient-geometry.ts` 已实现 tileRect、相邻翻转和 scaled=false，继承 `chart-gradient-tiles.contract.test.js`；旧“tile/unscaled 未实施”不再作为当前开发缺口。部分 fill bounds、复杂 shape 与独立 Office 视觉仍须实际验收，公开 word/graph 流图样式不冒充 Office 原生路径类型。
+6. `chart-candidate-transaction` 已有单次发布、undo/redo 与源变更拒绝草稿。2026-12-03 `chart-source-import.ts` 保留 helper 角色，旧 bindings 仅留来源；将 spill anchor/完整 footprint 加入同一依赖闭包和 ACL，重映射 owner sheetId，复制后复用同一来源追踪。新增 [native source 合同草稿](../../packages/office-studio/tests/chart-native-source.contract.test.js) 覆盖动态/递归/权限/地址/隐藏/数组/复制及内部重开；实际 canonical helper→源编辑→重算→chart→历史→Office 保存重开的完整样本仍需统一验收。无表头、行/列/disjoint、重复 Y、多级类别、多 bubble/custom-error/book-qualified cache 按各自来源合同验证，不将普通候选或 JSON 重开草稿当 Office 原生闭环。
+
+<a id="sheet-readiness--持有文件与接口"></a>
+### 持有文件与接口
+
+- Sheets 持有 `src/features/charts/**` 的独立 engine/service/layout/draw、`workbookChartNativeData.ts` / `workbookChartNativeSource.ts` / `workbookCharts.ts` / normalizer 图表调用、独立 native chart parser/writer 文件与图表草稿、本台账及 Sheets 专题证据。
+- 主任务持有 `parser.rs`、Rust `model.rs`、`sheet_shapes.rs`、`document_shapes.rs`、共享 drawing/OPC/OLE/附件、`SpreadsheetCanvas.vue`、共享 Office IO 装配与依赖锁文件。2026-12-03 统一验证已将 `ExcelWorkbench.vue`、格式刷 UI view reader、`pivot-table-panel-host.ts` 与保护 DTO 协议交接给 Sheets；共享 publication/model-utils 仍由主任务持有。未经交接不覆盖。
+- 已协调 TS `domain/model.ts` 的 series `type` / `nameField`、趋势/误差 `seriesName` 与 `rightXAxis`；Rust `chart_options.rs` 同步 typed `name_field` / `right_x_axis`。
+- `ChartComputePreparationContext.nativeSourceTrace` 与 `assertChartReadPermission(workbook, chart, userId, trace?)` 为内部接口；`undefined` 做完整追踪，`null` 仅用于异步追踪前的早期宿主/范围检查，已编译 trace 用于当前版本 continuation。禁止把 `null` 用作最终权限批准。
+- 本续批新增内部 `ChartComputePreparationContext.assertNativeSourceRead`；共享引擎由主任务增加 `createFormulaExpressionSession`、`readExpressionReference` 的显式地址及 `calculatedCells`。公共 Facade、模型 schema、命令 ID 与 Worker/WASM 协议未变。
+
+<a id="sheet-readiness--本续批验证状态"></a>
+### 本续批验证状态
+
+本续批初始开发收口时运行测试、类型检查、前端构建、Rust/WASM 检查、dev、浏览器、Office 往返和性能基准均为 0，这是进入统一验证前的历史状态。主任务现已进入统一验证，Sheets 最新定向证据见 [2026-12-03 统一验证续接记录](SHEET-unified-validation-2026-12-03.md)：按文件去重的 64 个单元/契约文件、1935 个用例通过，另有实际工作台及组件定向浏览器回归。大范围格式刷、全项目检查、Office 全样本及性能仍继续处理，未验收项保留在完整范围内。
+
+统一验证续批已收尾真实数字格式异步回执、打印保存通知、大纲切表契约、透视 no-op 回执和实际 owner/command 延迟夹具。打印 9 个 controller/6 个正式浏览器、大纲 6+1 个独立场景、透视原 206 项的 155+49+2 个不同批场景、number/range 原 69 项的 66+2+1 个跨批场景均有通过证据，不虚报为同次全量报告。新增透视提交回执 8/8、保护 JSON DTO 与 host 15/15 通过，standalone worksheet 创建/删除/undo/redo/Canvas 焦点最终单项通过，source tsconfig 类型检查退出 0。完整 Office/IME/大样本性能仍未验收。最新原始报告、未选中范围和遗留失败见上述续接记录。
+
+2026-12-03 初始收口静态检查：5 个图表生产文件和 1 个 JS 草稿共 6 文件，`scripts/validation/implementation-static.mjs` 检查语法及 83 个相对模块引用，失败 0；当时新增草稿 `node --check` 和持有文件 `git diff --check` 通过。2 份 Sheets 文档的 64 个本地链接均存在。当时草稿为 20 个 test 声明 / 23 个展开场景，未运行；这些历史结果仅为只读语法/引用/文档检查。后续真实测试结果按上述统一验证记录及原始报告核对，不把静态检查写为行为验收。
+
+<a id="doc-readiness"></a>
+
+<a id="doc-readiness--docs-实现收口与统一验证交接"></a>
+## Docs 实现收口与统一验证交接
 
 日期：2026-12-03，续接 2026-12-02 实现清单。固定参考：Univer v1.6.0 / `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。
 
@@ -6,9 +128,10 @@
 
 本轮静态检查、定向 Vitest、真实浏览器和原生 Rust 水印合同已执行，具体日志见下表。最终匹配 WASM 重建、全局类型/构建由主任务统一收口；Docs 真实 Word 水印矩阵及保存重开继续执行，性能尚未验收。真实 Windows IME、明暗主题/焦点、RTL、WebGPU/Canvas2D、权限、撤销重做、内部保存重开和独立 Office 重开仍按全局标准执行；浏览器模拟组合事件不代替操作系统输入法验收。
 
-<a id="docs-unified-regression-2026-12-03"></a>
+<a id="doc-readiness--docs-unified-regression-2026-12-03"></a>
 
-## 2026-12-03 本轮真实回归结果
+<a id="doc-readiness--2026-12-03-本轮真实回归结果"></a>
+### 2026-12-03 本轮真实回归结果
 
 | 执行范围 | 实际结果与日志 | 证据边界 |
 | --- | --- | --- |
@@ -48,7 +171,8 @@
 | DOC-22 | DOC/DOCX/已有 ODT 读取、真实 DOCX 写出和源保留已存在；新增 watermarks/table/empty-source/flow guarded reopen | 本轮已确认的原生来源映射按 DOC-06/11/12/20 落盘，统一验证修复归 Docs；共享 story/嵌入由主任务负责 | fresh 和 external-stale ZIP、完整 Writer→Parser→Word→Parser、public/internal snapshot | page-flow sidecar 版本1扩展，未知或不匹配的 source 不逆恢复 |
 | DOC-23 | 八项真实文档/选区统计、完整分页 Worker 的阶段进度/取消/过期守卫已接生产 | 本轮未发现需要另建 Worker 的开发项 | 真页数/选择统计、长任务实测、关闭/替换文档与取消、传输与峰值内存 | 跟随唯一完整布局任务协议 |
 
-## 本轮明确开发项
+<a id="doc-readiness--本轮明确开发项"></a>
+### 本轮明确开发项
 
 当前 Docs 独占 `features/document/**` 中本轮布局/水印、Docs 测试和专题证据。主任务已授权交接本轮 empty-source 的 `docx_watermark_page_flow.rs`、`docx_watermark_table_flow.rs`、`docx_watermark.rs`、`docx_watermark_conditional_header.rs`、`docx_structures.rs`、两个新增 flow 模块与 `docx.rs` 的 break/prepare_physical 接线区域；现有在途内容保持。native DML、效果内核、公共 page-flow、story/native-source、normalize baseline、PDF、共享布局协议及 DocumentCanvasViewport.vue 仍由主任务协调，Docs 不覆盖。
 
@@ -60,7 +184,8 @@
 
 本清单随已核实的开发项及时更新；最终统一验证失败需要修改生产代码时，状态仍区分“开发未完成”和“实现已接、待验收”。
 
-## 2026-12-03 Docs 水印续页收口
+<a id="doc-readiness--2026-12-03-docs-水印续页收口"></a>
+### 2026-12-03 Docs 水印续页收口
 
 [水印专题](DOC-20-21-watermark-print.md#doc-20-table-continuation-2026-12-03)记录本轮三个生产文件、无文本续页 table DTO 与 native 交接边界。`document-watermark-page-anchors.contract.test.js` 为十个声明、十四个展开草稿，覆盖普通 sibling 与绑定/原子/重复控件、空 binding/部件库、嵌套/行控件、行高留白真实计划、两类 note/重复标题、同页跨栏及陈旧来源。没有执行草稿或任何运行验收；原生分片、Word 页定位及效果 DAG 收口后统一验证。
 
@@ -72,9 +197,10 @@
 
 追加静态结果：两个 Rust 文件只读语法通过，新草稿 100 列与空白检查通过；十九个父 helper 引用、一处模块挂载、八条 `#[test]` 声明和三份 Docs 文档的八十八个本地链接/锚点通过，diff 通过。未运行测试、类型、Cargo/WASM、构建、dev、浏览器、Office 或基准，全部新增功能保持未验收。
 
-<a id="docs-empty-source-static-2026-12-03"></a>
+<a id="doc-readiness--docs-empty-source-static-2026-12-03"></a>
 
-## 2026-12-03 空页来源最终静态交接
+<a id="doc-readiness--2026-12-03-空页来源最终静态交接"></a>
+### 2026-12-03 空页来源最终静态交接
 
 [最新水印专题](DOC-20-21-watermark-print.md#doc-20-empty-source-pages-2026-12-03)记录 11 个生产 TS 与 8 个生产 Rust 文件的本轮接线：真实 break 前后页/栏、冗余 page-section 复用、结构 minimum 的 native row/column/测量进度以及两类 note 分隔 invocation。blockKind 扩展 break/structure；新增 breakSource/structureSource/noteDecorationSource，table cursor 增加 sourceHeight；源页和目标页的 conditional cache 分离，非零逻辑页差通过 dirty PAGEREF 算术投影。上述记录属于实现，尚无浏览器或 Office 验收结果。
 
@@ -84,13 +210,15 @@
 
 本轮已确认的 Docs 开发尾项已落盘，没有新增确认的未接生产模块；主任务可收口全局清单后进入统一验证。来源组合、nested break/空结构相邻、源映射生成顺序、Word 分页与字段更新、超长 special story/普通 note 页差、真实 Office 往返以及两渲染后端和大样本性能仍未验收，验证失败时继续补实现，不缩减完整范围。
 
-## 2026-12-02 Docs 主题静态复核
+<a id="doc-readiness--2026-12-02-docs-主题静态复核"></a>
+### 2026-12-02 Docs 主题静态复核
 
 依据 `docs/llm.md` 的 ConfigProvider / Consume Design Token 说明，复核 51 个 Docs Vue 文件。权限列表/错误、页眉页脚说明、表格属性说明与列表选择器由本地 `theme.useToken()` 或 `useRibbonTheme()` 向弹层内容提供变量，避免 Teleport 依赖外层 DOM。工作台字体、Canvas 背景、页阴影/边界、正文/story 选区、光标、搜索、IME、图形手柄和失败引导经 `DocumentSceneInteractionTheme` 消费宿主 token；选区在白纸上使用主题色半透明覆盖，作者文字和纸张业务颜色保持。
 
 Vue 样式剩余颜色字面量为打印纸张白色；表格/文字/绘图作者值与语法着色另属文档内容。只读 SFC/TS/CSS 与相对引用检查为 51 Vue、52 脚本、51 模板、48 样式、519 引用，0 失败；另 3 个 TS/JS 文件 51 引用静态通过，diff 检查通过。新增 2 条场景 token/作者颜色保留草稿未运行，类型、测试、构建、浏览器、真实明暗主题/IME/打印/Office 与性能均仍后置，不能据此提升 23 组验收状态。
 
-## 2026-12-03 Docs 正式生产验证续接
+<a id="doc-readiness--2026-12-03-docs-正式生产验证续接"></a>
+### 2026-12-03 Docs 正式生产验证续接
 
 已进入统一验证，以上草稿运行零与统一后置是各次静态交接时的状态；当前真实证据以 [2026-12-03 验证报告](DOC-unified-validation-2026-12-03.md) 为准。最新前端四文件 73 / 73、其后 empty-pages 受影响补验 25 / 25、Parser 原生水印家族 52 / 52、Writer note 投影 4 / 4 和 common whole-note 1 / 1 均 exit 0，重叠合同不累加。2026-12-03 15:12（Asia/Shanghai）对应的 [Writer / Parser WASM SHA-256](../../test-results/docs-unified-2026-12-03/docs-watermark-note-projection-wasm.json) 已生成；正式生产浏览器 15 / 15，exit 0，覆盖 Writer→Parser 两次往返。
 
@@ -104,19 +232,22 @@ atLeast 空续片使用完整上下边框补偿，exact 继续半边框；作者
 
 多栏正文尾注已按固定上游单栏全宽契约补 [native continuous section 投影](../../crates/office-writer/src/docx_watermark_endnote_sections.rs)，依据同一 section geometry 的真实引用 / suppressed destination，不改正确的 Canvas 尾注布局。全宽 native section 与已有 table / bookmark / blank 投影使用完整 body inverse；普通无水印 Source 不发布空 documentWatermark。TS / Rust 名义尾注表格宽度和共享十一案例已同步，前端两文件最新 [52 / 52](../../test-results/docs-unified-2026-12-03/docs-note-break-columns-contract-third.json)，此前红报告保留。标准 noEndnote late suffix 和完整 settings inverse 的 Writer / Parser 最新合同为 7 / 7、7 / 7，Parser suppression / columns 4 / 4，geometry 8 / 8；旧 Parser 缺诊断失败已回归。Writer 第四轮已实际刷新三栏首段两行和原作者 suppression true / false inverse，7 / 7、exit 0。第十四组旧诊断未保留正文多栏，撤销分栏保真解释；第十八至二十一组失败保留。第二十二组新 18 样本 COM 全通过，PDF 17 / 18，两 / 三栏正文后的尾注整句单行全宽检查通过；唯一剩余是 200px / 两栏 / 双 break 作者裁切。第二十三组 mode14 对照也 17 / 18，且会损失现代 / Pro 能力，明确不用于生产。第二十四组八个 mode15 结构性诊断已生成，COM / PDF 未运行。正式新 WASM、Office / 保存重开、IME、全主题 / 权限 / 双后端与大样本继续推进，不能以诊断代替全部 23 组。
 
-## 2026-12-03 续批：Canvas 线条与短页尾注（未重验）
+<a id="doc-readiness--2026-12-03-续批canvas-线条与短页尾注未重验"></a>
+### 2026-12-03 续批：Canvas 线条与短页尾注（未重验）
 
 - [Canvas 线条](SHEET-02-selection-editing.md#canvas-strokes-2026-12-03)：共享像素裁切与 Docs 屏幕光标、对象、拖动导线、IME、传统表格线一起接入；旋转轮廓、现代/打印的作者线仍保留矢量形状。两个后端和实际显示缩放尚未重验。
 - [短页尾注](DOC-12-footnotes-endnotes.md)：只对有原生/布局凭据的空分页投影改变 Writer，原 Word 版式/PDF 结果不能代替修复后 18 例重跑；Word 保存后生产 Parser 恢复仍待独立验证。
 
 
-## 2026-12-03 专项续接（仅静态，待统一验证）
+<a id="doc-readiness--2026-12-03-专项续接仅静态待统一验证"></a>
+### 2026-12-03 专项续接（仅静态，待统一验证）
 
 - [DOC-02 / DOC-05](DOC-05-checklist.md#doc-input-quick-list-and-heading-2026-12-03)：补开始标签对应的 5 个直输标题和 8 个列表转换、空列表 Enter 退级/退出；沿用现有文本和段落事务，入口根数不变。
 - [DOC-11](DOC-11-controls.md#doc-11-selected-over-hovered-highlight)：补画布选中优先与悬停兜底，保留隐藏控件、命中、ACL、历史与打印分界。提示形状仍按物理片段；[悬停值触发器](DOC-11-controls.md#doc-11-hover-value-trigger-2026-12-03) 已在 `28d1ef9` 生产代码接入，继续待统一验证。
 - 上述新变更只检查静态语法、引用和 diff。新增契约及浏览器草稿尚未执行；上文真实回归日志仍只属于当时的代码版本，不能充当本批验收。没有调整已暂存的 Word 独立重开/水印与尾注矩阵，也没有改动共享后端或 Rust。
 
-## 2026-12-03 续接补齐：分隔线上下文与公开段落边框
+<a id="doc-readiness--2026-12-03-续接补齐分隔线上下文与公开段落边框"></a>
+### 2026-12-03 续接补齐：分隔线上下文与公开段落边框
 
 [DOC-02 专题](DOC-02-paragraph-formatting.md#doc-02-horizontal-line-gap-border-2026-12-03) 已补 6 处原有上下文挂载、明确块身份的实际 gap 插入及非空公开段落下边框的正文/表格/story 布局和 Canvas/打印。常规 Ribbon 根增量 0；gap 不拆原块，复用现有单文档历史、内容控件 reconcile、host 与 source/session 守卫。新增 6 条合同声明和 2 条工作台浏览器草稿均未运行。
 

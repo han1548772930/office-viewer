@@ -1,5 +1,7 @@
 # 完整功能与 Pro 对齐清单
 
+2026-12-04 最新目标：在达到 Univer v1.6.0 灵活性、可配置性与插件/Facade/命令契约的前提下实现 ONLYOFFICE 对应办公功能；前端统一 `antdv-next`。本清单保留原 65 组完整基线，新增与已有能力的 ONLYOFFICE 对照、确认差异、修正及源码采用记录见 [ONLYOFFICE 功能对照](ONLYOFFICE_FEATURE_PARITY.md)，性能与版本来源见 [参考研究](ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)。用户已授权直接采用有用源码；已有功能也必须对比并修正不正确的行为。以下历史批次只说明当时状态，不代表新目标已完成；当前先完善实现再统一验证。
+
 基线日期：2026-11-21
 源码：`dream-num/univer@eaf4cfa04fabdbcfc922c692f3450459f8a29546`
 公开规格：当日官方 Sheets / Docs 功能导航、功能说明、API 与产品对照页。  
@@ -13,13 +15,13 @@
 
 2026-12-03 续接线程 `01a23bae-db76-78a1-85c4-cd60faa5aad0`，按用户最新要求恢复 Sheets / Docs 两个子任务。[跨表及函数参数引用](feature-evidence/SHEET-07-20-view-entry-review.md#sheet-reference-session-2026-12-03)、[图表页创建/移动/自适应](feature-evidence/SHEET-22-chart-editing.md#chart-sheet-page-2026-12-03)、[原生 XLSX 图表页读写与保护/扩展来源](feature-evidence/SHEET-29-native-charts.md#native-chart-sheets-2026-12-03)、[对象剪贴板](feature-evidence/SHEET-07-20-view-entry-review.md#chart-sheet-clipboard-2026-12-03)及[导入合并格完整选区与公开重开](feature-evidence/SHEET-02-selection-editing.md#imported-merge-selection-2026-12-03)已落盘；Docs 补上下文分隔线、原生五边读写及[相邻边框和跨页布局](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-paragraph-border-groups-2026-12-03)。本批实现锁定后恢复[统一批量验证](feature-evidence/COMMON-unified-validation-2026-12-03.md#final-batch-2026-12-03)，以新产物和真实结果为准，历史报告不覆盖这些新增代码。Office 密码解锁、分项原生权限及未映射扩展交互等具体边界保留，65 组继续未验收，不把入口数量或来源保留当作完整功能证明。
 
-2026-12-02 续接线程 `01a233e7-0686-7f31-8ccf-f2c480a18675`，保留原改动并恢复 Sheets/Docs 两子任务。按用户 WASM 报错完成一次[四包打包修复](feature-evidence/COMMON-11-wasm-performance.md#wasm-build-repair-2026-12-02)，后续改动不继承这次构建结论。同步修复 outline 导入，批量迁移[应用壳/Ribbon/两产品/弹层 Ant 主题](feature-evidence/COMMON-01-02-workbench.md#workbench-ant-theme-2026-12-02)，补[公开剪贴板接口与四事件](feature-evidence/SHEET-08-clipboard-ui-2026-11-22.md#sheet-clipboard-public-facade-2026-12-02)，新增根 [Netlify 示例配置](../netlify.toml)。未部署，其他测试/类型/浏览器/Office/性能继续后置。实现交接按[共享12组](feature-evidence/COMMON-implementation-readiness.md)、[Sheets30组](feature-evidence/SHEET-implementation-readiness.md)及[Docs23组](feature-evidence/DOC-implementation-readiness.md)区分旧描述、真实开发项与待验收项，完整范围和65组未验收状态不变。
+2026-12-02 续接线程 `01a233e7-0686-7f31-8ccf-f2c480a18675`，保留原改动并恢复 Sheets/Docs 两子任务。按用户 WASM 报错完成一次[四包打包修复](feature-evidence/COMMON-11-wasm-performance.md#wasm-build-repair-2026-12-02)，后续改动不继承这次构建结论。同步修复 outline 导入，批量迁移[应用壳/Ribbon/两产品/弹层 Ant 主题](feature-evidence/COMMON-01-02-workbench.md#workbench-ant-theme-2026-12-02)，补[公开剪贴板接口与四事件](feature-evidence/SHEET-08-clipboard-ui-2026-11-22.md#sheet-clipboard-public-facade-2026-12-02)，新增根 [Netlify 示例配置](../netlify.toml)。未部署，其他测试/类型/浏览器/Office/性能继续后置。实现交接按[共享12组](feature-evidence/IMPLEMENTATION_READINESS.md#common-readiness)、[Sheets30组](feature-evidence/IMPLEMENTATION_READINESS.md#sheet-readiness)及[Docs23组](feature-evidence/IMPLEMENTATION_READINESS.md#doc-readiness)区分旧描述、真实开发项与待验收项，完整范围和65组未验收状态不变。
 
 2026-12-01 当前续修批量处理[快速输入、DPR 网格线](feature-evidence/SHEET-02-selection-editing.md#input-grid-retained-2026-12-01)、[图表实际背景绘制复用与指针合并](feature-evidence/SHEET-22-chart-editing.md#chart-drag-retained-frame-2026-12-01)，并继续两子任务的复制引用/Docs story 事务与共享嵌入保存边界。新增入口根为 0，65 个功能组的完整范围及未验收状态不变。`test-results` 跟踪和 WASM 并行入口另记 [文档入口](README.md)；最新用户要求不执行打包，新增测试草稿、类型、构建、浏览器、Office 与性能均后置，既有历史验证记录不提升这些新改动的状态。
 
 2026-12-01 续接：测试目录统一使用 Vitest 与 `.js` / `.ts` 命名，相关契约按功能合并，见 [测试说明](../packages/office-studio/tests/README.md)。批次 Markdown 合并为 [功能专题](feature-evidence/README.md)，历史正文、来源和验收状态保留。Sheets 补嵌入预览的权限/生命周期释放与旋转工具栏真实裁剪；Docs 补组合定位及根/嵌套组合属性的原生 DOCX 保真，分别见 [嵌入证据](feature-evidence/COMMON-10-embedded-unit-workbench-2026-11-30.md#continuation-2026-12-01) 与 [Docs 绘图证据](feature-evidence/DOC-18-drawings.md#continuation-2026-12-01)。本轮仅做静态检查，新增草稿未运行，所有功能组继续保持未验收。
 
-用户目标是 Sheets / Docs 工作台的完整功能与界面对齐，包括 Pro。Pro 仅描述上游发行方式，不改变本项目的交付等级；没有公开实现的部分按公开规格独立实现。这里不把 Slides、Bases、Boards 或独立 AI SDK 整个产品线自动加入本次 Sheets / Docs 范围。
+用户原目标的 Sheets / Docs 完整功能与 Pro 继续保留，ONLYOFFICE 对应功能按两者并集纳入，Univer 的开放配置契约为前提。Pro 仅描述上游发行方式，不改变交付等级；没有公开源码的部分按公开规格实现。其他产品线入口单独登记，不能用本表的 Sheets / Docs 覆盖度冒充整个套件已经清点。
 
 表中来源分为“公开源码”“公开规格”与二者组合。Pro 可以通过公开接口、可访问演示和标准 Office 样本反推可观察行为；记录已核实规格和待核实推断。所有 Sheets / Docs Pro 能力都在范围内，可以分批独立实现。
 
@@ -350,7 +352,7 @@ Sheets [折叠大纲行排序](feature-evidence/SHEET-11-12-filter-sort.md#sheet
 3. 在同一架构中接入公式/数据功能、绘图图表/透视、文档高级节点、打印。
 4. 接入实际协作/持久版本服务，完成权限与并发边界。
 5. 按 ID 覆盖跨 feature 的插删/粘贴/保存/重开/并发回归、界面行为及性能验证。
-6. Univer 与全部 Pro 能力完成后，再评估 Microsoft 365 专属补充项；这些候选能力不替代或挤占前五阶段的完整目标。
+6. 按 ONLYOFFICE 对照核查本地已有和未完成功能，确认错误直接修正、可用源码直接复用并适配；同步验收 Univer 的开放配置契约。Microsoft Office 公开行为继续作为语义和互操作依据，不用后续候选范围推迟 ONLYOFFICE 新目标。
 
 以上是实施顺序，不是把第 1 阶段改叫“最终完成”。子任务可以并行，但文件归属、共享模型和命令协议先明确；交付清单与未完成项始终保留。
 

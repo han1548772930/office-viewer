@@ -1,23 +1,39 @@
 # 项目文档
 
-开发前依次阅读 [项目执行标准](../PROJECT_EXECUTION_STANDARD.md)、[Univer 参考规则](UNIVER_REFERENCE_RULES.md)、[完整功能与 Pro 对齐清单](UNIVER_FEATURE_PARITY.md)、[渲染与计算标准](RENDERING_AND_COMPUTE_STANDARD.md)。这四份入口规范分别维护执行、来源、功能范围及技术边界。
+当前目标：保持 Univer v1.6.0 的灵活性、可配置性、插件/Facade/命令契约，实现 ONLYOFFICE 对应办公功能，原 Sheets / Docs 全部 Pro 继续保留。已有功能同样与 ONLYOFFICE 对比纠错；未完成功能有可用源码时可以直接采用并适配，前端可替换控件统一 `antdv-next`。
 
-`pnpm run build:wasm:all` 通过 [聚合脚本](../scripts/build-wasm-all.js) 同时启动 parser、compute、writer、bridge 四个既有 pnpm 构建项，等待全部结束，任一失败使总命令失败；`pnpm dev` 继续在聚合成功后启动工作台。该实现不使用 pnpm 的递归正则选择器，避免遗漏工作区根包。`test-results/` 已由根 `.gitignore` 忽略，原先被跟踪的两个生成文件已取消跟踪并保留本地。2026-12-02 按用户明确构建报错完成一次[定向 WASM 修复验证](feature-evidence/COMMON-11-wasm-performance.md#wasm-build-repair-2026-12-02)；后续功能实现仍按统一后置验证执行。Netlify 示例构建与发布目录见根 [部署配置](../netlify.toml) 和 [使用说明](../README.md#netlify-示例站点)，本轮未部署。
+## 开发入口
 
-| 查阅内容 | 文档 |
+按 [AGENTS.md](../AGENTS.md) 先读原四份标准，再读两份 ONLYOFFICE 文档。当前先完成实现，测试、类型检查、前端/Rust/WASM 构建、dev、浏览器、Office 往返和性能基准后置；文档整理不代表功能完成或启动验证。
+
+Univer 的功能与入口/API 记录继续使用，保留可配置和可定制化约定；不再反复通读源码或重新全量清点。后续核对重点是 ONLYOFFICE 和本项目当前行为，记录不足时仅针对具体契约补证。
+
+| 用途 | 权威文档 |
 | --- | --- |
-| 完整功能范围、状态和剩余缺口 | [功能对齐清单](UNIVER_FEATURE_PARITY.md) |
-| 各功能的实现来源、接口变化、测试与验收记录 | [功能证据索引](feature-evidence/README.md) |
-| 工具栏、上下文入口及布局对照 | [工具栏对齐](UNIVER_TOOLBAR_PARITY.md) |
-| 公开 Facade、命令和插件 API | [API 清单](UNIVER_API_INVENTORY.md) |
-| 本项目协作、权限、历史及转换服务 | [后端需求](BACKEND_REQUIREMENTS.md) |
-| antdv-next 组件说明及公开 API 摘录 | [组件参考资料](llm.md) |
-| Vitest 文件命名、分组与执行入口 | [测试说明](../packages/office-studio/tests/README.md) |
+| 项目目标、分层、统一事务及开放配置契约 | [执行标准](../PROJECT_EXECUTION_STANDARD.md#office-extension-contract) |
+| ONLYOFFICE 功能目标、已有实现差异及纠错要求 | [当前功能对照](ONLYOFFICE_FEATURE_PARITY.md) |
+| 三仓库固定版本、可直接复用的实现与性能方案 | [源码及性能研究](ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md) |
+| Univer v1.6.0 来源、公开兼容和参考方法 | [源码参考规则](UNIVER_REFERENCE_RULES.md) |
+| 原 Sheets / Docs / Pro 65 组范围与状态 | [Univer 基线功能清单](UNIVER_FEATURE_PARITY.md) |
+| Canvas/WebGPU、Worker/Rust/WASM、内存与复制计量 | [渲染与计算标准](RENDERING_AND_COMPUTE_STANDARD.md) |
+| 各功能真实实现、来源、接口、测试草稿和历史结果 | [功能证据索引](feature-evidence/README.md) |
+| 原共享/Sheets/Docs 三份交接的合并记录 | [交接与历史验证汇总](feature-evidence/IMPLEMENTATION_READINESS.md) |
+| Univer 顶部、溢出、上下文及布局来源 | [工具栏基线](UNIVER_TOOLBAR_PARITY.md) |
+| Facade/插件/命令兼容与历史审阅 | [API 基线](UNIVER_API_INVENTORY.md)、[Docs 公开 API](feature-evidence/DOC-public-api.md) |
+| 协作、权限、持久版本与本项目服务协议 | [后端需求](BACKEND_REQUIREMENTS.md) |
+| UI 接入规则与保留的外部组件资料 | [antdv-next 参考](llm.md) |
+| 测试分组、命名和统一验证入口 | [测试说明](../packages/office-studio/tests/README.md) |
 
-## 文档维护
+## 文档维护与本次清理
 
-同一功能的进展更新已有专题，不按日期、单次修复或每个测试另建 Markdown。专题内保留日期、固定源码依据、真实变更、未完成项和验证状态；跨功能进展在功能清单中链接到对应专题。独立功能域、规范和总清单分别维护，避免在多处复制同一结论。
+同一功能维护一份专题，源码/版本/状态在正文中标明。功能清单描述目标和完成证据，研究文档记录实际来源与采用方案，功能专题保存实现及验证过程；三类内容互相链接，不重复宣称功能已完成。
 
-2026-12-01 整理将 181 份批次证据合并为 49 份专题，功能证据共保留 89 份记录及一份索引。原有正文与来源保留为专题章节，旧文档引用改为专题及章节锚点。历史通过结果只适用于记录当时的代码与范围，本轮整理和后续实现仍需按统一验证安排验收。
+2026-12-04 已将 10 份分散交接/API/选区/菜单批次记录归并到 4 个专题：统一交接、Docs 公开 API、共享工作台和 Sheets 选区编辑。原正文、来源、接口和真实测试结果保留，旧文件删除，仓库内 Markdown 路径和锚点同步迁移；具体映射见 [归并索引](feature-evidence/README.md#2026-12-04-文档归并)。新的 ONLYOFFICE 研究及目标两份文档各自维护，不作为产品能力证据。
 
-本轮只读核对全部 98 份 Markdown：181 份原记录的正文均保留，项目文档的相对路径、章节锚点、引用式链接与显式 ID 未发现错误。`llm.md` 是保留原文的外部组件资料，其中 367 次站点根路径和 9 次演示锚点引用需结合该段 `URL` 元数据在上游站点查阅，不能作为本地文件链接使用；这些引用在本轮整理前已存在。
+历史记录中“已进入统一验证”或“已通过”只适用于所记提交与场景，当前工作安排以本入口和 AGENTS.md 为准。原 65 组计数、Ribbon 根数、函数名称数和测试数有各自口径，不能作为 ONLYOFFICE 全量功能数或完整验收证明。
+
+`llm.md` 保留外部组件资料和各段 URL；其中站点根链接、示例锚点须结合上游 URL 阅读。后续新增或修改的可替换 UI 都执行本地前言中的 `antdv-next`、Form、ConfigProvider/上下文及输入桥约定。
+
+工程命令、四 WASM 聚合构建与 Netlify 示例配置统一见根 [README](../README.md)，本轮文档任务未执行这些命令。
+
+本次只读静态核对：120 份仓库 Markdown（`llm.md` 外部资料正文按上游 URL 读取，仅检查本地前言），6,411 处本地文件/章节引用未发现缺失；ONLYOFFICE 两份文档的 22 个固定源码链接均有对应本地文件，diff 空白检查通过。归并脚本在删除旧文件前逐段确认 10 份迁移正文已完整写入目标，未执行产品测试、类型检查、构建或基准。

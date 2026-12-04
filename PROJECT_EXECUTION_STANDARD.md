@@ -4,21 +4,25 @@
 
 本项目是一个运行在浏览器中的 Office 工作台，使用 Vue 3 + TypeScript + Vite 构建界面，使用 Rust/WASM 承担 Office 文件解析、重计算和独立浏览器平台适配，使用 `duke-pages` 和 `rxls` 作为当前解析引擎，使用 `antdv-next` 构建企业级 UI。
 
-产品目标是对齐 Univer 的 Sheets 与 Docs 功能、页面布局、交互和公开 API，包括这两个产品的所有 Pro 功能。固定参考仓库 `E:\rust_test\univer` 中值得采用的设计都可以借鉴，按本项目技术栈改写并验证优化；无公开源码的能力按公开规格和可观察行为独立实现。不得将目标自行缩减为“核心能力”“基础版”或解析演示。
+产品目标是：达到 Univer v1.6.0 的灵活性、可配置性、插件/Facade/命令扩展能力，同时实现 ONLYOFFICE 的办公功能。原 Sheets / Docs 全部功能和 Pro 范围继续保留，功能目录按两者并集核对；已有实现也必须与 ONLYOFFICE 对比并纠正不正确的行为。前端可替换控件统一 Vue / `antdv-next`，内容保持 Canvas 与 Rust/WASM 分层。不得将目标自行缩减为“核心能力”“基础版”或解析演示。
 
 本标准及以下文件共同构成执行规则，适用于主任务和所有子任务：
 
 - [Univer 源码、布局与分层规则](docs/UNIVER_REFERENCE_RULES.md)：固定源码版本、具体参考文件、布局顺序和架构约束。
 - [完整功能与 Pro 对齐清单](docs/UNIVER_FEATURE_PARITY.md)：功能编号、公开依据、交付要求和验收状态。
 - [Canvas/WebGPU 与 WASM 计算标准](docs/RENDERING_AND_COMPUTE_STANDARD.md)：Canvas 编辑器、WebGPU 优先后端、Worker/WASM 大计算、内存与性能验收。
+- [ONLYOFFICE 功能对照与已有实现纠错](docs/ONLYOFFICE_FEATURE_PARITY.md)：最新功能目标、实际差异、复用与纠错执行台账。
+- [ONLYOFFICE 源码参考与性能方案](docs/ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)：三个固定参考仓库、可采用的实现、边界、来源与后置基准。
 - [AGENTS.md](AGENTS.md)：进入本项目工作的执行入口。
 - [完整工作台架构](#workbench-architecture)：全部 65 个功能组的责任模块、依赖、统一事务和渐进迁移方案。
 - [WASM 平台与内存契约](docs/RENDERING_AND_COMPUTE_STANDARD.md#wasm-platform-contract)：五个指定库的职责、主线程 DOM 适配、零拷贝边界、所有权与异步协议。
 
 ### 目标与实现顺序
 
-1. 以本固定版本 Univer 的 Sheets / Docs 开源工作台和全部官方 Pro 能力为完整功能与布局目标。使用 Vue 3 / TypeScript、Rust/WASM 和 `antdv-next` 实现；不得安装或依赖商业 Univer SDK。
-2. Microsoft 365 专属行为只作为 Univer/Pro 全部功能闭环后的补充，不计入首轮入口统计，不得替代 Univer 已有目标。
+1. 以 Univer v1.6.0 的开放配置、插件、Facade 和统一命令契约为架构要求；以原 Sheets / Docs 全部 Pro 与 ONLYOFFICE 对应能力的并集为功能目标。界面布局可按工作台 schema 配置，不要求像素复制；入口可发现性、状态、主题、键盘和完整编辑闭环必须一致。
+2. ONLYOFFICE 既用于补齐未完成能力，也用于检查并修正本项目已实现能力。用户已授权直接复用可用源码，记录固定版本/许可证并适配本项目模型和服务；上游 UI 改为 `antdv-next`。不将 ONLYOFFICE 新目标推迟为“Univer 全部完成后才考虑”。
+3. Microsoft Office 的公开行为和标准文件可用于解释语义与互操作；额外产品范围按清单单独登记。不得安装或依赖商业 Univer SDK，不因采用参考实现形成强制商业 SDK 工作台。
+4. Univer 的功能组、入口和 API 以现有文档及证据续接，不再反复通读或全量清点其源码；保留开放配置和可定制化契约。后续主要核对 ONLYOFFICE 与当前实现，仅在记录不足以判断具体兼容行为时定点查 Univer 对应符号，未核实项如实保留。
 
 ### Ribbon 清点基线
 
@@ -292,7 +296,7 @@ wasm-pack build crates/office-parser --target web --release
 
 ## 16. 完整工作台架构
 
-设计日期：2026-11-23。参考 `Univer v1.6.0`，固定提交 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`，只读仓库 `E:\rust_test\univer`。本文件约束后续实现，不把设计、接口、按钮或历史切片当作产品验收。
+设计日期：2026-11-23，目标更新：2026-12-04。Univer 兼容基线固定 `v1.6.0 / eaf4cfa04fabdbcfc922c692f3450459f8a29546`，ONLYOFFICE 功能与复用基线见配套文档。以下原 65 组责任表继续适用，新增行为映射既有组或明确新增模块，不把 65 当作 ONLYOFFICE 全量功能数量。本文件约束实现，不把设计、接口、按钮或历史切片当作产品验收。
 
 执行入口：[项目标准](#workbench-architecture)、[源码规则](docs/UNIVER_REFERENCE_RULES.md)、[完整范围](docs/UNIVER_FEATURE_PARITY.md)、[渲染标准](docs/RENDERING_AND_COMPUTE_STANDARD.md)、[WASM 契约](docs/RENDERING_AND_COMPUTE_STANDARD.md#wasm-platform-contract)。功能语义、数量和编辑闭环完整；样式可按用户要求调整，入口可发现性、分组、状态、键盘和主题仍有明确契约。
 
@@ -544,3 +548,28 @@ Office 读取 → DTO 校验/归一化 → 领域模型与资源；领域快照 
 6. 按用户当前要求先实现、后统一测试；测试/类型/构建/Rust/WASM/浏览器与基准均留待统一验证阶段，不重启已关闭的 dev。
 
 测试草稿与样本可以随可测试逻辑编写，当前阶段不执行。没有浏览器/文件重开/真实性能证据的条目保持未验收。整体目标完成以详细行为台账与各功能证据为准，不能用本架构文档、目录数量或一次构建宣称完成。
+
+<a id="office-extension-contract"></a>
+
+### 16.9 ONLYOFFICE 功能接入与 Univer 开放配置契约
+
+更新：2026-12-04。该节与 [ONLYOFFICE 功能台账](docs/ONLYOFFICE_FEATURE_PARITY.md)共同定义最新交付目标。功能实现可以直接采用合适的上游源码；最终进入本项目统一模型、命令、权限、历史、持久化、插件和配置体系。
+
+用户明确允许将可直接移植的 C++ 功能转为 Rust：保持算法、格式和可观察结果，按实际职责落入 `office-parser`、`office-writer`、`office-compute` 或 `office-io-common`，遵循 [.agent/AGENTS.md](.agent/AGENTS.md)。先确认调用依赖、类型/整数与浮点规则、字节序/编码、边界/错误及资源所有权；替换为 Rust 的借用、受控 buffer 与版本化 DTO，浏览器/Worker 平台 API 由 `office-wasm-bridge` 承担。原实现样本和期望用于测试草稿，统一阶段验证等价与性能。不要仅将 C++ 调用包一层 Rust 就记为已移植，也不要求为纯算法引入整套 Emscripten 文件系统。
+
+| 扩展面 | 必须提供的行为 | 验收约束 |
+| --- | --- | --- |
+| 插件与依赖注入 | 明确 plugin ID、依赖、配置、生命周期/服务替换点，返回可释放注册；可按产品/实例安装 | 安装/重复安装/卸载/重装和依赖失败可诊断；卸载释放菜单、命令、事件、Worker/资源，不污染其他实例 |
+| 菜单和 Ribbon schema | 标签/组/顺序、classic/grid/折叠、溢出/上下文、显隐/禁用/激活/混合值、图标/文案/提示可配置 | 状态来自当前选区/story/对象；同入口映射同命令，配置不能把无权限操作改成可执行 |
+| 命令、mutation、operation | 功能 UI、快捷键、菜单和 API 共用注册、能力、参数校验、可取消前后事件及错误协议 | 内容修改原子进入一次内容历史；视图 operation 不伪造 dirty；异步候选提交前重验版本/身份/权限 |
+| Facade、事件与模型 | 保留固定 Univer 可观察契约；新增能力有公开类型、稳定身份和事件/查询/编辑入口 | 不把内部 store/DOM/SDK 对象泄漏为公共模型；兼容差异写明，不能用空别名冒充 |
+| UI Parts 和宿主 | 应用壳、header/footer、sidebar、dialog、浮层及组件注册由统一宿主管理 | Vue / `antdv-next`、Form/Form.Item、ConfigProvider/token；上下文弹层、焦点/IME及主题按 owner 隔离 |
+| 配置分层 | 全局默认、插件配置、实例覆盖和明确允许的运行态更新，规定优先级/校验/默认值 | UI 外观、文档持久设置与权限分别定义；非法配置拒绝；运行态变化不隐式修改作者内容 |
+| 国际化和主题 | 文案、地区/数字/日期、方向、字体和 Ant/Canvas 语义 token 一致 | 作者颜色/字体/数字格式不被 UI 主题覆盖；弹层和独立嵌入宿主跟随自己的 ConfigProvider |
+| 权限和能力 | 文档/表/范围/story/对象/控件及复制/导出/打印共用能力判断，可注入业务 provider | UI/API/服务端写入均生效，配置和插件不得绕过拒绝；多原因锁清除互不误解锁 |
+| 计算与 IO 适配 | Worker/Rust/WASM 按明确计算域和版本协议替换，来源/格式/预算/取消与资源生命周期可配置 | 单一权威算法/内容历史；保持 lease、copy 计量和 Office 保真；可选模块不强绑整个 SDK |
+| 多文档与集成 | 按 instance/unit/owner 隔离配置、命令上下文、历史、字体、缓存及服务连接 | 同页面两个不同配置工作台可独立编辑/保存/关闭，关闭一个不破坏另一个 |
+
+控件使用以 [docs/llm.md](docs/llm.md) 为本地参考；Ant 官方说明指出静态 Modal/message/notification 不自动继承 ConfigProvider，应使用 App/hook/context holder 或明确的统一适配器承接主题和语言。该说明是接入要求，不声明现有所有弹层已经验证。
+
+已有实现必须进入相同差异审阅：查 ONLYOFFICE 对应完整行为链，登记已确认错误、功能缺失、允许的交互/架构差异及待核实项；确认错误后修改现有权威服务，再补必要草稿并在统一阶段验收。不能只通过新增按钮或另一套引擎绕过原功能缺陷。

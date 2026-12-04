@@ -6,17 +6,23 @@
 本地只读检出：`E:\rust_test\univer`
 适用项目：本项目的 Vue / TypeScript / Pinia / Rust / WASM 实现。
 
-本文件是项目执行标准的补充。下面把“上游代码事实”和“本项目执行要求”分开记录。功能范围以[完整功能对齐清单](UNIVER_FEATURE_PARITY.md)为准，覆盖 Sheets / Docs 的所有 Pro 功能。没有公开源码时，反推可观察行为并在本项目独立实现。
+本文件是项目执行标准的补充。下面把“上游代码事实”和“本项目执行要求”分开记录。2026-12-04 最新目标是保持 Univer 的开放、灵活与可配置契约，同时实现 ONLYOFFICE 对应办公功能；原 Sheets / Docs 全部 Pro 范围继续保留。功能范围同时阅读 [Univer 基线清单](UNIVER_FEATURE_PARITY.md) 和 [ONLYOFFICE 功能及已有实现纠错清单](ONLYOFFICE_FEATURE_PARITY.md)。
+
+ONLYOFFICE 固定仓库、提交、来源、许可证和复用方式见 [源码与性能参考](ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)。用户已授权直接采用可用实现，包括未完成能力；已有能力也需核对和修正。上游 UI 改为 Vue / `antdv-next`，复用代码进入统一模型/命令/权限/历史与 [开放配置契约](../PROJECT_EXECUTION_STANDARD.md#office-extension-contract)。
+
+2026-12-04 后续查阅方式：Univer 功能/入口/API/实现证据已经落盘，直接复用记录，不再重复通读或开展全量源码清点。保留可配置、可定制、插件/命令/Facade/主题/多实例约定，开发对照以 ONLYOFFICE 和本地当前代码为主。只有某项关键契约缺失或产生明确兼容冲突时才定位对应源码。下文固定源码路径继续作为可复查依据，不表示每次实现都要重新读取，也不表示所有记录中的待核实项已确认。
 
 用户指定的渲染和计算路径为 Canvas / WebGPU 优先，以及大计算优先 Rust/WASM；具体约束以[渲染与计算标准](RENDERING_AND_COMPUTE_STANDARD.md)、[完整架构](../PROJECT_EXECUTION_STANDARD.md#workbench-architecture)和 [WASM 平台标准](RENDERING_AND_COMPUTE_STANDARD.md#wasm-platform-contract)执行。此为本项目技术决策，不冒称上游 Univer 已使用 WebGPU。
 
 ## 1. 参考方法与版本控制
 
-1. 阅读对应 feature 的菜单 schema、menu factory、命令实现、model/service、controller、view 和现有测试，形成从入口到模型的调用链；不能看一个组件就宣称完成源码研究。
+1. 优先复用已记录的菜单 schema、menu factory、命令、model/service、controller、view 和测试证据；新增 ONLYOFFICE 对照追踪实际入口到模型链路。确有具体 Univer 契约缺口才定点补证，不能看一个组件就宣称全部源码语义已经核实。
 2. 参考链接固定到上面的 commit；路径与符号是复查依据。升级参考版本时记录新增功能、菜单顺序、默认配置和数据结构差异，不能静默改变验收目标。
 3. 文档站是动态内容；Pro 规格以审阅日期记录，新增规格补入清单，不能覆盖旧证据。以公开文档、类型/API、可访问演示和标准 Office 文件逐项反推输入输出、状态变化、错误、界面交互和重开保真。把已证实行为和待核实推断分开，不能据此宣称掌握闭源内部实现。
 4. 借鉴本地参考仓库中有用的架构、数据结构、算法、界面、API 与测试。按 Vue / TypeScript / Rust/WASM 的边界改写；优化要维持公开行为，用同一数据和验收场景做前后对照。本地 reference 不安装依赖、不进生产依赖树。
 5. 源码限制是当前上游行为的证据，不自动成为本项目的最终限制。用户要求的增强功能仍保留为待实现目标。
+6. 每项同时记录 Univer 的公开兼容/配置契约与 ONLYOFFICE 的功能行为。两者有差异时明确默认和兼容入口，保留固定 Facade 契约；ONLYOFFICE 新功能没有 Univer 同名入口时登记真实功能 ID 和本地扩展，不凭名称虚构对应关系。
+7. 对本项目已有功能逐入口比较触发、模型变化、结果、错误、权限、撤销重做、保存重开及性能。已确认错误要修正；纯外观、实现语言和内部算法差异不自动视为错误。源码事实、推断、测试草稿和真实验收分别记录。
 
 ### 功能语义与产品效果参照
 

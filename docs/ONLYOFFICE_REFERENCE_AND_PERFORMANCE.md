@@ -1,0 +1,162 @@
+# ONLYOFFICE 源码参考、复用与性能方案
+
+更新：2026-12-04。本文记录实际读取的源码、可采用的实现及性能验证方案。功能目标与现有功能纠错台账见 [ONLYOFFICE 功能对照](ONLYOFFICE_FEATURE_PARITY.md)；执行和扩展契约见 [项目标准](../PROJECT_EXECUTION_STANDARD.md#office-extension-contract)。
+
+## 1. 最新目标与本次研究边界
+
+在保持 Univer v1.6.0 的灵活性、可配置性、插件/Facade/命令扩展能力的前提下，实现 ONLYOFFICE 的办公功能。Univer Sheets / Docs 及全部 Pro 的原有目标继续保留；ONLYOFFICE 中对应能力用于补全缺失功能、纠正已有功能和改善性能。界面可替换控件全部使用 Vue / `antdv-next`，内容继续使用本项目 Canvas / WebGPU / Canvas2D 与 Rust/WASM 架构。
+
+用户已授权采用参考仓库中的实际实现，包括本项目未完成的对应功能；合适的纯算法、数据结构、格式适配和测试设计可以直接复用，不要求全部重写。复用时记录精确提交、文件、修改和许可证；涉及上游 UI、全局引擎或版本耦合的代码按本项目边界适配。`antdv-next` 替换覆盖菜单、表单、弹层、批注、内容控件、输入及 Canvas 覆盖层。
+
+本次已完成克隆和静态源码研究，没有安装参考项目依赖、运行其构建、启动演示或执行性能测试。源码机制、文件体积与真实运行性能分别记录。两个产品子任务保持暂停，本文不表示产品实现或验收完成。
+
+Univer 后续复用已落盘的功能/入口/API/实现记录，保留灵活配置、定制化和插件契约，不再重复通读或全量清点其源码；只有明确的记录缺口或兼容冲突才定点补证。接下来对照重点为这三个参考仓库与本项目现有代码。
+
+## 2. 仓库、版本与实际职责
+
+三个仓库已拉取到 `E:\rust_test`，使用 `git clone --filter=blob:none --single-branch`，未初始化额外子模块。本次 `git ls-files '*AGENTS.md'` 未发现仓库内的 AGENTS 文件。
+
+| 本地目录 | 分支及固定提交 | 已核实职责 |
+| --- | --- | --- |
+| `E:\rust_test\web-apps` | master，`f79972a400c3a696490094961772d1f86fac1b82`，2026-10-15 | ONLYOFFICE 工作台、控制器、菜单、状态和 SDK 调用；提交说明合入 release/v10.0.0 |
+| `E:\rust_test\onlyoffice-x2t-wasm` | main，`17bd0351dd86be42e98382086938e18969a4e7ab`，2026-11-03 | 带修改的 C++ core、x2t 转换及 Emscripten 构建；不是 Vue 工作台或交互编辑内核 |
+| `E:\rust_test\onlyoffice-web-comp` | main，`99dbe255893b82fba46b82b337c571eb7d41f668`，2026-07-31 | 静态 SDK 集成、iframe/本地协议桥、x2t Worker、字体和资源加载、保存导出及多实例管理 |
+
+三者不是同一套版本：`web-apps` 固定提交对应 10.0 开发来源；web-comp 默认资源目录为 `9.4.0-develop`，实际 `sdkjs/cell/sdk-all.js` 文件头是 **9.4.0 build 129**；CryptPad Dockerfile 固定 Emscripten **4.0.11**、build_tools **v9.3.0.140**，还使用 Euro-Office **v9.3.2** 镜像。不能把三个版本的私有 API、枚举或 Editor.bin 当成已证明兼容。
+
+`web-apps/Readme.md` 明确它是前端。真正的排版、公式、选区绘制等很多实现位于 SDK 引擎；web-comp 包含生成后的 `sdkjs/{word,cell}/sdk-all.js`，但这不等于 `web-apps` 含有全部引擎源码。本轮从可读控制器追踪到 SDK 调用；未展开的压缩引擎算法、商业专属实现及真实效果保留待核实。
+
+## 3. 已读取的功能实现与落点
+
+以下 `src/…` 均指本项目 `packages/office-studio/src/…`，来源编号链接固定到本次提交。
+
+| 采用点 | 实际源码证据 | 本项目采用方式 |
+| --- | --- | --- |
+| 多原因禁用 | [W-lock] 的 `Common.Utils.lockControls` 用 `keepState` 保存多个原因，清除一个原因不误解锁其他原因 | 统一命令能力返回原因集合；Ribbon、菜单、快捷键和 Facade 共用，配置不能绕过权限 |
+| 选区驱动格式状态 | [W-sheet-toolbar] `onApiSelectionChanged` 对比 `_state.fontsize` 后更新控件；还区分对象、表、透视及受保护选区 | 对现有 `sheet-ribbon.ts` 与 menu registry 逐入口核对混合值和失效条件；派生状态不单独写内容历史 |
+| 编辑会话状态 | [W-cell] `onApiEditCell`、`onApiSelectionChanged`；工具栏区分文本/公式/编辑结束并暂停相关快捷键 | 复用现有逻辑输入会话与 IME 守卫，补组合状态矩阵，不能只复制布尔 `disabled` |
+| 合并的数据丢失确认 | [W-sheet-toolbar] `onMergeCellsMenu` 先查 `asc_mergeCellsDataLost`，取消时恢复按钮状态 | 本项目已有确认计划和单次提交，继续比较覆盖单元格、富文本及取消/重入，不重复实现 |
+| 排序的连续区域决策 | 同文件 `onSortTypeCallback` 调用 `asc_sortCellsRangeExpand`，处理扩展、仅当前区域、取消和锁定分支 | 复用现有数据区域算法，补普通排序入口的决策流程；明确表格和切片器排序不是同一目标 |
+| 文本分列向导 | [W-data] `onTextToColumn` / `onTextToColumnCallback`：选区能力、真实预览、参数确认后 `asc_TextToColumns` | 接入现有分列叶子算法及命令，Ant Form/Modal 预览；大型输出走版本化 Worker 计划 |
+| 表格/图表上下文 | [W-chart] 对组合图、多个图表混合值及 style/type 变化分别更新预览；[W-pivot] 区分创建、刷新、字段计算、展开/折叠 | 完善现有 charts/pivot 的上下文状态、批量属性及懒预览；不能按控件数量判断语义相同 |
+| Docs 对象及 story 能力 | [W-doc-toolbar] `onApiFocusObject` 区分段落、页眉、图片、公式、表格、脚注和解锁范围 | 映射本项目 story/对象/控件/范围能力；不复制 SDK 私有对象类型作为领域模型 |
+| 页眉页脚及字段 | [W-header] 包括页码属性、总页数、日期时间、复杂域和退出编辑；有独立焦点/锁事件 | 对照现有 section/story/field 服务、分页和保存链路，逐项验证所有者与逻辑页码 |
+| 文档保护及表单 | [W-protect] 区分编辑限制和密码保护；[W-forms] 有表单导航、必填状态及长操作事件 | 本地与服务端权限交集共用；表单属性/值/导航/锁分别核对，密码问题不能靠禁用入口结束 |
+| 修订与评论 | [W-review] 有修订显示模式、当前/全部接受拒绝、定位及权限事件；web-comp 将 SDK 状态封装为 API | 对照本项目评论、比较、历史和修订语义，不能把评论或版本比较当成完整 Track Changes |
+| 保存与导出排队 | [C-server] `captureCurrentDocument` 等待 `savingDone`，超时/替代后拒绝旧请求；[C-manager] 仅 dirty 时捕获 | 参考生命周期和保存串行决策，继续使用本项目明确 unit/revision 的快照、资源和写出协议 |
+
+这些是已查到的具体设计和调用链，不代表上游全部功能已经清点，也不代表本项目对应能力已验收。
+
+## 4. 转换、WASM 与加载性能
+
+### 4.1 可参考的实际机制
+
+| 机制 | 实际来源 | 本项目当前情况与采用要求 |
+| --- | --- | --- |
+| 重转换放在 Worker | [C-proxy] 的 `X2tConverter`，与 [C-worker] 的 `ensureInit/convert` | 已有 parser/export/compute/pagination Worker，保留并扩展；不能写成“尚无 Worker” |
+| 初始化 Promise 复用 | x2t 主代理和 Worker 均保存初始化 Promise；[C-bootstrap] 按 API URL 复用初始化 | 本项目 `parser.worker.ts` 已缓存 loading、失败后可重试；研究缓存键、重建频率和跨域资源，不重做现有路径 |
+| JS 与 WASM 并行加载 | [C-worker] `initX2t` 使用 `Promise.all` | 仅在独立依赖成立时采用；本项目 wasm-bindgen 加载不能改成执行任意脚本文本 |
+| Brotli 资源兼容 | [C-assets] 检查 WASM/JS 内容，探测 `DecompressionStream('br')`，必要时动态加载 JS 解码 | 先规范服务器 Content-Encoding / MIME / 缓存；确有裸 `.br` 部署需求时按版本清单增加适配，禁止所有异常都尝试解压 |
+| 字体按需求准备 | PDF 目标才调用 `loadX2tPdfFonts`；字体结果及进行中的 Promise 按目录缓存 | 本项目已有带 SHA-256、TTC 字面、预算和 owner 的 DocumentFontRegistry；评估按实际字族/字形准备，保持编辑/打印/写出一致 |
+| 实例和监听释放 | [C-manager] `destroy` 清理定时器、桥、Connector、编辑器、评论/修订和本地 server | 对照本项目 unit/plugin/Worker/GPU/font lease 的释放；局部 UI 卸载不应意外销毁其他文档共享资源 |
+| 构建与传输体积 | [X-build] 使用 `-Os`、Closure、Brotli；导出 `ccall,FS` 与 `_main1` | 这是体积策略，不能据此断言计算更快；Rust release/LTO/优化级别用同数据集比较 |
+| WASM 可增长内存 | [X-build] `ALLOW_MEMORY_GROWTH`、128 KB stack；DEV_MODE 才设 400 MB 初始内存 | grow 不是内存预算；本项目继续执行所有权/lease/epoch/复制计量，不套用 Emscripten 参数 |
+| 分块主线程预览 | web-comp 自带的 9.4 `sdkjs/cell/sdk-all.js:9–12` 可见 `AscCommon.gcb` 按约 20 ms 工作片与 timer 推进表格样式预览 | 仅证明该预览路径有分块；本项目预览优先可取消 Worker/惰性请求，不把 20 ms 机械作为所有交互预算 |
+
+### 4.2 必须保留的复制账本
+
+web-comp 实际路径如下，不能称为端到端零拷贝：
+
+```mermaid
+flowchart LR
+  A[调用者 ArrayBuffer] -->|slice：输入复制| B[独立输入]
+  B -->|transfer：所有权移交| C[Worker]
+  C -->|FS.writeFile| D[Emscripten 文件系统和转换内存]
+  D -->|FS.readFile：独立结果| E[输出 TypedArray]
+  E -->|transfer| F[主线程结果]
+```
+
+[C-proxy] 还对 media/fonts/themes 做 `slice`，这些对象没有全部加入入站 transfer list；[C-worker] 返回 transfer list 包含 output/media，但不包含 themes。文件系统、WASM 和 JS 内部复制应单列，不能从 `postMessage(..., transfer)` 推断其他边界也无复制。
+
+本项目 `parser.worker.ts` 已记录入站一次 transfer、WASM inputCopies 和结构化结果消息；结构化模型返回仍有结构化克隆成本。`export.worker.ts` 和 `office-wasm-bridge` 的结果 owner/独立 copy/transfer 继续按 [内存契约](RENDERING_AND_COMPUTE_STANDARD.md#wasm-platform-contract)审阅，不为了对齐参考项目改回全量 JSON 或逐格调用。
+
+### 4.3 参考实现中不应原样继承的行为
+
+| 已核实源码情况 | 对采用方案的约束 |
+| --- | --- |
+| [C-worker] 所有任务共用 `/working/params.xml`、fonts/media/themes；`onmessage` 是 async，转换前后存在 await，清理用 `setTimeout` | 单个 Worker 的任务须串行，或每任务独立目录及同步 finally 清理；不能因 JS 单线程就断言无交错风险 |
+| 同文件 `ccall` 捕获异常后继续尝试读输出，没有以返回码完成全部失败判断；失败路径没有统一 finally 清理 | 本项目以稳定错误码和原子发布为准，失败/取消释放所有资源；不以“读到文件”代替转换成功 |
+| 同文件将输入媒体名匹配 `.emf/.svg/.webp` 的内容换为透明 PNG | 不用于完整保真路径；保留原资源并补真实解码/转换，不能静默替换图片 |
+| 主代理没有任务级 AbortSignal、超时和 unit/baseRevision；`init` resolve 只表示 Worker 创建 | 本项目保留现有取消、预算、版本匹配及真实 WASM ready 状态，不能降低协议 |
+| [X-main] 为 WASM 注释掉原生 `limit_memory` 调用；[X-build] 允许内存增长 | 需要外层输入/展开/峰值预算和 terminate/recreate，不能假设 C++ 原有进程限制仍生效 |
+| [C-manager] 为某些只读导出临时恢复 SDK 编辑权限 | 本项目导出从权限允许的稳定快照读取，不临时授予写权限 |
+| [C-server] 明确为 Mock 协作服务，配合 iframe 的本地 HTTP/socket 桥 | 可研究离线适配；多人协作继续使用本项目真实确认日志/持久化服务，Mock 不能算完成协作 |
+| [C-assets] PDF 字体缓存比较 root，未完整编码 origin/内容版本；全局 converter 由多实例共享 | 新缓存键包括来源、内容版本、协议和 owner；共享取消/失败不能污染其他文档 |
+
+上表是静态可见的行为或风险；没有执行并发/故障复现，不将风险表述为已经观测到的线上故障。
+
+## 5. 复用分级与工程边界
+
+| 类型 | 本轮结论 | 接入要求 |
+| --- | --- | --- |
+| 可直接复用的实现 | 独立算法/数据结构、格式读写子模块、输入校验、测试样本与用例设计，逐文件确认依赖后可采用 | 保留通知和来源；补本项目模型/命令/预算/取消契约；不能把“可复用”记为“已接入” |
+| 需适配的控制器和服务 | 工具栏状态、数据向导、字段/表单、保存调度、资源缓存、多实例管理 | 上游 Backbone/jQuery/Common.UI/React 视图改为 Vue/antdv-next；独立服务通过现有注入/注册边界暴露 |
+| C++/x2t 引擎部分 | 可研究并移植有用算法、格式适配；确需原实现时封装清晰可选计算域 | Office 默认读写继续复用项目内链路；不引入第二份权威编辑模型、Editor.bin 历史或强制 SDK 工作台 |
+| 可观察契约 | 未公开的专属功能、压缩引擎未展开的具体行为、SDK 私有 API | 继续查公开规格、类型/样本和可访问演示，独立实现；不因源码不可得删除目标 |
+
+### C++ 转 Rust 的直接移植路径
+
+用户明确授权适合的 C++ 功能直接转为 Rust，不要求先重新设计另一套算法，也不要求以 C++/Emscripten 整体运行时接入。`core/X2tConverter/src/ASCConverters.cpp` 的路由以及 `src/lib/{docx,xlsx,csv,common}.h` 可作为格式行为/调用关系的入口，再定位到实际实现；不能仅翻译路由函数就算完整格式能力。
+
+| 原实现职责 | 本项目 Rust 落点 | 等价性要求 |
+| --- | --- | --- |
+| 格式识别、二进制/XML 读取、导入字段映射 | `crates/office-parser`，按现有 duke-pages/rxls 适配扩展 | 字节序/字符编码、整数边界、缺省/错误、未知字段与原始来源不丢失 |
+| OOXML/二进制写出、关系/媒体/主题与格式转换 | `crates/office-writer`、`crates/office-io-common` | 原生 part/relationship/身份、格式默认和往返保真；复用已有资源 authority |
+| 排序筛选、公式/统计、数据变换、布局热点 | `crates/office-compute` 或现有职责匹配的纯 Rust 模块 | 相同输入/输出、稳定性、数值/错误/locale 语义；不另建冲突引擎 |
+| 文件系统/平台调用、异步与内存桥 | `crates/office-wasm-bridge` 及既有 Worker 适配 | 领域不依赖 DOM，buffer 所有权/lease/取消/预算明确；不机械复刻 `/working` 全局文件系统 |
+
+每项记录原提交/文件/符号、依赖闭包、移植文件、行为差异和原样本；遵循 [.agent/AGENTS.md](../.agent/AGENTS.md) 的 Rust 规范。C++ 指针/全局变量不能逐字转成无界 unsafe 或全局可变状态；保留算法语义，用 Rust 所有权和显式上下文承载。可测试逻辑补有意义的等价草稿，统一阶段再执行 Rust、真实 WASM、Office 往返与同数据集性能对照。语言迁移本身不是性能达标证据。
+
+本次没有把任何 ONLYOFFICE 源码、SDK 资源或字体复制进本项目生产目录，没有更改依赖。后续采用不是额外审批流程；在已有授权内按实际许可证和可复查来源完成。
+
+许可证来源已实读：web-apps [LICENSE][W-license] 为 AGPLv3 并含通知、修改说明、界面 Legal Notices、商标及非代码 CC BY-SA 条款；CryptPad `core/LICENSE.txt`、源码头和 [ATTRIBUTION][X-attribution] 需一并保留；web-comp 根 [LICENSE][C-license] 为 AGPLv3。web-comp 提取脚本默认镜像为 `onlyoffice/documentserver-de:9.4.0`，Developer Edition Connector 和随包 SDK/字体的具体使用权不能仅由封装仓库根 LICENSE 推定。直接采用的文件单独记录许可证和来源，现有图标及 UI 仍按本项目约定实现。
+
+## 6. 后续实施顺序与性能验收
+
+先依据 [现有功能差异台账](ONLYOFFICE_FEATURE_PARITY.md#existing-feature-review)修正确认的入口/语义缺口，再按功能目录从上到下、从左到右补齐 ONLYOFFICE 行为，同时完成插件化和配置暴露。已有有效能力复用，性能改动先保留原语义与保真，再在统一验证时评估收益。
+
+| 场景和数据集建议 | 需要比较的路径 | 必须记录的指标 |
+| --- | --- | --- |
+| 同一 XLSX：1 万 / 10 万 / 100 万存储格，分别稀疏/密集/合并/公式/复杂样式 | 冷/热导入、归一化、首次可编辑、导出重开 | 总耗时、分阶段、长任务、JS/WASM 峰值、transfer/clone/serde/解压字节 |
+| 同一 100 / 500 / 1000 页 DOCX，含跨页表、notes、fields、图片和中英混排 | 字体准备、首屏、单字编辑的增量排版、打印/PDF | P50/P95 输入与帧耗时、页重排数、字体/GPU 内存、保真差异 |
+| 同一选区/滚动/冻结/缩放脚本，DPR 1 / 1.25 / 2 | WebGPU 与 Canvas2D、静态内容与动态覆盖层 | 帧时间、掉帧、无操作时 RAF、绘制命令重建和 GPU 上传次数/字节 |
+| 同一分列/排序/筛选/公式/透视数据 | TypeScript 小任务与 Worker/Rust/WASM，计入启动和传输 | 端到端耗时、取消延迟、过期结果拒绝、峰值与复制账本 |
+| 同一字体资源、WASM 版本、网络限速与重复开关文档脚本 | 缓存关闭/启用、按需字体/预热、资源加载失败后重试 | 下载/解压/编译时间、命中率、驻留内存、释放后残留、版本隔离 |
+| 同一双客户端断网/重连/重启脚本 | 服务确认、冲突重基、评论与版本恢复 | 确认延迟、重复提交、数据一致性、重放耗时和内存 |
+
+数据规模是待建立的基准矩阵，不是现有达标承诺。每次对比记录 CPU/RAM、系统、浏览器、backend、提交、release 参数、样本 hash、冷热运行和重复次数；不能通过漏画、替换媒体、降低公式精度或减少功能换取“加速”。测试、构建、浏览器与基准按用户要求后置，当前性能均未验收。
+
+## 7. 固定来源索引
+
+[W-sheet-toolbar]: https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/spreadsheeteditor/main/app/controller/Toolbar.js
+[W-lock]: https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/common/main/lib/util/utils.js#L1160
+[W-cell]: https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/spreadsheeteditor/main/app/controller/CellEditor.js#L145
+[W-data]: https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/spreadsheeteditor/main/app/controller/DataTab.js#L203
+[W-chart]: https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/spreadsheeteditor/main/app/controller/ChartTab.js#L173
+[W-pivot]: https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/spreadsheeteditor/main/app/controller/PivotTable.js
+[W-doc-toolbar]: https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/documenteditor/main/app/controller/Toolbar.js#L809
+[W-header]: https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/documenteditor/main/app/controller/HeaderFooterTab.js
+[W-protect]: https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/documenteditor/main/app/controller/DocProtection.js
+[W-forms]: https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/documenteditor/main/app/controller/FormsTab.js
+[W-review]: https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/common/main/lib/controller/ReviewChanges.js
+[W-license]: https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/LICENSE
+[X-build]: https://github.com/cryptpad/onlyoffice-x2t-wasm/blob/17bd0351dd86be42e98382086938e18969a4e7ab/Dockerfile#L663
+[X-main]: https://github.com/cryptpad/onlyoffice-x2t-wasm/blob/17bd0351dd86be42e98382086938e18969a4e7ab/core/X2tConverter/src/main.cpp#L92
+[X-attribution]: https://github.com/cryptpad/onlyoffice-x2t-wasm/blob/17bd0351dd86be42e98382086938e18969a4e7ab/ATTRIBUTION
+[C-proxy]: https://github.com/electroluxcode/onlyoffice-web-comp/blob/99dbe255893b82fba46b82b337c571eb7d41f668/src/components/onlyoffice-web-comp/internal/editor/x2t.ts
+[C-worker]: https://github.com/electroluxcode/onlyoffice-web-comp/blob/99dbe255893b82fba46b82b337c571eb7d41f668/src/components/onlyoffice-web-comp/internal/editor/x2t.worker.ts#L454
+[C-assets]: https://github.com/electroluxcode/onlyoffice-web-comp/blob/99dbe255893b82fba46b82b337c571eb7d41f668/src/components/onlyoffice-web-comp/internal/editor/x2t-assets.ts
+[C-bootstrap]: https://github.com/electroluxcode/onlyoffice-web-comp/blob/99dbe255893b82fba46b82b337c571eb7d41f668/src/components/onlyoffice-web-comp/util/initialize.ts
+[C-manager]: https://github.com/electroluxcode/onlyoffice-web-comp/blob/99dbe255893b82fba46b82b337c571eb7d41f668/src/components/onlyoffice-web-comp/core/editor-manager.ts
+[C-server]: https://github.com/electroluxcode/onlyoffice-web-comp/blob/99dbe255893b82fba46b82b337c571eb7d41f668/src/components/onlyoffice-web-comp/internal/editor/server.ts#L1289
+[C-license]: https://github.com/electroluxcode/onlyoffice-web-comp/blob/99dbe255893b82fba46b82b337c571eb7d41f668/LICENSE

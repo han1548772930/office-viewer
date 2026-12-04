@@ -1,5 +1,7 @@
 # 后端需求与后续实施范围
 
+2026-12-04 最新目标补充：在保持 Univer 开放配置与已有独立服务协议的前提下，对照 ONLYOFFICE 的协作/评论/修订/保护/保存/历史等对应行为，已有功能也要核查并修正。来源与差异见 [功能台账](ONLYOFFICE_FEATURE_PARITY.md) 和 [源码研究](ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)。web-comp 的 Mock EditorServer 是本地 SDK 适配，不能代替本项目持久服务；可采用有用算法和实现，不复制私有网络依赖形成另一套权威日志。测试、服务启动和性能测量继续后置。
+
 记录日期：2026-11-25，增量更新至 2026-11-29。状态：开发中、未验收。用户随后明确要求补齐后端和同步作业 Web API，原“后端暂缓”安排已解除。Office 解析/转换/写出继续由前端 Worker/Rust/WASM 完成，不再要求后端重复实现转换。真实进度见[独立服务与可选前端连接](feature-evidence/COMMON-06-07-collaboration.md#common-06-07-08-09-12-server-plugin-2026-11-29)及[服务启动与协议](../services/office-server/README.md)，下文历史需求以本次明确边界为准。
 
 ## 用户要求与项目归属

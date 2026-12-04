@@ -533,7 +533,7 @@ Canvas 另在处理 `lostpointercapture` 前核对真实事件目标，子输入
 
 ### 2026-12-04 Canvas 视觉、选区移动及输入光标续接
 
-本批落盘细节与主任务的共享渲染、FormulaBar、Footer 改动汇总于 [Canvas 视觉与动画专题](SHEET-02-canvas-visual-animation-2026-12-04.md)。Sheets 子任务持有 `rendering/spreadsheet/**`、`SpreadsheetCanvas.vue` 及相应测试草稿；通用 dash/物理像素协议和两个渲染后端由主任务持有。该批没有增加 Ribbon 常驻、插件或溢出根节点；隐藏行列控制是按可视手动隐藏区间生成的 Canvas 头部上下文入口，每个可视区间一个 Ant Button，数量随模型与视口变化。
+本批落盘细节与主任务的共享渲染、FormulaBar、Footer 改动汇总于 [Canvas 视觉与动画专题](#sheet-canvas-visual-animation-2026-12-04)。Sheets 子任务持有 `rendering/spreadsheet/**`、`SpreadsheetCanvas.vue` 及相应测试草稿；通用 dash/物理像素协议和两个渲染后端由主任务持有。该批没有增加 Ribbon 常驻、插件或溢出根节点；隐藏行列控制是按可视手动隐藏区间生成的 Canvas 头部上下文入口，每个可视区间一个 Ant Button，数量随模型与视口变化。
 
 | 对照点 | 固定来源（均为 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`） | 本地实际改动 |
 | --- | --- | --- |
@@ -554,3 +554,66 @@ Canvas 另在处理 `lostpointercapture` 前核对真实事件目标，子输入
 Context7 核对 Ant Button/Tooltip 与 Playwright Clock API；本地 Ant 为 1.8.3、Playwright 为 1.65.1，索引最近版本未覆盖对应 patch，前者返回 1.8.0 文档，后者回当前文档；仅按本地实际已有接口使用，并不把文档版本差异当作运行验收。此前只读解析覆盖本子任务 25 个脚本片段、1 个 Vue 模板、257 个相对引用，无解析/引用错误；后续物理像素与 retained 前缀变更再次定向收尾，实际统计以主任务最终记录为准。`git diff --check` 通过。测试、类型检查、构建、dev、浏览器、Rust/WASM、Office 往返和性能均未执行。
 
 仍待实现/核实及统一验收：条件规则预览 fixed 的最终 guide 样式、作者双线边框交叉处的完整擦除/连接细节、冻结边界原点 1.5 倍与 hover/拖动控制、resize 实时参考线和工具提示、冻结跨区选择的全部源代码 crossing 历史组合，以及真实浏览器字体/DPR/IME、保存重开、原生 Office 与性能证据。以上不以本批代码落盘标记为完成。
+
+<a id="sheet-canvas-visual-animation-2026-12-04"></a>
+
+<a id="sheet-canvas-visual-animation-2026-12-04--excel-线条颜色与-canvas-动画对齐"></a>
+## Excel 线条、颜色与 Canvas 动画对齐
+
+日期：2026-12-04。响应用户“单元格高亮线条粗细、其它线条、文字颜色和 Canvas 动画不同”的反馈，按固定 Univer v1.6.0 `eaf4cfa04fabdbcfc922c692f3450459f8a29546` 核对和修改。状态：**实现落盘，未验收**；测试、类型、构建、浏览器和性能仍统一后置。
+
+| 可观察行为 | 固定依据 | 本批修改 |
+| --- | --- | --- |
+| 普通选区与填充柄 | `sheets-ui/src/services/selection/const.ts:genNormalSelectionStyle`、`selection-control.ts:_updateLayoutOfSelectionControl`：primary.600，1 CSS px，7% 填充；柄 6px / 白边 1px，抵消 sheet scale | [selection.ts](../../packages/office-studio/src/rendering/spreadsheet/selection.ts)、[interaction-theme.ts](../../packages/office-studio/src/rendering/spreadsheet/interaction-theme.ts)、[scene.ts](../../packages/office-studio/src/rendering/spreadsheet/scene.ts)；选区/柄在屏幕 CSS 坐标绘制，DPR 由后端统一处理，作者边框继续按文档缩放 |
+| 表头 / 网格 / 冻结线 / 正文色 | `engine-render/src/components/sheets/extensions/{row,column}-header-layout.ts`、`sheet.render-skeleton.ts`、`sheets-ui/src/controllers/render-controllers/freeze.render-controller.ts`：13px 表头，gray.900 / gray.50 / gray.200；默认网格混合 gray.200→gray.900 7%；冻结 gray.300，2px / max(1,scale) | 同一交互主题和 Canvas scene；所有选区覆盖的行列头高亮，整轴选区单列填充，保留单元格作者文字颜色，缺省正文回到黑色 |
+| 高 DPI 的物理笔宽 | `engine-render/src/canvas.ts:162` 先设 DPR native transform，`context.ts:184/346` 的 `setLineWidthByPrecision` 按完整 native scale 抵消 DPR/zoom；普通选区 `_getScale` 使用 scene ancestor scale，保留 CSS px | 共享协议增加 `physicalPixelWidth`；网格/表头/作者单元格边框声明物理笔宽，选区和复制 UI 不声明。两个 driver 按各自实际 backing scale 绘制；冻结使用实心小矩形，低缩放 .2 CSS px 不被最小 1px 的 stroke quantization 放大 |
+| 普通点击选区移动 | `selection-render.service.ts:_canAnimateSelection`、`selection-control.ts:_animateMove`：单控制框、单格或完整合并当前格、左击且无修饰键、同冻结 pane，120ms `1-(1-t)^3`；reduced motion 停止 | [selection-animation.ts](../../packages/office-studio/src/rendering/spreadsheet/selection-animation.ts) 与 [SpreadsheetCanvas.vue](../../packages/office-studio/src/components/spreadsheet/SpreadsheetCanvas.vue)；逻辑选区立即生效，仅插值视觉轮廓/柄；键盘、拖选、滚动、缩放不套点击缓动 |
+| 复制框动画 | `selection-util.ts:createCopyPasteSelectionStyle`、`selection-control.ts:_startAntLineAnimation`、`engine-render/src/shape/dashedrect.ts`：蓝色 1.5px 实框，灰 10% 填充；白色 3px 圆头 `[0,8]` 点线，每请求帧向负相位移动 .6 CSS px，160 回绕 | 同 scene 构建蓝底框/白点层；[dashed-stroke.ts](../../packages/office-studio/src/rendering/dashed-stroke.ts) 在完整路径累计相位后裁剪，同冻结 pane 不重启相位，零长度圆头不能省略 |
+| 两种绘制后端 | 上述固定 Canvas 虚线可观察契约；本地保留 WebGPU 优先 / Canvas2D 回退 | [contracts.ts](../../packages/office-studio/src/rendering/contracts.ts) 增加 `dash/dashOffset/lineCap`；[Canvas2D](../../packages/office-studio/src/rendering/canvas2d.ts) 与 [WebGPU](../../packages/office-studio/src/rendering/webgpu.ts) 共用路径分段。圆点在 GPU 生成真实三角形，不把点线降为静态长虚线；后端不各自启动定时器 |
+| 公式栏与工作表标签 | `sheets-ui/src/views/formula-bar/FormulaBar.tsx`、`design/src/helper/class-utilities.ts`、`sheet-bar/sheet-bar-tabs/SheetBarItem.tsx`：gray.200 / 暗色 gray.600 分隔，actions 宽80px；标签常规 gray.900、活动 primary.700、500 字重、圆角/颜色过渡及标签作者色 | [SheetFormulaBar.vue](../../packages/office-studio/src/components/spreadsheet/SheetFormulaBar.vue)、[SheetFooter.vue](../../packages/office-studio/src/components/spreadsheet/SheetFooter.vue)，仍用 Antdv Next Input / TextArea / Button / Tooltip，样式取统一主题与 Ant token；不以改色覆盖作者文本 |
+
+动画通过既有 requestAnimationFrame 合帧；静止且无复制/拖动/移动时不要求连续帧，visibility、KeepAlive、reduced motion、编辑和卸载需释放对应调度。单元格富文本光标按固定 Docs TextRange（Sheets 编辑复用该输入引擎）的 500ms on / 500ms off 生命周期补齐；输入法、焦点和输入重置仍需真实浏览器核验。
+
+新增 UI/常驻 Ribbon 根为 0。用户此前反馈的导入合并单元格高亮完整性继续使用完整 merge 闭包与冻结 pane 投影；不能因本批线宽或动画改动回退为只画主格。内容命令、撤销、保存及跨单位光标与画布视觉分离。
+
+拖选 / 填充 / 行列头拖动还对照 `engine-render/src/scroll-timer.ts:_autoScroll`：默认顶部/左侧阈值为 0、底部15px、右侧60px，速度按超界距离逐帧计算；冻结 pane 分轴限制及越界切换独立处理。普通滚轮保留即时滚动，只有明确带 duration 的程序化滚动才对应上游 cubic 语义，未给所有滚动强加缓动。
+
+共享草稿：[虚线路径与 DPR 7 条](../../packages/office-studio/tests/rendering/dashed-stroke.contract.test.js)、[两个实际 driver 输出合同 3 条](../../packages/office-studio/tests/rendering/dashed-driver.contract.test.js)，均**未运行**。Sheets 自有 scene / 输入草稿与静态检查记录在 [SHEET-02]()。真实 WebGPU/Canvas2D、DPR 1/1.25/1.5/2、10%/100%/400% 缩放、深浅与自定义主题、合并跨冻结、复制/取消、连续快速点击/拖拽、IME/焦点、后台恢复及帧耗/内存未验收。GPU 圆点三角形与浏览器原生抗锯齿的最终效果仍需运行核对，未声称像素完全一致或性能达标。
+
+<a id="sheet-text-to-columns-2026-12-04"></a>
+
+<a id="sheet-text-to-columns-2026-12-04--sheet-02-文本分列"></a>
+## SHEET-02 文本分列
+
+状态：真实模型/命令及 Facade 接线在实现中，契约草稿未运行，**未验收**。不以本专题、公开方法数量或同步路径代替完整 Sheets/Pro 目标。固定参考版本为 Univer v1.6.0，commit `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。
+
+固定来源：
+
+- [FRange.splitTextToColumns](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/facade/f-range.ts#L2462)：三个可选参数依次为 `treatMultipleDelimitersAsOne`、`delimiter`、`customDelimiter`，返回 void；同步执行 `sheet.command.split-text-to-columns`。
+- [split-range-text.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/basics/split-range-text.ts)：`Tab=1/Comma=2/Semicolon=4/Space=8/Custom=16` 位掩码；自动识别统计含某分隔符的行数，平局按 Tab、Comma、Semicolon、Space，空间计数使用 trim 后文本，无命中默认 Tab。public rich body 优先并仅去掉最后的 CRLF。Custom 要求一个 UTF-16 code unit。
+- [split-text-to-columns.command.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/commands/commands/split-text-to-columns.command.ts)：单列源，输出相邻列，清除拆出单元格的正文/公式/共享公式/custom，保留目标样式，统一 undo/redo；容量不足时有插列 mutation。
+- [simple-command-handlers.spec.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets/src/commands/commands/__tests__/simple-command-handlers.spec.ts#L656)：含 B 列源、越界扩列、值 mutation 和历史顺序的固定样例。
+
+本地实现位于 [sheet-text-to-columns.ts](../../packages/office-studio/src/features/sheet-workbench/sheet-text-to-columns.ts) 与 [sheet-text-to-columns-commands.ts](../../packages/office-studio/src/api/sheet-text-to-columns-commands.ts)。该组新增 Ribbon 常驻、插件、溢出和上下文根入口均为 0；本次跟踪的是固定 Facade API 和命令，不将 Microsoft 365 专有 Data 向导加入 fixed OSS 根节点计数。完整 UI 入口仍以顶部清单和后续真实工作台链路为准。
+
+`planSheetTextToColumns` 独立于 Vue/Pinia/DOM，按 canonical 稀疏存储收集源文本，不为整列的空白行分配稠密矩阵。组合分隔符先转 UTF-16 字符类转义，正确处理 `]`、反斜线、换行等自定义字符；连续分隔符合并仅在显式开启时执行，不额外引入 CSV 引号解析或分隔字段类型猜测。结果保留字符串及中间空字段，未知分隔符位、非法布尔参数、多列源和超出 Excel 列上限在写入前拒绝。
+
+规划先授权完整源范围，再授权实际输出矩形及将被覆盖的 spill anchor 相关 footprint。输出矩形包含选定起始行到最后实际文本行，不把最后行的相对索引当作绝对行号。任何目标 merge 均拒绝；部分 spill 子格通过统一内容编辑检查拒绝。`applySheetTextToColumns` 在单一候选中准备全部输出与 padding 清空后写入，保留各目标格样式、无关来源以及未拆分源单元格的完整 author model。真正拆分的格清除 rich body、richText、公式、共享公式 ID、custom、公式/原生缓存和过期 table value 来源；同范围其他输出只清对应内容，最后实际文本行之后保持不变。
+
+命令的 DTO parser 在任何观察者签名遍历前使用 own descriptor 验证已知参数和范围，不调用 getter，拒绝对象/函数冒充数值或嵌套范围类型。命令共用 owner/history/revision/current-user 查询守卫，提交前复查完整目标读写权限与输入签名，统一 `commitWorkbook` 完成撤销重做、dirty 与持久状态；STOP 数据验证使整个候选失败。内容事件使用发布后的 workbook/revision/history 身份检查，观察者切换目标后不继续投递陈旧事件。No-op 和无文本源没有额外内容历史。
+
+已知固定源码边界及本地实现差异：
+
+| 固定代码可观察问题 | 本地选择 | 验收边界 |
+| --- | --- | --- |
+| `maxLength` 是数组长度，但目标 `endColumn = startColumn + maxLength` 多写一列 | 精确写到 `startColumn+width-1`，不改多余相邻格 | 模型草稿覆盖，尚无浏览器/Office 样本证据 |
+| `lastRow` 是相对源起点索引，命令直接用作绝对目标行 | 使用实际最大文本行号，非零起始行正常输出 | 同上 |
+| 未拆分源格的保留条件使用 `j===0` | 对任意源列的第一段，只有一段时保留完整源 cell | 同上；这是本地数据保留契约，未宣称已验证 Office 全部输入类型 |
+| capacity 插入从旧 `maxColumn-1` 开始，可能搬动已有末列 | 只增大容量至实际输出末列，保持原列索引、宽度、引用和资源位置 | 输出区域会覆盖邻格，这是固定 API 的真实写入行为；没有借容量增长做无关轴移动 |
+| 非文本源得到 undefined，固定矩形赋值可能清掉数值/布尔源格 | 未拆分/非文本源格保留，右侧既有输出 padding 按实际目标清空 | 明确差异，需 Office 样本统一核实 |
+
+当前同步实现有 250,000 个输出/实际写入格和 64 MiB 文本输入预算；split 使用 `limit` 在超列数或超预算前停止收集结果，不先分配百万字段数组。整列但稀疏小结果可沿同一路径执行。**更大真实结果的 Worker/Rust/WASM 分派尚未接入，是开发缺口，预算拒绝不能作为完整大表交付。** 该批没有性能测量，不能声称已优化、已零拷贝或已达标；读取/候选克隆仍使用现有 JavaScript 模型。
+
+[契约草稿](../../packages/office-studio/tests/sheet-text-to-columns.contract.test.js) 新增 11 个声明：固定 mask/按行计数和平局顺序、多个/自定义分隔符与连续合并、富文本正文来源、非零坐标和精确宽度、来源失效与目标样式、保留单段/数值源、稀疏整列读写范围、merge/ACL/spill 原子失败、取消/超列数/巨大字段数限制、getter 零调用、Facade/命令/撤销重做/重开/no-op/BeforeCommandExecute 取消/STOP 验证。它们是待执行草稿，没有以声明数推导覆盖率。
+
+静态收尾：3 个新脚本解析及 17 个相对引用检查通过，11 个测试声明可解析；测试、类型检查、构建、dev、浏览器、Rust/WASM、Office 往返与基准均未执行。主任务持有 Facade/Enum/index 和 OfficeStudio 命令注册及 observer preflight；完整 UI、超同步预算计算链路、全部样本与运行验收仍需继续推进。

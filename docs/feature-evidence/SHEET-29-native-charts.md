@@ -1,6 +1,6 @@
 # SHEET-22 / SHEET-24 / SHEET-29 原生图表读写
 
-更新：2026-12-03。历史原生读写批从 2026-11-24 开始；当前实现收口见本页后续记录及 [Sheets 交接](SHEET-implementation-readiness.md)。整体仍未验收。实现阶段的草稿后置安排已转入统一验证，下节分别记录本批真实通过项、失败修复和未覆盖边界；历史段落保留其当时状态。
+更新：2026-12-03。历史原生读写批从 2026-11-24 开始；当前实现收口见本页后续记录及 [Sheets 交接](IMPLEMENTATION_READINESS.md#sheet-readiness)。整体仍未验收。实现阶段的草稿后置安排已转入统一验证，下节分别记录本批真实通过项、失败修复和未覆盖边界；历史段落保留其当时状态。
 
 <a id="native-chart-sheets-2026-12-03"></a>
 
@@ -100,7 +100,7 @@
 
 ## 剩余差异与未核实项
 
-- canonical helper 已有 literal/unbound、headerless/disjoint、多个独立 native bubble series、重复 Y field 及扩展组合的导入投影；旧五类限制已由后续实现替代，见 [当前交接](SHEET-implementation-readiness.md)。这些不是本续批新增实现，真实文件和独立 Office 重开仍待验收。
+- canonical helper 已有 literal/unbound、headerless/disjoint、多个独立 native bubble series、重复 Y field 及扩展组合的导入投影；旧五类限制已由后续实现替代，见 [当前交接](IMPLEMENTATION_READINESS.md#sheet-readiness)。这些不是本续批新增实现，真实文件和独立 Office 重开仍待验收。
 - table filter 的 stored filteredRows 可能陈旧，尚需将本项目唯一 filter evaluator 的当前结果接入 export preparation；不能宣称表筛选源即时导出已经验收。
 - aggregation/top-N、非饼图百分比标签仍缺 native formula adapter；独立 tick 样式/长度、circle radar、smooth area、rose/half pie 等有明确诊断。
 - marker、hole、bubble scale、3D 尺寸和 stock gap 的 native 限制会 clamp。manifest 保存原值不等于 Office 表现完全相同。

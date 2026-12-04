@@ -1,5 +1,7 @@
 # Univer Facade and API Inventory
 
+Current target update (2026-12-04): preserve Univer v1.6.0 extensibility and configurable plugin / command / Facade contracts while implementing the corresponding ONLYOFFICE capabilities. This historical inventory remains a compatibility source, not a complete current API or feature audit. Existing behaviors must also be compared and corrected. See the [current feature review](ONLYOFFICE_FEATURE_PARITY.md), [source and performance research](ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md), and [extension contract](../PROJECT_EXECUTION_STANDARD.md#office-extension-contract). All replaceable UI uses Vue / `antdv-next`; useful source implementations may be reused with provenance and adaptation.
+
 Audit date: 2026-11-20
 
 Reference repository: `E:\rust_test\univer`

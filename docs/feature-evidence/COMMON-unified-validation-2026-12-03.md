@@ -9,7 +9,7 @@
 
 按用户最新指令，当前继续完整功能对齐并保留 Sheets / Docs 两个子任务；不运行测试、类型检查、前端构建、Rust/WASM、dev、浏览器、Office 往返或性能基准。下方 2026-12-03 日志只证明当时冻结代码，不能覆盖本日新增的样式目录、查询、元数据、段落、权限、节及 UI 扩展实现。
 
-本日新增实现、来源与未运行草稿分别记录于 [Sheets 查询/元数据](SHEET-02-selection-editing.md#sheet-data-region-current-cell-2026-12-04)、[Docs 段落](DOC-paragraph-api-2026-12-04.md)、[Docs 权限/节](DOC-permission-section-api-2026-12-04.md)、[共享目录与菜单](COMMON-style-menu-api-2026-12-04.md)。用户追加的 Canvas 线宽、颜色、文字和动画对齐正在同批落实，统一验证时必须检查合并/冻结/主题/DPR/缩放及动画释放。本批没有执行行为验证，全部 65 组继续未验收。
+本日新增实现、来源与未运行草稿分别记录于 [Sheets 查询/元数据](SHEET-02-selection-editing.md#sheet-data-region-current-cell-2026-12-04)、[Docs 段落](DOC-public-api.md#doc-paragraph-api-2026-12-04)、[Docs 权限/节](DOC-public-api.md#doc-permission-section-api-2026-12-04)、[共享目录与菜单](COMMON-01-02-workbench.md#common-style-menu-api-2026-12-04)。用户追加的 Canvas 线宽、颜色、文字和动画对齐正在同批落实，统一验证时必须检查合并/冻结/主题/DPR/缩放及动画释放。本批没有执行行为验证，全部 65 组继续未验收。
 
 <a id="final-batch-2026-12-03"></a>
 
@@ -40,7 +40,7 @@
 - 迷你图采用现有 Studio 模型与唯一公式引擎解析动态、命名、日期、3D 和显式加载的外部来源，Rust/Worker 分块采样。Canvas、截图、打印消费同一派生结果；当前帧按共享真实读取足迹核权，源、用户、历史与权限变化使旧结果失效。独立工作簿的投影缓存同时绑定视图与内容版本。
 - `sheet.command.set-sparklines-async` 和 `applySparklineMutationAsync` / `setSparklinesAsync` 复用普通候选、公式准备、异步来源校验与一次历史发布。新来源必须完成计算；旧损坏来源只允许保持原来源的样式修改、修复或删除。
 - Docs 水印覆盖真实表格分片、重复标题单一控件身份、断页、结构、空页与 note decoration 页的原生来源。条件页域、页差和 guarded inverse 均需要真实 Word 更新与重排验证。
-- 主题、图表原生公式足迹与剪贴板激活沿本轮既有改动收口。证据见 [共享](COMMON-implementation-readiness.md)、[Sheets](SHEET-implementation-readiness.md)、[Docs](DOC-implementation-readiness.md)。
+- 主题、图表原生公式足迹与剪贴板激活沿本轮既有改动收口。证据见 [共享](IMPLEMENTATION_READINESS.md#common-readiness)、[Sheets](IMPLEMENTATION_READINESS.md#sheet-readiness)、[Docs](IMPLEMENTATION_READINESS.md#doc-readiness)。
 
 ## 执行记录
 

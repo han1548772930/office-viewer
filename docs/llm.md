@@ -1,3 +1,11 @@
+# antdv-next 本地组件参考
+
+项目约定更新于 2026-12-04：保持 Univer 的开放配置契约，实现 ONLYOFFICE 对应办公功能；上游可复用代码中的 UI 必须迁移为 Vue / `antdv-next`。应用壳、Ribbon、菜单、弹层、表单、批注、内容控件、输入及 Canvas 覆盖层中的可替换控件均适用。Canvas 绘制、命中、选区与拖拽继续由编辑器内核负责。
+
+表单使用 Form / Form.Item 与对应输入组件，主题/语言/尺寸/方向通过统一 ConfigProvider。Modal/message/notification 静态方法不会自动继承上下文，使用 App/hook/context holder 或统一适配器。原生输入桥仅在组件无法承载必要事件/IME能力时保留，并记录依据；不将 DOM 输入值作为持久模型。
+
+完整规则见 [项目标准](../PROJECT_EXECUTION_STANDARD.md#office-extension-contract) 与 [功能纠错台账](ONLYOFFICE_FEATURE_PARITY.md)。下文保留原外部资料及各段 URL；站点根链接应结合对应上游 URL 阅读，不作为本地文件路径。2026-12-04 已通过 Context7 复核 Ant 官方 ConfigProvider/主题及弹层上下文说明；这不替代当前安装版本的统一验证。
+
 ---
 Title: Antdv Next Component Semantic Descriptions
 URL: https://www.antdv-next.com/llms-semantic.md

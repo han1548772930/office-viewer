@@ -19,7 +19,7 @@
 
 - 原生 `document_watermark::tests` 家族 **43 / 43 通过**，exit 0；[真实日志](../../test-results/docs-unified-2026-12-03/watermark-family-verified.log)。包含无文本 table 原生 ZIP、break/空结构、两类 note 与 decoration 来源、完整 original/native inverse、单一绑定/原子/重复控件、外部改写拒绝；不据此声称 Word 页定位与字段更新已验收。
 - Docs 工作台浏览器 **6 / 6 通过**；[真实日志](../../test-results/docs-unified-2026-12-03/docs-browser-final.log)。真实 Canvas/Ant 输入、选择、图片/表格/粘贴及右键链路；组合事件测试不代替真实 Windows IME。
-- 本轮 Docs 失败合同定向 **273 / 273**、TOC/embedded/print 定向 **250 / 250** 通过；[前者日志](../../test-results/docs-unified-2026-12-03/docs-final-failures-regression.log)、[后者日志](../../test-results/docs-unified-2026-12-03/docs-toc-embedded-print.log)。范围有重叠，不累计为独立验收数；完整范围见 [Docs 清单](DOC-implementation-readiness.md#docs-unified-regression-2026-12-03)。
+- 本轮 Docs 失败合同定向 **273 / 273**、TOC/embedded/print 定向 **250 / 250** 通过；[前者日志](../../test-results/docs-unified-2026-12-03/docs-final-failures-regression.log)、[后者日志](../../test-results/docs-unified-2026-12-03/docs-toc-embedded-print.log)。范围有重叠，不累计为独立验收数；完整范围见 [Docs 清单](IMPLEMENTATION_READINESS.md#doc-readiness--docs-unified-regression-2026-12-03)。
 
 本轮确认并修复 page-flow 完整 freshness 的 settings 依赖和无文本表格派生 drawing proof。`word/settings.xml` 使用既有完整 signature 检查 mixed content/comments/PI；原始作者子树未包含的投影 drawing 从真实集合差求得，随完整 inverse 消费其派生 proof。测试继续比较完整原始 part/native signature、每份 drawing 和 restored physical-layout proof、原始行高及分页符。第二节继承时物化的 header/footer 引用以无水印 writer baseline 的完整 main-part signature 验证逆变换，不保留不属于作者源的派生引用。
 
@@ -210,7 +210,7 @@ API owner 同时用于 Canvas 缓存归属；相同文档 ID 换 Studio / Facade
 
 ## DOC-20 整表控件归属与无文本续页
 
-日期：2026-12-03，续接 2026-12-02 实现，状态：未验收。当前普通段落/对象/表格/奇偶空白页 page-flow、note/控件条件页眉和 guarded inverse 已存在；上述 2026-11-29 的全部缺失描述保留历史时点，当前剩余归属以 [Docs 收口清单](DOC-implementation-readiness.md) 为准。本轮新增常驻、扩展、溢出及上下文入口均为零。
+日期：2026-12-03，续接 2026-12-02 实现，状态：未验收。当前普通段落/对象/表格/奇偶空白页 page-flow、note/控件条件页眉和 guarded inverse 已存在；上述 2026-11-29 的全部缺失描述保留历史时点，当前剩余归属以 [Docs 收口清单](IMPLEMENTATION_READINESS.md#doc-readiness) 为准。本轮新增常驻、扩展、溢出及上下文入口均为零。
 
 固定来源沿用 v1.6.0 `packages/watermark/src/plugin.ts`、`controllers/watermark.render.controller.ts` 及 `packages/engine-render/src/components/sheets/watermark` 的同一水印配置/图层契约。物理页切分是本项目 Office 投影责任：既有 `document-block-continuation.ts` 的 source cursor 与 `LayoutTableFragment` 为唯一来源，不能由文字长度或缓存 PAGE 值构造第二套分页。
 
@@ -245,7 +245,7 @@ table offset0 仅是 DTO 占位，不能直接当作源表起点 PAGEREF 证据�
 
 只有这些合同实际执行后才记录 ZIP 验证结果；真实 Word Fields.Update/Repaginate、PAGEREF 在 note/重复标题/行高空白页的物理定位、REF 随原控件值更新、Office 保存重开与性能仍单独验收。当前无文本 carrier 和 single-owner 重复标题的生产 Rust 已由主任务接线并进行统一验证前复核；不以草稿存在或拒绝分支充当完整功能完成。
 
-新增 Rust 文件已按 `.agent/AGENTS.md` 使用 rustfmt 格式化。追加静态结果为两个 Rust 文件只读语法、新草稿 100 列/空白、十九个父 helper、一处模块挂载、八条声明、三份文档八十八个本地链接/锚点与 diff 全部通过；测试、Cargo/WASM、类型、构建、dev、浏览器及基准运行均为零。共享效果 DAG 的 HEAD 调用链及待组合验收依据见 [Docs 收口清单](DOC-implementation-readiness.md)。
+新增 Rust 文件已按 `.agent/AGENTS.md` 使用 rustfmt 格式化。追加静态结果为两个 Rust 文件只读语法、新草稿 100 列/空白、十九个父 helper、一处模块挂载、八条声明、三份文档八十八个本地链接/锚点与 diff 全部通过；测试、Cargo/WASM、类型、构建、dev、浏览器及基准运行均为零。共享效果 DAG 的 HEAD 调用链及待组合验收依据见 [Docs 收口清单](IMPLEMENTATION_READINESS.md#doc-readiness)。
 
 <a id="doc-20-empty-source-pages-2026-12-03"></a>
 
@@ -268,7 +268,7 @@ table offset0 仅是 DTO 占位，不能直接当作源表起点 PAGEREF 证据�
 
 新增 [document_watermark_empty_page_tests.rs](../../crates/office-parser/src/document_watermark_empty_page_tests.rs) 为 **9 条 Rust 草稿、运行 0**；[父合同](../../crates/office-parser/src/document_watermark_page_flow_tests.rs) 仅追加模块挂载。实际 ZIP 草稿检查 break carrier 和原 token、normalization inverse、columnBreak、四类空结构的 native input paragraph、horizontal/stacked row 切片、原文本/单一控件、两类 note 的 separator/notice PAGEREF 算术、非法来源及 source/header/separator 外部改写拒绝整份 inverse。
 
-本轮只读静态结果：11 个生产 TS 与两份 JS 草稿共 13 文件、141 处相对引用，语法/引用失败零；8 个生产 Rust 与两个 Rust 草稿文件仅用 rustfmt --emit stdout / skip_children 读取语法，10 文件通过、无写出。新增 Rust 文件已按 100 列格式化。声明/展开、文档链接/锚点、来源路径与 diff 的最终静态结果见 [Docs 交接清单](DOC-implementation-readiness.md#docs-empty-source-static-2026-12-03)。未运行产品函数、测试、类型检查、前端/Cargo/WASM 构建、dev、浏览器、Office 或性能。
+本轮只读静态结果：11 个生产 TS 与两份 JS 草稿共 13 文件、141 处相对引用，语法/引用失败零；8 个生产 Rust 与两个 Rust 草稿文件仅用 rustfmt --emit stdout / skip_children 读取语法，10 文件通过、无写出。新增 Rust 文件已按 100 列格式化。声明/展开、文档链接/锚点、来源路径与 diff 的最终静态结果见 [Docs 交接清单](IMPLEMENTATION_READINESS.md#doc-readiness--docs-empty-source-static-2026-12-03)。未运行产品函数、测试、类型检查、前端/Cargo/WASM 构建、dev、浏览器、Office 或性能。
 
 统一验证须覆盖来源组合、nested break 与空结构相邻、逻辑页号重置、完整 note/控件/重复标题、源映射生成顺序以及真实 Word Fields.Update / Repaginate 后的 PAGEREF 物理定位。尤其超长 special story 与普通 note 的页差来自本项目实测布局，尚无 Word 等价证据。完整 Writer→Parser→独立 Office→Parser、WebGPU/Canvas2D、复制字节与峰值内存/大样本性能保持未验收；草稿或 unprojectedPages 为空不能替代验收。
 

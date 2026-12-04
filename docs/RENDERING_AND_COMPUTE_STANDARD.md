@@ -7,6 +7,10 @@
 
 模块和依赖见 [完整工作台架构](../PROJECT_EXECUTION_STANDARD.md#workbench-architecture)；具体库调用、缓冲所有权与边界复制见 [WASM 平台与内存契约](RENDERING_AND_COMPUTE_STANDARD.md#wasm-platform-contract)。
 
+2026-12-04 补充：在保持 Univer 开放配置和单一模型/命令契约的前提下，采用 ONLYOFFICE 中有用的功能及性能实现；已有能力也需要对照并纠错，见 [功能台账](ONLYOFFICE_FEATURE_PARITY.md) 和 [源码/性能研究](ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)。可以直接采用独立算法或适配格式代码，前端 UI 必须迁移为 `antdv-next`；上游 iframe/SDK/Editor.bin 不能变成第二份权威模型或历史。Worker、缓存和 WASM 已有实现先复用和测量，不把“参考项目有此机制”当成本项目缺少它或已证明更快。
+
+适合的 C++ 实现允许直接移植为 Rust，按 [.agent/AGENTS.md](../.agent/AGENTS.md) 和既有计算域/IO职责接入；转换数值类型、编码、所有权与平台 API 时保留功能语义，不机械复制全局文件系统/指针生命周期。移植前后相同样本的功能、内存、取消和性能统一后置验证，不要求先引入 C++/Emscripten 运行时。
+
 ## 1. 渲染路径
 
 - Sheets 网格/行列头/选区/冻结区域/绘图，以及 Docs 页面/文字/表格/对象/选区，以 Canvas 为编辑内容的渲染载体。

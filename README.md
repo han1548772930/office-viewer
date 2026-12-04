@@ -1,6 +1,6 @@
 # Office Viewer / Office Studio
 
-使用 Vue 3、TypeScript、Pinia 与 Rust/WASM 实现 Sheets / Docs 办公工作台。界面组件使用 antdv-next，正文与网格使用 Canvas；渲染后端优先 WebGPU，不可用时回退 Canvas2D。完整目标包括 Univer Sheets / Docs 的 Pro 能力，当前各功能仍按清单保持未验收，不将已有 API、按钮或构建成功等同于完整对齐。
+使用 Vue 3、TypeScript、Pinia 与 Rust/WASM 实现 Sheets / Docs 办公工作台。目标是在达到 Univer v1.6.0 的灵活性、可配置性和插件/Facade/命令契约的前提下，实现 ONLYOFFICE 对应办公功能，并保留原全部 Pro 范围。界面控件使用 `antdv-next`，正文与网格使用 Canvas；WebGPU 优先、Canvas2D 回退。已有功能也需比对纠错，未完成能力可采用适合架构的上游源码，见 [功能对照](docs/ONLYOFFICE_FEATURE_PARITY.md) 和 [源码/性能参考](docs/ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)。当前均未完成完整验收，先实现再统一测试。
 
 ## 开始开发
 

@@ -1,6 +1,6 @@
 # Docs 统一验证：2026-12-03
 
-固定来源为 Univer v1.6.0；完整 23 组 Docs 与 Pro 范围保持。本文续接 [Docs 收口清单](DOC-implementation-readiness.md) 和 [2026-12-01 报告](DOC-unified-validation-2026-12-01.md)，复用仍有效的结果，分开记录实现、合同、浏览器和独立 Office 验收。下列定向结果不能替代全部参数、主题、权限、IME、双渲染后端与性能组合。
+固定来源为 Univer v1.6.0；完整 23 组 Docs 与 Pro 范围保持。本文续接 [Docs 收口清单](IMPLEMENTATION_READINESS.md#doc-readiness) 和 [2026-12-01 报告](DOC-unified-validation-2026-12-01.md)，复用仍有效的结果，分开记录实现、合同、浏览器和独立 Office 验收。下列定向结果不能替代全部参数、主题、权限、IME、双渲染后端与性能组合。
 
 | 本轮范围 | 真实结果 | 证据与边界 |
 | --- | --- | --- |
