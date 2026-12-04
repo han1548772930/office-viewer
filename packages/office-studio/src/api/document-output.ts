@@ -6,7 +6,7 @@ import { documentUsesTraditionalPagination } from '../features/document/model/do
 import { createRun } from '../features/document/model/document-model'
 import { assertDocumentBodySerializable } from './document-body-codec'
 import { bodyRecord, documentParagraphStyleToBody, documentRunStyleToBody } from './document-body-style'
-import { documentSectionSetupToBody } from './document-body-section'
+import { documentBodyTopLevelSections, documentSectionSetupToBody } from './document-body-section'
 import { documentPublicBodyIndex } from './document-public-body'
 import { writePublicDocumentStories } from './document-output-stories'
 import { writePublicDocumentNotes } from './document-output-notes'
@@ -32,7 +32,7 @@ export function documentToPublicSnapshot(model: DocumentModel, revision = 0): Un
   if (typeof sourceRevision !== 'number' || !Number.isSafeInteger(sourceRevision) || sourceRevision < 0 || !Number.isSafeInteger(sourceRevision + revision)) {
     throw new RangeError('文档公开版本或累计编辑版本超出安全整数范围。')
   }
-  const data = documentPublicBodyIndex(model).data, sections = data.body.sectionBreaks ?? []
+  const data = documentPublicBodyIndex(model).data, sections = documentBodyTopLevelSections(data.body)
   for (const [index, sectionId] of documentSectionIds(model).entries()) {
     const section = sections[index]
     if (!section) continue

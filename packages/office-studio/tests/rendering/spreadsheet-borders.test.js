@@ -111,25 +111,25 @@ test('screen-aligned drawing frames close corners, while a shear keeps all vecto
 
 test('grid scene requests pixel alignment without changing authored border geometry', () => {
   const result = scene(geometry({ A1: { value: 'text', border: { right: pen } } }), { ...viewport, zoom: 1.25, scrollLeft: 17.3 })
-  const grid = result.commands.filter(command => command.kind === 'rect' && ['#e5e9f0', '#dfe5ee'].includes(command.stroke))
+  const grid = result.commands.filter(command => command.kind === 'rect' && ['#d5d7dc', '#E3E5EA'].includes(command.stroke))
   assert.ok(grid.length > 10)
   assert.ok(grid.every(command => command.pixelSnap === true))
-  assert.ok(colored(result).every(command => command.pixelSnap === undefined))
+  assert.ok(colored(result).every(command => command.pixelSnap === true && command.physicalPixelWidth === true))
   assert.equal(pixelAlignedLineStroke({ x1: 1, y1: 1, x2: 5, y2: 3 }, 1, 1.25, 1.25, 1.25), undefined)
 })
 
 test('dash clipping retains its original phase even when the visible side starts inside a distant cycle', () => {
   const lines = createSheetBorderLines(0, 0, 1000, 0, 'dashed', '#123456', 1, { x: 101, y: -2, width: 18, height: 4 })
-  assert.deepEqual(lines.map(line => [round(line.x1), round(line.x2)]), [[102, 106], [108, 112], [114, 118]])
+  assert.deepEqual(lines.map(line => [round(line.x1), round(line.x2)]), [[102, 105], [108, 111], [114, 117]])
   const reverse = createSheetBorderLines(1000, 0, 0, 0, 'dashed', '#123456', 1, { x: 881, y: -2, width: 18, height: 4 })
-  assert.deepEqual(reverse.map(line => [round(line.x1), round(line.x2)]), [[898, 894], [892, 888], [886, 882]])
-  assert.deepEqual(sheetBorderDashPattern('slant-dash-dot'), [4, 2, 1, 2])
+  assert.deepEqual(reverse.map(line => [round(line.x1), round(line.x2)]), [[898, 895], [892, 889], [886, 883]])
+  assert.deepEqual(sheetBorderDashPattern('slant-dash-dot'), [2, 5, 2, 2, 5, 2])
 })
 
 test('dash geometry is bounded by the visible interval for long horizontal and diagonal borders', () => {
   const clip = { x: 10_000_001, y: -2, width: 300, height: 4 }
   const lines = createSheetBorderLines(0, 0, 30_000_000, 0, 'dotted', '#123456', 1, clip)
-  assert.ok(lines.length > 90 && lines.length < 110)
+  assert.ok(lines.length > 70 && lines.length < 85)
   assert.ok(lines.every(line => line.x1 >= clip.x - .5 && line.x2 <= clip.x + clip.width + .5))
   const diagonal = createSheetBorderLines(0, 0, 30_000_000, 30_000_000, 'dash-dot', '#123456', 1,
     { x: 20_000_000, y: 20_000_000, width: 300, height: 300 })
@@ -137,17 +137,29 @@ test('dash geometry is bounded by the visible interval for long horizontal and d
   assert.deepEqual(createSheetBorderLines(0, 0, 1000, 0, 'thin', '#123456', 1, { x: 100, y: 5, width: 300, height: 10 }), [])
 })
 
-test('double and hair pens use zoomed width and perpendicular offsets on shared backend commands', () => {
+test('double geometry and hair dash lengths zoom while pen widths remain stable', () => {
   const clip = { x: -10, y: -10, width: 100, height: 100 }
   const double = createSheetBorderLines(0, 0, 40, 40, 'double', '#123456', 2, clip)
   assert.equal(double.length, 2)
   assert.ok(Math.abs(double[0].x1 + double[0].y1) < 1e-12)
   assert.ok(Math.abs(Math.hypot(double[0].x1, double[0].y1) - 1.6) < 1e-12)
-  assert.equal(double[0].width, 2)
+  assert.equal(double[0].width, 1)
   assert.equal(createSheetBorderLines(0, 0, 40, 0, 'hair', '#123456', 2, clip)[0].width, 1)
   assert.deepEqual(createSheetBorderLines(0, 0, 40, 0, 'none', '#123456', 1, clip), [])
   assert.deepEqual(createSheetBorderLines(0, 0, 40, 0, 'thin', '#123456', 1, { ...clip, width: 0 }), [])
   assert.deepEqual(createSheetBorderLines(NaN, 0, 40, 0, 'thin', '#123456', 1, clip), [])
+})
+
+test('fixed border styles retain their one, two or three pixel pens and default to black without replacing authored colors', () => {
+  const clip = { x: -5, y: -5, width: 100, height: 100 }
+  for (const zoom of [.5, 1, 2, 4]) for (const [style, width] of [['hair', 1], ['thin', 1], ['medium-dashed', 2], ['thick', 3]]) {
+    const lines = createSheetBorderLines(0, 0, 40, 0, style, '#102030', zoom, clip)
+    assert.ok(lines.length > 0); assert.ok(lines.every(line => line.width === width && line.physicalPixelWidth === true && line.color === '#102030'))
+  }
+  const result = scene(geometry({ A1: { value: '', border: { left: { style: 'thin' }, right: 'thin:', bottom: pen } } }))
+  const lines = result.commands.filter(command => command.kind === 'line')
+  assert.equal(lines.filter(line => line.color === '#000000').length, 2)
+  assert.ok(lines.some(line => line.color === pen.color))
 })
 
 test('an explicitly cleared physical segment interrupts the imported main-cell merged side', () => {

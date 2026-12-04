@@ -134,35 +134,37 @@ test('successive body inputs keep overrides while content history and saved runs
   assert.equal(history(studio, document.id).dirty, false)
 })
 
-test('indexed facade input consumes CJK font overrides and explicit automatic color clears', () => {
+test('interactive text input consumes CJK font overrides and explicit automatic color clears', () => {
   const block = paragraph('body', '汉'); block.runs[0].highlight = 'yellow'
   const { studio, document } = openDocument([block]), caret = selection(point('body', 1))
   document.executeCommand({ id: 'doc.command.format-text', patch: { fontFamily: '仿宋' }, clearFields: ['color', 'highlight'] }, caret)
-  assert.equal(document.insertText(1, '字'), true)
+  assert.equal(document.executeCommand({ id: 'doc.command.insert-text', text: '字' }, caret).changed, true)
   const inserted = document.getModel().blocks[0].runs.find(run => run.text === '字')
   assert.deepEqual([inserted.fontFamily, inserted.eastAsiaFontFamily, inserted.color, inserted.highlight], ['仿宋', '仿宋', 'auto', undefined])
   assert.equal(Object.hasOwn(document.getInputMarks(), 'color'), true)
   assert.deepEqual(history(studio, document.id), { undo: 1, redo: 0, dirty: true })
 })
 
-test('indexed offsets address paragraph separators and preserve independent table-cell boundaries', () => {
+test('public offsets address paragraph separators and preserve independent table-cell structures while replacing selected content', () => {
   const { document } = openDocument([paragraph('body', 'AB'), paragraph('next', 'CD')])
   assert.deepEqual(indexedInput.documentSelectionAtBodyRange(document.getModel(), 2, 3), selection(point('body', 2), point('next', 0)))
   assert.equal(document.replaceRange(2, 3, '!'), true); assert.equal(document.getText(), 'AB!CD')
   const table = paragraph('table', ''); table.type = 'table'; table.runs = []; table.metadata.table = docModel.createTable(1, 2)
   const first = table.metadata.table.rows[0].cells[0].blocks[0], second = table.metadata.table.rows[0].cells[1].blocks[0]
   first.runs = [docModel.createRun('A')]; second.runs = [docModel.createRun('B')]
-  const other = openDocument([table], { id: 'table-input' }), original = copy(other.document.getModel())
+  const other = openDocument([table], { id: 'table-input' })
   const from = other.document.getParagraph(first.id).getInfo().startOffset, to = other.document.getParagraph(second.id).getInfo().endOffset
-  assert.throws(() => other.document.replaceRange(from, to, 'X'), /independent table cells/)
-  assert.deepEqual(other.document.getModel(), original)
+  assert.equal(other.document.replaceRange(from, to, 'X'), true)
+  assert.equal(other.document.getParagraph(first.id).getText(), 'X'); assert.equal(other.document.getParagraph(second.id).getText(), '')
+  assert.equal(other.document.getModel().blocks[0].metadata.table.rows[0].cells.length, 2)
 })
 
-test('indexed replacement refuses to remove an unaddressed non-text block', () => {
+test('public stream replacement removes a selected drawing token and retains the right surviving paragraph', () => {
   const image = { ...paragraph('image', ''), type: 'image', runs: [], metadata: { image: { src: 'data:image/png;base64,AA==', width: 10, height: 10, alt: 'kept' } } }
-  const { studio, document } = openDocument([paragraph('body', 'AB'), image, paragraph('next', 'CD')]), original = copy(document.getModel())
-  assert.throws(() => document.replaceRange(1, 4, 'X'), /non-text blocks/)
-  assert.deepEqual(document.getModel(), original); assert.equal(history(studio, document.id).undo, 0)
+  const { studio, document } = openDocument([paragraph('body', 'AB'), image, paragraph('next', 'CD')])
+  assert.equal(document.replaceRange(1, 4, 'X'), true)
+  assert.equal(document.getBody().dataStream, 'AXCD\r\n'); assert.equal(document.getParagraph('body'), null)
+  assert.equal(document.getParagraph('next').getText(), 'AXCD'); assert.equal(history(studio, document.id).undo, 1)
 })
 
 test('invalid Unicode boundaries, stale offsets and bad format patches preserve the existing session', () => {
@@ -375,7 +377,7 @@ test('a BeforeCommandExecute content edit rejects the facade input based on the 
   document.executeCommand({ id: 'doc.command.format-text', patch: { bold: true } }, caret)
   let nested = false
   studio.events.addEvent('BeforeCommandExecute', event => {
-    if (!nested && event.id === 'doc.command.insert-text') {
+    if (!nested && event.id === 'doc.command.replace-public-range') {
       nested = true; document.mutate('Rename', 'doc.command.before-input-rename', model => { model.name = 'Changed by hook' })
     }
   })

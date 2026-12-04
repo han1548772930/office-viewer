@@ -19,6 +19,8 @@ import { documentHyperlinks } from '../features/document/services/document-hyper
 import { prepareDocumentChartResourceEdit } from '../features/document/charts/document-chart-resources.ts'
 import { documentShapeMutationPermissionTargets } from '../features/document/shapes/document-shape-permissions.ts'
 import { documentParagraphBorderValue } from '../features/document/model/document-horizontal-line'
+import { removeDeletedDocumentRepeatingNoteScopes } from '../features/document/services/repeating-content-control-copy'
+import { reconcileDocumentNotesAfterStructure } from '../features/document/notes/document-notes'
 
 export interface DocumentEditorCommandRequest {
   unitId: string
@@ -76,6 +78,7 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.remove-paragraph': '删除独立段落',
   'doc.command.delete-public-range': '删除公开文档范围',
   'doc.command.insert-public-rule': '插入公开段落水平线',
+  'doc.command.replace-public-range': '替换公开文档范围',
   'doc.command.insert-page-break': '插入分页符',
   'doc.command.insert-column-break': '插入分栏符',
   'doc.command.insert-section-break': '插入分节符',
@@ -290,7 +293,14 @@ export function applyDocumentEditorCommand(model: DocumentModel, request: Docume
     const before = cloneModel(model), candidate = cloneModel(model)
     const next = applyDocumentEditorCommandMutation(candidate, request, permissionContext)
     const publicStructureEdit = request.command.id === 'doc.command.insert-paragraph' || request.command.id === 'doc.command.remove-paragraph'
-      || request.command.id === 'doc.command.delete-public-range' || request.command.id === 'doc.command.insert-public-rule'
+      || request.command.id === 'doc.command.delete-public-range' || request.command.id === 'doc.command.insert-public-rule' || request.command.id === 'doc.command.replace-public-range'
+    if (publicStructureEdit) {
+      // The auxiliary host has already been applied. Inspect the complete
+      // original tree before orphan pruning so locked note bodies reject the
+      // entire edit, including nested notes, controls and comment anchors.
+      removeDeletedDocumentRepeatingNoteScopes(before, candidate)
+      reconcileDocumentNotesAfterStructure(candidate, new Set())
+    }
     const editResult = publicStructureEdit && before.contentControls?.length
       ? synchronizeDocumentContentControlsAfterEdit(before, candidate, { origin: 'text-input' }) : undefined
     const bindings = editResult ? synchronizeDocumentContentControlBindings(before, candidate,
@@ -327,7 +337,7 @@ export function applyDocumentEditorCommand(model: DocumentModel, request: Docume
 
 function applyDocumentEditorCommandMutation(model: DocumentModel, request: DocumentEditorCommandRequest, permissionContext: DocumentPermissionContext): DocumentSelection {
   const host = request.command.host, scoped = host ? documentModelForBlockHost(cloneModel(model), host, true) : model
-  const selection = (request.command.id === 'doc.command.insert-paragraph' || request.command.id === 'doc.command.insert-public-rule') && !scoped.blocks.length
+  const selection = (request.command.id === 'doc.command.insert-paragraph' || request.command.id === 'doc.command.insert-public-rule' || request.command.id === 'doc.command.replace-public-range') && !scoped.blocks.length
     ? cloneDocumentSelection(request.selection) : resolveDocumentEditorSelection(scoped, request.selection)
   let codeSelection: DocumentSelection | undefined
   if (!selection.tableSelection && (request.command.id === 'doc.command.insert-text' || request.command.id === 'doc.command.delete')) {

@@ -3,7 +3,7 @@ import type { OfficeStudio } from './office-studio'
 import { cloneModel } from '../domain/serialization'
 import { bodyRecord, type UniverBodyRecord } from './document-body-style'
 import { documentToPublicSnapshot } from './document-output'
-import { documentSectionSetupToBody } from './document-body-section'
+import { documentBodyTopLevelSections, documentSectionSetupToBody } from './document-body-section'
 import { FDocumentObjectPermission } from './document-permission'
 import { getDocumentSectionPermissionObjectId } from './document-permission-objects'
 import { documentLocalSectionId } from '../features/document/model/document-public-section-id'
@@ -133,7 +133,7 @@ export class FDocumentSection {
   private resolve() {
     const model = this.document.getModel(); assertTraditionalDocumentSections(model)
     assertDocumentSnapshotViewPermission(model, this.api.currentUserId)
-    const sections = documentToPublicSnapshot(model).body!.sectionBreaks as UniverBodyRecord[], index = sections.findIndex(section => section.sectionId === this.sectionId)
+    const sections = documentBodyTopLevelSections(documentToPublicSnapshot(model).body!), index = sections.findIndex(section => section.sectionId === this.sectionId)
     const localId = documentLocalSectionId(model, this.sectionId)
     if (index < 0 || !localId) throw new Error(`Document section with id ${this.sectionId} not found.`)
     return { index, localId, config: cloneModel(sections[index]!), sections }
@@ -144,7 +144,7 @@ export function getDocumentSections(api: OfficeStudio, document: FDocument): FDo
   const model = document.getModel()
   assertDocumentSnapshotViewPermission(model, api.currentUserId)
   if (documentPublicFlavor(model) !== 1) return []
-  return (documentToPublicSnapshot(model).body!.sectionBreaks ?? []).map(section => new FDocumentSection(api, document, String(section.sectionId)))
+  return documentBodyTopLevelSections(documentToPublicSnapshot(model).body!).map(section => new FDocumentSection(api, document, String(section.sectionId)))
 }
 export function insertPublicDocumentSection(api: OfficeStudio, document: FDocument, offset: number, options: DocumentInsertSectionBreakOptions = {}): FDocumentSection | null {
   assertTraditionalDocumentSections(document.getModel())

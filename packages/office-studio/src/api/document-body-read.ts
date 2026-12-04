@@ -5,7 +5,7 @@ import { createParagraph, createRun, documentId, runText, tableForBlock } from '
 import { isDocumentTextBoundary } from '../features/document/model/document-story'
 import { bodyNumber, bodyRecord, documentRunStyleFromBody, documentRunStyleSource, type UniverBodyRecord } from './document-body-style'
 import { documentBodyNamedStyle, documentBodyParagraphMarks, documentParagraphFromBody } from './document-body-paragraph'
-import { documentSectionSetupFromBody, documentSectionTypeFromBody } from './document-body-section'
+import { documentBodyTopLevelSections, documentSectionSetupFromBody, documentSectionTypeFromBody } from './document-body-section'
 import { documentTableFromBody } from './document-body-table'
 import { documentCalloutFromBody, documentCodeFromBody, documentColumnGroupFromBody } from './document-body-structures'
 import { applyDocumentBodyBlockSource, documentBodyOfficeSource, documentBodyRunMetadata } from './document-body-source'
@@ -99,14 +99,16 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
     if (generatedRanges.has(at)) throw new RangeError('注释生成标记位置重复。')
     generatedRanges.set(at, { rangeId: documentBodyIdentity(raw.rangeId, '生成标记'), ...(separator ? { separator } : {}) })
   }
-  const sectionSources: UniverBodyRecord[] = [], sectionIds = new Set<string>()
+  const allSectionSources: UniverBodyRecord[] = [], sectionIds = new Set<string>()
   for (let at = stream.indexOf(T.section); at >= 0; at = stream.indexOf(T.section, at + 1)) {
     if (latexAt(at)) continue
     const raw = sections.get(at) ?? {}, sectionId = documentBodyIdentity(raw.sectionId ?? documentId('section'), '分节')
     if (sectionIds.has(sectionId)) throw new TypeError(`分节标识重复：${sectionId}`)
     sectionIds.add(sectionId); documentSectionTypeFromBody(raw.sectionType)
-    sectionSources.push({ ...cloneModel(raw), startIndex: at, sectionId })
+    allSectionSources.push({ ...cloneModel(raw), startIndex: at, sectionId })
   }
+  const sectionSources = documentBodyTopLevelSections({ ...body, sectionBreaks: allSectionSources })
+  const cellSectionSources = new Map(allSectionSources.map(section => [Number(section.startIndex), section]))
   const nextSections = new Map(sectionSources.slice(0, -1).map((section, index) => [Number(section.startIndex), sectionSources[index + 1]!]))
   if (body.renderedPageBreaks !== undefined) {
     if (!Array.isArray(body.renderedPageBreaks)) throw new TypeError('软分页位置必须为数组。')
@@ -238,6 +240,12 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
       if (token === T.paragraph) { const end = cursor++; flush(end, true, true); start = cursor; continue }
       if (token === T.section) {
         flush(cursor, false); const offset = cursor++
+        if (until === T.cellEnd) {
+          let closing = cursor
+          while (nonprinting.has(stream[closing]!)) closing++
+          if (stream[closing] !== T.cellEnd) throw new RangeError('单元格的分节终止符必须位于单元格结束标记之前。')
+          start = cursor; continue
+        }
         if (cursor < stream.length) {
           if (!options.allowSections || depth > 0) throw new RangeError('注释或单元格内容不能包含独立分节。')
           const section = nextSections.get(offset) ?? { sectionId: documentId('section') }
@@ -294,7 +302,13 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
           structures.rows.push({ tableBlock: block, rowId: row.id, rowIndex, start: bound.start, end: bound.end })
           for (const [cellIndex, cellBound] of bound.cells.entries()) {
             const cell = row.cells.find(cell => cell.blocks === rows[rowIndex]![cellIndex])
-            if (cell) structures.cells.push({ tableBlock: block, rowId: row.id, cellId: cell.id, blocks: cell.blocks, start: cellBound.start, end: cellBound.end })
+            if (cell) {
+              let terminal = cellBound.end - 2
+              while (nonprinting.has(stream[terminal]!)) terminal--
+              const section = stream[terminal] === T.section && cellSectionSources.get(terminal)
+              if (section) cell.style.univerBodyCellSectionSource = cloneModel(section)
+              structures.cells.push({ tableBlock: block, rowId: row.id, cellId: cell.id, blocks: cell.blocks, start: cellBound.start, end: cellBound.end })
+            }
           }
         }
         start = cursor; continue

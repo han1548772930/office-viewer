@@ -54,6 +54,7 @@ export interface DocumentTextReplacementOptions extends ContentControlRangeEditO
   /** The CR inserted before a retained paragraph can carry its own identity
    * and border while the original CR and paragraph stay on the right. */
   insertedParagraph?: DocumentBlock
+  insertedParagraphs?: DocumentBlock[]
 }
 
 export function replaceSelectionText(model: DocumentModel, selection: DocumentSelection, text: string, marks?: RunPatch, controlEdit: DocumentTextReplacementOptions = {}, insertedRuns?: readonly DocumentRun[]): DocumentSelection {
@@ -96,7 +97,7 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
   const normalizedText = text.replace(/\r\n?/g, '\n')
   const replacementRuns = insertedRuns ? [...insertedRuns] : undefined
   const projectedReferences = replacementRuns ? documentNoteReferenceOffsets([...before, ...replacementRuns, ...after]) : undefined
-  if (!controlEdit.insertedParagraph && normalizedText === '\n' && selectionCollapsed(selection) && ['bullet', 'numbered', 'checklist'].includes(startBlock.type) && !runText(runsForTarget(model, start)).length) {
+  if (!controlEdit.insertedParagraph && !controlEdit.insertedParagraphs && normalizedText === '\n' && selectionCollapsed(selection) && ['bullet', 'numbered', 'checklist'].includes(startBlock.type) && !runText(runsForTarget(model, start)).length) {
     startBlock.type = 'paragraph'
     startBlock.level = 0
     delete startBlock.checklist
@@ -104,22 +105,26 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
     return collapsedSelection(start)
   }
   const paragraphs = normalizedText.split('\n')
-  if (controlEdit.insertedParagraph && (normalizedText !== '\n' || !sameTarget(start, end) || start.offset !== end.offset)) throw new TypeError('公开段落标记插入需要单个折叠换行。')
-  if (controlEdit.preserveEndParagraph && controlEdit.insertedParagraph) {
-    const prefix = controlEdit.insertedParagraph
-    if (findDocumentBlock(model, prefix.id)) throw new RangeError('插入的公开段落身份已存在。')
-    const sourceModel = cloneModel(model), right = { ...startBlock, metadata: { ...startBlock.metadata }, runs: [...after] }, sourceOffset = start.offset
-    prefix.runs = [...before]
-    transformDocumentTextFieldsForBlockRangeEdit([startBlock], sourceOffset, sourceOffset, '\n', [prefix, right], undefined, model)
+  const publicParagraphs = controlEdit.insertedParagraphs ?? (controlEdit.insertedParagraph ? [controlEdit.insertedParagraph] : undefined)
+  if (publicParagraphs && (publicParagraphs.length !== paragraphs.length - 1 || !sameTarget(start, end) || start.offset !== end.offset)) throw new TypeError('公开段落标记插入需要匹配换行数的折叠范围。')
+  if (controlEdit.preserveEndParagraph && publicParagraphs?.length) {
+    if (new Set(publicParagraphs.map(block => block.id)).size !== publicParagraphs.length || publicParagraphs.some(block => findDocumentBlock(model, block.id))) throw new RangeError('插入的公开段落身份已存在。')
+    const sourceModel = cloneModel(model), sourceOffset = start.offset
+    const right = { ...startBlock, metadata: { ...startBlock.metadata }, runs: [createRun(paragraphs.at(-1)!, inherited), ...after] }
+    publicParagraphs.forEach((prefix, index) => {
+      prefix.runs = [...(index === 0 ? before : []), createRun(paragraphs[index]!, inherited)]
+      prefix.metadata = { ...prefix.metadata }; delete prefix.metadata.html
+    })
+    transformDocumentTextFieldsForBlockRangeEdit([startBlock], sourceOffset, sourceOffset, normalizedText, [...publicParagraphs, right], undefined, model)
     startBlock.runs = right.runs
     startBlock.metadata = { ...right.metadata }; delete startBlock.metadata.html
-    prefix.metadata = { ...prefix.metadata }; delete prefix.metadata.html
-    startContainer.splice(startContainer.indexOf(startBlock), 0, prefix)
+    startContainer.splice(startContainer.indexOf(startBlock), 0, ...publicParagraphs)
     transformContentControlsForBodyRangeEdit(model, sourceParagraphs, sourceStart.absoluteStart + sourceOffset,
-      sourceStart.absoluteStart + sourceOffset, 1, false, { ...controlEdit, sourceModel })
+      sourceStart.absoluteStart + sourceOffset, normalizedText.length, false, { ...controlEdit, sourceModel })
     transformDocumentCommentAnchorsForBodyRangeEdit(model, sourceParagraphs, documentTextFieldParagraphs(model),
-      sourceStart.absoluteStart + sourceOffset, sourceStart.absoluteStart + sourceOffset, '\n')
-    return collapsedSelection(pointForBlock(start, prefix, sourceOffset))
+      sourceStart.absoluteStart + sourceOffset, sourceStart.absoluteStart + sourceOffset, normalizedText)
+    return controlEdit.insertedParagraph ? collapsedSelection(pointForBlock(start, publicParagraphs[0]!, sourceOffset))
+      : collapsedSelection(pointForBlock(start, startBlock, paragraphs.at(-1)!.length))
   }
   if (controlEdit.preserveEndParagraph && !normalizedText && !sameTarget(start, end) && startContainer === endContainer) {
     const endBlock = blockAtPoint(model, end)!

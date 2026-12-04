@@ -34,7 +34,7 @@ export function sheetHiddenHeaderControls(geometry: SpreadsheetGeometry, viewpor
       const boundary = header + (index.offset(start) - origin) * viewport.zoom - (start < frozen ? 0 : scroll)
       const crossesPane = start < frozen && end >= frozen,
         fixed = start < frozen && frozenBoundary > header,
-        low = crossesPane || !fixed && frozenBoundary === header ? header : fixed ? header : frozenBoundary,
+        low = fixed ? header : frozenBoundary,
         high = crossesPane || !fixed ? extent : frozenBoundary
       if (boundary < low || boundary > high) continue
       const hasPrevious = start > 0, hasNext = end < count - 1,

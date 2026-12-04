@@ -102,11 +102,20 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
   let offset = 0
   let currentSection = documentSectionSetupToBody(options.initialSection?.setup, content.metadata?.univerBodyFirstSectionSource)
   if (options.initialSection) currentSection.sectionId = options.initialSection.id
+  const sectionIds = new Set<string>([typeof currentSection.sectionId === 'string' ? currentSection.sectionId : 'first',
+    ...content.blocks!.filter(block => block.type === 'sectionBreak').map(block => typeof block.metadata.documentPublicSectionId === 'string'
+      ? block.metadata.documentPublicSectionId : block.id)])
   const append = (text: string) => { chunks.push(text); offset += text.length }
   const appendSection = (required = false) => {
     if (required || Object.keys(currentSection).length) sections.push({ ...cloneModel(currentSection),
       sectionId: typeof currentSection.sectionId === 'string' ? currentSection.sectionId : 'first', startIndex: offset })
     append(T.section)
+  }
+  const appendCellSection = (source: unknown, fallback: string) => {
+    const raw = cloneModel(bodyRecord(source))
+    let sectionId = typeof raw.sectionId === 'string' && raw.sectionId ? raw.sectionId : fallback, suffix = 0
+    while (sectionIds.has(sectionId)) sectionId = `${fallback}:${++suffix}`
+    sectionIds.add(sectionId); sections.push({ ...raw, sectionId, startIndex: offset }); append(T.section)
   }
   const registerDrawing = (id: string, drawing: UniverBodyRecord, sourceId?: unknown) => {
     if (writtenDrawingIds.has(id)) throw new TypeError(`文档绘图标识重复：${id}`)
@@ -149,15 +158,18 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
             const owner = grid.cellAt(rowIndex, column)!
             if (owner.cell.style.univerBodyOmittedCell) continue
             const cellStart = offset; append(T.cellStart)
+            const continuation = documentTableContinuationEntries(owner.cell).find(entry => entry.offset === rowIndex - owner.row)
             if (owner.row === rowIndex && owner.column === column) {
               writeBlocks(owner.cell.blocks, depth + 1, quote); cells.push(documentTableCellToBody(owner.cell))
             } else {
-              const continuation = documentTableContinuationEntries(owner.cell).find(entry => entry.offset === rowIndex - owner.row)
               if (owner.column === column && continuation) writeBlocks(continuation.content.blocks, depth + 1, quote)
               else append(T.paragraph)
               cells.push({ ...cloneModel(bodyRecord(continuation?.content.source?.univerBodyCellSource)), rowSpan: 0, columnSpan: 0,
                 officeStudio: { version: 1, ...(continuation ? { continuationSource: documentBodySourceMetadata(continuation.content.source, '续格', ['univerBodyCellSource']) } : {}) } })
             }
+            appendCellSection(owner.row === rowIndex && owner.column === column ? owner.cell.style.univerBodyCellSectionSource
+              : continuation?.content.source?.univerBodyCellSectionSource,
+              `office:cell-section:${encodeURIComponent(owner.cell.id)}:${rowIndex - owner.row}:${column - owner.column}`)
             append(T.cellEnd)
             if (owner.row === rowIndex && owner.column === column) structures.cells.push({ tableBlock: block, rowId: row.id, cellId: owner.cell.id,
               blocks: owner.cell.blocks, start: cellStart, end: offset })

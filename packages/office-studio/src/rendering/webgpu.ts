@@ -180,7 +180,7 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
       const strokeLine = (line: LineCommand, clip: RenderRect) => {
         const pixels = pixelAlignedStrokeRects(line, scaleX, scaleY, strokeRatio)
         if (pixels) { for (const pixel of pixels) rect(pixel, line.color, clip); return }
-        const size = line.width ?? 1
+        const size = line.physicalPixelWidth ? (line.width ?? 1) / Math.max(scaleX, scaleY) : line.width ?? 1
         if (!Number.isFinite(size) || size <= 0) return
         const dx = line.x2 - line.x1, dy = line.y2 - line.y1, length = Math.hypot(dx, dy), radius = size / 2
         const arc = (x: number, y: number, from: number, span: number) => {
@@ -221,7 +221,7 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
               if (dashes) { for (const line of dashes) strokeLine(line, clip); break }
               const strokes = pixelAlignedStrokeRects(command, scaleX, scaleY, strokeRatio)
               if (strokes) { for (const side of strokes) rect(side, command.stroke, clip); break }
-              const s = command.strokeWidth ?? 1, half = s / 2
+              const s = command.physicalPixelWidth ? (command.strokeWidth ?? 1) / Math.max(scaleX, scaleY) : command.strokeWidth ?? 1, half = s / 2
               if (!Number.isFinite(s) || s <= 0) break
               for (const side of [{ x: command.x - half, y: command.y - half, width: command.width + s, height: s }, { x: command.x - half, y: command.y + command.height - half, width: command.width + s, height: s }, { x: command.x - half, y: command.y + half, width: s, height: command.height - s }, { x: command.x + command.width - half, y: command.y + half, width: s, height: command.height - s }]) rect(side, command.stroke, clip)
             }

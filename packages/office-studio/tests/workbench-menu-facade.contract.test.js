@@ -81,3 +81,25 @@ test('component and UI settings remain scoped to the studio and disposal cannot 
   assert.equal(api.isUIVisible(product.BuiltInUIPart.TOOLBAR), false); assert.equal(registry.ribbonType.value, 'grid')
   assert.throws(() => api.createSubmenu({ id: 'cycle', title: '循环' }).addSubmenu(null))
 })
+
+test('a nested menu mount follows the complete parent path and shares its current disabled guard', async t => {
+  const { api, registry } = runtime(t)
+  let calls = 0
+  api.createMenu({ id: 'nested', title: '嵌套菜单', action: () => calls++ })
+    .appendTo(['ribbon.start', 'ribbon.start.format', 'existing'])
+  const parent = registry.decorateTabs(baseTabs())[0].groups[0].items[0]
+  assert.equal(parent.type, 'menu'); assert.equal(parent.children[0].id, 'nested')
+  assert.equal(await registry.execute(parent.children[0].params), true); assert.equal(calls, 1)
+  api.updateMenuConfig({ existing: { disabled: true } })
+  assert.equal(await registry.execute(parent.children[0].params), false); assert.equal(calls, 1)
+})
+
+test('menu preflight rejects accessor targets before invoking getters or command observers', async t => {
+  const { studio, registry } = runtime(t)
+  let getters = 0, observers = 0
+  studio.events.addEvent('BeforeCommandExecute', () => observers++)
+  const request = { itemIds: ['example'] }
+  Object.defineProperty(request, 'path', { enumerable: true, get() { getters++; return ['ribbon.start.format'] } })
+  await assert.rejects(registry.execute(request), /菜单/)
+  assert.equal(getters, 0); assert.equal(observers, 0)
+})

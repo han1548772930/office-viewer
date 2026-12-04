@@ -146,7 +146,7 @@ export function documentTableCellToBody(cell: DocumentCell, source?: unknown): U
   const result = cloneModel(bodyRecord(source ?? cell.style.univerBodyCellSource)), fill = cell.style.fill ?? cell.style.background
   result.rowSpan = cell.rowSpan; result.columnSpan = cell.colSpan
   result.officeStudio = { version: 1, cellId: cell.id, style: documentBodySourceMetadata(cell.style, '表格单元格',
-    ['univerBodyCellSource', 'nativeContinuationContent', 'fill', 'background', 'margin', 'verticalAlign', 'borders']) }
+    ['univerBodyCellSource', 'univerBodyCellSectionSource', 'nativeContinuationContent', 'fill', 'background', 'margin', 'verticalAlign', 'borders']) }
   if (fill !== undefined) result.backgroundColor = { rgb: fill }; else delete result.backgroundColor
   if (cell.style.margin) result.margin = marginToBody(cell.style.margin); else delete result.margin
   if (cell.style.verticalAlign) result.vAlign = cell.style.verticalAlign === 'center' ? 3 : cell.style.verticalAlign === 'bottom' ? 4 : 2

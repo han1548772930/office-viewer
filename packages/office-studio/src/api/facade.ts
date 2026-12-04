@@ -28,6 +28,7 @@ import { FDocumentSection, getDocumentSections, insertPublicDocumentSection, ins
 import { getPublicDocumentFlavor, getDocumentHeaderFooterOptions, setDocumentHeaderFooterOptions, ensureDocumentPageHeaderFooter,
   type DocumentHeaderFooterOptions } from './document-document-properties'
 import { insertPublicDocumentHorizontalRule } from './document-horizontal-rule-api'
+import { replacePublicDocumentText } from './document-public-text'
 import { getDocumentEntityPermissionObjectId, getDocumentParagraphPermissionObjectId, getDocumentSectionPermissionObjectId } from './document-permission-objects'
 import { generateSheetRangeHtml, generateSheetRangeHtmlAsync, pasteIntoActiveSheet } from './sheet-clipboard-api'
 import { prepareOfficeUnitComparison } from '../features/history/unit-comparison'
@@ -3670,13 +3671,7 @@ export class FDocument {
     return new FDocumentTextRange(this, startOffset, endOffset, segmentId)
   }
   insertText(index: number, text: string, segmentId = ''): boolean {
-    const host = this.getSegmentHost(segmentId)
-    this.getSegmentModel(segmentId)
-    const selection = documentSelectionAtPublicBodyRange(this.model(), index, index, host)
-    if (!selection && !segmentId && index === 0 && !textTargets(this.model()).length) {
-      return this.api.executeCommandSync('doc.command.insert-text', { unitId: this.id, index, text, expectedRevision: this.getModelRevision() })
-    }
-    return !!selection && this.executeCommand({ id: 'doc.command.insert-text', text, ...(host ? { host } : {}) }, selection).changed
+    return replacePublicDocumentText(this, index, index, text, segmentId)
   }
   getParagraphInfos(segmentId = ''): DocumentParagraphInfo[] { return documentPublicParagraphs(this.getPublicBodyIndex(segmentId)) }
   getSections(): FDocumentSection[] { return getDocumentSections(this.api, this) }
@@ -3988,10 +3983,7 @@ export class FDocument {
     return new FDocumentContentControl(this, id)
   }
   replaceRange(startOffset: number, endOffset: number, text: string, segmentId = ''): boolean {
-    const host = this.getSegmentHost(segmentId)
-    this.getSegmentModel(segmentId)
-    const selection = documentSelectionAtPublicBodyRange(this.model(), startOffset, endOffset, host)
-    return !!selection && this.executeCommand({ id: 'doc.command.insert-text', text, ...(host ? { host } : {}) }, selection).changed
+    return replacePublicDocumentText(this, startOffset, endOffset, text, segmentId)
   }
   mutate(label: string, commandId: string, update: (model: DocumentModel) => void): boolean {
     return this.api.mutateDocument(this.id, commandId, label, update)

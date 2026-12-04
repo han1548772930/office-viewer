@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, useId, watch } from 'vue'
-import { Button, Menu, Popover, Tooltip } from 'antdv-next'
+import { Alert, Button, Menu, Popover, Tooltip } from 'antdv-next'
 import type { MenuItemType, MenuRef } from 'antdv-next'
 import { ChevronDown, Database, EllipsisVertical, Eye, House, LayoutPanelLeft, ListPlus, MoreVertical, Sigma } from 'lucide-vue-next'
 import RibbonItemControl from './RibbonItem.vue'
@@ -30,6 +30,7 @@ const popupScope = provideRibbonPopupScope(direction)
 const themeStyle = useRibbonTheme()
 const resolvedVariant = computed(() => props.uiHost?.extensions?.ribbonType.value ?? props.variant)
 const resolvedTabs = computed(() => props.uiHost?.extensions?.decorateTabs(props.tabs) ?? props.tabs)
+const menuError = computed(() => props.uiHost?.extensions?.error.value ?? '')
 const ribbonStyle = computed(() => ({
   '--ribbon-tab-height': `${resolvedVariant.value === 'grid' ? GRID_RIBBON.tabHeight : CLASSIC_RIBBON.tabHeight}px`,
   '--ribbon-tab-button-height': `${resolvedVariant.value === 'grid' ? GRID_RIBBON.tabHeight : CLASSIC_RIBBON.tabButtonHeight}px`,
@@ -65,7 +66,12 @@ const moreTooltipOpen = ref(false)
 const featureSearchOpen = ref(false)
 const shortcutPanelOpen = ref(false)
 watch(shortcutPanelOpen, open => emit('shortcutPanel', open))
-const contextGroups = computed(() => featureSearchOpen.value ? props.featureSearchContext?.() : undefined)
+const contextGroups = computed(() => {
+  if (!featureSearchOpen.value) return undefined
+  const extensions = props.uiHost?.extensions, groups = props.featureSearchContext?.() ?? []
+  return [...groups.map(group => ({ ...group, items: extensions?.decorateItems(group.items) ?? group.items })),
+    ...(extensions?.contextGroups(props.uiHost?.contextPosition ?? 'contextMenu.mainArea') ?? [])]
+})
 let hostActive = true
 let observer: ResizeObserver | undefined
 let disposed = false
@@ -147,6 +153,7 @@ function execute(commandId: string, params?: unknown) {
 }
 
 function executeSearchResult(result: FeatureSearchResult) {
+  if (result.commandId === INVOKE_WORKBENCH_MENU) { execute(result.commandId, result.params); return }
   if (result.contextId) {
     emit('contextCommand', result.contextId, result.commandId, result.params)
     return
@@ -238,6 +245,7 @@ onDeactivated(() => { hostActive = featureSearchOpen.value = shortcutPanelOpen.v
 
 <template>
   <section v-if="tabs.length" class="workbench-ribbon" data-testid="workbench-ribbon" :dir="direction" :aria-label="label" :style="[ribbonStyle, themeStyle]">
+    <Alert v-if="menuError" type="error" :message="menuError" closable show-icon @close="() => { if (props.uiHost?.extensions) props.uiHost.extensions.error.value = '' }" />
     <div v-if="!singleRow" ref="tablist" class="workbench-ribbon-tabs" :class="{ 'is-grid': resolvedVariant === 'grid' }" role="tablist" :aria-label="label" aria-orientation="horizontal" @keydown="onTabKeydown">
       <Button v-for="tab in tabs" :id="`${id}-tab-${tab.id}`" :key="tab.id" type="text" role="tab" class="workbench-ribbon-tab" :styles="{ root: { border: 0 } }" :class="{ 'is-selected': tab.id === activeId, 'is-contextual': tab.contextual, 'is-grid-tab': resolvedVariant === 'grid' }" :style="tabStyle(tab)" :aria-selected="tab.id === activeId" :aria-controls="`${id}-panel`" :tabindex="tab.id === activeId ? 0 : -1" :data-tab-id="tab.id" @mousedown.prevent @click="selectTab(tab.id)">{{ tab.title }}</Button>
       <div v-if="$slots['tab-extra']" class="ribbon-tab-extra"><slot name="tab-extra" /></div>

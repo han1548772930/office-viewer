@@ -50,7 +50,7 @@ export function sheetRangeDashedOutlineCommands(
   geometry: SpreadsheetGeometry,
   range: GridRange,
   viewport: GridViewport,
-  color = '#246bfd',
+  color = '#2C53F1',
 ): LineCommand[] {
   const commands: LineCommand[] = []
   const width = SHEET_SELECTION_STROKE_WIDTH, inset = width / 2, dash = 4, period = 7

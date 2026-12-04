@@ -11,7 +11,7 @@ function geometry(extra = {}) {
     defaultColumnWidth: 80, defaultRowHeight: 24, ...extra })
 }
 
-test('format-painter source has four dashed edges and uses the requested theme color', () => {
+test('static range guides have four dashed edges and use the requested theme color', () => {
   const lines = sheetRangeDashedOutlineCommands(geometry(), source, viewport, '#8c6ff0')
   assert.ok(lines.length > 4)
   assert.deepEqual([...new Set(lines.filter(line => line.y1 === line.y2).map(line => line.y1))].sort((a, b) => a - b), [26.5, 122.5])
@@ -52,7 +52,9 @@ test('source marking suppresses the fill handle while leaving the actual selecti
   const options = { activeCell: 'A1', selectedCells: [], selectedRanges: [source] }
   const normal = createSpreadsheetScene(geometry(), viewport, options)
   const painting = createSpreadsheetScene(geometry(), viewport, { ...options, suppressFillHandle: true, formatPainterSource: source })
-  const handles = scene => scene.commands.filter(command => command.kind === 'rect' && command.width === 5 && command.height === 5 && command.fill === '#246bfd')
+  const handles = scene => scene.commands.filter(command => command.kind === 'rect' && command.width === 5 && command.height === 5 && command.fill === '#2C53F1')
   assert.equal(handles(normal).length, 1); assert.equal(handles(painting).length, 0)
-  assert.ok(painting.commands.some(command => command.kind === 'rect' && command.stroke === '#246bfd' && command.pixelSnap && command.width > 4))
+  assert.ok(painting.commands.some(command => command.kind === 'rect' && command.stroke === '#2C53F1' && command.strokeWidth === 1.5 && command.pixelSnap))
+  const dots = painting.commands.filter(command => command.kind === 'rect' && command.stroke === '#ffffff' && command.strokeWidth === 3)
+  assert.equal(dots.length, 1); assert.deepEqual(dots[0].dash, [0, 8]); assert.equal(dots[0].lineCap, 'round')
 })

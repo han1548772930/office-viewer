@@ -62,12 +62,13 @@ export function pixelAlignedStrokeRects(command: LineCommand | RectCommand,
   if (command.dash?.some(length => length > 0)) return
   if (command.kind === 'line' && command.lineCap && command.lineCap !== 'butt') return
   let rects: RenderRect[]
+  const widthRatio = command.physicalPixelWidth ? 1 : strokeRatio
   if (command.kind === 'rect') {
     if (!command.stroke || command.width < 0 || command.height < 0) return
-    rects = pixelAlignedRectStroke(command, command.strokeWidth ?? 1, scaleX, scaleY, strokeRatio)
+    rects = pixelAlignedRectStroke(command, command.strokeWidth ?? 1, scaleX, scaleY, widthRatio)
   } else {
     if (command.x1 !== command.x2 && command.y1 !== command.y2) return
-    const rect = pixelAlignedLineStroke(command, command.width ?? 1, scaleX, scaleY, strokeRatio)
+    const rect = pixelAlignedLineStroke(command, command.width ?? 1, scaleX, scaleY, widthRatio)
     rects = rect ? [rect] : []
   }
   if (!command.clip) return rects

@@ -3,10 +3,16 @@ import { parseColor } from '../geometry.ts'
 
 export const SHEET_HEADER_FONT = '13px "Helvetica Neue", Helvetica, Arial, "PingFang SC", "Hiragino Sans GB", "Heiti SC", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif'
 export const SHEET_DEFAULT_TEXT_COLOR = '#000000'
-export function sheetEditorCaretColor(background: string): string {
-  const [red, green, blue] = parseColor(background)
-  const luminance = [red, green, blue].map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
-  return luminance[0]! * .2126 + luminance[1]! * .7152 + luminance[2]! * .0722 > .179 ? '#000000' : '#ffffff'
+export function sheetEditorCaretColor(background: string, dark = '#000000', light = '#ffffff'): string {
+  const luminance = (color: string) => {
+    const [red, green, blue] = parseColor(color).map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+    return red! * .2126 + green! * .7152 + blue! * .0722
+  }
+  const backdrop = luminance(background), contrast = (color: string) => {
+    const value = luminance(color)
+    return (Math.max(value, backdrop) + .05) / (Math.min(value, backdrop) + .05)
+  }
+  return contrast(light) > contrast(dark) ? light : dark
 }
 export interface SpreadsheetInteractionTheme {
   primary: string; selectionFill: string; searchFill: string

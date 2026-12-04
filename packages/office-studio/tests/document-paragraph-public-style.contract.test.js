@@ -70,7 +70,7 @@ test('direct public command guards exact paragraph identity and stream bounds, w
   }
   assert.deepEqual(document.getModel(), initial); assert.equal(history(studio, document.id), 0)
   assert.equal(studio.executeCommandSync('doc.command.update-paragraph-style', input), true)
-  const handle = document.getParagraph('b')
+  const handle = document.getParagraph('a')
   assert.equal(document.replaceRange(0, document.getParagraph('b').getInfo().startOffset, ''), true)
   assert.equal(handle.setStyle(allEdges()), false)
 })

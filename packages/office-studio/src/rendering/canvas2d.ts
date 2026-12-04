@@ -14,6 +14,7 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
   }
   const fontsChanged = () => { backgroundOwner = undefined }
   const fonts = globalThis.document?.fonts
+  const effectiveWidth = (width: number, physical?: boolean) => physical ? width / Math.max(scaleX, scaleY) : width
   fonts?.addEventListener('loadingdone', fontsChanged)
   return {
     backend: 'canvas2d',
@@ -65,15 +66,16 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
             if (command.localClip) clipRect(command.localClip)
             if (command.kind === 'rect' && command.fill !== 'transparent') { context.fillStyle = command.fill; context.fillRect(command.x, command.y, command.width, command.height) }
             for (const line of dashes) {
+              const width = effectiveWidth(line.width!, line.physicalPixelWidth)
               const pixels = pixelAlignedStrokeRects(line, scaleX, scaleY, backingRatio)
               context.fillStyle = line.color
               if (pixels) for (const rect of pixels) context.fillRect(rect.x, rect.y, rect.width, rect.height)
               else {
-                context.strokeStyle = line.color; context.lineWidth = line.width!; context.lineCap = line.lineCap ?? 'butt'
+                context.strokeStyle = line.color; context.lineWidth = width; context.lineCap = line.lineCap ?? 'butt'
                 if (line.x1 === line.x2 && line.y1 === line.y2 && line.lineCap === 'round') {
-                  context.beginPath(); context.arc(line.x1, line.y1, line.width! / 2, 0, Math.PI * 2); context.fill()
+                  context.beginPath(); context.arc(line.x1, line.y1, width / 2, 0, Math.PI * 2); context.fill()
                 } else if (line.x1 === line.x2 && line.y1 === line.y2 && line.lineCap === 'square') {
-                  context.fillRect(line.x1 - line.width! / 2, line.y1 - line.width! / 2, line.width!, line.width!)
+                  context.fillRect(line.x1 - width / 2, line.y1 - width / 2, width, width)
                 } else { context.beginPath(); context.moveTo(line.x1, line.y1); context.lineTo(line.x2, line.y2); context.stroke() }
               }
             }
@@ -100,16 +102,22 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
         if (command.localClip) clipRect(command.localClip)
         switch (command.kind) {
           case 'rect': {
-            const width = command.strokeWidth ?? 1
+            const width = effectiveWidth(command.strokeWidth ?? 1, command.physicalPixelWidth)
             context.fillStyle = command.fill; context.fillRect(command.x, command.y, command.width, command.height)
             // Canvas silently ignores zero/invalid lineWidth, leaving the old width set.
             if (command.stroke && Number.isFinite(width) && width > 0) { context.strokeStyle = command.stroke; context.lineWidth = width; context.strokeRect(command.x, command.y, command.width, command.height) }
             break
           }
           case 'line': {
-            const width = command.width ?? 1
+            const width = effectiveWidth(command.width ?? 1, command.physicalPixelWidth)
             if (!Number.isFinite(width) || width <= 0) break
             context.strokeStyle = command.color; context.lineWidth = width; context.lineCap = command.lineCap ?? 'butt'
+            if (command.x1 === command.x2 && command.y1 === command.y2 && command.lineCap === 'round') {
+              context.fillStyle = command.color; context.beginPath(); context.arc(command.x1, command.y1, width / 2, 0, Math.PI * 2); context.fill(); break
+            }
+            if (command.x1 === command.x2 && command.y1 === command.y2 && command.lineCap === 'square') {
+              context.fillStyle = command.color; context.fillRect(command.x1 - width / 2, command.y1 - width / 2, width, width); break
+            }
             context.beginPath(); context.moveTo(command.x1, command.y1); context.lineTo(command.x2, command.y2); context.stroke()
             break
           }

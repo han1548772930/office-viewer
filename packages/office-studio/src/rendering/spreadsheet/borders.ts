@@ -44,7 +44,7 @@ export function createSheetBorderLines(
     const interval = visibleLineInterval(startX, startY, dx, dy, clip, width / 2)
     if (!interval) continue
     if (!pattern.length) {
-      lines.push({ kind: 'line', x1: startX, y1: startY, x2: x2 + perpendicularX * offset, y2: y2 + perpendicularY * offset, color, width, clip })
+      lines.push({ kind: 'line', x1: startX, y1: startY, x2: x2 + perpendicularX * offset, y2: y2 + perpendicularY * offset, color, width, physicalPixelWidth: true, pixelSnap: true, clip })
       continue
     }
     const minimum = interval.start * length, maximum = interval.end * length
@@ -55,7 +55,7 @@ export function createSheetBorderLines(
       const first = Math.max(minimum, position), last = Math.min(maximum, position + segment)
       if (index % 2 === 0 && last > first) lines.push({ kind: 'line',
         x1: startX + dx / length * first, y1: startY + dy / length * first,
-        x2: startX + dx / length * last, y2: startY + dy / length * last, color, width, clip })
+        x2: startX + dx / length * last, y2: startY + dy / length * last, color, width, physicalPixelWidth: true, pixelSnap: true, clip })
       position += segment; index++
     }
   }

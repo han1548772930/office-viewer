@@ -78,8 +78,8 @@ test('scene integration draws tags instead of raw CSV while keeping selection an
   })
   assert.ok(scene.commands.some(command => command.kind === 'polygon' && command.fill === '#ff0000'))
   assert.equal(scene.commands.some(command => command.kind === 'text' && command.text === source.cells.A1.value), false)
-  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#246bfd' && command.strokeWidth === 1))
-  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === '#246bfd'))
+  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#2C53F1' && command.strokeWidth === 1))
+  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === '#2C53F1'))
 })
 
 test('view-denied cells disclose neither normal text nor colored tags in the Canvas command stream', () => {
@@ -88,7 +88,21 @@ test('view-denied cells disclose neither normal text nor colored tags in the Can
     validationTagTheme: theme, canViewCell: (row, column) => row !== 0 || column > 1 })
   assert.equal(scene.commands.some(command => command.kind === 'text' && ['Red', 'Green, dark', 'It"s blue', 'other', source.cells.A1.value].includes(command.text)), false)
   assert.equal(scene.commands.some(command => command.kind === 'polygon'), false)
-  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#246bfd' && command.strokeWidth === 1))
+  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#2C53F1' && command.strokeWidth === 1))
+})
+
+test('default tag text stays black and print checkbox colors preserve author values or use the supplied primary', () => {
+  const source = sheet(); source.columnWidths[0] = 420; source.dataValidations[0].formula2 = undefined
+  const tagged = createSpreadsheetScene(new SpreadsheetGeometry(source), viewport(), { activeCell: 'B2', selectedCells: [] })
+  assert.ok(tagged.commands.some(command => command.kind === 'polygon' && command.fill === '#EEEFF1'))
+  for (const label of ['Red', 'Green, dark', 'It"s blue']) assert.equal(tagged.commands.find(command => command.kind === 'text' && command.text === label).color, '#000000')
+  source.dataValidations = []; source.cells = { A1: { value: 'true', color: '#b02040', background: '#ffeecc', fontSize: 10 }, B1: { value: 'false' } }
+  const printed = createSpreadsheetScene(new SpreadsheetGeometry(source), viewport(), { activeCell: 'D4', selectedCells: [],
+    interactionTheme: { primary: '#704ed1' }, checkboxStaticState: (row, column) => row === 0 && column < 2 ? { checked: column === 0 } : undefined })
+  assert.ok(printed.commands.some(command => command.kind === 'rect' && command.stroke === '#b02040' && command.fill === '#b02040'))
+  assert.ok(printed.commands.some(command => command.kind === 'rect' && command.stroke === '#704ed1' && command.fill === 'transparent'))
+  assert.equal(printed.commands.filter(command => command.kind === 'line' && command.color === '#ffeecc').length, 2)
+  assert.equal(printed.commands.some(command => command.kind === 'text' && ['true', 'false'].includes(command.text)), false)
 })
 
 test('text render mode and plain single-arrow cells retain ordinary text; custom single cells use a token', () => {

@@ -1,6 +1,6 @@
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
-import { blockAtPoint, clampPoint, collapsedSelection, createParagraph, documentBlockAncestry, findDocumentBlock,
+import { blockAtPoint, clampPoint, collapsedSelection, createParagraph, createRun, documentBlockAncestry, findDocumentBlock,
   findDocumentBlockContainer, runText, textTargets, type DocumentPoint, type DocumentSelection } from '../model/document-model'
 import { documentBlockChildContainers, isDocumentTextBlock } from '../model/document-structural-blocks'
 import { documentDefaultStyle } from '../model/document-default-style'
@@ -9,7 +9,12 @@ import { documentNotePermissionTargets } from '../permissions/document-note-perm
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 import { reconcileDocumentTableAnchors } from './document-table-anchors'
 import { replaceSelectionText } from './document-text-replacement'
-import { deleteDocumentNote, reconcileDocumentNotesAfterStructure } from '../notes/document-notes'
+import { reconcileDocumentNotesAfterStructure } from '../notes/document-notes'
+import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
+import { documentNoteReferenceRunMatches } from '../model/document-note-reference'
+import { transformDocumentTextFieldsForBlockEdit } from '../model/document-text-fields'
+import { transformDocumentCommentAnchorsForTextEdit } from '../comments/thread-comments'
+import { transformContentControlsForBlockEdit } from './content-controls'
 
 /** A transient plan captured from the public stream. Every entry addresses the
  * sole domain tree by stable IDs; no public DTO is retained as a second model. */
@@ -23,7 +28,7 @@ export interface DocumentPublicRangeDeletePlan {
 /** Shared input publication can keep an unrelated caret on its surviving ID.
  * Offsets follow clipped text and left-to-right CR merges before final clamp. */
 export function mapDocumentPublicRangeSelection(before: DocumentModel, after: DocumentModel, selection: DocumentSelection,
-  plan: DocumentPublicRangeDeletePlan): DocumentSelection {
+  plan: DocumentPublicRangeDeletePlan, clamp = true): DocumentSelection {
   const source = textTargets(before), targets = textTargets(after), byId = new Map(targets.map(target => [target.cellBlockId ?? target.blockId, target]))
   const lengths = new Map(source.map(target => [target.cellBlockId ?? target.blockId, runText(blockAtPoint(before, target)!.runs).length]))
   for (const range of plan.textRanges) lengths.set(range.paragraphId, lengths.get(range.paragraphId)! - (range.endOffset - range.startOffset))
@@ -39,7 +44,7 @@ export function mapDocumentPublicRangeSelection(before: DocumentModel, after: Do
       mergedLengths.set(merge.rightParagraphId, prefix + (mergedLengths.get(merge.rightParagraphId) ?? 0)); mergedLengths.delete(merge.leftParagraphId)
     }
     const target = byId.get(id)
-    if (target) return clampPoint(after, { ...target, offset })
+    if (target) return clamp ? clampPoint(after, { ...target, offset }) : { ...target, offset }
     const at = source.findIndex(target => (target.cellBlockId ?? target.blockId) === sourceId)
     const next = source.slice(at + 1).map(target => byId.get(target.cellBlockId ?? target.blockId)).find(Boolean)
     if (next) return { ...next, offset: 0 }
@@ -124,7 +129,22 @@ export function deleteDocumentPublicRangePlan(model: DocumentModel, plan: Docume
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', [
       ...permissionTargetsForBlock(model, target.cellBlockId ?? target.blockId), ...documentNotePermissionTargets(model, note.kind, note.noteId),
     ])
-    deleteDocumentNote(model, note.kind, note.noteId)
+    // A scoped header/note model deliberately has no global note registry.
+    // Remove the addressed atom here; the full editor candidate owns note
+    // bodies, nested resources, locks, permissions and numbering together.
+    const block = blockAtPoint(model, target)!, run = block.runs.find(run => run.id === note.runId)!
+    const references = documentNoteReferenceOffsets(block.runs), reference = references.find(reference => reference.runId === run.id)
+    if (run.text || !reference || !documentNoteReferenceRunMatches(run, { id: note.noteId, text: '',
+      referenceBlockId: block.id, referenceRunId: note.runId }, note.kind)) throw new RangeError('公开范围删除的空注释引用已改变。')
+    const futureRuns = block.runs.filter(value => value.id !== run.id)
+    if (!futureRuns.length) futureRuns.push(createRun('', documentDefaultStyle(model).text))
+    const projected = documentNoteReferenceOffsets(futureRuns)
+    transformContentControlsForBlockEdit(model, block.id, reference.startOffset, reference.endOffset, 0, undefined, false,
+      { projectedNoteReferences: projected })
+    transformDocumentTextFieldsForBlockEdit(block, reference.startOffset, reference.endOffset, '', undefined, model, projected)
+    block.runs = futureRuns
+    transformDocumentCommentAnchorsForTextEdit(model, block.id, reference.startOffset, reference.endOffset, '', Date.now(), references)
+    for (const ancestor of documentBlockAncestry(model, block.id) ?? []) delete ancestor.metadata.html
   }
   reconcileDocumentNotesAfterStructure(model, new Set(plan.removeBlockIds))
   return collapsedSelection(clampPoint(model, next.focus))

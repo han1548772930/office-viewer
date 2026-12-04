@@ -8,6 +8,7 @@ import type { DrawCommand } from '../../rendering/contracts'
 import { interactionTint } from '../../rendering/interaction-colors'
 import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-colors.ts'
 import { createSpreadsheetInteractionTheme, SHEET_DEFAULT_TEXT_COLOR, sheetEditorCaretColor } from '../../rendering/spreadsheet/interaction-theme.ts'
+import { createSheetDragScrollState, stepSheetDragScroll, type SheetDragScrollState } from '../../rendering/spreadsheet/drag-scroll.ts'
 import type { CellRange, TimelineLevel, SheetTableModel, ChartModel } from '../../domain/model'
 import { chartSheetFitRatio, chartSheetPageLayout } from '../../features/charts/chart-sheet-presentation.ts'
 import type { OfficePresenceMember } from '../../features/collaboration/office-presence-value'
@@ -322,7 +323,6 @@ const sceneLayers = computed(() => {
     }),
     region: region.value, activeCell: props.selectedKey, editing: !props.readOnly && Boolean(props.editingKey), selectedCells: props.selectedRange,
     selectedRanges: props.selectedRanges, activeRangeIndex: props.activeRangeIndex, fillPreviewRange: fillPreview.value,
-    formatPainterSource: props.formatPainter?.sourceSheetId === props.sheet.id ? props.formatPainter.sourceRange : undefined,
     conditionalFormatPreviewRanges: !props.editingKey && canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
       && canViewProtectedRanges(props.sheet, props.conditionalFormatPreview ?? [], props.currentUserId ?? 'local-user')
       ? props.conditionalFormatPreview?.map(sheetClipboardGridRange) : undefined,
@@ -390,7 +390,7 @@ const scene = computed(() => {
       styleProfiles: slicerStyleProfiles.value, selectedSlicerId: props.selectedSlicerId, multiSelect: multiSelect.value,
       focusedItems: focusedSlicerItems.value, focusedPeriods: focusedTimelinePeriods.value }), ...selectionCommands],
   })
-  if (!selectionMotionCurrent()) result.retainedBackground = sceneLayers.value.cellBackground
+  result.retainedBackground = sceneLayers.value.cellBackground
   result.commands.push(...drawingCanvas.commands.value, ...shapeHandles.commands.value, ...smartArtCanvas.commands.value)
   const drag = headerDrag.value
   result.commands.push(...sheetHeaderDragCommands(geometry.value, viewport.value, drag?.moved ? {
@@ -399,6 +399,9 @@ const scene = computed(() => {
     target: 'rgb(119,119,119)', invalid: token.value.colorError }))
   if (props.copyRange && !props.editingKey) result.commands.push(...sheetCopyOutlineCommands(
     geometry.value, sheetClipboardGridRange(props.copyRange), viewport.value, token.value.colorPrimary, copyDashOffset.value,
+  ))
+  if (props.formatPainter?.sourceSheetId === props.sheet.id) result.commands.push(...sheetCopyOutlineCommands(
+    geometry.value, props.formatPainter.sourceRange, viewport.value, token.value.colorPrimary, copyDashOffset.value,
   ))
   const editor = richTextEditorScene.value
   result.commands.push(...(editor?.commands.filter(command => caretVisible.value || command !== editor.caret) ?? []))
@@ -488,6 +491,9 @@ const editLayout = computed(() => {
 })
 const { token } = theme.useToken()
 const canvasThemeColors = useWorkbenchThemeColorTokens()
+function editorCaretColor(background: string): string {
+  return sheetEditorCaretColor(background, canvasThemeColors.value?.['gray.1000'] ?? '#000000', canvasThemeColors.value?.['gray.0'] ?? '#ffffff')
+}
 const checkboxControls = computed(() => {
   const entries = new Map<string, SheetCheckboxCellEntry>()
   const positions = sheetCheckboxCellPositions(geometry.value, viewport.value, (row, column) => {
@@ -559,8 +565,8 @@ const richTextEditorScene = computed(() => {
   const rect = { x: layout.rect.x + inset, y: layout.rect.y + inset,
     width: Math.max(0, layout.rect.width - 2 * inset), height: Math.max(0, layout.rect.height - 2 * inset) }
   return createSheetRichTextEditorScene(cell, rect, layout.clip, viewport.value.zoom, props.editSelection ?? { start: 0, end: 0 }, {
-    background: cell.background ?? '#ffffff', color: SHEET_DEFAULT_TEXT_COLOR, accent: sheetEditorCaretColor(cell.background ?? '#ffffff'),
-    selectionColor: token.value.colorPrimaryBgHover, scrollLeft: editorScroll.value.left, scrollTop: editorScroll.value.top,
+    background: cell.background ?? '#ffffff', color: SHEET_DEFAULT_TEXT_COLOR, accent: editorCaretColor(cell.background ?? '#ffffff'),
+    selectionColor: interactionTint(canvasThemeColors.value?.['gray.1000'] ?? '#000000', .2), scrollLeft: editorScroll.value.left, scrollTop: editorScroll.value.top,
     composing: composing.value, focused: editorFocused.value, caretAffinity: editorCaretAffinity.value,
   })
 })
@@ -678,7 +684,7 @@ const editInputStyles = computed(() => ({
   },
   input: { boxSizing: 'border-box' as const, height: '100%', padding: 0,
     color: useRichTextEditor.value && !composing.value ? 'transparent' : editedCell.value?.color ?? SHEET_DEFAULT_TEXT_COLOR,
-    caretColor: useRichTextEditor.value && !composing.value ? 'transparent' : sheetEditorCaretColor(editedCell.value?.background ?? '#ffffff'),
+    caretColor: useRichTextEditor.value && !composing.value ? 'transparent' : editorCaretColor(editedCell.value?.background ?? '#ffffff'),
     font: 'inherit', textAlign: sheetCellTextAlignment(editedCell.value) },
 }))
 const editTextAreaStyles = computed(() => ({
@@ -1009,6 +1015,7 @@ let resizeDrag: { axis: 'row' | 'column'; index: number; size: number; origin: n
 let fillDrag: { source: GridRange; context: SheetFillGestureContext; startPosition: { x: number; y: number }; moved: boolean; target?: { row: number; column: number } } | undefined
 let pendingFillPress: { pointerId: number; source: GridRange; origin: SheetFillGestureContext; startPosition: { x: number; y: number }; position: { x: number; y: number } } | undefined
 let selectionPress: { pointerId: number; sheetId: string; painter: boolean } | undefined
+let dragScrollState: SheetDragScrollState | undefined
 type FormulaReferenceHit = Extract<GridHit, { kind: 'row' | 'column' | 'cell' }>
 let formulaReferencePress: { owner: string; start: FormulaReferenceHit } | undefined
 let lastReferencePickAt = -Infinity
@@ -1038,29 +1045,37 @@ function renderOverlayFrame(): void {
 }
 function draw(now = performance.now()) {
   frame = 0
-  if (disposed || !active || !surface) return
+  if (disposed || !active || document.hidden || !surface) return
   const moving = selectionMotion.value
   if (moving) {
     selectionFrameTime.value = now
     if (reducedMotion.value || now - moving.startedAt >= SHEET_SELECTION_MOVE_DURATION) stopSelectionMotion()
   }
-  const copying = !!props.copyRange && !props.editingKey && !reducedMotion.value && !document.hidden
+  const copying = (!!props.copyRange && !props.editingKey || props.formatPainter?.sourceSheetId === props.sheet.id) && !reducedMotion.value && !document.hidden
   if (copying) copyDashOffset.value = nextSheetCopyDashOffset(copyDashOffset.value)
   surface.render(scene.value)
   if (viewport.value.width > 0 && viewport.value.height > 0) root.value?.dispatchEvent(new CustomEvent('office-canvas-rendered', { bubbles: true }))
   if ((dragging || fillDrag?.moved || headerDrag.value?.moved || headerSelectionDrag || formulaReferencePress) && lastPointer && scroller.value) {
     const referenceAxis = formulaReferencePress?.start.kind
-    const axis = referenceAxis === 'row' || referenceAxis === 'column' ? referenceAxis : headerDrag.value?.axis ?? headerSelectionDrag?.axis
-    const dx = axis === 'row' ? 0 : lastPointer.x < geometry.value.headerWidth ? -16 : lastPointer.x > viewport.value.width - 16 ? 16 : 0
-    const dy = axis === 'column' ? 0 : lastPointer.y < geometry.value.headerHeight ? -16 : lastPointer.y > viewport.value.height - 16 ? 16 : 0
-    if (dx || dy) {
+    const fillAxis = fillPreview.value && fillDrag ? fillPreview.value.startRow !== fillDrag.source.startRow || fillPreview.value.endRow !== fillDrag.source.endRow
+      ? 'row' : 'column' : undefined
+    const axis = referenceAxis === 'row' || referenceAxis === 'column' ? referenceAxis : headerDrag.value?.axis ?? headerSelectionDrag?.axis ?? fillAxis
+    const scroll = stepSheetDragScroll(geometry.value, viewport.value, lastPointer,
+      dragScrollState ?? createSheetDragScrollState(geometry.value, viewport.value, lastPointer), {
+        mode: headerDrag.value ? 'header-move' : headerSelectionDrag || referenceAxis === 'row' || referenceAxis === 'column'
+          ? 'header-selection' : fillDrag ? 'fill' : 'selection', axis,
+      })
+    dragScrollState = scroll.state
+    if (scroll.dx || scroll.dy || scroll.resetLeft || scroll.resetTop) {
       const oldLeft = scroller.value.scrollLeft, oldTop = scroller.value.scrollTop
-      scroller.value.scrollBy(dx, dy)
+      if (scroll.resetLeft) scroller.value.scrollLeft = 0
+      if (scroll.resetTop) scroller.value.scrollTop = 0
+      scroller.value.scrollBy(scroll.dx, scroll.dy)
       if (oldLeft !== scroller.value.scrollLeft || oldTop !== scroller.value.scrollTop) {
         onScroll()
         if (formulaReferencePress) updateFormulaReferenceDrag(lastPointer)
-        else if (axis) updateHeaderGesture(lastPointer)
         else if (fillDrag) updateFillDragTarget(lastPointer)
+        else if (axis) updateHeaderGesture(lastPointer)
         else {
           const hit = geometry.value.hitTest(Math.max(geometry.value.headerWidth + 1, Math.min(viewport.value.width - 1, lastPointer.x)), Math.max(geometry.value.headerHeight + 1, Math.min(viewport.value.height - 1, lastPointer.y)), viewport.value)
           if (hit?.kind === 'cell') emit('extend-selection', hit.key)
@@ -1633,6 +1648,7 @@ function onEditorFillPointerDown(event: PointerEvent): void {
   event.preventDefault(); event.stopPropagation()
   if (composing.value || gesturePointerId !== undefined || !props.prepareFill) return
   const press = { pointerId: event.pointerId, source: { ...source }, origin: snapshotSheetFillGesture(fillGestureContext()), startPosition: position, position }
+  dragScrollState = createSheetDragScrollState(geometry.value, viewport.value, position)
   pendingFillPress = press
   gesturePointerId = event.pointerId
   if (!captureFillPointer(event.pointerId)) return
@@ -1701,6 +1717,7 @@ function onPointerDown(event: PointerEvent) {
       // Do not focus the canvas: the cell/formula input still owns the draft and caret.
       event.preventDefault()
       formulaReferencePress = { owner: props.formulaReferencePick.owner, start }
+      dragScrollState = createSheetDragScrollState(geometry.value, viewport.value, position)
       gesturePointerId = event.pointerId; lastPointer = position
       root.value.setPointerCapture(event.pointerId)
       updateFormulaReferenceDrag(position)
@@ -1760,6 +1777,7 @@ function onPointerDown(event: PointerEvent) {
     headerDrag.value = { ...headerSource, pointerStart: headerSource.axis === 'row' ? position.y : position.x,
       moved: false, copy: event.ctrlKey || event.metaKey, allowed: true, revision: props.workbookRevision }
     lastPointer = position
+    dragScrollState = createSheetDragScrollState(geometry.value, viewport.value, position)
     gesturePointerId = event.pointerId
     root.value?.setPointerCapture(event.pointerId)
     if (root.value) root.value.style.cursor = 'grab'
@@ -1802,6 +1820,9 @@ function onPointerDown(event: PointerEvent) {
   }
   if (event.button === 0 && (hit.kind === 'cell' || hit.kind === 'row' || hit.kind === 'column' || hit.kind === 'all')) {
     selectionPress = { pointerId: event.pointerId, sheetId: props.sheet.id, painter: Boolean(props.formatPainter) }
+  }
+  if (event.button === 0 && (hit.kind === 'cell' || hit.kind === 'row' || hit.kind === 'column' || hit.kind === 'fill-handle')) {
+    dragScrollState = createSheetDragScrollState(geometry.value, viewport.value, position)
   }
   gesturePointerId = event.pointerId
   root.value?.setPointerCapture(event.pointerId)
@@ -1885,6 +1906,7 @@ function onPointerUp(event: PointerEvent) {
   }
   if (pendingFillPress) { clearPointerGesture(); return }
   gesturePointerId = undefined
+  dragScrollState = undefined
   const canceled = event.type !== 'pointerup'
   if (headerDrag.value) {
     const drag = headerDrag.value
@@ -2011,6 +2033,7 @@ function onPointerUp(event: PointerEvent) {
   if (root.value?.hasPointerCapture(event.pointerId)) root.value.releasePointerCapture(event.pointerId)
 }
 function clearPointerGesture() {
+  dragScrollState = undefined
   slicerPress = undefined
   slicerLevelPress = undefined
   cancelSlicerAntScroll()
@@ -2626,6 +2649,7 @@ watch([() => props.selectedKey, () => props.selectedRanges], () => {
 watch([() => props.sheet.id, () => props.currentUserId, () => props.copyRange, () => props.editingKey], () => {
   copyDashOffset.value = 0; stopSelectionMotion(); queueRender()
 })
+watch(() => props.formatPainter, () => { copyDashOffset.value = 0; queueRender() })
 watch([useRichTextEditor, editorFocused, composing, reducedMotion, () => props.editingKey, () => props.editSessionId,
   () => props.editSelection?.start, () => props.editSelection?.end, () => props.editValue, editorCaretAffinity], restartCaretBlink)
 watch(canvasThemeColors, () => { stopSelectionMotion(); queueRender() })

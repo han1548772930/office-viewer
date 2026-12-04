@@ -17,3 +17,5 @@
 常驻 Ribbon 根增量 0。新增动态入口由插件注册数量决定，不能作为固定产品根计数；builder 方法、菜单叶子、挂载位置和回调分别统计。Sheets 数据查询/合并查询 10 个方法、自定义元数据 12 个方法及 4 个命令在 [SHEET-02](SHEET-02-selection-editing.md#sheet-custom-metadata-2026-12-04) 单列，不重复计数。
 
 草稿：[样式目录](../../packages/office-studio/tests/sheet-default-style.contract.test.js) 新增 5 条，[菜单](../../packages/office-studio/tests/workbench-menu-facade.contract.test.js) 新增 6 条，均未运行。只读 TypeScript parser、Vue 模板语法和相对引用检查可执行，结果不等于类型/行为验收。真实主题、输入法/焦点、权限重入、内容撤销重做/保存重开、完整插件/UI 与性能均未验收。
+
+同批继续接入 [Docs 文档属性与水平线](DOC-document-properties-rule-api-2026-12-04.md)及[公开结构文本替换](DOC-public-text-api-2026-12-04.md)，复用正文范围 / 结构坐标 / 权限和内容历史；公开 API 目标不抢交互光标。后续源码修正和合同草稿不被 2026-12-03 的历史测试结果覆盖。Canvas 视觉与动画另见[用户反馈专题](SHEET-02-canvas-visual-animation-2026-12-04.md)。

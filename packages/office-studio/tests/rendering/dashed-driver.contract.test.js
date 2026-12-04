@@ -25,6 +25,23 @@ test('Canvas2D renders the copy overlay as round white dots and keeps CSS widths
   assert.deepEqual(transforms.at(-1), [2, 0, 0, 2, 0, 0])
 })
 
+test('Canvas2D keeps neutral grid strokes at one backing pixel without narrowing interactive selection', t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  t.onTestFinished(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document })
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {} })
+  const fills = [], widths = [], context = { save() {}, restore() {}, setTransform() {}, beginPath() {}, rect() {}, clip() {},
+    moveTo() {}, lineTo() {}, stroke() { widths.push(this.lineWidth) }, fillRect(...args) { fills.push(args) } }
+  const driver = createCanvas2DDriver({ width: 1, height: 1, getContext() { return context } })
+  t.onTestFinished(() => driver.dispose())
+  driver.resize(40, 20, 2)
+  const grid = { kind: 'line', x1: 10, y1: 0, x2: 10, y2: 20, color: '#000000', width: 1, pixelSnap: true, physicalPixelWidth: true }
+  driver.render({ width: 40, height: 20, commands: [grid, { ...grid, x1: 20, x2: 20, physicalPixelWidth: false },
+    { ...grid, x1: 25, x2: 30, y2: 12, pixelSnap: false }] })
+  assert.equal(fills[1][2], .5, 'grid is one backing pixel at DPR 2')
+  assert.equal(fills[2][2], 1, 'selection remains one CSS pixel at DPR 2')
+  assert.deepEqual(widths, [.5], 'diagonal author borders also cancel DPR')
+})
+
 test('WebGPU emits actual round-dot triangles with the same phase, CSS diameter and pane clip', async t => {
   const keys = ['document', 'navigator', 'GPUTextureUsage', 'GPUBufferUsage'], saved = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
   t.onTestFinished(() => { for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key] } })

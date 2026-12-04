@@ -10,6 +10,7 @@ export function dashedStrokeLines(command: LineCommand | RectCommand): LineComma
   const period = pattern.reduce((sum, value) => sum + value, 0)
   if (!period) return undefined
   if (!Number.isFinite(period) || pattern.length > 1024) throw new RangeError('虚线图案超出绘制预算。')
+  if ((!command.lineCap || command.lineCap === 'butt') && pattern.every((value, index) => index % 2 !== 0 || value === 0)) return []
   const width = (command.kind === 'line' ? command.width : command.strokeWidth) ?? 1
   const color = command.kind === 'line' ? command.color : command.stroke
   if (!color || !Number.isFinite(width) || width <= 0) return []
@@ -20,13 +21,14 @@ export function dashedStrokeLines(command: LineCommand | RectCommand): LineComma
       [command.x, command.y + command.height, command.x, command.y]]
   const result: LineCommand[] = []
   const append = (x1: number, y1: number, dx: number, dy: number, length: number, start: number, end: number) => {
-    if (result.length >= 1_000_000) throw new RangeError('虚线路径超过绘制预算。')
+    if (result.length >= 100_000) throw new RangeError('虚线路径超过绘制预算。')
     result.push({ kind: 'line', x1: x1 + dx * start / length, y1: y1 + dy * start / length,
       x2: x1 + dx * end / length, y2: y1 + dy * end / length, color, width, lineCap: command.lineCap,
       pixelSnap: command.pixelSnap, clip: command.clip, matrix: command.matrix, localClip: command.localClip,
+      physicalPixelWidth: command.physicalPixelWidth,
       drawingRef: command.drawingRef, drawingOverlay: command.drawingOverlay })
   }
-  let distance = 0
+  let distance = 0, iterations = 0
   for (const path of paths) {
     const [x1, y1, x2, y2] = path as [number, number, number, number]
     const dx = x2 - x1, dy = y2 - y1, length = Math.hypot(dx, dy)
@@ -40,6 +42,7 @@ export function dashedStrokeLines(command: LineCommand | RectCommand): LineComma
       }
       let remaining = pattern[index]! - phase
       while (start < visible[1]!) {
+        if (++iterations > 1_000_000) throw new RangeError('虚线路径超过分段计算预算。')
         if (remaining <= 0) {
           if (index % 2 === 0 && pattern[index] === 0 && command.lineCap && command.lineCap !== 'butt') append(x1, y1, dx, dy, length, start, start)
           index = (index + 1) % pattern.length; remaining = pattern[index]!; continue

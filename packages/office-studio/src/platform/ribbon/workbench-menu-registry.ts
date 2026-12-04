@@ -211,7 +211,7 @@ export class WorkbenchMenuRegistry {
     if (!selected || selected.groups) return false
     for (const key of path) if (this.overrides.get(key)?.disabled || this.overrides.get(key)?.hidden) return false
     const config = this.itemOverride(selected), action = config.commandId ?? selected.action
-    if (typeof action === 'function') { action(); return true }
+    if (typeof action === 'function') { await action(); return true }
     if (typeof action !== 'string') return false
     const commandParams = typeof config.params === 'function' ? config.params() : config.params
     return this.api.executeCommand(action, commandParams)
@@ -224,7 +224,7 @@ export class WorkbenchMenuRegistry {
       owner = kind === 'workbook' ? this.api.getWorkbookModel(unitId) : this.api.getDocumentModel(unitId),
       revision = kind === 'workbook' ? this.api.getWorkbookRevision(unitId) : this.api.getDocumentRevision(unitId),
       savepoint = this.api.editor.history.captureSavepoint(unitId), userId = this.api.currentUserId,
-      registrationVersion = this.version.value, signature = JSON.stringify(params)
+      registrationVersion = this.version.value, signature = JSON.stringify(invocationInput(params))
     return { unitId, assertCurrent: () => {
       this.alive()
       invocationInput(params)
@@ -232,7 +232,7 @@ export class WorkbenchMenuRegistry {
         || owner !== (kind === 'workbook' ? this.api.getWorkbookModel(unitId) : this.api.getDocumentModel(unitId))
         || revision !== (kind === 'workbook' ? this.api.getWorkbookRevision(unitId) : this.api.getDocumentRevision(unitId))
         || savepoint.generation !== this.api.editor.history.captureSavepoint(unitId).generation || userId !== this.api.currentUserId
-        || registrationVersion !== this.version.value || signature !== JSON.stringify(params)) throw new Error('菜单的工作台、参数、内容或权限已更改。')
+        || registrationVersion !== this.version.value || signature !== JSON.stringify(invocationInput(params))) throw new Error('菜单的工作台、参数、内容或权限已更改。')
     } }
   }
   dispose(): void { if (this.disposed) return; this.disposed = true; this.registration.dispose(); this.mounts.length = 0;

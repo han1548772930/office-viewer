@@ -49,3 +49,15 @@ test('invalid dash data rejects and round caps never take the solid pixel rectan
   assert.equal(pixelAlignedStrokeRects(line({ pixelSnap: true }), 2, 2, 2), undefined)
   assert.equal(pixelAlignedStrokeRects({ ...line({ pixelSnap: true }), dash: undefined }, 2, 2, 2), undefined)
 })
+
+test('grid and author border widths cancel DPR while selection outlines keep CSS-pixel thickness', () => {
+  const grid = { kind: 'line', x1: 10, y1: 0, x2: 10, y2: 20, color: '#000000', width: 1, pixelSnap: true, physicalPixelWidth: true }
+  for (const dpr of [1, 1.25, 1.5, 2, 3]) {
+    const physical = pixelAlignedStrokeRects(grid, dpr, dpr, dpr)[0]
+    const selection = pixelAlignedStrokeRects({ ...grid, physicalPixelWidth: false }, dpr, dpr, dpr)[0]
+    assert.ok(Math.abs(physical.width * dpr - 1) < 1e-10)
+    assert.ok(Math.abs(selection.width * dpr - Math.round(dpr)) < 1e-10)
+  }
+  const result = dashedStrokeLines({ ...line({ dash: [4, 2], lineCap: 'butt' }), physicalPixelWidth: true })
+  assert.equal(result.every(segment => segment.physicalPixelWidth === true), true)
+})

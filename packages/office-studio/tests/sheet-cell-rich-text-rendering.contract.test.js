@@ -119,6 +119,30 @@ describe('cell rich text rendering', () => {
     assert.equal(composing.commands[0].fill, '#ffffff')
   })
 
+  test('hiding the blink caret preserves text commands and hit geometry while retaining the same owned caret command', () => {
+    const cell = mixed(), selection = { start: 4, end: 4 }
+    const visible = createSheetRichTextEditorScene(cell, rect, rect, 1, selection, appearance)
+    const hidden = createSheetRichTextEditorScene(cell, rect, rect, 1, selection, { ...appearance, caretVisible: false })
+    assert.ok(visible.caret && hidden.caret)
+    assert.ok(visible.commands.includes(visible.caret)); assert.equal(hidden.commands.includes(hidden.caret), false)
+    assert.deepEqual(visible.commands.filter(command => command !== visible.caret), hidden.commands)
+    const geometry = value => value.lines.map(line => [line.start, line.end, line.top, line.height, line.offsets,
+      line.offsets.map(offset => line.xAt(offset))])
+    assert.deepEqual(geometry(visible), geometry(hidden))
+    assert.deepEqual(sheetRichTextEditorCaret(visible, 4), sheetRichTextEditorCaret(hidden, 4))
+    assert.equal(hitSheetRichTextEditor(visible, 10, 20), hitSheetRichTextEditor(hidden, 10, 20))
+  })
+
+  test('blur, noncollapsed selection and composition suppress the caret without suppressing their logical selection coordinates', () => {
+    const cell = mixed()
+    for (const [selection, state] of [[{ start: 2, end: 2 }, { focused: false }], [{ start: 1, end: 4 }, {}],
+      [{ start: 2, end: 2 }, { composing: true }]]) {
+      const scene = createSheetRichTextEditorScene(cell, rect, rect, 1, selection, { ...appearance, ...state })
+      assert.equal(scene.caret, undefined)
+      assert.ok(scene.lines.length > 0 && sheetRichTextEditorCaret(scene, selection.end))
+    }
+  })
+
   test('long editor scene construction does not shape every growing character prefix eagerly', () => {
     const value = 'a'.repeat(12_000), cell = { value, rawValue: value, richText: [{ text: value, fontSize: 11 }] }
     let measuredCharacters = 0

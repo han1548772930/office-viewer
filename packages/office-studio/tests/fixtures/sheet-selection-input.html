@@ -10,7 +10,7 @@
 <style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
 import 'antdv-next/dist/reset.css'
 import 'antdv-next/dist/antd.css'
-import { createApp, h, ref, watch } from 'vue'
+import { createApp, h, KeepAlive, ref, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FOffice } from '/packages/office-studio/src/api/facade'
@@ -39,7 +39,7 @@ studio.regionalSettings.setRegion('en-US')
 const standalone = new URLSearchParams(location.search).has('standalone')
 let base = copy(original)
 const view = ref(toExcelWorkbookView(studio.editor.workbook.model))
-const dark = ref(false), accent = ref('#3064c7'), variant = ref('classic'), commands = [], notices = [], emitted = []
+const dark = ref(false), accent = ref('#3064c7'), variant = ref('classic'), active = ref(true), commands = [], notices = [], emitted = []
 function setAccent(value) {
   accent.value = value
   const currentTheme = studio.getCurrentTheme()
@@ -66,6 +66,7 @@ studio.events.addEvent('SheetValueChanged', event => {
   } else if (mode === 'throw') throw new Error('input observation failed')
 })
 window.selectionInputFixture = {
+  active: value => { active.value = value },
   snapshot: (id) => copy(id ? studio.getWorkbookModel(id) : current()),
   selection: () => copy(studio.getSelectionState()),
   tabOrigin: () => copy(studio.sheetSelections.getTabStart(studio.activeWorkbookId, current().activeSheetId) ?? null),
@@ -131,7 +132,7 @@ window.selectionInputFixture = {
 }
 createApp({ render: () => h(ConfigProvider, {
   theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: accent.value } },
-}, { default: () => h(ExcelWorkbench, {
+}, { default: () => h(KeepAlive, {}, { default: () => active.value ? h(ExcelWorkbench, {
   modelValue: view.value, studio: standalone ? undefined : studio, ribbonVariant: variant.value,
   canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo,
   'onUpdate:modelValue': value => {
@@ -141,7 +142,7 @@ createApp({ render: () => h(ConfigProvider, {
   },
   onUndo: () => api.getActiveWorkbook().undo(), onRedo: () => api.getActiveWorkbook().redo(),
   onNotify: value => notices.push(copy(value)),
-}) }) }).mount('#app')
+}) : null }) }) }).mount('#app')
 window.addEventListener('pagehide', () => studio.dispose(), { once: true })
 </script>
 </body>

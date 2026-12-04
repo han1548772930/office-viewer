@@ -7,6 +7,7 @@ import { createSpreadsheetInteractionTheme, SHEET_HEADER_FONT, sheetThemeGridlin
 import { canAnimateSheetSelection, nextSheetCopyDashOffset, sheetSelectionMotionProgress, sheetSelectionMotionRects } from '../../src/rendering/spreadsheet/selection-animation.ts'
 import { pixelAlignedStrokeRects } from '../../src/rendering/geometry.ts'
 import { sheetHiddenHeaderControls } from '../../src/rendering/spreadsheet/header-hidden.ts'
+import { createSheetDragScrollState, stepSheetDragScroll } from '../../src/rendering/spreadsheet/drag-scroll.ts'
 import { normalizeWorkbook } from '../../src/parser/workbookNormalizer.ts'
 import { toExcelWorkbookView } from '../../src/services/excelViewAdapter.ts'
 
@@ -119,34 +120,40 @@ test('fixed selection palette and whole selection headers retain gray text, 7 pe
   assert.equal(scene.commands.find(command => command.kind === 'text' && command.text === 'plain').color, '#000000')
   assert.equal(scene.commands.find(command => command.kind === 'text' && command.text === 'author').color, '#b02040')
   assert.equal(sheetEditorCaretColor('#ffffff'), '#000000'); assert.equal(sheetEditorCaretColor('#000000'), '#ffffff')
+  assert.equal(sheetEditorCaretColor('#ffffff', '#112233', '#eaf0f9'), '#112233')
+  assert.equal(sheetEditorCaretColor('#001122', '#112233', '#eaf0f9'), '#eaf0f9')
 })
 
 test('all selected headers reflect whole-axis tint and the active range index owns the only fill handle', () => {
-  const geometry = new SpreadsheetGeometry(sheet({ merges: [] })), view = viewport()
-  const ranges = [{ startRow: 0, endRow: 29, startColumn: 1, endColumn: 1, rangeType: 2 }, { startRow: 4, endRow: 4, startColumn: 0, endColumn: 19, rangeType: 1 }]
+  const geometry = new SpreadsheetGeometry(sheet({ merges: [], rowCount: 8, columnCount: 6 })), view = viewport()
+  const ranges = [{ startRow: 0, endRow: 7, startColumn: 1, endColumn: 1, rangeType: 2 }, { startRow: 4, endRow: 4, startColumn: 0, endColumn: 5, rangeType: 1 }]
   const scene = createSpreadsheetScene(geometry, view, { activeCell: 'B2', selectedCells: [], selectedRanges: ranges, activeRangeIndex: 0 })
   assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === 'rgba(44, 83, 241, 0.3)' && command.y === 0))
   assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === 'rgba(44, 83, 241, 0.3)' && command.x === 0))
   const handles = scene.commands.filter(command => command.kind === 'rect' && command.fill === '#2C53F1' && command.width === 5)
   assert.equal(handles.length, 1)
-  const end = geometry.cellRect(29, 1, view, false)
+  const end = geometry.cellRect(7, 1, view, false)
   assert.equal(handles[0].x, end.x + end.width - 3)
 })
 
 test('selection widths stay one CSS pixel at every zoom and quantize once for fractional DPR across all frozen panes', () => {
   const geometry = new SpreadsheetGeometry(sheet({ freeze: { rows: 2, columns: 2 } }))
-  for (const zoom of [.5, .75, 1, 1.25, 2, 4]) {
+  for (const zoom of [.1, .5, .75, 1, 1.25, 2, 4]) {
     const scene = createSpreadsheetScene(geometry, viewport({ zoom }), { activeCell: 'B2', selectedCells: [], selectedRanges: [full], interactionTheme: { primary } })
     const outlines = scene.commands.filter(command => command.kind === 'rect' && command.stroke === primary && command.fill === 'transparent')
     assert.ok(outlines.length > 0)
     for (const outline of outlines) for (const dpr of [1, 1.25, 1.5, 2]) {
       assert.equal(outline.strokeWidth, 1)
+      assert.equal(outline.physicalPixelWidth, undefined)
       const rects = pixelAlignedStrokeRects(outline, dpr, dpr, dpr)
       assert.ok(rects.every(rect => rect.width * dpr <= Math.round(dpr) + 1e-8 || rect.height * dpr <= Math.round(dpr) + 1e-8))
     }
-    const freeze = scene.commands.filter(command => command.kind === 'line' && command.color === '#A8B0BD')
-    assert.ok(freeze.every(command => command.width === 2 * Math.min(1, zoom)))
-    assert.ok(freeze.some(command => command.x1 === 0)); assert.ok(freeze.some(command => command.y1 === 0))
+    const freeze = scene.commands.filter(command => command.kind === 'rect' && command.fill === '#A8B0BD')
+    assert.equal(freeze.length, 2)
+    assert.ok(freeze.every(command => Math.min(command.width, command.height) === 2 * Math.min(1, zoom) && command.pixelSnap === undefined))
+    assert.ok(freeze.some(command => command.x === 0)); assert.ok(freeze.some(command => command.y === 0))
+    const grid = scene.commands.filter(command => command.kind === 'rect' && command.stroke === '#d5d7dc')
+    assert.ok(grid.length > 0 && grid.every(command => command.physicalPixelWidth === true))
   }
 })
 
@@ -157,7 +164,7 @@ test('selection motion uses only fixed click conditions, cubic 120ms interpolati
   for (const key of ['ctrlKey', 'metaKey', 'shiftKey', 'altKey']) assert.equal(canAnimateSheetSelection(geometry, [source], { row: 3, column: 3 }, target, { ...event, [key]: true }, false), false)
   assert.equal(canAnimateSheetSelection(geometry, [source], { row: 3, column: 3 }, target, event, true), false)
   assert.equal(canAnimateSheetSelection(geometry, [source, target], { row: 3, column: 3 }, target, event, false), false)
-  assert.equal(canAnimateSheetSelection(geometry, [source], { row: 3, column: 3 }, point, event, false), false)
+  assert.equal(canAnimateSheetSelection(geometry, [source], { row: 3, column: 3 }, { ...point, startRow: 1, endRow: 1, startColumn: 1, endColumn: 1 }, event, false), false)
   assert.equal(sheetSelectionMotionProgress(motion, 100), 0); assert.equal(sheetSelectionMotionProgress(motion, 160), .875); assert.equal(sheetSelectionMotionProgress(motion, 220), 1)
   const view = viewport(), options = { activeCell: 'E5', selectedCells: [], selectedRanges: [target], interactionTheme: { primary } }, layers = createSpreadsheetSceneLayers(geometry, view, options), before = JSON.stringify(layers.commands)
   const compose = now => composeSpreadsheetScene(layers, geometry, view, { selectionAnimation: sheetSelectionMotionRects(geometry, view, motion, now) })
@@ -166,6 +173,9 @@ test('selection motion uses only fixed click conditions, cubic 120ms interpolati
   assert.equal(start.x, origin.x + .5); assert.equal(start.y, origin.y + .5)
   assert.equal(find(compose(160)).x, finish.x + (start.x - finish.x) * .125)
   assert.equal(JSON.stringify(layers.commands), before)
+  assert.ok(layers.selectionVisuals.every(visual => visual.index >= layers.cellBackground.commands.length))
+  assert.deepEqual(compose(160).commands.slice(0, layers.cellBackground.commands.length), layers.cellBackground.commands)
+  assert.equal(layers.cellBackground.commands.some(command => command.kind === 'rect' && command.stroke === primary), false)
 })
 
 test('copy frames use fixed blue base and round white points while preserving an unclipped dash path in each pane', () => {
@@ -189,4 +199,47 @@ test('hidden header indicators stay compact for a million manually hidden rows a
   const column = controls.find(control => control.axis === 'column')
   assert.equal(column.start, 2); assert.equal(column.end, 3); assert.equal(column.width, 24); assert.equal(column.height, 12)
   assert.deepEqual(source.rowHiddenSpans, [{ start: 2, end: 1_000_000, value: true }])
+})
+
+test('unhide controls expose zero sizes and clip at the viewport and freeze boundary instead of floating over another pane', () => {
+  const source = sheet({ merges: [], hiddenRows: [3], hiddenColumns: [3], rowHeights: { 0: 0 }, freeze: { rows: 2, columns: 2 } })
+  const geometry = new SpreadsheetGeometry(source), view = viewport({ scrollTop: 100, scrollLeft: 200 })
+  const controls = sheetHiddenHeaderControls(geometry, view)
+  assert.ok(controls.some(control => control.axis === 'row' && control.start === 0 && control.end === 0))
+  assert.equal(controls.some(control => control.start === 3), false)
+  const origin = controls.find(control => control.axis === 'row' && control.start === 0)
+  assert.equal(origin.y, geometry.headerHeight); assert.match(origin.clipPath, /^inset\(/u)
+  assert.deepEqual(sheetHiddenHeaderControls(geometry, { ...view, zoom: NaN }), [])
+})
+
+test('drag scrolling uses fixed CSS thresholds and the distance beyond them per frame at every zoom', () => {
+  const geometry = new SpreadsheetGeometry(sheet({ merges: [] }))
+  for (const zoom of [.5, 1, 2]) {
+    const view = viewport({ zoom }), state = createSheetDragScrollState(geometry, view, { x: 300, y: 200 })
+    const idle = stepSheetDragScroll(geometry, view, { x: view.width - 60, y: view.height - 15 }, state, { mode: 'selection' })
+    assert.equal(idle.dx, 0); assert.equal(idle.dy, 0)
+    const near = stepSheetDragScroll(geometry, view, { x: view.width - 55, y: view.height - 12 }, state, { mode: 'selection' })
+    assert.equal(near.dx, 5); assert.equal(near.dy, 3)
+    const far = stepSheetDragScroll(geometry, view, { x: view.width + 40, y: view.height + 35 }, state, { mode: 'selection' })
+    assert.equal(far.dx, 100); assert.equal(far.dy, 50)
+    const reverse = stepSheetDragScroll(geometry, view, { x: geometry.headerWidth - 8, y: geometry.headerHeight - 6 }, state, { mode: 'selection' })
+    assert.equal(reverse.dx, -8); assert.equal(reverse.dy, -6)
+  }
+})
+
+test('frozen drag origins suppress their fixed axes until crossing and fill or header drags keep their axis restriction', () => {
+  const geometry = new SpreadsheetGeometry(sheet({ merges: [], freeze: { rows: 2, columns: 2 } })), view = viewport(),
+    origin = { x: geometry.headerWidth + 10, y: geometry.headerHeight + 10 }, state = createSheetDragScrollState(geometry, view, origin)
+  const frozen = stepSheetDragScroll(geometry, view, { x: 0, y: 0 }, state, { mode: 'selection' })
+  assert.equal(frozen.dx, 0); assert.equal(frozen.dy, 0)
+  const point = { x: view.width + 10, y: view.height + 10 }
+  const fill = stepSheetDragScroll(geometry, view, point, state, { mode: 'fill', axis: 'row' })
+  assert.equal(fill.dx, 0); assert.equal(fill.dy, 25); assert.equal(fill.resetLeft, false); assert.equal(fill.resetTop, true)
+  assert.equal(stepSheetDragScroll(geometry, view, point, fill.state, { mode: 'fill', axis: 'row' }).resetTop, false)
+  const column = stepSheetDragScroll(geometry, view, point, state, { mode: 'header-selection', axis: 'column' })
+  assert.equal(column.dx, 70); assert.equal(column.dy, 0); assert.equal(column.resetLeft, true); assert.equal(column.resetTop, false)
+  const moving = stepSheetDragScroll(geometry, view, { x: 0, y: 0 }, state, { mode: 'header-move', axis: 'row' })
+  assert.equal(moving.dx, 0); assert.equal(moving.dy, -geometry.headerHeight - geometry.frozenHeight)
+  assert.equal(stepSheetDragScroll(geometry, { ...view, zoom: 0 }, point, state, { mode: 'selection' }).dx, 0)
+  assert.equal(stepSheetDragScroll(geometry, view, { x: Infinity, y: NaN }, state, { mode: 'selection' }).dy, 0)
 })

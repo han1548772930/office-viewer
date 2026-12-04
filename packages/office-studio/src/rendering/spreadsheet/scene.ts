@@ -21,7 +21,7 @@ import { conditionalIconPreset } from '../../features/conditional-formatting/con
 import { evaluateFormula } from '../../features/formula/formula-engine.ts'
 import { conditionalFormatFormulaAt } from '../../features/conditional-formatting/conditional-format-formulas.ts'
 import { createBlankSheet, defaultCellStyle, type SpreadsheetCell, type WorkbookModel } from '../../domain/model.ts'
-import { sheetRangeDashedOutlineCommands, sheetSelectionOutlineCommand, SHEET_SELECTION_HANDLE_SIZE, SHEET_SELECTION_STROKE_WIDTH } from './selection.ts'
+import { sheetCopyOutlineCommands, sheetRangeDashedOutlineCommands, sheetSelectionOutlineCommand, SHEET_SELECTION_HANDLE_SIZE, SHEET_SELECTION_STROKE_WIDTH } from './selection.ts'
 import { crosshairHighlightRanges } from '../../features/sheet-crosshair/crosshair-highlight.ts'
 import { sheetMergedBorderSegments } from '../../features/sheet-workbench/sheet-cell-border.ts'
 import type { CellRange } from '../../domain/model.ts'
@@ -35,6 +35,7 @@ import type { SheetImageRenderStatus } from '../../features/sheet-images/sheet-i
 import { formulaCellImageRect, formulaImageIntrinsicSize } from '../../features/formula/formula-image-layout.ts'
 import { createSheetValidationTagCommands, type SheetValidationTagTheme } from './validation-cell-tags.ts'
 import { createSheetValidationInvalidMarker } from './validation-cell-markers.ts'
+import { sheetCheckboxRect } from './validation-checkbox-layout.ts'
 import { sheetValidationCellArrowSpace, sheetValidationListRuleAt, sheetValidationSingleOptionColor,
   type SheetValidationTagOptionsAt } from '../../features/sheet-validation/validation-tag-layout.ts'
 
@@ -53,6 +54,7 @@ export function sheetNumberFormatPreviewPatternAt(preview: SheetNumberFormatPrev
 }
 
 export interface SpreadsheetSceneOptions {
+  suppressFreezeGuides?: boolean
   selectionAnimation?: { from: RenderRect; to: RenderRect; progress: number }
   chartPageTheme?: { canvas: string; paper: string; border: string }
   /** Host appearance only; author cell colors and printed content are separate. */
@@ -197,7 +199,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     if (rect.width <= 0 || rect.height <= 0 || !foregroundOnly && (visible.width <= 0 || visible.height <= 0)) return
     if (!foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: cell?.background ?? (geometry.sheet.backgroundImage ? 'transparent' : '#ffffff'), clip })
     if (options.canViewCell && !options.canViewCell(row, column)) {
-      if (gridlineColor && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: gridlineColor, strokeWidth: 1, pixelSnap: true, clip })
+      if (gridlineColor && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: gridlineColor, strokeWidth: 1, physicalPixelWidth: true, pixelSnap: true, clip })
       return
     }
     const validationRule = sheetValidationListRuleAt(geometry.sheet.dataValidations, row, column)
@@ -229,7 +231,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     }
     const conditionalIcon = conditionalStyle.icon ? conditionalIconPreset(conditionalStyle.icon.iconType, conditionalStyle.icon.iconId) : undefined
     if (conditionalIcon && !foregroundOnly) foreground.push({ kind: 'text', x: rect.x + 10 * z, y: rect.y + rect.height / 2, text: conditionalIcon.symbol, font: `${16 * z}px "Segoe UI Symbol", sans-serif`, color: conditionalIcon.color, align: 'center', baseline: 'middle', clip: intersectRect(rect, clip) })
-    if (gridlineColor && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: gridlineColor, strokeWidth: 1, pixelSnap: true, clip })
+    if (gridlineColor && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: gridlineColor, strokeWidth: 1, physicalPixelWidth: true, pixelSnap: true, clip })
     const authoredBody = sheetCellBodyContent(cell)
     const effectiveImage = effectiveFormulaImage(cell, formulaImageCellId(geometry.sheet.id, row, column))
     const decodedImage = !authoredBody && effectiveImage && (!options.imageVisible || options.imageVisible(row, column)) && options.imageSource?.(effectiveImage.resource)
@@ -277,16 +279,15 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
       ? createSheetValidationTagCommands(validationRule, { ...cell, value: cell?.value ?? '', color: conditionalStyle.fontColor ?? cell?.color,
         bold: conditionalStyle.bold ?? cell?.bold, italic: conditionalStyle.italic ?? cell?.italic,
         underline: conditionalStyle.underline ?? cell?.underline, strike: conditionalStyle.strike ?? cell?.strike }, contentRect, intersectRect(clip, contentRect), z,
-        options.validationTagTheme ?? { fill: '#f0f2f5', text: '#1f2937' }, undefined, validationOptions) : undefined
+        options.validationTagTheme ?? { fill: '#EEEFF1', text: SHEET_DEFAULT_TEXT_COLOR }, undefined, validationOptions) : undefined
     const checkbox = options.checkboxStaticState?.(row, column)
     if (checkbox) {
-      const size = (cell?.fontSize ?? 10) * 1.6 * z,
-        x = rect.x + (cell?.align === 'left' ? 6 * z : cell?.align === 'right' ? rect.width - size - 6 * z : (rect.width - size) / 2),
-        y = rect.y + (cell?.vertical === 'top' ? 0 : cell?.vertical === 'bottom' ? rect.height - size : (rect.height - size) / 2),
-        checkboxClip = intersectRect(rect, clip)
-      foreground.push({ kind: 'rect', x, y, width: size, height: size, fill: checkbox.checked ? '#246bfd' : '#ffffff', stroke: checkbox.checked ? '#246bfd' : '#767e8a', strokeWidth: z, pixelSnap: true, clip: checkboxClip })
-      if (checkbox.checked) foreground.push({ kind: 'line', x1: x + size * .2, y1: y + size * .5, x2: x + size * .43, y2: y + size * .73, color: '#ffffff', width: 2 * z, clip: checkboxClip },
-        { kind: 'line', x1: x + size * .43, y1: y + size * .73, x2: x + size * .82, y2: y + size * .25, color: '#ffffff', width: 2 * z, clip: checkboxClip })
+      const { x, y, width: size } = sheetCheckboxRect(cell, rect, z), checkboxClip = intersectRect(rect, clip),
+        color = conditionalStyle.fontColor ?? cell?.color ?? interaction.primary,
+        paper = conditionalStyle.fill ?? cell?.background ?? '#ffffff'
+      foreground.push({ kind: 'rect', x, y, width: size, height: size, fill: checkbox.checked ? color : 'transparent', stroke: color, strokeWidth: z, pixelSnap: true, clip: checkboxClip })
+      if (checkbox.checked) foreground.push({ kind: 'line', x1: x + size * .2, y1: y + size * .5, x2: x + size * .43, y2: y + size * .73, color: paper, width: 2 * z, clip: checkboxClip },
+        { kind: 'line', x1: x + size * .43, y1: y + size * .73, x2: x + size * .82, y2: y + size * .25, color: paper, width: 2 * z, clip: checkboxClip })
     } else if (validationTags) foreground.push(...validationTags)
     else if (!options.checkboxRenderable?.(row, column) && !hideValue && authoredBody) {
       const arrowSpace = sheetValidationCellArrowSpace(validationRule, z)
@@ -357,6 +358,12 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
       }
     }
     commands.push(...borders, ...foreground)
+  }
+  // Retain only stable cell paint. Animated editor guides remain after this
+  // prefix so moving an outline never invalidates the cached cell texture.
+  const cellBackgroundEnd = commands.length
+  for (const pane of panes) {
+    if (pane.clip.width <= 0 || pane.clip.height <= 0) continue
     for (const range of options.formulaReferenceRanges ?? []) {
       const outline = sheetSelectionOutlineCommand(geometry, range, viewport, pane, options.formulaReferenceColor ?? interaction.primary)
       if (outline) commands.push(outline)
@@ -392,7 +399,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     }
   }
   for (const range of options.conditionalFormatPreviewRanges ?? []) commands.push(...sheetRangeDashedOutlineCommands(geometry, range, viewport, options.conditionalFormatPreviewColor))
-  if (options.formatPainterSource) commands.push(...sheetRangeDashedOutlineCommands(geometry, options.formatPainterSource, viewport, options.formatPainterColor))
+  if (options.formatPainterSource) commands.push(...sheetCopyOutlineCommands(geometry, options.formatPainterSource, viewport, options.formatPainterColor ?? interaction.primary))
   const drawingOffset = commands.length
   if (options.remotePresence && options.canViewPresenceRange) {
     appendSheetPresence(commands, geometry, viewport, options.remotePresence, options.canViewPresenceRange)
@@ -411,7 +418,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
         for (const column of pane.columns) {
           const rect = geometry.cellRect(0, column, viewport, false)
           const highlighted = selectionRanges.some(range => column >= range.startColumn && column <= range.endColumn)
-          commands.push({ kind: 'rect', x: rect.x, y: geometry.columnOutlineGutterHeight, width: rect.width, height: GRID_HEADER_HEIGHT, fill: interaction.headerBackground, stroke: interaction.headerBorder, strokeWidth: 1, pixelSnap: true, clip })
+          commands.push({ kind: 'rect', x: rect.x, y: geometry.columnOutlineGutterHeight, width: rect.width, height: GRID_HEADER_HEIGHT, fill: interaction.headerBackground, stroke: interaction.headerBorder, strokeWidth: 1, physicalPixelWidth: true, pixelSnap: true, clip })
           if (highlighted) commands.push({ kind: 'rect', x: rect.x, y: geometry.columnOutlineGutterHeight, width: rect.width, height: GRID_HEADER_HEIGHT, fill: selectionRanges.some(range => range.rangeType === 2 && column >= range.startColumn && column <= range.endColumn) ? interactionTint(interaction.primary, .3) : interaction.headerActiveBackground, clip })
           commands.push({ kind: 'text', x: rect.x + rect.width / 2, y: geometry.columnOutlineGutterHeight + GRID_HEADER_HEIGHT / 2, text: columnLabel(column), font: SHEET_HEADER_FONT, color: interaction.headerText, align: 'center', baseline: 'middle', clip })
           if (highlighted) commands.push({ kind: 'line', x1: rect.x, y1: headerHeight + .5, x2: rect.x + rect.width, y2: headerHeight + .5, color: interaction.primary, width: 1, pixelSnap: true, clip: { ...clip, height: clip.height + 1 } })
@@ -426,7 +433,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
         for (const row of pane.rows) {
           const rect = geometry.cellRect(row, 0, viewport, false)
           const highlighted = selectionRanges.some(range => row >= range.startRow && row <= range.endRow)
-          commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: rect.y, width: GRID_HEADER_WIDTH, height: rect.height, fill: interaction.headerBackground, stroke: interaction.headerBorder, strokeWidth: 1, pixelSnap: true, clip })
+          commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: rect.y, width: GRID_HEADER_WIDTH, height: rect.height, fill: interaction.headerBackground, stroke: interaction.headerBorder, strokeWidth: 1, physicalPixelWidth: true, pixelSnap: true, clip })
           if (highlighted) commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: rect.y, width: GRID_HEADER_WIDTH, height: rect.height, fill: selectionRanges.some(range => range.rangeType === 1 && row >= range.startRow && row <= range.endRow) ? interactionTint(interaction.primary, .3) : interaction.headerActiveBackground, clip })
           commands.push({ kind: 'text', x: geometry.rowOutlineGutterWidth + GRID_HEADER_WIDTH / 2, y: rect.y + rect.height / 2, text: String(row + 1), font: SHEET_HEADER_FONT, color: interaction.headerText, align: 'center', baseline: 'middle', clip })
           if (highlighted) commands.push({ kind: 'line', x1: headerWidth + .5, y1: rect.y, x2: headerWidth + .5, y2: rect.y + rect.height, color: interaction.primary, width: 1, pixelSnap: true, clip: { ...clip, width: clip.width + 1 } })
@@ -435,16 +442,16 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     }
   }
   commands.push({ kind: 'rect', x: 0, y: 0, width: headerWidth, height: headerHeight, fill: interaction.headerBackground })
-  commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: geometry.columnOutlineGutterHeight, width: GRID_HEADER_WIDTH, height: GRID_HEADER_HEIGHT, fill: interaction.headerCornerBackground, stroke: interaction.headerBorder, pixelSnap: true })
+  commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: geometry.columnOutlineGutterHeight, width: GRID_HEADER_WIDTH, height: GRID_HEADER_HEIGHT, fill: interaction.headerCornerBackground, stroke: interaction.headerBorder, physicalPixelWidth: true, pixelSnap: true })
   commands.push({ kind: 'line', x1: headerWidth - 13, y1: headerHeight - 5, x2: headerWidth - 5, y2: headerHeight - 13, color: interaction.headerMarker, width: 3 })
   for (const line of geometry.outlineBracketLines(viewport)) commands.push({ kind: 'line', x1: line.x1, y1: line.y1, x2: line.x2, y2: line.y2, color: interaction.outline, width: 1, pixelSnap: true })
   const freezeWidth = 2 * Math.min(1, z)
-  if (geometry.frozenRows) { const y = headerHeight + geometry.frozenHeight * z; commands.push({ kind: 'line', x1: 0, y1: y - freezeWidth / 2, x2: viewport.width, y2: y - freezeWidth / 2, color: interaction.frozen, width: freezeWidth, pixelSnap: true }) }
-  if (geometry.frozenColumns) { const x = headerWidth + geometry.frozenWidth * z; commands.push({ kind: 'line', x1: x - freezeWidth / 2, y1: 0, x2: x - freezeWidth / 2, y2: viewport.height, color: interaction.frozen, width: freezeWidth, pixelSnap: true }) }
+  if (!options.suppressFreezeGuides && geometry.frozenRows) { const y = headerHeight + geometry.frozenHeight * z; commands.push({ kind: 'rect', x: 0, y: y - freezeWidth, width: viewport.width, height: freezeWidth, fill: interaction.frozen }) }
+  if (!options.suppressFreezeGuides && geometry.frozenColumns) { const x = headerWidth + geometry.frozenWidth * z; commands.push({ kind: 'rect', x: x - freezeWidth, y: 0, width: freezeWidth, height: viewport.height, fill: interaction.frozen }) }
   if (options.watermarkImageSource) commands.push({ kind: 'image', x: 0, y: 0, width: viewport.width, height: viewport.height,
     source: options.watermarkImageSource, sourceVersion: options.watermarkImageVersion })
   return { width: viewport.width, height: viewport.height, background: '#ffffff', commands, hyperlinkHits, drawingOffset, selectionVisuals,
-    cellBackground: { commands: commands.slice(0, drawingOffset) } }
+    cellBackground: { commands: commands.slice(0, cellBackgroundEnd) } }
 }
 
 /** Compose a new command array without revisiting cells, formats or text layout. */
@@ -468,7 +475,7 @@ export function composeSpreadsheetScene(layers: SpreadsheetSceneLayers, geometry
   }
   drawingCommands.push(...(options.imageCommands ?? []))
   const { drawingOffset, cellBackground, ...scene } = layers
-  let backgroundCommands = cellBackground.commands
+  let backgroundCommands = layers.commands.slice(0, drawingOffset)
   if (options.selectionAnimation && layers.selectionVisuals?.length) {
     const { from, to } = options.selectionAnimation, remaining = 1 - Math.max(0, Math.min(1, options.selectionAnimation.progress))
     const left = (from.x - to.x) * remaining, top = (from.y - to.y) * remaining
@@ -483,7 +490,7 @@ export function composeSpreadsheetScene(layers: SpreadsheetSceneLayers, geometry
     backgroundCommands = replacements
   }
   // Presence, headers and watermark retain their original order above drawings.
-  return { ...scene, commands: [...backgroundCommands,
+  return { ...scene, retainedBackground: cellBackground, commands: [...backgroundCommands,
     ...orderSheetDrawingCommands(drawingCommands, options.drawingOrder), ...layers.commands.slice(drawingOffset)] }
 }
 
@@ -497,7 +504,7 @@ function borderEdge(raw: unknown): { style: string; color: string } | undefined 
   const edge = typeof raw === 'object' ? raw as Record<string, unknown> : undefined
   const style = typeof raw === 'string' ? raw.split(':')[0] : edge?.style
   if (typeof style !== 'string' || style === 'none' || style === '') return undefined
-  const color = typeof edge?.color === 'string' ? edge.color : typeof raw === 'string' ? raw.split(':')[1] ?? SHEET_DEFAULT_TEXT_COLOR : SHEET_DEFAULT_TEXT_COLOR
+  const color = (typeof edge?.color === 'string' ? edge.color : typeof raw === 'string' ? raw.split(':')[1] : undefined) || SHEET_DEFAULT_TEXT_COLOR
   return { style, color }
 }
 

@@ -2472,6 +2472,7 @@ export class OfficeStudio {
   workbenchUiHost(unitId: string): WorkbenchUiHost {
     return {
       extensions: workbenchMenuRegistryFor(this),
+      contextPosition: this.getDocumentModel(unitId) ? 'contextMenu.paragraph' : 'contextMenu.mainArea',
       bind: run => {
         this.workbenchUiOwners.set(unitId, run)
         return { dispose: () => { if (this.workbenchUiOwners.get(unitId) === run) this.workbenchUiOwners.delete(unitId) } }
@@ -2904,7 +2905,8 @@ export class OfficeStudio {
     const selectionModel = sourceStored ? documentModelForStoredBlockHost : documentModelForBlockHost
     const sourceModel = selectionHost ? selectionModel(current, selectionHost) : current
     const sourceSelectionUsable = sourceModel.blocks.length > 0
-    const sourceSelection = (request.command.id === 'doc.command.insert-paragraph' || request.command.id === 'doc.command.insert-public-rule') && !sourceModel.blocks.length
+    const sourceSelection = (request.command.id === 'doc.command.insert-paragraph' || request.command.id === 'doc.command.insert-public-rule'
+      || request.command.id === 'doc.command.replace-public-range') && !sourceModel.blocks.length
       ? cloneDocumentSelection(request.selection)
       : request.command.id === DOCUMENT_PAGE_SETUP_COMMAND && !textTargets(sourceModel).length
       ? sourceSelectionUsable ? { anchor: clampPoint(sourceModel, request.selection.anchor), focus: clampPoint(sourceModel, request.selection.focus) }
@@ -2926,7 +2928,7 @@ export class OfficeStudio {
     const preserveApiInput = request.command.preserveInputSelection === true
       && (request.command.id === 'doc.command.insert-paragraph' || request.command.id === 'doc.command.remove-paragraph'
         || request.command.id === 'doc.command.toggle-checklist-item' || request.command.id === 'doc.command.delete-public-range'
-        || request.command.id === 'doc.command.insert-public-rule')
+        || request.command.id === 'doc.command.insert-public-rule' || request.command.id === 'doc.command.replace-public-range')
     const tracksSelection = !preserveApiInput && sourceSelectionUsable && sourceCurrent
       && (replacesInput || !session?.valid || sameDocumentInputLocation(session.location, sourceLocation))
     let input: RunPatch | undefined

@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
+import { installSheetCanvasFrameClock, sheetCanvasFrames } from './canvas-browser-helpers.js'
 
 const fixturePath = '/__sheet-selection-input-test__'
 const fixture = readFileSync(new URL('./fixtures/sheet-selection-input.html', import.meta.url), 'utf8')
@@ -60,6 +61,75 @@ async function point(row, column, axis) {
   return { x: axis === 'row' ? bounds.x + 20 : rect.x + rect.width / 2,
     y: axis === 'column' ? bounds.y + 13 : rect.y + rect.height / 2 }
 }
+
+// Draft: deterministic animation evidence, not executed during implementation.
+test('ordinary cell clicks publish their model immediately and animate only the outline through the destination', async () => {
+  await installSheetCanvasFrameClock(page)
+  await select('C3'); await page.clock.runFor(64)
+  const before = await history(), destination = await point(3, 3)
+  await page.evaluate(() => { window.sheetCanvasFrameLog = [] })
+  await page.mouse.click(destination.x, destination.y)
+  assert.deepEqual((await selection()).primary, { row: 3, column: 3 })
+  await page.clock.runFor(160)
+  const frames = await sheetCanvasFrames(page), edges = frames.map(frame => frame.rects.filter(rect =>
+    rect.color.toLowerCase() === '#3064c7' && rect.width === 1 && rect.height > 15).map(rect => rect.x))
+  const positions = edges.flat()
+  assert.ok(new Set(positions.map(value => Math.round(value))).size > 4)
+  assert.ok(edges.length >= 5); assert.deepEqual(await history(), before)
+  const idle = (await sheetCanvasFrames(page)).length
+  await page.clock.runFor(500); assert.equal((await sheetCanvasFrames(page)).length, idle)
+  await page.emulateMedia({ reducedMotion: 'reduce' }); await page.clock.runFor(64)
+  const next = await point(4, 4)
+  await page.evaluate(() => { window.sheetCanvasFrameLog = [] })
+  await page.mouse.click(next.x, next.y); await page.clock.runFor(64)
+  assert.deepEqual((await selection()).primary, { row: 4, column: 4 })
+  const settled = (await sheetCanvasFrames(page)).length
+  await page.clock.runFor(500); assert.equal((await sheetCanvasFrames(page)).length, settled)
+})
+
+test('copy source marks advance until disabled, reduced motion or hidden-page lifecycle stops their Canvas frames', async () => {
+  await installSheetCanvasFrameClock(page)
+  await select('A1:B2'); await grid().press('Control+c'); await page.clock.runFor(160)
+  let count = (await sheetCanvasFrames(page)).length
+  await page.clock.runFor(160); assert.ok((await sheetCanvasFrames(page)).length > count + 5)
+  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange')) })
+  count = (await sheetCanvasFrames(page)).length
+  await page.clock.runFor(1100); assert.equal((await sheetCanvasFrames(page)).length, count)
+  await page.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')) })
+  await page.clock.runFor(64); assert.ok((await sheetCanvasFrames(page)).length > count)
+  const before = await selection()
+  await page.evaluate(() => window.selectionInputFixture.active(false)); await page.clock.runFor(64)
+  count = (await sheetCanvasFrames(page)).length
+  await page.clock.runFor(1100); assert.equal((await sheetCanvasFrames(page)).length, count)
+  await page.evaluate(() => window.selectionInputFixture.active(true)); await page.clock.runFor(128)
+  assert.ok((await sheetCanvasFrames(page)).length > count); assert.deepEqual(await selection(), before)
+  await page.emulateMedia({ reducedMotion: 'reduce' }); await page.clock.runFor(64)
+  count = (await sheetCanvasFrames(page)).length
+  await page.clock.runFor(1100); assert.equal((await sheetCanvasFrames(page)).length, count)
+  await grid().press('Escape'); await page.clock.runFor(64)
+  count = (await sheetCanvasFrames(page)).length
+  await page.clock.runFor(1100); assert.equal((await sheetCanvasFrames(page)).length, count)
+})
+
+test('a captured pointer keeps extending at the edge and stops scheduling Canvas frames at the native scroll bound', async () => {
+  await installSheetCanvasFrameClock(page)
+  await select('C3'); await page.clock.runFor(64)
+  const start = await point(2, 2), bounds = await grid().boundingBox()
+  await page.mouse.move(start.x, start.y); await page.mouse.down()
+  await page.mouse.move(bounds.x + bounds.width - 20, bounds.y + bounds.height - 5); await page.clock.runFor(64)
+  const scroll = () => grid().locator('.canvas-scroll').evaluate(element => ({ left: element.scrollLeft, top: element.scrollTop }))
+  const first = await scroll(), selected = await selection()
+  assert.ok(first.left > 0 && first.top > 0)
+  await page.clock.runFor(64)
+  const second = await scroll()
+  assert.ok(second.left > first.left && second.top > first.top)
+  assert.ok((await selection()).ranges[0].endRow >= selected.ranges[0].endRow)
+  await grid().locator('.canvas-scroll').evaluate(element => { element.scrollLeft = element.scrollWidth; element.scrollTop = element.scrollHeight })
+  await page.clock.runFor(64)
+  const count = (await sheetCanvasFrames(page)).length
+  await page.clock.runFor(500); assert.equal((await sheetCanvasFrames(page)).length, count)
+  await page.mouse.up(); assert.equal((await history()).undo, 0)
+})
 
 test('API multiple selections project into the Canvas and Enter/Tab traverse them without content history', async () => {
   await selectMultiple()

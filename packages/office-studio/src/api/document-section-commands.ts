@@ -8,7 +8,7 @@ import { documentToPublicSnapshot } from './document-output'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForChangedBlocks } from '../features/document/permissions/document-permissions'
 import { getDocumentSectionPermissionObjectId } from './document-permission-objects'
 import { documentPublicBodyIndex, documentPublicRangeToFlat } from './document-public-body'
-import { documentSectionSetupFromBody } from './document-body-section'
+import { documentBodyTopLevelSections, documentSectionSetupFromBody } from './document-body-section'
 import { documentEffectiveSectionSetup } from '../features/document/services/document-settings'
 import { documentId, textTargets } from '../features/document/model/document-model'
 import { documentTextFieldParagraphs } from '../features/document/model/document-text-fields'
@@ -121,7 +121,7 @@ export function registerDocumentSectionApiCommand(api: OfficeStudio): void {
     const flavor = documentPublicFlavor(source)
     if (!(input.allowUnspecified === true && flavor === 0 && (input.action === 'header-footer' || input.action === 'update'))) assertTraditionalDocumentSections(source)
     const snapshot = documentToPublicSnapshot(source), body = bodyRecord(snapshot.body)
-    let sections = body.sectionBreaks as UniverBodyRecord[]
+    let sections = documentBodyTopLevelSections(body)
     const at = 'sectionId' in input ? sections.findIndex(section => section.sectionId === input.sectionId) : -1
     const context = { documentId: input.unitId, userId: api.currentUserId, permissionAdminUserId: api.permissionAdminUserId }
     const targets = at < 0 ? [] : [{ scope: 'section' as const, id: getDocumentSectionPermissionObjectId('', String(sections[at]!.sectionId)) }]
@@ -135,7 +135,7 @@ export function registerDocumentSectionApiCommand(api: OfficeStudio): void {
         next.columnProperties = [{ width: effective.page.width - effective.page.marginLeft - effective.page.marginRight, paddingEnd: 0 }]
         next.officeStudio = { ...bodyRecord(next.officeStudio), sectionColumnsMode: 'single' }
       } else if (input.patch.columnProperties !== undefined) next.officeStudio = { ...bodyRecord(next.officeStudio), sectionColumnsMode: 'explicit' }
-      sections[at] = next
+      Object.assign(sections[at]!, next)
     } else if (input.action === 'insert' || input.action === 'column-break') {
       topLevelOffset(source, input.offset)
       const index = documentPublicBodyIndex(source), owner = index.structures.blocks.find(entry => input.offset >= entry.start && input.offset <= entry.end)
@@ -153,7 +153,7 @@ export function registerDocumentSectionApiCommand(api: OfficeStudio): void {
         spliceBodyToken(body, input.offset, '\n')
         ;(body.sectionBreaks as UniverBodyRecord[]).push({ ...config, sectionId: input.sectionId, startIndex: input.offset })
         ;(body.sectionBreaks as UniverBodyRecord[]).sort((a, b) => Number(a.startIndex) - Number(b.startIndex))
-        sections = body.sectionBreaks as UniverBodyRecord[]
+        sections = documentBodyTopLevelSections(body)
       } else {
         spliceBodyToken(body, input.offset, '\v')
         const extension = bodyRecord(body.officeStudio)
@@ -166,7 +166,7 @@ export function registerDocumentSectionApiCommand(api: OfficeStudio): void {
       const index = documentPublicBodyIndex(source), offset = Number(sections[at]!.startIndex), flat = documentPublicRangeToFlat(index, offset, offset)
       textEdit = { start: flat.startOffset, end: flat.startOffset + 1, text: '' }
       spliceBodyToken(body, offset, '')
-      sections = body.sectionBreaks as UniverBodyRecord[]
+      sections = documentBodyTopLevelSections(body)
     } else if (input.action === 'header-footer') {
       if (at < 0) return false
       const reference = documentSectionStoryReference(input.kind, input.variant), mapKey = input.kind === 'header' ? 'headers' : 'footers'

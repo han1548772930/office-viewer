@@ -66,6 +66,7 @@ import { deleteDocumentPublicRangePlan, type DocumentPublicRangeDeletePlan } fro
 import { getDocumentSectionPermissionObjectId } from '../permissions/document-permission-object-id'
 import { documentPublicSectionId } from '../model/document-public-section-id'
 import { insertDocumentPublicHorizontalRule, type DocumentHorizontalRuleInsert } from '../services/document-horizontal-rule-api'
+import { replaceDocumentPublicText, type DocumentPublicTextMutation } from '../services/document-public-text-mutation'
 import { documentBookmarkMetadata } from '../model/document-bookmark-anchors'
 import { reconcileDocumentBookmarkStructures } from '../services/document-bookmark-structures'
 import { executeDocumentBookmarkCommand, isDocumentBookmarkCommand, type DocumentBookmarkCommand } from '../services/document-bookmarks'
@@ -114,6 +115,7 @@ export type DocumentBodyCommand =
   | { id: 'doc.command.remove-paragraph'; paragraphId: string; preserveTerminator: boolean }
   | { id: 'doc.command.delete-public-range'; plan: DocumentPublicRangeDeletePlan }
   | ({ id: 'doc.command.insert-public-rule' } & DocumentHorizontalRuleInsert)
+  | ({ id: 'doc.command.replace-public-range' } & DocumentPublicTextMutation)
   | { id: 'doc.command.insert-page-break' }
   | { id: 'doc.command.insert-column-break' }
   | { id: 'doc.command.insert-section-break'; type: DocumentSectionBreakType }
@@ -530,7 +532,7 @@ function executeDocumentCommandMutation(
   if (command.id === 'doc.command.set-document-permission-rules') {
     if (!canManageDocumentPermissions(context)) throw new Error('Only the document permission administrator can update permission rules')
   } else if (command.id !== 'doc.command.set-paragraph-named-style' && command.id !== 'doc.command.change-paragraph-indent' && command.id !== 'doc.command.refresh-header-footer-fields' && command.id !== 'doc.command.update-selected-fields'
-    && command.id !== 'doc.command.delete-public-range' && command.id !== 'doc.command.insert-paragraph' && command.id !== 'doc.command.remove-paragraph' && command.id !== 'doc.command.insert-public-rule'
+    && command.id !== 'doc.command.delete-public-range' && command.id !== 'doc.command.replace-public-range' && command.id !== 'doc.command.insert-paragraph' && command.id !== 'doc.command.remove-paragraph' && command.id !== 'doc.command.insert-public-rule'
     && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'doc.command.table-tab' && !isDocumentTableCommand(command) && !isDocumentStructureCommand(command) && !isDocumentLatexCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !isDocumentHyperlinkCommand(command)
     && !(selection.tableSelection && command.id === 'doc.command.paste-blocks') && !((command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text') && command.story)) {
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', 'sectionId' in command ? [
@@ -571,6 +573,7 @@ function executeDocumentCommandMutation(
     case 'doc.command.remove-paragraph': return removeDocumentIndependentParagraph(model, command.paragraphId, command.preserveTerminator, context)
     case 'doc.command.delete-public-range': return deleteDocumentPublicRangePlan(model, command.plan, selection, context)
     case 'doc.command.insert-public-rule': return insertDocumentPublicHorizontalRule(model, command, context)
+    case 'doc.command.replace-public-range': return replaceDocumentPublicText(model, selection, command, context)
     case 'doc.command.set-heading-collapsed': return setDocumentHeadingCollapsed(model, selection, command.paragraphId, command.collapsed, context)
     case 'doc.command.insert-text': {
       const controlEdit = { activeControlId: command.activeContentControlId }

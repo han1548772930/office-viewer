@@ -13,6 +13,7 @@ import SheetTabColorDialog from './SheetTabColorDialog.vue'
 import { SHEET_CROSSHAIR_OPERATIONS, type SheetCrosshairState, type SheetCrosshairSwatch } from '../../features/sheet-crosshair/crosshair-highlight.ts'
 import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-colors'
 import { parseColor } from '../../rendering/geometry'
+import { sheetGridlinePaint } from '../../rendering/spreadsheet/gridline-paint'
 
 const props = defineProps<{ sheets: ExcelSheetView[]; sheetOrder?: readonly string[]; workbookId?: string; revision?: number; historyGeneration?: number; activeSheetId: string; embeddedTab?: boolean; zoom: number; statistics: ReturnType<typeof calculateSelectionStatistics>; numberFormat?: string;
   gridlines?: { visible: boolean; disabled: boolean }; crosshair?: SheetCrosshairState; crosshairPalette?: readonly SheetCrosshairSwatch[]; editorOwner?: string; zoomBlocked?: boolean }>()
@@ -49,7 +50,7 @@ const footerTheme = computed(() => {
 })
 function tabStyle(sheet: ExcelSheetView) {
   if (!sheet.tabColor) return undefined
-  const [red, green, blue] = parseColor(sheet.tabColor), dark = (red * .299 + green * .587 + blue * .114) * 255 < 128
+  const [red, green, blue] = parseColor(sheetGridlinePaint(sheet.tabColor)), dark = (red * .299 + green * .587 + blue * .114) * 255 < 128
   return { '--sheet-tab-color': sheet.tabColor, '--sheet-tab-color-text': palette.value?.[dark ? 'gray.0' : 'gray.900'] ?? (dark ? '#ffffff' : token.value.colorText) }
 }
 const translate = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)

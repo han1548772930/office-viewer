@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
+import { installSheetCanvasFrameClock, sheetCanvasFrames } from './canvas-browser-helpers.js'
 
 // Draft only: native events run through the real library controls when the user authorizes validation.
 const fixturePath = '/__sheet-rich-text-input-test__'
@@ -66,6 +67,31 @@ async function compose(input, start, end, candidates, final = candidates.at(-1),
     if (value.trailing) element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromComposition', data: value.final }))
   }, { start, end, candidates, final, trailing })
 }
+
+test('the Canvas caret blinks without changing content and stops for focus loss, native composition and reduced motion', async () => {
+  await installSheetCanvasFrameClock(page)
+  const input = await edit(); await range(input, 1); await page.clock.runFor(32)
+  const before = await snapshot(), depth = await history(), hasCaret = frame => frame.rects.some(rect =>
+    rect.color.toLowerCase() === '#000000' && rect.width === 1 && rect.height > 6)
+  await page.evaluate(() => { window.sheetCanvasFrameLog = [] })
+  await page.clock.runFor(1100)
+  const blinking = await sheetCanvasFrames(page)
+  assert.ok(blinking.some(hasCaret)); assert.ok(blinking.some(frame => !hasCaret(frame)))
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+  await formula().focus(); await page.clock.runFor(64)
+  assert.equal(hasCaret((await sheetCanvasFrames(page)).at(-1)), false)
+  let frames = (await sheetCanvasFrames(page)).length
+  await page.clock.runFor(1100); assert.equal((await sheetCanvasFrames(page)).length, frames)
+  await input.focus(); await range(input, 1); await input.dispatchEvent('compositionstart', { data: '' }); await page.clock.runFor(64)
+  assert.equal(hasCaret((await sheetCanvasFrames(page)).at(-1)), false)
+  frames = (await sheetCanvasFrames(page)).length
+  await page.clock.runFor(1100); assert.equal((await sheetCanvasFrames(page)).length, frames)
+  await input.dispatchEvent('compositionend', { data: '' }); await page.emulateMedia({ reducedMotion: 'reduce' }); await page.clock.runFor(64)
+  assert.equal(hasCaret((await sheetCanvasFrames(page)).at(-1)), true)
+  frames = (await sheetCanvasFrames(page)).length
+  await page.clock.runFor(1100); assert.equal((await sheetCanvasFrames(page)).length, frames)
+  await input.press('Escape'); assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+})
 
 test('F2 insertion inside repeated text uses the real beforeinput interval and commits one rich transaction', async () => {
   const input = await edit()

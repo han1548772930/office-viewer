@@ -13,6 +13,9 @@ export interface DrawingCommandOwner {
   localClip?: RenderRect
   /** Opt-in for untransformed axis-aligned strokes: uniform backing-pixel thickness and pane clipping. */
   pixelSnap?: boolean
+  /** Fixed sheet grid/header/author borders use backing pixels. Selection UI
+   * continues to use CSS-pixel widths and must leave this flag unset. */
+  physicalPixelWidth?: boolean
 }
 export interface DashedStroke {
   /** CSS-pixel dash/gap lengths along the original unclipped path. */

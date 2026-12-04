@@ -25,8 +25,24 @@ function sourceHost(model: DocumentModel, host?: DocumentAuxiliaryBlockHost, sto
 }
 
 function mappedSelection(before: DocumentModel, after: DocumentModel, selection: DocumentSelection, command: DocumentCommand, sameHost: boolean): DocumentSelection {
+  if (sameHost && command.id === 'doc.command.replace-public-range' && command.insertion.point) {
+    const mapped = mapDocumentPublicRangeSelection(before, after, selection, command.plan, false)
+    const insertion = mapDocumentPublicRangeSelection(before, after, { anchor: command.insertion.point, focus: command.insertion.point }, command.plan, false).focus
+    const id = insertion.cellBlockId ?? insertion.blockId, parts = command.text.split('\n'), targets = textTargets(after)
+    const map = (point: DocumentPoint): DocumentPoint => {
+      if ((point.cellBlockId ?? point.blockId) !== id) return point
+      let nextId = id, offset = point.offset
+      if (!command.paragraphIds.length) { if (offset >= insertion.offset) offset += command.text.length }
+      else if (offset < insertion.offset) nextId = command.paragraphIds[0]!
+      else offset = parts.at(-1)!.length + offset - insertion.offset
+      const target = targets.find(target => (target.cellBlockId ?? target.blockId) === nextId)
+      return target ? { ...target, offset } : point
+    }
+    return sanitizeDocumentInputSelection(after, { anchor: map(mapped.anchor), focus: map(mapped.focus),
+      ...(selection.tableSelection ? { tableSelection: { ...selection.tableSelection, range: { ...selection.tableSelection.range } } } : {}) })
+  }
   let mapped = sameHost ? mapDocumentPublicRangeSelection(before, after, selection,
-    command.id === 'doc.command.delete-public-range' ? command.plan : EMPTY_DELETION) : selection
+    command.id === 'doc.command.delete-public-range' || command.id === 'doc.command.replace-public-range' ? command.plan : EMPTY_DELETION) : selection
   if (sameHost && command.id === 'doc.command.insert-public-rule' && command.at) {
     const sourceId = command.at.cellBlockId ?? command.at.blockId, at = command.at.offset, targets = textTargets(after)
     const map = (point: DocumentPoint): DocumentPoint => {
