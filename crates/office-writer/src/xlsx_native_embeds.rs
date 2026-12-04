@@ -129,7 +129,7 @@ fn object_anchor(plan: &WorksheetAxisPlan, input: &SheetInput, frame: &Affine,
 }
 
 pub(super) fn write_sheet(input: &SheetInput, index: usize, source: &shapes::Source,
-    package: &mut Package, owner: &str) -> Result<Option<SheetObjects>, ExportError> {
+    package: &mut Package, owner: &str, placeholders: &[office_io_common::sheet_cell_notes::CellNote]) -> Result<Option<SheetObjects>, ExportError> {
     let objects = input.shapes.iter().filter(|shape| shape.metadata.as_ref()
         .is_some_and(|metadata| metadata.get("officeNativeEmbeddedSource").is_some()));
     let mut root = Element::prefixed(MAIN_NS, "x", "oleObjects");
@@ -223,10 +223,10 @@ pub(super) fn write_sheet(input: &SheetInput, index: usize, source: &shapes::Sou
         }
         root.push(object);
     }
-    if !input.cell_notes.is_empty() {
+    if !input.cell_notes.is_empty() || !placeholders.is_empty() {
         let max_shape_id = source.projections.iter().filter(|item| item.office_sheet_id == (index + 1) as u32)
             .map(|item| item.native_id).max().unwrap_or_default();
-        super::cell_notes::append_vml(&input.cell_notes, &mut legacy, &mut legacy_blocks, max_shape_id)?;
+        super::cell_notes::append_vml(&input.cell_notes, placeholders, &mut legacy, &mut legacy_blocks, max_shape_id)?;
     }
     if root.children.is_empty() && legacy.children.is_empty() { return Ok(None); }
     let legacy_drawing = if legacy.children.is_empty() { None } else {

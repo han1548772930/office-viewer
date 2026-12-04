@@ -14,7 +14,7 @@ use crate::xlsx_parts as parts;
 const EXCEL_VML: &str = "urn:schemas-microsoft-com:office:excel";
 const MAX_PART_BYTES: u64 = 16 * 1024 * 1024;
 
-fn address(value: &str) -> Option<(u32, u16)> {
+pub(crate) fn address(value: &str) -> Option<(u32, u16)> {
     let split = value.find(|ch: char| ch.is_ascii_digit())?;
     let (column, row) = value.split_at(split);
     if column.is_empty() || column.len() > 3 || !column.bytes().all(|b| b.is_ascii_alphabetic()) { return None; }
@@ -70,7 +70,10 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let mut count = 0;
     let mut used = 0;
-    for sheet_part in parts::worksheet_parts(&mut archive)? {
+    let workbook = parts::workbook_parts(&mut archive)?;
+    let mut thread_budget = crate::sheet_cell_threads::ThreadBudget::default();
+    let people = crate::sheet_cell_threads::read_people(&mut archive, &workbook.workbook_path, &mut thread_budget)?;
+    for sheet_part in workbook.sheets {
         let Some(sheet) = sheets.iter_mut().find(|sheet| sheet.name == sheet_part.name) else { continue; };
         let rel_path = parts::relationship_part_path(&sheet_part.path);
         match archive.by_name(&rel_path) {
@@ -78,10 +81,14 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
         }
         let rels = parts::relationships(&parts::required_xml_part(&mut archive, &rel_path)?)?;
         let mut relations = rels.iter().filter(|rel| rel.kind == "comments" && !rel.external);
-        let Some(rel) = relations.next() else { continue; };
+        let relation = relations.next();
         if relations.next().is_some() { return Err("Duplicate XLSX comments relationship".into()); }
-        let path = parts::resolve_target(&sheet_part.path, &rel.target).ok_or("Invalid XLSX note package path")?;
-        let mut records = comments(&read_part(&mut archive, &path, "comments", &mut used)?, notes::MAX_NOTE_COUNT - count)?;
+        let mut records = if let Some(rel) = relation {
+            let path = parts::resolve_target(&sheet_part.path, &rel.target).ok_or("Invalid XLSX note package path")?;
+            comments(&read_part(&mut archive, &path, "comments", &mut used)?, notes::MAX_NOTE_COUNT - count)?
+        } else { BTreeMap::new() };
+        sheet.cell_threads = crate::sheet_cell_threads::restore(&mut archive, &sheet_part.path, &rels, &people,
+            relation.map(|_| &mut records), &mut thread_budget)?;
         if !records.is_empty() {
             let mut seen = BTreeSet::new();
             for rel in rels.iter().filter(|rel| rel.kind == "vmlDrawing" && !rel.external) {

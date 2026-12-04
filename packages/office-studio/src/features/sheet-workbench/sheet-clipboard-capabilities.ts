@@ -88,7 +88,7 @@ export interface SheetClipboardCapabilities {
   source: SheetClipboardSourceState
 }
 
-const pasteModes: readonly SheetPasteMode[] = ['all', 'values', 'formulas', 'formats', 'columnWidths', 'exceptBorders']
+const pasteModes: readonly SheetPasteMode[] = ['all', 'values', 'formulas', 'formats', 'columnWidths', 'exceptBorders', 'comments']
 const permissionReasons: Readonly<Record<SheetClipboardPermissionPoint, string>> = {
   copy: '当前用户没有复制此区域的权限。', view: '当前用户没有查看此区域的权限。', edit: '此区域受保护，当前用户没有编辑权限。',
   setCellValue: '当前用户没有写入单元格内容的权限。', setCellStyle: '当前用户没有设置单元格格式的权限。', setColumnWidth: '当前用户没有设置列宽的权限。',
@@ -236,6 +236,7 @@ export function sheetClipboardCapabilities(input: SheetClipboardCapabilitiesInpu
         : '图片粘贴位置超出工作表范围。', effective)
     }
     if (!snapshot && !reader) return capability(hidden, '系统剪贴板不可读，工作台内也没有可粘贴内容。', effective)
+    if (effective === 'comments' && snapshot && !snapshot.cellNotes?.length && !snapshot.cellThreads?.length) return capability(hidden, '剪贴板没有单元格批注或评论。', effective)
     if (snapshot?.externalFormat === 'text' && (effective === 'formats' || effective === 'columnWidths')) return capability(hidden, '文本剪贴板没有源格式或列宽。', effective)
     if (effective === 'columnWidths' && snapshot && (!snapshot.columns.length || snapshot.columnWidths.length !== snapshot.columns.length
       || !snapshot.columnWidths.every(width => Number.isFinite(width) && width >= 0 && width <= 2000))) {
@@ -257,7 +258,7 @@ export function sheetClipboardCapabilities(input: SheetClipboardCapabilitiesInpu
     const points: SheetClipboardPermissionPoint[] = ['view', 'edit']
     if (effective === 'columnWidths') points.push('setColumnWidth')
     else if (effective === 'formats') points.push('setCellStyle')
-    else {
+    else if (effective !== 'comments') {
       points.push('setCellValue')
       // An unknown reader may contain plain text, which preserves destination formatting.
       if (snapshot && snapshot.externalFormat !== 'text' && (effective === 'all' || effective === 'exceptBorders')) points.push('setCellStyle')

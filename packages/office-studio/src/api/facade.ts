@@ -1,7 +1,7 @@
 import { documentRevisionTrackingOverride } from './document-revision-commands.ts'
 import { bindDocumentSpellingPanel, canReplaceDocumentSpellingIssue, captureDocumentSpellingContext, DOCUMENT_SPELLING_COMMANDS, suspendDocumentSpelling, watchDocumentSpelling, type DocumentSpellingCommandRequest } from './document-spelling-commands.ts'
 import { EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY, type DocumentSpellingPersonalDictionaryView, type DocumentSpellingPersonalEntry } from '../features/document/spelling/document-spelling-personal-dictionary'
-import type { DocumentSpellingIssue, DocumentSpellingOptions } from '../features/document/spelling/document-spelling-model'
+import type { DocumentSpellingIssue, DocumentSpellingOptions, DocumentSpellingScope } from '../features/document/spelling/document-spelling-model'
 import type { DocumentProofingLanguage } from '../features/document/spelling/document-proofing-language'
 import { EMPTY_DOCUMENT_SPELLING_STATE, type DocumentSpellingState } from '../features/document/spelling/document-spelling-session'
 import { SHEET_NATIVE_PROTECTION_COMMANDS, withSheetProtectionPassword } from './sheet-native-protection-commands.ts'
@@ -4178,12 +4178,12 @@ export class FDocument {
   openSpelling(point?: DocumentSelection['focus'], host?: DocumentAuxiliaryBlockHost): boolean {
     return this.api.executeCommandSync(DOCUMENT_SPELLING_COMMANDS.open, { ...this.spellingRequest(host), point })
   }
-  async checkSpelling(host?: DocumentAuxiliaryBlockHost, options: { refresh?: boolean; debounce?: boolean } = {}): Promise<DocumentSpellingState> {
+  async checkSpelling(host?: DocumentAuxiliaryBlockHost, options: { refresh?: boolean; debounce?: boolean; scope?: DocumentSpellingScope } = {}): Promise<DocumentSpellingState> {
     const request = { ...this.spellingRequest(host), ...options }
     return await this.api.executeCommand<typeof request, DocumentSpellingState | false>(DOCUMENT_SPELLING_COMMANDS.scan, request) || EMPTY_DOCUMENT_SPELLING_STATE
   }
-  async configureSpelling(options: Partial<DocumentSpellingOptions>, host?: DocumentAuxiliaryBlockHost): Promise<DocumentSpellingState> {
-    const request = { ...this.spellingRequest(host), options }
+  async configureSpelling(options: Partial<DocumentSpellingOptions>, host?: DocumentAuxiliaryBlockHost, scope?: DocumentSpellingScope): Promise<DocumentSpellingState> {
+    const request = { ...this.spellingRequest(host), options, scope }
     return await this.api.executeCommand<typeof request, DocumentSpellingState | false>(DOCUMENT_SPELLING_COMMANDS.configure, request) || EMPTY_DOCUMENT_SPELLING_STATE
   }
   async spellingSuggestions(issueId: string, host?: DocumentAuxiliaryBlockHost): Promise<string[]> {
@@ -4350,6 +4350,15 @@ export class FDocument {
     const { DOCUMENT_REVIEW_PROTECTION_COMMANDS, withDocumentReviewPassword } = await import('./document-review-protection-commands')
     return this.api.executeCommand<typeof input, boolean>(enforced ? DOCUMENT_REVIEW_PROTECTION_COMMANDS.protect : DOCUMENT_REVIEW_PROTECTION_COMMANDS.unprotect,
       withDocumentReviewPassword(input, password, options))
+  }
+  /** Set the native DOCX editing mode. Pass null to stop protection. */
+  async setDocumentProtection(mode: import('../features/document/model/document-review-protection').DocumentProtectionMode | null,
+    password = '', options: import('../features/document/services/document-review-password').DocumentReviewProtectionRuntime = {}): Promise<boolean> {
+    const input = { unitId: this.id, expectedRevision: this.getModelRevision(), expectedHistoryGeneration: this.getHistoryGeneration(),
+      expectedUserId: this.getCurrentUserId(), ...(mode === null ? {} : { mode }) }
+    const { DOCUMENT_REVIEW_PROTECTION_COMMANDS, withDocumentReviewPassword } = await import('./document-review-protection-commands')
+    return this.api.executeCommand<typeof input, boolean>(mode === null ? DOCUMENT_REVIEW_PROTECTION_COMMANDS.unprotectEditing
+      : DOCUMENT_REVIEW_PROTECTION_COMMANDS.protectEditing, withDocumentReviewPassword(input, password, options))
   }
   getRevisionTrackingOverride(): boolean | undefined { return documentRevisionTrackingOverride(this.api, this.id) }
   setLocalRevisionTracking(enabled: boolean | null, expectedRevision = this.getModelRevision()): boolean {

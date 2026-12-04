@@ -162,11 +162,13 @@ export function sortRange(sheet: FilteredSpreadsheetSheet, range: CellRange, cri
     for (let column = range.startCol; column <= range.endCol; column += 1) delete sheet.cells[cellKey(row, column)]
   }
   for (const [key, cell] of sortedCells) sheet.cells[key] = cell
-  if (sheet.cellNotes?.length) {
+  if (sheet.cellNotes?.length || sheet.cellThreads?.length) {
     const destinations = new Uint32Array(rowCount)
     orderedIndices.forEach((source, destination) => { destinations[source] = firstDataRow + destination })
-    sheet.cellNotes = sheet.cellNotes.map(note => note.row >= firstDataRow && note.row <= range.endRow && note.col >= range.startCol && note.col <= range.endCol
-      ? rebaseSheetCellNote(note, destinations[note.row - firstDataRow]!, note.col) : note)
+    const target = (row: number, col: number) => row >= firstDataRow && row <= range.endRow && col >= range.startCol && col <= range.endCol
+      ? destinations[row - firstDataRow]! : row
+    if (sheet.cellNotes) sheet.cellNotes = sheet.cellNotes.map(note => rebaseSheetCellNote(note, target(note.row, note.col), note.col))
+    if (sheet.cellThreads) sheet.cellThreads = sheet.cellThreads.map(thread => ({ ...thread, row: target(thread.row, thread.col) }))
   }
   if (sheet.autoFilter && rangesIntersect(sheet.autoFilter.range, range)) refreshAutoFilter(sheet, workbook)
   if (nativeSource && workbook) authorizeNativeAxisPlan(nativeSource, workbook)

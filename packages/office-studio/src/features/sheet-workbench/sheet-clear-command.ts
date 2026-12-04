@@ -7,18 +7,22 @@ import { clearSheetCellRichTextFonts } from './sheet-cell-rich-text-style.ts'
 import { reanchorSheetDataValidationRule } from '../sheet-validation/validation-formulas.ts'
 import { reanchorConditionalFormatRule } from '../conditional-formatting/conditional-format-formulas.ts'
 import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
+import { assertNativeSheetOperation } from '../sheet-protection/sheet-native-capabilities.ts'
+import type { SheetCellNote } from '../../domain/sheet-cell-notes.ts'
+import type { SheetCellThread } from '../../domain/sheet-cell-threads.ts'
 import { assertSheetRangesEditable, sheetCommandRangesWithoutFilteredRows, sheetRangeContainsCell, sheetRangesIntersect,
   subtractSheetCommandRange, type SheetRangeCommandInput } from './sheet-range-command.ts'
 
 export const SHEET_CLEAR_COMMANDS = Object.freeze({
   content: 'sheet.command.clear-content', format: 'sheet.command.clear-format', all: 'sheet.command.clear-all',
+  comments: 'sheet.command.clear-comments',
   range: 'sheet.command.clear-range',
 })
 export const SHEET_CLEAR_COMMAND_ALIASES = Object.freeze({
   content: 'sheet.command.clear-selection-content', format: 'sheet.command.clear-selection-format', all: 'sheet.command.clear-selection-all',
 })
 export const SHEET_CLEAR_COMMAND_IDS: readonly string[] = [...Object.values(SHEET_CLEAR_COMMANDS), ...Object.values(SHEET_CLEAR_COMMAND_ALIASES)]
-export type SheetClearMode = 'content' | 'format' | 'all' | 'none'
+export type SheetClearMode = 'content' | 'format' | 'all' | 'comments' | 'none'
 export interface SheetClearOptions {
   contentsOnly?: boolean
   formatOnly?: boolean
@@ -47,6 +51,7 @@ export function clearModeForCommand(id: string, input?: SheetClearCommandInput):
   if (id === SHEET_CLEAR_COMMANDS.content || id === SHEET_CLEAR_COMMAND_ALIASES.content) return 'content'
   if (id === SHEET_CLEAR_COMMANDS.format || id === SHEET_CLEAR_COMMAND_ALIASES.format) return 'format'
   if (id === SHEET_CLEAR_COMMANDS.all || id === SHEET_CLEAR_COMMAND_ALIASES.all) return 'all'
+  if (id === SHEET_CLEAR_COMMANDS.comments) return 'comments'
   return undefined
 }
 
@@ -108,6 +113,19 @@ function clearScope(
   return { removedMerges, visibleRanges }
 }
 
+/** Toolbar.js / DocumentHolderExt.js (ONLYOFFICE web-apps f79972a) expose a
+ * distinct Clear Comments action alongside Clear All. */
+export function clearCellComments(sheet: Parameters<typeof assertNativeSheetOperation>[0] & { cellNotes?: SheetCellNote[]; cellThreads?: SheetCellThread[] }, ranges: readonly CellRange[]): boolean {
+  const outside = ({ row, col }: { row: number; col: number }) => !ranges.some(range => sheetRangeContainsCell(range, row, col))
+  const notes = sheet.cellNotes?.filter(outside), threads = sheet.cellThreads?.filter(outside)
+  const notesChanged = notes?.length !== sheet.cellNotes?.length, threadsChanged = threads?.length !== sheet.cellThreads?.length
+  if (!notesChanged && !threadsChanged) return false
+  assertNativeSheetOperation(sheet, 'objects')
+  if (notesChanged) sheet.cellNotes = notes
+  if (threadsChanged) sheet.cellThreads = threads
+  return true
+}
+
 /** Sparse cells and resource rectangles are changed once, regardless of selection area or overlap. */
 export function applySheetClearCommand(
   sheet: SpreadsheetSheet, ranges: readonly CellRange[], mode: SheetClearMode, userId = 'local-user',
@@ -116,7 +134,8 @@ export function applySheetClearCommand(
 ): boolean {
   if (!ranges.length || mode === 'none') return false
   const scope = clearScope(sheet, ranges, sheet.mergedRanges, mode, userId, filteredRows)
-  let changed = false
+  if (mode === 'comments') return clearCellComments(sheet, scope.visibleRanges)
+  let changed = mode === 'all' && clearCellComments(sheet, scope.visibleRanges)
   for (const [key, cell] of Object.entries(sheet.cells)) {
     if (!scope.visibleRanges.some(range => sheetRangeContainsCell(range, cell.row, cell.col))) continue
     if (mode === 'all') { delete sheet.cells[key]; changed = true; continue }
@@ -148,7 +167,8 @@ export function applySheetViewClearCommand(
 ): boolean {
   if (!ranges.length || mode === 'none') return false
   const merges = parseViewMerges(sheet), scope = clearScope(sheet, ranges, merges, mode, userId, sheet.filteredRows ?? sheet.autoFilter?.filteredRows ?? [])
-  let changed = false
+  if (mode === 'comments') return clearCellComments(sheet, scope.visibleRanges)
+  let changed = mode === 'all' && clearCellComments(sheet, scope.visibleRanges)
   for (const [key, cell] of Object.entries(sheet.cells)) {
     const position = parseCellKey(key)
     if (!position || !scope.visibleRanges.some(range => sheetRangeContainsCell(range, position.row, position.col))) continue

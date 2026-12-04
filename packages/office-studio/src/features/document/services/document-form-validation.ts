@@ -17,7 +17,7 @@ export interface DocumentFormCompletionResult extends DocumentFormValidationResu
 /** Completion inserts literal mask characters only when every entered scalar
  * is retained and the complete formatted value is valid. A detached candidate
  * prevents partial publication when a later control is locked or malformed. */
-export function normalizeDocumentFormMasks(model: DocumentModel): string[] {
+export function normalizeDocumentFormMasks(model: DocumentModel, assertValueWrite?: (model: DocumentModel, controlId: string) => void): string[] {
   const candidate = cloneModel(model), changed: string[] = []
   for (const id of (model.contentControls ?? []).map(control => control.id)) {
     const control = candidate.contentControls?.find(control => control.id === id)
@@ -27,6 +27,7 @@ export function normalizeDocumentFormMasks(model: DocumentModel): string[] {
     if (!source) continue
     const value = formatDocumentTextFormMask(source, format.value ?? '')
     if (value === source || !documentTextFormFormatAccepts(format, value, true)) continue
+    assertValueWrite?.(candidate, id)
     setDocumentContentControlValue(candidate, id, value); changed.push(id)
   }
   if (changed.length) Object.assign(model, candidate)

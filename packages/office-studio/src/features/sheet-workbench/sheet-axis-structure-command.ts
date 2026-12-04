@@ -1,6 +1,7 @@
 import { assertNativeSheetOperation, nativeRangeHasLocked, authorizeNativeAxisPlan } from '../sheet-protection/sheet-native-capabilities.ts'
 import { createCell, type CellRange, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
+import { copySheetCellThread } from '../../domain/sheet-cell-threads.ts'
 import { rebaseSheetCellNote, validSheetNoteCell } from '../../domain/sheet-cell-notes.ts'
 import { transformSheetPublicEmptyRows } from '../../domain/sheet-sparse-storage.ts'
 import { sheetColumnWidth, sheetRowHeight } from '../../domain/sheet-axis.ts'
@@ -249,6 +250,17 @@ export function planWorkbookAxisStructureCommand(model: WorkbookModel, sheetId: 
         return next
       })
     }
+    if (before.cellThreads) sheet.cellThreads = before.cellThreads.flatMap(thread => {
+      const index = edit.axis === 'row' ? thread.row : thread.col
+      const point = (target: number) => ({ row: edit.axis === 'row' ? target : thread.row, col: edit.axis === 'column' ? target : thread.col })
+      const mapped = mapSheetAxisIndex(index, edit)
+      const next = mapped !== undefined && mapped < count ? [{ ...thread, ...point(mapped) }] : []
+      if (edit.kind === 'copy' && index >= edit.start && index < edit.start + edit.count) {
+        const { row, col } = point(edit.destination + index - edit.start)
+        if (validSheetNoteCell(row, col)) next.push(copySheetCellThread(thread, row, col))
+      }
+      return next
+    })
     const hidden = edit.axis === 'row' ? before.hiddenRows : before.hiddenColumns, segments = sheetAxisEditSegments(edit)
     const mapHidden = (index: number) => { const segment = segments.find(item => index >= item.start && index <= item.end); return segment ? index + segment.offset : undefined }
     const mappedHidden = hidden?.flatMap(index => {

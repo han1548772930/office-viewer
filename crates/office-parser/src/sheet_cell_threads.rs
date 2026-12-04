@@ -1,0 +1,219 @@
+//! XLSX person relationships, thread/reply parsing and legacy placeholder reconciliation.
+//! Ported from ONLYOFFICE ThreadedComments.cpp and CWorksheet::PrepareComments, 17bd0351.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::io::{Read, Seek};
+
+use office_io_common::conditional_format_xml::{self as xml, Element};
+use office_io_common::sheet_cell_notes::{self as notes, CellNote};
+use office_io_common::sheet_cell_threads::{self as threads, CellThread, Mention, Message, Person};
+use sha2::{Digest, Sha256};
+use zip::ZipArchive;
+
+use crate::sheet_cell_notes::address;
+use crate::xlsx_parts::{self as parts, Relationship};
+
+type Position = (u32, u16);
+type People = BTreeMap<String, Person>;
+const ZERO_GUID: &str = "{00000000-0000-0000-0000-000000000000}";
+
+#[derive(Default)]
+pub(crate) struct ThreadBudget {
+    xml_bytes: usize,
+    projection_bytes: usize,
+    messages: usize,
+    ids: BTreeSet<String>,
+}
+
+impl ThreadBudget {
+    fn read<R: Read + Seek>(&mut self, archive: &mut ZipArchive<R>, path: &str) -> Result<Element, String> {
+        let limit = threads::MAX_BYTES.saturating_sub(self.xml_bytes).min(16 * 1024 * 1024);
+        let text = parts::required_xml_part_bounded(archive, path, limit as u64)?;
+        self.xml_bytes += text.len();
+        xml::parse(&text).map_err(|error| format!("Invalid XLSX discussion part {path}: {error}"))
+    }
+
+    fn add_bytes(&mut self, bytes: usize) -> Result<(), String> {
+        self.projection_bytes = self.projection_bytes.saturating_add(bytes);
+        if self.projection_bytes > threads::MAX_BYTES { return Err("XLSX discussion model exceeds its byte budget".into()); }
+        Ok(())
+    }
+
+    fn add_message(&mut self) -> Result<(), String> {
+        self.messages += 1;
+        if self.messages > threads::MAX_MESSAGES { return Err("XLSX discussion message count exceeds its budget".into()); }
+        Ok(())
+    }
+}
+
+fn attrs<'a>(node: &'a Element, name: &str) -> Option<&'a str> { node.attribute_ns("", name) }
+
+fn relationship(owner: &str, rels: &[Relationship], kind: &str) -> Result<Option<String>, String> {
+    let mut matches = rels.iter().filter(|rel| rel.type_uri == kind);
+    let Some(rel) = matches.next() else { return Ok(None); };
+    if rel.external || matches.next().is_some() { return Err("Invalid XLSX discussion relationship".into()); }
+    parts::resolve_target(owner, &rel.target).map(Some).ok_or_else(|| "Invalid XLSX discussion part path".into())
+}
+
+fn children<'a>(node: &'a Element, name: &'a str) -> impl Iterator<Item = &'a Element> {
+    node.children.iter().filter(move |child| child.is(threads::NAMESPACE, name))
+}
+
+pub(crate) fn read_people<R: Read + Seek>(archive: &mut ZipArchive<R>, workbook_path: &str, budget: &mut ThreadBudget) -> Result<People, String> {
+    let rels = parts::relationships(&parts::required_xml_part(archive, &parts::relationship_part_path(workbook_path))?)?;
+    let mut people = People::new();
+    let Some(path) = relationship(workbook_path, &rels, threads::PERSON_REL)? else { return Ok(people); };
+    let root = budget.read(archive, &path)?;
+    if !root.is(threads::NAMESPACE, "personList") { return Err("Invalid XLSX person list root".into()); }
+    for node in children(&root, "person") {
+        let id = attrs(node, "id").and_then(threads::normalize_id).ok_or("Invalid XLSX discussion person ID")?;
+        let person = Person::new(id.clone(), attrs(node, "displayName").map(notes::decode_text).unwrap_or_default(),
+            attrs(node, "userId").map(notes::decode_text), attrs(node, "providerId").map(notes::decode_text));
+        person.validate()?;
+        budget.add_bytes(person.projected_bytes())?;
+        if people.len() >= threads::MAX_MESSAGES || people.insert(id, person).is_some() {
+            return Err("Duplicate person or XLSX discussion person limit exceeded".into());
+        }
+    }
+    Ok(people)
+}
+
+fn person(people: &People, raw_id: Option<&str>, budget: &mut ThreadBudget) -> Result<Person, String> {
+    let id = raw_id.and_then(threads::normalize_id).ok_or("Invalid XLSX discussion person reference")?;
+    let author = people.get(&id).ok_or("XLSX discussion references a missing person")?;
+    budget.add_bytes(author.projected_bytes())?;
+    Ok(author.clone())
+}
+
+fn derived_id(owner: &str, cell: Position, purpose: &str, source: &str, ordinal: usize) -> String {
+    let digest = Sha256::digest(format!("office-viewer/thread/{owner}/{}/{}/{purpose}/{source}/{ordinal}", cell.0, cell.1));
+    let mut result = String::with_capacity(38);
+    result.push('{');
+    for (index, mut byte) in digest.iter().copied().take(16).enumerate() {
+        if matches!(index, 4 | 6 | 8 | 10) { result.push('-'); }
+        if index == 6 { byte = (byte & 0x0f) | 0x80; }
+        if index == 8 { byte = (byte & 0x3f) | 0x80; }
+        let _ = write!(result, "{byte:02X}");
+    }
+    result.push('}');
+    result
+}
+
+fn message(node: &Element, id: String, people: &People, budget: &mut ThreadBudget) -> Result<Message, String> {
+    budget.add_message()?;
+    let author = person(people, attrs(node, "personId"), budget)?;
+    let text = children(node, "text").next().map(|node| {
+        // Excel/ONLYOFFICE append a single sentinel newline, outside the user's text.
+        notes::decode_text(node.text.strip_suffix('\n').unwrap_or(&node.text))
+    }).unwrap_or_default();
+    budget.add_bytes(200 + text.len())?;
+    let mut mentions = Vec::new();
+    if let Some(list) = children(node, "mentions").next() {
+        for mention in children(list, "mention") {
+            if mentions.len() >= threads::MAX_TEXT_UNITS { return Err("Too many XLSX discussion mentions".into()); }
+            let id = attrs(mention, "mentionId").and_then(threads::normalize_id).ok_or("Invalid XLSX discussion mention ID")?;
+            let owner = attrs(mention, "mentionpersonId").or_else(|| attrs(mention, "mentionPersonId"));
+            let target = person(people, owner, budget)?;
+            let numeric = |name| attrs(mention, name).and_then(|value| value.parse::<u32>().ok()).ok_or("Invalid XLSX discussion mention position");
+            budget.add_bytes(150)?;
+            mentions.push(Mention::new(id, target, numeric("startIndex")?, numeric("length")?));
+        }
+    }
+    let record = Message::new(id, author, text, attrs(node, "dT").map(str::to_owned), mentions);
+    record.validate()?;
+    Ok(record)
+}
+
+fn read_threads(root: &Element, owner: &str, people: &People, budget: &mut ThreadBudget) -> Result<BTreeMap<Position, CellThread>, String> {
+    if !root.is(threads::NAMESPACE, "ThreadedComments") && !root.is(threads::NAMESPACE, "threadedComments") {
+        return Err("Invalid XLSX threaded comments root".into());
+    }
+    let mut by_cell = BTreeMap::new();
+    let mut by_id = BTreeMap::new();
+    let mut replies = Vec::new();
+    for (index, node) in children(root, "threadedComment").enumerate() {
+        let position = attrs(node, "ref").map(|value| address(value).ok_or("Invalid XLSX discussion cell reference")).transpose()?;
+        let valid_id = |value| threads::normalize_id(value).ok_or("Invalid XLSX discussion GUID");
+        let id = valid_id(attrs(node, "id").ok_or("Missing XLSX discussion ID")?)?;
+        let id = if id == ZERO_GUID { derived_id(owner, position.unwrap_or_default(), "zero-id", &id, index) } else { id };
+        if !budget.ids.insert(id.clone()) { return Err("Duplicate XLSX discussion message ID".into()); }
+        let record = message(node, id, people, budget)?;
+        if let Some(parent) = attrs(node, "parentId").map(valid_id).transpose()? {
+            replies.push((parent, position, record));
+            continue;
+        }
+        let cell = position.ok_or("Missing XLSX discussion root cell")?;
+        let done = match attrs(node, "done") {
+            Some("1" | "true" | "on") => true,
+            None | Some("0" | "false" | "off") => false,
+            _ => return Err("Invalid XLSX discussion resolved flag".into()),
+        };
+        by_id.insert(record.id.clone(), cell);
+        if by_cell.insert(cell, CellThread::new(cell.0, cell.1, done, record)).is_some() {
+            return Err("Duplicate XLSX discussion roots in a cell".into());
+        }
+    }
+    for (parent, position, reply) in replies {
+        let cell = if parent == ZERO_GUID { position } else { by_id.get(&parent).copied() };
+        let thread = cell.and_then(|cell| by_cell.get_mut(&cell)).ok_or("XLSX discussion reply has no root")?;
+        if position.is_some_and(|cell| cell != (thread.row, thread.col)) { return Err("XLSX discussion reply belongs to another cell".into()); }
+        thread.replies.push(reply);
+    }
+    // Native part order is stable for timestamps that tie or are missing.
+    // Excel's root/reply model is flat; replies are never rooted at another reply.
+    Ok(by_cell)
+}
+
+fn copy_thread(original: &CellThread, owner: &str, cell: Position, budget: &mut ThreadBudget) -> Result<CellThread, String> {
+    for message in original.messages() {
+        budget.add_message()?;
+        budget.add_bytes(message.projected_bytes())?;
+    }
+    let mut result = original.clone();
+    for (index, message) in std::iter::once(&mut result.root).chain(&mut result.replies).enumerate() {
+        message.id = derived_id(owner, cell, "legacy-copy", &message.id, index);
+        if !budget.ids.insert(message.id.clone()) { return Err("Duplicate reconciled XLSX discussion ID".into()); }
+        for (slot, mention) in message.mentions.iter_mut().enumerate() {
+            mention.id = derived_id(owner, cell, &message.id, &mention.id, slot);
+        }
+    }
+    Ok(result)
+}
+
+/// A legacy client can move, duplicate or remove a placeholder. Preserve the
+/// modern payload for an actual move; copied threads receive distinct GUIDs.
+pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>, owner: &str, rels: &[Relationship], people: &People,
+    legacy: Option<&mut BTreeMap<Position, CellNote>>, budget: &mut ThreadBudget) -> Result<Vec<CellThread>, String> {
+    let path = relationship(owner, rels, threads::THREAD_REL)?;
+    let threads = if let Some(path) = &path {
+        let root = budget.read(archive, path)?;
+        read_threads(&root, owner, people, budget)?
+    } else { BTreeMap::new() };
+    let Some(legacy) = legacy else { return Ok(threads.into_values().collect()); };
+    let by_id: BTreeMap<_, _> = threads.values().map(|thread| (thread.root.id.as_str(), (thread.row, thread.col))).collect();
+    let mut anchors = BTreeMap::<Position, Vec<Position>>::new();
+    legacy.retain(|&cell, note| {
+        let Some(id) = note.author.strip_prefix("tc=") else { return true; };
+        let guid = threads::normalize_id(id);
+        if path.is_none() && guid.is_none() { return true; }
+        let source = guid.as_deref().and_then(|id| by_id.get(id)).copied().or_else(|| threads.contains_key(&cell).then_some(cell));
+        if let Some(source) = source { anchors.entry(source).or_default().push(cell); }
+        false
+    });
+    drop(by_id);
+    let mut result = Vec::new();
+    for (former, mut thread) in threads {
+        let Some(cells) = anchors.remove(&former) else { continue; };
+        let primary = if cells.contains(&former) { former } else { cells[0] };
+        for cell in cells.into_iter().filter(|&cell| cell != primary) {
+            let mut copy = copy_thread(&thread, owner, cell, budget)?;
+            (copy.row, copy.col) = cell;
+            result.push(copy);
+        }
+        (thread.row, thread.col) = primary;
+        result.push(thread);
+    }
+    result.sort_unstable_by_key(|thread| (thread.row, thread.col));
+    Ok(result)
+}

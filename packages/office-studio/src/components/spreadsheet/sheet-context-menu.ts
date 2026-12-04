@@ -142,12 +142,14 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
         { id: 'paste-column-widths', label: '仅粘贴列宽', commandId: 'sheet.command.paste-column-widths' },
         { id: 'paste-except-borders', label: '仅粘贴边框以外内容', commandId: 'sheet.command.paste-except-borders' },
         { id: 'paste-formulas', label: '仅粘贴公式', commandId: 'sheet.command.paste-formulas' },
+        { id: 'paste-comments', label: '仅粘贴批注和评论', commandId: 'sheet.command.paste-comments' },
       ],
     },
     { id: 'clear-selection', label: '清除', commandId: '', icon: 'ClearFormatDoubleIcon', children: [
       { id: 'clear-content', label: '清除内容', commandId: 'sheet.command.clear-content' },
       { id: 'clear-format', label: '清除格式', commandId: 'sheet.command.clear-format' },
       { id: 'clear-all', label: '清除全部', commandId: 'sheet.command.clear-all' },
+      { id: 'clear-comments', label: '清除批注和评论', commandId: 'sheet.command.clear-comments' },
     ] },
     { id: 'borders', label: '边框', translationKey: 'sheet.items.sheet.menu.borders', commandId: '', icon: 'AllBorderIcon', disabled: options.canFormat === false,
       children: Object.entries(sheetBorderLabels).map(([preset, label]) => ({

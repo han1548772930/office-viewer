@@ -102,6 +102,7 @@ export class DocumentSpellingPersonalDictionary {
   private storage(): DocumentSpellingPersonalDictionaryOptions['storage'] {
     return this.options.storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined)
   }
+  clearCachedSnapshot(): void { this.loaded = undefined }
   snapshot(userId: string, reload = false): DocumentSpellingPersonalLexicon {
     const key = this.key(userId)
     if (!reload && this.loaded?.key === key) return this.loaded.value

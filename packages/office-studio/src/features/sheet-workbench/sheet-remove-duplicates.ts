@@ -6,6 +6,7 @@ import { ComputeError } from '../../compute/errors.ts'
 import { createComputeDeadline, type ComputeDeadline } from '../../compute/deadline.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
+import { normalizeSheetCellNotes, rebaseSheetCellNote } from '../../domain/sheet-cell-notes.ts'
 import { normalizeSheetCommandRange, assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesIntersect,
   subtractSheetCommandRange } from './sheet-range-command.ts'
 import type { SheetDataQueryAccess } from './sheet-data-region.ts'
@@ -206,6 +207,20 @@ export function applySheetRemoveDuplicates(workbook: WorkbookModel, sheetId: str
     cells[`${destination}:${cell.col}`] = cell
   }
   sheet.cells = cells
+  if (sheet.cellNotes?.some(note => sheetRangeContainsCell(contentRange, note.row, note.col))) {
+    sheet.cellNotes = normalizeSheetCellNotes(sheet.cellNotes.flatMap(note => {
+      if (!sheetRangeContainsCell(contentRange, note.row, note.col)) return [note]
+      const row = destinations.get(note.row)
+      return row === undefined ? [] : [rebaseSheetCellNote(note, row, note.col)]
+    }))
+  }
+  if (sheet.cellThreads?.some(thread => sheetRangeContainsCell(contentRange, thread.row, thread.col))) {
+    sheet.cellThreads = sheet.cellThreads.flatMap(thread => {
+      if (!sheetRangeContainsCell(contentRange, thread.row, thread.col)) return [thread]
+      const row = destinations.get(thread.row)
+      return row === undefined ? [] : [{ ...thread, row }]
+    })
+  }
   sheet.mergedRanges = sheet.mergedRanges.flatMap(range => {
     if (!sheetRangesIntersect(range, contentRange)) return [range]
     const row = destinations.get(range.startRow)

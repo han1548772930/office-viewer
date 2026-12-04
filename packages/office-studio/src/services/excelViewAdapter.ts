@@ -4,6 +4,7 @@ import { normalizeNativeWorkbookProtection, type NativeWorkbookProtection } from
 import { readSheetFreeze, type SheetFreezeView } from '../domain/sheet-freeze.ts'
 import type { CellScalar, CellStyle, SpreadsheetSheet, ChartModel, PivotCacheModel, PivotTableModel, SheetTableModel, WorkbookModel, SpreadsheetCell, SheetDataValidationRule, SheetRangeProtectionRule, SheetWorksheetProtectionRule, SheetOutlineState, SheetAutoFilter, SparklineSpec, SheetConditionalFormatRule, SlicerCacheModel, SlicerModel } from '../domain/model.ts'
 import { normalizeSheetCellNotes, type SheetCellNote } from '../domain/sheet-cell-notes.ts'
+import { assertWorkbookCellThreadBudget, normalizeSheetCellThreads, type SheetCellThread } from '../domain/sheet-cell-threads.ts'
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model.ts'
 import { normalizeWorkbookExternalLinks, type WorkbookExternalLinks } from '../domain/sheet-external-links.ts'
 import { normalizeWorkbookCalculationSettings, type IWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
@@ -148,6 +149,7 @@ export interface ExcelSheetView {
   /** null explicitly removes protection; an omitted value preserves its source. */
   nativeEditableRanges?: NativeSheetEditableRange[]
   cellNotes?: SheetCellNote[]
+  cellThreads?: SheetCellThread[]
   nativeProtection?: NativeSheetProtection | null
   worksheetProtection?: SheetWorksheetProtectionRule | null
   conditionalFormats?: SheetConditionalFormatRule[]
@@ -262,6 +264,7 @@ function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
         rangeProtectionRules: sheet.rangeProtectionRules?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })), allowedUserIds: [...rule.allowedUserIds] })),
         nativeEditableRanges: sheet.nativeEditableRanges === undefined ? undefined : normalizeNativeEditableRanges(sheet.nativeEditableRanges),
         cellNotes: sheet.cellNotes === undefined ? undefined : cloneModel(sheet.cellNotes),
+        cellThreads: sheet.cellThreads === undefined ? undefined : cloneModel(sheet.cellThreads),
         nativeProtection: sheet.nativeProtection ? normalizeNativeSheetProtection(sheet.nativeProtection) : null,
         worksheetProtection: sheet.worksheetProtection ? { ...sheet.worksheetProtection, allowedUserIds: [...sheet.worksheetProtection.allowedUserIds] } : null,
         conditionalFormats: sheet.conditionalFormats?.map(cloneConditionalFormatRule),
@@ -464,6 +467,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
         rangeProtectionRules: source.rangeProtectionRules?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })), allowedUserIds: [...rule.allowedUserIds] })) ?? original?.rangeProtectionRules,
         nativeEditableRanges: source.nativeEditableRanges === undefined ? original?.nativeEditableRanges : normalizeNativeEditableRanges(source.nativeEditableRanges),
         cellNotes: source.cellNotes === undefined ? original?.cellNotes : normalizeSheetCellNotes(source.cellNotes),
+        cellThreads: source.cellThreads === undefined ? original?.cellThreads : normalizeSheetCellThreads(source.cellThreads),
         nativeProtection: source.nativeProtection === null ? undefined : source.nativeProtection === undefined ? original?.nativeProtection : normalizeNativeSheetProtection(source.nativeProtection),
         worksheetProtection: source.worksheetProtection === null ? undefined : source.worksheetProtection === undefined ? original?.worksheetProtection
           : { ...source.worksheetProtection, allowedUserIds: [...source.worksheetProtection.allowedUserIds] },
@@ -506,6 +510,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
     }),
   }
   if (view.printSettings === null && workbook.printSettings !== undefined) resetWorkbookPrintSettings(result)
+  assertWorkbookCellThreadBudget(result.sheets)
   refreshWorkbookCellStyles(result, workbook, true, numberFormatLocale)
   for (const sheet of result.sheets) if (sheet.autoFilter) refreshAutoFilter(sheet, result)
   return result

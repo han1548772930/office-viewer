@@ -121,6 +121,7 @@ export function useSheetRangeEditor(context: SheetRangeEditorContext) {
     const input: SheetClearCommandInput = { unitId: context.workbook().id, sheetId: sheet.value.id, ranges: context.ranges(), options: clearUiOptions(params) }
     const mode = clearModeForCommand(commandId, input)
     if (!mode || mode === 'none') return false
+    const clearsValues = mode === 'all' || mode === 'content'
     const studio = context.studio(), unitId = context.workbook().id
     let changed: boolean
     if (studio && unitId) {
@@ -132,7 +133,7 @@ export function useSheetRangeEditor(context: SheetRangeEditorContext) {
       const target = candidate.sheets.find(item => item.id === sheet.value!.id)!
       changed = applySheetViewClearCommand(target, context.ranges(), mode, context.userId())
       if (changed) {
-        if (mode !== 'format') assertSheetRangeChangedValuesValid(before.sheets.find(item => item.id === target.id)!,
+        if (clearsValues) assertSheetRangeChangedValuesValid(before.sheets.find(item => item.id === target.id)!,
           applyExcelWorkbookView(before, candidate, context.region()), target.id, { userId: context.userId(), region: context.region() })
         const prepared = await (context.prepareView?.(candidate, cloneModel(source)) ?? candidate)
         if (!host.sourceCurrent() || context.userId() !== user || context.region() !== region
@@ -140,7 +141,7 @@ export function useSheetRangeEditor(context: SheetRangeEditorContext) {
         context.applyView(prepared)
       }
     }
-    if (changed && host.sameTarget()) context.changed(!studio && !context.prepareView && mode !== 'format', { current: host.publishedCurrent() })
+    if (changed && host.sameTarget()) context.changed(!studio && !context.prepareView && clearsValues, { current: host.publishedCurrent() })
     return changed
   }
   async function runStandaloneMerge(commandId: string, input: SheetMergeCommandInput, signature?: string, ownerCurrent?: () => boolean): Promise<boolean> {

@@ -1,9 +1,10 @@
+import { watch } from 'vue'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
 import type { DocumentPoint, TextTarget } from '../features/document/model/document-model'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForSelection, resolveDocumentPermission } from '../features/document/permissions/document-permissions'
 import { resolveDocumentBlockHost } from '../features/document/services/document-block-host'
 import { assertDocumentTextSelectionEditable } from '../features/document/services/document-text-formatting'
-import { documentSpellingScope, documentSpellingSelection, validDocumentSpellingReplacement, type DocumentSpellingIssue, type DocumentSpellingOptions } from '../features/document/spelling/document-spelling-model'
+import { documentSpellingScope, documentSpellingSelection, validDocumentSpellingReplacement, type DocumentSpellingIssue, type DocumentSpellingOptions, type DocumentSpellingScope } from '../features/document/spelling/document-spelling-model'
 import { DocumentSpellingSession, EMPTY_DOCUMENT_SPELLING_STATE, type DocumentSpellingContext, type DocumentSpellingState } from '../features/document/spelling/document-spelling-session'
 import type { DocumentSpellingWorkerOptions } from '../features/document/spelling/document-spelling-dictionaries'
 import { DOCUMENT_SPELLING_ALL_LANGUAGES, DocumentSpellingPersonalDictionary, type DocumentSpellingPersonalDictionaryView, type DocumentSpellingPersonalEntry } from '../features/document/spelling/document-spelling-personal-dictionary'
@@ -18,13 +19,13 @@ export const DOCUMENT_SPELLING_COMMANDS = {
   removeDictionaryWord: 'doc.operation.remove-spelling-dictionary-word', importDictionary: 'doc.operation.import-spelling-dictionary',
 } as const
 export interface DocumentSpellingCommandRequest {
-  unitId: string; host?: DocumentAuxiliaryBlockHost; expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string
+  unitId: string; host?: DocumentAuxiliaryBlockHost; scope?: DocumentSpellingScope; expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string
 }
 interface Unit { session: DocumentSpellingSession; panel?: (point?: DocumentPoint, host?: DocumentAuxiliaryBlockHost) => boolean }
 export type DocumentSpellingAddToDictionaryRequest = DocumentSpellingCommandRequest & ({ issueId: string } | { entry: DocumentSpellingPersonalEntry })
 export type DocumentSpellingRemoveFromDictionaryRequest = DocumentSpellingCommandRequest & { entry: DocumentSpellingPersonalEntry }
 export type DocumentSpellingImportDictionaryRequest = DocumentSpellingCommandRequest & { text: string; language?: string }
-interface SpellingOffice { units: Map<string, Unit>; options: DocumentSpellingWorkerOptions; personal: DocumentSpellingPersonalDictionary }
+interface SpellingOffice { units: Map<string, Unit>; options: DocumentSpellingWorkerOptions; personal: DocumentSpellingPersonalDictionary; stopIdentity?: () => void }
 const offices = new WeakMap<OfficeStudio, SpellingOffice>()
 function spellingOffice(api: OfficeStudio): SpellingOffice {
   let office = offices.get(api)
@@ -65,13 +66,16 @@ export function disposeDocumentSpelling(api: OfficeStudio, unitId?: string): voi
   const office = offices.get(api)
   if (!office) return
   if (unitId !== undefined) { office.units.get(unitId)?.session.dispose(); office.units.delete(unitId); return }
+  office.stopIdentity?.()
   for (const entry of office.units.values()) entry.session.dispose()
   offices.delete(api)
 }
 
 export function captureDocumentSpellingContext(api: OfficeStudio, request: DocumentSpellingCommandRequest): DocumentSpellingContext {
   if (!request || typeof request.unitId !== 'string' || api.isDisposed) throw new Error('文档校对会话已关闭。')
-  const { unitId } = request, host = request.host && { ...request.host }, model = api.getDocumentModel(unitId)
+  const { unitId, scope = 'current' } = request, model = api.getDocumentModel(unitId)
+  if (scope !== 'current' && scope !== 'all') throw new TypeError('校对范围无效。')
+  const host = scope === 'current' && request.host ? { ...request.host } : undefined
   if (!model) throw new Error('校对文档已关闭。')
   const revision = api.getDocumentRevision(unitId), historyGeneration = api.editor.history.captureSavepoint(unitId).generation
   const userId = api.currentUserId, navigation = api.workbenchNavigationGeneration
@@ -82,7 +86,7 @@ export function captureDocumentSpellingContext(api: OfficeStudio, request: Docum
   api.assertContentReadAllowed(unitId)
   assertDocumentPermission(model.permissionRules ?? [], permission, 'view')
   if (host) resolveDocumentBlockHost(model, host)
-  return { unitId, host, model, revision, historyGeneration, userId,
+  return { unitId, host, scope, model, revision, historyGeneration, userId,
     canView: (scoped, target: TextTarget) => !model.permissionRules?.length || resolveDocumentPermission(model.permissionRules, permission, 'view',
       permissionTargetsForBlock(scoped, target.cellBlockId ?? target.blockId)).allowed,
     isCurrent: () => {
@@ -110,6 +114,11 @@ export function registerDocumentSpellingCommands(api: OfficeStudio, options: Doc
   const { personalDictionary, ...workerOptions } = options
   office.options = workerOptions
   office.personal = new DocumentSpellingPersonalDictionary(personalDictionary)
+  office.stopIdentity?.()
+  office.stopIdentity = watch(() => api.currentUserId, () => {
+    office.personal.clearCachedSnapshot()
+    for (const unit of office.units.values()) unit.session.pause()
+  }, { flush: 'sync' })
   const mutateDictionary = <T>(userId: string, apply: () => T): T => {
     const previous = office.personal.snapshot(userId)
     const result = apply()

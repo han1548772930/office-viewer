@@ -33,6 +33,8 @@ mod dimensions;
 mod axis_styles;
 #[path = "xlsx_cell_notes.rs"]
 mod cell_notes;
+#[path = "xlsx_cell_threads.rs"]
+mod cell_threads;
 #[path = "xlsx_embeds.rs"]
 mod embedded_snapshots;
 #[path = "xlsx_formula_calendar.rs"]
@@ -145,6 +147,8 @@ struct WorkbookInput {
 struct SheetInput {
     #[serde(default)]
     cell_notes: Vec<office_io_common::sheet_cell_notes::CellNote>,
+    #[serde(default)]
+    cell_threads: Vec<office_io_common::sheet_cell_threads::CellThread>,
     #[serde(default)]
     native_editable_ranges: Vec<office_io_common::sheet_editable_ranges::EditableRange>,
     #[serde(default)]
@@ -2564,12 +2568,14 @@ fn add_unsupported_warnings(workbook: &WorkbookInput, warnings: &mut Vec<ExportW
         "conditionalFormatting",
         "tables",
         "drawings",
-        "comments",
         "images",
     ];
     let mut seen = BTreeSet::new();
     let mut inspect = |value: Option<&Value>, seen: &mut BTreeSet<String>| {
         if let Some(Value::Object(map)) = value {
+            if map.contains_key("comments") && seen.insert("comments".to_owned()) {
+                warnings.push(ExportWarning::new("UNSUPPORTED_FEATURE", "Unrecognized comments metadata was not exported; it is not an XLSX worksheet note record"));
+            }
             for key in unsupported {
                 if map.contains_key(key) && seen.insert(key.to_owned()) {
                     warnings.push(ExportWarning::new("UNSUPPORTED_FEATURE", format!("Workbook feature {key} is not represented by the current canonical model and was not exported")));
@@ -2747,6 +2753,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         watermark.write_media(package)?;
     }
     data_validation::prepare_list_sources(&mut workbook, &mut warnings)?;
+    let discussion_people = cell_threads::collect_people(&workbook)?;
     let sheet_ids = workbook
         .sheets
         .iter()
@@ -3183,9 +3190,10 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 drawing_content,
             )?;
         }
-        cell_notes::write_part(&sheet.cell_notes, index, package, &path)?;
+        let placeholders = cell_threads::write_sheet(&sheet.cell_threads, index, package, &path)?;
+        cell_notes::write_part(&sheet.cell_notes, &placeholders, index, package, &path)?;
         if let Some(objects) =
-            native_embeds::write_sheet(sheet, index, &shape_source, package, &path)?
+            native_embeds::write_sheet(sheet, index, &shape_source, package, &path, &placeholders)?
         {
             if let Some(legacy) = &objects.legacy_drawing {
                 let insertion = [
@@ -3255,6 +3263,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             sparkline::append_indexed_colors(styles, palette)?,
         )?,
     )?;
+    cell_threads::write_people(discussion_people, package)?;
     if let Some(links) = &workbook.external_links {
         links.validate().map_err(ExportError::invalid)?;
         let mut link_bytes: usize = 0;

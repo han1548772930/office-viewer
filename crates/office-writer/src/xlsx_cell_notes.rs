@@ -37,17 +37,18 @@ pub(super) fn validate(workbook: &WorkbookInput) -> Result<(), ExportError> {
     Ok(())
 }
 
-fn ordered(records: &[CellNote]) -> Vec<&CellNote> {
-    let mut sorted = records.iter().collect::<Vec<_>>();
+fn ordered<'a>(records: &'a [CellNote], placeholders: &'a [CellNote]) -> Vec<&'a CellNote> {
+    let mut sorted = records.iter().chain(placeholders).collect::<Vec<_>>();
     sorted.sort_unstable_by_key(|note| (note.row, note.col));
     sorted
 }
 
-pub(super) fn write_part(records: &[CellNote], index: usize, package: &mut Package, owner: &str) -> Result<(), ExportError> {
-    if records.is_empty() { return Ok(()); }
-    let records = ordered(records);
+pub(super) fn write_part(records: &[CellNote], placeholders: &[CellNote], index: usize, package: &mut Package, owner: &str) -> Result<(), ExportError> {
+    if records.is_empty() && placeholders.is_empty() { return Ok(()); }
+    let records = ordered(records, placeholders);
+    let ids: BTreeMap<_, _> = placeholders.iter().filter_map(|note| note.author.strip_prefix("tc=").map(|id| ((note.row, note.col), id))).collect();
     let mut authors = BTreeMap::<&str, usize>::new();
-    let mut xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><comments xmlns=\"{MAIN_NS}\"><authors>");
+    let mut xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><comments xmlns=\"{MAIN_NS}\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:xr=\"http://schemas.microsoft.com/office/spreadsheetml/2014/revision\" mc:Ignorable=\"xr\"><authors>");
     for note in &records {
         let next = authors.len();
         if let std::collections::btree_map::Entry::Vacant(entry) = authors.entry(note.author.as_str()) {
@@ -57,8 +58,10 @@ pub(super) fn write_part(records: &[CellNote], index: usize, package: &mut Packa
     }
     xml.push_str("</authors><commentList>");
     for note in records {
-        let _ = write!(xml, "<comment ref=\"{}\" authorId=\"{}\">{}</comment>", cell_ref(note.row, u32::from(note.col)),
-            authors[note.author.as_str()], notes::note_text_xml(note));
+        let _ = write!(xml, "<comment ref=\"{}\" authorId=\"{}\"", cell_ref(note.row, u32::from(note.col)), authors[note.author.as_str()]);
+        if let Some(id) = ids.get(&(note.row, note.col)) { let _ = write!(xml, " xr:uid=\"{}\"", notes::encode_text(id)); }
+        let _ = write!(xml, ">{}</comment>", notes::note_text_xml(note));
+        if xml.len() > 16 * 1024 * 1024 { return Err(ExportError::invalid("XLSX compatibility comments XML exceeds the part budget")); }
     }
     xml.push_str("</commentList></comments>");
     let name = format!("comments{}.xml", index + 1);
@@ -81,8 +84,8 @@ fn default_anchor(note: &CellNote) -> [u32; 8] {
 
 /// Add the note shapes to the worksheet's single VML drawing. Native OLE
 /// fallback shapes and their IDs must remain in the same legacyDrawing part.
-pub(super) fn append_vml(records: &[CellNote], root: &mut Element, blocks: &mut BTreeSet<u32>, max_shape_id: u32) -> Result<(), ExportError> {
-    if records.is_empty() { return Ok(()); }
+pub(super) fn append_vml(records: &[CellNote], placeholders: &[CellNote], root: &mut Element, blocks: &mut BTreeSet<u32>, max_shape_id: u32) -> Result<(), ExportError> {
+    if records.is_empty() && placeholders.is_empty() { return Ok(()); }
     let mut shape_type = Element::prefixed(VML, "v", "shapetype");
     shape_type.set_attr("id", TYPE_ID);
     shape_type.set_attr("coordsize", "21600,21600");
@@ -97,7 +100,7 @@ pub(super) fn append_vml(records: &[CellNote], root: &mut Element, blocks: &mut 
     shape_type.push(path);
     root.push(shape_type);
     let mut shape_id = max_shape_id.max(1024);
-    for note in ordered(records) {
+    for note in ordered(records, placeholders) {
         shape_id = shape_id.checked_add(1).ok_or_else(|| ExportError::invalid("Worksheet note VML IDs overflow"))?;
         blocks.insert(shape_id / 1024);
         let mut shape = Element::prefixed(VML, "v", "shape");

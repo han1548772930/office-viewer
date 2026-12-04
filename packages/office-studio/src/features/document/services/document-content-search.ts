@@ -1,13 +1,10 @@
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentBlockHostId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { DOCUMENT_STORY_KEYS } from '../model/document-story'
-import { documentDormantNoteDecorationHost, documentDormantNoteDecorations, DOCUMENT_NOTE_DECORATION_HOST_KEYS } from '../model/document-note-decoration-host'
 import { runText, runsForTarget, targetKey, type DocumentSelection } from '../model/document-model'
 import { documentTextFieldParagraphs, documentTextFieldRangeIntersects, documentTextFieldRanges } from '../model/document-text-fields'
 import { assertDocumentPermission, permissionTargetsForChangedBlocks, permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
-import { applyDocumentBlockHostModel, documentModelForBlockHost, resolveDocumentBlockHost } from './document-block-host'
-import { documentSectionIds } from './section-header-footer'
+import { applyDocumentBlockHostModel, documentModelForBlockHost, documentTextBlockHosts, resolveDocumentBlockHost } from './document-block-host'
 import { applyDocumentSearchMatchesInScope, createDocumentTextSearcher, documentSearchTextScopes, pointForMatch, type DocumentSearchMatch, type DocumentSearchOptions } from './document-search'
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 import { synchronizeDocumentContentControlsAfterEdit } from './content-control-editing'
@@ -46,27 +43,8 @@ export interface DocumentContentSearchReplacement {
   host?: DocumentAuxiliaryBlockHost
 }
 
-/** A linked header/footer is searched once at its actual stored owner. Empty
- * legacy stories are migrated by the same adapter used for editing. */
 export function documentContentSearchHosts(model: DocumentModel): Array<DocumentAuxiliaryBlockHost | undefined> {
-  const hosts: Array<DocumentAuxiliaryBlockHost | undefined> = [undefined]
-  const seen = new Set<string>()
-  for (const sectionId of documentSectionIds(model)) for (const story of DOCUMENT_STORY_KEYS) {
-    const host: DocumentAuxiliaryBlockHost = { kind: 'story', sectionId, story }
-    const source = resolveDocumentBlockHost(model, host).sourceHost, key = documentBlockHostId(source)
-    if (!seen.has(key)) { seen.add(key); hosts.push(source) }
-  }
-  for (const noteKind of ['footnote', 'endnote'] as const) {
-    const notes = noteKind === 'footnote' ? model.footnotes : model.endnotes
-    for (const noteId of Object.keys(notes ?? {})) hosts.push({ kind: 'note', noteKind, noteId })
-  }
-  for (const noteKind of ['footnote', 'endnote'] as const) {
-    for (const decoration of DOCUMENT_NOTE_DECORATION_HOST_KEYS) {
-      if (model.noteSettings?.[noteKind]?.[decoration]) hosts.push({ kind: 'noteDecoration', noteKind, decoration })
-    }
-    for (const [index] of documentDormantNoteDecorations(model, noteKind).entries()) hosts.push(documentDormantNoteDecorationHost(model, noteKind, index))
-  }
-  return hosts
+  return [...documentTextBlockHosts(model)]
 }
 
 export function documentContentSearchMatchKey(match: DocumentSearchMatch, host?: DocumentAuxiliaryBlockHost): string {

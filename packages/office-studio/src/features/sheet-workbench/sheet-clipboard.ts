@@ -27,7 +27,9 @@ import { sheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
 import { pasteSheetClipboardEmbeddings } from './sheet-embedding-clipboard.ts'
 import { rewriteSheetShapeFormulaBindings } from './sheet-worksheet-references.ts'
 import { drainSheetRangePlan, sheetRangePositions } from './sheet-range-execution.ts'
-import { pasteSheetClipboardCellComments, removeSheetClipboardCellComments } from './sheet-clipboard-cell-comments.ts'
+import { pasteSheetClipboardCellComments } from './sheet-clipboard-cell-comments.ts'
+import { clearCellComments } from './sheet-clear-command.ts'
+import { assertWorkbookCellThreadBudget } from '../../domain/sheet-cell-threads.ts'
 
 export * from './sheet-clipboard-types.ts'
 export * from './sheet-clipboard-data.ts'
@@ -83,7 +85,7 @@ export function* iterateSheetClipboardPastePlan(
     if (JSON.stringify(snapshot.source!.range) !== JSON.stringify(location.range)) return failed('stale-source')
   }
   const actualMode = snapshot.formulaOnly && mode === 'all' ? 'formulas' : mode
-  if (actualMode === 'comments' && !snapshot.cellNotes?.length) return failed('empty-clipboard')
+  if (actualMode === 'comments' && !snapshot.cellNotes?.length && !snapshot.cellThreads?.length) return failed('empty-clipboard')
   if (snapshot.externalFormat === 'text' && (actualMode === 'formats' || actualMode === 'columnWidths')) {
     return { sheetChanges: [], metadataChanged: false, result: { accepted: false, changed: false, ranges: [], issues: [] } }
   }
@@ -152,7 +154,7 @@ export function* iterateSheetClipboardPastePlan(
       delete sourceDraft.cells[key]; includePosition(sourceDraft.id, cell.row, cell.col)
     }
     sourceDraft.mergedRanges = sourceDraft.mergedRanges.filter(merge => !sheetRangesIntersect(merge, move.sourceRange))
-    removeSheetClipboardCellComments(sourceDraft, move.sourceRange)
+    clearCellComments(sourceDraft, [move.sourceRange])
     trimSheetClipboardRangeResources(sourceDraft, [move.sourceRange], true, true)
     if (themeSource?.rangeThemeRules?.length || originalTarget.rangeThemeRules?.length) {
       const themes = planSheetRangeThemeCut(themeSource?.rangeThemeRules ?? [], originalTarget.rangeThemeRules ?? [],
@@ -160,7 +162,7 @@ export function* iterateSheetClipboardPastePlan(
       sourceDraft.rangeThemeRules = themes.sourceRules; targetDraft.rangeThemeRules = themes.targetRules
     }
   }
-  if (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments') pasteSheetClipboardCellComments(targetDraft, snapshot, geometry)
+  if (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments') pasteSheetClipboardCellComments(targetDraft, snapshot, geometry, !!move)
   if (actualMode === 'columnWidths') {
     const columnVisibility = { ...targetDraft, columnCount: Math.max(targetDraft.columnCount ?? 16_384, geometry.columns.at(-1)! + 1) }
     const hiddenColumns = hiddenSheetColumns(columnVisibility)
@@ -206,7 +208,9 @@ export function* iterateSheetClipboardPastePlan(
   if (targetDraft.columnCount !== undefined) targetDraft.columnCount = Math.max(targetDraft.columnCount, geometry.columns.at(-1)! + 1)
   if (actualMode !== 'columnWidths' && targetDraft.rowCount !== undefined) targetDraft.rowCount = Math.max(targetDraft.rowCount, geometry.rows.at(-1)! + 1)
   const metadata = move ? moveSheetClipboardDefinedNames(workbook.metadata, workbook, move) : workbook.metadata
-  const candidate: WorkbookModel = cloneModel({ ...workbook, sheets: workbook.sheets.map(sheet => drafts.get(sheet.id) ?? sheet), metadata })
+  const sheets = workbook.sheets.map(sheet => drafts.get(sheet.id) ?? sheet)
+  if (snapshot.cellThreads?.length && (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments')) assertWorkbookCellThreadBudget(sheets)
+  const candidate: WorkbookModel = cloneModel({ ...workbook, sheets, metadata })
   pasteSheetClipboardWorkbookResources(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardImages(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardEmbeddings(candidate, target, snapshot, geometry, actualMode, move)

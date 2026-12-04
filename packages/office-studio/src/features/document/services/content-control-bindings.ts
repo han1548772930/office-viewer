@@ -71,6 +71,8 @@ export interface DocumentContentControlBindingOptions {
   /** A custom-XML command replaces the data source; existing UI text must not overwrite it. */
   refreshCustomXml?: boolean
   permissionContext?: DocumentPermissionContext
+  /** Protected form fills recheck each destination, including cache-only writes. */
+  assertValueWrite?: (model: DocumentModel, controlId: string) => void
 }
 
 export interface DocumentContentControlBindingResult {
@@ -436,9 +438,11 @@ export function synchronizeDocumentContentControlBindings(before: DocumentModel,
       enqueue(source.key)
     }
   }
-  const applySources = (changes: readonly DocumentContentControlBindingSource[]) => session
-    ? [...session.applySources(changes.filter(source => !isPeerBinding(source.key))), ...changes.filter(source => isPeerBinding(source.key))]
-    : changes
+  const applySources = (changes: readonly DocumentContentControlBindingSource[]) => {
+    for (const source of changes) options.assertValueWrite?.(candidate, source.control.id)
+    return session ? [...session.applySources(changes.filter(source => !isPeerBinding(source.key))), ...changes.filter(source => isPeerBinding(source.key))]
+      : changes
+  }
   const addXmlBindings = (values: readonly DocumentCustomXmlControlBinding[]) => {
     xmlBindings = new Map(values.map(binding => [binding.controlId, binding]))
     for (const binding of values) {
@@ -467,6 +471,7 @@ export function synchronizeDocumentContentControlBindings(before: DocumentModel,
         const peerValue = isRadioBinding(key) ? id === group.value ? 'true' : 'false' : group.value
         if (!control || (usesXml ? xmlBindings.get(id)?.key !== key : group.sourceIds.has(id)) || !peerNeedsUpdate(candidate, control, peerValue)) continue
         if (updated.has(id)) throw new RangeError('绑定同步重复改变同一个内容控件：' + id)
+        options.assertValueWrite?.(candidate, id)
         assertControlPermission(candidate, control, options.permissionContext)
         const stepBefore = cloneModel(candidate), previous = cloneModel(control), value = peerValue
         setBindingScalar(candidate, control, value)
@@ -504,12 +509,18 @@ export function synchronizeDocumentContentControlBindings(before: DocumentModel,
       // must obey the same document/paragraph/story permissions as visible scalar updates.
       for (const binding of session.bindings()) {
         const control = candidate.contentControls?.find(control => control.id === binding.controlId)
-        if (control?.dataBinding && (control.dataBinding.cachedResult !== binding.value || control.dataBinding.dirty !== false)
-          && options.permissionContext) assertDocumentPermission(before.permissionRules ?? [], options.permissionContext, 'edit', documentContentControlPermissionTargets(scopedModel(candidate, hostForControl(candidate, control)), control, candidate))
+        if (control?.dataBinding && (control.dataBinding.cachedResult !== binding.value || control.dataBinding.dirty !== false)) {
+          options.assertValueWrite?.(candidate, control.id)
+          if (options.permissionContext) assertDocumentPermission(before.permissionRules ?? [], options.permissionContext, 'edit',
+            documentContentControlPermissionTargets(scopedModel(candidate, hostForControl(candidate, control)), control, candidate))
+        }
       }
     } else for (const [key, group] of groups) for (const id of group.sourceIds) {
       const control = candidate.contentControls?.find(control => control.id === id)
-      if (control?.dataBinding && !isRadioBinding(key)) control.dataBinding = { ...control.dataBinding, cachedResult: group.value, dirty: true }
+      if (control?.dataBinding && !isRadioBinding(key)) {
+        if (control.dataBinding.cachedResult !== group.value || control.dataBinding.dirty !== true) options.assertValueWrite?.(candidate, id)
+        control.dataBinding = { ...control.dataBinding, cachedResult: group.value, dirty: true }
+      }
     }
     if (result.selection) {
       const scoped = scopedModel(candidate, options.host ?? documentEditingBlockHost(candidate))

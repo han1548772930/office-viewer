@@ -135,8 +135,8 @@ export function canNativeCellEdit(workbook: WorkbookModel, sheet: SpreadsheetShe
 export function canNativeCellSelect(workbook: WorkbookModel, sheet: SpreadsheetSheet, row: number, col: number): boolean {
   return !nativeSheetRestriction(sheet.nativeProtection, nativeCellLocked(workbook, sheet, row, col) ? 'selectLockedCells' : 'selectUnlockedCells')
 }
-export function assertNativeSheetOperation(sheet: SpreadsheetSheet, flag: NativeSheetProtectionFlag): void {
-  if (nativeSheetRestriction(sheet.nativeProtection, flag)) throw new Error(`工作表保护不允许此操作（${flag}）。`)
+export function assertNativeSheetOperation(sheet: { nativeProtection?: SpreadsheetSheet['nativeProtection'] | null }, flag: NativeSheetProtectionFlag): void {
+  if (nativeSheetRestriction(sheet.nativeProtection ?? undefined, flag)) throw new Error(`工作表保护不允许此操作（${flag}）。`)
 }
 export function assertNativeCellEdit(workbook: WorkbookModel, sheet: SpreadsheetSheet, row: number, col: number, access?: NativeEditableRangeAccess): void {
   if (!canNativeCellEdit(workbook, sheet, row, col, access)) throw new Error('该单元格已锁定，请先撤销工作表保护。')
@@ -207,7 +207,7 @@ export function assertNativeWorkbookChanges(before: WorkbookModel, after: Workbo
     fields('formatCells', ['defaultStyle', 'rowStyles', 'columnStyles', 'rowStyleSpans', 'columnStyleSpans', 'rowStylePriority', 'rangeThemeRules', 'conditionalFormats', 'mergedRanges'])
     fields('formatRows', ['rowHeights', 'rowHeightSpans', 'defaultRowHeight', 'defaultRowAutoHeight', 'rowAutoHeightSpans', 'hiddenRows', 'rowHiddenSpans'])
     fields('formatColumns', ['columnWidths', 'columnWidthSpans', 'defaultColumnWidth', 'hiddenColumns', 'columnHiddenSpans'])
-    fields('objects', ['images', 'shapes', 'drawingState', 'backgroundImage', 'cellNotes'])
+    fields('objects', ['images', 'shapes', 'drawingState', 'backgroundImage', 'cellNotes', 'cellThreads'])
     fields('autoFilter', ['autoFilter'])
     if (!same(previous.dataValidations, next.dataValidations)) throw new Error('保护期间不能修改数据验证规则。')
     if (!same(previous.outline, next.outline)) throw new Error('保护期间不能修改分组结构。')

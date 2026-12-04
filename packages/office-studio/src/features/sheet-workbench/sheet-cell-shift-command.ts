@@ -171,6 +171,10 @@ export function planWorkbookCellShiftCommand(model: WorkbookModel, sheetId: stri
     const point = mapSheetCellShiftPosition(note.row, note.col, edit)
     return point ? [rebaseSheetCellNote(note, point.row, point.col)] : []
   })
+  if (before.cellThreads) sheet.cellThreads = before.cellThreads.flatMap(thread => {
+    const point = mapSheetCellShiftPosition(thread.row, thread.col, edit)
+    return point ? [{ ...thread, ...point }] : []
+  })
   if (before.rangeThemeRules) sheet.rangeThemeRules = planSheetRangeThemeCellShift(before.rangeThemeRules, edit)
   transformWorkbookCellShiftResources(workbook, model, sheetId, edit, tableColumnTarget, tableRowTarget, finalizeCandidate ? tableRowTarget : undefined)
   finalizeCandidate?.(workbook)
@@ -184,6 +188,7 @@ export function planWorkbookCellShiftCommand(model: WorkbookModel, sheetId: stri
   const includePoint = (row: number, col: number): void => includeRange({ startRow: row, endRow: row, startCol: col, endCol: col })
   for (const image of sheet.images ?? []) includePoint(image.anchor.row, image.anchor.column)
   for (const note of sheet.cellNotes ?? []) includePoint(note.row, note.col)
+  for (const thread of sheet.cellThreads ?? []) includePoint(thread.row, thread.col)
   for (const cell of Object.values(sheet.cells)) { rows = Math.max(rows, cell.row + 1); columns = Math.max(columns, cell.col + 1) }
   for (const item of [...sheet.mergedRanges, ...(sheet.rangeThemeRules ?? []).map(rule => rule.range), ...(sheet.autoFilter ? [sheet.autoFilter.range] : []),
     ...(sheet.conditionalFormats ?? []).flatMap(rule => rule.ranges), ...(sheet.dataValidations ?? []).flatMap(rule => rule.ranges),

@@ -1,6 +1,8 @@
 import { prepareDocumentRevisionActor, registerDocumentRevisionCommands } from './document-revision-commands.ts'
 import { disposeDocumentSpelling, registerDocumentSpellingCommands } from './document-spelling-commands'
 import { disposeSheetCellNoteEditor, registerSheetCellNoteCommands } from './sheet-cell-note-commands'
+import { disposeSheetCellThreadEditor, registerSheetCellThreadCommands } from './sheet-cell-thread-commands'
+import { assertWorkbookCellThreadBudget, changedSheetCommentRanges } from '../domain/sheet-cell-threads'
 import type { DocumentSpellingWorkerOptions } from '../features/document/spelling/document-spelling-dictionaries'
 import { reconcileDocumentRevisionsAfterEdit } from '../features/document/model/document-revisions.ts'
 import { assertDocumentReviewProtectionPublication, nativeDocumentReviewProtection, prepareDocumentReviewProtectionCommit,
@@ -1107,7 +1109,7 @@ export class OfficeStudio {
       assertWorkbookConditionalFormatBudget(candidate.sheets)
       for (const sheet of candidate.sheets) if (!canViewWorksheetProtection(sheet, this.currentUserId)
         || !canViewProtectedRanges(sheet, [{ startRow: 0, endRow: 1_048_575, startCol: 0, endCol: 16_383 }], this.currentUserId)) throw new Error('同步快照包含当前用户不可查看的工作表或范围。')
-      if (expected.localHistory) { assertNativeWorkbookChanges(before, candidate, true, this.nativeEditableRangeAccess(unitId)); assertNativeProtectionHistoryAccess(this, before, candidate); assertWorkbookProtectionCapabilityChanges(this, before, candidate); assertWorksheetProtectionChanges(before, candidate, this.currentUserId); assertRangeProtectionChanges(before, candidate, this.currentUserId); this.assertChartHostChanges(before, candidate) }
+      if (expected.localHistory) { assertNativeWorkbookChanges(before, candidate, true, this.nativeEditableRangeAccess(unitId)); assertNativeProtectionHistoryAccess(this, before, candidate); assertWorkbookProtectionCapabilityChanges(this, before, candidate); assertWorksheetProtectionChanges(before, candidate, this.currentUserId); assertRangeProtectionChanges(before, candidate, this.currentUserId); this.assertChartHostChanges(before, candidate); this.assertSheetCommentChanges(before, candidate) }
       candidate.modified = this.editor.history.isDirty(unitId)
       const publish = () => this.replaceWorkbookModel(unitId, candidate)
       if (this.editor.history.isApplying) publish(); else this.editor.history.publishDerived(unitId, publish)
@@ -1889,6 +1891,7 @@ export class OfficeStudio {
       assertWorkbookProtectionCapabilityChanges(this, before, after)
       assertRangeProtectionChanges(before, after, this.currentUserId)
       this.assertChartHostChanges(before, after)
+      this.assertSheetCommentChanges(before, after)
     }
     if (!asynchronousPreparation) {
       refreshWorkbookCellStyles(after, before, typeof options === 'boolean' || options.preserveStyleInheritance !== true, this.regionalSettings.region.value)
@@ -2645,6 +2648,7 @@ export class OfficeStudio {
       this.borderFormatStates.delete(id)
       this.workbooks.delete(id)
       disposeSheetCellNoteEditor(this, id)
+      disposeSheetCellThreadEditor(this, id)
       this.workbookOutputPermissions.remove(id)
       this.workbookProtectionPermissions.remove(id)
       this.effectiveProtectionPermissions.delete(id)
@@ -2694,6 +2698,7 @@ export class OfficeStudio {
     disposeDocumentLatexTemplateEditors(this); disposeDocumentLatexPopupEditors(this)
     disposeDocumentSpelling(this)
     disposeSheetCellNoteEditor(this)
+    disposeSheetCellThreadEditor(this)
     clearDocumentWatermarkEditors(this); clearDocumentPrintEditors(this); clearSheetPrintEditors(this)
     clearSheetWatermarkEditors(this); clearChartObjectUIHosts(this)
     this.workbenchUiOwners.clear()
@@ -2799,6 +2804,7 @@ export class OfficeStudio {
     assertWorkbookProtectionCapabilityChanges(this, current, next)
     assertRangeProtectionChanges(current, next, this.currentUserId)
     this.assertChartHostChanges(current, next)
+    this.assertSheetCommentChanges(current, next)
     if (next.activeSheetId && next.activeSheetId !== current.activeSheetId) {
       this.assertCanViewWorksheet(id, next.activeSheetId)
       if (requireSheet(next, next.activeSheetId).visible === false) throw new Error('工作表已隐藏，请先取消隐藏再激活。')
@@ -2822,10 +2828,29 @@ export class OfficeStudio {
     else assertNativeWorkbookStructure(current, next, true)
     assertNativeProtectionHistoryAccess(this, current, next, !!nativeAxisReplay)
     this.assertChartHostChanges(current, next)
+    this.assertSheetCommentChanges(current, next)
     if (retainActiveSheet && next.sheets.some(sheet => sheet.id === current.activeSheetId && sheet.visible !== false
       && canViewWorksheetProtection(sheet, this.currentUserId))) next.activeSheetId = current.activeSheetId
     for (const sheet of next.sheets) this.sheetSelections.setTabStart(id, sheet.id)
     this.replaceWorkbookModel(id, next, publishSelection)
+  }
+
+  /** Chart mutations and history share actual old/new host-sheet authorization. */
+  private assertSheetCommentChanges(before: WorkbookModel, after: WorkbookModel): void {
+    const previous = new Map(before.sheets.map(sheet => [sheet.id, sheet]))
+    let changed = false
+    for (const sheet of after.sheets) {
+      const old = previous.get(sheet.id)
+      if (!old) { changed ||= !!sheet.cellThreads?.length; continue }
+      const ranges = changedSheetCommentRanges(old, sheet)
+      if (!ranges.length) continue
+      changed = true
+      if (!canViewWorksheetProtection(old, this.currentUserId) || !canEditWorksheetProtection(old, this.currentUserId)
+        || !canViewProtectedRanges(old, ranges, this.currentUserId) || !canEditProtectedRanges(old, ranges, this.currentUserId)) {
+        throw new Error('当前用户不能编辑此范围的单元格批注或评论。')
+      }
+    }
+    if (changed) assertWorkbookCellThreadBudget(after.sheets)
   }
 
   /** Chart mutations and history share actual old/new host-sheet authorization. */
@@ -3283,6 +3308,7 @@ export class OfficeStudio {
     registerDocumentRevisionCommands(this, this.computeClient)
     registerDocumentSpellingCommands(this, this.documentSpellingOptions)
     registerSheetCellNoteCommands(this)
+    registerSheetCellThreadCommands(this)
     this.stopModelSync.push(registerSheetNativeProtectionCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerWorkbookNativeProtectionCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerNativeEditableRangeCommands(this, this.computeClient, this.nativeEditableRangeSessions).dispose)

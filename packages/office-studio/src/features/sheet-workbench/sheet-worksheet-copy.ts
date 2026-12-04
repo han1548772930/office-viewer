@@ -19,6 +19,7 @@ import { prepareCopiedPivotSourceReport, refreshPivotSourceWorksheetOutputs } fr
 import { synchronizeLinkedPivotChartReports } from '../pivot/services/pivot-chart-report-lifecycle.ts'
 import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
 import { copyWorksheetPrintSettings, rewriteWorksheetNativePrintReferences } from '../sheet-print/sheet-print-resources.ts'
+import { copySheetCellThread } from '../../domain/sheet-cell-threads.ts'
 import { FEmbedHostSurface } from '../../domain/office-embed.ts'
 import { OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_SHEET_TAB, readOfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor.ts'
 import { copyOfficeEmbedCarrier } from '../embedding/office-embed-copy.ts'
@@ -161,6 +162,7 @@ export function planWorksheetCopy(original: WorkbookModel, sourceSheetId: string
   target.id = targetSheetId
   target.name = targetSheetName
   target.visible = true
+  if (target.cellThreads) target.cellThreads = target.cellThreads.map(thread => copySheetCellThread(thread))
   if (target.images) target.images = target.images.map(image => {
     const id = newId('image'); drawingIds.set(drawingRefKey({ kind: 'image', id: image.id }), { kind: 'image', id })
     return { ...cloneModel(image), id }

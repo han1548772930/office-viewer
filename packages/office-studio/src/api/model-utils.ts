@@ -26,6 +26,7 @@ import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
 import { normalizeNativeEditableRanges } from '../domain/sheet-native-editable-ranges.ts'
 import { normalizeNativeSheetProtection } from '../domain/sheet-native-protection.ts'
 import { normalizeSheetCellNotes, SHEET_CELL_NOTE_LIMIT } from '../domain/sheet-cell-notes.ts'
+import { assertWorkbookCellThreadBudget, normalizeSheetCellThreads } from '../domain/sheet-cell-threads.ts'
 import { normalizeNativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
 import { normalizeSheetMergedRanges, sheetMergedRangeExtent } from '../domain/sheet-merges.ts'
 import { normalizeSheetPublicEmptyRows } from '../domain/sheet-sparse-storage.ts'
@@ -95,6 +96,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   const nativeEditableRanges = model.sheets.map(sheet => sheet.nativeEditableRanges === undefined ? undefined : normalizeNativeEditableRanges(sheet.nativeEditableRanges))
   const nativeProtection = model.sheets.map(sheet => sheet.nativeProtection === undefined ? undefined : normalizeNativeSheetProtection(sheet.nativeProtection))
   const cellNotes = model.sheets.map(sheet => sheet.cellNotes === undefined ? undefined : normalizeSheetCellNotes(sheet.cellNotes))
+  const cellThreads = model.sheets.map(sheet => sheet.cellThreads === undefined ? undefined : normalizeSheetCellThreads(sheet.cellThreads))
   if (cellNotes.reduce((count, notes) => count + (notes?.length ?? 0), 0) > SHEET_CELL_NOTE_LIMIT) throw new RangeError('工作簿批注超过上限。')
   const workbookProtection = model.nativeProtection === undefined ? undefined : normalizeNativeWorkbookProtection(model.nativeProtection)
   const next = clone(model)
@@ -109,6 +111,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
     if (nativeProtection[index] !== undefined) sheet.nativeProtection = nativeProtection[index]
     if (nativeEditableRanges[index] !== undefined) sheet.nativeEditableRanges = nativeEditableRanges[index]
     if (cellNotes[index] !== undefined) sheet.cellNotes = cellNotes[index]
+    if (cellThreads[index] !== undefined) sheet.cellThreads = cellThreads[index]
     if (shapes[index] !== undefined) sheet.shapes = shapes[index]
     sheet.id ||= randomId(`sheet-${index + 1}`)
     sheet.name ||= `Sheet${index + 1}`
@@ -119,6 +122,9 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
     const mergeExtent = sheetMergedRangeExtent(sheet.mergedRanges)
     sheet.rowCount = Math.max(sheet.rowCount, mergeExtent.rows)
     sheet.columnCount = Math.max(sheet.columnCount, mergeExtent.columns)
+    for (const records of [sheet.cellNotes, sheet.cellThreads]) for (const { row, col } of records ?? []) {
+      sheet.rowCount = Math.max(sheet.rowCount, row + 1); sheet.columnCount = Math.max(sheet.columnCount, col + 1)
+    }
     sheet.columnWidths ||= {}
     sheet.rowHeights ||= {}
     setSheetFreeze(sheet, readSheetFreeze(sheet))
@@ -132,6 +138,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
     if (sheet.worksheetProtection) setWorksheetProtectionRule(sheet, sheet.worksheetProtection)
   })
   next.activeSheetId = next.sheets.some((sheet) => sheet.id === next.activeSheetId) ? next.activeSheetId : next.sheets[0]!.id
+  assertWorkbookCellThreadBudget(next.sheets)
   if (model.externalLinks !== undefined) next.externalLinks = normalizeWorkbookExternalLinks(model.externalLinks)
   next.calculationMode ??= 'automatic'
   next.calculationSettings = normalizeWorkbookCalculationSettings(model.calculationSettings)
@@ -281,6 +288,7 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   if (input.nativeEditableRanges !== undefined) sheet.nativeEditableRanges = normalizeNativeEditableRanges(input.nativeEditableRanges)
   if (input.nativeProtection !== undefined) sheet.nativeProtection = normalizeNativeSheetProtection(input.nativeProtection)
   if (input.cellNotes !== undefined) sheet.cellNotes = normalizeSheetCellNotes(input.cellNotes)
+  if (input.cellThreads !== undefined) sheet.cellThreads = normalizeSheetCellThreads(input.cellThreads)
   if (input.worksheetProtection && typeof input.worksheetProtection === 'object') {
     setWorksheetProtectionRule(sheet, input.worksheetProtection)
   }

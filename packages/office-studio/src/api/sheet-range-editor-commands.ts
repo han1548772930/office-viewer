@@ -32,14 +32,16 @@ export function registerSheetRangeEditorCommands(api: OfficeStudio): void {
     if (!mode || mode === 'none') return false
     const target = resolveSheetRangeCommandTarget(api, input)
     if (!target.ranges.length) return false
-    const changed = api.commitWorkbook(target.unitId, mode === 'all' ? '清除全部' : mode === 'format' ? '清除格式' : '清除内容', model => {
+    const clearsValues = mode === 'content' || mode === 'all'
+    const changed = api.commitWorkbook(target.unitId, mode === 'all' ? '清除全部' : mode === 'format' ? '清除格式'
+      : mode === 'comments' ? '清除批注和评论' : '清除内容', model => {
       const sheet = model.sheets.find(candidate => candidate.id === target.sheetId)!
       const filteredRows = [...(sheet.autoFilter?.filteredRows ?? []), ...(model.tables ?? []).filter(table => table.sheetId === sheet.id).flatMap(table => table.autoFilter?.filteredRows ?? [])]
       applySheetClearCommand(sheet, target.ranges, mode, api.currentUserId, filteredRows, model)
-      if (mode !== 'format') assertSheetRangeChangedValuesValid(target.sheet, model, target.sheetId,
+      if (clearsValues) assertSheetRangeChangedValuesValid(target.sheet, model, target.sheetId,
         { userId: api.currentUserId, region: api.regionalSettings.region.value })
-    })
-    if (changed && mode !== 'format') changedValueEvent(api, target.unitId, target.sheetId, target.ranges)
+    }, mode === 'comments' ? { recalculate: false } : undefined)
+    if (changed && clearsValues) changedValueEvent(api, target.unitId, target.sheetId, target.ranges)
     return changed
   })
   for (const id of SHEET_MERGE_COMMAND_IDS) api.registerCommand<SheetMergeCommandInput | SheetMergeMode | undefined, boolean>(id, params => {

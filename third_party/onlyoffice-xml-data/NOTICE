@@ -43,3 +43,14 @@ web-apps f79972a400c3a696490094961772d1f86fac1b82,
 apps/spreadsheeteditor/main/app/view/AutoFilterDialog.js. No bundled JS or assets
 are copied for the ranking filter. Legacy metadata not projected stays in the
 original source rather than being executed or declared editable.
+
+Native spreadsheet comments and Notes use the same core revision. References:
+core/OOXML/XlsxFormat/Comments/XlsxComments.cpp and ThreadedComments.cpp,
+core/OOXML/XlsxFormat/Worksheets/SheetData.cpp (CWorksheet::PrepareComments),
+core/OOXML/XlsxFormat/FileTypes_Spreadsheet.cpp, and
+core/OOXML/Binary/Sheets/Writer/BinaryReaderS.cpp (addThreadedComment).
+Rust projects native relationships, person IDs, reply and mention records, and
+legacy placeholder/VML carriers into the project model; it does not import the
+legacy binary editor or GUI. Placeholder copies get independent message GUIDs.
+The clipboard and clear actions also follow the project-fixed ONLYOFFICE 9.4
+cell/sdk-all.js (xlPasteComments) and web-apps Toolbar.js / DocumentHolderExt.js.

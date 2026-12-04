@@ -528,6 +528,8 @@ pub struct SheetPayload {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cell_notes: Vec<office_io_common::sheet_cell_notes::CellNote>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cell_threads: Vec<office_io_common::sheet_cell_threads::CellThread>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub native_editable_ranges: Vec<office_io_common::sheet_editable_ranges::EditableRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_protection: Option<office_io_common::sheet_native_protection::SheetProtection>,

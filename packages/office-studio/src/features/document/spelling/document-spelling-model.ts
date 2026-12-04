@@ -2,13 +2,14 @@ import type { DocumentModel, InlineRun } from '../../../domain/model'
 import { readOfficeEmbeddedDocBlock } from '../../../domain/office-embedded-anchor'
 import { documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { blockAtPoint, documentBlockAncestry, sameTarget, textTargets, type DocumentPoint, type DocumentSelection, type TextTarget } from '../model/document-model'
-import { documentModelForBlockHost } from '../services/document-block-host'
+import { documentModelForBlockHost, documentTextBlockHosts } from '../services/document-block-host'
 import { canonicalDocumentSpellingLanguage, documentProofingForParagraph, spellingLanguageOfWord, type DocumentProofingLanguage } from './document-proofing-language'
 
 export interface DocumentSpellingOptions { enabled: boolean; ignoreUppercase: boolean; ignoreDigits: boolean; defaultLanguage: string }
 export const DEFAULT_DOCUMENT_SPELLING_OPTIONS: Readonly<DocumentSpellingOptions> = Object.freeze({
   enabled: true, ignoreUppercase: true, ignoreDigits: true, defaultLanguage: 'en-US',
 })
+export type DocumentSpellingScope = 'current' | 'all'
 export interface DocumentSpellingMatch { host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }
 export interface DocumentSpellingWord extends DocumentSpellingMatch { word: string; key: string; language: string }
 export interface DocumentSpellingIssue extends DocumentSpellingWord { id: string }
@@ -111,6 +112,12 @@ export function *documentSpellingWords(model: DocumentModel, options: DocumentSp
     if (!block || !ancestry || ancestry.some(parent => parent.type === 'code') || readOfficeEmbeddedDocBlock(block.metadata) || canView?.(scoped, target) === false) continue
     yield* documentSpellingWordsInRuns(block.runs, target, options, documentProofingForParagraph(model, block, options.defaultLanguage), host)
   }
+}
+
+export function *documentSpellingWordsAcrossStories(model: DocumentModel, options: DocumentSpellingOptions,
+  canView?: (model: DocumentModel, target: TextTarget) => boolean): Generator<DocumentSpellingWord> {
+  if (!options.enabled) return
+  for (const host of documentTextBlockHosts(model)) yield* documentSpellingWords(model, options, host, canView)
 }
 
 export class DocumentSpellingIgnores {

@@ -45,6 +45,7 @@ const FORMAT_KEYS = [
 
 export function createSheetPastePlan(request: SheetPasteRequest): SheetPastePlan {
   const { mode, sourceCells } = request
+  if (mode === 'comments') return { cellPatches: [], columnWidthPatches: [] }
   if (mode === 'columnWidths') {
     const columnCount = sourceCells.reduce((count, row) => Math.max(count, row.length), 0)
     const widths = request.sourceColumnWidths ?? {}
@@ -85,6 +86,7 @@ export function pasteSheetCell(
   rowDelta: number,
   columnDelta: number,
 ): ExcelCellView {
+  if (mode === 'comments') return target
   if (mode === 'formulas') {
     if (!source?.formula) return target
     const pasted: ExcelCellView = {

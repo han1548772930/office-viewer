@@ -1,4 +1,6 @@
 import type { DocumentModel } from '../domain/model'
+import { assertNativeDocumentProtectionAllows, effectiveNativeDocumentProtectionMode } from '../features/document/model/document-review-protection'
+import { assertDocumentProtectedFormControl, documentProtectedFormPicture, finishDocumentProtectedFormEdit } from '../features/document/services/document-protected-form'
 import type { OfficeStudio } from './office-studio'
 import { cloneModel } from '../domain/serialization'
 import type { DocumentImage } from '../features/document/model/document-model'
@@ -70,39 +72,67 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
     let validation: DocumentFormValidationResult | undefined
     const permissionContext = { documentId: input.unitId, userId: api.currentUserId }
     const changed = api.commitDocument(input.unitId, 'Complete document forms', model => {
-      const before = cloneModel(model), normalized = normalizeDocumentFormMasks(model)
+      assertNativeDocumentProtectionAllows(model, 'fillForm')
+      const before = cloneModel(model), protectedForm = effectiveNativeDocumentProtectionMode(before) === 'forms'
+      const filled = new Set<string>()
+      const assertValueWrite = protectedForm ? (candidate: DocumentModel, id: string) => {
+        assertDocumentProtectedFormControl(candidate, id, permissionContext); filled.add(id)
+      } : undefined
+      const normalized = normalizeDocumentFormMasks(model, assertValueWrite)
       for (const id of normalized) {
         const control = getDocumentContentControl(before, id)!
         const host = documentBlockHostForId(before, control.blockId)
         const scoped = host ? documentModelForBlockHost(before, host, true) : before
         assertDocumentPermission(before.permissionRules ?? [], permissionContext, 'edit', documentContentControlPermissionTargets(scoped, control, before))
       }
-      synchronizeDocumentContentControlBindings(before, model, { permissionContext })
+      synchronizeDocumentContentControlBindings(before, model, { permissionContext, assertValueWrite })
       assertDocumentPermission(before.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForChangedBlocks(before, model))
       if (normalized.length) model.wordCount = textTargets(model).reduce((count, target) => count + runText(runsForTarget(model, target)).replace(/\s/g, '').length, 0)
       validation = validateDocumentForms(model)
+      if (protectedForm) finishDocumentProtectedFormEdit(before, model, filled, permissionContext)
     })
     return { ...(validation ?? validateDocumentForms(readableFormModel(input))), changed }
   })
   const register = <P extends ControlInput>(id: string, label: string, mutate: (model: DocumentModel, input: P) => void,
-    scalar?: (input: P) => string | undefined) => {
+    options: { scalar?: (input: P) => string | undefined; fill?: 'value' | 'picture' | 'placeholder' } = {}) => {
     api.registerCommand<P, boolean>(id, input => {
       assertExecutionContext(api, input, input.controlId)
       return api.commitDocument(input.unitId, label, model => {
         const control = getDocumentContentControl(model, input.controlId)
         if (!control) throw new RangeError('内容控件已删除。')
+        assertNativeDocumentProtectionAllows(model, options.fill ? 'fillForm' : 'edit')
         const permissionContext = { documentId: input.unitId, userId: api.currentUserId }
+        const protectedForm = effectiveNativeDocumentProtectionMode(model) === 'forms'
+        const filled = new Set<string>()
+        const assertValueWrite = protectedForm ? (candidate: DocumentModel, id: string) => {
+          if (!filled.has(id)) assertDocumentProtectedFormControl(candidate, id, permissionContext)
+          filled.add(id)
+        } : undefined
         const host = documentBlockHostForId(model, control.blockRange?.blockIds[0] ?? control.tableRowRange?.tableId ?? control.blockId)
         const scoped = host ? documentModelForBlockHost(model, host, true) : model
         assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', documentContentControlPermissionTargets(scoped, control, model))
         const before = cloneModel(model)
-        mutate(model, input)
-        if (scalar) synchronizeDocumentContentControlBindings(before, model, { sourceControlId: input.controlId,
-          sourceValue: scalar?.(input), permissionContext })
+        if (protectedForm && options.fill === 'picture') {
+          const picture = assertDocumentProtectedFormControl(model, input.controlId, permissionContext)
+          if (!picture && !control.blockRange) throw new Error('??????????????????????')
+          const { image } = input as ControlInput & { image: DocumentImage }
+          const asset = documentProtectedFormPicture(image, picture?.image)
+          filled.add(input.controlId)
+          replacePictureContentControlImage(model, input.controlId, asset)
+        } else {
+          if (protectedForm && options.fill === 'placeholder' && control.type === 'picture') {
+            throw new Error('???????????????????????????')
+          }
+          assertValueWrite?.(model, input.controlId)
+          mutate(model, input)
+        }
+        if (options.scalar) synchronizeDocumentContentControlBindings(before, model, { sourceControlId: input.controlId,
+          sourceValue: options.scalar(input), permissionContext, assertValueWrite })
         assertDocumentPermission(before.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForChangedBlocks(before, model))
         if (JSON.stringify(before) !== JSON.stringify(model)) {
           model.wordCount = textTargets(model).reduce((count, target) => count + runText(runsForTarget(model, target)).replace(/\s/g, '').length, 0)
         }
+        if (protectedForm) finishDocumentProtectedFormEdit(before, model, filled, permissionContext)
       })
     })
   }
@@ -117,6 +147,7 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
     if (Object.hasOwn(input, 'inputGeneration') && (session?.location.kind !== 'body'
       || !sameDocumentBlockHost(session.location.host, host))) throw new Error('内容控件命令与当前输入内容区不一致。')
     return api.commitDocument(input.unitId, 'Add content control', model => {
+      assertNativeDocumentProtectionAllows(model, 'edit')
       const before = cloneModel(model), scoped = host ? documentModelForBlockHost(model, host, true) : model
       const permissionContext = { documentId: input.unitId, userId: api.currentUserId }
       const blockIds = input.control.tableRowRange ? [input.control.tableRowRange.tableId,
@@ -133,18 +164,19 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
       model.wordCount = textTargets(model).reduce((count, target) => count + runText(runsForTarget(model, target)).replace(/\s/g, '').length, 0)
     })
   })
-  register<ControlInput & { patch: ContentControlPatch }>('doc.command.update-content-control', 'Update content control', (model, input) => updateDocumentContentControl(model, input.controlId, input.patch), () => undefined)
+  register<ControlInput & { patch: ContentControlPatch }>('doc.command.update-content-control', 'Update content control', (model, input) => updateDocumentContentControl(model, input.controlId, input.patch), { scalar: () => undefined })
   register<ControlInput & { entryId: string; patch?: ContentControlPatch }>('doc.command.insert-content-control-document-part', 'Insert document part',
     (model, input) => insertDocumentGlossaryEntry(model, input.controlId, input.entryId, input.patch ?? {}, { documentId: input.unitId, userId: api.currentUserId }))
   register<ControlInput & { edit: DocumentGlossaryEdit }>('doc.command.edit-content-control-document-parts', 'Manage document parts',
     (model, input) => editDocumentGlossary(model, input.controlId, input.edit, { documentId: input.unitId, userId: api.currentUserId }))
-  register<ControlInput & { value: string }>('doc.command.set-content-control-value', 'Set content control value', (model, input) => setDocumentContentControlValue(model, input.controlId, input.value), input => input.value)
-  register<ControlInput & { checked: boolean }>('doc.command.set-content-control-checked', 'Set content control checkbox', (model, input) => setDocumentContentControlChecked(model, input.controlId, input.checked), input => input.checked ? 'true' : 'false')
-  register<ControlInput>('doc.command.reset-content-control-placeholder', 'Reset content control placeholder', (model, input) => resetDocumentContentControlPlaceholder(model, input.controlId), () => '')
-  register<ControlInput & { image: DocumentImage }>('doc.command.replace-picture-content-control-image', 'Replace picture content control image', (model, input) => replacePictureContentControlImage(model, input.controlId, input.image))
+  register<ControlInput & { value: string }>('doc.command.set-content-control-value', 'Set content control value', (model, input) => setDocumentContentControlValue(model, input.controlId, input.value), { fill: 'value', scalar: input => input.value })
+  register<ControlInput & { checked: boolean }>('doc.command.set-content-control-checked', 'Set content control checkbox', (model, input) => setDocumentContentControlChecked(model, input.controlId, input.checked), { fill: 'value', scalar: input => input.checked ? 'true' : 'false' })
+  register<ControlInput>('doc.command.reset-content-control-placeholder', 'Reset content control placeholder', (model, input) => resetDocumentContentControlPlaceholder(model, input.controlId), { fill: 'placeholder', scalar: () => '' })
+  register<ControlInput & { image: DocumentImage }>('doc.command.replace-picture-content-control-image', 'Replace picture content control image', (model, input) => replacePictureContentControlImage(model, input.controlId, input.image), { fill: 'picture' })
   const registerRepeatingItem = (id: string, action: 'duplicate' | 'delete') => api.registerCommand<ControlInput, boolean>(id, input => {
     assertExecutionContext(api, input, input.controlId)
     return api.commitDocument(input.unitId, action === 'duplicate' ? 'Duplicate repeating-section item' : 'Delete repeating-section item', model => {
+      assertNativeDocumentProtectionAllows(model, 'edit')
       const before = cloneModel(model)
       const permissionContext = { documentId: input.unitId, userId: api.currentUserId }
       const plan = prepareDocumentRepeatingContentControlMutation(before, input.controlId, action, permissionContext, input.host)
@@ -159,6 +191,6 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
   })
   registerRepeatingItem('doc.command.duplicate-repeating-section-item', 'duplicate')
   registerRepeatingItem('doc.command.delete-repeating-section-item', 'delete')
-  register<ControlInput & { value: string }>('doc.command.select-content-control-item', 'Select content control item', (model, input) => selectDocumentContentControlItem(model, input.controlId, input.value), input => input.value)
+  register<ControlInput & { value: string }>('doc.command.select-content-control-item', 'Select content control item', (model, input) => selectDocumentContentControlItem(model, input.controlId, input.value), { fill: 'value', scalar: input => input.value })
   register<ControlInput>('doc.command.remove-content-control', 'Remove content control', (model, input) => removeDocumentContentControl(model, input.controlId))
 }

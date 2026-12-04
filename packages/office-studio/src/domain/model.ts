@@ -1190,6 +1190,7 @@ export interface SpreadsheetSheet {
   tabColor?: string
   cells: Record<string, SpreadsheetCell>
   cellNotes?: import('./sheet-cell-notes.ts').SheetCellNote[]
+  cellThreads?: import('./sheet-cell-threads.ts').SheetCellThread[]
   images?: SheetFloatingImage[]
   drawingState?: SheetDrawingState
   shapes?: SheetDrawingShapeDTO[]

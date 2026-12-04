@@ -1,6 +1,7 @@
 import type { CellRange, SheetConditionalFormatRule, SheetDataValidationRule, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { assertSheetRangeWork } from './sheet-range-execution.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
+import { changedSheetCommentRanges } from '../../domain/sheet-cell-threads.ts'
 import { inferSheetCellValueType, normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { sheetColumnWidth } from '../../domain/sheet-axis.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -161,15 +162,7 @@ export function sheetClipboardChangedSheetRanges(before: SpreadsheetSheet, after
     result.push({ startRow: cell.row, endRow: cell.row, startCol: cell.col, endCol: cell.col })
   }
   result.push(...sheetClipboardChangedRuleRanges(before, after))
-  const oldNotes = new Map((before.cellNotes ?? []).map(note => [`${note.row}:${note.col}`, note]))
-  const newNotes = new Map((after.cellNotes ?? []).map(note => [`${note.row}:${note.col}`, note]))
-  for (const key of new Set([...oldNotes.keys(), ...newNotes.keys()])) {
-    const old = oldNotes.get(key), next = newNotes.get(key)
-    if (!equivalentModelData(old, next)) {
-      const note = (old ?? next)!
-      result.push({ startRow: note.row, endRow: note.row, startCol: note.col, endCol: note.col })
-    }
-  }
+  result.push(...changedSheetCommentRanges(before, after))
   const oldMerges = new Set(before.mergedRanges.map(range => JSON.stringify(range))), newMerges = new Set(after.mergedRanges.map(range => JSON.stringify(range)))
   result.push(...before.mergedRanges.filter(range => !newMerges.has(JSON.stringify(range))), ...after.mergedRanges.filter(range => !oldMerges.has(JSON.stringify(range))))
   result.push(...sheetClipboardChangedColumnWidthRanges(before, after))

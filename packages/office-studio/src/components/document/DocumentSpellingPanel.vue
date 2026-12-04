@@ -22,6 +22,13 @@ function languageName(value: string): string {
   if (value === 'und') return '未指定语言'
   try { return new Intl.DisplayNames(['zh-CN'], { type: 'language' }).of(value) ?? value } catch { return value }
 }
+function issueArea(word: DocumentSpellingIssue): string {
+  const host = word.host
+  if (!host) return '正文'
+  if (host.kind === 'story') return host.story.toLowerCase().includes('header') ? '页眉' : '页脚'
+  const area = host.noteKind === 'footnote' ? '脚注' : '尾注'
+  return host.kind === 'noteDecoration' ? `${area}分隔内容` : area
+}
 function selectLanguage(value: unknown): void { if (typeof value === 'string') emit('configure', { defaultLanguage: value }) }
 function setWordLanguage(value: unknown): void { if (props.issue && typeof value === 'string' && value !== props.issue.language) emit('setLanguage', props.issue.id, value) }
 function navigate(direction: -1 | 1): void {
@@ -65,7 +72,7 @@ function apply(): void { if (props.issue && props.canReplace && validDocumentSpe
       <Alert v-if="state.truncated" type="info" message="只显示最先找到的 2,000 处。处理这些标记后将继续检查。" />
       <template v-if="issue">
         <div class="document-spelling-current" :style="{ color: token.colorText }">
-          <strong>{{ issue.word }}</strong><Tag>{{ languageName(issue.language) }}</Tag><span>{{ current + 1 }} / {{ state.issues.length }}</span>
+          <strong>{{ issue.word }}</strong><Tag>{{ languageName(issue.language) }}</Tag><Tag>{{ issueArea(issue) }}</Tag><span>{{ current + 1 }} / {{ state.issues.length }}</span>
         </div>
         <Space v-if="suggestionsLoading"><Spin size="small" /> 正在查找建议</Space>
         <Space v-else-if="suggestions.length" wrap>

@@ -22,6 +22,7 @@ import { applySheetOutlineImport, reconcileSheetOutlineImportedVisibility } from
 import { applyWorkbookFormulaCalendarSource, normalizeWorkbookFormulaCalendarSource } from './workbookFormulaCalendar.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
 import { normalizeSheetCellNotes } from '../domain/sheet-cell-notes.ts'
+import { assertWorkbookCellThreadBudget, normalizeSheetCellThreads } from '../domain/sheet-cell-threads.ts'
 import { applyImportedWorkbookPrintSettings } from './workbookPrintSettings.ts'
 import { applyImportedSheetShapes, applyImportedNativeDrawingAnchors, applyImportedShapeDrawingState, rebindImportedShapeChartOwners } from './workbookShapes.ts'
 import { applyImportedWorkbookCellImages, applyImportedWorkbookImages } from './workbookImages.ts'
@@ -109,14 +110,16 @@ function normalizeCell(value: unknown): SpreadsheetCell {
 
 function normalizeSheet(value: unknown, index: number, id: string, reconcileFilters: Array<(workbook: WorkbookModel) => void>): SpreadsheetSheet {
   const raw = record(value)
-  const { cellNotes: importedNotes, ...sheetSource } = raw
+  const { cellNotes: importedNotes, cellThreads: importedThreads, ...sheetSource } = raw
   const cellNotes = importedNotes === undefined ? undefined : normalizeSheetCellNotes(importedNotes)
+  const cellThreads = importedThreads === undefined ? undefined : normalizeSheetCellThreads(importedThreads)
   const axis = normalizeWorkbookAxisDimensions(raw)
   const autoFilter = normalizeWorkbookAutoFilter(raw.autoFilter)
   const cells: Record<string, SpreadsheetCell> = {}
   let rowCount = axis.rowCount ?? DEFAULT_SHEET_ROW_COUNT
   let columnCount = axis.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT
   for (const note of cellNotes ?? []) { rowCount = Math.max(rowCount, note.row + 1); columnCount = Math.max(columnCount, note.col + 1) }
+  for (const thread of cellThreads ?? []) { rowCount = Math.max(rowCount, thread.row + 1); columnCount = Math.max(columnCount, thread.col + 1) }
   for (const source of array(raw.cells)) {
     const cell = normalizeCell(source)
     cells[cell.id] = cell
@@ -303,6 +306,7 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
     ...(raw.nativeEditableRanges === undefined ? {} : { nativeEditableRanges: normalizeNativeEditableRanges(raw.nativeEditableRanges) }),
     ...(raw.nativeProtection == null ? {} : { nativeProtection: normalizeNativeSheetProtection(raw.nativeProtection) }),
     ...(cellNotes === undefined ? {} : { cellNotes }),
+    ...(cellThreads === undefined ? {} : { cellThreads }),
     defaultColumnWidth: axis.defaultColumnWidth, defaultRowHeight: axis.defaultRowHeight, defaultRowAutoHeight: axis.defaultRowAutoHeight,
     rowCount: Math.max(rowCount, axis.rowExtent, finite(dimensions.lastRow, -1) + 1, autoFilter ? autoFilter.range.endRow + 1 : 0,
       Math.max(0, Math.floor(finite(frozen.firstRow) + finite(frozen.rows))) + 1),
@@ -575,6 +579,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
   const id = text(data.embeddedUnitId, crypto.randomUUID())
   const reconcileFilters: Array<(workbook: WorkbookModel) => void> = []
   const sheets = array(data.sheets).map((sheet, index) => normalizeSheet(sheet, index, id, reconcileFilters))
+  assertWorkbookCellThreadBudget(sheets)
   const localNames = restoreNativeSheetEmbedTabs(sheets, array(data.localDefinedNames), data.nativeEmbeddingAnchors)
   assertWorkbookConditionalFormatBudget(sheets)
   const pivotTables = normalizePivotTables(data.pivotTables, sheets, id)

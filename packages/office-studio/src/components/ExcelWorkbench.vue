@@ -4740,7 +4740,8 @@ async function executeRibbon(commandId: string, params?: unknown) {
     : SHEET_LAYOUT_FORMAT_COMMAND_IDS.includes(commandId) ? () => runLayoutFormatCommand(commandId, params)
       : SHEET_BORDER_FORMAT_COMMAND_IDS.includes(commandId) ? () => runBorderFormatCommand(commandId, params)
         : SHEET_CLEAR_COMMAND_IDS.includes(commandId) ? async () => {
-          if (await runClear(commandId, params) && clearModeForCommand(commandId) !== 'content' && !(props.studio && workbook.value.id)) clearPainterSession()
+          if (await runClear(commandId, params) && ['all', 'format'].includes(clearModeForCommand(commandId) ?? '')
+            && !(props.studio && workbook.value.id)) clearPainterSession()
         } : SHEET_MERGE_COMMAND_IDS.includes(commandId) ? () => runMerge(commandId, params)
           : SHEET_FORMAT_PAINTER_COMMAND_IDS.includes(commandId) ? () => runFormatPainterCommand(commandId, params) : commands[commandId]
   if (!command) return

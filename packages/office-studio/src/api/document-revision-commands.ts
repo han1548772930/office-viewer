@@ -4,6 +4,7 @@ import type { DocumentModel } from '../domain/model'
 import type { OfficeStudio } from './office-studio'
 import { registerDocumentReviewProtectionCommands } from './document-review-protection-commands'
 import { assertDocumentReviewUnlocked } from '../features/document/model/document-review-protection'
+import { registerDocumentCommentCommands } from './document-comment-commands'
 import { registerDocumentAutoCorrectCommands } from './document-auto-correct-commands'
 import { assertDocumentSnapshotViewPermission } from './document-snapshot-permissions'
 import { prepareDocumentRevisionCandidate, type DocumentRevisionActor } from '../features/document/model/document-revisions'
@@ -52,6 +53,7 @@ export function prepareDocumentRevisionActor(api: OfficeStudio, unitId: string, 
 
 export function registerDocumentRevisionCommands(api: OfficeStudio, client: OfficeComputeClient): void {
   registerDocumentReviewProtectionCommands(api, client)
+  registerDocumentCommentCommands(api)
   registerDocumentAutoCorrectCommands(api)
   const current = (input: DocumentReviewExecutionContext) => {
     const model = api.getDocumentModel(input.unitId)

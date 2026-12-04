@@ -1741,6 +1741,7 @@ fn sheet_payload(
     }
     let view = metadata.sheet_view;
     SheetPayload {
+        cell_threads: Vec::new(),
         cell_notes: if has_native_notes { Vec::new() } else {
             sheet.comments().iter().map(|note| office_io_common::sheet_cell_notes::CellNote {
                 row: note.row, col: note.col, text: note.text.clone(), author: note.author.clone().unwrap_or_default(), ..Default::default()

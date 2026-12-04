@@ -310,6 +310,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             clipboardButton('sheet.menu.paste-formats', '仅粘贴格式', { commandId: 'sheet.command.paste-formats' }),
             clipboardButton('sheet.menu.paste-column-widths', '仅粘贴列宽', { commandId: 'sheet.command.paste-column-widths' }),
             clipboardButton('sheet.menu.paste-except-borders', '保留目标边框粘贴', { commandId: 'sheet.command.paste-except-borders' }),
+            clipboardButton('sheet.menu.paste-comments', '仅粘贴批注和评论', { commandId: 'sheet.command.paste-comments' }),
           ] },
         ] },
         { id: 'font', title: '字体', order: 10, items: [
@@ -408,7 +409,13 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
               button(SHEET_PRINT_COMMANDS.open, '打印', { icon: Printer, order: 0 }),
               button(SHEET_PRINT_COMMANDS.openGrid, '分页', { icon: Grid2X2, order: 1, activated: state.printGridVisible }),
             ] },
-          button('sheet.command.clear-content', '清除内容', { icon: RemoveFormatting, order: 3, showLabel: true, disabled: !state.hasSheet || state.clearContentEditable === false, gridLayout: { row: 1, column: 5, rowSpan: 2, showLabel: true } }),
+          { ...button('sheet.command.clear-content', '清除', { icon: RemoveFormatting, order: 3, showLabel: true, disabled: !state.hasSheet || state.clearContentEditable === false,
+            gridLayout: { row: 1, column: 5, rowSpan: 2, showLabel: true } }), type: 'split', children: [
+            button('sheet.menu.clear-content', '清除内容', { commandId: 'sheet.command.clear-content' }),
+            button('sheet.menu.clear-format', '清除格式', { commandId: 'sheet.command.clear-format', disabled: state.clearFormatEditable === false }),
+            button('sheet.menu.clear-comments', '清除批注和评论', { commandId: 'sheet.command.clear-comments' }),
+            button('sheet.menu.clear-all', '清除全部', { commandId: 'sheet.command.clear-all' }),
+          ] },
           button(OPEN_SHEET_RANGE_THEME_OPERATION, '范围主题', { icon: Palette, order: 4, showLabel: true, disabled: state.rangeThemeEditable === false || !state.hasSheet,
             gridLayout: { row: 1, column: 6, rowSpan: 2, showLabel: true } }),
         ] },

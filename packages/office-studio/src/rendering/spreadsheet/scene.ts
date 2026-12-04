@@ -322,9 +322,10 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
         fontOverrides: { bold: conditionalStyle.bold, italic: conditionalStyle.italic } }))
     }
     if (!foregroundOnly) foreground.push(...sparklineCommandsForCell(geometry.sheet, cell, rect, sparklineContext).map(command => ({ ...command, clip: intersectRect(command.clip ?? rect, clip) })))
-    if (options.cellNoteAt?.(row, column)) foreground.push(...createSheetValidationInvalidMarker(rect, clip, z, options.cellNoteColor ?? '#c93a32'))
-    else if (!foregroundOnly && options.validationInvalid?.(row, column)) foreground.push(...createSheetValidationInvalidMarker(
-      rect, clip, z, options.validationInvalidColor ?? '#fe4b4b'))
+    const cellHasNote = options.cellNoteAt?.(row, column)
+    if (cellHasNote) foreground.push(...createSheetValidationInvalidMarker(rect, clip, z, options.cellNoteColor ?? '#c93a32'))
+    if (!foregroundOnly && options.validationInvalid?.(row, column)) foreground.push(...createSheetValidationInvalidMarker(
+      rect, clip, z, options.validationInvalidColor ?? '#fe4b4b', cellHasNote ? 'left' : 'right'))
   }
   for (const pane of panes) {
     if (pane.clip.width <= 0 || pane.clip.height <= 0) continue

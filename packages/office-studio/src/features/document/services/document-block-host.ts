@@ -2,7 +2,7 @@ import type { DocumentContentControl, DocumentModel, DocumentStoryContent, Docum
 import { cloneModel } from '../../../domain/serialization'
 import { documentDefaultStyle } from '../model/document-default-style'
 import { documentBlockHostId, documentStoredBlockHosts, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { documentNoteDecorationContent, setDocumentNoteDecorationContent, DOCUMENT_NOTE_DECORATION_HOST_KEYS } from '../model/document-note-decoration-host'
+import { documentDormantNoteDecorationHost, documentDormantNoteDecorations, documentNoteDecorationContent, setDocumentNoteDecorationContent, DOCUMENT_NOTE_DECORATION_HOST_KEYS } from '../model/document-note-decoration-host'
 import { documentBlockAncestry, runText, textTargets, type DocumentPoint, type DocumentSelection } from '../model/document-model'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
 import { mergeDocumentBookmarkHostModel } from '../model/document-bookmark-anchors'
@@ -80,6 +80,27 @@ export function resolveDocumentStoredBlockHost(model: DocumentModel, host: Docum
     (section.pageFields ?? []).filter(field => field.story === host.story), host, documentStoryDefaultStyle(model))
   return { host: { ...host }, sourceHost: { ...host }, content, sectionId: host.sectionId,
     linked: host.sectionId !== documentSectionIds(model)[0] && sectionStoryLinkedToPrevious(section, host.story) }
+}
+
+/** Body first, then actual owners of linked stories, notes and authored note decorations. */
+export function *documentTextBlockHosts(model: DocumentModel): Generator<DocumentAuxiliaryBlockHost | undefined> {
+  yield undefined
+  const seen = new Set<string>()
+  for (const sectionId of documentSectionIds(model)) for (const story of DOCUMENT_STORY_KEYS) {
+    const host: DocumentAuxiliaryBlockHost = { kind: 'story', sectionId, story }
+    const source = resolveDocumentBlockHost(model, host).sourceHost, key = documentBlockHostId(source)
+    if (!seen.has(key)) { seen.add(key); yield source }
+  }
+  for (const noteKind of ['footnote', 'endnote'] as const) {
+    const notes = noteKind === 'footnote' ? model.footnotes : model.endnotes
+    for (const noteId of Object.keys(notes ?? {})) yield { kind: 'note', noteKind, noteId }
+  }
+  for (const noteKind of ['footnote', 'endnote'] as const) {
+    for (const decoration of DOCUMENT_NOTE_DECORATION_HOST_KEYS) {
+      if (model.noteSettings?.[noteKind]?.[decoration]) yield { kind: 'noteDecoration', noteKind, decoration }
+    }
+    for (const [index] of documentDormantNoteDecorations(model, noteKind).entries()) yield documentDormantNoteDecorationHost(model, noteKind, index)
+  }
 }
 
 function blockIds(blocks: NonNullable<DocumentStoryContent['blocks']>): Set<string> {

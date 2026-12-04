@@ -4,7 +4,7 @@ import { blockAtPoint, documentId, orderedSelection, runText, type DocumentRun, 
 import { documentRevisionState, documentRevisionTargets, markDocumentRevisionDecision, rebaseDocumentRevisionsForEdit,
   setDocumentRevisionState, sortDocumentRevisions, type DocumentTrackedRevision } from '../model/document-revisions'
 import { assertDocumentReviewUnlocked, hasEnforcedNativeDocumentProtection, isDocumentReviewOnly, nativeDocumentReviewPasswordRequired,
-  nativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../model/document-review-protection'
+  nativeDocumentProtectionAllows, nativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../model/document-review-protection'
 import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { replaceSelectionText } from './document-text-replacement'
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
@@ -68,11 +68,11 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
     if (!selection || !block) continue
     const text = change.kind === 'deletion' ? runText(change.runs) : runText(block.runs).slice(change.startOffset, change.endOffset)
     const { id, kind, author, authorId, date } = change
-    items.push({ id, kind, author, authorId, date, text, selection, editable: !reviewOnly && access.edit })
+    items.push({ id, kind, author, authorId, date, text, selection, editable: nativeDocumentProtectionAllows(model, 'changeTracking') && access.edit })
   }
   return { tracking: reviewOnly || (trackingOverride ?? state.tracking), globalTracking: state.tracking, localTracking: trackingOverride ?? null,
     nativeProtection: { mode: protection?.edit, enforced: hasEnforcedNativeDocumentProtection(protection), reviewOnly,
-      passwordRequired: reviewOnly && nativeDocumentReviewPasswordRequired(protection) }, items, unresolved: showUnresolved ? state.unresolved.length : 0 }
+      passwordRequired: hasEnforcedNativeDocumentProtection(protection) && nativeDocumentReviewPasswordRequired(protection) }, items, unresolved: showUnresolved ? state.unresolved.length : 0 }
 }
 
 function selectedDocumentRevisions(model: DocumentModel, targets: Lookup, changes: readonly DocumentTrackedRevision[], scope: DocumentRevisionScope): DocumentTrackedRevision[] {

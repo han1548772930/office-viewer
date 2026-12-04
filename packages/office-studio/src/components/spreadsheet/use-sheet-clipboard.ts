@@ -191,7 +191,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     return { ...result, copy: context.selectedImageIds?.().length ? result.copy : denied,
       cut: context.selectedImageIds?.().length ? result.cut : denied, copySpecial: denied, copyFormulas: denied, pasteSpecial: denied,
       paste: { all: objects ? result.paste.all : denied, exceptBorders: objects ? result.paste.exceptBorders : denied,
-        values: denied, formulas: denied, formats: denied, columnWidths: denied }, ribbonPaste: objects ? result.paste.all : denied }
+        values: denied, formulas: denied, formats: denied, columnWidths: denied, comments: denied }, ribbonPaste: objects ? result.paste.all : denied }
   })
   const recentPaste = () => context.studio() && context.workbook().id ? clipboardStore().recentPaste : standaloneRecent.value
   const pasteOptionsCapabilities = computed(() => {

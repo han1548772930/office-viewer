@@ -2,19 +2,20 @@ import type { DocumentModel } from '../../../domain/model'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import type { TextTarget } from '../model/document-model'
 import { DEFAULT_DOCUMENT_SPELLING_OPTIONS, DocumentSpellingIgnores, documentSpellingCandidates, documentSpellingDictionaryKey,
-  documentSpellingOccurrenceKey, documentSpellingWords, updateDocumentSpellingOptions,
-  type DocumentSpellingIssue, type DocumentSpellingOptions, type DocumentSpellingWord } from './document-spelling-model'
+  documentSpellingOccurrenceKey, documentSpellingWords, documentSpellingWordsAcrossStories, updateDocumentSpellingOptions,
+  type DocumentSpellingIssue, type DocumentSpellingOptions, type DocumentSpellingScope, type DocumentSpellingWord } from './document-spelling-model'
 import { EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY, type DocumentSpellingPersonalDictionaryView, type DocumentSpellingPersonalLexicon } from './document-spelling-personal-dictionary'
 import { MAX_DOCUMENT_SPELLING_BATCH_WORDS } from './document-spelling-protocol'
 import type { DocumentSpellingLexicon } from './document-spelling-worker-client'
 
 export interface DocumentSpellingContext {
-  unitId: string; userId: string; revision: number; historyGeneration: number; model: DocumentModel; host?: DocumentAuxiliaryBlockHost
+  unitId: string; userId: string; revision: number; historyGeneration: number; model: DocumentModel; host?: DocumentAuxiliaryBlockHost; scope?: DocumentSpellingScope
   canView?: (model: DocumentModel, target: TextTarget) => boolean
   isCurrent: () => boolean
 }
 export interface DocumentSpellingState {
   status: 'idle' | 'disabled' | 'checking' | 'ready' | 'error'
+  scope: DocumentSpellingScope
   options: Readonly<DocumentSpellingOptions>
   issues: readonly DocumentSpellingIssue[]
   personalDictionary: DocumentSpellingPersonalDictionaryView
@@ -24,22 +25,28 @@ export interface DocumentSpellingState {
   truncated: boolean
   error?: string
 }
-export const EMPTY_DOCUMENT_SPELLING_STATE: DocumentSpellingState = Object.freeze({ status: 'idle', options: DEFAULT_DOCUMENT_SPELLING_OPTIONS,
+export const EMPTY_DOCUMENT_SPELLING_STATE: DocumentSpellingState = Object.freeze({ status: 'idle', scope: 'current', options: DEFAULT_DOCUMENT_SPELLING_OPTIONS,
   issues: Object.freeze([]), personalDictionary: EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY, availableLanguages: Object.freeze([]), missingLanguages: Object.freeze([]), failedLanguages: Object.freeze([]), truncated: false })
 const MAX_ISSUES = 2_000
 const MAX_RESULT_CACHE = 40_000
 const SCAN_INTERVAL = 160
-function sameScope(a: DocumentSpellingContext | undefined, b: DocumentSpellingContext): boolean {
+let nextSpellingSessionId = 0
+function sameSpellingSnapshot(a: DocumentSpellingContext | undefined, b: DocumentSpellingContext): a is DocumentSpellingContext {
   return !!a && a.unitId === b.unitId && a.userId === b.userId && a.model === b.model && a.revision === b.revision
-    && a.historyGeneration === b.historyGeneration && sameDocumentBlockHost(a.host, b.host)
+    && a.historyGeneration === b.historyGeneration
+}
+function sameScope(a: DocumentSpellingContext | undefined, b: DocumentSpellingContext): boolean {
+  return sameSpellingSnapshot(a, b) && (a.scope ?? 'current') === (b.scope ?? 'current')
+    && (b.scope === 'all' || sameDocumentBlockHost(a.host, b.host))
 }
 function nextTurn(): Promise<void> { return new Promise(resolve => setTimeout(resolve, 0)) }
-function issueFor(word: DocumentSpellingWord, generation: number, index: number): DocumentSpellingIssue {
-  return Object.freeze({ ...word, target: Object.freeze({ ...word.target }), ...(word.host ? { host: Object.freeze({ ...word.host }) } : {}), id: `${generation}:${index}` })
+function issueFor(word: DocumentSpellingWord, session: number, generation: number, index: number): DocumentSpellingIssue {
+  return Object.freeze({ ...word, target: Object.freeze({ ...word.target }), ...(word.host ? { host: Object.freeze({ ...word.host }) } : {}), id: `${session}:${generation}:${index}` })
 }
 
 /** One editable unit owns its state. Its session (and Worker cache) never publishes an older version. */
 export class DocumentSpellingSession {
+  private readonly sessionId = ++nextSpellingSessionId
   private context?: DocumentSpellingContext
   private userId?: string
   private personal?: DocumentSpellingPersonalLexicon
@@ -86,9 +93,10 @@ export class DocumentSpellingSession {
     this.ignores.useRevision(context.revision)
     this.context = context
     const generation = this.sequence
-    const base: DocumentSpellingState = { ...EMPTY_DOCUMENT_SPELLING_STATE, options: preferences, status: preferences.enabled ? 'checking' : 'disabled',
+    const base: DocumentSpellingState = { ...EMPTY_DOCUMENT_SPELLING_STATE, scope: context.scope ?? 'current', options: preferences, status: preferences.enabled ? 'checking' : 'disabled',
       personalDictionary: personal?.view ?? EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY }
     this.publish(base)
+    if (this.context !== context || generation !== this.sequence || !context.isCurrent()) return Promise.resolve(EMPTY_DOCUMENT_SPELLING_STATE)
     if (!preferences.enabled) return Promise.resolve(this.view)
     const controller = new AbortController()
     this.controller = controller
@@ -114,9 +122,11 @@ export class DocumentSpellingSession {
     return this.scan(context, { refresh: true })
   }
   requireIssue(context: DocumentSpellingContext, id: string): DocumentSpellingIssue {
-    if (this.closed || !sameScope(this.context, context) || !context.isCurrent()) throw new Error('文字或校对语言已更改，请重新检查。')
+    const scan = this.context
+    if (this.closed || !sameSpellingSnapshot(scan, context) || !scan.isCurrent() || !context.isCurrent()
+      || scan.scope !== 'all' && !sameDocumentBlockHost(scan.host, context.host)) throw new Error('文字或校对语言已更改，请重新检查。')
     const issue = this.view.issues.find(item => item.id === id)
-    if (!issue || this.ignores.has(issue)) throw new Error('该拼写标记已失效，请重新检查。')
+    if (!issue || !sameDocumentBlockHost(issue.host, context.host) || this.ignores.has(issue)) throw new Error('该拼写标记已失效，请重新检查。')
     const key = documentSpellingOccurrenceKey(issue)
     const current = [...documentSpellingWords(context.model, this.options, context.host, context.canView, issue.target)]
       .some(word => documentSpellingOccurrenceKey(word) === key && word.word === issue.word)
@@ -143,7 +153,7 @@ export class DocumentSpellingSession {
     this.ignores.add(issue, all)
     this.suggestion?.abort()
     this.publish({ ...this.view, issues: this.view.issues.filter(word => !this.ignores.has(word)) })
-    if (this.view.truncated) void this.scan(context, { refresh: true, debounce: true })
+    if (this.view.truncated && this.context) void this.scan(this.context, { refresh: true, debounce: true })
     return true
   }
 
@@ -167,7 +177,7 @@ export class DocumentSpellingSession {
     if (debounce) await new Promise(resolve => setTimeout(resolve, SCAN_INTERVAL))
     if (!this.isCurrent(context, generation, signal)) return EMPTY_DOCUMENT_SPELLING_STATE
     const issues: DocumentSpellingIssue[] = [], missing = new Set<string>(), failed = new Map<string, string>()
-    let batch: DocumentSpellingWord[] = [], truncated = false
+    let batch: DocumentSpellingWord[] = [], visited = 0, truncated = false
     const inspect = async (words: readonly DocumentSpellingWord[]) => {
       const groups = new Map<string, Map<string, string>>()
       for (const word of words) {
@@ -193,22 +203,24 @@ export class DocumentSpellingSession {
       if (!this.isCurrent(context, generation, signal)) return
       for (const word of words) if (this.cache.get(documentSpellingDictionaryKey(word)) === false && !this.ignores.has(word)) {
         if (issues.length === MAX_ISSUES) { truncated = true; break }
-        issues.push(issueFor(word, generation, issues.length))
+        issues.push(issueFor(word, this.sessionId, generation, issues.length))
       }
       while (this.cache.size > MAX_RESULT_CACHE) this.cache.delete(this.cache.keys().next().value!)
     }
-    for (const word of documentSpellingWords(context.model, options, context.host, context.canView)) {
-      if (this.ignores.has(word) || personal?.has(word)) continue
-      batch.push(word)
-      if (batch.length !== MAX_DOCUMENT_SPELLING_BATCH_WORDS) continue
-      await inspect(batch); batch = []
+    const words = context.scope === 'all' ? documentSpellingWordsAcrossStories(context.model, options, context.canView)
+      : documentSpellingWords(context.model, options, context.host, context.canView)
+    for (const word of words) {
+      if (!this.ignores.has(word) && !personal?.has(word)) batch.push(word)
+      if (++visited !== MAX_DOCUMENT_SPELLING_BATCH_WORDS) continue
+      if (batch.length) await inspect(batch)
+      batch = []; visited = 0
       if (truncated || !this.isCurrent(context, generation, signal)) break
       await nextTurn()
     }
     if (batch.length && this.isCurrent(context, generation, signal)) await inspect(batch)
     if (!this.isCurrent(context, generation, signal)) return EMPTY_DOCUMENT_SPELLING_STATE
-    this.publish({ status: 'ready', options, issues, personalDictionary, availableLanguages: this.view.availableLanguages, missingLanguages: [...missing].sort(),
-      failedLanguages: [...failed].map(([language, message]) => Object.freeze({ language, message })), truncated })
-    return this.view
+    this.publish({ status: 'ready', scope: context.scope ?? 'current', options, issues, personalDictionary, availableLanguages: this.view.availableLanguages,
+      missingLanguages: [...missing].sort(), failedLanguages: [...failed].map(([language, message]) => Object.freeze({ language, message })), truncated })
+    return this.isCurrent(context, generation, signal) ? this.view : EMPTY_DOCUMENT_SPELLING_STATE
   }
 }

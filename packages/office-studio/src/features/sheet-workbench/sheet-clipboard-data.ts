@@ -1,6 +1,8 @@
 import { createCell, type CellRange, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
 import { sheetColumnWidth } from '../../domain/sheet-axis.ts'
 import { cloneModel } from '../../domain/serialization.ts'
+import { normalizeSheetCellNotes } from '../../domain/sheet-cell-notes.ts'
+import { assertWorkbookCellThreadBudget, normalizeSheetCellThreads } from '../../domain/sheet-cell-threads.ts'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
 import { assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
 import { assertSheetClipboardWorkbookResources, captureSheetClipboardWorkbookResources } from './sheet-clipboard-workbook-resources.ts'
@@ -75,6 +77,7 @@ export function sheetClipboardSourceFingerprint(sheet: SpreadsheetSheet, range: 
     conditionalFormats: (sheet.conditionalFormats ?? []).filter(rule => rule.ranges.some(item => sheetRangesIntersect(item, range))),
     dataValidations: (sheet.dataValidations ?? []).filter(rule => rule.ranges.some(item => sheetRangesIntersect(item, range))),
     cellNotes: (sheet.cellNotes ?? []).filter(note => sheetRangeContainsCell(range, note.row, note.col)),
+    cellThreads: (sheet.cellThreads ?? []).filter(thread => sheetRangeContainsCell(range, thread.row, thread.col)),
     rangeThemeRules: (sheet.rangeThemeRules ?? []).filter(rule => sheetRangesIntersect(rule.range, range)),
     ...(resourceCapture ? { workbookResources: resourceCapture.resources, sourceOrigin: resourceCapture.origin,
       embeddings: captureSheetClipboardEmbeddings(workbook!, sheet, range, Array.from({ length: range.endRow - range.startRow + 1 }, (_, offset) => range.startRow + offset)),
@@ -146,6 +149,8 @@ export function captureSheetClipboard(workbook: WorkbookModel, location: SheetCl
   }
   const cellNotes = options.formulaOnly ? [] : (sheet.cellNotes ?? []).filter(note => rowOffsets.has(note.row)
     && note.col >= range.startCol && note.col <= range.endCol)
+  const cellThreads = options.formulaOnly ? [] : (sheet.cellThreads ?? []).filter(thread => rowOffsets.has(thread.row)
+    && thread.col >= range.startCol && thread.col <= range.endCol)
   const snapshot: SheetClipboardSnapshot = {
     version: 1, id: options.id ?? crypto.randomUUID(), copyType: options.copyType ?? 'copy', formulaOnly: options.formulaOnly ?? false,
     rows, columns, cells,
@@ -156,6 +161,7 @@ export function captureSheetClipboard(workbook: WorkbookModel, location: SheetCl
     conditionalFormats: options.formulaOnly ? undefined : cloneModel((sheet.conditionalFormats ?? []).filter(rule => rule.ranges.some(item => sheetRangesIntersect(item, range)))),
     dataValidations: options.formulaOnly ? undefined : cloneModel((sheet.dataValidations ?? []).filter(rule => rule.ranges.some(item => sheetRangesIntersect(item, range)))),
     ...(cellNotes.length ? { cellNotes: cloneModel(cellNotes) } : {}),
+    ...(cellThreads.length ? { cellThreads: cloneModel(cellThreads) } : {}),
     ...(resources ? { workbookResources: resources.resources, sourceOrigin: resources.origin, sourceBounds: resources.bounds } : {}),
     ...(resources ? { images: captureSheetClipboardImages(workbook, sheet, range, rows) } : {}),
     ...(resources ? { embeddings: captureSheetClipboardEmbeddings(workbook, sheet, range, rows) } : {}),
@@ -198,11 +204,14 @@ export function assertSheetClipboardSnapshot(value: SheetClipboardSnapshot): voi
   if (value.columnWidths.length !== value.columns.length || value.columnWidths.some(width => !Number.isFinite(width) || width < 0 || width > 2000)) {
     throw new RangeError('剪贴板列宽无效。')
   }
-  if (value.cellNotes !== undefined) {
-    const notes = normalizeSheetCellNotes(value.cellNotes), rows = new Set(value.rows), columns = new Set(value.columns)
-    if (value.formulaOnly || value.externalFormat || notes.some(note => !rows.has(note.row) || !columns.has(note.col))) {
-      throw new TypeError('剪贴板批注不属于来源单元格。')
+  if (value.cellNotes !== undefined || value.cellThreads !== undefined) {
+    const cellNotes = value.cellNotes === undefined ? [] : normalizeSheetCellNotes(value.cellNotes)
+    const cellThreads = value.cellThreads === undefined ? [] : normalizeSheetCellThreads(value.cellThreads)
+    const rows = new Set(value.rows), columns = new Set(value.columns)
+    if (value.formulaOnly || value.externalFormat || [...cellNotes, ...cellThreads].some(item => !rows.has(item.row) || !columns.has(item.col))) {
+      throw new TypeError('剪贴板评论或批注不属于来源单元格。')
     }
+    assertWorkbookCellThreadBudget([{ cellNotes, cellThreads }])
   }
   for (const [key, cell] of Object.entries(value.cells)) {
     if (!cell || !Number.isSafeInteger(cell.row) || !Number.isSafeInteger(cell.col) || cell.row < 0 || cell.col < 0
@@ -247,4 +256,3 @@ export function assertSheetClipboardSnapshot(value: SheetClipboardSnapshot): voi
   assertSheetClipboardImages(value)
   assertSheetClipboardEmbeddings(value)
 }
-import { normalizeSheetCellNotes } from '../../domain/sheet-cell-notes.ts'

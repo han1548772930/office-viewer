@@ -113,6 +113,39 @@ test('uninstalled language and restricted paragraph produce no false spelling ma
   } finally { session.dispose() }
 })
 
+test('all-story checking finds the linked header source once, respects story permissions and actions retain their host', async () => {
+  const model = fixture('mispelt')
+  const breakBlock = { ...createParagraph(''), id: 'second', type: 'sectionBreak', runs: [] }
+  model.blocks.push(breakBlock)
+  const content = (id, text) => { const block = { ...createParagraph(text), id }; return { blocks: [block], runs: block.runs,
+    paragraphs: [{ startOffset: 0, endOffset: text.length, style: block.style }] } }
+  const empty = { header: '', footer: '', firstPageHeader: '', firstPageFooter: '', evenPageHeader: '', evenPageFooter: '',
+    differentFirstPage: false, differentOddEven: false, linkToPrevious: false }
+  model.sectionHeaderFooters = { first: { ...empty, header: 'mispelt', storyContent: { header: content('header', 'mispelt') } },
+    second: { ...empty, linkToPrevious: true } }
+  model.footnotes = { note: { id: 'note', text: 'privateword', referenceBlockId: 'p', referenceRunId: model.blocks[0].runs[0].id,
+    content: content('footnote-content', 'privateword') } }
+  model.endnotes = { end: { id: 'end', text: 'endword', referenceBlockId: 'p', referenceRunId: model.blocks[0].runs[0].id,
+    content: content('endnote-content', 'endword') } }
+  const owner = { model, revision: 1, userId: 'Mira' }, base = capture(owner, model, 1)
+  const context = { ...base, scope: 'all', canView: (_model, target) => target.blockId !== 'footnote-content' }
+  const scanned = []
+  const session = new DocumentSpellingSession({ has: () => true, async check(_language, words) { scanned.push(...words); return new Uint8Array(words.length) },
+    suggest: async () => ['misspelt'], dispose() {} })
+  try {
+    const state = await session.scan(context)
+    assert.equal(state.scope, 'all')
+    assert.deepEqual(scanned, ['mispelt', 'endword'])
+    assert.deepEqual(state.issues.map(word => [word.target.blockId, word.host?.kind]), [['p', undefined], ['header', 'story'], ['endnote-content', 'note']])
+    const header = state.issues[1], inHeader = { ...base, host: header.host }
+    await assert.rejects(session.suggestions(base, header.id), /失效/)
+    assert.deepEqual(await session.suggestions(inHeader, header.id), ['misspelt'])
+    assert.equal(session.ignore(inHeader, header.id, false), true)
+    assert.deepEqual(session.state.issues.map(word => word.target.blockId), ['p', 'endnote-content'])
+    assert.deepEqual((await session.scan(inHeader)).issues, []) // explicit current-story scan preserves its own ignore
+  } finally { session.dispose() }
+})
+
 test('adjacent visible glyph pieces share a wave; visual gaps and page clipping are preserved', () => {
   const commands = [], clip = { x: 2, y: 0, width: 25, height: 20 }
   appendDocumentSpellingWaves(commands, [{ from: 4, to: 8, baseline: 15 }, { from: 0, to: 4, baseline: 15 }, { from: 12, to: 18, baseline: 15 }], clip, 1, '#ff0000')

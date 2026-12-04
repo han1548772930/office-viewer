@@ -1,7 +1,7 @@
 import type { OfficeComputeClient } from '../compute/client'
 import { assertDocumentPermission } from '../features/document/permissions/document-permissions'
-import { applyAuthorizedDocumentReviewProtection, hasEnforcedNativeDocumentProtection, isDocumentReviewOnly,
-  nativeDocumentReviewProtection, type NativeDocumentReviewProtection } from '../features/document/model/document-review-protection'
+import { applyAuthorizedDocumentReviewProtection, DOCUMENT_PROTECTION_MODES, hasEnforcedNativeDocumentProtection, isDocumentReviewOnly,
+  nativeDocumentReviewProtection, type DocumentProtectionMode, type NativeDocumentReviewProtection } from '../features/document/model/document-review-protection'
 import { prepareDocumentReviewProtectionPassword, validateDocumentReviewPassword, verifyDocumentReviewProtectionPassword,
   type DocumentReviewProtectionRuntime } from '../features/document/services/document-review-password'
 import type { DocumentReviewExecutionContext } from './document-revision-commands'
@@ -9,8 +9,10 @@ import type { OfficeStudio } from './office-studio'
 
 export const DOCUMENT_REVIEW_PROTECTION_COMMANDS = {
   protect: 'doc.command.protect-review-only', unprotect: 'doc.command.unprotect-review-only',
+  protectEditing: 'doc.command.protect-document-editing', unprotectEditing: 'doc.command.unprotect-document-editing',
 } as const
 export interface DocumentReviewProtectionCommandContext extends DocumentReviewExecutionContext { expectedUserId?: string }
+export interface DocumentProtectionCommandInput extends DocumentReviewProtectionCommandContext { mode?: DocumentProtectionMode }
 const secrets = new WeakMap<object, DocumentReviewProtectionRuntime & { password: string }>()
 
 /** Do not put plaintext passwords in command parameters, events or history. */
@@ -20,12 +22,11 @@ export function withDocumentReviewPassword<T extends object>(input: T, password:
   return input
 }
 
-/** ONLYOFFICE web-apps f79972a: DocProtection.onProtectDocClick, review-only.
- * Prepare an optional native password off the UI thread, then check the same
- * document, user and history again before committing Word settings. */
+/** Apply a native Word editing mode and optional password, checking the same
+ * document, user and history again after the existing password Worker returns. */
 export function registerDocumentReviewProtectionCommands(api: OfficeStudio, client: OfficeComputeClient): void {
-  for (const protect of [true, false]) api.registerCommand<DocumentReviewProtectionCommandContext, boolean>(
-    protect ? DOCUMENT_REVIEW_PROTECTION_COMMANDS.protect : DOCUMENT_REVIEW_PROTECTION_COMMANDS.unprotect, async input => {
+  const register = (id: string, protect: boolean, reviewOnly: boolean) =>
+    api.registerCommand<DocumentProtectionCommandInput, boolean>(id, async input => {
       const secret: DocumentReviewProtectionRuntime & { password: string } = secrets.get(input) ?? { password: '' }
       secrets.delete(input)
       const { unitId, expectedRevision, expectedHistoryGeneration, expectedUserId } = input
@@ -53,17 +54,21 @@ export function registerDocumentReviewProtectionCommands(api: OfficeStudio, clie
         if (isDocumentReviewOnly(model)) return false
         if (hasEnforcedNativeDocumentProtection(settings)) throw new Error('此文档已有其他类型的编辑或格式保护。')
         const password = await prepareDocumentReviewProtectionPassword(client, secret.password, { unitId, revision, assertCurrent }, secret)
-        next = { edit: 'trackedChanges', enforcement: '1', ...(settings?.formatting === undefined ? {} : { formatting: settings.formatting }), ...password }
+        next = { edit: mode, enforcement: '1', ...(settings?.formatting === undefined ? {} : { formatting: settings.formatting }), ...password }
       } else {
-        if (!settings || !isDocumentReviewOnly(model)) return false
+        if (!settings || !hasEnforcedNativeDocumentProtection(settings) || reviewOnly && !isDocumentReviewOnly(model)) return false
         if (!await verifyDocumentReviewProtectionPassword(client, settings, secret.password, { unitId, revision, assertCurrent }, secret)) {
           throw new Error('文档保护密码不正确。')
         }
-        next = { edit: 'trackedChanges', enforcement: '0', ...(settings.formatting === undefined ? {} : { formatting: settings.formatting }) }
+        next = { enforcement: '0', ...(settings.edit === undefined ? {} : { edit: settings.edit }), ...(settings.formatting === undefined ? {} : { formatting: settings.formatting }) }
       }
       assertCurrent()
-      return api.commitDocument(unitId, protect ? 'Restrict editing to tracked changes' : 'Stop review-only protection', candidate => {
+      return api.commitDocument(unitId, protect ? 'Protect document editing' : 'Stop document editing protection', candidate => {
         applyAuthorizedDocumentReviewProtection(candidate, settings, next)
       })
     }, { asynchronous: true })
+  register(DOCUMENT_REVIEW_PROTECTION_COMMANDS.protect, true, true)
+  register(DOCUMENT_REVIEW_PROTECTION_COMMANDS.unprotect, false, true)
+  register(DOCUMENT_REVIEW_PROTECTION_COMMANDS.protectEditing, true, false)
+  register(DOCUMENT_REVIEW_PROTECTION_COMMANDS.unprotectEditing, false, false)
 }
