@@ -4,12 +4,13 @@ type Runtime = typeof import('../../examples/workbench/src/runtime')
 type ViewAdapter = typeof import('../../packages/office-studio/src/services/excelViewAdapter')
 type GridLayout = typeof import('../../packages/office-studio/src/rendering/spreadsheet/layout')
 
-test('all five data dialogs exclude competing API openings in either direction and preserve history', async ({ page }) => {
+test('all six data dialogs exclude competing API openings in either direction and preserve history', async ({ page }) => {
   await seed(page)
   const name = page.getByRole('textbox', { name: '名称框', exact: true })
   await name.fill('A1'); await name.press('Enter')
   const commands = [
     ['sheet.operation.open-text-import', '从文本/CSV 导入', '取消'],
+    ['sheet.operation.open-xml-import', '从 XML 导入', '取消'],
     ['sheet.operation.open-text-to-columns', '文本分列', '取消'],
     ['sheet.operation.open-remove-duplicates', '删除重复项', '取消'],
     ['sheet.operation.open-goal-seek', '单变量求解', '取消'],
@@ -36,7 +37,7 @@ test('all five data dialogs exclude competing API openings in either direction a
       const { officeAPI } = await import(path) as Runtime, book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!
       return ids.map(id => officeAPI.executeCommandSync(id, { unitId: book.getId(), sheetId: sheet.getSheetId(), range: { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } }))
     }, commands.filter(([id]) => id !== command).map(([id]) => id))
-    expect(competing).toEqual([false, false, false, false])
+    expect(competing).toEqual(commands.filter(([id]) => id !== command).map(() => false))
     await expect(dialog).toBeVisible()
     await dialog.getByRole('button', { name: cancel, exact: true }).click()
     await expect(dialog).toBeHidden()
@@ -64,6 +65,44 @@ test('text import previews quoted file records then commits one undoable rectang
   expect(after.sheets[0]!.cells['12:10']?.value).toBe('x"y'); expect((await historyState(page)).undo).toBe(depth + 1)
   await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
+})
+
+test('XML import previews repeated nodes and creates a populated worksheet with one undo', async ({ page }) => {
+  await seed(page)
+  const before = await snapshot(page), depth = (await historyState(page)).undo, ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.getByRole('button', { name: '从 XML 导入', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '从 XML 导入', exact: true })
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'records.xml', mimeType: 'application/xml',
+    buffer: Buffer.from('<data><item><name>North</name><amount>42</amount></item><item><name>=1+1</name><amount>7</amount></item></data>') })
+  await option(page, dialog.getByRole('combobox', { name: 'XML 导入目标', exact: true }), '新工作表')
+  await dialog.getByRole('textbox', { name: 'XML 新工作表名称', exact: true }).fill('XML Data')
+  await dialog.getByRole('button', { name: '读取并预览', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: '导入', exact: true })).toBeEnabled()
+  expect((await snapshot(page)).sheets.length).toBe(before.sheets.length); expect((await historyState(page)).undo).toBe(depth)
+  await dialog.getByRole('button', { name: '导入', exact: true }).click(); await expect(dialog).toBeHidden()
+  const after = await snapshot(page), sheet = after.sheets.find(sheet => sheet.name === 'XML Data')!
+  expect(sheet.cells['0:0']?.value).toBe('name'); expect(sheet.cells['1:1']?.value).toBe(42)
+  expect(sheet.cells['2:0']?.value).toBe('=1+1'); expect(sheet.cells['2:0']?.formula).toBeNull()
+  expect(after.activeSheetId).toBe(sheet.id); expect((await historyState(page)).undo).toBe(depth + 1)
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
+  expect((await snapshot(page)).sheets).toEqual(before.sheets)
+})
+
+test('XML facade applies at an existing origin and retains values across public save/reopen', async ({ page }) => {
+  await seed(page)
+  const result = await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime, book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!, range = sheet.getRange('J10')
+    const xml = '<data><value>true</value><number>12.5</number></data>', preview = await range.previewXmlImport(xml)
+    const imported = await range.importXml(xml), saved = book.save()
+    officeAPI.createWorkbook({ ...saved, id: 'xml-public-reopen' })
+    const reopened = officeAPI.getActiveWorkbook()!.save()
+    return { preview, imported, reopened }
+  })
+  expect(result.preview).toMatchObject({ rowCount: 2, columnCount: 2, overwriteCount: 0 })
+  expect(result.imported).toMatchObject({ changed: true, range: { startRow: 9, endRow: 10, startCol: 9, endCol: 10 } })
+  expect(result.reopened.sheets[0]!.cells['10:9']?.value).toBe(true); expect(result.reopened.sheets[0]!.cells['10:10']?.value).toBe(12.5)
 })
 
 test('data validation extends a partial selection only on Apply and updates matching rules in one edit', async ({ page }) => {

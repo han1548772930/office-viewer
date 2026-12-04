@@ -15,10 +15,13 @@ import { documentImageBox, documentImageObstacle, positionDocumentImage } from '
 import type { DocumentTableContinuation } from './document-table-reflow'
 import { appendDocumentParagraphBorders, documentParagraphBorderPlan } from './document-paragraph-border'
 import { documentLayoutAppendCheckpoint } from './document-layout-checkpoint'
+import { documentBlockTransactionSegments } from './document-block-transaction'
 
 export interface DocumentBlockLayoutOptions {
   markers?: Map<string, ParagraphListMarker>
   beforeSectionBreak?: (sectionId: string, type: DocumentSectionBreakType) => void
+  /** Managed section callback state; required before replaying that callback. */
+  sectionCheckpoint?: () => (() => void)
   textDisplay?: DocumentTextLayoutDisplay
   code?: DocumentCodeConfig
   /** Bottom padding of a decorated host, consumed after its last child. */
@@ -29,6 +32,9 @@ export interface DocumentBlockLayoutOptions {
   /** A decorated parent's preflight can move its first paragraph. */
   paragraphFlowStart?: DocumentParagraphFlowStart
   balanceColumns?: boolean
+  /** Internal ownership for same-flow children. Independent child-column
+   * flows retain their own managed replay, including same-page transitions. */
+  replayOwner?: DocumentSectionFlow
 }
 
 /** Body, notes and separator drafts share paragraph/table/object pagination. */
@@ -39,12 +45,45 @@ export function appendDocumentBlocks(blocks: DocumentBlock[], flow: DocumentSect
 
 export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: DocumentSectionFlow, result: DocumentLayout,
   measurer: LayoutMeasurer, options: DocumentBlockLayoutOptions = {}): Generator<DocumentPaginationProgress, void> {
-  const markers = options.markers ?? paragraphListMarkers(blocks)
+  const prepared = { ...options, markers: options.markers ?? paragraphListMarkers(blocks) }
   const pictureAnchors = documentPictureInputAnchors(blocks), anchorIds = new Set([...pictureAnchors.values()].map(block => block.id))
+  const managedSections = options.beforeSectionBreak === undefined || options.sectionCheckpoint !== undefined
+  for (const range of documentBlockTransactionSegments(blocks, flow, managedSections)) {
+    for (let attempt = 0; ; attempt++) {
+      const checkpoint = options.replayOwner !== flow && range.replayable && flow.paginationEnabled
+        && (flow.canDiscoverProviderFrames || options.sectionCheckpoint) ? flow.checkpoint({ allPages: managedSections }) : undefined,
+        restore = checkpoint && documentLayoutAppendCheckpoint(result), restoreSections = checkpoint && options.sectionCheckpoint?.()
+      try {
+        yield* appendDocumentBlockRangeSteps(blocks, flow, result, measurer,
+          { ...prepared, replayOwner: checkpoint ? flow : options.replayOwner }, range.start, range.end, pictureAnchors, anchorIds)
+      } catch (error) {
+        restore?.(); checkpoint?.restore(); restoreSections?.(); throw error
+      }
+      // A table/structure may reveal new geometry without requesting an
+      // explicit paragraph preview. Reconsider earlier independent groups in
+      // the same safe segment, including their keeps and preflight spacing.
+      if (!checkpoint?.discoveredFrames()) break
+      if (attempt >= 63) {
+        result.diagnostics ??= []
+        result.diagnostics.push({ code: 'DOCUMENT_BLOCK_REFLOW_BUDGET', message: '连续目的帧变化超过本次同节块段重排预算；源内容完整保留，最终分页仍需验收。' })
+        break
+      }
+      restore!(); checkpoint.restore(); restoreSections?.()
+      yield { completed: range.start, total: blocks.length }
+    }
+  }
+  if (blocks.length) yield { completed: blocks.length, total: blocks.length }
+}
+
+function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentSectionFlow, result: DocumentLayout,
+  measurer: LayoutMeasurer, options: DocumentBlockLayoutOptions, start: number, end: number,
+  pictureAnchors: ReturnType<typeof documentPictureInputAnchors>, anchorIds: ReadonlySet<string>): Generator<DocumentPaginationProgress, void> {
+  const markers = options.markers ?? paragraphListMarkers(blocks)
   const display = { ...options.textDisplay, paragraphBorderTraditional: flow.paginationEnabled,
     paragraphCompatibilityMode: flow.compatibilityMode, paragraphKeepLinesDefault: flow.defaultParagraphKeepLines }
   const paginationContext = { markers, measurer, display, code: options.code }
-  for (const [index, block] of blocks.entries()) {
+  for (let index = start; index < end; index++) {
+    const block = blocks[index]!
     yield { completed: index, total: blocks.length }
     if (anchorIds.has(block.id)) continue
     const sourceBreak = (side: 'before' | 'after') => {
@@ -73,7 +112,7 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
           const candidate: DocumentLayout = { width: 0, height: 0, pages: trial.pages, pageContent: [], lines: [], cells: [], images: [], dividers: [],
             columnSeparators: [], pageHeaderFooters: [], headings: [] }
           appendDocumentBlocks(request.blocks, trial, candidate, measurer, { ...options, markers, beforeSectionBreak: undefined,
-            balanceColumns: false, continuation: request.continuation, tableContinuation: request.tableContinuation })
+            sectionCheckpoint: undefined, balanceColumns: false, continuation: request.continuation, tableContinuation: request.tableContinuation })
           return candidate
         })
       }
@@ -175,21 +214,8 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
         }
         return tailValues.get(afterY)!
       }
-      // Unknown providers become measurable only after their actual first
-      // allocation. Reflow this still-unpublished paragraph from source using
-      // retained frames and managed hook rollback, never provider replay.
-      for (let attempt = 0; ; attempt++) {
-        const checkpoint = flow.canDiscoverProviderFrames && flow.paginationEnabled && flow.paragraphPagination(block.style).widowControl
-          ? flow.checkpoint() : undefined, restoreOutput = checkpoint && documentLayoutAppendCheckpoint(result)
-        try {
-          yield* layoutDocumentParagraphSteps(block, markers.get(block.id), flow, result, measurer, display, options.code,
-            tail, continuation, borderPlan?.leading ?? 0, before)
-        } catch (error) {
-          restoreOutput?.(); checkpoint?.restore(); throw error
-        }
-        if (!checkpoint || !checkpoint.encounteredUnknown() || !checkpoint.discoveredFrames() || attempt >= 63) break
-        restoreOutput!(); checkpoint.restore(); tailValues.clear(); tailColumn = undefined; spacingColumn = undefined
-      }
+      yield* layoutDocumentParagraphSteps(block, markers.get(block.id), flow, result, measurer, display, options.code,
+        tail, continuation, borderPlan?.leading ?? 0, before)
       if (borderPlan) {
         appendDocumentParagraphBorders(block, borderPlan, result.lines.slice(firstLine), result.dividers, !!continuation?.lineIndex)
         if (trailing > 0) flow.consume(trailing)
@@ -197,5 +223,4 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
     }
     flow.addSpace(borderPlan?.spaceAfter ?? style.spaceAfter)
   }
-  if (blocks.length) yield { completed: blocks.length, total: blocks.length }
 }

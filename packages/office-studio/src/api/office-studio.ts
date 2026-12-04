@@ -112,6 +112,7 @@ import { registerSheetRangeEditorCommands } from './sheet-range-editor-commands.
 import { registerSheetTextToColumnsCommands, sheetTextToColumnsCommandInput, SHEET_TEXT_TO_COLUMNS_COMMAND, SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND } from './sheet-text-to-columns-commands.ts'
 import { OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION } from './sheet-text-to-columns-editors.ts'
 import { registerSheetTextImportCommands, sheetTextImportCommandInput, sheetTextImportParamsSignature, SHEET_TEXT_IMPORT_COMMANDS } from './sheet-text-import-commands.ts'
+import { registerSheetXmlImportCommands, sheetXmlImportCommandInput, sheetXmlImportParamsSignature, SHEET_XML_IMPORT_COMMANDS } from './sheet-xml-import-commands.ts'
 import { registerSheetRemoveDuplicatesCommands, sheetRemoveDuplicatesCommandInput, SHEET_REMOVE_DUPLICATES_COMMAND } from './sheet-remove-duplicates-commands.ts'
 import { OPEN_SHEET_REMOVE_DUPLICATES_OPERATION } from './sheet-remove-duplicates-editors.ts'
 import { registerSheetCellInputCommands } from './sheet-cell-input-commands.ts'
@@ -3198,6 +3199,7 @@ export class OfficeStudio {
     registerSheetRangeEditorCommands(this)
     this.stopModelSync.push(registerSheetTextToColumnsCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetTextImportCommands(this, this.computeClient).dispose)
+    this.stopModelSync.push(registerSheetXmlImportCommands(this).dispose)
     this.stopModelSync.push(registerSheetRemoveDuplicatesCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetGoalSeekCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetSolverCommands(this, this.computeClient).dispose)
@@ -4489,6 +4491,8 @@ export class OfficeStudio {
     const styleCatalogCommand = Object.values(SHEET_STYLE_CATALOG_COMMANDS).some(id => id === commandId)
     const textImportCommand = Object.values(SHEET_TEXT_IMPORT_COMMANDS).some(id => id === commandId)
     const textImportInput = textImportCommand ? sheetTextImportCommandInput(params) : undefined
+    const xmlImportCommand = Object.values(SHEET_XML_IMPORT_COMMANDS).some(id => id === commandId)
+    const xmlImportInput = xmlImportCommand ? sheetXmlImportCommandInput(params) : undefined
     const textToColumnsCommand = commandId === SHEET_TEXT_TO_COLUMNS_COMMAND || commandId === SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND || commandId === OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION
     if (textToColumnsCommand) sheetTextToColumnsCommandInput(params)
     const goalSeekCommand = commandId === SHEET_GOAL_SEEK_COMMAND || commandId === OPEN_SHEET_GOAL_SEEK_OPERATION
@@ -4499,7 +4503,7 @@ export class OfficeStudio {
     if (removeDuplicatesCommand) sheetRemoveDuplicatesCommandInput(params)
     if (styleCatalogCommand) sheetStyleCatalogCommandInput(commandId, params)
     if (Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)) sheetCustomMetadataCommandInput(commandId, params)
-    const tableCommand = textImportCommand || solverCommand || goalSeekCommand || styleCatalogCommand || textToColumnsCommand || removeDuplicatesCommand || Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)
+    const tableCommand = xmlImportCommand || textImportCommand || solverCommand || goalSeekCommand || styleCatalogCommand || textToColumnsCommand || removeDuplicatesCommand || Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_FILTER_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_COLUMN_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_ROW_COMMANDS).some(id => id === commandId) || commandId === SHEET_TABLE_CONFIG_COMMAND || commandId === DELETE_SHEET_TABLE_COMMAND
@@ -4516,7 +4520,7 @@ export class OfficeStudio {
     const tableSort = commandId === SHEET_TABLE_FILTER_COMMANDS.sort
     const sortParts = tableSort ? sheetTableSortCommandParts(params) : undefined
     const commandData = () => tableSort ? sheetTableSortCommandParts(params).dto : params
-    const paramsSignature = () => textImportCommand ? sheetTextImportParamsSignature(params) : workbookCommandParamsSignature(commandData())
+    const paramsSignature = () => xmlImportCommand ? sheetXmlImportParamsSignature(params) : textImportCommand ? sheetTextImportParamsSignature(params) : workbookCommandParamsSignature(commandData())
     const frozenParams = tableCommand || inputCommand ? paramsSignature() : undefined
     const unitId = commandUnitId(params) ?? this._activeWorkbookId
     const source = this.getWorkbookModel(unitId), revision = this.getWorkbookRevision(unitId), userId = this.currentUserId
@@ -4536,6 +4540,7 @@ export class OfficeStudio {
     const history = this.editor.history.units[unitId]
     const assertCurrent = (): void => {
       if (textImportCommand && sheetTextImportCommandInput(params).text !== textImportInput?.text) throw new Error('文本导入来源在执行前已更改。')
+      if (xmlImportCommand && sheetXmlImportCommandInput(params).text !== xmlImportInput?.text) throw new Error('XML 导入来源在执行前已更改。')
       if (watermarkCommand) sheetWatermarkCommandInput(params, commandId === SHEET_WATERMARK_COMMANDS.set)
       if (printCommand) sheetPrintCommandInput(params)
       guard?.()

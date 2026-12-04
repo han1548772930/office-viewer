@@ -295,6 +295,13 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
       ...(raw.nativeTabColor ? { nativeTabColor: record(raw.nativeTabColor) } : {}),
       axisDimensions: { sourceUnit: axis.compatibility, valuesKeptForLegacyView: axis.compatibility === 'legacyUnspecified' } },
   }
+  const xmlData = record(record(raw.sourceAxisDimensions).xmlData)
+  if (xmlData.version === 1) {
+    if (!Number.isSafeInteger(xmlData.rows) || !Number.isSafeInteger(xmlData.columns)
+      || Number(xmlData.rows) < 1 || Number(xmlData.columns) < 1 || Number(xmlData.rows) * Number(xmlData.columns) > 250_000
+      || typeof xmlData.source !== 'string') throw new TypeError('XML 数据来源或范围无效。')
+    normalized.metadata = { ...normalized.metadata, xmlDataExtent: { rows: xmlData.rows, columns: xmlData.columns }, xmlDataSource: xmlData.source }
+  }
   applyImportedSheetShapes(normalized, raw.shapes)
   applyImportedWorkbookImages(normalized, raw.images, raw.backgroundImage)
   applyImportedNativeDrawingAnchors(normalized, raw.nativeDrawingAnchors)

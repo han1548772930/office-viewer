@@ -11,8 +11,9 @@ import type { DocumentLayout, DocumentPaginationProgress, DocumentTextLayoutDisp
 import type { ParagraphListMarker } from '../model/document-lists'
 import { documentShapeLayoutContext } from './document-shape-layout'
 import {appendDocumentGroupImages} from './document-drawing-group-layout'
+import { DocumentNoteCapacityBacktracking } from './document-note-capacity'
+import { DocumentNoteConvergenceBudget } from './document-note-convergence'
 
-const MAX_NOTE_LAYOUT_PASSES = 64
 const EPSILON = 1e-6
 
 function sameNumberMap<Key>(left: ReadonlyMap<Key, number>, right: ReadonlyMap<Key, number>): boolean {
@@ -56,14 +57,17 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
   let footnoteNoticePages = new Set<number>(), endnoteNoticePages = new Set<number>()
   let separatorKinds = new Map<number, 'separator' | 'continuationSeparator'>()
   const referenceFloors = new Map<string, number>()
+  const capacity = new DocumentNoteCapacityBacktracking()
+  let labels = resolveDocumentNoteLabels(model, referencePages)
+  const convergence = new DocumentNoteConvergenceBudget(labels)
   let output: DocumentLayout | undefined, stable = false
-  for (let pass = 0; pass < MAX_NOTE_LAYOUT_PASSES; pass++) {
-    const labels = resolveDocumentNoteLabels(model, referencePages), display = { ...documentNoteReferenceDisplay(labels), ...documentShapeLayoutContext(model) }
+  for (;;) {
+    const display = { ...documentNoteReferenceDisplay(labels), ...documentShapeLayoutContext(model) }
     const flow = new DocumentSectionFlow(model, { reservedPageBottom: reservations, referencePageFloors: referenceFloors })
     const result = createDocumentFlowResult(flow)
     const endnotes = new DocumentEndnoteLayout(model, measurer, labels, display, decorations, endnoteNoticePages, referencePages)
     yield* appendDocumentBlockSteps(model.blocks, flow, result, measurer, { textDisplay: display, markers: bodyMarkers,
-      beforeSectionBreak: () => endnotes.finishSection(flow, result, flow.location.sectionId, false) })
+      beforeSectionBreak: () => endnotes.finishSection(flow, result, flow.location.sectionId, false), sectionCheckpoint: () => endnotes.checkpoint() })
     endnotes.finishSection(flow, result, flow.location.sectionId, true)
     refreshStories(model, result, flow, measurer, display)
     const reached = documentLayoutReferencePages(result)
@@ -88,15 +92,22 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
       && sameSet(endnoteNoticePages, endnotes.noticePages) && sameSeparatorMap(separatorKinds, footnotes.separatorKinds)
     result.noteLabels = labels
     output = result
+    const capacityState = { references: actualPages, reservations: footnotes.reservations,
+      footnoteNotices: footnotes.noticePages, endnoteNotices: endnotes.noticePages, separators: footnotes.separatorKinds }
+    const mayContinue = convergence.completePass(capacityState, actualLabels)
     if (stable) break
+    if (!mayContinue) break
+    const backtrack = capacity.observe(capacityState, actualLabels, referenceFloors)
+    if (backtrack) referenceFloors.set(backtrack.runId, backtrack.page)
     referencePages = actualPages; reservations = footnotes.reservations
     footnoteNoticePages = footnotes.noticePages; endnoteNoticePages = endnotes.noticePages; separatorKinds = footnotes.separatorKinds
+    labels = actualLabels
   }
   if (!output) throw new RangeError('注释排版未产生文档页面。')
   if (!stable) {
     output.diagnostics ??= []
     output.diagnostics.push({ code: 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED',
-      message: `注释分页在 ${MAX_NOTE_LAYOUT_PASSES} 次派生计算内未收敛；当前显示保留完整源内容，需要检查注释高度和引用位置。` })
+      message: `注释分页在 ${convergence.passes} 次派生计算后未收敛（${convergence.stopReason === 'hard-limit' ? '达到总轮次预算' : '没有新的可达依赖进展'}，本次上限 ${convergence.allowedPasses}）；源文档和注释内容完整保留，当前分页尚未确定，需要检查注释高度和引用位置。` })
   }
   for (const label of output.noteLabels?.values() ?? []) if (!label.recognized) {
     output.diagnostics ??= []

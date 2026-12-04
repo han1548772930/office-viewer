@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { createBlankWorkbook, createBlankSheet, createCell } from '../src/domain/model.ts'
+import { cloneModel } from '../src/domain/serialization.ts'
+import { planSheetXmlImport, applySheetXmlImport } from '../src/features/sheet-workbench/sheet-xml-import.ts'
+import { sheetXmlImportCommandInput, sheetXmlImportParamsSignature, registerSheetXmlImportCommands, bindSheetXmlImportRuntime, SHEET_XML_IMPORT_COMMANDS } from '../src/api/sheet-xml-import-commands.ts'
+
+// Deferred command contracts. Browser drafts use the actual Worker and history.
+const origin = { startRow: 2, endRow: 2, startCol: 3, endCol: 3 }
+function parsedSheet() {
+  const sheet = createBlankSheet('XML')
+  sheet.metadata = { xmlDataExtent: { rows: 3, columns: 2 }, xmlDataSource: '<data/>' }
+  sheet.cells = { '0:0': createCell(0, 0, 'value'), '0:1': createCell(0, 1, 'ok'),
+    '1:0': createCell(1, 0, 42), '1:1': createCell(1, 1, true), '2:0': createCell(2, 0, '=1+1') }
+  return sheet
+}
+test('XML plan covers exact authored bounds, preserves holes and typed values without replacing target formatting', async () => {
+  const target = createBlankSheet('Target'), old = createCell(4, 4, 'clear me')
+  old.style.fill = '#123456'; target.cells['4:4'] = old
+  const plan = await planSheetXmlImport(target, parsedSheet(), origin, () => {})
+  assert.deepEqual(plan.range, { startRow: 2, endRow: 4, startCol: 3, endCol: 4 })
+  assert.equal(plan.preview.overwriteCount, 1); assert.equal(target.cells['4:4'].value, 'clear me')
+  applySheetXmlImport(target, plan, 'local-user')
+  assert.equal(target.cells['3:3'].value, 42); assert.equal(target.cells['3:4'].value, true)
+  assert.equal(target.cells['4:3'].value, '=1+1'); assert.equal(target.cells['4:3'].formula, null)
+  assert.equal(target.cells['4:4'].value, null); assert.equal(target.cells['4:4'].style.fill, '#123456')
+})
+test('XML destination rejects overflow, merge and cancellation before any writes', async () => {
+  const target = createBlankSheet('Target'), source = parsedSheet()
+  await assert.rejects(planSheetXmlImport(target, source, { ...origin, startRow: 1_048_575 }, () => {}))
+  target.mergedRanges.push({ startRow: 2, endRow: 2, startCol: 3, endCol: 4 })
+  await assert.rejects(planSheetXmlImport(target, source, origin, () => {}), /合并/)
+  await assert.rejects(planSheetXmlImport(target, source, origin, () => { throw new Error('cancelled') }), /cancelled/)
+  assert.deepEqual(target.cells, {})
+})
+test('XML DTO rejects getters, unknown fields and invalid names while source identity stays outside the small signature', () => {
+  const input = { unitId: 'book', sheetId: 'sheet', range: origin, text: '<r/>' }
+  let touched = false
+  assert.throws(() => sheetXmlImportCommandInput({ ...input, get name() { touched = true; return 'bad' } })); assert.equal(touched, false)
+  assert.throws(() => sheetXmlImportCommandInput({ ...input, name: 'bad/name' }))
+  assert.throws(() => sheetXmlImportCommandInput({ ...input, unsafe: true }))
+  assert.equal(sheetXmlImportParamsSignature(input), sheetXmlImportParamsSignature({ ...input, text: '<changed/>' }))
+})
+function commandHost(t, beforeResult) {
+  let workbook = createBlankWorkbook(), revision = 0, releases = 0, editable = true
+  workbook.calculationMode = 'manual'
+  const sheetId = workbook.sheets[0].id, unitId = workbook.id, handlers = new Map(), snapshots = []
+  const history = { captureSavepoint: () => ({ generation: 1, revision }), units: { [unitId]: {} } }
+  const api = { currentUserId: 'local-user', editor: { history }, regionalSettings: { region: { value: 'en-US' } },
+    getWorkbookModel: () => workbook, getWorkbookRevision: () => revision,
+    assertCanViewWorksheet() {}, assertCanViewRange() {},
+    assertCanEditWorksheet() { if (!editable) throw new Error('permission revoked') },
+    assertCanEditRange() { if (!editable) throw new Error('permission revoked') },
+    registerCommand(id, handler) { handlers.set(id, handler); return { dispose: () => handlers.delete(id) } },
+    publishObserverEvent() {},
+    commitWorkbook(_id, _label, mutate, options) {
+      assert.equal(options.expectedRevision, revision); options.assertCurrent()
+      const next = cloneModel(workbook); mutate(next); options.assertCurrent()
+      snapshots.push(workbook); workbook = next; revision++; return true
+    },
+  }
+  const registration = registerSheetXmlImportCommands(api, () => ({ dispose() { releases++ }, async parse(_file, options) {
+    await beforeResult?.(); options.signal.throwIfAborted(); options.isCurrent()
+    return { kind: 'workbook', format: 'xml', capabilities: ['xmlData'], model: { ...createBlankWorkbook(), sheets: [parsedSheet()] } }
+  } }))
+  t.onTestFinished(() => registration.dispose())
+  return { input: { unitId, sheetId, range: origin, text: '<data/>' }, run: (kind, input) => handlers.get(SHEET_XML_IMPORT_COMMANDS[kind])(input),
+    model: () => workbook, depth: () => snapshots.length, releases: () => releases, revoke: () => { editable = false },
+    undo() { workbook = snapshots.pop(); revision++ } }
+}
+test('XML new worksheet is one atomic insertion with data and undo removes the entire candidate', async t => {
+  const host = commandHost(t), before = cloneModel(host.model()), input = { ...host.input, newWorksheet: true, name: 'Imported' }
+  const preview = await host.run('preview', input); assert.equal(preview.rowCount, 3); assert.equal(host.depth(), 0)
+  const result = await host.run('apply', input)
+  assert.equal(host.depth(), 1); assert.equal(host.model().sheets.length, before.sheets.length + 1)
+  const sheet = host.model().sheets.find(sheet => sheet.id === result.sheetId)
+  assert.equal(sheet.name, 'Imported'); assert.equal(sheet.cells['1:1'].value, true); assert.equal(host.model().activeSheetId, sheet.id)
+  host.undo(); assert.deepEqual(host.model(), before); assert.equal(host.releases(), 2)
+})
+test('XML overwrite confirmation, permission loss and cancellation leave the workbook untouched and release parser owners', async t => {
+  const host = commandHost(t)
+  host.model().sheets[0].cells['2:3'] = createCell(2, 3, 'existing')
+  const before = cloneModel(host.model())
+  await assert.rejects(host.run('apply', host.input), /覆盖/)
+  assert.deepEqual(host.model(), before); assert.equal(host.depth(), 0)
+  const controller = new AbortController(), cancelled = commandHost(t, () => controller.abort())
+  await assert.rejects(cancelled.run('apply', bindSheetXmlImportRuntime(cancelled.input, { signal: controller.signal })))
+  assert.equal(cancelled.depth(), 0); assert.equal(cancelled.releases(), 1)
+  let revoked; revoked = commandHost(t, () => revoked.revoke())
+  await assert.rejects(revoked.run('apply', revoked.input), /permission/)
+  assert.equal(revoked.depth(), 0); assert.equal(revoked.releases(), 1)
+})
+
+test('XML source and destination mutation during parsing cannot publish into a different target', async t => {
+  for (const change of [input => { input.text = '<changed/>' }, input => { input.range = { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } }]) {
+    let host; host = commandHost(t, () => change(host.input))
+    const before = cloneModel(host.model())
+    await assert.rejects(host.run('apply', host.input), /更改/)
+    assert.deepEqual(host.model(), before); assert.equal(host.depth(), 0); assert.equal(host.releases(), 1)
+  }
+})

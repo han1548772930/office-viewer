@@ -16,7 +16,7 @@ import { normalizeSheetTextToColumnsOptions, sheetTextToColumnsDelimiters,
 export const SHEET_TEXT_IMPORT_MAX_BYTES = 64 * 1024 * 1024
 export interface SheetTextImportPreview { range?: CellRange; rowCount: number; columnCount: number; cellCount: number; overwriteCount: number; rows: string[][] }
 export interface SheetTextImportResult { changed: boolean; range?: CellRange; rowCount: number; columnCount: number }
-export interface SheetTextImportReadOptions { encoding?: string; signal?: AbortSignal; timeoutMs?: number; assertCurrent?: () => void }
+export interface SheetTextImportReadOptions { encoding?: string; signal?: AbortSignal; timeoutMs?: number; maxBytes?: number; assertCurrent?: () => void }
 
 export function sheetTextImportDestination(address: string): CellRange {
   if (!/^\$?[A-Z]+\$?[1-9]\d*(?::\$?[A-Z]+\$?[1-9]\d*)?$/iu.test(address.trim())) throw new RangeError('请输入目标单元格，例如 A1。')
@@ -28,6 +28,9 @@ export function sheetTextImportDestination(address: string): CellRange {
 /** Streaming decoding preserves split multibyte characters, rejects malformed
  * data and bounds both response bytes and the decoded string before import. */
 export async function readSheetTextImportSource(source: Blob | string, options: SheetTextImportReadOptions = {}): Promise<string> {
+  const maxBytes = options.maxBytes ?? SHEET_TEXT_IMPORT_MAX_BYTES
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > SHEET_TEXT_IMPORT_MAX_BYTES) throw new RangeError('文本读取预算无效。')
+  const limitMessage = `文本文件或解码结果超过 ${maxBytes / 1024 / 1024} MiB。`
   const deadline = createComputeDeadline(options.timeoutMs), controller = new AbortController()
   const abort = () => controller.abort(options.signal?.reason)
   options.signal?.addEventListener('abort', abort, { once: true })
@@ -45,10 +48,10 @@ export async function readSheetTextImportSource(source: Blob | string, options: 
       try { check() } catch (error) { await response.body?.cancel(); throw error }
       if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error(`无法读取文本数据（HTTP ${response.status}）。`) }
       const size = Number(response.headers.get('content-length'))
-      if (Number.isFinite(size) && size > SHEET_TEXT_IMPORT_MAX_BYTES) { await response.body.cancel(); throw new RangeError('文本文件超过 64 MiB。') }
+      if (Number.isFinite(size) && size > maxBytes) { await response.body.cancel(); throw new RangeError(limitMessage) }
       stream = response.body
     } else {
-      if (source.size > SHEET_TEXT_IMPORT_MAX_BYTES) throw new RangeError('文本文件超过 64 MiB。')
+      if (source.size > maxBytes) throw new RangeError(limitMessage)
       stream = source.stream()
     }
     reader = stream.getReader()
@@ -65,14 +68,14 @@ export async function readSheetTextImportSource(source: Blob | string, options: 
         decoder = new TextDecoder(encoding, { fatal: true }); chunk = combined
       }
       text += decoder.decode(chunk, { stream: !final })
-      if (text.length * 2 > SHEET_TEXT_IMPORT_MAX_BYTES) throw new RangeError('解码后的文本超过 64 MiB。')
+      if (text.length * 2 > maxBytes) throw new RangeError(limitMessage)
     }
     try {
       while (true) {
         check(); const item = await reader.read(); check()
         if (item.done) break
         bytes += item.value.byteLength
-        if (bytes > SHEET_TEXT_IMPORT_MAX_BYTES) throw new RangeError('文本文件超过 64 MiB。')
+        if (bytes > maxBytes) throw new RangeError(limitMessage)
         decode(item.value)
         await new Promise<void>(resolve => setTimeout(resolve, 0))
       }

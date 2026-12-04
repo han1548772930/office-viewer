@@ -36,7 +36,7 @@ export interface DocumentSectionFlowOptions {
   onPageStart?: (flow: DocumentSectionFlow) => void
   previewNextFrame?: DocumentFlowTransitionPreview
   /** Explicit managed hook rollback; unknown external hooks are never replayed. */
-  checkpoint?: () => (() => void) | undefined
+  checkpoint?: (scope?: DocumentFlowCheckpointScope) => (() => void) | undefined
   /** Reconnect an already allocated frame to a managed parent after rollback. */
   replayPageFrame?: (localIndex: number) => DocumentFlowPageFrame
   /** Auxiliary stories have their own paragraph-top semantics. */
@@ -82,7 +82,9 @@ export interface DocumentFlowCheckpoint {
   restore: () => void
   discoveredFrames: () => boolean
   encounteredUnknown: () => boolean
+  frameVersion: () => number
 }
+export interface DocumentFlowCheckpointScope { allPages?: boolean }
 
 export interface DocumentFlowTransitionRequest { cursor?: number; afterContent?: boolean }
 export type DocumentFlowTransitionPreview = (flow: DocumentSectionFlow, request: DocumentFlowTransitionRequest) => DocumentParagraphDestinationFrame | undefined
@@ -236,12 +238,13 @@ export class DocumentSectionFlow {
   /** Roll back only derived append state. Committed provider frames remain
    * available so a newly revealed destination can be reflowed without another
    * external allocation. Every stateful hook must explicitly participate. */
-  checkpoint(): DocumentFlowCheckpoint | undefined {
-    const external = this.options.checkpoint?.(), auxiliary = this.auxiliarySegment?.checkpoint?.()
+  checkpoint(scope: DocumentFlowCheckpointScope = {}): DocumentFlowCheckpoint | undefined {
+    const external = this.options.checkpoint?.(scope), auxiliary = this.auxiliarySegment?.checkpoint?.()
     if ((this.options.beforePageOverflow || this.options.onPageStart || this.options.replayPageFrame || this.options.checkpoint) && !external
       || (this.auxiliarySegment?.beforePageOverflow || this.auxiliarySegment?.onPageStart) && !auxiliary) return undefined
-    const pageCount = this.pages.length, page = this.page, pageValue = { ...page, content: { ...page.content }, sections: [...page.sections] },
-      sections = page.sections.map(section => ({ section, value: { ...section, columns: [...section.columns] } })),
+    const retainedPages = [...this.pages], pages = (scope.allPages ? this.pages : [this.page]).map(page => ({ page,
+      value: { ...page, content: { ...page.content }, sections: [...page.sections] } })),
+      sections = pages.flatMap(({ page }) => page.sections.map(section => ({ section, value: { ...section, columns: [...section.columns] } }))),
       columns = sections.flatMap(({ section }) => section.columns.map(column => ({ column, value: { ...column } })))
     const state = { page: this.page, section: this.section, column: this.column, cursor: this.cursor, config: this.config,
       logicalPageNumber: this.logicalPageNumber, numberingStart: this.numberingStart, fragment: this.fragment,
@@ -253,12 +256,13 @@ export class DocumentSectionFlow {
     const insets = [...this.columnInsets], obstacles = [...this.imageObstacles].map(([page, values]) => [page, [...values]] as const),
       discovered = this.frameDiscovery, unknown = this.unknownPreviews
     return { discoveredFrames: () => this.frameDiscovery > discovered, encounteredUnknown: () => this.unknownPreviews > unknown,
+      frameVersion: () => this.frameDiscovery,
       restore: () => {
         external?.(); auxiliary?.()
         for (const snapshot of columns) Object.assign(snapshot.column, snapshot.value)
         for (const snapshot of sections) Object.assign(snapshot.section, snapshot.value)
-        Object.assign(page, pageValue)
-        this.pages.length = pageCount; this.pages[pageCount - 1] = page
+        for (const snapshot of pages) Object.assign(snapshot.page, snapshot.value)
+        this.pages.length = 0; this.pages.push(...retainedPages)
         Object.assign(this, state)
         for (const restore of restoreCollections) restore()
         this.columnInsets.length = 0; this.columnInsets.push(...insets)
@@ -729,7 +733,11 @@ export class DocumentSectionFlow {
   private appendPage(pageNumber: number, isParityBlank: boolean): LayoutPage {
     if (this.pages.length >= 40_000) throw new RangeError('文档排版超过单次物理页预算。')
     const local = this.pages.length, retained = this.replayingFrames ? this.committedFrames.get(local) : undefined
-    const reusable = retained?.sectionId === this.config.sectionId && retained.number === pageNumber && retained.blank === isParityBlank
+    // A provider owns physical frames by local index. Section/numbering
+    // changes can move the same source boundary within those retained frames;
+    // they do not authorize a second external allocation at the same index.
+    // Managed parent providers can reconnect with replayPageFrame below.
+    const reusable = retained !== undefined
     const frame = reusable ? this.options.replayPageFrame?.(local) ?? retained!.frame : this.options.pageFrame?.(local)
     if (frame && (!reusable || this.options.replayPageFrame)) {
       this.committedFrames.set(local, { frame: { ...frame, content: { ...frame.content } }, sectionId: this.config.sectionId, number: pageNumber, blank: isParityBlank })

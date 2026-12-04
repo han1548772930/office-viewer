@@ -1,5 +1,9 @@
 # ONLYOFFICE 功能对照与已有实现纠错
 
+最新批量：[XML数据导入](feature-evidence/SHEET-text-import-2026-12-04.md#xml-data-import-2026-12-04)已接Rust解析、现有区域/新工作表、Ant预览/覆盖、Facade、单次历史及六工具互斥；[Docs整块回退与联合容量](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-block-group-capacity-2026-12-04)已补相邻keep链/整表/结构行及重复容量状态处理。全部未验收，完整差项继续保留。
+
+本轮继续批量补[导入识别/参数及五数据工具互斥](feature-evidence/SHEET-text-import-2026-12-04.md#text-import-batch-boundaries-2026-12-04)、[迷你图与去重WASM边界](feature-evidence/COMMON-11-wasm-performance.md#data-tools-wasm-owner-2026-12-04)及[Docs注释模式回退/空尾页收尾](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-note-mode-replay-2026-12-04)。当前段落和有界→故事切换的受控回放已补；跨段落/表格整体回退及正文/脚注容量联合回溯仍待完成。全部未验收。
+
 本次批量续接：[从文本/CSV导入](feature-evidence/SHEET-text-import-2026-12-04.md)已接文件/URL/文本、编码、目标、预览、覆盖、权限/历史/Facade及Rust记录解析；XML及完整组合仍有差项。Docs补[后继note/keep链与多目的片段](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-note-chain-fragments-2026-12-04)和[子栏父位置/已分配帧回放](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-column-parent-replay-2026-12-04)。全部未验收；下方旧“子栏父cursor、未知帧当前段落回退未完成”按这两条具体进展更新，仍有整体回退与联合容量差项。
 
 更新：2026-12-04。当前状态：已进入生产实现和已有行为纠错，产品功能未验收，测试后置。适用 Sheets / Docs 及共享能力；其余 ONLYOFFICE 产品入口须单独清点，不能用本表宣称整个办公套件已覆盖。
@@ -42,6 +46,8 @@ Univer 范围、入口和 API 以现有记录续接，后续不再默认重读�
 | OO-SPLIT-01 文本分列 | `DataTab.js:203` 调用 `Common.Views.OpenDialog` 的 Columns 模式，再提交 `asc_TextToColumns` | OfficeStudio 注册、Facade、index、Data Ribbon、Ant 对话框已接；公开 API 保留 literal 语义 | **已实现未验收**：[分列证据](feature-evidence/SHEET-02-selection-editing.md#sheet-text-to-columns-onlyoffice-2026-12-04)，取消及覆盖确认草稿后置 |
 | OO-SPLIT-02 大范围分列 | 上游提交 SDK `asc_TextToColumns`，控制器未暴露计算内核 | 本地 Rust stepper / Worker、owner 隔离、取消、过期和预算已接；结果原子提交 | **已实现未验收**：上限 64M UTF-16 单元、16M 字段；数字识别仍在 TS 分块处理，不声称全部计算进入 WASM |
 | OO-SPLIT-03 高级数字选项 | `common/main/lib/view/OpenDialog.js` 及 `AdvancedSeparatorDialog.js` 的小数、分组与分隔符选项 | 增加数字识别、小数与分组符、冒号；保留作者格式及长数字，固定公开 enum 不变 | **已实现未验收**：[数字与边界](feature-evidence/SHEET-02-selection-editing.md#sheet-text-to-columns-onlyoffice-2026-12-04) |
+| OO-DATA-IMPORT-01 文本/CSV外部数据 | `DataTab.js:226–278` 文件/URL→OpenDialog Data模式→asc_TextToColumns，x2t CSVReader.cpp的记录/引号/sep语义 | 文件/URL/文本、编码、目标范围、预览/覆盖、数字设置、统一命令/Facade/历史及Rust记录解析已接，批量纠正窗口互斥与参数边界 | **已实现未验收且有差项**：[导入证据](feature-evidence/SHEET-text-import-2026-12-04.md)；猜测歧义/编码全集/结构表组合与Office往返待核实；XML见下一行 |
+| OO-DATA-XML-01 XML外部数据 | DataTab/ImportFromXmlDialog、Cell SDK Pmj/X9i/Omj、x2t XMLReader2/XMLMap/XMLConverter2 | Rust节点展开、类型化值、现有区域/原子新表、预览/覆盖/权限/历史/Facade及Ant已接；WASM服从任务输入/展开预算 | **已实现未验收且有差项**：[XML证据](feature-evidence/SHEET-text-import-2026-12-04.md#xml-data-import-2026-12-04)；地区日期、同名字段/空节点精确行为、SpreadsheetML及来源XML原生part未补，浏览器/Office/性能后置 |
 | OO-DATA-DEDUP-01 删除重复项 | `DataTab.js:405–443`、`RemoveDuplicatesDialog.js` 和 SDK `Dbk/vSk/AXe`；扩展、表头、键列、保留首次并稳定压缩 | 已接 Rust/Worker、格式化文本键、统一命令/Facade、Ant 对话框、单次历史、结构表缩小及常见规则资源移动 | **已实现未验收**：[去重证据](feature-evidence/SHEET-11-12-filter-sort.md#onlyoffice-remove-duplicates-2026-12-04)；复杂合并、评论/外部对象、公式缓存与原生 Office 组合仍待核对 |
 | OO-DATA-GOAL-01 单变量求解 | `DataTab.js:489,576`、`GoalSeekDlg/GoalSeekStatusDlg`、Cell SDK `f.tj/msk` | 已接 Rust 试值内核、既有公式求值/自定义函数、Worker 控制、Ant 选区与结果窗口、统一命令/Facade、接受后完整重算及一次历史；同时修正分列/去重 Worker 入口和结果消息计数 | **已实现未验收**：[完整证据与差异](feature-evidence/SHEET-goal-seek-2026-12-04.md)；新 WASM 尚未生成，复杂非单调/易变公式、浏览器/Office 往返及性能待验收；多变量能力见独立 Solver 条目 |
 | OO-DATA-SOLVER-01 规划求解 | `DataTab.js:502–573`、Solver/Constraint/Method/Results 窗口，Cell SDK `u.$e/Mmd/sDk/tDk/ld` 与 `e.YUj/g7j` | 已接 Rust 两阶段 simplex、原公式 Worker 试算、Ant 变量/约束选取、统一命令/Facade、限额控制、接受后完整重算及一次历史；参数使用局部原生 `solver_*` 名称；关闭保存/恢复原值/返回参数及部分枢轴保留完整基已接 | **已实现未验收且仍有行为差项**：[规划求解证据](feature-evidence/SHEET-solver-2026-12-04.md)。原生往返/数值/大样本均未执行；任意公式严格线性判定、极端条件数、完整 UI/权限组合仍待完成或验证 |

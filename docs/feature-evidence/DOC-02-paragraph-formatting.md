@@ -1042,3 +1042,63 @@ SDK还有Document父级、首/续片段索引、前驱、break标志、`YG`和dr
 仍未完成：未托管外部钩子的任意副作用回退与外部分配资源释放协议；超过64重排轮或原64帧/256候选预算的任意长距离回溯；多个独立兄弟栏与全宽notice的全局最紧凑固定点；正文/脚注动态容量联合回溯（仍为原64轮派生固定点）；跨段落/表格/结构行的任意已提交链整体回退；浮动反向影响及数学/SDT/drawing/手动break完整优先级。缓存、重测和恢复的性能/内存尚无同数据集实测，不声称优化或达标。全部行为保持**未验收**；未执行测试、类型检查、构建、Rust/WASM、dev、浏览器、Office往返或基准。
 
 本批实际只读静态结果：**6个TS/JS语法文件、56个相对引用、6个本节本地证据链接均零失败**；新增草稿12个声明，涉及tracked文件的 `git diff --check` 与新增草稿行尾空白检查通过，证据文本无编码替换异常。未运行测试或类型检查。
+
+<a id="doc-02-block-group-capacity-2026-12-04"></a>
+
+### 2026-12-04 keep链、整表、结构行事务与重复联合容量回退（未验收）
+
+本批基于提交 `7af7730` 继续，保留此前模式回退、帧复用和空尾页收尾；未修改共享模型或全局清单。沿用固定ONLYOFFICE `RG/oaa/XG` 源行回退和 `vs/Fwc` keep链依据，不重新扫描SDK或Univer。已确认原事务只包裹单段正文：段前/keep预检已发生，先排的keep成员、表格首片段和兄弟结构栏也可能已经输出；后继失败或新目的几何出现时只撤回最后一个段落不能恢复完整关联范围。正文/注释联合迭代则仅有64轮上限，没有识别实际重复容量状态后的源行回退。
+
+#### 原始块区间事务
+
+新增 [document-block-transaction.ts](../../packages/office-studio/src/features/document/layout/document-block-transaction.ts)，以原始块索引确定事务区间：相邻文本keepNext链连同直接承接表格属于一组；普通整表和结构容器各自作为完整来源事务，但仍允许内部正常跨页。pageBreakBefore、显式分页/分栏截断相邻链；分节符单独执行，嵌套分节的容器也不参与整组回放，因为分节回调/均衡可能修改此前不属于该组的几何。嵌套遍历遵守64层限制。
+
+[document-block-layout.ts](../../packages/office-studio/src/features/document/layout/document-block-layout.ts) 将检查点上移到每组的prepareDocumentBlockPagination、ensureRoom、段前及容器内边距之前，使用前批同一flow和append输出检查点。新provider帧出现后整组从原来源重排，表格/结构不必先调用段落预览才获得回退资格；已分配帧继续复用。错误恢复整组追加的标题、图片、表格单元格/片段、容器和结构来源，再传播原错误，保留组之前已有对象身份。一次重排必须发现新实际帧，最多64轮；达到预算记录明确派生诊断，不伪报已确定最优分页。
+
+区间执行保留完整原blocks数组和原index，段落边框邻接、编号marker、第一段/第一表continuation、最后块endInset及图片输入锚点都按原位置计算。marker和图片锚点索引每次append只建立一次，未因为拆区间而逐组重扫整个blocks。原单段内部重试移除，由外层组事务统一承担，避免前段和尾段各自恢复形成两套状态。
+
+#### 正文与注释容量的重复状态处理
+
+新增 [document-note-capacity.ts](../../packages/office-studio/src/features/document/layout/document-note-capacity.ts)。记录的只有引用物理页、reservation、脚注/尾注notice集合、separator类型和实际编号结果，不保留整份布局或作者模型。引用页下限变化会开启新的状态序列；未出现实际重复状态时不增加额外分页要求。
+
+当同一页下限条件下完整状态发生循环，比较循环内真正变化的容量/notice/separator/引用页，定位受影响页上的引用，按编号源顺序选择最后一个可回退的正文引用，将其派生页下限提高一页。嵌套note引用沿现有host关系追溯到可达正文owner；没有正文owner、来源关系循环或已经达到物理页预算时保持未解决，不伪造可编辑目标。该处理不会永久扩大reservation，也不修改作者引用、note内容或编号设置。
+
+[document-note-layout.ts](../../packages/office-studio/src/features/document/layout/document-note-layout.ts) 在原真实正文→尾注→脚注→实际引用/编号比较链上接入该回退结果，下一轮仍通过原 paragraph keep、表格切片和结构布局执行。只有原全部稳定条件满足才结束；总体64轮预算和未收敛诊断保留。该实现闭合可识别循环的源行退让，不能据此声称任意内容的全局最紧凑分页或所有容量场景都已验收。
+
+#### 草稿和真实剩余
+
+新增 [document-block-group-capacity.contract.test.js](../../packages/office-studio/tests/document-block-group-capacity.contract.test.js) 的**15个未运行草稿**覆盖：keep链/table分组和断点；表格provider异常撤回先排keep成员；整表重排的单元格、表头和UTF16来源；多成员链/heading去重；后排兄弟栏失败恢复整个结构行；嵌套表格/结构未知宽度；嵌套分节外部回调不重复；已有continuation不重放前缀；容量循环选择最后负责引用；非重复变化不强加页下限；页下限变化清除旧循环；notice/separator循环；嵌套引用追溯正文；无正文owner/页预算边界；真实正文、表格和长footnote每页编号的集成来源保真。
+
+仍未完成：跨分节回调/列均衡和未托管外部副作用的整组回退；任意已提交远端组之间的全局回溯；多个独立兄弟栏与全宽notice的最紧凑固定点；非重复但超过预算的联合容量序列；复杂浮动反向影响、数学/SDT/drawing/手动break完整优先级；外部已分配资源释放协议。当前识别循环后的引用退让不证明所有Office样本位置一致，全部相关行为保持**未验收**。未运行测试、类型检查、构建、Rust/WASM、dev、浏览器、Office往返或性能基准；没有性能达标声明。
+
+本批实际只读静态结果：**5个TS/JS语法文件、48个相对引用、5个本节本地证据链接均零失败**；新增草稿15个声明，涉及tracked文件 `git diff --check` 与3个新增文件的行尾空白检查通过，证据文本无编码替换异常。未运行测试或类型检查。
+
+<a id="doc-02-segment-note-progress-2026-12-04"></a>
+
+### 2026-12-04 同节远端块段回退与注释依赖进展预算（未验收）
+
+本批继续前节原始块组和联合容量实现，沿用固定 ONLYOFFICE `RG/oaa/XG` 的源行回退、实际注释空间依据及既有来源/许可证记录，没有重新扫描 Univer 或 SDK。已确认两个本地限制：同一次 append 内先前独立块组无法在后排组发现新目的帧后重新考虑；固定64轮会截断每轮仍有新注释依赖到达的合法来源链。本批修正这些机制，不将有限回退和进展预算称为完整 Office 优先级矩阵或全局最紧凑分页。
+
+#### 同一安全块段统一恢复
+
+[document-block-transaction.ts](../../packages/office-studio/src/features/document/layout/document-block-transaction.ts) 在既有 keep链/整表/结构来源分组上增加连续安全块段。一个段可包含多个独立段落、完整表格和结构容器；其内部仍按原正常分页，不会因共同恢复而强制全部 keepTogether。显式分页、分栏、分节和含嵌套分节的来源组均截断回退范围；段落 pageBreakBefore 继续保留真实分页效果，不需要创建外部副作用边界。
+
+[document-block-layout.ts](../../packages/office-studio/src/features/document/layout/document-block-layout.ts) 在该段首次预检之前取得受控flow及append输出检查点。后排独立组真实发现目的帧后，前面已追加的安全组从原始来源重新执行；后排组异常则撤回该段全部新增几何，保留更早独立append已经发布的数组和对象。已有provider帧仍复用，不重复外部分配。分节回调、列均衡和嵌套分节容器在段外执行，不能被回放重入。
+
+同flow嵌套容器沿用外层恢复owner，避免重复建立相同事务；独立子栏flow仍保留自身受控回退，因为它可能在同一物理页切换父栏而不产生新的父provider页。每次重试仍必须发现新的真实provider帧，最多64轮。原数组索引、边框邻接、编号、continuation和最终endInset继续原路径；本批没有添加公共配置、作者模型、命令、Facade或Worker/WASM ABI。
+
+#### 根据实际来源进展延长联合迭代
+
+新增 [document-note-convergence.ts](../../packages/office-studio/src/features/document/layout/document-note-convergence.ts)。从现有真实引用label/host构造可达依赖：正文或story来源为根，note宿主为父；脱离来源、循环关系和linked非活动story不能获得预算。每个来源只有在自身和父来源的真实引用均到达时获得一次到达额度；其引用物理页、编号、reservation、脚注/尾注notice及separator连续相同，且本轮父来源也稳定时，再获得一次稳定额度。额度仅表示允许继续派生计算，不表示整个note故事或文档已经稳定。
+
+基础预算64轮；每个可达来源最多增加2轮，总轮数上限4096，来源数上限250000，保留原40000物理页限制。来源首次到达/稳定的集合和上一轮紧凑状态占用与note数量成比例，不保留布局历史。持续增大的页码/引用下限、任意容量改变、失联后再次出现或曾稳定状态反复震荡都不能重新获得额度，因此允许超过64轮的依赖传播，同时不把漂移误认为无限进展。原 [document-note-capacity.ts](../../packages/office-studio/src/features/document/layout/document-note-capacity.ts) 重复容量处理仍保持独立的64份状态上限。
+
+[document-note-layout.ts](../../packages/office-studio/src/features/document/layout/document-note-layout.ts) 将预算接入原正文、尾注、脚注、story刷新和全部联合稳定条件；上一轮actualLabels直接作为下一轮同一来源的编号输入。没有新额度或达到硬轮次上限时，诊断记录实际计算次数和本次上限。诊断明确保留源文档和注释，而不是声称未收敛输出已展示所有note内容；未达到来源的note区域仍可能需要后续计算。每轮正文分页仍由原generator提供进度/让出点。
+
+#### 草稿和剩余范围
+
+新增 [document-segment-note-progress.contract.test.js](../../packages/office-studio/tests/document-segment-note-progress.contract.test.js) **17个未运行草稿**，包括：独立组安全段与断点；后排table新几何重排前组、provider提交唯一；后排失败恢复整段并保留更早对象；嵌套容器失败撤回；分节回调单次执行；嵌套分节隔离；continuation和尾部inset；80次非重复依赖传播；父/子容量稳定先后；持续页码漂移停止；旧稳定状态不重复获额；循环/孤立来源无额度；story真实到达及linked排除；物理页无效边界；编号/notice/separator变化影响稳定；大量来源仍受4096硬上限；真实生产分页器中72层导入note引用链的区域到达、UTF16来源覆盖和作者内容不变。嵌套note样本使用真实导入来源结构，未改变公共插入命令仅允许正文引用的规则。
+
+仍未完成：跨独立append、分节回调/列均衡及未托管外部副作用的全局回溯；多个独立兄弟栏与全宽notice的最紧凑固定点；没有上述有限来源进展、但仍需更长计算的非重复容量序列及4096轮以上依赖；长于64状态窗口的任意容量循环；复杂浮动反向影响、数学/SDT/drawing/手动break完整优先级；外部已分配资源释放协议。所有实现和草稿保持**未验收**，没有执行测试、类型检查、构建、Rust/WASM、dev、浏览器、Office往返或性能基准，不能据此声称性能改善。
+
+本批实际只读静态结果：**6个TS/JS语法文件、49个相对引用、6个本节本地证据链接均零失败**；新增草稿17个声明，涉及tracked文件 `git diff --check` 与4个新增文件的行尾空白检查通过，证据文本无编码替换异常。以上不包含类型检查或运行验收。

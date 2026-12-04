@@ -225,8 +225,8 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
         return next && mappedDestination(next, target, height => next.nextAfterContent?.(height))
       },
       replayPageFrame: index => childFrame(frameAt(index)),
-      checkpoint: () => {
-        const parent = flow.checkpoint()
+      checkpoint: scope => {
+        const parent = flow.checkpoint(scope)
         if (!parent) return undefined
         const retained = frames.map(frame => ({ ...frame })), previousEndings = [...endings], previousContentEnds = [...contentEnds]
         return () => {

@@ -52,8 +52,9 @@ pub fn parse_office_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope
             &mut crate::document_native_embeds::Budget::default(),
         ),
         "csv" | "tsv" => crate::delimited::parse(bytes, file_name, format),
+        "xml" => crate::xml_data::parse(bytes, file_name),
         _ => Err(ParseFailure::unsupported(
-            "Supported formats are .doc, .docx, .odt, .xls, .xlsx, .xlsb, .ods, .csv and .tsv",
+            "Supported formats are .doc, .docx, .odt, .xls, .xlsx, .xlsb, .ods, .csv, .tsv and XML data",
         )),
     }
 }
@@ -62,6 +63,9 @@ pub fn parse_office_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope
 pub fn parse_excel_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope, ParseFailure> {
     validate_input(bytes, file_name)?;
     let format = detect_format(file_name, bytes);
+    if format == "xml" {
+        return crate::xml_data::parse(bytes, file_name);
+    }
     if matches!(format.as_str(), "csv" | "tsv") {
         return crate::delimited::parse(bytes, file_name, format);
     }
@@ -2206,6 +2210,8 @@ pub fn detect_format(file_name: &str, bytes: &[u8]) -> String {
         "csv".into()
     } else if file_name.ends_with(".tsv") {
         "tsv".into()
+    } else if file_name.ends_with(".xml") {
+        "xml".into()
     } else if bytes.starts_with(b"PK") {
         "xlsx".into()
     } else {

@@ -1,5 +1,7 @@
 # WASM 平台、依赖、调度与性能证据
 
+2026-12-04 本次批量续接：[文本/CSV记录导入](SHEET-text-import-2026-12-04.md)扩展既有textToColumns域，后续[迷你图/去重owner](#data-tools-wasm-owner-2026-12-04)补输出预算、可失败分配与消费状态。仅静态实现，全部运行和性能验收后置。
+
 <a id="solver-wasm-owner-2026-12-04"></a>
 
 后续补[Solver结构分析内存和输出预算](SHEET-solver-2026-12-04.md#solver-affinity-2026-12-04)：Worker估算计入结构证明及Rust 8MiB余量；copy_solution输出前预检，失败保留完整基。别名/共享输入、输出失败后grow/retry草稿已补，尚未运行，不能据此声称全WASM审查完成。
@@ -371,4 +373,28 @@ Worker在预算成功后编码一次，新增 `metrics.encoding={utf8Conversions
 
 此批不增加公共命令或WASM API名称；compute产物仍须在统一阶段重建。调用者长期保留多份独立批结果、透视索引/JS对象实际峰值与query取消延迟仍需审查和实测；没有据此声称全部WASM已审或性能达标。compute新增该测试文件后范围63个Rust文件，其他范围计数不变，范围数不等于已审数。
 
+<a id="data-tools-wasm-owner-2026-12-04"></a>
+
+### 文本记录、迷你图和去重的分配与输出契约
+
+本轮批量阅读textToColumns、removeDuplicates、sparkline、checkbox、validationListQuery、slicer、chart和formulaNumeric的现有绑定路径；不将这8个绑定文件等同于对应全部算法或全WASM已审。复选框/列表/切片器/图表/公式绑定已有形状预检、共享输入copy及输出预算，此轮未对它们新增运行结论。分列记录模式的Rust/TS尺寸、输出行sentinel、取消和同一Worker生产链见[导入专题](SHEET-text-import-2026-12-04.md)。
+
+[sparkline.rs](../../crates/office-compute/src/sparkline.rs) 原分段采样通过push和替换bucket数组触发隐式分配，且原生take_result之后还能再次取得空结果。本批在已校验预算后，按全任务输出上限和单序列scratch上限预先try_reserve_exact；输出values/x/indices/flags/offsets/summaries及selected/buckets都走可返回错误的预留，后续复用capacity。加入Failed/Consumed状态，坏样本不发布有效前缀，结果移动后拒绝重复消费/继续。算法的采样、隐藏值、空值、日期轴、极值标记和Pie数据语义保持原链，新增2个原生草稿检查完整/降采样/空序列组合、预算内不扩容、失败及一次消费。
+
+[sparkline_wasm.rs](../../crates/office-compute/src/sparkline_wasm.rs) 的五个copy出口统一检查五个结果buffer的checked累计字节；[remove_duplicates_wasm.rs](../../crates/office-compute/src/remove_duplicates_wasm.rs) 同样在分配前复验实际索引输出。两者原入口已有理论输出预算，本批补齐出口防线；失败不计复制、不消耗结果，允许重试。迷你图step遇错误即释放inner，提前finish仍只拒绝未完成结果。新增2个真实WASM草稿覆盖组合输出预算、失败重试、memory.grow和独立返回；已有所有权草稿保留。
+
+这些修正使用现有office-wasm-bridge的serde控制转换、RetainedBuffer输入、js-sys受控TypedArray复制、Worker宏任务让出及wasm-bindgen-test，不新增依赖或替代引擎。正常非空迷你图仍为4次入站/5次出站复制，去重为1次入站/1次出站复制；独立transfer及DTO分别计量。没有传出整个linear memory，也没有把预留容量变更称为端到端零拷贝或已实测优化。
+
+Rust文件已rustfmt，测试草稿全部未运行，compute产物统一阶段重建。allocator实际峰值、失败注入、长样本取消延迟、多个owner共存/调用者长期保留结果、全部图表/公式内核审阅及同数据集性能对照仍待完成。
+
 2026-12-04此次续接静态快照（基线 `3ab0de1`，涵盖续接中已由外部提交到 `d63dfbf` 的改动及当前工作区）：TS/JS **148文件、2374相对模块引用、0失败**；Markdown **13文件、1380相对路径/锚点、0失败**。`git diff --check`及新增源文件空白检查通过，修改Rust已rustfmt。Vue本批无新增控件改动，沿用此前9文件/614引用的历史静态记录，不把它当成最新全UI验收。全部测试草稿未运行，未执行类型、前端构建、Cargo/WASM检查、dev、浏览器、Office往返或性能基准。
+
+<a id="xml-parser-wasm-budget-2026-12-04"></a>
+
+### XML解析的结构、展开预算及owner释放
+
+[XML数据导入](SHEET-text-import-2026-12-04.md#xml-data-import-2026-12-04)复用现有parse协议2：File ArrayBuffer向owner专属Worker转移一次；绑定经真实宏任务让出后copy_bytes_in，非空字节JS→WASM复制一次，发布serde控制DTO。输出没有独立二进制buffer复制，Worker以一次structuredResultMessages返回模型；这不等于输出零复制或已测得结构化结果字节。UI文件解码、文本→File编码及模型候选仍有额外内存与复制，尚无实测指标。
+
+[xml_data.rs](../../crates/office-parser/src/xml_data.rs)在解码前、树构建前、记录展开和CellPayload物化前分别检查预算；输入16MiB，深度128，节点262144，矩形最多250000格并按控制DTO的maxWorkingBytes/maxOutputBytes进一步收缩。结构估算和每格保守开销是拒绝阈值，不是allocator实际总峰值。独立Worker取消/超时/owner过期时terminate；Rust同步循环未被宣称为可逐步取消。成功、解析失败、权限撤回和参数变更均finally释放独立parser，不影响主应用文件导入。
+
+[WASM草稿](../../crates/office-parser/src/wasm_api_tests.rs)新增输出预算失败后再解析成功、复制计数；原有resizable输入草稿适配内部解析函数参数。六个native草稿包含UTF-16、非法XML/实体、嵌套展开、预算与真实XLSX值往返。均未运行，旧WASM产物未重建，完整parser/writer/compute内核及性能验收继续未完成。

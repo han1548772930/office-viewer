@@ -1,5 +1,9 @@
 # 功能实现与验证证据
 
+2026-12-04 新批：[XML解析、现有区域/新表及开放入口](SHEET-text-import-2026-12-04.md#xml-data-import-2026-12-04)、[Docs整块回退/联合容量](DOC-02-paragraph-formatting.md#doc-02-block-group-capacity-2026-12-04)。六工具30个互斥方向与跨层草稿已补，未运行，全部未验收。
+
+2026-12-04 最新批量：[导入识别/参数/数据工具互斥](SHEET-text-import-2026-12-04.md#text-import-batch-boundaries-2026-12-04)、[迷你图和去重WASM](COMMON-11-wasm-performance.md#data-tools-wasm-owner-2026-12-04)、[Docs模式回退与空尾页](DOC-02-paragraph-formatting.md#doc-02-note-mode-replay-2026-12-04)。实现与草稿已补，全部未验收。
+
 2026-12-04 新批：[文本/CSV外部数据导入](SHEET-text-import-2026-12-04.md)、[Docs完整keep链与片段](DOC-02-paragraph-formatting.md#doc-02-note-chain-fragments-2026-12-04)及[子栏父位置/回放](DOC-02-paragraph-formatting.md#doc-02-column-parent-replay-2026-12-04)。生产实现及草稿已落盘，仅静态检查，全部未验收。
 
 2026-12-04 批量续接：[Solver公式结构、约束精度与WASM输出](SHEET-solver-2026-12-04.md#solver-affinity-2026-12-04)、[Docs注释目的帧联合要求](DOC-02-paragraph-formatting.md#doc-02-note-joint-requirement-2026-12-04)。仅静态检查，保持未验收。

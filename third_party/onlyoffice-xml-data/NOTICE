@@ -1,0 +1,20 @@
+ONLYOFFICE XML data import, Rust adaptation
+Original developer: Ascensio System SIA, copyright 2010-2023.
+Source: cryptpad/onlyoffice-x2t-wasm
+Commit: 17bd0351dd86be42e98382086938e18969a4e7ab
+Directory: core/OOXML/Binary/Sheets/Reader/XMLReader
+Files: XMLReader2.cpp, XMLMap.cpp, XMLConverter2.cpp, ColumnNameController.cpp,
+XLSXTableController.cpp and their associated headers.
+Original source: https://github.com/cryptpad/onlyoffice-x2t-wasm/tree/17bd0351dd86be42e98382086938e18969a4e7ab/core/OOXML/Binary/Sheets/Reader/XMLReader
+
+Port: crates/office-parser/src/xml_data.rs
+Modified: 2026-12-04.
+Changes: project namespace-aware XML reader, owned schema plus borrowed record
+values, deterministic document-order records, distinct element/attribute paths,
+inherited scalars, mixed-text preservation, bounded allocation and task budgets,
+UTF-8/UTF-16 decoding, typed project workbook DTOs and Worker cancellation.
+No SDK workbook, filesystem, shared mutable locale, C++ or Emscripten runtime.
+Numeric recognition uses the project's lossless reader; locale dates and exact
+upstream collision ordering still require parity work and Office fixtures.
+The original source header is retained in the Rust port. Original license and
+additional attribution are retained alongside this file. No GUI assets copied.

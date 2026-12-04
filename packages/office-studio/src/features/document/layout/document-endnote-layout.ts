@@ -31,6 +31,16 @@ export class DocumentEndnoteLayout {
     this.sections = documentSectionIds(model)
   }
 
+  /** Section publication belongs to the same derived transaction as body
+   * pagination and column balancing. Source note models are never copied. */
+  checkpoint(): () => void {
+    const placed = [...this.placed], noticePages = [...this.noticePages]
+    return () => {
+      this.placed.clear(); for (const id of placed) this.placed.add(id)
+      this.noticePages.clear(); for (const page of noticePages) this.noticePages.add(page)
+    }
+  }
+
   finishSection(flow: DocumentSectionFlow, result: DocumentLayout, sectionId: string, final: boolean): void {
     const sectionIndex = this.sections.indexOf(sectionId)
     const references = [...this.labels.values()].filter(label => label.reference.kind === 'endnote' && !this.placed.has(label.reference.note.id)

@@ -276,3 +276,5 @@ XLSX 将 JSON 内联候选投影为 Excel 引号字符串，现有验证 sidecar
 草稿：[选区/匹配/相对公式/长度](../../packages/office-studio/tests/sheet-validation-selection.contract.test.js)5个声明；[真实命令/Facade/checkbox/权限/历史/公开重开](../../packages/office-studio/tests/sheet-data-validation-commands.contract.test.js)新增2个；[宿主只读选择和完整权限](../../packages/office-studio/tests/sheet-data-validation-host.contract.test.js)新增1个；[浏览器批量应用](../../tests/browser/sheet-data-toolbar.spec.ts)新增1个。全部未运行。真实XLSX读写沿用既有dataValidations writer/parser，本批未新增格式或声称Office样本已验收。
 
 静态：本批连同Solver增量18个TS/JS、880个相对引用零失败；2个Vue SFC及脚本解析、11个相对引用零失败；diff检查通过。未执行类型检查、测试、构建、Rust/WASM生成、dev、浏览器、Office往返或性能。大规则集合的主线程响应、交互焦点/输入法、多实例、源格式差异仍未验收；SHEET-13整体范围未缩减。
+
+同轮补修：list/checkbox等不按应用格平移的公式规则，将实际formulaAnchor纳入相同设置签名，避免不同锚点的`=ROW()`被合并；批量匹配编辑要求新规则ID等于匹配来源ID，避免借匹配选项迁移另一当前规则。Facade的`updateMatchingDataValidations`同时携带捕获的expectedRulesSignature，规则集变化后拒绝应用。上述固定锚点与ID拒绝新增2个未运行草稿，选区契约文件由5增至7个声明。依旧只修改既有权威规则/事务，无新UI根或IO协议。

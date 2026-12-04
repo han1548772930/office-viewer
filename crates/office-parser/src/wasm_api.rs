@@ -35,6 +35,7 @@ async fn parse(
     file_name: String,
     control: JsValue,
     parser: Parser,
+    xml_data: bool,
 ) -> Result<JsValue, JsValue> {
     reject_linear_memory_input(&bytes.buffer())?;
     let context: TaskControl = from_control(control)?;
@@ -61,7 +62,17 @@ async fn parse(
         .max_input_bytes
         .min(context.budget.max_working_bytes);
     let input = copy_bytes_in(&bytes, maximum, &mut transfer)?;
-    let envelope = parser(&input, &file_name).map_err(to_js_error)?;
+    let envelope = if xml_data && file_name.to_ascii_lowercase().ends_with(".xml") {
+        crate::xml_data::parse_with_budget(
+            &input,
+            &file_name,
+            context.budget.max_working_bytes as usize,
+            context.budget.max_output_bytes as usize,
+        )
+    } else {
+        parser(&input, &file_name)
+    }
+    .map_err(to_js_error)?;
     drop(input);
     transfer.control_dto_conversions += 1;
     to_control(&ParseResult {
@@ -82,7 +93,7 @@ pub async fn parse_office(
     file_name: String,
     control: JsValue,
 ) -> Result<JsValue, JsValue> {
-    parse(bytes, file_name, control, parse_office_bytes).await
+    parse(bytes, file_name, control, parse_office_bytes, true).await
 }
 
 #[wasm_bindgen]
@@ -91,7 +102,7 @@ pub async fn parse_excel(
     file_name: String,
     control: JsValue,
 ) -> Result<JsValue, JsValue> {
-    parse(bytes, file_name, control, parse_excel_bytes).await
+    parse(bytes, file_name, control, parse_excel_bytes, true).await
 }
 
 #[wasm_bindgen]
@@ -100,7 +111,7 @@ pub async fn parse_document(
     file_name: String,
     control: JsValue,
 ) -> Result<JsValue, JsValue> {
-    parse(bytes, file_name, control, parse_document_bytes).await
+    parse(bytes, file_name, control, parse_document_bytes, false).await
 }
 
 #[wasm_bindgen]

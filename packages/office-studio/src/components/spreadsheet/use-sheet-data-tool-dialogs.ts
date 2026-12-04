@@ -1,6 +1,6 @@
 import { onScopeDispose, reactive, watch, type Ref } from 'vue'
 
-type DataTool = 'textImport' | 'textToColumns' | 'removeDuplicates' | 'goalSeek' | 'solver'
+type DataTool = 'xmlImport' | 'textImport' | 'textToColumns' | 'removeDuplicates' | 'goalSeek' | 'solver'
 
 /** One workbench owns these dialogs. Each tool excludes only itself, so API
  * openings obey the same mutual exclusion as Ribbon openings in either order. */

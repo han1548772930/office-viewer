@@ -66,7 +66,7 @@ async fn parsing_rechecks_working_budget_after_the_input_grows_during_yield() {
     let buffer = ArrayBuffer::new_with_options(8, &ArrayBufferOptions::new(64));
     let bytes = Uint8Array::new(buffer.as_ref());
     grow_while_pending(
-        parse(bytes, "fixture.xlsx".into(), control(), never_parse),
+        parse(bytes, "fixture.xlsx".into(), control(), never_parse, false),
         &buffer,
     )
     .await;
@@ -77,4 +77,52 @@ async fn snapshot_normalization_rechecks_working_budget_after_yield() {
     let buffer = ArrayBuffer::new_with_options(8, &ArrayBufferOptions::new(64));
     let bytes = Uint8Array::new(buffer.as_ref());
     grow_while_pending(normalize_document_snapshot(bytes, control()), &buffer).await;
+}
+
+#[wasm_bindgen_test(async)]
+async fn xml_import_obeys_expanded_output_budget_and_releases_failed_owner() {
+    let source = Uint8Array::from(b"<r><item>1</item><item>2</item></r>".as_slice());
+    let mut context = TaskControl {
+        protocol_version: bridge::CONTROL_VERSION,
+        request_id: "xml-budget".into(),
+        unit_id: "xml-book".into(),
+        base_revision: 1,
+        kind: TaskKind::Parse,
+        budget: TaskBudget {
+            max_input_bytes: 4096,
+            max_output_bytes: 1,
+            max_working_bytes: 1_000_000,
+        },
+    };
+    let rejected = super::parse_office(
+        source.clone(),
+        "data.xml".into(),
+        bridge::to_control(&context).expect("control"),
+    )
+    .await;
+    assert!(
+        rejected.is_err(),
+        "expanded XML cannot escape the output budget"
+    );
+    context.budget.max_output_bytes = 1_000_000;
+    let result = super::parse_office(
+        source,
+        "data.xml".into(),
+        bridge::to_control(&context).expect("control"),
+    )
+    .await
+    .expect("subsequent parse recovers");
+    let transfer = Reflect::get(&result, &JsValue::from_str("transfer")).expect("transfer");
+    assert_eq!(
+        Reflect::get(&transfer, &JsValue::from_str("inputCopies"))
+            .expect("copy count")
+            .as_f64(),
+        Some(1.0)
+    );
+    assert_eq!(
+        Reflect::get(&transfer, &JsValue::from_str("outputCopies"))
+            .expect("copy count")
+            .as_f64(),
+        Some(0.0)
+    );
 }

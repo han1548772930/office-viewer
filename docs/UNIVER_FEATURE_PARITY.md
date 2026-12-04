@@ -1,5 +1,9 @@
 # 完整功能与 Pro 对齐清单
 
+2026-12-04 最新批量：[XML导入全链路与六工具互斥](feature-evidence/SHEET-text-import-2026-12-04.md#xml-data-import-2026-12-04)、[Docs整块回退与联合容量循环](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-block-group-capacity-2026-12-04)已落盘，Rust/原子事务/Ant/Facade及草稿同步补齐。仅静态检查，全部未验收；原完整范围不变，不重扫Univer。
+
+2026-12-04 最新续接：[导入自动识别/开放参数和五数据工具互斥](feature-evidence/SHEET-text-import-2026-12-04.md#text-import-batch-boundaries-2026-12-04)、[迷你图/去重WASM预算与生命周期](feature-evidence/COMMON-11-wasm-performance.md#data-tools-wasm-owner-2026-12-04)、[Docs注释模式回退及项目空尾页收尾](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-note-mode-replay-2026-12-04)。已落盘且仍未验收；跨段落/表格整体回退、联合容量及全量其它差项保留，不重扫Univer。
+
 2026-12-04 批量续接[文本/CSV外部数据导入](feature-evidence/SHEET-text-import-2026-12-04.md)，共用Rust/Worker、权限、命令/Facade、覆盖确认与一次历史；数据验证补固定公式锚点和规则版本保护。Docs补[完整keep链/多目的片段](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-note-chain-fragments-2026-12-04)及[子栏父位置与当前段落回放](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-column-parent-replay-2026-12-04)。全部未验收，测试/构建继续后置，原完整范围不变。
 
 2026-12-04 本批补[Solver结构证明、严格约束精度和输出预算](feature-evidence/SHEET-solver-2026-12-04.md#solver-affinity-2026-12-04)，以及[Docs目的帧联合分页要求](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-note-joint-requirement-2026-12-04)。证明范围外公式和未知帧内容回退继续保留为差项，未运行验收。

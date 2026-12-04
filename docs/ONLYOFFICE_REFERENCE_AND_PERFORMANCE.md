@@ -1,5 +1,13 @@
 # ONLYOFFICE 源码参考、复用与性能方案
 
+2026-12-04 新增[XML导入批量链路](feature-evidence/SHEET-text-import-2026-12-04.md#xml-data-import-2026-12-04)：固定web-apps的DataTab/ImportFromXmlDialog、固定Cell SDK的Pmj/X9i/Omj，以及固定x2t的XMLReader2/XMLMap/XMLConverter2/ColumnNameController/XLSXTableController提供实际来源。C++结构与记录展开适配到项目内[xml_data.rs](../crates/office-parser/src/xml_data.rs)，使用现有namespace XML树、typed workbook DTO、Parser Worker及协议2，UI统一Ant。来源、修改、AGPL与附加归属已落盘到[NOTICE](../third_party/onlyoffice-xml-data/NOTICE)、[LICENSE](../third_party/onlyoffice-xml-data/LICENSE)、[ATTRIBUTION](../third_party/onlyoffice-xml-data/ATTRIBUTION)，工作台现有开源声明增加XML来源；未引入SDK/C++/Emscripten运行时或GUI资产。
+
+XML新表和现有范围共用一次内容事务；复制为Worker一入transferable、JS→WASM非空字节一次，结果走serde控制DTO和Worker结构化消息；UI读取/字符串编码/模型复制另计，未称全链路零拷贝。结构/展开估算服从任务预算，取消通过终止解析owner，实测内存/长任务/Office差异与完整WASM审阅均后置。独立重复集合、namespace、混合文字、数字及上游同名列/日期识别的适配与缺口已记录，均未验收。
+
+2026-12-04 前批[外部文本/CSV导入](feature-evidence/SHEET-text-import-2026-12-04.md)：固定web-apps的DataTab.js文件/URL回调和OpenDialog.js编码、范围、分隔与预览为入口依据，固定x2t的`core/OOXML/Binary/Sheets/Reader/CSVReader.cpp`为sep声明、引号、CR/LF及记录语义依据。该CSV批没有复制C++文件、SDK或Backbone资产，使用现有Rust分列状态机、Vue/Ant和工作簿事务适配，没有新增依赖。自动识别采用本地有界猜测，与SDK细节一致性仍未核实；XML新表续接状态以上段为准。
+
+同轮[Docs注释模式回退与尾页收尾](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-note-mode-replay-2026-12-04)继续使用已记录Word SDK行为；[数据工具WASM边界](feature-evidence/COMMON-11-wasm-performance.md#data-tools-wasm-owner-2026-12-04)是本项目平台纠错，不称为移植x2t迷你图内核。所有草稿、真实Office互操作与性能验证后置，未宣称性能提高。
+
 2026-12-04 续接[规划求解](feature-evidence/SHEET-solver-2026-12-04.md)：固定 web-apps 的四个 Solver 窗口及 Cell SDK `u.$e/Mmd/sDk/tDk/ld`、`e.YUj/g7j` 为行为证据；本地独立实现 Rust 两阶段 simplex 和已有公式引擎试算，没有复制 SDK 或新增第三方运行依赖。原生参数复用 `solver_*` 隐藏局部名称和现有 writer/parser。SDK 枢轴与本地 Bland 规则、作者暂写与候选提交、限额/关闭参数等差异如实登记；无性能结论。
 
 同批补[Solver结构证明](feature-evidence/SHEET-solver-2026-12-04.md#solver-affinity-2026-12-04)及[数据验证选区/相同设置批量编辑](feature-evidence/SHEET-13-validation-rules.md#sheet-13-onlyoffice-selection-batch-2026-12-04)。后者核对Cell SDK `adf/yva/Tbk/isEqual/TOk/HLf` 和窗口32/255输入长度；复用本地模型/命令/Worker，不复制SDK，实现差异与未验收项落在专题。

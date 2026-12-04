@@ -13,6 +13,9 @@ import { executeSheetWorkbenchCommand } from '../features/sheet-workbench/sheet-
 import { useSheetTextToColumns } from './spreadsheet/use-sheet-text-to-columns.ts'
 import SheetTextToColumnsDialog from './spreadsheet/SheetTextToColumnsDialog.vue'
 import { useSheetTextImport } from './spreadsheet/use-sheet-text-import.ts'
+import { useSheetXmlImport } from './spreadsheet/use-sheet-xml-import.ts'
+import SheetXmlImportDialog from './spreadsheet/SheetXmlImportDialog.vue'
+import { SHEET_XML_IMPORT_COMMANDS } from '../api/sheet-xml-import-commands.ts'
 import { useSheetDataToolDialogs } from './spreadsheet/use-sheet-data-tool-dialogs.ts'
 import SheetTextImportDialog from './spreadsheet/SheetTextImportDialog.vue'
 import { SHEET_TEXT_IMPORT_COMMANDS } from '../api/sheet-text-import-commands.ts'
@@ -1660,6 +1663,17 @@ const textImportUi = useSheetTextImport({
   },
   focus: () => spreadsheetCanvas.value?.focus(), notify: message => emit('notify', { type: 'error', message }),
 })
+const xmlImportUi = useSheetXmlImport({
+  state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
+    active: workbenchActive.value, blocked: dataToolDialogs.blocked('xmlImport') || dataPanelHostBlocked.value || dataPanelOpen.value || !!quickSortRequest.value,
+    ranges: selectedModelRanges() }),
+  refresh: (studio, unitId, current) => {
+    const model = studio.getWorkbookModel(unitId)
+    if (model && current()) applyExternalWorkbook(readStudioWorkbookView(model))
+    if (current()) commitHistory({ prepared: true, syncSelection: false, current })
+  },
+  focus: () => spreadsheetCanvas.value?.focus(), notify: message => emit('notify', { type: 'error', message }),
+})
 const textToColumnsUi = useSheetTextToColumns({
   state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
     active: workbenchActive.value, blocked: dataToolDialogs.blocked('textToColumns') || dataPanelHostBlocked.value || dataPanelOpen.value || !!quickSortRequest.value,
@@ -1706,6 +1720,7 @@ const solverUi = useSheetSolver({
   focus: () => spreadsheetCanvas.value?.focus(), notify: (message, success) => emit('notify', { type: success ? 'success' : 'error', message }),
 })
 dataToolDialogs.bind('textImport', textImportUi.request)
+dataToolDialogs.bind('xmlImport', xmlImportUi.request)
 dataToolDialogs.bind('textToColumns', textToColumnsUi.request)
 dataToolDialogs.bind('removeDuplicates', removeDuplicatesUi.request)
 dataToolDialogs.bind('goalSeek', goalSeekUi.request)
@@ -1920,6 +1935,7 @@ const ribbonTabs = computed(() => createSheetRibbon({
   hyperlinkAvailable: canOpenHyperlinkDialog(),
   canSort: canSortDataRange.value,
   textImportCanOpen: textImportUi.canOpen.value,
+  xmlImportCanOpen: xmlImportUi.canOpen.value,
   textToColumnsCanOpen: textToColumnsUi.canOpen.value,
   removeDuplicatesCanOpen: removeDuplicatesUi.canOpen.value,
   goalSeekCanOpen: goalSeekUi.canOpen.value,
@@ -4252,6 +4268,8 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (commandId === OPEN_SHEET_GOAL_SEEK_OPERATION) { goalSeekUi.open(); return }
   if (goalSeekUi.request.value) return
   if (commandId === SHEET_TEXT_IMPORT_COMMANDS.open) { textImportUi.open(); return }
+  if (commandId === SHEET_XML_IMPORT_COMMANDS.open) { xmlImportUi.open(); return }
+  if (xmlImportUi.request.value) return
   if (textImportUi.request.value) return
   if (commandId === OPEN_SHEET_REMOVE_DUPLICATES_OPERATION) { removeDuplicatesUi.open(); return }
   if (removeDuplicatesUi.request.value) return
@@ -4810,6 +4828,9 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       @update:open="pivotChartContext.setOpen" @busy-change="pivotChartContext.setBusy" @owner-change="pivotChartContext.ownerChanged" @applied="pivotChartContext.applied" @closed="pivotChartContext.closed" />
     <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerSourceRange" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
     <SheetQuickSortRangeDialog v-if="quickSortRequest" :request="quickSortRequest" :editable="quickSortEditable" @choose="chooseQuickSortRange" />
+    <SheetXmlImportDialog v-if="xmlImportUi.request.value" :request="xmlImportUi.request.value" :preview="xmlImportUi.preview.value"
+      :busy="xmlImportUi.busy.value" :editable="xmlImportUi.editable.value" :progress="xmlImportUi.progress.value"
+      @preview="xmlImportUi.load" @submit="xmlImportUi.submit" @change="xmlImportUi.invalidate" @cancel="xmlImportUi.close()" />
     <SheetTextImportDialog v-if="textImportUi.request.value" :request="textImportUi.request.value" :preview="textImportUi.preview.value"
       :busy="textImportUi.busy.value" :editable="textImportUi.editable.value" :progress="textImportUi.progress.value"
       @preview="textImportUi.load" @submit="textImportUi.submit" @change="textImportUi.invalidate" @cancel="textImportUi.close()" />

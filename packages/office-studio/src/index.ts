@@ -788,3 +788,8 @@ export { registerSheetTextImportEditor } from './api/sheet-text-import-editors.t
 export type { SheetTextImportEditor } from './api/sheet-text-import-editors.ts'
 export { readSheetTextImportSource } from './features/sheet-workbench/sheet-text-import.ts'
 export type { SheetTextImportReadOptions, SheetTextImportPreview, SheetTextImportResult } from './features/sheet-workbench/sheet-text-import.ts'
+export { SHEET_XML_IMPORT_COMMANDS, bindSheetXmlImportRuntime, registerSheetXmlImportCommands } from './api/sheet-xml-import-commands.ts'
+export type { SheetXmlImportInput, SheetXmlImportRuntime } from './api/sheet-xml-import-commands.ts'
+export { registerSheetXmlImportEditor } from './api/sheet-xml-import-editors.ts'
+export type { SheetXmlImportEditor } from './api/sheet-xml-import-editors.ts'
+export type { SheetXmlImportResult } from './features/sheet-workbench/sheet-xml-import.ts'

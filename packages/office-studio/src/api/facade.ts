@@ -25,6 +25,8 @@ import type { SheetRemoveDuplicatesOptions, SheetRemoveDuplicatesRuntime, SheetR
 import { SheetSplitDelimiterType, type SheetTextToColumnsOptions } from '../features/sheet-workbench/sheet-text-to-columns.ts'
 import type { SheetTextToColumnsAsyncOptions } from '../features/sheet-workbench/sheet-text-to-columns-async.ts'
 import { SHEET_TEXT_IMPORT_COMMANDS, bindSheetTextImportRuntime, sheetTextImportCommandInput } from './sheet-text-import-commands.ts'
+import { SHEET_XML_IMPORT_COMMANDS, bindSheetXmlImportRuntime, sheetXmlImportCommandInput, type SheetXmlImportRuntime } from './sheet-xml-import-commands.ts'
+import { SHEET_XML_IMPORT_MAX_BYTES, type SheetXmlImportResult } from '../features/sheet-workbench/sheet-xml-import.ts'
 import { readSheetTextImportSource, type SheetTextImportPreview, type SheetTextImportResult } from '../features/sheet-workbench/sheet-text-import.ts'
 import { createComputeDeadline } from '../compute/deadline.ts'
 import { sheetDataQuery } from './sheet-data-query'
@@ -2855,6 +2857,40 @@ export class FRange {
   }
   openTextImportDialog(options: SheetTextToColumnsOptions & { text?: string } = {}): boolean {
     return this.api.executeCommandSync(SHEET_TEXT_IMPORT_COMMANDS.open, { ...options, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) })
+  }
+  /** XML data shares the parser Worker and publishes one workbook transaction. */
+  async importXml(text: string, options: SheetXmlImportRuntime & { newWorksheet?: boolean; name?: string; allowOverwrite?: boolean } = {}): Promise<SheetXmlImportResult | false> {
+    const { signal, timeoutMs, onProgress, ...settings } = options
+    const input = bindSheetXmlImportRuntime({ ...settings, text, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) }, { signal, timeoutMs, onProgress })
+    return this.api.executeCommand<typeof input, SheetXmlImportResult | false>(SHEET_XML_IMPORT_COMMANDS.apply, input)
+  }
+  async previewXmlImport(text: string, options: SheetXmlImportRuntime & { newWorksheet?: boolean; name?: string } = {}): Promise<SheetTextImportPreview | false> {
+    const { signal, timeoutMs, onProgress, ...settings } = options
+    const input = bindSheetXmlImportRuntime({ ...settings, text, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) }, { signal, timeoutMs, onProgress })
+    return this.api.executeCommand<typeof input, SheetTextImportPreview | false>(SHEET_XML_IMPORT_COMMANDS.preview, input)
+  }
+  async importXmlFile(source: Blob | string, options: SheetXmlImportRuntime & { encoding?: string; newWorksheet?: boolean; name?: string; allowOverwrite?: boolean } = {}): Promise<SheetXmlImportResult | false> {
+    const { signal, timeoutMs, onProgress, encoding, ...settings } = options
+    const query = sheetDataQuery(this.api, this.unitId, this.sheetId), revision = this.api.getWorkbookRevision(this.unitId)
+    const prepared = sheetXmlImportCommandInput({ ...settings, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range), expectedRevision: revision })
+    const current = () => {
+      query.access.assertCurrent?.(); this.api.assertCanViewWorksheet(this.unitId, this.sheetId)
+      if (!prepared.newWorksheet) {
+        if (query.sheet.chartSheet) throw new Error('图表工作表不能导入单元格数据。')
+        this.api.assertCanEditWorksheet(this.unitId, this.sheetId); this.api.assertCanViewRange(this.unitId, this.sheetId, prepared.range)
+        this.api.assertCanEditRange(this.unitId, this.sheetId, prepared.range)
+      }
+      query.access.assertCurrent?.()
+    }
+    current()
+    const deadline = createComputeDeadline(timeoutMs)
+    const text = await readSheetTextImportSource(source, { signal, timeoutMs: deadline.remainingMs(), encoding, maxBytes: SHEET_XML_IMPORT_MAX_BYTES, assertCurrent: current })
+    current()
+    const input = bindWorkbookCommandGuard(bindSheetXmlImportRuntime({ ...prepared, text }, { signal, timeoutMs: deadline.remainingMs(), onProgress }), current)
+    return this.api.executeCommand<typeof input, SheetXmlImportResult | false>(SHEET_XML_IMPORT_COMMANDS.apply, input)
+  }
+  openXmlImportDialog(options: { text?: string; newWorksheet?: boolean; name?: string } = {}): boolean {
+    return this.api.executeCommandSync(SHEET_XML_IMPORT_COMMANDS.open, { ...options, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) })
   }
   /** Local async extension for qualified text, explicit overwrite and large data. */
   async splitTextToColumnsAsync(options: SheetTextToColumnsOptions & SheetTextToColumnsAsyncOptions & { allowOverwrite?: boolean } = {}): Promise<this> {

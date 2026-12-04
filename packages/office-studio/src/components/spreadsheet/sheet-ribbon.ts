@@ -107,6 +107,7 @@ export interface SheetRibbonState {
   hyperlinkAvailable?: boolean
   canSort: boolean
   textImportCanOpen?: boolean
+  xmlImportCanOpen?: boolean
   textToColumnsCanOpen?: boolean
   removeDuplicatesCanOpen?: boolean
   goalSeekCanOpen?: boolean
@@ -488,6 +489,9 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           button('sheet.operation.open-text-import', '从文本/CSV 导入', { icon: TableCellsSplit, showLabel: true, order: 7,
             disabled: !state.hasSheet || state.textImportCanOpen !== true, disabledReason: '请选择可读写的目标区域，并结束编辑',
             gridLayout: { row: 2, column: 4, showLabel: true } }),
+          button('sheet.operation.open-xml-import', '从 XML 导入', { icon: TableCellsSplit, showLabel: true, order: 8,
+            disabled: !state.hasSheet || state.xmlImportCanOpen !== true, disabledReason: '请选择可读工作表，并结束编辑',
+            gridLayout: { row: 1, column: 5, showLabel: true } }),
           ...outlineItems,
         ] },
         { id: 'rules', title: '规则', order: 20, items: [

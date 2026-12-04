@@ -102,6 +102,9 @@ mod workbook_reader;
 #[path = "sparkline_parts.rs"]
 mod xlsx_color_resources;
 mod xlsx_parts;
+mod xml_data;
+#[cfg(test)]
+mod xml_data_tests;
 
 pub use document_snapshot::{DocumentSnapshotNormalization, normalize_document_snapshot_bytes};
 pub use model::{
