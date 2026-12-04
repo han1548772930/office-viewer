@@ -242,3 +242,65 @@ Vite 报错修复后，用项目已安装 Vite 的 `transformWithOxc` 转换实�
 本记录只证明已落盘的兼容修复和以上编译结果；65 个功能组继续保持未验收。
 
 关联：[功能清单](../UNIVER_FEATURE_PARITY.md)、[WASM 平台契约](../RENDERING_AND_COMPUTE_STANDARD.md#wasm-platform-contract)、[既有基准及协议 2 草稿](COMMON-11-wasm-performance.md#common-11-compute-benchmark)。
+
+
+<a id="wasm-onlyoffice-review-2026-12-04"></a>
+## ONLYOFFICE 续接与全部 WASM 相关代码核查
+
+2026-12-04 用户要求主要查看 ONLYOFFICE，同时检查已有实现和全部 WASM 相关代码。以下为范围和逐项进展；已读接口不等于整个 crate 已完成审阅，静态修改不等于真实 WASM 验收。
+
+| 范围 | 本轮已读落点 | 进展及未完成项 |
+| --- | --- | --- |
+| `office-parser` | `wasm_api.rs`、输入 owner、`parser.rs` / CSV / DOCX/XLSX 入口、`parser.worker.ts` / `wasmAdapter.ts` 的协议 2、预算和 terminate 取消；rxls 0.1.4 原生文本限额及图表嵌入读取 | CSV `sep=` 已移植；`text_truncated` 成功发布已改为失败，正文工作簿和图表嵌入均共用完整性边界。超过底层限额的完整导入仍待实现；`maxWorkingBytes` 输入检查不能证明解压和模型总峰值受控 |
+| `office-writer` | `wasm_api.rs`、`delimited.rs`、OPC / PDF 结果 owner、`export.worker.ts` / `pdf.worker.ts` | CSV 首格声明同形文本已保护；JSON/UTF-8、逐格式保真及峰值预算继续核查 |
+| `office-compute` | `wasm.worker.ts` API、client/task/guard、`text_to_columns` / `sparkline` / `remove_duplicates` Rust、绑定和 Worker | 修复空数组复制计数、6 分隔符和输出所有权检查；新增去重 typed keys/稳定索引，shaping/bidi、公式、透视和其他计算继续逐项核查 |
+| `office-wasm-bridge` | `control.rs` / `buffers.rs` / `retained_buffer.rs` / `scheduler.rs` / `dto.rs` / `strict_dto.rs` 及 TS 协议 | 核查 scoped view、DTO、lease 与 memory.grow；公共 `requireIndependentOutput` 已补 detached 检查；allocator、DOM、调度与全部调用者继续审阅 |
+| `office-io-common` | 既有 CSV reader/number/writer 与新增 `delimited/separator_directive.rs` | 已移植 ONLYOFFICE `CSVReader::Impl::Read` 指定分支；其余 OOXML、资源、字体、容器模块继续核对 |
+| Docs 和布局 Worker | text preparation → Rust bidi/shaping → pagination Worker，以及字体/LaTeX | Docs 子任务处理准备复制和布局；不能将分页 Worker 一概称为 Rust 内核 |
+| 构建与生成物 | 根 `package.json`、parser/compute/writer/bridge 构建入口、`scripts/build-wasm-all.js` 与 public 生成物约定 | 仅核对入口和版本，不运行生成；统一验证时重新生成匹配 JS/WASM，旧产物不能验证新绑定 |
+
+本轮初始静态范围计数（包含 crate 内测试，排除 target）：`office-parser` 153 个 Rust 文件，`office-writer` 166 个，`office-compute` 60 个，`office-wasm-bridge` 14 个，`office-io-common` 94 个。续接新增 `workbook_reader.rs` 和段落间距来源/草稿两文件，parser 范围为 156 个；去重 kernel/binding 两文件使 compute 范围为 62 个。这些是待审范围，不能作为已审或完成数量。
+
+复制统计纠错：`BoundaryCopyStats::input/output` 只记录非空复制，TS `guards.ts` 原先固定分列 2 入/3 出、迷你图 4 入/5 出，空数组会误报协议错误。现由控制 DTO 推导输入计数，由返回有效区间推导输出计数，避免读取已被 transfer 分离的输入视图。transfer 仍传递独立空 buffer，计数与非空复制不同；offset/sentinel 数组仍按真实字节记录。
+
+分列与迷你图结果 reader 增加完整 backing、独立 buffer、subview 和 detached 检查；共享 [task-protocol.ts](../../packages/office-studio/src/platform/wasm/task-protocol.ts)也拒绝已分离的空 buffer。协议要求完整独立输出，不能从一个 buffer 的不同视图冒充多个所有者。这些检查不代表浏览器可以从一个裸 buffer 自动判断任意 WASM linear memory，绑定端与 Worker 的所有权仍需共同保证。
+
+新增或扩展草稿：[分列 compute](../../packages/office-studio/tests/text-to-columns-compute.contract.test.js)、[迷你图协议](../../packages/office-studio/tests/sparkline-samples-protocol.contract.test.js)、[共享协议 2](../../packages/office-studio/tests/wasm-protocol-v2.contract.test.js)及 Rust `text_to_columns_wasm.rs` / `sparkline_wasm.rs` 真实绑定用例。修复协议 mock 缺少 `create_text_to_columns` 的初始化前提。empty/detached/memory.grow、复制字节和 owner 释放均须在统一阶段执行，当前 **未运行**。
+
+Rust 仅做源码格式化；未执行 Cargo check/test、wasm-bindgen-test、前端构建、浏览器、Office 往返或性能基准。ONLYOFFICE web-comp 的 Worker/FS/global 耦合差异见 [参考文档](../ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)，不引入第二权威引擎，也不声称已有性能收益。
+
+### 完整性与其他计算结果的续查
+
+rxls 0.1.4 的 `src/lib.rs::MAX_TEXT_BYTES` 为 256 MiB，`xlsx.rs` / `ods.rs` 等 reader 达到限额后以 `text_truncated` 标记部分结果；它没有在本项目使用的 `Workbook::open` 接口上暴露可调文本限额。原 `parser.rs` 只追加警告，会让缺失文本进入可保存模型。[workbook_reader.rs](../../crates/office-parser/src/workbook_reader.rs)现在在 sidecar 和模型投影前返回 `ParserFailure`，详情含 `WORKBOOK_TEXT_LIMIT`。普通工作簿、嵌入 Office 文件及 DOCX 原生图表工作簿读取共用该检查；[validation.ts](../../packages/office-studio/src/parser/validation.ts)也拒绝带 `textTruncated:true` 的成功 envelope。该修正阻止发布不完整内容，**不是超限大文本完整解析能力已经实现**，扩大可处理范围及受控流式恢复仍在完整目标内。
+
+Rust 草稿覆盖部分结果拒绝、真实小型 XLSX Unicode 重开和原损坏格式错误；[parser-completeness.contract.test.js](../../packages/office-studio/tests/parser-completeness.contract.test.js)覆盖四种工作簿格式的 envelope 拒绝及正常归一化。限额触发的大样本、真实 parser WASM 和嵌入图表错误贯通仍待统一验证。
+
+逐项继续读取排序、筛选、公式数值、公式 RPC、透视、sheet-range 和 DrawingML 效果的结果 reader。确认其余现有 chart/slicer/bidi/shaping/checkbox/list-query 或 formula snapshot 已有 detached 检查；补公式数值错误空结果、空排序/筛选索引、公式 RPC 和透视空 buffer 的检查，并要求 DrawingML 像素覆盖完整独立输出区间。[公共 view 检查](../../packages/office-studio/src/platform/wasm/task-protocol.ts)只判断普通、完整、未分离的 buffer；WASM memory 身份与多视图别名仍分别检查。新增 [结果所有权草稿](../../packages/office-studio/tests/compute-output-ownership.contract.test.js)，并扩展 [sheet-range 草稿](../../packages/office-studio/tests/sheet-range-worker.contract.test.js)。这些草稿未运行。
+
+Docs 的输入打包、缓存复制、generation 和 pinned cache 预算修正见 [文本准备边界](DOC-text-preparation-boundaries-2026-12-04.md)。`preparation` 是独立计量域，没有修改 `ComputeResult.metrics` 或 Worker ABI，不将 JS 对象开销当作已测 TypedArray 字节。
+
+继续读取共享 `buffers.rs` 后，确认 `copy_bytes_in/copy_numbers_in/copy_indices_in` 原先只拦截当前 WASM memory 和 detached，直接调用绑定时仍可收到 SharedArrayBuffer，与 TS 普通任务协议不一致。现统一拒绝非普通 ArrayBuffer（`WASM_INPUT_SHARED`），在保留区分配和复制计数之前失败；计算层映射为 `COMPUTE_INVALID_INPUT`。这不启用共享内存计算，未来 shared/atomic 协议仍需单独实现。扩展 [真实 Worker 绑定草稿](../../crates/office-wasm-bridge/tests/worker_platform.rs)覆盖空/非空共享字节、数字和索引输入；若运行环境不提供 SharedArrayBuffer，该分支输出 `NOT COVERED`，不能计为已覆盖，统一阶段须另在 COOP/COEP 环境运行。当前尚未执行。
+
+### 去重任务与主线程准备截止时间
+
+`removeDuplicates` 已接统一协议 2、client/tasks/guards、compute Worker、Rust `create_remove_duplicates` 及 `TaskKind`。输入为完整独立 `Uint32Array` 字典键，绑定调用共享 `copy_indices_in`，用 `RetainedBuffer<u32>` 持有而不重复 clone；输出 owner 通过一次有效区间 copy 生成独立索引再 transfer，finally 释放 owner。输出须首行 0、严格递增且在输入范围内；空输入输出也拒绝 detached/subview。非空正常链为 1 次入站复制和 1 次出站复制，字节分别为 keys 和实际保留索引长度；空区间计 0 次复制，传输/DTO 单独统计。
+
+当前形状上限 1,048,576 行、16,384 键列、16M 键元素。TS/Rust 预算一致：`2*inputBytes + 2*maxOutputBytes + 72*rowCount + 8MiB`；主线程另计字典 UTF-16 与条目开销估算。工作分块让出通过既有 `compute_yield`；哈希碰撞逐行完整比较，内核不复制作者单元格。真实内存峰值/碰撞压力及取消延迟仍未测量。
+
+[deadline.ts](../../packages/office-studio/src/compute/deadline.ts)使异步分列/去重的数据准备、Worker排队/计算、解码和内容发布共享单调截止时间，Worker只取得剩余时间；默认30秒可由现有runtime选项调整。同步阶段在安全边界检查超时，不能宣称抢占式取消。超时/取消的候选不提交，新增草稿覆盖准备超时与回传超时。
+
+原协议2测试 fixture 和 `required` API 列表已增加 `create_remove_duplicates`；缺少新API的旧WASM产物仍明确拒绝。没有生成新产物或执行编译/运行；[去重 Worker 草稿](../../packages/office-studio/tests/remove-duplicates-compute.contract.test.js)、Rust绑定 `memory.grow`/释放/copy草稿及真实工作台往返均等待统一验证。此新增任务不代表其他WASM模块已全部审阅。
+
+### 可调整缓冲区、可恢复分配错误和写出字符串预算
+
+续接静态审阅确认：独立 `ArrayBuffer` 的零长度构造探针只发现 detached，不能发现 resizable buffer 缩小后越界的固定长度 TypedArray；后者的 length/byteLength 也变为0。共享 Rust [typed_array_access.rs](../../crates/office-wasm-bridge/src/typed_array_access.rs)通过可捕获的 TypedArray `values` 调用校验实际视图，再分配输入保留区；这是常数次边界检查，不扫描或复制 payload。合法空视图和调整后仍有效的 length-tracking 视图继续接受。新增错误 `WASM_BUFFER_OUT_OF_BOUNDS` 映射为 `COMPUTE_INVALID_INPUT`。
+
+Rust 三类独立输出数组改用 `#[wasm_bindgen(constructor, catch)]`，把可捕获的 JS 构造异常转为 `WASM_MEMORY_LIMIT`。失败不增加复制统计、不消耗源 owner，成功后仍只做一次有效区间复制。固定 `wasm-bindgen 0.2.130` 的 [catch说明](https://github.com/wasm-bindgen/wasm-bindgen/blob/0.2.130/guide/src/reference/attributes/on-js-imports/catch.md)和本地 `js-sys 0.3.107` 的 `new_with_length` 声明是此次绑定依据；构造前没有捕获异常的调用不能以返回 `Result` 签名推断已经可恢复。本改动不保证浏览器进程级 OOM 可恢复。
+
+TS [task-protocol.ts](../../packages/office-studio/src/platform/wasm/task-protocol.ts)共用 `isLiveArrayBufferView/isCompleteArrayBufferView`；任务入口、transfer、公式数值、排序/筛选、分列、迷你图、切片器、复选框及 Docs bidi/shaping 结果接受都已接入。输入 copy 模式保留合法 subview；输出/transfer 仍要求完整独立 backing，合法 DataView 读边界与 TypedArray 分开处理。没有修改协议版本或宣称任意裸 buffer 可检测全部 WASM 实例身份。
+
+写出 [snapshot-budget.ts](../../packages/office-studio/src/platform/wasm/snapshot-budget.ts)按 UTF-16 码元计算实际 UTF-8 字节数，匹配代理对及孤立代理项替换语义，不创建完整 TextEncoder 中间数组。[export.worker.ts](../../packages/office-studio/src/parser/export.worker.ts)在 JSON.parse 前检查输入，几何/透视适配后再次检查，同时计入仍持有的原/新字符串上界，核对返回 inputBytes。**这仅补已知字符串/入站字节预算**；JSON 对象、源 XML、OPC parts、ZIP和直接调用 String WASM API 的分配前预算仍未完整受控，不能称总峰值已达标或限制已全部解决。
+
+新增/扩展未运行草稿：[真实Worker绑定](../../crates/office-wasm-bridge/tests/worker_platform.rs)包含 resizable 缩小/恢复、确定性 JS 分配异常、owner重试与复制计数；[计算所有权](../../packages/office-studio/tests/compute-output-ownership.contract.test.js)覆盖 TS失效视图与输入拒绝；[写出字符串预算](../../packages/office-studio/tests/writer-snapshot-budget.contract.test.js)覆盖Unicode和原/新快照共存。当前只做静态检查和 rustfmt，未运行任何上述草稿。bridge 新增1个Rust源文件，范围由14增至15；仍不是已审数量。
+
+2026-12-04 本次续接的静态快照：修改/新增 TS/JS **124文件、2230相对模块引用、0失败**；Vue **9文件、614引用、0失败**（SFC、script语法和模板内存解析，不emit、不类型检查）；修改Markdown **11文件、1202相对路径/锚点、0失败**；`git -c core.safecrlf=false diff --check`通过；共享缓冲区适配与Worker草稿已rustfmt。此前98个TS/JS、2047引用及8个Vue、499引用属于上一静态快照。上述数字不代表功能验收、全库审阅或测试通过；后续在途增量继续分别登记。此次未执行测试、类型、构建、Cargo/WASM、dev、浏览器、Office往返或性能基准。

@@ -1,4 +1,5 @@
 import { ComputeError } from './errors.ts'
+import { isLiveArrayBufferView } from '../platform/wasm/task-protocol.ts'
 import { isRecord, COMPUTE_LIMITS } from './protocol.ts'
 import { DOCUMENT_BIDI_UNICODE_VERSION, type DocumentBidiParams, type DocumentBidiTask } from './document-bidi-protocol.ts'
 import type { DocumentShapingParams, DocumentShapingTask } from './document-shaping-protocol.ts'
@@ -37,8 +38,7 @@ export function estimateDocumentShapingMemory(params: DocumentShapingParams) {
 }
 function requireLive(views: Array<Uint16Array | Uint32Array | Uint8Array>): void {
   for (const view of views) {
-    if (!(view.buffer instanceof ArrayBuffer)) throw new ComputeError('COMPUTE_INVALID_INPUT', '文档文字计算必须使用可转移 ArrayBuffer')
-    try { new Uint8Array(view.buffer, 0, 0) } catch { throw new ComputeError('COMPUTE_INVALID_INPUT', '文档文字计算缓冲区已转移') }
+    if (!isLiveArrayBufferView(view)) throw new ComputeError('COMPUTE_INVALID_INPUT', '文档文字计算缓冲区已转移或超出范围')
   }
 }
 function splitsPair(text: Uint16Array, boundary: number): boolean {

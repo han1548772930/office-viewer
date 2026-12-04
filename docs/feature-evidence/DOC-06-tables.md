@@ -417,3 +417,17 @@ inputStateActive 沿用原普通 let；tableRibbonContext 显式读取既有 sto
 属性草稿使用真实 Ant 色值/数字输入准备可提交的修改，读取实际控件和按钮禁用状态，检查取消保留、Form submit 不改变模型/历史/事件；恢复后在重新 focus/selection 前检查控件启用，再通过真实应用提交一次历史，撤销/重做及公开保存后内部重开领域 blocks。控件数量有明确断言，不允许空集合使禁用检查通过。没有新建夹具文件、Mock、API、DTO、领域模型或 Worker/WASM 协议。
 
 该浏览器文件当前共 14 个 test 声明、30 个计划案例；本批新增 2 个声明、12 个案例，属性声明的两轮检查仍属各自同一个计划案例。运行结果为 0，主线统一静态检查与后续运行验证另行记录。本批沿用现有 antdv-next 与主题 ConfigProvider；真实主题弹层、hover、焦点/Windows 原生 IME、完整辅助 host 表格、创建/右键目标绑定、浏览器/Office 文件样本和性能继续保持未验收，DOC-06 总体状态不变。
+
+<a id="doc-06-public-table-offsets-2026-12-04"></a>
+
+### 2026-12-04 公开表格范围与移动坐标续接纠错（未验收）
+
+前线程提交 `3ab0de1` 已将 FDocumentTable 范围迁移到公开 body token 坐标；本批复用该实现，不重复清点 Univer。公开表格整体范围半开，包含 tableStart/tableEnd；行/单元格范围结束值包含关闭 token；`getCellContentRange()` 去掉单元格 token 与末尾 section LF，但保留最后 paragraph CR；`getCellInsertOffset()` 返回该 CR 的插入位。正文、六种 header/footer、note 与 noteDecoration 使用同一 scoped index。内层表格与合并覆盖格的地址按真实 owner 推导，接口 `offsetContract` 为 `public-body-tokens`。
+
+继续核查发现 `moveTableToOffset(offset)` 原样把公开 offset 传给内部纯文本换行坐标，前面已有表格、字段、范围或 note token 时可移动到错误段落或位置。[document-tables.ts](../../packages/office-studio/src/api/document-tables.ts) 现在先用 `documentPublicBodyIndex` 验证 UTF-16；确切结构起止用 `targetBlockId` + before/after，实际文字内使用 `documentPublicRangeToFlat`；没有真实文字或结构插入位的 row/cell 分隔符拒绝。表自身起始边界无内容更改，表内部目的地继续由现有 table mutation 拒绝。
+
+本批属于本地公开坐标协议纠错，没有新增 UI 根/子项、模型、命令或 Worker/WASM 协议；既有常驻/上下文/扩展入口数量不变。ONLYOFFICE 的表格操作仍参考固定 web-apps 控制器/菜单与已有表格功能台账；此公开 token 协议为项目既有 Facade 契约，不能宣称它是 ONLYOFFICE SDK 私有坐标。移动继续进入 `doc.command.table-move` 的 detached mutation、目标段权限/锁、字段/内容控件锚点重排、同一文档历史和保存链路。
+
+[document-table-host-facade.contract.test.js](../../packages/office-studio/tests/document-table-host-facade.contract.test.js) 新增 3 个声明/4 个计划案例：正文与 header 在另一表公开结尾移动、一次历史/undo/redo/公开 save 重开；前置嵌套表后的真实文字切分；非法偏移、surrogate pair、row delimiter、自身后代与拒绝目标的原子性。原文件已有公开 table/row/cell delimiter、嵌套表、合并格及多个 story 范围草稿，沿用不重写。
+
+本批测试与浏览器、类型/构建、Rust/WASM、Office 样本和性能均未运行；新增草稿不是验收结果。真实拖拽、复杂字段/脚注边界、页眉/页脚与 note 持久化、Office 原生文件往返和大样本仍按统一阶段验收，DOC-06 总体不变。

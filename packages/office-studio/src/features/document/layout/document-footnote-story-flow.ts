@@ -51,7 +51,7 @@ export function layoutDocumentPaginatedFootnotes(model: DocumentModel, bodyFlow:
         sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined }
       let pagination: DocumentNoteStoryPagination | undefined
       const sourceNote = { id: label.reference.note.id }
-      const flow = new DocumentSectionFlow(scoped, { pageFrame: frame,
+      const flow = new DocumentSectionFlow(scoped, { pageFrame: frame, paragraphSpacingHost: 'auxiliary',
         beforePageOverflow: target => pagination?.beforePageOverflow(target), onPageStart: target => pagination?.onPageStart(target) })
       const decorationResults = createDocumentFlowResult(flow)
       pagination = new DocumentNoteStoryPagination(rawNotes, (target, key) => {

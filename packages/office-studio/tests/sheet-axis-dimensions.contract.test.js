@@ -212,6 +212,32 @@ async function withStudio(workbook, run) {
 }
 const undoCount = studio => studio.editor.history.units[studio.activeWorkbookId]?.undo.length ?? 0
 
+test('axis and freeze commands share gesture generation/user guards and reject canceled publications', async () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  await withStudio(workbook, (studio, api) => {
+    const owner = { unitId: workbook.id, subUnitId: sheet.id, host: 'workbench', expectedRevision: studio.getWorkbookRevision(workbook.id),
+      expectedHistoryGeneration: studio.editor.history.captureSavepoint(workbook.id).generation, expectedUserId: studio.currentUserId }
+    for (const patch of [{ expectedHistoryGeneration: owner.expectedHistoryGeneration + 1 }, { expectedUserId: 'different-user' }]) {
+      assert.throws(() => studio.executeCommandSync(SHEET_AXIS_DIMENSION_COMMANDS.deltaRowHeight,
+        { ...owner, ...patch, ranges: [range(2, 0, 2, sheet.columnCount - 1)], anchorRow: 2, deltaY: 12.5 }), /已更改/)
+      assert.throws(() => studio.executeCommandSync('sheet.command.set-frozen',
+        { ...owner, ...patch, startRow: 4, ySplit: 4, startColumn: 2, xSplit: 2 }), /已更改/)
+    }
+    assert.equal(undoCount(studio), 0)
+    const cancellation = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'sheet.command.set-frozen') event.cancel = true })
+    assert.equal(studio.executeCommandSync('sheet.command.set-frozen', { ...owner, startRow: 4, ySplit: 4, startColumn: 2, xSplit: 2 }), false)
+    assert.equal(undoCount(studio), 0); cancellation.dispose()
+    assert.equal(studio.executeCommandSync('sheet.command.set-frozen', { ...owner, startRow: 4, ySplit: 4, startColumn: 2, xSplit: 2 }), true)
+    assert.equal(undoCount(studio), 1)
+    const saved = api.getActiveWorkbook().save()
+    api.getActiveWorkbook().undo(); assert.equal(studio.getWorkbookModel(workbook.id).sheets[0].frozenRows ?? 0, 0)
+    api.getActiveWorkbook().redo(); assert.equal(studio.getWorkbookModel(workbook.id).sheets[0].frozenRows, 4)
+    api.createWorkbook({ ...saved, id: 'freeze-reopened' })
+    assert.equal(studio.getWorkbookModel('freeze-reopened').sheets[0].frozenRows, 4)
+    assert.equal(studio.getWorkbookModel('freeze-reopened').sheets[0].frozenCols, 2)
+  })
+})
+
 test('Facade forced sizes and shared command aliases target inactive sheets with one history and dimension event', async () => {
   const workbook = createBlankWorkbook(), second = createBlankSheet('Second'); workbook.sheets.push(second)
   await withStudio(workbook, (studio, api) => {

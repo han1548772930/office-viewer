@@ -18,6 +18,7 @@ import { documentTableSelectedTextTargets } from '../model/document-table-select
 import { cloneModel } from '../../../domain/serialization'
 import { applyDocumentBlockHostModel, documentModelForBlockHost } from './document-block-host'
 import { applyDocumentStoryBlockFormat, type DocumentStoryBlockFormat } from './document-story-block-edit'
+import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 
 export interface DocumentClearFormattingPlan {
   range: DocumentSelection
@@ -28,8 +29,8 @@ export interface DocumentClearFormattingState { available: boolean; reason?: str
 
 /** Resolve the same word and half-open paragraph targets for UI and public commands. */
 export function prepareDocumentClearFormatting(model: DocumentModel, selection: DocumentSelection, context: DocumentPermissionContext): DocumentClearFormattingPlan | undefined {
-  const range = documentPainterTarget(model, selection)
-  if (!range) return undefined
+  assertDocumentTextSelectionEditable(model, selection)
+  const range = documentPainterTarget(model, selection) ?? selection
   const { start, end } = orderedSelection(model, range)
   const all = textTargets(model)
   const first = all.findIndex(target => sameTarget(target, start))
@@ -41,6 +42,7 @@ export function prepareDocumentClearFormatting(model: DocumentModel, selection: 
   for (const target of targets) {
     const block = blockAtPoint(model, target)
     if (!block || !['paragraph', 'heading', 'quote', 'numbered', 'bullet', 'checklist'].includes(block.type)) return undefined
+    if (block.metadata.contentLocked === true) throw new Error('选中的段落含已锁定内容。')
     if (block.metadata.codeBlock && runText(block.runs) !== Reflect.get(block.metadata.codeBlock, 'source')) throw new Error('代码源文本与格式范围不一致，请重新载入文档后重试。')
   }
   assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, range))
@@ -86,8 +88,7 @@ export function prepareDocumentStoryClearFormatting(model: DocumentModel, reques
   let start = Math.min(request.start, request.end), end = Math.max(request.start, request.end)
   if (start === end) {
     const word = documentFormattingWordRange(buffer.value, start)
-    if (!word) return undefined
-    start = word.start; end = word.end
+    if (word) { start = word.start; end = word.end }
   }
   const content = documentStoryContent(section, request.story, model), defaults = documentStoryDefaultStyle(model)
   if (content.blocks !== undefined) {
@@ -106,11 +107,12 @@ export function prepareDocumentStoryClearFormatting(model: DocumentModel, reques
     const from = buffer.literalOffsets.findIndex(offset => offset === paragraph.startOffset)
     const to = index === content.paragraphs.length - 1 ? buffer.value.length
       : buffer.literalOffsets.findIndex((offset, position) => offset === paragraph.endOffset && buffer.value[position] === '\n')
-    if (start >= to + 1 || end <= from) return paragraph
+    if (start === end ? start < from || start > to : start >= to + 1 || end <= from) return paragraph
     assertDocumentStoryFormattingEditable(content, buffer.value, from, Math.min(buffer.value.length, to + 1))
     if (paragraph.metadata?.contentLocked === true) throw new Error('选中的页眉页脚段落含已锁定内容。')
     const metadata = { ...paragraph.metadata }
     for (const field of ['namedStyleType', 'styleId', 'numbering', 'list', 'html']) delete metadata[field]
+    metadata.documentParagraphStyleIdentity = 'named:normal'
     if (hasStorySourceFormat(metadata)) metadata.officeStoryParagraphFormatCleared = true
     return { ...paragraph, style: { ...defaults.paragraph }, ...(Object.keys(metadata).length ? { metadata } : { metadata: undefined }) }
   })
@@ -206,6 +208,7 @@ export function applyDocumentClearFormatting(model: DocumentModel, range: Docume
     clearBlockNumbering(block)
     delete block.checklist
     if (block.metadata.namedStyleType !== 'normal') delete block.metadata.namedStyleType
+    block.metadata.documentParagraphStyleIdentity = 'named:normal'
     delete block.metadata.html
     if (target.row !== undefined) {
       const container = model.blocks.find(candidate => candidate.id === target.blockId)

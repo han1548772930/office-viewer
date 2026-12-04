@@ -6,6 +6,7 @@ import { applySheetTextToColumns, normalizeSheetTextToColumnsOptions, planSheetT
   sheetTextToColumnsOverwriteCount, type SheetTextToColumnsOptions, type SheetTextToColumnsPlan } from '../features/sheet-workbench/sheet-text-to-columns.ts'
 import { planSheetTextToColumnsAsync, type SheetTextToColumnsAsyncOptions } from '../features/sheet-workbench/sheet-text-to-columns-async.ts'
 import type { OfficeComputeClient } from '../compute/client.ts'
+import { createComputeDeadline } from '../compute/deadline.ts'
 import { OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION, openSheetTextToColumnsEditor, disposeSheetTextToColumnsEditors } from './sheet-text-to-columns-editors.ts'
 import { assertSheetRangeChangedValuesValid } from '../features/sheet-workbench/sheet-range-editor-validation.ts'
 import { resolveSheetRangeCommandTarget } from './sheet-range-editor-commands.ts'
@@ -47,7 +48,7 @@ function coordinate(value: unknown): number {
  * evaluated while normalizing the serializable command DTO. */
 export function sheetTextToColumnsCommandInput(value: unknown): SheetTextToColumnsCommandInput {
   const input = plainFields(value, ['unitId', 'sheetId', 'subUnitId', 'range', 'delimiter', 'customDelimiter',
-    'treatMultipleDelimitersAsOne', 'textQualifier', 'expectedRevision', 'allowOverwrite'], '文本分列命令参数')
+    'treatMultipleDelimitersAsOne', 'textQualifier', 'detectNumbers', 'decimalSeparator', 'groupSeparator', 'colonDelimiter', 'expectedRevision', 'allowOverwrite'], '文本分列命令参数')
   const range = plainFields(input.range, ['startRow', 'endRow', 'startCol', 'endCol', 'startColumn', 'endColumn', 'rangeType', 'unitId', 'sheetId'], '文本分列源范围')
   if (range.startCol !== undefined && range.startColumn !== undefined && range.startCol !== range.startColumn
     || range.endCol !== undefined && range.endColumn !== undefined && range.endCol !== range.endColumn) throw new TypeError('文本分列源范围的列坐标不一致。')
@@ -57,10 +58,14 @@ export function sheetTextToColumnsCommandInput(value: unknown): SheetTextToColum
   if (normalized.startCol !== normalized.endCol) throw new RangeError('文本分列的源范围必须位于同一列。')
   if (input.treatMultipleDelimitersAsOne !== undefined && typeof input.treatMultipleDelimitersAsOne !== 'boolean') throw new TypeError('合并连续分隔符选项必须是布尔值。')
   if (input.allowOverwrite !== undefined && typeof input.allowOverwrite !== 'boolean') throw new TypeError('覆盖确认必须是布尔值。')
+  if (input.detectNumbers !== undefined && typeof input.detectNumbers !== 'boolean') throw new TypeError('识别数字选项必须是布尔值。')
+  if (input.colonDelimiter !== undefined && typeof input.colonDelimiter !== 'boolean') throw new TypeError('冒号分隔符选项必须是布尔值。')
   const textQualifier = stringField(input.textQualifier, '文本限定符')
   if (textQualifier !== undefined && textQualifier !== '' && textQualifier !== '"' && textQualifier !== "'") throw new TypeError('文本限定符无效。')
   const options = normalizeSheetTextToColumnsOptions({ delimiter: numberField(input.delimiter, '分隔符'),
-    customDelimiter: stringField(input.customDelimiter, '自定义分隔符'), treatMultipleDelimitersAsOne: input.treatMultipleDelimitersAsOne, textQualifier })
+    customDelimiter: stringField(input.customDelimiter, '自定义分隔符'), treatMultipleDelimitersAsOne: input.treatMultipleDelimitersAsOne, textQualifier,
+    detectNumbers: input.detectNumbers, decimalSeparator: stringField(input.decimalSeparator, '小数分隔符'), groupSeparator: stringField(input.groupSeparator, '千位分隔符'),
+    colonDelimiter: input.colonDelimiter })
   if (input.sheetId !== undefined && input.subUnitId !== undefined && input.sheetId !== input.subUnitId) throw new TypeError('文本分列的工作表标识不一致。')
   const result: SheetTextToColumnsCommandInput = { ...options, range: normalized, unitId: stringField(input.unitId, '工作簿标识'),
     sheetId: stringField(input.sheetId, '工作表标识'), subUnitId: stringField(input.subUnitId, '工作表标识'),
@@ -102,7 +107,7 @@ export function registerSheetTextToColumnsCommands(api: OfficeStudio, client: Of
       assertAllowed(plan)
       const sheet = candidate.sheets.find(value => value.id === target.sheetId)
       if (!sheet) throw new Error('文本分列的目标工作表已关闭。')
-      applySheetTextToColumns(sheet, plan, userId, maxWrites)
+      applySheetTextToColumns(sheet, plan, userId, maxWrites, candidate)
       assertSheetRangeChangedValuesValid(target.sheet, candidate, target.sheetId, { userId, region: api.regionalSettings.region.value })
     }, { preserveStyleInheritance: true, assertCurrent: () => assertAllowed(plan) })
     const published = api.getWorkbookModel(target.unitId), publishedRevision = api.getWorkbookRevision(target.unitId)
@@ -120,10 +125,12 @@ export function registerSheetTextToColumnsCommands(api: OfficeStudio, client: Of
   const async = api.registerCommand<unknown, boolean>(SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND, async raw => {
     const prepared = prepare(raw)
     const { target, input, query, revision, runtime, assertAllowed } = prepared
+    const deadline = createComputeDeadline(runtime?.timeoutMs)
+    const assertWithinDeadline = (plan?: SheetTextToColumnsPlan) => { deadline.check(); assertAllowed(plan); deadline.check() }
     const plan = await planSheetTextToColumnsAsync(target.sheet, target.ranges[0]!, input, {
-      ...runtime, unitId: target.unitId, revision, client, access: { ...query.access, assertCurrent: () => assertAllowed() },
+      ...runtime, unitId: target.unitId, revision, client, deadline, access: { ...query.access, assertCurrent: () => assertWithinDeadline() },
     })
-    return publish(prepared, plan, Math.min(16_000_000, Math.floor(client.memoryBudgetBytes / 256)))
+    return publish({ ...prepared, assertAllowed: assertWithinDeadline }, plan, Math.min(16_000_000, Math.floor(client.memoryBudgetBytes / 256)))
   }, { asynchronous: true })
   const open = api.registerCommand<unknown, boolean>(OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION, raw => {
     const prepared = prepare(raw)

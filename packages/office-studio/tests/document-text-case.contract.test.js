@@ -136,3 +136,36 @@ test('the new menu uses all five real commands and follows live text formatting 
   }
   for (const params of [{ mode: 'bad' }, { mode: 'upper', locale: '' }, { mode: 'lower', locale: 12 }]) assert.equal(documentCommandFromRibbon('doc.command.change-text-case', params), undefined)
 })
+
+test('case expansion preserves leading empty notes once and leaves visible custom note labels unchanged', () => {
+  const model = fixture(), first = createRun('', { metadata: { note: { type: 'footnote', noteId: 'first-note' } } })
+  const second = createRun('', { metadata: { note: { type: 'footnote', noteId: 'second-note' } } })
+  const visible = createRun('x', { metadata: { note: { type: 'footnote', noteId: 'visible-note' } } })
+  model.blocks[0].runs = [first, second, createRun('ß'), visible, createRun('tail')]
+  model.footnotes = Object.fromEntries([[first, 'first-note'], [second, 'second-note'], [visible, 'visible-note']].map(([run, id]) => [id, {
+    id, text: id, referenceBlockId: 'text', referenceRunId: run.id, customMark: run.text,
+    content: { runs: [createRun(id)], paragraphs: [], blocks: [paragraph('content-' + id, id)] },
+  }]))
+  const noteIds = [first.id, second.id, visible.id]
+  const selection = changeDocumentTextCase(model, select('text', 0, 6), { mode: 'upper' }, context)
+  assert.equal(runText(model.blocks[0].runs), 'SSxTAIL')
+  assert.deepEqual(model.blocks[0].runs.filter(run => run.metadata.note).map(run => run.id), noteIds)
+  assert.deepEqual(model.blocks[0].runs.filter(run => run.metadata.note).map(run => run.text), ['', '', 'x'])
+  assert.equal(model.footnotes['visible-note'].customMark, 'x'); assert.equal(selection.focus.offset, 7)
+})
+
+test('alphabetic note labels do not consume sentence initials or change their note mark', () => {
+  const model = fixture(), reference = createRun('x', { metadata: { note: { type: 'footnote', noteId: 'note' } } })
+  model.blocks[0].runs = [reference, createRun('hELLO')]
+  model.footnotes = { note: { id: 'note', text: 'Kept', customMark: 'x', referenceBlockId: 'text', referenceRunId: reference.id,
+    content: { runs: [createRun('Kept')], paragraphs: [], blocks: [paragraph('note-body', 'Kept')] } } }
+  changeDocumentTextCase(model, select('text', 0, 6), { mode: 'sentence' }, context)
+  assert.equal(runText(model.blocks[0].runs), 'xHello')
+  assert.equal(model.blocks[0].runs[0].id, reference.id); assert.equal(model.footnotes.note.customMark, 'x')
+})
+
+test('word expansion cannot normalize an invalid caret inside a surrogate pair', () => {
+  const model = fixture('A\u{10400}B'), before = cloneModel(model)
+  assert.throws(() => changeDocumentTextCase(model, select('text', 2, 2), { mode: 'lower' }, context))
+  assert.deepEqual(model, before)
+})

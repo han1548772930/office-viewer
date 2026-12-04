@@ -2,19 +2,24 @@ import type { DocumentModel, DocumentPermissionAction } from '../domain/model.ts
 import type { DocumentEditorCommandRequest } from './document-editor-commands.ts'
 import { assertDocumentSelectionCoordinates, resolveDocumentEditorSelection } from './document-editor-commands.ts'
 import { documentRunFormatPatch, runText, runsForTarget, type DocumentSelection, type RunPatch } from '../features/document/model/document-model.ts'
-import { DOCUMENT_STORY_KEYS, documentStoryInputEdit, isDocumentTextBoundary, type DocumentStoryRange } from '../features/document/model/document-story.ts'
+import { DOCUMENT_STORY_KEYS, documentStoryDefaultStyle, documentStoryInputEdit, isDocumentTextBoundary, type DocumentStoryRange } from '../features/document/model/document-story.ts'
 import { documentInputLocation, documentInputLocationCollapsed, sameDocumentInputLocation, sanitizeDocumentInputSelection, type DocumentInputLocation,
   type DocumentInputSession, type DocumentStoryInputCommit } from '../features/document/model/document-input-session.ts'
 import { selectionFontPatch } from '../features/document/model/document-font.ts'
 import { validateDocumentRunPatch } from '../features/document/model/document-run-range.ts'
 import { assertDocumentPermission, permissionTargetsForSelection, type DocumentPermissionContext } from '../features/document/permissions/document-permissions.ts'
 import { assertDocumentTextSelectionEditable } from '../features/document/services/document-text-formatting.ts'
-import { prepareDocumentStoryTextFormatting } from '../features/document/services/document-story-formatting.ts'
+import { documentFontSizeStoryRange, documentStorySelectionFormatting, prepareDocumentStoryTextFormatting } from '../features/document/services/document-story-formatting.ts'
+import { documentFontSizePatch, documentFontSizeSelection, documentFontSizeTypingPatch } from '../features/document/model/document-font-size.ts'
+import { selectionCollapsed } from '../features/document/model/document-model.ts'
 import { documentSectionIds, resolveSectionHeaderFooter } from '../features/document/services/section-header-footer.ts'
 import { storyBuffer } from '../features/document/services/story-editor.ts'
 import type { DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host.ts'
 import { documentModelForBlockHost, documentModelForStoredBlockHost, validateDocumentBlockHost } from '../features/document/services/document-block-host.ts'
 import { normalizeDocumentHeadingSelection } from '../features/document/headings/heading-collapse'
+import { prepareDocumentClearFormatting, prepareDocumentStoryClearFormatting } from '../features/document/services/document-clear-formatting'
+import { documentDefaultStyle } from '../features/document/model/document-default-style'
+import { documentPainterTarget, documentFormattingWordRange } from '../features/document/services/document-format-painter'
 
 export interface DocumentInputSelectionRequest {
   unitId: string
@@ -62,20 +67,55 @@ export function resolveDocumentInputLocation(model: DocumentModel, selection: Do
 }
 
 /** Caret formatting validates the same permission, lock, Unicode and patch boundary before touching session state. */
-export function prepareCollapsedDocumentInputFormat(model: DocumentModel, request: DocumentEditorCommandRequest, context: DocumentPermissionContext):
+export function prepareCollapsedDocumentInputFormat(model: DocumentModel, request: DocumentEditorCommandRequest, context: DocumentPermissionContext, pending: RunPatch = {}):
   { selection: DocumentSelection; location: DocumentInputLocation; patch: RunPatch } | undefined {
-  if (request.command.id !== 'doc.command.format-text') return undefined
+  if (request.command.id !== 'doc.command.format-text' && request.command.id !== 'doc.command.change-font-size') return undefined
   const command = request.command, resolved = resolveDocumentInputLocation(model, request.selection, command.story, context, 'edit', command.host)
   if (!documentInputLocationCollapsed(resolved.location)) return undefined
-  const patch = documentRunFormatPatch(command.patch, command.clearFields)
+  const scoped = command.host ? documentModelForBlockHost(model, command.host, true) : model
+  let patch: RunPatch
+  if (command.id === 'doc.command.change-font-size') {
+    if (resolved.location.kind === 'story') {
+      const range = documentFontSizeStoryRange(model, resolved.location.range)
+      if (range.start !== range.end) return undefined
+      const style = documentStorySelectionFormatting(model, range, pending).styles[0]!
+      patch = documentFontSizePatch(style.fontSize!, command.direction)
+    } else {
+      if (!selectionCollapsed(documentFontSizeSelection(scoped, resolved.selection))) return undefined
+      patch = documentFontSizeTypingPatch(scoped, resolved.selection, command.direction, pending)
+    }
+  } else patch = documentRunFormatPatch(command.patch, command.clearFields)
   validateDocumentRunPatch(patch)
   if (resolved.location.kind === 'story') {
     const plan = prepareDocumentStoryTextFormatting(model, resolved.location.range, patch, context)
     return { ...resolved, patch: plan.typingPatch }
   }
-  const scoped = command.host ? documentModelForBlockHost(model, command.host, true) : model
   assertDocumentTextSelectionEditable(scoped, resolved.selection)
   return { ...resolved, patch: selectionFontPatch(scoped, resolved.selection, patch) }
+}
+
+/** A clear at a non-word caret still clears paragraph formatting in the content
+ * transaction. Publish these marks only after that command succeeds; unlike
+ * prepareCollapsedDocumentInputFormat, this does not replace the mutation. */
+export function prepareDocumentClearFormattingInput(model: DocumentModel, request: DocumentEditorCommandRequest, context: DocumentPermissionContext):
+  { selection: DocumentSelection; location: DocumentInputLocation; patch: RunPatch } | undefined {
+  if (request.command.id !== 'doc.command.clear-formatting') return undefined
+  const command = request.command, resolved = resolveDocumentInputLocation(model, request.selection, command.story, context, 'edit', command.host)
+  if (!documentInputLocationCollapsed(resolved.location)) return undefined
+  const scoped = command.host ? documentModelForBlockHost(model, command.host, true) : model
+  if (resolved.location.kind === 'story') {
+    const range = resolved.location.range, buffer = storyBuffer(resolveSectionHeaderFooter(model, range.sectionId), range.story)
+    if (documentFormattingWordRange(buffer.value, range.start)) return undefined
+    prepareDocumentStoryClearFormatting(model, range, context)
+  } else {
+    if (documentPainterTarget(scoped, resolved.selection)) return undefined
+    prepareDocumentClearFormatting(scoped, resolved.selection, context)
+  }
+  const defaults = (resolved.location.kind === 'story' ? documentStoryDefaultStyle(model) : documentDefaultStyle(scoped)).text
+  // Include explicit highlight clearing and baseline so previous pending marks
+  // cannot leak back into later input. Existing link/entity semantics survive.
+  const patch: RunPatch = { ...defaults, highlight: defaults.highlight, verticalAlign: defaults.verticalAlign ?? 'baseline' }
+  return { ...resolved, patch }
 }
 
 /** Anchor the splice to the actual source selection, including repeated text and native deletion. */

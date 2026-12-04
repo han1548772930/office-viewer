@@ -4,6 +4,7 @@ import { applyImportedDocumentWatermark } from './documentWatermarks.ts'
 import { applyImportedDocumentShapes } from './documentShapes.ts'
 import { array, finite, positive, record, text } from './validation.ts'
 import { normalizeDocumentHighlight } from '../features/document/model/document-highlight.ts'
+import { normalizeDocumentCompatibility } from '../features/document/model/document-compatibility'
 import { renumberDocumentNotes } from '../features/document/notes/document-notes.ts'
 import { documentNumberingIndex } from './documentNumbering.ts'
 import { officeNumberingMarkerBaseline } from '../features/document/model/document-office-numbering-marker.ts'
@@ -42,6 +43,11 @@ function normalizeParagraphStyle(style: Record<string, unknown>): DocumentParagr
     throw new TypeError('原生段落文字方向无效。')
   }
   const indent = record(style.indent), spacing = record(style.spacing)
+  for (const [owner, field] of [[spacing, 'beforeAutoSpacing'], [spacing, 'afterAutoSpacing'], [style, 'contextualSpacing']] as const) {
+    if (owner[field] !== undefined && owner[field] !== null && typeof owner[field] !== 'boolean') {
+      throw new TypeError('原生段落间距开关必须为布尔值。')
+    }
+  }
   const indentPixels = (twips: string, points: string, legacy: string): number | undefined => {
     const raw = optionalNumber(indent[twips])
     if (raw !== undefined) return raw / 15
@@ -68,6 +74,9 @@ function normalizeParagraphStyle(style: Record<string, unknown>): DocumentParagr
     lineHeight: lineTwips === undefined ? positive(spacing.lineMultiplier, spacingRule === 'auto' ? 1.5 : 20) : Math.max(spacingRule === 'auto' ? 0.01 : 1, lineTwips / (spacingRule === 'auto' ? 240 : 15)),
     spaceBefore: Math.max(0, optionalNumber(spacing.beforeTwips) !== undefined ? finite(spacing.beforeTwips) / 15 : pointToPixel(finite(spacing.beforePt, finite(spacing.before) / 20))),
     spaceAfter: Math.max(0, optionalNumber(spacing.afterTwips) !== undefined ? finite(spacing.afterTwips) / 15 : pointToPixel(finite(spacing.afterPt, finite(spacing.after, 120) / 20))),
+    ...(typeof spacing.beforeAutoSpacing === 'boolean' ? { beforeAutoSpacing: spacing.beforeAutoSpacing } : {}),
+    ...(typeof spacing.afterAutoSpacing === 'boolean' ? { afterAutoSpacing: spacing.afterAutoSpacing } : {}),
+    ...(typeof style.contextualSpacing === 'boolean' ? { contextualSpacing: style.contextualSpacing } : {}),
     ...(typeof style.wordWrap === 'boolean' ? { wordWrap: style.wordWrap } : {}),
     ...(typeof style.snapToGrid === 'boolean' ? { snapToGrid: style.snapToGrid } : {}),
   }
@@ -208,6 +217,16 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
       throw new TypeError('原生段落边框来源无效。')
     }
     block.metadata.documentParagraphBorderSource = cloneModel(borders)
+  }
+  if (details.officeParagraphSpacingSource !== undefined) {
+    const source = record(details.officeParagraphSpacingSource), inherited = record(source.inherited)
+    if (source.version !== 1 || ['spaceBeforePx', 'spaceAfterPx'].some(field => typeof inherited[field] !== 'number'
+      || !Number.isFinite(inherited[field]) || (inherited[field] as number) < 0)
+      || ['beforeAutoSpacing', 'afterAutoSpacing', 'contextualSpacing'].some(field => inherited[field] !== undefined && typeof inherited[field] !== 'boolean')
+      || source.styleId !== undefined && (typeof source.styleId !== 'string' || !source.styleId)) {
+      throw new TypeError('原生段落间距继承来源无效。')
+    }
+    block.metadata.officeParagraphSpacingSource = cloneModel(source)
   }
   if (block.runs.length === 1 && record(block.runs[0]?.metadata?.latexFormula).mode === 'block') {
     block.metadata.latexFormulaBlock = true
@@ -722,7 +741,7 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   result.comments = normalizeDocumentComments(data.comments, result.blocks)
   result.modified = false
   result.wordCount = result.blocks.reduce((count, block) => count+block.runs.reduce((sum, run) => sum+run.text.length, 0), 0)
-  const { customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, glossaryNumberingDefinitions, nativeBookmarks: _nativeBookmarks,
+  const { documentCompatibility, customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, glossaryNumberingDefinitions, nativeBookmarks: _nativeBookmarks,
     nativeBookmarkSource: _nativeBookmarkSource, dormantStoryOwners: _dormantStoryOwners, nativeStoryOwnerSource: _nativeStoryOwnerSource, documentWatermark: _documentWatermark,
     documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, documentDrawingCarrierSources: _documentDrawingCarrierSources,
     nativeDocumentDrawings: _nativeDocumentDrawings, nativeEmbeddingAnchors: _nativeEmbeddingAnchors, ...source } = data
@@ -732,6 +751,7 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   result.metadata = {
     // Real data-source parts have one authoritative owner, avoiding duplicate snapshot XML.
     source, stories, format: envelope.format, parserVersion: envelope.parserVersion,
+    ...(documentCompatibility === undefined ? {} : { documentCompatibility: normalizeDocumentCompatibility(documentCompatibility) }),
     ...(data.documentDrawingCarrierSources === undefined ? {} : { documentDrawingCarrierSources: normalizeDocumentDrawingCarrierSources(data.documentDrawingCarrierSources) }),
     ...(documentGlossaryEntries === undefined ? {} : { documentGlossaryEntries,
       documentGlossaryNativeIndices: documentGlossaryEntries.flatMap(entry => entry.nativeIndex === undefined ? [] : [entry.nativeIndex]) }),

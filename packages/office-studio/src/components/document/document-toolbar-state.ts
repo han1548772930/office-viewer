@@ -7,6 +7,7 @@ import type { DocumentStoryRange } from '../../features/document/model/document-
 import { documentTableSelection, type DocumentTableSelection } from '../../features/document/commands/table-commands'
 import { documentTableSelectedTextTargets } from '../../features/document/model/document-table-selection'
 import { documentParagraphPagination } from '../../features/document/model/document-paragraph-pagination'
+import { documentParagraphHasSpacing } from '../../features/document/model/document-paragraph-spacing'
 import { DOCUMENT_PARAGRAPH_SETTING_FIELDS, documentParagraphSettingsStyle, type DocumentParagraphSettingField } from './document-paragraph-settings-state'
 import {
   DOCUMENT_NAMED_PARAGRAPH_STYLES, applyRunPatch, createRun, marksAtPoint, orderedSelection, runsForTarget, sameTarget, selectedPlainText,
@@ -19,6 +20,8 @@ export interface DocumentToolbarState {
   marks: RunPatch
   mixedMarks: readonly (keyof RunPatch)[]
   paragraph: Partial<DocumentParagraphStyle>
+  /** Add/remove paragraph spacing is based on the first paragraph, even in a mixed range. */
+  paragraphSpacing?: { before: boolean; after: boolean }
   mixedParagraph?: readonly DocumentParagraphSettingField[]
   blockStyle?: string
   namedStyle?: DocumentNamedParagraphStyle
@@ -95,7 +98,7 @@ export function documentToolbarState(model: DocumentModel, selection: DocumentSe
     delete paragraph.lineHeight
   }
   const listPresetMixed = presets.some(preset => preset !== presets[0])
-  return { marks: uniform, mixedMarks, paragraph, mixedParagraph, blockStyle: styles.every((style) => style === styles[0]) ? styles[0] : undefined,
+  return { marks: uniform, mixedMarks, paragraph, mixedParagraph, paragraphSpacing: { before: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'before'), after: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'after') }, blockStyle: styles.every((style) => style === styles[0]) ? styles[0] : undefined,
     namedStyle: namedStyles[0], listPreset: listPresetMixed ? undefined : presets[0], listPresetMixed, hasSelection: !collapsed, table: documentTableSelection(model, selection) }
 }
 
@@ -122,7 +125,8 @@ export function documentStoryToolbarState(model: DocumentModel, range: DocumentS
   if (mixedParagraph.includes('spacingRule') && !mixedParagraph.includes('lineHeight')) {
     mixedParagraph.push('lineHeight'); delete paragraph.lineHeight
   }
-  return { ...documentToolbarMarks(selected.styles), paragraph, mixedParagraph, namedStyle: selected.namedStyle, hasSelection: selected.hasSelection }
+  return { ...documentToolbarMarks(selected.styles), paragraph, mixedParagraph,
+    paragraphSpacing: { before: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'before'), after: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'after') }, namedStyle: selected.namedStyle, hasSelection: selected.hasSelection }
 }
 
 /** Count displayed characters as grapheme clusters, including composed emoji only once. */

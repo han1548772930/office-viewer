@@ -4,6 +4,128 @@ type Runtime = typeof import('../../examples/workbench/src/runtime')
 type ViewAdapter = typeof import('../../packages/office-studio/src/services/excelViewAdapter')
 type GridLayout = typeof import('../../packages/office-studio/src/rendering/spreadsheet/layout')
 
+test('text wizard previews qualified numeric fields and confirms overwrite before one reversible edit', async ({ page }) => {
+  await seed(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('A1:B2').setValues([['"1.234,5";0', 'old'], ['"north;west";east', null]])
+  })
+  const name = page.getByRole('textbox', { name: '名称框', exact: true })
+  await name.fill('A1:A2'); await name.press('Enter')
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.getByRole('button', { name: '文本分列', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '文本分列', exact: true })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('checkbox', { name: '逗号', exact: true }).uncheck()
+  await dialog.getByRole('checkbox', { name: '分号', exact: true }).check()
+  await dialog.getByRole('textbox', { name: '小数分隔符', exact: true }).fill(',')
+  await dialog.getByRole('textbox', { name: '千位分隔符', exact: true }).fill('.')
+  await expect(dialog.getByRole('cell', { name: '1234.5', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('cell', { name: 'north;west', exact: true })).toBeVisible()
+  const before = await snapshot(page), depth = (await historyState(page)).undo
+  await dialog.getByRole('button', { name: '完成分列', exact: true }).click()
+  await expect(dialog.getByRole('checkbox', { name: '确认覆盖这些单元格', exact: true })).toBeVisible()
+  expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
+  expect((await historyState(page)).undo).toBe(depth)
+  await dialog.getByRole('checkbox', { name: '确认覆盖这些单元格', exact: true }).check()
+  await dialog.getByRole('button', { name: '完成分列', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['0:0']?.value).toBe(1234.5)
+  const result = await snapshot(page)
+  expect(result.sheets[0]!.cells['0:1']?.value).toBe(0)
+  expect(result.sheets[0]!.cells['1:0']?.value).toBe('north;west')
+  expect((await historyState(page)).undo).toBe(depth + 1)
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['0:0']?.value).toBe('"1.234,5";0')
+  await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['0:0']?.value).toBe(1234.5)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const saved = officeAPI.getActiveWorkbook()!.save()
+    officeAPI.createWorkbook({ ...JSON.parse(JSON.stringify(saved)), id: 'text-wizard-reopened' })
+  })
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['0:0']?.value).toBe(1234.5)
+})
+
+test('large text wizard cancels an active request without publishing partial cells', async ({ page }) => {
+  await seed(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('A1').setValue(`${'x'.repeat(2_000_000)},end`)
+  })
+  const name = page.getByRole('textbox', { name: '名称框', exact: true })
+  await name.fill('A1'); await name.press('Enter')
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.getByRole('button', { name: '文本分列', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '文本分列', exact: true }), depth = (await historyState(page)).undo
+  await dialog.getByRole('button', { name: '完成分列', exact: true }).click()
+  const cancel = dialog.getByRole('button', { name: '取消处理', exact: true })
+  await expect(cancel).toBeEnabled(); await cancel.click()
+  await expect(dialog).not.toBeVisible()
+  expect((await historyState(page)).undo).toBe(depth)
+  expect((await snapshot(page)).sheets[0]!.cells['0:0']?.value).toBe(`${'x'.repeat(2_000_000)},end`)
+})
+
+test('remove duplicates selects keys, preserves outside cells and supports undo/redo and snapshot reopen', async ({ page }) => {
+  await seed(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('A1:C4').setValues([
+      ['Key', 'Value', 'Outside'], ['north', 1, 'x'], ['north', 2, 'y'], ['south', 3, 'z'],
+    ])
+  })
+  const name = page.getByRole('textbox', { name: '名称框', exact: true })
+  await name.fill('A1:B4'); await name.press('Enter')
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.getByRole('button', { name: '删除重复项', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '删除重复项', exact: true })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('radio', { name: '保持当前选区', exact: true }).check()
+  await dialog.getByRole('checkbox', { name: '数据包含标题行', exact: true }).check()
+  await dialog.getByRole('checkbox', { name: 'B · Value', exact: true }).uncheck()
+  const depth = (await historyState(page)).undo
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['2:0']?.value).toBe('south')
+  expect((await snapshot(page)).sheets[0]!.cells['3:2']?.value).toBe('z')
+  expect((await snapshot(page)).sheets[0]!.cells['3:0']?.value ?? null).toBeNull()
+  expect((await historyState(page)).undo).toBe(depth + 1)
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['2:0']?.value).toBe('north')
+  await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['2:0']?.value).toBe('south')
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.createWorkbook({ ...officeAPI.getActiveWorkbook()!.save(), id: 'dedup-browser-reopened' })
+  })
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['2:0']?.value).toBe('south')
+})
+
+test('remove duplicates cancellation leaves the workbook unchanged', async ({ page }) => {
+  await seed(page)
+  const name = page.getByRole('textbox', { name: '名称框', exact: true })
+  await name.fill('A1:B4'); await name.press('Enter')
+  const before = await snapshot(page), depth = (await historyState(page)).undo
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.getByRole('button', { name: '删除重复项', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '删除重复项', exact: true })
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect((await snapshot(page)).sheets).toEqual(before.sheets)
+  expect((await historyState(page)).undo).toBe(depth)
+})
+
 async function snapshot(page: Page): Promise<WorkbookModel> {
   return page.evaluate(async () => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'

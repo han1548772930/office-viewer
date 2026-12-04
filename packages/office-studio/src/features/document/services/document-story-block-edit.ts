@@ -17,6 +17,7 @@ import { assertDocumentPermission, permissionTargetsForSelection, type DocumentP
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 import { applyDocumentClearFormatting, clearDocumentFormattingRun, clearDocumentFormattingRuns, prepareDocumentClearFormatting } from './document-clear-formatting'
 import { officeNumberingPrefixLength } from '../model/document-office-numbering-marker'
+import { assertDocumentFontSizeDirection, documentFontSizePatch, type DocumentFontSizeDirection } from '../model/document-font-size'
 
 /** A serializable transient plan. applySectionHeaderFooter consumes it before persistence. */
 export interface DocumentStoryBlockEdit {
@@ -34,6 +35,7 @@ export interface DocumentStoryBlockFormat {
   end: number
   patch: RunPatch
   clear?: boolean
+  fontSizeDirection?: DocumentFontSizeDirection
 }
 
 export function documentStoryBlockSelection(content: DocumentStoryContent, start: number, end: number): DocumentSelection {
@@ -49,6 +51,10 @@ export function applyDocumentStoryBlockFormat(model: DocumentModel, content: Doc
     || !isDocumentTextBoundary(buffer, request.start) || !isDocumentTextBoundary(buffer, request.end)
     || request.end < request.start || request.clear !== undefined && typeof request.clear !== 'boolean') throw new RangeError('页眉页脚格式来源或选区已变化。')
   validateDocumentRunPatch(request.patch)
+  if (request.fontSizeDirection !== undefined) {
+    assertDocumentFontSizeDirection(request.fontSizeDirection)
+    if (request.clear || Object.keys(request.patch).length) throw new TypeError('字号增减不能同时清除或替换字符格式。')
+  }
   const selection = documentStoryBlockSelection(content, request.start, request.end)
   assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, selection))
   assertDocumentTextSelectionEditable(model, selection)
@@ -61,7 +67,7 @@ export function applyDocumentStoryBlockFormat(model: DocumentModel, content: Doc
   if (request.clear) {
     for (const paragraph of documentTextFieldParagraphs(model)) if (from < paragraph.absoluteEnd && to > paragraph.absoluteStart
       && paragraph.block.metadata.contentLocked === true) throw new Error('选中的页眉页脚段落含已锁定内容。')
-    const plan = from === to ? undefined : prepareDocumentClearFormatting(model, selection, context)
+    const plan = prepareDocumentClearFormatting(model, selection, context)
     if (plan) {
       for (const target of [...plan.targets].reverse()) {
         const block = blockAtPoint(model, target), length = block?.metadata.officeNumberingMarker ? officeNumberingPrefixLength(block) ?? 0 : 0
@@ -76,7 +82,8 @@ export function applyDocumentStoryBlockFormat(model: DocumentModel, content: Doc
   } else for (const paragraph of documentTextFieldParagraphs(model)) {
     const a = Math.max(0, from - paragraph.absoluteStart), b = Math.min(paragraph.text.length, to - paragraph.absoluteStart)
     if (b > a) {
-      paragraph.block.runs = formatDocumentRunRange(paragraph.block.runs, a, b, request.patch)
+      paragraph.block.runs = formatDocumentRunRange(paragraph.block.runs, a, b, request.fontSizeDirection === undefined
+        ? request.patch : run => documentFontSizePatch(run.fontSize, request.fontSizeDirection!))
       delete paragraph.block.metadata.html
     }
   }
@@ -87,9 +94,13 @@ export function applyDocumentStoryBlockFormat(model: DocumentModel, content: Doc
     removed += range.absoluteEnd - range.absoluteStart - 1
     if ((!request.clear && range.absoluteStart !== range.absoluteEnd) || position < request.start || position >= request.end) continue
     const native = documentTextFieldRanges(model).find(candidate => candidate.field.id === range.field.id)!
-    const style = { ...documentStoryDefaultStyle(model).text, ...request.patch }
+    let style = { ...documentStoryDefaultStyle(model).text, ...request.patch }
     const cache = projectDocumentStoryBlocks({ ...content, blocks: model.blocks }).pageFields.find(field => fieldIdentity(field) === native.field.id)
     if (!cache) throw new RangeError('页眉页脚字段格式缺少原生缓存。')
+    if (request.fontSizeDirection !== undefined) {
+      const original = { ...style, ...cache.textStyle }
+      style = { ...original, ...documentFontSizePatch(original.fontSize, request.fontSizeDirection) }
+    }
     const displayed = documentStoryFieldDisplayRuns(cache, native.field.cachedResult ?? '', style)
     const runs = request.clear ? (native.field.cachedResult ?? '').length === 0
       ? displayed.map(run => clearDocumentFormattingRun(run, style))

@@ -1,5 +1,6 @@
 import { ComputeError } from './errors'
 import { isRecord } from './protocol'
+import { isCompleteArrayBufferView, isLiveArrayBufferView } from '../platform/wasm/task-protocol.ts'
 import { assertDrawingMLEffectGraph, compileDrawingMLEffectGraph } from '../features/sheet-shapes/drawingml-effect-model'
 import { DRAWINGML_EFFECT_ENGINE, type DrawingMLEffectTask, type DrawingMLEffectParams, type DrawingMLEffectOutput } from './drawingml-effect-protocol'
 
@@ -20,7 +21,7 @@ export function validateDrawingMLEffectTask(value: unknown): asserts value is Dr
   for (const layer of [...Object.values(params.sources), ...Object.values(params.fills)]) if (!Number.isSafeInteger(layer) || Number(layer) < 0 || Number(layer) >= Number(params.layerCount)) invalid()
   assertDrawingMLEffectGraph(params.graph, fill => { if (!isRecord(fill)) invalid() })
   if (value.layers.byteLength !== Number(params.width) * Number(params.height) * Number(params.layerCount) * 4 || !(value.layers.buffer instanceof ArrayBuffer)) invalid()
-  try { new Uint8Array(value.layers.buffer, 0, 0) } catch { invalid() }
+  if (!isLiveArrayBufferView(value.layers)) invalid()
 }
 export function estimateDrawingMLEffectMemory(params: DrawingMLEffectParams) {
   const plan = compileDrawingMLEffectGraph(params.graph), uses = plan.nodes.map(() => 0)
@@ -36,6 +37,6 @@ export function estimateDrawingMLEffectMemory(params: DrawingMLEffectParams) {
 }
 export function readDrawingMLEffectOutput(value: unknown, params: DrawingMLEffectParams): DrawingMLEffectOutput | null {
   if (!isRecord(value) || value.kind !== 'drawingmlEffects' || value.engineVersion !== DRAWINGML_EFFECT_ENGINE || value.width !== params.width || value.height !== params.height
-    || !(value.pixels instanceof Uint8Array) || value.pixels.length !== params.width * params.height * 4 || !(value.pixels.buffer instanceof ArrayBuffer)) return null
+    || !(value.pixels instanceof Uint8Array) || value.pixels.length !== params.width * params.height * 4 || !isCompleteArrayBufferView(value.pixels)) return null
   return { kind: 'drawingmlEffects', engineVersion: DRAWINGML_EFFECT_ENGINE, width: params.width, height: params.height, pixels: value.pixels }
 }

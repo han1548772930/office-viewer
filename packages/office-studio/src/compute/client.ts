@@ -139,7 +139,7 @@ export class OfficeComputeClient {
         options: { ...options }, resolve, reject, settled: false, memory, inputLength: ownedTask.kind === 'textToColumns' ? ownedTask.params.sourceRows
           : ownedTask.kind === 'documentBidi' || ownedTask.kind === 'documentShaping' ? ownedTask.params.textUnits
           : ownedTask.kind === 'drawingmlEffects' ? ownedTask.params.width * ownedTask.params.height
-          : ownedTask.kind === 'validationListQuery' ? ownedTask.params.rowCount
+          : ownedTask.kind === 'validationListQuery' || ownedTask.kind === 'removeDuplicates' ? ownedTask.params.rowCount
           : ownedTask.kind === 'checkboxCells' ? ownedTask.params.existingCount : ownedTask.kind === 'formulaBatch' ? ownedTask.params.expressionCount
           : ownedTask.kind === 'formulaRecalculation' || ownedTask.kind === 'sheetRange' || ownedTask.kind === 'pivotReport' ? ownedTask.params.sourceCells
           : ownedTask.kind === 'formulaNumeric' ? ownedTask.left.length : ownedTask.values.length,

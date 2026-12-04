@@ -146,13 +146,14 @@ export const DOCUMENT_NAMED_PARAGRAPH_STYLES: Record<DocumentNamedParagraphStyle
   heading5: { fontSize: 12, bold: true, level: 5, spaceBefore: 16, spaceAfter: 10.7 },
 }
 
-export function applyNamedParagraphStyle(block: DocumentBlock, namedStyle: DocumentNamedParagraphStyle): void {
+export function applyNamedParagraphStyle(block: DocumentBlock, namedStyle: DocumentNamedParagraphStyle, retainSourceIdentity = false): void {
   const style = DOCUMENT_NAMED_PARAGRAPH_STYLES[namedStyle]
   const numberingLevel = blockHasNumbering(block) ? blockNumberingLevelIndex(block) : undefined
   if ((block.type === 'bullet' || block.type === 'numbered') && !block.list && !blockNumberingDefinition(block)) {
     block.list = { id: blockNumberingId(block) ?? documentId('list'), preset: block.type === 'bullet' ? 'BULLET_LIST' : 'ORDER_LIST' }
   }
-  block.metadata = { ...block.metadata, namedStyleType: namedStyle }
+  block.metadata = { ...block.metadata, namedStyleType: namedStyle,
+    ...(retainSourceIdentity ? {} : { documentParagraphStyleIdentity: `named:${namedStyle}` }) }
   if (numberingLevel !== undefined && block.type !== 'checklist') block.metadata.numberingLevel = numberingLevel
   if (block.type !== 'checklist') {
     block.type = style.level > 0 ? 'heading' : 'paragraph'

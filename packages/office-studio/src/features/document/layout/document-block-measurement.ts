@@ -82,7 +82,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
   let cursor = 0
   const rootObstacles: DocumentImageObstacle[] = []
   const appendBlocks = function* (blocks: readonly DocumentBlock[], left: number, contentWidth: number, nesting = 0, parentCode?: DocumentCodeConfig,
-    obstacles: DocumentImageObstacle[] = []): Generator<DocumentPaginationProgress, void> {
+    obstacles: DocumentImageObstacle[] = [], tableCellEnd = false): Generator<DocumentPaginationProgress, void> {
     if (nesting > 64) throw new RangeError('文档高级块嵌套超过预算。')
     const pictureAnchors = documentPictureInputAnchors(blocks), anchorIds = new Set([...pictureAnchors.values()].map(block => block.id))
     for (const [index, paragraph] of blocks.entries()) {
@@ -91,7 +91,8 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
       const inputAnchor = pictureAnchors.get(paragraph.id), style = inputAnchor?.style ?? paragraph.style
       const resumed = options.continuation?.paragraphs.get(paragraph.id)
       const started = options.continuation?.started.has(paragraph.id) || resumed !== undefined
-      const borderPlan = isDocumentTextBlock(paragraph) ? documentParagraphBorderPlan(blocks, index, display?.paragraphBorderTraditional !== false) : undefined
+      const atCellEnd = tableCellEnd && index === blocks.length - 1
+      const borderPlan = isDocumentTextBlock(paragraph) ? documentParagraphBorderPlan(blocks, index, display?.paragraphBorderTraditional !== false, atCellEnd) : undefined
       const paragraphStart = cursor
       if (!started) cursor += assertSpace(borderPlan?.spaceBefore ?? style.spaceBefore)
       if (isDocumentStructuredBlock(paragraph)) {
@@ -115,7 +116,7 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           const config = paragraph.callout, { left: paddingLeft, right: paddingRight, top: paddingTop, bottom: paddingBottom } = documentDecoratedBlockInsets(paragraph)
           const sum = paddingLeft + paddingRight, scale = sum > contentWidth - 1 ? Math.max(0, contentWidth - 1) / Math.max(1, sum) : 1
           if (!started) cursor += paddingTop
-          yield* appendBlocks(paragraph.children!, left + paddingLeft * scale, Math.max(1, contentWidth - sum * scale), nesting + 1, paragraph.code ?? parentCode)
+          yield* appendBlocks(paragraph.children!, left + paddingLeft * scale, Math.max(1, contentWidth - sum * scale), nesting + 1, paragraph.code ?? parentCode, [], atCellEnd)
           cursor += paddingBottom
           output.containers.push({ blockId: paragraph.id, kind: paragraph.type as 'quote' | 'callout' | 'code', x: left, y: top, width: contentWidth,
             height: Math.max(1, cursor - top), page: 0, first: !started, last: true, ...containerDepth, ...(config ? { callout: { ...config } } : {}),
@@ -150,7 +151,8 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
         output.cells.push(...nested.cells.map(shifted)); output.images.push(...nested.images.map(shifted)); output.dividers.push(...nested.dividers.map(shifted))
         output.tables.push(...nested.tables.map(item => ({ ...shifted(item), rows: item.rows.map(row => ({ ...row, y: row.y + cursor })) })))
         output.containers.push(...nested.containers.map(shifted))
-        output.indivisible.push(...nested.indivisible.map(interval => ({ ...interval, start: interval.start + cursor, end: interval.end + cursor })))
+        output.indivisible.push(...nested.indivisible.map(interval => ({ ...interval, start: interval.start + cursor, end: interval.end + cursor,
+          ...(interval.firstLineEnd === undefined ? {} : { firstLineEnd: interval.firstLineEnd + cursor }) })))
         cursor += nested.height
       } else if (paragraph.type === 'image') {
         const image = imageForBlock(paragraph)
@@ -316,11 +318,21 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           if (last && borderPlan.tailRoom > 0) output.indivisible.push({ start: last.y, end: last.y + last.height + borderPlan.tailRoom, kind: 'line' })
           cursor += borderPlan.trailing
         }
+        // The fixed SDK applies keepLines to nonfirst cell paragraphs only in
+        // compatibility 15+. Cell keepNext/widow/pageBreakBefore do not enter
+        // the document-only backtracking branches. Keep author flags intact.
+        if (options.tableCellId && index > 0 && !resumed?.lineIndex
+          && display?.paragraphBorderTraditional !== false && (display?.paragraphCompatibilityMode ?? 12) >= 15
+          && (paragraph.style.keepLines ?? display?.paragraphKeepLinesDefault ?? false)) {
+          const first = output.lines[firstLine]
+          if (first) output.indivisible.push({ start: paragraphStart, end: cursor, kind: 'paragraph', firstLineEnd: first.y + first.height })
+        }
       }
       cursor += assertSpace(borderPlan?.spaceAfter ?? style.spaceAfter)
     }
   }
-  for (const blocks of collections) yield* appendBlocks(blocks, 0, Math.max(1, options.width), 0, options.code, rootObstacles)
+  for (const [index, blocks] of collections.entries()) yield* appendBlocks(blocks, 0, Math.max(1, options.width), 0, options.code, rootObstacles,
+    options.tableCellId !== undefined && index === collections.length - 1)
   output.height = output.images.reduce((height, image) => image.objectImage ? Math.max(height, image.y + image.height) : height, cursor)
   return output
 }

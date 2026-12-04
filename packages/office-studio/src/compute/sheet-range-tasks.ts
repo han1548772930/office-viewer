@@ -1,5 +1,6 @@
 import { ComputeError } from './errors.ts'
 import { isRecord } from './protocol.ts'
+import { isCompleteArrayBufferView } from '../platform/wasm/task-protocol.ts'
 import { validateFormulaSnapshot } from './formula-workbook-codec.ts'
 import { assertSheetCommandRanges } from '../features/sheet-workbench/sheet-range-command.ts'
 import type { CellRange } from '../domain/model.ts'
@@ -262,7 +263,6 @@ export function readSheetRangeOutput(value: unknown, task: SheetRangeTask): Shee
     if (envelope && (!value.clipboard || (value.clipboard as SheetRangeTask['snapshot']).values.length > envelope.rows.length * envelope.columns.length)) return null
   } catch { return null }
   const views = sheetRangeOutputViews(value as unknown as SheetRangeOutput)
-  if (new Set(views.map(view => view.buffer)).size !== views.length || views.some(view => !(view.buffer instanceof ArrayBuffer)
-    || view.byteOffset !== 0 || view.byteLength !== view.buffer.byteLength)) return null
+  if (new Set(views.map(view => view.buffer)).size !== views.length || views.some(view => !isCompleteArrayBufferView(view))) return null
   return value as unknown as SheetRangeOutput
 }

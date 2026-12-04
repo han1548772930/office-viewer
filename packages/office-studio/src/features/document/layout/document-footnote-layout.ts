@@ -69,7 +69,7 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
       }
       const scoped: DocumentModel = { ...model, blocks: [], sectionSetup: { columnCount: section.columnCount, columnGap: section.columnGap, columnProperties: section.columns },
         sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined }
-      current = { flow: new DocumentSectionFlow(scoped, { pageFrame: frame }), frames, content: [], first: label }
+      current = { flow: new DocumentSectionFlow(scoped, { pageFrame: frame, paragraphSpacingHost: 'auxiliary' }), frames, content: [], first: label }
       streams.push(current)
     }
     const host = { kind: 'note' as const, noteKind: 'footnote' as const, noteId: label.reference.note.id }

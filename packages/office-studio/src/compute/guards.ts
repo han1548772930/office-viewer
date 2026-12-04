@@ -1,7 +1,7 @@
 import { isRecord } from './protocol.ts'
 import type { ComputeContext, ComputeMetrics, ComputeOutput, ComputeProgress, ComputeResult, ComputeTask, NumericStatistics } from './protocol.ts'
 import { taskViews } from './tasks.ts'
-import { isUnsignedCount, isWasmTaskMetrics, matchesWasmTaskControl } from '../platform/wasm/task-protocol.ts'
+import { isCompleteArrayBufferView, isUnsignedCount, isWasmTaskMetrics, matchesWasmTaskControl } from '../platform/wasm/task-protocol.ts'
 import type { WasmTaskControl } from '../platform/wasm/task-protocol.ts'
 import { readChartStatisticsOutput } from './chart-results.ts'
 import { readSlicerMembersOutput } from './slicer-member-results.ts'
@@ -23,6 +23,7 @@ import { readDrawingMLEffectOutput } from './drawingml-effect-tasks'
 import { readSparklineSamplesOutput } from './sparkline-samples-results'
 import { sparklineSamplesOutputViews } from './sparkline-samples-protocol'
 import { readTextToColumnsOutput } from './text-to-columns-protocol.ts'
+import { readRemoveDuplicatesOutput } from './remove-duplicates-protocol.ts'
 
 /** Callers may pass a private job owner; publish only the protocol identity. */
 function publicComputeContext(context: ComputeContext): ComputeContext {
@@ -44,6 +45,7 @@ function isMetrics(value: unknown, expected: Pick<ComputeMetrics, 'inputBytes' |
     && value.estimatedPeakBytes === expected.estimatedPeakBytes
 }
 export function progressUnits(task: ComputeTask): Pick<ComputeProgress, 'total' | 'unit'> {
+  if (task.kind === 'removeDuplicates') return { total: task.params.rowCount, unit: 'rows' }
   if (task.kind === 'textToColumns') return { total: task.params.textUnits + task.params.sourceRows, unit: 'values' }
   if (task.kind === 'sparklineSamples') return { total: task.params.series.reduce((sum, series) => sum + series.sourceCount, 0), unit: 'values' }
   if (task.kind === 'drawingmlEffects') return { total: task.params.width * task.params.height, unit: 'values' }
@@ -93,11 +95,26 @@ export function readResult(data: Record<string, unknown>, context: ComputeContex
     || !isRecord(data.output) || data.output.kind !== task.kind) return null
   const boundary = data.metrics.boundary
   const transport = data.metrics.transport
+  if (task.kind === 'removeDuplicates') {
+    const output = readRemoveDuplicatesOutput(data.output, task.params)
+    if (!output) return null
+    const bytes = output.indices.byteLength
+    if (boundary.inputCopies !== Number(memory.inputBytes > 0) || boundary.inputBytes !== memory.inputBytes
+      || boundary.outputCopies !== Number(bytes > 0) || boundary.outputBytes !== bytes || boundary.rustBufferClones !== 0
+      || boundary.jsonConversions !== 0 || boundary.controlDtoConversions !== 2 || transport.inputBytes !== memory.inputBytes
+      || transport.inputTransfers !== 1 || transport.outputBytes !== bytes || transport.outputTransfers !== 1 || transport.structuredResultMessages !== 1) return null
+    return { type: 'result', ...context, context: control, engineVersion: data.engineVersion, output, metrics: data.metrics }
+  }
   if (task.kind === 'textToColumns') {
     const output = readTextToColumnsOutput(data.output, task.params)
     if (!output) return null
     const bytes = output.text.byteLength + output.fields.byteLength + output.rows.byteLength
-    if (boundary.inputCopies !== 2 || boundary.inputBytes !== memory.inputBytes || boundary.outputCopies !== 3 || boundary.outputBytes !== bytes
+    // Empty text has no boundary copy. Offset/sentinel buffers still cross the
+    // boundary, including when every parsed field is empty. Input views may
+    // already be detached here, so their sizes come from the control DTO.
+    const inputCopies = Number(task.params.textUnits > 0) + 1
+    const outputCopies = Number(output.text.byteLength > 0) + 2
+    if (boundary.inputCopies !== inputCopies || boundary.inputBytes !== memory.inputBytes || boundary.outputCopies !== outputCopies || boundary.outputBytes !== bytes
       || boundary.rustBufferClones !== 0 || boundary.jsonConversions !== 0 || boundary.controlDtoConversions !== 2
       || transport.inputBytes !== memory.inputBytes || transport.inputTransfers !== 2 || transport.outputBytes !== bytes
       || transport.outputTransfers !== 3 || transport.structuredResultMessages !== 1) return null
@@ -107,7 +124,9 @@ export function readResult(data: Record<string, unknown>, context: ComputeContex
     const output = readSparklineSamplesOutput(data.output, task.params)
     if (!output) return null
     const views = sparklineSamplesOutputViews(output), outputBytes = views.reduce((sum, view) => sum + view.byteLength, 0)
-    if (boundary.inputCopies !== 4 || boundary.inputBytes !== memory.inputBytes || boundary.outputCopies !== 5 || boundary.outputBytes !== outputBytes
+    const inputCopies = task.params.series.some(series => series.sourceCount > 0) ? 4 : 1
+    const outputCopies = views.filter(view => view.byteLength > 0).length
+    if (boundary.inputCopies !== inputCopies || boundary.inputBytes !== memory.inputBytes || boundary.outputCopies !== outputCopies || boundary.outputBytes !== outputBytes
       || boundary.rustBufferClones !== 0 || boundary.jsonConversions !== 0 || boundary.controlDtoConversions !== 2
       || transport.inputBytes !== memory.inputBytes || transport.inputTransfers !== 4 || transport.outputBytes !== outputBytes
       || transport.outputTransfers !== 5 || transport.structuredResultMessages !== 1) return null
@@ -240,7 +259,7 @@ export function readResult(data: Record<string, unknown>, context: ComputeContex
   } else {
     const indices = data.output.indices
     if ((data.output.kind !== 'sort' && data.output.kind !== 'filter') || task.kind === 'aggregate' || !(indices instanceof Uint32Array)
-      || !(indices.buffer instanceof ArrayBuffer) || indices.byteOffset !== 0 || indices.byteLength !== indices.buffer.byteLength
+      || !isCompleteArrayBufferView(indices)
       || (task.kind !== 'sort' && task.kind !== 'filter')
       || (task.kind === 'sort' ? indices.length !== task.rowCount : indices.length > task.rowCount)) return null
     // Correctness and range membership are tested in the Rust kernel. The main

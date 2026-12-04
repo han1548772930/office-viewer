@@ -2,7 +2,7 @@
  * Version changes are coordinated source changes; older artifacts are rejected.
  */
 export const WASM_PROTOCOL_VERSION = 2 as const
-export const WASM_TASK_KINDS = ['parse', 'export', 'aggregate', 'sort', 'filter', 'chartStatistics', 'slicerMembers', 'sparklineSamples', 'textToColumns', 'checkboxCells', 'validationListQuery', 'layout', 'documentSearch', 'documentBidi', 'documentShaping', 'drawingmlEffects', 'formulaNumeric', 'formulaRecalculation', 'formulaBatch', 'sheetRange', 'pivotReport'] as const
+export const WASM_TASK_KINDS = ['parse', 'export', 'aggregate', 'sort', 'filter', 'chartStatistics', 'slicerMembers', 'sparklineSamples', 'textToColumns', 'removeDuplicates', 'checkboxCells', 'validationListQuery', 'layout', 'documentSearch', 'documentBidi', 'documentShaping', 'drawingmlEffects', 'formulaNumeric', 'formulaRecalculation', 'formulaBatch', 'sheetRange', 'pivotReport'] as const
 export type WasmTaskKind = typeof WASM_TASK_KINDS[number]
 
 export interface WasmTaskBudget {
@@ -142,11 +142,29 @@ export function requireMatchingWasmResult(value: unknown, expected: WasmTaskCont
   }
   return value
 }
+/** Complete, attached ordinary buffer; WASM identity and inter-view aliasing
+ * remain separate checks at the owner and packet boundaries. */
+export function isLiveArrayBufferView(view: ArrayBufferView): boolean {
+  try {
+    if (!(view.buffer instanceof ArrayBuffer)) return false
+    new Uint8Array(view.buffer, 0, 0)
+    if (view instanceof DataView) void view.byteLength
+    else Reflect.apply(Uint8Array.prototype.values, view, [])
+    // The iterator creation validates bounds without scanning or copying data.
+    return true
+  } catch { return false }
+}
+export function isCompleteArrayBufferView(view: ArrayBufferView): boolean {
+  return isLiveArrayBufferView(view) && view.byteOffset === 0 && view.byteLength === view.buffer.byteLength
+}
 export function requireIndependentOutput(view: Uint8Array | Uint32Array | Float64Array, memory: WebAssembly.Memory): ArrayBuffer {
   if (!(view.buffer instanceof ArrayBuffer) || view.buffer === memory.buffer
     || view.byteOffset !== 0 || view.byteLength !== view.buffer.byteLength) {
     throw new WasmProtocolError('WASM_OUTPUT_ALIAS', '结果必须使用独立且只覆盖有效区间的 ArrayBuffer')
   }
+  try { new Uint8Array(view.buffer, 0, 0) }
+  catch { throw new WasmProtocolError('WASM_BUFFER_DETACHED', 'WASM 结果缓冲区已被转移，不能再次发布') }
+  if (!isLiveArrayBufferView(view)) throw new WasmProtocolError('WASM_BUFFER_OUT_OF_BOUNDS', 'WASM 结果视图已超出调整后的缓冲区')
   return view.buffer
 }
 export function requireWasmMemory(value: unknown): WebAssembly.Memory {

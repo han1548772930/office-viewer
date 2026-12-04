@@ -115,6 +115,31 @@ fn explicit_reset(result: &mut Element, local: &str, value: &str) {
     }
 }
 
+/// The spacing modes and physical values inherit independently. Preserve
+/// unedited attributes, including auto flags absent from legacy snapshots.
+fn overlay_spacing(result: &mut Element, generated: &Element, current: &Value, baseline: &Value) {
+    let mut spacing = result.child("spacing").cloned().unwrap_or_else(|| Element::word("spacing"));
+    let mut edited = false;
+    for (fields, attributes, legacy_optional) in [
+        (&["spaceBefore"][..], &["before", "beforeLines"][..], false),
+        (&["spaceAfter"][..], &["after", "afterLines"][..], false),
+        (&["lineHeight", "spacingRule"][..], &["line", "lineRule"][..], false),
+        (&["beforeAutoSpacing"][..], &["beforeAutospacing"][..], true),
+        (&["afterAutoSpacing"][..], &["afterAutospacing"][..], true),
+    ] {
+        if legacy_optional && fields.iter().all(|field| get(current, field).is_null() && get(baseline, field).is_null()) { continue; }
+        if !baseline.is_null() && !changed(current, baseline, fields) { continue; }
+        edited = true;
+        spacing.attributes.retain(|attribute| !(attribute.namespace == WORD_NAMESPACE && attributes.contains(&attribute.local.as_str())));
+        if let Some(generated) = generated.child("spacing") {
+            for attribute in attributes {
+                if let Some(value) = generated.attribute(attribute) { spacing.set_word_attribute(attribute, value); }
+            }
+        }
+    }
+    if edited { replace_properties(result, "spacing", spacing); }
+}
+
 impl SourceStyles {
     fn remap_property_references(&self, properties: &mut Element) -> Result<(), String> {
         super::tables::remap_references(properties, &self.remap);
@@ -239,15 +264,16 @@ impl SourceStyles {
             (&["align"][..], &["jc"][..]),
             (&["direction"][..], &["bidi"][..]),
             (&["indent", "indentStart", "indentEnd", "indentFirstLine", "hanging"][..], &["ind"][..]),
-            (&["spacingRule", "lineHeight", "spaceBefore", "spaceAfter"][..], &["spacing"][..]),
+            (&["contextualSpacing"][..], &["contextualSpacing"][..]),
             (&["wordWrap"][..], &["wordWrap"][..]), (&["snapToGrid"][..], &["snapToGrid"][..]),
         ] {
             // Older snapshots did not expose direction in their paragraph DTO.
             // An absent direction is then an unmapped source property, while
             // removing a direction present in the baseline is an author edit.
-            if fields == ["direction"] && get(current, "direction").is_null() && get(baseline, "direction").is_null() { continue; }
+            if (fields == ["direction"] || fields == ["contextualSpacing"]) && get(current, fields[0]).is_null() && get(baseline, fields[0]).is_null() { continue; }
             if baseline.is_null() || changed(current, baseline, fields) { overlay_properties(&mut result, &generated, properties); }
         }
+        overlay_spacing(&mut result, &generated, current, baseline);
         if let Some(mut mark) = result.child("rPr").cloned() {
             attach_namespaces(&mut mark, &namespaces(&result));
             let mark = self.resolved_story_run(&mark, paragraph_id)?;

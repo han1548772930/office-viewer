@@ -6,6 +6,7 @@ import { assertTextRangeEditable } from './content-controls'
 import { flattenDocumentBody } from './document-facade'
 import { documentTableSelectedTextTargets } from '../model/document-table-selection'
 import { DOCUMENT_PARAGRAPH_PAGINATION_FIELDS } from '../model/document-paragraph-pagination'
+import { documentFontSizeSelection } from '../model/document-font-size'
 
 /** Formatting and insertion share the same text boundaries and content-lock decision. */
 export function assertDocumentTextSelectionEditable(model: DocumentModel, selection: DocumentSelection): void {
@@ -40,6 +41,13 @@ export function documentTextFormattingState(model: DocumentModel, selection: Doc
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, selection))
     assertDocumentTextSelectionEditable(model, selection)
     return { available: true }
+  } catch (error) { return { available: false, reason: error instanceof Error ? error.message : String(error) } }
+}
+
+export function documentFontSizeFormattingState(model: DocumentModel, selection: DocumentSelection, context: DocumentPermissionContext): { available: boolean; reason?: string } {
+  try {
+    assertDocumentTextSelectionEditable(model, selection)
+    return documentTextFormattingState(model, documentFontSizeSelection(model, selection), context)
   } catch (error) { return { available: false, reason: error instanceof Error ? error.message : String(error) } }
 }
 

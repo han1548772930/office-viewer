@@ -17,12 +17,29 @@ import { setDocumentTextFields, documentTextFields } from '../src/features/docum
 import { applyDocumentStoryTextFormatting, documentStoryTextFormattingState, prepareDocumentStoryTextFormatting } from '../src/features/document/services/document-story-formatting.ts'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { FDocument } from '../src/api/facade.ts'
+import { prepareDocumentClearFormattingInput } from '../src/api/document-input-commands.ts'
 
 // Drafts for DOC-02; no execution or acceptance result is claimed for this turn.
 const copy = value => structuredClone(value)
 const context = model => ({ documentId: model.id, userId: 'editor' })
 const bodyRange = model => ({ anchor: { blockId: model.blocks[0].id, offset: 0 }, focus: { blockId: model.blocks[0].id, offset: 1 } })
 const sourceFormat = (propertiesXml = '<w:rPr><w:b/><w:caps/><w:spacing w:val="24"/></w:rPr>') => ({ version: 1, propertiesXml, namespaces: { w: 'http://schemas.openxmlformats.org/wordprocessingml/2006/main' } })
+
+test('flat and rich whitespace story clear reset only the active paragraph and prepare typing defaults', () => {
+  for (const rich of [false, true]) {
+    const paragraph = createParagraph('   ', { bold: true, fontSize: 25 }); paragraph.style.align = 'center'
+    const model = rich ? blockStoryModel([paragraph]) : storyModel('   ')
+    if (!rich) model.sectionHeaderFooters.first.storyContent.header.paragraphs[0].style.align = 'center'
+    const body = copy(model.blocks), story = { sectionId: 'first', story: 'header', start: 1, end: 1 }
+    const selection = { anchor: bodyRange(model).anchor, focus: bodyRange(model).anchor }
+    const input = prepareDocumentClearFormattingInput(model, { unitId: model.id, selection, command: { id: 'doc.command.clear-formatting', story } }, context(model))
+    assert.equal(input.patch.fontSize, documentStoryDefaultStyle(model).text.fontSize)
+    executeDocumentCommand(model, selection, { id: 'doc.command.clear-formatting', story }, context(model))
+    const content = model.sectionHeaderFooters.first.storyContent.header
+    assert.equal((rich ? content.blocks[0].style : content.paragraphs[0].style).align, model.defaultStyle.paragraph.align)
+    assert.equal(model.sectionHeaderFooters.first.header, '   '); assert.deepEqual(model.blocks, body)
+  }
+})
 
 function blockStoryModel(blocks) {
   const model = storyModel(), projection = projectDocumentStoryBlocks({ blocks, runs: [], paragraphs: [], metadata: {} })

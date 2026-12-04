@@ -11,6 +11,7 @@ import { applyNamedParagraphStyle, findDocumentBlock, runText, textTargets, type
 import { executeDocumentCommand } from '../features/document/commands/document-commands'
 import { DOCUMENT_PARAGRAPH_BORDER_FIELDS, documentParagraphBorderValue, type DocumentParagraphBorderValue } from '../features/document/model/document-horizontal-line'
 import { markDocumentParagraphPaginationAuthored } from '../features/document/model/document-paragraph-pagination'
+import { DOCUMENT_PARAGRAPH_SPACING_FLAGS, markDocumentParagraphSpacingAuthored } from '../features/document/model/document-paragraph-spacing'
 import { assertDocumentPermission, permissionTargetsForChangedBlocks } from '../features/document/permissions/document-permissions'
 
 export const DOCUMENT_PARAGRAPH_STYLE_COMMAND = 'doc.command.update-paragraph-style'
@@ -107,6 +108,8 @@ export function registerDocumentParagraphStyleCommand(api: OfficeStudio): void {
       const block = findDocumentBlock(scoped, input.paragraphId)!
       const retained = bodyRecord(block.metadata.univerBodyParagraphSource), publicParagraph = bodyRecord(retained.paragraph)
       const explicit = { ...documentParagraphStyleToBody(block.style, publicParagraph.paragraphStyle, block.metadata.univerParagraphPaginationResolution), ...patch }
+      if (patch.spaceAbove !== undefined && patch.beforeAutoSpacing === undefined) explicit.beforeAutoSpacing = 0
+      if (patch.spaceBelow !== undefined && patch.afterAutoSpacing === undefined) explicit.afterAutoSpacing = 0
       const names: DocumentNamedParagraphStyle[] = ['normal', 'normal', 'title', 'subtitle', 'heading1', 'heading2', 'heading3', 'heading4', 'heading5']
       if (typeof patch.namedStyleType === 'number' && patch.namedStyleType > 0) applyNamedParagraphStyle(block, names[patch.namedStyleType]!)
       const defaults = documentDefaultStyle(scoped), fontSize = patch.textStyle?.fs ?? block.runs[0]?.fontSize ?? defaults.text.fontSize
@@ -119,6 +122,9 @@ export function registerDocumentParagraphStyleCommand(api: OfficeStudio): void {
       if (patch.paragraphMarkTextStyle !== undefined) block.metadata.univerBodyParagraphMarkTextStyle = cloneModel(patch.paragraphMarkTextStyle)
       markDocumentParagraphPaginationAuthored(block, Object.fromEntries(['keepLines', 'keepNext', 'widowControl', 'pageBreakBefore'].filter(key => patch[key] !== undefined)
         .map(key => [key, bodyBoolean(patch[key])])))
+      markDocumentParagraphSpacingAuthored(block, Object.fromEntries(DOCUMENT_PARAGRAPH_SPACING_FLAGS
+        .filter(key => patch[key] !== undefined || key === 'beforeAutoSpacing' && patch.spaceAbove !== undefined || key === 'afterAutoSpacing' && patch.spaceBelow !== undefined)
+        .map(key => [key, bodyBoolean(explicit[key])])))
       if (patch.textStyle) {
         const currentIndex = documentPublicBodyIndex(scoped)
         const current = documentPublicParagraphs(currentIndex).find(paragraph => paragraph.paragraphId === block.id)!

@@ -33,7 +33,7 @@ pub(crate) fn restore_text_documents(restoration: &mut Restoration, source: &mut
             duke_pages::structured::assign_source_ids(source, &format!("textbox-{shape_id}"));
             let mut document = crate::document_block_extraction::extract_with_resources(source, Some(package), styles);
             let warnings=crate::document_table_sidecar::restore(&mut document, source, None)?;document.warnings.extend(warnings);
-            let warnings=crate::document_paragraph_source::restore(&mut document, source, None)?;document.warnings.extend(warnings);
+            let warnings=crate::document_paragraph_source::restore(&mut document, source, None, Some(styles))?;document.warnings.extend(warnings);
             let fields = crate::document_text_fields::restore(&mut document, source, &HashMap::new()); document.warnings.extend(fields.warnings);
             let mut value = serde_json::to_value(document).map_err(|error| invalid(&error.to_string()))?;
             if let Some(numbering) = &source.metadata.numbering_definitions { value["numberingDefinitions"] = serde_json::to_value(numbering).map_err(|error| invalid(&error.to_string()))?; }

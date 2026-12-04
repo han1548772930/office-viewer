@@ -1347,6 +1347,11 @@ export interface DocumentParagraphStyle {
   lineHeight: number
   spaceBefore: number
   spaceAfter: number
+  /** Auto spacing is resolved during layout; authored numeric spacing is retained. */
+  beforeAutoSpacing?: boolean
+  afterAutoSpacing?: boolean
+  /** Suppress spacing between adjacent paragraphs with the same style identity. */
+  contextualSpacing?: boolean
   indentStart?: number
   indentEnd?: number
   indentFirstLine?: number

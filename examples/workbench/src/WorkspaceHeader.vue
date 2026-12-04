@@ -4,6 +4,7 @@ import { computed, h, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronDown, FolderOpen, Save } from 'lucide-vue-next'
 import { theme } from 'antdv-next'
+import WorkspaceLegalNotices from './WorkspaceLegalNotices.vue'
 import type { ExportTask, WorkspaceKind } from './workspace-file-operations'
 import { isRibbonVariant, RIBBON_VARIANTS, supportedOfficeLocales, WORKBENCH_ACCENTS, WORKBENCH_CHROME, WORKBENCH_ZOOMS, type OfficeLocale, type RibbonVariant, type WorkbenchAccent, type WorkbenchChrome, type WorkbenchZoom } from '@office-studio/office-studio'
 
@@ -41,6 +42,7 @@ const emit = defineEmits<{
 const tabs = ref<HTMLElement | null>(null)
 const fileMenuOpen = ref(false)
 const settingsOpen = ref(false)
+const legalNoticesOpen = ref(false)
 const { t } = useI18n()
 const { token } = theme.useToken()
 const headerTheme = computed(() => ({ '--shell-accent': token.value.colorPrimary, '--shell-text': token.value.colorText, '--shell-muted': token.value.colorTextSecondary, '--shell-bg': token.value.colorBgContainer, '--shell-hover': token.value.colorFillQuaternary, '--shell-active-background': token.value.colorPrimaryBg, '--shell-border': token.value.colorBorderSecondary }))
@@ -70,6 +72,7 @@ const settingsItems = computed<MenuProps['items']>(() => [
   { key: 'chrome', label: setting(t('workspace.chrome'), t(`workspace.${props.chrome}`)), children: WORKBENCH_CHROME.map(mode => ({ key: `chrome:${mode}`, label: t(`workspace.${mode}`) })) },
   { key: 'zoom', label: setting(t('workspace.zoom'), `${props.zoom}%`), children: WORKBENCH_ZOOMS.map(value => ({ key: `zoom:${value}`, label: `${value}%` })) },
   { type: 'divider' }, { key: 'reset', label: t('workspace.reset-preferences') },
+  { key: 'legal-notices', label: '开源声明 / Open source notices' },
 ])
 function onSettingClick(info: { key: string | number }) {
   const key = String(info.key)
@@ -84,6 +87,7 @@ function onSettingClick(info: { key: string | number }) {
   else if (chrome) emit('chrome', chrome)
   else if (zoom) emit('zoom', zoom)
   else if (key === 'reset') emit('reset')
+  else if (key === 'legal-notices') legalNoticesOpen.value = true
   else if (key === 'ltr' || key === 'rtl') emit('direction', key)
   else if (isRibbonVariant(key)) emit('ribbon', key)
   else if (key === 'light' || key === 'dark') emit('dark', key === 'dark')
@@ -159,4 +163,5 @@ function onProductClick(event: MouseEvent, kind: WorkspaceKind) {
       <Button type="text" class="workspace-settings-trigger" aria-haspopup="menu" :aria-expanded="settingsOpen">{{ t('workspace.settings') }}<ChevronDown :size="13" /></Button>
     </Dropdown>
   </header>
+  <WorkspaceLegalNotices v-model:open="legalNoticesOpen" />
 </template>

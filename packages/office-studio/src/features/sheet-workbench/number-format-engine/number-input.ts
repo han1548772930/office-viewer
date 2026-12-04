@@ -19,10 +19,18 @@ const isSpace = (value: string) => /^[\s\u00a0\u202f]$/.test(value)
 export interface ParsedNumberInput extends ParseData<number> {
   kind: 'number' | 'grouped' | 'currency' | 'percent' | 'scientific'
 }
+export interface NumberInputOptions extends ParseOptions {
+  /** Explicit import separators; omitted options preserve locale input rules. */
+  decimalSeparator?: string
+  groupSeparator?: string
+}
 
 /** Strict localized input; a rejected conversion keeps the complete original text in the editor model. */
-export function parseNumber(value: string, options: ParseOptions = {}): ParsedNumberInput | null {
+export function parseNumber(value: string, options: NumberInputOptions = {}): ParsedNumberInput | null {
   const locale = getLocale(options.locale || '') ?? defaultLocale
+  const decimal = options.decimalSeparator ?? locale.decimal
+  const grouping = options.groupSeparator ?? locale.group
+  if (decimal.length !== 1 || grouping.length > 1 || decimal === grouping) return null
   const source = normalizeInputDigits(value).trim()
   let first = 0, last = source.length, negative = false, explicitSign = false
   let parentheses = false, percent = false, currency = '', currencyTrailing = false
@@ -68,15 +76,17 @@ export function parseNumber(value: string, options: ParseOptions = {}): ParsedNu
   const scientific = /^(.*?)[eE]([+-]?\d+)$/.exec(body)
   if (scientific && (currency || percent)) return null
   const mantissa = scientific ? scientific[1]! : body
-  const decimal = locale.decimal
   const decimalParts = mantissa.split(decimal)
   if (decimalParts.length > 2) return null
   const integer = decimalParts[0]!, fraction = decimalParts[1]
   if (fraction !== undefined && !/^\d*$/.test(fraction)) return null
-  const groupingChars = new Set([locale.group, ',', '.', '\u00a0', '\u202f', "'", '’', '٬'])
+  const groupingChars = new Set(options.groupSeparator === undefined
+    ? [locale.group, ',', '.', '\u00a0', '\u202f', "'", '’', '٬'] : grouping ? [grouping] : [])
   groupingChars.delete(decimal)
-  if (/^[\s\u00a0\u202f]$/.test(locale.group)) groupingChars.add(' ')
-  else groupingChars.delete(' ')
+  if (options.groupSeparator === undefined) {
+    if (/^[\s\u00a0\u202f]$/.test(locale.group)) groupingChars.add(' ')
+    else groupingChars.delete(' ')
+  }
   const usedGroups = [...new Set([...integer].filter(char => groupingChars.has(char)))]
   if (usedGroups.length > 1) return null
   const group = usedGroups[0]

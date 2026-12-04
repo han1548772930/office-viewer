@@ -18,6 +18,7 @@ import { paragraphLineHeight, wrapRuns } from './document-text-layout'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutNoteDecoration, LayoutPage, LayoutRect } from './document-layout-types'
 import { documentShapeLayoutContext } from './document-shape-layout'
 import { documentParagraphDirection } from './document-bidi-line'
+import { documentParagraphBorderPlan } from './document-paragraph-border'
 
 export function createDocumentFlowResult(flow: DocumentSectionFlow): DocumentLayout {
   return { width: 0, height: 0, pages: flow.pages, pageContent: [], lines: [], cells: [], images: [], dividers: [], columnSeparators: [],
@@ -47,7 +48,7 @@ export function documentNoteFirstHeight(model: DocumentModel, label: DocumentNot
   const markers = paragraphListMarkers(scoped.blocks), table = tableForBlock(block)
   if (table) {
     const measured = measureDocumentTable(block, width, markers, measurer, 0, maximum, display)
-    const first = measured.indivisible.find(interval => interval.kind !== 'row')
+    const first = measured.indivisible.find(interval => interval.kind === 'line' || interval.kind === 'image')
     return block.style.spaceBefore + (first?.end ?? Math.min(measured.height, 1)) + Math.max(0, table.style?.offsetY ?? 0)
   }
   const image = imageForBlock(block)
@@ -56,7 +57,8 @@ export function documentNoteFirstHeight(model: DocumentModel, label: DocumentNot
   const geometry = paragraphGeometry(block, markers.get(block.id), width, measurer)
   const line = wrapRuns(block.runs, geometry.width, measurer, block.style.wordWrap === true, undefined, undefined,
     { ...display, leading: display.leadingLabels?.get(block.id) }, { direction: documentParagraphDirection(block) })[0]!
-  return block.style.spaceBefore + paragraphLineHeight(Math.max(line.fontHeight, geometry.markerHeight), block.style)
+  const border = documentParagraphBorderPlan(scoped.blocks, 0, display.paragraphBorderTraditional !== false)
+  return border.spaceBefore + border.leading + paragraphLineHeight(Math.max(line.fontHeight, geometry.markerHeight), block.style)
 }
 
 /** Decorations use the same block kernel, without creating an ordinary note host. */
@@ -112,7 +114,7 @@ export class DocumentNoteDecorationLayout {
     const scoped: DocumentModel = { ...this.model, blocks: content.blocks!, sectionSetup: { columnCount: 1, columnGap: 0 },
       sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined,
       page: { width, height: setup.page.height, marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0 } }
-    const flow = new DocumentSectionFlow(scoped, { pageFrame: () => ({ index: 0, x: 0, y: 0, width, height: setup.page.height,
+    const flow = new DocumentSectionFlow(scoped, { paragraphSpacingHost: 'auxiliary', pageFrame: () => ({ index: 0, x: 0, y: 0, width, height: setup.page.height,
       content: { x: 0, y: 0, width, height: Number.POSITIVE_INFINITY }, sectionId, orientation: setup.orientation,
       pageNumber: 1, pageNumberStart: 1, sectionPageIndex: 0, isParityBlank: false, maximumContentHeight: Number.POSITIVE_INFINITY }) })
     const result = createDocumentFlowResult(flow)

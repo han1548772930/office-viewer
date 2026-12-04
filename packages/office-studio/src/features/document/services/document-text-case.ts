@@ -9,6 +9,7 @@ import { assertDocumentPermission, permissionTargetsForSelection, type DocumentP
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 import { replaceSelectionText } from './document-text-replacement'
 import { isDocumentTextBoundary } from '../model/document-story'
+import { documentRunHasNoteReference } from '../model/document-note-reference'
 
 /** ONLYOFFICE Toolbar's five observable choices; independent of SDK enum values. */
 export const DOCUMENT_TEXT_CASE_MODES = ['sentence', 'lower', 'upper', 'capitalize', 'toggle'] as const
@@ -93,6 +94,9 @@ function mappedPoint(point: DocumentPoint, edits: readonly CaseEdit[]): Document
 export function changeDocumentTextCase(model: DocumentModel, selection: DocumentSelection, request: DocumentTextCaseRequest,
   context: DocumentPermissionContext, activeContentControlId?: string): DocumentSelection {
   assertDocumentTextCaseRequest(request)
+  // Validate the supplied caret before expanding it to a whole word. Otherwise
+  // a position inside a surrogate pair could become an apparently valid range.
+  assertDocumentTextSelectionEditable(model, selection)
   const range = wordSelection(model, selection, request.locale)
   assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, range))
   assertDocumentTextSelectionEditable(model, range)
@@ -101,9 +105,18 @@ export function changeDocumentTextCase(model: DocumentModel, selection: Document
     : all.slice(all.findIndex(target => sameTarget(target, ordered.start)), all.findIndex(target => sameTarget(target, ordered.end)) + 1)
   const edits: CaseEdit[] = []
   for (const target of selected) {
-    const text = runText(runsForTarget(model, target)), start = !range.tableSelection && sameTarget(target, ordered.start) ? ordered.start.offset : 0
+    const runs = runsForTarget(model, target)
+    // A note's custom alphabetic mark must not consume a sentence/word initial.
+    // Case-ignorable placeholders retain every source UTF-16 address.
+    const text = runs.map(run => documentRunHasNoteReference(run) ? '\u2060'.repeat(run.text.length) : run.text).join('')
+    const start = !range.tableSelection && sameTarget(target, ordered.start) ? ordered.start.offset : 0
     const end = !range.tableSelection && sameTarget(target, ordered.end) ? ordered.end.offset : text.length
-    for (const edit of documentTextCaseEdits(text, start, end, request)) edits.push({ ...edit, target })
+    for (const edit of documentTextCaseEdits(text, start, end, request)) {
+      // Displayed reference marks are note entities, not editable prose. Keep
+      // custom alphabetic labels consistent with their note model and writer.
+      const source = sliceRuns(runs, edit.start, edit.end).find(run => run.text.length > 0)
+      if (source && !documentRunHasNoteReference(source)) edits.push({ ...edit, target })
+    }
   }
   if (!edits.length) return selection
   const candidate = cloneModel(model)
@@ -111,9 +124,13 @@ export function changeDocumentTextCase(model: DocumentModel, selection: Document
     const anchor = { ...edit.target, offset: edit.start }, focus = { ...edit.target, offset: edit.end }
     const runs = sliceRuns(runsForTarget(candidate, edit.target), edit.start, edit.end)
     // A case expansion belongs to the original base character's formatting.
-    const first = runs[0]
+    const first = runs.find(run => run.text.length > 0)
     if (!first) throw new RangeError('大小写转换的源字符已不存在。')
-    replaceSelectionText(candidate, { anchor, focus }, edit.text, undefined, { activeControlId: activeContentControlId }, [{ ...first, text: edit.text }])
+    // sliceRuns also includes empty note/formula entities at this character's
+    // leading boundary. Reinsert them unchanged and exactly once; treating the
+    // first run as the character would turn a note marker into the new text.
+    const replacement = runs.map(run => run === first ? { ...run, text: edit.text } : run)
+    replaceSelectionText(candidate, { anchor, focus }, edit.text, undefined, { activeControlId: activeContentControlId }, replacement)
   }
   Object.assign(model, candidate)
   return { ...selection, anchor: mappedPoint(selection.anchor, edits), focus: mappedPoint(selection.focus, edits) }

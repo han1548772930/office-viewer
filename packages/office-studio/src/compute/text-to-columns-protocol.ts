@@ -1,4 +1,5 @@
 import { ComputeError } from './errors.ts'
+import { isCompleteArrayBufferView } from '../platform/wasm/task-protocol.ts'
 
 export interface TextToColumnsParams {
   sourceRows: number
@@ -39,7 +40,7 @@ export function validateTextToColumnsTask(value: unknown): asserts value is Text
     || Number(p.maxColumns) < 1 || Number(p.maxColumns) > 16_384
     || Number(p.maxOutputCells) < Number(p.sourceRows) || Number(p.maxOutputCells) > 16_000_000
     || ![0, 34, 39].includes(Number(p.qualifier)) || typeof p.collapse !== 'boolean'
-    || !Array.isArray(p.delimiters) || p.delimiters.length > 5
+    || !Array.isArray(p.delimiters) || p.delimiters.length > 6
     || !p.delimiters.every(unit => Number.isSafeInteger(unit) && unit >= 0 && unit <= 0xffff)
     || value.text.length !== p.textUnits || value.offsets.length !== Number(p.sourceRows) + 1
     || value.offsets[0] !== 0 || value.offsets[value.offsets.length - 1] !== p.textUnits) {
@@ -52,6 +53,9 @@ export function readTextToColumnsOutput(value: unknown, params: TextToColumnsPar
   if (!record(value) || value.kind !== 'textToColumns' || !(value.text instanceof Uint32Array)
     || !(value.fields instanceof Uint32Array) || !(value.rows instanceof Uint32Array)) return null
   const { text, fields, rows } = value
+  const views = [text, fields, rows]
+  if (views.some(view => !isCompleteArrayBufferView(view))
+    || new Set(views.map(view => view.buffer)).size !== views.length) return null
   if (text.length > params.textUnits || fields.length > params.maxOutputCells + 1 || rows.length !== params.sourceRows + 1
     || fields[0] !== 0 || fields[fields.length - 1] !== text.length || rows[0] !== 0 || rows[rows.length - 1] !== fields.length - 1) return null
   for (let index = 1; index < fields.length; index++) if (fields[index]! < fields[index - 1]!) return null

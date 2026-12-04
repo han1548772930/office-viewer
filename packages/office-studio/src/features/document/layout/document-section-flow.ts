@@ -5,6 +5,7 @@ import { DEFAULT_DOCUMENT_SECTION_ID, documentSectionIds, resolveSectionHeaderFo
 import { PAGE_GAP, PAGE_INSET, type LayoutColumn, type LayoutFlowLocation, type LayoutPage, type LayoutSection } from './document-layout-types'
 import { documentImageWrapBands, type DocumentImageObstacle } from './document-image-layout'
 import { documentSectionColumns, type DocumentSectionColumn } from '../model/document-section-columns'
+import { documentCompatibilityMode } from '../model/document-compatibility'
 
 const EPSILON = 1e-6
 const equal = (left: number, right: number) => Math.abs(left - right) < EPSILON
@@ -26,7 +27,11 @@ export interface DocumentSectionFlowOptions {
   referencePageFloors?: ReadonlyMap<string, number>
   beforePageOverflow?: (flow: DocumentSectionFlow) => void
   onPageStart?: (flow: DocumentSectionFlow) => void
+  /** Auxiliary stories have their own paragraph-top semantics. */
+  paragraphSpacingHost?: 'document' | 'auxiliary'
 }
+
+export interface DocumentParagraphFlowStart { column: LayoutColumn }
 
 export class DocumentColumnBalanceOverflow extends Error {}
 
@@ -50,6 +55,7 @@ export class DocumentSectionFlow {
   private numberingStart: number
   private fragment = 0
   private boundary: 'page' | 'section' | undefined
+  private columnStartReason: 'initial' | 'overflow-page' | 'overflow-column' | 'explicit' | 'paragraph-break' | 'section' = 'initial'
   private readonly firstSectionPages = new Map<string, number>()
   private readonly oddEvenSections: Set<string>
   private readonly populatedPages = new Set<number>()
@@ -77,6 +83,7 @@ export class DocumentSectionFlow {
     this.logicalPageNumber = this.numberingStart
     this.firstSectionPages.set(this.config.sectionId, 0)
     this.activatePage(this.appendPage(this.logicalPageNumber, false))
+    this.firstSectionPages.set(this.config.sectionId, this.page.index)
   }
 
   get location(): LayoutFlowLocation {
@@ -84,6 +91,9 @@ export class DocumentSectionFlow {
   }
 
   get paginationEnabled(): boolean { return documentUsesTraditionalPagination(this.model) }
+  get compatibilityMode(): number { return documentCompatibilityMode(this.model) }
+  get defaultParagraphKeepLines(): boolean { return documentParagraphPagination({}, this.model).keepLines }
+  get hasWrapObstacles(): boolean { return !!this.imageObstacles.get(this.page.index)?.length }
   addImageObstacle(obstacle: DocumentImageObstacle, ownerId?: string): void {
     if (ownerId !== undefined) this.imageObstacleOwners.set(obstacle, ownerId)
     const items = this.imageObstacles.get(this.page.index) ?? []
@@ -100,21 +110,22 @@ export class DocumentSectionFlow {
     return documentImageWrapBands({ ...this.column, x: this.column.x + insetStart,
       width: Math.max(1, this.column.width - insetStart - insetEnd) }, y, height, this.imageObstacles.get(this.page.index) ?? [])
   }
-  imageWrapBands(height: number, insetStart = 0, insetEnd = 0) {
+  imageWrapBands(height: number, insetStart = 0, insetEnd = 0, openingSpace?: () => number) {
     for (let attempt = 0; attempt <= (this.imageObstacles.get(this.page.index)?.length ?? 0) + 1; attempt++) {
+      const spaceBefore = openingSpace?.() ?? 0
       const page = this.page.index, column = this.column, section = this.section,
-        bands = this.imageWrapBandsAt(this.cursor, height, insetStart, insetEnd)
-      const distance = bands[0]!.y - this.cursor
+        bands = this.imageWrapBandsAt(this.cursor + spaceBefore, height, insetStart, insetEnd)
+      const distance = bands[0]!.y - this.cursor - spaceBefore
       if (distance <= 1e-6) return bands
-      this.ensureRoom(distance + height)
+      this.ensureRoom(distance + height + spaceBefore, () => distance + height + (openingSpace?.() ?? 0))
       if (page !== this.page.index || column !== this.column || section !== this.section) continue
       this.consume(distance)
-      return bands.map(band => ({ ...band, y: this.cursor }))
+      return bands.map(band => ({ ...band, y: this.cursor + spaceBefore }))
     }
-    return [{ x: this.column.x + insetStart, y: this.cursor, width: Math.max(1, this.column.width - insetStart - insetEnd), height }]
+    return [{ x: this.column.x + insetStart, y: this.cursor + (openingSpace?.() ?? 0), width: Math.max(1, this.column.width - insetStart - insetEnd), height }]
   }
-  imageWrapBand(height: number) {
-    return this.imageWrapBands(height).sort((a, b) => b.width - a.width || a.x - b.x)[0]!
+  imageWrapBand(height: number, openingSpace?: () => number) {
+    return this.imageWrapBands(height, 0, 0, openingSpace).sort((a, b) => b.width - a.width || a.x - b.x)[0]!
   }
   paragraphPagination(style: DocumentParagraphStyle) { return documentParagraphPagination(style, this.model) }
   get remainingContentHeight(): number { return Math.max(0, this.column.y + this.column.height - this.cursor) }
@@ -123,21 +134,40 @@ export class DocumentSectionFlow {
   get atFullColumnStart(): boolean { return this.atColumnStart
     && equal(this.column.height - (this.auxiliarySegment?.prefixHeight?.(this.page) ?? 0), this.fullPageContentHeight) }
 
+  paragraphFlowStart(): DocumentParagraphFlowStart { return { column: this.column } }
+
+  /** Suppression changes only derived placement. A paragraph pushed into an
+   * empty frame differs from one beginning after an author break token. */
+  paragraphSpaceBefore(height: number, start: DocumentParagraphFlowStart, previousParagraph: boolean, pageBreakBefore = false): number {
+    if (!this.paginationEnabled || !this.atColumnStart || this.auxiliarySegment
+      || (this.options.paragraphSpacingHost ?? (this.model.metadata?.documentEditingBlockHost ? 'auxiliary' : 'document')) === 'auxiliary') return height
+    if (pageBreakBefore && this.compatibilityMode <= 14
+      && (start.column !== this.column || this.columnStartReason === 'paragraph-break')) return height
+    if (start.column === this.column) {
+      return this.columnStartReason === 'paragraph-break' || this.columnStartReason === 'overflow-page' && previousParagraph ? 0 : height
+    }
+    // The SDK preserves a moved opening on the starting page of a later
+    // section. First-section and subsequent-page overflow suppress it.
+    return this.config.sectionId !== documentSectionIds(this.model)[0]
+      && this.firstSectionPages.get(this.config.sectionId) === this.page.index ? height : 0
+  }
+
   /** Author pageBreakBefore starts a physical page and reuses an existing blank
    * boundary, unlike two distinct explicit break tokens in the content stream. */
   paragraphPageBreakBefore(): void {
-    if (this.paginationEnabled && this.populatedPages.has(this.page.index)) this.newPage('page')
+    if (this.paginationEnabled && this.populatedPages.has(this.page.index)) this.newPage('paragraph')
   }
 
   /** A fitting group moves as a unit. An oversized paragraph starts on a full
    * column, then its line layout is allowed to make finite progress. */
-  keepContentTogether(height: number): void {
+  keepContentTogether(height: number, afterAdvance?: () => number): void {
     if (!this.paginationEnabled || !Number.isFinite(height) || height <= 0) return
     // Leading host padding cannot be fixed by skipping one more equally sized
     // empty page. Relax the keep rule there and let whole lines split.
     if (height <= this.fullPageContentHeight + EPSILON) {
-      if (!this.atFullColumnStart || height <= this.remainingContentHeight + EPSILON) this.ensureRoom(height)
-    } else if (!this.atFullColumnStart) this.ensureRoom(Math.max(1, this.fullPageContentHeight))
+      if (!this.atFullColumnStart || height <= this.remainingContentHeight + EPSILON) this.ensureRoom(height, afterAdvance)
+    } else if (!this.atFullColumnStart) this.ensureRoom(Math.max(1, this.fullPageContentHeight),
+      afterAdvance && (() => Math.min(Math.max(1, afterAdvance()), this.fullPageContentHeight)))
   }
 
   /** Decorated containers narrow the same pagination cursor, including continuation columns. */
@@ -153,7 +183,10 @@ export class DocumentSectionFlow {
 
   /** Independent column contents share parent physical frames, rather than creating document pages. */
   fork(pageFrame: NonNullable<DocumentSectionFlowOptions['pageFrame']>): DocumentSectionFlow {
-    return new DocumentSectionFlow(this.model, { pageFrame, initialSectionId: this.config.sectionId, referencePageFloors: this.options.referencePageFloors })
+    const child = new DocumentSectionFlow(this.model, { pageFrame, initialSectionId: this.config.sectionId, referencePageFloors: this.options.referencePageFloors,
+      paragraphSpacingHost: this.options.paragraphSpacingHost })
+    for (const [id, firstPage] of this.firstSectionPages) child.firstSectionPages.set(id, firstPage)
+    return child
   }
 
   /** Replay uses the ordinary layout engine. Keeps still see the real physical
@@ -165,12 +198,14 @@ export class DocumentSectionFlow {
       paddingEnd: index + 1 === section.columns.length ? 0 : Math.max(0, section.columns[index + 1]!.x - column.x - column.width) }))
     const trial = new DocumentSectionFlow(this.model, {
       initialSectionId: this.config.sectionId, referencePageFloors: this.options.referencePageFloors,
+      paragraphSpacingHost: this.options.paragraphSpacingHost,
       pageFrame: local => {
         if (local > 0) throw new DocumentColumnBalanceOverflow()
         return { ...page, content: { ...page.content }, sectionFrame: { x: section.x, y: section.y, width: section.width, height }, columnProperties: columns, maximumContentHeight: fullHeight }
       },
       beforePageOverflow: () => { throw new DocumentColumnBalanceOverflow() },
     })
+    for (const [id, firstPage] of this.firstSectionPages) trial.firstSectionPages.set(id, firstPage)
     for (const obstacle of this.imageObstacles.get(page.index) ?? []) {
       const owner = this.imageObstacleOwners.get(obstacle)
       if (owner === undefined || !replacedImageOwners.has(owner)) trial.addImageObstacle({ ...obstacle }, owner)
@@ -258,14 +293,15 @@ export class DocumentSectionFlow {
   }
 
   /** An oversized indivisible row is placed once on a fresh full-height column. */
-  ensureRoom(height: number): void {
+  ensureRoom(height: number, afterAdvance?: () => number): void {
     while (this.cursor + height > this.column.y + this.column.height + EPSILON) {
-      if (this.column.height <= EPSILON) { this.nextColumn(); continue }
+      if (this.column.height <= EPSILON) { this.nextColumn(); height = afterAdvance?.() ?? height; continue }
       const prefix = this.auxiliarySegment?.prefixHeight?.(this.page) ?? 0
       const freshFullColumn = this.atColumnStart && equal(this.column.y, this.page.content.y)
         && equal(this.column.height - prefix, this.fullPageContentHeight)
       if (freshFullColumn && height > this.column.height - prefix) return
       this.nextColumn()
+      height = afterAdvance?.() ?? height
     }
   }
 
@@ -273,26 +309,29 @@ export class DocumentSectionFlow {
     if (explicit) this.section.hasExplicitColumnBreak = true
     this.column.full = true
     const next = this.section.columns[this.column.index + 1]
-    if (next) { this.column = next; if (this.columnInsets.length) this.applyColumnInsets(next); this.cursor = next.y; return }
+    if (next) { this.column = next; if (this.columnInsets.length) this.applyColumnInsets(next); this.cursor = next.y;
+      this.columnStartReason = explicit ? 'explicit' : 'overflow-column'; return }
     const previousPage = this.page
     this.auxiliarySegment?.beforePageOverflow?.(this)
     if (this.page !== previousPage) return
     this.options.beforePageOverflow?.(this)
     if (this.page !== previousPage) return
     this.newPage('overflow')
+    if (explicit) this.columnStartReason = 'explicit'
   }
 
   pageBreak(): void {
     // A rendered page boundary at the beginning of a new section already has
     // its physical page. Consecutive explicit page breaks remain distinct.
-    if (!this.populatedPages.has(this.page.index) && this.boundary === 'section') { this.boundary = 'page'; return }
+    if (!this.populatedPages.has(this.page.index) && this.boundary === 'section') { this.boundary = 'page'; this.columnStartReason = 'explicit'; return }
     this.newPage('page')
   }
 
-  private newPage(reason: 'page' | 'overflow'): void {
+  private newPage(reason: 'page' | 'overflow' | 'paragraph'): void {
     this.logicalPageNumber++
     this.activatePage(this.appendPage(this.logicalPageNumber, false))
-    this.boundary = reason === 'page' ? 'page' : undefined
+    this.boundary = reason === 'page' || reason === 'paragraph' ? 'page' : undefined
+    this.columnStartReason = reason === 'overflow' ? 'overflow-page' : reason === 'paragraph' ? 'paragraph-break' : 'explicit'
     this.auxiliarySegment?.onPageStart?.(this)
     this.options.onPageStart?.(this)
   }
@@ -319,6 +358,7 @@ export class DocumentSectionFlow {
   startSection(sectionId: string, type: DocumentSectionBreakType): void {
     const config = this.settings.get(sectionId)
     if (!config) throw new RangeError(`Unknown document section: ${sectionId}`)
+    this.columnStartReason = 'section'
     const sectionType = type === 'unspecified' ? 'nextPage' : type
     const previousNumber = this.logicalPageNumber, previousColumn = this.column.index, previousTop = this.section.y
     const physicalCompatible = this.compatiblePage(config, false), marginsCompatible = this.compatiblePage(config, true)

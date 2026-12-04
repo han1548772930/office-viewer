@@ -11,6 +11,7 @@ import { applyDocumentBlockHostModel, documentModelForBlockHost } from './docume
 import { applyDocumentStoryBlockFormat, documentStoryBlockSelection, type DocumentStoryBlockFormat } from './document-story-block-edit'
 import { cloneModel } from '../../../domain/serialization'
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
+import { assertDocumentFontSizeDirection, documentFontSizePatch, documentFontSizeWordRange, type DocumentFontSizeDirection } from '../model/document-font-size'
 
 function readRange(model: DocumentModel, request: DocumentStoryRange) {
   if (!request || !DOCUMENT_STORY_KEYS.includes(request.story) || !documentSectionIds(model).includes(request.sectionId)) throw new RangeError('页眉页脚片段不存在。')
@@ -18,6 +19,13 @@ function readRange(model: DocumentModel, request: DocumentStoryRange) {
   if (!isDocumentTextBoundary(buffer.value, request.start) || !isDocumentTextBoundary(buffer.value, request.end)) throw new RangeError('页眉页脚选区的 UTF-16 位置无效。')
   const range = { ...request, start: Math.min(request.start, request.end), end: Math.max(request.start, request.end) }
   return { section, buffer, range, content: documentStoryContent(section, request.story, model) }
+}
+
+export function documentFontSizeStoryRange(model: DocumentModel, request: DocumentStoryRange): DocumentStoryRange {
+  const { buffer } = readRange(model, request)
+  if (request.start !== request.end) return request
+  const word = documentFontSizeWordRange(buffer.value, request.start)
+  return word ? { ...request, ...word } : request
 }
 
 function readEditableRange(model: DocumentModel, request: DocumentStoryRange, context: DocumentPermissionContext) {
@@ -40,6 +48,11 @@ function readEditableRange(model: DocumentModel, request: DocumentStoryRange, co
 
 export function documentStoryTextFormattingState(model: DocumentModel, request: DocumentStoryRange, context: DocumentPermissionContext): { available: boolean; reason?: string } {
   try { readEditableRange(model, request, context); return { available: true } }
+  catch (error) { return { available: false, reason: error instanceof Error ? error.message : String(error) } }
+}
+
+export function documentStoryFontSizeFormattingState(model: DocumentModel, request: DocumentStoryRange, context: DocumentPermissionContext): { available: boolean; reason?: string } {
+  try { readEditableRange(model, documentFontSizeStoryRange(model, request), context); return { available: true } }
   catch (error) { return { available: false, reason: error instanceof Error ? error.message : String(error) } }
 }
 
@@ -129,14 +142,17 @@ export interface DocumentStoryTextFormattingPlan {
 }
 
 /** Prepare every literal and field update before mutating the section. */
-export function prepareDocumentStoryTextFormatting(model: DocumentModel, request: DocumentStoryRange, patch: RunPatch, context: DocumentPermissionContext): DocumentStoryTextFormattingPlan {
+export function prepareDocumentStoryTextFormatting(model: DocumentModel, request: DocumentStoryRange, patch: RunPatch, context: DocumentPermissionContext,
+  fontSizeDirection?: DocumentFontSizeDirection): DocumentStoryTextFormattingPlan {
+  if (fontSizeDirection !== undefined) assertDocumentFontSizeDirection(fontSizeDirection)
   const { section, buffer, range, content } = readEditableRange(model, request, context)
   const typingPatch = documentStoryFontPatch(model, range, patch)
   if (range.start === range.end) return { range, typingPatch }
   if (content.blocks !== undefined) {
     const work = cloneModel(model), host = { kind: 'story' as const, sectionId: range.sectionId, story: range.story }
     const scoped = documentModelForBlockHost(work, host, true)
-    const plan: DocumentStoryBlockFormat = { expectedBlocks: JSON.stringify(content.blocks), start: range.start, end: range.end, patch: typingPatch }
+    const plan: DocumentStoryBlockFormat = { expectedBlocks: JSON.stringify(content.blocks), start: range.start, end: range.end, patch: typingPatch,
+      ...(fontSizeDirection === undefined ? {} : { fontSizeDirection }) }
     applyDocumentStoryBlockFormat(scoped, content, plan, context)
     applyDocumentBlockHostModel(work, host, scoped)
     const updated = resolveSectionHeaderFooter(work, range.sectionId)
@@ -145,16 +161,18 @@ export function prepareDocumentStoryTextFormatting(model: DocumentModel, request
       storyContent: updated.storyContent, blockFormats: { [range.story]: plan } } }
   }
   const defaults = documentStoryDefaultStyle(model)
-  const runs = formatDocumentRunRange(content.runs as DocumentRun[], buffer.literalOffsets[range.start]!, buffer.literalOffsets[range.end]!, typingPatch)
+  const patchFor = (run: Pick<DocumentRun, 'fontSize'>): RunPatch => fontSizeDirection === undefined ? typingPatch : documentFontSizePatch(run.fontSize, fontSizeDirection)
+  const runs = formatDocumentRunRange(content.runs as DocumentRun[], buffer.literalOffsets[range.start]!, buffer.literalOffsets[range.end]!, patchFor)
   const pageFields = section.pageFields?.map(field => {
     if (field.story !== range.story || ![...buffer.objects].some(([position, object]) => object === field && position >= range.start && position < range.end)) return field
     if (Object.hasOwn(typingPatch, 'href') || Object.hasOwn(typingPatch, 'metadata')) throw new TypeError('页面字段对象不能接受链接或来源对象替换。')
     const originalStyle = documentStoryTextStyle(field.textStyle ?? {}, defaults.text)
-    const { id: _id, text: _text, href: _href, metadata: _metadata, ...style } = applyRunPatch(createRun('', originalStyle), typingPatch)
+    const styled = createRun('', originalStyle)
+    const { id: _id, text: _text, href: _href, metadata: _metadata, ...style } = applyRunPatch(styled, patchFor(styled))
     const cache = documentStoryFieldCache(field)
     if (!cache) return sameTextStyle(style, originalStyle) ? field : { ...field, textStyle: style }
     const displayed = documentStoryFieldDisplayRuns(field, field.cachedResult ?? '', defaults.text)
-    const changed = displayed.map(run => applyRunPatch(run, typingPatch))
+    const changed = displayed.map(run => applyRunPatch(run, patchFor(run)))
     if (sameTextStyle(style, originalStyle) && JSON.stringify(changed) === JSON.stringify(displayed)) return field
     return { ...field, textStyle: style, metadata: { ...field.metadata,
       officeStoryStyleBaseline: { ...style }, officeStoryFieldCache: { version: 1, runs: changed } } }
@@ -165,6 +183,14 @@ export function prepareDocumentStoryTextFormatting(model: DocumentModel, request
 
 export function applyDocumentStoryTextFormatting(model: DocumentModel, request: DocumentStoryRange, patch: RunPatch, context: DocumentPermissionContext): DocumentStoryTextFormattingPlan {
   const plan = prepareDocumentStoryTextFormatting(model, request, patch, context)
+  if (plan.patch) applySectionHeaderFooter(model, request.sectionId, plan.patch, context)
+  return plan
+}
+
+export function applyDocumentStoryFontSizeChange(model: DocumentModel, request: DocumentStoryRange, direction: DocumentFontSizeDirection,
+  context: DocumentPermissionContext): DocumentStoryTextFormattingPlan {
+  const range = documentFontSizeStoryRange(model, request)
+  const plan = prepareDocumentStoryTextFormatting(model, range, {}, context, direction)
   if (plan.patch) applySectionHeaderFooter(model, request.sectionId, plan.patch, context)
   return plan
 }

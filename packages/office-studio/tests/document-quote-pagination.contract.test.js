@@ -14,7 +14,7 @@ import { layoutDocument, caretRect, hitTestDocument, emptyLayout } from '../src/
 import { appendDocumentBlocks } from '../src/features/document/layout/document-block-layout.ts'
 import { DocumentSectionFlow } from '../src/features/document/layout/document-section-flow.ts'
 import { planDocumentParagraphFragment } from '../src/features/document/layout/document-pagination-rules.ts'
-import { DOCUMENT_KEEP_NEXT_SCAN_LIMIT } from '../src/features/document/layout/document-pagination-layout.ts'
+import { DOCUMENT_KEEP_NEXT_YIELD_INTERVAL } from '../src/features/document/layout/document-pagination-layout.ts'
 
 // Deferred author/model/body/layout contracts; no checks or browser acceptance
 // have been run for this batch. Native DOCX and complex cell compatibility are separate.
@@ -217,8 +217,8 @@ test('pageBreakBefore reuses a blank boundary and overrides keepNext adjacency',
   layout = layoutDocument(documentWith([next]), measurer); assert.deepEqual(pagesOf(layout, 'next'), [0])
 })
 
-test('keepNext uses the next opening when a following paragraph can split and respects the scan budget', () => {
-  assert.equal(DOCUMENT_KEEP_NEXT_SCAN_LIMIT, 32)
+test('keepNext uses the next opening when a following paragraph can split and exposes a cooperative scan interval', () => {
+  assert.equal(DOCUMENT_KEEP_NEXT_YIELD_INTERVAL, 32)
   const before = paragraph('before', 5), first = paragraph('first'), next = paragraph('next', 8); first.style.keepNext = true
   const layout = layoutDocument(documentWith([before, first, next]), measurer)
   assert.equal(layout.lines.find(line => line.target.blockId === 'first').page, layout.lines.find(line => line.target.blockId === 'next').page)

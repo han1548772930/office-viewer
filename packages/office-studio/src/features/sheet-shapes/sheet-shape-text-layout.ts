@@ -6,6 +6,7 @@ import { measureDocumentBlockCollections } from '../document/layout/document-blo
 import { measureDocumentTable } from '../document/layout/document-table-measurement.ts'
 import { paragraphListMarkers } from '../document/model/document-lists.ts'
 import type { LayoutMeasurer, LayoutLine } from '../document/layout/document-layout-types.ts'
+import { documentBidiInvisible } from '../document/layout/document-bidi-line.ts'
 import { sheetShapeTextBlocks } from './sheet-shape-text-model.ts'
 import { SheetShapeError, normalizeSheetShapeData } from './sheet-shape-model.ts'
 import { sheetShapeTextLeftToRightLines, sheetShapeTextVertical, sheetShapeTextWritingMatrix, sheetShapeTextWritingMeasurer } from './sheet-shape-text-writing.ts'
@@ -113,7 +114,7 @@ export function* drawSheetShapeTextSteps(context: CanvasRenderingContext2D, text
             target.fill('nonzero'); target.restore()
           }
           else if (glyph.latex) { for (const primitive of glyph.latex.primitives) if (primitive.kind === 'text') { target.save(); target.font = primitive.font; target.fillText(primitive.text, glyph.x + primitive.x, baseline - glyph.latex.baseline + primitive.y); target.restore() } }
-          else if (glyph.text !== '\t') target.fillText(glyph.text, glyph.x, baseline)
+          else if (glyph.text !== '\t' && !documentBidiInvisible(glyph.displayText ?? glyph.text)) target.fillText(glyph.displayText ?? glyph.text, glyph.x, baseline)
           if (glyph.run.underline || glyph.run.strike) {
             target.strokeStyle = target.fillStyle; target.lineWidth = Math.max(.5, size / 16)
             for (const y of [glyph.run.underline ? baseline + size * .08 : undefined, glyph.run.strike ? baseline - size * .3 : undefined]) if (y !== undefined) { target.beginPath(); target.moveTo(glyph.x, y); target.lineTo(glyph.x + glyph.width, y); target.stroke() }

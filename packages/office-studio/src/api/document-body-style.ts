@@ -1,6 +1,7 @@
 import type { DocumentDefaultStyle, DocumentParagraphStyle, InlineRun } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import type { RunPatch } from '../features/document/model/document-model'
+import { DOCUMENT_PARAGRAPH_SPACING_FLAGS } from '../features/document/model/document-paragraph-spacing'
 
 export type UniverBodyRecord = Record<string, unknown>
 export function bodyRecord(value: unknown): UniverBodyRecord {
@@ -131,7 +132,7 @@ export function documentParagraphStyleFromBody(value: unknown, defaults: Documen
     if (spacing <= 0) throw new RangeError('段落行距必须为正。')
     style.lineHeight = !style.spacingRule || style.spacingRule === 'auto' ? spacing : spacing * 4 / 3
   }
-  for (const key of ['wordWrap', 'snapToGrid', 'keepLines', 'keepNext', 'widowControl', 'pageBreakBefore'] as const) {
+  for (const key of ['wordWrap', 'snapToGrid', 'keepLines', 'keepNext', 'widowControl', 'pageBreakBefore', ...DOCUMENT_PARAGRAPH_SPACING_FLAGS] as const) {
     const current = bodyBoolean(raw[key]); if (current !== undefined) style[key] = current
   }
   return style
@@ -142,7 +143,7 @@ export function documentParagraphStyleToBody(style: DocumentParagraphStyle, sour
   if (style.direction === undefined) delete raw.direction
   else raw.direction = style.direction === 'ltr' ? 1 : style.direction === 'rtl' ? 2 : 0
   const provenance = bodyRecord(resolution), baseline = bodyRecord(provenance.baseline)
-  for (const key of ['keepLines', 'keepNext', 'widowControl', 'pageBreakBefore'] as const) {
+  for (const key of ['keepLines', 'keepNext', 'widowControl', 'pageBreakBefore', ...DOCUMENT_PARAGRAPH_SPACING_FLAGS] as const) {
     if (provenance.version === 1 && style[key] === baseline[key]
       && !(Array.isArray(provenance.authored) && provenance.authored.includes(key))) continue
     if (style[key] === undefined) delete raw[key]

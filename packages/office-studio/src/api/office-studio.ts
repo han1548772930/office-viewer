@@ -90,7 +90,7 @@ import { cloneDocumentInputSession } from '../features/document/model/document-i
 import { mapDocumentApiInputLocation } from './document-api-input-selection'
 import { captureDocumentPermissionCommandTarget, registerDocumentPermissionCommands, SET_DOCUMENT_PERMISSION_COMMAND, SET_DOCUMENT_PERMISSIONS_COMMAND } from './document-permission'
 import { captureDocumentSectionApiTarget, registerDocumentSectionApiCommand, DOCUMENT_SECTION_API_COMMAND } from './document-section-commands'
-import { parseDocumentInputSelectionRequest, prepareCollapsedDocumentInputFormat, prepareDocumentStoryInputAdvance, resolveDocumentInputLocation,
+import { parseDocumentInputSelectionRequest, prepareCollapsedDocumentInputFormat, prepareDocumentClearFormattingInput, prepareDocumentStoryInputAdvance, resolveDocumentInputLocation,
   type DocumentInputSelectionRequest } from './document-input-commands.ts'
 import { documentSelectionAtBodyRange } from './document-indexed-input.ts'
 import { documentContentControlCommandIsTextInput } from '../features/document/services/content-control-editing.ts'
@@ -107,6 +107,8 @@ import { EventHub, type ApiEventMap, type ApiRange, type ApiSheetSelection, type
 import { registerSheetRangeEditorCommands } from './sheet-range-editor-commands.ts'
 import { registerSheetTextToColumnsCommands, sheetTextToColumnsCommandInput, SHEET_TEXT_TO_COLUMNS_COMMAND, SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND } from './sheet-text-to-columns-commands.ts'
 import { OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION } from './sheet-text-to-columns-editors.ts'
+import { registerSheetRemoveDuplicatesCommands, sheetRemoveDuplicatesCommandInput, SHEET_REMOVE_DUPLICATES_COMMAND } from './sheet-remove-duplicates-commands.ts'
+import { OPEN_SHEET_REMOVE_DUPLICATES_OPERATION } from './sheet-remove-duplicates-editors.ts'
 import { registerSheetCellInputCommands } from './sheet-cell-input-commands.ts'
 import { COMMIT_SHEET_CELL_INPUT_COMMAND } from '../features/sheet-workbench/sheet-cell-input-command.ts'
 import { registerSheetFilterPanelCommands, disposeSheetFilterPanelEditors, SHEET_FILTER_PANEL_COMMANDS } from './sheet-filter-panel-commands.ts'
@@ -2879,7 +2881,11 @@ export class OfficeStudio {
     const activeId = this._activeDocumentId, activeKind = this.editor.state.activeKind
     const hostCurrent = () => this._activeDocumentId === activeId && this.editor.state.activeKind === activeKind
     const context = { documentId: request.unitId, userId: this.currentUserId, permissionAdminUserId: this.permissionAdminUserId }
-    const prepared = prepareCollapsedDocumentInputFormat(current, request, context)
+    const pendingFormat = sourceCurrent && (request.command.id === 'doc.command.format-text' || request.command.id === 'doc.command.change-font-size')
+      ? this.getDocumentInputMarks(request.unitId, request.selection, request.command.story, request.command.host) : {}
+    const prepared = prepareCollapsedDocumentInputFormat(current, request, context, pendingFormat)
+    const clearInput = prepareDocumentClearFormattingInput(current, request, context)
+    if (clearInput && !sourceCurrent) throw new Error('输入选区已更改，请重新清除格式。')
     if (prepared) {
       if (!sourceCurrent) throw new Error('输入选区已更改，请重新设置格式。')
       if (this.getDocumentRevision(request.unitId) !== revision) throw new Error('文档内容已更改，请重新设置输入格式。')
@@ -2917,7 +2923,8 @@ export class OfficeStudio {
     const sessionStory = globalCommand && request.selectionHost === undefined && sourceCurrent && session?.valid
       && session.modelRevision === revision && session.location.kind === 'story' ? session.location.range : undefined
     const story = request.command.id === 'doc.command.set-section-header-footer' ? request.command.input?.range ?? sessionStory
-      : request.command.id === 'doc.command.format-text' || request.command.id === 'doc.command.clear-formatting' ? request.command.story
+      : request.command.id === 'doc.command.format-text' || request.command.id === 'doc.command.clear-formatting'
+        || request.command.id === 'doc.command.change-font-size' ? request.command.story
       : sessionStory
     const preserveTocAuxiliaryInput = (request.command.id === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND
       || (request.command.id === DOCUMENT_TOC_UPDATE_COMMAND || request.command.id === DOCUMENT_TOC_DELETE_COMMAND)
@@ -2993,7 +3000,7 @@ export class OfficeStudio {
       }
     }, false, amendment, restoreHeadingSelection)
     let expectedGeneration = generation
-    let fieldInputPreserved = true
+    let fieldInputPreserved = true, inputChanged = false
     const modelRevision = revision + (changed ? 1 : 0)
     if (this.getDocumentModel(request.unitId) && this.getDocumentRevision(request.unitId) === modelRevision
       && this.documentInput.get(request.unitId)?.generation === generation && hostCurrent()) {
@@ -3008,6 +3015,14 @@ export class OfficeStudio {
             location, location.kind === 'body', location.kind === 'story')
           if (preserved) expectedGeneration = (generation ?? 0) + 1
           else this.documentInput.invalidate(request.unitId)
+          this.publishDocumentInputState(request.unitId)
+        }
+      } else if (clearInput && tracksSelection) {
+        // Clearing a blank/whitespace caret changes paragraph content first.
+        // Publish default typing marks only while its original owner survives.
+        inputChanged = this.documentInput.format(request.unitId, clearInput.location, clearInput.patch, modelRevision)
+        if (inputChanged) {
+          expectedGeneration = (generation ?? 0) + 1
           this.publishDocumentInputState(request.unitId)
         }
       } else if (!sourceSelectionUsable) {
@@ -3054,7 +3069,7 @@ export class OfficeStudio {
     const selectionCurrent = tracksSelection && fieldInputPreserved && !!this.getDocumentModel(request.unitId) && hostCurrent()
       && this.getDocumentRevision(request.unitId) === modelRevision && this.documentInput.get(request.unitId)?.generation === expectedGeneration
     const resultHost = fieldRefreshPlan?.host ?? selectionHost
-    return { changed, selection, selectionCurrent, modelRevision, ...(resultHost ? { host: { ...resultHost } } : {}), ...(sourceStored ? { stored: true as const } : {}),
+    return { changed, selection, selectionCurrent, modelRevision, ...(inputChanged ? { inputChanged: true } : {}), ...(resultHost ? { host: { ...resultHost } } : {}), ...(sourceStored ? { stored: true as const } : {}),
       ...(cachePublication ? { fieldCache: { ...cachePublication.state, inputGeneration: expectedGeneration } } : {}) }
   }
 
@@ -3177,6 +3192,7 @@ export class OfficeStudio {
     })
     registerSheetRangeEditorCommands(this)
     this.stopModelSync.push(registerSheetTextToColumnsCommands(this, this.computeClient).dispose)
+    this.stopModelSync.push(registerSheetRemoveDuplicatesCommands(this, this.computeClient).dispose)
     registerSheetFilterPanelCommands(this)
     this.stopModelSync.push(registerSheetFunctionCommands(this).dispose)
     this.stopModelSync.push(registerSheetCellInputCommands(this).dispose)
@@ -4465,9 +4481,11 @@ export class OfficeStudio {
     const styleCatalogCommand = Object.values(SHEET_STYLE_CATALOG_COMMANDS).some(id => id === commandId)
     const textToColumnsCommand = commandId === SHEET_TEXT_TO_COLUMNS_COMMAND || commandId === SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND || commandId === OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION
     if (textToColumnsCommand) sheetTextToColumnsCommandInput(params)
+    const removeDuplicatesCommand = commandId === SHEET_REMOVE_DUPLICATES_COMMAND || commandId === OPEN_SHEET_REMOVE_DUPLICATES_OPERATION
+    if (removeDuplicatesCommand) sheetRemoveDuplicatesCommandInput(params)
     if (styleCatalogCommand) sheetStyleCatalogCommandInput(commandId, params)
     if (Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)) sheetCustomMetadataCommandInput(commandId, params)
-    const tableCommand = styleCatalogCommand || textToColumnsCommand || Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)
+    const tableCommand = styleCatalogCommand || textToColumnsCommand || removeDuplicatesCommand || Object.values(SHEET_CUSTOM_METADATA_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_FILTER_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_COLUMN_COMMANDS).some(id => id === commandId)
       || Object.values(SHEET_TABLE_ROW_COMMANDS).some(id => id === commandId) || commandId === SHEET_TABLE_CONFIG_COMMAND || commandId === DELETE_SHEET_TABLE_COMMAND

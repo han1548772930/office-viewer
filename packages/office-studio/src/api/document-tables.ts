@@ -25,7 +25,7 @@ import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermi
 import { documentSegmentIdForHost } from './document-segments'
 import { documentTableApiScope, documentTableApiSelection, type DocumentTableApiScope } from './document-table-scope'
 import { assertDocumentTableRequestData } from './document-table-command-host'
-import { documentPublicBodyIndex } from './document-public-body'
+import { assertDocumentPublicRange, documentPublicBodyIndex, documentPublicRangeToFlat } from './document-public-body'
 import { DOCUMENT_BODY_TOKENS as BODY } from './document-body-types'
 
 export const DocsTableSelectionKinds = { Table: 'table', Row: 'row', Column: 'column', Cell: 'cell', Range: 'range' } as const
@@ -315,7 +315,24 @@ export class FDocumentTable {
   deleteColumns(column: number, count?: number): boolean { return this.execute({ id: 'doc.command.table-delete-columns', range: this.getColumnsRange(column, count) }) }
   deleteTable(): boolean { return this.execute({ id: 'doc.command.table-delete' }) }
   moveTableBy(deltaX: number, deltaY: number): boolean { return this.execute({ id: 'doc.command.table-move', deltaX, deltaY }) }
-  moveTableToOffset(offset: number): boolean { return this.execute({ id: 'doc.command.table-move', targetOffset: offset }) }
+  moveTableToOffset(offset: number): boolean {
+    if (!this.source()) return false
+    const index = documentPublicBodyIndex(this.document.getModel(), this.scope().host)
+    assertDocumentPublicRange(index, offset, offset)
+    // Public offsets include table, field and range tokens. Resolve those
+    // coordinates before entering the internal plain-body move command.
+    const before = index.structures.blocks.filter(entry => entry.start === offset).sort((a, b) => b.end - a.end)[0]
+    const after = [...index.structures.blocks].reverse().find(entry => entry.end === offset)
+    if (before) return before.block.id !== this.tableId
+      && this.execute({ id: 'doc.command.table-move', targetBlockId: before.block.id, position: 'before' })
+    if (after) return after.block.id !== this.tableId
+      && this.execute({ id: 'doc.command.table-move', targetBlockId: after.block.id, position: 'after' })
+    if (!index.positions.some(position => offset >= position.start && offset <= position.end)) {
+      throw new RangeError('表格移动偏移没有对应的正文插入位置。')
+    }
+    const target = documentPublicRangeToFlat(index, offset, offset)
+    return this.execute({ id: 'doc.command.table-move', targetOffset: target.startOffset })
+  }
   moveRow(row: number, targetRow: number, position: 'before' | 'after' = 'before'): boolean { return this.moveRows(row, 1, targetRow, position) }
   moveRows(startRow: number, count: number, targetRow: number, position: 'before' | 'after' = 'before'): boolean { return this.execute({ id: 'doc.command.table-move-rows', fromRow: startRow, count, toRow: targetRow, position }) }
   moveColumn(column: number, targetColumn: number, position: 'before' | 'after' = 'before'): boolean { return this.moveColumns(column, 1, targetColumn, position) }

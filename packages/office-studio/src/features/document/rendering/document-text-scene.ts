@@ -29,7 +29,10 @@ export class DocumentTextScenePainter {
   append(glyph: LayoutGlyph, baseline: number, color: string): void {
     const { x, y, scale, clip, raster } = this.options
     const font = glyph.font.replace(/([\d.]+)px/u, (_whole, size: string) => `${Number(size) * scale}px`)
-    if (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom || glyph.latex || documentBidiInvisible(glyph.text)) { this.flush(); return }
+    const displayed = glyph.displayText ?? glyph.text
+    // Keep hidden SHY inside a native directional group so joining/kerning on
+    // either side is not broken merely by its zero-width source character.
+    if (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom || glyph.latex || displayed !== '\u00ad' && documentBidiInvisible(displayed)) { this.flush(); return }
     if (glyph.shaped && !glyph.shaped.native) {
       this.flush()
       if (!raster) throw new Error('DOC_GLYPH_RASTER_MISSING: 字体塑形场景缺少字形纹理宿主。')
@@ -47,7 +50,7 @@ export class DocumentTextScenePainter {
         font, color, direction: 'ltr', maxWidth: glyph.width * scale, baseline: 'alphabetic', clip })
       return
     }
-    const text = glyph.text === '\t' ? '    ' : glyph.text
+    const text = displayed === '\t' ? '    ' : displayed
     if (!text) { this.flush(); return }
     const direction = glyph.direction ?? 'ltr', left = glyph.x, right = glyph.x + glyph.width,
       expanded = glyph.naturalWidth !== undefined && Math.abs(glyph.naturalWidth - glyph.width) > 1e-6,

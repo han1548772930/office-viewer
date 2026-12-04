@@ -6,79 +6,211 @@ use office_io_common::{chart_native_merge, chart_xml};
 use crate::native_chart::data;
 const CHART_MIME: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
 
-fn root_part<'a>(package: &'a native_package::Package, graphic: &Element) -> Result<&'a native_package::Part, String> {
-    if !shapes::native::main(graphic, "graphicData") || !graphic.attribute_ns("", "uri").is_some_and(|uri| matches!(uri, chart_native_merge::CHART_NS | chart_native_merge::STRICT_CHART_NS)) {
-        return Err(invalid("Word chart graphical source must be chart graphicData"));
+fn root_part<'a>(
+    package: &'a native_package::Package,
+    graphic: &Element,
+) -> Result<&'a native_package::Part, String> {
+    if !shapes::native::main(graphic, "graphicData")
+        || !graphic.attribute_ns("", "uri").is_some_and(|uri| {
+            matches!(
+                uri,
+                chart_native_merge::CHART_NS | chart_native_merge::STRICT_CHART_NS
+            )
+        })
+    {
+        return Err(invalid(
+            "Word chart graphical source must be chart graphicData",
+        ));
     }
     let references = graphic.descendants("chart");
-    let mut references = references.iter().filter(|node| matches!(node.namespace.as_str(), chart_native_merge::CHART_NS | chart_native_merge::STRICT_CHART_NS));
-    let chart = references.next().ok_or_else(|| invalid("Word chart has no actual chart reference"))?;
-    if references.next().is_some() { return Err(invalid("Word chart has competing graphical references")); }
-    let id = chart.attribute_ns(shapes::REL_NS, "id").or_else(|| chart.attribute_ns(native_package::STRICT_REL_NS, "id")).ok_or_else(|| invalid("Word chart has no typed relationship"))?;
-    let relation = package.relationships.iter().find(|relation| relation.id == id && !relation.external && opc::relationship_is(&relation.kind, "chart"))
+    let mut references = references.iter().filter(|node| {
+        matches!(
+            node.namespace.as_str(),
+            chart_native_merge::CHART_NS | chart_native_merge::STRICT_CHART_NS
+        )
+    });
+    let chart = references
+        .next()
+        .ok_or_else(|| invalid("Word chart has no actual chart reference"))?;
+    if references.next().is_some() {
+        return Err(invalid("Word chart has competing graphical references"));
+    }
+    let id = chart
+        .attribute_ns(shapes::REL_NS, "id")
+        .or_else(|| chart.attribute_ns(native_package::STRICT_REL_NS, "id"))
+        .ok_or_else(|| invalid("Word chart has no typed relationship"))?;
+    let relation = package
+        .relationships
+        .iter()
+        .find(|relation| {
+            relation.id == id && !relation.external && opc::relationship_is(&relation.kind, "chart")
+        })
         .ok_or_else(|| invalid("Word chart relationship has the wrong type or target"))?;
-    let path = opc::resolve_target(&package.owner_part, &relation.target)?; let key = opc::part_name_key(&path)?;
-    package.parts.iter().find(|part| part.content_type == CHART_MIME && opc::part_name_key(&part.part_name).is_ok_and(|name| name == key))
+    let path = opc::resolve_target(&package.owner_part, &relation.target)?;
+    let key = opc::part_name_key(&path)?;
+    package
+        .parts
+        .iter()
+        .find(|part| {
+            part.content_type == CHART_MIME
+                && opc::part_name_key(&part.part_name).is_ok_and(|name| name == key)
+        })
         .ok_or_else(|| invalid("Word chart graphical target is missing or has wrong content type"))
 }
 
 fn source_xml(part: &native_package::Part) -> Result<String, String> {
-    opc::decode_xml_text(&native_package::decode(&part.data_base64)?, native_package::MAX_PART_BYTES).map(|value| value.0)
+    opc::decode_xml_text(
+        &native_package::decode(&part.data_base64)?,
+        native_package::MAX_PART_BYTES,
+    )
+    .map(|value| value.0)
 }
-fn theme_override(package: &native_package::Package, chart: &native_package::Part) -> Result<Option<String>, String> {
-    let mut relations = chart.relationships.iter().filter(|relation| opc::relationship_is(&relation.kind, "themeOverride"));
-    let Some(relation) = relations.next() else { return Ok(None); };
-    if relation.external || relations.next().is_some() { return Err(invalid("Word chart has an invalid or competing theme override")); }
-    let target = opc::resolve_target(&chart.part_name, &relation.target)?; let key = opc::part_name_key(&target)?;
-    let part = package.parts.iter().find(|part| part.content_type == "application/vnd.openxmlformats-officedocument.themeOverride+xml"
-        && opc::part_name_key(&part.part_name).is_ok_and(|name| name == key)).ok_or_else(|| invalid("Word chart theme override is missing or has wrong content type"))?;
+fn theme_override(
+    package: &native_package::Package,
+    chart: &native_package::Part,
+) -> Result<Option<String>, String> {
+    let mut relations = chart
+        .relationships
+        .iter()
+        .filter(|relation| opc::relationship_is(&relation.kind, "themeOverride"));
+    let Some(relation) = relations.next() else {
+        return Ok(None);
+    };
+    if relation.external || relations.next().is_some() {
+        return Err(invalid(
+            "Word chart has an invalid or competing theme override",
+        ));
+    }
+    let target = opc::resolve_target(&chart.part_name, &relation.target)?;
+    let key = opc::part_name_key(&target)?;
+    let part = package
+        .parts
+        .iter()
+        .find(|part| {
+            part.content_type == "application/vnd.openxmlformats-officedocument.themeOverride+xml"
+                && opc::part_name_key(&part.part_name).is_ok_and(|name| name == key)
+        })
+        .ok_or_else(|| invalid("Word chart theme override is missing or has wrong content type"))?;
     source_xml(part).map(Some)
 }
-fn embedded_workbook<'a>(package: &'a native_package::Package, part: &native_package::Part, root: &chart_xml::Node) -> Result<Option<&'a native_package::Part>, String> {
-    let mut sources = root.children.iter().filter(|node| node.name == "externalData" && node.namespace.as_deref() == Some(chart_xml::CHART_NS));
-    let Some(source) = sources.next() else { return Ok(None); };
-    if sources.next().is_some() { return Err(invalid("Word chart has competing external data owners")); }
-    let id = source.attribute_ns(shapes::REL_NS, "id").or_else(|| source.attribute_ns(native_package::STRICT_REL_NS, "id")).ok_or_else(|| invalid("Word chart externalData has no typed relationship"))?;
-    let relation = part.relationships.iter().find(|relation| relation.id == id).ok_or_else(|| invalid("Word chart external data relationship is missing"))?;
+fn embedded_workbook<'a>(
+    package: &'a native_package::Package,
+    part: &native_package::Part,
+    root: &chart_xml::Node,
+) -> Result<Option<&'a native_package::Part>, String> {
+    let mut sources = root.children.iter().filter(|node| {
+        node.name == "externalData" && node.namespace.as_deref() == Some(chart_xml::CHART_NS)
+    });
+    let Some(source) = sources.next() else {
+        return Ok(None);
+    };
+    if sources.next().is_some() {
+        return Err(invalid("Word chart has competing external data owners"));
+    }
+    let id = source
+        .attribute_ns(shapes::REL_NS, "id")
+        .or_else(|| source.attribute_ns(native_package::STRICT_REL_NS, "id"))
+        .ok_or_else(|| invalid("Word chart externalData has no typed relationship"))?;
+    let relation = part
+        .relationships
+        .iter()
+        .find(|relation| relation.id == id)
+        .ok_or_else(|| invalid("Word chart external data relationship is missing"))?;
     // Linked data stays a link plus current native cache. Import never loads
     // a network resource or guesses a local workbook for that relationship.
-    if relation.external { return Ok(None); }
-    if !opc::relationship_is(&relation.kind, "package") { return Err(invalid("Word chart external data relationship has the wrong type")); }
-    let target = opc::resolve_target(&part.part_name, &relation.target)?; let key = opc::part_name_key(&target)?;
-    package.parts.iter().find(|candidate| opc::part_name_key(&candidate.part_name).is_ok_and(|name| name == key)).map(Some)
+    if relation.external {
+        return Ok(None);
+    }
+    if !opc::relationship_is(&relation.kind, "package") {
+        return Err(invalid(
+            "Word chart external data relationship has the wrong type",
+        ));
+    }
+    let target = opc::resolve_target(&part.part_name, &relation.target)?;
+    let key = opc::part_name_key(&target)?;
+    package
+        .parts
+        .iter()
+        .find(|candidate| opc::part_name_key(&candidate.part_name).is_ok_and(|name| name == key))
+        .map(Some)
         .ok_or_else(|| invalid("Word chart embedded workbook part is missing"))
 }
 
-pub(super) fn read(archive: &mut ZipArchive<Cursor<&[u8]>>, owner: &str, graphic: &Element, geometry: shapes::Affine, placement: Value, previous: Option<&Value>, theme_xml: Option<&String>) -> Result<Value, String> {
+pub(super) fn read(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    owner: &str,
+    graphic: &Element,
+    geometry: shapes::Affine,
+    placement: Value,
+    previous: Option<&Value>,
+    theme_xml: Option<&String>,
+) -> Result<Value, String> {
     let relations = super::relations(archive, owner)?;
     let package = super::package(archive, owner, graphic, &relations)?;
-    let part = root_part(&package, graphic)?; let source = source_xml(part)?;
+    let part = root_part(&package, graphic)?;
+    let source = source_xml(part)?;
     let local_theme = theme_override(&package, part)?;
-    let parsed = crate::native_chart::read_with_theme_xml(0, &source, theme_xml.map(String::as_str), local_theme.as_deref())?;
+    let parsed = crate::native_chart::read_with_theme_xml(
+        0,
+        &source,
+        theme_xml.map(String::as_str),
+        local_theme.as_deref(),
+    )?;
     let payload = parsed.payload;
     let mut root = chart_xml::parse(&source)?;
     crate::native_chart::normalize_native_vocabulary(&mut root);
     let embedded = embedded_workbook(&package, part, &root)?;
-    let workbook_bytes = embedded.map(|part| native_package::decode(&part.data_base64)).transpose()?;
-    let workbook = workbook_bytes.as_deref().map(rxls::Workbook::open).transpose().map_err(|error| invalid(&format!("embedded chart workbook: {error}")))?;
+    let workbook_bytes = embedded
+        .map(|part| native_package::decode(&part.data_base64))
+        .transpose()?;
+    let workbook = workbook_bytes
+        .as_deref()
+        .map(crate::workbook_reader::open)
+        .transpose()
+        .map_err(|failure| {
+            invalid(&format!(
+                "embedded chart workbook: {} ({})",
+                failure.error.message,
+                failure.error.details.unwrap_or_default()
+            ))
+        })?;
     let projected = data::project(&root, workbook.as_ref(), &payload)?;
     let mut diagnostics = payload.unsupported_reasons.clone();
     // A literal/cache is fully owned by the document's editable data model.
     diagnostics.retain(|reason| reason != "CHART_LITERAL_OR_UNBOUND_SERIES");
-    diagnostics.extend(projected.diagnostics); diagnostics.sort(); diagnostics.dedup();
-    let id = previous.and_then(|author| author.get("id")).and_then(Value::as_str).map(str::to_owned)
+    diagnostics.extend(projected.diagnostics);
+    diagnostics.sort();
+    diagnostics.dedup();
+    let id = previous
+        .and_then(|author| author.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
         .unwrap_or_else(|| format!("office-chart-{owner}-{}", geometry.matrix.e));
-    let date1904 = workbook.as_ref().map(|book| book.date1904).unwrap_or_else(|| root.value("date1904").is_some_and(|value| matches!(value, "1" | "true")));
+    let date1904 = workbook
+        .as_ref()
+        .map(|book| book.date1904)
+        .unwrap_or_else(|| {
+            root.value("date1904")
+                .is_some_and(|value| matches!(value, "1" | "true"))
+        });
     let chart_part_name = part.part_name.clone();
     let mut author = json!({"id":id,"type":payload.kind,"data":{"fields":projected.fields,"records":projected.records,"date1904":date1904},
         "geometry":geometry,"placement":placement,"title":payload.title.unwrap_or_default(),"subtitle":payload.subtitle.unwrap_or_default(),"palette":[],
         "options":projected.options,"legend":{"visible":payload.legend,"position":payload.legend_position.unwrap_or_else(|| "bottom".into()),"font":payload.legend_font},
         "categoryField":projected.category_field,"valueFields":projected.value_fields,"seriesToCategory":projected.series_to_category,"xAxis":payload.x_axis,"yAxis":payload.y_axis,"revision":0,
         "metadata":{"officeDocumentChartSource":{"version":1,"graphicDataXml":graphic.render(),"package":package,"chartPartName":chart_part_name,"themeXml":theme_xml,"themeOverrideXml":local_theme,"nativeChartXml":source,"unresolved":diagnostics}}});
-    for key in ["xAxis", "yAxis"] { if author.get(key).is_some_and(Value::is_null) { author.as_object_mut().unwrap().remove(key); } }
-    if author["legend"]["font"].is_null() { author["legend"].as_object_mut().unwrap().remove("font"); }
+    for key in ["xAxis", "yAxis"] {
+        if author.get(key).is_some_and(Value::is_null) {
+            author.as_object_mut().unwrap().remove(key);
+        }
+    }
+    if author["legend"]["font"].is_null() {
+        author["legend"].as_object_mut().unwrap().remove("font");
+    }
     author["metadata"]["officeDocumentChartSource"]["baseline"] = contract::semantic(&author);
-    if let Some(previous) = previous { author["metadata"]["retainedChartAuthors"] = json!([previous]); }
+    if let Some(previous) = previous {
+        author["metadata"]["retainedChartAuthors"] = json!([previous]);
+    }
     Ok(author)
 }
 

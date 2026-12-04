@@ -4,7 +4,7 @@ import { documentTableHorizontalOffset } from '../model/document-table-style'
 import type { ParagraphListMarker } from '../model/document-lists'
 import type { DocumentLayout, DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutMeasurer, LayoutRect } from './document-layout-types'
 import type { DocumentSectionFlow } from './document-section-flow'
-import { insertDocumentTablePageGap, intersectTableRect, measureDocumentTableSteps, translateTableLine, translateTableRect,
+import { documentTableActiveKeep, documentTableSoftKeep, insertDocumentTablePageGap, intersectTableRect, measureDocumentTableSteps, translateTableLine, translateTableRect,
   type DocumentTableMeasurement } from './document-table-measurement'
 import { documentTableContinuationOffset, documentTableReflowRows, documentTableSourceContinuation,
   type DocumentTableContinuation } from './document-table-reflow'
@@ -75,26 +75,30 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
 }
 
 function atomicRoom(measurement: DocumentTableMeasurement, start: number): number {
-  const next = measurement.indivisible.find(interval => interval.kind !== 'row' && interval.end > start + EPSILON)
+  const next = measurement.indivisible.find(interval => !documentTableSoftKeep(interval) && interval.end > start + EPSILON)
   return next ? Math.max(1, next.end - Math.max(start, next.start)) : 1
 }
 
 /**
- * Move whole nonsplitting rows when they fit a fresh column. A row taller than
- * a page must still make progress; its text is fragmented at whole lines.
- * This exceptional Office behavior remains a sample-validation requirement.
+ * Move fitting nonsplitting rows and unstarted kept paragraphs together.
+ * Oversized paragraphs start in a fresh column and then relax after their
+ * first text fragment. Oversized rows retain the existing whole-line policy.
+ * These Office behaviors remain a sample-validation requirement.
  */
-function tableCut(measurement: DocumentTableMeasurement, start: number, room: number, fullRoom: number): number {
+function tableCut(measurement: DocumentTableMeasurement, start: number, room: number, fullRoom: number, freshColumn: boolean,
+  relaxParagraphKeeps = false): number {
+  const respectsKeep = (interval: DocumentTableMeasurement['indivisible'][number]) => !relaxParagraphKeeps || interval.kind !== 'paragraph'
   let end = Math.min(measurement.height, start + room)
-  if (measurement.indivisible.some(interval => interval.kind === 'row' && interval.start <= start + EPSILON
-    && interval.end > end + EPSILON && interval.end - start <= fullRoom + EPSILON)) return start
+  if (measurement.indivisible.some(interval => respectsKeep(interval) && documentTableActiveKeep(interval, start) && interval.start <= start + EPSILON
+    && interval.end > end + EPSILON && (interval.end - start <= fullRoom + EPSILON
+      || interval.kind === 'paragraph' && !freshColumn))) return start
   while (true) {
-    const blocked = measurement.indivisible.filter(interval => interval.kind === 'row' && interval.start < end - EPSILON && interval.end > end + EPSILON
-      && interval.start > start + EPSILON && interval.end - interval.start <= fullRoom + EPSILON)
+    const blocked = measurement.indivisible.filter(interval => respectsKeep(interval) && documentTableSoftKeep(interval) && interval.start < end - EPSILON && interval.end > end + EPSILON
+      && interval.start > start + EPSILON && (interval.kind === 'paragraph' || interval.end - interval.start <= fullRoom + EPSILON))
     if (!blocked.length) break
     end = Math.min(...blocked.map(interval => interval.start))
   }
-  const crossing = measurement.indivisible.filter(interval => interval.kind !== 'row' && interval.start < end - EPSILON && interval.end > end + EPSILON)
+  const crossing = measurement.indivisible.filter(interval => !documentTableSoftKeep(interval) && interval.start < end - EPSILON && interval.end > end + EPSILON)
   if (crossing.length) {
     const first = Math.min(...crossing.map(interval => interval.start))
     if (first > start + EPSILON) insertDocumentTablePageGap(measurement, first, end - first)
@@ -152,7 +156,7 @@ export function* layoutDocumentTableSteps(block: DocumentBlock, markers: Map<str
       if (line.y + line.height <= start + EPSILON || line.y >= start + room - EPSILON) return []
       const floor = flow.referencePageFloor(line.glyphs.filter(glyph => glyph.note?.role === 'reference').map(glyph => glyph.run.id))
       if (floor <= flow.page.index) return []
-      const row = measurement.indivisible.find(interval => interval.kind === 'row' && interval.start <= line.y + EPSILON && interval.end >= line.y + line.height - EPSILON)
+      const row = measurement.indivisible.find(interval => documentTableActiveKeep(interval, start) && interval.start <= line.y + EPSILON && interval.end >= line.y + line.height - EPSILON)
       return [{ at: row?.start ?? line.y, page: floor }]
     }).sort((left, right) => left.at - right.at)
     const future = futureReferences[0]
@@ -165,21 +169,32 @@ export function* layoutDocumentTableSteps(block: DocumentBlock, markers: Map<str
     const fullRoom = flow.fullPageContentHeight
     // Oversized headers or large objects keep their full source content. Skip
     // the derived repeat when it would leave no space for the next object.
-    const unsplit = measurement.indivisible.filter(interval => interval.kind === 'row' && interval.start <= start + EPSILON
+    const unsplit = measurement.indivisible.filter(interval => documentTableActiveKeep(interval, start) && interval.start <= start + EPSILON
       && interval.end > start + EPSILON && interval.end - start <= fullRoom + EPSILON)
     const required = Math.max(atomicRoom(measurement, start), ...unsplit.map(interval => interval.end - start))
     const repeat = continued && publishedFrame !== frameKey() && start >= header - EPSILON && header > EPSILON
       && header + required <= fullRoom + EPSILON && header < room - EPSILON
-    let end = tableCut(measurement, start, Math.min(room - (repeat ? header : 0), switchAt - start), fullRoom - (repeat ? header : 0))
+    let end = tableCut(measurement, start, Math.min(room - (repeat ? header : 0), switchAt - start), fullRoom - (repeat ? header : 0), flow.atFullColumnStart)
+    // A kept paragraph in one cell can begin inside a peer cell's first line.
+    // If even a fresh column cannot place that prefix, relax the paragraph
+    // preference before invoking the exceptional oversized-object path.
+    if (end <= start + EPSILON && flow.atFullColumnStart) end = tableCut(measurement, start,
+      Math.min(room - (repeat ? header : 0), switchAt - start), fullRoom - (repeat ? header : 0), true, true)
     if (end <= start + EPSILON) {
       const fresh = flow.atFullColumnStart
       if (!fresh) { flow.nextColumn(); continued = true; continue }
       // A single glyph line larger than the physical page cannot be broken
       // without changing its text/size. Use the same one-time overflow rule
       // as ordinary paragraph layout, retaining the complete layout object.
-      const object = measurement.indivisible.find(interval => interval.kind !== 'row' && interval.start <= start + EPSILON && interval.end > start + EPSILON)
+      const object = measurement.indivisible.find(interval => !documentTableSoftKeep(interval) && interval.start <= start + EPSILON && interval.end > start + EPSILON)
       if (!object) throw new RangeError('表格分页无法推进')
       end = object.end
+      // Keep every overlapping peer object whole as well. Publishing only
+      // one tall line could otherwise consume part of another cell's text.
+      for (const interval of measurement.indivisible) {
+        if (interval.start >= end - EPSILON) break
+        if (!documentTableSoftKeep(interval) && interval.end > start + EPSILON) end = Math.max(end, interval.end)
+      }
       const previousFrame = frameKey()
       flow.ensureRoom(end - start + (repeat ? header : 0))
       if (frameKey() !== previousFrame) { continued = true; continue }

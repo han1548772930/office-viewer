@@ -14,6 +14,7 @@ import { intersectTableRect, measureDocumentTable, translateTableLine, translate
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutLine, LayoutMeasurer, LayoutRect } from './document-layout-types'
 import { measureDocumentBlockCollections } from './document-block-measurement'
 import { documentUsesTraditionalPagination } from '../model/document-paragraph-pagination'
+import { documentCompatibilityMode } from '../model/document-compatibility'
 
 interface FieldDisplayMap { sourceStart: number; sourceEnd: number; start: number; end: number }
 
@@ -75,7 +76,8 @@ export function layoutDocumentAuxiliaryBlocks(model: DocumentModel, host: Docume
   const markers = paragraphListMarkers(display.model.blocks)
   const measured = measureDocumentBlockCollections([display.model.blocks], { width: bounds.width, markers, measurer,
     measureTable: measureDocumentTable, maximumObjectHeight: bounds.height,
-    display: { ...noteDisplay, ...documentShapeLayoutContext(model), paragraphBorderTraditional: documentUsesTraditionalPagination(model) } })
+    display: { ...noteDisplay, ...documentShapeLayoutContext(model), paragraphBorderTraditional: documentUsesTraditionalPagination(model),
+      paragraphCompatibilityMode: documentCompatibilityMode(model), paragraphKeepLinesDefault: scoped.defaultStyle?.paragraph.keepLines ?? false } })
   const output: LayoutAuxiliaryContent = { ...bounds, host: { ...host }, sourceHost: view.sourceHost, page,
     lines: measured.lines, cells: measured.cells, images: measured.images, dividers: measured.dividers, containers: measured.containers,
     tableFragments: measured.tables.map(table => ({ ...table, page, sourceStart: 0, sourceEnd: table.height,

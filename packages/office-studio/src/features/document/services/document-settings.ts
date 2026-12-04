@@ -10,6 +10,7 @@ import { documentTableGrid } from '../model/document-table-grid'
 import { documentTableColumnWidths } from '../model/document-table-style'
 import { documentSectionColumns, validateDocumentSectionColumns, type DocumentSectionColumn } from '../model/document-section-columns'
 import { DOCUMENT_PARAGRAPH_BORDER_FIELDS, documentParagraphBorderValue, type DocumentParagraphBorderField, type DocumentParagraphBorderValue } from '../model/document-horizontal-line'
+import { DOCUMENT_LINE_SPACING_MINIMUM, DOCUMENT_PARAGRAPH_SPACING_FLAGS, documentExplicitParagraphSpacingPatch, markDocumentParagraphSpacingAuthored } from '../model/document-paragraph-spacing'
 
 export type DocumentParagraphStylePatch = Partial<DocumentParagraphStyle> & Partial<Record<DocumentParagraphBorderField, DocumentParagraphBorderValue>>
 export type DocumentSectionSetupPatch = Partial<DocumentSectionSetup>
@@ -97,6 +98,7 @@ export const DOCUMENT_PARAGRAPH_STYLE_FIELDS = [
   'align', 'indent', 'lineHeight', 'spaceBefore', 'spaceAfter', 'indentStart', 'indentEnd',
   'indentFirstLine', 'hanging', 'spacingRule', 'wordWrap', 'snapToGrid',
   'keepLines', 'keepNext', 'widowControl', 'pageBreakBefore',
+  ...DOCUMENT_PARAGRAPH_SPACING_FLAGS,
 ] as const
 export const DOCUMENT_PARAGRAPH_PATCH_FIELDS = [...DOCUMENT_PARAGRAPH_STYLE_FIELDS, 'direction', ...DOCUMENT_PARAGRAPH_BORDER_FIELDS] as const
 const paragraphStyleFields = new Set<string>(DOCUMENT_PARAGRAPH_PATCH_FIELDS)
@@ -118,20 +120,27 @@ export function validateDocumentParagraphStylePatch(patch: DocumentParagraphStyl
       if (typeof value !== 'string' || !['auto', 'atLeast', 'exact'].includes(value)) throw new TypeError('Unsupported line spacing rule')
       continue
     }
-    if (['wordWrap', 'snapToGrid', 'keepLines', 'keepNext', 'widowControl', 'pageBreakBefore'].includes(key)) {
+    if (['wordWrap', 'snapToGrid', 'keepLines', 'keepNext', 'widowControl', 'pageBreakBefore', ...DOCUMENT_PARAGRAPH_SPACING_FLAGS].includes(key)) {
       if (typeof value !== 'boolean') throw new TypeError(`Paragraph ${key} must be boolean`)
+      continue
+    }
+    if (['indentStart', 'indentEnd', 'indentFirstLine'].includes(key)) {
+      // Imported negative indents and Word's unbounded increment command are
+      // author coordinates; the UI spinner range must not truncate them.
+      if (typeof value !== 'number' || !Number.isFinite(value)) throw new RangeError(`Paragraph ${key} must be finite`)
       continue
     }
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new RangeError(`Paragraph ${key} must be a non-negative finite number`)
     if (key === 'lineHeight') {
       if (value === 0) throw new RangeError('Paragraph line height must be positive')
-      const maximum = (patch.spacingRule ?? currentSpacingRule) === 'auto' ? 5 : 100
-      if (value < 1 || value > maximum) throw new RangeError(`Paragraph line spacing must be between 1 and ${maximum}`)
-    } else if (value > 100) throw new RangeError(`Paragraph ${key} must be between 0 and 100`)
+      const auto = (patch.spacingRule ?? currentSpacingRule) === 'auto'
+      const minimum = auto ? .5 : DOCUMENT_LINE_SPACING_MINIMUM
+      if (value < minimum || auto && value > 132) throw new RangeError(`Paragraph line spacing must be ${auto ? 'between 0.5 and 132' : 'at least ' + minimum}`)
+    } else if (key === 'indent' && value > 100) throw new RangeError(`Paragraph ${key} must be between 0 and 100`)
   }
 }
 
-export function applyDocumentParagraphStylePatch(block: DocumentBlock, patch: DocumentParagraphStylePatch): void {
+export function applyDocumentParagraphStylePatch(block: DocumentBlock, patch: DocumentParagraphStylePatch, preserveAutomaticSpacing = false): void {
   validateDocumentParagraphStylePatch(patch, block.style.spacingRule ?? 'auto')
   if (!['paragraph', 'heading', 'bullet', 'numbered', 'checklist', 'quote'].includes(block.type)) {
     throw new TypeError('Paragraph settings can only be applied to text paragraphs')
@@ -139,7 +148,7 @@ export function applyDocumentParagraphStylePatch(block: DocumentBlock, patch: Do
   if (patch.spacingRule !== undefined && patch.lineHeight === undefined) {
     validateDocumentParagraphStylePatch({ lineHeight: block.style.lineHeight }, patch.spacingRule)
   }
-  const local = { ...patch }
+  const local = preserveAutomaticSpacing ? { ...patch } : documentExplicitParagraphSpacingPatch(patch)
   for (const field of DOCUMENT_PARAGRAPH_BORDER_FIELDS) if (Object.hasOwn(local, field)) {
     const source = block.metadata.univerBodyParagraphSource
     const record = source && typeof source === 'object' && !Array.isArray(source) ? source as Record<string, unknown> : { version: 1 }
@@ -153,6 +162,7 @@ export function applyDocumentParagraphStylePatch(block: DocumentBlock, patch: Do
   }
   block.style = { ...block.style, ...local }
   markDocumentParagraphPaginationAuthored(block, local)
+  markDocumentParagraphSpacingAuthored(block, local)
 }
 
 export function validateDocumentSectionSetupPatch(patch: DocumentSectionSetupPatch): void {

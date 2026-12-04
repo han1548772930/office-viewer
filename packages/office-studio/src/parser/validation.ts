@@ -23,6 +23,9 @@ export function validateEnvelope(value: unknown): ParseEnvelope {
       typeof raw.parserVersion !== 'string' || typeof raw.size !== 'number' || !Number.isFinite(raw.size) || raw.size < 0) {
     throw new ParserError('INVALID_PARSE_RESULT', '解析器返回的数据结构无效')
   }
+  if (raw.model === 'spreadsheet' && record(payload.data).textTruncated === true) {
+    throw new ParserError('WORKBOOK_TEXT_LIMIT', '工作簿文字超过解析上限，无法完整导入；未创建缺失内容的文档')
+  }
   const diagnostics = record(raw.diagnostics)
   const errors: RawParserError[] = array(diagnostics.errors).map((source) => {
     const error = record(source)

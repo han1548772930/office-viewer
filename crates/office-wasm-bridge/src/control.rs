@@ -59,6 +59,7 @@ pub enum TaskKind {
     SlicerMembers,
     SparklineSamples,
     TextToColumns,
+    RemoveDuplicates,
     CheckboxCells,
     ValidationListQuery,
     Layout,

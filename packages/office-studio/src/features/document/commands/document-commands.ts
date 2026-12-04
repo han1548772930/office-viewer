@@ -34,8 +34,12 @@ import { applyDocumentClearFormatting, applyDocumentStoryClearFormatting, prepar
 import type { DocumentStoryRange } from '../model/document-story'
 import type { DocumentStoryInputCommit } from '../model/document-input-session'
 import { selectionFontPatch } from '../model/document-font'
+import { assertDocumentFontSizeDirection, documentFontSizePatch, documentFontSizeSelection, type DocumentFontSizeDirection } from '../model/document-font-size'
+import { documentNextParagraphIndent } from '../model/document-paragraph-indent'
+import { assertDocumentParagraphSpacingPosition, documentToggleParagraphSpacingPatch, type DocumentParagraphSpacingPosition } from '../model/document-paragraph-spacing'
+export { DOCUMENT_PARAGRAPH_INDENT_STEP } from '../model/document-paragraph-indent'
 import { formatDocumentRunRange, validateDocumentRunPatch } from '../model/document-run-range'
-import { applyDocumentStoryTextFormatting } from '../services/document-story-formatting'
+import { applyDocumentStoryTextFormatting, applyDocumentStoryFontSizeChange } from '../services/document-story-formatting'
 import { prepareDocumentStoryFieldRefresh, type DocumentStoryFieldRefreshRequest } from '../services/document-story-fields'
 import { assertDocumentParagraphPaginationChangesEditable, assertDocumentTextSelectionEditable } from '../services/document-text-formatting'
 import { hasManagedDocumentQuotePagination, reconcileDocumentQuotePagination } from '../model/document-paragraph-pagination'
@@ -101,11 +105,13 @@ export type DocumentBodyCommand =
   | { id: 'doc.command.insert-text'; text: string; marks?: RunPatch; autoFormat?: DocumentInputAutoFormatTrigger }
   | { id: 'doc.command.delete'; direction: -1 | 1 }
   | { id: 'doc.command.format-text'; patch: RunPatch; clearFields?: Array<'color' | 'highlight'>; story?: DocumentStoryRange }
+  | { id: 'doc.command.change-font-size'; direction: DocumentFontSizeDirection; story?: DocumentStoryRange }
   | ({ id: 'doc.command.change-text-case' } & DocumentTextCaseRequest)
   | { id: 'doc.command.apply-format-painter'; format: DocumentPainterFormat }
   | { id: 'doc.command.clear-formatting'; story?: DocumentStoryRange }
   | { id: 'doc.command.format-paragraph'; patch: DocumentParagraphStylePatch }
   | { id: 'doc.command.change-paragraph-indent'; direction: -1 | 1 }
+  | { id: 'doc.command.toggle-paragraph-spacing'; position: DocumentParagraphSpacingPosition }
   | { id: 'doc.command.set-paragraph-named-style'; namedStyle: DocumentNamedParagraphStyle }
   | { id: 'doc.command.set-block-type'; type: DocumentBlock['type']; level?: number }
   | { id: 'doc.command.change-list-type'; listType: ListPreset }
@@ -335,10 +341,7 @@ export function canContinueDocumentNumbering(model: DocumentModel, selection: Do
   return numberingPermissionsAllowed(model, targets, permissionContext)
 }
 
-export const DOCUMENT_PARAGRAPH_INDENT_STEP = 20
-export const DOCUMENT_PARAGRAPH_INDENT_MAXIMUM = 100
-
-type ParagraphIndentChange = { target: TextTarget; block: DocumentBlock; level?: number; firstLine?: number }
+type ParagraphIndentChange = { target: TextTarget; block: DocumentBlock; level?: number; left?: number }
 function paragraphIndentPlan(model: DocumentModel, selection: DocumentSelection, direction: -1 | 1): ParagraphIndentChange[] {
   if (direction !== -1 && direction !== 1) throw new RangeError('Paragraph indentation direction must be -1 or 1')
   return selectedTargets(model, selection).flatMap<ParagraphIndentChange>(target => {
@@ -349,12 +352,9 @@ function paragraphIndentPlan(model: DocumentModel, selection: DocumentSelection,
       const level = Math.max(0, Math.min(maximum, index + direction))
       return level === index ? [] : [{ target, block, level }]
     }
-    const current = block.style.indentFirstLine ?? 0
-    if (!Number.isFinite(current)) throw new RangeError('Paragraph first-line indentation must be finite')
-    if (direction === -1 && current <= 0) return []
-    if (direction === 1 && current >= DOCUMENT_PARAGRAPH_INDENT_MAXIMUM) return []
-    const firstLine = Math.max(0, Math.min(DOCUMENT_PARAGRAPH_INDENT_MAXIMUM, current + direction * DOCUMENT_PARAGRAPH_INDENT_STEP))
-    return firstLine === current ? [] : [{ target, block, firstLine }]
+    const current = block.style.indentStart ?? block.style.indent * 24
+    const left = documentNextParagraphIndent(block.style, direction)
+    return left === current ? [] : [{ target, block, left }]
   })
 }
 
@@ -506,7 +506,7 @@ function executeDocumentCommandMutation(
   if (command.host) {
     const host = command.host
     if (!documentCommandSupportsBlockHost(command)
-      || ((command.id === 'doc.command.format-text' || command.id === 'doc.command.clear-formatting') && command.story)) throw new RangeError('该命令需要使用对应的内容区或节级 API。')
+      || ((command.id === 'doc.command.format-text' || command.id === 'doc.command.change-font-size' || command.id === 'doc.command.clear-formatting') && command.story)) throw new RangeError('该命令需要使用对应的内容区或节级 API。')
     const draft = cloneModel(model), scoped = documentModelForBlockHost(draft, host, true)
     const local: DocumentCommand = { ...command }
     delete local.host
@@ -536,7 +536,7 @@ function executeDocumentCommandMutation(
   } else if (command.id !== 'doc.command.set-paragraph-named-style' && command.id !== 'doc.command.change-paragraph-indent' && command.id !== 'doc.command.refresh-header-footer-fields' && command.id !== 'doc.command.update-selected-fields'
     && command.id !== 'doc.command.delete-public-range' && command.id !== 'doc.command.replace-public-range' && command.id !== 'doc.command.insert-paragraph' && command.id !== 'doc.command.remove-paragraph' && command.id !== 'doc.command.insert-public-rule'
     && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'doc.command.table-tab' && !isDocumentTableCommand(command) && !isDocumentStructureCommand(command) && !isDocumentLatexCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !isDocumentHyperlinkCommand(command)
-    && !(selection.tableSelection && command.id === 'doc.command.paste-blocks') && !((command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text') && command.story)) {
+    && !(selection.tableSelection && command.id === 'doc.command.paste-blocks') && !((command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text' || command.id === 'doc.command.change-font-size') && command.story)) {
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', 'sectionId' in command ? [
       { scope: 'section', id: command.sectionId }, { scope: 'section', id: getDocumentSectionPermissionObjectId('', documentPublicSectionId(model, command.sectionId)) },
     ] : permissionTargetsForSelection(model, selection))
@@ -590,6 +590,17 @@ function executeDocumentCommandMutation(
       else formatText(model, selection, selectionFontPatch(model, selection, patch))
       return selection
     }
+    case 'doc.command.change-font-size': {
+      assertDocumentFontSizeDirection(command.direction)
+      if (command.story) applyDocumentStoryFontSizeChange(model, command.story, command.direction, context)
+      else {
+        assertDocumentTextSelectionEditable(model, selection)
+        const range = documentFontSizeSelection(model, selection)
+        assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, range))
+        formatText(model, range, run => documentFontSizePatch(run.fontSize, command.direction))
+      }
+      return selection
+    }
     case 'doc.command.clear-formatting': {
       if (command.story) { applyDocumentStoryClearFormatting(model, command.story, context); return selection }
       const plan = prepareDocumentClearFormatting(model, selection, context)
@@ -611,13 +622,22 @@ function executeDocumentCommandMutation(
       }
       return range
     }
+    case 'doc.command.toggle-paragraph-spacing':
     case 'doc.command.format-paragraph': {
-      const updates = selectedTargets(model, selection).flatMap((target) => {
+      const targets = selectedTargets(model, selection)
+      let patch: DocumentParagraphStylePatch
+      if (command.id === 'doc.command.toggle-paragraph-spacing') {
+        assertDocumentParagraphSpacingPosition(command.position)
+        const first = targets[0] && blockAtPoint(model, targets[0])
+        if (!first) return selection
+        patch = documentToggleParagraphSpacingPatch(model, first, command.position)
+      } else patch = command.patch
+      const updates = targets.flatMap((target) => {
         const block = blockAtPoint(model, target)
         if (!block) return []
         assertDocumentTextSelectionEditable(model, { anchor: { ...target, offset: 0 }, focus: { ...target, offset: runText(block.runs).length } })
         const prepared = { ...block, style: { ...block.style }, metadata: cloneModel(block.metadata) }
-        applyDocumentParagraphStylePatch(prepared, command.patch)
+        applyDocumentParagraphStylePatch(prepared, patch, command.id === 'doc.command.toggle-paragraph-spacing')
         return [{ block, style: prepared.style, metadata: prepared.metadata }]
       })
       for (const update of updates) { update.block.style = update.style; update.block.metadata = update.metadata }
@@ -628,7 +648,7 @@ function executeDocumentCommandMutation(
       selection = replaceImportedNumberingMarkers(model, changes.filter(change => change.level !== undefined).map(change => change.target), selection, context)
       for (const change of changes) {
         if (change.level !== undefined) applyListNestingLevel(change.block, change.level)
-        else if (change.firstLine !== undefined) applyDocumentParagraphStylePatch(change.block, { indentFirstLine: change.firstLine })
+        else if (change.left !== undefined) applyDocumentParagraphStylePatch(change.block, { indentStart: change.left })
       }
       return selection
     }
@@ -1019,8 +1039,8 @@ function deleteContent(model: DocumentModel, selection: DocumentSelection, direc
   return selection
 }
 
-function formatText(model: DocumentModel, selection: DocumentSelection, patch: RunPatch): void {
-  validateDocumentRunPatch(patch)
+function formatText(model: DocumentModel, selection: DocumentSelection, patch: RunPatch | ((run: DocumentRun) => RunPatch)): void {
+  if (typeof patch !== 'function') validateDocumentRunPatch(patch)
   assertDocumentTextSelectionEditable(model, selection)
   const { start, end } = orderedSelection(model, selection)
   // Typing marks at a caret are session state; an empty range must not rewrite persistent run IDs.
@@ -1030,7 +1050,7 @@ function formatText(model: DocumentModel, selection: DocumentSelection, patch: R
     const from = !selection.tableSelection && sameTarget(target, start) ? start.offset : 0
     const to = !selection.tableSelection && sameTarget(target, end) ? end.offset : runText(runs).length
     const changed = selection.tableSelection && !runText(runs).length
-      ? runs.map(run => run.metadata?.note || run.metadata?.noteReference || run.metadata?.latexFormula || documentImageAtom(run) ? run : applyRunPatch(run, patch))
+      ? runs.map(run => run.metadata?.note || run.metadata?.noteReference || run.metadata?.latexFormula || documentImageAtom(run) ? run : applyRunPatch(run, typeof patch === 'function' ? patch(run) : patch))
       : formatDocumentRunRange(runs, from, to, patch)
     if (JSON.stringify(runs) === JSON.stringify(changed)) return []
     const block = blockAtPoint(model, target)

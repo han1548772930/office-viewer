@@ -617,3 +617,46 @@ Context7 核对 Ant Button/Tooltip 与 Playwright Clock API；本地 Ant 为 1.8
 [契约草稿](../../packages/office-studio/tests/sheet-text-to-columns.contract.test.js) 新增 11 个声明：固定 mask/按行计数和平局顺序、多个/自定义分隔符与连续合并、富文本正文来源、非零坐标和精确宽度、来源失效与目标样式、保留单段/数值源、稀疏整列读写范围、merge/ACL/spill 原子失败、取消/超列数/巨大字段数限制、getter 零调用、Facade/命令/撤销重做/重开/no-op/BeforeCommandExecute 取消/STOP 验证。它们是待执行草稿，没有以声明数推导覆盖率。
 
 静态收尾：3 个新脚本解析及 17 个相对引用检查通过，11 个测试声明可解析；测试、类型检查、构建、dev、浏览器、Rust/WASM、Office 往返与基准均未执行。主任务持有 Facade/Enum/index 和 OfficeStudio 命令注册及 observer preflight；完整 UI、超同步预算计算链路、全部样本与运行验收仍需继续推进。
+
+
+<a id="sheet-text-to-columns-onlyoffice-2026-12-04"></a>
+### ONLYOFFICE 高级分列及 Worker 边界
+
+2026-12-04 续接，**已实现未验收**，本批运行验证次数为 0。基线 `3ab0de1` 已含 OfficeStudio 注册、公开 enum/Facade、Data 入口、Rust/Worker 与覆写确认。本批补高级数字选项、冒号、单字段改写及复制/所有权纠错；继续使用既有 Univer 契约记录，不开展新一轮 Univer 扫描。
+
+ONLYOFFICE 来源 `web-apps@f79972a400c3a696490094961772d1f86fac1b82`：`apps/spreadsheeteditor/main/app/controller/DataTab.js::onTextToColumn`（203 行附近）从 `asc_TextImport` 进入 `Common.Views.OpenDialog` 的 Columns 模式，再提交 `asc_TextToColumns(settings.textOptions)`。`apps/common/main/lib/view/OpenDialog.js` 的 298–340、465 行后定义分隔符和数字选项；`apps/spreadsheeteditor/main/app/view/AdvancedSeparatorDialog.js` 提供小数及分组符。源文件使用 AGPLv3 及附带条款。本分列批次以其行为为依据，未直接复制 Backbone/Common.UI 或 SDK 代码；使用现有命令、模型和 Ant 控件实现。
+
+| 类别 | 入口及数量 | 生产映射 |
+| --- | --- | --- |
+| 常驻 | Data 数据组 1 个根入口，文本分列 | `sheet.operation.open-text-to-columns` 打开 Ant 对话框；提交共用命令与覆盖确认 |
+| 扩展、溢出、上下文 | 本功能新增扩展根 0、溢出根 0、上下文根 0 | 同一 Ribbon schema 可配置显示和排序 |
+| 分隔选项 | 分隔符 6 种：Tab/分号/逗号/空格/冒号/自定义；限定符 3 种：双引号/单引号/无 | 自定义为单个 UTF-16 单元；支持合并连续分隔符及无分隔符清理 |
+| 数字选项 | 数字识别、小数分隔符、分组分隔符 | UI 默认启用数字识别；公开 API 默认保留 literal 文本行为 |
+| API、命令 | 既有 `FRange.splitTextToColumns` 与 `splitTextToColumnsAsync`，共用权限、候选及提交 | enum 保持 `1/2/4/8/16`；冒号使用独立 `colonDelimiter`，不改变固定公开 enum |
+
+UI [SheetTextToColumnsDialog.vue](../../packages/office-studio/src/components/spreadsheet/SheetTextToColumnsDialog.vue) 使用 Ant Modal/Form/FormItem/Checkbox/Input/Select/Progress/Alert；Table 仅用于最大 20 行、12 列、每格 4096 字符的预览，不替代 Canvas 编辑器。错误保留在对话框内；运行中仍可取消，IME 组合中暂时禁止取消。[use-sheet-text-to-columns.ts](../../packages/office-studio/src/components/spreadsheet/use-sheet-text-to-columns.ts)管理 owner、版本、权限、覆盖确认和关闭后的焦点恢复。
+
+[领域服务](../../packages/office-studio/src/features/sheet-workbench/sheet-text-to-columns.ts)允许输出文本或带格式的数字；引号去除、单字段数字转换也能改写源格。数字识别复用 [number-input.ts](../../packages/office-studio/src/features/sheet-workbench/number-format-engine/number-input.ts)，显式指定的分组符严格匹配，空值禁用分组，空格/NBSP 按输入选项处理；未提供选项时保持原有地区行为。潜在公式文本和可能丢精度的长数字仍为文本。作者已有数字格式保留，仅无格式或 General 时接纳识别出的百分比、日期等格式；literal API 默认不转换。
+
+[异步服务](../../packages/office-studio/src/features/sheet-workbench/sheet-text-to-columns-async.ts)在组装阶段按 4096 单元让出；大范围分隔解析交给 `office-compute::text_to_columns`。Rust 按 16384 单元 step，控制输入上限 64M UTF-16 单元和输出 16M 字段，配合任务预算、取消和过期拒绝。**数字识别仍调用同一个 TS 数字解析器，在结果组装时分块执行；不能宣称数字识别已迁入 WASM或存在实测加速。**
+
+控制 DTO 使用协议 2；bulk 采用 `Uint32Array` 携带 UTF-16 与偏移。Rust 接收输入复制，stepper 消耗所有权，输出有效区间复制为独立 buffer 后由 Worker transfer。取消、异常及释放均处理 owner。分列真实复制计数为输入 `Number(textUnits>0)+1`、输出 `Number(textBytes>0)+2`；transfer 仍是 2 入/3 出，包含独立空 buffer。reader 拒绝 alias/subview/detached 输出，不能把 transfer 或 serde 描述为整条链路零拷贝。
+
+草稿：[模型/Facade](../../packages/office-studio/tests/sheet-text-to-columns.contract.test.js)、[宿主/生命周期](../../packages/office-studio/tests/sheet-text-to-columns-host.contract.test.js)、[Worker/复制](../../packages/office-studio/tests/text-to-columns-compute.contract.test.js)、[真实 Data 工作台](../../tests/browser/sheet-data-toolbar.spec.ts)，以及 Rust `text_to_columns.rs` / `text_to_columns_wasm.rs`。覆盖数字、引号、严格分组、长数字、作者格式、API literal、覆盖确认、权限、撤销重开、owner 失效和大任务取消。**均未运行**；当前仅允许语法、引用、diff 只读检查和 Rust 源码格式化，构建、WASM、浏览器、Office 往返与基准后置。
+
+补充纠错：分列输出的数字格式通过 `setSheetCellStyleProperties(..., { numberFormat })` 写入作者样式，使用候选 workbook 的有效样式上下文；不再把仅供视图使用的 `rawNumberFormat` 写进单元格当作持久化实现。只有有效格式为 General 时应用识别格式，保留已有作者格式。异步分列与去重共享 [deadline.ts](../../packages/office-studio/src/compute/deadline.ts)，覆盖准备、Worker、解码和提交，保持未验收。
+
+<a id="sheet-axis-onlyoffice-2026-12-04"></a>
+### ONLYOFFICE 冻结拖拽和行列尺寸反馈
+
+2026-12-04 续接。状态：**已实现未验收**。上游入口为 `web-apps@f79972a400c3a696490094961772d1f86fac1b82` 的 `apps/spreadsheeteditor/main/app/controller/ViewTab.js:178`。指针链定点依据为 `onlyoffice-web-comp@99dbe255893b82fba46b82b337c571eb7d41f668` 内 `public/packages/onlyoffice/9.4.0-develop/sdkjs/cell/sdk-all.js`（9.4.0 build129）：`moveFrozenAnchorHandle/Done` → `gfj/hfj`（10483行附近）→ `nYj/elj`；`rdj` 在标题区命中冻结柄，`nYj` 绘制预览，`elj` 保留未拖动轴并调用 `qHb`，后者创建历史并重设滚动起点（10775–10778行附近）。`fpa/gpa` 位于10853–10856行附近。embedded SDK 只作行为依据，本批没有直接复制其代码；来源许可证和复用边界遵循[源码方案](../ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md)。
+
+入口增量：Ribbon 常驻/插件/独立溢出根均 **0**；Canvas 标题区 **2 个冻结拖柄**及行/列两类按可见轴重复的尺寸边界。不能把动态边界数当成功能数量。只在可编辑、非输入/IME/格式刷、普通表格画布和当前权限下启动；全部属于 Canvas 命中/绘制内核，无新增原生表单控件。
+
+生产链：[axis-interaction.ts](../../packages/office-studio/src/rendering/spreadsheet/axis-interaction.ts) → [SpreadsheetCanvas.vue](../../packages/office-studio/src/components/spreadsheet/SpreadsheetCanvas.vue) → 共用 `sheet.command.delta-row-height/delta-column-width` 或 `sheet.command.set-frozen` → [尺寸命令](../../packages/office-studio/src/api/sheet-axis-dimension-commands.ts)/[冻结命令](../../packages/office-studio/src/api/sheet-freeze-commands.ts) → 原模型、内容历史、Facade/save。Standalone 使用相同尺寸服务和冻结 split 校验，再通过已有 history 发布。没有引入第二套撤销栈。
+
+确认并修正：原 Canvas 未引用 preview/guide，现启用并关闭重复底层冻结线；resize 预览/提交共用分数像素值，未移动点击不再把自动行高改成手动；鼠标取消、捕获丢失、Escape、视口/文档/历史/用户/输入变化均清手势。拖动记录初始 owner 和选区，命令及提交边界复验，保留选中整行/列的批量调整规则。所有辅助色来自主题 token。冻结命中限制在标题，滚动后使用绝对模型边界，保留另一轴和已导入的非零 API 起点；仅在真实模型变更后重置相应滚动轴。
+
+未运行草稿：[7个纯逻辑合同](../../packages/office-studio/tests/sheet-axis-interaction.contract.test.js)、[尺寸/冻结事务合同](../../packages/office-studio/tests/sheet-axis-dimensions.contract.test.js)新增1例、[实际工作台浏览器](../../packages/office-studio/tests/sheet-axis-dimensions.browser.test.js)新增5例，包含深色/grid、分数尺寸、静止点击、取消/版本失效、多轴冻结、一次历史及保存重开。模型保存重开草稿不等同真实 XLSX 往返。
+
+未核实项：SDK `fpa/gpa` 的活动格相关半格偏置，本地当前采用最近可见边界；超大冻结范围、RTL、隐藏/合并/outline组合及真实 WebGPU/Canvas2D 像素、焦点/IME和性能。不能据本批声称全部轴行为或 ONLYOFFICE 视觉已等价。

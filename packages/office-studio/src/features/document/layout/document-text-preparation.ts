@@ -25,10 +25,21 @@ export interface DocumentTextPreparationOptions {
   isCurrent?(): boolean
   deadline?: number
   maximumPaginationBytes?: number
-  onMetrics?(result: ComputeResult): void
+  onMetrics?(result: DocumentTextPreparationResult): void
   onPaginationMetrics?(result: DocumentPaginationMetrics): void
   onProgress?(progress?: DocumentPreparationProgress): void
   fonts?: DocumentLoadedFontSet
+}
+/** Host packing/cache materialization only. Worker transport and JS/Rust
+ * boundary copies remain exclusively in ComputeResult.metrics. */
+export interface DocumentTextPreparationCopyMetrics {
+  inputCopies: number
+  inputBytes: number
+  outputCopies: number
+  outputBytes: number
+}
+export interface DocumentTextPreparationResult extends ComputeResult {
+  preparation: DocumentTextPreparationCopyMetrics
 }
 export class DocumentTextPreparationError extends Error {
   readonly code: string;
@@ -61,6 +72,7 @@ export class DocumentTextPreparation {
   private pagination?: DocumentPaginationClient
   private readonly maximumCacheBytes: number;
   constructor(client?: OfficeComputeClient, maximumCacheBytes = 64 * 1024 * 1024) {
+    if (!Number.isSafeInteger(maximumCacheBytes) || maximumCacheBytes <= 0) throw new RangeError('文档文本缓存预算必须是正整数。')
     this.maximumCacheBytes = maximumCacheBytes;
 
     this.client = client ?? new OfficeComputeClient()
@@ -73,6 +85,7 @@ export class DocumentTextPreparation {
       shape: (text, font, direction, context = { before: '', after: '' }) => this.shape(text, font, direction, context) }
   }
   private shape(text: string, font: string, direction: 'ltr' | 'rtl', context: DocumentShapingContext): DocumentShapedText | undefined {
+    if (this.disposed) throw new DocumentTextPreparationError('DOC_TEXT_DISPOSED', '文档文本准备已释放。')
     const loaded = this.fonts?.find(font)
     if (!loaded || !text.length) return undefined
     const asset = loaded.asset, key = `${asset.id}\0${asset.sha256}\0${JSON.stringify([asset.features, asset.variations, asset.language])}\0${font}\0${direction}\0${context.before}\0${text}\0${context.after}`
@@ -156,10 +169,18 @@ export class DocumentTextPreparation {
         this.assertCurrent(options)
         let end = start, units = 0
         while (end < requests.length && end - start < 4096 && (units === 0 || units + requests[end]!.text.length <= 262_144)) units += requests[end++]!.text.length
-        const batch = requests.slice(start, end), text = new Uint16Array(units), paragraphs = new Uint32Array(batch.length * 2), directions = new Uint8Array(batch.length)
+        const batch = requests.slice(start, end)
+        // Reject an oversized paragraph/batch before allocating a packed task
+        // or waiting for WASM output that cannot fit the pinned layout cache.
+        this.reserve(batch.reduce((bytes, request) => bytes + request.text.length * 4 + request.key.length * 2 + 64, 0))
+        const text = new Uint16Array(units), paragraphs = new Uint32Array(batch.length * 2), directions = new Uint8Array(batch.length)
+        const preparation: DocumentTextPreparationCopyMetrics = { inputCopies: 3,
+          inputBytes: text.byteLength + paragraphs.byteLength + directions.byteLength, outputCopies: 0, outputBytes: 0 }
         let offset = 0
         for (const [index, request] of batch.entries()) {
-          text.set(utf16(request.text), offset); paragraphs.set([offset, request.text.length], index * 2); directions[index] = directionCode(request.direction); offset += request.text.length
+          for (let unit = 0; unit < request.text.length; unit++) text[offset + unit] = request.text.charCodeAt(unit)
+          paragraphs[index * 2] = offset; paragraphs[index * 2 + 1] = request.text.length
+          directions[index] = directionCode(request.direction); offset += request.text.length
         }
         const result = await this.client.submit({ kind: 'documentBidi', text, paragraphs, directions,
           params: { unicodeVersion: DOCUMENT_BIDI_UNICODE_VERSION, textUnits: units, paragraphCount: batch.length } },
@@ -167,17 +188,19 @@ export class DocumentTextPreparation {
           timeoutMs: options.deadline === undefined ? 30_000 : Math.max(1, options.deadline - performance.now()) }).promise
         this.assertCurrent(options)
         if (result.documentId !== options.documentId || result.modelRevision !== options.modelRevision || result.output.kind !== 'documentBidi') throw new DocumentTextPreparationError('DOC_TEXT_PROTOCOL', '双向文本结果上下文不匹配。')
-        options.onMetrics?.(result)
         offset = 0
         for (const [index, request] of batch.entries()) {
-          const length = request.text.length, entry: DocumentBidiParagraph = { text: request.text, levels: result.output.levels.slice(offset, offset + length),
-            baseLevels: result.output.baseLevels.slice(offset, offset + length), paragraphLevel: result.output.paragraphLevels[index]! }
+          const length = request.text.length
           const bytes = length * 4 + request.key.length * 2 + 64
           if (bytes > this.maximumCacheBytes) throw new DocumentTextPreparationError('DOC_TEXT_MEMORY_LIMIT', '单段双向文本超过布局缓存预算。')
           // Active inputs are pinned, so eviction cannot cycle this layout.
           this.reserve(bytes)
+          const entry: DocumentBidiParagraph = { text: request.text, levels: result.output.levels.slice(offset, offset + length),
+            baseLevels: result.output.baseLevels.slice(offset, offset + length), paragraphLevel: result.output.paragraphLevels[index]! }
+          if (length) { preparation.outputCopies += 2; preparation.outputBytes += length * 2 }
           this.bidi.set(request.key, entry); this.residentBytes += bytes; offset += length
         }
+        options.onMetrics?.({ ...result, preparation }); this.assertCurrent(options)
         start = end
         options.onProgress?.({ phase: 'bidi', completed: start, total: requests.length })
         await new Promise<void>(resolve => setTimeout(resolve, 0)); this.assertCurrent(options)
@@ -190,6 +213,8 @@ export class DocumentTextPreparation {
         const fontSize = Number(/([\d.]+)px/u.exec(request.font)?.[1]), source = request.context.before + request.text + request.context.after,
           text = utf16(source), segments = new Uint32Array([request.context.before.length, request.text.length, request.direction === 'rtl' ? 1 : 0]),
           fontBytes = request.loaded.bytes.slice(), asset = request.loaded.asset
+        const preparation: DocumentTextPreparationCopyMetrics = { inputCopies: 3,
+          inputBytes: text.byteLength + segments.byteLength + fontBytes.byteLength, outputCopies: 0, outputBytes: 0 }
         const result = await this.client.submit({ kind: 'documentShaping', text, segments, fontBytes,
           params: { textUnits: source.length, segmentCount: 1, fontBytesLength: fontBytes.length, faceIndex: 0, fontSizePx: fontSize,
             ...(asset.language ? { language: asset.language } : {}), ...(asset.features ? { features: asset.features } : {}),
@@ -198,7 +223,6 @@ export class DocumentTextPreparation {
           timeoutMs: options.deadline === undefined ? 30_000 : Math.max(1, options.deadline - performance.now()) }).promise
         this.assertCurrent(options)
         if (result.documentId !== options.documentId || result.modelRevision !== options.modelRevision || result.output.kind !== 'documentShaping') throw new DocumentTextPreparationError('DOC_TEXT_PROTOCOL', '字体塑形结果上下文不匹配。')
-        options.onMetrics?.(result)
         // A font without the requested glyph or an outline is rendered by the
         // browser as a complete directional run, including native color fonts.
         const shaped = result.output.missingGlyphs || result.output.missingOutlines ? null
@@ -207,6 +231,7 @@ export class DocumentTextPreparation {
         if (bytes > this.maximumCacheBytes) throw new DocumentTextPreparationError('DOC_TEXT_MEMORY_LIMIT', '单段字体塑形超过布局缓存预算。')
         this.reserve(bytes)
         this.shapes.set(request.key, shaped); this.residentBytes += bytes
+        options.onMetrics?.({ ...result, preparation }); this.assertCurrent(options)
         options.onProgress?.({ phase: 'shaping', completed: ++completedShapes, total: totalShapes })
         await new Promise<void>(resolve => setTimeout(resolve, 0)); this.assertCurrent(options)
       }

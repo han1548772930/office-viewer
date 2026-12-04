@@ -106,6 +106,8 @@ test('module initializers require protocol 2 interfaces and a real memory handle
     create_sheet_range_cursor() { throw new Error('Unused sheet-range fixture entry') },
     create_pivot_aggregate_table() { throw new Error('Unused pivot fixture entry') },
     create_sparkline_samples() { throw new Error('Unused sparkline fixture entry') },
+    create_text_to_columns() { throw new Error('Unused text-to-columns fixture entry') },
+    create_remove_duplicates() { throw new Error('Unused remove-duplicates fixture entry') },
     create_drawingml_effects() { throw new Error('Unused DrawingML fixture entry') },
     create_document_bidi() { throw new Error('Unused document-bidi fixture entry') },
     create_document_shaping() { throw new Error('Unused document-shaping fixture entry') } }
@@ -116,7 +118,7 @@ test('module initializers require protocol 2 interfaces and a real memory handle
   const { create_validation_list_query: _query, ...missingQuery } = compute
   await assert.rejects(() => initializeComputeWasm({ ...missingQuery, compute_protocol_version: () => 2 }),
     error => error.code === 'COMPUTE_WASM_API_MISSING')
-  for (const binding of ['create_formula_numeric', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_sparkline_samples',
+  for (const binding of ['create_formula_numeric', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_sparkline_samples', 'create_text_to_columns', 'create_remove_duplicates',
     'create_drawingml_effects', 'create_document_bidi', 'create_document_shaping']) {
     const incomplete = { ...compute, compute_protocol_version: () => 2 }; delete incomplete[binding]
     await assert.rejects(() => initializeComputeWasm(incomplete), error => error.code === 'COMPUTE_WASM_API_MISSING')
@@ -130,6 +132,15 @@ test('bulk outputs reject linear memory, subviews and shared buffers', () => {
   assert.throws(() => requireIndependentOutput(new Uint8Array(new ArrayBuffer(8), 2, 4), wasmMemory), error => error.code === 'WASM_OUTPUT_ALIAS')
   const owned = new Uint32Array([1, 2])
   assert.equal(requireIndependentOutput(owned, wasmMemory), owned.buffer)
+  for (const Typed of [Uint8Array, Uint32Array, Float64Array]) {
+    const empty = new Typed()
+    assert.equal(requireIndependentOutput(empty, wasmMemory), empty.buffer)
+    structuredClone(empty.buffer, { transfer: [empty.buffer] })
+    assert.throws(() => requireIndependentOutput(empty, wasmMemory), error => error.code === 'WASM_BUFFER_DETACHED')
+  }
+  if (typeof SharedArrayBuffer !== 'undefined') {
+    assert.throws(() => requireIndependentOutput(new Uint8Array(new SharedArrayBuffer(8)), wasmMemory), error => error.code === 'WASM_OUTPUT_ALIAS')
+  }
 })
 
 test('compute clients send nested contexts and reject mismatched results', async () => {

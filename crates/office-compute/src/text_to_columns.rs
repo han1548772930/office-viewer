@@ -2,8 +2,8 @@
 //! spreadsheet strings, including unpaired surrogates, across the JS boundary.
 
 use crate::ComputeError;
-use serde::Deserialize;
 use office_wasm_bridge::RetainedBuffer;
+use serde::Deserialize;
 use std::mem;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -36,11 +36,13 @@ impl TextToColumnsParams {
             || self.max_columns > 16_384
             || self.max_output_cells > 16_000_000
             || self.max_output_cells < self.source_rows
-            || self.delimiters.len() > 5
+            || self.delimiters.len() > 6
             || self.delimiters.iter().any(|unit| *unit > 0xffff)
             || ![0, 34, 39].contains(&self.qualifier)
         {
-            return Err(ComputeError::invalid("Invalid text-to-columns dimensions or options"));
+            return Err(ComputeError::invalid(
+                "Invalid text-to-columns dimensions or options",
+            ));
         }
         let input_bytes = (self.text_units + self.source_rows + 1) * 4;
         let output_bytes = (self.text_units + self.max_output_cells + self.source_rows + 2) * 4;
@@ -100,16 +102,30 @@ impl TextToColumns {
             return Err(ComputeError::invalid("Invalid UTF-16 source offsets"));
         }
         let mut text = Vec::new();
-        text.try_reserve_exact(params.text_units).map_err(|_| ComputeError::memory())?;
+        text.try_reserve_exact(params.text_units)
+            .map_err(|_| ComputeError::memory())?;
         let mut fields = Vec::new();
-        fields.try_reserve_exact(params.max_output_cells + 1).map_err(|_| ComputeError::memory())?;
+        fields
+            .try_reserve_exact(params.max_output_cells + 1)
+            .map_err(|_| ComputeError::memory())?;
         fields.push(0);
         let mut rows = Vec::new();
-        rows.try_reserve_exact(params.source_rows + 1).map_err(|_| ComputeError::memory())?;
+        rows.try_reserve_exact(params.source_rows + 1)
+            .map_err(|_| ComputeError::memory())?;
         rows.push(0);
         Ok(Self {
-            source, offsets, params, text, fields, rows, row: 0, position: 0,
-            quoted: false, at_start: true, skip_delimiters: false, consumed: false,
+            source,
+            offsets,
+            params,
+            text,
+            fields,
+            rows,
+            row: 0,
+            position: 0,
+            quoted: false,
+            at_start: true,
+            skip_delimiters: false,
+            consumed: false,
         })
     }
 
@@ -118,7 +134,9 @@ impl TextToColumns {
             return Err(ComputeError::memory());
         }
         if self.fields.len() - 1 - self.rows[self.row] as usize >= self.params.max_columns {
-            return Err(ComputeError::invalid("Text output exceeds the last spreadsheet column"));
+            return Err(ComputeError::invalid(
+                "Text output exceeds the last spreadsheet column",
+            ));
         }
         self.fields.push(self.text.len() as u32);
         Ok(())
@@ -128,7 +146,9 @@ impl TextToColumns {
     /// one escaped qualifier pair may add one unit to the requested budget.
     pub fn step(&mut self, budget: u32) -> Result<bool, ComputeError> {
         if self.consumed || budget == 0 {
-            return Err(ComputeError::invalid("Text owner is consumed or step budget is zero"));
+            return Err(ComputeError::invalid(
+                "Text owner is consumed or step budget is zero",
+            ));
         }
         let mut work = 0;
         while self.row < self.params.source_rows && work < budget {
@@ -156,8 +176,7 @@ impl TextToColumns {
                 && (self.quoted || self.at_start)
             {
                 // Consume the escaped pair together without scanning a field.
-                if self.quoted && self.position + 1 < end
-                    && self.source[self.position + 1] == unit
+                if self.quoted && self.position + 1 < end && self.source[self.position + 1] == unit
                 {
                     self.text.push(unit);
                     self.position += 1;
@@ -181,13 +200,19 @@ impl TextToColumns {
 
     pub fn progress(&self) -> f64 {
         let total = self.params.text_units + self.params.source_rows;
-        if total == 0 { 1.0 } else { (self.position + self.row) as f64 / total as f64 }
+        if total == 0 {
+            1.0
+        } else {
+            (self.position + self.row) as f64 / total as f64
+        }
     }
 
     /// Moves complete buffers out once; no result is available during parsing.
     pub fn take_result(&mut self) -> Result<TextToColumnsResult, ComputeError> {
         if self.consumed || self.row != self.params.source_rows {
-            return Err(ComputeError::invalid("Text result is incomplete or consumed"));
+            return Err(ComputeError::invalid(
+                "Text result is incomplete or consumed",
+            ));
         }
         self.consumed = true;
         Ok(TextToColumnsResult {
@@ -210,28 +235,55 @@ mod tests {
             offsets.push(source.len() as u32);
         }
         let params = TextToColumnsParams {
-            source_rows: input.len(), text_units: source.len(), delimiters: vec![44],
-            qualifier, collapse, max_columns: 16_384, max_output_cells: source.len() + input.len(),
+            source_rows: input.len(),
+            text_units: source.len(),
+            delimiters: vec![44],
+            qualifier,
+            collapse,
+            max_columns: 16_384,
+            max_output_cells: source.len() + input.len(),
         };
         let mut owner = TextToColumns::new(source, offsets, params, 256 * 1024 * 1024)
             .expect("small valid sample must create an owner");
-        assert!(owner.take_result().is_err(), "incomplete rows must not escape the owner");
-        while !owner.step(1).expect("one-unit steps must preserve parser state") {}
-        let result = owner.take_result().expect("completed result must be available");
-        assert!(owner.take_result().is_err(), "results are moved out exactly once");
-        result.rows.windows(2).map(|row| {
-            (row[0] as usize..row[1] as usize).map(|index| {
-                let units: Vec<u16> = result.text[result.fields[index] as usize..result.fields[index + 1] as usize]
-                    .iter().map(|unit| *unit as u16).collect();
-                String::from_utf16(&units).expect("fixture contains valid UTF-16")
-            }).collect()
-        }).collect()
+        assert!(
+            owner.take_result().is_err(),
+            "incomplete rows must not escape the owner"
+        );
+        while !owner
+            .step(1)
+            .expect("one-unit steps must preserve parser state")
+        {}
+        let result = owner
+            .take_result()
+            .expect("completed result must be available");
+        assert!(
+            owner.take_result().is_err(),
+            "results are moved out exactly once"
+        );
+        result
+            .rows
+            .windows(2)
+            .map(|row| {
+                (row[0] as usize..row[1] as usize)
+                    .map(|index| {
+                        let units: Vec<u16> = result.text
+                            [result.fields[index] as usize..result.fields[index + 1] as usize]
+                            .iter()
+                            .map(|unit| *unit as u16)
+                            .collect();
+                        String::from_utf16(&units).expect("fixture contains valid UTF-16")
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     #[test]
     fn quotes_escapes_line_breaks_and_empty_rows_remain_cell_local() {
-        assert_eq!(parse(&["\"北,京\",\"a\"\"b\"", "", "a,\n,b,"], false, 34),
-            vec![vec!["北,京", "a\"b"], vec![""], vec!["a", "\n", "b", ""]]);
+        assert_eq!(
+            parse(&["\"北,京\",\"a\"\"b\"", "", "a,\n,b,"], false, 34),
+            vec![vec!["北,京", "a\"b"], vec![""], vec!["a", "\n", "b", ""]]
+        );
     }
 
     #[test]
@@ -241,14 +293,56 @@ mod tests {
     }
 
     #[test]
+    fn six_import_delimiters_preserve_all_fields() {
+        let source: Vec<u32> = "a:b|c,d;e\tf g".encode_utf16().map(u32::from).collect();
+        let params = TextToColumnsParams {
+            source_rows: 1,
+            text_units: source.len(),
+            delimiters: vec![9, 44, 59, 32, 124, 58],
+            qualifier: 0,
+            collapse: false,
+            max_columns: 16_384,
+            max_output_cells: 7,
+        };
+        let offsets = vec![0, source.len() as u32];
+        let mut owner = TextToColumns::new(source, offsets, params, 256 * 1024 * 1024)
+            .expect("six import delimiters must fit the bounded task");
+        while !owner
+            .step(1)
+            .expect("field state must survive one-unit steps")
+        {}
+        let result = owner
+            .take_result()
+            .expect("all seven fields must be available");
+        assert_eq!(result.text, vec![97, 98, 99, 100, 101, 102, 103]);
+        assert_eq!(result.fields, vec![0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(result.rows, vec![0, 7]);
+    }
+
+    #[test]
     fn width_and_incomplete_offsets_fail_without_publication() {
-        let params = TextToColumnsParams { source_rows: 1, text_units: 3, delimiters: vec![44],
-            qualifier: 0, collapse: false, max_columns: 1, max_output_cells: 4 };
-        assert!(TextToColumns::new(vec![97, 44, 98], vec![0, 2], params.clone(), usize::MAX).is_err(),
-            "offsets must cover the complete input");
+        let params = TextToColumnsParams {
+            source_rows: 1,
+            text_units: 3,
+            delimiters: vec![44],
+            qualifier: 0,
+            collapse: false,
+            max_columns: 1,
+            max_output_cells: 4,
+        };
+        assert!(
+            TextToColumns::new(vec![97, 44, 98], vec![0, 2], params.clone(), usize::MAX).is_err(),
+            "offsets must cover the complete input"
+        );
         let mut owner = TextToColumns::new(vec![97, 44, 98], vec![0, 3], params, usize::MAX)
             .expect("valid source must create an unpublished plan");
-        assert!(owner.step(32).is_err(), "last-column overflow must be rejected");
-        assert!(owner.take_result().is_err(), "failed partial output must never be published");
+        assert!(
+            owner.step(32).is_err(),
+            "last-column overflow must be rejected"
+        );
+        assert!(
+            owner.take_result().is_err(),
+            "failed partial output must never be published"
+        );
     }
 }

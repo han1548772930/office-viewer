@@ -57,7 +57,8 @@ export function columnBalanceReplay(layout: Fragment, source: readonly DocumentB
   if (!isDocumentTextBlock(first)) return { blocks }
   if (!line) return undefined
   return { blocks, continuation: { offset: line.start, lineIndex: layout.lines.filter(candidate => candidate.target.blockId === first.id
-    && !candidate.target.cellBlockId && !belongs(candidate)).length } }
+    && !candidate.target.cellBlockId && !belongs(candidate)).length,
+    ...(line.paragraphSpaceBefore === undefined ? {} : { spaceBefore: line.paragraphSpaceBefore }) } }
 }
 
 /** Reflow may change fragment counts and dimensions, but cannot lose source

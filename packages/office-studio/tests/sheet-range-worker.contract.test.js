@@ -249,6 +249,12 @@ test('output validation rejects malformed details, unexpected clipboard output a
   assert.equal(readSheetRangeOutput({ ...output, detailsBytes: new TextEncoder().encode('{"operation":"fill"}') }, input), null)
   assert.equal(readSheetRangeOutput({ ...output, clipboard: output.snapshot }, input), null)
   assert.equal(readSheetRangeOutput({ ...output, detailsBytes: new Uint8Array(output.snapshot.metadataBytes.buffer) }, input), null)
+  const backing = new Uint8Array(output.detailsBytes.byteLength + 4)
+  backing.set(output.detailsBytes, 2)
+  assert.equal(readSheetRangeOutput({ ...output, detailsBytes: backing.subarray(2, backing.length - 2) }, input), null)
+  const detached = output.detailsBytes.slice()
+  structuredClone(detached.buffer, { transfer: [detached.buffer] })
+  assert.equal(readSheetRangeOutput({ ...output, detailsBytes: detached }, input), null)
 })
 
 test('font formatting above the synchronous budget preserves inherited style and filtered authors', async () => {

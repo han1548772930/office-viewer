@@ -151,3 +151,78 @@ test('same-column no-op, command cancellation and STOP validation do not publish
   const before = structuredClone(h.studio.getWorkbookModel(h.book.getId())), latest = h.depth()
   assert.throws(() => range.splitTextToColumns(false, D.Comma)); assert.deepEqual(h.studio.getWorkbookModel(h.book.getId()), before); assert.equal(h.depth(), latest)
 })
+
+test('qualified text supports escaped qualifiers, embedded separators and a no-delimiter rewrite', () => {
+  const sheet = sample([[0, 0, '"北,京","a""b"'], [1, 0, '"only text"']])
+  const plan = planSheetTextToColumns(sheet, area(0, 0), { delimiter: D.Comma, textQualifier: '"' })
+  assert.deepEqual(plan.rows[0].values, ['北,京', 'a"b'])
+  applySheetTextToColumns(sheet, plan)
+  assert.equal(sheet.cells['0:1'].value, 'a"b')
+  const single = planSheetTextToColumns(sheet, area(1, 0), { delimiter: 0, textQualifier: '"' })
+  assert.equal(single.rows[0].rewriteSource, true); applySheetTextToColumns(sheet, single)
+  assert.equal(sheet.cells['1:0'].value, 'only text')
+})
+
+test('ONLYOFFICE colon and custom delimiters combine without changing fixed enum values', () => {
+  const sheet = sample([[0, 0, 'a:b|c,d;e\tf g']])
+  const plan = planSheetTextToColumns(sheet, area(0, 0), { delimiter: 31, customDelimiter: '|', colonDelimiter: true })
+  assert.deepEqual(plan.rows[0].values, ['a', 'b', 'c', 'd', 'e', 'f', 'g'])
+  assert.throws(() => normalizeSheetTextToColumnsOptions({ delimiter: 32 }))
+})
+
+test('advanced numeric separators produce typed values while retaining malformed and precision-sensitive text', () => {
+  const sheet = sample([[0, 0, '1.234,5;0;9007199254740993;1.23,4;=1+1;12,5%']])
+  const plan = planSheetTextToColumns(sheet, area(0, 0), { delimiter: D.Semicolon, detectNumbers: true,
+    decimalSeparator: ',', groupSeparator: '.' })
+  applySheetTextToColumns(sheet, plan)
+  assert.deepEqual(Array.from({ length: 6 }, (_, col) => sheet.cells[`0:${col}`].value),
+    [1234.5, 0, '9007199254740993', '1.23,4', '=1+1', .125])
+  assert.equal(sheet.cells['0:0'].dataType, 'number'); assert.equal(sheet.cells['0:1'].dataType, 'number')
+  assert.equal(sheet.cells['0:2'].dataType, 'string'); assert.equal(sheet.cells['0:4'].formula, null)
+  assert.equal(sheet.cells['0:5'].style.numberFormat, '0.00%')
+  assert.equal(sheet.cells['0:5'].authoredStyle.numberFormat, '0.00%')
+})
+
+test('explicit space grouping and disabled grouping do not accept other separators', () => {
+  for (const [groupSeparator, source, expected] of [[' ', '1 234,5', 1234.5], ['', '1 234,5', '1 234,5'],
+    ['.', '1 234,5', '1 234,5'], ['\u00a0', '1\u00a0234,5', 1234.5]]) {
+    const sheet = sample([[0, 0, source]])
+    applySheetTextToColumns(sheet, planSheetTextToColumns(sheet, area(0, 0), { delimiter: 0,
+      detectNumbers: true, decimalSeparator: ',', groupSeparator }))
+    assert.equal(sheet.cells['0:0'].value, expected)
+  }
+})
+
+test('literal splitting preserves numeric identifiers and advanced numeric import preserves author target formats', () => {
+  const literal = sample([[0, 0, '00012;1.234,5']])
+  applySheetTextToColumns(literal, planSheetTextToColumns(literal, area(0, 0), { delimiter: D.Semicolon }))
+  assert.equal(literal.cells['0:0'].value, '00012'); assert.equal(literal.cells['0:1'].value, '1.234,5')
+  const numeric = sample([[0, 0, '00012;1.234,5'], [0, 1, 'old', { style: { ...createCell(0, 1, null).style, numberFormat: '0.0000', fill: '#ffeecc' } }]])
+  applySheetTextToColumns(numeric, planSheetTextToColumns(numeric, area(0, 0), { delimiter: D.Semicolon,
+    detectNumbers: true, decimalSeparator: ',', groupSeparator: '.' }))
+  assert.equal(numeric.cells['0:0'].value, 12); assert.equal(numeric.cells['0:1'].value, 1234.5)
+  assert.equal(numeric.cells['0:1'].style.numberFormat, '0.0000'); assert.equal(numeric.cells['0:1'].style.fill, '#ffeecc')
+})
+
+test('advanced separators reject ambiguous, executable or malformed command input', () => {
+  for (const options of [{ detectNumbers: 'yes' }, { decimalSeparator: '' }, { groupSeparator: '..' },
+    { decimalSeparator: ',', groupSeparator: ',' }, { decimalSeparator: '1' }, { groupSeparator: '\n' }]) {
+    assert.throws(() => sheetTextToColumnsCommandInput({ range: area(0, 0), ...options }))
+  }
+  let calls = 0
+  assert.throws(() => sheetTextToColumnsCommandInput({ range: area(0, 0), get decimalSeparator() { calls++; return ',' } }))
+  assert.equal(calls, 0)
+})
+
+test('async Facade advanced import confirms overwrite, commits one history and saves numeric values', async t => {
+  const h = runtime(t, sample([[0, 0, '1.234,5;0'], [0, 1, 'neighbor']])), range = h.first.getRange('A1')
+  const settings = { delimiter: D.Semicolon, detectNumbers: true, decimalSeparator: ',', groupSeparator: '.' }
+  await assert.rejects(() => range.splitTextToColumnsAsync(settings), error => error.code === 'SHEET_TEXT_TO_COLUMNS_OVERWRITE')
+  assert.equal(h.depth(), 0); assert.equal(h.first.getRange('B1').getValue(), 'neighbor')
+  await range.splitTextToColumnsAsync({ ...settings, allowOverwrite: true })
+  assert.equal(h.first.getRange('A1').getValue(), 1234.5); assert.equal(h.first.getRange('B1').getValue(), 0); assert.equal(h.depth(), 1)
+  h.book.undo(); assert.equal(h.first.getRange('A1').getValue(), '1.234,5;0'); assert.equal(h.first.getRange('B1').getValue(), 'neighbor')
+  h.book.redo()
+  const reopened = h.api.createWorkbook({ ...JSON.parse(JSON.stringify(h.book.save())), id: 'numeric-split-reopen' })
+  assert.equal(reopened.getActiveSheet().getRange('A1').getValue(), 1234.5)
+})

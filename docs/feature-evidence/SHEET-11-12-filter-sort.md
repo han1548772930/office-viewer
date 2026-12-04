@@ -385,3 +385,29 @@
 - [sheet-data-toolbar.spec.ts](../../tests/browser/sheet-data-toolbar.spec.ts) 新增 2 个声明、循环展开 3 例，覆盖普通菜单真实打开、取消后模型/历史/选区保持、两种选择和单格直接扩展。
 
 以上草稿均**未运行**。当前仅允许只读语法/引用/diff/来源检查；没有执行测试、类型检查、前端构建、Rust/WASM、dev、浏览器、Office 往返或性能测量。复杂合并边界、自动标题推断、空缓存公式的数据区域身份、受保护排序的细分 Office 语义、筛选/表格跨资源引用、真实焦点/IME/主题及大样本行为继续未验收或待对照；没有性能改进声明。ONLYOFFICE 的其余功能和原完整目标继续推进。
+
+<a id="onlyoffice-remove-duplicates-2026-12-04"></a>
+
+### ONLYOFFICE 删除重复项：生产链路与未验收边界
+
+2026-12-04 续查固定 web-apps 的 `DataTab.js:405–443` 与 `RemoveDuplicatesDialog.js`：进入前先判断扩展选区，弹窗提供标题行、列选择、全选/部分选择以及确定/取消，最终 `asc_getRemoveDuplicates` / `asc_setRemoveDuplicates` 进入 SDK。本地对应入口和生产链现已补入，状态为**已实现未验收**，不以按钮或草稿存在提升验收状态。
+
+封装仓库已缓存的 9.4.0 build 129 Cell SDK 定点符号链：`sdk-all-min.js` 的公开别名 `asc_getRemoveDuplicates → nyj → Dbk`、`asc_setRemoveDuplicates → NIj → vSk`；`sdk-all.js:11159–11166` 的 `Dbk/vSk` 负责表/筛选区选择、合并限制、重复行识别、原子历史和结果计数。`vSk` 保留每组首次出现的行，按原顺序将保留行压缩至选区顶部，清空重复行后重排选区内记录；不会删除选区外整行。结构表还会缩小表区域，撤销/取消恢复原选区。
+
+比较路径 `Qq(...).kja → cell.pa → jYd → $9a` 使用格式化后的单元格文本；后续选中列以严格文本相等比较。最终格式、大小写、日期/错误/公式缓存、隐藏行和筛选条件仍须用标准 Office 样本验收，不能简单用原始值 `Set` 代替。上游首列分桶使用普通对象，本地适配应使用无原型字典或 Map，避免 `__proto__`、`constructor`、`hasOwnProperty` 作者文本影响键表。现有普通排序只移动完整 cell record，其跨范围资源语义亦需继续核对。
+
+另追踪 `sdk-all.js:8850–8851` 的 `hyf`：前两行共同非空列的值类型不同就建议标题行；本地 UI 复用此判据，用户可切换，API 显式 `hasHeader` 保持确定语义。表格使用自身标题/汇总配置。`vSk` 清空重复区间后调用 `AXe` 重排，公式随行移动；本地使用既有引用转换器，不引入 SDK 运行时或第二模型，没有直接复制 embedded SDK 代码。
+
+生产落点与适配：
+
+- [sheet-remove-duplicates.ts](../../packages/office-studio/src/features/sheet-workbench/sheet-remove-duplicates.ts) 从实际数字格式、地区与日期系统取得比较文本，再构建精确字符串字典；Rust [remove_duplicates.rs](../../crates/office-compute/src/remove_duplicates.rs) 对多列字典 ID 稳定去重，哈希碰撞后逐键验证，保留首次行。大小写、空白、特殊对象键名均保留，比较不依赖 JS 对象属性。
+- Worker 只返回递增源行索引。一次候选事务搬移完整 cell record、富文本、链接与格式，平移保留行公式，清除选区尾部；表头、选区外列及下方内容不移动。结构表收缩、汇总行移动，汇总公式按尾部范围缩短；数据验证、条件规则、区域主题使用行映射，筛选复用现有服务刷新。跨行/部分合并和 spill 冲突在提交前拒绝；所有合并组合仍需原生样本核对。
+- [sheet-remove-duplicates-commands.ts](../../packages/office-studio/src/api/sheet-remove-duplicates-commands.ts) 注册 `sheet.command.remove-duplicates`，复用 view/edit 权限、user/unit/revision/history/locale/参数签名与输入 owner 守卫。命令 DTO 拒绝访问器和异常数组属性，准备/Worker/提交共用单一截止时间。取消、超时、旧版本、权限撤销在发布前失败，不发布半成品。
+- `FRange.removeDuplicates({ columns?, hasHeader? })` 进入同一异步命令，`columns` 为绝对工作表列号，缺省选择全部列；结果含 `changed/removedCount/remainingCount/range`，命令事件取消返回 false。模型变更发送既有 `SheetValueChanged`；入口注册和编辑器 owner 均有 dispose。
+- [SheetRemoveDuplicatesDialog.vue](../../packages/office-studio/src/components/spreadsheet/SheetRemoveDuplicatesDialog.vue) 和 [宿主](../../packages/office-studio/src/components/spreadsheet/use-sheet-remove-duplicates.ts) 使用 Ant Modal/Form/FormItem/Checkbox/Radio/Button/Progress/Alert，提供扩展/保持、标题、全选/部分选中、取消及真实计算进度。切换文档、选区、用户、输入状态或关闭宿主释放任务，焦点按 owner 恢复。
+
+入口清点：新增 **1 个常驻 Data 根入口**，插件扩展/独立溢出/上下文根增量均 0；窄屏时由既有 Ribbon 溢出呈现同一入口。位置为 DATA → organization → 删除重复项，classic 在分列后，grid row 1 / column 3。原分组根与分列重叠的 row 2 / column 2 调整到 row 2 / column 3，明细菜单为 row 1 / column 4。对话框固定控件为范围二选一（仅存在扩展候选时）、标题勾选（表格固定）、全选与 N 个键列勾选、确认和取消；不能把动态 N 当功能完成数。禁用条件包括宿主失活、编辑/IME、绘图焦点、多区域、范围/表格冲突、view/edit 权限和忙状态。
+
+未运行草稿：[模型/命令/Facade](../../packages/office-studio/tests/sheet-remove-duplicates.contract.test.js)、[Worker/所有权](../../packages/office-studio/tests/remove-duplicates-compute.contract.test.js)、Rust kernel/binding，以及 [工作台浏览器](../../tests/browser/sheet-data-toolbar.spec.ts)、[真实 WASM→XLSX 保存重开](../../tests/browser/production-office-io.spec.ts)。覆盖稳定首次、格式化值、表头/汇总、资源范围、外部单元格、权限/取消/超时、单次历史、撤销重做及公开快照重开。
+
+剩余差项：协作评论锚点、外部对象/源 XML 资源、所有合并形状、隐藏行及复杂筛选/公式缓存的精确互操作尚未闭环核实；大范围候选克隆/资源处理仍有同步阶段，截止时间检查不等于可抢占或性能达标。真实 Office、主题/焦点/IME、浏览器和同数据集性能均后置，不宣称完整去重等价或全部数据功能已完成。

@@ -1,6 +1,6 @@
 # ONLYOFFICE 功能对照与已有实现纠错
 
-更新：2026-12-04。当前状态：源码研究和需求落盘，产品功能未验收，测试后置。适用 Sheets / Docs 及共享能力；其余 ONLYOFFICE 产品入口须单独清点，不能用本表宣称整个办公套件已覆盖。
+更新：2026-12-04。当前状态：已进入生产实现和已有行为纠错，产品功能未验收，测试后置。适用 Sheets / Docs 及共享能力；其余 ONLYOFFICE 产品入口须单独清点，不能用本表宣称整个办公套件已覆盖。
 
 ## 1. 目标与证据规则
 
@@ -30,24 +30,32 @@ Univer 范围、入口和 API 以现有记录续接，后续不再默认重读�
 
 ## 2. 本次已核对的已有功能与真实差异
 
-下表结论仅来自 2026-12-04 本地源码静态对照；“待修正/待接线”没有执行或修改产品代码。上游源路径相对 `E:\rust_test\web-apps`，本地 `src/…` 相对 `packages/office-studio/src`。
+下表结论来自 2026-12-04 本地源码静态对照及后续生产修改；逐项区分待实现和已实现未验收。上游源路径相对 `E:\rust_test\web-apps`，本地 `src/…` 相对 `packages/office-studio/src`。
 
 | ID / 能力 | ONLYOFFICE 实际依据 | 本项目核对结果 | 后续处理及状态 |
 | --- | --- | --- | --- |
-| OO-SORT-01 普通排序的范围决策 | `apps/spreadsheeteditor/main/app/controller/Toolbar.js:1334`，`asc_sortCellsRangeExpand` 分支允许扩展/仅当前区域/取消 | `src/components/spreadsheet/sheet-ribbon.ts:457` 普通排序要求至少两行；扩展排序是另一个入口。`use-sheet-sort-filter.ts:228` 默认不扩展，单格抛错 | **确认交互差异，待修正**：普通入口计算连续区域和扩展候选，按真实数据决定是否选择/确认；保留高级显式范围 API，含 ACL、表头、取消和一次历史 |
-| OO-SPLIT-01 分列链路 | `DataTab.js:203` 有读取预览、分隔设置和确认写入；`:123` 排除多列/多选 | `src/features/sheet-workbench/sheet-text-to-columns.ts` 和 `src/api/sheet-text-to-columns-commands.ts` 已有叶子；Facade、OfficeStudio 注册、index 和工作台未发现接线 | **确认功能未接全，待接线**：复用现有叶子，补 Ant 向导/预览、Facade/enum/注册、目标覆盖策略和跨入口一致性；大任务不可停留在同步预算错误 |
-| OO-SPLIT-02 大型分列 | 上述向导对应 SDK `asc_TextToColumns`，本轮未展开其大样本算法 | 本地同步输出 250,000 格 / 文本 64 MiB 预算，尚无分列专用 Worker 执行计划 | **本地边界已确认，上游极限待核实**：补可取消、版本化的大任务路径，禁止静默截断；不能宣称上游无限容量 |
+| OO-SORT-01 普通排序选区扩展 | `apps/spreadsheeteditor/main/app/controller/Toolbar.js:1334`，`asc_sortCellsRangeExpand` 提供扩展、保持当前选区、取消 | 单格自动扩展及局部选区确认已接 `sheet-sort-selection.ts` 与工具栏 | **已实现未验收**：API、ACL、撤销及文件重开见 [排序证据](feature-evidence/SHEET-11-12-filter-sort.md) |
+| OO-SPLIT-01 文本分列 | `DataTab.js:203` 调用 `Common.Views.OpenDialog` 的 Columns 模式，再提交 `asc_TextToColumns` | OfficeStudio 注册、Facade、index、Data Ribbon、Ant 对话框已接；公开 API 保留 literal 语义 | **已实现未验收**：[分列证据](feature-evidence/SHEET-02-selection-editing.md#sheet-text-to-columns-onlyoffice-2026-12-04)，取消及覆盖确认草稿后置 |
+| OO-SPLIT-02 大范围分列 | 上游提交 SDK `asc_TextToColumns`，控制器未暴露计算内核 | 本地 Rust stepper / Worker、owner 隔离、取消、过期和预算已接；结果原子提交 | **已实现未验收**：上限 64M UTF-16 单元、16M 字段；数字识别仍在 TS 分块处理，不声称全部计算进入 WASM |
+| OO-SPLIT-03 高级数字选项 | `common/main/lib/view/OpenDialog.js` 及 `AdvancedSeparatorDialog.js` 的小数、分组与分隔符选项 | 增加数字识别、小数与分组符、冒号；保留作者格式及长数字，固定公开 enum 不变 | **已实现未验收**：[数字与边界](feature-evidence/SHEET-02-selection-editing.md#sheet-text-to-columns-onlyoffice-2026-12-04) |
+| OO-DATA-DEDUP-01 删除重复项 | `DataTab.js:405–443`、`RemoveDuplicatesDialog.js` 和 SDK `Dbk/vSk/AXe`；扩展、表头、键列、保留首次并稳定压缩 | 已接 Rust/Worker、格式化文本键、统一命令/Facade、Ant 对话框、单次历史、结构表缩小及常见规则资源移动 | **已实现未验收**：[去重证据](feature-evidence/SHEET-11-12-filter-sort.md#onlyoffice-remove-duplicates-2026-12-04)；复杂合并、评论/外部对象、公式缓存与原生 Office 组合仍待核对 |
+| OO-DATA-GOAL-01 单变量求解 | `DataTab.js:489` 与 `:576`，`asc_StartGoalSeek` 的启动、接受及取消 | 尚未发现完整目标公式求解链路 | **已确认缺失，待实现**：复用公式引擎，补数值求解、预览、接受、取消及历史 |
 | OO-MERGE-01 合并丢失数据确认 | `Toolbar.js:947` 合并前查询 dataLost，取消后恢复状态 | `src/features/sheet-workbench/sheet-merge-command.ts` 已有 `requiresConfirmation/discardedContentCount` 及确认请求/候选 | **关键设计已存在，组合行为待验收**：不新增第二确认机制；比较富文本、被覆盖公式、取消/重入、权限与单次历史 |
 | OO-SELECT-01 导入合并格选区 | ONLYOFFICE 选区由 SDK 控制；web-apps toolbar 只消费 selection info，没有该绘制内核 | 本地完整 merge 扩展、pane 裁剪和选区修正已有代码，见既有 SHEET-02 专题 | **已有修正，视觉与行为待验证**：合并格跨冻结/隐藏/屏幕边界、键盘/拖动/缩放逐项检查；不把控制器读选区当作上游完整绘制证据 |
-| OO-AXIS-01 冻结和行列 resize 反馈 | 上游 `ViewTab.js` 和 `DocumentHolder.js` 是行为入口，指针绘制仍由 SDK；固定 Univer 有 freeze/header-resize render controller | 本地 `axis-interaction.ts` 已有 preview/guide/target，Canvas 未引用，`scene.ts` 的 suppressFreezeGuides 未由宿主启用；旧 resize 仅 pointerup 发布 | **确认本地在途未接完**：接 hover/drag 覆盖层、释放/取消及一次命令提交；上游具体视觉常量继续核实，不能冒称已对齐 ONLYOFFICE |
+| OO-AXIS-01 冻结和行列 resize 反馈 | 上游 `ViewTab.js` → SDK；SDK `rdj/nYj/elj/qHb` 提供标题区命中、预览、保留另一轴和历史提交证据 | Canvas 已接主题化 hover/drag、尺寸预览、冻结边界、释放/取消；尺寸和冻结共用版本/用户/历史 guards，冻结从滚动位置取绝对边界 | **已实现未验收**：[轴交互证据](feature-evidence/SHEET-02-selection-editing.md#sheet-axis-onlyoffice-2026-12-04)；活动格相关吸附、超大冻结视区、真实像素和 Office 往返仍待核对 |
 | OO-STATE-01 多原因禁用/输入状态 | `Common.Utils.lockControls`、Sheets `onEditCell` 和 Docs `onApiFocusObject` | 本地有统一命令、ACL 和多 feature 输入守卫，RibbonItem 有 disabledReason；本轮没有穷举全部入口 | **已有基础，覆盖待核实**：复用共同状态服务，核对输入/保护/权限/异步/插件覆写叠加；不能推定现有布尔值全部错误 |
 | OO-CONFIG-01 菜单和扩展能力 | ONLYOFFICE 功能控制器和 SDK 接口可作行为来源；灵活性依据仍是 Univer 固定 Facade/plugin 契约 | 本地 `FOffice` 已暴露 createMenu/createSubmenu/updateMenuConfig/setRibbonType/setUIVisible/registerComponent；UIPart 全位置、FShortcut、Sidebar/Dialog 等仍需补全 | **部分已接，完整扩展未验收**：按插件所有者/Disposable 补齐；新增 ONLYOFFICE 能力全部通过同一注册边界开放 |
 | OO-FONT-01 字体准备 | web-comp `loadX2tPdfFonts` 按 PDF 需要加载并缓存 | 本地 DocumentFontRegistry 已含 SHA-256/TTC、字面样式、预算、取消/过期和 owner 清理 | **不是缺少字体系统**：比较实际字族/字体回退、导入字体、双向/复杂脚本、编辑与 PDF 一致性；按需/跨 owner 缓存收益未测 |
+| OO-CSV-01 CSV 分隔符声明 | x2t `CSVReader.cpp::Impl::Read` 的首行 `sep=` 分支 | 已移植为 Rust 并接 parser；保留 UTF-8/UTF-16、Unicode 分隔符；writer 保护首格同形文本 | **已实现未验收**：[来源、许可和适配](ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md#onlyoffice-csv-separator-rust-2026-12-04) |
+| OO-DOC-SIZE-01 Docs 增大和缩小字号 | web-apps 字号控制器、Word SDK 9.4.0 `Hp` / `KB`，Ctrl/Meta+[ ] | 统一字号阶梯、混合选区、词内光标、typing marks、story、表格及 Facade 已接；权限与单次历史共用 | **已实现未验收**：[字号与大小写](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-onlyoffice-font-step-and-case-2026-12-04) |
+| OO-DOC-SPACING-01 Docs 段落间距与继承 | `ParagraphSettings.js`、Word SDK `SRc/aoc/Xh/Su` 与增删菜单 `L2i/K2i/HMd/gK`；自动14pt、相邻最大值、同样式抑制 | 增删/物理设置语义分开，Ant三开关、领域/公开快照/布局、Duke归一化和DOCX writer已接；自定义样式复用既有stylesheet继承索引 | **已实现未验收**：[段落间距](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-contextual-auto-spacing-2026-12-04)；复杂跨页/栏、条件表格样式及DOC自定义baseline继续待补 |
 | OO-IO-01 转换和保存 | web-comp x2t Worker、保存串行、格式/字体/媒体适配 | 本地已有真实 parser/writer/export Workers、协议 2、预算、取消和来源保留 | **已有完整模块，格式细项待对照**：逐格式和对象检查实际读写；不整体替换为 iframe/Editor.bin，不接受透明图片代替原媒体 |
-| OO-DOC-RANGE-01 表格/单元格公开坐标 | ONLYOFFICE SDK 表格内部坐标不是 Univer Facade 契约；Univer `FDocumentTable/FDocumentTableCell` 为本地公开兼容依据 | `src/api/document-tables.ts` 仍用 `body-synthetic-newline`；`getCellInsertOffset/getInsertOffset` 返回内容起点，与固定 Univer 的格末 CR 前插入有差异 | **确认兼容缺口，待修正**：用公开 body 结构标记映射 table/row/cell/末 CRLF，区分边界包含关系；不能直接拿 ONLYOFFICE 私有 offset 顶替 |
+| OO-IO-02 解析完整性与计算结果所有权 | 本项目全部 WASM 核查：rxls 文本限额、Worker/绑定的结果 buffer 生命周期 | 部分文本不再成功发布；补 typed view 边界与分配异常；写出在 JSON 解析/原生字符串分配前检查 UTF-8 字节数，适配后再检查 | **已纠错未验收**：[WASM 证据](feature-evidence/COMMON-11-wasm-performance.md#wasm-onlyoffice-review-2026-12-04)；大文本完整恢复、JSON/OPC/ZIP 总峰值和全库审查仍待完成 |
+| OO-DOC-BREAK-01 不换行文字与软连字符 | Word SDK 非断行空格和连字符快捷键、字符可断行标记；x2t `CSoftHyphen` 和 OOXML 条件显形规则 | 正文与 story 快捷键、跨 run 词组、溢出与再塑形规则已接；SHY 只在选定断点显示，保留源坐标，Sheets shape 同步适配 | **已实现未验收**：[文字断行](feature-evidence/DOC-nonbreaking-text-2026-12-04.md)，真实字体、Office 往返与性能仍后置 |
+| OO-DOC-RANGE-01 表格公开坐标转换 | ONLYOFFICE SDK 行为与既有 Univer Facade 公开位置契约；两种内部索引不能直接混用 | `document-tables.ts` 已补公开 CR 坐标与本地段落、表格位置的转换及移动处理 | **已实现未验收**：[表格证据](feature-evidence/DOC-06-tables.md)，完整 story、嵌套及重开待统一验收 |
 | OO-DOC-PROTECT-01 文档/范围/对象保护 | `DocProtection.js` 分只读/修订/评论/表单及密码；Toolbar 合并对象/段落/header/control 锁 | 本地已有 permission-rule、story/control/object 权限和输出权限；原生 Office 密码解锁等边界仍在专题中 | **基础已接，密码及组合差异待完成/验收**：编辑限制、文件加密、服务授权分开核实，不能仅改变 UI disabled |
 
-本次尚未在浏览器、真实 Office 或性能基准复现这些条目；未穷举已有全部功能。后续必须把当前已有的其他功能也继续纳入同一对照，不得只实现上表后停止。
+本次尚未在浏览器、真实 Office 或性能基准复现这些条目；未穷举已有全部功能。后续必须把当前已有的其他功能也继续纳入同一对照，不得只实现上表后停止。用户补充的全部 WASM 相关代码审查范围及已确认问题见 [WASM 台账](feature-evidence/COMMON-11-wasm-performance.md#wasm-onlyoffice-review-2026-12-04)，文件数量不表示完成数量。
 
 ## 3. 全量清点入口与下一轮功能目录
 

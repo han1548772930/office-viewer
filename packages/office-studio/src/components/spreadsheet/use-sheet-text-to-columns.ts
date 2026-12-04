@@ -7,12 +7,16 @@ import { normalizeSheetCommandRange } from '../../features/sheet-workbench/sheet
 import { OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION, registerSheetTextToColumnsEditor } from '../../api/sheet-text-to-columns-editors.ts'
 import { SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND, bindSheetTextToColumnsRuntime, SheetTextToColumnsOverwriteError } from '../../api/sheet-text-to-columns-commands.ts'
 import { detectSheetTextToColumnsDelimiter, sheetTextToColumnsCellText, type SheetTextToColumnsOptions } from '../../features/sheet-workbench/sheet-text-to-columns.ts'
+import { defaultLocale, getLocale } from '../../features/sheet-workbench/number-format-engine/locale.ts'
+import { sheetNumberFormatLocale } from '../../features/sheet-workbench/number-format-render.ts'
 
 interface State { studio?: OfficeStudio; unitId: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
 export interface SheetTextToColumnsRequest {
   range: CellRange
   samples: Array<{ row: number; text: string }>
   defaultDelimiter: number
+  decimalSeparator: string
+  groupSeparator: string
 }
 interface Owner extends SheetTextToColumnsRequest { studio: OfficeStudio; unitId: string; sheetId: string; userId: string; revision: number; current(): void }
 export function useSheetTextToColumns(options: {
@@ -78,7 +82,9 @@ export function useSheetTextToColumns(options: {
           samples.sort((a, b) => a.row - b.row)
           if (samples.length > 20) samples.pop()
         }
+        const locale = getLocale(sheetNumberFormatLocale(studio.regionalSettings.region.value)) ?? defaultLocale
         const owner: Owner = { studio, unitId, sheetId: state.sheetId, userId: state.userId, revision, range: { ...range }, samples,
+          decimalSeparator: locale.decimal, groupSeparator: locale.group,
           defaultDelimiter: detectSheetTextToColumnsDelimiter(samples.map(sample => sample.text)), current: () => {
             if (!currentHost(owner)) throw new Error('文本分列的文档、选区或输入状态已改变。')
             query.access.assertCurrent?.(); studio.assertCanViewRange(unitId, state.sheetId, range); studio.assertCanEditRange(unitId, state.sheetId, range)

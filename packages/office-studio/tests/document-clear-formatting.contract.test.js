@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { onTestFinished, test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { collapsedSelection, createParagraph, createRun, createTable, defaultParagraphStyle, runText } from '../src/features/document/model/document-model.ts'
 import { documentDefaultStyle } from '../src/features/document/model/document-default-style.ts'
@@ -9,6 +9,9 @@ import { clearDocumentFormattingRuns, documentClearFormattingState } from '../sr
 import { createDocumentContentControl } from '../src/features/document/services/content-controls.ts'
 import { normalizeDocument as normalizeImportedDocument } from '../src/parser/documentNormalizer.ts'
 import { normalizeDocumentHighlight } from '../src/features/document/model/document-highlight.ts'
+import { prepareDocumentClearFormattingInput, prepareCollapsedDocumentInputFormat } from '../src/api/document-input-commands.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
 
 const point = (block, offset, extra = {}) => ({ blockId: block.id, offset, ...extra })
 const range = (anchor, focus = anchor) => ({ anchor, focus })
@@ -18,6 +21,77 @@ const defaults = () => ({
   version: 1,
   text: { fontFamily: 'Georgia', eastAsiaFontFamily: '宋体', fontSize: 15, color: 'auto', bold: false, italic: false, underline: false, strike: false, highlight: '#808000' },
   paragraph: { ...defaultParagraphStyle(), align: 'right', indentStart: -12, indentEnd: 9, hanging: 18, lineHeight: 1.2, spaceAfter: 12, spacingRule: 'auto', wordWrap: false, snapToGrid: true },
+})
+
+test('a whitespace or empty caret clears paragraph properties and prepares default typing without replacing text', () => {
+  for (const text of ['', '   ']) {
+    const model = createBlankDocument(), block = createParagraph(text, { bold: true, highlight: '#FF0000', verticalAlign: 'superscript' })
+    model.blocks = [block]; block.style.align = 'right'; block.style.indentStart = 80
+    const selection = range(point(block, text ? 1 : 0)), beforeRuns = structuredClone(block.runs)
+    const request = { unitId: model.id, command: { id: 'doc.command.clear-formatting' }, selection }
+    const prepared = prepareDocumentClearFormattingInput(model, request, context(model))
+    assert.equal(prepared.patch.bold, false); assert.equal(prepared.patch.highlight, undefined); assert.equal(prepared.patch.verticalAlign, 'baseline')
+    assert.equal(prepareCollapsedDocumentInputFormat(model, request, context(model)), undefined)
+    assert.deepEqual(block.runs, beforeRuns); assert.equal(block.style.align, 'right')
+    assert.deepEqual(clear(model, selection), selection); assert.deepEqual(block.style, documentDefaultStyle(model).paragraph)
+    assert.deepEqual(block.runs, beforeRuns)
+    executeDocumentCommand(model, selection, { id: 'doc.command.insert-text', text: 'X', marks: prepared.patch })
+    const inserted = block.runs.find(run => run.text.includes('X'))
+    assert.equal(inserted.bold, false); assert.equal(inserted.highlight, undefined); assert.ok(!inserted.verticalAlign || inserted.verticalAlign === 'baseline')
+  }
+})
+
+test('clear input preparation rejects invalid original UTF-16 and a lock outside the whitespace caret', () => {
+  const model = createBlankDocument(), block = createParagraph('  😀 locked'); model.blocks = [block]
+  const request = offset => ({ unitId: model.id, command: { id: 'doc.command.clear-formatting' }, selection: range(point(block, offset)) })
+  assert.throws(() => prepareDocumentClearFormattingInput(model, request(3), context(model)), /UTF-16/)
+  createDocumentContentControl(model, { type: 'text', blockId: block.id, startOffset: 5, endOffset: 11, lock: 'contentLocked' })
+  const before = structuredClone(model)
+  assert.throws(() => prepareDocumentClearFormattingInput(model, request(1), context(model)), /locked/)
+  assert.deepEqual(model, before)
+})
+
+test('public whitespace clear publishes defaults only after its content transaction and survives following input', () => {
+  const model = createBlankDocument(), block = createParagraph('   ', { bold: true }); model.id = 'clear-input'
+  block.style.align = 'right'; model.blocks = [block]
+  const studio = new OfficeStudio({ document: model }); onTestFinished(() => studio.dispose())
+  studio.activateDocument(model.id); const document = new FDocument(studio, model.id), selection = range(point(block, 1))
+  document.setInputSelection(selection)
+  document.executeCommand({ id: 'doc.command.format-text', patch: { fontSize: 29, highlight: '#FF0000', verticalAlign: 'superscript' } }, selection)
+  const result = document.clearFormatting(selection)
+  assert.equal(result.changed, true); assert.equal(result.inputChanged, true); assert.equal(result.selectionCurrent, true)
+  assert.equal(document.getInputState().marks.fontSize, model.defaultStyle.text.fontSize)
+  assert.equal(document.getInputState().marks.highlight, undefined); assert.equal(document.getInputState().marks.verticalAlign, 'baseline')
+  assert.equal(document.getModel().blocks[0].style.align, model.defaultStyle.paragraph.align)
+  assert.equal(studio.editor.history.units[model.id].undo.length, 1)
+  document.executeCommand({ id: 'doc.command.insert-text', text: 'X' }, selection)
+  const run = document.getModel().blocks[0].runs.find(run => run.text.includes('X'))
+  assert.equal(run.bold, false); assert.equal(run.fontSize, model.defaultStyle.text.fontSize); assert.equal(run.highlight, undefined)
+  assert.equal(document.undo(), true); assert.equal(document.undo(), true)
+  assert.equal(document.getModel().blocks[0].style.align, 'right')
+})
+
+test('canceling clear preserves pending marks and reentrant navigation cannot receive stale defaults', () => {
+  const model = createBlankDocument(), block = createParagraph('   '), other = createParagraph('Other'); model.id = 'clear-observer'
+  block.style.align = 'right'; model.blocks = [block, other]
+  const studio = new OfficeStudio({ document: model }); onTestFinished(() => studio.dispose())
+  studio.activateDocument(model.id); const document = new FDocument(studio, model.id), selection = range(point(block, 1))
+  document.setInputSelection(selection)
+  document.executeCommand({ id: 'doc.command.format-text', patch: { fontSize: 29 } }, selection)
+  const before = document.getInputState(), cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.command.clear-formatting') event.cancel = true })
+  assert.equal(document.clearFormatting(selection).accepted, false); assert.deepEqual(document.getInputState(), before)
+  cancel.dispose()
+  let navigated = false
+  studio.events.addEvent('DocumentInputStateChanged', event => {
+    if (!navigated && event.unitId === model.id && event.state?.valid === false) {
+      navigated = true; document.setInputSelection(range(point(other, 2)))
+      document.executeCommand({ id: 'doc.command.format-text', patch: { fontSize: 31 } }, range(point(other, 2)))
+    }
+  })
+  const result = document.clearFormatting(selection)
+  assert.equal(result.changed, true); assert.equal(result.selectionCurrent, false)
+  assert.equal(document.getInputState().location.selection.focus.blockId, other.id)
+  assert.equal(document.getInputState().marks.fontSize, 31)
 })
 
 test('caret clear expands its word, applies document defaults, and clears the entire affected paragraph list style', () => {
@@ -78,7 +152,7 @@ test('old snapshots use stable defaults and repeated clear does not split runs o
   assert.equal(block.runs.length, 1); assert.equal(block.runs[0].eastAsiaFontFamily, 'Aptos')
   const blank = createParagraph('  '); model.blocks = [blank]
   const caret = collapsedSelection(point(blank, 1)), emptyBefore = structuredClone(model)
-  assert.equal(documentClearFormattingState(model, caret, context(model)).available, false)
+  assert.equal(documentClearFormattingState(model, caret, context(model)).available, true)
   assert.deepEqual(clear(model, caret), caret); assert.deepEqual(model, emptyBefore)
 })
 

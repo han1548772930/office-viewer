@@ -11,6 +11,8 @@ pub use retained_buffer::{BufferElement, RetainedBuffer};
 #[cfg(target_arch = "wasm32")]
 mod buffers;
 #[cfg(target_arch = "wasm32")]
+mod typed_array_access;
+#[cfg(target_arch = "wasm32")]
 mod dom;
 #[cfg(target_arch = "wasm32")]
 mod dto;

@@ -11,6 +11,7 @@ export interface DocumentBidiParagraph {
 }
 export interface DocumentBidiGlyph {
   text: string
+  displayText?: string
   bidiLevel?: number
   bidiBaseLevel?: number
   bidiOverride?: true
@@ -57,7 +58,7 @@ export function documentBidiVisualOrder<T extends DocumentBidiGlyph>(source: rea
   const glyphs = source.map(glyph => ({ ...glyph, bidiLevel: glyph.bidiLevel ?? paragraphLevel }))
   let resetFrom: number | undefined = 0, previous = paragraphLevel
   for (let index = 0; index < glyphs.length; index++) {
-    const glyph = glyphs[index]!, first = glyph.bidiOverride ? BIDI_CLASS.R : documentBidiClass(glyph.text.codePointAt(0) ?? 0x20)
+    const glyph = glyphs[index]!, first = glyph.bidiOverride ? BIDI_CLASS.R : documentBidiClass((glyph.displayText ?? glyph.text).codePointAt(0) ?? 0x20)
     const base = glyph.bidiBaseLevel ?? paragraphLevel
     if (first === BIDI_CLASS.B || first === BIDI_CLASS.S) {
       resetFrom ??= index

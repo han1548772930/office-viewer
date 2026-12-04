@@ -149,10 +149,12 @@ test('paragraph setting updates cover alignment, four indent modes, spacing rule
     ...block.style, align: 'justify', indentStart: 12, indentEnd: 7, indentFirstLine: 16, hanging: 4,
     spaceBefore: 8, spaceAfter: 14, spacingRule: 'exact', lineHeight: 18, wordWrap: false, snapToGrid: true,
   })
-  assert.throws(() => validateDocumentParagraphStylePatch({ indentStart: -1 }), /non-negative/)
+  assert.doesNotThrow(() => validateDocumentParagraphStylePatch({ indentStart: -1, indentEnd: -12, indentFirstLine: 125 }))
   assert.throws(() => validateDocumentParagraphStylePatch({ lineHeight: 0 }), /positive/)
-  assert.throws(() => validateDocumentParagraphStylePatch({ spacingRule: 'auto', lineHeight: 6 }), /between 1 and 5/)
-  assert.throws(() => validateDocumentParagraphStylePatch({ spacingRule: 'exact', lineHeight: 101 }), /between 1 and 100/)
+  assert.doesNotThrow(() => validateDocumentParagraphStylePatch({ spacingRule: 'auto', lineHeight: .5 }))
+  assert.doesNotThrow(() => validateDocumentParagraphStylePatch({ spacingRule: 'exact', lineHeight: 101, spaceBefore: 240, hanging: 130 }))
+  assert.throws(() => validateDocumentParagraphStylePatch({ spacingRule: 'auto', lineHeight: 133 }), /between 0.5 and 132/)
+  assert.throws(() => validateDocumentParagraphStylePatch({ spacingRule: 'exact', lineHeight: .2 }), /at least/)
   assert.doesNotThrow(() => applyDocumentParagraphStylePatch({ ...block, style: { ...block.style, spacingRule: 'exact', lineHeight: 18 } }, { align: 'center' }))
   assert.doesNotThrow(() => applyDocumentParagraphStylePatch({ ...block, style: { ...block.style, spacingRule: 'exact', lineHeight: 18 } }, { lineHeight: 20 }))
   assert.throws(() => validateDocumentParagraphStylePatch({ align: 'distributed' }), /alignment/)
@@ -180,8 +182,8 @@ test('paragraph patches reject unknown fields, wrong flags and out-of-range geom
   assert.deepEqual(block, before)
   assert.throws(() => validateDocumentParagraphStylePatch(null), /must be an object/)
   assert.throws(() => validateDocumentParagraphStylePatch([]), /must be an object/)
-  const fixed = { ...block, style: { ...block.style, spacingRule: 'exact', lineHeight: 24 } }
-  assert.throws(() => applyDocumentParagraphStylePatch(fixed, { spacingRule: 'auto' }), /between 1 and 5/)
+  const fixed = { ...block, style: { ...block.style, spacingRule: 'exact', lineHeight: 240 } }
+  assert.throws(() => applyDocumentParagraphStylePatch(fixed, { spacingRule: 'auto' }), /between 0.5 and 132/)
   assert.equal(fixed.style.spacingRule, 'exact')
   applyDocumentParagraphStylePatch(fixed, { spacingRule: 'auto', lineHeight: 1.5 })
   assert.equal(fixed.style.spacingRule, 'auto')

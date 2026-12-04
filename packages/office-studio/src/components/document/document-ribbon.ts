@@ -90,6 +90,8 @@ export interface DocumentRibbonContext {
   namedStyleDisabledReason?: string
   /** Character formatting can target an active story independently of body-only tools. */
   textFormattingDisabled?: boolean
+  fontSizeDisabled?: boolean
+  fontSizeDisabledReason?: string
   headerFooter?: HeaderFooterRibbonState
   selectedContentControl?: {
     id: string
@@ -148,6 +150,7 @@ export function documentRibbonSelectionHasCode(model: DocumentModel, selection: 
 export function createDocumentRibbon(context: DocumentRibbonContext, translate?: OfficeTranslator): RibbonTab[] {
   const { state } = context
   const textFormattingDisabled = context.textFormattingDisabled ?? context.editingDisabled
+  const fontSizeDisabled = textFormattingDisabled || context.fontSizeDisabled
   const tocLabel = (key: string, fallback: string) => translate?.(key, fallback) ?? fallback
   const listControl = (kind: ListKind, icon: Component, title: string, row: number, column: number): RibbonItem => ({
     ...action(`doc-${kind}`, title, icon, 'doc.command.set-block-type', { type: kind }), type: 'split',
@@ -207,6 +210,10 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         ] },
         { id: 'doc-font-family', type: 'select', edit: { kind: 'font' }, title: '字体', order: 7, disabled: textFormattingDisabled, width: 112, value: state.marks.fontFamily ?? null, placeholder: '混合字体', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 3, columnSpan: 4, width: 140, minWidth: 124 }, options: ribbonFontOptions(state.marks.fontFamily, context.fontList), valueParams: (value) => ({ patch: { fontFamily: value } }) },
         { id: 'doc-font-size', type: 'select', edit: { kind: 'number', min: 1, max: 400 }, title: '字号', order: 6, disabled: textFormattingDisabled, width: 60, value: state.marks.fontSize ?? null, placeholder: '混合', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 7, columnSpan: 2, width: 84, minWidth: 80 }, options: fontSizeOptions, valueParams: (value) => ({ patch: { fontSize: Number(value) } }) },
+        action('doc-font-size-increase', '增大字号', Expand, 'doc.command.change-font-size', { direction: 1 },
+          { order: 8.1, disabled: fontSizeDisabled, disabledReason: context.fontSizeDisabledReason, shortcut: 'Ctrl+]', gridLayout: { row: 1, column: 9, width: 32, minWidth: 28 } }),
+        action('doc-font-size-decrease', '减小字号', Minimize, 'doc.command.change-font-size', { direction: -1 },
+          { order: 8.2, disabled: fontSizeDisabled, disabledReason: context.fontSizeDisabledReason, shortcut: 'Ctrl+[', gridLayout: { row: 1, column: 10, width: 32, minWidth: 28 } }),
         format('doc-bold', '加粗', Bold, 'bold'), format('doc-italic', '斜体', Italic, 'italic'), format('doc-underline', '下划线', Underline, 'underline'), format('doc-strike', '删除线', Strikethrough, 'strike'),
         verticalFormat('doc-superscript', '上标', Superscript, 'superscript'), verticalFormat('doc-subscript', '下标', Subscript, 'subscript'),
         palette('doc-highlight', '文本高亮', 'highlight', PaintBucket), palette('doc-text-color', '字体颜色', 'color', Palette),
@@ -215,7 +222,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
             ['sentence', '句首字母大写'], ['lower', '小写'], ['upper', '大写'], ['capitalize', '每个单词首字母大写'], ['toggle', '切换大小写'],
           ].map(([mode, label]) => action(`doc-change-case-${mode}`, label!, undefined, 'doc.command.change-text-case', { mode }, { disabled: textFormattingDisabled })) },
         action('doc-font-assets', '文档字体资源', FileCog, 'doc.operation.open-font-assets', undefined,
-          { order: 10, disabled: context.fontsDisabled, gridLayout: { row: 1, column: 10, rowSpan: 2, showLabel: true } }),
+          { order: 10, disabled: context.fontsDisabled, gridLayout: { row: 1, column: 11, rowSpan: 2, showLabel: true } }),
       ] },
       { id: 'doc-layout', title: '段落与列表', order: 2, items: [
         { id: 'doc-align', type: 'menu', title: '段落对齐', disabled: context.editingDisabled, icon: alignments.find((item) => item.value === state.paragraph.align)?.icon ?? AlignLeft, gridLayout: { row: 1, column: 1 }, children: alignments.map((item) => action(`doc-align-${item.value}`, item.title, item.icon, 'doc.command.format-paragraph', { patch: { align: item.value } }, { activated: state.paragraph.align === item.value, shortcut: item.shortcut })) },
@@ -235,14 +242,17 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           action('doc-heading-six', tocLabel('options.doc.doc-block-style.H6', '标题 6'), undefined, 'doc.command.set-block-type', { type: 'heading', level: 6 }, { activated: state.blockStyle === 'H6' }),
           action('doc-quote', tocLabel('options.doc.doc-block-style.quote', '引用'), undefined, 'doc.operation.insert-quote', undefined, { activated: context.structuredBlock?.type === 'quote' || state.blockStyle === 'quote' }),
         ] },
-        action('doc-indent-less', '减少缩进', IndentDecrease, 'doc.command.change-paragraph-indent', { direction: -1 }, { disabled: context.editingDisabled || !(context.indentation?.canDecrease ?? ((state.paragraph.indentFirstLine ?? 0) > 0)), disabledReason: '当前选区无法减少缩进', gridLayout: { row: 1, column: 1 } }),
-        action('doc-indent-more', '增加缩进', IndentIncrease, 'doc.command.change-paragraph-indent', { direction: 1 }, { disabled: context.editingDisabled || !(context.indentation?.canIncrease ?? ((state.paragraph.indentFirstLine ?? 0) < 100)), disabledReason: '当前选区无法增加缩进', gridLayout: { row: 2, column: 1 } }),
+        action('doc-indent-less', '减少缩进', IndentDecrease, 'doc.command.change-paragraph-indent', { direction: -1 }, { disabled: context.editingDisabled || !(context.indentation?.canDecrease ?? ((state.paragraph.indentStart ?? (state.paragraph.indent ?? 0) * 24) !== 0)), disabledReason: '当前选区无法减少缩进', gridLayout: { row: 1, column: 1 } }),
+        action('doc-indent-more', '增加缩进', IndentIncrease, 'doc.command.change-paragraph-indent', { direction: 1 }, { disabled: context.editingDisabled || !(context.indentation?.canIncrease ?? true), disabledReason: '当前选区无法增加缩进', gridLayout: { row: 2, column: 1 } }),
         { id: 'doc-line-height', type: 'select', title: '行距', disabled: context.editingDisabled, width: 76,
           value: !state.paragraph.spacingRule || state.paragraph.spacingRule === 'auto' ? state.paragraph.lineHeight ?? null : null,
           placeholder: state.paragraph.spacingRule && state.paragraph.spacingRule !== 'auto'
             ? `${tocLabel(`doc.paragraph-settings.spacing-rule.${state.paragraph.spacingRule}`, state.paragraph.spacingRule === 'exact' ? '固定值' : '最小值')} ${state.paragraph.lineHeight ?? ''} px` : '混合',
           commandId: 'doc.command.format-paragraph', gridLayout: { row: 1, column: 2 }, options: [1, 1.15, 1.5, 2, 2.5, 3].map((value) => ({ label: `${value} 倍`, value })), valueParams: (value) => ({ patch: { spacingRule: 'auto', lineHeight: Number(value) } }) },
-        { id: 'doc-paragraph-spacing', type: 'menu', title: '段落间距', disabled: context.editingDisabled, icon: IndentIncrease, gridLayout: { row: 2, column: 2 }, children: (['spaceBefore', 'spaceAfter'] as const).map((key) => ({ id: `doc-${key}`, type: 'menu', title: key === 'spaceBefore' ? '段前间距' : '段后间距', children: [0, 6, 8, 12, 18, 24, 36].map((value) => action(`doc-${key}-${value}`, `${value} 像素`, IndentIncrease, 'doc.command.format-paragraph', { patch: { [key]: value } }, { activated: state.paragraph[key] === value })) })) },
+        { id: 'doc-paragraph-spacing', type: 'menu', title: '段落间距', disabled: context.editingDisabled, icon: IndentIncrease, gridLayout: { row: 2, column: 2 }, children: [
+          ...(['before', 'after'] as const).map(position => action(`doc-toggle-space-${position}`, `${state.paragraphSpacing?.[position] ? '删除' : '增加'}${position === 'before' ? '段前' : '段后'}间距`, IndentIncrease, 'doc.command.toggle-paragraph-spacing', { position })),
+          ...(['spaceBefore', 'spaceAfter'] as const).map((key) => ({ id: `doc-${key}`, type: 'menu' as const, title: key === 'spaceBefore' ? '段前间距' : '段后间距', children: [0, 6, 8, 12, 18, 24, 36].map((value) => action(`doc-${key}-${value}`, `${value} 像素`, IndentIncrease, 'doc.command.format-paragraph', { patch: { [key]: value } }, { activated: state.paragraph[key] === value })) })),
+        ] },
       ] },
       { id: 'doc-home-extensions', title: '其他工具', order: 5, items: [
         action('doc-copy', '复制', Copy, 'doc.command.copy', undefined, { disabled: context.clipboard ? !context.clipboard.copy : !state.hasSelection, shortcut: 'Ctrl+C', gridLayout: { row: 1, column: 1 } }),
@@ -521,6 +531,7 @@ function record(value: unknown): value is Record<string, unknown> { return typeo
 
 /** Validate toolbar parameters before they enter the same command path as Canvas input. */
 export function documentCommandFromRibbon(id: string, params: unknown): DocumentCommand | undefined {
+  if (id === 'doc.command.change-font-size') return params.direction === -1 || params.direction === 1 ? { id, direction: params.direction } : undefined
   if (id === 'doc.command.change-text-case') {
     if (!record(params) || !isDocumentTextCaseMode(params.mode) || params.locale !== undefined && typeof params.locale !== 'string') return undefined
     const request = { mode: params.mode, ...(typeof params.locale === 'string' ? { locale: params.locale } : {}) }
@@ -534,6 +545,10 @@ export function documentCommandFromRibbon(id: string, params: unknown): Document
     return record(params) && typeof params.value === 'string' && params.value.length > 0 ? { id: 'doc.command.insert-text', text: params.value } : undefined
   }
   if (id === 'ui.command.clear-formatting' || id === 'doc.command.clear-formatting') return { id: 'doc.command.clear-formatting' }
+  if (id === 'doc.command.toggle-paragraph-spacing') {
+    const position = params && typeof params === 'object' && 'position' in params ? params.position : undefined
+    return position === 'before' || position === 'after' ? { id, position } : undefined
+  }
   if (id === 'doc.command.change-paragraph-indent') {
     return record(params) && (params.direction === -1 || params.direction === 1) ? { id, direction: params.direction } : undefined
   }

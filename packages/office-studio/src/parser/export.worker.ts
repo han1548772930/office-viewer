@@ -11,6 +11,7 @@ import type { WorkbookModel } from '../domain/model.ts'
 import type { DocumentModel } from '../domain/model.ts'
 import { documentWithOfficeShapeGeometry } from '../features/document/shapes/document-shape-office-export.ts'
 import { workbookWithNativePivotCharts } from '../features/pivot/services/pivot-chart-native-export.ts'
+import { writerSnapshotBytes } from '../platform/wasm/snapshot-budget.ts'
 
 const scope = self as unknown as {
   postMessage(message: ExportResponse, transfer?: Transferable[]): void
@@ -21,7 +22,7 @@ let moduleUrl: string | undefined
 let active: WasmTaskControl | undefined
 const failure = (error: unknown) => serializeWasmError(error, { code: 'EXPORT_FAILED', message: 'Office 文件写出失败' })
 
-async function write(request: ExportRequest): Promise<void> {
+async function write(request: ExportRequest, originalUtf8Bytes: number): Promise<void> {
   const context = request.context
   if (active) {
     scope.postMessage({ context, type: 'error', error: { code: 'EXPORT_BUSY', message: '写出器正在执行其他任务' } })
@@ -56,6 +57,9 @@ async function write(request: ExportRequest): Promise<void> {
       geometryConversions++
       if (model.shapes?.length) { data = JSON.stringify(documentWithOfficeShapeGeometry(model)); geometryConversions++ }
     }
+    // Native geometry adaptation may enlarge the snapshot. Check its exact
+    // encoded extent before wasm-bindgen allocates/copies the String argument.
+    const inputBytes = data === request.data ? originalUtf8Bytes : writerSnapshotBytes(data, context.budget, request.data.length)
     const result: unknown = await writer.module.write_office(request.kind, data, context, request.options)
     if (!isWriterWasmResult(result)) throw new WasmProtocolError('WASM_API_MISSING', '写出器返回的结果缺少协议 2 所有权接口')
     try {
@@ -67,6 +71,7 @@ async function write(request: ExportRequest): Promise<void> {
       const metadata = requireMatchingWasmResult(result.metadata(), context)
       const boundary = readBoundaryCopyStats(metadata.transfer)
       if (metadata.byteLength !== bytes.byteLength || bytes.byteLength > context.budget.maxOutputBytes
+        || boundary.inputCopies !== Number(inputBytes > 0) || boundary.inputBytes !== inputBytes
         || boundary.outputCopies !== 1 || boundary.outputBytes !== bytes.byteLength
         || boundary.jsonConversions !== 1 || !isExportWarnings(metadata.warnings)) {
         throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '写出结果的长度、警告或复制统计不匹配')
@@ -93,15 +98,11 @@ scope.onmessage = ({ data }) => {
       || data.options.sheetId !== undefined && (data.kind !== 'workbook' || typeof data.options.sheetId !== 'string' || !data.options.sheetId)) {
       throw new WasmProtocolError('WASM_CONTROL_INVALID', '写出请求的模型或模块地址无效')
     }
-    // JS UTF-16 length is a lower bound on UTF-8 size. Rust checks the exact
-    // UTF-8 budget; no extra full-string TextEncoder allocation is needed.
-    if (data.data.length > context.budget.maxInputBytes || data.data.length > context.budget.maxWorkingBytes) {
-      throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'Office 快照超过写出内存预算')
-    }
+    const inputBytes = writerSnapshotBytes(data.data, context.budget)
     const format = data.options.format
     if (format !== 'xlsx' && format !== 'csv' && format !== 'tsv' && format !== 'docx') throw new WasmProtocolError('WASM_CONTROL_INVALID', '写出格式无效')
     void write({ type: 'export', context, kind: data.kind, data: data.data, moduleUrl: data.moduleUrl,
-      options: { format, ...(typeof data.options.sheetId === 'string' ? { sheetId: data.options.sheetId } : {}) } })
+      options: { format, ...(typeof data.options.sheetId === 'string' ? { sheetId: data.options.sheetId } : {}) } }, inputBytes)
   } catch (error) {
     const errorData = failure(error)
     scope.postMessage(context ? { type: 'error', context, error: errorData } : { type: 'protocol-error', error: errorData })

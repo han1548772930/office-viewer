@@ -100,6 +100,64 @@ function expectRealParserAndWriter(resources: Resource[]): void {
   }
 }
 
+// Deferred: exercises the imported C++ behavior through the real parser WASM,
+// editor input and XLSX writer, then reopens the actual downloaded package.
+test('CSV separator declaration imports fields, edits and reopens through native XLSX', async ({ page }) => {
+  await page.goto('/')
+  await selectOfficeFile(page, { name: 'declared.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('\ufeffsep=;\r\nName;Value\r\n"north;south";42\r\n', 'utf8') })
+  const address = page.getByRole('textbox', { name: '名称框', exact: true })
+  const formula = page.getByRole('textbox', { name: '公式编辑', exact: true })
+  await expect(address).toBeVisible()
+  for (const [cell, value] of [['A1', 'Name'], ['B1', 'Value'], ['A2', 'north;south'], ['B2', '42']]) {
+    await address.fill(cell!); await address.press('Enter'); await expect(formula).toHaveValue(value!)
+  }
+  await formula.fill('43'); await formula.press('Enter')
+  const saved = await saveDownload(page)
+  await selectOfficeFile(page, { name: saved.name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: saved.bytes })
+  await address.fill('A2'); await address.press('Enter'); await expect(formula).toHaveValue('north;south')
+  await address.fill('B2'); await address.press('Enter'); await expect(formula).toHaveValue('43')
+})
+
+test('remove duplicates runs through compute WASM and retains results in a native XLSX reopen', async ({ page }, testInfo) => {
+  const resources = trackResources(page)
+  await page.goto('/')
+  await selectOfficeFile(page, { name: 'duplicates.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('Key,Value,Outside\r\na,10,x\r\na,20,y\r\nb,30,z\r\n', 'utf8') })
+  const address = page.getByRole('textbox', { name: '名称框', exact: true }), formula = page.getByRole('textbox', { name: '公式编辑', exact: true })
+  await address.fill('A1:B4'); await address.press('Enter')
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.getByRole('button', { name: '删除重复项', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '删除重复项', exact: true })
+  await dialog.getByRole('radio', { name: '保持当前选区', exact: true }).check()
+  await dialog.getByRole('checkbox', { name: '数据包含标题行', exact: true }).check()
+  await dialog.getByRole('checkbox', { name: 'B · Value', exact: true }).uncheck()
+  await dialog.getByRole('button', { name: '确定', exact: true }).click(); await expect(dialog).toBeHidden()
+  await address.fill('A3'); await address.press('Enter'); await expect(formula).toHaveValue('b')
+  const saved = await saveDownload(page)
+  await selectOfficeFile(page, { name: saved.name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: saved.bytes })
+  for (const [cell, value] of [['A1', 'Key'], ['A2', 'a'], ['A3', 'b'], ['B3', '30'], ['A4', ''], ['C4', 'z']]) {
+    await address.fill(cell!); await address.press('Enter'); await expect(formula).toHaveValue(value!)
+  }
+  for (const path of ['/compute/office_compute.js', '/compute/office_compute_bg.wasm']) expect(resources.some(resource => resource.path === path && resource.status === 200), path).toBe(true)
+  await attachEvidence(testInfo, { runtime: 'real compute/parser/writer WASM', resources, download: saved.name,
+    sha256: createHash('sha256').update(saved.bytes).digest('hex'), limitation: 'This sample does not cover all table/merge/comment/filter combinations or large-file performance.' })
+})
+
+test('adapted ONLYOFFICE source, modification notice and license are visible from settings', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('.workspace-settings-trigger').click()
+  await page.getByRole('menuitem', { name: '开源声明 / Open source notices', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '开源声明 / Open source notices', exact: true })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.locator('pre')).toContainText('17bd0351dd86be42e98382086938e18969a4e7ab')
+  await dialog.getByText('AGPLv3 许可证 / License', { exact: true }).click()
+  await expect(dialog.locator('pre').filter({ hasText: 'GNU AFFERO GENERAL PUBLIC LICENSE' })).toBeVisible()
+  await dialog.getByRole('button', { name: '关闭 / Close', exact: true }).click()
+  await expect(dialog).toBeHidden()
+})
+
 test('production workbench boots with the complete code lexer before language plugins run', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))

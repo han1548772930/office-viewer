@@ -1,5 +1,7 @@
 # 实现交接与历史验证汇总
 
+2026-12-04 实现续接：[分列高级导入选项](SHEET-02-selection-editing.md#sheet-text-to-columns-onlyoffice-2026-12-04)已补生产链路；[WASM 全范围核查](COMMON-11-wasm-performance.md#wasm-onlyoffice-review-2026-12-04)修正复制统计与 detached buffer 检查。Docs 字号、大小写和表格坐标亦有新修改。所有本批测试草稿和运行验收后置，历史通过结果不覆盖这些修改；ONLYOFFICE 全量对照及剩余实现继续推进。
+
 整理：2026-12-04。最新执行目标见 [ONLYOFFICE 功能对照](../ONLYOFFICE_FEATURE_PARITY.md) 和 [项目开放配置契约](../../PROJECT_EXECUTION_STANDARD.md#office-extension-contract)。原共享/Sheets/Docs 三份交接合并于此，保留原日期、来源、接口和真实验证结果。
 
 下文“已进入统一验证”“本轮已验证”等文字仅属于各节记录的历史版本。当前安排是先完成已有能力纠错及全部实现，再统一测试；历史通过结果不覆盖新目标或在途修改。65 组仍为原 Univer 范围，不能当作 ONLYOFFICE 全量功能数。

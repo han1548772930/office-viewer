@@ -33,6 +33,19 @@ export function toSheetFreeze(value: SheetFreezeView): SheetFreeze {
     startColumn: value.columns ? (value.firstColumn ?? 0) + value.columns : -1 }
 }
 
+/** Validate public split coordinates without silently clamping authored input. */
+export function fromSheetFreeze(value: Partial<SheetFreeze>, rowCount: number, columnCount: number): SheetFreezeView | undefined {
+  function split(boundary: number | undefined, count: number | undefined, limit: number) {
+    if (boundary === undefined || count === undefined || !Number.isSafeInteger(boundary) || !Number.isSafeInteger(count)) return
+    if (count === 0 && (boundary === -1 || boundary === 0)) return { first: 0, count: 0 }
+    if (count <= 0 || boundary < count || boundary >= limit) return
+    return { first: boundary - count, count }
+  }
+  const rows = split(value.startRow, value.ySplit, rowCount), columns = split(value.startColumn, value.xSplit, columnCount)
+  if (!rows || !columns) return
+  return { rows: rows.count, columns: columns.count, ...(rows.first ? { firstRow: rows.first } : {}), ...(columns.first ? { firstColumn: columns.first } : {}) }
+}
+
 export function selectionSheetFreeze(mode: SheetFreezeMode, selection: { row: number; column: number; rangeType?: number } | undefined,
   origin: { row: number; column: number }, rowCount: number, columnCount: number): SheetFreezeView | undefined {
   if (mode === 'cancel') return { rows: 0, columns: 0 }

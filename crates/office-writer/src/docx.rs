@@ -12,6 +12,8 @@ mod source_styles;
 mod legacy_source;
 #[path = "docx_default_style.rs"]
 mod default_style;
+#[path = "docx_compatibility.rs"]
+mod compatibility;
 use default_style::RunDefaultEffects;
 #[path = "docx_story.rs"]
 mod story_writer;
@@ -900,7 +902,13 @@ impl<'a> WriteContext<'a> {
             * if line_rule == "auto" { 240.0 } else { TWIPS_PER_PIXEL })
             .round()
             .clamp(1.0, 31_680.0) as u32;
-        properties.push_str(&format!("<w:spacing w:before=\"{spacing_before}\" w:after=\"{spacing_after}\" w:line=\"{line}\" w:lineRule=\"{line_rule}\"/>"));
+        for field in ["beforeAutoSpacing", "afterAutoSpacing", "contextualSpacing"] {
+            if style.get(field).is_some_and(|value| !value.is_boolean()) {
+                return Err(ExportError::invalid(format!("DOCX_PARAGRAPH_SPACING_INVALID: {field} must be boolean.")));
+            }
+        }
+        let auto_spacing = default_style::auto_spacing_attributes(style);
+        properties.push_str(&format!("<w:spacing w:before=\"{spacing_before}\" w:after=\"{spacing_after}\" w:line=\"{line}\" w:lineRule=\"{line_rule}\"{auto_spacing}/>"));
         let inherited_sequence = sequence.as_ref().filter(|sequence| sequence.sequence);
         let left = get(style, "indentStart").as_f64()
             .or_else(|| get(style, "indent").as_f64().filter(|value| *value != 0.0).map(|value| {
@@ -928,7 +936,7 @@ impl<'a> WriteContext<'a> {
             }
             properties.push_str(&format!("<w:ind{indent}/>"));
         }
-        for (field, tag) in [("wordWrap", "wordWrap"), ("snapToGrid", "snapToGrid")] {
+        for (field, tag) in [("wordWrap", "wordWrap"), ("snapToGrid", "snapToGrid"), ("contextualSpacing", "contextualSpacing")] {
             if let Some(value) = get(style, field).as_bool() {
                 properties.push_str(&format!("<w:{tag} w:val=\"{}\"/>", u8::from(value)));
             }
@@ -1838,12 +1846,13 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         let value=tab_default.as_i64().filter(|value|(1..=31680).contains(value)).ok_or_else(||ExportError::invalid("DOCX default tab stop must be an integer between 1 and 31680 twips"))?;
         format!("<w:defaultTabStop w:val=\"{value}\"/>")
     };
+    let compatibility_settings = compatibility::settings(&model)?;
     let has_sequence_fields = context.sequences.paragraphs.values().any(|paragraph| paragraph.sequence) || !context.preserved_markers.paragraphs.is_empty();
-    if has_different_odd_even || has_story_fields || has_text_fields || has_sequence_fields || watermarks.has_conditional_headers() || !notes.footnotes.is_empty() || !notes.endnotes.is_empty() || !get(&model, "noteSettings").is_null() || !tab_settings.is_empty() {
+    if has_different_odd_even || has_story_fields || has_text_fields || has_sequence_fields || watermarks.has_conditional_headers() || !notes.footnotes.is_empty() || !notes.endnotes.is_empty() || !get(&model, "noteSettings").is_null() || !tab_settings.is_empty() || !compatibility_settings.is_empty() {
         let notes_settings = note_writer::document_properties(get(&model, "noteSettings"), &notes)?;
         context
             .package
-            .add_xml("word/settings.xml", SETTINGS_CONTENT_TYPE, settings_xml(has_different_odd_even, &format!("{notes_settings}{tab_settings}")))?;
+            .add_xml("word/settings.xml", SETTINGS_CONTENT_TYPE, settings_xml(has_different_odd_even, &format!("{notes_settings}{tab_settings}{compatibility_settings}")))?;
         context.relationship(REL_SETTINGS, "settings.xml", false)?;
     }
     // Package global resources after body, tables, stories, notes and comments

@@ -1,6 +1,7 @@
 import type { DrawingAffineMatrix } from '../../domain/drawing-affine.ts'
 import type { SheetShapeText } from '../../domain/sheet-shapes.ts'
 import type { LayoutGlyph, LayoutLine, LayoutMeasurer } from '../document/layout/document-layout-types.ts'
+import { documentBidiInvisible } from '../document/layout/document-bidi-line.ts'
 import { documentShapingContext, type DocumentShapedCluster, type DocumentShapedText, type DocumentShapingContext } from '../document/layout/document-shaped-text.ts'
 
 type Direction = SheetShapeText['direction']
@@ -11,6 +12,7 @@ export function sheetShapeTextWritingMatrix(direction: Direction, width: number,
 }
 export function sheetShapeTextLeftToRightLines(direction: Direction): boolean { return direction === 'stacked' || direction === 'mongolianVertical' }
 export function sheetShapeTextUprightGlyph(direction: Direction, text: string): boolean {
+  if (!text || documentBidiInvisible(text)) return false
   if (direction === 'stacked' || direction === 'wordArtVerticalRtl') return true
   // East Asian ideographs/syllabaries and symbols retain their orientation;
   // alphabetic sequences continue to use the shared directional shaper.
@@ -34,10 +36,17 @@ export function sheetShapeTextWritingMeasurer(direction: Direction, original: La
     return result
   }
   const shape = (text: string, font: string, bidi: 'ltr' | 'rtl', context: DocumentShapingContext | undefined, native: boolean): DocumentShapedText | undefined => {
-    if (!parts(text).some(part => part.upright)) return native ? original.nativeShape?.(text, font, bidi) : original.shape?.(text, font, bidi, context)
+    if (!parts(text).some(part => part.upright) && !documentBidiInvisible(text)) return native ? original.nativeShape?.(text, font, bidi) : original.shape?.(text, font, bidi, context)
     const clusters: DocumentShapedCluster[] = []; let width = 0, byteLength = 0
     const prefix = context?.before ?? '', suffix = context?.after ?? '', full = prefix + text + suffix
     for (const part of parts(text)) {
+      if (documentBidiInvisible(part.text)) {
+        // Keep source addresses for controls without assigning an upright cell
+        // advance or asking a fallback font to paint the invisible character.
+        clusters.push({ native, start: part.start, end: part.start + part.text.length, width: 0, paths: [],
+          ascender: 0, descender: 0, carets: [{ offset: 0, x: 0 }, { offset: part.text.length, x: 0 }] })
+        continue
+      }
       const frame = documentShapingContext(full, prefix.length + part.start, prefix.length + part.start + part.text.length)
       const shaped = native ? original.nativeShape?.(part.text, font, bidi) : original.shape?.(part.text, font, bidi, frame)
       if (!shaped) return undefined
@@ -52,12 +61,13 @@ export function sheetShapeTextWritingMeasurer(direction: Direction, original: La
     return { text, direction: bidi, clusters, width, byteLength }
   }
   const measurer: LayoutMeasurer = { ...original,
-    measure(text, font, bidi = 'ltr') { return parts(text).reduce((sum, part) => sum + (part.upright ? fontPixels(font) : original.measure(part.text, font, bidi)), 0) },
+    measure(text, font, bidi = 'ltr') { return parts(text).reduce((sum, part) => sum + (documentBidiInvisible(part.text) ? 0 : part.upright ? fontPixels(font) : original.measure(part.text, font, bidi)), 0) },
     ...(original.shape ? { shape: (text: string, font: string, bidi: 'ltr' | 'rtl', context?: DocumentShapingContext) => shape(text, font, bidi, context, false) } : {}),
     ...(original.nativeShape ? { nativeShape: (text: string, font: string, bidi: 'ltr' | 'rtl') => shape(text, font, bidi, undefined, true)! } : {}) }
   return { measurer, glyphTransform(glyph, line) {
-    if (!sheetShapeTextUprightGlyph(direction, glyph.text) || !glyph.text || glyph.text === '\t') return undefined
-    const width = glyph.shaped ? horizontalWidths.get(glyph.shaped) ?? original.measure(glyph.text, glyph.font, glyph.direction) : original.measure(glyph.text, glyph.font, glyph.direction)
+    const displayed = glyph.displayText ?? glyph.text
+    if (!sheetShapeTextUprightGlyph(direction, displayed) || !displayed || displayed === '\t') return undefined
+    const width = glyph.shaped ? horizontalWidths.get(glyph.shaped) ?? original.measure(displayed, glyph.font, glyph.direction) : original.measure(displayed, glyph.font, glyph.direction)
     const sourceX = glyph.x + width / 2, sourceY = line.baseline - fontPixels(glyph.font) * .35,
       targetX = glyph.x + glyph.width / 2, targetY = line.y + line.height / 2
     return { a: 0, b: -1, c: 1, d: 0, e: targetX - sourceY, f: targetY + sourceX }

@@ -62,6 +62,11 @@ import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRan
 import { sheetAxisHeaderAffectedRange, sheetAxisHeaderDestination, sheetAxisHeaderMoveSource,
   type SheetAxisHeaderMoveSource } from '../../features/sheet-workbench/sheet-axis-header-gesture.ts'
 import { sheetHeaderAxisIndexAt, sheetHeaderDragCommands } from '../../rendering/spreadsheet/header-drag.ts'
+import { hitSheetFreezeGuide, sheetAxisResizeCommands, sheetAxisResizePreview, sheetFreezeDragTarget, sheetFreezeGuideCommands,
+  type SheetAxisResizeGesture, type SheetFreezeDragTarget, type SheetInteractionAxis } from '../../rendering/spreadsheet/axis-interaction.ts'
+import { SHEET_AXIS_DIMENSION_COMMANDS } from '../../features/sheet-workbench/sheet-axis-dimensions.ts'
+import { SET_SHEET_FREEZE_COMMAND } from '../../api/sheet-freeze-commands.ts'
+import { toSheetFreeze } from '../../domain/sheet-freeze.ts'
 import { convertTextToNumber } from '../../features/sheet-workbench/text-to-number.ts'
 import { sheetCellTextAlignment } from '../../features/sheet-workbench/sheet-cell-alignment.ts'
 import { replaceSheetCellInputSelection, sheetCellInputActionForKey, sheetCellNeedsMultilineEditor } from '../../features/sheet-workbench/sheet-cell-edit-input.ts'
@@ -153,7 +158,6 @@ const forwardEvent = defineEmits<{
   (event: 'copy', eventValue: ClipboardEvent): void
   (event: 'cut', eventValue: ClipboardEvent): void
   (event: 'paste', eventValue: ClipboardEvent): void
-  (event: 'resize-axis', axis: 'row' | 'column', index: number, size: number): void
   (event: 'context-command', commandId: string, params?: unknown): void
   (event: 'open-hyperlink', key: string, offset?: number): void
   (event: 'edit-hyperlink', key: string, offset?: number): void
@@ -251,6 +255,30 @@ function openFilterHeader(control: SheetFilterHeaderControl): void {
   else emit('open-filter-column', control.column)
 }
 const headerDrag = ref<(SheetAxisHeaderMoveSource & { pointerStart: number; moved: boolean; copy: boolean; destination?: number; allowed: boolean; revision?: number })>()
+const resizeHover = shallowRef<{ axis: SheetInteractionAxis; index: number }>()
+const freezeHover = ref<SheetInteractionAxis>()
+const resizeCoordinate = ref<number>()
+const resizeDrag = shallowRef<SheetAxisResizeGesture & { context: ReturnType<typeof captureAxisGesture> }>()
+const freezeDrag = shallowRef<{ axis: SheetInteractionAxis; origin: number; target: SheetFreezeDragTarget; moved: boolean;
+  context: ReturnType<typeof captureAxisGesture> }>()
+function canUseAxisGesture(): boolean {
+  const user = props.currentUserId ?? 'local-user'
+  return active && !disposed && !props.readOnly && !props.editingKey && !props.editSessionId && !composing.value && !props.formatPainter
+    && !geometry.value.page && canViewWorksheetProtection(props.sheet, user) && canEditWorksheetProtection(props.sheet, user)
+}
+function captureAxisGesture() {
+  return { sheet: props.sheet, viewport: { ...viewport.value }, owner: { unitId: props.workbookId, subUnitId: props.sheet.id,
+    expectedRevision: props.workbookRevision, expectedHistoryGeneration: props.workbookHistoryGeneration,
+    expectedUserId: props.currentUserId ?? 'local-user', host: 'workbench' as const },
+  ranges: (props.selectedRanges ?? []).map(range => ({ ...range })) }
+}
+function axisGestureCurrent(context: ReturnType<typeof captureAxisGesture>): boolean {
+  const owner = context.owner, view = context.viewport, now = viewport.value
+  return canUseAxisGesture() && context.sheet === props.sheet && owner.unitId === props.workbookId && owner.subUnitId === props.sheet.id
+    && owner.expectedRevision === props.workbookRevision && owner.expectedHistoryGeneration === props.workbookHistoryGeneration
+    && owner.expectedUserId === (props.currentUserId ?? 'local-user') && view.zoom === now.zoom && view.width === now.width
+    && view.height === now.height && view.scrollLeft === now.scrollLeft && view.scrollTop === now.scrollTop
+}
 const region = useOfficeRegion()
 const slicerScrollPreviews = ref(new Map<string, number>())
 const slicerLayouts = computed(() => slicerObjectLayouts(geometry.value, (props.slicers ?? []).filter(control => control.model.visible !== false && (!props.drawingScene || effectiveSheetDrawingProperties(props.drawingScene, {kind:control.model.type,id:control.model.id}).visible !== false)), props.sheet.date1904 ?? false,
@@ -346,7 +374,7 @@ const sceneLayers = computed(() => {
     searchMatchAt: props.searchMatchAt, numberFormatPreview: props.numberFormatPreview,
     sparklineContext: sparklineRenderContext.value,
     crosshairHighlight: props.crosshairHighlight, formulaReferenceRanges: formulaReferenceRanges.value, formulaReferenceColor: token.value.colorInfo,
-    ...imageCanvas.sceneOptions.value, ...watermarkCanvas.sceneOptions.value,
+    ...imageCanvas.sceneOptions.value, ...watermarkCanvas.sceneOptions.value, suppressFreezeGuides: true,
   })
   if (props.printPages?.length) {
     const grid = sheetPrintGridCommands(geometry.value, viewport.value, props.printPages, token.value.colorPrimary)
@@ -392,6 +420,13 @@ const scene = computed(() => {
   })
   result.retainedBackground = sceneLayers.value.cellBackground
   result.commands.push(...drawingCanvas.commands.value, ...shapeHandles.commands.value, ...smartArtCanvas.commands.value)
+  result.commands.push(...sheetFreezeGuideCommands(geometry.value, viewport.value, {
+    normal: canvasThemeColors.value?.['gray.300'] ?? token.value.colorTextQuaternary,
+    hover: token.value.colorPrimaryHover, active: token.value.colorPrimary,
+  }, freezeHover.value, freezeDrag.value?.moved ? freezeDrag.value.target : undefined))
+  result.commands.push(...sheetAxisResizeCommands(geometry.value, viewport.value, {
+    guide: token.value.colorTextQuaternary, handle: token.value.colorTextSecondary,
+  }, resizeHover.value, resizeDrag.value, resizeCoordinate.value))
   const drag = headerDrag.value
   result.commands.push(...sheetHeaderDragCommands(geometry.value, viewport.value, drag?.moved ? {
     axis: drag.axis, source: drag.interval, destination: drag.destination, allowed: drag.allowed,
@@ -1011,7 +1046,6 @@ let viewportRestorePending = false, viewportRestoreRequest = 0
 let viewportReveal: { view: string; address: string } | undefined
 let surface: RenderSurface | undefined, observer: ResizeObserver | undefined, frame = 0, disposed = false, active = true, dragging = false
 let dprQuery: MediaQueryList | undefined
-let resizeDrag: { axis: 'row' | 'column'; index: number; size: number; origin: number } | undefined
 let fillDrag: { source: GridRange; context: SheetFillGestureContext; startPosition: { x: number; y: number }; moved: boolean; target?: { row: number; column: number } } | undefined
 let pendingFillPress: { pointerId: number; source: GridRange; origin: SheetFillGestureContext; startPosition: { x: number; y: number }; position: { x: number; y: number } } | undefined
 let selectionPress: { pointerId: number; sheetId: string; painter: boolean } | undefined
@@ -1200,6 +1234,7 @@ function cellLinkAt(position: { x: number; y: number }, hit: GridHit): CellLinkH
 function onCanvasPointerLeave(): void {
   hideHyperlinkPopupSoon()
   clearValidationHover()
+  resizeHover.value = undefined; freezeHover.value = undefined
 }
 type DrawingHit = NonNullable<ReturnType<typeof drawingCanvas.pick>>
 function drawingContentPoint(position: { x: number; y: number }, hit?: DrawingHit, capturedPane?: { frozenX: boolean; frozenY: boolean }): { x: number; y: number } {
@@ -1724,6 +1759,15 @@ function onPointerDown(event: PointerEvent) {
       return
     }
   }
+  const frozenAxis = event.button === 0 && canUseAxisGesture() ? hitSheetFreezeGuide(geometry.value, viewport.value, position) : undefined
+  if (frozenAxis) {
+    event.preventDefault(); root.value?.focus({ preventScroll: true })
+    freezeDrag.value = { axis: frozenAxis, origin: frozenAxis === 'row' ? position.y : position.x, moved: false,
+      target: sheetFreezeDragTarget(geometry.value, viewport.value, frozenAxis, position), context: captureAxisGesture() }
+    resizeHover.value = undefined; freezeHover.value = frozenAxis
+    gesturePointerId = event.pointerId; root.value?.setPointerCapture(event.pointerId)
+    return
+  }
   const selectedControl = props.selectedDrawingRefs?.length === 1 ? props.selectedDrawingRefs[0] : undefined
   if (selectedControl && drawingCanvas.hasControlAt(position)) { slicerContentId.value = ''; timelineMenuId.value = '' }
   if (!props.readOnly && shapeHandles.begin(position, event)) return
@@ -1795,7 +1839,13 @@ function onPointerDown(event: PointerEvent) {
     const control = outlineLevelButtons.value.find(control => control.axis === hit.axis && control.level === hit.level)
     if (control) changeOutlineLevel(control)
   } else if (hit.kind === 'resize-column' || hit.kind === 'resize-row') {
-    resizeDrag = { axis: hit.kind === 'resize-column' ? 'column' : 'row', index: hit.kind === 'resize-column' ? hit.column : hit.row, size: hit.size, origin: hit.kind === 'resize-column' ? position.x : position.y }
+    if (!canUseAxisGesture()) return
+    const axis = hit.kind === 'resize-column' ? 'column' : 'row', index = hit.kind === 'resize-column' ? hit.column : hit.row
+    const rect = geometry.value.cellRect(axis === 'row' ? index : 0, axis === 'column' ? index : 0, viewport.value, false)
+    const start = axis === 'row' ? rect.y : rect.x, size = axis === 'row' ? rect.height : rect.width
+    const origin = axis === 'row' ? position.y : position.x
+    resizeDrag.value = { axis, index, size: hit.size, origin, start, boundary: start + size, context: captureAxisGesture() }
+    resizeCoordinate.value = origin; freezeHover.value = undefined; resizeHover.value = { axis, index }
   } else if (hit.kind === 'cell') {
     if (event.button === 0 && (event.ctrlKey || event.metaKey)) {
       const link = cellLinkAt(position, hit)
@@ -1830,6 +1880,18 @@ function onPointerDown(event: PointerEvent) {
 function onPointerMove(event: PointerEvent) {
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (gesturePointerId !== undefined) clearValidationHover()
+  const axisDrag = resizeDrag.value ?? freezeDrag.value
+  if (axisDrag) {
+    if (gesturePointerId !== event.pointerId) return
+    if (!axisGestureCurrent(axisDrag.context)) { clearPointerGesture(); return }
+    const position = point(event), coordinate = axisDrag.axis === 'row' ? position.y : position.x
+    if (resizeDrag.value) resizeCoordinate.value = coordinate
+    else if (freezeDrag.value) freezeDrag.value = { ...freezeDrag.value, moved: Math.abs(coordinate - freezeDrag.value.origin) >= 2,
+      target: sheetFreezeDragTarget(geometry.value, viewport.value, axisDrag.axis, position) }
+    if (root.value) root.value.style.cursor = freezeDrag.value ? 'move' : axisDrag.axis === 'row' ? 'row-resize' : 'col-resize'
+    return
+  }
+  resizeHover.value = undefined; freezeHover.value = undefined
   if (formulaReferencePress) {
     if (gesturePointerId === event.pointerId) { lastPointer = point(event); updateFormulaReferenceDrag(lastPointer); queueRender() }
     return
@@ -1865,6 +1927,11 @@ function onPointerMove(event: PointerEvent) {
   }
   if (root.value && !dragging && !fillDrag) {
     const hover = geometry.value.hitTest(position.x, position.y, viewport.value)
+    const axisAllowed = canUseAxisGesture()
+    freezeHover.value = axisAllowed ? hitSheetFreezeGuide(geometry.value, viewport.value, position) : undefined
+    if (!freezeHover.value && axisAllowed && (hover?.kind === 'resize-row' || hover?.kind === 'resize-column')) {
+      resizeHover.value = hover.kind === 'resize-row' ? { axis: 'row', index: hover.row } : { axis: 'column', index: hover.column }
+    }
     const fillHandle = !props.readOnly && !props.formatPainter && (props.editingKey
       ? hitCellEditorFillHandle(geometry.value, props.editingKey, viewport.value, position.x, position.y)
       : !selectionMotionCurrent() && hitSelectionFillHandle(geometry.value, currentFillRanges(), viewport.value, position.x, position.y))
@@ -1878,7 +1945,7 @@ function onPointerMove(event: PointerEvent) {
       if (!previous || previous.key !== link.key || previous.offset !== link.offset || previous.tooltip !== link.tooltip) hyperlinkHover.value = link
     }
     const hasHyperlink = Boolean(link)
-    root.value.style.cursor = props.readOnly ? hasHyperlink ? 'pointer' : 'cell' : fillHandle ? 'crosshair' : hasHyperlink || hover?.kind === 'outline-toggle' || hover?.kind === 'outline-level' ? 'pointer' : resizeDrag?.axis === 'column' || hover?.kind === 'resize-column' ? 'col-resize' : resizeDrag?.axis === 'row' || hover?.kind === 'resize-row' ? 'row-resize' : hover && selectedAxisMoveSource(hover) ? 'grab' : 'cell'
+    root.value.style.cursor = props.readOnly ? hasHyperlink ? 'pointer' : 'cell' : freezeHover.value ? 'move' : fillHandle ? 'crosshair' : hasHyperlink || hover?.kind === 'outline-toggle' || hover?.kind === 'outline-level' ? 'pointer' : resizeHover.value?.axis === 'column' ? 'col-resize' : resizeHover.value?.axis === 'row' ? 'row-resize' : hover && selectedAxisMoveSource(hover) ? 'grab' : 'cell'
   }
 }
 function onPointerUp(event: PointerEvent) {
@@ -1900,6 +1967,23 @@ function onPointerUp(event: PointerEvent) {
   if (drawingCanvas.end(point(event), event)) { clearPointerGesture(); return }
   if (imageCanvas.end(point(event), event)) { clearPointerGesture(); return }
   if (gesturePointerId !== event.pointerId) return
+  if (resizeDrag.value || freezeDrag.value) {
+    const resize = resizeDrag.value, freeze = freezeDrag.value, context = (resize ?? freeze)!.context
+    const current = event.type === 'pointerup' && axisGestureCurrent(context), position = point(event)
+    clearPointerGesture()
+    if (!current) return
+    if (resize) {
+      const result = sheetAxisResizePreview(resize, context.viewport, resize.axis === 'row' ? position.y : position.x)
+      if (result.moved && result.size !== resize.size) emit('context-command', resize.axis === 'row'
+        ? SHEET_AXIS_DIMENSION_COMMANDS.deltaRowHeight : SHEET_AXIS_DIMENSION_COMMANDS.deltaColumnWidth,
+      { ...context.owner, ranges: context.ranges, ...(resize.axis === 'row'
+        ? { anchorRow: resize.index, deltaY: result.size - resize.size } : { anchorCol: resize.index, deltaX: result.size - resize.size }) })
+    } else if (freeze && Math.abs((freeze.axis === 'row' ? position.y : position.x) - freeze.origin) >= 2) {
+      const target = sheetFreezeDragTarget(geometry.value, context.viewport, freeze.axis, position)
+      emit('context-command', SET_SHEET_FREEZE_COMMAND, { ...context.owner, ...toSheetFreeze(target.freeze) })
+    }
+    return
+  }
   if (richTextPress) {
     if (event.type === 'pointerup') updateRichTextPointer(point(event))
     clearPointerGesture(); return
@@ -2010,11 +2094,6 @@ function onPointerUp(event: PointerEvent) {
     const range = { startRow: source.startRow, endRow: source.endRow, startCol: source.startColumn, endCol: source.endColumn }
     if (resolveSheetFillTarget(range, sheetFillPointerTarget(range, target.row, target.column))) emit('fill-selection', source, target)
   }
-  if (resizeDrag && !canceled) {
-    const position = point(event), delta = ((resizeDrag.axis === 'column' ? position.x : position.y) - resizeDrag.origin) / viewport.value.zoom
-    emit('resize-axis', resizeDrag.axis, resizeDrag.index, Math.max(0, Math.round(resizeDrag.size + delta)))
-  }
-  resizeDrag = undefined
   headerSelectionDrag = undefined
   dragging = false; lastPointer = undefined
   const press = selectionPress
@@ -2046,7 +2125,8 @@ function clearPointerGesture() {
   richTextPress = undefined
   richTextPointer = undefined; stopRichTextDragScroll()
   formulaReferencePress = undefined; formulaReferencePreview.value = undefined
-  selectionPress = undefined; dragging = false; fillDrag = undefined; pendingFillPress = undefined; fillPreview.value = undefined; fillHandleHovered.value = false; lastPointer = undefined; resizeDrag = undefined; slicerPress = undefined
+  selectionPress = undefined; dragging = false; fillDrag = undefined; pendingFillPress = undefined; fillPreview.value = undefined; fillHandleHovered.value = false; lastPointer = undefined; slicerPress = undefined
+  resizeDrag.value = undefined; resizeCoordinate.value = undefined; resizeHover.value = undefined; freezeDrag.value = undefined; freezeHover.value = undefined
   headerDrag.value = undefined; headerSelectionDrag = undefined
   if (root.value) root.value.style.cursor = ''
   if (pointerId !== undefined && root.value?.hasPointerCapture(pointerId)) root.value.releasePointerCapture(pointerId)
@@ -2594,6 +2674,15 @@ watch(sheetViewKey, () => {
   resetSlicerInteraction()
   clearPointerGesture()
 }, { flush: 'sync' })
+watch(() => [props.workbookId, props.sheet.id, props.sheet.freeze?.rows ?? 0, props.sheet.freeze?.columns ?? 0,
+  props.sheet.freeze?.firstRow ?? 0, props.sheet.freeze?.firstColumn ?? 0] as const, (next, previous) => {
+  if (!active || disposed || !scroller.value || next[0] !== previous[0] || next[1] !== previous[1]) return
+  // qHb resets the scrolling pane to the newly committed split. Do this only
+  // after a model change, so cancellation/permissions never move the viewport.
+  if (next[2] !== previous[2] || next[4] !== previous[4]) scroller.value.scrollTop = 0
+  if (next[3] !== previous[3] || next[5] !== previous[5]) scroller.value.scrollLeft = 0
+  onScroll()
+}, { flush: 'post' })
 watch([() => props.slicers?.[0]?.model.unitId, () => props.currentUserId], () => {
   resetSlicerInteraction()
   clearPointerGesture()
@@ -2617,11 +2706,12 @@ watch([() => props.selectedSlicerId, () => props.selectedDrawingRefs?.map(ref =>
 }, { flush: 'post' })
 watch(viewport, () => {
   stopSelectionMotion()
+  if (resizeDrag.value || freezeDrag.value) clearPointerGesture()
   if (slicerPress && !currentSlicerGesture(slicerPress) || slicerAntScrollPress && !currentSlicerControl(slicerAntScrollPress.gesture)) clearPointerGesture()
   if (slicerMenuGesture && !currentSlicerControl(slicerMenuGesture)) closeSlicerLevel()
   if (slicerLevelPress && !currentSlicerControl(slicerLevelPress)) slicerLevelPress = undefined
 }, { flush: 'sync' })
-watch([() => props.sheet, () => props.workbookRevision, () => props.editingKey, () => props.editSessionId], () => {
+watch([() => props.sheet, () => props.workbookRevision, () => props.workbookHistoryGeneration, () => props.readOnly, () => props.editingKey, () => props.editSessionId], () => {
   stopSelectionMotion()
   // The synchronous commit updates these props together. Validate its acknowledgement after that flush.
   if (pendingFillPress && pendingFillPress.origin.sheetId === props.sheet.id) return
@@ -2629,6 +2719,7 @@ watch([() => props.sheet, () => props.workbookRevision, () => props.editingKey, 
   if (slicerMenuGesture && !currentSlicerControl(slicerMenuGesture)) closeSlicerLevel()
 }, { flush: 'sync' })
 watch([() => props.selectedKey, () => props.selectedRanges], () => {
+  if (resizeDrag.value || freezeDrag.value) clearPointerGesture()
   const current = fillGestureContext()
   if (pendingFillPress && !sheetFillGestureSelectionMatches(pendingFillPress.origin, current)
     || fillDrag && !sheetFillGestureStillCurrent(fillDrag.context, current)) clearPointerGesture()
@@ -2640,7 +2731,7 @@ watch(() => props.formulaReferencePick?.owner, owner => {
 })
 watch([() => props.zoom, () => props.formatPainter], () => {
   stopSelectionMotion()
-  if (fillDrag || pendingFillPress || richTextPress || formulaReferencePress) clearPointerGesture()
+  if (fillDrag || pendingFillPress || richTextPress || formulaReferencePress || resizeDrag.value || freezeDrag.value) clearPointerGesture()
 }, { flush: 'sync' })
 watch([pasteOptionsPosition, () => props.pasteOptions], () => { pasteOptionsOpen.value = false })
 watch([() => props.selectedKey, () => props.selectedRanges], () => {

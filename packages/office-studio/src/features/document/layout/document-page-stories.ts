@@ -7,6 +7,8 @@ import type { DocumentTextLayoutDisplay, LayoutMeasurer, LayoutPage, LayoutPageH
 import { paragraphLineHeight, positionLine, wrapRuns } from './document-text-layout'
 import { layoutDocumentAuxiliaryBlocks } from './document-auxiliary-layout'
 import { documentPageStorySectionId, documentPageStorySectionPageIndex } from './document-page-story-owner'
+import { documentParagraphSpacingInput, resolveDocumentParagraphSpacing } from './document-paragraph-spacing'
+import { documentUsesTraditionalPagination } from '../model/document-paragraph-pagination'
 
 export function layoutDocumentPageStories(model: DocumentModel, pages: readonly LayoutPage[], settings: ReadonlyMap<string, EffectiveDocumentSectionSetup>, measurer: LayoutMeasurer,
   noteDisplay?: DocumentTextLayoutDisplay): LayoutPageHeaderFooter[] {
@@ -24,14 +26,17 @@ export function layoutDocumentPageStories(model: DocumentModel, pages: readonly 
     const storyLines = (story: DocumentPageField['story'], top: number, bottom = false): LayoutStoryLine[] => {
       const display = documentStoryDisplay(section, story, page.pageNumber, pages.length, model)
       const output: LayoutStoryLine[] = []
+      const spacingParagraphs = display.paragraphs.map(paragraph => documentParagraphSpacingInput(paragraph))
       let cursor = 0
-      for (const paragraph of display.paragraphs) {
+      for (const [paragraphIndex, paragraph] of display.paragraphs.entries()) {
         const style = paragraph.style, runs = sliceRuns(display.runs, paragraph.start, paragraph.end, true)
+        const spacing = resolveDocumentParagraphSpacing(spacingParagraphs[paragraphIndex]!, spacingParagraphs[paragraphIndex - 1],
+          spacingParagraphs[paragraphIndex + 1], { collapse: documentUsesTraditionalPagination(model), hostStart: paragraphIndex === 0 })
         if (!runs.length) runs.push(paragraph.emptyRun)
         const left = style.indentStart ?? style.indent * 24, right = style.indentEnd ?? 0
         const first = (style.indentFirstLine ?? 0) - (style.hanging ?? 0)
         const available = (index: number) => Math.max(1, page.content.width - left - right - (index === 0 ? first : 0))
-        cursor += style.spaceBefore
+        cursor += spacing.spaceBefore
         const wrapped = wrapRuns(runs, available, measurer, style.wordWrap === true, 12, undefined, noteDisplay, { direction: style.direction ?? 'auto' })
         wrapped.forEach((raw, index) => {
           const height = paragraphLineHeight(raw.fontHeight, style)
@@ -47,7 +52,7 @@ export function layoutDocumentPageStories(model: DocumentModel, pages: readonly 
           output.push({ ...line, start: range.start, end: range.end })
           cursor += height
         })
-        cursor += style.spaceAfter
+        cursor += spacing.spaceAfter
       }
       const shift = bottom ? top - cursor : top
       return output.map(line => ({ ...line, y: line.y + shift, baseline: line.baseline + shift,

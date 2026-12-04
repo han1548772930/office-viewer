@@ -1,13 +1,9 @@
 import { isRecord } from './protocol.ts'
 import { DOCUMENT_BIDI_UNICODE_VERSION, type DocumentBidiOutput, type DocumentBidiParams } from './document-bidi-protocol.ts'
 import { DOCUMENT_SHAPING_ENGINE_VERSION, DOCUMENT_SHAPING_NO_PATH, type DocumentShapingOutput, type DocumentShapingParams } from './document-shaping-protocol.ts'
-import { isUnsignedCount } from '../platform/wasm/task-protocol.ts'
+import { isCompleteArrayBufferView as complete, isUnsignedCount } from '../platform/wasm/task-protocol.ts'
 
 export type DocumentTextOutputView = Uint8Array | Uint32Array | Float64Array
-function complete(view: DocumentTextOutputView): boolean {
-  if (!(view.buffer instanceof ArrayBuffer) || view.byteOffset !== 0 || view.byteLength !== view.buffer.byteLength) return false
-  try { new Uint8Array(view.buffer, 0, 0); return true } catch { return false }
-}
 export function documentTextOutputViews(output: DocumentBidiOutput | DocumentShapingOutput): DocumentTextOutputView[] {
   return output.kind === 'documentBidi' ? [output.levels, output.baseLevels, output.paragraphLevels]
     : [output.glyphs, output.positions, output.pathOffsets, output.pathCommands, output.pathCoordinates]

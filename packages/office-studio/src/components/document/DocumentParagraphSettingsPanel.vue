@@ -4,6 +4,8 @@ import { computed, inject, ref, watch } from 'vue'
 import { AlignCenter, AlignJustify, AlignLeft, AlignRight, X } from 'lucide-vue-next'
 import type { DocumentParagraphStyle } from '../../domain/model'
 import { validateDocumentParagraphStylePatch } from '../../features/document/services/document-settings'
+import { DOCUMENT_PARAGRAPH_INDENT_INPUT_LIMIT } from '../../features/document/model/document-paragraph-indent'
+import { DOCUMENT_PARAGRAPH_SPACING_INPUT_MAXIMUM } from '../../features/document/model/document-paragraph-spacing'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n'
 import {
   changeDocumentParagraphSpacingRule, documentParagraphLineSpacingInput, documentParagraphSettingsStyle,
@@ -49,8 +51,8 @@ const indentationFields = [
   { field: 'hanging', key: 'hanging-indent', label: 'Hanging indent' },
 ] as const
 const spacingFields = [
-  { field: 'spaceBefore', key: 'before', label: 'Before' },
-  { field: 'spaceAfter', key: 'after', label: 'After' },
+  { field: 'spaceBefore', auto: 'beforeAutoSpacing', key: 'before', label: 'Before' },
+  { field: 'spaceAfter', auto: 'afterAutoSpacing', key: 'after', label: 'After' },
 ] as const
 const paginationFields = [
   { field: 'keepLines', key: 'keep-lines', label: 'Keep lines together' },
@@ -143,13 +145,23 @@ function onPanelKeydown(event: KeyboardEvent) {
       <fieldset>
         <legend>{{ t('doc.paragraph-settings.indentation', 'Indentation') }}</legend>
         <FormItem v-for="item in indentationFields" :key="item.field" :name="item.field" :label="numberLabel(item)">
-          <InputNumber :value="numericValue(item.field)" :aria-label="numberLabel(item)" :placeholder="isMixed(item.field) ? mixedLabel : undefined" :min="0" :max="100" :step="0.1" :precision="1" @change="value => setNumber(item.field, value)" />
+          <InputNumber :value="numericValue(item.field)" :aria-label="numberLabel(item)" :placeholder="isMixed(item.field) ? mixedLabel : undefined" :min="item.field === 'hanging' ? 0 : -DOCUMENT_PARAGRAPH_INDENT_INPUT_LIMIT" :max="DOCUMENT_PARAGRAPH_INDENT_INPUT_LIMIT" :step="0.1" :precision="1" @change="value => setNumber(item.field, value)" />
         </FormItem>
       </fieldset>
       <fieldset>
         <legend>{{ t('doc.paragraph-settings.spacing', 'Spacing') }}</legend>
-        <FormItem v-for="item in spacingFields" :key="item.field" :name="item.field" :label="numberLabel(item)">
-          <InputNumber :value="numericValue(item.field)" :aria-label="numberLabel(item)" :placeholder="isMixed(item.field) ? mixedLabel : undefined" :min="0" :max="100" :step="0.1" :precision="1" @change="value => setNumber(item.field, value)" />
+        <template v-for="item in spacingFields" :key="item.field">
+          <FormItem :name="item.field" :label="numberLabel(item)">
+            <InputNumber :value="numericValue(item.field)" :disabled="readOnly || draft[item.auto] || isMixed(item.auto)" :aria-label="numberLabel(item)" :placeholder="isMixed(item.field) ? mixedLabel : undefined" :min="0" :max="DOCUMENT_PARAGRAPH_SPACING_INPUT_MAXIMUM" :step="0.1" :precision="1" @change="value => setNumber(item.field, value)" />
+          </FormItem>
+          <FormItem :name="item.auto" class="paragraph-wrap-item">
+            <Checkbox :checked="draft[item.auto]" :indeterminate="isMixed(item.auto)" :aria-checked="isMixed(item.auto) ? 'mixed' : draft[item.auto]" :data-document-spacing-field="item.auto"
+              @update:checked="checked => applyPatch({ [item.auto]: checked })">{{ t('doc.paragraph-settings.auto-' + item.key, 'Automatic spacing ' + item.key) }}</Checkbox>
+          </FormItem>
+        </template>
+        <FormItem name="contextualSpacing" class="paragraph-wrap-item">
+          <Checkbox :checked="draft.contextualSpacing" :indeterminate="isMixed('contextualSpacing')" :aria-checked="isMixed('contextualSpacing') ? 'mixed' : draft.contextualSpacing" data-document-spacing-field="contextualSpacing"
+            @update:checked="checked => applyPatch({ contextualSpacing: checked })">{{ t('doc.paragraph-settings.contextual-spacing', 'Do not add space between paragraphs of the same style') }}</Checkbox>
         </FormItem>
         <FormItem name="spacingRule" :label="t('doc.paragraph-settings.line-rule', 'Line spacing rule')">
           <Select :value="isMixed('spacingRule') ? undefined : draft.spacingRule" :aria-label="t('doc.paragraph-settings.line-rule', 'Line spacing rule')" :placeholder="mixedLabel" :options="spacingRules" @change="setSpacingRule" @open-change="spacingMenuOpen = $event" />

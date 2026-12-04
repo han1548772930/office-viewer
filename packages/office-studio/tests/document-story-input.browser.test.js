@@ -120,6 +120,36 @@ window.documentStoryFixture = {
     replace(next, true)
   },
   caseDispatch: mode => workbench.value.$.setupState.onRibbonExecute('doc.command.change-text-case', { mode }),
+  fontSizeDocument: rich => {
+    const next = copy(initial)
+    const runs = () => [createRun('ab', { fontSize: 10, bold: true }), createRun('CD', { fontSize: 20, italic: true })]
+    next.blocks[0].runs = runs()
+    const content = { runs: runs(), paragraphs: documentStoryParagraphs('abCD', next.defaultStyle.paragraph) }
+    const projected = rich ? projectDocumentStoryBlocks({ ...content, blocks: [{ ...createParagraph(), id: 'font-header', runs: runs() }] }) : undefined
+    next.sectionHeaderFooters.first = { ...EMPTY_SECTION_HEADER_FOOTER, header: 'abCD', footer: 'Kept footer',
+      pageFields: [], storyContent: { header: projected?.content ?? content } }
+    replace(next, true)
+  },
+  fontSizeDispatch: direction => workbench.value.$.setupState.onRibbonExecute('doc.command.change-font-size', { direction }),
+  softHyphenDocument: () => {
+    const next = copy(initial), text = 'antidisestab\\u00adlishmentarianism', measurer = createTextMeasurer()
+    next.blocks[0].runs = [createRun(text, { fontFamily: 'Georgia', fontSize: 32 })]
+    next.page = { ...next.page, width: Math.ceil(measurer.measure('antidisestab-', (32 * 4 / 3) + 'px Georgia')) + 42,
+      height: 900, marginLeft: 20, marginRight: 20, marginTop: 30, marginBottom: 30 }
+    measurer.dispose?.(); replace(next, true)
+  },
+  softHyphenWiden: () => { const next = copy(model.value); next.page.width = 1200; replace(next) },
+  softHyphenGlyphs: () => workbench.value.$refs.canvasRef.getLayout().lines
+    .filter(line => line.target.blockId === model.value.blocks[0].id)
+    .map(line => ({ start: line.start, end: line.end, glyphs: line.glyphs.map(glyph => ({ text: glyph.text, displayText: glyph.displayText, offset: glyph.offset, end: glyph.end })) })),
+  paragraphWhitespace: kind => {
+    const next = copy(initial), paragraph = createParagraph('   ', { bold: true, fontSize: 24, highlight: '#FF0000' })
+    paragraph.style = { ...paragraph.style, align: 'right', indentStart: 80, spaceBefore: 0, spaceAfter: 24 }
+    if (kind === 'body') next.blocks = [{ ...paragraph, id: 'body' }]
+    else next.sectionHeaderFooters.first = { ...EMPTY_SECTION_HEADER_FOOTER, header: '   ', footer: 'Kept',
+      storyContent: { header: { runs: paragraph.runs, paragraphs: documentStoryParagraphs('   ', paragraph.style) } } }
+    replace(next, true)
+  },
   rebindSame: () => { documentApi.value = new FDocument(studio, documentApi.value.id) },
   navigateOnStoryCommit: () => { navigateAfterStoryInput = true },
   closeOnStoryCommit: () => { closeAfterStoryInput = true },
@@ -178,7 +208,7 @@ window.documentStoryFixture = {
   paragraphStory: kind => {
     const next = copy(initial), section = next.sectionHeaderFooters.first
     next.blocks[0].style.indentFirstLine = 100
-    const styles = [{ indentFirstLine: 0 }, { indentFirstLine: 10 }, { indentFirstLine: 20, spacingRule: 'exact', lineHeight: 24, spaceBefore: 6, spaceAfter: 18 }]
+    const styles = [{ indentFirstLine: 0 }, { indentFirstLine: 10 }, { indentStart: 12.5 * 96 / 25.4, indentFirstLine: 20, spacingRule: 'exact', lineHeight: 24, spaceBefore: 6, spaceAfter: 18 }]
     const blocks = ['Previous', 'Gap', 'Current'].map((text, index) => {
       const block = createParagraph(text, next.defaultStyle.text)
       block.style = { ...block.style, ...styles[index] }
@@ -572,14 +602,14 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   await expect((await homeItem('doc-indent-less')).getByRole('button')).toBeEnabled()
   await expect(await homeItem('doc-line-height')).toContainText('固定值 24 px')
   await (await homeItem('doc-indent-more')).getByRole('button').click()
-  await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.blocks[2].style.indentFirstLine).toBe(40)
+  await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.blocks[2].style.indentStart).toBe(2 * (12.5 * 96 / 25.4))
   await expect.poll(async () => (await inputState()).location.host).toEqual({ kind: 'story', sectionId: 'first', story: 'header' })
   await expect(bodyBridge()).toBeFocused()
   assert.deepEqual(await history(), { undo: 1, redo: 0, dirty: true })
   await bodyBridge().press('Control+z')
   await expect.poll(async () => (await snapshot()).sectionHeaderFooters).toEqual(before.sectionHeaderFooters)
   await bodyBridge().press('Control+y')
-  await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.blocks[2].style.indentFirstLine).toBe(40)
+  await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.blocks[2].style.indentStart).toBe(2 * (12.5 * 96 / 25.4))
   await (await homeItem('doc-indent-less')).getByRole('button').click()
   await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.blocks[2].style.indentFirstLine).toBe(20)
   await (await homeItem('doc-line-height')).getByRole('combobox').click()
@@ -1310,4 +1340,211 @@ test('case commands preserve the original candidate during composition and an in
   await expect(bodyBridge()).toHaveCount(0)
   await page.evaluate(() => window.documentStoryFixture.caseDispatch('upper'))
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+})
+
+test.each(['classic', 'grid'])('font size buttons, SDK bracket shortcuts and pending typing use real history in %s', async variant => {
+  await page.evaluate(value => {
+    window.documentStoryFixture.fontSizeDocument(false); window.documentStoryFixture.appearance(value === 'grid', value)
+    window.documentStoryFixture.externalBodySelection(0, 4)
+  }, variant)
+  await expect(bodyBridge()).toBeFocused()
+  const initial = await snapshot(), depth = (await history()).undo
+  await (await homeItem('doc-font-size-increase')).getByRole('button').click()
+  await expect.poll(async () => (await snapshot()).blocks[0].runs.map(run => run.fontSize)).toEqual([11, 22])
+  await expect(bodyBridge()).toBeFocused(); assert.equal((await history()).undo, depth + 1)
+  await bodyBridge().dispatchEvent('keydown', { key: '[', code: 'BracketLeft', ctrlKey: true })
+  await expect.poll(async () => (await snapshot()).blocks[0].runs.map(run => run.fontSize)).toEqual([10, 20])
+  await bodyBridge().press('Control+z')
+  await expect.poll(async () => (await snapshot()).blocks[0].runs.map(run => run.fontSize)).toEqual([11, 22])
+  await bodyBridge().press('Control+y')
+  await expect.poll(async () => (await snapshot()).blocks[0].runs.map(run => run.fontSize)).toEqual([10, 20])
+  await page.evaluate(() => window.documentStoryFixture.externalBodySelection(4))
+  const beforeTyping = await snapshot(), typingDepth = (await history()).undo
+  await bodyBridge().dispatchEvent('keydown', { key: ']', code: 'BracketRight', metaKey: true })
+  await bodyBridge().dispatchEvent('keydown', { key: ']', code: 'BracketRight', metaKey: true })
+  assert.deepEqual(await snapshot(), beforeTyping); assert.equal((await history()).undo, typingDepth)
+  assert.equal((await inputState()).marks.fontSize, 24)
+  await bodyBridge().press('z')
+  await expect.poll(async () => (await snapshot()).blocks[0].runs.at(-1).fontSize).toBe(24)
+  assert.deepEqual((await snapshot()).sectionHeaderFooters, initial.sectionHeaderFooters)
+  const changed = (await snapshot()).blocks, saved = await page.evaluate(() => window.documentStoryFixture.saveReopen())
+  assert.deepEqual(saved.blocks, changed); assert.deepEqual((await snapshot()).blocks, changed)
+})
+
+test.each([['flat', 'classic'], ['rich', 'grid']])('%s header font size shortcuts keep mixed runs, source selection and body intact in %s', async (kind, variant) => {
+  await page.evaluate(value => { window.documentStoryFixture.fontSizeDocument(value.kind === 'rich'); window.documentStoryFixture.appearance(value.variant === 'grid', value.variant) }, { kind, variant })
+  await (await homeItem('doc-header-footer')).getByRole('button').click()
+  const bridge = kind === 'flat' ? storyBridge() : bodyBridge()
+  await expect(bridge).toBeFocused()
+  if (kind === 'flat') await nativeSelection(2)
+  else { await bridge.press('Control+Home'); await bridge.press('ArrowRight'); await bridge.press('ArrowRight') }
+  const before = await snapshot(), location = (await inputState()).location, depth = (await history()).undo
+  const sizes = async () => {
+    const content = (await snapshot()).sectionHeaderFooters.first.storyContent.header
+    return (kind === 'flat' ? content.runs : content.blocks[0].runs).map(run => run.fontSize)
+  }
+  await bridge.dispatchEvent('keydown', { key: ']', code: 'BracketRight', ctrlKey: true })
+  await expect.poll(sizes).toEqual([11, 22]); assert.equal((await history()).undo, depth + 1)
+  assert.deepEqual((await inputState()).location, location); assert.deepEqual((await snapshot()).blocks, before.blocks)
+  await bridge.press('Control+z'); await expect.poll(sizes).toEqual([10, 20])
+  await bridge.press('Control+y'); await expect.poll(sizes).toEqual([11, 22])
+  await expect(bridge).toBeFocused()
+  const changed = (await snapshot()).sectionHeaderFooters, saved = await page.evaluate(() => window.documentStoryFixture.saveReopen())
+  assert.deepEqual(saved.sectionHeaderFooters, changed)
+})
+
+test('font-size keyboard and delayed Ribbon actions respect composition, disabled controls and deactivation', async () => {
+  await page.evaluate(() => { window.documentStoryFixture.fontSizeDocument(false); window.documentStoryFixture.externalBodySelection(0, 4) })
+  await expect(bodyBridge()).toBeFocused()
+  await bodyBridge().dispatchEvent('compositionstart', { data: '' })
+  const before = await snapshot(), depth = await history()
+  await expect((await homeItem('doc-font-size-increase')).getByRole('button')).toBeDisabled()
+  await expect((await homeItem('doc-font-size-decrease')).getByRole('button')).toBeDisabled()
+  await bodyBridge().dispatchEvent('keydown', { key: ']', code: 'BracketRight', ctrlKey: true })
+  await page.evaluate(() => window.documentStoryFixture.fontSizeDispatch(1))
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+  await page.evaluate(() => window.documentStoryFixture.show(false))
+  await page.evaluate(() => window.documentStoryFixture.fontSizeDispatch(-1))
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+})
+
+test.each(['body', 'flat', 'rich'])('nonbreaking shortcuts insert through the real %s editor, history and saveModel reopening', async kind => {
+  await page.evaluate(value => window.documentStoryFixture.fontSizeDocument(value === 'rich'), kind)
+  if (kind === 'body') await page.evaluate(() => window.documentStoryFixture.externalBodySelection(2))
+  else await (await homeItem('doc-header-footer')).getByRole('button').click()
+  const bridge = kind === 'flat' ? storyBridge() : bodyBridge()
+  await expect(bridge).toBeFocused()
+  if (kind === 'flat') await nativeSelection(2)
+  else if (kind === 'rich') { await bridge.press('Control+Home'); await bridge.press('ArrowRight'); await bridge.press('ArrowRight') }
+  if (kind === 'body') await page.evaluate(() => window.documentStoryFixture.formatBody({ fontSize: 29 }))
+  if (kind === 'flat') await page.evaluate(() => window.documentStoryFixture.formatStory({ fontSize: 29 }))
+  const before = await snapshot(), depth = (await history()).undo
+  const currentText = async () => {
+    const value = await snapshot()
+    return kind === 'body' ? value.blocks[0].runs.map(run => run.text).join('') : value.sectionHeaderFooters.first.header
+  }
+  await bridge.dispatchEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, shiftKey: true })
+  await expect.poll(currentText).toBe('ab\u00a0CD'); assert.equal((await history()).undo, depth + 1)
+  await expect(bridge).toBeFocused()
+  await bridge.dispatchEvent('keydown', { key: '_', code: 'Minus', metaKey: true, shiftKey: true })
+  await expect.poll(currentText).toBe('ab\u00a0\u2011CD'); assert.equal((await history()).undo, depth + 2)
+  const after = await snapshot()
+  if (kind === 'body') assert.deepEqual(after.sectionHeaderFooters, before.sectionHeaderFooters)
+  else assert.deepEqual(after.blocks, before.blocks)
+  if (kind !== 'rich') {
+    const runs = kind === 'body' ? after.blocks[0].runs : after.sectionHeaderFooters.first.storyContent.header.runs
+    assert.equal(runs.find(run => run.text.includes('\u00a0')).fontSize, 29)
+    assert.equal(runs.find(run => run.text.includes('\u2011')).fontSize, 29)
+  }
+  await bridge.press('Control+z'); await expect.poll(currentText).toBe('ab\u00a0CD')
+  await bridge.press('Control+y'); await expect.poll(currentText).toBe('ab\u00a0\u2011CD')
+  const saved = await page.evaluate(() => window.documentStoryFixture.saveReopen())
+  assert.deepEqual(saved.blocks, after.blocks); assert.deepEqual(saved.sectionHeaderFooters, after.sectionHeaderFooters)
+})
+
+test.each(['body', 'flat'])('%s nonbreaking shortcuts reject composition and a detached input owner', async kind => {
+  await page.evaluate(() => window.documentStoryFixture.fontSizeDocument(false))
+  if (kind === 'body') await page.evaluate(() => window.documentStoryFixture.externalBodySelection(2))
+  else { await (await homeItem('doc-header-footer')).getByRole('button').click(); await nativeSelection(2) }
+  const bridge = kind === 'flat' ? storyBridge() : bodyBridge()
+  await expect(bridge).toBeFocused()
+  await bridge.evaluate(element => {
+    window.nonbreakingStaleInput = element
+    element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
+  })
+  const before = await snapshot(), depth = await history()
+  await bridge.dispatchEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, shiftKey: true, isComposing: true })
+  await bridge.dispatchEvent('keydown', { key: '_', code: 'Minus', ctrlKey: true, shiftKey: true })
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+  await page.evaluate(() => window.documentStoryFixture.show(false))
+  await page.evaluate(() => window.nonbreakingStaleInput.dispatchEvent(new KeyboardEvent('keydown', {
+    bubbles: true, key: ' ', code: 'Space', ctrlKey: true, shiftKey: true,
+  })))
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+})
+
+test('a denied header cannot insert nonbreaking characters from either platform shortcut', async () => {
+  await page.evaluate(() => window.documentStoryFixture.fontSizeDocument(false))
+  await (await homeItem('doc-header-footer')).getByRole('button').click(); await nativeSelection(2)
+  await page.evaluate(() => window.documentStoryFixture.readonly())
+  await expect(storyBridge()).toHaveAttribute('readonly', '')
+  const before = await snapshot(), depth = await history()
+  await storyBridge().dispatchEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, shiftKey: true })
+  await storyBridge().dispatchEvent('keydown', { key: '_', code: 'Minus', metaKey: true, shiftKey: true })
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+})
+
+test('production pagination shows SHY only at its wrap and widening keeps saved author text intact', async () => {
+  await page.evaluate(() => window.documentStoryFixture.softHyphenDocument())
+  await expect.poll(() => page.evaluate(() => window.documentStoryFixture.ready())).toBe(true)
+  const glyphs = () => page.evaluate(() => window.documentStoryFixture.softHyphenGlyphs())
+  await expect.poll(async () => (await glyphs()).flatMap(line => line.glyphs).some(glyph => glyph.displayText?.includes('-'))).toBe(true)
+  const before = await snapshot(), narrow = await glyphs(), source = 'antidisestab\u00adlishmentarianism'
+  assert.equal(before.blocks[0].runs.map(run => run.text).join(''), source)
+  assert.equal(narrow.flatMap(line => line.glyphs).map(glyph => glyph.text).join(''), source)
+  for (const glyph of narrow.flatMap(line => line.glyphs)) assert.equal(source.slice(glyph.offset, glyph.end), glyph.text)
+  await page.evaluate(() => window.documentStoryFixture.softHyphenWiden())
+  await expect.poll(() => page.evaluate(() => window.documentStoryFixture.ready())).toBe(true)
+  await expect.poll(async () => (await glyphs()).length).toBe(1)
+  assert.ok((await glyphs())[0].glyphs.every(glyph => glyph.displayText === undefined))
+  const saved = await page.evaluate(() => window.documentStoryFixture.saveReopen())
+  assert.deepEqual(saved.blocks, before.blocks); assert.equal(saved.blocks[0].runs.map(run => run.text).join(''), source)
+})
+
+test.each(['body', 'flat'])('clearing a %s whitespace caret resets paragraph and subsequent typing through the real Ribbon', async kind => {
+  await page.evaluate(value => window.documentStoryFixture.paragraphWhitespace(value), kind)
+  if (kind === 'body') await page.evaluate(() => window.documentStoryFixture.externalBodySelection(1))
+  else { await (await homeItem('doc-header-footer')).getByRole('button').click(); await nativeSelection(1) }
+  const bridge = kind === 'flat' ? storyBridge() : bodyBridge()
+  await expect(bridge).toBeFocused()
+  await setCharacterControl('doc-font-size', 31)
+  await (await homeItem('doc-clear-format')).getByRole('button').click()
+  await expect(bridge).toBeFocused()
+  const beforeTyping = await snapshot(), depth = (await history()).undo
+  assert.equal((await inputState()).marks.fontSize, kind === 'body' ? beforeTyping.defaultStyle.text.fontSize : 9)
+  assert.equal((await inputState()).marks.highlight, undefined)
+  await page.keyboard.insertText('X')
+  const after = await snapshot(), runs = kind === 'body' ? after.blocks[0].runs : after.sectionHeaderFooters.first.storyContent.header.runs
+  const typed = runs.find(run => run.text.includes('X'))
+  assert.equal(typed.fontSize, kind === 'body' ? after.defaultStyle.text.fontSize : 9); assert.equal(typed.bold, false); assert.equal(typed.highlight, undefined)
+  assert.equal((await history()).undo, depth + 1)
+  const saved = await page.evaluate(() => window.documentStoryFixture.saveReopen())
+  assert.deepEqual(saved.blocks, after.blocks); assert.deepEqual(saved.sectionHeaderFooters, after.sectionHeaderFooters)
+})
+
+test('paragraph spacing add/remove entries update their labels and share production undo', async () => {
+  await page.evaluate(() => { window.documentStoryFixture.paragraphWhitespace('body'); window.documentStoryFixture.externalBodySelection(1) })
+  const toggle = async label => {
+    await (await homeItem('doc-paragraph-spacing')).getByRole('button').click()
+    await page.getByRole('menuitem', { name: label, exact: true }).click()
+  }
+  await toggle('增加段前间距')
+  await expect.poll(async () => (await snapshot()).blocks[0].style.spaceBefore).toBe(16)
+  await toggle('删除段前间距')
+  await expect.poll(async () => (await snapshot()).blocks[0].style.spaceBefore).toBe(0)
+  await bodyBridge().press('Control+z')
+  await expect.poll(async () => (await snapshot()).blocks[0].style.spaceBefore).toBe(16)
+})
+
+test('paragraph settings automatic/contextual controls use the story command, undo and saved reopening', async () => {
+  await openHeader(); await nativeSelection(1, 9)
+  const before = await snapshot(), point = await page.evaluate(() => window.documentStoryFixture.point('header', 1))
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.locator('.document-context-menu').getByRole('menuitem', { name: '段落设置', exact: true }).click()
+  const panel = page.locator('[data-document-paragraph-settings]')
+  await panel.getByRole('checkbox', { name: '自动段前间距', exact: true }).check()
+  await expect(panel.getByRole('spinbutton', { name: '段前 (px)', exact: true })).toBeDisabled()
+  await panel.getByRole('checkbox', { name: '不在相同样式的段落间添加间距', exact: true }).check()
+  await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.paragraphs.every(paragraph => paragraph.style.contextualSpacing && paragraph.style.beforeAutoSpacing)).toBe(true)
+  const after = await snapshot()
+  assert.deepEqual(after.blocks, before.blocks)
+  assert.equal(after.sectionHeaderFooters.first.footer, before.sectionHeaderFooters.first.footer)
+  await panel.getByRole('button', { name: '关闭段落设置', exact: true }).click()
+  await expect(bodyBridge()).toBeFocused()
+  await page.keyboard.press('Control+z')
+  await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.paragraphs.every(paragraph => !paragraph.style.contextualSpacing)).toBe(true)
+  await page.keyboard.press('Control+y')
+  await expect.poll(async () => (await snapshot()).sectionHeaderFooters).toEqual(after.sectionHeaderFooters)
+  const saved = await page.evaluate(() => window.documentStoryFixture.saveReopen())
+  assert.deepEqual(saved.sectionHeaderFooters, after.sectionHeaderFooters)
 })

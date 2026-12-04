@@ -111,6 +111,39 @@ fn paragraph_overlay_keeps_advanced_properties_but_clear_drops_source_paragraph_
 }
 
 #[test]
+fn spacing_overlay_changes_only_authored_fields_and_preserves_legacy_auto_modes() {
+    let mut styles = registry(&format!("<w:styles xmlns:w=\"{WORD_NAMESPACE}\"/>"), None);
+    let baseline = json!({ "spaceBefore": 12, "spaceAfter": 6, "lineHeight": 1.25 });
+    let mut current = baseline.clone();
+    current["spaceAfter"] = json!(24);
+    let provenance = json!({ "metadata": {
+        "source": { "sourceFormat": source_format(r#"<w:pPr><w:spacing w:before="180" w:beforeLines="100" w:after="90" w:afterLines="200" w:beforeAutospacing="1" w:afterAutospacing="0" w:line="300"/><w:contextualSpacing/></w:pPr>"#, None) },
+        "officeParagraphStyleBaseline": baseline
+    } });
+    let generated = r#"<w:spacing w:before="0" w:after="360" w:line="240"/>"#;
+    let xml = styles.story_paragraph_properties(generated, &current, &provenance).expect("legacy modes remain mapped to their source");
+    let result = parse_xml(&xml, false).expect("valid properties");
+    let spacing = result.child("spacing").expect("spacing retained");
+    assert_eq!(spacing.attribute("before"), Some("180"));
+    assert_eq!(spacing.attribute("beforeLines"), Some("100"));
+    assert_eq!(spacing.attribute("after"), Some("360"));
+    assert_eq!(spacing.attribute("afterLines"), None);
+    assert_eq!(spacing.attribute("line"), Some("300"));
+    assert_eq!(spacing.attribute("beforeAutospacing"), Some("1"));
+    assert_eq!(spacing.attribute("afterAutospacing"), Some("0"));
+    assert!(result.child("contextualSpacing").is_some(), "legacy unmapped contextual flag survives");
+
+    current["beforeAutoSpacing"] = json!(false);
+    current["contextualSpacing"] = json!(false);
+    let generated = r#"<w:spacing w:after="360" w:beforeAutospacing="0"/><w:contextualSpacing w:val="0"/>"#;
+    let xml = styles.story_paragraph_properties(generated, &current, &provenance).expect("explicit false overrides native modes");
+    let result = parse_xml(&xml, false).expect("valid properties");
+    assert_eq!(result.child("spacing").expect("spacing").attribute("beforeAutospacing"), Some("0"));
+    assert_eq!(result.child("spacing").expect("spacing").attribute("afterAutospacing"), Some("0"));
+    assert_eq!(result.child("contextualSpacing").expect("explicit contextual flag").attribute("val"), Some("0"));
+}
+
+#[test]
 fn block_paragraph_properties_emit_one_root_and_overlay_current_numbering() {
     let mut styles = registry(&format!("<w:styles xmlns:w=\"{WORD_NAMESPACE}\"/>"), None);
     let baseline = json!({ "align": "center", "spaceBefore": 12 });

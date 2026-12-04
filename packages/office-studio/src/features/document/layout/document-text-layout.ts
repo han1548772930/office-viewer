@@ -13,6 +13,7 @@ import {documentChartGlyph} from './document-chart-layout'
 import { documentBidiInvisible, documentBidiVisualOrder, documentRtlBidiText, type DocumentTextDirection } from './document-bidi-line'
 import { documentShapingContext } from './document-shaped-text'
 import { DocumentNativeShaping } from './document-native-shaping'
+import { documentLineBreakForbidden, documentWordJoiningCharacter } from './document-line-breaking'
 
 export function paragraphLineHeight(fontHeight: number, style: DocumentBlock['style']): number {
   if (style.spacingRule === 'exact') return Math.max(1, style.lineHeight)
@@ -221,8 +222,8 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
   }
   const prepareGlyphs = (input: readonly RawGlyph[], merge: boolean, physicalLine: boolean): RawGlyph[] => {
     const prepared: RawGlyph[] = [], plain = (token: RawGlyph) => !token.note && !token.imageAtom && !token.shapeAtom && !token.chartAtom && !token.latex
-      && !['\t', '\n', '\u2028'].includes(token.text) && !documentBidiInvisible(token.text)
-    const physicalText = physicalLine ? input.map(token => token.text).join('') : undefined
+      && !['\t', '\n', '\u2028'].includes(token.text) && (token.text === '\u00ad' || !documentBidiInvisible(token.text))
+    const physicalText = physicalLine ? input.map(token => token.displayText ?? token.text).join('') : undefined
     let displayOffset = 0
     for (let start = 0; start < input.length;) {
       const first = input[start]!
@@ -230,13 +231,18 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
       let end = start + 1
       while (end < input.length && plain(input[end]!) && input[end]!.font === first.font && input[end]!.run.id === first.run.id
         && input[end]!.direction === first.direction && input[end]!.bidiOverride === first.bidiOverride && input[end]!.offset === input[end - 1]!.end) end++
-      const group = input.slice(start, end), sample = group.map(token => token.text).join(''), projected = projectedOffset((options.sourceOffset ?? 0) + first.offset),
+      const group = input.slice(start, end), original = group.map(token => token.text).join(''),
+        sample = group.some(token => token.displayText !== undefined) ? group.map(token => token.displayText ?? token.text).join('') : original,
+        projected = projectedOffset((options.sourceOffset ?? 0) + first.offset),
         contextText = physicalText ?? fullText, contextStart = physicalLine ? displayOffset : projected,
         shaped = (bidi ? measurer.shape?.(sample, first.font, first.direction!, documentShapingContext(contextText, contextStart, contextStart + sample.length)) : undefined)
           ?? measurer.nativeShape?.(sample, first.font, first.direction!)
       if (!shaped) prepared.push(...group)
-      else if (merge) for (const cluster of shaped.clusters) prepared.push({ ...first, text: sample.slice(cluster.start, cluster.end), offset: first.offset + cluster.start,
-        end: first.offset + cluster.end, width: cluster.width, shaped: cluster })
+      else if (merge) for (const cluster of shaped.clusters) {
+        const text = original.slice(cluster.start, cluster.end), displayText = sample === original ? text : sample.slice(cluster.start, cluster.end)
+        prepared.push({ ...first, text, displayText: displayText === text ? undefined : displayText, offset: first.offset + cluster.start,
+          end: first.offset + cluster.end, width: cluster.width, shaped: cluster })
+      }
       else {
         let clusterIndex = 0
         for (const token of group) {
@@ -265,9 +271,34 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
     const requestedEnd = end
     do {
     const source = glyphs
-    let cut = source.length, painted = prepareGlyphs(source, true, true), paintedWidth = painted.reduce((sum, glyph) => sum + glyph.width, 0)
+    const prepareLine = (count: number) => {
+      let input = count === source.length ? source : source.slice(0, count)
+      const last = input.at(-1)
+      // Hard/paragraph ends do not select the discretionary opportunity. Only
+      // a physical wrap, including a re-shaping overflow cut, paints its dash.
+      if (options.softWrap !== false && last?.text === '\u00ad' && (count < source.length || !force && requestedEnd < offset)) {
+        const previous = input.at(-2), direction = previous?.direction ?? last.direction
+        if (input === source) input = source.slice()
+        input[count - 1] = { ...last, displayText: '-', width: measurer.measure('-', last.font, direction), shaped: undefined,
+          direction, bidiLevel: previous?.bidiLevel ?? last.bidiLevel }
+      }
+      return prepareGlyphs(input, true, true)
+    }
+    let cut = source.length, painted = prepareLine(cut), paintedWidth = painted.reduce((sum, glyph) => sum + glyph.width, 0)
     if (options.softWrap !== false) while (paintedWidth > availableWidth() && cut > 1 && source.slice(0, cut - 1).some(glyph => glyph.note?.role !== 'bodyLabel')) {
-      painted = prepareGlyphs(source.slice(0, --cut), true, true); paintedWidth = painted.reduce((sum, glyph) => sum + glyph.width, 0)
+      let boundary = cut - 1
+      while (boundary > 0 && documentLineBreakForbidden(source[boundary - 1]!.text, source[boundary]!.text)) boundary--
+      if (source[cut - 1]?.text === '\u00ad') {
+        // If the added dash itself overflows, prefer an earlier discretionary
+        // opportunity before falling back to an emergency grapheme split.
+        for (let earlier = boundary; earlier > 0; earlier--) if (source[earlier - 1]?.text === '\u00ad'
+          && !documentLineBreakForbidden(source[earlier - 1]!.text, source[earlier]!.text)) { boundary = earlier; break }
+      }
+      // A minimal glued span can be wider than the column. It must overflow as
+      // one span rather than create a line break at its prohibited boundary.
+      if (boundary === 0 || !source.slice(0, boundary).some(glyph => glyph.note?.role !== 'bodyLabel')) break
+      cut = boundary
+      painted = prepareLine(cut); paintedWidth = painted.reduce((sum, glyph) => sum + glyph.width, 0)
     }
     const overflow = source.slice(cut), lineEnd = overflow[0]?.offset ?? requestedEnd
     glyphs = painted; lineWidth = paintedWidth
@@ -307,7 +338,8 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
       .sort((a, b) => (a.right ?? availableWidth()) - (b.right ?? availableWidth()))
     return stops.find(stop => Math.min(stop.right ?? availableWidth(), availableWidth()) > lineWidth) ?? stops.at(-1)
   }
-  const joinsWord = (token: RawGlyph) => !token.note && /^[\p{L}\p{M}\p{N}_]+$/u.test(token.text) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}]/u.test(token.text)
+  const joinsWord = (token: RawGlyph) => !token.note && (documentWordJoiningCharacter(token.text)
+    || /^[\p{L}\p{M}\p{N}_]+$/u.test(token.text) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}]/u.test(token.text))
   for (let index = 0; index < tokens.length;) {
     const token = tokens[index]!
     if (token.text === '\n' || token.text === '\u2028') { commit(token.offset, true); lineStart = token.end; index++; continue }
@@ -357,12 +389,15 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
       continue
     }
     let end = index + 1
-    if (!wordWrap && joinsWord(token)) while (end < tokens.length && joinsWord(tokens[end]!)) end++
+    while (end < tokens.length && (!wordWrap && joinsWord(tokens[end - 1]!) && joinsWord(tokens[end]!)
+      || documentLineBreakForbidden(tokens[end - 1]!.text, tokens[end]!.text))) end++
     const word = tokens.slice(index, end)
     const wordWidth = word.reduce((sum, glyph) => sum + glyph.width, 0)
-    if (options.softWrap !== false && lineWidth > 0 && lineWidth + wordWidth > availableWidth()) commit(token.offset)
+    if (options.softWrap !== false && lineWidth > 0 && lineWidth + wordWidth > availableWidth()
+      && !documentLineBreakForbidden(glyphs.at(-1)?.text ?? '', token.text)) commit(token.offset)
     for (const glyph of word) {
-      if (options.softWrap !== false && lineWidth > 0 && lineWidth + glyph.width > availableWidth()) commit(glyph.offset)
+      if (options.softWrap !== false && lineWidth > 0 && lineWidth + glyph.width > availableWidth()
+        && !documentLineBreakForbidden(glyphs.at(-1)?.text ?? '', glyph.text)) commit(glyph.offset)
       glyphs.push(glyph); lineWidth += glyph.width
     }
     index = end

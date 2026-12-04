@@ -3,6 +3,9 @@ import { test } from 'vitest'
 import { estimateSparklineSamplesMemory, validateSparklineSamplesParams, validateSparklineSamplesTask } from '../src/compute/sparkline-samples-tasks.ts'
 import { readSparklineSamplesOutput } from '../src/compute/sparkline-samples-results.ts'
 import { sparklineSamplesTaskViews, sparklineSamplesOutputViews } from '../src/compute/sparkline-samples-protocol.ts'
+import { readResult } from '../src/compute/guards.ts'
+import { createWasmTaskControl } from '../src/platform/wasm/task-protocol.ts'
+import { transferTaskBuffers } from '../src/compute/tasks.ts'
 
 const policy = patch => ({ sourceCount: 3, type: 'line', emptyCells: 'gap', nonNumericCells: 'connect',
   containHiddenCells: false, dateAxis: false, maxPoints: 16, ...patch })
@@ -94,4 +97,36 @@ test('empty series have one complete offset sentinel and no fake zero extrema', 
   assert.equal(readSparklineSamplesOutput(result, params({ sourceCount: 0 })), result)
   result.summaries[0].min = 0
   assert.equal(readSparklineSamplesOutput(result, params({ sourceCount: 0 })), undefined)
+})
+
+// Deferred Worker result regressions: zero-byte buffers still transfer, but
+// the bridge records copies only for buffers containing bytes.
+for (const sourceCount of [0, 3]) test(`empty sparkline output accepts real copy counts after ${sourceCount} source samples transfer`, () => {
+  const task = input({ values: new Float64Array(sourceCount), states: new Uint8Array(sourceCount).fill(16),
+    dates: new Float64Array(sourceCount), offsets: Uint32Array.from([0, sourceCount]), params: params({ sourceCount }) })
+  const result = output({ values: new Float64Array(), x: new Float64Array(), indices: new Uint32Array(), flags: new Uint8Array(),
+    offsets: Uint32Array.from([0, 0]), summaries: [{ sampleCount: 0, numericCount: 0, min: null, max: null,
+      dateAxis: false, minDate: null, maxDate: null, pieTotal: 0 }] })
+  const memory = estimateSparklineSamplesMemory(task.params), context = createWasmTaskControl(task.kind, 'empty-sparkline', 'book', 7)
+  const application = { requestId: context.requestId, documentId: context.unitId, modelRevision: context.baseRevision }
+  structuredClone(task, { transfer: transferTaskBuffers(task) })
+  assert.equal(task.offsets.byteLength, 0)
+  const boundary = { inputCopies: sourceCount ? 4 : 1, inputBytes: memory.inputBytes, outputCopies: 1, outputBytes: 8,
+    rustBufferClones: 0, jsonConversions: 0, controlDtoConversions: 2 }
+  const message = { type: 'result', context, engineVersion: 'fixture', output: result, metrics: { ...memory, elapsedMs: 1,
+    boundary, transport: { inputBytes: memory.inputBytes, inputTransfers: 4, outputBytes: 8, outputTransfers: 5, structuredResultMessages: 1 } } }
+  assert.ok(readResult(message, application, context, task, memory, sourceCount))
+  assert.equal(readResult({ ...message, metrics: { ...message.metrics, boundary: { ...boundary, outputCopies: 5 } } },
+    application, context, task, memory, sourceCount), null)
+})
+
+test('result owners reject shared storage, partial buffers and detached empty views', () => {
+  const result = output()
+  assert.equal(readSparklineSamplesOutput({ ...result, x: result.values }, params()), undefined)
+  assert.equal(readSparklineSamplesOutput({ ...result, values: new Float64Array([0, 2, -4, 9]).subarray(1) }, params()), undefined)
+  const empty = output({ values: new Float64Array(), x: new Float64Array(), indices: new Uint32Array(), flags: new Uint8Array(),
+    offsets: Uint32Array.from([0, 0]), summaries: [{ sampleCount: 0, numericCount: 0, min: null, max: null,
+      dateAxis: false, minDate: null, maxDate: null, pieTotal: 0 }] })
+  structuredClone(empty.values.buffer, { transfer: [empty.values.buffer] })
+  assert.equal(readSparklineSamplesOutput(empty, params({ sourceCount: 0 })), undefined)
 })

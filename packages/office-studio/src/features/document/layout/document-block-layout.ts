@@ -8,7 +8,7 @@ import { layoutDocumentTableSteps } from './document-table-layout'
 import { documentPictureInputAnchors, layoutDocumentPictureInputAnchor } from './document-picture-input-anchor'
 import { isDocumentStructuredBlock, isDocumentTextBlock } from '../model/document-structural-blocks'
 import { layoutDocumentStructuredBlock } from './document-structural-layout'
-import type { DocumentSectionFlow } from './document-section-flow'
+import type { DocumentParagraphFlowStart, DocumentSectionFlow } from './document-section-flow'
 import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay, type LayoutMeasurer, type LayoutSourceBreak } from './document-layout-types'
 import { documentParagraphSuccessorHeight, prepareDocumentBlockPagination } from './document-pagination-layout'
 import { documentImageBox, documentImageObstacle, positionDocumentImage } from './document-image-layout'
@@ -25,6 +25,8 @@ export interface DocumentBlockLayoutOptions {
   /** Internal single-page source replay; never part of a document snapshot. */
   continuation?: DocumentParagraphContinuation
   tableContinuation?: DocumentTableContinuation
+  /** A decorated parent's preflight can move its first paragraph. */
+  paragraphFlowStart?: DocumentParagraphFlowStart
   balanceColumns?: boolean
 }
 
@@ -38,7 +40,8 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
   measurer: LayoutMeasurer, options: DocumentBlockLayoutOptions = {}): Generator<DocumentPaginationProgress, void> {
   const markers = options.markers ?? paragraphListMarkers(blocks)
   const pictureAnchors = documentPictureInputAnchors(blocks), anchorIds = new Set([...pictureAnchors.values()].map(block => block.id))
-  const display = { ...options.textDisplay, paragraphBorderTraditional: flow.paginationEnabled }
+  const display = { ...options.textDisplay, paragraphBorderTraditional: flow.paginationEnabled,
+    paragraphCompatibilityMode: flow.compatibilityMode, paragraphKeepLinesDefault: flow.defaultParagraphKeepLines }
   const paginationContext = { markers, measurer, display, code: options.code }
   for (const [index, block] of blocks.entries()) {
     yield { completed: index, total: blocks.length }
@@ -81,14 +84,17 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
     }
     const continuation = index === 0 ? options.continuation : undefined
     const tableContinuation = index === 0 ? options.tableContinuation : undefined
-    if (!continuation?.lineIndex && !tableContinuation) yield* prepareDocumentBlockPagination(blocks, index, flow, paginationContext)
+    const paragraphStart = index === 0 && options.paragraphFlowStart ? options.paragraphFlowStart : flow.paragraphFlowStart()
+    if (!continuation?.lineIndex && !tableContinuation) yield* prepareDocumentBlockPagination(blocks, index, flow, paginationContext,
+      paragraphStart, continuation?.spaceBefore)
     flow.ensureRoom(1)
     const inputAnchor = pictureAnchors.get(block.id), style = inputAnchor?.style ?? block.style
     const borderPlan = isDocumentTextBlock(block) ? documentParagraphBorderPlan(blocks, index, flow.paginationEnabled) : undefined
-    if (!continuation?.lineIndex && !tableContinuation) flow.addSpace(borderPlan?.spaceBefore ?? style.spaceBefore)
+    if (!borderPlan && !continuation?.lineIndex && !tableContinuation) flow.addSpace(style.spaceBefore)
     if (isDocumentStructuredBlock(block)) layoutDocumentStructuredBlock(block, flow, result,
       (children, childFlow, endInset = 0) => appendDocumentBlocks(children, childFlow, result, measurer, { ...options, markers, endInset,
-        continuation: undefined, tableContinuation: undefined, code: block.code ?? options.code }))
+        continuation: undefined, tableContinuation: undefined,
+        paragraphFlowStart: block.type !== 'columns' && childFlow === flow ? paragraphStart : undefined, code: block.code ?? options.code }))
     else if (block.type === 'table') yield* layoutDocumentTableSteps(block, markers, flow, result, measurer, display, options.code, tableContinuation)
     else if (block.type === 'image') {
       const image = imageForBlock(block)
@@ -135,10 +141,30 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
       flow.consume(height)
     } else {
       const endInset = index === blocks.length - 1 && options.endInset ? options.endInset + (borderPlan?.spaceAfter ?? style.spaceAfter) : 0
-      const successor = documentParagraphSuccessorHeight(blocks, index, flow, paginationContext)
       const firstLine = result.lines.length, trailing = borderPlan?.trailing ?? 0
+      const previous = blocks[index - 1], previousParagraph = !!previous && isDocumentTextBlock(previous) && !isDocumentStructuredBlock(previous)
+      let spacingColumn: typeof flow.column | undefined, resolvedBefore = 0
+      const before = () => {
+        // Wrapping around a float can consume vertical room before a first
+        // glyph. That must not restore spacing already suppressed in this frame.
+        if (spacingColumn !== flow.column) {
+          resolvedBefore = flow.paragraphSpaceBefore(continuation?.spaceBefore ?? borderPlan?.spaceBefore ?? 0, paragraphStart, previousParagraph,
+            flow.paragraphPagination(block.style).pageBreakBefore)
+          spacingColumn = flow.column
+        }
+        return resolvedBefore
+      }
+      let tailColumn: typeof flow.column | undefined, resolvedTail = 0
+      const tail = () => {
+        if (tailColumn !== flow.column) {
+          const successor = documentParagraphSuccessorHeight(blocks, index, flow, paginationContext)
+          resolvedTail = Math.max(Math.max(endInset, successor) + trailing, borderPlan?.tailRoom ?? 0)
+          tailColumn = flow.column
+        }
+        return resolvedTail
+      }
       yield* layoutDocumentParagraphSteps(block, markers.get(block.id), flow, result, measurer, display, options.code,
-        Math.max(Math.max(endInset, successor) + trailing, borderPlan?.tailRoom ?? 0), continuation, borderPlan?.leading ?? 0)
+        tail, continuation, borderPlan?.leading ?? 0, before)
       if (borderPlan) {
         appendDocumentParagraphBorders(block, borderPlan, result.lines.slice(firstLine), result.dividers, !!continuation?.lineIndex)
         if (trailing > 0) flow.consume(trailing)

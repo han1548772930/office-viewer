@@ -12,6 +12,9 @@ import type { OfficeStudio } from '../api/office-studio'
 import { executeSheetWorkbenchCommand } from '../features/sheet-workbench/sheet-workbench-command.ts'
 import { useSheetTextToColumns } from './spreadsheet/use-sheet-text-to-columns.ts'
 import SheetTextToColumnsDialog from './spreadsheet/SheetTextToColumnsDialog.vue'
+import { useSheetRemoveDuplicates } from './spreadsheet/use-sheet-remove-duplicates.ts'
+import SheetRemoveDuplicatesDialog from './spreadsheet/SheetRemoveDuplicatesDialog.vue'
+import { OPEN_SHEET_REMOVE_DUPLICATES_OPERATION } from '../api/sheet-remove-duplicates-editors.ts'
 import { OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION } from '../api/sheet-text-to-columns-editors.ts'
 import type { OfficePresenceMember } from '../features/collaboration/office-presence-value'
 import { readOfficeEmbeddedSheetDrawing, readOfficeEmbeddedSheetTab } from '../features/collaboration/office-server-embedding'
@@ -68,8 +71,9 @@ import { canConfigurePanelSlicer } from '../features/slicer/slicer-panel-state'
 import { slicerPanelOwnerCurrent, type SlicerPanelOwner } from '../features/slicer/slicer-panel-owner'
 import { applySheetCrosshairOperation, DEFAULT_SHEET_CROSSHAIR_STATE, SHEET_CROSSHAIR_OPERATIONS, sheetCrosshairPalette,
   type SheetCrosshairOperation } from '../features/sheet-crosshair/crosshair-highlight.ts'
-import { selectionSheetFreeze, type SheetFreezeMode } from '../domain/sheet-freeze.ts'
-import { SHEET_FREEZE_UI_COMMANDS } from '../api/sheet-freeze-commands.ts'
+import { fromSheetFreeze, selectionSheetFreeze, type SheetFreezeMode } from '../domain/sheet-freeze.ts'
+import { SET_SHEET_FREEZE_COMMAND, SHEET_FREEZE_UI_COMMANDS } from '../api/sheet-freeze-commands.ts'
+import { assertSheetAxisCommandOwner, sheetAxisCommandOwner } from '../features/sheet-workbench/sheet-axis-gesture.ts'
 import { calculateSelectionStatistics, normalizeSheetViewState, parseSheetAddress, validateSheetName, type SheetViewState } from '../features/sheet-workbench/sheet-workbench'
 import { normalizeSheetSelection, type SheetSelectionState } from '../features/sheet-workbench/sheet-selection.ts'
 import { planSheetSelectionShortcut, SheetSelectionDirections, type SheetSelectionShortcutKey } from '../features/sheet-workbench/sheet-selection-navigation.ts'
@@ -102,7 +106,6 @@ import { useSheetRangeEditor } from './spreadsheet/use-sheet-range-editor.ts'
 import { useSheetSortFilterWorkbench } from './spreadsheet/use-sheet-sort-filter.ts'
 import SheetMergeConfirmationDialog from './spreadsheet/SheetMergeConfirmationDialog.vue'
 import { SHEET_AXIS_DIMENSION_COMMAND_IDS, SHEET_AXIS_DIMENSION_COMMANDS, refreshWorkbookAutoRowHeights, refreshWorkbookViewAutoRowHeights, sheetAxisDimensionActionForCommand, sheetAxisDimensionCommandInput } from '../features/sheet-workbench/sheet-axis-dimensions.ts'
-import { sheetColumnWidth, sheetRowHeight } from '../domain/sheet-axis.ts'
 import { useSheetAxisDimensions } from './spreadsheet/use-sheet-axis-dimensions.ts'
 import { SHEET_AXIS_STRUCTURE_COMMAND_IDS } from '../features/sheet-workbench/sheet-axis-structure-command.ts'
 import { SHEET_AXIS_VISIBILITY_COMMAND_IDS, SheetAxisVisibilityError } from '../features/sheet-workbench/sheet-axis-visibility.ts'
@@ -872,7 +875,7 @@ const { pending: axisSizePending, axisSizeError, openAxisSizeDialog, runAxisDime
   confirmAxisSize, cancelAxisSize, afterAxisSizeClose } = useSheetAxisDimensions({
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
   ranges: selectedModelRanges, userId: () => userId.value, region: () => officeRegion.value,
-  active: () => workbenchActive.value, finishEdit,
+  active: () => workbenchActive.value, finishEdit, commandOwner: currentAxisCommandOwner,
   prepareView: prepareAxisWorkbookView, applyView: applyExternalWorkbook,
   changed: options => { clearPainterSession(); commitHistory({ ...options, prepared: true }) },
   focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
@@ -1647,6 +1650,17 @@ const textToColumnsUi = useSheetTextToColumns({
   focus: () => spreadsheetCanvas.value?.focus(), notify: message => emit('notify', { type: 'error', message }),
 })
 let filterPanelEditor: ReturnType<typeof registerSheetFilterPanelEditor> | undefined
+const removeDuplicatesUi = useSheetRemoveDuplicates({
+  state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
+    active: workbenchActive.value, blocked: dataPanelHostBlocked.value || dataPanelOpen.value || !!quickSortRequest.value || !!textToColumnsUi.request.value,
+    ranges: selectedModelRanges() }),
+  refresh: (studio, unitId, current) => {
+    const model = studio.getWorkbookModel(unitId)
+    if (model && current()) applyExternalWorkbook(readStudioWorkbookView(model))
+    if (current()) commitHistory({ prepared: true, syncSelection: false, current })
+  },
+  focus: () => spreadsheetCanvas.value?.focus(), notify: (message, success) => emit('notify', { type: success ? 'success' : 'error', message }),
+})
 watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previous, onCleanup) => {
   filterPanelEditor = undefined
   if (!studio || !unitId || !studio.getWorkbookModel(unitId)) return
@@ -1857,6 +1871,7 @@ const ribbonTabs = computed(() => createSheetRibbon({
   hyperlinkAvailable: canOpenHyperlinkDialog(),
   canSort: canSortDataRange.value,
   textToColumnsCanOpen: textToColumnsUi.canOpen.value,
+  removeDuplicatesCanOpen: removeDuplicatesUi.canOpen.value,
   dataRangeEditable: canUseDataRange.value,
   filterEnabled: activeDataTable.value ? activeDataTable.value.showAutoFilter !== false : Boolean(activeSheet.value?.autoFilter),
   filterHasCriteria: Object.keys((activeDataTable.value ? activeDataTable.value.autoFilter : activeSheet.value?.autoFilter)?.columns ?? {}).length > 0,
@@ -3723,12 +3738,30 @@ function setHeaderSelectionRanges(ranges: GridRange[]): void {
   try { selectedRanges.value = ranges } finally { applyingHeaderSelection = false }
 }
 
-function resizeAxis(axis: 'row' | 'column', index: number, size: number) {
-  const sheet = activeSheet.value
-  if (!sheet) return
-  const previous = axis === 'row' ? sheetRowHeight(sheet, index) : sheetColumnWidth(sheet, index)
-  void executeRibbon(axis === 'row' ? SHEET_AXIS_DIMENSION_COMMANDS.deltaRowHeight : SHEET_AXIS_DIMENSION_COMMANDS.deltaColumnWidth,
-    { sheetId: sheet.id, ...(axis === 'row' ? { anchorRow: index, deltaY: size - previous } : { anchorCol: index, deltaX: size - previous }) })
+function currentAxisCommandOwner() {
+  const studio = props.studio, unitId = workbook.value.id
+  return { expectedUserId: userId.value,
+    expectedRevision: studio && unitId && !studio.isDisposed && studio.getWorkbookModel(unitId) ? studio.getWorkbookRevision(unitId) : standaloneInputGeneration,
+    expectedHistoryGeneration: studio && unitId && !studio.isDisposed && studio.getWorkbookModel(unitId)
+      ? studio.editor.history.captureSavepoint(unitId).generation : standaloneInputGeneration + 1 }
+}
+function setFrozenFromCommand(params: unknown): boolean {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return false
+  const input = params as Record<string, unknown>, owner = sheetAxisCommandOwner(input), sheet = activeSheet.value
+  if (!sheet || !workbenchActive.value || editingKey.value || editComposing.value || input.unitId !== workbook.value.id
+    || input.subUnitId !== sheet.id || !canViewWorksheetProtection(sheet, userId.value) || !canEditWorksheetProtection(sheet, userId.value)) return false
+  assertSheetAxisCommandOwner(owner, currentAxisCommandOwner())
+  const next = fromSheetFreeze({ startRow: typeof input.startRow === 'number' ? input.startRow : undefined,
+    startColumn: typeof input.startColumn === 'number' ? input.startColumn : undefined,
+    ySplit: typeof input.ySplit === 'number' ? input.ySplit : undefined, xSplit: typeof input.xSplit === 'number' ? input.xSplit : undefined }, sheet.rowCount, sheet.columnCount)
+  if (!next) return false
+  if (props.studio) return props.studio.executeCommandSync(SET_SHEET_FREEZE_COMMAND, input)
+  const current = sheet.freeze
+  if ((current?.rows ?? 0) === next.rows && (current?.columns ?? 0) === next.columns
+    && (current?.firstRow ?? 0) === (next.firstRow ?? 0) && (current?.firstColumn ?? 0) === (next.firstColumn ?? 0)) return false
+  sheet.freeze = next
+  commitHistory()
+  return true
 }
 
 function extendCellSelection(key: string) {
@@ -4162,6 +4195,8 @@ async function executeRibbon(commandId: string, params?: unknown) {
   }
   if (SHEET_PRINT_COMMAND_IDS.includes(commandId)) { await printUi.run(commandId, params); return }
   if (printPending.value) return
+  if (commandId === OPEN_SHEET_REMOVE_DUPLICATES_OPERATION) { removeDuplicatesUi.open(); return }
+  if (removeDuplicatesUi.request.value) return
   if (commandId === OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION) { textToColumnsUi.open(); return }
   if (textToColumnsUi.request.value) return
   if ((watermarkUi.pending.value || printPending.value || shapeUiOpen.value) && commandId !== SHEET_INSTANCE_WATERMARK_COMMANDS.reset) return
@@ -4327,6 +4362,7 @@ async function executeRibbon(commandId: string, params?: unknown) {
       if (props.studio) props.studio.executeCommandSync('sheet.command.toggle-gridlines', { unitId: workbook.value.id, subUnitId: sheet.id })
       else { sheet.showGridlines = sheet.showGridlines === false; commitHistory() }
     },
+    [SET_SHEET_FREEZE_COMMAND]: () => setFrozenFromCommand(params),
     'sheet.command.freeze-selection': () => freeze('selection', params),
     'sheet.command.set-row-frozen': () => freeze('row', params), 'sheet.command.set-col-frozen': () => freeze('column', params),
     'sheet.command.freeze-first-row': () => freeze('first-row'), 'sheet.command.freeze-first-column': () => freeze('first-column'),
@@ -4600,7 +4636,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       @select-image="selectImage" @edit-image="openImageEditor" @save-image="saveImage" @image-command="runImageCommand"
       @select-cell="startCellSelection" @extend-selection="extendCellSelection" @extend-header-selection="extendHeaderSelection"
       @selection-end="finishCanvasSelection" @fill-selection="fillSelection" @refill-selection="refillSelection" @select-header="selectHeader" @edit-cell="beginEdit" @finish-edit="finishEdit"
-      @input-event="handleCellNativeInput" @editor-keydown="handleGridKeydown" @copy="handleSheetCopy" @cut="event => handleSheetCopy(event, true)" @paste="handleSheetPaste" @resize-axis="resizeAxis"
+      @input-event="handleCellNativeInput" @editor-keydown="handleGridKeydown" @copy="handleSheetCopy" @cut="event => handleSheetCopy(event, true)" @paste="handleSheetPaste"
       @context-command="executeSheetContextCommand" @open-hyperlink="openCellHyperlink" @edit-hyperlink="editHoveredHyperlink" @select-slicer="selectSlicer"
       @slicer-item="handleSlicerItem" @slicer-clear="clearSlicer" @slicer-range="setSlicerTimelineRange" @slicer-scroll-to="scrollSlicerTo"
       @slicer-window="requestSlicerWindow" @slicer-retry="slicerCanvasData.retry"
@@ -4719,6 +4755,8 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     <SheetTextToColumnsDialog v-if="textToColumnsUi.request.value" :request="textToColumnsUi.request.value" :editable="textToColumnsUi.editable.value"
       :busy="textToColumnsUi.busy.value" :progress="textToColumnsUi.progress.value" :overwrite-count="textToColumnsUi.overwriteCount.value"
       @submit="textToColumnsUi.submit" @cancel="textToColumnsUi.close()" @settings-change="textToColumnsUi.resetOverwrite" />
+    <SheetRemoveDuplicatesDialog v-if="removeDuplicatesUi.request.value" :request="removeDuplicatesUi.request.value" :editable="removeDuplicatesUi.editable.value"
+      :busy="removeDuplicatesUi.busy.value" :progress="removeDuplicatesUi.progress.value" @submit="removeDuplicatesUi.submit" @cancel="removeDuplicatesUi.close()" />
     <SheetDataPanel v-if="dataPanelOpen && activeSheet && studio && workbook.id" v-model:open="dataPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="dataPanelRange" :source-primary="dataPanelPrimary" :initial-column="dataPanelColumn" :table-id="dataPanelTableId" :initial-mode="dataPanelMode" :editable="dataPanelEditable" :request-sort-range="selectDataPanelSortRange" :assert-current="assertDataPanelCurrent" @changed="receiveDataPanelChange" />
     <ConditionalFormattingPanel v-if="conditionalFormattingContext && activeSheet" :key="conditionalFormattingContext.key" :open="conditionalFormattingOpen"
       :rules="conditionalFormattingContext.rules" :default-range="conditionalFormattingContext.defaultRange" :selection-range="selectedModelRanges().at(-1)"

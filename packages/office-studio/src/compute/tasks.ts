@@ -20,8 +20,11 @@ import { estimateDrawingMLEffectMemory, validateDrawingMLEffectTask } from './dr
 import { estimateSparklineSamplesMemory, validateSparklineSamplesTask } from './sparkline-samples-tasks'
 import { sparklineSamplesTaskViews } from './sparkline-samples-protocol'
 import { textToColumnsMemory, validateTextToColumnsTask } from './text-to-columns-protocol.ts'
+import { removeDuplicatesMemory, validateRemoveDuplicatesTask } from './remove-duplicates-protocol.ts'
+import { isCompleteArrayBufferView, isLiveArrayBufferView } from '../platform/wasm/task-protocol.ts'
 
 export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | Uint16Array | Uint32Array> {
+  if (task.kind === 'removeDuplicates') return [task.keys]
   if (task.kind === 'textToColumns') return [task.text, task.offsets]
   if (task.kind === 'sparklineSamples') return sparklineSamplesTaskViews(task)
   if (task.kind === 'drawingmlEffects') return [task.layers]
@@ -42,6 +45,7 @@ export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | 
 }
 
 export function estimateTaskMemory(task: ComputeTask): { inputBytes: number; estimatedPeakBytes: number } {
+  if (task.kind === 'removeDuplicates') return removeDuplicatesMemory(task.params)
   if (task.kind === 'textToColumns') return textToColumnsMemory(task.params)
   if (task.kind === 'sparklineSamples') return estimateSparklineSamplesMemory(task.params)
   if (task.kind === 'drawingmlEffects') return estimateDrawingMLEffectMemory(task.params)
@@ -77,6 +81,18 @@ export function estimateTaskMemory(task: ComputeTask): { inputBytes: number; est
 }
 
 export function validateTask(task: unknown, memoryBudgetBytes: number = COMPUTE_LIMITS.defaultMemoryBudget): asserts task is ComputeTask {
+  validateTaskShape(task, memoryBudgetBytes)
+  for (const view of taskViews(task)) {
+    if (!isLiveArrayBufferView(view)) throw new ComputeError('COMPUTE_INVALID_INPUT', '计算输入缓冲区已转移、共享或超出范围。')
+  }
+}
+function validateTaskShape(task: unknown, memoryBudgetBytes: number): asserts task is ComputeTask {
+  if (isRecord(task) && task.kind === 'removeDuplicates') {
+    validateRemoveDuplicatesTask(task)
+    if (!Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes < 1 || memoryBudgetBytes > 0xffff_ffff
+      || removeDuplicatesMemory(task.params).estimatedPeakBytes > memoryBudgetBytes) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '删除重复项预计内存超过配置预算。')
+    return
+  }
   if (isRecord(task) && task.kind === 'textToColumns') {
     validateTextToColumnsTask(task)
     if (!Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes < 1 || memoryBudgetBytes > 0xffff_ffff
@@ -244,6 +260,7 @@ export function validateTask(task: unknown, memoryBudgetBytes: number = COMPUTE_
 }
 
 export function cloneTask(task: ComputeTask): ComputeTask {
+  if (task.kind === 'removeDuplicates') return { kind: task.kind, keys: task.keys.slice(), params: { ...task.params } }
   if (task.kind === 'textToColumns') return { kind: task.kind, text: task.text.slice(), offsets: task.offsets.slice(), params: { ...task.params, delimiters: [...task.params.delimiters] } }
   if (task.kind === 'sparklineSamples') return { kind: task.kind, values: task.values.slice(), states: task.states.slice(),
     dates: task.dates.slice(), offsets: task.offsets.slice(), params: structuredClone(task.params) }
@@ -285,7 +302,7 @@ export function transferTaskBuffers(task: ComputeTask): ArrayBuffer[] {
   const buffers = new Set<ArrayBuffer>()
   for (const view of taskViews(task)) {
     const buffer = view.buffer
-    if (!(buffer instanceof ArrayBuffer) || view.byteOffset !== 0 || view.byteLength !== buffer.byteLength) {
+    if (!(buffer instanceof ArrayBuffer) || !isCompleteArrayBufferView(view)) {
       throw new ComputeError('COMPUTE_INVALID_INPUT', '转移输入要求各 TypedArray 独占完整 ArrayBuffer；切片请使用 copy 模式')
     }
     if (buffers.has(buffer)) throw new ComputeError('COMPUTE_INVALID_INPUT', '转移输入不能在多个列数组间共享缓冲区')

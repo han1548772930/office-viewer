@@ -447,6 +447,11 @@ test('paragraph Ribbon actions dispatch relative indentation and change fixed sp
     canUndo: false, canRedo: false, outline: false, focus: false, fullscreen: false, paper: 'A4', orientation: 'portrait', zoom: 100, contentControlsAvailable: false,
   }
   const items = createDocumentRibbon(context).find(tab => tab.id === 'home').groups.flatMap(group => group.items)
+  const toggles = items.find(item => item.id === 'doc-paragraph-spacing').children.slice(0, 2)
+  assert.deepEqual(toggles.map(item => item.title), ['增加段前间距', '增加段后间距'])
+  assert.deepEqual(toggles.map(item => documentCommandFromRibbon(item.commandId, item.params)), [
+    { id: 'doc.command.toggle-paragraph-spacing', position: 'before' }, { id: 'doc.command.toggle-paragraph-spacing', position: 'after' },
+  ])
   const decrease = items.find(item => item.id === 'doc-indent-less'), increase = items.find(item => item.id === 'doc-indent-more')
   assert.equal(decrease.disabled, false)
   assert.equal(increase.disabled, true)
@@ -461,7 +466,7 @@ test('paragraph Ribbon actions dispatch relative indentation and change fixed sp
   assert.equal(documentCommandFromRibbon('doc.command.change-paragraph-indent', { direction: 0 }), undefined)
   assert.equal(documentCommandFromRibbon('doc.command.change-paragraph-indent', { direction: '1' }), undefined)
   assert.deepEqual(documentCommandFromRibbon('doc.command.format-paragraph', { patch: { indentStart: 12, indentEnd: 5, indentFirstLine: 20, hanging: 4, spacingRule: 'exact', lineHeight: 18, wordWrap: true } }), { id: 'doc.command.format-paragraph', patch: { indentStart: 12, indentEnd: 5, indentFirstLine: 20, hanging: 4, spacingRule: 'exact', lineHeight: 18, wordWrap: true } })
-  for (const patch of [{ custom: 1 }, { indentStart: 101 }, { hanging: NaN }, { wordWrap: 1 }, { spacingRule: 'auto', lineHeight: 6 }]) assert.equal(documentCommandFromRibbon('doc.command.format-paragraph', { patch }), undefined)
+  for (const patch of [{ custom: 1 }, { indentStart: Infinity }, { hanging: NaN }, { wordWrap: 1 }, { spacingRule: 'auto', lineHeight: 133 }]) assert.equal(documentCommandFromRibbon('doc.command.format-paragraph', { patch }), undefined)
 })
 
 test('custom imported page geometry is preserved by orientation and identified accurately', () => {

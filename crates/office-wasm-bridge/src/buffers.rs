@@ -1,10 +1,11 @@
-use crate::{BoundaryCopyStats, BridgeError, error_to_js, to_control};
 use crate::retained_buffer::UninitializedBuffer;
+use crate::typed_array_access;
+use crate::{BoundaryCopyStats, BridgeError, error_to_js, to_control};
 use crate::{
-    BufferPoolLimits, RetainedBuffer, buffer_pool_stats, from_control,
-    set_buffer_pool_limits, trim_buffer_pool,
+    BufferPoolLimits, RetainedBuffer, buffer_pool_stats, from_control, set_buffer_pool_limits,
+    trim_buffer_pool,
 };
-use js_sys::{Float64Array, Object, Uint8Array, Uint32Array, WebAssembly};
+use js_sys::{ArrayBuffer, Float64Array, Object, Uint8Array, Uint32Array, WebAssembly};
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::{JsCast, prelude::*};
@@ -15,7 +16,11 @@ extern "C" {
     type ReadableBufferProbe;
 
     #[wasm_bindgen(constructor, catch, js_class = "Uint8Array")]
-    fn probe_buffer(buffer: &JsValue, byte_offset: u32, length: u32) -> Result<ReadableBufferProbe, JsValue>;
+    fn probe_buffer(
+        buffer: &JsValue,
+        byte_offset: u32,
+        length: u32,
+    ) -> Result<ReadableBufferProbe, JsValue>;
 }
 
 thread_local! {
@@ -44,26 +49,51 @@ pub fn reject_linear_memory_input(buffer: &JsValue) -> Result<(), JsValue> {
     // Internal kernels borrow Rust slices instead of re-entering this API.
     if is_linear_memory_buffer(buffer) {
         Err(error_to_js(BridgeError::new(
-            "WASM_INPUT_ALIAS", "Input must be an independent buffer, not this WASM memory",
+            "WASM_INPUT_ALIAS",
+            "Input must be an independent buffer, not this WASM memory",
         )))
-    } else { Ok(()) }
+    } else {
+        Ok(())
+    }
 }
 
 fn validate_input_buffer(buffer: &JsValue) -> Result<(), JsValue> {
     reject_linear_memory_input(buffer)?;
+    // Ordinary task ownership assumes an immutable input during this copy.
+    // A SharedArrayBuffer can change from another agent while being copied;
+    // it needs a separately versioned atomic/snapshot protocol, not this path.
+    if !buffer.is_instance_of::<ArrayBuffer>() {
+        return Err(error_to_js(BridgeError::new(
+            "WASM_INPUT_SHARED",
+            "Input must use an ordinary independent ArrayBuffer",
+        )));
+    }
     // Detached TypedArrays report length 0, just like a legitimate empty
     // input. A caught, zero-length view constructor distinguishes them without
     // copying any payload or requiring the newer ArrayBuffer.detached getter.
-    ReadableBufferProbe::probe_buffer(buffer, 0, 0).map(|_| ()).map_err(|_| error_to_js(
-        BridgeError::new("WASM_BUFFER_DETACHED", "Input buffer was detached or is not readable"),
-    ))
+    ReadableBufferProbe::probe_buffer(buffer, 0, 0)
+        .map(|_| ())
+        .map_err(|_| {
+            error_to_js(BridgeError::new(
+                "WASM_BUFFER_DETACHED",
+                "Input buffer was detached or is not readable",
+            ))
+        })
 }
 
-pub fn copy_bytes_in(input: &Uint8Array, maximum: u32, stats: &mut BoundaryCopyStats) -> Result<RetainedBuffer<u8>, JsValue> {
+pub fn copy_bytes_in(
+    input: &Uint8Array,
+    maximum: u32,
+    stats: &mut BoundaryCopyStats,
+) -> Result<RetainedBuffer<u8>, JsValue> {
     validate_input_buffer(&input.buffer())?;
+    typed_array_access::validate_view(input.as_ref())?;
     let length = input.length() as usize;
     if length > maximum as usize {
-        return Err(error_to_js(BridgeError::new("WASM_MEMORY_LIMIT", "Input buffer exceeds its budget")));
+        return Err(error_to_js(BridgeError::new(
+            "WASM_MEMORY_LIMIT",
+            "Input buffer exceeds its budget",
+        )));
     }
     let mut output = UninitializedBuffer::new(length, maximum as usize).map_err(error_to_js)?;
     input.copy_to_uninit(output.as_mut_slice());
@@ -74,14 +104,25 @@ pub fn copy_bytes_in(input: &Uint8Array, maximum: u32, stats: &mut BoundaryCopyS
     Ok(output)
 }
 
-pub fn copy_numbers_in(input: &Float64Array, maximum: u32, stats: &mut BoundaryCopyStats) -> Result<RetainedBuffer<f64>, JsValue> {
+pub fn copy_numbers_in(
+    input: &Float64Array,
+    maximum: u32,
+    stats: &mut BoundaryCopyStats,
+) -> Result<RetainedBuffer<f64>, JsValue> {
     validate_input_buffer(&input.buffer())?;
+    typed_array_access::validate_view(input.as_ref())?;
     let length = input.length() as usize;
-    let bytes = length.checked_mul(8).ok_or_else(|| error_to_js(
-        BridgeError::new("WASM_MEMORY_LIMIT", "Numeric buffer size overflow"),
-    ))?;
+    let bytes = length.checked_mul(8).ok_or_else(|| {
+        error_to_js(BridgeError::new(
+            "WASM_MEMORY_LIMIT",
+            "Numeric buffer size overflow",
+        ))
+    })?;
     if bytes > maximum as usize {
-        return Err(error_to_js(BridgeError::new("WASM_MEMORY_LIMIT", "Numeric input exceeds its budget")));
+        return Err(error_to_js(BridgeError::new(
+            "WASM_MEMORY_LIMIT",
+            "Numeric input exceeds its budget",
+        )));
     }
     let mut output = UninitializedBuffer::new(length, maximum as usize).map_err(error_to_js)?;
     input.copy_to_uninit(output.as_mut_slice());
@@ -92,14 +133,25 @@ pub fn copy_numbers_in(input: &Float64Array, maximum: u32, stats: &mut BoundaryC
     Ok(output)
 }
 
-pub fn copy_indices_in(input: &Uint32Array, maximum: u32, stats: &mut BoundaryCopyStats) -> Result<RetainedBuffer<u32>, JsValue> {
+pub fn copy_indices_in(
+    input: &Uint32Array,
+    maximum: u32,
+    stats: &mut BoundaryCopyStats,
+) -> Result<RetainedBuffer<u32>, JsValue> {
     validate_input_buffer(&input.buffer())?;
+    typed_array_access::validate_view(input.as_ref())?;
     let length = input.length() as usize;
-    let bytes = length.checked_mul(4).ok_or_else(|| error_to_js(
-        BridgeError::new("WASM_MEMORY_LIMIT", "Index buffer size overflow"),
-    ))?;
+    let bytes = length.checked_mul(4).ok_or_else(|| {
+        error_to_js(BridgeError::new(
+            "WASM_MEMORY_LIMIT",
+            "Index buffer size overflow",
+        ))
+    })?;
     if bytes > maximum as usize {
-        return Err(error_to_js(BridgeError::new("WASM_MEMORY_LIMIT", "Index input exceeds its budget")));
+        return Err(error_to_js(BridgeError::new(
+            "WASM_MEMORY_LIMIT",
+            "Index input exceeds its budget",
+        )));
     }
     let mut output = UninitializedBuffer::new(length, maximum as usize).map_err(error_to_js)?;
     input.copy_to_uninit(output.as_mut_slice());
@@ -114,10 +166,13 @@ pub fn copy_indices_in(input: &Uint32Array, maximum: u32, stats: &mut BoundaryCo
 /// view. The view never escapes this function and no allocating WASM call,
 /// arbitrary callback or await occurs while it exists.
 pub fn copy_bytes_out(bytes: &[u8], stats: &mut BoundaryCopyStats) -> Result<Uint8Array, JsValue> {
-    let length = u32::try_from(bytes.len()).map_err(|_| error_to_js(
-        BridgeError::new("WASM_MEMORY_LIMIT", "Output does not fit a TypedArray"),
-    ))?;
-    let output = Uint8Array::new_with_length(length);
+    let length = u32::try_from(bytes.len()).map_err(|_| {
+        error_to_js(BridgeError::new(
+            "WASM_MEMORY_LIMIT",
+            "Output does not fit a TypedArray",
+        ))
+    })?;
+    let output = typed_array_access::bytes(length)?;
     // SAFETY: bytes remain borrowed and stable until set completes. All Rust
     // allocation and the destination allocation happened before acquiring view.
     let view = unsafe { Uint8Array::view(bytes) };
@@ -127,14 +182,23 @@ pub fn copy_bytes_out(bytes: &[u8], stats: &mut BoundaryCopyStats) -> Result<Uin
     Ok(output)
 }
 
-pub fn copy_indices_out(indices: &[u32], stats: &mut BoundaryCopyStats) -> Result<Uint32Array, JsValue> {
-    let length = u32::try_from(indices.len()).map_err(|_| error_to_js(
-        BridgeError::new("WASM_MEMORY_LIMIT", "Index output does not fit a TypedArray"),
-    ))?;
-    let bytes = indices.len().checked_mul(4).ok_or_else(|| error_to_js(
-        BridgeError::new("WASM_MEMORY_LIMIT", "Index output size overflow"),
-    ))?;
-    let output = Uint32Array::new_with_length(length);
+pub fn copy_indices_out(
+    indices: &[u32],
+    stats: &mut BoundaryCopyStats,
+) -> Result<Uint32Array, JsValue> {
+    let length = u32::try_from(indices.len()).map_err(|_| {
+        error_to_js(BridgeError::new(
+            "WASM_MEMORY_LIMIT",
+            "Index output does not fit a TypedArray",
+        ))
+    })?;
+    let bytes = indices.len().checked_mul(4).ok_or_else(|| {
+        error_to_js(BridgeError::new(
+            "WASM_MEMORY_LIMIT",
+            "Index output size overflow",
+        ))
+    })?;
+    let output = typed_array_access::indices(length)?;
     // SAFETY: same synchronous, immutable lease as copy_bytes_out.
     let view = unsafe { Uint32Array::view(indices) };
     output.set(&view, 0);
@@ -143,14 +207,23 @@ pub fn copy_indices_out(indices: &[u32], stats: &mut BoundaryCopyStats) -> Resul
     Ok(output)
 }
 
-pub fn copy_numbers_out(values: &[f64], stats: &mut BoundaryCopyStats) -> Result<Float64Array, JsValue> {
-    let length = u32::try_from(values.len()).map_err(|_| error_to_js(
-        BridgeError::new("WASM_MEMORY_LIMIT", "Numeric output does not fit a TypedArray"),
-    ))?;
-    let bytes = values.len().checked_mul(8).ok_or_else(|| error_to_js(
-        BridgeError::new("WASM_MEMORY_LIMIT", "Numeric output size overflow"),
-    ))?;
-    let output = Float64Array::new_with_length(length);
+pub fn copy_numbers_out(
+    values: &[f64],
+    stats: &mut BoundaryCopyStats,
+) -> Result<Float64Array, JsValue> {
+    let length = u32::try_from(values.len()).map_err(|_| {
+        error_to_js(BridgeError::new(
+            "WASM_MEMORY_LIMIT",
+            "Numeric output does not fit a TypedArray",
+        ))
+    })?;
+    let bytes = values.len().checked_mul(8).ok_or_else(|| {
+        error_to_js(BridgeError::new(
+            "WASM_MEMORY_LIMIT",
+            "Numeric output size overflow",
+        ))
+    })?;
+    let output = typed_array_access::numbers(length)?;
     // SAFETY: values belong to the live result owner. Destination allocation is
     // complete; this view is used only by synchronous set and never escapes.
     let view = unsafe { Float64Array::view(values) };
@@ -178,35 +251,52 @@ impl ByteLeaseBuffer {
     }
 
     fn from_retained(bytes: RetainedBuffer<u8>, stats: BoundaryCopyStats) -> Self {
-        Self { bytes: Some(bytes), owner: owner_id(), generation: 1, leased: false,
-            lease_epoch: 0, memory_epoch: Cell::new(0),
-            memory_buffer: RefCell::new(current_memory_buffer()), stats }
+        Self {
+            bytes: Some(bytes),
+            owner: owner_id(),
+            generation: 1,
+            leased: false,
+            lease_epoch: 0,
+            memory_epoch: Cell::new(0),
+            memory_buffer: RefCell::new(current_memory_buffer()),
+            stats,
+        }
     }
 
     fn observe_memory_epoch(&self) -> u32 {
         let current = current_memory_buffer();
         if !Object::is(&current, &self.memory_buffer.borrow()) {
             *self.memory_buffer.borrow_mut() = current;
-            self.memory_epoch.set(self.memory_epoch.get().wrapping_add(1));
+            self.memory_epoch
+                .set(self.memory_epoch.get().wrapping_add(1));
         }
         self.memory_epoch.get()
     }
 
     pub fn as_slice(&self) -> Result<&[u8], JsValue> {
-        self.bytes.as_deref().ok_or_else(|| error_to_js(
-            BridgeError::new("WASM_BUFFER_DISPOSED", "Buffer owner was disposed"),
-        ))
+        self.bytes.as_deref().ok_or_else(|| {
+            error_to_js(BridgeError::new(
+                "WASM_BUFFER_DISPOSED",
+                "Buffer owner was disposed",
+            ))
+        })
     }
 
     /// Moves unleased storage into Vec. Rejection preserves this owner and any
     /// existing lease, so a failed attempt cannot return live storage to the pool.
     pub fn take_vec(&mut self) -> Result<Vec<u8>, JsValue> {
         if self.leased {
-            return Err(error_to_js(BridgeError::new("WASM_LEASE_ACTIVE", "Cannot consume an active buffer lease")));
+            return Err(error_to_js(BridgeError::new(
+                "WASM_LEASE_ACTIVE",
+                "Cannot consume an active buffer lease",
+            )));
         }
-        let bytes = self.bytes.take().ok_or_else(|| error_to_js(
-            BridgeError::new("WASM_BUFFER_DISPOSED", "Buffer owner was disposed"),
-        ))?;
+        let bytes = self.bytes.take().ok_or_else(|| {
+            error_to_js(BridgeError::new(
+                "WASM_BUFFER_DISPOSED",
+                "Buffer owner was disposed",
+            ))
+        })?;
         self.generation = self.generation.wrapping_add(1).max(1);
         Ok(bytes.into_vec())
     }
@@ -229,7 +319,10 @@ impl ByteLeaseBuffer {
     pub fn begin_lease(&mut self) -> Result<u32, JsValue> {
         self.as_slice()?;
         if self.leased {
-            return Err(error_to_js(BridgeError::new("WASM_LEASE_ACTIVE", "Buffer already has an active lease")));
+            return Err(error_to_js(BridgeError::new(
+                "WASM_LEASE_ACTIVE",
+                "Buffer already has an active lease",
+            )));
         }
         self.lease_epoch = self.observe_memory_epoch();
         self.leased = true;
@@ -241,11 +334,15 @@ impl ByteLeaseBuffer {
     /// a fresh view. Public callers should prefer copy_bytes instead.
     pub fn lease_view(&self, generation: u32) -> Result<Uint8Array, JsValue> {
         if !self.leased || generation != self.generation {
-            return Err(error_to_js(BridgeError::new("WASM_LEASE_STALE", "Invalid buffer lease generation")));
+            return Err(error_to_js(BridgeError::new(
+                "WASM_LEASE_STALE",
+                "Invalid buffer lease generation",
+            )));
         }
         if self.observe_memory_epoch() != self.lease_epoch {
             return Err(error_to_js(BridgeError::new(
-                "WASM_MEMORY_CHANGED", "Memory changed during the lease; end it and acquire a new lease",
+                "WASM_MEMORY_CHANGED",
+                "Memory changed during the lease; end it and acquire a new lease",
             )));
         }
         // SAFETY: storage is immutable while leased. The caller is responsible
@@ -255,7 +352,10 @@ impl ByteLeaseBuffer {
 
     pub fn end_lease(&mut self, generation: u32) -> Result<(), JsValue> {
         if !self.leased || generation != self.generation {
-            return Err(error_to_js(BridgeError::new("WASM_LEASE_STALE", "Invalid buffer lease generation")));
+            return Err(error_to_js(BridgeError::new(
+                "WASM_LEASE_STALE",
+                "Invalid buffer lease generation",
+            )));
         }
         self.leased = false;
         self.generation = self.generation.wrapping_add(1).max(1);
@@ -264,44 +364,68 @@ impl ByteLeaseBuffer {
 
     pub fn copy_bytes(&mut self) -> Result<Uint8Array, JsValue> {
         if self.leased {
-            return Err(error_to_js(BridgeError::new("WASM_LEASE_ACTIVE", "Release the low-level lease before copying")));
+            return Err(error_to_js(BridgeError::new(
+                "WASM_LEASE_ACTIVE",
+                "Release the low-level lease before copying",
+            )));
         }
-        let bytes = self.bytes.as_deref().ok_or_else(|| error_to_js(
-            BridgeError::new("WASM_BUFFER_DISPOSED", "Buffer owner was disposed"),
-        ))?;
+        let bytes = self.bytes.as_deref().ok_or_else(|| {
+            error_to_js(BridgeError::new(
+                "WASM_BUFFER_DISPOSED",
+                "Buffer owner was disposed",
+            ))
+        })?;
         copy_bytes_out(bytes, &mut self.stats)
     }
 
     pub fn metadata(&self) -> Result<JsValue, JsValue> {
         if self.leased {
             return Err(error_to_js(BridgeError::new(
-                "WASM_LEASE_ACTIVE", "Read allocating metadata before beginning a lease",
+                "WASM_LEASE_ACTIVE",
+                "Read allocating metadata before beginning a lease",
             )));
         }
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Metadata<'a> {
-            owner_id: u32, generation: u32, byte_length: usize,
-            element_type: &'static str, byte_offset: usize, length: usize,
-            memory_epoch: u32, access: &'static str, transfer: &'a BoundaryCopyStats,
-            allocator: &'static str, capacity_bytes: usize,
+            owner_id: u32,
+            generation: u32,
+            byte_length: usize,
+            element_type: &'static str,
+            byte_offset: usize,
+            length: usize,
+            memory_epoch: u32,
+            access: &'static str,
+            transfer: &'a BoundaryCopyStats,
+            allocator: &'static str,
+            capacity_bytes: usize,
         }
         let bytes = self.as_slice()?;
         to_control(&Metadata {
-            owner_id: self.owner, generation: self.generation,
-            byte_length: bytes.len(), element_type: "u8", byte_offset: bytes.as_ptr() as usize,
-            length: bytes.len(), memory_epoch: self.observe_memory_epoch(),
-            access: "read", transfer: &self.stats,
+            owner_id: self.owner,
+            generation: self.generation,
+            byte_length: bytes.len(),
+            element_type: "u8",
+            byte_offset: bytes.as_ptr() as usize,
+            length: bytes.len(),
+            memory_epoch: self.observe_memory_epoch(),
+            access: "read",
+            transfer: &self.stats,
             allocator: if self.bytes.as_ref().is_some_and(RetainedBuffer::is_managed) {
                 "rust-1.100-bounded-pool"
-            } else { "global" },
+            } else {
+                "global"
+            },
             capacity_bytes: self.bytes.as_ref().map_or(0, RetainedBuffer::capacity),
         })
     }
 
     pub fn dispose(&mut self) -> Result<(), JsValue> {
         if self.leased {
-            return Err(error_to_js(BridgeError::new("WASM_LEASE_ACTIVE", "Cannot dispose an active buffer lease")));
+            return Err(error_to_js(BridgeError::new(
+                "WASM_LEASE_ACTIVE",
+                "Cannot dispose an active buffer lease",
+            )));
         }
         self.as_slice()?;
         self.bytes = None;

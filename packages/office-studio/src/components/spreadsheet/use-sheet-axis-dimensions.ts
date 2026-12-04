@@ -10,6 +10,7 @@ import { measureSpreadsheetText } from '../../rendering/spreadsheet/text-metrics
 import { cloneModel } from '../../domain/serialization.ts'
 import { captureSheetAxisCommandHost, type SheetAxisHostChangeOptions } from './sheet-axis-command-host.ts'
 import { createSheetValidationTagOptionsResolver } from '../../features/sheet-validation/validation-cell-options.ts'
+import { assertSheetAxisCommandOwner, type SheetAxisCommandOwner } from '../../features/sheet-workbench/sheet-axis-gesture.ts'
 
 interface SheetAxisUiContext {
   studio(): OfficeStudio | undefined
@@ -20,6 +21,7 @@ interface SheetAxisUiContext {
   region(): string
   active(): boolean
   finishEdit(): boolean
+  commandOwner?(): SheetAxisCommandOwner
   prepareView?(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void
   changed(options?: SheetAxisHostChangeOptions): void
@@ -45,6 +47,12 @@ interface PendingAxisSize {
 export function useSheetAxisDimensions(context: SheetAxisUiContext) {
   const pending = shallowRef<PendingAxisSize | null>(null), axisSizeError = ref('')
   let contextGeneration = 0
+  function currentOwner(): SheetAxisCommandOwner {
+    if (context.commandOwner) return context.commandOwner()
+    const studio = context.studio(), id = context.workbook().id
+    return { expectedUserId: context.userId(), ...(studio && id ? { expectedRevision: studio.getWorkbookRevision(id),
+      expectedHistoryGeneration: studio.editor.history.captureSavepoint(id).generation } : {}) }
+  }
   function cancelAxisSize(): void { pending.value = null; axisSizeError.value = '' }
   watch([context.studio, () => context.workbook().id ?? context.workbook().name, context.sheetId, context.active, context.userId, context.region],
     () => { contextGeneration++; cancelAxisSize() }, { flush: 'sync' })
@@ -66,10 +74,13 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
     if (!context.active()) return false
     const input = sheetAxisDimensionCommandInput(params), action = sheetAxisDimensionActionForCommand(commandId)
     if (!action) return false
+    assertSheetAxisCommandOwner(input, currentOwner())
     if (!context.finishEdit() || !context.active()) return false
+    assertSheetAxisCommandOwner(input, currentOwner())
     const host = captureDimensionHost(), { view: workbook, studio, userId, region } = host
     if (!host.sameTarget()) return false
     const sheetId = input.sheetId ?? input.subUnitId ?? context.sheetId()
+    if (input.host === 'workbench' && (sheetId !== context.sheetId() || input.unitId !== undefined && input.unitId !== workbook.id)) throw new Error('行列操作宿主已更改。')
     const ranges = input.ranges ?? input.selections ?? (input.range ? [input.range] : context.ranges())
     const request: SheetAxisDimensionCommandInput = { ...input, ranges, sheetId, unitId: input.unitId ?? workbook.id }
     if (studio && workbook.id) {
@@ -90,7 +101,10 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
     }
     if (input.unitId !== undefined && input.unitId !== workbook.id) throw new Error('找不到目标工作簿。')
     const sourceSignature = JSON.stringify(workbook), candidate = cloneModel(workbook)
-    const sourceMatches = () => host.sourceCurrent() && JSON.stringify(context.workbook()) === sourceSignature && host.sourceCurrent()
+    const sourceMatches = () => {
+      assertSheetAxisCommandOwner(input, currentOwner())
+      return host.sourceCurrent() && JSON.stringify(context.workbook()) === sourceSignature && host.sourceCurrent()
+    }
     if (!sourceMatches()) return false
     const sheet = candidate.sheets.find(item => item.id === sheetId)
     if (!sheet || !canViewWorksheetProtection(sheet, userId)) throw new Error('找不到可访问的目标工作表。')
@@ -132,8 +146,8 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
     const unitId = workbook.id
     const state: PendingAxisSize = { request: { axis, sheetId, value: axis === 'row' ? sheetRowHeight(sheet, anchor) : sheetColumnWidth(sheet, anchor),
       count: ranges.reduce((sum, range) => sum + (axis === 'row' ? range.endRow - range.startRow + 1 : range.endCol - range.startCol + 1), 0) },
-      studio, unitId, userId, region, generation, signature: studio && unitId ? '' : JSON.stringify(workbook), input: { unitId, sheetId, ranges,
-        expectedRevision: studio && unitId ? studio.getWorkbookRevision(unitId) : undefined } }
+      studio, unitId, userId, region, generation, signature: studio && unitId ? '' : JSON.stringify(workbook), input: {
+        unitId, sheetId, ranges, ...currentOwner(), host: 'workbench' } }
     if (!host.sourceCurrent()) return
     pending.value = state
     axisSizeError.value = ''

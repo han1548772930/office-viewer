@@ -9,6 +9,7 @@ import { hiddenSheetRows, hiddenSheetColumns, isSheetColumnVisible } from './she
 import type { SheetStyleContext } from './sheet-style-inheritance.ts'
 import { createSheetValidationTagOptionsResolver } from '../sheet-validation/validation-cell-options.ts'
 import { modelAutoHeightCellSignature, viewAutoHeightCellSignature } from './sheet-auto-height-input.ts'
+import { sheetAxisCommandOwner, type SheetAxisCommandOwner } from './sheet-axis-gesture.ts'
 
 export const SHEET_AXIS_DIMENSION_COMMANDS = {
   rowHeight: 'sheet.command.set-row-height', columnWidth: 'sheet.command.set-worksheet-col-width',
@@ -18,14 +19,13 @@ export const SHEET_AXIS_DIMENSION_COMMANDS = {
 } as const
 export const SHEET_AXIS_DIMENSION_COMMAND_IDS = [...Object.values(SHEET_AXIS_DIMENSION_COMMANDS),
   'sheet.command.set-col-width', 'sheet.command.auto-fit-row', 'sheet.command.auto-fit-column'] as const
-export interface SheetAxisDimensionCommandInput extends SheetRangeCommandInput {
+export interface SheetAxisDimensionCommandInput extends SheetRangeCommandInput, SheetAxisCommandOwner {
   value?: number
   index?: number
   anchorRow?: number
   anchorCol?: number
   deltaY?: number
   deltaX?: number
-  expectedRevision?: number
 }
 export type SheetAxisDimensionAction = { axis: 'row' | 'column'; kind: 'set' | 'delta' | 'auto' | 'grow' }
 export interface SheetAxisDimensionOptions extends Pick<SheetAutoFitOptions, 'measure' | 'region' | 'styleContext' | 'validationTagOptions'> { userId?: string }
@@ -35,14 +35,14 @@ export function sheetAxisDimensionCommandInput(params?: unknown): SheetAxisDimen
   if (params === undefined) return {}
   if (typeof params === 'number') return { value: params }
   if (!isRecord(params)) throw new TypeError('行列尺寸命令参数无效。')
-  const input: SheetAxisDimensionCommandInput = {}
+  const input: SheetAxisDimensionCommandInput = sheetAxisCommandOwner(params)
   for (const key of ['unitId', 'sheetId', 'subUnitId'] as const) {
     if (params[key] === undefined) continue
     const value = params[key]
     if (typeof value !== 'string' || !value.trim()) throw new TypeError('工作簿或工作表标识无效。')
     input[key] = value
   }
-  for (const key of ['value', 'index', 'anchorRow', 'anchorCol', 'deltaY', 'deltaX', 'expectedRevision'] as const) {
+  for (const key of ['value', 'index', 'anchorRow', 'anchorCol', 'deltaY', 'deltaX'] as const) {
     const value = params[key]
     if (value === undefined) continue
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError('行列尺寸参数必须是有限数值。')

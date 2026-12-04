@@ -4,6 +4,7 @@ import { documentHasSameParagraphBorders, documentParagraphBorderForField, docum
 import { runText } from '../model/document-model'
 import { isDocumentTextBlock } from '../model/document-structural-blocks'
 import type { LayoutDivider, LayoutLine } from './document-layout-types'
+import { documentBlockParagraphSpacing } from './document-paragraph-spacing'
 
 type Border = DocumentHorizontalLineBorder | undefined
 export interface DocumentParagraphBorderPlan {
@@ -25,8 +26,9 @@ export interface DocumentParagraphBorderPlan {
 const extent = (border: Border) => border ? documentParagraphBorderBands(border).reduce((sum, width) => sum + width, 0) : 0
 
 /** Sibling adjacency is scoped to one body/cell/story/container, never flattened across hosts. */
-export function documentParagraphBorderPlan(blocks: readonly DocumentBlock[], index: number, traditional = true): DocumentParagraphBorderPlan {
+export function documentParagraphBorderPlan(blocks: readonly DocumentBlock[], index: number, traditional = true, tableCellEnd = false): DocumentParagraphBorderPlan {
   const block = blocks[index]!, previous = blocks[index - 1], next = blocks[index + 1]
+  const spacing = documentBlockParagraphSpacing(blocks, index, traditional, tableCellEnd)
   const matchingPrevious = !!previous && isDocumentTextBlock(previous) && documentHasSameParagraphBorders(previous, block)
   const matchingNext = !!next && isDocumentTextBlock(next) && documentHasSameParagraphBorders(block, next)
   const sourceTop = documentParagraphBorderForField(block, 'borderTop'), between = documentParagraphBorderForField(block, 'borderBetween')
@@ -37,10 +39,10 @@ export function documentParagraphBorderPlan(blocks: readonly DocumentBlock[], in
   const afterClearance = bottomExtent > 0 ? bottom!.padding + (bottom!.nativeStyle === undefined ? bottomExtent / 2 : bottomExtent) : 0
   return { top, bottom, left: documentParagraphBorderForField(block, 'borderLeft'), right: documentParagraphBorderForField(block, 'borderRight'),
     matchingPrevious, matchingNext, bottomSide: matchingNext ? 'between' : 'bottom', traditional,
-    spaceBefore: traditional ? block.style.spaceBefore : Math.max(block.style.spaceBefore, extent(sourceTop) > 0 ? sourceTop!.padding + extent(sourceTop) / 2 : 0),
-    spaceAfter: traditional ? block.style.spaceAfter : Math.max(block.style.spaceAfter, bottomExtent > 0 ? bottom!.padding + bottomExtent / 2 : 0),
+    spaceBefore: traditional ? spacing.spaceBefore : Math.max(spacing.spaceBefore, extent(sourceTop) > 0 ? sourceTop!.padding + extent(sourceTop) / 2 : 0),
+    spaceAfter: traditional ? spacing.spaceAfter : Math.max(spacing.spaceAfter, bottomExtent > 0 ? bottom!.padding + bottomExtent / 2 : 0),
     leading: traditional && leadingExtent > 0 ? leadingBorder!.padding + (matchingPrevious ? 0 : leadingExtent) : 0,
-    trailing, tailRoom: traditional ? trailing + (matchingNext && bottomExtent > 0 ? block.style.spaceAfter : 0) : afterClearance }
+    trailing, tailRoom: traditional ? trailing + (matchingNext && bottomExtent > 0 ? spacing.spaceAfter : 0) : afterClearance }
 }
 
 /** Relative frame coordinates survive all existing cell/story/page translations. */

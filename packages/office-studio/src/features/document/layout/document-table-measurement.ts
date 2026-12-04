@@ -15,7 +15,17 @@ import type { DocumentTableSourceContinuation } from './document-block-continuat
 
 export { intersectDocumentRect as intersectTableRect, translateDocumentLine as translateTableLine, translateDocumentRect as translateTableRect } from './document-block-measurement'
 
-export interface TableVerticalInterval { start: number; end: number; kind: 'line' | 'image' | 'row' }
+export interface TableVerticalInterval {
+  start: number; end: number; kind: 'line' | 'image' | 'row' | 'paragraph'
+  /** A cell paragraph stays unstarted while only its opening clearance is consumed. */
+  firstLineEnd?: number
+}
+export const documentTableSoftKeep = (interval: TableVerticalInterval): boolean => interval.kind === 'row' || interval.kind === 'paragraph'
+/** Paragraph keepLines relaxes after its first real text fragment; a row's
+ * nonsplitting remainder keeps the established row policy. */
+export const documentTableActiveKeep = (interval: TableVerticalInterval, start: number): boolean => interval.kind === 'row'
+  || interval.kind === 'paragraph' && (interval.firstLineEnd === undefined
+    ? interval.start >= start - 1e-6 : interval.firstLineEnd > start + 1e-6)
 export interface MeasuredDocumentTable extends LayoutRect {
   tableId: string; depth: number; columnWidths: number[]; rows: LayoutTableRowMetric[]
   clip?: LayoutRect
@@ -24,7 +34,7 @@ export interface MeasuredDocumentTable extends LayoutRect {
 export interface DocumentTableMeasurement {
   width: number; height: number; rowHeights: number[]; rowStarts: number[]; headerHeight: number; headerRowCount: number
   lines: LayoutLine[]; cells: LayoutCell[]; images: LayoutImage[]; dividers: LayoutDivider[]; tables: MeasuredDocumentTable[]; containers: LayoutContainerDecoration[]
-  /** Page cuts cannot pass through visible text lines, images, or nonsplitting rows. */
+  /** Visible lines/images are atomic; row and paragraph keeps may relax when oversized. */
   indivisible: TableVerticalInterval[]
 }
 interface CellContent extends DocumentBlockContentMeasurement { owner: DocumentTableGridCell; width: number; x: number }
@@ -124,7 +134,8 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
     result.tables.push(...content.tables.map(item => ({ ...translatedClipped(item, dx, dy, clip), rows: item.rows.map(row => ({ ...row, y: row.y + dy })) })))
     for (const interval of content.indivisible) {
       const start = Math.max(clip.y, interval.start + dy), end = Math.min(clip.y + clip.height, interval.end + dy)
-      if (end > start + EPSILON) result.indivisible.push({ ...interval, start, end })
+      if (end > start + EPSILON) result.indivisible.push({ ...interval, start, end,
+        ...(interval.firstLineEnd === undefined ? {} : { firstLineEnd: Math.min(end, Math.max(start, interval.firstLineEnd + dy)) }) })
     }
     if (tracked) yield { phase: 'table-cells', completed: contents.length + index + 1, total }
   }
@@ -162,9 +173,10 @@ export function insertDocumentTablePageGap(measurement: DocumentTableMeasurement
     ...(divider.clip ? { clip: shiftedRect(divider.clip) } : {}),
   }))
   measurement.tables = measurement.tables.map(table => ({ ...shiftedClip(table), rows: table.rows.map(row => shiftedRect({ ...row, x: 0, width: 0 })) }))
-  measurement.indivisible = measurement.indivisible.map(interval => interval.start >= at - EPSILON
+  measurement.indivisible = measurement.indivisible.map(interval => ({ ...(interval.start >= at - EPSILON
     ? { ...interval, start: interval.start + height, end: interval.end + height }
-    : interval.kind === 'row' && interval.end > at + EPSILON ? { ...interval, end: interval.end + height } : { ...interval })
+    : documentTableSoftKeep(interval) && interval.end > at + EPSILON ? { ...interval, end: interval.end + height } : interval),
+    ...(interval.firstLineEnd !== undefined && interval.firstLineEnd > at + EPSILON ? { firstLineEnd: interval.firstLineEnd + height } : {}) }))
   const root = measurement.tables[0]!
   measurement.height += height
   measurement.rowHeights = root.rows.map(row => row.height)

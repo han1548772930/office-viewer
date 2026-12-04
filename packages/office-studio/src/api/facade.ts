@@ -14,6 +14,8 @@ import { INSERT_CHART_SHEET_COMMAND, type InsertChartSheetCommandInput } from '.
 import { primaryChartForSheet, readChartSheet, SHEET_TYPES } from '../features/charts/chart-sheet-model.ts'
 import { SHEET_STYLE_CATALOG_COMMANDS } from './sheet-style-catalog-commands.ts'
 import { SHEET_TEXT_TO_COLUMNS_COMMAND, SHEET_TEXT_TO_COLUMNS_ASYNC_COMMAND, bindSheetTextToColumnsRuntime } from './sheet-text-to-columns-commands.ts'
+import { SHEET_REMOVE_DUPLICATES_COMMAND, bindSheetRemoveDuplicatesRuntime } from './sheet-remove-duplicates-commands.ts'
+import type { SheetRemoveDuplicatesOptions, SheetRemoveDuplicatesRuntime, SheetRemoveDuplicatesResult } from '../features/sheet-workbench/sheet-remove-duplicates.ts'
 import { SheetSplitDelimiterType, type SheetTextToColumnsOptions } from '../features/sheet-workbench/sheet-text-to-columns.ts'
 import type { SheetTextToColumnsAsyncOptions } from '../features/sheet-workbench/sheet-text-to-columns-async.ts'
 import { sheetDataQuery } from './sheet-data-query'
@@ -159,6 +161,8 @@ import { SHEET_AXIS_VISIBILITY_COMMANDS } from '../features/sheet-workbench/shee
 import { SET_SHEET_CONDITIONAL_FORMATS_COMMAND } from '../features/conditional-formatting/conditional-format-command.ts'
 import { sheetRowHeight, sheetColumnWidth, sheetRowIsAutoHeight } from '../domain/sheet-axis.ts'
 import type { DocumentCommand } from '../features/document/commands/document-commands.ts'
+import type { DocumentFontSizeDirection } from '../features/document/model/document-font-size.ts'
+import type { DocumentParagraphSpacingPosition } from '../features/document/model/document-paragraph-spacing.ts'
 import { textTargets, type DocumentSelection, type RunPatch } from '../features/document/model/document-model.ts'
 import type { DocumentStoryFieldRefreshRequest } from '../features/document/services/document-story-fields.ts'
 import type { DocumentStoryRange } from '../features/document/model/document-story.ts'
@@ -2737,6 +2741,13 @@ export class FRange {
       treatMultipleDelimitersAsOne, delimiter, customDelimiter })
     return this
   }
+  /** Remove repeated formatted rows in this rectangle, preserving the first occurrence. */
+  async removeDuplicates(options: SheetRemoveDuplicatesOptions & SheetRemoveDuplicatesRuntime = {}): Promise<SheetRemoveDuplicatesResult | false> {
+    const { signal, timeoutMs, onProgress, ...settings } = options
+    const input = bindSheetRemoveDuplicatesRuntime({ ...settings, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) },
+      { signal, timeoutMs, onProgress })
+    return this.api.executeCommand<typeof input, SheetRemoveDuplicatesResult | false>(SHEET_REMOVE_DUPLICATES_COMMAND, input)
+  }
   /** Local async extension for qualified text, explicit overwrite and large data. */
   async splitTextToColumnsAsync(options: SheetTextToColumnsOptions & SheetTextToColumnsAsyncOptions & { allowOverwrite?: boolean } = {}): Promise<this> {
     const { signal, timeoutMs, onProgress, ...settings } = options
@@ -3941,6 +3952,15 @@ export class FDocument {
   advanceInputMarks(selection: DocumentSelection, story?: DocumentStoryRange, host?: DocumentAuxiliaryBlockHost): boolean { return this.api.advanceDocumentInputMarks(this.id, selection, story, host) }
   clearFormatting(selection: DocumentSelection, story?: DocumentStoryRange): DocumentEditorCommandResult {
     return this.executeCommand({ id: 'doc.command.clear-formatting', ...(story ? { story } : {}) }, selection)
+  }
+  /** Step each selected run, the enclosing word, or pending input through the Office size ladder. */
+  changeFontSize(direction: DocumentFontSizeDirection, selection: DocumentSelection,
+    target: { story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost } = {}): DocumentEditorCommandResult {
+    return this.executeCommand({ id: 'doc.command.change-font-size', direction,
+      ...(target.story ? { story: target.story } : {}), ...(target.host ? { host: target.host } : {}) }, selection)
+  }
+  toggleParagraphSpacing(position: DocumentParagraphSpacingPosition, selection: DocumentSelection, host?: DocumentAuxiliaryBlockHost): DocumentEditorCommandResult {
+    return this.executeCommand({ id: 'doc.command.toggle-paragraph-spacing', position, ...(host ? { host } : {}) }, selection)
   }
   refreshFields(options: Partial<Omit<DocumentStoryFieldRefreshRequest, 'stories' | 'bodySelection'>> & { selection?: DocumentSelection } = {}): DocumentEditorCommandResult {
     const state = this.getInputState(), target = textTargets(this.model())[0]

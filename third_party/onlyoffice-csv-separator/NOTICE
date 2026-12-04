@@ -1,0 +1,14 @@
+ONLYOFFICE CSV separator directive, Rust adaptation
+Original developer: Ascensio System SIA, copyright 2010-2023.
+Source: cryptpad/onlyoffice-x2t-wasm
+Commit: 17bd0351dd86be42e98382086938e18969a4e7ab
+File: core/OOXML/Binary/Sheets/Reader/CSVReader.cpp, CSVReader::Impl::Read, lines 284-305.
+Original source: https://github.com/cryptpad/onlyoffice-x2t-wasm/blob/17bd0351dd86be42e98382086938e18969a4e7ab/core/OOXML/Binary/Sheets/Reader/CSVReader.cpp
+
+Port: crates/office-io-common/src/delimited/separator_directive.rs
+Modified: 2026-12-04.
+Changes: borrowed decoded UTF-8, Unicode scalar separator, complete directive line validation,
+CRLF/LF/CR handling without consuming a following blank row, and no filesystem/SDK dependency.
+The complete original file header is retained in the adapted source.
+License and additional notices are retained in LICENSE and ATTRIBUTION alongside this NOTICE.
+The upstream code is supplied without warranty; no upstream SDK, GUI artwork, font or runtime is bundled.

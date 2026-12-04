@@ -430,3 +430,251 @@ Status: **Not accepted**. This evidence covers superscript and subscript only. I
 - 列表与命名样式的双向命令修正已落盘；编号/标题混合选区、完整增强列表模式、真实工具栏交互、生产历史和 Office 编号往返仍需运行验收。
 - 上游 header/footer segment 对应的本地 story 命名样式状态与 legacy 接线已落盘；真实工作台的选区迁移、IME/焦点恢复、撤销重做、保存重开和 Office 文件往返仍未验收。
 - 自定义 OOXML 样式、源样式继承、独立 Office 重开、生产历史与保存闭环、明暗主题、Windows IME、Canvas2D/WebGPU 和大样本性能保持未验收。
+
+<a id="doc-02-onlyoffice-font-step-and-case-2026-12-04"></a>
+
+### 2026-12-04 ONLYOFFICE 字号增减新增与大小写纠错（未验收）
+
+本批接续前线程已落盘的五种大小写命令和测试，不重新扫描 Univer。按 ONLYOFFICE Home 左到右核查，确认本地原先缺少增大/减小字号入口及对应实际命令，现补入；大小写属于已有功能纠错。本文旧运行记录均不代表本批通过。
+
+#### 固定来源和入口清点
+
+- `web-apps` commit `f79972a400c3a696490094961772d1f86fac1b82`：[Toolbar view:340](https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/documenteditor/main/app/view/Toolbar.js#L340) 的 `btnIncFontSize` / `btnDecFontSize`、533 的 `btnChangeCase`，2178/2179/2188 注入对应 Home slot；[Toolbar controller:1317](https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/documenteditor/main/app/controller/Toolbar.js#L1317) 调用 `FontSizeIn` / `FontSizeOut`，1527 调用 `asc_ChangeTextCase`。上游按 paragraph/header/richEdit/plainEdit/previewReview/viewForm/lostConnect/disableOnStart/docLock/viewMode 多原因禁用。
+- 实际 SDK 定点读取 `E:\rust_test\onlyoffice-web-comp\public\packages\onlyoffice\9.4.0-develop\sdkjs\word\sdk-all.js` 与 `sdk-all-min.js`。资源文件头为 **9.4.0 build 129**，所属固定封装提交 `99dbe255893b82fba46b82b337c571eb7d41f668`；不将其与 web-apps 10.0 私有枚举宣称兼容。SHA-256 分别为 `4194573B1A9F673E4C543A3B61D2CD6A908022F19212251557FDC8FF0DB82FAC`、`2E2F661276DDC6ECA01CE2F5302BF1DED3C7F60BC5DF10BE961DAAD9392BBE91`。
+- SDK `FontSizeIn/FontSizeOut → NUc/OUc → KB → di/gi → Hp`：8–72 使用 `8,9,10,11,12,14,16,18,20,22,24,26,28,36,48,72`；小字号采用整数步进，72 以上按 10 进位，增大上限 300，减小下限 1，72–80 减小回 72。它不同于字体选择器的中文/西文字号菜单。KB 对词内 caret 扩展至词边界后恢复 caret，边界处使用输入格式。
+- SDK `f[Asc.kb.g8a/e7a]` 绑定 `rie/qie`，常量为 221/219，Ctrl=true、Shift=false；Mac 增加 Meta 版本，即 `Ctrl/Meta+]` / `Ctrl/Meta+[`。本地遵循该来源，不把已有无 Shift 的 Comma/Period 上下标混为字号命令。
+
+| 根入口/子项 | 分类与计数 | 本地位置 | 命令/状态 |
+| --- | --- | --- | --- |
+| 增大字号、减小字号 | 常驻 2 根；扩展/独立溢出/上下文 0 | Home / 字体与样式；classic order 8.1/8.2；grid r1c9/r1c10 | `doc.command.change-font-size`，direction 1/-1；活动输入、IME、当前正文/辅助 host ACL 与扩词锁共同判断 |
+| 更改大小写 | 常驻 1 根、菜单 5 叶；本批新增根 0 | 同组 classic order 9.5；grid r2c9 | `doc.command.change-text-case`，sentence/lower/upper/capitalize/toggle；沿用正文/辅助 host 字符格式状态 |
+| 文档字体资源 | 已有扩展根，数量不变 | 为腾出新增位置从 grid r1c10 移至 r1c11、跨两行；classic order 10 | 原资源命令不变 |
+
+以上为本次小范围入口计数，不是完整 Home 或产品完成证明；全局清单由主线合并。全部按钮继续通过共享 Ribbon 的 `antdv-next Button/Tooltip`、ConfigProvider 与主题 token 渲染。
+
+#### 本地生产链路
+
+[document-font-size.ts](../../packages/office-studio/src/features/document/model/document-font-size.ts) 将已观察到的字号数值规则表达为独立类型化函数，保留分段大小写之外的原 run 属性。`documentFontSizeSelection` 仅在词内 caret 扩词，使用 `Intl.Segmenter` 的词边界；不同语言的 SDK 词边界尚未逐样本核对。没有复制/打包 SDK、字体或第二套编辑器；规则实现不依赖 SDK 私有名称，未新增包依赖。来源、版本及 SDK 权利边界沿用[源码复用文档](../ONLYOFFICE_REFERENCE_AND_PERFORMANCE.md#2-仓库版本与实际职责)：web-apps 为 AGPLv3，web-comp 根许可证不能替代随包 SDK 的具体许可。本批按观察到的规则在既有模型独立实现，未把压缩 SDK 源码搬入生产目录。
+
+[document-commands.ts](../../packages/office-studio/src/features/document/commands/document-commands.ts) 增加方向命令，通过现有 `formatText` / `formatDocumentRunRange` 逐 run 计算，支持反向、多段、混合字号和表格结构选区的空单元格。扩词前验证原 UTF-16 范围，扩词后重新核对 ACL/内容控件锁；未改变长度、选区、段落/字段/书签/批注地址。空 note/formula/image 实体保持身份。命令仅修改现有格式模型，历史、保存和 Office writer 沿原路径。
+
+[document-input-commands.ts](../../packages/office-studio/src/api/document-input-commands.ts) 的 `prepareCollapsedDocumentInputFormat` 接受可选 pending marks：词内 caret 返回至内容命令；词边界、空段落只更新输入会话，可连续增减并由下一次输入继承，不制造内容历史。主线 Studio、Facade `changeFontSize(direction, selection, {story?, host?})` 和 Workbench 接同一命令。
+
+[document-story-formatting.ts](../../packages/office-studio/src/features/document/services/document-story-formatting.ts) 覆盖六种页眉页脚的 literal run 与 PAGE 等缓存 run；legacy story 使用真实输入缓冲范围，rich story 延续 block host 的锁/权限与投影。可序列化临时 `DocumentStoryBlockFormat` 增加 `fontSizeDirection`，由已有 section mutation 消费，未增加持久 DTO 或 Worker/WASM 协议。零长度字段缓存仍更新其作者样式。正文/辅助 host 和 story 各自暴露按扩词范围检查的 capability，供 Ribbon 使用。
+
+[DocumentCanvasViewport.vue](../../packages/office-studio/src/components/document/DocumentCanvasViewport.vue) 在 body 和 legacy story 输入桥接入 SDK 的方括号快捷键，校验当前桥、焦点、组字、只读与对象选区；继续使用 `antdv-next TextArea`。工作台失活和延迟 Ribbon 回调由现有统一 execute 守卫处理。
+
+[document-text-case.ts](../../packages/office-studio/src/features/document/services/document-text-case.ts) 修复选区首字符前包含空脚注/公式 run 时错误把首个空实体当成替换字符的问题；现在仅替换真实字符、原样重新插入边界实体一次。可见自定义脚注字母标签不转换，并用等长 case-ignorable 占位排除其对句首判断的影响；在扩词前拒绝 surrogate pair 内 caret。命令请求统一使用同一模式/locale 校验。
+
+#### 草稿与剩余验证
+
+新增 [document-font-size.contract.test.js](../../packages/office-studio/tests/document-font-size.contract.test.js) 的字号边界、混合/反向选区、扩词锁、连续 Facade 输入偏好、空表格单元格、权限/UTF-16、一次 undo/redo、公开 save 重开、六种 legacy story 缓存、rich story、辅助 host 与 Ribbon 草稿；已有 [document-text-case.contract.test.js](../../packages/office-studio/tests/document-text-case.contract.test.js) 增加三个 note/Unicode 回归草稿，[document-story-input.browser.test.js](../../packages/office-studio/tests/document-story-input.browser.test.js) 增加 3 个声明/5 个计划案例，覆盖 classic/light、grid/dark、两种输入桥、Ctrl/Meta 快捷键、词内/边界行为、真实 Studio 历史、内部 saveModel 重开、组合输入及失活拒绝。
+
+本批运行结果 **0**：测试、类型检查、构建、Rust/WASM、dev/浏览器、Office 文件与性能验证全部后置；浏览器中的 `saveModel` 重开只属内部领域模型，不冒称公开格式或原生 Office 往返。静态语法、引用和 diff 检查另记主线本批结果。样式继承、复杂脚本的独立字号槽、各语言词边界、超 300 的原生样本、真实 IME、焦点/主题和大样本仍需统一验收，DOC-02 总体保持未验收。
+
+<a id="doc-02-onlyoffice-paragraph-2026-12-04"></a>
+
+### 2026-12-04 ONLYOFFICE 段落缩进、间距与清除格式纠错（未验收）
+
+本批继续原线程，仅定点读取固定 ONLYOFFICE 来源及现有实现。前文 Univer 的“普通段 first-line +20、max100、行距1–5/1–100”保留为来源历史，本节覆盖本地最终实现，不再以旧记录作为当前行为。没有重新扫描 Univer。
+
+#### 固定证据与入口计数
+
+`web-apps` 固定提交 `f79972a400c3a696490094961772d1f86fac1b82`：`apps/documenteditor/main/app/controller/Toolbar.js:1385,1392` 调用 `DecreaseIndent/IncreaseIndent`，1789调用 `put_PrLineSpacing(AUTO,value)`，1797–1814调用并回读四个 add/remove paragraph spacing API，2049调用 `ClearFormating`。`view/Toolbar.js:646–665` 的行距菜单含6倍率、段落设置入口和段前/段后切换项。
+
+`ParagraphSettings.js:93–95,130–172,209–270,349–355`：规则切换重置为auto=1、least/exact=5mm；auto允许0.5–132，物理行距最小0.3mm；段前/后spinner最大55.88cm，左右/首行缩进±55.87cm，悬挂非负。本地领域继续使用px，按96/25.4换算，不能把数值直接当mm。
+
+SDK为本页字号证据已固定的 `sdk-all.js` / `sdk-all-min.js`（封装提交 `99dbe255893b82fba46b82b337c571eb7d41f668`，9.4.0 build129，hash与许可边界同前节）。本次独立表达观察到的规则，没有复制SDK代码段、运行时、字体或资源：
+
+- `IncreaseIndent/DecreaseIndent → J3b/X1b → OL`：编号段调整level；普通段读 `Lb.Sb.Ea` 左缩进，按12.5mm向下一/上一档取整，负值先归零，交 `TB({Ea:...})`，不修改首行Te或右缩进Ra。实际函数没有本地旧100px上限。
+- `lUi/kUi/J5i/I5i → HMd`：第一选中段落实际间距决定是否操作；增加值取第一段基础样式正间距，否则12pt；全选段使用同一值。`L2i/K2i`也读首段，混合选择不能用统一值或任意段推断菜单标签。
+- `ClearFormating → Dke → zH(true,true)`同时清段落与字符直接格式，`dF`清段落，字符格式对象处理文字/输入。原本地找不到词范围就拒绝，导致空段及空白处不能清段落；本批修复。复杂继承样式清除未凭函数名认定等价。
+
+| 本地入口 | 位置及计数变化 | 命令 |
+| --- | --- | --- |
+| 清除格式 | 已有Home grid r2c2；新增根0 | clear-formatting |
+| 减少/增加缩进 | 已有段落扩展grid r1c1/r2c1、classic1/2；新增根0 | change-paragraph-indent |
+| 行距 | 已有扩展grid r1c2；6倍率不变 | format-paragraph |
+| 段落间距 | 已有扩展grid r2c2；新增叶2（段前/段后增加或删除）；原2子菜单、14数值叶保留 | toggle-paragraph-spacing及原format-paragraph |
+| 段落设置侧栏 | 原Ant Form/InputNumber/Select，新增控件0 | format-paragraph |
+
+本批只新增两项菜单叶，没有新增常驻/溢出/上下文根；数量不是产品完成证明。Ant控件仍依赖统一ConfigProvider/token与原IME/只读/权限守卫。
+
+#### 生产链路与边界
+
+[document-paragraph-indent.ts](../../packages/office-studio/src/features/document/model/document-paragraph-indent.ts) 实现12.5mm档位、导入非整数/浮点边界、负值归零及旧indent×24。原 [document-commands.ts](../../packages/office-studio/src/features/document/commands/document-commands.ts) 普通段只改indentStart，保留首行/右缩进/悬挂/段落类型；列表level路径保留。全部变化先检查权限和整段锁，继续使用半开/反向/表格/辅助host目标规则。移除旧内部 `DOCUMENT_PARAGRAPH_INDENT_MAXIMUM=100`，超过100px的普通段仍可增加。
+
+[document-paragraph-spacing.ts](../../packages/office-studio/src/features/document/model/document-paragraph-spacing.ts) 新增 `toggle-paragraph-spacing {position:'before'|'after'}`，复用format-paragraph原子事务。首段有间距则清零，否则取已知named style/文档defaultStyle正间距或16px。模型尚无完整任意自定义OOXML样式继承图，所以自定义样式基础间距仍需导入证据/样本，不声称与SDK Dcd全等。[document-toolbar-state.ts](../../packages/office-studio/src/components/document/document-toolbar-state.ts) 提供首段paragraphSpacing状态，正文及legacy故事都计算；[document-ribbon.ts](../../packages/office-studio/src/components/document/document-ribbon.ts)动态标签。`FDocument.toggleParagraphSpacing(position,selection,host?)`与菜单/注册共用命令能力和历史，legacy故事沿原block host迁移，公开导出DocumentParagraphSpacingPosition。
+
+[document-settings.ts](../../packages/office-studio/src/features/document/services/document-settings.ts) 接受有限有符号左右/首行坐标，不再把物理长度压至100px。auto行距0.5–132，least/exact最小0.3mm；非负段前/后和悬挂取消旧100px限制。[document-paragraph-settings-state.ts](../../packages/office-studio/src/components/document/document-paragraph-settings-state.ts) 换规则采用上游1x/5mm默认；[DocumentParagraphSettingsPanel.vue](../../packages/office-studio/src/components/document/DocumentParagraphSettingsPanel.vue)的Ant输入范围按上游单位适配，显示px。模型API不以spinner边界裁剪导入坐标。auto before/after、contextual spacing等完整源属性仍保留缺口。
+
+[document-clear-formatting.ts](../../packages/office-studio/src/features/document/services/document-clear-formatting.ts)保留词内路径，无词caret仍清所在段落，先验原UTF16及整段锁，支持flat/rich故事和空段。新增 [prepareDocumentClearFormattingInput](../../packages/office-studio/src/api/document-input-commands.ts)，仅collapsed且无词范围返回checked location/default marks；它不替代内容mutation。Studio先提交段落事务，revision/generation/活动owner仍匹配才发布显式highlight清除和baseline；取消、观察者重入导航不被旧结果覆盖。Workbench不再立即clearInputMarks覆盖该patch；standalone清内容后保留默认输入格式。原prepareCollapsedDocumentInputFormat继续专供字符/字号纯输入偏好，不接clear。
+
+本批无compute/WASM ABI变化，不引入第二引擎。段落尺寸仍触发现有分页准备、Worker/Rust字体计算与布局；上一批displayText仅为布局投影，text/offset/end保持源地址。本批未跑实际Worker/字体/内存测量。
+
+#### 草稿与剩余项
+
+新增 [document-paragraph-spacing-toggle.contract.test.js](../../packages/office-studio/tests/document-paragraph-spacing-toggle.contract.test.js) 4例：首段混合/反向、默认/命名样式、整段锁原子性、半开边界、story迁移、Facade历史/公开save。更新 [document-paragraph-indent.contract.test.js](../../packages/office-studio/tests/document-paragraph-indent.contract.test.js)旧预期并新增档位/负坐标/旧inset用例；[document-settings.contract.test.js](../../packages/office-studio/tests/document-settings.contract.test.js)、[document-paragraph-settings-state.contract.test.js](../../packages/office-studio/tests/document-paragraph-settings-state.contract.test.js)、[document-toolbar-state.contract.test.js](../../packages/office-studio/tests/document-toolbar-state.contract.test.js)同步范围和菜单解析。
+
+[document-clear-formatting.contract.test.js](../../packages/office-studio/tests/document-clear-formatting.contract.test.js)新增4例（空白/空段、UTF16/锁、Studio事务+后续输入、取消/重入）；[document-story-formatting.contract.test.js](../../packages/office-studio/tests/document-story-formatting.contract.test.js)新增flat/rich空白故事1组。[document-story-input.browser.test.js](../../packages/office-studio/tests/document-story-input.browser.test.js)更新已有4个缩进场景预期，新增正文/flat空白清除2例、段前标签与生产撤销1例。saveModel只是内部模型重开，不是DOCX往返。
+
+测试/类型检查/build/Rust/WASM/dev/浏览器/Office往返/性能全部未执行。任意样式继承、复杂编号缩进、真实混合方向/多页布局、超宽/负缩进、会话重入及真实IME、原生Office写出继续未验收；本批不声称性能优化或全量达标。
+
+本批实际静态结果：22个TS/JS语法及1302个相对引用、2个Vue script及176个相对引用、解码浏览器fixture、18个本节文件链接均零失败；涉及Docs及协调共享文件的`git diff --check`通过。没有执行测试或类型检查。清除输入默认继续复用现有story默认9pt（正文取文档defaultStyle），该已有故事默认与任意导入Office样式的等价性仍待验证；本批没有借此推定所有样式继承已完成。
+
+<a id="doc-02-contextual-auto-spacing-2026-12-04"></a>
+
+### 2026-12-04 相同样式与自动段落间距、继承来源接线（未验收）
+
+本节续接上批，覆盖上文“auto before/after、contextual spacing 缺口”及自定义 DOCX 样式间距恢复的对应部分。没有重新清点 Univer。全部修改仍处实现阶段，以下生产代码和草稿不等于真实 Office/浏览器验收。
+
+#### 固定来源与已确认差异
+
+固定 `web-apps` 提交同前节。`apps/documenteditor/main/app/view/ParagraphSettings.js:154,173` 的段前/后输入允许 Auto，331/339 调用 `put_LineSpacingBeforeAfter`，345 调用 `put_AddSpaceBetweenPrg`，482/521–523 读取 `ContextualSpacing` 并保留 mixed。原本地公开段落 DTO 已接受 `beforeAutoSpacing/afterAutoSpacing/contextualSpacing`，但 `documentParagraphStyleFromBody`、领域模型和实际布局没有消费；保留原始 JSON 不能证明该能力已实现。
+
+固定 SDK `sdk-all-min.js` 的 `GWi/N3i` 映射 `Su` 为 contextual；`d_j` 调用 `FW`。`Crf` 的 Auto 仅设置 `IA/Qz=true`，数值设置同时写 `Dj/xh`、清除相应 Auto 与行单位字段。`sdk-all.js` 的 `AscWord.nJ.SRc/aoc` 自动距离为 **14pt**；`Xh` 对相邻段落用 `max(previousAfter,currentBefore)-previousAfter` 计算本段额外段前量，按样式 ID 抑制相应 contextual 侧，同样式且同编号实例抑制对应 Auto 侧；host 起始自动段前为零、单元格末尾自动段后为零。数值相等不等于相同样式。
+
+另确认 `L2i/K2i` 与 `HMd` 的增删菜单读取存储的 `Dj/xh`，并不以 Auto 派生的14pt判断；`gK({Dj/xh},false)` 保留每个段落的 Auto 标志。因此本地增删命令继续按首段存储数值决定标签/目标，保留每段 Auto；用户在数值输入或 `format-paragraph` 显式设置段前/后数值时才关闭相应 Auto。二者不可合成一条“所有数值操作都清Auto”规则。
+
+SDK版本、hash和许可边界沿用前节：本批独立表达观察到的行为，没有复制压缩SDK代码、运行时、字体或资源。上游跨复杂容器/表格样式及兼容模式行为仍需原生样本核实。
+
+#### 入口与生产链路
+
+已有段落设置侧栏新增 **3个 Ant Checkbox/FormItem**：自动段前、自动段后、不在相同样式段落间添加间距；未新增 Ribbon 常驻/扩展/溢出/上下文根，原有两项物理距离输入保留。Auto 模式或模式混合时相应数值输入不可编辑，取消 Auto 后恢复作者数值。三个开关支持 mixed、只读和原有IME/权限/整段锁守卫，复用 `doc.command.format-paragraph`、同一历史与保存链路；中英文字段由统一翻译表提供。Checkbox 与混合状态接口参考 Context7 的 [Antdv Next官方文档](https://github.com/antdv-next/antdv-next/blob/main/docs/src/pages/components/checkbox/index.en-US.md)，主题与弹层仍经原 ConfigProvider/token。
+
+- [document-paragraph-spacing.ts（模型）](../../packages/office-studio/src/features/document/model/document-paragraph-spacing.ts) 区分显式物理距离与Auto模式，记录公开继承开关的显式写入；toggle使用公开已解析 `basedOn` 或 `officeParagraphSpacingSource.inherited` 的基础间距，已手动切换内置命名样式时采用当前样式值。`document-settings.ts` 与命令共享校验/原子提交；不向模型回写布局距离。
+- [document-body-style.ts](../../packages/office-studio/src/api/document-body-style.ts)、[document-body-paragraph.ts](../../packages/office-studio/src/api/document-body-paragraph.ts)、[document-paragraph-style.ts](../../packages/office-studio/src/api/document-paragraph-style.ts) 映射三个开关，保留缺省与显式false；公开 `basedOn` 仍复用原解析器，`univerParagraphPaginationResolution` 增加 flags baseline/authored、resolved styleId及基础间距。未改动的继承flag不会被保存成直接格式；同值显式API写入仍保留。手动命名样式/清除格式记录当前样式身份，公开保存移除旧custom styleId；布局不把旧来源ID误当成当前样式。
+- [document-paragraph-spacing.ts（布局）](../../packages/office-studio/src/features/document/layout/document-paragraph-spacing.ts) 统一传统段落间距合并、contextual/Auto及编号实例比较。由 [document-paragraph-border.ts](../../packages/office-studio/src/features/document/layout/document-paragraph-border.ts) 接入正文、keep-chain预估、表格内容测量、辅助host及打印共用布局；边框空间继续保留独立计算。非传统模式保留原本的距离累加模式，三个作者开关仍参与各侧距离。正文显式break、表格与结构宿主阻断同级邻接。单元格测量明确传递真正末尾以抑制Auto段后，非单元格host不借用该规则。
+- [document-page-stories.ts](../../packages/office-studio/src/features/document/layout/document-page-stories.ts) 与 [story-rendering.ts](../../packages/office-studio/src/features/document/services/story-rendering.ts) 保留legacy段落metadata身份并采用同一规则；[document-note-layout-common.ts](../../packages/office-studio/src/features/document/layout/document-note-layout-common.ts) 的首行预估采用同一间距及边框起始量。富story、note、textbox走原块布局，没有新增权威排版引擎或WASM ABI。
+
+主任务协同落盘：[domain/model.ts](../../packages/office-studio/src/domain/model.ts) 增加三可选boolean；[documentNormalizer.ts](../../packages/office-studio/src/parser/documentNormalizer.ts) 读取 Duke `style.spacing.beforeAutoSpacing/afterAutoSpacing` 和顶层 `contextualSpacing`，拒绝非法类型并保留显式false。Rust原有 Duke 已解析/继承这些字段，本批没有新增重复解析器。[document_paragraph_spacing_source.rs](../../crates/office-parser/src/document_paragraph_spacing_source.rs) 复用现成 `story_style_sheet`/`ParsedStyleSheet`，输出 `details.officeParagraphSpacingSource={version:1,inherited:{spaceBeforePx,spaceAfterPx,三个可选boolean},styleId?}`；normalizer校验并复制至同名metadata，覆盖body/table/header/textbox来源。
+
+[docx.rs](../../crates/office-writer/src/docx.rs)、[docx_default_style.rs](../../crates/office-writer/src/docx_default_style.rs) 写出 Auto/contextual 并保留数值与显式false；[docx_source_story.rs](../../crates/office-writer/src/docx_source_story.rs) 分别更新 before/after/line/auto 属性，避免改一侧间距就无条件清两侧Auto。legacy未映射属性继续保留原始来源。二进制DOC尚未新增任意自定义样式基础间距来源，复杂table style inheritance未凭普通basedOn认定完成。
+
+#### 草稿与未验收项
+
+新增 [document-paragraph-auto-spacing.contract.test.js](../../packages/office-studio/tests/document-paragraph-auto-spacing.contract.test.js) **9例**：传统相邻最大值与源不变、同样式/不同样式/单侧抑制/显式break、14pt与首段/同编号、表格末尾Auto、legacy页眉布局、公开basedOn/默认styleId/显式false/同值写入/基础间距恢复、命令混合/半开/锁、真实Studio历史和保存重开、Duke DTO正常/非法值与baseline保留。更新设置默认值草稿。新增 [document-story-input.browser.test.js](../../packages/office-studio/tests/document-story-input.browser.test.js) **1例**，通过真实Ant侧栏开关修改legacy页眉，检查数值输入状态、其他story隔离、撤销重做、焦点及内部saveModel重开。
+
+主任务补 [document_paragraph_spacing_source_tests.rs](../../crates/office-parser/src/document_paragraph_spacing_source_tests.rs)、[docx_source_story_tests.rs](../../crates/office-writer/src/docx_source_story_tests.rs) 及 `docx_default_style.rs` 中的Rust草稿：现成styles继承、字段独立来源合并、body/table/header writer→parser。全部草稿未运行。无测试、类型检查、build、Rust/WASM、dev、浏览器、Office往返或性能结果。
+
+剩余必须核实：跨物理页/栏顶部的兼容间距、复杂嵌套表格/容器的外部邻段contextual规则、条件表格样式继承、二进制DOC自定义样式baseline，以及真实中英文混排/空段/边框/多页/IME与主题/焦点。普通同级邻接与当前host边界已有实现，不能据此宣称所有Word兼容选项与复杂样式继承已等价；DOC-02保持未验收，无性能优化或全量完成声明。
+
+本批实际只读静态检查：**19个TS/JS文件、259个相对引用，1个Vue script及6个相对引用，解码后的浏览器fixture、19个本节本地证据链接均零失败**；9个contract声明已按文本计数。涉及文件的 `git diff --check` 通过。未执行任何测试、类型检查、构建、Rust/WASM或运行时验证。
+
+<a id="doc-02-physical-frame-spacing-2026-12-04"></a>
+
+### 2026-12-04 物理页、栏首段前间距与重排来源（未验收）
+
+本节继续修正上一节列出的物理页/栏顶部间距；未新增工具栏或侧栏入口，常驻、扩展、溢出及上下文入口计数均增加0。原有段落属性、同一命令/历史/公开保存与原生写出保持作者数值，本批只改变派生布局，不把被抑制的间距写回文档。
+
+#### 上游依据及适用边界
+
+固定 `onlyoffice-web-comp` 提交、SDK 9.4.0 build129、两份 SDK hash 与许可边界沿用前节。定点查阅 `public/packages/onlyoffice/9.4.0-develop/sdkjs/word/sdk-all.js` 的 `ZD` 与 `PD` 及对应首行/边框调用；本地独立表达观察到的行为，没有复制压缩实现。
+
+- `ZD` 同时控制段落首行与边框的段前量。参数中的相对段落片段与 `Gi` 返回的实际物理页不是同一坐标：分栏可能改变相对片段而不换物理页。
+- 相对片段为0时，前一个有效流元素不存在、仍在同一或更晚物理页、不是段落、或拥有节属性时，保留段前量；前段结束在较早页时抑制。不能把所有“栏首”一概归零。
+- `PD/$F/Ktb` 区分真正续行、初始空片段和只有手动换页/换栏的片段。正文第一节的首行因自动换页、keep/widow或空间预留迁移到后续帧时抑制；手动内容break与段落 `pageBreakBefore` 不是同一种边界。
+- 后续节在其实际起始物理页上的迁移保留段前量，后续页迁移抑制。普通非Document宿主使用自身分支；表格单元格不能直接套正文页首归零规则。SDK还专门区分 `AscFormat.H9` 多帧宿主，本批不声称覆盖全部绘图容器兼容语义。
+- SDK明确存在兼容版本不高于14时、`pageBreakBefore` 保留段前量的分支。该批落盘时尚无已经核实的兼容版本传递契约，先实现现代正文分支；后续共享mode契约及旧版本分支见[兼容版本与单元格分页补充](#doc-02-compatibility-cell-pagination-2026-12-04)，仍须实际验收。
+
+#### 生产链路
+
+[document-section-flow.ts](../../packages/office-studio/src/features/document/layout/document-section-flow.ts) 记录初始、自动换页、自动换栏、内容break、段前分页及节边界。首行起始来源只引用当前派生栏对象，区分“原本在此栏开始”与“首行尚未放置就迁移”。`paragraphSpaceBefore` 结合正文/辅助宿主、真实节首页和当前位置返回有效值。`ensureRoom/keepContentTogether` 的可选重新计量回调在每次换帧后更新所需高度，避免旧段前量把可容纳首行的新栏再次跳过；重排与独立栏分支复制真实节首页映射。
+
+[document-pagination-layout.ts](../../packages/office-studio/src/features/document/layout/document-pagination-layout.ts) 将有效段前量接入普通首行、keepLines、keepNext及widow预估；keep链只调整当前开头，后续段仍按相邻边界规则合并。迁移即重新处理，即使栏宽不变。装饰容器的预排将原始首行帧交给子段，避免父容器提前换页后丢失迁移依据。
+
+[document-block-layout.ts](../../packages/office-studio/src/features/document/layout/document-block-layout.ts) 与 [document-paragraph-layout.ts](../../packages/office-studio/src/features/document/layout/document-paragraph-layout.ts) 把段前量纳入实际首行占高，在字体实测、图片环绕、脚注页下限或widow规则再次迁移时重新判定；续行不重复添加。图片/图形/图表锚点与首行环绕使用同一有效起始位置；同帧避障消耗垂直空间不会重新恢复已抑制的段前量。原边框起始量保持独立，文本UTF16位置与模型格式不变。
+
+[document-layout-types.ts](../../packages/office-studio/src/features/document/layout/document-layout-types.ts) 的 `LayoutLine.paragraphSpaceBefore` 和 [document-column-balance-coverage.ts](../../packages/office-studio/src/features/document/layout/document-column-balance-coverage.ts) 的首行续排值只属于派生布局/重放。源片段从文档中间开始时，原先已抑制的开头不能被误当成“文档首段”而恢复，也不能丢失原来有效的Auto/相邻合并结果。没有新增文档字段、Facade方法或Worker/WASM任务ABI。
+
+[document-footnote-layout.ts](../../packages/office-studio/src/features/document/layout/document-footnote-layout.ts)、[document-footnote-story-flow.ts](../../packages/office-studio/src/features/document/layout/document-footnote-story-flow.ts)、[document-note-layout-common.ts](../../packages/office-studio/src/features/document/layout/document-note-layout-common.ts) 明确辅助宿主；尾注已有辅助segment及富story的原host元数据继续复用。单元格及嵌套表格仍由原独立内容测量/续排行为处理，不在外部正文页首抹掉单元格自身段前量。
+
+#### 草稿与验证状态
+
+新增 [document-paragraph-frame-spacing.contract.test.js](../../packages/office-studio/tests/document-paragraph-frame-spacing.contract.test.js) **13个未运行契约草稿**：文档首段fixed/Auto与源不变、自动分页、显式page/column及连续break、现代pageBreakBefore、keepNext同页换栏与后继间距、keepLines/widow与源偏移、长段续页、自然栏首与空初始帧迁移差异、后续节首页/续页、装饰容器、辅助/非传统模式、嵌套单元格、栏重放保留抑制结果及精确源覆盖。它们调用真实布局链路，没有以按钮可见或空测试替代行为断言。
+
+本批尚无浏览器、Office样本/往返或性能验收。旧兼容版本、连续节起始归属的复杂导入样本、跨容器外部邻段/条件表格样式、全部多帧绘图宿主，以及浮动对象/边框/脚注重排的真实Office等价性继续未验收；本批不声称全量完成或性能达标。
+
+本批实际静态检查：**10个TS/JS文件语法、119个相对引用、10个本节本地证据链接均零失败**；13个契约声明已按文本计数，涉及文件的 `git diff --check` 通过。未执行测试、类型检查、前端构建、Rust/WASM、dev、浏览器、Office往返或性能基准。
+
+<a id="doc-02-pagination-keeps-2026-12-04"></a>
+
+### 2026-12-04 四项分页属性、长 keepNext 链与真实首行/后继预留（未验收）
+
+本节延续已有四分页开关的生产链路，重点修正预排与实际分页不一致。上文页首间距事实继续复用；本节还纠正上一节来源文件名：`ZD/PD` 核心实现位于固定 `sdk-all.js`，不是含API桥的 `sdk-all-min.js`。没有重新扫描 Univer，也没有修改兼容模式默认值。
+
+#### 入口、固定来源与差异
+
+固定 `web-apps` 的 `ParagraphSettingsAdvanced.js:343–380,939–943` 分别向 `_changedProps` 写 `PageBreakBefore/KeepLines/WidowControl/KeepNext`，回读时把 null/undefined 显示为mixed。模板 `ParagraphSettingsAdvanced.template` 的 Line & Page Breaks 为2×2：第一行左段前分页、右段中不分页，第二行左孤行控制、右与下段同页；第三行另有禁止行号，未计入这四项。此处为高级对话框扩展叶4；本批新增常驻/扩展/溢出/上下文入口均0。本地原有四个Ant Checkbox/FormItem继续共用 `doc.command.format-paragraph`，布局呈现不同不自动算功能错误。
+
+固定封装仓库、SDK版本与hash沿用前节；本次只定点核对四项的字段和分页调用：
+
+- `sdk-all.js` 的公开映射 `gqe/oBe` 对应 KeepLines=`Ls`，`hqe/pBe` 对应 KeepNext=`Zs`，`ire/yCe` 对应 WidowControl=`Dv`，`Aqe/uJd` 对应 PageBreakBefore=`ov`。对应设置函数写历史后标记重排；没有将四项合成一个总开关。
+- `XG` 在首片段溢出时按 keepLines/孤行与兼容版本处理首行回退；分页主循环也检查最后孤行并回溯。即使初步测量可容纳，实际浮动对象/行布局仍参与判断，不能只在输入属性时或整栏预估时检查。
+- `vs` 在后继起始片段为空时沿有效前驱 `Zs` 链回溯，停于节属性、已跨多个片段或显式边界；这里没有“只处理前32段”的语义。既有 Univer 证据中的32段约束保留为来源历史，本地当前功能以完整可容纳链为目标，32只作协作让出间隔。
+- `AscWord.Table=Gf`，表格 `Gf.Pm` 与段落 `RG` 都调用 `vs`。因此正文段落的 keepNext 也约束紧随的表格起始片段。本地原先把所有非文本后继都截断，不能称为与上游一致。
+
+四项已有领域boolean/校验、缺省继承与显式false、公开BooleanNumber、同值作者来源、半开选区/内容锁、混合状态及历史链路，本次未发现需复制另一套命令的理由。既有引用块自动生成与作者覆盖机制继续保留。旧compatibility≤14/15+、表格内段落的完整优先级、行号等其他高级能力仍须按各自契约继续完成，不从四个开关名称推定验收。
+
+#### 实际修正与计算边界
+
+[document-pagination-layout.ts](../../packages/office-studio/src/features/document/layout/document-pagination-layout.ts) 的 keep链改为生成器，每32个成员报告进度，逐段复用 `measureDocumentParagraphSteps`。可容纳链不会因第33段被截断；只有已知高度（扣除可能抑制的首段before）超过真实页面容量才结束无效后缀测量。显式break/后段pageBreakBefore继续截断。更新了原 [document-quote-pagination.contract.test.js](../../packages/office-studio/tests/document-quote-pagination.contract.test.js) 的32断言，它验证让出间隔而不是功能上限。
+
+[document-paragraph-flow-measurement.ts](../../packages/office-studio/src/features/document/layout/document-paragraph-flow-measurement.ts) 在首行尚未发布时，使用实际当前页浮动障碍与生产行包装器测量单/双环绕带、可变行高、后续上下环绕空隙及note页下限。测量不移动光标、不发布文字、不改变图片锚点；超过实际整页容量后有限结束。每个真实帧只做一次keep预检，源偏移必须前进；同物理行的多个带按一行计高。
+
+[document-paragraph-layout.ts](../../packages/office-studio/src/features/document/layout/document-paragraph-layout.ts) 将实际行测量用于keepLines/keepNext首行承诺；没有浮动障碍时复用已有测量。超高段在满高新栏放宽以有限推进，不删除文本。 [document-block-layout.ts](../../packages/office-studio/src/features/document/layout/document-block-layout.ts) 提供当前栏的尾部保留回调，移到不同栏宽后重测后继keepLines/widow opening/边框与间距，实际行循环及换帧继续刷新，避免上一栏估计把段尾和后继拆开。[document-section-flow.ts](../../packages/office-studio/src/features/document/layout/document-section-flow.ts) 新增只读当前页障碍判断，复用现有边界及让出流程。
+
+[document-table-opening.ts](../../packages/office-studio/src/features/document/layout/document-table-opening.ts) 从现有表格测量取得首个可显示的行/对象，包含并行单元格相交行、可容纳的不可拆首行、表格段前量和offset。预排keep链和实际段尾保留共用此高度；超高不可拆行仍沿既有表格有限分片，不创建第二套表格布局。原表格cell自身的四项分页规则未在本批实现；“段落后接表格”与“表格内段落分页”是不同覆盖面。
+
+本批仍处现有Docs布局计算域，复用同一模型、测量、Canvas及分页Worker链路；没有新增主线程UI算法、模型字段、公开Facade接口、Rust或WASM任务ABI。内部变化为keep扫描常量重命名成 `DOCUMENT_KEEP_NEXT_YIELD_INTERVAL`、`layoutDocumentParagraphSteps` 的尾部高度可接受回调，及新增两个布局测量模块。新增预测会增加复杂浮动段测量工作，未做相同数据集实测，不声称性能已优化。
+
+#### 草稿、检查与剩余项
+
+新增 [document-pagination-keeps.contract.test.js](../../packages/office-studio/tests/document-pagination-keeps.contract.test.js) **9个未运行契约草稿**：40段可容纳链与协作进度、80段超高有限推进、单带keepLines、双带和后续上下避障、不同宽度续栏的后继保留、段落后接可拆/不可拆表格、长前段与超高表格首片段、显式break/pageBreakBefore优先、四属性混合状态/独立历史/公开保存重开。调用现有真实布局和Studio命令链，不用渲染快照充数。
+
+现有纯段落widow及pageBreakBefore草稿继续复用，本批没有凭它们宣称复杂多带孤行、后继自身浮动对象、整条keep链成员被独立障碍改变的回溯、表格内keep/widow、跨节/跨note优先级已全等。原生兼容版本和Office文件往返由共享链路继续协调；真实浏览器、打印、Office样本、IME/主题/焦点及性能验收仍后置。所有本批功能保持未验收。
+
+本批实际只读静态结果：**8个TS/JS语法文件、83个相对引用、8个本节本地证据链接均零失败**；9个新契约声明已按文本计数，涉及tracked文件的 `git diff --check` 通过。没有运行测试、类型检查、前端构建、Rust/WASM、dev、浏览器、Office往返或性能基准。
+
+兼容契约协调补记：该批结束时共享原生契约尚在主任务处理中。定点核实 `sdk-all.js` settings构造令 `SSc=AscCommon.sad`，`iS()/OIa()`回读该值；`sdk-all-min.js` 定义 `sad=12`、`gUd=12`、`ODa=14`、`Zta=15`，因此SDK内存未设置mode时默认为12，不是15。OOXML序列化 `$gk` 存在写出上下文 `qid===false` 时采用15的分支，qid完整来源未核实。后续共享契约和布局接入见[下一节](#doc-02-compatibility-cell-pagination-2026-12-04)，本段保留协调时点，不作为当前缺口重复计数。
+
+<a id="doc-02-compatibility-cell-pagination-2026-12-04"></a>
+
+### 2026-12-04 兼容版本、段前分页间距与单元格分页属性（未验收）
+
+本节接续前两节，接入已协调的文档兼容设置并修正单元格非首段的 keepLines。四项分页属性沿原有Ant Form/Checkbox、格式命令、权限、历史及公开保存路径；本批新增常驻/扩展/溢出/上下文入口均0，没有新增UI依赖、Facade方法或另一套排版引擎。
+
+#### 固定来源及已核实的宿主区别
+
+沿用 `onlyoffice-web-comp` 提交 `99dbe255893b82fba46b82b337c571eb7d41f668`、SDK 9.4.0 build129及前节hash/许可证记录，定点读取 `public/packages/onlyoffice/9.4.0-develop/sdkjs/word/sdk-all.js` 的 `ZD/PD/RG/XG/vs` 和Document/Cell映射，常量定义见 `sdk-all-min.js`。本地按观察到的语义独立实现，没有复制压缩SDK函数、引入商业SDK或更换权威模型。
+
+- `ZD` 在段落尚未输出首行的迁移中，对兼容版本≤14且 `ov`（pageBreakBefore）为true保留段前间距；随后再次迁移仍走该例外，不只看最近一次换页原因。缺省设置为12已由settings构造及常量核实；15采用前节现代规则。此分支不把普通自动溢出也改为保留。
+- `AscWord.Document=df`，单元格内部内容是 `Ff`，cell的 `n8a` 与内容/段落的 `jv` 委托确认表格宿主身份。`vs` 入口要求 `a.Ba instanceof df`，因此单元格 keepNext 不进入正文前驱链回溯；正文段落后接表格仍按前节实现。
+- 两处孤行回溯分支要求段落父级为Document。`RG` 的 pageBreakBefore 仅处理Document或正文block-level SDT祖先，普通表格单元格不满足该条件。本地保留单元格上的作者flag及保存能力，不借用正文两行/整页回溯。
+- `XG` 的 keepLines 在≤14分支遇到 `a.jv()` 为true时不回退；≥15且存在前驱 `a.eo`、初始片段时允许退回段落开头。普通单元格首段没有前驱，不按这条规则整段搬移；非首段可能搬移，超高段已输出实际首片段后不能永远被重新保留。`YG` 的数学特殊情况尚未完整核实。
+
+以上来源证明的是相应宿主分支，不据此宣称所有复杂表格/SDT/数学对象的分页优先级已等价。
+
+#### 共享契约与本地生产链路
+
+主任务落盘的 [document-compatibility.ts](../../packages/office-studio/src/features/document/model/document-compatibility.ts) 提供 `documentCompatibilityMode`，读取 `metadata.documentCompatibility={version:1,mode?:u32,sourceXml?:string}`，mode缺省返回12。原生DTO经 [documentNormalizer.ts](../../packages/office-studio/src/parser/documentNormalizer.ts) 投影到同一元数据，公开snapshot验证复用该契约；原生 `settings/compat` 读写与来源子树保留由 [document_compatibility.rs](../../crates/office-io-common/src/document_compatibility.rs) 和 [docx_compatibility.rs](../../crates/office-writer/src/docx_compatibility.rs) 负责。本节仅消费这项共享契约，没有增加第二个默认值来源或layout-only持久化字段；原生往返未在本批运行。
+
+[document-section-flow.ts](../../packages/office-studio/src/features/document/layout/document-section-flow.ts) 将兼容mode接入有效段前量判断；[document-pagination-layout.ts](../../packages/office-studio/src/features/document/layout/document-pagination-layout.ts) 与 [document-block-layout.ts](../../packages/office-studio/src/features/document/layout/document-block-layout.ts) 在预排、装饰首段和实际首行路径传入解析后的 pageBreakBefore。12/14例外保留原物理间距/Auto计算结果，15抑制；作者值和普通自动分页规则不被改写。
+
+[document-layout-types.ts](../../packages/office-studio/src/features/document/layout/document-layout-types.ts) 的派生display携带mode与默认keepLines，正文/辅助布局通过 [document-auxiliary-layout.ts](../../packages/office-studio/src/features/document/layout/document-auxiliary-layout.ts) 等现有入口传给嵌套测量。[document-block-measurement.ts](../../packages/office-studio/src/features/document/layout/document-block-measurement.ts) 为传统模式下≥15的非首cell段落、未输出首行且keepLines解析为true的情况生成软保留区间；继承defaultStyle，显式false覆盖。区间包含有效段前、首尾边框及文本高度，排除独立段后距离；不会写入作者模型或保存数据。每个直接内容容器有自身前驱边界，嵌套表格的cell重新判断首段。
+
+[document-table-measurement.ts](../../packages/office-studio/src/features/document/layout/document-table-measurement.ts) 区分硬性行/图片和可放宽的row/paragraph区间。段落区间记录首个实际行的结束位置，坐标随嵌套偏移、裁剪及插入页间留白同步变换；只消耗开头留白不算输出首行。原始行、单元格、合并owner及source continuation继续复用。[document-table-layout.ts](../../packages/office-studio/src/features/document/layout/document-table-layout.ts) 优先把可容纳非首段移到后续帧，超高段先换到完整栏再按真实行有限拆分；输出首行后不重新保留其后缀，不同栏宽由原source continuation重新测量。不可拆row保持既有优先级。
+
+并行cell可能在某个kept段起点处跨越另一cell的首行；满高栏仍不能放置该前缀时，本地先放宽段落偏好，再按完整行推进，避免无限空页。超高对象兜底同时包住与其相交的peer行，修正只输出一行就消耗另一cell未显示后缀的风险。这里是保源且有限推进的本地冲突处理，尚需真实Office样本核对精确优先级，不以此认定复杂并行表格全等。[document-table-opening.ts](../../packages/office-studio/src/features/document/layout/document-table-opening.ts) 与 [document-note-layout-common.ts](../../packages/office-studio/src/features/document/layout/document-note-layout-common.ts) 的首对象预留同步区分软保留与硬行，避免把整段误当单个字形。
+
+本批仍在既有Docs布局计算域，Canvas及分页Worker复用同一实现；没有新增Rust计算任务、WASM内存视图或跨线程ABI。共享mode原生IO由主任务负责，适用既有类型化DTO/Worker协议；没有新增性能达标声明。
+
+#### 草稿、静态检查与保留缺口
+
+[document-paragraph-frame-spacing.contract.test.js](../../packages/office-studio/tests/document-paragraph-frame-spacing.contract.test.js) 新增2个契约草稿，文件合计15个声明：无原生来源/无mode/12/14/15的段前分页间距、再次引用页迁移与普通自动分页区别。原现代模式fixture显式指定15，避免把缺省值误当15。
+
+新增 [document-table-paragraph-pagination.contract.test.js](../../packages/office-studio/tests/document-table-paragraph-pagination.contract.test.js) **13个未运行契约草稿**：缺省及12/14/15/16；首cell段不回退；其他三flag保留；defaultStyle继承/显式false/非传统模式；超高段与UTF16覆盖；宽窄双向续栏；仅开头留白及真实首行后的source continuation；嵌套cell；并行错位行；不可拆row；冲突keep前缀；相交超高peer行；四flag真实命令历史和公开save重开。断言调用生产布局与Studio，不以静态区间声明替代编辑闭环。
+
+本批运行验证全部后置。保留未验收：复杂数学 `YG`、block-level SDT特殊祖先、表格条件样式继承、并行/合并cell互相冲突的多段keep与精确Office分页、复杂跨note/节优先级、二进制DOC兼容来源、真实浏览器/打印/原生文件往返及性能。前节列出的多带孤行、后继浮动对象和完整keep链障碍回溯仍未由本批覆盖。没有把有限实现批次作为DOC-02全量完成，也不据静态检查声称行为验收。
+
+本批实际只读静态结果：**12个TS/JS语法文件、151个相对引用、16个本节本地证据链接均零失败**；frame-spacing合计15个、cell-pagination新增13个契约声明已按文本计数，涉及tracked文件的 `git diff --check` 通过。未执行测试、类型检查、前端构建、Rust/WASM、dev、浏览器、Office往返或性能基准。

@@ -31,6 +31,9 @@ mod slicer;
 #[cfg(target_arch = "wasm32")]
 mod slicer_wasm;
 mod sort;
+mod remove_duplicates;
+#[cfg(target_arch = "wasm32")]
+mod remove_duplicates_wasm;
 mod text_to_columns;
 #[cfg(target_arch = "wasm32")]
 mod text_to_columns_wasm;
@@ -99,6 +102,9 @@ pub use slicer::{
 #[cfg(target_arch = "wasm32")]
 pub use slicer_wasm::*;
 pub use sort::StableNumericSort;
+pub use remove_duplicates::{RemoveDuplicates, RemoveDuplicatesParams};
+#[cfg(target_arch = "wasm32")]
+pub use remove_duplicates_wasm::*;
 pub use text_to_columns::{TextToColumns, TextToColumnsMemory, TextToColumnsParams, TextToColumnsResult};
 #[cfg(target_arch = "wasm32")]
 pub use text_to_columns_wasm::{create_text_to_columns, TextToColumnsOwnedResult, TextToColumnsStepper};

@@ -85,6 +85,54 @@ function peers(model, host) {
 }
 const persistent = model => { const result = cloneModel(model); delete result.modified; return result }
 
+test.each([['body', undefined], ['header', hostCases[0][1]]])('%s move-to-offset consumes public table delimiters and preserves one transaction', (label, host, t) => {
+  const model = fixture(), blocks = [paragraph('move-before', 'Before😀'), tableBlock('source', 1, 1),
+    paragraph('move-middle', 'Middle'), tableBlock('destination', 2, 2), paragraph('move-after', 'After')]
+  if (host) putHost(model, host, blocks); else model.blocks = blocks
+  const { studio, document } = open(t, model), segmentId = host ? documentSegmentIdForHost(document.getModel(), host) : ''
+  const source = document.getTable('source', segmentId), destination = document.getTable('destination', segmentId)
+  const before = cloneModel(document.getSegmentModel(segmentId).blocks), untouched = host ? cloneModel(document.getModel().blocks) : undefined
+  const history = undoCount(studio, document), offset = destination.getRange().endOffset
+  assert.equal(source.moveTableToOffset(offset), true)
+  assert.deepEqual(document.getSegmentModel(segmentId).blocks.map(block => block.id), ['move-before', 'move-middle', 'destination', 'source', 'move-after'])
+  assert.equal(undoCount(studio, document), history + 1)
+  if (host) assert.deepEqual(document.getModel().blocks, untouched)
+  const changed = cloneModel(document.getSegmentModel(segmentId).blocks)
+  assert.equal(document.undo(), true); assert.deepEqual(document.getSegmentModel(segmentId).blocks, before)
+  assert.equal(document.redo(), true); assert.deepEqual(document.getSegmentModel(segmentId).blocks, changed)
+  assert.deepEqual(open(t, document.save()).document.getSegmentModel(segmentId).blocks, changed)
+})
+
+test('public move-to-offset resolves a text split after a preceding nested table', t => {
+  const model = createBlankDocument(); model.id = 'public-table-move-split'
+  const preceding = tableBlock('preceding', 1, 1)
+  tableForBlock(preceding).rows[0].cells[0].blocks.push(tableBlock('nested', 1, 1))
+  model.blocks = [tableBlock('moving', 1, 1), paragraph('gap', 'Gap'), preceding, paragraph('destination', 'Before😀After')]
+  const { document } = open(t, model), stream = document.getBody().dataStream
+  const offset = stream.indexOf('Before😀After') + 'Before😀'.length
+  assert.equal(document.getTable('moving').moveTableToOffset(offset), true)
+  const blocks = document.getModel().blocks
+  assert.deepEqual(blocks.slice(0, 4).map(block => block.id), ['gap', 'preceding', 'destination', 'moving'])
+  assert.equal(blocks[2].runs.map(run => run.text).join(''), 'Before😀')
+  assert.equal(blocks[4].runs.map(run => run.text).join(''), 'After')
+  assert.equal(document.getTable('nested').getCellText(0, 0), '0,0')
+})
+
+test('public table move rejects invalid UTF-16, row delimiters, its own contents and denied targets atomically', t => {
+  const model = createBlankDocument(); model.id = 'public-table-move-invalid'
+  model.blocks = [paragraph('before', 'A😀B'), tableBlock('moving', 1, 1), tableBlock('other', 1, 1), paragraph('after', 'After')]
+  const { studio, document } = open(t, model), table = document.getTable('moving'), other = document.getTable('other')
+  const before = persistent(document.getModel()), history = undoCount(studio, document)
+  for (const offset of [-1, 1.5, 2, document.getBody().dataStream.length + 1, other.getRange().startOffset + 1,
+    table.getCellContentRange(0, 0).startOffset + 1]) assert.throws(() => table.moveTableToOffset(offset))
+  assert.equal(table.moveTableToOffset(table.getRange().startOffset), false)
+  assert.deepEqual(persistent(document.getModel()), before); assert.equal(undoCount(studio, document), history)
+  const denied = cloneModel(model); denied.permissionRules = [{ id: 'deny-target', scope: 'paragraph', targetId: 'after', action: 'edit', effect: 'deny', userIds: [] }]
+  const opened = open(t, denied), deniedBefore = persistent(opened.document.getModel()), deniedHistory = undoCount(opened.studio, opened.document)
+  assert.throws(() => opened.document.getTable('moving').moveTableToOffset(opened.document.getBody().dataStream.indexOf('After') + 2))
+  assert.deepEqual(persistent(opened.document.getModel()), deniedBefore); assert.equal(undoCount(opened.studio, opened.document), deniedHistory)
+})
+
 test('table discovery follows every structural container and native continuation in document order', t => {
   const model = fixture(), outer = tableBlock('outer', 2, 1), cell = tableForBlock(outer).rows[0].cells[0]
   cell.rowSpan = 2; tableForBlock(outer).rows[1].cells = []

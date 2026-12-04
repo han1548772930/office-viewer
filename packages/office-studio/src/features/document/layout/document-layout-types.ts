@@ -38,6 +38,9 @@ export interface LayoutNoteGlyphDisplay { noteKind: DocumentNoteKind; noteId: st
 export interface DocumentTextLayoutDisplay {
   /** Derived compatibility context shared by body, cell and story measurements. */
   paragraphBorderTraditional?: boolean
+  /** Derived document settings for nested cell paragraph pagination. */
+  paragraphCompatibilityMode?: number
+  paragraphKeepLinesDefault?: boolean
   shapes?: ReadonlyMap<string, DocumentDrawingShapeDTO>
   charts?:ReadonlyMap<string,DocumentDrawingChartDTO>
   shapeGroups?: ReadonlyMap<string, DocumentShapeLayoutGroup>
@@ -45,7 +48,11 @@ export interface DocumentTextLayoutDisplay {
   references?: ReadonlyMap<string, LayoutNoteGlyphDisplay>
   leadingLabels?: ReadonlyMap<string, LayoutNoteGlyphDisplay>
 }
-export interface LayoutGlyph extends LayoutRect { text: string; offset: number; end: number; run: DocumentRun; font: string; naturalWidth?: number; bidiLevel?: number; bidiBaseLevel?: number; direction?: 'ltr' | 'rtl'; shaped?: DocumentShapedCluster; latex?: LatexLayout; latexError?: { message: string; offset: number }; shapeAtom?: DocumentShapeGlyph; chartAtom?:DocumentChartGlyph; imageAtom?: { imageId: string; image: DocumentImage; box: DocumentImageBox;group?:DocumentShapeLayoutGroup;origin?:{dx:number;dy:number} }; tab?: LayoutTabGlyph; note?: LayoutNoteGlyphAddress }
+export interface LayoutGlyph extends LayoutRect {
+  /** Transient physical-line substitution (SHY -> hyphen); text/offset/end remain source coordinates. */
+  displayText?: string
+  text: string; offset: number; end: number; run: DocumentRun; font: string; naturalWidth?: number; bidiLevel?: number; bidiBaseLevel?: number; direction?: 'ltr' | 'rtl'; shaped?: DocumentShapedCluster; latex?: LatexLayout; latexError?: { message: string; offset: number }; shapeAtom?: DocumentShapeGlyph; chartAtom?:DocumentChartGlyph; imageAtom?: { imageId: string; image: DocumentImage; box: DocumentImageBox;group?:DocumentShapeLayoutGroup;origin?:{dx:number;dy:number} }; tab?: LayoutTabGlyph; note?: LayoutNoteGlyphAddress
+}
 export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
   /** One child viewport occupies this full flow rectangle; source text stays in the host model. */
   embedded?: true
@@ -55,6 +62,8 @@ export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
   /** Reserved border/paragraph space retained when a table suffix is rewrapped. */
   paragraphBorderContinuationOffset?: number
   paragraphBorderOpeningHeight?: number
+  /** Derived first-line spacing, retained by column replay without changing author style. */
+  paragraphSpaceBefore?: number
   target: TextTarget; start: number; end: number; baseline: number; glyphLineHeight?: number; glyphs: LayoutGlyph[]; page: number
   direction?: 'ltr' | 'rtl'
   clip?: LayoutRect; tableCellId?: string; repeatedHeader?: boolean

@@ -18,7 +18,7 @@ use duke_pages::{
 };
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
-use rxls::{Cell, Workbook};
+use rxls::Cell;
 use serde_json::{Value, json};
 
 #[path = "document_section_geometry.rs"]
@@ -39,8 +39,18 @@ pub fn parse_office_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope
     validate_input(bytes, file_name)?;
     let format = detect_format(file_name, bytes);
     match format.as_str() {
-        "doc" | "docx" | "odt" => parse_document_impl(bytes, file_name, format, &mut crate::document_native_embeds::Budget::default()),
-        "xls" | "xlsx" | "xlsb" | "ods" => parse_workbook(bytes, file_name, format, &mut crate::document_native_embeds::Budget::default()),
+        "doc" | "docx" | "odt" => parse_document_impl(
+            bytes,
+            file_name,
+            format,
+            &mut crate::document_native_embeds::Budget::default(),
+        ),
+        "xls" | "xlsx" | "xlsb" | "ods" => parse_workbook(
+            bytes,
+            file_name,
+            format,
+            &mut crate::document_native_embeds::Budget::default(),
+        ),
         "csv" | "tsv" => crate::delimited::parse(bytes, file_name, format),
         _ => Err(ParseFailure::unsupported(
             "Supported formats are .doc, .docx, .odt, .xls, .xlsx, .xlsb, .ods, .csv and .tsv",
@@ -52,13 +62,20 @@ pub fn parse_office_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope
 pub fn parse_excel_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope, ParseFailure> {
     validate_input(bytes, file_name)?;
     let format = detect_format(file_name, bytes);
-    if matches!(format.as_str(), "csv" | "tsv") { return crate::delimited::parse(bytes, file_name, format); }
+    if matches!(format.as_str(), "csv" | "tsv") {
+        return crate::delimited::parse(bytes, file_name, format);
+    }
     if !matches!(format.as_str(), "xls" | "xlsx" | "xlsb" | "ods") {
         return Err(ParseFailure::unsupported(
             "Expected a workbook (.xls, .xlsx, .xlsb, .ods, .csv or .tsv)",
         ));
     }
-    parse_workbook(bytes, file_name, format, &mut crate::document_native_embeds::Budget::default())
+    parse_workbook(
+        bytes,
+        file_name,
+        format,
+        &mut crate::document_native_embeds::Budget::default(),
+    )
 }
 
 /// Parses a supported word-processing file; rejects spreadsheet formats.
@@ -70,17 +87,31 @@ pub fn parse_document_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelo
             "Expected a Word document (.doc, .docx or .odt)",
         ));
     }
-    parse_document_impl(bytes, file_name, format, &mut crate::document_native_embeds::Budget::default())
+    parse_document_impl(
+        bytes,
+        file_name,
+        format,
+        &mut crate::document_native_embeds::Budget::default(),
+    )
 }
 
-pub(crate) fn parse_embedded_office(bytes: &[u8], format: &str, budget: &mut crate::document_native_embeds::Budget) -> Result<ParseEnvelope, String> {
+pub(crate) fn parse_embedded_office(
+    bytes: &[u8],
+    format: &str,
+    budget: &mut crate::document_native_embeds::Budget,
+) -> Result<ParseEnvelope, String> {
     let name = format!("Embedded Office.{format}");
     validate_input(bytes, &name).map_err(|error| format!("{error:?}"))?;
     match format {
         "doc" | "docx" => parse_document_impl(bytes, &name, format.into(), budget),
         "xls" | "xlsx" => parse_workbook(bytes, &name, format.into(), budget),
-        _ => return Err("OFFICE_NATIVE_EMBED_INVALID: unsupported declared Office child format".into()),
-    }.map_err(|error| format!("{error:?}"))
+        _ => {
+            return Err(
+                "OFFICE_NATIVE_EMBED_INVALID: unsupported declared Office child format".into(),
+            );
+        }
+    }
+    .map_err(|error| format!("{error:?}"))
 }
 
 fn parse_document_impl(
@@ -110,8 +141,11 @@ fn parse_document_impl(
         .as_deref()
         .unwrap_or(bytes);
     let mut native_embeds = if is_docx {
-        crate::document_native_embeds::prepare(watermark_input, budget).map_err(ParseFailure::office_file)?
-    } else { crate::document_native_embeds::Restoration::default() };
+        crate::document_native_embeds::prepare(watermark_input, budget)
+            .map_err(ParseFailure::office_file)?
+    } else {
+        crate::document_native_embeds::Restoration::default()
+    };
     let native_embed_package = native_embeds.sanitized_package.take();
     let native_input = native_embed_package.as_deref().unwrap_or(watermark_input);
     let mut shape_restoration = if is_docx {
@@ -124,7 +158,10 @@ fn parse_document_impl(
     let shape_package = shape_restoration.sanitized_package.take();
     shape_restoration.markers.append(&mut native_embeds.markers);
     let document_input = shape_package.as_deref().unwrap_or(native_input);
-    if is_docx { crate::document_media_budget::preflight(document_input).map_err(ParseFailure::office_file)?; }
+    if is_docx {
+        crate::document_media_budget::preflight(document_input)
+            .map_err(ParseFailure::office_file)?;
+    }
     // DOC defaults and content share one complete conversion. Reading defaults
     // must not call parse_doc/parse_document_model a second time.
     let doc_package = if format == "doc" {
@@ -140,12 +177,19 @@ fn parse_document_impl(
         None
     };
     if let Some(package) = doc_package.as_ref().or(docx_package.as_ref()) {
-        crate::document_media_budget::validate_assets(package).map_err(ParseFailure::office_file)?;
+        crate::document_media_budget::validate_assets(package)
+            .map_err(ParseFailure::office_file)?;
     }
     let mut source_model = match doc_package.as_ref().or(docx_package.as_ref()) {
         Some(package) => build_doc_model(package),
         None => parse_document_model(bytes).map_err(ParseFailure::office_file)?,
     };
+    // Reuse Duke's already-open package after authored page-flow restoration.
+    // Capturing the native subtree also preserves flags not yet used by layout.
+    let document_compatibility = doc_package.as_ref().or(docx_package.as_ref())
+        .map(|package| office_io_common::document_compatibility::from_settings(
+            duke_pages::package::related_document_part(package, "settings").map(|part| part.content.as_str())))
+        .transpose().map_err(ParseFailure::office_file)?;
     let mut archive = if matches!(format.as_str(), "docx" | "odt") {
         Some(
             zip::ZipArchive::new(std::io::Cursor::new(document_input))
@@ -157,8 +201,12 @@ fn parse_document_impl(
     let mut format_warnings = std::mem::take(&mut watermark_restoration.warnings);
     format_warnings.append(&mut native_embeds.warnings);
     format_warnings.append(&mut shape_restoration.warnings);
-    let native_embedding_anchors = archive.as_mut().filter(|_| is_docx)
-        .map(crate::document_embeds::read).transpose().map_err(ParseFailure::office_file)?
+    let native_embedding_anchors = archive
+        .as_mut()
+        .filter(|_| is_docx)
+        .map(crate::document_embeds::read)
+        .transpose()
+        .map_err(ParseFailure::office_file)?
         .unwrap_or_default();
     let custom_xml_parts = archive
         .as_mut()
@@ -184,7 +232,11 @@ fn parse_document_impl(
         duke_pages::parse::ParsedStyleSheet::empty()
     };
     let mut numbering_restoration = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
-        crate::document_format_sidecar::restore_numbering_with_extensions(&mut source_model, zip, &story_style_sheet)
+        crate::document_format_sidecar::restore_numbering_with_extensions(
+            &mut source_model,
+            zip,
+            &story_style_sheet,
+        )
     } else {
         let mut restoration = crate::document_format_sidecar::NumberingRestoration::default();
         restoration.definitions = source_model
@@ -320,11 +372,18 @@ fn parse_document_impl(
     let (native_glossary, glossary) = archive
         .as_mut()
         .zip(docx_package.as_ref())
-        .map(|(zip, docx)| crate::document_glossary::read(zip, docx, &field_identities, &mut document.warnings))
+        .map(|(zip, docx)| {
+            crate::document_glossary::read(zip, docx, &field_identities, &mut document.warnings)
+        })
         .transpose()
-        .map_err(|error| ParseFailure::office_file(format!("DOCX glossary could not be retained: {error}")))?
+        .map_err(|error| {
+            ParseFailure::office_file(format!("DOCX glossary could not be retained: {error}"))
+        })?
         .flatten()
-        .map_or_else(|| (None, Default::default()), |(source, projection)| (Some(source), projection));
+        .map_or_else(
+            || (None, Default::default()),
+            |(source, projection)| (Some(source), projection),
+        );
     drop(docx_package);
     drop(doc_package);
     if is_docx || format == "doc" {
@@ -346,6 +405,7 @@ fn parse_document_impl(
             &mut document,
             &source_model,
             archive.as_mut().filter(|_| is_docx),
+            is_docx.then_some(&story_style_sheet),
         )
         .map_err(|error| {
             ParseFailure::office_file(format!(
@@ -379,8 +439,13 @@ fn parse_document_impl(
     crate::document_shapes::restore_markers(&mut document, &source_model, &shape_restoration)
         .map_err(ParseFailure::office_file)?;
     let bookmark_restoration = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
-        crate::document_bookmarks::restore(&document, &source_model, zip, native_embedding_anchors.keys())
-            .map_err(ParseFailure::office_file)?
+        crate::document_bookmarks::restore(
+            &document,
+            &source_model,
+            zip,
+            native_embedding_anchors.keys(),
+        )
+        .map_err(ParseFailure::office_file)?
     } else {
         crate::document_bookmarks::Restoration::default()
     };
@@ -395,7 +460,10 @@ fn parse_document_impl(
                 ))
             })?;
         document.warnings.extend(restoration.warnings);
-        crate::document_content_controls::retain_control_anchors(&mut document, &restoration.controls);
+        crate::document_content_controls::retain_control_anchors(
+            &mut document,
+            &restoration.controls,
+        );
         (!restoration.controls.is_empty()).then_some(restoration.controls)
     } else {
         None
@@ -642,7 +710,10 @@ fn parse_document_impl(
         size: bytes.len(),
         model: "document".into(),
         payload: DocumentModel::Document(DocumentPayload {
-            document_drawing_carrier_sources: std::mem::take(&mut shape_restoration.carrier_sources),
+            document_compatibility,
+            document_drawing_carrier_sources: std::mem::take(
+                &mut shape_restoration.carrier_sources,
+            ),
             native_embedding_anchors,
             document_shapes: std::mem::take(&mut shape_restoration.shapes),
             document_charts: std::mem::take(&mut shape_restoration.charts),
@@ -867,14 +938,24 @@ fn insert_section_breaks(document: &mut StructuredDocument, source_model: &duke_
     }
 }
 
-fn paragraph_break_target<'a>(blocks: &'a mut [DocumentBlock], address: &crate::document_story_source::SourceAddress) -> Option<&'a mut DocumentBlock> {
+fn paragraph_break_target<'a>(
+    blocks: &'a mut [DocumentBlock],
+    address: &crate::document_story_source::SourceAddress,
+) -> Option<&'a mut DocumentBlock> {
     for block in blocks {
-        if block.r#type == BlockType::Text && block.note_id == address.note_id
-            && block.source_refs.iter().any(|source| source.part_name == address.part
-                && source.story == address.story && source.node_id == address.node_id) {
+        if block.r#type == BlockType::Text
+            && block.note_id == address.note_id
+            && block.source_refs.iter().any(|source| {
+                source.part_name == address.part
+                    && source.story == address.story
+                    && source.node_id == address.node_id
+            })
+        {
             return Some(block);
         }
-        if let Some(found) = paragraph_break_target(&mut block.children, address) { return Some(found); }
+        if let Some(found) = paragraph_break_target(&mut block.children, address) {
+            return Some(found);
+        }
     }
     None
 }
@@ -882,12 +963,17 @@ fn paragraph_break_target<'a>(blocks: &'a mut [DocumentBlock], address: &crate::
 fn insert_paragraph_breaks(document: &mut StructuredDocument, source_model: &duke_pages::DocModel) {
     for story in crate::document_story_source::stories(source_model) {
         for (address, paragraph) in crate::document_story_source::collect(&story).paragraphs {
-            let Some(xml) = paragraph.source_xml.as_deref() else { continue; };
+            let Some(xml) = paragraph.source_xml.as_deref() else {
+                continue;
+            };
             let break_type = match word_break_type(xml) {
                 Ok(Some(break_type)) => break_type,
                 Ok(None) => continue,
                 Err(()) => {
-                    document.warnings.push(format!("Could not read a manual break in {} paragraph {}.", address.story, address.node_id));
+                    document.warnings.push(format!(
+                        "Could not read a manual break in {} paragraph {}.",
+                        address.story, address.node_id
+                    ));
                     continue;
                 }
             };
@@ -896,8 +982,12 @@ fn insert_paragraph_breaks(document: &mut StructuredDocument, source_model: &duk
                     document.warnings.push(format!("Manual break in {} paragraph {} shares a paragraph with text and was retained as a line break.", address.story, address.node_id));
                     continue;
                 }
-                let Ok(mut details) = serde_json::to_value(&block.details) else { continue; };
-                let Some(properties) = details.as_object_mut() else { continue; };
+                let Ok(mut details) = serde_json::to_value(&block.details) else {
+                    continue;
+                };
+                let Some(properties) = details.as_object_mut() else {
+                    continue;
+                };
                 properties.insert(break_type.into(), json!(true));
                 // Keep the original paragraph identity, native properties, note
                 // marker and exact OPC source; only its structural kind changes.
@@ -907,19 +997,43 @@ fn insert_paragraph_breaks(document: &mut StructuredDocument, source_model: &duk
                 continue;
             }
             // Retain the existing recovery for an omitted top-level body leaf.
-            let node_index = (address.story == "body").then(|| source_model.nodes.iter().position(|node|
-                matches!(node, DocNode::Paragraph(source) if std::ptr::eq(source, paragraph)))).flatten();
-            if let Some(position) = node_index.and_then(|index| body_block_position(document, index + 1)) {
-                document.blocks.insert(position, DocumentBlock {
-                    object: "block".into(), id: address.node_id.clone(), r#type: BlockType::Text,
-                    content: String::new(), details: BlockDetails::Raw(json!({ break_type: true })),
-                    note_id: address.note_id, source_refs: vec![duke_pages::SourceRef {
-                        document_id: document.document_id.clone(), node_id: address.node_id,
-                        part_name: address.part, story: address.story, start: Some(0), end: Some(0), offset_encoding: "utf16".into(),
-                    }], parent_block_id: story.parent.clone(), children: Vec::new(), words: None,
-                });
+            let node_index = (address.story == "body")
+                .then(|| {
+                    source_model.nodes.iter().position(|node|
+                matches!(node, DocNode::Paragraph(source) if std::ptr::eq(source, paragraph)))
+                })
+                .flatten();
+            if let Some(position) =
+                node_index.and_then(|index| body_block_position(document, index + 1))
+            {
+                document.blocks.insert(
+                    position,
+                    DocumentBlock {
+                        object: "block".into(),
+                        id: address.node_id.clone(),
+                        r#type: BlockType::Text,
+                        content: String::new(),
+                        details: BlockDetails::Raw(json!({ break_type: true })),
+                        note_id: address.note_id,
+                        source_refs: vec![duke_pages::SourceRef {
+                            document_id: document.document_id.clone(),
+                            node_id: address.node_id,
+                            part_name: address.part,
+                            story: address.story,
+                            start: Some(0),
+                            end: Some(0),
+                            offset_encoding: "utf16".into(),
+                        }],
+                        parent_block_id: story.parent.clone(),
+                        children: Vec::new(),
+                        words: None,
+                    },
+                );
             } else {
-                document.warnings.push(format!("Manual break in {} paragraph {} could not be attached to an extracted block.", address.story, address.node_id));
+                document.warnings.push(format!(
+                    "Manual break in {} paragraph {} could not be attached to an extracted block.",
+                    address.story, address.node_id
+                ));
             }
         }
     }
@@ -1027,8 +1141,7 @@ fn parse_workbook(
     format: String,
     budget: &mut crate::document_native_embeds::Budget,
 ) -> Result<ParseEnvelope, ParseFailure> {
-    let workbook =
-        Workbook::open(bytes).map_err(|error| ParseFailure::office_file(error.to_string()))?;
+    let workbook = crate::workbook_reader::open(bytes)?;
     let metadata = workbook.metadata();
     let mut validation_sidecar = if format == "xlsx" {
         ValidationSidecar::read(bytes)
@@ -1162,10 +1275,15 @@ fn parse_workbook(
         .collect::<Vec<_>>();
     let native_active_sheet = if format == "xlsx" {
         crate::chart_sheet_sidecar::restore(bytes, &mut sheets).map_err(|details| {
-            ParseFailure::new(crate::model::ParseErrorCode::InvalidOfficeFile,
-                "Could not restore native chart-sheet hosts", Some(details))
+            ParseFailure::new(
+                crate::model::ParseErrorCode::InvalidOfficeFile,
+                "Could not restore native chart-sheet hosts",
+                Some(details),
+            )
         })?
-    } else { None };
+    } else {
+        None
+    };
     let native_filter_hidden_rows = sheets
         .iter()
         .map(|sheet| (sheet.name.clone(), sheet.hidden_rows.clone()))
@@ -1222,11 +1340,16 @@ fn parse_workbook(
     table_sidecar.restore_filters(&mut sheets, &native_filter_hidden_rows, workbook.date1904);
     let mut payload = WorkbookPayload {
         native_embedding_anchors: if format == "xlsx" {
-            crate::document_embeds::read_workbook(bytes).map_err(|details| ParseFailure::new(
-                crate::model::ParseErrorCode::InvalidOfficeFile,
-                "Could not preserve workbook embed snapshots", Some(details),
-            ))?
-        } else { std::collections::BTreeMap::new() },
+            crate::document_embeds::read_workbook(bytes).map_err(|details| {
+                ParseFailure::new(
+                    crate::model::ParseErrorCode::InvalidOfficeFile,
+                    "Could not preserve workbook embed snapshots",
+                    Some(details),
+                )
+            })?
+        } else {
+            std::collections::BTreeMap::new()
+        },
         print_settings: None,
         watermark: None,
         default_font: table_sidecar.default_font,
@@ -1277,16 +1400,20 @@ fn parse_workbook(
     warnings.extend(dimension_sidecar.warnings);
     warnings.extend(outline_sidecar.warnings);
     if format == "xlsx" {
-        crate::sheet_rich_links::restore_font_marks(bytes, &mut payload.sheets).map_err(|details| {
-            ParseFailure::new(
-                crate::model::ParseErrorCode::InvalidOfficeFile,
-                "Could not preserve native worksheet rich font marks",
-                Some(details),
-            )
-        })?;
+        crate::sheet_rich_links::restore_font_marks(bytes, &mut payload.sheets).map_err(
+            |details| {
+                ParseFailure::new(
+                    crate::model::ParseErrorCode::InvalidOfficeFile,
+                    "Could not preserve native worksheet rich font marks",
+                    Some(details),
+                )
+            },
+        )?;
         match crate::sheet_rich_links::restore(bytes, &mut payload.sheets) {
             Ok(link_warnings) => warnings.extend(link_warnings),
-            Err(details) => warnings.push(format!("Could not restore worksheet rich hyperlinks: {details}")),
+            Err(details) => warnings.push(format!(
+                "Could not restore worksheet rich hyperlinks: {details}"
+            )),
         }
         crate::sheet_watermark_sidecar::restore(bytes, &mut payload).map_err(|details| {
             ParseFailure::new(
@@ -1335,9 +1462,17 @@ fn parse_workbook(
                 )
             })?,
         );
-        warnings.extend(crate::sheet_native_embeds::restore(bytes, &mut payload, budget).map_err(|details|
-            ParseFailure::new(crate::model::ParseErrorCode::InvalidOfficeFile,
-                "Could not preserve native worksheet Office objects", Some(details)))?);
+        warnings.extend(
+            crate::sheet_native_embeds::restore(bytes, &mut payload, budget).map_err(
+                |details| {
+                    ParseFailure::new(
+                        crate::model::ParseErrorCode::InvalidOfficeFile,
+                        "Could not preserve native worksheet Office objects",
+                        Some(details),
+                    )
+                },
+            )?,
+        );
         warnings.extend(
             crate::sheet_smart_art::restore(bytes, &mut payload).map_err(|details| {
                 ParseFailure::new(
@@ -1348,18 +1483,16 @@ fn parse_workbook(
             })?,
         );
         warnings.extend(
-            crate::sheet_chart_source::restore_with_workbook(bytes, &mut payload, &workbook).map_err(|details| {
-                ParseFailure::new(
-                    crate::model::ParseErrorCode::InvalidOfficeFile,
-                    "Could not preserve the current XLSX chart resources",
-                    Some(details),
-                )
-            })?,
+            crate::sheet_chart_source::restore_with_workbook(bytes, &mut payload, &workbook)
+                .map_err(|details| {
+                    ParseFailure::new(
+                        crate::model::ParseErrorCode::InvalidOfficeFile,
+                        "Could not preserve the current XLSX chart resources",
+                        Some(details),
+                    )
+                })?,
         );
         crate::validation_sidecar::restore_native_list_sources(bytes, &mut payload, &mut warnings);
-    }
-    if workbook.text_truncated {
-        warnings.push("Some text cells were omitted after the parser allocation limit".into());
     }
     let diagnostics = ParserDiagnostics::spreadsheet(&payload, warnings);
     Ok(ParseEnvelope {
@@ -1405,7 +1538,8 @@ fn sheet_payload(
         .map(|cell| {
             let (value, formula) = cell_value(cell.value);
             CellPayload {
-                image: None, metadata: None,
+                image: None,
+                metadata: None,
                 row: cell.row,
                 col: cell.col,
                 value,
@@ -1455,25 +1589,56 @@ fn sheet_payload(
     for (&(row, col), style) in sheet.blank_cell_styles() {
         if known.insert((row, col)) {
             cells.push(CellPayload {
-                row, col, value: Value::Null, data_type: "blank".into(), cached_data_type: None,
-                image: None, metadata: None,
-                display: String::new(), formula: None, native_formula: None,
-                style: Some(style_payload(&sheet.resolved_cell_style(row, col).unwrap_or_else(|| style.clone()))),
-                rich_text: Vec::new(), hyperlink: None, hyperlink_tooltip: None,
-                sparkline: sparkline_sidecar.take(sheet.name.as_str(), &format!("{}{}", column_label(col), row + 1)),
-                direct_style_properties: None, authored_style: None,
+                row,
+                col,
+                value: Value::Null,
+                data_type: "blank".into(),
+                cached_data_type: None,
+                image: None,
+                metadata: None,
+                display: String::new(),
+                formula: None,
+                native_formula: None,
+                style: Some(style_payload(
+                    &sheet
+                        .resolved_cell_style(row, col)
+                        .unwrap_or_else(|| style.clone()),
+                )),
+                rich_text: Vec::new(),
+                hyperlink: None,
+                hyperlink_tooltip: None,
+                sparkline: sparkline_sidecar.take(
+                    sheet.name.as_str(),
+                    &format!("{}{}", column_label(col), row + 1),
+                ),
+                direct_style_properties: None,
+                authored_style: None,
             });
         }
     }
     for (row, col) in table_sidecar.authored_style_positions(&sheet.name) {
         if known.insert((row, col)) {
             cells.push(CellPayload {
-                row, col, value: Value::Null, data_type: "blank".into(), cached_data_type: None,
-                image: None, metadata: None,
-                display: String::new(), formula: None, native_formula: None,
-                style: sheet.resolved_cell_style(row, col).as_ref().map(style_payload),
-                rich_text: Vec::new(), hyperlink: None, hyperlink_tooltip: None, sparkline: None,
-                direct_style_properties: None, authored_style: None,
+                row,
+                col,
+                value: Value::Null,
+                data_type: "blank".into(),
+                cached_data_type: None,
+                image: None,
+                metadata: None,
+                display: String::new(),
+                formula: None,
+                native_formula: None,
+                style: sheet
+                    .resolved_cell_style(row, col)
+                    .as_ref()
+                    .map(style_payload),
+                rich_text: Vec::new(),
+                hyperlink: None,
+                hyperlink_tooltip: None,
+                sparkline: None,
+                direct_style_properties: None,
+                authored_style: None,
             });
         }
     }
@@ -1485,7 +1650,8 @@ fn sheet_payload(
             cells.push(CellPayload {
                 row,
                 col,
-                image: None, metadata: None,
+                image: None,
+                metadata: None,
                 value: Value::Null,
                 data_type: "blank".into(),
                 cached_data_type: None,
@@ -1554,11 +1720,12 @@ fn sheet_payload(
         default_row_height: axis.default_row,
         gridlines: Some(!view.hide_gridlines),
         gridlines_color: None,
-        freeze_panes: view
-            .freeze
-            .map(|(rows, columns)| FreezePanePayload {
-                rows, columns, first_row: None, first_column: None,
-            }),
+        freeze_panes: view.freeze.map(|(rows, columns)| FreezePanePayload {
+            rows,
+            columns,
+            first_row: None,
+            first_column: None,
+        }),
         zoom: view.zoom,
         show_headers: view.show_headers,
         right_to_left: view.right_to_left,

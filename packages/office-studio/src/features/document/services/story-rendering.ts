@@ -5,7 +5,7 @@ import { documentStoryContent, documentStoryDefaultStyle, documentStoryFieldDisp
 import { storyBuffer } from './story-editor'
 
 interface StoryDisplaySegment { start: number; end: number; bufferStart: number; bufferEnd: number; field: boolean }
-export interface StoryDisplayParagraph { start: number; end: number; bufferStart: number; bufferEnd: number; emptyRun: DocumentRun; style: ReturnType<typeof documentStoryContent>['paragraphs'][number]['style'] }
+export interface StoryDisplayParagraph { start: number; end: number; bufferStart: number; bufferEnd: number; emptyRun: DocumentRun; style: ReturnType<typeof documentStoryContent>['paragraphs'][number]['style']; metadata?: Record<string, unknown> }
 
 /** Field results are rendered with their real width but retain a single input-buffer object range. */
 export function documentStoryDisplay(section: DocumentSectionHeaderFooter, story: DocumentStoryKey, page: number, total: number, model?: StoryDefaultsSource) {
@@ -51,7 +51,7 @@ export function documentStoryDisplay(section: DocumentSectionHeaderFooter, story
     const source = sourceRuns.filter(span => span.start === paragraph.startOffset && span.start === span.end).at(-1)?.run
       ?? sourceRuns.find(span => span.start <= paragraph.startOffset && span.end > paragraph.startOffset)?.run
       ?? sourceRuns.at(-1)?.run ?? createRun('', defaults.text)
-    return { start: displayOffset(bufferStart), end: displayOffset(bufferEnd), bufferStart, bufferEnd, emptyRun: { ...source, text: '' }, style: paragraph.style }
+    return { start: displayOffset(bufferStart), end: displayOffset(bufferEnd), bufferStart, bufferEnd, emptyRun: { ...source, text: '' }, style: paragraph.style, metadata: paragraph.metadata }
   })
   const inputRange = (from: number, to: number) => {
     const start = Math.min(from, to), end = Math.max(from, to)

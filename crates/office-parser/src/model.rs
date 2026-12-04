@@ -33,6 +33,8 @@ pub enum DocumentModel {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_compatibility: Option<office_io_common::document_compatibility::DocumentCompatibility>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub document_drawing_carrier_sources: std::collections::BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]

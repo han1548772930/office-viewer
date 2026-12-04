@@ -67,11 +67,21 @@ pub(super) fn validate(defaults: &Value) -> Result<(), ExportError> {
         || ["indentStart", "indentEnd", "indentFirstLine", "hanging"].iter().any(|field| paragraph.get(*field).is_some_and(|value| !finite(value)))
         || paragraph.get("spacingRule").is_some_and(|value| !matches!(value.as_str(), Some("auto" | "exact" | "atLeast")))
         || paragraph.get("direction").is_some_and(|value| !matches!(value.as_str(), Some("auto" | "ltr" | "rtl")))
-        || ["wordWrap", "snapToGrid"].iter().any(|field| paragraph.get(*field).is_some_and(|value| !value.is_boolean()))
+        || ["wordWrap", "snapToGrid", "beforeAutoSpacing", "afterAutoSpacing", "contextualSpacing"].iter().any(|field| paragraph.get(*field).is_some_and(|value| !value.is_boolean()))
     {
         return Err(ExportError::invalid("文档默认段落格式无效。"));
     }
     Ok(())
+}
+
+pub(super) fn auto_spacing_attributes(paragraph: &Value) -> String {
+    let mut attributes = String::new();
+    for (field, attribute) in [("beforeAutoSpacing", "beforeAutospacing"), ("afterAutoSpacing", "afterAutospacing")] {
+        if let Some(value) = get(paragraph, field).as_bool() {
+            attributes.push_str(&format!(" w:{attribute}=\"{}\"", u8::from(value)));
+        }
+    }
+    attributes
 }
 
 pub(super) fn paragraph_properties(paragraph: &Value) -> String {
@@ -86,8 +96,9 @@ pub(super) fn paragraph_properties(paragraph: &Value) -> String {
     let first = signed_twips(get(paragraph, "indentFirstLine").as_f64().unwrap_or_default() - get(paragraph, "hanging").as_f64().unwrap_or_default());
     let (first_property, first_value) = if first < 0 { ("hanging", -first) } else { ("firstLine", first) };
     let align = match get(paragraph, "align").as_str() { Some("justify") => "both", Some("center") => "center", Some("right") => "right", _ => "left" };
-    let mut result = format!("<w:spacing w:before=\"{before}\" w:after=\"{after}\" w:line=\"{line}\" w:lineRule=\"{rule}\"/><w:ind w:left=\"{}\" w:right=\"{}\" w:{first_property}=\"{first_value}\"/><w:jc w:val=\"{align}\"/>", signed_twips(left), signed_twips(right));
-    for field in ["wordWrap", "snapToGrid"] {
+    let auto_spacing = auto_spacing_attributes(paragraph);
+    let mut result = format!("<w:spacing w:before=\"{before}\" w:after=\"{after}\" w:line=\"{line}\" w:lineRule=\"{rule}\"{auto_spacing}/><w:ind w:left=\"{}\" w:right=\"{}\" w:{first_property}=\"{first_value}\"/><w:jc w:val=\"{align}\"/>", signed_twips(left), signed_twips(right));
+    for field in ["wordWrap", "snapToGrid", "contextualSpacing"] {
         if let Some(value) = get(paragraph, field).as_bool() { result.push_str(&format!("<w:{field} w:val=\"{}\"/>", u8::from(value))); }
     }
     if let Some(direction) = get(paragraph, "direction").as_str().filter(|direction| *direction != "auto") {
@@ -156,5 +167,24 @@ mod tests {
         assert_eq!(highlight_properties("#808000".into()), Some("<w:highlight w:val=\"darkYellow\"/>".into()));
         assert_eq!(highlight_properties("#abcdef".into()), Some("<w:highlight w:val=\"none\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"ABCDEF\"/>".into()));
         assert_eq!(highlight_properties("none".into()), None);
+    }
+
+    #[test]
+    fn default_spacing_keeps_authored_numbers_and_explicit_false_modes() {
+        let mut defaults = defaults();
+        defaults["paragraph"]["beforeAutoSpacing"] = json!(true);
+        defaults["paragraph"]["afterAutoSpacing"] = json!(false);
+        defaults["paragraph"]["contextualSpacing"] = json!(false);
+        validate(&defaults).expect("boolean spacing modes are valid");
+        let xml = paragraph_properties(&defaults["paragraph"]);
+        assert!(xml.contains("w:beforeAutospacing=\"1\""), "automatic before spacing is authored");
+        assert!(xml.contains("w:afterAutospacing=\"0\""), "explicit false must override inherited auto");
+        assert!(xml.contains("<w:contextualSpacing w:val=\"0\"/>"), "explicit contextual false is retained");
+        assert!(xml.contains("w:after=\"180\""), "auto mode does not overwrite numeric spacing");
+        for field in ["beforeAutoSpacing", "afterAutoSpacing", "contextualSpacing"] {
+            let mut invalid = defaults.clone();
+            invalid["paragraph"][field] = json!("false");
+            assert!(validate(&invalid).is_err(), "{field} must not coerce text to a boolean");
+        }
     }
 }

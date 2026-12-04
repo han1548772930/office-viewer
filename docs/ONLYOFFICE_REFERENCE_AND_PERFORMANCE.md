@@ -8,7 +8,7 @@
 
 用户已授权采用参考仓库中的实际实现，包括本项目未完成的对应功能；合适的纯算法、数据结构、格式适配和测试设计可以直接复用，不要求全部重写。复用时记录精确提交、文件、修改和许可证；涉及上游 UI、全局引擎或版本耦合的代码按本项目边界适配。`antdv-next` 替换覆盖菜单、表单、弹层、批注、内容控件、输入及 Canvas 覆盖层。
 
-本次已完成克隆和静态源码研究，没有安装参考项目依赖、运行其构建、启动演示或执行性能测试。源码机制、文件体积与真实运行性能分别记录。两个产品子任务保持暂停，本文不表示产品实现或验收完成。
+初次研究阶段完成了克隆和静态源码对照。2026-12-04 续接后，主任务推进 Sheets、共享边界和全部 WASM 核查，沿用一个 Docs 子任务；已开始生产修改。未安装参考项目依赖、运行其构建、启动演示或执行性能测试，源码机制与真实运行性能分别记录，所有新实现仍未验收。
 
 Univer 后续复用已落盘的功能/入口/API/实现记录，保留灵活配置、定制化和插件契约，不再重复通读或全量清点其源码；只有明确的记录缺口或兼容冲突才定点补证。接下来对照重点为这三个参考仓库与本项目现有代码。
 
@@ -117,7 +117,7 @@ flowchart LR
 
 每项记录原提交/文件/符号、依赖闭包、移植文件、行为差异和原样本；遵循 [.agent/AGENTS.md](../.agent/AGENTS.md) 的 Rust 规范。C++ 指针/全局变量不能逐字转成无界 unsafe 或全局可变状态；保留算法语义，用 Rust 所有权和显式上下文承载。可测试逻辑补有意义的等价草稿，统一阶段再执行 Rust、真实 WASM、Office 往返与同数据集性能对照。语言迁移本身不是性能达标证据。
 
-本次没有把任何 ONLYOFFICE 源码、SDK 资源或字体复制进本项目生产目录，没有更改依赖。后续采用不是额外审批流程；在已有授权内按实际许可证和可复查来源完成。
+初次研究阶段没有复制 ONLYOFFICE 源码、SDK 资源或字体。2026-12-04 实现续接已移植下文 CSV 分隔符声明分支；未新增 SDK、字体或运行时依赖。后续采用在已有授权内按实际许可证和可复查来源完成。
 
 许可证来源已实读：web-apps [LICENSE][W-license] 为 AGPLv3 并含通知、修改说明、界面 Legal Notices、商标及非代码 CC BY-SA 条款；CryptPad `core/LICENSE.txt`、源码头和 [ATTRIBUTION][X-attribution] 需一并保留；web-comp 根 [LICENSE][C-license] 为 AGPLv3。web-comp 提取脚本默认镜像为 `onlyoffice/documentserver-de:9.4.0`，Developer Edition Connector 和随包 SDK/字体的具体使用权不能仅由封装仓库根 LICENSE 推定。直接采用的文件单独记录许可证和来源，现有图标及 UI 仍按本项目约定实现。
 
@@ -160,3 +160,29 @@ flowchart LR
 [C-manager]: https://github.com/electroluxcode/onlyoffice-web-comp/blob/99dbe255893b82fba46b82b337c571eb7d41f668/src/components/onlyoffice-web-comp/core/editor-manager.ts
 [C-server]: https://github.com/electroluxcode/onlyoffice-web-comp/blob/99dbe255893b82fba46b82b337c571eb7d41f668/src/components/onlyoffice-web-comp/internal/editor/server.ts#L1289
 [C-license]: https://github.com/electroluxcode/onlyoffice-web-comp/blob/99dbe255893b82fba46b82b337c571eb7d41f668/LICENSE
+
+
+<a id="onlyoffice-csv-separator-rust-2026-12-04"></a>
+## 已采用：CSV 分隔符声明的 C++ 到 Rust 移植
+
+2026-12-04，**已实现未验收**。来源 `onlyoffice-x2t-wasm@17bd0351dd86be42e98382086938e18969a4e7ab` 的 `core/OOXML/Binary/Sheets/Reader/CSVReader.cpp:284–305`，符号 `CSVReader::Impl::Read`。移植 CSV 首行 `sep=<separator>` 识别与跳过声明的分支；移除文件读取、wchar_t 平台表示、OOXML workbook 和 locale 依赖，保留分隔符声明语义。
+
+Rust 实现 [separator_directive.rs](../crates/office-io-common/src/delimited/separator_directive.rs)借用输入后缀，使用 Unicode scalar，避免依赖 UTF-16 代理项表示。`office-io-common::delimited::read` 在 UTF-8/BOM/UTF-16 解码后调用；`office-parser::delimited`、通用 Office/Excel 解析 API 和 parser WASM/Worker 自动获得该能力。显式 TSV 继续使用 Tab。writer 将首格以 `sep=` 开头的作者文本加引号，避免重开误判声明。
+
+明确适配差异：声明必须占满首行，普通 `sep=;notes` 不吞内容；支持仅含声明的短文件；只消耗一组 CRLF 或一个 LF/CR，不吞下一空行；拒绝双引号、NUL、CR、LF 作为声明分隔符。字段引用、错误与数量预算继续由既有 CSV 语法处理。这是指定分支的移植，不能据此宣称完整 x2t 格式能力已覆盖。
+
+来源与许可：[NOTICE](../third_party/onlyoffice-csv-separator/NOTICE)、原文 [LICENSE](../third_party/onlyoffice-csv-separator/LICENSE)、原文 [ATTRIBUTION](../third_party/onlyoffice-csv-separator/ATTRIBUTION)。Rust 文件保留上游完整头部并标明修改。工作台设置增加开源声明入口，使用继承 ConfigProvider 的 Ant Modal/Collapse 展示来源、修改、归属及许可证。未复制 GUI 资产，未引入 SDK 或 Emscripten 运行时。
+
+测试草稿覆盖 reader 的借用后缀、分号/Tab/emoji、CRLF/LF/CR、UTF-8 BOM、UTF-16，parser 的数字、引用和空字段，writer 的同形文本往返，以及显式 TSV 不受声明影响。[生产浏览器草稿](../tests/browser/production-office-io.spec.ts)覆盖 CSV 经真实 parser WASM 导入、编辑、保存 XLSX 和重开，以及开源声明可见性。仅补草稿，尚未执行测试、构建、Office 往返或性能基准。
+
+## 删除重复项的行为适配
+
+2026-12-04 按固定 web-apps 的 `DataTab.js` / `RemoveDuplicatesDialog.js` 和 web-comp 缓存 9.4.0 build129 Cell SDK `Dbk/vSk/AXe/hyf` 核对扩展选区、格式化文本比较、保留首次、稳定压缩、表格收缩和标题建议。生产实现见[去重证据](feature-evidence/SHEET-11-12-filter-sort.md#onlyoffice-remove-duplicates-2026-12-04)。这些 SDK 符号用于行为证据，未直接复制 embedded SDK 代码；采用本项目现有格式化/引用/历史/权限服务以及独立 Rust 去重内核，无新增 SDK、字体、C++ 或 Emscripten 运行依赖。
+
+依赖为既有 Rust std/serde/office-wasm-bridge 和 Worker 控制协议；UI 用 Vue/antdv-next。与上游普通对象分桶不同，本地用 Map 文本字典和 Rust 碰撞复核，避免作者文本成为对象属性。所有必要 JS→WASM 与 WASM→独立结果复制计量，未称全链路零拷贝；性能及复杂资源互操作仍未验收。
+
+## 冻结拖拽和段落分页的行为适配
+
+2026-12-04 从固定 Cell SDK 追踪 `rdj/nYj/elj/qHb` 冻结链，本地接入 Canvas 标题区命中、主题化预览、绝对冻结边界及统一命令/历史。没有直接复制 embedded SDK 或 GUI 资产；完整来源、接口和未核实差异见[轴交互证据](feature-evidence/SHEET-02-selection-editing.md#sheet-axis-onlyoffice-2026-12-04)。Univer 非零冻结起点 API 继续保留；SDK活动格相关吸附与本地最近边界规则的差异仍待核实。
+
+Docs 从 Word SDK 段落间距/分页分支核对 auto/contextual 和物理帧起因，改动本地同一布局链；详见[间距证据](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-contextual-auto-spacing-2026-12-04)及[页首栏首证据](feature-evidence/DOC-02-paragraph-formatting.md#doc-02-physical-frame-spacing-2026-12-04)。同样以行为独立适配，保留源物理间距与样式身份，Rust解析/写出复用现有 duke-pages 和 OOXML overlay。尚无真实Office/浏览器验收或性能结论。

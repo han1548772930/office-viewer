@@ -99,6 +99,7 @@ import type { DrawingAffineGeometry } from '../../domain/drawing-affine'
 import { DocumentTextPreparation, type DocumentPreparationProgress } from '../../features/document/layout/document-text-preparation'
 import { DocumentFontRegistry } from '../../features/document/fonts/document-font-registry'
 import { DocumentGlyphRasterOwner } from '../../features/document/rendering/document-glyph-raster'
+import { documentNonbreakingCharacterShortcut } from '../../features/document/controllers/document-character-shortcuts'
 
 const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode }>()
 const readOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
@@ -237,6 +238,16 @@ function storyKeys(event: KeyboardEvent) {
     return
   }
   const paragraphShortcut = mod && event.shiftKey && !event.altKey ? paragraphShortcutCommands[event.code] : undefined
+  const nonbreaking = documentNonbreakingCharacterShortcut(event)
+  if (nonbreaking) {
+    if (props.storyReadonly || storyComposing.value || selectedImageIds.value.length || document.activeElement !== storyElement()) return
+    const source = props.model
+    syncStorySelection(event)
+    if (!storyEventIsCurrent(event) || source !== props.model) return
+    event.preventDefault(); event.stopPropagation()
+    emit('operation', 'doc.command.insert-special-character', { value: nonbreaking })
+    return
+  }
   if (paragraphShortcut) {
     if (props.storyReadonly || storyComposing.value || selectedImageIds.value.length || document.activeElement !== storyElement()) return
     const source = props.model
@@ -244,6 +255,18 @@ function storyKeys(event: KeyboardEvent) {
     if (!storyEventIsCurrent(event) || source !== props.model) return
     event.preventDefault(); event.stopPropagation()
     emit('command', paragraphShortcut)
+    return
+  }
+  if (mod && !event.altKey && !event.shiftKey && (event.code === 'BracketLeft' || event.code === 'BracketRight')) {
+    if (props.storyReadonly || storyComposing.value || selectedImageIds.value.length || document.activeElement !== storyElement()) return
+    const source = props.model, location = props.story, page = location && layout.value.pageHeaderFooters[location.page]
+    const storyKey = location?.area === 'header' ? page?.headerStory : page?.footerStory, range = storyRange()
+    if (!page || page.isParityBlank || !storyKey) return
+    syncStorySelection(event)
+    if (!storyEventIsCurrent(event) || source !== props.model) return
+    event.preventDefault(); event.stopPropagation()
+    emit('command', { id: 'doc.command.change-font-size', direction: event.code === 'BracketRight' ? 1 : -1,
+      story: { sectionId: page.sectionId, story: storyKey, ...range } })
     return
   }
   const verticalShortcut = mod && !event.altKey && !event.shiftKey && (event.code === 'Comma' || event.code === 'Period')
@@ -1959,10 +1982,23 @@ function keydown(event: KeyboardEvent) {
     event.preventDefault(); event.stopPropagation(); return
   }
   const paragraphShortcut = command && event.shiftKey && !event.altKey ? paragraphShortcutCommands[event.code] : undefined
+  const nonbreaking = documentNonbreakingCharacterShortcut(event)
+  if (nonbreaking) {
+    if (selectedImageIds.value.length || selectedDrawings.value.length || canvasShape.value || document.activeElement !== inputElement()) return
+    event.preventDefault(); event.stopPropagation()
+    emit('operation', 'doc.command.insert-special-character', { value: nonbreaking })
+    return
+  }
   if (paragraphShortcut) {
     if (selectedImageIds.value.length || document.activeElement !== inputElement()) return
     event.preventDefault(); event.stopPropagation()
     dispatchCommand(paragraphShortcut)
+    return
+  }
+  if (command && !event.altKey && !event.shiftKey && (event.code === 'BracketLeft' || event.code === 'BracketRight')) {
+    if (selectedImageIds.value.length || selectedDrawings.value.length || canvasShape.value || document.activeElement !== inputElement()) return
+    event.preventDefault(); event.stopPropagation()
+    dispatchCommand({ id: 'doc.command.change-font-size', direction: event.code === 'BracketRight' ? 1 : -1 })
     return
   }
   if (command && !event.altKey && (event.shiftKey ? event.code === 'KeyX' : event.code === 'Comma' || event.code === 'Period')) {

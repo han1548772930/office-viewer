@@ -9,22 +9,34 @@ import { documentStoryParagraphs } from '../src/features/document/model/document
 import { createDocumentContentControl } from '../src/features/document/services/content-controls.ts'
 import { documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost } from '../src/features/document/services/document-block-host.ts'
 import { EMPTY_SECTION_HEADER_FOOTER } from '../src/features/document/services/section-header-footer.ts'
+import { DOCUMENT_PARAGRAPH_INDENT_STEP as step, documentNextParagraphIndent } from '../src/features/document/model/document-paragraph-indent.ts'
 
 const modelWith = blocks => ({ ...createBlankDocument(), id: 'indent-doc', blocks })
 const selection = (first, last = first) => ({ anchor: { blockId: first.id, offset: 0 }, focus: { blockId: last.id, offset: last.runs.map(run => run.text).join('').length } })
 const indent = direction => ({ id: 'doc.command.change-paragraph-indent', direction })
 
-test('indent changes each selected paragraph from its own value and respects both bounds', () => {
-  const blocks = [0, 40, 100].map(value => { const block = createParagraph(`Indent ${value}`); block.style.indentFirstLine = value; return block })
+test('ONLYOFFICE left-indent grid handles imported positions, negative coordinates and legacy inset', () => {
+  assert.equal(documentNextParagraphIndent({ indent: 0, indentStart: step * 2 + 1 }, 1), step * 3)
+  assert.equal(documentNextParagraphIndent({ indent: 0, indentStart: step * 2 + 1 }, -1), step * 2)
+  assert.equal(documentNextParagraphIndent({ indent: 0, indentStart: step * 2 - 1e-10 }, -1), step)
+  for (const direction of [-1, 1]) assert.equal(documentNextParagraphIndent({ indent: 0, indentStart: -20 }, direction), 0)
+  assert.equal(documentNextParagraphIndent({ indent: 2 }, 1), step * 2)
+  assert.ok(documentNextParagraphIndent({ indent: 0, indentStart: 2500 }, 1) > 2500)
+  assert.throws(() => documentNextParagraphIndent({ indent: 0, indentStart: NaN }, 1))
+})
+
+test('indent advances each paragraph on the left grid and preserves its first-line offset', () => {
+  const blocks = [0, step * 2, step * 4].map(value => { const block = createParagraph(`Indent ${value}`); block.style.indentStart = value; block.style.indentFirstLine = 17; return block })
   const model = modelWith(blocks)
   const ids = blocks.map(block => block.runs[0].id)
   const range = selection(blocks[0], blocks[2])
   executeDocumentCommand(model, range, indent(1))
-  assert.deepEqual(blocks.map(block => block.style.indentFirstLine), [20, 60, 100])
+  assert.deepEqual(blocks.map(block => block.style.indentStart), [step, step * 3, step * 5])
   executeDocumentCommand(model, { anchor: range.focus, focus: range.anchor }, indent(-1))
-  assert.deepEqual(blocks.map(block => block.style.indentFirstLine), [0, 40, 80])
+  assert.deepEqual(blocks.map(block => block.style.indentStart), [0, step * 2, step * 4])
+  assert.deepEqual(blocks.map(block => block.style.indentFirstLine), [17, 17, 17])
   assert.deepEqual(blocks.map(block => block.runs[0].id), ids)
-  blocks.forEach(block => { block.style.indentFirstLine = 0 })
+  blocks.forEach(block => { block.style.indentStart = 0 })
   const before = JSON.stringify(model)
   assert.equal(canChangeDocumentParagraphIndent(model, range, -1), false)
   executeDocumentCommand(model, range, indent(-1))
@@ -32,26 +44,26 @@ test('indent changes each selected paragraph from its own value and respects bot
 })
 
 test('capability and execution check only the paragraphs that actually change', () => {
-  const first = createParagraph('Editable'), last = createParagraph('Locked at maximum')
-  last.style.indentFirstLine = 100
+  const first = createParagraph('Editable'), last = createParagraph('Locked at zero')
+  first.style.indentStart = step; last.style.indentStart = 0
   const model = modelWith([first, last])
   model.permissionRules = [{ id: 'locked', scope: 'paragraph', targetId: last.id, action: 'edit', effect: 'deny', userIds: ['local-user'] }]
   const context = { documentId: model.id, userId: 'local-user' }
   const range = selection(first, last)
-  assert.equal(canChangeDocumentParagraphIndent(model, range, 1, context), true)
-  executeDocumentCommand(model, range, indent(1), context)
-  assert.equal(first.style.indentFirstLine, 20)
-  assert.equal(last.style.indentFirstLine, 100)
+  assert.equal(canChangeDocumentParagraphIndent(model, range, -1, context), true)
+  executeDocumentCommand(model, range, indent(-1), context)
+  assert.equal(first.style.indentStart, 0)
+  assert.equal(last.style.indentStart, 0)
   const before = JSON.stringify(model)
-  assert.equal(canChangeDocumentParagraphIndent(model, range, -1, context), false)
-  assert.throws(() => executeDocumentCommand(model, range, indent(-1), context))
+  assert.equal(canChangeDocumentParagraphIndent(model, range, 1, context), false)
+  assert.throws(() => executeDocumentCommand(model, range, indent(1), context))
   assert.equal(JSON.stringify(model), before)
 })
 
 test('indent rejects locked paragraph content outside a caret or partial text selection', () => {
   for (const direction of [-1, 1]) {
     const block = createParagraph('Open locked')
-    block.style.indentFirstLine = 20
+    block.style.indentStart = 20
     const model = modelWith([block])
     createDocumentContentControl(model, { type: 'text', blockId: block.id, startOffset: 5, endOffset: 11, lock: 'contentLocked' })
     const caret = { anchor: { blockId: block.id, offset: 2 }, focus: { blockId: block.id, offset: 2 } }
@@ -83,19 +95,19 @@ test('a later paragraph lock rejects indent before changing earlier list depth o
   }
 })
 
-test('a content-locked paragraph at the indent limit does not block another paragraph that changes', () => {
-  const first = createParagraph('Locked at maximum'), last = createParagraph('Editable')
-  first.style.indentFirstLine = 100
+test('a content-locked paragraph at zero does not block decreasing another paragraph', () => {
+  const first = createParagraph('Locked at zero'), last = createParagraph('Editable')
+  first.style.indentStart = 0; last.style.indentStart = step
   const model = modelWith([first, last])
   createDocumentContentControl(model, { type: 'text', blockId: first.id, startOffset: 0, endOffset: first.runs[0].text.length, lock: 'contentLocked' })
   const range = selection(first, last), untouched = JSON.stringify(first)
-  assert.equal(canChangeDocumentParagraphIndent(model, range, 1), true)
-  executeDocumentCommand(model, range, indent(1))
-  assert.equal(model.blocks.find(block => block.id === last.id).style.indentFirstLine, 20)
+  assert.equal(canChangeDocumentParagraphIndent(model, range, -1), true)
+  executeDocumentCommand(model, range, indent(-1))
+  assert.equal(model.blocks.find(block => block.id === last.id).style.indentStart, 0)
   assert.equal(JSON.stringify(first), untouched)
   const before = JSON.stringify(model)
-  assert.equal(canChangeDocumentParagraphIndent(model, range, -1), false)
-  assert.throws(() => executeDocumentCommand(model, range, indent(-1)), /locked/)
+  assert.equal(canChangeDocumentParagraphIndent(model, range, 1), false)
+  assert.throws(() => executeDocumentCommand(model, range, indent(1)), /locked/)
   assert.equal(JSON.stringify(model), before)
 })
 
@@ -108,7 +120,7 @@ test('half-open paragraph ranges keep a locked final boundary outside indent cha
     const untouched = JSON.stringify(last)
     assert.equal(canChangeDocumentParagraphIndent(model, range, 1), true)
     executeDocumentCommand(model, range, indent(1))
-    assert.equal(model.blocks.find(block => block.id === first.id).style.indentFirstLine, 20)
+    assert.equal(model.blocks.find(block => block.id === first.id).style.indentStart, step)
     assert.equal(JSON.stringify(last), untouched)
   }
 })
@@ -130,7 +142,7 @@ test('story host indentation shares whole-paragraph locks and keeps body and oth
   assert.equal(canChangeDocumentParagraphIndent(scoped, range, 1), true)
   executeDocumentCommand(model, range, { ...indent(1), host })
   const after = documentModelForBlockHost(model, host)
-  assert.equal(after.blocks[0].style.indentFirstLine, 20)
+  assert.equal(after.blocks[0].style.indentStart, step)
   assert.equal(JSON.stringify(after.blocks[1]), untouched)
   assert.equal(JSON.stringify(model.blocks), bodyBefore)
   assert.equal(model.sectionHeaderFooters.first.footer, 'Other story')
@@ -181,7 +193,7 @@ test('paragraph formatting validates every target before committing any style', 
   const exact = createParagraph('Exact'), automatic = createParagraph('Automatic')
   Object.assign(exact.style, { spacingRule: 'exact', lineHeight: 24 })
   const model = modelWith([exact, automatic]), before = JSON.stringify(model)
-  assert.throws(() => executeDocumentCommand(model, selection(exact, automatic), { id: 'doc.command.format-paragraph', patch: { lineHeight: 6 } }))
+  assert.throws(() => executeDocumentCommand(model, selection(exact, automatic), { id: 'doc.command.format-paragraph', patch: { lineHeight: 133 } }))
   assert.equal(JSON.stringify(model), before)
 })
 

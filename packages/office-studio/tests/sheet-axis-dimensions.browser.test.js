@@ -37,6 +37,13 @@ window.axisFixture = {
   automatic: row => sheetRowIsAutoHeight(current().sheets[0], row),
   save: () => JSON.stringify(current()), reopen: value => api.createWorkbook({ ...JSON.parse(value), id: 'axis-reopened' }).save(),
   change: () => api.getActiveWorkbook().getActiveSheet().getRange('D3').setValue('new revision'),
+  freeze: () => copy(current().sheets[0].freeze ?? { rows: current().sheets[0].frozenRows ?? 0, columns: current().sheets[0].frozenCols ?? 0 }),
+  freezePoint: axis => {
+    const element = document.querySelector('.spreadsheet-canvas'), bounds = element.getBoundingClientRect()
+    const geometry = new SpreadsheetGeometry(view.value.sheets[0])
+    return axis === 'row' ? { x: bounds.left + 20, y: bounds.top + geometry.headerHeight + geometry.frozenHeight - .5 }
+      : { x: bounds.left + geometry.headerWidth + geometry.frozenWidth - .5, y: bounds.top + 13 }
+  },
   seedZero: () => {
     const model = copy(current()), sheet = model.sheets[0]
     sheet.rowHeightSpans = [{ start: 2, end: 5, value: 0 }]; sheet.rowAutoHeightSpans = [{ start: 2, end: 5, value: false }]
@@ -162,6 +169,60 @@ test('lost pointer capture cancels a resize preview without committing a history
   await page.mouse.move(point.x, point.y); await page.mouse.down(); await page.mouse.move(point.x, point.y + 40)
   await grid().evaluate(element => element.dispatchEvent(new PointerEvent('lostpointercapture', { bubbles: true, pointerId: 1 })))
   await page.mouse.up(); assert.equal(await height(2), 26); assert.equal((await history()).undo, 0)
+})
+
+test('resize publishes only on release and preserves the fractional preview value', async () => {
+  const point = await page.evaluate(() => window.axisFixture.point('row', 2, true))
+  await page.mouse.move(point.x, point.y); await page.mouse.down(); await page.mouse.move(point.x, point.y + 13.5)
+  assert.equal(await height(2), 26); assert.equal((await history()).undo, 0)
+  await page.mouse.up(); assert.equal(await height(2), 39.5); assert.equal((await history()).undo, 1)
+  await grid().press('Control+z'); assert.equal(await height(2), 26)
+})
+
+test('stationary resize and Escape do not convert automatic row height or add history', async () => {
+  const point = await page.evaluate(() => window.axisFixture.point('row', 2, true))
+  await page.mouse.click(point.x, point.y)
+  assert.equal((await history()).undo, 0); assert.equal(await page.evaluate(() => window.axisFixture.automatic(2)), true)
+  await page.mouse.move(point.x, point.y); await page.mouse.down(); await page.mouse.move(point.x, point.y + 20)
+  await page.keyboard.press('Escape'); await page.mouse.up()
+  assert.equal(await height(2), 26); assert.equal((await history()).undo, 0)
+})
+
+test('a content revision during resize invalidates the old pointer without another history entry', async () => {
+  const point = await page.evaluate(() => window.axisFixture.point('row', 2, true))
+  await page.mouse.move(point.x, point.y); await page.mouse.down(); await page.mouse.move(point.x, point.y + 35)
+  await page.evaluate(() => window.axisFixture.change()); await page.mouse.up()
+  assert.equal(await height(2), 26); assert.equal((await history()).undo, 1)
+})
+
+test('freeze header drags retain the other axis, commit once, undo and save/reopen', async () => {
+  await page.evaluate(() => window.axisFixture.appearance(true, 'grid'))
+  for (const [axis, index] of [['row', 2], ['column', 1]]) {
+    const start = await page.evaluate(axis => window.axisFixture.freezePoint(axis), axis)
+    const end = await page.evaluate(({ axis, index }) => window.axisFixture.point(axis, index, true), { axis, index })
+    const before = await page.evaluate(() => window.axisFixture.freeze())
+    await page.mouse.move(start.x, start.y); await page.mouse.down(); await page.mouse.move(end.x, end.y)
+    assert.deepEqual(await page.evaluate(() => window.axisFixture.freeze()), before)
+    await page.mouse.up()
+  }
+  assert.deepEqual(await page.evaluate(() => window.axisFixture.freeze()), { rows: 3, columns: 2 })
+  assert.equal((await history()).undo, 2)
+  const saved = await page.evaluate(() => window.axisFixture.save())
+  await grid().press('Control+z'); assert.deepEqual(await page.evaluate(() => window.axisFixture.freeze()), { rows: 3, columns: 0 })
+  await grid().press('Control+y'); assert.deepEqual(await page.evaluate(() => window.axisFixture.freeze()), { rows: 3, columns: 2 })
+  const reopened = await page.evaluate(value => window.axisFixture.reopen(value), saved)
+  assert.equal(reopened.sheets[0].frozenRows, 3); assert.equal(reopened.sheets[0].frozenCols, 2)
+})
+
+test('standalone freeze drag emits once and canceled capture leaves the model untouched', async () => {
+  await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible()
+  const start = await page.evaluate(() => window.axisFixture.freezePoint('row'))
+  const end = await page.evaluate(() => window.axisFixture.point('row', 2, true))
+  await page.mouse.move(start.x, start.y); await page.mouse.down(); await page.mouse.move(end.x, end.y)
+  await grid().evaluate(element => element.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 1 })))
+  await page.mouse.up(); assert.equal((await history()).emits, 0)
+  await page.mouse.move(start.x, start.y); await page.mouse.down(); await page.mouse.move(end.x, end.y); await page.mouse.up()
+  assert.deepEqual(await page.evaluate(() => window.axisFixture.freeze()), { rows: 3, columns: 0 }); assert.equal((await history()).emits, 1)
 })
 
 test('standalone dimensions use the same sparse model and one emitted workbook update', async () => {

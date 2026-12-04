@@ -2,6 +2,7 @@ import type { FormulaValue } from '../features/formula/formula-types.ts'
 import { formulaError, isFormulaError } from '../features/formula/formula-types.ts'
 import { ComputeError } from './errors.ts'
 import { isRecord } from './protocol.ts'
+import { isCompleteArrayBufferView } from '../platform/wasm/task-protocol.ts'
 
 /** 0 null, 1 number, 2 text, 3 boolean, 4 formula error. Strings are UTF-8;
  * offsets have one entry per value plus a terminal sentinel. */
@@ -51,7 +52,7 @@ export function readFormulaValueBuffer(value: unknown, maxBytes: number): Formul
     || !(value.stringOffsets instanceof Uint32Array) || !(value.stringBytes instanceof Uint8Array)) return null
   const buffer = { values: value.values, states: value.states, stringOffsets: value.stringOffsets, stringBytes: value.stringBytes }
   const views = formulaValueBufferViews(buffer)
-  if (views.some(view => !(view.buffer instanceof ArrayBuffer) || view.byteOffset !== 0 || view.byteLength !== view.buffer.byteLength)
+  if (views.some(view => !isCompleteArrayBufferView(view))
     || new Set(views.map(view => view.buffer)).size !== views.length || buffer.values.length > 16_000_000
     || buffer.states.length !== buffer.values.length || buffer.stringOffsets.length !== buffer.values.length + 1
     || buffer.stringOffsets[0] !== 0 || buffer.stringOffsets.at(-1) !== buffer.stringBytes.length || formulaValueBufferBytes(buffer) > maxBytes) return null

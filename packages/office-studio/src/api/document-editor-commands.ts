@@ -1,4 +1,5 @@
 import type { DocumentModel } from '../domain/model.ts'
+import { assertDocumentParagraphSpacingPosition } from '../features/document/model/document-paragraph-spacing'
 import type { DocumentFieldCacheState } from '../features/document/services/document-field-open-refresh.ts'
 import { editCodeBlockText } from '../features/document/code-blocks/code-blocks.ts'
 import { executeDocumentCommand, type DocumentCommand } from '../features/document/commands/document-commands.ts'
@@ -21,6 +22,8 @@ import { documentShapeMutationPermissionTargets } from '../features/document/sha
 import { documentParagraphBorderValue } from '../features/document/model/document-horizontal-line'
 import { removeDeletedDocumentRepeatingNoteScopes } from '../features/document/services/repeating-content-control-copy'
 import { reconcileDocumentNotesAfterStructure } from '../features/document/notes/document-notes'
+import { assertDocumentTextCaseRequest } from '../features/document/services/document-text-case'
+import { assertDocumentFontSizeDirection } from '../features/document/model/document-font-size'
 
 export interface DocumentEditorCommandRequest {
   unitId: string
@@ -57,6 +60,7 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.insert-text': '输入文本',
   'doc.command.delete': '删除内容',
   'doc.command.format-text': '设置字符格式',
+  'doc.command.change-font-size': '调整字号',
   'doc.command.change-text-case': '更改大小写',
   'docs.command.add-hyper-link': '插入链接',
   'docs.command.update-hyper-link': '修改链接',
@@ -68,6 +72,7 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.clear-formatting': '清除格式',
   'doc.command.format-paragraph': '设置段落格式',
   'doc.command.change-paragraph-indent': '调整段落缩进',
+  'doc.command.toggle-paragraph-spacing': '切换段落间距',
   'doc.command.set-paragraph-named-style': '设置段落样式',
   'doc.command.set-block-type': '设置段落类型',
   'doc.command.change-list-type': '设置列表样式',
@@ -193,10 +198,10 @@ export function assertDocumentEditorCommandRequest(request: DocumentEditorComman
   assertPoint(request.selection.focus)
   if (request.command.preserveInputSelection !== undefined && typeof request.command.preserveInputSelection !== 'boolean') throw new TypeError('公开命令的输入保留标志无效。')
   if (request.command.id === 'doc.command.change-text-case') {
-    if (!['sentence', 'lower', 'upper', 'capitalize', 'toggle'].includes(request.command.mode)
-      || request.command.locale !== undefined && typeof request.command.locale !== 'string') throw new TypeError('大小写转换模式或地区无效。')
-    if (request.command.locale !== undefined) Intl.getCanonicalLocales(request.command.locale)
+    assertDocumentTextCaseRequest(request.command)
   }
+  if (request.command.id === 'doc.command.change-font-size') assertDocumentFontSizeDirection(request.command.direction)
+  if (request.command.id === 'doc.command.toggle-paragraph-spacing') assertDocumentParagraphSpacingPosition(request.command.position)
   if (request.command.id === 'doc.command.insert-public-rule') {
     if (typeof request.command.paragraphId !== 'string' || !request.command.paragraphId.trim() || !request.command.border) throw new TypeError('公开水平线参数无效。')
     documentParagraphBorderValue(request.command.border)

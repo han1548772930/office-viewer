@@ -17,6 +17,7 @@ pub mod sheet_outline_source;
 pub mod sparkline_io;
 pub use sparkline_io::native as sparkline_native;
 pub mod document_legacy_source;
+pub mod document_compatibility;
 pub mod chart_kind;
 pub mod chart_options;
 pub mod chart_color;

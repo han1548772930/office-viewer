@@ -1,4 +1,5 @@
 import type { SparklineSamplesOutput, SparklineSamplesParams, SparklineSamplesSummary } from './sparkline-samples-protocol.ts'
+import { isCompleteArrayBufferView } from '../platform/wasm/task-protocol.ts'
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
@@ -18,6 +19,9 @@ export function readSparklineSamplesOutput(value: unknown, params: SparklineSamp
     || !(value.indices instanceof Uint32Array) || !(value.flags instanceof Uint8Array) || !(value.offsets instanceof Uint32Array)
     || !Array.isArray(value.summaries) || value.summaries.length !== params.series.length || value.offsets.length !== params.series.length + 1
     || value.x.length !== value.values.length || value.indices.length !== value.values.length || value.flags.length !== value.values.length || value.offsets[0] !== 0) return undefined
+  const views = [value.values, value.x, value.indices, value.flags, value.offsets]
+  if (views.some(view => !isCompleteArrayBufferView(view))
+    || new Set(views.map(view => view.buffer)).size !== views.length) return undefined
   for (let seriesIndex = 0; seriesIndex < params.series.length; seriesIndex++) {
     const series = params.series[seriesIndex]!, start = value.offsets[seriesIndex]!, end = value.offsets[seriesIndex + 1]!
     if (start > end || end > value.values.length || end - start > series.maxPoints || !summary(value.summaries[seriesIndex], series.sourceCount)

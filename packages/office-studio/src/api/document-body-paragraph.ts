@@ -7,6 +7,7 @@ import { blockListPreset, isListPreset, presetNumberingDefinition } from '../fea
 import { bodyBoolean, bodyColor, bodyLength, bodyNumber, bodyRecord, documentParagraphStyleFromBody, documentParagraphStyleToBody, documentRunStyleFromBody, documentRunStyleToBody, type UniverBodyRecord } from './document-body-style'
 import { documentBodyIdentity, type DocumentBodyDecodeOptions, type UniverDocumentParagraph } from './document-body-types';
 import { applyDocumentBodyBlockSource, documentBodyBlockSource } from './document-body-source'
+import { DOCUMENT_PARAGRAPH_SPACING_FLAGS } from '../features/document/model/document-paragraph-spacing'
 import { documentBodyListInteger, documentBodyListLevels, documentBodyListRecord, documentBodyMissingListLevel,
   isDocumentBodyMissingListLevel } from './document-body-list-levels'
 
@@ -47,8 +48,9 @@ export function documentParagraphFromBody(raw: UniverBodyRecord, runs: InlineRun
   const named = bodyNumber(paragraphStyle.namedStyleType)
   if (named !== undefined && named !== 0) {
     if (!Number.isSafeInteger(named) || !namedStyles[named]) throw new RangeError('段落命名样式无效。')
-    applyNamedParagraphStyle(block, namedStyles[named]!)
+    applyNamedParagraphStyle(block, namedStyles[named]!, true)
   }
+  const inheritedStyle = documentParagraphStyleFromBody(inherited.paragraphStyle, { ...options.defaults, paragraph: block.style })
   block.style = documentParagraphStyleFromBody(paragraphStyle, { ...options.defaults, paragraph: block.style })
   block.runs = runs.length ? runs : [createRun('', { ...options.defaults.text, ...documentRunStyleFromBody({ ...bodyRecord(inherited.textStyle), ...bodyRecord(paragraphStyle.textStyle) }) })]
   const outline = bodyNumber(paragraphStyle.outlineLevel)
@@ -58,7 +60,10 @@ export function documentParagraphFromBody(raw: UniverBodyRecord, runs: InlineRun
   }
   block.metadata = { ...block.metadata, univerBodyParagraphSource: { version: 1, paragraph: cloneModel(raw) },
     univerParagraphPaginationResolution: { version: 1, inherited: cloneModel(bodyRecord(inherited.paragraphStyle)),
-      baseline: Object.fromEntries(['keepLines', 'keepNext', 'widowControl', 'pageBreakBefore'].map(key => [key, Reflect.get(block.style, key)])) } }
+      styleId: raw.styleId ?? options.defaultParagraphStyleId,
+      inheritedStyle,
+      baseline: { namedStyleType: block.metadata.namedStyleType,
+        ...Object.fromEntries(['keepLines', 'keepNext', 'widowControl', 'pageBreakBefore', ...DOCUMENT_PARAGRAPH_SPACING_FLAGS].map(key => [key, Reflect.get(block.style, key)])) } } }
   if (bodyBoolean(raw.headingCollapsed) !== undefined) block.metadata.headingCollapsed = bodyBoolean(raw.headingCollapsed)
   const paragraphType = block.type, paragraphLevel = block.level
   applyDocumentBodyBlockSource(block, raw)
@@ -193,6 +198,9 @@ export function documentParagraphToBody(block: DocumentBlock, end: number, insta
     ...cloneModel(bodyRecord(source.paragraph)), startIndex: end, paragraphId: block.id,
   }
   result.paragraphStyle = documentParagraphStyleToBody(block.style, result.paragraphStyle, block.metadata.univerParagraphPaginationResolution)
+  // Applying a built-in style detaches the old custom style reference. Its
+  // effective direct properties still travel through the ordinary mapper.
+  if (typeof block.metadata.documentParagraphStyleIdentity === 'string' && block.metadata.documentParagraphStyleIdentity.startsWith('named:')) delete result.styleId
   const style = bodyRecord(result.paragraphStyle)
   const borders = bodyRecord(bodyRecord(block.metadata.documentParagraphBorderSource).borders)
   for (const key of ['borderTop', 'borderLeft', 'borderBottom', 'borderRight', 'borderBetween']) {

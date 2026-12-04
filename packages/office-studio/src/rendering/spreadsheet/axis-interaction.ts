@@ -9,17 +9,19 @@ export interface SheetAxisResizeGesture {
 }
 export interface SheetFreezeDragTarget { axis: SheetInteractionAxis; position: number; freeze: SheetFreezeView }
 export interface SheetFreezeGuideTheme { normal: string; hover: string; active: string }
+export interface SheetAxisResizeTheme { guide: string; handle: string }
 
 /** Fixed header resize controller changes the model only on pointerup. */
 export function sheetAxisResizePreview(gesture: SheetAxisResizeGesture, viewport: GridViewport, coordinate: number) {
   const delta = (coordinate - gesture.origin) / viewport.zoom
   const end = gesture.axis === 'row' ? viewport.height : viewport.width
   const size = Math.max(0, Math.min(gesture.size + delta, (end - 10 - gesture.start) / viewport.zoom))
-  return { size, position: gesture.start + size * viewport.zoom, moved: Math.abs(delta) >= 2 }
+  const moved = Math.abs(coordinate - gesture.origin) >= 2
+  return { size: moved ? size : gesture.size, position: moved ? gesture.start + size * viewport.zoom : gesture.boundary, moved }
 }
 
 export function sheetAxisResizeCommands(geometry: SpreadsheetGeometry, viewport: GridViewport,
-  hover: { axis: SheetInteractionAxis; index: number } | undefined,
+  theme: SheetAxisResizeTheme, hover: { axis: SheetInteractionAxis; index: number } | undefined,
   gesture?: SheetAxisResizeGesture, coordinate?: number): DrawCommand[] {
   const target = gesture ?? hover
   if (!target || geometry.page) return []
@@ -28,25 +30,26 @@ export function sheetAxisResizeCommands(geometry: SpreadsheetGeometry, viewport:
   const boundary = preview?.moved ? preview.position : target.axis === 'row' ? rect.y + rect.height : rect.x + rect.width
   const result: DrawCommand[] = []
   if (gesture) result.push(target.axis === 'row'
-    ? { kind: 'rect', x: 0, y: boundary - 2, width: viewport.width, height: 4, fill: '#c7c7c7' }
-    : { kind: 'rect', x: boundary - 2, y: 0, width: 4, height: viewport.height, fill: '#c7c7c7' })
+    ? { kind: 'rect', x: 0, y: boundary - 2, width: viewport.width, height: 4, fill: theme.guide }
+    : { kind: 'rect', x: boundary - 2, y: 0, width: 4, height: viewport.height, fill: theme.guide })
   const clip = target.axis === 'row'
     ? { x: geometry.rowOutlineGutterWidth, y: geometry.headerHeight, width: geometry.headerWidth - geometry.rowOutlineGutterWidth, height: Math.max(0, viewport.height - geometry.headerHeight) }
     : { x: geometry.headerWidth, y: geometry.columnOutlineGutterHeight, width: Math.max(0, viewport.width - geometry.headerWidth), height: geometry.headerHeight - geometry.columnOutlineGutterHeight }
   for (const offset of [-4, 4]) result.push(target.axis === 'row'
     ? { kind: 'line', x1: geometry.rowOutlineGutterWidth + 3, y1: boundary + offset, x2: geometry.headerWidth - 3, y2: boundary + offset,
-      width: 4, color: '#444746', lineCap: 'round', clip }
+      width: 4, color: theme.handle, lineCap: 'round', clip }
     : { kind: 'line', x1: boundary + offset, y1: geometry.columnOutlineGutterHeight + 3, x2: boundary + offset, y2: geometry.headerHeight - 3,
-      width: 4, color: '#444746', lineCap: 'round', clip })
+      width: 4, color: theme.handle, lineCap: 'round', clip })
   return result
 }
 
 export function hitSheetFreezeGuide(geometry: SpreadsheetGeometry, viewport: GridViewport, point: { x: number; y: number }): SheetInteractionAxis | undefined {
   if (geometry.page || point.x < geometry.rowOutlineGutterWidth || point.y < geometry.columnOutlineGutterHeight) return
-  const size = 2 * Math.min(1, viewport.zoom)
+  const size = 2
   const row = geometry.headerHeight + geometry.frozenHeight * viewport.zoom, column = geometry.headerWidth + geometry.frozenWidth * viewport.zoom
-  if (point.x < viewport.width && point.y >= row - size * (geometry.frozenRows ? 1 : 1.5) && point.y <= row) return 'row'
-  if (point.y < viewport.height && point.x >= column - size * (geometry.frozenColumns ? 1 : 1.5) && point.x <= column) return 'column'
+  // ONLYOFFICE rdj exposes the handles in the axis headers, not across cells.
+  if (point.x < geometry.headerWidth && Math.abs(point.y - row) <= size) return 'row'
+  if (point.y < geometry.headerHeight && Math.abs(point.x - column) <= size) return 'column'
 }
 
 export function sheetFreezeGuideCommands(geometry: SpreadsheetGeometry, viewport: GridViewport, theme: SheetFreezeGuideTheme,
@@ -68,9 +71,9 @@ export function sheetFreezeGuideCommands(geometry: SpreadsheetGeometry, viewport
   return result
 }
 
-/** Snap to the closest visible cell boundary, retaining the untouched axis.
- * A drag from the scrolling pane freezes its visible origin, as the fixed
- * scroll-manager/ySplit contract does. Hidden axes never create a new split. */
+/** Snap to a visible boundary and retain the untouched axis. ONLYOFFICE elj/qHb
+ * uses the absolute boundary, not a count starting at the scrolled viewport.
+ * Preserve an imported/configured nonzero frozen origin supported by our API. */
 export function sheetFreezeDragTarget(geometry: SpreadsheetGeometry, viewport: GridViewport, axis: SheetInteractionAxis,
   point: { x: number; y: number }): SheetFreezeDragTarget {
   const rows = axis === 'row', index = rows ? geometry.rows : geometry.columns,
@@ -83,8 +86,7 @@ export function sheetFreezeDragTarget(geometry: SpreadsheetGeometry, viewport: G
   let boundary = index.locate(logical)
   if (Math.abs(index.offset(boundary + 1) - logical) < Math.abs(logical - index.offset(boundary))) boundary++
   boundary = Math.min(index.count - 1, Math.max(0, boundary))
-  const firstVisible = index.locate(origin + (frozenExtent + scroll) / viewport.zoom)
-  const first = inFrozen ? frozenFirst : firstVisible
+  const first = frozenFirst
   const count = coordinate <= header || boundary <= first ? 0 : boundary - first
   const freeze: SheetFreezeView = { rows: geometry.frozenRows - geometry.frozenFirstRow,
     columns: geometry.frozenColumns - geometry.frozenFirstColumn, firstRow: geometry.frozenFirstRow, firstColumn: geometry.frozenFirstColumn }

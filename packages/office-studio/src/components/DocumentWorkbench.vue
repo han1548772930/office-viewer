@@ -10,7 +10,7 @@ import type { CSSProperties } from 'vue'
 import { OfficeFontListKey } from '../platform/ribbon/ribbon-fonts'
 import { workbenchMenuRegistryFor, WorkbenchMenuRegistryKey, INVOKE_WORKBENCH_MENU } from '../platform/ribbon/workbench-menu-registry'
 import { createRibbonMenuModel, ribbonMenuInvocation } from '../platform/ribbon/ribbon-command-menu'
-import { selectionFontPatch } from '../features/document/model/document-font'
+import { prepareCollapsedDocumentInputFormat, prepareDocumentClearFormattingInput } from '../api/document-input-commands'
 import type { DocumentBlock, DocumentContentControl, DocumentContentControlType, DocumentModel, DocumentPageSetup, DocumentParagraphStyle, DocumentPermissionRule } from '../domain/model'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../domain/sheet-watermark'
 import type { FDocument } from '../api/facade'
@@ -164,8 +164,8 @@ import { documentTocActionState, documentTocInsertionState, type DocumentTocActi
 import { createRibbonTranslator, provideWorkbenchRegionalSettings } from '../i18n/office-i18n'
 import { captureDocumentFormat, documentPainterTarget, type DocumentPainterFormat } from '../features/document/services/document-format-painter'
 import { documentClearFormattingState, prepareDocumentStoryClearFormatting } from '../features/document/services/document-clear-formatting'
-import { documentStoryTextFormattingState, prepareDocumentStoryTextFormatting } from '../features/document/services/document-story-formatting'
-import { documentTextFormattingState } from '../features/document/services/document-text-formatting'
+import { documentStoryTextFormattingState, documentStoryFontSizeFormattingState, prepareDocumentStoryTextFormatting } from '../features/document/services/document-story-formatting'
+import { documentTextFormattingState, documentFontSizeFormattingState } from '../features/document/services/document-text-formatting'
 import { documentHyperlinkSelectionState, type DocumentHyperlink, type DocumentHyperlinkCommand } from '../features/document/services/document-hyperlinks'
 import { documentBookmarkLocation, documentBookmarkMutationCapability, documentBookmarkSelectionCapability, isDocumentBookmarkCommand,
   visibleDocumentBookmarks, type DocumentBookmarkCommand } from '../features/document/services/document-bookmarks'
@@ -698,6 +698,10 @@ const textFormattingState = computed(() => documentInputComposing.value ? { avai
   : currentStoryRange.value ? documentStoryTextFormattingState(model.value, currentStoryRange.value, permissionContext.value)
   : legacyStoryActive.value ? { available: false, reason: '当前页眉页脚片段不可用。' }
   : documentTextFormattingState(editingModel.value, selection.value, permissionContext.value))
+const fontSizeFormattingState = computed(() => documentInputComposing.value ? { available: false, reason: '请先完成当前输入法输入。' }
+  : currentStoryRange.value ? documentStoryFontSizeFormattingState(model.value, currentStoryRange.value, permissionContext.value)
+  : legacyStoryActive.value ? { available: false, reason: '当前页眉页脚片段不可用。' }
+  : documentFontSizeFormattingState(editingModel.value, selection.value, permissionContext.value))
 const clearFormattingState = computed(() => documentInputComposing.value ? { available: false, reason: '请先完成当前输入法输入。' }
   : documentClearFormattingState(currentStoryRange.value ? model.value : editingModel.value, selection.value, permissionContext.value, currentStoryRange.value))
 const currentTocPageLocations = computed(() => tocLayoutPublication.value?.complete && tocLayoutPublication.value.source === model.value
@@ -884,6 +888,10 @@ const ribbonShortcuts = computed(() => [
   { title: t('items.doc-copy', '复制'), shortcut: 'Ctrl+C' },
   { title: t('items.doc-cut', '剪切'), shortcut: 'Ctrl+X' },
   { title: t('items.doc-paste-text', '仅保留文本'), shortcut: 'Ctrl+Shift+V' },
+  { title: t('items.doc-font-size-increase', '增大字号'), shortcut: 'Ctrl+]' },
+  { title: t('items.doc-font-size-decrease', '减小字号'), shortcut: 'Ctrl+[' },
+  { title: t('shortcut-panel.nonbreaking-space', '不换行空格'), shortcut: 'Ctrl/Meta+Shift+Space' },
+  { title: t('shortcut-panel.nonbreaking-hyphen', '非断行连字符'), shortcut: 'Ctrl/Meta+Shift+Minus' },
   { title: t('shortcut-panel.select-all', '全选'), shortcut: 'Ctrl+A' },
   { title: t('workspace.save', '保存'), shortcut: 'Ctrl+S' },
   { title: t('shortcut-panel.refresh-fields', '更新选中字段'), shortcut: 'F9' },
@@ -985,6 +993,8 @@ const ribbonTabs = computed(() => {
     headerFooterOpenDisabled: !headerFooterNavigationAvailable.value || !headerFooterDefaultLocation.value
       || !canViewHeaderFooterStory(headerFooterDefaultLocation.value),
     textFormattingDisabled: !inputStateActive.value || !textFormattingState.value.available,
+    fontSizeDisabled: !inputStateActive.value || !fontSizeFormattingState.value.available,
+    fontSizeDisabledReason: fontSizeFormattingState.value.reason,
     namedStyleDisabled: !inputStateActive.value || documentInputComposing.value || !namedStyleState.value.available
       || (legacyStoryActive.value ? !canEditStory.value || storyLinkedToPrevious.value : !canEditContextSelection.value),
     namedStyleDisabledReason: namedStyleState.value.reason,
@@ -1462,13 +1472,14 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
       || command.id === 'doc.command.insert-column-break'
       || command.id === 'doc.command.insert-section-break')) return false
   if ((isDocumentStructureCommand(command) || isDocumentImageCommand(command) || isDocumentShapeCommand(command) || isDocumentChartCommand(command)||isDocumentDrawingCommand(command)|| isDocumentTableCommand(command)
-    || ['doc.command.format-text', 'doc.command.change-text-case', 'doc.command.format-paragraph', 'doc.command.set-block-type', 'doc.command.change-list-type',
-      'doc.command.restart-list-numbering', 'doc.command.continue-list-numbering', 'doc.command.change-paragraph-indent',
+    || ['doc.command.format-text', 'doc.command.change-font-size', 'doc.command.change-text-case', 'doc.command.format-paragraph', 'doc.command.set-block-type', 'doc.command.change-list-type',
+      'doc.command.restart-list-numbering', 'doc.command.continue-list-numbering', 'doc.command.change-paragraph-indent', 'doc.command.toggle-paragraph-spacing',
       'doc.command.horizontal-line', 'doc.command.insert-divider', 'doc.command.insert-horizontal-line-bellow',
       'doc.command.create-table', 'doc.command.insert-table', 'docs.command.page-setup', DOCUMENT_WATERMARK_COMMAND].includes(command.id) || isDocumentBookmarkCommand(command))
     && (!inputStateActive.value || documentInputComposing.value)) return false
   if (!command.host && legacyStoryActive.value && documentCommandSupportsBlockHost(command)
-    && command.id !== 'doc.command.format-text' && command.id !== 'doc.command.clear-formatting') activateStoryBlockEditing()
+    && command.id !== 'doc.command.format-text' && command.id !== 'doc.command.clear-formatting'
+    && command.id !== 'doc.command.change-font-size') activateStoryBlockEditing()
   if (editingHost.value && documentCommandSupportsBlockHost(command)) {
     if (command.host && !sameDocumentBlockHost(command.host, editingHost.value)) return false
     command = { ...command, host: { ...editingHost.value } }
@@ -1478,13 +1489,14 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     if (!state.available) { if (state.reason) notify(state.reason); return false }
   }
   if (command.id === 'doc.command.clear-formatting' && !clearFormattingState.value.available) return false
+  if (command.id === 'doc.command.change-font-size' && !fontSizeFormattingState.value.available) return false
   const documentApi = liveDocumentApi.value
   const fieldRefresh = command.id === 'doc.command.refresh-header-footer-fields' || command.id === 'doc.command.update-selected-fields'
   const derivedFieldRefresh = (command.id === 'doc.command.refresh-header-footer-fields' || command.id === 'doc.command.update-selected-fields') && command.onOpen === true
   if (documentApi && documentApi.id !== model.value.id) { notify('文档切换尚未完成，请稍后重试。'); return false }
-  if ((command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text') && !command.story && currentStoryRange.value) command = { ...command, story: currentStoryRange.value }
+  if ((command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text' || command.id === 'doc.command.change-font-size') && !command.story && currentStoryRange.value) command = { ...command, story: currentStoryRange.value }
   const targets = command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND || isDocumentFontCommand(command) ? []
-    : (command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text') && command.story ? [{ scope: 'section' as const, id: command.story.sectionId }]
+    : (command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text' || command.id === 'doc.command.change-font-size') && command.story ? [{ scope: 'section' as const, id: command.story.sectionId }]
     : command.host ? permissionTargetsForSelection(editingModel.value, selection.value)
     : 'sectionId' in command ? [{ scope: 'section' as const, id: command.sectionId }] : permissionTargetsForSelection(editingModel.value, selection.value)
   if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentBookmarkCommand(command) && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !fieldRefresh && !canDocumentPermission('edit', targets)) return false
@@ -1503,14 +1515,15 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
       ? prepareDocumentStoryClearFormatting(model.value, command.story, permissionContext.value)?.range : undefined
     const storyFormat = command.id === 'doc.command.format-text' && command.story
       ? prepareDocumentStoryTextFormatting(model.value, command.story, documentRunFormatPatch(command.patch, command.clearFields), permissionContext.value) : undefined
-    const collapsedFormat = command.id === 'doc.command.format-text'
-      && (storyFormat ? storyFormat.range.start === storyFormat.range.end : !selection.value.tableSelection && selectionCollapsed(selection.value))
-    if (!documentApi && command.id === 'doc.command.format-text' && collapsedFormat) {
-      if (!storyFormat) executeDocumentCommand(cloneDocument(model.value), selection.value, command, permissionContext.value)
-      const typingPatch = storyFormat?.typingPatch ?? selectionFontPatch(editingModel.value, selection.value, documentRunFormatPatch(command.patch, command.clearFields))
-      standalonePendingMarks.value = { ...standalonePendingMarks.value, ...typingPatch }
+    const collapsedFormat = !documentApi ? prepareCollapsedDocumentInputFormat(model.value,
+      { unitId: model.value.id ?? 'standalone', selection: selection.value, command }, permissionContext.value, pendingMarks.value) : undefined
+    const clearedInput = prepareDocumentClearFormattingInput(model.value,
+      { unitId: model.value.id ?? 'standalone', selection: selection.value, command }, permissionContext.value)
+    if (collapsedFormat) {
+      standalonePendingMarks.value = { ...standalonePendingMarks.value, ...collapsedFormat.patch }
       colorMemory.value = rememberDocumentColors(colorMemory.value, command)
-      if (restoreFocus) scheduleInputFocus(() => storyFormat ? canvasRef.value?.focusStory(storyFormat.range.start, storyFormat.range.end) : canvasRef.value?.focus())
+      const location = collapsedFormat.location
+      if (restoreFocus) scheduleInputFocus(() => location.kind === 'story' ? canvasRef.value?.focusStory(location.range.start, location.range.end) : canvasRef.value?.focus())
       return true
     }
     const nextCommand = !documentApi && (command.id === 'doc.command.insert-text' || command.id === 'doc.command.insert-latex-formula') ? { ...command, marks: { ...pendingMarks.value, ...command.marks } } : command
@@ -1560,18 +1573,20 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
         && selection.value.focus.offset >= control.startOffset && selection.value.focus.offset <= control.endOffset ? control.id : undefined
     }
     if (command.id === 'doc.command.clear-formatting') {
-      clearInputMarks(); painter.value = undefined
+      if (!clearedInput) clearInputMarks()
+      else if (!documentApi) standalonePendingMarks.value = { ...clearedInput.patch }
+      painter.value = undefined
       if (clearedStory && clearedStory.sectionId === headerFooterSectionId.value && clearedStory.story === storyKey.value) {
         storySelection.value = { start: clearedStory.start, end: clearedStory.end }
       }
     }
-    if (!documentApi && command.id !== 'doc.command.insert-text' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentBookmarkCommand(command) && !collapsedFormat && !fieldRefresh) standalonePendingMarks.value = {}
+    if (!documentApi && command.id !== 'doc.command.insert-text' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentBookmarkCommand(command) && !collapsedFormat && !clearedInput && !fieldRefresh) standalonePendingMarks.value = {}
     if (outlineNavigationTarget.value !== (selection.value.focus.cellBlockId ?? selection.value.focus.blockId)) outlineNavigationTarget.value = undefined
     colorMemory.value = rememberDocumentColors(colorMemory.value, command)
     if (command.id === 'doc.command.table-set-background' && typeof command.color === 'string') tableColors.value = { ...tableColors.value, background: command.color }
     if (command.id === 'doc.command.table-set-border-color' && typeof command.color === 'string') tableColors.value = { ...tableColors.value, border: command.color }
     if (restoreFocus) scheduleInputFocus(() => {
-      const range = clearedStory ?? storyFormat?.range
+      const range = clearedStory ?? storyFormat?.range ?? (command.id === 'doc.command.change-font-size' ? command.story : undefined)
       if (range && range.sectionId === headerFooterSectionId.value && range.story === storyKey.value) canvasRef.value?.focusStory(range.start, range.end)
       else canvasRef.value?.focus()
     })

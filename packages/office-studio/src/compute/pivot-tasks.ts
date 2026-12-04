@@ -1,4 +1,5 @@
 import { isRecord } from './protocol.ts'
+import { isCompleteArrayBufferView } from '../platform/wasm/task-protocol.ts'
 import { validateFormulaSnapshot } from './formula-workbook-codec.ts'
 import { formulaWorkbookByteLength, formulaWorkbookViews } from './formula-workbook-protocol.ts'
 import { readFormulaValueBuffer } from './formula-value-buffer.ts'
@@ -53,7 +54,7 @@ export function readPivotOutput(value: unknown, task: PivotReportTask): PivotRep
   const output: PivotReportOutput = { kind: 'pivotReport', data, detailsBytes: value.detailsBytes,
     kernelCount: value.kernelCount, queryCount: value.queryCount, visitedRows: value.visitedRows, reportCount: task.params.reports.length }
   const views = pivotOutputViews(output)
-  if (views.some(view => !(view.buffer instanceof ArrayBuffer) || view.byteOffset !== 0 || view.byteLength !== view.buffer.byteLength)
+  if (views.some(view => !isCompleteArrayBufferView(view))
     || new Set(views.map(view => view.buffer)).size !== views.length
     || views.reduce((sum,view) => sum+view.byteLength,0) > estimatePivotMemory(task).estimatedPeakBytes) return null
   return output
