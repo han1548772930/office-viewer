@@ -5,6 +5,7 @@ import { applyImportedDocumentShapes } from './documentShapes.ts'
 import { array, finite, positive, record, text } from './validation.ts'
 import { normalizeDocumentHighlight } from '../features/document/model/document-highlight.ts'
 import { normalizeDocumentCompatibility } from '../features/document/model/document-compatibility'
+import { applyImportedDocumentRevisions } from './document-native-revisions'
 import { normalizeDocumentMailMergeConnection } from '../features/document/model/document-mail-merge-connection'
 import { renumberDocumentNotes } from '../features/document/notes/document-notes.ts'
 import { documentNumberingIndex } from './documentNumbering.ts'
@@ -742,7 +743,7 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   result.comments = normalizeDocumentComments(data.comments, result.blocks)
   result.modified = false
   result.wordCount = result.blocks.reduce((count, block) => count+block.runs.reduce((sum, run) => sum+run.text.length, 0), 0)
-  const { documentCompatibility, documentMailMergeConnection, customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, glossaryNumberingDefinitions, nativeBookmarks: _nativeBookmarks,
+  const { documentCompatibility, documentMailMergeConnection, documentRevisions, customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, glossaryNumberingDefinitions, nativeBookmarks: _nativeBookmarks,
     nativeBookmarkSource: _nativeBookmarkSource, dormantStoryOwners: _dormantStoryOwners, nativeStoryOwnerSource: _nativeStoryOwnerSource, documentWatermark: _documentWatermark,
     documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, documentDrawingCarrierSources: _documentDrawingCarrierSources,
     nativeDocumentDrawings: _nativeDocumentDrawings, nativeEmbeddingAnchors: _nativeEmbeddingAnchors, ...source } = data
@@ -790,6 +791,7 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   if (data.nativeDocumentDrawings !== undefined) result.metadata.nativeDocumentDrawings = JSON.parse(JSON.stringify(data.nativeDocumentDrawings))
   // Restore after all stored stories and notes have their final editable blocks.
   restoreNativeDocumentEmbedAnchors(result, data.nativeEmbeddingAnchors)
+  applyImportedDocumentRevisions(result, documentRevisions, normalizeRun)
   hydrateNativeDocumentOfficeEmbeds(result, child => child.model === 'spreadsheet' ? normalizeWorkbook(child) : normalizeDocument(child))
   captureNativeWatermarkStoryBaselines(result)
   return result

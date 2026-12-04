@@ -1,3 +1,5 @@
+import { normalizeNativeEditableRanges, type NativeSheetEditableRange } from '../../domain/sheet-native-editable-ranges.ts'
+import { nativeEditableRangeCandidates, nativeEditableRangePermits, type NativeEditableRangeAccess } from './sheet-native-editable-range-access.ts'
 import type { CellRange, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { nativeSheetRestriction, normalizeNativeSheetProtection, type NativeSheetProtection, type NativeSheetProtectionFlag } from '../../domain/sheet-native-protection.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
@@ -6,13 +8,29 @@ import { assertNativeWorkbookStructure } from './workbook-native-capabilities.ts
 import { sheetRangeThemeHiddenRowSpans } from '../sheet-workbench/sheet-range-theme-resolver.ts'
 
 const transitions = new WeakMap<WorkbookModel, Map<string, { before: string; after: string }>>()
+const editableRangeTransitions = new WeakMap<WorkbookModel, { id: string; before?: NativeSheetEditableRange[]; after?: NativeSheetEditableRange[] }>()
+
+export function authorizeNativeEditableRangeChange(candidate: WorkbookModel, before: SpreadsheetSheet): void {
+  const after = candidate.sheets.find(item => item.id === before.id)
+  if (!after) throw new Error('可编辑区域所属工作表不存在。')
+  editableRangeTransitions.set(candidate, { id: before.id,
+    before: before.nativeEditableRanges && normalizeNativeEditableRanges(before.nativeEditableRanges),
+    after: after.nativeEditableRanges && normalizeNativeEditableRanges(after.nativeEditableRanges) })
+}
+
+export function copyNativeEditableRangeTransition(source: WorkbookModel, target: WorkbookModel): void {
+  const grant = editableRangeTransitions.get(source)
+  if (grant && same(source.sheets.find(sheet => sheet.id === grant.id)?.nativeEditableRanges ?? [], grant.after ?? [])
+    && same(target.sheets.find(sheet => sheet.id === grant.id)?.nativeEditableRanges ?? [], grant.after ?? [])) editableRangeTransitions.set(target, grant)
+}
+
 const axisPlans = new WeakMap<WorkbookModel, { before: string; after: string }>()
 const signature = (value: NativeSheetProtection | undefined) => JSON.stringify(value ?? null)
 
 /** Structural transforms check the original cells before moving coordinates.
  * Bind their complete result so subsequent arbitrary mutations cannot use it. */
 export function authorizeNativeAxisPlan(before: WorkbookModel, after: WorkbookModel): void {
-  if (before.sheets.some(sheet => sheet.nativeProtection?.flags.sheet === true)) axisPlans.set(after, { before: JSON.stringify(before), after: JSON.stringify(after) })
+  if (before.sheets.some(sheet => sheet.nativeProtection?.flags.sheet === true || sheet.nativeEditableRanges?.length)) axisPlans.set(after, { before: JSON.stringify(before), after: JSON.stringify(after) })
 }
 export function copyNativeAxisPlan(source: WorkbookModel, target: WorkbookModel): void {
   const grant = axisPlans.get(source)
@@ -26,6 +44,7 @@ export function isAuthorizedNativeAxisPlan(before: WorkbookModel, after: Workboo
 /** Resolve sparse inherited protection without expanding whole rows/columns.
  * Direct cells are counted once within homogeneous inherited-style rectangles. */
 export function nativeRangeHasLockState(workbook: WorkbookModel, sheet: SpreadsheetSheet, range: CellRange, locked: boolean): boolean {
+  if (range.startRow === range.endRow && range.startCol === range.endCol) return nativeCellLocked(workbook, sheet, range.startRow, range.startCol) === locked
   const rows = new Set([range.startRow, range.endRow + 1]), cols = new Set([range.startCol, range.endCol + 1])
   const add = (set: Set<number>, start: number, end: number, low: number, high: number) => {
     if (end < low || start > high) return
@@ -95,8 +114,9 @@ export function nativeCellLocked(workbook: WorkbookModel, sheet: SpreadsheetShee
 export function nativeFormulaHidden(workbook: WorkbookModel, sheet: SpreadsheetSheet, row: number, col: number): boolean {
   return sheet.nativeProtection?.flags.sheet === true && resolveSheetCellStyle(sheet, row, col, sheet.cells[`${row}:${col}`], workbook).protection?.hidden === true
 }
-export function canNativeCellEdit(workbook: WorkbookModel, sheet: SpreadsheetSheet, row: number, col: number): boolean {
+export function canNativeCellEdit(workbook: WorkbookModel, sheet: SpreadsheetSheet, row: number, col: number, access?: NativeEditableRangeAccess): boolean {
   return sheet.nativeProtection?.flags.sheet !== true || !nativeCellLocked(workbook, sheet, row, col)
+    || nativeEditableRangeCandidates(sheet, row, col).some(rule => nativeEditableRangePermits(rule) || access?.(sheet, rule) === true)
 }
 export function canNativeCellSelect(workbook: WorkbookModel, sheet: SpreadsheetSheet, row: number, col: number): boolean {
   return !nativeSheetRestriction(sheet.nativeProtection, nativeCellLocked(workbook, sheet, row, col) ? 'selectLockedCells' : 'selectUnlockedCells')
@@ -104,8 +124,8 @@ export function canNativeCellSelect(workbook: WorkbookModel, sheet: SpreadsheetS
 export function assertNativeSheetOperation(sheet: SpreadsheetSheet, flag: NativeSheetProtectionFlag): void {
   if (nativeSheetRestriction(sheet.nativeProtection, flag)) throw new Error(`工作表保护不允许此操作（${flag}）。`)
 }
-export function assertNativeCellEdit(workbook: WorkbookModel, sheet: SpreadsheetSheet, row: number, col: number): void {
-  if (!canNativeCellEdit(workbook, sheet, row, col)) throw new Error('该单元格已锁定，请先撤销工作表保护。')
+export function assertNativeCellEdit(workbook: WorkbookModel, sheet: SpreadsheetSheet, row: number, col: number, access?: NativeEditableRangeAccess): void {
+  if (!canNativeCellEdit(workbook, sheet, row, col, access)) throw new Error('该单元格已锁定，请先撤销工作表保护。')
 }
 
 const content = (cell: SpreadsheetCell | undefined) => ({ formula: cell?.formula ?? null,
@@ -130,9 +150,12 @@ function inheritedProtection(workbook: WorkbookModel, sheet: SpreadsheetSheet): 
 
 /** Final candidate guard covers commands, generic mutations and Facade writes.
  * Derived formula values, display strings and measured row heights are excluded. */
-export function assertNativeWorkbookChanges(before: WorkbookModel, after: WorkbookModel, historyProtection = false): void {
+export function assertNativeWorkbookChanges(before: WorkbookModel, after: WorkbookModel, historyProtection = false, rangeAccess?: NativeEditableRangeAccess): void {
   assertNativeWorkbookStructure(before, after, historyProtection)
-  for (const next of after.sheets) if (next.nativeProtection !== undefined) normalizeNativeSheetProtection(next.nativeProtection)
+  for (const next of after.sheets) {
+    if (next.nativeProtection !== undefined) normalizeNativeSheetProtection(next.nativeProtection)
+    if (next.nativeEditableRanges !== undefined) normalizeNativeEditableRanges(next.nativeEditableRanges)
+  }
   if (isAuthorizedNativeAxisPlan(before, after)) return
   for (const previous of before.sheets) {
     const next = after.sheets.find(sheet => sheet.id === previous.id)
@@ -142,6 +165,13 @@ export function assertNativeWorkbookChanges(before: WorkbookModel, after: Workbo
       const grant = transitions.get(after)?.get(previous.id)
       if (!historyProtection && (!grant || grant.before !== signature(previous.nativeProtection) || grant.after !== signature(next.nativeProtection))) {
         throw new Error('请使用原生保护命令修改工作表保护，并验证现有密码。')
+      }
+    }
+    if (!same(previous.nativeEditableRanges ?? [], next.nativeEditableRanges ?? [])) {
+      const grant = editableRangeTransitions.get(after)
+      if (previous.nativeProtection?.flags.sheet === true || !historyProtection
+        && (grant?.id !== previous.id || !same(grant.before ?? [], previous.nativeEditableRanges ?? []) || !same(grant.after ?? [], next.nativeEditableRanges ?? []))) {
+        throw new Error('请在未保护的工作表中使用可编辑区域命令修改规则。')
       }
     }
     if (previous.nativeProtection?.flags.sheet !== true) continue
@@ -170,9 +200,9 @@ export function assertNativeWorkbookChanges(before: WorkbookModel, after: Workbo
     for (const key of new Set([...Object.keys(previous.cells), ...Object.keys(next.cells)])) {
       const oldCell = previous.cells[key], newCell = next.cells[key], cell = oldCell ?? newCell
       if (!cell || !inheritedStyleChanged && same(oldCell, newCell)) continue
-      if (!same(content(oldCell), content(newCell))) assertNativeCellEdit(before, previous, cell.row, cell.col)
+      if (!same(content(oldCell), content(newCell))) assertNativeCellEdit(before, previous, cell.row, cell.col, rangeAccess)
       if (!same(oldCell?.hyperlink, newCell?.hyperlink)) {
-        assertNativeSheetOperation(previous, 'insertHyperlinks'); assertNativeCellEdit(before, previous, cell.row, cell.col)
+        assertNativeSheetOperation(previous, 'insertHyperlinks'); assertNativeCellEdit(before, previous, cell.row, cell.col, rangeAccess)
       }
       const oldStyle = resolveSheetCellStyle(previous, cell.row, cell.col, oldCell, before)
       const newStyle = resolveSheetCellStyle(next, cell.row, cell.col, newCell, after)
@@ -185,5 +215,4 @@ export function assertNativeWorkbookChanges(before: WorkbookModel, after: Workbo
       || !same(before.slicers?.filter(item => item.hostSheetId === previous.id), after.slicers?.filter(item => item.hostSheetId === previous.id))) assertNativeSheetOperation(previous, 'objects')
     if (!same(before.pivotTables?.filter(item => item.anchor.subUnitId === previous.id), after.pivotTables?.filter(item => item.anchor.subUnitId === previous.id))) assertNativeSheetOperation(previous, 'pivotTables')
   }
-  for (const next of after.sheets) if (!before.sheets.some(sheet => sheet.id === next.id) && next.nativeProtection !== undefined) normalizeNativeSheetProtection(next.nativeProtection)
 }

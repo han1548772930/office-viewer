@@ -8,6 +8,7 @@ import { documentTableCellBlocks } from '../model/document-table-continuations'
 import { documentTableTextOriginCells } from '../model/document-table-text-origin'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
+import { noteDocumentRevisionTextEdit } from '../model/document-revisions'
 import { assertDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { documentContentControlPermissionTargets } from '../permissions/content-control-permissions'
 import { documentContentControlBlocksSelection, documentContentControlBlockTextTargets, documentContentControlOwnedBlockIds, resolveDocumentContentControlBlocks } from '../model/content-control-block-range'
@@ -520,6 +521,9 @@ export function synchronizeDocumentContentControlBindings(before: DocumentModel,
     candidate.wordCount = textTargets(candidate).reduce((count, target) => count + runText(runsForTarget(candidate, target)).replace(/\s/g, '').length, 0)
     session?.commit()
     Object.assign(draft, candidate)
+    for (const edit of result.textEdits) if (!edit.host && !edit.blockRangeEdit) {
+      noteDocumentRevisionTextEdit(draft, edit.blockId, { start: edit.startOffset, end: edit.endOffset, text: edit.text })
+    }
     return result
   } finally {
     session?.dispose()

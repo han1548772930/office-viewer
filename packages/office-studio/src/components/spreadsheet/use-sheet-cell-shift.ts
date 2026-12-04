@@ -1,3 +1,4 @@
+import { assertNativeWorkbookChanges } from '../../features/sheet-protection/sheet-native-capabilities.ts'
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { createBlankWorkbook, type CellRange, type WorkbookModel } from '../../domain/model.ts'
@@ -110,6 +111,7 @@ export function useSheetCellShift(context: SheetCellShiftUiContext) {
       closeCurrent = undefined; cellShiftError.value = ''; return false
     }
     if (JSON.stringify(model) === JSON.stringify(plan.workbook)) return false
+    assertNativeWorkbookChanges(model, plan.workbook)
     const next = await context.prepareView(toExcelWorkbookView(plan.workbook), cloneModel(view))
     if (!sameHost() || !host.sourceCurrent() || JSON.stringify(context.workbook()) !== signature) return false
     if (view.id === undefined) delete next.id; else next.id = view.id

@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import { nativeSheetRestriction } from '../domain/sheet-native-protection.ts'
+import { NATIVE_EDITABLE_RANGE_COMMANDS } from '../api/native-editable-range-commands.ts'
+import { hasEditableRangePassword } from '../domain/sheet-native-editable-ranges.ts'
+import { assertNativeWorkbookChanges, canNativeCellEdit, canNativeRangeSelect } from '../features/sheet-protection/sheet-native-capabilities.ts'
+import { NativeEditableRangeSessions, nativeEditableRangeCandidates } from '../features/sheet-protection/sheet-native-editable-range-access.ts'
+import SheetNativeEditableRangesDialog from './spreadsheet/SheetNativeEditableRangesDialog.vue'
 
 import SheetNativeProtectionDialog from './spreadsheet/SheetNativeProtectionDialog.vue'
 
@@ -381,6 +386,14 @@ function readStudioWorkbookView(model: WorkbookModel, studio = props.studio): Ex
 let autoHeightBaseline = cloneWorkbook(workbook.value)
 const userId = computed(() => props.studio?.currentUserId ?? 'local-user')
 const contextReadOnly = computed(() => props.studio?.isReadOnly === true)
+const workbookStructureEditable = computed(() => !contextReadOnly.value && workbook.value.nativeProtection?.flags.structure !== true)
+const standaloneNativeEditableRangeSessions = new NativeEditableRangeSessions()
+const nativeRangeUnitId = () => workbook.value.id ?? 'standalone-workbook'
+function nativeRangeAccess() {
+  const studio = props.studio
+  return studio ? studio.nativeEditableRangeAccess(nativeRangeUnitId())
+    : standaloneNativeEditableRangeSessions.access(nativeRangeUnitId(), userId.value)
+}
 function canEditWorksheetProtection(...args: Parameters<typeof worksheetEditAllowed>): boolean { return !contextReadOnly.value && worksheetEditAllowed(...args) }
 function canEditProtectedRanges(...args: Parameters<typeof rangeEditAllowed>): boolean { return !contextReadOnly.value && rangeEditAllowed(...args) }
 const detachedFormulaService = new FormulaRecalculationService()
@@ -521,6 +534,22 @@ const validationPanelRuleId = ref<string>()
 const validationPanelInitialType = ref<'checkbox' | 'list' | 'date' | 'time' | undefined>()
 const nativeProtectionOpen = ref(false)
 const nativeProtectionScope = ref<'sheet' | 'workbook'>('sheet')
+interface NativeRangeEditRequest {
+  key: string; unitId: string; sheetId: string; user: string; studio?: OfficeStudio
+  initialValue?: string; target: 'cell' | 'formula'; focus: boolean
+}
+const nativeEditableDialog = shallowRef<{ mode: 'manage' | 'unlock'; names?: string[]; request?: NativeRangeEditRequest }>()
+let resumeNativeRangeEdit: NativeRangeEditRequest | undefined
+function afterNativeEditableRangeDialogClose() {
+  const request = resumeNativeRangeEdit
+  resumeNativeRangeEdit = undefined
+  if (request && request.unitId === nativeRangeUnitId() && request.sheetId === activeSheetId.value && request.user === userId.value
+    && request.studio === props.studio && workbenchActive.value) {
+    beginEdit(request.key, request.initialValue, request.target, request.focus)
+    if (editingKey.value) return
+  }
+  restoreProtectionFocus()
+}
 const protectionPanelOpen = ref(false)
 const protectionPanelRange = ref('A1')
 const protectionPanelRanges = ref<ReturnType<typeof selectedModelRanges>>([])
@@ -986,7 +1015,7 @@ const effectiveWatermark = computed(() => watermarkInstanceOverride.value === un
 const watermarkHostBlocked = computed(() => editComposing.value || imageUiOpen.value || printPending.value || !!mergeRequest.value || !!painterRequest.value
   || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value || chartModalOpen.value || chartEditorOpen.value
   || tableSelectorOpen.value || functionPanelOpen.value || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value
-  || validationPanelOpen.value || conditionalFormattingOpen.value || validationCellOpen.value || nativeProtectionOpen.value || protectionPanelOpen.value
+  || validationPanelOpen.value || conditionalFormattingOpen.value || validationCellOpen.value || nativeProtectionOpen.value || !!nativeEditableDialog.value || protectionPanelOpen.value
   || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value || pivotChartPanelOpen.value
   || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
 const watermarkEditable = computed(() => workbenchActive.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value
@@ -1299,7 +1328,8 @@ const { capabilities: cellClipboardCapabilities, copyRange: clipboardCopyRange, 
   permission: request => contextReadOnly.value && request.point !== 'copy' && request.point !== 'view'
     ? { allowed: false, reason: '此嵌入视图为只读。' } : props.clipboardPermission?.(request) ?? true,
   active: () => workbenchActive.value && !printPending.value, editing: () => Boolean(editingKey.value), finishEdit,
-  prepareView: prepareAxisWorkbookView, prepareObjectView: prepareObjectWorkbookView, applyView: applyExternalWorkbook,
+  prepareView: prepareAxisWorkbookView, prepareObjectView: prepareObjectWorkbookView,
+  applyView: next => { assertStandaloneNativeProtection(workbook.value, next); applyExternalWorkbook(next) },
   selection: ranges => {
     const range = ranges.at(-1)
     if (!range) return
@@ -1420,6 +1450,7 @@ const workbookProtectionPermissions = computed(() => {
 })
 const standaloneProtectionContext: SheetProtectionStandaloneContext = {
   workbook: () => workbook.value, userId: () => userId.value, region: () => officeRegion.value,
+  nativeEditableRangeSessions: standaloneNativeEditableRangeSessions,
   commit: (candidate, owner) => {
     if (props.studio || !owner.current()) return false
     applyExternalWorkbook(toExcelWorkbookView(candidate))
@@ -1477,7 +1508,7 @@ const tableHostBlocked = computed(() => editComposing.value || !!selectedDrawing
   || !!cellShiftPending.value || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value
   || functionPanelOpen.value || hyperlinkDialogOpen.value || !!renameSheetId.value
   || customNumberFormatOpen.value || validationPanelOpen.value || conditionalFormattingOpen.value || validationCellOpen.value
-  || nativeProtectionOpen.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value
+  || nativeProtectionOpen.value || !!nativeEditableDialog.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value
   || pivotPanelOpen.value || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
 const { open: tableSelectorOpen, request: tableSelectorRequest, error: tableSelectorError,
   canSubmit: canSubmitTable, openSelector: openTableSelector, confirm: confirmTableSelector,
@@ -1502,7 +1533,7 @@ const conditionalFormattingHostBlocked = computed(() => !!editingKey.value || ed
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
   || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || validationPanelOpen.value
-  || nativeProtectionOpen.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
+  || nativeProtectionOpen.value || !!nativeEditableDialog.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
   || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value || validationCellOpen.value)
 const { context: conditionalFormattingContext, disabled: conditionalFormattingDisabled, canCreate: canCreateConditionalFormat,
   previewRanges: conditionalFormattingPreview, openPanel: openConditionalFormattingOwner,
@@ -1537,7 +1568,7 @@ const validationFeedbackHostBlocked = computed(() => !!selectedDrawingRefs.value
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
   || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || validationPanelOpen.value || conditionalFormattingOpen.value
-  || nativeProtectionOpen.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
+  || nativeProtectionOpen.value || !!nativeEditableDialog.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
   || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
 const validationCellHostBlocked = computed(() => editComposing.value || validationFeedbackHostBlocked.value)
 const { read: validationFeedback, readTagOptions: validationTagOptions } = useSheetValidationFeedback(() => ({ studio: props.studio, model: workbook.value,
@@ -1609,7 +1640,7 @@ const dataValidationPanelHostBlocked = computed(() => dataToolDialogs.blocked() 
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
   || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || conditionalFormattingOpen.value || validationCellOpen.value
-  || nativeProtectionOpen.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
+  || nativeProtectionOpen.value || !!nativeEditableDialog.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
   || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
 const { context: dataValidationPanelContext, openPanel: openDataValidationOwner } = useSheetDataValidationWorkbench({
   open: validationPanelOpen,
@@ -1639,7 +1670,7 @@ const sortFilterHostBlocked = computed(() => !workbenchActive.value || !activeSh
   || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
   || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || validationPanelOpen.value
-  || conditionalFormattingOpen.value || validationCellOpen.value || nativeProtectionOpen.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value
+  || conditionalFormattingOpen.value || validationCellOpen.value || nativeProtectionOpen.value || !!nativeEditableDialog.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value
   || sparklinePanelOpen.value || pivotPanelOpen.value || pivotChartPanelOpen.value || slicerPanelOpen.value || outlineUiOpen.value)
 const dataPanelHostBlocked = computed(() => sortFilterHostBlocked.value || !!editingKey.value)
 const { canUseDataRange, canSort: canSortDataRange, activeTable: activeDataTable, panelEditable: dataPanelEditable, openDataPanel,
@@ -1914,6 +1945,8 @@ const ribbonTabs = computed(() => createSheetRibbon({
   layoutEditable: canQuickFormatSelection.value,
   formulaEditable: canInsertFormula.value,
   rangeProtectionEditable: canCreateRangeProtection.value,
+  nativeEditableRangesAvailable: !!activeSheet.value && !activeSheet.value.chartSheet && !contextReadOnly.value
+    && (workbookProtectionPermissions.value.createProtect || workbookProtectionPermissions.value.manageProtect),
   rangeThemeEditable: canStartRangeTheme.value,
   imageEditable: canFormatSelection.value && !editComposing.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value,
   backgroundImageEditable: Boolean(activeSheet.value && canEditWorksheetProtection(activeSheet.value, userId.value) && !editComposing.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value),
@@ -2047,9 +2080,10 @@ function applyExternalWorkbook(value: ExcelWorkbook, fingerprint?: string) {
   const requested = viewableSheets.find(sheet => sheet.id === value.activeSheetId && sheet.visible !== false)
   const nextSheetId = requested?.id ?? viewableSheets.find(sheet => sheet.id === previousSheetId && sheet.visible !== false)?.id ?? viewableSheets.find(sheet => sheet.visible !== false)?.id ?? ''
   if (sameDocument) saveViewSession()
-  else { viewSessions.clear(); cancelSort(); cancelEdit(); closeNumberFormatPanel() }
+  else { viewSessions.clear(); standaloneNativeEditableRangeSessions.clear(); cancelSort(); cancelEdit(); closeNumberFormatPanel() }
   const session = sameDocument ? viewSessions.get(nextSheetId) : undefined
   workbook.value = cloneWorkbook(source)
+  if (!props.studio) standaloneNativeEditableRangeSessions.reconcile(nativeRangeUnitId(), value)
   workbookViewSource.copyContext(workbook.value, source)
   findWorkbookRevision.value++
   autoHeightBaseline = value
@@ -2088,8 +2122,21 @@ function applyStudioWorkbookViewState(model: WorkbookModel): void {
   standaloneZoom.value = session?.zoom ?? (activeSheet.value?.zoom === undefined ? undefined : activeSheet.value.zoom * 100) ?? displayPreference?.value.zoom ?? next.zoom
 }
 
+function assertStandaloneNativeProtection(before: ExcelWorkbook, after: ExcelWorkbook): void {
+  if (props.studio || ![before, after].some(model => model.nativeProtection?.flags.structure || model.sheets.some(sheet => sheet.nativeProtection || sheet.nativeEditableRanges?.length))) return
+  const region = officeRegion.value
+  assertNativeWorkbookChanges(applyExcelWorkbookView(createBlankWorkbook(), before, region),
+    applyExcelWorkbookView(createBlankWorkbook(), after, region), false, nativeRangeAccess())
+}
+
 function commitHistory(options: { prepared?: boolean; formulasPrepared?: boolean; syncSelection?: boolean; current?: () => boolean; onSnapshot?: (snapshot: ExcelWorkbook) => void } = {}) {
   if (options.current && !options.current()) return
+  try { assertStandaloneNativeProtection(autoHeightBaseline, workbook.value) }
+  catch (reason) {
+    applyExternalWorkbook(autoHeightBaseline)
+    emit('notify', { type: 'error', message: reason instanceof Error ? reason.message : '操作违反了工作表保护。' })
+    return
+  }
   standaloneInputGeneration++
   findWorkbookRevision.value++
   workbook.value.activeSheetId = activeSheetId.value
@@ -2651,8 +2698,9 @@ function setCellValue(key: string, value: string, region: string = officeRegion.
       currentStandalone()
       const [primaryColumn, primaryRow] = splitKey(selectedKey.value)
       const transactionInput = !unitId && input.session ? { ...input, session: { ...input.session, documentId: input.unitId } } : input
-      const plan = planSheetCellInputTransaction({ ...before, date1904 }, transactionInput, { region, currentYear, userId: userId.value },
+      const plan = planSheetCellInputTransaction({ ...before, date1904 }, transactionInput, { region, currentYear, userId: userId.value, nativeEditableRangeAccess: nativeRangeAccess() },
         { ranges: selectedModelRanges(), primary: { row: primaryRow - 1, column: primaryColumn } })
+      assertNativeWorkbookChanges(before, plan.workbook, false, nativeRangeAccess())
       result = plan.result
       if (!result.accepted) {
         emit('notify', { type: result.reason === 'conflict' ? 'warning' : 'error', message: result.message ?? '单元格编辑未能提交。' })
@@ -2743,13 +2791,26 @@ function splitKey(key: string): [number, number] {
   return [column - 1, Number(match[2])]
 }
 
-function nativeCellAllowed(key: string, action: 'edit' | 'select' | 'showFormula'): boolean {
+function nativeCellAllowed(key: string, action: 'edit' | 'showFormula'): boolean {
   const sheet = activeSheet.value, position = parseCellKey(key)
   if (!sheet?.nativeProtection?.flags.sheet || !position) return true
-  const protection = sheetViewCellAt(sheet, position.row, position.col).protection
-  if (action === 'showFormula') return protection?.hidden !== true
-  if (action === 'edit') return protection?.locked === false
-  return !nativeSheetRestriction(sheet.nativeProtection, protection?.locked === false ? 'selectUnlockedCells' : 'selectLockedCells')
+  const cell = sheetViewCellAt(sheet, position.row, position.col), protection = cell.protection
+  if (action === 'showFormula') return protection?.hidden !== true || !cell.formula
+  if (action === 'edit') {
+    if (protection?.locked === false) return true
+    const model = drawingWorkbook.value, target = model.sheets.find(item => item.id === sheet.id)
+    return !!target && canNativeCellEdit(model, target, position.row, position.col, nativeRangeAccess())
+  }
+  return false
+}
+
+function nativeSelectionAllowed(ranges: readonly GridRange[]): boolean {
+  const sheet = activeSheet.value
+  if (!sheet || !nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'selectLockedCells')
+    && !nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'selectUnlockedCells')) return true
+  const model = drawingWorkbook.value, target = model.sheets.find(item => item.id === sheet.id)
+  return !!target && ranges.every(range => canNativeRangeSelect(model, target, { startRow: range.startRow, endRow: range.endRow,
+    startCol: range.startColumn, endCol: range.endColumn }))
 }
 
 function getCell(key: string): ExcelCell {
@@ -2758,7 +2819,6 @@ function getCell(key: string): ExcelCell {
 }
 
 function selectCell(key: string, extend = false, keepHidden = false) {
-  if (!nativeCellAllowed(key, 'select')) return
   standaloneSelectionTabStart = undefined
   const [requestedColumn, requestedRow] = splitKey(key)
   const visibleRow = keepHidden ? requestedRow - 1 : activeSheet.value ? findVisibleSheetRow(activeSheet.value, requestedRow - 1, 1) : undefined
@@ -2771,12 +2831,13 @@ function selectCell(key: string, extend = false, keepHidden = false) {
     const [anchorColumn, anchorRow] = splitKey(selectionAnchor.value)
     range = { startRow: Math.min(anchorRow, row) - 1, endRow: Math.max(anchorRow, row) - 1, startColumn: Math.min(anchorColumn, column), endColumn: Math.max(anchorColumn, column) }
   } else {
-    cellSelectionBase = undefined
-    selectionAnchor.value = key
     range = { startRow: row - 1, endRow: row - 1, startColumn: column, endColumn: column }
   }
   range = selectionMergeGeometry.value?.expandMergedRange(range) ?? range
-  selectedRanges.value = extend && cellSelectionBase ? addRange(cellSelectionBase, range) : [range]
+  const requested = extend && cellSelectionBase ? addRange(cellSelectionBase, range) : [range]
+  if (!nativeSelectionAllowed(requested)) return
+  if (!extend) { cellSelectionBase = undefined; selectionAnchor.value = key }
+  selectedRanges.value = requested
   selectedKey.value = key
   syncApiSelection()
 }
@@ -2802,7 +2863,15 @@ function beginEdit(key = selectedKey.value, initialValue?: string, target: 'cell
   if (!currentSheet || currentSheet.id !== sheet.id || workbook.value.id !== unitId || !workbenchActive.value
     || props.studio && unitId && (props.studio.activeWorkbookId !== unitId || props.studio.editor.state.activeKind !== 'workbook')) return
   key = formulaSpillEditorKey(currentSheet, sheetCellContentKey(currentSheet, key))
-  if (!nativeCellAllowed(key, 'edit')) return
+  if (!nativeCellAllowed(key, 'edit')) {
+    if (nativeEditableDialog.value || !canEditWorksheetProtection(currentSheet, userId.value)) return
+    const cell = parseCellKey(key)
+    if (!cell || !canEditProtectedRanges(currentSheet, [{ startRow: cell.row, endRow: cell.row, startCol: cell.col, endCol: cell.col }], userId.value)) return
+    const names = nativeEditableRangeCandidates(currentSheet, cell.row, cell.col).filter(hasEditableRangePassword).map(rule => rule.name)
+    if (names.length) nativeEditableDialog.value = { mode: 'unlock', names, request: { key, initialValue, target, focus: focusEditor,
+      studio: props.studio, unitId: nativeRangeUnitId(), sheetId: currentSheet.id, user: userId.value } }
+    return
+  }
   if (!nativeCellAllowed(key, 'showFormula')) {
     // F2/formula-bar activation must not reveal the hidden formula; typed input
     // can still replace an unlocked cell's formula as an ordinary overwrite.
@@ -3554,7 +3623,7 @@ function switchDisplayedSheet(id: string) {
 }
 
 function runWorksheetLifecycle(command: WorksheetLifecycleCommandId, input: WorksheetLifecycleCommandInput): boolean {
-  if (!finishEdit()) return false
+  if (command !== WORKSHEET_LIFECYCLE_COMMANDS.tabColor && !workbookStructureEditable.value || !finishEdit()) return false
   const studio = props.studio, unitId = workbook.value.id, hostSheetId = activeSheetId.value
   try {
     if (studio && unitId) {
@@ -3593,7 +3662,7 @@ function addSheet() {
 }
 
 function copySheet(id: string) {
-  if (!finishEdit()) return
+  if (!workbookStructureEditable.value || !finishEdit()) return
   const studio = props.studio, unitId = workbook.value.id, targetSheetId = `sheet-${crypto.randomUUID()}`
   const hostSheetId = activeSheetId.value
   try {
@@ -3677,6 +3746,7 @@ function switchNextSheet() {
 }
 
 function renameSheet(id: string) {
+  if (!workbookStructureEditable.value) return
   const sheet = workbook.value.sheets.find(candidate => candidate.id === id)
   if (!sheet) return
   renameSheetId.value = id
@@ -3766,15 +3836,16 @@ function startCellSelection(key: string, event: MouseEvent) {
   selecting.value = event.button === 0
   if (event.ctrlKey || event.metaKey) {
     const previousKey = selectedKey.value
-    selectionAnchor.value = key
-    selectedKey.value = key
     const point = selectionMergeGeometry.value?.expandMergedRange({ startRow: row - 1, endRow: row - 1, startColumn: column, endColumn: column })
       ?? { startRow: row - 1, endRow: row - 1, startColumn: column, endColumn: column }
     const remove = containsCell(base, row - 1, column)
+    const next = remove ? base.flatMap(range => subtractRange(range, point)) : addRange(base, point)
+    if (!nativeSelectionAllowed(next.length ? next : [point])) { selecting.value = false; return }
+    selectionAnchor.value = key
+    selectedKey.value = key
     if (!remove) cellSelectionBase = base
-    selectedRanges.value = remove ? base.flatMap(range => subtractRange(range, point)) : addRange(base, point)
-    if (!selectedRanges.value.length) selectedRanges.value = [point]
-    else if (remove) {
+    selectedRanges.value = next.length ? next : [point]
+    if (remove && next.length) {
       // A removed merge must not be reintroduced by a tiny pointer move after Ctrl+click.
       selecting.value = false
       const [previousColumn, previousRow] = splitKey(previousKey)
@@ -3805,12 +3876,15 @@ function selectHeader(hit: GridHit, event: PointerEvent) {
   const range = hit.kind === 'all' ? { startRow: 0, endRow: sheet.rowCount - 1, startColumn: 0, endColumn: sheet.columnCount - 1 }
     : target ? { startRow: target.startRow, endRow: target.endRow, startColumn: target.startCol, endColumn: target.endCol } : undefined
   if (!range) return
+  const base = event.ctrlKey || event.metaKey ? selectedRanges.value.map(item => ({ ...item })) : []
+  const next = base.length ? addRange(base, range) : [range]
+  if (!nativeSelectionAllowed(next)) return
   focusedChartId.value = null
   selectedSlicerId.value = ''
   selecting.value = event.button === 0
-  headerSelectionBase = event.ctrlKey || event.metaKey ? selectedRanges.value.map(item => ({ ...item })) : []
+  headerSelectionBase = base
   headerSelectionAnchor = axis && anchor !== undefined ? { axis, index: anchor } : undefined
-  setHeaderSelectionRanges(headerSelectionBase.length ? addRange(headerSelectionBase, range) : [range])
+  setHeaderSelectionRanges(next)
   selectedKey.value = `${columnName(range.startColumn)}${range.startRow + 1}`
   selectionAnchor.value = selectedKey.value
   syncApiSelection()
@@ -3821,7 +3895,9 @@ function extendHeaderSelection(axis: 'row' | 'column', index: number): void {
   if (!sheet || !selecting.value || !anchor || anchor.axis !== axis) return
   const target = sheetAxisHeaderRange(sheet, axis, anchor.index, index)
   const range = { startRow: target.startRow, endRow: target.endRow, startColumn: target.startCol, endColumn: target.endCol }
-  setHeaderSelectionRanges(headerSelectionBase.length ? addRange(headerSelectionBase, range) : [range])
+  const next = headerSelectionBase.length ? addRange(headerSelectionBase, range) : [range]
+  if (!nativeSelectionAllowed(next)) return
+  setHeaderSelectionRanges(next)
   syncApiSelection()
 }
 
@@ -4007,6 +4083,7 @@ async function applyFindReplace(replaceAll: boolean): Promise<void> {
     try {
       const next = await prepareAxisWorkbookView(candidate, previous)
       if (!current()) return
+      assertStandaloneNativeProtection(source, next)
       applyExternalWorkbook(next)
     } catch (error) {
       emit('notify', { type: 'error', message: error instanceof Error ? error.message : t('find.replace-error', 'Replace failed') })
@@ -4288,6 +4365,10 @@ async function executeRibbon(commandId: string, params?: unknown) {
   }
   if (SHEET_PRINT_COMMAND_IDS.includes(commandId)) { await printUi.run(commandId, params); return }
   if (printPending.value) return
+  if (commandId === NATIVE_EDITABLE_RANGE_COMMANDS.open) {
+    if (activeSheet.value && !activeSheet.value.chartSheet && !contextReadOnly.value && finishEdit()) nativeEditableDialog.value = { mode: 'manage' }
+    return
+  }
   if (commandId === 'sheet.operation.open-native-protection' || commandId === 'sheet.operation.open-native-workbook-protection') {
     if (activeSheet.value && !contextReadOnly.value && finishEdit()) {
       nativeProtectionScope.value = commandId === 'sheet.operation.open-native-workbook-protection' ? 'workbook' : 'sheet'
@@ -4590,6 +4671,10 @@ watch(selectedRanges, (next, previous) => {
   if (!applyingApiSelection && !applyingShortcutSelection) activeSelectionIndex.value = -1
   if (!applyingHeaderSelection) resetHeaderSelection()
 }, { flush: 'sync' })
+watch([() => props.studio, () => workbook.value.id, activeSheetId, userId, workbenchActive], () => {
+  nativeEditableDialog.value = undefined; resumeNativeRangeEdit = undefined
+  standaloneNativeEditableRangeSessions.setPrincipal(userId.value)
+}, { flush: 'sync' })
 watch([() => workbook.value.id, activeSheetId, () => activeSheet.value?.rowCount, () => activeSheet.value?.columnCount], resetHeaderSelection, { flush: 'sync' })
 watch([() => workbook.value.id, activeSheetId], () => { cellSelectionBase = undefined }, { flush: 'sync' })
 watch(() => workbook.value.id, () => cancelEdit(), { flush: 'sync' })
@@ -4868,7 +4953,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     <SheetMergeConfirmationDialog :request="painterRequest" :error="painterError" :disabled="Boolean(editingKey) || editComposing" @confirm="confirmPainter" @cancel="cancelPainterConfirmation" @closed="afterPainterClose" />
     <WorkbenchUIPart part="footer" :unit-id="workbook.id" />
     <WorkbenchUIPart part="custom-footer" :unit-id="workbook.id" />
-    <SheetFooter v-if="chrome.footer" :sheets="availableSheets" :sheet-order="workbook.sheets.map(sheet => sheet.id)" :workbook-id="workbook.id" :revision="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.getWorkbookRevision(workbook.id) : undefined" :history-generation="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.editor.history.captureSavepoint(workbook.id).generation : undefined" :active-sheet-id="activeSheetId" :embedded-tab="!!embeddedTab" :zoom="zoom" :statistics="selectedStatistics" :number-format="activeCell.rawNumberFormat ?? activeCell.numberFormat"
+    <SheetFooter v-if="chrome.footer" :structure-editable="workbookStructureEditable" :sheets="availableSheets" :sheet-order="workbook.sheets.map(sheet => sheet.id)" :workbook-id="workbook.id" :revision="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.getWorkbookRevision(workbook.id) : undefined" :history-generation="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.editor.history.captureSavepoint(workbook.id).generation : undefined" :active-sheet-id="activeSheetId" :embedded-tab="!!embeddedTab" :zoom="zoom" :statistics="selectedStatistics" :number-format="activeCell.rawNumberFormat ?? activeCell.numberFormat"
       :gridlines="{ visible: activeSheet?.showGridlines !== false, disabled: !activeSheet || !canEditWorksheetProtection(activeSheet, userId) }"
       :crosshair="crosshair" :crosshair-palette="crosshairPalette" :editor-owner="ribbonEditorOwner" :zoom-blocked="!!editingKey"
       @view-command="executeRibbon" @activate="activateSheet" @add="addSheet" @rename="renameSheet" @copy="copySheet" @tab-color="setSheetTabColor" @move="moveSheet" @protect-sheet="openWorksheetProtection" @unprotect-sheet="removeWorksheetProtection" @delete="deleteSheet" @hide="hideSheet" @show="showSheet" @update:zoom="setActiveSheetZoom" />
@@ -4914,7 +4999,12 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       :initial-type="conditionalFormattingContext.initialType" :submit="conditionalFormattingContext.submit" :disabled="conditionalFormattingDisabled"
       :can-create="canCreateConditionalFormat" :can-edit-rule="conditionalFormattingContext.canEditRule" :can-apply-rules="conditionalFormattingContext.canApplyRules"
       @preview="conditionalFormattingContext.preview" @update:open="conditionalFormattingContext.setOpen" @closed="conditionalFormattingContext.closed" />
-    <SheetNativeProtectionDialog v-if="nativeProtectionOpen && activeSheet" v-model:open="nativeProtectionOpen" :studio="studio" :unit-id="workbook.id ?? 'standalone-workbook'" :sheet-id="activeSheet.id" :scope="nativeProtectionScope" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" @applied="refreshWorksheetProtection" @restore-focus="restoreProtectionFocus" />
+    <SheetNativeEditableRangesDialog v-if="activeSheet" :open="!!nativeEditableDialog" :mode="nativeEditableDialog?.mode ?? 'manage'"
+      :studio="studio" :unit-id="nativeRangeUnitId()" :sheet-id="activeSheet.id" :active="workbenchActive"
+      :standalone="studio ? undefined : standaloneProtectionContext" :selection="selectedModelRanges()" :unlock-names="nativeEditableDialog?.names"
+      @changed="refreshWorksheetProtection" @unlocked="resumeNativeRangeEdit = nativeEditableDialog?.request"
+      @update:open="open => { if (!open) nativeEditableDialog = undefined }" @closed="afterNativeEditableRangeDialogClose" />
+    <SheetNativeProtectionDialog v-if="activeSheet" v-model:open="nativeProtectionOpen" :studio="studio" :unit-id="workbook.id ?? 'standalone-workbook'" :sheet-id="activeSheet.id" :scope="nativeProtectionScope" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" @applied="refreshWorksheetProtection" @restore-focus="restoreProtectionFocus" />
     <SheetRangeProtectionPanel v-if="protectionPanelOpen && activeSheet" v-model:open="protectionPanelOpen" :studio="studio" :workbook-id="workbook.id ?? 'standalone-workbook'" :sheet-id="activeSheet.id" :source-range="protectionPanelRange" :source-ranges="protectionPanelRanges" :start-new="protectionStartNew" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" :create-allowed="workbookProtectionPermissions.createProtect" :manage-allowed="workbookProtectionPermissions.manageProtect" @restore-focus="restoreProtectionFocus" />
     <SheetProtectionPanel v-if="worksheetProtectionSheetId" :open="Boolean(worksheetProtectionSheetId)" :studio="studio" :workbook-id="workbook.id ?? 'standalone-workbook'" :sheet-id="worksheetProtectionSheetId" :rule="workbook.sheets.find(sheet => sheet.id === worksheetProtectionSheetId)?.worksheetProtection ?? undefined" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" @update:open="open => { if (!open) worksheetProtectionSheetId = null }" @applied="refreshWorksheetProtection" @restore-focus="restoreProtectionFocus" />
     <SheetOutlineActionDialog v-if="outlineActionRequest" :key="outlineActionRequest.key" :open="outlineActionOpen" :studio="outlineActionRequest.studio" :workbook-id="outlineActionRequest.workbookId" :sheet-id="outlineActionRequest.sheetId" :ranges="outlineActionRequest.ranges" :operation="outlineActionRequest.operation"

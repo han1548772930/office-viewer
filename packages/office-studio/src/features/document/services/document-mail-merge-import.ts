@@ -40,8 +40,8 @@ async function fetchRecipientWorkbook(url: URL, signal: AbortSignal | undefined,
 }
 
 /** A spreadsheet's displayed values retain date, currency and leading-zero
- * formats. The first populated row supplies field names; empty cells remain
- * rectangular scalars. Only the selected sheet's used data is materialized. */
+ * formats. Explicit field names leave the first populated row in the data and
+ * reserve space for trailing blank columns. Only used cells are read. */
 export async function documentMailMergeDataFromWorkbook(workbook: WorkbookModel, options: DocumentMailMergeImportOptions,
   userId: string, assertCurrent: () => void): Promise<DocumentMailMergeData> {
   const check = () => { options.signal?.throwIfAborted(); assertCurrent() }
@@ -60,15 +60,19 @@ export async function documentMailMergeDataFromWorkbook(workbook: WorkbookModel,
     if (++visited % 4096 === 0) { await new Promise<void>(resolve => setTimeout(resolve, 0)); check() }
   }
   if (endRow < 0) throw new RangeError('收件人工作表没有数据。')
-  const height = endRow - startRow + 1, width = endCol - startCol + 1
-  if (height > 100_001 || width > 512 || width * height > 2_000_000) throw new RangeError('收件人工作表的有效数据范围超过导入预算。')
+  const height = endRow - startRow + 1, usedWidth = endCol - startCol + 1
+  const fields = options.fields && normalizeDocumentMailMergeData({ version: 1, fields: options.fields, records: [] }).fields
+  const width = fields?.length ?? usedWidth
+  if (usedWidth > width) throw new RangeError('收件人工作表的列数超过独立表头。')
+  if (height > (fields ? 100_000 : 100_001) || width > 512 || width * height > 2_000_000) throw new RangeError('收件人工作表的有效数据范围超过导入预算。')
   if (!canViewProtectedRanges(sheet, [{ startRow, endRow, startCol, endCol }], userId)) throw new Error('收件人数据包含不可读取的受保护范围。')
   const rows: string[][] = []
   let units = 0
   for (let row = startRow; row <= endRow; row++) {
     const values: string[] = []
-    for (let column = startCol; column <= endCol; column++) {
-      const cell = sheet.cells[`${row}:${column}`]
+    for (let offset = 0; offset < width; offset++) {
+      const column = startCol + offset
+      const cell = column > endCol ? undefined : sheet.cells[`${row}:${column}`]
       const style = cell && resolveSheetCellStyle(sheet, row, column, cell, workbook)
       const value = !cell ? '' : cell.value === null ? cell.formula ? cell.display : ''
         : formatSheetValue(cell.value, style!.numberFormat, workbook.date1904, options.locale) ?? cell.display ?? String(cell.value)
@@ -79,7 +83,7 @@ export async function documentMailMergeDataFromWorkbook(workbook: WorkbookModel,
     rows.push(values)
     if ((row - startRow) % 128 === 127) { await new Promise<void>(resolve => setTimeout(resolve, 0)); check() }
   }
-  check(); return documentMailMergeDataFromRows(options.fields ? [[...options.fields], ...rows] : rows, options.name ?? `${workbook.name} / ${sheet.name}`)
+  check(); return documentMailMergeDataFromRows(fields ? [fields, ...rows] : rows, options.name ?? `${workbook.name} / ${sheet.name}`)
 }
 
 /** CSV/TSV is decoded through the shared streaming reader and parsed by the
@@ -103,7 +107,7 @@ export async function importDocumentMailMergeData(source: Blob | string, client:
       return await documentMailMergeDataFromWorkbook(result.model, options, userId, check)
     } finally { parser.dispose() }
   }
-  const text = await readSheetTextImportSource(source, { encoding: options.encoding, signal: options.signal, maxBytes: 4 * 1024 * 1024, assertCurrent })
+  const text = await readSheetTextImportSource(source, { encoding: options.encoding, signal: options.signal, maxBytes: 4 * 1024 * 1024, assertCurrent: check })
   if (options.delimiter !== undefined && ![',', '\t', ';'].includes(options.delimiter)) throw new TypeError('邮件合并分隔符无效。')
   const prepared = sheetTextImportSettings(text, options.delimiter === undefined ? {} : { delimiter: options.delimiter === ','
     ? SheetSplitDelimiterType.Comma : options.delimiter === ';' ? SheetSplitDelimiterType.Semicolon : SheetSplitDelimiterType.Tab })

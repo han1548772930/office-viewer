@@ -1,5 +1,8 @@
 import { SHEET_NATIVE_PROTECTION_COMMANDS, withSheetProtectionPassword } from './sheet-native-protection-commands.ts'
 import type { NativeSheetProtection } from '../domain/sheet-native-protection.ts'
+import { NATIVE_EDITABLE_RANGE_COMMANDS } from './native-editable-range-commands.ts'
+import type { NativeEditableRangeChange } from '../features/sheet-protection/native-editable-range-update.ts'
+import type { NativeSheetEditableRange } from '../domain/sheet-native-editable-ranges.ts'
 import type { NativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
 import { WORKBOOK_NATIVE_PROTECTION_COMMANDS } from './workbook-native-protection-commands.ts'
 import { SHEET_GOAL_SEEK_COMMAND, bindSheetGoalSeekRuntime } from './sheet-goal-seek-commands.ts'
@@ -1017,6 +1020,21 @@ export class FWorksheet {
     const value = this.api.getWorkbookModel(this.unitId)?.sheets.find(sheet => sheet.id === this.id)?.nativeProtection
     this.api.assertCanViewWorksheet(this.unitId, this.id)
     return value ? cloneModel(value) : undefined
+  }
+  getNativeEditableRanges(): NativeSheetEditableRange[] {
+    this.api.assertCanViewWorksheet(this.unitId, this.id)
+    const rules = this.api.getWorkbookModel(this.unitId)?.sheets.find(sheet => sheet.id === this.id)?.nativeEditableRanges ?? []
+    return cloneModel(rules.filter(rule => rule.ranges.every(range => {
+      try { this.api.assertCanViewRange(this.unitId, this.id, range); return true } catch { return false }
+    })))
+  }
+  changeNativeEditableRange(change: NativeEditableRangeChange, password = ''): Promise<boolean> {
+    return this.api.executeCommand(NATIVE_EDITABLE_RANGE_COMMANDS.change,
+      withSheetProtectionPassword({ unitId: this.unitId, sheetId: this.id, change }, password))
+  }
+  unlockNativeEditableRange(name: string, password: string): Promise<boolean> {
+    return this.api.executeCommand(NATIVE_EDITABLE_RANGE_COMMANDS.unlock,
+      withSheetProtectionPassword({ unitId: this.unitId, sheetId: this.id, name }, password))
   }
   protectSheet(password = '', flags: NativeSheetProtection['flags'] = {}): Promise<boolean> {
     return this.api.executeCommand(SHEET_NATIVE_PROTECTION_COMMANDS.protect,
@@ -4216,6 +4234,22 @@ export class FDocument {
   }
   completeForms(): import('../features/document/services/document-form-validation').DocumentFormCompletionResult {
     return this.api.executeCommandSync('doc.command.complete-form', { unitId: this.id, expectedRevision: this.getModelRevision() })
+  }
+  getReviewState(): import('../features/document/services/document-review').DocumentReviewState {
+    return this.api.executeCommandSync('doc.operation.review-state', { unitId: this.id, expectedRevision: this.getModelRevision() })
+  }
+  setRevisionTracking(enabled: boolean, expectedRevision = this.getModelRevision()): boolean {
+    return this.api.executeCommandSync('doc.command.set-revision-tracking', { unitId: this.id, expectedRevision,
+      expectedHistoryGeneration: this.getHistoryGeneration(), enabled })
+  }
+  resolveRevisions(decision: import('../features/document/services/document-review').DocumentRevisionDecision,
+    scope: import('../features/document/services/document-review').DocumentRevisionScope,
+    expectedRevision = this.getModelRevision()): import('../features/document/services/document-review').DocumentRevisionDecisionResult {
+    return this.api.executeCommandSync('doc.command.resolve-revisions', { unitId: this.id, expectedRevision,
+      expectedHistoryGeneration: this.getHistoryGeneration(), decision, scope })
+  }
+  previewRevisions(mode: import('../features/document/services/document-review').DocumentRevisionPreviewMode): DocumentModel {
+    return this.api.executeCommandSync('doc.operation.preview-revisions', { unitId: this.id, expectedRevision: this.getModelRevision(), mode })
   }
   getMailMergeData(): import('../features/document/services/document-mail-merge-data').DocumentMailMergeData | undefined {
     return this.api.executeCommandSync('doc.operation.get-mail-merge-data', { unitId: this.id, expectedRevision: this.getModelRevision() })

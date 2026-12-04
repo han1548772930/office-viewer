@@ -1,0 +1,164 @@
+<script setup lang="ts">
+import { Alert, Button, Drawer, Empty, Form, FormItem, Modal, Pagination, Space, Switch, Tag, theme } from 'antdv-next'
+import { computed, ref, shallowRef, watch } from 'vue'
+import type { DocumentReviewPanelAction } from '../../api/document-revision-commands'
+import type { FDocument } from '../../api/facade'
+import type { DocumentModel } from '../../domain/model'
+import { sameTarget, textTargets, type DocumentSelection } from '../../features/document/model/document-model'
+import type { DocumentReviewState, DocumentRevisionDecision, DocumentRevisionInfo, DocumentRevisionPreviewMode, DocumentRevisionScope } from '../../features/document/services/document-review'
+import DocumentCanvasViewport from './DocumentCanvasViewport.vue'
+
+const props = defineProps<{ open: boolean; documentApi?: FDocument; modelRevision?: number; userId: string;
+  readOnly?: boolean; navigationDisabled?: boolean; selection?: DocumentSelection }>()
+const emit = defineEmits<{ 'update:open': [open: boolean]; navigate: [selection: DocumentSelection]; closed: [] }>()
+const { token } = theme.useToken()
+const state = shallowRef<DocumentReviewState>(), selectedId = ref<string>(), error = ref(''), page = ref(1)
+const pageSize = 32
+const preview = shallowRef<{ model: DocumentModel; selection: DocumentSelection; mode: DocumentRevisionPreviewMode }>()
+const current = computed(() => state.value?.items.find(item => item.id === selectedId.value))
+const allEditable = computed(() => {
+  const summary = state.value
+  return !!summary && !props.readOnly && summary.unresolved === 0 && !!summary.items.length && summary.items.every(item => item.editable)
+})
+const visibleItems = computed(() => state.value?.items.slice((page.value - 1) * pageSize, page.value * pageSize) ?? [])
+let loadedRevision: number | undefined
+
+function guarded(callback: () => void): void {
+  error.value = ''
+  try { callback() } catch (cause) { error.value = cause instanceof Error ? cause.message : String(cause) }
+}
+function refresh(): void {
+  const api = props.documentApi
+  if (!api || api.isDisposed) { state.value = undefined; loadedRevision = undefined; return }
+  const revision = api.getModelRevision(), summary = api.getReviewState()
+  if (api !== props.documentApi || api.getModelRevision() !== revision) return
+  state.value = summary; loadedRevision = revision
+  page.value = Math.min(page.value, Math.max(1, Math.ceil(summary.items.length / pageSize)))
+  if (!summary.items.some(change => change.id === selectedId.value)) selectedId.value = undefined
+}
+watch(() => [props.open, props.documentApi, props.modelRevision, props.userId], () => {
+  preview.value = undefined
+  if (props.open) guarded(refresh)
+}, { immediate: true })
+watch(() => [props.documentApi, props.userId], () => { selectedId.value = undefined; state.value = undefined; page.value = 1; if (props.open) guarded(refresh) })
+
+function select(item?: DocumentRevisionInfo): void {
+  if (!item || props.navigationDisabled || !props.documentApi || props.documentApi.getModelRevision() !== loadedRevision) return
+  const index = state.value?.items.findIndex(candidate => candidate.id === item.id) ?? -1
+  if (index >= 0) page.value = Math.floor(index / pageSize) + 1
+  selectedId.value = item.id; emit('navigate', item.selection)
+}
+function navigate(direction: -1 | 1): void {
+  const items = state.value?.items ?? []
+  if (!items.length) return
+  const index = items.findIndex(item => item.id === selectedId.value)
+  select(items[index < 0 ? (direction > 0 ? 0 : items.length - 1) : (index + direction + items.length) % items.length])
+}
+function toggle(enabled: boolean): void {
+  guarded(() => {
+    if (props.readOnly || !props.documentApi || loadedRevision === undefined) return
+    props.documentApi.setRevisionTracking(enabled, loadedRevision)
+    refresh()
+  })
+}
+function decide(decision: DocumentRevisionDecision, scope: DocumentRevisionScope, move = false): void {
+  guarded(() => {
+    if (props.readOnly || !props.documentApi || loadedRevision === undefined || 'all' in scope && !allEditable.value) return
+    const index = state.value?.items.findIndex(item => item.id === selectedId.value) ?? -1
+    const result = props.documentApi.resolveRevisions(decision, scope, loadedRevision)
+    refresh()
+    if (move && result.resolved.length) {
+      const items = state.value?.items ?? []
+      select(items[Math.max(index, 0)] ?? items[0])
+    }
+  })
+}
+function sameSelection(left: DocumentSelection | undefined, right: DocumentSelection): boolean {
+  return !!left && !left.tableSelection && sameTarget(left.anchor, right.anchor) && sameTarget(left.focus, right.focus)
+    && left.anchor.offset === right.anchor.offset && left.focus.offset === right.focus.offset
+}
+function decideCurrent(decision: DocumentRevisionDecision, move = false): void {
+  if (current.value?.editable) decide(decision, { id: current.value.id }, move)
+}
+function openPreview(mode: DocumentRevisionPreviewMode): void {
+  guarded(() => {
+    const model = props.documentApi?.previewRevisions(mode), point = model && textTargets(model)[0]
+    if (model && point) preview.value = { model, mode, selection: { anchor: { ...point, offset: 0 }, focus: { ...point, offset: 0 } } }
+  })
+}
+function invoke(action: DocumentReviewPanelAction): void {
+  guarded(refresh)
+  if (action === 'open') return
+  if (action === 'toggle') { if (state.value) toggle(!state.value.tracking); return }
+  if (action === 'previous' || action === 'next') { navigate(action === 'next' ? 1 : -1); return }
+  if (action === 'original' || action === 'final') { openPreview(action); return }
+  const decision = action.startsWith('accept') ? 'accept' : 'reject'
+  if (action.endsWith('-all')) decide(decision, { all: true })
+  else if (action.endsWith('-selection')) { if (props.selection) decide(decision, { selection: props.selection }) }
+  else if (current.value && sameSelection(props.selection, current.value.selection)) decideCurrent(decision, action.endsWith('-and-next'))
+  else if (props.selection) decide(decision, { selection: props.selection }, action.endsWith('-and-next'))
+}
+defineExpose({ invoke })
+</script>
+
+<template>
+  <Drawer :open="open" title="审阅修订" :size="420" :mask="false" destroy-on-hidden
+    :after-open-change="visible => { if (!visible) emit('closed') }" @close="emit('update:open', false)">
+    <Alert v-if="error" type="error" :message="error" show-icon />
+    <Form v-if="state" layout="vertical">
+      <FormItem label="跟踪更改">
+        <Switch :checked="state.tracking" :disabled="readOnly" aria-label="跟踪更改" @update:checked="toggle" />
+      </FormItem>
+    </Form>
+    <Space wrap>
+      <Button :disabled="navigationDisabled || !state?.items.length" @click="navigate(-1)">上一处</Button>
+      <Button :disabled="navigationDisabled || !state?.items.length" @click="navigate(1)">下一处</Button>
+      <Button :disabled="!state || !!state.unresolved" @click="openPreview('original')">原始版</Button>
+      <Button :disabled="!state || !!state.unresolved" @click="openPreview('final')">最终版</Button>
+    </Space>
+    <Alert v-if="state?.unresolved" class="review-section" type="warning" show-icon
+      :message="`此文档还有 ${state.unresolved} 处未支持的原生修订，当前可逐项处理下方列出的正文修订。`" />
+    <Empty v-if="state && !state.items.length" class="review-section" description="没有可查看的正文修订" />
+    <div v-else-if="state" class="review-section revision-list" role="list" aria-label="修订列表">
+      <div v-for="item in visibleItems" :key="item.id" role="listitem" class="revision-item"
+        :style="{ borderColor: token.colorBorderSecondary }">
+        <Space wrap>
+          <Tag :color="item.kind === 'insertion' ? 'green' : 'volcano'">{{ item.kind === 'insertion' ? '插入' : '删除' }}</Tag>
+          <span>{{ item.author || '未署名' }}</span>
+          <span v-if="item.date" :style="{ color: token.colorTextSecondary }">{{ item.date }}</span>
+        </Space>
+        <p class="revision-text" :aria-label="item.kind === 'insertion' ? '插入内容' : '删除内容'">{{ item.text }}</p>
+        <Space wrap>
+          <Button size="small" :type="selectedId === item.id ? 'primary' : 'default'" :disabled="navigationDisabled" @click="select(item)">定位</Button>
+          <Button size="small" :disabled="readOnly || !item.editable" @click="decide('accept', { id: item.id })">接受</Button>
+          <Button size="small" :disabled="readOnly || !item.editable" @click="decide('reject', { id: item.id })">拒绝</Button>
+        </Space>
+      </div>
+    </div>
+    <Pagination v-if="state && state.items.length > pageSize" v-model:current="page" class="review-section" size="small"
+      :total="state.items.length" :page-size="pageSize" :show-size-changer="false" />
+    <Space v-if="state?.items.length" class="review-section" wrap>
+      <Button :disabled="readOnly || !current?.editable" @click="decideCurrent('accept', true)">接受并到下一处</Button>
+      <Button :disabled="readOnly || !current?.editable" @click="decideCurrent('reject', true)">拒绝并到下一处</Button>
+      <Button :disabled="readOnly || !selection" @click="invoke('accept-selection')">接受选区</Button>
+      <Button :disabled="readOnly || !selection" @click="invoke('reject-selection')">拒绝选区</Button>
+      <Button :disabled="!allEditable" @click="decide('accept', { all: true })">接受全部</Button>
+      <Button :disabled="!allEditable" @click="decide('reject', { all: true })">拒绝全部</Button>
+    </Space>
+  </Drawer>
+  <Modal :open="!!preview" :title="preview?.mode === 'original' ? '原始版预览' : '最终版预览'" :width="1000" :footer="null"
+    destroy-on-hidden @cancel="preview = undefined">
+    <div v-if="preview" class="review-canvas">
+      <DocumentCanvasViewport :model="preview.model" :selection="preview.selection" :zoom="100" :stories-enabled="true"
+        :permission-context="{ documentId: preview.model.id, userId, readOnly: true }" />
+    </div>
+  </Modal>
+</template>
+
+<style scoped>
+.review-section { margin-top: 12px; }
+.revision-list { display: grid; gap: 8px; }
+.revision-item { border-block-end: 1px solid; padding: 6px 0 10px; }
+.revision-text { white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 7rem; overflow: auto; }
+.review-canvas { height: 70vh; overflow: auto; }
+</style>

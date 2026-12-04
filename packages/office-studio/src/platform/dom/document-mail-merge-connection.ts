@@ -8,6 +8,8 @@ export interface DocumentMailMergeConnectionDetails {
   query?: string
   table?: string
   sourceType?: string
+  firstRowHeader?: boolean
+  hasRecipientSelection: boolean
 }
 
 /** Read only native Word namespaces; untrusted extension elements cannot
@@ -34,7 +36,10 @@ export function readDocumentMailMergeConnection(connection: DocumentMailMergeCon
     if (!connection.package.parts.some(part => documentCustomXmlPartKey(part.partName) === documentCustomXmlPartKey(partName))) throw new TypeError('邮件合并数据源部件已丢失。')
     return { target: edge.target, external: false, partName }
   }
-  const odso = child(root, 'odso')
+  const odso = child(root, 'odso'), firstRow = odso && child(odso, 'fHdr'), headerValue = value(firstRow)
+  if (headerValue !== undefined && !['true', 'false', '1', '0', 'on', 'off'].includes(headerValue)) throw new TypeError('原生邮件合并的首行表头设置无效。')
+  const firstRowHeader = odso ? !!firstRow && (headerValue === undefined || ['true', '1', 'on'].includes(headerValue)) : undefined
+  const hasRecipientSelection = !!odso && Array.from(odso.children).some(node => word.includes(node.namespaceURI ?? '') && node.localName === 'recipientData')
   return { dataSource: relation(child(root, 'dataSource') ?? (odso && child(odso, 'src'))), headerSource: relation(child(root, 'headerSource')),
-    query: value(child(root, 'query')), table: odso ? value(child(odso, 'table')) : undefined, sourceType: value(child(root, 'dataType')) }
+    query: value(child(root, 'query')), table: odso ? value(child(odso, 'table')) : undefined, sourceType: value(child(root, 'dataType')), firstRowHeader, hasRecipientSelection }
 }

@@ -1,3 +1,4 @@
+import { normalizeNativeEditableRanges, type NativeSheetEditableRange } from '../domain/sheet-native-editable-ranges.ts'
 import { normalizeNativeSheetProtection, type NativeSheetProtection } from '../domain/sheet-native-protection.ts'
 import { normalizeNativeWorkbookProtection, type NativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
 import { readSheetFreeze, type SheetFreezeView } from '../domain/sheet-freeze.ts'
@@ -143,6 +144,7 @@ export interface ExcelSheetView {
   dataValidations?: SheetDataValidationRule[]
   rangeProtectionRules?: SheetRangeProtectionRule[]
   /** null explicitly removes protection; an omitted value preserves its source. */
+  nativeEditableRanges?: NativeSheetEditableRange[]
   nativeProtection?: NativeSheetProtection | null
   worksheetProtection?: SheetWorksheetProtectionRule | null
   conditionalFormats?: SheetConditionalFormatRule[]
@@ -254,6 +256,7 @@ function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
         date1904: workbook.date1904,
         dataValidations: sheet.dataValidations ? cloneModel(sheet.dataValidations) : undefined,
         rangeProtectionRules: sheet.rangeProtectionRules?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })), allowedUserIds: [...rule.allowedUserIds] })),
+        nativeEditableRanges: sheet.nativeEditableRanges === undefined ? undefined : normalizeNativeEditableRanges(sheet.nativeEditableRanges),
         nativeProtection: sheet.nativeProtection ? normalizeNativeSheetProtection(sheet.nativeProtection) : null,
         worksheetProtection: sheet.worksheetProtection ? { ...sheet.worksheetProtection, allowedUserIds: [...sheet.worksheetProtection.allowedUserIds] } : null,
         conditionalFormats: sheet.conditionalFormats?.map(cloneConditionalFormatRule),
@@ -453,6 +456,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
         dataValidations: source.dataValidations ? cloneModel(source.dataValidations) : original?.dataValidations,
         conditionalFormats: (source.conditionalFormats ?? original?.conditionalFormats)?.map(cloneConditionalFormatRule),
         rangeProtectionRules: source.rangeProtectionRules?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })), allowedUserIds: [...rule.allowedUserIds] })) ?? original?.rangeProtectionRules,
+        nativeEditableRanges: source.nativeEditableRanges === undefined ? original?.nativeEditableRanges : normalizeNativeEditableRanges(source.nativeEditableRanges),
         nativeProtection: source.nativeProtection === null ? undefined : source.nativeProtection === undefined ? original?.nativeProtection : normalizeNativeSheetProtection(source.nativeProtection),
         worksheetProtection: source.worksheetProtection === null ? undefined : source.worksheetProtection === undefined ? original?.worksheetProtection
           : { ...source.worksheetProtection, allowedUserIds: [...source.worksheetProtection.allowedUserIds] },

@@ -1,0 +1,262 @@
+//! Save pending inline edits as native Word run revisions and persist tracking in settings.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::{ExportError, WriteContext, get, xml_attribute};
+
+const MAX_REVISIONS: usize = 20_000;
+const MAX_DELETED_UNITS: usize = 2_000_000;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct State {
+    version: u8,
+    tracking: bool,
+    changes: Vec<Revision>,
+    unresolved: Vec<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Revision {
+    id: String,
+    block_id: String,
+    author: String,
+    date: Option<String>,
+    start_offset: usize,
+    end_offset: usize,
+    kind: Kind,
+    runs: Option<Vec<Value>>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum Kind {
+    Insertion,
+    Deletion,
+}
+
+#[derive(Default)]
+pub(super) struct Plan {
+    tracking: bool,
+    by_block: HashMap<String, Vec<(u32, Revision)>>,
+}
+
+impl Plan {
+    pub(super) fn from_model(model: &Value) -> Result<Self, ExportError> {
+        let state = get(get(model, "metadata"), "documentRevisions");
+        if state.is_null() {
+            return Ok(Self::default());
+        }
+        let state = State::deserialize(state)
+            .map_err(|error| ExportError::invalid(format!("DOCX_REVISION_INVALID: {error}")))?;
+        if state.version != 1 || state.changes.len() > MAX_REVISIONS {
+            return Err(ExportError::invalid(
+                "DOCX_REVISION_INVALID: version or budget",
+            ));
+        }
+        if !state.unresolved.is_empty() {
+            return Err(ExportError::invalid(
+                "DOCX_REVISION_UNRESOLVED: download would discard unsupported native tracked changes",
+            ));
+        }
+        let mut plan = Self {
+            tracking: state.tracking,
+            ..Self::default()
+        };
+        let mut ids = HashSet::new();
+        let mut units = 0;
+        for (index, change) in state.changes.into_iter().enumerate() {
+            if change.id.is_empty()
+                || change.block_id.is_empty()
+                || !ids.insert(change.id.clone())
+                || change.author.len() > 1024
+                || change.author.chars().any(char::is_control)
+                || change
+                    .date
+                    .as_deref()
+                    .is_some_and(|value| value.len() > 64 || value.chars().any(char::is_control))
+            {
+                return Err(ExportError::invalid(
+                    "DOCX_REVISION_INVALID: revision identity or author",
+                ));
+            }
+            match change.kind {
+                Kind::Insertion
+                    if change.start_offset < change.end_offset && change.runs.is_none() => {}
+                Kind::Deletion if change.start_offset == change.end_offset => {
+                    let Some(runs) = change.runs.as_ref().filter(|runs| !runs.is_empty()) else {
+                        return Err(ExportError::invalid(
+                            "DOCX_REVISION_INVALID: missing deleted runs",
+                        ));
+                    };
+                    let start_units = units;
+                    for run in runs {
+                        let Some(text) = deleted_text(run) else {
+                            return Err(ExportError::invalid(
+                                "DOCX_REVISION_INVALID: deleted text includes an unsupported object",
+                            ));
+                        };
+                        units += text.encode_utf16().count();
+                        if units > MAX_DELETED_UNITS {
+                            return Err(ExportError::invalid(
+                                "DOCX_REVISION_INVALID: deleted text exceeds budget",
+                            ));
+                        }
+                    }
+                    if units == start_units {
+                        return Err(ExportError::invalid(
+                            "DOCX_REVISION_INVALID: empty deleted text",
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(ExportError::invalid(
+                        "DOCX_REVISION_INVALID: unexpected range or deleted runs",
+                    ));
+                }
+            }
+            // IDs are unique even when different source parts shared a Word ID.
+            plan.by_block
+                .entry(change.block_id.clone())
+                .or_default()
+                .push((index as u32 + 1, change));
+        }
+        Ok(plan)
+    }
+
+    pub(super) fn needs_block(&self, block_id: &str) -> bool {
+        self.by_block.contains_key(block_id)
+    }
+
+    pub(super) fn settings(&self) -> &'static str {
+        if self.tracking {
+            "<w:trackRevisions/>"
+        } else {
+            ""
+        }
+    }
+
+    pub(super) fn assert_consumed(&self) -> Result<(), ExportError> {
+        if self.by_block.is_empty() {
+            Ok(())
+        } else {
+            Err(ExportError::invalid(
+                "DOCX_REVISION_UNWRITTEN: no native paragraph for a pending tracked change",
+            ))
+        }
+    }
+}
+
+fn deleted_text(run: &Value) -> Option<&str> {
+    let meta = get(run, "metadata");
+    let disallowed = [
+        "note",
+        "noteReference",
+        "noteBodyMarker",
+        "latexFormula",
+        "shapeAtom",
+        "chartAtom",
+        "imageAtom",
+    ];
+    if disallowed.iter().any(|key| !get(meta, key).is_null())
+        || !get(run, "footnoteId").is_null()
+        || !get(run, "endnoteId").is_null()
+    {
+        return None;
+    }
+    get(run, "text")
+        .as_str()
+        .filter(|text| !text.contains(['\u{fffc}', '\r', '\n']))
+}
+
+pub(super) struct Boundary {
+    pub offset: usize,
+    pub priority: u8,
+    pub order: i64,
+    pub xml: String,
+    pub insertion_range: Option<(usize, usize)>,
+}
+
+pub(super) fn boundaries(
+    context: &mut WriteContext<'_>,
+    block_id: &str,
+    prefix: usize,
+    total: usize,
+    endpoint: impl Fn(usize) -> bool,
+) -> Result<Vec<Boundary>, ExportError> {
+    let Some(mut changes) = context.revisions.by_block.remove(block_id) else {
+        return Ok(Vec::new());
+    };
+    changes.sort_by_key(|(_, change)| (change.start_offset, change.kind == Kind::Insertion));
+    let mut events = Vec::new();
+    let mut previous_end = prefix;
+    for (id, change) in changes {
+        let start = change.start_offset;
+        let end = change.end_offset;
+        if start < previous_end || end > total || !endpoint(start) || !endpoint(end) {
+            return Err(ExportError::invalid(
+                "DOCX_REVISION_BOUNDARY: tracked range overlaps unsupported markup or an invalid UTF-16 boundary",
+            ));
+        }
+        let tag = if change.kind == Kind::Insertion {
+            "ins"
+        } else {
+            "del"
+        };
+        let date = change
+            .date
+            .as_deref()
+            .filter(|date| !date.is_empty())
+            .map_or_else(String::new, |date| {
+                format!(" w:date=\"{}\"", xml_attribute(date))
+            });
+        let begin = format!(
+            "<w:{tag} w:id=\"{id}\" w:author=\"{}\"{date}>",
+            xml_attribute(&change.author),
+        );
+        let close = format!("</w:{tag}>");
+        match (change.kind, change.runs) {
+            (Kind::Insertion, None) => {
+                let insertion_range = Some((start, end));
+                events.push(Boundary {
+                    offset: start,
+                    priority: 6,
+                    order: i64::from(id),
+                    xml: begin,
+                    insertion_range,
+                });
+                events.push(Boundary {
+                    offset: end,
+                    priority: 0,
+                    order: i64::MIN,
+                    xml: close,
+                    insertion_range,
+                });
+                previous_end = end;
+            }
+            (Kind::Deletion, Some(runs)) => {
+                let removed = context
+                    .runs(&runs)?
+                    .replace("<w:t ", "<w:delText ")
+                    .replace("</w:t>", "</w:delText>");
+                events.push(Boundary {
+                    offset: start,
+                    priority: 4,
+                    order: i64::from(id),
+                    xml: format!("{begin}{removed}{close}"),
+                    insertion_range: None,
+                });
+            }
+            _ => {
+                return Err(ExportError::invalid(
+                    "DOCX_REVISION_INVALID: inconsistent revision plan",
+                ));
+            }
+        }
+    }
+    Ok(events)
+}

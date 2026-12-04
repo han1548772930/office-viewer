@@ -282,6 +282,10 @@ export function transformWorkbookAxisResources(workbook: WorkbookModel, original
     }
     if (!local) continue
     sheet.autoFilter = transformSheetAutoFilterForAxisEdit(before.autoFilter, edit)
+    sheet.nativeEditableRanges = before.nativeEditableRanges?.flatMap(rule => {
+      const ranges = rule.ranges.flatMap(range => transformSheetAxisRange(range, edit))
+      return ranges.length ? [{ ...rule, ranges }] : []
+    })
     sheet.rangeProtectionRules = before.rangeProtectionRules?.flatMap(rule => {
       const ranges = rule.ranges.flatMap(range => transformSheetAxisRange(range, edit))
       return ranges.length ? [{ ...rule, ranges }] : []

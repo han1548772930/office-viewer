@@ -7,7 +7,7 @@ import { assertDocumentMailMergeReadable, generateDocumentMailMerge, insertDocum
   type DocumentMailMergeGenerateOptions, type DocumentMailMergeOutput, type DocumentMailMergeRecordOptions } from '../features/document/services/document-mail-merge'
 import { importDocumentMailMergeData, type DocumentMailMergeImportOptions } from '../features/document/services/document-mail-merge-import'
 import { assertDocumentPermission } from '../features/document/permissions/document-permissions'
-import { documentMailMergeConnection, documentMailMergeConnectionInput } from '../features/document/services/document-mail-merge-connection'
+import { documentMailMergeConnection, documentMailMergeConnectionInput, readDocumentMailMergeConnectionData } from '../features/document/services/document-mail-merge-connection'
 import type { DocumentMailMergeConnection } from '../features/document/model/document-mail-merge-connection'
 
 export interface DocumentMailMergeExecutionContext { unitId: string; expectedRevision?: number; expectedHistoryGeneration?: number }
@@ -79,11 +79,8 @@ export function registerDocumentMailMergeCommands(api: OfficeStudio, client: Off
     const check = capture(input, false); input.signal?.throwIfAborted(); check()
     const connection = documentMailMergeConnection(current(input))
     if (!connection) throw new Error('当前文档没有原生邮件合并连接。')
-    const source = documentMailMergeConnectionInput(connection)
-    const fields = source.headerSource ? (await importDocumentMailMergeData(source.headerSource, client, input.unitId,
-      api.getDocumentRevision(input.unitId), { ...input, fields: undefined, worksheet: undefined }, check, api.currentUserId)).fields : input.fields
-    input.signal?.throwIfAborted(); check()
-    return importDocumentMailMergeData(source.source, client, input.unitId, api.getDocumentRevision(input.unitId),
-      { ...input, fields, worksheet: input.worksheet ?? source.worksheet }, check, api.currentUserId)
+    const revision = api.getDocumentRevision(input.unitId), userId = api.currentUserId
+    return readDocumentMailMergeConnectionData(documentMailMergeConnectionInput(connection), input, check,
+      (source, options) => importDocumentMailMergeData(source, client, input.unitId, revision, options, check, userId))
   }, { asynchronous: true })
 }

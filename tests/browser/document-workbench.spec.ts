@@ -214,3 +214,53 @@ test('Canvas direct-space list and heading shortcuts, and empty-list Enter use r
   await bridge.pressSequentially('Heading')
   await expect.poll(async () => { const result = await snapshot(page); return [result.blocks, result.text] }).toEqual([['numbered', 'heading'], 'ItemHeading'])
 })
+
+
+// Draft for unified verification: use the real workbench input, command history and snapshot API.
+test('Canvas revisions persist and decisions are one undoable edit', async ({ page }) => {
+  const bridge = page.getByLabel('文档文字输入')
+  await bridge.focus()
+  await page.keyboard.insertText('Base')
+  await expect.poll(async () => (await snapshot(page)).text).toBe('Base')
+  await bridge.press('Home')
+
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '协作', exact: true }).click()
+  await ribbon.getByRole('button', { name: '跟踪更改', exact: true }).click()
+  await bridge.focus()
+  await page.keyboard.insertText('新增🙂')
+  await expect.poll(async () => (await snapshot(page)).text).toBe('新增🙂Base')
+  await ribbon.getByRole('button', { name: '下一处', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: '审阅修订' })
+  const change = panel.getByRole('listitem').filter({ hasText: '新增🙂' })
+  await expect(change.getByRole('button', { name: '定位', exact: true })).toHaveClass(/ant-btn-primary/)
+  await change.getByRole('button', { name: '拒绝', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).text).toBe('Base')
+  await expect(change).toHaveCount(0)
+  await bridge.focus()
+  await bridge.press('Control+Z')
+  await expect.poll(async () => (await snapshot(page)).text).toBe('新增🙂Base')
+  await expect(change).toHaveCount(1)
+
+  const reloaded = await page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>('.document-workbench')
+    let component = root?.__vueParentComponent
+    while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
+    type Api = import('../../packages/office-studio/src/api/facade').FDocument
+    type Studio = import('../../packages/office-studio/src/api/office-studio').OfficeStudio
+    type Review = import('../../packages/office-studio/src/features/document/services/document-review').DocumentReviewState
+    const api = component?.setupState.liveDocumentApi as Api | undefined
+    const studio = component?.props.studio as Studio | undefined
+    if (!api || !studio) throw new Error('Workbench with the shared document API is required')
+    const data = JSON.parse(JSON.stringify(api.saveModel())) as ReturnType<Api['saveModel']>
+    const unit = studio.createDocument({ ...data, id: 'document-review-reopened' }, false)
+    const state: Review = studio.executeCommandSync('doc.operation.review-state', { unitId: unit.id! })
+    return { tracking: state.tracking, text: unit.blocks.flatMap(block => block.runs.map(run => run.text)).join(''),
+      changes: state.items.map(item => [item.kind, item.text, item.selection.anchor.offset, item.selection.focus.offset]) }
+  })
+  expect(reloaded).toEqual({ tracking: true, text: '新增🙂Base', changes: [['insertion', '新增🙂', 0, 4]] })
+  await bridge.focus()
+  await bridge.press('Control+Y')
+  await expect.poll(async () => (await snapshot(page)).text).toBe('Base')
+  await expect(change).toHaveCount(0)
+})

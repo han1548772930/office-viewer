@@ -37,6 +37,7 @@ import { normalizeWorkbookNativeTableTheme, normalizeWorkbookNativeTableThemes, 
 import { restoreNativeSheetEmbedTabs } from './office-embedding-interop'
 import { hydrateNativeSheetOfficeEmbeds } from './office-native-sheet-embedding'
 import { normalizeDocument } from './documentNormalizer'
+import { normalizeNativeEditableRanges } from '../domain/sheet-native-editable-ranges.ts'
 import { normalizeNativeSheetProtection } from '../domain/sheet-native-protection.ts'
 import { normalizeNativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
 
@@ -290,6 +291,7 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
     conditionalFormats,
     rangeProtectionRules,
     worksheetProtection,
+    ...(raw.nativeEditableRanges === undefined ? {} : { nativeEditableRanges: normalizeNativeEditableRanges(raw.nativeEditableRanges) }),
     ...(raw.nativeProtection == null ? {} : { nativeProtection: normalizeNativeSheetProtection(raw.nativeProtection) }),
     defaultColumnWidth: axis.defaultColumnWidth, defaultRowHeight: axis.defaultRowHeight, defaultRowAutoHeight: axis.defaultRowAutoHeight,
     rowCount: Math.max(rowCount, axis.rowExtent, finite(dimensions.lastRow, -1) + 1, autoFilter ? autoFilter.range.endRow + 1 : 0,

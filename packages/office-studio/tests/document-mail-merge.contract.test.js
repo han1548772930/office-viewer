@@ -6,6 +6,7 @@ import { documentTextFields, setDocumentTextFields } from '../src/features/docum
 import { normalizeDocumentMailMergeData, documentMailMergeDataFromRows, setDocumentMailMergeData } from '../src/features/document/services/document-mail-merge-data.ts'
 import { documentMailMergeFieldInstruction, evaluateDocumentMailMergeField } from '../src/features/document/services/document-mail-merge-fields.ts'
 import { generateDocumentMailMerge, insertDocumentMailMergeField, prepareDocumentMailMergeRecord } from '../src/features/document/services/document-mail-merge.ts'
+import { readDocumentMailMergeConnectionData } from '../src/features/document/services/document-mail-merge-connection.ts'
 import { documentMailMergeDataFromWorkbook } from '../src/features/document/services/document-mail-merge-import.ts'
 
 // Drafts only: runtime, browser, native Office and performance validation are deferred.
@@ -40,6 +41,41 @@ test('spreadsheet recipients use the real used range and retain number and 1904 
   const result = await documentMailMergeDataFromWorkbook(workbook, { worksheet: sheet.name, locale: 'en-US' }, 'editor', () => {})
   assert.deepEqual(result.fields, ['Code', 'Date']); assert.deepEqual(result.records, [['007', '1904-01-01']])
   assert.equal(JSON.stringify(workbook), before)
+})
+
+test('a separate workbook header retains the first recipient and pads to its column count', async () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  for (const cell of [createCell(2, 3, 'Alice'), createCell(3, 3, 'Bob')]) sheet.cells[cell.id] = cell
+  const options = { fields: ['Name', 'Optional'] }
+  const result = await documentMailMergeDataFromWorkbook(workbook, options, 'editor', () => {})
+  assert.deepEqual(result.fields, options.fields)
+  assert.deepEqual(result.records, [['Alice', ''], ['Bob', '']])
+  const overflow = createCell(3, 5, 'extra'); sheet.cells[overflow.id] = overflow
+  await assert.rejects(documentMailMergeDataFromWorkbook(workbook, options, 'editor', () => {}), RangeError)
+})
+
+test('native header import aborts before the data read and does not publish stale data', async () => {
+  const connection = { source: 'https://example.test/data.xlsx', headerSource: 'https://example.test/columns.csv', worksheet: 'Data' }
+  const controller = new AbortController()
+  let reads = 0
+  await assert.rejects(readDocumentMailMergeConnectionData(connection, { signal: controller.signal }, () => {}, async (source, options) => {
+    assert.equal(source, connection.headerSource); assert.equal(options.worksheet, undefined)
+    reads++; controller.abort(); return { ...data, records: [] }
+  }), error => error.name === 'AbortError')
+  assert.equal(reads, 1)
+  let current = true
+  await assert.rejects(readDocumentMailMergeConnectionData(connection, {}, () => { if (!current) throw new Error('stale template') }, async (source, options) => {
+    if (source === connection.headerSource) return { ...data, records: [] }
+    assert.deepEqual(options.fields, data.fields); assert.equal(options.worksheet, 'Data')
+    current = false; return data
+  }), /stale template/)
+})
+
+test('a Word connection declaring headerless data requires independent field names', async () => {
+  const connection = { source: 'https://example.test/data.csv', firstRowHeader: false }
+  const read = async (_source, options) => ({ version: 1, fields: options.fields, records: [['first']] })
+  await assert.rejects(readDocumentMailMergeConnectionData(connection, {}, () => {}, () => assert.fail('read without header')))
+  assert.deepEqual((await readDocumentMailMergeConnectionData(connection, { fields: ['Name'] }, () => {}, read)).records, [['first']])
 })
 
 test('spreadsheet recipients reject unreadable ranges, sparse over-budget extents and cancellation', async () => {

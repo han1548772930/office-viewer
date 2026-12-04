@@ -1,3 +1,4 @@
+import type { NativeEditableRangeAccess } from '../sheet-protection/sheet-native-editable-range-access.ts'
 import { assertNativeCellEdit } from '../sheet-protection/sheet-native-capabilities.ts'
 import type { SpreadsheetCell, WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -53,6 +54,7 @@ export interface SheetCellInputDefaults {
   region: string; currentYear: number; userId: string
   /** A transaction that adds table rows validates its complete candidate. */
   deferValidation?: boolean
+  nativeEditableRangeAccess?: NativeEditableRangeAccess
 }
 
 function record(value: unknown, label: string): Record<string, unknown> {
@@ -182,7 +184,7 @@ export function planSheetCellInput(workbook: WorkbookModel, value: unknown, defa
   if (!canEditWorksheetProtection(sheet, defaults.userId)) throw new Error('此工作表受保护，当前用户没有编辑权限。')
   const range = merge ?? { startRow: position.row, endRow: position.row, startCol: position.column, endCol: position.column }
   if (!canEditProtectedRanges(sheet, [range], defaults.userId)) throw new Error('目标单元格受保护，当前用户没有编辑权限。')
-  assertNativeCellEdit(workbook, sheet, position.row, position.column)
+  assertNativeCellEdit(workbook, sheet, position.row, position.column, defaults.nativeEditableRangeAccess)
   assertFormulaSpillContentEdit(sheet, [range])
   const editor = input.inlineFormats?.length || previous?.richText?.length && input.session?.mode !== 'overwrite'
     ? editSheetCellInlineText : editSheetCellText

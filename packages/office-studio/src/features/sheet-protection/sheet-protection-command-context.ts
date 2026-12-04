@@ -38,3 +38,26 @@ export function assertWorkbookProtectionCapabilityChanges(api: OfficeStudio, bef
     }
   }
 }
+
+/** Undo/redo can change protection only with the corresponding live capability.
+ * Geometry-only operations have their own checked transaction receipt. */
+export function assertNativeProtectionHistoryAccess(api: OfficeStudio, before: WorkbookModel, after: WorkbookModel, nativeGeometry = false): void {
+  const unitId = before.id!
+  const oldWorkbook = before.nativeProtection?.flags
+  if (!equivalentModelData(before.nativeProtection, after.nativeProtection)) {
+    if (oldWorkbook?.structure || oldWorkbook?.windows || oldWorkbook?.revisions) api.assertCanManageProtection(unitId)
+    else api.assertCanCreateProtection(unitId)
+  }
+  for (const previous of before.sheets) {
+    const next = after.sheets.find(sheet => sheet.id === previous.id)
+    if (!next) continue
+    if (!equivalentModelData(previous.nativeProtection, next.nativeProtection)) {
+      if (previous.nativeProtection?.flags.sheet) api.assertCanManageProtection(unitId, previous.id)
+      else api.assertCanCreateProtection(unitId, previous.id)
+    }
+    if (!nativeGeometry && !equivalentModelData(previous.nativeEditableRanges ?? [], next.nativeEditableRanges ?? [])) {
+      if (previous.nativeEditableRanges?.length) api.assertCanManageProtection(unitId, previous.id)
+      else api.assertCanCreateProtection(unitId, previous.id)
+    }
+  }
+}

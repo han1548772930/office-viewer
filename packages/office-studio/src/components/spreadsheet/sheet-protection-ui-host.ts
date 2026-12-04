@@ -1,3 +1,7 @@
+import { NATIVE_EDITABLE_RANGE_COMMANDS } from '../../api/native-editable-range-commands.ts'
+import { prepareNativeEditableRangeChange, verifyNativeEditableRange, type NativeEditableRangeChange } from '../../features/sheet-protection/native-editable-range-update.ts'
+import type { NativeEditableRangeSessions } from '../../features/sheet-protection/sheet-native-editable-range-access.ts'
+import { effectiveNativeEditableRanges, nativeEditableRangeName } from '../../domain/sheet-native-editable-ranges.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { bindWorkbookCommandGuard } from '../../api/workbook-command-guards.ts'
 import { createBlankWorkbook, type SheetRangeProtectionRule, type SheetWorksheetProtectionRule, type WorkbookModel } from '../../domain/model.ts'
@@ -9,10 +13,9 @@ import { SHEET_NATIVE_PROTECTION_COMMANDS, withSheetProtectionPassword } from '.
 import { WORKBOOK_NATIVE_PROTECTION_COMMANDS } from '../../api/workbook-native-protection-commands.ts'
 import type { NativeSheetProtection } from '../../domain/sheet-native-protection.ts'
 import { prepareNativeSheetProtection, prepareNativeWorkbookProtection } from '../../features/sheet-protection/native-protection-update.ts'
-import { authorizeNativeProtectionChange, assertNativeWorkbookChanges } from '../../features/sheet-protection/sheet-native-capabilities.ts'
+import { authorizeNativeEditableRangeChange, authorizeNativeProtectionChange, assertNativeWorkbookChanges } from '../../features/sheet-protection/sheet-native-capabilities.ts'
 import { authorizeNativeWorkbookProtection } from '../../features/sheet-protection/workbook-native-capabilities.ts'
-import { canEditWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
-import { assertRangeProtectionChanges, assertWorksheetProtectionChanges, removeSheetRangeProtectionRule,
+import { assertRangeProtectionChanges, assertWorksheetProtectionChanges, canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, removeSheetRangeProtectionRule,
   setSheetRangeProtectionRule, setWorksheetProtectionRule } from '../../features/sheet-protection/range-protection.ts'
 
 export interface SheetProtectionUiContext {
@@ -26,6 +29,7 @@ export interface SheetProtectionStandaloneContext {
   workbook(): ExcelWorkbookView
   userId(): string
   region(): string
+  nativeEditableRangeSessions?: NativeEditableRangeSessions
   commit(candidate: WorkbookModel, owner: { current(): boolean; sameTarget(): boolean }): boolean
 }
 
@@ -115,8 +119,46 @@ export function captureSheetProtectionUiHost(context: SheetProtectionUiContext, 
       publishedModel = candidate; return true
     } finally { client.dispose() }
   }
+  const editableRanges = () => effectiveNativeEditableRanges(sheet.nativeEditableRanges)
+    .filter(rule => canViewProtectedRanges(sheet, rule.ranges, userId))
+  const executeEditableRange = async (input: NativeEditableRangeChange | { kind: 'unlock'; name: string }, password: string, signal?: AbortSignal): Promise<boolean> => {
+    const requirePermission = () => {
+      signal?.throwIfAborted(); assertCurrent()
+      if (studio?.isReadOnly || !canEditWorksheetProtection(sheet, userId)) throw new Error('无权编辑工作表的可编辑区域。')
+      if (input.kind !== 'unlock' && !permissions()[input.kind === 'remove' || input.previousName !== undefined ? 'manageProtect' : 'createProtect']) {
+        throw new Error('无权设置工作表的可编辑区域。')
+      }
+    }
+    requirePermission()
+    if (studio) return input.kind === 'unlock'
+      ? studio.executeCommand(NATIVE_EDITABLE_RANGE_COMMANDS.unlock, withSheetProtectionPassword(request({ name: input.name }), password, { signal }))
+      : studio.executeCommand(NATIVE_EDITABLE_RANGE_COMMANDS.change, withSheetProtectionPassword(request({ change: input }), password, { signal }))
+    const client = new OfficeComputeClient(), context = { unitId, revision: 0, assertCurrent: requirePermission }
+    try {
+      if (input.kind === 'unlock') {
+        if (!standalone!.nativeEditableRangeSessions) throw new Error('当前工作台没有可编辑区域会话。')
+        const range = await verifyNativeEditableRange(client, sheet, input.name, password, context, { signal })
+        if (!canViewProtectedRanges(sheet, range.ranges, userId)) throw new Error('当前用户无权查看此区域。')
+        standalone!.nativeEditableRangeSessions.grant(unitId, userId, sheet, range)
+        return true
+      }
+      const rules = await prepareNativeEditableRangeChange(client, sheet, input, password, context, { signal })
+      const previousName = input.kind === 'remove' ? input.name : input.previousName
+      const matches = (name: string, target?: string) => target !== undefined && nativeEditableRangeName(name) === nativeEditableRangeName(target)
+      const affected = [...(sheet.nativeEditableRanges ?? []).filter(rule => matches(rule.name, previousName)),
+        ...rules.filter(rule => input.kind === 'save' && matches(rule.name, input.name.trim()))].flatMap(rule => rule.ranges)
+      if (!canViewProtectedRanges(sheet, affected, userId) || !canEditProtectedRanges(sheet, affected, userId)) throw new Error('当前用户无权访问这些单元格范围。')
+      const candidate = cloneModel(model)
+      candidate.sheets.find(item => item.id === sheetId)!.nativeEditableRanges = rules
+      authorizeNativeEditableRangeChange(candidate, sheet)
+      assertNativeWorkbookChanges(model, candidate)
+      requirePermission()
+      if (equivalentModelData(model, candidate) || !standalone!.commit(candidate, { current, sameTarget })) return false
+      publishedModel = candidate; return true
+    } finally { client.dispose() }
+  }
   return { studio, unitId, sheetId, model, sheet, view, userId, revision, historyGeneration, permissionGeneration,
-    sameTarget, current, assertCurrent, request, execute, executeNative, getModel, permissions,
+    sameTarget, current, assertCurrent, request, execute, executeNative, editableRanges, executeEditableRange, getModel, permissions,
     revoke: () => { revoked = true } }
 }
 

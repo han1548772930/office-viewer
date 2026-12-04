@@ -1,8 +1,12 @@
+import { registerDocumentRevisionCommands } from './document-revision-commands.ts'
+import { reconcileDocumentRevisionsAfterEdit } from '../features/document/model/document-revisions.ts'
 import { registerDocumentMailMergeCommands } from './document-mail-merge-commands.ts'
 import { registerSheetNativeProtectionCommands } from './sheet-native-protection-commands.ts'
+import { registerNativeEditableRangeCommands } from './native-editable-range-commands.ts'
+import { NativeEditableRangeSessions, type NativeEditableRangeAccess } from '../features/sheet-protection/sheet-native-editable-range-access.ts'
 import { registerWorkbookNativeProtectionCommands } from './workbook-native-protection-commands.ts'
 import { assertNativeWorkbookStructure } from '../features/sheet-protection/workbook-native-capabilities.ts'
-import { assertNativeWorkbookChanges, canNativeRangeSelect, isAuthorizedNativeAxisPlan, copyNativeAxisPlan, authorizeNativeAxisPlan } from '../features/sheet-protection/sheet-native-capabilities.ts'
+import { assertNativeWorkbookChanges, canNativeRangeSelect, isAuthorizedNativeAxisPlan, copyNativeAxisPlan, copyNativeEditableRangeTransition, authorizeNativeAxisPlan } from '../features/sheet-protection/sheet-native-capabilities.ts'
 import { registerSheetGoalSeekCommands, sheetGoalSeekCommandInput, SHEET_GOAL_SEEK_COMMAND } from './sheet-goal-seek-commands.ts'
 import { OPEN_SHEET_GOAL_SEEK_OPERATION } from './sheet-goal-seek-editors.ts'
 import { disposeOfficePlugins, officePluginsFor, type OfficePlugin, type OfficeServiceKey } from './office-plugins'
@@ -295,7 +299,7 @@ import { registerSheetOutlineCommands } from './sheet-outline-commands.ts'
 import { validateSheetDataValidationChanges } from '../features/sheet-validation/validation-engine.ts'
 import { hasVolatileValidationSource, sheetValidationSourceReader } from '../features/sheet-validation/validation-value-read.ts'
 import { assertRangeProtectionChanges, assertWorksheetProtectionChanges, canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection, removeSheetRangeProtectionRule, setSheetRangeProtectionRule, setWorksheetProtectionRule } from '../features/sheet-protection/range-protection.ts'
-import { assertWorkbookProtectionCapabilityChanges, sheetProtectionCommandContext, type SheetProtectionCommandTarget } from '../features/sheet-protection/sheet-protection-command-context'
+import { assertNativeProtectionHistoryAccess, assertWorkbookProtectionCapabilityChanges, sheetProtectionCommandContext, type SheetProtectionCommandTarget } from '../features/sheet-protection/sheet-protection-command-context'
 import { WORKBOOK_PROTECTION_PERMISSION_COMMAND, useWorkbookProtectionPermissions, workbookProtectionPermissionCommandInput,
   workbookProtectionPermissionDefaults, workbookProtectionPermissionPatch, type WorkbookProtectionPermissions } from '../features/sheet-protection/workbook-protection-permissions'
 import { assertDocumentPermission, resolveDocumentPermission, permissionTargetsForRange, validateDocumentPermissionRules } from '../features/document/permissions/document-permissions.ts'
@@ -419,6 +423,7 @@ export class OfficeStudio {
   private readonly instanceSheetWatermark: ReturnType<typeof useSheetWatermarkInstance>
   private readonly workbookOutputPermissions: ReturnType<typeof useWorkbookOutputPermissions>
   private readonly configuredWorkbookOutputPermissions: Map<string, Partial<WorkbookOutputPermissions>>
+  private readonly nativeEditableRangeSessions = new NativeEditableRangeSessions()
   private readonly workbookProtectionPermissions: ReturnType<typeof useWorkbookProtectionPermissions>
   private readonly configuredWorkbookProtectionPermissions: Map<string, Partial<WorkbookProtectionPermissions>>
   private readonly protectionPermissionProviders = new Map<string, Set<() => WorkbookProtectionPermissions & { generation?: number }>>()
@@ -614,6 +619,7 @@ export class OfficeStudio {
           this.workbooks.set(id, next)
           if (previous.id === id && !equivalentModelData(next, previous, ['modified', 'activeSheetId'])) this.advanceWorkbookRevision(id)
         }
+        this.nativeEditableRangeSessions.reconcile(id, next)
         this.reconcileWorkbookSelections(id, next)
         if (!this.editor.history.isApplying && !this.formulaCachePublications.has(id)
           && (previous.id !== id || !equivalentModelData(next, previous, ['modified', 'activeSheetId']))) this.scheduleWorkbookFormulas(id, previous.id === id ? previous : undefined)
@@ -695,7 +701,10 @@ export class OfficeStudio {
   bindAuthenticatedServerIdentity(userId: string): boolean {
     this.assertAlive()
     if (!userId.trim()) return false
-    if (this.needsServerIdentity) this.authenticatedUserId.value = userId
+    if (this.needsServerIdentity) {
+      this.authenticatedUserId.value = userId
+      this.nativeEditableRangeSessions.setPrincipal(userId)
+    }
     return this.currentUserId === userId
   }
   getSheetCrosshairState() { this.assertAlive(); return this.sheetCrosshair.value }
@@ -1088,7 +1097,7 @@ export class OfficeStudio {
       assertWorkbookConditionalFormatBudget(candidate.sheets)
       for (const sheet of candidate.sheets) if (!canViewWorksheetProtection(sheet, this.currentUserId)
         || !canViewProtectedRanges(sheet, [{ startRow: 0, endRow: 1_048_575, startCol: 0, endCol: 16_383 }], this.currentUserId)) throw new Error('同步快照包含当前用户不可查看的工作表或范围。')
-      if (expected.localHistory) { assertNativeWorkbookChanges(before, candidate, true); assertWorkbookProtectionCapabilityChanges(this, before, candidate); assertWorksheetProtectionChanges(before, candidate, this.currentUserId); assertRangeProtectionChanges(before, candidate, this.currentUserId); this.assertChartHostChanges(before, candidate) }
+      if (expected.localHistory) { assertNativeWorkbookChanges(before, candidate, true, this.nativeEditableRangeAccess(unitId)); assertNativeProtectionHistoryAccess(this, before, candidate); assertWorkbookProtectionCapabilityChanges(this, before, candidate); assertWorksheetProtectionChanges(before, candidate, this.currentUserId); assertRangeProtectionChanges(before, candidate, this.currentUserId); this.assertChartHostChanges(before, candidate) }
       candidate.modified = this.editor.history.isDirty(unitId)
       const publish = () => this.replaceWorkbookModel(unitId, candidate)
       if (this.editor.history.isApplying) publish(); else this.editor.history.publishDerived(unitId, publish)
@@ -1211,6 +1220,10 @@ export class OfficeStudio {
   getWorkbookModel(id: string): WorkbookModel | undefined {
     if (this.disposed) return undefined
     return id === this._activeWorkbookId ? this.editor.workbook.model : this.workbooks.get(id)
+  }
+
+  nativeEditableRangeAccess(unitId: string): NativeEditableRangeAccess {
+    return this.nativeEditableRangeSessions.access(unitId, this.currentUserId)
   }
 
   assertCanEditRange(unitId: string, sheetId: string, range: CellRange): void {
@@ -1798,7 +1811,7 @@ export class OfficeStudio {
     }
     const before = preparedSnapshots?.before ?? cloneModel(current)
     const after = copyWorkbookFormulaClock(preparedCandidate ?? current, preparedSnapshots?.after ?? cloneModel(preparedCandidate ?? current))
-    if (preparedCandidate) copyNativeAxisPlan(preparedCandidate, after)
+    if (preparedCandidate) { copyNativeAxisPlan(preparedCandidate, after); copyNativeEditableRangeTransition(preparedCandidate, after) }
     const explicitRecalculate = typeof options === 'boolean' ? options : options.recalculate === true
     const updateCandidate = () => update?.(after)
     if (asynchronousPreparation) withDeferredPivotRendering(after, updateCandidate)
@@ -1838,7 +1851,7 @@ export class OfficeStudio {
     const validateNormalizedCandidate = (): void => {
       assertWorkbookConditionalFormatBudget(after.sheets)
       if (nativeAxisHistory) authorizeNativeAxisPlan(before, after)
-      assertNativeWorkbookChanges(before, after)
+      assertNativeWorkbookChanges(before, after, false, this.nativeEditableRangeAccess(id))
       assertWorksheetProtectionChanges(before, after, this.currentUserId)
       assertWorkbookProtectionCapabilityChanges(this, before, after)
       assertRangeProtectionChanges(before, after, this.currentUserId)
@@ -2125,6 +2138,7 @@ export class OfficeStudio {
     reconcileDocumentWatermarkPlacementSources(after)
     assertDocumentShapePlaceholders(after)
     prepareDocumentCustomXmlCandidate(before, after, { documentId: id, userId })
+    reconcileDocumentRevisionsAfterEdit(before, after, { userId })
     if (!permissionAdminCommand) {
       if (JSON.stringify(before.permissionRules ?? []) !== JSON.stringify(after.permissionRules ?? [])) throw new Error('请通过文档权限命令修改权限规则。')
       assertDocumentPermission(current.permissionRules ?? [], { documentId: id, userId }, 'edit',
@@ -2581,6 +2595,7 @@ export class OfficeStudio {
       this.sheetClipboard.clearUnit(id)
       chartObjectClipboardStore(this.pinia).clearUnit(id)
       this.sheetFill.clear(id)
+      this.nativeEditableRangeSessions.clear(id)
       this.sheetSelections.removeUnit(id)
       this.chartStatisticsService.forgetDocument(id)
       this.slicerMemberQueryService.forgetDocument(id)
@@ -2676,6 +2691,7 @@ export class OfficeStudio {
     this.commands.clear()
     this.asynchronousCommands.clear()
     this.workbenchUiOwners.clear()
+    this.nativeEditableRangeSessions.clear()
     this.workbooks.clear()
     this.worksheetZoom.clear(); this.worksheetZoomToFit.clear(); this.worksheetZoomGuards.clear()
     this.workbookOutputPermissions.clear()
@@ -2715,6 +2731,7 @@ export class OfficeStudio {
     const activeSheetId = this.activeWorksheetIdForView(model)
     if (model.activeSheetId !== activeSheetId) model = copyWorkbookFormulaClock(model, { ...model, activeSheetId })
     retainPreviousPivotMatrices(current, model)
+    this.nativeEditableRangeSessions.reconcile(id, model)
     this.workbooks.set(id, model)
     if (id === this._activeWorkbookId) {
       this.workbookSelectionPublicationDepth++
@@ -2735,7 +2752,7 @@ export class OfficeStudio {
     const next = cloneModel(current)
     update(next)
     assertWorkbookConditionalFormatBudget(next.sheets)
-    assertNativeWorkbookChanges(current, next)
+    assertNativeWorkbookChanges(current, next, false, this.nativeEditableRangeAccess(id))
     assertWorksheetProtectionChanges(current, next, this.currentUserId)
     assertWorkbookProtectionCapabilityChanges(this, current, next)
     assertRangeProtectionChanges(current, next, this.currentUserId)
@@ -2759,8 +2776,9 @@ export class OfficeStudio {
     if (!current) throw new Error(`Workbook not found: ${id}`)
     const nativeAxisReplay = nativeAxisSource && [current, next].every(model => nativeAxisSource.sheets.every(sheet =>
       equivalentModelData(sheet.nativeProtection, model.sheets.find(item => item.id === sheet.id)?.nativeProtection)))
-    if (!nativeAxisReplay) assertNativeWorkbookChanges(current, next, true)
+    if (!nativeAxisReplay) assertNativeWorkbookChanges(current, next, true, this.nativeEditableRangeAccess(id))
     else assertNativeWorkbookStructure(current, next, true)
+    assertNativeProtectionHistoryAccess(this, current, next, !!nativeAxisReplay)
     this.assertChartHostChanges(current, next)
     if (retainActiveSheet && next.sheets.some(sheet => sheet.id === current.activeSheetId && sheet.visible !== false
       && canViewWorksheetProtection(sheet, this.currentUserId))) next.activeSheetId = current.activeSheetId
@@ -3218,8 +3236,10 @@ export class OfficeStudio {
     })
     registerSheetRangeEditorCommands(this)
     registerDocumentMailMergeCommands(this, this.computeClient)
+    registerDocumentRevisionCommands(this)
     this.stopModelSync.push(registerSheetNativeProtectionCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerWorkbookNativeProtectionCommands(this, this.computeClient).dispose)
+    this.stopModelSync.push(registerNativeEditableRangeCommands(this, this.computeClient, this.nativeEditableRangeSessions).dispose)
     this.stopModelSync.push(registerSheetTextToColumnsCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetTextImportCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetXmlImportCommands(this).dispose)

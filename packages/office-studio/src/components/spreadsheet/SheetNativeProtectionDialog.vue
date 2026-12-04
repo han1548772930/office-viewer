@@ -49,8 +49,8 @@ async function apply() {
 </script>
 
 <template>
-  <Modal :open="open" :title="title" :confirm-loading="busy" :ok-button-props="{ disabled: !canApply }" :mask-closable="false"
-    :ok-text="protectedSheet ? '撤销保护' : '保护'" cancel-text="取消" @ok="apply" @cancel="close" @after-close="emit('restore-focus')">
+  <Modal :open="open" :title="title" :confirm-loading="busy" :ok-button-props="{ disabled: !canApply }" :mask="{ closable: false }" :focusable="{ focusTriggerAfterClose: false }"
+    :ok-text="protectedSheet ? '撤销保护' : '保护'" cancel-text="取消" @ok="apply" @cancel="close" :after-close="() => emit('restore-focus')">
     <Form layout="vertical" @finish="apply">
       <FormItem label="密码" :help="protectedSheet ? undefined : '留空时不设置密码。'">
         <InputPassword v-model:value="password" :maxlength="255" :disabled="busy" autocomplete="new-password" />

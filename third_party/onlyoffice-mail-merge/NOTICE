@@ -29,8 +29,11 @@ Native Word mailMerge settings and referenced data/header/recipient parts use
 the existing bounded OPC graph capture/materialization. Unknown native XML is
 retained, relationship IDs are remapped, and output resource paths remain stable
 across repeated saves. External connections are read only by an explicit import
-action; parsing/writing a DOCX never fetches their targets. Complex database
-selection and separate header-source semantics require further implementation.
+action; parsing/writing a DOCX never fetches their targets. A distinct text or
+workbook header source supplies columns without consuming the first data row.
+Native recipient selection and complex database queries are retained but are
+rejected at import until their selection semantics are supported. The Word
+fieldMapData mapping and mapped/vertical field switches are not evaluated.
 The fixed x2t source marks Settings.cpp:2810 / Settings.h:989 mailMerge as TODO;
 this native settings adapter is independently implemented against OOXML shape,
 not presented as a port of an upstream algorithm that does not exist there.

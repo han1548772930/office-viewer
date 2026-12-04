@@ -23,11 +23,12 @@ export function createSheetTabMenu(
   isProtected: boolean,
   translate: (key: string, fallback: string) => string,
   actions: SheetTabMenuActions,
+  structureEditable = true,
 ) {
   return {
     items: [
-      { key: 'rename', label: '重命名' },
-      { key: 'copy', label: translate('sheet.footer.copy-sheet', '复制工作表') },
+      { key: 'rename', label: '重命名', disabled: !structureEditable },
+      { key: 'copy', label: translate('sheet.footer.copy-sheet', '复制工作表'), disabled: !structureEditable },
       { key: 'tab-color', label: translate('sheet.footer.tab-color', '标签颜色'), children: [
         { key: 'color-reset', label: translate('sheet.footer.no-color', '无颜色') },
         { key: 'color:#c00000', label: translate('sheet.footer.red', '红色') },
@@ -41,19 +42,19 @@ export function createSheetTabMenu(
       ] },
       { key: 'protect-sheet', label: translate('sheet.footer.protect-sheet', isProtected ? '工作表保护设置' : '保护工作表') },
       ...(isProtected ? [{ key: 'unprotect-sheet', label: translate('sheet.footer.unprotect-sheet', '移除工作表保护') }] : []),
-      { key: 'hide', label: '隐藏工作表', disabled: visibleSheetCount <= 1 },
-      { key: 'delete', label: '删除工作表', danger: true, disabled: visibleSheetCount <= 1 },
+      { key: 'hide', label: '隐藏工作表', disabled: !structureEditable || visibleSheetCount <= 1 },
+      { key: 'delete', label: '删除工作表', danger: true, disabled: !structureEditable || visibleSheetCount <= 1 },
     ] satisfies SheetTabMenuItem[],
     onClick: ({ key }: { key: string | number }) => {
-      if (key === 'rename') actions.rename(sheetId)
-      if (key === 'copy') actions.copy(sheetId)
+      if (key === 'rename' && structureEditable) actions.rename(sheetId)
+      if (key === 'copy' && structureEditable) actions.copy(sheetId)
       if (key === 'protect-sheet') actions.protect(sheetId)
       if (key === 'unprotect-sheet' && isProtected) actions.unprotect(sheetId)
       if (key === 'color-reset') actions.setColor(sheetId, '')
       if (key === 'color-custom') actions.customColor?.(sheetId)
       if (typeof key === 'string' && key.startsWith('color:#')) actions.setColor(sheetId, key.slice('color:'.length))
-      if (key === 'hide' && visibleSheetCount > 1) actions.hide(sheetId)
-      if (key === 'delete' && visibleSheetCount > 1) actions.delete(sheetId)
+      if (key === 'hide' && structureEditable && visibleSheetCount > 1) actions.hide(sheetId)
+      if (key === 'delete' && structureEditable && visibleSheetCount > 1) actions.delete(sheetId)
     },
   }
 }

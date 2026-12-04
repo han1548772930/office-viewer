@@ -8,9 +8,10 @@ beforeAll(async () => {
   product = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
 })
 afterAll(async () => { await server?.close() })
-function runtime(t, protection) {
+function runtime(t, protection, nativeWorkbookProtection) {
   const model = product.createBlankWorkbook(); model.id = 'native-protection'; model.calculationMode = 'manual'
   model.sheets[0].nativeProtection = protection
+  model.nativeProtection = nativeWorkbookProtection
   const studio = new product.OfficeStudio({ workbook: model }), facade = product.FOffice.newAPI(studio)
   t.onTestFinished(() => studio.dispose())
   const workbook = facade.getActiveWorkbook(), sheet = workbook.getActiveSheet()
@@ -45,4 +46,63 @@ test('native protection uses the current user ACL and a generic commit cannot cl
   studio.setWorkbookProtectionPermissions(sheet.unitId, { manageProtect: false })
   await assert.rejects(sheet.unprotectSheet('password'), /管理保护/)
   assert.equal(sheet.getNativeProtection().legacyPasswordHash, '83AF')
+})
+
+test('workbook structure protection gates sheet lifecycle and does not erase the revision verifier', async t => {
+  const { studio, workbook, sheet } = runtime(t, undefined, { version: 1, flags: { revisions: true }, revisions: { legacyPasswordHash: 'FADE' } })
+  const different = workbook.insertSheet('Other')
+  assert.ok(different.id)
+  assert.equal(await workbook.protectStructure(), true)
+  assert.throws(() => studio.commitWorkbook(sheet.unitId, 'illegal rename', model => { model.sheets[0].name = 'changed' }), /工作簿结构已保护/)
+  assert.throws(() => studio.commitWorkbook(sheet.unitId, 'illegal visibility', model => { model.sheets[1].visible = false }), /工作簿结构已保护/)
+  sheet.getRange('A1').setValue('content still editable')
+  assert.equal(sheet.getRange('A1').getValue(), 'content still editable')
+  assert.equal(await workbook.unprotectStructure(), true)
+  assert.equal(workbook.getNativeProtection().revisions.legacyPasswordHash, 'FADE')
+  studio.executeCommandSync('core.command.undo')
+  assert.equal(workbook.getNativeProtection().flags.structure, true)
+  studio.executeCommandSync('core.command.redo')
+  assert.equal(workbook.getNativeProtection().flags.structure, false)
+})
+
+test('editable-range configuration, locking and undo share workbook history', async t => {
+  const { studio, sheet } = runtime(t)
+  const rect = { startRow: 0, endRow: 1, startCol: 1, endCol: 1 }
+  assert.equal(await sheet.changeNativeEditableRange({ kind: 'save', name: 'Allowed', ranges: [rect] }), true)
+  assert.deepEqual(sheet.getNativeEditableRanges()[0].ranges, [rect])
+  studio.executeCommandSync('core.command.undo')
+  assert.deepEqual(sheet.getNativeEditableRanges(), [])
+  studio.executeCommandSync('core.command.redo')
+  assert.equal(sheet.getNativeEditableRanges()[0].name, 'Allowed')
+  assert.equal(await sheet.protectSheet(), true)
+  sheet.getRange('B1').setValue('permitted')
+  assert.throws(() => sheet.getRange('A1').setValue('blocked'), /锁定/)
+  await assert.rejects(sheet.changeNativeEditableRange({ kind: 'remove', name: 'Allowed' }), /撤销工作表保护/)
+  assert.equal(sheet.getRange('B1').getValue(), 'permitted')
+})
+
+test('legacy unlock is session-local, leaves no history, and cannot be replaced by a permissive compatibility record', async t => {
+  const model = product.createBlankWorkbook(); model.id = 'range-password'; model.calculationMode = 'manual'
+  const target = model.sheets[0], rect = { startRow: 0, endRow: 0, startCol: 0, endCol: 0 }
+  target.nativeProtection = { version: 1, flags: { sheet: true } }
+  target.nativeEditableRanges = [{ name: 'Budget', ranges: [rect] },
+    { name: 'Budget', extended: true, ranges: [rect], credential: { legacyPasswordHash: '83AF' } },
+    { name: 'AclOnly', ranges: [{ ...rect, startCol: 2, endCol: 2 }], securityDescriptors: ['opaque Windows SID'] }]
+  const a = new product.OfficeStudio({ workbook: model }), b = new product.OfficeStudio({ workbook: model })
+  t.onTestFinished(() => { b.dispose(); a.dispose() })
+  const first = product.FOffice.newAPI(a).getActiveWorkbook().getActiveSheet()
+  const second = product.FOffice.newAPI(b).getActiveWorkbook().getActiveSheet()
+  assert.throws(() => first.getRange('A1').setValue('locked'), /锁定/)
+  const before = a.editor.history.captureSavepoint(first.unitId)
+  await assert.rejects(first.unlockNativeEditableRange('Budget', 'wrong'), /密码不正确/)
+  assert.equal(await first.unlockNativeEditableRange('Budget', 'password'), true)
+  assert.deepEqual(a.editor.history.captureSavepoint(first.unitId), before)
+  first.getRange('A1').setValue('first value')
+  first.getRange('A1').setValue('second value')
+  assert.equal(first.getRange('A1').getValue(), 'second value')
+  assert.throws(() => first.getRange('C1').setValue('opaque rights'), /锁定/)
+  assert.throws(() => second.getRange('A1').setValue('other instance'), /锁定/)
+  assert.equal(await first.unprotectSheet(), true)
+  assert.equal(await first.protectSheet(), true)
+  assert.throws(() => first.getRange('A1').setValue('reprotected'), /锁定/)
 })

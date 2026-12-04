@@ -24,6 +24,8 @@ mod section_geometry;
 #[path = "docx_text_fields.rs"]
 mod text_fields;
 use text_fields::TextFieldPlan;
+#[path = "docx_revisions.rs"]
+mod revision_writer;
 #[path = "docx_math.rs"]
 mod math_writer;
 #[path = "docx_bookmarks.rs"]
@@ -259,6 +261,7 @@ struct WriteContext<'a> {
     next_story_control: u32,
     source_styles: source_styles::SourceStyles,
     text_fields: TextFieldPlan,
+    revisions: revision_writer::Plan,
     bookmarks: bookmark_writer::Plan,
     tables: table_writer::TableWriteState,
     custom_xml_stores: BTreeSet<String>,
@@ -525,6 +528,51 @@ impl<'a> WriteContext<'a> {
             }).transpose()?;
             events.push((event.offset, boundary_rank(event.offset, Some(event.note_reference_count))?, event.priority,
                 std::cmp::Reverse((0, 0, 0)), event.order, event.xml, EventScope::Field(range)));
+        }
+        if self.revisions.needs_block(&block_id) {
+            let mut offset = prefix_length;
+            let mut surrogate_interiors = HashSet::new();
+            for run in runs {
+                for character in get(run, "text").as_str().unwrap_or_default().chars() {
+                    let units = character.len_utf16();
+                    if units == 2 { surrogate_interiors.insert(offset + 1); }
+                    offset += units;
+                }
+            }
+            let revisions = revision_writer::boundaries(self, &block_id, prefix_length, total, |point| {
+                !surrogate_interiors.contains(&point)
+            })?;
+            let mut empty_notes = HashMap::<usize, usize>::new();
+            for reference in &note_positions.zero_runs {
+                if note_reference(&runs[reference.run_index]).is_some() {
+                    *empty_notes.entry(reference.offset + prefix_length).or_default() += 1;
+                }
+            }
+            for event in revisions {
+                let rank = boundary_rank(event.offset, None)?;
+                let (rank, scope) = if let Some((start, end)) = event.insertion_range {
+                    // The half-open text range owns neither the empty references
+                    // immediately before its first character nor those following it.
+                    let start_rank = boundary_rank(start, None)? + empty_notes.get(&start).copied().unwrap_or(0);
+                    let end_rank = boundary_rank(end, None)?;
+                    let range = ((start - prefix_length, start_rank), (end - prefix_length, end_rank));
+                    if start_rank != end_rank || controls.iter().any(|control| {
+                        let (left, right) = (control.start_boundary(), control.end_boundary());
+                        range.0 < right && left < range.1 && !(left <= range.0 && range.1 <= right)
+                    }) {
+                        return Err(ExportError::invalid("DOCX_REVISION_BOUNDARY: tracked insertion crosses native markup"));
+                    }
+                    (if event.offset == start { start_rank } else { end_rank }, EventScope::Field(Some(range)))
+                } else {
+                    let point = (event.offset - prefix_length, rank);
+                    if controls.iter().any(|control| point == control.start_boundary() || point == control.end_boundary()) {
+                        return Err(ExportError::invalid("DOCX_REVISION_BOUNDARY: deleted text has no unique content-control owner"));
+                    }
+                    (rank, EventScope::Marker)
+                };
+                events.push((event.offset, rank, event.priority, std::cmp::Reverse((0, 0, 0)),
+                    event.order, event.xml, scope));
+            }
         }
         for mark in marks {
             if mark.start > mark.end || mark.end > total {
@@ -1714,6 +1762,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         next_story_control: 1_073_741_824,
         source_styles: source_styles::SourceStyles::new(&model, generated_styles)?,
         text_fields: TextFieldPlan::default(),
+        revisions: revision_writer::Plan::from_model(&model)?,
         bookmarks: bookmark_writer::Plan::default(),
         tables: table_writer::TableWriteState::default(),
         custom_xml_stores: custom_xml.stores.clone(),
@@ -1822,6 +1871,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let declared_control_ids = get(&model, "contentControls").as_array().into_iter().flatten()
         .filter_map(|control| get(control, "id").as_str()).collect::<BTreeSet<_>>();
     let written_controls = context.used_controls.iter().filter(|id| declared_control_ids.contains(id.as_str())).count();
+    context.revisions.assert_consumed()?;
     if !context.physical_watermarks.is_empty() { return Err(ExportError::invalid("DOCX_WATERMARK_UNWRITTEN: physical page anchors were not consumed by their native paragraphs.")); }
     if written_controls < declared_control_count {
         return Err(ExportError::invalid(format!("DOCX_CONTENT_CONTROL_UNWRITTEN: {} content control(s) have no complete native wrapper; export cannot discard their semantics", declared_control_count - written_controls)));
@@ -1844,6 +1894,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     };
     let compatibility_settings = compatibility::settings(&model)?;
     let mail_merge_settings = mail_merge::settings(&model, &mut context.package)?;
+    let tracking_settings = context.revisions.settings();
     let has_sequence_fields = context
         .sequences
         .paragraphs
@@ -1861,6 +1912,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         || !tab_settings.is_empty()
         || !compatibility_settings.is_empty()
         || !mail_merge_settings.is_empty()
+        || !tracking_settings.is_empty()
     {
         let notes_settings = note_writer::document_properties(get(&model, "noteSettings"), &notes)?;
         context.package.add_xml(
@@ -1869,7 +1921,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             settings_xml(
                 has_different_odd_even,
                 &format!(
-                    "{mail_merge_settings}{notes_settings}{tab_settings}{compatibility_settings}"
+                    "{mail_merge_settings}{notes_settings}{tracking_settings}{tab_settings}{compatibility_settings}"
                 ),
             ),
         )?;

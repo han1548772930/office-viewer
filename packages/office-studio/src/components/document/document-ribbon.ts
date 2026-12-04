@@ -1,7 +1,8 @@
 import type { Component } from 'vue'
+import { DOCUMENT_REVIEW_COMMANDS, type DocumentReviewPanelAction } from '../../api/document-revision-commands'
 import type { DocumentBlock, DocumentModel } from '../../domain/model'
 import {
-  AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowUp, Bold, Bookmark, Brush, CalendarDays, ChevronDown,
+  AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowLeft, ArrowRight, ArrowUp, Bold, Bookmark, Brush, CalendarDays, Check, ChevronDown,
   ClipboardPaste, CodeXml, Columns3, Copy, Expand, FileCog, Grid2X2, ImagePlus,
   IndentDecrease, IndentIncrease, Italic, Layers2, Link, List, ListOrdered, ListTodo, ListTree, LockKeyhole, MessageSquarePlus,
   Mail, Minimize, Omega, Palette, PanelTop, Printer, Redo2, RemoveFormatting, Scissors, Search, FileText,
@@ -50,6 +51,9 @@ export interface DocumentRibbonContext {
   shapes?: DocumentShapeRibbonState
   watermarkDisabled?: boolean
   mailMergeDisabled?: boolean
+  reviewDisabled?: boolean
+  reviewReadOnly?: boolean
+  reviewTracking?: boolean
   latex?: DocumentLatexRibbonContext
   structuredBlock?: DocumentStructureRibbonContext
   notes?: DocumentNoteRibbonContext
@@ -133,6 +137,13 @@ export interface DocumentRibbonContext {
 }
 
 const action = (id: string, title: string, icon: Component | undefined, commandId = id, params?: unknown, more: Partial<RibbonItem> = {}): RibbonItem => ({ id, type: 'button', title, icon, commandId, params, ...more })
+function reviewRibbonAction(context: DocumentRibbonContext, name: DocumentReviewPanelAction, label: string,
+  icon: Component | undefined, column: number, writes = false): RibbonItem {
+  return action(`doc-review-${name}`, label, icon, DOCUMENT_REVIEW_COMMANDS.open, { action: name }, {
+    disabled: context.reviewDisabled || writes && context.reviewReadOnly,
+    ...(column ? { showLabel: true, gridLayout: { row: 1, column, rowSpan: 2, showLabel: true } } : {}),
+  })
+}
 
 export function documentRibbonSelectionHasCode(model: DocumentModel, selection: DocumentSelection): boolean {
   const targets = textTargets(model)
@@ -344,10 +355,29 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         showLabel: true, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }),
       ] },
     ] },
-    // ONLYOFFICE web-apps f79972a: ReviewChanges.js lines 119, 526-548 places
-    // mail merge last on Collaboration; Toolbar.js routes file/URL/storage.
+    // ONLYOFFICE web-apps f79972a: ReviewChanges.js:94-106 places tracking,
+    // display, previous/next and accept/reject before compare and mail merge.
     { id: 'collaboration', title: '协作', order: 1.5, groups: [
-      { id: 'doc-mail-merge', title: '邮件合并', order: 0, items: [
+      { id: 'doc-review', title: '修订', order: 0, items: [
+        { ...reviewRibbonAction(context, 'toggle', '跟踪更改', TextCursorInput, 1, true), activated: context.reviewTracking },
+        { ...reviewRibbonAction(context, 'open', '审阅显示', FileText, 2), type: 'split', children: [
+          { ...reviewRibbonAction(context, 'open', '审阅列表', undefined, 0), id: 'doc-review-list' },
+          reviewRibbonAction(context, 'original', '原始版', undefined, 0),
+          reviewRibbonAction(context, 'final', '最终版', undefined, 0),
+        ] },
+        reviewRibbonAction(context, 'previous', '上一处', ArrowLeft, 3),
+        reviewRibbonAction(context, 'next', '下一处', ArrowRight, 4),
+        ...(['accept', 'reject'] as const).map((decision, index) => {
+          const title = decision === 'accept' ? '接受' : '拒绝'
+          return { ...reviewRibbonAction(context, decision, title, decision === 'accept' ? Check : X, index + 5, true), type: 'split' as const, children: [
+            reviewRibbonAction(context, `${decision}-and-next`, `${title}并到下一处`, undefined, 0, true),
+            reviewRibbonAction(context, `${decision}-selection`, `${title}选区`, undefined, 0, true),
+            reviewRibbonAction(context, `${decision}-all`, `${title}全部`, undefined, 0, true),
+          ] }
+        }),
+      ] },
+      // ReviewChanges.js:119,526-548 places mail merge last on Collaboration.
+      { id: 'doc-mail-merge', title: '邮件合并', order: 9, items: [
         action('doc-open-mail-merge', '邮件合并', Mail, 'doc.operation.open-mail-merge', undefined, {
           disabled: context.mailMergeDisabled ?? context.editingDisabled, showLabel: true,
           gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true },

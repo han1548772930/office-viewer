@@ -22,6 +22,7 @@ import { importOfficeOleResource } from '../features/attachments/office-ole-reso
 import { hydrateOfficeEmbedWorkbook } from '../features/embedding/office-embed-public'
 import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
+import { normalizeNativeEditableRanges } from '../domain/sheet-native-editable-ranges.ts'
 import { normalizeNativeSheetProtection } from '../domain/sheet-native-protection.ts'
 import { normalizeNativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
 import { normalizeSheetMergedRanges, sheetMergedRangeExtent } from '../domain/sheet-merges.ts'
@@ -89,6 +90,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   const printSettings = model.printSettings === undefined ? undefined : normalizeSheetPrintSettings(model.printSettings)
   const shapes = workbookShapesFromInput(model.sheets)
   const merges = model.sheets.map(sheet => normalizeSheetMergedRanges(sheet.mergedRanges))
+  const nativeEditableRanges = model.sheets.map(sheet => sheet.nativeEditableRanges === undefined ? undefined : normalizeNativeEditableRanges(sheet.nativeEditableRanges))
   const nativeProtection = model.sheets.map(sheet => sheet.nativeProtection === undefined ? undefined : normalizeNativeSheetProtection(sheet.nativeProtection))
   const workbookProtection = model.nativeProtection === undefined ? undefined : normalizeNativeWorkbookProtection(model.nativeProtection)
   const next = clone(model)
@@ -101,6 +103,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   next.sheets = next.sheets.length ? next.sheets : [createBlankSheet()]
   next.sheets.forEach((sheet, index) => {
     if (nativeProtection[index] !== undefined) sheet.nativeProtection = nativeProtection[index]
+    if (nativeEditableRanges[index] !== undefined) sheet.nativeEditableRanges = nativeEditableRanges[index]
     if (shapes[index] !== undefined) sheet.shapes = shapes[index]
     sheet.id ||= randomId(`sheet-${index + 1}`)
     sheet.name ||= `Sheet${index + 1}`
@@ -268,6 +271,7 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   if (Array.isArray(input.conditionalFormats)) sheet.conditionalFormats = clone({ conditionalFormats: input.conditionalFormats }).conditionalFormats
   if (Array.isArray(input.dataValidations)) sheet.dataValidations = clone(input.dataValidations)
   if (Array.isArray(input.rangeProtectionRules)) sheet.rangeProtectionRules = clone(input.rangeProtectionRules)
+  if (input.nativeEditableRanges !== undefined) sheet.nativeEditableRanges = normalizeNativeEditableRanges(input.nativeEditableRanges)
   if (input.nativeProtection !== undefined) sheet.nativeProtection = normalizeNativeSheetProtection(input.nativeProtection)
   if (input.worksheetProtection && typeof input.worksheetProtection === 'object') {
     setWorksheetProtectionRule(sheet, input.worksheetProtection)

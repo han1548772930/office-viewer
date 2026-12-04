@@ -9,6 +9,7 @@ import type { OfficeSparklineSource } from './sparkline-office-source.ts'
 import type { SparklineSourceReference } from './sparkline-source.ts'
 import type { SheetWatermarkModel } from './sheet-watermark.ts'
 import type { SheetPrintSettings } from './sheet-print.ts'
+import type { NativeSheetEditableRange } from './sheet-native-editable-ranges.ts'
 import type { NativeSheetProtection } from './sheet-native-protection.ts'
 import type { NativeWorkbookProtection } from './workbook-native-protection.ts'
 import type { DocumentWatermarkModel } from './document-watermark.ts'
@@ -1229,6 +1230,7 @@ export interface SpreadsheetSheet {
   rangeProtectionRules?: SheetRangeProtectionRule[]
   worksheetProtection?: SheetWorksheetProtectionRule
   nativeProtection?: NativeSheetProtection
+  nativeEditableRanges?: NativeSheetEditableRange[]
   hiddenColumns?: number[]
   defaultColumnWidth?: number
   defaultRowHeight?: number

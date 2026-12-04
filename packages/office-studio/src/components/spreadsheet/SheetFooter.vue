@@ -15,7 +15,7 @@ import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-col
 import { parseColor } from '../../rendering/geometry'
 import { sheetGridlinePaint } from '../../rendering/spreadsheet/gridline-paint'
 
-const props = defineProps<{ sheets: ExcelSheetView[]; sheetOrder?: readonly string[]; workbookId?: string; revision?: number; historyGeneration?: number; activeSheetId: string; embeddedTab?: boolean; zoom: number; statistics: ReturnType<typeof calculateSelectionStatistics>; numberFormat?: string;
+const props = defineProps<{ sheets: ExcelSheetView[]; sheetOrder?: readonly string[]; structureEditable?: boolean; workbookId?: string; revision?: number; historyGeneration?: number; activeSheetId: string; embeddedTab?: boolean; zoom: number; statistics: ReturnType<typeof calculateSelectionStatistics>; numberFormat?: string;
   gridlines?: { visible: boolean; disabled: boolean }; crosshair?: SheetCrosshairState; crosshairPalette?: readonly SheetCrosshairSwatch[]; editorOwner?: string; zoomBlocked?: boolean }>()
 const emit = defineEmits<{
   (event: 'activate', id: string): void
@@ -87,6 +87,7 @@ watch(() => [props.workbookId, props.activeSheetId, props.revision, props.sheets
 })
 
 function startTabDrag(event: DragEvent, id: string) {
+  if (props.structureEditable === false) { event.preventDefault(); return }
   draggingTab.value = { id, order: JSON.stringify(sheetOrder.value) }
   tabDrop.value = null
   if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', id) }
@@ -112,7 +113,7 @@ function dropTab(event: DragEvent, id: string) {
   if (!drag) return
   event.preventDefault()
   endTabDrag()
-  if (drag.order !== JSON.stringify(sheetOrder.value) || !drop || drop.id !== id) return
+  if (props.structureEditable === false || drag.order !== JSON.stringify(sheetOrder.value) || !drop || drop.id !== id) return
   const order = sheetTabDropOrder(sheetOrder.value, visibleSheets.value.map(sheet => sheet.id), drag.id, id, drop.after)
   if (order !== undefined && order >= 0 && order !== sheetOrder.value.indexOf(drag.id)) emit('move', drag.id, order)
 }
@@ -129,13 +130,13 @@ const statisticsMenu = computed(() => ({
   },
 }))
 const allSheetsMenu = computed(() => ({
-  items: menuEntries.value.map(sheet => ({ key: sheet.id, label: h('span', { 'data-ribbon-editor-owner': props.editorOwner },
+  items: menuEntries.value.filter(sheet => !sheet.hidden || props.structureEditable !== false).map(sheet => ({ key: sheet.id, label: h('span', { 'data-ribbon-editor-owner': props.editorOwner },
     `${sheet.name}${sheet.hidden ? '（隐藏，点击显示）' : ''}`) })),
   selectedKeys: [props.activeSheetId],
   onClick: ({ key }: { key: string | number }) => {
     const sheet = menuEntries.value.find(entry => entry.id === String(key))
-    if (sheet?.hidden) emit('show', sheet.id)
-    else if (sheet) emit('activate', sheet.id)
+    if (sheet?.hidden && props.structureEditable !== false) emit('show', sheet.id)
+    else if (sheet && !sheet.hidden) emit('activate', sheet.id)
   },
 }))
 
@@ -150,7 +151,7 @@ function sheetMenu(id: string) {
     customColor: openTabColor,
     hide: sheetId => emit('hide', sheetId),
     delete: sheetId => emit('delete', sheetId),
-  })
+  }, props.structureEditable !== false)
 }
 
 function onTabKeydown(event: KeyboardEvent, index: number) {
@@ -196,11 +197,11 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
 <template>
   <footer class="sheet-bar" :style="footerTheme" data-testid="sheet-footer" @keydown.stop>
     <div class="sheet-navigation">
-      <Tooltip title="添加工作表"><Button type="text" size="small" aria-label="添加工作表" @click="emit('add')"><Plus :size="17" /></Button></Tooltip>
+      <Tooltip title="添加工作表"><Button type="text" size="small" aria-label="添加工作表" :disabled="structureEditable === false" @click="emit('add')"><Plus :size="17" /></Button></Tooltip>
       <Dropdown :trigger="['click']" placement="topLeft" :menu="allSheetsMenu"><Button type="text" size="small" aria-label="所有工作表" :data-ribbon-editor-owner="editorOwner"><List :size="16" /></Button></Dropdown>
       <div ref="tabs" class="sheet-tabs" role="tablist" aria-label="工作表" @scroll="measureTabs">
         <Dropdown v-for="(sheet, index) in visibleSheets" :key="sheet.id" :trigger="['contextmenu']" placement="topLeft" :menu="sheetMenu(sheet.id)">
-          <Button class="sheet-tab" :class="{ active: activeSheetId === sheet.id, dragging: draggingTab?.id === sheet.id, 'drop-before': tabDrop?.id === sheet.id && !tabDrop.after, 'drop-after': tabDrop?.id === sheet.id && tabDrop.after }" :style="tabStyle(sheet)" type="text" html-type="button" role="tab" :aria-label="sheet.name" :aria-selected="activeSheetId === sheet.id" :tabindex="activeSheetId === sheet.id ? 0 : -1" :data-sheet-id="sheet.id" draggable="true" @dragstart="startTabDrag($event, sheet.id)" @dragover="overTabDrag($event, sheet.id)" @drop="dropTab($event, sheet.id)" @dragend="endTabDrag" @click="emit('activate', sheet.id)" @dblclick="emit('rename', sheet.id)" @keydown="onTabKeydown($event, index)"><Lock v-if="sheet.worksheetProtection || sheet.rangeProtectionRules?.length" :size="12" aria-label="工作表包含保护规则" /><span>{{ sheet.name }}</span></Button>
+          <Button class="sheet-tab" :class="{ active: activeSheetId === sheet.id, dragging: draggingTab?.id === sheet.id, 'drop-before': tabDrop?.id === sheet.id && !tabDrop.after, 'drop-after': tabDrop?.id === sheet.id && tabDrop.after }" :style="tabStyle(sheet)" type="text" html-type="button" role="tab" :aria-label="sheet.name" :aria-selected="activeSheetId === sheet.id" :tabindex="activeSheetId === sheet.id ? 0 : -1" :data-sheet-id="sheet.id" :draggable="structureEditable !== false" @dragstart="startTabDrag($event, sheet.id)" @dragover="overTabDrag($event, sheet.id)" @drop="dropTab($event, sheet.id)" @dragend="endTabDrag" @click="emit('activate', sheet.id)" @dblclick="structureEditable !== false && emit('rename', sheet.id)" @keydown="onTabKeydown($event, index)"><Lock v-if="sheet.nativeProtection?.flags.sheet || sheet.worksheetProtection || sheet.rangeProtectionRules?.length" :size="12" aria-label="工作表包含保护规则" /><span>{{ sheet.name }}</span></Button>
         </Dropdown>
       </div>
       <div v-if="canScrollLeft || canScrollRight" class="sheet-scroll-controls">

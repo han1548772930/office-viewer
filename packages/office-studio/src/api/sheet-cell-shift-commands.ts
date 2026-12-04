@@ -3,6 +3,7 @@ import type { ApiSheetSelection, Disposable } from './events.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { toExcelWorkbookView } from '../services/excelViewAdapter.ts'
 import { resolveSheetRangeCommandTarget } from './sheet-range-editor-commands.ts'
+import { copyNativeEditableRangeTransition } from '../features/sheet-protection/sheet-native-capabilities.ts'
 import { assertSheetCellShiftConfirmationAllowed, planWorkbookCellShiftCommand, SHEET_CELL_SHIFT_COMMAND_IDS, SHEET_CELL_SHIFT_CONFIRM_COMMANDS, sheetCellShiftCommandInput, sheetCellShiftCommandRange, sheetCellShiftDirectionForCommand, sheetCellShiftEdit } from '../features/sheet-workbench/sheet-cell-shift-command.ts';
 
 export function registerSheetCellShiftCommands(api: OfficeStudio): Disposable {
@@ -45,7 +46,7 @@ export function registerSheetCellShiftCommands(api: OfficeStudio): Disposable {
       startColumn: range.startCol, endColumn: range.endCol, rangeType: 0 }], activeRangeIndex: 0,
       primary: { row: range.startRow, column: range.startCol } }
     const changed = api.commitWorkbook(target.unitId, plan.edit.kind === 'insert' ? '插入并移动单元格' : '删除并移动单元格', model => {
-      assertCurrent(); Object.assign(model, plan.workbook)
+      assertCurrent(); Object.assign(model, plan.workbook); copyNativeEditableRangeTransition(plan.workbook, model)
     }, { preserveStyleInheritance: true, expectedRevision: baseRevision, expectedHistoryGeneration: historyGeneration,
       ...(currentSelection ? { selections: { sheetId: target.sheetId, before: currentSelection, after } } : {}),
       prepareView: model => { toExcelWorkbookView(model) },

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import DocumentReviewPanel from './document/DocumentReviewPanel.vue'
+import { DOCUMENT_REVIEW_COMMANDS, isDocumentReviewPanelAction } from '../api/document-revision-commands.ts'
+import { documentRevisionState } from '../features/document/model/document-revisions.ts'
 import DocumentMailMergePanel from './document/DocumentMailMergePanel.vue'
 import { useDocumentMailMerge } from './document/use-document-mail-merge'
 
@@ -552,6 +555,36 @@ const { panelOpen: mailMergeOpen, selection: mailMergeSelection, host: mailMerge
   previewSelection: mailMergePreviewSelection, disabled: mailMergeDisabled, readOnly: mailMergeReadOnly,
   busy: mailMergeBusy, progress: mailMergeProgress, error: mailMergeError, downloads: mailMergeDownloads } = mailMerge
 
+const documentReviewOpen = ref(false)
+const documentReviewPanel = ref<InstanceType<typeof DocumentReviewPanel> | null>(null)
+const documentReviewDisabled = computed(() => !liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value)
+const documentReviewReadOnly = computed(() => permissionContext.value.readOnly
+  || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'edit').allowed)
+const documentReviewTracking = computed(() => documentRevisionState(model.value).tracking)
+const documentReviewRevision = computed(() => {
+  void model.value; void inputStateVersion.value
+  return liveDocumentApi.value?.getModelRevision()
+})
+watch([() => model.value.id, () => props.studio, liveDocumentApi, inputStateActive], () => { documentReviewOpen.value = false }, { flush: 'sync' })
+function reviewRibbonOperation(params: unknown): void {
+  const api = liveDocumentApi.value
+  if (!api || documentReviewDisabled.value) return
+  const action = params && typeof params === 'object' && 'action' in params ? params.action : 'open'
+  if (!isDocumentReviewPanelAction(action)) return
+  if (action === 'toggle') {
+    if (documentReviewReadOnly.value) return
+    try { api.setRevisionTracking(!api.getReviewState().tracking) }
+    catch (error) { notify(error instanceof Error ? error.message : '未能改变修订跟踪设置。') }
+    return
+  }
+  const revision = api.getModelRevision()
+  documentReviewOpen.value = true
+  void nextTick(() => {
+    if (documentReviewOpen.value && api === liveDocumentApi.value && !api.isDisposed && !documentReviewDisabled.value
+      && revision === api.getModelRevision()) documentReviewPanel.value?.invoke(action)
+  })
+}
+
 const watermarkEditor = useDocumentWatermarkEditor({ model: () => model.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
   layout: () => layoutSource.value === model.value ? layout.value : undefined,
   composing: () => !inputStateActive.value || documentInputComposing.value, user: () => watermarkUser.value, pageIndex: () => activePageIndex.value,
@@ -979,6 +1012,7 @@ const ribbonTabs = computed(() => {
     { id: 'doc.command.delete-repeating-section-item', params: { controlId: control.id } }, repeatingOptions)
   return createDocumentRibbon({
     mailMergeDisabled: mailMergeDisabled.value,
+    reviewDisabled: documentReviewDisabled.value, reviewReadOnly: documentReviewReadOnly.value, reviewTracking: documentReviewTracking.value,
     shapes: {canInsert:shapeEditor.canInsert.value,shape:shapeEditor.selected.value,editable:shapeEditor.editable(),toolbarVisible:shapeEditor.toolbarVisible.value},
     latex: { visible: latexPanelOpen.value, disabled: latexReadOnly.value || latexComposing.value,
       reason: !latexTargetCurrent.value ? t('document.latex.stale') : undefined },
@@ -3971,6 +4005,7 @@ function applyPainter(format?: DocumentPainterFormat) {
   if (execute({ id: 'doc.command.apply-format-painter', format }) && !painter.value?.continuous) painter.value = undefined
 }
 function onRibbonExecute(id: string, params?: unknown) {
+  if (id === DOCUMENT_REVIEW_COMMANDS.open) { reviewRibbonOperation(params); return }
   if (id === 'doc.operation.open-mail-merge') { mailMerge.open(); return }
   const extensions = menuExtensions.value
   if (id === INVOKE_WORKBENCH_MENU && extensions) { void extensions.execute(params).catch(error => extensions.reportError(error)); return }
@@ -4372,6 +4407,10 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
         <Button type="primary" :disabled="insertModalComposing || !insertModalAvailable" @click="confirmModal">{{ t('common.apply', '应用') }}</Button>
       </template>
     </Modal>
+    <DocumentReviewPanel ref="documentReviewPanel" v-model:open="documentReviewOpen" :document-api="liveDocumentApi"
+      :model-revision="documentReviewRevision" :user-id="permissionContext.userId ?? 'local-user'" :read-only="documentReviewReadOnly"
+      :navigation-disabled="documentReviewDisabled || legacyStoryActive" :selection="legacyStoryActive || editingHost ? undefined : selection"
+      @navigate="next => activateSearchSelection(next)" @closed="scheduleInputFocus(() => canvasRef?.focus())" />
     <DocumentMailMergePanel :open="mailMergeOpen" :document-api="liveDocumentApi" :selection="mailMergeSelection" :host="mailMergeHost"
       :read-only="mailMergeReadOnly" :after-close="mailMerge.closed" :output-busy="mailMergeBusy" :output-progress="mailMergeProgress"
       :output-error="mailMergeError" :downloads="mailMergeDownloads" @update:open="open => { if (!open) mailMerge.close() }"

@@ -40,7 +40,7 @@ export function registerSheetCellInputCommands(api: OfficeStudio): Disposable {
     assertCurrent()
     api.assertCanViewWorksheet(input.unitId, input.sheetId)
     const plan = planSheetCellInputTransaction(workbook, input, { region: api.regionalSettings.region.value,
-      currentYear: new Date().getFullYear(), userId }, selection)
+      currentYear: new Date().getFullYear(), userId, nativeEditableRangeAccess: api.nativeEditableRangeAccess(input.unitId) }, selection)
     if (!plan.result.accepted) return cloneModel(plan.result)
     const assertPlanCurrent = (): void => {
       assertCurrent()

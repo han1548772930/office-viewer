@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 
 #[path = "document_section_geometry.rs"]
 pub(crate) mod section_geometry;
+#[path = "document_revisions.rs"]
+pub(crate) mod document_revisions;
 
 #[cfg(test)]
 #[path = "document_manual_break_tests.rs"]
@@ -519,6 +521,12 @@ fn parse_document_impl(
     insert_section_breaks(&mut document, &source_model);
     insert_paragraph_breaks(&mut document, &source_model);
     let mut review = extract_document_review(&source_model);
+    let revision_settings = docx_package.as_ref().or(doc_package.as_ref()).and_then(|package| {
+        duke_pages::package::related_document_part(package, "settings")
+            .map(|part| part.content.as_str())
+    });
+    let document_revisions = document_revisions::read(std::mem::take(&mut review.revisions), revision_settings)
+        .map_err(ParseFailure::office_file)?;
     let comment_warnings = crate::document_format_sidecar::restore_sdt_comment_targets(
         &source_model,
         &mut review.comments,
@@ -726,6 +734,7 @@ fn parse_document_impl(
         payload: DocumentModel::Document(DocumentPayload {
             document_compatibility,
             document_mail_merge_connection,
+            document_revisions,
             document_drawing_carrier_sources: std::mem::take(
                 &mut shape_restoration.carrier_sources,
             ),
@@ -1713,6 +1722,7 @@ fn sheet_payload(
     let axis = crate::sheet_dimensions::sheet_dimensions(sheet);
     let view = metadata.sheet_view;
     SheetPayload {
+        native_editable_ranges: Vec::new(),
         native_protection: None,
         shapes: Vec::new(),
         images: Vec::new(),

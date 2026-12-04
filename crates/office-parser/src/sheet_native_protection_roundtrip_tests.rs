@@ -56,3 +56,74 @@ fn invalid_native_flags_cannot_be_silently_dropped_by_writer() {
         );
     }
 }
+
+#[test]
+fn workbook_and_revision_credentials_stay_independent_in_xlsx() {
+    let protection = json!({"version":1,"flags":{"structure":true,"revisions":true},
+        "workbook":{"legacyPasswordHash":"83AF"}, "revisions":{"legacyPasswordHash":"BACD"},
+        "sourceXml":"<workbookProtection xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:v=\"urn:vendor\" v:keep=\"yes\" lockStructure=\"0\" workbookPassword=\"FFFF\"/>"});
+    let input = json!({"kind":"workbook","nativeProtection":protection,"sheets":[{"id":"s","name":"Data","cells":{}}]});
+    let (bytes, _) = office_writer::export_xlsx_bytes(&input.to_string()).expect("export workbook");
+    let reopened =
+        crate::parser::parse_office_bytes(&bytes, "workbook.xlsx").expect("parse workbook");
+    let parsed = serde_json::to_value(reopened).expect("DTO");
+    let saved = &parsed["payload"]["data"]["nativeProtection"];
+    for key in ["flags", "workbook", "revisions"] {
+        assert_eq!(saved[key], protection[key]);
+    }
+    let source = saved["sourceXml"].as_str().expect("protection XML");
+    assert!(source.contains("v:keep=\"yes\""));
+    assert!(!source.contains("FFFF"));
+}
+
+#[test]
+fn both_editable_range_encodings_keep_sparse_rectangles_credentials_and_descriptors() {
+    let ranges = json!([
+        {"name":"Open","ranges":[{"startRow":0,"endRow":7,"startCol":1,"endCol":4}],
+         "securityDescriptors":["SID <A> & B", "SID C"],
+         "sourceXml":"<protectedRange xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:v=\"urn:vendor\" v:keep=\"yes\" name=\"old\" sqref=\"Z9\"/>"},
+        {"name":"Budget","extended":true,"ranges":[{"startRow":8,"endRow":20,"startCol":0,"endCol":0},
+            {"startRow":9,"endRow":1_048_575,"startCol":16_383,"endCol":16_383}],
+         "credential":{"legacyPasswordHash":"83AF"}, "securityDescriptors":["opaque SID"]}
+    ]);
+    let input = json!({"kind":"workbook","sheets":[{"id":"s","name":"Data","cells":{},
+        "nativeProtection":{"version":1,"flags":{"sheet":true}},"nativeEditableRanges":ranges}]});
+    let (bytes, _) =
+        office_writer::export_xlsx_bytes(&input.to_string()).expect("export exceptions");
+    let reopened = crate::parser::parse_office_bytes(&bytes, "ranges.xlsx").expect("parse ranges");
+    let dto = serde_json::to_value(reopened).expect("DTO");
+    let saved = dto["payload"]["data"]["sheets"][0]["nativeEditableRanges"]
+        .as_array()
+        .expect("range list");
+    assert_eq!(saved.len(), 2);
+    for (actual, expected) in saved.iter().zip(ranges.as_array().expect("input ranges")) {
+        for key in [
+            "name",
+            "ranges",
+            "extended",
+            "credential",
+            "securityDescriptors",
+        ] {
+            assert_eq!(actual[key], expected[key], "typed field {key}");
+        }
+    }
+    let source = saved[0]["sourceXml"].as_str().expect("ordinary source");
+    assert!(source.contains("v:keep=\"yes\""));
+    assert!(!source.contains("Z9"));
+    let second = saved[1]["sourceXml"].as_str().expect("x14 source");
+    assert!(second.contains("xm:sqref"));
+    assert!(second.contains("XFD10:XFD1048576"));
+}
+
+#[test]
+fn editable_range_exports_reject_same_namespace_name_collisions_and_out_of_grid_rectangles() {
+    let rule = json!({"name":"R","ranges":[{"startRow":0,"endRow":0,"startCol":0,"endCol":0}]});
+    let mut collision = rule.clone();
+    collision["name"] = json!("r");
+    let mut outside = rule.clone();
+    outside["ranges"][0]["endCol"] = json!(16384);
+    for rules in [json!([rule, collision]), json!([outside])] {
+        let input = json!({"kind":"workbook","sheets":[{"id":"s","name":"Data","cells":{},"nativeEditableRanges":rules}]});
+        assert!(office_writer::export_xlsx_bytes(&input.to_string()).is_err());
+    }
+}

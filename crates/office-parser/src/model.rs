@@ -38,6 +38,8 @@ pub struct DocumentPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document_mail_merge_connection:
         Option<office_io_common::document_mail_merge::DocumentMailMergeConnection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_revisions: Option<crate::parser::document_revisions::DocumentRevisionPayload>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub document_drawing_carrier_sources: std::collections::BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -514,6 +516,8 @@ pub struct WorkbookPropertiesPayload {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetPayload {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_editable_ranges: Vec<office_io_common::sheet_editable_ranges::EditableRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_protection: Option<office_io_common::sheet_native_protection::SheetProtection>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

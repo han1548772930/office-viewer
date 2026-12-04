@@ -3,11 +3,13 @@ Original developer: Ascensio System SIA. Original copyrights and AGPL terms
 are retained in LICENSE and ATTRIBUTION.
 Source: https://github.com/cryptpad/onlyoffice-x2t-wasm
 Commit: 17bd0351dd86be42e98382086938e18969a4e7ab
-Sources: core/OOXML/XlsxFormat/Worksheets/WorksheetChildOther.cpp (CSheetProtection),
+Sources: core/OOXML/XlsxFormat/Worksheets/WorksheetChildOther.cpp (CSheetProtection, CProtectedRange),
+core/OOXML/XlsxFormat/Workbook/WorkbookPr.cpp (CWorkbookProtection),
 core/OOXML/XlsxFormat/Styles/Xfs.cpp (CProtection),
 core/DesktopEditor/doctrenderer/hash.cpp (CHash::hash2/hash_iteration),
 core/MsBinaryFile/XlsFile/Format/Crypt/XORCrypt.cpp (lclGetHash).
-UI reference: web-apps/apps/spreadsheeteditor/main/app/view/ProtectDialog.js,
+UI references: web-apps/apps/spreadsheeteditor/main/app/view/ProtectDialog.js,
+controller/WBProtection.js and controller/Main.js (password prompt and continuation),
 web-apps commit f79972a400c3a696490094961772d1f86fac1b82.
 Modified: 2026-12-04.
 Adaptations: typed native OOXML flags and original credentials retained separately
@@ -19,3 +21,10 @@ measured JS/Rust input copy and one independent output copy. UI images not copie
 Dependencies: serde, quick-xml/project XML adapter, base64; digest-compatible
 RustCrypto md2, md4, md-5, ripemd, sha1, sha2, whirlpool (MIT/Apache-2.0).
 Native hashing is editing protection, not file encryption.
+
+Editable range adaptation: typed A1 rectangles, workbook/sheet command guards,
+local principal-bound unlock leases and opaque Windows security descriptors.
+Office 2010 extension format follows MS-XLSX 2.2.4.12 and 2.6.55–56. The
+reader/writer retain ordinary and extension records without treating either as
+authorization for a platform account. Validation of both native encodings
+and real Office applications remains deferred to the unified test stage.

@@ -136,6 +136,8 @@ struct WorkbookInput {
 #[serde(rename_all = "camelCase")]
 struct SheetInput {
     #[serde(default)]
+    native_editable_ranges: Vec<office_io_common::sheet_editable_ranges::EditableRange>,
+    #[serde(default)]
     native_protection: Option<office_io_common::sheet_native_protection::SheetProtection>,
     #[serde(default)]
     images: Vec<Value>,
@@ -1328,6 +1330,10 @@ fn worksheet_xml(
     if let Some(protection) = &sheet.native_protection {
         out.push_str(&protection.to_xml().map_err(ExportError::invalid)?);
     }
+    let (editable_ranges, editable_ranges_extension) =
+        office_io_common::sheet_editable_ranges::write(&sheet.native_editable_ranges)
+            .map_err(ExportError::invalid)?;
+    out.push_str(&editable_ranges);
     out.push_str(&native_compat::worksheet_filter_xml(
         sheet,
         workbook,
@@ -1392,7 +1398,7 @@ fn worksheet_xml(
     let validation_extension = data_validation::extension_xml(sheet, &validation)?;
     let mut extensions = sparkline::write_xml(&sheet.name, &sheet.cells, warnings)?;
     let additions = format!(
-        "{}{axis_extension}{outline_extension}{validation_extension}{rich_link_extension}",
+        "{}{axis_extension}{outline_extension}{validation_extension}{rich_link_extension}{editable_ranges_extension}",
         conditional.extension
     );
     if extensions.is_empty() {

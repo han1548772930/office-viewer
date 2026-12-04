@@ -7,6 +7,7 @@ import { assertSheetCommandRanges, assertSheetRangesEditable, normalizeSheetComm
   type SheetRangeCommandInput } from './sheet-range-command.ts'
 import { planSheetRangeThemeCellShift } from './sheet-range-theme-structure.ts'
 import { refreshWorkbookCellStyles, sheetCellAuthoredStyle } from './sheet-style-inheritance.ts'
+import { authorizeNativeEditableRangeChange } from '../sheet-protection/sheet-native-capabilities.ts'
 import { transformWorkbookCellShiftResources } from './sheet-cell-shift-resources.ts'
 import { assertSheetClipboardWorkbookChangesEditable } from './sheet-clipboard-permissions.ts'
 import { compactSheetClipboardRanges } from './sheet-clipboard-changes.ts'
@@ -209,5 +210,6 @@ export function planWorkbookCellShiftCommand(model: WorkbookModel, sheetId: stri
   for (const original of model.sheets) assertSheetRangeChangedValuesValid(original, workbook, original.id, { userId, region })
   const affected = assertSheetClipboardWorkbookChangesEditable(model, workbook, userId)
   affected[sheetId] = compactSheetClipboardRanges([scope, ...merges.dismantled, ...(affected[sheetId] ?? [])])
+  if (before.nativeEditableRanges?.length) authorizeNativeEditableRangeChange(workbook, before)
   return { workbook, range: { ...range }, edit, affected, mergeRanges: merges.dismantled, requiresConfirmation: Boolean(merges.dismantled.length && !dismantlePartialMerges) }
 }

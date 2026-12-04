@@ -118,6 +118,11 @@ export function transformWorkbookCellShiftResources(workbook: WorkbookModel, ori
         ? { ...run, hyperlink: internalHyperlink(run.hyperlink, original, targetId, target.name, edit) } : run)
     }
     if (!local) continue
+    if (before.nativeEditableRanges) sheet.nativeEditableRanges = before.nativeEditableRanges.flatMap(rule => {
+      const ranges = compactSheetClipboardRanges(rule.ranges.flatMap(range => transformSheetCellShiftRange(range, edit)))
+      if (ranges.length > 128) throw new RangeError('移位后可编辑区域的矩形数超过预算。')
+      return ranges.length ? [{ ...cloneModel(rule), ranges }] : []
+    })
     if (before.rangeProtectionRules) sheet.rangeProtectionRules = before.rangeProtectionRules.flatMap(rule => {
       const ranges = compactSheetClipboardRanges(rule.ranges.flatMap(range => transformSheetCellShiftRange(range, edit)))
       assertBudget(ranges.length); return ranges.length ? [{ ...cloneModel(rule), ranges }] : []

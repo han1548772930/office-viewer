@@ -2,6 +2,7 @@
 use std::io::{BufReader, Cursor, Read};
 
 use office_io_common::conditional_format_xml::{self as xml, XmlSelectionLimits};
+use office_io_common::sheet_editable_ranges;
 use office_io_common::sheet_native_protection::SheetProtection;
 use office_io_common::workbook_native_protection::WorkbookProtection;
 use zip::ZipArchive;
@@ -13,11 +14,30 @@ pub(crate) fn workbook(bytes: &[u8]) -> Result<Option<WorkbookProtection>, Strin
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let path = xlsx_parts::workbook_parts(&mut archive)?.workbook_path;
     let text = xlsx_parts::required_xml_part(&mut archive, &path)?;
-    let selected = xml::extract(Cursor::new(text), XmlSelectionLimits { fragment_bytes: 64 * 1024,
-        fragment_elements: 64, total_bytes: 64 * 1024, total_elements: 64, ..Default::default() },
-        |path, node| Ok(path.len() == 1 && path[0].is_main("workbook") && node.is_main("workbookProtection")))?;
-    if selected.fragments.len() > 1 { return Err("WORKBOOK_PROTECTION_INVALID: duplicate protection element".into()); }
-    selected.fragments.first().map(|node| WorkbookProtection::from_xml(&node.render())).transpose()
+    let selected =
+        xml::extract(
+            Cursor::new(text),
+            XmlSelectionLimits {
+                fragment_bytes: 64 * 1024,
+                fragment_elements: 64,
+                total_bytes: 64 * 1024,
+                total_elements: 64,
+                ..Default::default()
+            },
+            |path, node| {
+                Ok(path.len() == 1
+                    && path[0].is_main("workbook")
+                    && node.is_main("workbookProtection"))
+            },
+        )?;
+    if selected.fragments.len() > 1 {
+        return Err("WORKBOOK_PROTECTION_INVALID: duplicate protection element".into());
+    }
+    selected
+        .fragments
+        .first()
+        .map(|node| WorkbookProtection::from_xml(&node.render()))
+        .transpose()
 }
 
 pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), String> {
@@ -35,24 +55,42 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
         let selected = xml::extract(
             BufReader::new(entry.take(512 * 1024 * 1024 + 1)),
             XmlSelectionLimits {
-                fragment_bytes: 64 * 1024,
-                fragment_elements: 64,
-                total_bytes: 64 * 1024,
-                total_elements: 64,
+                fragment_bytes: 4 * 1024 * 1024,
+                fragment_elements: 72 * 1024,
+                total_bytes: 4 * 1024 * 1024 + 64 * 1024,
+                total_elements: 72 * 1024 + 64,
                 ..Default::default()
             },
             |path, node| {
-                Ok(path.len() == 1
+                Ok((path.len() == 1
                     && path[0].is_main("worksheet")
-                    && node.is_main("sheetProtection"))
+                    && (node.is_main("sheetProtection") || node.is_main("protectedRanges")))
+                    || (path.len() == 2
+                        && path[0].is_main("worksheet")
+                        && path[1].is_main("extLst")
+                        && node.is_main("ext")
+                        && node.attribute_ns("", "uri").is_some_and(|uri| {
+                            uri.eq_ignore_ascii_case(sheet_editable_ranges::EXTENSION_URI)
+                        })))
             },
         )?;
-        if selected.fragments.len() > 1 {
-            return Err("SHEET_PROTECTION_INVALID: duplicate protection element".into());
+        let (mut protection, mut ranges, mut extension) = (None, None, None);
+        for node in &selected.fragments {
+            let slot = if node.is_main("sheetProtection") {
+                &mut protection
+            } else if node.is_main("protectedRanges") {
+                &mut ranges
+            } else {
+                &mut extension
+            };
+            if slot.replace(node).is_some() {
+                return Err("SHEET_PROTECTION_INVALID: duplicate protection element".into());
+            }
         }
-        if let Some(node) = selected.fragments.first() {
+        if let Some(node) = protection {
             sheet.native_protection = Some(SheetProtection::from_xml(&node.render())?);
         }
+        sheet.native_editable_ranges = sheet_editable_ranges::read(ranges, extension)?;
     }
     Ok(())
 }

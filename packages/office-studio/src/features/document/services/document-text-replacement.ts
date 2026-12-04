@@ -7,6 +7,7 @@ import { blockAtPoint, collapsedSelection, createParagraph, createRun, documentI
   type DocumentPoint, type DocumentRun, type DocumentSelection, type RunPatch, type TextTarget } from '../model/document-model'
 import { documentRunStyleAt, splitDocumentRunRange, validateDocumentRunPatch } from '../model/document-run-range'
 import { clearBlockNumbering, copyBlockNumbering } from '../model/document-numbering'
+import { canTrackDocumentInlineRuns, noteDocumentRevisionTextEdit } from '../model/document-revisions'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
 import { documentTextFieldParagraphs, transformDocumentTextFieldsForBlockEdit, transformDocumentTextFieldsForBlockRangeEdit } from '../model/document-text-fields'
 import { transformDocumentCommentAnchorsForBodyRangeEdit } from '../comments/document-comment-anchors'
@@ -192,7 +193,12 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
     projectedReferences ? [projectedReferences] : undefined)
   if (endIndex > startIndex) startContainer.splice(startIndex + 1, endIndex - startIndex)
   if (paragraphs.length === 1) {
-    setEditingRuns(model, start, [...before, ...(replacementRuns ?? [createRun(normalizedText, inherited)]), ...after], inherited)
+    const inserted = replacementRuns ?? [createRun(normalizedText, inherited)]
+    if (startTargetId === endTargetId) noteDocumentRevisionTextEdit(model, startTargetId, {
+      start: start.offset, end: end.offset, text: normalizedText,
+      ...(controlEdit.cacheUpdate ? {} : { beforeRuns: startRuns, trackableInsertion: canTrackDocumentInlineRuns(inserted) }),
+    })
+    setEditingRuns(model, start, [...before, ...inserted, ...after], inherited)
     if (startTargetId !== endTargetId) transformContentControlsForBodyRangeEdit(model, sourceParagraphs,
       sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, normalizedText.length, controlEdit.cacheUpdate === true, controlEdit)
     transformDocumentCommentAnchorsForBodyRangeEdit(model, sourceParagraphs, documentTextFieldParagraphs(model),
