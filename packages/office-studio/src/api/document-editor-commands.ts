@@ -60,6 +60,7 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.insert-text': '输入文本',
   'doc.command.delete': '删除内容',
   'doc.command.format-text': '设置字符格式',
+  'doc.command.set-proofing-language': '设置校对语言',
   'doc.command.change-font-size': '调整字号',
   'doc.command.change-text-case': '更改大小写',
   'docs.command.add-hyper-link': '插入链接',

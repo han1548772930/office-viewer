@@ -1,3 +1,4 @@
+import { documentRunProofingMetadata, validatedDocumentProofingLanguage, type DocumentProofingLanguage } from '../spelling/document-proofing-language'
 import type { DocumentBlock, DocumentModel, DocumentPageField, DocumentPermissionRule, DocumentSectionBreakType } from '../../../domain/model'
 import { getDocumentContentControls, transformContentControlsForBlockEdit, validateDocumentContentControlRanges, type ContentControlRangeEditOptions } from '../services/content-controls'
 import { reconcileDocumentContentControlBlockEdits } from '../model/content-control-block-edits'
@@ -105,6 +106,7 @@ export type DocumentBodyCommand =
   | { id: 'doc.command.insert-text'; text: string; marks?: RunPatch; autoFormat?: DocumentInputAutoFormatTrigger }
   | { id: 'doc.command.delete'; direction: -1 | 1 }
   | { id: 'doc.command.format-text'; patch: RunPatch; clearFields?: Array<'color' | 'highlight'>; story?: DocumentStoryRange }
+  | { id: 'doc.command.set-proofing-language'; proofing: DocumentProofingLanguage }
   | { id: 'doc.command.change-font-size'; direction: DocumentFontSizeDirection; story?: DocumentStoryRange }
   | ({ id: 'doc.command.change-text-case' } & DocumentTextCaseRequest)
   | { id: 'doc.command.apply-format-painter'; format: DocumentPainterFormat }
@@ -588,6 +590,14 @@ function executeDocumentCommandMutation(
       const patch = documentRunFormatPatch(command.patch, command.clearFields)
       if (command.story) applyDocumentStoryTextFormatting(model, command.story, patch, context)
       else formatText(model, selection, selectionFontPatch(model, selection, patch))
+      return selection
+    }
+    case 'doc.command.set-proofing-language': {
+      const proofing = validatedDocumentProofingLanguage(command.proofing)
+      if (selectionCollapsed(selection)) throw new RangeError('请先选择需要修改校对语言的文字。')
+      assertDocumentTextSelectionEditable(model, selection)
+      formatText(model, selection, run => run.text === '\uFFFC' || run.metadata?.noteReference || run.metadata?.noteBodyMarker
+        ? {} : { metadata: documentRunProofingMetadata(run, proofing) })
       return selection
     }
     case 'doc.command.change-font-size': {

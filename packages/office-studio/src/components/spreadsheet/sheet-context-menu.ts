@@ -15,6 +15,7 @@ import { SHEET_TABLE_COLUMN_COMMANDS } from '../../features/sheet-tables/sheet-t
 import type { SheetTableFilterTarget } from '../../features/sheet-tables/sheet-table-filter.ts'
 import { OPEN_SHEET_TABLE_SETTINGS_OPERATION } from '../../features/sheet-tables/sheet-table-config.ts'
 import { sheetCanvasReadOnlyCommandAllowed } from './sheet-canvas-read-only.ts'
+import { SHEET_CELL_NOTE_COMMANDS } from '../../api/sheet-cell-note-commands'
 
 export interface SheetContextMenuItem {
   id: string
@@ -46,6 +47,7 @@ export interface SheetContextMenuContext {
   canFormat?: boolean
   canConvertText?: boolean
   hasHyperlink?: boolean
+  cellNote?: { present: boolean; editable: boolean; params: { key: string; sheetId: string; expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string } }
   hasCellImages?: boolean
   canSaveCellImages?: boolean
   contextImage?: { id: string; row: number; column: number }
@@ -171,7 +173,10 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
   const linkActions: SheetContextMenuItem[] = hit.kind === 'cell' && options.hasHyperlink
     ? [{ id: 'open-hyperlink', label: '打开超链接', commandId: 'sheet.operation.open-cell-hyperlink', params: { key: hit.key }, icon: 'LinkIcon', separatorBefore: true }]
     : []
-  if (options.readOnly) return [...clipboard, ...linkActions].flatMap(item => {
+  const noteActions: SheetContextMenuItem[] = hit.kind === 'cell' && options.cellNote ? [{ id: 'open-cell-note',
+    label: options.cellNote.present ? options.cellNote.editable ? '编辑批注' : '查看批注' : '添加批注',
+    commandId: SHEET_CELL_NOTE_COMMANDS.open, params: options.cellNote.params, separatorBefore: true }] : []
+  if (options.readOnly) return [...clipboard, ...linkActions, ...noteActions].flatMap(item => {
     const children = item.children?.filter(child => sheetCanvasReadOnlyCommandAllowed(child.commandId))
     return sheetCanvasReadOnlyCommandAllowed(item.commandId) || children?.length ? [{ ...item, children }] : []
   })
@@ -282,6 +287,7 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
   return [
     ...clipboard,
     ...linkActions,
+    ...noteActions,
     ...sparklineActions,
     {
       id: 'insert-cells', label: '插入', commandId: '', icon: 'InsertDoubleIcon', separatorBefore: true, children: [

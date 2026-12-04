@@ -5,10 +5,10 @@ export const MAX_DOCUMENT_SPELLING_WORD_BYTES = 256
 export const DOCUMENT_SPELLING_TASK_TIMEOUT = 20_000
 export interface PackedDocumentSpellingWords { text: Uint8Array<ArrayBuffer>; offsets: Uint32Array<ArrayBuffer> }
 interface Request { id: number; language: string; aff: string; dic: string; wasmUrl: string; deadline: number }
-export type DocumentSpellingWorkerRequest = (Request & ({ type: 'check' } & PackedDocumentSpellingWords | { type: 'suggest'; word: string })) | { type: 'cancel'; id: number }
+export type DocumentSpellingWorkerRequest = (Request & ({ type: 'check' } & PackedDocumentSpellingWords | { type: 'suggest'; word: Uint8Array<ArrayBuffer> })) | { type: 'cancel'; id: number }
 export interface DocumentSpellingWorkerMetrics {
   /** Payload bytes transferred across threads; no JS/WASM memory aliasing. */
-  inputBytes: number; outputBytes: number
+  inputBytes: number; outputBytes: number; structuredResultMessages: number
   /** Cumulative JS↔WASM copies for the currently selected dictionary owner. */
   dictionaryBoundary: BoundaryCopyStats
 }

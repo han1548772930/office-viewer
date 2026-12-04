@@ -4,6 +4,7 @@ import type { DocumentModel } from '../../domain/model'
 import { documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
 import type { DocumentPoint, DocumentSelection } from '../../features/document/model/document-model'
 import { documentSpellingSelection, documentSpellingWordAt, type DocumentSpellingIssue, type DocumentSpellingOptions } from '../../features/document/spelling/document-spelling-model'
+import { MAX_DOCUMENT_SPELLING_DICTIONARY_IMPORT_BYTES, decodeDocumentSpellingDictionaryFile, type DocumentSpellingPersonalEntry } from '../../features/document/spelling/document-spelling-personal-dictionary'
 import { EMPTY_DOCUMENT_SPELLING_STATE, type DocumentSpellingState } from '../../features/document/spelling/document-spelling-session'
 
 export interface DocumentSpellingWorkbenchOptions {
@@ -18,6 +19,8 @@ export interface DocumentSpellingWorkbenchOptions {
 export function useDocumentSpelling(options: DocumentSpellingWorkbenchOptions) {
   const open = ref(false), state = shallowRef(EMPTY_DOCUMENT_SPELLING_STATE), error = ref('')
   const selectedId = ref(''), suggestions = shallowRef<readonly string[]>([]), suggestionsLoading = ref(false)
+  const dictionaryBusy = ref(false), dictionaryNotice = ref('')
+  let dictionaryEpoch = 0
   const publishedModel = shallowRef<DocumentModel>(), publishedUser = ref(''), publishedHost = ref('')
   const api = () => { const value = options.documentApi(); return value && !value.isDisposed ? value : undefined }
   const active = () => options.active?.() !== false
@@ -40,16 +43,16 @@ export function useDocumentSpelling(options: DocumentSpellingWorkbenchOptions) {
   function scan(documentApi: FDocument, refresh = false, debounce = true): void {
     const pending = ++epoch, source = options.model(), languageHost = hostId(), user = documentApi.getCurrentUserId()
     publishedModel.value = undefined
-    void documentApi.checkSpelling(host(), { refresh, debounce }).then(result => {
+    void documentApi.checkSpelling(host(), { refresh, debounce }).then(() => {
       if (pending !== epoch || documentApi !== api() || !active() || source !== options.model() || languageHost !== hostId() || user !== api()?.getCurrentUserId()) return
-      state.value = result
+      // The subscription owns state; an earlier scan can settle after a personal dictionary refresh.
       publishedUser.value = user; publishedHost.value = languageHost; publishedModel.value = source
     }).catch(cause => { if (pending === epoch && documentApi === api()) error.value = message(cause) })
   }
   watch(() => [api(), options.model(), hostId(), active(), api()?.getCurrentUserId(), api()?.getModelRevision()] as const,
     ([documentApi, , scope, isActive, user], previous) => {
       const changedOwner = !previous || documentApi !== previous[0] || user !== previous[4]
-      if (changedOwner || !isActive || scope !== previous?.[2]) { open.value = false; preferredPoint = undefined }
+      if (changedOwner || !isActive || scope !== previous?.[2]) { open.value = false; preferredPoint = undefined; resetDictionaryAction() }
       epoch++; candidateEpoch++; publishedModel.value = undefined; error.value = ''; selectedId.value = ''
       attach(isActive ? documentApi : undefined)
       if (documentApi && isActive) scan(documentApi)
@@ -72,7 +75,9 @@ export function useDocumentSpelling(options: DocumentSpellingWorkbenchOptions) {
     }).catch(cause => { if (pending === candidateEpoch && source === api()) error.value = message(cause) })
       .finally(() => { if (pending === candidateEpoch) suggestionsLoading.value = false })
   }, { flush: 'post' })
-  onScopeDispose(() => { epoch++; candidateEpoch++; attach(undefined) })
+  function resetDictionaryAction(): void { dictionaryEpoch++; dictionaryBusy.value = false; dictionaryNotice.value = '' }
+  watch(open, visible => { if (!visible) resetDictionaryAction() }, { flush: 'sync' })
+  onScopeDispose(() => { epoch++; candidateEpoch++; resetDictionaryAction(); attach(undefined) })
 
   function openAt(point?: DocumentPoint, scope = host()): boolean {
     if (!api() || !active() || !sameDocumentBlockHost(scope, host())) return false
@@ -99,7 +104,7 @@ export function useDocumentSpelling(options: DocumentSpellingWorkbenchOptions) {
     try {
       error.value = ''
       const result = source.replaceSpelling(id, value, word.host)
-      if (result.changed && result.selectionCurrent !== false && source === api() && !source.isDisposed
+      if (result && result.changed && result.selectionCurrent !== false && source === api() && !source.isDisposed
         && result.modelRevision === source.getModelRevision() && sameDocumentBlockHost(word.host, host())) options.locate(result.selection, word.host)
     } catch (cause) { error.value = message(cause) }
   }
@@ -108,14 +113,54 @@ export function useDocumentSpelling(options: DocumentSpellingWorkbenchOptions) {
     if (!source) return
     const pending = ++epoch, model = options.model(), scope = hostId(), user = source.getCurrentUserId()
     error.value = ''; publishedModel.value = undefined; selectedId.value = ''; candidateEpoch++
-    void source.configureSpelling(patch, host()).then(result => {
+    void source.configureSpelling(patch, host()).then(() => {
       if (pending !== epoch || !active() || source !== api() || model !== options.model() || scope !== hostId() || user !== api()?.getCurrentUserId()) return
-      state.value = result; publishedUser.value = user; publishedHost.value = scope; publishedModel.value = model
+      publishedUser.value = user; publishedHost.value = scope; publishedModel.value = model
     }).catch(cause => { if (pending === epoch && source === api()) error.value = message(cause) })
   }
   function refresh(): void { const source = api(); if (source) { error.value = ''; scan(source, true, false) } }
   const panelProps = computed(() => ({ state: state.value, issue: issue.value, suggestions: suggestions.value, error: error.value,
-    suggestionsLoading: suggestionsLoading.value, canReplace: !!issue.value && options.editable?.() !== false && api()?.canReplaceSpelling(issue.value) === true }))
-  const panelEvents = { select, ignore, replace, configure, refresh }
+    dictionaryBusy: dictionaryBusy.value, dictionaryNotice: dictionaryNotice.value, suggestionsLoading: suggestionsLoading.value, canReplace: !!issue.value && options.editable?.() !== false && api()?.canReplaceSpelling(issue.value) === true }))
+  function setLanguage(id: string, language: string): void {
+    const word = matches.value.find(item => item.id === id), source = api()
+    if (!word || !source || options.editable?.() === false || !source.canReplaceSpelling(word)) return
+    try {
+      error.value = ''
+      source.setProofingLanguage(documentSpellingSelection(word), { language }, word.host)
+    } catch (cause) { error.value = message(cause) }
+  }
+  function changeDictionary(action: (source: FDocument) => boolean, success: string, unchanged: string): void {
+    const source = api()
+    if (!source || !active() || dictionaryBusy.value) return
+    error.value = ''; dictionaryNotice.value = ''
+    try { dictionaryNotice.value = action(source) ? success : unchanged }
+    catch (cause) { error.value = message(cause) }
+  }
+  function addIssueToDictionary(id: string): void {
+    const word = matches.value.find(item => item.id === id)
+    if (word) changeDictionary(source => source.addSpellingIssueToDictionary(id, word.host), '已保存到个人词典。', '词条已在个人词典中。')
+  }
+  function addDictionaryWord(entry: DocumentSpellingPersonalEntry): void {
+    changeDictionary(source => source.addSpellingDictionaryWord(entry), '已保存到个人词典。', '词条已在个人词典中。')
+  }
+  function removeDictionaryWord(entry: DocumentSpellingPersonalEntry): void {
+    changeDictionary(source => source.removeSpellingDictionaryWord(entry), '已删除个人词条。', '词条已不在个人词典中。')
+  }
+  async function importDictionary(file: File, language: string): Promise<void> {
+    const source = api()
+    if (!source || !active() || !open.value || dictionaryBusy.value) return
+    const pending = ++dictionaryEpoch, user = source.getCurrentUserId()
+    const current = () => pending === dictionaryEpoch && active() && open.value && source === api() && user === source.getCurrentUserId()
+    dictionaryBusy.value = true; error.value = ''; dictionaryNotice.value = ''
+    try {
+      if (file.size > MAX_DOCUMENT_SPELLING_DICTIONARY_IMPORT_BYTES) throw new RangeError('导入文件超过 256 KiB。')
+      const text = decodeDocumentSpellingDictionaryFile(await file.arrayBuffer())
+      if (!current()) return
+      const count = source.importSpellingDictionary(text, language)
+      dictionaryNotice.value = count ? `已导入 ${count} 个新词。` : '没有新的词条。'
+    } catch (cause) { if (current()) error.value = message(cause) }
+    finally { if (pending === dictionaryEpoch) dictionaryBusy.value = false }
+  }
+  const panelEvents = { select, ignore, replace, configure, refresh, setLanguage, addIssueToDictionary, addDictionaryWord, removeDictionaryWord, importDictionary }
   return { open, matches, panelProps, panelEvents, openAt, issueAt }
 }

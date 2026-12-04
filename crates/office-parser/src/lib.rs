@@ -79,6 +79,7 @@ mod sheet_formula_source;
 mod sheet_images;
 mod sheet_native_embeds;
 mod sheet_external_links;
+mod sheet_cell_notes;
 mod sheet_native_protection;
 #[cfg(test)]
 mod sheet_outline_roundtrip_tests;

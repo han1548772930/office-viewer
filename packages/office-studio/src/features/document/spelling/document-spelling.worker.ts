@@ -5,7 +5,7 @@ import { MAX_DOCUMENT_SPELLING_BATCH_WORDS, MAX_DOCUMENT_SPELLING_WORD_BYTES, ty
 type Job = Exclude<DocumentSpellingWorkerRequest, { type: 'cancel' }>
 interface Dictionary {
   check_batch(text: Uint8Array, offsets: Uint32Array): unknown
-  suggest(word: string): unknown
+  suggest(word: Uint8Array): unknown
   transfer_stats(): unknown
   free(): void
 }
@@ -68,7 +68,7 @@ function checkJob(job: Job): void {
     if (!(job.text instanceof Uint8Array) || !(job.offsets instanceof Uint32Array) || job.offsets.length < 2
       || job.offsets.length > MAX_DOCUMENT_SPELLING_BATCH_WORDS + 1
       || job.text.byteLength > MAX_DOCUMENT_SPELLING_BATCH_WORDS * MAX_DOCUMENT_SPELLING_WORD_BYTES) throw new RangeError('拼写 Worker 批次无效。')
-  } else if (job.type !== 'suggest' || typeof job.word !== 'string' || !job.word || job.word.length > MAX_DOCUMENT_SPELLING_WORD_BYTES) throw new TypeError('拼写候选请求无效。')
+  } else if (job.type !== 'suggest' || !(job.word instanceof Uint8Array) || !job.word.length || job.word.length > MAX_DOCUMENT_SPELLING_WORD_BYTES) throw new TypeError('拼写候选请求无效。')
 }
 function reply(result: DocumentSpellingWorkerReply, transfer: Transferable[] = []): void { scope.postMessage(result, transfer) }
 async function perform(job: Job, controller: AbortController): Promise<void> {
@@ -82,13 +82,13 @@ async function perform(job: Job, controller: AbortController): Promise<void> {
       const flags = dictionary.check_batch(job.text, job.offsets)
       if (!(flags instanceof Uint8Array) || flags.length !== job.offsets.length - 1) throw new TypeError('拼写检查结果无效。')
       const buffer = requireIndependentOutput(flags, memory)
-      const metrics = { inputBytes: job.text.buffer.byteLength + job.offsets.buffer.byteLength, outputBytes: flags.byteLength,
+      const metrics = { inputBytes: job.text.buffer.byteLength + job.offsets.buffer.byteLength, outputBytes: flags.byteLength, structuredResultMessages: 0,
         dictionaryBoundary: readBoundaryCopyStats(dictionary.transfer_stats()) }
       current(); reply({ type: 'checked', id: job.id, language: job.language, flags: flags as Uint8Array<ArrayBuffer>, metrics }, [buffer])
     } else {
       const candidates = dictionary.suggest(job.word)
       if (!Array.isArray(candidates) || candidates.length > 16 || candidates.some(value => typeof value !== 'string')) throw new TypeError('拼写候选结果无效。')
-      const metrics = { inputBytes: 0, outputBytes: 0, dictionaryBoundary: readBoundaryCopyStats(dictionary.transfer_stats()) }
+      const metrics = { inputBytes: job.word.byteLength, outputBytes: 0, structuredResultMessages: 1, dictionaryBoundary: readBoundaryCopyStats(dictionary.transfer_stats()) }
       current(); reply({ type: 'suggestions', id: job.id, language: job.language, candidates, metrics })
     }
   } catch (error) {

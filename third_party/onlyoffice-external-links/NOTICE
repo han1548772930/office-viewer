@@ -1,0 +1,21 @@
+ONLYOFFICE workbook external links, Rust/TypeScript adaptation
+Original developer: Ascensio System SIA, copyright 2010–2023 (core) and
+2009–2026 (web-apps). The original AGPLv3 license and applicable additional
+terms are in LICENSE and WEB_APPS_LICENSE. Appropriate Legal Notices apply.
+The core excludes the warranty of non-infringement under AGPL section 7(a).
+No license to use ONLYOFFICE trademarks is granted; no GUI assets are copied.
+
+Native sources: cryptpad/onlyoffice-x2t-wasm, commit
+17bd0351dd86be42e98382086938e18969a4e7ab, under core/OOXML/XlsxFormat/:
+ExternalLinks/ExternalLinks.cpp and Workbook/ExternalReferences.cpp.
+UI behavior: ONLYOFFICE/web-apps, commit f79972a400c3a696490094961772d1f86fac1b82:
+apps/common/main/lib/controller/ExternalLinks.js and lib/view/ExternalLinksDlg.js
+(both relative to apps/common/main when locating the lib directory).
+
+Modified 2026-12-04. Link order and saved external cell/name caches follow the
+Office parts. The Rust port binds package parts by relationships, uses bounded
+ZIP/XML readers and emits typed records; the TypeScript adaptation transacts
+through the existing permissions, undo and calculation services. Source files
+are supplied explicitly by the host or user; no ambient URI fetching, SDK,
+filesystem bridge or DDE/OLE link evaluation. Dependencies: existing serde,
+quick-xml and zip adapters, and project Vue / antdv-next controls.

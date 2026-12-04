@@ -3,7 +3,7 @@ import { computed, markRaw, reactive, ref, toRef } from 'vue'
 import type { HistorySavepoint, HistorySnapshotPublication, UnitHistory } from '../platform/history/history-types.ts'
 
 export type { HistoryEntry, HistorySavepoint, UnitHistory } from '../platform/history/history-types.ts'
-export interface HistorySettledEvent { unitId: string; action: 'execute' | 'amend' | 'undo' | 'redo' | 'derived' | 'clear' }
+export interface HistorySettledEvent { unitId: string; action: 'execute' | 'amend' | 'undo' | 'redo' | 'derived' | 'boundary' | 'clear' }
 export interface HistoryContentAdapter {
   capture(): unknown
   validate?(before: unknown, after: unknown): void
@@ -17,6 +17,7 @@ export interface ContentHistoryAuthority {
   isApplying: boolean
   execute(id: string, label: string, redo: () => void, undo: () => void): HistorySavepoint
   publishDerived(id: string, publish: () => void): void
+  publishBoundary(id: string, publish: () => void): void
   prepareDerivedCacheRebase(id: string, refresh: (snapshot: unknown, revision: number) => unknown): HistorySnapshotPublication
   canAmend(id: string, savepoint: HistorySavepoint): boolean
   amend(id: string, savepoint: HistorySavepoint, label: string, redo: () => void): boolean
@@ -48,6 +49,7 @@ function scopedHistory(authority: ContentHistoryAuthority, assertWrite?: () => v
     canRedo: computed(() => !readOnly?.() && Boolean(current.value?.redo.length)),
     activate: (id: string) => { authority.captureSavepoint(id); activeUnit.value = id },
     execute: (...args: Parameters<ContentHistoryAuthority['execute']>) => { assertWrite?.(); return authority.execute(...args) }, publishDerived: authority.publishDerived,
+    publishBoundary: (...args: Parameters<ContentHistoryAuthority['publishBoundary']>) => { assertWrite?.(); authority.publishBoundary(...args) },
     prepareDerivedCacheRebase: authority.prepareDerivedCacheRebase,
     canAmend: authority.canAmend,
     amend: (...args: Parameters<ContentHistoryAuthority['amend']>) => { assertWrite?.(); return authority.amend(...args) },
@@ -119,6 +121,21 @@ export const useHistoryStore = defineStore('content-history', () => {
     unit(id)
     begin(id)
     try { publish() } finally { end(id, 'derived') }
+  }
+  /** Persist a change that requires explicit authorization in either direction.
+   * Neither Ctrl+Z nor a redo branch may replay the previous credentials. */
+  function publishBoundary(id: string, publish: () => void): void {
+    for (const guard of writeGuards.get(id) ?? []) guard()
+    if (contentAdapters.has(id)) throw new Error('无法在连接协作期间更改原生文档保护。请先断开协作。')
+    const target = unit(id)
+    begin(id)
+    try {
+      publish()
+      target.undo = []
+      target.redo = []
+      target.revision = ++revisionCounter
+      target.generation = ++generationCounter
+    } finally { end(id, 'boundary') }
   }
   /** Prepare adapter-owned derived caches before the live publication. Neither
    * content revisions nor the adapter's author validation are changed. */
@@ -253,5 +270,5 @@ export const useHistoryStore = defineStore('content-history', () => {
     const guards = writeGuards.get(id) ?? new Set<() => void>(); guards.add(guard); writeGuards.set(id, guards)
     return () => { guards.delete(guard); if (!guards.size && writeGuards.get(id) === guards) writeGuards.delete(id) }
   }
-  return { units, activeUnit, applyingDepth, canUndo, canRedo, isApplying, activate, execute, publishDerived, prepareDerivedCacheRebase, canAmend, amend, amendWithReceipt, undo, redo, clear, captureSavepoint, markSaved, isDirty, onSettled, bindContentAdapter, registerWriteGuard }
+  return { units, activeUnit, applyingDepth, canUndo, canRedo, isApplying, activate, execute, publishDerived, publishBoundary, prepareDerivedCacheRebase, canAmend, amend, amendWithReceipt, undo, redo, clear, captureSavepoint, markSaved, isDirty, onSettled, bindContentAdapter, registerWriteGuard }
 })

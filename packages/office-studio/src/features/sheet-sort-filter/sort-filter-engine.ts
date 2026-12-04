@@ -1,5 +1,6 @@
 import { assertNativeSheetOperation, nativeRangeHasLocked, authorizeNativeAxisPlan } from '../sheet-protection/sheet-native-capabilities.ts'
 import { cloneModel } from '../../domain/serialization.ts'
+import { rebaseSheetCellNote } from '../../domain/sheet-cell-notes.ts'
 import type { CellRange, CellScalar, SpreadsheetCell, SpreadsheetSheet, SheetAutoFilter, SheetFilterCriteria, SheetFilterConditionOperator, SheetConditionFilter, WorkbookModel,
   SheetSortCriterion } from '../../domain/model'
 import { sheetRowHeight, sheetAxisSpanAt } from '../../domain/sheet-axis.ts'
@@ -161,6 +162,12 @@ export function sortRange(sheet: FilteredSpreadsheetSheet, range: CellRange, cri
     for (let column = range.startCol; column <= range.endCol; column += 1) delete sheet.cells[cellKey(row, column)]
   }
   for (const [key, cell] of sortedCells) sheet.cells[key] = cell
+  if (sheet.cellNotes?.length) {
+    const destinations = new Uint32Array(rowCount)
+    orderedIndices.forEach((source, destination) => { destinations[source] = firstDataRow + destination })
+    sheet.cellNotes = sheet.cellNotes.map(note => note.row >= firstDataRow && note.row <= range.endRow && note.col >= range.startCol && note.col <= range.endCol
+      ? rebaseSheetCellNote(note, destinations[note.row - firstDataRow]!, note.col) : note)
+  }
   if (sheet.autoFilter && rangesIntersect(sheet.autoFilter.range, range)) refreshAutoFilter(sheet, workbook)
   if (nativeSource && workbook) authorizeNativeAxisPlan(nativeSource, workbook)
 }

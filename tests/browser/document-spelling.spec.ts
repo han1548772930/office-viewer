@@ -1,0 +1,31 @@
+import { expect, test } from '@playwright/test'
+
+// Draft: exercises the served dictionaries, Worker, Workbench, editing history and session ignores together.
+test('Word spelling suggests a real correction, replaces through undo history and ignores remaining occurrences', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('tab', { name: '文档', exact: true }).click()
+  const input = page.getByLabel('文档文字输入')
+  await input.focus()
+  await input.press('Control+A')
+  await input.pressSequentially('speling speling')
+  await page.getByRole('tab', { name: '协作', exact: true }).click()
+  await page.getByRole('button', { name: '拼写检查', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: '拼写检查' })
+  await expect(panel.getByText('1 / 2', { exact: true })).toBeVisible()
+  await panel.getByRole('button', { name: 'spelling', exact: true }).click()
+  await panel.getByRole('button', { name: '替换', exact: true }).click()
+  await expect(panel.getByText('1 / 1', { exact: true })).toBeVisible()
+  await page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>('.document-workbench')
+    if (!root) throw new Error('Document workbench is missing')
+    const bridge = root.querySelector<HTMLElement>('[aria-label="文档文字输入"]')
+    if (!bridge) throw new Error('Document input is missing')
+    bridge.focus()
+  })
+  await input.press('Control+z')
+  await expect(panel.getByText('1 / 2', { exact: true })).toBeVisible()
+  await panel.getByRole('button', { name: '忽略', exact: true }).click()
+  await expect(panel.getByText('1 / 1', { exact: true })).toBeVisible()
+  await panel.getByRole('button', { name: '全部忽略', exact: true }).click()
+  await expect(panel.getByText('未发现拼写问题。')).toBeVisible()
+})

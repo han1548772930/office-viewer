@@ -62,11 +62,7 @@ impl DocumentSpellingDictionary {
             MAX_BATCH_WORDS * MAX_WORD_BYTES as u32,
             &mut self.transfer,
         )?;
-        let offsets = copy_indices_in(
-            &offsets,
-            (MAX_BATCH_WORDS + 1) * 4,
-            &mut self.transfer,
-        )?;
+        let offsets = copy_indices_in(&offsets, (MAX_BATCH_WORDS + 1) * 4, &mut self.transfer)?;
         let text = std::str::from_utf8(&text).map_err(|_| invalid("Invalid word encoding"))?;
         if offsets.first() != Some(&0) || offsets.last().copied() != Some(text.len() as u32) {
             return Err(invalid("Invalid spelling batch boundaries"));
@@ -90,8 +86,10 @@ impl DocumentSpellingDictionary {
     }
 
     /// Compute suggestions only for the word being reviewed, retaining dictionary order.
-    pub fn suggest(&mut self, word: &str) -> Result<JsValue, JsValue> {
-        if word.is_empty() || word.len() > MAX_WORD_BYTES {
+    pub fn suggest(&mut self, word: Uint8Array) -> Result<JsValue, JsValue> {
+        let word = copy_bytes_in(&word, MAX_WORD_BYTES as u32, &mut self.transfer)?;
+        let word = std::str::from_utf8(&word).map_err(|_| invalid("Invalid word encoding"))?;
+        if word.is_empty() {
             return Err(invalid("Invalid spelling word length"));
         }
         let mut suggestions = Vec::new();
@@ -118,19 +116,30 @@ mod browser_tests {
     #[wasm_bindgen_test]
     fn hunspell_affixes_and_suggestions_through_wasm_buffers() {
         let mut dictionary = create_document_spelling_dictionary(
-            Uint8Array::from(&include_bytes!("../../../public/document-spelling/en_US/en_US.aff")[..]),
-            Uint8Array::from(&include_bytes!("../../../public/document-spelling/en_US/en_US.dic")[..]),
+            Uint8Array::from(
+                &include_bytes!("../../../public/document-spelling/en_US/en_US.aff")[..],
+            ),
+            Uint8Array::from(
+                &include_bytes!("../../../public/document-spelling/en_US/en_US.dic")[..],
+            ),
         )
         .expect("bundled English aff/dic must parse");
-        let words = Uint8Array::from(&b"walkinghelo"[..]);
-        let starts = Uint32Array::from(&[0, 7, 11][..]);
-        let flags = dictionary.check_batch(words, starts).expect("valid word boundaries");
+        let words = Uint8Array::from(&b"walkingspeling"[..]);
+        let starts = Uint32Array::from(&[0, 7, 14][..]);
+        let flags = dictionary
+            .check_batch(words, starts)
+            .expect("valid word boundaries");
         let suggestions: Vec<String> = office_wasm_bridge::from_control(
-            dictionary.suggest("helo").expect("dictionary returns suggestions"),
+            dictionary
+                .suggest(Uint8Array::from(&b"speling"[..]))
+                .expect("dictionary returns suggestions"),
         )
         .expect("the suggestions are an array of strings");
         drop(dictionary);
         assert_eq!(flags.to_vec(), [1, 0], "output must survive owner release");
-        assert!(suggestions.iter().any(|word| word == "hello"), "expected hello");
+        assert!(
+            suggestions.iter().any(|word| word == "spelling"),
+            "expected spelling"
+        );
     }
 }

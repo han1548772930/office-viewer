@@ -1,6 +1,7 @@
-//! Save pending inline edits as native Word run revisions and persist tracking in settings.
+//! Save native Word run revisions, tracking and review protection.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -42,14 +43,20 @@ enum Kind {
 #[derive(Default)]
 pub(super) struct Plan {
     tracking: bool,
+    protection: String,
     by_block: HashMap<String, Vec<(u32, Revision)>>,
 }
 
 impl Plan {
     pub(super) fn from_model(model: &Value) -> Result<Self, ExportError> {
-        let state = get(get(model, "metadata"), "documentRevisions");
+        let metadata = get(model, "metadata");
+        let mut plan = Self {
+            protection: protection_settings(get(metadata, "documentReviewProtection"))?,
+            ..Self::default()
+        };
+        let state = get(metadata, "documentRevisions");
         if state.is_null() {
-            return Ok(Self::default());
+            return Ok(plan);
         }
         let state = State::deserialize(state)
             .map_err(|error| ExportError::invalid(format!("DOCX_REVISION_INVALID: {error}")))?;
@@ -63,10 +70,7 @@ impl Plan {
                 "DOCX_REVISION_UNRESOLVED: download would discard unsupported native tracked changes",
             ));
         }
-        let mut plan = Self {
-            tracking: state.tracking,
-            ..Self::default()
-        };
+        plan.tracking = state.tracking;
         let mut ids = HashSet::new();
         let mut units = 0;
         for (index, change) in state.changes.into_iter().enumerate() {
@@ -132,12 +136,16 @@ impl Plan {
         self.by_block.contains_key(block_id)
     }
 
-    pub(super) fn settings(&self) -> &'static str {
+    pub(super) fn tracking_settings(&self) -> &'static str {
         if self.tracking {
             "<w:trackRevisions/>"
         } else {
             ""
         }
+    }
+
+    pub(super) fn protection_settings(&self) -> &str {
+        &self.protection
     }
 
     pub(super) fn assert_consumed(&self) -> Result<(), ExportError> {
@@ -149,6 +157,60 @@ impl Plan {
             ))
         }
     }
+}
+
+// ONLYOFFICE core 17bd0351: DocxFormat/Settings/Settings.cpp, CDocProtect.
+// Render allowlisted attributes instead of copying arbitrary XML into settings.
+fn protection_settings(value: &Value) -> Result<String, ExportError> {
+    if value.is_null() {
+        return Ok(String::new());
+    }
+    let attributes = value.as_object().ok_or_else(|| {
+        ExportError::invalid("DOCX_REVIEW_PROTECTION: settings must be an object")
+    })?;
+    let mut xml = String::from("<w:documentProtection");
+    for (name, value) in attributes {
+        let valid_name = matches!(
+            name.as_str(),
+            "edit"
+                | "enforcement"
+                | "formatting"
+                | "algorithmName"
+                | "hashValue"
+                | "saltValue"
+                | "spinCount"
+                | "cryptProviderType"
+                | "cryptAlgorithmClass"
+                | "cryptAlgorithmType"
+                | "cryptAlgorithmSid"
+                | "cryptSpinCount"
+                | "cryptProvider"
+                | "algIdExt"
+                | "algIdEx"
+                | "algIdExtSource"
+                | "cryptProviderTypeExt"
+                | "cryptProviderTypeExtSource"
+                | "hash"
+                | "salt"
+        );
+        let Some(value) = value.as_str().filter(|value| {
+            value.len() <= 4096
+                && valid_name
+                && !value
+                    .chars()
+                    .any(|ch| ch.is_control() && !matches!(ch, '\t' | '\n' | '\r'))
+                && (!matches!(name.as_str(), "enforcement" | "formatting")
+                    || matches!(*value, "false" | "0" | "off" | "true" | "1" | "on"))
+        }) else {
+            return Err(ExportError::invalid(
+                "DOCX_REVIEW_PROTECTION: invalid setting attribute",
+            ));
+        };
+        write!(xml, " w:{name}=\"{}\"", xml_attribute(value))
+            .expect("writing to a String cannot fail");
+    }
+    xml.push_str("/>");
+    Ok(xml)
 }
 
 fn deleted_text(run: &Value) -> Option<&str> {

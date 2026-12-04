@@ -262,7 +262,7 @@ export type SheetTableDateCompareType = 'equal' | 'notEqual' | 'after' | 'afterO
 export interface SheetTableStringConditionInfo { conditionType: 'string'; compareType: SheetTableStringCompareType; expectedValue: string }
 export type SheetTableNumberConditionInfo = { conditionType: 'number'; compareType: SheetTableNumberCompareType; expectedValue: number | [number, number] }
   | { conditionType: 'number'; compareType: 'above' | 'below' }
-  | { conditionType: 'number'; compareType: 'topN'; expectedValue: number }
+  | { conditionType: 'number'; compareType: 'topN' | 'bottomN' | 'topPercent' | 'bottomPercent'; expectedValue: number }
 export interface SheetTableDateConditionInfo {
   conditionType: 'date'
   compareType: SheetTableDateCompareType
@@ -1189,6 +1189,7 @@ export interface SpreadsheetSheet {
   visible: boolean
   tabColor?: string
   cells: Record<string, SpreadsheetCell>
+  cellNotes?: import('./sheet-cell-notes.ts').SheetCellNote[]
   images?: SheetFloatingImage[]
   drawingState?: SheetDrawingState
   shapes?: SheetDrawingShapeDTO[]

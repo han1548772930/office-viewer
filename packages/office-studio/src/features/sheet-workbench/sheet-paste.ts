@@ -7,7 +7,7 @@ import { inferSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { sheetCellNumberValue, sheetCellStoredValueType } from './sheet-number-presentation.ts'
 import { sheetCellWrapStrategy } from './sheet-cell-layout.ts'
 
-export type SheetPasteMode = 'all' | 'values' | 'formulas' | 'formats' | 'columnWidths' | 'exceptBorders'
+export type SheetPasteMode = 'all' | 'values' | 'formulas' | 'formats' | 'columnWidths' | 'exceptBorders' | 'comments'
 
 export interface SheetPasteCellPatch {
   rowOffset: number

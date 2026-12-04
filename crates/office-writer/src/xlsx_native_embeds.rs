@@ -223,7 +223,12 @@ pub(super) fn write_sheet(input: &SheetInput, index: usize, source: &shapes::Sou
         }
         root.push(object);
     }
-    if root.children.is_empty() { return Ok(None); }
+    if !input.cell_notes.is_empty() {
+        let max_shape_id = source.projections.iter().filter(|item| item.office_sheet_id == (index + 1) as u32)
+            .map(|item| item.native_id).max().unwrap_or_default();
+        super::cell_notes::append_vml(&input.cell_notes, &mut legacy, &mut legacy_blocks, max_shape_id)?;
+    }
+    if root.children.is_empty() && legacy.children.is_empty() { return Ok(None); }
     let legacy_drawing = if legacy.children.is_empty() { None } else {
         let mut layout = legacy_layout.unwrap_or_else(|| Element::prefixed(OFFICE_VML_NS, "o", "shapelayout"));
         layout.set_attr_ns(VML_NS, "v:ext", "edit");
@@ -243,5 +248,5 @@ pub(super) fn write_sheet(input: &SheetInput, index: usize, source: &shapes::Sou
             &format!("/{legacy_path}"), false)?;
         Some("<legacyDrawing r:id=\"rIdOLELegacy\"/>".into())
     };
-    Ok(Some(SheetObjects { objects: root.render(), legacy_drawing }))
+    Ok(Some(SheetObjects { objects: if root.children.is_empty() { String::new() } else { root.render() }, legacy_drawing }))
 }

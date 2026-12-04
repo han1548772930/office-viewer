@@ -4,6 +4,7 @@ import type { TextTarget } from '../model/document-model'
 import { DEFAULT_DOCUMENT_SPELLING_OPTIONS, DocumentSpellingIgnores, documentSpellingCandidates, documentSpellingDictionaryKey,
   documentSpellingOccurrenceKey, documentSpellingWords, updateDocumentSpellingOptions,
   type DocumentSpellingIssue, type DocumentSpellingOptions, type DocumentSpellingWord } from './document-spelling-model'
+import { EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY, type DocumentSpellingPersonalDictionaryView, type DocumentSpellingPersonalLexicon } from './document-spelling-personal-dictionary'
 import { MAX_DOCUMENT_SPELLING_BATCH_WORDS } from './document-spelling-protocol'
 import type { DocumentSpellingLexicon } from './document-spelling-worker-client'
 
@@ -16,13 +17,15 @@ export interface DocumentSpellingState {
   status: 'idle' | 'disabled' | 'checking' | 'ready' | 'error'
   options: Readonly<DocumentSpellingOptions>
   issues: readonly DocumentSpellingIssue[]
+  personalDictionary: DocumentSpellingPersonalDictionaryView
+  availableLanguages: readonly string[]
   missingLanguages: readonly string[]
   failedLanguages: readonly { language: string; message: string }[]
   truncated: boolean
   error?: string
 }
 export const EMPTY_DOCUMENT_SPELLING_STATE: DocumentSpellingState = Object.freeze({ status: 'idle', options: DEFAULT_DOCUMENT_SPELLING_OPTIONS,
-  issues: Object.freeze([]), missingLanguages: Object.freeze([]), failedLanguages: Object.freeze([]), truncated: false })
+  issues: Object.freeze([]), personalDictionary: EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY, availableLanguages: Object.freeze([]), missingLanguages: Object.freeze([]), failedLanguages: Object.freeze([]), truncated: false })
 const MAX_ISSUES = 2_000
 const MAX_RESULT_CACHE = 40_000
 const SCAN_INTERVAL = 160
@@ -39,6 +42,7 @@ function issueFor(word: DocumentSpellingWord, generation: number, index: number)
 export class DocumentSpellingSession {
   private context?: DocumentSpellingContext
   private userId?: string
+  private personal?: DocumentSpellingPersonalLexicon
   private view: DocumentSpellingState = EMPTY_DOCUMENT_SPELLING_STATE
   private sequence = 0
   private ignores = new DocumentSpellingIgnores()
@@ -49,16 +53,20 @@ export class DocumentSpellingSession {
   private work?: Promise<DocumentSpellingState>
   private closed = false
 
-  constructor(private readonly lexicon: DocumentSpellingLexicon) {}
+  constructor(private readonly lexicon: DocumentSpellingLexicon,
+    private readonly personalLexicon?: (userId: string) => DocumentSpellingPersonalLexicon) {}
 
   get state(): DocumentSpellingState { return this.view }
   get options(): Readonly<DocumentSpellingOptions> { return this.view.options }
+  visibleState(userId: string): DocumentSpellingState {
+    return !this.closed && this.userId === userId && (!this.context || this.context.isCurrent()) ? this.view : EMPTY_DOCUMENT_SPELLING_STATE
+  }
   subscribe(listener: (state: DocumentSpellingState) => void): () => void {
     this.listeners.add(listener); listener(this.view)
     return () => { this.listeners.delete(listener) }
   }
   pause(): void {
-    this.invalidate(); this.context = undefined
+    this.invalidate(); this.context = undefined; this.personal = undefined
     this.publish({ ...EMPTY_DOCUMENT_SPELLING_STATE, options: this.options })
   }
   dispose(): void {
@@ -67,8 +75,10 @@ export class DocumentSpellingSession {
 
   scan(context: DocumentSpellingContext, options: { refresh?: boolean; debounce?: boolean } = {}): Promise<DocumentSpellingState> {
     if (this.closed || !context.isCurrent()) return Promise.resolve(EMPTY_DOCUMENT_SPELLING_STATE)
-    if (!options.refresh && sameScope(this.context, context)) return this.work ?? Promise.resolve(this.view)
+    const personal = this.personalLexicon?.(context.userId)
+    if (!options.refresh && personal === this.personal && this.context?.isCurrent() && sameScope(this.context, context)) return this.work ?? Promise.resolve(this.view)
     this.invalidate()
+    this.personal = personal
     let preferences = this.options
     if (this.userId !== context.userId) {
       this.userId = context.userId; this.ignores = new DocumentSpellingIgnores(); this.cache.clear(); preferences = DEFAULT_DOCUMENT_SPELLING_OPTIONS
@@ -76,18 +86,24 @@ export class DocumentSpellingSession {
     this.ignores.useRevision(context.revision)
     this.context = context
     const generation = this.sequence
-    const base: DocumentSpellingState = { ...EMPTY_DOCUMENT_SPELLING_STATE, options: preferences, status: preferences.enabled ? 'checking' : 'disabled' }
+    const base: DocumentSpellingState = { ...EMPTY_DOCUMENT_SPELLING_STATE, options: preferences, status: preferences.enabled ? 'checking' : 'disabled',
+      personalDictionary: personal?.view ?? EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY }
     this.publish(base)
     if (!preferences.enabled) return Promise.resolve(this.view)
     const controller = new AbortController()
     this.controller = controller
-    const job = this.compute(context, generation, controller.signal, options.debounce === true, preferences)
+    const job = this.compute(context, generation, controller.signal, options.debounce === true, preferences, base.personalDictionary, personal)
       .catch(error => {
         if (this.isCurrent(context, generation, controller.signal)) this.publish({ ...base, status: 'error', error: error instanceof Error ? error.message : '文档校对未完成。' })
         return this.isCurrent(context, generation, controller.signal) ? this.view : EMPTY_DOCUMENT_SPELLING_STATE
       }).finally(() => { if (this.work === job) this.work = undefined })
     this.work = job
     return job
+  }
+  refreshPersonalDictionary(userId: string): void {
+    if (this.context?.userId !== userId) return
+    if (!this.context.isCurrent()) { this.pause(); return }
+    void this.scan(this.context, { refresh: true })
   }
   configure(context: DocumentSpellingContext, patch: Partial<DocumentSpellingOptions>): Promise<DocumentSpellingState> {
     const sameUser = this.userId === context.userId
@@ -141,12 +157,13 @@ export class DocumentSpellingSession {
     return !this.closed && !signal.aborted && this.sequence === generation && this.context === context && context?.isCurrent() === true
   }
   private publish(state: DocumentSpellingState): void {
-    this.view = Object.freeze({ ...state, issues: Object.freeze(state.issues), missingLanguages: Object.freeze(state.missingLanguages),
+    this.view = Object.freeze({ ...state, issues: Object.freeze(state.issues), availableLanguages: Object.freeze([...(this.lexicon.languages?.() ?? state.availableLanguages)]), missingLanguages: Object.freeze(state.missingLanguages),
       failedLanguages: Object.freeze(state.failedLanguages) })
     for (const listener of this.listeners) listener(this.view)
   }
   private async compute(context: DocumentSpellingContext, generation: number, signal: AbortSignal, debounce: boolean,
-    options: Readonly<DocumentSpellingOptions>): Promise<DocumentSpellingState> {
+    options: Readonly<DocumentSpellingOptions>, personalDictionary: DocumentSpellingPersonalDictionaryView,
+    personal?: DocumentSpellingPersonalLexicon): Promise<DocumentSpellingState> {
     if (debounce) await new Promise(resolve => setTimeout(resolve, SCAN_INTERVAL))
     if (!this.isCurrent(context, generation, signal)) return EMPTY_DOCUMENT_SPELLING_STATE
     const issues: DocumentSpellingIssue[] = [], missing = new Set<string>(), failed = new Map<string, string>()
@@ -181,7 +198,7 @@ export class DocumentSpellingSession {
       while (this.cache.size > MAX_RESULT_CACHE) this.cache.delete(this.cache.keys().next().value!)
     }
     for (const word of documentSpellingWords(context.model, options, context.host, context.canView)) {
-      if (this.ignores.has(word)) continue
+      if (this.ignores.has(word) || personal?.has(word)) continue
       batch.push(word)
       if (batch.length !== MAX_DOCUMENT_SPELLING_BATCH_WORDS) continue
       await inspect(batch); batch = []
@@ -190,7 +207,7 @@ export class DocumentSpellingSession {
     }
     if (batch.length && this.isCurrent(context, generation, signal)) await inspect(batch)
     if (!this.isCurrent(context, generation, signal)) return EMPTY_DOCUMENT_SPELLING_STATE
-    this.publish({ status: 'ready', options, issues, missingLanguages: [...missing].sort(),
+    this.publish({ status: 'ready', options, issues, personalDictionary, availableLanguages: this.view.availableLanguages, missingLanguages: [...missing].sort(),
       failedLanguages: [...failed].map(([language, message]) => Object.freeze({ language, message })), truncated })
     return this.view
   }

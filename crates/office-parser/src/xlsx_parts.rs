@@ -77,11 +77,15 @@ pub(crate) fn workbook_parts<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Res
 }
 
 pub(crate) fn required_xml_part<R: Read + Seek>(archive: &mut ZipArchive<R>, path: &str) -> Result<String, String> {
+    required_xml_part_bounded(archive, path, MAX_METADATA_XML_BYTES)
+}
+
+pub(crate) fn required_xml_part_bounded<R: Read + Seek>(archive: &mut ZipArchive<R>, path: &str, max_bytes: u64) -> Result<String, String> {
     let entry = archive.by_name(path).map_err(|error| format!("Could not read XLSX package part {path}: {error}"))?;
-    if entry.size() > MAX_METADATA_XML_BYTES { return Err(format!("XLSX metadata part {path} exceeds the parser limit")); }
+    if entry.size() > max_bytes { return Err(format!("XLSX metadata part {path} exceeds the parser limit")); }
     let mut text = String::new();
-    entry.take(MAX_METADATA_XML_BYTES + 1).read_to_string(&mut text).map_err(|error| format!("Could not decode XLSX package part {path}: {error}"))?;
-    if text.len() as u64 > MAX_METADATA_XML_BYTES { return Err(format!("XLSX metadata part {path} exceeds the parser limit")); }
+    entry.take(max_bytes.saturating_add(1)).read_to_string(&mut text).map_err(|error| format!("Could not decode XLSX package part {path}: {error}"))?;
+    if text.len() as u64 > max_bytes { return Err(format!("XLSX metadata part {path} exceeds the parser limit")); }
     Ok(text)
 }
 

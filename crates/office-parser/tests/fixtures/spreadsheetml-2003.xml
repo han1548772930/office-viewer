@@ -18,7 +18,7 @@
     <Table ss:ExpandedRowCount="12" ss:ExpandedColumnCount="6" ss:DefaultRowHeight="15">
       <Column ss:Index="2" ss:Span="1" ss:Width="72" ss:StyleID="base"/>
       <Row ss:Index="2">
-        <Cell ss:Index="2" ss:MergeAcross="1" ss:HRef="#Ledger!D2"><Data ss:Type="String">pre<html:B>bold</html:B><html:BR/>post</Data></Cell>
+        <Cell ss:Index="2" ss:MergeAcross="1" ss:HRef="#Ledger!D2"><Data ss:Type="String">pre<html:B>bold</html:B><html:BR/>post</Data><Comment ss:Author="Ada &amp; Co." ss:ShowAlways="1"><Data xmlns="http://www.w3.org/TR/REC-html40"><B>Confirm</B><BR/>before sending</Data></Comment></Cell>
         <Cell><Data ss:Type="Boolean">1</Data></Cell>
       </Row>
       <Row ss:Index="4" ss:Span="1" ss:Height="18" ss:Hidden="1" ss:StyleID="currency">
@@ -29,6 +29,10 @@
       <Row ss:Index="8"><Cell><Data ss:Type="DateTime">1904-01-02T12:00:00</Data></Cell></Row>
     </Table>
     <x:WorksheetOptions><x:Selected/><x:FreezePanes/><x:SplitHorizontal>2</x:SplitHorizontal><x:SplitVertical>1</x:SplitVertical><x:DoNotDisplayGridlines/><x:Zoom>120</x:Zoom></x:WorksheetOptions>
+    <x:DataValidation><x:Range>R8C4:R9C4, R11C4</x:Range><x:Type>Whole</x:Type><x:Min>RC[-1]</x:Min><x:Max>200</x:Max><x:ErrorStyle>Warn</x:ErrorStyle><x:InputTitle>Quantity</x:InputTitle><x:UseBlank/></x:DataValidation>
+    <x:DataValidation><x:Range>R6C5</x:Range><x:Type>List</x:Type><x:CellRangeList>Hidden!R1C1:R2C1</x:CellRangeList><x:ComboHide/><x:ErrorHide/></x:DataValidation>
+    <x:ConditionalFormatting><x:Range>R4C3,R8C1</x:Range><x:Condition><x:Qualifier>Greater</x:Qualifier><x:Value1>10</x:Value1><x:Format x:Style="color:red;font-weight:700;text-underline-style:single"/></x:Condition></x:ConditionalFormatting>
+    <x:AutoFilter x:Range="R1C1:R8C6"><x:AutoFilterColumn x:Index="2" x:Type="Custom"><x:AutoFilterAnd><x:AutoFilterCondition x:Operator="GreaterThanOrEqual" x:Value="20"/><x:AutoFilterCondition x:Operator="LessThanOrEqual" x:Value="30"/></x:AutoFilterAnd></x:AutoFilterColumn><x:AutoFilterColumn x:Index="3" x:Type="BottomPercent" x:Value="42"/></x:AutoFilter>
   </Worksheet>
   <Worksheet ss:Name="Hidden"><Table><Row><Cell><Data ss:Type="String">=literal</Data></Cell></Row></Table><x:WorksheetOptions><x:Visible>SheetVeryHidden</x:Visible></x:WorksheetOptions></Worksheet>
 </Workbook>

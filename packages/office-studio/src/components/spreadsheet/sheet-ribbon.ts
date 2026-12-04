@@ -1,4 +1,5 @@
 import { WORKBOOK_EXTERNAL_LINK_COMMANDS } from '../../api/sheet-external-link-commands.ts'
+import { SHEET_CELL_NOTE_COMMANDS } from '../../api/sheet-cell-note-commands'
 import { SHEET_ZOOM_COMMANDS } from '../../domain/sheet-zoom.ts'
 import { chartTypeSelectOptions, resolveChartType } from '../../features/charts/chart-catalog.ts'
 import type { ChartType } from '../../domain/model.ts'
@@ -11,7 +12,7 @@ import {
   ChartColumnIncreasing, ChartLine, ChartNoAxesColumnIncreasing, ChartNoAxesCombined,
   ClipboardCheck, ClipboardPaste, Clock, Crosshair, DecimalsArrowLeft, DecimalsArrowRight, Expand,
   Database, Filter, FilterX, FunctionSquare, Grid2X2, Group, Image, ImagePlus, Info, Italic, Link, ListFilter, Minimize, PaintBucket, Palette,
-  Pin, PinOff, Printer, Redo2, RemoveFormatting, RotateCcw,
+  MessageSquare, Pin, PinOff, Printer, Redo2, RemoveFormatting, RotateCcw,
   RotateCw, Search, SearchCode, Settings2, ShieldCheck, Shrink, Sigma, SquareCheck, Strikethrough,
   TableCellsMerge, TableCellsSplit, TableProperties, TextCursor, Underline, Undo2, Ungroup, Workflow,
   WrapText, Percent, ArrowUpRight, CircleDot, Star,
@@ -60,6 +61,7 @@ export interface SlicerRibbonControlState {
 }
 
 export interface SheetRibbonState {
+  cellNote?: { present: boolean; editable: boolean; open: boolean }
   clipboardCapabilities?: SheetClipboardCapabilities
   fontList?: OfficeFontList
   fontEditable?: boolean
@@ -567,6 +569,15 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           ] },
           button('sheet.operation.start-formula', '编辑公式', { icon: FunctionSquare, disabled: formulaDisabled, gridLayout: { row: 1, column: 5 } }),
           button('sheet.command.recalculate', '重新计算', { icon: Calculator, gridLayout: { row: 2, column: 5 } }),
+        ] },
+      ],
+    },
+    {
+      id: 'collaboration', title: '协作', order: 35, groups: [
+        { id: 'cell-notes', title: '批注', order: 10, items: [
+          button(SHEET_CELL_NOTE_COMMANDS.open, state.cellNote?.present ? state.cellNote.editable ? '编辑批注' : '查看批注' : '添加批注', {
+            icon: MessageSquare, disabled: !state.cellNote?.open, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true },
+          }),
         ] },
       ],
     },

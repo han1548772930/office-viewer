@@ -1,8 +1,9 @@
 import { documentSpellingDictionaries, type DocumentSpellingWorkerOptions } from './document-spelling-dictionaries'
-import { DOCUMENT_SPELLING_TASK_TIMEOUT, packDocumentSpellingWords, type DocumentSpellingWorkerRequest, type DocumentSpellingWorkerReply, type DocumentSpellingWorkerMetrics } from './document-spelling-protocol'
+import { DOCUMENT_SPELLING_TASK_TIMEOUT, MAX_DOCUMENT_SPELLING_WORD_BYTES, packDocumentSpellingWords, type DocumentSpellingWorkerRequest, type DocumentSpellingWorkerReply, type DocumentSpellingWorkerMetrics } from './document-spelling-protocol'
 
 interface Pending { language: string; type: 'checked' | 'suggestions'; resolve: (reply: DocumentSpellingWorkerReply) => void; reject: (error: unknown) => void }
 export interface DocumentSpellingLexicon {
+  languages?(): readonly string[]
   has(language: string): boolean
   check(language: string, words: readonly string[], signal?: AbortSignal): Promise<Uint8Array>
   suggest(language: string, word: string, signal?: AbortSignal): Promise<string[]>
@@ -27,6 +28,7 @@ export class DocumentSpellingWorker implements DocumentSpellingLexicon {
     this.source = documentSpellingDictionaries(new URL(options.dictionaryRoot ?? 'document-spelling/', base).href, options.dictionaries)
     this.wasmModuleUrl = new URL(options.wasmModuleUrl ?? 'compute/office_compute.js', base).href
   }
+  languages(): readonly string[] { return [...new Set([...this.source.values()].map(source => source.language))] }
   has(language: string): boolean { return this.source.has(language) }
   async check(language: string, words: readonly string[], signal?: AbortSignal): Promise<Uint8Array> {
     const packed = packDocumentSpellingWords(words)
@@ -35,7 +37,9 @@ export class DocumentSpellingWorker implements DocumentSpellingLexicon {
     return result.flags
   }
   async suggest(language: string, word: string, signal?: AbortSignal): Promise<string[]> {
-    const result = await this.request(language, { type: 'suggest', word }, signal)
+    const encoded = new TextEncoder().encode(word)
+    if (!encoded.length || encoded.length > MAX_DOCUMENT_SPELLING_WORD_BYTES) throw new RangeError('拼写候选词的编码长度无效。')
+    const result = await this.request(language, { type: 'suggest', word: encoded }, signal, [encoded.buffer])
     if (result.type !== 'suggestions' || !Array.isArray(result.candidates) || result.candidates.length > 16 || result.candidates.some(item => typeof item !== 'string')) throw new TypeError('拼写建议无效。')
     return result.candidates
   }

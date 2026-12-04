@@ -1,9 +1,13 @@
 import { documentRevisionTrackingOverride } from './document-revision-commands.ts'
-import { bindDocumentSpellingPanel, canReplaceDocumentSpellingIssue, captureDocumentSpellingContext, documentSpellingSession, DOCUMENT_SPELLING_COMMANDS, type DocumentSpellingCommandRequest } from './document-spelling-commands.ts'
+import { bindDocumentSpellingPanel, canReplaceDocumentSpellingIssue, captureDocumentSpellingContext, DOCUMENT_SPELLING_COMMANDS, suspendDocumentSpelling, watchDocumentSpelling, type DocumentSpellingCommandRequest } from './document-spelling-commands.ts'
+import { EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY, type DocumentSpellingPersonalDictionaryView, type DocumentSpellingPersonalEntry } from '../features/document/spelling/document-spelling-personal-dictionary'
 import type { DocumentSpellingIssue, DocumentSpellingOptions } from '../features/document/spelling/document-spelling-model'
-import type { DocumentSpellingState } from '../features/document/spelling/document-spelling-session'
+import type { DocumentProofingLanguage } from '../features/document/spelling/document-proofing-language'
+import { EMPTY_DOCUMENT_SPELLING_STATE, type DocumentSpellingState } from '../features/document/spelling/document-spelling-session'
 import { SHEET_NATIVE_PROTECTION_COMMANDS, withSheetProtectionPassword } from './sheet-native-protection-commands.ts'
 import type { NativeSheetProtection } from '../domain/sheet-native-protection.ts'
+import type { SheetCellNote } from '../domain/sheet-cell-notes'
+import { SHEET_CELL_NOTE_COMMANDS, type SheetCellNoteChange } from './sheet-cell-note-commands'
 import { NATIVE_EDITABLE_RANGE_COMMANDS } from './native-editable-range-commands.ts'
 import { bindExternalWorkbookLinkRuntime, WORKBOOK_EXTERNAL_LINK_COMMANDS } from './sheet-external-link-commands.ts'
 import { externalWorkbookLinkSummaries, type ExternalWorkbookLinkChange } from '../features/sheet-workbench/sheet-external-link-service.ts'
@@ -1036,6 +1040,15 @@ export class FWorkbook {
 
 const worksheetOwners = new WeakMap<FWorksheet, OfficeStudio>()
 export class FWorksheet {
+  getCellNote(row: number, col: number): SheetCellNote | undefined {
+    return this.api.executeCommandSync(SHEET_CELL_NOTE_COMMANDS.read, { unitId: this.unitId, sheetId: this.id, row, col })
+  }
+  setCellNote(row: number, col: number, change: SheetCellNoteChange): boolean {
+    return this.api.executeCommandSync(SHEET_CELL_NOTE_COMMANDS.set, { unitId: this.unitId, sheetId: this.id, row, col, change })
+  }
+  removeCellNote(row: number, col: number): boolean {
+    return this.api.executeCommandSync(SHEET_CELL_NOTE_COMMANDS.remove, { unitId: this.unitId, sheetId: this.id, row, col })
+  }
   /** Native file protection is separate from per-user permissions. */
   getNativeProtection(): NativeSheetProtection | undefined {
     const value = this.api.getWorkbookModel(this.unitId)?.sheets.find(sheet => sheet.id === this.id)?.nativeProtection
@@ -4157,31 +4170,55 @@ export class FDocument {
   private spellingRequest(host?: DocumentAuxiliaryBlockHost): DocumentSpellingCommandRequest {
     return { unitId: this.id, host, expectedRevision: this.getModelRevision(), expectedHistoryGeneration: this.getHistoryGeneration(), expectedUserId: this.getCurrentUserId() }
   }
-  watchSpelling(listener: (state: DocumentSpellingState) => void): () => void { return documentSpellingSession(this.api, this.id).subscribe(listener) }
-  suspendSpelling(): void { if (!this.isDisposed) documentSpellingSession(this.api, this.id).pause() }
+  watchSpelling(listener: (state: DocumentSpellingState) => void): () => void { return watchDocumentSpelling(this.api, this.id, listener) }
+  suspendSpelling(): void { if (!this.isDisposed) suspendDocumentSpelling(this.api, this.id) }
   bindSpellingPanel(open: (point?: DocumentSelection['focus'], host?: DocumentAuxiliaryBlockHost) => boolean): () => void {
     return bindDocumentSpellingPanel(this.api, this.id, open)
   }
   openSpelling(point?: DocumentSelection['focus'], host?: DocumentAuxiliaryBlockHost): boolean {
     return this.api.executeCommandSync(DOCUMENT_SPELLING_COMMANDS.open, { ...this.spellingRequest(host), point })
   }
-  checkSpelling(host?: DocumentAuxiliaryBlockHost, options: { refresh?: boolean; debounce?: boolean } = {}): Promise<DocumentSpellingState> {
-    return this.api.executeCommand(DOCUMENT_SPELLING_COMMANDS.scan, { ...this.spellingRequest(host), ...options })
+  async checkSpelling(host?: DocumentAuxiliaryBlockHost, options: { refresh?: boolean; debounce?: boolean } = {}): Promise<DocumentSpellingState> {
+    const request = { ...this.spellingRequest(host), ...options }
+    return await this.api.executeCommand<typeof request, DocumentSpellingState | false>(DOCUMENT_SPELLING_COMMANDS.scan, request) || EMPTY_DOCUMENT_SPELLING_STATE
   }
-  configureSpelling(options: Partial<DocumentSpellingOptions>, host?: DocumentAuxiliaryBlockHost): Promise<DocumentSpellingState> {
-    return this.api.executeCommand(DOCUMENT_SPELLING_COMMANDS.configure, { ...this.spellingRequest(host), options })
+  async configureSpelling(options: Partial<DocumentSpellingOptions>, host?: DocumentAuxiliaryBlockHost): Promise<DocumentSpellingState> {
+    const request = { ...this.spellingRequest(host), options }
+    return await this.api.executeCommand<typeof request, DocumentSpellingState | false>(DOCUMENT_SPELLING_COMMANDS.configure, request) || EMPTY_DOCUMENT_SPELLING_STATE
   }
-  spellingSuggestions(issueId: string, host?: DocumentAuxiliaryBlockHost): Promise<string[]> {
-    return this.api.executeCommand(DOCUMENT_SPELLING_COMMANDS.suggest, { ...this.spellingRequest(host), issueId })
+  async spellingSuggestions(issueId: string, host?: DocumentAuxiliaryBlockHost): Promise<string[]> {
+    const request = { ...this.spellingRequest(host), issueId }
+    return await this.api.executeCommand<typeof request, string[] | false>(DOCUMENT_SPELLING_COMMANDS.suggest, request) || []
   }
   ignoreSpelling(issueId: string, all = false, host?: DocumentAuxiliaryBlockHost): boolean {
     return this.api.executeCommandSync(DOCUMENT_SPELLING_COMMANDS.ignore, { ...this.spellingRequest(host), issueId, all })
   }
+  getSpellingPersonalDictionary(): DocumentSpellingPersonalDictionaryView {
+    const request = this.spellingRequest()
+    return this.api.executeCommandSync<typeof request, DocumentSpellingPersonalDictionaryView | false>(DOCUMENT_SPELLING_COMMANDS.getDictionary, request)
+      || EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY
+  }
+  addSpellingIssueToDictionary(issueId: string, host?: DocumentAuxiliaryBlockHost): boolean {
+    return this.api.executeCommandSync(DOCUMENT_SPELLING_COMMANDS.addDictionaryWord, { ...this.spellingRequest(host), issueId })
+  }
+  addSpellingDictionaryWord(entry: DocumentSpellingPersonalEntry): boolean {
+    return this.api.executeCommandSync(DOCUMENT_SPELLING_COMMANDS.addDictionaryWord, { ...this.spellingRequest(), entry })
+  }
+  removeSpellingDictionaryWord(entry: DocumentSpellingPersonalEntry): boolean {
+    return this.api.executeCommandSync(DOCUMENT_SPELLING_COMMANDS.removeDictionaryWord, { ...this.spellingRequest(), entry })
+  }
+  importSpellingDictionary(text: string, language?: string): number {
+    const request = { ...this.spellingRequest(), text, language }
+    return this.api.executeCommandSync<typeof request, number | false>(DOCUMENT_SPELLING_COMMANDS.importDictionary, request) || 0
+  }
   canReplaceSpelling(issue: DocumentSpellingIssue): boolean {
     try { return canReplaceDocumentSpellingIssue(this.api, captureDocumentSpellingContext(this.api, this.spellingRequest(issue.host)), issue) } catch { return false }
   }
-  replaceSpelling(issueId: string, replacement: string, host?: DocumentAuxiliaryBlockHost): DocumentEditorCommandResult {
+  replaceSpelling(issueId: string, replacement: string, host?: DocumentAuxiliaryBlockHost): DocumentEditorCommandResult | false {
     return this.api.executeCommandSync(DOCUMENT_SPELLING_COMMANDS.replace, { ...this.spellingRequest(host), issueId, replacement })
+  }
+  setProofingLanguage(selection: DocumentSelection, proofing: DocumentProofingLanguage, host?: DocumentAuxiliaryBlockHost): DocumentEditorCommandResult {
+    return this.executeCommand({ id: 'doc.command.set-proofing-language', proofing, ...(host ? { host } : {}) }, selection)
   }
   /** Local multi-content search uses stable block/cell coordinates and detached results. */
   findMatches(query: string, options: Omit<DocumentContentSearchOptions, 'permissionContext'> = {}): DocumentContentSearchMatch[] {
@@ -4304,6 +4341,15 @@ export class FDocument {
   setRevisionTracking(enabled: boolean, expectedRevision = this.getModelRevision()): boolean {
     return this.api.executeCommandSync('doc.command.set-revision-tracking', { unitId: this.id, expectedRevision,
       expectedHistoryGeneration: this.getHistoryGeneration(), enabled })
+  }
+  /** Restrict edits to tracked changes, or remove that native Word restriction. */
+  async setReviewProtection(enforced: boolean, password = '', options: import('../features/document/services/document-review-password').DocumentReviewProtectionRuntime = {}): Promise<boolean> {
+    if (typeof enforced !== 'boolean') throw new TypeError('文档保护开关必须为布尔值。')
+    const input = { unitId: this.id, expectedRevision: this.getModelRevision(), expectedHistoryGeneration: this.getHistoryGeneration(),
+      expectedUserId: this.getCurrentUserId() }
+    const { DOCUMENT_REVIEW_PROTECTION_COMMANDS, withDocumentReviewPassword } = await import('./document-review-protection-commands')
+    return this.api.executeCommand<typeof input, boolean>(enforced ? DOCUMENT_REVIEW_PROTECTION_COMMANDS.protect : DOCUMENT_REVIEW_PROTECTION_COMMANDS.unprotect,
+      withDocumentReviewPassword(input, password, options))
   }
   getRevisionTrackingOverride(): boolean | undefined { return documentRevisionTrackingOverride(this.api, this.id) }
   setLocalRevisionTracking(enabled: boolean | null, expectedRevision = this.getModelRevision()): boolean {

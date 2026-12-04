@@ -8,7 +8,8 @@ import { parseSheetAddress } from '../sheet-workbench/sheet-workbench.ts'
 export const TableColumnFilterTypeEnum = Object.freeze({ manual: 'manual', condition: 'condition', color: 'color', record: 'record' } as const)
 export const TableConditionTypeEnum = Object.freeze({ Date: 'date', Number: 'number', String: 'string', Logic: 'logic' } as const)
 export const TableNumberCompareTypeEnum = Object.freeze({ Equal: 'equal', NotEqual: 'notEqual', GreaterThan: 'greaterThan', GreaterThanOrEqual: 'greaterThanOrEqual',
-  LessThan: 'lessThan', LessThanOrEqual: 'lessThanOrEqual', Between: 'between', NotBetween: 'notBetween', Above: 'above', Below: 'below', TopN: 'topN' } as const)
+  LessThan: 'lessThan', LessThanOrEqual: 'lessThanOrEqual', Between: 'between', NotBetween: 'notBetween', Above: 'above', Below: 'below', TopN: 'topN',
+  BottomN: 'bottomN', TopPercent: 'topPercent', BottomPercent: 'bottomPercent' } as const)
 export const TableStringCompareTypeEnum = Object.freeze({ Equal: 'equal', NotEqual: 'notEqual', Contains: 'contains', NotContains: 'notContains', StartsWith: 'startsWith', EndsWith: 'endsWith' } as const)
 export const TableDateCompareTypeEnum = Object.freeze({ Equal: 'equal', NotEqual: 'notEqual', After: 'after', AfterOrEqual: 'afterOrEqual', Before: 'before', BeforeOrEqual: 'beforeOrEqual',
   Between: 'between', NotBetween: 'notBetween', Today: 'today', Yesterday: 'yesterday', Tomorrow: 'tomorrow', ThisWeek: 'thisWeek', LastWeek: 'lastWeek', NextWeek: 'nextWeek',

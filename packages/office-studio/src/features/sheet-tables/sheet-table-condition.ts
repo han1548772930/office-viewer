@@ -8,7 +8,8 @@ import { DateSystem } from '../sheet-workbench/number-format-engine/date-system.
 import { conditionalFormatUtf8Size } from '../conditional-formatting/conditional-format-source-budget.ts'
 
 export const TABLE_STRING_COMPARISONS = ['equal', 'notEqual', 'contains', 'notContains', 'startsWith', 'endsWith'] as const
-export const TABLE_NUMBER_COMPARISONS = ['equal', 'notEqual', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual', 'between', 'notBetween', 'above', 'below', 'topN'] as const
+const TABLE_RANK_COMPARISONS = ['topN', 'bottomN', 'topPercent', 'bottomPercent'] as const
+export const TABLE_NUMBER_COMPARISONS = ['equal', 'notEqual', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual', 'between', 'notBetween', 'above', 'below', ...TABLE_RANK_COMPARISONS] as const
 export const TABLE_DATE_RELATIVE_COMPARISONS = ['today', 'yesterday', 'tomorrow', 'thisWeek', 'lastWeek', 'nextWeek', 'thisMonth', 'lastMonth', 'nextMonth',
   'thisQuarter', 'lastQuarter', 'nextQuarter', 'thisYear', 'lastYear', 'nextYear', 'yearToDate'] as const
 export const TABLE_DATE_COMPARISONS = ['equal', 'notEqual', 'after', 'afterOrEqual', 'before', 'beforeOrEqual', 'between', 'notBetween',
@@ -16,6 +17,7 @@ export const TABLE_DATE_COMPARISONS = ['equal', 'notEqual', 'after', 'afterOrEqu
 export const TABLE_CONDITION_LIMITS = { depth: 8, nodes: 128, children: 16, textBytes: 1_048_576 } as const
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)
 const contains = <T extends string>(items: readonly T[], value: unknown): value is T => typeof value === 'string' && items.some(item => item === value)
+export const isSheetTableRankComparison = (value: unknown): value is (typeof TABLE_RANK_COMPARISONS)[number] => contains(TABLE_RANK_COMPARISONS, value)
 const between = (operator: string) => operator === 'between' || operator === 'notBetween'
 const isRelative = (operator: string) => contains(TABLE_DATE_RELATIVE_COMPARISONS, operator)
 const pad = (value: number, length = 2) => String(value).padStart(length, '0')
@@ -71,7 +73,10 @@ export function normalizeSheetTableConditionInfo(value: unknown): SheetTableCond
         return { conditionType, compareType, expectedValue: [Math.min(first, second), Math.max(first, second)] }
       }
       const expected = finiteNumber(expectedValue)
-      if (compareType === 'topN' && (!Number.isSafeInteger(expected) || expected < 1 || expected > 1_048_576)) throw new RangeError('前N项须为1至1048576的整数。')
+      if (isSheetTableRankComparison(compareType)) {
+        const maximum = compareType.endsWith('Percent') ? 100 : 1_048_576
+        if (!Number.isSafeInteger(expected) || expected < 1 || expected > maximum) throw new RangeError(`排名筛选须为 1 至 ${maximum} 的整数。`)
+      }
       return { conditionType, compareType, expectedValue: expected }
     }
     if (conditionType === 'date') {
@@ -145,9 +150,10 @@ export function sheetTableDateOperandSerial(text: string, date1904 = false): num
   return calendarSerial(Number(parts[1]), Number(parts[2]), Number(parts[3]), date1904)
     + (Number(parts[4] ?? 0) * 3600 + Number(parts[5] ?? 0) * 60 + Number(parts[6] ?? 0) + Number(`0.${parts[7] ?? 0}`)) / 86400
 }
-function topThreshold(values: readonly number[], size: number): number | undefined {
+function rankThreshold(values: readonly number[], size: number, bottom: boolean): number | undefined {
   const heap: number[] = []
-  for (const value of values) {
+  for (const item of values) {
+    const value = bottom ? -item : item
     if (heap.length < size) {
       heap.push(value)
       let child = heap.length - 1
@@ -159,7 +165,7 @@ function topThreshold(values: readonly number[], size: number): number | undefin
         if (heap[parent]! <= heap[child]!) break; [heap[parent], heap[child]] = [heap[child]!, heap[parent]!]; parent = child }
     }
   }
-  return heap[0]
+  return heap[0] === undefined ? undefined : bottom ? -heap[0] : heap[0]
 }
 function ordinaryNumber(operator: string, value: number | null, expected: number, upper: number): boolean {
   switch (operator) {
@@ -178,7 +184,7 @@ function ordinaryNumber(operator: string, value: number | null, expected: number
 export function compileSheetTableCondition(source: unknown, context: SheetTableConditionContext): (cell: SpreadsheetCell | undefined) => boolean {
   const info = normalizeSheetTableConditionInfo(source), date1904 = context.workbook?.date1904 ?? false, now = context.now ?? Date.now()
   let numeric: number[] | undefined, average: number | undefined
-  const thresholds = new Map<number, number | undefined>()
+  const thresholds = new Map<string, number | undefined>()
   const numbers = () => {
     if (!numeric) {
       numeric = []
@@ -205,13 +211,21 @@ export function compileSheetTableCondition(source: unknown, context: SheetTableC
       return cell => matches(stringConditionValue(cell)) !== (node.compareType === 'notEqual' || node.compareType === 'notContains')
     }
     if (node.conditionType === 'number') {
-      if (node.compareType === 'above' || node.compareType === 'below' || node.compareType === 'topN') {
-        numbers()
-        const size = node.compareType === 'topN' ? node.expectedValue : 1
-        if (node.compareType === 'topN' && !thresholds.has(size)) thresholds.set(size, topThreshold(numeric!, size))
-        const threshold = node.compareType === 'topN' ? thresholds.get(size) : average
+      if (node.compareType === 'above' || node.compareType === 'below') {
+        numbers(); const threshold = average
         return cell => { const value = sheetTableConditionNumber(cell); return value !== null && Number.isFinite(value) && threshold !== undefined
-          && (node.compareType === 'above' ? value > threshold : node.compareType === 'below' ? value < threshold : value >= threshold) }
+          && (node.compareType === 'above' ? value > threshold : value < threshold) }
+      }
+      if (isSheetTableRankComparison(node.compareType) && 'expectedValue' in node && typeof node.expectedValue === 'number') {
+        const values = numbers(), bottom = node.compareType.startsWith('bottom')
+        // ONLYOFFICE 9.4 SDK rank filters truncate percentage to a count, with at least one result.
+        const size = Math.min(values.length, node.compareType.endsWith('Percent')
+          ? Math.max(1, Math.floor(values.length * node.expectedValue / 100)) : node.expectedValue)
+        const key = `${bottom}:${size}`
+        if (!thresholds.has(key)) thresholds.set(key, rankThreshold(values, size, bottom))
+        const threshold = thresholds.get(key)
+        return cell => { const value = sheetTableConditionNumber(cell); return value !== null && Number.isFinite(value) && threshold !== undefined
+          && (bottom ? value <= threshold : value >= threshold) }
       }
       const operand = 'expectedValue' in node ? node.expectedValue : 0
       const expected = Array.isArray(operand) ? operand[0] : operand

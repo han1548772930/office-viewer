@@ -3,6 +3,8 @@ import { cloneModel } from '../../../domain/serialization'
 import { blockAtPoint, documentId, orderedSelection, runText, type DocumentRun, type DocumentSelection } from '../model/document-model'
 import { documentRevisionState, documentRevisionTargets, markDocumentRevisionDecision, rebaseDocumentRevisionsForEdit,
   setDocumentRevisionState, sortDocumentRevisions, type DocumentTrackedRevision } from '../model/document-revisions'
+import { assertDocumentReviewUnlocked, hasEnforcedNativeDocumentProtection, isDocumentReviewOnly, nativeDocumentReviewPasswordRequired,
+  nativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../model/document-review-protection'
 import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { replaceSelectionText } from './document-text-replacement'
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
@@ -21,10 +23,11 @@ export interface DocumentRevisionInfo {
   editable: boolean
 }
 export interface DocumentReviewState {
-  /** Effective tracking for this editor; a session override takes precedence. */
+  /** Native review-only protection takes precedence over the session and global preferences. */
   tracking: boolean
   globalTracking: boolean
   localTracking: boolean | null
+  nativeProtection: { mode?: string; enforced: boolean; reviewOnly: boolean; passwordRequired: boolean }
   items: DocumentRevisionInfo[]
   unresolved: number
 }
@@ -37,6 +40,7 @@ function range(targets: Lookup, change: DocumentTrackedRevision): DocumentSelect
 }
 
 export function setDocumentRevisionTracking(model: DocumentModel, enabled: boolean, permission: DocumentPermissionContext): void {
+  assertDocumentReviewUnlocked(model)
   if (typeof enabled !== 'boolean') throw new TypeError('修订开关必须为布尔值。')
   assertDocumentPermission(model.permissionRules ?? [], permission, 'edit')
   const state = documentRevisionState(model)
@@ -47,6 +51,7 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
   trackingOverride?: boolean): DocumentReviewState {
   assertDocumentPermission(model.permissionRules ?? [], permission, 'view')
   const state = documentRevisionState(model), targets = documentRevisionTargets(model)
+  const protection = nativeDocumentReviewProtection(model), reviewOnly = isDocumentReviewOnly(model)
   const items: DocumentRevisionInfo[] = []
   const visibility = new Map<string, { view: boolean; edit: boolean }>()
   for (const change of state.changes) {
@@ -63,10 +68,11 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
     if (!selection || !block) continue
     const text = change.kind === 'deletion' ? runText(change.runs) : runText(block.runs).slice(change.startOffset, change.endOffset)
     const { id, kind, author, authorId, date } = change
-    items.push({ id, kind, author, authorId, date, text, selection, editable: access.edit })
+    items.push({ id, kind, author, authorId, date, text, selection, editable: !reviewOnly && access.edit })
   }
-  return { tracking: trackingOverride ?? state.tracking, globalTracking: state.tracking, localTracking: trackingOverride ?? null,
-    items, unresolved: showUnresolved ? state.unresolved.length : 0 }
+  return { tracking: reviewOnly || (trackingOverride ?? state.tracking), globalTracking: state.tracking, localTracking: trackingOverride ?? null,
+    nativeProtection: { mode: protection?.edit, enforced: hasEnforcedNativeDocumentProtection(protection), reviewOnly,
+      passwordRequired: reviewOnly && nativeDocumentReviewPasswordRequired(protection) }, items, unresolved: showUnresolved ? state.unresolved.length : 0 }
 }
 
 function selectedDocumentRevisions(model: DocumentModel, targets: Lookup, changes: readonly DocumentTrackedRevision[], scope: DocumentRevisionScope): DocumentTrackedRevision[] {
@@ -120,6 +126,7 @@ function rejectSelected(model: DocumentModel, changes: readonly DocumentTrackedR
 /** Apply decisions only to an isolated transaction candidate. */
 export function resolveDocumentRevisions(model: DocumentModel, decision: DocumentRevisionDecision, scope: DocumentRevisionScope,
   permission: DocumentPermissionContext): DocumentRevisionDecisionResult {
+  assertDocumentReviewUnlocked(model)
   if (decision !== 'accept' && decision !== 'reject') throw new TypeError('修订处理方式无效。')
   assertDocumentPermission(model.permissionRules ?? [], permission, 'view')
   assertDocumentPermission(model.permissionRules ?? [], permission, 'edit')
@@ -193,5 +200,6 @@ export function createDocumentRevisionPreview(model: DocumentModel, mode: Docume
     underlineProjectedInsertions(detached, withDeletedText)
   }
   setDocumentRevisionState(detached, { ...state, tracking: false, changes: [] })
+  setNativeDocumentReviewProtection(detached, undefined)
   return detached
 }

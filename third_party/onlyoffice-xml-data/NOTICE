@@ -28,3 +28,18 @@ Numeric recognition uses the project's lossless reader; ambiguous locale dates a
 upstream collision ordering still require parity work and Office fixtures.
 The original source header is retained in the Rust port. Original license and
 additional attribution are retained alongside this file. No GUI assets copied.
+
+Excel XML Spreadsheet 2003 workbook path uses the same core revision:
+core/OOXML/XlsxFormat/XlsxFlat.cpp, Worksheets/SheetData.cpp and
+Styles/Xfs.cpp are reference for workbook and worksheet projection. The project
+uses bounded, namespace-aware Rust readers and its own workbook DTOs for indexed
+rows/cells, merges, R1C1 formulas, styles, views and supported rules. OOXML
+round-trip stores the original source independently of the edited grid. The
+ranking filter additionally follows the threshold/tie behavior in the local
+cryptpad/onlyoffice-web-comp distribution, commit
+99dbe255893b82fba46b82b337c571eb7d41f668, path
+public/packages/onlyoffice/9.4.0-develop/sdkjs/cell/sdk-all.js, and the form in
+web-apps f79972a400c3a696490094961772d1f86fac1b82,
+apps/spreadsheeteditor/main/app/view/AutoFilterDialog.js. No bundled JS or assets
+are copied for the ranking filter. Legacy metadata not projected stays in the
+original source rather than being executed or declared editable.

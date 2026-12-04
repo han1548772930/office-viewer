@@ -27,6 +27,7 @@ import { sheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
 import { pasteSheetClipboardEmbeddings } from './sheet-embedding-clipboard.ts'
 import { rewriteSheetShapeFormulaBindings } from './sheet-worksheet-references.ts'
 import { drainSheetRangePlan, sheetRangePositions } from './sheet-range-execution.ts'
+import { pasteSheetClipboardCellComments, removeSheetClipboardCellComments } from './sheet-clipboard-cell-comments.ts'
 
 export * from './sheet-clipboard-types.ts'
 export * from './sheet-clipboard-data.ts'
@@ -82,6 +83,7 @@ export function* iterateSheetClipboardPastePlan(
     if (JSON.stringify(snapshot.source!.range) !== JSON.stringify(location.range)) return failed('stale-source')
   }
   const actualMode = snapshot.formulaOnly && mode === 'all' ? 'formulas' : mode
+  if (actualMode === 'comments' && !snapshot.cellNotes?.length) return failed('empty-clipboard')
   if (snapshot.externalFormat === 'text' && (actualMode === 'formats' || actualMode === 'columnWidths')) {
     return { sheetChanges: [], metadataChanged: false, result: { accepted: false, changed: false, ranges: [], issues: [] } }
   }
@@ -100,7 +102,7 @@ export function* iterateSheetClipboardPastePlan(
   if (move && move.sourceSheetId === move.targetSheetId && sheetRangesEqual(move.sourceRange, move.targetRange)) {
     return { sheetChanges: [], metadataChanged: false, result: { accepted: true, changed: false, ranges: geometry.ranges.map(range => ({ ...range })), issues: [] } }
   }
-  if (actualMode !== 'formats' && actualMode !== 'columnWidths') {
+  if (actualMode !== 'comments' && actualMode !== 'formats' && actualMode !== 'columnWidths') {
     assertFormulaSpillContentEdit(originalTarget, move?.sourceSheetId === originalTarget.id
       ? [...geometry.ranges, move.sourceRange] : geometry.ranges)
   }
@@ -150,6 +152,7 @@ export function* iterateSheetClipboardPastePlan(
       delete sourceDraft.cells[key]; includePosition(sourceDraft.id, cell.row, cell.col)
     }
     sourceDraft.mergedRanges = sourceDraft.mergedRanges.filter(merge => !sheetRangesIntersect(merge, move.sourceRange))
+    removeSheetClipboardCellComments(sourceDraft, move.sourceRange)
     trimSheetClipboardRangeResources(sourceDraft, [move.sourceRange], true, true)
     if (themeSource?.rangeThemeRules?.length || originalTarget.rangeThemeRules?.length) {
       const themes = planSheetRangeThemeCut(themeSource?.rangeThemeRules ?? [], originalTarget.rangeThemeRules ?? [],
@@ -157,6 +160,7 @@ export function* iterateSheetClipboardPastePlan(
       sourceDraft.rangeThemeRules = themes.sourceRules; targetDraft.rangeThemeRules = themes.targetRules
     }
   }
+  if (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments') pasteSheetClipboardCellComments(targetDraft, snapshot, geometry)
   if (actualMode === 'columnWidths') {
     const columnVisibility = { ...targetDraft, columnCount: Math.max(targetDraft.columnCount ?? 16_384, geometry.columns.at(-1)! + 1) }
     const hiddenColumns = hiddenSheetColumns(columnVisibility)
@@ -168,7 +172,7 @@ export function* iterateSheetClipboardPastePlan(
         delete targetDraft.columnWidths[destination]
       }
     }
-  } else {
+  } else if (actualMode !== 'comments') {
     for (const address of sheetRangePositions(geometry.rows, geometry.columns,
       { sourceRows: snapshot.rows.length, sourceColumns: snapshot.columns.length, direction: 'copy' })) {
       const { sourceRowOffset: sourceRow, sourceColOffset: sourceCol, rowOffset: row, colOffset: column } = address
@@ -207,7 +211,7 @@ export function* iterateSheetClipboardPastePlan(
   pasteSheetClipboardImages(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardEmbeddings(candidate, target, snapshot, geometry, actualMode, move)
   yield processed
-  if (snapshot.copyType !== 'cut' && actualMode !== 'formats' && actualMode !== 'columnWidths') {
+  if (snapshot.copyType !== 'cut' && actualMode !== 'comments' && actualMode !== 'formats' && actualMode !== 'columnWidths') {
     // Geometry describes actual writes, including explicit empty cells and
     // filtered gaps. Diff-only discovery would allow formula fill to replace
     // a deliberately empty paste value.

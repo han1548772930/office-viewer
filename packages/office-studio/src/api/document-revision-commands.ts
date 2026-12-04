@@ -1,6 +1,9 @@
 import { shallowReactive } from 'vue'
+import type { OfficeComputeClient } from '../compute/client'
 import type { DocumentModel } from '../domain/model'
 import type { OfficeStudio } from './office-studio'
+import { registerDocumentReviewProtectionCommands } from './document-review-protection-commands'
+import { assertDocumentReviewUnlocked } from '../features/document/model/document-review-protection'
 import { registerDocumentAutoCorrectCommands } from './document-auto-correct-commands'
 import { assertDocumentSnapshotViewPermission } from './document-snapshot-permissions'
 import { prepareDocumentRevisionCandidate, type DocumentRevisionActor } from '../features/document/model/document-revisions'
@@ -47,7 +50,8 @@ export function prepareDocumentRevisionActor(api: OfficeStudio, unitId: string, 
   return prepareDocumentRevisionCandidate(candidate, { userId, trackingOverride: documentRevisionTrackingOverride(api, unitId, userId) })
 }
 
-export function registerDocumentRevisionCommands(api: OfficeStudio): void {
+export function registerDocumentRevisionCommands(api: OfficeStudio, client: OfficeComputeClient): void {
+  registerDocumentReviewProtectionCommands(api, client)
   registerDocumentAutoCorrectCommands(api)
   const current = (input: DocumentReviewExecutionContext) => {
     const model = api.getDocumentModel(input.unitId)
@@ -76,6 +80,7 @@ export function registerDocumentRevisionCommands(api: OfficeStudio): void {
     if (api.isReadOnly) throw new Error('当前工作台只读，不能更改修订跟踪。')
     assertDocumentPermission(model.permissionRules ?? [], context, 'view')
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit')
+    assertDocumentReviewUnlocked(model)
     if (input.enabled !== null && typeof input.enabled !== 'boolean') throw new TypeError('本人的修订跟踪开关无效。')
     const preferences = trackingPreferences(api, input.unitId)
     if (!preferences) throw new Error('修订会话已关闭。')

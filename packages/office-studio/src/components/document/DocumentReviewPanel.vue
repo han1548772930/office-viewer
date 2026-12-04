@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { Alert, Button, Drawer, Empty, Form, FormItem, Modal, Pagination, Select, Space, Tag, theme } from 'antdv-next'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { Alert, Button, Drawer, Empty, Form, FormItem, InputPassword, Modal, Pagination, Select, Space, Tag, theme } from 'antdv-next'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { DocumentReviewPanelAction } from '../../api/document-revision-commands'
 import type { FDocument } from '../../api/facade'
 import type { DocumentModel } from '../../domain/model'
@@ -19,15 +19,20 @@ const trackingModes = [
   { value: 'local-on', label: '仅为我开启' }, { value: 'local-off', label: '仅为我关闭' },
   { value: 'global-on', label: '为所有人开启' }, { value: 'global-off', label: '为所有人关闭' },
 ] as const
-const trackingMode = computed(() => state.value?.localTracking == null
+const reviewOnly = computed(() => state.value?.nativeProtection.reviewOnly === true)
+const trackingMode = computed(() => reviewOnly.value ? 'review-only' : state.value?.localTracking == null
   ? (state.value?.globalTracking ? 'global-on' : 'global-off') : (state.value.localTracking ? 'local-on' : 'local-off'))
 const autoCorrectOpen = ref(false)
+const protectionMode = ref<'protect' | 'unprotect'>()
+const protectionPassword = ref(''), protectionConfirm = ref(''), protectionError = ref(''), protecting = ref(false)
+let protectionRequest: AbortController | undefined
 const preview = shallowRef<{ model: DocumentModel; selection: DocumentSelection; mode: DocumentRevisionPreviewMode }>()
 const current = computed(() => state.value?.items.find(item => item.id === selectedId.value))
 const mutationsDisabled = computed(() => props.readOnly || props.navigationDisabled)
+const reviewActionsDisabled = computed(() => mutationsDisabled.value || reviewOnly.value)
 const allEditable = computed(() => {
   const summary = state.value
-  return !!summary && !mutationsDisabled.value && summary.unresolved === 0 && !!summary.items.length && summary.items.every(item => item.editable)
+  return !!summary && !reviewActionsDisabled.value && summary.unresolved === 0 && !!summary.items.length && summary.items.every(item => item.editable)
 })
 const visibleItems = computed(() => state.value?.items.slice((page.value - 1) * pageSize, page.value * pageSize) ?? [])
 let loadedRevision: number | undefined
@@ -48,9 +53,39 @@ function refresh(): void {
 watch(() => [props.open, props.documentApi, props.modelRevision, props.userId], () => {
   preview.value = undefined
   if (props.open) guarded(refresh)
-  else autoCorrectOpen.value = false
+  else { autoCorrectOpen.value = false; closeProtection() }
 }, { immediate: true })
-watch(() => [props.documentApi, props.userId], () => { selectedId.value = undefined; state.value = undefined; page.value = 1; if (props.open) guarded(refresh) })
+watch(() => [props.documentApi, props.userId], () => { closeProtection(); selectedId.value = undefined; state.value = undefined; page.value = 1; if (props.open) guarded(refresh) })
+
+onBeforeUnmount(closeProtection)
+
+function closeProtection(): void {
+  protectionRequest?.abort(); protectionRequest = undefined
+  protectionMode.value = undefined; protectionPassword.value = ''; protectionConfirm.value = ''; protectionError.value = ''; protecting.value = false
+}
+function openProtection(): void {
+  if (mutationsDisabled.value || !state.value || (state.value.nativeProtection.enforced && !reviewOnly.value)) return
+  closeProtection()
+  protectionMode.value = reviewOnly.value ? 'unprotect' : 'protect'
+}
+async function applyProtection(): Promise<void> {
+  const api = props.documentApi, mode = protectionMode.value
+  if (!api || !mode || api.getModelRevision() !== loadedRevision || protecting.value || mutationsDisabled.value) return
+  if (mode === 'protect' && protectionPassword.value !== protectionConfirm.value) {
+    protectionError.value = '两次输入的密码不一致。'; return
+  }
+  const request = new AbortController()
+  protectionRequest = request; protecting.value = true; protectionError.value = ''
+  try {
+    await api.setReviewProtection(mode === 'protect', protectionPassword.value, { signal: request.signal })
+    if (protectionRequest !== request) return
+    closeProtection(); guarded(refresh)
+  } catch (cause) {
+    if (protectionRequest === request) protectionError.value = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    if (protectionRequest === request) { protectionRequest = undefined; protecting.value = false }
+  }
+}
 
 function select(item?: DocumentRevisionInfo): void {
   if (!item || props.navigationDisabled || !props.documentApi || props.documentApi.getModelRevision() !== loadedRevision) return
@@ -68,7 +103,7 @@ function setTrackingMode(mode: unknown): void {
   const option = trackingModes.find(entry => entry.value === mode)
   if (!option) return
   guarded(() => {
-    if (mutationsDisabled.value || !props.documentApi || loadedRevision === undefined) return
+    if (reviewActionsDisabled.value || !props.documentApi || loadedRevision === undefined) return
     const enabled = option.value.endsWith('-on')
     if (option.value.startsWith('local-')) props.documentApi.setLocalRevisionTracking(enabled, loadedRevision)
     else props.documentApi.setRevisionTracking(enabled, loadedRevision)
@@ -77,7 +112,7 @@ function setTrackingMode(mode: unknown): void {
 }
 function decide(decision: DocumentRevisionDecision, scope: DocumentRevisionScope, move = false): void {
   guarded(() => {
-    if (mutationsDisabled.value || !props.documentApi || loadedRevision === undefined || 'all' in scope && !allEditable.value) return
+    if (reviewActionsDisabled.value || !props.documentApi || loadedRevision === undefined || 'all' in scope && !allEditable.value) return
     const index = state.value?.items.findIndex(item => item.id === selectedId.value) ?? -1
     const result = props.documentApi.resolveRevisions(decision, scope, loadedRevision)
     refresh()
@@ -123,7 +158,13 @@ defineExpose({ invoke })
     <Alert v-if="error" type="error" :message="error" show-icon />
     <Form v-if="state" layout="vertical">
       <FormItem label="跟踪更改">
-        <Select :value="trackingMode" :options="[...trackingModes]" :disabled="mutationsDisabled" aria-label="跟踪更改" @change="setTrackingMode" />
+        <Select :value="trackingMode" :options="reviewOnly ? [{ value: 'review-only', label: '锁定为跟踪更改' }] : [...trackingModes]"
+          :disabled="reviewActionsDisabled" aria-label="跟踪更改" @change="setTrackingMode" />
+      </FormItem>
+      <FormItem label="编辑限制">
+        <Button :disabled="mutationsDisabled || state.nativeProtection.enforced && !reviewOnly" @click="openProtection">
+          {{ reviewOnly ? '停止仅审阅保护' : '启用仅审阅保护' }}
+        </Button>
       </FormItem>
     </Form>
     <Space wrap>
@@ -147,22 +188,36 @@ defineExpose({ invoke })
         <p class="revision-text" :aria-label="item.kind === 'insertion' ? '插入内容' : '删除内容'">{{ item.text }}</p>
         <Space wrap>
           <Button size="small" :type="selectedId === item.id ? 'primary' : 'default'" :disabled="navigationDisabled" @click="select(item)">定位</Button>
-          <Button size="small" :disabled="mutationsDisabled || !item.editable" @click="decide('accept', { id: item.id })">接受</Button>
-          <Button size="small" :disabled="mutationsDisabled || !item.editable" @click="decide('reject', { id: item.id })">拒绝</Button>
+          <Button size="small" :disabled="reviewActionsDisabled || !item.editable" @click="decide('accept', { id: item.id })">接受</Button>
+          <Button size="small" :disabled="reviewActionsDisabled || !item.editable" @click="decide('reject', { id: item.id })">拒绝</Button>
         </Space>
       </div>
     </div>
     <Pagination v-if="state && state.items.length > pageSize" v-model:current="page" class="review-section" size="small"
       :total="state.items.length" :page-size="pageSize" :show-size-changer="false" />
     <Space v-if="state?.items.length" class="review-section" wrap>
-      <Button :disabled="mutationsDisabled || !current?.editable" @click="decideCurrent('accept', true)">接受并到下一处</Button>
-      <Button :disabled="mutationsDisabled || !current?.editable" @click="decideCurrent('reject', true)">拒绝并到下一处</Button>
-      <Button :disabled="mutationsDisabled || !selection" @click="invoke('accept-selection')">接受选区</Button>
-      <Button :disabled="mutationsDisabled || !selection" @click="invoke('reject-selection')">拒绝选区</Button>
+      <Button :disabled="reviewActionsDisabled || !current?.editable" @click="decideCurrent('accept', true)">接受并到下一处</Button>
+      <Button :disabled="reviewActionsDisabled || !current?.editable" @click="decideCurrent('reject', true)">拒绝并到下一处</Button>
+      <Button :disabled="reviewActionsDisabled || !selection" @click="invoke('accept-selection')">接受选区</Button>
+      <Button :disabled="reviewActionsDisabled || !selection" @click="invoke('reject-selection')">拒绝选区</Button>
       <Button :disabled="!allEditable" @click="decide('accept', { all: true })">接受全部</Button>
       <Button :disabled="!allEditable" @click="decide('reject', { all: true })">拒绝全部</Button>
     </Space>
   </Drawer>
+  <Modal :open="!!protectionMode" :title="protectionMode === 'protect' ? '启用仅审阅保护' : '停止仅审阅保护'"
+    ok-text="确认" cancel-text="取消" :confirm-loading="protecting" destroy-on-hidden @ok="applyProtection" @cancel="closeProtection">
+    <Alert v-if="protectionError" type="error" :message="protectionError" show-icon />
+    <p v-if="protectionMode === 'protect'">编辑将记录为修订。停止保护前无法关闭跟踪或处理修订。</p>
+    <Form v-if="protectionMode === 'protect' || state?.nativeProtection.passwordRequired" layout="vertical">
+      <FormItem :label="protectionMode === 'protect' ? '密码（可选）' : '保护密码'">
+        <InputPassword v-model:value="protectionPassword" :maxlength="15" :disabled="protecting"
+          :autocomplete="protectionMode === 'protect' ? 'new-password' : 'current-password'" />
+      </FormItem>
+      <FormItem v-if="protectionMode === 'protect'" label="确认密码">
+        <InputPassword v-model:value="protectionConfirm" :maxlength="15" :disabled="protecting" autocomplete="new-password" />
+      </FormItem>
+    </Form>
+  </Modal>
   <Modal :open="!!preview" :title="preview?.mode === 'original' ? '原始版预览' : preview?.mode === 'markup' ? '完整标记预览' : '最终版预览'" :width="1000" :footer="null"
     destroy-on-hidden @cancel="preview = undefined">
     <div v-if="preview" class="review-canvas">

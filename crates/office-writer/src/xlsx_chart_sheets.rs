@@ -80,6 +80,7 @@ pub(super) fn validate(workbook: &WorkbookInput) -> Result<(), ExportError> {
             ));
         }
         if !sheet.cells.is_empty()
+            || !sheet.cell_notes.is_empty()
             || !sheet.merged_ranges.is_empty()
             || sheet.auto_filter.is_some()
             || !sheet.data_validations.is_empty()

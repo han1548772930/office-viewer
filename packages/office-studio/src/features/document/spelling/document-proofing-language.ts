@@ -56,7 +56,10 @@ function escapeAttribute(value: string): string { return value.replaceAll('&', '
 const formatCache = new WeakMap<object, { run: NativeProofing; paragraphStyle?: string }>()
 function nativeFormat(metadata?: Record<string, unknown>): { run: NativeProofing; paragraphStyle?: string } {
   const source = object(metadata?.source), format = object(source?.sourceFormat ?? object(source?.details)?.sourceFormat)
-  if (!format || typeof format.propertiesXml !== 'string' || !/:(?:lang|noProof|pStyle|rStyle)\b|<(?:lang|noProof|pStyle|rStyle)\b/.test(format.propertiesXml)) return { run: {} }
+  const recordedStyle = typeof format?.paragraphStyleId === 'string' ? format.paragraphStyleId : undefined
+  if (!format || typeof format.propertiesXml !== 'string' || !/:(?:lang|noProof|pStyle|rStyle)\b|<(?:lang|noProof|pStyle|rStyle)\b/.test(format.propertiesXml)) {
+    return { run: {}, paragraphStyle: recordedStyle }
+  }
   let cached = formatCache.get(format)
   if (cached) return cached
   const namespaces = { w: WORD, ...object(format.namespaces) }
@@ -65,7 +68,7 @@ function nativeFormat(metadata?: Record<string, unknown>): { run: NativeProofing
   const wrapper = xmlElement(`<source ${bindings}>${format.propertiesXml}</source>`)
   const paragraph = nativeChild(wrapper, 'pPr')
   cached = { run: properties(nativeChild(wrapper, 'rPr')),
-    ...(paragraph ? { paragraphStyle: attribute(nativeChild(paragraph, 'pStyle')) } : {}) }
+    paragraphStyle: attribute(nativeChild(paragraph, 'pStyle')) ?? recordedStyle }
   formatCache.set(format, cached)
   return cached
 }
@@ -105,11 +108,13 @@ function styleProperties(styles: Styles, id?: string): DocumentProofingLanguage 
 
 export function documentProofingForParagraph(model: Pick<DocumentModel, 'metadata'>, block: DocumentBlock, fallback: string): (run: InlineRun) => DocumentProofingLanguage {
   const styles = documentStyles(model)
-  const paragraph = { language: fallback, ...styles.defaults, ...modelProofing(model.metadata),
-    ...styleProperties(styles, nativeFormat(block.metadata).paragraphStyle ?? styles.defaultParagraph), ...modelProofing(block.metadata) }
+  const defaults = { language: fallback, ...styles.defaults, ...modelProofing(model.metadata) }
+  const paragraphStyle = nativeFormat(block.metadata).paragraphStyle ?? styles.defaultParagraph
+  const paragraphProofing = modelProofing(block.metadata)
   return run => {
-    const direct = nativeFormat(run.metadata).run
-    return { ...paragraph, ...styleProperties(styles, direct.style), ...direct, ...modelProofing(run.metadata) }
+    const direct = nativeFormat(run.metadata)
+    return { ...defaults, ...styleProperties(styles, direct.paragraphStyle ?? paragraphStyle), ...paragraphProofing,
+      ...styleProperties(styles, direct.run.style), ...direct.run, ...modelProofing(run.metadata) }
   }
 }
 
@@ -119,4 +124,25 @@ export function spellingLanguageOfWord(word: string, proof: DocumentProofingLang
   }
   if (/[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}]/u.test(word)) return proof.bidi ?? proof.language ?? 'und'
   return proof.language ?? 'und'
+}
+
+/** Author override stored on each selected run; retained Word source stays untouched. */
+export function validatedDocumentProofingLanguage(value: DocumentProofingLanguage): DocumentProofingLanguage {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['language', 'eastAsia', 'bidi', 'noProof'].includes(key))) throw new TypeError('校对语言设置无效。')
+  const patch: DocumentProofingLanguage = {}
+  for (const key of ['language', 'eastAsia', 'bidi'] as const) if (Object.hasOwn(value, key)) {
+    const language = canonicalDocumentSpellingLanguage(value[key])
+    if (!language) throw new TypeError('校对语言代码无效。')
+    patch[key] = language
+  }
+  if (Object.hasOwn(value, 'noProof')) {
+    if (typeof value.noProof !== 'boolean') throw new TypeError('校对开关无效。')
+    patch.noProof = value.noProof
+  }
+  if (!Object.keys(patch).length) throw new TypeError('没有校对语言设置。')
+  return patch
+}
+
+export function documentRunProofingMetadata(run: InlineRun, patch: DocumentProofingLanguage): Record<string, unknown> {
+  return { ...run.metadata, documentProofing: { ...modelProofing(run.metadata), ...patch } }
 }

@@ -31,6 +31,8 @@ mod defined_names;
 mod dimensions;
 #[path = "xlsx_axis_styles.rs"]
 mod axis_styles;
+#[path = "xlsx_cell_notes.rs"]
+mod cell_notes;
 #[path = "xlsx_embeds.rs"]
 mod embedded_snapshots;
 #[path = "xlsx_formula_calendar.rs"]
@@ -141,6 +143,8 @@ struct WorkbookInput {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SheetInput {
+    #[serde(default)]
+    cell_notes: Vec<office_io_common::sheet_cell_notes::CellNote>,
     #[serde(default)]
     native_editable_ranges: Vec<office_io_common::sheet_editable_ranges::EditableRange>,
     #[serde(default)]
@@ -2592,6 +2596,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let mut workbook: WorkbookInput = serde_json::from_value(snapshot)
         .map_err(|error| ExportError::invalid(format!("workbook JSON is invalid: {error}")))?;
     validate_rich_font_scripts(&workbook)?;
+    cell_notes::validate(&workbook)?;
     for sheet in &mut workbook.sheets {
         sheet.filter_date1904 = workbook.date1904;
     }
@@ -3034,8 +3039,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 content = chart_sheets::insert_background(content, &background)?;
             } else {
                 let insertion = content
-                    .find("<legacyDrawingHF")
-                    .or_else(|| content.find("<tableParts"))
+                    .find("<tableParts")
                     .or_else(|| content.find("<extLst"))
                     .unwrap_or_else(|| content.find("</worksheet>").unwrap_or(content.len()));
                 content.insert_str(insertion, &background);
@@ -3179,6 +3183,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 drawing_content,
             )?;
         }
+        cell_notes::write_part(&sheet.cell_notes, index, package, &path)?;
         if let Some(objects) =
             native_embeds::write_sheet(sheet, index, &shape_source, package, &path)?
         {
@@ -3258,9 +3263,15 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             let path = format!("xl/externalLinks/externalLink{slot}.xml");
             let content = office_io_common::sheet_external_links::write_link(link).map_err(ExportError::invalid)?;
             link_bytes = link_bytes.saturating_add(content.len());
+            let mut relation_bytes = if link.relationships.is_empty() { 0usize } else { 256 };
             for relation in &link.relationships {
-                link_bytes = link_bytes.saturating_add(relation.target.len() + relation.kind.len() + relation.id.len());
+                let attributes = esc(&relation.target).len() + esc(&relation.kind).len() + esc(&relation.id).len();
+                relation_bytes = relation_bytes.saturating_add(128 + attributes);
             }
+            if relation_bytes > 16 * 1024 * 1024 {
+                return Err(ExportError::invalid("External link relationships exceed the metadata part budget"));
+            }
+            link_bytes = link_bytes.saturating_add(relation_bytes);
             if link_bytes > office_io_common::sheet_external_links::MAX_LINK_BYTES {
                 return Err(ExportError::invalid("External links exceed the package budget"));
             }

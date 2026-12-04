@@ -1,0 +1,101 @@
+import type { OfficeStudio } from './office-studio'
+import type { CellRange, SpreadsheetSheet } from '../domain/model'
+import { SHEET_CELL_NOTE_TEXT_LIMIT, normalizeSheetCellNotes, validSheetNoteCell, type SheetCellNote } from '../domain/sheet-cell-notes'
+import { cloneModel } from '../domain/serialization'
+import { assertNativeSheetOperation } from '../features/sheet-protection/sheet-native-capabilities'
+import { readChartSheet } from '../features/charts/chart-sheet-model'
+
+export const SHEET_CELL_NOTE_COMMANDS = {
+  open: 'sheet.operation.open-cell-note', read: 'sheet.operation.read-cell-note',
+  set: 'sheet.command.set-cell-note', remove: 'sheet.command.remove-cell-note',
+} as const
+
+export interface SheetCellNoteTarget {
+  unitId: string; sheetId: string; row: number; col: number
+  expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string
+}
+export interface SheetCellNoteChange { text: string; visible?: boolean }
+
+type NoteOwner = (target: SheetCellNoteTarget) => boolean
+const editorOwners = new WeakMap<OfficeStudio, Map<string, NoteOwner>>()
+export function bindSheetCellNoteEditor(api: OfficeStudio, unitId: string, open: NoteOwner): () => void {
+  let editors = editorOwners.get(api)
+  if (!editors) { editors = new Map(); editorOwners.set(api, editors) }
+  editors.set(unitId, open)
+  return () => { if (editors.get(unitId) === open) editors.delete(unitId) }
+}
+export function disposeSheetCellNoteEditor(api: OfficeStudio, unitId?: string): void {
+  if (unitId !== undefined) editorOwners.get(api)?.delete(unitId)
+  else editorOwners.delete(api)
+}
+
+export function sheetCellNoteRange(sheet: Pick<SpreadsheetSheet, 'mergedRanges'>, row: number, col: number): CellRange {
+  if (!validSheetNoteCell(row, col)) throw new RangeError('批注单元格超出工作表网格。')
+  return sheet.mergedRanges.find(range => row >= range.startRow && row <= range.endRow && col >= range.startCol && col <= range.endCol)
+    ?? { startRow: row, endRow: row, startCol: col, endCol: col }
+}
+
+/** Mutate only the note record, never the cell, its value or the native source XML. */
+export function changeSheetCellNote(sheet: SpreadsheetSheet, range: CellRange, author: string, change?: SheetCellNoteChange): boolean {
+  const row = range.startRow, col = range.startCol
+  const prior = sheet.cellNotes?.find(note => note.row === row && note.col === col)
+  if (change && (typeof change.text !== 'string' || change.text.length > SHEET_CELL_NOTE_TEXT_LIMIT && change.text !== prior?.text
+    || change.visible !== undefined && typeof change.visible !== 'boolean')) throw new TypeError('批注文字或显示状态无效。')
+  if (!change && !prior || change && prior && prior.text === change.text && prior.visible === (change.visible ?? prior.visible)) return false
+  const records = (sheet.cellNotes ?? []).filter(note => note !== prior)
+  if (change) records.push({ row, col, author: prior?.author ?? author, text: change.text, visible: change.visible ?? prior?.visible ?? false,
+    ...(prior?.anchor ? { anchor: prior.anchor } : {}), ...(prior?.nativeText && change.text === prior.text ? { nativeText: prior.nativeText } : {}) })
+  sheet.cellNotes = normalizeSheetCellNotes(records)
+  if (change) {
+    sheet.rowCount = Math.max(sheet.rowCount ?? 0, row + 1)
+    sheet.columnCount = Math.max(sheet.columnCount ?? 0, col + 1)
+  }
+  return true
+}
+
+function capture(api: OfficeStudio, target: SheetCellNoteTarget) {
+  if (api.isDisposed || !target || !validSheetNoteCell(target.row, target.col)) throw new Error('批注目标已失效。')
+  const { unitId, sheetId } = target, book = api.getWorkbookModel(unitId), sheet = book?.sheets.find(sheet => sheet.id === sheetId)
+  if (!book || !sheet || readChartSheet(sheet)) throw new Error('批注需要存在的网格工作表。')
+  const range = sheetCellNoteRange(sheet, target.row, target.col), user = api.currentUserId
+  const revision = api.getWorkbookRevision(unitId), generation = api.editor.history.captureSavepoint(unitId).generation
+  const check = (write: boolean) => {
+    if (api.isDisposed || api.getWorkbookModel(unitId) !== book || api.currentUserId !== user || api.getWorkbookRevision(unitId) !== revision
+      || api.editor.history.captureSavepoint(unitId).generation !== generation
+      || target.expectedUserId !== undefined && target.expectedUserId !== user || target.expectedRevision !== undefined && target.expectedRevision !== revision
+      || target.expectedHistoryGeneration !== undefined && target.expectedHistoryGeneration !== generation) throw new Error('批注期间工作表、用户或历史已改变。')
+    api.assertContentReadAllowed(unitId)
+    api.assertCanViewRange(unitId, sheetId, range)
+    if (write) {
+      if (api.isReadOnly) throw new Error('只读工作簿不能编辑批注。')
+      api.assertCanEditRange(unitId, sheetId, range)
+      assertNativeSheetOperation(sheet, 'objects')
+    }
+  }
+  return { range, sheet, revision, generation, user, check }
+}
+
+export function registerSheetCellNoteCommands(api: OfficeStudio): void {
+  api.registerCommand(SHEET_CELL_NOTE_COMMANDS.open, (target: SheetCellNoteTarget) => {
+    capture(api, target).check(false)
+    return editorOwners.get(api)?.get(target.unitId)?.(target) ?? false
+  })
+  api.registerCommand(SHEET_CELL_NOTE_COMMANDS.read, (target: SheetCellNoteTarget) => {
+    const context = capture(api, target)
+    context.check(false)
+    const note = context.sheet.cellNotes?.find(note => note.row === context.range.startRow && note.col === context.range.startCol)
+    return note && cloneModel(note)
+  })
+  const write = (target: SheetCellNoteTarget, change?: SheetCellNoteChange) => {
+    const context = capture(api, target)
+    context.check(true)
+    return api.commitWorkbook(target.unitId, change ? '编辑单元格批注' : '删除单元格批注', draft => {
+      changeSheetCellNote(draft.sheets.find(sheet => sheet.id === target.sheetId)!, context.range, context.user, change)
+    }, { expectedRevision: context.revision, expectedHistoryGeneration: context.generation, assertCurrent: () => context.check(true), recalculate: false })
+  }
+  api.registerCommand(SHEET_CELL_NOTE_COMMANDS.set, (input: SheetCellNoteTarget & { change: SheetCellNoteChange }) => {
+    if (!input?.change) throw new TypeError('缺少批注编辑内容。')
+    return write(input, input.change)
+  })
+  api.registerCommand(SHEET_CELL_NOTE_COMMANDS.remove, (target: SheetCellNoteTarget) => write(target))
+}

@@ -2,9 +2,11 @@ import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../featu
 import type { DocumentPoint, TextTarget } from '../features/document/model/document-model'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForSelection, resolveDocumentPermission } from '../features/document/permissions/document-permissions'
 import { resolveDocumentBlockHost } from '../features/document/services/document-block-host'
+import { assertDocumentTextSelectionEditable } from '../features/document/services/document-text-formatting'
 import { documentSpellingScope, documentSpellingSelection, validDocumentSpellingReplacement, type DocumentSpellingIssue, type DocumentSpellingOptions } from '../features/document/spelling/document-spelling-model'
-import { DocumentSpellingSession, type DocumentSpellingContext, type DocumentSpellingState } from '../features/document/spelling/document-spelling-session'
+import { DocumentSpellingSession, EMPTY_DOCUMENT_SPELLING_STATE, type DocumentSpellingContext, type DocumentSpellingState } from '../features/document/spelling/document-spelling-session'
 import type { DocumentSpellingWorkerOptions } from '../features/document/spelling/document-spelling-dictionaries'
+import { DOCUMENT_SPELLING_ALL_LANGUAGES, DocumentSpellingPersonalDictionary, type DocumentSpellingPersonalDictionaryView, type DocumentSpellingPersonalEntry } from '../features/document/spelling/document-spelling-personal-dictionary'
 import { DocumentSpellingWorker } from '../features/document/spelling/document-spelling-worker-client'
 import type { DocumentEditorCommandRequest, DocumentEditorCommandResult } from './document-editor-commands'
 import type { OfficeStudio } from './office-studio'
@@ -12,27 +14,47 @@ import type { OfficeStudio } from './office-studio'
 export const DOCUMENT_SPELLING_COMMANDS = {
   open: 'doc.operation.open-spelling', scan: 'doc.operation.check-spelling', configure: 'doc.operation.configure-spelling',
   suggest: 'doc.operation.suggest-spelling', ignore: 'doc.operation.ignore-spelling', replace: 'doc.command.replace-spelling-word',
+  getDictionary: 'doc.operation.get-spelling-personal-dictionary', addDictionaryWord: 'doc.operation.add-spelling-dictionary-word',
+  removeDictionaryWord: 'doc.operation.remove-spelling-dictionary-word', importDictionary: 'doc.operation.import-spelling-dictionary',
 } as const
 export interface DocumentSpellingCommandRequest {
   unitId: string; host?: DocumentAuxiliaryBlockHost; expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string
 }
 interface Unit { session: DocumentSpellingSession; panel?: (point?: DocumentPoint, host?: DocumentAuxiliaryBlockHost) => boolean }
-interface SpellingOffice { units: Map<string, Unit>; options: DocumentSpellingWorkerOptions }
+export type DocumentSpellingAddToDictionaryRequest = DocumentSpellingCommandRequest & ({ issueId: string } | { entry: DocumentSpellingPersonalEntry })
+export type DocumentSpellingRemoveFromDictionaryRequest = DocumentSpellingCommandRequest & { entry: DocumentSpellingPersonalEntry }
+export type DocumentSpellingImportDictionaryRequest = DocumentSpellingCommandRequest & { text: string; language?: string }
+interface SpellingOffice { units: Map<string, Unit>; options: DocumentSpellingWorkerOptions; personal: DocumentSpellingPersonalDictionary }
 const offices = new WeakMap<OfficeStudio, SpellingOffice>()
 function spellingOffice(api: OfficeStudio): SpellingOffice {
   let office = offices.get(api)
-  if (!office) { office = { units: new Map(), options: {} }; offices.set(api, office) }
+  if (!office) { office = { units: new Map(), options: {}, personal: new DocumentSpellingPersonalDictionary() }; offices.set(api, office) }
   return office
 }
 function spellingUnit(api: OfficeStudio, unitId: string): Unit {
   const office = spellingOffice(api)
   let unit = office.units.get(unitId)
-  if (!unit) { unit = { session: new DocumentSpellingSession(new DocumentSpellingWorker(office.options)) }; office.units.set(unitId, unit) }
+  if (!unit) {
+    unit = { session: new DocumentSpellingSession(new DocumentSpellingWorker(office.options), userId => office.personal.snapshot(userId)) }
+    office.units.set(unitId, unit)
+  }
   return unit
 }
-export function documentSpellingSession(api: OfficeStudio, unitId: string): DocumentSpellingSession {
-  return spellingUnit(api, unitId).session
+export function watchDocumentSpelling(api: OfficeStudio, unitId: string, listener: (state: DocumentSpellingState) => void): () => void {
+  const session = spellingUnit(api, unitId).session
+  return session.subscribe(() => {
+    let allowed = false
+    try {
+      const model = api.isDisposed ? undefined : api.getDocumentModel(unitId)
+      if (model) {
+        api.assertContentReadAllowed(unitId)
+        allowed = resolveDocumentPermission(model.permissionRules ?? [], { documentId: unitId, userId: api.currentUserId }, 'view').allowed
+      }
+    } catch { /* A closed or newly restricted unit cannot publish spelling state. */ }
+    listener(allowed ? session.visibleState(api.currentUserId) : EMPTY_DOCUMENT_SPELLING_STATE)
+  })
 }
+export function suspendDocumentSpelling(api: OfficeStudio, unitId: string): void { offices.get(api)?.units.get(unitId)?.session.pause() }
 export function bindDocumentSpellingPanel(api: OfficeStudio, unitId: string, open: NonNullable<Unit['panel']>): () => void {
   const unit = spellingUnit(api, unitId)
   unit.panel = open
@@ -52,7 +74,7 @@ export function captureDocumentSpellingContext(api: OfficeStudio, request: Docum
   const { unitId } = request, host = request.host && { ...request.host }, model = api.getDocumentModel(unitId)
   if (!model) throw new Error('校对文档已关闭。')
   const revision = api.getDocumentRevision(unitId), historyGeneration = api.editor.history.captureSavepoint(unitId).generation
-  const userId = api.currentUserId, activeDocument = api.activeDocumentId, activeKind = api.editor.state.activeKind
+  const userId = api.currentUserId, navigation = api.workbenchNavigationGeneration
   if (request.expectedRevision !== undefined && request.expectedRevision !== revision
     || request.expectedHistoryGeneration !== undefined && request.expectedHistoryGeneration !== historyGeneration
     || request.expectedUserId !== undefined && request.expectedUserId !== userId) throw new Error('校对文档或用户已更改。')
@@ -64,7 +86,7 @@ export function captureDocumentSpellingContext(api: OfficeStudio, request: Docum
     canView: (scoped, target: TextTarget) => !model.permissionRules?.length || resolveDocumentPermission(model.permissionRules, permission, 'view',
       permissionTargetsForBlock(scoped, target.cellBlockId ?? target.blockId)).allowed,
     isCurrent: () => {
-      if (api.isDisposed || api.currentUserId !== userId || api.activeDocumentId !== activeDocument || api.editor.state.activeKind !== activeKind
+      if (api.isDisposed || api.currentUserId !== userId || api.workbenchNavigationGeneration !== navigation
         || api.getDocumentModel(unitId) !== model || api.getDocumentRevision(unitId) !== revision
         || api.editor.history.captureSavepoint(unitId).generation !== historyGeneration) return false
       try { api.assertContentReadAllowed(unitId); return true } catch { return false }
@@ -76,13 +98,24 @@ export function canReplaceDocumentSpellingIssue(api: OfficeStudio, context: Docu
   try {
     if (context.host && resolveDocumentBlockHost(context.model, context.host).linked) return false
     const scoped = documentSpellingScope(context.model, context.host), permission = { documentId: context.unitId, userId: context.userId }
-    const targets = permissionTargetsForSelection(scoped, documentSpellingSelection(issue))
+    const selection = documentSpellingSelection(issue)
+    assertDocumentTextSelectionEditable(scoped, selection)
+    const targets = permissionTargetsForSelection(scoped, selection)
     return resolveDocumentPermission(context.model.permissionRules ?? [], permission, 'edit', targets).allowed
   } catch { return false }
 }
 
 export function registerDocumentSpellingCommands(api: OfficeStudio, options: DocumentSpellingWorkerOptions = {}): void {
-  spellingOffice(api).options = { ...options }
+  const office = spellingOffice(api)
+  const { personalDictionary, ...workerOptions } = options
+  office.options = workerOptions
+  office.personal = new DocumentSpellingPersonalDictionary(personalDictionary)
+  const mutateDictionary = <T>(userId: string, apply: () => T): T => {
+    const previous = office.personal.snapshot(userId)
+    const result = apply()
+    if (office.personal.snapshot(userId) !== previous) for (const unit of office.units.values()) unit.session.refreshPersonalDictionary(userId)
+    return result
+  }
   const capture = (input: DocumentSpellingCommandRequest) => {
     const context = captureDocumentSpellingContext(api, input)
     return { context, unit: spellingUnit(api, context.unitId) }
@@ -92,13 +125,36 @@ export function registerDocumentSpellingCommands(api: OfficeStudio, options: Doc
     return unit.panel?.(input.point, context.host) ?? false
   })
   api.registerCommand<DocumentSpellingCommandRequest & { refresh?: boolean; debounce?: boolean }, DocumentSpellingState>(DOCUMENT_SPELLING_COMMANDS.scan,
-    input => { const { context, unit } = capture(input); return unit.session.scan(context, input) }, { asynchronous: true })
+    input => {
+      const { context, unit } = capture(input)
+      if (input.refresh) office.personal.snapshot(context.userId, true)
+      return unit.session.scan(context, input)
+    }, { asynchronous: true })
   api.registerCommand<DocumentSpellingCommandRequest & { options: Partial<DocumentSpellingOptions> }, DocumentSpellingState>(DOCUMENT_SPELLING_COMMANDS.configure,
     input => { const { context, unit } = capture(input); return unit.session.configure(context, input.options) }, { asynchronous: true })
   api.registerCommand<DocumentSpellingCommandRequest & { issueId: string }, string[]>(DOCUMENT_SPELLING_COMMANDS.suggest,
     input => { const { context, unit } = capture(input); return unit.session.suggestions(context, input.issueId) }, { asynchronous: true })
   api.registerCommand<DocumentSpellingCommandRequest & { issueId: string; all: boolean }, boolean>(DOCUMENT_SPELLING_COMMANDS.ignore,
     input => { const { context, unit } = capture(input); return unit.session.ignore(context, input.issueId, input.all) })
+  api.registerCommand<DocumentSpellingCommandRequest, DocumentSpellingPersonalDictionaryView>(DOCUMENT_SPELLING_COMMANDS.getDictionary, input => {
+    const context = captureDocumentSpellingContext(api, input)
+    return office.personal.snapshot(context.userId).view
+  })
+  api.registerCommand<DocumentSpellingAddToDictionaryRequest, boolean>(DOCUMENT_SPELLING_COMMANDS.addDictionaryWord, input => {
+    const { context, unit } = capture(input)
+    // Like ONLYOFFICE's Add to Dictionary, adding a checked occurrence adds the literal word for all languages.
+    const entry = 'issueId' in input
+      ? { word: unit.session.requireIssue(context, input.issueId).word, language: DOCUMENT_SPELLING_ALL_LANGUAGES } : input.entry
+    return mutateDictionary(context.userId, () => office.personal.add(context.userId, entry))
+  })
+  api.registerCommand<DocumentSpellingRemoveFromDictionaryRequest, boolean>(DOCUMENT_SPELLING_COMMANDS.removeDictionaryWord, input => {
+    const context = captureDocumentSpellingContext(api, input)
+    return mutateDictionary(context.userId, () => office.personal.remove(context.userId, input.entry))
+  })
+  api.registerCommand<DocumentSpellingImportDictionaryRequest, number>(DOCUMENT_SPELLING_COMMANDS.importDictionary, input => {
+    const context = captureDocumentSpellingContext(api, input)
+    return mutateDictionary(context.userId, () => office.personal.import(context.userId, input.text, input.language ?? DOCUMENT_SPELLING_ALL_LANGUAGES))
+  })
   api.registerCommand<DocumentSpellingCommandRequest & { issueId: string; replacement: string }, DocumentEditorCommandResult>(DOCUMENT_SPELLING_COMMANDS.replace, input => {
     const { context, unit } = capture(input), issue = unit.session.requireIssue(context, input.issueId)
     if (!validDocumentSpellingReplacement(input.replacement)) throw new TypeError('拼写替换必须是非空的普通文本。')

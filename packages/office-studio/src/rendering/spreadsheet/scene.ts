@@ -107,6 +107,8 @@ export interface SpreadsheetSceneOptions {
   checkboxStaticState?: (row: number, column: number) => { checked: boolean } | undefined
   validationInvalid?: (row: number, column: number) => boolean
   validationInvalidColor?: string
+  cellNoteAt?: (row: number, column: number) => boolean
+  cellNoteColor?: string
   canViewCell?: (row: number, column: number) => boolean
 }
 export function displayCell(cell: ExcelCellView | undefined, date1904 = false, region?: string, previewPattern?: string): string {
@@ -320,7 +322,8 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
         fontOverrides: { bold: conditionalStyle.bold, italic: conditionalStyle.italic } }))
     }
     if (!foregroundOnly) foreground.push(...sparklineCommandsForCell(geometry.sheet, cell, rect, sparklineContext).map(command => ({ ...command, clip: intersectRect(command.clip ?? rect, clip) })))
-    if (!foregroundOnly && options.validationInvalid?.(row, column)) foreground.push(...createSheetValidationInvalidMarker(
+    if (options.cellNoteAt?.(row, column)) foreground.push(...createSheetValidationInvalidMarker(rect, clip, z, options.cellNoteColor ?? '#c93a32'))
+    else if (!foregroundOnly && options.validationInvalid?.(row, column)) foreground.push(...createSheetValidationInvalidMarker(
       rect, clip, z, options.validationInvalidColor ?? '#fe4b4b'))
   }
   for (const pane of panes) {

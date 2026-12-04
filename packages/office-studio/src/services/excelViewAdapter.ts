@@ -3,6 +3,7 @@ import { normalizeNativeSheetProtection, type NativeSheetProtection } from '../d
 import { normalizeNativeWorkbookProtection, type NativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
 import { readSheetFreeze, type SheetFreezeView } from '../domain/sheet-freeze.ts'
 import type { CellScalar, CellStyle, SpreadsheetSheet, ChartModel, PivotCacheModel, PivotTableModel, SheetTableModel, WorkbookModel, SpreadsheetCell, SheetDataValidationRule, SheetRangeProtectionRule, SheetWorksheetProtectionRule, SheetOutlineState, SheetAutoFilter, SparklineSpec, SheetConditionalFormatRule, SlicerCacheModel, SlicerModel } from '../domain/model.ts'
+import { normalizeSheetCellNotes, type SheetCellNote } from '../domain/sheet-cell-notes.ts'
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model.ts'
 import { normalizeWorkbookExternalLinks, type WorkbookExternalLinks } from '../domain/sheet-external-links.ts'
 import { normalizeWorkbookCalculationSettings, type IWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
@@ -146,6 +147,7 @@ export interface ExcelSheetView {
   rangeProtectionRules?: SheetRangeProtectionRule[]
   /** null explicitly removes protection; an omitted value preserves its source. */
   nativeEditableRanges?: NativeSheetEditableRange[]
+  cellNotes?: SheetCellNote[]
   nativeProtection?: NativeSheetProtection | null
   worksheetProtection?: SheetWorksheetProtectionRule | null
   conditionalFormats?: SheetConditionalFormatRule[]
@@ -259,6 +261,7 @@ function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
         dataValidations: sheet.dataValidations ? cloneModel(sheet.dataValidations) : undefined,
         rangeProtectionRules: sheet.rangeProtectionRules?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })), allowedUserIds: [...rule.allowedUserIds] })),
         nativeEditableRanges: sheet.nativeEditableRanges === undefined ? undefined : normalizeNativeEditableRanges(sheet.nativeEditableRanges),
+        cellNotes: sheet.cellNotes === undefined ? undefined : cloneModel(sheet.cellNotes),
         nativeProtection: sheet.nativeProtection ? normalizeNativeSheetProtection(sheet.nativeProtection) : null,
         worksheetProtection: sheet.worksheetProtection ? { ...sheet.worksheetProtection, allowedUserIds: [...sheet.worksheetProtection.allowedUserIds] } : null,
         conditionalFormats: sheet.conditionalFormats?.map(cloneConditionalFormatRule),
@@ -460,6 +463,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
         conditionalFormats: (source.conditionalFormats ?? original?.conditionalFormats)?.map(cloneConditionalFormatRule),
         rangeProtectionRules: source.rangeProtectionRules?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })), allowedUserIds: [...rule.allowedUserIds] })) ?? original?.rangeProtectionRules,
         nativeEditableRanges: source.nativeEditableRanges === undefined ? original?.nativeEditableRanges : normalizeNativeEditableRanges(source.nativeEditableRanges),
+        cellNotes: source.cellNotes === undefined ? original?.cellNotes : normalizeSheetCellNotes(source.cellNotes),
         nativeProtection: source.nativeProtection === null ? undefined : source.nativeProtection === undefined ? original?.nativeProtection : normalizeNativeSheetProtection(source.nativeProtection),
         worksheetProtection: source.worksheetProtection === null ? undefined : source.worksheetProtection === undefined ? original?.worksheetProtection
           : { ...source.worksheetProtection, allowedUserIds: [...source.worksheetProtection.allowedUserIds] },

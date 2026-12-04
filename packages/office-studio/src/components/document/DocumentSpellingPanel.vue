@@ -1,23 +1,29 @@
 <script setup lang="ts">
 import { Alert, Button, Drawer, Form, FormItem, Input, Select, Space, Spin, Switch, Tag, theme } from 'antdv-next'
 import { computed, ref, watch } from 'vue'
+import DocumentSpellingDictionary from './DocumentSpellingDictionary.vue'
+import type { DocumentSpellingPersonalEntry } from '../../features/document/spelling/document-spelling-personal-dictionary'
 import { BUNDLED_DOCUMENT_SPELLING_LANGUAGES } from '../../features/document/spelling/document-spelling-dictionaries'
 import { validDocumentSpellingReplacement, type DocumentSpellingIssue, type DocumentSpellingOptions } from '../../features/document/spelling/document-spelling-model'
 import type { DocumentSpellingState } from '../../features/document/spelling/document-spelling-session'
 
-const props = defineProps<{ open: boolean; state: DocumentSpellingState; issue?: DocumentSpellingIssue; suggestions: readonly string[]; suggestionsLoading: boolean; canReplace: boolean; error?: string }>()
+const props = defineProps<{ open: boolean; state: DocumentSpellingState; issue?: DocumentSpellingIssue; suggestions: readonly string[]; suggestionsLoading: boolean; canReplace: boolean; error?: string; dictionaryBusy?: boolean; dictionaryNotice?: string }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; select: [id: string]; ignore: [id: string, all: boolean];
-  replace: [id: string, value: string]; configure: [options: Partial<DocumentSpellingOptions>]; refresh: [] }>()
+  replace: [id: string, value: string]; configure: [options: Partial<DocumentSpellingOptions>]; refresh: []; setLanguage: [id: string, language: string];
+  addIssueToDictionary: [id: string]; addDictionaryWord: [entry: DocumentSpellingPersonalEntry]; removeDictionaryWord: [entry: DocumentSpellingPersonalEntry];
+  importDictionary: [file: File, language: string] }>()
 const { token } = theme.useToken()
-const replacement = ref('')
+const replacement = ref(''), dictionaryOpen = ref(false)
+watch(() => props.open, visible => { if (!visible) dictionaryOpen.value = false })
 const current = computed(() => props.state.issues.findIndex(item => item.id === props.issue?.id))
-const languages = computed(() => Array.from(new Set([...BUNDLED_DOCUMENT_SPELLING_LANGUAGES, props.state.options.defaultLanguage, ...props.state.missingLanguages]))
+const languages = computed(() => Array.from(new Set([...BUNDLED_DOCUMENT_SPELLING_LANGUAGES, ...props.state.availableLanguages, props.state.options.defaultLanguage, ...props.state.missingLanguages]))
   .filter(language => language !== 'und').map(value => ({ value, label: languageName(value) })))
 function languageName(value: string): string {
   if (value === 'und') return '未指定语言'
   try { return new Intl.DisplayNames(['zh-CN'], { type: 'language' }).of(value) ?? value } catch { return value }
 }
 function selectLanguage(value: unknown): void { if (typeof value === 'string') emit('configure', { defaultLanguage: value }) }
+function setWordLanguage(value: unknown): void { if (props.issue && typeof value === 'string' && value !== props.issue.language) emit('setLanguage', props.issue.id, value) }
 function navigate(direction: -1 | 1): void {
   const list = props.state.issues
   if (!list.length) return
@@ -48,6 +54,11 @@ function apply(): void { if (props.issue && props.canReplace && validDocumentSpe
         <Button :disabled="!state.issues.length" @click="navigate(-1)">上一处</Button>
         <Button :disabled="!state.issues.length" @click="navigate(1)">下一处</Button>
       </Space>
+      <Button :aria-expanded="dictionaryOpen" @click="dictionaryOpen = !dictionaryOpen">管理个人词典</Button>
+      <Alert v-if="dictionaryNotice" type="success" :message="dictionaryNotice" show-icon />
+      <DocumentSpellingDictionary v-if="open && dictionaryOpen" :dictionary="state.personalDictionary" :languages="languages" :busy="dictionaryBusy"
+        @add="entry => emit('addDictionaryWord', entry)" @remove="entry => emit('removeDictionaryWord', entry)"
+        @import="(file, language) => emit('importDictionary', file, language)" />
       <Space v-if="state.status === 'checking'"><Spin size="small" /> 正在检查拼写</Space>
       <div v-else-if="state.status === 'disabled'">拼写检查已关闭。</div>
       <div v-else-if="state.status === 'ready' && !state.issues.length && !state.missingLanguages.length && !state.failedLanguages.length">未发现拼写问题。</div>
@@ -62,6 +73,9 @@ function apply(): void { if (props.issue && props.canReplace && validDocumentSpe
         </Space>
         <div v-else>词典没有提供候选。</div>
         <Form :model="{ replacement }" layout="vertical" @finish="apply">
+          <FormItem label="当前词的校对语言">
+            <Select :value="issue.language" :options="languages" :disabled="!canReplace" show-search option-filter-prop="label" @update:value="setWordLanguage" />
+          </FormItem>
           <FormItem label="替换为" name="replacement">
             <Input v-model:value="replacement" :disabled="!canReplace" :maxlength="160" spellcheck="false" />
           </FormItem>
@@ -69,6 +83,7 @@ function apply(): void { if (props.issue && props.canReplace && validDocumentSpe
             <Button type="primary" html-type="submit" :disabled="!canReplace || replacement === issue.word || !validDocumentSpellingReplacement(replacement)">替换</Button>
             <Button @click="emit('ignore', issue.id, false)">忽略</Button>
             <Button @click="emit('ignore', issue.id, true)">全部忽略</Button>
+            <Button :disabled="!state.personalDictionary.available || dictionaryBusy" @click="emit('addIssueToDictionary', issue.id)">加入个人词典</Button>
           </Space>
         </Form>
       </template>

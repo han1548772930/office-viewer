@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { DocumentSpellingMatch } from '../../features/document/spelling/document-spelling-model'
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Popover, theme , TextArea } from 'antdv-next'
 import type { DocumentModel } from '../../domain/model'
@@ -102,7 +103,7 @@ import { DocumentFontRegistry } from '../../features/document/fonts/document-fon
 import { DocumentGlyphRasterOwner } from '../../features/document/rendering/document-glyph-raster'
 import { documentNonbreakingCharacterShortcut } from '../../features/document/controllers/document-character-shortcuts'
 
-const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode }>()
+const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode }>()
 const readOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
 const emit = defineEmits<{
   command: [command: DocumentCommand]
@@ -858,6 +859,7 @@ watch([composing, storyComposing], ([body, story]) => {
   else if (!disposed && active) publishLayoutState(true)
 }, { flush: 'sync' })
 watch(() => props.searchMatches, requestDraw, { deep: true })
+watch(() => props.spellingMatches, requestDraw)
 watch(revisionMarkers, requestDraw)
 watch(() => props.remotePresence, requestDraw)
 watch(readOnly, readonly => { if (readonly) cancelInput(false); requestDraw() }, { flush: 'sync' })
@@ -1124,7 +1126,8 @@ function requestDraw() {
           rectangle: update.rectangle, wrappingStyle: update.patch.wrappingStyle }))
         : [{ imageId: imageGesture.value.target.imageId, page: selectedImageRectangle.value?.page,
           rectangle: imageGesturePreview.value.rectangle, wrappingStyle: imageGesturePreview.value.patch.wrappingStyle }] } : {}),
-      searchMatches: props.searchMatches, tocPrimaryColor: token.value.colorPrimary, formulaErrorColor: token.value.colorError, tableGesture: tablePreview.value,
+      searchMatches: props.searchMatches,
+      spellingMatches: !preview.value && !composing.value && !storyComposing.value ? props.spellingMatches : undefined, tocPrimaryColor: token.value.colorPrimary, formulaErrorColor: token.value.colorError, tableGesture: tablePreview.value,
       host: props.host, selectionModel: displayEditingModel.value, selectionLayout: editingLayout.value,
       ...(legacyStoryActive.value && props.story ? { story: { location: props.story, selection: props.storySelection ?? storyRange() } } : {}) })
     if (!legacyStoryActive.value) {

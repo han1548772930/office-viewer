@@ -7,6 +7,7 @@ import type { SheetStyleRegionSnapshot } from './sheet-style-region.ts'
 import type { SheetImageClipboardEntry } from '../sheet-images/sheet-image-clipboard.ts'
 import type { SheetEmbeddingClipboardEntry } from './sheet-embedding-clipboard.ts'
 import type { SheetRangeAsyncOptions } from './sheet-range-worker-plan.ts'
+import type { SheetCellNote } from '../../domain/sheet-cell-notes.ts'
 
 export interface SheetClipboardLocation {
   unitId: string
@@ -36,6 +37,8 @@ export interface SheetClipboardSnapshot {
   columnWidths: number[]
   conditionalFormats?: SheetConditionalFormatRule[]
   dataValidations?: SheetDataValidationRule[]
+  /** File-owned cell comments at their original coordinates. */
+  cellNotes?: SheetCellNote[]
   /** Complete selected table/pivot objects and contained chart/filter drawings. */
   workbookResources?: SheetClipboardWorkbookResources
   /** Fully selected floating images and their original worksheet bounds. */

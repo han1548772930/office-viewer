@@ -161,6 +161,15 @@ export function sheetClipboardChangedSheetRanges(before: SpreadsheetSheet, after
     result.push({ startRow: cell.row, endRow: cell.row, startCol: cell.col, endCol: cell.col })
   }
   result.push(...sheetClipboardChangedRuleRanges(before, after))
+  const oldNotes = new Map((before.cellNotes ?? []).map(note => [`${note.row}:${note.col}`, note]))
+  const newNotes = new Map((after.cellNotes ?? []).map(note => [`${note.row}:${note.col}`, note]))
+  for (const key of new Set([...oldNotes.keys(), ...newNotes.keys()])) {
+    const old = oldNotes.get(key), next = newNotes.get(key)
+    if (!equivalentModelData(old, next)) {
+      const note = (old ?? next)!
+      result.push({ startRow: note.row, endRow: note.row, startCol: note.col, endCol: note.col })
+    }
+  }
   const oldMerges = new Set(before.mergedRanges.map(range => JSON.stringify(range))), newMerges = new Set(after.mergedRanges.map(range => JSON.stringify(range)))
   result.push(...before.mergedRanges.filter(range => !newMerges.has(JSON.stringify(range))), ...after.mergedRanges.filter(range => !oldMerges.has(JSON.stringify(range))))
   result.push(...sheetClipboardChangedColumnWidthRanges(before, after))

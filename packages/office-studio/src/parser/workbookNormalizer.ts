@@ -21,6 +21,7 @@ import { importSlicerStyleResources } from '../features/slicer/slicer-style-reso
 import { applySheetOutlineImport, reconcileSheetOutlineImportedVisibility } from '../features/sheet-outline/sheet-outline-import.ts'
 import { applyWorkbookFormulaCalendarSource, normalizeWorkbookFormulaCalendarSource } from './workbookFormulaCalendar.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
+import { normalizeSheetCellNotes } from '../domain/sheet-cell-notes.ts'
 import { applyImportedWorkbookPrintSettings } from './workbookPrintSettings.ts'
 import { applyImportedSheetShapes, applyImportedNativeDrawingAnchors, applyImportedShapeDrawingState, rebindImportedShapeChartOwners } from './workbookShapes.ts'
 import { applyImportedWorkbookCellImages, applyImportedWorkbookImages } from './workbookImages.ts'
@@ -108,11 +109,14 @@ function normalizeCell(value: unknown): SpreadsheetCell {
 
 function normalizeSheet(value: unknown, index: number, id: string, reconcileFilters: Array<(workbook: WorkbookModel) => void>): SpreadsheetSheet {
   const raw = record(value)
+  const { cellNotes: importedNotes, ...sheetSource } = raw
+  const cellNotes = importedNotes === undefined ? undefined : normalizeSheetCellNotes(importedNotes)
   const axis = normalizeWorkbookAxisDimensions(raw)
   const autoFilter = normalizeWorkbookAutoFilter(raw.autoFilter)
   const cells: Record<string, SpreadsheetCell> = {}
   let rowCount = axis.rowCount ?? DEFAULT_SHEET_ROW_COUNT
   let columnCount = axis.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT
+  for (const note of cellNotes ?? []) { rowCount = Math.max(rowCount, note.row + 1); columnCount = Math.max(columnCount, note.col + 1) }
   for (const source of array(raw.cells)) {
     const cell = normalizeCell(source)
     cells[cell.id] = cell
@@ -298,6 +302,7 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
     worksheetProtection,
     ...(raw.nativeEditableRanges === undefined ? {} : { nativeEditableRanges: normalizeNativeEditableRanges(raw.nativeEditableRanges) }),
     ...(raw.nativeProtection == null ? {} : { nativeProtection: normalizeNativeSheetProtection(raw.nativeProtection) }),
+    ...(cellNotes === undefined ? {} : { cellNotes }),
     defaultColumnWidth: axis.defaultColumnWidth, defaultRowHeight: axis.defaultRowHeight, defaultRowAutoHeight: axis.defaultRowAutoHeight,
     rowCount: Math.max(rowCount, axis.rowExtent, finite(dimensions.lastRow, -1) + 1, autoFilter ? autoFilter.range.endRow + 1 : 0,
       Math.max(0, Math.floor(finite(frozen.firstRow) + finite(frozen.rows))) + 1),
@@ -305,7 +310,7 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
       Math.max(0, Math.floor(finite(frozen.firstColumn) + finite(frozen.columns))) + 1),
     zoom: positive(raw.zoom, 100) / 100,
     ...(typeof raw.tabColor === 'string' && /^#[0-9a-f]{6}$/i.test(raw.tabColor) ? { tabColor: raw.tabColor } : {}),
-    metadata: { source: raw, ...(text(raw.visible).toLowerCase() === 'veryhidden' ? { hiddenState: 'veryHidden' } : {}),
+    metadata: { source: sheetSource, ...(text(raw.visible).toLowerCase() === 'veryhidden' ? { hiddenState: 'veryHidden' } : {}),
       ...(raw.nativeTabColor ? { nativeTabColor: record(raw.nativeTabColor) } : {}),
       axisDimensions: { sourceUnit: axis.compatibility, valuesKeptForLegacyView: axis.compatibility === 'legacyUnspecified' } },
   }

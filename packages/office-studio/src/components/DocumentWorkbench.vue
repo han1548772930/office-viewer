@@ -2,8 +2,12 @@
 import DocumentReviewPanel from './document/DocumentReviewPanel.vue'
 import { DOCUMENT_REVIEW_COMMANDS, isDocumentReviewPanelAction } from '../api/document-revision-commands.ts'
 import { documentRevisionState } from '../features/document/model/document-revisions.ts'
+import { isDocumentReviewOnly } from '../features/document/model/document-review-protection'
 import DocumentMailMergePanel from './document/DocumentMailMergePanel.vue'
 import { useDocumentMailMerge } from './document/use-document-mail-merge'
+import DocumentSpellingPanel from './document/DocumentSpellingPanel.vue'
+import { useDocumentSpelling } from './document/use-document-spelling'
+import { DOCUMENT_SPELLING_COMMANDS } from '../api/document-spelling-commands'
 
 import { cloneModel } from '../domain/serialization'
 import { documentDefaultStyle } from '../features/document/model/document-default-style'
@@ -401,6 +405,7 @@ const tableProperties = shallowRef<{ open: boolean; tableId: string; range: Docu
 const notice = ref('')
 interface DocumentContextTarget {
   structuredTarget?: DocumentStructuredCanvasTarget
+  spellingPoint?: DocumentPoint
   fieldRequest: { source: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost; bodySelection?: DocumentSelection; requestScope: number }
 }
 const documentContextMenu = shallowRef<DocumentContextTarget & { left: number; top: number }>()
@@ -546,6 +551,14 @@ const canManagePermissionRules = computed(() => canManageDocumentPermissions(per
 const canComment = computed(() => !permissionContext.value.readOnly
   && resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'comment').allowed)
 const documentInputComposing = computed(() => storyComposing.value || canvasRef.value?.isBodyComposing() === true)
+const spelling = useDocumentSpelling({
+  documentApi: () => liveDocumentApi.value?.id === model.value.id ? liveDocumentApi.value : undefined,
+  model: () => model.value, host: () => editingHost.value,
+  active: () => inputStateActive.value && !legacyStoryActive.value,
+  editable: () => !permissionContext.value.readOnly && !documentInputComposing.value,
+  locate: (next, host) => { activateSearchSelection(next, host) },
+})
+const { open: spellingOpen, matches: spellingMatches, panelProps: spellingPanelProps, panelEvents: spellingPanelEvents } = spelling
 const mailMerge = useDocumentMailMerge({ studio: () => props.studio, api: () => liveDocumentApi.value,
   permission: () => permissionContext.value,
   model: () => model.value, selection: () => selection.value, host: () => editingHost.value,
@@ -560,7 +573,9 @@ const documentReviewPanel = ref<InstanceType<typeof DocumentReviewPanel> | null>
 const documentReviewDisabled = computed(() => !liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value)
 const documentReviewReadOnly = computed(() => permissionContext.value.readOnly
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'edit').allowed)
-const documentReviewTracking = computed(() => liveDocumentApi.value?.getRevisionTrackingOverride() ?? documentRevisionState(model.value).tracking)
+const documentReviewOnly = computed(() => isDocumentReviewOnly(model.value))
+const documentReviewTracking = computed(() => documentReviewOnly.value
+  || (liveDocumentApi.value?.getRevisionTrackingOverride() ?? documentRevisionState(model.value).tracking))
 const documentReviewRevision = computed(() => {
   void model.value; void inputStateVersion.value
   return liveDocumentApi.value?.getModelRevision()
@@ -572,7 +587,7 @@ function reviewRibbonOperation(params: unknown): void {
   const action = params && typeof params === 'object' && 'action' in params ? params.action : 'open'
   if (!isDocumentReviewPanelAction(action)) return
   if (action === 'toggle') {
-    if (documentReviewReadOnly.value) return
+    if (documentReviewReadOnly.value || documentReviewOnly.value) return
     try { api.setLocalRevisionTracking(!documentReviewTracking.value) }
     catch (error) { notify(error instanceof Error ? error.message : '未能改变修订跟踪设置。') }
     return
@@ -890,7 +905,12 @@ const contextMenuActions = computed(() => {
     { id: 'doc-context-table-structured-insert-below', type: 'menu' as const, title: '在表格下方插入',
       children: documentStructuredMountedMenuItems(menuContext, 'table-below'), group: 'layout' as const },
   ] : []
-  return [...quickActions, ...pasteSpecialActions, ...fieldActions, ...latexActions, ...structuredActions, ...paragraphActions, ...layoutActions, ...emptyLatexActions, ...tocActions, ...tableActions, ...noteActions]
+  const point = documentContextMenu.value?.spellingPoint
+  const spellingActions = point && spelling.issueAt(point, editingHost.value) ? [{
+    id: 'doc-context-open-spelling', title: translate('doc.context.open-spelling', '拼写建议'),
+    commandId: DOCUMENT_SPELLING_COMMANDS.open, disabled: documentInputComposing.value, group: 'quick' as const,
+  }] : []
+  return [...spellingActions, ...quickActions, ...pasteSpecialActions, ...fieldActions, ...latexActions, ...structuredActions, ...paragraphActions, ...layoutActions, ...emptyLatexActions, ...tocActions, ...tableActions, ...noteActions]
 })
 const extensionContextGroups = computed(() => menuExtensions.value?.contextGroups('contextMenu.paragraph') ?? [])
 const extensionContextMenu = computed(() => createRibbonMenuModel(extensionContextGroups.value.filter(group => !group.hidden).flatMap(group => group.items)))
@@ -1012,7 +1032,8 @@ const ribbonTabs = computed(() => {
     { id: 'doc.command.delete-repeating-section-item', params: { controlId: control.id } }, repeatingOptions)
   return createDocumentRibbon({
     mailMergeDisabled: mailMergeDisabled.value,
-    reviewDisabled: documentReviewDisabled.value, reviewReadOnly: documentReviewReadOnly.value, reviewTracking: documentReviewTracking.value,
+    reviewDisabled: documentReviewDisabled.value, reviewReadOnly: documentReviewReadOnly.value || documentReviewOnly.value,
+    reviewTracking: documentReviewTracking.value,
     shapes: {canInsert:shapeEditor.canInsert.value,shape:shapeEditor.selected.value,editable:shapeEditor.editable(),toolbarVisible:shapeEditor.toolbarVisible.value},
     latex: { visible: latexPanelOpen.value, disabled: latexReadOnly.value || latexComposing.value,
       reason: !latexTargetCurrent.value ? t('document.latex.stale') : undefined },
@@ -2547,7 +2568,7 @@ function featureSearchContext(): RibbonGroup[] {
     items: contextMenuActions.value.filter(action => action.group === group).map(action => ({ type: 'button' as const, ...action })),
   }))
 }
-function openDocumentContextMenu(payload: { x: number; y: number; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost }) {
+function openDocumentContextMenu(payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost }) {
   if (payload.source && payload.source !== model.value) return
   if (!sameDocumentBlockHost(payload.host, editingHost.value)) return
   const story = payload.story, current = currentStoryRange.value
@@ -2559,9 +2580,16 @@ function openDocumentContextMenu(payload: { x: number; y: number; source?: Docum
     left: Math.max(4, Math.min(payload.x - bounds.left, bounds.width - 238)),
     top: Math.max(4, Math.min(payload.y - bounds.top, bounds.height - 300)),
     ...captureDocumentContextTarget(story),
+    spellingPoint: !story && spelling.issueAt(payload.point, payload.host) ? payload.point : undefined,
   }
 }
 function runContextMenuAction(action: { id: string; commandId?: string; params?: unknown }, context: DocumentContextTarget | undefined = documentContextMenu.value) {
+  if (action.commandId === DOCUMENT_SPELLING_COMMANDS.open) {
+    documentContextMenu.value = undefined
+    const point = context?.spellingPoint
+    if (point && spelling.issueAt(point, editingHost.value)) openDocumentSpelling(point)
+    return
+  }
   if (action.commandId === DOCUMENT_LATEX_POPUP_OPERATIONS.open || action.commandId === DOCUMENT_LATEX_POPUP_OPERATIONS.localOpen) {
     const target = context?.structuredTarget; documentContextMenu.value = undefined
     if (target && structuredCanvasTargetCurrent(target)) requestLatexPopup(action.params)
@@ -4004,8 +4032,16 @@ function applyPainter(format?: DocumentPainterFormat) {
   if (!format || legacyStoryActive.value || !documentPainterTarget(editingModel.value, selection.value)) return
   if (execute({ id: 'doc.command.apply-format-painter', format }) && !painter.value?.continuous) painter.value = undefined
 }
+function openDocumentSpelling(point = selection.value.focus): void {
+  if (!inputStateActive.value || legacyStoryActive.value || documentInputComposing.value) return
+  const api = liveDocumentApi.value
+  if (!api || api.id !== model.value.id) return
+  try { api.openSpelling(point, editingHost.value) }
+  catch (error) { notify(error instanceof Error ? error.message : '无法打开拼写检查。') }
+}
 function onRibbonExecute(id: string, params?: unknown) {
   if (id === DOCUMENT_REVIEW_COMMANDS.open) { reviewRibbonOperation(params); return }
+  if (id === DOCUMENT_SPELLING_COMMANDS.open) { openDocumentSpelling(); return }
   if (id === 'doc.operation.open-mail-merge') { mailMerge.open(); return }
   const extensions = menuExtensions.value
   if (id === INVOKE_WORKBENCH_MENU && extensions) { void extensions.execute(params).catch(error => extensions.reportError(error)); return }
@@ -4326,7 +4362,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
       <DocumentOutline v-if="chrome.leftSidebar && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
-          <DocumentCanvasViewport ref="canvasRef" :studio="studio" :chart-themes="chartThemes" :model="model" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :search-matches="searchMatches"
+          <DocumentCanvasViewport ref="canvasRef" :studio="studio" :chart-themes="chartThemes" :model="model" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"
             :hyperlink-info="canvasHyperlinkInfo" @hyperlink-popup-action="onHyperlinkPopupAction" @hyperlink-popup-hold="keepHyperlinkInfo" @hyperlink-hover-end="deferHyperlinkInfoHide"
             :watermark="effectiveWatermark" :watermark-user="watermarkUser" :watermark-owner="props.documentApi"
             :selected-drawing-refs="selectedDrawingRefs" @drawing-selection="onDrawingSelection" @drawing-command="onDrawingCommand" @drawing-operation="onDrawingOperation"
@@ -4411,6 +4447,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
       :model-revision="documentReviewRevision" :user-id="permissionContext.userId ?? 'local-user'" :read-only="documentReviewReadOnly"
       :navigation-disabled="documentReviewDisabled || legacyStoryActive" :selection="legacyStoryActive || editingHost ? undefined : selection"
       @navigate="next => activateSearchSelection(next)" @closed="scheduleInputFocus(() => canvasRef?.focus())" />
+    <DocumentSpellingPanel v-model:open="spellingOpen" v-bind="spellingPanelProps" v-on="spellingPanelEvents" />
     <DocumentMailMergePanel :open="mailMergeOpen" :document-api="liveDocumentApi" :selection="mailMergeSelection" :host="mailMergeHost"
       :read-only="mailMergeReadOnly" :after-close="mailMerge.closed" :output-busy="mailMergeBusy" :output-progress="mailMergeProgress"
       :output-error="mailMergeError" :downloads="mailMergeDownloads" @update:open="open => { if (!open) mailMerge.close() }"

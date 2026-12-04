@@ -40,7 +40,9 @@ export function remapChartSourceDateFilter(criteria: SheetFilterCriteria, delta:
   if (criteria.kind === 'tableCondition') {
     const remap = (info: SheetTableConditionInfo): SheetTableConditionInfo => {
       if (info.conditionType === 'logic') return { ...info, expectedValue: info.expectedValue.map(remap) }
-      if (!dateColumn || info.conditionType !== 'number' || info.compareType === 'above' || info.compareType === 'below' || info.compareType === 'topN' || !('expectedValue' in info)) return info
+      if (!dateColumn || info.conditionType !== 'number' || info.compareType === 'above' || info.compareType === 'below'
+        || info.compareType === 'topN' || info.compareType === 'bottomN' || info.compareType === 'topPercent' || info.compareType === 'bottomPercent'
+        || !('expectedValue' in info)) return info
       return { ...info, expectedValue: Array.isArray(info.expectedValue)
         ? [Number(remapChartSourceDateValue(info.expectedValue[0], delta)), Number(remapChartSourceDateValue(info.expectedValue[1], delta))]
         : Number(remapChartSourceDateValue(info.expectedValue, delta)) }

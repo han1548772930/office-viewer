@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Button, DatePicker, FormItem, Input, InputNumber, Select, theme } from 'antdv-next'
 import { computed } from 'vue'
-import { TABLE_CONDITION_LIMITS, TABLE_DATE_COMPARISONS, TABLE_NUMBER_COMPARISONS, TABLE_STRING_COMPARISONS } from '../../features/sheet-tables/sheet-table-condition.ts'
+import { isSheetTableRankComparison, TABLE_CONDITION_LIMITS, TABLE_DATE_COMPARISONS, TABLE_NUMBER_COMPARISONS, TABLE_STRING_COMPARISONS } from '../../features/sheet-tables/sheet-table-condition.ts'
 import { sheetTableConditionDraft, tableConditionDraftIsRelative, type SheetTableConditionDraft } from '../../features/sheet-tables/sheet-table-condition-draft.ts'
 
 const props = withDefaults(defineProps<{ draft: SheetTableConditionDraft; depth?: number; path?: string; disabled?: boolean; blocked?: boolean }>(),
@@ -10,6 +10,7 @@ const emit = defineEmits<{ 'update:draft': [draft: SheetTableConditionDraft] }>(
 const { token } = theme.useToken()
 const unavailable = computed(() => props.disabled || props.blocked)
 const interval = computed(() => props.draft.compare === 'between' || props.draft.compare === 'notBetween')
+const rank = computed(() => isSheetTableRankComparison(props.draft.compare))
 const relative = computed(() => tableConditionDraftIsRelative(props.draft))
 const noOperand = computed(() => props.draft.type === 'number' && ['above', 'below'].includes(props.draft.compare)
   || props.draft.type === 'date' && (relative.value || /^[qm]\d+$/.test(props.draft.compare)))
@@ -17,6 +18,7 @@ const labels: Record<string, string> = {
   equal: '等于', notEqual: '不等于', contains: '包含', notContains: '不包含', startsWith: '开头是', endsWith: '结尾是',
   greaterThan: '大于', greaterThanOrEqual: '大于或等于', lessThan: '小于', lessThanOrEqual: '小于或等于', between: '介于', notBetween: '不介于',
   above: '高于平均值', below: '低于平均值', topN: '前 N 项（包含并列）', after: '晚于', afterOrEqual: '晚于或等于', before: '早于', beforeOrEqual: '早于或等于',
+  bottomN: '后 N 项（包含并列）', topPercent: '前 N%（包含并列）', bottomPercent: '后 N%（包含并列）',
   today: '今天', yesterday: '昨天', tomorrow: '明天', thisWeek: '本周', lastWeek: '上周', nextWeek: '下周',
   thisMonth: '本月', lastMonth: '上月', nextMonth: '下月', thisQuarter: '本季度', lastQuarter: '上季度', nextQuarter: '下季度',
   thisYear: '本年', lastYear: '去年', nextYear: '明年', yearToDate: '年初至参考时刻', and: '并且（AND）', or: '或者（OR）',
@@ -56,7 +58,7 @@ function removeChild(index: number): void { if (!unavailable.value && props.draf
     <template v-else-if="!noOperand">
       <FormItem v-if="draft.type === 'date'" :label="`表格条件 ${path} 日期输入方式`" :name="['table-condition', path, 'date-input']"><Select :value="draft.dateInput" :aria-label="`表格条件 ${path} 日期输入方式`" :disabled="unavailable"
         :options="[{ label: '日历选择', value: 'calendar' }, { label: 'ISO日期时间（含1900兼容日）', value: 'iso' }]" @change="value => (value === 'calendar' || value === 'iso') && patch({ dateInput: value })" /></FormItem>
-      <FormItem :label="interval ? '起始值' : draft.compare === 'topN' ? '项数 N' : '比较值'">
+      <FormItem :label="interval ? '起始值' : rank ? (draft.compare.endsWith('Percent') ? '百分比' : '项数 N') : '比较值'">
         <DatePicker v-if="draft.type === 'date' && draft.dateInput === 'calendar'" :value="draft.first || undefined" value-format="YYYY-MM-DD" :aria-label="`表格条件 ${path} 日期`" :disabled="disabled" @change="value => text('first', value)" />
         <InputNumber v-else-if="draft.type === 'number'" string-mode :value="draft.first || null" :aria-label="`表格条件 ${path} 数值`" :disabled="disabled" @change="value => text('first', value)" />
         <Input v-else :value="draft.first" :aria-label="`表格条件 ${path} 比较值`" :disabled="disabled" @update:value="value => text('first', value)" />
@@ -73,7 +75,7 @@ function removeChild(index: number): void { if (!unavailable.value && props.draf
       <FormItem v-if="draft.anchor === 'fixed'" label="固定参考时间"><DatePicker show-time :value="draft.anchorInput || undefined" value-format="YYYY-MM-DDTHH:mm:ss.SSS" :aria-label="`表格条件 ${path} 固定参考时间`" :disabled="disabled"
         @change="value => patch({ anchorInput: value == null ? '' : String(value) })" /></FormItem>
     </template>
-    <p v-if="draft.type === 'number' && ['above', 'below', 'topN'].includes(draft.compare)">统计此表格的全部数据行；其他筛选条件和隐藏状态不缩小统计来源。</p>
+    <p v-if="draft.type === 'number' && (rank || ['above', 'below'].includes(draft.compare))">统计此表格的全部数据行；其他筛选条件和隐藏状态不缩小统计来源。</p>
     <p v-if="draft.type === 'date' && !relative && !noOperand">日期等于按完整序号比较；“今天”等相对条件按日历期间筛选。</p>
   </div>
 </template>

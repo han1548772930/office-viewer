@@ -23,10 +23,16 @@ export function updateDocumentSpellingOptions(base: DocumentSpellingOptions, pat
   return { ...base, ...patch, defaultLanguage: language }
 }
 
-const WORD = /[\p{L}\p{N}][\p{L}\p{N}\p{M}]*(?:['’ʼ\u2010\u2011-][\p{L}\p{N}][\p{L}\p{N}\p{M}]*)*/gu
+const WORD_TOKEN = /[\p{L}\p{N}][\p{L}\p{N}\p{M}]*(?:['’ʼ\u2010\u2011-][\p{L}\p{N}][\p{L}\p{N}\p{M}]*)*/u
+const WORD = new RegExp(WORD_TOKEN.source, 'gu')
 const NETWORK = /(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>\uFFFC]+|[\p{L}\p{N}._%+\-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/giu
 const HARD_BOUNDARY = /[\uFFFC\uFFFD\r\n\t]/u
-const MAX_WORD_UTF16 = 80 // Keeps even a four-byte scalar per surrogate pair within the 256-byte worker limit.
+const MAX_WORD_UTF16 = 80 // UTF-8 needs at most three bytes per UTF-16 code unit in the packed Worker payload.
+
+/** A personal dictionary entry must be one token the spelling scanner can find. */
+export function validDocumentSpellingToken(value: string): boolean {
+  return value.length <= MAX_WORD_UTF16 && /\p{L}/u.test(value) && WORD_TOKEN.exec(value)?.[0] === value
+}
 
 function runLink(run: InlineRun): string {
   const link = run.metadata?.link

@@ -74,6 +74,7 @@ export function sheetClipboardSourceFingerprint(sheet: SpreadsheetSheet, range: 
     { start: range.startCol, end: range.endCol }, workbook), merges: sheet.mergedRanges.filter(merge => sheetRangesIntersect(merge, range)),
     conditionalFormats: (sheet.conditionalFormats ?? []).filter(rule => rule.ranges.some(item => sheetRangesIntersect(item, range))),
     dataValidations: (sheet.dataValidations ?? []).filter(rule => rule.ranges.some(item => sheetRangesIntersect(item, range))),
+    cellNotes: (sheet.cellNotes ?? []).filter(note => sheetRangeContainsCell(range, note.row, note.col)),
     rangeThemeRules: (sheet.rangeThemeRules ?? []).filter(rule => sheetRangesIntersect(rule.range, range)),
     ...(resourceCapture ? { workbookResources: resourceCapture.resources, sourceOrigin: resourceCapture.origin,
       embeddings: captureSheetClipboardEmbeddings(workbook!, sheet, range, Array.from({ length: range.endRow - range.startRow + 1 }, (_, offset) => range.startRow + offset)),
@@ -117,7 +118,8 @@ export function captureSheetClipboard(workbook: WorkbookModel, location: SheetCl
     const protectedCell = nativeFormulaHidden(workbook, sheet, cell.row, cell.col)
     const protectedSpill = !!spill && nativeFormulaHidden(workbook, sheet, spill.row, spill.column)
     const hidden = protectedCell || protectedSpill
-    if (protectedSpill || protectedCell && (cell.formula || cell.metadata?.unresolvedNativeFormula || cell.metadata?.nativeFormula)) {
+    const raw = cell.metadata?.source as { formula?: unknown; nativeFormula?: unknown } | undefined
+    if (protectedSpill || protectedCell && (cell.formula || cell.metadata?.unresolvedNativeFormula || cell.metadata?.nativeFormula || raw?.formula || raw?.nativeFormula)) {
       if (options.copyType === 'cut') throw new Error('不能剪切包含受保护隐藏公式的区域。')
       hiddenCells.push(cell)
     }
@@ -142,6 +144,8 @@ export function captureSheetClipboard(workbook: WorkbookModel, location: SheetCl
     }
     if (redactNativeSource) delete table.officeSource
   }
+  const cellNotes = options.formulaOnly ? [] : (sheet.cellNotes ?? []).filter(note => rowOffsets.has(note.row)
+    && note.col >= range.startCol && note.col <= range.endCol)
   const snapshot: SheetClipboardSnapshot = {
     version: 1, id: options.id ?? crypto.randomUUID(), copyType: options.copyType ?? 'copy', formulaOnly: options.formulaOnly ?? false,
     rows, columns, cells,
@@ -151,6 +155,7 @@ export function captureSheetClipboard(workbook: WorkbookModel, location: SheetCl
     columnWidths: columns.map(column => sheetColumnWidth(sheet, column)),
     conditionalFormats: options.formulaOnly ? undefined : cloneModel((sheet.conditionalFormats ?? []).filter(rule => rule.ranges.some(item => sheetRangesIntersect(item, range)))),
     dataValidations: options.formulaOnly ? undefined : cloneModel((sheet.dataValidations ?? []).filter(rule => rule.ranges.some(item => sheetRangesIntersect(item, range)))),
+    ...(cellNotes.length ? { cellNotes: cloneModel(cellNotes) } : {}),
     ...(resources ? { workbookResources: resources.resources, sourceOrigin: resources.origin, sourceBounds: resources.bounds } : {}),
     ...(resources ? { images: captureSheetClipboardImages(workbook, sheet, range, rows) } : {}),
     ...(resources ? { embeddings: captureSheetClipboardEmbeddings(workbook, sheet, range, rows) } : {}),
@@ -192,6 +197,12 @@ export function assertSheetClipboardSnapshot(value: SheetClipboardSnapshot): voi
   }
   if (value.columnWidths.length !== value.columns.length || value.columnWidths.some(width => !Number.isFinite(width) || width < 0 || width > 2000)) {
     throw new RangeError('剪贴板列宽无效。')
+  }
+  if (value.cellNotes !== undefined) {
+    const notes = normalizeSheetCellNotes(value.cellNotes), rows = new Set(value.rows), columns = new Set(value.columns)
+    if (value.formulaOnly || value.externalFormat || notes.some(note => !rows.has(note.row) || !columns.has(note.col))) {
+      throw new TypeError('剪贴板批注不属于来源单元格。')
+    }
   }
   for (const [key, cell] of Object.entries(value.cells)) {
     if (!cell || !Number.isSafeInteger(cell.row) || !Number.isSafeInteger(cell.col) || cell.row < 0 || cell.col < 0
@@ -236,3 +247,4 @@ export function assertSheetClipboardSnapshot(value: SheetClipboardSnapshot): voi
   assertSheetClipboardImages(value)
   assertSheetClipboardEmbeddings(value)
 }
+import { normalizeSheetCellNotes } from '../../domain/sheet-cell-notes.ts'

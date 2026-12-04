@@ -107,7 +107,7 @@ const freezeCell = (cell: SpreadsheetCell): void => {
   cell.dataType = typed && typed !== 'formula' ? typed : inferSheetCellValueType(cell.value)
   delete cell.cachedDataType
   if (cell.metadata) {
-    for (const field of ['formulaError', 'formulaSpill', 'formulaSpillOwner', 'formulaHyperlink', 'formulaImage', 'formulaPresentation',
+    for (const field of ['source', 'formulaError', 'formulaSpill', 'formulaSpillOwner', 'formulaHyperlink', 'formulaImage', 'formulaPresentation',
       'nativeFormula', 'unresolvedNativeFormula', 'tableCalculatedColumn', 'chartDependencyDateSource', 'chartDependencyFormulaSource']) delete cell.metadata[field]
     if (!Object.keys(cell.metadata).length) delete cell.metadata
   }
@@ -135,7 +135,7 @@ function disconnect(workbook: WorkbookModel, slots: number[], userId: string): v
   const observed = new Map<string, boolean>()
   function referencesRemovedName(formula: string, sheet: SpreadsheetSheet, cell?: { row: number; col: number }): boolean {
     if (!hasAffectedName) return false
-    const key = `${sheet.id}\0${formula}`, previous = observed.get(key)
+    const key = `${sheet.id}\0${cell?.row ?? ''}:${cell?.col ?? ''}\0${formula}`, previous = observed.get(key)
     if (previous !== undefined) return previous
     let found = false
     try {

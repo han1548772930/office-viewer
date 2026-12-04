@@ -62,11 +62,13 @@ impl ConditionInfo {
                 } else {
                     let finite = match expected_value { Some(NumberOperand::Number(value)) => value.is_finite() && !pair,
                         Some(NumberOperand::Range(values)) => pair && values.iter().all(|value| value.is_finite()), None => false };
-                    if !finite || !matches!(compare_type.as_str(), "equal" | "notEqual" | "greaterThan" | "greaterThanOrEqual" | "lessThan" | "lessThanOrEqual" | "between" | "notBetween" | "topN") {
+                    let rank = matches!(compare_type.as_str(), "topN" | "bottomN" | "topPercent" | "bottomPercent");
+                    if !finite || !rank && !matches!(compare_type.as_str(), "equal" | "notEqual" | "greaterThan" | "greaterThanOrEqual" | "lessThan" | "lessThanOrEqual" | "between" | "notBetween") {
                         return Err("TABLE_CONDITION_INVALID: invalid number comparator or operand".into());
                     }
-                    if compare_type == "topN" && !matches!(expected_value, Some(NumberOperand::Number(value)) if *value >= 1.0 && *value <= 1_048_576.0 && value.fract() == 0.0) {
-                        return Err("TABLE_CONDITION_INVALID: topN needs a bounded positive integer".into());
+                    let rank_maximum = if compare_type.ends_with("Percent") { 100.0 } else { 1_048_576.0 };
+                    if rank && !matches!(expected_value, Some(NumberOperand::Number(value)) if *value >= 1.0 && *value <= rank_maximum && value.fract() == 0.0) {
+                        return Err("TABLE_CONDITION_INVALID: rank needs a bounded positive integer".into());
                     }
                 }
             }

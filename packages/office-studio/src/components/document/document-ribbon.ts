@@ -1,12 +1,13 @@
 import type { Component } from 'vue'
 import { DOCUMENT_REVIEW_COMMANDS, type DocumentReviewPanelAction } from '../../api/document-revision-commands'
+import { DOCUMENT_SPELLING_COMMANDS } from '../../api/document-spelling-commands'
 import type { DocumentBlock, DocumentModel } from '../../domain/model'
 import {
   AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowLeft, ArrowRight, ArrowUp, Bold, Bookmark, Brush, CalendarDays, Check, ChevronDown,
   ClipboardPaste, CodeXml, Columns3, Copy, Expand, FileCog, Grid2X2, ImagePlus,
   IndentDecrease, IndentIncrease, Italic, Layers2, Link, List, ListOrdered, ListTodo, ListTree, LockKeyhole, MessageSquarePlus,
   Mail, Minimize, Omega, Palette, PanelTop, Printer, Redo2, RemoveFormatting, Scissors, Search, FileText,
-  PaintBucket, SeparatorHorizontal, ShieldCheck, Sigma, Smile, SquareCheckBig, Strikethrough, Subscript, Superscript,
+  PaintBucket, SeparatorHorizontal, ShieldCheck, Sigma, Smile, SpellCheck, SquareCheckBig, Strikethrough, Subscript, Superscript,
   TextCursorInput, Trash2, Underline, Undo2, X, Quote, MessageSquareText,
 } from 'lucide-vue-next'
 import type { DocumentCommand } from '../../features/document/commands/document-commands'
@@ -383,7 +384,10 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         }),
       ] },
       { id: 'doc-proofing', title: '校对', order: 8, items: [
-        reviewRibbonAction(context, 'autocorrect', '自动更正选项', TextCursorInput, 1),
+        action('doc-open-spelling', '拼写检查', SpellCheck, DOCUMENT_SPELLING_COMMANDS.open, undefined, {
+          disabled: context.reviewDisabled, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true },
+        }),
+        reviewRibbonAction(context, 'autocorrect', '自动更正选项', TextCursorInput, 2),
       ] },
       // ReviewChanges.js:119,526-548 places mail merge last on Collaboration.
       { id: 'doc-mail-merge', title: '邮件合并', order: 9, items: [

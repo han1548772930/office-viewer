@@ -1,4 +1,5 @@
 import { canonicalDocumentSpellingLanguage } from './document-proofing-language'
+import type { DocumentSpellingPersonalDictionaryOptions } from './document-spelling-personal-dictionary'
 
 export interface DocumentSpellingDictionarySource {
   language: string
@@ -16,6 +17,8 @@ export interface DocumentSpellingWorkerOptions {
   /** Host dictionaries override the same built-in language; other built-ins remain available. */
   dictionaries?: readonly DocumentSpellingDictionarySource[]
   workerFactory?: () => Worker
+  /** User-scoped spelling preferences for the OfficeStudio instance, outside the Worker. */
+  personalDictionary?: DocumentSpellingPersonalDictionaryOptions
 }
 
 export const BUNDLED_DOCUMENT_SPELLING_LANGUAGES = Object.freeze(['en-US', 'en-GB', 'fr-FR', 'es-ES'] as const)

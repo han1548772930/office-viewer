@@ -112,7 +112,7 @@ pub(super) fn styles_xml(model: &Value, mut generated: String) -> Result<String,
     validate(defaults)?;
     let run = run_properties_xml(get(defaults, "text"));
     let paragraph = paragraph_properties(get(defaults, "paragraph"));
-    let replacement = format!("<w:docDefaults><w:rPrDefault><w:rPr>{run}<w:lang w:val=\"zh-CN\"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>{paragraph}</w:pPr></w:pPrDefault></w:docDefaults>");
+    let replacement = format!("<w:docDefaults><w:rPrDefault><w:rPr>{run}<w:lang w:val=\"en-US\" w:eastAsia=\"zh-CN\"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>{paragraph}</w:pPr></w:pPrDefault></w:docDefaults>");
     // This is only the writer's controlled template, never untrusted source XML.
     let start = generated.find("<w:docDefaults>").ok_or_else(|| ExportError::invalid("DOCX 默认格式模板缺失。"))?;
     let end = generated[start..].find("</w:docDefaults>").map(|end| start + end + "</w:docDefaults>".len())

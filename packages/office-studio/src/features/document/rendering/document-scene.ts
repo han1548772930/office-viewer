@@ -35,6 +35,8 @@ import {documentDrawingEffectiveProperties} from '../shapes/document-drawing-sta
 import type { DocumentGlyphRasterOwner } from './document-glyph-raster'
 import { DocumentTextScenePainter } from './document-text-scene'
 import { documentRevisionOnLine, type DocumentRevisionMarkerIndex } from './document-revision-markers'
+import { appendDocumentSpellingWaves, type DocumentSpellingLinePiece } from './document-spelling-markers'
+import type { DocumentSpellingMatch } from '../spelling/document-spelling-model'
 import type { OfficePresenceMember } from '../../collaboration/office-presence-value'
 import { appendDocumentPresence } from './document-presence-scene'
 import { officeOleCarriers } from '../../attachments/office-ole-carriers'
@@ -48,7 +50,7 @@ export interface DocumentSceneInteractionTheme {
   selection: string; inactiveSelection: string; caret: string; search: string; composing: string; error: string
   placeholderBackground: string; placeholderBorder: string; placeholderText: string; fontFamily: string
 }
-export interface DocumentSceneOptions { interactionTheme?: DocumentSceneInteractionTheme; revisionMarkers?: DocumentRevisionMarkerIndex }
+export interface DocumentSceneOptions { interactionTheme?: DocumentSceneInteractionTheme; revisionMarkers?: DocumentRevisionMarkerIndex; spellingMatches?: readonly DocumentSpellingMatch[] }
 export interface DocumentSceneOptions { shapeSelection?: DocumentLayoutShape; shapePreview?: { key: string; geometry: DrawingAffineGeometry }; shapeHandles?: boolean }
 export interface DocumentSceneOptions {permission?:DocumentPermissionContext}
 export interface DocumentSceneOptions {charts?:DocumentChartRenderSources}
@@ -276,6 +278,14 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     matchesByTarget.set(key, matches)
   }
   for (const matches of matchesByTarget.values()) matches.sort((a, b) => a.start - b.start)
+  const spellingByTarget = new Map<string, Array<{ start: number; end: number }>>()
+  if (!editor?.composing) for (const match of editor?.spellingMatches ?? []) {
+    const key = searchTargetKey(match.target, match.host)
+    if (key === undefined) continue
+    const marks = spellingByTarget.get(key) ?? []
+    marks.push({ start: match.start, end: match.end }); spellingByTarget.set(key, marks)
+  }
+  for (const marks of spellingByTarget.values()) marks.sort((a, b) => a.start - b.start)
   const visibleLines = [...visiblePages].flatMap((pageIndex) => [...(layout.pageContent[pageIndex]?.lines ?? []),
     ...[...(layout.auxiliaryContent ?? []), ...(layout.noteDecorations ?? [])].filter(content => content.page === pageIndex).flatMap(content => content.lines)])
   const codeBlocks = new Map(documentCodeBlocks(selectionModel).flatMap(block => { const data = codeBlockData(block); return data ? [[block.id, data] as const] : [] }))
@@ -292,6 +302,8 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     const hasSelection = editor && !story && !tableView && !selectionCollapsed(editor.selection) && selected.has(targetKey(line.target))
     const lineMatchKey = searchTargetKey(line.target, line.host)
     const lineMatches = lineMatchKey === undefined ? [] : matchesByTarget.get(lineMatchKey) ?? []
+    const lineSpelling = lineMatchKey === undefined ? [] : spellingByTarget.get(lineMatchKey) ?? []
+    const spellingPieces: DocumentSpellingLinePiece[] = []
     const start = sameTarget(line.target, ordered.start) ? ordered.start.offset : 0
     const end = sameTarget(line.target, ordered.end) ? ordered.end.offset : Number.POSITIVE_INFINITY
     const codeKey = line.codeBlock?.containerId ?? line.target.cellBlockId ?? line.target.blockId
@@ -321,6 +333,8 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       const baseline = line.baseline + baselineOffset
       if (glyph.run.highlight) commands.push({ kind: 'rect', ...rect(glyph), fill: glyph.run.highlight, clip })
       for (const match of searchMatchRectangles(lineMatches, glyph)) commands.push({ kind: 'rect', ...rect(match), fill: interaction?.search ?? '#ffe58f', clip })
+      for (const mark of searchMatchRectangles(lineSpelling, glyph)) spellingPieces.push({ from: x(mark.x), to: x(mark.x + mark.width),
+        baseline: Math.min(y(baseline + 2.5), y(line.y + line.height) - Math.max(1.4, scale * 1.8)) })
       const selectionRect = hasSelection && documentGlyphSourceRangeRect(glyph, start, end)
       if (selectionRect) commands.push({ kind: 'rect', ...rect(selectionRect), fill: selectionFill, clip })
       if (glyph.latex) {
@@ -356,6 +370,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         && documentGlyphSourceRangeRect(glyph, glyph.offset, editor.selection.focus.offset)
       if (composingRect) decorationCommands.push({ kind: 'line', x1: x(composingRect.x), y1: y(line.baseline + 3), x2: x(composingRect.x + composingRect.width), y2: y(line.baseline + 3), color: interaction?.composing ?? '#3478df', width: 1, pixelSnap: true, clip })
     }
+    appendDocumentSpellingWaves(decorationCommands, spellingPieces, clip, scale, errorColor)
     painter.flush(); commands.push(...textCommands, ...decorationCommands)
     if (hasSelection && !line.glyphs.length && start <= line.start && end >= line.end) commands.push({ kind: 'rect', x: x(line.x), y: y(line.y), width: 5 * scale, height: line.height * scale, fill: selectionFill, clip })
   }

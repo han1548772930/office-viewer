@@ -1,8 +1,12 @@
-import type { DocumentModel } from '../../../domain/model'
+import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
+import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { compareOfficeHistoryText } from '../../history/office-history-text'
-import { blockAtPoint, documentId, runText, sliceRuns, textTargets, type DocumentRun, type TextTarget } from './document-model'
+import { blockAtPoint, documentId, findDocumentBlock, runText, sliceRuns, textTargets, type DocumentRun, type TextTarget } from './document-model'
 import { isDocumentTextBoundary } from './document-story'
+import { assertDocumentReviewProtectionCandidateSettings, DOCUMENT_REVIEW_ONLY_ERROR, isDocumentReviewOnly,
+  noteDocumentReviewProtectionReconciled } from './document-review-protection'
+import { assertProtectedDocumentContent, assertProtectedDocumentRunSurface } from './document-review-protected-content'
 
 interface DocumentRevisionAnchor {
   id: string
@@ -87,6 +91,7 @@ export function documentRevisionTargets(model: Pick<DocumentModel, 'blocks'>): M
 }
 
 export function prepareDocumentRevisionCandidate(model: DocumentModel, actor: DocumentRevisionActor): DocumentRevisionActor {
+  if (isDocumentReviewOnly(model)) actor = { ...actor, trackingOverride: true }
   if (actor.trackingOverride === true) locallyTrackedCandidates.add(model)
   return actor
 }
@@ -268,14 +273,20 @@ export function canTrackDocumentInlineRuns(runs: readonly DocumentRun[], allowSo
 /** The transaction invokes this on its final candidate before history is
  * published. Undo/redo uses already reconciled snapshots and does not retrack. */
 export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after: DocumentModel, actor: DocumentRevisionActor): void {
+  assertDocumentReviewProtectionCandidateSettings(before, after)
+  const protectionBase = before
+  const reviewOnly = isDocumentReviewOnly(protectionBase)
   const cacheBase = fieldCacheBases.get(after)
+  if (reviewOnly && cacheBase) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
   if (cacheBase) { before = cacheBase; fieldCacheBases.delete(after) }
   const hints = trackedEditHints.get(after)
   trackedEditHints.delete(after)
   locallyTrackedCandidates.delete(after)
-  if (decidedCandidates.has(after) || before.metadata?.documentRevisions === undefined && actor.trackingOverride !== true) return
+  if (reviewOnly && decidedCandidates.has(after)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+  if (decidedCandidates.has(after) || !reviewOnly && before.metadata?.documentRevisions === undefined && actor.trackingOverride !== true) return
   const oldState = documentRevisionState(before), state = documentRevisionState(after)
-  const tracking = actor.trackingOverride ?? oldState.tracking
+  if (reviewOnly && !equivalentModelData(oldState, state)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+  const tracking = reviewOnly || (actor.trackingOverride ?? oldState.tracking)
   if (!tracking && !oldState.changes.length) return
   const oldTargets = documentRevisionTargets(before), newTargets = documentRevisionTargets(after)
   const byBlock = new Map<string, DocumentTrackedRevision[]>()
@@ -287,6 +298,8 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   // Do not represent changes to paragraph boundaries as text deletion and
   // reinsertion. The shared document structure still applies normally.
   const sameTopology = oldTargets.size === newTargets.size && [...oldTargets.keys()].every(id => newTargets.has(id))
+  if (reviewOnly && !sameTopology) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+  const runPairs = new Map<DocumentBlock, DocumentBlock>(), htmlInvalidated = new Set<DocumentBlock>()
   const capture = tracking && sameTopology
   const date = actor.date ?? new Date().toISOString()
   const changes: DocumentTrackedRevision[] = []
@@ -304,6 +317,16 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
         afterStart: start, afterEnd: start + text.length })) : editRanges(oldText, text).reverse()
       // Unknown writes mixed with a derived refresh cannot be attributed safely.
       const containsUnverifiedCache = !verified && blockHints?.some(hint => !hint.beforeRuns)
+      if (reviewOnly) {
+        if (blockHints?.some(hint => !hint.beforeRuns) || oldState.unresolved.some(revision => revision.blockIds.includes(blockId))) {
+          throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+        }
+        const ranges = verified?.length === 1 ? edits : verified ? editRanges(oldText, text) : [...edits].reverse()
+        assertProtectedDocumentRunSurface(previous.runs, candidate.runs, ranges)
+        runPairs.set(previous, candidate); htmlInvalidated.add(candidate)
+        const owner = target.row !== undefined && findDocumentBlock(after, target.blockId)
+        if (owner) htmlInvalidated.add(owner)
+      }
       if (!sameTopology && revisions.length && edits.some(edit => revisions.some(revision =>
         revision.startOffset <= edit.beforeEnd && revision.endOffset >= edit.beforeStart))) {
         throw new Error('此结构编辑会改变尚待处理的修订。请先处理该修订。')
@@ -314,6 +337,12 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
           afterEnd: sourceEdit.beforeStart + sourceEdit.afterEnd - sourceEdit.afterStart }
         const originals = hint?.beforeRuns ?? previous.runs
         const oldRevisions = revisions
+        if (reviewOnly) {
+          const removed = sliceRuns(originals, edit.beforeStart, edit.beforeEnd, true)
+          if (!canTrackDocumentInlineRuns(removed) || edit.beforeStart < edit.beforeEnd && oldRevisions.some(change => change.kind === 'insertion'
+            && change.startOffset < edit.beforeEnd && change.endOffset > edit.beforeStart
+            && (change.authorId ?? change.author) !== actor.userId)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+        }
         revisions = rebaseDocumentRevisionsForEdit(revisions, edit)
         if (!capture || containsUnverifiedCache || hint && !hint.beforeRuns) continue
         const common = { blockId, author: actor.author || actor.userId, authorId: actor.userId, date }
@@ -333,6 +362,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
         }
         const trackableInsertion = hint ? hint.trackableInsertion
           : canTrackDocumentInlineRuns(sliceRuns(candidate.runs, sourceEdit.afterStart, sourceEdit.afterEnd))
+        if (reviewOnly && edit.afterStart < edit.afterEnd && !trackableInsertion) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
         if (edit.afterStart < edit.afterEnd && trackableInsertion) {
           revisions.push({ ...common, id: documentId('revision'), kind: 'insertion', startOffset: edit.afterStart, endOffset: edit.afterEnd })
         }
@@ -344,5 +374,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     }
     changes.push(...revisions)
   }
+  if (reviewOnly) assertProtectedDocumentContent(protectionBase, after, runPairs, htmlInvalidated)
   setDocumentRevisionState(after, { ...state, changes })
+  if (reviewOnly) noteDocumentReviewProtectionReconciled(protectionBase, after)
 }

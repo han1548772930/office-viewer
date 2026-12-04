@@ -1,5 +1,10 @@
 import { prepareDocumentRevisionActor, registerDocumentRevisionCommands } from './document-revision-commands.ts'
+import { disposeDocumentSpelling, registerDocumentSpellingCommands } from './document-spelling-commands'
+import { disposeSheetCellNoteEditor, registerSheetCellNoteCommands } from './sheet-cell-note-commands'
+import type { DocumentSpellingWorkerOptions } from '../features/document/spelling/document-spelling-dictionaries'
 import { reconcileDocumentRevisionsAfterEdit } from '../features/document/model/document-revisions.ts'
+import { assertDocumentReviewProtectionPublication, nativeDocumentReviewProtection, prepareDocumentReviewProtectionCommit,
+  type DocumentReviewProtectionPublication } from '../features/document/model/document-review-protection'
 import { registerDocumentMailMergeCommands } from './document-mail-merge-commands.ts'
 import { registerSheetNativeProtectionCommands } from './sheet-native-protection-commands.ts'
 import { registerNativeEditableRangeCommands } from './native-editable-range-commands.ts'
@@ -337,6 +342,8 @@ export interface OfficeStudioOptions {
   workbook?: WorkbookInput
   document?: DocumentInput
   computeClient?: OfficeComputeClient
+  /** Per-instance dictionary assets and spelling Worker boundary. */
+  documentSpelling?: DocumentSpellingWorkerOptions
   numericIndexMinRows?: number
   chartStatisticsOptions?: ChartStatisticsServiceOptions
   slicerOptions?: SlicerMemberQueryOptions
@@ -493,9 +500,11 @@ export class OfficeStudio {
   private contentPublicationScheduled = false
   private publishedSheetSelection: { unitId: string; sheetId: string; selection: ApiSheetSelection | null } | undefined
   private readonly eventListenerErrors: ApiEventMap['EventListenerError'][] = []
+  private readonly documentSpellingOptions: DocumentSpellingWorkerOptions | undefined
 
   constructor(options: OfficeStudioOptions = {}) {
     this.oleOptions = { ...options.ole }
+    this.documentSpellingOptions = options.documentSpelling
     this.setInitialFormulaComputing(options.initialFormulaComputing ?? CalculationMode.WHEN_EMPTY)
     this.regionalSettings = new OfficeRegionalSettings(options.locale, options.region)
     this.pinia = createPinia()
@@ -1109,7 +1118,13 @@ export class OfficeStudio {
       if (candidate.customXmlParts !== undefined) candidate.customXmlParts = validateDocumentCustomXmlParts(candidate.customXmlParts)
       assertDocumentCustomXmlBindings(candidate)
       preserveDocumentZoomRatio(candidate, before); candidate.modified = this.editor.history.isDirty(unitId)
-      const publish = () => expected.localHistory ? this.replaceDocumentHistorySnapshot(unitId, candidate, false) : this.replaceDocumentModel(unitId, candidate)
+      const publish = () => {
+        if (expected.localHistory) this.replaceDocumentHistorySnapshot(unitId, candidate, false)
+        else {
+          assertDocumentReviewProtectionPublication(before, candidate)
+          this.replaceDocumentModel(unitId, candidate)
+        }
+      }
       if (this.editor.history.isApplying) publish(); else this.editor.history.publishDerived(unitId, publish)
     }
   }
@@ -2158,6 +2173,8 @@ export class OfficeStudio {
     assertDocumentShapePlaceholders(after)
     prepareDocumentCustomXmlCandidate(before, after, { documentId: id, userId })
     reconcileDocumentRevisionsAfterEdit(draftBase ?? before, after, revisionActor)
+    const reviewProtection = prepareDocumentReviewProtectionCommit(before, after, draftBase ?? before)
+    const protectionChanged = !equivalentModelData(nativeDocumentReviewProtection(before), nativeDocumentReviewProtection(after))
     if (!permissionAdminCommand) {
       if (JSON.stringify(before.permissionRules ?? []) !== JSON.stringify(after.permissionRules ?? [])) throw new Error('请通过文档权限命令修改权限规则。')
       assertDocumentPermission(current.permissionRules ?? [], { documentId: id, userId }, 'edit',
@@ -2172,8 +2189,10 @@ export class OfficeStudio {
     if (!latest || this.getDocumentRevision(id) !== revision || this.currentUserId !== userId || this.editor.history.units[id] !== historyUnit
       || latestSavepoint.generation !== savepoint.generation || latestSavepoint.revision !== savepoint.revision
       || !equivalentModelData(before, latest, ['modified'])) throw new Error('准备编辑期间文档内容、用户或历史已更改，请重新执行。')
-    const publish = (model: DocumentModel) => this.replaceDocumentHistorySnapshot(id, model, permissionAdminCommand)
-    if (amendment) {
+    const publish = (model: DocumentModel) => this.replaceDocumentHistorySnapshot(id, model, permissionAdminCommand, reviewProtection)
+    if (protectionChanged) {
+      this.editor.history.publishBoundary(id, () => publish(after))
+    } else if (amendment) {
       const entry = this.editor.history.units[id]!.undo.at(-1)!
       const callbacks = prepareDocumentSnapshotHistoryAmend(entry, after, publish)
       if (!this.editor.history.amendWithReceipt(id, amendment, entry.label, callbacks.redo)) throw new Error('原编辑历史已变化，不能合并修改。')
@@ -2625,6 +2644,7 @@ export class OfficeStudio {
       this.worksheetZoom.delete(id); this.worksheetZoomToFit.delete(id); this.worksheetZoomGuards.delete(id)
       this.borderFormatStates.delete(id)
       this.workbooks.delete(id)
+      disposeSheetCellNoteEditor(this, id)
       this.workbookOutputPermissions.remove(id)
       this.workbookProtectionPermissions.remove(id)
       this.effectiveProtectionPermissions.delete(id)
@@ -2648,6 +2668,7 @@ export class OfficeStudio {
       disposeDocumentHyperlinkEditors(this, id)
       cancelDocumentTocPagination(this, id); disposeDocumentTocLayouts(this, id)
       disposeDocumentTocDialogEditors(this, id)
+      disposeDocumentSpelling(this, id)
       this.documentFieldCacheAdapters.delete(id)
       this.recentDocumentPastes.delete(id)
       this.documentInput.removeUnit(id)
@@ -2671,6 +2692,8 @@ export class OfficeStudio {
     disposeDocumentImageEditors(this); disposeDocumentHeaderFooterEditors(this); disposeDocumentHyperlinkEditors(this)
     cancelDocumentTocPagination(this); disposeDocumentTocLayouts(this); disposeDocumentTocDialogEditors(this)
     disposeDocumentLatexTemplateEditors(this); disposeDocumentLatexPopupEditors(this)
+    disposeDocumentSpelling(this)
+    disposeSheetCellNoteEditor(this)
     clearDocumentWatermarkEditors(this); clearDocumentPrintEditors(this); clearSheetPrintEditors(this)
     clearSheetWatermarkEditors(this); clearChartObjectUIHosts(this)
     this.workbenchUiOwners.clear()
@@ -2683,10 +2706,10 @@ export class OfficeStudio {
     // Retain model reads until editor tasks have cancelled their source owners.
     this.disposing = true
     const release = (cleanup: () => void) => { try { cleanup() } catch (error) { this.reportObserverError('LifeCycleChanged', error) } }
-    for (const cleanup of [disposeOfficePlugins, disposeWorkbenchMenuRegistry, disposeSheetFilterPanelEditors,
+    for (const cleanup of [disposeOfficePlugins, disposeWorkbenchMenuRegistry, disposeSheetFilterPanelEditors, disposeSheetCellNoteEditor,
       disposeSheetFunctionEditors, clearSheetWatermarkEditors, clearSheetShapeEditors, clearDocumentShapeEditors,
       disposeDocumentImageEditors, disposeDocumentHeaderFooterEditors, disposeDocumentHyperlinkEditors,
-      cancelDocumentTocPagination, disposeDocumentTocLayouts, disposeDocumentTocDialogEditors]) release(() => cleanup(this))
+      cancelDocumentTocPagination, disposeDocumentTocLayouts, disposeDocumentTocDialogEditors, disposeDocumentSpelling]) release(() => cleanup(this))
     this.releaseDocumentWatermarkEditors()
     this.releaseDocumentPrintEditors()
     this.releaseSheetPrintEditors()
@@ -2846,7 +2869,8 @@ export class OfficeStudio {
     if (this.documentInput.revalidateModel(id, model, previous)) this.publishDocumentInputState(id)
   }
 
-  private replaceDocumentHistorySnapshot(id: string, snapshot: DocumentModel, permissionAdminCommand: boolean): void {
+  private replaceDocumentHistorySnapshot(id: string, snapshot: DocumentModel, permissionAdminCommand: boolean,
+    reviewProtection?: DocumentReviewProtectionPublication): void {
     this.assertAlive()
     this.assertContentUnitIdentity('document', id)
     const current = this.getDocumentModel(id)
@@ -2860,6 +2884,7 @@ export class OfficeStudio {
       assertDocumentPermission(current.permissionRules ?? [], { documentId: id, userId: this.currentUserId }, 'edit',
         [...documentNoteMutationPermissionTargets(current, next), ...documentShapeMutationPermissionTargets(current, next)])
     }
+    assertDocumentReviewProtectionPublication(current, next, reviewProtection)
     this.replaceDocumentModel(id, next)
   }
 
@@ -3255,7 +3280,9 @@ export class OfficeStudio {
     })
     registerSheetRangeEditorCommands(this)
     registerDocumentMailMergeCommands(this, this.computeClient)
-    registerDocumentRevisionCommands(this)
+    registerDocumentRevisionCommands(this, this.computeClient)
+    registerDocumentSpellingCommands(this, this.documentSpellingOptions)
+    registerSheetCellNoteCommands(this)
     this.stopModelSync.push(registerSheetNativeProtectionCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerWorkbookNativeProtectionCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerNativeEditableRangeCommands(this, this.computeClient, this.nativeEditableRangeSessions).dispose)

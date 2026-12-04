@@ -264,3 +264,76 @@ test('Canvas revisions persist and decisions are one undoable edit', async ({ pa
   await expect.poll(async () => (await snapshot(page)).text).toBe('Base')
   await expect(change).toHaveCount(0)
 })
+
+// Draft: exercise the public DOCX worker conversion, the Canvas input bridge,
+// revision commands, content history, and the native lock after a second import.
+test('DOCX review-only protection tracks Canvas typing and survives saving and reopening', async ({ page }) => {
+  const bridge = page.getByLabel('文档文字输入')
+  await bridge.focus()
+  await page.keyboard.insertText('Old text')
+  await expect.poll(async () => (await snapshot(page)).text).toBe('Old text')
+
+  const imported = await page.evaluate(async () => {
+    type Studio = import('../../packages/office-studio/src/api/office-studio').OfficeStudio
+    const root = document.querySelector<HTMLElement>('.document-workbench')
+    let component = root?.__vueParentComponent
+    while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
+    const studio = component?.props.studio as Studio | undefined
+    if (!studio) throw new Error('The document workbench is required')
+    const url = new URL('/packages/office-studio/src/api/facade.ts', location.origin).href
+    const { FOffice } = await import(/* @vite-ignore */ url) as typeof import('../../packages/office-studio/src/api/facade')
+    const office = FOffice.newAPI(studio), source = studio.getDocumentModel(studio.activeDocumentId)
+    if (!source) throw new Error('The fixture document is missing')
+    const bytes = await office.exportDocBySnapshotAsync({ ...source, name: 'review-only-source', metadata: { ...source.metadata,
+      documentReviewProtection: { edit: 'trackedChanges', enforcement: '1', cryptAlgorithmSid: '14', cryptSpinCount: '4',
+        salt: 'AAECAwQFBgcICQoLDA0ODw==', hash: 'wtvoDNux5SBVx6GMKd1efNVkaPqWxoK+ZDkep7XLp71/9uhk5007vB1zzxdmK2vg+eQEebLsWlnNTj1BPXJHGg==' },
+    } })
+    if (!bytes) throw new Error('Expected native DOCX bytes')
+    const id = await office.importDocToUnitIdAsync(bytes)
+    const doc = id && office.getDocument(id)
+    if (!doc) throw new Error('The protected DOCX did not import')
+    const review = doc.getReviewState()
+    return { tracking: review.tracking, global: review.globalTracking, protection: review.nativeProtection }
+  })
+  expect(imported).toEqual({ tracking: true, global: false, protection: { mode: 'trackedChanges', enforced: true, reviewOnly: true, passwordRequired: true } })
+
+  await bridge.focus()
+  await bridge.press('Home')
+  await page.keyboard.insertText('新🙂')
+  await expect.poll(async () => (await snapshot(page)).text).toBe('新🙂Old text')
+  await bridge.press('Control+Z')
+  await expect.poll(async () => (await snapshot(page)).text).toBe('Old text')
+  await bridge.press('Control+Y')
+  await expect.poll(async () => (await snapshot(page)).text).toBe('新🙂Old text')
+
+  const reopened = await page.evaluate(async () => {
+    type Studio = import('../../packages/office-studio/src/api/office-studio').OfficeStudio
+    const root = document.querySelector<HTMLElement>('.document-workbench')
+    let component = root?.__vueParentComponent
+    while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
+    const studio = component?.props.studio as Studio | undefined
+    if (!studio) throw new Error('The document workbench is required')
+    const url = new URL('/packages/office-studio/src/api/facade.ts', location.origin).href
+    const { FOffice } = await import(/* @vite-ignore */ url) as typeof import('../../packages/office-studio/src/api/facade')
+    const office = FOffice.newAPI(studio), doc = office.getActiveDocument()
+    if (!doc) throw new Error('The imported document is missing')
+    const denied = (action: () => unknown) => { try { action(); return false } catch { return true } }
+    const checks = [denied(() => doc.setLocalRevisionTracking(false)), denied(() => doc.setRevisionTracking(false)),
+      denied(() => doc.resolveRevisions('accept', { all: true })), denied(() => doc.resolveRevisions('reject', { all: true }))]
+    const output = await office.exportDocByUnitIdAsync(studio.activeDocumentId)
+    if (!output) throw new Error('The edit did not export to DOCX')
+    const id = await office.importDocToUnitIdAsync(output), reloaded = id && office.getDocument(id)
+    if (!reloaded) throw new Error('The edited DOCX did not reopen')
+    const review = reloaded.getReviewState()
+    let wrongRejected = false
+    try { await reloaded.setReviewProtection(false, 'wrong') } catch { wrongRejected = true }
+    const remainsLocked = reloaded.getReviewState().nativeProtection.reviewOnly
+    const unlocked = await reloaded.setReviewProtection(false, 'password')
+    const accepted = reloaded.resolveRevisions('accept', { all: true }).resolved.length
+    return { checks, wrongRejected, remainsLocked, unlocked, accepted, mode: review.nativeProtection, tracking: review.tracking,
+      items: review.items.map(item => [item.kind, item.text, item.selection.anchor.offset, item.selection.focus.offset, item.editable]) }
+  })
+  expect(reopened).toEqual({ checks: [true, true, true, true], wrongRejected: true, remainsLocked: true, unlocked: true, accepted: 1,
+    mode: { mode: 'trackedChanges', enforced: true, reviewOnly: true, passwordRequired: true }, tracking: true,
+    items: [['insertion', '新🙂', 0, 3, false]] })
+})

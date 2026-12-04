@@ -25,6 +25,7 @@ import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calcula
 import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
 import { normalizeNativeEditableRanges } from '../domain/sheet-native-editable-ranges.ts'
 import { normalizeNativeSheetProtection } from '../domain/sheet-native-protection.ts'
+import { normalizeSheetCellNotes, SHEET_CELL_NOTE_LIMIT } from '../domain/sheet-cell-notes.ts'
 import { normalizeNativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
 import { normalizeSheetMergedRanges, sheetMergedRangeExtent } from '../domain/sheet-merges.ts'
 import { normalizeSheetPublicEmptyRows } from '../domain/sheet-sparse-storage.ts'
@@ -93,6 +94,8 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   const merges = model.sheets.map(sheet => normalizeSheetMergedRanges(sheet.mergedRanges))
   const nativeEditableRanges = model.sheets.map(sheet => sheet.nativeEditableRanges === undefined ? undefined : normalizeNativeEditableRanges(sheet.nativeEditableRanges))
   const nativeProtection = model.sheets.map(sheet => sheet.nativeProtection === undefined ? undefined : normalizeNativeSheetProtection(sheet.nativeProtection))
+  const cellNotes = model.sheets.map(sheet => sheet.cellNotes === undefined ? undefined : normalizeSheetCellNotes(sheet.cellNotes))
+  if (cellNotes.reduce((count, notes) => count + (notes?.length ?? 0), 0) > SHEET_CELL_NOTE_LIMIT) throw new RangeError('工作簿批注超过上限。')
   const workbookProtection = model.nativeProtection === undefined ? undefined : normalizeNativeWorkbookProtection(model.nativeProtection)
   const next = clone(model)
   if (workbookProtection !== undefined) next.nativeProtection = workbookProtection
@@ -105,6 +108,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   next.sheets.forEach((sheet, index) => {
     if (nativeProtection[index] !== undefined) sheet.nativeProtection = nativeProtection[index]
     if (nativeEditableRanges[index] !== undefined) sheet.nativeEditableRanges = nativeEditableRanges[index]
+    if (cellNotes[index] !== undefined) sheet.cellNotes = cellNotes[index]
     if (shapes[index] !== undefined) sheet.shapes = shapes[index]
     sheet.id ||= randomId(`sheet-${index + 1}`)
     sheet.name ||= `Sheet${index + 1}`
@@ -276,6 +280,7 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   if (Array.isArray(input.rangeProtectionRules)) sheet.rangeProtectionRules = clone(input.rangeProtectionRules)
   if (input.nativeEditableRanges !== undefined) sheet.nativeEditableRanges = normalizeNativeEditableRanges(input.nativeEditableRanges)
   if (input.nativeProtection !== undefined) sheet.nativeProtection = normalizeNativeSheetProtection(input.nativeProtection)
+  if (input.cellNotes !== undefined) sheet.cellNotes = normalizeSheetCellNotes(input.cellNotes)
   if (input.worksheetProtection && typeof input.worksheetProtection === 'object') {
     setWorksheetProtectionRule(sheet, input.worksheetProtection)
   }

@@ -20,13 +20,18 @@ pub(super) fn write_xml(sheet: &SheetInput, column: u32, filter: &AutoFilterInpu
             };
             Ok(format!("<dynamicFilter type=\"{}Average\" val=\"{}\"/>", if compare_type == "above" { "above" } else { "below" }, average))
         }
-        ConditionInfo::Number { compare_type, expected_value: Some(NumberOperand::Number(count)) } if compare_type == "topN" => {
+        ConditionInfo::Number { compare_type, expected_value: Some(NumberOperand::Number(count)) }
+            if matches!(compare_type.as_str(), "topN" | "bottomN" | "topPercent" | "bottomPercent") => {
             let mut values = numeric_values(sheet, filter, column);
+            let top = compare_type.starts_with("top");
+            let percent = compare_type.ends_with("Percent");
             let threshold = if values.is_empty() { None } else {
-                let rank = values.len().saturating_sub((*count as usize).min(values.len()));
+                let result_count = if percent { (values.len() * *count as usize / 100).max(1) } else { *count as usize };
+                let result_count = result_count.min(values.len());
+                let rank = if top { values.len() - result_count } else { result_count - 1 };
                 Some(*values.select_nth_unstable_by(rank, f64::total_cmp).1)
             };
-            Ok(format!("<top10 top=\"1\" percent=\"0\" val=\"{count}\"{}/>", threshold.map(|value| format!(" filterVal=\"{value}\"")).unwrap_or_default()))
+            Ok(format!("<top10 top=\"{}\" percent=\"{}\" val=\"{count}\"{}/>", u8::from(top), u8::from(percent), threshold.map(|value| format!(" filterVal=\"{value}\"")).unwrap_or_default()))
         }
         ConditionInfo::Date { compare_type, expected_value: None, anchor_time } if period_date(compare_type) || anchor_time.is_none() && relative_date(compare_type) => {
             let native = if period_date(compare_type) { compare_type.to_uppercase() } else { compare_type.clone() };

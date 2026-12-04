@@ -207,7 +207,7 @@ export function assertNativeWorkbookChanges(before: WorkbookModel, after: Workbo
     fields('formatCells', ['defaultStyle', 'rowStyles', 'columnStyles', 'rowStyleSpans', 'columnStyleSpans', 'rowStylePriority', 'rangeThemeRules', 'conditionalFormats', 'mergedRanges'])
     fields('formatRows', ['rowHeights', 'rowHeightSpans', 'defaultRowHeight', 'defaultRowAutoHeight', 'rowAutoHeightSpans', 'hiddenRows', 'rowHiddenSpans'])
     fields('formatColumns', ['columnWidths', 'columnWidthSpans', 'defaultColumnWidth', 'hiddenColumns', 'columnHiddenSpans'])
-    fields('objects', ['images', 'shapes', 'drawingState', 'backgroundImage'])
+    fields('objects', ['images', 'shapes', 'drawingState', 'backgroundImage', 'cellNotes'])
     fields('autoFilter', ['autoFilter'])
     if (!same(previous.dataValidations, next.dataValidations)) throw new Error('保护期间不能修改数据验证规则。')
     if (!same(previous.outline, next.outline)) throw new Error('保护期间不能修改分组结构。')

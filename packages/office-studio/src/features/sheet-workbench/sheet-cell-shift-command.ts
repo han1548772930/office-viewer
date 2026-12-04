@@ -1,5 +1,6 @@
 import { createCell, type CellRange, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
+import { rebaseSheetCellNote } from '../../domain/sheet-cell-notes.ts'
 import { mapSheetCellShiftPosition, sheetCellShiftAffectedRange, sheetCellShiftContainsBand, transformSheetCellShiftRange,
   type SheetCellShiftEdit } from '../../domain/sheet-cell-shift.ts'
 import { sheetRangeAxisInterval } from '../../domain/sheet-axis-structure.ts'
@@ -166,6 +167,10 @@ export function planWorkbookCellShiftCommand(model: WorkbookModel, sheetId: stri
     }
   }
   sheet.cells = cells; sheet.mergedRanges = merges.ranges
+  if (before.cellNotes) sheet.cellNotes = before.cellNotes.flatMap(note => {
+    const point = mapSheetCellShiftPosition(note.row, note.col, edit)
+    return point ? [rebaseSheetCellNote(note, point.row, point.col)] : []
+  })
   if (before.rangeThemeRules) sheet.rangeThemeRules = planSheetRangeThemeCellShift(before.rangeThemeRules, edit)
   transformWorkbookCellShiftResources(workbook, model, sheetId, edit, tableColumnTarget, tableRowTarget, finalizeCandidate ? tableRowTarget : undefined)
   finalizeCandidate?.(workbook)
@@ -178,6 +183,7 @@ export function planWorkbookCellShiftCommand(model: WorkbookModel, sheetId: stri
   }
   const includePoint = (row: number, col: number): void => includeRange({ startRow: row, endRow: row, startCol: col, endCol: col })
   for (const image of sheet.images ?? []) includePoint(image.anchor.row, image.anchor.column)
+  for (const note of sheet.cellNotes ?? []) includePoint(note.row, note.col)
   for (const cell of Object.values(sheet.cells)) { rows = Math.max(rows, cell.row + 1); columns = Math.max(columns, cell.col + 1) }
   for (const item of [...sheet.mergedRanges, ...(sheet.rangeThemeRules ?? []).map(rule => rule.range), ...(sheet.autoFilter ? [sheet.autoFilter.range] : []),
     ...(sheet.conditionalFormats ?? []).flatMap(rule => rule.ranges), ...(sheet.dataValidations ?? []).flatMap(rule => rule.ranges),

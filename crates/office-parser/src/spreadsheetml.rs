@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use office_io_common::conditional_format_xml::{self as xml, Content, Element};
 use office_io_common::excel_date;
+use office_io_common::sheet_cell_notes::{self as notes, CellNote};
 use office_io_common::sheet_native_protection::SheetProtection;
 use office_io_common::workbook_native_protection::WorkbookProtection;
 use serde_json::{Value, json};
@@ -19,6 +20,8 @@ use crate::model::{
 
 #[path = "spreadsheetml_formula.rs"]
 mod formula;
+#[path = "spreadsheetml_rules.rs"]
+mod rules;
 #[path = "spreadsheetml_style.rs"]
 mod style;
 
@@ -253,7 +256,9 @@ fn collect_rich(
             runs.push(RichTextRunPayload {
                 text: value.into(),
                 font: font.clone(),
-                occurrences: 1,
+                hyperlink: None,
+                hyperlink_id: None,
+                hyperlink_tooltip: None,
             });
         }
         Ok::<(), String>(())
@@ -361,6 +366,43 @@ fn native_array(
     })
 }
 
+fn read_note(node: &Element, row: u32, col: u16, budget: &mut Budget) -> Result<CellNote, String> {
+    use std::fmt::Write;
+
+    let author = attr(node, "Author").unwrap_or("");
+    budget.charge(author.len().saturating_mul(6).saturating_add(512))?;
+    let mut note = CellNote {
+        row, col, author: author.into(),
+        visible: attr(node, "ShowAlways").or_else(|| node.attribute_ns(X, "ShowAlways")).is_some_and(flag),
+        ..Default::default()
+    };
+    let Some(data) = node.children.iter().find(|child| child.name == "Data" && matches!(child.namespace.as_str(), SS | HTML)) else { return Ok(note); };
+    let mut runs = Vec::new();
+    collect_rich(data, &FontPayload::default(), &mut runs, &mut note.text, budget)?;
+    if !data.children.is_empty() && !runs.is_empty() {
+        let mut source = String::from("<text>");
+        for run in runs {
+            let font = run.font;
+            source.push_str("<r><rPr>");
+            if let Some(name) = font.name { let _ = write!(source, "<rFont val=\"{}\"/>", xml::escape(&name)); }
+            if font.bold { source.push_str("<b/>"); }
+            if font.italic { source.push_str("<i/>"); }
+            if font.strikethrough { source.push_str("<strike/>"); }
+            if let Some(color) = font.color.as_deref().and_then(|text| text.strip_prefix('#')).filter(|text| text.len() == 6) {
+                let _ = write!(source, "<color rgb=\"FF{color}\"/>");
+            }
+            if let Some(size) = font.size_pt { let _ = write!(source, "<sz val=\"{size}\"/>"); }
+            if font.underline { source.push_str("<u/>"); }
+            if let Some(script) = font.script { let _ = write!(source, "<vertAlign val=\"{script}\"/>"); }
+            let _ = write!(source, "</rPr><t xml:space=\"preserve\">{}</t></r>", notes::encode_text(&run.text));
+        }
+        source.push_str("</text>");
+        budget.charge(source.len().saturating_mul(2))?;
+        note.native_text = Some(source);
+    }
+    Ok(note)
+}
+
 fn read_cell(
     node: &Element,
     row: u32,
@@ -418,11 +460,6 @@ fn read_cell(
         cell.data_type = "formula".into();
         cell.formula = Some(converted);
     }
-    if child(node, "Comment").is_some() {
-        warnings.insert(
-            "SpreadsheetML cell comments are retained in the source, not mapped to threads",
-        );
-    }
     Ok(cell)
 }
 
@@ -453,17 +490,14 @@ fn read_sheet(
         child.namespace == X
             && matches!(
                 child.name.as_str(),
-                "AutoFilter"
-                    | "ConditionalFormatting"
-                    | "DataValidation"
-                    | "PivotTable"
-                    | "QueryTable"
+                "PivotTable" | "QueryTable" | "Sorting"
             )
     }) {
-        warnings.insert("SpreadsheetML legacy filters, validation, conditional formatting, pivot and query definitions are not yet projected");
+        warnings.insert("SpreadsheetML legacy sort, pivot or query definitions were retained in source XML");
     }
     let mut tables = entries(node, SS, "Table");
     let Some(table) = tables.next() else {
+        rules::project(node, &mut sheet, date1904, budget, warnings)?;
         return Ok(sheet);
     };
     if tables.next().is_some() {
@@ -567,6 +601,10 @@ fn read_sheet(
                 warnings,
                 budget,
             )?);
+            if let Some(comment) = child(node, "Comment") {
+                if sheet.cell_notes.len() >= notes::MAX_NOTE_COUNT { return Err("SpreadsheetML note count exceeds the worksheet limit".into()); }
+                sheet.cell_notes.push(read_note(comment, row, col as u16, budget)?);
+            }
         }
     }
     sheet.source_axis_dimensions = json!({"spreadsheetMl": {"rowStyles": row_styles, "columnStyles": col_styles,
@@ -579,6 +617,7 @@ fn read_sheet(
         last_row: rows.max(first_row + 1) - 1,
         last_col: (cols.max(first_col + 1) - 1) as u16,
     });
+    rules::project(node, &mut sheet, date1904, budget, warnings)?;
     Ok(sheet)
 }
 
@@ -791,5 +830,41 @@ mod tests {
             crate::xml_data::parse_with_budget(&bytes, "export.xls", 800_000, 4096).is_err(),
             "low output budget must reject before a workbook is returned"
         );
+    }
+
+    #[test]
+    fn projects_validation_rules_conditional_styles_and_rank_filters_into_xlsx() {
+        let parsed = crate::parser::parse_excel_bytes(WORKBOOK.as_bytes(), "ledger.xml")
+            .expect("legacy workbook must open with worksheet rules");
+        let data = serde_json::to_value(parsed).expect("serialized workbook");
+        let imported = &data["payload"]["data"]["sheets"][0];
+        assert_eq!(imported["dataValidations"][0]["formulaAnchor"], json!({"row":7,"col":3}));
+        assert_eq!(imported["dataValidations"][0]["formula1"], "C8");
+        assert_eq!(imported["dataValidations"][0]["formula2"], "200");
+        assert_eq!(imported["dataValidations"][0]["ranges"].as_array().map(Vec::len), Some(2));
+        assert_eq!(imported["dataValidations"][1]["formula1"], "=Hidden!$A$1:$A$2");
+        assert_eq!(imported["dataValidations"][1]["showDropDown"], false);
+        assert_eq!(imported["conditionalFormats"][0]["style"], json!({"bold":true,"underline":true,"fontColor":"#FF0000"}));
+        assert_eq!(imported["autoFilter"]["columns"]["1"]["operator"], "between");
+        assert_eq!(imported["autoFilter"]["columns"]["2"]["filterInfo"]["compareType"], "bottomPercent");
+        let axis = &imported["sourceAxisDimensions"]["spreadsheetMl"];
+        let (bytes, _) = office_writer::export_xlsx_bytes(&json!({
+            "kind":"workbook", "name":"edited", "date1904":true, "metadata":{"spreadsheetMlSource":WORKBOOK},
+            "sheets":[{"id":"legacy", "name":"Ledger", "rowStyleSpans":axis["rowStyles"], "columnStyleSpans":axis["columnStyles"],
+                "dataValidations":imported["dataValidations"],"conditionalFormats":imported["conditionalFormats"],"autoFilter":imported["autoFilter"],
+                "cells":{"A1":{"value":"new workbook value"},"B2":{"value":23},"C2":{"value":12}}},
+                {"id":"list","name":"Hidden","cells":{"A1":{"value":"yes"},"A2":{"value":"no"}}}]
+        }).to_string()).expect("write projected XLSX");
+        let reopened = crate::parser::parse_excel_bytes(&bytes, "edited.xlsx").expect("reopen the native XLSX");
+        let value = serde_json::to_value(reopened).expect("serialized XLSX");
+        let workbook = &value["payload"]["data"];
+        let current = &workbook["sheets"][0];
+        assert_eq!(workbook["spreadsheetMlSource"], WORKBOOK, "retained source does not replace the edited sheet");
+        assert_eq!(current["cells"][0]["value"], "new workbook value");
+        assert_eq!(current["sourceAxisDimensions"]["nativeAxisStyles"]["rowStyles"][0]["start"], 3);
+        assert_eq!(current["sourceAxisDimensions"]["nativeAxisStyles"]["columnStyles"][0]["value"]["font"]["bold"], true);
+        assert_eq!(current["conditionalFormats"][0]["operator"], "greaterThan");
+        assert_eq!(current["autoFilter"]["columns"]["2"]["filterInfo"]["expectedValue"], 42);
+        assert_eq!(current["dataValidations"][0]["formula2"], "200");
     }
 }

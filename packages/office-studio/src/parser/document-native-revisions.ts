@@ -2,6 +2,7 @@ import type { DocumentModel, InlineRun } from '../domain/model'
 import { blockAtPoint, runText, sliceRuns } from '../features/document/model/document-model'
 import { canTrackDocumentInlineRuns, documentRevisionTargets, setDocumentRevisionState, sortDocumentRevisions,
   type DocumentRevisionState, type DocumentTrackedRevision } from '../features/document/model/document-revisions'
+import { normalizeNativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../features/document/model/document-review-protection'
 import { isDocumentTextBoundary } from '../features/document/model/document-story'
 
 function record(value: unknown): Record<string, unknown> {
@@ -69,4 +70,5 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     }
   }
   setDocumentRevisionState(model, state)
+  if (source.protection !== undefined) setNativeDocumentReviewProtection(model, normalizeNativeDocumentReviewProtection(source.protection))
 }

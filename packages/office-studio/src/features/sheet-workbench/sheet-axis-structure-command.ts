@@ -1,10 +1,11 @@
 import { assertNativeSheetOperation, nativeRangeHasLocked, authorizeNativeAxisPlan } from '../sheet-protection/sheet-native-capabilities.ts'
 import { createCell, type CellRange, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
+import { rebaseSheetCellNote, validSheetNoteCell } from '../../domain/sheet-cell-notes.ts'
 import { transformSheetPublicEmptyRows } from '../../domain/sheet-sparse-storage.ts'
 import { sheetColumnWidth, sheetRowHeight } from '../../domain/sheet-axis.ts'
 import { transformSheetAxisDimensions } from '../../domain/sheet-axis-transform.ts'
-import { assertSheetAxisEdit, mergeSheetAxisIntervals, sheetAxisEditSegments, sheetAxisMaximum, sheetRangeAxisInterval,
+import { assertSheetAxisEdit, mapSheetAxisIndex, mergeSheetAxisIntervals, sheetAxisEditSegments, sheetAxisMaximum, sheetRangeAxisInterval,
   sheetRangeWithAxisInterval, transformSheetAxisRange, type SheetAxis, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { translateFormulaReferenceAreas } from '../formula/formula-reference-areas.ts'
 import { rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
@@ -236,6 +237,18 @@ export function planWorkbookAxisStructureCommand(model: WorkbookModel, sheetId: 
       : edit.kind === 'delete' ? currentCount - edit.count : currentCount
     if (count < 1) throw new Error('工作表至少需要保留一行和一列。')
     if (edit.axis === 'row') sheet.rowCount = count; else sheet.columnCount = count
+    if (before.cellNotes) {
+      sheet.cellNotes = before.cellNotes.flatMap(note => {
+        const index = edit.axis === 'row' ? note.row : note.col
+        const make = (target: number) => edit.axis === 'row' ? rebaseSheetCellNote(note, target, note.col) : rebaseSheetCellNote(note, note.row, target)
+        const mapped = mapSheetAxisIndex(index, edit), next = mapped !== undefined && mapped < count ? [make(mapped)] : []
+        if (edit.kind === 'copy' && index >= edit.start && index < edit.start + edit.count) {
+          const copy = make(edit.destination + index - edit.start)
+          if (validSheetNoteCell(copy.row, copy.col)) next.push(copy)
+        }
+        return next
+      })
+    }
     const hidden = edit.axis === 'row' ? before.hiddenRows : before.hiddenColumns, segments = sheetAxisEditSegments(edit)
     const mapHidden = (index: number) => { const segment = segments.find(item => index >= item.start && index <= item.end); return segment ? index + segment.offset : undefined }
     const mappedHidden = hidden?.flatMap(index => {

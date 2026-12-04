@@ -22,10 +22,15 @@ pub(super) fn read(node: &OfficeFilterNode) -> Result<FilterCriterion, String> {
         let flag = |name: &str, default: bool| -> Result<bool, String> { match node.attributes.get(name).map(String::as_str) {
             None => Ok(default), Some("1" | "true") => Ok(true), Some("0" | "false") => Ok(false), _ => Err(format!("invalid top10 {name}")),
         } };
-        if !flag("top", true)? || flag("percent", false)? { return Err("native bottom/percent top10 requires its own dynamic condition model".into()); }
         number("filterVal")?;
         let count = number("val")?.ok_or("top10 is missing val")?;
-        ConditionInfo::Number { compare_type: "topN".into(), expected_value: Some(NumberOperand::Number(count)) }
+        let compare_type = match (flag("top", true)?, flag("percent", false)?) {
+            (true, false) => "topN",
+            (false, false) => "bottomN",
+            (true, true) => "topPercent",
+            (false, true) => "bottomPercent",
+        };
+        ConditionInfo::Number { compare_type: compare_type.into(), expected_value: Some(NumberOperand::Number(count)) }
     } else { return Err("not a standard dynamic/table filter".into()); };
     info.validate()?;
     Ok(FilterCriterion::TableCondition { filter_info: info })

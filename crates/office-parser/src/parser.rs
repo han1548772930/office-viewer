@@ -1290,6 +1290,7 @@ fn parse_workbook(
             sheet_payload(
                 sheet,
                 index,
+                format == "xlsx",
                 &mut validation_sidecar,
                 &mut sparkline_sidecar,
                 &mut conditional_format_sidecar,
@@ -1317,6 +1318,7 @@ fn parse_workbook(
             .map_err(ParseFailure::office_file)?;
         crate::sheet_native_protection::restore(bytes, &mut sheets)
             .map_err(ParseFailure::office_file)?;
+        crate::sheet_cell_notes::restore(bytes, &mut sheets).map_err(ParseFailure::office_file)?;
         source
     } else {
         None
@@ -1568,6 +1570,7 @@ fn outline_import_failure(details: &str) -> ParseFailure {
 fn sheet_payload(
     sheet: &rxls::Sheet,
     index: usize,
+    has_native_notes: bool,
     validation_sidecar: &mut ValidationSidecar,
     sparkline_sidecar: &mut SparklineSidecar,
     conditional_format_sidecar: &mut ConditionalFormatSidecar,
@@ -1738,6 +1741,11 @@ fn sheet_payload(
     }
     let view = metadata.sheet_view;
     SheetPayload {
+        cell_notes: if has_native_notes { Vec::new() } else {
+            sheet.comments().iter().map(|note| office_io_common::sheet_cell_notes::CellNote {
+                row: note.row, col: note.col, text: note.text.clone(), author: note.author.clone().unwrap_or_default(), ..Default::default()
+            }).collect()
+        },
         native_editable_ranges: Vec::new(),
         native_protection: None,
         shapes: Vec::new(),

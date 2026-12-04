@@ -1,5 +1,6 @@
 //! Native SpreadsheetML workbook-link parts. Layout adapted from ONLYOFFICE
-//! `ExternalLinks.cpp` and `ExternalReferences.cpp` (see third_party notice).
+//! `ExternalLinks.cpp` and `ExternalReferences.cpp`, Ascensio System SIA
+//! © 2010–2023 (AGPLv3; see third_party/onlyoffice-external-links).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -16,7 +17,7 @@ const REL: &[u8] = b"http://schemas.openxmlformats.org/officeDocument/2006/relat
 const STRICT_REL: &[u8] = b"http://purl.oclc.org/ooxml/officeDocument/relationships";
 pub const MAX_LINKS: usize = 1024;
 const MAX_CELLS: usize = 1_000_000;
-const MAX_PART: usize = 32 * 1024 * 1024;
+pub const MAX_LINK_PART_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_LINK_BYTES: usize = 64 * 1024 * 1024;
 
 /// Vector order is the one-based workbook index referenced by `[n]` formulas.
@@ -152,7 +153,7 @@ fn scan<'xml>(
     ) -> Result<(), String>,
     mut content: impl FnMut(&[String], Event<'xml>) -> Result<(), String>,
 ) -> Result<(), String> {
-    if xml.len() > MAX_PART {
+    if xml.len() > MAX_LINK_PART_BYTES {
         return Err("Workbook link XML exceeds the part budget".into());
     }
     let mut reader = NsReader::from_str(xml);
@@ -669,7 +670,7 @@ pub fn write_link(link: &ExternalLink) -> Result<String, String> {
         out.push_str("</sheetDataSet>");
     }
     out.push_str("</externalBook></externalLink>");
-    if out.len() > MAX_PART {
+    if out.len() > MAX_LINK_PART_BYTES {
         return Err("External link output exceeds the part budget".into());
     }
     Ok(out)
