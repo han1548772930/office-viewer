@@ -319,7 +319,7 @@ fn body_marker_xml(
     Ok(format!("<w:r>{properties}{marker}</w:r>"))
 }
 
-fn tag_body_marker(xml: &str, custom: bool) -> Result<String, ExportError> {
+fn tag_body_marker(xml: &str, custom: bool, id: Option<&str>) -> Result<String, ExportError> {
     let mut paragraph =
         source_xml::parse_xml(&format!("<w:p {CONTENT_NAMESPACES}>{xml}</w:p>"), false)
             .map_err(ExportError::invalid)?;
@@ -337,6 +337,13 @@ fn tag_body_marker(xml: &str, custom: bool) -> Result<String, ExportError> {
             "bodyMarker",
             if custom { "custom" } else { "automatic" },
         );
+        if let Some(id) = id {
+            super::extension_attribute(
+                run,
+                "bodyMarkerIdHex",
+                &office_io_common::document_note_source::encode_public_note_source_id(id),
+            );
+        }
         output.push_str(&run.render(None));
     }
     Ok(output)
@@ -354,5 +361,28 @@ pub(super) fn body_marker(
     tag_body_marker(
         &body_marker_xml(context, &author, kind)?,
         author.custom_mark.is_some(),
+        None,
+    )
+}
+
+pub(super) fn positioned_body_marker(
+    context: &mut WriteContext<'_>,
+    value: &Value,
+    kind: NoteKind,
+    source: &Value,
+    id: &str,
+) -> Result<String, ExportError> {
+    if !source.is_object() || get(source, "version").as_u64() != Some(1) {
+        return Err(ExportError::invalid("注释正文标记位置缺少有效来源。"));
+    }
+    let mut author = ReferenceProperties::read(value)?;
+    author.body_source = Some(source.clone());
+    if get(value, "showBodyReference").as_bool() == Some(false) {
+        return Ok(String::new());
+    }
+    tag_body_marker(
+        &body_marker_xml(context, &author, kind)?,
+        author.custom_mark.is_some(),
+        Some(id),
     )
 }

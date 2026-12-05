@@ -7,6 +7,7 @@ import { DOCUMENT_PARAGRAPH_BORDER_FIELDS, documentParagraphBorderForField } fro
 import { documentParagraphPagination, documentUsesTraditionalPagination } from '../model/document-paragraph-pagination'
 import { documentEffectiveSectionSetup, documentSectionSetup } from './document-settings'
 import { DEFAULT_DOCUMENT_SECTION_ID } from './section-header-footer'
+import { documentComparisonNoteBodyMarkers } from './document-review-comparison-note-source'
 
 const publicParagraphProperties = new Set([
   'startIndex', 'paragraphId', 'paragraphStyle', 'headingCollapsed', 'bullet', 'officeStudio',
@@ -39,7 +40,7 @@ function compareParagraphStyle(style: DocumentParagraphStyle, model?: DocumentMo
 export function documentComparisonParagraphProperties(model: DocumentModel, block: DocumentBlock): unknown {
   const { source, sourceRefs: _refs, html: _html, table: _table, style, numbering: _numbering, listLabel: _label, namedStyleType,
     univerBodyParagraphSource, univerBodyTableSource, univerParagraphPaginationResolution: _pagination, univerBodyParagraphMarkTextStyle,
-    ...metadata } = block.metadata
+    officeNoteBodyMarkers: _markers, ...metadata } = block.metadata
   const details = comparisonRecord(comparisonRecord(source).details)
   const publicSource = comparisonRecord(univerBodyParagraphSource), paragraph = comparisonRecord(publicSource.paragraph)
   const paragraphStyle = comparisonRecord(paragraph.paragraphStyle)
@@ -52,7 +53,8 @@ export function documentComparisonParagraphProperties(model: DocumentModel, bloc
     terminated: publicSource.terminated !== false,
     publicTable: without(univerBodyTableSource, publicTableDescriptor),
     publicProperties: without(paragraph, publicParagraphProperties), publicStyle: without(paragraphStyle, publicParagraphStyleProperties),
-    borders: DOCUMENT_PARAGRAPH_BORDER_FIELDS.map(field => documentParagraphBorderForField(block, field)), metadata }
+    borders: DOCUMENT_PARAGRAPH_BORDER_FIELDS.map(field => documentParagraphBorderForField(block, field)), metadata,
+    noteBodyMarkers: documentComparisonNoteBodyMarkers(block) }
 }
 
 const publicTableDescriptor = new Set(['tableId', 'startIndex', 'endIndex', 'officeStudio'])

@@ -1,79 +1,82 @@
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::{opc::Package, xml, ExportError, ExportWarning};
+use crate::{ExportError, ExportWarning, opc::Package, xml};
 
-#[path = "docx_source_xml.rs"]
-mod source_xml;
-#[path = "docx_proofing.rs"]
-mod proofing_writer;
 #[path = "docx_default_style.rs"]
 mod default_style;
+#[path = "docx_proofing.rs"]
+mod proofing_writer;
+#[path = "docx_source_xml.rs"]
+mod source_xml;
 use default_style::RunDefaultEffects;
-#[path = "docx_source_styles.rs"]
-mod source_styles;
-#[path = "docx_legacy_source.rs"]
-mod legacy_source;
 #[path = "docx_compatibility.rs"]
 mod compatibility;
-#[path = "docx_mail_merge.rs"]
-mod mail_merge;
-#[path = "docx_story.rs"]
-mod story_writer;
-#[path = "docx_story_owners.rs"]
-mod story_owners;
-#[path = "docx_watermark.rs"]
-mod watermark_writer;
-#[path = "docx_shapes.rs"]
-mod shape_writer;
 #[path = "docx_heading.rs"]
 mod heading_writer;
-#[path = "docx_structures.rs"]
-mod structures;
+#[path = "docx_legacy_source.rs"]
+mod legacy_source;
+#[path = "docx_mail_merge.rs"]
+mod mail_merge;
 #[path = "docx_section_geometry.rs"]
 mod section_geometry;
+#[path = "docx_shapes.rs"]
+mod shape_writer;
+#[path = "docx_source_styles.rs"]
+mod source_styles;
+#[path = "docx_story_owners.rs"]
+mod story_owners;
+#[path = "docx_story.rs"]
+mod story_writer;
+#[path = "docx_structures.rs"]
+mod structures;
 #[path = "docx_text_fields.rs"]
 mod text_fields;
+#[path = "docx_watermark.rs"]
+mod watermark_writer;
 use text_fields::TextFieldPlan;
-#[path = "docx_revisions.rs"]
-mod revision_writer;
-#[path = "docx_paragraph_revisions.rs"]
-mod paragraph_revisions;
-#[path = "docx_math.rs"]
-mod math_writer;
-#[path = "docx_bookmarks.rs"]
-mod bookmark_writer;
-#[path = "docx_table.rs"]
-mod table_writer;
 #[path = "docx_block_hosts.rs"]
 mod block_hosts;
+#[path = "docx_bookmarks.rs"]
+mod bookmark_writer;
+#[path = "docx_math.rs"]
+mod math_writer;
 #[path = "docx_notes.rs"]
 mod note_writer;
+#[path = "docx_paragraph_revisions.rs"]
+mod paragraph_revisions;
+#[path = "docx_revisions.rs"]
+mod revision_writer;
+#[path = "docx_table.rs"]
+mod table_writer;
 use note_writer::{EventScope, NoteBoundary};
+#[path = "docx_content_control_pictures.rs"]
+mod control_pictures;
+#[path = "docx_content_control_ranges.rs"]
+mod control_ranges;
+#[path = "docx_content_controls.rs"]
+mod control_writer;
 #[path = "docx_custom_xml.rs"]
 mod custom_xml;
 #[path = "docx_embeds.rs"]
 mod embedded_anchors;
-#[path = "docx_content_controls.rs"]
-mod control_writer;
 #[path = "docx_glossary.rs"]
 mod glossary_writer;
-#[path = "docx_content_control_ranges.rs"]
-mod control_ranges;
-#[path = "docx_content_control_pictures.rs"]
-mod control_pictures;
 #[path = "docx_paragraph_borders.rs"]
 mod paragraph_borders;
 
 #[path = "docx_numbering.rs"]
 mod numbering;
-use numbering::{assign_list_groups, numbering_left, numbering_level, prepare_sequence_groups, write_numbering_xml, NumberingInstance, SequencePlan};
+use numbering::{
+    NumberingInstance, SequencePlan, assign_list_groups, numbering_left, numbering_level,
+    prepare_sequence_groups, write_numbering_xml,
+};
 #[path = "docx_numbering_marker.rs"]
 mod numbering_marker;
-use numbering_marker::{prepare_preserved_marker_groups, PreservedMarkerPlan, PreservedParagraph};
 #[cfg(test)]
 use numbering::build_numbering_xml;
+use numbering_marker::{PreservedMarkerPlan, PreservedParagraph, prepare_preserved_marker_groups};
 
 const REL_OFFICE_DOCUMENT: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
@@ -81,8 +84,7 @@ const REL_CORE_PROPERTIES: &str =
     "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
 const REL_STYLES: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
-const REL_THEME: &str =
-    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
+const REL_THEME: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
 const REL_NUMBERING: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
 const REL_HEADER: &str =
@@ -224,8 +226,12 @@ struct ContentControl {
 }
 
 impl ContentControl {
-    fn start_boundary(&self) -> NoteBoundary { (self.start, self.start_note_reference_count.unwrap_or(0)) }
-    fn end_boundary(&self) -> NoteBoundary { (self.end, self.end_note_reference_count.unwrap_or(0)) }
+    fn start_boundary(&self) -> NoteBoundary {
+        (self.start, self.start_note_reference_count.unwrap_or(0))
+    }
+    fn end_boundary(&self) -> NoteBoundary {
+        (self.end, self.end_note_reference_count.unwrap_or(0))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -280,8 +286,9 @@ struct WriteContext<'a> {
     tables: table_writer::TableWriteState,
     custom_xml_stores: BTreeSet<String>,
     embedding_anchors: Vec<String>,
-    table_host_widths: HashMap<String,i64>,
+    table_host_widths: HashMap<String, i64>,
     physical_watermarks: HashMap<String, Vec<watermark_writer::PhysicalEvent>>,
+    note_body_markers: HashMap<String, Vec<note_writer::BodyMarkerEvent>>,
     native_watermark_stories: story_writer::NativeWatermarkStories,
     // Native-only paragraphs stay at their editable block/cell owner. The
     // source planner never moves a table-cell decoration to the story root.
@@ -300,12 +307,21 @@ impl<'a> WriteContext<'a> {
     ) -> Result<String, ExportError> {
         let id = format!("rId{}", self.next_relationship);
         self.next_relationship += 1;
-        self.package
-            .add_relationship(Some(&self.relationship_owner), &id, kind, target, external)?;
+        self.package.add_relationship(
+            Some(&self.relationship_owner),
+            &id,
+            kind,
+            target,
+            external,
+        )?;
         Ok(id)
     }
 
-    fn with_relationship_owner<T>(&mut self, owner: &str, write: impl FnOnce(&mut Self) -> Result<T, ExportError>) -> Result<T, ExportError> {
+    fn with_relationship_owner<T>(
+        &mut self,
+        owner: &str,
+        write: impl FnOnce(&mut Self) -> Result<T, ExportError>,
+    ) -> Result<T, ExportError> {
         let previous = std::mem::replace(&mut self.relationship_owner, owner.to_owned());
         let result = write(self);
         self.relationship_owner = previous;
@@ -354,16 +370,28 @@ impl<'a> WriteContext<'a> {
 
         let index = self.next_image;
         self.next_image += 1;
-        let (relationship, reference, extension) = if let Some((content_type, extension, bytes)) = embedded {
-            let path = format!("word/media/image{index}.{extension}");
-            self.package.add_binary(&path, content_type, bytes)?;
-            let target = if self.relationship_owner.rsplit_once('/').map(|(directory, _)| directory) == Some("word") {
-                format!("media/image{index}.{extension}")
+        let (relationship, reference, extension) =
+            if let Some((content_type, extension, bytes)) = embedded {
+                let path = format!("word/media/image{index}.{extension}");
+                self.package.add_binary(&path, content_type, bytes)?;
+                let target = if self
+                    .relationship_owner
+                    .rsplit_once('/')
+                    .map(|(directory, _)| directory)
+                    == Some("word")
+                {
+                    format!("media/image{index}.{extension}")
+                } else {
+                    format!("/{path}")
+                };
+                (
+                    self.relationship(REL_IMAGE, &target, false)?,
+                    "embed",
+                    extension,
+                )
             } else {
-                format!("/{path}")
+                (self.relationship(REL_IMAGE, &src, true)?, "link", "linked")
             };
-            (self.relationship(REL_IMAGE, &target, false)?, "embed", extension)
-        } else { (self.relationship(REL_IMAGE, &src, true)?, "link", "linked") };
         let alt = xml_attribute(&alt);
         Ok(Some(format!(
             "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{width_emu}\" cy=\"{height_emu}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:docPr id=\"{index}\" name=\"Image {index}\" descr=\"{alt}\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"{index}\" name=\"Image {index}.{extension}\" descr=\"{alt}\"/><pic:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></pic:cNvPicPr></pic:nvPicPr><pic:blipFill><a:blip r:{reference}=\"{relationship}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{width_emu}\" cy=\"{height_emu}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"
@@ -373,10 +401,22 @@ impl<'a> WriteContext<'a> {
     fn runs(&mut self, runs: &[Value]) -> Result<String, ExportError> {
         let mut result = String::new();
         for run in runs {
-            if let Some(object) = embedded_anchors::inline(self, run)? { result.push_str(&object); continue; }
-            if let Some(shape) = shape_writer::run(self,run)? {result.push_str(&shape);continue;}
-            if let Some(image) = shape_writer::image_run(self,run)? {result.push_str(&image);continue;}
-            if let Some(chart) = shape_writer::chart_run(self,run)? {result.push_str(&chart);continue;}
+            if let Some(object) = embedded_anchors::inline(self, run)? {
+                result.push_str(&object);
+                continue;
+            }
+            if let Some(shape) = shape_writer::run(self, run)? {
+                result.push_str(&shape);
+                continue;
+            }
+            if let Some(image) = shape_writer::image_run(self, run)? {
+                result.push_str(&image);
+                continue;
+            }
+            if let Some(chart) = shape_writer::chart_run(self, run)? {
+                result.push_str(&chart);
+                continue;
+            }
             let text = string(get(run, "text")).unwrap_or_default();
             let formula = get(get(run, "metadata"), "latexFormula");
             let formula_source = string(get(formula, "latex"));
@@ -386,8 +426,12 @@ impl<'a> WriteContext<'a> {
                 formula_mode.filter(|mode| mode == "inline" || mode == "block"),
             ) {
                 let properties = self.run_properties(run)?;
-                let color = properties.child("color").and_then(|element| element.attribute("val"));
-                let size = properties.child("sz").and_then(|element| element.attribute("val"));
+                let color = properties
+                    .child("color")
+                    .and_then(|element| element.attribute("val"));
+                let size = properties
+                    .child("sz")
+                    .and_then(|element| element.attribute("val"));
                 let fallback = match math_writer::write_equation(formula, color, size) {
                     Ok(equation) => {
                         result.push_str(&equation);
@@ -409,8 +453,15 @@ impl<'a> WriteContext<'a> {
                 note_reference(run)
             {
                 if let Some(id) = self.note_ids.get(&(kind, source_id.clone())).copied() {
-                    let properties = self.note_reference_properties.get(&(kind, source_id.clone())).cloned().unwrap_or_default();
-                    (note_writer::reference_run(self, run, kind, id, &properties)?, true)
+                    let properties = self
+                        .note_reference_properties
+                        .get(&(kind, source_id.clone()))
+                        .cloned()
+                        .unwrap_or_default();
+                    (
+                        note_writer::reference_run(self, run, kind, id, &properties)?,
+                        true,
+                    )
                 } else {
                     self.warn(
                         "DOCX_NOTE_MISSING",
@@ -463,16 +514,26 @@ impl<'a> WriteContext<'a> {
         let mut provenance = run.clone();
         if let Some(baseline) = get(get(run, "metadata"), "officeTextStyleBaseline").as_object() {
             if get(get(&provenance, "metadata"), "officeStoryStyleBaseline").is_null() {
-                provenance["metadata"]["officeStoryStyleBaseline"] = Value::Object(baseline.clone());
+                provenance["metadata"]["officeStoryStyleBaseline"] =
+                    Value::Object(baseline.clone());
             }
         }
-        let properties = self.source_styles.story_run_properties(&generated, run, &provenance).map_err(ExportError::invalid)?;
-        let mut properties = source_xml::parse_xml(&properties, false).map_err(ExportError::invalid)?;
+        let properties = self
+            .source_styles
+            .story_run_properties(&generated, run, &provenance)
+            .map_err(ExportError::invalid)?;
+        let mut properties =
+            source_xml::parse_xml(&properties, false).map_err(ExportError::invalid)?;
         if let Some(language) = get(get(run, "metadata"), "officeFieldResultLanguage").as_str() {
-            let mut element = properties.child("lang").cloned().unwrap_or_else(|| source_xml::Element::word("lang"));
+            let mut element = properties
+                .child("lang")
+                .cloned()
+                .unwrap_or_else(|| source_xml::Element::word("lang"));
             element.set_word_attribute("val", language);
             properties.content.retain(|content| !matches!(content, source_xml::Content::Element(element) if element.is_word("lang")));
-            properties.content.push(source_xml::Content::Element(element));
+            properties
+                .content
+                .push(source_xml::Content::Element(element));
         }
         proofing_writer::apply(run, &mut properties)?;
         Ok(properties)
@@ -480,69 +541,200 @@ impl<'a> WriteContext<'a> {
 
     fn text_run_xml(&mut self, run: &Value, text: &str) -> Result<String, ExportError> {
         let properties = self.run_properties(run)?.render(None);
-        let normalized = text.replace("\r\n", "\n").replace('\r', "\n").replace('\u{2028}', "\n");
+        let normalized = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\u{2028}', "\n");
         let mut content = String::new();
         for (line, text) in normalized.split('\n').enumerate() {
-            if line > 0 { content.push_str("<w:br/>"); }
+            if line > 0 {
+                content.push_str("<w:br/>");
+            }
             for (column, text) in text.split('\t').enumerate() {
-                if column > 0 { content.push_str("<w:tab/>"); }
-                content.push_str(&format!("<w:t xml:space=\"preserve\">{}</w:t>", xml_text(text)));
+                if column > 0 {
+                    content.push_str("<w:tab/>");
+                }
+                content.push_str(&format!(
+                    "<w:t xml:space=\"preserve\">{}</w:t>",
+                    xml_text(text)
+                ));
             }
         }
         Ok(format!("<w:r>{properties}{content}</w:r>"))
     }
 
-    fn runs_with_comments(&mut self, block: &Value, runs: &[Value], preserved: Option<&PreservedParagraph>) -> Result<String, ExportError> {
+    fn runs_with_comments(
+        &mut self,
+        block: &Value,
+        runs: &[Value],
+        preserved: Option<&PreservedParagraph>,
+    ) -> Result<String, ExportError> {
         let prefix_length = preserved.map_or(0, |paragraph| paragraph.prefix_length);
         let block_id = string(get(block, "id")).unwrap_or_default();
         let annotated = self.text_fields.annotate(&block_id, runs, prefix_length)?;
         let runs = annotated.as_deref().unwrap_or(runs);
-        let marks = self.comment_anchors.get(&block_id).cloned().unwrap_or_default();
-        let mut controls = self.controls_by_block.get(&block_id).cloned().unwrap_or_default().into_iter()
-            .filter(|control| get(&control.value, "placement").as_str() != Some("block") && get(&control.value, "blockRange").is_null()).collect::<Vec<_>>();
+        let marks = self
+            .comment_anchors
+            .get(&block_id)
+            .cloned()
+            .unwrap_or_default();
+        let mut controls = self
+            .controls_by_block
+            .get(&block_id)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|control| {
+                get(&control.value, "placement").as_str() != Some("block")
+                    && get(&control.value, "blockRange").is_null()
+            })
+            .collect::<Vec<_>>();
         for control in &mut controls {
-            control.start = control.start.checked_sub(prefix_length).ok_or_else(|| ExportError::invalid("内容控件与重放编号域重叠。"))?;
-            control.end = control.end.checked_sub(prefix_length).ok_or_else(|| ExportError::invalid("内容控件与重放编号域重叠。"))?;
+            control.start = control
+                .start
+                .checked_sub(prefix_length)
+                .ok_or_else(|| ExportError::invalid("内容控件与重放编号域重叠。"))?;
+            control.end = control
+                .end
+                .checked_sub(prefix_length)
+                .ok_or_else(|| ExportError::invalid("内容控件与重放编号域重叠。"))?;
         }
         let note_positions = note_writer::NotePositions::from_runs(runs)?;
         let body_length = note_positions.length();
-        let total = prefix_length.checked_add(body_length)
-            .filter(|length| *length as u64 <= office_io_common::document_note_source::NOTE_SAFE_INTEGER)
+        let total = prefix_length
+            .checked_add(body_length)
+            .filter(|length| {
+                *length as u64 <= office_io_common::document_note_source::NOTE_SAFE_INTEGER
+            })
             .ok_or_else(|| ExportError::invalid("正文与编号前缀的 UTF-16 长度超出安全范围。"))?;
         let boundary_rank = |offset: usize, explicit: Option<usize>| {
             if offset < prefix_length {
-                if explicit.unwrap_or(0) != 0 { return Err(ExportError::invalid("原始编号前缀不包含可寻址的注释引用序号。")); }
+                if explicit.unwrap_or(0) != 0 {
+                    return Err(ExportError::invalid(
+                        "原始编号前缀不包含可寻址的注释引用序号。",
+                    ));
+                }
                 Ok(0)
-            } else { note_positions.boundary_rank(offset - prefix_length, explicit) }
+            } else {
+                note_positions.boundary_rank(offset - prefix_length, explicit)
+            }
         };
         for control in &mut controls {
-            control.start_note_reference_count = Some(note_positions.boundary_rank(control.start, control.start_note_reference_count)?);
-            control.end_note_reference_count = Some(note_positions.boundary_rank(control.end, control.end_note_reference_count)?);
-            if control.start_boundary() > control.end_boundary() { return Err(ExportError::invalid("内容控件的注释引用端点顺序相反。")); }
+            control.start_note_reference_count = Some(
+                note_positions.boundary_rank(control.start, control.start_note_reference_count)?,
+            );
+            control.end_note_reference_count =
+                Some(note_positions.boundary_rank(control.end, control.end_note_reference_count)?);
+            if control.start_boundary() > control.end_boundary() {
+                return Err(ExportError::invalid("内容控件的注释引用端点顺序相反。"));
+            }
         }
-        let mut events = Vec::<(usize, usize, u8, std::cmp::Reverse<(u8, usize, usize)>, i64, String, EventScope)>::new();
-        for event in self.bookmarks.take_boundaries(&block_id, &self.relationship_owner)? {
+        let mut events = Vec::<(
+            usize,
+            usize,
+            u8,
+            std::cmp::Reverse<(u8, usize, usize)>,
+            i64,
+            String,
+            EventScope,
+        )>::new();
+        let body_markers = self.note_body_markers.remove(&block_id);
+        if get(block, "metadata")
+            .get("officeNoteBodyMarkers")
+            .is_some()
+            && body_markers.is_none()
+        {
+            return Err(ExportError::invalid(
+                "DOCX_NOTE_BODY_MARKER_OWNER: marker has no matching note owner",
+            ));
+        }
+        let body_marker_boundaries = body_markers.as_ref().map(|events| events.iter().map(|event| (event.offset, event.rank)).collect::<Vec<_>>()).unwrap_or_default();
+        for (order, event) in body_markers.into_iter().flatten().enumerate() {
             let rank = boundary_rank(event.offset, Some(event.rank))?;
-            events.push((event.offset, rank, event.priority, std::cmp::Reverse(event.containing),
-                event.order, event.xml, EventScope::Marker));
+            if event.offset < prefix_length {
+                return Err(ExportError::invalid(
+                    "DOCX_NOTE_BODY_MARKER_BOUNDARY: marker intersects a retained numbering prefix",
+                ));
+            }
+            events.push((
+                event.offset,
+                rank,
+                3,
+                std::cmp::Reverse((0, 0, 0)),
+                order as i64,
+                event.xml,
+                EventScope::Marker,
+            ));
         }
-        for (order, event) in self.physical_watermarks.remove(&block_id).unwrap_or_default().into_iter().enumerate() {
-            if event.owner != self.relationship_owner { return Err(ExportError::invalid("Physical page watermark paragraph has a different native owner.")); }
-            let offset = prefix_length.checked_add(event.offset).ok_or_else(|| ExportError::invalid("Physical page watermark offset overflow."))?;
+        for event in self
+            .bookmarks
+            .take_boundaries(&block_id, &self.relationship_owner)?
+        {
+            let rank = boundary_rank(event.offset, Some(event.rank))?;
+            events.push((
+                event.offset,
+                rank,
+                event.priority,
+                std::cmp::Reverse(event.containing),
+                event.order,
+                event.xml,
+                EventScope::Marker,
+            ));
+        }
+        for (order, event) in self
+            .physical_watermarks
+            .remove(&block_id)
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+        {
+            if event.owner != self.relationship_owner {
+                return Err(ExportError::invalid(
+                    "Physical page watermark paragraph has a different native owner.",
+                ));
+            }
+            let offset = prefix_length
+                .checked_add(event.offset)
+                .ok_or_else(|| ExportError::invalid("Physical page watermark offset overflow."))?;
             let rank = boundary_rank(offset, None)?;
-            events.push((offset, rank, 4, std::cmp::Reverse((0, 0, 0)), order as i64, event.xml, EventScope::Marker));
+            events.push((
+                offset,
+                rank,
+                4,
+                std::cmp::Reverse((0, 0, 0)),
+                order as i64,
+                event.xml,
+                EventScope::Marker,
+            ));
         }
         for event in self.text_fields.take_boundaries(&block_id) {
             if event.offset < prefix_length {
-                return Err(ExportError::invalid("正文字段结果与原始编号域重叠；不能重复写出两个权威字段。"));
+                return Err(ExportError::invalid(
+                    "正文字段结果与原始编号域重叠；不能重复写出两个权威字段。",
+                ));
             }
-            let range = event.range.map(|(start, end)| {
-                let from = start.0.checked_sub(prefix_length).ok_or_else(|| ExportError::invalid("正文字段起点与原始编号域重叠。"))?;
-                let to = end.0.checked_sub(prefix_length).ok_or_else(|| ExportError::invalid("正文字段终点与原始编号域重叠。"))?;
-                Ok::<_, ExportError>(((from, start.1), (to, end.1)))
-            }).transpose()?;
-            events.push((event.offset, boundary_rank(event.offset, Some(event.note_reference_count))?, event.priority,
-                std::cmp::Reverse((0, 0, 0)), event.order, event.xml, EventScope::Field(range)));
+            let range =
+                event
+                    .range
+                    .map(|(start, end)| {
+                        let from = start.0.checked_sub(prefix_length).ok_or_else(|| {
+                            ExportError::invalid("正文字段起点与原始编号域重叠。")
+                        })?;
+                        let to = end.0.checked_sub(prefix_length).ok_or_else(|| {
+                            ExportError::invalid("正文字段终点与原始编号域重叠。")
+                        })?;
+                        Ok::<_, ExportError>(((from, start.1), (to, end.1)))
+                    })
+                    .transpose()?;
+            events.push((
+                event.offset,
+                boundary_rank(event.offset, Some(event.note_reference_count))?,
+                event.priority,
+                std::cmp::Reverse((0, 0, 0)),
+                event.order,
+                event.xml,
+                EventScope::Field(range),
+            ));
         }
         if self.revisions.needs_block(&block_id) {
             let mut offset = prefix_length;
@@ -550,43 +742,79 @@ impl<'a> WriteContext<'a> {
             for run in runs {
                 for character in get(run, "text").as_str().unwrap_or_default().chars() {
                     let units = character.len_utf16();
-                    if units == 2 { surrogate_interiors.insert(offset + 1); }
+                    if units == 2 {
+                        surrogate_interiors.insert(offset + 1);
+                    }
                     offset += units;
                 }
             }
-            let revisions = revision_writer::boundaries(self, &block_id, prefix_length, total, |point| {
-                !surrogate_interiors.contains(&point)
-            })?;
+            let revisions =
+                revision_writer::boundaries(self, &block_id, prefix_length, total, |point| {
+                    !surrogate_interiors.contains(&point)
+                })?;
             let mut empty_notes = HashMap::<usize, usize>::new();
             for reference in &note_positions.zero_runs {
                 if note_reference(&runs[reference.run_index]).is_some() {
-                    *empty_notes.entry(reference.offset + prefix_length).or_default() += 1;
+                    *empty_notes
+                        .entry(reference.offset + prefix_length)
+                        .or_default() += 1;
                 }
             }
             for event in revisions {
-                let rank = boundary_rank(event.offset, None)?;
-                let (rank, scope) = if let Some((start, end)) = event.insertion_range {
+                let rank = boundary_rank(event.offset, event.note_reference_count)?;
+                let (rank, scope) = if let Some(((start, explicit_start), (end, explicit_end))) = event.insertion_range {
                     // The half-open text range owns neither the empty references
                     // immediately before its first character nor those following it.
-                    let start_rank = boundary_rank(start, None)? + empty_notes.get(&start).copied().unwrap_or(0);
-                    let end_rank = boundary_rank(end, None)?;
-                    let range = ((start - prefix_length, start_rank), (end - prefix_length, end_rank));
-                    if start_rank != end_rank || controls.iter().any(|control| {
-                        let (left, right) = (control.start_boundary(), control.end_boundary());
-                        range.0 < right && left < range.1 && !(left <= range.0 && range.1 <= right)
-                    }) {
-                        return Err(ExportError::invalid("DOCX_REVISION_BOUNDARY: tracked insertion crosses native markup"));
+                    let start_rank = boundary_rank(start, explicit_start)?
+                        + if explicit_start.is_none() { empty_notes.get(&start).copied().unwrap_or(0) } else { 0 };
+                    let end_rank = boundary_rank(end, explicit_end)?;
+                    let range = (
+                        (start - prefix_length, start_rank),
+                        (end - prefix_length, end_rank),
+                    );
+                    if body_marker_boundaries.iter().any(|point| (start, start_rank) < *point && *point < (end, end_rank)) {
+                        return Err(ExportError::invalid("DOCX_REVISION_BOUNDARY: tracked insertion crosses an independent note body marker"));
                     }
-                    (if event.offset == start { start_rank } else { end_rank }, EventScope::Field(Some(range)))
+                    if start_rank != end_rank
+                        || controls.iter().any(|control| {
+                            let (left, right) = (control.start_boundary(), control.end_boundary());
+                            range.0 < right
+                                && left < range.1
+                                && !(left <= range.0 && range.1 <= right)
+                        })
+                    {
+                        return Err(ExportError::invalid(
+                            "DOCX_REVISION_BOUNDARY: tracked insertion crosses native markup",
+                        ));
+                    }
+                    (
+                        if event.offset == start {
+                            start_rank
+                        } else {
+                            end_rank
+                        },
+                        EventScope::Field(Some(range)),
+                    )
                 } else {
                     let point = (event.offset - prefix_length, rank);
-                    if controls.iter().any(|control| point == control.start_boundary() || point == control.end_boundary()) {
-                        return Err(ExportError::invalid("DOCX_REVISION_BOUNDARY: deleted text has no unique content-control owner"));
+                    if controls.iter().any(|control| {
+                        point == control.start_boundary() || point == control.end_boundary()
+                    }) {
+                        return Err(ExportError::invalid(
+                            "DOCX_REVISION_BOUNDARY: deleted text has no unique content-control owner",
+                        ));
                     }
                     (rank, EventScope::Marker)
                 };
-                events.push((event.offset, rank, event.priority, std::cmp::Reverse((0, 0, 0)),
-                    event.order, event.xml, scope));
+                events.push((
+                    event.offset,
+                    rank,
+                    event.priority,
+                    std::cmp::Reverse((0, 0, 0)),
+                    event.order,
+                    event.xml,
+                    scope,
+                ));
             }
         }
         for mark in marks {
@@ -600,20 +828,49 @@ impl<'a> WriteContext<'a> {
                 return Err(ExportError::invalid("批注端点的注释引用序号顺序相反。"));
             }
             let start = format!("<w:commentRangeStart w:id=\"{}\"/>", mark.id);
-            let end = format!("<w:commentRangeEnd w:id=\"{}\"/><w:r><w:commentReference w:id=\"{}\"/></w:r>", mark.id, mark.id);
-            let collapsed = mark.starts_here && mark.ends_here && (mark.start, start_rank) == (mark.end, end_rank);
+            let end = format!(
+                "<w:commentRangeEnd w:id=\"{}\"/><w:r><w:commentReference w:id=\"{}\"/></w:r>",
+                mark.id, mark.id
+            );
+            let collapsed = mark.starts_here
+                && mark.ends_here
+                && (mark.start, start_rank) == (mark.end, end_rank);
             if collapsed {
                 // Keep each point's start/end/reference together at its stable
                 // source rank, between ending ranges and newly opening ranges.
-                events.push((mark.start, start_rank, 1, std::cmp::Reverse((0, 0, 0)), i64::from(mark.id), format!("{start}{end}"), EventScope::Marker));
+                events.push((
+                    mark.start,
+                    start_rank,
+                    1,
+                    std::cmp::Reverse((0, 0, 0)),
+                    i64::from(mark.id),
+                    format!("{start}{end}"),
+                    EventScope::Marker,
+                ));
             } else {
                 if mark.starts_here {
                     let containing_end = (u8::from(!mark.ends_here), mark.end, end_rank);
-                    events.push((mark.start, start_rank, 2, std::cmp::Reverse(containing_end), i64::from(mark.id), start, EventScope::Marker));
+                    events.push((
+                        mark.start,
+                        start_rank,
+                        2,
+                        std::cmp::Reverse(containing_end),
+                        i64::from(mark.id),
+                        start,
+                        EventScope::Marker,
+                    ));
                 }
                 if mark.ends_here {
                     let contained_start = (u8::from(mark.starts_here), mark.start, start_rank);
-                    events.push((mark.end, end_rank, 0, std::cmp::Reverse(contained_start), -i64::from(mark.id), end, EventScope::Marker));
+                    events.push((
+                        mark.end,
+                        end_rank,
+                        0,
+                        std::cmp::Reverse(contained_start),
+                        -i64::from(mark.id),
+                        end,
+                        EventScope::Marker,
+                    ));
                 }
             }
         }
@@ -621,24 +878,71 @@ impl<'a> WriteContext<'a> {
         // text/rank boundary instead of being repeated by numeric slicing.
         for reference in &note_positions.zero_runs {
             let marker = self.runs(std::slice::from_ref(&runs[reference.run_index]))?;
-            let order = i64::try_from(reference.run_index).map_err(|_| ExportError::invalid("注释引用事件数量超出范围。"))?;
-            events.push((prefix_length + reference.offset, reference.rank, 5, std::cmp::Reverse((0, 0, 0)), order, marker, EventScope::ZeroRun));
+            let order = i64::try_from(reference.run_index)
+                .map_err(|_| ExportError::invalid("注释引用事件数量超出范围。"))?;
+            events.push((
+                prefix_length + reference.offset,
+                reference.rank,
+                5,
+                std::cmp::Reverse((0, 0, 0)),
+                order,
+                marker,
+                EventScope::ZeroRun,
+            ));
         }
-        if get(get(block, "metadata"), "codeBlock").get("source").is_some() {
-            let source = get(get(block, "metadata"), "codeBlock")["source"].as_str().ok_or_else(|| ExportError::invalid("代码块源文本无效。"))?;
-            let actual = runs.iter().map(|run| get(run, "text").as_str().unwrap_or_default()).collect::<String>();
-            if actual != source { return Err(ExportError::invalid("代码块源文本与格式范围不一致。")); }
+        if get(get(block, "metadata"), "codeBlock")
+            .get("source")
+            .is_some()
+        {
+            let source = get(get(block, "metadata"), "codeBlock")["source"]
+                .as_str()
+                .ok_or_else(|| ExportError::invalid("代码块源文本无效。"))?;
+            let actual = runs
+                .iter()
+                .map(|run| get(run, "text").as_str().unwrap_or_default())
+                .collect::<String>();
+            if actual != source {
+                return Err(ExportError::invalid("代码块源文本与格式范围不一致。"));
+            }
             let mut offset = prefix_length;
             for run in runs {
-                let length = get(run, "text").as_str().unwrap_or_default().encode_utf16().count();
-                if length > 0 && get(get(run, "metadata"), "codeSyntaxHighlight").as_bool() == Some(false) {
+                let length = get(run, "text")
+                    .as_str()
+                    .unwrap_or_default()
+                    .encode_utf16()
+                    .count();
+                if length > 0
+                    && get(get(run, "metadata"), "codeSyntaxHighlight").as_bool() == Some(false)
+                {
                     let id = self.sequences.next_bookmark;
-                    self.sequences.next_bookmark = id.checked_add(1).ok_or_else(|| ExportError::invalid("Too many paragraph bookmarks."))?;
-                    let name = format!("office_code_plain_v1_{}_{}", offset - prefix_length, offset - prefix_length + length);
+                    self.sequences.next_bookmark = id
+                        .checked_add(1)
+                        .ok_or_else(|| ExportError::invalid("Too many paragraph bookmarks."))?;
+                    let name = format!(
+                        "office_code_plain_v1_{}_{}",
+                        offset - prefix_length,
+                        offset - prefix_length + length
+                    );
                     let start_rank = boundary_rank(offset, None)?;
                     let end_rank = boundary_rank(offset + length, None)?;
-                    events.push((offset, start_rank, 2, std::cmp::Reverse((0, offset + length, end_rank)), i64::from(id), format!("<w:bookmarkStart w:id=\"{id}\" w:name=\"{name}\"/>"), EventScope::Marker));
-                    events.push((offset + length, end_rank, 0, std::cmp::Reverse((1, offset, start_rank)), -i64::from(id), format!("<w:bookmarkEnd w:id=\"{id}\"/>"), EventScope::Marker));
+                    events.push((
+                        offset,
+                        start_rank,
+                        2,
+                        std::cmp::Reverse((0, offset + length, end_rank)),
+                        i64::from(id),
+                        format!("<w:bookmarkStart w:id=\"{id}\" w:name=\"{name}\"/>"),
+                        EventScope::Marker,
+                    ));
+                    events.push((
+                        offset + length,
+                        end_rank,
+                        0,
+                        std::cmp::Reverse((1, offset, start_rank)),
+                        -i64::from(id),
+                        format!("<w:bookmarkEnd w:id=\"{id}\"/>"),
+                        EventScope::Marker,
+                    ));
                 }
                 offset += length;
             }
@@ -647,32 +951,70 @@ impl<'a> WriteContext<'a> {
         // ranges close in the reverse of their stable source opening order.
         events.sort_by_key(|event| (event.0, event.1, event.2, event.3, event.4));
         let mut rendered = String::new();
-        let prefix_events = if preserved.is_some() { events.partition_point(|event| event.0 < prefix_length) } else { 0 };
+        let prefix_events = if preserved.is_some() {
+            events.partition_point(|event| event.0 < prefix_length)
+        } else {
+            0
+        };
         if let Some(paragraph) = preserved {
-            let events = events[..prefix_events].iter().map(|event| (event.0, event.5.clone())).collect::<Vec<_>>();
+            let events = events[..prefix_events]
+                .iter()
+                .map(|event| (event.0, event.5.clone()))
+                .collect::<Vec<_>>();
             rendered.push_str(&paragraph.render(&events)?);
         }
         let mut comments = CommentEventCursor {
-            events: events.into_iter().skip(prefix_events).map(|(offset, rank, _, _, _, marker, scope)| ((offset - prefix_length, rank), marker, scope)).collect(),
+            events: events
+                .into_iter()
+                .skip(prefix_events)
+                .map(|(offset, rank, _, _, _, marker, scope)| {
+                    ((offset - prefix_length, rank), marker, scope)
+                })
+                .collect(),
             next: 0,
         };
-        let render_runs = if note_positions.zero_runs.is_empty() { None } else {
-            let zero_indices = note_positions.zero_runs.iter().map(|reference| reference.run_index).collect::<HashSet<_>>();
-            Some(runs.iter().enumerate().filter(|(index, _)| !zero_indices.contains(index)).map(|(_, run)| run.clone()).collect::<Vec<_>>())
+        let render_runs = if note_positions.zero_runs.is_empty() {
+            None
+        } else {
+            let zero_indices = note_positions
+                .zero_runs
+                .iter()
+                .map(|reference| reference.run_index)
+                .collect::<HashSet<_>>();
+            Some(
+                runs.iter()
+                    .enumerate()
+                    .filter(|(index, _)| !zero_indices.contains(index))
+                    .map(|(_, run)| run.clone())
+                    .collect::<Vec<_>>(),
+            )
         };
-        rendered.push_str(&self.render_control_range(render_runs.as_deref().unwrap_or(runs), &controls, (0, 0), (body_length, note_positions.reference_count()), None, 0, true, &mut comments)?);
+        rendered.push_str(&self.render_control_range(
+            render_runs.as_deref().unwrap_or(runs),
+            &controls,
+            (0, 0),
+            (body_length, note_positions.reference_count()),
+            None,
+            0,
+            true,
+            &mut comments,
+        )?);
         // A source bookmark does not replace the empty input run of a real
         // generated paragraph. Capture the same native paragraph for inverse
         // whether or not its zero-width conditional source has been attached.
-        let bookmark_only_input = if !rendered.is_empty() && runs.is_empty() && preserved.is_none() {
+        let bookmark_only_input = if !rendered.is_empty() && runs.is_empty() && preserved.is_none()
+        {
             let paragraph = office_io_common::conditional_format_xml::parse(&format!(
                 "<w:p {CONTENT_NAMESPACES}>{rendered}</w:p>"
-            )).map_err(ExportError::invalid)?;
+            ))
+            .map_err(ExportError::invalid)?;
             paragraph.children.iter().all(|child| {
                 child.is(source_xml::WORD_NAMESPACE, "bookmarkStart")
                     || child.is(source_xml::WORD_NAMESPACE, "bookmarkEnd")
             })
-        } else { false };
+        } else {
+            false
+        };
         if rendered.is_empty() || bookmark_only_input {
             rendered.push_str("<w:r><w:t></w:t></w:r>");
         }
@@ -699,16 +1041,27 @@ impl<'a> WriteContext<'a> {
             .iter()
             .filter(|control| {
                 let candidate_parent = string(get(&control.value, "parentId"));
-                let local_parent = candidate_parent.as_deref().filter(|id| controls.iter().any(|candidate| candidate.id == *id));
+                let local_parent = candidate_parent
+                    .as_deref()
+                    .filter(|id| controls.iter().any(|candidate| candidate.id == *id));
                 local_parent == parent_id
             })
             .cloned()
             .collect::<Vec<_>>();
-        children.sort_by_key(|control| (control.start_boundary(), control.end_boundary(), control.id.clone()));
+        children.sort_by_key(|control| {
+            (
+                control.start_boundary(),
+                control.end_boundary(),
+                control.id.clone(),
+            )
+        });
         let mut cursor = start;
         let mut result = String::new();
         for control in children {
-            if control.start_boundary() < start || control.end_boundary() > end || control.start_boundary() > control.end_boundary() {
+            if control.start_boundary() < start
+                || control.end_boundary() > end
+                || control.start_boundary() > control.end_boundary()
+            {
                 self.warn(
                     "DOCX_CONTENT_CONTROL_RANGE",
                     format!("Content control {:?} has a range outside its paragraph or parent; its wrapper was omitted.", control.id),
@@ -725,8 +1078,15 @@ impl<'a> WriteContext<'a> {
                 );
                 continue;
             }
-            result.push_str(&self.render_annotated_run_range(runs, cursor, control.start_boundary(), false,
-                (start, end), Some((control.start_boundary(), control.end_boundary())), comments)?);
+            result.push_str(&self.render_annotated_run_range(
+                runs,
+                cursor,
+                control.start_boundary(),
+                false,
+                (start, end),
+                Some((control.start_boundary(), control.end_boundary())),
+                comments,
+            )?);
             let content = self.render_control_range(
                 runs,
                 controls,
@@ -739,7 +1099,8 @@ impl<'a> WriteContext<'a> {
             )?;
             if let Some(wrapped) = content_control_xml(&control, &content)? {
                 if custom_xml::active_binding_store(get(&control.value, "dataBinding"))
-                    .is_some_and(|id| !self.custom_xml_stores.contains(&id.to_lowercase())) {
+                    .is_some_and(|id| !self.custom_xml_stores.contains(&id.to_lowercase()))
+                {
                     self.warn(
                         "DOCX_SDT_DATA_BINDING_UNSUPPORTED",
                         format!("Content control {:?} references a custom XML binding, but no matching custom XML store is present in the document model.", control.id),
@@ -755,7 +1116,15 @@ impl<'a> WriteContext<'a> {
             }
             cursor = control.end_boundary();
         }
-        result.push_str(&self.render_annotated_run_range(runs, cursor, end, include_end_objects, (start, end), None, comments)?);
+        result.push_str(&self.render_annotated_run_range(
+            runs,
+            cursor,
+            end,
+            include_end_objects,
+            (start, end),
+            None,
+            comments,
+        )?);
         Ok(result)
     }
 
@@ -772,18 +1141,30 @@ impl<'a> WriteContext<'a> {
         let mut cursor = start;
         let mut result = String::new();
         while let Some((position, marker, scope)) = comments.events.get(comments.next) {
-            if *position > end { break; }
+            if *position > end {
+                break;
+            }
             if *position == end && !include_end_objects {
-                let contains = |outer: (NoteBoundary, NoteBoundary), inner: (NoteBoundary, NoteBoundary)| outer.0 <= inner.0 && inner.1 <= outer.1;
+                let contains =
+                    |outer: (NoteBoundary, NoteBoundary), inner: (NoteBoundary, NoteBoundary)| {
+                        outer.0 <= inner.0 && inner.1 <= outer.1
+                    };
                 let belongs = match scope {
                     EventScope::Marker => true,
                     EventScope::ZeroRun | EventScope::Field(None) => false,
-                    EventScope::Field(Some(range)) => contains(owner, *range) && !following.is_some_and(|following| contains(following, *range)),
+                    EventScope::Field(Some(range)) => {
+                        contains(owner, *range)
+                            && !following.is_some_and(|following| contains(following, *range))
+                    }
                 };
-                if !belongs { break; }
+                if !belongs {
+                    break;
+                }
             }
             if *position < cursor {
-                return Err(ExportError::invalid("Comment events are not ordered within the content control ranges."));
+                return Err(ExportError::invalid(
+                    "Comment events are not ordered within the content control ranges.",
+                ));
             }
             result.push_str(&self.render_run_range(runs, cursor.0, position.0, false)?);
             result.push_str(marker);
@@ -814,7 +1195,10 @@ impl<'a> WriteContext<'a> {
             let overlap_end = end.min(run_end);
             // Zero-length objects belong to the following text interval. Only the
             // paragraph's final interval owns objects at its ending boundary.
-            if length == 0 && offset >= start && (offset < end || include_end_objects && offset == end) {
+            if length == 0
+                && offset >= start
+                && (offset < end || include_end_objects && offset == end)
+            {
                 result.push(run.clone());
             } else if overlap_start < overlap_end {
                 let Some(part) = slice_utf16(&text, overlap_start - offset, overlap_end - offset)
@@ -831,7 +1215,9 @@ impl<'a> WriteContext<'a> {
                         // run boundary, once, even when comments split the run.
                         object.remove("footnoteId");
                         object.remove("endnoteId");
-                        if let Some(metadata) = object.get_mut("metadata").and_then(Value::as_object_mut) {
+                        if let Some(metadata) =
+                            object.get_mut("metadata").and_then(Value::as_object_mut)
+                        {
                             metadata.remove("note");
                             metadata.remove("footnoteId");
                             metadata.remove("endnoteId");
@@ -845,26 +1231,47 @@ impl<'a> WriteContext<'a> {
                 break;
             }
         }
-        if result.is_empty() { Ok(String::new()) } else { self.runs(&result) }
+        if result.is_empty() {
+            Ok(String::new())
+        } else {
+            self.runs(&result)
+        }
     }
 
     fn blocks(&mut self, blocks: &[Value], available: Option<i64>) -> Result<String, ExportError> {
-        let mut contents = blocks.iter().map(|block| {
-            if available.is_some() && get(block, "type").as_str() == Some("sectionBreak") {
-                return Err(ExportError::invalid("DOCX section breaks cannot be written inside a table cell"));
-            }
-            let retained = get(block,"id").as_str().and_then(|id| self.retained_story_replacements.remove(id));
-            let mut contents = if let Some((owner, xml)) = retained {
-                if owner != self.relationship_owner { return Err(ExportError::invalid("原生水印保留节点的内容区归属已改变。")); }
-                xml
-            } else if get(block, "type").as_str() == Some("table") { table_writer::write(self, block, available)? }
-            else { self.block(block)? };
-            if let Some((owner, before, after)) = get(block,"id").as_str().and_then(|id| self.retained_story_boundaries.remove(id)) {
-                if owner != self.relationship_owner { return Err(ExportError::invalid("原生水印保留段落的内容区归属已改变。")); }
-                contents = format!("{before}{contents}{after}");
-            }
-            Ok::<_, ExportError>(contents)
-        }).collect::<Result<Vec<_>, _>>()?;
+        let mut contents = blocks
+            .iter()
+            .map(|block| {
+                if available.is_some() && get(block, "type").as_str() == Some("sectionBreak") {
+                    return Err(ExportError::invalid(
+                        "DOCX section breaks cannot be written inside a table cell",
+                    ));
+                }
+                let retained = get(block, "id")
+                    .as_str()
+                    .and_then(|id| self.retained_story_replacements.remove(id));
+                let mut contents = if let Some((owner, xml)) = retained {
+                    if owner != self.relationship_owner {
+                        return Err(ExportError::invalid("原生水印保留节点的内容区归属已改变。"));
+                    }
+                    xml
+                } else if get(block, "type").as_str() == Some("table") {
+                    table_writer::write(self, block, available)?
+                } else {
+                    self.block(block)?
+                };
+                if let Some((owner, before, after)) = get(block, "id")
+                    .as_str()
+                    .and_then(|id| self.retained_story_boundaries.remove(id))
+                {
+                    if owner != self.relationship_owner {
+                        return Err(ExportError::invalid("原生水印保留段落的内容区归属已改变。"));
+                    }
+                    contents = format!("{before}{contents}{after}");
+                }
+                Ok::<_, ExportError>(contents)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         control_pictures::merge_contents(blocks, &mut contents, &self.controls_by_block)?;
         control_writer::wrap_blocks(self, blocks, &contents)
     }
@@ -873,7 +1280,10 @@ impl<'a> WriteContext<'a> {
         match string(get(block, "type")).unwrap_or_default().as_str() {
             "table" => self.table(block),
             "image" => {
-                let image = match shape_writer::image_block(self,block)? {Some(image)=>Some(image),None=>self.image(block)?};
+                let image = match shape_writer::image_block(self, block)? {
+                    Some(image) => Some(image),
+                    None => self.image(block)?,
+                };
                 let contents = image.unwrap_or_else(|| {
                     let metadata = get(block, "metadata");
                     let image = get(metadata, "image");
@@ -889,15 +1299,30 @@ impl<'a> WriteContext<'a> {
                 Ok(format!("<w:p>{watermark}{contents}</w:p>"))
             }
             "divider" => Ok(self.paragraph(block)?),
-            "pageBreak" => watermark_writer::break_events(self, block, "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>".to_owned()),
-            "columnBreak" => watermark_writer::break_events(self, block, "<w:p><w:r><w:br w:type=\"column\"/></w:r></w:p>".to_owned()),
+            "pageBreak" => watermark_writer::break_events(
+                self,
+                block,
+                "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>".to_owned(),
+            ),
+            "columnBreak" => watermark_writer::break_events(
+                self,
+                block,
+                "<w:p><w:r><w:br w:type=\"column\"/></w:r></w:p>".to_owned(),
+            ),
             "sectionBreak" => {
-                if self.relationship_owner != "word/document.xml" { return Err(ExportError::invalid("辅助内容区不能包含正文分节符。")); }
+                if self.relationship_owner != "word/document.xml" {
+                    return Err(ExportError::invalid("辅助内容区不能包含正文分节符。"));
+                }
                 let value = string(get(get(block, "sectionBreak"), "type"))
                     .unwrap_or_else(|| "nextPage".to_owned());
                 if !matches!(
                     value.as_str(),
-                    "unspecified" | "nextPage" | "continuous" | "nextColumn" | "evenPage" | "oddPage"
+                    "unspecified"
+                        | "nextPage"
+                        | "continuous"
+                        | "nextColumn"
+                        | "evenPage"
+                        | "oddPage"
                 ) {
                     return Err(ExportError::invalid(format!(
                         "Unsupported section break type {value:?}."
@@ -905,10 +1330,22 @@ impl<'a> WriteContext<'a> {
                 }
                 let section = self.current_section.clone();
                 let refs = self.section_header_footer_refs.get(&section);
-                let properties = section_properties_with_headers(self.page, (value!="unspecified").then_some(value.as_str()), refs);
+                let properties = section_properties_with_headers(
+                    self.page,
+                    (value != "unspecified").then_some(value.as_str()),
+                    refs,
+                );
                 self.current_section = string(get(block, "id")).unwrap_or_default();
-                let paragraph_id = self.story_owners.paragraph_id(&self.current_section).map(|id|format!(" w14:paraId=\"{id}\"")).unwrap_or_default();
-                watermark_writer::break_events(self, block, format!("<w:p{paragraph_id}><w:pPr>{properties}</w:pPr></w:p>"))
+                let paragraph_id = self
+                    .story_owners
+                    .paragraph_id(&self.current_section)
+                    .map(|id| format!(" w14:paraId=\"{id}\""))
+                    .unwrap_or_default();
+                watermark_writer::break_events(
+                    self,
+                    block,
+                    format!("<w:p{paragraph_id}><w:pPr>{properties}</w:pPr></w:p>"),
+                )
             }
             _ => self.paragraph(block),
         }
@@ -938,7 +1375,11 @@ impl<'a> WriteContext<'a> {
                 _ => {}
             }
         }
-        if let Some(num_id) = self.list_ids.get(&id).filter(|_| sequence.as_ref().is_none_or(|sequence| !sequence.sequence || sequence.native_marker)) {
+        if let Some(num_id) = self.list_ids.get(&id).filter(|_| {
+            sequence
+                .as_ref()
+                .is_none_or(|sequence| !sequence.sequence || sequence.native_marker)
+        }) {
             let level = numbering_level(block);
             properties.push_str(&format!(
                 "<w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>"
@@ -953,28 +1394,65 @@ impl<'a> WriteContext<'a> {
             Some("atLeast") => "atLeast",
             _ => "auto",
         };
-        let line = (positive(get(style, "lineHeight"), if line_rule == "auto" { 1.5 } else { 20.0 })
-            * if line_rule == "auto" { 240.0 } else { TWIPS_PER_PIXEL })
-            .round()
-            .clamp(1.0, 31_680.0) as u32;
+        let line = (positive(
+            get(style, "lineHeight"),
+            if line_rule == "auto" { 1.5 } else { 20.0 },
+        ) * if line_rule == "auto" {
+            240.0
+        } else {
+            TWIPS_PER_PIXEL
+        })
+        .round()
+        .clamp(1.0, 31_680.0) as u32;
         for field in ["beforeAutoSpacing", "afterAutoSpacing", "contextualSpacing"] {
             if style.get(field).is_some_and(|value| !value.is_boolean()) {
-                return Err(ExportError::invalid(format!("DOCX_PARAGRAPH_SPACING_INVALID: {field} must be boolean.")));
+                return Err(ExportError::invalid(format!(
+                    "DOCX_PARAGRAPH_SPACING_INVALID: {field} must be boolean."
+                )));
             }
         }
         let auto_spacing = default_style::auto_spacing_attributes(style);
         properties.push_str(&format!("<w:spacing w:before=\"{spacing_before}\" w:after=\"{spacing_after}\" w:line=\"{line}\" w:lineRule=\"{line_rule}\"{auto_spacing}/>"));
         let inherited_sequence = sequence.as_ref().filter(|sequence| sequence.sequence);
-        let left = get(style, "indentStart").as_f64()
-            .or_else(|| get(style, "indent").as_f64().filter(|value| *value != 0.0).map(|value| {
-                let inherited = inherited_sequence.map(|sequence| sequence.left).unwrap_or_else(|| self.list_ids.get(&id).map(|num_id| numbering_left(&self.numbering, *num_id, numbering_level(block))).unwrap_or(0.0));
-                inherited + value * 24.0
-            })).or_else(|| inherited_sequence.map(|sequence| sequence.left));
-        let right = get(style, "indentEnd").as_f64().or_else(|| inherited_sequence.map(|sequence| sequence.right));
-        let first_line = get(style, "indentFirstLine").as_f64().or_else(|| inherited_sequence.map(|sequence| sequence.first_line));
-        let hanging = get(style, "hanging").as_f64().or_else(|| inherited_sequence.map(|sequence| sequence.hanging));
+        let left = get(style, "indentStart")
+            .as_f64()
+            .or_else(|| {
+                get(style, "indent")
+                    .as_f64()
+                    .filter(|value| *value != 0.0)
+                    .map(|value| {
+                        let inherited = inherited_sequence
+                            .map(|sequence| sequence.left)
+                            .unwrap_or_else(|| {
+                                self.list_ids
+                                    .get(&id)
+                                    .map(|num_id| {
+                                        numbering_left(
+                                            &self.numbering,
+                                            *num_id,
+                                            numbering_level(block),
+                                        )
+                                    })
+                                    .unwrap_or(0.0)
+                            });
+                        inherited + value * 24.0
+                    })
+            })
+            .or_else(|| inherited_sequence.map(|sequence| sequence.left));
+        let right = get(style, "indentEnd")
+            .as_f64()
+            .or_else(|| inherited_sequence.map(|sequence| sequence.right));
+        let first_line = get(style, "indentFirstLine")
+            .as_f64()
+            .or_else(|| inherited_sequence.map(|sequence| sequence.first_line));
+        let hanging = get(style, "hanging")
+            .as_f64()
+            .or_else(|| inherited_sequence.map(|sequence| sequence.hanging));
         if inherited_sequence.is_some_and(|sequence| sequence.tab && !sequence.native_marker) {
-            properties.push_str(&format!("<w:tabs><w:tab w:val=\"left\" w:pos=\"{}\"/></w:tabs>", signed_twips(left.unwrap_or(0.0))));
+            properties.push_str(&format!(
+                "<w:tabs><w:tab w:val=\"left\" w:pos=\"{}\"/></w:tabs>",
+                signed_twips(left.unwrap_or(0.0))
+            ));
         }
         if left.is_some() || right.is_some() || first_line.is_some() || hanging.is_some() {
             let mut indent = String::new();
@@ -986,12 +1464,20 @@ impl<'a> WriteContext<'a> {
             }
             if first_line.is_some() || hanging.is_some() {
                 let first = signed_twips(first_line.unwrap_or(0.0) - hanging.unwrap_or(0.0));
-                let (property, value) = if first < 0 { ("hanging", -first) } else { ("firstLine", first) };
+                let (property, value) = if first < 0 {
+                    ("hanging", -first)
+                } else {
+                    ("firstLine", first)
+                };
                 indent.push_str(&format!(" w:{property}=\"{value}\""));
             }
             properties.push_str(&format!("<w:ind{indent}/>"));
         }
-        for (field, tag) in [("wordWrap", "wordWrap"), ("snapToGrid", "snapToGrid"), ("contextualSpacing", "contextualSpacing")] {
+        for (field, tag) in [
+            ("wordWrap", "wordWrap"),
+            ("snapToGrid", "snapToGrid"),
+            ("contextualSpacing", "contextualSpacing"),
+        ] {
             if let Some(value) = get(style, field).as_bool() {
                 properties.push_str(&format!("<w:{tag} w:val=\"{}\"/>", u8::from(value)));
             }
@@ -1000,8 +1486,12 @@ impl<'a> WriteContext<'a> {
             match direction {
                 "rtl" => properties.push_str("<w:bidi w:val=\"1\"/>"),
                 "ltr" => properties.push_str("<w:bidi w:val=\"0\"/>"),
-                "auto" => {},
-                _ => return Err(ExportError::invalid("DOCX_PARAGRAPH_DIRECTION_INVALID: unknown paragraph direction.")),
+                "auto" => {}
+                _ => {
+                    return Err(ExportError::invalid(
+                        "DOCX_PARAGRAPH_DIRECTION_INVALID: unknown paragraph direction.",
+                    ));
+                }
             }
         }
         let align = match string(get(style, "align")).unwrap_or_default().as_str() {
@@ -1011,15 +1501,22 @@ impl<'a> WriteContext<'a> {
             _ => "left",
         };
         properties.push_str(&format!("<w:jc w:val=\"{align}\"/>"));
-        let paragraph_properties = self.source_styles.block_paragraph_properties(&properties, block).map_err(ExportError::invalid)?;
+        let paragraph_properties = self
+            .source_styles
+            .block_paragraph_properties(&properties, block)
+            .map_err(ExportError::invalid)?;
         let paragraph_properties = heading_writer::properties(paragraph_properties, block)?;
-        let paragraph_properties = structures::paragraph_properties(paragraph_properties, block, &mut self.warnings)?;
+        let paragraph_properties =
+            structures::paragraph_properties(paragraph_properties, block, &mut self.warnings)?;
         let paragraph_properties = paragraph_borders::properties(&paragraph_properties, block)?;
         let source_runs = field(block, "runs")
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
         let runs = source_runs;
-        let body_runs = preserved.as_ref().map(|paragraph| paragraph.body_runs(runs)).transpose()?;
+        let body_runs = preserved
+            .as_ref()
+            .map(|paragraph| paragraph.body_runs(runs))
+            .transpose()?;
         let runs = body_runs.as_deref().unwrap_or(runs);
         let content = self.runs_with_comments(block, runs, preserved.as_ref())?;
         let revision = get(block, "id")
@@ -1028,17 +1525,29 @@ impl<'a> WriteContext<'a> {
             .and_then(|id| self.revisions.paragraphs.take(id));
         let (paragraph_properties, content) = if let Some(mark) = revision {
             if preserved.is_some() || sequence.is_some() {
-                return Err(ExportError::invalid("DOCX_PARAGRAPH_REVISION: unsupported body paragraph owner"));
+                return Err(ExportError::invalid(
+                    "DOCX_PARAGRAPH_REVISION: unsupported body paragraph owner",
+                ));
             }
-            (mark.properties(&paragraph_properties)?, mark.content(runs, content)?)
-        } else { (paragraph_properties, content) };
+            (
+                mark.properties(&paragraph_properties)?,
+                mark.content(runs, content)?,
+            )
+        } else {
+            (paragraph_properties, content)
+        };
         let paragraph = format!(
             "<w:p>{paragraph_properties}{}{content}</w:p>",
-            sequence.as_ref().map(|sequence| sequence.prefix.as_str()).unwrap_or_default()
+            sequence
+                .as_ref()
+                .map(|sequence| sequence.prefix.as_str())
+                .unwrap_or_default()
         );
         let embed = embedded_anchors::bookmark(self, block)?;
         let embedded_object = embedded_anchors::object(self, block)?;
-        let paragraph = if embedded_object.is_empty() { paragraph } else {
+        let paragraph = if embedded_object.is_empty() {
+            paragraph
+        } else {
             paragraph.replacen("</w:p>", &format!("{embedded_object}</w:p>"), 1)
         };
         if !is_code_block && embed.is_none() {
@@ -1046,12 +1555,18 @@ impl<'a> WriteContext<'a> {
         }
         let language = string(get(code_block, "language")).unwrap_or_else(|| "plain".to_owned());
         let line_numbers = get(code_block, "lineNumbers").as_bool() == Some(true);
-        let bookmark_name = embed.unwrap_or_else(|| xml_attribute(&format!(
-            "office_code_v1_{language}_{}",
-            u8::from(line_numbers)
-        )));
+        let bookmark_name = embed.unwrap_or_else(|| {
+            xml_attribute(&format!(
+                "office_code_v1_{language}_{}",
+                u8::from(line_numbers)
+            ))
+        });
         let bookmark_id = self.sequences.next_bookmark;
-        self.sequences.next_bookmark = self.sequences.next_bookmark.checked_add(1).ok_or_else(|| ExportError::invalid("Too many paragraph bookmarks."))?;
+        self.sequences.next_bookmark = self
+            .sequences
+            .next_bookmark
+            .checked_add(1)
+            .ok_or_else(|| ExportError::invalid("Too many paragraph bookmarks."))?;
         let bookmark_start =
             format!("<w:bookmarkStart w:id=\"{bookmark_id}\" w:name=\"{bookmark_name}\"/>");
         let bookmark_end = format!("<w:bookmarkEnd w:id=\"{bookmark_id}\"/>");
@@ -1069,7 +1584,9 @@ impl<'a> WriteContext<'a> {
 }
 
 fn cell_blocks(cell: &Value) -> &[Value] {
-    field(cell, "blocks").and_then(Value::as_array).map_or(&[][..], Vec::as_slice)
+    field(cell, "blocks")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
 }
 
 fn note_reference(run: &Value) -> Option<(NoteKind, String)> {
@@ -1088,14 +1605,21 @@ fn note_reference(run: &Value) -> Option<(NoteKind, String)> {
         }
     }
     for note in [get(metadata, "note"), get(metadata, "noteReference")] {
-        let kind = match get(note, "type").as_str().or_else(|| get(note, "kind").as_str()) {
+        let kind = match get(note, "type")
+            .as_str()
+            .or_else(|| get(note, "kind").as_str())
+        {
             Some("footnote") => NoteKind::Footnote,
             Some("endnote") => NoteKind::Endnote,
             _ => continue,
         };
-        let id = string(get(note, "noteId")).or_else(|| get(note, "noteId").as_i64().map(|id| id.to_string()))
-            .or_else(|| string(get(note, "id"))).or_else(|| get(note, "id").as_i64().map(|id| id.to_string()));
-        if let Some(id) = id.filter(|id| !id.trim().is_empty()) { return Some((kind, id)); }
+        let id = string(get(note, "noteId"))
+            .or_else(|| get(note, "noteId").as_i64().map(|id| id.to_string()))
+            .or_else(|| string(get(note, "id")))
+            .or_else(|| get(note, "id").as_i64().map(|id| id.to_string()));
+        if let Some(id) = id.filter(|id| !id.trim().is_empty()) {
+            return Some((kind, id));
+        }
     }
     None
 }
@@ -1132,7 +1656,10 @@ fn collect_note_entries(model: &Value, kind: NoteKind) -> Vec<(String, Value)> {
     }
 }
 
-fn collect_references(blocks: &[Value], found: &mut BTreeSet<(NoteKind, String)>) -> Result<(), ExportError> {
+fn collect_references(
+    blocks: &[Value],
+    found: &mut BTreeSet<(NoteKind, String)>,
+) -> Result<(), ExportError> {
     for block in blocks {
         if let Some(runs) = field(block, "runs").and_then(Value::as_array) {
             for run in runs {
@@ -1142,7 +1669,9 @@ fn collect_references(blocks: &[Value], found: &mut BTreeSet<(NoteKind, String)>
             }
         }
         if get(block, "type").as_str() == Some("table") {
-            for group in table_writer::content_groups(get(get(block, "metadata"), "table"))? { collect_references(group.blocks, found)?; }
+            for group in table_writer::content_groups(get(get(block, "metadata"), "table"))? {
+                collect_references(group.blocks, found)?;
+            }
         }
     }
     Ok(())
@@ -1152,7 +1681,10 @@ fn collect_notes(model: &Value, blocks: &[Value]) -> Result<NoteBundle, ExportEr
     let mut notes: [Vec<NoteEntry>; 2] = [Vec::new(), Vec::new()];
     let mut ids = HashMap::new();
     let mut next_id = [1i64, 1i64];
-    let mut used_ids = [note_writer::reserved_ids(&model, NoteKind::Footnote)?, note_writer::reserved_ids(&model, NoteKind::Endnote)?];
+    let mut used_ids = [
+        note_writer::reserved_ids(&model, NoteKind::Footnote)?,
+        note_writer::reserved_ids(&model, NoteKind::Endnote)?,
+    ];
     let mut reference_properties = HashMap::new();
     for kind in [NoteKind::Footnote, NoteKind::Endnote] {
         let index = if kind == NoteKind::Endnote { 1 } else { 0 };
@@ -1160,20 +1692,41 @@ fn collect_notes(model: &Value, blocks: &[Value]) -> Result<NoteBundle, ExportEr
             if ids.contains_key(&(kind, source_id.clone())) {
                 continue;
             }
-            let preferred = get(get(get(&value, "metadata"), "officeNoteSource"), "nativeId").as_i64()
-                .filter(|id| *id > 0 && id.unsigned_abs() <= office_io_common::document_note_source::NOTE_SAFE_INTEGER && !used_ids[index].contains(id));
-            let id = if let Some(id) = preferred { used_ids[index].insert(id); id }
-                else { note_writer::allocate_id(&mut next_id[index], &mut used_ids[index])? };
+            let preferred = get(get(get(&value, "metadata"), "officeNoteSource"), "nativeId")
+                .as_i64()
+                .filter(|id| {
+                    *id > 0
+                        && id.unsigned_abs()
+                            <= office_io_common::document_note_source::NOTE_SAFE_INTEGER
+                        && !used_ids[index].contains(id)
+                });
+            let id = if let Some(id) = preferred {
+                used_ids[index].insert(id);
+                id
+            } else {
+                note_writer::allocate_id(&mut next_id[index], &mut used_ids[index])?
+            };
             ids.insert((kind, source_id.clone()), id);
-            reference_properties.insert((kind, source_id), note_writer::ReferenceProperties::read(&value)?);
+            reference_properties.insert(
+                (kind, source_id),
+                note_writer::ReferenceProperties::read(&value)?,
+            );
             notes[index].push(NoteEntry { id, value });
         }
     }
 
-    let mut bundle = NoteBundle { footnotes: std::mem::take(&mut notes[0]), endnotes: std::mem::take(&mut notes[1]), ids, orphaned: Vec::new(), reference_properties };
+    let mut bundle = NoteBundle {
+        footnotes: std::mem::take(&mut notes[0]),
+        endnotes: std::mem::take(&mut notes[1]),
+        ids,
+        orphaned: Vec::new(),
+        reference_properties,
+    };
     let mut references = BTreeSet::new();
     collect_references(blocks, &mut references)?;
-    for host in block_hosts::auxiliary_contents(model, blocks, &bundle)? { collect_references(host.blocks, &mut references)?; }
+    for host in block_hosts::auxiliary_contents(model, blocks, &bundle)? {
+        collect_references(host.blocks, &mut references)?;
+    }
     for (kind, source_id) in references {
         if bundle.ids.contains_key(&(kind, source_id.clone())) {
             continue;
@@ -1181,7 +1734,11 @@ fn collect_notes(model: &Value, blocks: &[Value]) -> Result<NoteBundle, ExportEr
         let index = if kind == NoteKind::Endnote { 1 } else { 0 };
         let id = note_writer::allocate_id(&mut next_id[index], &mut used_ids[index])?;
         bundle.ids.insert((kind, source_id.clone()), id);
-        let entries = if kind == NoteKind::Footnote { &mut bundle.footnotes } else { &mut bundle.endnotes };
+        let entries = if kind == NoteKind::Footnote {
+            &mut bundle.footnotes
+        } else {
+            &mut bundle.endnotes
+        };
         entries.push(NoteEntry {
             id,
             value: Value::Null,
@@ -1191,14 +1748,25 @@ fn collect_notes(model: &Value, blocks: &[Value]) -> Result<NoteBundle, ExportEr
     Ok(bundle)
 }
 
-fn collect_content_controls_for_groups(model: &Value, groups: &[&[Value]]) -> Result<HashMap<String, Vec<ContentControl>>, ExportError> {
+fn collect_content_controls_for_groups(
+    model: &Value,
+    groups: &[&[Value]],
+) -> Result<HashMap<String, Vec<ContentControl>>, ExportError> {
     let Some(items) = field(model, "contentControls") else {
         return Ok(HashMap::new());
     };
-    let items = items.as_array().ok_or_else(|| ExportError::invalid("DOCX content controls must be an array"))?;
-    if items.len() > office_io_common::document_content_controls::MAX_CONTROL_COUNT { return Err(ExportError::invalid("DOCX_SDT_RESOURCE_LIMIT: too many content controls")); }
+    let items = items
+        .as_array()
+        .ok_or_else(|| ExportError::invalid("DOCX content controls must be an array"))?;
+    if items.len() > office_io_common::document_content_controls::MAX_CONTROL_COUNT {
+        return Err(ExportError::invalid(
+            "DOCX_SDT_RESOURCE_LIMIT: too many content controls",
+        ));
+    }
     let mut block_ids = BTreeSet::new();
-    for blocks in groups { collect_block_ids(blocks, &mut block_ids)?; }
+    for blocks in groups {
+        collect_block_ids(blocks, &mut block_ids)?;
+    }
     let mut controls = HashMap::<String, Vec<ContentControl>>::new();
     let mut identities = BTreeSet::new();
     for (index, value) in items.iter().enumerate() {
@@ -1212,40 +1780,91 @@ fn collect_content_controls_for_groups(model: &Value, groups: &[&[Value]]) -> Re
             .as_u64()
             .and_then(|value| usize::try_from(value).ok());
         let (Some(start), Some(end)) = (start, end) else {
-            return Err(ExportError::invalid("DOCX content control requires nonnegative UTF-16 offsets"));
+            return Err(ExportError::invalid(
+                "DOCX content control requires nonnegative UTF-16 offsets",
+            ));
         };
-        if id.trim().is_empty() || id.len() > 4096 || !identities.insert(id.clone()) || block_id.trim().is_empty() || !block_ids.contains(&block_id) || start > end {
-            return Err(ExportError::invalid("DOCX content control has an invalid/duplicate identity or input host"));
+        if id.trim().is_empty()
+            || id.len() > 4096
+            || !identities.insert(id.clone())
+            || block_id.trim().is_empty()
+            || !block_ids.contains(&block_id)
+            || start > end
+        {
+            return Err(ExportError::invalid(
+                "DOCX content control has an invalid/duplicate identity or input host",
+            ));
         }
-        let numeric_id = u32::try_from(index + 1).map_err(|_| ExportError::invalid("DOCX native content-control ID capacity exceeded"))?;
+        let numeric_id = u32::try_from(index + 1).map_err(|_| {
+            ExportError::invalid("DOCX native content-control ID capacity exceeded")
+        })?;
         let key = if get(value, "placement").as_str() == Some("row") {
-            if !get(value, "blockRange").is_null() { return Err(ExportError::invalid("DOCX row SDT cannot also own a block range")); }
-            let table_id = get(get(value, "tableRowRange"), "tableId").as_str().filter(|id| block_ids.contains(*id))
-                .ok_or_else(|| ExportError::invalid("DOCX row SDT requires an existing native table"))?;
+            if !get(value, "blockRange").is_null() {
+                return Err(ExportError::invalid(
+                    "DOCX row SDT cannot also own a block range",
+                ));
+            }
+            let table_id = get(get(value, "tableRowRange"), "tableId")
+                .as_str()
+                .filter(|id| block_ids.contains(*id))
+                .ok_or_else(|| {
+                    ExportError::invalid("DOCX row SDT requires an existing native table")
+                })?;
             table_id.to_owned()
         } else if !get(value, "blockRange").is_null() {
-            if get(value, "placement").as_str() != Some("block") || !get(value, "tableRowRange").is_null() { return Err(ExportError::invalid("DOCX block SDT has conflicting structural ownership")); }
-            get(get(value, "blockRange"), "blockIds").as_array().and_then(|ids| ids.first()).and_then(Value::as_str)
-                .filter(|id| block_ids.contains(*id)).ok_or_else(|| ExportError::invalid("DOCX block SDT requires an existing first block"))?.to_owned()
-        } else { block_id };
+            if get(value, "placement").as_str() != Some("block")
+                || !get(value, "tableRowRange").is_null()
+            {
+                return Err(ExportError::invalid(
+                    "DOCX block SDT has conflicting structural ownership",
+                ));
+            }
+            get(get(value, "blockRange"), "blockIds")
+                .as_array()
+                .and_then(|ids| ids.first())
+                .and_then(Value::as_str)
+                .filter(|id| block_ids.contains(*id))
+                .ok_or_else(|| {
+                    ExportError::invalid("DOCX block SDT requires an existing first block")
+                })?
+                .to_owned()
+        } else {
+            block_id
+        };
         controls.entry(key).or_default().push(ContentControl {
             id,
             kind,
             numeric_id,
             start,
             end,
-            start_note_reference_count: note_writer::optional_reference_count(value, "startNoteReferenceCount")?,
-            end_note_reference_count: note_writer::optional_reference_count(value, "endNoteReferenceCount")?,
+            start_note_reference_count: note_writer::optional_reference_count(
+                value,
+                "startNoteReferenceCount",
+            )?,
+            end_note_reference_count: note_writer::optional_reference_count(
+                value,
+                "endNoteReferenceCount",
+            )?,
             value: value.clone(),
         });
     }
-    let by_id = controls.values().flatten().map(|control| (control.id.as_str(), control)).collect::<HashMap<_, _>>();
+    let by_id = controls
+        .values()
+        .flatten()
+        .map(|control| (control.id.as_str(), control))
+        .collect::<HashMap<_, _>>();
     for control in by_id.values() {
         let mut parent = get(&control.value, "parentId").as_str();
         let mut chain = HashSet::from([control.id.as_str()]);
         while let Some(id) = parent {
-            if !chain.insert(id) { return Err(ExportError::invalid("DOCX content controls contain a parent cycle")); }
-            let ancestor = by_id.get(id).ok_or_else(|| ExportError::invalid("DOCX content control has a missing parent"))?;
+            if !chain.insert(id) {
+                return Err(ExportError::invalid(
+                    "DOCX content controls contain a parent cycle",
+                ));
+            }
+            let ancestor = by_id
+                .get(id)
+                .ok_or_else(|| ExportError::invalid("DOCX content control has a missing parent"))?;
             parent = get(&ancestor.value, "parentId").as_str();
         }
     }
@@ -1268,7 +1887,9 @@ fn collect_block_ids(blocks: &[Value], found: &mut BTreeSet<String>) -> Result<(
             found.insert(id);
         }
         if get(block, "type").as_str() == Some("table") {
-            for group in table_writer::content_groups(get(get(block, "metadata"), "table"))? { collect_block_ids(group.blocks, found)?; }
+            for group in table_writer::content_groups(get(get(block, "metadata"), "table"))? {
+                collect_block_ids(group.blocks, found)?;
+            }
         }
     }
     Ok(())
@@ -1297,7 +1918,10 @@ fn slice_utf16(text: &str, start: usize, end: usize) -> Option<&str> {
     Some(&text[byte_at(start)?..byte_at(end)?])
 }
 
-fn content_control_xml(control: &ContentControl, content: &str) -> Result<Option<String>, ExportError> {
+fn content_control_xml(
+    control: &ContentControl,
+    content: &str,
+) -> Result<Option<String>, ExportError> {
     let value = &control.value;
     let title = string(get(value, "title")).or_else(|| string(get(value, "alias")));
     let tag = string(get(value, "tag"));
@@ -1319,9 +1943,21 @@ fn content_control_xml(control: &ContentControl, content: &str) -> Result<Option
         properties.push_str(&format!("<w:lock w:val=\"{lock}\"/>"));
     }
     let binding = get(value, "dataBinding");
-    if let (Some(xpath), Some(store)) = (get(binding, "xpath").as_str().filter(|value| !value.is_empty()), custom_xml::active_binding_store(binding)) {
-        properties.push_str(&format!("<w:dataBinding{}{}{} />", xml::attr("w:xpath", xpath), xml::attr("w:storeItemID", store),
-            get(binding, "prefixMappings").as_str().map(|value| xml::attr("w:prefixMappings", value)).unwrap_or_default()));
+    if let (Some(xpath), Some(store)) = (
+        get(binding, "xpath")
+            .as_str()
+            .filter(|value| !value.is_empty()),
+        custom_xml::active_binding_store(binding),
+    ) {
+        properties.push_str(&format!(
+            "<w:dataBinding{}{}{} />",
+            xml::attr("w:xpath", xpath),
+            xml::attr("w:storeItemID", store),
+            get(binding, "prefixMappings")
+                .as_str()
+                .map(|value| xml::attr("w:prefixMappings", value))
+                .unwrap_or_default()
+        ));
     }
     match control.kind.as_str() {
         "plainText" | "text" => {
@@ -1335,8 +1971,8 @@ fn content_control_xml(control: &ContentControl, content: &str) -> Result<Option
         }
         "richText" => {}
         "checkbox" => {
-            let group_key = string(get(get(value, "checkbox"), "groupKey"))
-                .filter(|key| !key.is_empty());
+            let group_key =
+                string(get(get(value, "checkbox"), "groupKey")).filter(|key| !key.is_empty());
             let checked = get(get(value, "checkbox"), "checked")
                 .as_bool()
                 .or_else(|| get(value, "checked").as_bool())
@@ -1346,11 +1982,13 @@ fn content_control_xml(control: &ContentControl, content: &str) -> Result<Option
             let checked_font = string(get(get(get(value, "checkbox"), "checkedState"), "font"))
                 .unwrap_or_else(|| "MS Gothic".to_owned());
             let unchecked_value =
-                string(get(get(get(value, "checkbox"), "uncheckedState"), "value"))
-                    .unwrap_or_else(|| if group_key.is_some() { "25CB" } else { "2610" }.to_owned());
+                string(get(get(get(value, "checkbox"), "uncheckedState"), "value")).unwrap_or_else(
+                    || if group_key.is_some() { "25CB" } else { "2610" }.to_owned(),
+                );
             let unchecked_font = string(get(get(get(value, "checkbox"), "uncheckedState"), "font"))
                 .unwrap_or_else(|| "MS Gothic".to_owned());
-            let group = group_key.map(|key| format!("<w14:groupKey w14:val=\"{}\"/>", xml_attribute(&key)))
+            let group = group_key
+                .map(|key| format!("<w14:groupKey w14:val=\"{}\"/>", xml_attribute(&key)))
                 .unwrap_or_default();
             properties.push_str(&format!(
                 "<w14:checkbox><w14:checked w14:val=\"{}\"/><w14:checkedState w14:val=\"{}\" w14:font=\"{}\"/><w14:uncheckedState w14:val=\"{}\" w14:font=\"{}\"/>{group}</w14:checkbox>",
@@ -1432,7 +2070,10 @@ fn content_control_xml(control: &ContentControl, content: &str) -> Result<Option
             properties.push_str(&format!(
                 "<w15:repeatingSection>{}{}</w15:repeatingSection>",
                 title
-                    .map(|value| format!("<w15:sectionTitle w15:val=\"{}\"/>", xml_attribute(&value)))
+                    .map(|value| format!(
+                        "<w15:sectionTitle w15:val=\"{}\"/>",
+                        xml_attribute(&value)
+                    ))
                     .unwrap_or_default(),
                 if lock_insert {
                     "<w15:doNotAllowInsertDelete/>"
@@ -1447,7 +2088,11 @@ fn content_control_xml(control: &ContentControl, content: &str) -> Result<Option
             let tag = match get(doc_part, "nativeKind").as_str() {
                 None | Some("object") => "docPartObj",
                 Some("list") => "docPartList",
-                Some(_) => return Err(ExportError::invalid("DOCX building block content-control kind is invalid")),
+                Some(_) => {
+                    return Err(ExportError::invalid(
+                        "DOCX building block content-control kind is invalid",
+                    ));
+                }
             };
             let gallery = string(get(doc_part, "gallery"));
             let category = string(get(doc_part, "category"));
@@ -1506,7 +2151,9 @@ fn content_control_xml(control: &ContentControl, content: &str) -> Result<Option
         content.to_owned()
     };
     let (properties, end_properties) = control_writer::merge_properties(control, &properties)?;
-    Ok(Some(format!("<w:sdt {CONTENT_NAMESPACES}>{properties}{end_properties}<w:sdtContent>{content}</w:sdtContent></w:sdt>")))
+    Ok(Some(format!(
+        "<w:sdt {CONTENT_NAMESPACES}>{properties}{end_properties}<w:sdtContent>{content}</w:sdtContent></w:sdt>"
+    )))
 }
 
 fn valid_iso_date(value: &str) -> bool {
@@ -1578,7 +2225,14 @@ fn note_text(value: &Value) -> Option<String> {
 
 fn collect_comments(
     model: &Value,
-) -> Result<(Vec<CommentEntry>, HashMap<String, Vec<CommentAnchor>>, Vec<ExportWarning>), ExportError> {
+) -> Result<
+    (
+        Vec<CommentEntry>,
+        HashMap<String, Vec<CommentAnchor>>,
+        Vec<ExportWarning>,
+    ),
+    ExportError,
+> {
     let mut entries = Vec::new();
     let mut anchors = HashMap::<String, Vec<CommentAnchor>>::new();
     let mut warnings = Vec::new();
@@ -1587,19 +2241,28 @@ fn collect_comments(
     };
     let mut next_id = 1u32;
     for comment in comments.values() {
-        let messages = field(comment, "messages").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        let messages = field(comment, "messages")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
         if messages.is_empty() {
-            warnings.push(ExportWarning::new("DOCX_COMMENT_EMPTY", "A comment thread without messages was not written."));
+            warnings.push(ExportWarning::new(
+                "DOCX_COMMENT_EMPTY",
+                "A comment thread without messages was not written.",
+            ));
             continue;
         }
         let root_id = next_id;
         let root_para_id = format!("{root_id:08X}");
         for (message_index, message) in messages.iter().enumerate() {
             let id = next_id;
-            next_id = next_id.checked_add(1).ok_or_else(|| ExportError::invalid("The DOCX comment count exceeds the supported ID range."))?;
+            next_id = next_id.checked_add(1).ok_or_else(|| {
+                ExportError::invalid("The DOCX comment count exceeds the supported ID range.")
+            })?;
             let paragraph_id = format!("{id:08X}");
-            let author = string(get(message, "authorName")).unwrap_or_else(|| "Unknown author".to_owned());
-            let date = string(get(message, "createdAt")).unwrap_or_else(|| "1970-01-01T00:00:00Z".to_owned());
+            let author =
+                string(get(message, "authorName")).unwrap_or_else(|| "Unknown author".to_owned());
+            let date = string(get(message, "createdAt"))
+                .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_owned());
             let text = string(get(message, "text")).unwrap_or_default();
             entries.push(CommentEntry {
                 id,
@@ -1611,28 +2274,48 @@ fn collect_comments(
                 resolved: message_index == 0 && get(comment, "resolved").as_bool() == Some(true),
             });
             if message_index == 0 {
-                let ranges = field(comment, "anchor").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+                let ranges = field(comment, "anchor")
+                    .and_then(Value::as_array)
+                    .map_or(&[][..], Vec::as_slice);
                 if ranges.is_empty() {
                     warnings.push(ExportWarning::new("DOCX_COMMENT_UNANCHORED", "A thread comment without a text anchor was written without a DOCX range marker."));
                 }
                 for (range_index, range) in ranges.iter().enumerate() {
                     let block_id = string(get(range, "blockId")).unwrap_or_default();
-                    let Some(start) = integer(get(range, "startOffset")).and_then(|value| usize::try_from(value).ok()) else {
-                        warnings.push(ExportWarning::new("DOCX_COMMENT_RANGE_INVALID", "A comment range with an invalid start offset was omitted."));
+                    let Some(start) = integer(get(range, "startOffset"))
+                        .and_then(|value| usize::try_from(value).ok())
+                    else {
+                        warnings.push(ExportWarning::new(
+                            "DOCX_COMMENT_RANGE_INVALID",
+                            "A comment range with an invalid start offset was omitted.",
+                        ));
                         continue;
                     };
-                    let Some(end) = integer(get(range, "endOffset")).and_then(|value| usize::try_from(value).ok()) else {
-                        warnings.push(ExportWarning::new("DOCX_COMMENT_RANGE_INVALID", "A comment range with an invalid end offset was omitted."));
+                    let Some(end) = integer(get(range, "endOffset"))
+                        .and_then(|value| usize::try_from(value).ok())
+                    else {
+                        warnings.push(ExportWarning::new(
+                            "DOCX_COMMENT_RANGE_INVALID",
+                            "A comment range with an invalid end offset was omitted.",
+                        ));
                         continue;
                     };
                     if block_id.is_empty() || start > end {
                         warnings.push(ExportWarning::new("DOCX_COMMENT_RANGE_INVALID", "A comment range without a block ID or with reversed offsets was omitted."));
                         continue;
                     }
-                    let start_note_reference_count = note_writer::optional_reference_count(range, "startNoteReferenceCount")?;
-                    let end_note_reference_count = note_writer::optional_reference_count(range, "endNoteReferenceCount")?;
-                    if start == end && start_note_reference_count.zip(end_note_reference_count).is_some_and(|(start, end)| start > end) {
-                        return Err(ExportError::invalid("Comment anchor note-reference ranks are reversed at the same text boundary."));
+                    let start_note_reference_count =
+                        note_writer::optional_reference_count(range, "startNoteReferenceCount")?;
+                    let end_note_reference_count =
+                        note_writer::optional_reference_count(range, "endNoteReferenceCount")?;
+                    if start == end
+                        && start_note_reference_count
+                            .zip(end_note_reference_count)
+                            .is_some_and(|(start, end)| start > end)
+                    {
+                        return Err(ExportError::invalid(
+                            "Comment anchor note-reference ranks are reversed at the same text boundary.",
+                        ));
                     }
                     anchors.entry(block_id).or_default().push(CommentAnchor {
                         id: root_id,
@@ -1662,16 +2345,31 @@ fn comments_xml(comments: &[CommentEntry]) -> String {
             xml_text(&comment.text)
         ));
     }
-    format!("{}<w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\">{body}</w:comments>", xml::DECL)
+    format!(
+        "{}<w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\">{body}</w:comments>",
+        xml::DECL
+    )
 }
 
 fn comments_extended_xml(comments: &[CommentEntry]) -> String {
-    let entries = comments.iter().map(|comment| {
-        let parent = comment.parent_paragraph_id.as_ref().map_or(String::new(), |id| format!(" w15:paraIdParent=\"{id}\""));
-        let resolved = if comment.resolved { "1" } else { "0" };
-        format!("<w15:commentEx w15:paraId=\"{}\"{parent} w15:done=\"{resolved}\"/>", comment.paragraph_id)
-    }).collect::<String>();
-    format!("{}<w15:commentsEx xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\">{entries}</w15:commentsEx>", xml::DECL)
+    let entries = comments
+        .iter()
+        .map(|comment| {
+            let parent = comment
+                .parent_paragraph_id
+                .as_ref()
+                .map_or(String::new(), |id| format!(" w15:paraIdParent=\"{id}\""));
+            let resolved = if comment.resolved { "1" } else { "0" };
+            format!(
+                "<w15:commentEx w15:paraId=\"{}\"{parent} w15:done=\"{resolved}\"/>",
+                comment.paragraph_id
+            )
+        })
+        .collect::<String>();
+    format!(
+        "{}<w15:commentsEx xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\">{entries}</w15:commentsEx>",
+        xml::DECL
+    )
 }
 
 pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarning>, ExportError> {
@@ -1686,24 +2384,44 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let mut revisions = revision_writer::Plan::from_model(&model)?;
     revisions.paragraphs.expand(&mut model)?;
     section_geometry::migrate_legacy_section_geometry(&mut model)?;
-    let geometry=section_geometry::Plan::new(&model)?;
-    let prepared=structures::prepare_with_geometry(model,&geometry)?;
-    let model=prepared.model;
+    let geometry = section_geometry::Plan::new(&model)?;
+    let prepared = structures::prepare_with_geometry(model, &geometry)?;
+    let model = prepared.model;
     let blocks = field(&model, "blocks")
         .and_then(Value::as_array)
         .ok_or_else(|| ExportError::invalid("The document model is missing its blocks array."))?;
     if !get(get(get(&model, "metadata"), "source"), "nativeFieldSource").is_null() {
-        return Err(ExportError::invalid("正文包含尚未映射的原生字段段落；完整来源已保留，需补齐范围映射后才能写出 DOCX。"));
+        return Err(ExportError::invalid(
+            "正文包含尚未映射的原生字段段落；完整来源已保留，需补齐范围映射后才能写出 DOCX。",
+        ));
     }
     let native_controls = get(get(&model, "metadata"), "nativeContentControlSource");
     if !native_controls.is_null() {
-        let unmapped = get(native_controls, "unmapped").as_array().ok_or_else(|| ExportError::invalid("DOCX native content-control provenance has an invalid retained range list"))?;
-        if !unmapped.is_empty() { return Err(ExportError::invalid("DOCX_SDT_UNMAPPED: native content-control structure is retained; complete its editable range mapping before DOCX export")); }
+        let unmapped = get(native_controls, "unmapped").as_array().ok_or_else(|| {
+            ExportError::invalid(
+                "DOCX native content-control provenance has an invalid retained range list",
+            )
+        })?;
+        if !unmapped.is_empty() {
+            return Err(ExportError::invalid(
+                "DOCX_SDT_UNMAPPED: native content-control structure is retained; complete its editable range mapping before DOCX export",
+            ));
+        }
     }
     let native_story_owners = get(get(&model, "metadata"), "nativeStoryOwnerSource");
     if !native_story_owners.is_null() {
-        let unmapped = get(native_story_owners, "unmapped").as_array().ok_or_else(|| ExportError::invalid("DOCX native story owner provenance has an invalid retained association list"))?;
-        if !unmapped.is_empty() { return Err(ExportError::invalid("DOCX_STORY_OWNER_UNMAPPED: retained native story associations have no proven current editable owner")); }
+        let unmapped = get(native_story_owners, "unmapped")
+            .as_array()
+            .ok_or_else(|| {
+                ExportError::invalid(
+                    "DOCX native story owner provenance has an invalid retained association list",
+                )
+            })?;
+        if !unmapped.is_empty() {
+            return Err(ExportError::invalid(
+                "DOCX_STORY_OWNER_UNMAPPED: retained native story associations have no proven current editable owner",
+            ));
+        }
     }
     let legacy_source = legacy_source::prepare(&model)?;
     let custom_xml = custom_xml::prepare(&model)?;
@@ -1713,12 +2431,22 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let auxiliary = block_hosts::auxiliary_contents(&model, blocks, &notes)?;
     let mut block_groups = vec![blocks.as_slice()];
     block_groups.extend(auxiliary.iter().map(|host| host.blocks));
-    for shape in get(&model,"shapes").as_array().into_iter().flatten(){
-        if let Some(blocks)=shape.get("shapeData").and_then(|data|data.get("text")).and_then(|text|text.get("document")).and_then(|document|document.get("blocks")).and_then(Value::as_array){block_groups.push(blocks.as_slice());}
+    for shape in get(&model, "shapes").as_array().into_iter().flatten() {
+        if let Some(blocks) = shape
+            .get("shapeData")
+            .and_then(|data| data.get("text"))
+            .and_then(|text| text.get("document"))
+            .and_then(|document| document.get("blocks"))
+            .and_then(Value::as_array)
+        {
+            block_groups.push(blocks.as_slice());
+        }
     }
     block_groups.extend(glossary_writer::authored_block_groups(&model)?);
     block_hosts::validate_ownership(&block_groups)?;
-    for blocks in &block_groups { table_writer::validate_document_tables(blocks)?; }
+    for blocks in &block_groups {
+        table_writer::validate_document_tables(blocks)?;
+    }
     let (comment_entries, comment_anchors, comment_warnings) = collect_comments(&model)?;
     let controls_by_block = collect_content_controls_for_groups(&model, &block_groups)?;
     let declared_control_count = field(&model, "contentControls")
@@ -1769,7 +2497,10 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         warnings: prepared.warnings,
         list_ids: HashMap::new(),
         numbering: Vec::new(),
-        sequences: SequencePlan { next_bookmark: 1, ..Default::default() },
+        sequences: SequencePlan {
+            next_bookmark: 1,
+            ..Default::default()
+        },
         preserved_markers: PreservedMarkerPlan::default(),
         note_ids: notes.ids.clone(),
         note_reference_properties: notes.reference_properties.clone(),
@@ -1797,6 +2528,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         embedding_anchors: Vec::new(),
         table_host_widths: prepared.table_host_widths,
         physical_watermarks: HashMap::new(),
+        note_body_markers: HashMap::new(),
         native_watermark_stories: story_writer::NativeWatermarkStories::new(&model)?,
         retained_story_boundaries: HashMap::new(),
         retained_story_cells: HashMap::new(),
@@ -1805,43 +2537,82 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     };
     custom_xml.write(&mut context)?;
     if let Some(bytes) = legacy_source {
-        use office_io_common::document_legacy_source::{LEGACY_SOURCE_CONTENT_TYPE, LEGACY_SOURCE_PART, LEGACY_SOURCE_RELATIONSHIP, LEGACY_SOURCE_TARGET};
-        context.package.add_binary(LEGACY_SOURCE_PART, LEGACY_SOURCE_CONTENT_TYPE, bytes)?;
+        use office_io_common::document_legacy_source::{
+            LEGACY_SOURCE_CONTENT_TYPE, LEGACY_SOURCE_PART, LEGACY_SOURCE_RELATIONSHIP,
+            LEGACY_SOURCE_TARGET,
+        };
+        context
+            .package
+            .add_binary(LEGACY_SOURCE_PART, LEGACY_SOURCE_CONTENT_TYPE, bytes)?;
         context.relationship(LEGACY_SOURCE_RELATIONSHIP, LEGACY_SOURCE_TARGET, false)?;
     }
     let (list_ids, numbering) = assign_list_groups(&block_groups)?;
     context.list_ids = list_ids;
     context.numbering = numbering;
-    let numbering_xml = write_numbering_xml(&context.numbering, context.package, &mut context.warnings)?;
+    let numbering_xml =
+        write_numbering_xml(&context.numbering, context.package, &mut context.warnings)?;
     // Source stories may import numbered paragraph styles. Reserve all generated
     // list/picture IDs before any source consumer is allowed to allocate IDs.
-    context.source_styles.reserve_numbering(&numbering_xml).map_err(ExportError::invalid)?;
+    context
+        .source_styles
+        .reserve_numbering(&numbering_xml)
+        .map_err(ExportError::invalid)?;
     block_hosts::append_locks(&mut context, &auxiliary)?;
-    context.preserved_markers = prepare_preserved_marker_groups(&block_groups, &context.controls_by_block, &mut context.source_styles)?;
-    context.warnings.append(&mut context.preserved_markers.warnings);
-    context.sequences = prepare_sequence_groups(&block_groups, &context.list_ids, &context.numbering, &numbering_xml, &context.preserved_markers)?;
+    context.preserved_markers = prepare_preserved_marker_groups(
+        &block_groups,
+        &context.controls_by_block,
+        &mut context.source_styles,
+    )?;
+    context
+        .warnings
+        .append(&mut context.preserved_markers.warnings);
+    context.sequences = prepare_sequence_groups(
+        &block_groups,
+        &context.list_ids,
+        &context.numbering,
+        &numbering_xml,
+        &context.preserved_markers,
+    )?;
     context.warnings.append(&mut context.sequences.warnings);
     context.bookmarks = bookmark_writer::Plan::prepare(&model, blocks, &auxiliary, &notes)?;
     context.text_fields = TextFieldPlan::prepare_groups(&mut context, &block_groups)?;
-    context.bookmarks.allocate(&mut context.sequences.next_bookmark)?;
+    context
+        .bookmarks
+        .allocate(&mut context.sequences.next_bookmark)?;
     watermarks.prepare_header_sources(&mut context)?;
     let has_text_fields = context.text_fields.has_fields;
-    let has_different_odd_even =
-        prepare_section_header_footers(&mut context, section_header_footers, get(&model, "sectionSetup"), get(&model, "noteSettings"), blocks, &geometry, &mut watermarks)?;
-    context.physical_watermarks = watermarks.prepare_physical(&mut context, &block_groups, &model)?;
+    let has_different_odd_even = prepare_section_header_footers(
+        &mut context,
+        section_header_footers,
+        get(&model, "sectionSetup"),
+        get(&model, "noteSettings"),
+        blocks,
+        &geometry,
+        &mut watermarks,
+    )?;
+    context.physical_watermarks =
+        watermarks.prepare_physical(&mut context, &block_groups, &model)?;
     let mut body = context.blocks(blocks, None)?;
     if let Some(mapping) = context.sequences.mapping_xml.take() {
-        context.package.add_xml("customXml/office-numbering.xml", "application/xml", mapping)?;
-        context.relationship("http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml", "../customXml/office-numbering.xml", false)?;
+        context
+            .package
+            .add_xml("customXml/office-numbering.xml", "application/xml", mapping)?;
+        context.relationship(
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml",
+            "../customXml/office-numbering.xml",
+            false,
+        )?;
         context.package.add_xml(
             "customXml/office-numbering-properties.xml",
             "application/vnd.openxmlformats-officedocument.customXmlProperties+xml",
             format!("{}<ds:datastoreItem ds:itemID=\"{{8C2185D8-EB78-4A0E-8981-03B03F7D7A91}}\" xmlns:ds=\"http://schemas.openxmlformats.org/officeDocument/2006/customXml\"><ds:schemaRefs><ds:schemaRef ds:uri=\"urn:office-studio:numbering:1\"/></ds:schemaRefs></ds:datastoreItem>", xml::DECL),
         )?;
         context.package.add_relationship(
-            Some("customXml/office-numbering.xml"), "rId1",
+            Some("customXml/office-numbering.xml"),
+            "rId1",
             "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps",
-            "office-numbering-properties.xml", false,
+            "office-numbering-properties.xml",
+            false,
         )?;
     }
     context.warnings.extend(comment_warnings);
@@ -1855,21 +2626,27 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         );
     }
     if !notes.footnotes.is_empty() || !get(get(&model, "noteSettings"), "footnote").is_null() {
-        let xml = note_writer::notes_xml(&mut context, NoteKind::Footnote, &notes.footnotes, get(get(&model, "noteSettings"), "footnote"))?;
-        context.package.add_xml(
-            "word/footnotes.xml",
-            FOOTNOTES_CONTENT_TYPE,
-            xml,
+        let xml = note_writer::notes_xml(
+            &mut context,
+            NoteKind::Footnote,
+            &notes.footnotes,
+            get(get(&model, "noteSettings"), "footnote"),
         )?;
+        context
+            .package
+            .add_xml("word/footnotes.xml", FOOTNOTES_CONTENT_TYPE, xml)?;
         context.relationship(REL_FOOTNOTES, "footnotes.xml", false)?;
     }
     if !notes.endnotes.is_empty() || !get(get(&model, "noteSettings"), "endnote").is_null() {
-        let xml = note_writer::notes_xml(&mut context, NoteKind::Endnote, &notes.endnotes, get(get(&model, "noteSettings"), "endnote"))?;
-        context.package.add_xml(
-            "word/endnotes.xml",
-            ENDNOTES_CONTENT_TYPE,
-            xml,
+        let xml = note_writer::notes_xml(
+            &mut context,
+            NoteKind::Endnote,
+            &notes.endnotes,
+            get(get(&model, "noteSettings"), "endnote"),
         )?;
+        context
+            .package
+            .add_xml("word/endnotes.xml", ENDNOTES_CONTENT_TYPE, xml)?;
         context.relationship(REL_ENDNOTES, "endnotes.xml", false)?;
     }
     if !context.comment_entries.is_empty() {
@@ -1896,13 +2673,28 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     bookmarks.write_sources(&mut context)?;
     let story_owners = std::mem::take(&mut context.story_owners);
     story_owners.write(&mut context)?;
-    let declared_control_ids = get(&model, "contentControls").as_array().into_iter().flatten()
-        .filter_map(|control| get(control, "id").as_str()).collect::<BTreeSet<_>>();
-    let written_controls = context.used_controls.iter().filter(|id| declared_control_ids.contains(id.as_str())).count();
+    let declared_control_ids = get(&model, "contentControls")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|control| get(control, "id").as_str())
+        .collect::<BTreeSet<_>>();
+    let written_controls = context
+        .used_controls
+        .iter()
+        .filter(|id| declared_control_ids.contains(id.as_str()))
+        .count();
     context.revisions.assert_consumed()?;
-    if !context.physical_watermarks.is_empty() { return Err(ExportError::invalid("DOCX_WATERMARK_UNWRITTEN: physical page anchors were not consumed by their native paragraphs.")); }
+    if !context.physical_watermarks.is_empty() {
+        return Err(ExportError::invalid(
+            "DOCX_WATERMARK_UNWRITTEN: physical page anchors were not consumed by their native paragraphs.",
+        ));
+    }
     if written_controls < declared_control_count {
-        return Err(ExportError::invalid(format!("DOCX_CONTENT_CONTROL_UNWRITTEN: {} content control(s) have no complete native wrapper; export cannot discard their semantics", declared_control_count - written_controls)));
+        return Err(ExportError::invalid(format!(
+            "DOCX_CONTENT_CONTROL_UNWRITTEN: {} content control(s) have no complete native wrapper; export cannot discard their semantics",
+            declared_control_count - written_controls
+        )));
     }
     if blocks.is_empty() {
         body.push_str("<w:p><w:r><w:t></w:t></w:r></w:p>");
@@ -1914,10 +2706,28 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         .package
         .add_xml("word/document.xml", DOCUMENT_CONTENT_TYPE, document_xml)?;
     embedded_anchors::write(&mut context)?;
-    let has_story_fields = section_header_footers.as_object().is_some_and(|sections| sections.values().any(|s| s["pageFields"].as_array().is_some_and(|fields| !fields.is_empty())));
-    let tab_default=get(get(get(&model,"metadata"),"source"),"defaultTabStopTwips");
-    let tab_settings=if tab_default.is_null(){String::new()}else{
-        let value=tab_default.as_i64().filter(|value|(1..=31680).contains(value)).ok_or_else(||ExportError::invalid("DOCX default tab stop must be an integer between 1 and 31680 twips"))?;
+    let has_story_fields = section_header_footers.as_object().is_some_and(|sections| {
+        sections.values().any(|s| {
+            s["pageFields"]
+                .as_array()
+                .is_some_and(|fields| !fields.is_empty())
+        })
+    });
+    let tab_default = get(
+        get(get(&model, "metadata"), "source"),
+        "defaultTabStopTwips",
+    );
+    let tab_settings = if tab_default.is_null() {
+        String::new()
+    } else {
+        let value = tab_default
+            .as_i64()
+            .filter(|value| (1..=31680).contains(value))
+            .ok_or_else(|| {
+                ExportError::invalid(
+                    "DOCX default tab stop must be an integer between 1 and 31680 twips",
+                )
+            })?;
         format!("<w:defaultTabStop w:val=\"{value}\"/>")
     };
     let compatibility_settings = compatibility::settings(&model)?;
@@ -1960,14 +2770,30 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     // Package global resources after body, tables, stories, notes and comments
     // have all had the opportunity to import their native dependency closures.
     let numbering_xml = context.source_styles.numbering_xml(context.package)?;
-    let styles_xml = context.source_styles.styles_xml().map_err(ExportError::invalid)?;
+    let styles_xml = context
+        .source_styles
+        .styles_xml()
+        .map_err(ExportError::invalid)?;
     if let Some(glossary) = glossary {
-        glossary.write(context.package, &styles_xml, &numbering_xml, context.source_styles.theme_xml())?;
+        glossary.write(
+            context.package,
+            &styles_xml,
+            &numbering_xml,
+            context.source_styles.theme_xml(),
+        )?;
     }
-    context.package.add_xml("word/numbering.xml", NUMBERING_CONTENT_TYPE, numbering_xml)?;
-    context.package.add_xml("word/styles.xml", STYLES_CONTENT_TYPE, styles_xml)?;
+    context
+        .package
+        .add_xml("word/numbering.xml", NUMBERING_CONTENT_TYPE, numbering_xml)?;
+    context
+        .package
+        .add_xml("word/styles.xml", STYLES_CONTENT_TYPE, styles_xml)?;
     if let Some(theme) = context.source_styles.theme_xml().map(str::to_owned) {
-        context.package.add_xml("word/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml", theme)?;
+        context.package.add_xml(
+            "word/theme/theme1.xml",
+            "application/vnd.openxmlformats-officedocument.theme+xml",
+            theme,
+        )?;
         context.relationship(REL_THEME, "theme/theme1.xml", false)?;
     }
     watermark_writer::prepare_office_defaults(context.package)?;
@@ -1979,7 +2805,10 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
 
 fn styles_xml() -> String {
     let mut headings = String::new();
-    for (id, size, extra) in [("Title", 52, "<w:b/>"), ("Subtitle", 30, "<w:color w:val=\"999999\"/>")] {
+    for (id, size, extra) in [
+        ("Title", 52, "<w:b/>"),
+        ("Subtitle", 30, "<w:color w:val=\"999999\"/>"),
+    ] {
         headings.push_str(&format!("<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{id}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:rPr>{extra}<w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/></w:rPr></w:style>"));
     }
     for level in 1..=6 {
@@ -2022,9 +2851,11 @@ fn section_properties_with_headers(
     section_type: Option<&str>,
     header_footer_refs: Option<&SectionHeaderFooterRefs>,
 ) -> String {
-    let geometry=header_footer_refs.and_then(|refs|refs.geometry.as_ref());
-    let page=geometry.map_or(page,|geometry|geometry.page);
-    let orientation = if geometry.map_or(page.width > page.height,|geometry|geometry.orientation=="landscape") {
+    let geometry = header_footer_refs.and_then(|refs| refs.geometry.as_ref());
+    let page = geometry.map_or(page, |geometry| geometry.page);
+    let orientation = if geometry.map_or(page.width > page.height, |geometry| {
+        geometry.orientation == "landscape"
+    }) {
         " w:orient=\"landscape\""
     } else {
         ""
@@ -2048,15 +2879,28 @@ fn section_properties_with_headers(
         }
         header_footer.push_str(&section_refs.note_properties_xml);
     }
-    let title_page = if header_footer_refs.is_some_and(|r| r.different_first_page) { "<w:titlePg/>" } else { "" };
-    let columns=geometry.map_or_else(String::new,section_geometry::Section::columns_xml);
-    let endnote_suppression = header_footer_refs
-        .map_or("", |refs| refs.endnote_suppression_xml.as_str());
-    let numbering=geometry.and_then(|geometry|geometry.page_start).map(|start|format!("<w:pgNumType w:start=\"{start}\"/>")).unwrap_or_default();
+    let title_page = if header_footer_refs.is_some_and(|r| r.different_first_page) {
+        "<w:titlePg/>"
+    } else {
+        ""
+    };
+    let columns = geometry.map_or_else(String::new, section_geometry::Section::columns_xml);
+    let endnote_suppression =
+        header_footer_refs.map_or("", |refs| refs.endnote_suppression_xml.as_str());
+    let numbering = geometry
+        .and_then(|geometry| geometry.page_start)
+        .map(|start| format!("<w:pgNumType w:start=\"{start}\"/>"))
+        .unwrap_or_default();
     format!(
         "<w:sectPr>{header_footer}{section_type}<w:pgSz w:w=\"{}\" w:h=\"{}\"{orientation}/><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/>{numbering}{columns}{endnote_suppression}{title_page}</w:sectPr>",
-        page.width, page.height, page.top, page.right, page.bottom, page.left,
-        header_footer_refs.map_or(720, |r| r.header_distance), header_footer_refs.map_or(720, |r| r.footer_distance),
+        page.width,
+        page.height,
+        page.top,
+        page.right,
+        page.bottom,
+        page.left,
+        header_footer_refs.map_or(720, |r| r.header_distance),
+        header_footer_refs.map_or(720, |r| r.footer_distance),
     )
 }
 
@@ -2074,7 +2918,12 @@ fn prepare_section_header_footers(
         blocks
             .iter()
             .filter(|block| string(get(block, "type")).as_deref() == Some("sectionBreak"))
-            .filter_map(|block| Some((string(get(block, "id"))?, get(get(block, "sectionBreak"), "setup")))),
+            .filter_map(|block| {
+                Some((
+                    string(get(block, "id"))?,
+                    get(get(block, "sectionBreak"), "setup"),
+                ))
+            }),
     );
     let mut has_different_odd_even = false;
     let mut next_part = 1usize;
@@ -2085,14 +2934,32 @@ fn prepare_section_header_footers(
         let legacy_linked = section_index > 0
             && (value.is_null() || get(value, "linkToPrevious").as_bool() == Some(true));
         let story_links = get(value, "storyLinkToPrevious");
-        let story_names = ["header", "footer", "firstPageHeader", "firstPageFooter", "evenPageHeader", "evenPageFooter"];
-        if !story_links.is_null() && (story_links.as_object().is_none() || story_links.as_object().is_some_and(|links|
-            links.iter().any(|(key, linked)| !story_names.contains(&key.as_str()) || linked.as_bool().is_none()
-                || section_index == 0 && linked.as_bool() == Some(true)))) {
-            return Err(ExportError::invalid("Invalid per-story header/footer associations"));
+        let story_names = [
+            "header",
+            "footer",
+            "firstPageHeader",
+            "firstPageFooter",
+            "evenPageHeader",
+            "evenPageFooter",
+        ];
+        if !story_links.is_null()
+            && (story_links.as_object().is_none()
+                || story_links.as_object().is_some_and(|links| {
+                    links.iter().any(|(key, linked)| {
+                        !story_names.contains(&key.as_str())
+                            || linked.as_bool().is_none()
+                            || section_index == 0 && linked.as_bool() == Some(true)
+                    })
+                }))
+        {
+            return Err(ExportError::invalid(
+                "Invalid per-story header/footer associations",
+            ));
         }
         if section_index == 0 && get(value, "linkToPrevious").as_bool() == Some(true) {
-            return Err(ExportError::invalid("The first section cannot link to a previous section"));
+            return Err(ExportError::invalid(
+                "The first section cannot link to a previous section",
+            ));
         }
         let different_first_page = get(value, "differentFirstPage").as_bool() == Some(true);
         let different_odd_even = get(value, "differentOddEven").as_bool() == Some(true);
@@ -2107,49 +2974,140 @@ fn prepare_section_header_footers(
             geometry: Some(geometry.section(section_id)?.clone()),
         };
         for (story, page_type, field_name, relationship_type, content_type) in [
-            ("header", "default", "header", REL_HEADER, HEADER_CONTENT_TYPE),
-            ("footer", "default", "footer", REL_FOOTER, FOOTER_CONTENT_TYPE),
-            ("header", "first", "firstPageHeader", REL_HEADER, HEADER_CONTENT_TYPE),
-            ("footer", "first", "firstPageFooter", REL_FOOTER, FOOTER_CONTENT_TYPE),
-            ("header", "even", "evenPageHeader", REL_HEADER, HEADER_CONTENT_TYPE),
-            ("footer", "even", "evenPageFooter", REL_FOOTER, FOOTER_CONTENT_TYPE),
+            (
+                "header",
+                "default",
+                "header",
+                REL_HEADER,
+                HEADER_CONTENT_TYPE,
+            ),
+            (
+                "footer",
+                "default",
+                "footer",
+                REL_FOOTER,
+                FOOTER_CONTENT_TYPE,
+            ),
+            (
+                "header",
+                "first",
+                "firstPageHeader",
+                REL_HEADER,
+                HEADER_CONTENT_TYPE,
+            ),
+            (
+                "footer",
+                "first",
+                "firstPageFooter",
+                REL_FOOTER,
+                FOOTER_CONTENT_TYPE,
+            ),
+            (
+                "header",
+                "even",
+                "evenPageHeader",
+                REL_HEADER,
+                HEADER_CONTENT_TYPE,
+            ),
+            (
+                "footer",
+                "even",
+                "evenPageFooter",
+                REL_FOOTER,
+                FOOTER_CONTENT_TYPE,
+            ),
         ] {
-            let linked = section_index > 0 && get(story_links, field_name).as_bool().unwrap_or(legacy_linked);
+            let linked = section_index > 0
+                && get(story_links, field_name)
+                    .as_bool()
+                    .unwrap_or(legacy_linked);
             if linked {
                 let text = string(get(value, field_name)).unwrap_or_default();
                 let fields = page_fields_for_story(value, field_name);
                 let content = get(get(value, "storyContent"), field_name);
                 if !content.is_null() || !text.is_empty() || !fields.is_empty() {
                     let path = context.story_owners.part_name(story)?;
-                    story_writer::write_story(context, &path, content_type, story, &text, &fields, content)?;
-                    let relationship = context.relationship(relationship_type, path.strip_prefix("word/").unwrap_or(&path), false)?;
-                    context.story_owners.record(section_id, field_name, path, relationship)?;
+                    story_writer::write_story(
+                        context,
+                        &path,
+                        content_type,
+                        story,
+                        &text,
+                        &fields,
+                        content,
+                    )?;
+                    let relationship = context.relationship(
+                        relationship_type,
+                        path.strip_prefix("word/").unwrap_or(&path),
+                        false,
+                    )?;
+                    context
+                        .story_owners
+                        .record(section_id, field_name, path, relationship)?;
                 }
             }
             if story == "header" && materialize_headers {
                 let part_number = next_part;
                 let path = format!("word/header{part_number}.xml");
                 if linked {
-                    let snapshot = effective_headers.get(field_name).ok_or_else(|| ExportError::invalid("Inherited header has no native source snapshot."))?;
+                    let snapshot = effective_headers.get(field_name).ok_or_else(|| {
+                        ExportError::invalid("Inherited header has no native source snapshot.")
+                    })?;
                     context.package.copy_xml_snapshot(snapshot, &path)?;
                     next_part += 1;
-                    let relationship = context.relationship(relationship_type, path.strip_prefix("word/").unwrap_or(&path), false)?;
-                    refs.references.push((format!("{story}:{page_type}"), relationship));
+                    let relationship = context.relationship(
+                        relationship_type,
+                        path.strip_prefix("word/").unwrap_or(&path),
+                        false,
+                    )?;
+                    refs.references
+                        .push((format!("{story}:{page_type}"), relationship));
                 } else {
                     let text = string(get(value, field_name)).unwrap_or_default();
                     let fields = page_fields_for_story(value, field_name);
-                    add_header_footer_part(context, &mut refs, &mut next_part, story, page_type, &text, &fields, get(get(value, "storyContent"), field_name), relationship_type, content_type)?;
+                    add_header_footer_part(
+                        context,
+                        &mut refs,
+                        &mut next_part,
+                        story,
+                        page_type,
+                        &text,
+                        &fields,
+                        get(get(value, "storyContent"), field_name),
+                        relationship_type,
+                        content_type,
+                    )?;
                     effective_headers.insert(field_name, context.package.snapshot_xml_part(&path)?);
                 }
-                watermarks.append_header(context.package, &path, section_id, section_index as u32, field_name, linked, geometry.section(section_id)?.page)?;
+                watermarks.append_header(
+                    context.package,
+                    &path,
+                    section_id,
+                    section_index as u32,
+                    field_name,
+                    linked,
+                    geometry.section(section_id)?.page,
+                )?;
                 continue;
             }
-            if linked { continue; }
+            if linked {
+                continue;
+            }
             // Dormant first/even variants are native parts too; toggling their option must not discard content.
             let text = string(get(value, field_name)).unwrap_or_default();
             let page_fields = page_fields_for_story(value, field_name);
-            add_header_footer_part(context, &mut refs, &mut next_part, story, page_type, &text, &page_fields,
-                get(get(value, "storyContent"), field_name), relationship_type, content_type)?;
+            add_header_footer_part(
+                context,
+                &mut refs,
+                &mut next_part,
+                story,
+                page_type,
+                &text,
+                &page_fields,
+                get(get(value, "storyContent"), field_name),
+                relationship_type,
+                content_type,
+            )?;
         }
         context
             .section_header_footer_refs
@@ -2172,7 +3130,15 @@ fn add_header_footer_part(
 ) -> Result<(), ExportError> {
     let path = format!("word/{story}{}.xml", *next_part);
     *next_part += 1;
-    story_writer::write_story(context, &path, content_type, story, text, page_fields, content)?;
+    story_writer::write_story(
+        context,
+        &path,
+        content_type,
+        story,
+        text,
+        page_fields,
+        content,
+    )?;
     let target = path.strip_prefix("word/").unwrap_or(&path);
     let relationship = context.relationship(relationship_type, target, false)?;
     refs.references
@@ -2186,14 +3152,23 @@ fn page_fields_for_story<'a>(section: &'a Value, story: &str) -> Vec<&'a Value> 
         .into_iter()
         .flatten()
         .filter(|entry| string(get(entry, "story")).as_deref() == Some(story))
-        .filter(|entry| matches!(entry["field"].as_str(), Some("PAGE" | "NUMPAGES" | "DATE" | "TIME")))
+        .filter(|entry| {
+            matches!(
+                entry["field"].as_str(),
+                Some("PAGE" | "NUMPAGES" | "DATE" | "TIME")
+            )
+        })
         .collect();
     fields.sort_by_key(|entry| entry["offset"].as_u64().unwrap_or(u64::MAX));
     fields
 }
 
 fn settings_xml(different_odd_even: bool, note_properties: &str) -> String {
-    let variants = if different_odd_even { "<w:evenAndOddHeaders/>" } else { "" };
+    let variants = if different_odd_even {
+        "<w:evenAndOddHeaders/>"
+    } else {
+        ""
+    };
     format!(
         "{}<w:settings {CONTENT_NAMESPACES}>{variants}{note_properties}<w:updateFields w:val=\"true\"/></w:settings>",
         xml::DECL
@@ -2229,11 +3204,18 @@ fn run_properties_xml(run: &Value) -> String {
     properties.push_str(&format!(
         "<w:rFonts w:ascii=\"{family}\" w:hAnsi=\"{family}\" w:eastAsia=\"{east_asia}\"/>"
     ));
-    for (field, tags) in [("bold", &["b", "bCs"][..]), ("italic", &["i", "iCs"][..]), ("strike", &["strike"][..])] {
+    for (field, tags) in [
+        ("bold", &["b", "bCs"][..]),
+        ("italic", &["i", "iCs"][..]),
+        ("strike", &["strike"][..]),
+    ] {
         if let Some(enabled) = get(run, field).as_bool() {
             for tag in tags {
-                if enabled { properties.push_str(&format!("<w:{tag}/>")); }
-                else { properties.push_str(&format!("<w:{tag} w:val=\"0\"/>")); }
+                if enabled {
+                    properties.push_str(&format!("<w:{tag}/>"));
+                } else {
+                    properties.push_str(&format!("<w:{tag} w:val=\"0\"/>"));
+                }
             }
         }
     }
@@ -2247,7 +3229,11 @@ fn run_properties_xml(run: &Value) -> String {
         "<w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/>"
     ));
     if let Some(enabled) = get(run, "underline").as_bool() {
-        properties.push_str(if enabled { "<w:u w:val=\"single\"/>" } else { "<w:u w:val=\"none\"/>" });
+        properties.push_str(if enabled {
+            "<w:u w:val=\"single\"/>"
+        } else {
+            "<w:u w:val=\"none\"/>"
+        });
     }
     if let Some(highlight) = string(get(run, "highlight"))
         .or_else(|| string(get(get(run, "metadata"), "highlight")))
@@ -2273,7 +3259,10 @@ fn run_xml(run: &Value, text: &str) -> String {
 
 #[cfg(test)]
 fn run_xml_with_defaults(run: &Value, text: &str, defaults: RunDefaultEffects) -> String {
-    let properties = format!("<w:rPr>{}</w:rPr>", run_properties_xml_with_defaults(run, defaults));
+    let properties = format!(
+        "<w:rPr>{}</w:rPr>",
+        run_properties_xml_with_defaults(run, defaults)
+    );
     text.replace("\r\n", "\n")
         .replace('\r', "\n")
         .split('\n')
@@ -2293,7 +3282,12 @@ fn run_properties_xml_with_defaults(run: &Value, defaults: RunDefaultEffects) ->
     let vertical_align = string(get(run, "verticalAlign"))
         .or_else(|| string(get(get(run, "metadata"), "verticalAlign")))
         .unwrap_or_default();
-    if defaults.vertical_alignment && !matches!(vertical_align.as_str(), "superscript" | "sup" | "subscript" | "sub") {
+    if defaults.vertical_alignment
+        && !matches!(
+            vertical_align.as_str(),
+            "superscript" | "sup" | "subscript" | "sub"
+        )
+    {
         // A missing alignment in the normalized model means baseline. Omitting
         // rPr here would inherit a superscript/subscript document default.
         properties.push_str("<w:vertAlign w:val=\"baseline\"/>");
@@ -2438,15 +3432,24 @@ fn twips(pixels: f64) -> u32 {
 }
 
 fn signed_twips(pixels: f64) -> i32 {
-    (pixels * TWIPS_PER_PIXEL).round().clamp(-31_680.0, 31_680.0) as i32
+    (pixels * TWIPS_PER_PIXEL)
+        .round()
+        .clamp(-31_680.0, 31_680.0) as i32
 }
 
 fn nonnegative(value: &Value, fallback: f64) -> f64 {
-    value.as_f64().filter(|value| value.is_finite() && *value >= 0.0).unwrap_or(fallback)
+    value
+        .as_f64()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .unwrap_or(fallback)
 }
 
 fn text_color(value: String) -> Option<String> {
-    if value.eq_ignore_ascii_case("auto") { Some("auto".to_owned()) } else { color(value) }
+    if value.eq_ignore_ascii_case("auto") {
+        Some("auto".to_owned())
+    } else {
+        color(value)
+    }
 }
 
 fn color(value: String) -> Option<String> {
@@ -2474,14 +3477,14 @@ fn xml_attribute(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read;
     use super::source_xml;
+    use std::io::Read;
 
     use crate::opc::Package;
 
     use super::{
-        build_numbering_xml, decode_data_image, document_xml, page_geometry, run_xml, styles_xml,
-        write, PageGeometry,
+        PageGeometry, build_numbering_xml, decode_data_image, document_xml, page_geometry, run_xml,
+        styles_xml, write,
     };
     use serde_json::json;
 
@@ -2616,8 +3619,18 @@ mod tests {
         assert!(document.contains("<w:headerReference w:type=\"default\""));
         assert!(document.contains("<w:headerReference w:type=\"first\""));
         assert!(document.contains("<w:headerReference w:type=\"even\""));
-        assert_eq!(document.matches("<w:headerReference w:type=\"first\"").count(), 2);
-        assert_eq!(document.matches("<w:headerReference w:type=\"even\"").count(), 2);
+        assert_eq!(
+            document
+                .matches("<w:headerReference w:type=\"first\"")
+                .count(),
+            2
+        );
+        assert_eq!(
+            document
+                .matches("<w:headerReference w:type=\"even\"")
+                .count(),
+            2
+        );
         assert_eq!(document.matches("<w:sectPr>").count(), 3);
     }
 
@@ -2737,13 +3750,21 @@ mod tests {
             .read_to_string(&mut numbering)
             .unwrap();
 
-        assert!(document.contains("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>"));
-        assert!(document.contains("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"2\"/></w:numPr>"));
+        assert!(
+            document.contains("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>")
+        );
+        assert!(
+            document.contains("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"2\"/></w:numPr>")
+        );
         assert!(numbering.contains("w:abstractNumId=\"2\""));
         assert!(numbering.contains("w:abstractNumId=\"3\""));
         let numbering_tree = office_io_common::chart_xml::parse(&numbering).unwrap();
         for symbol in ["\u{2610}", "\u{2611}"] {
-            assert!(numbering_tree.descendants("lvlText").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "val") == Some(symbol)));
+            assert!(
+                numbering_tree.descendants("lvlText").iter().any(|node| node
+                    .attribute_ns(source_xml::WORD_NAMESPACE, "val")
+                    == Some(symbol))
+            );
         }
         assert!(numbering.contains("w:ascii=\"Segoe UI Symbol\""));
         assert!(document.contains("Open the document"));
@@ -2850,13 +3871,36 @@ mod tests {
             .unwrap();
 
         let tree = office_io_common::chart_xml::parse(&document).unwrap();
-        for kind in ["footnoteReference", "endnoteReference"] { assert!(tree.descendants(kind).iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1"))); }
+        for kind in ["footnoteReference", "endnoteReference"] {
+            assert!(
+                tree.descendants(kind)
+                    .iter()
+                    .any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1"))
+            );
+        }
         let footnotes_tree = office_io_common::chart_xml::parse(&footnotes).unwrap();
-        assert!(footnotes_tree.descendants("footnote").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "type") == Some("separator")));
+        assert!(
+            footnotes_tree
+                .descendants("footnote")
+                .iter()
+                .any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "type")
+                    == Some("separator"))
+        );
         assert!(footnotes.contains("Footnote body"));
-        assert!(footnotes_tree.descendants("footnote").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1")));
+        assert!(
+            footnotes_tree
+                .descendants("footnote")
+                .iter()
+                .any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1"))
+        );
         assert!(endnotes.contains("Endnote body"));
-        assert!(office_io_common::chart_xml::parse(&endnotes).unwrap().descendants("endnote").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1")));
+        assert!(
+            office_io_common::chart_xml::parse(&endnotes)
+                .unwrap()
+                .descendants("endnote")
+                .iter()
+                .any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1"))
+        );
         assert!(relationships.contains(&format!(
             "Type=\"{}\" Target=\"footnotes.xml\"",
             super::REL_FOOTNOTES
@@ -2898,9 +3942,19 @@ mod tests {
             .read_to_string(&mut footnotes)
             .unwrap();
         let tree = office_io_common::chart_xml::parse(&document).unwrap();
-        assert!(tree.descendants("footnoteReference").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1")));
+        assert!(
+            tree.descendants("footnoteReference")
+                .iter()
+                .any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1"))
+        );
         assert_eq!(tree.descendants("sdt").len(), 1);
-        assert_eq!(tree.descendants("sdtPr").iter().flat_map(|node| node.descendants("text")).count(), 1);
+        assert_eq!(
+            tree.descendants("sdtPr")
+                .iter()
+                .flat_map(|node| node.descendants("text"))
+                .count(),
+            1
+        );
         assert!(footnotes.contains("Cell footnote"));
     }
 
@@ -2912,9 +3966,11 @@ mod tests {
         });
         let mut package = Package::new();
         let warnings = write(&model.to_string(), &mut package).unwrap();
-        assert!(warnings
-            .iter()
-            .any(|warning| warning.code == "DOCX_NOTE_MISSING"));
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.code == "DOCX_NOTE_MISSING")
+        );
         let bytes = package.finish().unwrap();
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         let mut document = String::new();
@@ -2929,9 +3985,27 @@ mod tests {
             .unwrap()
             .read_to_string(&mut footnotes)
             .unwrap();
-        assert!(office_io_common::chart_xml::parse(&document).unwrap().descendants("footnoteReference").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1")));
-        assert!(office_io_common::chart_xml::parse(&footnotes).unwrap().descendants("footnote").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1")));
-        assert_eq!(office_io_common::chart_xml::parse(&footnotes).unwrap().descendants("footnoteRef").len(), 1);
+        assert!(
+            office_io_common::chart_xml::parse(&document)
+                .unwrap()
+                .descendants("footnoteReference")
+                .iter()
+                .any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1"))
+        );
+        assert!(
+            office_io_common::chart_xml::parse(&footnotes)
+                .unwrap()
+                .descendants("footnote")
+                .iter()
+                .any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1"))
+        );
+        assert_eq!(
+            office_io_common::chart_xml::parse(&footnotes)
+                .unwrap()
+                .descendants("footnoteRef")
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -2978,7 +4052,13 @@ mod tests {
         assert!(document.contains("<w:t xml:space=\"preserve\"> beta</w:t>"));
         assert!(document.contains("<w14:checked w14:val=\"1\"/>"));
         assert!(document.contains("<w:dropDownList><w:listItem w:displayText=\"Red\" w:value=\"r\"/><w:listItem w:displayText=\"Blue &amp; green\" w:value=\"b\"/></w:dropDownList>"));
-        assert_eq!(office_io_common::chart_xml::parse(&document).unwrap().descendants("sdt").len(), 5);
+        assert_eq!(
+            office_io_common::chart_xml::parse(&document)
+                .unwrap()
+                .descendants("sdt")
+                .len(),
+            5
+        );
     }
 
     #[test]

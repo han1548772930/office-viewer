@@ -15,7 +15,7 @@ export interface DocumentParagraphRevisionRow { block: DocumentBlock; revision?:
 export function supportedRevisionParagraph(block: DocumentBlock): boolean {
   return (block.type === 'paragraph' || block.type === 'heading') && !block.children?.length && !block.columns && !block.list
     && !block.checklist && !block.sectionBreak && !block.metadata.documentTextFields && !block.metadata.nativeFieldSource && !block.metadata.nativeComplexInlineBreak
-    && !block.metadata[OFFICE_EMBEDDED_DOC_BLOCK] && !block.metadata.codeBlock
+    && !block.metadata[OFFICE_EMBEDDED_DOC_BLOCK] && !block.metadata.codeBlock && !block.metadata.officeNoteBodyMarkers
     && block.runs.every(run => !/[\uFFFC\r\u2029]/u.test(run.text) && !run.href && !run.metadata?.link
       && !run.metadata?.note && !run.metadata?.noteReference && !run.metadata?.footnoteId && !run.metadata?.endnoteId
       && !run.metadata?.noteBodyMarker && !run.metadata?.shapeAtom && !run.metadata?.chartAtom && !run.metadata?.imageAtom

@@ -7,6 +7,7 @@ import { documentNoteReferenceRecords } from '../notes/document-note-references'
 import type { DocumentTrackedRevision } from '../model/document-revisions'
 import type { ComparisonParagraphPair } from './document-review-comparison-structure'
 import { compareDocumentComparisonRuns, sameComparisonRuns } from './document-review-comparison-text'
+import { documentComparisonNoteProperties } from './document-review-comparison-note-source'
 
 interface NoteIdentity { kind: 'footnote' | 'endnote'; note: DocumentNote; key: string }
 interface NoteReferences { notes: Map<string, NoteIdentity>; runs: Map<string, string> }
@@ -69,13 +70,9 @@ export function documentComparisonNoteHostKey(host: DocumentAuxiliaryBlockHost, 
 export function assertDocumentComparisonNotePairs(left: NoteReferences, right: NoteReferences): void {
   const incoming = new Map([...right.notes.values()].map(note => [note.key, note]))
   if (left.notes.size !== incoming.size) throw unsupported()
-  const properties = (note: DocumentNote) => {
-    const { id: _id, text: _text, content: _content, referenceBlockId: _block, referenceRunId: _run, ...rest } = note
-    return { ...rest, showBodyReference: note.showBodyReference ?? true }
-  }
   for (const note of left.notes.values()) {
     const other = incoming.get(note.key)
-    if (!other || !equivalentModelData(properties(note.note), properties(other.note))) throw unsupported()
+    if (!other || !equivalentModelData(documentComparisonNoteProperties(note.note, note.kind), documentComparisonNoteProperties(other.note, other.kind))) throw unsupported()
   }
 }
 
@@ -97,18 +94,31 @@ export function documentComparisonRunsWithoutMatchedNotes(scope: DocumentModel, 
  * turn ordinary text beside the mark into an unsupported deletion payload. */
 export function documentComparisonNoteBodyRuns(scope: DocumentModel, runs: readonly InlineRun[]): readonly InlineRun[] {
   const host = documentEditingBlockHost(scope)
+  const groups = new Map<number, InlineRun[]>()
+  for (const run of runs) {
+    if (run.metadata?.noteBodyMarker == null) continue
+    const source = run.metadata?.officeParsedRunSource
+    if (!source || typeof source !== 'object' || Array.isArray(source) || Reflect.get(source, 'version') !== 1) throw unsupported()
+    const index = Reflect.get(source, 'index')
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) throw unsupported()
+    const group = groups.get(index) ?? []; group.push(run); groups.set(index, group)
+  }
   return runs.map(run => {
     const marker = run.metadata?.noteBodyMarker
     if (marker === undefined || marker === null) return run
     if (host?.kind !== 'note' || !marker || typeof marker !== 'object' || Array.isArray(marker)
       || Reflect.get(marker, 'version') !== 1 || Reflect.get(marker, 'kind') !== host.noteKind
-      || typeof Reflect.get(marker, 'text') !== 'string' || Reflect.get(marker, 'text').length > 4096) throw unsupported()
-    const index = (run.metadata?.officeParsedRunSource as { index?: unknown } | undefined)?.index
-    const witness = runs.find(candidate => candidate.metadata?.officeNoteBodyMarkerSource
-      && (candidate === run || typeof index === 'number' && (candidate.metadata?.officeParsedRunSource as { index?: unknown } | undefined)?.index === index))
-    const removed = witness?.metadata?.officeNoteBodyMarkerSource
+      || typeof Reflect.get(marker, 'text') !== 'string' || Reflect.get(marker, 'text').length > 4096
+      || Reflect.get(marker, 'id') !== undefined && (typeof Reflect.get(marker, 'id') !== 'string' || !Reflect.get(marker, 'id').trim())) throw unsupported()
+    const index = (run.metadata!.officeParsedRunSource as { index: number }).index
+    const group = groups.get(index)!
+    if (group.some(candidate => !equivalentModelData(candidate.metadata?.noteBodyMarker, marker))) throw unsupported()
+    const removed = group[0]!.metadata?.officeNoteBodyMarkerSource
     if (!removed || typeof removed !== 'object' || Array.isArray(removed) || Reflect.get(removed, 'version') !== 1
-      || Reflect.get(removed, 'text') !== Reflect.get(marker, 'text') || Reflect.get(removed, 'length') !== Reflect.get(marker, 'text').length) throw unsupported()
+      || Reflect.get(removed, 'text') !== Reflect.get(marker, 'text') || Reflect.get(removed, 'length') !== Reflect.get(marker, 'text').length
+      || Reflect.get(removed, 'id') !== Reflect.get(marker, 'id')
+      || group.slice(1).some(candidate => candidate.metadata?.officeNoteBodyMarkerSource !== undefined
+        && !equivalentModelData(candidate.metadata.officeNoteBodyMarkerSource, removed))) throw unsupported()
     const { noteBodyMarker: _marker, ...metadata } = run.metadata ?? {}
     return { ...run, metadata }
   })
@@ -134,15 +144,15 @@ export function documentComparisonPairedNoteParagraphs(left: DocumentModel, righ
   return stable
 }
 
-interface NoteTextInterval { runs: InlineRun[]; start: number; end: number; anchor?: InlineRun }
+interface NoteTextInterval { runs: InlineRun[]; start: number; end: number; rank: number; anchor?: InlineRun }
 function intervals(model: DocumentModel, runs: readonly InlineRun[]): NoteTextInterval[] {
   const references = scopeReferences.get(model), result: NoteTextInterval[] = []
-  let current: NoteTextInterval = { runs: [], start: 0, end: 0 }
+  let current: NoteTextInterval = { runs: [], start: 0, end: 0, rank: 0 }
   for (const run of runs) {
     if (references?.has(run.id)) {
       current.anchor = run; result.push(current)
       const start = current.end + run.text.length
-      current = { runs: [], start, end: start }
+      current = { runs: [], start, end: start, rank: current.rank + 1 }
     } else { current.runs.push(run); current.end += run.text.length }
   }
   result.push(current)
@@ -154,20 +164,19 @@ export function compareDocumentComparisonNoteRuns(left: DocumentModel, right: Do
   options: Parameters<typeof compareDocumentComparisonRuns>[5]): ReturnType<typeof compareDocumentComparisonRuns> {
   const a = intervals(left, beforeRuns), b = intervals(right, afterRuns)
   if (a.length !== b.length) throw unsupported()
-  // Empty custom marks have two positions at one UTF-16 offset. Existing
-  // revision ranges do not carry the note-count affinity required to decide
-  // edits on that boundary. Unchanged anchors can still retain their notes.
-  if (a.some(part => part.anchor?.text === '')) {
-    if (!oldChanges.length && !sourceChanges.length && sameComparisonRuns(beforeRuns, afterRuns)) return { runs: [...beforeRuns], changes: [] }
-    throw new Error('空注释标记旁的修订需要引用边界信息，未应用比较。')
-  }
   const partition = (parts: readonly NoteTextInterval[], changes: readonly DocumentTrackedRevision[]) => {
     const groups: DocumentTrackedRevision[][] = parts.map(() => [])
     for (const change of changes) {
-      const index = parts.findIndex(part => change.startOffset >= part.start && change.endOffset <= part.end)
+      const candidates = parts.flatMap((part, index) => change.startOffset >= part.start && change.endOffset <= part.end
+        && (change.startNoteReferenceCount === undefined || change.startNoteReferenceCount === part.rank)
+        && (change.endNoteReferenceCount === undefined || change.endNoteReferenceCount === part.rank) ? [index] : [])
+      // Older snapshots can infer a nonempty range's side; an ambiguous point
+      // must supply the rank rather than silently choosing a different note.
+      const index = candidates.length === 1 ? candidates[0]! : -1
       if (index < 0) throw new Error('待定修订跨越注释引用，未应用比较。')
       const part = parts[index]!
-      groups[index]!.push({ ...change, startOffset: change.startOffset - part.start, endOffset: change.endOffset - part.start })
+      groups[index]!.push({ ...change, startOffset: change.startOffset - part.start, endOffset: change.endOffset - part.start,
+        startNoteReferenceCount: 0, endNoteReferenceCount: 0 })
     }
     return groups
   }
@@ -177,7 +186,8 @@ export function compareDocumentComparisonNoteRuns(left: DocumentModel, right: Do
   for (let index = 0; index < a.length; index++) {
     const part = a[index]!, incoming = b[index]!
     const output = compareDocumentComparisonRuns(part.runs, incoming.runs, old[index]!, source[index]!, blockId, options)
-    for (const change of output.changes) changes.push({ ...change, startOffset: change.startOffset + offset, endOffset: change.endOffset + offset })
+    for (const change of output.changes) changes.push({ ...change, startOffset: change.startOffset + offset, endOffset: change.endOffset + offset,
+      startNoteReferenceCount: part.rank, endNoteReferenceCount: part.rank })
     for (const run of output.runs) { runs.push(run); offset += run.text.length }
     if (part.anchor) { runs.push(part.anchor); offset += part.anchor.text.length }
   }

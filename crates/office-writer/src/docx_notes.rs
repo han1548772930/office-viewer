@@ -45,6 +45,9 @@ pub(super) use marker_writer::{ReferenceProperties, reference_run};
 #[path = "docx_note_positions.rs"]
 mod positions;
 pub(super) use positions::{EventScope, NoteBoundary, NotePositions, optional_reference_count};
+#[path = "docx_note_body_positions.rs"]
+mod body_positions;
+pub(super) use body_positions::BodyMarkerEvent;
 #[path = "docx_note_columns.rs"]
 mod columns_writer;
 
@@ -243,13 +246,26 @@ pub(super) fn notes_xml(
             )?);
         }
         for note in notes {
-            let marker = body_marker(context, &note.value, kind)?;
-            let paragraphs =
-                if let Some(blocks) = block_hosts::content_blocks(get(&note.value, "content"))? {
-                    block_body(context, blocks, &marker)?
+            let paragraphs = if let Some(blocks) =
+                block_hosts::content_blocks(get(&note.value, "content"))?
+            {
+                let explicit = body_positions::prepare(context, &note.value, kind, blocks)?;
+                let marker = if explicit {
+                    String::new()
                 } else {
-                    legacy_body(context, &note.value, kind, &marker)?
+                    body_marker(context, &note.value, kind)?
                 };
+                let result = block_body(context, blocks, &marker)?;
+                if !context.note_body_markers.is_empty() {
+                    return Err(ExportError::invalid(
+                        "DOCX_NOTE_BODY_MARKER_UNWRITTEN: note has unconsumed paragraph markers",
+                    ));
+                }
+                result
+            } else {
+                let marker = body_marker(context, &note.value, kind)?;
+                legacy_body(context, &note.value, kind, &marker)?
+            };
             body.push_str(&note_element(
                 get(
                     get(get(&note.value, "metadata"), "officeNoteSource"),

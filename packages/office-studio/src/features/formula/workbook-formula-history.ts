@@ -42,6 +42,13 @@ export function createWorkbookSnapshotHistory(before: WorkbookModel, after: Work
   return { undo, redo }
 }
 
+/** Linked publication reads the same cache owners as ordinary history. */
+export function workbookSnapshotHistoryModel(callbacks: Pick<HistoryEntry, 'undo' | 'redo'>, direction: 'initial' | 'undo' | 'redo'): WorkbookModel {
+  const snapshots = snapshotsByCallback.get(callbacks.undo)
+  if (!snapshots || snapshots !== snapshotsByCallback.get(callbacks.redo)) throw new Error('工作簿历史快照所有者不匹配。')
+  return direction === 'undo' ? snapshots.before : snapshots.after
+}
+
 /** An amendment retains the original undo and the shared cache owner. */
 export function prepareWorkbookSnapshotHistoryAmend(entry: Pick<HistoryEntry, 'undo' | 'redo'>,
   after: WorkbookModel, publish: (model: WorkbookModel, initial: boolean) => void): Pick<HistoryEntry, 'redo'> & HistorySnapshotPublication {

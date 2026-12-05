@@ -37,7 +37,7 @@ export { FDocumentSection, DocsSectionUnsupportedDocumentFlavorError } from './a
 export type { DocumentSectionColumn, DocumentSectionColumnOptions, FDocumentSectionPageSetup, DocumentInsertSectionBreakOptions } from './api/document-section-facade'
 export type { DocumentHeaderFooterOptions } from './api/document-document-properties'
 export { prepareOfficeUnitComparison } from './features/history/unit-comparison'
-export { OfficeStudio, type OfficeStudioOptions, type ResolveDocumentFormRoles, type OfficeCommandHandler, type WorkbookCommitOptions,
+export { OfficeStudio, type OfficeStudioOptions, type ResolveDocumentFormRoles, type OfficeCommandHandler, type WorkbookCommitOptions, type LinkedWorkbookCandidate,
   type PreparedWorkbookCandidate, type WorkbookCandidatePreparationOptions } from './api/office-studio'
 export { FFormula, FormulaExecutedStateType, type FormulaCalculationProcessingInfo } from './api/formula-facade.ts'
 export { CalculationMode, FormulaDependencyTreeType, sequenceNodeType } from './api/formula-public-contract.ts'
@@ -614,7 +614,7 @@ export type {
 export { useEditorStore, type EditorSavepoint } from './stores/editorStore'
 export { useWorkbookStore } from './stores/workbookStore'
 export { useDocumentStore } from './stores/documentStore'
-export { useHistoryStore, type HistoryEntry, type HistorySavepoint, type UnitHistory } from './stores/historyStore'
+export { useHistoryStore, type HistoryEntry, type HistorySavepoint, type LinkedHistoryChange, type UnitHistory } from './stores/historyStore'
 export { useParserStore } from './stores/parserStore'
 export { default as WorkbenchRibbon } from './platform/ribbon/WorkbenchRibbon.vue'
 export { createOfficeI18n, OfficeDirectionKey, OfficeLocaleKey, OfficeRegionKey, OfficeTranslatorKey, supportedOfficeLocales, createOfficeMessages, createOfficeTranslator, createRibbonTranslator, localizeRibbon } from './i18n/office-i18n.ts'

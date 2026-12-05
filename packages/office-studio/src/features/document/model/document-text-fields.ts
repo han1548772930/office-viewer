@@ -10,6 +10,8 @@ import { documentFieldNativeFlag as nativeFlag, documentFieldRetainsNestedFields
 import { documentFieldInstructionPacket, mapDocumentFieldInstructionPacket, validateDocumentFieldInstructionRange,
   withDocumentFieldInstructionPacket, type DocumentFieldInstructionAnchor, type DocumentFieldInstructionPacket } from './document-field-instruction-packet'
 import { documentBookmarkMetadata, prepareDocumentBookmarkRangeEdit, setDocumentBookmarks } from './document-bookmark-anchors'
+import { documentNoteBodyMarkerCollection, remapDocumentNoteBodyMarkerIds, setDocumentNoteBodyMarkers } from './document-note-body-marker'
+import { planDocumentNoteBodyMarkersForRangeEdit } from './document-note-body-marker-edit'
 import { assertDocumentNoteReferenceParagraphIds, documentNoteEmptyReplacementBoundary, documentNoteInsertionBoundary,
   documentNoteReferenceEmptyRemovalRange, documentNoteReferenceEmptyReplacementAffinity, documentNoteReferenceInsertionAffinity } from './document-note-insertion-affinity'
 
@@ -321,7 +323,11 @@ export function transformDocumentTextFieldsForBlockRangeEdit(
   }))
   const ranges = rangesForParagraphs(source)
   const bookmarks = documentBookmarkMetadata(model?.metadata)
-  if (!ranges.length && !bookmarks.length) return
+  const bodyMarkerSource = source.map(paragraph => ({ ...paragraph, id: paragraph.block.id, collection: documentNoteBodyMarkerCollection(paragraph.block) }))
+  const incomingMarkers = new Map(outputs.filter(block => !source.some(paragraph => paragraph.block.id === block.id))
+    .flatMap(block => { const collection = documentNoteBodyMarkerCollection(block); return collection ? [[block.id, collection] as const] : [] }))
+  const hasBodyMarkers = bodyMarkerSource.some(paragraph => paragraph.collection !== undefined) || incomingMarkers.size > 0
+  if (!ranges.length && !bookmarks.length && !hasBodyMarkers) return
   const first = source.findIndex(paragraph => paragraph.block.id === inputParagraphs[0]!.block.id)
   const last = source.findIndex(paragraph => paragraph.block.id === inputParagraphs.at(-1)!.block.id)
   if (first < 0 || last < first) throw new RangeError('正文字段编辑的段落映射无效。')
@@ -376,6 +382,9 @@ export function transformDocumentTextFieldsForBlockRangeEdit(
   if (compareDocumentNoteBoundaries(start, editStartRank, end, editEndRank) > 0) throw new RangeError('正文字段编辑的源注释引用端点倒置。')
   const bookmarkPlan = bookmarks.length ? prepareDocumentBookmarkRangeEdit(bookmarks, source, projected, start, end, text,
     { start: editStartRank, end: editEndRank }, { sourceBlockId: firstParagraph.block.id, insertion: insertionAffinity, replacement: replacementAffinity }) : undefined
+  const bodyMarkerPlan = hasBodyMarkers ? planDocumentNoteBodyMarkersForRangeEdit(bodyMarkerSource, targets,
+    { firstId: firstParagraph.block.id, start, end, startRank: editStartRank, endRank: editEndRank, insertedLength: text.length,
+      outputIds: new Set(outputs.map(block => block.id)) }, insertionAffinity, replacementAffinity, incomingMarkers) : undefined
   const parents = insertionAffinity ? documentTextFieldTopologyParents(ranges) : []
   const pointAtParentEnd = (index: number): boolean => {
     if (!insertionAffinity || ranges[index]!.startParagraph.block.id !== firstParagraph.block.id
@@ -462,6 +471,9 @@ export function transformDocumentTextFieldsForBlockRangeEdit(
   for (const paragraph of projected) {
     const plan = plans.get(paragraph.block.id)!
     if (outputIds.has(paragraph.block.id) || !sameFieldEndpoints(before.get(paragraph.block.id) ?? [], plan)) setDocumentTextFields(paragraph.block, plan, paragraph.text, paragraph.noteReferences)
+    const markers = bodyMarkerPlan?.get(paragraph.block.id)
+    if (markers) setDocumentNoteBodyMarkers(paragraph.block, markers, paragraph.text, paragraph.noteReferences)
+    else if (bodyMarkerPlan && paragraph.block.metadata.officeNoteBodyMarkers !== undefined) delete paragraph.block.metadata.officeNoteBodyMarkers
   }
 }
 
@@ -472,6 +484,7 @@ export function transformDocumentTextFieldsForBlockEdit(block: DocumentBlock, st
 }
 
 export function remapDocumentTextFieldIds(block: DocumentBlock, blockIds?: ReadonlyMap<string, string>, fieldIds?: ReadonlyMap<string, string>): void {
+  remapDocumentNoteBodyMarkerIds(block)
   const fields = documentTextFields(block)
   const ids = fieldIds ?? new Map(fields.map(field => [field.id, documentId('field')]))
   if (fields.length) setDocumentTextFields(block, fields.map(field => {

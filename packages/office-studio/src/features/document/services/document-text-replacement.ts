@@ -9,6 +9,7 @@ import { documentRunStyleAt, splitDocumentRunRange, validateDocumentRunPatch } f
 import { clearBlockNumbering, copyBlockNumbering } from '../model/document-numbering'
 import { canTrackDocumentInlineRuns, noteDocumentRevisionTextEdit } from '../model/document-revisions'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
+import { partitionDocumentContentControlNoteRuns } from '../model/content-control-note-boundary'
 import { documentTextFieldParagraphs, transformDocumentTextFieldsForBlockEdit, transformDocumentTextFieldsForBlockRangeEdit } from '../model/document-text-fields'
 import { transformDocumentCommentAnchorsForBodyRangeEdit } from '../comments/document-comment-anchors'
 import { transformContentControlsForBlockEdit, transformContentControlsForBodyRangeEdit, type ContentControlRangeEditOptions } from './content-controls'
@@ -67,7 +68,9 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
     return replaceSelectionText(model, collapsedSelection(point), text, marks, controlEdit, insertedRuns)
   }
   const { start, end } = orderedSelection(model, selection)
-  if (!text && sameTarget(start, end) && start.offset === end.offset && !insertedRuns?.some(run => run.metadata?.note || run.metadata?.noteReference)) return selection
+  if (!text && sameTarget(start, end) && start.offset === end.offset
+    && controlEdit.sourceNoteRanks?.start === controlEdit.sourceNoteRanks?.end
+    && !insertedRuns?.some(run => run.metadata?.note || run.metadata?.noteReference)) return selection
   const startTargetId = start.cellBlockId ?? start.blockId
   const endTargetId = end.cellBlockId ?? end.blockId
   const sourceParagraphs = documentTextFieldParagraphs(model)
@@ -75,7 +78,11 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
   const sourceEnd = sourceParagraphs.find(paragraph => paragraph.block.id === endTargetId)
   if (!sourceStart || !sourceEnd) throw new RangeError('正文编辑缺少文本段落。')
   const startRuns = runsForTarget(model, start), endRuns = runsForTarget(model, end)
-  const split = splitDocumentRunRange(startRuns, start.offset, sameTarget(start, end) ? end.offset : runText(startRuns).length)
+  if (controlEdit.sourceNoteRanks && !sameTarget(start, end)) throw new RangeError('显式修订引用边界必须位于同一段落。')
+  const split = controlEdit.sourceNoteRanks ? partitionDocumentContentControlNoteRuns(startRuns, {
+    startOffset: start.offset, endOffset: end.offset,
+    startNoteReferenceCount: controlEdit.sourceNoteRanks.start, endNoteReferenceCount: controlEdit.sourceNoteRanks.end,
+  }) : splitDocumentRunRange(startRuns, start.offset, sameTarget(start, end) ? end.offset : runText(startRuns).length)
   const before = split.before
   const after = sameTarget(start, end) ? split.after : end.offset === 0 ? [...endRuns] : splitDocumentRunRange(endRuns, 0, end.offset).after
   const startContainer = blockContainer(model, start)
@@ -187,7 +194,7 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
   const endBlock = blockAtPoint(model, end)
   const endIndex = startContainer.findIndex((block) => block.id === endBlock?.id)
   transformDocumentTextFieldsForBlockRangeEdit(startContainer.slice(startIndex, endIndex + 1), start.offset, end.offset, normalizedText, [startBlock, ...additions], controlEdit.preserveFieldId, model,
-    projectedReferences ? [projectedReferences] : undefined)
+    projectedReferences ? [projectedReferences] : undefined, controlEdit.sourceNoteRanks)
   if (endIndex > startIndex) startContainer.splice(startIndex + 1, endIndex - startIndex)
   if (paragraphs.length === 1) {
     const inserted = replacementRuns ?? [createRun(normalizedText, inherited)]

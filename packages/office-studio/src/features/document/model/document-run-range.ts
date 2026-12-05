@@ -65,6 +65,8 @@ export function documentRunStyleAt(runs: readonly DocumentRun[], start: number, 
     // A newly typed character is not a duplicate note or embedded formula.
     delete metadata.note
     delete metadata.noteReference
+    delete metadata.noteBodyMarker
+    delete metadata.officeNoteBodyMarkerSource
     delete metadata.latexFormula
     delete metadata.univerBodyLatexRangeSource
     delete metadata.univerBodyLatexConfigSource

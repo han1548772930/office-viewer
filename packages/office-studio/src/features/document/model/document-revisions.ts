@@ -9,6 +9,7 @@ import { isDocumentTextBoundary } from './document-story'
 import { assertDocumentReviewProtectionCandidateSettings, DOCUMENT_REVIEW_ONLY_ERROR, isDocumentReviewOnly,
   noteDocumentReviewProtectionReconciled, restrictedDocumentMutationKind } from './document-review-protection'
 import { assertProtectedDocumentContent, assertProtectedDocumentRunSurface } from './document-review-protected-content'
+import { compareDocumentNoteBoundaries } from './document-note-boundary-edit'
 
 interface DocumentRevisionAnchor {
   id: string
@@ -19,6 +20,9 @@ interface DocumentRevisionAnchor {
   /** UTF-16 offsets in the current text. Deleted text has a zero-width anchor. */
   startOffset: number
   endOffset: number
+  /** Cumulative paragraph reference ranks distinguish either side of an empty note. */
+  startNoteReferenceCount?: number
+  endNoteReferenceCount?: number
 }
 export type DocumentTrackedRevision = DocumentRevisionAnchor & (
   | { kind: 'insertion'; runs?: never }
@@ -41,7 +45,10 @@ export interface DocumentRevisionState {
   unresolved: DocumentUnresolvedNativeRevision[]
 }
 export interface DocumentRevisionActor { userId: string; author?: string; date?: string; trackingOverride?: boolean }
-interface TextEdit { beforeStart: number; beforeEnd: number; afterStart: number; afterEnd: number }
+interface TextEdit {
+  beforeStart: number; beforeEnd: number; afterStart: number; afterEnd: number
+  startNoteReferenceCount?: number; endNoteReferenceCount?: number
+}
 export interface DocumentRevisionFieldCacheEdit {
   /** Coordinates in the field's source paragraphs immediately before this replacement. */
   paragraphs: ReadonlyArray<{ blockId: string; offset: number }>
@@ -196,19 +203,38 @@ function mapPoint(offset: number, edit: TextEdit, right: boolean): number {
  * addition keeps the untouched pieces and does not claim the new text for its author. */
 export function rebaseDocumentRevisionsForEdit(changes: readonly DocumentTrackedRevision[], edit: TextEdit, restoredIndex?: number): DocumentTrackedRevision[] {
   const result: DocumentTrackedRevision[] = []
+  const compare = (offset: number, rank: number | undefined, end: boolean) => edit.startNoteReferenceCount === undefined
+    ? offset - (end ? edit.beforeEnd : edit.beforeStart)
+    : compareDocumentNoteBoundaries(offset, rank ?? 0, end ? edit.beforeEnd : edit.beforeStart,
+      (end ? edit.endNoteReferenceCount : edit.startNoteReferenceCount) ?? 0)
+  const point = (offset: number, rank: number | undefined, right: boolean): { offset: number; rank?: number } => {
+    if (edit.startNoteReferenceCount === undefined) return { offset: mapPoint(offset, edit, right), rank }
+    if (compare(offset, rank, false) < 0) return { offset, rank }
+    if (compare(offset, rank, true) > 0) return { offset: offset + edit.afterEnd - edit.beforeEnd,
+      rank: rank === undefined ? undefined : rank + edit.startNoteReferenceCount - (edit.endNoteReferenceCount ?? edit.startNoteReferenceCount) }
+    const atEnd = compare(offset, rank, true) === 0
+      && compareDocumentNoteBoundaries(edit.beforeStart, edit.startNoteReferenceCount, edit.beforeEnd, edit.endNoteReferenceCount ?? edit.startNoteReferenceCount) < 0
+    return { offset: atEnd || right ? edit.afterEnd : edit.afterStart, rank: edit.startNoteReferenceCount }
+  }
   for (const [index, change] of changes.entries()) {
     if (change.kind === 'deletion') {
       if (index === restoredIndex) continue
-      const offset = mapPoint(change.startOffset, edit, restoredIndex !== undefined && index > restoredIndex)
-      result.push({ ...change, startOffset: offset, endOffset: offset }); continue
+      const mapped = point(change.startOffset, change.startNoteReferenceCount, restoredIndex !== undefined && index > restoredIndex)
+      result.push({ ...change, startOffset: mapped.offset, endOffset: mapped.offset,
+        startNoteReferenceCount: mapped.rank, endNoteReferenceCount: mapped.rank }); continue
     }
     const start = change.startOffset, end = change.endOffset
-    if (end <= edit.beforeStart || start >= edit.beforeEnd) {
-      result.push({ ...change, startOffset: mapPoint(start, edit, true), endOffset: mapPoint(end, edit, false) }); continue
+    if (compare(end, change.endNoteReferenceCount, false) <= 0 || compare(start, change.startNoteReferenceCount, true) >= 0) {
+      const a = point(start, change.startNoteReferenceCount, true), b = point(end, change.endNoteReferenceCount, false)
+      result.push({ ...change, startOffset: a.offset, endOffset: b.offset, startNoteReferenceCount: a.rank, endNoteReferenceCount: b.rank }); continue
     }
-    if (start < edit.beforeStart) result.push({ ...change, endOffset: edit.afterStart })
-    if (end > edit.beforeEnd) result.push({ ...change, id: start < edit.beforeStart ? documentId('revision') : change.id,
-      startOffset: edit.afterEnd, endOffset: mapPoint(end, edit, false) })
+    const left = compare(start, change.startNoteReferenceCount, false) < 0
+    if (left) result.push({ ...change, endOffset: edit.afterStart, endNoteReferenceCount: edit.startNoteReferenceCount ?? change.endNoteReferenceCount })
+    if (compare(end, change.endNoteReferenceCount, true) > 0) {
+      const mapped = point(end, change.endNoteReferenceCount, false)
+      result.push({ ...change, id: left ? documentId('revision') : change.id, startOffset: edit.afterEnd, endOffset: mapped.offset,
+        startNoteReferenceCount: edit.startNoteReferenceCount ?? change.startNoteReferenceCount, endNoteReferenceCount: mapped.rank })
+    }
   }
   return result
 }
@@ -294,7 +320,9 @@ function outsidePendingInsertions(start: number, end: number, changes: readonly 
 }
 
 export function sortDocumentRevisions(changes: DocumentTrackedRevision[]): DocumentTrackedRevision[] {
-  return changes.sort((a, b) => a.startOffset - b.startOffset || Number(a.kind === 'insertion') - Number(b.kind === 'insertion'))
+  return changes.sort((a, b) => a.startOffset - b.startOffset
+    || (a.startNoteReferenceCount ?? 0) - (b.startNoteReferenceCount ?? 0)
+    || Number(a.kind === 'insertion') - Number(b.kind === 'insertion'))
 }
 
 /** A Word line break arrives as LF in an inline run; the editor uses U+2028

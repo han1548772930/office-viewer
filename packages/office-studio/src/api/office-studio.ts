@@ -242,7 +242,7 @@ import { useSheetFormatPainterStore } from '../features/sheet-workbench/sheet-fo
 import { useSheetSelectionStore } from '../features/sheet-workbench/sheet-selection-store.ts'
 import { useSheetClipboardStore } from '../features/sheet-workbench/sheet-clipboard-store.ts'
 import { useSheetFillStore } from '../features/sheet-workbench/sheet-fill-store.ts'
-import type { HistorySavepoint } from '../platform/history/history-types.ts'
+import type { HistorySavepoint, HistorySnapshotPublication, LinkedHistoryChange } from '../platform/history/history-types.ts'
 import { normalizeSheetSelection, resolveVisibleSheetSelection, type SheetSelectionOptions, type SheetSelectionState } from '../features/sheet-workbench/sheet-selection.ts'
 import { planSheetSelectionShortcut } from '../features/sheet-workbench/sheet-selection-navigation.ts'
 import {
@@ -295,7 +295,7 @@ import type { FormulaDependencyGraph } from '../features/formula/formula-types.t
 import { useFormulaTaskStore } from '../features/formula/formula-task-store.ts'
 import { WorkbookFormulaCoordinator, type FormulaRecalculationPort, type WorkbookFormulaContext, type WaitForWorkbookFormulaOptions } from '../features/formula/workbook-formula-coordinator.ts'
 import { copyWorkbookFormulaClock, preserveWorkbookFormulaClock, workbookFormulaClockOptions } from '../features/formula/workbook-formula-clock.ts'
-import { createWorkbookSnapshotHistory, prepareWorkbookSnapshotHistoryAmend, prepareWorkbookFormulaHistoryRebase,
+import { createWorkbookSnapshotHistory, workbookSnapshotHistoryModel, prepareWorkbookSnapshotHistoryAmend, prepareWorkbookFormulaHistoryRebase,
   rebaseWorkbookFormulaAdapterSnapshot } from '../features/formula/workbook-formula-history.ts'
 import { captureFormulaCalculationResult } from './formula-results.ts'
 import type { ComputeProgress } from '../compute/protocol.ts'
@@ -420,6 +420,12 @@ export interface WorkbookCommitOptions {
   prepareAsyncView?: boolean
 }
 
+type LinkedWorkbookCollector = (change: LinkedHistoryChange, completed: (receipt: HistorySavepoint) => void) => void
+export interface LinkedWorkbookCandidate {
+  unitId: string
+  candidate: WorkbookModel
+  options?: Omit<WorkbookCommitOptions, 'amend'>
+}
 interface PreparedWorkbookChange {
   readonly candidate: WorkbookModel
   baseRevision: number
@@ -429,7 +435,7 @@ interface PreparedWorkbookChange {
   calculate(): Promise<void>
   cancelCalculation(error?: unknown): void
   preparePublication(): Promise<void>
-  publish(): boolean
+  publish(collect?: LinkedWorkbookCollector): boolean
 }
 
 export interface WorkbookCandidatePreparationOptions extends WaitForWorkbookFormulaOptions {
@@ -1834,6 +1840,77 @@ export class OfficeStudio {
     return this.prepareWorkbookChange(id, label, undefined, options, candidate)?.publish() ?? false
   }
 
+  /** Shared publication for operations such as moving content between open
+   * workbooks. Every participant goes through normal candidate preparation. */
+  commitWorkbookCandidates(label: string, candidates: readonly LinkedWorkbookCandidate[]): boolean {
+    const captured = this.captureLinkedWorkbookCandidates(candidates)
+    const plans = captured.flatMap(input => {
+      const plan = this.prepareWorkbookChange(input.unitId, label, undefined, input.options ?? false, input.candidate)
+      return plan ? [plan] : []
+    })
+    for (const input of captured) input.options.assertCurrent()
+    return this.publishLinkedWorkbookChanges(label, plans)
+  }
+
+  async commitWorkbookCandidatesAsync(label: string, candidates: readonly LinkedWorkbookCandidate[]): Promise<boolean> {
+    const captured = this.captureLinkedWorkbookCandidates(candidates)
+    const plans: PreparedWorkbookChange[] = []
+    try {
+      for (const input of captured) {
+        const plan = await this.prepareWorkbookChangeAsync(input.unitId, label, draft => {
+          for (const key of Object.keys(draft)) if (!Object.hasOwn(input.candidate, key)) Reflect.deleteProperty(draft, key)
+          Object.assign(draft, cloneModel(input.candidate))
+          copyNativeAxisPlan(input.candidate, draft); copyNativeEditableRangeTransition(input.candidate, draft)
+        }, input.options)
+        if (plan) plans.push(plan)
+      }
+      for (const plan of plans) { await plan.calculate(); await plan.preparePublication() }
+      for (const input of captured) input.options.assertCurrent()
+      return this.publishLinkedWorkbookChanges(label, plans)
+    } catch (error) { for (const plan of plans) plan.cancelCalculation(error); throw error }
+    finally { for (const plan of plans) plan.cancelCalculation() }
+  }
+
+  private captureLinkedWorkbookCandidates(candidates: readonly LinkedWorkbookCandidate[]) {
+    this.assertAlive()
+    if (!Array.isArray(candidates) || candidates.length < 2 || candidates.length > 100
+      || candidates.some(input => !input || typeof input.unitId !== 'string' || !input.candidate
+        || input.candidate.kind !== 'workbook' || input.candidate.id !== input.unitId || input.options && 'amend' in input.options)
+      || new Set(candidates.map(input => input.unitId)).size !== candidates.length) throw new TypeError('联合提交需要不同工作簿的完整候选，不能合并单簿历史。')
+    const userId = this.currentUserId, region = this.regionalSettings.region.value
+    const captured = candidates.map(input => {
+      const model = this.getWorkbookModel(input.unitId), revision = this.getWorkbookRevision(input.unitId)
+      const savepoint = this.editor.history.captureSavepoint(input.unitId), original = { ...input.options }
+      const assertCurrent = () => {
+        this.assertAlive(); original.assertCurrent?.()
+        const latest = this.editor.history.captureSavepoint(input.unitId)
+        if (this.getWorkbookModel(input.unitId) !== model || this.getWorkbookRevision(input.unitId) !== revision
+          || latest.revision !== savepoint.revision || latest.generation !== savepoint.generation
+          || this.currentUserId !== userId || this.regionalSettings.region.value !== region) throw new Error('联合候选准备期间工作簿、用户或历史已更改。')
+      }
+      const candidate = copyWorkbookFormulaClock(input.candidate, cloneModel(input.candidate))
+      copyNativeAxisPlan(input.candidate, candidate); copyNativeEditableRangeTransition(input.candidate, candidate)
+      return { unitId: input.unitId, candidate, options: { ...original,
+        expectedRevision: original.expectedRevision ?? revision, expectedHistoryGeneration: original.expectedHistoryGeneration ?? savepoint.generation, assertCurrent } }
+    })
+    return captured.map(input => ({ ...input, options: { ...input.options, assertPublicationCurrent: () => {
+      input.options.assertPublicationCurrent?.()
+      for (const participant of captured) participant.options.assertCurrent()
+    } } }))
+  }
+
+  private publishLinkedWorkbookChanges(label: string, plans: readonly PreparedWorkbookChange[]): boolean {
+    if (!plans.length) return false
+    if (plans.length === 1) return plans[0]!.publish()
+    const changes: LinkedHistoryChange[] = [], callbacks = new Map<string, (receipt: HistorySavepoint) => void>()
+    for (const plan of plans) plan.publish((change, completed) => { changes.push(change); callbacks.set(change.unitId, completed) })
+    if (!changes.length) return false
+    if (changes.length === 1) return plans.find(plan => plan.candidate.id === changes[0]!.unitId)!.publish()
+    const receipts = this.editor.history.executeLinked(label, changes)
+    for (const receipt of receipts) callbacks.get(receipt.unitId)?.(receipt)
+    return true
+  }
+
   /** Prepare formula and report dependencies before publishing one history entry. */
   async commitWorkbookAsync(id: string, label: string, update: (draft: WorkbookModel) => void,
     options: boolean | WorkbookCommitOptions = false): Promise<boolean> {
@@ -2191,7 +2268,7 @@ export class OfficeStudio {
       if (typeof options === 'boolean' || options.prepareAsyncView !== false) await prepareWorkbookViewPublication(initialSnapshot,
         { unitId: id, modelRevision: baseRevision + 1, region }, { check: assertCurrent })
       assertCurrent()
-    }, publish: () => {
+    }, publish: (collect) => {
       assertPublicationCurrent()
       if (asynchronousPreparation && !preparationComplete) throw new Error('工作簿依赖尚未完成准备。')
       if (normalizationNoop) { if (explicitRecalculate) this.scheduleWorkbookFormulas(id, before, true); return false }
@@ -2230,6 +2307,60 @@ export class OfficeStudio {
         this.replaceWorkbookHistorySnapshot(id, snapshot, !selectionSnapshot, retainActiveSheet, nativeAxisHistory)
         if (selectionSnapshot) restoreSelection(selectionSnapshot.before)
       }
+      const completed = (committed: HistorySavepoint): void => {
+        publishWorkbookSparklineChanges(this, before, recalculated)
+        if (typeof options !== 'boolean' && options.onHistoryCommitted) {
+          try { options.onHistoryCommitted(committed) }
+          catch (error) {
+            const failure: ApiEventMap['EventListenerError'] = { eventName: 'CommandExecuted', error }
+            this.eventListenerErrors.push(failure)
+            this.publishObserverEvent('EventListenerError', () => ({ ...failure }))
+            if (this.eventListenerErrors.length > 50) this.eventListenerErrors.splice(0, this.eventListenerErrors.length - 50)
+          }
+        }
+        if (shouldRecalculate) {
+          if (preparedCalculation && this.getWorkbookRevision(id) === publishedRevision) {
+            const generation = preparedLifecycle?.generation ?? this.formulaCoordinator.nextGeneration(id)
+            this.formulaTasks.set(id, { generation, modelRevision: publishedRevision, status: 'applied',
+              forceCalculation: explicitRecalculate, requestId: preparedCalculation.requestId })
+            const calculation = preparedCalculation
+            this.cacheWorkbookFormulaGraph({ documentId: id, modelRevision: publishedRevision, history: committed,
+              historyOwner: historyOwner!, userId, region, customFunctionGeneration: this.formulaFunctions.generation }, calculation.graph)
+            this.publishObserverEvent('FormulaCalculationResultApplied', () => ({ unitId: id, baseRevision, modelRevision: publishedRevision,
+              historyGeneration: committed!.generation, generation, requestId: calculation.requestId,
+              recalculatedCells: cloneModel(calculation.recalculatedCells), diagnostics: cloneModel(calculation.diagnostics), metrics: { ...calculation.metrics },
+              ...captureFormulaCalculationResult(calculation.workbook, calculation.recalculatedCells, before) }))
+            this.publishWorkbookFormulaDependencyTrees(id, publishedRevision, generation)
+            finishPreparedCalculation('applied')
+          } else if (!preparationComplete) this.scheduleWorkbookFormulas(id, this.getWorkbookRevision(id) === publishedRevision ? before : undefined, explicitRecalculate)
+          else finishPreparedCalculation('applied')
+        }
+      }
+      if (collect) {
+        if (typeof options !== 'boolean' && options.amend) throw new Error('联合历史不能合并单个文档的历史记录。')
+        const callbacks = createWorkbookSnapshotHistory(before, recalculated, (snapshot, direction) => {
+          if (direction === 'undo') undo(snapshot); else redo(snapshot, direction === 'initial')
+        })
+        collect({ unitId: id, callbacks, prepare: direction => {
+          if (direction === 'initial') { assertPublicationCurrent(); preparedCalculationCurrent?.() }
+          const snapshot = workbookSnapshotHistoryModel(callbacks, direction)
+          this.assertContentWriteAllowed(id, snapshot)
+          const next = direction === 'initial' ? copyWorkbookFormulaClock(snapshot, cloneModel(initialSnapshot ?? snapshot))
+            : this.prepareWorkbookHistorySnapshot(id, snapshot, retainActiveSheet, nativeAxisHistory)
+          const selection = direction === 'undo' ? selectionSnapshot?.before : selectionSnapshot?.after
+          const publication = this.prepareWorkbookModelPublication(id, next, !selectionSnapshot, selectionSnapshot?.sheetId, selection)
+          return { check: () => {
+            if (direction === 'initial') { assertPublicationCurrent(); preparedCalculationCurrent?.() }
+            else this.prepareWorkbookHistorySnapshot(id, snapshot, retainActiveSheet, nativeAxisHistory)
+            this.assertContentWriteAllowed(id, snapshot)
+            publication.check?.()
+          }, commit: () => {
+            publication.commit()
+            publishedRevision = this.getWorkbookRevision(id)
+          }, rollback: publication.rollback }
+        } }, completed)
+        return true
+      }
       const amendment = typeof options === 'boolean' ? undefined : options.amend
       let committed: HistorySavepoint | undefined
       if (amendment) {
@@ -2242,33 +2373,7 @@ export class OfficeStudio {
         committed = this.editor.history.execute(id, label, callbacks.redo, callbacks.undo)
       }
       if (!committed) return false
-      publishWorkbookSparklineChanges(this, before, recalculated)
-      if (typeof options !== 'boolean' && options.onHistoryCommitted) {
-        try { options.onHistoryCommitted(committed) }
-        catch (error) {
-          const failure: ApiEventMap['EventListenerError'] = { eventName: 'CommandExecuted', error }
-          this.eventListenerErrors.push(failure)
-          this.publishObserverEvent('EventListenerError', () => ({ ...failure }))
-          if (this.eventListenerErrors.length > 50) this.eventListenerErrors.splice(0, this.eventListenerErrors.length - 50)
-        }
-      }
-      if (shouldRecalculate) {
-        if (preparedCalculation && this.getWorkbookRevision(id) === publishedRevision) {
-          const generation = preparedLifecycle?.generation ?? this.formulaCoordinator.nextGeneration(id)
-          this.formulaTasks.set(id, { generation, modelRevision: publishedRevision, status: 'applied',
-            forceCalculation: explicitRecalculate, requestId: preparedCalculation.requestId })
-          const calculation = preparedCalculation
-          this.cacheWorkbookFormulaGraph({ documentId: id, modelRevision: publishedRevision, history: committed,
-            historyOwner: historyOwner!, userId, region, customFunctionGeneration: this.formulaFunctions.generation }, calculation.graph)
-          this.publishObserverEvent('FormulaCalculationResultApplied', () => ({ unitId: id, baseRevision, modelRevision: publishedRevision,
-            historyGeneration: committed!.generation, generation, requestId: calculation.requestId,
-            recalculatedCells: cloneModel(calculation.recalculatedCells), diagnostics: cloneModel(calculation.diagnostics), metrics: { ...calculation.metrics },
-            ...captureFormulaCalculationResult(calculation.workbook, calculation.recalculatedCells, before) }))
-          this.publishWorkbookFormulaDependencyTrees(id, publishedRevision, generation)
-          finishPreparedCalculation('applied')
-        } else if (!preparationComplete) this.scheduleWorkbookFormulas(id, this.getWorkbookRevision(id) === publishedRevision ? before : undefined, explicitRecalculate)
-        else finishPreparedCalculation('applied')
-      }
+      completed(committed)
       return true
     } }
   }
@@ -2954,6 +3059,12 @@ export class OfficeStudio {
   }
 
   private replaceWorkbookHistorySnapshot(id: string, snapshot: WorkbookModel, publishSelection = true, retainActiveSheet = true, nativeAxisSource?: WorkbookModel): void {
+    const next = this.prepareWorkbookHistorySnapshot(id, snapshot, retainActiveSheet, nativeAxisSource)
+    for (const sheet of next.sheets) this.sheetSelections.setTabStart(id, sheet.id)
+    this.replaceWorkbookModel(id, next, publishSelection)
+  }
+
+  private prepareWorkbookHistorySnapshot(id: string, snapshot: WorkbookModel, retainActiveSheet = true, nativeAxisSource?: WorkbookModel): WorkbookModel {
     this.assertAlive()
     this.assertContentUnitIdentity('workbook', id)
     const current = this.getWorkbookModel(id)
@@ -2968,8 +3079,77 @@ export class OfficeStudio {
     this.assertSheetCommentChanges(current, next)
     if (retainActiveSheet && next.sheets.some(sheet => sheet.id === current.activeSheetId && sheet.visible !== false
       && canViewWorksheetProtection(sheet, this.currentUserId))) next.activeSheetId = current.activeSheetId
-    for (const sheet of next.sheets) this.sheetSelections.setTabStart(id, sheet.id)
-    this.replaceWorkbookModel(id, next, publishSelection)
+    return next
+  }
+
+  /** Prepared rollback keeps the original model and view state; it must not
+   * re-run user permissions against an already partially published group. */
+  private prepareWorkbookModelPublication(id: string, next: WorkbookModel, publishSelection: boolean,
+    sheetId?: string, selection?: ApiSheetSelection): HistorySnapshotPublication {
+    const current = this.getWorkbookModel(id)
+    if (!current) throw new Error('联合提交的工作簿已关闭。')
+    const revision = this.getWorkbookRevision(id), savepoint = this.editor.history.captureSavepoint(id), userId = this.currentUserId
+    const selections = this.sheetSelections.units[id], tabStarts = this.sheetSelections.tabStarts[id]
+    const pendingSelection = this.pendingSheetSelection, pendingContent = this.contentPublications.get(id)
+    const normalized = sheetId && selection ? normalizeSheetSelection(selection.ranges.map(range => ({ startRow: range.startRow,
+      endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn,
+      ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }) })), requireSheet(next, sheetId), selection) : undefined
+    let started = false
+    const check = () => {
+      this.assertAlive()
+      if (!this.editor.history.isApplying || this.getWorkbookModel(id) !== current || this.getWorkbookRevision(id) !== revision
+        || this.currentUserId !== userId || this.editor.history.captureSavepoint(id).generation !== savepoint.generation) {
+        throw new Error('联合提交的工作簿候选已失效。')
+      }
+      this.assertContentWriteAllowed(id, next)
+    }
+    return { check, commit: () => {
+      // Cross-document assertions ran before the first write. Here only the
+      // individual model identity is checked; peers may already be published.
+      this.assertAlive()
+      if (!this.editor.history.isApplying || this.getWorkbookModel(id) !== current || this.getWorkbookRevision(id) !== revision
+        || this.currentUserId !== userId || this.editor.history.captureSavepoint(id).generation !== savepoint.generation) throw new Error('联合提交的工作簿候选已失效。')
+      started = true
+      this.replaceWorkbookModel(id, next, publishSelection)
+      for (const sheet of next.sheets) this.sheetSelections.setTabStart(id, sheet.id)
+      if (sheetId && normalized) this.sheetSelections.set(id, sheetId, this.selectionStateForSheet(next, sheetId, normalized))
+      if (id === this._activeWorkbookId) this.publishSheetSelection(id, next.activeSheetId)
+    }, rollback: () => {
+      if (!started) return
+      this.replaceWorkbookModel(id, current, false)
+      this.workbookRevisions.set(id, revision)
+      for (const [key, previous] of [['units', selections], ['tabStarts', tabStarts]] as const) {
+        const restored = { ...this.sheetSelections[key] }
+        if (previous === undefined) delete restored[id]; else restored[id] = previous
+        this.sheetSelections[key] = restored
+      }
+      this.pendingSheetSelection = pendingSelection
+      if (pendingContent === undefined) this.contentPublications.delete(id); else this.contentPublications.set(id, pendingContent)
+      started = false
+    } }
+  }
+
+  /** Collaboration merges each workbook against its live content first; linked
+   * history then publishes all resulting candidates under the same locks. */
+  prepareSynchronizedWorkbookHistory(input: SyncRecord, expected: { modelRevision: number; historyGeneration: number }): HistorySnapshotPublication {
+    this.assertAlive(); syncRecord(input)
+    if (input.kind !== 'workbook' || typeof input.id !== 'string') throw new TypeError('关联工作簿历史的内容身份无效。')
+    const id = input.id, before = this.getWorkbookModel(id)
+    if (!before || this.getWorkbookRevision(id) !== expected.modelRevision
+      || this.editor.history.captureSavepoint(id).generation !== expected.historyGeneration) throw new Error('关联协作历史的工作簿已失效。')
+    const candidate = workbookFromInput(synchronizedModelInput(input, before.activeSheetId))
+    this.assertContentWriteAllowed(id, candidate)
+    assertWorkbookConditionalFormatBudget(candidate.sheets)
+    for (const sheet of candidate.sheets) if (!canViewWorksheetProtection(sheet, this.currentUserId)
+      || !canViewProtectedRanges(sheet, [{ startRow: 0, endRow: 1_048_575, startCol: 0, endCol: 16_383 }], this.currentUserId)) throw new Error('同步快照包含当前用户不可查看的工作表或范围。')
+    assertNativeWorkbookChanges(before, candidate, true, this.nativeEditableRangeAccess(id))
+    assertNativeProtectionHistoryAccess(this, before, candidate)
+    assertWorkbookProtectionCapabilityChanges(this, before, candidate)
+    assertWorksheetProtectionChanges(before, candidate, this.currentUserId)
+    assertRangeProtectionChanges(before, candidate, this.currentUserId)
+    this.assertChartHostChanges(before, candidate); this.assertSheetCommentChanges(before, candidate)
+    candidate.modified = this.editor.history.isDirty(id)
+    return this.prepareWorkbookModelPublication(id, candidate, true)
   }
 
   /** Comment edits and relocation use actual old/new anchors and merge geometry. */

@@ -17,7 +17,7 @@ const authorityMethods = new Set([
   'commitWorkbook', 'commitWorkbookCandidate', 'prepareWorkbookChange', 'prepareWorkbookCandidate', 'commitChartChange', 'commitPivotChange',
   'commitDocument', 'commitDocumentTransaction', 'commitDocumentPermissionRules',
   'replaceWorkbookModel', 'replaceWorkbookHistorySnapshot', 'replaceDocumentModel', 'replaceDocumentHistorySnapshot',
-  'applyWorkbookOperation', 'applySynchronizedContent', 'getSynchronizedContent',
+  'applyWorkbookOperation', 'applySynchronizedContent', 'prepareSynchronizedWorkbookHistory', 'getSynchronizedContent',
   'advanceWorkbookRevision', 'advanceDocumentRevision', 'queueContentPublication',
   'scheduleWorkbookFormulas', 'initializeWorkbookFormulas', 'captureWorkbookFormulaContext', 'workbookFormulaContextCurrent',
   'publishWorkbookFormulaCaches', 'publishWorkbookFormulaDependencyTrees', 'cacheWorkbookFormulaGraph', 'readWorkbookFormulaGraph',
@@ -44,10 +44,10 @@ export interface OfficeStudioContextHooks {
 }
 export interface OfficeStudioContextOptions { readOnly?: boolean | (() => boolean) }
 const scopedWrites = new Set([
-  'commitWorkbook', 'commitWorkbookCandidate', 'commitWorkbookWithValidation', 'commitChartChange', 'commitPivotChange',
+  'commitWorkbook', 'commitWorkbookCandidate', 'commitWorkbookCandidates', 'commitWorkbookCandidatesAsync', 'commitWorkbookWithValidation', 'commitChartChange', 'commitPivotChange',
   'commitDocument', 'commitDocumentTransaction', 'commitDocumentPermissionRules',
   'replaceWorkbookModel', 'replaceWorkbookHistorySnapshot', 'replaceDocumentModel', 'replaceDocumentHistorySnapshot',
-  'applySynchronizedContent', 'disposeUnit', 'createWorkbook', 'createWorkbookAsync', 'createDocument', 'createDocumentAsync',
+  'applySynchronizedContent', 'prepareSynchronizedWorkbookHistory', 'disposeUnit', 'createWorkbook', 'createWorkbookAsync', 'createDocument', 'createDocumentAsync',
 ])
 
 /** The scoped facade has no constructor, model copies or second formula engine.

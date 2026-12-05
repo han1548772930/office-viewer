@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { createPinia } from 'pinia'
+import { watch } from 'vue'
+import { useHistoryStore, bindContentHistoryAuthority } from '../src/stores/historyStore.ts'
+
+// Drafts: execution is deferred until the project's unified validation phase.
+function fixture() {
+  const history = useHistoryStore(createPinia()), values = { source: 'value', target: '' }
+  const changes = Object.keys(values).map(unitId => ({ unitId, prepare(direction) {
+    const old = values[unitId], value = direction === 'undo' ? unitId === 'source' ? 'value' : '' : unitId === 'source' ? '' : 'value'
+    let started = false
+    return { commit() { started = true; values[unitId] = value }, rollback() { if (started) values[unitId] = old } }
+  } }))
+  return { history, values, changes }
+}
+
+test('linked changes publish both models and stacks before settling and replay from either document', () => {
+  const { history, values, changes } = fixture(), observed = []
+  const before = ['source', 'target'].map(id => history.captureSavepoint(id))
+  const stop = watch(() => history.isApplying, applying => {
+    if (!applying) observed.push({ ...values, sourceDirty: history.isDirty('source'), targetDirty: history.isDirty('target') })
+  }, { flush: 'sync' })
+  try {
+    const receipts = history.executeLinked('move', changes)
+    assert.equal(receipts.length, 2)
+    assert.equal(history.canAmend('target', receipts[1]), false)
+    assert.equal(history.undo('source'), 'move')
+    assert.deepEqual(['source', 'target'].map(id => history.captureSavepoint(id)), before)
+    assert.equal(history.redo('target'), 'move')
+    assert.deepEqual(['source', 'target'].map(id => history.captureSavepoint(id)), receipts)
+    assert.deepEqual(observed, [
+      { source: '', target: 'value', sourceDirty: true, targetDirty: true },
+      { source: 'value', target: '', sourceDirty: false, targetDirty: false },
+      { source: '', target: 'value', sourceDirty: true, targetDirty: true },
+    ])
+  } finally { stop(); history.$dispose() }
+})
+
+test('preparation failure and a commit that throws after writing roll back both documents without history', () => {
+  for (const phase of ['prepare', 'commit']) {
+    const { history, values, changes } = fixture(), settled = []
+    const before = ['source', 'target'].map(id => history.captureSavepoint(id))
+    const stop = history.onSettled(event => settled.push(event), error => { throw error })
+    const prepare = changes[1].prepare
+    changes[1].prepare = function (direction) {
+      if (phase === 'prepare') throw new Error('candidate refused')
+      const publication = prepare.call(this, direction)
+      return { ...publication, commit() { publication.commit(); throw new Error('candidate refused') } }
+    }
+    try {
+      assert.throws(() => history.executeLinked('move', changes), /candidate refused/)
+      assert.deepEqual(values, { source: 'value', target: '' })
+      assert.deepEqual(['source', 'target'].map(id => history.captureSavepoint(id)), before)
+      assert.deepEqual(settled, [])
+      assert.equal(history.isApplying, false)
+      assert.equal(history.units.source.undo.length + history.units.target.undo.length, 0)
+    } finally { stop(); history.$dispose() }
+  }
+})
+
+test('later edits, reopening, redo branching and permissions cannot cause a one-sided replay', () => {
+  const { history, values, changes } = fixture()
+  try {
+    history.executeLinked('move', changes)
+    history.execute('target', 'next', () => { values.target = 'new' }, () => { values.target = 'value' })
+    assert.throws(() => history.undo('source'), /后续编辑/)
+    assert.deepEqual(values, { source: '', target: 'new' })
+    history.undo('target')
+    const release = history.registerWriteGuard('target', () => { throw new Error('permission denied') })
+    assert.throws(() => history.undo('source'), /permission denied/)
+    assert.deepEqual(values, { source: '', target: 'value' }); release()
+    history.undo('source')
+    history.execute('target', 'branch', () => { values.target = 'branch' }, () => { values.target = '' })
+    assert.throws(() => history.redo('source'), /后续编辑/)
+    assert.deepEqual(values, { source: 'value', target: 'branch' })
+    history.clear('target')
+    assert.throws(() => history.redo('source'), /重新打开/)
+  } finally { history.$dispose() }
+})
+
+test('all participating documents lock before preparation, while unrelated documents remain independent', () => {
+  const { history, values, changes } = fixture()
+  const prepare = changes[0].prepare
+  changes[0].prepare = function (direction) {
+    for (const id of ['source', 'target']) {
+      assert.throws(() => history.execute(id, 'reentrant', () => { values[id] = 'bad' }, () => {}), /历史事务正在提交/)
+      assert.throws(() => history.clear(id), /历史事务正在提交/)
+    }
+    history.execute('independent', 'unrelated', () => {}, () => {})
+    return prepare.call(this, direction)
+  }
+  try {
+    history.executeLinked('move', changes)
+    assert.deepEqual(values, { source: '', target: 'value' })
+    assert.equal(history.units.independent.undo.length, 1)
+  } finally { history.$dispose() }
+})
+
+test('adapter validation failure rolls back all content and joint undo preserves later remote fields', () => {
+  const { history, values, changes } = fixture(), remote = { source: 0, target: 0 }
+  let refuse = true
+  for (const id of ['source', 'target']) history.bindContentAdapter(id, {
+    capture: () => ({ value: values[id], remote: remote[id] }),
+    validate: () => { if (id === 'target' && refuse) throw new Error('server policy refused') },
+    restore: () => { throw new Error('linked undo must prepare all owners') },
+    prepareRestore: (_base, target) => {
+      const old = values[id]
+      return { commit() { values[id] = target.value }, rollback() { values[id] = old } }
+    },
+  })
+  try {
+    assert.throws(() => history.executeLinked('move', changes), /server policy refused/)
+    assert.deepEqual(values, { source: 'value', target: '' })
+    refuse = false; history.executeLinked('move', changes)
+    remote.source = 12; remote.target = 21
+    history.undo('target')
+    assert.deepEqual(values, { source: 'value', target: '' })
+    assert.deepEqual(remote, { source: 12, target: 21 })
+    history.redo('source')
+    assert.deepEqual(values, { source: '', target: 'value' })
+  } finally { history.$dispose() }
+})
+
+test('a failure in the second undo candidate restores the applied move and retains both stacks', () => {
+  const { history, values, changes } = fixture()
+  const prepare = changes[1].prepare
+  changes[1].prepare = function (direction) {
+    const publication = prepare.call(this, direction)
+    return { ...publication, commit() { publication.commit(); if (direction === 'undo') throw new Error('undo refused') } }
+  }
+  try {
+    const receipts = history.executeLinked('move', changes)
+    assert.throws(() => history.undo('source'), /undo refused/)
+    assert.deepEqual(values, { source: '', target: 'value' })
+    assert.deepEqual(['source', 'target'].map(id => history.captureSavepoint(id)), receipts)
+    assert.equal(history.units.source.undo.length, 1); assert.equal(history.units.target.undo.length, 1)
+    assert.equal(history.isApplying, false)
+  } finally { history.$dispose() }
+})
+
+test('embedded contexts delegate linked history to the authority and retain read-only checks', () => {
+  const { history, values, changes } = fixture(), pinia = createPinia()
+  let readOnly = false
+  const release = bindContentHistoryAuthority(pinia, history, () => { if (readOnly) throw new Error('read only') })
+  const context = useHistoryStore(pinia)
+  try {
+    context.executeLinked('move', changes)
+    assert.equal(history.units.source.undo.length, 1)
+    readOnly = true; assert.throws(() => context.undo('target'), /read only/)
+    readOnly = false; context.undo('target')
+    assert.deepEqual(values, { source: 'value', target: '' })
+  } finally { release(); history.$dispose() }
+})

@@ -111,3 +111,16 @@ merge spans and bounded selection descriptions. Content comes from the same
 formatted view and is withheld for a denied merged range. Ant input controls
 retain editing focus. There is no second DOM table or global speech singleton.
 Real assistive-technology and browser acceptance remains deferred.
+
+Cross-workbook move preparation references cell/sdk-all.js at the same fixed
+onlyoffice-web-comp revision, lines 6556-6560 (Hyd/gGg/l9i/yXd), and common
+clipboard dispatch at lines 19397-19398 (zVf/iWh). The SDK authorizes its local
+move by matching document and editor identity before invoking Zkj; a foreign
+payload is parsed through its ordinary paste route. This project's independent
+multi-document adaptation prepares all workbook candidates before publishing
+linked local history, retains each document's own stack, and rolls back model,
+revision and selection state on failure. Existing formula-history cache owners
+and collaboration merge adapters are reused. Cross-workbook clipboard reference
+and resource migration, command wiring and server-wide atomic persistence remain
+separate unfinished work; this is not a claim that the SDK provides such a
+multi-document transaction or that the clipboard feature is already complete.

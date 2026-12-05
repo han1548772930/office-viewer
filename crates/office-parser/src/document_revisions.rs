@@ -177,6 +177,10 @@ fn read_settings(source: &str) -> Result<ReviewSettings, String> {
 }
 
 #[cfg(test)]
+#[path = "document_note_revision_roundtrip_tests.rs"]
+mod note_roundtrip_tests;
+
+#[cfg(test)]
 mod tests {
     use std::io::{Cursor, Read};
 

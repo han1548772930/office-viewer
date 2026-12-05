@@ -2,13 +2,14 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
-import { createParagraph, createRun, runText } from '../src/features/document/model/document-model.ts'
+import { createParagraph, createRun, createTable, runText, tableForBlock } from '../src/features/document/model/document-model.ts'
 import { documentRevisionState, setDocumentRevisionState } from '../src/features/document/model/document-revisions.ts'
 import { documentNoteReferenceRecords } from '../src/features/document/notes/document-note-references.ts'
 import { applyDocumentComparison } from '../src/features/document/services/document-review-comparison.ts'
 import { createDocumentRevisionPreview, resolveDocumentRevisions } from '../src/features/document/services/document-review.ts'
 import { documentFromPublicInput } from '../src/api/document-input.ts'
 import { documentToPublicSnapshot } from '../src/api/document-output.ts'
+import { documentComparisonNoteProperties } from '../src/features/document/services/document-review-comparison-note-source.ts'
 
 // Deferred integration drafts. Native Office files and browser interaction
 // remain unverified until the unified acceptance phase.
@@ -98,4 +99,88 @@ test('pending text revisions cannot consume a note reference and empty custom ma
   const noteOnly = fixture('foreign', { mark: '', footnote: 'A changed footnote' })
   assert.equal(applyDocumentComparison(empty, noteOnly, 'compare', {}, context, date).changed, true)
   assert.equal(bodyText(empty), bodyText(emptyBefore))
+})
+
+const wordNamespace = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+function nativeNoteBody(model, text, { nativeId = 7, split = false } = {}) {
+  const note = Object.values(model.footnotes)[0], block = createParagraph('')
+  const markerId = `footnote:${nativeId}:body:1`, marker = { version: 1, kind: 'footnote', text: '*', id: markerId }
+  const provenance = { noteBodyMarker: marker, officeParsedRunSource: { version: 1, index: 0 },
+    officeNoteBodyMarkerSource: { version: 1, text: '*', length: 1, id: markerId } }
+  block.runs = split ? [{ ...createRun(''), metadata: provenance }, { ...createRun(text), metadata: {
+    noteBodyMarker: cloneModel(marker), officeParsedRunSource: { version: 1, index: 0 } } }] : [{ ...createRun(text), metadata: provenance }]
+  note.customMark = '*'; model.blocks[0].runs[1].text = '*'
+  const source = { version: 1, text: '*', runs: [{ sourceXml: `<w:r xmlns:w="${wordNamespace}"><w:t>*</w:t></w:r>`,
+    sourceFormat: { version: 1, propertiesXml: '<w:rPr/>', namespaces: { w: wordNamespace } } }] }
+  block.metadata.officeNoteBodyMarkers = { version: 1, kind: 'footnote', markers: [{ id: markerId, offset: 0,
+    noteReferenceCount: 0, source: { ...source, officeParsedBodyMarkerSource: { version: 1, id: markerId } } }] }
+  note.content = { blocks: [block], runs: [], paragraphs: [] }; note.text = text
+  note.metadata = { officeNoteSource: { version: 1, nativeId, partName: 'word/footnotes.xml', noteType: 'normal',
+    openingXml: `<w:footnote xmlns:w="${wordNamespace}" w:id="${nativeId}"/>`, bodyMarkerSource: source,
+    bodyMarkerLayout: { version: 1, complete: true, showBodyReference: true, customMark: '*', occurrenceIds: [markerId] } } }
+  return block
+}
+
+test('native marker projection evidence permits adjacent body text revisions and preserves destination marker identity', () => {
+  for (const split of [false, true]) {
+    const original = fixture('original'), revised = fixture('foreign')
+    const old = nativeNoteBody(original, 'Old body', { split }), incoming = nativeNoteBody(revised, 'New body', { nativeId: 83, split })
+    const markerId = old.metadata.officeNoteBodyMarkers.markers[0].id
+    assert.equal(applyDocumentComparison(original, revised, 'compare', {}, context, date).changed, true)
+    const current = Object.values(original.footnotes)[0].content.blocks[0]
+    assert.equal(runText(current.runs), runText(incoming.runs))
+    assert.equal(current.metadata.officeNoteBodyMarkers.markers[0].id, markerId)
+    for (const change of documentRevisionState(original).changes.filter(change => change.kind === 'deletion')) {
+      assert.ok(change.runs.every(run => run.metadata?.noteBodyMarker === undefined))
+    }
+    resolveDocumentRevisions(original, 'reject', { all: true }, context)
+    assert.deepEqual(noteText(original, 'footnote'), ['Old body'])
+    assert.equal(Object.values(original.footnotes)[0].content.blocks[0].metadata.officeNoteBodyMarkers.markers[0].offset, 0)
+  }
+})
+
+test('native note source identity is ignored only after validating its owner and opaque attributes', () => {
+  const a = fixture('original'), b = fixture('foreign'); nativeNoteBody(a, 'Text'); nativeNoteBody(b, 'Text', { nativeId: 83 })
+  const first = Object.values(a.footnotes)[0], second = Object.values(b.footnotes)[0]
+  assert.deepEqual(documentComparisonNoteProperties(first, 'footnote'), documentComparisonNoteProperties(second, 'footnote'))
+  for (const alter of [
+    note => { note.metadata.officeNoteSource.nativeId = 84 },
+    note => { note.metadata.officeNoteSource.openingXml = `<w:footnote xmlns:w="${wordNamespace}" xmlns:x="urn:author" w:id="83" x:mode="changed"/>` },
+    note => { note.content.blocks[0].runs[0].metadata.officeNoteBodyMarkerSource.id = 'wrong' },
+    note => { note.content.blocks[0].runs[0].metadata.officeParsedRunSource.index = -1 },
+    note => { note.content.blocks[0].runs.push({ ...createRun('extra'), metadata: {
+      noteBodyMarker: { version: 1, kind: 'footnote', text: '*', id: 'other' }, officeParsedRunSource: { version: 1, index: 0 } } }) },
+  ]) {
+    const original = cloneModel(a), changed = cloneModel(b), before = cloneModel(original)
+    alter(Object.values(changed.footnotes)[0])
+    assert.throws(() => applyDocumentComparison(original, changed, 'compare', {}, context, date))
+    assert.deepEqual(original, before)
+  }
+})
+
+test('references inside headers, table cells and nested notes pair by their stored owner and preserve source IDs on rejection', () => {
+  for (const where of ['header', 'table', 'nested']) {
+    const original = fixture('original'), revised = fixture('foreign', { footnote: 'Footnote final', endnote: 'Endnote final' })
+    for (const model of [original, revised]) {
+      const body = model.blocks[0]
+      if (where === 'header') {
+        model.blocks = [model.blocks[1]]
+        model.sectionHeaderFooters = { first: { header: runText(body.runs), storyContent: { header: { blocks: [body], runs: [], paragraphs: [] } } } }
+      } else if (where === 'table') {
+        const table = createTable(1, 1); table.rows[0].cells[0].blocks = [body]
+        model.blocks[0] = { ...createParagraph(''), type: 'table', runs: [], metadata: { table } }
+      } else {
+        const footnote = Object.values(model.footnotes)[0], endnote = Object.values(model.endnotes)[0]
+        const block = createParagraph(footnote.text), reference = body.runs.splice(3, 1)[0]
+        block.runs.push(reference); footnote.content = { blocks: [block], runs: [], paragraphs: [] }
+        endnote.referenceBlockId = block.id; endnote.referenceRunId = reference.id
+      }
+    }
+    const before = documentNoteReferenceRecords(original).map(({ run, note, host }) => [run.id, note.id, host])
+    assert.equal(applyDocumentComparison(original, revised, 'compare', {}, context, date).changed, true)
+    assert.deepEqual(noteText(original, 'endnote'), ['Endnote final'])
+    resolveDocumentRevisions(original, 'reject', { all: true }, context)
+    assert.deepEqual(documentNoteReferenceRecords(original).map(({ run, note, host }) => [run.id, note.id, host]), before)
+    if (where === 'table') assert.ok(tableForBlock(original.blocks[0]))
+  }
 })

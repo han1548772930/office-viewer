@@ -176,10 +176,15 @@ function rejectSelected(model: DocumentModel, changes: readonly DocumentTrackedR
       const runs = change.kind === 'deletion' ? cloneModel(change.runs).map(run => ({ ...run, id: documentId('run'),
         text: documentRevisionInlineText(run.text), ...(projection === 'markup' ? { strike: true } : {}) })) : undefined
       const replacement = runs ? runText(runs) : ''
-      replaceSelectionText(scoped, selection, replacement, undefined, projection ? { cacheUpdate: true } : {}, runs)
+      const sourceNoteRanks = change.startNoteReferenceCount === undefined && change.endNoteReferenceCount === undefined ? undefined
+        : { start: change.startNoteReferenceCount ?? 0, end: change.endNoteReferenceCount ?? change.startNoteReferenceCount ?? 0 }
+      replaceSelectionText(scoped, selection, replacement, undefined, {
+        ...(projection ? { cacheUpdate: true } : {}), ...(sourceNoteRanks ? { sourceNoteRanks } : {}),
+      }, runs)
       pending = sortDocumentRevisions(rebaseDocumentRevisionsForEdit(pending, {
         beforeStart: change.startOffset, beforeEnd: change.endOffset,
         afterStart: change.startOffset, afterEnd: change.startOffset + replacement.length,
+        startNoteReferenceCount: sourceNoteRanks?.start, endNoteReferenceCount: sourceNoteRanks?.end,
       }, index).filter(candidate => candidate.id !== id))
     }
     if (target?.host && block.some(change => selected.has(change.id))) applyDocumentBlockHostModel(model, target.host, scoped, { stored: true })

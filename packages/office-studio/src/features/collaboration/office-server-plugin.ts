@@ -277,6 +277,16 @@ export class OfficeServerPlugin implements Disposable {
           const candidate = mergeSyncHistory(base, target, this.studio.getSynchronizedContent(unitId), String(revision))
           this.studio.applySynchronizedContent(candidate, { modelRevision: this.modelRevision(unitId), historyGeneration: generation, localHistory: true })
         },
+        prepareRestore: (base, target, revision) => {
+          assertCurrent(); syncRecord(base); syncRecord(target)
+          if (session?.blocked) throw session.state.error ?? new OfficeServerError('SYNC_BLOCKED', '同步当前不可编辑。')
+          if (!authorizationValid) throw new OfficeServerError('PERMISSION_DENIED', '后端登录或查看权限已失效。', 403)
+          const current = this.studio.getSynchronizedContent(unitId)
+          const candidate = mergeSyncHistory(base, target, current, String(revision))
+          assertSyncPolicyChange(policy, userId, current, candidate)
+          return this.studio.prepareSynchronizedWorkbookHistory(candidate,
+            { modelRevision: this.modelRevision(unitId), historyGeneration: generation })
+        },
       })
       guard.dispose()
       releaseHistoryGuard()

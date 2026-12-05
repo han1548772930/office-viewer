@@ -1,0 +1,190 @@
+//! Deferred native roundtrip drafts; no snapshot cache is used as proof.
+use std::io::{Cursor, Read, Write};
+
+use serde_json::{Value, json};
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
+
+const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+fn source(kind: &str) -> Value {
+    json!({ "version": 1, "sourceXml": format!("<w:{kind}Ref xmlns:w=\"{WORD}\"/>"),
+        "sourceFormat": { "version": 1, "propertiesXml": "<w:rPr/>", "namespaces": { "w": WORD } } })
+}
+
+fn fixture() -> Value {
+    let mut model = json!({ "kind": "document", "name": "paired-note-revisions", "blocks": [{
+        "id": "body", "type": "paragraph", "runs": [
+            { "id": "lead", "text": "Body " },
+            { "id": "foot-ref", "text": "1", "metadata": { "note": { "type": "footnote", "noteId": "foot" } } },
+            { "id": "middle", "text": " between " },
+            { "id": "end-ref", "text": "i", "metadata": { "note": { "type": "endnote", "noteId": "end" } } }
+        ] }], "metadata": { "documentRevisions": { "version": 1, "tracking": false, "unresolved": [], "changes": [] } } });
+    for (kind, id, native_id) in [("footnote", "foot", 7), ("endnote", "end", 42)] {
+        let block = format!("{id}-body");
+        model[format!("{kind}s")] = json!({ (id): { "id": id, "referenceBlockId": "body", "referenceRunId": format!("{id}-ref"),
+            "text": "Lead New", "showBodyReference": true,
+            "content": { "blocks": [{ "id": block, "type": "paragraph", "runs": [{ "id": format!("{id}-text"), "text": "Lead New" }],
+                "metadata": { "officeNoteBodyMarkers": { "version": 1, "kind": kind, "markers": [
+                    { "id": format!("{id}-middle"), "offset": 5, "noteReferenceCount": 0, "source": source(kind) },
+                    { "id": format!("{id}-end"), "offset": 8, "noteReferenceCount": 0, "source": source(kind) }
+                ] } } }], "runs": [], "paragraphs": [] },
+            "metadata": { "officeNoteSource": { "version": 1, "nativeId": native_id, "partName": format!("word/{kind}s.xml"),
+                "noteType": "normal", "openingXml": format!("<w:{kind} xmlns:w=\"{WORD}\" w:id=\"{native_id}\"/>"),
+                "bodyMarkerLayout": { "version": 1, "complete": true, "showBodyReference": true,
+                    "occurrenceIds": [format!("{id}-middle"), format!("{id}-end")] } } } } });
+        let changes = model["metadata"]["documentRevisions"]["changes"]
+            .as_array_mut()
+            .expect("draft changes");
+        changes.push(json!({ "id": format!("{id}-old"), "kind": "deletion", "blockId": block, "startOffset": 5, "endOffset": 5,
+            "author": "Mira", "runs": [{ "text": "Old" }] }));
+        changes.push(json!({ "id": format!("{id}-new"), "kind": "insertion", "blockId": block, "startOffset": 5, "endOffset": 8, "author": "Mira" }));
+    }
+    model
+}
+
+fn part(bytes: &[u8], name: &str) -> String {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).expect("native DOCX ZIP");
+    let mut xml = String::new();
+    archive
+        .by_name(name)
+        .expect("native part")
+        .read_to_string(&mut xml)
+        .expect("native XML");
+    xml
+}
+
+fn edited_part(bytes: &[u8], target: &str, from: &str, to: &str) -> Vec<u8> {
+    let mut input = ZipArchive::new(Cursor::new(bytes)).expect("DOCX to modify externally");
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..input.len() {
+        let mut entry = input.by_index(index).expect("ZIP entry");
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).expect("ZIP bytes");
+        if entry.name() == target {
+            let xml = String::from_utf8(data).expect("native XML");
+            assert!(
+                xml.contains(from),
+                "external editor must change an existing native run"
+            );
+            data = xml.replace(from, to).into_bytes();
+        }
+        output
+            .start_file(entry.name(), SimpleFileOptions::default())
+            .expect("rewritten entry");
+        output.write_all(&data).expect("rewritten bytes");
+    }
+    output.finish().expect("rewritten package").into_inner()
+}
+
+fn markers(value: &Value, found: &mut Vec<Value>) {
+    match value {
+        Value::Object(object) => {
+            if let Some(collection) = object.get("noteBodyMarkers") {
+                found.extend(
+                    collection["markers"]
+                        .as_array()
+                        .expect("native marker collection")
+                        .iter()
+                        .cloned(),
+                );
+            }
+            for child in object.values() {
+                markers(child, found);
+            }
+        }
+        Value::Array(array) => {
+            for child in array {
+                markers(child, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn note_revisions_keep_native_ids_interior_repeated_marks_and_authors_after_external_reopen() {
+    let (bytes, _) = office_writer::export_docx_bytes(&fixture().to_string())
+        .expect("notes with positioned markers");
+    let body = part(&bytes, "word/document.xml");
+    assert!(
+        body.contains("w:footnoteReference w:id=\"7\""),
+        "retain destination native footnote ID"
+    );
+    assert!(
+        body.contains("w:endnoteReference w:id=\"42\""),
+        "retain destination native endnote ID"
+    );
+    for (kind, id) in [("footnote", "foot"), ("endnote", "end")] {
+        let name = format!("word/{kind}s.xml");
+        let xml = part(&bytes, &name);
+        let mark = format!("<w:{kind}Ref");
+        assert_eq!(
+            xml.matches(&mark).count(),
+            2,
+            "no extra marker may be generated at paragraph start"
+        );
+        assert!(
+            xml.find("Lead ").unwrap() < xml.find(&mark).unwrap(),
+            "first mark stays after ordinary note text"
+        );
+        assert!(
+            xml.contains("<w:delText xml:space=\"preserve\">Old</w:delText>"),
+            "deleted note text remains native revision markup"
+        );
+        let external = edited_part(&bytes, &name, ">New</w:t>", ">Edited</w:t>");
+        let parsed = crate::parse_office_bytes(&external, "external-note.docx")
+            .expect("native external note edit");
+        let envelope = serde_json::to_value(parsed).expect("typed parser DTO");
+        let data = &envelope["payload"]["data"];
+        let revisions = data["documentRevisions"]["revisions"]
+            .as_array()
+            .expect("native note revisions");
+        let edited = revisions
+            .iter()
+            .find(|revision| revision["text"] == "Edited")
+            .expect("external edit cannot revive cached New text");
+        assert_eq!(
+            edited["author"], "Mira",
+            "native author survives external text edit"
+        );
+        assert_eq!(
+            edited["sourceRefs"][0]["partName"], name,
+            "revision stays in its native note part"
+        );
+        let mut found = Vec::new();
+        markers(data, &mut found);
+        for (suffix, offset) in [("middle", 5), ("end", 11)] {
+            let marker = found
+                .iter()
+                .find(|marker| marker["id"] == format!("{id}-{suffix}"))
+                .expect("persistent body marker identity");
+            assert_eq!(
+                marker["sourceOffset"], offset,
+                "marker follows actual externally edited native text"
+            );
+        }
+    }
+}
+
+#[test]
+fn malformed_or_missing_body_marker_geometry_cannot_silently_relocate_to_the_first_paragraph() {
+    for invalid in [json!(99), json!(-1), json!(1.5)] {
+        let mut model = fixture();
+        model["footnotes"]["foot"]["content"]["blocks"][0]["metadata"]["officeNoteBodyMarkers"]["markers"]
+            [0]["offset"] = invalid;
+        assert!(
+            office_writer::export_docx_bytes(&model.to_string()).is_err(),
+            "reject invalid source geometry instead of moving a mark"
+        );
+    }
+    let mut model = fixture();
+    model["footnotes"]["foot"]["content"]["blocks"][0]["metadata"]
+        .as_object_mut()
+        .expect("metadata")
+        .remove("officeNoteBodyMarkers");
+    assert!(
+        office_writer::export_docx_bytes(&model.to_string()).is_err(),
+        "complete native occurrence evidence requires a current collection"
+    );
+}

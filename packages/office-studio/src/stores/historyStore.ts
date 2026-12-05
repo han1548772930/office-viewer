@@ -1,13 +1,15 @@
 import { defineStore, type Pinia } from 'pinia'
 import { computed, markRaw, reactive, ref, toRef } from 'vue'
-import type { HistorySavepoint, HistorySnapshotPublication, UnitHistory } from '../platform/history/history-types.ts'
+import type { HistoryEntry, HistorySavepoint, HistorySnapshotPublication, LinkedHistoryChange, UnitHistory } from '../platform/history/history-types.ts'
 
-export type { HistoryEntry, HistorySavepoint, UnitHistory } from '../platform/history/history-types.ts'
+export type { HistoryEntry, HistorySavepoint, LinkedHistoryChange, UnitHistory } from '../platform/history/history-types.ts'
 export interface HistorySettledEvent { unitId: string; action: 'execute' | 'amend' | 'undo' | 'redo' | 'derived' | 'boundary' | 'clear' }
 export interface HistoryContentAdapter {
   capture(): unknown
   validate?(before: unknown, after: unknown): void
   restore(base: unknown, target: unknown, entryRevision: number): void
+  /** Multi-document replay prepares all merged candidates before publication. */
+  prepareRestore?(base: unknown, target: unknown, entryRevision: number): HistorySnapshotPublication
 }
 /** All model callbacks, revisions, adapters and write guards stay with one owner.
  * A workbench context only chooses the unit whose stack its UI displays. */
@@ -16,6 +18,7 @@ export interface ContentHistoryAuthority {
   applyingDepth: number
   isApplying: boolean
   execute(id: string, label: string, redo: () => void, undo: () => void): HistorySavepoint
+  executeLinked(label: string, changes: readonly LinkedHistoryChange[]): HistorySavepoint[]
   publishDerived(id: string, publish: () => void): void
   publishBoundary(id: string, publish: () => void): void
   prepareDerivedCacheRebase(id: string, refresh: (snapshot: unknown, revision: number) => unknown): HistorySnapshotPublication
@@ -49,6 +52,7 @@ function scopedHistory(authority: ContentHistoryAuthority, assertWrite?: () => v
     canRedo: computed(() => !readOnly?.() && Boolean(current.value?.redo.length)),
     activate: (id: string) => { authority.captureSavepoint(id); activeUnit.value = id },
     execute: (...args: Parameters<ContentHistoryAuthority['execute']>) => { assertWrite?.(); return authority.execute(...args) }, publishDerived: authority.publishDerived,
+    executeLinked: (...args: Parameters<ContentHistoryAuthority['executeLinked']>) => { assertWrite?.(); return authority.executeLinked(...args) },
     publishBoundary: (...args: Parameters<ContentHistoryAuthority['publishBoundary']>) => { assertWrite?.(); authority.publishBoundary(...args) },
     prepareDerivedCacheRebase: authority.prepareDerivedCacheRebase,
     canAmend: authority.canAmend,
@@ -69,6 +73,8 @@ export const useHistoryStore = defineStore('content-history', () => {
   const contentAdapters = new Map<string, HistoryContentAdapter>()
   const writeGuards = new Map<string, Set<() => void>>()
   const adaptedEntries = new WeakMap<object, { before: unknown; after: unknown; adapter: HistoryContentAdapter }>()
+  type LinkedMember = { id: string; target: UnitHistory; generation: number; entry: HistoryEntry; change: LinkedHistoryChange }
+  const linkedEntries = new WeakMap<object, readonly LinkedMember[]>()
   let revisionCounter = 0
   let generationCounter = 0
   const current = computed(() => units[activeUnit.value])
@@ -93,6 +99,143 @@ export const useHistoryStore = defineStore('content-history', () => {
     applyingUnits.delete(id)
     applyingDepth.value--
     settled(id, action)
+  }
+  function beginLinked(ids: readonly string[]): void {
+    if (ids.some(id => applyingUnits.has(id))) throw new Error('关联文档的历史事务正在提交，请在提交完成后编辑。')
+    for (const id of ids) applyingUnits.add(id)
+    // One transition; synchronous observers cannot enter another participant
+    // between acquiring its model lock and acquiring the next lock.
+    applyingDepth.value++
+  }
+  function endLinked(ids: readonly string[], action: HistorySettledEvent['action']): void {
+    for (const id of ids) applyingUnits.delete(id)
+    applyingDepth.value--
+    for (const id of ids) settled(id, action)
+  }
+  function rollbackLinked(publications: readonly HistorySnapshotPublication[], error: unknown): never {
+    const errors: unknown[] = [error]
+    for (let index = publications.length - 1; index >= 0; index--) {
+      try { publications[index]!.rollback() } catch (failure) { errors.push(failure) }
+    }
+    if (errors.length > 1) throw new AggregateError(errors, '关联文档事务失败，回滚时也发生错误。')
+    throw error
+  }
+  function preparedLinked(publication: HistorySnapshotPublication): HistorySnapshotPublication {
+    if (!publication || typeof publication.commit !== 'function' || typeof publication.rollback !== 'function'
+      || publication.check !== undefined && typeof publication.check !== 'function') throw new TypeError('关联历史必须同步返回可提交、可回滚的候选。')
+    return publication
+  }
+  function linkedStackSnapshots(targets: readonly UnitHistory[]) {
+    return targets.map(target => ({ target, undo: [...target.undo], redo: [...target.redo], revision: target.revision }))
+  }
+  function restoreLinkedStacks(snapshots: ReturnType<typeof linkedStackSnapshots>): void {
+    for (const saved of snapshots) {
+      saved.target.undo = saved.undo; saved.target.redo = saved.redo; saved.target.revision = saved.revision
+    }
+  }
+  function assertLinkedMembers(members: readonly LinkedMember[], direction: 'undo' | 'redo'): void {
+    for (const member of members) {
+      if (units[member.id] !== member.target || member.target.generation !== member.generation
+        || member.target[direction].at(-1) !== member.entry) {
+        throw new Error('关联文档已关闭、重新打开或有后续编辑，请先恢复关联文档的历史位置。')
+      }
+      const adapted = adaptedEntries.get(member.entry)
+      if (adapted && contentAdapters.get(member.id) !== adapted.adapter) throw new Error('关联文档的协作历史所有者已更改。')
+    }
+  }
+  /** Each document retains its own stack. One linked step advances all of its
+   * participants together; later unrelated edits must be undone first. */
+  function executeLinked(label: string, changes: readonly LinkedHistoryChange[]): HistorySavepoint[] {
+    if (!Array.isArray(changes) || changes.length < 2 || changes.length > 100
+      || changes.some(change => !change || typeof change.unitId !== 'string' || !change.unitId.trim() || typeof change.prepare !== 'function'
+        || change.callbacks !== undefined && (typeof change.callbacks?.undo !== 'function' || typeof change.callbacks?.redo !== 'function'))
+      || new Set(changes.map(change => change.unitId)).size !== changes.length) throw new TypeError('关联历史需要 2 至 100 个不同的内容单元。')
+    const captured = changes.map(change => ({ ...change, callbacks: change.callbacks && { ...change.callbacks } })), ids = captured.map(change => change.unitId)
+    beginLinked(ids)
+    let committed = false
+    try {
+      for (const id of ids) for (const guard of writeGuards.get(id) ?? []) guard()
+      const owners = captured.map(change => {
+        const adapter = contentAdapters.get(change.unitId)
+        if (adapter && !adapter.prepareRestore) throw new Error('协作适配器尚未提供关联文档的候选恢复接口。')
+        return { change, target: unit(change.unitId), adapter, before: adapter?.capture() }
+      })
+      const prepared: HistorySnapshotPublication[] = [], stacks = linkedStackSnapshots(owners.map(owner => owner.target))
+      try {
+        for (const owner of owners) prepared.push(preparedLinked(owner.change.prepare('initial')))
+        for (const id of ids) for (const guard of writeGuards.get(id) ?? []) guard()
+        for (const publication of prepared) publication.check?.()
+        for (const publication of prepared) publication.commit()
+        const contents = owners.map(owner => owner.adapter?.capture())
+        for (let index = 0; index < owners.length; index++) {
+          const owner = owners[index]!
+          if (contentAdapters.get(owner.change.unitId) !== owner.adapter) throw new Error('关联文档的协作适配器在提交期间已更改。')
+          owner.adapter?.validate?.(owner.before, contents[index])
+        }
+        const members: LinkedMember[] = owners.map((owner, index) => {
+          const entry = markRaw({ label, before: owner.target.revision, after: ++revisionCounter,
+            undo: owner.change.callbacks?.undo ?? (() => replayLinked(owner.change.unitId, 'undo')),
+            redo: owner.change.callbacks?.redo ?? (() => replayLinked(owner.change.unitId, 'redo')) })
+          if (owner.adapter) adaptedEntries.set(entry, { before: owner.before, after: contents[index], adapter: owner.adapter })
+          return { id: owner.change.unitId, target: owner.target, generation: owner.target.generation, entry, change: owner.change }
+        })
+        for (const member of members) {
+          linkedEntries.set(member.entry, members)
+          member.target.undo.push(member.entry)
+          if (member.target.undo.length > 100) member.target.undo.shift()
+          member.target.redo = []
+          member.target.revision = member.entry.after
+        }
+        committed = true
+        return members.map(member => ({ unitId: member.id, revision: member.entry.after, generation: member.generation }))
+      } catch (error) { restoreLinkedStacks(stacks); rollbackLinked(prepared, error) }
+    } finally {
+      // Failed publication has no content/history settlement notification.
+      if (committed) endLinked(ids, 'execute')
+      else { for (const id of ids) applyingUnits.delete(id); applyingDepth.value-- }
+    }
+  }
+  function replayLinked(id: string, direction: 'undo' | 'redo'): string | undefined {
+    const entry = units[id]?.[direction].at(-1), members = entry && linkedEntries.get(entry)
+    if (!entry || !members) return
+    const ids = members.map(member => member.id)
+    beginLinked(ids)
+    let committed = false
+    try {
+      assertLinkedMembers(members, direction)
+      for (const owner of ids) for (const guard of writeGuards.get(owner) ?? []) guard()
+      assertLinkedMembers(members, direction)
+      const prepared: HistorySnapshotPublication[] = [], stacks = linkedStackSnapshots(members.map(member => member.target))
+      try {
+        for (const member of members) {
+          const adapted = adaptedEntries.get(member.entry)
+          if (adapted) {
+            if (!adapted.adapter.prepareRestore) throw new Error('协作适配器尚未提供关联文档的候选恢复接口。')
+            prepared.push(preparedLinked(adapted.adapter.prepareRestore(direction === 'undo' ? adapted.after : adapted.before,
+              direction === 'undo' ? adapted.before : adapted.after, member.entry.after)))
+          } else prepared.push(preparedLinked(member.change.prepare(direction)))
+        }
+        assertLinkedMembers(members, direction)
+        for (const owner of ids) for (const guard of writeGuards.get(owner) ?? []) guard()
+        for (const publication of prepared) publication.check?.()
+        const adaptedBefore = members.map(member => adaptedEntries.get(member.entry)?.adapter.capture())
+        for (const publication of prepared) publication.commit()
+        for (let index = 0; index < members.length; index++) {
+          const adapted = adaptedEntries.get(members[index]!.entry)
+          if (adapted) adapted.adapter.validate?.(adaptedBefore[index], adapted.adapter.capture())
+        }
+        for (const member of members) {
+          member.target[direction].pop()
+          member.target[direction === 'undo' ? 'redo' : 'undo'].push(member.entry)
+          member.target.revision = direction === 'undo' ? member.entry.before : member.entry.after
+        }
+        committed = true
+      } catch (error) { restoreLinkedStacks(stacks); rollbackLinked(prepared, error) }
+    } finally {
+      if (committed) endLinked(ids, direction)
+      else { for (const owner of ids) applyingUnits.delete(owner); applyingDepth.value-- }
+    }
+    return entry.label
   }
   function execute(id: string, label: string, redo: () => void, undo: () => void): HistorySavepoint {
     for (const guard of writeGuards.get(id) ?? []) guard()
@@ -164,7 +307,7 @@ export const useHistoryStore = defineStore('content-history', () => {
   /** Only the exact, applied top entry can be changed by a recent-paste option. */
   function canAmend(id: string, savepoint: HistorySavepoint): boolean {
     const target = units[id], entry = target?.undo.at(-1)
-    return Boolean(target && entry && !applyingUnits.has(id) && !target.redo.length
+    return Boolean(target && entry && !linkedEntries.has(entry) && !applyingUnits.has(id) && !target.redo.length
       && savepoint?.unitId === id && Number.isSafeInteger(savepoint.revision) && savepoint.revision > 0
       && Number.isSafeInteger(savepoint.generation) && savepoint.generation === target.generation
       && savepoint.revision === target.revision && entry.after === target.revision)
@@ -197,6 +340,8 @@ export const useHistoryStore = defineStore('content-history', () => {
     return amendWithReceipt(id, savepoint, label, redo) !== undefined
   }
   function undo(id = activeUnit.value): string | undefined {
+    const linked = units[id]?.undo.at(-1)
+    if (linked && linkedEntries.has(linked)) return replayLinked(id, 'undo')
     for (const guard of writeGuards.get(id) ?? []) guard()
     const target = units[id]
     const entry = target?.undo.at(-1)
@@ -213,6 +358,8 @@ export const useHistoryStore = defineStore('content-history', () => {
     return entry.label
   }
   function redo(id = activeUnit.value): string | undefined {
+    const linked = units[id]?.redo.at(-1)
+    if (linked && linkedEntries.has(linked)) return replayLinked(id, 'redo')
     for (const guard of writeGuards.get(id) ?? []) guard()
     const target = units[id]
     const entry = target?.redo.at(-1)
@@ -258,6 +405,7 @@ export const useHistoryStore = defineStore('content-history', () => {
     contentAdapters.set(id, adapter)
     return () => {
       if (contentAdapters.get(id) !== adapter) return
+      if (applyingUnits.has(id)) throw new Error('内容历史正在发布，不能卸载协作适配器。')
       contentAdapters.delete(id)
       // Once remote authors have been merged, old whole-model callbacks must
       // never become the fallback for these collaboration entries.
@@ -270,5 +418,5 @@ export const useHistoryStore = defineStore('content-history', () => {
     const guards = writeGuards.get(id) ?? new Set<() => void>(); guards.add(guard); writeGuards.set(id, guards)
     return () => { guards.delete(guard); if (!guards.size && writeGuards.get(id) === guards) writeGuards.delete(id) }
   }
-  return { units, activeUnit, applyingDepth, canUndo, canRedo, isApplying, activate, execute, publishDerived, publishBoundary, prepareDerivedCacheRebase, canAmend, amend, amendWithReceipt, undo, redo, clear, captureSavepoint, markSaved, isDirty, onSettled, bindContentAdapter, registerWriteGuard }
+  return { units, activeUnit, applyingDepth, canUndo, canRedo, isApplying, activate, execute, executeLinked, publishDerived, publishBoundary, prepareDerivedCacheRebase, canAmend, amend, amendWithReceipt, undo, redo, clear, captureSavepoint, markSaved, isDirty, onSettled, bindContentAdapter, registerWriteGuard }
 })

@@ -31,6 +31,8 @@ struct Revision {
     date: Option<String>,
     start_offset: usize,
     end_offset: usize,
+    start_note_reference_count: Option<usize>,
+    end_note_reference_count: Option<usize>,
     kind: Kind,
     runs: Option<Vec<Value>>,
 }
@@ -252,10 +254,11 @@ pub(super) fn deleted_text(run: &Value) -> Option<&str> {
 
 pub(super) struct Boundary {
     pub offset: usize,
+    pub note_reference_count: Option<usize>,
     pub priority: u8,
     pub order: i64,
     pub xml: String,
-    pub insertion_range: Option<(usize, usize)>,
+    pub insertion_range: Option<((usize, Option<usize>), (usize, Option<usize>))>,
 }
 
 pub(super) fn boundaries(
@@ -268,7 +271,7 @@ pub(super) fn boundaries(
     let Some(mut changes) = context.revisions.by_block.remove(block_id) else {
         return Ok(Vec::new());
     };
-    changes.sort_by_key(|(_, change)| (change.start_offset, change.kind == Kind::Insertion));
+    changes.sort_by_key(|(_, change)| (change.start_offset, change.start_note_reference_count.unwrap_or(0), change.kind == Kind::Insertion));
     let mut events = Vec::new();
     let mut previous_end = prefix;
     for (id, change) in changes {
@@ -298,9 +301,10 @@ pub(super) fn boundaries(
         let close = format!("</w:{tag}>");
         match (change.kind, change.runs) {
             (Kind::Insertion, None) => {
-                let insertion_range = Some((start, end));
+                let insertion_range = Some(((start, change.start_note_reference_count), (end, change.end_note_reference_count)));
                 events.push(Boundary {
                     offset: start,
+                    note_reference_count: change.start_note_reference_count,
                     priority: 6,
                     order: i64::from(id),
                     xml: begin,
@@ -308,6 +312,7 @@ pub(super) fn boundaries(
                 });
                 events.push(Boundary {
                     offset: end,
+                    note_reference_count: change.end_note_reference_count,
                     priority: 0,
                     order: i64::MIN,
                     xml: close,
@@ -316,12 +321,16 @@ pub(super) fn boundaries(
                 previous_end = end;
             }
             (Kind::Deletion, Some(runs)) => {
+                if change.start_note_reference_count != change.end_note_reference_count {
+                    return Err(ExportError::invalid("DOCX_REVISION_BOUNDARY: deleted text must occupy one reference boundary"));
+                }
                 let removed = context
                     .runs(&runs)?
                     .replace("<w:t ", "<w:delText ")
                     .replace("</w:t>", "</w:delText>");
                 events.push(Boundary {
                     offset: start,
+                    note_reference_count: change.start_note_reference_count,
                     priority: 4,
                     order: i64::from(id),
                     xml: format!("{begin}{removed}{close}"),
