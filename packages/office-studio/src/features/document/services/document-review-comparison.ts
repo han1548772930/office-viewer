@@ -14,6 +14,7 @@ import { documentComparisonSpans, type DocumentComparisonGranularity } from './d
 import { comparisonRecord, documentComparisonPageProperties } from './document-review-comparison-properties'
 import { assertDocumentParagraphComparisonPermission, planDocumentBodyParagraphComparison } from './document-review-comparison-paragraphs'
 import { pairDocumentComparisonParagraphs, unsupportedComparisonContent } from './document-review-comparison-structure'
+import { applyDocumentComparisonHosts } from './document-review-comparison-hosts'
 import { ComparisonText, comparisonEqualSpans, comparisonTextOperations, mapRevisedOperations, materializeComparison, projectComparisonBranch,
   sameComparisonRuns, type ComparisonAuthor } from './document-review-comparison-text'
 
@@ -85,6 +86,16 @@ function comparisonBody(paragraphs: readonly DocumentBlock[], state: DocumentRev
  * layout, permissions, tracking setting and native part ownership. */
 export function applyDocumentComparison(candidate: DocumentModel, revised: DocumentModel, mode: DocumentComparisonMode,
   options: DocumentComparisonOptions, permission: DocumentPermissionContext, now = new Date().toISOString()): DocumentComparisonResult {
+  if (documentStoredBlockHosts(candidate).length || documentStoredBlockHosts(revised).length
+    || [candidate, revised].some(model => Object.values(model.sectionHeaderFooters ?? {}).some(section =>
+      DOCUMENT_STORY_KEYS.some(story => section[story] || section.storyContent?.[story]) || section.pageFields?.length))) {
+    return applyDocumentComparisonHosts(candidate, revised, mode, options, permission, now, limits, applyDocumentComparisonScope)
+  }
+  return applyDocumentComparisonScope(candidate, revised, mode, options, permission, now)
+}
+
+function applyDocumentComparisonScope(candidate: DocumentModel, revised: DocumentModel, mode: DocumentComparisonMode,
+  options: DocumentComparisonOptions, permission: DocumentPermissionContext, now: string): DocumentComparisonResult {
   const granularity = options.granularity ?? 'word'
   if ((mode !== 'compare' && mode !== 'combine') || (granularity !== 'word' && granularity !== 'character')) throw new TypeError('文档比较方式无效。')
   if (options.acceptExistingChanges !== undefined && typeof options.acceptExistingChanges !== 'boolean'

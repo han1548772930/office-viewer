@@ -21,6 +21,8 @@ import { conditionalIconPreset } from '../../features/conditional-formatting/con
 import { createFormulaExpressionSession, type FormulaRecalculationSession } from '../../features/formula/formula-engine.ts'
 import { FormulaIterationPending } from '../../features/formula/formula-iteration.ts'
 import { conditionalFormatFormulaAt } from '../../features/conditional-formatting/conditional-format-formulas.ts'
+import type { ConditionalFormatFormulaReader } from '../../features/conditional-formatting/conditional-format-expressions.ts'
+import { sheetFormulaHostPolicy } from '../../features/sheet-workbench/sheet-formula-policy.ts'
 import { createBlankSheet, defaultCellStyle, type SpreadsheetCell, type WorkbookModel } from '../../domain/model.ts'
 import { sheetCopyOutlineCommands, sheetRangeDashedOutlineCommands, sheetSelectionOutlineCommand, SHEET_GUIDE_STROKE_WIDTH, SHEET_SELECTION_HANDLE_SIZE } from './selection.ts'
 import { crosshairHighlightRanges } from '../../features/sheet-crosshair/crosshair-highlight.ts'
@@ -63,6 +65,7 @@ export interface SpreadsheetSceneOptions {
   gridlinesColor?: string
   sparklineContext?: SparklineRenderContext
   conditionalFormatScopes?: ConditionalFormatScopeReader
+  conditionalFormatFormulas?: ConditionalFormatFormulaReader
   region?: string
   activeCell: string
   editing?: boolean
@@ -126,7 +129,7 @@ type SpreadsheetCellPaintOptions = Pick<SpreadsheetSceneOptions, 'interactionThe
   | 'searchMatchAt' | 'numberFormatPreview' | 'imageSource' | 'imageStatus' | 'imageVisible' | 'backgroundImageSource'
   | 'backgroundImageVersion' | 'validationTagTheme' | 'validationTagOptions' | 'checkboxRenderable' | 'checkboxStaticState'
   | 'validationInvalid' | 'validationInvalidColor' | 'cellNoteAt' | 'cellNoteColor' | 'cellThreadStateAt' | 'cellThreadColor'
-  | 'cellThreadResolvedColor' | 'canViewCell' | 'conditionalFormatScopes'>
+  | 'cellThreadResolvedColor' | 'canViewCell' | 'conditionalFormatScopes' | 'conditionalFormatFormulas'>
 type SelectionTint = { index: number; key: string; row: number; column: number; rect: RenderRect; clip: RenderRect }
 type SheetPane = ReturnType<SpreadsheetGeometry['panes']>[number]
 
@@ -209,13 +212,18 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
     const validationFill = sheetValidationSingleOptionColor(validationRule, cell, validationOptions)
     if (validationFill && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: validationFill, clip })
     const conditionalFormulaValue = (formula: string, rule: NonNullable<typeof geometry.sheet.conditionalFormats>[number]) => {
+        const numeric = formula.trim().replace(/^=/, '')
+        if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(numeric)) return Number(numeric)
+        if (options.conditionalFormatFormulas) return options.conditionalFormatFormulas(formula, rule, row, column)
         try {
           const translated = conditionalFormatFormulaAt(formula, rule, row, column)
           if (translated === undefined) return undefined
           // All cells in this paint share one expression session. Rebuilding
           // a complete dependency graph for every visible cell is unnecessary
           // for detached conditions and makes even a small viewport expensive.
-          formulaSession ??= createFormulaExpressionSession(createFormulaWorkbook())
+          formulaSession ??= createFormulaExpressionSession(options.sparklineContext?.formulaWorkbook ?? createFormulaWorkbook(), {
+            ...sheetFormulaHostPolicy(options.sparklineContext?.userId ?? 'local-user'), numberFormatLocale: options.region,
+          })
           while (true) {
             try {
               const result = formulaSession.evaluateExpression(translated.startsWith('=') ? translated : `=${translated}`,

@@ -1,10 +1,12 @@
 import type { DocumentModel, InlineRun } from '../domain/model'
-import { blockAtPoint, runText, sliceRuns } from '../features/document/model/document-model'
-import { canTrackDocumentInlineRuns, documentRevisionInlineText, documentRevisionTargets, setDocumentRevisionState, sortDocumentRevisions,
+import { runText, sliceRuns } from '../features/document/model/document-model'
+import { canTrackDocumentInlineRuns, documentRevisionInlineText, documentRevisionTargets, documentRevisionTargetBlock, setDocumentRevisionState, sortDocumentRevisions,
   type DocumentRevisionState, type DocumentTrackedRevision } from '../features/document/model/document-revisions'
 import { normalizeNativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../features/document/model/document-review-protection'
 import { isDocumentTextBoundary } from '../features/document/model/document-story'
 import { applyImportedDocumentParagraphRevisions } from './document-native-paragraph-revisions'
+import { documentBlockHostId, documentStoredBlockHosts } from '../features/document/model/document-block-host'
+import { resolveDocumentStoredBlockHost } from '../features/document/services/document-block-host'
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -22,22 +24,41 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   const state: DocumentRevisionState = { version: 1, tracking: source.tracking, changes: [], unresolved: [],
     ...(structural.paragraphs.length ? { paragraphs: structural.paragraphs } : {}) }
   const targets = documentRevisionTargets(model), pending = new Map<string, Array<{ revision: DocumentTrackedRevision; native: unknown }>>()
+  const sourceKey = (ref: Record<string, unknown>) => JSON.stringify([ref.partName ?? '', ref.story ?? '', ref.nodeId ?? ''])
+  const sourceOwners = new Map<string, string[]>(), hasSource = new Set<string>()
+  for (const [id, target] of targets) {
+    const block = documentRevisionTargetBlock(model, target)
+    for (const value of rows(block?.metadata.sourceRefs ?? record(block?.metadata.source).sourceRefs)) {
+      const ref = record(value)
+      if (typeof ref.nodeId !== 'string') continue
+      hasSource.add(id)
+      const key = sourceKey(ref), owners = sourceOwners.get(key) ?? []
+      if (!owners.includes(id)) owners.push(id)
+      sourceOwners.set(key, owners)
+    }
+  }
   const unresolved = (id: string, revision: Record<string, unknown>, native: unknown) => {
-    const blockIds = rows(revision.sourceRefs).map(ref => string(record(ref).nodeId)).filter((id): id is string => !!id)
+    const blockIds = rows(revision.sourceRefs).flatMap(value => {
+      const ref = record(value), owners = sourceOwners.get(sourceKey(ref))
+      return owners ?? (typeof ref.nodeId === 'string' ? [ref.nodeId] : [])
+    })
     state.unresolved.push({ id, kind: string(revision.kind) ?? 'unknown', scope: string(revision.scope) ?? 'unknown', blockIds, source: native })
   }
   for (const [index, native] of source.revisions.entries()) {
     const revision = record(native), id = string(revision.id) || `native-revision-${index + 1}`
     if (structural.marked.has(native)) {
-      if (!structural.promoted) unresolved(id, revision, native)
+      if (!structural.promoted.has(native)) unresolved(id, revision, native)
       continue
     }
     const refs = rows(revision.sourceRefs), ref = record(refs[0]), ownerId = string(ref.nodeId) ?? ''
-    const target = targets.get(ownerId), block = target && blockAtPoint(model, target)
+    const owners = sourceOwners.get(sourceKey(ref))
+    const target = owners?.length ? owners.length === 1 ? targets.get(owners[0]!) : undefined : hasSource.has(ownerId) ? undefined : targets.get(ownerId)
+    const block = target && documentRevisionTargetBlock(model, target)
     const text = block && runText(block.runs), captured = string(revision.text)
     const { start, end } = ref, kind = revision.kind
     let supported: DocumentTrackedRevision | undefined
-    if (block && !block.metadata.nativeComplexInlineBreak && text !== undefined && revision.scope === 'text' && refs.length === 1 && ref.story === 'body'
+    const matchesOwner = typeof ref.story === 'string' && (target?.host ? ref.story !== 'body' : ref.story === 'body')
+    if (block && !block.metadata.nativeComplexInlineBreak && text !== undefined && revision.scope === 'text' && refs.length === 1 && matchesOwner
       && ref.offsetEncoding === 'utf-16' && typeof start === 'number' && typeof end === 'number' && start <= end
       && isDocumentTextBoundary(text, start) && isDocumentTextBoundary(text, end) && captured?.length) {
       const anchor = { id, blockId: block.id, author: string(revision.author) ?? '', date: string(revision.date), startOffset: start, endOffset: end }
@@ -60,7 +81,11 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     const items = pending.get(supported.blockId) ?? []
     items.push({ revision: supported, native }); pending.set(supported.blockId, items)
   }
-  const seen = new Set(structural.paragraphs.map(change => change.id))
+  const seen = new Set(structural.paragraphs.map(change => change.id)), storyProofs = new Map<string, unknown[]>()
+  for (const { host, ...proof } of structural.proofs) {
+    const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
+    proofs.push(proof); storyProofs.set(key, proofs)
+  }
   for (const blockId of targets.keys()) {
     const entries = pending.get(blockId)
     if (!entries) continue
@@ -75,9 +100,28 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     }
     for (const change of sorted) {
       if (conflicts.has(change) || seen.has(change.id)) unresolved(change.id, record(native.get(change)), native.get(change))
-      else { seen.add(change.id); state.changes.push(change) }
+      else {
+        seen.add(change.id); state.changes.push(change)
+        const host = targets.get(blockId)?.host
+        if (host?.kind === 'story' && hasSource.has(blockId)) {
+          const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
+          const block = documentRevisionTargetBlock(model, targets.get(blockId)!)!
+          proofs.push({ blockId, ownerRefs: rows(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs), revision: native.get(change) }); storyProofs.set(key, proofs)
+        }
+      }
     }
   }
   setDocumentRevisionState(model, state)
+  // Import evidence survives accept/reject and subsequent edits. The writer
+  // checks every source wrapper, owner, author, UTF-16 range and text before
+  // replacing native XML; this is not a blanket "all changes mapped" flag.
+  for (const { host } of documentStoredBlockHosts(model)) {
+    const proofs = storyProofs.get(documentBlockHostId(host))
+    if (!proofs?.length || host.kind !== 'story') continue
+    const content = model.sectionHeaderFooters![host.sectionId]!.storyContent![host.story]!
+    const owner = record(resolveDocumentStoredBlockHost(model, host).content.metadata?.officeStoryBlockSource)
+    if (typeof owner.partName === 'string') content.metadata = { ...content.metadata,
+      officeStoryRevisionSource: { version: 1, partName: owner.partName, revisions: proofs } }
+  }
   if (source.protection !== undefined) setNativeDocumentReviewProtection(model, normalizeNativeDocumentReviewProtection(source.protection))
 }

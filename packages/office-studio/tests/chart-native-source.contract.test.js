@@ -9,6 +9,7 @@ import { createFormulaExpressionSession } from '../src/features/formula/formula-
 import { captureChartObjectClipboard, chartObjectPasteDefinition } from '../src/features/charts/chart-object-clipboard.ts'
 import { planChartSourceImport } from '../src/features/charts/chart-source-import.ts'
 import { ComputeError } from '../src/compute/errors.ts'
+import { EXTERNAL_LINK_PATH_TYPE } from '../src/domain/sheet-external-links.ts'
 
 // Deferred contracts for current native helper sources. No runner, browser or
 // WASM task is started during the implementation batch.
@@ -58,6 +59,23 @@ test('ordinary sheets need no native trace, and canonical sources follow current
   assert.deepEqual(point(trace, 1, 2), ['data', 2, 2])
   assert.ok(trace.reads.every(read => read.sheetId !== h.privateSheet.id))
   assert.ok(reads.some(([id, bounds]) => id === h.data.id && bounds.endRow === 2 && bounds.endCol === 2))
+})
+
+test('native chart external caches have no local hidden-row identity and keep local branch permissions', async () => {
+  const h = sample()
+  h.workbook.externalLinks = { links: [{ relationshipId: 'rId1', relationships: [{ id: 'rId1', kind: EXTERNAL_LINK_PATH_TYPE, target: 'source.xlsx' }],
+    sheetNames: ['Source'], definedNames: [], sheets: [{ sheetId: 0, cells: [{ row: 0, col: 0, kind: 'n', value: '47' }] }] }] }
+  h.privateSheet.rangeProtectionRules = [denial(range(0, 0))]
+  h.set(1, 1, "='[1]Source'!A1", 47)
+  h.set(2, 1, "=IF(TRUE,'[1]Source'!A1,Private!A1)", 47)
+  const guard = await prepareChartReadPermissionGuard(h.workbook, h.chart, 'local-user', { assertCurrent() {} })
+  guard.assertAllowed()
+  assert.equal(point(guard.nativeSourceTrace, 1, 1), undefined)
+  assert.equal(point(guard.nativeSourceTrace, 1, 2), undefined)
+  assert.ok(guard.nativeSourceTrace.reads.every(read => h.workbook.sheets.some(sheet => sheet.id === read.sheetId)))
+  assert.deepEqual((await readChartRecordsAsync(h.workbook, h.chart, { nativeSourceTrace: guard.nativeSourceTrace })).records.map(row => row[1]), [47, 47])
+  h.set(2, 1, "=IF(FALSE,'[1]Source'!A1,Private!A1)", 999)
+  assert.throws(() => assertChartReadPermission(h.workbook, h.chart, 'local-user'), permissionError)
 })
 
 for (const orientation of ['columns', 'rows']) test(`INDIRECT/OFFSET/INDEX propagate independent source visibility in ${orientation} orientation`, async () => {

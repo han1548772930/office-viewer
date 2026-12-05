@@ -13,6 +13,7 @@ import { getPivotChartReport } from '../src/features/pivot/services/pivot-chart-
 import { calculatePivotReport, refreshPivotTable } from '../src/features/pivot/services/pivot-engine.ts'
 import { pivotChartEngineWorkbook } from './fixtures/pivot-chart-engine-fixture.js'
 import { chartResourceFixture } from './fixtures/chart-resource-platform-fixture.js'
+import { EXTERNAL_LINK_PATH_TYPE } from '../src/domain/sheet-external-links.ts'
 
 // Drafts only. No tests, servers, browsers, Office applications or WASM were run.
 const range = (startRow, endRow, startCol = 0, endCol = startCol) => ({ startRow, endRow, startCol, endCol })
@@ -41,6 +42,53 @@ function fixture() {
   return { source, target, first, other, chart, capture, options }
 }
 const importedSheet = (plan, originalId) => plan.sheets.find(sheet => sheet.metadata.chartDependencyImport.sourceSheetId === originalId)
+function externalLink(name, value) {
+  return { relationshipId: 'rId1', relationships: [{ id: 'rId1', kind: EXTERNAL_LINK_PATH_TYPE, target: name }],
+    sheetNames: ['Source'], definedNames: [], sheets: [{ sheetId: 0, cells: [{ row: 0, col: 0, kind: 'n', value: String(value) }] }] }
+}
+
+test('chart copies bind their external source receipt instead of the same-numbered destination link', () => {
+  const h = fixture()
+  h.source.externalLinks = { links: [externalLink('source.xlsx', 47)] }
+  h.target.externalLinks = { updateMode: 'never', links: [externalLink('unrelated.xlsx', 999)] }
+  h.first.cells['1:1'].formula = "='[1]Source'!$A$1"
+  h.first.cells['1:1'].metadata = { nativeFormula: { formula: h.first.cells['1:1'].formula, type: 'array' } }
+  const copied = h.capture(), plan = planChartSourceImport(h.source, h.target, copied, h.options)
+  const sheet = importedSheet(plan, h.first.id)
+  assert.equal(sheet.cells['1:1'].formula, "='[2]Source'!$A$1")
+  assert.equal(sheet.cells['1:1'].metadata.nativeFormula.formula, sheet.cells['1:1'].formula)
+  assert.equal(h.target.externalLinks.links.length, 1, 'preparation does not mutate the target catalog')
+  publish(h.source, h.target, h.chart, plan, copied)
+  assert.equal(h.target.externalLinks.updateMode, 'never', 'copying a source cannot enable its update policy')
+  assert.equal(h.target.externalLinks.links.length, 2)
+  assert.equal(value(h.target, h.target.sheets.find(item => item.id === sheet.id), sheet.cells['1:1'].formula), 47)
+  const repeated = planChartSourceImport(h.source, h.target, h.capture(), h.options)
+  assert.equal(repeated.externalLinks, undefined, 'an existing exact receipt can be reused')
+  assert.equal(importedSheet(repeated, h.first.id).cells['1:1'].formula, "='[2]Source'!$A$1")
+})
+
+test('prepared chart links reject a changed source receipt and changed destination slots atomically', () => {
+  const h = fixture()
+  h.source.externalLinks = { links: [externalLink('source.xlsx', 47)] }
+  h.first.cells['1:1'].formula = "='[1]Source'!A1"
+  const plan = planChartSourceImport(h.source, h.target, h.capture(), h.options)
+  h.source.externalLinks.links[0].sheets[0].cells[0].value = '48'
+  assert.throws(() => assertChartSourceImportSource(h.source, plan, h.options.userId), /外部链接或缓存已更改/)
+  h.target.externalLinks = { links: [externalLink('new-destination.xlsx', 100)] }
+  const before = cloneModel(h.target)
+  assert.throws(() => applyChartSourceImport(h.target, plan), /外部链接编号已更改/)
+  assert.deepEqual(h.target, before)
+})
+
+test('missing chart link receipts become reference errors and cannot bind to unrelated target slots', () => {
+  const h = fixture()
+  h.target.externalLinks = { links: [externalLink('unrelated.xlsx', 999)] }
+  h.first.cells['1:1'].formula = "='[1]Source'!A1"
+  const plan = planChartSourceImport(h.source, h.target, h.capture(), h.options)
+  assert.equal(importedSheet(plan, h.first.id).cells['1:1'].formula, '=#REF!')
+  assert.ok(plan.diagnostics.includes('unresolved-external-formula-reference'))
+  assert.equal(plan.externalLinks, undefined)
+})
 function publish(source, target, chart, plan, clipboard) {
   const created = chartObjectPasteDefinition(target, clipboard, { unitId: target.id, sheetId: target.activeSheetId, newChartId: `${chart.id}-copy`, clipboardId: clipboard.id },
     { sourceWorkbook: source, userId: 'local-user', sourceImport: plan })

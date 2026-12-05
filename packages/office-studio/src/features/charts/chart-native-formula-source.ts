@@ -4,6 +4,7 @@ import { createFormulaExpressionSession } from '../formula/formula-engine.ts'
 import type { FormulaRecalculationSession } from '../formula/formula-engine.ts'
 import type { FormulaCellAddress, FormulaResolvedReference } from '../formula/formula-types.ts'
 import { FormulaIterationPending } from '../formula/formula-iteration.ts'
+import { hasFormulaExternalSheetId } from '../formula/formula-external-sources.ts'
 import { assertChartPreparationCurrent, assertChartPreparationMemory, chartPreparationBudget,
   type ChartComputePreparationContext } from './chart-compute-lifecycle.ts'
 
@@ -25,7 +26,7 @@ export class ChartNativeFormulaSource {
   private readonly engineBytes: number
   private readonly retainedBytes: () => number
 
-  constructor(workbook: WorkbookModel, context: ChartComputePreparationContext,
+  constructor(private readonly workbook: WorkbookModel, context: ChartComputePreparationContext,
     engineBytes: number, retainedBytes: () => number) {
     this.context = context
     this.engineBytes = engineBytes
@@ -82,6 +83,10 @@ export class ChartNativeFormulaSource {
     if (this.failure !== undefined) return false
     try {
       if (++this.checks % 128 === 0) assertChartPreparationCurrent(this.context)
+      // A projection must be backed by a real cached external sheet. Its
+      // owning workbook was authorized before tracing; local parameter and
+      // conditional-branch reads still pass through the normal range guard.
+      if (!this.sourceSheets.has(sheet.id) && hasFormulaExternalSheetId(this.workbook, sheet.id)) return true
       this.context.assertNativeSourceRead?.(sheet.id, range)
       const key = `${sheet.id}:${range.startRow}:${range.endRow}:${range.startCol}:${range.endCol}`
       if (!this.seen.has(key)) {

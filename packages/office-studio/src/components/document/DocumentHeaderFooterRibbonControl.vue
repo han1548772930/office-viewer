@@ -6,6 +6,7 @@ import { headerFooterActionDisabled, headerFooterControlDisabled, headerFooterRe
 import { CLASSIC_RIBBON, GRID_RIBBON } from '../../platform/ribbon/ribbon-schema'
 import { useRibbonTheme } from '../../platform/ribbon/ribbon-theme'
 import { createDocumentDateTimeField } from '../../features/document/services/document-date-time-field'
+import '../../platform/ribbon/office-menu-popup.css'
 
 export type HeaderFooterRibbonKind = 'insertion' | 'navigation' | 'options' | 'position'
 export interface HeaderFooterRibbonState {
@@ -125,7 +126,7 @@ function checkboxValue(value: boolean | { target?: { checked?: boolean } }): boo
     <div v-if="kind === 'insertion'" class="header-footer-ribbon-control__fields">
       <Popover v-model:open="pageOpen" placement="bottomLeft" trigger="click">
         <Button type="text" size="small" :styles="{ root: { border: 0 } }" aria-label="页码" :aria-expanded="pageOpen" :disabled="pageControlDisabled" @mousedown.prevent><span class="header-footer-ribbon-control__caption"><Hash :size="14" /><span>页码</span><ChevronDown :size="12" /></span></Button>
-        <template #content><Menu :selectable="false" :items="pageItems" @click="({ key }) => runPageAction(key)" /></template>
+        <template #content><Menu class="office-command-menu" :selectable="false" :items="pageItems" @click="({ key }) => runPageAction(key)" /></template>
       </Popover>
       <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="insertionDisabled" @mousedown.prevent @click="dateOpen = true"><span class="header-footer-ribbon-control__caption"><CalendarClock :size="14" /><span>日期和时间</span></span></Button>
       <Modal v-model:open="dateOpen" :width="360" title="日期和时间" ok-text="插入" :ok-button-props="{ disabled: dateActionDisabled }"

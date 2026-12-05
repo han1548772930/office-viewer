@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import '../../platform/ribbon/office-menu-popup.css'
 import { readOfficeEmbeddedSheetDrawing } from '../../features/collaboration/office-server-embedding'
 import { officeEmbedClientPoint, officeEmbedHasInnerBoundary } from '../../features/embedding/office-embed-client-point'
 import { computed, h, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, useId, watch, type VNode } from 'vue'
@@ -98,6 +99,7 @@ import type { SparklineWorkbookContext } from '../../features/sparkline/sparklin
 import type { SparklineRenderContext } from '../../features/sparkline/sparkline-render.ts'
 import { useSheetSparklineSamples } from './use-sheet-sparkline-samples.ts'
 import { useSheetConditionalStatistics } from './use-sheet-conditional-statistics.ts'
+import { useSheetConditionalExpressions } from './use-sheet-conditional-expressions.ts'
 import { sheetAxisVisibilityTargetHasHidden } from '../../features/sheet-workbench/sheet-axis-visibility.ts'
 import { OfficeTranslatorKey, useOfficeRegion } from '../../i18n/office-i18n'
 import { SHEET_CLIPBOARD_COMMANDS } from '../../features/sheet-workbench/sheet-clipboard.ts'
@@ -373,7 +375,15 @@ const conditionalStatistics = useSheetConditionalStatistics({
   permissionGeneration: () => props.sparklinePermissionGeneration, userId: () => props.currentUserId ?? 'local-user',
   canViewCell: (row, column) => cellPaintOptions.value.canViewCell(row, column),
 })
-const preparedCellPaintOptions = computed(() => ({ ...cellPaintOptions.value, conditionalFormatScopes: conditionalStatistics.read.value }))
+const conditionalExpressions = useSheetConditionalExpressions({
+  workbook: () => sparklineWorkbookContext.value, sheet: () => props.sheet, geometry: () => geometry.value, viewport: () => viewport.value,
+  documentId: () => props.workbookId ?? props.sheet.id, modelRevision: () => props.workbookRevision ?? 0,
+  historyGeneration: () => props.workbookHistoryGeneration, permissionGeneration: () => props.sparklinePermissionGeneration,
+  userId: () => props.currentUserId ?? 'local-user', region: () => region.value, assertCurrent: () => props.sparklineAssertCurrent?.(),
+  canViewCell: (row, column) => cellPaintOptions.value.canViewCell?.(row, column) !== false,
+})
+const preparedCellPaintOptions = computed(() => ({ ...cellPaintOptions.value, conditionalFormatScopes: conditionalStatistics.read.value,
+  conditionalFormatFormulas: conditionalExpressions.read.value }))
 const cellPaint = computed(() => {
   fontRevision.value
   if (!geometry.value.page) return createSpreadsheetCellPaint(geometry.value, viewport.value, preparedCellPaintOptions.value)
@@ -2700,6 +2710,7 @@ function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
     if (!canRead(props.sheet, range)) throw new Error('没有读取完整截图区域的权限。')
     sparklineSamples.assertReady(range)
     conditionalStatistics.assertReady()
+    conditionalExpressions.assertReady(range)
     const intersects = (target: CellRange) => target.startRow <= range.endRow && target.endRow >= range.startRow && target.startCol <= range.endCol && target.endCol >= range.startCol
     const overlays = [...props.overlayCommands ?? []]
     for (const object of props.drawingScene?.objects ?? []) {
@@ -2728,6 +2739,7 @@ function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
     overlays.push(...slicerObjectDrawCommands(slicers, { theme: slicerTheme.value, styleProfiles: slicerStyleProfiles.value }))
     const result = captureSheetScreenshot({ sheet: props.sheet, range, includeHeaders, locale: region.value, imageSource: imageCanvas.sceneOptions.value.imageSource,
       overlayCommands: overlays, drawingOrder: drawingOrder.value, conditionalFormatScopes: conditionalStatistics.read.value,
+      conditionalFormatFormulas: conditionalExpressions.read.value,
       canViewCell: (row, column) => canRead(props.sheet, { startRow: row, endRow: row, startCol: column, endCol: column }),
       checkboxState: (row, column) => { const value = props.validationCheckboxAt?.(row, column); return value ? { checked: value.checked } : undefined },
       sparklineContext: { ...sparklineRenderContext.value, canReadSource: (sheet, target, unitId) => {
@@ -2745,7 +2757,7 @@ function beginEmbeddingHostGesture(event: PointerEvent): void {
 defineSlots<{ overlay(props: { geometry: SpreadsheetGeometry; viewport: GridViewport; scrollHost: typeof scrollEmbeddedHost;
   cancelGesture: typeof clearPointerGesture; focusGrid: typeof focus; hostPointer: typeof beginEmbeddingHostGesture }): unknown }>()
 async function prepareScreenshot(range?: CellRange): Promise<void> {
-  await Promise.all([sparklineSamples.ensurePrepared(range), conditionalStatistics.ensurePrepared()])
+  await Promise.all([sparklineSamples.ensurePrepared(range), conditionalStatistics.ensurePrepared(), conditionalExpressions.ensurePrepared(range)])
 }
 defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, prepareScreenshot, renderOverlayFrame, getBackend: () => surface?.backend,
   operateImageCrop: (...args: Parameters<typeof imageCanvas.operateImageCrop>) => props.readOnly
@@ -2939,7 +2951,7 @@ onUnmounted(() => { disposed = true; stopCaretBlink(); reducedMotionQuery?.remov
 <template>
   <div ref="root" class="spreadsheet-canvas"
     :class="{ 'format-painter-active': Boolean(formatPainter), 'fill-handle-hovered': fillHandleHovered, 'rich-text-editor-active': useRichTextEditor && !composing }"
-    :style="themeStyle" role="grid" aria-label="工作表画布" :aria-rowcount="sheet.rowCount" :aria-colcount="sheet.columnCount" :aria-busy="sparklineSamples.pending.value || conditionalStatistics.pending.value" tabindex="0"
+    :style="themeStyle" role="grid" aria-label="工作表画布" :aria-rowcount="sheet.rowCount" :aria-colcount="sheet.columnCount" :aria-busy="sparklineSamples.pending.value || conditionalStatistics.pending.value || conditionalExpressions.pending.value" tabindex="0"
     @keydown.capture="onEditorKeydownCapture" @keydown="onKeydown" @keyup.capture="onEditorSelectionCapture" @keyup="onRootKeyup"
     @beforeinput.capture="onBeforeInputCapture" @input.capture="onNativeInputCapture"
     @compositionstart.capture="onCompositionCapture($event, true)" @compositionend.capture="onCompositionCapture($event, false)"
@@ -2979,19 +2991,19 @@ onUnmounted(() => { disposed = true; stopCaretBlink(); reducedMotionQuery?.remov
       <Button v-if="drawingMenuShape && !drawingMenuShape.shapeData?.connector && !drawingMenuShape.shapeData?.formulaBinding" size="small" :disabled="!drawingCanvas.editable.value" @click="shapeAction(SHEET_SHAPE_COMMANDS.editText)">编辑文字</Button>
       <Tooltip v-if="drawingMenuSlicer" :title="drawingMenuSlicer.type === 'timeline' ? '时间线设置' : '切片器设置'"><Button size="small" :disabled="!drawingCanvas.editable.value" @click="chooseDrawingMenu('slicer:settings')">设置</Button></Tooltip>
       <Tooltip v-if="drawingMenuSlicer && !drawingMenuSlicer.tableId" title="报表连接"><Button size="small" :disabled="!drawingCanvas.editable.value" @click="chooseDrawingMenu('slicer:connections')">报表连接</Button></Tooltip>
-      <Dropdown :trigger="['click']" :menu="drawingGroupMenu" :auto-focus="false" destroy-on-hidden>
+      <Dropdown :trigger="['click']" :menu="drawingGroupMenu" :classes="{ root: 'office-command-menu' }" :auto-focus="false" destroy-on-hidden>
         <Button size="small" :disabled="!drawingCanvas.canGroup.value && !drawingCanvas.canUngroup.value" aria-label="组合或取消组合">组合</Button>
       </Dropdown>
-      <Dropdown :trigger="['click']" :menu="drawingArrangeMenu" :auto-focus="false" destroy-on-hidden>
+      <Dropdown :trigger="['click']" :menu="drawingArrangeMenu" :classes="{ root: 'office-command-menu' }" :auto-focus="false" destroy-on-hidden>
         <Button size="small" :disabled="!drawingCanvas.editable.value" aria-label="排列绘图对象">排列</Button>
       </Dropdown>
-      <Dropdown :trigger="['click']" :menu="drawingAlignMenu" :auto-focus="false" destroy-on-hidden>
+      <Dropdown :trigger="['click']" :menu="drawingAlignMenu" :classes="{ root: 'office-command-menu' }" :auto-focus="false" destroy-on-hidden>
         <Button size="small" :disabled="!drawingAlignEnabled" aria-label="对齐绘图对象">对齐</Button>
       </Dropdown>
       <Tooltip title="删除当前选择的绘图对象"><Button size="small" danger :disabled="!drawingCanvas.editable.value" @click="chooseDrawingMenu('remove')">删除</Button></Tooltip>
     </div>
     <div v-if="!readOnly&&drawingContextOpen" class="sheet-drawing-context-anchor" :style="{ left: `${drawingContextPosition.x}px`, top: `${drawingContextPosition.y}px` }">
-      <Dropdown :trigger="[]" :open="drawingContextOpen" :menu="drawingContextMenu" :classes="{ root: drawingContextPopupClass }"
+      <Dropdown :trigger="[]" :open="drawingContextOpen" :menu="drawingContextMenu" :classes="{ root: `office-command-menu ${drawingContextPopupClass}` }"
         :popup-render="drawingContextPopup" auto-focus destroy-on-hidden @update:open="onDrawingContextOpenChange">
         <span aria-hidden="true" />
       </Dropdown>
@@ -3006,15 +3018,15 @@ onUnmounted(() => { disposed = true; stopCaretBlink(); reducedMotionQuery?.remov
       @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop @keydown.stop>
       <Tooltip v-if="!imageCanvas.isCropping.value && !multipleImagesSelected" :title="translate('sheet.image.properties', '图片属性')"><Button size="small" :disabled="!imageCanvas.selectedEditable.value" @click="emit('edit-image', selectedImageId)">{{ translate('sheet.image.properties', '图片属性') }}</Button></Tooltip>
       <Tooltip v-if="!imageCanvas.isCropping.value && !multipleImagesSelected" :title="translate('sheet.image.save', '保存图片')"><Button size="small" @click="emit('save-image', selectedImageId)">{{ translate('sheet.image.save', '保存图片') }}</Button></Tooltip>
-      <Dropdown v-if="!multipleImagesSelected" :trigger="['click']" :menu="imageCropMenu" :disabled="!imageCanvas.selectedEditable.value" :auto-focus="false" :destroy-on-hidden="true">
+      <Dropdown v-if="!multipleImagesSelected" :trigger="['click']" :menu="imageCropMenu" :classes="{ root: 'office-command-menu' }" :disabled="!imageCanvas.selectedEditable.value" :auto-focus="false" :destroy-on-hidden="true">
         <Button size="small" :disabled="!imageCanvas.selectedEditable.value" aria-label="裁剪图片">裁剪</Button>
       </Dropdown>
       <Button v-if="imageCanvas.isCropping.value" size="small" type="primary" @click="emit('image-command', SHEET_IMAGE_COMMANDS.cropClose, { sheetId: sheet.id, expectedRevision: workbookRevision })">完成裁剪</Button>
       <Button v-if="imageCanvas.isCropping.value" size="small" @click="emit('image-command', SHEET_IMAGE_COMMANDS.cropClose, { sheetId: sheet.id, isCancel: true })">取消</Button>
-      <Dropdown v-if="!imageCanvas.isCropping.value" :trigger="['click']" :menu="imageArrangeMenu" :disabled="!imageCanvas.selectedEditable.value" :auto-focus="false" :destroy-on-hidden="true">
+      <Dropdown v-if="!imageCanvas.isCropping.value" :trigger="['click']" :menu="imageArrangeMenu" :classes="{ root: 'office-command-menu' }" :disabled="!imageCanvas.selectedEditable.value" :auto-focus="false" :destroy-on-hidden="true">
         <Button size="small" :disabled="!imageCanvas.selectedEditable.value" aria-label="排列图片">排列</Button>
       </Dropdown>
-      <Dropdown v-if="!imageCanvas.isCropping.value && multipleImagesSelected" :trigger="['click']" :menu="imageAlignMenu" :disabled="!imageCanvas.selectedEditable.value" :auto-focus="false" :destroy-on-hidden="true">
+      <Dropdown v-if="!imageCanvas.isCropping.value && multipleImagesSelected" :trigger="['click']" :menu="imageAlignMenu" :classes="{ root: 'office-command-menu' }" :disabled="!imageCanvas.selectedEditable.value" :auto-focus="false" :destroy-on-hidden="true">
         <Button size="small" :disabled="!imageCanvas.selectedEditable.value" aria-label="对齐图片">对齐</Button>
       </Dropdown>
       <Tooltip v-if="!imageCanvas.isCropping.value" :title="translate('sheet.image.delete', '删除图片')"><Button size="small" danger :disabled="!imageCanvas.selectedEditable.value" @click="emit('image-command', SHEET_IMAGE_COMMANDS.remove, { sheetId: sheet.id, imageIds: imageSelectionIds, expectedRevision: workbookRevision })">{{ translate('sheet.image.delete', '删除图片') }}</Button></Tooltip>
@@ -3024,10 +3036,10 @@ onUnmounted(() => { disposed = true; stopCaretBlink(); reducedMotionQuery?.remov
     </Alert>
     <Alert v-if="watermarkCanvas.error.value" class="sheet-watermark-error" type="error" :title="watermarkCanvas.error.value" show-icon closable @close="watermarkCanvas.error.value = ''" @pointerdown.stop />
     <Alert v-if="screenshotError" class="sheet-watermark-error" type="error" :title="screenshotError" show-icon closable @close="screenshotError = ''" @pointerdown.stop />
-    <Alert v-if="conditionalStatistics.error.value" class="sheet-conditional-error" type="error" :title="conditionalStatistics.error.value" show-icon @pointerdown.stop>
-      <template #action><Button size="small" @click="conditionalStatistics.retry">重新计算</Button></template>
+    <Alert v-if="conditionalStatistics.error.value || conditionalExpressions.error.value" class="sheet-conditional-error" type="error" :title="conditionalStatistics.error.value || conditionalExpressions.error.value" show-icon @pointerdown.stop>
+      <template #action><Button size="small" @click="conditionalStatistics.retry(); conditionalExpressions.retry()">重新计算</Button></template>
     </Alert>
-    <Alert v-else-if="conditionalStatistics.pending.value" class="sheet-conditional-error" type="info" title="正在计算条件格式" show-icon @pointerdown.stop />
+    <Alert v-else-if="conditionalStatistics.pending.value || conditionalExpressions.pending.value" class="sheet-conditional-error" type="info" title="正在计算条件格式" show-icon @pointerdown.stop />
     <Alert v-if="sparklineSamples.error.value" class="sheet-watermark-error" type="error" :title="sparklineSamples.error.value" show-icon @pointerdown.stop>
       <template #action><Button size="small" @click="sparklineSamples.retry">重新计算</Button></template>
     </Alert>
@@ -3037,7 +3049,7 @@ onUnmounted(() => { disposed = true; stopCaretBlink(); reducedMotionQuery?.remov
       :labels="{ COPY: translate('sheet.fill.copy', '复制单元格'), SERIES: translate('sheet.fill.series', '填充序列'),
         ONLY_FORMAT: translate('sheet.fill.only-format', '仅填充格式'), NO_FORMAT: translate('sheet.fill.no-format', '不带格式填充') }"
       @refill="emit('refill-selection', $event)" @restore-focus="root?.focus({ preventScroll: true })" />
-    <Dropdown v-if="pasteOptionsPosition && pasteOptions" :open="pasteOptionsOpen" :trigger="['click']" :menu="pasteOptionsMenu" :popup-render="pasteOptionsPopup" :classes="{ root: `sheet-paste-options-popup ${pasteOptionsPopupClass}` }" :auto-focus="false" :auto-adjust-overflow="true" :destroy-on-hidden="true" placement="bottomLeft" @open-change="onPasteOptionsOpenChange">
+    <Dropdown v-if="pasteOptionsPosition && pasteOptions" :open="pasteOptionsOpen" :trigger="['click']" :menu="pasteOptionsMenu" :popup-render="pasteOptionsPopup" :classes="{ root: `sheet-paste-options-popup office-command-menu ${pasteOptionsPopupClass}` }" :auto-focus="false" :auto-adjust-overflow="true" :destroy-on-hidden="true" placement="bottomLeft" @open-change="onPasteOptionsOpenChange">
       <Tooltip :title="translate('sheet.paste-options', '粘贴选项')" :open="pasteOptionsOpen ? false : undefined">
         <Button class="sheet-paste-options" :data-sheet-paste-options-owner="pasteOptionsOwner" :style="pasteOptionsStyle" size="small" :aria-label="translate('sheet.paste-options', '粘贴选项')" :aria-expanded="pasteOptionsOpen" aria-haspopup="menu" @pointerdown.stop @keydown.stop="onPasteOptionsKeydown" @dblclick.stop @contextmenu.stop>
           <ClipboardPaste :size="14" aria-hidden="true" /><ChevronDown :size="10" aria-hidden="true" />

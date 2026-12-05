@@ -8,7 +8,7 @@ import { documentRevisionInlineText, type DocumentRevisionState } from '../model
 import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { comparisonRecord, documentComparisonParagraphProperties } from './document-review-comparison-properties'
 import type { ComparisonParagraphPair } from './document-review-comparison-structure'
-import { sameComparisonRuns, type ComparisonAuthor } from './document-review-comparison-text'
+import type { ComparisonAuthor } from './document-review-comparison-text'
 
 interface BodyRow { left?: DocumentBlock; right?: DocumentBlock }
 const text = (block: DocumentBlock) => documentRevisionInlineText(runText(block.runs))
@@ -16,7 +16,9 @@ const ambiguous = () => new Error('无法唯一对齐整段修订：段落重复
 
 /** ONLYOFFICE sdkjs word/sdk-all.js (99dbe255), A.prototype.createNode / hgj
  * and body comparison near dKe: match document nodes before applying changes
- * to their runs. Use only exact, ordered anchors here; no similarity matching. */
+ * to their runs. Exact ordered anchors delimit gaps; paragraph text inside a
+ * gap is paired in document order before remaining whole paragraphs are added
+ * or removed. Inline diffing then retains each paired paragraph's real ID. */
 export function alignDocumentBodyParagraphs(left: readonly DocumentBlock[], right: readonly DocumentBlock[]): BodyRow[] | undefined {
   const positions = (blocks: readonly DocumentBlock[]) => {
     const result = new Map<string, number>()
@@ -47,13 +49,15 @@ export function alignDocumentBodyParagraphs(left: readonly DocumentBlock[], righ
   const rows: BodyRow[] = []
   let l = 0, r = 0
   for (const [a, b] of matches) {
-    if (a < l || b < r || a > l && b > r) throw ambiguous()
+    if (a < l || b < r) throw ambiguous()
+    while (l < a && r < b) rows.push({ left: left[l++]!, right: right[r++]! })
     while (l < a) rows.push({ left: left[l++]! })
     while (r < b) rows.push({ right: right[r++]! })
     rows.push({ left: left[l++]!, right: right[r++]! })
   }
   // Word marks the end of the changed paragraph and joins it to the next
   // paragraph when that mark goes away. The last mark has no such neighbour.
+  while (l < left.length && r < right.length) rows.push({ left: left[l++]!, right: right[r++]! })
   if (l !== left.length || r !== right.length) throw new Error('正文末尾的整段修订没有可靠的后继段落，未应用比较。')
   return rows
 }
@@ -112,8 +116,7 @@ export function planDocumentBodyParagraphComparison(original: DocumentModel, rev
   const leftLineEdits = new Set(originalState.changes.map(change => change.blockId))
   const rightLineEdits = new Set(revisedState.changes.map(change => change.blockId))
   for (const row of rows) if (row.left && row.right) {
-    if (!equivalentModelData(documentComparisonParagraphProperties(original, row.left), documentComparisonParagraphProperties(revised, row.right))
-      || !sameComparisonRuns(row.left.runs, row.right.runs)) throw ambiguous()
+    if (!equivalentModelData(documentComparisonParagraphProperties(original, row.left), documentComparisonParagraphProperties(revised, row.right))) throw ambiguous()
     pairs.push({ block: row.left, revised: row.right, containingTables: [] })
   }
   const byRight = new Map(pairs.map(pair => [pair.revised.id, pair.block.id]))

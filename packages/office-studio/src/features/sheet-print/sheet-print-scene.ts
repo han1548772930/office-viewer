@@ -15,6 +15,9 @@ import type { SheetPrintPage, SheetPrintPlan, SheetPrintTaskOptions } from './sh
 import { assertSheetPrintTask } from './sheet-print-layout.ts'
 import type { SparklinePreparedBatch, SparklineWorkbookContext } from '../sparkline/sparkline-compute-types.ts'
 import type { ConditionalFormatStatistics } from '../conditional-formatting/conditional-format-statistics.ts'
+import type { ConditionalFormatFormulaReader } from '../conditional-formatting/conditional-format-expressions.ts'
+import { conditionalRuleExpressions } from '../conditional-formatting/conditional-format-expressions.ts'
+import { conditionalViewportAreas } from '../../rendering/spreadsheet/conditional-areas.ts'
 
 export interface SheetPrintSceneResources {
   workbook: WorkbookModel; plan: SheetPrintPlan; now: Date; locale?: string
@@ -24,6 +27,7 @@ export interface SheetPrintSceneResources {
   sparklineContext?: SparklineWorkbookContext
   sparklineSamples?: ReadonlyMap<string, SparklinePreparedBatch>
   conditionalStatistics?: ReadonlyMap<string, ConditionalFormatStatistics>
+  prepareConditionalPage?(page: SheetPrintPage): Promise<ConditionalFormatFormulaReader>
   checkboxState?(sheetId: string, row: number, column: number): { checked: boolean } | undefined
   overlayCommands?: ReadonlyMap<string, readonly DrawCommand[]>
   watermark(page: SheetPrintPage): SheetWatermarkRasterTile | undefined
@@ -35,12 +39,23 @@ function project(command: DrawCommand, from: RenderRect, to: RenderRect): DrawCo
   const dx = to.x - from.x, dy = to.y - from.y, matrix = command.matrix ?? { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }
   return { ...command, matrix: { ...matrix, e: matrix.e + dx, f: matrix.f + dy }, clip: { ...clip, x: clip.x + dx, y: clip.y + dy } }
 }
-export function createSheetPrintPageScene(resources: SheetPrintSceneResources, page: SheetPrintPage, options: SheetPrintTaskOptions & { watermarkPixelRatio?: number; watermarkCanvas?: HTMLCanvasElement; watermarkVersion?: number } = {}): SheetPrintPageScene {
+export function sheetPrintConditionalAreas(resources: Pick<SheetPrintSceneResources, 'plan'>, page: SheetPrintPage) {
+  const sheet = resources.plan.sheets.get(page.sheetId)
+  if (!sheet) throw new SheetPrintError('SHEET_PRINT_STALE', '打印工作表已改变。')
+  return page.fragments.flatMap(fragment => conditionalViewportAreas(sheet.geometry, {
+    width: sheet.geometry.headerWidth + fragment.rect.width, height: sheet.geometry.headerHeight + fragment.rect.height,
+    zoom: page.scale, scrollLeft: fragment.sourceX * page.scale, scrollTop: fragment.sourceY * page.scale,
+  }))
+}
+export function createSheetPrintPageScene(resources: SheetPrintSceneResources, page: SheetPrintPage, options: SheetPrintTaskOptions & { watermarkPixelRatio?: number; watermarkCanvas?: HTMLCanvasElement; watermarkVersion?: number; conditionalFormatFormulas?: ConditionalFormatFormulaReader } = {}): SheetPrintPageScene {
   assertSheetPrintTask(options)
   const sheet = resources.plan.sheets.get(page.sheetId)
   if (!sheet) throw new SheetPrintError('SHEET_PRINT_SOURCE', '分页对应的工作表不存在。')
   const { geometry } = sheet, commands: DrawCommand[] = [{ kind: 'rect', x: 0, y: 0, width: page.size.w, height: page.size.h, fill: '#ffffff' }],
     drawings = createSheetDrawingScene(resources.workbook, page.sheetId), drawingOrder = drawingPaintOrder(drawings)
+  if (resources.prepareConditionalPage && !options.conditionalFormatFormulas && sheet.sheet.conditionalFormats?.some(rule => conditionalRuleExpressions(rule).length)) {
+    throw new SheetPrintError('SHEET_PRINT_STALE', '打印页面的条件格式公式尚未准备。')
+  }
   let cells = 0
   for (const fragment of page.fragments) {
     const rows = geometry.rows.visible(fragment.sourceY, fragment.sourceY + fragment.rect.height / page.scale, fragment.range.startRow, fragment.range.endRow + 1),
@@ -53,6 +68,7 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
       scene = createSpreadsheetScene(geometry, viewport, { activeCell: '', selectedCells: [], suppressFillHandle: true, gridlinesColor: '#d6d8db',
         region: resources.locale, imageSource: resources.imageSource, imageCommands, drawingOrder, overlayCommands: resources.overlayCommands?.get(page.sheetId),
         conditionalFormatScopes: resources.conditionalStatistics?.get(page.sheetId)?.read,
+        conditionalFormatFormulas: options.conditionalFormatFormulas,
         canViewCell: resources.canViewCell ? (row, col) => resources.canViewCell!(page.sheetId, row, col) : undefined,
         checkboxStaticState: resources.checkboxState ? (row, col) => resources.checkboxState!(page.sheetId, row, col) : undefined,
         sparklineContext: { ...resources.sparklineContext, sheets: resources.plan.sourceSheets, metadata: resources.workbook.metadata,

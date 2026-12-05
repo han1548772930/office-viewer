@@ -144,7 +144,7 @@ test('marker conflicts use Office precedence, draw one marker per point and reta
 for (const type of ['line', 'column', 'winloss']) test(`zero axis is hidden outside the effective value scale for ${type}`, () => {
   const settings = { type, axisOptions: { visible: true, color: '#654321' } }
   const axis = values => createSparklineCommands(spec(settings), values, bounds).filter(command => command.kind === 'line' && command.color === '#654321')
-  assert.equal(axis([2, 8]).length, 0); assert.equal(axis([-8, -2]).length, 0)
+  assert.equal(axis([2, 8]).length, type === 'winloss' ? 1 : 0); assert.equal(axis([-8, -2]).length, type === 'winloss' ? 1 : 0)
   assert.equal(axis([-8, 2]).length, 1)
   const custom = createSparklineCommands(spec({ ...settings, extremumMin: { type: 'custom', value: -10 }, extremumMax: { type: 'custom', value: 10 } }), [2, 8], bounds)
   assert.equal(custom.filter(command => command.kind === 'line' && command.color === '#654321').length, 1)
@@ -170,6 +170,24 @@ test('winloss normalizes magnitudes to equal positive/negative bars and reversal
   assert.equal(commands.length, 3); near(commands[0].height, commands[1].height); near(commands[0].height, commands[2].height)
   const reversed = createSparklineCommands(spec({ ...settings, axisOptions: { reverse: true } }), [1000, -1, 0, 2], bounds)
   assert.equal(reversed[1].fill, '#ff0000'); assert.ok(reversed[0].x > reversed[2].x)
+})
+
+test('winloss highest and lowest colors use source magnitudes while bar heights remain equal', () => {
+  const input = [3, -9, -2, 7], settings = { type: 'winloss', points: {
+    highPoint: { visible: true, color: '#00aa00' }, lowPoint: { visible: true, color: '#0000aa' },
+    negativePoint: { visible: true, color: '#ff0000' },
+  } }
+  const bars = createSparklineCommands(spec(settings), input, bounds)
+  assert.deepEqual(bars.map(command => command.fill), ['#246fce', '#0000aa', '#ff0000', '#00aa00'])
+  for (const bar of bars) near(bar.height, bars[0].height)
+  const source = sheet({ B1: numeric(3), C1: numeric(-9), D1: numeric(-2), E1: numeric(7) })
+  const cell = { value: '', sparkline: spec(settings) }
+  assert.deepEqual(sparklineCommandsForCell(source, cell, bounds), bars)
+  const prepared = { sourceStatus: 'ready', samples: input, extrema: { min: -9, max: 7 }, sampleCount: 4, numericCount: 4,
+    x: Float64Array.from([0, 1 / 3, 2 / 3, 1]), flags: Uint8Array.from([8, 64 | 128, 128, 16 | 32]),
+    indices: Uint32Array.from([0, 1, 2, 3]), sources: [], dateAxis: false, pieTotal: null }
+  const workerBars = sparklineCommandsForCell(source, cell, bounds, { preparedSamples: new Map([[cell.sparkline, prepared]]) })
+  assert.deepEqual(workerBars, bars)
 })
 
 test('rounded columns emit finite polygons with the same bar extents as square columns', () => {

@@ -2,6 +2,7 @@ import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { compareOfficeHistoryText } from '../../history/office-history-text'
+import { documentEditingBlockHost, documentStoredBlockHosts, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from './document-block-host'
 import { blockAtPoint, documentId, findDocumentBlock, runText, sliceRuns, textTargets, type DocumentRun, type TextTarget } from './document-model'
 import { assertPendingParagraphRevisionsSurviveEdit, type DocumentParagraphRevision } from './document-paragraph-revisions'
 import { isDocumentTextBoundary } from './document-story'
@@ -98,8 +99,31 @@ export function setDocumentRevisionState(model: DocumentModel, state: DocumentRe
   }
 }
 
-export function documentRevisionTargets(model: Pick<DocumentModel, 'blocks'>): Map<string, TextTarget> {
-  return new Map(textTargets(model).map(target => [target.cellBlockId ?? target.blockId, target]))
+export interface DocumentRevisionTarget extends TextTarget { host?: DocumentAuxiliaryBlockHost }
+
+/** A paragraph ID has one stored owner. Linked header/footer display replicas
+ * must never duplicate a revision or turn it into a body selection. */
+export function documentRevisionTargets(model: DocumentModel): Map<string, DocumentRevisionTarget> {
+  const targets = new Map<string, DocumentRevisionTarget>(), editingHost = documentEditingBlockHost(model)
+  const add = (blocks: DocumentBlock[], host?: DocumentAuxiliaryBlockHost) => {
+    for (const point of textTargets({ blocks })) {
+      const id = point.cellBlockId ?? point.blockId
+      if (targets.has(id)) throw new TypeError('修订段落标识不能由多个内容区共享。')
+      targets.set(id, { ...point, ...(host ? { host } : {}) })
+    }
+  }
+  add(model.blocks, editingHost)
+  for (const entry of documentStoredBlockHosts(model)) if (!sameDocumentBlockHost(entry.host, editingHost)) add(entry.blocks, entry.host)
+  return targets
+}
+
+export function documentRevisionTargetBlocks(model: DocumentModel, target: DocumentRevisionTarget): Pick<DocumentModel, 'blocks'> {
+  if (!target.host || sameDocumentBlockHost(target.host, documentEditingBlockHost(model))) return model
+  return { blocks: documentStoredBlockHosts(model).find(entry => sameDocumentBlockHost(entry.host, target.host))?.blocks ?? [] }
+}
+
+export function documentRevisionTargetBlock(model: DocumentModel, target: DocumentRevisionTarget): DocumentBlock | undefined {
+  return blockAtPoint(documentRevisionTargetBlocks(model, target), target)
 }
 
 export function prepareDocumentRevisionCandidate(model: DocumentModel, actor: DocumentRevisionActor): DocumentRevisionActor {
@@ -319,7 +343,10 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   }
   // Do not represent changes to paragraph boundaries as text deletion and
   // reinsertion. The shared document structure still applies normally.
-  const sameTopology = oldTargets.size === newTargets.size && [...oldTargets.keys()].every(id => newTargets.has(id))
+  const sameTopology = oldTargets.size === newTargets.size && [...oldTargets].every(([id, target]) => {
+    const current = newTargets.get(id)
+    return current && sameDocumentBlockHost(target.host, current.host)
+  })
   if (reviewOnly && !sameTopology) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
   const runPairs = new Map<DocumentBlock, DocumentBlock>(), htmlInvalidated = new Set<DocumentBlock>()
   const capture = tracking && sameTopology
@@ -328,7 +355,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   for (const [blockId, target] of newTargets) {
     const oldTarget = oldTargets.get(blockId)
     if (!oldTarget || !capture && !byBlock.has(blockId)) continue
-    const previous = blockAtPoint(before, oldTarget), candidate = blockAtPoint(after, target)
+    const previous = documentRevisionTargetBlock(before, oldTarget), candidate = documentRevisionTargetBlock(after, target)
     if (!previous || !candidate) continue
     const oldText = runText(previous.runs), text = runText(candidate.runs)
     let revisions = sortDocumentRevisions(byBlock.get(blockId) ?? [])
@@ -348,7 +375,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
         const ranges = verified?.length === 1 ? edits : verified ? editRanges(oldText, text) : [...edits].reverse()
         assertProtectedDocumentRunSurface(previous.runs, candidate.runs, ranges)
         runPairs.set(previous, candidate); htmlInvalidated.add(candidate)
-        const owner = target.row !== undefined && findDocumentBlock(after, target.blockId)
+        const owner = target.row !== undefined && findDocumentBlock(documentRevisionTargetBlocks(after, target), target.blockId)
         if (owner) htmlInvalidated.add(owner)
       }
       if (!sameTopology && revisions.length && edits.some(edit => revisions.some(revision =>

@@ -1,4 +1,5 @@
-import { createFormulaRecalculationSession } from '../features/formula/formula-engine.ts'
+import { createFormulaExpressionSession, createFormulaRecalculationSession } from '../features/formula/formula-engine.ts'
+import type { WorkbookModel } from '../domain/model.ts'
 import { sheetFormulaHostPolicy } from '../features/sheet-workbench/sheet-formula-policy.ts'
 import type { FormulaValue } from '../features/formula/formula-types.ts'
 import { ComputeError } from './errors.ts'
@@ -11,15 +12,17 @@ import type { FormulaBatchTask, FormulaBatchOutput } from './formula-batch-proto
 import { FormulaKernelRunner, type FormulaFunctionInvoker } from './formula-kernel-runner.worker.ts'
 
 export async function calculateFormulaBatch(loaded: LoadedComputeWasm, task: FormulaBatchTask, context: WasmTaskControl,
-  check: () => void, progress: (ratio: number) => void, invoke?: FormulaFunctionInvoker) {
+  check: () => void, progress: (ratio: number) => void, invoke?: FormulaFunctionInvoker,
+  retained?: { workbook: WorkbookModel; stored: boolean }) {
   const runner = new FormulaKernelRunner(loaded, context, estimateFormulaBatchMemory(task).estimatedPeakBytes, check, invoke)
   try {
-    const workbook = await decodeFormulaWorkbook(task.snapshot, context.budget.maxInputBytes, check, runner.yield)
+    const workbook = retained?.workbook ?? await decodeFormulaWorkbook(task.snapshot, context.budget.maxInputBytes, check, runner.yield)
     if (workbook.id !== context.unitId) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式字符串批次工作簿标识不一致')
     const formulas = await decodeFormulaValues(task.formulas, check, runner.yield)
-    const session = createFormulaRecalculationSession(workbook, undefined, { ...sheetFormulaHostPolicy(task.params.userId), ...runner.options,
+    const options = { ...sheetFormulaHostPolicy(task.params.userId), ...runner.options,
       now: new Date(task.params.now), randomSeed: task.params.randomSeed, numberFormatLocale: task.params.numberFormatLocale,
-      maxCalculatedCells: task.params.maxCalculatedCells, customFunctions: task.params.customFunctions })
+      maxCalculatedCells: task.params.maxCalculatedCells, customFunctions: task.params.customFunctions }
+    const session = retained ? createFormulaExpressionSession(workbook, options) : createFormulaRecalculationSession(workbook, undefined, options)
     const positions = new Uint32Array(formulas.length * 5), values: FormulaValue[] = []
     for (let index = 0; index < formulas.length; index++) {
       check()
@@ -30,7 +33,7 @@ export async function calculateFormulaBatch(loaded: LoadedComputeWasm, task: For
       }
       while (true) {
         try {
-          const result = session.evaluateExpression(formula, sheet.id, { row, column }, String(index))
+          const result = session.evaluateExpression(formula, sheet.id, { row, column }, String(index), retained?.stored)
           if (result !== undefined) {
             const array = result !== null && typeof result === 'object' && result.kind === 'array' ? result : undefined
             const count = array?.values.length ?? 1

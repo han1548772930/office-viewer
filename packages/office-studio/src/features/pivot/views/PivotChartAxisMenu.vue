@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onDeactivated, onMounted, onUnmounted } from 'vue'
 import { Dropdown } from 'antdv-next'
+import '../../../platform/ribbon/office-menu-popup.css'
 import type { PivotChartAxisMenuEntry } from '../services/pivot-chart-axis-menu.ts'
 
 const props = defineProps<{ open: boolean; entries: readonly PivotChartAxisMenuEntry[]; execute(key: string): Promise<boolean> }>()
 const emit = defineEmits<{ (event: 'close', restore: boolean): void }>()
-const items = computed(() => [{ key: 'expand-collapse', label: '展开/折叠', children: props.entries.map(entry => ({
+const items = computed(() => [{ key: 'expand-collapse', label: '展开/折叠', popupClassName: 'office-command-submenu', children: props.entries.map(entry => ({
   key: entry.key, label: entry.label, disabled: entry.disabled,
 })) }])
 function keyboard(event: KeyboardEvent): void {
@@ -20,7 +21,7 @@ onDeactivated(() => emit('close', false))
 </script>
 
 <template>
-  <Dropdown :open="open" :trigger="[]" :menu="{ items, selectable: false }" placement="bottomLeft" auto-focus destroy-on-hidden
+  <Dropdown :open="open" :trigger="[]" :menu="{ items, selectable: false }" :classes="{ root: 'office-command-menu' }" placement="bottomLeft" auto-focus destroy-on-hidden
     @update:open="value => { if (!value) emit('close', false) }" @menu-click="choose">
     <span class="pivot-chart-axis-menu-anchor" aria-hidden="true" />
   </Dropdown>

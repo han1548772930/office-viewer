@@ -10,7 +10,7 @@ import { sheetClipboardContent } from '../src/features/sheet-workbench/sheet-cli
 import { createSheetClipboardPastePlan, applySheetClipboardPastePlan } from '../src/features/sheet-workbench/sheet-clipboard.ts'
 import { parsePortableSheetClipboard, serializePortableSheetClipboard } from '../src/features/sheet-workbench/sheet-clipboard-portable.ts'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
-import { bindExternalWorkbookLinkRuntime, registerWorkbookExternalLinkCommands, WORKBOOK_EXTERNAL_LINK_COMMANDS } from '../src/api/sheet-external-link-commands.ts'
+import { bindExternalWorkbookLinkRuntime, registerWorkbookExternalLinkCommands, workbookExternalLinkTaskRunning, WORKBOOK_EXTERNAL_LINK_COMMANDS } from '../src/api/sheet-external-link-commands.ts'
 import { readFormulaCandidateDetails } from '../src/compute/formula-candidate-details.ts'
 import { recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
 import { sheetFormulaHostPolicy } from '../src/features/sheet-workbench/sheet-formula-policy.ts'
@@ -230,6 +230,33 @@ test('startup respects persisted update mode but cannot grant a source resolver'
   assert.equal(workbookExternalLinkStartup('always', [{ kind: 'opaque', target: 'native-target' }], true), 'skip')
 })
 
+test('cancelling an external source detaches a non-cooperative resolver and never parses its late file', async () => {
+  vi.stubGlobal('File', File)
+  const workbook = fixture(), handlers = new Map(), controller = new AbortController()
+  let resolveFile, parses = 0
+  const api = {
+    currentUserId: 'local-user', isDisposed: false, isReadOnly: false,
+    registerCommand(id, callback) { handlers.set(id, callback); return { dispose() { handlers.delete(id) } } },
+    getWorkbookModel: () => workbook, getWorkbookRevision: () => 0,
+    editor: { history: { captureSavepoint: () => ({ generation: 1 }) } },
+    getWorkbookProtectionPermissionGeneration: () => 0, assertContentReadAllowed() {},
+    workbookExternalLinkSourceResolver: () => new Promise(resolve => { resolveFile = resolve }),
+    commitWorkbookAsync: () => assert.fail('cancelled source must not publish'),
+  }
+  const registration = registerWorkbookExternalLinkCommands(api, () => ({ dispose() {}, parse() { parses++; assert.fail('late file must not be read') } }))
+  try {
+    const pending = handlers.get(WORKBOOK_EXTERNAL_LINK_COMMANDS.change)(bindExternalWorkbookLinkRuntime(
+      { unitId: workbook.id, kind: 'refreshResolved' }, { signal: controller.signal }))
+    const rejected = assert.rejects(pending, { name: 'AbortError' })
+    await Promise.resolve()
+    assert.equal(workbookExternalLinkTaskRunning(api, workbook.id), true)
+    controller.abort(); await rejected
+    assert.equal(workbookExternalLinkTaskRunning(api, workbook.id), false)
+    resolveFile(new File(['late'], 'late.xlsx')); await Promise.resolve(); await Promise.resolve()
+    assert.equal(parses, 0)
+  } finally { registration.dispose(); vi.unstubAllGlobals() }
+})
+
 test('trusted source resolution is per slot, checks the owner after awaiting, and never publishes a partial refresh', async () => {
   vi.stubGlobal('File', File)
   let workbook = fixture(), allowSecond = false, permissionGeneration = 1, revoke = false, commits = 0
@@ -265,5 +292,7 @@ test('trusted source resolution is per slot, checks the owner after awaiting, an
     revoke = false; assert.equal(await run(), true); assert.equal(commits, 1)
     assert.deepEqual(requests.slice(-2), [[1, '../files/first.xlsx', workbook.id, 'local-user'], [2, '../files/second.xlsx', workbook.id, 'local-user']])
     assert.deepEqual(workbook.externalLinks.links.map(item => item.sheets[0].cells[0].value), ['101', '202'])
+    assert.equal(await run(), false, 'an unchanged receipt must not create another history entry')
+    assert.equal(commits, 1)
   } finally { registration.dispose(); vi.unstubAllGlobals() }
 })

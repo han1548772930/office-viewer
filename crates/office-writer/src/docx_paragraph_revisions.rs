@@ -111,21 +111,14 @@ impl Plan {
         Ok(id)
     }
 
-    /// Only the writer projection sees the deleted paragraphs. Feed these
-    /// blocks through regular paragraph and source style generation.
-    pub(super) fn expand(&mut self, model: &mut Value) -> Result<(), ExportError> {
-        if self.marks.is_empty() {
-            return Ok(());
-        }
-        let blocks = model
-            .get_mut("blocks")
-            .and_then(Value::as_array_mut)
-            .ok_or_else(|| invalid("missing body"))?;
+    fn expand_blocks(&mut self, blocks: &mut Vec<Value>, seen: &mut HashSet<String>) -> Result<(), ExportError> {
+        let affected = blocks.iter().any(|block| get(block, "id").as_str().is_some_and(|id|
+            self.marks.contains_key(id) || self.deleted.contains_key(id)));
+        if !affected { return Ok(()); }
         let last = blocks.last().ok_or_else(|| invalid("empty body"))?;
         if self.marks.contains_key(paragraph_block_id(last)?) {
             return Err(invalid("a revised mark cannot be the final body mark"));
         }
-        let mut seen = HashSet::new();
         let mut output = Vec::with_capacity(blocks.len() + self.deleted_ids.len());
         for block in mem::take(blocks) {
             let id = paragraph_block_id(&block)?;
@@ -143,17 +136,49 @@ impl Plan {
             }
             output.push(block);
         }
-        if !self.deleted.is_empty()
-            || self
-                .marks
-                .keys()
-                .any(|id| !seen.contains(id) && !self.deleted_ids.contains(id))
-        {
-            return Err(invalid("the revised paragraph or its successor is missing"));
-        }
         *blocks = output;
         Ok(())
     }
+
+    /// Only the writer projection sees deleted paragraphs. A stable ID resolves
+    /// to one actual body/story owner; linked display replicas are not expanded.
+    pub(super) fn expand(&mut self, model: &mut Value) -> Result<(), ExportError> {
+        if self.marks.is_empty() { return Ok(()); }
+        let mut seen = HashSet::new();
+        let blocks = model.get_mut("blocks").and_then(Value::as_array_mut).ok_or_else(|| invalid("missing body"))?;
+        self.expand_blocks(blocks, &mut seen)?;
+        if let Some(sections) = model.get_mut("sectionHeaderFooters").and_then(Value::as_object_mut) {
+            for section in sections.values_mut() {
+                if let Some(stories) = section.get_mut("storyContent").and_then(Value::as_object_mut) {
+                    for story in stories.values_mut() {
+                        if let Some(blocks) = story.get_mut("blocks").and_then(Value::as_array_mut) { self.expand_blocks(blocks, &mut seen)?; }
+                    }
+                }
+            }
+        }
+        for key in ["footnotes", "endnotes"] {
+            if let Some(notes) = model.get_mut(key).and_then(Value::as_object_mut) {
+                for note in notes.values_mut() {
+                    if let Some(blocks) = note.get_mut("content").and_then(|content| content.get_mut("blocks")).and_then(Value::as_array_mut) {
+                        self.expand_blocks(blocks, &mut seen)?;
+                    }
+                }
+            }
+        }
+        if let Some(settings) = model.get_mut("noteSettings").and_then(Value::as_object_mut) {
+            for settings in settings.values_mut().filter_map(Value::as_object_mut) {
+                for content in settings.values_mut() {
+                    if let Some(blocks) = content.get_mut("blocks").and_then(Value::as_array_mut) { self.expand_blocks(blocks, &mut seen)?; }
+                }
+            }
+        }
+        if !self.deleted.is_empty() || self.marks.keys().any(|id| !seen.contains(id) && !self.deleted_ids.contains(id)) {
+            return Err(invalid("the revised paragraph or its successor is missing"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn needs_block(&self, id: &str) -> bool { self.marks.contains_key(id) }
 
     pub(super) fn take(&mut self, id: &str) -> Option<Mark> {
         self.marks.remove(id)

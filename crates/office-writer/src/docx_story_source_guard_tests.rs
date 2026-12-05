@@ -16,23 +16,45 @@ fn content(body: &str) -> Value {
 
 #[test]
 fn native_tables_and_general_fields_use_block_adapters_despite_legacy_feature_flags() {
-    let mut value = content("<w:tbl><w:tblPr/><w:tr><w:tc><w:p><w:fldSimple w:instr=\"DOCVARIABLE stamp\"><w:r><w:t>8</w:t></w:r></w:fldSimple></w:p></w:tc></w:tr></w:tbl>");
-    value["metadata"]["officeSource"]["unsupportedFeatures"] = json!(["tables", "unknownFields", "nestedFieldCodes"]);
+    let mut value = content(
+        "<w:tbl><w:tblPr/><w:tr><w:tc><w:p><w:fldSimple w:instr=\"DOCVARIABLE stamp\"><w:r><w:t>8</w:t></w:r></w:fldSimple></w:p></w:tc></w:tr></w:tbl>",
+    );
+    value["metadata"]["officeSource"]["unsupportedFeatures"] =
+        json!(["tables", "unknownFields", "nestedFieldCodes"]);
     assert!(validate(&value, "hdr").is_ok());
-    value["metadata"].as_object_mut().unwrap().remove("officeStoryBlockSource");
-    assert!(validate(&value, "hdr").unwrap_err().message.contains("nativeBlockMapping"));
+    value["metadata"]
+        .as_object_mut()
+        .unwrap()
+        .remove("officeStoryBlockSource");
+    assert!(
+        validate(&value, "hdr")
+            .unwrap_err()
+            .message
+            .contains("nativeBlockMapping")
+    );
 }
 
 #[test]
 fn unknown_sdt_properties_and_unmapped_drawings_cannot_disappear_in_tree_export() {
     for (body, feature) in [
-        ("<w:p><w:sdt><w:sdtPr><w:id w:val=\"1\"/><w:date/></w:sdtPr><w:sdtContent><w:r><w:t>Date</w:t></w:r></w:sdtContent></w:sdt></w:p>", "contentControls"),
+        (
+            "<w:p><w:sdt><w:sdtPr><w:id w:val=\"1\"/><w:date/></w:sdtPr><w:sdtContent><w:r><w:t>Date</w:t></w:r></w:sdtContent></w:sdt></w:p>",
+            "contentControls",
+        ),
         ("<w:p><w:r><w:drawing/></w:r></w:p>", "drawing"),
-        ("<w:customXml><w:p><w:r><w:t>Bound</w:t></w:r></w:p></w:customXml>", "customXml"),
+        (
+            "<w:customXml><w:p><w:r><w:t>Bound</w:t></w:r></w:p></w:customXml>",
+            "customXml",
+        ),
     ] {
         let value = content(body);
         let before = value.clone();
-        assert!(validate(&value, "hdr").unwrap_err().message.contains(feature));
+        assert!(
+            validate(&value, "hdr")
+                .unwrap_err()
+                .message
+                .contains(feature)
+        );
         assert_eq!(value, before, "rejection must keep the source capsule");
     }
 }
@@ -42,23 +64,47 @@ fn insertions_and_property_revisions_are_detected_even_when_flat_reader_did_not_
     for body in [
         "<w:p><w:ins w:id=\"2\"><w:r><w:t>Inserted</w:t></w:r></w:ins></w:p>",
         "<w:p><w:pPr><w:pPrChange w:id=\"2\"><w:pPr><w:keepNext/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>",
-    ] { assert!(validate(&content(body), "hdr").unwrap_err().message.contains("trackedChanges")); }
+    ] {
+        assert!(
+            validate(&content(body), "hdr")
+                .unwrap_err()
+                .message
+                .contains("trackedChanges")
+        );
+    }
 }
 
 #[test]
 fn a_mapped_story_lock_is_allowed_but_a_missing_lock_is_rejected() {
-    let mut value = content("<w:p><w:sdt><w:sdtPr><w:id w:val=\"7\"/><w:tag w:val=\"office_story_lock_v1_7461696c\"/><w:lock w:val=\"contentLocked\"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Tail</w:t></w:r></w:sdtContent></w:sdt></w:p>");
-    value["locks"] = json!([{ "id": "tail", "startOffset": 0, "endOffset": 4, "lock": "contentLocked" }]);
+    let mut value = content(
+        "<w:p><w:sdt><w:sdtPr><w:id w:val=\"7\"/><w:tag w:val=\"office_story_lock_v1_7461696c\"/><w:lock w:val=\"contentLocked\"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Tail</w:t></w:r></w:sdtContent></w:sdt></w:p>",
+    );
+    value["locks"] =
+        json!([{ "id": "tail", "startOffset": 0, "endOffset": 4, "lock": "contentLocked" }]);
     assert!(validate(&value, "hdr").is_ok());
     value["locks"] = json!([]);
-    assert!(validate(&value, "hdr").unwrap_err().message.contains("contentControls"));
+    assert!(
+        validate(&value, "hdr")
+            .unwrap_err()
+            .message
+            .contains("contentControls")
+    );
 }
 
 #[test]
 fn a_source_hyperlink_needs_a_resolved_supported_target() {
-    let mut value = content("<w:p xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:hyperlink r:id=\"rId1\"><w:r><w:t>Link</w:t></w:r></w:hyperlink></w:p>");
-    assert!(validate(&value, "hdr").unwrap_err().message.contains("unresolvedHyperlink"));
-    value["metadata"]["officeSource"]["relationshipsXml"] = json!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"https://example.test/\" TargetMode=\"External\"/></Relationships>");
+    let mut value = content(
+        "<w:p xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:hyperlink r:id=\"rId1\"><w:r><w:t>Link</w:t></w:r></w:hyperlink></w:p>",
+    );
+    assert!(
+        validate(&value, "hdr")
+            .unwrap_err()
+            .message
+            .contains("unresolvedHyperlink")
+    );
+    value["metadata"]["officeSource"]["relationshipsXml"] = json!(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"https://example.test/\" TargetMode=\"External\"/></Relationships>"
+    );
     assert!(validate(&value, "hdr").is_ok());
 }
 
@@ -67,17 +113,134 @@ fn model_with_header(content: Value) -> Value {
         "sectionHeaderFooters": { "first": { "header": "", "storyContent": { "header": content } } } })
 }
 
+fn revision_header() -> Value {
+    let mut value = content(
+        "<w:p><w:r><w:t>A</w:t></w:r><w:ins w:id=\"2\" w:author=\"Rae\"><w:r><w:t>🙂</w:t></w:r></w:ins><w:del w:id=\"3\" w:author=\"Mira\"><w:r><w:delText>old</w:delText></w:r></w:del></w:p>",
+    );
+    let reference = json!({ "nodeId": "docx:sample/word/header1.xml/story/0", "partName": "word/header1.xml", "story": "header", "offsetEncoding": "utf-16" });
+    value["blocks"] = json!([{ "id": "header-p", "type": "paragraph", "runs": [{ "text": "A🙂" }], "metadata": { "sourceRefs": [reference] } }]);
+    let mut inserted = reference.clone();
+    inserted["start"] = json!(1);
+    inserted["end"] = json!(3);
+    let mut deleted = reference;
+    deleted["start"] = json!(3);
+    deleted["end"] = json!(3);
+    value["metadata"]["officeStoryRevisionSource"] = json!({ "version": 1, "partName": "word/header1.xml", "revisions": [
+        { "blockId": "header-p", "revision": { "sourceId": "2", "kind": "insertion", "scope": "text", "author": "Rae", "text": "🙂", "sourceRefs": [inserted] } },
+        { "blockId": "header-p", "revision": { "sourceId": "3", "kind": "deletion", "scope": "text", "author": "Mira", "text": "old", "sourceRefs": [deleted] } }
+    ] });
+    value["metadata"]["officeSource"]["unsupportedFeatures"] = json!(["trackedChanges"]);
+    value
+}
+
+#[test]
+fn imported_story_revision_evidence_checks_owner_author_kind_text_and_utf16_range() {
+    let original = revision_header();
+    assert!(
+        validate(&original, "hdr").is_ok(),
+        "mapped insertion and deletion can be replaced by the editable revision model"
+    );
+    for (key, mismatch) in [
+        ("author", json!("Other")),
+        ("kind", json!("deletion")),
+        ("text", json!("wrong")),
+        ("sourceId", json!("7")),
+    ] {
+        let mut value = original.clone();
+        value["metadata"]["officeStoryRevisionSource"]["revisions"][0]["revision"][key] = mismatch;
+        assert!(
+            validate(&value, "hdr").is_err(),
+            "a mismatched {key} must not authorize dropping native revision markup"
+        );
+    }
+    for (key, mismatch) in [
+        ("partName", json!("word/header2.xml")),
+        ("nodeId", json!("docx:sample/word/header1.xml/story/1")),
+        ("end", json!(2)),
+    ] {
+        let mut value = original.clone();
+        value["metadata"]["officeStoryRevisionSource"]["revisions"][0]["revision"]["sourceRefs"]
+            [0][key] = mismatch;
+        assert!(
+            validate(&value, "hdr").is_err(),
+            "a mismatched {key} cannot consume a source wrapper"
+        );
+    }
+    let mut partial = original;
+    partial["metadata"]["officeStoryRevisionSource"]["revisions"]
+        .as_array_mut()
+        .expect("fixture proof list")
+        .pop();
+    assert!(
+        validate(&partial, "hdr")
+            .expect_err("the deletion has no proof")
+            .message
+            .contains("trackedChanges"),
+        "partial mapping keeps the unrecognized revision guard"
+    );
+}
+
+#[test]
+fn native_story_export_uses_current_revision_decisions_even_when_visible_text_matches_baseline() {
+    for pending in [true, false] {
+        let mut header = revision_header();
+        header["runs"] = json!([{ "text": "A🙂" }]);
+        header["metadata"]["officeSource"]["baseline"] = json!({ "text": "A🙂", "runs": [{ "text": "A🙂" }], "paragraphs": [], "fields": [], "locks": [] });
+        let mut model = model_with_header(header);
+        model["sectionHeaderFooters"]["first"]["header"] = json!("A🙂");
+        model["metadata"] = json!({ "documentRevisions": { "version": 1, "tracking": true, "unresolved": [], "changes": if pending { json!([
+            { "id": "inserted", "kind": "insertion", "blockId": "header-p", "author": "Rae", "startOffset": 1, "endOffset": 3 },
+            { "id": "deleted", "kind": "deletion", "blockId": "header-p", "author": "Mira", "startOffset": 3, "endOffset": 3, "runs": [{ "text": "old" }] }
+        ]) } else { json!([]) } } });
+        let (bytes, _) = crate::export_docx_bytes(&model.to_string())
+            .expect("mapped native story revisions export through the real writer");
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("writer ZIP");
+        let mut xml = String::new();
+        archive
+            .by_name("word/header1.xml")
+            .expect("header part")
+            .read_to_string(&mut xml)
+            .expect("header XML");
+        assert_eq!(
+            xml.contains("<w:ins"),
+            pending,
+            "accepting an insertion cannot resurrect its original source wrapper"
+        );
+        assert_eq!(
+            xml.contains("<w:del"),
+            pending,
+            "accepting a deletion cannot resurrect its original source text"
+        );
+        assert_eq!(
+            xml.contains("old"),
+            pending,
+            "deleted text exists only while its revision remains pending"
+        );
+        assert!(
+            xml.contains("🙂"),
+            "visible UTF-16 text survives both revision states"
+        );
+    }
+}
+
 #[test]
 fn real_docx_block_tree_export_rejects_opaque_source_instead_of_saving_a_successful_empty_header() {
     let model = model_with_header(content("<w:p><w:r><w:drawing/></w:r></w:p>"));
     let before = model.clone();
-    assert!(crate::export_docx_bytes(&model.to_string()).unwrap_err().message.contains("drawing"));
+    assert!(
+        crate::export_docx_bytes(&model.to_string())
+            .unwrap_err()
+            .message
+            .contains("drawing")
+    );
     assert_eq!(model, before);
 }
 
 #[test]
 fn real_docx_tree_export_writes_the_current_table_field_and_empty_tree_does_not_restore_old_text() {
-    let mut header = content("<w:tbl><w:tr><w:tc><w:p><w:fldSimple w:instr=\"DOCVARIABLE stamp\"><w:r><w:t>Old</w:t></w:r></w:fldSimple></w:p></w:tc></w:tr></w:tbl>");
+    let mut header = content(
+        "<w:tbl><w:tr><w:tc><w:p><w:fldSimple w:instr=\"DOCVARIABLE stamp\"><w:r><w:t>Old</w:t></w:r></w:fldSimple></w:p></w:tc></w:tr></w:tbl>",
+    );
     header["metadata"]["officeSource"]["unsupportedFeatures"] = json!(["tables", "unknownFields"]);
     header["blocks"] = json!([{ "id": "table", "type": "table", "runs": [], "metadata": { "table": { "rows": [{ "cells": [{ "blocks": [
         { "id": "header-p", "type": "paragraph", "runs": [{ "text": "New" }], "metadata": { "documentTextFields": { "version": 1, "fields": [
@@ -86,63 +249,133 @@ fn real_docx_tree_export_writes_the_current_table_field_and_empty_tree_does_not_
     ] }] }] } } }]);
     let mut model = model_with_header(header);
     for empty in [false, true] {
-        if empty { model["sectionHeaderFooters"]["first"]["storyContent"]["header"]["blocks"] = json!([]); }
+        if empty {
+            model["sectionHeaderFooters"]["first"]["storyContent"]["header"]["blocks"] = json!([]);
+        }
         let (bytes, _) = crate::export_docx_bytes(&model.to_string()).unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
         let mut xml = String::new();
-        zip.by_name("word/header1.xml").unwrap().read_to_string(&mut xml).unwrap();
+        zip.by_name("word/header1.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
         assert!(!xml.contains("Old"));
-        assert_eq!(!office_io_common::chart_xml::parse(&xml).unwrap().descendants("tbl").is_empty(), !empty);
+        assert_eq!(
+            !office_io_common::chart_xml::parse(&xml)
+                .unwrap()
+                .descendants("tbl")
+                .is_empty(),
+            !empty
+        );
         assert_eq!(xml.contains("DOCVARIABLE stamp"), !empty);
         assert_eq!(xml.contains("New"), !empty);
     }
 }
 
 fn mapped_native_header(raw: &str, body: &str) -> Value {
-    let mut header=content(&format!("<w:sdt>{raw}<w:sdtContent>{body}</w:sdtContent></w:sdt>"));
-    header["blocks"]=json!([{"id":"header-p","type":"paragraph","runs":[{"text":"Current text"}],"style":{},"metadata":{}}]);
-    let mut model=model_with_header(header);
-    model["contentControls"]=json!([{"id":"mapped","type":"richText","placement":"block","blockId":"header-p","startOffset":0,"endOffset":12,
+    let mut header = content(&format!(
+        "<w:sdt>{raw}<w:sdtContent>{body}</w:sdtContent></w:sdt>"
+    ));
+    header["blocks"] = json!([{"id":"header-p","type":"paragraph","runs":[{"text":"Current text"}],"style":{},"metadata":{}}]);
+    let mut model = model_with_header(header);
+    model["contentControls"] = json!([{"id":"mapped","type":"richText","placement":"block","blockId":"header-p","startOffset":0,"endOffset":12,
       "blockRange":{"blockIds":["header-p"]},"alias":"Native alias","tag":"author","lock":"sdtLocked","rawSdtPr":raw}]);
     model
 }
 
 #[test]
-fn mapped_native_story_sdt_preserves_alias_locks_and_unknown_namespaced_properties(){
-    let raw=format!("<w:sdtPr xmlns:w=\"{WORD}\" xmlns:f=\"urn:future\"><w:id w:val=\"17\"/><w:alias w:val=\"Native alias\"/><w:tag w:val=\"author\"/><w:lock w:val=\"sdtLocked\"/><f:preserve f:hint=\"keep\"/></w:sdtPr>");
-    let model=mapped_native_header(&raw,"<w:p><w:r><w:t>Old text</w:t></w:r></w:p>");
-    let (bytes,_)=crate::export_docx_bytes(&model.to_string()).unwrap();let mut archive=zip::ZipArchive::new(Cursor::new(bytes)).unwrap();let mut xml=String::new();
-    archive.by_name("word/header1.xml").unwrap().read_to_string(&mut xml).unwrap();
-    for text in ["Current text","Native alias","sdtLocked","preserve","hint=\"keep\""]{assert!(xml.contains(text));}assert!(!xml.contains("Old text"));
-}
-
-#[test]
-fn a_mapped_control_in_another_story_cannot_prove_an_unmapped_source_wrapper(){
-    let raw=format!("<w:sdtPr xmlns:w=\"{WORD}\"><w:id w:val=\"17\"/></w:sdtPr>");
-    let mut model=mapped_native_header(&raw,"<w:p><w:r><w:t>Old</w:t></w:r></w:p>");
-    model["contentControls"][0]["blockId"]=json!("body");model["contentControls"][0]["blockRange"]=json!({"blockIds":["body"]});model["contentControls"][0]["endOffset"]=json!(4);
-    assert!(crate::export_docx_bytes(&model.to_string()).unwrap_err().message.contains("contentControls"));
-}
-
-#[test]
-fn stale_native_properties_and_duplicate_wrappers_cannot_reuse_a_single_sdt_proof(){
-    let raw=format!("<w:sdtPr xmlns:w=\"{WORD}\"><w:id w:val=\"17\"/><w:alias w:val=\"Native alias\"/></w:sdtPr>");
-    let mut model=mapped_native_header(&raw,"<w:p><w:r><w:t>Old</w:t></w:r></w:p>");
-    model["contentControls"][0]["rawSdtPr"]=json!(raw.replace("Native alias","Stale alias"));
-    assert!(crate::export_docx_bytes(&model.to_string()).unwrap_err().message.contains("contentControls"));
-    let mut model=mapped_native_header(&raw,"<w:p><w:r><w:t>Old</w:t></w:r></w:p>");
-    model["sectionHeaderFooters"]["first"]["storyContent"]["header"]["metadata"]["officeSource"]["xml"]=json!(format!("<w:hdr xmlns:w=\"{WORD}\"><w:sdt>{raw}<w:sdtContent><w:p/></w:sdtContent></w:sdt><w:sdt>{raw}<w:sdtContent><w:p/></w:sdtContent></w:sdt></w:hdr>"));
-    assert!(crate::export_docx_bytes(&model.to_string()).unwrap_err().message.contains("contentControls"));
-}
-
-#[test]
-fn a_proven_sdt_does_not_hide_unsupported_actual_content_or_wrapper_attributes(){
-    let raw=format!("<w:sdtPr xmlns:w=\"{WORD}\"><w:id w:val=\"17\"/></w:sdtPr>");
-    for (body,feature) in [("<w:p><w:r><w:drawing/></w:r></w:p>","drawing"),("<w:p><w:ins><w:r><w:t>Added</w:t></w:r></w:ins></w:p>","trackedChanges")]{
-        let model=mapped_native_header(&raw,body);assert!(crate::export_docx_bytes(&model.to_string()).unwrap_err().message.contains(feature));
+fn mapped_native_story_sdt_preserves_alias_locks_and_unknown_namespaced_properties() {
+    let raw = format!(
+        "<w:sdtPr xmlns:w=\"{WORD}\" xmlns:f=\"urn:future\"><w:id w:val=\"17\"/><w:alias w:val=\"Native alias\"/><w:tag w:val=\"author\"/><w:lock w:val=\"sdtLocked\"/><f:preserve f:hint=\"keep\"/></w:sdtPr>"
+    );
+    let model = mapped_native_header(&raw, "<w:p><w:r><w:t>Old text</w:t></w:r></w:p>");
+    let (bytes, _) = crate::export_docx_bytes(&model.to_string()).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("word/header1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    for text in [
+        "Current text",
+        "Native alias",
+        "sdtLocked",
+        "preserve",
+        "hint=\"keep\"",
+    ] {
+        assert!(xml.contains(text));
     }
-    let mut model=mapped_native_header(&raw,"<w:p/>");
+    assert!(!xml.contains("Old text"));
+}
+
+#[test]
+fn a_mapped_control_in_another_story_cannot_prove_an_unmapped_source_wrapper() {
+    let raw = format!("<w:sdtPr xmlns:w=\"{WORD}\"><w:id w:val=\"17\"/></w:sdtPr>");
+    let mut model = mapped_native_header(&raw, "<w:p><w:r><w:t>Old</w:t></w:r></w:p>");
+    model["contentControls"][0]["blockId"] = json!("body");
+    model["contentControls"][0]["blockRange"] = json!({"blockIds":["body"]});
+    model["contentControls"][0]["endOffset"] = json!(4);
+    assert!(
+        crate::export_docx_bytes(&model.to_string())
+            .unwrap_err()
+            .message
+            .contains("contentControls")
+    );
+}
+
+#[test]
+fn stale_native_properties_and_duplicate_wrappers_cannot_reuse_a_single_sdt_proof() {
+    let raw = format!(
+        "<w:sdtPr xmlns:w=\"{WORD}\"><w:id w:val=\"17\"/><w:alias w:val=\"Native alias\"/></w:sdtPr>"
+    );
+    let mut model = mapped_native_header(&raw, "<w:p><w:r><w:t>Old</w:t></w:r></w:p>");
+    model["contentControls"][0]["rawSdtPr"] = json!(raw.replace("Native alias", "Stale alias"));
+    assert!(
+        crate::export_docx_bytes(&model.to_string())
+            .unwrap_err()
+            .message
+            .contains("contentControls")
+    );
+    let mut model = mapped_native_header(&raw, "<w:p><w:r><w:t>Old</w:t></w:r></w:p>");
+    model["sectionHeaderFooters"]["first"]["storyContent"]["header"]["metadata"]["officeSource"]
+        ["xml"] = json!(format!(
+        "<w:hdr xmlns:w=\"{WORD}\"><w:sdt>{raw}<w:sdtContent><w:p/></w:sdtContent></w:sdt><w:sdt>{raw}<w:sdtContent><w:p/></w:sdtContent></w:sdt></w:hdr>"
+    ));
+    assert!(
+        crate::export_docx_bytes(&model.to_string())
+            .unwrap_err()
+            .message
+            .contains("contentControls")
+    );
+}
+
+#[test]
+fn a_proven_sdt_does_not_hide_unsupported_actual_content_or_wrapper_attributes() {
+    let raw = format!("<w:sdtPr xmlns:w=\"{WORD}\"><w:id w:val=\"17\"/></w:sdtPr>");
+    for (body, feature) in [
+        ("<w:p><w:r><w:drawing/></w:r></w:p>", "drawing"),
+        (
+            "<w:p><w:ins><w:r><w:t>Added</w:t></w:r></w:ins></w:p>",
+            "trackedChanges",
+        ),
+    ] {
+        let model = mapped_native_header(&raw, body);
+        assert!(
+            crate::export_docx_bytes(&model.to_string())
+                .unwrap_err()
+                .message
+                .contains(feature)
+        );
+    }
+    let mut model = mapped_native_header(&raw, "<w:p/>");
     let xml=model["sectionHeaderFooters"]["first"]["storyContent"]["header"]["metadata"]["officeSource"]["xml"].as_str().unwrap().replace("<w:sdt>","<w:sdt w:custom=\"keep\">");
-    model["sectionHeaderFooters"]["first"]["storyContent"]["header"]["metadata"]["officeSource"]["xml"]=json!(xml);
-    assert!(crate::export_docx_bytes(&model.to_string()).unwrap_err().message.contains("contentControlWrapperAttributes"));
+    model["sectionHeaderFooters"]["first"]["storyContent"]["header"]["metadata"]["officeSource"]
+        ["xml"] = json!(xml);
+    assert!(
+        crate::export_docx_bytes(&model.to_string())
+            .unwrap_err()
+            .message
+            .contains("contentControlWrapperAttributes")
+    );
 }

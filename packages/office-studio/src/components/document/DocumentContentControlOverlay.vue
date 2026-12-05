@@ -290,8 +290,8 @@ defineExpose({ cancelInteraction, openSelectedValue })
         :aria-label="`编辑${label(valueAnchor.geometry.control)}`" :aria-expanded="editor?.anchorKey === valueAnchor.key"
         aria-haspopup="dialog" aria-keyshortcuts="Alt+ArrowDown" @pointerdown.stop @dblclick.stop
         @pointerenter="emit('anchor-hover', true)" @pointerleave="emit('anchor-hover', false)">
-        <CalendarDays v-if="valueAnchor.geometry.control.type === 'date'" :size="14" />
-        <Pencil v-else-if="textInput(valueAnchor.geometry.control)" :size="14" /><ChevronDown v-else :size="14" />
+        <template #icon><CalendarDays v-if="valueAnchor.geometry.control.type === 'date'" :size="14" />
+          <Pencil v-else-if="textInput(valueAnchor.geometry.control)" :size="14" /><ChevronDown v-else :size="14" /></template>
       </Button>
     </Popover>
     <Tooltip v-if="selectedLabel" :title="`选择${label(selectedLabel.geometry.control)}`">

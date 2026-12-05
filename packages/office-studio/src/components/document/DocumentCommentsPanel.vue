@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Button, Card, Dropdown, Form, FormItem, Select, Tooltip, theme , TextArea } from 'antdv-next'
+import '../../platform/ribbon/office-menu-popup.css'
 import { CircleCheck, MoreHorizontal, Plus, Reply, RotateCcw, Trash2, X } from 'lucide-vue-next'
 import { computed, inject, nextTick, ref, watch } from 'vue'
 import type { DocumentCommentMessage, DocumentThreadComment } from '../../domain/model.ts'
@@ -172,10 +173,12 @@ async function submitReply(commentId: string) {
 }
 
 function messageMenu(comment: DocumentThreadComment, message: DocumentCommentMessage) {
+  const disabled = !props.canComment || controlsBusy.value || !props.comments[comment.id] || props.comments[comment.id]?.resolved || message.authorId !== props.currentUserId
   return {
+    rootClass: 'office-command-menu',
     items: [
-      { key: 'edit', label: t('doc.comments.edit', 'Edit') },
-      { key: 'delete', label: t('doc.comments.delete-message', 'Delete comment') },
+      { key: 'edit', label: t('doc.comments.edit', 'Edit'), disabled },
+      { key: 'delete', label: t('doc.comments.delete-message', 'Delete comment'), disabled },
     ],
     onClick: ({ key }: { key: string | number }) => {
       if (!props.canComment || controlsBusy.value || props.comments[comment.id]?.resolved || message.authorId !== props.currentUserId) return
@@ -224,7 +227,7 @@ async function submitEdit(comment: DocumentThreadComment, message: DocumentComme
       <div class="document-comments__header-actions">
         <Select v-model:value="filter" class="document-comments__filter" :options="filterOptions" :aria-label="t('doc.comments.filter.label', 'Filter comments')" />
         <Tooltip :title="t('doc.comments.close', 'Close comments')">
-          <Button type="text" :aria-label="t('doc.comments.close', 'Close comments')" @click="emit('close')"><X :size="16" aria-hidden="true" /></Button>
+          <Button type="text" :aria-label="t('doc.comments.close', 'Close comments')" @click="emit('close')"><template #icon><X :size="16" aria-hidden="true" /></template></Button>
         </Tooltip>
       </div>
     </header>
@@ -247,10 +250,10 @@ async function submitEdit(comment: DocumentThreadComment, message: DocumentComme
           </Button>
           <div class="document-comments__thread-actions">
             <Tooltip v-if="canComment" :title="t(comment.resolved ? 'doc.comments.reopen' : 'doc.comments.resolve', comment.resolved ? 'Reopen' : 'Resolve')">
-              <Button type="text" size="small" :aria-label="t(comment.resolved ? 'doc.comments.reopen' : 'doc.comments.resolve', comment.resolved ? 'Reopen' : 'Resolve')" :disabled="controlsBusy" @click.stop="emit('resolve', comment.id, !comment.resolved)"><component :is="comment.resolved ? RotateCcw : CircleCheck" :size="16" aria-hidden="true" /></Button>
+              <Button type="text" size="small" :aria-label="t(comment.resolved ? 'doc.comments.reopen' : 'doc.comments.resolve', comment.resolved ? 'Reopen' : 'Resolve')" :disabled="controlsBusy" @click.stop="emit('resolve', comment.id, !comment.resolved)"><template #icon><component :is="comment.resolved ? RotateCcw : CircleCheck" :size="16" aria-hidden="true" /></template></Button>
             </Tooltip>
             <Tooltip v-if="deletableCommentIds.includes(comment.id)" :title="t('doc.comments.delete', 'Delete thread')">
-              <Button type="text" size="small" danger :aria-label="t('doc.comments.delete', 'Delete thread')" :disabled="controlsBusy" @click.stop="emit('delete', comment.id)"><Trash2 :size="16" aria-hidden="true" /></Button>
+              <Button type="text" size="small" danger :aria-label="t('doc.comments.delete', 'Delete thread')" :disabled="controlsBusy" @click.stop="emit('delete', comment.id)"><template #icon><Trash2 :size="16" aria-hidden="true" /></template></Button>
             </Tooltip>
           </div>
         </div>
@@ -259,10 +262,10 @@ async function submitEdit(comment: DocumentThreadComment, message: DocumentComme
             <strong>{{ message.authorName }}</strong>
             <time :datetime="message.createdAt">{{ formatDate(message.createdAt) }}</time>
             <Tooltip v-if="canComment && !comment.resolved" :title="t('doc.comments.reply', 'Reply')">
-              <Button class="document-comments__reply-trigger" type="text" size="small" :aria-label="t('doc.comments.reply', 'Reply')" :disabled="controlsBusy" @click.stop="beginReply(comment.id, message)"><Reply :size="16" aria-hidden="true" /></Button>
+              <Button class="document-comments__reply-trigger" type="text" size="small" :aria-label="t('doc.comments.reply', 'Reply')" :disabled="controlsBusy" @click.stop="beginReply(comment.id, message)"><template #icon><Reply :size="16" aria-hidden="true" /></template></Button>
             </Tooltip>
-            <Dropdown v-if="canComment && message.authorId === currentUserId && !comment.resolved" :trigger="['click']" placement="bottomRight" :menu="messageMenu(comment, message)">
-              <Button class="document-comments__more-trigger" type="text" size="small" :aria-label="t('doc.comments.more', 'More')" :disabled="controlsBusy" @click.stop><MoreHorizontal :size="16" aria-hidden="true" /></Button>
+            <Dropdown v-if="canComment && message.authorId === currentUserId && !comment.resolved" :trigger="['click']" :disabled="controlsBusy" placement="bottomRight" :menu="messageMenu(comment, message)">
+              <Button class="document-comments__more-trigger" type="text" size="small" :aria-label="t('doc.comments.more', 'More')" :disabled="controlsBusy" @click.stop><template #icon><MoreHorizontal :size="16" aria-hidden="true" /></template></Button>
             </Dropdown>
           </div>
           <Form v-if="editingMessage?.commentId === comment.id && editingMessage.messageId === message.id" class="document-comments__edit" layout="vertical" @click.stop @finish="submitEdit(comment, message)">
@@ -292,7 +295,7 @@ async function submitEdit(comment: DocumentThreadComment, message: DocumentComme
     <div v-else class="document-comments__empty">
       <span>{{ t('doc.comments.empty', 'No comments yet') }}</span>
       <Button v-if="filter !== 'all'" size="small" @click="resetFilter">{{ t('doc.comments.filter.reset', 'Show all comments') }}</Button>
-      <Button v-if="filter === 'all' && canStartCreate" size="small" @click="emit('add')"><Plus :size="16" aria-hidden="true" />{{ t('doc.comments.panel-add', 'Add Comment') }}</Button>
+      <Button v-if="filter === 'all' && canStartCreate" size="small" @click="emit('add')"><template #icon><Plus :size="16" aria-hidden="true" /></template>{{ t('doc.comments.panel-add', 'Add Comment') }}</Button>
     </div>
 
     <Form v-if="canComment && canCreate" class="document-comments__composer" layout="vertical" @finish="submitCreate">

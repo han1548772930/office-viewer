@@ -15,6 +15,9 @@ mod field_cache;
 #[path = "docx_story_source_guard.rs"]
 mod source_guard;
 
+#[path = "docx_story_revision_source.rs"]
+mod revision_source;
+
 #[path = "docx_story_native_watermark.rs"]
 mod native_watermark;
 pub(super) use native_watermark::NativeWatermarkStories;
@@ -96,6 +99,9 @@ fn preserve_source(
     content: &Value,
 ) -> Result<bool, ExportError> {
     let source = get(get(content, "metadata"), "officeSource");
+    if revision_source::requires_rewrite(content, &context.revisions)? {
+        return Ok(false);
+    }
     if source.is_null() {
         return Ok(false);
     }

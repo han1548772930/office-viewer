@@ -57,7 +57,7 @@ export function readSparklineSeries(spec: SparklineSpec, sheet: ExcelSheetView, 
     const value = readSparklineSample(point.sheet?.cells[sparklineCellAddress(point.row, point.column)], settings, point.value, date1904)
     samples.push(value); indices.push(index)
     if (date !== null && date !== undefined) { positions.push(date); minDate = Math.min(minDate, date); maxDate = Math.max(maxDate, date) }
-    if (typeof value === 'number') { const transformed = settings.type === 'winloss' ? Math.sign(value) : value; min = Math.min(min, transformed); max = Math.max(max, transformed); numericCount++ }
+    if (typeof value === 'number') { min = Math.min(min, value); max = Math.max(max, value); numericCount++ }
   }
   if (datePoints && datePoints.length !== sourceCount) return undefined
   const x = Float64Array.from(samples, (_, index) => datePoints ? sparklineDatePosition(positions[index]!, minDate, maxDate) : samples.length === 1 ? .5 : index / (samples.length - 1))

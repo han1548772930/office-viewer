@@ -200,9 +200,10 @@ function projectedStoryLocks(content: DocumentStoryContent, scoped: DocumentMode
 }
 
 /** Commit only this host and its anchors into the caller's detached full-document candidate. */
-export function applyDocumentBlockHostModel(model: DocumentModel, host: DocumentAuxiliaryBlockHost, scoped: DocumentModel): void {
-  const previous = resolveDocumentBlockHost(model, host)
-  if (previous.linked) throw new Error('请先取消“链接到前一节”再编辑页眉页脚块内容。')
+export function applyDocumentBlockHostModel(model: DocumentModel, host: DocumentAuxiliaryBlockHost, scoped: DocumentModel,
+  options: { stored?: boolean } = {}): void {
+  const previous = options.stored ? resolveDocumentStoredBlockHost(model, host) : resolveDocumentBlockHost(model, host)
+  if (previous.linked && !options.stored) throw new Error('请先取消“链接到前一节”再编辑页眉页脚块内容。')
   const drawingState = mergeDocumentDrawingHostState(model, previous.sourceHost, scoped)
   validateDocumentStoryBlocks(scoped.blocks)
   const oldIds = blockIds(previous.content.blocks!), nextIds = blockIds(scoped.blocks), allIds = new Set([...oldIds, ...nextIds])
@@ -217,7 +218,9 @@ export function applyDocumentBlockHostModel(model: DocumentModel, host: Document
   if (locks === undefined) delete content.locks
   else content.locks = locks
   if (host.kind === 'story') {
-    const section = resolveSectionHeaderFooter(model, host.sectionId), projection = projectDocumentStoryBlocks(content)
+    const section = options.stored ? { ...EMPTY_SECTION_HEADER_FOOTER, ...model.sectionHeaderFooters?.[host.sectionId] }
+      : resolveSectionHeaderFooter(model, host.sectionId)
+    const projection = projectDocumentStoryBlocks(content)
     section[host.story] = projection.text
     section.storyContent = { ...section.storyContent, [host.story]: content }
     section.pageFields = [...(section.pageFields ?? []).filter(field => field.story !== host.story), ...projection.pageFields.map(field => ({ ...field, story: host.story }))]

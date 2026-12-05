@@ -31,7 +31,7 @@ const direction = inject(OfficeDirectionKey, ref<'ltr' | 'rtl'>('ltr'))
 const translate = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const labels = computed(() => documentCharacterUiLabels(locale.value))
 const { token } = theme.useToken()
-const columns = ref(10), pickerWidth = ref(420)
+const columns = ref(10), pickerWidth = ref(420), listHeight = ref(200)
 const pickerStyle = computed(() => ({ '--character-text': token.value.colorText, '--character-secondary-text': token.value.colorTextSecondary,
   '--character-disabled-text': token.value.colorTextDisabled, '--character-columns': columns.value,
   '--character-surface': token.value.colorBgElevated, '--character-border': token.value.colorBorderSecondary,
@@ -85,6 +85,10 @@ function leaveHint(event: Event): void {
   // Moving the pointer away does not remove a keyboard user's focused hint.
   if (event.type === 'mouseleave' && event.currentTarget === root.value?.ownerDocument.activeElement) return
   closeHint()
+}
+function onPickerFocus(event: FocusEvent): void {
+  const target = event.target as HTMLElement | null
+  if (!target?.dataset.characterKey && !target?.dataset.variantsTrigger) closeHint()
 }
 function closeCharacterOverlays(): void { closeHint(); variantMenuKey.value = undefined; variantAnchor.value = undefined }
 
@@ -263,6 +267,16 @@ watch(root, (owner, _previous, cleanup) => {
     if (pickerWidth.value !== width) closeCharacterOverlays()
     pickerWidth.value = width
     if (columns.value !== nextColumns) { invalidateNavigation(); columns.value = nextColumns }
+    const flowChildren = [...owner.children].filter((element): element is HTMLElement => element instanceof ownerDocument.defaultView!.HTMLElement
+      && !element.classList.contains('document-character-picker__overlay-anchor'))
+    const chrome = flowChildren.reduce((height, element) => height + (element.classList.contains('document-character-picker__list') || element.classList.contains('document-character-picker__empty') ? 0 : element.offsetHeight), 0)
+      + Math.max(0, flowChildren.length - 1) * 6
+    const popup = owner.closest<HTMLElement>('.ribbon-component-popup'), popupStyle = popup && view?.getComputedStyle(popup)
+    const popupLimit = popupStyle ? Number.parseFloat(popupStyle.maxHeight) : Number.NaN
+    const padding = popupStyle ? ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'].reduce((sum, key) => sum + (Number.parseFloat(popupStyle[key as keyof CSSStyleDeclaration] as string) || 0), 0) : 0
+    const limit = Number.isFinite(popupLimit) ? popupLimit - padding : (view?.visualViewport?.height ?? view?.innerHeight ?? 800) - 32
+    const nextHeight = Math.max(64, Math.min(200, Math.floor(limit - chrome)))
+    if (nextHeight !== listHeight.value) { closeCharacterOverlays(); listHeight.value = nextHeight }
   }
   const observer = view?.ResizeObserver ? new view.ResizeObserver(resize) : undefined
   observer?.observe(owner); resize()
@@ -280,10 +294,11 @@ watch(root, (owner, _previous, cleanup) => {
   }
   const blur = () => closeCharacterOverlays()
   ownerDocument.addEventListener('pointerdown', outside, true)
+  ownerDocument.addEventListener('focusin', outside, true)
   ownerDocument.addEventListener('scroll', scroll, true)
   view?.addEventListener('blur', blur); view?.addEventListener('resize', resize)
   cleanup(() => {
-    observer?.disconnect(); ownerDocument.removeEventListener('pointerdown', outside, true); ownerDocument.removeEventListener('scroll', scroll, true)
+    observer?.disconnect(); ownerDocument.removeEventListener('pointerdown', outside, true); ownerDocument.removeEventListener('focusin', outside, true); ownerDocument.removeEventListener('scroll', scroll, true)
     view?.removeEventListener('blur', blur); view?.removeEventListener('resize', resize); closeCharacterOverlays()
   })
 }, { flush: 'post' })
@@ -293,7 +308,7 @@ onBeforeUnmount(() => { disposed = true; localeGeneration++; invalidateNavigatio
 
 <template>
   <ConfigProvider :theme="controlTheme">
-    <section ref="root" class="document-character-picker" :style="pickerStyle" :dir="direction" :data-character-mode="mode" :aria-label="labels.list[mode]">
+    <section ref="root" class="document-character-picker" :style="pickerStyle" :dir="direction" :data-character-mode="mode" :aria-label="labels.list[mode]" @focusin="onPickerFocus" @keydown.esc="closeHint">
       <Form class="document-character-picker__search" :disabled="controlsDisabled" @submit.prevent>
         <FormItem no-style>
           <Input v-model:value="query" :aria-label="labels.search" :placeholder="labels.search" allow-clear :disabled="controlsDisabled"
@@ -303,11 +318,11 @@ onBeforeUnmount(() => { disposed = true; localeGeneration++; invalidateNavigatio
           </Input>
         </FormItem>
         <template v-if="mode === 'emoji'">
-          <Tooltip :title="labels.random" :trigger="['hover', 'focus']"><Button type="text" class="document-character-picker__utility" :disabled="controlsDisabled" :aria-label="labels.random" @click="insertRandom"><Shuffle :size="16" /></Button></Tooltip>
+          <Tooltip :title="labels.random" :trigger="['hover', 'focus']"><Button type="text" class="document-character-picker__utility" :disabled="controlsDisabled" :aria-label="labels.random" @click="insertRandom"><template #icon><Shuffle :size="16" /></template></Button></Tooltip>
           <Popover :open="toneMenuOpen && !controlsDisabled" trigger="click" placement="bottomRight" @open-change="value => { if (!controlsDisabled || !value) toneMenuOpen = value }">
-            <Tooltip :title="text('skin-tone', labels.skinTone)" :trigger="['hover', 'focus']"><Button type="text" class="document-character-picker__utility" :disabled="controlsDisabled" :aria-label="text('skin-tone', labels.skinTone)" data-tone-trigger="tone">{{ currentSkinTone.emoji }}<ChevronDown :size="10" /></Button></Tooltip>
+            <Tooltip :title="text('skin-tone', labels.skinTone)" :trigger="['hover', 'focus']"><Button type="text" class="document-character-picker__utility" icon-placement="end" :disabled="controlsDisabled" :aria-label="text('skin-tone', labels.skinTone)" data-tone-trigger="tone">{{ currentSkinTone.emoji }}<template #icon><ChevronDown :size="10" /></template></Button></Tooltip>
             <template #content>
-              <Form class="document-character-picker__tone-menu" :disabled="controlsDisabled" :style="pickerStyle" @submit.prevent @keydown.esc.stop.prevent="closeToneMenu(true)">
+              <Form class="document-character-picker__tone-menu" layout="vertical" :disabled="controlsDisabled" :style="pickerStyle" @submit.prevent @keydown.esc.stop.prevent="closeToneMenu(true)">
                 <FormItem :label="text('skin-tone', labels.skinTone)">
                   <RadioGroup :value="preferences.skinTone" :disabled="controlsDisabled" size="small" @update:value="setSkinTone">
                     <Tooltip v-for="tone in skinToneOptions" :key="tone.value" :title="tone.title" :trigger="['hover', 'focus']"><RadioButton :value="tone.value" :disabled="controlsDisabled"><span>{{ tone.emoji }}</span><span class="document-character-picker__sr-only">{{ tone.title }}</span></RadioButton></Tooltip>
@@ -319,7 +334,7 @@ onBeforeUnmount(() => { disposed = true; localeGeneration++; invalidateNavigatio
         </template>
       </Form>
       <Alert v-if="localeError" type="error" show-icon :title="text('load-error', labels.loadError)"><template #action><Button size="small" :disabled="controlsDisabled" @click="loadLocale">{{ text('retry', labels.retry) }}</Button></template></Alert>
-      <Listy v-if="rowModel.rows.length" ref="listRef" class="document-character-picker__list" :items="rowModel.rows" row-key="key" :height="200" virtual :row-hoverable="false" :styles="listStyles" :aria-label="labels.list[mode]" @scroll="onScroll">
+      <Listy v-if="rowModel.rows.length" ref="listRef" class="document-character-picker__list" :style="{ height: `${listHeight}px` }" :items="rowModel.rows" row-key="key" :height="listHeight" virtual :row-hoverable="false" :styles="listStyles" :aria-label="labels.list[mode]" @scroll="onScroll">
         <template #itemRender="row: DocumentCharacterRow">
           <div v-if="row.type === 'header'" class="document-character-picker__heading" :data-character-section="row.sectionKey">{{ row.title }}</div>
           <div v-else class="document-character-picker__row">
@@ -331,12 +346,12 @@ onBeforeUnmount(() => { disposed = true; localeGeneration++; invalidateNavigatio
               <Button v-if="item.variants?.length" type="text" class="document-character-picker__variants-trigger" :disabled="controlsDisabled"
                 :aria-label="`${item.title}, ${labels.more}`" :data-variants-trigger="item.key" aria-haspopup="dialog" :aria-expanded="variantMenuKey === item.key"
                 @focus="showHint($event, item, true)" @blur="leaveHint" @mouseenter="showHint($event, item, true)" @mouseleave="leaveHint"
-                @click="openVariants($event, item)" @keydown.esc.stop.prevent="closeVariantMenu(item.key, true)"><ChevronDown :size="10" /></Button>
+                @click="openVariants($event, item)" @keydown.esc.stop.prevent="closeVariantMenu(item.key, true)"><template #icon><ChevronDown :size="10" /></template></Button>
             </div>
           </div>
         </template>
       </Listy>
-      <div v-else class="document-character-picker__empty" role="status">{{ mode === 'emoji' ? labels.noResults : text('no-symbols', labels.noSymbols) }}</div>
+      <div v-else class="document-character-picker__empty" :style="{ height: `${listHeight}px` }" role="status">{{ mode === 'emoji' ? labels.noResults : text('no-symbols', labels.noSymbols) }}</div>
       <Tooltip v-if="hint" :open="!controlsDisabled" :title="hint.title" :trigger="[]" placement="top" destroy-on-hidden :classes="{ root: 'document-character-picker__shared-hint' }">
         <span class="document-character-picker__overlay-anchor" :style="hint.style" aria-hidden="true" />
       </Tooltip>
@@ -389,7 +404,7 @@ onBeforeUnmount(() => { disposed = true; localeGeneration++; invalidateNavigatio
 .document-character-picker__cell :deep(.ant-btn:not(:disabled):focus-visible), .document-character-picker__variants :deep(.ant-btn:not(:disabled):focus-visible) { outline: 1px solid var(--character-primary); outline-offset: -1px; }
 .document-character-picker__cell :deep(.document-character-picker__variants-trigger.ant-btn) { position: absolute; inset-inline-end: 0; bottom: 0; width: 12px; min-width: 12px; height: 12px; padding: 0; border-radius: 3px; color: var(--character-secondary-text); background: var(--character-surface); }
 .document-character-picker__variants { display: grid; width: 212px; max-width: calc(100vw - 48px); grid-template-columns: repeat(auto-fit, 32px); gap: 4px; max-height: min(272px, calc(100dvh - 64px)); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
-.document-character-picker__tone-menu { margin: 0; }
+.document-character-picker__tone-menu { margin: 0; width: min(216px, calc(100vw - 48px)); }
 .document-character-picker__tone-menu :deep(.ant-form-item) { margin-bottom: 0; }
 .document-character-picker__tone-menu :deep(.ant-radio-group) { display: flex; flex-wrap: wrap; }
 .document-character-picker__tone-menu :deep(.ant-radio-button-wrapper) { display: inline-flex; align-items: center; justify-content: center; }

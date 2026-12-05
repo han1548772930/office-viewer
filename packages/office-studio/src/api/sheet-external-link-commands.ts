@@ -3,7 +3,7 @@ import type { Disposable } from './events.ts'
 import { createOfficeParserClient, type ImportOptions, type OfficeParserClient } from '../services/wasmAdapter.ts'
 import { canNativeWorkbookStructure } from '../features/sheet-protection/workbook-native-capabilities.ts'
 import { canViewWorksheetProtection } from '../features/sheet-protection/range-protection.ts'
-import { applyExternalWorkbookLinkChange, captureExternalWorkbookCache, resolvedExternalWorkbookSlots, validateExternalRefreshSources,
+import { applyExternalWorkbookLinkChange, captureExternalWorkbookCache, externalWorkbookRefreshUnchanged, resolvedExternalWorkbookSlots, validateExternalRefreshSources,
   type ExternalWorkbookLinkChange, type ExternalWorkbookLinkSource } from '../features/sheet-workbench/sheet-external-link-service.ts'
 import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook-command-guards.ts'
 import { WORKBOOK_EXTERNAL_CACHE_CELLS, WORKBOOK_EXTERNAL_LINK_LIMIT, type WorkbookExternalLink } from '../domain/sheet-external-links.ts'
@@ -15,7 +15,26 @@ export interface ExternalWorkbookLinkRuntime { file?: File; files?: readonly Fil
 export interface WorkbookExternalLinkSourceRequest { unitId: string; userId: string; slot: number; target: string; signal: AbortSignal }
 /** Instance-owned integrations may return a permitted File. No stored link is fetched by Office Studio. */
 export type WorkbookExternalLinkSourceResolver = (request: WorkbookExternalLinkSourceRequest) => File | undefined | Promise<File | undefined>
+function resolveSource(resolver: WorkbookExternalLinkSourceResolver, request: WorkbookExternalLinkSourceRequest): Promise<File | undefined> {
+  const { signal } = request
+  signal.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    const abort = () => { signal.removeEventListener('abort', abort); reject(signal.reason) }
+    signal.addEventListener('abort', abort, { once: true })
+    // A host promise may ignore cancellation. Detach the command immediately,
+    // and still observe a late rejection without accepting a stale file.
+    Promise.resolve().then(() => { signal.throwIfAborted(); return resolver(request) }).then(value => {
+      signal.removeEventListener('abort', abort)
+      if (signal.aborted) reject(signal.reason); else resolve(value)
+    }, error => { signal.removeEventListener('abort', abort); reject(error) })
+  })
+}
 const owners = new WeakMap<object, ExternalWorkbookLinkRuntime>()
+const taskUnits = new WeakMap<OfficeStudio, Set<Map<AbortController, string>>>()
+export function workbookExternalLinkTaskRunning(api: OfficeStudio, unitId: string): boolean {
+  for (const tasks of taskUnits.get(api.authority ?? api) ?? []) for (const owner of tasks.values()) if (owner === unitId) return true
+  return false
+}
 /** The source handle is local to a command owner, never sent to observers or history. */
 export function bindExternalWorkbookLinkRuntime<T extends object>(input: T, runtime: ExternalWorkbookLinkRuntime): T {
   owners.set(input, runtime)
@@ -89,8 +108,13 @@ function commandInput(input: unknown): ExternalWorkbookLinkCommandInput {
 }
 
 export function registerWorkbookExternalLinkCommands(api: OfficeStudio, parserFactory: () => OfficeParserClient = createOfficeParserClient): Disposable {
-  const tasks = new Set<AbortController>()
-  const disposedWorkbook = api.events?.addEvent('WorkbookDisposed', ({ workbookId }) => forgetWorkbookExternalLinkStartup(api, workbookId))
+  const tasks = new Map<AbortController, string>()
+  const authority = api.authority ?? api, instanceTasks = taskUnits.get(authority) ?? new Set<Map<AbortController, string>>()
+  instanceTasks.add(tasks); taskUnits.set(authority, instanceTasks)
+  const disposedWorkbook = api.events?.addEvent('WorkbookDisposed', ({ workbookId }) => {
+    forgetWorkbookExternalLinkStartup(api, workbookId)
+    for (const [task, unitId] of tasks) if (unitId === workbookId) task.abort()
+  })
   const registeredOpen = api.registerCommand<{ unitId: string }, boolean>(WORKBOOK_EXTERNAL_LINK_COMMANDS.open, input => {
     if (!input || typeof input.unitId !== 'string' || !api.getWorkbookModel(input.unitId) || api.isDisposed) return false
     api.assertContentReadAllowed(input.unitId)
@@ -113,7 +137,7 @@ export function registerWorkbookExternalLinkCommands(api: OfficeStudio, parserFa
       api.assertContentReadAllowed(unitId)
       if (!canNativeWorkbookStructure(model) || !model.sheets.some(sheet => canViewWorksheetProtection(sheet, userId))) throw new Error('当前工作簿不允许管理外部链接。')
     }
-    current(); tasks.add(controller)
+    current(); tasks.set(controller, unitId)
     runtime?.signal?.addEventListener('abort', cancel, { once: true })
     try {
       let cache: WorkbookExternalLink | undefined, batch: Map<number, WorkbookExternalLink> | undefined
@@ -123,7 +147,7 @@ export function registerWorkbookExternalLinkCommands(api: OfficeStudio, parserFa
         let cells = 0, textUnits = 0
         for (const { slot, target } of resolvedExternalWorkbookSlots(model!.externalLinks?.links ?? [], input.slots)) {
           current()
-          const file = await resolve({ unitId, userId, slot, target, signal: controller.signal })
+          const file = await resolveSource(resolve, { unitId, userId, slot, target, signal: controller.signal })
           current()
           if (!file) throw new Error(`没有为链接 [${slot}] 提供受信任的源文件；仍使用已有缓存。`)
           const source = await parseExternalWorkbookFile(file, { signal: controller.signal, unitId, baseRevision: revision,
@@ -145,11 +169,22 @@ export function registerWorkbookExternalLinkCommands(api: OfficeStudio, parserFa
         cache = await captureExternalWorkbookCache(source, userId, current)
       }
       current()
+      // An unchanged periodic receipt must not clone/recalculate the workbook,
+      // create undo entries or mark a saved document dirty.
+      const unchanged = externalWorkbookRefreshUnchanged(model!, input, cache, batch)
+      current()
+      if (unchanged) return false
       return await api.commitWorkbookAsync(unitId, '工作簿外部链接', draft => applyExternalWorkbookLinkChange(draft, input, userId, cache, batch), {
         recalculate: input.kind !== 'updateMode', expectedRevision: revision, expectedHistoryGeneration: generation,
         assertCurrent: current, signal: controller.signal,
       })
     } finally { tasks.delete(controller); runtime?.signal?.removeEventListener('abort', cancel) }
   }, { asynchronous: true })
-  return { dispose: () => { registeredOpen.dispose(); registered.dispose(); disposedWorkbook?.dispose(); for (const task of tasks) task.abort(); tasks.clear(); releaseExternalLinkEditors(api) } }
+  return { dispose: () => {
+    registeredOpen.dispose(); registered.dispose(); disposedWorkbook?.dispose()
+    for (const task of tasks.keys()) task.abort()
+    tasks.clear(); instanceTasks.delete(tasks)
+    if (!instanceTasks.size) taskUnits.delete(authority)
+    releaseExternalLinkEditors(api)
+  } }
 }

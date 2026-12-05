@@ -6,6 +6,9 @@ import { mapFormulaIdentifiers, visitFormulaIdentifiers, type FormulaIdentifier 
 import { readFormulaDefinedNames, type FormulaDefinedName as SourceName, type FormulaDefinedNameKey as NameKey } from '../formula/formula-defined-names'
 import { composeFormulaImportAliases, formulaCellUsesCalendar, readFormulaCalendarValue, readFormulaImportAliases, readFormulaImportSource } from '../formula/formula-import-context'
 import { rewriteFormulaImportCell } from '../formula/formula-import-context'
+import { mapExternalFormulaSlots } from '../formula/formula-external-slots.ts'
+import type { WorkbookExternalLink, WorkbookExternalLinks } from '../../domain/sheet-external-links.ts'
+import { rebindExternalWorkbookLinks } from '../sheet-workbench/sheet-external-link-rebind.ts'
 import { formulaSpillRange, readFormulaSpill, readFormulaSpillOwner } from '../formula/formula-spill'
 import { parseSheetHyperlinkTarget } from '../sheet-workbench/sheet-hyperlink'
 import { moveSheetClipboardHyperlink } from '../sheet-workbench/sheet-clipboard-references'
@@ -55,6 +58,9 @@ export interface ChartSourceImportPlan {
   readonly diagnostics: readonly string[]
   readonly estimatedBytes: number
   readonly copiedCells: number
+  /** Exact target catalog captured before binding its workbook-local slots. */
+  readonly externalLinksBase?: string
+  readonly externalLinks?: WorkbookExternalLinks
 }
 export interface ChartSourceImportOptions extends ChartComputePreparationContext { userId: string; targetSheetId: string }
 
@@ -108,6 +114,7 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
   charge(sourceImages, 128)
   const queue: Array<{ sheetId: string; range: CellRange }> = [], ranges = new Map<string, CellRange[]>(), cells = new Map<string, Record<string, SpreadsheetCell>>()
   const formulas: Array<{ formula: string; owner: string }> = []
+  const externalSlots = new Set<number>(), externalSources = new Map<number, WorkbookExternalLink>()
   const selectedTables = new Map<string, SheetTableModel>(), selectedPivots = new Map<string, PivotTableModel>(), selectedNames = new Map<string, SourceName>()
   const diagnostics = new Set<string>(), names = sourceNames(source), dateRanges = new Map<string, CellRange[]>()
   const sheetById = new Map(source.sheets.map(sheet => [sheet.id, sheet]))
@@ -192,8 +199,19 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     }
   }
   const inspectFormula = (formula: string, owner: string): void => {
+    mapExternalFormulaSlots(formula, slot => {
+      if (externalSlots.has(slot)) return undefined
+      externalSlots.add(slot)
+      const link = source.externalLinks?.links[slot - 1]
+      const signature = JSON.stringify(link) ?? null
+      charge(signature, 128)
+      sourceState.externalLinks ??= {}
+      sourceState.externalLinks[slot] = signature
+      if (link && link.opaqueXml === undefined) { charge(link, 128); externalSources.set(slot, cloneModel(link)) }
+      return undefined
+    })
     mapFormulaReferenceAreas(formula, area => {
-      if (area.external) { diagnostics.add('external-formula-reference'); return { ...area } }
+      if (area.external) return { ...area }
       const hosts = area.sheetName ? qualifierSheets(source, { ...area, sheetName: area.sheetName }) : [sheetById.get(owner)!]
       if (!hosts.length) { diagnostics.add('unresolved-formula-sheet'); return { ...area } }
       if (area.endSheetName && area.endSheetName.toLowerCase() !== area.sheetName?.toLowerCase()) {
@@ -204,7 +222,7 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
       return { ...area }
     })
     visitFormulaIdentifiers(formula, identifier => {
-      if (identifier.external) { diagnostics.add('external-formula-name'); return }
+      if (identifier.external) return
       if (identifier.kind === 'function') {
         if (/^(?:_xlfn\.)?(?:INDIRECT|OFFSET)$/i.test(identifier.name)) {
           diagnostics.add('dynamic-formula-reference')
@@ -344,6 +362,12 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     return next
   })
   for (const name of selectedNames.values()) if (!name.owner) globalNames.set(name.name.toLowerCase(), uniqueName(name.name, namespace))
+  const externalLinksBase = externalSlots.size ? JSON.stringify(target.externalLinks ?? null) : undefined
+  if (externalLinksBase !== undefined) charge(externalLinksBase)
+  const externalBinding = rebindExternalWorkbookLinks(target, externalSlots, externalSources, false)
+  const externalLinks = externalBinding.catalog !== target.externalLinks ? externalBinding.catalog : undefined
+  if (externalLinks) charge(externalLinks)
+  if ([...externalBinding.slots.values()].some(slot => slot === null)) diagnostics.add('unresolved-external-formula-reference')
   const remapFormula = (formula: string, owner: string, qualify = false): string => {
     let next = mapFormulaIdentifiers(formula, identifier => {
       if (identifier.external || identifier.kind === 'function') return undefined
@@ -369,7 +393,7 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     })
     if (qualify) next = mapFormulaReferenceAreas(next, area => !area.qualifier ? { ...area, qualifier: quoteSheet(sheetNames.get(sheetById.get(owner)!.name.toLowerCase())!),
       sheetName: sheetNames.get(sheetById.get(owner)!.name.toLowerCase())! } : { ...area })
-    return next
+    return mapExternalFormulaSlots(next, slot => externalBinding.slots.get(slot) ?? null)
   }
   const neededStyles = new Set<string>(), neededThemes = new Set<string>()
   const needStyle = (value: SheetStyleSource | undefined): void => { if (typeof value === 'string') neededStyles.add(value) }
@@ -587,7 +611,8 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
   charge(chart, 1024); charge(tables); charge(pivotTables); charge(resourceWorkbook.pivotCaches); charge(importedNames)
   const plan: ChartSourceImportPlan = { version: 1, sourceUnitId: source.id, targetUnitId: target.id, sourceChartId: clipboard.source.chartId, sourceSnapshot: clipboard.source.snapshot, sourceState,
     targetSheetId: options.targetSheetId, chart, sheets, tables, pivotTables, pivotCaches: resourceWorkbook.pivotCaches ?? [], styles, rangeThemes,
-    names: importedNames, images, sourceSheetIds: [...cells.keys()], sourceRanges: queue, diagnostics: [...diagnostics], estimatedBytes, copiedCells }
+    names: importedNames, images, sourceSheetIds: [...cells.keys()], sourceRanges: queue, diagnostics: [...diagnostics], estimatedBytes, copiedCells,
+    ...(externalLinksBase === undefined ? {} : { externalLinksBase }), ...(externalLinks ? { externalLinks } : {}) }
   assertChartSourceImportState(source, plan)
   return plan
 }

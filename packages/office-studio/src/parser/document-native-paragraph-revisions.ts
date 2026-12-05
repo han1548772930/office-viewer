@@ -4,6 +4,8 @@ import { documentParagraphRevisionLayout, documentSupportsParagraphRevisions, pr
 import { runText } from '../features/document/model/document-model'
 import { documentRevisionInlineText } from '../features/document/model/document-revisions'
 import { isDocumentTextBoundary } from '../features/document/model/document-story'
+import { documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
+import { applyDocumentBlockHostModel, documentModelForStoredBlockHost } from '../features/document/services/document-block-host'
 
 const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const rows = (value: unknown): unknown[] => Array.isArray(value) ? value : []
@@ -13,9 +15,12 @@ const normalized = (value: string) => documentRevisionInlineText(value)
 function sourceRef(value: unknown) { return record(rows(record(value).sourceRefs)[0]) }
 function exactBodyOwner(change: Record<string, unknown>, block: DocumentBlock, start: number, end = start): boolean {
   const ref = sourceRef(change)
-  return rows(change.sourceRefs).length === 1 && ref.story === 'body' && ref.nodeId === block.id && ref.offsetEncoding === 'utf-16'
+  const refs = rows(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs)
+  const owned = refs.length ? refs.some(value => sourceKey(record(value)) === sourceKey(ref)) : ref.story === 'body' && ref.nodeId === block.id
+  return rows(change.sourceRefs).length === 1 && owned && ref.offsetEncoding === 'utf-16'
     && ref.start === start && ref.end === end
 }
+const sourceKey = (ref: Record<string, unknown>) => JSON.stringify([ref.partName ?? '', ref.story ?? '', ref.nodeId ?? ''])
 
 function removedRuns(change: Record<string, unknown>, evidence: readonly unknown[], expected: string,
   normalizeRun: (run: unknown, id: string) => InlineRun): InlineRun[] | undefined {
@@ -78,7 +83,8 @@ export interface ImportedParagraphRevisions {
   paragraphs: DocumentParagraphRevision[]
   /** Changes belonging to a paragraph mark are promoted together or retained together. */
   marked: Set<unknown>
-  promoted: boolean
+  promoted: Set<unknown>
+  proofs: Array<{ host: DocumentAuxiliaryBlockHost; blockId: string; ownerRefs: unknown[]; revision: unknown }>
 }
 
 export function applyImportedDocumentParagraphRevisions(model: DocumentModel, input: readonly unknown[],
@@ -86,31 +92,58 @@ export function applyImportedDocumentParagraphRevisions(model: DocumentModel, in
   const group = new Map<string, unknown[]>(), marked = new Set<unknown>(), ownerIds = new Set<string>()
   for (const item of input) if (record(item).scope === 'paragraph_mark') {
     marked.add(item)
-    const owner = text(sourceRef(item).nodeId)
-    if (owner) ownerIds.add(owner)
+    if (text(sourceRef(item).nodeId)) ownerIds.add(sourceKey(sourceRef(item)))
   }
-  const unsupported: ImportedParagraphRevisions = { paragraphs: [], marked, promoted: false }
-  if (!marked.size) return unsupported
+  const result: ImportedParagraphRevisions = { paragraphs: [], marked, promoted: new Set(), proofs: [] }
+  if (!marked.size) return result
   for (const item of input) {
-    const owner = text(sourceRef(item).nodeId)
+    const owner = sourceKey(sourceRef(item))
     if (!owner || !ownerIds.has(owner)) continue
     const list = group.get(owner) ?? []
     list.push(item); group.set(owner, list); marked.add(item)
   }
-  if (!documentSupportsParagraphRevisions(model) || !model.blocks.every(supportedRevisionParagraph)) return unsupported
-  const layout: DocumentParagraphRevisionRow[] = [], consumed = new Set<string>(), revisionIds = new Set<string>()
-  for (const block of model.blocks) {
-    const changes = group.get(block.id)
-    if (!changes) { layout.push({ block }); continue }
-    const row = readWholeParagraph(block, changes, normalizeRun)
-    if (!row?.revision || revisionIds.has(row.revision.id) || consumed.has(block.id)) return unsupported
-    layout.push(row); consumed.add(block.id); revisionIds.add(row.revision.id)
+  const scopes: Array<{ host?: DocumentAuxiliaryBlockHost; model: DocumentModel }> = [
+    { model }, ...documentStoredBlockHosts(model).map(({ host }) => ({ host, model: documentModelForStoredBlockHost(model, host) })),
+  ]
+  const mapped = new Map<DocumentBlock, unknown[]>(), owners = new Map<string, DocumentBlock[]>()
+  for (const scope of scopes) for (const block of scope.model.blocks) {
+    const refs = rows(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs)
+    for (const ref of refs.length ? refs.map(record) : [{ nodeId: block.id, story: 'body' }]) {
+      const key = sourceKey(ref), list = owners.get(key) ?? []; list.push(block); owners.set(key, list)
+    }
   }
-  if (consumed.size !== group.size || [...marked].some(item => !ownerIds.has(text(sourceRef(item).nodeId) ?? ''))
-    || layout.at(-1)?.revision) return unsupported
-  const projected = projectDocumentParagraphRevisions(layout, new Set(), 'accept')
-  documentParagraphRevisionLayout(projected.blocks, projected.revisions)
-  model.blocks = projected.blocks
-  refreshDocumentParagraphRevisionWordCount(model)
-  return { paragraphs: projected.revisions, marked, promoted: true }
+  for (const [key, changes] of group) {
+    let candidates = owners.get(key)
+    if (!candidates && sourceRef(changes[0]).story === 'body') candidates = model.blocks.filter(block => block.id === sourceRef(changes[0]).nodeId
+      && !rows(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs).length)
+    if (candidates?.length === 1) mapped.set(candidates[0]!, changes)
+  }
+  const revisionIds = new Set<string>()
+  for (const scope of scopes) {
+    if (!scope.model.blocks.some(block => mapped.has(block)) || !documentSupportsParagraphRevisions(scope.model)
+      || !scope.model.blocks.every(supportedRevisionParagraph)) continue
+    const layout: DocumentParagraphRevisionRow[] = [], local = new Set<string>()
+    let supported = true
+    for (const block of scope.model.blocks) {
+      const changes = mapped.get(block)
+      if (!changes) { layout.push({ block }); continue }
+      const row = readWholeParagraph(block, changes, normalizeRun)
+      if (!row?.revision || revisionIds.has(row.revision.id) || local.has(row.revision.id)) { supported = false; break }
+      layout.push(row); local.add(row.revision.id)
+    }
+    if (!supported || layout.at(-1)?.revision) continue
+    const projected = projectDocumentParagraphRevisions(layout, new Set(), 'accept')
+    documentParagraphRevisionLayout(projected.blocks, projected.revisions)
+    for (const block of scope.model.blocks) for (const revision of mapped.get(block) ?? []) {
+      result.promoted.add(revision)
+      if (scope.host?.kind === 'story') result.proofs.push({ host: scope.host, blockId: block.id,
+        ownerRefs: rows(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs), revision })
+    }
+    for (const id of local) revisionIds.add(id)
+    result.paragraphs.push(...projected.revisions)
+    scope.model.blocks = projected.blocks
+    if (scope.host) applyDocumentBlockHostModel(model, scope.host, scope.model, { stored: true })
+    else refreshDocumentParagraphRevisionWordCount(model)
+  }
+  return result
 }

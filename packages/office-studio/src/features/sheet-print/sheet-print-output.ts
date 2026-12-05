@@ -56,7 +56,9 @@ export async function outputSheetPrint(prepared: PreparedSheetPrint, options: Sh
       const dpr = options.dpr ?? 2
       const pageBytes = Math.ceil(page.size.w * dpr) * Math.ceil(page.size.h * dpr) * 4
       if (!Number.isFinite(dpr) || dpr < 1 || dpr > 4 || pageBytes * 4 + encodedBytes + decodedBytes > maximum) throw new SheetPrintError('SHEET_PRINT_LIMIT', '打印页面光栅、已解码页面和编码结果超过内存预算。')
-      const product = createSheetPrintPageScene(prepared, page, { ...options, watermarkPixelRatio: dpr, watermarkCanvas, watermarkVersion: index + 1 })
+      const conditionalFormatFormulas = await prepared.prepareConditionalPage?.(page)
+      assertSheetPrintTask(options)
+      const product = createSheetPrintPageScene(prepared, page, { ...options, watermarkPixelRatio: dpr, watermarkCanvas, watermarkVersion: index + 1, conditionalFormatFormulas })
       let blob: Blob
       try {
         surface.resize(page.size.w, page.size.h, dpr); surface.render(product.scene); await yieldSheetPrint(options)

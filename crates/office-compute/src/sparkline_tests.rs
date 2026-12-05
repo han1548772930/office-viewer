@@ -189,7 +189,7 @@ fn zero_policy_affects_extrema_and_numeric_count() {
 }
 
 #[test]
-fn winloss_uses_signs_for_values_extrema_and_equal_high_markers() {
+fn winloss_retains_source_magnitudes_for_high_and_low_markers() {
     let result = finish(
         task(
             &[3.0, -9.0, 0.0, 7.0],
@@ -199,11 +199,12 @@ fn winloss_uses_signs_for_values_extrema_and_equal_high_markers() {
         ),
         2,
     );
-    assert_eq!(result.values, vec![1.0, -1.0, 0.0, 1.0]);
-    assert_eq!(result.summaries[0].min, Some(-1.0));
-    assert_eq!(result.summaries[0].max, Some(1.0));
-    assert_ne!(result.flags[0] & HIGH, 0);
+    assert_eq!(result.values, vec![3.0, -9.0, 0.0, 7.0]);
+    assert_eq!(result.summaries[0].min, Some(-9.0));
+    assert_eq!(result.summaries[0].max, Some(7.0));
+    assert_eq!(result.flags[0] & HIGH, 0);
     assert_ne!(result.flags[3] & HIGH, 0);
+    assert_ne!(result.flags[1] & LOW, 0);
     assert_ne!(result.flags[1] & NEGATIVE, 0);
 }
 
@@ -380,54 +381,44 @@ fn shape_and_peak_memory_contracts_reject_invalid_inputs_before_work() {
         memory.estimated_peak_bytes - 1,
     );
     assert_eq!(denied.err().unwrap().code, "COMPUTE_MEMORY_LIMIT");
-    assert!(
-        SparklineSamples::new(
-            vec![1.0, 2.0],
-            vec![1; 2],
-            vec![0.0; 2],
-            vec![1, 2],
-            params.clone(),
-            usize::MAX
-        )
-        .is_err()
-    );
-    assert!(
-        SparklineSamples::new(
-            vec![1.0],
-            vec![1],
-            vec![0.0],
-            vec![0, 1],
-            params,
-            usize::MAX
-        )
-        .is_err()
-    );
+    assert!(SparklineSamples::new(
+        vec![1.0, 2.0],
+        vec![1; 2],
+        vec![0.0; 2],
+        vec![1, 2],
+        params.clone(),
+        usize::MAX
+    )
+    .is_err());
+    assert!(SparklineSamples::new(
+        vec![1.0],
+        vec![1],
+        vec![0.0],
+        vec![0, 1],
+        params,
+        usize::MAX
+    )
+    .is_err());
     let mut points = series(1, SparklineType::Line);
     points.max_points = 3;
-    assert!(
-        SparklineSamplesParams {
-            series: vec![points]
-        }
-        .memory_estimate()
-        .is_err()
-    );
-    assert!(
-        SparklineSamplesParams {
-            series: vec![series(0, SparklineType::Line); MAX_SERIES + 1]
-        }
-        .memory_estimate()
-        .is_err()
-    );
-    assert!(
-        SparklineSamplesParams {
-            series: vec![
-                series(MAX_SAMPLES, SparklineType::Line),
-                series(1, SparklineType::Line)
-            ]
-        }
-        .memory_estimate()
-        .is_err()
-    );
+    assert!(SparklineSamplesParams {
+        series: vec![points]
+    }
+    .memory_estimate()
+    .is_err());
+    assert!(SparklineSamplesParams {
+        series: vec![series(0, SparklineType::Line); MAX_SERIES + 1]
+    }
+    .memory_estimate()
+    .is_err());
+    assert!(SparklineSamplesParams {
+        series: vec![
+            series(MAX_SAMPLES, SparklineType::Line),
+            series(1, SparklineType::Line)
+        ]
+    }
+    .memory_estimate()
+    .is_err());
 }
 
 #[test]

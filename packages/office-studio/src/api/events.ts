@@ -17,6 +17,7 @@ import type { ComputeErrorData, ComputeProgress } from '../compute/protocol.ts'
 import type { FormulaRecalculationCandidate } from '../features/formula/formula-recalculation-service.ts'
 import type { ISetFormulaCalculationResultMutation } from './formula-results.ts'
 import type { IFormulaDependencyTreeJson } from './formula-public-contract.ts'
+import type { ExternalLinkRefreshState } from '../features/sheet-workbench/sheet-external-link-refresh.ts'
 
 export interface Disposable {
   dispose(): void
@@ -47,6 +48,7 @@ export interface ApiEventMap {
   LifeCycleChanged: { stage: 'ready' | 'disposed' }
   ContentChanged: { unitId: string; kind: 'workbook' | 'document'; modelRevision: number }
   ContentReadPermissionChanged: { unitId: string }
+  WorkbookExternalLinkRefreshChanged: ExternalLinkRefreshState
   CommandExecuted: { id: string; params?: unknown; unitId?: string; kind?: 'workbook' | 'document' }
   EventListenerError: { eventName: keyof ApiEventMap; error: unknown }
   BeforeCommandExecute: { id: string; params?: unknown; unitId?: string; kind?: 'workbook' | 'document'; cancel?: boolean }
@@ -112,6 +114,7 @@ export class FEventName {
   readonly CrosshairHighlightEnabledChanged = 'CrosshairHighlightEnabledChanged'
   readonly LifeCycleChanged = 'LifeCycleChanged'
   readonly ContentChanged = 'ContentChanged'
+  readonly WorkbookExternalLinkRefreshChanged = 'WorkbookExternalLinkRefreshChanged'
   readonly BeforeCommandExecute = 'BeforeCommandExecute'
   readonly CommandExecuted = 'CommandExecuted'
   readonly EventListenerError = 'EventListenerError'

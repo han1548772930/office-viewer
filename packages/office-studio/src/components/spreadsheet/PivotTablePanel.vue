@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import '../../platform/ribbon/office-menu-popup.css'
 import { Alert, Button, Checkbox, Dropdown, Form, FormItem, Input, Modal, RadioGroup, Select, Switch, theme } from 'antdv-next'
 import { computed, nextTick, onScopeDispose, ref, shallowRef, useId, watch } from 'vue'
 import { ChevronDown, Ellipsis, GripVertical } from 'lucide-vue-next'
@@ -649,7 +650,7 @@ onScopeDispose(() => { cancelPanelCommand(); cancelFieldCommands(); owner.value?
               <div v-for="field in visibleFields" :key="field.fieldId" class="pivot-source-field" :class="{ 'is-dragging': draggedFieldId === field.fieldId }" :data-field-id="field.fieldId" draggable="true" @dragstart="startFieldDrag(field.fieldId, $event)" @dragend="draggedFieldId = ''">
                 <Checkbox :checked="field.area !== 'unused'" :aria-label="`添加字段 ${field.fieldName}`" @change="toggleField(field.fieldId, field.area === 'unused')" />
                 <span class="pivot-field-name" :title="field.fieldName">{{ field.fieldName }}</span>
-                  <Dropdown :trigger="['click']" placement="bottomRight" :menu="sourceFieldMenu(field)"><Button type="text" size="small" :aria-label="`字段 ${field.fieldName} 添加到区域`"><ChevronDown :size="16" /></Button></Dropdown>
+                  <Dropdown :trigger="['click']" placement="bottomRight" :menu="sourceFieldMenu(field)" :classes="{ root: 'office-command-menu' }"><Button type="text" size="small" :aria-label="`字段 ${field.fieldName} 添加到区域`"><ChevronDown :size="16" /></Button></Dropdown>
               </div>
               <p v-if="!visibleFields.length" class="pivot-empty">没有匹配的字段</p>
             </div>
@@ -665,7 +666,7 @@ onScopeDispose(() => { cancelPanelCommand(); cancelFieldCommands(); owner.value?
                 <div v-else class="pivot-field" :class="{ 'is-dragging': draggedFieldId === item.field.fieldId }" :data-field-id="item.field.fieldId" draggable="true"
                   @dragover.prevent @drop="dropField(area.area, $event, item.field.fieldId)" @dragstart="startFieldDrag(item.field.fieldId, $event)" @dragend="draggedFieldId = ''">
                 <GripVertical class="pivot-field-grip" :size="16" aria-hidden="true" /><span class="pivot-field-name" :title="item.field.displayName ?? item.field.fieldName">{{ item.field.displayName ?? item.field.fieldName }}</span>
-                  <Dropdown :trigger="['click']" placement="bottomRight" :menu="fieldMenu(item.field)"><Button type="text" size="small" :aria-label="`字段 ${item.field.fieldName} 操作`"><Ellipsis :size="16" /></Button></Dropdown>
+                  <Dropdown :trigger="['click']" placement="bottomRight" :menu="fieldMenu(item.field)" :classes="{ root: 'office-command-menu' }"><Button type="text" size="small" :aria-label="`字段 ${item.field.fieldName} 操作`"><Ellipsis :size="16" /></Button></Dropdown>
                 </div>
               </template>
                 <p v-if="!area.entries.length" class="pivot-empty">拖动字段到此处</p>

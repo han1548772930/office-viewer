@@ -321,13 +321,11 @@ impl SparklineSamples {
             series.non_numeric_cells
         };
         let value = if state & 3 == 1 {
-            Sample::Number(
-                if series.sparkline_type == SparklineType::Winloss && self.values[index] != 0.0 {
-                    self.values[index].signum()
-                } else {
-                    self.values[index]
-                },
-            )
+            // ONLYOFFICE xyf (cell/sdk-all.js:4986-4988) assigns highest/lowest
+            // colors from the source values even for stacked win/loss bars.
+            // Keep magnitudes through summaries and reduction; only rendering
+            // turns the bar height into a sign.
+            Sample::Number(self.values[index])
         } else {
             match mode {
                 SparklineMissing::Gap => Sample::Gap,

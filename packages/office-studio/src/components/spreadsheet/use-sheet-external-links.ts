@@ -4,6 +4,7 @@ import { bindExternalWorkbookLinkRuntime, parseExternalWorkbookBatch, parseExter
   type ExternalWorkbookLinkCommandInput } from '../../api/sheet-external-link-commands.ts'
 import { bindWorkbookCommandGuard } from '../../api/workbook-command-guards.ts'
 import { markWorkbookExternalLinkStartupSeen, registerExternalLinkEditor, workbookExternalLinkStartupSeen } from '../../api/sheet-external-link-editors.ts'
+import { registerExternalLinkRefreshGuard } from '../../api/sheet-external-link-refresh.ts'
 import { createBlankWorkbook, type WorkbookModel } from '../../domain/model.ts'
 import { applyExternalWorkbookLinkChange, captureExternalWorkbookCache, externalWorkbookLinkSummaries, matchExternalWorkbookLinkSources, workbookExternalLinkStartup,
   type ExternalWorkbookLinkChange } from '../../features/sheet-workbench/sheet-external-link-service.ts'
@@ -25,6 +26,7 @@ interface ExternalLinksUiHost {
 
 export function useSheetExternalLinks(context: ExternalLinksUiHost) {
   const open = ref(false), busy = ref(false), error = ref(''), startup = ref(false)
+  const backgroundError = ref('')
   const links = computed(() => externalWorkbookLinkSummaries({ externalLinks: context.view().externalLinks ?? undefined }))
   const mode = computed(() => context.view().externalLinks?.updateMode ?? 'userSet')
   const canOpen = computed(() => context.active() && context.allowed())
@@ -38,9 +40,16 @@ export function useSheetExternalLinks(context: ExternalLinksUiHost) {
   const workbookId = () => context.view().id
   watch([context.studio, workbookId, context.userId, context.sheetId, context.region, canOpen], close, { flush: 'sync' })
   watch([context.studio, workbookId], ([studio, unitId], _, cleanup) => {
+    backgroundError.value = ''
     if (!studio || !unitId) return
     const host = registerExternalLinkEditor(studio, unitId, { open: show, close })
-    cleanup(() => host.dispose())
+    const refreshGuard = registerExternalLinkRefreshGuard(studio, unitId,
+      () => !context.startupReady() || !context.allowed() || busy.value || open.value)
+    const refreshStatus = studio.authority.events.addEvent('WorkbookExternalLinkRefreshChanged', state => {
+      if (state.unitId !== unitId) return
+      backgroundError.value = state.status === 'failed' ? state.error ?? '外部链接自动更新失败，仍保留上次的值。' : ''
+    })
+    cleanup(() => { host.dispose(); refreshStatus.dispose(); refreshGuard.dispose() })
   }, { immediate: true, flush: 'sync' })
   const pendingStartup = shallowRef<{ studio?: OfficeStudio; unitId?: string }>()
   const standaloneSeen = new Set<string | undefined>()
@@ -113,7 +122,7 @@ export function useSheetExternalLinks(context: ExternalLinksUiHost) {
       if (controller === task) { controller = undefined; busy.value = false }
     }
   }
-  return { open, canOpen, busy, error, links, mode, startup, resolverAvailable, close, show, run }
+  return { open, canOpen, busy, error: computed(() => error.value || backgroundError.value), links, mode, startup, resolverAvailable, close, show, run }
 }
 
 const wasStartupUpdate = (change: ExternalWorkbookLinkChange) => change.kind === 'refreshAll' || change.kind === 'refreshResolved' && !change.slots

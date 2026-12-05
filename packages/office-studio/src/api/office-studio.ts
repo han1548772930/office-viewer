@@ -14,7 +14,9 @@ import { registerNativeEditableRangeCommands } from './native-editable-range-com
 import { NativeEditableRangeSessions, type NativeEditableRangeAccess } from '../features/sheet-protection/sheet-native-editable-range-access.ts'
 import { registerWorkbookNativeProtectionCommands } from './workbook-native-protection-commands.ts'
 import { registerSheetLegacyQueryCommands, type SheetLegacyQueryProvider } from './sheet-legacy-query-commands.ts'
-import { registerWorkbookExternalLinkCommands, type WorkbookExternalLinkSourceResolver } from './sheet-external-link-commands.ts'
+import { registerWorkbookExternalLinkCommands, workbookExternalLinkTaskRunning, type WorkbookExternalLinkSourceResolver } from './sheet-external-link-commands.ts'
+import { registerWorkbookExternalLinkRefresh } from './sheet-external-link-refresh.ts'
+import { WORKBOOK_EXTERNAL_LINK_REFRESH_INTERVAL } from '../features/sheet-workbench/sheet-external-link-refresh.ts'
 import { assertNativeWorkbookStructure } from '../features/sheet-protection/workbook-native-capabilities.ts'
 import { assertNativeWorkbookChanges, assertNativeSheetOperation, canNativeRangeSelect, isAuthorizedNativeAxisPlan, copyNativeAxisPlan, copyNativeEditableRangeTransition, authorizeNativeAxisPlan } from '../features/sheet-protection/sheet-native-capabilities.ts'
 import { registerSheetGoalSeekCommands, sheetGoalSeekCommandInput, SHEET_GOAL_SEEK_COMMAND } from './sheet-goal-seek-commands.ts'
@@ -346,6 +348,9 @@ export interface OfficeStudioOptions {
   workbookProtectionPermissions?: Record<string, Partial<WorkbookProtectionPermissions>>
   /** Optional instance-local authorization of external workbook sources; defaults to no automatic access. */
   workbookExternalLinkSourceResolver?: WorkbookExternalLinkSourceResolver
+  /** Completion-based automatic refresh interval; 0 disables periodic updates.
+   * Only workbooks with updateMode="always" and an authorized source participate. */
+  workbookExternalLinkRefreshIntervalMs?: number
   sheetLegacyQueryProvider?: SheetLegacyQueryProvider
   /** Optional trusted identity mapping over the imported Windows protection descriptor. */
   nativeSheetRangeIdentityProvider?: NativeSheetRangeIdentityProvider
@@ -526,8 +531,12 @@ export class OfficeStudio {
   private publishedSheetSelection: { unitId: string; sheetId: string; selection: ApiSheetSelection | null } | undefined
   private readonly eventListenerErrors: ApiEventMap['EventListenerError'][] = []
   private readonly documentSpellingOptions: DocumentSpellingWorkerOptions | undefined
+  private readonly workbookExternalLinkRefreshIntervalMs: number
 
   constructor(options: OfficeStudioOptions = {}) {
+    const refreshInterval = options.workbookExternalLinkRefreshIntervalMs ?? WORKBOOK_EXTERNAL_LINK_REFRESH_INTERVAL
+    if (!Number.isSafeInteger(refreshInterval) || refreshInterval < 0 || refreshInterval > 2_147_483_647) throw new TypeError('外部链接刷新间隔无效。')
+    this.workbookExternalLinkRefreshIntervalMs = refreshInterval
     this.oleOptions = { ...options.ole }
     if (options.workbookExternalLinkSourceResolver) this.provideService(OFFICE_DATA_SOURCE_SERVICES.workbookExternalLinks, options.workbookExternalLinkSourceResolver)
     if (options.sheetLegacyQueryProvider) this.provideService(OFFICE_DATA_SOURCE_SERVICES.sheetLegacyQueries, options.sheetLegacyQueryProvider)
@@ -3470,6 +3479,8 @@ export class OfficeStudio {
     this.stopModelSync.push(registerSheetWatermarkCommands(this).dispose)
     this.stopModelSync.push(registerSheetPrintCommands(this).dispose)
     this.stopModelSync.push(registerWorkbookExternalLinkCommands(this).dispose)
+    if (this.authority === this) this.stopModelSync.push(registerWorkbookExternalLinkRefresh(this,
+      unitId => workbookExternalLinkTaskRunning(this, unitId), this.workbookExternalLinkRefreshIntervalMs).dispose)
     this.stopModelSync.push(registerSheetLegacyQueryCommands(this).dispose)
     this.stopModelSync.push(this.registerCommand(WORKBOOK_PROTECTION_PERMISSION_COMMAND, (raw: unknown) => {
       const input = workbookProtectionPermissionCommandInput(raw)

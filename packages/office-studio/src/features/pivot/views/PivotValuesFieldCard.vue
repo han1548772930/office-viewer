@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Button, Dropdown, Tooltip, theme } from 'antdv-next'
+import '../../../platform/ribbon/office-menu-popup.css'
 import { ChevronDown, GripVertical } from 'lucide-vue-next'
 import { computed } from 'vue'
 import type { PivotValuePosition } from '../../../domain/model.ts'
@@ -44,7 +45,7 @@ function startDrag(event: DragEvent): void { if (props.disabled) event.preventDe
     data-pivot-synthetic="values" :data-values-position="state.position" :data-values-index="state.index" :data-values-effective-index="state.effectiveIndex"
     :draggable="!disabled" @dragstart="startDrag" @dragend="emit('drag-end')">
     <GripVertical v-if="!dense" class="values-grip" :size="16" aria-hidden="true" />
-    <Dropdown :open="menuOpen" :trigger="['click']" :menu="menu" :disabled="disabled" placement="bottomLeft" @open-change="emit('menu-open', $event)">
+    <Dropdown :open="menuOpen" :trigger="['click']" :menu="menu" :classes="{ root: 'office-command-menu' }" :disabled="disabled" placement="bottomLeft" @open-change="emit('menu-open', $event)">
       <Tooltip :title="`${state.measureCount} 个汇总字段的排列位置`"><Button :type="dense ? 'default' : 'text'" size="small" :disabled="disabled"
         :aria-label="`${subjectLabel} ΣValues 位置菜单`"><span>ΣValues</span><ChevronDown :size="14" aria-hidden="true" /></Button></Tooltip>
     </Dropdown>

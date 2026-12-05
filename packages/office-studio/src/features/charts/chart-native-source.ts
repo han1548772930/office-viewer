@@ -8,6 +8,7 @@ import { readFormulaSpill, readFormulaSpillOwner } from '../formula/formula-spil
 import { assertChartPreparationMemory, consumeChartPreparation, consumeChartPreparationSync, type ChartComputePreparationContext } from './chart-compute-lifecycle.ts'
 import { ChartNativeFormulaSource } from './chart-native-formula-source.ts'
 import { chartSourceVisibility } from './chart-visibility.ts'
+import { workbookLinkQualifier } from '../../domain/sheet-external-links.ts'
 
 type Source = Pick<ChartModel, 'sheetId' | 'source'>
 export interface ChartNativeSourceRead { sheetId: string; range: CellRange }
@@ -127,7 +128,10 @@ export function* chartNativeSourceTraceSteps(workbook: WorkbookModel, chart: Sou
         }
         if (bind) node = bindFormulaReferences(node, workbook, helper, names ??= indexFormulaDefinedNames(workbook), address)
         const reference = forwardedReference(node)
-        if (reference && !owner) {
+        // Native external values are cached by this workbook. They have no
+        // local row visibility/ACL; do not resolve [slot]Sheet as a real sheet.
+        const externalReference = reference && workbookLinkQualifier(reference.sheetName)
+        if (reference && !externalReference && !owner) {
           const origin = resolve(reference)
           const sourceSheet = sheetsById.get(origin.sheetId)!, sourceCell = sourceSheet.cells[`${origin.row}:${origin.column}`]
           const merged = sourceSheet.mergedRanges.some(range => origin.row >= range.startRow && origin.row <= range.endRow
@@ -138,7 +142,7 @@ export function* chartNativeSourceTraceSteps(workbook: WorkbookModel, chart: Sou
             takeFormulaReads(source)
           }
           append(spans, origin, offset)
-        } else if (owner || requiresFormulaResolution(node)) {
+        } else if (owner || !externalReference && requiresFormulaResolution(node)) {
           const source = yield* prepareFormulaSource()
           const resolved = yield* source.resolve(formula, helper.id, address)
           takeFormulaReads(source)

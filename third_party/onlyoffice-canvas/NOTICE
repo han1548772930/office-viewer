@@ -6,6 +6,9 @@ SDK: 9.4.0 build 129
 Paths relative to that repository:
 public/packages/onlyoffice/9.4.0-develop/sdkjs/cell/sdk-all.js
   Lines 4948-4949: VRj/DYj prepares group scaling before sparkline drawing.
+  Lines 4981-4993: xyf/kRk keeps original numeric values for markers, applies
+  negative/last/first/high/low colors in order, uses fixed win/loss height and
+  hides a zero axis outside the effective value range.
   Lines 9031-9037: conditional-format rule preparation and per-cell closures;
   percentage ranks use floor with a minimum result count of one.
   Lines 10421-10424: wheel gesture routing and worksheet scroll publication.
@@ -34,7 +37,10 @@ dependency graph per cell. Unchanged input/scroll events do not republish
 state. The active editor retains nonblinking document commands separately
 from the caret, matching the independent Word caret host (WO, line 13422).
 Sparkline membership/scales are cached per paint and invalidated with its
-model/permission context. Pointer extension preserves the primary cell while
+model/permission context. Marker precedence and zero-axis visibility follow
+the reference. Both small reads and Worker/Rust retain win/loss magnitudes
+for extrema and marker flags; only painting normalizes the bar heights.
+Pointer extension preserves the primary cell while
 moving range endpoints. Ant menus retain one bounded scroll surface; natural
 height and measured edge positioning replace fixed-height truncation. Existing
 Lucide glyphs distinguish protection and clearing intents; no upstream icons

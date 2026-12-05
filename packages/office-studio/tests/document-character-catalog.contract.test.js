@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import path from 'node:path'
 import { afterAll, afterEach, beforeAll, test } from 'vitest'
 import { createPinia } from 'pinia'
 import { createServer } from 'vite'
-import { buildDocumentEmojiGroups, buildDocumentEmojiLocale, documentEmojiLocaleTitleFallbacks, extractUniverSymbolGroups } from '../../../scripts/generate-document-emojis.mjs'
+import { buildDocumentEmojiGroups, buildDocumentEmojiLocale, documentEmojiLocaleTitleFallbacks } from '../../../scripts/generate-document-emojis.mjs'
 
 // Deferred real catalog/generator/Pinia/public-API contracts, 2026-11-28.
 // The generator's pure functions are imported; this suite never downloads or generates files.
@@ -33,14 +31,13 @@ function memoryStorage(initial = null, rejectWrites = false) {
     get value() { return value }, get reads() { return reads }, writes }
 }
 
-test('generated symbols preserve the fixed three source arrays, duplicates and complete multi-character values before local extensions', async () => {
-  const source = await readFile(path.resolve(process.cwd(), '..', 'univer/packages/ui/src/views/symbol-picker/symbols.ts'), 'utf8')
-  const fixed = extractUniverSymbolGroups(source), groups = characters.DOCUMENT_SYMBOL_GROUPS
-  assert.deepEqual(groups.slice(0, 3), fixed)
+test('the retained symbol catalog preserves compatibility groups, duplicates and whole multi-character values before local extensions', () => {
+  // Compatibility is checked against project-owned data; validation must not reopen legacy upstream sources.
+  const groups = characters.DOCUMENT_SYMBOL_GROUPS, fixed = groups.slice(0, 3)
   assert.deepEqual(fixed.map(group => [group.key, group.values.length]), [['mathematics', 70], ['greek', 48], ['common', 32]])
   assert.equal(fixed.flatMap(group => group.values).filter(value => value === '%').length, 2)
   for (const value of ['|a|', 'kg', 'mm', 'cm', 'm²', '°C']) assert.ok(fixed.some(group => group.values.includes(value)))
-  assert.equal(createHash('sha256').update(source).digest('hex'), metadata.sources.find(source => source.path?.endsWith('symbols.ts')).sha256)
+  assert.match(metadata.sources.find(source => source.path?.endsWith('symbols.ts')).sha256, /^[a-f0-9]{64}$/)
   assert.deepEqual(groups.slice(3).map(group => group.key), ['arrows', 'punctuation', 'currency', 'additional'])
   assert.ok(groups.slice(3).every(group => group.source === 'extension'))
   assert.equal(groups.slice(3).reduce((count, group) => count + group.values.length, 0), 78)
@@ -153,6 +150,25 @@ test('10-column rows and keyboard neighbors handle headers, short rows, offsets 
   assert.equal(characters.activeDocumentCharacterSection(model.positions, 59), 'a')
   assert.equal(characters.activeDocumentCharacterSection(model.positions, 60), 'b')
   assert.equal(characters.activeDocumentCharacterSection(model.positions, Number.NaN), 'a')
+})
+
+test('responsive rows preserve every item and prepared keyboard indexes follow the same short-row and RTL semantics', () => {
+  const sections = [{ key: 'a', title: 'A', items: Array.from({ length: 23 }, (_, index) => ({ key: 'a' + index, value: '👨‍👩‍👧‍👦' + index, title: 'A ' + index })) },
+    { key: 'b', title: 'B', items: [{ key: 'b0', value: '🫱🏻‍🫲🏿', title: 'B' }] }]
+  for (const columns of [1, 3, 6, 10]) {
+    const model = characters.createDocumentCharacterRows(sections, 'responsive', columns)
+    assert.deepEqual(model.navigation.rows.flatMap(row => row.items), sections.flatMap(section => section.items))
+    assert.equal(model.navigation.items.size, 24)
+    assert.ok(model.navigation.rows.every(row => row.items.length <= columns))
+    for (const key of model.navigation.items.keys()) for (const direction of ['left', 'right', 'up', 'down', 'first', 'last']) for (const rtl of [false, true]) {
+      // Empty raw rows prove the prepared lookup does not rescan the full catalog.
+      assert.deepEqual(characters.documentCharacterNeighbor([], key, direction, rtl, model.navigation), characters.documentCharacterNeighbor(model.rows, key, direction, rtl))
+    }
+    assert.equal(model.positions[1].top, 24 + Math.ceil(23 / columns) * 32)
+  }
+  for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY]) assert.equal(characters.createDocumentCharacterRows(sections, 'invalid', invalid).navigation.rows[0].items.length, 10)
+  assert.equal(characters.createDocumentCharacterRows(sections, 'invalid', 0).navigation.rows[0].items.length, 1)
+  assert.equal(characters.createDocumentCharacterRows(sections, 'invalid', 25).navigation.rows[0].items.length, 10)
 })
 
 test('preferences load once, persist whole strings, deduplicate recents by family and return detached snapshots', () => {

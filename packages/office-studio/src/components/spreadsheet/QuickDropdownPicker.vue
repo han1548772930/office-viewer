@@ -16,8 +16,8 @@ const { token } = theme.useToken()
       </Button>
     </div>
     <Divider class="quick-divider" />
-    <Button type="text" block class="quick-action" :disabled="disabled" :classes="{ content: 'quick-action-label' }" :aria-label="editDropdown" @mousedown.prevent @click="emit('insert', 'edit-dropdown')"><Pencil :size="16" />{{ editDropdown }}</Button>
-    <Button type="text" block class="quick-action" :disabled="disabled" :classes="{ content: 'quick-action-label' }" :aria-label="clearDropdown" @mousedown.prevent @click="emit('insert', 'clear-dropdown')"><Trash2 :size="16" />{{ clearDropdown }}</Button>
+    <Button type="text" block class="quick-action" :disabled="disabled" :classes="{ content: 'quick-action-label' }" :aria-label="editDropdown" @mousedown.prevent @click="emit('insert', 'edit-dropdown')"><template #icon><Pencil :size="16" /></template>{{ editDropdown }}</Button>
+    <Button type="text" block class="quick-action" :disabled="disabled" :classes="{ content: 'quick-action-label' }" :aria-label="clearDropdown" @mousedown.prevent @click="emit('insert', 'clear-dropdown')"><template #icon><Trash2 :size="16" /></template>{{ clearDropdown }}</Button>
   </div>
 </template>
 

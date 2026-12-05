@@ -50,9 +50,9 @@ const accept = '.xlsx,.xlsm,.xlsb,.xls,.ods,.xml'
           {{ chosen.kind === 'opaque' ? '保留的原生链接，不作为工作簿数据读取。' : `${chosen.sheetCount} 张来源工作表，${chosen.cacheSheets} 张有缓存${chosen.refreshError ? '，原生记录报告过刷新错误' : ''}。` }}
         </TypographyText>
       </FormItem>
-      <FormItem label="打开工作簿时的链接更新方式">
+      <FormItem label="链接更新方式">
         <Select :value="mode" :options="modes" aria-label="链接更新方式" @update:value="updateMode" />
-        <TypographyText type="secondary">本工作台不会直接访问链接地址。自动更新只使用宿主授权的文件；也可手动选择文件。</TypographyText>
+        <TypographyText type="secondary">“总是更新”会在打开后持续更新已授权来源；也可手动选择源文件更新。</TypographyText>
       </FormItem>
       <Space wrap>
         <Upload :accept="accept" :show-upload-list="false" :disabled="busy" :before-upload="file => localFile('attach', file)">

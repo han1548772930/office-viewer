@@ -58,11 +58,10 @@ export function readSparklineSamples(spec: SparklineSpec, sheet: ExcelSheetView,
 export function readSparklineValues(spec: SparklineSpec, sheet: ExcelSheetView, context: SparklineRenderContext = {}): Array<number | null> {
   return readSparklineSamples(spec, sheet, context).map(value => typeof value === 'number' ? value : null)
 }
-function extrema(values: readonly SparklineSample[], winloss: boolean): SparklineExtrema | undefined {
+function extrema(values: readonly SparklineSample[]): SparklineExtrema | undefined {
   let min = Infinity, max = -Infinity
   for (const value of values) if (typeof value === 'number' && Number.isFinite(value)) {
-    const point = winloss ? Math.sign(value) : value
-    min = Math.min(min, point); max = Math.max(max, point)
+    min = Math.min(min, value); max = Math.max(max, value)
   }
   return min === Infinity ? undefined : { min, max }
 }
@@ -99,7 +98,7 @@ function groupExtrema(spec: SparklineSpec, sheet: ExcelSheetView, context: Spark
   if (prepared && data.every(Boolean)) { context.groupCache?.set(key, prepared); return retain(prepared) }
   let min = Infinity, max = -Infinity
   for (const member of data) {
-    const range = member?.extrema ?? (member ? extrema(member.samples, spec.type === 'winloss') : undefined)
+    const range = member?.extrema ?? (member ? extrema(member.samples) : undefined)
     if (range) { min = Math.min(min, range.min); max = Math.max(max, range.max) }
   }
   if (min === Infinity) return retain(undefined)
@@ -116,20 +115,19 @@ export function createSparklineCommands(spec: SparklineSpec, input: readonly (Sp
   if (rect.width < 2 || rect.height < 2 || !input.length) return []
   const values: SparklineSample[] = input.map(value => value === null ? missing(settings.emptyCells) : typeof value === 'number' && !Number.isFinite(value) ? missing(settings.nonNumericCells) : value)
   if (settings.type === 'pie') return pieCommands(values, rect, options.flags)
-  const transformed = settings.type === 'winloss' ? values.map(value => typeof value === 'number' ? Math.sign(value) : value) : values
-  const own = options.extrema ?? extrema(transformed, false)
+  const own = options.extrema ?? extrema(values)
   if (!own) return []
   const extent = (end: 'Min' | 'Max') => {
     const axis = settings[`extremum${end}`], property = end === 'Min' ? 'min' : 'max'
     return axis.type === 'custom' ? axis.value! : axis.type === 'group' ? options.groupExtrema?.[property] ?? own[property] : own[property]
   }
   let min = extent('Min'), max = extent('Max')
+  if (settings.type === 'winloss' && settings.extremumMin.type !== 'custom' && settings.extremumMax.type !== 'custom') { min = -1; max = 1 }
   const showZeroAxis = min <= 0 && max >= 0
   if (settings.type !== 'line') {
     if (settings.extremumMin.type !== 'custom') min = Math.min(0, min)
     if (settings.extremumMax.type !== 'custom') max = Math.max(0, max)
   }
-  if (settings.type === 'winloss' && settings.extremumMin.type !== 'custom' && settings.extremumMax.type !== 'custom') { min = -1; max = 1 }
   if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) return []
   const span = max - min, yFor = (value: number) => {
     if (span === 0) return rect.y + rect.height / 2
@@ -137,8 +135,8 @@ export function createSparklineCommands(spec: SparklineSpec, input: readonly (Sp
     const finiteRatio = Number.isFinite(ratio) ? Math.max(-1_000_000, Math.min(1_000_000, ratio)) : value > max ? 1_000_000 : -1_000_000
     return rect.y + rect.height - finiteRatio * rect.height
   }
-  const commands = settings.type === 'line' ? lineCommands(settings, transformed, rect, yFor, options.x, options.flags, own)
-    : columnCommands(settings, transformed, rect, min, max, yFor, options.x, options.flags, own, options.sampleCount)
+  const commands = settings.type === 'line' ? lineCommands(settings, values, rect, yFor, options.x, options.flags, own)
+    : columnCommands(settings, values, rect, min, max, yFor, options.x, options.flags, own, options.sampleCount)
   // ONLYOFFICE xyf/kRk (cell/sdk-all.js:4988,4993) hides the horizontal
   // zero axis when the effective scale lies entirely on one side of zero.
   if (settings.axisOptions.visible && showZeroAxis) {
@@ -174,7 +172,7 @@ function lineCommands(settings: ResolvedSparklineSettings, values: readonly Spar
     if (settings.showGradient) fills.push(...gradientSegment(previous, current, rect, settings.color))
     strokes.push({ kind: 'line', x1: previous.x, y1: previous.y, x2: current.x, y2: current.y, color: settings.color, width: settings.lineWidth, clip: rect })
   }
-  const commands = [...fills, ...strokes], range = extent ?? extrema(values, false)!
+  const commands = [...fills, ...strokes], range = extent ?? extrema(values)!
   for (const point of points) {
     const color = sparklinePointColor(settings, point.value, range,
       flags?.[point.sourceIndex] ? Boolean(flags[point.sourceIndex]! & 8) : point === points[0],
@@ -202,13 +200,13 @@ function sparklinePointColor(settings: ResolvedSparklineSettings, value: number,
 function columnCommands(settings: ResolvedSparklineSettings, values: readonly SparklineSample[], rect: RenderRect, min: number, max: number,
   yFor: (value: number) => number, positions?: ArrayLike<number>, flags?: ArrayLike<number>, extent?: SparklineExtrema, sampleCount?: number): DrawCommand[] {
   const zero = min <= 0 && max >= 0 ? yFor(0) : min >= 0 ? rect.y + rect.height : rect.y
-  const step = rect.width / (sampleCount ?? values.length), width = Math.min(Math.max(.5, step), Math.max(.5, step * .66)), range = extent ?? extrema(values, false)!
+  const step = rect.width / (sampleCount ?? values.length), width = Math.min(Math.max(.5, step), Math.max(.5, step * .66)), range = extent ?? extrema(values)!
   const first = values.findIndex(value => typeof value === 'number'), commands: DrawCommand[] = []
   let last = -1
   for (let index = values.length - 1; index >= 0; index -= 1) if (typeof values[index] === 'number') { last = index; break }
   values.forEach((value, index) => {
     if (typeof value !== 'number' || value === 0) return
-    const y = yFor(value), top = Math.min(zero, y), height = Math.max(.5, Math.abs(zero - y)), position = settings.axisOptions.reverse ? values.length - index - 1 : index
+    const y = yFor(settings.type === 'winloss' ? Math.sign(value) : value), top = Math.min(zero, y), height = Math.max(.5, Math.abs(zero - y)), position = settings.axisOptions.reverse ? values.length - index - 1 : index
     const color = sparklinePointColor(settings, value, range,
       flags?.[index] ? Boolean(flags[index]! & 8) : index === first,
       flags?.[index] ? Boolean(flags[index]! & 16) : index === last, settings.color)!

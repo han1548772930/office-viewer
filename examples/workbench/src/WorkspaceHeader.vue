@@ -62,7 +62,7 @@ function regionName(tag: OfficeLocale | 'auto') {
 function setting(label: string, value: string) {
   return h('span', { class: 'workspace-setting-label' }, [h('span', label), h('bdi', { class: 'workspace-setting-value', style: { color: token.value.colorTextSecondary }, title: value }, value)])
 }
-const settingsItems = computed<MenuProps['items']>(() => [
+const settingsItems = computed<MenuProps['items']>(() => ([
   { key: 'language', label: setting(t('app.language'), languageLabels[props.locale]), children: localeOptions.map(({ value, label }) => ({ key: `locale:${value}`, label: h('bdi', { lang: value }, label) })) },
   { key: 'region', label: setting(t('workspace.region'), regionName(props.region)), children: (['auto', ...supportedOfficeLocales] as const).map(tag => ({ key: `region:${tag}`, label: regionName(tag) })) },
   { key: 'direction', label: setting(t('workspace.direction'), props.direction.toUpperCase()), children: [{ key: 'ltr', label: 'LTR' }, { key: 'rtl', label: 'RTL' }] },
@@ -73,7 +73,9 @@ const settingsItems = computed<MenuProps['items']>(() => [
   { key: 'zoom', label: setting(t('workspace.zoom'), `${props.zoom}%`), children: WORKBENCH_ZOOMS.map(value => ({ key: `zoom:${value}`, label: `${value}%` })) },
   { type: 'divider' }, { key: 'reset', label: t('workspace.reset-preferences') },
   { key: 'legal-notices', label: '开源声明 / Open source notices' },
-])
+] satisfies NonNullable<MenuProps['items']>).map(item => 'children' in item
+  ? { ...item, popupClassName: 'office-command-submenu' }
+  : item))
 function onSettingClick(info: { key: string | number }) {
   const key = String(info.key)
   const locale = localeOptions.find(option => `locale:${option.value}` === key)?.value
@@ -147,7 +149,7 @@ function onProductClick(event: MouseEvent, kind: WorkspaceKind) {
         </div>
       </nav>
     </div>
-    <Dropdown v-model:open="fileMenuOpen" :menu="{ items: menuItems }" :trigger="['click']" :auto-focus="true" placement="bottomLeft" @menu-click="onMenuClick">
+    <Dropdown v-model:open="fileMenuOpen" :classes="{ root: 'office-command-menu' }" :menu="{ items: menuItems }" :trigger="['click']" :auto-focus="true" placement="bottomLeft" @menu-click="onMenuClick">
       <Button type="text" class="workspace-file-menu" :aria-label="t('workspace.file-menu-label')" aria-haspopup="menu" :aria-expanded="fileMenuOpen">{{ t('workspace.file-menu') }}<ChevronDown :size="13" /></Button>
     </Dropdown>
     <div class="file-context">
@@ -159,7 +161,7 @@ function onProductClick(event: MouseEvent, kind: WorkspaceKind) {
       <Tooltip :title="t('workspace.open-shortcut')"><Button :title="t('workspace.open-office-file')" :aria-label="t('workspace.open-office-file')" @click="emit('action', 'open')"><FolderOpen :size="16" /><span>{{ t('workspace.open') }}</span></Button></Tooltip>
       <Tooltip :title="exportTask ? `${exportTask.fileName}: ${exportTask.message}` : t('workspace.save-shortcut')"><Button type="primary" :title="t('workspace.save-office-file')" :aria-label="t('workspace.save-office-file')" :loading="Boolean(exportTask)" :disabled="Boolean(exportTask)" @mousedown.prevent @click="emit('action', 'save')"><Save v-if="!exportTask" :size="16" /><span>{{ exportTask ? t('workspace.processing') : t('workspace.save') }}</span></Button></Tooltip>
     </div>
-    <Dropdown v-model:open="settingsOpen" :classes="{ root: 'workspace-settings-menu' }" :trigger="['click']" :placement="direction === 'rtl' ? 'bottomLeft' : 'bottomRight'" :auto-focus="true" :menu="{ items: settingsItems, selectable: true, selectedKeys: [`locale:${locale}`, `region:${region}`, `theme:${accent}`, `chrome:${chrome}`, `zoom:${zoom}`, direction, dark ? 'dark' : 'light', ribbonVariant], triggerSubMenuAction: 'click' }" @menu-click="onSettingClick">
+    <Dropdown v-model:open="settingsOpen" :classes="{ root: 'workspace-settings-menu office-command-menu' }" :trigger="['click']" :placement="direction === 'rtl' ? 'bottomLeft' : 'bottomRight'" :auto-focus="true" :menu="{ items: settingsItems, selectable: true, selectedKeys: [`locale:${locale}`, `region:${region}`, `theme:${accent}`, `chrome:${chrome}`, `zoom:${zoom}`, direction, dark ? 'dark' : 'light', ribbonVariant], triggerSubMenuAction: 'click' }" @menu-click="onSettingClick">
       <Button type="text" class="workspace-settings-trigger" aria-haspopup="menu" :aria-expanded="settingsOpen">{{ t('workspace.settings') }}<ChevronDown :size="13" /></Button>
     </Dropdown>
   </header>

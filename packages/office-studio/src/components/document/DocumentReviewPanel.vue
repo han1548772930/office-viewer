@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { DocumentReviewPanelAction } from '../../api/document-revision-commands'
 import type { FDocument } from '../../api/facade'
 import type { DocumentModel } from '../../domain/model'
+import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
 import type { DocumentProtectionMode } from '../../features/document/model/document-review-protection'
 import { sameTarget, textTargets, type DocumentSelection } from '../../features/document/model/document-model'
 import type { DocumentReviewState, DocumentRevisionDecision, DocumentRevisionInfo, DocumentRevisionPreviewMode, DocumentRevisionScope } from '../../features/document/services/document-review'
@@ -13,8 +14,8 @@ import DocumentComparisonDialog from './DocumentComparisonDialog.vue'
 import type { DocumentComparisonMode, DocumentComparisonResult } from '../../api/document-comparison-commands'
 
 const props = defineProps<{ open: boolean; documentApi?: FDocument; modelRevision?: number; userId: string;
-  readOnly?: boolean; navigationDisabled?: boolean; selection?: DocumentSelection }>()
-const emit = defineEmits<{ 'update:open': [open: boolean]; navigate: [selection: DocumentSelection]; closed: [] }>()
+  readOnly?: boolean; navigationDisabled?: boolean; selection?: DocumentSelection; host?: DocumentAuxiliaryBlockHost }>()
+const emit = defineEmits<{ 'update:open': [open: boolean]; navigate: [selection: DocumentSelection, host?: DocumentAuxiliaryBlockHost]; closed: [] }>()
 const { token } = theme.useToken()
 const state = shallowRef<DocumentReviewState>(), selectedId = ref<string>(), error = ref(''), page = ref(1)
 const pageSize = 32
@@ -106,7 +107,7 @@ function select(item?: DocumentRevisionInfo): void {
   if (!item || props.navigationDisabled || !props.documentApi || props.documentApi.getModelRevision() !== loadedRevision) return
   const index = state.value?.items.findIndex(candidate => candidate.id === item.id) ?? -1
   if (index >= 0) page.value = Math.floor(index / pageSize) + 1
-  selectedId.value = item.id; emit('navigate', item.selection)
+  selectedId.value = item.id; emit('navigate', item.selection, item.host)
 }
 function navigate(direction: -1 | 1): void {
   const items = state.value?.items ?? []
@@ -166,9 +167,9 @@ function invoke(action: DocumentReviewPanelAction): void {
   if (action === 'original' || action === 'final' || action === 'markup') { openPreview(action); return }
   const decision = action.startsWith('accept') ? 'accept' : 'reject'
   if (action.endsWith('-all')) decide(decision, { all: true })
-  else if (action.endsWith('-selection')) { if (props.selection) decide(decision, { selection: props.selection }) }
-  else if (current.value && sameSelection(props.selection, current.value.selection)) decideCurrent(decision, action.endsWith('-and-next'))
-  else if (props.selection) decide(decision, { selection: props.selection }, action.endsWith('-and-next'))
+  else if (action.endsWith('-selection')) { if (props.selection) decide(decision, { selection: props.selection, host: props.host }) }
+  else if (current.value && sameDocumentBlockHost(props.host, current.value.host) && sameSelection(props.selection, current.value.selection)) decideCurrent(decision, action.endsWith('-and-next'))
+  else if (props.selection) decide(decision, { selection: props.selection, host: props.host }, action.endsWith('-and-next'))
 }
 defineExpose({ invoke })
 </script>

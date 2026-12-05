@@ -10,15 +10,18 @@ const props = defineProps<{ prepared: PreparedSheetPrint; page: SheetPrintPage; 
 const { token } = theme.useToken()
 const host = ref<HTMLElement>(), error = ref(''), frameStyle = computed(() => ({ width: `${props.page.size.w * props.zoom}px`, height: `${props.page.size.h * props.zoom}px` })),
   hostStyle = computed(() => ({ width: `${props.page.size.w}px`, height: `${props.page.size.h}px`, transform: `scale(${props.zoom})` }))
-let surface: RenderSurface | undefined, product: SheetPrintPageScene | undefined, disposed = false
-function render(): void {
+let surface: RenderSurface | undefined, product: SheetPrintPageScene | undefined, disposed = false, generation = 0
+async function render(): Promise<void> {
   if (!surface || disposed) return
+  const owner = ++generation, prepared = props.prepared, page = props.page
   let next: SheetPrintPageScene | undefined
   try {
-    next = createSheetPrintPageScene(props.prepared, props.page)
+    const conditionalFormatFormulas = await prepared.prepareConditionalPage?.(page)
+    if (disposed || owner !== generation || prepared !== props.prepared || page !== props.page) return
+    next = createSheetPrintPageScene(prepared, page, { conditionalFormatFormulas })
     surface.resize(props.page.size.w, props.page.size.h); surface.render(next.scene)
     product?.dispose(); product = next; error.value = ''
-  } catch (reason) { next?.dispose(); error.value = reason instanceof Error ? reason.message : '无法绘制打印页面。' }
+  } catch (reason) { next?.dispose(); if (!disposed && owner === generation) error.value = reason instanceof Error ? reason.message : '无法绘制打印页面。' }
 }
 watch([() => props.prepared, () => props.page], render, { flush: 'post' })
 onMounted(async () => {

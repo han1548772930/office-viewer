@@ -145,7 +145,7 @@ defineExpose({ cancelInteraction, hasInteraction })
   <div v-if="floatLatex" class="structured-latex-toolbar" :style="mobile ? undefined : floatLatex.style" role="toolbar" :aria-label="t('document.latex.floating-tools')" data-document-float-text-style>
     <Tooltip :title="floatLatex.item.disabledReason ?? floatLatex.item.title">
       <Button size="small" :disabled="disabled || floatLatex.item.disabled" :aria-label="floatLatex.item.title" data-document-latex-mount="float-text-style"
-        @pointerdown="(event: PointerEvent) => floatLatex && prepareLatexItem(floatLatex.item, event)" @click="clickLatexItem(floatLatex.item)"><Sigma :size="14" />{{ floatLatex.item.title }}</Button>
+        @pointerdown="(event: PointerEvent) => floatLatex && prepareLatexItem(floatLatex.item, event)" @click="clickLatexItem(floatLatex.item)"><template #icon><Sigma :size="14" /></template>{{ floatLatex.item.title }}</Button>
     </Tooltip>
   </div>
   <div v-if="mobile && mobileLatex" class="structured-latex-toolbar" role="toolbar" :aria-label="t('document.latex.floating-tools')" data-document-mobile-latex-actions>
@@ -178,7 +178,7 @@ defineExpose({ cancelInteraction, hasInteraction })
         <template #content>
           <div v-if="code?.kind === 'settings'" class="document-code-popup">
             <DocumentCodeControls kind="settings" :config="code.config" :font-family="code.fontFamily" :disabled="disabled" @apply="applyCode" @cancel="closeCode(true)" />
-            <Divider /><Menu :items="code.actions.map(convertItem)" :selectable="false" @click="codeAction" />
+            <Divider /><Menu class="office-command-menu" :items="code.actions.map(convertItem)" :selectable="false" @click="codeAction" />
           </div>
         </template>
         <Button size="small" :disabled="disabled" aria-label="高级块操作" @click="openCode('settings', code?.kind !== 'settings')">更多</Button>
@@ -207,12 +207,12 @@ defineExpose({ cancelInteraction, hasInteraction })
     <Button v-else size="small" :disabled="disabled" aria-label="在表格下方插入" @click="openMenu('table', true, control)">＋</Button>
   </div>
   <Drawer :open="mobile && !!menu" :title="menu?.title" placement="bottom" size="min(360px, calc(100dvh - 16px))" :focusable="{ focusTriggerAfterClose: false }" destroy-on-hidden @close="closeMenu(true)">
-    <Menu v-if="menu" :items="menu.items.filter(item => !item.hidden).map(convertItem)" :selected-keys="selectedKeys(menu.items)" mode="inline" @click="clickMenu" />
+    <Menu v-if="menu" class="office-command-menu" :items="menu.items.filter(item => !item.hidden).map(convertItem)" :selected-keys="selectedKeys(menu.items)" mode="inline" @click="clickMenu" />
   </Drawer>
   <Drawer :open="mobile && !!code" :title="codeTitle" placement="bottom" size="min(440px, calc(100dvh - 16px))" :focusable="{ focusTriggerAfterClose: false }" destroy-on-hidden @close="closeCode(true)">
     <template v-if="code">
       <DocumentCodeControls :kind="code.kind" :config="code.config" :font-family="code.fontFamily" :disabled="disabled" @apply="applyCode" @cancel="closeCode(true)" />
-      <template v-if="code.kind === 'settings'"><Divider /><Menu :items="code.actions.map(convertItem)" :selectable="false" @click="codeAction" /></template>
+      <template v-if="code.kind === 'settings'"><Divider /><Menu class="office-command-menu" :items="code.actions.map(convertItem)" :selectable="false" @click="codeAction" /></template>
     </template>
   </Drawer>
 </template>

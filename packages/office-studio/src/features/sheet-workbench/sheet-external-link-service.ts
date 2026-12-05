@@ -12,6 +12,7 @@ import { rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
 import { readFormulaSpillOwner } from '../formula/formula-spill.ts'
 import { mapConditionalFormatFormulas } from '../conditional-formatting/conditional-format-formulas.ts'
 import { rewriteSheetShapeFormulaBindings } from './sheet-worksheet-references.ts'
+import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 
 export type ExternalWorkbookLinkChange =
   | { kind: 'updateMode'; mode: WorkbookLinkUpdateMode }
@@ -221,6 +222,29 @@ function refreshedLink(cache: WorkbookExternalLink, previous: WorkbookExternalLi
   if (!previous.relationshipId) while (previous.relationships.some(relation => relation.id === relationshipId)) relationshipId += '_'
   const relationships = replace ? [] : previous.relationships.filter(relation => relation.id !== relationshipId)
   return { ...cache, relationshipId, relationships: [...relationships, { id: relationshipId, kind: EXTERNAL_LINK_PATH_TYPE, target }] }
+}
+
+/** Compare prepared receipts without normalizing/copying an entire unchanged
+ * million-cell catalog. Validation and publication remain in the command. */
+export function externalWorkbookRefreshUnchanged(workbook: WorkbookModel, change: ExternalWorkbookLinkChange,
+  cache?: WorkbookExternalLink, batchCache?: ReadonlyMap<number, WorkbookExternalLink>): boolean {
+  const links = workbook.externalLinks?.links ?? []
+  const unchanged = (slot: number, receipt: WorkbookExternalLink | undefined, sourceName?: string) => {
+    const previous = links[slot - 1]
+    if (!receipt || !previous || previous.opaqueXml !== undefined) return false
+    const target = workbookExternalLinkTarget(previous) ?? (sourceName ? targetPath({ kind: 'refresh', slot, sourceName }) : undefined)
+    return target !== undefined && equivalentModelData(previous, refreshedLink(receipt, previous, target, false))
+  }
+  if (change.kind === 'refresh') return unchanged(change.slot, cache, change.sourceName)
+  if (change.kind === 'refreshResolved') {
+    const sources = resolvedExternalWorkbookSlots(links, change.slots)
+    return batchCache?.size === sources.length && sources.every(source => unchanged(source.slot, batchCache.get(source.slot)))
+  }
+  if (change.kind === 'refreshAll') {
+    validateExternalRefreshSources(links, change.sources)
+    return batchCache?.size === change.sources.length && change.sources.every(source => unchanged(source.slot, batchCache.get(source.slot), source.sourceName))
+  }
+  return false
 }
 
 /** Apply to a detached workbook candidate; command publication owns history and permissions. */

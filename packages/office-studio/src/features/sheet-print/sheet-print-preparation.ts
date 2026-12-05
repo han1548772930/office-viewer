@@ -42,6 +42,8 @@ import { effectiveFormulaImage, formulaImageCellId } from '../formula/formula-pr
 import { readOfficeOleResource } from '../attachments/office-ole-resource'
 import { readOfficeOleOccurrence } from '../../domain/office-ole-attachment'
 import { prepareConditionalFormatStatistics, type ConditionalFormatStatistics } from '../conditional-formatting/conditional-format-statistics.ts'
+import { ConditionalFormatExpressions, conditionalRuleExpressions, type ConditionalFormatFormulaReader } from '../conditional-formatting/conditional-format-expressions.ts'
+import { sheetPrintConditionalAreas } from './sheet-print-scene.ts'
 
 export interface SheetPrintPreparationOptions extends SheetPrintTaskOptions {
   activeSheetId?: string; selections?: readonly SheetPrintSelection[]; userId?: string; user?: SheetWatermarkUser; locale?: string; modelRevision?: number
@@ -72,6 +74,8 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     metadata: workbook.metadata, tables: workbook.tables, formulaWorkbook: workbook }
   const sparklineRequests = new Map<string, Set<SparklineSpec>>(), sparklineSamples = new Map<string, SparklinePreparedBatch>()
   const conditionalStatistics = new Map<string, ConditionalFormatStatistics>()
+  let conditionalExpressions: ConditionalFormatExpressions | undefined, conditionalSheet: string | undefined
+  let conditionalQueue = Promise.resolve()
   let disposed = false, residentBytes = 0, localClient: OfficeComputeClient | undefined, localCharts: ChartStatisticsService | undefined, localSlicers: SlicerMemberQueryService | undefined
   const mediaController = new AbortController(), abortMedia = () => mediaController.abort()
   options.signal?.addEventListener('abort', abortMedia, { once: true })
@@ -117,6 +121,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     chartReadGuards.length = 0
     sparklineSamples.clear(); sparklineRequests.clear()
     conditionalStatistics.clear()
+    conditionalExpressions?.dispose(); conditionalExpressions = undefined
     localCharts?.dispose(); localSlicers?.dispose(); localClient?.dispose()
   }
   try {
@@ -288,7 +293,35 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         const source = (unitId === undefined || unitId === workbook.id ? sparklineContext.sheets
           : sparklineContext.externalWorkbooks?.find(book => book.unitId === unitId)?.sheets)?.find(sheet => sheet.id === sheetId)
         return !!source && canReadSparkline(source, range, unitId)
-      }, sparklineContext, sparklineSamples, conditionalStatistics, overlayCommands: overlays,
+      }, sparklineContext, sparklineSamples, conditionalStatistics,
+      prepareConditionalPage: (page: SheetPrintPage): Promise<ConditionalFormatFormulaReader> => {
+        const run = conditionalQueue.then(async () => {
+          assertCurrent()
+          const sheet = plan.sheets.get(page.sheetId), rules = sheet?.sheet.conditionalFormats ?? []
+          if (!sheet || !rules.some(rule => conditionalRuleExpressions(rule).length)) return () => undefined
+          if (conditionalSheet !== page.sheetId || !conditionalExpressions) {
+            conditionalExpressions?.dispose()
+            conditionalSheet = page.sheetId
+            const available = maximum - residentBytes
+            conditionalExpressions = new ConditionalFormatExpressions(workbook, page.sheetId, rules, {
+              documentId: workbook.id ?? page.sheetId, modelRevision: options.modelRevision ?? 0, userId, region: options.locale,
+              signal: mediaController.signal, assertCurrent, customFunctions: sparklineContext.customFunctions,
+              memoryBudgetBytes: available, retainedBytes: Math.min(16 * 1024 * 1024, Math.floor(available / 8)),
+              canViewCell: (row, column) => {
+                const merge = sheet.geometry.mergeAt(row, column)
+                return canRead(page.sheetId, [merge ? { startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn }
+                  : { startRow: row, endRow: row, startCol: column, endCol: column }])
+              },
+            })
+          }
+          const areas = sheetPrintConditionalAreas({ plan }, page)
+          await conditionalExpressions.prepare(areas); assertCurrent()
+          // The page owns its small result snapshot; a later page may evict the cache.
+          return conditionalExpressions.snapshot(areas)
+        })
+        conditionalQueue = run.then(() => {}, () => {})
+        return run
+      }, overlayCommands: overlays,
       watermark: (page: SheetPrintPage) => pageTiles.get(page.id), dispose }
   } catch (error) { dispose(); throw error }
 }

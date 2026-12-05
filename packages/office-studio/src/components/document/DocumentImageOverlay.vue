@@ -76,20 +76,20 @@ watch(() => [props.inactive, props.disabled, props.selectedCount, props.rectangl
   <div v-if="image && rectangle && count && !inactive" class="document-image-toolbar" :style="toolbarStyle" role="toolbar" aria-label="图片操作" data-document-image-toolbar @pointerdown.stop>
     <span v-if="multiple" class="document-image-count" data-document-image-selection-count>已选 {{ count }} 张</span>
     <template v-if="!multiple">
-      <Tooltip title="编辑图片"><Button size="small" type="text" aria-label="编辑图片" :disabled="disabled" @click="emit('edit', 'edit')"><Settings2 :size="16" /></Button></Tooltip>
-      <Tooltip title="裁剪图片"><Button size="small" type="text" aria-label="裁剪图片" :disabled="disabled" @click="emit('edit', 'crop')"><Crop :size="16" /></Button></Tooltip>
+      <Tooltip title="编辑图片"><Button size="small" type="text" aria-label="编辑图片" :disabled="disabled" @click="emit('edit', 'edit')"><template #icon><Settings2 :size="16" /></template></Button></Tooltip>
+      <Tooltip title="裁剪图片"><Button size="small" type="text" aria-label="裁剪图片" :disabled="disabled" @click="emit('edit', 'crop')"><template #icon><Crop :size="16" /></template></Button></Tooltip>
     </template>
-    <Tooltip :title="multiple ? '删除选中的图片' : '删除图片'"><Button size="small" type="text" :aria-label="multiple ? '删除选中的图片' : '删除图片'" :disabled="disabled" @click="emit('remove')"><Trash2 :size="16" /></Button></Tooltip>
+    <Tooltip :title="multiple ? '删除选中的图片' : '删除图片'"><Button size="small" type="text" :aria-label="multiple ? '删除选中的图片' : '删除图片'" :disabled="disabled" @click="emit('remove')"><template #icon><Trash2 :size="16" /></template></Button></Tooltip>
     <template v-if="!multiple">
-      <Tooltip title="恢复原始尺寸与裁剪"><Button size="small" type="text" aria-label="重置图片" :disabled="disabled || !image.intrinsicWidth || !image.intrinsicHeight" @click="emit('reset')"><RotateCcw :size="16" /></Button></Tooltip>
-      <Tooltip title="替换图片"><Button size="small" type="text" aria-label="替换图片" :disabled="disabled" @click="emit('edit', 'replace')"><ImagePlus :size="16" /></Button></Tooltip>
+      <Tooltip title="恢复原始尺寸与裁剪"><Button size="small" type="text" aria-label="重置图片" :disabled="disabled || !image.intrinsicWidth || !image.intrinsicHeight" @click="emit('reset')"><template #icon><RotateCcw :size="16" /></template></Button></Tooltip>
+      <Tooltip title="替换图片"><Button size="small" type="text" aria-label="替换图片" :disabled="disabled" @click="emit('edit', 'replace')"><template #icon><ImagePlus :size="16" /></template></Button></Tooltip>
     </template>
     <Dropdown :open="arrangeOpen" :trigger="['click']" :disabled="disabled || arrangeDisabled" :auto-focus="true" @open-change="value => { arrangeOpen = value; if (!value) returnFocus() }">
-      <Tooltip :title="arrangeDisabled ? '排列需要同一内容容器中的图片' : '排列图片'"><Button size="small" type="text" aria-label="排列图片" :disabled="disabled || arrangeDisabled"><Layers :size="16" /></Button></Tooltip>
+      <Tooltip :title="arrangeDisabled ? '排列需要同一内容容器中的图片' : '排列图片'"><Button size="small" type="text" aria-label="排列图片" :disabled="disabled || arrangeDisabled"><template #icon><Layers :size="16" /></template></Button></Tooltip>
       <template #popupRender><Menu class="office-command-menu" :items="arrangeItems" :selectable="false" @click="value => arrange(value.key)" @keydown.esc.stop="closeMenus(); returnFocus()" /></template>
     </Dropdown>
     <Dropdown v-if="multiple" :open="alignOpen" :trigger="['click']" :disabled="disabled || geometryDisabled" :auto-focus="true" @open-change="value => { alignOpen = value; if (!value) returnFocus() }">
-      <Tooltip :title="geometryDisabled ? geometryReason : '对齐与分布'"><Button size="small" type="text" aria-label="对齐与分布" :disabled="disabled || geometryDisabled"><AlignHorizontalJustifyCenter :size="16" /></Button></Tooltip>
+      <Tooltip :title="geometryDisabled ? geometryReason : '对齐与分布'"><Button size="small" type="text" aria-label="对齐与分布" :disabled="disabled || geometryDisabled"><template #icon><AlignHorizontalJustifyCenter :size="16" /></template></Button></Tooltip>
       <template #popupRender><Menu class="office-command-menu" :items="alignItems" :selectable="false" @click="value => align(value.key)" @keydown.esc.stop="closeMenus(); returnFocus()" /></template>
     </Dropdown>
   </div>

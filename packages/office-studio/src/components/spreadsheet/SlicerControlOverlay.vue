@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import '../../platform/ribbon/office-menu-popup.css'
 import { computed, h, inject, ref, useId, type CSSProperties, type VNode } from 'vue'
 import { Alert, Button, ConfigProvider, Dropdown, Slider, Spin, Tooltip, Typography } from 'antdv-next'
 import { ChevronDown, FilterX, ListChecks, Minus } from 'lucide-vue-next'
@@ -178,7 +179,7 @@ function keydown(event: KeyboardEvent) {
         </template>
         <template v-else>
           <Dropdown v-if="model.showTimeLevel !== false && visible(layout.level)" :trigger="[]" :open="menuOpen" :menu="menu"
-            :classes="{ root: popupClass }" :popup-render="popup" auto-focus destroy-on-hidden @update:open="open => { if (!open) emit('level-close', layout.id) }">
+            :classes="{ root: `${popupClass} office-command-menu` }" :popup-render="popup" auto-focus destroy-on-hidden @update:open="open => { if (!open) emit('level-close', layout.id) }">
             <Button class="slicer-level-control" data-slicer-control="level" :style="levelStyle" size="small" :disabled="disabled"
               :tabindex="tabIndex(layout.level)" :aria-hidden="tabIndex(layout.level) === -1 ? true : undefined"
               :aria-label="translate('sheet.timeline.level', '时间粒度')" :aria-expanded="menuOpen" aria-haspopup="menu" @focus="activate"

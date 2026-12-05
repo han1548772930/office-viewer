@@ -1,7 +1,7 @@
 import type { DocumentModel } from '../../../domain/model'
 import { isDocumentTextBoundary } from '../model/document-story'
-import { blockAtPoint, runText } from '../model/document-model'
-import { documentRevisionState, documentRevisionTargets } from '../model/document-revisions'
+import { runText } from '../model/document-model'
+import { documentRevisionState, documentRevisionTargets, documentRevisionTargetBlock } from '../model/document-revisions'
 import { permissionTargetsForBlock, permissionTargetsForParagraphRevision, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 
 interface Interval { start: number; end: number }
@@ -17,7 +17,7 @@ export function documentRevisionMarkers(model: DocumentModel, permission: Docume
     const blockId = change.blockId
     if (!sources.has(blockId)) {
       const allowed = resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', permissionTargetsForBlock(model, blockId)).allowed
-      const target = allowed && targets.get(blockId), block = target && blockAtPoint(model, target)
+      const target = allowed && targets.get(blockId), block = target && documentRevisionTargetBlock(model, target)
       sources.set(blockId, block ? runText(block.runs) : undefined)
     }
     const text = sources.get(blockId), start = change.startOffset, end = change.endOffset
@@ -28,7 +28,7 @@ export function documentRevisionMarkers(model: DocumentModel, permission: Docume
   for (const change of paragraphs ?? []) {
     const allowed = resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', permissionTargetsForParagraphRevision(model, change)).allowed
     const blockId = change.kind === 'insertion' ? change.blockId : change.beforeBlockId
-    const target = allowed && targets.get(blockId), block = target && blockAtPoint(model, target)
+    const target = allowed && targets.get(blockId), block = target && documentRevisionTargetBlock(model, target)
     if (!block) continue
     const length = runText(block.runs).length
     const row = marks.get(blockId) ?? { length, intervals: [] }

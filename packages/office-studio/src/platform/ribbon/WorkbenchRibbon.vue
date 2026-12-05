@@ -259,7 +259,7 @@ onDeactivated(() => { hostActive = featureSearchOpen.value = shortcutPanelOpen.v
         <span v-if="resolvedVariant === 'collapsed'" ref="selector" class="ribbon-category-anchor">
           <Popover v-model:open="selectorOpen" :trigger="['hover', 'click']" :placement="direction === 'rtl' ? 'bottomRight' : 'bottomLeft'">
             <Button type="text" size="small" class="ribbon-category-toggle" :styles="{ root: { border: 0 } }" aria-haspopup="menu" :aria-expanded="selectorOpen" @mousedown.prevent @keydown.down.prevent="openSelector" @keydown.esc.stop.prevent="closeSelector">{{ activeTab?.title }}<ChevronDown :size="14" /></Button>
-            <template #content><Menu ref="selectorMenu" class="ribbon-category-menu" :items="categoryItems" :selected-keys="activeId ? [activeId] : []" @click="({ key }) => { selectTab(String(key)); closeSelector() }" @keydown.esc.stop.prevent="closeSelector" /></template>
+            <template #content><Menu ref="selectorMenu" class="ribbon-category-menu office-command-menu" :items="categoryItems" :selected-keys="activeId ? [activeId] : []" @click="({ key }) => { selectTab(String(key)); closeSelector() }" @keydown.esc.stop.prevent="closeSelector" /></template>
           </Popover>
         </span>
         <div class="ribbon-visible-groups" role="toolbar" :aria-label="activeTab?.title">

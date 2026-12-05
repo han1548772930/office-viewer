@@ -6,6 +6,8 @@ import { CHART_IMAGE_RESOURCE_KEY, readChartImageResources, resolveChartImageRes
 import type { ChartSourceImportPlan } from './chart-source-import'
 import { readFormulaImportSource } from '../formula/formula-import-context'
 import { normalizeSheetTableTotalsRowSource, sheetTableTotalsSourceCells } from '../sheet-tables/sheet-table-totals-source'
+import { normalizeWorkbookExternalLinks } from '../../domain/sheet-external-links.ts'
+import { canNativeWorkbookStructure } from '../sheet-protection/workbook-native-capabilities.ts'
 
 const equal = (first: unknown, second: unknown): boolean => JSON.stringify(first) === JSON.stringify(second)
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -99,6 +101,8 @@ function assertBindings(workbook: WorkbookModel, plan: ChartSourceImportPlan, im
  * and failure; the host owns history and the final content publication. */
 export function applyChartSourceImport(workbook: WorkbookModel, plan: ChartSourceImportPlan): void {
   if (plan.version !== 1 || workbook.id !== plan.targetUnitId || !workbook.sheets.some(sheet => sheet.id === plan.targetSheetId)) throw new TypeError('图表依赖计划不属于目标工作簿。')
+  if (plan.externalLinksBase !== undefined && JSON.stringify(workbook.externalLinks ?? null) !== plan.externalLinksBase) throw new Error('目标工作簿的外部链接编号已更改，请重新粘贴。')
+  if (plan.externalLinks && (!canNativeWorkbookStructure(workbook) || plan.externalLinksBase === undefined)) throw new Error('当前工作簿不能接收图表的外部链接。')
   assertNewIds(workbook.sheets, plan.sheets)
   assertNewIds(workbook.tables ?? [], plan.tables)
   assertNewIds(workbook.pivotTables ?? [], plan.pivotTables)
@@ -130,6 +134,7 @@ export function applyChartSourceImport(workbook: WorkbookModel, plan: ChartSourc
   ]
   if (Object.keys(plan.images).length) metadata[CHART_IMAGE_RESOURCE_KEY] = { ...images, ...cloneModel(plan.images) }
   const staged: WorkbookModel = { ...workbook, sheets: [...workbook.sheets, ...importedSheets], metadata,
+    ...(plan.externalLinks ? { externalLinks: normalizeWorkbookExternalLinks(plan.externalLinks) } : {}),
     ...(plan.tables.length ? { tables: [...(workbook.tables ?? []), ...cloneModel(plan.tables)] } : {}),
     ...(plan.pivotTables.length ? { pivotTables: [...(workbook.pivotTables ?? []), ...cloneModel(plan.pivotTables)] } : {}),
     ...(plan.pivotCaches.length ? { pivotCaches: [...(workbook.pivotCaches ?? []), ...cloneModel(plan.pivotCaches)] } : {}),
@@ -140,6 +145,7 @@ export function applyChartSourceImport(workbook: WorkbookModel, plan: ChartSourc
   readChartImageResources(staged)
   assertBindings(staged, plan, importedSheets)
   workbook.sheets = staged.sheets
+  if (plan.externalLinks) workbook.externalLinks = staged.externalLinks
   if (plan.tables.length) workbook.tables = staged.tables
   if (plan.pivotTables.length) workbook.pivotTables = staged.pivotTables
   if (plan.pivotCaches.length) workbook.pivotCaches = staged.pivotCaches

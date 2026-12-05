@@ -4466,8 +4466,8 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
     </Modal>
     <DocumentReviewPanel ref="documentReviewPanel" v-model:open="documentReviewOpen" :document-api="liveDocumentApi"
       :model-revision="documentReviewRevision" :user-id="permissionContext.userId ?? 'local-user'" :read-only="documentReviewReadOnly"
-      :navigation-disabled="documentReviewDisabled || legacyStoryActive" :selection="legacyStoryActive || editingHost ? undefined : selection"
-      @navigate="next => activateSearchSelection(next)" @closed="scheduleInputFocus(() => canvasRef?.focus())" />
+      :navigation-disabled="documentReviewDisabled || legacyStoryActive" :selection="legacyStoryActive ? undefined : selection" :host="editingHost"
+      @navigate="(next, host) => activateSearchSelection(next, host, !!host)" @closed="scheduleInputFocus(() => canvasRef?.focus())" />
     <DocumentSpellingPanel v-model:open="spellingOpen" v-bind="spellingPanelProps" v-on="spellingPanelEvents" />
     <DocumentMailMergePanel :open="mailMergeOpen" :document-api="liveDocumentApi" :selection="mailMergeSelection" :host="mailMergeHost"
       :read-only="mailMergeReadOnly" :after-close="mailMerge.closed" :output-busy="mailMergeBusy" :output-progress="mailMergeProgress"

@@ -342,17 +342,41 @@ test('whole paragraphs retain topology, formatting and stable positions through 
   assert.equal(readDocumentReview(original, context, true).items.length, 0)
 })
 
-test('whole paragraph alignment refuses ambiguous gaps, moves, splits and terminal marks without publishing any change', () => {
+test('whole paragraph alignment refuses duplicate anchors, moves and terminal marks without publishing any change', () => {
   const cases = [
     [['A', 'Repeat', 'Repeat', 'Z'], ['A', 'Repeat', 'Z'], /无法唯一对齐/],
     [['A', 'B', 'Z'], ['B', 'A', 'Z'], /无法唯一对齐/],
-    [['A', 'Two words', 'Z'], ['A', 'Two', 'words', 'Z'], /无法唯一对齐/],
     [['A', 'B', 'Z'], ['A', 'New leading', 'B', 'Z', 'New last'], /末尾/],
   ]
   for (const [before, after, error] of cases) {
     const original = document('original', ...before), prior = cloneModel(original)
     assert.throws(() => applyDocumentComparison(original, document('revised', ...after), 'compare', {}, context, date), error)
     assert.deepEqual(original, prior)
+  }
+})
+
+test('mixed paragraph gaps keep paired IDs and independent inline revisions through public reopening and decisions', () => {
+  for (const [before, after] of [
+    [['A', 'Draft text', 'Removed paragraph', 'Z'], ['A', 'Final text', 'Z']],
+    [['A', 'Two words', 'Z'], ['A', 'Two', 'words', 'Z']],
+    [['A', 'Removed paragraph', 'Middle', 'Tail draft'], ['A', 'Middle', 'Tail final']],
+  ]) {
+    const original = document('original', ...before), revised = document('source', ...after), previous = cloneModel(original)
+    const result = applyDocumentComparison(original, revised, 'compare', { reviewer: 'Mira' }, context, date)
+    assert.equal(result.changed, true)
+    const state = documentRevisionState(original)
+    assert.ok(state.paragraphs.length); assert.ok(state.changes.length)
+    assert.equal(text(original), after.join('\n'))
+    assert.equal(text(createDocumentRevisionPreview(original, 'original')), before.join('\n'))
+    assert.ok(state.changes.every(change => previous.blocks.some(block => block.id === change.blockId)))
+    const reopened = documentFromPublicInput(documentToPublicSnapshot(original), createBlankDocument())
+    assert.equal(text(createDocumentRevisionPreview(reopened, 'original')), before.join('\n'))
+    resolveDocumentRevisions(reopened, 'reject', { all: true }, context)
+    assert.equal(text(reopened), before.join('\n')); assert.equal(documentRevisionState(reopened).changes.length, 0)
+    const accepted = cloneModel(original)
+    resolveDocumentRevisions(accepted, 'accept', { all: true }, context)
+    assert.equal(text(accepted), after.join('\n'))
+    assert.equal(readDocumentReview(accepted, context, true).items.length, 0)
   }
 })
 

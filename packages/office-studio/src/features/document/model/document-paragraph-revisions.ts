@@ -2,9 +2,8 @@ import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { OFFICE_EMBEDDED_DOC_BLOCK } from '../../../domain/office-embedded-anchor'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { documentBookmarkMetadata } from './document-bookmark-anchors'
-import { documentStoredBlockHosts } from './document-block-host'
+import { documentBlockHostId, documentEditingBlockHost, documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from './document-block-host'
 import { runText } from './document-model'
-import { DOCUMENT_STORY_KEYS } from './document-story'
 
 interface ParagraphRevisionAuthor { id: string; author: string; authorId?: string; date?: string }
 export type DocumentParagraphRevision = ParagraphRevisionAuthor & (
@@ -27,21 +26,39 @@ export function supportedRevisionParagraph(block: DocumentBlock): boolean {
 const record = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {}
 const nonempty = (value: unknown) => Array.isArray(value) && value.length > 0
 
-/** Paragraph snapshots cannot yet carry an independent graph of story, range or part owners. */
+/** Body paragraphs do not own independent header/footer content. Other range,
+ * drawing and note relationships still need an explicit structural rebase. */
 export function documentSupportsParagraphRevisions(model: DocumentModel): boolean {
   const retained = record(record(model.metadata?.univerBodySource).body)
   return !(model.contentControls?.length || model.customXmlParts?.length || model.shapes?.length || model.charts?.length || model.watermark
     || Object.keys(model.comments ?? {}).length || Object.keys(model.footnotes ?? {}).length || Object.keys(model.endnotes ?? {}).length
-    || documentStoredBlockHosts(model).some(host => host.blocks.length) || documentBookmarkMetadata(model.metadata).length
+    || documentStoredBlockHosts(model).some(entry => entry.host.kind !== 'story' && entry.blocks.length) || documentBookmarkMetadata(model.metadata).length
     || nonempty(record(model.metadata?.nativeBookmarkSource).unmapped) || nonempty(record(model.metadata?.nativeStoryOwnerSource).unmapped)
     || nonempty(record(model.metadata?.nativeContentControlSource).unmapped) || nonempty(model.metadata?.nativeDocumentDrawings)
     || model.metadata?.documentMailMergeConnection || nonempty(model.metadata?.documentTextFields)
-    || Object.values(model.sectionHeaderFooters ?? {}).some(section => section.pageFields?.length || DOCUMENT_STORY_KEYS.some(key => section[key]))
     || [retained.customRanges, retained.customDecorations, retained.docxRawBlocks].some(nonempty))
 }
 
 export function paragraphRevisionBlockId(change: DocumentParagraphRevision): string {
   return change.kind === 'insertion' ? change.blockId : change.block.id
+}
+
+export function documentParagraphRevisionGroups(model: DocumentModel, revisions: readonly DocumentParagraphRevision[]) {
+  const groups: Array<{ host?: DocumentAuxiliaryBlockHost; blocks: DocumentBlock[]; revisions: DocumentParagraphRevision[] }> = [
+    { host: documentEditingBlockHost(model), blocks: model.blocks, revisions: [] },
+    ...documentStoredBlockHosts(model).map(entry => ({ ...entry, revisions: [] as DocumentParagraphRevision[] })),
+  ]
+  const owners = new Map<string, typeof groups[number]>()
+  for (const group of groups) for (const block of group.blocks) {
+    if (owners.has(block.id)) throw new Error('整段修订的内容区标识重复。')
+    owners.set(block.id, group)
+  }
+  for (const revision of revisions) {
+    const owner = owners.get(revision.kind === 'insertion' ? revision.blockId : revision.beforeBlockId)
+    if (!owner) throw new Error('整段修订的实际内容区已失效。')
+    owner.revisions.push(revision)
+  }
+  return groups.filter(group => group.revisions.length)
 }
 
 /** Markup order is the live body plus complete deleted paragraphs before their
@@ -95,13 +112,18 @@ export function projectDocumentParagraphRevisions(rows: readonly DocumentParagra
 
 export function assertPendingParagraphRevisionsSurviveEdit(before: DocumentModel, after: DocumentModel, revisions: readonly DocumentParagraphRevision[]): void {
   if (!revisions.length) return
-  if (!documentSupportsParagraphRevisions(after) || !after.blocks.every(supportedRevisionParagraph) || before.blocks.length !== after.blocks.length
-    || before.blocks.some((block, index) => block.id !== after.blocks[index]?.id)) {
-    throw new Error('请先处理待定的整段修订，再改变正文结构或添加关联对象。')
+  const key = (host?: DocumentAuxiliaryBlockHost) => host ? documentBlockHostId(host) : 'body'
+  const previous = new Map(documentParagraphRevisionGroups(before, revisions).map(group => [key(group.host), group]))
+  for (const group of documentParagraphRevisionGroups(after, revisions)) {
+    const original = previous.get(key(group.host))
+    if (!documentSupportsParagraphRevisions(after) || !group.blocks.every(supportedRevisionParagraph) || !original
+      || original.blocks.length !== group.blocks.length || original.blocks.some((block, index) => block.id !== group.blocks[index]?.id)) {
+      throw new Error('请先处理待定的整段修订，再改变对应内容区结构或添加关联对象。')
+    }
+    const old = new Map(original.blocks.map(block => [block.id, block]))
+    for (const { block, revision } of documentParagraphRevisionLayout(group.blocks, group.revisions)) if (revision?.kind === 'insertion'
+      && !equivalentModelData(old.get(block.id), block)) throw new Error('请先处理待定的整段插入修订，再编辑该段。')
   }
-  const old = new Map(before.blocks.map(block => [block.id, block]))
-  for (const { block, revision } of documentParagraphRevisionLayout(after.blocks, revisions)) if (revision?.kind === 'insertion'
-    && !equivalentModelData(old.get(block.id), block)) throw new Error('请先处理待定的整段插入修订，再编辑该段。')
 }
 
 export function refreshDocumentParagraphRevisionWordCount(model: DocumentModel): void {

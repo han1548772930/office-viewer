@@ -654,6 +654,8 @@ export type { SheetLegacyQueryTarget } from './features/sheet-workbench/sheet-le
 export type { SheetLegacyQueryTable, SheetLegacySortHint, SheetWorksheetSortState, SheetSortOrientation, SheetSortPredicate } from './domain/model.ts'
 export { WORKBOOK_EXTERNAL_LINK_COMMANDS, bindExternalWorkbookLinkRuntime } from './api/sheet-external-link-commands.ts'
 export type { ExternalWorkbookLinkCommandInput, ExternalWorkbookLinkRuntime, WorkbookExternalLinkSourceRequest, WorkbookExternalLinkSourceResolver } from './api/sheet-external-link-commands.ts'
+export { WORKBOOK_EXTERNAL_LINK_REFRESH_INTERVAL } from './features/sheet-workbench/sheet-external-link-refresh.ts'
+export type { ExternalLinkRefreshState } from './features/sheet-workbench/sheet-external-link-refresh.ts'
 export type { ExternalWorkbookLinkChange, ExternalWorkbookLinkSource, WorkbookExternalLinkSummary } from './features/sheet-workbench/sheet-external-link-service.ts'
 export type { WorkbookExternalLinks, WorkbookExternalLink, WorkbookLinkUpdateMode } from './domain/sheet-external-links.ts'
 export type { ImportedOfficeModel, ParseEnvelope, ParseProgress, NativeCellFormulaDto, NativeCellStyleDto } from './parser/contracts.ts'

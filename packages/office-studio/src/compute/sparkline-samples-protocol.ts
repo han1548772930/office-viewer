@@ -37,6 +37,7 @@ export interface SparklineSamplesSummary {
 }
 export interface SparklineSamplesOutput {
   kind: 'sparklineSamples'
+  /** Source magnitudes, including win/loss; only the painter normalizes bar heights to signs. */
   values: Float64Array
   /** Normalized 0..1 horizontal position, independent of Canvas bounds or reverse setting. */
   x: Float64Array

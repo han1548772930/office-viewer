@@ -8,6 +8,7 @@ export interface ChartSourceImportState {
   catalog: string
   cells: Record<string, Record<string, string>>
   images: Record<string, string>
+  externalLinks?: Record<string, string | null>
 }
 
 function sheetDescriptor(sheet: SpreadsheetSheet) {
@@ -32,6 +33,9 @@ export function chartSourceImportCatalog(workbook: WorkbookModel): string {
  * new sparse cells inside a copied whole-axis range and altered name sources. */
 export function assertChartSourceImportState(workbook: WorkbookModel, plan: ChartSourceImportPlan): void {
   if (chartSourceImportCatalog(workbook) !== plan.sourceState.catalog) throw new Error('图表来源的名称、样式、表格、透视缓存或工作表结构已更改，请重新粘贴。')
+  for (const [slot, signature] of Object.entries(plan.sourceState.externalLinks ?? {})) {
+    if ((JSON.stringify(workbook.externalLinks?.links[Number(slot) - 1]) ?? null) !== signature) throw new Error('图表来源的外部链接或缓存已更改，请重新粘贴。')
+  }
   const chart = workbook.charts?.find(chart => chart.id === plan.sourceChartId)
   for (const [id, snapshot] of Object.entries(plan.sourceState.images)) {
     const current = chart && resolveChartImageResource(workbook, chart, id)

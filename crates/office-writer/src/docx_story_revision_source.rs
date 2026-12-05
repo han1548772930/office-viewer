@@ -1,0 +1,359 @@
+//! Check imported inline revision evidence against the original story XML.
+//! The editable model writes the final revision state, including decisions;
+//! source evidence only proves which native wrappers may be replaced.
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use super::super::{get, source_xml, table_writer};
+use crate::ExportError;
+
+fn invalid() -> ExportError {
+    ExportError::invalid(
+        "DOCX_STORY_REVISION_SOURCE: native revision evidence does not match its source",
+    )
+}
+
+fn path(part: &str, node: &str) -> Option<String> {
+    let (_, path) = node.split_once(&format!("/{part}/"))?;
+    Some(path.strip_prefix("story/").unwrap_or(path).to_owned())
+}
+
+fn collect_owners<'a>(
+    blocks: &'a [Value],
+    owners: &mut BTreeMap<&'a str, &'a Value>,
+    depth: usize,
+) -> Result<(), ExportError> {
+    if depth > 64 {
+        return Err(invalid());
+    }
+    for block in blocks {
+        let id = get(block, "id").as_str().ok_or_else(invalid)?;
+        if owners.insert(id, block).is_some() {
+            return Err(invalid());
+        }
+        if get(block, "type").as_str() == Some("table") {
+            for group in table_writer::content_groups(get(get(block, "metadata"), "table"))? {
+                collect_owners(group.blocks, owners, depth + 1)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Proof<'a> {
+    path: String,
+    revision: &'a Value,
+    used: bool,
+}
+
+fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
+    let source = get(get(content, "metadata"), "officeStoryRevisionSource");
+    if source.is_null() {
+        return Ok(Vec::new());
+    }
+    if get(source, "version").as_u64() != Some(1) {
+        return Err(invalid());
+    }
+    let part = get(source, "partName").as_str().ok_or_else(invalid)?;
+    let owner_part = get(
+        get(get(content, "metadata"), "officeStoryBlockSource"),
+        "partName",
+    );
+    if owner_part.as_str() != Some(part) {
+        return Err(invalid());
+    }
+    let mut owners = BTreeMap::new();
+    collect_owners(
+        get(content, "blocks").as_array().ok_or_else(invalid)?,
+        &mut owners,
+        0,
+    )?;
+    let records = get(source, "revisions")
+        .as_array()
+        .filter(|records| records.len() <= 20_000)
+        .ok_or_else(invalid)?;
+    let mut result = Vec::with_capacity(records.len());
+    for record in records {
+        let block = owners.get(get(record, "blockId").as_str().ok_or_else(invalid)?);
+        let revision = get(record, "revision");
+        let refs = get(revision, "sourceRefs")
+            .as_array()
+            .filter(|refs| refs.len() == 1)
+            .ok_or_else(invalid)?;
+        let reference = &refs[0];
+        let node = get(reference, "nodeId").as_str().ok_or_else(invalid)?;
+        if get(reference, "partName").as_str() != Some(part)
+            || !matches!(get(reference, "story").as_str(), Some("header" | "footer"))
+            || get(reference, "offsetEncoding").as_str() != Some("utf-16")
+            || !matches!(get(revision, "scope").as_str(), Some("text" | "paragraph_mark"))
+        {
+            return Err(invalid());
+        }
+        // A complete deleted paragraph is no longer in the live story; its
+        // import-time ownership evidence remains independently auditable.
+        let owned = if let Some(block) = block {
+            let metadata = get(block, "metadata");
+            metadata.get("sourceRefs").unwrap_or_else(|| get(get(metadata, "source"), "sourceRefs"))
+        } else { get(record, "ownerRefs") };
+        if !owned.as_array().into_iter().flatten().any(|owner| {
+            get(owner, "partName") == get(reference, "partName")
+                && get(owner, "story") == get(reference, "story")
+                && get(owner, "nodeId") == get(reference, "nodeId")
+        }) {
+            return Err(invalid());
+        }
+        result.push(Proof {
+            path: path(part, node).ok_or_else(invalid)?,
+            revision,
+            used: false,
+        });
+    }
+    Ok(result)
+}
+
+fn text(node: &source_xml::Element, deleted: bool) -> Option<String> {
+    if node.namespace != source_xml::WORD_NAMESPACE {
+        return None;
+    }
+    match node.local.as_str() {
+        "t" if !deleted => Some(node.text()),
+        "delText" if deleted => Some(node.text()),
+        "tab" => Some("\t".into()),
+        "cr" => Some("\n".into()),
+        "br" if node
+            .attribute("type")
+            .is_none_or(|kind| kind == "textWrapping") =>
+        {
+            Some("\n".into())
+        }
+        "noBreakHyphen" => Some("\u{2011}".into()),
+        "softHyphen" => Some("\u{ad}".into()),
+        "rPr" | "pPr" | "proofErr" | "lastRenderedPageBreak" => Some(String::new()),
+        "r" | "ins" | "del" => {
+            let mut result = String::new();
+            for child in node.children() {
+                result.push_str(&text(child, deleted)?);
+            }
+            Some(result)
+        }
+        _ => None,
+    }
+}
+
+fn check_wrapper(
+    node: &source_xml::Element,
+    path: &str,
+    offset: usize,
+    proofs: &mut [Proof<'_>],
+) -> bool {
+    let deleted = node.is_word("del");
+    if node.attributes.iter().any(|attribute| {
+        attribute.namespace != source_xml::XMLNS_NAMESPACE
+            && (attribute.namespace != source_xml::WORD_NAMESPACE
+                || !matches!(attribute.local.as_str(), "id" | "author" | "date"))
+    }) || node.children().any(|child| !child.is_word("r"))
+    {
+        return false;
+    }
+    let Some(captured) = text(node, deleted).filter(|text| !text.is_empty()) else {
+        return false;
+    };
+    let end = offset
+        + if deleted {
+            0
+        } else {
+            captured.encode_utf16().count()
+        };
+    let expected_kind = if deleted { "deletion" } else { "insertion" };
+    let matched = proofs.iter_mut().find(|proof| {
+        let revision = proof.revision;
+        let reference = &get(revision, "sourceRefs")[0];
+        !proof.used
+            && proof.path == path
+            && get(revision, "scope").as_str() == Some("text")
+            && get(revision, "kind").as_str() == Some(expected_kind)
+            && get(revision, "sourceId").as_str() == node.attribute("id")
+            && get(revision, "author").as_str() == node.attribute("author")
+            && get(revision, "date").as_str() == node.attribute("date")
+            && get(revision, "text").as_str() == Some(captured.as_str())
+            && get(reference, "start").as_u64() == Some(offset as u64)
+            && get(reference, "end").as_u64() == Some(end as u64)
+    });
+    if let Some(proof) = matched {
+        proof.used = true;
+        true
+    } else {
+        false
+    }
+}
+
+fn check_mark(node: &source_xml::Element, path: &str, offset: usize, proofs: &mut [Proof<'_>]) -> bool {
+    if !node.is_word("ins") && !node.is_word("del") || node.children().next().is_some()
+        || !node.text().trim().is_empty() || node.attributes.iter().any(|attribute|
+            attribute.namespace != source_xml::XMLNS_NAMESPACE && (attribute.namespace != source_xml::WORD_NAMESPACE
+                || !matches!(attribute.local.as_str(), "id" | "author" | "date"))) { return false; }
+    let kind = if node.is_word("del") { "deletion" } else { "insertion" };
+    let matched = proofs.iter_mut().find(|proof| {
+        let revision = proof.revision;
+        let reference = &get(revision, "sourceRefs")[0];
+        !proof.used && proof.path == path && get(revision, "scope").as_str() == Some("paragraph_mark")
+            && get(revision, "kind").as_str() == Some(kind)
+            && get(revision, "sourceId").as_str() == node.attribute("id")
+            && get(revision, "author").as_str() == node.attribute("author")
+            && get(revision, "date").as_str() == node.attribute("date")
+            && get(reference, "start").as_u64() == Some(offset as u64)
+            && get(reference, "end").as_u64() == Some(offset as u64)
+    });
+    if let Some(proof) = matched { proof.used = true; true } else { false }
+}
+
+fn normalize_deleted_text(node: &mut source_xml::Element) {
+    if node.is_word("delText") {
+        node.local = "t".into();
+        node.name = "w:t".into();
+    }
+    for content in &mut node.content {
+        if let source_xml::Content::Element(child) = content {
+            normalize_deleted_text(child);
+        }
+    }
+}
+
+fn paragraph(node: &mut source_xml::Element, path: &str, proofs: &mut [Proof<'_>]) {
+    let mut offset = Some(0usize);
+    let mut contents = Vec::new();
+    for mut content in std::mem::take(&mut node.content) {
+        if let source_xml::Content::Element(child) = &mut content {
+            let deleted = child.is_word("del");
+            let insertion = child.is_word("ins");
+            let length = text(child, deleted).map(|text| {
+                if deleted {
+                    0
+                } else {
+                    text.encode_utf16().count()
+                }
+            });
+            let mapped = (deleted || insertion)
+                && offset.is_some_and(|offset| check_wrapper(child, path, offset, proofs));
+            offset = offset
+                .zip(length)
+                .and_then(|(start, length)| start.checked_add(length));
+            if mapped {
+                // Only the audit tree is flattened; the real output comes
+                // from the current block/revision model in WriteContext.
+                if deleted {
+                    normalize_deleted_text(child);
+                }
+                contents.append(&mut child.content);
+                continue;
+            }
+        }
+        contents.push(content);
+    }
+    node.content = contents;
+    if let Some(offset) = offset {
+        for content in &mut node.content {
+            let source_xml::Content::Element(properties) = content else { continue; };
+            if !properties.is_word("pPr") { continue; }
+            for content in &mut properties.content {
+                let source_xml::Content::Element(mark) = content else { continue; };
+                if !mark.is_word("rPr") { continue; }
+                mark.content.retain(|content| !matches!(content, source_xml::Content::Element(change) if check_mark(change, path, offset, proofs)));
+            }
+        }
+    }
+}
+
+fn group(
+    node: &mut source_xml::Element,
+    prefix: &str,
+    index: &mut usize,
+    proofs: &mut [Proof<'_>],
+    depth: usize,
+) -> Result<(), ExportError> {
+    if depth > 64 {
+        return Err(invalid());
+    }
+    for content in &mut node.content {
+        let source_xml::Content::Element(child) = content else {
+            continue;
+        };
+        let path = if prefix.is_empty() {
+            index.to_string()
+        } else {
+            format!("{prefix}/{index}")
+        };
+        if child.is_word("p") {
+            paragraph(child, &path, proofs);
+            *index += 1;
+        } else if child.is_word("tbl") {
+            let mut row = 0;
+            for content in &mut child.content {
+                let source_xml::Content::Element(source_row) = content else {
+                    continue;
+                };
+                if !source_row.is_word("tr") {
+                    continue;
+                }
+                let mut cell = 0;
+                for content in &mut source_row.content {
+                    let source_xml::Content::Element(source_cell) = content else {
+                        continue;
+                    };
+                    if !source_cell.is_word("tc") {
+                        continue;
+                    }
+                    group(
+                        source_cell,
+                        &format!("{path}/row/{row}/cell/{cell}"),
+                        &mut 0,
+                        proofs,
+                        depth + 1,
+                    )?;
+                    cell += 1;
+                }
+                row += 1;
+            }
+            *index += 1;
+        } else if child.is_word("sdt") || child.is_word("sdtContent") {
+            // The production reader flattens block SDT wrappers in this order.
+            group(child, prefix, index, proofs, depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn audit_mapped(
+    content: &Value,
+    source: &mut source_xml::Element,
+) -> Result<(), ExportError> {
+    let mut proofs = proofs(content)?;
+    if proofs.is_empty() {
+        return Ok(());
+    }
+    group(source, "", &mut 0, &mut proofs, 0)?;
+    if proofs.iter().any(|proof| !proof.used) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(super) fn requires_rewrite(
+    content: &Value,
+    plan: &super::super::revision_writer::Plan,
+) -> Result<bool, ExportError> {
+    if !get(get(content, "metadata"), "officeStoryRevisionSource").is_null() {
+        return Ok(true);
+    }
+    let mut owners = BTreeMap::new();
+    collect_owners(
+        get(content, "blocks")
+            .as_array()
+            .map_or(&[][..], Vec::as_slice),
+        &mut owners,
+        0,
+    )?;
+    Ok(owners.keys().any(|id| plan.needs_block(id) || plan.paragraphs.needs_block(id)))
+}

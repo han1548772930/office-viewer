@@ -13,6 +13,7 @@ import { sheetRangesIntersect } from './sheet-range-command.ts'
 import type { SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
 import type { SheetClipboardTargetGeometry } from './sheet-clipboard-target.ts'
 import type { SheetPasteMode } from './sheet-paste.ts'
+import { rebindExternalWorkbookLinks } from './sheet-external-link-rebind.ts'
 
 const hasSlot = /\[[1-9]\d{0,6}\]/u
 const copyResources = (mode: SheetPasteMode) => mode === 'all' || mode === 'exceptBorders'
@@ -99,34 +100,8 @@ export function rebindCopiedExternalFormulas(destination: WorkbookModel, snapsho
   mapCopiedFormulas(snapshot, mode, formula => mapExternalFormulaSlots(formula, slot => { required.add(slot); return undefined }), false)
   if (!required.size) return { snapshot, catalog: current }
   const available = new Map(snapshot.externalFormulaLinks?.map(entry => [entry.slot, entry.link]))
-  const slots = new Map<number, number | null>(), links = [...current?.links ?? []]
   const sameWorkbook = !snapshot.portable && snapshot.source?.unitId === destination.id
-  const address = (link: WorkbookExternalLink) => link.opaqueXml === undefined ? workbookExternalLinkTarget(link) : undefined
-  const identity = (link: WorkbookExternalLink) => JSON.stringify([link.relationshipId, link.relationships,
-    link.sheetNames, link.definedNames, link.sheets])
-  const byAddress = new Map<string, number[]>()
-  for (const [index, link] of links.entries()) {
-    const target = address(link)
-    if (target === undefined) continue
-    const matches = byAddress.get(target) ?? []
-    matches.push(index + 1); byAddress.set(target, matches)
-  }
-  for (const slot of required) {
-    const link = available.get(slot), target = link && address(link)
-    if (!link || target === undefined) { slots.set(slot, null); continue }
-    const candidates = byAddress.get(target) ?? []
-    // Same-workbook refresh changes the cache, not the source address. With duplicate
-    // addresses, require a unique exact match; never bind by the copied number alone.
-    if (sameWorkbook && candidates.length === 1) { slots.set(slot, candidates[0]!); continue }
-    const key = identity(link), matches = candidates.filter(candidate => identity(links[candidate - 1]!) === key)
-    if (matches.length === 1 || !sameWorkbook && matches.length) { slots.set(slot, matches[0]!); continue }
-    // A disconnected or changed source in this workbook must not be silently added back.
-    if (sameWorkbook) { slots.set(slot, null); continue }
-    if (!canNativeWorkbookStructure(destination)) throw new Error('工作簿结构已保护，不能粘贴需要新外部链接的公式。')
-    if (links.length >= WORKBOOK_EXTERNAL_LINK_LIMIT) throw new RangeError('工作簿外部链接数量超出容量。')
-    links.push(link); slots.set(slot, links.length); byAddress.set(target, [...candidates, links.length])
-  }
-  const catalog = links.length === (current?.links.length ?? 0) ? current : normalizeWorkbookExternalLinks({ ...current, links })
+  const { slots, catalog } = rebindExternalWorkbookLinks(destination, required, available, sameWorkbook)
   if ([...slots].every(([previous, next]) => previous === next)) return { snapshot, catalog }
   const rebound = cloneModel(snapshot)
   mapCopiedFormulas(rebound, mode, formula => mapExternalFormulaSlots(formula, slot => slots.get(slot)), true)
