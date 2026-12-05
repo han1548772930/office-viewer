@@ -15,6 +15,8 @@ import { SHEET_CELL_THREAD_COMMANDS } from './sheet-cell-thread-commands'
 import type { SheetCellThread } from '../domain/sheet-cell-threads'
 import type { SheetCellThreadChange } from '../features/sheet-workbench/sheet-cell-thread-edit'
 import { NATIVE_EDITABLE_RANGE_COMMANDS } from './native-editable-range-commands.ts'
+import { SHEET_LEGACY_QUERY_COMMANDS, withLegacyQuerySignal, type SheetLegacyQueryRefreshInput } from './sheet-legacy-query-commands.ts'
+import type { SheetLegacyQueryTarget } from '../features/sheet-workbench/sheet-legacy-queries.ts'
 import { bindExternalWorkbookLinkRuntime, WORKBOOK_EXTERNAL_LINK_COMMANDS } from './sheet-external-link-commands.ts'
 import { externalWorkbookLinkSummaries, type ExternalWorkbookLinkChange } from '../features/sheet-workbench/sheet-external-link-service.ts'
 import { nativeFormulaHidden, nativeFormulaValueOnly } from '../features/sheet-protection/sheet-native-capabilities.ts'
@@ -388,7 +390,7 @@ import { readSheetSlicerDrawing, readSheetSlicerInfo, readSheetSlicerSource, rea
 import type { ITimelineDateCondition, ITimelineRange, TimelinePublicLevel } from '../domain/timeline-filters.ts'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../features/sheet-protection/range-protection.ts'
 import { assertSlicerSourceReadPermission, assertSlicerViewPermission } from '../features/slicer/slicer-permissions.ts'
-import { expandVisibleSortOrder, getFilteredRows, getNumericSortColumns, getSortedRowOrder, type SortRangeOptions } from '../features/sheet-sort-filter/sort-filter-engine'
+import { expandVisibleSortOrder, getFilteredRows, getNumericSortColumns, sheetSortSliceCount, getSortedRowOrder, type SortRangeOptions } from '../features/sheet-sort-filter/sort-filter-engine'
 import { createSheetDataValidationRule, sheetDataValidationOptions, validateSheetDataValidationChanges, type SheetDataValidationDraft, type SheetValidationIssue } from '../features/sheet-validation/validation-engine.ts'
 import { sheetValidationSourceReader } from '../features/sheet-validation/validation-value-read.ts'
 import { copyWorkbookFormulaClock } from '../features/formula/workbook-formula-clock.ts'
@@ -1049,6 +1051,13 @@ export class FWorkbook {
 
 const worksheetOwners = new WeakMap<FWorksheet, OfficeStudio>()
 export class FWorksheet {
+  getLegacyQueryTables(): SheetLegacyQueryTarget[] {
+    return this.api.executeCommandSync(SHEET_LEGACY_QUERY_COMMANDS.read, { unitId: this.unitId, sheetId: this.id })
+  }
+  refreshLegacyQueryTable(name: string, signal?: AbortSignal): Promise<boolean> {
+    return this.api.executeCommand<SheetLegacyQueryRefreshInput, boolean>(SHEET_LEGACY_QUERY_COMMANDS.refresh,
+      withLegacyQuerySignal({ unitId: this.unitId, sheetId: this.id, name }, signal))
+  }
   getCellNote(row: number, col: number): SheetCellNote | undefined {
     return this.api.executeCommandSync(SHEET_CELL_NOTE_COMMANDS.read, { unitId: this.unitId, sheetId: this.id, row, col })
   }
@@ -1592,7 +1601,7 @@ export class FWorksheet {
       })
       assertCurrent()
       if (result) {
-        const dataRowCount = normalized.endRow - normalized.startRow + 1 - (options.hasHeader ? 1 : 0)
+        const dataRowCount = sheetSortSliceCount(normalized, options)
         order = expandVisibleSortOrder(dataRowCount, numeric.destinationOffsets, Array.from(result.indices))
       }
     }
@@ -1600,7 +1609,7 @@ export class FWorksheet {
     order ??= getSortedRowOrder(sheet, normalized, criteria, options, this.workbook())
     assertCurrent()
     this.api.executeCommandSync('sheet.command.sort-range', bindWorkbookCommandGuard({ unitId: this.unitId, sheetId: this.id, range: normalized,
-      criteria: [...criteria], options: { hasHeader: options.hasHeader, locale: options.locale }, order, expectedRevision }, assertCurrent))
+      criteria: [...criteria], options: { hasHeader: options.hasHeader, locale: options.locale, orientation: options.orientation, caseSensitive: options.caseSensitive }, order, expectedRevision }, assertCurrent))
     return this
   }
   getPivotTableByCell(row: number, col: number): FPivotTable | null {

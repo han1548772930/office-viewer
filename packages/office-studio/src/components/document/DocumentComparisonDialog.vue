@@ -61,10 +61,10 @@ async function apply(): Promise<void> {
 
 <template>
   <Modal :open="!!mode" :title="mode === 'combine' ? '合并文档修订' : '比较文档'" :ok-text="mode === 'combine' ? '合并' : '比较'"
-    cancel-text="取消" :mask-closable="!busy" :confirm-loading="busy" :ok-button-props="{ disabled: !ready }" destroy-on-hidden @ok="apply" @cancel="close">
+    cancel-text="取消" :mask="{ enabled: true, closable: !busy }" :confirm-loading="busy" :ok-button-props="{ disabled: !ready }" destroy-on-hidden @ok="apply" @cancel="close">
     <p v-if="mode === 'combine'">保留两份文档已有修订的作者，并将其余正文差异标为待处理的修订。</p>
     <p v-else>比较两份文档的最终正文，将差异标为待接受或拒绝的修订。</p>
-    <p>支持段落结构和设置相同的 DOCX 正文；表格、字段及段落结构变化暂不支持。</p>
+    <p>支持结构和设置相同的 DOCX 正文及表格单元格中的文字差异；字段和段落、表格结构变化暂不支持。</p>
     <Form layout="vertical">
       <FormItem label="修订稿来源">
         <Select v-model:value="kind" :options="sourceOptions" :disabled="disabled || busy" aria-label="修订稿来源" />

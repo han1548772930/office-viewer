@@ -10,6 +10,9 @@ use zip::ZipArchive;
 use crate::document_format_sidecar::{Element, parse_xml, read_xml};
 use crate::document_story_source::{SourceAddress, collect, stories};
 
+#[path = "document_paragraph_revision_source.rs"]
+mod paragraph_revision_source;
+
 #[path = "document_heading_source.rs"]
 mod heading_source;
 
@@ -110,7 +113,15 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, mut 
                                     Err(error)=>warnings.push(format!("DOCX tab/direction source for {} could not be resolved: {error}; complete paragraph source was retained.",block.id)),
                                 }
                                 let mark_scope = properties.map(|properties| scope(properties, &namespaces)).unwrap_or_else(|| namespaces.clone());
-                                details["paragraphMarkSourceFormat"] = property(properties.and_then(|properties| properties.child("rPr")), "rPr", xml, style_id, &mark_scope);
+                                let mark = properties.and_then(|properties| properties.child("rPr"));
+                                let mut mark_format = property(mark, "rPr", xml, style_id, &mark_scope);
+                                if let (Some(properties), Some(mark)) = (properties, mark) {
+                                    if let Some(evidence) = paragraph_revision_source::evidence(&root, mark, xml, &namespaces) {
+                                        details["officeWholeParagraphRevision"] = evidence;
+                                    }
+                                    paragraph_revision_source::strip_marks(properties, mark, xml, &mut details["sourceFormat"], &mut mark_format);
+                                }
+                                details["paragraphMarkSourceFormat"] = mark_format;
                                 if let Some(name) = style_id.and_then(|id| heading_styles.name(id)) {
                                     details["paragraphMarkSourceFormat"]["paragraphStyleName"] = json!(name);
                                 }

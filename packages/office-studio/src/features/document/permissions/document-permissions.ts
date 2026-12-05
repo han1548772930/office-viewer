@@ -14,6 +14,7 @@ import { documentImageAtom } from '../images/document-image-atom'
 import { documentShapeAtom } from '../shapes/document-shape-anchors'
 import { documentWatermarkChangedTargets } from '../watermark/document-watermark-permissions'
 import { getDocumentEntityPermissionObjectId, getDocumentParagraphPermissionObjectId, getDocumentSectionPermissionObjectId, parseDocumentPermissionObjectId } from './document-permission-object-id'
+import { paragraphRevisionBlockId, type DocumentParagraphRevision } from '../model/document-paragraph-revisions'
 import { documentPublicSectionId } from '../model/document-public-section-id'
 
 export interface DocumentPermissionTarget {
@@ -242,6 +243,12 @@ export function permissionTargetsForBlock(model: DocumentModel, blockId: string)
   const result = new Map<string, DocumentPermissionTarget>()
   addBlockPermissionTargets(model, blockId, result)
   return [...result.values()]
+}
+
+/** Deleted paragraphs retain their original ACL identity at their live anchor. */
+export function permissionTargetsForParagraphRevision(model: DocumentModel, revision: DocumentParagraphRevision): DocumentPermissionTarget[] {
+  const id = paragraphRevisionBlockId(revision)
+  return [{ scope: 'paragraph', id }, ...permissionTargetsForBlock(model, revision.kind === 'deletion' ? revision.beforeBlockId : id)]
 }
 
 /** An inline image has its own entity rule and inherits its paragraph/host rules. */

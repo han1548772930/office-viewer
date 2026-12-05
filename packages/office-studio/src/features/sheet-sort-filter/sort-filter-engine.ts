@@ -1,12 +1,12 @@
 import { assertNativeSheetOperation, nativeRangeHasLocked, authorizeNativeAxisPlan } from '../sheet-protection/sheet-native-capabilities.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { fixedFormulaRange } from '../formula/formula-fixed-array.ts'
-import { readFormulaSpillOwner } from '../formula/formula-spill.ts'
+import { formulaSpillRange, readFormulaSpill, readFormulaSpillOwner } from '../formula/formula-spill.ts'
 import { rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
 import { rebaseSheetCellNote } from '../../domain/sheet-cell-notes.ts'
 import type { CellRange, CellScalar, SpreadsheetCell, SpreadsheetSheet, SheetAutoFilter, SheetFilterCriteria, SheetFilterConditionOperator, SheetConditionFilter, WorkbookModel,
   SheetSortCriterion } from '../../domain/model'
-import { sheetRowHeight, sheetAxisSpanAt } from '../../domain/sheet-axis.ts'
+import { sheetColumnWidth, sheetRowHeight, sheetAxisSpanAt } from '../../domain/sheet-axis.ts'
 import { compilePivotRecordSelection, normalizePivotRecordSelection } from '../pivot/services/pivot-filter-predicate.ts'
 import { sheetCellRecordValue } from '../sheet-workbench/sheet-record-value.ts'
 import { getSheetOutlineHiddenSpans } from '../sheet-outline/sheet-outline.ts'
@@ -20,7 +20,13 @@ export type { SheetSortDirection, SheetSortCriterion, SheetFilterConditionOperat
   SheetFilterCriteria, SheetAutoFilter } from '../../domain/model.ts'
 type FilteredSpreadsheetSheet = SpreadsheetSheet & { autoFilter?: SheetAutoFilter }
 
-export interface SortRangeOptions { hasHeader?: boolean; locale?: string }
+export interface SortRangeOptions {
+  hasHeader?: boolean
+  locale?: string
+  caseSensitive?: boolean
+  /** Left-to-right moves columns, and criterion.column then denotes the key row. */
+  orientation?: 'topToBottom' | 'leftToRight'
+}
 export type FormulaReferenceTranslator = (formula: string, rowDelta: number, columnDelta: number) => string
 export interface NumericSortColumnData {
   rowCount: number
@@ -121,125 +127,133 @@ export function sheetFilterColumnHiddenRows(sheet: SpreadsheetSheet, range: Cell
   return hidden
 }
 
-export function sortRange(sheet: FilteredSpreadsheetSheet, range: CellRange, criteria: readonly SheetSortCriterion[], order?: readonly number[], options: SortRangeOptions = {}, translateFormula?: FormulaReferenceTranslator, workbook?: WorkbookModel): void {
-  assertNativeSheetOperation(sheet, 'sort')
-  if (sheet.nativeProtection?.flags.sheet === true && (!workbook || nativeRangeHasLocked(workbook, sheet, range))) throw new Error('排序区域包含锁定单元格。')
-  validateRange(range)
-  if (range.endRow >= getRowCount(sheet) || range.endCol >= getColumnCount(sheet)) throw new RangeError('Sort range exceeds worksheet bounds')
-  if (!criteria.length) throw new TypeError('At least one sort criterion is required')
-  for (const criterion of criteria) {
-    if (!Number.isInteger(criterion.column) || criterion.column < range.startCol || criterion.column > range.endCol) throw new RangeError('Sort key must be inside the sorted range')
-    if (criterion.direction !== 'ascending' && criterion.direction !== 'descending') throw new TypeError('Invalid sort direction')
+function schedule(range: CellRange, options: SortRangeOptions) {
+  if (options.orientation !== undefined && options.orientation !== 'topToBottom' && options.orientation !== 'leftToRight') {
+    throw new TypeError('Invalid sort orientation')
   }
-  const firstDataRow = range.startRow + (options.hasHeader ? 1 : 0)
-  const rowCount = range.endRow - firstDataRow + 1
-  if (rowCount < 0) throw new RangeError('The sort range does not include data rows')
-  if (order && !isPermutation(order, rowCount)) throw new RangeError('Sort result indices must be a permutation of the data rows')
-  if (sheet.mergedRanges.some((merged) => rangesIntersect(range, merged))) throw new Error('Sort range cannot intersect merged cells')
-  const sourceRows = Array.from({ length: rowCount }, (_, index) => {
-    const row = firstDataRow + index
-    const cells: Array<[number, SpreadsheetCell]> = []
-    for (let column = range.startCol; column <= range.endCol; column += 1) {
-      const cell = sheet.cells[cellKey(row, column)]
-      if (cell) cells.push([column - range.startCol, cell])
-    }
-    return cells
-  })
-  const orderedIndices = order ? [...order] : getSortedRowOrder(sheet, range, criteria, options, workbook)
-  const destinations = new Uint32Array(rowCount)
-  orderedIndices.forEach((source, destination) => { destinations[source] = firstDataRow + destination })
-  const fixedOwners = new Set<string>(), dataBounds = { ...range, startRow: firstDataRow }
-  for (const cell of Object.values(sheet.cells)) {
-    const fixed = fixedFormulaRange(cell, cell.row, cell.col)
-    if (!fixed || !rowCount || !rangesIntersect(fixed, dataBounds)) continue
-    if (fixed.startRow < firstDataRow || fixed.endRow > range.endRow || fixed.startCol < range.startCol || fixed.endCol > range.endCol) {
-      throw new Error('排序范围不能只覆盖固定数组的一部分。')
-    }
-    const start = destinations[fixed.startRow - firstDataRow]!
-    for (let row = fixed.startRow + 1; row <= fixed.endRow; row++) {
-      if (destinations[row - firstDataRow] !== start + row - fixed.startRow) throw new Error('此排序顺序会拆开固定数组。')
-    }
-    fixedOwners.add(cellKey(cell.row, cell.col))
-  }
-  const nativeSource = workbook && sheet.nativeProtection?.flags.sheet === true ? cloneModel(workbook) : undefined
-  // Resolve every moved formula before mutating the sheet. A failed reference
-  // translation must not leave an emptied or partially reordered range.
-  const sortedCells: Array<[string, SpreadsheetCell]> = []
-  for (let destinationOffset = 0; destinationOffset < orderedIndices.length; destinationOffset += 1) {
-    const destinationRow = firstDataRow + destinationOffset
-    const sourceRow = firstDataRow + orderedIndices[destinationOffset]!
-    for (const [columnOffset, source] of sourceRows[orderedIndices[destinationOffset]!]!) {
-      const column = range.startCol + columnOffset
-      const formula = source.formula && translateFormula ? translateFormula(source.formula, destinationRow - sourceRow, 0) : source.formula
-      const cell = { ...source, row: destinationRow, col: column, id: `${destinationRow}:${column}` }
-      if (formula && source.formula !== formula) rewriteFormulaImportCell(cell, formula)
-      const owner = readFormulaSpillOwner(source)
-      if (owner && owner.sheetId === sheet.id && fixedOwners.has(cellKey(owner.row, owner.column))) {
-        cell.metadata = { ...cell.metadata, formulaSpillOwner: { ...owner, row: destinations[owner.row - firstDataRow]! } }
-      }
-      sortedCells.push([cellKey(destinationRow, column), cell])
-    }
-  }
-  // Formulas, styles, rich text and metadata travel with complete cell records.
-  // Clearing destinations first also removes cells moved into sparse positions.
-  for (let row = firstDataRow; row <= range.endRow; row += 1) {
-    for (let column = range.startCol; column <= range.endCol; column += 1) delete sheet.cells[cellKey(row, column)]
-  }
-  for (const [key, cell] of sortedCells) sheet.cells[key] = cell
-  if (sheet.cellNotes?.length || sheet.cellThreads?.length) {
-    const target = (row: number, col: number) => row >= firstDataRow && row <= range.endRow && col >= range.startCol && col <= range.endCol
-      ? destinations[row - firstDataRow]! : row
-    if (sheet.cellNotes) sheet.cellNotes = sheet.cellNotes.map(note => rebaseSheetCellNote(note, target(note.row, note.col), note.col))
-    if (sheet.cellThreads) sheet.cellThreads = sheet.cellThreads.map(thread => ({ ...thread, row: target(thread.row, thread.col) }))
-  }
-  if (sheet.autoFilter && rangesIntersect(sheet.autoFilter.range, range)) refreshAutoFilter(sheet, workbook)
-  if (nativeSource && workbook) authorizeNativeAxisPlan(nativeSource, workbook)
+  const horizontal = options.orientation === 'leftToRight'
+  const first = (horizontal ? range.startCol : range.startRow) + (options.hasHeader ? 1 : 0)
+  const last = horizontal ? range.endCol : range.endRow
+  const firstKey = horizontal ? range.startRow : range.startCol
+  const lastKey = horizontal ? range.endRow : range.endCol
+  const point = (axis: number, key: number) => horizontal ? [key, axis] as const : [axis, key] as const
+  return { horizontal, first, last, firstKey, lastKey, point, count: Math.max(0, last - first + 1),
+    bounds: horizontal ? { ...range, startCol: first } : { ...range, startRow: first } }
 }
 
-/** Returns stable data-row offsets suitable for a Worker-produced order. */
+export function sheetSortSliceCount(range: CellRange, options: SortRangeOptions = {}): number {
+  return schedule(range, options).count
+}
+
+function validateKeys(keys: readonly SheetSortCriterion[], axis: ReturnType<typeof schedule>): void {
+  if (!keys.length || keys.length > 64) throw new TypeError('Sort requires between one and 64 keys')
+  const seen = new Set<number>()
+  for (const key of keys) {
+    if (!Number.isSafeInteger(key.column) || key.column < axis.firstKey || key.column > axis.lastKey || seen.has(key.column)) {
+      throw new RangeError('Sort keys must be distinct and within the sorted range')
+    }
+    if (key.direction !== 'ascending' && key.direction !== 'descending') throw new TypeError('Invalid sort direction')
+    seen.add(key.column)
+  }
+}
+
+export function sortRange(sheet: FilteredSpreadsheetSheet, range: CellRange, criteria: readonly SheetSortCriterion[], order?: readonly number[], options: SortRangeOptions = {}, translateFormula?: FormulaReferenceTranslator, workbook?: WorkbookModel, scope: 'worksheet' | 'table' = 'worksheet'): void {
+  assertNativeSheetOperation(sheet, 'sort')
+  if (sheet.nativeProtection?.flags.sheet === true && (!workbook || nativeRangeHasLocked(workbook, sheet, range))) throw new Error('The sort range contains protected cells.')
+  validateRange(range)
+  if (range.endRow >= getRowCount(sheet) || range.endCol >= getColumnCount(sheet)) throw new RangeError('Sort range exceeds worksheet bounds')
+  const axis = schedule(range, options)
+  validateKeys(criteria, axis)
+  if (!axis.count) throw new RangeError('The sort range does not include data')
+  if (order && !isPermutation(order, axis.count)) throw new RangeError('Sort result indices must be a permutation of the data')
+  if (sheet.mergedRanges.some(merged => rangesIntersect(range, merged))) throw new Error('Sort range cannot intersect merged cells')
+  if (axis.horizontal && workbook?.tables?.some(table => table.sheetId === sheet.id && rangesIntersect(range, table.range))) {
+    throw new Error('Left-to-right sorting cannot reorder structured table columns.')
+  }
+  const orderedIndices = order ? [...order] : getSortedRowOrder(sheet, range, criteria, options, workbook)
+  const destinations = new Uint32Array(axis.count)
+  orderedIndices.forEach((source, destination) => { destinations[source] = axis.first + destination })
+  const arrayOwners = new Map<string, [number, number]>()
+  for (const cell of Object.values(sheet.cells)) {
+    const fixed = fixedFormulaRange(cell, cell.row, cell.col), spill = readFormulaSpill(cell)
+    const footprint = fixed ?? (spill && formulaSpillRange({ row: cell.row, column: cell.col }, spill))
+    if (!footprint || !rangesIntersect(footprint, axis.bounds)) continue
+    if (footprint.startRow < axis.bounds.startRow || footprint.endRow > axis.bounds.endRow
+      || footprint.startCol < axis.bounds.startCol || footprint.endCol > axis.bounds.endCol) {
+      throw new Error('Sort range cannot cover only part of an array.')
+    }
+    const start = axis.horizontal ? footprint.startCol : footprint.startRow
+    const end = axis.horizontal ? footprint.endCol : footprint.endRow
+    const destination = destinations[start - axis.first]!
+    for (let item = start + 1; item <= end; item++) {
+      if (destinations[item - axis.first] !== destination + item - start) throw new Error('This sort order would split an array.')
+    }
+    arrayOwners.set(cellKey(cell.row, cell.col), axis.horizontal ? [cell.row, destination] : [destination, cell.col])
+  }
+  const nativeSource = workbook && sheet.nativeProtection?.flags.sheet === true ? cloneModel(workbook) : undefined
+  const relocate = (row: number, column: number): readonly [number, number] => row >= axis.bounds.startRow && row <= axis.bounds.endRow
+    && column >= axis.bounds.startCol && column <= axis.bounds.endCol
+    ? axis.horizontal ? [row, destinations[column - axis.first]!] : [destinations[row - axis.first]!, column] : [row, column]
+  // Sort sparse records, not the Cartesian product. Prepare every formula and
+  // attachment destination before removing anything from the original range.
+  const moved: Array<[string, SpreadsheetCell]> = [], remove: string[] = []
+  for (const [key, source] of Object.entries(sheet.cells)) {
+    const [row, col] = relocate(source.row, source.col)
+    if (row === source.row && col === source.col) continue
+    const id = cellKey(row, col), cell = { ...source, row, col, id }
+    const formula = source.formula && translateFormula ? translateFormula(source.formula, row - source.row, col - source.col) : source.formula
+    if (formula && source.formula !== formula) rewriteFormulaImportCell(cell, formula)
+    const owner = readFormulaSpillOwner(source), target = owner?.sheetId === sheet.id && arrayOwners.get(cellKey(owner.row, owner.column))
+    if (owner && target) cell.metadata = { ...cell.metadata, formulaSpillOwner: { ...owner, row: target[0], column: target[1] } }
+    moved.push([id, cell]); remove.push(key)
+  }
+  for (const key of remove) delete sheet.cells[key]
+  for (const [key, cell] of moved) sheet.cells[key] = cell
+  if (sheet.cellNotes) sheet.cellNotes = sheet.cellNotes.map(note => rebaseSheetCellNote(note, ...relocate(note.row, note.col)))
+  if (sheet.cellThreads) sheet.cellThreads = sheet.cellThreads.map(thread => {
+    const [row, col] = relocate(thread.row, thread.col); return { ...thread, row, col }
+  })
+  if (sheet.autoFilter && rangesIntersect(sheet.autoFilter.range, range)) refreshAutoFilter(sheet, workbook)
+  if (nativeSource && workbook) authorizeNativeAxisPlan(nativeSource, workbook)
+  if (scope === 'worksheet') {
+    sheet.sortInfo = { range: axis.bounds, orientation: axis.horizontal ? 'leftToRight' : 'topToBottom',
+      criteria: criteria.map(({ column, direction }) => ({ column, direction })), caseSensitive: options.caseSensitive === true }
+  }
+}
+
+/** Stable offsets for either worksheet axis; Worker uses the identical index protocol. */
 export function getSortedRowOrder(sheet: FilteredSpreadsheetSheet, range: CellRange, criteria: readonly SheetSortCriterion[], options: SortRangeOptions = {}, workbook?: WorkbookModel): number[] {
   validateRange(range)
-  if (sheet.autoFilter) refreshAutoFilter(sheet, workbook)
-  if (!criteria.length) throw new TypeError('At least one sort criterion is required')
-  for (const criterion of criteria) {
-    if (!Number.isInteger(criterion.column) || criterion.column < range.startCol || criterion.column > range.endCol) throw new RangeError('Sort key must be inside the sorted range')
-    if (criterion.direction !== 'ascending' && criterion.direction !== 'descending') throw new TypeError('Invalid sort direction')
-  }
-  const firstDataRow = range.startRow + (options.hasHeader ? 1 : 0)
-  const count = Math.max(0, range.endRow - firstDataRow + 1)
-  const destinationOffsets = getSortableRowOffsets(sheet, range, options, workbook)
-  const visibleOrder = [...destinationOffsets]
-  const collator = new Intl.Collator(options.locale ?? 'zh-CN', { numeric: true, sensitivity: 'base' })
+  const axis = schedule(range, options)
+  validateKeys(criteria, axis)
+  const offsets = getSortableRowOffsets(sheet, range, options, workbook), visibleOrder = [...offsets]
+  const collator = new Intl.Collator(options.locale ?? 'zh-CN', { numeric: true, sensitivity: options.caseSensitive ? 'variant' : 'base' })
+  const read = (offset: number, key: number) => readCellValue(sheet.cells[cellKey(...axis.point(axis.first + offset, key))])
   visibleOrder.sort((left, right) => {
     for (const criterion of criteria) {
-      const leftValue = readCellValue(sheet.cells[cellKey(firstDataRow + left, criterion.column)])
-      const rightValue = readCellValue(sheet.cells[cellKey(firstDataRow + right, criterion.column)])
-      const compared = compareValues(leftValue, rightValue, collator)
-      if (compared !== 0) {
-        // Blank placement is independent of direction; only nonblank values
-        // reverse their comparison in a descending sort.
-        if (rank(leftValue) === 4 || rank(rightValue) === 4) return compared
-        return criterion.direction === 'ascending' ? compared : -compared
+      const l = read(left, criterion.column), r = read(right, criterion.column), comparison = compareValues(l, r, collator)
+      if (comparison !== 0) {
+        if (rank(l) === 4 || rank(r) === 4) return comparison
+        return criterion.direction === 'ascending' ? comparison : -comparison
       }
     }
     return left - right
   })
-  const order = Array.from({ length: count }, (_, index) => index)
-  destinationOffsets.forEach((destinationOffset, index) => { order[destinationOffset] = visibleOrder[index]! })
+  const order = Array.from({ length: axis.count }, (_, index) => index)
+  offsets.forEach((destination, index) => { order[destination] = visibleOrder[index]! })
   return order
 }
 
 export function getNumericSortColumns(sheet: FilteredSpreadsheetSheet, range: CellRange, criteria: readonly SheetSortCriterion[], options: SortRangeOptions = {}, workbook?: WorkbookModel): NumericSortColumnData | null {
-  if (!criteria.length || criteria.some((criterion) => criterion.column < range.startCol || criterion.column > range.endCol)) return null
+  const axis = schedule(range, options)
+  validateKeys(criteria, axis)
   const destinationOffsets = getSortableRowOffsets(sheet, range, options, workbook)
-  const rowCount = destinationOffsets.length
-  const first = range.startRow + (options.hasHeader ? 1 : 0)
-  const columns = criteria.map((criterion) => destinationOffsets.map((offset) => {
-    const value = readCellValue(sheet.cells[cellKey(first + offset, criterion.column)])
-    return value === null || value === undefined || typeof value === 'number' ? value as number | null | undefined : Number.NaN
+  const columns = criteria.map(criterion => destinationOffsets.map(offset => {
+    const value = readCellValue(sheet.cells[cellKey(...axis.point(axis.first + offset, criterion.column))])
+    return value === null || typeof value === 'number' ? value : Number.NaN
   }))
-  if (columns.some((column) => column.some((value) => typeof value === 'number' && Number.isNaN(value)))) return null
-  return { rowCount, columns, directions: criteria.map((criterion) => criterion.direction), destinationOffsets }
+  if (columns.some(column => column.some(value => typeof value === 'number' && Number.isNaN(value)))) return null
+  return { rowCount: destinationOffsets.length, columns, directions: criteria.map(criterion => criterion.direction), destinationOffsets }
 }
 
 /** Expands a Worker-sorted visible-row index list into a full range permutation.
@@ -254,15 +268,19 @@ export function expandVisibleSortOrder(rowCount: number, destinationOffsets: rea
 }
 
 export function getSortableRowOffsets(sheet: FilteredSpreadsheetSheet, range: CellRange, options: SortRangeOptions = {}, workbook?: WorkbookModel): number[] {
-  const first = range.startRow + (options.hasHeader ? 1 : 0)
-  const filtered = new Set(sheet.autoFilter ? refreshAutoFilter(sheet, workbook) : [])
-  const manuallyHidden = new Set(sheet.hiddenRows ?? [])
-  const outlineHidden = sheet.outline ? getSheetOutlineHiddenSpans(sheet.outline, 'row', sheet.rowCount ?? 1_048_576) : []
+  const axis = schedule(range, options)
+  const filter = !axis.horizontal && sheet.autoFilter ? { ...sheet.autoFilter } : undefined
+  const filtered = new Set(filter ? refreshAutoFilter({ ...sheet, autoFilter: filter }, workbook) : [])
+  const manuallyHidden = new Set(axis.horizontal ? sheet.hiddenColumns : sheet.hiddenRows)
+  const hiddenSpans = axis.horizontal ? sheet.columnHiddenSpans : sheet.rowHiddenSpans
+  const outlineHidden = sheet.outline ? getSheetOutlineHiddenSpans(sheet.outline, axis.horizontal ? 'column' : 'row',
+    axis.horizontal ? getColumnCount(sheet) : getRowCount(sheet)) : []
+  const dimension = axis.horizontal ? sheetColumnWidth : sheetRowHeight
   const result: number[] = []
-  for (let row = first; row <= range.endRow; row += 1) {
-    if (filtered.has(row) || manuallyHidden.has(row) || sheetAxisSpanAt(sheet.rowHiddenSpans, row)?.value
-      || sheetAxisSpanAt(outlineHidden, row)?.value) continue
-    if (sheetRowHeight(sheet, row) > 0) result.push(row - first)
+  for (let position = axis.first; position <= axis.last; position++) {
+    if (filtered.has(position) || manuallyHidden.has(position) || sheetAxisSpanAt(hiddenSpans, position)?.value
+      || sheetAxisSpanAt(outlineHidden, position)?.value) continue
+    if (dimension(sheet, position) > 0) result.push(position - axis.first)
   }
   return result
 }

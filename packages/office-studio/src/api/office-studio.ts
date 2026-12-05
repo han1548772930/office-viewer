@@ -12,6 +12,7 @@ import { registerSheetNativeProtectionCommands } from './sheet-native-protection
 import { registerNativeEditableRangeCommands } from './native-editable-range-commands.ts'
 import { NativeEditableRangeSessions, type NativeEditableRangeAccess } from '../features/sheet-protection/sheet-native-editable-range-access.ts'
 import { registerWorkbookNativeProtectionCommands } from './workbook-native-protection-commands.ts'
+import { registerSheetLegacyQueryCommands, type SheetLegacyQueryProvider } from './sheet-legacy-query-commands.ts'
 import { registerWorkbookExternalLinkCommands, type WorkbookExternalLinkSourceResolver } from './sheet-external-link-commands.ts'
 import { assertNativeWorkbookStructure } from '../features/sheet-protection/workbook-native-capabilities.ts'
 import { assertNativeWorkbookChanges, canNativeRangeSelect, isAuthorizedNativeAxisPlan, copyNativeAxisPlan, copyNativeEditableRangeTransition, authorizeNativeAxisPlan } from '../features/sheet-protection/sheet-native-capabilities.ts'
@@ -339,6 +340,7 @@ export interface OfficeStudioOptions {
   workbookProtectionPermissions?: Record<string, Partial<WorkbookProtectionPermissions>>
   /** Optional instance-local authorization of external workbook sources; defaults to no automatic access. */
   workbookExternalLinkSourceResolver?: WorkbookExternalLinkSourceResolver
+  sheetLegacyQueryProvider?: SheetLegacyQueryProvider
   /** Shared Sheets/Docs layer; fixed plugin user/text/image startup precedence. */
   watermark?: SheetWatermarkInstanceOptions
   locale?: string
@@ -426,6 +428,7 @@ export interface PreparedWorkbookCandidate {
 export class OfficeStudio {
   readonly oleOptions: OfficeOleConfig
   readonly workbookExternalLinkSourceResolver: WorkbookExternalLinkSourceResolver | undefined
+  readonly sheetLegacyQueryProvider: SheetLegacyQueryProvider | undefined
   readonly regionalSettings: OfficeRegionalSettings
   readonly workbenchTheme: WorkbenchThemeService
   readonly pinia: Pinia
@@ -510,6 +513,7 @@ export class OfficeStudio {
   constructor(options: OfficeStudioOptions = {}) {
     this.oleOptions = { ...options.ole }
     this.workbookExternalLinkSourceResolver = options.workbookExternalLinkSourceResolver
+    this.sheetLegacyQueryProvider = options.sheetLegacyQueryProvider
     this.documentSpellingOptions = options.documentSpelling
     this.setInitialFormulaComputing(options.initialFormulaComputing ?? CalculationMode.WHEN_EMPTY)
     this.regionalSettings = new OfficeRegionalSettings(options.locale, options.region)
@@ -3366,6 +3370,7 @@ export class OfficeStudio {
     this.stopModelSync.push(registerSheetWatermarkCommands(this).dispose)
     this.stopModelSync.push(registerSheetPrintCommands(this).dispose)
     this.stopModelSync.push(registerWorkbookExternalLinkCommands(this).dispose)
+    this.stopModelSync.push(registerSheetLegacyQueryCommands(this).dispose)
     this.stopModelSync.push(this.registerCommand(WORKBOOK_PROTECTION_PERMISSION_COMMAND, (raw: unknown) => {
       const input = workbookProtectionPermissionCommandInput(raw)
       if (this.currentUserId !== this.permissionAdminUserId) throw new Error('只有权限管理员可以修改工作簿保护权限。')

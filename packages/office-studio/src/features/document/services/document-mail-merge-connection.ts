@@ -6,6 +6,7 @@ import { normalizeDocumentMailMergeConnection, type DocumentMailMergeConnection 
 import { readDocumentMailMergeConnection } from '../../../platform/dom/document-mail-merge-connection'
 import { decodeDocumentMailMergePart, readDocumentMailMergeRecipientSelection } from '../../../platform/dom/document-mail-merge-recipient-selection'
 import { applyDocumentMailMergeRecipientSelection, type DocumentMailMergeRecipientSelection } from './document-mail-merge-recipient-selection'
+import { bindDocumentMailMergeFieldMappings, type DocumentMailMergeNativeFieldMapping } from './document-mail-merge-field-mapping'
 
 export function documentMailMergeConnection(model: DocumentModel): DocumentMailMergeConnection | undefined {
   const source = model.metadata.documentMailMergeConnection
@@ -17,6 +18,7 @@ export function documentMailMergeConnection(model: DocumentModel): DocumentMailM
 export interface DocumentMailMergeConnectionInput {
   source: File | string; headerSource?: File | string; worksheet?: string; firstRowHeader?: boolean
   recipientSelection?: DocumentMailMergeRecipientSelection
+  fieldMappings?: DocumentMailMergeNativeFieldMapping[]
 }
 
 export function documentMailMergeConnectionInput(connection: DocumentMailMergeConnection): DocumentMailMergeConnectionInput {
@@ -41,7 +43,7 @@ export function documentMailMergeConnectionInput(connection: DocumentMailMergeCo
   }
   const recipientSelection = details.recipientSelection && readDocumentMailMergeRecipientSelection(inputPart(details.recipientSelection.partName).dataBase64)
   return { source: input(dataSource), headerSource: details.headerSource && input(details.headerSource), worksheet,
-    firstRowHeader: details.firstRowHeader, recipientSelection }
+    firstRowHeader: details.firstRowHeader, recipientSelection, fieldMappings: details.fieldMappings }
 }
 
 /** Import the header and data under the same cancellation and document guard. */
@@ -58,5 +60,7 @@ export async function readDocumentMailMergeConnectionData(connection: DocumentMa
   }
   const result = await read(connection.source, { ...options, fields, worksheet: options.worksheet ?? connection.worksheet })
   check()
-  return connection.recipientSelection ? applyDocumentMailMergeRecipientSelection(result, connection.recipientSelection, check) : result
+  const fieldMappings = connection.fieldMappings && bindDocumentMailMergeFieldMappings(connection.fieldMappings, result.fields)
+  const bound = fieldMappings ? { ...result, fieldMappings } : result
+  return connection.recipientSelection ? applyDocumentMailMergeRecipientSelection(bound, connection.recipientSelection, check) : bound
 }

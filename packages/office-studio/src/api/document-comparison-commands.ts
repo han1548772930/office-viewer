@@ -1,6 +1,6 @@
 import { createOfficeParserClient, type ImportOptions, type OfficeParserClient } from '../services/wasmAdapter'
 import { assertDocumentReviewUnlocked } from '../features/document/model/document-review-protection'
-import { documentRevisionState } from '../features/document/model/document-revisions'
+import { documentPendingRevisionCount, documentRevisionState } from '../features/document/model/document-revisions'
 import { assertDocumentPermission } from '../features/document/permissions/document-permissions'
 import { applyDocumentComparison, type DocumentComparisonMode, type DocumentComparisonOptions,
   type DocumentComparisonResult } from '../features/document/services/document-review-comparison'
@@ -133,7 +133,7 @@ export function registerDocumentComparisonCommands(api: OfficeStudio, parserFact
     }
     assertCurrent()
     assertDocumentSnapshotViewPermission(model!, userId)
-    if (mode === 'compare' && documentRevisionState(model!).changes.length && acceptExistingChanges !== true) {
+    if (mode === 'compare' && documentPendingRevisionCount(documentRevisionState(model!)) && acceptExistingChanges !== true) {
       throw new Error('比较前需要确认接受原稿中已有的修订。')
     }
     const source = payload.source

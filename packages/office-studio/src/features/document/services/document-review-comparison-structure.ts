@@ -61,13 +61,16 @@ export function pairDocumentComparisonParagraphs(original: DocumentModel, revise
       for (const [rowIndex, row] of aRows.entries()) {
         if (!equivalentModelData(documentComparisonTableRowProperties(leftTable, rowIndex), documentComparisonTableRowProperties(rightTable, rowIndex))) throw mismatch()
         for (const [cellIndex, cell] of row.cells.entries()) {
-          const otherCell = bRows[rowIndex]!.cells[cellIndex]!
+          // The same logical grid can have different compact cell order after a snapshot import.
+          const { column } = aGrid.storedCell(rowIndex, cellIndex)!
+          const other = bGrid.cellAt(rowIndex, column)
+          if (!other || other.row !== rowIndex || other.column !== column) throw mismatch()
+          const otherCell = other.cell
           if ([cell, otherCell].some(({ style }) => style.nativeContinuationContent || style.univerBodyCellSectionSource || style.univerBodyOmittedCell)) {
             throw unsupportedComparisonContent()
           }
-          if (aGrid.storedCell(rowIndex, cellIndex)!.column !== bGrid.storedCell(rowIndex, cellIndex)!.column
-            || !equivalentModelData(documentComparisonTableCellProperties(cell), documentComparisonTableCellProperties(otherCell))) throw mismatch()
-          visit(cell.blocks, otherCell.blocks, nested, `${label}表格的第 ${rowIndex + 1} 行第 ${cellIndex + 1} 格`)
+          if (!equivalentModelData(documentComparisonTableCellProperties(cell), documentComparisonTableCellProperties(otherCell))) throw mismatch()
+          visit(cell.blocks, otherCell.blocks, nested, `${label}表格的第 ${rowIndex + 1} 行第 ${column + 1} 格`)
         }
       }
     }

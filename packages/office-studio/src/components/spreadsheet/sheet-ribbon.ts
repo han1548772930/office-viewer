@@ -1,3 +1,4 @@
+import { OPEN_SHEET_LEGACY_QUERY_OPERATION } from '../../api/sheet-legacy-query-commands.ts'
 import { WORKBOOK_EXTERNAL_LINK_COMMANDS } from '../../api/sheet-external-link-commands.ts'
 import { SHEET_CELL_NOTE_COMMANDS } from '../../api/sheet-cell-note-commands'
 import { SHEET_CELL_THREAD_COMMANDS } from '../../api/sheet-cell-thread-commands'
@@ -114,6 +115,8 @@ export interface SheetRibbonState {
   canSort: boolean
   textImportCanOpen?: boolean
   externalLinksCanOpen?: boolean
+  legacyQueryVisible?: boolean
+  legacyQueryCanOpen?: boolean
   xmlImportCanOpen?: boolean
   textToColumnsCanOpen?: boolean
   removeDuplicatesCanOpen?: boolean
@@ -521,6 +524,9 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           button(WORKBOOK_EXTERNAL_LINK_COMMANDS.open, '工作簿链接', { icon: Link, showLabel: true, order: 9,
             disabled: !state.hasSheet || state.externalLinksCanOpen !== true, disabledReason: '当前权限、输入状态或打开的弹窗不允许管理链接。',
             gridLayout: { row: 2, column: 5, showLabel: true } }),
+          ...(state.legacyQueryVisible ? [button(OPEN_SHEET_LEGACY_QUERY_OPERATION, '旧版查询表', { icon: Link, showLabel: true, order: 11,
+            disabled: !state.legacyQueryCanOpen, disabledReason: '请关闭其他数据工具并结束编辑。',
+            gridLayout: { row: 1, column: 6, showLabel: true } })] : []),
           ...outlineItems,
         ] },
         { id: 'rules', title: '规则', order: 20, items: [

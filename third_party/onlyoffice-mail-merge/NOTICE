@@ -34,7 +34,14 @@ workbook header source supplies columns without consuming the first data row.
 The supported recipient exclusions are keyed by Word's documented whole-record
 hash (MS-OI29500 3.1.2.2.1.1, 17.14.35). Other native recipient keys and complex
 database queries are retained but rejected at import; unmatched exclusions stop
-the import. Word fieldMapData mapping and mapped/vertical switches are not evaluated.
+the import. Imported OOXML odso/fieldMapData binds recipient headers by column
+index. Full Word mapping tables use predefined field positions (MS-OI29500
+§2.1.369 / 17.14.15); sparse explicitly named tables use mappedName. Null
+entries render empty, and omitted/out-of-range indexes on mapped entries use
+the first source column per ISO/IEC 29500-1 §17.14.6. MERGEFIELD \m uses this
+mapping in preview and output, including within a supported nested field.
+Mappings are saved with the template's recipient data. The native mapping XML
+is preserved untouched. The vertical-format switch \v is not implemented.
 The fixed x2t source marks Settings.cpp:2810 / Settings.h:989 mailMerge as TODO;
 this native settings adapter is independently implemented against OOXML shape,
 not presented as a port of an upstream algorithm that does not exist there.

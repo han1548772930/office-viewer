@@ -1,7 +1,7 @@
-import type { CellRange, CellScalar, SheetFilterCriteria, SheetSortCriterion, SpreadsheetSheet, WorkbookModel } from '../../domain/model'
+import type { CellRange, CellScalar, SheetFilterCriteria, SheetSortCriterion, SheetSortOrientation, SpreadsheetSheet, WorkbookModel } from '../../domain/model'
 import { cloneModel } from '../../domain/serialization'
 import { parseSheetAddress } from '../sheet-workbench/sheet-workbench'
-import { assertSheetCommandRanges, sheetRangeContainsCell } from '../sheet-workbench/sheet-range-command.ts'
+import { assertSheetCommandRanges, sheetRangeContainsCell, sheetRangesEqual } from '../sheet-workbench/sheet-range-command.ts'
 import { expandSheetDataRange } from './sheet-data-range.ts'
 import { createSheetFilterColorReader } from './sheet-filter-colors.ts'
 import { clearFilter, compileSheetCellFilterCriteria, readCellValue, refreshAutoFilter, setAutoFilter, setFilterCriteria, sheetFilterColumnHiddenRows } from './sort-filter-engine'
@@ -24,7 +24,7 @@ export interface ConfigureSheetFilterInput {
 export interface DataPanelField { column: number; label: string }
 export type DataPanelValue = SheetFilterValueCandidate
 export interface DataPanelColor { key: string; label: string; value: string | null }
-export interface PanelSortKey { column: number; direction: 'ascending' | 'descending' }
+export type PanelSortKey = SheetSortCriterion
 export type PanelSortRangeChoice = 'keep' | 'extend'
 export interface PanelSortRangeSelection {
   unitId: string
@@ -57,13 +57,16 @@ export function parseDataPanelRange(sheet: SpreadsheetSheet, address: string): C
 /** The confirmation is view state; choosing or cancelling never writes cells or content history. */
 export function prepareDataPanelSortRange(
   sheet: SpreadsheetSheet, source: CellRange, choice: PanelSortRangeChoice, primary: { row: number; column: number },
+  orientation: SheetSortOrientation = 'topToBottom',
 ): CellRange {
   if (choice !== 'keep' && choice !== 'extend') throw new TypeError('请选择保持或扩展排序区域。')
   assertSheetCommandRanges([source])
   if (!Number.isSafeInteger(primary.row) || !Number.isSafeInteger(primary.column)
     || !sheetRangeContainsCell(source, primary.row, primary.column)) throw new RangeError('排序的活动单元格必须位于原选区内。')
   const range = choice === 'extend' ? expandSheetDataRange(sheet, source) : { ...source }
-  if (range.endRow <= range.startRow) throw new RangeError('请选择至少两行的数据区域后再排序，或扩展到相邻连续区域。')
+  if (orientation === 'leftToRight' ? range.endCol <= range.startCol : range.endRow <= range.startRow) {
+    throw new RangeError(orientation === 'leftToRight' ? '请选择至少两列的数据区域后再排序。' : '请选择至少两行的数据区域后再排序，或扩展到相邻连续区域。')
+  }
   return range
 }
 export function readDataPanelFields(sheet: SpreadsheetSheet, range: CellRange, hasHeader = true): DataPanelField[] {
@@ -73,6 +76,62 @@ export function readDataPanelFields(sheet: SpreadsheetSheet, range: CellRange, h
     return { column, label: value == null || value === '' ? `列 ${name}` : `${name} · ${String(value)}` }
   })
 }
+export function dataPanelSortKeyBounds(range: CellRange, orientation: SheetSortOrientation) {
+  return orientation === 'leftToRight' ? { start: range.startRow, end: range.endRow } : { start: range.startCol, end: range.endCol }
+}
+export function readDataPanelSortFields(sheet: SpreadsheetSheet, range: CellRange, orientation: SheetSortOrientation, hasHeader: boolean): DataPanelField[] {
+  if (orientation === 'topToBottom') return readDataPanelFields(sheet, range, hasHeader)
+  return Array.from({ length: range.endRow - range.startRow + 1 }, (_, offset) => {
+    const row = range.startRow + offset
+    const value = hasHeader ? readCellValue(sheet.cells[`${row}:${range.startCol}`]) : undefined
+    return { column: row, label: `行 ${row + 1}${value == null || value === '' ? '' : ` · ${String(value)}`}` }
+  })
+}
+function withoutSortHeader(range: CellRange, orientation: SheetSortOrientation): CellRange {
+  return orientation === 'leftToRight' ? { ...range, startCol: range.startCol + 1 } : { ...range, startRow: range.startRow + 1 }
+}
+export function dataPanelNativeSortMatches(sheet: SpreadsheetSheet, source: CellRange): boolean {
+  const state = sheet.sortInfo
+  return !!state && (sheetRangesEqual(source, state.range) || sheetRangesEqual(withoutSortHeader(source, state.orientation), state.range))
+}
+
+/** Restore settings, never sort on open. Legacy priority and duplicates are all-or-nothing. */
+export function readDataPanelSortDraft(sheet: SpreadsheetSheet, range: CellRange, orientation: SheetSortOrientation) {
+  const state = sheet.sortInfo
+  if (state?.orientation === orientation && dataPanelNativeSortMatches(sheet, range)) {
+    return { hasHeader: !sheetRangesEqual(range, state.range), caseSensitive: state.caseSensitive,
+      keys: state.criteria.map(key => ({ ...key })), unresolved: false }
+  }
+  const hint = !state && sheet.legacySortHint
+  if (!hint || hint.orientation !== orientation) return undefined
+  const { start, end } = dataPanelSortKeyBounds(range, orientation), horizontal = orientation === 'leftToRight'
+  const labels = new Set(hint.keys.map(key => key.label)), matches = new Map<string, Set<number>>()
+  for (const cell of Object.values(sheet.cells)) {
+    const index = horizontal ? cell.row : cell.col
+    if (index < start || index > end || (horizontal ? cell.col !== range.startCol : cell.row !== range.startRow)) continue
+    const value = readCellValue(cell), label = value == null ? '' : String(value).trim()
+    if (!labels.has(label)) continue
+    const found = matches.get(label) ?? new Set<number>()
+    found.add(index); matches.set(label, found)
+  }
+  const keys: PanelSortKey[] = [], seen = new Set<number>()
+  let hasHeader = false
+  for (const key of hint.keys) {
+    const named = matches.get(key.label)
+    const absolute = horizontal ? /^row\s+([1-9]\d{0,6})$/i.exec(key.label) : /^column\s+([a-z]{1,3})$/i.exec(key.label)
+    const address = absolute?.[1]
+    const selected = address ? horizontal ? Number(address) - 1
+      : [...address.toUpperCase()].reduce((index, char) => index * 26 + char.charCodeAt(0) - 64, 0) - 1 : undefined
+    const column = named?.size === 1 ? named.values().next().value : selected
+    if (column === undefined || (named && named.size > 1) || column < start || column > end || seen.has(column)) {
+      return { hasHeader: true, caseSensitive: false, keys: [], unresolved: true }
+    }
+    hasHeader ||= named?.size === 1
+    seen.add(column); keys.push({ column, direction: key.direction })
+  }
+  return { hasHeader, caseSensitive: hint.caseSensitive, keys, unresolved: false }
+}
+
 export function dataPanelValueKey(value: CellScalar): string { return JSON.stringify([typeof value, value]) }
 
 /** Read sparse cells without materializing the full rectangle or coercing typed values. */
@@ -145,11 +204,11 @@ function dataPanelOtherColumnPredicate(sheet: SpreadsheetSheet, range: CellRange
   }
   return row => !hidden.has(row)
 }
-export function prepareDataPanelSort(range: CellRange, keys: readonly PanelSortKey[]): SheetSortCriterion[] {
-  if (!keys.length) throw new RangeError('请至少添加一个排序条件。')
-  const seen = new Set<number>()
+export function prepareDataPanelSort(range: CellRange, keys: readonly PanelSortKey[], orientation: SheetSortOrientation = 'topToBottom'): SheetSortCriterion[] {
+  if (keys.length < 1 || keys.length > 64) throw new RangeError('请添加 1 至 64 个排序条件。')
+  const seen = new Set<number>(), { start, end } = dataPanelSortKeyBounds(range, orientation)
   return keys.map((key) => {
-    if (!Number.isInteger(key.column) || key.column < range.startCol || key.column > range.endCol || seen.has(key.column)) throw new RangeError('排序字段必须位于数据区域内，且不能重复。')
+    if (!Number.isInteger(key.column) || key.column < start || key.column > end || seen.has(key.column)) throw new RangeError('排序字段必须位于数据区域内，且不能重复。')
     if (key.direction !== 'ascending' && key.direction !== 'descending') throw new TypeError('排序方向无效。')
     seen.add(key.column)
     return { ...key }

@@ -3,6 +3,7 @@ import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { compareOfficeHistoryText } from '../../history/office-history-text'
 import { blockAtPoint, documentId, findDocumentBlock, runText, sliceRuns, textTargets, type DocumentRun, type TextTarget } from './document-model'
+import { assertPendingParagraphRevisionsSurviveEdit, type DocumentParagraphRevision } from './document-paragraph-revisions'
 import { isDocumentTextBoundary } from './document-story'
 import { assertDocumentReviewProtectionCandidateSettings, DOCUMENT_REVIEW_ONLY_ERROR, isDocumentReviewOnly,
   noteDocumentReviewProtectionReconciled } from './document-review-protection'
@@ -34,6 +35,8 @@ export interface DocumentRevisionState {
   version: 1
   tracking: boolean
   changes: DocumentTrackedRevision[]
+  /** Whole body paragraphs are structural; never feed them through inline offsets. */
+  paragraphs?: DocumentParagraphRevision[]
   unresolved: DocumentUnresolvedNativeRevision[]
 }
 export interface DocumentRevisionActor { userId: string; author?: string; date?: string; trackingOverride?: boolean }
@@ -66,20 +69,29 @@ const locallyTrackedCandidates = new WeakSet<DocumentModel>()
 export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): DocumentRevisionState {
   const state = model.metadata?.documentRevisions as DocumentRevisionState | undefined
   if (state === undefined) return { version: 1, tracking: false, changes: [], unresolved: [] }
-  if (state.version !== 1 || typeof state.tracking !== 'boolean' || !Array.isArray(state.changes) || !Array.isArray(state.unresolved)) {
+  if (state.version !== 1 || typeof state.tracking !== 'boolean' || !Array.isArray(state.changes) || !Array.isArray(state.unresolved)
+    || state.paragraphs !== undefined && !Array.isArray(state.paragraphs)) {
     throw new TypeError('文档修订状态无效。')
   }
   return state
 }
 
+export function documentPendingRevisionCount(state: DocumentRevisionState): number {
+  return state.changes.length + (state.paragraphs?.length ?? 0)
+}
+
 export function setDocumentRevisionState(model: DocumentModel, state: DocumentRevisionState): void {
-  if (state.changes.length + state.unresolved.length > changeLimit) throw new RangeError('文档修订数量超出预算。')
+  if (documentPendingRevisionCount(state) + state.unresolved.length > changeLimit) throw new RangeError('文档修订数量超出预算。')
   let units = 0
   for (const change of state.changes) if (change.kind === 'deletion') {
     for (const run of change.runs) units += run.text.length
     if (units > removedTextLimit) throw new RangeError('修订保留的删除文本超出预算。')
   }
-  if (state.tracking || state.changes.length || state.unresolved.length) {
+  for (const change of state.paragraphs ?? []) if (change.kind === 'deletion') {
+    for (const run of change.block.runs) units += run.text.length
+    if (units > removedTextLimit) throw new RangeError('修订保留的删除文本超出预算。')
+  }
+  if (state.tracking || documentPendingRevisionCount(state) || state.unresolved.length) {
     model.metadata = { ...model.metadata, documentRevisions: state }
   } else if (model.metadata?.documentRevisions !== undefined) {
     delete model.metadata.documentRevisions
@@ -290,6 +302,8 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   if (decidedCandidates.has(after) || !reviewOnly && before.metadata?.documentRevisions === undefined && actor.trackingOverride !== true) return
   const oldState = documentRevisionState(before), state = documentRevisionState(after)
   if (reviewOnly && !equivalentModelData(oldState, state)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+  if (!equivalentModelData(oldState.paragraphs ?? [], state.paragraphs ?? [])) throw new Error('整段修订必须通过正式审阅事务修改。')
+  assertPendingParagraphRevisionsSurviveEdit(before, after, oldState.paragraphs ?? [])
   const tracking = reviewOnly || (actor.trackingOverride ?? oldState.tracking)
   if (!tracking && !oldState.changes.length) return
   const oldTargets = documentRevisionTargets(before), newTargets = documentRevisionTargets(after)

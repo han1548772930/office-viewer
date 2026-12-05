@@ -139,3 +139,21 @@ test('ordinary Canvas input cannot revive a previous CSE type when the user chan
   }
   assert.deepEqual(book, before)
 })
+
+test('confirmed dynamic arrays bind child caches, then recalculate to their actual size and expose spill references', () => {
+  const raw = sample('B2:C3', '=_xlfn.SEQUENCE(1,2,10,5)')
+  raw.nativeFormula = { ...raw.nativeFormula, cellMetadataIndex: 2, dynamicArray: { collapsed: true } }
+  const workbook = normalizeWorkbook({ fileName: 'dynamic.xlsx', format: 'xlsx', parserVersion: 'test', payload: { data: { sheets: [{ name: 'Sheet1', cells: [
+    raw, { row: 1, col: 2, value: 7, dataType: 'number' }, { row: 2, col: 2, value: 8, dataType: 'number' },
+    { row: 0, col: 0, formula: '=SUM(B2#)', dataType: 'formula' },
+  ] }] } } })
+  const initial = workbook.sheets[0].cells
+  assert.deepEqual(initial['1:1'].metadata.nativeFormula.dynamic, { collapsed: true })
+  assert.equal(initial['1:1'].metadata.nativeFormula.fixed, undefined)
+  assert.equal(initial['2:2'].metadata.formulaSpillOwner.row, 1)
+  const next = recalculateWorkbookFormulas(workbook).workbook.sheets[0].cells
+  assert.equal(next['0:0'].value, 25)
+  assert.equal(next['1:2'].value, 15)
+  assert.equal(next['2:2'].value, null)
+  assert.deepEqual(next['1:1'].metadata.formulaSpill, { version: 1, rows: 1, columns: 2 })
+})

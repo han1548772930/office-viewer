@@ -1,11 +1,13 @@
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { blockAtPoint, documentId, orderedSelection, runText, type DocumentRun, type DocumentSelection } from '../model/document-model'
+import { documentParagraphRevisionLayout, documentSupportsParagraphRevisions, projectDocumentParagraphRevisions,
+  refreshDocumentParagraphRevisionWordCount, type DocumentParagraphRevision } from '../model/document-paragraph-revisions'
 import { documentRevisionInlineText, documentRevisionState, documentRevisionTargets, markDocumentRevisionDecision, rebaseDocumentRevisionsForEdit,
   setDocumentRevisionState, sortDocumentRevisions, type DocumentTrackedRevision } from '../model/document-revisions'
 import { assertDocumentReviewUnlocked, hasEnforcedNativeDocumentProtection, isDocumentReviewOnly, nativeDocumentReviewPasswordRequired,
   nativeDocumentProtectionAllows, nativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../model/document-review-protection'
-import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForParagraphRevision, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { replaceSelectionText } from './document-text-replacement'
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 
@@ -15,6 +17,7 @@ export type DocumentRevisionScope = { id: string } | { selection: DocumentSelect
 export interface DocumentRevisionInfo {
   id: string
   kind: DocumentTrackedRevision['kind']
+  scope?: 'paragraph'
   author: string
   authorId?: string
   date?: string
@@ -37,6 +40,14 @@ type Lookup = ReturnType<typeof documentRevisionTargets>
 function range(targets: Lookup, change: DocumentTrackedRevision): DocumentSelection | undefined {
   const target = targets.get(change.blockId)
   return target && { anchor: { ...target, offset: change.startOffset }, focus: { ...target, offset: change.endOffset } }
+}
+
+function paragraphSelection(model: DocumentModel, targets: Lookup, change: DocumentParagraphRevision): DocumentSelection | undefined {
+  const target = targets.get(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)
+  const block = target && blockAtPoint(model, target)
+  if (!block) return undefined
+  const anchor = { ...target!, offset: 0 }
+  return { anchor, focus: { ...anchor, offset: change.kind === 'insertion' ? runText(block.runs).length : 0 } }
 }
 
 export function setDocumentRevisionTracking(model: DocumentModel, enabled: boolean, permission: DocumentPermissionContext): void {
@@ -70,6 +81,25 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
     const { id, kind, author, authorId, date } = change
     items.push({ id, kind, author, authorId, date, text, selection, editable: nativeDocumentProtectionAllows(model, 'changeTracking') && access.edit })
   }
+  for (const change of state.paragraphs ?? []) {
+    const blockTargets = permissionTargetsForParagraphRevision(model, change)
+    try { assertDocumentPermission(model.permissionRules ?? [], permission, 'view', blockTargets) } catch { continue }
+    let editable = false
+    try { assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', blockTargets); editable = true } catch { /* Read-only paragraph. */ }
+    const selection = paragraphSelection(model, targets, change)
+    if (!selection) continue
+    const block = change.kind === 'deletion' ? change.block : blockAtPoint(model, selection.anchor)
+    if (!block) continue
+    const { id, kind, author, authorId, date } = change
+    items.push({ id, kind, scope: 'paragraph', author, authorId, date, text: runText(block.runs), selection,
+      editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
+  }
+  if (state.paragraphs?.length) {
+    const indices = new Map([...targets.keys()].map((id, index) => [id, index]))
+    const sequence = ({ selection }: DocumentRevisionInfo) => indices.get(selection.anchor.cellBlockId ?? selection.anchor.blockId) ?? -1
+    items.sort((a, b) => sequence(a) - sequence(b) || a.selection.anchor.offset - b.selection.anchor.offset
+      || Number(b.scope === 'paragraph' && b.kind === 'deletion') - Number(a.scope === 'paragraph' && a.kind === 'deletion'))
+  }
   return { tracking: reviewOnly || (trackingOverride ?? state.tracking), globalTracking: state.tracking, localTracking: trackingOverride ?? null,
     nativeProtection: { mode: protection?.edit, enforced: hasEnforcedNativeDocumentProtection(protection), reviewOnly,
       passwordRequired: hasEnforcedNativeDocumentProtection(protection) && nativeDocumentReviewPasswordRequired(protection) }, items, unresolved: showUnresolved ? state.unresolved.length : 0 }
@@ -90,6 +120,22 @@ function selectedDocumentRevisions(model: DocumentModel, targets: Lookup, change
     if (change.kind === 'deletion') return from <= change.startOffset && to >= change.startOffset
     if (from === to) return change.startOffset <= from && from < change.endOffset
     return change.startOffset < to && change.endOffset > from
+  })
+}
+
+function selectedParagraphRevisions(model: DocumentModel, targets: Lookup, revisions: readonly DocumentParagraphRevision[], scope: DocumentRevisionScope): DocumentParagraphRevision[] {
+  if ('all' in scope && scope.all === true) return [...revisions]
+  if ('id' in scope) return revisions.filter(change => change.id === scope.id)
+  if (!('selection' in scope) || !revisions.length) return []
+  const order = new Map([...targets.keys()].map((id, index) => [id, index]))
+  const { start, end } = orderedSelection(model, scope.selection)
+  const first = order.get(start.cellBlockId ?? start.blockId), last = order.get(end.cellBlockId ?? end.blockId)
+  if (first === undefined || last === undefined || first > last) throw new RangeError('修订选区已失效。')
+  return revisions.filter(change => {
+    const target = paragraphSelection(model, targets, change)
+    const index = target && order.get(target.anchor.blockId)
+    if (index === undefined || index < first || index > last) return false
+    return (first !== index || start.offset <= target!.focus.offset) && (last !== index || end.offset >= target!.anchor.offset)
   })
 }
 
@@ -142,12 +188,30 @@ export function resolveDocumentRevisions(model: DocumentModel, decision: Documen
     if (!selection) throw new RangeError('修订的段落已失效。')
     assertDocumentTextSelectionEditable(model, selection)
   }
-  if (ids.size) {
+  const paragraphs = selectedParagraphRevisions(model, targets, state.paragraphs ?? [], scope)
+  const paragraphIds = new Set(paragraphs.map(change => change.id))
+  if (paragraphs.length && !documentSupportsParagraphRevisions(model)) throw new Error('正文含有整段修订不能安全变换的关联对象。')
+  for (const change of paragraphs) {
+    const blockTargets = permissionTargetsForParagraphRevision(model, change)
+    assertDocumentPermission(model.permissionRules ?? [], permission, 'view', blockTargets)
+    assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', blockTargets)
+    const selection = paragraphSelection(model, targets, change)
+    if (!selection) throw new RangeError('整段修订的段落已失效。')
+    assertDocumentTextSelectionEditable(model, selection)
+  }
+  if (ids.size || paragraphIds.size) {
     const changes = decision === 'accept' ? state.changes.filter(change => !ids.has(change.id)) : rejectSelected(model, state.changes, ids)
-    setDocumentRevisionState(model, { ...state, changes })
+    const projected = paragraphIds.size ? projectDocumentParagraphRevisions(documentParagraphRevisionLayout(model.blocks, state.paragraphs ?? []), paragraphIds, decision) : undefined
+    if (projected) {
+      documentParagraphRevisionLayout(projected.blocks, projected.revisions)
+      model.blocks = projected.blocks
+      refreshDocumentParagraphRevisionWordCount(model)
+    }
+    const pending = projected ? projected.revisions : state.paragraphs
+    setDocumentRevisionState(model, { ...state, changes, paragraphs: pending?.length ? pending : undefined })
     markDocumentRevisionDecision(model)
   }
-  return { resolved: [...ids] }
+  return { resolved: [...ids, ...paragraphIds] }
 }
 
 function underlineProjectedInsertions(model: DocumentModel, changes: readonly DocumentTrackedRevision[]): void {
@@ -199,7 +263,18 @@ export function createDocumentRevisionPreview(model: DocumentModel, mode: Docume
     const withDeletedText = rejectSelected(detached, state.changes, deleted, 'markup')
     underlineProjectedInsertions(detached, withDeletedText)
   }
-  setDocumentRevisionState(detached, { ...state, tracking: false, changes: [] })
+  if (state.paragraphs?.length && mode !== 'final') {
+    const rows = documentParagraphRevisionLayout(detached.blocks, documentRevisionState(detached).paragraphs ?? [])
+    if (mode === 'original') {
+      detached.blocks = projectDocumentParagraphRevisions(rows, new Set(state.paragraphs.map(change => change.id)), 'reject').blocks
+    } else detached.blocks = rows.map(({ block, revision }) => {
+      if (!revision) return block
+      const mark = revision.kind === 'insertion' ? { underline: true } : { strike: true }
+      return { ...block, runs: block.runs.map(run => ({ ...run, ...mark })) }
+    })
+    refreshDocumentParagraphRevisionWordCount(detached)
+  }
+  setDocumentRevisionState(detached, { ...state, tracking: false, changes: [], paragraphs: undefined })
   setNativeDocumentReviewProtection(detached, undefined)
   return detached
 }

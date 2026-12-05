@@ -5,10 +5,11 @@ import { createParagraph, runText } from '../src/features/document/model/documen
 import { documentTextFields, setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
 import { documentRevisionState, setDocumentRevisionState } from '../src/features/document/model/document-revisions.ts'
 import { readDocumentReview } from '../src/features/document/services/document-review.ts'
-import { normalizeDocumentMailMergeData, documentMailMergeDataFromRows, setDocumentMailMergeData } from '../src/features/document/services/document-mail-merge-data.ts'
+import { getDocumentMailMergeData, normalizeDocumentMailMergeData, documentMailMergeDataFromRows, setDocumentMailMergeData } from '../src/features/document/services/document-mail-merge-data.ts'
 import { documentMailMergeFieldInstruction, evaluateDocumentMailMergeField } from '../src/features/document/services/document-mail-merge-fields.ts'
 import { generateDocumentMailMerge, insertDocumentMailMergeField, prepareDocumentMailMergeRecord } from '../src/features/document/services/document-mail-merge.ts'
 import { readDocumentMailMergeConnectionData } from '../src/features/document/services/document-mail-merge-connection.ts'
+import { bindDocumentMailMergeFieldMappings } from '../src/features/document/services/document-mail-merge-field-mapping.ts'
 import { documentMailMergeDataFromWorkbook } from '../src/features/document/services/document-mail-merge-import.ts'
 
 // Drafts only: runtime, browser, native Office and performance validation are deferred.
@@ -116,6 +117,53 @@ test('IF evaluates typed operands, nested merge fields and wildcards without eva
   assert.throws(() => evaluate('MERGEFIELD Missing'))
   assert.throws(() => evaluate('MERGEFIELD Name \\unknown "x"'))
 })
+test('a native connection binds declared mappings to header columns without renaming ordinary merge fields', async () => {
+  const fieldMappings = [{ mappedName: 'First Name', column: 1 }, { mappedName: 'Department', column: null }]
+  const imported = await readDocumentMailMergeConnectionData({ source: 'https://example.test/data.csv',
+    headerSource: 'https://example.test/header.csv', fieldMappings }, {}, () => {}, (source, { fields }) => {
+    if (source.endsWith('header.csv')) return Promise.resolve({ version: 1, fields: ['FirstName', 'Given name'], records: [] })
+    assert.deepEqual(fields, ['FirstName', 'Given name'])
+    return Promise.resolve({ version: 1, fields, records: [['Plain', 'Alice'], ['Other', null]] })
+  })
+  assert.deepEqual(imported.fieldMappings, [{ name: 'First Name', column: 'Given name' }, { name: 'Department', column: null }])
+  const template = fixture('IF { MERGEFIELD First_Name \\m } = "Alice" { MERGEFIELD FirstName } { MERGEFIELD Department \\m \\b "dept " }')
+  assert.equal(runText(prepareDocumentMailMergeRecord(template, imported, { recordIndex: 0, keepFields: true }, context).model.blocks[0].runs), 'Dear Plain!')
+  const empty = prepareDocumentMailMergeRecord(template, imported, { recordIndex: 1 }, context).model
+  assert.equal(runText(empty.blocks[0].runs), 'Dear !')
+  assert.equal(documentTextFields(empty.blocks[0]).length, 0)
+  assert.equal(runText(template.blocks[0].runs), 'Dear «Name»!')
+  assert.throws(() => prepareDocumentMailMergeRecord(fixture('MERGEFIELD FirstName \\m'), { version: 1, fields: ['FirstName'],
+    records: [['Should not use this column']] }, { recordIndex: 0 }, context), /不存在映射字段/)
+  assert.throws(() => evaluate('MERGEFIELD Name \\b \\m'), /缺少参数/)
+})
+
+test('Word positional mappings retain empty fields and distinguish stored headers from aliases', () => {
+  const fields = ['Mapped only', 'Direct'], mappings = Array.from({ length: 30 }, () => ({ column: null }))
+  mappings[2] = { column: 0, mappedName: 'Last Name' } // Word ignores this cached slot label.
+  mappings[4] = { column: 1 }
+  mappings[29] = { column: 999 } // Out-of-range OOXML references identify the first column.
+  const bound = bindDocumentMailMergeFieldMappings(mappings, fields)
+  assert.equal(bound.find(item => item.name === 'First Name').column, 'Mapped only')
+  assert.equal(bound.find(item => item.name === 'Last Name').column, 'Direct')
+  assert.equal(bound.find(item => item.name === 'Department').column, 'Mapped only')
+  assert.equal(bound.find(item => item.name === 'Middle Name').column, null)
+  assert.throws(() => bindDocumentMailMergeFieldMappings([{ mappedName: 'First Name', column: 0 },
+    { mappedName: 'First_Name', column: 1 }], fields), /映射有冲突/)
+  assert.throws(() => normalizeDocumentMailMergeData({ ...data, fieldMappings: [{ name: 'First Name', column: 'Missing' }] }), /来源列不存在/)
+})
+
+test('saved mapping survives reopening the stored recipient data and is stripped from generated copies', () => {
+  const template = fixture('MERGEFIELD First_Name \\m \\f "?"')
+  const input = { ...data, fieldMappings: [{ name: 'First Name', column: 'Name' }] }
+  setDocumentMailMergeData(template, input)
+  const stored = getDocumentMailMergeData(template, { open: xml => ({ resolve: () => ({ value: xml.match(/<data>(.*?)<\/data>/u)[1] }), dispose() {} }) })
+  assert.deepEqual(stored, input)
+  const out = prepareDocumentMailMergeRecord(template, stored, { recordIndex: 0 }, context)
+  assert.equal(runText(out.model.blocks[0].runs), 'Dear Alice?!')
+  assert.deepEqual(out.model.customXmlParts, [])
+  assert.equal(template.customXmlParts.length, 1)
+})
+
 test('quoted merge field names escape their literal code characters', () => {
   assert.equal(documentMailMergeFieldInstruction('Full "Name"'), 'MERGEFIELD "Full \\"Name\\""')
   assert.throws(() => documentMailMergeFieldInstruction('line\nbreak'))

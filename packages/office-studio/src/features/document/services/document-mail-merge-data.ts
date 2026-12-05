@@ -1,5 +1,6 @@
 import type { DocumentModel } from '../../../domain/model'
 import { browserDocumentCustomXmlRuntime, type DocumentCustomXmlRuntime } from '../../../platform/dom/custom-xml-runtime'
+import { normalizeDocumentMailMergeFieldMappings, type DocumentMailMergeFieldMapping } from './document-mail-merge-field-mapping'
 
 export type DocumentMailMergeValue = string | number | boolean | null
 export interface DocumentMailMergeData {
@@ -7,6 +8,8 @@ export interface DocumentMailMergeData {
   fields: string[]
   records: DocumentMailMergeValue[][]
   name?: string
+  /** Aliases imported from Word or assigned by the host, independent of ordinary column names. */
+  fieldMappings?: DocumentMailMergeFieldMapping[]
 }
 export const DOCUMENT_MAIL_MERGE_STORE_ID = '{6563A310-37A3-4DF1-9E41-91F314508D46}'
 const namespace = 'urn:office-studio:mail-merge:1'
@@ -25,7 +28,8 @@ export function normalizeDocumentMailMergeData(value: unknown): DocumentMailMerg
   })
   if (new Set(fields.map(field => field.toLocaleLowerCase('en-US'))).size !== fields.length) throw new RangeError('邮件合并字段名重复。')
   if (source.name !== undefined && (typeof source.name !== 'string' || source.name.length > 1024)) throw new TypeError('数据源名称无效。')
-  let units = fields.join('').length
+  const fieldMappings = normalizeDocumentMailMergeFieldMappings(source.fieldMappings, fields)
+  let units = fields.join('').length + (fieldMappings?.reduce((size, entry) => size + entry.name.length + (entry.column?.length ?? 0), 0) ?? 0)
   const records = source.records.map(row => {
     if (!Array.isArray(row) || row.length !== fields.length) throw new RangeError('每条邮件合并记录必须匹配全部字段。')
     return row.map(cell => {
@@ -35,7 +39,7 @@ export function normalizeDocumentMailMergeData(value: unknown): DocumentMailMerg
       return cell
     })
   })
-  return { version: 1, fields, records, ...(source.name === undefined ? {} : { name: source.name }) }
+  return { version: 1, fields, records, ...(source.name === undefined ? {} : { name: source.name }), ...(fieldMappings ? { fieldMappings } : {}) }
 }
 
 export function documentMailMergeDataFromRows(rows: readonly (readonly DocumentMailMergeValue[])[], name?: string): DocumentMailMergeData {

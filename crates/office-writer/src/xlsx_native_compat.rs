@@ -4,7 +4,10 @@ use super::{SheetInput, StyleRegistry, WorkbookInput, auto_filter, cell_ref, ran
 use crate::{ExportError, ExportWarning};
 
 pub(super) fn frozen_pane_xml(
-    rows: u32, columns: u32, first_row: u32, first_column: u32,
+    rows: u32,
+    columns: u32,
+    first_row: u32,
+    first_column: u32,
 ) -> String {
     if rows == 0 && columns == 0 {
         return "<selection activeCell=\"A1\" sqref=\"A1\"/>".to_owned();
@@ -28,7 +31,49 @@ pub(super) fn frozen_pane_xml(
     )
 }
 
-pub(super) fn worksheet_filter_xml(
+pub(super) fn worksheet_filter_and_sort_xml(
+    sheet: &SheetInput,
+    workbook: &WorkbookInput,
+    sheet_id: &str,
+    registry: &mut StyleRegistry,
+    warnings: &mut Vec<ExportWarning>,
+) -> Result<String, ExportError> {
+    let mut filter = worksheet_filter_xml(sheet, workbook, sheet_id, registry, warnings)?;
+    let Some(sort) = &sheet.sort_info else {
+        return Ok(filter);
+    };
+    let bounds = sort.range;
+    if sheet.row_count.is_some_and(|count| bounds.end_row >= count)
+        || sheet
+            .column_count
+            .is_some_and(|count| bounds.end_col >= count)
+    {
+        return Err(ExportError::invalid(
+            "native sort range exceeds the worksheet",
+        ));
+    }
+    let sort_xml = sort.to_xml(cell_ref).map_err(ExportError::invalid)?;
+    let owns_sort = matches!(
+        sort.orientation,
+        office_io_common::sheet_sort_state::Orientation::TopToBottom
+    ) && sheet
+        .auto_filter
+        .as_ref()
+        .and_then(|filter| range_bounds(&filter.range))
+        .is_some_and(|(top, left, bottom, right)| {
+            bounds.start_row == top + 1
+                && bounds.end_row == bottom
+                && bounds.start_col == left
+                && bounds.end_col == right
+        });
+    if owns_sort && let Some(body) = filter.strip_suffix("</autoFilter>") {
+        return Ok(format!("{body}{sort_xml}</autoFilter>"));
+    }
+    filter.push_str(&sort_xml);
+    Ok(filter)
+}
+
+fn worksheet_filter_xml(
     sheet: &SheetInput,
     workbook: &WorkbookInput,
     sheet_id: &str,

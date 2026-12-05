@@ -37,6 +37,9 @@ import SheetExternalLinksDialog from './spreadsheet/SheetExternalLinksDialog.vue
 import { useSheetXmlImport } from './spreadsheet/use-sheet-xml-import.ts'
 import SheetXmlImportDialog from './spreadsheet/SheetXmlImportDialog.vue'
 import { SHEET_XML_IMPORT_COMMANDS } from '../api/sheet-xml-import-commands.ts'
+import { OPEN_SHEET_LEGACY_QUERY_OPERATION } from '../api/sheet-legacy-query-commands.ts'
+import SheetLegacyQueryDialog from './spreadsheet/SheetLegacyQueryDialog.vue'
+import { useSheetLegacyQueries } from './spreadsheet/use-sheet-legacy-queries.ts'
 import { useSheetDataToolDialogs } from './spreadsheet/use-sheet-data-tool-dialogs.ts'
 import SheetTextImportDialog from './spreadsheet/SheetTextImportDialog.vue'
 import { SHEET_TEXT_IMPORT_COMMANDS } from '../api/sheet-text-import-commands.ts'
@@ -1814,6 +1817,15 @@ const solverUi = useSheetSolver({
   },
   focus: () => spreadsheetCanvas.value?.focus(), notify: (message, success) => emit('notify', { type: success ? 'success' : 'error', message }),
 })
+const legacyQueryUi = useSheetLegacyQueries({
+  state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value }),
+  allowed: () => !dataPanelHostBlocked.value && !dataPanelOpen.value && !quickSortRequest.value && !dataToolDialogs.blocked('legacyQuery'),
+  refresh: (studio, unitId) => {
+    const model = studio.getWorkbookModel(unitId)
+    if (model) { applyExternalWorkbook(readStudioWorkbookView(model)); commitHistory({ prepared: true, syncSelection: false }) }
+  },
+})
+dataToolDialogs.bind('legacyQuery', legacyQueryUi.request)
 dataToolDialogs.bind('textImport', textImportUi.request)
 dataToolDialogs.bind('xmlImport', xmlImportUi.request)
 dataToolDialogs.bind('externalLinks', externalLinksUi.open)
@@ -2037,6 +2049,7 @@ const ribbonTabs = computed(() => createSheetRibbon({
   textImportCanOpen: textImportUi.canOpen.value,
   xmlImportCanOpen: xmlImportUi.canOpen.value,
   externalLinksCanOpen: externalLinksUi.canOpen.value,
+  legacyQueryVisible: legacyQueryUi.visible.value, legacyQueryCanOpen: legacyQueryUi.canOpen.value,
   textToColumnsCanOpen: textToColumnsUi.canOpen.value,
   removeDuplicatesCanOpen: removeDuplicatesUi.canOpen.value,
   goalSeekCanOpen: goalSeekUi.canOpen.value,
@@ -4639,6 +4652,7 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (commandId === OPEN_SHEET_GOAL_SEEK_OPERATION) { goalSeekUi.open(); return }
   if (goalSeekUi.request.value) return
   if (commandId === SHEET_TEXT_IMPORT_COMMANDS.open) { textImportUi.open(); return }
+  if (commandId === OPEN_SHEET_LEGACY_QUERY_OPERATION) { legacyQueryUi.open(); return }
   if (commandId === WORKBOOK_EXTERNAL_LINK_COMMANDS.open) {
     const studio = props.studio, unitId = workbook.value.id
     if (studio && unitId && studio.getWorkbookModel(unitId)) studio.executeCommandSync(commandId, { unitId })
@@ -5240,6 +5254,9 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       @update:open="pivotChartContext.setOpen" @busy-change="pivotChartContext.setBusy" @owner-change="pivotChartContext.ownerChanged" @applied="pivotChartContext.applied" @closed="pivotChartContext.closed" />
     <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerSourceRange" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
     <SheetQuickSortRangeDialog v-if="quickSortRequest" :request="quickSortRequest" :editable="quickSortEditable" @choose="chooseQuickSortRange" />
+    <SheetLegacyQueryDialog :open="!!legacyQueryUi.request.value" :options="legacyQueryUi.candidates.value" :busy="legacyQueryUi.busy.value"
+      :status="legacyQueryUi.status.value" :error="legacyQueryUi.error.value" @refresh="legacyQueryUi.run" @close="legacyQueryUi.close"
+      @closed="workbenchActive && spreadsheetCanvas?.focus()" />
     <SheetExternalLinksDialog :open="externalLinksUi.open.value" :links="externalLinksUi.links.value" :mode="externalLinksUi.mode.value"
       :busy="externalLinksUi.busy.value" :error="externalLinksUi.error.value" :can-open-source="Boolean(studio)" :startup="externalLinksUi.startup.value"
       :resolver-available="externalLinksUi.resolverAvailable.value" @close="externalLinksUi.close"

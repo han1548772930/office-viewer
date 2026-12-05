@@ -1,11 +1,3 @@
-# antdv-next 本地组件参考
-
-项目约定更新于 2026-12-04：保持 Univer 的开放配置契约，实现 ONLYOFFICE 对应办公功能；上游可复用代码中的 UI 必须迁移为 Vue / `antdv-next`。应用壳、Ribbon、菜单、弹层、表单、批注、内容控件、输入及 Canvas 覆盖层中的可替换控件均适用。Canvas 绘制、命中、选区与拖拽继续由编辑器内核负责。
-
-表单使用 Form / Form.Item 与对应输入组件，主题/语言/尺寸/方向通过统一 ConfigProvider。Modal/message/notification 静态方法不会自动继承上下文，使用 App/hook/context holder 或统一适配器。原生输入桥仅在组件无法承载必要事件/IME能力时保留，并记录依据；不将 DOM 输入值作为持久模型。
-
-完整规则见 [项目约束](PROJECT_CONSTRAINTS.md#office-extension-contract)，实现状态只见 [项目功能清单](PROJECT_FEATURES.md)。下文保留外部组件资料及各段 URL；站点根链接应结合对应上游 URL 阅读，不作为本地文件路径。这些资料不替代当前安装版本的统一验证。
-
 ---
 Title: Antdv Next Component Semantic Descriptions
 URL: https://www.antdv-next.com/llms-semantic.md
@@ -9275,7 +9267,7 @@ Common props ref：[Common props](/docs/vue/common-props)
 | Property | Description | Type | Default | Version |
 | --- | --- | --- | --- | --- |
 | prefixCls | - | string | - | - |
-| hoverable | Lift up when hovering card | boolean | false | - |
+| hoverable | Lift up when hovering card | boolean | true | - |
 
 ### CardMeta
 
@@ -12750,7 +12742,7 @@ This is a patch release that mostly fixes bugs. Form's `FormInstance` is now gen
 * chore(deps): upgrade every `@v-c/*` package, fixing type imports under `node16` / `nodenext` module resolution. Among them, `@v-c/picker` 1.7.3 parses dayjs values with a UTC offset; `@v-c/color-picker` 1.1.0 improves keyboard and screen reader support; `@v-c/tabs` 1.4.5 refreshes the panel content when `items` are replaced with the same keys; `@v-c/input` 1.3.2, `@v-c/menu` 1.4.9 and `@v-c/tour` 1.1.7 render zero values such as `0`; touch dragging in `@v-c/image` 1.1.5, `@v-c/slider` 1.1.7 and `@v-c/virtual-list` 1.1.8 no longer scrolls the page; `@v-c/tree` 1.2.6 restores the controlled-key guards, so together with the DirectoryTree fix a controlled `selectedKeys` is no longer rewritten by the component
 * ci: add a `vue-tsc` type check ([#1127](https://github.com/antdv-next/antdv-next/pull/1127))
 
-## V1.8.3
+## V1.8.2
 
 Release Date: 2026-11-16
 
@@ -29736,7 +29728,7 @@ The sidebar.
 | breakpoint | [Breakpoints](/components/grid#col) of the responsive layout | `xs` \| `sm` \| `md` \| `lg` \| `xl` \| `xxl` \| `xxxl` | - | xxxl: 1.0.3 |
 | classes | Semantic structure class (`root`, `body`) for the Sider, supports object or function | Record<string, string> \| (info: { props }) => Record<string, string> | - | 1.4.0 |
 | collapsed | To set the current status | boolean | - |  |
-| collapsedWidth | Width of the collapsed sidebar, by setting to 0 a special trigger will appear | number | 80 |  |
+| collapsedWidth | Width of the collapsed sidebar, by setting to 0 a special trigger will appear | number \| string | 80 |  |
 | collapsible | Whether can be collapsed | boolean | false |  |
 | reverseArrow | Reverse direction of arrow, for a sider that expands from the right | boolean | false |  |
 | styles | Semantic structure inline style (`root`, `body`) for the Sider, supports object or function | Record<string, CSSProperties> \| (info: { props }) => Record<string, CSSProperties> | - | 1.4.0 |
@@ -43044,6 +43036,7 @@ Common props ref：[Common props](/docs/vue/common-props)
 | Event | Description | Type | Version |
 | --- | --- | --- | --- |
 | collapse | Callback when expanding or collapsing | (collapsed: boolean[], sizes: number[]) =&gt; void | 1.0.0 |
+| draggerDoubleClick | Callback triggered when the dragger is double-clicked | (index: number) =&gt; void | - |
 | resize | Panel size change callback | (sizes: number[]) =&gt; void | - |
 | resizeEnd | Drag end callback | (sizes: number[]) =&gt; void | - |
 | resizeStart | Callback before dragging starts | (sizes: number[]) =&gt; void | - |
@@ -58645,7 +58638,7 @@ Extends [File](https://developer.mozilla.org/en-US/docs/Web/API/File).
 
 ### UploadFile {#uploadfile}
 
-Extends [File](https://developer.mozilla.org/en-US/docs/Web/API/File) with additional props.
+An `UploadFile` represents an item in the upload list. Its optional `originFileObj` property holds the associated [File](https://developer.mozilla.org/en-US/docs/Web/API/File) object.
 
 | Property | Description | Type | Default | Version |
 | --- | --- | --- | --- | --- |

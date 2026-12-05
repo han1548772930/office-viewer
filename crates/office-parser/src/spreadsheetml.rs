@@ -22,6 +22,8 @@ use crate::model::{
 mod formula;
 #[path = "spreadsheetml_pivot.rs"]
 mod pivot;
+#[path = "spreadsheetml_query.rs"]
+mod query;
 #[path = "spreadsheetml_rules.rs"]
 mod rules;
 #[path = "spreadsheetml_style.rs"]
@@ -525,12 +527,7 @@ fn read_sheet(
         ..Default::default()
     };
     views(&mut sheet, entries(node, X, "WorksheetOptions").next())?;
-    if node.children.iter().any(|child| {
-        child.namespace == X && matches!(child.name.as_str(), "QueryTable" | "Sorting")
-    }) {
-        warnings
-            .insert("SpreadsheetML legacy sort or query definitions were retained in source XML");
-    }
+    sheet.legacy_query_tables = query::project(node, budget, warnings)?;
     let mut tables = entries(node, SS, "Table");
     let Some(table) = tables.next() else {
         rules::project(node, &mut sheet, date1904, budget, warnings)?;

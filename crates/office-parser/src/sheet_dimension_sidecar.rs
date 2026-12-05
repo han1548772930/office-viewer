@@ -45,6 +45,8 @@ struct AxisState {
     column_hidden_spans: Vec<AxisSpanPayload<bool>>,
     auto_filter: Option<AutoFilterState>,
     filter_fingerprint: Option<String>,
+    #[serde(default)]
+    legacy_query_tables: Vec<office_io_common::sheet_legacy_query::LegacyQueryTable>,
 }
 
 #[derive(Debug)]
@@ -53,6 +55,7 @@ struct WorksheetSidecar {
     axis_matched: bool,
     filter_fingerprint: String,
     filter_projection: Option<OfficeFilterNode>,
+    worksheet_sort: Option<OfficeFilterNode>,
     native_tab_color: Option<BTreeMap<String, String>>,
     tab_color: Option<String>,
     freeze_origin: Option<(u32, u16)>,
@@ -92,6 +95,17 @@ impl SheetDimensionSidecar {
             .native_tab_color
             .take()
             .map(|values| json!(values));
+        let sort = supplement.worksheet_sort.take().or_else(|| supplement.filter_projection.as_ref()
+            .and_then(|node| node.children.iter().find(|child| child.is_standard("sortState")).cloned()));
+        if let Some(sort) = sort {
+            match office_io_common::sheet_sort_state::WorksheetSort::from_office(&sort) {
+                Ok(projected) => sheet.sort_info = Some(projected),
+                Err(reason) => self.warnings.push(format!("{}: {reason}; native sort criteria are not editable", sheet.name)),
+            }
+            if let Some(metadata) = sheet.source_axis_dimensions.as_object_mut() {
+                metadata.insert("sourceSortState".into(), json!(sort));
+            }
+        }
         if supplement.state.is_none() && supplement.filter_projection.is_none() {
             return;
         }
@@ -111,6 +125,12 @@ impl SheetDimensionSidecar {
             source.insert("projectAutoFilterExtension".into(), json!({ "version": 1, "restored": filter_matched, "projectionMatched": filter_matched, "hiddenReasonsExact": supplement.axis_matched && filter_matched }));
         }
         let Some(state) = supplement.state else { return; };
+        // Queries resolve their range against current native defined names;
+        // a manually resized axis cannot invalidate their identity.
+        match office_io_common::sheet_legacy_query::validate_queries(&state.legacy_query_tables) {
+            Ok(()) => sheet.legacy_query_tables = state.legacy_query_tables,
+            Err(reason) => self.warnings.push(format!("{}: {reason}", sheet.name)),
+        }
         if !supplement.axis_matched {
             // A resize makes exact pixels stale without changing filter criteria.
             // Keep newly authored Office hides, and remove known filter hides
@@ -177,6 +197,7 @@ fn read_sidecar(bytes: &[u8]) -> Result<SheetDimensionSidecar, String> {
                 }
                 if state.state.is_some()
                     || state.filter_projection.is_some()
+                    || state.worksheet_sort.is_some()
                     || state.native_tab_color.is_some()
                     || state.gridlines_index.is_some()
                     || state.freeze_origin.is_some()
@@ -268,6 +289,7 @@ fn read_worksheet_state<R: BufRead>(input: R) -> Result<WorksheetSidecar, String
     let mut axis_extension_count = 0usize;
     let mut warnings = Vec::new();
     let mut filter_projection = WorksheetFilterProjection::default();
+    let mut sort_projection = WorksheetFilterProjection::default();
     let mut native_tab_color = None;
     let mut gridlines_index = None;
     let mut freeze_origin = None;
@@ -296,6 +318,9 @@ fn read_worksheet_state<R: BufRead>(input: R) -> Result<WorksheetSidecar, String
                     filter_root,
                     matches!(&event, Event::Empty(_)),
                 )?;
+                sort_projection.start(&reader, element,
+                    fingerprint.path_is(&[b"worksheet"]) && name.as_ref() == "sortState" && is_sheet,
+                    matches!(&event, Event::Empty(_)))?;
                 if fingerprint.path_is(&[b"worksheet", b"sheetPr"])
                     && name.as_ref() == "tabColor"
                     && is_sheet
@@ -358,18 +383,18 @@ fn read_worksheet_state<R: BufRead>(input: R) -> Result<WorksheetSidecar, String
             Event::Text(text) => {
                 let text = text.xml_content(XmlVersion::Implicit1_0);
                 if let Some(capture) = &mut capture { append_capture(capture, &text, &mut warnings); }
-                else { filter_projection.text(&text)?; }
+                else { filter_projection.text(&text)?; sort_projection.text(&text)?; }
             }
             Event::CData(text) => {
                 let text = text.xml_content(XmlVersion::Implicit1_0);
                 if let Some(capture) = &mut capture { append_capture(capture, &text, &mut warnings); }
-                else { filter_projection.text(&text)?; }
+                else { filter_projection.text(&text)?; sort_projection.text(&text)?; }
             }
             Event::GeneralRef(reference) => {
                 let decoded = if let Some(character) = reference.resolve_char_ref().map_err(|error| error.to_string())? { character.to_string() }
                     else { let name = reference.as_ref(); quick_xml::escape::resolve_xml_entity(&name).ok_or_else(|| "unknown worksheet XML entity".to_owned())?.to_owned() };
                 if let Some(capture) = &mut capture { append_capture(capture, &decoded, &mut warnings); }
-                else { filter_projection.text(&decoded)?; }
+                else { filter_projection.text(&decoded)?; sort_projection.text(&decoded)?; }
             }
             Event::End(_) => {
                 if capture.as_ref().is_some_and(|capture| capture.depth == fingerprint.depth()) {
@@ -388,6 +413,7 @@ fn read_worksheet_state<R: BufRead>(input: R) -> Result<WorksheetSidecar, String
                 }
                 if extension_depth == Some(fingerprint.depth()) { extension_depth = None; }
                 filter_projection.end();
+                sort_projection.end();
                 fingerprint.end()?;
             }
             Event::DocType(_) => return Err("worksheet DTDs are unsupported".into()),
@@ -409,6 +435,7 @@ fn read_worksheet_state<R: BufRead>(input: R) -> Result<WorksheetSidecar, String
         axis_matched,
         filter_fingerprint,
         filter_projection: filter_projection.take_root(),
+        worksheet_sort: sort_projection.take_root(),
         native_tab_color,
         freeze_origin,
         gridlines_index,

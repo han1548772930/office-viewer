@@ -11,9 +11,19 @@ export function isNativeArrayFormula(cell: FormulaCell | undefined): boolean {
   return Boolean(cell?.formula && marker?.type === 'array' && marker.formula === cell.formula)
 }
 
+export function isNativeDynamicArrayFormula(cell: FormulaCell | undefined): boolean {
+  if (!isNativeArrayFormula(cell)) return false
+  const marker = cell?.metadata?.nativeFormula as { dynamic?: { collapsed?: unknown } } | undefined
+  return typeof marker?.dynamic?.collapsed === 'boolean'
+}
+
+export function isNativeFixedArrayFormula(cell: FormulaCell | undefined): boolean {
+  return isNativeArrayFormula(cell) && !isNativeDynamicArrayFormula(cell)
+}
+
 /** A native CSE footprint follows its anchor through row/column and clipboard moves. */
 export function readFixedFormulaSize(cell: FormulaCell | undefined): FixedFormulaSize | undefined {
-  if (!cell?.formula) return undefined
+  if (!cell?.formula || isNativeDynamicArrayFormula(cell)) return undefined
   const marker = cell.metadata?.nativeFormula as { type?: string; formula?: string; fixed?: Partial<FixedFormulaSize> } | undefined
   const size = marker?.fixed
   if (marker?.type !== 'array' || marker.formula !== cell.formula || !size || typeof size.rows !== 'number' || typeof size.columns !== 'number'

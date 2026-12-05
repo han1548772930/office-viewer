@@ -12,6 +12,7 @@ import { sheetClipboardObjectAxes } from './sheet-clipboard-object-geometry.ts'
 import { resolveSlicerAnchorBounds } from '../slicer/slicer-drawing.ts'
 import { formatProtectionRange } from '../sheet-protection/range-protection.ts'
 import { parseSheetHyperlinkTarget } from './sheet-hyperlink.ts'
+import { transformWorksheetSortState } from '../sheet-sort-filter/worksheet-sort-structure.ts'
 import { sheetRangesIntersect } from './sheet-range-command.ts'
 import { transformSheetImagesForCellShift } from '../sheet-images/sheet-image-structure.ts'
 import { transformSheetAutoFilterForAxisEdit, transformSheetChartForAxisEdit, transformSheetTableForAxisEdit } from './sheet-axis-structure-resources.ts'
@@ -127,6 +128,8 @@ export function transformWorkbookCellShiftResources(workbook: WorkbookModel, ori
       const ranges = compactSheetClipboardRanges(rule.ranges.flatMap(range => transformSheetCellShiftRange(range, edit)))
       assertBudget(ranges.length); return ranges.length ? [{ ...cloneModel(rule), ranges }] : []
     })
+    sheet.sortInfo = transformWorksheetSortState(before.sortInfo, range => transformSheetCellShiftRange(range, edit))
+    delete sheet.legacySortHint
     if (before.autoFilter) {
       const range = oneRange(before.autoFilter.range, edit, '自动筛选')
       sheet.autoFilter = !range ? undefined : sheetCellShiftContainsBand(before.autoFilter.range, edit)

@@ -3,6 +3,7 @@
 //! with its own result reference; ordinary child caches do not get independent formulas.
 use super::{CellInput, WorkbookInput, cell_from_entry, cell_ref, esc};
 use crate::{ExportError, ExportWarning};
+use office_io_common::dynamic_array_metadata::DynamicArrayProperties;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -43,13 +44,16 @@ fn attributes(value: Option<&Value>) -> Result<BTreeMap<String, String>, ExportE
         })
         .collect()
 }
-fn fixed_end(marker: &Value, cell: &CellInput) -> Result<Option<(u32, u32)>, ExportError> {
-    let Some(size) = marker.get("fixed") else {
+fn footprint_end(
+    size: Option<&Value>,
+    cell: &CellInput,
+) -> Result<Option<(u32, u32)>, ExportError> {
+    let Some(size) = size else {
         return Ok(None);
     };
     let invalid = || {
         ExportError::invalid(
-            "ARRAY_FORMULA_INVALID: fixed array dimensions exceed the worksheet or have no valid anchor",
+            "ARRAY_FORMULA_INVALID: array dimensions exceed the worksheet or have no valid anchor",
         )
     };
     let dimension = |name| {
@@ -76,7 +80,8 @@ fn fixed_end(marker: &Value, cell: &CellInput) -> Result<Option<(u32, u32)>, Exp
 pub(super) fn prepare(
     workbook: &mut WorkbookInput,
     warnings: &mut Vec<ExportWarning>,
-) -> Result<(), ExportError> {
+) -> Result<bool, ExportError> {
+    let mut has_dynamic = false;
     let tables = &workbook.tables;
     for sheet in &mut workbook.sheets {
         for (key, value) in &mut sheet.cells {
@@ -135,7 +140,34 @@ pub(super) fn prepare(
                                 })
                     })
             });
-            if !native_valid && !generated_valid {
+            let imported_dynamic = native
+                .filter(|_| native_valid)
+                .and_then(|marker| marker.get("dynamic"));
+            let spill = metadata
+                .get("formulaSpill")
+                .filter(|spill| spill.get("version").and_then(Value::as_u64) == Some(1));
+            let dynamic = if let Some(properties) = imported_dynamic {
+                if native.is_some_and(|marker| marker.get("fixed").is_some()) {
+                    return Err(ExportError::invalid(
+                        "ARRAY_FORMULA_INVALID: array cannot be both dynamic and fixed",
+                    ));
+                }
+                Some(DynamicArrayProperties::new(
+                    properties
+                        .get("collapsed")
+                        .and_then(Value::as_bool)
+                        .ok_or_else(|| {
+                            ExportError::invalid(
+                                "ARRAY_FORMULA_INVALID: dynamic array properties are invalid",
+                            )
+                        })?,
+                ))
+            } else if !native_valid && !generated_valid && spill.is_some() {
+                Some(DynamicArrayProperties::new(false))
+            } else {
+                None
+            };
+            if !native_valid && !generated_valid && dynamic.is_none() {
                 if native.is_some()
                     || generated.is_some_and(|source| {
                         source.get("formulaIsArray").and_then(Value::as_bool) == Some(true)
@@ -151,8 +183,14 @@ pub(super) fn prepare(
                 BTreeMap::new()
             };
             let mut marker = json!({ "type": "array", "formula": formula, "attributes": attrs });
-            if let Some(native) = native.filter(|_| native_valid) {
-                if fixed_end(native, &cell)?.is_some() {
+            if let Some(dynamic) = dynamic {
+                if footprint_end(spill, &cell)?.is_some() {
+                    marker["dynamic"]["footprint"] = spill.cloned().unwrap_or(Value::Null);
+                }
+                marker["dynamic"]["collapsed"] = json!(dynamic.collapsed);
+                has_dynamic = true;
+            } else if let Some(native) = native.filter(|_| native_valid) {
+                if footprint_end(native.get("fixed"), &cell)?.is_some() {
                     marker["fixed"] = native["fixed"].clone();
                 }
             }
@@ -169,8 +207,20 @@ pub(super) fn prepare(
             metadata.insert("nativeFormula".into(), marker);
         }
     }
-    Ok(())
+    Ok(has_dynamic)
 }
+
+pub(super) fn cell_metadata_index(cell: &CellInput) -> Option<u8> {
+    let marker = cell.metadata.as_ref()?.get("nativeFormula")?;
+    if marker.get("type").and_then(Value::as_str) != Some("array")
+        || marker.get("formula").and_then(Value::as_str) != cell.formula.as_deref()
+    {
+        return None;
+    }
+    let collapsed = marker.get("dynamic")?.get("collapsed")?.as_bool()?;
+    Some(DynamicArrayProperties::new(collapsed).canonical_index())
+}
+
 pub(super) fn xml_attributes(cell: &CellInput, reference: &str) -> String {
     let Some(marker) = cell
         .metadata
@@ -185,8 +235,14 @@ pub(super) fn xml_attributes(cell: &CellInput, reference: &str) -> String {
         return String::new();
     }
     // `prepare` validated the marker, including the current anchor coordinates.
-    let reference = match fixed_end(marker, cell) {
-        Ok(Some((row, col))) => format!("{reference}:{}", cell_ref(row, col)),
+    let size = marker
+        .get("dynamic")
+        .and_then(|properties| properties.get("footprint"))
+        .or_else(|| marker.get("fixed"));
+    let reference = match footprint_end(size, cell) {
+        Ok(Some((row, col))) if cell.row != Some(row) || cell.col != Some(col) => {
+            format!("{reference}:{}", cell_ref(row, col))
+        }
         _ => reference.to_owned(),
     };
     let mut result = format!(" t=\"array\" ref=\"{reference}\"");

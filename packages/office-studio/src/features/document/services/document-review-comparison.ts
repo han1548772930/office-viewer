@@ -3,14 +3,16 @@ import { equivalentModelData } from '../../../platform/commands/model-equivalenc
 import { documentBookmarkMetadata } from '../model/document-bookmark-anchors'
 import { documentStoredBlockHosts } from '../model/document-block-host'
 import { createRun, runText } from '../model/document-model'
+import { paragraphRevisionBlockId, refreshDocumentParagraphRevisionWordCount } from '../model/document-paragraph-revisions'
 import { assertDocumentReviewUnlocked } from '../model/document-review-protection'
-import { canTrackDocumentInlineRuns, documentRevisionState, markDocumentRevisionDecision, setDocumentRevisionState,
+import { canTrackDocumentInlineRuns, documentPendingRevisionCount, documentRevisionState, markDocumentRevisionDecision, setDocumentRevisionState,
   type DocumentRevisionState, type DocumentTrackedRevision } from '../model/document-revisions'
 import { DOCUMENT_STORY_KEYS } from '../model/document-story'
 import { documentTextFieldRanges } from '../model/document-text-fields'
 import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { documentComparisonSpans, type DocumentComparisonGranularity } from './document-review-diff'
 import { comparisonRecord, documentComparisonPageProperties } from './document-review-comparison-properties'
+import { assertDocumentParagraphComparisonPermission, planDocumentBodyParagraphComparison } from './document-review-comparison-paragraphs'
 import { pairDocumentComparisonParagraphs, unsupportedComparisonContent } from './document-review-comparison-structure'
 import { ComparisonText, comparisonEqualSpans, comparisonTextOperations, mapRevisedOperations, materializeComparison, projectComparisonBranch,
   sameComparisonRuns, type ComparisonAuthor } from './document-review-comparison-text'
@@ -43,7 +45,7 @@ function nonempty(value: unknown): boolean { return Array.isArray(value) && valu
 
 function assertComparisonDocument(model: DocumentModel, state: DocumentRevisionState): void {
   if (state.unresolved.length) throw new Error('文档含有尚不能比较或合并的原生修订。')
-  if (state.changes.length > limits.operations) throw new RangeError('文档比较超过修订预算。')
+  if (documentPendingRevisionCount(state) > limits.operations) throw new RangeError('文档比较超过修订预算。')
   const retainedBody = comparisonRecord(comparisonRecord(model.metadata?.univerBodySource).body)
   if (model.contentControls?.length || model.customXmlParts?.length || model.shapes?.length || model.charts?.length || model.watermark
     || Object.keys(model.comments ?? {}).length || Object.keys(model.footnotes ?? {}).length || Object.keys(model.endnotes ?? {}).length
@@ -91,25 +93,36 @@ export function applyDocumentComparison(candidate: DocumentModel, revised: Docum
   assertDocumentPermission(candidate.permissionRules ?? [], permission, 'view')
   assertDocumentPermission(candidate.permissionRules ?? [], permission, 'edit')
   const originalState = documentRevisionState(candidate), revisedState = documentRevisionState(revised)
-  if (mode === 'compare' && originalState.changes.length && options.acceptExistingChanges !== true) {
+  if (mode === 'compare' && documentPendingRevisionCount(originalState) && options.acceptExistingChanges !== true) {
     throw new Error('比较前需要确认接受原稿中已有的修订。')
   }
   assertComparisonDocument(candidate, originalState); assertComparisonDocument(revised, revisedState)
-  const paragraphs = pairDocumentComparisonParagraphs(candidate, revised, limits.structure)
-  if (paragraphs.length > limits.paragraphs) throw new RangeError('文档比较超过段落预算。')
+  if (candidate.blocks.length > limits.paragraphs || revised.blocks.length > limits.paragraphs) throw new RangeError('文档比较超过段落预算。')
   if (!equivalentModelData(documentComparisonPageProperties(candidate), documentComparisonPageProperties(revised))) {
     throw new Error('文档的默认样式、页面或节设置不同，尚不能保真比较或合并。')
   }
   let units = 0, cells = 0
   const spendText = (count: number) => { if ((units += count) > limits.textUnits) throw new RangeError('文档正文超出比较预算。') }
   const spendCells = (count: number) => { if ((cells += count) > limits.alignmentCells) throw new RangeError('文本对齐超出比较预算。') }
-  const originalByBlock = comparisonBody(paragraphs.map(pair => pair.block), originalState, spendText)
-  const revisedByBlock = comparisonBody(paragraphs.map(pair => pair.revised), revisedState, spendText)
   const fileAuthor = [revised.metadata?.lastModifiedBy, revised.metadata?.creator]
     .find(value => typeof value === 'string' && value.trim())
   const reviewer = options.reviewer?.trim() || (typeof fileAuthor === 'string' ? fileAuthor.trim() : undefined)
   const author = { author: reviewer || permission.userId, ...(reviewer ? {} : { authorId: permission.userId }), date: now }
   assertComparisonAuthor(author)
+  for (const state of [originalState, revisedState]) for (const change of state.paragraphs ?? []) {
+    assertComparisonAuthor(change)
+    if (change.kind === 'deletion') for (const run of change.block.runs) spendText(run.text.length)
+  }
+  if (mode === 'compare' && originalState.paragraphs?.length) {
+    assertDocumentParagraphComparisonPermission(candidate, originalState.paragraphs.flatMap(change => change.kind === 'deletion'
+      ? [paragraphRevisionBlockId(change), change.beforeBlockId] : [change.blockId]), permission)
+  }
+  const structure = planDocumentBodyParagraphComparison(candidate, revised, originalState, revisedState, mode === 'combine', author, permission)
+  const paragraphs = structure?.pairs ?? pairDocumentComparisonParagraphs(candidate, revised, limits.structure)
+  if (paragraphs.length > limits.paragraphs || (structure?.blocks.length ?? 0) > limits.paragraphs) throw new RangeError('文档比较超过段落预算。')
+  const originalByBlock = comparisonBody(structure ? candidate.blocks : paragraphs.map(pair => pair.block), originalState, spendText)
+  const revisedByBlock = comparisonBody(structure ? revised.blocks : paragraphs.map(pair => pair.revised), revisedState, spendText)
+  const paragraphChanges = structure?.paragraphs ?? []
   const changes: DocumentTrackedRevision[] = [], updates: Array<{ block: DocumentBlock; runs: InlineRun[]; containingTables: readonly DocumentBlock[] }> = []
   for (const { block, revised: other, containingTables } of paragraphs) {
     const oldChanges = originalByBlock.get(block.id) ?? [], sourceChanges = revisedByBlock.get(other.id) ?? []
@@ -125,7 +138,7 @@ export function applyDocumentComparison(candidate: DocumentModel, revised: Docum
       for (const operation of original!.operations) operations.push(operation)
       for (const operation of mapRevisedOperations(source!.operations, equal, before)) operations.push(operation)
     }
-    if (changes.length + operations.length > limits.operations) throw new RangeError('生成的修订超出比较预算。')
+    if (changes.length + operations.length + paragraphChanges.length > limits.operations) throw new RangeError('生成的修订超出比较预算。')
     const output = materializeComparison(before, operations, block.id)
     const updateText = !sameComparisonRuns(oldVisible.runs, output.runs)
     if (updateText || !equivalentModelData(oldChanges, output.changes)) {
@@ -136,18 +149,23 @@ export function applyDocumentComparison(candidate: DocumentModel, revised: Docum
     if (updateText) updates.push({ block, containingTables, runs: output.runs.length ? output.runs : [oldVisible.runs[0] ? { ...oldVisible.runs[0], text: '' } : createRun()] })
     for (const change of output.changes) changes.push(change)
   }
-  const changed = updates.length > 0 || !equivalentModelData(originalState.changes, changes)
+  if (paragraphChanges.length > limits.operations) throw new RangeError('生成的修订超出比较预算。')
+  const structuralChange = !equivalentModelData(originalState.paragraphs ?? [], paragraphChanges)
+  const changed = structuralChange || updates.length > 0 || !equivalentModelData(originalState.changes, changes)
   if (changed) {
-    setDocumentRevisionState(candidate, { ...originalState, changes })
+    setDocumentRevisionState(candidate, { ...originalState, changes, paragraphs: paragraphChanges.length ? paragraphChanges : undefined })
+    if (structure) candidate.blocks = structure.blocks
     for (const { block, runs, containingTables } of updates) {
       block.runs = runs; delete block.metadata.html
       for (const table of containingTables) delete table.metadata.html
     }
-    if (updates.length) candidate.wordCount = paragraphs.reduce((sum, pair) => sum + runText(pair.block.runs).replace(/\s/gu, '').length, 0)
+    if (structure) refreshDocumentParagraphRevisionWordCount(candidate)
+    else if (updates.length) candidate.wordCount = paragraphs.reduce((sum, pair) => sum + runText(pair.block.runs).replace(/\s/gu, '').length, 0)
     // The candidate already carries exact author/offset decisions. Global or
     // local logging must not re-track the same operations on publication.
     markDocumentRevisionDecision(candidate)
   }
-  const insertions = changes.filter(change => change.kind === 'insertion').length
-  return { changed, insertions, deletions: changes.length - insertions, acceptedExisting: mode === 'compare' ? originalState.changes.length : 0 }
+  const insertions = [...changes, ...paragraphChanges].filter(change => change.kind === 'insertion').length
+  return { changed, insertions, deletions: changes.length + paragraphChanges.length - insertions,
+    acceptedExisting: mode === 'compare' ? documentPendingRevisionCount(originalState) : 0 }
 }

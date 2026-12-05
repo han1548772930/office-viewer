@@ -227,6 +227,10 @@ struct SheetInput {
     outline: Option<outline::OutlineInput>,
     #[serde(default)]
     auto_filter: Option<auto_filter::AutoFilterInput>,
+    #[serde(default)]
+    sort_info: Option<office_io_common::sheet_sort_state::WorksheetSort>,
+    #[serde(default)]
+    legacy_query_tables: Vec<office_io_common::sheet_legacy_query::LegacyQueryTable>,
     #[serde(skip)]
     table_filtered_rows: BTreeSet<u32>,
     #[serde(default)]
@@ -1367,7 +1371,7 @@ fn worksheet_xml(
         office_io_common::sheet_editable_ranges::write(&sheet.native_editable_ranges)
             .map_err(ExportError::invalid)?;
     out.push_str(&editable_ranges);
-    out.push_str(&native_compat::worksheet_filter_xml(
+    out.push_str(&native_compat::worksheet_filter_and_sort_xml(
         sheet,
         workbook,
         &sheet_ids[sheet_index],
@@ -2129,6 +2133,9 @@ fn cell_xml(
         out.push_str(&format!(" s=\"{style_id}\""));
     }
     let formula = cell.formula.as_deref().filter(|value| !value.is_empty());
+    if let Some(index) = calculated_columns::cell_metadata_index(cell) {
+        out.push_str(&format!(" cm=\"{index}\""));
+    }
     let rich_text = if formula.is_none() {
         rich_runs(&cell.rich_text, &style_key(cell.style.as_ref()).font)
     } else {
@@ -2720,7 +2727,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     chart_sheets::prepare_drawing_order(&mut workbook);
     table::prepare_identities(&mut workbook.tables, &[])?;
     let formula_calendar_source = formula_calendar::prepare(&mut workbook, &mut warnings)?;
-    calculated_columns::prepare(&mut workbook, &mut warnings)?;
+    let has_dynamic_arrays = calculated_columns::prepare(&mut workbook, &mut warnings)?;
     let cell_image_bodies = images::prepare_cells(&mut workbook)?;
     shapes::validate(&workbook)?;
     images::validate(&workbook)?;
@@ -3380,6 +3387,20 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         "styles.xml",
         false,
     )?;
+    if has_dynamic_arrays {
+        package.add_xml(
+            "xl/metadata.xml",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml",
+            office_io_common::dynamic_array_metadata::canonical_part(),
+        )?;
+        package.add_relationship(
+            Some("xl/workbook.xml"),
+            "rIdDynamicArrayMetadata",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata",
+            "metadata.xml",
+            false,
+        )?;
+    }
     if let Some(source) = formula_calendar_source {
         use office_io_common::sheet_formula_calendar_source::{PART_NAME, RELATIONSHIP};
         package.add_xml(

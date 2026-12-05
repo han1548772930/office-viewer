@@ -10,6 +10,8 @@ mod calculated_arrays;
 mod table_themes;
 #[path = "sheet_native_filter_scope_tests.rs"]
 mod native_filter_scope;
+#[path = "sheet_sort_roundtrip_tests.rs"]
+mod worksheet_sort;
 
 use std::io::{Cursor, Read, Write};
 

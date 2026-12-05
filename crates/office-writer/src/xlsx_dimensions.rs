@@ -247,6 +247,11 @@ impl WorksheetAxisPlan {
             "columnHiddenSpans": sheet.column_hidden_spans.iter().map(|span| json!({ "start": span.start, "end": span.end, "value": span.value })).collect::<Vec<_>>(),
             "autoFilter": super::auto_filter::snapshot_value(sheet)?, "filterFingerprint": filter_fingerprint,
         });
+        office_io_common::sheet_legacy_query::validate_queries(&sheet.legacy_query_tables).map_err(ExportError::invalid)?;
+        let mut state = state;
+        if !sheet.legacy_query_tables.is_empty() {
+            state["legacyQueryTables"] = json!(sheet.legacy_query_tables);
+        }
         let state = state.to_string();
         if state.len() > 32 * 1024 * 1024 { return Err(ExportError::invalid("worksheet pixel/filter snapshot exceeds the parser's 32 MiB budget")); }
         Ok(format!("<ext uri=\"{}\"><ov:axisDimensions xmlns:ov=\"{}\" version=\"1\" fingerprint=\"{}\">{}</ov:axisDimensions></ext>",

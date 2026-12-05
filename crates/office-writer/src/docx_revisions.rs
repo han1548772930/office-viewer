@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{ExportError, WriteContext, get, xml_attribute};
+use super::{ExportError, WriteContext, get, paragraph_revisions, xml_attribute};
 
 const MAX_REVISIONS: usize = 20_000;
 const MAX_DELETED_UNITS: usize = 2_000_000;
@@ -17,6 +17,8 @@ struct State {
     version: u8,
     tracking: bool,
     changes: Vec<Revision>,
+    #[serde(default)]
+    paragraphs: Vec<paragraph_revisions::ParagraphRevision>,
     unresolved: Vec<serde::de::IgnoredAny>,
 }
 
@@ -35,7 +37,7 @@ struct Revision {
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-enum Kind {
+pub(super) enum Kind {
     Insertion,
     Deletion,
 }
@@ -44,6 +46,7 @@ enum Kind {
 pub(super) struct Plan {
     tracking: bool,
     protection: String,
+    pub(super) paragraphs: paragraph_revisions::Plan,
     by_block: HashMap<String, Vec<(u32, Revision)>>,
 }
 
@@ -60,7 +63,7 @@ impl Plan {
         }
         let state = State::deserialize(state)
             .map_err(|error| ExportError::invalid(format!("DOCX_REVISION_INVALID: {error}")))?;
-        if state.version != 1 || state.changes.len() > MAX_REVISIONS {
+        if state.version != 1 || state.changes.len() + state.paragraphs.len() > MAX_REVISIONS {
             return Err(ExportError::invalid(
                 "DOCX_REVISION_INVALID: version or budget",
             ));
@@ -73,6 +76,7 @@ impl Plan {
         plan.tracking = state.tracking;
         let mut ids = HashSet::new();
         let mut units = 0;
+        let inline_count = state.changes.len() as u32;
         for (index, change) in state.changes.into_iter().enumerate() {
             if change.id.is_empty()
                 || change.block_id.is_empty()
@@ -129,6 +133,17 @@ impl Plan {
                 .or_default()
                 .push((index as u32 + 1, change));
         }
+        for (index, change) in state.paragraphs.into_iter().enumerate() {
+            if change.id.is_empty() || !ids.insert(change.id.clone()) || change.author.len() > 1024
+                || change.author.chars().any(char::is_control)
+                || change.date.as_deref().is_some_and(|date| date.len() > 64 || date.chars().any(char::is_control)) {
+                return Err(ExportError::invalid("DOCX_PARAGRAPH_REVISION: invalid revision identity or author"));
+            }
+            let id = plan.paragraphs.add(change, inline_count + index as u32 * 2 + 1, &mut units)?;
+            if units > MAX_DELETED_UNITS || plan.by_block.contains_key(&id) {
+                return Err(ExportError::invalid("DOCX_PARAGRAPH_REVISION: budget or overlap with an inline revision"));
+            }
+        }
         Ok(plan)
     }
 
@@ -149,7 +164,7 @@ impl Plan {
     }
 
     pub(super) fn assert_consumed(&self) -> Result<(), ExportError> {
-        if self.by_block.is_empty() {
+        if self.by_block.is_empty() && self.paragraphs.is_consumed() {
             Ok(())
         } else {
             Err(ExportError::invalid(
@@ -213,7 +228,7 @@ fn protection_settings(value: &Value) -> Result<String, ExportError> {
     Ok(xml)
 }
 
-fn deleted_text(run: &Value) -> Option<&str> {
+pub(super) fn deleted_text(run: &Value) -> Option<&str> {
     let meta = get(run, "metadata");
     let disallowed = [
         "note",

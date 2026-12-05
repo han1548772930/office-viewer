@@ -4,11 +4,14 @@ import { formatDocumentDateTimePicture } from './document-date-time-field'
 import type { DocumentMailMergeData, DocumentMailMergeValue } from './document-mail-merge-data'
 import { readOfficeNativeFieldCode, type OfficeNativeFieldCode } from '../../../platform/dom/document-field-code'
 import { documentFieldInstructionPacket } from '../model/document-field-instruction-packet'
+import { documentMailMergeMappedFieldKey } from './document-mail-merge-field-mapping'
 
 export interface DocumentMailMergeEvaluation { data: DocumentMailMergeData; recordIndex: number; sequence: number; locale?: string }
 type Token = { text: string; code?: string; quoted?: boolean }
 type MergeField = Pick<DocumentTextField, 'field' | 'instruction' | 'language' | 'metadata'>
 const mergeFieldKinds = new Set(['MERGEFIELD', 'MERGEREC', 'MERGESEQ', 'IF'])
+const valueSwitches = new Set(['\\b', '\\f', '\\#', '\\@', '\\*'])
+const isSwitch = (token: Token | undefined): boolean => !!token && !token.quoted && token.code === undefined && token.text.startsWith('\\')
 
 /** Quoted strings and nested field expressions remain data, never JS code. */
 function tokens(instruction: string): Token[] {
@@ -110,23 +113,54 @@ function evaluateMergeInstruction(instruction: string, expectedKind: string | un
     }
     return nativeOperand ? token.text.replace(/\u0000(\d+)\u0000/gu, (_marker, index: string) => nativeOperand(Number(index), depth + 1)) : token.text
   }
-  let result: string, before = '', after = ''
+  let result = '', before = '', after = ''
+  let fieldName: string | undefined
   if (kind === 'MERGEFIELD') {
-    const name = valueOf(parts.shift()), column = context.data.fields.findIndex(field => field.toLocaleLowerCase('en-US') === name.toLocaleLowerCase('en-US'))
-    if (column < 0) throw new RangeError(`数据源中不存在字段：${name}`)
-    const row = context.data.records[context.recordIndex]
-    if (!row) throw new RangeError('邮件合并记录已不存在。')
-    result = scalar(row[column]!)
+    const operand = parts.shift()
+    if (isSwitch(operand)) throw new TypeError('邮件合并字段缺少字段名称。')
+    fieldName = valueOf(operand)
   } else if (kind === 'IF') {
     const left = valueOf(parts.shift()), operator = valueOf(parts.shift()), right = valueOf(parts.shift())
-    const whenTrue = parts.shift(), next = parts[0]
-    const whenFalse = next && (next.quoted || next.code !== undefined || !next.text.startsWith('\\')) ? parts.shift() : { text: '' }
+    const whenTrue = parts.shift()
+    if (!whenTrue || isSwitch(whenTrue)) throw new TypeError('IF 字段缺少真值结果。')
+    const whenFalse = parts.length && !isSwitch(parts[0]) ? parts.shift() : { text: '' }
     result = valueOf(compare(left, operator, right, locale) ? whenTrue : whenFalse)
   } else result = String(kind === 'MERGESEQ' ? context.sequence : context.recordIndex + 1)
+
+  // Parse switches before looking up the value. Nested outputs may provide
+  // arguments, but can never introduce a switch into the enclosing field.
+  const switches: Array<{ name: string; operand: Token }> = []
+  let mapped = false
   while (parts.length) {
-    const switchName = valueOf(parts.shift()).toLowerCase()
-    if (switchName === '\\m' || switchName === '\\v') throw new TypeError('映射字段或竖向格式需要对应的数据映射设置。')
-    const argument = valueOf(parts.shift())
+    const token = parts.shift()
+    if (!token || !isSwitch(token)) throw new TypeError('邮件合并字段开关无效。')
+    const name = token.text.toLowerCase()
+    if (name === '\\m' && kind === 'MERGEFIELD') { mapped = true; continue }
+    if (name === '\\v') throw new TypeError('邮件合并字段暂不支持竖向字符格式。')
+    if (!valueSwitches.has(name)) throw new TypeError(`邮件合并字段开关尚未支持：${name}`)
+    const operand = parts.shift()
+    if (!operand || isSwitch(operand)) throw new TypeError(`邮件合并字段开关缺少参数：${name}`)
+    switches.push({ name, operand })
+  }
+  if (fieldName !== undefined) {
+    const row = context.data.records[context.recordIndex]
+    if (!row) throw new RangeError('邮件合并记录已不存在。')
+    let columnName: string | null = fieldName
+    if (mapped) {
+      const key = documentMailMergeMappedFieldKey(fieldName)
+      const mapping = context.data.fieldMappings?.find(entry => documentMailMergeMappedFieldKey(entry.name) === key)
+      if (!mapping) throw new RangeError(`数据源中不存在映射字段：${fieldName}`)
+      columnName = mapping.column
+    }
+    if (columnName !== null) {
+      const key = columnName.toLocaleLowerCase('en-US')
+      const column = context.data.fields.findIndex(field => field.toLocaleLowerCase('en-US') === key)
+      if (column < 0) throw new RangeError(`数据源中不存在字段：${columnName}`)
+      result = scalar(row[column]!)
+    }
+  }
+  for (const { name: switchName, operand } of switches) {
+    const argument = valueOf(operand)
     if (switchName === '\\b') before = argument
     else if (switchName === '\\f') after = argument
     else if (switchName === '\\#') {
@@ -145,7 +179,7 @@ function evaluateMergeInstruction(instruction: string, expectedKind: string | un
       else if (transform === 'FIRSTCAP') result = result.replace(/\p{L}/u, character => character.toLocaleUpperCase(locale))
       else if (transform === 'CAPS') result = result.toLocaleLowerCase(locale).replace(/(^|[^\p{L}\p{N}])(\p{L})/gu, (_all, prefix: string, character: string) => prefix + character.toLocaleUpperCase(locale))
       else if (!['MERGEFORMAT', 'CHARFORMAT'].includes(transform)) throw new TypeError(`邮件合并字段格式尚未支持：${argument}`)
-    } else throw new TypeError(`邮件合并字段开关尚未支持：${switchName}`)
+    }
   }
   return result ? before + result + after : ''
 }

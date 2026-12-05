@@ -528,6 +528,10 @@ pub struct WorkbookPropertiesPayload {
 #[serde(rename_all = "camelCase")]
 pub struct SheetPayload {
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub legacy_query_tables: Vec<office_io_common::sheet_legacy_query::LegacyQueryTable>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort_info: Option<office_io_common::sheet_sort_state::WorksheetSort>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cell_notes: Vec<office_io_common::sheet_cell_notes::CellNote>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cell_threads: Vec<office_io_common::sheet_cell_threads::CellThread>,

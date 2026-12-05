@@ -1,10 +1,11 @@
 import type { DocumentModel } from '../domain/model'
 import { documentBlockHostId, documentStoredBlockHosts } from '../features/document/model/document-block-host'
 import { documentTableDescendantIds } from '../features/document/model/document-table-selection'
+import { documentRevisionState } from '../features/document/model/document-revisions'
 import { DOCUMENT_STORY_KEYS } from '../features/document/model/document-story'
 import { documentModelForBlockHost } from '../features/document/services/document-block-host'
 import { documentSectionIds, resolveSectionHeaderFooter } from '../features/document/services/section-header-footer'
-import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionTarget } from '../features/document/permissions/document-permissions'
+import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForParagraphRevision, type DocumentPermissionTarget } from '../features/document/permissions/document-permissions'
 import { documentNotePermissionTargets } from '../features/document/permissions/document-note-permissions'
 import { documentWatermarkRuleTargets } from '../features/document/watermark/document-watermark-permissions'
 import { getDocumentSectionPermissionObjectId } from '../features/document/permissions/document-permission-object-id'
@@ -21,6 +22,9 @@ export function assertDocumentSnapshotViewPermission(model: DocumentModel, userI
     add({ scope: 'section', id }); add({ scope: 'section', id: getDocumentSectionPermissionObjectId('', documentPublicSectionId(model, id)) })
   }
   for (const id of documentTableDescendantIds(model.blocks)) for (const target of permissionTargetsForBlock(model, id)) add(target)
+  for (const revision of documentRevisionState(model).paragraphs ?? []) {
+    for (const target of permissionTargetsForParagraphRevision(model, revision)) add(target)
+  }
   const hosts = documentStoredBlockHosts(model)
   // Resolved legacy and linked stories may not have their own stored block tree.
   for (const sectionId of documentSectionIds(model)) {

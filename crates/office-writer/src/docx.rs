@@ -28,6 +28,8 @@ mod text_fields;
 use text_fields::TextFieldPlan;
 #[path = "docx_revisions.rs"]
 mod revision_writer;
+#[path = "docx_paragraph_revisions.rs"]
+mod paragraph_revisions;
 #[path = "docx_math.rs"]
 mod math_writer;
 #[path = "docx_bookmarks.rs"]
@@ -1009,10 +1011,16 @@ impl<'a> WriteContext<'a> {
         let runs = source_runs;
         let body_runs = preserved.as_ref().map(|paragraph| paragraph.body_runs(runs)).transpose()?;
         let runs = body_runs.as_deref().unwrap_or(runs);
+        let content = self.runs_with_comments(block, runs, preserved.as_ref())?;
+        let (paragraph_properties, content) = if let Some(mark) = self.revisions.paragraphs.take(&id) {
+            if preserved.is_some() || sequence.is_some() || self.relationship_owner != "word/document.xml" {
+                return Err(ExportError::invalid("DOCX_PARAGRAPH_REVISION: unsupported body paragraph owner"));
+            }
+            (mark.properties(&paragraph_properties)?, mark.content(runs, content)?)
+        } else { (paragraph_properties, content) };
         let paragraph = format!(
-            "<w:p>{paragraph_properties}{}{}</w:p>",
-            sequence.as_ref().map(|sequence| sequence.prefix.as_str()).unwrap_or_default(),
-            self.runs_with_comments(block, runs, preserved.as_ref())?
+            "<w:p>{paragraph_properties}{}{content}</w:p>",
+            sequence.as_ref().map(|sequence| sequence.prefix.as_str()).unwrap_or_default()
         );
         let embed = embedded_anchors::bookmark(self, block)?;
         let embedded_object = embedded_anchors::object(self, block)?;
@@ -1660,6 +1668,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             "The DOCX writer requires a document model.",
         ));
     }
+    let mut revisions = revision_writer::Plan::from_model(&model)?;
+    revisions.paragraphs.expand(&mut model)?;
     section_geometry::migrate_legacy_section_geometry(&mut model)?;
     let geometry=section_geometry::Plan::new(&model)?;
     let prepared=structures::prepare_with_geometry(model,&geometry)?;
@@ -1765,7 +1775,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         next_story_control: 1_073_741_824,
         source_styles: source_styles::SourceStyles::new(&model, generated_styles)?,
         text_fields: TextFieldPlan::default(),
-        revisions: revision_writer::Plan::from_model(&model)?,
+        revisions,
         bookmarks: bookmark_writer::Plan::default(),
         tables: table_writer::TableWriteState::default(),
         custom_xml_stores: custom_xml.stores.clone(),

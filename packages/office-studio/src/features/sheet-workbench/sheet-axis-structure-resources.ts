@@ -20,6 +20,8 @@ import { transformSheetOutlineForAxisEdit } from '../sheet-outline/sheet-outline
 import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
 import { transformWorkbookPrintAxisResources, rewriteWorksheetNativePrintReferences } from '../sheet-print/sheet-print-resources.ts'
 
+import { transformWorksheetSortState } from '../sheet-sort-filter/worksheet-sort-structure.ts'
+
 const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : undefined
 const referenceFormula = (formula: string, owner: string | undefined, target: string, edit: SheetAxisEdit): string => transformFormulaReferenceAreasForAxisEdit(formula, edit, owner, target)
@@ -282,6 +284,9 @@ export function transformWorkbookAxisResources(workbook: WorkbookModel, original
     }
     if (!local) continue
     sheet.autoFilter = transformSheetAutoFilterForAxisEdit(before.autoFilter, edit)
+    sheet.sortInfo = transformWorksheetSortState(before.sortInfo, range => transformSheetAxisRange(range, edit))
+    // Original captions/absolute axes describe the unmodified source XML.
+    delete sheet.legacySortHint
     sheet.nativeEditableRanges = before.nativeEditableRanges?.flatMap(rule => {
       const ranges = rule.ranges.flatMap(range => transformSheetAxisRange(range, edit))
       return ranges.length ? [{ ...rule, ranges }] : []

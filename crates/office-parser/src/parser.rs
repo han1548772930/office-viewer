@@ -1476,6 +1476,7 @@ fn parse_workbook(
         text_truncated: metadata.text_truncated,
     };
     let mut warnings = validation_sidecar.warnings;
+    warnings.extend(formula_source.metadata_warning);
     warnings.extend(sparkline_sidecar.warnings);
     warnings.extend(pivot_sidecar.warnings);
     warnings.extend(conditional_format_sidecar.warnings);
@@ -1781,6 +1782,8 @@ fn sheet_payload(
     }
     let view = metadata.sheet_view;
     SheetPayload {
+        sort_info: None,
+        legacy_query_tables: Vec::new(),
         cell_threads: Vec::new(),
         cell_notes: if has_native_notes { Vec::new() } else {
             sheet.comments().iter().map(|note| office_io_common::sheet_cell_notes::CellNote {

@@ -35,6 +35,7 @@ function report(cause: unknown) { error.value = cause instanceof Error ? cause.m
 function attempt(action: () => void) { try { error.value = ''; action() } catch (cause) { report(cause) } }
 function assign(data: DocumentMailMergeData) {
   draft.version = 1; draft.fields = [...data.fields]; draft.records = data.records.map(row => [...row]); draft.name = data.name
+  draft.fieldMappings = data.fieldMappings?.map(mapping => ({ ...mapping }))
   record.value = 1; from.value = 1; to.value = Math.max(1, count.value); field.value = draft.fields[0]
 }
 watch(() => [props.open, props.documentApi] as const, () => {
@@ -57,7 +58,10 @@ function addField() {
 function removeField() {
   if (disabled.value || draft.fields.length < 2) return
   attempt(() => { current(); const index = draft.fields.indexOf(field.value ?? ''); if (index < 0) return
-    draft.fields.splice(index, 1); for (const row of draft.records) row.splice(index, 1); field.value = draft.fields[0]; dirty.value = true })
+    const [removed] = draft.fields.splice(index, 1)
+    for (const row of draft.records) row.splice(index, 1)
+    for (const mapping of draft.fieldMappings ?? []) if (mapping.column === removed) mapping.column = null
+    field.value = draft.fields[0]; dirty.value = true })
 }
 function addRecord() {
   if (disabled.value) return

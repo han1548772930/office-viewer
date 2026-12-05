@@ -114,6 +114,8 @@ export interface NativeCellFormulaDto {
   reference: string
   formula: string
   attributes: Record<string, string>
+  cellMetadataIndex?: number
+  dynamicArray?: { collapsed: boolean }
 }
 
 export const NATIVE_CELL_STYLE_PROPERTIES = ['font', 'fill', 'border', 'numberFormat', 'horizontal', 'vertical', 'wrap',

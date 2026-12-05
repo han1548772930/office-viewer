@@ -218,7 +218,16 @@ export interface SheetTableSortInfo {
 }
 
 export type SheetSortDirection = 'ascending' | 'descending'
+export type SheetSortOrientation = 'topToBottom' | 'leftToRight'
 export interface SheetSortCriterion { column: number; direction: SheetSortDirection }
+/** SortState describes the applied data region; it never reorders cells on open. */
+export interface SheetWorksheetSortState {
+  range: CellRange
+  orientation: SheetSortOrientation
+  /** When sorting columns, the criterion index is a row instead of a column. */
+  criteria: SheetSortCriterion[]
+  caseSensitive: boolean
+}
 export type SheetFilterConditionOperator = 'equals' | 'doesNotEqual' | 'greaterThan' | 'greaterThanOrEqual' |
   'lessThan' | 'lessThanOrEqual' | 'between' | 'notBetween' | 'contains' | 'doesNotContain' |
   'beginsWith' | 'endsWith' | 'isBlank' | 'isNotBlank' | 'isError'
@@ -1185,7 +1194,24 @@ export interface SheetRangeThemeRule {
   metadata?: Record<string, unknown>
 }
 
+/** SpreadsheetML Sorting stores labels, not an applied range. Resolve only on explicit selection. */
+export interface SheetLegacySortHint {
+  orientation: SheetSortOrientation
+  caseSensitive: boolean
+  keys: Array<{ label: string; direction: SheetSortDirection }>
+}
+
+export interface SheetLegacyQueryTable {
+  /** Workbook-supplied label and dynamically resolved named-range identity. */
+  name: string
+  hasHeaders: boolean
+  policy: 'fixedOverwrite' | 'disabled' | 'cacheOnly'
+}
+
 export interface SpreadsheetSheet {
+  legacyQueryTables?: SheetLegacyQueryTable[]
+  sortInfo?: SheetWorksheetSortState
+  legacySortHint?: SheetLegacySortHint
   id: string
   name: string
   visible: boolean

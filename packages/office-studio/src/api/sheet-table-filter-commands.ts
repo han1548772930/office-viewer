@@ -150,7 +150,7 @@ export function registerSheetTableFilterCommands(api: OfficeStudio): Disposable 
       assertCurrent()
       return api.commitWorkbook(input.unitId, '排序表格', model => {
         const table = requireSheetTable(model, input.tableId), sheet = model.sheets.find(sheet => sheet.id === table.sheetId)!
-        if (dataRange) sortRange(sheet, dataRange, criteria, order, { hasHeader: false, locale }, translateFormulaReferences, model)
+        if (dataRange) sortRange(sheet, dataRange, criteria, order, { hasHeader: false, locale }, translateFormulaReferences, model, 'table')
         table.sortInfo = cloneModel(info)
         for (const item of model.tables ?? []) if (item.sheetId === sheet.id) refreshSheetTableFilter(sheet, item, model)
       }, { ...target.options, assertCurrent })

@@ -161,6 +161,21 @@ test('compare only matching cell paragraphs and reject denied, structural or sty
   }
 })
 
+test('a cell revision matches the logical column and opens the destination stored cell', () => {
+  const original = tableDocument('original', 'Left same', 'Right old')
+  const revised = tableDocument('revised', 'Left same', 'Right new')
+  original.cells.reverse()
+  const ids = original.cells.map(cell => cell.id)
+  assert.deepEqual(applyDocumentComparison(original.model, revised.model, 'compare', {}, context, date),
+    { changed: true, insertions: 1, deletions: 1, acceptedExisting: 0 })
+  assert.deepEqual(cellTexts(original.model), ['Right new', 'Left same'])
+  assert.deepEqual(original.cells.map(cell => cell.id), ids)
+  assert.deepEqual(readDocumentReview(original.model, context, true).items.map(({ selection }) =>
+    [selection.anchor.col, selection.anchor.cellBlockId]), [[0, 'original-right'], [0, 'original-right']])
+  resolveDocumentRevisions(original.model, 'reject', { all: true }, context)
+  assert.deepEqual(cellTexts(original.model), ['Right old', 'Left same'])
+})
+
 test('combining matching tables preserves both authors and supports a cell-only decision', () => {
   const original = tableDocument('original', 'One Alice', 'Two'), revised = tableDocument('revised', 'One', 'Two Rae')
   for (const [model, id, author] of [[original.model, 'original-left', 'Alice'], [revised.model, 'revised-right', 'Rae']]) {

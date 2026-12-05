@@ -1,4 +1,5 @@
-import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT, defaultCellStyle, type CellScalar, type CellStyle, type PivotShowDataAsInfo, type PivotTableModel, type SheetTableModel, type SheetConditionalFormatRule, type SheetRangeProtectionRule, type SheetWorksheetProtectionRule, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../domain/model.ts'
+import { formulaSpillRange, readFormulaSpill } from '../features/formula/formula-spill.ts'
+import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT, defaultCellStyle, type CellRange, type CellScalar, type CellStyle, type PivotShowDataAsInfo, type PivotTableModel, type SheetTableModel, type SheetConditionalFormatRule, type SheetRangeProtectionRule, type SheetWorksheetProtectionRule, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../domain/model.ts'
 import { normalizeWorkbookSparkline } from './workbookSparkline.ts'
 import { conditionalFormatRuleTypes, normalizeConditionalFormatOfficeSource } from '../features/conditional-formatting/conditional-format-office-source.ts'
 import { assertWorkbookConditionalFormatBudget } from '../features/conditional-formatting/conditional-format-workbook-budget.ts'
@@ -6,6 +7,8 @@ import { NATIVE_CELL_STYLE_PROPERTIES, type ParseEnvelope } from './contracts.ts
 import { cloneModel } from '../domain/serialization.ts'
 import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { array, finite, positive, record, text } from './validation.ts'
+import { normalizeLegacySortHint, normalizeWorksheetSortState } from './workbookSortState.ts'
+import { normalizeLegacyQueryTables } from '../features/sheet-workbench/sheet-legacy-queries.ts'
 import { canonicalSheetAxisSpans } from '../domain/sheet-axis.ts'
 import { normalizeWorkbookAxisDimensions } from './workbookAxisDimensions.ts'
 import { normalizeWorkbookAutoFilter } from './workbookAutoFilter.ts'
@@ -29,7 +32,7 @@ import { applyImportedWorkbookCellImages, applyImportedWorkbookImages } from './
 import { initializeWorkbookDrawingStates } from '../features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
 import { conditionalFormatUtf8Size } from '../features/conditional-formatting/conditional-format-source-budget.ts'
 import { normalizeWorkbookNativeFormula } from './workbookNativeFormula.ts'
-import { fixedFormulaRange, indexFixedFormulaRanges } from '../features/formula/formula-fixed-array.ts'
+import { fixedFormulaRange, indexFixedFormulaRanges, isNativeDynamicArrayFormula } from '../features/formula/formula-fixed-array.ts'
 import { sheetCommandRangeIndexAt } from '../features/sheet-workbench/sheet-range-command.ts'
 import { normalizeSheetTableColumnPublicSource } from '../features/sheet-tables/sheet-table-column-source.ts'
 import { normalizeSheetTableMeta } from '../features/sheet-tables/sheet-table-meta.ts'
@@ -118,28 +121,33 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
   const cellThreads = importedThreads === undefined ? undefined : normalizeSheetCellThreads(importedThreads)
   const axis = normalizeWorkbookAxisDimensions(raw)
   const autoFilter = normalizeWorkbookAutoFilter(raw.autoFilter)
+  const axisSource = record(raw.sourceAxisDimensions)
+  const sortInfo = normalizeWorksheetSortState(raw.sortInfo)
+  const legacySortHint = normalizeLegacySortHint(axisSource.spreadsheetMlSorting)
+  const legacyQueryTables = normalizeLegacyQueryTables(raw.legacyQueryTables)
   const cells: Record<string, SpreadsheetCell> = {}
   let rowCount = axis.rowCount ?? DEFAULT_SHEET_ROW_COUNT
   let columnCount = axis.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT
   for (const note of cellNotes ?? []) { rowCount = Math.max(rowCount, note.row + 1); columnCount = Math.max(columnCount, note.col + 1) }
   for (const thread of cellThreads ?? []) { rowCount = Math.max(rowCount, thread.row + 1); columnCount = Math.max(columnCount, thread.col + 1) }
-  const fixedArrays: Array<NonNullable<ReturnType<typeof fixedFormulaRange>>> = []
+  const nativeArrayCaches: CellRange[] = []
   for (const source of array(raw.cells)) {
     const cell = normalizeCell(source)
     cells[cell.id] = cell
-    const fixed = fixedFormulaRange(cell, cell.row, cell.col)
-    if (fixed) fixedArrays.push(fixed)
-    rowCount = Math.max(rowCount, (fixed?.endRow ?? cell.row) + 1)
-    columnCount = Math.max(columnCount, (fixed?.endCol ?? cell.col) + 1)
+    const spill = isNativeDynamicArrayFormula(cell) && readFormulaSpill(cell)
+    const range = spill ? formulaSpillRange({ row: cell.row, column: cell.col }, spill) : fixedFormulaRange(cell, cell.row, cell.col)
+    if (range) nativeArrayCaches.push(range)
+    rowCount = Math.max(rowCount, (range?.endRow ?? cell.row) + 1)
+    columnCount = Math.max(columnCount, (range?.endCol ?? cell.col) + 1)
   }
-  if (fixedArrays.length) {
-    const index = indexFixedFormulaRanges(fixedArrays)
+  if (nativeArrayCaches.length) {
+    const index = indexFixedFormulaRanges(nativeArrayCaches)
     for (const cell of Object.values(cells)) {
       const owner = sheetCommandRangeIndexAt(index, cell.row, cell.col)
       if (owner === undefined) continue
-      const range = fixedArrays[owner]!, rowOffset = cell.row - range.startRow, columnOffset = cell.col - range.startCol
+      const range = nativeArrayCaches[owner]!, rowOffset = cell.row - range.startRow, columnOffset = cell.col - range.startCol
       if (rowOffset === 0 && columnOffset === 0) continue
-      if (cell.formula) throw new TypeError('固定数组公式区域内不能有独立的公式。')
+      if (cell.formula) throw new TypeError('ARRAY_SOURCE_INVALID: a native output range contains an independent formula.')
       cell.metadata = { ...cell.metadata, formulaSpillOwner: { version: 1, sheetId, row: range.startRow, column: range.startCol, rowOffset, columnOffset } }
     }
   }
@@ -316,6 +324,9 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
     rowHiddenSpans: axis.rowHiddenSpans,
     columnHiddenSpans: axis.columnHiddenSpans,
     autoFilter,
+    ...(sortInfo ? { sortInfo } : {}),
+    ...(legacySortHint ? { legacySortHint } : {}),
+    ...(legacyQueryTables.length ? { legacyQueryTables } : {}),
     dataValidations,
     conditionalFormats,
     rangeProtectionRules,
@@ -325,9 +336,9 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
     ...(cellNotes === undefined ? {} : { cellNotes }),
     ...(cellThreads === undefined ? {} : { cellThreads }),
     defaultColumnWidth: axis.defaultColumnWidth, defaultRowHeight: axis.defaultRowHeight, defaultRowAutoHeight: axis.defaultRowAutoHeight,
-    rowCount: Math.max(rowCount, axis.rowExtent, finite(dimensions.lastRow, -1) + 1, autoFilter ? autoFilter.range.endRow + 1 : 0,
+    rowCount: Math.max(rowCount, axis.rowExtent, finite(dimensions.lastRow, -1) + 1, autoFilter ? autoFilter.range.endRow + 1 : 0, (sortInfo?.range.endRow ?? -1) + 1,
       Math.max(0, Math.floor(finite(frozen.firstRow) + finite(frozen.rows))) + 1),
-    columnCount: Math.max(columnCount, axis.columnExtent, finite(dimensions.lastCol, -1) + 1, autoFilter ? autoFilter.range.endCol + 1 : 0,
+    columnCount: Math.max(columnCount, axis.columnExtent, finite(dimensions.lastCol, -1) + 1, autoFilter ? autoFilter.range.endCol + 1 : 0, (sortInfo?.range.endCol ?? -1) + 1,
       Math.max(0, Math.floor(finite(frozen.firstColumn) + finite(frozen.columns))) + 1),
     zoom: positive(raw.zoom, 100) / 100,
     ...(typeof raw.tabColor === 'string' && /^#[0-9a-f]{6}$/i.test(raw.tabColor) ? { tabColor: raw.tabColor } : {}),
@@ -335,7 +346,6 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
       ...(raw.nativeTabColor ? { nativeTabColor: record(raw.nativeTabColor) } : {}),
       axisDimensions: { sourceUnit: axis.compatibility, valuesKeptForLegacyView: axis.compatibility === 'legacyUnspecified' } },
   }
-  const axisSource = record(raw.sourceAxisDimensions)
   const spreadsheetMl = record(axisSource.spreadsheetMl), nativeStyles = record(axisSource.nativeAxisStyles)
   if (spreadsheetMl.defaultStyle != null) normalized.defaultStyle = normalizeSheetStyleInput(record(spreadsheetMl.defaultStyle))
   for (const [source, key, limit] of [['rowStyles', 'rowStyleSpans', 1_048_576], ['columnStyles', 'columnStyleSpans', 16_384]] as const) {

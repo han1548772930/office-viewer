@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { Button, Checkbox, Form, FormItem, Input, Modal, Radio, RadioGroup, Segmented, Select, Switch, Tree, theme, type TreeEmits } from 'antdv-next'
+import { Button, Checkbox, Form, FormItem, Input, InputNumber, Modal, Radio, RadioGroup, Segmented, Select, Switch, Tree, theme, type TreeEmits } from 'antdv-next'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { FOffice } from '../../api/facade'
 import type { OfficeStudio } from '../../api/office-studio'
 import { bindWorkbookCommandGuard } from '../../api/workbook-command-guards.ts'
-import type { CellRange, SheetFilterConditionOperator, SheetFilterCriteria } from '../../domain/model'
+import type { CellRange, SheetFilterConditionOperator, SheetFilterCriteria, SheetSortOrientation } from '../../domain/model'
 import {
   CONFIGURE_SHEET_FILTER_COMMAND, dataPanelAddress, parseDataPanelRange, parseDataPanelScalar,
-  parseDataPanelSourceRange, prepareDataPanelSort, prepareDataPanelSortRange, readDataPanelFields, readDataPanelValues,
+  dataPanelNativeSortMatches, dataPanelSortKeyBounds, parseDataPanelSourceRange, prepareDataPanelSort, prepareDataPanelSortRange,
+  readDataPanelFields, readDataPanelSortDraft, readDataPanelSortFields, readDataPanelValues,
   readDataPanelColors, readDataPanelSelectedValueKeys, type DataPanelColor, type DataPanelField, type DataPanelValue, type PanelSortKey, type PanelSortRangeChoice, type PanelSortRangeSelection,
 } from '../../features/sheet-sort-filter/sheet-data-panel-state'
 import { prepareSmartSheetFilterRange } from '../../features/sheet-sort-filter/sheet-data-range.ts'
@@ -48,6 +49,8 @@ const selectedFillColors = ref<Array<string | null>>([]), selectedTextColors = r
 const operator = ref<SheetFilterConditionOperator>('equals'), valueType = ref<'text' | 'number' | 'boolean'>('text')
 const expected = ref(''), second = ref(''), caseSensitive = ref(false)
 const hasHeader = ref(true), locale = ref('zh-CN'), keys = ref<PanelSortKey[]>([]), hiddenCount = ref(0)
+const sortOrientation = ref<SheetSortOrientation>('topToBottom'), sortCaseSensitive = ref(false), sortHintStatus = ref('')
+const sortOrientations = [{ label: '从上到下（按列键排序）', value: 'topToBottom' }, { label: '从左到右（按行键排序）', value: 'leftToRight' }]
 const modelReadVersion = ref(0)
 const choosingRange = ref(false), sortRangeReady = ref(false), sortRangeChoice = ref<PanelSortRangeChoice>('keep')
 const sortSource = ref<CellRange>(), sortPrimary = ref<{ row: number; column: number }>(), composing = ref(false)
@@ -66,6 +69,10 @@ const sheet = computed(() => worksheet.value && table.value ? sheetTableFilterSo
   props.studio.getWorkbookModel(props.workbookId)) : worksheet.value)
 const dataRows = computed(() => table.value ? sheetTableDataRows(table.value) : undefined)
 const fieldOptions = computed(() => fields.value.map(field => ({ label: field.label, value: field.column })))
+const sortBounds = computed(() => range.value && dataPanelSortKeyBounds(range.value, sortOrientation.value))
+const numericRowKeys = computed(() => !props.tableId && sortOrientation.value === 'leftToRight' && sortBounds.value
+  ? sortBounds.value.end - sortBounds.value.start >= 16_384 : false)
+const sortKeyLimit = computed(() => sortBounds.value ? Math.min(64, sortBounds.value.end - sortBounds.value.start + 1) : 0)
 const filterOptions = computed(() => [{ label: '按值选择', value: 'values' }, { label: '按条件筛选', value: 'condition' },
   { label: '自定义复合条件', value: 'compound' }, { label: '按颜色筛选', value: 'color' },
   ...(props.tableId || kind.value === 'tableCondition' ? [{ label: '表格日期、动态与逻辑条件', value: 'tableCondition' }] : [])])
@@ -116,6 +123,10 @@ function beginSortRange(): void {
     if (!sheet.value) throw new Error('目标工作表已关闭。')
     sortSource.value = parseDataPanelSourceRange(sheet.value, props.sourceRange)
     sortPrimary.value = props.sourcePrimary ? { ...props.sourcePrimary } : { row: sortSource.value.startRow, column: sortSource.value.startCol }
+    const direction = dataPanelNativeSortMatches(sheet.value, sortSource.value) ? sheet.value.sortInfo?.orientation
+      : !sheet.value.sortInfo ? sheet.value.legacySortHint?.orientation : undefined
+    sortOrientation.value = direction ?? (sortSource.value.startRow === sortSource.value.endRow && sortSource.value.startCol < sortSource.value.endCol
+      ? 'leftToRight' : 'topToBottom')
     revision.value = props.studio.getWorkbookRevision(props.workbookId)
     sortRangeChoice.value = 'keep'; choosingRange.value = true; error.value = ''; status.value = ''
   } catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
@@ -125,18 +136,22 @@ function confirmSortRange(): void {
   try {
     assertPanelCurrent(revision.value)
     if (props.studio.getWorkbookRevision(props.workbookId) !== revision.value) throw new Error('数据已更改，请关闭后重新选择排序区域。')
-    const selected = prepareDataPanelSortRange(sheet.value, sortSource.value, sortRangeChoice.value, sortPrimary.value)
+    const selected = prepareDataPanelSortRange(sheet.value, sortSource.value, sortRangeChoice.value, sortPrimary.value, sortOrientation.value)
     if (props.requestSortRange && !props.requestSortRange({ unitId: props.workbookId, sheetId: props.sheetId,
       expectedRevision: revision.value, sourceRange: { ...sortSource.value }, range: selected, primary: { ...sortPrimary.value } })) {
       throw new Error('排序选区已改变，请关闭后重新选择。')
     }
     address.value = dataPanelAddress(selected); sortRangeReady.value = true; choosingRange.value = false
-    keys.value = [{ column: sortPrimary.value.column, direction: 'ascending' }]
+    const draft = readDataPanelSortDraft(sheet.value, selected, sortOrientation.value)
+    hasHeader.value = draft?.hasHeader ?? true
+    sortCaseSensitive.value = draft?.caseSensitive ?? false
+    sortHintStatus.value = draft?.unresolved ? '旧文件的排序字段无法在此选区中唯一定位，请重新选择排序键。' : ''
+    keys.value = draft?.keys.length ? draft.keys : [defaultSortKey(selected)]
     loadFields()
   } catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
 }
 function loadColumn(): void {
-  if (!sheet.value || !range.value) return
+  if (mode.value !== 'filter' || !sheet.value || !range.value) return
   const workbook = props.studio.getWorkbookModel(props.workbookId)
   if (!workbook) return
   values.value = readDataPanelValues(sheet.value, range.value, column.value, workbook, dataRows.value)
@@ -166,9 +181,17 @@ function loadFields(): void {
     modelReadVersion.value++
     if (!sheet.value) throw new Error('目标工作表已关闭。')
     if (props.tableId && !table.value) throw new Error('目标表格已移除。')
-    const parsed = table.value ? sheetTableAutoFilterRange(table.value) : parseDataPanelRange(sheet.value, address.value)
+    const sortingWorksheet = mode.value === 'sort' && !table.value
+    const parsed = table.value ? sheetTableAutoFilterRange(table.value) : sortingWorksheet
+      ? parseDataPanelSourceRange(sheet.value, address.value) : parseDataPanelRange(sheet.value, address.value)
     if (table.value) address.value = dataPanelAddress(table.value.range)
     range.value = parsed
+    if (sortingWorksheet) {
+      rebuildSortFields()
+      revision.value = props.studio.getWorkbookRevision(props.workbookId)
+      error.value = ''; status.value = sortHintStatus.value
+      return
+    }
     fields.value = readDataPanelFields(sheet.value, parsed, hasHeader.value)
     if (table.value) fields.value = fields.value.map((field, index) => ({ ...field, label: table.value!.columns[index]?.name ?? field.label }))
     const filter = sheet.value.autoFilter
@@ -198,14 +221,42 @@ watch([filteredValueTree, search], ([nodes, query]) => {
 const checkValueTree: TreeEmits['check'] = (_checked, info) => {
   if (!controlsDisabled.value && typeof info.node.key === 'string') selectedKeys.value = toggleSheetFilterValueTreeNode(filteredValueTree.value, selectedKeys.value, info.node.key)
 }
-watch(hasHeader, () => { if (!table.value && sheet.value && range.value) fields.value = readDataPanelFields(sheet.value, range.value, hasHeader.value) })
-watch(mode, value => { if (value === 'sort' && props.open && !sortRangeReady.value && !props.tableId) beginSortRange() })
+function defaultSortKey(selected: CellRange): PanelSortKey {
+  const { start, end } = dataPanelSortKeyBounds(selected, sortOrientation.value)
+  const index = sortOrientation.value === 'leftToRight' ? sortPrimary.value?.row : sortPrimary.value?.column
+  return { column: index !== undefined && index >= start && index <= end ? index : start, direction: 'ascending' }
+}
+function rebuildSortFields(): void {
+  if (!sheet.value || !range.value || table.value) return
+  const { start, end } = dataPanelSortKeyBounds(range.value, sortOrientation.value)
+  fields.value = numericRowKeys.value ? [] : readDataPanelSortFields(sheet.value, range.value, sortOrientation.value, hasHeader.value)
+  keys.value = keys.value.filter(key => key.column >= start && key.column <= end)
+  if (!keys.value.length) keys.value = [defaultSortKey(range.value)]
+}
+function changeSortOrientation(value: unknown): void {
+  if (controlsDisabled.value || value !== 'topToBottom' && value !== 'leftToRight' || sortOrientation.value === value) return
+  sortOrientation.value = value
+  if (!range.value) return
+  keys.value = [defaultSortKey(range.value)]; sortHintStatus.value = ''; status.value = ''; error.value = ''
+  rebuildSortFields()
+}
+watch(hasHeader, () => { if (mode.value === 'sort' && sortRangeReady.value) rebuildSortFields() })
+watch(mode, value => {
+  if (!props.open) return
+  if (props.tableId) { if (value === 'filter') loadColumn(); return }
+  if (value === 'sort') {
+    sortRangeReady.value = false
+    if (!choosingRange.value) beginSortRange()
+  } else loadFields()
+})
 watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => props.initialMode, () => props.initialColumn, () => props.tableId], () => {
   generation++; controller?.abort(); busy.value = false
   columnConfirmation.value = undefined
   if (!props.open) return
   composing.value = false; sortRangeReady.value = false; choosingRange.value = false
   mode.value = props.initialMode; hasHeader.value = true; error.value = ''; status.value = ''; keys.value = []
+  sortOrientation.value = 'topToBottom'; sortCaseSensitive.value = false; sortHintStatus.value = ''; locale.value = 'zh-CN'
+  range.value = undefined; fields.value = []
   if (props.initialColumn !== undefined) column.value = props.initialColumn
   else if (props.tableId && props.sourcePrimary) column.value = props.sourcePrimary.column
   if (mode.value === 'sort' && !props.tableId) { beginSortRange(); return }
@@ -359,9 +410,15 @@ function toggleColor(item: DataPanelColor, target: 'fill' | 'text'): void {
   }
 }
 function addSortKey(): void {
-  if (controlsDisabled.value) return
-  const next = fields.value.find(field => !keys.value.some(key => key.column === field.column))
-  if (next) keys.value.push({ column: next.column, direction: 'ascending' })
+  const bounds = sortBounds.value
+  if (controlsDisabled.value || !bounds || keys.value.length >= sortKeyLimit.value) return
+  const used = new Set(keys.value.map(key => key.column))
+  let column = bounds.start
+  while (used.has(column)) column++
+  if (column <= bounds.end) keys.value.push({ column, direction: 'ascending' })
+}
+function changeSortRow(key: PanelSortKey, value: string | number | null): void {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) key.column = value - 1
 }
 async function applySort(): Promise<void> {
   if (controlsDisabled.value || choosingRange.value || !sortRangeReady.value) return
@@ -370,7 +427,10 @@ async function applySort(): Promise<void> {
   try {
     const selectedRange = requireRange()
     if (revision.value !== props.studio.getWorkbookRevision(props.workbookId)) throw new Error('数据已更改，请重新读取数据区域后再排序。')
-    const criteria = prepareDataPanelSort(selectedRange, keys.value)
+    const orientation = sortOrientation.value
+    if (!props.tableId && (orientation === 'leftToRight' ? selectedRange.endCol - selectedRange.startCol : selectedRange.endRow - selectedRange.startRow)
+      <= Number(hasHeader.value)) throw new RangeError('排序区域需要至少两行或两列数据，不包含标题。')
+    const criteria = prepareDataPanelSort(selectedRange, keys.value, orientation)
     const worksheet = FOffice.newAPI(props.studio).getWorkbook(props.workbookId)?.getSheetBySheetId(props.sheetId)
     if (!worksheet) throw new Error('目标工作表已关闭。')
     const expectedRevision = revision.value
@@ -384,9 +444,9 @@ async function applySort(): Promise<void> {
       const target = worksheet.getTableById(props.tableId)
       if (!target) throw new Error('排序的表格已移除。')
       await target.sort(criteria, sortOptions)
-    } else await worksheet.sortRange(address.value, criteria, sortOptions)
+    } else await worksheet.sortRange(dataPanelAddress(selectedRange), criteria, { ...sortOptions, orientation, caseSensitive: sortCaseSensitive.value })
     if (version !== generation) return
-    loadFields(); status.value = '已完成排序，可通过文档撤销恢复。'; emit('changed')
+    sortHintStatus.value = ''; loadFields(); status.value = '已完成排序，可通过文档撤销恢复。'; emit('changed')
   } catch (failure) { if (version === generation) {
     if (task.signal.aborted) status.value = '已取消排序。'
     else error.value = failure instanceof Error ? failure.message : String(failure)
@@ -407,12 +467,13 @@ async function applySort(): Promise<void> {
             <Radio value="keep">保持当前选区</Radio><Radio value="extend">扩展选定区域</Radio>
           </RadioGroup>
         </FormItem>
+        <FormItem label="排序方向"><Select v-model:value="sortOrientation" aria-label="排序方向" :disabled="controlsDisabled" :options="sortOrientations" /></FormItem>
         <div class="data-actions"><Button :disabled="composing" @click="close">取消</Button><Button type="primary" :disabled="controlsDisabled" @click="confirmSortRange">确认区域</Button></div>
       </template>
       <template v-else>
       <Segmented v-model:value="mode" :options="[{ label: '筛选设置', value: 'filter' }, { label: '排序设置', value: 'sort' }]" :disabled="controlsDisabled" aria-label="筛选或排序设置" />
       <p v-if="table">只处理此表格的数据行，标题行和汇总行保持原位。</p>
-      <FormItem label="数据区域"><Input v-model:value="address" aria-label="排序筛选数据区域" :readonly="!!table" :disabled="formDisabled" placeholder="A1:C20" @press-enter="loadFields" /></FormItem>
+      <FormItem label="数据区域"><Input v-model:value="address" aria-label="排序筛选数据区域" :readonly="!!table || mode === 'sort'" :disabled="formDisabled" placeholder="A1:C20" @press-enter="loadFields" /></FormItem>
       <Button :disabled="controlsDisabled" @click="loadFields">读取字段</Button>
       <SheetTableConfigFields v-if="table" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table="table" :revision="revision" :column="column"
         :host-open="open" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableConfigChange" @completed="close" @error="message => { error = message }" />
@@ -467,15 +528,20 @@ async function applySort(): Promise<void> {
         </template>
         <div class="data-actions"><Button type="primary" :disabled="controlsDisabled" @click="runFilter('apply')">应用筛选</Button><Button :disabled="controlsDisabled" @click="runFilter('clear-column')">清除此列条件</Button><Button :disabled="controlsDisabled" @click="runFilter('clear-all')">清除全部条件</Button><Button v-if="table" :disabled="controlsDisabled" @click="reapplyTableFilter">重新应用筛选</Button><Button danger :disabled="controlsDisabled" @click="runFilter('remove')">{{ table ? '移除表格筛选' : '移除筛选区域' }}</Button></div>
       </template>
-      <template v-if="fields.length && mode === 'sort'">
-        <FormItem label="数据包含标题行"><Switch v-model:checked="hasHeader" aria-label="排序包含标题行" :disabled="controlsDisabled || !!table" /></FormItem>
+      <template v-if="range && sortRangeReady && mode === 'sort'">
+        <FormItem v-if="!table" label="排序方向"><Select :value="sortOrientation" aria-label="排序方向" :disabled="controlsDisabled" :options="sortOrientations" @update:value="changeSortOrientation" /></FormItem>
+        <FormItem :label="sortOrientation === 'leftToRight' ? '数据包含标题列' : '数据包含标题行'"><Switch v-model:checked="hasHeader" :aria-label="sortOrientation === 'leftToRight' ? '排序包含标题列' : '排序包含标题行'" :disabled="controlsDisabled || !!table" /></FormItem>
+        <FormItem v-if="!table" label="区分大小写"><Switch v-model:checked="sortCaseSensitive" aria-label="排序区分大小写" :disabled="controlsDisabled" /></FormItem>
         <FormItem label="比较语言" name="sort-locale"><Select v-model:value="locale" aria-label="排序比较语言" :disabled="controlsDisabled" :options="[{ label: '中文', value: 'zh-CN' }, { label: '英语', value: 'en-US' }]" /></FormItem>
         <div v-for="(key, index) in keys" :key="index" class="data-sort-key">
-          <FormItem class="data-sort-item" :label="`排序字段 ${index + 1}`" :html-for="`${formId}-field-${index}`"><Select :id="`${formId}-field-${index}`" v-model:value="key.column" :aria-label="`排序字段 ${index + 1}`" :disabled="formDisabled" :options="fieldOptions" /></FormItem>
+          <FormItem class="data-sort-item" :label="`${sortOrientation === 'leftToRight' ? '排序行键' : '排序列键'} ${index + 1}`" :html-for="`${formId}-field-${index}`">
+            <InputNumber v-if="numericRowKeys && sortBounds" :id="`${formId}-field-${index}`" :value="key.column + 1" :min="sortBounds.start + 1" :max="sortBounds.end + 1" :precision="0" aria-label="排序行号" :disabled="controlsDisabled" @update:value="value => changeSortRow(key, value ?? null)" />
+            <Select v-else :id="`${formId}-field-${index}`" v-model:value="key.column" aria-label="排序键" :disabled="controlsDisabled" :options="fieldOptions" />
+          </FormItem>
           <FormItem class="data-sort-item" :label="`排序方向 ${index + 1}`" :html-for="`${formId}-direction-${index}`"><Select :id="`${formId}-direction-${index}`" v-model:value="key.direction" :aria-label="`排序方向 ${index + 1}`" :disabled="formDisabled" :options="[{ label: '升序', value: 'ascending' }, { label: '降序', value: 'descending' }]" /></FormItem>
           <Button :aria-label="`移除排序条件 ${index + 1}`" :disabled="controlsDisabled || keys.length === 1" @click="keys.splice(index, 1)">移除</Button>
         </div>
-        <div class="data-actions"><Button :disabled="controlsDisabled || keys.length >= fields.length" @click="addSortKey">添加排序条件</Button><Button type="primary" :disabled="controlsDisabled" :loading="busy" @click="applySort">应用排序</Button><Button v-if="busy" :disabled="composing" @click="controller?.abort()">取消排序</Button></div>
+        <div class="data-actions"><Button :disabled="controlsDisabled || keys.length >= sortKeyLimit" @click="addSortKey">添加排序条件</Button><Button type="primary" :disabled="controlsDisabled" :loading="busy" @click="applySort">应用排序</Button><Button v-if="busy" :disabled="composing" @click="controller?.abort()">取消排序</Button></div>
       </template>
       </template>
     </Form>

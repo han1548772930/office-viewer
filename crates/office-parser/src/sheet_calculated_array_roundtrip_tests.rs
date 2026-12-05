@@ -266,3 +266,54 @@ fn current_external_totals_array_type_and_unmodeled_attributes_are_read_from_the
             .contains("vendor=\"retained\"")
     );
 }
+
+#[test]
+fn native_dynamic_arrays_keep_cm_relationship_and_the_actual_current_footprint() {
+    use std::io::{Cursor, Read};
+    let mut value = model();
+    value["tables"] = json!([]);
+    value["sheets"][0]["cells"]["1:1"] = json!({ "row":1,"col":1,"formula":"=_xlfn.SEQUENCE(2,1)", "value":1,"cachedDataType":"number",
+        "metadata": {"nativeFormula":{"type":"array", "formula":"=_xlfn.SEQUENCE(2,1)","dynamic":{"collapsed":true}},
+            "formulaSpill":{"version":1,"rows":2,"columns":1}} });
+    value["sheets"][0]["cells"]["2:1"] = json!({"row":2,"col":1,"value":2});
+    let bytes = encode(&value);
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).expect("valid Excel package");
+    let mut part = String::new();
+    zip.by_name("xl/worksheets/sheet1.xml")
+        .expect("worksheet")
+        .read_to_string(&mut part)
+        .expect("sheet XML");
+    assert!(
+        part.contains("<c r=\"B2\" cm=\"2\"><f t=\"array\" ref=\"B2:B3\">_xlfn.SEQUENCE(2,1)</f>"),
+        "one dynamic anchor owns both results: {part}"
+    );
+    assert!(
+        part.contains("<c r=\"B3\"><v>2</v></c>"),
+        "a plain child cache carries no cm or f: {part}"
+    );
+    part.clear();
+    zip.by_name("xl/_rels/workbook.xml.rels")
+        .expect("workbook rels")
+        .read_to_string(&mut part)
+        .expect("relationship XML");
+    assert!(
+        part.contains("/sheetMetadata\" Target=\"metadata.xml\""),
+        "metadata must be related from the workbook: {part}"
+    );
+    let reopened = parsed(&bytes);
+    assert_eq!(
+        cell(&reopened)["nativeFormula"]["dynamicArray"],
+        json!({"collapsed":true})
+    );
+    assert_eq!(cell(&reopened)["nativeFormula"]["reference"], "B2:B3");
+
+    let unresolved = rewrite(&bytes, |xml| xml.replace("cm=\"2\"", "cm=\"12\""));
+    let reopened = parsed(&unresolved);
+    assert!(
+        cell(&reopened)["nativeFormula"]
+            .get("dynamicArray")
+            .is_none(),
+        "invalid indexes are never guessed to be CSE or dynamic"
+    );
+    assert_eq!(cell(&reopened)["nativeFormula"]["cellMetadataIndex"], 12);
+}

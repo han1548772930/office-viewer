@@ -2,7 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { blockAtPoint, runText } from '../model/document-model'
 import { documentRevisionState, documentRevisionTargets } from '../model/document-revisions'
-import { permissionTargetsForBlock, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { permissionTargetsForBlock, permissionTargetsForParagraphRevision, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 
 interface Interval { start: number; end: number }
 interface ParagraphMarks { length: number; intervals: Interval[] }
@@ -10,8 +10,8 @@ export type DocumentRevisionMarkerIndex = ReadonlyMap<string, ParagraphMarks>
 
 /** Layout chrome only. The live editable model still contains only the final text. */
 export function documentRevisionMarkers(model: DocumentModel, permission: DocumentPermissionContext): DocumentRevisionMarkerIndex {
-  const marks = new Map<string, ParagraphMarks>(), changes = documentRevisionState(model).changes
-  if (!changes.length) return marks
+  const marks = new Map<string, ParagraphMarks>(), { changes, paragraphs } = documentRevisionState(model)
+  if (!changes.length && !paragraphs?.length) return marks
   const targets = documentRevisionTargets(model), sources = new Map<string, string | undefined>()
   for (const change of changes) {
     const blockId = change.blockId
@@ -24,6 +24,15 @@ export function documentRevisionMarkers(model: DocumentModel, permission: Docume
     if (text === undefined || start > end || !isDocumentTextBoundary(text, start) || !isDocumentTextBoundary(text, end)) continue
     const row = marks.get(blockId) ?? { length: text.length, intervals: [] }
     row.intervals.push({ start, end }); marks.set(blockId, row)
+  }
+  for (const change of paragraphs ?? []) {
+    const allowed = resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', permissionTargetsForParagraphRevision(model, change)).allowed
+    const blockId = change.kind === 'insertion' ? change.blockId : change.beforeBlockId
+    const target = allowed && targets.get(blockId), block = target && blockAtPoint(model, target)
+    if (!block) continue
+    const length = runText(block.runs).length
+    const row = marks.get(blockId) ?? { length, intervals: [] }
+    row.intervals.push({ start: 0, end: change.kind === 'insertion' ? length : 0 }); marks.set(blockId, row)
   }
   for (const row of marks.values()) row.intervals.sort((a, b) => a.end - b.end)
   return marks

@@ -4,6 +4,7 @@ import { canTrackDocumentInlineRuns, documentRevisionInlineText, documentRevisio
   type DocumentRevisionState, type DocumentTrackedRevision } from '../features/document/model/document-revisions'
 import { normalizeNativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../features/document/model/document-review-protection'
 import { isDocumentTextBoundary } from '../features/document/model/document-story'
+import { applyImportedDocumentParagraphRevisions } from './document-native-paragraph-revisions'
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -17,7 +18,9 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   if (input === undefined) return
   const source = record(input)
   if (source.version !== 1 || typeof source.tracking !== 'boolean' || !Array.isArray(source.revisions)) throw new TypeError('原生文档修订数据无效。')
-  const state: DocumentRevisionState = { version: 1, tracking: source.tracking, changes: [], unresolved: [] }
+  const structural = applyImportedDocumentParagraphRevisions(model, source.revisions, normalizeRun)
+  const state: DocumentRevisionState = { version: 1, tracking: source.tracking, changes: [], unresolved: [],
+    ...(structural.paragraphs.length ? { paragraphs: structural.paragraphs } : {}) }
   const targets = documentRevisionTargets(model), pending = new Map<string, Array<{ revision: DocumentTrackedRevision; native: unknown }>>()
   const unresolved = (id: string, revision: Record<string, unknown>, native: unknown) => {
     const blockIds = rows(revision.sourceRefs).map(ref => string(record(ref).nodeId)).filter((id): id is string => !!id)
@@ -25,6 +28,10 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   }
   for (const [index, native] of source.revisions.entries()) {
     const revision = record(native), id = string(revision.id) || `native-revision-${index + 1}`
+    if (structural.marked.has(native)) {
+      if (!structural.promoted) unresolved(id, revision, native)
+      continue
+    }
     const refs = rows(revision.sourceRefs), ref = record(refs[0]), ownerId = string(ref.nodeId) ?? ''
     const target = targets.get(ownerId), block = target && blockAtPoint(model, target)
     const text = block && runText(block.runs), captured = string(revision.text)
@@ -53,7 +60,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     const items = pending.get(supported.blockId) ?? []
     items.push({ revision: supported, native }); pending.set(supported.blockId, items)
   }
-  const seen = new Set<string>()
+  const seen = new Set(structural.paragraphs.map(change => change.id))
   for (const blockId of targets.keys()) {
     const entries = pending.get(blockId)
     if (!entries) continue

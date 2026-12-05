@@ -357,3 +357,42 @@ test('filter configuration rejects a before-command switch to a different workbo
     assert.equal(studio.editor.history.units[workbook.getId()].undo.length, depth)
   } finally { studio.dispose() }
 })
+
+
+test('horizontal custom sort keeps the header column and round-trips through undo and redo', async () => {
+  const { studio, workbook, sheet } = setup()
+  try {
+    const values = [['Names', 'A', 'a', 'b'], ['IDs', 10, 20, 30]]
+    sheet.getRange('A7:D8').setValues(values)
+    const range = { startRow: 6, startCol: 0, endRow: 7, endCol: 3 }, orientation = 'leftToRight'
+    const model = () => studio.getWorkbookModel(workbook.getId()).sheets[0]
+    const criteria = panel.prepareDataPanelSort(range, [{ column: 6, direction: 'ascending' }], orientation)
+    assert.throws(() => panel.prepareDataPanelSort(range, [{ column: 0, direction: 'ascending' }], orientation), RangeError)
+    await sheet.sortRange('A7:D8', criteria, { hasHeader: true, locale: 'en-US', orientation, caseSensitive: true })
+    assert.deepEqual(sheet.getRange('A7:D8').getValues(), [['Names', 'a', 'A', 'b'], ['IDs', 20, 10, 30]])
+    assert.deepEqual(model().sortInfo, { range: { ...range, startCol: 1 }, orientation, criteria, caseSensitive: true })
+    assert.deepEqual(panel.readDataPanelSortDraft(model(), range, orientation), { keys: criteria, hasHeader: true, caseSensitive: true, unresolved: false })
+    workbook.undo()
+    assert.deepEqual(sheet.getRange('A7:D8').getValues(), values)
+    assert.equal(model().sortInfo, undefined)
+    workbook.redo()
+    assert.equal(model().sortInfo.orientation, orientation)
+    assert.equal(sheet.getRange('B8').getValue(), 20)
+  } finally { studio.dispose() }
+})
+
+test('legacy sort labels are resolved against the confirmed selection only and never apply on import', () => {
+  const { studio, workbook, sheet, range } = setup()
+  try {
+    const source = studio.getWorkbookModel(workbook.getId()).sheets[0]
+    const keys = [{ label: '销售', direction: 'descending' }, { label: 'Column C', direction: 'ascending' }]
+    const hinted = { ...source, legacySortHint: { orientation: 'topToBottom', keys, caseSensitive: true } }
+    const before = sheet.getRange('A1:C5').getValues()
+    const draft = panel.readDataPanelSortDraft(hinted, range, 'topToBottom')
+    assert.deepEqual(draft, { hasHeader: true, caseSensitive: true, unresolved: false, keys: [
+      { column: 1, direction: 'descending' }, { column: 2, direction: 'ascending' },
+    ] })
+    assert.equal(panel.readDataPanelSortDraft(hinted, { ...range, endCol: 1 }, 'topToBottom').unresolved, true)
+    assert.deepEqual(sheet.getRange('A1:C5').getValues(), before)
+  } finally { studio.dispose() }
+})

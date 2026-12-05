@@ -5,7 +5,7 @@ const workspaceRoot = fileURLToPath(new URL('../..', import.meta.url))
 
 export default defineConfig({
   testDir: '.',
-  testMatch: 'document-workbench.spec.ts',
+  testMatch: ['document-workbench.spec.ts', 'document-comparison.spec.ts', 'document-mail-merge-mapping.spec.ts'],
   outputDir: '../../test-results/document-workbench',
   timeout: 60_000,
   expect: { timeout: 10_000 },

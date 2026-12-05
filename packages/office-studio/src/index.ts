@@ -646,6 +646,10 @@ export {
 export { ParserError } from './parser/errors'
 export { parseOfficeFile, resetParser, type ImportOptions } from './services/wasmAdapter.ts'
 export { type ExportOutcome, type ExportProgress, type ExportWarning } from './parser/export-contracts'
+export { OPEN_SHEET_LEGACY_QUERY_OPERATION, SHEET_LEGACY_QUERY_COMMANDS, withLegacyQuerySignal } from './api/sheet-legacy-query-commands.ts'
+export type { SheetLegacyQueryProvider, SheetLegacyQueryRequest, SheetLegacyQueryRefreshInput } from './api/sheet-legacy-query-commands.ts'
+export type { SheetLegacyQueryTarget } from './features/sheet-workbench/sheet-legacy-queries.ts'
+export type { SheetLegacyQueryTable, SheetWorksheetSortState, SheetSortOrientation } from './domain/model.ts'
 export { WORKBOOK_EXTERNAL_LINK_COMMANDS, bindExternalWorkbookLinkRuntime } from './api/sheet-external-link-commands.ts'
 export type { ExternalWorkbookLinkCommandInput, ExternalWorkbookLinkRuntime, WorkbookExternalLinkSourceRequest, WorkbookExternalLinkSourceResolver } from './api/sheet-external-link-commands.ts'
 export type { ExternalWorkbookLinkChange, ExternalWorkbookLinkSource, WorkbookExternalLinkSummary } from './features/sheet-workbench/sheet-external-link-service.ts'
@@ -820,6 +824,10 @@ export { WORKBOOK_NATIVE_PROTECTION_COMMANDS } from './api/workbook-native-prote
 export type { WorkbookNativeProtectionInput } from './api/workbook-native-protection-commands'
 export type { SheetNativeProtectionInput } from './api/sheet-native-protection-commands'
 export { DOCUMENT_REVIEW_COMMANDS } from './api/document-revision-commands'
+export { DOCUMENT_COMPARISON_COMMANDS, bindDocumentComparisonStorageProvider } from './api/document-comparison-commands'
+export type { DocumentComparisonInput, DocumentComparisonFileOptions, DocumentComparisonGranularity, DocumentComparisonMode,
+  DocumentComparisonOptions, DocumentComparisonResult, DocumentComparisonSource, DocumentComparisonStorageProvider,
+  DocumentComparisonStorageRequest } from './api/document-comparison-commands'
 export { DOCUMENT_REVIEW_PROTECTION_COMMANDS } from './api/document-review-protection-commands'
 export type { DocumentReviewProtectionCommandContext } from './api/document-review-protection-commands'
 export type { DocumentReviewProtectionRuntime } from './features/document/services/document-review-password'

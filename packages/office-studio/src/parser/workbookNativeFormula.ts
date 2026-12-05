@@ -3,8 +3,7 @@ import { cloneModel } from '../domain/serialization.ts'
 import { readFormulaReferenceArea } from '../features/formula/formula-reference-areas.ts'
 import { record } from './validation.ts'
 
-/** Keep the worksheet anchor and fixed output dimensions separate from the expression.
- * Arrays with cell metadata may describe a dynamic spill; keep that unclassified source intact. */
+/** The real worksheet formula and metadata determine CSE vs. dynamic; unknown cm is not CSE. */
 export function normalizeWorkbookNativeFormula(raw: unknown, cell: Pick<SpreadsheetCell, 'row' | 'col' | 'formula'>): Record<string, unknown> {
   if (raw === undefined || raw === null) return {}
   const source = record(raw), attributes = record(source.attributes)
@@ -19,8 +18,17 @@ export function normalizeWorkbookNativeFormula(raw: unknown, cell: Pick<Spreadsh
     || !['cell', 'rectangle'].includes(parsed.area.kind) || parsed.area.startRow !== cell.row || parsed.area.startColumn !== cell.col) throw new TypeError('原生数组公式范围或锚点无效。')
   const rows = parsed.area.endRow - parsed.area.startRow + 1, columns = parsed.area.endColumn - parsed.area.startColumn + 1
   if (rows < 1 || columns < 1) throw new TypeError('原生数组公式范围无效。')
-  if (source.cellMetadataIndex !== undefined) return { unresolvedNativeFormula: cloneModel(source) }
+  const dynamic = record(source.dynamicArray)
+  if (source.dynamicArray !== undefined && (typeof dynamic.collapsed !== 'boolean' || source.cellMetadataIndex === undefined)) {
+    throw new TypeError('ARRAY_SOURCE_INVALID: confirmed dynamic array requires XLSX cell metadata.')
+  }
   const { t: _type, ref: _reference, ...properties } = attributes
+  if (typeof dynamic.collapsed === 'boolean') return {
+    nativeFormula: { type: 'array', formula: cell.formula, dynamic: { collapsed: dynamic.collapsed },
+      ...(Object.keys(properties).length ? { attributes: cloneModel(properties) } : {}) },
+    ...(rows > 1 || columns > 1 ? { formulaSpill: { version: 1, rows, columns } } : {}),
+  }
+  if (source.cellMetadataIndex !== undefined) return { unresolvedNativeFormula: cloneModel(source) }
   return { nativeFormula: { type: 'array', formula: cell.formula, ...(rows > 1 || columns > 1 ? { fixed: { rows, columns } } : {}),
     ...(Object.keys(properties).length ? { attributes: cloneModel(properties) } : {}) } }
 }
