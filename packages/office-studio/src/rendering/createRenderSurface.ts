@@ -79,7 +79,9 @@ export async function createRenderSurface(host: HTMLElement, options: RenderSurf
     get backend() { return driver.backend }, get canvas() { return canvas },
     resize(cssWidth, cssHeight, pixelRatio = window.devicePixelRatio || 1) {
       if (disposed) return
-      width = normalizeSize(cssWidth); height = normalizeSize(cssHeight); dpr = normalizeDpr(pixelRatio)
+      const nextWidth = normalizeSize(cssWidth), nextHeight = normalizeSize(cssHeight), nextDpr = normalizeDpr(pixelRatio)
+      if (width === nextWidth && height === nextHeight && dpr === nextDpr) return
+      width = nextWidth; height = nextHeight; dpr = nextDpr
       setCanvasCssSize(canvas, width, height)
       if (!width || !height) return
       try { driver.resize(width, height, dpr) } catch (error) { if (driver.backend === 'canvas2d') throw error; fallback(String(error)) }

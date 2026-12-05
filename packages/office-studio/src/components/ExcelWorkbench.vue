@@ -860,7 +860,8 @@ const canRedo = computed(() => {
   return editingKey.value && editRecorder ? !editComposing.value && (editRecorder.canRedoDraft
     || editInlineDraft?.hasFormatting === true && editInlineDraft.canRedoRecorder(editRecorder)) : props.canRedo ?? false
 })
-const selectedStatistics = computed(() => calculateSelectionStatistics(activeSheet.value ?? { id: '', name: '', cells: {}, rowCount: 0, columnCount: 0 }, selectedRanges.value))
+const selectedStatistics = computed<ReturnType<typeof calculateSelectionStatistics>>(previous => selecting.value && previous ? previous
+  : calculateSelectionStatistics(activeSheet.value ?? { id: '', name: '', cells: {}, rowCount: 0, columnCount: 0 }, selectedRanges.value))
 const inlineSourceCell = computed(() => {
   const session = editSession.value
   return session ? getCell(session.key) : undefined
@@ -2000,7 +2001,10 @@ const chartSheetTypeTarget = computed(() => {
   return { unitId, chartId: chart.id, type: chart.type, revision: studio.getWorkbookRevision(unitId),
     disabled: contextReadOnly.value || capability.disabled }
 })
-const ribbonTabs = computed(() => createSheetRibbon({
+const ribbonTranslator = computed(() => createRibbonTranslator(officeLocale.value, 'sheet'))
+// ONLYOFFICE SDK WorksheetView updates its selection overlay during the
+// pointer gesture and publishes the selection details when that gesture ends.
+const ribbonTabs = computed<ReturnType<typeof createSheetRibbon>>(previous => selecting.value && previous ? previous : createSheetRibbon({
   cellNote: cellNoteAccess.value,
   cellThread: cellThreadAccess.value,
   chartSheet: !!activeSheet.value?.chartSheet,
@@ -2069,7 +2073,7 @@ const ribbonTabs = computed(() => createSheetRibbon({
   outlineSettingsAvailable: Boolean(props.studio && workbook.value.id && outlineContext.value
     && canEditWorksheetProtection(outlineContext.value.sheet, outlineContext.value.userId)),
   slicerControl: slicerRibbonControl.value,
-}, createRibbonTranslator(officeLocale.value, 'sheet')))
+}, ribbonTranslator.value))
 const formulaValue = computed(() => {
   if (editingKey.value) return editValue.value
   if (!selectedRanges.value.length) return ''
@@ -5138,7 +5142,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" :image-interaction-blocked="imageUiOpen || Boolean(uiWatermarkPending) || printPending || shapeUiOpen || outlineUiOpen || validationPanelOpen || validationCellOpen || Boolean(rangeThemePending || cellShiftPending || axisSizePending || mergeRequest || painterRequest)"
       @select-image="selectImage" @edit-image="openImageEditor" @save-image="saveImage" @image-command="runImageCommand"
       @select-cell="startCellSelection" @extend-selection="extendCellSelection" @extend-header-selection="extendHeaderSelection"
-      @selection-end="finishCanvasSelection" @fill-selection="fillSelection" @refill-selection="refillSelection" @select-header="selectHeader" @edit-cell="beginEdit" @finish-edit="finishEdit"
+      @selection-end="finishCanvasSelection" @selection-cancel="stopSelecting" @fill-selection="fillSelection" @refill-selection="refillSelection" @select-header="selectHeader" @edit-cell="beginEdit" @finish-edit="finishEdit"
       @input-event="handleCellNativeInput" @editor-keydown="handleGridKeydown" @copy="handleSheetCopy" @cut="event => handleSheetCopy(event, true)" @paste="handleSheetPaste"
       @context-command="executeSheetContextCommand" @open-hyperlink="openCellHyperlink" @edit-hyperlink="editHoveredHyperlink" @select-slicer="selectSlicer"
       @slicer-item="handleSlicerItem" @slicer-clear="clearSlicer" @slicer-range="setSlicerTimelineRange" @slicer-scroll-to="scrollSlicerTo"

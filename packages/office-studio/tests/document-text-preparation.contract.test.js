@@ -85,3 +85,34 @@ test('shape packing keeps font ownership while recording context and font materi
     assert.equal(packed.params.language, 'ar'); assert.deepEqual(packed.params.features, ['kern=1'])
   } finally { preparation.dispose() }
 })
+
+test('same-face runs share one transferable input and keep unsupported glyph fallback local to its run', async () => {
+  const font = { asset: { id: 'font', sha256: 'fixture-font' }, bytes: new Uint8Array([0, 1, 2, 3]) }
+  const submissions = [], metrics = []
+  const client = { submit(task) {
+    const owned = structuredClone(task, { transfer: [task.text.buffer, task.segments.buffer, task.fontBytes.buffer] })
+    submissions.push(owned)
+    return { promise: Promise.resolve({ ...context, type: 'result', output: { kind: 'documentShaping',
+      glyphCount: 2, pathCount: 1, missingGlyphs: 1, missingOutlines: 0,
+      glyphs: new Uint32Array([3, 1, 2, 0, 0, 0, 5, 6, 1, 0]),
+      positions: new Float64Array([8, 0, 0, 0, 8, 0, 0, 0]), pathOffsets: new Uint32Array([0, 1]),
+      pathCommands: new Uint8Array([0]), pathCoordinates: new Float64Array(6), ascender: 10, descender: 3 },
+      metrics: { boundary: { inputCopies: 3 } } }) }
+  } }
+  const preparation = new DocumentTextPreparation(client)
+  try {
+    const output = await preparation.layout(measurer => [
+      measurer.shape('A', '16px Fixture', 'ltr', { before: 'X', after: 'Z' }),
+      measurer.shape('B', '16px Fixture', 'rtl', { before: 'M', after: '' }),
+    ], base, { ...context, fonts: { find: () => font }, onMetrics: value => metrics.push(value.preparation) })
+    assert.equal(submissions.length, 1)
+    const task = submissions[0]
+    assert.deepEqual([...task.text], [88, 65, 90, 0, 77, 66])
+    assert.deepEqual([...task.segments], [1, 1, 0, 0, 3, 5, 1, 1, 4, 6])
+    assert.equal(task.params.isolatedContexts, true)
+    assert.equal(output[0].width, 8); assert.equal(output[0].clusters[0].start, 0)
+    assert.equal(output[1], undefined)
+    assert.equal(font.bytes.byteLength, 4)
+    assert.deepEqual(metrics, [{ inputCopies: 3, inputBytes: 56, outputCopies: 0, outputBytes: 0 }])
+  } finally { preparation.dispose() }
+})

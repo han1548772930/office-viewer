@@ -1,6 +1,8 @@
-//! Write native CSE anchors, including fixed worksheet regions and table per-cell intent.
+//! Write native fixed and dynamic array anchors and table per-cell array intent.
 //! ONLYOFFICE core 17bd0351dd: Worksheets/SheetData.cpp pairs the array expression
 //! with its own result reference; ordinary child caches do not get independent formulas.
+//! ONLYOFFICE SDK 9.4 Cb.prototype.q7i assigns XLDAPR to a dynamic formula anchor
+//! and does not require a multi-cell result to register that metadata record.
 use super::{CellInput, WorkbookInput, cell_from_entry, cell_ref, esc};
 use crate::{ExportError, ExportWarning};
 use office_io_common::dynamic_array_metadata::DynamicArrayProperties;
@@ -146,6 +148,9 @@ pub(super) fn prepare(
             let spill = metadata
                 .get("formulaSpill")
                 .filter(|spill| spill.get("version").and_then(Value::as_u64) == Some(1));
+            let blocked = metadata.get("formulaSpillBlocked").and_then(Value::as_str)
+                == Some(formula)
+                && metadata.get("formulaError").and_then(Value::as_str) == Some("#SPILL!");
             let dynamic = if let Some(properties) = imported_dynamic {
                 if native.is_some_and(|marker| marker.get("fixed").is_some()) {
                     return Err(ExportError::invalid(
@@ -162,7 +167,7 @@ pub(super) fn prepare(
                             )
                         })?,
                 ))
-            } else if !native_valid && !generated_valid && spill.is_some() {
+            } else if !native_valid && !generated_valid && (spill.is_some() || blocked) {
                 Some(DynamicArrayProperties::new(false))
             } else {
                 None
@@ -262,6 +267,12 @@ pub(super) fn set_formula(cell: &mut Value, formula: String) -> Result<(), Expor
     })?;
     let previous = root.get("formula").cloned();
     if let Some(metadata) = root.get_mut("metadata").and_then(Value::as_object_mut) {
+        if metadata
+            .get("formulaSpillBlocked")
+            .is_some_and(|value| Some(value) == previous.as_ref())
+        {
+            metadata.insert("formulaSpillBlocked".into(), Value::String(formula.clone()));
+        }
         for key in [
             "nativeFormula",
             "tableCalculatedColumn",

@@ -27,16 +27,19 @@ function outlineBounds(commands: Uint8Array, coordinates: Float64Array, start: n
   }
   return left === Infinity ? { x: 0, y: 0, width: 0, height: 0 } : { x: left, y: top, width: right - left, height: bottom - top }
 }
-export function documentShapedText(output: DocumentShapingOutput, text: string, prefixUnits: number, font: string,
-  direction: 'ltr' | 'rtl', measurer: LayoutMeasurer): DocumentShapedText {
-  const outlines: DocumentGlyphOutline[] = Array.from({ length: output.pathCount }, (_, index) => {
+export function documentShapingOutlines(output: DocumentShapingOutput): DocumentGlyphOutline[] {
+  return Array.from({ length: output.pathCount }, (_, index) => {
     const start = output.pathOffsets[index]!, end = output.pathOffsets[index + 1]!
     return { commands: output.pathCommands, coordinates: output.pathCoordinates, start, end,
       bounds: outlineBounds(output.pathCommands, output.pathCoordinates, start, end) }
   })
+}
+
+export function documentShapedText(output: DocumentShapingOutput, text: string, prefixUnits: number, font: string,
+  direction: 'ltr' | 'rtl', measurer: LayoutMeasurer, outlines: readonly DocumentGlyphOutline[], firstGlyph: number, lastGlyph: number): DocumentShapedText {
   const clusters = new Map<number, DocumentShapedCluster & { origin: number }>()
   let cursor = 0
-  for (let index = 0; index < output.glyphCount; index++) {
+  for (let index = firstGlyph; index < lastGlyph; index++) {
     const start = output.glyphs[index * 5 + 1]! - prefixUnits, end = output.glyphs[index * 5 + 2]! - prefixUnits,
       path = output.glyphs[index * 5 + 4]!, advance = output.positions[index * 4]!, x = cursor + output.positions[index * 4 + 2]!, y = output.positions[index * 4 + 3]!
     const cluster = clusters.get(start) ?? { start, end, width: 0, paths: [], ascender: output.ascender, descender: output.descender, carets: [], origin: cursor }
@@ -54,8 +57,8 @@ export function documentShapedText(output: DocumentShapingOutput, text: string, 
       return { offset, x: cluster.width * (direction === 'rtl' ? 1 - fraction : fraction) }
     })
   }
-  return { text, direction, width: cursor, clusters: result, byteLength: output.glyphs.byteLength + output.positions.byteLength + output.pathOffsets.byteLength
-    + output.pathCommands.byteLength + output.pathCoordinates.byteLength + text.length * 2 + result.reduce((sum, cluster) => sum + cluster.carets.length * 16 + cluster.paths.length * 32 + 64, 0) }
+  return { text, direction, width: cursor, clusters: result,
+    byteLength: text.length * 2 + result.reduce((sum, cluster) => sum + cluster.carets.length * 16 + cluster.paths.length * 32 + 64, 0) }
 }
 
 /** Match the Rust shaper's bounded eight-codepoint contexts without slicing

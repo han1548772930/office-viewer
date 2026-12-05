@@ -8,6 +8,7 @@ import { paragraphListMarkers } from '../model/document-lists'
 import { intersectTableRect } from './document-table-measurement'
 import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type LayoutLine, type LayoutMeasurer, type LayoutRect, type LayoutStoryLine } from './document-layout-types'
 import { documentVisualCaretForPoint, documentVisualCaretStops, documentVisualHit, documentVisualPoint } from './document-visual-caret'
+import { documentPageAtPoint } from './document-viewport'
 
 export type { DocumentLayout, LayoutCell, LayoutColumn, LayoutDivider, LayoutFlowLocation, LayoutGlyph, LayoutImage, LayoutLine, LayoutMeasurer, LayoutPage, LayoutPageContent, LayoutPageHeaderFooter, LayoutRect, LayoutRightTabStop, LayoutSection, LayoutStoryLine, LayoutTableFragment, LayoutTableRowMetric, LayoutTabGlyph, LayoutTabLeader } from './document-layout-types'
 export { PAGE_GAP, PAGE_INSET, STORY_LINE_HEIGHT } from './document-layout-types'
@@ -167,7 +168,7 @@ function visibleLineRect(line: LayoutLine): LayoutRect {
 }
 
 export function hitTestDocument(layout: DocumentLayout, x: number, y: number): DocumentPoint | undefined {
-  const page = layout.pages.find(page => x >= page.x && x <= page.x + page.width && y >= page.y && y <= page.y + page.height)
+  const page = documentPageAtPoint(layout.pages, x, y)
   if (page?.isParityBlank) return undefined
   const pageLines = page ? layout.pageContent[page.index]?.lines ?? [] : layout.lines
   const pageCells = page ? layout.pageContent[page.index]?.cells ?? [] : layout.cells

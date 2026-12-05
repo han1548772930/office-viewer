@@ -64,7 +64,8 @@ export function clearSpreadsheetCellContent(cell: SpreadsheetCell): SpreadsheetC
     delete metadata.clipboardHtml; delete metadata.clipboardHtmlOriginal
     delete metadata.officeCellBodySource; delete metadata.officeSheetCellImageProjection
     delete metadata.nativeFormula; delete metadata.unresolvedNativeFormula; delete metadata.tableCalculatedColumn
-    delete metadata.formulaSpill; delete metadata.formulaSpillOwner; delete metadata.formulaPresentation
+    delete metadata.formulaSpill; delete metadata.formulaSpillBlocked; delete metadata.formulaSpillOwner
+    delete metadata.formulaPresentation
   }
   return { ...cell, value: null, formula: null, display: '', dataType: 'blank', cachedDataType: null,
     richText: undefined, hyperlink: null, sparkline: undefined, image: undefined, metadata }
@@ -77,7 +78,8 @@ export function clearSheetViewCellContent(cell: ExcelCellView): ExcelCellView {
     delete metadata.clipboardHtml; delete metadata.clipboardHtmlOriginal
     delete metadata.officeCellBodySource; delete metadata.officeSheetCellImageProjection
     delete metadata.nativeFormula; delete metadata.unresolvedNativeFormula; delete metadata.tableCalculatedColumn
-    delete metadata.formulaSpill; delete metadata.formulaSpillOwner; delete metadata.formulaPresentation
+    delete metadata.formulaSpill; delete metadata.formulaSpillBlocked; delete metadata.formulaSpillOwner
+    delete metadata.formulaPresentation
   }
   return { ...cell, value: '', rawValue: null, formula: undefined, cachedValue: undefined, displayValue: '',
     dataType: 'blank', cachedDataType: null, richText: null, hyperlink: null, sparkline: undefined, image: null, metadata }

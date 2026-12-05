@@ -38,7 +38,8 @@ export function formulaSpillBlocked(workbook: WorkbookModel, sheet: SpreadsheetS
 /** Preserve author styles and independent annotations when a calculated footprint shrinks. */
 export function clearFormulaSpillCell(cell: SpreadsheetCell): SpreadsheetCell {
   const metadata = { ...cell.metadata }
-  delete metadata.formulaSpillOwner; delete metadata.formulaError; delete metadata.formulaHyperlink; delete metadata.formulaImage; delete metadata.formulaPresentation
+  delete metadata.formulaSpillOwner; delete metadata.formulaSpillBlocked; delete metadata.formulaError
+  delete metadata.formulaHyperlink; delete metadata.formulaImage; delete metadata.formulaPresentation
   return { ...cell, value: null, display: '', dataType: 'empty', cachedDataType: undefined,
     metadata: Object.keys(metadata).length ? metadata : undefined }
 }

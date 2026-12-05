@@ -1031,7 +1031,7 @@ fn range_ref(range: &RangeInput) -> Option<String> {
 }
 
 fn cell_from_entry(key: &str, value: &Value) -> Option<CellInput> {
-    let mut cell = serde_json::from_value::<CellInput>(value.clone()).ok()?;
+    let mut cell = CellInput::deserialize(value).ok()?;
     let (row, col) = parse_a1(key)
         .or_else(|| {
             key.split_once(':')
@@ -2384,12 +2384,18 @@ fn value_text(value: &Value) -> Option<String> {
 }
 
 fn error_text(value: Option<&Value>, display: &str) -> Option<String> {
-    match value {
+    let cache = match value {
         Some(Value::String(value)) => Some(value.clone()),
         Some(Value::Object(map)) => map.get("error").and_then(value_text),
         _ if !display.is_empty() => Some(display.to_owned()),
         _ => None,
+    }?;
+    // ONLYOFFICE SDK 9.4 writes the interoperable cached error for #SPILL!.
+    // The workbook's full calculation on load restores the live spill error.
+    if cache == "#SPILL!" {
+        return Some("#VALUE!".into());
     }
+    Some(cache)
 }
 
 fn rich_font_value<'a>(
@@ -2914,7 +2920,12 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let sheet_names = safe_sheet_names(workbook.sheets.iter().map(|sheet| sheet.name.as_str()));
     let workbook_filename = format!("{}.xlsx", safe_sheet_name(&workbook.name, 0));
     let mut pivot_names = std::collections::BTreeSet::new();
-    let mut pivot_exports = Vec::<(String, String, usize, usize, pivot::PivotParts)>::new();
+    struct ExportedPivot<'source> {
+        id: &'source str,
+        name: String,
+        target_sheet_index: usize,
+    }
+    let mut pivot_exports = Vec::<ExportedPivot<'_>>::new();
     for (pivot_index, pivot_table) in pivot_tables.iter().enumerate() {
         let source_index = workbook
             .sheets
@@ -2991,24 +3002,24 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             &table_name,
             pivot_index + 1,
         )?;
-        warnings.extend(parts.warnings.iter().cloned());
+        warnings.extend(parts.warnings);
         let cache_path = format!("xl/pivotCache/pivotCacheDefinition{}.xml", pivot_index + 1);
         let records_path = format!("xl/pivotCache/pivotCacheRecords{}.xml", pivot_index + 1);
         let table_path = format!("xl/pivotTables/pivotTable{}.xml", pivot_index + 1);
         package.add_xml(
             &cache_path,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml",
-            parts.cache_definition.clone(),
+            parts.cache_definition,
         )?;
         package.add_xml(
             &records_path,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml",
-            parts.cache_records.clone(),
+            parts.cache_records,
         )?;
         package.add_xml(
             &table_path,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml",
-            parts.table_definition.clone(),
+            parts.table_definition,
         )?;
         package.add_relationship(
             Some(&cache_path),
@@ -3038,13 +3049,11 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             &format!("../pivotTables/pivotTable{}.xml", pivot_index + 1),
             false,
         )?;
-        pivot_exports.push((
-            pivot_table.id.clone(),
-            table_name,
-            source_index,
-            target_index,
-            parts,
-        ));
+        pivot_exports.push(ExportedPivot {
+            id: &pivot_table.id,
+            name: table_name,
+            target_sheet_index: target_index,
+        });
     }
     let mut table_exports = Vec::<(usize, usize, table::TableInput, String)>::new();
     for table in &workbook.tables {
@@ -3129,7 +3138,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         let sheet_pivots = pivot_exports
             .iter()
             .enumerate()
-            .filter(|(_, item)| item.3 == index)
+            .filter(|(_, item)| item.target_sheet_index == index)
             .collect::<Vec<_>>();
         if !sheet_pivots.is_empty() {
             let mut pivot_parts = format!("<pivotTableParts count=\"{}\">", sheet_pivots.len());
@@ -3257,8 +3266,11 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 let chart = &charts[*chart_index];
                 let chart_path = format!("xl/charts/chart{}.xml", chart_index + 1);
                 let pivot_name = chart.pivot_table_id.as_deref().and_then(|id| {
-                    pivot_exports.iter().find(|item| item.0 == id).map(|item| {
-                        format!("[{}]{}!{}", workbook_filename, sheet_names[item.3], item.1)
+                    pivot_exports.iter().find(|item| item.id == id).map(|item| {
+                        format!(
+                            "[{}]{}!{}",
+                            workbook_filename, sheet_names[item.target_sheet_index], item.name
+                        )
                     })
                 });
                 if !chart::native_merge::write(

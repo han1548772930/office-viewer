@@ -1,4 +1,3 @@
-use office_wasm_bridge::RetainedBuffer;
 use crate::ComputeError;
 use harfrust::font::{
     Variation,
@@ -7,8 +6,10 @@ use harfrust::font::{
 use harfrust::{
     Buffer, ClusterLevel, Direction, Feature, Font, Language, Script, ShapeOptions, ShaperFont,
 };
+use office_wasm_bridge::RetainedBuffer;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::str::FromStr;
 
 pub const DOCUMENT_SHAPING_ENGINE_VERSION: &str = "harfrust-0.16.2";
@@ -26,6 +27,8 @@ pub struct DocumentShapingParams {
     pub font_bytes_length: usize,
     pub face_index: u32,
     pub font_size_px: f32,
+    #[serde(default)]
+    pub isolated_contexts: bool,
     pub language: Option<String>,
     #[serde(default)]
     pub features: Vec<String>,
@@ -67,6 +70,10 @@ impl DocumentShapingResult {
     }
 }
 impl DocumentShapingParams {
+    pub(crate) fn segment_stride(&self) -> usize {
+        if self.isolated_contexts { 5 } else { 3 }
+    }
+
     pub fn memory_estimate(&self) -> Result<DocumentShapingMemory, ComputeError> {
         if self.text_units > crate::MAX_ELEMENTS
             || self.segment_count > 250_000
@@ -109,7 +116,7 @@ impl DocumentShapingParams {
         let input_bytes = self
             .text_units
             .checked_mul(2)
-            .and_then(|n| n.checked_add(self.segment_count.checked_mul(12)?))
+            .and_then(|n| n.checked_add(self.segment_count.checked_mul(self.segment_stride() * 4)?))
             .and_then(|n| n.checked_add(self.font_bytes_length))
             .ok_or_else(ComputeError::memory)?;
         // Admission estimates are deliberately separate from actual output
@@ -279,8 +286,9 @@ impl DocumentShaping {
         if params.memory_estimate()?.estimated_peak_bytes > budget {
             return Err(ComputeError::memory());
         }
+        let stride = params.segment_stride();
         if text.len() != params.text_units
-            || segments.len() != params.segment_count * 3
+            || segments.len() != params.segment_count * stride
             || font_bytes.len() != params.font_bytes_length
         {
             return Err(ComputeError::invalid(
@@ -288,7 +296,7 @@ impl DocumentShaping {
             ));
         }
         let mut previous = 0;
-        for segment in segments.chunks_exact(3) {
+        for segment in segments.chunks_exact(stride) {
             let start = segment[0] as usize;
             let end = start
                 .checked_add(segment[1] as usize)
@@ -303,7 +311,22 @@ impl DocumentShaping {
                     "Shaping segments overlap, split UTF-16 or have an invalid direction",
                 ));
             }
-            previous = end;
+            previous = if params.isolated_contexts {
+                let context_start = segment[3] as usize;
+                let context_end = segment[4] as usize;
+                if context_start < previous
+                    || context_start > start
+                    || context_end < end
+                    || context_end > text.len()
+                    || splits_pair(&text, context_start)
+                    || splits_pair(&text, context_end)
+                {
+                    return Err(ComputeError::invalid("Shaping segment context is invalid"));
+                }
+                context_end
+            } else {
+                end
+            };
         }
         let font = Font::new(font_bytes.into_vec(), params.face_index).ok_or_else(|| {
             ComputeError::invalid("Shaping font data or collection face is unreadable")
@@ -390,19 +413,24 @@ impl DocumentShaping {
             ));
         }
         let mut work = 0;
+        let stride = self.params.segment_stride();
         while self.cursor < self.params.segment_count && work < budget.clamp(1, 65_536) as usize {
-            let (start, length) = (
-                self.segments[self.cursor * 3] as usize,
-                self.segments[self.cursor * 3 + 1] as usize,
-            );
+            let row = self.cursor * stride;
+            let start = self.segments[row] as usize;
+            let length = self.segments[row + 1] as usize;
             let end = start + length;
-            let rtl = self.segments[self.cursor * 3 + 2] == 1;
+            let rtl = self.segments[row + 2] == 1;
+            let context = if self.params.isolated_contexts {
+                self.segments[row + 3] as usize..self.segments[row + 4] as usize
+            } else {
+                0..self.text.len()
+            };
             let mut pieces = script_segments(&self.text, start, end);
             if rtl {
                 pieces.reverse();
             }
             for (first, last, script) in pieces {
-                self.shape_piece(first, last, rtl, script)?;
+                self.shape_piece(first..last, &context, rtl, script)?;
             }
             self.cursor += 1;
             work += length.max(1);
@@ -411,15 +439,20 @@ impl DocumentShaping {
     }
     fn shape_piece(
         &mut self,
-        start: usize,
-        end: usize,
+        piece: Range<usize>,
+        context: &Range<usize>,
         rtl: bool,
         script: Script,
     ) -> Result<(), ComputeError> {
         let mut buffer = Buffer::new();
-        buffer.push_utf16(&self.text[start..end], start as u32);
-        let pre = pre_context(&self.text, start);
-        let post: Vec<_> = char::decode_utf16(self.text[end..].iter().copied())
+        let start = piece.start;
+        let end = piece.end;
+        let local_start = (start - context.start) as u32;
+        let local_end = (end - context.start) as u32;
+        // HarfRust feature ranges refer to the original source's UTF-16 indices.
+        buffer.push_utf16(&self.text[piece], local_start);
+        let pre = pre_context(&self.text[context.start..start], start - context.start);
+        let post: Vec<_> = char::decode_utf16(self.text[end..context.end].iter().copied())
             .take(8)
             .map(|value| value.unwrap_or(char::REPLACEMENT_CHARACTER) as u32)
             .collect();
@@ -450,20 +483,21 @@ impl DocumentShaping {
             .iter()
             .map(|info| info.cluster)
             .collect();
-        boundaries.push(end as u32);
+        boundaries.push(local_end);
         boundaries.sort_unstable();
         boundaries.dedup();
         for (info, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
-            if info.cluster < start as u32
-                || info.cluster >= end as u32
-                || splits_pair(&self.text, info.cluster as usize)
+            let cluster_start = info.cluster as usize + context.start;
+            if info.cluster < local_start
+                || info.cluster >= local_end
+                || splits_pair(&self.text, cluster_start)
             {
                 return Err(ComputeError::invalid(
                     "Shaping output cluster lies outside its logical UTF-16 segment",
                 ));
             }
             let next = boundaries.partition_point(|value| *value <= info.cluster);
-            let cluster_end = boundaries[next];
+            let cluster_end = boundaries[next] + context.start as u32;
             let path = self.path(info.glyph_id)?;
             let result = self.result.as_mut().unwrap();
             if result
@@ -477,7 +511,7 @@ impl DocumentShaping {
                 &mut result.glyphs,
                 &[
                     info.glyph_id,
-                    info.cluster,
+                    cluster_start as u32,
                     cluster_end,
                     self.cursor as u32,
                     path,

@@ -1,7 +1,7 @@
 import { ComputeError } from './errors.ts'
 import { isRecord } from './protocol.ts'
 import type { DocumentBidiTask, DocumentBidiOutput } from './document-bidi-protocol.ts'
-import { DOCUMENT_SHAPING_NO_PATH, type DocumentShapingTask, type DocumentShapingOutput } from './document-shaping-protocol.ts'
+import { DOCUMENT_SHAPING_NO_PATH, documentShapingSegmentStride, type DocumentShapingTask, type DocumentShapingOutput } from './document-shaping-protocol.ts'
 import { documentTextOutputBytes, documentTextOutputViews, readDocumentBidiOutput, readDocumentShapingOutput } from './document-text-results.ts'
 import { validateTask } from './tasks.ts'
 import type { LoadedComputeWasm, WasmDocumentBidiResult, WasmDocumentShapingResult, WasmStepper } from './wasm.worker.ts'
@@ -31,13 +31,16 @@ export async function validateDocumentTextOutput(output: DocumentTextOutput, tas
   }
   if (task.kind !== 'documentShaping') invalid()
   if (output.pathOffsets[0] !== 0 || output.pathOffsets[output.pathOffsets.length - 1] !== output.commandCount) invalid()
+  const stride = documentShapingSegmentStride(task.params)
+  let previousSegment = 0
   for (let start = 0; start < output.glyphCount; start += 2048) {
     const end = Math.min(output.glyphCount, start + 2048)
     for (let index = start; index < end; index++) {
       const offset = index * 5, clusterStart = output.glyphs[offset + 1]!, clusterEnd = output.glyphs[offset + 2]!
       const segment = output.glyphs[offset + 3]!, path = output.glyphs[offset + 4]!
-      if (segment >= task.params.segmentCount || clusterStart > clusterEnd || path !== DOCUMENT_SHAPING_NO_PATH && path >= output.pathCount) invalid()
-      const segmentStart = task.segments[segment * 3]!, segmentEnd = segmentStart + task.segments[segment * 3 + 1]!
+      if (segment < previousSegment || segment >= task.params.segmentCount || clusterStart > clusterEnd || path !== DOCUMENT_SHAPING_NO_PATH && path >= output.pathCount) invalid()
+      previousSegment = segment
+      const segmentStart = task.segments[segment * stride]!, segmentEnd = segmentStart + task.segments[segment * stride + 1]!
       if (clusterStart < segmentStart || clusterEnd > segmentEnd) invalid()
     }
     await pause()
@@ -67,7 +70,7 @@ export async function calculateDocumentText(loaded: LoadedComputeWasm, task: Doc
   await pause()
   const candidate: unknown = task.kind === 'documentBidi'
     ? loaded.module.create_document_bidi(task.text, task.paragraphs, task.directions, { context, params: task.params })
-    : loaded.module.create_document_shaping(task.text, task.segments, task.fontBytes, { context, params: task.params })
+    : createDocumentShaping(loaded, task, context)
   if (!isRecord(candidate) || !['step', 'progress', 'finish', 'free'].every(key => typeof candidate[key] === 'function')) {
     throw new ComputeError('COMPUTE_WASM_API_MISSING', '文档文字计算缺少 Rust 步进接口')
   }
@@ -112,4 +115,15 @@ export async function calculateDocumentText(loaded: LoadedComputeWasm, task: Doc
       return { output, buffers, boundary: readBoundaryCopyStats(metadata.transfer) }
     } finally { if (isRecord(raw) && typeof raw.free === 'function') (raw.free as () => void).call(raw) }
   } finally { stepper.free() }
+}
+
+function createDocumentShaping(loaded: LoadedComputeWasm, task: DocumentShapingTask, context: WasmTaskControl): unknown {
+  const module = loaded.module as typeof loaded.module & { create_document_shaping_batch?: typeof loaded.module.create_document_shaping }
+  if (task.params.isolatedContexts) {
+    if (typeof module.create_document_shaping_batch !== 'function') {
+      throw new ComputeError('COMPUTE_WASM_API_MISSING', '字体塑形批次需要匹配 WASM 接口，请执行 build:compute')
+    }
+    return module.create_document_shaping_batch(task.text, task.segments, task.fontBytes, { context, params: task.params })
+  }
+  return module.create_document_shaping(task.text, task.segments, task.fontBytes, { context, params: task.params })
 }

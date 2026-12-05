@@ -7,6 +7,8 @@ export interface DocumentShapingParams {
   fontBytesLength: number
   faceIndex: number
   fontSizePx: number
+  /** The segment row also includes its independent context start and end in the packed source. */
+  isolatedContexts?: boolean
   language?: string
   features?: string[]
   variations?: DocumentShapingVariation[]
@@ -14,11 +16,12 @@ export interface DocumentShapingParams {
 export interface DocumentShapingTask {
   kind: 'documentShaping'
   text: Uint16Array
-  /** Source-order, nonoverlapping [startUTF16, lengthUTF16, 0=ltr/1=rtl]. */
+  /** [startUTF16, lengthUTF16, 0=ltr/1=rtl, ...optional context bounds]. */
   segments: Uint32Array
   fontBytes: Uint8Array
   params: DocumentShapingParams
 }
+export function documentShapingSegmentStride(params: DocumentShapingParams): number { return params.isolatedContexts ? 5 : 3 }
 export interface DocumentShapingOutput {
   kind: 'documentShaping'
   engineVersion: typeof DOCUMENT_SHAPING_ENGINE_VERSION

@@ -63,7 +63,7 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<Ve
     contract::budget(workbook.print_settings.as_ref().unwrap(),contract::MAX_SETTINGS_BYTES * 2 + 1024 * 1024)?;
     Ok(warnings)
 }
-fn effective(settings: &Value,id: &str) -> Value {
+pub(super) fn effective(settings: &Value,id: &str) -> Value {
     let sheet = settings.get("sheets").and_then(|sheets| sheets.get(id));
     let mut value = contract::projection_config(&json!({}),sheet,&["layout","render"]);
     value["layout"] = contract::projection_config(&settings["layout"],sheet.and_then(|v| v.get("layout")),&["area","subUnitIds"]);
@@ -118,7 +118,7 @@ fn length(text: &str) -> Option<f64> {
         if let Some(n) = text.strip_suffix(unit) { return n.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0).map(|n| n * scale); }
     } None
 }
-fn infer(source: &contract::NativePrint,owner: &str) -> Result<(Value,Vec<String>),String> {
+pub(super) fn infer(source: &contract::NativePrint,owner: &str) -> Result<(Value,Vec<String>),String> {
     let mut settings = json!({"layout":contract::default_layout(),"render":contract::default_render()});
     settings["layout"].as_object_mut().unwrap().remove("area"); settings["layout"].as_object_mut().unwrap().remove("subUnitIds");
     settings["layout"]["freeze"] = json!([]); settings["render"]["gridlines"] = json!(false); settings["render"]["hAlign"] = json!("Start");

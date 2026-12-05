@@ -6,7 +6,7 @@ import type { DocumentNoteDecorationKind } from '../notes/document-note-decorati
 import { appendDocumentBlocks } from './document-block-layout'
 import { DocumentSectionFlow, type DocumentFlowPageFrame, type DocumentSectionFlowOptions } from './document-section-flow'
 import { DocumentNoteStoryPagination } from './document-note-story-pagination'
-import { documentFootnoteFrameColumns } from './document-footnote-frame'
+import { advanceToDocumentFootnoteReference, documentFootnoteFrameColumns, type DocumentFootnoteReferenceFrame } from './document-footnote-frame'
 import { DocumentNoteFrameProvider } from './document-note-frame-provider'
 import { createDocumentFlowResult, documentNoteBodyDisplay, documentNoteContentFragments, translateDocumentNoteContent,
   translateDocumentNoteDecoration, type DocumentNoteDecorationLayout } from './document-note-layout-common'
@@ -35,12 +35,13 @@ export function appendFootnoteStoryDecoration(decorations: DocumentNoteDecoratio
 /** Oversized separator/notice stories consume the actual shared block flow; no measured tail is discarded. */
 export function layoutDocumentPaginatedFootnotes(model: DocumentModel, bodyFlow: DocumentSectionFlow, result: DocumentLayout,
   measurer: LayoutMeasurer, labels: ReadonlyMap<string, DocumentNoteLabel>, display: DocumentTextLayoutDisplay,
-  ordered: readonly { label: DocumentNoteLabel; page: number }[], minimumBody: ReadonlyMap<number, number>,
+  ordered: readonly DocumentFootnoteReferenceFrame[], minimumBody: ReadonlyMap<number, number>,
   decorations: DocumentNoteDecorationLayout): DocumentFootnoteLayoutResult {
   const output: DocumentFootnoteLayoutResult = { reservations: new Map(), noticePages: new Set(), separatorKinds: new Map() }
   const streams: FootnoteStoryStream[] = []
   let current: FootnoteStoryStream | undefined
-  for (const { label, page: referencePage } of ordered) {
+  for (const reference of ordered) {
+    const { label, page: referencePage } = reference
     if (!current || referencePage > current.flow.page.index) {
       const section = documentEffectiveSectionSetup(model, label.reference.sectionId)
       const provider = new DocumentNoteFrameProvider<FootnoteStoryFrame>(bodyFlow, referencePage, page => {
@@ -76,6 +77,7 @@ export function layoutDocumentPaginatedFootnotes(model: DocumentModel, bodyFlow:
     const scoped = documentModelForBlockHost(model, { kind: 'note', noteKind: 'footnote', noteId: label.reference.note.id })
     const stream = current
     stream.journal.append(() => {
+      advanceToDocumentFootnoteReference(stream.flow, reference)
       stream.sourceNote.id = label.reference.note.id
       const note = createDocumentFlowResult(stream.flow)
       // Register before append so a notice sees this source's real progress.

@@ -1,7 +1,9 @@
 //! Recover authored formulas only after native identities and calculation views
 //! prove freshness. Native Office edits remain authoritative when a guard fails.
 
-use std::{collections::{BTreeMap, BTreeSet}, io::{BufReader, Cursor, Read}};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufReader, Cursor, Read};
+use std::mem;
 use office_io_common::{excel_date::convert_serial, formula_references::{canonical_formula, rewrite_sheet_qualifiers, rewrite_table_identifiers}};
 use office_io_common::sheet_formula_calendar_source::{self as source, CalculationFingerprint, CellSource, FormulaCalendarSource, HelperSource};
 use quick_xml::{NsReader, events::Event, name::ResolveResult};
@@ -57,52 +59,109 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<Ve
     let mut restored = 0usize; let mut stale = 0usize;
     let mut approved = BTreeMap::<String, BTreeSet<(u32, u32)>>::new();
     let mut restored_sheets = Vec::new();
-    for sheet in &saved.sheets {
-        let Some(index) = sheet_indices.get(&sheet.office_sheet_id) else { stale += sheet.cells.len(); continue; };
-        let native = &workbook.sheets[*index]; let mut descriptor = sheet.clone(); descriptor.name = native.name.clone(); descriptor.cells.clear();
+    for mut descriptor in mem::take(&mut saved.sheets) {
+        let Some(index) = sheet_indices.get(&descriptor.office_sheet_id) else {
+            stale += descriptor.cells.len();
+            continue;
+        };
+        let native = &workbook.sheets[*index];
+        descriptor.name = native.name.clone();
         if let Some(import) = &mut descriptor.import { rename_alias_targets(import, &renamed_sheets, &renamed_tables); }
-        for cell in &sheet.cells {
-            let Some(native_index) = coordinates[*index].get(&(cell.row, cell.col)) else { stale += 1; continue; };
+        descriptor.cells.retain_mut(|cell| {
+            let Some(native_index) = coordinates[*index].get(&(cell.row, cell.col)) else {
+                stale += 1;
+                return false;
+            };
             let actual = &native.cells[*native_index];
-            let mut restored_cell = cell.clone();
-            let authored = cell.formula.as_ref().map(|formula| equal_formula(&rewrite_table_identifiers(&rewrite_sheet_qualifiers(formula, &renamed_sheets), &renamed_tables)));
             if let Some(marker) = &cell.formula_source {
-                let helper = cell.calculation_sheet.as_deref().and_then(|name| helper_names.get(name)).and_then(|index| saved.helpers.get(*index));
-                let calculation = helper.and_then(|helper| sheet_indices.get(&helper.office_sheet_id).map(|index| (helper, *index)))
-                    .and_then(|(helper, index)| coordinates[index].get(&(cell.row, cell.col)).map(|cell_index| (helper, &workbook.sheets[index].cells[*cell_index])));
-                let author_matches = formulas_match(actual.formula.as_deref(), cell.projected_formula.as_deref(), &observed_sheets, &observed_tables, &expected_sheets, &expected_tables);
-                let calculation_matches = calculation.is_some_and(|(_, calculation)| formulas_match(calculation.formula.as_deref(), cell.calculation_formula.as_deref(),
-                    &observed_sheets, &observed_tables, &expected_sheets, &expected_tables));
-                let alias_owner_exists = marker.get("aliasSheetId").and_then(Value::as_str).is_none_or(|id| observed_sheets.values().any(|candidate| candidate == id));
-                if !family_fresh || !author_matches || !calculation_matches || !alias_owner_exists { stale += 1; continue; }
-                let (helper, calculation) = calculation.ok_or_else(|| "FORMULA_CALENDAR_SOURCE_INVALID: missing validated calculation cell".to_owned())?;
-                restored_cell.formula = authored.clone();
-                restored_cell.projected_formula = actual.formula.as_ref().map(|formula| equal_formula(formula));
-                restored_cell.calculation_sheet = Some(workbook.sheets[sheet_indices[&helper.office_sheet_id]].name.clone());
-                restored_cell.calculation_formula = calculation.formula.as_ref().map(|formula| equal_formula(formula));
-                if let Some(marker) = restored_cell.formula_source.as_mut().and_then(Value::as_object_mut) {
-                    marker.insert("formula".into(), json!(authored));
+                let calculation = cell.calculation_sheet.as_deref()
+                    .and_then(|name| helper_names.get(name))
+                    .and_then(|index| saved.helpers.get(*index))
+                    .and_then(|helper| {
+                        let index = *sheet_indices.get(&helper.office_sheet_id)?;
+                        let cell_index = *coordinates[index].get(&(cell.row, cell.col))?;
+                        Some((helper, &workbook.sheets[index].cells[cell_index]))
+                    });
+                let Some((helper, calculation)) = calculation else {
+                    stale += 1;
+                    return false;
+                };
+                let author_matches = formulas_match(
+                    actual.formula.as_deref(),
+                    cell.projected_formula.as_deref(),
+                    &observed_sheets,
+                    &observed_tables,
+                    &expected_sheets,
+                    &expected_tables,
+                );
+                let calculation_matches = formulas_match(
+                    calculation.formula.as_deref(),
+                    cell.calculation_formula.as_deref(),
+                    &observed_sheets,
+                    &observed_tables,
+                    &expected_sheets,
+                    &expected_tables,
+                );
+                let alias_owner_exists = marker.get("aliasSheetId").and_then(Value::as_str)
+                    .is_none_or(|id| observed_sheets.values().any(|candidate| candidate == id));
+                if !family_fresh || !author_matches || !calculation_matches || !alias_owner_exists {
+                    stale += 1;
+                    return false;
                 }
-                restored_cell.date_source = if marker.get("dateResult").and_then(Value::as_bool) == Some(true) {
-                    matching_calculation_date(calculation, actual, helper, workbook.date1904, authored.as_deref())
-                } else { None };
-                if let Some(part) = parts.sheets.iter().find(|part| part.office_sheet_id == sheet.office_sheet_id) {
+                let authored = cell.formula.as_ref().map(|formula| {
+                    equal_formula(&rewrite_table_identifiers(
+                        &rewrite_sheet_qualifiers(formula, &renamed_sheets),
+                        &renamed_tables,
+                    ))
+                });
+                cell.date_source = if marker.get("dateResult").and_then(Value::as_bool) == Some(true)
+                {
+                    matching_calculation_date(
+                        calculation, actual, helper, workbook.date1904, authored.as_deref(),
+                    )
+                } else {
+                    None
+                };
+                cell.projected_formula = actual.formula.as_ref().map(|formula| equal_formula(formula));
+                cell.calculation_sheet =
+                    Some(workbook.sheets[sheet_indices[&helper.office_sheet_id]].name.clone());
+                cell.calculation_formula =
+                    calculation.formula.as_ref().map(|formula| equal_formula(formula));
+                if let Some(marker) = cell.formula_source.as_mut().and_then(Value::as_object_mut) {
+                    marker.insert("formula".into(), json!(&authored));
+                }
+                cell.formula = authored;
+                if let Some(part) = parts.sheets.iter()
+                    .find(|part| part.office_sheet_id == descriptor.office_sheet_id)
+                {
                     approved.entry(part.path.clone()).or_default().insert((cell.row, cell.col));
                 }
                 restored += 1;
             } else if cell.date_source.is_some() {
-                if !formulas_match_or_blank(actual.formula.as_deref(), cell.formula.as_deref(), &observed_sheets, &observed_tables, &expected_sheets, &expected_tables)
-                    || !matching_retained_date(cell, actual, workbook.date1904) { stale += 1; continue; }
-                restored_cell.formula = actual.formula.as_ref().map(|formula| equal_formula(formula));
-                if let Some(marker) = restored_cell.date_source.as_mut().and_then(Value::as_object_mut) {
+                if !formulas_match_or_blank(
+                    actual.formula.as_deref(),
+                    cell.formula.as_deref(),
+                    &observed_sheets,
+                    &observed_tables,
+                    &expected_sheets,
+                    &expected_tables,
+                ) || !matching_retained_date(cell, actual, workbook.date1904)
+                {
+                    stale += 1;
+                    return false;
+                }
+                cell.formula = actual.formula.as_ref().map(|formula| equal_formula(formula));
+                if let Some(marker) = cell.date_source.as_mut().and_then(Value::as_object_mut) {
                     marker.insert("targetValue".into(), actual.value.clone());
                     marker.insert("targetDate1904".into(), json!(workbook.date1904));
-                    marker.insert("targetFormula".into(), json!(restored_cell.formula));
+                    marker.insert("targetFormula".into(), json!(&cell.formula));
                 }
                 restored += 1;
-            } else { continue; }
-            descriptor.cells.push(restored_cell);
-        }
+            } else {
+                return false;
+            }
+            true
+        });
         restored_sheets.push(descriptor);
     }
     drop(helper_names);

@@ -31,8 +31,11 @@ self.onmessage = async ({ data }) => {
     try {
       stepper = operation === 'sort'
         ? wasm.create_numeric_sort(values, states, { context, rowCount, directions: [0, 1], nullsLast: true })
-        : wasm.create_numeric_filter(values, states, { context, rowCount, operators: [6, 5],
-          lower: [-1000, 0], upper: [1000, 0], matchAll: true })
+        : operation === 'filter-dense'
+          ? wasm.create_numeric_filter(values, states, { context, rowCount, operators: [9, 9],
+            lower: [0, 0], upper: [0, 0], matchAll: true })
+          : wasm.create_numeric_filter(values, states, { context, rowCount, operators: [6, 5],
+            lower: [-1000, 0], upper: [1000, 0], matchAll: true })
       const inputRetentionMs = performance.now() - started
       let memoryPeakBytes = memory.buffer.byteLength
       while (!stepper.step(65536)) {

@@ -5,7 +5,7 @@ import { editorCaretCommand, editorOutlineCommands } from '../../../rendering/ed
 import type { DocumentSelection } from '../model/document-model'
 import { documentTextColor, findDocumentBlock, orderedSelection, sameTarget, selectionCollapsed, tableForBlock, targetKey, textTargets, type TextTarget } from '../model/document-model'
 import { caretRect, documentStoryCaretRect, type DocumentLayout, type LayoutStoryLine } from '../layout/document-layout'
-import { codeBlockData, codeBlocks as documentCodeBlocks, tokenizeCode, type CodeTokenKind } from '../code-blocks/code-blocks.ts'
+import { codeBlockData, tokenizeCode, type CodeToken, type CodeTokenKind, type DocumentCodeBlockData } from '../code-blocks/code-blocks.ts'
 import { documentTocHighlightLayout } from '../toc/document-toc-layout'
 import { appendDocumentTableCell } from './document-table-scene'
 import { documentTableCellsInRange, documentTableGrid, expandDocumentTableRange } from '../model/document-table-grid'
@@ -14,7 +14,8 @@ import { documentUsesTraditionalPagination } from '../model/document-paragraph-p
 import { documentBlockHostId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { resolveDocumentBlockHost } from '../services/document-block-host'
 import { appendDocumentContainerDecoration } from './document-container-scene'
-import type { LayoutGlyph, LayoutImage, LayoutRect } from '../layout/document-layout-types'
+import type { LayoutAuxiliaryContent, LayoutGlyph, LayoutImage, LayoutNoteDecoration, LayoutRect } from '../layout/document-layout-types'
+import { documentPageStartAt } from '../layout/document-viewport'
 import { documentGlyphSourceRangeRect } from '../layout/document-form-comb-layout'
 import { documentImageFrameCorners, documentImageRotationHandle, type DocumentImageFrame } from '../layout/document-image-layout'
 import type { DocumentPageWatermarkSources } from '../watermark/document-watermark-page-cache'
@@ -80,6 +81,30 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   const rect = (source: RenderRect): RenderRect => ({ x: x(source.x), y: y(source.y), width: source.width * scale, height: source.height * scale })
   const visible = (source: RenderRect) => y(source.y + source.height) >= -20 && y(source.y) <= viewport.height + 20 && x(source.x + source.width) >= -20 && x(source.x) <= viewport.width + 20
   const visibleTextLine = (line: LayoutStoryLine) => visible(line) || line.tabBars?.some(position => visible({ x: position, y: line.y, width: 1, height: line.height }))
+  // ONLYOFFICE Word SDK 9.4.0, sdkjs/word/sdk-all.js:13649-13652
+  // (onlyoffice-web-comp 99dbe25) computes its drawing range at viewport scroll.
+  const visiblePages = new Set<number>()
+  let pageIndex = scale > 0 ? documentPageStartAt(layout.pages, (-20 - pageOffsetY) / scale) : 0
+  for (; pageIndex < layout.pages.length; pageIndex++) {
+    const page = layout.pages[pageIndex]!
+    if (scale > 0 && y(page.y) > viewport.height + 20) break
+    if (visible(page)) visiblePages.add(page.index)
+  }
+  const auxiliaryByPage = new Map<number, Array<LayoutAuxiliaryContent | LayoutNoteDecoration>>()
+  for (const fragments of [layout.auxiliaryContent, layout.noteDecorations]) for (const fragment of fragments ?? []) {
+    if (!visiblePages.has(fragment.page)) continue
+    const page = auxiliaryByPage.get(fragment.page)
+    if (page) page.push(fragment)
+    else auxiliaryByPage.set(fragment.page, [fragment])
+  }
+  const visibleLines = [...visiblePages].flatMap(page => [...(layout.pageContent[page]?.lines ?? []),
+    ...(auxiliaryByPage.get(page) ?? []).flatMap(content => content.lines)])
+  const chartsByPage = new Map<number, ReturnType<typeof documentLayoutCharts>>()
+  for (const chart of documentLayoutCharts(layout, visibleLines)) {
+    const page = chartsByPage.get(chart.page)
+    if (page) page.push(chart)
+    else chartsByPage.set(chart.page, [chart])
+  }
   const appendTabBars = (line: LayoutStoryLine, clip: RenderRect) => {
     const color = documentTextColor(line.glyphs[0]?.run.color ?? model.defaultStyle?.text.color ?? '#1f2937')
     for (const position of line.tabBars ?? []) commands.push({ kind: 'line', x1: x(position), y1: y(line.y), x2: x(position), y2: y(line.y + line.height),
@@ -122,7 +147,8 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     return true
   }
   const appendShapes = (page: number, front: boolean) => {
-    for(const placed of documentLayoutCharts(layout).filter(chart=>chart.page===page&&(chart.chart.placement.wrappingStyle==='inFrontOfText')===front)){
+    for(const placed of chartsByPage.get(page) ?? []){
+      if ((placed.chart.placement.wrappingStyle === 'inFrontOfText') !== front) continue
       if(!visible(placed)||drawingProperties.get('chart:'+placed.chart.id)?.visible===false||options.permission&&!resolveDocumentPermission(model.permissionRules??[],options.permission,'view',documentChartPermissionTargets(model,placed.chart.id)).allowed)continue
       const clip=placed.clip?intersectRect(rect(layout.pages[page]!),rect(placed.clip)):rect(layout.pages[page]!),matrix=multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:pageOffsetX,f:pageOffsetY},placed.geometry.matrix)
       const cached=options.charts?.get(placed.chart.id)
@@ -147,14 +173,8 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   if (table && tableView) {
     try { const grid = documentTableGrid(table); selectedCells = new Set(documentTableCellsInRange(grid, expandDocumentTableRange(grid, tableView.range)).map(owner => owner.cell.id)) } catch { /* Stale derived input has no body highlight. */ }
   }
-  // Layout objects are ordered by page. Keep a page index set so a long
-  // document does not run every cell/image/divider through viewport math on
-  // every animation frame. Objects on a visible page still use the precise
-  // rectangle test below because a page can be taller than the viewport.
-  const visiblePages = new Set<number>()
-  for (const page of layout.pages) {
-    if (!visible(page)) continue
-    visiblePages.add(page.index)
+  for (const pageIndex of visiblePages) {
+    const page = layout.pages[pageIndex]!
     if (editor) commands.push({ kind: 'rect', ...rect({ ...page, x: page.x + 3, y: page.y + 4 }), fill: interaction?.pageShadow ?? '#dce1e8' })
     commands.push({ kind: 'rect', ...rect(page), fill: '#ffffff', ...(editor ? { stroke: interaction?.pageBorder ?? '#d9dfe7', strokeWidth: 1, pixelSnap: true } : {}) })
     appendDocumentPageWatermarks(commands, page, rect(page), options.authorWatermarks, 'behindText')
@@ -191,7 +211,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     }
   }
   for (const pageIndex of visiblePages) {
-    const body = layout.pageContent[pageIndex], auxiliary = [...(layout.auxiliaryContent ?? []), ...(layout.noteDecorations ?? [])].filter(content => content.page === pageIndex)
+    const body = layout.pageContent[pageIndex], auxiliary = auxiliaryByPage.get(pageIndex) ?? []
     if (!body && !auxiliary.length) continue
     const content = { cells: [...(body?.cells ?? []), ...auxiliary.flatMap(content => content.cells)], images: [...(body?.images ?? []), ...auxiliary.flatMap(content => content.images)],
       dividers: [...(body?.dividers ?? []), ...auxiliary.flatMap(content => content.dividers)], columnSeparators: body?.columnSeparators ?? [],
@@ -249,11 +269,10 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (!visiblePages.has(range.page) || !visible(range)) continue
     commands.push({ kind: 'rect', ...rect(range), fill: `rgba(${primary}, 0.08)`, clip: rect(layout.pages[range.page]!) })
   }
-  const ordered = orderedSelection(selectionModel, options.selection)
-  const targets = textTargets(selectionModel)
-  const first = targets.findIndex((target) => sameTarget(target, ordered.start))
-  const last = targets.findIndex((target) => sameTarget(target, ordered.end))
-  const selected = new Set(targets.slice(first, last + 1).map(targetKey))
+  const ordered = editor && !story && !tableView && !selectionCollapsed(editor.selection) ? orderedSelection(selectionModel, editor.selection) : undefined
+  const targetOrder = ordered ? new Map(textTargets(selectionModel).map((target, index) => [targetKey(target), index])) : undefined
+  const first = ordered ? targetOrder!.get(targetKey(ordered.start)) : undefined
+  const last = ordered ? targetOrder!.get(targetKey(ordered.end)) : undefined
   const matchesByTarget = new Map<string, Array<{ start: number; end: number }>>()
   const searchSourceHosts = new Map<string, string | null>()
   const searchTargetKey = (target: TextTarget, host?: DocumentAuxiliaryBlockHost) => {
@@ -286,10 +305,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     marks.push({ start: match.start, end: match.end }); spellingByTarget.set(key, marks)
   }
   for (const marks of spellingByTarget.values()) marks.sort((a, b) => a.start - b.start)
-  const visibleLines = [...visiblePages].flatMap((pageIndex) => [...(layout.pageContent[pageIndex]?.lines ?? []),
-    ...[...(layout.auxiliaryContent ?? []), ...(layout.noteDecorations ?? [])].filter(content => content.page === pageIndex).flatMap(content => content.lines)])
-  const codeBlocks = new Map(documentCodeBlocks(selectionModel).flatMap(block => { const data = codeBlockData(block); return data ? [[block.id, data] as const] : [] }))
-  const codeTokens = new Map([...codeBlocks].map(([blockId, data]) => [blockId, tokenizeCode(data.source, data.language)]))
+  const visibleCode = new Map<string, { data: DocumentCodeBlockData; tokens: CodeToken[] } | undefined>()
   for (const line of visibleLines) {
     if (!visibleTextLine(line) && !(line.codeBlock?.gutterClip && visible(line.codeBlock.gutterClip))) continue
     const clip = line.clip ? intersectRect(rect(layout.pages[line.page]!), rect(line.clip)) : rect(layout.pages[line.page]!)
@@ -299,19 +315,24 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       commands.push({ kind: 'line', x1: markX, x2: markX, y1: y(line.y) + 1, y2: y(line.y + line.height) - 1,
         color: errorColor, width: Math.max(1.5, 2 * scale), clip })
     }
-    const hasSelection = editor && !story && !tableView && !selectionCollapsed(editor.selection) && selected.has(targetKey(line.target))
+    const lineTargetIndex = targetOrder?.get(targetKey(line.target))
+    const hasSelection = lineTargetIndex !== undefined && first !== undefined && last !== undefined && first <= lineTargetIndex && lineTargetIndex <= last
     const lineMatchKey = searchTargetKey(line.target, line.host)
     const lineMatches = lineMatchKey === undefined ? [] : matchesByTarget.get(lineMatchKey) ?? []
     const lineSpelling = lineMatchKey === undefined ? [] : spellingByTarget.get(lineMatchKey) ?? []
     const spellingPieces: DocumentSpellingLinePiece[] = []
-    const start = sameTarget(line.target, ordered.start) ? ordered.start.offset : 0
-    const end = sameTarget(line.target, ordered.end) ? ordered.end.offset : Number.POSITIVE_INFINITY
-    const codeKey = line.codeBlock?.containerId ?? line.target.cellBlockId ?? line.target.blockId
-    const codeData = line.codeBlock ? codeBlocks.get(codeKey) : undefined
+    const start = ordered && sameTarget(line.target, ordered.start) ? ordered.start.offset : 0
+    const end = ordered && sameTarget(line.target, ordered.end) ? ordered.end.offset : Number.POSITIVE_INFINITY
+    const codeKey = line.codeBlock && (line.codeBlock.containerId ?? line.target.cellBlockId ?? line.target.blockId)
+    if (codeKey && !visibleCode.has(codeKey)) {
+      const block = findDocumentBlock(selectionModel, codeKey), data = block && codeBlockData(block)
+      visibleCode.set(codeKey, data ? { data, tokens: tokenizeCode(data.source, data.language) } : undefined)
+    }
+    const code = codeKey ? visibleCode.get(codeKey) : undefined
     if (line.codeBlock && !line.codeBlock.containerId) {
       commands.push({ kind: 'rect', x: x(line.x - 8), y: y(line.y), width: (line.width + 16) * scale, height: line.height * scale, fill: '#f1f4f8', clip })
       if (line.codeBlock.lineNumber === 1) commands.push({ kind: 'rect', x: x(line.x - 8), y: y(line.y), width: (line.width + 16) * scale, height: Math.max(2, scale), fill: '#dce3ec', clip })
-      if (codeData?.lineNumbers) commands.push({ kind: 'text', x: x(line.x - 3), y: y(line.baseline), text: String(line.codeBlock.lineNumber), font: `${10 * scale}px Consolas, monospace`, color: '#8a96a5', align: 'right', baseline: 'alphabetic', clip })
+      if (code?.data.lineNumbers) commands.push({ kind: 'text', x: x(line.x - 3), y: y(line.baseline), text: String(line.codeBlock.lineNumber), font: `${10 * scale}px Consolas, monospace`, color: '#8a96a5', align: 'right', baseline: 'alphabetic', clip })
     }
     if (line.codeBlock?.containerId && line.codeBlock.showLineNumbers && line.codeBlock.numberVisible) commands.push({ kind: 'text',
       x: x((line.codeBlock.gutterX ?? line.x) - 10), y: y(line.baseline), text: String(line.codeBlock.lineNumber), font: `${10 * scale}px Consolas, monospace`, color: '#8a96a5', align: 'right', baseline: 'alphabetic',
@@ -359,8 +380,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         if (glyph.run.strike) commands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color: formulaColor, width: Math.max(0.7, scale), clip })
         continue
       }
-      const codeOffset = glyph.offset + (line.codeBlock?.sourceOffset ?? 0)
-      const token = codeData && codeTokens.get(codeKey)?.find((candidate) => codeOffset >= candidate.start && codeOffset < candidate.end)
+      const token = code && documentCodeTokenAt(code.tokens, glyph.offset + (line.codeBlock?.sourceOffset ?? 0))
       painter.append(glyph, baseline, token && glyph.run.metadata?.codeSyntaxHighlight !== false ? codeTokenColor(token.kind) : hyperlinkColor)
       if (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom) continue
       if (glyph.run.underline || hyperlinkStyle) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color: hyperlinkColor, width: Math.max(0.7, scale), clip })
@@ -375,7 +395,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (hasSelection && !line.glyphs.length && start <= line.start && end >= line.end) commands.push({ kind: 'rect', x: x(line.x), y: y(line.y), width: 5 * scale, height: line.height * scale, fill: selectionFill, clip })
   }
   const foregroundImages: LayoutImage[] = [...visiblePages].flatMap(page => [...(layout.pageContent[page]?.images ?? []),
-    ...[...(layout.auxiliaryContent ?? []), ...(layout.noteDecorations ?? [])].filter(content => content.page === page).flatMap(content => content.images)])
+    ...(auxiliaryByPage.get(page) ?? []).flatMap(content => content.images)])
     .map(projectedImage).filter(image => image.wrappingStyle === 'inFrontOfText').sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0))
   for (const image of foregroundImages) {
     if (!visible(image) || drawingProperties.get('image:'+image.blockId)?.visible===false) continue
@@ -391,7 +411,10 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (!visiblePages.has(outline.page) || !visible(outline)) continue
     commands.push({ kind: 'rect', ...rect(outline), fill: 'rgba(0, 0, 0, 0)', stroke: `rgba(${primary}, 0.8)`, strokeWidth: Math.max(1, scale), pixelSnap: true, clip: rect(layout.pages[outline.page]!) })
   }
-  for (const page of layout.pages) if (visiblePages.has(page.index)) appendDocumentPageWatermarks(commands, page, rect(page), options.authorWatermarks, 'inFrontOfText')
+  for (const pageIndex of visiblePages) {
+    const page = layout.pages[pageIndex]!
+    appendDocumentPageWatermarks(commands, page, rect(page), options.authorWatermarks, 'inFrontOfText')
+  }
   if (editor?.remotePresence?.length) {
     appendDocumentPresence(commands, model, layout, editor.remotePresence, { rect, visible, visiblePages, visibleLines, permission: options.permission })
   }
@@ -440,7 +463,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   for (const frame of editor?.imageSelections ?? []) appendImageOutline(frame, false)
   if (editor?.imageSelection) appendImageOutline(editor.imageSelection, editor.imageHandles !== false)
   const order=model.drawingState?drawingDescendants(indexDrawingState(readDrawingState(model.drawingState)),model.drawingState.rootOrder).map(drawingRefKey):[],rank=new Map(order.map((key,index)=>[key,index]))
-  for(const page of visiblePages)for(const front of [false,true]){const indexes=commands.map((command,index)=>({command,index})).filter(({command})=>drawingLayers.get(command)?.page===page&&drawingLayers.get(command)?.front===front),sorted=indexes.map(value=>value.command).sort((a,b)=>(rank.get(a.drawingRef?drawingRefKey(a.drawingRef):'')??Infinity)-(rank.get(b.drawingRef?drawingRefKey(b.drawingRef):'')??Infinity));indexes.forEach(({index},position)=>{commands[index]=sorted[position]!})}
+  if (drawingLayers.size) for(const page of visiblePages)for(const front of [false,true]){const indexes=commands.map((command,index)=>({command,index})).filter(({command})=>drawingLayers.get(command)?.page===page&&drawingLayers.get(command)?.front===front),sorted=indexes.map(value=>value.command).sort((a,b)=>(rank.get(a.drawingRef?drawingRefKey(a.drawingRef):'')??Infinity)-(rank.get(b.drawingRef?drawingRefKey(b.drawingRef):'')??Infinity));indexes.forEach(({index},position)=>{commands[index]=sorted[position]!})}
   const drawingPreview = editor?.drawingPreview
   if(drawingPreview){const preview=drawingPreview,graph=model.drawingState&&indexDrawingState(readDrawingState(model.drawingState)),refs=new Set((graph?drawingDescendants(graph,preview.refs):preview.refs).map(drawingRefKey)),scene=multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:pageOffsetX,f:pageOffsetY},multiplyDrawingAffine(preview.transform,{a:1/scale,b:0,c:0,d:1/scale,e:-pageOffsetX/scale,f:-pageOffsetY/scale}))
     for(let i=0;i<commands.length;i++){const command=commands[i]!;if(command.drawingRef&&refs.has(drawingRefKey(command.drawingRef)))commands[i]={...command,matrix:command.matrix?multiplyDrawingAffine(scene,command.matrix):scene}}}
@@ -468,6 +491,16 @@ function searchMatchRectangles(matches: readonly { start: number; end: number }[
     if (!glyph.comb && rectangle) break
   }
   return result
+}
+
+function documentCodeTokenAt(tokens: readonly CodeToken[], offset: number): CodeToken | undefined {
+  let first = 0, last = tokens.length
+  while (first < last) {
+    const middle = (first + last) >>> 1, token = tokens[middle]!
+    if (offset < token.start) last = middle
+    else if (offset >= token.end) first = middle + 1
+    else return token
+  }
 }
 
 function codeTokenColor(kind: CodeTokenKind): string {

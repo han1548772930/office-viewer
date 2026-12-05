@@ -260,7 +260,8 @@ export function planSheetCellInput(workbook: WorkbookModel, value: unknown, defa
     && previous.formula === cell.formula && (normalizeSheetCellValueType(previous.dataType) ?? inferSheetCellValueType(previous.value))
       === (normalizeSheetCellValueType(cell.dataType) ?? inferSheetCellValueType(cell.value)))
   if (!formattingOnly && cell.metadata) {
-    delete cell.metadata.formulaSpill; delete cell.metadata.formulaSpillOwner; delete cell.metadata.formulaPresentation
+    delete cell.metadata.formulaSpill; delete cell.metadata.formulaSpillBlocked; delete cell.metadata.formulaSpillOwner
+    delete cell.metadata.formulaPresentation
     delete cell.metadata.nativeFormula; delete cell.metadata.tableCalculatedColumn; delete cell.metadata.unresolvedNativeFormula
   }
   const candidate = copyWorkbookFormulaClock(workbook, { ...workbook, sheets: workbook.sheets.map(item => item.id === sheet.id

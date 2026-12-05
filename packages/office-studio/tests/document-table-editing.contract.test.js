@@ -2,10 +2,24 @@ import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeAll, test } from 'vitest'
 import { createPinia } from 'pinia'
 import { createServer } from 'vite'
+import { appendDocumentTableCell } from '../src/features/document/rendering/document-table-scene'
 
 // DOC-06 contract drafts. Execute only during the agreed unified verification phase.
 let server, domain, model, grid, selections, navigation, commands, mutations, style, continuation, blockPaste, clipboard, fields, search, input, indexed, facade, tableApi, OfficeStudio
 const studios = new Set()
+test('editor table edges retain author-defined fractional thickness when zoomed', () => {
+  const rectangle = { x: 10, y: 20, width: 60, height: 35 }
+  const page = { x: 0, y: 0, width: 100, height: 100 }
+  const commands = []
+  appendDocumentTableCell(commands, { fill: '#fff', borders: { top: { width: .625, color: '#123456', style: 'solid' } } },
+    rectangle, page, 1.25, undefined, true)
+  const author = commands.find(command => command.kind === 'line' && command.color === '#123456')
+  assert.equal(author.width, .625 * 1.25)
+  assert.equal(author.pixelSnap, undefined)
+  const defaults = commands.filter(command => command.kind === 'line' && command !== author)
+  assert.equal(defaults.length, 3)
+  assert.ok(defaults.every(command => command.pixelSnap))
+})
 beforeAll(async () => {
   server = await createServer({ cacheDir: 'node_modules/.vite/document-table-editing', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
   domain = await server.ssrLoadModule('/packages/office-studio/src/domain/model.ts')

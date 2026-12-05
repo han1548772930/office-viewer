@@ -4,7 +4,7 @@ status.textContent = 'ready'
 
 window.allocatorBenchmark = { run }
 
-async function run({ beforePath, afterPath, sizes, iterations }) {
+async function run({ beforePath, afterPath, sizes, iterations, operations }) {
   if (!Array.isArray(sizes) || !sizes.length || sizes.some(size => !Number.isSafeInteger(size) || size < 1)
     || !Number.isSafeInteger(iterations) || iterations < 1) throw new Error('Invalid benchmark sizes/iterations')
   const samples = []
@@ -18,7 +18,7 @@ async function run({ beforePath, afterPath, sizes, iterations }) {
   try {
     for (const rowCount of sizes) {
       for (const [variant, modulePath] of [['before', beforePath], ['after', afterPath]]) {
-        for (const operation of ['sort', 'filter']) {
+        for (const operation of operations) {
           const client = await createClient(modulePath)
           try {
             samples.push(await measure(client, variant, 'new-worker', operation, rowCount, 0, expected, longTasks))
@@ -29,12 +29,12 @@ async function run({ beforePath, afterPath, sizes, iterations }) {
       const after = await createClient(afterPath)
       try {
         for (const client of [before, after]) {
-          for (const operation of ['sort', 'filter']) await measure(client, 'warmup', 'reused-worker', operation, rowCount, -1, expected, longTasks)
+          for (const operation of operations) await measure(client, 'warmup', 'reused-worker', operation, rowCount, -1, expected, longTasks)
         }
         for (let sample = 0; sample < iterations; sample++) {
           const order = sample % 2 === 0 ? [[before, 'before'], [after, 'after']] : [[after, 'after'], [before, 'before']]
           for (const [client, variant] of order) {
-            for (const operation of ['sort', 'filter']) samples.push(await measure(client, variant,
+            for (const operation of operations) samples.push(await measure(client, variant,
               'reused-worker', operation, rowCount, sample, expected, longTasks))
           }
         }
@@ -44,7 +44,7 @@ async function run({ beforePath, afterPath, sizes, iterations }) {
       environment: { userAgent: navigator.userAgent, hardwareConcurrency: navigator.hardwareConcurrency,
         deviceMemoryGiB: navigator.deviceMemory ?? null, viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio },
         renderingBackend: 'Worker computation; no Canvas rendering is part of this benchmark', longTaskObserverAvailable: supportsLongTasks },
-      methodology: { sizes, iterations, beforePath, afterPath,
+      methodology: { sizes, iterations, operations, beforePath, afterPath,
         dataset: 'Two columns: ((row*17)%8191)-4096 with row%127 null; ((row*7919)%12289)-6144 with row%199 null.',
         comparison: 'Same generated WASM API, dataset, step budget, host yield, transfer, result copy, and full element-by-element output comparison; warm order alternates.',
         memoryLimits: [

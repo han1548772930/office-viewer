@@ -47,6 +47,7 @@ export interface RenderScene {
   width: number; height: number; background?: string; commands: DrawCommand[]
   retainedBackground?: RetainedSceneBackground
 }
+export type ReadonlyRenderScene = Omit<RenderScene, 'commands'> & { readonly commands: readonly DrawCommand[] }
 export type RenderBackend = 'webgpu' | 'canvas2d'
 export interface RenderSurfaceOptions { preferredBackend?: RenderBackend; onBackendChange?: (backend: RenderBackend, reason?: string) => void }
 export interface RenderSurface {
@@ -59,6 +60,6 @@ export interface RenderSurface {
 export interface RenderDriver {
   readonly backend: RenderBackend
   resize(width: number, height: number, dpr: number): void
-  render(scene: RenderScene): void
+  render(scene: ReadonlyRenderScene): void
   dispose(): void
 }

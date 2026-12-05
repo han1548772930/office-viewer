@@ -10,11 +10,11 @@ export function appendDocumentTableCell(commands: DrawCommand[], cell: LayoutCel
   if (clip.width <= 0 || clip.height <= 0) return
   commands.push({ kind: 'rect', ...rectangle, fill: cell.fill, clip })
   const fallback: DocumentTableBorder = { width: 1, color: '#aab3bf', style: 'solid' }
-  const strokePlacement = snapBorders ? { pixelSnap: true } : undefined
   const edge = (side: DocumentTableBorderSide, x1: number, y1: number, x2: number, y2: number) => {
     if (side === 'top' && cell.continuedBefore || side === 'bottom' && cell.continuedAfter) return
-    const border = cell.borders?.[side] ?? fallback
+    const authorBorder = cell.borders?.[side], border = authorBorder ?? fallback
     if (border.width <= 0) return
+    const strokePlacement = snapBorders && !authorBorder ? { pixelSnap: true } : undefined
     const width = border.width * scale
     if (border.style === 'solid') { commands.push({ kind: 'line', x1, y1, x2, y2, color: border.color, width, clip, ...strokePlacement }); return }
     const horizontal = Math.abs(y2 - y1) < 1e-6, start = horizontal ? x1 : y1, end = horizontal ? x2 : y2

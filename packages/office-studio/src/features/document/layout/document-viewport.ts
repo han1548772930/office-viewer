@@ -17,6 +17,22 @@ export interface DocumentScrollOffset { left: number; top: number }
 
 type ViewportLayout = Pick<DocumentLayout, 'width' | 'height' | 'pages' | 'lines'>
 
+/** Physical pages are stacked in increasing Y order, including parity blanks. */
+export function documentPageStartAt(pages: ViewportLayout['pages'], y: number): number {
+  let first = 0, last = pages.length
+  while (first < last) {
+    const middle = (first + last) >>> 1, page = pages[middle]!
+    if (page.y + page.height < y) first = middle + 1
+    else last = middle
+  }
+  return first
+}
+
+export function documentPageAtPoint(pages: ViewportLayout['pages'], x: number, y: number): ViewportLayout['pages'][number] | undefined {
+  const page = pages[documentPageStartAt(pages, y)]
+  return page && y >= page.y && y <= page.y + page.height && x >= page.x && x <= page.x + page.width ? page : undefined
+}
+
 function scale(zoom: number): number {
   return Number.isFinite(zoom) && zoom > 0 ? zoom / 100 : 1
 }
@@ -42,7 +58,7 @@ export function documentViewportLocation(layout: ViewportLayout, viewport: Docum
   const right = left + viewport.width / ratio
   const center = (top + bottom) / 2
   const page = viewport.height > 0
-    ? layout.pages.find((candidate) => center <= candidate.y + candidate.height) ?? layout.pages.at(-1)
+    ? layout.pages[documentPageStartAt(layout.pages, center)] ?? layout.pages.at(-1)
     : undefined
   const line = viewport.height > 0
     ? layout.lines.find((candidate) => candidate.y < bottom && candidate.y + candidate.height > top)

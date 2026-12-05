@@ -1,12 +1,14 @@
 import { OfficeComputeClient } from '../../../compute/client'
-import type { ComputeResult } from '../../../compute/protocol'
+import { COMPUTE_LIMITS, type ComputeResult } from '../../../compute/protocol'
 import { DOCUMENT_BIDI_UNICODE_VERSION } from '../../../compute/document-bidi-protocol'
+import { DOCUMENT_SHAPING_NO_PATH, documentShapingSegmentStride, type DocumentShapingOutput, type DocumentShapingParams, type DocumentShapingTask } from '../../../compute/document-shaping-protocol'
+import { estimateDocumentShapingMemory } from '../../../compute/document-text-tasks'
 import type { DocumentBidiParagraph, DocumentTextDirection } from './document-bidi-line'
 import type { LayoutMeasurer } from './document-layout-types'
 import type { DocumentModel } from '../../../domain/model'
 import { layoutDocumentCooperatively, type DocumentLayoutScheduling } from './document-layout'
 import type { DocumentLayout, DocumentPaginationProgress } from './document-layout-types'
-import { documentShapedText, type DocumentShapedText, type DocumentShapingContext } from './document-shaped-text'
+import { documentShapedText, documentShapingOutlines, type DocumentShapedText, type DocumentShapingContext } from './document-shaped-text'
 import type { DocumentLoadedFont, DocumentLoadedFontSet } from '../fonts/document-font-registry'
 import { DocumentMathPreparation } from '../latex/latex-math-preparation'
 import { DocumentPaginationClient } from './document-pagination-client'
@@ -49,9 +51,86 @@ export class DocumentTextPreparationError extends Error {
 }
 interface BidiRequest { key: string; text: string; direction: DocumentTextDirection }
 interface ShapingRequest { key: string; text: string; font: string; direction: 'ltr' | 'rtl'; context: DocumentShapingContext; loaded: DocumentLoadedFont }
+interface ShapingBatch { requests: ShapingRequest[]; params: DocumentShapingParams }
+interface ShapingOutlineOwner { bytes: number; references: number }
+interface CachedShape { shape: DocumentShapedText | null; bytes: number; outlines?: ShapingOutlineOwner }
 const directionCode = (value: DocumentTextDirection) => value === 'ltr' ? 1 : value === 'rtl' ? 2 : 0
 const bidiKey = (text: string, direction: DocumentTextDirection) => `${direction}\0${text}`
-const utf16 = (text: string) => { const data = new Uint16Array(text.length); for (let index = 0; index < text.length; index++) data[index] = text.charCodeAt(index); return data }
+
+function* documentShapingBatches(requests: Iterable<ShapingRequest>, budget: number): Generator<ShapingBatch> {
+  const groups = new Map<DocumentLoadedFont, Map<number, ShapingRequest[]>>()
+  for (const request of requests) {
+    const fontSize = Number(/([\d.]+)px/u.exec(request.font)?.[1])
+    const sizes = groups.get(request.loaded) ?? new Map<number, ShapingRequest[]>()
+    const group = sizes.get(fontSize) ?? []
+    group.push(request); sizes.set(fontSize, group); groups.set(request.loaded, sizes)
+  }
+  for (const [loaded, sizes] of groups) for (const [fontSizePx, group] of sizes) {
+    const asset = loaded.asset
+    for (let start = 0; start < group.length;) {
+      const params: DocumentShapingParams = { textUnits: 0, segmentCount: 0, fontBytesLength: loaded.bytes.byteLength, faceIndex: 0, fontSizePx,
+        ...(asset.language ? { language: asset.language } : {}), ...(asset.features ? { features: asset.features } : {}),
+        ...(asset.variations ? { variations: asset.variations } : {}) }
+      let end = start
+      while (end < group.length && end - start < 32) {
+        const request = group[end]!
+        const units = params.textUnits + Number(end > start) + request.context.before.length + request.text.length + request.context.after.length
+        const candidate = { ...params, textUnits: units, segmentCount: end - start + 1, isolatedContexts: end > start }
+        if (end > start && (units > 32_768 || estimateDocumentShapingMemory(candidate).estimatedPeakBytes > budget)) break
+        params.textUnits = units; params.segmentCount = candidate.segmentCount; end++
+      }
+      if (params.segmentCount > 1) params.isolatedContexts = true
+      yield { requests: group.slice(start, end), params }
+      start = end
+    }
+  }
+}
+
+function packDocumentShapingBatch(batch: ShapingBatch): { task: DocumentShapingTask; starts: number[] } {
+  const { requests, params } = batch, stride = documentShapingSegmentStride(params)
+  const text = new Uint16Array(params.textUnits), segments = new Uint32Array(requests.length * stride)
+  const starts: number[] = []
+  let offset = 0
+  for (const [index, request] of requests.entries()) {
+    // An unpaired surrogate at either independent edge must stay unpaired.
+    if (index > 0) offset++
+    const first = offset, start = first + request.context.before.length
+    starts.push(start)
+    for (const source of [request.context.before, request.text, request.context.after])
+      for (let unit = 0; unit < source.length; unit++) text[offset++] = source.charCodeAt(unit)
+    const row = index * stride
+    segments[row] = start; segments[row + 1] = request.text.length; segments[row + 2] = request.direction === 'rtl' ? 1 : 0
+    if (params.isolatedContexts) { segments[row + 3] = first; segments[row + 4] = offset }
+  }
+  // The FontFace registry keeps the original for future batches and renders.
+  return { task: { kind: 'documentShaping', text, segments, fontBytes: requests[0]!.loaded.bytes.slice(), params }, starts }
+}
+
+function documentShapingCacheEntries(output: DocumentShapingOutput, batch: ShapingBatch, starts: readonly number[], base: LayoutMeasurer): CachedShape[] {
+  const owner: ShapingOutlineOwner = { bytes: 0, references: 0 }
+  let first = 0, outlines: ReturnType<typeof documentShapingOutlines> | undefined
+  const legacyFallback = batch.requests.length === 1 && (output.missingGlyphs > 0 || output.missingOutlines > 0)
+  return batch.requests.map((request, segment) => {
+    let last = first, unsupported = legacyFallback
+    while (!legacyFallback && last < output.glyphCount && output.glyphs[last * 5 + 3] === segment) {
+      unsupported ||= output.glyphs[last * 5] === 0 || output.glyphs[last * 5 + 4] === DOCUMENT_SHAPING_NO_PATH
+      last++
+    }
+    let shape: DocumentShapedText | null = null
+    let referencesOutlines = false
+    if (!unsupported) {
+      outlines ??= documentShapingOutlines(output)
+      shape = documentShapedText(output, request.text, starts[segment]!, request.font, request.direction, base, outlines, first, last)
+      referencesOutlines = shape.clusters.some(cluster => cluster.paths.length > 0)
+    }
+    first = last
+    if (referencesOutlines) {
+      owner.bytes = output.pathCommands.byteLength + output.pathCoordinates.byteLength + output.pathCount * 64
+      owner.references++
+    }
+    return { shape, bytes: (shape?.byteLength ?? 16) + request.key.length * 2, ...(referencesOutlines ? { outlines: owner } : {}) }
+  })
+}
 
 /** Owns bounded reusable results, not a second paragraph engine. Provisional
  * layouts only discover missing inputs and are discarded before publication. */
@@ -61,7 +140,7 @@ export class DocumentTextPreparation {
   private readonly bidi = new Map<string, DocumentBidiParagraph>()
   private readonly pending = new Map<string, BidiRequest>()
   private readonly activeKeys = new Set<string>()
-  private readonly shapes = new Map<string, DocumentShapedText | null>()
+  private readonly shapes = new Map<string, CachedShape>()
   private readonly pendingShapes = new Map<string, ShapingRequest>()
   private readonly activeShapeKeys = new Set<string>()
   private readonly math = new DocumentMathPreparation()
@@ -90,7 +169,8 @@ export class DocumentTextPreparation {
     if (!loaded || !text.length) return undefined
     const asset = loaded.asset, key = `${asset.id}\0${asset.sha256}\0${JSON.stringify([asset.features, asset.variations, asset.language])}\0${font}\0${direction}\0${context.before}\0${text}\0${context.after}`
     this.activeShapeKeys.add(key)
-    if (this.shapes.has(key)) return this.shapes.get(key) ?? undefined
+    const cached = this.shapes.get(key)
+    if (cached) return cached.shape ?? undefined
     this.pendingShapes.set(key, { key, text, font, direction, context, loaded })
     return undefined
   }
@@ -117,7 +197,8 @@ export class DocumentTextPreparation {
     for (const [key, cached] of this.shapes) {
       if (this.residentBytes + bytes <= this.maximumCacheBytes) break
       if (this.activeShapeKeys.has(key)) continue
-      this.shapes.delete(key); this.residentBytes -= (cached?.byteLength ?? 16) + key.length * 2
+      this.shapes.delete(key); this.residentBytes -= cached.bytes
+      if (cached.outlines && --cached.outlines.references === 0) this.residentBytes -= cached.outlines.bytes
     }
     if (this.residentBytes + bytes > this.maximumCacheBytes) throw new DocumentTextPreparationError('DOC_TEXT_MEMORY_LIMIT', '当前文档文本与字体塑形超过布局缓存预算。')
   }
@@ -208,31 +289,25 @@ export class DocumentTextPreparation {
       const totalShapes = this.pendingShapes.size
       let completedShapes = 0
       if (totalShapes) options.onProgress?.({ phase: 'shaping', completed: 0, total: totalShapes })
-      for (const request of this.pendingShapes.values()) {
+      for (const batch of documentShapingBatches(this.pendingShapes.values(), this.client.memoryBudgetBytes ?? COMPUTE_LIMITS.defaultMemoryBudget)) {
         this.assertCurrent(options)
-        const fontSize = Number(/([\d.]+)px/u.exec(request.font)?.[1]), source = request.context.before + request.text + request.context.after,
-          text = utf16(source), segments = new Uint32Array([request.context.before.length, request.text.length, request.direction === 'rtl' ? 1 : 0]),
-          fontBytes = request.loaded.bytes.slice(), asset = request.loaded.asset
+        const { task, starts } = packDocumentShapingBatch(batch)
         const preparation: DocumentTextPreparationCopyMetrics = { inputCopies: 3,
-          inputBytes: text.byteLength + segments.byteLength + fontBytes.byteLength, outputCopies: 0, outputBytes: 0 }
-        const result = await this.client.submit({ kind: 'documentShaping', text, segments, fontBytes,
-          params: { textUnits: source.length, segmentCount: 1, fontBytesLength: fontBytes.length, faceIndex: 0, fontSizePx: fontSize,
-            ...(asset.language ? { language: asset.language } : {}), ...(asset.features ? { features: asset.features } : {}),
-            ...(asset.variations ? { variations: asset.variations } : {}) } },
+          inputBytes: task.text.byteLength + task.segments.byteLength + task.fontBytes.byteLength, outputCopies: 0, outputBytes: 0 }
+        const result = await this.client.submit(task,
         { documentId: options.documentId, modelRevision: options.modelRevision, ownership: 'transfer', priority: 'interactive', signal: options.signal,
           timeoutMs: options.deadline === undefined ? 30_000 : Math.max(1, options.deadline - performance.now()) }).promise
         this.assertCurrent(options)
         if (result.documentId !== options.documentId || result.modelRevision !== options.modelRevision || result.output.kind !== 'documentShaping') throw new DocumentTextPreparationError('DOC_TEXT_PROTOCOL', '字体塑形结果上下文不匹配。')
-        // A font without the requested glyph or an outline is rendered by the
-        // browser as a complete directional run, including native color fonts.
-        const shaped = result.output.missingGlyphs || result.output.missingOutlines ? null
-          : documentShapedText(result.output, request.text, request.context.before.length, request.font, request.direction, base)
-        const bytes = (shaped?.byteLength ?? 16) + request.key.length * 2
-        if (bytes > this.maximumCacheBytes) throw new DocumentTextPreparationError('DOC_TEXT_MEMORY_LIMIT', '单段字体塑形超过布局缓存预算。')
+        // A missing glyph or outline falls back only for its own directional run.
+        const entries = documentShapingCacheEntries(result.output, batch, starts, base)
+        const bytes = entries.reduce((total, cached) => total + cached.bytes, entries.find(cached => cached.outlines)?.outlines?.bytes ?? 0)
         this.reserve(bytes)
-        this.shapes.set(request.key, shaped); this.residentBytes += bytes
+        for (const [index, cached] of entries.entries()) this.shapes.set(batch.requests[index]!.key, cached)
+        this.residentBytes += bytes
         options.onMetrics?.({ ...result, preparation }); this.assertCurrent(options)
-        options.onProgress?.({ phase: 'shaping', completed: ++completedShapes, total: totalShapes })
+        completedShapes += batch.requests.length
+        options.onProgress?.({ phase: 'shaping', completed: completedShapes, total: totalShapes })
         await new Promise<void>(resolve => setTimeout(resolve, 0)); this.assertCurrent(options)
       }
     }

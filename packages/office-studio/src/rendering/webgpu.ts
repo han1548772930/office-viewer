@@ -1,5 +1,5 @@
 /// <reference types="@webgpu/types" />
-import type { LineCommand, RenderDriver, RenderRect, RenderScene, RetainedSceneBackground, TextCommand } from './contracts'
+import type { LineCommand, ReadonlyRenderScene, RenderDriver, RenderRect, RetainedSceneBackground, TextCommand } from './contracts'
 import { intersectRect, parseColor, pixelAlignedStrokeRects } from './geometry'
 import { SHEET_PATTERN_TILE_SIZE, sheetPatternTile } from './pattern-tile.ts'
 import type { SheetCellPattern } from '../domain/sheet-cell-pattern-fill.ts'
@@ -49,8 +49,11 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
   const imageCache = new Map<CanvasImageSource, TextureEntry>()
   const imageVersions = new Map<CanvasImageSource, number>()
   let backgroundOwner: RetainedSceneBackground | undefined, backgroundColor: string | undefined
-  let backgroundTexture: TextureEntry | undefined, renderTarget: GPUTextureView | undefined
-  const releaseBackground = () => { backgroundTexture?.texture.destroy(); backgroundTexture = undefined; backgroundOwner = undefined }
+  let backgroundTexture: TextureEntry | undefined, backgroundView: GPUTextureView | undefined, renderTarget: GPUTextureView | undefined
+  const releaseBackground = () => {
+    backgroundTexture?.texture.destroy()
+    backgroundTexture = undefined; backgroundView = undefined; backgroundOwner = undefined
+  }
   const scratch = document.createElement('canvas')
   const measure = scratch.getContext('2d')!
   measure.textAlign = 'left'
@@ -117,7 +120,7 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
     raster.getContext('2d')!.drawImage(source, 0, 0, raster.width, raster.height)
     const entry = textureFromCanvas(raster); imageCache.set(source, entry); imageVersions.set(source, sourceVersion); return entry
   }
-  const fontsChanged = () => { releaseBackground(); clearTextTiles(); textMetrics.clear() }
+  const fontsChanged = () => { backgroundOwner = undefined; clearTextTiles(); textMetrics.clear() }
   document.fonts?.addEventListener('loadingdone', fontsChanged)
   void device.lost.then(info => { if (!disposed) onLost(`WebGPU 设备丢失：${info.message || info.reason}`) })
   device.addEventListener('uncapturederror', event => { if (!disposed) onLost(`WebGPU 绘制失败：${event.error.message}`) })
@@ -138,20 +141,24 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
       canvas.width = backingWidth; canvas.height = backingHeight
       context.configure({ device, format, alphaMode: 'opaque' })
     },
-    render(scene: RenderScene) {
+    render(scene: ReadonlyRenderScene) {
       if (disposed || !width || !height) return
       // Retention is optional; never allocate an unbounded extra viewport texture.
       const retained = canvas.width * canvas.height * 4 <= 64 * 1024 * 1024 ? scene.retainedBackground : undefined
       if (retained && (backgroundOwner !== retained || backgroundColor !== scene.background)) {
-        releaseBackground()
-        const texture = device.createTexture({ label: 'office-retained-cells', size: [canvas.width, canvas.height], format,
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
+        if (!backgroundTexture) {
+          const texture = device.createTexture({ label: 'office-retained-cells', size: [canvas.width, canvas.height], format,
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
+          try {
+            backgroundView = texture.createView()
+            backgroundTexture = makeEntry(texture, canvas.width, canvas.height)
+          } catch (error) { texture.destroy(); backgroundView = undefined; throw error }
+        }
         try {
-          renderTarget = texture.createView()
-          driver.render({ ...scene, retainedBackground: undefined, commands: [...retained.commands] })
-          backgroundTexture = makeEntry(texture, canvas.width, canvas.height)
+          renderTarget = backgroundView
+          driver.render({ ...scene, retainedBackground: undefined, commands: retained.commands })
           backgroundOwner = retained; backgroundColor = scene.background
-        } catch (error) { texture.destroy(); throw error }
+        } catch (error) { releaseBackground(); throw error }
         finally { renderTarget = undefined }
       }
       if (!retained && !renderTarget) releaseBackground()

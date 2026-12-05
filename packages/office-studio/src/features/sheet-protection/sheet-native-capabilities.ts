@@ -120,7 +120,7 @@ export function nativeFormulaValueOnly(cell: SpreadsheetCell): SpreadsheetCell {
   // The importer retains a complete raw cell in `source`, including the authored
   // formula. Drop it only from this interaction copy, not from save snapshots.
   if (metadata) for (const key of ['source', 'nativeFormula', 'unresolvedNativeFormula', 'tableCalculatedColumn',
-    'formulaSpill', 'formulaSpillOwner', 'formulaHyperlink', 'formulaImage', 'formulaPresentation',
+    'formulaSpill', 'formulaSpillBlocked', 'formulaSpillOwner', 'formulaHyperlink', 'formulaImage', 'formulaPresentation',
     'chartDependencyDateSource', 'chartDependencyFormulaSource']) delete metadata[key]
   const dataType = cell.cachedDataType ?? (cell.dataType !== 'formula' ? cell.dataType
     : cell.value === null ? 'empty' : typeof cell.value === 'string' ? 'text' : typeof cell.value)

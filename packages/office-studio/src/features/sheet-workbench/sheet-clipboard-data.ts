@@ -61,7 +61,8 @@ export function sheetClipboardSourceFingerprint(sheet: SpreadsheetSheet, range: 
       const { display: _display, value, cachedDataType, dataType, style, ...source } = cell
       const metadata = source.metadata ? { ...source.metadata } : undefined
       if (metadata) {
-        for (const key of ['formulaError', 'formulaSpill', 'formulaSpillOwner', 'formulaPresentation', 'formulaHyperlink', 'formulaImage']) delete metadata[key]
+        for (const key of ['formulaError', 'formulaSpill', 'formulaSpillBlocked', 'formulaSpillOwner', 'formulaPresentation',
+          'formulaHyperlink', 'formulaImage']) delete metadata[key]
         if (cell.formula) delete metadata.chartDependencyDateSource
       }
       delete source.metadata

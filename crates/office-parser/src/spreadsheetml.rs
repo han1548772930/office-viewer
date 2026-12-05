@@ -22,6 +22,8 @@ use crate::model::{
 mod formula;
 #[path = "spreadsheetml_pivot.rs"]
 mod pivot;
+#[path = "spreadsheetml_print.rs"]
+mod print;
 #[path = "spreadsheetml_query.rs"]
 mod query;
 #[path = "spreadsheetml_rules.rs"]
@@ -739,6 +741,9 @@ pub(super) fn read(
             selected.get_or_insert(book.sheets.len());
         }
         for (label, target) in names(sheet) {
+            if print::defined_name(label).is_some() {
+                continue;
+            }
             budget.charge(1024)?;
             book.local_defined_names.push(LocalDefinedNamePayload {
                 sheet: name.into(),
@@ -773,6 +778,7 @@ pub(super) fn read(
         });
     }
     pivot::project(root, &mut book, file_name, &mut budget, &mut warnings)?;
+    print::project(root, &mut book, &mut budget, &mut warnings)?;
     book.spreadsheet_ml_source = Some(source.into());
     Ok((book, warnings.into_iter().map(str::to_owned).collect()))
 }

@@ -42,7 +42,8 @@ function invalidateContentMetadata(cell: SpreadsheetCell): void {
     delete cell.metadata.publicSharedFormulaId
     delete cell.metadata.clipboardHtml; delete cell.metadata.clipboardHtmlOriginal
     delete cell.metadata.officeCellBodySource; delete cell.metadata.officeSheetCellImageProjection
-    delete cell.metadata.formulaSpill; delete cell.metadata.formulaSpillOwner; delete cell.metadata.formulaPresentation
+    delete cell.metadata.formulaSpill; delete cell.metadata.formulaSpillBlocked; delete cell.metadata.formulaSpillOwner
+    delete cell.metadata.formulaPresentation
   }
 }
 
@@ -51,7 +52,7 @@ export function finalizeSheetClipboardFormulaContent(cell: SpreadsheetCell, sour
   options: Pick<SheetClipboardCellOptions, 'copiedSpillOwner' | 'sourceSpillAnchorIncluded' | 'preserveFormulaReferences'>): SpreadsheetCell {
   const owner = readFormulaSpillOwner(source), calculated = readFormulaPresentation(source)
   if (cell.metadata) {
-    delete cell.metadata.formulaError; delete cell.metadata.formulaSpill
+    delete cell.metadata.formulaError; delete cell.metadata.formulaSpill; delete cell.metadata.formulaSpillBlocked
     delete cell.metadata.formulaSpillOwner; delete cell.metadata.formulaPresentation
   }
   if (cell.formula && options.preserveFormulaReferences) {

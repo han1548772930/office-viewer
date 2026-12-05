@@ -10,6 +10,7 @@ import { sheetHeaderDragCommands } from '../../src/rendering/spreadsheet/header-
 const round = value => Math.round(value * 1e6) / 1e6
 const viewport = { width: 420, height: 230, scrollLeft: 0, scrollTop: 0, zoom: 1 }
 const pen = { style: 'thin', color: '#123456' }
+const primary = '#246bfd'
 const geometry = (cells, extra = {}) => new SpreadsheetGeometry({ id: 'merged-borders', name: 'Borders', cells,
   rowCount: 20, columnCount: 8, defaultRowHeight: 24, defaultColumnWidth: 80, ...extra })
 const scene = (grid, view = viewport) => createSpreadsheetScene(grid, view, { activeCell: 'A5', selectedCells: [] })
@@ -45,15 +46,16 @@ test('selection and fill preview keep all four sides equally thick on uneven bac
   assert.ok(sx > dpr && sy < dpr, 'the two axes must straddle the same rounding threshold')
   const viewport = { width, height, zoom: 1.17, scrollLeft: 17.3, scrollTop: 11.7 }
   const result = createSpreadsheetScene(geometry({}), viewport, {
-    activeCell: 'B3', selectedCells: [], fillPreviewRange: { startRow: 5, endRow: 7, startColumn: 2, endColumn: 3 },
+    activeCell: 'B3', selectedCells: [], fillPreviewRange: { startRow: 5, endRow: 7, startColumn: 2, endColumn: 3 }, interactionTheme: { primary },
   })
-  const frames = result.commands.filter(command => command.kind === 'rect' && command.stroke === '#246bfd')
+  const frames = result.commands.filter(command => command.kind === 'rect' && command.stroke === primary)
   assert.equal(frames.length, 2)
   assert.ok(frames.every(command => command.pixelSnap && command.clip))
   for (const command of frames) {
     const sides = pixelAlignedStrokeRects(command, sx, sy, dpr)
     const thickness = sides.map((side, index) => round(index < 2 ? side.height * sy : side.width * sx))
-    assert.deepEqual(thickness, [2, 2, 2, 2])
+    const expected = Math.round(command.strokeWidth * dpr)
+    assert.deepEqual(thickness, [expected, expected, expected, expected])
     assert.ok(sides.every(side => round(side.x * sx) % 1 === 0 && round(side.y * sy) % 1 === 0))
     assert.equal(round((sides[0].y + sides[0].height) * sy), round(sides[2].y * sy), 'corner ink must join')
   }
@@ -63,8 +65,8 @@ test('a scrolled selection does not create a false end inside the frozen pane or
   const grid = geometry({}, { freeze: { rows: 1, columns: 1 } })
   const view = { ...viewport, zoom: 1.17, scrollTop: 40.3, scrollLeft: 100.3 }
   const source = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
-  const result = createSpreadsheetScene(grid, view, { activeCell: 'A1', selectedCells: [], selectedRanges: [source], suppressFillHandle: true })
-  const frames = result.commands.filter(command => command.kind === 'rect' && command.stroke === '#246bfd')
+  const result = createSpreadsheetScene(grid, view, { activeCell: 'A1', selectedCells: [], selectedRanges: [source], suppressFillHandle: true, interactionTheme: { primary } })
+  const frames = result.commands.filter(command => command.kind === 'rect' && command.stroke === primary)
   assert.equal(frames.length, 1)
   const [frame] = frames, ink = pixelAlignedStrokeRects(frame, 1.51, 1.49, 1.5)
   assert.equal(ink.length, 2, 'only the top and left range edges belong to the visible frozen pane')
@@ -148,6 +150,17 @@ test('double geometry and hair dash lengths zoom while pen widths remain stable'
   assert.deepEqual(createSheetBorderLines(0, 0, 40, 0, 'none', '#123456', 1, clip), [])
   assert.deepEqual(createSheetBorderLines(0, 0, 40, 0, 'thin', '#123456', 1, { ...clip, width: 0 }), [])
   assert.deepEqual(createSheetBorderLines(NaN, 0, 40, 0, 'thin', '#123456', 1, clip), [])
+})
+
+test('double borders keep two separate one-pixel lanes at minimum zoom', () => {
+  const clip = { x: 0, y: 0, width: 40, height: 40 }
+  const lines = createSheetBorderLines(1, 16.4, 35, 16.4, 'double', '#123456', 0.1, clip)
+  for (const dpr of [1, 1.25, 2]) {
+    const [top, bottom] = lines.flatMap(line => pixelAlignedStrokeRects(line, dpr, dpr, dpr)).sort((a, b) => a.y - b.y)
+    assert.equal(round(top.height * dpr), 1)
+    assert.equal(round(bottom.height * dpr), 1)
+    assert.ok(round((bottom.y - top.y - top.height) * dpr) >= 1)
+  }
 })
 
 test('fixed border styles retain their one, two or three pixel pens and default to black without replacing authored colors', () => {

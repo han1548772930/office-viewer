@@ -39,7 +39,9 @@ export function createSheetBorderLines(
   if (!Number.isFinite(width) || !Number.isFinite(length) || length <= 0 || !pattern.every(Number.isFinite)) return []
   const perpendicularX = -dy / length, perpendicularY = dx / length
   const lines: LineCommand[] = []
-  for (const offset of style === 'double' ? [-0.8 * zoom, 0.8 * zoom] : [0]) {
+  // Keep a gap between the single-pixel lanes even when the cell is zoomed out.
+  const doubleOffset = Math.max(1, 0.8 * zoom)
+  for (const offset of style === 'double' ? [-doubleOffset, doubleOffset] : [0]) {
     const startX = x1 + perpendicularX * offset, startY = y1 + perpendicularY * offset
     const interval = visibleLineInterval(startX, startY, dx, dy, clip, width / 2)
     if (!interval) continue

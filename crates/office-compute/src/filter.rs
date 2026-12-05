@@ -1,5 +1,8 @@
-use crate::error::{ComputeError, validate_table};
-use office_wasm_bridge::RetainedBuffer;
+use crate::error;
+use crate::error::ComputeError;
+use office_wasm_bridge::{RetainedBuffer, WorkerBufferAllocator};
+
+const MATCH_WORD_BITS: usize = u64::BITS as usize;
 
 /// Predicates: eq, ne, lt, le, gt, ge, between, notBetween, isEmpty,
 /// isNotEmpty, isError. Operands are finite for numeric predicates.
@@ -12,7 +15,8 @@ pub struct NumericFilter {
     upper: Vec<f64>,
     all: bool,
     position: usize,
-    matches: Vec<u32>,
+    match_words: Vec<u64, WorkerBufferAllocator>,
+    match_count: usize,
 }
 
 impl NumericFilter {
@@ -27,7 +31,7 @@ impl NumericFilter {
     ) -> Result<Self, ComputeError> {
         let values = values.into();
         let states = states.into();
-        validate_table(&values, &states, rows, operators.len())?;
+        error::validate_table(&values, &states, rows, operators.len())?;
         if lower.len() != operators.len() || upper.len() != operators.len() {
             return Err(ComputeError::invalid(
                 "Each predicate needs lower and upper operand slots",
@@ -48,10 +52,13 @@ impl NumericFilter {
                 ));
             }
         }
-        let mut matches = Vec::new();
-        matches
-            .try_reserve_exact(rows)
+        let word_count = rows.div_ceil(MATCH_WORD_BITS);
+        let mut match_words =
+            Vec::new_in(WorkerBufferAllocator::new(word_count * size_of::<u64>()));
+        match_words
+            .try_reserve_exact(word_count)
             .map_err(|_| ComputeError::memory())?;
+        match_words.resize(word_count, 0);
         Ok(Self {
             values,
             states,
@@ -61,7 +68,8 @@ impl NumericFilter {
             upper,
             all,
             position: 0,
-            matches,
+            match_words,
+            match_count: 0,
         })
     }
 
@@ -100,15 +108,22 @@ impl NumericFilter {
             .position
             .saturating_add(row_budget.clamp(1, 1_000_000) as usize)
             .min(self.rows);
-        for row in self.position..end {
-            let matches = if self.all {
-                (0..self.operators.len()).all(|key| self.matches(row, key))
-            } else {
-                (0..self.operators.len()).any(|key| self.matches(row, key))
-            };
-            if matches {
-                self.matches.push(row as u32);
+        let mut start = self.position;
+        while start < end {
+            let word_index = start / MATCH_WORD_BITS;
+            let word_end = ((word_index + 1) * MATCH_WORD_BITS).min(end);
+            let mut word = 0_u64;
+            for row in start..word_end {
+                let matches = if self.all {
+                    (0..self.operators.len()).all(|key| self.matches(row, key))
+                } else {
+                    (0..self.operators.len()).any(|key| self.matches(row, key))
+                };
+                word |= u64::from(matches) << (row % MATCH_WORD_BITS);
             }
+            self.match_words[word_index] |= word;
+            self.match_count += word.count_ones() as usize;
+            start = word_end;
         }
         self.position = end;
         self.position == self.rows
@@ -121,6 +136,28 @@ impl NumericFilter {
                 "Filter has not finished",
             ));
         }
-        Ok(std::mem::take(&mut self.matches))
+        // A completed filter only needs the packed matches. Release both
+        // column buffers before allocating the exact output length.
+        self.values = RetainedBuffer::default();
+        self.states = RetainedBuffer::default();
+        let mut matches = Vec::new();
+        matches
+            .try_reserve_exact(self.match_count)
+            .map_err(|_| ComputeError::memory())?;
+        for (index, &word) in self.match_words.iter().enumerate() {
+            let word_start = (index * MATCH_WORD_BITS) as u32;
+            if word == u64::MAX {
+                matches.extend(word_start..word_start + MATCH_WORD_BITS as u32);
+                continue;
+            }
+            let mut remaining = word;
+            while remaining != 0 {
+                matches.push(word_start + remaining.trailing_zeros());
+                remaining &= remaining - 1;
+            }
+        }
+        self.match_words = Vec::new_in(WorkerBufferAllocator::new(0));
+        self.match_count = 0;
+        Ok(matches)
     }
 }

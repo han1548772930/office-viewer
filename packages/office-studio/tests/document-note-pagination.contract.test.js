@@ -276,6 +276,22 @@ test('multi-column footnotes keep oversized decorations full-width and skip pari
   assertCompleteParagraphs(value.footnotes.note.content.blocks, note); assertOnlyRealReferences(value, result, 'footnote', before)
 })
 
+test('inherited footnote columns start at the body reference and continue in source order', () => {
+  const value = fixture('footnote', [paragraph('separator', 'Separator')], [], [], paragraphs('NOTE', 22), 0)
+  value.sectionSetup = { columnCount: 2, columnGap: 14 }
+  value.blocks.unshift(paragraph('first-column', 'First column'),
+    { ...paragraph('column-break'), type: 'columnBreak', runs: [] })
+  const before = copy(value), result = layout.layoutDocument(value, measurer)
+  const reference = result.lines.find(line => line.glyphs.some(glyph => glyph.note?.role === 'reference'))
+  const fragments = result.auxiliaryContent.filter(content => content.host.kind === 'note')
+  assert.equal(reference.column, 1)
+  assert.equal(fragments[0].page, reference.page)
+  assert.equal(fragments[0].columns[0].index, reference.column)
+  assert.ok(fragments.some(content => content.page > reference.page && content.columns[0].index === 0))
+  assertCompleteParagraphs(value.footnotes.note.content.blocks, fragments)
+  assert.deepEqual(value, before)
+})
+
 test('section-end endnotes resume later body text after all oversized separator and note content', () => {
   const value = fixture('endnote', paragraphs('SEP', 13), paragraphs('NOTICE', 12)), current = settings.getDocumentNoteSettings(value, 'endnote')
   settings.setDocumentNoteSettings(value, 'endnote', { ...current, position: 'sectEnd' })

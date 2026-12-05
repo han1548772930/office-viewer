@@ -2,7 +2,7 @@ import { ComputeError } from './errors.ts'
 import { isLiveArrayBufferView } from '../platform/wasm/task-protocol.ts'
 import { isRecord, COMPUTE_LIMITS } from './protocol.ts'
 import { DOCUMENT_BIDI_UNICODE_VERSION, type DocumentBidiParams, type DocumentBidiTask } from './document-bidi-protocol.ts'
-import type { DocumentShapingParams, DocumentShapingTask } from './document-shaping-protocol.ts'
+import { documentShapingSegmentStride, type DocumentShapingParams, type DocumentShapingTask } from './document-shaping-protocol.ts'
 
 const count = (value: unknown, maximum: number) => Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= maximum
 const allowed = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(key => keys.includes(key))
@@ -12,10 +12,11 @@ export function validDocumentBidiParams(value: unknown): value is DocumentBidiPa
     && (value.paragraphCount !== 0 || value.textUnits === 0) && allowed(value, ['unicodeVersion', 'textUnits', 'paragraphCount'])
 }
 export function validDocumentShapingParams(value: unknown): value is DocumentShapingParams {
-  if (!isRecord(value) || !allowed(value, ['textUnits', 'segmentCount', 'fontBytesLength', 'faceIndex', 'fontSizePx', 'language', 'features', 'variations'])
+  if (!isRecord(value) || !allowed(value, ['textUnits', 'segmentCount', 'fontBytesLength', 'faceIndex', 'fontSizePx', 'language', 'features', 'variations', 'isolatedContexts'])
     || !count(value.textUnits, COMPUTE_LIMITS.maxElements) || !count(value.segmentCount, 250_000)
     || !count(value.fontBytesLength, 64 * 1024 * 1024) || Number(value.fontBytesLength) === 0 || !count(value.faceIndex, 0xffff_ffff)
     || typeof value.fontSizePx !== 'number' || !Number.isFinite(value.fontSizePx) || value.fontSizePx <= 0 || value.fontSizePx > 4096
+    || value.isolatedContexts !== undefined && typeof value.isolatedContexts !== 'boolean'
     || value.language !== undefined && (typeof value.language !== 'string' || !/^[\x00-\x7f]{1,128}$/.test(value.language))) return false
   // The Rust parser is the authority for the full HarfBuzz feature grammar.
   if (value.features !== undefined && (!Array.isArray(value.features) || value.features.length > 128
@@ -32,7 +33,7 @@ export function estimateDocumentBidiMemory(params: DocumentBidiParams) {
   return { inputBytes, outputBytes, estimatedPeakBytes: inputBytes * 2 + outputBytes * 2 + params.textUnits * 96 + 8 * 1024 * 1024 }
 }
 export function estimateDocumentShapingMemory(params: DocumentShapingParams) {
-  const inputBytes = params.textUnits * 2 + params.segmentCount * 12 + params.fontBytesLength
+  const inputBytes = params.textUnits * 2 + params.segmentCount * documentShapingSegmentStride(params) * 4 + params.fontBytesLength
   const outputBytes = params.textUnits * 104 + params.fontBytesLength * 2 + params.segmentCount * 8 + 4
   return { inputBytes, outputBytes, estimatedPeakBytes: inputBytes * 2 + outputBytes * 2 + params.textUnits * 256 + 128 * 1024 * 1024 }
 }
@@ -68,15 +69,22 @@ export function validateDocumentShapingTask(value: unknown): asserts value is Do
     throw new ComputeError('COMPUTE_INVALID_INPUT', '文档字体塑形任务的字体或维度无效')
   }
   requireLive([value.text, value.segments, value.fontBytes])
-  if (value.text.length !== value.params.textUnits || value.segments.length !== value.params.segmentCount * 3
+  const stride = documentShapingSegmentStride(value.params)
+  if (value.text.length !== value.params.textUnits || value.segments.length !== value.params.segmentCount * stride
     || value.fontBytes.length !== value.params.fontBytesLength) throw new ComputeError('COMPUTE_INVALID_INPUT', '字体塑形输入块与维度不一致')
   let end = 0
   for (let index = 0; index < value.params.segmentCount; index++) {
-    const start = value.segments[index * 3]!, length = value.segments[index * 3 + 1]!, direction = value.segments[index * 3 + 2]!
+    const row = index * stride, start = value.segments[row]!, length = value.segments[row + 1]!, direction = value.segments[row + 2]!
     if (start < end || start + length > value.text.length || direction > 1 || splitsPair(value.text, start) || splitsPair(value.text, start + length)) {
       throw new ComputeError('COMPUTE_INVALID_INPUT', '字体塑形区段重叠或 UTF16 边界无效')
     }
-    end = start + length
+    if (stride === 5) {
+      const from = value.segments[row + 3]!, to = value.segments[row + 4]!
+      if (from < end || from > start || to < start + length || to > value.text.length || splitsPair(value.text, from) || splitsPair(value.text, to)) {
+        throw new ComputeError('COMPUTE_INVALID_INPUT', '字体塑形的独立上下文边界无效')
+      }
+      end = to
+    } else end = start + length
   }
 }
 

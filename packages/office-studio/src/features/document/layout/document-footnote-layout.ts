@@ -8,7 +8,7 @@ import { DocumentSectionFlow, type DocumentFlowPageFrame, type DocumentSectionFl
 import { DocumentNoteStoryPagination } from './document-note-story-pagination'
 import { createDocumentFlowResult, documentNoteBodyDisplay, documentNoteContentFragments, positionDocumentNoteDecoration,
   translateDocumentNoteContent, type DocumentNoteDecorationLayout } from './document-note-layout-common'
-import { documentFootnoteFrameColumns } from './document-footnote-frame'
+import { advanceToDocumentFootnoteReference, documentFootnoteFrameColumns, documentFootnoteReferenceColumns } from './document-footnote-frame'
 import { DocumentNoteFrameProvider } from './document-note-frame-provider'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutNoteDecoration, LayoutPage } from './document-layout-types'
 import { DocumentLayoutReplayJournal } from './document-layout-replay-journal'
@@ -37,8 +37,12 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
   labels: ReadonlyMap<string, DocumentNoteLabel>, display: DocumentTextLayoutDisplay, referencePages: ReadonlyMap<string, number>,
   decorations: DocumentNoteDecorationLayout, reservedNoticePages: ReadonlySet<number>, reservedSeparatorKinds: ReadonlyMap<number, 'separator' | 'continuationSeparator'>): DocumentFootnoteLayoutResult {
   const output: DocumentFootnoteLayoutResult = { reservations: new Map(), noticePages: new Set(), separatorKinds: new Map() }
+  const columns = documentFootnoteReferenceColumns(result)
   const ordered = [...labels.values()].filter(label => label.reference.kind === 'footnote' && referencePages.has(`footnote:${label.reference.note.id}`))
-    .map((label, order) => ({ label, order, page: referencePages.get(`footnote:${label.reference.note.id}`)! }))
+    .map((label, order) => {
+      const page = referencePages.get(`footnote:${label.reference.note.id}`)!, source = columns.get(label.reference.note.id)
+      return { label, order, page, column: source?.page === page ? source.column : undefined }
+    })
     .sort((a, b) => a.page - b.page || a.order - b.order)
   if (!ordered.length) return output
   const finalizePages = bodyFlow.auxiliaryPageFinalizer()
@@ -63,7 +67,7 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
   const continuous = documentContinuousFootnotePages(model, result, ordered)
   let current: FootnoteStream | undefined
   for (let index = 0; index < ordered.length; index++) {
-    const { label, page: referencePage } = ordered[index]!
+    const reference = ordered[index]!, { label, page: referencePage } = reference
     const plan = continuous.get(referencePage)
     // A stream from an earlier reference can already own this page. Its
     // continuation keeps the normal capacity path and cannot be overwritten.
@@ -152,6 +156,7 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
     const host = { kind: 'note' as const, noteKind: 'footnote' as const, noteId: label.reference.note.id }
     const scoped = documentModelForBlockHost(model, host), stream = current
     stream.journal.append(() => {
+      advanceToDocumentFootnoteReference(stream.flow, reference)
       const note = createDocumentFlowResult(stream.flow)
       stream.sourceNote.id = label.reference.note.id
       stream.rawNotes.push(note)

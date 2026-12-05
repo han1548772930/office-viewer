@@ -34,23 +34,26 @@ function waitForFontPreparation<T>(promise: PromiseLike<T>, options: DocumentFon
     Promise.resolve(promise).then(value => { try { assertCurrent(options); finish(undefined, value) } catch (error) { finish(error) } }, error => finish(error))
   })
 }
-function decode(value: string): Uint8Array {
+function decode(value: string): Uint8Array<ArrayBuffer> {
   const binary = atob(value.slice(value.indexOf(',') + 1)), bytes = new Uint8Array(binary.length)
   for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
   return bytes
 }
-async function digest(bytes: Uint8Array): Promise<string> {
+async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   if (!globalThis.crypto?.subtle) throw new DocumentFontAssetError('DOC_FONT_PLATFORM', '字体资源需要浏览器 SHA-256 支持。')
-  const value = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes).buffer)
+  const value = await crypto.subtle.digest('SHA-256', bytes)
   return Array.from(new Uint8Array(value), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 export async function createDocumentFontAsset(bytes: Uint8Array, family: string, options: Partial<Pick<DocumentFontAsset, 'weight' | 'style' | 'faceIndex' | 'features' | 'variations' | 'language'>> = {}): Promise<DocumentFontAsset> {
   const faceIndex = options.faceIndex ?? 0
   extractDocumentFontFace(bytes, faceIndex)
-  const sha256 = await digest(bytes), chunks: string[] = []
-  for (let index = 0; index < bytes.length; index += 8192) chunks.push(String.fromCharCode(...bytes.subarray(index, index + 8192)))
-  const collection = bytes[0] === 0x74 && bytes[1] === 0x74 && bytes[2] === 0x63 && bytes[3] === 0x66
-  const type = collection ? 'collection' : bytes[0] === 0x4f && bytes[1] === 0x54 ? 'otf' : 'ttf'
+  // Public callers still own their view. Hash and serialize a single snapshot
+  // so a mutation while Web Crypto is pending cannot change the saved bytes.
+  const captured = new Uint8Array(bytes)
+  const sha256 = await digest(captured), chunks: string[] = []
+  for (let index = 0; index < captured.length; index += 8192) chunks.push(String.fromCharCode(...captured.subarray(index, index + 8192)))
+  const collection = captured[0] === 0x74 && captured[1] === 0x74 && captured[2] === 0x63 && captured[3] === 0x66
+  const type = collection ? 'collection' : captured[0] === 0x4f && captured[1] === 0x54 ? 'otf' : 'ttf'
   return normalizeDocumentFontAsset({ id: `font:${sha256}:${faceIndex}`, family, weight: 400, style: 'normal', ...options, faceIndex,
     sha256, source: `data:font/${type};base64,${btoa(chunks.join(''))}` })
 }
@@ -112,7 +115,7 @@ export class DocumentFontRegistry {
         families.set(familyKey, cssFamily)
         const faceBytes = extractDocumentFontFace(input, asset.faceIndex), Font = this.host.defaultView?.FontFace ?? globalThis.FontFace
         if (!Font) throw new DocumentFontAssetError('DOC_FONT_PLATFORM', '浏览器不支持文档字体加载。')
-        const face = new Font(cssFamily, new Uint8Array(faceBytes).buffer,
+        const face = new Font(cssFamily, faceBytes.buffer,
           { style: asset.style, weight: String(asset.weight), ...(asset.variations?.length ? { variationSettings: asset.variations.map(value => `"${value.tag}" ${value.value}`).join(', ') } : {}) })
         await waitForFontPreparation(face.load(), options); assertCurrent(options)
         loaded = { asset, bytes: faceBytes, face, cssFamily }; stagedBytes += faceBytes.byteLength

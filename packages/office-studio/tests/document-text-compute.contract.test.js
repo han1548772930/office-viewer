@@ -55,6 +55,23 @@ test('shaping rejects overlapping segments, invalid font dimensions and variatio
   }
 })
 
+test('independent shaping contexts are ordered, do not split UTF-16, and advertise their full byte length', async () => {
+  const task = { ...shaping(), text: new Uint16Array([65, 0xD83D, 0xDE00, 0, 0x0628]),
+    segments: new Uint32Array([1, 2, 0, 0, 3, 4, 1, 1, 4, 5]),
+    params: { ...shaping().params, isolatedContexts: true, textUnits: 5, segmentCount: 2 } }
+  validateTask(task)
+  assert.equal(estimateTaskMemory(task).inputBytes, 52)
+  for (const values of [[1, 2, 0, 2, 3, 4, 1, 1, 4, 5], [1, 2, 0, 0, 5, 4, 1, 1, 4, 5]]) {
+    assert.throws(() => validateTask({ ...task, segments: new Uint32Array(values) }), error => error.code === 'COMPUTE_INVALID_INPUT')
+  }
+  const context = createWasmTaskControl(task.kind, 'shape-batch', 'doc', 3)
+  const output = { ...shapingOutput(), glyphs: new Uint32Array([3, 4, 5, 1, 0]) }
+  const { loaded } = fixture(task, output, context)
+  await assert.rejects(() => calculateDocumentText(loaded, task, context, () => {}), error => error.code === 'COMPUTE_WASM_API_MISSING')
+  loaded.module.create_document_shaping_batch = loaded.module.create_document_shaping
+  assert.equal((await calculateDocumentText(loaded, task, context, () => {})).boundary.inputBytes, 52)
+})
+
 test('copy isolates all typed inputs and custom font options; transfer consumes exclusive buffers', () => {
   const source = shaping(), copy = cloneTask(source)
   source.text[0] = 98; source.params.features[0] = 'kern=0'; source.params.variations[0].value = 900

@@ -125,7 +125,7 @@ const freezeCell = (cell: SpreadsheetCell): void => {
   cell.dataType = typed && typed !== 'formula' ? typed : inferSheetCellValueType(cell.value)
   delete cell.cachedDataType
   if (cell.metadata) {
-    for (const field of ['source', 'formulaError', 'formulaSpill', 'formulaSpillOwner', 'formulaHyperlink', 'formulaImage', 'formulaPresentation',
+    for (const field of ['source', 'formulaError', 'formulaSpill', 'formulaSpillBlocked', 'formulaSpillOwner', 'formulaHyperlink', 'formulaImage', 'formulaPresentation',
       'nativeFormula', 'unresolvedNativeFormula', 'tableCalculatedColumn', 'chartDependencyDateSource', 'chartDependencyFormulaSource']) delete cell.metadata[field]
     if (!Object.keys(cell.metadata).length) delete cell.metadata
   }

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { SpreadsheetGeometry } from '../../src/rendering/spreadsheet/layout.ts'
-import { createSpreadsheetScene, createSpreadsheetSceneLayers, composeSpreadsheetScene } from '../../src/rendering/spreadsheet/scene.ts'
+import { createSpreadsheetCellPaint, createSpreadsheetScene, createSpreadsheetSceneLayers, composeSpreadsheetScene } from '../../src/rendering/spreadsheet/scene.ts'
 import { hitSelectionFillHandle, selectionFillHandleHitRect, sheetCopyOutlineCommands } from '../../src/rendering/spreadsheet/selection.ts'
 import { createSpreadsheetInteractionTheme, SHEET_HEADER_FONT, sheetThemeGridlineColor, sheetEditorCaretColor } from '../../src/rendering/spreadsheet/interaction-theme.ts'
-import { canAnimateSheetSelection, nextSheetCopyDashOffset, sheetSelectionMotionProgress, sheetSelectionMotionRects } from '../../src/rendering/spreadsheet/selection-animation.ts'
+import { nextSheetCopyDashOffset } from '../../src/rendering/spreadsheet/selection-animation.ts'
 import { pixelAlignedStrokeRects } from '../../src/rendering/geometry.ts'
 import { sheetHiddenHeaderControls } from '../../src/rendering/spreadsheet/header-hidden.ts'
 import { createSheetDragScrollState, stepSheetDragScroll } from '../../src/rendering/spreadsheet/drag-scroll.ts'
@@ -143,10 +143,10 @@ test('selection widths stay one CSS pixel at every zoom and quantize once for fr
     const outlines = scene.commands.filter(command => command.kind === 'rect' && command.stroke === primary && command.fill === 'transparent')
     assert.ok(outlines.length > 0)
     for (const outline of outlines) for (const dpr of [1, 1.25, 1.5, 2]) {
-      assert.equal(outline.strokeWidth, 1)
+      assert.equal(outline.strokeWidth, 2)
       assert.equal(outline.physicalPixelWidth, undefined)
       const rects = pixelAlignedStrokeRects(outline, dpr, dpr, dpr)
-      assert.ok(rects.every(rect => rect.width * dpr <= Math.round(dpr) + 1e-8 || rect.height * dpr <= Math.round(dpr) + 1e-8))
+      assert.ok(rects.every(rect => rect.width * dpr <= Math.round(2 * dpr) + 1e-8 || rect.height * dpr <= Math.round(2 * dpr) + 1e-8))
     }
     const freeze = scene.commands.filter(command => command.kind === 'rect' && command.fill === '#A8B0BD')
     assert.equal(freeze.length, 2)
@@ -157,25 +157,22 @@ test('selection widths stay one CSS pixel at every zoom and quantize once for fr
   }
 })
 
-test('selection motion uses only fixed click conditions, cubic 120ms interpolation and preserved destination model', () => {
-  const geometry = new SpreadsheetGeometry(sheet({ merges: [], freeze: { rows: 2, columns: 2 } })), source = { startRow: 3, endRow: 3, startColumn: 3, endColumn: 3 },
-    target = { startRow: 4, endRow: 4, startColumn: 4, endColumn: 4 }, event = { button: 0, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false }, motion = { from: source, to: target, startedAt: 100 }
-  assert.equal(canAnimateSheetSelection(geometry, [source], { row: 3, column: 3 }, target, event, false), true)
-  for (const key of ['ctrlKey', 'metaKey', 'shiftKey', 'altKey']) assert.equal(canAnimateSheetSelection(geometry, [source], { row: 3, column: 3 }, target, { ...event, [key]: true }, false), false)
-  assert.equal(canAnimateSheetSelection(geometry, [source], { row: 3, column: 3 }, target, event, true), false)
-  assert.equal(canAnimateSheetSelection(geometry, [source, target], { row: 3, column: 3 }, target, event, false), false)
-  assert.equal(canAnimateSheetSelection(geometry, [source], { row: 3, column: 3 }, { ...point, startRow: 1, endRow: 1, startColumn: 1, endColumn: 1 }, event, false), false)
-  assert.equal(sheetSelectionMotionProgress(motion, 100), 0); assert.equal(sheetSelectionMotionProgress(motion, 160), .875); assert.equal(sheetSelectionMotionProgress(motion, 220), 1)
-  const view = viewport(), options = { activeCell: 'E5', selectedCells: [], selectedRanges: [target], interactionTheme: { primary } }, layers = createSpreadsheetSceneLayers(geometry, view, options), before = JSON.stringify(layers.commands)
-  const compose = now => composeSpreadsheetScene(layers, geometry, view, { selectionAnimation: sheetSelectionMotionRects(geometry, view, motion, now) })
+test('single-cell selection uses the target bounds in its first scene and reuses the cell background', () => {
+  const geometry = new SpreadsheetGeometry(sheet({ merges: [], freeze: { rows: 2, columns: 2 } }))
+  const view = viewport({ zoom: 1.25, scrollLeft: 24, scrollTop: 11 })
+  const interactionTheme = { primary }, cellPaint = createSpreadsheetCellPaint(geometry, view, { interactionTheme })
+  const previous = createSpreadsheetSceneLayers(geometry, view, { activeCell: 'D4', selectedCells: [], interactionTheme }, cellPaint)
+  const next = createSpreadsheetSceneLayers(geometry, view, { activeCell: 'E5', selectedCells: [], interactionTheme }, cellPaint)
+  assert.equal(previous.cellBackground, next.cellBackground)
   const find = value => value.commands.find(command => command.kind === 'rect' && command.stroke === primary && command.fill === 'transparent')
-  const start = find(compose(100)), finish = find(compose(220)), origin = geometry.cellRect(3, 3, view)
-  assert.equal(start.x, origin.x + .5); assert.equal(start.y, origin.y + .5)
-  assert.equal(find(compose(160)).x, finish.x + (start.x - finish.x) * .125)
-  assert.equal(JSON.stringify(layers.commands), before)
-  assert.ok(layers.selectionVisuals.every(visual => visual.index >= layers.cellBackground.commands.length))
-  assert.deepEqual(compose(160).commands.slice(0, layers.cellBackground.commands.length), layers.cellBackground.commands)
-  assert.equal(layers.cellBackground.commands.some(command => command.kind === 'rect' && command.stroke === primary), false)
+  const scene = composeSpreadsheetScene(next, geometry, view, {})
+  const outline = find(scene), target = geometry.cellRect(4, 4, view)
+  assert.equal(outline.x, target.x + .5)
+  assert.equal(outline.y, target.y + .5)
+  assert.equal(outline.width, target.width)
+  assert.equal(outline.height, target.height)
+  assert.equal(scene.retainedBackground, previous.cellBackground)
+  assert.equal(find(scene.retainedBackground), undefined)
 })
 
 test('copy frames use fixed blue base and round white points while preserving an unclipped dash path in each pane', () => {

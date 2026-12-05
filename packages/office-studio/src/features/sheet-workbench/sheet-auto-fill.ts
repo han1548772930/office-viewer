@@ -82,7 +82,7 @@ function setSeriesValue(cell: SpreadsheetCell, value: string | number | boolean 
   cell.display = formatSheetValue(value, cell.style.numberFormat, workbook.date1904, region) ?? String(value ?? '')
   delete cell.richText; delete cell.image
   if (cell.metadata) {
-    delete cell.metadata.formulaError; delete cell.metadata.formulaSpill
+    delete cell.metadata.formulaError; delete cell.metadata.formulaSpill; delete cell.metadata.formulaSpillBlocked
     delete cell.metadata.formulaSpillOwner; delete cell.metadata.formulaPresentation
     delete cell.metadata.publicBody; delete cell.metadata.sheetImagePublicDrawingId
   }

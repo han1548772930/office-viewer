@@ -62,29 +62,33 @@ async function point(row, column, axis) {
     y: axis === 'column' ? bounds.y + 13 : rect.y + rect.height / 2 }
 }
 
-// Draft: deterministic animation evidence, not executed during implementation.
-test('ordinary cell clicks publish their model immediately and animate only the outline through the destination', async () => {
+test('ordinary clicks paint the selected cell at its target on the first frame', async () => {
   await installSheetCanvasFrameClock(page)
-  await select('C3'); await page.clock.runFor(64)
-  const before = await history(), destination = await point(3, 3)
-  await page.evaluate(() => { window.sheetCanvasFrameLog = [] })
-  await page.mouse.click(destination.x, destination.y)
-  assert.deepEqual((await selection()).primary, { row: 3, column: 3 })
-  await page.clock.runFor(160)
-  const frames = await sheetCanvasFrames(page), edges = frames.map(frame => frame.rects.filter(rect =>
-    rect.color.toLowerCase() === '#3064c7' && rect.width === 1 && rect.height > 15).map(rect => rect.x))
-  const positions = edges.flat()
-  assert.ok(new Set(positions.map(value => Math.round(value))).size > 4)
-  assert.ok(edges.length >= 5); assert.deepEqual(await history(), before)
-  const idle = (await sheetCanvasFrames(page)).length
-  await page.clock.runFor(500); assert.equal((await sheetCanvasFrames(page)).length, idle)
-  await page.emulateMedia({ reducedMotion: 'reduce' }); await page.clock.runFor(64)
-  const next = await point(4, 4)
-  await page.evaluate(() => { window.sheetCanvasFrameLog = [] })
-  await page.mouse.click(next.x, next.y); await page.clock.runFor(64)
-  assert.deepEqual((await selection()).primary, { row: 4, column: 4 })
-  const settled = (await sheetCanvasFrames(page)).length
-  await page.clock.runFor(500); assert.equal((await sheetCanvasFrames(page)).length, settled)
+  await page.evaluate(() => window.selectionInputFixture.seed({ freeze: { rows: 2, columns: 2 } }))
+  await select('C3')
+  await page.locator('.canvas-scroll').evaluate(element => { element.scrollTop = 26; element.scrollLeft = 40 })
+  await page.clock.runFor(64)
+  const before = await history(), gridBox = await grid().boundingBox()
+
+  for (const [row, column] of [[4, 4], [3, 3], [0, 0]]) {
+    const target = await page.evaluate(([r, c]) => window.selectionInputFixture.rect(r, c), [row, column])
+    await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2)
+    await page.clock.runFor(32)
+    await page.evaluate(() => { window.sheetCanvasFrameLog = [] })
+    await page.mouse.down()
+    assert.deepEqual((await selection()).primary, { row, column })
+    await page.clock.runFor(32)
+    const [first] = await sheetCanvasFrames(page)
+    const edges = first.rects.filter(rect => rect.color.toLowerCase() === '#3064c7')
+    const x = target.x - gridBox.x, y = target.y - gridBox.y
+    const middleX = x + target.width / 2, middleY = y + target.height / 2
+    assert.ok(edges.some(rect => rect.width === 2 && Math.abs(rect.x - x) <= 1
+      && rect.y <= middleY && rect.y + rect.height > middleY))
+    assert.ok(edges.some(rect => rect.height === 2 && Math.abs(rect.y - y) <= 1
+      && rect.x <= middleX && rect.x + rect.width > middleX))
+    await page.mouse.up()
+  }
+  assert.deepEqual(await history(), before)
 })
 
 test('copy source marks advance until disabled, reduced motion or hidden-page lifecycle stops their Canvas frames', async () => {

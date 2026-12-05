@@ -4,6 +4,7 @@ import { documentTableGrid, documentTableWholeRange, type DocumentTableCellRange
 import { createDocumentTableViewSelection } from '../model/document-table-selection'
 import type { DocumentLayout, LayoutCell, LayoutRect, LayoutTableFragment, LayoutTableRowMetric } from './document-layout-types'
 import { intersectTableRect } from './document-table-measurement'
+import { documentPageAtPoint } from './document-viewport'
 
 export interface DocumentTableHit { cell: LayoutCell; fragment: LayoutTableFragment }
 export interface DocumentTableDragPointer { clientX: number; clientY: number; pointerId: number; ctrlKey: boolean; metaKey: boolean }
@@ -22,7 +23,9 @@ const contains = (rectangle: LayoutRect, x: number, y: number) => rectangle.widt
 
 /** Choose the deepest visible owner, retaining logical coordinates and physical-page affinity. */
 export function hitTestDocumentTable(layout: DocumentLayout, x: number, y: number, tableId?: string): DocumentTableHit | undefined {
-  const cells = layout.cells.filter(cell => cell.tableId && cell.cellId && (!tableId || cell.tableId === tableId) && contains(documentTableVisibleRect(cell), x, y))
+  const page = documentPageAtPoint(layout.pages, x, y)
+  const pageCells = page ? layout.pageContent[page.index]?.cells ?? layout.cells : layout.cells
+  const cells = pageCells.filter(cell => cell.tableId && cell.cellId && (!tableId || cell.tableId === tableId) && contains(documentTableVisibleRect(cell), x, y))
     .sort((left, right) => (right.depth ?? 0) - (left.depth ?? 0) || left.width * left.height - right.width * right.height)
   for (const cell of cells) {
     const fragment = layout.tableFragments?.find(candidate => candidate.tableId === cell.tableId && candidate.page === cell.page

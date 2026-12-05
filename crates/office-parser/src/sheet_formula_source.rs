@@ -1,6 +1,9 @@
 //! Stream native array formula sources through their actual worksheet parts.
 //! Current f text is authoritative; no project copy can override an Office edit.
+//! Relevant worksheet nesting and cell attributes follow ONLYOFFICE x2t
+//! 17bd0351dd86be42e98382086938e18969a4e7ab, Worksheets/SheetData.cpp.
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     io::{BufRead, BufReader, Cursor, Read},
 };
@@ -147,7 +150,6 @@ fn read_dynamic(
 fn attrs<R: BufRead>(
     reader: &NsReader<R>,
     element: &BytesStart<'_>,
-    strict: bool,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut result = BTreeMap::new();
     for attr in element.attributes() {
@@ -159,10 +161,7 @@ fn attrs<R: BufRead>(
         }
         let (namespace, local) = reader.resolver().resolve_attribute(attr.key);
         if !matches!(namespace, quick_xml::name::ResolveResult::Unbound) {
-            if strict {
-                return Err("ARRAY_SOURCE_UNMAPPED: namespaced array formula attributes need their source adapter".into());
-            }
-            continue;
+            return Err("ARRAY_SOURCE_UNMAPPED: namespaced array formula attributes need their source adapter".into());
         }
         let name = local.as_ref().to_owned();
         let value = attr
@@ -175,52 +174,129 @@ fn attrs<R: BufRead>(
     }
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::read_sheet;
+
+    #[test]
+    fn streams_borrowed_coordinates_and_decodes_only_native_formula_content() {
+        let xml = br#"<ss:worksheet xmlns:ss="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:vendor="urn:vendor">
+          <ss:sheetData><ss:row r="2"><ss:c r="B2" s="7" vendor:cm="123"><ss:v>8</ss:v></ss:c>
+            <ss:c cm="&#49;"><ss:f ref="C2:D2" t="array">N(&quot;&amp;&quot;)+<![CDATA[{1,2}]]></ss:f></ss:c>
+            <ss:c><vendor:f ref="D2" t="array">bad()</vendor:f><ss:v>2</ss:v></ss:c>
+          </ss:row><ss:row><ss:c><ss:f>A2</ss:f></ss:c></ss:row></ss:sheetData></ss:worksheet>"#;
+        let result = read_sheet(Cursor::new(xml), &mut 0).expect("worksheet array source parses");
+        assert_eq!(result.formula_points, [(1, 2), (2, 0)]);
+        let source = &result.arrays[&(1, 2)];
+        assert_eq!(source.formula, r#"=N("&")+{1,2}"#);
+        assert_eq!(source.reference, "C2:D2");
+        assert_eq!(source.cell_metadata_index, Some(1));
+    }
+
+    #[test]
+    fn malformed_coordinates_still_reject_an_unusable_array_anchor() {
+        let xml = br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData><row><c r="BAD0"><f t="array" ref="A1">1</f></c></row></sheetData></worksheet>"#;
+        assert_eq!(
+            read_sheet(Cursor::new(xml), &mut 0).err().as_deref(),
+            Some("ARRAY_SOURCE_INVALID: array formula has no valid cell address")
+        );
+    }
+}
+
+fn unqualified_attrs<'input, const COUNT: usize>(
+    element: &'input BytesStart<'_>,
+    names: [&str; COUNT],
+) -> Result<[Option<Cow<'input, str>>; COUNT], String> {
+    let mut values = [const { None }; COUNT];
+    for attribute in element.attributes() {
+        let attribute = attribute.map_err(|error| error.to_string())?;
+        let name = attribute.key.as_ref();
+        if let Some(index) = names.iter().position(|&target| name == target) {
+            values[index] = Some(
+                attribute
+                    .normalized_value(XmlVersion::Implicit1_0)
+                    .map_err(|error| error.to_string())?,
+            );
+        } else if attribute.value.contains('&') && name != "xmlns" && !name.contains(':') {
+            // Preserve validation of unqualified XML entities on other attributes.
+            attribute
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(values)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorksheetElement {
+    Worksheet,
+    SheetData,
+    Row,
+    Cell,
+    Formula,
+    Other,
+}
+
+impl WorksheetElement {
+    fn read<R: BufRead>(
+        parent: Option<Self>,
+        element: &BytesStart<'_>,
+        reader: &NsReader<R>,
+    ) -> Self {
+        let kind = match (parent, element.local_name().as_ref()) {
+            (None, "worksheet") => Self::Worksheet,
+            (Some(Self::Worksheet), "sheetData") => Self::SheetData,
+            (Some(Self::SheetData), "row") => Self::Row,
+            (Some(Self::Row), "c") => Self::Cell,
+            (Some(Self::Cell), "f") => Self::Formula,
+            _ => return Self::Other,
+        };
+        if xlsx_parts::spreadsheet_namespace(reader.resolver().resolve_element(element.name()).0) {
+            kind
+        } else {
+            Self::Other
+        }
+    }
+}
+
 struct Capture {
     point: CellPoint,
     source: NativeCellFormulaPayload,
 }
-fn append(capture: &mut Option<Capture>, value: &str) -> Result<(), String> {
-    if let Some(capture) = capture {
-        if capture.source.formula.len().saturating_add(value.len()) > MAX_FORMULA_BYTES {
-            return Err("ARRAY_SOURCE_LIMIT: formula exceeds 32768 bytes".into());
-        }
-        capture.source.formula.push_str(value);
+fn append(capture: &mut Capture, value: &str) -> Result<(), String> {
+    if capture.source.formula.len().saturating_add(value.len()) > MAX_FORMULA_BYTES {
+        return Err("ARRAY_SOURCE_LIMIT: formula exceeds 32768 bytes".into());
     }
+    capture.source.formula.push_str(value);
     Ok(())
 }
 fn read_sheet<R: BufRead>(input: R, source_bytes: &mut usize) -> Result<WorksheetFormulas, String> {
     let mut reader = NsReader::from_reader(input);
     let mut buffer = Vec::new();
-    let mut path: Vec<(String, bool)> = Vec::new();
+    let mut path = Vec::<WorksheetElement>::new();
     let mut last_row = None::<Option<u32>>;
     let mut next_col = None::<u16>;
     let mut cell = None;
     let mut capture: Option<Capture> = None;
     let mut result = WorksheetFormulas::default();
-    let is_path = |path: &[(String, bool)], expected: &[&str]| {
-        path.len() == expected.len()
-            && path
-                .iter()
-                .zip(expected)
-                .all(|((name, native), expected)| *native && name.as_str() == *expected)
-    };
     loop {
         let event = reader
             .read_event_into(&mut buffer)
             .map_err(|error| error.to_string())?;
         match event {
             Event::Start(ref element) | Event::Empty(ref element) => {
-                let name = element.local_name().as_ref().to_owned();
-                let native = xlsx_parts::spreadsheet_namespace(
-                    reader.resolver().resolve_element(element.name()).0,
-                );
+                let kind = WorksheetElement::read(path.last().copied(), element, &reader);
                 let empty = matches!(&event, Event::Empty(_));
                 if capture.is_some() {
                     return Err("ARRAY_SOURCE_UNMAPPED: nested markup inside native formula".into());
                 }
-                if native && name == "row" && is_path(&path, &["worksheet", "sheetData"]) {
-                    let attributes = attrs(&reader, element, false)?;
-                    let row = match attributes.get("r") {
+                if kind == WorksheetElement::Row {
+                    let [reference] = unqualified_attrs(element, ["r"])?;
+                    let row = match reference {
                         Some(reference) => reference
                             .parse::<u32>()
                             .ok()
@@ -233,11 +309,11 @@ fn read_sheet<R: BufRead>(input: R, source_bytes: &mut usize) -> Result<Workshee
                     last_row = Some(row.filter(|&row| row <= MAX_ROW));
                     next_col = Some(0);
                 }
-                if native && name == "c" && is_path(&path, &["worksheet", "sheetData", "row"]) {
-                    let attributes = attrs(&reader, element, false)?;
+                if kind == WorksheetElement::Cell {
+                    let [reference, metadata_index] = unqualified_attrs(element, ["r", "cm"])?;
                     let point = last_row
                         .flatten()
-                        .and_then(|row| match attributes.get("r") {
+                        .and_then(|row| match reference.as_deref() {
                             Some(reference) => {
                                 office_io_common::sheet_table_source::range(reference)
                                     .filter(|bounds| {
@@ -250,8 +326,7 @@ fn read_sheet<R: BufRead>(input: R, source_bytes: &mut usize) -> Result<Workshee
                     next_col = point
                         .and_then(|(_, col)| col.checked_add(1))
                         .filter(|&col| col <= MAX_COLUMN);
-                    let metadata_index = attributes
-                        .get("cm")
+                    let metadata_index = metadata_index
                         .map(|value| {
                             value
                                 .trim()
@@ -261,8 +336,7 @@ fn read_sheet<R: BufRead>(input: R, source_bytes: &mut usize) -> Result<Workshee
                         .transpose()?;
                     cell = point.map(|point| (point, metadata_index.filter(|&index| index != 0)));
                 }
-                if native && name == "f" && is_path(&path, &["worksheet", "sheetData", "row", "c"])
-                {
+                if kind == WorksheetElement::Formula {
                     if let Some((point, _)) = cell {
                         if result.formula_points.len() == MAX_SOURCE_BYTES / size_of::<CellPoint>()
                         {
@@ -272,9 +346,9 @@ fn read_sheet<R: BufRead>(input: R, source_bytes: &mut usize) -> Result<Workshee
                         }
                         result.formula_points.push(point);
                     }
-                    let mut attributes = attrs(&reader, element, false)?;
-                    if attributes.get("t").map(String::as_str) == Some("array") {
-                        attributes = attrs(&reader, element, true)?;
+                    let [formula_type] = unqualified_attrs(element, ["t"])?;
+                    if formula_type.as_deref() == Some("array") {
+                        let attributes = attrs(&reader, element)?;
                         let (point, cell_metadata_index) = cell.ok_or(
                             "ARRAY_SOURCE_INVALID: array formula has no valid cell address",
                         )?;
@@ -309,16 +383,20 @@ fn read_sheet<R: BufRead>(input: R, source_bytes: &mut usize) -> Result<Workshee
                     }
                 }
                 if !empty {
-                    path.push((name, native));
-                } else if native && name == "c" {
+                    path.push(kind);
+                } else if kind == WorksheetElement::Cell {
                     cell = None;
                 }
             }
             Event::Text(value) => {
-                append(&mut capture, &value.xml_content(XmlVersion::Implicit1_0))?
+                if let Some(capture) = capture.as_mut() {
+                    append(capture, &value.xml_content(XmlVersion::Implicit1_0))?;
+                }
             }
             Event::CData(value) => {
-                append(&mut capture, &value.xml_content(XmlVersion::Implicit1_0))?
+                if let Some(capture) = capture.as_mut() {
+                    append(capture, &value.xml_content(XmlVersion::Implicit1_0))?;
+                }
             }
             Event::GeneralRef(value) => {
                 let text = if let Some(character) = value
@@ -331,10 +409,13 @@ fn read_sheet<R: BufRead>(input: R, source_bytes: &mut usize) -> Result<Workshee
                         .ok_or("unknown native formula XML entity")?
                         .to_owned()
                 };
-                append(&mut capture, &text)?;
+                if let Some(capture) = capture.as_mut() {
+                    append(capture, &text)?;
+                }
             }
             Event::End(_) => {
-                if is_path(&path, &["worksheet", "sheetData", "row", "c", "f"]) {
+                let kind = path.pop();
+                if kind == Some(WorksheetElement::Formula) {
                     if let Some(mut current) = capture.take() {
                         if current.source.formula.trim().is_empty() {
                             return Err(
@@ -371,10 +452,9 @@ fn read_sheet<R: BufRead>(input: R, source_bytes: &mut usize) -> Result<Workshee
                         }
                     }
                 }
-                if is_path(&path, &["worksheet", "sheetData", "row", "c"]) {
+                if kind == Some(WorksheetElement::Cell) {
                     cell = None;
                 }
-                path.pop();
             }
             Event::DocType(_) => return Err("native formula worksheet DTDs are unsupported".into()),
             Event::Eof => break,

@@ -3,12 +3,12 @@ import { DOCUMENT_REVIEW_COMMANDS, type DocumentReviewPanelAction } from '../../
 import { DOCUMENT_SPELLING_COMMANDS } from '../../api/document-spelling-commands'
 import type { DocumentBlock, DocumentModel } from '../../domain/model'
 import {
-  AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowLeft, ArrowRight, ArrowUp, Bold, Bookmark, Brush, CalendarDays, Check, ChevronDown,
-  ClipboardPaste, CodeXml, Columns3, Copy, Expand, FileCog, Grid2X2, ImagePlus,
-  IndentDecrease, IndentIncrease, Italic, Layers2, Link, List, ListOrdered, ListTodo, ListTree, LockKeyhole, MessageSquarePlus,
+  AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowLeft, ArrowRight, ArrowUp, Bold, Bookmark, Brush, CalendarDays, Check,
+  ClipboardPaste, CodeXml, Columns3, Copy, Expand, FileCog, FilePenLine, Grid2X2, ImagePlus,
+  IndentDecrease, IndentIncrease, Italic, Layers2, Link, List, ListCollapse, ListOrdered, ListPlus, ListTodo, ListTree, LockKeyhole, MessageSquarePlus,
   Mail, Minimize, Omega, Palette, PanelTop, Printer, Redo2, RemoveFormatting, Scissors, Search, FileText,
   PaintBucket, SeparatorHorizontal, ShieldCheck, Sigma, Smile, SpellCheck, SquareCheckBig, Strikethrough, Subscript, Superscript,
-  TextCursorInput, Trash2, Underline, Undo2, X, Quote, MessageSquareText,
+  TextCursorInput, Trash2, Type, Underline, Undo2, X, Quote, MessageSquareText,
 } from 'lucide-vue-next'
 import type { DocumentCommand } from '../../features/document/commands/document-commands'
 import { documentStructureCommandFromMenu } from './document-structure-ribbon'
@@ -325,12 +325,12 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       },
       { ...action('doc-controls', '内容控件', SquareCheckBig, 'doc.operation.insert-content-control', 'richText', { order: 7.1, showLabel: true, disabled: context.editingDisabled || !context.contentControlsAvailable, disabledReason: '内容控件需要连接文档命令服务', gridLayout: { row: 2, column: 1, showLabel: true } }), type: 'split', children: [
         ...[
-          { type: 'richText', title: '富文本控件', icon: TextCursorInput },
-          { type: 'text', title: '纯文本控件', icon: TextCursorInput },
+          { type: 'richText', title: '富文本控件', icon: FilePenLine },
+          { type: 'text', title: '纯文本控件', icon: Type },
           { type: 'picture', title: '图片控件', icon: ImagePlus },
           { type: 'checkbox', title: '复选框控件', icon: SquareCheckBig },
-          { type: 'comboBox', title: '组合框控件', icon: ChevronDown },
-          { type: 'dropDownList', title: '下拉列表控件', icon: ChevronDown },
+          { type: 'comboBox', title: '组合框控件', icon: ListPlus },
+          { type: 'dropDownList', title: '下拉列表控件', icon: ListCollapse },
           { type: 'date', title: '日期控件', icon: CalendarDays },
           { type: 'repeatingSection', title: '重复节控件', icon: Copy },
           { type: 'group', title: '分组控件', icon: Layers2 },

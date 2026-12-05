@@ -19,7 +19,7 @@ import { documentSelectionForContextMenu } from '../../features/document/model/d
 import { isDocumentClipboardImageType, type DocumentClipboardData, type DocumentPasteMode } from '../../features/document/services/document-clipboard'
 import { sceneFromDocument, sceneOffset, type DocumentSceneInteractionTheme, type DocumentViewport } from '../../features/document/rendering/document-scene'
 import type { OfficePresenceMember } from '../../features/collaboration/office-presence-value'
-import { documentRectScrollOffset, documentViewportLocation, zoomedDocumentScrollOffset, type DocumentScrollOffset, type DocumentViewportLocation } from '../../features/document/layout/document-viewport'
+import { documentPageAtPoint, documentRectScrollOffset, documentViewportLocation, zoomedDocumentScrollOffset, type DocumentScrollOffset, type DocumentViewportLocation } from '../../features/document/layout/document-viewport'
 import { codeBlockData } from '../../features/document/code-blocks/code-blocks.ts'
 import { documentStructuredBlockAtSelection } from '../../features/document/commands/document-structure-commands'
 import { clampDocumentCodeScrollOffsets, documentCodeCaretScrollOffset, documentCodeScrollRegions, projectDocumentCodeScroll } from '../../features/document/layout/document-code-scroll'
@@ -1260,7 +1260,7 @@ watch([() => props.permissionContext, () => props.model.permissionRules], clearN
 
 function storyAt(pos: { x: number; y: number } | undefined): StoryLocation | undefined {
   if (!pos || !props.storiesEnabled || inspectionActive.value || props.host?.kind === 'note') return
-  const page = layout.value.pages.find(p => pos.x >= p.x && pos.x <= p.x + p.width && pos.y >= p.y && pos.y <= p.y + p.height)
+  const page = documentPageAtPoint(layout.value.pages, pos.x, pos.y)
   const entry = page && layout.value.pageHeaderFooters[page.index]
   if (!page || !entry || page.isParityBlank) return
   if (!props.host && !props.story && pos.x >= page.content.x && pos.x <= page.content.x + page.content.width
@@ -1274,6 +1274,9 @@ function storyAt(pos: { x: number; y: number } | undefined): StoryLocation | und
 function pointerDown(event: PointerEvent) {
   clearContentControlHover()
   if (!active || disposed || event.button !== 0 || composing.value || storyComposing.value) return
+  clearHyperlinkHover()
+  emit('hyperlink-hover-end')
+  clearNoteHover()
   nextPasteMode = 'source'
   tableKeyboardCursor = undefined
   const coordinates = coordinatesFromEvent(event)
@@ -1485,16 +1488,19 @@ function pointerMove(event: PointerEvent) {
   if(drawingPointerMove(event))return
   if (shapePointerMove(event)) return
   if (imageGesture.value?.pointerId === event.pointerId) { event.preventDefault(); moveImageGesture(event); startDragAutoscroll(event, 'image'); return }
+  if (selectionPointerId.value === event.pointerId) {
+    if (dragSelectionSource !== props.model) { cancelSelectionDrag(); return }
+    updateDragSelection(event)
+    startDragAutoscroll(event, 'selection')
+    return
+  }
   const coordinates = coordinatesFromEvent(event)
   updateContentControlHover(event)
   updateHyperlinkHover(coordinates)
   updateNoteHover(coordinates)
   const tableHit = coordinates && !legacyStoryActive.value ? hitTestDocumentTable(editingLayout.value, coordinates.x, coordinates.y) : undefined
-  if (!composing.value && !storyComposing.value) hoverTable.value = tableHit
-  if (selectionPointerId.value !== event.pointerId) return
-  if (dragSelectionSource !== props.model) { cancelSelectionDrag(); return }
-  updateDragSelection(event)
-  startDragAutoscroll(event, 'selection')
+  if (!composing.value && !storyComposing.value
+    && (hoverTable.value?.cell !== tableHit?.cell || hoverTable.value?.fragment !== tableHit?.fragment)) hoverTable.value = tableHit
 }
 function clearHyperlinkHover() {
   if (hyperlinkHoverTimer) clearTimeout(hyperlinkHoverTimer)
@@ -1514,7 +1520,8 @@ function updateHyperlinkHover(coordinates: { x: number; y: number } | undefined)
   if (!active || disposed || composing.value || storyComposing.value || selectionPointerId.value !== undefined || legacyStoryActive.value || !coordinates) {
     clearHyperlinkHover(); emit('hyperlink-hover-end'); return
   }
-  const line = editingLayout.value.lines.find(line => coordinates.y >= line.y && coordinates.y < line.y + line.height
+  const geometry = editingLayout.value, page = documentPageAtPoint(geometry.pages, coordinates.x, coordinates.y)
+  const line = (page ? geometry.pageContent[page.index]?.lines ?? [] : geometry.lines).find(line => coordinates.y >= line.y && coordinates.y < line.y + line.height
     && line.glyphs.some(glyph => coordinates.x >= glyph.x && coordinates.x < glyph.x + glyph.width))
   const point = line && hitTestDocument(editingLayout.value, coordinates.x, coordinates.y)
   if (!point) { clearHyperlinkHover(); emit('hyperlink-hover-end'); return }
@@ -1534,16 +1541,14 @@ function updateHyperlinkHover(coordinates: { x: number; y: number } | undefined)
 function updateDragSelection(event: Pick<PointerEvent, 'clientX' | 'clientY' | 'pointerId'>) {
   if (selectionPointerId.value !== event.pointerId || dragSelectionSource !== props.model) return
   const coordinates = coordinatesFromEvent(event)
-  const tableHit = coordinates && !legacyStoryActive.value ? hitTestDocumentTable(editingLayout.value, coordinates.x, coordinates.y, tableDragAnchor?.fragment.tableId) : undefined
+  if (!coordinates) return
   if (storyDragAnchor) {
-    const point = coordinatesFromEvent(event)
-    if (point) {
-      const offset = hitTestDocumentStory(documentStoryLayoutLines(layout.value, storyDragAnchor.location), point.x, point.y)
-      focusStory(Math.min(storyDragAnchor.offset, offset), Math.max(storyDragAnchor.offset, offset))
-    }
+    const offset = hitTestDocumentStory(documentStoryLayoutLines(layout.value, storyDragAnchor.location), coordinates.x, coordinates.y)
+    focusStory(Math.min(storyDragAnchor.offset, offset), Math.max(storyDragAnchor.offset, offset))
     return
   }
   if (!dragAnchor && !tableDragAnchor) return
+  const tableHit = tableDragAnchor && !legacyStoryActive.value ? hitTestDocumentTable(editingLayout.value, coordinates.x, coordinates.y, tableDragAnchor.fragment.tableId) : undefined
   if (tableDragAnchor && tableHit && tableDragAnchor.fragment.tableId === tableHit.fragment.tableId
     && (!dragAnchor || tableDragAnchor.cell.cellId !== tableHit.cell.cellId || props.selection.tableSelection)) {
     const range = documentTableRangeBetweenHits(editingModel.value, tableDragAnchor, tableHit, props.selection)
@@ -1551,9 +1556,9 @@ function updateDragSelection(event: Pick<PointerEvent, 'clientX' | 'clientY' | '
     return
   }
   if (!dragAnchor) return
-  const point = pointFromEvent(event)
+  const point = hitTestDocument(editingLayout.value, coordinates.x, coordinates.y)
   if (point) {
-    const latexHit = coordinates && hitTestDocumentLatex(editingModel.value, editingLayout.value, coordinates.x, coordinates.y)
+    const latexHit = hitTestDocumentLatex(editingModel.value, editingLayout.value, coordinates.x, coordinates.y)
     const focus = latexHit ? documentLatexDragAnchor(editingModel.value, latexHit.selection, dragAnchor) : point
     const anchor = latexDragSelection ? documentLatexDragAnchor(editingModel.value, latexDragSelection, focus) : dragAnchor
     select({ anchor, focus })

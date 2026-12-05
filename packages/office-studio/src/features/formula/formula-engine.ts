@@ -202,6 +202,7 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
   const sheetsByName = new Map(workbook.sheets.map((sheet) => [sheet.name.toLocaleLowerCase(), sheet]))
   const memo = new Map<string, FormulaValue>()
   const arrays = new Map<string, { address: FormulaCellAddress; array: FormulaArrayResult }>()
+  const blockedSpills = new Set<string>()
   const maxCalculatedCells = options.maxCalculatedCells ?? 1_000_000
   if (!Number.isSafeInteger(maxCalculatedCells) || maxCalculatedCells < 0 || maxCalculatedCells > 16_000_000) throw new FormulaEvaluationAborted('COMPUTE_INVALID_INPUT', '工作簿公式累计输出预算无效')
   let calculatedCellCount = 0
@@ -407,6 +408,7 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
     observedReads.begin(key)
     iteration.begin(key)
     active.push(key)
+    blockedSpills.delete(key)
     customOrdinals.set(key, 0)
     if (options.randomSeed !== undefined) randomSequences.set(key, formulaRandomSequence(options.randomSeed,
       key + current.formula + (iteration.solving ? `/cycle/${iteration.cycleIndex}` : '')))
@@ -440,7 +442,10 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
           for (const owner of circular) iteration.read(owner, key)
           discardArray(key); result = iteration.circular([key, ...circular])
         }
-        else if (overlap || (array.rows * array.columns > 1 || !array.presentations) && formulaSpillBlocked(workbook, sheet, address, array, options.canSpillRange)) result = formulaError('#SPILL!')
+        else if (overlap || (array.rows * array.columns > 1 || !array.presentations) && formulaSpillBlocked(workbook, sheet, address, array, options.canSpillRange)) {
+          blockedSpills.add(key)
+          result = formulaError('#SPILL!')
+        }
         else { storeArray(key, address, array); result = array.values[0]! }
       } else result = normalizeResult(runtime, environment.resolve)
       if (environment.source?.dateResult && typeof result === 'number') {
@@ -560,26 +565,31 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
       const cell = sheet.cells[key]!
       yield
       if (!cell.formula) continue
-      if (initialCached.has(formulaCellKey({ sheetId: sheet.id, row: cell.row, column: cell.col }))) continue
-      const value = memo.get(formulaCellKey({ sheetId: sheet.id, row: cell.row, column: cell.col }))
+      const formulaKey = formulaCellKey({ sheetId: sheet.id, row: cell.row, column: cell.col })
+      if (initialCached.has(formulaKey)) continue
+      const value = memo.get(formulaKey)
       if (value === undefined) continue
       const scalar: CellScalar = isFormulaError(value) ? value.code : value
       const display = isFormulaError(value) ? value.code
         : formatSheetValue(scalar, cell.style.numberFormat, workbook.date1904, options.numberFormatLocale) ?? displayFormulaValue(value)
       const errorCode = isFormulaError(value) ? value.code : undefined
-      const array = arrays.get(formulaCellKey({ sheetId: sheet.id, row: cell.row, column: cell.col }))?.array
+      const array = arrays.get(formulaKey)?.array
       const spill = array && !isNativeFixedArrayFormula(cell) && (array.rows * array.columns > 1 || !array.presentations) ? { version: 1 as const, rows: array.rows, columns: array.columns } : undefined
+      const blockedSpill = errorCode === '#SPILL!' && blockedSpills.has(formulaKey) ? cell.formula : undefined
       const presentation = array?.presentations?.[0]
-      const calendar = calendarValues.get(formulaCellKey({ sheetId: sheet.id, row: cell.row, column: cell.col }))
+      const calendar = calendarValues.get(formulaKey)
       const dateSource = calendar && calendar.targetValue === value ? { version: 1, date1904: calendar.date1904, value: calendar.value,
         targetDate1904: workbook.date1904, targetValue: calendar.targetValue, targetFormula: cell.formula } : undefined
       if (cell.value === scalar && cell.display === display && cell.dataType === 'formula' && cell.cachedDataType === valueType(value)
         && cell.metadata?.formulaError === errorCode && JSON.stringify(cell.metadata?.formulaSpill) === JSON.stringify(spill)
+        && cell.metadata?.formulaSpillBlocked === blockedSpill
         && JSON.stringify(cell.metadata?.formulaPresentation) === JSON.stringify(presentation)
         && (!dateSource || JSON.stringify(cell.metadata?.chartDependencyDateSource) === JSON.stringify(dateSource))) continue
       const metadata = { ...cell.metadata }
       if (spill) metadata.formulaSpill = spill
       else delete metadata.formulaSpill
+      if (blockedSpill) metadata.formulaSpillBlocked = blockedSpill
+      else delete metadata.formulaSpillBlocked
       if (presentation) metadata.formulaPresentation = presentation
       else delete metadata.formulaPresentation
       if (dateSource) metadata.chartDependencyDateSource = dateSource

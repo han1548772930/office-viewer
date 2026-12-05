@@ -71,3 +71,16 @@ core/OOXML/Common/SimpleTypes_Spreadsheet.cpp at the same pinned revision.
 The Rust adapter handles legacy names, cascaded style resets and SpreadsheetML
 color roles; the standard XLSX writer and shared Canvas/WebGPU scene use the
 project model rather than legacy upstream styling state. No UI assets copied.
+
+Legacy print import uses CWorksheet::ReadWorksheetOptions from
+core/OOXML/XlsxFormat/Worksheets/SheetData.cpp at 17bd0351dd86. The Rust adapter
+uses the existing XLSX print projection, preserves native printer settings and
+manual breaks, and maps workbook-qualified Print_Area and Print_Titles ranges.
+Supplemental file semantics: Microsoft Office 2003 XML Reference Schemas,
+Introduction to SpreadsheetML, section Setting Up for Printing.
+https://m8y.org/Microsoft_Office_2003_XML_Reference_Schemas/Help/html/spreadsheetml_HV01151864.htm
+
+The dynamic array export follows the pinned ONLYOFFICE 9.4 cell SDK's XLDAPR
+anchor registration and SpreadsheetML writer error cache compatibility. The
+Rust writer retains the array anchor when it is blocked and uses the #VALUE!
+file cache for the live #SPILL! error, which Excel restores on recalculation.

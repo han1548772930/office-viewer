@@ -1,8 +1,31 @@
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentNoteLabel } from '../notes/document-note-numbering'
 import { documentEffectiveSectionSetup } from '../services/document-settings'
-import type { LayoutPage } from './document-layout-types'
-import type { DocumentFlowPageFrame } from './document-section-flow'
+import type { DocumentLayout, LayoutPage } from './document-layout-types'
+import type { DocumentFlowPageFrame, DocumentSectionFlow } from './document-section-flow'
+
+export interface DocumentFootnoteReferenceFrame { label: DocumentNoteLabel; page: number; column?: number }
+
+/** Keep only physical body columns. A sibling block or table cell still has
+ * its parent flow's column, whereas an auxiliary story has its own numbering. */
+export function documentFootnoteReferenceColumns(layout: DocumentLayout): ReadonlyMap<string, { page: number; column: number }> {
+  const result = new Map<string, { page: number; column: number }>()
+  for (const line of layout.lines) {
+    if (line.repeatedHeader || line.host || line.column === undefined) continue
+    for (const { note } of line.glyphs) if (note?.noteKind === 'footnote' && note.role === 'reference' && !result.has(note.noteId)) {
+      result.set(note.noteId, { page: line.page, column: line.column })
+    }
+  }
+  return result
+}
+
+/** SDK oaa receives the body page and column. Respect that lower bound when
+ * the author ties note columns to the section. A preceding note may already
+ * have consumed this destination, so the stream only moves forward. */
+export function advanceToDocumentFootnoteReference(flow: DocumentSectionFlow, reference: DocumentFootnoteReferenceFrame): void {
+  if (reference.label.settings.columnCount !== 0 || reference.page !== flow.page.index || reference.column === undefined) return
+  while (flow.column.index < reference.column && flow.column.index + 1 < flow.section.columns.length) flow.nextColumn()
+}
 
 /** ONLYOFFICE Word SDK 9.4.0, sdkjs/word/sdk-all.js:12700-12702
  * (onlyoffice-web-comp 99dbe255893b82fba46b82b337c571eb7d41f668): opening footnote

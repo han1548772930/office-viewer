@@ -454,7 +454,8 @@ export function applyCellValue(cell: SpreadsheetCell | undefined, row: number, c
     delete next.metadata.officeCellBodySource; delete next.metadata.officeSheetCellImageProjection
     delete next.metadata.clipboardHtml; delete next.metadata.clipboardHtmlOriginal
     delete next.metadata.tableCalculatedColumn; delete next.metadata.nativeFormula; delete next.metadata.unresolvedNativeFormula
-    delete next.metadata.formulaSpill; delete next.metadata.formulaSpillOwner; delete next.metadata.formulaPresentation
+    delete next.metadata.formulaSpill; delete next.metadata.formulaSpillBlocked; delete next.metadata.formulaSpillOwner
+    delete next.metadata.formulaPresentation
     delete next.metadata.formulaError; delete next.metadata.formulaHyperlink; delete next.metadata.formulaImage
     delete next.metadata.chartDependencyDateSource
   }

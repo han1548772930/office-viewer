@@ -9,7 +9,7 @@ function checksum(view: DataView, start: number, length: number): number {
 }
 /** FontFace cannot choose an arbitrary TTC index. Extract the real selected
  * sfnt with relocated tables and the standard head checksum adjustment. */
-export function extractDocumentFontFace(bytes: Uint8Array, faceIndex = 0): Uint8Array {
+export function extractDocumentFontFace(bytes: Uint8Array, faceIndex = 0): Uint8Array<ArrayBuffer> {
   if (bytes.byteLength < 12 || bytes.byteLength > 64 * 1024 * 1024 || !Number.isSafeInteger(faceIndex) || faceIndex < 0) throw new DocumentFontAssetError('DOC_FONT_INVALID', '字体文件或字面索引无效。')
   const source = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), collection = tagAt(source, 0) === 'ttcf'
   let face = 0

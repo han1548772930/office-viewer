@@ -3,6 +3,7 @@ import { test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { FormulaReadObserver } from '../src/features/formula/formula-read-observer.ts'
 import { createFormulaRecalculationSession, evaluateFormula, evaluateFormulaArray, recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
+import { nativeFormulaValueOnly } from '../src/features/sheet-protection/sheet-native-capabilities.ts'
 
 // Behavioral drafts for the unified validation phase; this file has not been run.
 const error = code => ({ kind: 'error', code })
@@ -48,6 +49,27 @@ test('independent spills supply direct, sparse range and spill-operator reads be
   assert.equal(result.workbook.sheets[0].cells['0:4'].value, 10)
   assert.equal(evaluateFormula('=B2', workbook, sheet.id), 4)
   assert.ok(result.graph.dependents.get('data!0:0').has('data!0:3'))
+})
+
+test('blocked dynamic anchors retain their identity until the obstruction is removed', () => {
+  const { workbook, sheet } = sample([[0, 0, '=SEQUENCE(1,2)'], [1, 0, '=A1']])
+  sheet.cells['0:1'] = createCell(0, 1, 9)
+  const blocked = recalculateWorkbookFormulas(workbook).workbook
+  assert.equal(blocked.sheets[0].cells['0:0'].metadata.formulaSpillBlocked, '=SEQUENCE(1,2)')
+  assert.equal(blocked.sheets[0].cells['0:0'].metadata.formulaSpill, undefined)
+  const protectedView = nativeFormulaValueOnly(blocked.sheets[0].cells['0:0'])
+  assert.equal(protectedView.formula, null)
+  assert.equal(protectedView.metadata?.formulaSpillBlocked, undefined)
+  assert.equal(protectedView.value, '#SPILL!')
+  assert.equal(blocked.sheets[0].cells['1:0'].value, '#SPILL!')
+  assert.equal(blocked.sheets[0].cells['1:0'].metadata.formulaSpillBlocked, undefined)
+
+  delete blocked.sheets[0].cells['0:1']
+  const unblocked = recalculateWorkbookFormulas(blocked).workbook.sheets[0].cells
+  assert.equal(unblocked['0:0'].metadata.formulaSpillBlocked, undefined)
+  assert.deepEqual(unblocked['0:0'].metadata.formulaSpill, { version: 1, rows: 1, columns: 2 })
+  assert.equal(unblocked['0:1'].value, 2)
+  assert.equal(unblocked['1:0'].value, 1)
 })
 
 test('recalculation and expression evaluation retain the same seed for a disabled IFERROR cycle', () => {

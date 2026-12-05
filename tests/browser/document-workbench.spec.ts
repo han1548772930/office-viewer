@@ -47,6 +47,39 @@ test('an antdv-next font selection retains the Canvas text range', async ({ page
   expect(result.fontFamilies).toContain('Georgia')
 })
 
+test('Canvas drag commits the selection between the visible text positions', async ({ page }) => {
+  const text = 'Drag text stays selected'
+  await page.getByLabel('文档文字输入').focus()
+  await page.keyboard.insertText(text)
+  const target = () => page.evaluate(value => {
+    const scroller = document.querySelector<HTMLElement>('.document-scroll')
+    let component = document.querySelector<HTMLElement>('.document-workbench')?.__vueParentComponent
+    while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
+    type Layout = import('../../packages/office-studio/src/features/document/layout/document-layout').DocumentLayout
+    type Selection = import('../../packages/office-studio/src/features/document/model/document-model').DocumentSelection
+    const state = component?.setupState as { canvasRef?: { getLayout(): Layout }; selection?: Selection; zoom?: number } | undefined
+    const layout = state?.canvasRef?.getLayout()
+    const line = layout?.lines.find(line => line.glyphs.map(glyph => glyph.text).join('') === value)
+    const first = line?.glyphs[0], last = line?.glyphs.at(-1)
+    if (!scroller || !layout || !line || !first || !last) return undefined
+    const bounds = scroller.getBoundingClientRect(), scale = (state?.zoom ?? 100) / 100
+    const x = bounds.left + Math.max(0, (scroller.clientWidth - layout.width * scale) / 2) - scroller.scrollLeft
+    const y = bounds.top + (line.y + line.height / 2) * scale - scroller.scrollTop
+    return { start: x + (first.x + first.width * 0.1) * scale, end: x + (last.x + last.width * 0.9) * scale, y,
+      selection: state?.selection, paragraph: line.target.blockId }
+  }, text)
+  await expect.poll(async () => (await target())?.paragraph).toBeTruthy()
+  const positions = (await target())!
+  await page.mouse.move(positions.start, positions.y)
+  await page.mouse.down()
+  await page.mouse.move(positions.end, positions.y, { steps: 8 })
+  await page.mouse.up()
+  await expect.poll(async () => {
+    const selection = (await target())?.selection
+    return [selection?.anchor.blockId, selection?.anchor.offset, selection?.focus.blockId, selection?.focus.offset]
+  }).toEqual([positions.paragraph, 0, positions.paragraph, text.length])
+})
+
 test('Canvas input bridge commits Chinese composition as one undoable edit', async ({ page }) => {
   const bridge = page.getByLabel('文档文字输入')
   await bridge.focus()
@@ -222,19 +255,20 @@ test('Canvas revisions persist and decisions are one undoable edit', async ({ pa
   await bridge.focus()
   await page.keyboard.insertText('Base')
   await expect.poll(async () => (await snapshot(page)).text).toBe('Base')
-  await bridge.press('Home')
+  await bridge.press('Control+Home')
 
   const ribbon = page.getByTestId('workbench-ribbon')
   await ribbon.getByRole('tab', { name: '协作', exact: true }).click()
-  await ribbon.getByRole('button', { name: '跟踪更改', exact: true }).click()
+  await ribbon.getByRole('button', { name: '跟踪更改选项', exact: true }).click()
+  await page.getByRole('menuitem', { name: '为所有人开启', exact: true }).click()
   await bridge.focus()
   await page.keyboard.insertText('新增🙂')
   await expect.poll(async () => (await snapshot(page)).text).toBe('新增🙂Base')
   await ribbon.getByRole('button', { name: '下一处', exact: true }).click()
   const panel = page.getByRole('dialog', { name: '审阅修订' })
   const change = panel.getByRole('listitem').filter({ hasText: '新增🙂' })
-  await expect(change.getByRole('button', { name: '定位', exact: true })).toHaveClass(/ant-btn-primary/)
-  await change.getByRole('button', { name: '拒绝', exact: true }).click()
+  await expect(change.getByRole('button', { name: /^定\s*位$/ })).toHaveClass(/ant-btn-primary/)
+  await change.getByRole('button', { name: /^拒\s*绝$/ }).click()
   await expect.poll(async () => (await snapshot(page)).text).toBe('Base')
   await expect(change).toHaveCount(0)
   await bridge.focus()
@@ -280,9 +314,9 @@ test('DOCX review-only protection tracks Canvas typing and survives saving and r
     while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
     const studio = component?.props.studio as Studio | undefined
     if (!studio) throw new Error('The document workbench is required')
-    const url = new URL('/packages/office-studio/src/api/facade.ts', location.origin).href
-    const { FOffice } = await import(/* @vite-ignore */ url) as typeof import('../../packages/office-studio/src/api/facade')
-    const office = FOffice.newAPI(studio), source = studio.getDocumentModel(studio.activeDocumentId)
+    const runtime = '/src/runtime.ts'
+    const { officeAPI: office } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+    const source = studio.getDocumentModel(studio.activeDocumentId)
     if (!source) throw new Error('The fixture document is missing')
     const bytes = await office.exportDocBySnapshotAsync({ ...source, name: 'review-only-source', metadata: { ...source.metadata,
       documentReviewProtection: { edit: 'trackedChanges', enforcement: '1', cryptAlgorithmSid: '14', cryptSpinCount: '4',
@@ -298,7 +332,7 @@ test('DOCX review-only protection tracks Canvas typing and survives saving and r
   expect(imported).toEqual({ tracking: true, global: false, protection: { mode: 'trackedChanges', enforced: true, reviewOnly: true, passwordRequired: true } })
 
   await bridge.focus()
-  await bridge.press('Home')
+  await bridge.press('Control+Home')
   await page.keyboard.insertText('新🙂')
   await expect.poll(async () => (await snapshot(page)).text).toBe('新🙂Old text')
   await bridge.press('Control+Z')
@@ -313,9 +347,9 @@ test('DOCX review-only protection tracks Canvas typing and survives saving and r
     while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
     const studio = component?.props.studio as Studio | undefined
     if (!studio) throw new Error('The document workbench is required')
-    const url = new URL('/packages/office-studio/src/api/facade.ts', location.origin).href
-    const { FOffice } = await import(/* @vite-ignore */ url) as typeof import('../../packages/office-studio/src/api/facade')
-    const office = FOffice.newAPI(studio), doc = office.getActiveDocument()
+    const runtime = '/src/runtime.ts'
+    const { officeAPI: office } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+    const doc = office.getActiveDocument()
     if (!doc) throw new Error('The imported document is missing')
     const denied = (action: () => unknown) => { try { action(); return false } catch { return true } }
     const checks = [denied(() => doc.setLocalRevisionTracking(false)), denied(() => doc.setRevisionTracking(false)),

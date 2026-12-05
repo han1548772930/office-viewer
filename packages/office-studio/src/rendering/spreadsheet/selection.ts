@@ -2,7 +2,8 @@ import type { GridRange, GridViewport, SpreadsheetGeometry } from './layout.ts'
 import type { DrawCommand, LineCommand, RectCommand, RenderRect } from '../contracts.ts'
 import { resolveSheetFillTarget, sheetFillPointerTarget } from '../../features/sheet-workbench/sheet-fill-target.ts'
 
-export const SHEET_SELECTION_STROKE_WIDTH = 1
+export const SHEET_SELECTION_STROKE_WIDTH = 2
+export const SHEET_GUIDE_STROKE_WIDTH = 1
 export const SHEET_SELECTION_HANDLE_SIZE = 6
 const SHEET_SELECTION_HANDLE_HIT_SIZE = 14
 
@@ -17,7 +18,7 @@ function sheetRangePaneOutline(geometry: SpreadsheetGeometry, range: GridRange, 
     || !pane.rows.some(row => row >= range.startRow && row <= range.endRow)
     || !pane.columns.some(column => column >= range.startColumn && column <= range.endColumn)) return
   const frozenRow = pane.rows[0]! < geometry.frozenRows, frozenColumn = pane.columns[0]! < geometry.frozenColumns
-  const inset = SHEET_SELECTION_STROKE_WIDTH / 2
+  const inset = SHEET_GUIDE_STROKE_WIDTH / 2
   const originX = geometry.headerWidth - geometry.sheetOriginX * viewport.zoom - (frozenColumn ? 0 : viewport.scrollLeft) + inset
   const originY = geometry.headerHeight - geometry.sheetOriginY * viewport.zoom - (frozenRow ? 0 : viewport.scrollTop) + inset
   const left = originX + geometry.columns.offset(range.startColumn) * viewport.zoom
@@ -32,10 +33,10 @@ function sheetRangePaneOutline(geometry: SpreadsheetGeometry, range: GridRange, 
 }
 
 export function sheetSelectionOutlineCommand(geometry: SpreadsheetGeometry, range: GridRange, viewport: GridViewport,
-  pane: SheetRangePane, color: string): RectCommand | undefined {
+  pane: SheetRangePane, color: string, strokeWidth = SHEET_SELECTION_STROKE_WIDTH): RectCommand | undefined {
   const outline = sheetRangePaneOutline(geometry, range, viewport, pane)
   if (!outline) return
-  const clip = pane.clip, strokeWidth = SHEET_SELECTION_STROKE_WIDTH
+  const clip = pane.clip
   // Unowned edges are beyond the clip, even if a hidden/tiny next cell would
   // put a centered stroke across the seam. A single rect also closes corners.
   const x = outline.ownsLeft ? outline.left : Math.min(outline.left, clip.x - strokeWidth)
@@ -53,7 +54,7 @@ export function sheetRangeDashedOutlineCommands(
   color = '#2C53F1',
 ): LineCommand[] {
   const commands: LineCommand[] = []
-  const width = SHEET_SELECTION_STROKE_WIDTH, inset = width / 2, dash = 4, period = 7
+  const width = SHEET_GUIDE_STROKE_WIDTH, inset = width / 2, dash = 4, period = 7
   const addEdge = (start: number, end: number, fixed: number, horizontal: boolean, clip: RenderRect) => {
     const low = horizontal ? clip.x : clip.y
     const high = low + (horizontal ? clip.width : clip.height)

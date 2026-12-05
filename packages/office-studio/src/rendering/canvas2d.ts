@@ -1,4 +1,4 @@
-import type { RectCommand, RenderDriver, RenderRect, RenderScene, RetainedSceneBackground } from './contracts'
+import type { ReadonlyRenderScene, RectCommand, RenderDriver, RenderRect, RetainedSceneBackground } from './contracts'
 import { imageCommandGeometry, imageSourceDimensions } from './image-geometry.ts'
 import { pixelAlignedStrokeRects } from './geometry.ts'
 import { dashedStrokeLines } from './dashed-stroke'
@@ -54,20 +54,21 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
       // the requested DPR. Keep drawing coordinates aligned with its actual size.
       scaleX = cssWidth > 0 ? canvas.width / cssWidth : 1
       scaleY = cssHeight > 0 ? canvas.height / cssHeight : 1
+      backgroundDriver?.resize(cssWidth, cssHeight, backingRatio)
       backgroundOwner = undefined
     },
-    render(scene: RenderScene) {
+    render(scene: ReadonlyRenderScene) {
       // One optional viewport cache is capped at 64 MiB of backing pixels.
       // Larger surfaces keep the complete command path and identical content.
       const retained = canvas.width * canvas.height * 4 <= 64 * 1024 * 1024 ? scene.retainedBackground : undefined
       if (retained) {
         if (!backgroundCanvas) {
-          backgroundCanvas = document.createElement('canvas')
+          backgroundCanvas = canvas.ownerDocument.createElement('canvas')
           backgroundDriver = createCanvas2DDriver(backgroundCanvas)
+          backgroundDriver.resize(canvas.width / scaleX, canvas.height / scaleY, backingRatio)
         }
         if (backgroundOwner !== retained || backgroundColor !== scene.background) {
-          backgroundDriver!.resize(canvas.width / scaleX, canvas.height / scaleY, backingRatio)
-          backgroundDriver!.render({ ...scene, retainedBackground: undefined, commands: [...retained.commands] })
+          backgroundDriver!.render({ ...scene, retainedBackground: undefined, commands: retained.commands })
           backgroundOwner = retained; backgroundColor = scene.background
         }
         context.setTransform(1, 0, 0, 1, 0, 0)

@@ -20,7 +20,7 @@ import { sheetWheelZoomRatio, sheetZoomPercent } from '../../domain/sheet-zoom.t
 import type { SheetFormulaReferenceCanvasState } from '../../features/sheet-workbench/sheet-formula-reference-pick.ts'
 import type { GridHit, GridRange, GridViewport, SpreadsheetRenderSheet } from '../../rendering/spreadsheet/layout'
 import { cellAddress, GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, parseAddress, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout'
-import { composeSpreadsheetScene, createSpreadsheetSceneLayers, displayCell, sheetNumberFormatPreviewPatternAt } from '../../rendering/spreadsheet/scene'
+import { composeSpreadsheetScene, createSpreadsheetCellPaint, createSpreadsheetSceneLayers, displayCell, sheetNumberFormatPreviewPatternAt } from '../../rendering/spreadsheet/scene'
 import { hitsSheetCellTextHyperlink } from '../../rendering/spreadsheet/cell-text.ts'
 import { sheetRichTextHyperlinks } from '../../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 import { canSetSheetHyperlink, readSheetHyperlinkTooltip } from '../../features/sheet-workbench/sheet-hyperlink.ts'
@@ -50,10 +50,8 @@ import { createSheetRichTextEditorScene, hitSheetRichTextEditor, hitSheetRichTex
 import { clampSheetRichTextEditorScroll, stepSheetRichTextEditorDragScroll } from '../../rendering/spreadsheet/rich-text-editor-scroll.ts'
 import type { ExcelCellView, ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import { sheetViewCellAt } from '../../services/excelViewAdapter.ts'
-import { fillPreviewRange, hitSelectionFillHandle, SHEET_SELECTION_STROKE_WIDTH, sheetCopyOutlineCommands } from '../../rendering/spreadsheet/selection'
-import { canAnimateSheetSelection, nextSheetCopyDashOffset, sheetSelectionMotionRects, SHEET_SELECTION_MOVE_DURATION,
-  SHEET_CARET_BLINK_ON, SHEET_CARET_BLINK_OFF,
-  type SheetSelectionMotion } from '../../rendering/spreadsheet/selection-animation.ts'
+import { fillPreviewRange, hitSelectionFillHandle, SHEET_GUIDE_STROKE_WIDTH, sheetCopyOutlineCommands } from '../../rendering/spreadsheet/selection'
+import { nextSheetCopyDashOffset, SHEET_CARET_BLINK_ON, SHEET_CARET_BLINK_OFF } from '../../rendering/spreadsheet/selection-animation.ts'
 import { detectSheetFillDownEndRow, type SheetFillApplyType } from '../../features/sheet-workbench/sheet-fill.ts'
 import { resolveSheetFillTarget, sheetFillPointerTarget } from '../../features/sheet-workbench/sheet-fill-target.ts'
 import type { SheetFillOptionsView } from '../../features/sheet-workbench/sheet-fill-store.ts'
@@ -147,6 +145,7 @@ const forwardEvent = defineEmits<{
   (event: 'select-cell', key: string, pointer: PointerEvent): void
   (event: 'extend-selection', key: string): void
   (event: 'selection-end', value: { canceled: boolean; ranges: GridRange[]; key: string }): void
+  (event: 'selection-cancel'): void
   (event: 'fill-selection', source: GridRange, target: { row: number; column: number }, applyType?: SheetFillApplyType): void
   (event: 'refill-selection', value: { sessionId: string; applyType: SheetFillApplyType }): void
   (event: 'select-header', hit: GridHit, pointer: PointerEvent): void
@@ -309,18 +308,10 @@ const formulaReferenceRanges = computed(() => {
   const guides = pick.guides.filter(guide => !preview || guide.source !== pick.replacing).map(guide => guide.range)
   return preview ? [...guides, preview] : guides
 })
-const selectionMotion = shallowRef<SheetSelectionMotion>()
-const selectionFrameTime = ref(0), copyDashOffset = ref(0), reducedMotion = ref(false), caretVisible = ref(true)
+const copyDashOffset = ref(0), reducedMotion = ref(false), caretVisible = ref(true)
 let caretBlinkTimer: ReturnType<typeof setTimeout> | undefined
 let reducedMotionQuery: MediaQueryList | undefined
-function selectionMotionCurrent(): boolean {
-  const motion = selectionMotion.value, range = props.selectedRanges?.[0]
-  return !!motion && props.selectedRanges?.length === 1 && !!range
-    && range.startRow === motion.to.startRow && range.endRow === motion.to.endRow
-    && range.startColumn === motion.to.startColumn && range.endColumn === motion.to.endColumn
-}
-function stopSelectionMotion(): void { selectionMotion.value = undefined }
-function onMotionPreference(): void { reducedMotion.value = reducedMotionQuery?.matches ?? false; stopSelectionMotion(); restartCaretBlink(); queueRender() }
+function onMotionPreference(): void { reducedMotion.value = reducedMotionQuery?.matches ?? false; restartCaretBlink(); queueRender() }
 function stopCaretBlink(): void { if (caretBlinkTimer !== undefined) clearTimeout(caretBlinkTimer); caretBlinkTimer = undefined }
 function restartCaretBlink(): void {
   stopCaretBlink(); caretVisible.value = true
@@ -335,14 +326,13 @@ function restartCaretBlink(): void {
   caretBlinkTimer = setTimeout(tick, SHEET_CARET_BLINK_ON)
 }
 function onCanvasVisibility(): void {
-  stopSelectionMotion(); restartCaretBlink()
+  restartCaretBlink()
   if (document.hidden) { if (frame) cancelAnimationFrame(frame); frame = 0 }
   else queueRender()
 }
-const sceneLayers = computed(() => {
-  fontRevision.value
-  const result = createSpreadsheetSceneLayers(geometry.value, viewport.value, {
-    chartPageTheme: { canvas: token.value.colorBgLayout, paper: token.value.colorBgContainer, border: token.value.colorBorder },
+const cellPaintOptions = computed<Parameters<typeof createSpreadsheetCellPaint>[2]>(() => {
+  const { imageSource, imageStatus, imageVisible, backgroundImageSource, backgroundImageVersion } = imageCanvas.sceneOptions.value
+  return {
     interactionTheme: createSpreadsheetInteractionTheme({
       primary: token.value.colorPrimary, selectionFill: interactionTint(token.value.colorPrimary, 0.07),
       searchFill: interactionTint(token.value.colorWarning, 0.28),
@@ -351,12 +341,7 @@ const sceneLayers = computed(() => {
       headerCornerBackground: token.value.colorBgLayout, headerMarker: canvasThemeColors.value?.['gray.300'] ?? token.value.colorTextQuaternary,
       outline: token.value.colorTextSecondary, frozen: canvasThemeColors.value?.['gray.300'] ?? token.value.colorTextQuaternary,
     }),
-    region: region.value, activeCell: props.selectedKey, editing: !props.readOnly && Boolean(props.editingKey), selectedCells: props.selectedRange,
-    selectedRanges: props.selectedRanges, activeRangeIndex: props.activeRangeIndex, fillPreviewRange: fillPreview.value,
-    conditionalFormatPreviewRanges: !props.editingKey && canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
-      && canViewProtectedRanges(props.sheet, props.conditionalFormatPreview ?? [], props.currentUserId ?? 'local-user')
-      ? props.conditionalFormatPreview?.map(sheetClipboardGridRange) : undefined,
-    conditionalFormatPreviewColor: token.value.colorPrimary,
+    region: region.value,
     validationTagTheme: { fill: canvasThemeColors.value?.['gray.100'] ?? token.value.colorFillSecondary, text: SHEET_DEFAULT_TEXT_COLOR },
     validationTagOptions: (row, column) => validationTagOptionCells.value.get(cellAddress(row, column)),
     checkboxRenderable: (row, column) => checkboxControls.value.entries.has(cellAddress(row, column)),
@@ -377,15 +362,30 @@ const sceneLayers = computed(() => {
       return canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
         && canViewProtectedRanges(props.sheet, [range], props.currentUserId ?? 'local-user')
     },
-    remotePresence: props.remotePresence,
+    searchMatchAt: props.searchMatchAt, numberFormatPreview: props.numberFormatPreview, sparklineContext: sparklineRenderContext.value,
+    imageSource, imageStatus, imageVisible, backgroundImageSource, backgroundImageVersion,
+  }
+})
+const cellPaint = computed(() => {
+  fontRevision.value
+  if (!geometry.value.page) return createSpreadsheetCellPaint(geometry.value, viewport.value, cellPaintOptions.value)
+})
+const sceneLayers = computed(() => {
+  const result = createSpreadsheetSceneLayers(geometry.value, viewport.value, {
+    ...cellPaintOptions.value,
+    chartPageTheme: { canvas: token.value.colorBgLayout, paper: token.value.colorBgContainer, border: token.value.colorBorder },
+    activeCell: props.selectedKey, editing: !props.readOnly && Boolean(props.editingKey), selectedCells: props.selectedRange,
+    selectedRanges: props.selectedRanges, activeRangeIndex: props.activeRangeIndex, fillPreviewRange: fillPreview.value,
+    conditionalFormatPreviewRanges: !props.editingKey && canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
+      && canViewProtectedRanges(props.sheet, props.conditionalFormatPreview ?? [], props.currentUserId ?? 'local-user')
+      ? props.conditionalFormatPreview?.map(sheetClipboardGridRange) : undefined,
+    conditionalFormatPreviewColor: token.value.colorPrimary, remotePresence: props.remotePresence,
     canViewPresenceRange: range => canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
       && canViewProtectedRanges(props.sheet, [range], props.currentUserId ?? 'local-user'),
     formatPainterColor: token.value.colorPrimary, suppressFillHandle: Boolean(props.readOnly || props.formatPainter || props.selectedImageId || props.selectedDrawingRefs?.length),
-    searchMatchAt: props.searchMatchAt, numberFormatPreview: props.numberFormatPreview,
-    sparklineContext: sparklineRenderContext.value,
     crosshairHighlight: props.crosshairHighlight, formulaReferenceRanges: formulaReferenceRanges.value, formulaReferenceColor: token.value.colorInfo,
-    ...imageCanvas.sceneOptions.value, ...watermarkCanvas.sceneOptions.value, suppressFreezeGuides: true,
-  })
+    ...watermarkCanvas.sceneOptions.value, suppressFreezeGuides: true,
+  }, cellPaint.value)
   if (props.printPages?.length) {
     const grid = sheetPrintGridCommands(geometry.value, viewport.value, props.printPages, token.value.colorPrimary)
     const watermark = watermarkCanvas.sceneOptions.value.watermarkImageSource
@@ -421,7 +421,6 @@ const scene = computed(() => {
       width: preview.width, height: preview.height, matrix: { ...preview.matrix, e: preview.matrix.e + GRID_HEADER_WIDTH, f: preview.matrix.f + GRID_HEADER_HEIGHT } }] : [command]
   })
   const result = composeSpreadsheetScene(sceneLayers.value, geometry.value, viewport.value, {
-    ...(selectionMotionCurrent() ? { selectionAnimation: sheetSelectionMotionRects(geometry.value, viewport.value, selectionMotion.value!, selectionFrameTime.value) } : {}),
     drawingOrder: drawingOrder.value, imageCommands: imageCanvas.sceneOptions.value.imageCommands,
     overlayCommands: [...overlays, ...shapeCanvas.commands.value, ...slicerObjectDrawCommands(slicerLayouts.value.filter(layout =>
       drawingVisible({ kind: layout.model.type, id: layout.id }, layout.geometry)), { controlUI: 'antd', theme: slicerTheme.value,
@@ -637,7 +636,7 @@ const richTextEditorScene = computed(() => {
   fontRevision.value
   const layout = editLayout.value, cell = props.richTextEditorCell
   if (!layout || !cell || !useRichTextEditor.value) return undefined
-  const inset = SHEET_SELECTION_STROKE_WIDTH / 2
+  const inset = SHEET_GUIDE_STROKE_WIDTH / 2
   const rect = { x: layout.rect.x + inset, y: layout.rect.y + inset,
     width: Math.max(0, layout.rect.width - 2 * inset), height: Math.max(0, layout.rect.height - 2 * inset) }
   return createSheetRichTextEditorScene(cell, rect, layout.clip, viewport.value.zoom, props.editSelection ?? { start: 0, end: 0 }, {
@@ -758,7 +757,7 @@ const editInputStyles = computed(() => ({
     boxSizing: 'border-box' as const,
     height: '100%',
     minHeight: 0,
-    border: `${SHEET_SELECTION_STROKE_WIDTH}px solid ${token.value.colorPrimary}`,
+    border: `${SHEET_GUIDE_STROKE_WIDTH}px solid ${token.value.colorPrimary}`,
     borderRadius: 0,
     background: useRichTextEditor.value ? 'transparent' : editedCell.value?.background ?? '#ffffff',
     boxShadow: 'none',
@@ -773,16 +772,16 @@ const editTextAreaStyles = computed(() => ({
   textarea: { ...editInputStyles.value.input, minHeight: 0, border: 0, borderRadius: 0, resize: 'none' as const,
     lineHeight: `${editFont.value.lineHeight}px`, whiteSpace: sheetCellWrapStrategy(editedCell.value) === 'wrap' ? 'pre-wrap' as const : 'pre' as const,
     overflow: useRichTextEditor.value && !composing.value ? 'hidden' : 'auto', background: 'transparent', boxShadow: 'none',
-    paddingTop: `${Math.max(0, 3 * viewport.value.zoom - SHEET_SELECTION_STROKE_WIDTH / 2)}px`,
-    paddingBottom: `${Math.max(0, 3 * viewport.value.zoom - SHEET_SELECTION_STROKE_WIDTH / 2)}px` },
+    paddingTop: `${Math.max(0, 3 * viewport.value.zoom - SHEET_GUIDE_STROKE_WIDTH / 2)}px`,
+    paddingBottom: `${Math.max(0, 3 * viewport.value.zoom - SHEET_GUIDE_STROKE_WIDTH / 2)}px` },
 }))
 const editStyle = computed(() => editLayout.value ? {
   left: `${editLayout.value.rect.x}px`, top: `${editLayout.value.rect.y}px`,
   width: `${editLayout.value.rect.width}px`, height: `${editLayout.value.rect.height}px`,
   clipPath: editLayout.value.clipPath,
-  borderWidth: `${SHEET_SELECTION_STROKE_WIDTH}px`,
-  paddingLeft: `${Math.max(0, 6 * viewport.value.zoom - SHEET_SELECTION_STROKE_WIDTH / 2)}px`,
-  paddingRight: `${Math.max(0, 6 * viewport.value.zoom - SHEET_SELECTION_STROKE_WIDTH / 2)}px`,
+  borderWidth: `${SHEET_GUIDE_STROKE_WIDTH}px`,
+  paddingLeft: `${Math.max(0, 6 * viewport.value.zoom - SHEET_GUIDE_STROKE_WIDTH / 2)}px`,
+  paddingRight: `${Math.max(0, 6 * viewport.value.zoom - SHEET_GUIDE_STROKE_WIDTH / 2)}px`,
   fontFamily: editedCell.value?.fontFamily ?? 'Aptos, "Microsoft YaHei", sans-serif',
   fontSize: `${editFont.value.fontSize}px`, lineHeight: `${editFont.value.lineHeight}px`,
   fontWeight: editedCell.value?.bold ? 600 : 400,
@@ -1141,14 +1140,9 @@ function renderOverlayFrame(): void {
   if (frame) cancelAnimationFrame(frame)
   draw()
 }
-function draw(now = performance.now()) {
+function draw() {
   frame = 0
   if (disposed || !active || document.hidden || !surface) return
-  const moving = selectionMotion.value
-  if (moving) {
-    selectionFrameTime.value = now
-    if (reducedMotion.value || now - moving.startedAt >= SHEET_SELECTION_MOVE_DURATION) stopSelectionMotion()
-  }
   const copying = (!!props.copyRange && !props.editingKey || props.formatPainter?.sourceSheetId === props.sheet.id) && !reducedMotion.value && !document.hidden
   if (copying) copyDashOffset.value = nextSheetCopyDashOffset(copyDashOffset.value)
   surface.render(scene.value)
@@ -1182,7 +1176,7 @@ function draw(now = performance.now()) {
       }
     }
   }
-  if (!document.hidden && (copying || selectionMotion.value)) queueRender()
+  if (copying) queueRender()
 }
 function resize() {
   if (!active || !scroller.value || viewportRestorePending) return
@@ -1874,7 +1868,7 @@ function onPointerDown(event: PointerEvent) {
     root.value?.setPointerCapture(event.pointerId)
     return
   }
-  const fillRange = !selectionMotionCurrent() && !props.readOnly && event.button === 0 && !props.editingKey && !props.formatPainter ? hitSelectionFillHandle(geometry.value, currentFillRanges(), viewport.value, position.x, position.y) : undefined
+  const fillRange = !props.readOnly && event.button === 0 && !props.editingKey && !props.formatPainter ? hitSelectionFillHandle(geometry.value, currentFillRanges(), viewport.value, position.x, position.y) : undefined
   let hit: GridHit | undefined = fillRange ? { kind: 'fill-handle', range: fillRange } : geometry.value.hitTest(position.x, position.y, viewport.value)
   if ((event.button === 2 || props.readOnly) && hit?.kind === 'resize-row') hit = { kind: 'row', row: hit.row }
   else if ((event.button === 2 || props.readOnly) && hit?.kind === 'resize-column') hit = { kind: 'column', column: hit.column }
@@ -1916,15 +1910,6 @@ function onPointerDown(event: PointerEvent) {
       const link = cellLinkAt(position, hit)
       if (link) { emit('open-hyperlink', link.key, link.offset); return }
     }
-    const target = geometry.value.expandMergedRange({ startRow: hit.row, endRow: hit.row, startColumn: hit.column, endColumn: hit.column })
-    if (!props.editingKey && !props.formatPainter && !props.formulaReferencePick
-      && canAnimateSheetSelection(geometry.value, props.selectedRanges ?? [], parseAddress(props.selectedKey), target, event, reducedMotion.value)) {
-      const source = geometry.value.expandMergedRange(props.selectedRanges![0]!)
-      if (source.startRow !== target.startRow || source.endRow !== target.endRow || source.startColumn !== target.startColumn || source.endColumn !== target.endColumn) {
-        const now = performance.now()
-        selectionMotion.value = { from: { ...source }, to: { ...target }, startedAt: now }; selectionFrameTime.value = now
-      }
-    } else stopSelectionMotion()
     dragging = event.button === 0; lastPointer = position
     emit('select-cell', hit.key, event)
   } else {
@@ -1944,6 +1929,7 @@ function onPointerDown(event: PointerEvent) {
 }
 function onPointerMove(event: PointerEvent) {
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
+  if (!active || disposed || gesturePointerId !== undefined && gesturePointerId !== event.pointerId) return
   if (gesturePointerId !== undefined) clearValidationHover()
   const axisDrag = resizeDrag.value ?? freezeDrag.value
   if (axisDrag) {
@@ -1962,19 +1948,26 @@ function onPointerMove(event: PointerEvent) {
     return
   }
   if (onSlicerAntScrollMove(event)) { clearValidationHover(); return }
-  if (smartArtCanvas.move(point(event), event)) { clearValidationHover(); return }
-  if (shapeHandles.move(point(event), event)) { clearValidationHover(); return }
-  if (!shapeHandles.hasGesture() && shapeHandles.hit(point(event))) { clearValidationHover(); if (root.value) root.value.style.cursor = 'crosshair'; return }
-  if (drawingCanvas.move(point(event), event)) { clearValidationHover(); return }
-  if (imageCanvas.move(point(event), event)) { clearValidationHover(); return }
-  if (!active || disposed || gesturePointerId !== undefined && gesturePointerId !== event.pointerId) return
-  if (richTextPress) { updateRichTextPointer(point(event)); return }
+  const position = point(event)
+  if (dragging) {
+    lastPointer = position
+    const hit = geometry.value.hitTest(Math.max(geometry.value.headerWidth + 1, Math.min(viewport.value.width - 1, position.x)),
+      Math.max(geometry.value.headerHeight + 1, Math.min(viewport.value.height - 1, position.y)), viewport.value)
+    if (hit?.kind === 'cell' && hit.key !== props.selectedKey) emit('extend-selection', hit.key)
+    queueRender()
+    return
+  }
+  if (smartArtCanvas.move(position, event)) { clearValidationHover(); return }
+  if (shapeHandles.move(position, event)) { clearValidationHover(); return }
+  if (!shapeHandles.hasGesture() && shapeHandles.hit(position)) { clearValidationHover(); if (root.value) root.value.style.cursor = 'crosshair'; return }
+  if (drawingCanvas.move(position, event)) { clearValidationHover(); return }
+  if (imageCanvas.move(position, event)) { clearValidationHover(); return }
+  if (richTextPress) { updateRichTextPointer(position); return }
   if (!props.readOnly && gesturePointerId === undefined) {
-    const drawingHit = drawingCanvas.pick(point(event))
+    const drawingHit = drawingCanvas.pick(position)
     if (drawingHit?.leaf.kind === 'chart' && drawingHit.target.kind === 'chart') { clearValidationHover(); emitChartEvent(event, drawingHit); return }
     if (drawingHit?.target.kind === 'group' || drawingHit?.target.kind === 'shape') { clearValidationHover(); if (root.value) root.value.style.cursor = 'move'; return }
   }
-  const position = point(event), hit = geometry.value.hitTest(Math.max(geometry.value.headerWidth + 1, Math.min(viewport.value.width - 1, position.x)), Math.max(geometry.value.headerHeight + 1, Math.min(viewport.value.height - 1, position.y)), viewport.value)
   lastPointer = position
   if (pendingFillPress) { pendingFillPress.position = position; return }
   if (headerDrag.value || headerSelectionDrag) { updateHeaderGesture(position, event.ctrlKey || event.metaKey); return }
@@ -1986,11 +1979,7 @@ function onPointerMove(event: PointerEvent) {
     return
   }
   if (fillDrag) updateFillDragTarget(position)
-  if (dragging && hit?.kind === 'cell') {
-    if (hit.key !== props.selectedKey) stopSelectionMotion()
-    emit('extend-selection', hit.key); queueRender()
-  }
-  if (root.value && !dragging && !fillDrag) {
+  if (root.value && !fillDrag) {
     const hover = geometry.value.hitTest(position.x, position.y, viewport.value)
     if ((cellNotesByAddress.value.size || cellThreadsByAddress.value.size) && hover?.kind === 'cell' && !props.editingKey) {
       const merge = geometry.value.mergeAt(hover.row, hover.column)
@@ -2003,7 +1992,7 @@ function onPointerMove(event: PointerEvent) {
     }
     const fillHandle = !props.readOnly && !props.formatPainter && (props.editingKey
       ? hitCellEditorFillHandle(geometry.value, props.editingKey, viewport.value, position.x, position.y)
-      : !selectionMotionCurrent() && hitSelectionFillHandle(geometry.value, currentFillRanges(), viewport.value, position.x, position.y))
+      : hitSelectionFillHandle(geometry.value, currentFillRanges(), viewport.value, position.x, position.y))
     fillHandleHovered.value = Boolean(fillHandle)
     scheduleValidationHover(!props.editingKey && !fillHandle && hover?.kind === 'cell' ? hover.key : undefined)
     const link = !fillHandle && hover ? cellLinkAt(position, hover) : undefined
@@ -2181,6 +2170,7 @@ function onPointerUp(event: PointerEvent) {
   if (root.value?.hasPointerCapture(event.pointerId)) root.value.releasePointerCapture(event.pointerId)
 }
 function clearPointerGesture() {
+  if (selectionPress) emit('selection-cancel')
   dragScrollState = undefined
   slicerPress = undefined
   slicerLevelPress = undefined
@@ -2775,14 +2765,12 @@ watch([() => props.selectedSlicerId, () => props.selectedDrawingRefs?.map(ref =>
   // parent render. Validate them together after Vue has published both.
 }, { flush: 'post' })
 watch(viewport, () => {
-  stopSelectionMotion()
   if (resizeDrag.value || freezeDrag.value) clearPointerGesture()
   if (slicerPress && !currentSlicerGesture(slicerPress) || slicerAntScrollPress && !currentSlicerControl(slicerAntScrollPress.gesture)) clearPointerGesture()
   if (slicerMenuGesture && !currentSlicerControl(slicerMenuGesture)) closeSlicerLevel()
   if (slicerLevelPress && !currentSlicerControl(slicerLevelPress)) slicerLevelPress = undefined
 }, { flush: 'sync' })
 watch([() => props.sheet, () => props.workbookRevision, () => props.workbookHistoryGeneration, () => props.readOnly, () => props.editingKey, () => props.editSessionId], () => {
-  stopSelectionMotion()
   // The synchronous commit updates these props together. Validate its acknowledgement after that flush.
   if (pendingFillPress && pendingFillPress.origin.sheetId === props.sheet.id) return
   clearPointerGesture()
@@ -2800,20 +2788,16 @@ watch(() => props.formulaReferencePick?.owner, owner => {
   if (formulaReferencePress && formulaReferencePress.owner !== owner) clearPointerGesture()
 })
 watch([() => props.zoom, () => props.formatPainter], () => {
-  stopSelectionMotion()
   if (fillDrag || pendingFillPress || richTextPress || formulaReferencePress || resizeDrag.value || freezeDrag.value) clearPointerGesture()
 }, { flush: 'sync' })
 watch([pasteOptionsPosition, () => props.pasteOptions], () => { pasteOptionsOpen.value = false })
-watch([() => props.selectedKey, () => props.selectedRanges], () => {
-  if (selectionMotion.value && !selectionMotionCurrent()) stopSelectionMotion()
-}, { flush: 'post' })
 watch([() => props.sheet.id, () => props.currentUserId, () => props.copyRange, () => props.editingKey], () => {
-  copyDashOffset.value = 0; stopSelectionMotion(); queueRender()
+  copyDashOffset.value = 0; queueRender()
 })
 watch(() => props.formatPainter, () => { copyDashOffset.value = 0; queueRender() })
 watch([useRichTextEditor, editorFocused, composing, reducedMotion, () => props.editingKey, () => props.editSessionId,
   () => props.editSelection?.start, () => props.editSelection?.end, () => props.editValue, editorCaretAffinity], restartCaretBlink)
-watch(canvasThemeColors, () => { stopSelectionMotion(); queueRender() })
+watch(canvasThemeColors, queueRender)
 onMounted(async () => {
   if (!canvasHost.value) return
   reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -2840,7 +2824,7 @@ onMounted(async () => {
 })
 onActivated(() => { active = true; restartCaretBlink(); scheduleViewportRestore() })
 onDeactivated(() => {
-  stopSelectionMotion(); stopCaretBlink()
+  stopCaretBlink()
   keepHyperlinkPopup()
   hyperlinkHover.value = undefined
   clearValidationHover()
@@ -2853,7 +2837,7 @@ onDeactivated(() => {
   clearPointerGesture()
   surface?.resize(0, 0, window.devicePixelRatio || 1)
 })
-onUnmounted(() => { disposed = true; stopSelectionMotion(); stopCaretBlink(); reducedMotionQuery?.removeEventListener('change', onMotionPreference); document.removeEventListener('visibilitychange', onCanvasVisibility); keepHyperlinkPopup(); clearValidationHover(); pasteOptionsOpen.value = false; drawingContextOpen.value = false; resetSlicerInteraction(); document.removeEventListener('focusin', onPasteOptionsFocusIn, true); document.removeEventListener('pointerdown', onSlicerMenuOutsidePointer, true); document.removeEventListener('keydown', onSlicerMenuEscape, true); document.removeEventListener('focusin', onSlicerSliderFocusIn, true); clearPointerGesture(); cancelAnimationFrame(frame); observer?.disconnect(); dprQuery?.removeEventListener('change', onDevicePixelRatioChange); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); document.fonts?.removeEventListener('loadingdone', onFontsChanged); surface?.dispose() })
+onUnmounted(() => { disposed = true; stopCaretBlink(); reducedMotionQuery?.removeEventListener('change', onMotionPreference); document.removeEventListener('visibilitychange', onCanvasVisibility); keepHyperlinkPopup(); clearValidationHover(); pasteOptionsOpen.value = false; drawingContextOpen.value = false; resetSlicerInteraction(); document.removeEventListener('focusin', onPasteOptionsFocusIn, true); document.removeEventListener('pointerdown', onSlicerMenuOutsidePointer, true); document.removeEventListener('keydown', onSlicerMenuEscape, true); document.removeEventListener('focusin', onSlicerSliderFocusIn, true); clearPointerGesture(); cancelAnimationFrame(frame); observer?.disconnect(); dprQuery?.removeEventListener('change', onDevicePixelRatioChange); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); document.fonts?.removeEventListener('loadingdone', onFontsChanged); surface?.dispose() })
 </script>
 
 <template>

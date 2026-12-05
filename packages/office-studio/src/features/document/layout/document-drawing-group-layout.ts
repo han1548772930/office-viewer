@@ -33,9 +33,11 @@ export function documentDrawingGroupLayoutContext(model:DocumentModel):Map<strin
   return result
 }
 export interface DocumentGroupLayoutInstance {group:DocumentShapeLayoutGroup;line:LayoutLine;glyph:LayoutGlyph;origin:{x:number;y:number};scale:number}
-export function documentLayoutGroupInstances(layout:DocumentLayout):DocumentGroupLayoutInstance[]{
+export function documentLayoutGroupInstances(layout:DocumentLayout,
+  lines:readonly LayoutLine[]=[...layout.lines,...(layout.auxiliaryContent??[]).flatMap(content=>content.lines),...(layout.noteDecorations??[]).flatMap(content=>content.lines)],
+):DocumentGroupLayoutInstance[]{
   const seen=new Set<LayoutLine>(),result:DocumentGroupLayoutInstance[]=[]
-  for(const line of [...layout.lines,...(layout.auxiliaryContent??[]).flatMap(content=>content.lines),...(layout.noteDecorations??[]).flatMap(content=>content.lines)]){
+  for(const line of lines){
     if(seen.has(line))continue;seen.add(line)
     for(const glyph of line.glyphs){const atom=glyph.shapeAtom,group=atom?.group??glyph.imageAtom?.group??glyph.chartAtom?.group,ref=atom?{kind:'shape' as const,id:atom.shapeId}:glyph.imageAtom?{kind:'image' as const,id:glyph.imageAtom.imageId}:glyph.chartAtom?{kind:'chart' as const,id:glyph.chartAtom.chartId}:undefined
       if(!group||!ref||drawingRefKey(ref)!==drawingRefKey(group.primaryRef))continue

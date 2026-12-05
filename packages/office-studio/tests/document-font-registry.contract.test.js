@@ -42,8 +42,18 @@ test('FontFace publication occurs only after the whole candidate has loaded', as
   assert.deepEqual(progress, [[0, 1], [1, 1]])
   assert.equal(environment.fonts.size, 1); assert.equal(ready.fonts[0].face, face)
   assert.equal(ready.find(`16px "Office Test"`).face, face)
+  assert.equal(face.bytes, ready.fonts[0].bytes.buffer)
   assert.ok(registry.estimatedBytes > 0)
   registry.dispose(); assert.equal(environment.fonts.size, 0); assert.equal(registry.estimatedBytes, 0)
+})
+
+test('font asset stores the same bytes that were hashed while the caller can still edit its view', async () => {
+  const source = sfnt(), saved = source.slice(), pending = createDocumentFontAsset(source, 'Snapshot')
+  source[135] = 45
+  const created = await pending
+  const bytes = Uint8Array.from(atob(created.source.split(',')[1]), char => char.charCodeAt(0))
+  assert.deepEqual(bytes, saved)
+  assert.equal(created.sha256, (await createDocumentFontAsset(saved, 'Snapshot')).sha256)
 })
 
 test('a newer prepare supersedes a pending FontFace without requiring caller isCurrent', async () => {

@@ -394,3 +394,40 @@ fn authored_dynamic_expression_reopens_with_a_native_future_prefix_and_live_exte
         "portability rewrite does not recompute the cache"
     );
 }
+
+#[test]
+fn blocked_dynamic_anchor_reopens_as_a_single_cell_array_without_claiming_the_obstruction() {
+    let mut value = model();
+    value["tables"] = json!([]);
+    value["sheets"][0]["cells"]["1:1"] = json!({
+        "row": 1, "col": 1, "formula": "=SEQUENCE(2)", "value": "#SPILL!",
+        "cachedDataType": "error",
+        "metadata": {"formulaSpillBlocked": "=SEQUENCE(2)", "formulaError": "#SPILL!"}
+    });
+    value["sheets"][0]["cells"]["2:1"] = json!({"row": 2, "col": 1, "value": 9});
+    value["sheets"][0]["cells"]["3:1"] = json!({
+        "row": 3, "col": 1, "formula": "=B2", "value": "#SPILL!", "cachedDataType": "error",
+        "metadata": {"formulaError": "#SPILL!", "formulaSpillBlocked": "=SEQUENCE(2)"}
+    });
+    let bytes = encode(&value);
+    let sheet = totals_part(&bytes, "xl/worksheets/sheet1.xml").render();
+    assert!(
+        sheet.contains(concat!(
+            r#"<c cm="1" r="B2" t="e"><f ref="B2" t="array">_xlfn.SEQUENCE(2)</f>"#,
+            "<v>#VALUE!</v></c>"
+        )),
+        "the blocked dynamic anchor keeps its metadata and has a single-cell ref: {sheet}"
+    );
+    assert!(
+        sheet.contains(r#"<c r="B3" t="n"><v>9</v></c>"#)
+            && sheet.contains(r#"<c r="B4" t="e"><f>B2</f><v>#VALUE!</v></c>"#),
+        "the obstruction and downstream error keep their own cell types: {sheet}"
+    );
+    let reopened = parsed(&bytes);
+    let anchor = cell(&reopened);
+    assert_eq!(anchor["nativeFormula"]["reference"], "B2");
+    assert_eq!(
+        anchor["nativeFormula"]["dynamicArray"],
+        json!({"collapsed": false})
+    );
+}

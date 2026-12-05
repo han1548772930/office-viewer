@@ -3,6 +3,7 @@ import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentLayoutForBlockHost } from './document-auxiliary-layout'
 import { hitTestDocument } from './document-layout'
 import { intersectTableRect } from './document-table-measurement'
+import { documentPageAtPoint } from './document-viewport'
 import type { DocumentLayout, LayoutNoteGlyphAddress, LayoutRect } from './document-layout-types'
 
 export interface DocumentNoteGlyphHit extends LayoutNoteGlyphAddress { page: number; rect: LayoutRect }
@@ -13,8 +14,8 @@ const contains = (rect: LayoutRect, x: number, y: number) => rect.width > 0 && r
 
 /** Only actual visible glyphs are navigation targets; decoration stories are excluded. */
 export function hitTestDocumentNoteGlyph(layout: DocumentLayout, x: number, y: number): DocumentNoteGlyphHit | undefined {
-  const page = layout.pages.find(page => !page.isParityBlank && contains(page, x, y))
-  if (!page) return undefined
+  const page = documentPageAtPoint(layout.pages, x, y)
+  if (!page || page.isParityBlank) return undefined
   const lines = [...(layout.pageContent[page.index]?.lines ?? []),
     ...(layout.auxiliaryContent ?? []).filter(content => content.page === page.index).flatMap(content => content.lines),
     ...(layout.pageHeaderFooters[page.index]?.headerLayoutLines ?? []), ...(layout.pageHeaderFooters[page.index]?.footerLayoutLines ?? [])]
