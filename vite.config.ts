@@ -1,11 +1,13 @@
 import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vite'
 
-// https://vite.dev/config/
+// The internal SSR fixture servers run concurrently across test workers.
+const testServer = process.env.VITEST === 'true' || process.env.OFFICE_BROWSER_TEST === '1'
 export default defineConfig({
   plugins: [vue()],
   server: {
-    hmr: process.env.OFFICE_BROWSER_TEST === '1' ? false : undefined,
+    hmr: testServer ? false : undefined,
+    ws: testServer ? false : undefined,
     watch: { ignored: ['**/target/**', '**/test-results/**', '**/.research.local/**'] },
   },
 })
