@@ -43,7 +43,7 @@ function apply() {
 </template>
 
 <style scoped>
-.document-code-controls { min-width: 220px; }
+.document-code-controls { width: min(260px, calc(100vw - 48px)); min-width: 0; max-width: 100%; }
 .document-code-controls :deep(.ant-form-item) { margin-bottom: 12px; }
 .document-code-controls__actions { margin-bottom: 0 !important; }
 .document-code-controls__actions :deep(.ant-form-item-control-input-content) { display: flex; justify-content: flex-end; gap: 8px; }

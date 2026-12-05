@@ -107,7 +107,7 @@ export function evaluateConditionalFormatRule(rule: SheetConditionalFormatRule, 
   if (rule.type === 'top10' || rule.subType === 'rank') {
     if (typeof value !== 'number' || !Number.isFinite(value) || !scopeValues.length) return false
     const numeric = scopeValues.filter((item): item is number => typeof item === 'number' && Number.isFinite(item)).sort((a, b) => rule.isBottom ? a - b : b - a)
-    const count = Math.max(1, Math.ceil(rule.isPercent ? numeric.length * (Number(rule.value) || 10) / 100 : Number(rule.value) || 10))
+    const count = conditionalFormatRankCount(rule, numeric.length)
     const boundary = numeric[Math.min(count - 1, numeric.length - 1)]
     return boundary !== undefined && (rule.isBottom ? value <= boundary : value >= boundary)
   }
@@ -154,35 +154,120 @@ export interface ConditionalFormatVisualStyle extends SheetConditionalFormatStyl
   icon?: { iconType: string; iconId: string; showValue: boolean }
 }
 
+export type ConditionalFormatScopeCell = { row: number; column: number; value: unknown }
+export type ConditionalFormatScopeValues = {
+  scoped: readonly unknown[]
+  numeric: readonly number[]
+  minimum?: number
+  maximum?: number
+  average?: number
+  sorted?: readonly number[]
+  counts?: ReadonlyMap<string, number>
+  /** Prepared summaries do not retain a second copy of all source values. */
+  numericCount?: number
+  rankBoundary?: number
+  percentiles?: ReadonlyMap<number, number>
+}
+export type ConditionalFormatScopeReader = (rule: SheetConditionalFormatRule) => ConditionalFormatScopeValues | undefined
+const maxCachedScopeValues = 250_000
+
+export function conditionalFormatReadsScope(rule: SheetConditionalFormatRule): boolean {
+  const thresholdReadsScope = (config: { type: string } | undefined) => !config || ['min', 'max', 'autoMin', 'autoMax', 'percent', 'percentile'].includes(config.type)
+  return rule.type === 'duplicateValues' || rule.type === 'uniqueValues' || rule.type === 'top10' || rule.type === 'average'
+    || rule.type === 'dataBar' && (thresholdReadsScope(rule.config?.min) || thresholdReadsScope(rule.config?.max))
+    || rule.type === 'colorScale' && !!rule.config?.thresholds?.some(item => thresholdReadsScope(item.value))
+    || rule.type === 'iconSet' && !!rule.config?.icons?.slice(0, -1).some(icon => thresholdReadsScope(icon.value))
+    || rule.subType === 'duplicateValues' || rule.subType === 'uniqueValues' || rule.subType === 'rank' || rule.subType === 'average'
+}
+
+function valuesInRule(rule: SheetConditionalFormatRule, cells: Iterable<ConditionalFormatScopeCell>): ConditionalFormatScopeValues | undefined {
+  const scoped: unknown[] = [], numeric: number[] = []
+  let hasCells = false
+  for (const cell of cells) {
+    hasCells = true
+    if (!rule.ranges.some(range => contains(range, cell.row, cell.column))) continue
+    scoped.push(cell.value)
+    if (typeof cell.value === 'number' && Number.isFinite(cell.value)) numeric.push(cell.value)
+  }
+  return hasCells ? { scoped, numeric } : undefined
+}
+
+/** One render pass reuses range values and only reads source cells on demand. */
+export function createConditionalFormatScopeReader(read: () => Iterable<ConditionalFormatScopeCell>): ConditionalFormatScopeReader {
+  const byRule = new Map<SheetConditionalFormatRule, ConditionalFormatScopeValues | undefined>()
+  let retained = 0
+  return rule => {
+    if (byRule.has(rule)) return byRule.get(rule)
+    const value = valuesInRule(rule, read())
+    // Include the lazy frequency map / sorted values in the retention budget.
+    // Do not retain an additional positioned copy of the entire worksheet.
+    const size = value ? value.scoped.length * 4 + value.numeric.length * 2 : 0
+    if (retained + size <= maxCachedScopeValues) {
+      byRule.set(rule, value)
+      retained += size
+    }
+    return value
+  }
+}
+
+/** Prepare priorities once, keeping all range statistics local to this paint. */
+export function createConditionalFormatStyleResolver(
+  rules: readonly SheetConditionalFormatRule[], read: () => Iterable<ConditionalFormatScopeCell>,
+  preparedScopes?: ConditionalFormatScopeReader,
+): (row: number, column: number, value: unknown,
+  expressionMatches?: (formula: string, rule: SheetConditionalFormatRule) => boolean,
+  formulaValue?: (formula: string, rule: SheetConditionalFormatRule) => unknown) => ConditionalFormatVisualStyle {
+  const ordered = [...rules].sort((a, b) => a.priority - b.priority)
+  const scopes = preparedScopes ?? createConditionalFormatScopeReader(read)
+  return (row, column, value, expressionMatches, formulaValue) =>
+    conditionalFormatStyleInOrder(ordered, row, column, value, [], scopes, expressionMatches, formulaValue)
+}
+
 export function conditionalFormatStyleAt(
   rules: readonly SheetConditionalFormatRule[],
   row: number,
   column: number,
   value: unknown,
   values: readonly number[] = [],
-  scopeValues: readonly { row: number; column: number; value: unknown }[] = [],
+  scopeValues: readonly ConditionalFormatScopeCell[] | ConditionalFormatScopeReader = [],
+  expressionMatches?: (formula: string, rule: SheetConditionalFormatRule) => boolean,
+  formulaValue?: (formula: string, rule: SheetConditionalFormatRule) => unknown,
+): ConditionalFormatVisualStyle {
+  return conditionalFormatStyleInOrder([...rules].sort((a, b) => a.priority - b.priority),
+    row, column, value, values, scopeValues, expressionMatches, formulaValue)
+}
+
+function conditionalFormatStyleInOrder(
+  rules: readonly SheetConditionalFormatRule[], row: number, column: number, value: unknown,
+  values: readonly number[], scopeValues: readonly ConditionalFormatScopeCell[] | ConditionalFormatScopeReader,
   expressionMatches?: (formula: string, rule: SheetConditionalFormatRule) => boolean,
   formulaValue?: (formula: string, rule: SheetConditionalFormatRule) => unknown,
 ): ConditionalFormatVisualStyle {
   const output: ConditionalFormatVisualStyle = {}
   const assigned = new Set<keyof SheetConditionalFormatStyle>()
-  for (const rule of [...rules].sort((a, b) => a.priority - b.priority)) {
+  for (const rule of rules) {
     if (rule.type === 'office') continue
     if (!rule.ranges.some(range => contains(range, row, column))) continue
-    const scopedValues = scopeValues.filter(item => rule.ranges.some(range => contains(range, item.row, item.column))).map(item => item.value)
-    const numericValues = scopeValues.length ? scopedValues.filter((item): item is number => typeof item === 'number' && Number.isFinite(item)) : values
-    const threshold = (config: { type: string; value?: number | string } | undefined, allowAutomatic = false) => resolveThreshold(config, numericValues, typeof value === 'number' ? value : 0, formula => formulaValue?.(formula, rule), allowAutomatic)
+    const needsScope = conditionalFormatReadsScope(rule)
+    const scope = needsScope ? typeof scopeValues === 'function' ? scopeValues(rule) : valuesInRule(rule, scopeValues) : undefined
+    // A prepared reader owns readiness. Missing data must not fabricate min/max
+    // from the painted cell while its range is still being computed.
+    if (needsScope && typeof scopeValues === 'function' && !scope) continue
+    const numericValues = scope?.numeric ?? values
+    const threshold = (config: { type: string; value?: number | string } | undefined, allowAutomatic = false) => resolveThreshold(config, numericValues, typeof value === 'number' ? value : 0, formula => formulaValue?.(formula, rule), allowAutomatic, scope)
     if (rule.type === 'duplicateValues' || rule.subType === 'duplicateValues') {
-      if (valueKey(value) === undefined) continue
-      const count = scopedValues.filter(item => valueKey(item) === valueKey(value)).length
+      const key = conditionalFormatValueKey(value)
+      if (key === undefined) continue
+      const count = scope ? scopeValueCounts(scope).get(key) ?? 0 : 0
       if (count < 2) continue
       applyConditionalStyle(output, assigned, rule.style)
       if (rule.stopIfTrue) break
       continue
     }
     if (rule.type === 'uniqueValues' || rule.subType === 'uniqueValues') {
-      if (valueKey(value) === undefined) continue
-      const count = scopedValues.filter(item => valueKey(item) === valueKey(value)).length
+      const key = conditionalFormatValueKey(value)
+      if (key === undefined) continue
+      const count = scope ? scopeValueCounts(scope).get(key) ?? 0 : 0
       if (count !== 1) continue
       applyConditionalStyle(output, assigned, rule.style)
       if (rule.stopIfTrue) break
@@ -202,7 +287,7 @@ export function conditionalFormatStyleAt(
     }
     if (rule.type === 'colorScale' && typeof value === 'number' && rule.config?.thresholds?.length) {
       if (!assigned.has('fill')) {
-        const color = colorScaleColor(value, numericValues, rule.config.thresholds, formula => formulaValue?.(formula, rule))
+        const color = colorScaleColor(value, numericValues, rule.config.thresholds, formula => formulaValue?.(formula, rule), scope)
         if (color) { output.fill = color; assigned.add('fill') }
       }
       continue
@@ -218,11 +303,50 @@ export function conditionalFormatStyleAt(
       }
       continue
     }
-    if (!evaluateConditionalFormatRule(rule, value, scopedValues, formula => expressionMatches?.(formula, rule) ?? false, formula => formulaValue?.(formula, rule))) continue
+    const matches = scope && (rule.type === 'top10' || rule.subType === 'rank' || rule.type === 'average' || rule.subType === 'average')
+      ? matchesScopeStatistic(rule, value, scope)
+      : evaluateConditionalFormatRule(rule, value, scope?.scoped, formula => expressionMatches?.(formula, rule) ?? false, formula => formulaValue?.(formula, rule))
+    if (!matches) continue
     applyConditionalStyle(output, assigned, rule.style)
     if (rule.stopIfTrue) break
   }
   return output
+}
+
+// ONLYOFFICE SDK 9.4.0 (onlyoffice-web-comp 99dbe255), cell/sdk-all.js:9033-9037,
+// prepares rank/average/duplicate summaries before the per-cell style closure.
+// Keep that lifetime here, using this project's value and priority semantics.
+function scopeValueCounts(scope: ConditionalFormatScopeValues): ReadonlyMap<string, number> {
+  if (scope.counts) return scope.counts
+  const counts = new Map<string, number>()
+  for (const value of scope.scoped) {
+    const key = conditionalFormatValueKey(value)
+    if (key !== undefined) counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return scope.counts = counts
+}
+
+function sortedScope(scope: ConditionalFormatScopeValues): readonly number[] {
+  return scope.sorted ??= [...scope.numeric].sort((a, b) => a - b)
+}
+
+export function conditionalFormatRankCount(rule: SheetConditionalFormatRule, length: number): number {
+  const rank = Number(rule.value) || 10
+  // ONLYOFFICE aij uses floor for percentage ranks, with at least one result.
+  return Math.max(1, rule.isPercent ? Math.floor(length * rank / 100) : Math.ceil(rank))
+}
+
+function matchesScopeStatistic(rule: SheetConditionalFormatRule, value: unknown, scope: ConditionalFormatScopeValues): boolean {
+  if (typeof value !== 'number' || !Number.isFinite(value) || !(scope.numericCount ?? scope.numeric.length)) return false
+  if (rule.type === 'top10' || rule.subType === 'rank') {
+    const sorted = scope.rankBoundary === undefined ? sortedScope(scope) : []
+    const count = Math.min(sorted.length, conditionalFormatRankCount(rule, sorted.length))
+    const boundary = scope.rankBoundary ?? sorted[rule.isBottom ? count - 1 : sorted.length - count]!
+    return rule.isBottom ? value <= boundary : value >= boundary
+  }
+  const average = scope.average ??= scope.numeric.reduce((sum, item) => sum + item, 0) / scope.numeric.length
+  return Number.isFinite(average) && compareThreshold(rule.operator === 'lessThan' ? 'lessThan'
+    : ['lessThanOrEqual', 'greaterThanOrEqual', 'equal', 'notEqual'].includes(rule.operator) ? rule.operator : 'greaterThan', average, value)
 }
 
 function applyConditionalStyle(output: SheetConditionalFormatStyle, assigned: Set<keyof SheetConditionalFormatStyle>, style: SheetConditionalFormatStyle): void {
@@ -233,7 +357,7 @@ function applyConditionalStyle(output: SheetConditionalFormatStyle, assigned: Se
   }
 }
 
-function valueKey(value: unknown): string | undefined {
+export function conditionalFormatValueKey(value: unknown): string | undefined {
   if (value === null || value === undefined || value === '') return undefined
   return `${typeof value}:${String(value).toLocaleLowerCase()}`
 }
@@ -254,23 +378,25 @@ function extreme(values: readonly number[], fallback: number, select: typeof Mat
   return values.reduce((current, value) => select(current, value), fallback)
 }
 
-function resolveThreshold(config: { type: string; value?: number | string } | undefined, values: readonly number[], fallback: number, formulaValue?: (formula: string) => unknown, allowAutomatic = false): number {
-  const minimum = values.length ? extreme(values, Number.POSITIVE_INFINITY, Math.min) : fallback
-  const maximum = values.length ? extreme(values, Number.NEGATIVE_INFINITY, Math.max) : fallback
+function resolveThreshold(config: { type: string; value?: number | string } | undefined, values: readonly number[], fallback: number, formulaValue?: (formula: string) => unknown, allowAutomatic = false, scope?: ConditionalFormatScopeValues): number {
+  // Explicit/formula thresholds do not require scanning the source range.
+  if (config?.type === 'num' || config?.type === 'formula') {
+    const result = config.type === 'formula' ? formulaValue?.(String(config.value ?? '')) : config.value
+    const number = typeof result === 'number' || typeof result === 'string' && result.trim() ? Number(result) : Number.NaN
+    return Number.isFinite(number) ? number : Number.NaN
+  }
+  const minimum = (scope?.numericCount ?? values.length) ? scope ? scope.minimum ??= extreme(values, Number.POSITIVE_INFINITY, Math.min) : extreme(values, Number.POSITIVE_INFINITY, Math.min) : fallback
+  const maximum = (scope?.numericCount ?? values.length) ? scope ? scope.maximum ??= extreme(values, Number.NEGATIVE_INFINITY, Math.max) : extreme(values, Number.NEGATIVE_INFINITY, Math.max) : fallback
   if (!config || config.type === 'min') return minimum
   if (config.type === 'max') return maximum
   // MS-XLSX ST_CfvoType includes zero only for the automatic data-bar boundaries.
   if (config.type === 'autoMin') return allowAutomatic ? Math.min(0, minimum) : Number.NaN
   if (config.type === 'autoMax') return allowAutomatic ? Math.max(0, maximum) : Number.NaN
-  if (config.type === 'num' || config.type === 'formula') {
-    const result = config.type === 'formula' ? formulaValue?.(String(config.value ?? '')) : config.value
-    const number = typeof result === 'number' || typeof result === 'string' && result.trim() ? Number(result) : Number.NaN
-    return Number.isFinite(number) ? number : Number.NaN
-  }
   const amount = Number(config.value)
   if (config.type === 'percent' && Number.isFinite(amount)) return minimum + (maximum - minimum) * amount / 100
   if (config.type === 'percentile' && Number.isFinite(amount)) {
-    const sorted = [...values].sort((a, b) => a - b)
+    if (scope?.percentiles?.has(amount)) return scope.percentiles.get(amount)!
+    const sorted = scope ? sortedScope(scope) : [...values].sort((a, b) => a - b)
     if (!sorted.length) return fallback
     const position = (sorted.length - 1) * Math.max(0, Math.min(100, amount)) / 100
     const lower = Math.floor(position), fraction = position - lower
@@ -279,14 +405,14 @@ function resolveThreshold(config: { type: string; value?: number | string } | un
   return fallback
 }
 
-function colorScaleColor(value: number, values: readonly number[], thresholds: Array<{ value: { type: string; value?: number | string }; color: string }>, formulaValue?: (formula: string) => unknown): string | undefined {
-  const threshold = (config: { type: string; value?: number | string }) => resolveThreshold(config, values, value, formulaValue)
-  if (thresholds.some(item => !Number.isFinite(threshold(item.value)))) return undefined
-  const sorted = [...thresholds].sort((a, b) => threshold(a.value) - threshold(b.value))
-  if (value <= threshold(sorted[0]!.value)) return sorted[0]!.color
+function colorScaleColor(value: number, values: readonly number[], thresholds: Array<{ value: { type: string; value?: number | string }; color: string }>, formulaValue?: (formula: string) => unknown, scope?: ConditionalFormatScopeValues): string | undefined {
+  const sorted = thresholds.map(item => ({ color: item.color, value: resolveThreshold(item.value, values, value, formulaValue, false, scope) }))
+  if (sorted.some(item => !Number.isFinite(item.value))) return undefined
+  sorted.sort((a, b) => a.value - b.value)
+  if (value <= sorted[0]!.value) return sorted[0]!.color
   for (let index = 1; index < sorted.length; index++) {
     const lower = sorted[index - 1]!, upper = sorted[index]!
-    const low = threshold(lower.value), high = threshold(upper.value)
+    const low = lower.value, high = upper.value
     if (value <= high) return interpolateColor(lower.color, upper.color, high === low ? 1 : (value - low) / (high - low))
   }
   return sorted.at(-1)!.color

@@ -142,10 +142,26 @@ export function documentSymbolSections(labels: Readonly<Record<DocumentSymbolCat
     [item.value, group.title, group.key].join(' ').toLowerCase().includes(keyword)) })) : groups
 }
 
-export function createDocumentCharacterRows(sections: readonly DocumentCharacterSection[], keyPrefix: string): {
-  rows: DocumentCharacterRow[]; positions: DocumentCharacterSectionPosition[]; height: number
+type CharacterRow = Extract<DocumentCharacterRow, { type: 'characters' }>
+export interface DocumentCharacterNavigation {
+  rows: readonly CharacterRow[]
+  items: ReadonlyMap<string, { rowIndex: number; column: number; item: DocumentCharacterItem }>
+}
+export function createDocumentCharacterNavigation(rows: readonly DocumentCharacterRow[]): DocumentCharacterNavigation {
+  const characters: CharacterRow[] = [], items = new Map<string, { rowIndex: number; column: number; item: DocumentCharacterItem }>()
+  for (const row of rows) {
+    if (row.type !== 'characters') continue
+    const rowIndex = characters.length
+    characters.push(row)
+    row.items.forEach((item, column) => { if (!items.has(item.key)) items.set(item.key, { rowIndex, column, item }) })
+  }
+  return { rows: characters, items }
+}
+export function createDocumentCharacterRows(sections: readonly DocumentCharacterSection[], keyPrefix: string, columns = DOCUMENT_CHARACTER_COLUMNS): {
+  rows: DocumentCharacterRow[]; positions: DocumentCharacterSectionPosition[]; height: number; navigation: DocumentCharacterNavigation
 } {
   const rows: DocumentCharacterRow[] = [], positions: DocumentCharacterSectionPosition[] = []
+  const columnCount = Number.isFinite(columns) ? Math.max(1, Math.min(DOCUMENT_CHARACTER_COLUMNS, Math.floor(columns))) : DOCUMENT_CHARACTER_COLUMNS
   let top = 0
   for (const section of sections) {
     if (!section.items.length) continue
@@ -153,13 +169,13 @@ export function createDocumentCharacterRows(sections: readonly DocumentCharacter
     positions.push({ key: section.key, rowKey, rowIndex: rows.length, top })
     rows.push({ key: rowKey, type: 'header', sectionKey: section.key, title: section.title, top, height: DOCUMENT_CHARACTER_HEADER_HEIGHT })
     top += DOCUMENT_CHARACTER_HEADER_HEIGHT
-    for (let start = 0; start < section.items.length; start += DOCUMENT_CHARACTER_COLUMNS) {
+    for (let start = 0; start < section.items.length; start += columnCount) {
       rows.push({ key: `${keyPrefix}-${section.key}-${start}`, type: 'characters', sectionKey: section.key,
-        items: section.items.slice(start, start + DOCUMENT_CHARACTER_COLUMNS), top, height: DOCUMENT_CHARACTER_ROW_HEIGHT })
+        items: section.items.slice(start, start + columnCount), top, height: DOCUMENT_CHARACTER_ROW_HEIGHT })
       top += DOCUMENT_CHARACTER_ROW_HEIGHT
     }
   }
-  return { rows, positions, height: top }
+  return { rows, positions, height: top, navigation: createDocumentCharacterNavigation(rows) }
 }
 export function activeDocumentCharacterSection(positions: readonly DocumentCharacterSectionPosition[], scrollTop: number): string | undefined {
   const top = Math.max(0, Number.isFinite(scrollTop) ? scrollTop : 0) + DOCUMENT_CHARACTER_SECTION_SCROLL_OFFSET
@@ -169,11 +185,11 @@ export function activeDocumentCharacterSection(positions: readonly DocumentChara
 }
 
 /** Arrow navigation follows actual rows, including short rows and section headers. */
-export function documentCharacterNeighbor(rows: readonly DocumentCharacterRow[], key: string, direction: 'left' | 'right' | 'up' | 'down' | 'first' | 'last', rtl = false): { rowKey: string; item: DocumentCharacterItem } | undefined {
-  const characterRows = rows.filter((row): row is Extract<DocumentCharacterRow, { type: 'characters' }> => row.type === 'characters')
-  const rowIndex = characterRows.findIndex(row => row.items.some(item => item.key === key))
-  if (rowIndex < 0) return undefined
-  const row = characterRows[rowIndex]!, index = row.items.findIndex(item => item.key === key)
+export function documentCharacterNeighbor(rows: readonly DocumentCharacterRow[], key: string, direction: 'left' | 'right' | 'up' | 'down' | 'first' | 'last', rtl = false,
+  prepared?: DocumentCharacterNavigation): { rowKey: string; item: DocumentCharacterItem } | undefined {
+  const navigation = prepared ?? createDocumentCharacterNavigation(rows), characterRows = navigation.rows, position = navigation.items.get(key)
+  if (!position) return undefined
+  const { rowIndex, column: index } = position, row = characterRows[rowIndex]!
   if (direction === 'first' || direction === 'last') {
     const target = direction === 'first' ? characterRows[0] : characterRows.at(-1)
     const item = direction === 'first' ? target?.items[0] : target?.items.at(-1)

@@ -9,12 +9,13 @@ import { sceneOffset, type DocumentViewport } from '../../features/document/rend
 import type { DocumentLayout } from '../../features/document/layout/document-layout-types'
 import type { DocumentImageArrange } from '../../features/document/images/document-image-model'
 import { DOCUMENT_IMAGE_ALIGN_TYPES, type DocumentImageAlign } from '../../features/document/images/document-image-batch'
+import '../../platform/ribbon/office-menu-popup.css'
 
 const props = defineProps<{ image?: DocumentImage; rectangle?: DocumentImageFrame; selectedCount?: number; layout: DocumentLayout; viewport: DocumentViewport; disabled?: boolean; geometryDisabled?: boolean; geometryReason?: string; arrangeDisabled?: boolean; inactive?: boolean; contextPoint?: { x: number; y: number } }>()
 const emit = defineEmits<{ edit: [mode: 'edit' | 'crop' | 'replace']; remove: []; reset: []; arrange: [value: DocumentImageArrange]; align: [value: DocumentImageAlign]; focus: []; 'close-context': [] }>()
 const { token } = theme.useToken()
 const count = computed(() => props.selectedCount ?? (props.image ? 1 : 0)), multiple = computed(() => count.value > 1)
-const arrangeOpen = ref(false), alignOpen = ref(false), contextRef = ref<HTMLDivElement>()
+const arrangeOpen = ref(false), alignOpen = ref(false)
 const toolbarStyle = computed(() => {
   const image = props.rectangle
   if (!image) return { display: 'none' }
@@ -53,8 +54,8 @@ const contextItems = computed<MenuItemType[]>(() => [
     { key: 'edit', label: '编辑图片', disabled: props.disabled }, { key: 'crop', label: '裁剪图片', disabled: props.disabled },
     { key: 'replace', label: '替换图片', disabled: props.disabled }, { key: 'reset', label: '重置尺寸与裁剪', disabled: props.disabled || !props.image?.intrinsicWidth || !props.image?.intrinsicHeight },
   ] : []),
-  { key: 'arrange', label: '排列', disabled: props.disabled || props.arrangeDisabled, children: arrangeItems.value },
-  ...(multiple.value ? [{ key: 'align', label: '对齐与分布', disabled: props.disabled || props.geometryDisabled, children: alignItems.value }] : []),
+  { key: 'arrange', label: '排列', disabled: props.disabled || props.arrangeDisabled, popupClassName: 'office-command-submenu', children: arrangeItems.value },
+  ...(multiple.value ? [{ key: 'align', label: '对齐与分布', disabled: props.disabled || props.geometryDisabled, popupClassName: 'office-command-submenu', children: alignItems.value }] : []),
   { type: 'divider' }, { key: 'remove', label: multiple.value ? '删除选中的图片' : '删除图片', disabled: props.disabled },
 ])
 function contextAction(key: string | number) {
@@ -69,9 +70,6 @@ function contextAction(key: string | number) {
 }
 function closeContext() { emit('close-context'); returnFocus() }
 watch(() => [props.inactive, props.disabled, props.selectedCount, props.rectangle], closeMenus)
-watch(() => props.contextPoint, value => {
-  if (value) void nextTick(() => contextRef.value?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus())
-})
 </script>
 
 <template>
@@ -88,21 +86,27 @@ watch(() => props.contextPoint, value => {
     </template>
     <Dropdown :open="arrangeOpen" :trigger="['click']" :disabled="disabled || arrangeDisabled" :auto-focus="true" @open-change="value => { arrangeOpen = value; if (!value) returnFocus() }">
       <Tooltip :title="arrangeDisabled ? '排列需要同一内容容器中的图片' : '排列图片'"><Button size="small" type="text" aria-label="排列图片" :disabled="disabled || arrangeDisabled"><Layers :size="16" /></Button></Tooltip>
-      <template #popupRender><Menu :items="arrangeItems" :selectable="false" @click="value => arrange(value.key)" @keydown.esc.stop="closeMenus(); returnFocus()" /></template>
+      <template #popupRender><Menu class="office-command-menu" :items="arrangeItems" :selectable="false" @click="value => arrange(value.key)" @keydown.esc.stop="closeMenus(); returnFocus()" /></template>
     </Dropdown>
     <Dropdown v-if="multiple" :open="alignOpen" :trigger="['click']" :disabled="disabled || geometryDisabled" :auto-focus="true" @open-change="value => { alignOpen = value; if (!value) returnFocus() }">
       <Tooltip :title="geometryDisabled ? geometryReason : '对齐与分布'"><Button size="small" type="text" aria-label="对齐与分布" :disabled="disabled || geometryDisabled"><AlignHorizontalJustifyCenter :size="16" /></Button></Tooltip>
-      <template #popupRender><Menu :items="alignItems" :selectable="false" @click="value => align(value.key)" @keydown.esc.stop="closeMenus(); returnFocus()" /></template>
+      <template #popupRender><Menu class="office-command-menu" :items="alignItems" :selectable="false" @click="value => align(value.key)" @keydown.esc.stop="closeMenus(); returnFocus()" /></template>
     </Dropdown>
   </div>
-  <div v-if="contextPoint && image && count && !inactive" ref="contextRef" class="document-image-context" :style="{ left: `${contextPoint.x}px`, top: `${contextPoint.y}px`, background: token.colorBgElevated, borderColor: token.colorBorder, boxShadow: token.boxShadowSecondary }"
-    aria-label="图片右键菜单" @pointerdown.stop @contextmenu.prevent @keydown.esc.stop="closeContext">
-    <Menu :items="contextItems" :selectable="false" @click="value => contextAction(value.key)" />
-  </div>
+  <Dropdown v-if="contextPoint && image && count && !inactive" :key="`${contextPoint.x}:${contextPoint.y}`" :open="true" :trigger="['click']" :auto-focus="true" placement="bottomLeft" destroy-on-hidden
+    @open-change="value => { if (!value) emit('close-context') }">
+    <span class="document-image-context-anchor" :style="{ left: `${contextPoint.x}px`, top: `${contextPoint.y}px` }" aria-hidden="true" />
+    <template #popupRender>
+      <div class="document-image-context" aria-label="图片右键菜单" @pointerdown.stop @contextmenu.prevent @keydown.esc.stop.prevent="closeContext">
+        <Menu class="office-command-menu" :items="contextItems" :selectable="false" @click="value => contextAction(value.key)" />
+      </div>
+    </template>
+  </Dropdown>
 </template>
 
 <style scoped>
 .document-image-toolbar { position: absolute; z-index: 6; display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid; border-radius: 6px; overflow-x: auto; }
-.document-image-context { position: absolute; z-index: 7; width: 200px; border: 1px solid; border-radius: 6px; }
+.document-image-context-anchor { position: absolute; width: 1px; height: 1px; pointer-events: none; }
+.document-image-context { width: max-content; min-width: min(200px, calc(100vw - 32px)); max-width: calc(100vw - 32px); border-radius: 6px; }
 .document-image-count { padding: 0 6px; white-space: nowrap; }
 </style>

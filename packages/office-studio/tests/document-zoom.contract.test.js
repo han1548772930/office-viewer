@@ -26,6 +26,17 @@ function open(input = snapshot('zoom-doc', 1)) {
   return { studio, document: new FDocument(studio, model.id) }
 }
 
+test('wheel zoom crosses the next reference level while preserving the public zoom range', () => {
+  assert.equal(zoom.nextDocumentWheelZoom(96, 1), 100)
+  assert.equal(zoom.nextDocumentWheelZoom(96, -1), 90)
+  assert.equal(zoom.nextDocumentWheelZoom(300, 1), 320)
+  assert.equal(zoom.nextDocumentWheelZoom(320, -1), 300)
+  assert.equal(zoom.nextDocumentWheelZoom(50, -1), 50)
+  assert.equal(zoom.nextDocumentWheelZoom(400, 1), 400)
+  assert.equal(zoom.nextDocumentWheelZoom(10, 1), 50)
+  assert.equal(zoom.nextDocumentWheelZoom(10, -1), 10)
+})
+
 test.each([1, 2])('public settings and detached snapshots keep per-document zoom in flavor %s', flavor => {
   const { studio, document } = open(snapshot('zoom-flavor-' + flavor, 0.8, flavor))
   assert.equal(document.getZoomRatio(), 0.8)

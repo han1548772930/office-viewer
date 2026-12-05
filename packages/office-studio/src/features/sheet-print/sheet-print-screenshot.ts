@@ -14,6 +14,7 @@ export interface SheetScreenshotContext {
   canViewCell(row: number, column: number): boolean
   checkboxState?(row: number, column: number): { checked: boolean } | undefined
   sparklineContext?: Parameters<typeof createSpreadsheetScene>[2]['sparklineContext']
+  conditionalFormatScopes?: Parameters<typeof createSpreadsheetScene>[2]['conditionalFormatScopes']
   watermark?: boolean; captureWatermark?(width: number, height: number): HTMLCanvasElement | undefined
 }
 /** Fixed FRange.getScreenshot is synchronous; this uses the shared Canvas2D
@@ -34,7 +35,8 @@ export function captureSheetScreenshot(context: SheetScreenshotContext): string 
     source = (resource: SheetImageResource) => { const image = context.imageSource(resource); if (!image) throw new SheetPrintError('SHEET_SCREENSHOT_MEDIA', '截图所需图片尚未加载，请等待或先查看目标区域。'); return image },
     scene = createSpreadsheetScene(geometry, viewport, { activeCell: '', selectedCells: [], suppressFillHandle: true, region: context.locale,
       canViewCell: context.canViewCell, imageSource: source, imageCommands: sheetImageDrawCommands(sheetImagePaneLayouts(geometry, viewport), source),
-      overlayCommands: context.overlayCommands, drawingOrder: context.drawingOrder, sparklineContext: context.sparklineContext, checkboxStaticState: context.checkboxState })
+      overlayCommands: context.overlayCommands, drawingOrder: context.drawingOrder, sparklineContext: context.sparklineContext,
+      conditionalFormatScopes: context.conditionalFormatScopes, checkboxStaticState: context.checkboxState })
   const canvas = document.createElement('canvas'), driver = createCanvas2DDriver(canvas)
   let watermark: HTMLCanvasElement | undefined
   try {

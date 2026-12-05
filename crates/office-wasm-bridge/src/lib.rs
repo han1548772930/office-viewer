@@ -20,6 +20,8 @@ mod dto;
 mod strict_dto;
 #[cfg(target_arch = "wasm32")]
 mod scheduler;
+#[cfg(target_arch = "wasm32")]
+mod webgpu_vertices;
 
 #[cfg(target_arch = "wasm32")]
 pub use buffers::*;

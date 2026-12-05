@@ -56,6 +56,11 @@ export interface DocumentSceneOptions { shapeSelection?: DocumentLayoutShape; sh
 export interface DocumentSceneOptions {permission?:DocumentPermissionContext}
 export interface DocumentSceneOptions {charts?:DocumentChartRenderSources}
 export interface DocumentSceneOptions { glyphRaster?: DocumentGlyphRasterOwner }
+/** Optional editor-owned output. A separated caret is composited over content,
+ * like ONLYOFFICE's independent Word WO caret host (sdk-all.js:13422).
+ * The caller owns this array and must not mutate retained scene commands.
+ */
+export interface DocumentSceneOptions { caretCommands?: DrawCommand[] }
 export interface DocumentSceneOptions { remotePresence?: readonly OfficePresenceMember[] }
 export interface DocumentSceneOptions {drawingSelection?:readonly DocumentCanvasDrawing[];drawingPreview?:{refs:readonly DocumentDrawingRef[];transform:import('../../../domain/drawing-affine').DrawingAffineMatrix}}
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
@@ -203,7 +208,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         }
         if (storySelection && editor?.focused && editor.caretVisible && selectedStart === selectedEnd) {
           const caret = documentStoryCaretRect(lines, selectedStart)
-          if (caret && visible(caret)) commands.push(editorCaretCommand(rect(caret), Math.max(1, scale), caretColor, rect(page)))
+          if (caret && visible(caret)) (editor.caretCommands ?? commands).push(editorCaretCommand(rect(caret), Math.max(1, scale), caretColor, rect(page)))
         }
       }
       if (!headerFooter.headerBlockLayout) append(headerFooter.headerLayoutLines ?? [], 'header')
@@ -440,7 +445,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   }
   if (editor?.focused && editor.caretVisible && !story && !editor.imageSelection && !editor.shapeSelection && selectionCollapsed(editor.selection)) {
     const caret = caretRect(selectionLayout, editor.selection.focus)
-    if (caret && visible(caret)) commands.push(editorCaretCommand(rect(caret), Math.max(1, scale), caretColor))
+    if (caret && visible(caret)) (editor.caretCommands ?? commands).push(editorCaretCommand(rect(caret), Math.max(1, scale), caretColor))
   }
   const gesture = editor?.tableGesture, guideColor = gesture?.available ? `rgba(${primary}, 0.9)` : errorColor
   if (gesture?.rectangle) commands.push({ kind: 'rect', ...rect(gesture.rectangle), fill: `rgba(${primary}, 0.08)`, stroke: guideColor, strokeWidth: Math.max(1, scale), pixelSnap: true })

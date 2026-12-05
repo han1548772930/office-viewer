@@ -301,7 +301,7 @@ onBeforeUnmount(() => { view?.removeEventListener('keydown', onWindowKeydown, tr
 .sheet-color-control.is-select .sheet-color-arrow :deep(button) { display: flex; justify-content: space-between; gap: 8px; width: 100%; padding: 0 4px; border: 0; }
 .sheet-color-control.is-select .sheet-color-swatch { width: 20px; height: 20px; }
 .sheet-color-main:not(:disabled):hover, .sheet-color-arrow :deep(button:not(:disabled):hover) { background: var(--ribbon-hover-background); }
-.sheet-color-panel { box-sizing: border-box; width: 288px; max-width: calc(100vw - 32px); max-height: 70vh; overflow: auto; color: var(--ribbon-text); }
+.sheet-color-panel { box-sizing: border-box; width: 288px; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; color: var(--ribbon-text); }
 .sheet-color-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .sheet-color-custom :deep(.ant-form-item) { margin-bottom: 12px; }
 .sheet-color-preset-row { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); }

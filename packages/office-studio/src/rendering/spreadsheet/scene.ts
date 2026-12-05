@@ -15,10 +15,11 @@ import { createSheetCellBodyCommands } from './cell-body.ts'
 import { sheetCellBodyContent } from '../../features/sheet-images/sheet-cell-body-content.ts'
 import { createSheetBorderLines as createBorderLines } from './borders.ts'
 import { sparklineCommandsForCell, type SparklineRenderContext } from '../../features/sparkline/sparkline-render.ts'
-import { conditionalFormatStyleAt } from '../../features/conditional-formatting/conditional-formatting.ts'
+import { createConditionalFormatStyleResolver, type ConditionalFormatScopeReader } from '../../features/conditional-formatting/conditional-formatting.ts'
 import { SHEET_FILTER_ICON_SIZE } from '../../features/sheet-sort-filter/sheet-filter-header.ts'
 import { conditionalIconPreset } from '../../features/conditional-formatting/conditional-icon-presets.ts'
-import { evaluateFormula } from '../../features/formula/formula-engine.ts'
+import { createFormulaExpressionSession, type FormulaRecalculationSession } from '../../features/formula/formula-engine.ts'
+import { FormulaIterationPending } from '../../features/formula/formula-iteration.ts'
 import { conditionalFormatFormulaAt } from '../../features/conditional-formatting/conditional-format-formulas.ts'
 import { createBlankSheet, defaultCellStyle, type SpreadsheetCell, type WorkbookModel } from '../../domain/model.ts'
 import { sheetCopyOutlineCommands, sheetRangeDashedOutlineCommands, sheetSelectionOutlineCommand, SHEET_GUIDE_STROKE_WIDTH, SHEET_SELECTION_HANDLE_SIZE } from './selection.ts'
@@ -61,6 +62,7 @@ export interface SpreadsheetSceneOptions {
   /** Default when the worksheet has no custom color (e.g. printing). */
   gridlinesColor?: string
   sparklineContext?: SparklineRenderContext
+  conditionalFormatScopes?: ConditionalFormatScopeReader
   region?: string
   activeCell: string
   editing?: boolean
@@ -124,7 +126,7 @@ type SpreadsheetCellPaintOptions = Pick<SpreadsheetSceneOptions, 'interactionThe
   | 'searchMatchAt' | 'numberFormatPreview' | 'imageSource' | 'imageStatus' | 'imageVisible' | 'backgroundImageSource'
   | 'backgroundImageVersion' | 'validationTagTheme' | 'validationTagOptions' | 'checkboxRenderable' | 'checkboxStaticState'
   | 'validationInvalid' | 'validationInvalidColor' | 'cellNoteAt' | 'cellNoteColor' | 'cellThreadStateAt' | 'cellThreadColor'
-  | 'cellThreadResolvedColor' | 'canViewCell'>
+  | 'cellThreadResolvedColor' | 'canViewCell' | 'conditionalFormatScopes'>
 type SelectionTint = { index: number; key: string; row: number; column: number; rect: RenderRect; clip: RenderRect }
 type SheetPane = ReturnType<SpreadsheetGeometry['panes']>[number]
 
@@ -143,7 +145,7 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
     : sheetGridlinePaint(geometry.sheet.gridlinesColor ?? options.gridlinesColor ?? sheetThemeGridlineColor(interaction.headerBorder, interaction.headerText))
   viewport = { ...viewport, headerWidth, headerHeight }
   const sparklineContext: SparklineRenderContext = { ...options.sparklineContext,
-    groupCache: new Map(), sampleCache: new Map(), sourceReadCache: new Map() }
+    groupCache: new Map(), sampleCache: new Map(), sourceReadCache: new Map(), frameGroups: new Map() }
   const commands: DrawCommand[] = options.backgroundImageSource ? [{ kind: 'image', x: 0, y: 0, width: viewport.width, height: viewport.height,
     source: options.backgroundImageSource, sourceVersion: options.backgroundImageVersion }] : []
   const hyperlinkHits: Array<SheetCellTextHyperlinkHit & { key: string }> = []
@@ -151,31 +153,36 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
   const tableFilterHeaders = new Set((geometry.sheet.tableFilterHeaders ?? []).flatMap(header => header.columns.map(column => `${header.row}:${column}`)))
   const panes = geometry.panes(viewport), z = viewport.zoom
   const conditionalRules = geometry.sheet.conditionalFormats ?? []
-  const conditionalScopeValues = conditionalRules.length ? Object.entries(geometry.sheet.cells).flatMap(([address, cell]) => {
-    const position = parseAddress(address)
-    return position && (!options.canViewCell || options.canViewCell(position.row, position.column))
-      ? [{ row: position.row, column: position.column, value: cell.rawValue }] : []
-  }) : []
-  const formulaSheet = createBlankSheet(geometry.sheet.name)
-  formulaSheet.id = geometry.sheet.id
-  formulaSheet.cells = conditionalRules.length ? Object.fromEntries(Object.entries(geometry.sheet.cells).flatMap(([address, cell]) => {
-    const position = parseAddress(address)
-    if (!position || options.canViewCell && !options.canViewCell(position.row, position.column)) return []
-    const style = defaultCellStyle()
-    style.font.bold = cell.bold ?? false
-    style.font.italic = cell.italic ?? false
-    style.font.color = cell.hyperlink ? '#0563c1' : cell.color ?? SHEET_DEFAULT_TEXT_COLOR
-    style.fill = cell.background ?? '#ffffff'
-    const modelCell: SpreadsheetCell = {
-      id: `${position.row}:${position.column}`, row: position.row, col: position.column,
-      value: cell.rawValue ?? cell.value, formula: cell.formula ? (cell.formula.startsWith('=') ? cell.formula : `=${cell.formula}`) : null,
-      display: cell.displayValue ?? cell.value, style, hyperlink: cell.hyperlink,
+  const conditionalStyleAt = createConditionalFormatStyleResolver(conditionalRules, function* () {
+    for (const address in geometry.sheet.cells) {
+      if (!Object.hasOwn(geometry.sheet.cells, address)) continue
+      const position = parseAddress(address)
+      if (position && (!options.canViewCell || options.canViewCell(position.row, position.column))) {
+        yield { row: position.row, column: position.column, value: geometry.sheet.cells[address]!.rawValue }
+      }
     }
-    return [[`${position.row}:${position.column}`, modelCell]]
-  })) : {}
-  const formulaWorkbook: WorkbookModel = {
-    kind: 'workbook', name: geometry.sheet.name, sheets: [formulaSheet], activeSheetId: formulaSheet.id,
-    date1904: geometry.sheet.date1904 ?? false, modified: false, pivotTables: [],
+  }, options.conditionalFormatScopes)
+  let formulaSession: FormulaRecalculationSession | undefined
+  const createFormulaWorkbook = (): WorkbookModel => {
+    const formulaSheet = createBlankSheet(geometry.sheet.name)
+    formulaSheet.id = geometry.sheet.id
+    formulaSheet.cells = Object.fromEntries(Object.entries(geometry.sheet.cells).flatMap(([address, cell]) => {
+      const position = parseAddress(address)
+      if (!position || options.canViewCell && !options.canViewCell(position.row, position.column)) return []
+      const style = defaultCellStyle()
+      style.font.bold = cell.bold ?? false
+      style.font.italic = cell.italic ?? false
+      style.font.color = cell.hyperlink ? '#0563c1' : cell.color ?? SHEET_DEFAULT_TEXT_COLOR
+      style.fill = cell.background ?? '#ffffff'
+      const modelCell: SpreadsheetCell = {
+        id: `${position.row}:${position.column}`, row: position.row, col: position.column,
+        value: cell.rawValue ?? cell.value, formula: cell.formula ? (cell.formula.startsWith('=') ? cell.formula : `=${cell.formula}`) : null,
+        display: cell.displayValue ?? cell.value, style, hyperlink: cell.hyperlink,
+      }
+      return [[`${position.row}:${position.column}`, modelCell]]
+    }))
+    return { kind: 'workbook', name: geometry.sheet.name, sheets: [formulaSheet], activeSheetId: formulaSheet.id,
+      date1904: geometry.sheet.date1904 ?? false, modified: false, pivotTables: [] }
   }
   const paintCell = (row: number, column: number, clip: RenderRect, foreground: DrawCommand[], borders: DrawCommand[], visibleRange: CellRange, foregroundOnly = false) => {
     const key = cellAddress(row, column), cell = sheetViewCellAt(geometry.sheet, row, column), rect = geometry.cellRect(row, column, viewport)
@@ -205,10 +212,20 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
         try {
           const translated = conditionalFormatFormulaAt(formula, rule, row, column)
           if (translated === undefined) return undefined
-          return evaluateFormula(translated.startsWith('=') ? translated : `=${translated}`, formulaWorkbook, formulaSheet.id, { formulaCell: { row, column } })
+          // All cells in this paint share one expression session. Rebuilding
+          // a complete dependency graph for every visible cell is unnecessary
+          // for detached conditions and makes even a small viewport expensive.
+          formulaSession ??= createFormulaExpressionSession(createFormulaWorkbook())
+          while (true) {
+            try {
+              const result = formulaSession.evaluateExpression(translated.startsWith('=') ? translated : `=${translated}`,
+                geometry.sheet.id, { row, column }, `conditional/${rule.id}/${row}/${column}/${formula}`, true)
+              return result !== null && typeof result === 'object' && result.kind === 'array' ? result.values[0] : result
+            } catch (error) { if (!(error instanceof FormulaIterationPending)) throw error }
+          }
         } catch { return undefined }
       }
-    const conditionalStyle = conditionalFormatStyleAt(conditionalRules, row, column, cell?.rawValue, [], conditionalScopeValues,
+    const conditionalStyle = conditionalStyleAt(row, column, cell?.rawValue,
       (formula, rule) => { const result = conditionalFormulaValue(formula, rule); return result === true || typeof result === 'number' && result !== 0 }, conditionalFormulaValue)
     if (conditionalStyle.fill && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: conditionalStyle.fill, clip })
     if (conditionalStyle.dataBar && !foregroundOnly) {

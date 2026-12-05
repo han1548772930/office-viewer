@@ -2919,7 +2919,7 @@ function getCell(key: string): ExcelCell {
   return sheet && position ? sheetViewCellAt(sheet, position.row, position.col) : { value: '' }
 }
 
-function selectCell(key: string, extend = false, keepHidden = false) {
+function selectCell(key: string, extend = false, keepHidden = false, primary: 'target' | 'anchor' = 'target') {
   standaloneSelectionTabStart = undefined
   const [requestedColumn, requestedRow] = splitKey(key)
   const visibleRow = keepHidden ? requestedRow - 1 : activeSheet.value ? findVisibleSheetRow(activeSheet.value, requestedRow - 1, 1) : undefined
@@ -2939,7 +2939,9 @@ function selectCell(key: string, extend = false, keepHidden = false) {
   if (!nativeSelectionAllowed(requested)) return
   if (!extend) { cellSelectionBase = undefined; selectionAnchor.value = key }
   selectedRanges.value = requested
-  selectedKey.value = key
+  // Pointer extension moves the range edge, while the cell initially pressed
+  // remains primary (formula bar, typing target, API and untinted active cell).
+  selectedKey.value = extend && primary === 'anchor' ? selectionAnchor.value : key
   syncApiSelection()
 }
 
@@ -3975,8 +3977,9 @@ function startCellSelection(key: string, event: MouseEvent) {
         const visibleRow = sheet && findVisibleSheetRow(sheet, last.startRow, 1), visibleColumn = sheet && findVisibleSheetColumn(sheet, last.startColumn, 1)
         selectedKey.value = `${columnName(visibleColumn !== undefined && visibleColumn <= last.endColumn ? visibleColumn : last.startColumn)}${(visibleRow !== undefined && visibleRow <= last.endRow ? visibleRow : last.startRow) + 1}`
       }
+      selectionAnchor.value = selectedKey.value
     }
-  } else selectCell(key, event.shiftKey)
+  } else selectCell(key, event.shiftKey, false, 'anchor')
   syncApiSelection()
 }
 
@@ -4054,7 +4057,7 @@ function setFrozenFromCommand(params: unknown): boolean {
 }
 
 function extendCellSelection(key: string) {
-  if (selecting.value) selectCell(key, true)
+  if (selecting.value) selectCell(key, true, false, 'anchor')
 }
 
 function stopSelecting() {

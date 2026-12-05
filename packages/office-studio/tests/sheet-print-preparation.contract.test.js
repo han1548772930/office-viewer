@@ -7,6 +7,7 @@ import { readSheetImageResources, decodeSheetImageSource } from '../src/features
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { createSheetPrintSettings } from '../src/features/sheet-print/sheet-print-model.ts'
 import { defaultCellStyle } from '../src/domain/model.ts'
+import { createSheetPrintPageScene } from '../src/features/sheet-print/sheet-print-scene.ts'
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
 function sample() {
   const workbook = createBlankWorkbook(); workbook.id = 'prepare'; const sheet = workbook.sheets[0]; sheet.id = workbook.activeSheetId = 's'; sheet.defaultRowHeight = 20; sheet.defaultColumnWidth = 40; sheet.rowCount = 20; sheet.columnCount = 20
@@ -45,4 +46,24 @@ test('font cancellation settles even if the browser font promise never resolves'
 test('rich text fonts are prepared alongside the cell base font', async () => {
   const { workbook, sheet, settings, load } = sample(); setSheetCellStyleProperties(sheet.cells['0:0'], defaultCellStyle()); sheet.cells['0:0'].richText = [{ text: 'Data', fontFamily: 'Print Font', fontSize: 20, bold: true }]
   const output = await prepareSheetPrint(workbook, settings); assert.ok(load.mock.calls.some(([font]) => font.includes('Print Font') && font.includes(String(20 * 4 / 3)))); output.dispose()
+})
+
+test('print preparation shares full-range conditional statistics with all page fragments', async () => {
+  const { workbook, sheet, settings } = sample()
+  sheet.cells['0:0'] = createCell(0, 0, 2)
+  sheet.cells['1:0'] = createCell(1, 0, 8)
+  sheet.cells['10:0'] = createCell(10, 0, 2)
+  sheet.conditionalFormats = [{ id: 'mean', type: 'average', priority: 1, formula1: '', operator: 'greaterThan',
+    ranges: [{ startRow: 0, endRow: 10, startCol: 0, endCol: 0 }], style: { fill: '#b73ce1' } }]
+  settings.layout.area = 'CurrentSelection'
+  const output = await prepareSheetPrint(workbook, settings, {
+    selections: [{ sheetId: 's', ranges: [{ startRow: 0, endRow: 1, startCol: 0, endCol: 0 }] }],
+  })
+  const prepared = output.conditionalStatistics.get('s'), target = output.plan.sheets.get('s').sheet
+  assert.equal(prepared.read(target.conditionalFormats[0]).average, 4, 'off-page values contribute to range statistics')
+  Object.defineProperty(target.cells, 'A11', { enumerable: true, get() { throw new Error('page rescanned conditional source') } })
+  const page = createSheetPrintPageScene(output, output.plan.pages[0])
+  assert.ok(page.scene.commands.some(command => command.kind === 'rect' && command.fill === '#b73ce1'))
+  page.dispose(); output.dispose()
+  assert.equal(output.conditionalStatistics.size, 0)
 })

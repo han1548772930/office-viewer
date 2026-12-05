@@ -8,7 +8,7 @@ import type { ChartThemeRegistry } from '../../features/charts/chart-theme-regis
 import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-colors'
 import { readOfficeEmbeddedDocBlock } from '../../features/collaboration/office-server-embedding'
 import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
-import type { RenderSurface } from '../../rendering/contracts'
+import type { DrawCommand, RenderSurface } from '../../rendering/contracts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
 import { interactionTint } from '../../rendering/interaction-colors'
 import { blockAtPoint, documentTabCommand, graphemeOffsets, type DocumentCommand } from '../../features/document/commands/document-commands'
@@ -78,7 +78,7 @@ import { officeOleCarriers } from '../../features/attachments/office-ole-carrier
 import OfficeOleDocumentOverlay from '../../features/attachments/OfficeOleDocumentOverlay.vue'
 import DocumentHeadingCollapseOverlay from './DocumentHeadingCollapseOverlay.vue'
 import DocumentPasteOptions from './DocumentPasteOptions.vue'
-import { normalizeDocumentHeadingSelection, visibleDocumentTextTargets } from '../../features/document/headings/heading-collapse'
+import { documentHeadingVisibility, normalizeDocumentHeadingSelection, visibleDocumentTextTargets, type DocumentHeadingVisibility } from '../../features/document/headings/heading-collapse'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../../domain/sheet-watermark'
 import { appendDocumentWatermarkScene } from '../../features/document/rendering/document-watermark-scene'
 import { documentRevisionMarkers } from '../../features/document/rendering/document-revision-markers'
@@ -104,8 +104,10 @@ import { DocumentTextPreparation, type DocumentPreparationProgress } from '../..
 import { DocumentFontRegistry } from '../../features/document/fonts/document-font-registry'
 import { DocumentGlyphRasterOwner } from '../../features/document/rendering/document-glyph-raster'
 import { documentNonbreakingCharacterShortcut } from '../../features/document/controllers/document-character-shortcuts'
+import { createDocumentCaretBlink } from '../../features/document/controllers/document-caret-blink'
+import { retainDocumentCaretScene } from '../../features/document/rendering/document-caret-scene'
 
-const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode }>()
+const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode }>()
 const hostReadOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
 const readOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'edit'))
 const contentControlReadOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'fillForm'))
@@ -151,6 +153,7 @@ const emit = defineEmits<{
   'layout-state': [publication: DocumentTocLayoutPublication]
   'active-page': [page: number]
   'viewport-change': [location: DocumentViewportLocation]
+  'wheel-zoom': [direction: -1 | 1]
   undo: []
   redo: []
   save: []
@@ -199,7 +202,8 @@ function bridgeTextArea(bridge: DocumentTextAreaBridgeRef | null | undefined): H
 function inputElement(): HTMLTextAreaElement | null { return bridgeTextArea(inputRef.value) }
 const sourceLayout = shallowRef<DocumentLayout>(emptyLayout())
 const codeScrollOffsets = shallowRef<Record<string, number>>({})
-const layout = computed(() => projectDocumentCodeScroll(sourceLayout.value, codeScrollOffsets.value))
+const sourceCodeScrollRegions = computed(() => documentCodeScrollRegions(sourceLayout.value))
+const layout = computed(() => projectDocumentCodeScroll(sourceLayout.value, codeScrollOffsets.value, sourceCodeScrollRegions.value))
 const structuredOverlay = ref<{ cancelInteraction: () => void }>()
 const inspectionActive = computed(() => !!props.inspectionHost && sameDocumentBlockHost(props.inspectionHost, props.host))
 const tableOverlay = ref<{ cancelGesture: () => void; cancelInteraction: () => void; continueGesture: (pointer: DocumentTableDragPointer) => void }>()
@@ -392,16 +396,21 @@ const backend = ref('初始化画布')
 const error = ref('')
 const images = new Map<string, HTMLImageElement>()
 let surface: RenderSurface | null = null
+let preparedScene: ReturnType<typeof retainDocumentCaretScene> | undefined
 let resizeObserver: ResizeObserver | undefined
 let dprQuery: MediaQueryList | undefined
 let lastSurfaceSize: { width: number; height: number; dpr: number } | undefined
 let frame = 0
-let blink: ReturnType<typeof setInterval> | undefined
+let viewportDocument: Document | undefined
+const documentVisible = ref(true)
+const hasVisibleCaret = ref(false)
+const caretBlink = createDocumentCaretBlink(() => { caretVisible.value = !caretVisible.value; scheduleDraw() })
 let dragAnchor: DocumentPoint | undefined
 let latexDragSelection: DocumentSelection | undefined
 let tableDragAnchor: DocumentTableHit | undefined
 let tableKeyboardCursor: DocumentTableKeyboardCursor | undefined
 let dragSelectionSource: DocumentModel | undefined
+let lastDragSelection: DocumentSelection | undefined
 let dragScrollFrame = 0
 let dragScrollPointer: DocumentTableDragPointer | undefined
 let dragScrollSource: 'selection' | 'overlay' | 'image' | undefined
@@ -419,6 +428,8 @@ let compositionControlId: string | undefined
 let blockedBodyInput: HTMLTextAreaElement | null | undefined
 let disposed = false
 let active = true
+let lastWheelTime = Number.NEGATIVE_INFINITY
+let wheelStartsWithControl = false
 let nextPasteMode: DocumentPasteMode = 'source'
 let viewportRestoreVersion = 0
 let pendingCaretReveal = false
@@ -484,6 +495,8 @@ const displayModel = computed(() => preview.value ?? props.model)
 const revisionMarkers = computed(() => displayModel.value === props.model && props.permissionContext
   ? documentRevisionMarkers(props.model, props.permissionContext) : undefined)
 const editingModel = computed(() => props.host ? (inspectionActive.value ? documentModelForInspectionBlockHost : documentModelForBlockHost)(props.model, props.host) : props.model)
+const headingVisibility = computed(() => (!props.host && props.headingVisibility) || documentHeadingVisibility(editingModel.value))
+const visibleTextTargets = computed(() => visibleDocumentTextTargets(editingModel.value, headingVisibility.value))
 const displayEditingModel = computed(() => props.host ? (inspectionActive.value ? documentModelForInspectionBlockHost : documentModelForBlockHost)(displayModel.value, props.host) : displayModel.value)
 const editingLayout = computed(() => documentLayoutForBlockHost(layout.value, props.host))
 const sourceEditingLayout = computed(() => documentLayoutForBlockHost(sourceLayout.value, props.host))
@@ -651,7 +664,7 @@ function requestLatexEdit(hit: DocumentLatexHit) {
 }
 function scrollCode(request: { source: DocumentModel; key: string; value: number }) {
   if (!active || disposed || composing.value || storyComposing.value || request.source !== props.model || !Number.isFinite(request.value)) return
-  const region = documentCodeScrollRegions(sourceLayout.value).find(region => region.key === request.key)
+  const region = sourceCodeScrollRegions.value.find(region => region.key === request.key)
   if (!region) return
   codeScrollOffsets.value = { ...codeScrollOffsets.value, [request.key]: Math.max(0, Math.min(region.maxScroll, request.value)) }
   // A user scroll supersedes caret reveals queued by an earlier selection or
@@ -836,6 +849,7 @@ const noteHoverStyle = computed(() => {
 
 watch(() => props.model, () => { clearHyperlinkHover(); clearNoteHover(); hoverTable.value = undefined; cancelSelectionDrag(); tableKeyboardCursor = undefined; if (composing.value && !bodyCompositionCurrent()) cancelBodyComposition(); if (!composing.value && !storyComposing.value) preview.value = null; relayout() }, { deep: false })
 watch(() => props.story, story => { if (story && composing.value) cancelBodyComposition(); hoverTable.value = undefined; cancelSelectionDrag(); tableKeyboardCursor = undefined; requestDraw() })
+watch(() => props.storySelection, requestDraw, { deep: true })
 watch([() => props.host, () => props.inspectionHost], ([nextHost, nextInspection], [previousHost, previousInspection]) => {
   if (sameDocumentBlockHost(nextHost, previousHost) && sameDocumentBlockHost(nextInspection, previousInspection)) return
   clearNoteHover(); cancelInput(false); preview.value = null; hoverTable.value = undefined; relayout()
@@ -864,14 +878,20 @@ watch(() => props.captureInputSession?.(), () => {
 watch([composing, storyComposing], ([body, story]) => {
   if (body || story) { clearNoteHover(); publishLayoutState() }
   else if (!disposed && active) publishLayoutState(true)
+  requestDraw()
 }, { flush: 'sync' })
 watch(() => props.searchMatches, requestDraw, { deep: true })
 watch(() => props.spellingMatches, requestDraw)
 watch(revisionMarkers, requestDraw)
 watch(() => props.remotePresence, requestDraw)
+watch(() => props.permissionContext, requestDraw, { deep: true })
 watch(readOnly, readonly => { if (readonly) cancelInput(false); requestDraw() }, { flush: 'sync' })
 watch(codeScrollOffsets, requestDraw)
-watch(() => props.model.id, () => { codeScrollOffsets.value = {}; clearContentControlHover() })
+watch(() => props.model.id, () => {
+  lastWheelTime = Number.NEGATIVE_INFINITY
+  codeScrollOffsets.value = {}
+  clearContentControlHover()
+})
 watch(interactionTheme, requestDraw)
 watch(() => props.activeContentControlId, () => {
   if (composing.value && !bodyCompositionCurrent()) cancelBodyComposition(false)
@@ -883,6 +903,18 @@ watch(authorWatermarkCanvas.sources, requestDraw)
 watch(shapeRaster.sources, requestDraw)
 watch(chartRender.sources, requestDraw)
 watch(() => props.selectedShapeId, requestDraw)
+const caretBlinkEnabled = computed(() => {
+  if (!contentControlActive.value || !documentVisible.value || !hasVisibleCaret.value || !focused.value) return false
+  if (legacyStoryActive.value && props.story) {
+    const range = props.storySelection ?? storyRange()
+    return range.start === range.end
+  }
+  return !selectedImageFrame.value && !canvasShape.value && selectionCollapsed(displaySelection.value)
+})
+watch(caretBlinkEnabled, enabled => {
+  caretBlink.setEnabled(enabled)
+  if (enabled) caretVisible.value = true
+}, { immediate: true, flush: 'sync' })
 watch(()=>props.selectedDrawingRefs,()=>{if(drawingGesture.value&&!drawingGestureCurrent())cancelDrawingGesture();requestDraw()},{deep:true})
 watch(()=>[props.model,props.host,props.zoom],cancelDrawingGesture)
 watch(() => [props.model, props.host, props.zoom], cancelShapeGesture)
@@ -906,6 +938,7 @@ onActivated(() => { active = true; contentControlActive.value = true; void nextT
 onDeactivated(() => {
   clearHyperlinkHover()
   active = false
+  lastWheelTime = Number.NEGATIVE_INFINITY
   clearContentControlHover()
   layoutController?.abort(); layoutController = undefined; clearLayoutProgress()
   cancelDrawingGesture();cancelShapeGesture()
@@ -932,11 +965,16 @@ onDeactivated(() => {
   cancelAnimationFrame(frame)
   frame = 0
   surface?.resize(0, 0, window.devicePixelRatio || 1)
+  preparedScene = undefined
+  hasVisibleCaret.value = false
   lastSurfaceSize = undefined
 })
 
 onMounted(async () => {
   if (!hostRef.value || !scrollRef.value) return
+  viewportDocument = hostRef.value.ownerDocument
+  viewportDocument.addEventListener('visibilitychange', onDocumentVisibilityChange)
+  onDocumentVisibilityChange()
   fontSet = hostRef.value.ownerDocument.fonts
   fontRegistry = new DocumentFontRegistry(hostRef.value.ownerDocument)
   glyphRaster = new DocumentGlyphRasterOwner(hostRef.value.ownerDocument)
@@ -950,16 +988,22 @@ onMounted(async () => {
   resize()
   relayout()
   try {
-    const nextSurface = await createRenderSurface(hostRef.value, { preferredBackend: 'webgpu', onBackendChange: (value) => { backend.value = value; requestDraw() } })
+    const nextSurface = await createRenderSurface(hostRef.value, { preferredBackend: 'webgpu', onBackendChange: (value) => {
+      backend.value = value
+      // Recovery replaces the backend canvas even at the same viewport size.
+      // The surface replays its last scene; refresh our prepared owner as well.
+      requestDraw()
+    } })
     if (disposed) { nextSurface.dispose(); return }
     surface = nextSurface
     backend.value = nextSurface.backend
+    lastSurfaceSize = undefined
+    resize()
     resizeObserver = new ResizeObserver(resize)
     resizeObserver.observe(scrollRef.value)
     watchDevicePixelRatio()
     window.addEventListener('resize', onViewportResize)
     window.visualViewport?.addEventListener('resize', onViewportResize)
-    blink = setInterval(() => { caretVisible.value = !caretVisible.value; requestDraw() }, 530)
   } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
 })
 
@@ -986,9 +1030,12 @@ onUnmounted(() => {
   dprQuery?.removeEventListener('change', onDevicePixelRatioChange)
   window.removeEventListener('resize', onViewportResize)
   window.visualViewport?.removeEventListener('resize', onViewportResize)
-  if (blink) clearInterval(blink)
+  viewportDocument?.removeEventListener('visibilitychange', onDocumentVisibilityChange)
+  caretBlink.dispose()
   cancelAnimationFrame(frame)
   surface?.dispose()
+  preparedScene = undefined
+  hasVisibleCaret.value = false
   images.forEach((image) => { image.onload = null; image.onerror = null; image.src = '' })
 })
 
@@ -1022,8 +1069,15 @@ function onViewportResize() {
   resize()
 }
 
+function onDocumentVisibilityChange() {
+  documentVisible.value = viewportDocument?.visibilityState !== 'hidden'
+  if (documentVisible.value) scheduleDraw()
+}
+
 function relayout() {
   if (disposed || !active || !hostRef.value) return
+  preparedScene = undefined
+  hasVisibleCaret.value = false
   layoutGeneration++
   layoutController?.abort(); clearLayoutProgress()
   const controller = new AbortController(), generation = layoutGeneration, source = displayModel.value,
@@ -1072,7 +1126,7 @@ function relayout() {
 }
 
 function publishPreparedLayout(source: DocumentModel, generation: number) {
-  codeScrollOffsets.value = clampDocumentCodeScrollOffsets(sourceLayout.value, codeScrollOffsets.value)
+  codeScrollOffsets.value = clampDocumentCodeScrollOffsets(sourceLayout.value, codeScrollOffsets.value, sourceCodeScrollRegions.value)
   const oleImages = new Set(officeOleCarriers(source).filter(carrier => carrier.kind === 'document').map(carrier => carrier.kind === 'document' ? carrier.imageId : undefined))
   const layoutImages = [...layout.value.images, ...(layout.value.auxiliaryContent ?? []).flatMap(content => content.images),
     ...(layout.value.noteDecorations ?? []).flatMap(content => content.images)].filter(image => !oleImages.has(image.blockId))
@@ -1107,49 +1161,66 @@ function publishPreparedLayout(source: DocumentModel, generation: number) {
 }
 
 function requestDraw() {
+  preparedScene = undefined
+  scheduleDraw()
+}
+
+function scheduleDraw() {
   if (frame || disposed || !active) return
   frame = requestAnimationFrame(() => {
     frame = 0
-    if (layoutSource !== displayModel.value) return
-    const scene = sceneFromDocument(displayModel.value, layout.value, viewport.value, { selection: displaySelection.value, focused: focused.value, caretVisible: caretVisible.value, composing: composing.value || storyComposing.value, images,
-      interactionTheme: interactionTheme.value,
-      revisionMarkers: revisionMarkers.value,
-      glyphRaster,
-      remotePresence: displayModel.value === props.model ? props.remotePresence : undefined,
-      authorWatermarks: authorWatermarkCanvas.sources.value,
-      shapes: shapeRaster.sources.value, shapeSelection: canvasShape.value, shapeHandles: shapeEditable(),
-      charts: chartRender.sources.value,
-      permission:props.permissionContext,
-      drawingSelection:selectedDrawings.value,drawingPreview:drawingPreview.value,
-      ...(shapeGesture.value && shapePreview.value ? {shapePreview:{key:shapeGesture.value.shape.key,geometry:shapePreview.value}} : {}),
-      imageSelection: imageGesturePreview.value?.rectangle ?? selectedImageFrame.value, imageHandleColor: token.value.colorBgElevated,
-      imageHandles: !imageReadOnly.value && imageGeometryState.value.available,
-      ...(selectedImageMembers.value.length > 1 ? { imageSelections: selectedImageMembers.value.map(member => {
-        const result = imageGesturePreview.value
-        return result && 'updates' in result ? result.updates.find(update => update.imageId === member.imageId)?.rectangle ?? member.rectangle : member.rectangle
-      }) } : {}),
-      ...(imageGesture.value && imageGesturePreview.value ? { imagePreviews: 'updates' in imageGesturePreview.value
-        ? imageGesturePreview.value.updates.map(update => ({ imageId: update.imageId, page: selectedImageMembers.value.find(member => member.imageId === update.imageId)?.rectangle.page,
-          rectangle: update.rectangle, wrappingStyle: update.patch.wrappingStyle }))
-        : [{ imageId: imageGesture.value.target.imageId, page: selectedImageRectangle.value?.page,
-          rectangle: imageGesturePreview.value.rectangle, wrappingStyle: imageGesturePreview.value.patch.wrappingStyle }] } : {}),
-      searchMatches: props.searchMatches,
-      spellingMatches: !preview.value && !composing.value && !storyComposing.value ? props.spellingMatches : undefined, tocPrimaryColor: token.value.colorPrimary, formulaErrorColor: token.value.colorError, tableGesture: tablePreview.value,
-      host: props.host, selectionModel: displayEditingModel.value, selectionLayout: editingLayout.value,
-      ...(legacyStoryActive.value && props.story ? { story: { location: props.story, selection: props.storySelection ?? storyRange() } } : {}) })
-    if (!legacyStoryActive.value) {
-      // A repeated story outlines only its chosen replica; a body SDT can span pages.
-      const targetForScene = (target?: DocumentContentControlHighlightTarget) => target && (props.host?.kind === 'story' ? target : { controlId: target.controlId })
-      const selected = targetForScene(selectedContentControlHighlight.value), hovered = targetForScene(contentControlHover.value)
-      if (selected || hovered) appendDocumentContentControlScene(scene, contentControlGeometries.value, layout.value, viewport.value,
-        { selected, hovered, primary: token.value.colorPrimary })
+    if (disposed || !active || layoutSource !== displayModel.value) return
+    if (!surface || viewport.value.width <= 0 || viewport.value.height <= 0) {
+      hasVisibleCaret.value = false
+      return
     }
-    appendDocumentWatermarkScene(scene, watermarkCanvas.sceneOptions.value)
-    if (surface && viewport.value.width > 0 && viewport.value.height > 0) {
-      surface.render(scene)
-      viewportRootRef.value?.dispatchEvent(new CustomEvent('office-canvas-rendered', { bubbles: true }))
+    if (!preparedScene) {
+      preparedScene = prepareScene()
+      hasVisibleCaret.value = preparedScene.visible !== preparedScene.hidden
     }
+    const scene = caretVisible.value ? preparedScene.visible : preparedScene.hidden
+    surface.render(scene)
+    viewportRootRef.value?.dispatchEvent(new CustomEvent('office-canvas-rendered', { bubbles: true }))
   })
+}
+
+function prepareScene() {
+  const caretCommands: DrawCommand[] = []
+  const scene = sceneFromDocument(displayModel.value, layout.value, viewport.value, { selection: displaySelection.value, focused: focused.value, caretVisible: true, caretCommands, composing: composing.value || storyComposing.value, images,
+    interactionTheme: interactionTheme.value,
+    revisionMarkers: revisionMarkers.value,
+    glyphRaster,
+    remotePresence: displayModel.value === props.model ? props.remotePresence : undefined,
+    authorWatermarks: authorWatermarkCanvas.sources.value,
+    shapes: shapeRaster.sources.value, shapeSelection: canvasShape.value, shapeHandles: shapeEditable(),
+    charts: chartRender.sources.value,
+    permission:props.permissionContext,
+    drawingSelection:selectedDrawings.value,drawingPreview:drawingPreview.value,
+    ...(shapeGesture.value && shapePreview.value ? {shapePreview:{key:shapeGesture.value.shape.key,geometry:shapePreview.value}} : {}),
+    imageSelection: imageGesturePreview.value?.rectangle ?? selectedImageFrame.value, imageHandleColor: token.value.colorBgElevated,
+    imageHandles: !imageReadOnly.value && imageGeometryState.value.available,
+    ...(selectedImageMembers.value.length > 1 ? { imageSelections: selectedImageMembers.value.map(member => {
+      const result = imageGesturePreview.value
+      return result && 'updates' in result ? result.updates.find(update => update.imageId === member.imageId)?.rectangle ?? member.rectangle : member.rectangle
+    }) } : {}),
+    ...(imageGesture.value && imageGesturePreview.value ? { imagePreviews: 'updates' in imageGesturePreview.value
+      ? imageGesturePreview.value.updates.map(update => ({ imageId: update.imageId, page: selectedImageMembers.value.find(member => member.imageId === update.imageId)?.rectangle.page,
+        rectangle: update.rectangle, wrappingStyle: update.patch.wrappingStyle }))
+      : [{ imageId: imageGesture.value.target.imageId, page: selectedImageRectangle.value?.page,
+        rectangle: imageGesturePreview.value.rectangle, wrappingStyle: imageGesturePreview.value.patch.wrappingStyle }] } : {}),
+    searchMatches: props.searchMatches,
+    spellingMatches: !preview.value && !composing.value && !storyComposing.value ? props.spellingMatches : undefined, tocPrimaryColor: token.value.colorPrimary, formulaErrorColor: token.value.colorError, tableGesture: tablePreview.value,
+    host: props.host, selectionModel: displayEditingModel.value, selectionLayout: editingLayout.value,
+    ...(legacyStoryActive.value && props.story ? { story: { location: props.story, selection: props.storySelection ?? storyRange() } } : {}) })
+  if (!legacyStoryActive.value) {
+    // A repeated story outlines only its chosen replica; a body SDT can span pages.
+    const targetForScene = (target?: DocumentContentControlHighlightTarget) => target && (props.host?.kind === 'story' ? target : { controlId: target.controlId })
+    const selected = targetForScene(selectedContentControlHighlight.value), hovered = targetForScene(contentControlHover.value)
+    if (selected || hovered) appendDocumentContentControlScene(scene, contentControlGeometries.value, layout.value, viewport.value,
+      { selected, hovered, primary: token.value.colorPrimary })
+  }
+  appendDocumentWatermarkScene(scene, watermarkCanvas.sceneOptions.value)
+  return retainDocumentCaretScene(scene, caretCommands)
 }
 
 function closeWatermarkError() {
@@ -1162,14 +1233,32 @@ function closeAuthorWatermarkError() {
 }
 
 function onScroll() {
+  if (!scrollRef.value || viewport.value.scrollLeft === scrollRef.value.scrollLeft
+    && viewport.value.scrollTop === scrollRef.value.scrollTop) return
   clearHyperlinkHover(); emit('hyperlink-hover-end')
   clearNoteHover()
   syncViewport('scroll')
 }
 
+function onWheel(event: WheelEvent) {
+  if (!active || !props.wheelZoomEnabled || event.defaultPrevented) return
+  // ONLYOFFICE DocumentHolder identifies a new gesture after 100 ms of wheel inactivity.
+  if (event.timeStamp - lastWheelTime >= 100) wheelStartsWithControl = event.ctrlKey
+  lastWheelTime = event.timeStamp
+  const zoom = wheelStartsWithControl && !event.altKey
+  if (!zoom && !event.ctrlKey && !event.metaKey) return
+  event.preventDefault()
+  if (!zoom) return
+  event.stopPropagation()
+  if (event.deltaY) emit('wheel-zoom', event.deltaY < 0 ? 1 : -1)
+}
+
 function syncViewport(reason: NonNullable<DocumentViewportLocation['reason']>) {
   if (!scrollRef.value) return
-  viewport.value = { ...viewport.value, scrollLeft: scrollRef.value.scrollLeft, scrollTop: scrollRef.value.scrollTop }
+  const { scrollLeft, scrollTop } = scrollRef.value
+  const changed = viewport.value.scrollLeft !== scrollLeft || viewport.value.scrollTop !== scrollTop
+  if (changed) viewport.value = { ...viewport.value, scrollLeft, scrollTop }
+  else if (reason === 'scroll') return
   publishViewport(reason)
   requestDraw()
 }
@@ -1186,7 +1275,9 @@ function coordinatesFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>, in
   if (!element) return undefined
   const local = officeEmbedClientPoint(element, event.clientX, event.clientY)
   if (insideViewport && (local.x < 0 || local.y < 0 || local.x >= viewport.value.width || local.y >= viewport.value.height)) return undefined
-  const offset = sceneOffset(layout.value, viewport.value)
+  // Native scrolling can precede its scroll notification. Hit testing must use
+  // the current scroll position even when the next Canvas frame is still queued.
+  const offset = sceneOffset(layout.value, { ...viewport.value, scrollLeft: element.scrollLeft, scrollTop: element.scrollTop })
   return { x: (local.x - offset.x) / (props.zoom / 100), y: (local.y - offset.y) / (props.zoom / 100) }
 }
 
@@ -1195,8 +1286,13 @@ function pointFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>): Documen
   return coordinates ? hitTestDocument(editingLayout.value, coordinates.x, coordinates.y) : undefined
 }
 
-function select(selection: DocumentSelection, activateControl = true) {
-  if (!props.host && !legacyStoryActive.value) selection = normalizeDocumentHeadingSelection(editingModel.value, selection)
+function select(selection: DocumentSelection, activateControl = true, skipUnchangedDrag = false) {
+  if (!props.host && !legacyStoryActive.value) selection = normalizeDocumentHeadingSelection(editingModel.value, selection, headingVisibility.value)
+  if (skipUnchangedDrag && sameDocumentInputLocation({ kind: 'body', selection },
+    { kind: 'body', selection: lastDragSelection ?? props.selection })) return
+  // Preserve the last publication until Vue delivers it back as a prop. Several
+  // pointer events in one frame can hit the same glyph or merged table cell.
+  if (selectionPointerId.value !== undefined) lastDragSelection = selection
   emit('update:selection', selection)
   if (activateControl && !legacyStoryActive.value) {
     const control = selectedDocumentContentControlForSelection(editingModel.value, selection)
@@ -1274,6 +1370,7 @@ function storyAt(pos: { x: number; y: number } | undefined): StoryLocation | und
 function pointerDown(event: PointerEvent) {
   clearContentControlHover()
   if (!active || disposed || event.button !== 0 || composing.value || storyComposing.value) return
+  lastDragSelection = undefined
   clearHyperlinkHover()
   emit('hyperlink-hover-end')
   clearNoteHover()
@@ -1455,8 +1552,7 @@ function contextMenu(event: MouseEvent) {
     const ids = selectedImageIds.value.includes(imageHit.blockId) ? [...selectedImageIds.value] : [imageHit.blockId]
     selectCanvasImage(ids.at(-1)!, imageHit.page, () => {
       const local = officeEmbedClientPoint(root, event.clientX, event.clientY)
-      imageContextPoint.value = { x: Math.max(8, Math.min(local.x, viewport.value.width - 210)),
-        y: Math.max(8, Math.min(local.y, viewport.value.height - 240)) }
+      imageContextPoint.value = { x: local.x, y: local.y }
     }, ids, selectedImageIds.value.includes(imageHit.blockId))
     requestDraw(); return
   }
@@ -1552,7 +1648,7 @@ function updateDragSelection(event: Pick<PointerEvent, 'clientX' | 'clientY' | '
   if (tableDragAnchor && tableHit && tableDragAnchor.fragment.tableId === tableHit.fragment.tableId
     && (!dragAnchor || tableDragAnchor.cell.cellId !== tableHit.cell.cellId || props.selection.tableSelection)) {
     const range = documentTableRangeBetweenHits(editingModel.value, tableDragAnchor, tableHit, props.selection)
-    if (range) select(range)
+    if (range) select(range, true, true)
     return
   }
   if (!dragAnchor) return
@@ -1561,13 +1657,13 @@ function updateDragSelection(event: Pick<PointerEvent, 'clientX' | 'clientY' | '
     const latexHit = hitTestDocumentLatex(editingModel.value, editingLayout.value, coordinates.x, coordinates.y)
     const focus = latexHit ? documentLatexDragAnchor(editingModel.value, latexHit.selection, dragAnchor) : point
     const anchor = latexDragSelection ? documentLatexDragAnchor(editingModel.value, latexDragSelection, focus) : dragAnchor
-    select({ anchor, focus })
+    select({ anchor, focus }, true, true)
   }
 }
 
 function cancelSelectionDrag() {
   if (selectionPointerId.value !== undefined && scrollRef.value?.hasPointerCapture(selectionPointerId.value)) scrollRef.value.releasePointerCapture(selectionPointerId.value)
-  selectionPointerId.value = undefined; dragAnchor = undefined; latexDragSelection = undefined; tableDragAnchor = undefined; storyDragAnchor = undefined; dragSelectionSource = undefined
+  selectionPointerId.value = undefined; dragAnchor = undefined; latexDragSelection = undefined; tableDragAnchor = undefined; storyDragAnchor = undefined; dragSelectionSource = undefined; lastDragSelection = undefined
   if (dragScrollSource === 'selection') cancelDragAutoscroll()
 }
 
@@ -1701,7 +1797,7 @@ function ensureCaretVisible() {
   const element = scrollRef.value
   if (!element || !focused.value || selectionPointerId.value !== undefined || dragScrollSource || selectedImageIds.value.length) return
   if (!displaySelection.value.tableSelection) {
-    const code = documentCodeCaretScrollOffset(sourceEditingLayout.value, displaySelection.value.focus, codeScrollOffsets.value)
+    const code = documentCodeCaretScrollOffset(sourceEditingLayout.value, displaySelection.value.focus, codeScrollOffsets.value, sourceCodeScrollRegions.value)
     if (code && Math.abs(code.offset - (codeScrollOffsets.value[code.key] ?? 0)) > 1e-6) codeScrollOffsets.value = { ...codeScrollOffsets.value, [code.key]: code.offset }
   }
   const cell = documentTableSelectionFocusCell(editingLayout.value, displaySelection.value, tableKeyboardCursor?.focus)
@@ -1901,7 +1997,7 @@ function move(direction: 'left' | 'right' | 'up' | 'down' | 'home' | 'end', exte
   if (!extend && !selectionCollapsed(props.selection) && (direction === 'left' || direction === 'right')) point = { ...(direction === 'left' ? ordered.start : ordered.end) }
   else if (direction === 'home' || direction === 'end') {
     if (byWord) {
-      const targets = visibleDocumentTextTargets(model)
+      const targets = visibleTextTargets.value
       const target = direction === 'home' ? targets[0] : targets.at(-1)
       if (target) point = { ...target, offset: direction === 'home' ? 0 : runText(runsForTarget(model, target)).length }
     } else {
@@ -1915,7 +2011,7 @@ function move(direction: 'left' | 'right' | 'up' | 'down' | 'home' | 'end', exte
     const offset = direction === 'left' ? offsets.filter((value) => value < point.offset).at(-1) : offsets.find((value) => value > point.offset)
     if (offset != null) point.offset = offset
     else {
-      const targets = visibleDocumentTextTargets(model)
+      const targets = visibleTextTargets.value
       const index = targets.findIndex((target) => sameTarget(target, point))
       const target = targets[index + (direction === 'left' ? -1 : 1)]
       if (target) point = { ...target, offset: direction === 'left' ? runText(runsForTarget(model, target)).length : 0 }
@@ -1951,7 +2047,7 @@ function keydown(event: KeyboardEvent) {
       return
     }
     if (command && key === 'a') {
-      const targets = visibleDocumentTextTargets(editingModel.value), first = targets[0], last = targets.at(-1)
+      const targets = visibleTextTargets.value, first = targets[0], last = targets.at(-1)
       if (first && last) select({ anchor: { ...first, offset: 0 }, focus: { ...last, offset: runText(runsForTarget(editingModel.value, last)).length } })
     } else if (event.key === 'Escape') {
       cancelInput(false); emit('image-selection', undefined); emit('shape-selection', undefined); emit('drawing-selection', [])
@@ -2073,7 +2169,7 @@ function keydown(event: KeyboardEvent) {
   } else if (command && key === 'a') {
     event.preventDefault()
     imageSelectionRequest++; cancelImageGesture(); emit('image-selection', undefined); imageContextPoint.value = undefined
-    const targets = visibleDocumentTextTargets(editingModel.value)
+    const targets = visibleTextTargets.value
     const first = targets[0]
     const last = targets.at(-1)
     if (first && last) select({ anchor: { ...first, offset: 0 }, focus: { ...last, offset: runText(runsForTarget(editingModel.value, last)).length } })
@@ -2180,7 +2276,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
 </script>
 
 <template>
-  <div ref="viewportRootRef" class="document-canvas-viewport" :style="viewportStyle">
+  <div ref="viewportRootRef" class="document-canvas-viewport" :style="viewportStyle" @wheel="onWheel">
     <div ref="hostRef" class="document-surface" aria-hidden="true" />
     <div ref="scrollRef" class="document-scroll" role="textbox" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" :aria-readonly="bodyTextReadOnly" aria-multiline="true" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="doubleClick" @contextmenu="contextMenu">
       <div class="document-scroll-spacer" :style="spacerStyle" />
@@ -2214,7 +2310,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
     <DocumentHeadingCollapseOverlay v-if="!host && !inspectionActive && !legacyStoryActive" :model="model" :layout="layout" :viewport="viewport"
       :permission="permissionContext" :capture-input-session="captureInputSession" :disabled="readOnly || !contentControlActive || composing || storyComposing"
       @command="dispatchCommand" />
-    <DocumentStructuredOverlay ref="structuredOverlay" :source="model" :model="displayEditingModel" :layout="editingLayout" :source-layout="sourceEditingLayout" :selection="displaySelection" :viewport="viewport"
+    <DocumentStructuredOverlay ref="structuredOverlay" :source="model" :model="displayEditingModel" :layout="editingLayout" :source-layout="sourceEditingLayout" :code-scroll-regions="sourceCodeScrollRegions" :selection="displaySelection" :viewport="viewport"
       :host="host" :permission="permissionContext" :capture-input-session="captureInputSession" :code-scroll-offsets="codeScrollOffsets"
       :inactive="legacyStoryActive || !contentControlActive" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)"
       @command="dispatchStructuredCommand" @operation="dispatchStructuredOperation" @code-scroll="scrollCode" @focus="focusStructured" />

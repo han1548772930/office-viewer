@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, h, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Button, Dropdown, Slider, Tooltip, theme } from 'antdv-next'
+import '../../platform/ribbon/office-menu-popup.css'
 import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, Grid2X2, List, Lock, MoreHorizontal, Plus, ZoomIn, ZoomOut } from 'lucide-vue-next'
 import type { ExcelSheetView } from '../../services/excelViewAdapter'
 import { formatSelectionStatistic, selectSelectionStatistic, visibleSheetMenuEntries } from '../../features/sheet-workbench/sheet-workbench'
@@ -198,9 +199,9 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
   <footer class="sheet-bar" :style="footerTheme" data-testid="sheet-footer" @keydown.stop>
     <div class="sheet-navigation">
       <Tooltip title="添加工作表"><Button type="text" size="small" aria-label="添加工作表" :disabled="structureEditable === false" @click="emit('add')"><Plus :size="17" /></Button></Tooltip>
-      <Dropdown :trigger="['click']" placement="topLeft" :menu="allSheetsMenu"><Button type="text" size="small" aria-label="所有工作表" :data-ribbon-editor-owner="editorOwner"><List :size="16" /></Button></Dropdown>
+      <Dropdown :trigger="['click']" placement="topLeft" :menu="allSheetsMenu" :classes="{ root: 'office-command-menu' }"><Button type="text" size="small" aria-label="所有工作表" :data-ribbon-editor-owner="editorOwner"><List :size="16" /></Button></Dropdown>
       <div ref="tabs" class="sheet-tabs" role="tablist" aria-label="工作表" @scroll="measureTabs">
-        <Dropdown v-for="(sheet, index) in visibleSheets" :key="sheet.id" :trigger="['contextmenu']" placement="topLeft" :menu="sheetMenu(sheet.id)">
+        <Dropdown v-for="(sheet, index) in visibleSheets" :key="sheet.id" :trigger="['contextmenu']" placement="topLeft" :menu="sheetMenu(sheet.id)" :classes="{ root: 'office-command-menu' }">
           <Button class="sheet-tab" :class="{ active: activeSheetId === sheet.id, dragging: draggingTab?.id === sheet.id, 'drop-before': tabDrop?.id === sheet.id && !tabDrop.after, 'drop-after': tabDrop?.id === sheet.id && tabDrop.after }" :style="tabStyle(sheet)" type="text" html-type="button" role="tab" :aria-label="sheet.name" :aria-selected="activeSheetId === sheet.id" :tabindex="activeSheetId === sheet.id ? 0 : -1" :data-sheet-id="sheet.id" :draggable="structureEditable !== false" @dragstart="startTabDrag($event, sheet.id)" @dragover="overTabDrag($event, sheet.id)" @drop="dropTab($event, sheet.id)" @dragend="endTabDrag" @click="emit('activate', sheet.id)" @dblclick="structureEditable !== false && emit('rename', sheet.id)" @keydown="onTabKeydown($event, index)"><Lock v-if="sheet.nativeProtection?.flags.sheet || sheet.worksheetProtection || sheet.rangeProtectionRules?.length" :size="12" aria-label="工作表包含保护规则" /><span>{{ sheet.name }}</span></Button>
         </Dropdown>
       </div>
@@ -209,10 +210,10 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
         <Button type="text" size="small" aria-label="向右滚动工作表" :disabled="!canScrollRight" @click="scrollTabs(1)"><ChevronRight :size="14" /></Button>
       </div>
     </div>
-    <Dropdown v-if="statistic && !embeddedTab" :trigger="['click']" placement="topRight" :menu="statisticsMenu">
+    <Dropdown v-if="statistic && !embeddedTab" :trigger="['click']" placement="topRight" :menu="statisticsMenu" :classes="{ root: 'office-command-menu' }">
       <Button class="selection-statistic" type="text" size="small" aria-label="选区统计" :title="statisticCaption(statistic)"><span class="statistic-caption">{{ statisticCaption(statistic) }}</span><span class="statistic-compact" aria-hidden="true">Σ</span><ChevronDown :size="12" /></Button>
     </Dropdown>
-    <Dropdown :trigger="['click']" placement="topRight" :menu="sheetMenu(activeSheetId)"><Button class="sheet-menu" type="text" size="small" aria-label="工作表操作"><MoreHorizontal :size="16" /></Button></Dropdown>
+    <Dropdown :trigger="['click']" placement="topRight" :menu="sheetMenu(activeSheetId)" :classes="{ root: 'office-command-menu' }"><Button class="sheet-menu" type="text" size="small" aria-label="工作表操作"><MoreHorizontal :size="16" /></Button></Dropdown>
     <div v-if="!embeddedTab" class="sheet-footer-views" :data-ribbon-editor-owner="editorOwner">
       <template v-if="crosshair">
         <Tooltip title="十字高亮">

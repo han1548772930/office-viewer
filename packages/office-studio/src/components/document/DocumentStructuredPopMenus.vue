@@ -10,6 +10,7 @@ import { documentStructureContextItems, documentStructureCommandFromMenu, docume
   type DocumentStructureRibbonContext, type DocumentStructuredParagraphMenuContext } from './document-structure-ribbon'
 import { documentStructuredCodeLanguageOptions } from '../../features/document/code-blocks/document-code-languages'
 import DocumentCodeControls from './DocumentCodeControls.vue'
+import '../../platform/ribbon/office-menu-popup.css'
 import { documentLatexMountedMenuItem } from './document-latex-menu'
 
 interface Control { key?: string; style: CSSProperties; context: DocumentStructuredParagraphMenuContext; empty?: boolean }
@@ -52,7 +53,7 @@ function itemsFor(kind: MenuKind, control?: Control): RibbonItem[] {
 }
 function convertItem(item: RibbonItem): MenuItemType {
   return { key: item.id, label: item.title, disabled: item.disabled,
-    ...(item.children?.length ? { children: item.children.filter(child => !child.hidden).map(convertItem) } : {}) }
+    ...(item.children?.length ? { popupClassName: 'office-command-submenu', children: item.children.filter(child => !child.hidden).map(convertItem) } : {}) }
 }
 function findItem(items: readonly RibbonItem[], key: string): RibbonItem | undefined {
   for (const item of items) { if (item.id === key) return item; const child = item.children && findItem(item.children, key); if (child) return child }
@@ -63,7 +64,7 @@ function selectedKeys(items: readonly RibbonItem[]): string[] {
 }
 function menuConfig(kind: MenuKind, control?: Control) {
   const items = menu.value?.kind === kind && menu.value.key === control?.key ? menu.value.items : itemsFor(kind, control)
-  return { items: items.filter(item => !item.hidden).map(convertItem), selectedKeys: selectedKeys(items), onClick: clickMenu }
+  return { rootClass: 'office-command-menu', items: items.filter(item => !item.hidden).map(convertItem), selectedKeys: selectedKeys(items), onClick: clickMenu }
 }
 function closeMenu(refocus = false) {
   const pending = menu.value; menu.value = undefined
@@ -80,6 +81,12 @@ function openMenu(kind: MenuKind, open: boolean, control?: Control) {
   if (!props.targetCurrent(target)) return
   closeCode(); menu.value = { kind, key: resolved?.key, target, items: itemsFor(kind, resolved),
     title: kind === 'table' ? '在表格下方插入' : kind === 'content' ? '插入内容' : kind === 'structure' ? '高级块操作' : '段落操作' }
+}
+function menuOpenChange(kind: MenuKind, open: boolean, info: { source: 'trigger' | 'menu' }, control?: Control) {
+  // Dropdown's menu override can notify closure before the item callback. Keep
+  // the captured document target until clickMenu has dispatched that item.
+  if (!open && info.source === 'menu') return
+  openMenu(kind, open, control)
 }
 function openCode(kind: CodeControlKind, open: boolean, target = props.captureTarget()) {
   if (!open) { if (code.value?.kind === kind) closeCode(true); return }
@@ -150,7 +157,7 @@ defineExpose({ cancelInteraction, hasInteraction })
   <div v-if="active" class="structured-toolbar" :class="{ 'structured-toolbar--mobile': mobile }" :style="floatingStyle" data-document-structured-toolbar :data-document-mobile-toolbar="mobile || undefined">
     <template v-if="active.code">
       <Popover v-if="!mobile" :open="code?.kind === 'font'" :trigger="[]" placement="bottomRight" destroy-on-hidden @open-change="open => openCode('font', open)">
-        <template #content><DocumentCodeControls v-if="code?.kind === 'font'" kind="font" :config="code.config" :font-family="code.fontFamily" :disabled="disabled" @apply="applyCode" @cancel="closeCode(true)" /></template>
+        <template #content><div class="document-code-popup"><DocumentCodeControls v-if="code?.kind === 'font'" kind="font" :config="code.config" :font-family="code.fontFamily" :disabled="disabled" @apply="applyCode" @cancel="closeCode(true)" /></div></template>
         <Tooltip :title="active.fontFamily ?? '等宽字体'" :trigger="['hover', 'focus']">
           <Button class="structured-code-control" :classes="{ content: 'structured-code-control__label' }" size="small" :disabled="disabled" aria-label="代码块字体" @click="openCode('font', code?.kind !== 'font')">
             {{ active.fontFamily ?? '等宽字体' }}
@@ -159,7 +166,7 @@ defineExpose({ cancelInteraction, hasInteraction })
       </Popover>
       <Button v-else size="small" :disabled="disabled" aria-label="代码块字体" @click="openCode('font', true)">字体</Button>
       <Popover v-if="!mobile" :open="code?.kind === 'language'" :trigger="[]" placement="bottomRight" destroy-on-hidden @open-change="open => openCode('language', open)">
-        <template #content><DocumentCodeControls v-if="code?.kind === 'language'" kind="language" :config="code.config" :font-family="code.fontFamily" :disabled="disabled" @apply="applyCode" @cancel="closeCode(true)" /></template>
+        <template #content><div class="document-code-popup"><DocumentCodeControls v-if="code?.kind === 'language'" kind="language" :config="code.config" :font-family="code.fontFamily" :disabled="disabled" @apply="applyCode" @cancel="closeCode(true)" /></div></template>
         <Tooltip :title="languageTitle" :trigger="['hover', 'focus']">
           <Button class="structured-code-control" :classes="{ content: 'structured-code-control__label' }" size="small" :disabled="disabled" aria-label="代码块语言选择" @click="openCode('language', code?.kind !== 'language')">
             {{ languageTitle }}
@@ -169,10 +176,10 @@ defineExpose({ cancelInteraction, hasInteraction })
       <Button v-else size="small" :disabled="disabled" aria-label="代码块语言选择" @click="openCode('language', true)">语言</Button>
       <Popover v-if="!mobile" :open="code?.kind === 'settings'" :trigger="[]" placement="bottomRight" destroy-on-hidden @open-change="open => openCode('settings', open)">
         <template #content>
-          <template v-if="code?.kind === 'settings'">
+          <div v-if="code?.kind === 'settings'" class="document-code-popup">
             <DocumentCodeControls kind="settings" :config="code.config" :font-family="code.fontFamily" :disabled="disabled" @apply="applyCode" @cancel="closeCode(true)" />
             <Divider /><Menu :items="code.actions.map(convertItem)" :selectable="false" @click="codeAction" />
-          </template>
+          </div>
         </template>
         <Button size="small" :disabled="disabled" aria-label="高级块操作" @click="openCode('settings', code?.kind !== 'settings')">更多</Button>
       </Popover>
@@ -180,29 +187,29 @@ defineExpose({ cancelInteraction, hasInteraction })
     </template>
     <template v-else>
       <Tooltip :title="`${active.title}属性`"><Button size="small" :disabled="disabled" @pointerdown="prepareProperties" @click="properties">属性</Button></Tooltip>
-      <Dropdown v-if="!mobile" :open="menu?.kind === 'structure'" :trigger="[]" :menu="menuConfig('structure')" :disabled="disabled" destroy-on-hidden @open-change="open => openMenu('structure', open)"><Button size="small" :disabled="disabled" aria-label="高级块操作" @click="openMenu('structure', menu?.kind !== 'structure')">更多</Button></Dropdown>
+      <Dropdown v-if="!mobile" :open="menu?.kind === 'structure'" :trigger="[]" :menu="menuConfig('structure')" :disabled="disabled" destroy-on-hidden @open-change="(open, info) => menuOpenChange('structure', open, info)"><Button size="small" :disabled="disabled" aria-label="高级块操作" @click="openMenu('structure', menu?.kind !== 'structure')">更多</Button></Dropdown>
       <Button v-else size="small" :disabled="disabled" aria-label="高级块操作" @click="openMenu('structure', true)">更多</Button>
     </template>
   </div>
   <div v-if="paragraph" class="structured-paragraph-control" :style="paragraphStyle" data-document-paragraph-insert :data-document-paragraph-menu="paragraph.empty ? 'quick-insert' : 'quick-edit'">
-    <Dropdown v-if="!mobile" :open="menu?.kind === 'paragraph'" :trigger="[]" :menu="menuConfig('paragraph', paragraph)" :disabled="disabled" destroy-on-hidden @open-change="open => openMenu('paragraph', open, paragraph)">
+    <Dropdown v-if="!mobile" :open="menu?.kind === 'paragraph'" :trigger="[]" :menu="menuConfig('paragraph', paragraph)" :disabled="disabled" destroy-on-hidden @open-change="(open, info) => menuOpenChange('paragraph', open, info, paragraph)">
       <Button type="text" size="small" :disabled="disabled" :aria-label="paragraph.empty ? '空段落插入' : '段落操作'" @click="openMenu('paragraph', menu?.kind !== 'paragraph', paragraph)">{{ paragraph.empty ? '＋' : 'T' }}</Button>
     </Dropdown>
     <Button v-else size="small" :disabled="disabled" aria-label="段落操作" @click="openMenu('paragraph', true, paragraph)">段落</Button>
   </div>
   </div>
   <div v-if="contentInsert" class="structured-content-insert" :style="contentInsert.style" data-document-content-insert>
-    <Dropdown v-if="!mobile" :open="menu?.kind === 'content'" :trigger="[]" :menu="menuConfig('content', contentInsert)" :disabled="disabled" destroy-on-hidden @open-change="open => openMenu('content', open, contentInsert)"><Button type="text" size="small" :disabled="disabled" aria-label="在下方插入内容" @click="openMenu('content', menu?.kind !== 'content', contentInsert)">＋</Button></Dropdown>
+    <Dropdown v-if="!mobile" :open="menu?.kind === 'content'" :trigger="[]" :menu="menuConfig('content', contentInsert)" :disabled="disabled" destroy-on-hidden @open-change="(open, info) => menuOpenChange('content', open, info, contentInsert)"><Button type="text" size="small" :disabled="disabled" aria-label="在下方插入内容" @click="openMenu('content', menu?.kind !== 'content', contentInsert)">＋</Button></Dropdown>
     <Button v-else size="small" :disabled="disabled" aria-label="在下方插入内容" @click="openMenu('content', true, contentInsert)">＋</Button>
   </div>
   <div v-for="control in tables" :key="control.key" class="structured-table-insert" :style="control.style" data-document-table-below-insert :data-document-table-id="control.context.afterBlockId">
-    <Dropdown v-if="!mobile" :open="menu?.kind === 'table' && menu.key === control.key" :trigger="[]" :menu="menuConfig('table', control)" :disabled="disabled" destroy-on-hidden @open-change="open => openMenu('table', open, control)"><Button size="small" :disabled="disabled" aria-label="在表格下方插入" @click="openMenu('table', menu?.kind !== 'table' || menu.key !== control.key, control)">＋</Button></Dropdown>
+    <Dropdown v-if="!mobile" :open="menu?.kind === 'table' && menu.key === control.key" :trigger="[]" :menu="menuConfig('table', control)" :disabled="disabled" destroy-on-hidden @open-change="(open, info) => menuOpenChange('table', open, info, control)"><Button size="small" :disabled="disabled" aria-label="在表格下方插入" @click="openMenu('table', menu?.kind !== 'table' || menu.key !== control.key, control)">＋</Button></Dropdown>
     <Button v-else size="small" :disabled="disabled" aria-label="在表格下方插入" @click="openMenu('table', true, control)">＋</Button>
   </div>
-  <Drawer :open="mobile && !!menu" :title="menu?.title" placement="bottom" :size="360" :focusable="{ focusTriggerAfterClose: false }" destroy-on-hidden @close="closeMenu(true)">
+  <Drawer :open="mobile && !!menu" :title="menu?.title" placement="bottom" size="min(360px, calc(100dvh - 16px))" :focusable="{ focusTriggerAfterClose: false }" destroy-on-hidden @close="closeMenu(true)">
     <Menu v-if="menu" :items="menu.items.filter(item => !item.hidden).map(convertItem)" :selected-keys="selectedKeys(menu.items)" mode="inline" @click="clickMenu" />
   </Drawer>
-  <Drawer :open="mobile && !!code" :title="codeTitle" placement="bottom" :size="440" :focusable="{ focusTriggerAfterClose: false }" destroy-on-hidden @close="closeCode(true)">
+  <Drawer :open="mobile && !!code" :title="codeTitle" placement="bottom" size="min(440px, calc(100dvh - 16px))" :focusable="{ focusTriggerAfterClose: false }" destroy-on-hidden @close="closeCode(true)">
     <template v-if="code">
       <DocumentCodeControls :kind="code.kind" :config="code.config" :font-family="code.fontFamily" :disabled="disabled" @apply="applyCode" @cancel="closeCode(true)" />
       <template v-if="code.kind === 'settings'"><Divider /><Menu :items="code.actions.map(convertItem)" :selectable="false" @click="codeAction" /></template>
@@ -214,7 +221,8 @@ defineExpose({ cancelInteraction, hasInteraction })
 .structured-quick-tools { display: contents; }
 .structured-quick-tools--mobile { position: absolute; left: 8px; bottom: 8px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: calc(100% - 16px); }
 .structured-quick-tools--mobile > .structured-latex-toolbar, .structured-quick-tools--mobile > .structured-toolbar, .structured-quick-tools--mobile > .structured-paragraph-control { position: static; max-width: 100%; }
-.structured-toolbar { position: absolute; display: flex; gap: 4px; padding: 3px; border: 1px solid var(--structured-border); border-radius: 6px; background: var(--structured-bg); box-shadow: var(--structured-shadow); pointer-events: auto; }
+.structured-toolbar { position: absolute; display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border: 1px solid var(--structured-border); border-radius: 6px; background: var(--structured-bg); box-shadow: var(--structured-shadow); pointer-events: auto; }
+.document-code-popup { max-width: calc(100vw - 48px); max-height: calc(100dvh - 96px); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 .structured-toolbar--mobile { flex-wrap: wrap; }
 .structured-code-control { min-width: 0; max-width: 118px; }
 .structured-code-control :deep(.structured-code-control__label) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

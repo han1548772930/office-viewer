@@ -41,6 +41,7 @@ import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
 import { effectiveFormulaImage, formulaImageCellId } from '../formula/formula-presentation.ts'
 import { readOfficeOleResource } from '../attachments/office-ole-resource'
 import { readOfficeOleOccurrence } from '../../domain/office-ole-attachment'
+import { prepareConditionalFormatStatistics, type ConditionalFormatStatistics } from '../conditional-formatting/conditional-format-statistics.ts'
 
 export interface SheetPrintPreparationOptions extends SheetPrintTaskOptions {
   activeSheetId?: string; selections?: readonly SheetPrintSelection[]; userId?: string; user?: SheetWatermarkUser; locale?: string; modelRevision?: number
@@ -70,6 +71,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
   const sparklineContext: SparklineWorkbookContext = { ...options.sparklineContext, sheets: plan.sourceSheets,
     metadata: workbook.metadata, tables: workbook.tables, formulaWorkbook: workbook }
   const sparklineRequests = new Map<string, Set<SparklineSpec>>(), sparklineSamples = new Map<string, SparklinePreparedBatch>()
+  const conditionalStatistics = new Map<string, ConditionalFormatStatistics>()
   let disposed = false, residentBytes = 0, localClient: OfficeComputeClient | undefined, localCharts: ChartStatisticsService | undefined, localSlicers: SlicerMemberQueryService | undefined
   const mediaController = new AbortController(), abortMedia = () => mediaController.abort()
   options.signal?.addEventListener('abort', abortMedia, { once: true })
@@ -114,6 +116,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     for (const canvas of shapeCanvases) canvas.width = canvas.height = 1; shapeCanvases.clear()
     chartReadGuards.length = 0
     sparklineSamples.clear(); sparklineRequests.clear()
+    conditionalStatistics.clear()
     localCharts?.dispose(); localSlicers?.dispose(); localClient?.dispose()
   }
   try {
@@ -121,6 +124,18 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     for (const [sheetId, sheet] of plan.sheets) {
       const unresolved = unresolvedSheetPrintSource(workbook, sheetId, settings)
       if (unresolved.length) throw new SheetPrintError('SHEET_PRINT_NATIVE_UNRESOLVED', `此工作表仍有未解析的Office打印语义：${unresolved.join('、')}。源数据已保留。`)
+      const statistics = await prepareConditionalFormatStatistics(sheet.sheet, {
+        documentId: workbook.id ?? sheetId, modelRevision: options.modelRevision ?? 0, signal: mediaController.signal,
+        assertCurrent, compute: client, memoryBudgetBytes: Math.max(1, maximum - residentBytes),
+        canViewCell: (row, column) => {
+          const merge = sheet.geometry.mergeAt(row, column)
+          const range = merge ? { startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn }
+            : { startRow: row, endRow: row, startCol: column, endCol: column }
+          return canRead(sheetId, [range])
+        },
+      })
+      assertCurrent(); budget(statistics.metrics.retainedBytes); residentBytes += statistics.metrics.retainedBytes
+      conditionalStatistics.set(sheetId, statistics)
       for (const [address, cell] of Object.entries(sheet.sheet.cells)) {
         const position = parseAddress(address); if (!position) continue
         const merge = sheet.geometry.mergeAt(position.row, position.column), range = merge ? { startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn }
@@ -273,7 +288,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         const source = (unitId === undefined || unitId === workbook.id ? sparklineContext.sheets
           : sparklineContext.externalWorkbooks?.find(book => book.unitId === unitId)?.sheets)?.find(sheet => sheet.id === sheetId)
         return !!source && canReadSparkline(source, range, unitId)
-      }, sparklineContext, sparklineSamples, overlayCommands: overlays,
+      }, sparklineContext, sparklineSamples, conditionalStatistics, overlayCommands: overlays,
       watermark: (page: SheetPrintPage) => pageTiles.get(page.id), dispose }
   } catch (error) { dispose(); throw error }
 }

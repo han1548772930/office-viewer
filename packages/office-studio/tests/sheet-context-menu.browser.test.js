@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { afterAll, beforeAll, beforeEach, test } from 'vitest'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import { chromium } from '@playwright/test'
+import { chromium, expect } from '@playwright/test'
 
 let server
 let browser
@@ -20,9 +20,10 @@ import SpreadsheetCanvas from '/packages/office-studio/src/components/spreadshee
 import { createBlankWorkbook } from '/packages/office-studio/src/domain/model.ts'
 import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter.ts'
 const open = ref(false)
+const position = ref({ x: 48, y: 64 })
 const hit = ref({ kind: 'cell', row: 2, column: 1, key: 'B3' })
 const invocations = ref([])
-window.contextFixture = { open, hit, invocations }
+window.contextFixture = { open, hit, invocations, position }
 const canvasRef = ref()
 const workbook = createBlankWorkbook()
 workbook.id = 'canvas-context-book'; workbook.sheets[0].id = 'canvas-data'
@@ -45,7 +46,7 @@ window.canvasContextFixture = { sheet, owner,
 }
 createApp({ render() { return h(ConfigProvider, {}, { default: () => h('main', [
   h(Button, { id: 'show', onClick: () => { open.value = true } }, { default: () => 'Open menu' }),
-  h(SheetContextMenu, { open: open.value, hit: hit.value, sheetId: 'sheet-a', x: 48, y: 64, canDeleteRow: true, canDeleteColumn: true, canStructureRows: true, canStructureColumns: true, frozen: false, hasHiddenRows: false, hasHiddenColumns: false, 'onUpdate:open': value => { open.value = value }, onCommand: (id, params) => { invocations.value.push({ id, params }) } }),
+  h(SheetContextMenu, { open: open.value, hit: hit.value, sheetId: 'sheet-a', ...position.value, canDeleteRow: true, canDeleteColumn: true, canStructureRows: true, canStructureColumns: true, frozen: false, hasHiddenRows: false, hasHiddenColumns: false, 'onUpdate:open': value => { open.value = value }, onCommand: (id, params) => { invocations.value.push({ id, params }) } }),
   h('output', { id: 'commands' }, JSON.stringify(invocations.value)),
   h('div', { style: { height: '220px', width: '100%', display: 'flex', marginTop: '8px' } }, [h(SpreadsheetCanvas, { ref: canvasRef,
     workbookId: workbook.id, sheet: sheet.value, selectedKey: selectedKey.value, selectedRange: [selectedKey.value],
@@ -93,6 +94,47 @@ beforeEach(async () => {
   await page.getByRole('button', { name: 'Open menu' }).waitFor({ timeout: 5000 }).catch(async error => {
     throw new Error(`HTTP ${response?.status()} ${response?.url()}\n${error.message}\n${pageErrors.join('\n')}\n${(await page.content()).slice(0, 1500)}`)
   })
+})
+
+test('row and column menus use their natural height and only one scroll viewport when space runs out', async () => {
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 320, height: 280 }]) {
+    await page.setViewportSize(viewport)
+    for (const kind of ['row', 'column']) {
+      await page.evaluate(({ kind, viewport }) => {
+        window.contextFixture.position.value = { x: viewport.width - 6, y: viewport.height - 6 }
+        window.contextFixture.hit.value = kind === 'row' ? { kind, row: 4 } : { kind, column: 4 }
+        window.contextFixture.open.value = true
+      }, { kind, viewport })
+      const panel = page.locator('.sheet-context-menu'), menu = panel.getByRole('menu')
+      await expect(panel).toBeVisible()
+      await expect.poll(() => panel.evaluate(root => {
+        const bounds = root.getBoundingClientRect()
+        return bounds.left >= 3 && bounds.top >= 3 && bounds.right <= innerWidth - 3 && bounds.bottom <= innerHeight - 3
+      })).toBe(true)
+      const overflow = await panel.evaluate(root => {
+        const nodes = [root, ...root.querySelectorAll('*')]
+        return {
+          horizontal: nodes.filter(node => /auto|scroll/.test(getComputedStyle(node).overflowX) && node.scrollWidth > node.clientWidth + 1).length,
+          vertical: nodes.filter(node => /auto|scroll/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1).length,
+          outer: root.scrollHeight > root.clientHeight + 1,
+        }
+      })
+      assert.deepEqual(overflow, { horizontal: 0, vertical: viewport.height < 300 ? 1 : 0, outer: false })
+      const alignment = await menu.evaluate(root => [...root.querySelectorAll('.ant-menu-item-icon')].map(icon => {
+        const label = icon.parentElement.querySelector('.ant-menu-title-content'), a = icon.getBoundingClientRect(), b = label.getBoundingClientRect()
+        return Math.abs(a.top + a.height / 2 - b.top - b.height / 2)
+      }))
+      assert.ok(alignment.length > 0 && alignment.every(offset => offset < 1.5))
+      await menu.getByRole('menuitem', { name: '冻结', exact: true }).hover()
+      await expect(page.locator('.sheet-context-menu__submenu:visible')).toBeVisible()
+      const target = kind === 'row' ? '冻结至第 5 行' : '冻结至第 5 列'
+      await page.getByRole('menuitem', { name: target, exact: true }).click()
+      await expect(panel).toHaveCount(0)
+      assert.equal(await page.evaluate(() => window.contextFixture.invocations.value.at(-1).id),
+        kind === 'row' ? 'sheet.command.set-row-frozen' : 'sheet.command.set-col-frozen')
+    }
+  }
+  assert.deepEqual(pageErrors, [])
 })
 
 test('menu renders quick actions, supports submenu navigation and dispatches commands', async () => {

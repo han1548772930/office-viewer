@@ -1,0 +1,44 @@
+ONLYOFFICE Canvas interaction behavior reference
+
+Reference repository: E:\rust_test\onlyoffice-web-comp
+Revision: 99dbe255893b82fba46b82b337c571eb7d41f668
+SDK: 9.4.0 build 129
+Paths relative to that repository:
+public/packages/onlyoffice/9.4.0-develop/sdkjs/cell/sdk-all.js
+  Lines 4948-4949: VRj/DYj prepares group scaling before sparkline drawing.
+  Lines 9031-9037: conditional-format rule preparation and per-cell closures;
+  percentage ranks use floor with a minimum result count of one.
+  Lines 10421-10424: wheel gesture routing and worksheet scroll publication.
+  Lines 20933-20934: selection persists activeCell separately from sqref.
+public/packages/onlyoffice/9.4.0-develop/sdkjs/word/sdk-all.js
+  Line 13422: caret timer start/stop (fH/ks).
+  Lines 13649-13652: visible-page drawing traversal.
+
+Additional reference: E:\rust_test\web-apps
+Revision: f79972a400c3a696490094961772d1f86fac1b82
+apps/documenteditor/main/app/controller/DocumentHolder.js, onDocumentWheel.
+apps/common/main/lib/component/Menu.js, alignPosition (lines 675-744):
+  measure menu size, reposition at viewport edges, constrain scrolling only
+  when the available viewport cannot contain the menu.
+apps/spreadsheeteditor/main/app/view/WBProtection.js (lines 124-205):
+  distinct workbook, worksheet and range protection icon identities.
+
+Adaptation on 2026-12-05: independent TypeScript implementations using the
+project's existing model, permission filters, ordered scene, input sessions,
+Vue state and antdv-next input bridge. Rule statistics are prepared per source/permission revision, identical ranges
+share summaries, and numeric sorting uses the existing project Worker/Rust
+kernel. Host source packing and frequency counting yield in bounded batches.
+Screenshots and print pages reuse prepared summaries. Detached conditional
+expressions share a session within each paint instead of rebuilding a full
+dependency graph per cell. Unchanged input/scroll events do not republish
+state. The active editor retains nonblinking document commands separately
+from the caret, matching the independent Word caret host (WO, line 13422).
+Sparkline membership/scales are cached per paint and invalidated with its
+model/permission context. Pointer extension preserves the primary cell while
+moving range endpoints. Ant menus retain one bounded scroll surface; natural
+height and measured edge positioning replace fixed-height truncation. Existing
+Lucide glyphs distinguish protection and clearing intents; no upstream icons
+are copied. No upstream minified code, GUI assets or runtime is bundled
+by this adaptation. Rust staging and WebGPU vertex ownership are project code,
+not an ONLYOFFICE WASM Canvas implementation. Existing SDK copyright and AGPL
+terms remain with the reference; the accompanying license text is retained.

@@ -106,11 +106,42 @@ test('a formatted field that wraps across physical lines retains one source resu
   const lines = linesFor(output(model, 3888, 4000, { ...bounds, width: 80 }))
   assert.ok(lines.length > 1); assert.equal(lines.flatMap(line => line.glyphs).map(glyph => glyph.text).join(''), 'MMMDCCCLXXXVIII')
   assert.ok(lines.flatMap(line => line.glyphs).every(glyph => glyph.offset === 0 && glyph.end === 1))
+  // Layout publication is shared with painting and navigation; caret lookup
+  // must leave the wrapped field's source order and glyph order intact.
+  for (const line of lines) Object.freeze(line.glyphs)
+  Object.freeze(lines)
   assert.equal(documentStoryCaretRect(lines, 0).x, lines[0].glyphs[0].x)
   const final = lines.at(-1), last = final.glyphs.at(-1)
   assert.equal(documentStoryCaretRect(lines, 1).x, last.x + last.width)
   assert.equal(hitTestDocumentStory(lines, lines[0].glyphs[0].x - 1, lines[0].y + 1), 0)
   assert.equal(hitTestDocumentStory(lines, last.x + last.width + 1, final.y + 1), 1)
+})
+
+test('story pointer gaps use the nearest line center, half-open vertical edges and stable ties without changing layout order', () => {
+  const first = { ...linesFor(output(documentWith(paragraph('1234', 'REF Name', 'REF', '', ''))))[0], y: 0, height: 20 }
+  const second = { ...linesFor(output(documentWith(paragraph('67', 'REF Name', 'REF', '', ''))))[0], y: 40, height: 20 }
+  const lines = Object.freeze([first, second]), before = structuredClone(lines), right = 1000
+  assert.equal(hitTestDocumentStory(lines, right, 0), 4)
+  assert.equal(hitTestDocumentStory(lines, right, 29), 4)
+  assert.equal(hitTestDocumentStory(lines, right, 31), 2)
+  assert.equal(hitTestDocumentStory(lines, right, 40), 2)
+  assert.equal(hitTestDocumentStory(lines, right, 30), 4)
+  assert.equal(hitTestDocumentStory(Object.freeze([second, first]), right, 30), 2)
+  // At a shared boundary, the ending line must yield to the starting line.
+  assert.equal(hitTestDocumentStory(Object.freeze([first, { ...second, y: 20 }]), right, 20), 2)
+  assert.equal(hitTestDocumentStory(lines, right, -50), 4)
+  assert.equal(hitTestDocumentStory(lines, right, 100), 2)
+  assert.deepEqual(lines, before)
+})
+
+test('empty stories and empty physical lines retain valid hit and caret fallbacks', () => {
+  assert.equal(hitTestDocumentStory([], 10, 10), 0)
+  assert.equal(documentStoryCaretRect([], 0), undefined)
+  const line = { x: 40, y: 30, width: 0, height: 20, start: 7, end: 7, glyphs: Object.freeze([]) }
+  const lines = Object.freeze([line])
+  assert.equal(hitTestDocumentStory(lines, 100, 35), 7)
+  assert.deepEqual(documentStoryCaretRect(lines, 7), { x: 40, y: 30, width: 1, height: 20 })
+  assert.deepEqual(documentStoryCaretRect(lines, 100), { x: 40, y: 30, width: 1, height: 20 })
 })
 
 test('ArabicDash is an ordered PAGE switch and unsupported instructions preserve the supplied cache', () => {

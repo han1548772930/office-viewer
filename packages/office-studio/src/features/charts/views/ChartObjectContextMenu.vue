@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, h, nextTick, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Button, Dropdown, Tooltip } from 'antdv-next'
+import '../../../platform/ribbon/office-menu-popup.css'
 import { CHART_OBJECT_MENU, type ChartObjectAction, type ChartObjectCapabilities, type ChartObjectTarget } from '../chart-object-commands'
 import type { ChartVector } from '../chart-geometry'
 
@@ -91,14 +92,14 @@ defineExpose({ openKeyboard: () => open('context', true), close })
 
 <template>
   <div class="chart-context-controls" :data-chart-menu-id="chartId" @keydown="keyboard" @contextmenu.capture="context">
-    <Dropdown :disabled="disabled" :trigger="['contextmenu']" :open="contextOpen" :menu="{ items, selectable: false }" auto-focus destroy-on-hidden
+    <Dropdown :disabled="disabled" :trigger="['contextmenu']" :open="contextOpen" :menu="{ items, selectable: false }" :classes="{ root: 'office-command-menu' }" auto-focus destroy-on-hidden
       @update:open="value => open('context', value)" @menu-click="choose">
       <slot />
     </Dropdown>
     <Teleport :to="menuHost ?? 'body'" :disabled="!menuHost">
       <div v-if="selected && !disabled && (!menuHost || menuPosition)" class="chart-context-more-controls" :class="{ 'chart-menu-viewport-anchor': menuHost }"
         :data-chart-menu-id="chartId" :style="menuHost && menuPosition ? { left: `${menuPosition.x}px`, top: `${menuPosition.y}px` } : undefined" @keydown="keyboard">
-        <Dropdown :trigger="['click']" :open="moreOpen" :menu="{ items, selectable: false }" auto-focus destroy-on-hidden
+        <Dropdown :trigger="['click']" :open="moreOpen" :menu="{ items, selectable: false }" :classes="{ root: 'office-command-menu' }" auto-focus destroy-on-hidden
           @update:open="value => open('more', value)" @menu-click="choose">
           <Tooltip title="图表菜单">
             <Button class="chart-object-more" type="default" size="small" aria-label="图表菜单" :aria-expanded="moreOpen"

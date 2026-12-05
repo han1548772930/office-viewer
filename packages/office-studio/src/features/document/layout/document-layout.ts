@@ -6,7 +6,7 @@ import { layoutDocumentWithNotes } from './document-note-layout'
 import { documentHeadingVisibility } from '../headings/heading-collapse'
 import { paragraphListMarkers } from '../model/document-lists'
 import { intersectTableRect } from './document-table-measurement'
-import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type LayoutLine, type LayoutMeasurer, type LayoutRect, type LayoutStoryLine } from './document-layout-types'
+import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type LayoutCell, type LayoutLine, type LayoutMeasurer, type LayoutRect, type LayoutStoryLine } from './document-layout-types'
 import { documentVisualCaretForPoint, documentVisualCaretStops, documentVisualHit, documentVisualPoint } from './document-visual-caret'
 import { documentPageAtPoint } from './document-viewport'
 
@@ -126,9 +126,12 @@ export function documentStoryCaretRect(lines: readonly LayoutStoryLine[], offset
     if (next) return { x: documentVisualCaretForPoint(line, { offset }).x, y: line.y, width: 1, height: line.height }
     if (!line.glyphs.length && offset === line.start) return { x: line.x, y: line.y, width: 1, height: line.height }
   }
-  for (const line of [...lines].reverse()) {
-    const last = [...line.glyphs].reverse().find(glyph => glyph.end === offset)
-    if (last) return { x: documentVisualCaretForPoint(line, { offset, bidiAffinity: last.comb ? 'leading' : 'trailing' }).x, y: line.y, width: 1, height: line.height }
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const line = lines[index]!
+    for (let glyphIndex = line.glyphs.length - 1; glyphIndex >= 0; glyphIndex--) {
+      const last = line.glyphs[glyphIndex]!
+      if (last.end === offset) return { x: documentVisualCaretForPoint(line, { offset, bidiAffinity: last.comb ? 'leading' : 'trailing' }).x, y: line.y, width: 1, height: line.height }
+    }
     if (!line.glyphs.length && offset === line.end) return { x: line.x, y: line.y, width: 1, height: line.height }
   }
   const line = lines.find((line, index) => offset >= line.start && (offset < line.end || index === lines.length - 1 || offset === line.end && line.end !== lines[index + 1]?.start)) ?? lines.at(-1)
@@ -137,10 +140,16 @@ export function documentStoryCaretRect(lines: readonly LayoutStoryLine[], offset
 }
 
 export function hitTestDocumentStory(lines: readonly LayoutStoryLine[], x: number, y: number): number {
-  const line = lines.find(line => y >= line.y && y < line.y + line.height)
-    ?? [...lines].sort((a, b) => Math.abs(y - a.y - a.height / 2) - Math.abs(y - b.y - b.height / 2))[0]
-  if (!line) return 0
-  return documentVisualHit(line, x).offset
+  let nearest: LayoutStoryLine | undefined
+  let bestDistance = Number.POSITIVE_INFINITY
+  for (const line of lines) {
+    if (y >= line.y && y < line.y + line.height) return documentVisualHit(line, x).offset
+    const distance = Math.abs(y - line.y - line.height / 2)
+    // Strict comparison preserves the stable-sort tie order without allocating
+    // and sorting every story line during pointer movement through a gap.
+    if (distance < bestDistance) { bestDistance = distance; nearest = line }
+  }
+  return nearest ? documentVisualHit(nearest, x).offset : 0
 }
 
 export function caretRect(layout: DocumentLayout, point: DocumentPoint): LayoutRect | undefined {
@@ -172,35 +181,43 @@ export function hitTestDocument(layout: DocumentLayout, x: number, y: number): D
   if (page?.isParityBlank) return undefined
   const pageLines = page ? layout.pageContent[page.index]?.lines ?? [] : layout.lines
   const pageCells = page ? layout.pageContent[page.index]?.cells ?? [] : layout.cells
-  const cell = pageCells.filter(cell => {
-    const visible = cell.clip ? intersectTableRect(cell, cell.clip) : cell
-    return x >= visible.x && x <= visible.x + visible.width && y >= visible.y && y <= visible.y + visible.height
-  }).sort((left, right) => (right.depth ?? 0) - (left.depth ?? 0) || left.width * left.height - right.width * right.height)[0]
-  const visibleLines = pageLines.filter(line => { const visible = visibleLineRect(line); return visible.width > 0 && visible.height > 0 })
-  const cellLines = cell?.cellId ? visibleLines.filter(line => line.tableCellId === cell.cellId) : []
-  if (cell?.cellId && !cellLines.length) return undefined
-  const columnLines = visibleLines.filter(line => {
-    const auxiliary = line.host && layout.auxiliaryContent?.find(content => content.page === line.page
-      && sameDocumentBlockHost(content.host, line.host) && content.lines.includes(line))
-    if (auxiliary) {
-      const column = auxiliary.columns?.find(column => column.index === (line.column ?? 0)) ?? auxiliary
-      return x >= column.x && x <= column.x + column.width
-    }
-    const section = layout.pages[line.page]?.sections.find(section => section.fragment === line.sectionFragment)
-    const column = section?.columns[line.column ?? 0]
-    return column && x >= column.x && x <= column.x + column.width
-  })
+  let cell: LayoutCell | undefined
+  for (const candidate of pageCells) {
+    const visible = candidate.clip ? intersectTableRect(candidate, candidate.clip) : candidate
+    if (!(x >= visible.x && x <= visible.x + visible.width && y >= visible.y && y <= visible.y + visible.height)) continue
+    // Preserve the nested-cell, smaller-area and stable source-order priorities
+    // without building and sorting the intersecting-cell array on every move.
+    if (!cell || ((cell.depth ?? 0) - (candidate.depth ?? 0)
+      || candidate.width * candidate.height - cell.width * cell.height) < 0) cell = candidate
+  }
   let nearest: LayoutLine | undefined
-  let best = Number.POSITIVE_INFINITY
-  for (const line of cellLines.length ? cellLines : columnLines.length ? columnLines : visibleLines) {
+  let best = Number.POSITIVE_INFINITY, priority = -1
+  for (const line of pageLines) {
     const visible = visibleLineRect(line)
+    if (!(visible.width > 0 && visible.height > 0) || cell?.cellId && line.tableCellId !== cell.cellId) continue
+    const rank = cell?.cellId ? 2 : documentLineContainsColumnX(layout, line, x) ? 1 : 0
+    if (rank < priority) continue
+    // A matching column takes precedence over every other line even if its
+    // nearest text is farther away. A selected empty cell never falls through.
+    if (rank > priority) { priority = rank; best = Number.POSITIVE_INFINITY; nearest = undefined }
     const dy = y < visible.y ? visible.y - y : y > visible.y + visible.height ? y - visible.y - visible.height : 0
     const dx = x < visible.x ? visible.x - x : x > visible.x + visible.width ? x - visible.x - visible.width : 0
     const score = dy * 8 + dx
     if (score < best) { best = score; nearest = line }
   }
-  if (!nearest) return undefined
-  return hitTestDocumentLine(nearest, x)
+  return nearest ? hitTestDocumentLine(nearest, x) : undefined
+}
+
+function documentLineContainsColumnX(layout: DocumentLayout, line: LayoutLine, x: number): boolean {
+  const auxiliary = line.host && layout.auxiliaryContent?.find(content => content.page === line.page
+    && sameDocumentBlockHost(content.host, line.host) && content.lines.includes(line))
+  if (auxiliary) {
+    const column = auxiliary.columns?.find(column => column.index === (line.column ?? 0)) ?? auxiliary
+    return x >= column.x && x <= column.x + column.width
+  }
+  const section = layout.pages[line.page]?.sections.find(section => section.fragment === line.sectionFragment)
+  const column = section?.columns[line.column ?? 0]
+  return !!column && x >= column.x && x <= column.x + column.width
 }
 
 /** Resolve a known visual line without re-entering page/cell hit routing. */

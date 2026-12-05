@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, h, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { Button, Menu, Tooltip, theme } from 'antdv-next'
 import type { MenuItemType, MenuRef } from 'antdv-next'
 import { ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, ArrowUpToLine, ChartLine, ClipboardPaste, Columns3, Copy, Download, Eraser, Eye, EyeOff, Grid2X2, Group, Hash, Image, Link, LockKeyhole, Minus, PinOff, Plus, Rows3, Scissors, ShieldCheck, Snowflake, Trash2 } from 'lucide-vue-next'
@@ -9,6 +9,7 @@ import { createSheetContextMenuItems, translateSheetContextMenuItems } from './s
 import { OfficeDirectionKey, OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import { WorkbenchMenuRegistryKey, INVOKE_WORKBENCH_MENU } from '../../platform/ribbon/workbench-menu-registry'
 import { createRibbonMenuModel, ribbonMenuInvocation } from '../../platform/ribbon/ribbon-command-menu'
+import '../../platform/ribbon/office-menu-popup.css'
 import type { SheetClipboardCapabilities } from '../../features/sheet-workbench/sheet-clipboard-capabilities.ts'
 
 const props = defineProps<{
@@ -49,6 +50,9 @@ const emit = defineEmits<{
 }>()
 
 const panel = ref<HTMLElement>()
+const submenuOwner = `sheet-context-submenu-${useId().replace(/:/g, '-')}`
+const submenuClass = `sheet-context-menu__submenu office-command-submenu ${submenuOwner}`
+let panelObserver: ResizeObserver | undefined
 const { token } = theme.useToken()
 const translate = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const direction = inject(OfficeDirectionKey, ref<'ltr' | 'rtl'>('ltr'))
@@ -77,8 +81,13 @@ const itemById = computed(() => {
 })
 const quickItems = computed(() => items.value.filter(item => item.quick))
 const regularItems = computed(() => items.value.filter(item => !item.quick))
+function contextSubmenus(entries: MenuItemType[]): MenuItemType[] {
+  return entries.map(item => item && 'children' in item && item.children
+    ? { ...item, popupClassName: submenuClass, children: contextSubmenus(item.children) }
+    : item)
+}
 const menuItems = computed<MenuItemType[]>(() => [...toMenuItems(regularItems.value),
-  ...(extensionMenu.value.items.length ? [{ type: 'divider' as const }, ...extensionMenu.value.items] : [])])
+  ...(extensionMenu.value.items.length ? [{ type: 'divider' as const }, ...contextSubmenus(extensionMenu.value.items)] : [])])
 const position = computed(() => ({
   left: `${Math.max(4, props.x)}px`, top: `${Math.max(4, props.y)}px`,
   '--context-border': token.value.colorBorderSecondary, '--context-background': token.value.colorBgElevated,
@@ -137,7 +146,7 @@ function toMenuItem(item: (typeof items.value)[number]): MenuItemType {
     disabled: item.disabled,
     icon: Icon ? h(Icon, { size: 16 }) : undefined,
     children: item.children ? toMenuItems(item.children) : undefined,
-    ...(item.children ? { popupClassName: 'sheet-context-menu__submenu' } : {}),
+    ...(item.children ? { popupClassName: submenuClass } : {}),
   }
 }
 function iconComponent(item: (typeof items.value)[number]) {
@@ -168,23 +177,31 @@ function onKeydown(event: KeyboardEvent) {
 }
 function onOutsidePointer(event: PointerEvent) {
   const target = event.target instanceof Element ? event.target : null
-  if (props.open && !panel.value?.contains(event.target as Node) && !target?.closest('.sheet-context-menu__submenu')) close()
+  if (props.open && !panel.value?.contains(event.target as Node) && !target?.closest(`.${submenuOwner}`)) close()
 }
 function onViewportChange(event: Event) {
   const target = event.target
-  if (target instanceof Element && (panel.value?.contains(target) || target.closest('.sheet-context-menu__submenu'))) return
+  if (target instanceof Element && (panel.value?.contains(target) || target.closest(`.${submenuOwner}`))) return
   if (props.open) close()
 }
 
+function alignPanel(): void {
+  const element = panel.value
+  if (!props.open || !element) return
+  const bounds = element.getBoundingClientRect()
+  element.style.left = `${Math.max(4, Math.min(props.x, window.innerWidth - bounds.width - 4))}px`
+  element.style.top = `${Math.max(4, Math.min(props.y, window.innerHeight - bounds.height - 4))}px`
+}
+watch(panel, element => {
+  panelObserver?.disconnect()
+  if (element) { panelObserver ??= new ResizeObserver(alignPanel); panelObserver.observe(element) }
+})
 watch(() => [props.open, props.x, props.y] as const, async ([open]) => {
   if (!open) return
   await nextTick()
-  const bounds = panel.value?.getBoundingClientRect()
-  if (bounds && (bounds.right > window.innerWidth - 4 || bounds.bottom > window.innerHeight - 4)) {
-    panel.value!.style.left = `${Math.max(4, Math.min(props.x, window.innerWidth - bounds.width - 4))}px`
-    panel.value!.style.top = `${Math.max(4, Math.min(props.y, window.innerHeight - bounds.height - 4))}px`
-  }
-  menuRef.value?.focus()
+  if (!props.open) return
+  alignPanel()
+  menuRef.value?.focus({ preventScroll: true })
 })
 onMounted(() => {
   document.addEventListener('pointerdown', onOutsidePointer)
@@ -193,6 +210,7 @@ onMounted(() => {
   window.addEventListener('scroll', onViewportChange, true)
 })
 onBeforeUnmount(() => {
+  panelObserver?.disconnect()
   document.removeEventListener('pointerdown', onOutsidePointer)
   document.removeEventListener('keydown', onKeydown)
   window.removeEventListener('resize', onViewportChange)
@@ -226,22 +244,21 @@ onBeforeUnmount(() => {
           </span>
         </Tooltip>
       </div>
-      <Menu v-if="menuItems.length" ref="menuRef" mode="vertical" :aria-label="translate('sheet.context-menu.aria-label', '单元格上下文菜单')" :items="menuItems" :selectable="false" @click="({ key }) => selectMenu(String(key))" />
+      <Menu v-if="menuItems.length" ref="menuRef" class="office-command-menu" mode="vertical" :aria-label="translate('sheet.context-menu.aria-label', '单元格上下文菜单')" :items="menuItems" :selectable="false" @click="({ key }) => selectMenu(String(key))" />
     </div>
   </Teleport>
 </template>
 
 <style scoped>
-.sheet-context-menu { position: fixed; z-index: 3000; box-sizing: border-box; width: 208px; max-width: calc(100vw - 8px); max-height: min(520px, calc(100vh - 8px)); overflow: auto; border: 1px solid var(--context-border); border-radius: 6px; background: var(--context-background); box-shadow: var(--context-shadow); color: var(--context-text); padding: 4px 8px; }
-.sheet-context-menu__quick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 6px; padding: 4px 0; }
+.sheet-context-menu { position: fixed; z-index: 3000; box-sizing: border-box; display: flex; flex-direction: column; width: max-content; min-width: min(208px, calc(100vw - 8px)); max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); max-height: calc(100dvh - 8px); overflow: hidden; border: 1px solid var(--context-border); border-radius: 6px; background: var(--context-background); box-shadow: var(--context-shadow); color: var(--context-text); padding: 4px 8px; }
+.sheet-context-menu__quick { display: grid; flex: 0 0 auto; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 6px; padding: 4px 0; }
 .sheet-context-menu__quick-trigger { display: block; min-width: 0; }
 .sheet-context-menu :deep(.sheet-context-menu__quick-item) { display: flex; min-width: 0; width: 100%; height: 48px; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 0; border-radius: 6px; padding: 4px; color: inherit; line-height: normal; }
 .sheet-context-menu :deep(.sheet-context-menu__quick-item:not(:disabled):hover) { background: var(--context-hover); }
 .sheet-context-menu :deep(.sheet-context-menu__quick-item:focus-visible) { outline: 2px solid var(--context-focus); outline-offset: -2px; }
 .sheet-context-menu :deep(.sheet-context-menu__quick-item:disabled) { color: var(--context-disabled); cursor: default; }
 .sheet-context-menu :deep(.sheet-context-menu__quick-item span) { max-width: 100%; overflow: hidden; font-size: 12px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
-.sheet-context-menu :deep(.ant-menu) { max-height: inherit; overflow: auto; border-inline-end: 0; padding: 4px 0; font-size: 14px; }
-.sheet-context-menu :deep(.ant-menu-item), .sheet-context-menu :deep(.ant-menu-submenu-title) { min-height: 32px; height: auto; line-height: 22px; padding-block: 5px; font-size: 14px; }
+.sheet-context-menu :deep(.office-command-menu) { min-height: 0; max-height: none; flex: 1 1 auto; padding: 4px 0; font-size: 14px; }
 .sheet-context-menu :deep(.ant-menu-item .ant-menu-title-content), .sheet-context-menu :deep(.ant-menu-submenu-title .ant-menu-title-content) { white-space: normal; }
 .sheet-context-menu :deep(.ant-menu-item-divider) { margin: 4px 3px; }
 :global(.sheet-context-menu__submenu.ant-menu-submenu-popup) { z-index: 3001; }

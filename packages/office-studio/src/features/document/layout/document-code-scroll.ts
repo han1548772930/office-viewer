@@ -20,10 +20,38 @@ function intersect(left: LayoutRect, right: LayoutRect): LayoutRect {
   return { x, y, width: Math.max(0, Math.min(left.x + left.width, right.x + right.width) - x),
     height: Math.max(0, Math.min(left.y + left.height, right.y + right.height) - y) }
 }
-const allLines = (layout: DocumentLayout) => [...new Set([...layout.lines, ...layout.pageContent.flatMap(content => content.lines),
-  ...(layout.auxiliaryContent ?? []).flatMap(content => content.lines), ...(layout.noteDecorations ?? []).flatMap(content => content.lines)])]
-const allContainers = (layout: DocumentLayout) => [...new Set([...(layout.containers ?? []), ...layout.pageContent.flatMap(content => content.containers ?? []),
-  ...(layout.auxiliaryContent ?? []).flatMap(content => content.containers ?? []), ...(layout.noteDecorations ?? []).flatMap(content => content.containers ?? [])])]
+function codeContainers(layout: DocumentLayout): LayoutContainerDecoration[] {
+  const seen = new Set<LayoutContainerDecoration>(), result: LayoutContainerDecoration[] = []
+  const collect = (containers?: readonly LayoutContainerDecoration[]) => {
+    for (const container of containers ?? []) if (container.kind === 'code' && !seen.has(container)) {
+      seen.add(container); result.push(container)
+    }
+  }
+  collect(layout.containers)
+  for (const content of layout.pageContent) collect(content.containers)
+  for (const content of layout.auxiliaryContent ?? []) collect(content.containers)
+  for (const content of layout.noteDecorations ?? []) collect(content.containers)
+  return result
+}
+
+function codeLinesByContainer(layout: DocumentLayout): Map<string, LayoutLine[]> {
+  const seen = new Set<LayoutLine>(), result = new Map<string, LayoutLine[]>()
+  const collect = (lines: readonly LayoutLine[]) => {
+    for (const line of lines) {
+      const id = line.codeBlock?.containerId
+      if (id === undefined || seen.has(line)) continue
+      seen.add(line)
+      const existing = result.get(id)
+      if (existing) existing.push(line)
+      else result.set(id, [line])
+    }
+  }
+  collect(layout.lines)
+  for (const content of layout.pageContent) collect(content.lines)
+  for (const content of layout.auxiliaryContent ?? []) collect(content.lines)
+  for (const content of layout.noteDecorations ?? []) collect(content.lines)
+  return result
+}
 
 function ownsLine(container: LayoutContainerDecoration, line: LayoutLine): boolean {
   return container.blockId === line.codeBlock?.containerId && container.page === line.page && sameDocumentBlockHost(container.host, line.host)
@@ -33,17 +61,30 @@ function ownsLine(container: LayoutContainerDecoration, line: LayoutLine): boole
 
 /** Fragment clips use physical geometry; one view offset is shared by the block's fragments. */
 export function documentCodeScrollRegions(layout: DocumentLayout): DocumentCodeScrollRegion[] {
-  const lines = allLines(layout), regions: DocumentCodeScrollRegion[] = []
-  for (const container of allContainers(layout).filter(container => container.kind === 'code')) {
-    const owned = lines.filter(line => ownsLine(container, line))
-    if (!owned.length) continue
-    const leftInset = owned[0]!.codeBlock?.showLineNumbers ? 44 : 12
+  const containers = codeContainers(layout)
+  // Ordinary documents need no line/glyph enumeration to establish that there
+  // is no code viewport. Index only code rows when at least one frame exists.
+  if (!containers.length) return []
+  const lines = codeLinesByContainer(layout), regions: DocumentCodeScrollRegion[] = []
+  for (const container of containers) {
+    let first: LayoutLine | undefined, right = Number.NEGATIVE_INFINITY
+    for (const line of lines.get(container.blockId) ?? []) {
+      if (!ownsLine(container, line)) continue
+      first ??= line
+      if (container.codeWrap !== false) break
+      right = Math.max(right, line.x + line.width)
+      // Long unwrapped code rows can exceed the JS argument-count limit; each
+      // glyph/tab contributes to the same maximum without a spread or copy.
+      for (const glyph of line.glyphs) right = Math.max(right, glyph.x + glyph.width)
+      for (const position of line.tabBars ?? []) right = Math.max(right, position)
+    }
+    if (!first) continue
+    const leftInset = first.codeBlock?.showLineNumbers ? 44 : 12
     const inset = Math.min(leftInset, Math.max(0, container.width - 1))
     const content: LayoutRect = { x: container.x + inset, y: container.y,
       width: Math.max(1, container.width - inset - 12), height: container.height }
     const clip = container.clip ? intersect(content, container.clip) : content
-    const right = Math.max(clip.x, ...owned.map(line => Math.max(line.x + line.width,
-      ...line.glyphs.map(glyph => glyph.x + glyph.width), ...(line.tabBars ?? []))))
+    right = Math.max(clip.x, right)
     regions.push({ key: documentCodeScrollKey(container), container, clip,
       maxScroll: container.codeWrap === false ? Math.max(0, right + 1.3 - clip.x - clip.width) : 0 })
   }
@@ -52,9 +93,10 @@ export function documentCodeScrollRegions(layout: DocumentLayout): DocumentCodeS
   return regions.map(region => ({ ...region, maxScroll: maxima.get(region.key)! }))
 }
 
-export function clampDocumentCodeScrollOffsets(layout: DocumentLayout, offsets: DocumentCodeScrollOffsets): Record<string, number> {
+export function clampDocumentCodeScrollOffsets(layout: DocumentLayout, offsets: DocumentCodeScrollOffsets,
+  regions: readonly DocumentCodeScrollRegion[] = documentCodeScrollRegions(layout)): Record<string, number> {
   const result: Record<string, number> = {}
-  for (const region of documentCodeScrollRegions(layout)) {
+  for (const region of regions) {
     const value = offsets[region.key]
     if (typeof value === 'number' && Number.isFinite(value)) result[region.key] = Math.min(region.maxScroll, Math.max(0, value))
   }
@@ -62,15 +104,23 @@ export function clampDocumentCodeScrollOffsets(layout: DocumentLayout, offsets: 
 }
 
 /** The authoritative layout stays unchanged. Render, hit testing and input share this projection. */
-export function projectDocumentCodeScroll(layout: DocumentLayout, offsets: DocumentCodeScrollOffsets): DocumentLayout {
-  const regions = documentCodeScrollRegions(layout)
+export function projectDocumentCodeScroll(layout: DocumentLayout, offsets: DocumentCodeScrollOffsets,
+  regions: readonly DocumentCodeScrollRegion[] = documentCodeScrollRegions(layout)): DocumentLayout {
   if (!regions.length) return layout
+  const regionsByContainer = new Map<string, DocumentCodeScrollRegion[]>()
+  for (const region of regions) {
+    const existing = regionsByContainer.get(region.container.blockId)
+    if (existing) existing.push(region)
+    else regionsByContainer.set(region.container.blockId, [region])
+  }
   const projected = new Map<LayoutLine, LayoutLine>()
   const line = (source: LayoutLine): LayoutLine => {
     const existing = projected.get(source)
     if (existing) return existing
-    const region = regions.filter(region => ownsLine(region.container, source))
-      .sort((left, right) => left.container.width * left.container.height - right.container.width * right.container.height)[0]
+    if (source.codeBlock?.containerId === undefined) return source
+    let region: DocumentCodeScrollRegion | undefined
+    for (const candidate of regionsByContainer.get(source.codeBlock.containerId) ?? []) if (ownsLine(candidate.container, source)
+      && (!region || candidate.container.width * candidate.container.height < region.container.width * region.container.height)) region = candidate
     if (!region) return source
     const requested = offsets[region.key] ?? 0, offset = Number.isFinite(requested) ? Math.max(0, Math.min(requested, region.maxScroll)) : 0
     const clip = source.clip ? intersect(region.clip, source.clip) : region.clip
@@ -94,13 +144,19 @@ export function projectDocumentCodeScroll(layout: DocumentLayout, offsets: Docum
 }
 
 /** Use the raw glyph position: caretRect deliberately clamps the visible caret to its clip. */
-export function documentCodeCaretScrollOffset(layout: DocumentLayout, point: DocumentPoint, offsets: DocumentCodeScrollOffsets): { key: string; offset: number } | undefined {
+export function documentCodeCaretScrollOffset(layout: DocumentLayout, point: DocumentPoint, offsets: DocumentCodeScrollOffsets,
+  regions?: readonly DocumentCodeScrollRegion[]): { key: string; offset: number } | undefined {
   const line = lineForPoint(layout, point)
   if (!line?.codeBlock?.containerId) return undefined
-  const region = documentCodeScrollRegions(layout).find(region => ownsLine(region.container, line))
+  const region = (regions ?? documentCodeScrollRegions(layout)).find(region => ownsLine(region.container, line))
   if (!region || region.clip.width <= 0) return undefined
-  const glyphs = line.glyphs.filter(glyph => glyph.note?.role !== 'bodyLabel'), next = glyphs.find(glyph => point.offset <= glyph.offset), last = glyphs.at(-1)
-  const x = next?.x ?? (last ? last.x + last.width : line.x), current = offsets[region.key] ?? 0
+  let x = line.x
+  for (const glyph of line.glyphs) {
+    if (glyph.note?.role === 'bodyLabel') continue
+    x = glyph.x + glyph.width
+    if (point.offset <= glyph.offset) { x = glyph.x; break }
+  }
+  const current = offsets[region.key] ?? 0
   const inset = Math.min(8, region.clip.width / 4), left = region.clip.x + inset, right = region.clip.x + region.clip.width - inset - 1.3
   const desired = x - current < left ? x - left : x - current > right ? x - right : current
   return { key: region.key, offset: Math.max(0, Math.min(region.maxScroll, desired)) }

@@ -28,6 +28,9 @@ function observe() {
 observe()
 window.documentZoomFixture = {
   snapshot: () => api.value.getSnapshot(),
+  zoom: () => api.value.getZoomRatio(),
+  selection: () => api.value.getInputState()?.location,
+  inputGeneration: () => api.value.getInputState()?.generation,
   history: () => ({ undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0, dirty: studio.editor.history.isDirty(api.value.id), revision: api.value.getModelRevision() }),
   appearance: async (flavor, layout, isDark = false) => {
     const saved = api.value.getSnapshot(); saved.documentStyle.documentFlavor = flavor
@@ -102,6 +105,111 @@ test('unit switching restores each document zoom and API events update both real
   await expect(page.locator('.document-statusbar .zoom-value')).toContainText('170%')
   await page.getByRole('tab', { name: /^视\s*图$/ }).click()
   await expect(page.locator('[data-ribbon-item="doc-zoom"]:visible')).toContainText('170%')
+  assert.deepEqual(errors, [])
+})
+
+test('Canvas consumes each Control wheel zoom step while retaining selection, focus and content history', async () => {
+  await page.evaluate(() => window.documentZoomFixture.setZoom(3))
+  const zoomValue = page.locator('.document-statusbar .zoom-value')
+  await expect(zoomValue).toContainText('300%')
+  const bridge = page.locator('.document-input-bridge textarea, textarea.document-input-bridge')
+  await bridge.press('Control+A')
+  const selection = await page.evaluate(() => window.documentZoomFixture.selection())
+  assert.equal(selection?.kind, 'body')
+  assert.notEqual(selection.selection.anchor.offset, selection.selection.focus.offset)
+  const history = await page.evaluate(() => window.documentZoomFixture.history())
+  const steps = await page.locator('.document-scroll').evaluate(element => {
+    const start = performance.now()
+    return [
+      { elapsed: 0, ctrlKey: true, deltaY: -80 },
+      { elapsed: 20, ctrlKey: false, deltaY: -1 },
+      { elapsed: 140, ctrlKey: false, deltaY: 80 },
+      { elapsed: 160, ctrlKey: true, deltaY: 80 },
+      { elapsed: 280, ctrlKey: true, deltaY: 80 },
+      { elapsed: 300, ctrlKey: true, altKey: true, deltaY: 80 },
+      { elapsed: 420, metaKey: true, deltaY: 80 },
+    ].map(({ elapsed, ...init }) => {
+      const event = new WheelEvent('wheel', { ...init, bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'timeStamp', { value: start + elapsed })
+      const consumed = !element.dispatchEvent(event)
+      return [consumed, window.documentZoomFixture.zoom()]
+    })
+  })
+  assert.deepEqual(steps, [[true, 3.2], [true, 3.4], [false, 3.4], [true, 3.4], [true, 3.2], [true, 3.2], [true, 3.2]])
+  await expect(zoomValue).toContainText('320%')
+  await expect(bridge).toBeFocused()
+  assert.deepEqual(await page.evaluate(() => window.documentZoomFixture.selection()), selection)
+  assert.deepEqual(await page.evaluate(() => window.documentZoomFixture.history()), history)
+  assert.deepEqual(errors, [])
+})
+
+test('plain Canvas wheel input keeps native document scrolling', async () => {
+  await page.evaluate(() => window.documentZoomFixture.setZoom(3))
+  const viewport = page.locator('.document-scroll')
+  await expect.poll(() => viewport.evaluate(element => element.scrollHeight - element.clientHeight)).toBeGreaterThan(180)
+  await viewport.evaluate(element => { element.scrollTop = 0 })
+  await viewport.hover({ position: { x: 40, y: 60 } })
+  await page.mouse.wheel(0, 180)
+  await expect.poll(() => viewport.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+  assert.equal(await page.evaluate(() => window.documentZoomFixture.zoom()), 3)
+  assert.deepEqual(errors, [])
+})
+
+test('Control wheel over the Ant input bridge reaches document zoom without changing its content', async () => {
+  await page.evaluate(() => window.documentZoomFixture.setZoom(1))
+  const bridge = page.locator('.document-input-bridge textarea, textarea.document-input-bridge')
+  await bridge.focus()
+  const before = await page.evaluate(() => ({ selection: window.documentZoomFixture.selection(), history: window.documentZoomFixture.history() }))
+  const consumed = await bridge.evaluate(element => !element.dispatchEvent(new WheelEvent('wheel', {
+    ctrlKey: true, deltaY: -80, bubbles: true, cancelable: true,
+  })))
+  assert.equal(consumed, true)
+  await expect(page.locator('.document-statusbar .zoom-value')).toContainText('110%')
+  await expect(bridge).toBeFocused()
+  assert.deepEqual(await page.evaluate(() => ({ selection: window.documentZoomFixture.selection(), history: window.documentZoomFixture.history() })), before)
+  assert.deepEqual(errors, [])
+})
+
+test('a range selection stays idle and repeated unchanged scroll notifications do not redraw the Canvas', async () => {
+  const bridge = page.locator('.document-input-bridge textarea, textarea.document-input-bridge')
+  await bridge.press('Control+A')
+  const selection = await page.evaluate(() => window.documentZoomFixture.selection())
+  assert.notEqual(selection.selection.anchor.offset, selection.selection.focus.offset)
+  const draws = await page.locator('.document-canvas-viewport').evaluate(async element => {
+    await document.fonts.ready
+    // Let the settled selection/layout draw before observing an idle interval.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    let count = 0
+    const rendered = () => count++
+    element.addEventListener('office-canvas-rendered', rendered)
+    const scroll = element.querySelector('.document-scroll')
+    for (let index = 0; index < 10; index++) scroll.dispatchEvent(new Event('scroll'))
+    await new Promise(resolve => setTimeout(resolve, 1150))
+    element.removeEventListener('office-canvas-rendered', rendered)
+    return count
+  })
+  assert.equal(draws, 0)
+  assert.deepEqual(await page.evaluate(() => window.documentZoomFixture.selection()), selection)
+  assert.deepEqual(errors, [])
+})
+
+test('dragging repeatedly within the same glyph does not republish the input session', async () => {
+  const viewport = page.locator('.document-scroll')
+  await page.locator('.document-input-bridge textarea, textarea.document-input-bridge').press('Control+A')
+  const bounds = await viewport.boundingBox()
+  const point = { x: bounds.x + bounds.width / 2, y: bounds.y + Math.min(140, bounds.height / 2) }
+  await page.mouse.move(point.x, point.y)
+  await page.mouse.down()
+  const before = await page.evaluate(() => ({ selection: window.documentZoomFixture.selection(), generation: window.documentZoomFixture.inputGeneration() }))
+  assert.equal(before.selection.kind, 'body')
+  assert.deepEqual(before.selection.selection.anchor, before.selection.selection.focus)
+  await viewport.evaluate((element, point) => {
+    for (let index = 0; index < 20; index++) element.dispatchEvent(new PointerEvent('pointermove', {
+      pointerId: 1, pointerType: 'mouse', buttons: 1, clientX: point.x, clientY: point.y, bubbles: true,
+    }))
+  }, point)
+  assert.deepEqual(await page.evaluate(() => ({ selection: window.documentZoomFixture.selection(), generation: window.documentZoomFixture.inputGeneration() })), before)
+  await page.mouse.up()
   assert.deepEqual(errors, [])
 })
 

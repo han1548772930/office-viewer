@@ -29,7 +29,7 @@ const { token } = theme.useToken()
 </template>
 
 <style scoped>
-.hyperlink-info { width: min(360px, calc(100vw - 48px)); display: flex; flex-direction: column; gap: 8px; }
+.hyperlink-info { width: min(360px, calc(100vw - 48px)); max-height: calc(100dvh - 96px); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; }
 .hyperlink-label, .hyperlink-target { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .hyperlink-anchor { position: absolute; width: 1px; height: 1px; pointer-events: none; }
 </style>

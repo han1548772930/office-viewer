@@ -6,8 +6,10 @@ import { cloneModel } from '../src/domain/serialization.ts'
 import { EXTERNAL_LINK_PATH_TYPE } from '../src/domain/sheet-external-links.ts'
 import { applyExternalWorkbookLinkChange, matchExternalWorkbookLinkSources, externalWorkbookLinkSummaries, workbookExternalLinkStartup } from '../src/features/sheet-workbench/sheet-external-link-service.ts'
 import { captureSheetClipboard } from '../src/features/sheet-workbench/sheet-clipboard-data.ts'
+import { sheetClipboardContent } from '../src/features/sheet-workbench/sheet-clipboard-content.ts'
 import { createSheetClipboardPastePlan, applySheetClipboardPastePlan } from '../src/features/sheet-workbench/sheet-clipboard.ts'
 import { parsePortableSheetClipboard, serializePortableSheetClipboard } from '../src/features/sheet-workbench/sheet-clipboard-portable.ts'
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { bindExternalWorkbookLinkRuntime, registerWorkbookExternalLinkCommands, WORKBOOK_EXTERNAL_LINK_COMMANDS } from '../src/api/sheet-external-link-commands.ts'
 import { readFormulaCandidateDetails } from '../src/compute/formula-candidate-details.ts'
 import { recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
@@ -90,7 +92,7 @@ test('protected formula is copied as cache only, including raw import and native
   sheet.nativeProtection = { version: 1, flags: { sheet: true } }
   const cell = { ...createCell(0, 0, 101052), formula: secret, dataType: 'formula', cachedDataType: 'number',
     metadata: { source: { formula: secret }, nativeFormula: { formula: secret, ref: 'A1' }, chartDependencyFormulaSource: { formula: secret } } }
-  cell.style.protection = { locked: false, hidden: true }
+  setSheetCellStyleProperties(cell, { protection: { locked: false, hidden: true } })
   sheet.cells['0:0'] = cell
   const location = { unitId: workbook.id, sheetId: sheet.id, range: { startRow: 0, startCol: 0, endRow: 0, endCol: 0 } }
   const copied = captureSheetClipboard(workbook, location, { id: 'copy' })
@@ -98,6 +100,10 @@ test('protected formula is copied as cache only, including raw import and native
   assert.equal(copied.cells['0:0'].formula, null)
   assert.equal(copied.cells['0:0'].dataType, 'number')
   assert.ok(!JSON.stringify(copied).includes(secret))
+  const { plain, html } = sheetClipboardContent(copied)
+  assert.equal(plain, '101052')
+  assert.ok(!html.includes(secret))
+  assert.doesNotMatch(html, /data-office-formula=/)
   assert.equal(sheet.cells['0:0'].metadata.source.formula, secret)
   assert.deepEqual(Object.keys(captureSheetClipboard(workbook, location, { id: 'formulas', formulaOnly: true }).cells), [])
   assert.throws(() => captureSheetClipboard(workbook, location, { id: 'cut', copyType: 'cut' }), /隐藏公式/)
@@ -105,6 +111,27 @@ test('protected formula is copied as cache only, including raw import and native
 
 const location = (model, row = 0, col = 0, endCol = col) => ({ unitId: model.id, sheetId: model.sheets[0].id,
   range: { startRow: row, endRow: row, startCol: col, endCol } })
+
+test('copy hides pending formula displays and keeps actual results under inherited protection', () => {
+  const workbook = fixture(), sheet = workbook.sheets[0]
+  sheet.nativeProtection = { version: 1, flags: { sheet: true } }
+  sheet.rowStyles = { 0: { protection: { locked: false, hidden: true } } }
+  sheet.cells['0:0'] = { ...createCell(0, 0, null), formula: '=UNICODE("X")', display: '=UNICODE("X")',
+    dataType: 'formula', cachedDataType: null, metadata: { publicSharedFormulaId: 'shared-source' } }
+  sheet.cells['0:1'] = { ...createCell(0, 1, 1234), formula: '=SUM(1200,34)', display: 'SUM(1200,34)',
+    dataType: 'formula', cachedDataType: 'number' }
+  sheet.cells['0:2'] = { ...createCell(0, 2, 5678), formula: '=SUM(5600,78)', display: '5,678',
+    dataType: 'formula', cachedDataType: 'number' }
+  const region = location(workbook, 0, 0, 2), copied = captureSheetClipboard(workbook, region, { id: 'pending-copy' })
+  assert.deepEqual(Object.values(copied.cells).map(cell => [cell.formula, cell.value, cell.display]),
+    [[null, null, ''], [null, 1234, '1234'], [null, 5678, '5,678']])
+  const { plain, html } = sheetClipboardContent(copied)
+  assert.equal(plain, '\t1234\t5,678')
+  assert.doesNotMatch(html, /UNICODE|SUM\(|shared-source|data-office-formula=/)
+  assert.equal(sheet.cells['0:0'].display, '=UNICODE("X")')
+  delete sheet.nativeProtection
+  assert.equal(captureSheetClipboard(workbook, region, { id: 'unprotected-copy' }).cells['0:0'].formula, '=UNICODE("X")')
+})
 
 test('cross-workbook formula pastes reindex owned slots, never adopt a foreign slot by number or transport its catalog in HTML', () => {
   const source = fixture(), destination = { ...fixture(), id: 'new-book', externalLinks: { links: [link('unrelated.xlsx', 99)] } }

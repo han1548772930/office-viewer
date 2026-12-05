@@ -8,10 +8,13 @@ import { imageCommandGeometry } from './image-geometry.ts'
 import { multiplyDrawingAffine, type DrawingAffineMatrix } from '../domain/drawing-affine.ts'
 import { clipRenderTexturePolygon, renderLocalClipPolygon, renderLocalViewportBounds, renderProjectedVertices,
   type RenderPoint } from './affine-command-geometry.ts'
+import { loadNativeWebGpuVertices, WebGpuFrameVertices, WebGpuVertexStorage } from './webgpu-vertices.ts'
 
 interface TextureEntry { texture: GPUTexture; bindGroup: GPUBindGroup; used: number; bytes: number }
 interface TextMetricsEntry { advance: number; left: number; top: number; right: number; bottom: number }
 interface Batch { texture: TextureEntry; clip: RenderRect; start: number; count: number }
+const RECT_UV = [[0, 0], [1, 0], [1, 1], [0, 1]]
+const TRIANGLE_UV = [[0, 0], [0, 0], [0, 0]]
 const SHADER = `
 struct VertexOut { @builtin(position) position: vec4f, @location(0) uv: vec2f, @location(1) color: vec4f }
 @vertex fn vs(@location(0) position: vec2f, @location(1) uv: vec2f, @location(2) color: vec4f) -> VertexOut {
@@ -44,6 +47,12 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
   const patternCache = new Map<SheetCellPattern, TextureEntry>()
   let width = 1, height = 1, scaleX = 1, scaleY = 1, strokeRatio = 1, frame = 0, disposed = false
   let buffer: GPUBuffer | undefined, bufferSize = 0
+  let nativeVertices: Awaited<ReturnType<typeof loadNativeWebGpuVertices>>
+  const vertexStorage = new WebGpuVertexStorage()
+  void loadNativeWebGpuVertices().then(vertices => {
+    if (disposed) vertices?.buffer.free()
+    else { if (vertices) vertexStorage.release(); nativeVertices = vertices }
+  }).catch(error => { if (!disposed) onLost(`WebGPU WASM 初始化失败：${String(error)}`) })
   const textCache = new Map<string, TextureEntry>()
   const textMetrics = new Map<string, TextMetricsEntry>()
   const imageCache = new Map<CanvasImageSource, TextureEntry>()
@@ -141,7 +150,30 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
       canvas.width = backingWidth; canvas.height = backingHeight
       context.configure({ device, format, alphaMode: 'opaque' })
     },
-    render(scene: ReadonlyRenderScene) {
+    // Surface recovery releases the GPU/WASM owners and redraws with Canvas2D.
+    // Do not retry a failed allocation by rebuilding a second complete frame.
+    render: renderFrame,
+    dispose() {
+      if (disposed) return
+      disposed = true
+      document.fonts?.removeEventListener('loadingdone', fontsChanged)
+      releaseBackground()
+      fontsChanged()
+      for (const entry of imageCache.values()) entry.texture.destroy()
+      imageCache.clear()
+      imageVersions.clear()
+      for (const entry of patternCache.values()) entry.texture.destroy()
+      patternCache.clear()
+      whiteTexture.destroy()
+      nativeVertices?.buffer.free(); nativeVertices = undefined
+      vertexStorage.release()
+      buffer?.destroy()
+      context.unconfigure()
+      device.destroy()
+    },
+  }
+
+  function renderFrame(scene: ReadonlyRenderScene) {
       if (disposed || !width || !height) return
       // Retention is optional; never allocate an unbounded extra viewport texture.
       const retained = canvas.width * canvas.height * 4 <= 64 * 1024 * 1024 ? scene.retainedBackground : undefined
@@ -156,14 +188,14 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
         }
         try {
           renderTarget = backgroundView
-          driver.render({ ...scene, retainedBackground: undefined, commands: retained.commands })
+          renderFrame({ ...scene, retainedBackground: undefined, commands: retained.commands })
           backgroundOwner = retained; backgroundColor = scene.background
         } catch (error) { releaseBackground(); throw error }
         finally { renderTarget = undefined }
       }
       if (!retained && !renderTarget) releaseBackground()
       frame += 1
-      const vertices: number[] = [], batches: Batch[] = []
+      const vertices = new WebGpuFrameVertices(width, height, nativeVertices, vertexStorage), batches: Batch[] = []
       const viewport: RenderRect = { x: 0, y: 0, width, height }
       let commandMatrix: DrawingAffineMatrix | undefined, localClip: RenderPoint[] | undefined
       const appendBatch = (texture: TextureEntry, clip: RenderRect, start: number, count: number) => {
@@ -177,27 +209,28 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
         const projected = renderProjectedVertices(points, uv, commandMatrix), polygon = localClip ? clipRenderTexturePolygon(projected, localClip) : projected
         if (polygon.length < 3) return
         const rgba = parseColor(color); rgba[3] *= opacity
-        const start = vertices.length / 8
-        for (let index = 1; index < polygon.length - 1; index++) for (const vertex of [polygon[0]!, polygon[index]!, polygon[index + 1]!]) {
-          vertices.push(vertex.x / width * 2 - 1, 1 - vertex.y / height * 2, vertex.u, vertex.v, ...rgba)
+        const start = vertices.count, first = polygon[0]!
+        for (let index = 1; index < polygon.length - 1; index++) {
+          const second = polygon[index]!, third = polygon[index + 1]!
+          vertices.append([first.x, first.y, second.x, second.y, third.x, third.y],
+            [[first.u, first.v], [second.u, second.v], [third.u, third.v]], rgba)
         }
-        appendBatch(texture, clip, start, vertices.length / 8 - start)
+        appendBatch(texture, clip, start, vertices.count - start)
       }
-      const quad = (points: number[], color: string, texture: TextureEntry, clip: RenderRect, opacity = 1, uv = [[0, 0], [1, 0], [1, 1], [0, 1]]) => {
+      const quad = (points: number[], color: string, texture: TextureEntry, clip: RenderRect, opacity = 1, uv = RECT_UV) => {
         if (clip.width <= 0 || clip.height <= 0) return
         if (commandMatrix || localClip) { affinePolygon(points, uv, color, texture, clip, opacity); return }
         const rgba = parseColor(color); rgba[3] *= opacity
-        const start = vertices.length / 8
-        const indices = [0, 1, 2, 0, 2, 3]
-        for (const index of indices) vertices.push(points[index * 2] / width * 2 - 1, 1 - points[index * 2 + 1] / height * 2, uv[index][0], uv[index][1], ...rgba)
+        const start = vertices.count
+        vertices.append(points, uv, rgba)
         appendBatch(texture, clip, start, 6)
       }
       const triangle = (points: number[], color: string, clip: RenderRect) => {
         if (clip.width <= 0 || clip.height <= 0) return
-        if (commandMatrix || localClip) { affinePolygon(points, [[0, 0], [0, 0], [0, 0]], color, white, clip, 1); return }
+        if (commandMatrix || localClip) { affinePolygon(points, TRIANGLE_UV, color, white, clip, 1); return }
         const rgba = parseColor(color)
-        const start = vertices.length / 8
-        for (const index of [0, 1, 2]) vertices.push(points[index * 2]! / width * 2 - 1, 1 - points[index * 2 + 1]! / height * 2, 0, 0, ...rgba)
+        const start = vertices.count
+        vertices.append(points, TRIANGLE_UV, rgba)
         appendBatch(white, clip, start, 3)
       }
       const rect = (r: RenderRect, fill: string, clip: RenderRect, texture = white, opacity = 1) => quad([r.x, r.y, r.x + r.width, r.y, r.x + r.width, r.y + r.height, r.x, r.y + r.height], fill, texture, clip, opacity)
@@ -326,13 +359,13 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
           }
         }
       }
-      const data = new Float32Array(vertices)
-      if (data.byteLength > bufferSize) { buffer?.destroy(); bufferSize = Math.max(4096, 2 ** Math.ceil(Math.log2(data.byteLength))); buffer = device.createBuffer({ size: bufferSize, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }) }
-      if (data.byteLength) device.queue.writeBuffer(buffer!, 0, data)
+      const byteLength = vertices.byteLength
+      if (byteLength > bufferSize) { buffer?.destroy(); bufferSize = Math.max(4096, 2 ** Math.ceil(Math.log2(byteLength))); buffer = device.createBuffer({ size: bufferSize, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }) }
+      if (byteLength) vertices.upload(device.queue, buffer!)
       const encoder = device.createCommandEncoder({ label: 'office-scene-frame' })
       const bg = parseColor(scene.background ?? '#ffffff')
       const pass = encoder.beginRenderPass({ colorAttachments: [{ view: renderTarget ?? context.getCurrentTexture().createView(), clearValue: { r: bg[0], g: bg[1], b: bg[2], a: 1 }, loadOp: 'clear', storeOp: 'store' }] })
-      if (data.byteLength) {
+      if (byteLength) {
         pass.setPipeline(pipeline); pass.setVertexBuffer(0, buffer!)
         for (const batch of batches) {
           const x = Math.max(0, Math.floor(batch.clip.x * scaleX)), y = Math.max(0, Math.floor(batch.clip.y * scaleY))
@@ -347,23 +380,6 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
         for (const [key, entry] of cache.entries()) if (entry.used < frame - 120 || cache.size > 1024 || bytes > 64 * 1024 * 1024) { entry.texture.destroy(); cache.delete(key); onEvict?.(key); bytes -= entry.bytes }
       }
       evict(textCache); evict(imageCache, source => imageVersions.delete(source))
-    },
-    dispose() {
-      if (disposed) return
-      disposed = true
-      document.fonts?.removeEventListener('loadingdone', fontsChanged)
-      releaseBackground()
-      fontsChanged()
-      for (const entry of imageCache.values()) entry.texture.destroy()
-      imageCache.clear()
-      imageVersions.clear()
-      for (const entry of patternCache.values()) entry.texture.destroy()
-      patternCache.clear()
-      whiteTexture.destroy()
-      buffer?.destroy()
-      context.unconfigure()
-      device.destroy()
-    },
   }
   return driver
 }

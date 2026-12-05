@@ -14,6 +14,7 @@ import { SheetPrintError } from './sheet-print-model.ts'
 import type { SheetPrintPage, SheetPrintPlan, SheetPrintTaskOptions } from './sheet-print-layout.ts'
 import { assertSheetPrintTask } from './sheet-print-layout.ts'
 import type { SparklinePreparedBatch, SparklineWorkbookContext } from '../sparkline/sparkline-compute-types.ts'
+import type { ConditionalFormatStatistics } from '../conditional-formatting/conditional-format-statistics.ts'
 
 export interface SheetPrintSceneResources {
   workbook: WorkbookModel; plan: SheetPrintPlan; now: Date; locale?: string
@@ -22,6 +23,7 @@ export interface SheetPrintSceneResources {
   canReadSource?(sheetId: string, range: import('../../domain/model.ts').CellRange, unitId?: string): boolean
   sparklineContext?: SparklineWorkbookContext
   sparklineSamples?: ReadonlyMap<string, SparklinePreparedBatch>
+  conditionalStatistics?: ReadonlyMap<string, ConditionalFormatStatistics>
   checkboxState?(sheetId: string, row: number, column: number): { checked: boolean } | undefined
   overlayCommands?: ReadonlyMap<string, readonly DrawCommand[]>
   watermark(page: SheetPrintPage): SheetWatermarkRasterTile | undefined
@@ -50,6 +52,7 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
       imageCommands = sheetImageDrawCommands(sheetImagePaneLayouts(geometry, viewport).filter(layout => effectiveSheetDrawingProperties(drawings, {kind:'image',id:layout.image.id}).visible !== false), resources.imageSource),
       scene = createSpreadsheetScene(geometry, viewport, { activeCell: '', selectedCells: [], suppressFillHandle: true, gridlinesColor: '#d6d8db',
         region: resources.locale, imageSource: resources.imageSource, imageCommands, drawingOrder, overlayCommands: resources.overlayCommands?.get(page.sheetId),
+        conditionalFormatScopes: resources.conditionalStatistics?.get(page.sheetId)?.read,
         canViewCell: resources.canViewCell ? (row, col) => resources.canViewCell!(page.sheetId, row, col) : undefined,
         checkboxStaticState: resources.checkboxState ? (row, col) => resources.checkboxState!(page.sheetId, row, col) : undefined,
         sparklineContext: { ...resources.sparklineContext, sheets: resources.plan.sourceSheets, metadata: resources.workbook.metadata,

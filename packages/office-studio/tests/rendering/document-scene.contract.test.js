@@ -5,6 +5,8 @@ import { createServer } from 'vite'
 const vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom' })
 const { hitTestChecklist, layoutDocument } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/layout/document-layout.ts')
 const { sceneFromDocument } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/rendering/document-scene.ts')
+const { retainDocumentCaretScene } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/rendering/document-caret-scene.ts')
+const { createCanvas2DDriver } = await vite.ssrLoadModule('/packages/office-studio/src/rendering/canvas2d.ts')
 const { createTable } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
 
 afterAll(() => vite.close())
@@ -51,6 +53,108 @@ test('document scene emits Canvas commands for visible page text and caret', () 
   assert.ok(!text.includes('Second page text'))
   assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === '#24569c' && command.pixelSnap))
   assert.equal(scene.background, '#eef1f5')
+})
+
+test('retained body and legacy story carets preserve all noncaret commands and compose above the fixed viewport', () => {
+  const doc = model(), layout = layoutDocument(doc, { measure: text => text.length * 8 })
+  const viewport = { width: 900, height: 700, scrollLeft: 7.25, scrollTop: 11.6, zoom: 125 }
+  const selection = { anchor: { blockId: 'first', offset: 2 }, focus: { blockId: 'first', offset: 2 } }
+  const source = { complete: true, naturalWidth: 40, naturalHeight: 20 }
+  const image = { blockId: 'front-image', src: 'fixture:front', x: 120, y: 100, width: 40, height: 20, page: 0, wrappingStyle: 'inFrontOfText' }
+  layout.images.push(image); layout.pageContent[0].images.push(image)
+  layout.pageHeaderFooters[0] = { ...layout.pageHeaderFooters[0], isParityBlank: false,
+    headerBlockLayout: undefined, headerLayoutLines: layout.pageContent[0].lines, footerLayoutLines: [] }
+  for (const story of [undefined, { location: { page: 0, area: 'header' }, selection: { start: 2, end: 2 } }]) {
+    const options = { selection, focused: true, caretVisible: true, composing: false, images: new Map([['fixture:front', source]]), story }
+    const original = sceneFromDocument(doc, layout, viewport, options)
+    const carets = [], content = sceneFromDocument(doc, layout, viewport, { ...options, caretCommands: carets })
+    const isCaret = command => command.kind === 'line' && command.color === '#24569c'
+    assert.equal(carets.length, 1)
+    assert.deepEqual(carets, original.commands.filter(isCaret))
+    assert.deepEqual(content.commands, original.commands.filter(command => !isCaret(command)))
+    assert.ok(content.commands.some(command => command.kind === 'image' && command.source === source))
+    // Content-control/watermark decorators finish the fixed prefix before retaining it.
+    const decoration = { kind: 'rect', x: 4, y: 4, width: 18, height: 18, fill: 'rgba(10,20,30,0.2)' }
+    content.commands.push(decoration)
+    const retained = retainDocumentCaretScene(content, carets)
+    assert.equal(retained.hidden.retainedBackground, retained.visible.retainedBackground)
+    assert.equal(retained.hidden.commands, content.commands)
+    assert.equal(retained.visible.commands.at(-2), decoration)
+    assert.equal(retained.visible.commands.at(-1), carets[0])
+    assert.deepEqual(retained.visible.commands.slice(0, -1), content.commands)
+    assert.equal(retained.visible.retainedBackground.commands, content.commands)
+  }
+})
+
+test('Canvas2D blinking reuses document text drawing and invalidates it when the scene owner changes', () => {
+  const created = [], text = [], copies = [], listeners = new Set()
+  const host = {
+    fonts: { addEventListener(_type, listener) { listeners.add(listener) }, removeEventListener(_type, listener) { listeners.delete(listener) } },
+    createElement() {
+      const canvas = { width: 1, height: 1, ownerDocument: host, getContext() { return context } }
+      const context = { setTransform() {}, fillRect() {}, strokeRect() {}, save() {}, restore() {}, beginPath() {},
+        rect() {}, clip() {}, moveTo() {}, lineTo() {}, stroke() {}, translate() {}, rotate() {}, scale() {},
+        fillText(value) { text.push([canvas, value]) }, drawImage(source) { copies.push([canvas, source]) } }
+      created.push(canvas)
+      return canvas
+    },
+  }
+  const doc = model(), layout = layoutDocument(doc, { measure: text => text.length * 8 })
+  const viewport = { width: 900, height: 700, scrollLeft: 0, scrollTop: 0, zoom: 100 }
+  const selection = { anchor: { blockId: 'first', offset: 2 }, focus: { blockId: 'first', offset: 2 } }
+  const prepare = color => {
+    const carets = [], content = sceneFromDocument(doc, layout, viewport, {
+      selection, focused: true, caretVisible: true, caretCommands: carets, composing: false, images: new Map(),
+    })
+    content.background = color
+    return retainDocumentCaretScene(content, carets)
+  }
+  const canvas = host.createElement('canvas'), driver = createCanvas2DDriver(canvas), scene = prepare('#eef1f5')
+  try {
+    driver.resize(900, 700, 1.25)
+    driver.render(scene.visible)
+    const textCount = text.length
+    assert.ok(textCount > 0)
+    for (let index = 0; index < 10; index++) driver.render(index % 2 ? scene.visible : scene.hidden)
+    assert.equal(text.length, textCount, 'blinking must not replay body/header text commands')
+    assert.equal(created.length, 2, 'one bounded viewport backing canvas is reused')
+    assert.equal(copies.length, 11)
+    driver.render(prepare('#111827').visible)
+    assert.ok(text.length > textCount, 'new theme/resource/layout owners repaint the fixed layer')
+    assert.equal(created.length, 2)
+  } finally { driver.dispose() }
+  // A replacement backend at exactly the same size receives the same retained
+  // scene but must build its own backing; the old driver's bitmap is disposed.
+  const recovered = createCanvas2DDriver(host.createElement('canvas')), beforeRecovery = text.length
+  try {
+    recovered.resize(900, 700, 1.25)
+    recovered.render(scene.hidden)
+    assert.ok(text.length > beforeRecovery)
+    const recoveredTextCount = text.length
+    recovered.render(scene.visible)
+    assert.equal(text.length, recoveredTextCount)
+  } finally { recovered.dispose() }
+  assert.equal(listeners.size, 0)
+  assert.deepEqual(created.map(canvas => [canvas.width, canvas.height]), [[1, 1], [1, 1], [1, 1], [1, 1]])
+})
+
+test('printing, range selection and object selection do not allocate a retained caret backing layer', () => {
+  const doc = model(), layout = layoutDocument(doc, { measure: text => text.length * 8 })
+  const viewport = { width: 900, height: 700, scrollLeft: 0, scrollTop: 0, zoom: 100 }
+  const point = { blockId: 'first', offset: 2 }
+  for (const extra of [{ printing: true }, { focused: false },
+    { selection: { anchor: point, focus: { ...point, offset: 5 } } },
+    { imageSelection: { blockId: 'image', x: 80, y: 90, width: 100, height: 60, page: 0 } }]) {
+    const carets = [], content = sceneFromDocument(doc, layout, viewport, {
+      selection: { anchor: point, focus: point }, focused: true, caretVisible: true, caretCommands: carets,
+      composing: false, images: new Map(), ...extra,
+    })
+    assert.equal(carets.length, 0)
+    const scene = retainDocumentCaretScene(content, carets)
+    assert.equal(scene.hidden, content)
+    assert.equal(scene.visible, content)
+    assert.equal(scene.visible.retainedBackground, undefined)
+  }
 })
 
 test('document scene highlights every search match on visible lines', () => {

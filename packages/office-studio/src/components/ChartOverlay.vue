@@ -1457,15 +1457,17 @@ function routeClipboardCommand(action: 'copy' | 'cut' | 'paste' | 'edit'): boole
 }
 
 function onScroll(): void {
-  pivotAxis.closeMenu()
   if (!scroller) return
+  const left = scroller.scrollLeft, top = scroller.scrollTop
+  if (left === scrollLeft.value && top === scrollTop.value) return
+  pivotAxis.closeMenu()
   onPointerCancel()
-  closeTitleSelection()
-  closePlotAreaSelection()
-  closeElementSelection()
+  if (selectedTitle.value || Object.keys(titleDrafts.value).length) closeTitleSelection()
+  if (selectedPlotArea.value || Object.keys(plotAreaDrafts.value).length) closePlotAreaSelection()
+  if (selectedElement.value || elementEditing.error.value) closeElementSelection()
   authorPanes.clear()
-  scrollLeft.value = scroller.scrollLeft
-  scrollTop.value = scroller.scrollTop
+  scrollLeft.value = left
+  scrollTop.value = top
 }
 function onWindowBlur(): void { onPointerCancel(); closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close(); objectActions.cancel() }
 function onViewportResize(): void {

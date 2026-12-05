@@ -316,7 +316,7 @@ defineExpose({ cancelInteraction, openSelectedValue })
 .content-control-value-button { padding: 0; border-radius: 3px; color: var(--sdt-value-color); background: var(--sdt-background); }
 .content-control-value-button:not(:disabled):hover { border-color: var(--sdt-value-color); color: var(--sdt-value-color); }
 .content-control-label { max-width: 112px; height: 24px; overflow: hidden; padding: 0 6px; text-overflow: ellipsis; white-space: nowrap; color: var(--sdt-primary); background: var(--sdt-background); border: 1px solid var(--sdt-border); }
-.content-control-editor { width: min(280px, calc(100vw - 48px)); color: var(--sdt-text); }
+.content-control-editor { width: min(280px, calc(100vw - 48px)); max-height: calc(100dvh - 96px); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; color: var(--sdt-text); }
 .content-control-editor :deep(.ant-form-item) { margin-bottom: 8px; }
 .content-control-value-input { width: 100%; }
 .content-control-preview { margin: 0 0 8px; color: var(--sdt-secondary); overflow-wrap: anywhere; }

@@ -12,7 +12,9 @@ import { DOCUMENT_SPELLING_COMMANDS } from '../api/document-spelling-commands'
 import { cloneModel } from '../domain/serialization'
 import { documentDefaultStyle } from '../features/document/model/document-default-style'
 import { FileText, FileUp, Printer, Save, X } from 'lucide-vue-next'
-import { Alert, Button, ConfigProvider, Form, FormItem, Input, Menu, Modal, Splitter, SplitterPanel, Tooltip, Upload, theme } from 'antdv-next';
+import { Alert, Button, ConfigProvider, Dropdown, Form, FormItem, Input, Menu, Modal, Splitter, SplitterPanel, Tooltip, Upload, theme } from 'antdv-next';
+import '../platform/ribbon/office-menu-popup.css'
+import { officeEmbedClientPoint } from '../features/embedding/office-embed-client-point'
 import type { MenuItemType } from 'antdv-next'
 import { createPinia, getActivePinia } from 'pinia'
 import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, useId, watch } from 'vue'
@@ -32,7 +34,7 @@ import { documentEmbeddedCarrier } from '../features/document/services/document-
 import OfficeAnchoredEmbedding from '../features/collaboration/views/OfficeAnchoredEmbedding.vue'
 import type { DocumentTocLayoutHandle, DocumentTocLayoutSnapshot } from '../api/document-toc-layout'
 import type { DocumentTocDialogEditorHandle } from '../api/document-toc-dialog-editors'
-import { normalizeDocumentHeadingSelection, SET_DOCUMENT_HEADING_COLLAPSED_COMMAND } from '../features/document/headings/heading-collapse'
+import { documentHeadingVisibility, normalizeDocumentHeadingSelection, SET_DOCUMENT_HEADING_COLLAPSED_COMMAND } from '../features/document/headings/heading-collapse'
 import type { DocumentTocLayoutPublication } from '../features/document/toc/document-toc-pagination'
 import type { ApiEventMap } from '../api/events'
 import { applyDocumentEditorCommand, type DocumentEditorCommandResult } from '../api/document-editor-commands'
@@ -128,7 +130,7 @@ import { canRefreshDocumentStoryFields, canRefreshSelectedDocumentBodyFields, do
 import { releaseDocumentFieldOpenRefresh, reserveDocumentFieldOpenRefresh, type DocumentFieldCacheAdapter } from '../features/document/services/document-field-open-refresh'
 import { headerFooterActionDisabled, headerFooterRequestScopeMatches, parseHeaderFooterAction } from './document/document-header-footer-capabilities'
 import { documentPageOrientation, documentSectionSetup } from '../features/document/services/document-settings.ts'
-import { documentEffectiveZoomRatio } from '../features/document/services/document-zoom'
+import { documentEffectiveZoomRatio, nextDocumentWheelZoom } from '../features/document/services/document-zoom'
 import { useDocumentCharacterPreferencesStore } from '../features/document/stores/document-character-preferences-store'
 import { useDocumentSearchStore, type DocumentSearchPreferences } from '../features/document/stores/document-search-store'
 import { selectedDocumentContentControlForSelection } from '../features/document/services/content-controls'
@@ -238,6 +240,9 @@ const emit = defineEmits<{
   notify: [message: string]
 }>()
 const model = shallowRef<DocumentModel>(normalizeDocument(createBlankDocument()))
+// Published edits replace the model revision; pointer-only selections reuse its
+// heading projection instead of walking every block again.
+const headingVisibility = computed(() => documentHeadingVisibility(model.value))
 const firstTarget = textTargets(model.value)[0]!
 const selection = shallowRef<DocumentSelection>(collapsedSelection({ ...firstTarget, offset: 0 }))
 const layout = shallowRef<DocumentLayout>(emptyLayout())
@@ -932,6 +937,7 @@ const documentContextMenuItems = computed<MenuItemType[]>(() => {
       { type: 'divider' as const },
       ...(pasteSpecialActions.length ? [{
         key: 'doc-context-paste-special',
+        popupClassName: 'office-command-submenu',
         label: createRibbonTranslator(officeLocale.value, 'doc')('doc.context.paste-special', '选择性粘贴'),
         children: pasteSpecialActions.map(action => ({ key: action.id, label: action.title, disabled: action.disabled })),
       }] : []),
@@ -945,7 +951,7 @@ const documentContextMenuItems = computed<MenuItemType[]>(() => {
 function documentContextMenuItem(item: { id: string; title: string; disabled?: boolean; disabledReason?: string; children?: RibbonItem[] }): MenuItemType {
   const config = menuExtensions.value?.getMenuConfig(item.id)
   return { key: item.id, label: config?.title ?? item.title, disabled: config?.disabled ?? item.disabled, title: item.disabledReason,
-    ...(item.children?.length ? { children: item.children.filter(child => !child.hidden).map(documentContextMenuItem) } : {}) }
+    ...(item.children?.length ? { popupClassName: 'office-command-submenu', children: item.children.filter(child => !child.hidden).map(documentContextMenuItem) } : {}) }
 }
 const currentMarks = computed(() => toolbarState.value.marks)
 const namedStyleState = computed(() => documentNamedParagraphStyleState(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value))
@@ -1287,12 +1293,14 @@ watch(documentInputComposing, () => { for (const listener of tocLayoutListeners)
 watch(() => props.modelValue, (value) => {
   if (value == null) return
   const owner = liveDocumentApi.value?.getModel()
-  const authoritative = typeof value !== 'string' && owner?.id === value.id && JSON.stringify(owner) === JSON.stringify(value) ? owner : undefined
+  const authoritative = typeof value !== 'string' && owner?.id === value.id
+    && (owner === value || JSON.stringify(owner) === JSON.stringify(value)) ? owner : undefined
   // A parent history undo/redo can legitimately return to a previously
   // emitted snapshot. Skip only when the local model is already at that
   // snapshot; comparing against lastEmitted alone would leave the canvas on
   // the undo state and make redo appear to do nothing.
-  if (typeof value !== 'string' && JSON.stringify(value) === JSON.stringify(model.value)) {
+  if (typeof value !== 'string' && (value === model.value
+    || value.id === model.value.id && JSON.stringify(value) === JSON.stringify(model.value))) {
     if (authoritative && authoritative !== model.value) model.value = authoritative
     return
   }
@@ -1314,7 +1322,7 @@ watch(() => props.modelValue, (value) => {
     catch (error) { if (error instanceof RangeError) closeStory(false); else throw error }
   }
   const normalizedSelection = sanitizeDocumentInputSelection(editingModel.value, sameDocument ? selection.value : { anchor: selection.value.anchor, focus: selection.value.focus })
-  selection.value = editingHost.value ? normalizedSelection : normalizeDocumentHeadingSelection(model.value, normalizedSelection)
+  selection.value = editingHost.value ? normalizedSelection : normalizeDocumentHeadingSelection(model.value, normalizedSelection, headingVisibility.value)
   if (returnBodySelection.value) returnBodySelection.value = sanitizeDocumentInputSelection(model.value, returnBodySelection.value)
   if (!sameDocument) { commentDraftSelection.value = undefined; commentDraftHost.value = undefined; commentDraftReference.value = ''; searchScopeSelection.value = undefined; searchInSelection.value = false }
   paperSize.value = documentPaperSize(next.page)
@@ -2058,7 +2066,7 @@ function leaveCodeBlock(blockId: string) {
 }
 function onSelection(value: DocumentSelection) {
   if (!sameDocumentInputLocation({ kind: 'body', selection: value }, { kind: 'body', selection: selection.value })) clipboardMediaAbort?.abort()
-  if (!editingHost.value && !legacyStoryActive.value) value = normalizeDocumentHeadingSelection(model.value, value)
+  if (!editingHost.value && !legacyStoryActive.value) value = normalizeDocumentHeadingSelection(model.value, value, headingVisibility.value)
   activeContentControlId.value = undefined
   activeContentControlPopupMode.value = 'value'
   standalonePendingMarks.value = {}
@@ -2476,7 +2484,7 @@ function jumpToHeading(id: string, offset = 0) {
   const source = model.value, api = liveDocumentApi.value
   const target = outlineItems.value.find(item => item.id === id)?.target ?? textTargets(source).find(target => (target.cellBlockId ?? target.blockId) === id)
   if (!target) return
-  const next = normalizeDocumentHeadingSelection(model.value, collapsedSelection({ ...target, offset }))
+  const next = normalizeDocumentHeadingSelection(model.value, collapsedSelection({ ...target, offset }), headingVisibility.value)
   if (!resolveDocumentPermission(source.permissionRules ?? [], permissionContext.value, 'view', permissionTargetsForSelection(source, next)).allowed) return
   if ((storyLocation.value || editingHost.value || blockHostInspection.value) && !closeStory(false)) return
   if (model.value !== source || liveDocumentApi.value !== api) return
@@ -2575,11 +2583,12 @@ function openDocumentContextMenu(payload: { x: number; y: number; point: Documen
   const story = payload.story, current = currentStoryRange.value
   if (story ? !current || current.sectionId !== story.sectionId || current.story !== story.story || current.start !== story.start || current.end !== story.end : legacyStoryActive.value) return
   if (!contextMenuActions.value.length) return
-  const bounds = workbenchRef.value?.getBoundingClientRect()
-  if (!bounds) return
+  const host = workbenchRef.value
+  if (!host) return
+  const local = officeEmbedClientPoint(host, payload.x, payload.y)
   documentContextMenu.value = {
-    left: Math.max(4, Math.min(payload.x - bounds.left, bounds.width - 238)),
-    top: Math.max(4, Math.min(payload.y - bounds.top, bounds.height - 300)),
+    left: local.x,
+    top: local.y,
     ...captureDocumentContextTarget(story),
     spellingPoint: !story && spelling.issueAt(payload.point, payload.host) ? payload.point : undefined,
   }
@@ -3534,6 +3543,10 @@ function setZoom(value: number): boolean {
   }
   return true
 }
+function onCanvasWheelZoom(direction: -1 | 1) {
+  const next = nextDocumentWheelZoom(zoom.value, direction)
+  if (next !== zoom.value) setZoom(next)
+}
 function printDocument() {
   if (!canDocumentPermission('print')) return
   if (liveDocumentApi.value) liveDocumentApi.value.print()
@@ -4363,7 +4376,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
       <DocumentOutline v-if="chrome.leftSidebar && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
-          <DocumentCanvasViewport ref="canvasRef" :studio="studio" :chart-themes="chartThemes" :model="model" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"
+          <DocumentCanvasViewport ref="canvasRef" :studio="studio" :chart-themes="chartThemes" :model="model" :heading-visibility="editingHost ? undefined : headingVisibility" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" wheel-zoom-enabled @wheel-zoom="onCanvasWheelZoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"
             :hyperlink-info="canvasHyperlinkInfo" @hyperlink-popup-action="onHyperlinkPopupAction" @hyperlink-popup-hold="keepHyperlinkInfo" @hyperlink-hover-end="deferHyperlinkInfoHide"
             :watermark="effectiveWatermark" :watermark-user="watermarkUser" :watermark-owner="props.documentApi"
             :selected-drawing-refs="selectedDrawingRefs" @drawing-selection="onDrawingSelection" @drawing-command="onDrawingCommand" @drawing-operation="onDrawingOperation"
@@ -4423,9 +4436,16 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
       :disabled="!bookmarkPanelCurrent" :error="bookmarkPanelError" :locale="officeLocale.replaceAll('_', '-')" :include-hidden="bookmarkIncludeHidden"
       @update:open="setBookmarkPanelOpen" @update:include-hidden="bookmarkIncludeHidden = $event" @action="onBookmarkAction" @composing="bookmarkPanelComposing = $event" @closed="onBookmarkPanelClosed" />
     <div v-if="notice" class="document-notice" role="status"><span>{{ notice }}</span><Tooltip title="关闭提示"><Button type="text" aria-label="关闭提示" @click="notice = ''"><X :size="14" /></Button></Tooltip></div>
-    <div v-if="documentContextMenu" class="document-context-menu" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.context.menu-label', 'Document context menu')" :style="{ left: `${documentContextMenu.left}px`, top: `${documentContextMenu.top}px` }">
-      <Menu mode="vertical" :selectable="false" :items="documentContextMenuItems" @click="selectDocumentContextMenuItem" />
-    </div>
+    <Dropdown v-if="documentContextMenu" :key="`${documentContextMenu.left}:${documentContextMenu.top}`" :open="true" :trigger="['click']" :auto-focus="true" placement="bottomLeft" destroy-on-hidden
+      @open-change="(value, info) => { if (!value && info.source !== 'menu') documentContextMenu = undefined }">
+      <span class="document-context-anchor" :style="{ left: `${documentContextMenu.left}px`, top: `${documentContextMenu.top}px` }" aria-hidden="true" />
+      <template #popupRender>
+        <div class="document-context-menu" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.context.menu-label', 'Document context menu')" @pointerdown.stop @contextmenu.prevent>
+          <Menu class="office-command-menu" mode="vertical" :selectable="false" :items="documentContextMenuItems" @click="selectDocumentContextMenuItem"
+            @keydown.esc.stop.prevent="documentContextMenu = undefined; canvasRef?.focus()" />
+        </div>
+      </template>
+    </Dropdown>
     <Modal v-model:open="modalOpen" :title="modalTitle" ok-text="确定" cancel-text="取消" :width="440" destroy-on-hidden
       :focus-trigger-after-close="modalKind === 'image' && !pictureReplacementRequest" :after-close="onInsertModalClosed"
       :keyboard="!insertModalComposing" :closable="!insertModalComposing" :mask-closable="!insertModalComposing" :cancel-button-props="{ disabled: insertModalComposing }"
@@ -4529,8 +4549,8 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
 .find-replace-toolbar { position: absolute; z-index: 30; top: calc(100% - 1px); inset-inline-end: 8px; width: min(620px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--document-border); border-radius: 4px; background: var(--document-surface); box-shadow: var(--document-shadow); }
 .document-notice { position: absolute; z-index: 40; bottom: 44px; inset-inline: 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border: 1px solid var(--document-info-border); border-radius: 4px; color: var(--document-info-text); background: var(--document-info-background); font-size: 12px; box-shadow: var(--document-shadow); }
 .document-notice :deep(.ant-btn) { display: grid; place-items: center; padding: 0; color: inherit; }
-.document-context-menu { position: absolute; z-index: 60; width: 230px; overflow: auto; border-radius: 4px; }
-.document-context-menu :deep(.ant-menu) { border-inline-end: 0; box-shadow: var(--document-shadow); }
+.document-context-anchor { position: absolute; width: 1px; height: 1px; pointer-events: none; }
+.document-context-menu { width: max-content; min-width: min(230px, calc(100vw - 32px)); max-width: calc(100vw - 32px); border-radius: 4px; }
 .document-note-editing { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 12px; border-block-end: 1px solid var(--document-border); color: var(--document-text); background: var(--document-surface); }
 .insert-form { display: flex; flex-direction: column; gap: 16px; padding: 12px 0; }
 .insert-form :deep(.ant-form-item) { margin-bottom: 0; }

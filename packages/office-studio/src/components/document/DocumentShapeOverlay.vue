@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { Button, Dropdown, Space, Tooltip, theme } from 'antdv-next'
 import type { MenuProps } from 'antdv-next'
+import '../../platform/ribbon/office-menu-popup.css'
 import { ArrowDown, ArrowUp, ChevronsDown, ChevronsUp, Settings2, TextCursorInput, Trash2 } from 'lucide-vue-next'
 import type { DocumentLayoutShape } from '../../features/document/layout/document-shape-layout'
 import type { DocumentViewport } from '../../features/document/rendering/document-scene'
@@ -15,11 +16,11 @@ const wrapping:MenuProps['items']=[{key:'inline',label:'嵌入型'},{key:'wrapSq
 </script>
 <template>
   <div v-if="shape&&visible" class="document-shape-toolbar" :style="style" role="toolbar" aria-label="形状浮动工具栏" @pointerdown.stop>
-    <Space :size="2"><Tooltip title="设置格式"><Button type="text" size="small" :disabled="disabled" aria-label="设置形状格式" @click="emit('format')"><Settings2 :size="16" /></Button></Tooltip>
-      <Tooltip v-if="!shape.shape.shapeData?.connector" title="编辑文字"><Button type="text" size="small" :disabled="disabled" aria-label="编辑形状文字" @click="emit('text')"><TextCursorInput :size="16" /></Button></Tooltip>
-      <Dropdown :menu="{items:wrapping,selectedKeys:[shape.shape.placement.wrappingStyle],onClick:({key})=>emit('wrap',key as 'inline'|'wrapSquare'|'wrapTopAndBottom'|'behindText'|'inFrontOfText')}" :disabled="disabled"><Button size="small">环绕</Button></Dropdown>
-      <Tooltip v-for="item in [{key:'forward',label:'前移一层',icon:ArrowUp},{key:'backward',label:'后移一层',icon:ArrowDown},{key:'front',label:'置于顶层',icon:ChevronsUp},{key:'back',label:'置于底层',icon:ChevronsDown}] as const" :key="item.key" :title="item.label"><Button type="text" size="small" :disabled="disabled" :aria-label="item.label" @click="emit('arrange',item.key)"><component :is="item.icon" :size="16" /></Button></Tooltip>
-      <Tooltip title="删除形状"><Button type="text" size="small" :disabled="disabled" aria-label="删除形状" @click="emit('remove')"><Trash2 :size="16" /></Button></Tooltip>
+    <Space :size="2" wrap><Tooltip title="设置格式"><Button type="text" size="small" :disabled="disabled" aria-label="设置形状格式" @click="emit('format')"><template #icon><Settings2 :size="16" /></template></Button></Tooltip>
+      <Tooltip v-if="!shape.shape.shapeData?.connector" title="编辑文字"><Button type="text" size="small" :disabled="disabled" aria-label="编辑形状文字" @click="emit('text')"><template #icon><TextCursorInput :size="16" /></template></Button></Tooltip>
+      <Dropdown :menu="{rootClass:'office-command-menu',items:wrapping,selectedKeys:[shape.shape.placement.wrappingStyle],onClick:({key})=>emit('wrap',key as 'inline'|'wrapSquare'|'wrapTopAndBottom'|'behindText'|'inFrontOfText')}" :disabled="disabled"><Button size="small" :disabled="disabled">环绕</Button></Dropdown>
+      <Tooltip v-for="item in [{key:'forward',label:'前移一层',icon:ArrowUp},{key:'backward',label:'后移一层',icon:ArrowDown},{key:'front',label:'置于顶层',icon:ChevronsUp},{key:'back',label:'置于底层',icon:ChevronsDown}] as const" :key="item.key" :title="item.label"><Button type="text" size="small" :disabled="disabled" :aria-label="item.label" @click="emit('arrange',item.key)"><template #icon><component :is="item.icon" :size="16" /></template></Button></Tooltip>
+      <Tooltip title="删除形状"><Button type="text" size="small" :disabled="disabled" aria-label="删除形状" @click="emit('remove')"><template #icon><Trash2 :size="16" /></template></Button></Tooltip>
     </Space>
   </div>
 </template>

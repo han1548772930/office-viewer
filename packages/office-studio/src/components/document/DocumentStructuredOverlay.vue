@@ -27,7 +27,7 @@ import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{ source: DocumentModel; model: DocumentModel; layout: DocumentLayout; sourceLayout: DocumentLayout; selection: DocumentSelection; viewport: DocumentViewport;
   host?: DocumentAuxiliaryBlockHost; permission?: DocumentPermissionContext; captureInputSession?: (source?: DocumentModel) => DocumentInputSession | undefined;
-  codeScrollOffsets: DocumentCodeScrollOffsets; disabled?: boolean; inactive?: boolean }>()
+  codeScrollOffsets: DocumentCodeScrollOffsets; codeScrollRegions?: readonly DocumentCodeScrollRegion[]; disabled?: boolean; inactive?: boolean }>()
 const emit = defineEmits<{ command: [request: DocumentStructuredCanvasCommandRequest]; operation: [request: DocumentStructuredCanvasOperationRequest];
   'code-scroll': [request: { source: DocumentModel; key: string; value: number }]; focus: [target: DocumentStructuredCanvasTarget] }>()
 const { token } = theme.useToken()
@@ -200,7 +200,8 @@ const guideStyle = computed(() => {
   return drag?.preview ? { left: `${offset.value.x + drag.preview.guideX * scale.value}px`, top: `${offset.value.y + drag.container.y * scale.value}px`, height: `${drag.container.height * scale.value}px` } : { display: 'none' }
 })
 
-const codeRegions = computed(() => props.inactive ? [] : documentCodeScrollRegions(props.sourceLayout).filter(region => region.maxScroll > 0 && sameDocumentBlockHost(region.container.host, props.host) && visible(region.container)))
+const sourceCodeRegions = computed(() => props.codeScrollRegions ?? documentCodeScrollRegions(props.sourceLayout))
+const codeRegions = computed(() => props.inactive ? [] : sourceCodeRegions.value.filter(region => region.maxScroll > 0 && sameDocumentBlockHost(region.container.host, props.host) && visible(region.container)))
 const scrollTarget = shallowRef<DocumentStructuredCanvasTarget>()
 function captureScroll() { scrollTarget.value = capture() }
 function codeStyle(region: DocumentCodeScrollRegion) {

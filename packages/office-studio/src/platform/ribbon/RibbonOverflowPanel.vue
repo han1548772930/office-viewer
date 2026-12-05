@@ -43,7 +43,7 @@ defineExpose({ focus })
 </template>
 
 <style scoped>
-.ribbon-overflow-panel { box-sizing: border-box; inline-size: min(320px, calc(100vw - 48px)); max-block-size: min(520px, 70vh); overflow: auto; padding: 4px 8px; color: var(--ribbon-text); }
+.ribbon-overflow-panel { box-sizing: border-box; inline-size: min(320px, calc(100vw - 48px)); max-block-size: calc(100vh - 32px); max-block-size: calc(100dvh - 32px); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 4px 8px; color: var(--ribbon-text); }
 .ribbon-overflow-panel section { padding-block: 6px; }
 .ribbon-overflow-panel section + section { border-block-start: 1px solid var(--ribbon-border); }
 .ribbon-overflow-panel h3 { margin: 0 0 4px; padding-inline: 4px; font-size: 12px; font-weight: 500; color: var(--ribbon-text-secondary); }

@@ -909,7 +909,7 @@ test('unresolved native TOC targets disable update while antdv-next Ribbon and L
   await expect(ribbon.getByRole('button', { name: '删除目录', exact: true })).toBeEnabled()
   const point = await page.evaluate(async () => window.documentSectionFixture.pointInBlock('toc-one'))
   await page.mouse.click(point.x, point.y, { button: 'right' })
-  const menu = page.locator('.document-context-menu .ant-menu')
+  const menu = page.locator('.document-context-menu [role="menu"]')
   await expect(menu.getByRole('menuitem', { name: '更新目录', exact: true })).toHaveClass(/ant-(?:dropdown-)?menu-item-disabled/)
   const remove = menu.getByRole('menuitem', { name: '删除目录', exact: true })
   await expect(remove).not.toHaveClass(/ant-(?:dropdown-)?menu-item-disabled/); await remove.click()

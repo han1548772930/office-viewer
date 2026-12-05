@@ -92,6 +92,25 @@ test('group extrema include readable cross-sheet members and cannot reuse values
   near(restricted.y2, 24); assert.notEqual(shared.y2, restricted.y2)
 })
 
+test('a Canvas frame scans group membership once and a fresh frame observes permissions and source changes', () => {
+  const own = spec({ groupId: 'g', extremumMin: { type: 'individual' }, extremumMax: { type: 'group' } }, 'B1:C1')
+  const peer = spec({ groupId: 'g', extremumMin: { type: 'individual' }, extremumMax: { type: 'group' } }, 'other!B1:C1')
+  let scans = 0, peerAllowed = true
+  const cells = { B1: numeric(0), C1: numeric(10), G1: { value: '', sparkline: own }, G2: { value: '', sparkline: peer } }
+  const local = sheet(new Proxy(cells, { ownKeys(target) { scans++; return Reflect.ownKeys(target) } }))
+  const other = { ...sheet({ B1: numeric(0), C1: numeric(100) }), id: 'other', name: 'Other' }
+  const frame = () => ({ sheets: [local, other], frameGroups: new Map(), groupCache: new Map(), sourceReadCache: new Map(),
+    canReadSource: source => source.id !== 'other' || peerAllowed })
+  const context = frame(), first = lines(sparklineCommandsForCell(local, cells.G1, bounds, context))[0]
+  const initialScans = scans
+  for (let index = 0; index < 10; index++) sparklineCommandsForCell(local, cells.G2, bounds, context)
+  assert.equal(scans, initialScans)
+  peerAllowed = false
+  const restricted = lines(sparklineCommandsForCell(local, cells.G1, bounds, frame()))[0]
+  near(first.y2, 56 - 32 * .1); near(restricted.y2, 24)
+  assert.ok(scans > initialScans)
+})
+
 test('gap breaks a line, connect bridges it and zero contributes a real point at the original index', () => {
   assert.equal(lines(createSparklineCommands(spec(), [1, 'gap', 3], bounds)).length, 0)
   const connected = lines(createSparklineCommands(spec(), [1, 'connect', 3], bounds))
@@ -105,15 +124,30 @@ test('a connect blank cannot bridge an independent nonnumeric gap', () => {
   assert.equal(lines(createSparklineCommands(spec(), [1, 'connect', 'connect', 4], bounds)).length, 1)
 })
 
-test('six marker policies draw all ties and keep endpoint identities under right-to-left rendering', () => {
+test('marker conflicts use Office precedence, draw one marker per point and retain all extrema ties', () => {
   const colors = { highPoint: '#110001', firstPoint: '#110002', lowPoint: '#110003', lastPoint: '#110004', negativePoint: '#110005', markersPoint: '#110006' }
   const points = Object.fromEntries(Object.entries(colors).map(([name, color]) => [name, { visible: true, color }]))
   const commands = createSparklineCommands(spec({ points }), [-2, 8, 8, -2], bounds)
-  const expected = { highPoint: 2, firstPoint: 1, lowPoint: 2, lastPoint: 1, negativePoint: 2, markersPoint: 4 }
+  const expected = { highPoint: 2, firstPoint: 0, lowPoint: 2, lastPoint: 0, negativePoint: 0, markersPoint: 0 }
   for (const [name, count] of Object.entries(expected)) assert.equal(commands.filter(command => command.kind === 'polygon' && command.fill === colors[name]).length, count)
-  const reversed = createSparklineCommands(spec({ points, axisOptions: { reverse: true } }), [-2, 8, 8, -2], bounds)
-  const first = center(commands.find(command => command.fill === colors.firstPoint)), mirrored = center(reversed.find(command => command.fill === colors.firstPoint))
+  const endpoints = { firstPoint: points.firstPoint, lastPoint: points.lastPoint, negativePoint: points.negativePoint }
+  const original = createSparklineCommands(spec({ points: endpoints }), [-2, 8, 8, -2], bounds)
+  const reversed = createSparklineCommands(spec({ points: endpoints, axisOptions: { reverse: true } }), [-2, 8, 8, -2], bounds)
+  const first = center(original.find(command => command.fill === colors.firstPoint)), mirrored = center(reversed.find(command => command.fill === colors.firstPoint))
   near(first.x + mirrored.x, 140); near(first.y, mirrored.y); finiteGeometry(commands); finiteGeometry(reversed)
+  const single = createSparklineCommands(spec({ points: endpoints }), [-2], bounds)
+  assert.equal(single.length, 1); assert.equal(single[0].fill, colors.firstPoint)
+  const columns = createSparklineCommands(spec({ type: 'column', points }), [-2, 8, 8, -2], bounds)
+  assert.deepEqual(columns.map(command => command.fill), [colors.lowPoint, colors.highPoint, colors.highPoint, colors.lowPoint])
+})
+
+for (const type of ['line', 'column', 'winloss']) test(`zero axis is hidden outside the effective value scale for ${type}`, () => {
+  const settings = { type, axisOptions: { visible: true, color: '#654321' } }
+  const axis = values => createSparklineCommands(spec(settings), values, bounds).filter(command => command.kind === 'line' && command.color === '#654321')
+  assert.equal(axis([2, 8]).length, 0); assert.equal(axis([-8, -2]).length, 0)
+  assert.equal(axis([-8, 2]).length, 1)
+  const custom = createSparklineCommands(spec({ ...settings, extremumMin: { type: 'custom', value: -10 }, extremumMax: { type: 'custom', value: 10 } }), [2, 8], bounds)
+  assert.equal(custom.filter(command => command.kind === 'line' && command.color === '#654321').length, 1)
 })
 
 test('independent custom minimum, group maximum and visible zero axis use one projection', () => {

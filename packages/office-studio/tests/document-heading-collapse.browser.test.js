@@ -159,3 +159,26 @@ test('outline navigation uses real Title and cell/column addresses while hidden 
   assert.deepEqual(await page.evaluate(() => window.headingFixture.depth()), { undo: 1, redo: 0 })
   assert.deepEqual(errors, [])
 })
+
+test('cached visible keyboard targets refresh after fold, undo, public reopen and a same-ID model replacement', async () => {
+  const bridge = page.getByRole('textbox', { name: '文档文字输入', exact: true })
+  async function documentEnd(expected) {
+    await bridge.press('Control+End')
+    await expect.poll(() => page.evaluate(() => window.headingFixture.input().location.selection.focus.blockId)).toBe(expected)
+  }
+  await documentEnd('next-body')
+  await page.evaluate(() => window.headingFixture.fold('next', true))
+  await expect.poll(() => page.evaluate(() => window.headingFixture.lines().includes('next-body'))).toBe(false)
+  await documentEnd('next')
+  await page.evaluate(() => window.headingFixture.undo())
+  await expect.poll(() => page.evaluate(() => window.headingFixture.lines().includes('next-body'))).toBe(true)
+  await documentEnd('next-body')
+  await page.evaluate(() => window.headingFixture.saveReopen())
+  await expect.poll(() => page.evaluate(() => window.headingFixture.lines().includes('next-body'))).toBe(true)
+  await documentEnd('next-body')
+  await page.evaluate(() => window.headingFixture.nested())
+  await expect.poll(() => page.evaluate(() => window.headingFixture.lines().includes('cell-heading'))).toBe(true)
+  await documentEnd('next')
+  assert.deepEqual(await page.evaluate(() => window.headingFixture.depth()), { undo: 0, redo: 0 })
+  assert.deepEqual(errors, [])
+})

@@ -1,0 +1,60 @@
+/* Menu contents own scrolling. Submenus are portalled by Ant Menu so they are
+   not clipped by the parent's scroll viewport. Keep full labels and let only
+   menus taller than the available viewport scroll. */
+.office-command-menu.ant-menu,
+.office-command-menu.ant-dropdown-menu,
+.office-command-menu .ant-dropdown-menu,
+.office-command-submenu .ant-menu-sub,
+.office-command-submenu .ant-dropdown-menu-sub {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: calc(100vw - 32px);
+  max-block-size: calc(100vh - 32px);
+  max-block-size: calc(100dvh - 32px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-inline-end: 0;
+}
+:is(.office-command-menu, .office-command-submenu) :is(.ant-menu-item, .ant-menu-submenu-title, .ant-dropdown-menu-item, .ant-dropdown-menu-submenu-title) {
+  display: flex;
+  align-items: center;
+  min-block-size: 30px;
+  block-size: auto;
+  margin-block: 2px;
+  padding-block: 4px;
+  line-height: 22px;
+}
+:is(.office-command-menu, .office-command-submenu) :is(.ant-menu-title-content, .ant-dropdown-menu-title-content) {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* Vertical Ant Menu uses inline layout by default. Our label contains a flex
+   row (text + shortcut), so the item itself must establish the shared row;
+   otherwise that label starts below the icon. */
+:is(.office-command-menu, .office-command-submenu) :is(.ant-menu-item-icon, .ant-dropdown-menu-item-icon) {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  line-height: 1;
+}
+:is(.office-command-menu, .office-command-submenu) :is(.ant-menu-item-icon, .ant-dropdown-menu-item-icon) > svg { display: block; }
+.office-command-submenu.ant-menu-submenu-popup,
+.office-command-submenu.ant-dropdown-menu-submenu-popup {
+  max-inline-size: calc(100vw - 16px);
+}
+.office-command-menu .ribbon-menu-item-label,
+.office-command-submenu .ribbon-menu-item-label {
+  display: flex;
+  min-inline-size: 0;
+  align-items: center;
+  gap: 12px;
+}
+.office-command-menu .ribbon-menu-item-text,
+.office-command-submenu .ribbon-menu-item-text { min-inline-size: 0; overflow-wrap: anywhere; }
+.office-command-menu .ribbon-menu-item-shortcut,
+.office-command-submenu .ribbon-menu-item-shortcut { flex: 0 0 auto; margin-inline-start: auto; font-size: 11px; opacity: .65; }

@@ -10,13 +10,13 @@ import { h, type Component } from 'vue'
 import {
   AArrowDown, AArrowUp, AlignCenter, AlignLeft, AlignRight, AlignVerticalJustifyCenter,
   AlignVerticalJustifyEnd, AlignVerticalJustifyStart, ArrowDownAZ, ArrowDownWideNarrow, ArrowUpAZ,
-  BadgeDollarSign, Baseline, Bold, Brush, Calculator, CalendarDays,
+  BadgeDollarSign, Baseline, Bold, BookLock, Brush, Calculator, CalendarDays,
   ChartColumnIncreasing, ChartLine, ChartNoAxesColumnIncreasing, ChartNoAxesCombined,
   ClipboardCheck, ClipboardPaste, Clock, Columns3, CopyMinus, Crosshair, DecimalsArrowLeft, DecimalsArrowRight, Expand,
-  Database, DatabaseZap, FileCode2, FileInput, Filter, FilterX, FunctionSquare, Goal, Grid2X2, Group, Image, ImagePlus, Info, Italic, Link, ListFilter, Minimize, PaintBucket, Palette,
+  Database, DatabaseZap, Eraser, FileCode2, FileInput, FileLock2, Filter, FilterX, FunctionSquare, Goal, Grid2X2, Group, Image, ImagePlus, Info, Italic, KeyRound, Link, ListFilter, LockKeyhole, Minimize, PaintBucket, Palette,
   MessageSquare, NotebookPen, PanelLeft, PanelTop, Pin, PinOff, Printer, Redo2, RefreshCw, RemoveFormatting, RotateCcw,
   RotateCw, Rows3, Search, SearchCode, Settings2, ShieldCheck, Shrink, Sigma, SquareCheck, SquarePen, Strikethrough,
-  TableCellsMerge, TableCellsSplit, TableProperties, TextCursor, Underline, Undo2, Ungroup, Workflow,
+  Superscript, Table2, TableCellsMerge, TableCellsSplit, TableProperties, TextCursor, Underline, Undo2, Ungroup, Workflow,
   WrapText, Waypoints, Percent, ArrowUpRight, CircleDot, Star,
 } from 'lucide-vue-next'
 import type { RibbonItem, RibbonOption, RibbonTab } from '../../platform/ribbon/ribbon-schema.ts'
@@ -328,13 +328,13 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           mark('sheet.command.toggle-italic', '斜体', Italic, state.italic, 2, 'Ctrl+I'),
           mark('sheet.command.toggle-underline', '下划线', Underline, state.underline, 3, 'Ctrl+U'),
           mark('sheet.command.toggle-strike', '删除线', Strikethrough, state.strike, 4, 'Ctrl+Shift+X'),
-          { id: 'sheet.menu.font-script', type: 'menu', title: '上下标', icon: TextCursor, disabled: fontDisabled, hidden: state.drawingFocused,
+          { id: 'sheet.menu.font-script', type: 'menu', title: '上下标', icon: Superscript, disabled: fontDisabled, hidden: state.drawingFocused,
             gridLayout: { row: 2, column: 8 }, children: [
               button('sheet.command.toggle-superscript', '上标', { activated: state.fontScript === 'superscript', disabled: fontDisabled }),
               button('sheet.command.toggle-subscript', '下标', { activated: state.fontScript === 'subscript', disabled: fontDisabled }),
               button('sheet.command.set-font-script', '普通基线', { params: 'baseline', activated: state.fontScript === 'baseline', disabled: fontDisabled }),
             ] },
-          palette('sheet.menu.text-color', '文字颜色', 'color', Palette, 7),
+          palette('sheet.menu.text-color', '文字颜色', 'color', Baseline, 7),
           palette('sheet.menu.fill', '填充颜色', 'background', PaintBucket, 6),
           { id: 'sheet.menu.borders', type: 'split', commandId: 'sheet.command.set-borders', title: '边框', icon: borderIcon, params: state.borderPreset ?? 'all', hidden: state.drawingFocused, disabled: borderDisabled, gridLayout: { row: 2, column: 5 },
             popupComponent: SheetBorderSelector, popupCommandId: 'sheet.command.set-borders', popupProps: {
@@ -368,7 +368,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             disabledReason: state.wrap === true ? '关闭自动换行后可使用缩小字体填充' : undefined,
             gridLayout: { row: 2, column: 2 },
           }),
-          { id: 'sheet.menu.text-rotation', type: 'menu', title: '文字方向', tooltip: state.rotation === null ? `文字方向（${mixedLabel}）` : '文字方向', icon: state.rotationVertical ? TextCursor : state.rotation === -45 ? RotateCcw : state.rotation === 45 ? RotateCw : state.rotation === -90 ? RotateCcw : state.rotation === 90 ? RotateCw : Baseline, hidden: state.drawingFocused, disabled: layoutDisabled, gridLayout: { row: 1, column: 3 }, children: textRotationOptions.map(([angle, label]) => button(`sheet.menu.text-rotation.${angle}`, label, {
+          { id: 'sheet.menu.text-rotation', type: 'menu', title: '文字方向', tooltip: state.rotation === null ? `文字方向（${mixedLabel}）` : '文字方向', icon: state.rotationVertical ? TextCursor : state.rotation === -45 || state.rotation === -90 ? RotateCcw : RotateCw, hidden: state.drawingFocused, disabled: layoutDisabled, gridLayout: { row: 1, column: 3 }, children: textRotationOptions.map(([angle, label]) => button(`sheet.menu.text-rotation.${angle}`, label, {
             commandId: 'sheet.command.set-text-rotation', params: angle,
             disabled: layoutDisabled,
             activated: angle === 'v' ? state.rotationVertical === true : state.rotationVertical !== true && state.rotation === angle,
@@ -396,7 +396,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           button('sheet.command.decrease-decimals', '减少小数位', { icon: DecimalsArrowLeft, disabled: numberFormatDisabled, gridLayout: { row: 2, column: 4 } }),
         ] },
         { id: 'tools', title: '工具', order: 40, items: [
-          { id: 'sheet.menu.cell-protection', type: 'menu', title: '单元格保护', icon: ShieldCheck, disabled: !state.hasSheet, children: [
+          { id: 'sheet.menu.cell-protection', type: 'menu', title: '单元格保护', icon: LockKeyhole, disabled: !state.hasSheet, children: [
             button('sheet.protection.lock', '锁定单元格', { commandId: 'sheet.command.set-cell-protection', params: { value: { locked: true } } }),
             button('sheet.protection.unlock', '取消单元格锁定', { commandId: 'sheet.command.set-cell-protection', params: { value: { locked: false } } }),
             button('sheet.protection.hide-formula', '隐藏公式', { commandId: 'sheet.command.set-cell-protection', params: { value: { hidden: true } } }),
@@ -404,9 +404,9 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           ] },
           // WBProtection.js group: workbook, sheet, editable exceptions; the
           // account-based protection manager remains a distinct command.
-          button('sheet.operation.open-native-workbook-protection', '工作簿保护', { icon: ShieldCheck, disabled: !state.hasSheet, showLabel: true }),
-          button('sheet.operation.open-native-protection', '工作表保护', { icon: ShieldCheck, disabled: !state.hasSheet, showLabel: true }),
-          button('sheet.operation.open-native-editable-ranges', '允许编辑区域', { icon: ShieldCheck, disabled: !state.hasSheet || state.nativeEditableRangesAvailable === false, showLabel: true }),
+          button('sheet.operation.open-native-workbook-protection', '工作簿保护', { icon: BookLock, disabled: !state.hasSheet, showLabel: true }),
+          button('sheet.operation.open-native-protection', '工作表保护', { icon: FileLock2, disabled: !state.hasSheet, showLabel: true }),
+          button('sheet.operation.open-native-editable-ranges', '允许编辑区域', { icon: KeyRound, disabled: !state.hasSheet || state.nativeEditableRangesAvailable === false, showLabel: true }),
           button('sheet.operation.open-range-protection', '保护范围', { icon: ShieldCheck, params: { mode: 'add' }, disabled: !state.hasSheet || state.rangeProtectionEditable === false, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
           shortcutPanelRibbonItem(tr('shortcut-panel.title', '快捷键面板'), state.shortcutPanelOpen),
           featureSearchRibbonItem(tr('feature-search.title', '搜索功能')),
@@ -415,7 +415,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
               button(SHEET_PRINT_COMMANDS.open, '打印', { icon: Printer, order: 0 }),
               button(SHEET_PRINT_COMMANDS.openGrid, '分页', { icon: Grid2X2, order: 1, activated: state.printGridVisible }),
             ] },
-          { ...button('sheet.command.clear-content', '清除', { icon: RemoveFormatting, order: 3, showLabel: true, disabled: !state.hasSheet || state.clearContentEditable === false,
+          { ...button('sheet.command.clear-content', '清除', { icon: Eraser, order: 3, showLabel: true, disabled: !state.hasSheet || state.clearContentEditable === false,
             gridLayout: { row: 1, column: 5, rowSpan: 2, showLabel: true } }), type: 'split', children: [
             button('sheet.menu.clear-content', '清除内容', { commandId: 'sheet.command.clear-content' }),
             button('sheet.menu.clear-format', '清除格式', { commandId: 'sheet.command.clear-format', disabled: state.clearFormatEditable === false }),
@@ -549,7 +549,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             ] },
         ] },
         { id: 'pivot', title: '分析', order: 30, items: [
-          button('sheet.operation.open-pivot', '数据透视表', { icon: TableProperties, showLabel: true, disabled: !state.chartAvailable, gridLayout: { row: 1, column: 1, showLabel: true } }),
+          button('sheet.operation.open-pivot', '数据透视表', { icon: Table2, showLabel: true, disabled: !state.chartAvailable, gridLayout: { row: 1, column: 1, showLabel: true } }),
           button('sheet.operation.open-pivot-chart', '透视图', { icon: ChartNoAxesCombined, showLabel: true, disabled: !state.pivotChartAvailable, disabledReason: '请打开可用的工作簿和工作表', gridLayout: { row: 2, column: 1, showLabel: true } }),
           button('sheet.operation.open-slicer', '切片器', { icon: ListFilter, showLabel: true, disabled: !state.chartAvailable, gridLayout: { row: 1, column: 2, showLabel: true } }),
           button('sheet.operation.open-timeline', '时间线', { icon: Clock, showLabel: true, disabled: !state.chartAvailable, gridLayout: { row: 2, column: 2, showLabel: true } }),

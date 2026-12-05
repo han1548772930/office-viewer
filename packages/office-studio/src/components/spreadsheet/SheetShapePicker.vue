@@ -31,10 +31,12 @@ function select(entry: SheetShapeCatalogEntry) { if (!props.disabled) emit('inse
   </div>
 </template>
 <style scoped>
-.shape-picker { width: 392px; max-width: calc(100vw - 32px); padding: 8px; border: 1px solid; border-radius: 6px; }
-.shape-picker-groups { overflow: auto; max-height: min(480px, 65vh); margin-top: 8px; }
+.shape-picker { display: flex; flex-direction: column; box-sizing: border-box; width: 392px; max-width: calc(100vw - 48px); min-height: 0; padding: 8px; border: 1px solid; border-radius: 6px; }
+.shape-picker > :deep(.ant-tabs), .shape-picker > :deep(.ant-form) { flex: 0 0 auto; }
+.shape-picker > :deep(.smart-art-picker) { flex: 1 1 auto; }
+.shape-picker-groups { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; max-height: min(480px, 65vh); overscroll-behavior: contain; margin-top: 8px; }
 .shape-picker-label { padding: 6px 2px; font-size: 12px; }
 .shape-picker-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
 .shape-picker-button { height: 42px; padding: 0; }
-.shape-picker-button canvas { display: block; width: 42px; height: 36px; }
+.shape-picker-button canvas { display: block; width: min(42px, 100%); height: auto; aspect-ratio: 7 / 6; }
 </style>

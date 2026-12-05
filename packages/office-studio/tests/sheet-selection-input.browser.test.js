@@ -275,6 +275,46 @@ test('pointer selection covers the full imported merge and refreshes its cached 
   assert.deepEqual(await history(), replacementDepth); assert.deepEqual(await snapshot(), replacement)
 })
 
+test('drag extension retains the press cell through forward, reverse and return-to-origin movements', async () => {
+  await page.evaluate(() => window.selectionInputFixture.seed({ entries: [
+    { row: 2, column: 2, value: 'press origin' }, { row: 5, column: 5, value: 'drag endpoint' },
+  ] }))
+  const depth = await history(), start = await point(2, 2)
+  await page.mouse.move(start.x, start.y); await page.mouse.down()
+  for (const [row, column, range] of [
+    [5, 5, [2, 5, 2, 5]], [0, 0, [0, 2, 0, 2]], [2, 2, [2, 2, 2, 2]], [5, 5, [2, 5, 2, 5]],
+  ]) {
+    const end = await point(row, column)
+    await page.mouse.move(end.x, end.y, { steps: 4 })
+    assert.deepEqual((await selection()).primary, { row: 2, column: 2 })
+    assert.deepEqual(rangeCoordinates(await selection()), [range])
+    await expect(formula()).toHaveValue('press origin')
+  }
+  await page.mouse.up()
+  const released = await selection(), outside = await point(7, 7)
+  await page.mouse.move(outside.x, outside.y)
+  assert.deepEqual(await selection(), released); assert.deepEqual(await history(), depth)
+  await grid().press('F2'); await expect(editor()).toHaveValue('press origin')
+  await editor().fill('edited origin'); await editor().press('Enter')
+  assert.equal((await snapshot()).sheets[0].cells['2:2'].value, 'edited origin')
+  assert.equal((await snapshot()).sheets[0].cells['5:5'].value, 'drag endpoint')
+})
+
+test('Ctrl-added drag keeps its new primary while Shift-click keeps the existing anchor', async () => {
+  await select('A1:B2')
+  const depth = await history(), start = await point(4, 4), end = await point(6, 6)
+  await page.keyboard.down('Control'); await page.mouse.move(start.x, start.y); await page.mouse.down()
+  await page.mouse.move(end.x, end.y, { steps: 4 }); await page.mouse.up(); await page.keyboard.up('Control')
+  assert.deepEqual((await selection()).primary, { row: 4, column: 4 })
+  assert.deepEqual(rangeCoordinates(await selection()), [[0, 1, 0, 1], [4, 6, 4, 6]])
+  await select('E5')
+  const reverse = await point(2, 2)
+  await page.keyboard.down('Shift'); await page.mouse.click(reverse.x, reverse.y); await page.keyboard.up('Shift')
+  assert.deepEqual((await selection()).primary, { row: 4, column: 4 })
+  assert.deepEqual(rangeCoordinates(await selection()), [[2, 4, 2, 4]])
+  assert.deepEqual(await history(), depth)
+})
+
 test('Shift and pointer drag close over all intersecting imported merges instead of stopping at the clicked cell', async () => {
   await page.evaluate(() => window.selectionInputFixture.seed({ merges: [
     { startRow: 1, endRow: 2, startCol: 1, endCol: 3 },
@@ -285,11 +325,13 @@ test('Shift and pointer drag close over all intersecting imported merges instead
   const end = await point(3, 1)
   await page.keyboard.down('Shift'); await page.mouse.click(end.x, end.y); await page.keyboard.up('Shift')
   assert.deepEqual(rangeCoordinates(await selection()), [[0, 4, 0, 4]])
+  assert.deepEqual((await selection()).primary, { row: 0, column: 0 })
   await select('A1')
   const start = await point(0, 0)
   await page.mouse.move(start.x, start.y); await page.mouse.down()
   await page.mouse.move(end.x, end.y, { steps: 6 }); await page.mouse.up()
   assert.deepEqual(rangeCoordinates(await selection()), [[0, 4, 0, 4]])
+  assert.deepEqual((await selection()).primary, { row: 0, column: 0 })
   assert.deepEqual(await history(), depth); assert.deepEqual(await snapshot(), before)
 })
 

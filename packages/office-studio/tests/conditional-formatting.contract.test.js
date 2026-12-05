@@ -12,6 +12,7 @@ import { conditionalFormatEditorFormula, conditionalFormatRuleListForScope, merg
 import {
   addConditionalFormatRule,
   conditionalFormatStyleAt,
+  createConditionalFormatStyleResolver,
   deleteConditionalFormatRule,
   evaluateConditionalFormatRule,
   moveConditionalFormatRule,
@@ -29,6 +30,74 @@ const baseRule = {
   id: 'rule-a', type: 'cellIs', ranges: [{ startRow: 0, startCol: 0, endRow: 2, endCol: 1 }],
   operator: 'between', formula1: '10', formula2: '20', style: { fill: '#ff0000', bold: true }, priority: 1, stopIfTrue: false,
 }
+
+test('cell comparisons, fixed visual thresholds and excluded ranges never enumerate sheet cells', () => {
+  const read = () => { throw new Error('unneeded sheet scan') }
+  const styles = createConditionalFormatStyleResolver([
+    baseRule,
+    { ...baseRule, id: 'bar', type: 'dataBar', config: { min: { type: 'num', value: 0 }, max: { type: 'num', value: 100 } } },
+    { ...baseRule, id: 'offscreen', type: 'average', ranges: [{ startRow: 100, endRow: 101, startCol: 0, endCol: 0 }] },
+  ], read)
+  assert.equal(styles(0, 0, 15).fill, '#ff0000')
+  assert.equal(styles(0, 0, 15).dataBar.fraction, .15)
+  assert.deepEqual(styles(50, 0, 15), {})
+})
+
+test('one paint reuses rule statistics while a new paint observes new values and permissions', () => {
+  let scans = 0
+  let source = [1, 2, 3, 4, 5]
+  const rule = { ...baseRule, type: 'average', operator: 'greaterThan', ranges: [{ startRow: 0, endRow: 10, startCol: 0, endCol: 0 }] }
+  const read = function* () { scans++; for (const [row, value] of source.entries()) yield { row, column: 0, value } }
+  const styles = createConditionalFormatStyleResolver([rule], read)
+  assert.deepEqual(source.map((value, row) => !!styles(row, 0, value).fill), [false, false, false, true, true])
+  assert.equal(scans, 1)
+  source = [1, 2] // The next paint's source has already applied its access filter.
+  const updated = createConditionalFormatStyleResolver([rule], read)
+  assert.equal(updated(1, 0, 2).fill, '#ff0000')
+  assert.equal(scans, 2)
+})
+
+test('prepared ranking, duplicate counts and percentiles preserve scalar styles and priority', () => {
+  const source = [1, 2, 2, 4, 9, 'ALPHA', 'alpha', '', null]
+  const range = [{ startRow: 0, endRow: 20, startCol: 0, endCol: 0 }]
+  const cells = source.map((value, row) => ({ row, column: 0, value }))
+  const rules = [
+    { ...baseRule, id: 'rank', type: 'top10', ranges: range, value: '40', isPercent: true, priority: 3 },
+    { ...baseRule, id: 'duplicate', type: 'duplicateValues', ranges: range, priority: 1, stopIfTrue: true, style: { bold: true } },
+    { ...baseRule, id: 'scale', type: 'colorScale', ranges: range, priority: 2, config: { thresholds: [
+      { value: { type: 'min' }, color: '#000000' }, { value: { type: 'percentile', value: 50 }, color: '#808080' },
+      { value: { type: 'max' }, color: '#ffffff' },
+    ] } },
+  ]
+  const prepared = createConditionalFormatStyleResolver(rules, () => cells)
+  for (const [row, value] of source.entries()) assert.deepEqual(prepared(row, 0, value), conditionalFormatStyleAt(rules, row, 0, value, [], cells))
+  assert.deepEqual(prepared(5, 0, 'ALPHA'), { bold: true })
+})
+
+test('percentage ranks follow ONLYOFFICE floor count and include ties at the boundary', () => {
+  const values = [1, 2, 3, 4, 5, 6, 6], cells = values.map((value, row) => ({ row, column: 0, value }))
+  const rule = { ...baseRule, type: 'top10', value: '25', isPercent: true, ranges: [{ startRow: 0, endRow: 6, startCol: 0, endCol: 0 }] }
+  const prepared = createConditionalFormatStyleResolver([rule], () => cells)
+  assert.equal(evaluateConditionalFormatRule(rule, 5, values), false)
+  assert.equal(prepared(4, 0, 5).fill, undefined)
+  assert.equal(prepared(5, 0, 6).fill, '#ff0000')
+  const bottom = createConditionalFormatStyleResolver([{ ...rule, isBottom: true }], () => cells)
+  assert.equal(bottom(0, 0, 1).fill, '#ff0000')
+  assert.equal(bottom(1, 0, 2).fill, undefined)
+})
+
+test('color scale formulas are evaluated per cell once per threshold and never cached across anchors', () => {
+  let calls = 0
+  const rule = { ...baseRule, type: 'colorScale', config: { thresholds: [
+    { value: { type: 'formula', value: 'A1' }, color: '#000000' },
+    { value: { type: 'formula', value: 'B1' }, color: '#ffffff' },
+  ] } }
+  const prepared = createConditionalFormatStyleResolver([rule], () => { throw new Error('unneeded sheet scan') })
+  const at = (row, low) => prepared(row, 0, 5, undefined, formula => { calls++; return formula === 'A1' ? low : 10 })
+  assert.equal(at(0, 0).fill, '#808080')
+  assert.equal(at(1, 5).fill, '#000000')
+  assert.equal(calls, 4)
+})
 
 test('cell-is comparisons evaluate numeric scalars and exclude text/error values', () => {
   assert.equal(evaluateConditionalFormatRule(baseRule, 10), true)

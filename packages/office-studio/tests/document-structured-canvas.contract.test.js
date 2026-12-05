@@ -112,6 +112,43 @@ test('code caret scroll uses raw glyphs and clamping keeps every requested view 
   assert.ok(scroll.documentCodeScrollRegions(layout.layoutDocument(documentWith([code('wrapped', [paragraph('wrap', text)], true)]), measurer)).every(region => region.maxScroll === 0))
 })
 
+test('documents without code frames never enumerate their text rows just to calculate code scroll regions', () => {
+  const source = layout.emptyLayout()
+  Object.defineProperty(source, 'lines', { get() { throw new Error('Ordinary text lines must remain untouched') } })
+  source.pageContent.push({ containers: [], get lines() { throw new Error('Page text lines must remain untouched') } })
+  assert.deepEqual(scroll.documentCodeScrollRegions(source), [])
+  assert.equal(scroll.projectDocumentCodeScroll(source, {}), source)
+})
+
+test('long unwrapped code extents do not spread glyph arguments and keep native tab bars in the range', () => {
+  const source = layout.layoutDocument(documentWith([code('code', [paragraph('long', 'abc')])]), measurer)
+  const raw = source.lines.find(line => line.target.blockId === 'long'), region = scroll.documentCodeScrollRegions(source)[0]
+  // Above the engine's normal call-argument limit, without constructing an
+  // equally large document/model/history. The last glyph establishes the edge.
+  const glyph = raw.glyphs[0], count = 150_000
+  raw.glyphs = Array.from({ length: count }, (_, index) => ({ ...glyph, x: raw.x + index * 8, width: 8, offset: index, end: index + 1 }))
+  raw.width = 1
+  raw.tabBars = [raw.x + count * 8 + 50]
+  const result = scroll.documentCodeScrollRegions(source)[0]
+  close(result.maxScroll, raw.tabBars[0] + 1.3 - region.clip.x - region.clip.width)
+  const caret = scroll.documentCodeCaretScrollOffset(source, { blockId: 'long', offset: count }, {}, [result])
+  assert.ok(caret.offset > 0 && caret.offset <= result.maxScroll)
+})
+
+test('one prepared code region list serves projection, clamping and caret reveal after host projection', () => {
+  const source = layout.layoutDocument(documentWith([code('code', [paragraph('long', 'abcdefgh'.repeat(100))])]), measurer)
+  const regions = scroll.documentCodeScrollRegions(source), region = regions[0]
+  // Scoped host layouts can omit the raw decoration buckets while sharing the
+  // exact source lines. Their owner supplies the original prepared regions.
+  const scoped = { ...source, containers: [], pageContent: source.pageContent.map(content => ({ ...content, containers: [] })) }
+  const requested = { [region.key]: 100 }
+  const projected = scroll.projectDocumentCodeScroll(scoped, requested, regions)
+  close(projected.lines[0].x, source.lines[0].x - 100)
+  assert.deepEqual(scroll.clampDocumentCodeScrollOffsets(scoped, requested, regions), requested)
+  assert.ok(scroll.documentCodeCaretScrollOffset(scoped, { blockId: 'long', offset: 800 }, {}, regions).offset > 100)
+  assert.equal(scroll.documentCodeCaretScrollOffset(scoped, { blockId: 'long', offset: 0 }, requested, regions).offset, 0)
+})
+
 test('code keys isolate body/header/footer hosts while fragments of one block share their largest extent', () => {
   const body = layout.layoutDocument(documentWith([code('code', Array.from({ length: 10 }, (_, index) => paragraph('p-' + index, index === 9 ? 'x'.repeat(200) : 'x')))]), measurer)
   const regions = scroll.documentCodeScrollRegions(body)

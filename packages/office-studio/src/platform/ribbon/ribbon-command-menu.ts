@@ -46,6 +46,7 @@ export function createRibbonMenuModel(items: readonly RibbonItem[], renderItem?:
       const disabled = ancestorDisabled || Boolean(item.disabled)
       const base = {
         'data-ribbon-item': item.id,
+        popupClassName: 'office-command-submenu',
         disabled,
         icon: item.swatch ? h('span', { 'aria-hidden': true, style: { display: 'inline-block', width: '14px', height: '14px', borderRadius: '2px', border: '1px solid var(--ribbon-border)', backgroundColor: item.swatch } }) : icon ? h(icon, { size: 16, style: { color: item.iconColor } }) : undefined,
         title: item.disabledReason && item.disabled ? `${item.title}: ${item.disabledReason}` : item.title,

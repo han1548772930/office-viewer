@@ -138,8 +138,8 @@ export function captureSheetClipboard(workbook: WorkbookModel, location: SheetCl
     const partial = !!fixed && (fixed.endCol > range.endCol || row === undefined
       || rowOffsets.get(fixed.endRow) !== row + fixed.endRow - fixed.startRow)
     if (row === undefined || options.formulaOnly && (!cell.formula || hidden || partial)) continue
-    const id = `${row}:${col}`, copy = cloneModel(cell)
-    cells[id] = { ...(hidden || partial ? nativeFormulaValueOnly(copy) : copy), style: resolveSheetCellStyle(sheet, cell.row, cell.col, cell, workbook), id, row, col }
+    const id = `${row}:${col}`, copy = cloneModel(hidden || partial ? nativeFormulaValueOnly(cell) : cell)
+    cells[id] = { ...copy, style: resolveSheetCellStyle(sheet, cell.row, cell.col, cell, workbook), id, row, col }
   }
   const resources = options.formulaOnly ? undefined : captureSheetClipboardWorkbookResources(workbook, { ...location, range }, rows)
   for (const table of resources?.resources.tables ?? []) {

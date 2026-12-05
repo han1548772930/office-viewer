@@ -49,6 +49,40 @@ test('visible line bounds are strict at page edges and do not confuse paragraph 
   assert.equal(documentViewportLocation(layout, { ...viewport, scrollTop: 1160, height: 10 }).firstVisibleBlockId, undefined)
 })
 
+test('prepared viewport lookup reads only visible page buckets without scanning or copying full-document lines', () => {
+  const pages = Array.from({ length: 200 }, (_, index) => ({ index, y: index * 1200 + 28, height: 1123 }))
+  const reads = []
+  const pageContent = Array.from({ length: pages.length }, (_, index) => ({
+    get lines() {
+      reads.push(index)
+      assert.ok(index === 180 || index === 181, 'only pages intersecting the viewport may be read')
+      return index === 180 ? [] : [
+        { y: pages[index].y + 10, height: 22, target: { blockId: 'table', cellBlockId: 'nested-heading' } },
+        { y: pages[index].y + 10, height: 22, target: { blockId: 'second-column' } },
+      ]
+    },
+  }))
+  const indexed = { width: 850, height: 240000, pages, pageContent,
+    get lines() { throw new Error('prepared scroll must not visit the full line list') },
+  }
+  const location = documentViewportLocation(indexed, { ...viewport, scrollTop: pages[180].y + 1000, height: 600 })
+  assert.equal(location.firstVisibleBlockId, 'table')
+  assert.equal(location.firstVisibleParagraphId, 'nested-heading')
+  assert.deepEqual(reads, [180, 181])
+})
+
+test('page-indexed viewport keeps strict edges and paragraph order within multicolumn pages', () => {
+  const lines = [
+    { y: 122, height: 22, target: { blockId: 'first-column' } },
+    { y: 100, height: 22, target: { blockId: 'second-column' } },
+  ]
+  const indexed = { ...layout, lines, pageContent: [{ lines }, { lines: [] }] }
+  assert.equal(documentViewportLocation(indexed, { ...viewport, scrollTop: 110, height: 30 }).firstVisibleBlockId, 'first-column')
+  assert.equal(documentViewportLocation(indexed, { ...viewport, scrollTop: 100, height: 22 }).firstVisibleBlockId, 'second-column')
+  assert.equal(documentViewportLocation(indexed, { ...viewport, scrollTop: 144, height: 20 }).firstVisibleBlockId, undefined)
+  assert.equal(documentViewportLocation(indexed, { ...viewport, height: 0 }).firstVisibleBlockId, undefined)
+})
+
 test('zoom preserves the reading position rather than jumping to an off-screen text selection', () => {
   const offset = zoomedDocumentScrollOffset(layout, { ...viewport, width: 500, scrollLeft: 100, scrollTop: 900 }, 150)
   assert.deepEqual(offset, { left: 275, top: 1500 })

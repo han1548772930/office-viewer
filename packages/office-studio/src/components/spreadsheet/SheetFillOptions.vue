@@ -2,6 +2,7 @@
 import { computed, h, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, useId, watch, type CSSProperties, type VNode } from 'vue'
 import { Button, Dropdown, Tooltip } from 'antdv-next'
 import { ChevronDown, Copy } from 'lucide-vue-next'
+import '../../platform/ribbon/office-menu-popup.css'
 import type { SheetFillOptionsView } from '../../features/sheet-workbench/sheet-fill-store.ts'
 import type { SheetFillApplyType } from '../../features/sheet-workbench/sheet-fill.ts'
 
@@ -75,7 +76,7 @@ onUnmounted(() => { active = false; open.value = false; focusRequest++; cancelAn
 
 <template>
   <Dropdown :open="open" :trigger="['click']" :menu="menu" :popup-render="popup"
-    :classes="{ root: `sheet-fill-options-popup ${popupClass}` }" :auto-focus="false"
+    :classes="{ root: `sheet-fill-options-popup office-command-menu ${popupClass}` }" :auto-focus="false"
     :destroy-on-hidden="true" :auto-adjust-overflow="true" placement="bottomLeft" @open-change="setOpen">
     <Tooltip :title="label ?? '自动填充选项'" :open="open ? false : undefined">
       <Button class="sheet-fill-options" :style="position" :data-sheet-fill-options-owner="owner" size="small"

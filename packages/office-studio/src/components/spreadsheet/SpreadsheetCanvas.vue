@@ -97,6 +97,7 @@ import type { SparklineSamplesService } from '../../features/sparkline/sparkline
 import type { SparklineWorkbookContext } from '../../features/sparkline/sparkline-compute-types.ts'
 import type { SparklineRenderContext } from '../../features/sparkline/sparkline-render.ts'
 import { useSheetSparklineSamples } from './use-sheet-sparkline-samples.ts'
+import { useSheetConditionalStatistics } from './use-sheet-conditional-statistics.ts'
 import { sheetAxisVisibilityTargetHasHidden } from '../../features/sheet-workbench/sheet-axis-visibility.ts'
 import { OfficeTranslatorKey, useOfficeRegion } from '../../i18n/office-i18n'
 import { SHEET_CLIPBOARD_COMMANDS } from '../../features/sheet-workbench/sheet-clipboard.ts'
@@ -202,7 +203,7 @@ const nativeInput = createSheetCellNativeInputBridge({ host: 'cell', sessionId: 
   value: () => props.inputContext?.().value ?? props.editValue, contains: element => Boolean(root.value?.contains(element)
     && !officeEmbedHasInnerBoundary(root.value, element) && element.closest('.canvas-cell-input')),
   emit: event => emit('input-event', event) })
-const viewport = ref<GridViewport>({ width: 1, height: 1, scrollLeft: 0, scrollTop: 0, zoom: props.zoom / 100 })
+const viewport = shallowRef<GridViewport>({ width: 1, height: 1, scrollLeft: 0, scrollTop: 0, zoom: props.zoom / 100 })
 const chartPage = computed<ReturnType<typeof chartSheetPageLayout> | undefined>(previous => {
   const chart = props.primaryChart
   if (!chart || !props.sheet.chartSheet || chart.id !== props.sheet.chartSheet.primaryChartId || chart.sheetId !== props.sheet.id) return undefined
@@ -366,13 +367,20 @@ const cellPaintOptions = computed<Parameters<typeof createSpreadsheetCellPaint>[
     imageSource, imageStatus, imageVisible, backgroundImageSource, backgroundImageVersion,
   }
 })
+const conditionalStatistics = useSheetConditionalStatistics({
+  sheet: () => props.sheet, documentId: () => props.workbookId ?? props.sheet.id,
+  modelRevision: () => props.workbookRevision ?? 0, historyGeneration: () => props.workbookHistoryGeneration,
+  permissionGeneration: () => props.sparklinePermissionGeneration, userId: () => props.currentUserId ?? 'local-user',
+  canViewCell: (row, column) => cellPaintOptions.value.canViewCell(row, column),
+})
+const preparedCellPaintOptions = computed(() => ({ ...cellPaintOptions.value, conditionalFormatScopes: conditionalStatistics.read.value }))
 const cellPaint = computed(() => {
   fontRevision.value
-  if (!geometry.value.page) return createSpreadsheetCellPaint(geometry.value, viewport.value, cellPaintOptions.value)
+  if (!geometry.value.page) return createSpreadsheetCellPaint(geometry.value, viewport.value, preparedCellPaintOptions.value)
 })
 const sceneLayers = computed(() => {
   const result = createSpreadsheetSceneLayers(geometry.value, viewport.value, {
-    ...cellPaintOptions.value,
+    ...preparedCellPaintOptions.value,
     chartPageTheme: { canvas: token.value.colorBgLayout, paper: token.value.colorBgContainer, border: token.value.colorBorder },
     activeCell: props.selectedKey, editing: !props.readOnly && Boolean(props.editingKey), selectedCells: props.selectedRange,
     selectedRanges: props.selectedRanges, activeRangeIndex: props.activeRangeIndex, fillPreviewRange: fillPreview.value,
@@ -406,15 +414,18 @@ function showHiddenHeader(control: SheetHiddenHeaderControl): void {
   })
   void nextTick(() => root.value?.focus({ preventScroll: true }))
 }
-const scene = computed(() => {
+// Drawing geometry and slicer contents do not depend on the copy-outline phase,
+// hover guides or editor caret. Keep them out of those animation invalidations.
+const objectScene = computed(() => {
   const selectionCommands: DrawCommand[] = []
   const selected = slicerLayouts.value.find(({ id }) => id === props.selectedSlicerId)
   if (selected && !drawingCanvas.sharedControls.value) selectionCommands.push({ kind: 'rect', ...selected.rect,
     matrix: selected.matrix, localClip: selected.rect, drawingRef: { kind: selected.model.type, id: selected.id },
     fill: 'transparent', stroke: token.value.colorPrimary, strokeWidth: 2 })
+  const objectsByRef = new Map(props.drawingScene?.objects.map(object => [`${object.ref.kind}:${object.ref.id}`, object]))
   const overlays = (props.overlayCommands ?? []).flatMap(command => {
     if (!command.drawingRef) return [command]
-    const object = props.drawingScene?.objects.find(object => object.ref.kind === command.drawingRef?.kind && object.ref.id === command.drawingRef.id)
+    const object = objectsByRef.get(`${command.drawingRef.kind}:${command.drawingRef.id}`)
     if (object && !drawingVisible(object.ref, object.geometry)) return []
     const preview = drawingCanvas.previewGeometry.value.get(`${command.drawingRef.kind}:${command.drawingRef.id}`)
     return command.kind === 'image' && command.drawingRef.kind === 'chart' && preview ? [{ ...command, x: 0, y: 0,
@@ -428,6 +439,11 @@ const scene = computed(() => {
       focusedItems: focusedSlicerItems.value, focusedPeriods: focusedTimelinePeriods.value }), ...selectionCommands],
   })
   result.retainedBackground = sceneLayers.value.cellBackground
+  return result
+})
+const scene = computed(() => {
+  const base = objectScene.value
+  const result = { ...base, commands: [...base.commands] }
   result.commands.push(...drawingCanvas.commands.value, ...shapeHandles.commands.value, ...smartArtCanvas.commands.value)
   result.commands.push(...sheetFreezeGuideCommands(geometry.value, viewport.value, {
     normal: canvasThemeColors.value?.['gray.300'] ?? token.value.colorTextQuaternary,
@@ -1135,21 +1151,31 @@ let slicerPress: { hit: SlicerCanvasHit; start: SlicerCanvasHit; gesture: Slicer
 const slicerAnchor = new Map<string, number>()
 const multiSelect = ref(new Set<string>())
 let lastPointer: { x: number; y: number } | undefined
+let lastSelectionDragKey: string | undefined
 let swappingEditor = false, editorHasPendingFocus = false, editorFocusRequest = 0, editorSwapRequest = 0
-function queueRender() { if (active && !disposed && !document.hidden && !frame) frame = requestAnimationFrame(draw) }
+function queueRender(): void {
+  if (active && !disposed && !document.hidden && !frame) frame = requestAnimationFrame(drawFrame)
+}
+function drawFrame(): void {
+  const scheduled = frame
+  if (!applyPendingScroll()) { draw(); return }
+  // Apply the viewport before Vue updates its overlays and paint after that
+  // microtask in the same frame. Keep ownership until those updates settle.
+  void nextTick(() => { if (frame === scheduled) draw() })
+}
 function onFontsChanged(): void { fontRevision.value++; queueRender() }
 function currentFillRanges(): GridRange[] {
   const ranges = props.selectedRanges ?? [], current = ranges[props.activeRangeIndex ?? ranges.length - 1]
   return current ? [current] : []
 }
 function renderOverlayFrame(): void {
+  if (pendingScroll) { queueRender(); return }
   if (frame) cancelAnimationFrame(frame)
   draw()
 }
 function draw() {
   frame = 0
   if (disposed || !active || document.hidden || !surface) return
-  applyPendingScroll()
   const copying = (!!props.copyRange && !props.editingKey || props.formatPainter?.sourceSheetId === props.sheet.id) && !reducedMotion.value && !document.hidden
   if (copying) copyDashOffset.value = nextSheetCopyDashOffset(copyDashOffset.value)
   const rendered = scene.value
@@ -1179,7 +1205,7 @@ function draw() {
         else if (axis) updateHeaderGesture(lastPointer)
         else {
           const hit = geometry.value.hitTest(Math.max(geometry.value.headerWidth + 1, Math.min(viewport.value.width - 1, lastPointer.x)), Math.max(geometry.value.headerHeight + 1, Math.min(viewport.value.height - 1, lastPointer.y)), viewport.value)
-          if (hit?.kind === 'cell') emit('extend-selection', hit.key)
+          if (hit?.kind === 'cell') extendPointerSelection(hit.key)
         }
         queueRender()
       }
@@ -1218,12 +1244,14 @@ function onScroll() {
   rememberViewport(scrollLeft, scrollTop)
   queueRender()
 }
-function applyPendingScroll(): void {
+function applyPendingScroll(): boolean {
   const scroll = pendingScroll
-  if (!scroll) return
+  if (!scroll) return false
   pendingScroll = undefined
   const view = viewport.value
-  if (scroll.scrollLeft !== view.scrollLeft || scroll.scrollTop !== view.scrollTop) viewport.value = { ...view, ...scroll }
+  if (scroll.scrollLeft === view.scrollLeft && scroll.scrollTop === view.scrollTop) return false
+  viewport.value = { ...view, ...scroll }
+  return true
 }
 function syncScrollViewport(): void {
   onScroll()
@@ -1937,7 +1965,7 @@ function onPointerDown(event: PointerEvent) {
       const link = cellLinkAt(position, hit)
       if (link) { emit('open-hyperlink', link.key, link.offset); return }
     }
-    dragging = event.button === 0; lastPointer = position
+    dragging = event.button === 0; lastPointer = position; lastSelectionDragKey = hit.key
     emit('select-cell', hit.key, event)
   } else {
     if (event.button === 0 && (hit.kind === 'row' || hit.kind === 'column')) {
@@ -1953,6 +1981,13 @@ function onPointerDown(event: PointerEvent) {
   }
   gesturePointerId = event.pointerId
   root.value?.setPointerCapture(event.pointerId)
+}
+function extendPointerSelection(key: string): void {
+  // The primary cell stays at the press origin; compare the moving endpoint,
+  // including return-to-origin, rather than comparing against selectedKey.
+  if (key === lastSelectionDragKey) return
+  lastSelectionDragKey = key
+  emit('extend-selection', key)
 }
 function onPointerMove(event: PointerEvent) {
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
@@ -1980,7 +2015,7 @@ function onPointerMove(event: PointerEvent) {
     lastPointer = position
     const hit = geometry.value.hitTest(Math.max(geometry.value.headerWidth + 1, Math.min(viewport.value.width - 1, position.x)),
       Math.max(geometry.value.headerHeight + 1, Math.min(viewport.value.height - 1, position.y)), viewport.value)
-    if (hit?.kind === 'cell' && hit.key !== props.selectedKey) emit('extend-selection', hit.key)
+    if (hit?.kind === 'cell') extendPointerSelection(hit.key)
     queueRender()
     return
   }
@@ -2180,7 +2215,7 @@ function onPointerUp(event: PointerEvent) {
     if (resolveSheetFillTarget(range, sheetFillPointerTarget(range, target.row, target.column))) emit('fill-selection', source, target)
   }
   headerSelectionDrag = undefined
-  dragging = false; lastPointer = undefined
+  dragging = false; lastPointer = undefined; lastSelectionDragKey = undefined
   const press = selectionPress
   if (press?.pointerId === event.pointerId) {
     selectionPress = undefined
@@ -2211,7 +2246,7 @@ function clearPointerGesture() {
   richTextPress = undefined
   richTextPointer = undefined; stopRichTextDragScroll()
   formulaReferencePress = undefined; formulaReferencePreview.value = undefined
-  selectionPress = undefined; dragging = false; fillDrag = undefined; pendingFillPress = undefined; fillPreview.value = undefined; fillHandleHovered.value = false; lastPointer = undefined; slicerPress = undefined
+  selectionPress = undefined; dragging = false; lastSelectionDragKey = undefined; fillDrag = undefined; pendingFillPress = undefined; fillPreview.value = undefined; fillHandleHovered.value = false; lastPointer = undefined; slicerPress = undefined
   resizeDrag.value = undefined; resizeCoordinate.value = undefined; resizeHover.value = undefined; freezeDrag.value = undefined; freezeHover.value = undefined
   headerDrag.value = undefined; headerSelectionDrag = undefined
   if (root.value) root.value.style.cursor = ''
@@ -2664,6 +2699,7 @@ function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
     }
     if (!canRead(props.sheet, range)) throw new Error('没有读取完整截图区域的权限。')
     sparklineSamples.assertReady(range)
+    conditionalStatistics.assertReady()
     const intersects = (target: CellRange) => target.startRow <= range.endRow && target.endRow >= range.startRow && target.startCol <= range.endCol && target.endCol >= range.startCol
     const overlays = [...props.overlayCommands ?? []]
     for (const object of props.drawingScene?.objects ?? []) {
@@ -2691,7 +2727,8 @@ function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
     if (slicers.some(layout => layout.dataStatus?.pending || layout.dataStatus?.error)) throw new Error('截图切片器数据尚未准备完成。')
     overlays.push(...slicerObjectDrawCommands(slicers, { theme: slicerTheme.value, styleProfiles: slicerStyleProfiles.value }))
     const result = captureSheetScreenshot({ sheet: props.sheet, range, includeHeaders, locale: region.value, imageSource: imageCanvas.sceneOptions.value.imageSource,
-      overlayCommands: overlays, drawingOrder: drawingOrder.value, canViewCell: (row, column) => canRead(props.sheet, { startRow: row, endRow: row, startCol: column, endCol: column }),
+      overlayCommands: overlays, drawingOrder: drawingOrder.value, conditionalFormatScopes: conditionalStatistics.read.value,
+      canViewCell: (row, column) => canRead(props.sheet, { startRow: row, endRow: row, startCol: column, endCol: column }),
       checkboxState: (row, column) => { const value = props.validationCheckboxAt?.(row, column); return value ? { checked: value.checked } : undefined },
       sparklineContext: { ...sparklineRenderContext.value, canReadSource: (sheet, target, unitId) => {
         if (!canReadSparklineSource(sheet, target, unitId)) throw new Error('没有读取截图迷你图来源的权限。')
@@ -2707,7 +2744,10 @@ function beginEmbeddingHostGesture(event: PointerEvent): void {
 }
 defineSlots<{ overlay(props: { geometry: SpreadsheetGeometry; viewport: GridViewport; scrollHost: typeof scrollEmbeddedHost;
   cancelGesture: typeof clearPointerGesture; focusGrid: typeof focus; hostPointer: typeof beginEmbeddingHostGesture }): unknown }>()
-defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, prepareScreenshot: sparklineSamples.ensurePrepared, renderOverlayFrame, getBackend: () => surface?.backend,
+async function prepareScreenshot(range?: CellRange): Promise<void> {
+  await Promise.all([sparklineSamples.ensurePrepared(range), conditionalStatistics.ensurePrepared()])
+}
+defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, prepareScreenshot, renderOverlayFrame, getBackend: () => surface?.backend,
   operateImageCrop: (...args: Parameters<typeof imageCanvas.operateImageCrop>) => props.readOnly
     ? { handled: true } : imageCanvas.operateImageCrop(...args),
   routeDrawingEvent, firstVisibleCell: () => geometry.value.firstVisibleCell(viewport.value), isShapeTextEditing:()=>!props.readOnly && !!smartArtCanvas.textEdit.value })
@@ -2899,7 +2939,7 @@ onUnmounted(() => { disposed = true; stopCaretBlink(); reducedMotionQuery?.remov
 <template>
   <div ref="root" class="spreadsheet-canvas"
     :class="{ 'format-painter-active': Boolean(formatPainter), 'fill-handle-hovered': fillHandleHovered, 'rich-text-editor-active': useRichTextEditor && !composing }"
-    :style="themeStyle" role="grid" aria-label="工作表画布" :aria-rowcount="sheet.rowCount" :aria-colcount="sheet.columnCount" :aria-busy="sparklineSamples.pending.value" tabindex="0"
+    :style="themeStyle" role="grid" aria-label="工作表画布" :aria-rowcount="sheet.rowCount" :aria-colcount="sheet.columnCount" :aria-busy="sparklineSamples.pending.value || conditionalStatistics.pending.value" tabindex="0"
     @keydown.capture="onEditorKeydownCapture" @keydown="onKeydown" @keyup.capture="onEditorSelectionCapture" @keyup="onRootKeyup"
     @beforeinput.capture="onBeforeInputCapture" @input.capture="onNativeInputCapture"
     @compositionstart.capture="onCompositionCapture($event, true)" @compositionend.capture="onCompositionCapture($event, false)"
@@ -2984,6 +3024,10 @@ onUnmounted(() => { disposed = true; stopCaretBlink(); reducedMotionQuery?.remov
     </Alert>
     <Alert v-if="watermarkCanvas.error.value" class="sheet-watermark-error" type="error" :title="watermarkCanvas.error.value" show-icon closable @close="watermarkCanvas.error.value = ''" @pointerdown.stop />
     <Alert v-if="screenshotError" class="sheet-watermark-error" type="error" :title="screenshotError" show-icon closable @close="screenshotError = ''" @pointerdown.stop />
+    <Alert v-if="conditionalStatistics.error.value" class="sheet-conditional-error" type="error" :title="conditionalStatistics.error.value" show-icon @pointerdown.stop>
+      <template #action><Button size="small" @click="conditionalStatistics.retry">重新计算</Button></template>
+    </Alert>
+    <Alert v-else-if="conditionalStatistics.pending.value" class="sheet-conditional-error" type="info" title="正在计算条件格式" show-icon @pointerdown.stop />
     <Alert v-if="sparklineSamples.error.value" class="sheet-watermark-error" type="error" :title="sparklineSamples.error.value" show-icon @pointerdown.stop>
       <template #action><Button size="small" @click="sparklineSamples.retry">重新计算</Button></template>
     </Alert>
@@ -3110,4 +3154,5 @@ onUnmounted(() => { disposed = true; stopCaretBlink(); reducedMotionQuery?.remov
 .sheet-drawing-error { position: absolute; z-index: 7; top: 32px; left: 48px; max-width: calc(100% - 70px); }
 .sheet-image-error { position: absolute; z-index: 6; top: 32px; left: 48px; max-width: calc(100% - 70px); }
 .sheet-watermark-error { position: absolute; z-index: 6; bottom: 48px; inset-inline-start: 48px; max-width: calc(100% - 70px); }
+.sheet-conditional-error { position: absolute; z-index: 6; top: 48px; inset-inline-end: 24px; max-width: calc(100% - 70px); }
 </style>

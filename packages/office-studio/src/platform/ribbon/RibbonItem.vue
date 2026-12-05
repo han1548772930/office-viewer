@@ -9,6 +9,7 @@ import { provideRibbonPopupScope, RibbonPopupScopeKey, RibbonEditorFocusScopeKey
 import { useRibbonTheme } from './ribbon-theme'
 import { createRibbonMenuModel, ribbonMenuInvocation } from './ribbon-command-menu'
 import RibbonEditableSelect from './RibbonEditableSelect.vue'
+import './office-menu-popup.css'
 
 const props = withDefaults(defineProps<{ item: RibbonItem; overflow?: boolean; measurement?: boolean; grid?: boolean; large?: boolean; alignStart?: boolean; showLabel?: boolean; iconSize?: number; fullWidth?: boolean }>(), { overflow: false, measurement: false, grid: false, large: false, alignStart: false, fullWidth: false })
 const emit = defineEmits<{ execute: [commandId: string, params?: unknown] }>()
@@ -155,7 +156,7 @@ onBeforeUnmount(() => { open.value = false })
               <component :is="item.popupComponent" v-bind="item.popupProps" :disabled="item.disabled || measurement" :open="open" @insert="(value: unknown, options?: { keepOpen?: boolean }) => forward(item.popupCommandId ?? item.commandId ?? '', value, options)" @execute="forward" />
             </div>
             <div v-else :id="popupId" ref="panel" class="ribbon-command-menu-host" :data-ribbon-editor-owner="editorFocusScope?.ownerId" :dir="direction" :style="themeStyle" @keydown.esc.capture.stop.prevent="closeMenu">
-              <Menu ref="menuRef" class="ribbon-command-menu" :items="menuModel.items" :selected-keys="menuModel.selectedKeys" :trigger-sub-menu-action="'click'" @click="executeMenuItem" />
+              <Menu ref="menuRef" class="ribbon-command-menu office-command-menu" :items="menuModel.items" :selected-keys="menuModel.selectedKeys" :trigger-sub-menu-action="'click'" @click="executeMenuItem" />
             </div>
           </template>
         </Popover>
@@ -214,12 +215,13 @@ onBeforeUnmount(() => { open.value = false })
 .workbench-ribbon-item.is-grid .ribbon-button.ribbon-split-arrow { width: 16px; min-width: 16px; flex: 0 0 16px; padding: 0; justify-content: center; }
 .workbench-ribbon-item.is-grid .ribbon-button.ribbon-split-arrow::before { display: none; }
 .workbench-ribbon-item.is-grid.is-grid-large .ribbon-split-arrow { flex-direction: row; gap: 0; padding: 0; }
-.ribbon-command-menu { box-sizing: border-box; min-width: min(180px, calc(100vw - 48px)); max-width: calc(100vw - 48px); max-height: min(460px, 65vh); overflow: auto; color: var(--ribbon-text); }
+.ribbon-command-menu { min-width: min(180px, calc(100vw - 48px)); max-width: calc(100vw - 48px); color: var(--ribbon-text); }
 .ribbon-command-menu :deep(.ant-menu-item), .ribbon-command-menu :deep(.ant-menu-submenu-title) { min-height: 30px; height: auto; line-height: 22px; padding-block: 4px; white-space: normal; }
 .ribbon-command-menu :deep(.ribbon-menu-item-label) { display: flex; min-width: 0; align-items: center; gap: 12px; }
 .ribbon-command-menu :deep(.ribbon-menu-item-text) { min-width: 0; overflow-wrap: anywhere; }
 .ribbon-command-menu :deep(.ribbon-menu-item-shortcut) { flex: 0 0 auto; margin-inline-start: auto; color: var(--ribbon-text-secondary); font-size: 11px; }
-.ribbon-component-popup { box-sizing: border-box; max-width: calc(100vw - 24px); max-height: min(520px, 70vh); overflow: auto; }
+.ribbon-component-popup { display: flex; flex-direction: column; box-sizing: border-box; max-width: calc(100vw - 48px); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow: auto; overscroll-behavior: contain; }
+.ribbon-component-popup > :deep(*) { flex-shrink: 1; min-height: 0; max-width: 100%; }
 .ribbon-button:not(:disabled):hover { background: var(--ribbon-hover-background); }
 .ribbon-button.is-active:not(:disabled),
 .ribbon-button[aria-expanded="true"]:not(:disabled),

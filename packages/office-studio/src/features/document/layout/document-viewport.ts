@@ -16,6 +16,7 @@ export interface DocumentViewportLocation {
 export interface DocumentScrollOffset { left: number; top: number }
 
 type ViewportLayout = Pick<DocumentLayout, 'width' | 'height' | 'pages' | 'lines'>
+  & Partial<Pick<DocumentLayout, 'pageContent'>>
 
 /** Physical pages are stacked in increasing Y order, including parity blanks. */
 export function documentPageStartAt(pages: ViewportLayout['pages'], y: number): number {
@@ -49,6 +50,25 @@ function clampScroll(layout: ViewportLayout, viewport: DocumentViewport, offset:
   }
 }
 
+function firstVisibleLine(layout: ViewportLayout, top: number, bottom: number) {
+  const visible = (line: ViewportLayout['lines'][number]) => line.y < bottom && line.y + line.height > top
+  // Match the Canvas drawing range (ONLYOFFICE word/sdk-all.js:13649-13652,
+  // 99dbe255893b). Page buckets already preserve paragraph/table/column order;
+  // neither rebuild an index nor scan all preceding pages on every scroll.
+  if (layout.pageContent && layout.pageContent.length === layout.pages.length) {
+    for (let index = documentPageStartAt(layout.pages, top); index < layout.pages.length; index++) {
+      const page = layout.pages[index]!
+      if (page.y >= bottom) break
+      if (page.y + page.height <= top) continue
+      const line = layout.pageContent[page.index]?.lines.find(visible)
+      if (line) return line
+    }
+    return undefined
+  }
+  // Partial layout callers can omit the prepared page buckets.
+  return layout.lines.find(visible)
+}
+
 /** Layout coordinates, shared by the outline and page controls; scroll never changes selection. */
 export function documentViewportLocation(layout: ViewportLayout, viewport: DocumentViewport): DocumentViewportLocation {
   const ratio = scale(viewport.zoom)
@@ -61,7 +81,7 @@ export function documentViewportLocation(layout: ViewportLayout, viewport: Docum
     ? layout.pages[documentPageStartAt(layout.pages, center)] ?? layout.pages.at(-1)
     : undefined
   const line = viewport.height > 0
-    ? layout.lines.find((candidate) => candidate.y < bottom && candidate.y + candidate.height > top)
+    ? firstVisibleLine(layout, top, bottom)
     : undefined
   return { pageIndex: page?.index, firstVisibleBlockId: line?.target.blockId,
     ...(line?.target.cellBlockId ? { firstVisibleParagraphId: line.target.cellBlockId } : {}), top, bottom, left, right }

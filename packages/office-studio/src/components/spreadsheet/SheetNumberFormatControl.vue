@@ -8,6 +8,7 @@ import { numberFormatWithoutDecimals } from '../../features/sheet-workbench/numb
 import { useRibbonTheme } from '../../platform/ribbon/ribbon-theme.ts'
 import type { OfficeTranslator } from '../../i18n/office-i18n.ts'
 import { OfficeDirectionKey } from '../../i18n/office-i18n.ts'
+import '../../platform/ribbon/office-menu-popup.css'
 
 const props = withDefaults(defineProps<{
   pattern: string | null; region?: string; title?: string; disabled?: boolean; measurement?: boolean
@@ -87,7 +88,7 @@ watch(() => props.disabled || props.measurement, unavailable => { if (unavailabl
       </Tooltip>
       <template #content>
         <div :id="menuId" class="sheet-number-format-popup" :dir="direction" :style="themeStyle" @keydown.esc.capture="escape">
-        <Menu ref="menu" class="sheet-number-format-menu" :items="items" :selected-keys="selected" @click="choose">
+        <Menu ref="menu" class="sheet-number-format-menu office-command-menu" :items="items" :selected-keys="selected" @click="choose">
           <template #labelRender="item">
             <span class="sheet-number-format-row"><span>{{ item.label }}</span><span class="sheet-number-format-preview">{{ preview(String(item.key)) }}</span></span>
           </template>
@@ -112,7 +113,7 @@ watch(() => props.disabled || props.measurement, unavailable => { if (unavailabl
 .is-overflow { width: 100%; gap: 8px; }
 .is-overflow .sheet-number-format-trigger { max-width: 160px; height: 28px; flex: 1 1 auto; }
 .sheet-number-format-label { min-width: 56px; font-size: 12px; }
-.sheet-number-format-popup { box-sizing: border-box; width: 260px; max-width: calc(100vw - 32px); max-height: min(420px, calc(100vh - 64px)); overflow-y: auto; }
+.sheet-number-format-popup { box-sizing: border-box; width: 260px; max-width: calc(100vw - 48px); }
 .sheet-number-format-popup :deep(.sheet-number-format-menu) { width: 100%; min-width: 0; border-inline-end: 0; background: var(--ribbon-background); color: var(--ribbon-text); }
 .sheet-number-format-popup :deep(.ant-menu-item) { height: 28px; margin-block: 2px; line-height: 28px; }
 .sheet-number-format-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; }

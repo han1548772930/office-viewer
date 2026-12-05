@@ -19,9 +19,10 @@ function insert(id: string) { if (!props.disabled) { const smartArt = createShee
   </div>
 </template>
 <style scoped>
-.smart-art-picker { width: 440px; max-width: calc(100vw - 40px); padding: 8px; }
+.smart-art-picker { display: flex; flex-direction: column; box-sizing: border-box; width: 440px; max-width: 100%; min-height: 0; padding: 8px; }
+.smart-art-picker > :deep(.ant-form) { flex: 0 0 auto; }
 .smart-art-picker :deep(.ant-form-item) { margin-bottom: 8px; }
-.smart-art-groups { max-height: min(480px, 65vh); overflow: auto; }
+.smart-art-groups { flex: 1 1 auto; min-height: 0; max-height: min(480px, 65vh); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 .smart-art-groups section { margin-bottom: 10px; }
 .smart-art-layouts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px; margin-top: 5px; }
 .smart-art-layouts :deep(button) { overflow: hidden; text-overflow: ellipsis; }

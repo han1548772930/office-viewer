@@ -113,6 +113,71 @@ async function openPopup(variant, overflow, tab, id, selector) {
   return panel
 }
 
+test('command popup icons share the label row, including wrapped labels and shortcut text', async () => {
+  await page.evaluate(() => window.sheetPopupLayoutFixture.configure('classic', true, 'data'))
+  await page.getByRole('button', { name: '更多功能', exact: true }).click()
+  await page.locator('.ribbon-overflow-panel:visible [data-ribbon-item="sheet.menu.sort"] button[aria-haspopup]').click()
+  const menu = page.locator('.ribbon-command-menu:visible')
+  await expect(menu).toBeVisible()
+  for (const direction of ['ltr', 'rtl']) {
+    const rows = await menu.evaluate((root, direction) => {
+      root.dir = direction; root.style.width = '200px'
+      return [...root.querySelectorAll('.ant-menu-item-icon')].map(icon => {
+        const label = icon.parentElement.querySelector('.ant-menu-title-content')
+        const a = icon.getBoundingClientRect(), b = label.getBoundingClientRect()
+        return { centered: Math.abs(a.top + a.height / 2 - b.top - b.height / 2) < 1.5,
+          before: direction === 'rtl' ? a.left >= b.right - 1 : a.right <= b.left + 1 }
+      })
+    }, direction)
+    assert.ok(rows.length >= 3 && rows.every(row => row.centered && row.before))
+  }
+  assert.deepEqual(errors, [])
+})
+
+test('protection and clearing entries have distinct glyphs and each visible item is rendered once', async () => {
+  for (const variant of ['classic', 'grid']) {
+    await page.evaluate(variant => window.sheetPopupLayoutFixture.configure(variant, true, 'home'), variant)
+    await page.getByRole('button', { name: '更多功能', exact: true }).click()
+    const overflow = page.locator('.ribbon-overflow-panel:visible')
+    await expect(overflow).toBeVisible()
+    const ids = await overflow.locator('[data-ribbon-item]').evaluateAll(nodes => nodes.map(node => node.dataset.ribbonItem))
+    assert.equal(ids.length, new Set(ids).size)
+    const glyph = async id => {
+      const icon = overflow.locator('[data-ribbon-item="' + id + '"] .ribbon-button-icon svg')
+      await expect(icon).toHaveCount(1)
+      return icon.evaluate(svg => svg.innerHTML)
+    }
+    const protection = []
+    for (const id of ['sheet.menu.cell-protection', 'sheet.operation.open-native-workbook-protection',
+      'sheet.operation.open-native-protection', 'sheet.operation.open-native-editable-ranges', 'sheet.operation.open-range-protection']) protection.push(await glyph(id))
+    assert.equal(new Set(protection).size, protection.length)
+    assert.notEqual(await glyph('sheet.command.clear-content'), await glyph('sheet.command.clear-format'))
+    await page.keyboard.press('Escape')
+  }
+  assert.deepEqual(errors, [])
+})
+
+test('shape galleries keep one scroll area and remain within a short narrow viewport', async () => {
+  await page.setViewportSize({ width: 420, height: 420 })
+  const picker = await openPopup('classic', true, 'insert', 'sheet.command.menu-insert-shape', '.shape-picker')
+  // Search and category controls stay outside the single scrolling gallery.
+  for (const smartArt of [false, true]) {
+    if (smartArt) await picker.getByRole('tab', { name: 'SmartArt', exact: true }).click()
+    const popup = picker.locator('..')
+    const geometry = await popup.evaluate(root => {
+      const bounds = root.getBoundingClientRect(), nodes = [root, ...root.querySelectorAll('*')]
+      return {
+        contained: bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight,
+        x: nodes.filter(node => /auto|scroll/.test(getComputedStyle(node).overflowX) && node.scrollWidth > node.clientWidth + 1).length,
+        y: nodes.filter(node => /auto|scroll/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1).length,
+      }
+    })
+    assert.deepEqual(geometry, { contained: true, x: 0, y: 1 })
+    await expect(picker.getByRole('textbox', { name: smartArt ? '搜索 SmartArt 布局' : '搜索形状', exact: true })).toBeVisible()
+  }
+  assert.deepEqual(errors, [])
+})
+
 test('quick dropdown disables every preset and management button without publishing an insert', async () => {
   await page.evaluate(() => window.sheetPopupLayoutFixture.quickControls(true))
   const picker = page.getByRole('group', { name: '快捷下拉禁用状态', exact: true })
