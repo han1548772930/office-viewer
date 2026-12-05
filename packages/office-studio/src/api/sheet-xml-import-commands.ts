@@ -1,7 +1,7 @@
 import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
 import { createBlankSheet, type CellRange } from '../domain/model.ts'
-import { createOfficeParserClient, type ImportOptions, type OfficeParserClient } from '../services/wasmAdapter.ts'
+import type { ImportOptions, OfficeParserClient } from '../services/wasmAdapter.ts'
 import { createComputeDeadline } from '../compute/deadline.ts'
 import { sheetDataQuery } from './sheet-data-query.ts'
 import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook-command-guards.ts'
@@ -44,7 +44,7 @@ export function sheetXmlImportParamsSignature(raw: unknown): string {
   return workbookCommandParamsSignature(small)
 }
 
-export function registerSheetXmlImportCommands(api: OfficeStudio, parserFactory: () => OfficeParserClient = createOfficeParserClient): Disposable {
+export function registerSheetXmlImportCommands(api: OfficeStudio, parserFactory: () => OfficeParserClient = () => api.createParserClient()): Disposable {
   const tasks = new Set<AbortController>()
   const prepare = (raw: unknown) => {
     const input = sheetXmlImportCommandInput(raw), signature = sheetXmlImportParamsSignature(raw), guard = workbookCommandGuard(raw)

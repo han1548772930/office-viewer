@@ -5,7 +5,7 @@ export { FShortcut, type OfficeShortcut } from './platform/ribbon/workbench-shor
 export type { OfficeUIPartOptions, OfficeUIContent, OfficeOverlayOptions, OfficeMessageOptions } from './platform/ribbon/workbench-ui-extensions'
 export type { OfficePlugin, OfficePluginContext, OfficeServiceKey } from './api/office-plugins'
 export { OFFICE_DATA_SOURCE_SERVICES } from './api/office-data-source-services.ts'
-export { OFFICE_PLATFORM_SERVICES, type OfficeParserFactory } from './api/office-platform-services.ts'
+export { OFFICE_PLATFORM_SERVICES, type OfficeParserFactory, type OfficeWriterFactory } from './api/office-platform-services.ts'
 export type { NativeSheetRangeIdentityProvider, NativeSheetRangeIdentityRequest } from './features/sheet-protection/sheet-native-editable-range-access.ts'
 export type { DocumentTextFormFormat, DocumentContentControlForm, DocumentContentControlTextForm, DocumentTextFormComb } from './domain/model'
 export type { DocumentFormIssue, DocumentFormValue, DocumentFormValidationResult, DocumentFormCompletionResult } from './features/document/services/document-form-validation'
@@ -641,13 +641,15 @@ export {
 export {
   downloadOfficeBytes,
   exportOfficeModel,
+  createOfficeWriterClient,
+  type OfficeWriterClient,
   officeDownloadName,
   OfficeExportError,
   resetOfficeWriter,
   type ExportOptions,
 } from './services/exportService'
 export { ParserError } from './parser/errors'
-export { parseOfficeFile, resetParser, type ImportOptions } from './services/wasmAdapter.ts'
+export { parseOfficeFile, resetParser, createOfficeParserClient, type OfficeParserClient, type ImportOptions } from './services/wasmAdapter.ts'
 export { type ExportOutcome, type ExportProgress, type ExportWarning } from './parser/export-contracts'
 export { OPEN_SHEET_LEGACY_QUERY_OPERATION, SHEET_LEGACY_QUERY_COMMANDS, withLegacyQuerySignal } from './api/sheet-legacy-query-commands.ts'
 export type { SheetLegacyQueryProvider, SheetLegacyQueryRequest, SheetLegacyQueryRefreshInput, SheetLegacyQueryScope } from './api/sheet-legacy-query-commands.ts'

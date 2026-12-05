@@ -10,13 +10,13 @@ import { canTrackDocumentInlineRuns, documentPendingRevisionCount, documentRevis
 import { DOCUMENT_STORY_KEYS } from '../model/document-story'
 import { documentTextFieldRanges } from '../model/document-text-fields'
 import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionContext } from '../permissions/document-permissions'
-import { documentComparisonSpans, type DocumentComparisonGranularity } from './document-review-diff'
+import type { DocumentComparisonGranularity } from './document-review-diff'
 import { comparisonRecord, documentComparisonPageProperties } from './document-review-comparison-properties'
 import { assertDocumentParagraphComparisonPermission, planDocumentBodyParagraphComparison } from './document-review-comparison-paragraphs'
 import { pairDocumentComparisonParagraphs, unsupportedComparisonContent } from './document-review-comparison-structure'
 import { applyDocumentComparisonHosts } from './document-review-comparison-hosts'
-import { ComparisonText, comparisonEqualSpans, comparisonTextOperations, mapRevisedOperations, materializeComparison, projectComparisonBranch,
-  sameComparisonRuns, type ComparisonAuthor } from './document-review-comparison-text'
+import { compareDocumentComparisonNoteRuns, documentComparisonNoteBodyRuns, documentComparisonRunsWithoutMatchedNotes, documentComparisonPairedNoteParagraphs } from './document-review-comparison-notes'
+import { compareDocumentComparisonRuns, sameComparisonRuns, type ComparisonAuthor } from './document-review-comparison-text'
 
 export type DocumentComparisonMode = 'compare' | 'combine'
 export interface DocumentComparisonOptions {
@@ -58,10 +58,13 @@ function assertComparisonDocument(model: DocumentModel, state: DocumentRevisionS
     || documentTextFieldRanges(model).length) throw unsupportedComparisonContent()
 }
 
-function comparisonBody(paragraphs: readonly DocumentBlock[], state: DocumentRevisionState, spendText: (units: number) => void): Map<string, DocumentTrackedRevision[]> {
+function comparisonBody(model: DocumentModel, paragraphs: readonly DocumentBlock[], state: DocumentRevisionState, spendText: (units: number) => void,
+  stableNotes: ReadonlySet<string>): Map<string, DocumentTrackedRevision[]> {
   const ids = new Set<string>(), revisionIds = new Set<string>()
   for (const block of paragraphs) {
-    ids.add(block.id); plainRuns(block.runs)
+    ids.add(block.id)
+    const runs = documentComparisonNoteBodyRuns(model, block.runs)
+    plainRuns(stableNotes.has(block.id) ? documentComparisonRunsWithoutMatchedNotes(model, runs) : runs)
     for (const run of block.runs) spendText(run.text.length)
   }
   const changes = new Map<string, DocumentTrackedRevision[]>()
@@ -132,33 +135,28 @@ function applyDocumentComparisonScope(candidate: DocumentModel, revised: Documen
   const structure = planDocumentBodyParagraphComparison(candidate, revised, originalState, revisedState, mode === 'combine', author, permission)
   const paragraphs = structure?.pairs ?? pairDocumentComparisonParagraphs(candidate, revised, limits.structure)
   if (paragraphs.length > limits.paragraphs || (structure?.blocks.length ?? 0) > limits.paragraphs) throw new RangeError('文档比较超过段落预算。')
-  const originalByBlock = comparisonBody(structure ? candidate.blocks : paragraphs.map(pair => pair.block), originalState, spendText)
-  const revisedByBlock = comparisonBody(structure ? revised.blocks : paragraphs.map(pair => pair.revised), revisedState, spendText)
+  const stableNotes = documentComparisonPairedNoteParagraphs(candidate, revised, paragraphs)
+  const originalByBlock = comparisonBody(candidate, structure ? candidate.blocks : paragraphs.map(pair => pair.block), originalState, spendText, stableNotes)
+  const revisedByBlock = comparisonBody(revised, structure ? revised.blocks : paragraphs.map(pair => pair.revised), revisedState, spendText, stableNotes)
   const paragraphChanges = structure?.paragraphs ?? []
   const changes: DocumentTrackedRevision[] = [], updates: Array<{ block: DocumentBlock; runs: InlineRun[]; containingTables: readonly DocumentBlock[] }> = []
   for (const { block, revised: other, containingTables } of paragraphs) {
     const oldChanges = originalByBlock.get(block.id) ?? [], sourceChanges = revisedByBlock.get(other.id) ?? []
-    const oldVisible = new ComparisonText(block.runs), revisedVisible = new ComparisonText(other.runs)
-    const original = mode === 'combine' || oldChanges.length ? projectComparisonBranch(oldVisible, oldChanges, 'original') : undefined
-    const source = mode === 'combine' || sourceChanges.length ? projectComparisonBranch(revisedVisible, sourceChanges, 'revised') : undefined
-    const before = mode === 'combine' ? original!.base : oldVisible
-    const after = mode === 'combine' ? source!.base : revisedVisible
-    const spans = documentComparisonSpans(before.text, after.text, granularity, spendCells)
-    const equal = comparisonEqualSpans(before, after, spans)
-    const operations = comparisonTextOperations(before, after, spans, author)
-    if (mode === 'combine') {
-      for (const operation of original!.operations) operations.push(operation)
-      for (const operation of mapRevisedOperations(source!.operations, equal, before)) operations.push(operation)
-    }
-    if (changes.length + operations.length + paragraphChanges.length > limits.operations) throw new RangeError('生成的修订超出比较预算。')
-    const output = materializeComparison(before, operations, block.id)
-    const updateText = !sameComparisonRuns(oldVisible.runs, output.runs)
+    const oldRuns = documentComparisonNoteBodyRuns(candidate, block.runs), sourceRuns = documentComparisonNoteBodyRuns(revised, other.runs)
+    let operations = changes.length + paragraphChanges.length
+    const compareOptions = { combine: mode === 'combine', granularity, author, spendCells, spendOperations: (count: number) => {
+      if ((operations += count) > limits.operations) throw new RangeError('生成的修订超出比较预算。')
+    } }
+    const output = stableNotes.has(block.id)
+      ? compareDocumentComparisonNoteRuns(candidate, revised, oldRuns, sourceRuns, oldChanges, sourceChanges, block.id, compareOptions)
+      : compareDocumentComparisonRuns(oldRuns, sourceRuns, oldChanges, sourceChanges, block.id, compareOptions)
+    const updateText = !sameComparisonRuns(block.runs, output.runs)
     if (updateText || !equivalentModelData(oldChanges, output.changes)) {
       const targets = permissionTargetsForBlock(candidate, block.id)
       assertDocumentPermission(candidate.permissionRules ?? [], permission, 'view', targets)
       assertDocumentPermission(candidate.permissionRules ?? [], permission, 'edit', targets)
     }
-    if (updateText) updates.push({ block, containingTables, runs: output.runs.length ? output.runs : [oldVisible.runs[0] ? { ...oldVisible.runs[0], text: '' } : createRun()] })
+    if (updateText) updates.push({ block, containingTables, runs: output.runs.length ? output.runs : [oldRuns[0] ? { ...oldRuns[0], text: '' } : createRun()] })
     for (const change of output.changes) changes.push(change)
   }
   if (paragraphChanges.length > limits.operations) throw new RangeError('生成的修订超出比较预算。')

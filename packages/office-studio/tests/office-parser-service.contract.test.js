@@ -71,3 +71,42 @@ test('instance parser stores have independent cancellation and plugin adapters r
   assert.equal(started, 0, 'invalid budget and stale owners never invoke the adapter')
   client.dispose()
 })
+
+
+test('a malformed factory releases its resource and a shared active backend is never closed by a rejected owner', async t => {
+  let malformedDisposed = 0, sharedDisposed = 0
+  const ready = deferred(), output = deferred()
+  const shared = { parse(file, options) { ready.resolve({ file, options }); return output.promise }, dispose() { sharedDisposed++ } }
+  const studio = runtime(t, () => shared), first = studio.createParserClient(), second = studio.createParserClient()
+  const pending = first.parse(file()), input = await ready.promise
+  await assert.rejects(second.parse(file()), error => error.code === 'WASM_PROTOCOL_MISMATCH')
+  assert.equal(sharedDisposed, 0)
+  output.resolve(imported(input.file, input.options, 'original'))
+  assert.equal((await pending).model.metadata.marker, 'original')
+  assert.equal(sharedDisposed, 1)
+  first.dispose(); second.dispose()
+  const registration = studio.provideService(product.OFFICE_PLATFORM_SERVICES.parser, () => ({ dispose() { malformedDisposed++ } }))
+  const broken = studio.createParserClient()
+  await assert.rejects(broken.parse(file()), error => error.code === 'WASM_PROTOCOL_MISMATCH')
+  assert.equal(malformedDisposed, 1)
+  broken.dispose(); registration.dispose()
+})
+
+test('conversion imports in one instance own independent parsers and inherit its adapter', async t => {
+  const jobs = [], ready = deferred()
+  const studio = runtime(t, () => ({ parse(file, options) {
+    const output = deferred(); jobs.push({ file, options, output }); if (jobs.length === 2) ready.resolve(); return output.promise
+  }, dispose() {} }))
+  const { OfficeConversionService } = await server.ssrLoadModule('/packages/office-studio/src/api/office-conversion.ts')
+  const service = new OfficeConversionService(studio)
+  t.onTestFinished(() => service.dispose())
+  const controller = new AbortController(), first = service.importSheetToSnapshot(file(), { signal: controller.signal })
+  const rejected = assert.rejects(first, error => error.code === 'CANCELLED')
+  const second = service.importSheetToSnapshot(file())
+  await ready.promise; controller.abort(); await rejected
+  assert.equal(jobs[0].options.signal.aborted, true)
+  assert.equal(jobs[1].options.signal.aborted, false)
+  jobs[1].output.resolve(imported(jobs[1].file, jobs[1].options, 'second'))
+  assert.equal((await second).id, jobs[1].options.unitId)
+  jobs[0].output.resolve(imported(jobs[0].file, jobs[0].options, 'late'))
+})

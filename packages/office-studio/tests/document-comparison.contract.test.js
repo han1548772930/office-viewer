@@ -421,3 +421,42 @@ test('normal edits cannot overwrite a pending whole paragraph or invent its meta
   forged.metadata.documentRevisions = cloneModel(original.metadata.documentRevisions)
   assert.throws(() => reconcileDocumentRevisionsAfterEdit(prior, forged, context), /正式审阅事务/)
 })
+
+test('legacy note separator text is compared as a stored story with decisions and public reopening', () => {
+  const original = document('original', 'Body'), revised = document('source', 'Body')
+  const decoration = text => { const block = createParagraph(text); return { runs: block.runs,
+    paragraphs: [{ startOffset: 0, endOffset: text.length, style: block.style }] } }
+  original.noteSettings = { footnote: { startNumber: 1, continuationNotice: decoration('Continued draft') } }
+  revised.noteSettings = { footnote: { startNumber: 1, continuationNotice: decoration('Continued final') } }
+  const sourceBefore = cloneModel(revised)
+  const result = applyDocumentComparison(original, revised, 'compare', {}, context, date)
+  assert.equal(result.changed, true); assert.deepEqual(revised, sourceBefore)
+  assert.equal(text(original), 'Body')
+  const storyText = model => model.noteSettings.footnote.continuationNotice.blocks.map(block => runText(block.runs)).join('\n')
+  assert.equal(storyText(original), 'Continued final')
+  const state = documentRevisionState(original)
+  assert.equal(state.changes.length, 2)
+  assert.ok(state.changes.every(change => original.noteSettings.footnote.continuationNotice.blocks.some(block => block.id === change.blockId)))
+  const reopened = documentFromPublicInput(documentToPublicSnapshot(original), createBlankDocument())
+  assert.equal(storyText(createDocumentRevisionPreview(reopened, 'original')), 'Continued draft')
+  const accepted = cloneModel(reopened)
+  resolveDocumentRevisions(accepted, 'accept', { all: true }, context)
+  assert.equal(storyText(accepted), 'Continued final'); assert.equal(documentRevisionState(accepted).changes.length, 0)
+  resolveDocumentRevisions(reopened, 'reject', { all: true }, context)
+  assert.equal(storyText(reopened), 'Continued draft'); assert.equal(text(reopened), 'Body')
+})
+
+test('separator ownership changes and note numbering changes are still rejected atomically', () => {
+  const original = document('original', 'Body'), revised = document('source', 'Body')
+  const block = createParagraph('Notice'), content = { blocks: [block], runs: block.runs,
+    paragraphs: [{ startOffset: 0, endOffset: 6, style: block.style }] }
+  original.noteSettings = { footnote: { startNumber: 1, continuationNotice: cloneModel(content) } }
+  revised.noteSettings = { footnote: { startNumber: 2, continuationNotice: cloneModel(content) } }
+  const before = cloneModel(original)
+  assert.throws(() => applyDocumentComparison(original, revised, 'compare', {}, context, date), /页面|设置|所有权/)
+  assert.deepEqual(original, before)
+  revised.noteSettings.footnote.startNumber = 1
+  delete revised.noteSettings.footnote.continuationNotice
+  assert.throws(() => applyDocumentComparison(original, revised, 'compare', {}, context, date), /故事区/)
+  assert.deepEqual(original, before)
+})

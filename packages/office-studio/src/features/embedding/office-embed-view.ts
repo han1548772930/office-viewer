@@ -2,7 +2,9 @@ import { shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { OfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
 import type { OfficeEmbeddedView } from '../collaboration/office-server-plugin'
-import { exportOfficeModel, downloadOfficeBytes, officeDownloadName } from '../../services/exportService'
+import { downloadOfficeBytes, officeDownloadName } from '../../services/exportService'
+import { OFFICE_EXPORT_COMMANDS, type OfficeExportCommandInput } from '../../api/office-export-commands'
+import type { ExportOutcome } from '../../parser/export-contracts'
 import { historyDefaultWorksheetId } from '../history/office-history-access'
 import { readOfficeEmbedResource } from './office-embed-model'
 import { captureOfficeEmbedSnapshot, officeEmbedRuntimeFor } from './office-embed-runtime'
@@ -80,11 +82,13 @@ export async function saveLocalOfficeEmbedding(studio: OfficeStudio, unitId: str
       && (kind === 'workbook' ? studio.getWorkbookOutputPermissionGeneration(unitId) : studio.getDocumentOutputPermissionGeneration(unitId)) === permissions
   }
   allowed()
-  const result = await exportOfficeModel(kind, snapshot, { modelRevision: revision, isCurrent: current, chartThemes: studio.chartThemes,
-    watermarkUser: { name: userId, uid: userId } })
+  const result = await studio.executeCommand<OfficeExportCommandInput, ExportOutcome>(OFFICE_EXPORT_COMMANDS.model, {
+    model: snapshot, options: { modelRevision: revision, isCurrent: current, chartThemes: studio.chartThemes,
+      watermarkUser: { name: userId, uid: userId } },
+  })
   if (!current()) throw new Error('子文档在写出期间已改变，请重新保存。')
   allowed()
   downloadOfficeBytes(result.bytes, officeDownloadName(model, kind), kind)
-  if (result.warnings.length) throw new Error('文件副本已下载；' + result.warnings.join('；'))
+  if (result.warnings.length) throw new Error('文件副本已下载；' + result.warnings.map(warning => warning.message).join('；'))
   if (!studio.editor.markSaved({ ...savepoint, kind })) throw new Error('保存副本的历史版本已失效。')
 }

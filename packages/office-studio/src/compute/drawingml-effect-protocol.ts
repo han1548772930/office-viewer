@@ -5,6 +5,8 @@ export interface DrawingMLEffectParams {
   schemaVersion: 1; width: number; height: number; shapeWidth: number; shapeHeight: number
   originX: number; originY: number; ratioX: number; ratioY: number; layerCount: number
   rotation?: number
+  /** Transient raster preparation, excluded from persistent DrawingML. */
+  sourceTransform?: 'signatureWhiteRemoval'
   sources: Record<string, number>; fills: Record<string, number>; graph: DrawingMLEffectGraph
 }
 export interface DrawingMLEffectTask { kind: 'drawingmlEffects'; layers: Uint8Array; params: DrawingMLEffectParams }

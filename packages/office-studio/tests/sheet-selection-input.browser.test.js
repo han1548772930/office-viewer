@@ -655,3 +655,28 @@ test('selection changes after a fill begins invalidate its pointer before destin
   assert.deepEqual((await selection()).primary, { row: 6, column: 2 })
   assert.equal((await history()).undo, 1)
 })
+
+
+test('the accessible active descendant follows keyboard navigation and stays at the drag origin', async () => {
+  await select('C3')
+  const active = () => grid().evaluate(element => {
+    const id = element.getAttribute('aria-activedescendant'), cell = id && document.getElementById(id)
+    return { id, inside: !!cell && element.contains(cell), text: cell?.textContent?.trim(),
+      row: cell?.parentElement?.getAttribute('aria-rowindex'), column: cell?.getAttribute('aria-colindex'),
+      description: document.getElementById(element.getAttribute('aria-describedby'))?.textContent?.trim() }
+  })
+  const before = await active()
+  assert.equal(before.inside, true); assert.equal(before.row, '3'); assert.equal(before.column, '3')
+  await grid().press('ArrowRight')
+  const next = await active()
+  assert.notEqual(next.id, before.id); assert.equal(next.column, '4')
+  await select('C3')
+  const start = await point(2, 2), end = await point(5, 5)
+  await page.mouse.move(start.x, start.y); await page.mouse.down(); await page.mouse.move(end.x, end.y); await page.mouse.up()
+  const dragged = await active()
+  assert.equal(dragged.id, before.id); assert.match(dragged.description, /C3:F6/)
+  await grid().press('F2'); await expect(editor()).toBeFocused()
+  assert.equal(await grid().getAttribute('aria-activedescendant'), null)
+  await editor().press('Escape'); await expect(grid()).toBeFocused()
+  assert.equal((await active()).inside, true)
+})

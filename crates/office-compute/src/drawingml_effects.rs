@@ -26,6 +26,9 @@ pub struct DrawingMLEffectParams {
     pub ratio_y: f64,
     #[serde(default)]
     pub rotation: f64,
+    /// Transient raster preparation; never part of a persisted DrawingML graph.
+    #[serde(default)]
+    pub source_transform: Option<String>,
     pub layer_count: usize,
     pub sources: BTreeMap<String, usize>,
     pub fills: BTreeMap<String, usize>,
@@ -48,6 +51,7 @@ pub struct DrawingMLEffects {
     cursor: usize,
     scanline: usize,
     stage: usize,
+    source_scanline: usize,
     output: Vec<u8>,
     scratch: Vec<u8>,
     completed_units: usize,
@@ -99,13 +103,24 @@ impl DrawingMLEffectParams {
                 .any(|value| !value.is_finite() || value.abs() > 1e9)
             || !self.rotation.is_finite()
             || self.rotation.abs() > 1e9
+            || self
+                .source_transform
+                .as_deref()
+                .is_some_and(|kind| kind != "signatureWhiteRemoval")
         {
             return Err(invalid("schema, dimensions or raster transform"));
         }
         let pixels = self
             .width
             .checked_mul(self.height)
-            .filter(|pixels| *pixels <= MAX_PIXELS)
+            .filter(|pixels| {
+                *pixels
+                    <= if self.source_transform.is_some() {
+                        4096 * 4096
+                    } else {
+                        MAX_PIXELS
+                    }
+            })
             .ok_or_else(ComputeError::memory)?;
         let output_bytes = pixels.checked_mul(4).ok_or_else(ComputeError::memory)?;
         let input_bytes = output_bytes
@@ -172,7 +187,12 @@ impl DrawingMLEffects {
                 }
             })
             .sum::<usize>()
-            .max(1);
+            .max(1)
+            + if params.source_transform.is_some() {
+                params.height
+            } else {
+                0
+            };
         let retained = (0..plan.nodes.len()).map(|_| None).collect();
         Ok(Self {
             params,
@@ -182,6 +202,7 @@ impl DrawingMLEffects {
             cursor: 0,
             scanline: 0,
             stage: 0,
+            source_scanline: 0,
             output: Vec::new(),
             scratch: Vec::new(),
             completed_units: 0,
@@ -197,6 +218,31 @@ impl DrawingMLEffects {
 
     pub fn step(&mut self, scanlines: u32) -> Result<bool, ComputeError> {
         let mut budget = scanlines.clamp(1, 256) as usize;
+        // ONLYOFFICE 9.4 sdkjs/word/sdk-all-min.js:1735-1736, Qkg, fixed
+        // 99dbe255893b82fba46b82b337c571eb7d41f668: preserve RGB and existing
+        // transparency; fade luminance 50..230 and remove brighter pixels.
+        // Adapted to retained Rust input and scanline yields, without another
+        // pixel buffer or a second JavaScript implementation.
+        while budget > 0
+            && self.params.source_transform.is_some()
+            && self.source_scanline < self.params.height
+        {
+            let start = self.source_scanline * self.params.width * 4;
+            for pixel in self.layers[start..start + self.params.width * 4].chunks_exact_mut(4) {
+                let luminance = (299.0 * f64::from(pixel[0])
+                    + 587.0 * f64::from(pixel[1])
+                    + 114.0 * f64::from(pixel[2]))
+                    / 1000.0;
+                if luminance >= 230.0 {
+                    pixel[3] = 0;
+                } else if luminance > 50.0 {
+                    pixel[3] = pixel[3].min((255.0 * (230.0 - luminance) / 180.0).round() as u8);
+                }
+            }
+            self.source_scanline += 1;
+            self.completed_units += 1;
+            budget -= 1;
+        }
         while budget > 0 && self.cursor < self.plan.order.len() {
             let id = self.plan.order[self.cursor];
             let operation = &self.plan.nodes[id];
@@ -380,6 +426,7 @@ fn effect_pixel<'a>(
             .map(f64::from)
     };
     let result = match operation.kind.as_str() {
+        "cont" if operation.inputs.len() == 1 => pixel,
         "cont" => {
             let mut value = [0.0; 4];
             for index in 0..operation.inputs.len() {
@@ -650,6 +697,70 @@ mod tests {
     }
 
     #[test]
+    fn signature_background_preserves_rgb_and_existing_alpha_with_bounded_progress() {
+        let graph = serde_json::json!({"kind":"cont","attributes":{"type":"tree"},"children":[]});
+        let mut parameters = params(graph);
+        parameters.width = 4;
+        parameters.height = 2;
+        parameters.source_transform = Some("signatureWhiteRemoval".into());
+        let input = vec![
+            50, 50, 50, 100, 51, 51, 51, 255, 140, 140, 140, 255, 230, 230, 230, 255, 255, 255,
+            255, 0, 0, 0, 0, 30, 255, 0, 0, 128, 250, 240, 235, 255,
+        ];
+        let mut kernel = DrawingMLEffects::new(input.clone(), parameters, 1_000_000)
+            .expect("signature pixels must fit the retained input budget");
+        assert!(
+            !kernel
+                .step(1)
+                .expect("one signature scanline makes bounded progress"),
+            "a partial source transform must not publish its output"
+        );
+        assert!(
+            kernel.progress() > 0.0 && kernel.progress() < 1.0,
+            "reported progress includes the actual source scanlines"
+        );
+        assert!(
+            kernel.take_result().is_err(),
+            "incomplete signature pixels cannot be published"
+        );
+        while !kernel
+            .step(1)
+            .expect("remaining signature scanlines must complete")
+        {}
+        let result = kernel
+            .take_result()
+            .expect("completed signature owns its output");
+        for (index, alpha) in [100, 254, 128, 0, 0, 30, 128, 0].into_iter().enumerate() {
+            assert_eq!(
+                result[index * 4 + 3],
+                alpha,
+                "signature threshold or existing transparency changed"
+            );
+            assert_eq!(
+                &result[index * 4..index * 4 + 3],
+                &input[index * 4..index * 4 + 3],
+                "background removal must retain original RGB channels"
+            );
+        }
+        assert_eq!(
+            kernel.progress(),
+            1.0,
+            "completed scanlines must report completion"
+        );
+    }
+
+    #[test]
+    fn unknown_signature_preparation_is_rejected_before_any_pixel_mutation() {
+        let graph = serde_json::json!({"kind":"cont","attributes":{},"children":[]});
+        let mut parameters = params(graph);
+        parameters.source_transform = Some("unregistered".into());
+        assert!(
+            DrawingMLEffects::new(vec![0; 8], parameters, 1_000_000).is_err(),
+            "unknown source transforms must never silently become no-ops"
+        );
+    }
+
+    #[test]
     fn named_forward_cycles_and_memory_admission_are_rejected_before_pixels() {
         let graph = serde_json::json!({"kind":"cont","attributes":{"type":"tree","name":"loop"},"children":[{"kind":"effect","attributes":{"ref":"loop"}}]});
         assert!(
@@ -670,21 +781,41 @@ mod tests {
         let mut params = params(graph);
         params.layer_count = 2;
         params.sources.insert("fill".into(), 1);
-        let layers = vec![255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,128];
-        let mut kernel = DrawingMLEffects::new(layers, params, 1_000_000).expect("two prepared layers must be accepted");
+        let layers = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128,
+        ];
+        let mut kernel = DrawingMLEffects::new(layers, params, 1_000_000)
+            .expect("two prepared layers must be accepted");
         while !kernel.step(1).expect("source-dependent graph must step") {}
-        assert_eq!(kernel.take_result().expect("complete blend result"), [0,0,0,255, 0,255,0,255]);
+        assert_eq!(
+            kernel.take_result().expect("complete blend result"),
+            [0, 0, 0, 255, 0, 255, 0, 255]
+        );
     }
 
     #[test]
     fn affine_translation_moves_rgba_and_never_publishes_an_incomplete_pass() {
         let graph = serde_json::json!({"kind":"cont","attributes":{"type":"tree"},"children":[
             {"kind":"xfrm","attributes":{"tx":1,"ty":0}}]});
-        let mut kernel = DrawingMLEffects::new(vec![255,0,0,255, 0,255,0,255], params(graph), 1_000_000).expect("finite transform must initialize");
+        let mut kernel = DrawingMLEffects::new(
+            vec![255, 0, 0, 255, 0, 255, 0, 255],
+            params(graph),
+            1_000_000,
+        )
+        .expect("finite transform must initialize");
         assert!(!kernel.step(1).expect("first step admits the source"));
-        assert!(kernel.take_result().is_err(), "partial pixels cannot be published on cancellation");
-        while !kernel.step(1).expect("remaining transform scanlines must complete") {}
-        assert_eq!(kernel.take_result().expect("complete shifted output"), [0,0,0,0, 255,0,0,255]);
+        assert!(
+            kernel.take_result().is_err(),
+            "partial pixels cannot be published on cancellation"
+        );
+        while !kernel
+            .step(1)
+            .expect("remaining transform scanlines must complete")
+        {}
+        assert_eq!(
+            kernel.take_result().expect("complete shifted output"),
+            [0, 0, 0, 0, 255, 0, 0, 255]
+        );
     }
 
     #[test]
@@ -692,14 +823,30 @@ mod tests {
         let graph = serde_json::json!({"kind":"cont","attributes":{"type":"tree"},"children":[
             {"kind":"blur","attributes":{"rad":3}}]});
         let mut params = params(graph);
-        params.width = 7; params.height = 7; params.shape_width = 7.0; params.shape_height = 7.0;
-        let mut pixels = vec![0; 7*7*4];
-        let center = (3*7+3)*4;
-        pixels[center..center+4].copy_from_slice(&[255,0,0,255]);
-        let mut kernel = DrawingMLEffects::new(pixels, params, 1_000_000).expect("bounded blur must initialize");
-        while !kernel.step(2).expect("separable pass must make scanline progress") {}
+        params.width = 7;
+        params.height = 7;
+        params.shape_width = 7.0;
+        params.shape_height = 7.0;
+        let mut pixels = vec![0; 7 * 7 * 4];
+        let center = (3 * 7 + 3) * 4;
+        pixels[center..center + 4].copy_from_slice(&[255, 0, 0, 255]);
+        let mut kernel =
+            DrawingMLEffects::new(pixels, params, 1_000_000).expect("bounded blur must initialize");
+        while !kernel
+            .step(2)
+            .expect("separable pass must make scanline progress")
+        {}
         let result = kernel.take_result().expect("complete blur output");
-        assert!(result.chunks_exact(4).filter(|pixel| pixel[3]>0).count()>1, "a real radius must spread alpha beyond its source pixel");
-        assert!(result.chunks_exact(4).filter(|pixel| pixel[3]>0).all(|pixel| pixel[0]==255&&pixel[1]==0&&pixel[2]==0), "premultiplied filtering preserves source hue at translucent edges");
+        assert!(
+            result.chunks_exact(4).filter(|pixel| pixel[3] > 0).count() > 1,
+            "a real radius must spread alpha beyond its source pixel"
+        );
+        assert!(
+            result
+                .chunks_exact(4)
+                .filter(|pixel| pixel[3] > 0)
+                .all(|pixel| pixel[0] == 255 && pixel[1] == 0 && pixel[2] == 0),
+            "premultiplied filtering preserves source hue at translucent edges"
+        );
     }
 }

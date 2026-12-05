@@ -398,6 +398,46 @@ test('the signature library saves, reuses and removes artwork without putting ga
   await expect(inputBridge()).toBeFocused()
 })
 
+test('uploaded signature white removal uses computed PNG alpha and unchecking restores the original source', async () => {
+  const original = await page.evaluate(() => {
+    const canvas = document.createElement('canvas'); canvas.width = 4; canvas.height = 1
+    const context = canvas.getContext('2d'), pixels = context.createImageData(4, 1)
+    pixels.data.set([0, 0, 0, 255, 140, 140, 140, 255, 230, 230, 230, 255, 255, 0, 0, 128])
+    context.putImageData(pixels, 0, 0)
+    const result = canvas.toDataURL('image/png'); canvas.width = canvas.height = 0; return result
+  })
+  const file = { name: 'signature-with-white.png', mimeType: 'image/png', buffer: Buffer.from(original.split(',')[1], 'base64') }
+  await prepareSignatureField()
+  let dialog = await openSignatureField()
+  const upload = async () => {
+    await dialog.getByRole('combobox').first().click(); await page.getByRole('option', { name: '图片', exact: true }).click()
+    await dialog.locator('input[type="file"]').setInputFiles(file)
+    await expect(dialog.getByRole('checkbox', { name: '移除白色背景', exact: true })).toBeEnabled()
+  }
+  await upload()
+  await dialog.getByRole('checkbox', { name: '移除白色背景', exact: true }).check()
+  await expect(dialog.getByRole('button', { name: '应用签名', exact: true })).toBeEnabled()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await dialog.getByRole('button', { name: '应用签名', exact: true }).click(); await expect(dialog).toBeHidden()
+  const signed = await snapshot(), field = control(signed, 'picture-control')
+  const src = signed.blocks.find(block => block.id === field.metadata.pictureBlockId).metadata.image.src
+  const alpha = await page.evaluate(async source => {
+    const image = new Image(); image.src = source; await image.decode()
+    const canvas = document.createElement('canvas'); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight
+    const context = canvas.getContext('2d'); context.drawImage(image, 0, 0)
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data
+    const result = Array.from(pixels).filter((_value, index) => index % 4 === 3)
+    canvas.width = canvas.height = 0; image.src = ''; return result
+  }, src)
+  assert.deepEqual(alpha, [255, 128, 0, 128])
+  dialog = await openSignatureField(); await upload()
+  const checkbox = dialog.getByRole('checkbox', { name: '移除白色背景', exact: true })
+  await checkbox.check(); await expect(checkbox).toBeEnabled(); await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await checkbox.uncheck(); await dialog.getByRole('button', { name: '应用签名', exact: true }).click(); await expect(dialog).toBeHidden()
+  const restored = await snapshot(), restoredField = control(restored, 'picture-control')
+  assert.equal(restored.blocks.find(block => block.id === restoredField.metadata.pictureBlockId).metadata.image.src, original)
+})
+
 async function insertSelectedRepeatingSection() {
   await page.getByRole('tab', { name: /^插\s*入$/ }).click()
   await page.getByRole('button', { name: '内容控件选项', exact: true }).click()

@@ -82,3 +82,32 @@ its already generated Path2D objects between painting and hit testing and
 releases them with the raster owner. Native path heap is estimated for budget
 admission; benchmark fixtures separately count context/path allocations and
 timings. No measured improvement is claimed before those fixtures run.
+
+
+Signature image background removal references
+public/packages/onlyoffice/9.4.0-develop/sdkjs/word/sdk-all-min.js,
+lines 1735-1736 (Qkg), revision 99dbe255893b82fba46b82b337c571eb7d41f668.
+Ascensio System SIA copyright and the existing AGPL license notice apply.
+The RGB luminance thresholds (50/230), alpha ramp and 4096-side image bound
+are adapted into the project's existing DrawingML Rust/Worker pipeline.
+The retained input layer is transformed by bounded scanlines; the protocol
+identifies the transform and keeps cancellation/copy metrics and owned output.
+Vue/Ant controls keep the source image for restoring its original background.
+No SDK runtime or separate JavaScript pixel engine is introduced.
+
+Instance IO ownership references onlyoffice-web-comp at the revision above:
+src/components/onlyoffice-web-comp/core/onlyoffice-manager.ts, openDocument,
+and internal/editor/x2t.ts, request association and transferable input.
+The independent implementation retains this project's typed parser/writer,
+permissions and snapshots. Plugin factories have instance-local ownership,
+unload/replacement cancellation, and late-result rejection. The exported
+standalone helpers retain their established reset/supersede behavior.
+
+Accessible focus references web-apps at f79972a400c3a696490094961772d1f86fac1b82:
+apps/common/main/lib/controller/ScreenReaderFocus.js and
+apps/common/main/lib/util/ScreenReaderHelper.js. The project keeps one semantic
+cell connected to its Canvas keyboard owner, with actual row/column indices,
+merge spans and bounded selection descriptions. Content comes from the same
+formatted view and is withheld for a denied merged range. Ant input controls
+retain editing focus. There is no second DOM table or global speech singleton.
+Real assistive-technology and browser acceptance remains deferred.

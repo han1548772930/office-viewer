@@ -11,6 +11,7 @@ import { applyDocumentBlockHostModel, documentModelForStoredBlockHost, resolveDo
 import { documentSectionIds } from './section-header-footer'
 import { documentComparisonPageProperties } from './document-review-comparison-properties'
 import type { DocumentComparisonMode, DocumentComparisonOptions, DocumentComparisonResult } from './document-review-comparison'
+import { assertDocumentComparisonNotePairs, documentComparisonNoteHostKey, documentComparisonNoteReferences, registerDocumentComparisonNoteScope } from './document-review-comparison-notes'
 
 type CompareScope = (candidate: DocumentModel, revised: DocumentModel, mode: DocumentComparisonMode, options: DocumentComparisonOptions,
   permission: DocumentPermissionContext, now: string) => DocumentComparisonResult
@@ -93,8 +94,12 @@ export function applyDocumentComparisonHosts(candidate: DocumentModel, revised: 
     || !equivalentModelData(documentComparisonPageProperties(prepared), documentComparisonPageProperties(sourceDocument))) {
     throw new Error('文档的页面、节或故事区所有权不同，尚不能保真比较或合并。')
   }
-  const incomingByKey = new Map(incoming.map(entry => [hostKey(entry.host, rightSections), entry]))
-  if (originals.length !== incomingByKey.size || originals.some(entry => !incomingByKey.has(hostKey(entry.host, leftSections)))) {
+  const leftNotes = documentComparisonNoteReferences(prepared, host => hostKey(host, leftSections)), rightNotes = documentComparisonNoteReferences(sourceDocument, host => hostKey(host, rightSections))
+  assertDocumentComparisonNotePairs(leftNotes, rightNotes)
+  const originalKey = (host: DocumentAuxiliaryBlockHost) => documentComparisonNoteHostKey(host, leftNotes, value => hostKey(value, leftSections))
+  const revisedKey = (host: DocumentAuxiliaryBlockHost) => documentComparisonNoteHostKey(host, rightNotes, value => hostKey(value, rightSections))
+  const incomingByKey = new Map(incoming.map(entry => [revisedKey(entry.host), entry]))
+  if (originals.length !== incomingByKey.size || originals.some(entry => !incomingByKey.has(originalKey(entry.host)))) {
     throw new Error('文档故事区的结构不同，尚不能保存故事区增删修订。')
   }
   const originalState = documentRevisionState(prepared), revisedState = documentRevisionState(sourceDocument)
@@ -114,14 +119,16 @@ export function applyDocumentComparisonHosts(candidate: DocumentModel, revised: 
   // scopes on one detached candidate before publishing any visible changes.
   const changes: DocumentRevisionState['changes'] = [], paragraphs: NonNullable<DocumentRevisionState['paragraphs']> = []
   const body = comparisonScope(prepared, originalState), sourceBody = comparisonScope(sourceDocument, revisedState)
+  registerDocumentComparisonNoteScope(body, leftNotes); registerDocumentComparisonNoteScope(sourceBody, rightNotes)
   const result = compareScope(body, sourceBody, mode, options, permission, now)
   prepared.blocks = body.blocks
   const bodyState = documentRevisionState(body)
   changes.push(...bodyState.changes)
   paragraphs.push(...bodyState.paragraphs ?? [])
   for (const entry of originals) {
-    const other = incomingByKey.get(hostKey(entry.host, leftSections))!
+    const other = incomingByKey.get(originalKey(entry.host))!
     const target = comparisonScope(prepared, originalState, entry.host), source = comparisonScope(sourceDocument, revisedState, other.host)
+    registerDocumentComparisonNoteScope(target, leftNotes); registerDocumentComparisonNoteScope(source, rightNotes)
     const output = compareScope(target, source, mode, options, permission, now), state = documentRevisionState(target)
     changes.push(...state.changes)
     paragraphs.push(...state.paragraphs ?? [])

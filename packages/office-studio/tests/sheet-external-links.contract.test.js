@@ -14,6 +14,7 @@ import { bindExternalWorkbookLinkRuntime, registerWorkbookExternalLinkCommands, 
 import { readFormulaCandidateDetails } from '../src/compute/formula-candidate-details.ts'
 import { recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
 import { sheetFormulaHostPolicy } from '../src/features/sheet-workbench/sheet-formula-policy.ts'
+import { requireSheetClipboardLinkSource } from '../src/api/sheet-clipboard-commands.ts'
 
 function link(filename, value) {
   const relationshipId = 'rIdLinkedWorkbook'
@@ -24,6 +25,22 @@ function link(filename, value) {
 function fixture() {
   return { ...createBlankWorkbook(), id: 'linked-test', externalLinks: { updateMode: 'userSet', links: [link('first.xlsx', 11), link('second.xlsx', 22)] } }
 }
+
+test('Paste Link rejects a reopened source lifetime and portable data even when workbook and clipboard IDs match', () => {
+  let source = fixture(), generation = 7, reads = 0
+  const snapshot = captureSheetClipboard(source, { unitId: source.id, sheetId: source.activeSheetId,
+    range: { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } }, { id: 'live-copy', historyGeneration: generation })
+  const api = { sheetClipboard: { clipboard: snapshot }, getWorkbookModel: () => source, getWorkbookIds: () => [source.id],
+    editor: { history: { captureSavepoint: () => ({ generation }) } }, assertCanCopyContent() { reads++ }, assertCanViewRange() {} }
+  assert.equal(requireSheetClipboardLinkSource(api, 'destination', snapshot), source)
+  source = cloneModel(source); source.sheets[0].cells['0:0'] = createCell(0, 0, 'updated value')
+  assert.equal(requireSheetClipboardLinkSource(api, 'destination', snapshot), source, 'content changes within the original lifetime remain linkable')
+  generation++
+  assert.throws(() => requireSheetClipboardLinkSource(api, 'destination', snapshot), /重新复制/)
+  assert.equal(reads, 2)
+  generation--
+  assert.throws(() => requireSheetClipboardLinkSource(api, 'destination', { ...snapshot, portable: true }), /本工作台/)
+})
 
 test('disconnect freezes cached direct and indirect results, then renumbers link slots without editing ordinary strings', () => {
   const workbook = fixture(), sheet = workbook.sheets[0]

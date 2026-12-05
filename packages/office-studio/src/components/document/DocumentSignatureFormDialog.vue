@@ -7,6 +7,7 @@ import { documentImageFromResource, prepareDocumentImageSource } from '../../api
 import { documentSignatureArtworkImage, paintDocumentSignatureArtwork } from '../../platform/dom/document-signature-artwork'
 import { validateDocumentSignatureArtwork, type DocumentSignatureArtwork, type DocumentSignatureStroke } from '../../features/document/services/document-signature-artwork'
 import type { DocumentSignatureLibraryStore } from '../../features/document/stores/document-signature-library-store'
+import { removeDocumentSignatureImageBackground } from '../../platform/dom/document-signature-image'
 
 const props = defineProps<{ open: boolean; disabled?: boolean; canClear?: boolean; error?: string
   fonts?: Array<string | { value: string; label?: string }>; isCurrent(): boolean
@@ -19,8 +20,9 @@ const bold = ref(false), italic = ref(false), width = ref(2), canvas = ref<HTMLC
 const strokes = ref<DocumentSignatureStroke[]>([]), undone = ref<DocumentSignatureStroke[]>([]), drawing = ref(false)
 const asset = shallowRef<DocumentImage>(), busy = ref(false), error = ref('')
 const saveSignature = ref(false), libraryError = ref('')
+const removeWhite = ref(false), uploadedAsset = shallowRef<DocumentImage>()
 const savedImages = computed(() => props.library.images(props.userId))
-let pointer: number | undefined, points = 0, pending: AbortController | undefined, preview: HTMLImageElement | undefined, generation = 0
+let pointer: number | undefined, points = 0, pending: AbortController | undefined, preview: HTMLImageElement | undefined, uploadedPreview: HTMLImageElement | undefined, generation = 0
 const unavailable = computed(() => !!props.disabled || busy.value)
 const fonts = computed(() => (props.fonts?.length ? props.fonts : ['Arial', 'Times New Roman', 'Georgia', 'cursive']).map(value => typeof value === 'string' ? { value, label: value } : value))
 const form = computed(() => ({ mode: mode.value, text: text.value, font: font.value, color: color.value, width: width.value }))
@@ -72,7 +74,11 @@ function moveStroke(event: PointerEvent) {
 }
 function undo() { endStroke(); const stroke = strokes.value.pop(); if (stroke) { points -= stroke.points.length; undone.value.push(stroke); paint() } }
 function redo() { endStroke(); const stroke = undone.value.pop(); if (stroke) { points += stroke.points.length; strokes.value.push(stroke); paint() } }
-function clearDraft() { endStroke(); text.value = ''; strokes.value = []; undone.value = []; points = 0; asset.value = undefined; if (preview) preview.src = ''; preview = undefined; paint() }
+function releaseUpload() {
+  if (preview) preview.src = ''; if (uploadedPreview) uploadedPreview.src = ''
+  preview = uploadedPreview = undefined; uploadedAsset.value = asset.value = undefined; removeWhite.value = false
+}
+function clearDraft() { endStroke(); text.value = ''; strokes.value = []; undone.value = []; points = 0; releaseUpload(); paint() }
 function setColor(value: ColorValueType) { color.value = typeof value === 'string' ? value : value.toHexString() }
 async function readImage(file: File | DocumentImage) {
   if (unavailable.value || !props.isCurrent()) return
@@ -84,13 +90,34 @@ async function readImage(file: File | DocumentImage) {
     const image = decoded = new Image(); image.src = resource.source
     await image.decode()
     if (!current()) { image.src = ''; return }
-    if (preview) preview.src = ''
-    preview = image; asset.value = documentImageFromResource(resource, { alt: saved ? file.alt : file.name,
+    releaseUpload()
+    uploadedPreview = preview = image; uploadedAsset.value = asset.value = documentImageFromResource(resource, { alt: saved ? file.alt : file.name,
       width: saved ? file.width : Math.min(300, resource.width), ...(saved ? { height: file.height } : {}) }); paint()
   } catch (reason) { if (current()) error.value = reason instanceof Error ? reason.message : String(reason) }
   finally { if (decoded && decoded !== preview) decoded.src = ''; if (pending === active) { pending = undefined; busy.value = false } }
 }
 function beforeUpload(file: File): false { void readImage(file); return false }
+async function changeBackground(enabled: boolean) {
+  if (unavailable.value || composing.value || !uploadedPreview || !uploadedAsset.value || !props.isCurrent()) return
+  removeWhite.value = enabled
+  if (!enabled) {
+    if (preview && preview !== uploadedPreview) preview.src = ''
+    preview = uploadedPreview; asset.value = uploadedAsset.value; paint(); return
+  }
+  const version = ++generation, active = new AbortController(), original = uploadedAsset.value, source = uploadedPreview
+  pending?.abort(); pending = active; busy.value = true; error.value = ''
+  const current = () => !active.signal.aborted && version === generation && props.open && props.isCurrent() && original === uploadedAsset.value
+  let decoded: HTMLImageElement | undefined
+  try {
+    const value = await removeDocumentSignatureImageBackground(source, original, { signal: active.signal, isCurrent: current })
+    const image = decoded = new Image(); image.src = value.src; await image.decode()
+    if (!current()) return
+    if (preview && preview !== source) preview.src = ''
+    preview = image; asset.value = value; paint()
+  } catch (reason) {
+    if (current()) { error.value = reason instanceof Error ? reason.message : String(reason); removeWhite.value = false; asset.value = original; preview = source; paint() }
+  } finally { if (decoded && decoded !== preview) decoded.src = ''; if (pending === active) { pending = undefined; busy.value = false } }
+}
 function refreshLibrary() {
   libraryError.value = ''
   try { props.library.read(props.userId) } catch (reason) { libraryError.value = reason instanceof Error ? reason.message : String(reason) }
@@ -113,13 +140,17 @@ function apply(clear = false) {
     if (props.apply(image)) emit('update:open', false)
   } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
 }
-function cancelTasks() { generation++; pending?.abort(); pending = undefined; busy.value = false; endStroke() }
+function cancelTasks() {
+  generation++; pending?.abort()
+  if (pending && removeWhite.value) { removeWhite.value = false; asset.value = uploadedAsset.value; preview = uploadedPreview }
+  pending = undefined; busy.value = false; endStroke()
+}
 watch(() => [props.open, props.userId] as const, ([open]) => { cancelTasks(); clearDraft(); composing.value = false; if (open) {
   error.value = ''; mode.value = 'type'; saveSignature.value = false; refreshLibrary(); void nextTick(paint)
 } }, { immediate: true })
 watch([mode, text, font, color, bold, italic], () => { endStroke(); void nextTick(paint) })
 watch(() => props.disabled, disabled => { if (disabled) cancelTasks() })
-onBeforeUnmount(() => { cancelTasks(); if (preview) preview.src = ''; if (canvas.value) { canvas.value.width = 0; canvas.value.height = 0 } })
+onBeforeUnmount(() => { cancelTasks(); releaseUpload(); if (canvas.value) { canvas.value.width = 0; canvas.value.height = 0 } })
 </script>
 
 <template>
@@ -143,6 +174,7 @@ onBeforeUnmount(() => { cancelTasks(); if (preview) preview.src = ''; if (canvas
       <FormItem v-if="mode === 'upload'" label="签名图片"><Upload accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" :show-upload-list="false" :before-upload="beforeUpload" :disabled="unavailable">
         <Button :disabled="unavailable" :loading="busy">选择图片</Button>
       </Upload></FormItem>
+      <FormItem v-if="mode === 'upload'" label="图片处理"><Checkbox :checked="removeWhite" :disabled="unavailable || composing || !uploadedAsset" @update:checked="changeBackground">移除白色背景</Checkbox></FormItem>
       <FormItem label="签名预览"><canvas ref="canvas" class="signature-canvas" :style="{ borderColor: token.colorBorder }" role="img" :aria-label="mode === 'draw' ? '手写签名画布；也可使用键入方式' : '签名预览'"
         @pointerdown="startStroke" @pointermove="moveStroke" @pointerup="endStroke" @pointercancel="endStroke" @lostpointercapture="endStroke" /></FormItem>
       <Space><Button v-if="mode === 'draw'" :disabled="!strokes.length || unavailable" @click="undo">撤销笔画</Button><Button v-if="mode === 'draw'" :disabled="!undone.length || unavailable" @click="redo">重做笔画</Button>

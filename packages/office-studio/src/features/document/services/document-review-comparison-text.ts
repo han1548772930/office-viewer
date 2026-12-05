@@ -5,7 +5,7 @@ import { documentId, runText } from '../model/document-model'
 import { normalizeDocumentHighlight } from '../model/document-highlight'
 import { comparisonRecord } from './document-review-comparison-properties'
 import { documentRevisionInlineText, sortDocumentRevisions, type DocumentTrackedRevision } from '../model/document-revisions'
-import { documentComparisonUtf16Range, type DocumentComparisonSpan } from './document-review-diff'
+import { documentComparisonSpans, documentComparisonUtf16Range, type DocumentComparisonGranularity, type DocumentComparisonSpan } from './document-review-diff'
 
 export type ComparisonAuthor = Pick<DocumentTrackedRevision, 'author' | 'authorId' | 'date'>
 type Branch = 'original' | 'revised' | 'comparison'
@@ -219,4 +219,25 @@ export function materializeComparison(base: ComparisonText, source: ReviewOperat
     if (seen.has(run.id)) return { ...run, id: documentId('run') }
     seen.add(run.id); return run
   }), changes: sortDocumentRevisions(changes) }
+}
+
+/** One text interval between structural anchors uses exactly the same diff,
+ * branch projection and conflict rules as an ordinary whole paragraph. */
+export function compareDocumentComparisonRuns(beforeRuns: readonly InlineRun[], afterRuns: readonly InlineRun[],
+  oldChanges: DocumentTrackedRevision[], sourceChanges: DocumentTrackedRevision[], blockId: string,
+  options: { combine: boolean; granularity: DocumentComparisonGranularity; author: ComparisonAuthor;
+    spendCells(count: number): void; spendOperations(count: number): void }): { runs: InlineRun[]; changes: DocumentTrackedRevision[] } {
+  const oldVisible = new ComparisonText(beforeRuns), revisedVisible = new ComparisonText(afterRuns)
+  const original = options.combine || oldChanges.length ? projectComparisonBranch(oldVisible, oldChanges, 'original') : undefined
+  const source = options.combine || sourceChanges.length ? projectComparisonBranch(revisedVisible, sourceChanges, 'revised') : undefined
+  const before = options.combine ? original!.base : oldVisible, after = options.combine ? source!.base : revisedVisible
+  const spans = documentComparisonSpans(before.text, after.text, options.granularity, options.spendCells)
+  const equal = comparisonEqualSpans(before, after, spans)
+  const operations = comparisonTextOperations(before, after, spans, options.author)
+  if (options.combine) {
+    for (const operation of original!.operations) operations.push(operation)
+    for (const operation of mapRevisedOperations(source!.operations, equal, before)) operations.push(operation)
+  }
+  options.spendOperations(operations.length)
+  return materializeComparison(before, operations, blockId)
 }

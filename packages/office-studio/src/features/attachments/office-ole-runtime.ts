@@ -3,7 +3,7 @@ import type { OfficeStudio } from '../../api/office-studio'
 import type { Disposable } from '../../api/events'
 import type { DocumentModel, WorkbookModel } from '../../domain/model'
 import type { ImportedOfficeModel } from '../../parser/contracts'
-import { createOfficeParserClient, type ImportOptions, type OfficeParserClient } from '../../services/wasmAdapter'
+import type { ImportOptions, OfficeParserClient } from '../../services/wasmAdapter'
 import { OfficeOleError, officeOleOfficeType, normalizeOfficeOleOnlineUnit, type OfficeOleFile,
   type OfficeOleOnlineUnit, type OfficeOleStage } from '../../domain/office-ole-attachment'
 import { officeServerPluginForUnit } from '../collaboration/office-server-plugin'
@@ -53,7 +53,7 @@ export class OfficeOleRuntime implements Disposable {
   private readonly subscriptions: Disposable[] = []
   private previewRelease?: () => void
   private previewOwner?: Pending
-  private parser?: OfficeParserClient
+  private readonly parsers = new Set<OfficeParserClient>()
   private disposed = false
   private readonly studio: OfficeStudio
   readonly config: OfficeOleConfig
@@ -118,10 +118,12 @@ export class OfficeOleRuntime implements Disposable {
   private canCopy(target: OfficeOleTarget): boolean {
     try { assertOfficeOleAccess(this.studio, target, 'copy'); return true } catch { return false }
   }
-  private parse(file: File, options: ImportOptions): Promise<ImportedOfficeModel> {
+  private async parse(file: File, options: ImportOptions): Promise<ImportedOfficeModel> {
     if (this.config.convertOffice) return this.config.convertOffice(file, options)
-    this.parser ??= createOfficeParserClient()
-    return this.parser.parse(file, options)
+    const parser = this.studio.createParserClient()
+    this.parsers.add(parser)
+    try { return await parser.parse(file, options) }
+    finally { this.parsers.delete(parser); parser.dispose() }
   }
   async preview(target: OfficeOleTarget): Promise<void> {
     if (!this.capabilities(target).preview) throw new OfficeOleError('OLE_PREVIEW_UNAVAILABLE', this.capabilities(target).reason ?? '附件预览不可用。')
@@ -265,7 +267,9 @@ export class OfficeOleRuntime implements Disposable {
     for (const owner of this.pending.values()) owner.controller.abort()
     this.pending.clear(); this.created.clear(); this.tasks.value = []
     releaseOfficeOleCreations(this.studio)
-    this.closePreview(); this.parser?.dispose(); this.parser = undefined
+    this.closePreview()
+    for (const parser of this.parsers) parser.dispose()
+    this.parsers.clear()
     for (const subscription of this.subscriptions.splice(0)) subscription.dispose()
   }
 }

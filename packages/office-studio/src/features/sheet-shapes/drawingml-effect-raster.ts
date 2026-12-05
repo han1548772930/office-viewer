@@ -8,6 +8,8 @@ import { parseColor } from '../../rendering/geometry'
 
 export interface DrawingMLEffectRasterOptions extends ShapeSurfaceOptions {
   signal?: AbortSignal
+  sourceTransform?: 'signatureWhiteRemoval'
+  isCurrent?(): boolean
   sources?: Partial<Record<'fill' | 'line' | 'fillLine' | 'children', HTMLCanvasElement>>
   paintFill?(target: CanvasRenderingContext2D, fill: SheetShapeFill): void
   onMetrics?(metrics: DrawingMLEffectRasterMetrics): void
@@ -24,7 +26,7 @@ let compute: OfficeComputeClient | undefined, owners = 0
 export async function applyDrawingMLEffectRaster(canvas: HTMLCanvasElement, graph: DrawingMLEffectGraph,
   options: DrawingMLEffectRasterOptions): Promise<void> {
   assertDrawingMLEffectGraph(graph, fill => { if (!fill || typeof fill !== 'object') throw new TypeError('效果填充无效。') })
-  if (options.signal?.aborted) throw new DOMException('效果已取消。', 'AbortError')
+  if (options.signal?.aborted || options.isCurrent?.() === false) throw new DOMException('效果已取消。', 'AbortError')
   const target = canvas.getContext('2d')
   if (!target) throw new Error('无法读取效果源画布。')
   const width = canvas.width, height = canvas.height, bytes = width * height * 4
@@ -74,10 +76,11 @@ export async function applyDrawingMLEffectRaster(canvas: HTMLCanvasElement, grap
   try {
     const result = await client.submit({ kind: 'drawingmlEffects', layers: packed, params: { schemaVersion: 1, width, height,
       shapeWidth: options.width, shapeHeight: options.height, originX: options.originX, originY: options.originY,
-      ratioX: options.ratioX, ratioY: options.ratioY, rotation: options.rotation ?? 0, layerCount, sources, fills, graph: normalized } },
+      ratioX: options.ratioX, ratioY: options.ratioY, rotation: options.rotation ?? 0, ...(options.sourceTransform ? { sourceTransform: options.sourceTransform } : {}),
+      layerCount, sources, fills, graph: normalized } },
     { documentId, modelRevision: 0, ownership: 'transfer', signal: options.signal, priority: 'interactive',
       memoryBudgetBytes: Math.min(client.memoryBudgetBytes, Math.max(1, options.budget)) }).promise
-    if (options.signal?.aborted || canvas.width !== width || canvas.height !== height || !client.isCurrent(result)) throw new DOMException('效果宿主已失效。', 'AbortError')
+    if (options.signal?.aborted || options.isCurrent?.() === false || canvas.width !== width || canvas.height !== height || !client.isCurrent(result)) throw new DOMException('效果宿主已失效。', 'AbortError')
     if (result.output.kind !== 'drawingmlEffects') throw new Error('效果计算结果类型不匹配。')
     const output = target.createImageData(width, height); output.data.set(result.output.pixels)
     target.putImageData(output, 0, 0)

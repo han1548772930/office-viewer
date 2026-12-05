@@ -143,11 +143,15 @@ function restoreRecentOriginals(current: WorkbookModel, recent: SheetClipboardRe
 /** A portable clipboard cannot authorize a live source, even if it claims an open workbook ID. */
 export function requireSheetClipboardLinkSource(api: OfficeStudio, destinationId: string, snapshot: SheetClipboardSnapshot): WorkbookModel {
   const source = snapshot.source
-  if (!source || snapshot.copyType !== 'copy' || snapshot.formulaOnly || snapshot.externalFormat || api.sheetClipboard.clipboard?.id !== snapshot.id) {
+  if (!source || snapshot.copyType !== 'copy' || snapshot.formulaOnly || snapshot.externalFormat || snapshot.portable || api.sheetClipboard.clipboard?.id !== snapshot.id) {
     throw new Error('只能链接本工作台中普通复制的单元格。')
   }
   const workbook = api.getWorkbookModel(source.unitId), sheet = workbook?.sheets.find(sheet => sheet.id === source.sheetId)
   if (!workbook || !sheet || sheet.name !== source.sheetName) throw new Error('源工作簿或工作表已关闭或改名，请重新复制。')
+  // Copy values may survive closing a workbook. A live Paste Link must not
+  // silently bind them to another lifetime that happens to reuse its IDs.
+  if (source.historyGeneration !== undefined && source.historyGeneration !== api.editor.history.captureSavepoint(source.unitId).generation)
+    throw new Error('源工作簿已关闭或重新打开，请重新复制后粘贴链接。')
   api.assertCanCopyContent(source.unitId)
   api.assertCanViewRange(source.unitId, source.sheetId, source.range)
   if (source.unitId !== destinationId) {

@@ -21,6 +21,7 @@ import { sheetWheelZoomRatio, sheetZoomPercent } from '../../domain/sheet-zoom.t
 import type { SheetFormulaReferenceCanvasState } from '../../features/sheet-workbench/sheet-formula-reference-pick.ts'
 import type { GridHit, GridRange, GridViewport, SpreadsheetRenderSheet } from '../../rendering/spreadsheet/layout'
 import { cellAddress, GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, parseAddress, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout'
+import { accessibleSheetCell, accessibleSheetRanges } from '../../rendering/spreadsheet/accessibility.ts'
 import { composeSpreadsheetScene, createSpreadsheetCellPaint, createSpreadsheetSceneLayers, displayCell, sheetNumberFormatPreviewPatternAt } from '../../rendering/spreadsheet/scene'
 import { hitsSheetCellTextHyperlink } from '../../rendering/spreadsheet/cell-text.ts'
 import { sheetRichTextHyperlinks } from '../../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
@@ -477,14 +478,14 @@ const scene = computed(() => {
   result.commands.push(...(editor?.commands.filter(command => caretVisible.value || command !== editor.caret) ?? []))
   return result
 })
+const accessibilityOwner = useId()
+const accessibleCell = computed(() => accessibleSheetCell(props.sheet, geometry.value, props.selectedKey, props.currentUserId ?? 'local-user'))
+const accessibleCellId = computed(() => accessibleCell.value
+  ? `${accessibilityOwner}-${encodeURIComponent(props.workbookId ?? '')}-${encodeURIComponent(props.sheet.id)}-${accessibleCell.value.key}` : undefined)
+const accessibleRanges = computed(() => accessibleSheetRanges(props.selectedRanges, props.selectedRange))
 const selectedCellText = computed(() => {
-  const position = parseAddress(props.selectedKey)
-  if (!position) return ''
-  const merge = geometry.value.mergeAt(position.row, position.column)
-  const range = merge ? { startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn }
-    : { startRow: position.row, endRow: position.row, startCol: position.column, endCol: position.column }
-  const userId = props.currentUserId ?? 'local-user'
-  if (!canViewWorksheetProtection(props.sheet, userId) || !canViewProtectedRanges(props.sheet, [range], userId)) return ''
+  const position = accessibleCell.value
+  if (!position?.readable) return ''
   const preview = sheetNumberFormatPreviewPatternAt(props.numberFormatPreview, position.row, position.column)
   return displayCell(sheetViewCellAt(props.sheet, position.row, position.column), props.sheet.date1904, region.value, preview)
 })
@@ -2951,7 +2952,11 @@ onUnmounted(() => { disposed = true; stopCaretBlink(); reducedMotionQuery?.remov
 <template>
   <div ref="root" class="spreadsheet-canvas"
     :class="{ 'format-painter-active': Boolean(formatPainter), 'fill-handle-hovered': fillHandleHovered, 'rich-text-editor-active': useRichTextEditor && !composing }"
-    :style="themeStyle" role="grid" aria-label="工作表画布" :aria-rowcount="sheet.rowCount" :aria-colcount="sheet.columnCount" :aria-busy="sparklineSamples.pending.value || conditionalStatistics.pending.value || conditionalExpressions.pending.value" tabindex="0"
+    :style="themeStyle" :role="sheet.chartSheet ? 'group' : 'grid'" :aria-label="translate('sheet.canvas', '工作表画布')"
+    :aria-rowcount="sheet.chartSheet ? undefined : sheet.rowCount" :aria-colcount="sheet.chartSheet ? undefined : sheet.columnCount"
+    :aria-readonly="sheet.chartSheet ? undefined : Boolean(readOnly)" :aria-multiselectable="sheet.chartSheet ? undefined : true"
+    :aria-activedescendant="editingKey ? undefined : accessibleCellId" :aria-describedby="accessibleCell ? `${accessibilityOwner}-selection` : undefined"
+    :aria-busy="sparklineSamples.pending.value || conditionalStatistics.pending.value || conditionalExpressions.pending.value" tabindex="0"
     @keydown.capture="onEditorKeydownCapture" @keydown="onKeydown" @keyup.capture="onEditorSelectionCapture" @keyup="onRootKeyup"
     @beforeinput.capture="onBeforeInputCapture" @input.capture="onNativeInputCapture"
     @compositionstart.capture="onCompositionCapture($event, true)" @compositionend.capture="onCompositionCapture($event, false)"
@@ -2962,7 +2967,7 @@ onUnmounted(() => { disposed = true; stopCaretBlink(); reducedMotionQuery?.remov
     @copy="event => onClipboard(event, 'copy')" @cut="event => onClipboard(event, 'cut')"
     @paste.capture="onEditorPasteCapture" @paste="event => onClipboard(event, 'paste')" @wheel="onWheel">
     <div ref="scroller" class="canvas-scroll" @scroll="onScroll"><div :style="fullSize" /></div>
-    <div ref="canvasHost" class="canvas-surface" :style="{ width: `${viewport.width}px`, height: `${viewport.height}px` }" />
+    <div ref="canvasHost" class="canvas-surface" aria-hidden="true" :style="{ width: `${viewport.width}px`, height: `${viewport.height}px` }" />
     <slot name="overlay" :geometry="geometry" :viewport="viewport" :scrollHost="scrollEmbeddedHost" :cancelGesture="clearPointerGesture" :focusGrid="focus" :hostPointer="beginEmbeddingHostGesture" />
     <SheetHyperlinkPopup v-if="hyperlinkHover" :link="hyperlinkHover" :editable="hyperlinkHoverEditable"
       @enter="keepHyperlinkPopup" @leave="hideHyperlinkPopupSoon"
@@ -3109,7 +3114,15 @@ onUnmounted(() => { disposed = true; stopCaretBlink(); reducedMotionQuery?.remov
       <Input.TextArea v-if="useMultilineEditor" :rows="1" :auto-size="false" :change-on-composing="true" :styles="editTextAreaStyles" :wrap="sheetCellWrapStrategy(editedCell) === 'wrap' ? 'soft' : 'off'" variant="borderless" spellcheck="false" aria-label="单元格编辑" @change="onTextAreaChange" />
     </AutoComplete>
     <span v-if="!readOnly && editingKey && editLayout && !formatPainter" class="canvas-cell-fill-handle" :style="fillHandleStyle" aria-hidden="true" @pointerdown="onEditorFillPointerDown" />
-    <div class="a11y-cell" role="row"><span role="gridcell" aria-selected="true" :aria-invalid="selectedValidationFeedback?.issues.length ? 'true' : undefined">{{ selectedKey }} {{ selectedCellText }}</span></div>
+    <div v-if="accessibleCell" :key="accessibleCellId" class="a11y-cell" role="row" :aria-rowindex="accessibleCell.row + 1">
+      <span :id="accessibleCellId" role="gridcell" aria-selected="true" :aria-colindex="accessibleCell.column + 1"
+        :aria-rowspan="accessibleCell.rowSpan > 1 ? accessibleCell.rowSpan : undefined" :aria-colspan="accessibleCell.columnSpan > 1 ? accessibleCell.columnSpan : undefined"
+        :aria-invalid="accessibleCell.readable && selectedValidationFeedback?.issues.length ? 'true' : undefined"
+        :aria-readonly="readOnly || !accessibleCell.readable ? true : undefined">{{ accessibleCell.key }} {{ accessibleCell.readable ? selectedCellText || translate('sheet.empty-cell', '空白') : translate('sheet.cell-unavailable', '无权查看') }}</span>
+    </div>
+    <span v-if="accessibleCell" :id="`${accessibilityOwner}-selection`" class="a11y-cell">
+      {{ sheet.name }}；{{ translate('sheet.selected-ranges', '选区') }} {{ accessibleRanges.addresses.join('；') || accessibleCell.key }}<template v-if="accessibleRanges.omitted">；{{ accessibleRanges.omitted }} {{ translate('sheet.more-selected-ranges', '个其他选区') }}</template>
+    </span>
     <Alert v-if="surfaceError" class="canvas-surface-error" type="error" :title="`画布初始化失败：${surfaceError}`" show-icon />
     <SheetContextMenu
       v-if="contextMenuContext"

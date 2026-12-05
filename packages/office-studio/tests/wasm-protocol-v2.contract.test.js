@@ -4,8 +4,8 @@ import { createWasmTaskControl, isWasmTaskControl, isWasmTaskMetrics, matchesWas
 import { initializeParserWasm, initializeWriterWasm } from '../src/parser/wasm-modules.ts'
 import { initializeComputeWasm } from '../src/compute/wasm.worker.ts'
 import { OfficeComputeClient } from '../src/compute/client.ts'
-import { parseOfficeFile, resetParser } from '../src/services/wasmAdapter.ts'
-import { exportOfficeModel, resetOfficeWriter } from '../src/services/exportService.ts'
+import { parseOfficeFile, resetParser, createOfficeParserClient } from '../src/services/wasmAdapter.ts'
+import { exportOfficeModel, resetOfficeWriter, createOfficeWriterClient } from '../src/services/exportService.ts'
 import { OfficeConversionService } from '../src/api/office-conversion.ts'
 import { needsNativeWriterSnapshot } from '../src/parser/export-contracts.ts'
 import { estimateTaskMemory } from '../src/compute/tasks.ts'
@@ -356,6 +356,7 @@ test('parse rejects results from a different unit and releases the Worker', asyn
 
 function remoteConversion() {
   return new OfficeConversionService({ currentUserId: 'remote-reader', isDisposed: false,
+    createParserClient: createOfficeParserClient,
     events: { addEvent: () => ({ dispose() {} }) } })
 }
 
@@ -466,4 +467,28 @@ test('export accepts one complete owned output buffer and structured warnings', 
   assert.equal(result.bytes, bytes)
   assert.deepEqual(result.context, request.context)
   assert.deepEqual(result.warnings, warnings)
+})
+
+
+test('writer owners isolate cancellation and standalone resets from concurrent instance exports', async () => {
+  const first = createOfficeWriterClient(), second = createOfficeWriterClient()
+  try {
+    const firstModel = { ...createBlankWorkbook(), id: 'first-owner' }, secondModel = { ...createBlankWorkbook(), id: 'second-owner' }
+    const a = first.exportModel('workbook', firstModel, { format: 'csv' })
+    const rejected = assert.rejects(a, error => error.code === 'CANCELLED')
+    const b = second.exportModel('workbook', secondModel, { format: 'csv' })
+    const [firstWorker, secondWorker] = workers
+    assert.equal(workers.length, 2)
+    first.dispose(); await rejected
+    resetOfficeWriter()
+    assert.equal(firstWorker.terminated, true)
+    assert.equal(secondWorker.terminated, false)
+    const request = secondWorker.messages[0]
+    secondWorker.send({ type: 'success', context: request.context, bytes: new Uint8Array([65]), warnings: [], metrics: {
+      elapsedMs: 1, boundary: copies({ outputCopies: 1, outputBytes: 1 }),
+      transport: transport({ outputTransfers: 1, outputBytes: 1 }),
+    } })
+    assert.equal((await b).context.unitId, 'second-owner')
+    await assert.rejects(first.exportModel('workbook', firstModel, { format: 'csv' }), error => error.code === 'DISPOSED')
+  } finally { first.dispose(); second.dispose() }
 })

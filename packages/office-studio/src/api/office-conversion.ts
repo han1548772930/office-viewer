@@ -7,7 +7,7 @@ import { documentToPublicSnapshot } from './document-output'
 import { workbookToPublicSnapshot } from './workbook-snapshot'
 import { prepareDocumentSnapshotInput } from '../features/document/services/document-snapshot-preparation'
 import { prepareWorkbookSheetImageInput } from '../features/sheet-images/sheet-image-input-preparation'
-import { parseOfficeFile, parseOwnedOfficeBuffer, type ImportOptions } from '../services/wasmAdapter'
+import type { ImportOptions, OfficeParserClient } from '../services/wasmAdapter'
 import { DEFAULT_WASM_TASK_BUDGET } from '../platform/wasm/task-protocol'
 import { OFFICE_EXPORT_COMMANDS, type OfficeExportCommandInput } from './office-export-commands'
 import type { ExportOutcome } from '../parser/export-contracts'
@@ -89,19 +89,19 @@ async function readRemoteSource(source: string, task: ConversionTask, maximum: n
   return { bytes: bytes.buffer, type }
 }
 
-async function parseConversionSource(source: File | string, kind: 'workbook' | 'document', task: ConversionTask, options: ImportOptions) {
+async function parseConversionSource(source: File | string, kind: 'workbook' | 'document', task: ConversionTask, options: ImportOptions, parser: OfficeParserClient) {
   task.current()
   const parseOptions = (): ImportOptions => ({ ...options, timeoutMs: task.remaining(), signal: task.signal,
     isCurrent: context => { task.current(); return options.isCurrent?.(context) ?? true } })
   if (typeof source !== 'string') {
     if (!(source instanceof File)) throw new TypeError('导入源必须是 File 或可读取的 URL。')
-    return parseOfficeFile(source, parseOptions())
+    return parser.parse(source, parseOptions())
   }
   const maximum = Math.min(options.budget?.maxInputBytes ?? DEFAULT_WASM_TASK_BUDGET.maxInputBytes,
     options.budget?.maxWorkingBytes ?? DEFAULT_WASM_TASK_BUDGET.maxWorkingBytes)
   if (!Number.isSafeInteger(maximum) || maximum < 1) throw new OfficeConversionError('WASM_MEMORY_LIMIT', '远程 Office 文件超过导入预算。')
   const { bytes, type } = await readRemoteSource(source, task, maximum)
-  return parseOwnedOfficeBuffer(fileNameFromUrl(source, kind, type), bytes, parseOptions())
+  return parser.parse({ name: fileNameFromUrl(source, kind, type), size: bytes.byteLength, arrayBuffer: async () => bytes }, parseOptions())
 }
 
 /** Local Facade conversion owns cancellation and output permissions while
@@ -166,7 +166,10 @@ export class OfficeConversionService {
   }
   async importSheetToSnapshot(source: File | string, options: ImportOptions = {}): Promise<UniverWorkbookData> {
     return this.run(options, async task => {
-      const result = await parseConversionSource(source, 'workbook', task, options)
+      const parser = this.studio.createParserClient()
+      let result
+      try { result = await parseConversionSource(source, 'workbook', task, options, parser) }
+      finally { parser.dispose() }
       task.current()
       if (result.kind !== 'workbook') throw new OfficeConversionError('IMPORT_KIND_MISMATCH', '导入文件不是工作簿。')
       return workbookToPublicSnapshot(result.model)
@@ -175,7 +178,10 @@ export class OfficeConversionService {
   async importDocToSnapshot(source: File | string, options: IExchangeDocImportOption = {}): Promise<UniverDocumentData> {
     if (options.docType !== undefined && !['modern', 'traditional'].includes(options.docType)) throw new TypeError('文档导入模式无效。')
     return this.run(options, async task => {
-      const result = await parseConversionSource(source, 'document', task, options)
+      const parser = this.studio.createParserClient()
+      let result
+      try { result = await parseConversionSource(source, 'document', task, options, parser) }
+      finally { parser.dispose() }
       task.current()
       if (result.kind !== 'document') throw new OfficeConversionError('IMPORT_KIND_MISMATCH', '导入文件不是文档。')
       if (options.docType !== undefined) result.model.metadata = { ...result.model.metadata, documentFlavor: options.docType === 'modern' ? 2 : 1, documentFlavorContract: 'univer' }

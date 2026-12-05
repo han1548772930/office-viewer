@@ -55,6 +55,14 @@ interface PendingExport {
   reject(error: OfficeExportError): void
   release(): void
 }
+export interface OfficeWriterClient {
+  exportModel(kind: OfficeKind, model: WorkbookModel | DocumentModel, options?: ExportOptions): Promise<ExportOutcome>
+  dispose(): void
+}
+/** An owner contains both preparation and Worker state. Closing one document
+ * or instance must not interrupt another owner's PDF or Office export. */
+export function createOfficeWriterClient(): OfficeWriterClient {
+let disposed = false
 let worker: Worker | undefined
 let pending: PendingExport | undefined
 let exportGeneration = 0
@@ -124,7 +132,8 @@ function ensureWorker(): Worker {
   return instance
 }
 
-export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel | DocumentModel, options: ExportOptions = {}): Promise<ExportOutcome> {
+async function exportModel(kind: OfficeKind, model: WorkbookModel | DocumentModel, options: ExportOptions = {}): Promise<ExportOutcome> {
+  if (disposed) throw new OfficeExportError('DISPOSED', 'Office 写出器已释放')
   if (model.kind !== kind) throw new OfficeExportError('EXPORT_INVALID_INPUT', '导出类型与当前模型不一致')
   const format = options.format ?? (kind === 'workbook' ? 'xlsx' : 'docx')
   if (kind === 'workbook' ? !['xlsx', 'csv', 'tsv', 'pdf'].includes(format) : !['docx', 'pdf'].includes(format)) throw new OfficeExportError('EXPORT_INVALID_INPUT', '导出格式与当前模型不一致')
@@ -251,10 +260,20 @@ export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel |
     } catch (error) { fail(exportFailure(error), task) }
   })
 }
-export function resetOfficeWriter(): void {
+return { exportModel, dispose() {
+  if (disposed) return
+  disposed = true
   exportGeneration++; exportPreparation?.abort(); exportPreparation = undefined
-  fail(new OfficeExportError('CANCELLED', 'Office 写出器已重置'))
+  fail(new OfficeExportError('CANCELLED', 'Office 写出器已关闭'))
+} }
 }
+// Standalone exports retain the established reset/supersede contract. Instance
+// commands bind their own factory and never use this owner.
+let applicationWriter = createOfficeWriterClient()
+export function exportOfficeModel(kind: OfficeKind, model: WorkbookModel | DocumentModel, options: ExportOptions = {}): Promise<ExportOutcome> {
+  return applicationWriter.exportModel(kind, model, options)
+}
+export function resetOfficeWriter(): void { applicationWriter.dispose(); applicationWriter = createOfficeWriterClient() }
 
 export function officeDownloadName(model: WorkbookModel | DocumentModel, kind: OfficeKind): string {
   const base = model.name.replace(/\.[^.]+$/, '') || (kind === 'workbook' ? '未命名工作簿' : '未命名文档')

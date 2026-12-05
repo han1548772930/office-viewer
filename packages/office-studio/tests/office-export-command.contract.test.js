@@ -8,16 +8,19 @@ import { createWasmTaskControl } from '../src/platform/wasm/task-protocol.ts'
 // Command-owner drafts; writer/browser/Office acceptance is tested separately.
 const writer = vi.hoisted(() => ({ execute: vi.fn() }))
 vi.mock('../src/services/exportService.ts', async original => ({ ...await original(),
-  exportOfficeModel: (...args) => writer.execute(...args) }))
+  createOfficeWriterClient: () => ({ exportModel: (...args) => writer.execute(...args), dispose() {} }) }))
 const studios = []
 function fixture() {
   const studio = new OfficeStudio(); studios.push(studio)
   return { studio, input: { model: studio.getWorkbookModel(studio.activeWorkbookId) } }
 }
 function output(model, options) {
-  const context = createWasmTaskControl('export', 'export-command', model.id, options.modelRevision)
+  const context = createWasmTaskControl('export', 'export-command', model.id, options.modelRevision, options.budget)
   assert.equal(options.isCurrent(context), true)
-  return { bytes: new Uint8Array([1]), warnings: [], context, metrics: {} }
+  return { bytes: new Uint8Array([1]), warnings: [], context, metrics: { elapsedMs: 0,
+    boundary: { inputCopies: 0, inputBytes: 0, outputCopies: 0, outputBytes: 0, rustBufferClones: 0, controlDtoConversions: 0, jsonConversions: 0 },
+    transport: { inputTransfers: 0, inputBytes: 0, outputTransfers: 0, outputBytes: 0, structuredResultMessages: 0 },
+  } }
 }
 function deferredWriter() {
   let started, complete
@@ -93,7 +96,7 @@ test('live content edits, same-id reopening, identity, registry and watermark ch
     if (change === 'watermark') studio.setInstanceSheetWatermark(null)
     if (change === 'abort') controller.abort()
     assert.throws(() => captured.options.isCurrent(createWasmTaskControl('export', 'probe', captured.model.id, 0)),
-      error => error.code === (change === 'abort' ? 'EXPORT_CANCELLED' : 'EXPORT_STALE_RESULT'))
+      error => change === 'abort' ? ['CANCELLED', 'EXPORT_CANCELLED'].includes(error.code) : error.code === 'EXPORT_STALE_RESULT')
     job.complete()
     await assert.rejects(() => request, error => error.code === (change === 'abort' ? 'EXPORT_CANCELLED' : 'EXPORT_STALE_RESULT'))
   }

@@ -34,6 +34,7 @@ pub struct DrawingMLEffectStepper {
     transfer: BoundaryCopyStats,
     width: usize,
     height: usize,
+    source_transform: Option<String>,
 }
 
 #[wasm_bindgen]
@@ -72,6 +73,7 @@ pub fn create_drawingml_effects(
         &mut transfer,
     )?;
     let (width, height) = (control.params.width, control.params.height);
+    let source_transform = control.params.source_transform.clone();
     let inner = DrawingMLEffects::new(
         layers,
         control.params,
@@ -84,6 +86,7 @@ pub fn create_drawingml_effects(
         transfer,
         width,
         height,
+        source_transform,
     })
 }
 
@@ -113,6 +116,7 @@ impl DrawingMLEffectStepper {
             transfer: self.transfer.clone(),
             width: self.width,
             height: self.height,
+            source_transform: self.source_transform.clone(),
         })
     }
 }
@@ -124,6 +128,7 @@ pub struct DrawingMLEffectResult {
     transfer: BoundaryCopyStats,
     width: usize,
     height: usize,
+    source_transform: Option<String>,
 }
 
 #[wasm_bindgen]
@@ -140,6 +145,8 @@ impl DrawingMLEffectResult {
             width: usize,
             height: usize,
             byte_length: usize,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            source_transform: Option<&'a str>,
             transfer: &'a BoundaryCopyStats,
         }
         self.transfer.control_dto_conversions += 1;
@@ -149,6 +156,7 @@ impl DrawingMLEffectResult {
             width: self.width,
             height: self.height,
             byte_length: self.bytes.len(),
+            source_transform: self.source_transform.as_deref(),
             transfer: &self.transfer,
         })
     }

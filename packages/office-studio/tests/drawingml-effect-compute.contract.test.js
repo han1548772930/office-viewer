@@ -48,6 +48,7 @@ test('effect result guard rejects a stale engine, mismatched dimensions and alia
 
 test('effect cancellation after a real scheduler yield releases the retained kernel before finish', async () => {
   const input = task(), context = createWasmTaskControl('drawingmlEffects', 'effect-2', 'doc-1', 5)
+  input.params.sourceTransform = 'signatureWhiteRemoval'
   let aborted = false, freed = 0, finished = 0, steps = 0
   const loaded = { memory: new WebAssembly.Memory({ initial: 1 }), module: {
     compute_yield: async () => { aborted = true }, create_drawingml_effects: () => ({
@@ -56,4 +57,15 @@ test('effect cancellation after a real scheduler yield releases the retained ker
   } }
   await assert.rejects(calculateDrawingMLEffects(loaded, input, context, () => { if (aborted) throw new Error('cancelled') }, () => {}), /cancelled/)
   assert.equal(steps, 1); assert.equal(finished, 0); assert.equal(freed, 1)
+})
+
+test('signature preparation is explicit in both task and result, and never silently falls back to unchanged pixels', () => {
+  const input = task(); input.params.sourceTransform = 'signatureWhiteRemoval'
+  validateTask(input)
+  assert.equal(cloneTask(input).params.sourceTransform, 'signatureWhiteRemoval')
+  assert.throws(() => validateTask({ ...input, params: { ...input.params, sourceTransform: 'unknown' } }), /无效/)
+  const output = { kind: input.kind, engineVersion: 'drawingml-effects-1', width: 2, height: 1, pixels: new Uint8Array(8) }
+  assert.equal(readDrawingMLEffectOutput(output, input.params), null)
+  assert.ok(readDrawingMLEffectOutput({ ...output, sourceTransform: 'signatureWhiteRemoval' }, input.params))
+  assert.equal(readDrawingMLEffectOutput({ ...output, sourceTransform: 'signatureWhiteRemoval' }, task().params), null)
 })

@@ -1,6 +1,6 @@
 import type { OfficeStudio } from './office-studio'
 import type { DocumentModel, WorkbookModel } from '../domain/model'
-import { exportOfficeModel, OfficeExportError, type ExportOptions } from '../services/exportService'
+import { OfficeExportError, type ExportOptions } from '../services/exportService'
 import type { ExportOutcome } from '../parser/export-contracts'
 import { assertDocumentSnapshotViewPermission } from './document-snapshot-permissions'
 import { assertDocumentPermission } from '../features/document/permissions/document-permissions'
@@ -113,10 +113,15 @@ export function registerOfficeExportCommands(studio: OfficeStudio): { dispose():
     try {
       prepared.seal()
       const model = prepared.capture.model, options = prepared.options, check = prepared.assertCurrent
-      const result = await exportOfficeModel(model.kind, model, { ...options,
-        ...(id === OFFICE_EXPORT_COMMANDS.pdf ? { format: 'pdf' as const } : {}),
-        isCurrent: context => { check(); return options.isCurrent?.(context) ?? true },
-      })
+      const writer = studio.createWriterClient()
+      let result: ExportOutcome
+      try {
+        result = await writer.exportModel(model.kind, model, { ...options,
+          ...(id === OFFICE_EXPORT_COMMANDS.pdf ? { format: 'pdf' as const } : {}),
+          isCurrent: context => { check(); return options.isCurrent?.(context) ?? true },
+        })
+      } catch (error) { check(); throw error }
+      finally { writer.dispose() }
       check()
       if (options.isCurrent?.(result.context) === false) throw new OfficeExportError('EXPORT_STALE_RESULT', 'Office 导出来源已改变。')
       return result

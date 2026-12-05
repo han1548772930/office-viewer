@@ -107,7 +107,7 @@ function commandInput(input: unknown): ExternalWorkbookLinkCommandInput {
   throw new TypeError('外部链接操作无效。')
 }
 
-export function registerWorkbookExternalLinkCommands(api: OfficeStudio, parserFactory: () => OfficeParserClient = createOfficeParserClient): Disposable {
+export function registerWorkbookExternalLinkCommands(api: OfficeStudio, parserFactory: () => OfficeParserClient = () => api.createParserClient()): Disposable {
   const tasks = new Map<AbortController, string>()
   const authority = api.authority ?? api, instanceTasks = taskUnits.get(authority) ?? new Set<Map<AbortController, string>>()
   instanceTasks.add(tasks); taskUnits.set(authority, instanceTasks)

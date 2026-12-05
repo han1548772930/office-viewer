@@ -35,6 +35,15 @@ export interface OfficeParserClient {
   parse(file: Pick<File, 'name' | 'size' | 'arrayBuffer'>, options?: ImportOptions): Promise<ImportedOfficeModel>
   dispose(): void
 }
+export function isImportedModel(value: unknown): value is ImportedOfficeModel {
+  if (!isWasmRecord(value) || (value.kind !== 'workbook' && value.kind !== 'document')
+    || !isWasmRecord(value.model) || value.model.kind !== value.kind || typeof value.model.id !== 'string'
+    || typeof value.model.name !== 'string' || typeof value.format !== 'string' || typeof value.fileName !== 'string'
+    || typeof value.parserVersion !== 'string' || !Number.isSafeInteger(value.size) || Number(value.size) < 0
+    || !Array.isArray(value.diagnostics) || !isWasmRecord(value.stats) || !Array.isArray(value.capabilities)
+    || !value.capabilities.every((item) => typeof item === 'string')) return false
+  return value.kind === 'workbook' ? Array.isArray(value.model.sheets) : Array.isArray(value.model.blocks)
+}
 /** Each owner gets its own cancellable Worker. Attachment preview must never
  * supersede the application's active import or publish into its model. */
 export function createOfficeParserClient(): OfficeParserClient {
@@ -57,15 +66,7 @@ function isProgress(value: unknown): value is ParseProgress {
   return isWasmRecord(value) && typeof value.message === 'string'
     && ['loading', 'reading', 'parsing', 'normalizing', 'ready'].some((stage) => stage === value.stage)
 }
-export function isImportedModel(value: unknown): value is ImportedOfficeModel {
-  if (!isWasmRecord(value) || (value.kind !== 'workbook' && value.kind !== 'document')
-    || !isWasmRecord(value.model) || value.model.kind !== value.kind || typeof value.model.id !== 'string'
-    || typeof value.model.name !== 'string' || typeof value.format !== 'string' || typeof value.fileName !== 'string'
-    || typeof value.parserVersion !== 'string' || !Number.isSafeInteger(value.size) || Number(value.size) < 0
-    || !Array.isArray(value.diagnostics) || !isWasmRecord(value.stats) || !Array.isArray(value.capabilities)
-    || !value.capabilities.every((item) => typeof item === 'string')) return false
-  return value.kind === 'workbook' ? Array.isArray(value.model.sheets) : Array.isArray(value.model.blocks)
-}
+
 function acceptMessage(data: unknown): void {
   const task = pending
   if (!task) return
@@ -160,6 +161,8 @@ async function parse(file: Parameters<OfficeParserClient['parse']>[0], options: 
 }
 return { parse, dispose() { if (!disposed) { disposed = true; terminate(new ParserError('CANCELLED', '解析任务已关闭')) } } }
 }
+// Standalone helpers retain their reset/supersede contract. Studio operations
+// use createParserClient() and never share this legacy owner.
 let applicationParser = createOfficeParserClient()
 export function parseOfficeFile(file: File, options: ImportOptions = {}): Promise<ImportedOfficeModel> { return applicationParser.parse(file, options) }
 /** The caller owns the whole buffer and relinquishes it to the parser Worker. */

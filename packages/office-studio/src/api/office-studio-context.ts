@@ -25,6 +25,7 @@ const authorityMethods = new Set([
   'setInitialFormulaComputing', 'setFormulaReturnDependencyTree', 'executeFormulaCalculation', 'stopFormulaCalculation',
   'registerContentWriteGuard', 'registerContentReadGuard', 'assertContentReadAllowed', 'notifyContentReadPermissionChanged', 'registerOutputPermissionGuard', 'bindAuthenticatedServerIdentity',
   'disposeUnit', 'createWorkbenchContext',
+  'provideService', 'getService', 'registerPlugin', 'unregisterPlugin', 'getInstalledPlugins',
 ])
 class ContextCommands extends Map<string, OfficeCommandHandler<never, unknown>> {
   fallback?: ReadonlyMap<string, OfficeCommandHandler<never, unknown>>
