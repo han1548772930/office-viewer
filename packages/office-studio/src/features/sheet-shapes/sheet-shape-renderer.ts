@@ -28,7 +28,12 @@ export interface SheetShapeRasterOptions {
   preparedPictures?: ReadonlyMap<string, CanvasImageSource>
   onEffectsMetrics?(metrics: DrawingMLEffectRasterMetrics): void
 }
-export interface SheetShapeRaster { canvas: HTMLCanvasElement; command: DrawCommand; bytes: number; geometry?: SheetShapeResolvedGeometry; dispose(): void }
+export interface SheetShapeRaster {
+  canvas: HTMLCanvasElement; command: DrawCommand; bytes: number; geometry?: SheetShapeResolvedGeometry
+  /** Borrowed render paths in geometry order; released with this raster owner. */
+  hitPaths?: readonly Path2D[]
+  dispose(): void
+}
 const patterns = new Map<string, HTMLCanvasElement>()
 function rgba(color: string, opacity: number): string {
   const match = /^#([a-f\d]{6})$/i.exec(color)
@@ -155,7 +160,11 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
     paintedBounds = sheetShapeSurfaceEffectBounds(bounds, width, height, data.effects, effectRotation),
     pad = Math.ceil(stroke.width * 6) + 1,
     originX = paintedBounds.left - pad, originY = paintedBounds.top - pad, extentWidth = paintedBounds.right - paintedBounds.left + pad * 2, extentHeight = paintedBounds.bottom - paintedBounds.top + pad * 2,
-    dpr = options.dpr ?? 2, pixelWidth = Math.ceil(extentWidth * dpr), pixelHeight = Math.ceil(extentHeight * dpr), bytes = pixelWidth * pixelHeight * 4
+    dpr = options.dpr ?? 2, pixelWidth = Math.ceil(extentWidth * dpr), pixelHeight = Math.ceil(extentHeight * dpr),
+    // Native Path2D heap is opaque. Reserve an explicit conservative estimate
+    // alongside pixels; this is not a measured browser allocation size.
+    pathBytes = geometry?.paths.reduce((sum, path) => sum + 96 + path.commands.length * 128, 0) ?? 0,
+    bytes = pixelWidth * pixelHeight * 4 + pathBytes
   if (!Number.isFinite(dpr) || dpr < .25 || dpr > 4 || pixelWidth > 16384 || pixelHeight > 16384 || !Number.isSafeInteger(bytes) || bytes > (options.maxWorkingBytes ?? 64 * 1024 * 1024)) throw new SheetShapeError('SHEET_SHAPE_LIMIT', '形状Canvas超过内存或尺寸预算。')
   const canvas = (options.createCanvas ?? (() => document.createElement('canvas')))(); canvas.width = pixelWidth; canvas.height = pixelHeight
   const effectSources: Partial<Record<'fill' | 'line' | 'fillLine' | 'children', HTMLCanvasElement>> = {}
@@ -258,8 +267,9 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
       signal: options.signal, sources: effectSources, onMetrics: options.onEffectsMetrics, paintFill(target, fill) { target.fillStyle = sheetShapeFillStyle(target, fill, width, height, options); target.fillRect(originX, originY, extentWidth, extentHeight) } })
     if (options.signal?.aborted) throw new DOMException('形状准备已取消。', 'AbortError')
     complete = true
-    return { canvas, bytes, geometry, command: { kind: 'image', source: canvas, sourceVersion: options.sourceVersion, x: originX, y: originY, width: extentWidth, height: extentHeight,
-      matrix: { ...matrix, e: matrix.e + (options.hostOffset?.x ?? GRID_HEADER_WIDTH), f: matrix.f + (options.hostOffset?.y ?? GRID_HEADER_HEIGHT) }, drawingRef: { kind: 'shape', id: shape.id } }, dispose() { canvas.width = canvas.height = 1 } }
+    const hitPaths = paths.map(path => path.path)
+    return { canvas, bytes, geometry, hitPaths, command: { kind: 'image', source: canvas, sourceVersion: options.sourceVersion, x: originX, y: originY, width: extentWidth, height: extentHeight,
+      matrix: { ...matrix, e: matrix.e + (options.hostOffset?.x ?? GRID_HEADER_WIDTH), f: matrix.f + (options.hostOffset?.y ?? GRID_HEADER_HEIGHT) }, drawingRef: { kind: 'shape', id: shape.id } }, dispose() { hitPaths.length = 0; canvas.width = canvas.height = 1 } }
   } catch (error) { canvas.width = canvas.height = 1; throw error }
   finally { if (!complete) canvas.width = canvas.height = 1; for (const source of [...Object.values(effectSources), ...bitmapEffects]) source.width = source.height = 1 }
 }

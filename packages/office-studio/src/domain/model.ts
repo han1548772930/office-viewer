@@ -409,6 +409,8 @@ export interface SheetConditionalFormatRule {
   value?: string | number | [number, number]
   isBottom?: boolean
   isPercent?: boolean
+  /** Population standard deviations above/below the scope mean (native stdDev). */
+  stdDev?: number
   config?: SheetConditionalFormatVisualConfig
   style: SheetConditionalFormatStyle
   priority: number

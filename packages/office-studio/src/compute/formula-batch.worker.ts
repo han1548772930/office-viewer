@@ -33,7 +33,8 @@ export async function calculateFormulaBatch(loaded: LoadedComputeWasm, task: For
       }
       while (true) {
         try {
-          const result = session.evaluateExpression(formula, sheet.id, { row, column }, String(index), retained?.stored)
+          const result = session.evaluateExpression(formula, sheet.id, { row, column },
+            retained ? `${sheet.id}/${row}/${column}/${formula}` : String(index), retained?.stored)
           if (result !== undefined) {
             const array = result !== null && typeof result === 'object' && result.kind === 'array' ? result : undefined
             const count = array?.values.length ?? 1

@@ -87,7 +87,10 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
         if get(reference, "partName").as_str() != Some(part)
             || !matches!(get(reference, "story").as_str(), Some("header" | "footer"))
             || get(reference, "offsetEncoding").as_str() != Some("utf-16")
-            || !matches!(get(revision, "scope").as_str(), Some("text" | "paragraph_mark"))
+            || !matches!(
+                get(revision, "scope").as_str(),
+                Some("text" | "paragraph_mark")
+            )
         {
             return Err(invalid());
         }
@@ -95,8 +98,12 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
         // import-time ownership evidence remains independently auditable.
         let owned = if let Some(block) = block {
             let metadata = get(block, "metadata");
-            metadata.get("sourceRefs").unwrap_or_else(|| get(get(metadata, "source"), "sourceRefs"))
-        } else { get(record, "ownerRefs") };
+            metadata
+                .get("sourceRefs")
+                .unwrap_or_else(|| get(get(metadata, "source"), "sourceRefs"))
+        } else {
+            get(record, "ownerRefs")
+        };
         if !owned.as_array().into_iter().flatten().any(|owner| {
             get(owner, "partName") == get(reference, "partName")
                 && get(owner, "story") == get(reference, "story")
@@ -189,16 +196,34 @@ fn check_wrapper(
     }
 }
 
-fn check_mark(node: &source_xml::Element, path: &str, offset: usize, proofs: &mut [Proof<'_>]) -> bool {
-    if !node.is_word("ins") && !node.is_word("del") || node.children().next().is_some()
-        || !node.text().trim().is_empty() || node.attributes.iter().any(|attribute|
-            attribute.namespace != source_xml::XMLNS_NAMESPACE && (attribute.namespace != source_xml::WORD_NAMESPACE
-                || !matches!(attribute.local.as_str(), "id" | "author" | "date"))) { return false; }
-    let kind = if node.is_word("del") { "deletion" } else { "insertion" };
+fn check_mark(
+    node: &source_xml::Element,
+    path: &str,
+    offset: usize,
+    proofs: &mut [Proof<'_>],
+) -> bool {
+    if !node.is_word("ins") && !node.is_word("del")
+        || node.children().next().is_some()
+        || !node.text().trim().is_empty()
+        || node.attributes.iter().any(|attribute| {
+            attribute.namespace != source_xml::XMLNS_NAMESPACE
+                && (attribute.namespace != source_xml::WORD_NAMESPACE
+                    || !matches!(attribute.local.as_str(), "id" | "author" | "date"))
+        })
+    {
+        return false;
+    }
+    let kind = if node.is_word("del") {
+        "deletion"
+    } else {
+        "insertion"
+    };
     let matched = proofs.iter_mut().find(|proof| {
         let revision = proof.revision;
         let reference = &get(revision, "sourceRefs")[0];
-        !proof.used && proof.path == path && get(revision, "scope").as_str() == Some("paragraph_mark")
+        !proof.used
+            && proof.path == path
+            && get(revision, "scope").as_str() == Some("paragraph_mark")
             && get(revision, "kind").as_str() == Some(kind)
             && get(revision, "sourceId").as_str() == node.attribute("id")
             && get(revision, "author").as_str() == node.attribute("author")
@@ -206,7 +231,12 @@ fn check_mark(node: &source_xml::Element, path: &str, offset: usize, proofs: &mu
             && get(reference, "start").as_u64() == Some(offset as u64)
             && get(reference, "end").as_u64() == Some(offset as u64)
     });
-    if let Some(proof) = matched { proof.used = true; true } else { false }
+    if let Some(proof) = matched {
+        proof.used = true;
+        true
+    } else {
+        false
+    }
 }
 
 fn normalize_deleted_text(node: &mut source_xml::Element) {
@@ -255,11 +285,19 @@ fn paragraph(node: &mut source_xml::Element, path: &str, proofs: &mut [Proof<'_>
     node.content = contents;
     if let Some(offset) = offset {
         for content in &mut node.content {
-            let source_xml::Content::Element(properties) = content else { continue; };
-            if !properties.is_word("pPr") { continue; }
+            let source_xml::Content::Element(properties) = content else {
+                continue;
+            };
+            if !properties.is_word("pPr") {
+                continue;
+            }
             for content in &mut properties.content {
-                let source_xml::Content::Element(mark) = content else { continue; };
-                if !mark.is_word("rPr") { continue; }
+                let source_xml::Content::Element(mark) = content else {
+                    continue;
+                };
+                if !mark.is_word("rPr") {
+                    continue;
+                }
                 mark.content.retain(|content| !matches!(content, source_xml::Content::Element(change) if check_mark(change, path, offset, proofs)));
             }
         }
@@ -355,5 +393,7 @@ pub(super) fn requires_rewrite(
         &mut owners,
         0,
     )?;
-    Ok(owners.keys().any(|id| plan.needs_block(id) || plan.paragraphs.needs_block(id)))
+    Ok(owners
+        .keys()
+        .any(|id| plan.needs_block(id) || plan.paragraphs.needs_block(id)))
 }

@@ -7,7 +7,7 @@ import { canNativeWorkbookStructure } from '../sheet-protection/workbook-native-
  * copies share this catalog binding; a matching destination number alone never
  * identifies the source. No address is fetched while preparing the catalog. */
 export function rebindExternalWorkbookLinks(destination: WorkbookModel, required: Iterable<number>,
-  available: ReadonlyMap<number, WorkbookExternalLink>, sameWorkbook: boolean): {
+  available: ReadonlyMap<number, WorkbookExternalLink>, sameWorkbook: boolean, reserveCatalog?: (catalog: WorkbookExternalLinks) => void): {
     slots: Map<number, number | null>; catalog: WorkbookExternalLinks | undefined
   } {
   const current = destination.externalLinks, slots = new Map<number, number | null>(), links = [...current?.links ?? []]
@@ -35,5 +35,8 @@ export function rebindExternalWorkbookLinks(destination: WorkbookModel, required
     if (links.length >= WORKBOOK_EXTERNAL_LINK_LIMIT) throw new RangeError('工作簿外部链接数量超出容量。')
     links.push(link); slots.set(slot, links.length); byAddress.set(target, [...candidates, links.length])
   }
-  return { slots, catalog: links.length === (current?.links.length ?? 0) ? current : normalizeWorkbookExternalLinks({ ...current, links }) }
+  if (links.length === (current?.links.length ?? 0)) return { slots, catalog: current }
+  const catalog = { ...current, links }
+  reserveCatalog?.(catalog)
+  return { slots, catalog: normalizeWorkbookExternalLinks(catalog) }
 }

@@ -40,6 +40,41 @@ pub(crate) fn workbook(bytes: &[u8]) -> Result<Option<WorkbookProtection>, Strin
         .transpose()
 }
 
+pub(crate) fn workbook_views(
+    bytes: &[u8],
+    sheets: &[SheetPayload],
+) -> Result<Option<office_io_common::workbook_views::WorkbookViews>, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let path = xlsx_parts::workbook_parts(&mut archive)?.workbook_path;
+    let text = xlsx_parts::required_xml_part(&mut archive, &path)?;
+    let selected = xml::extract(
+        Cursor::new(text),
+        XmlSelectionLimits {
+            fragment_bytes: 256 * 1024,
+            fragment_elements: 4096,
+            total_bytes: 256 * 1024,
+            total_elements: 4096,
+            ..Default::default()
+        },
+        |path, node| {
+            Ok(path.len() == 2 && path[0].is_main("workbook") && node.is_main("bookViews"))
+        },
+    )?;
+    if selected.fragments.len() > 1 {
+        return Err("WORKBOOK_VIEWS_INVALID: duplicate bookViews element".into());
+    }
+    selected
+        .fragments
+        .first()
+        .map(|node| {
+            office_io_common::workbook_views::WorkbookViews::from_xml(
+                node.render(),
+                sheets.iter().map(|sheet| sheet.name.clone()).collect(),
+            )
+        })
+        .transpose()
+}
+
 pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     for part in xlsx_parts::worksheet_parts(&mut archive)? {

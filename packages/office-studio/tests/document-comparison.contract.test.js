@@ -108,7 +108,7 @@ test('conflicting branch additions, structural changes and scoped denial are ato
   const previous = cloneModel(original)
   assert.throws(() => applyDocumentComparison(original, revised, 'combine', {}, context, date), /重叠/)
   assert.deepEqual(original, previous)
-  assert.throws(() => applyDocumentComparison(original, document('other', 'New', 'Paragraph'), 'compare', { acceptExistingChanges: true }, context, date), /无法唯一对齐/)
+  assert.throws(() => applyDocumentComparison(original, document('other', 'New', 'Paragraph'), 'compare', { acceptExistingChanges: true }, context, date), /末尾/)
   assert.deepEqual(original, previous)
   const locked = document('original', 'unchanged first', 'Secret word')
   locked.permissionRules = [{ id: 'denied', scope: 'paragraph', targetId: 'original-1', action: 'edit', effect: 'deny', userIds: [context.userId] }]
@@ -342,17 +342,25 @@ test('whole paragraphs retain topology, formatting and stable positions through 
   assert.equal(readDocumentReview(original, context, true).items.length, 0)
 })
 
-test('whole paragraph alignment refuses duplicate anchors, moves and terminal marks without publishing any change', () => {
-  const cases = [
-    [['A', 'Repeat', 'Repeat', 'Z'], ['A', 'Repeat', 'Z'], /无法唯一对齐/],
-    [['A', 'B', 'Z'], ['B', 'A', 'Z'], /无法唯一对齐/],
-    [['A', 'B', 'Z'], ['A', 'New leading', 'B', 'Z', 'New last'], /末尾/],
-  ]
-  for (const [before, after, error] of cases) {
-    const original = document('original', ...before), prior = cloneModel(original)
-    assert.throws(() => applyDocumentComparison(original, document('revised', ...after), 'compare', {}, context, date), error)
-    assert.deepEqual(original, prior)
+test('repeated paragraphs and moved text compare deterministically and preserve both review branches', () => {
+  for (const [before, after] of [
+    [['A', 'Repeat', 'Repeat', 'Z'], ['A', 'Repeat', 'Z']],
+    [['A', 'B', 'Z'], ['B', 'A', 'Z']],
+    [['', 'Repeat', '', 'Repeat', 'Z'], ['', 'Repeat', 'Z']],
+  ]) {
+    const original = document('original', ...before)
+    applyDocumentComparison(original, document('revised', ...after), 'compare', {}, context, date)
+    assert.equal(text(original), after.join('\n'))
+    assert.equal(text(createDocumentRevisionPreview(original, 'original')), before.join('\n'))
+    const rejected = cloneModel(original)
+    resolveDocumentRevisions(rejected, 'reject', { all: true }, context)
+    assert.equal(text(rejected), before.join('\n'))
+    resolveDocumentRevisions(original, 'accept', { all: true }, context)
+    assert.equal(text(original), after.join('\n'))
   }
+  const original = document('original', 'A', 'B', 'Z'), prior = cloneModel(original)
+  assert.throws(() => applyDocumentComparison(original, document('revised', 'A', 'New leading', 'B', 'Z', 'New last'), 'compare', {}, context, date), /末尾/)
+  assert.deepEqual(original, prior, 'an unsupported terminal mark cannot publish partial content')
 })
 
 test('mixed paragraph gaps keep paired IDs and independent inline revisions through public reopening and decisions', () => {

@@ -145,6 +145,7 @@ const emit = defineEmits<{
   'selection-committed': []
   'content-control-selection': [request: DocumentContentControlSelectionRequest]
   'content-control-command': [request: DocumentContentControlCommandRequest]
+  'content-control-signature': [request: DocumentContentControlSelectionRequest]
   'navigate-to-heading': [headingId: string, offset?: number]
   'note-navigation': [request: DocumentNoteCanvasNavigationRequest]
   'open-embedding': [blockId: string, host?: DocumentAuxiliaryBlockHost]
@@ -2284,7 +2285,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
     <DocumentContentControlOverlay ref="contentControlOverlay" :source="model" :model="displayEditingModel" :layout="layout" :geometries="contentControlGeometries"
       :selection="displaySelection" :viewport="viewport" :value-target="contentControlValueTarget" :value-selected="!!selectedContentControlHighlight" :active-control-id="activeContentControl?.id" :popup-mode="activeContentControlPopupMode" :host="host" :permission="permissionContext"
       :capture-input-session="captureInputSession" :inactive="legacyStoryActive || !contentControlActive" :disabled="contentControlReadOnly || composing || storyComposing"
-      @anchor-hover="setContentControlAnchorHovered" @selection="selectContentControl" @command="dispatchContentControlCommand" @focus="focusContentControl" @notify="message => emit('notify', message)" />
+      @anchor-hover="setContentControlAnchorHovered" @selection="selectContentControl" @command="dispatchContentControlCommand" @signature="request => emit('content-control-signature', request)" @focus="focusContentControl" @notify="message => emit('notify', message)" />
 
     <!-- Keep child sessions alive while a new parent layout is prepared. -->
     <DocumentEmbeddingOverlay v-if="studio && model.id" :studio="studio" :model="model" :layout="layout" :viewport="viewport"

@@ -4,6 +4,7 @@ import { contentControlText, setDocumentContentControlValue } from './content-co
 import { documentTextFormFormatAccepts, documentTextFormMaximumCharacters, formatDocumentTextFormMask, validateDocumentTextFormProperties } from './document-text-form-format'
 import { validContentControlIsoDate } from './content-control-presentation'
 import { isDocumentNativeSignatureField } from './document-native-signature-field'
+import { documentContentControlPicture } from './content-control-picture'
 
 export interface DocumentFormIssue {
   controlId: string
@@ -46,15 +47,19 @@ export function validateDocumentForms(model: DocumentModel): DocumentFormValidat
     selectedRadioGroups.set(key, (selectedRadioGroups.get(key) ?? 0) + 1)
   }
   for (const control of model.contentControls ?? []) {
-    if (!control.form && !control.textForm && !control.checkbox?.groupKey) continue
+    if (!control.form && !control.textForm && !control.checkbox?.groupKey && !isDocumentNativeSignatureField(control)) continue
     const text = control.showingPlaceholder ? '' : contentControlText(model, control)
     const value = control.type === 'checkbox' ? control.checked ?? control.checkbox?.checked ?? false
       : control.type === 'date' ? control.dateValue ?? text
         : ['dropDownList', 'comboBox'].includes(control.type) && !control.showingPlaceholder ? control.value ?? text : text
     const signatureField = isDocumentNativeSignatureField(control)
-    const filled = !signatureField && !control.showingPlaceholder && (control.type === 'checkbox' ? control.checkbox?.groupKey
+    let pictureFilled = false
+    if (control.type === 'picture' && !control.showingPlaceholder) {
+      try { pictureFilled = !!documentContentControlPicture(model, control)?.image.src } catch { /* Invalid ownership is an unfilled value. */ }
+    }
+    const filled = !control.showingPlaceholder && (control.type === 'checkbox' ? control.checkbox?.groupKey
       ? selectedRadioGroups.get(control.checkbox.groupKey) === 1 : value === true
-      : control.type === 'picture' ? typeof control.metadata?.pictureBlockId === 'string'
+      : control.type === 'picture' ? pictureFilled
         : control.textForm?.comb && documentTextFormMaximumCharacters(control.textForm) !== undefined
           && documentTextFormMaximumCharacters(control.textForm)! <= 1000 ? [...text].length === documentTextFormMaximumCharacters(control.textForm) : text.length > 0)
     values.push({ controlId: control.id, key: control.form?.key, type: control.type, value, filled })
@@ -63,7 +68,7 @@ export function validateDocumentForms(model: DocumentModel): DocumentFormValidat
     if (groupKey && (selectedRadioGroups.get(groupKey) ?? 0) > 1 && !reportedRadioGroups.has(groupKey)) {
       reportedRadioGroups.add(groupKey); issue('radio', '同一单选分组存在多个选中项。')
     }
-    if (control.form?.required && !filled) issue('required', signatureField ? '此签名字段没有可验证的签署结果。' : '此表单项尚未填写。')
+    if (control.form?.required && !filled) issue('required', signatureField ? '此签名字段尚未填写。' : '此表单项尚未填写。')
     if (!filled) continue
     if (control.type === 'date' && !validContentControlIsoDate(String(value))) issue('date', '日期表单项不是有效日期。')
     if (control.textForm) {

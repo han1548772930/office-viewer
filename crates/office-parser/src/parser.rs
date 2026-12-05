@@ -21,10 +21,10 @@ use quick_xml::{Reader, XmlVersion};
 use rxls::Cell;
 use serde_json::{Value, json};
 
-#[path = "document_section_geometry.rs"]
-pub(crate) mod section_geometry;
 #[path = "document_revisions.rs"]
 pub(crate) mod document_revisions;
+#[path = "document_section_geometry.rs"]
+pub(crate) mod section_geometry;
 
 #[cfg(test)]
 #[path = "document_manual_break_tests.rs"]
@@ -192,10 +192,17 @@ fn parse_document_impl(
     };
     // Reuse Duke's already-open package after authored page-flow restoration.
     // Capturing the native subtree also preserves flags not yet used by layout.
-    let document_compatibility = doc_package.as_ref().or(docx_package.as_ref())
-        .map(|package| office_io_common::document_compatibility::from_settings(
-            duke_pages::package::related_document_part(package, "settings").map(|part| part.content.as_str())))
-        .transpose().map_err(ParseFailure::office_file)?;
+    let document_compatibility = doc_package
+        .as_ref()
+        .or(docx_package.as_ref())
+        .map(|package| {
+            office_io_common::document_compatibility::from_settings(
+                duke_pages::package::related_document_part(package, "settings")
+                    .map(|part| part.content.as_str()),
+            )
+        })
+        .transpose()
+        .map_err(ParseFailure::office_file)?;
     let mut archive = if matches!(format.as_str(), "docx" | "odt") {
         Some(
             zip::ZipArchive::new(std::io::Cursor::new(document_input))
@@ -205,16 +212,19 @@ fn parse_document_impl(
         None
     };
     let mut format_warnings = std::mem::take(&mut watermark_restoration.warnings);
-    let document_mail_merge_connection = if let (Some(package), Some(archive)) =
-        (docx_package.as_ref(), archive.as_mut())
-    {
-        let name = duke_pages::related_document_part_name(package, "settings");
-        package.parts.get(&name)
-            .map(|part| crate::document_mail_merge::read(archive, &name, &part.content))
-            .transpose().map_err(ParseFailure::office_file)?.flatten()
-    } else {
-        None
-    };
+    let document_mail_merge_connection =
+        if let (Some(package), Some(archive)) = (docx_package.as_ref(), archive.as_mut()) {
+            let name = duke_pages::related_document_part_name(package, "settings");
+            package
+                .parts
+                .get(&name)
+                .map(|part| crate::document_mail_merge::read(archive, &name, &part.content))
+                .transpose()
+                .map_err(ParseFailure::office_file)?
+                .flatten()
+        } else {
+            None
+        };
     format_warnings.append(&mut native_embeds.warnings);
     format_warnings.append(&mut shape_restoration.warnings);
     let native_embedding_anchors = archive
@@ -480,7 +490,9 @@ fn parse_document_impl(
     document.warnings.extend(bookmark_restoration.warnings);
     let native_bookmark_source = (!bookmark_restoration.unmapped.is_empty())
         .then(|| serde_json::json!({"version":1,"unmapped":bookmark_restoration.unmapped}));
-    let (native_content_controls, native_oform_source) = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
+    let (native_content_controls, native_oform_source) = if let Some(zip) =
+        archive.as_mut().filter(|_| is_docx)
+    {
         let restoration = crate::document_content_controls::restore(&document, &source_model, zip)
             .map_err(|error| {
                 ParseFailure::office_file(format!(
@@ -492,7 +504,10 @@ fn parse_document_impl(
             &mut document,
             &restoration.controls,
         );
-        ((!restoration.controls.is_empty()).then_some(restoration.controls), restoration.oform_source)
+        (
+            (!restoration.controls.is_empty()).then_some(restoration.controls),
+            restoration.oform_source,
+        )
     } else {
         (None, None)
     };
@@ -1420,8 +1435,22 @@ fn parse_workbook(
     table_sidecar.restore_styles(&mut sheets);
     table_sidecar.restore_filters(&mut sheets, &native_filter_hidden_rows, workbook.date1904);
     let mut payload = WorkbookPayload {
-        external_links: if format == "xlsx" { crate::sheet_external_links::read(bytes).map_err(ParseFailure::office_file)? } else { None },
-        native_protection: if format == "xlsx" { crate::sheet_native_protection::workbook(bytes).map_err(ParseFailure::office_file)? } else { None },
+        native_workbook_views: if format == "xlsx" {
+            crate::sheet_native_protection::workbook_views(bytes, &sheets)
+                .map_err(ParseFailure::office_file)?
+        } else {
+            None
+        },
+        external_links: if format == "xlsx" {
+            crate::sheet_external_links::read(bytes).map_err(ParseFailure::office_file)?
+        } else {
+            None
+        },
+        native_protection: if format == "xlsx" {
+            crate::sheet_native_protection::workbook(bytes).map_err(ParseFailure::office_file)?
+        } else {
+            None
+        },
         native_embedding_anchors: if format == "xlsx" {
             crate::document_embeds::read_workbook(bytes).map_err(|details| {
                 ParseFailure::new(
@@ -1438,9 +1467,15 @@ fn parse_workbook(
         default_font: table_sidecar.default_font,
         default_style: None,
         native_workbook_default_style: if format == "xlsx" {
-            workbook.sheets.iter().filter(|sheet| sheet.is_worksheet)
-                .find_map(|sheet| sheet.default_cell_style()).map(style_payload)
-        } else { None },
+            workbook
+                .sheets
+                .iter()
+                .filter(|sheet| sheet.is_worksheet)
+                .find_map(|sheet| sheet.default_cell_style())
+                .map(style_payload)
+        } else {
+            None
+        },
         spreadsheet_ml_source,
         range_themes: table_sidecar.range_themes,
         range_theme_order: table_sidecar.range_theme_order,
@@ -1792,10 +1827,20 @@ fn sheet_payload(
         legacy_sort_hint: None,
         legacy_query_tables: Vec::new(),
         cell_threads: Vec::new(),
-        cell_notes: if has_native_notes { Vec::new() } else {
-            sheet.comments().iter().map(|note| office_io_common::sheet_cell_notes::CellNote {
-                row: note.row, col: note.col, text: note.text.clone(), author: note.author.clone().unwrap_or_default(), ..Default::default()
-            }).collect()
+        cell_notes: if has_native_notes {
+            Vec::new()
+        } else {
+            sheet
+                .comments()
+                .iter()
+                .map(|note| office_io_common::sheet_cell_notes::CellNote {
+                    row: note.row,
+                    col: note.col,
+                    text: note.text.clone(),
+                    author: note.author.clone().unwrap_or_default(),
+                    ..Default::default()
+                })
+                .collect()
         },
         native_editable_ranges: Vec::new(),
         native_protection: None,
@@ -2182,11 +2227,16 @@ fn native_axis_styles<'a>(
     let mut previous = None;
     for (index, style) in entries {
         if let Some(span) = spans.last_mut()
-            && span.end + 1 == index && previous == Some(style)
+            && span.end + 1 == index
+            && previous == Some(style)
         {
             span.end = index;
         } else {
-            spans.push(crate::model::AxisSpanPayload { start: index, end: index, value: style_payload(style) });
+            spans.push(crate::model::AxisSpanPayload {
+                start: index,
+                end: index,
+                value: style_payload(style),
+            });
             previous = Some(style);
         }
     }
@@ -2325,7 +2375,11 @@ pub fn detect_format(file_name: &str, bytes: &[u8]) -> String {
     } else if file_name.ends_with(".xlsb") {
         "xlsb".into()
     } else if file_name.ends_with(".xls") {
-        if crate::xml_data::has_spreadsheetml_signature(bytes) { "xml".into() } else { "xls".into() }
+        if crate::xml_data::has_spreadsheetml_signature(bytes) {
+            "xml".into()
+        } else {
+            "xls".into()
+        }
     } else if file_name.ends_with(".ods") {
         "ods".into()
     } else if file_name.ends_with(".csv") {

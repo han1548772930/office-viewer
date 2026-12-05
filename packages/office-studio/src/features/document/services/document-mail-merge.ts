@@ -122,7 +122,7 @@ function prepareNormalizedRecord(source: DocumentModel, data: DocumentMailMergeD
         { scope: 'entity', id }, ...[...parents, ...descendants].map(parent => ({ scope: 'entity' as const, id: parent.field.id }))])
       const evaluation = { data, recordIndex: index, sequence, locale: options.locale }
       const result = evaluateDocumentMailMergeField(range.field, evaluation)!
-      const revisionSource = !host && trackAnchors ? revisionFieldParagraphs(scoped, range) : undefined
+      const revisionSource = trackAnchors ? revisionFieldParagraphs(scoped, range) : undefined
       const removed = new Set(descendants.map(child => child.field.id))
       for (const block of new Set(descendants.map(child => child.block))) setDocumentTextFields(block, documentTextFields(block).filter(field => !removed.has(field.id)))
       replaceSelectionText(scoped, selection, result, undefined, { preserveFieldId: id })

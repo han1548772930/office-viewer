@@ -52,16 +52,19 @@ export class ConditionalFormatExpressions {
     this.options = options; this.sheetIndex = workbook.sheets.findIndex(sheet => sheet.id === sheetId)
     if (this.sheetIndex < 0) throw new ComputeError('COMPUTE_INVALID_INPUT', '条件格式工作表不存在。')
     this.maximum = options.retainedBytes ?? 16 * 1024 * 1024
+    if (!Number.isSafeInteger(this.maximum) || this.maximum <= 0) throw new ComputeError('COMPUTE_INVALID_INPUT', '条件格式缓存预算无效。')
     this.rules = rules.map((rule, index) => ({ rule, index, formulas: conditionalRuleExpressions(rule) })).filter(item => item.formulas.length)
     for (const { rule, index } of this.rules) this.ruleIndices.set(rule, index)
-    this.source = options.sourceFactory?.(workbook, options) ?? new FormulaExpressionSource(workbook, { ...options,
-      memoryBudgetBytes: (options.memoryBudgetBytes ?? 256 * 1024 * 1024) - this.maximum })
+    const sourceOptions = { ...options,
+      // Result snapshots and pending request keys coexist with the retained cache.
+      memoryBudgetBytes: (options.memoryBudgetBytes ?? 256 * 1024 * 1024) - this.maximum * 3 }
+    this.source = options.sourceFactory?.(workbook, sourceOptions) ?? new FormulaExpressionSource(workbook, sourceOptions)
   }
   get retainedBytes(): number { return this.bytes }
   snapshot(areas: readonly ConditionalExpressionArea[]): ConditionalFormatFormulaReader {
     this.assertReady(areas)
     const values = new Map<string, FormulaValue | undefined>()
-    for (const item of this.requests(areas)) values.set(item.key, this.cache.get(item.key)?.value)
+    for (const item of this.requests(areas)) if (item) values.set(item.key, this.cache.get(item.key)?.value)
     const indices = new Map(this.ruleIndices)
     return (formula, rule, row, column) => {
       const number = formula.trim().replace(/^=/, '')
@@ -76,14 +79,17 @@ export class ConditionalFormatExpressions {
   }
   private key(formula: string, index: number, row: number, column: number): string { return `${index}/${row}/${column}/${formula}` }
   readonly read: ConditionalFormatFormulaReader = (formula, rule, row, column) => {
+    if (this.disposed || this.options.signal.aborted) return undefined
     const number = formula.trim().replace(/^=/, '')
     if (literal.test(number)) return Number(number)
     const index = this.ruleIndices.get(rule)
     return index === undefined ? undefined : this.cache.get(this.key(formula, index, row, column))?.value
   }
   dispose(): void { if (this.disposed) return; this.disposed = true; this.source.dispose(); this.cache.clear(); this.bytes = 0 }
-  private *requests(areas: readonly ConditionalExpressionArea[]): Generator<Request> {
+  private *requests(areas: readonly ConditionalExpressionArea[]): Generator<Request | undefined> {
+    if (!this.rules.length) return
     for (const area of areas) for (const row of area.rows) for (const column of area.columns) {
+      yield undefined // Count empty/denied/nonmatching cells at the host yield boundary too.
       if (!this.options.canViewCell(row, column)) continue
       for (const { rule, index, formulas } of this.rules) {
         if (!rule.ranges.some(range => inside(range, row, column))) continue
@@ -98,7 +104,7 @@ export class ConditionalFormatExpressions {
   }
   assertReady(areas: readonly ConditionalExpressionArea[]): void {
     this.check()
-    for (const request of this.requests(areas)) if (!this.cache.has(request.key)) throw new ComputeError('COMPUTE_NOT_READY', '条件格式公式尚未准备完成。')
+    for (const request of this.requests(areas)) if (request && !this.cache.has(request.key)) throw new ComputeError('COMPUTE_NOT_READY', '条件格式公式尚未准备完成。')
   }
   prepare(areas: readonly ConditionalExpressionArea[]): Promise<void> {
     const run = this.queue.then(() => this.prepareAreas(areas))
@@ -109,6 +115,7 @@ export class ConditionalFormatExpressions {
     this.check()
     if (!this.rules.length) return
     const pinned = new Set<string>(); let requestedBytes = 0, work = 0, batch: Request[] = []
+    let batchBytes = 0
     const flush = async () => {
       if (!batch.length) return
       const values = await this.source.evaluate(batch.map(item => item.expression)); this.check()
@@ -123,15 +130,18 @@ export class ConditionalFormatExpressions {
         if (this.bytes + bytes > this.maximum) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '条件格式请求区域超过缓存预算。')
         this.cache.set(item.key, { value, bytes }); this.bytes += bytes
       }
-      batch = []; await yieldFormulaHost(); this.check()
+      batch = []; batchBytes = 0; await yieldFormulaHost(); this.check()
     }
     for (const item of this.requests(areas)) {
       if (++work % 512 === 0) { await yieldFormulaHost(); this.check() }
+      if (!item) continue
       if (pinned.has(item.key)) continue
       pinned.add(item.key); requestedBytes += item.bytes + 32
       if (requestedBytes > this.maximum) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '条件格式请求区域超过缓存预算。')
       const cached = this.cache.get(item.key)
       if (cached) { this.cache.delete(item.key); this.cache.set(item.key, cached); continue }
+      batchBytes += item.expression.formula.length * 2 + item.bytes
+      if (batchBytes > this.maximum) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '条件格式表达式准备超过预算。')
       batch.push(item)
       if (batch.length === 512) await flush()
     }

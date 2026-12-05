@@ -28,6 +28,7 @@ import { normalizeNativeSheetProtection } from '../domain/sheet-native-protectio
 import { normalizeSheetCellNotes, SHEET_CELL_NOTE_LIMIT } from '../domain/sheet-cell-notes.ts'
 import { assertWorkbookCellThreadBudget, normalizeSheetCellThreads } from '../domain/sheet-cell-threads.ts'
 import { normalizeNativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
+import { normalizeNativeWorkbookViews } from '../domain/workbook-views.ts'
 import { normalizeSheetMergedRanges, sheetMergedRangeExtent } from '../domain/sheet-merges.ts'
 import { normalizeSheetPublicEmptyRows } from '../domain/sheet-sparse-storage.ts'
 import { assertWorkbookSheetCustomMetadata, normalizeSheetCustomMetadataField, type SheetCustomMetadata } from '../features/sheet-workbench/sheet-custom-metadata.ts'
@@ -118,7 +119,9 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   const cellThreads = model.sheets.map(sheet => sheet.cellThreads === undefined ? undefined : normalizeSheetCellThreads(sheet.cellThreads))
   if (cellNotes.reduce((count, notes) => count + (notes?.length ?? 0), 0) > SHEET_CELL_NOTE_LIMIT) throw new RangeError('工作簿批注超过上限。')
   const workbookProtection = model.nativeProtection === undefined ? undefined : normalizeNativeWorkbookProtection(model.nativeProtection)
+  const workbookViews = model.metadata?.nativeWorkbookViews === undefined ? undefined : normalizeNativeWorkbookViews(model.metadata.nativeWorkbookViews)
   const next = clone(model)
+  if (workbookViews !== undefined) next.metadata = { ...next.metadata, nativeWorkbookViews: workbookViews }
   if (workbookProtection !== undefined) next.nativeProtection = workbookProtection
   if (watermark !== undefined) next.watermark = watermark
   if (printSettings !== undefined) next.printSettings = printSettings
@@ -232,6 +235,7 @@ export function workbookFromInput(value: WorkbookInput = {}): WorkbookModel {
   if (input.watermark !== undefined) base.watermark = normalizeSheetWatermark(input.watermark)
   if (input.printSettings !== undefined) base.printSettings = normalizeSheetPrintSettings(input.printSettings)
   if (input.metadata) base.metadata = clone(input.metadata) as WorkbookModel['metadata']
+  if (inputRecord(input.metadata) && input.metadata.nativeWorkbookViews !== undefined) base.metadata = { ...base.metadata, nativeWorkbookViews: normalizeNativeWorkbookViews(input.metadata.nativeWorkbookViews) }
   if (input.externalLinks !== undefined) base.externalLinks = normalizeWorkbookExternalLinks(input.externalLinks)
   if (input.nativeProtection !== undefined) base.nativeProtection = normalizeNativeWorkbookProtection(input.nativeProtection)
   if (Array.isArray(input.tables)) {

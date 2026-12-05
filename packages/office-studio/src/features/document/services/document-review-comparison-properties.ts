@@ -109,6 +109,20 @@ export function documentComparisonPageProperties(model: DocumentModel): unknown 
     styles: comparisonRecord(office.styles).xml, theme: comparisonRecord(office.theme).xml,
     ...layout, pageNumberStart: pageNumberStart ?? 1, sectionStart: section.sectionStart ?? 'nextPage',
     columnSource: section.columnSource, noteProperties: section.noteProperties ?? {}, suppressEndnotes: section.suppressEndnotes ?? false,
-    noteSettings: model.noteSettings ?? {}, compatibility: normalizeDocumentCompatibility(model.metadata?.documentCompatibility),
+    noteSettings: comparisonNoteSettings(model), compatibility: normalizeDocumentCompatibility(model.metadata?.documentCompatibility),
     flavor: documentUsesTraditionalPagination(model) ? 1 : model.metadata?.documentFlavor }
+}
+
+/** The host comparison owns separator text and its inline/paragraph revisions.
+ * Comparing its derived literal cache as a page setting would reject every
+ * real edit before that content reaches its command/model pipeline. Keep all
+ * numbering, layout and opaque non-content properties in this comparison. */
+function comparisonNoteSettings(model: DocumentModel): unknown {
+  return Object.fromEntries(Object.entries(model.noteSettings ?? {}).map(([kind, value]) => {
+    const { separator: _separator, continuationSeparator: _continuationSeparator, continuationNotice: _continuationNotice, metadata, ...properties } = value
+    const { officeDormantNoteDecorations, ...opaque } = metadata ?? {}
+    const dormant = comparisonRecord(officeDormantNoteDecorations), { contents: _contents, ...dormantProperties } = dormant
+    return [kind, { ...properties, ...(metadata ? { metadata: { ...opaque,
+      ...(officeDormantNoteDecorations !== undefined ? { officeDormantNoteDecorations: dormantProperties } : {}) } } : {}) }]
+  }))
 }

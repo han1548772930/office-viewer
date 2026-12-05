@@ -30,6 +30,17 @@ function sample() {
   return workbook
 }
 
+test('standard deviation is validated and survives view and rule-edit snapshots', () => {
+  const workbook = sample(), sheet = workbook.sheets[0]
+  const average = { ...rule(), type: 'average', subType: 'average', formula1: '', stdDev: 2 }
+  applySheetConditionalFormatsCommand(sheet, [average], 'local-user')
+  assert.equal(toExcelWorkbookView(workbook).sheets[0].conditionalFormats[0].stdDev, 2)
+  assert.equal(mergeConditionalFormatRuleDraft(average, { ...average, stdDev: 1 }).stdDev, 1)
+  for (const stdDev of [-1, 1.5, Infinity, 0x1_0000_0000]) assert.throws(() => assertSheetConditionalFormatRuleSnapshot({ ...average, stdDev }), /标准差/)
+  assert.throws(() => assertSheetConditionalFormatRuleSnapshot({ ...average, operator: 'equal' }), /标准差/)
+  assert.equal(planSheetConditionalFormatsCommand(sheet, [{ ...average, stdDev: 1 }]).changed, true)
+})
+
 test('one rule-list edit plans both old and new scopes and changes the conditional result without base-cell styling', () => {
   const sheet = sample().sheets[0], original = cloneModel(sheet.cells)
   const first = applySheetConditionalFormatsCommand(sheet, [rule()], 'local-user')

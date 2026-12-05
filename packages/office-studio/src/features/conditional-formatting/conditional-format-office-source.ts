@@ -5,7 +5,7 @@ import { conditionalFormatModelByteLimit, conditionalFormatOfficeFragmentByteLim
 
 export const conditionalFormatRuleTypes: readonly SheetConditionalFormatRule['type'][] = ['cellIs', 'highlightCell', 'top10', 'average',
   'duplicateValues', 'uniqueValues', 'timePeriod', 'containsText', 'notContainsText', 'beginsWith', 'endsWith', 'expression', 'dataBar', 'colorScale', 'iconSet', 'office']
-const ruleFields = ['type', 'subType', 'ranges', 'formulaAnchor', 'operator', 'formula1', 'formula2', 'value', 'isBottom', 'isPercent', 'config', 'style', 'priority', 'stopIfTrue']
+const ruleFields = ['type', 'subType', 'ranges', 'formulaAnchor', 'operator', 'formula1', 'formula2', 'value', 'isBottom', 'isPercent', 'stdDev', 'config', 'style', 'priority', 'stopIfTrue']
 const styleFields = ['fill', 'fontColor', 'bold', 'italic', 'underline', 'strike']
 const configFields = ['min', 'max', 'isGradient', 'positiveColor', 'nativeColor', 'thresholds', 'icons', 'isShowValue', 'iconSet', 'reverse',
   'minLength', 'maxLength', 'border', 'borderColor', 'negativeBorderColor', 'axisColor', 'negativeBarColorSameAsPositive', 'negativeBarBorderColorSameAsPositive', 'direction', 'axisPosition']
@@ -25,6 +25,7 @@ function baselineProjection(rule: SheetConditionalFormatOfficeBaseline): Record<
   baseline.stopIfTrue ??= false
   if (baseline.isBottom === false) delete baseline.isBottom
   if (baseline.isPercent === false) delete baseline.isPercent
+  if (baseline.stdDev === 0) delete baseline.stdDev
   baseline.style = selected(rule.style, styleFields)
   const config = selected(rule.config, configFields)
   for (const field of ['min', 'max']) if (config[field]) config[field] = selected(config[field], ['type', 'value'])
@@ -75,6 +76,8 @@ export function assertConditionalFormatKnownFields(value: unknown): void {
   if (rule.formulaAnchor !== undefined && (![anchor.row, anchor.col].every(item => typeof item === 'number' && Number.isSafeInteger(item))
     || (anchor.row as number) < 0 || (anchor.row as number) > 1_048_575 || (anchor.col as number) < 0 || (anchor.col as number) > 16_383)) throw new TypeError('条件格式的公式基准无效。')
   for (const field of ['stopIfTrue', 'isBottom', 'isPercent']) if (rule[field] !== undefined && typeof rule[field] !== 'boolean') throw new TypeError('条件格式的开关无效。')
+  if (rule.stdDev !== undefined && (typeof rule.stdDev !== 'number' || !Number.isSafeInteger(rule.stdDev) || rule.stdDev < 0 || rule.stdDev > 0xffff_ffff)) throw new TypeError('条件格式的标准差倍数无效。')
+  if (Number(rule.stdDev) > 0 && ['equal', 'notEqual'].includes(String(rule.operator))) throw new TypeError('标准差规则需要高于或低于条件。')
   if (rule.value !== undefined && !validScalar(rule.value) && !(Array.isArray(rule.value) && rule.value.length === 2 && rule.value.every(value => typeof value === 'number' && Number.isFinite(value)))) throw new TypeError('条件格式的匹配值无效。')
   for (const field of ['fill', 'fontColor']) if (style[field] !== undefined && !validColor(style[field])) throw new TypeError('条件格式的样式颜色无效。')
   for (const field of ['bold', 'italic', 'underline', 'strike']) if (style[field] !== undefined && typeof style[field] !== 'boolean') throw new TypeError('条件格式的字体开关无效。')

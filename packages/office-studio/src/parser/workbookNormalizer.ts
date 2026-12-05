@@ -51,6 +51,7 @@ import { normalizeNativeEditableRanges } from '../domain/sheet-native-editable-r
 import { normalizeNativeSheetProtection } from '../domain/sheet-native-protection.ts'
 import { normalizeWorkbookExternalLinks } from '../domain/sheet-external-links.ts'
 import { normalizeNativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
+import { bindImportedWorkbookViews } from '../domain/workbook-views.ts'
 
 function normalizeParsedCellStyle(style: Record<string, unknown>, axis = false): CellStyle {
   const font = record(style.font)
@@ -225,7 +226,7 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
       return value ? [{ ...extensions(icon, ['value', 'operator', 'iconType', 'iconId']), value, ...(typeof icon.operator === 'string' ? { operator: icon.operator } : {}), ...(typeof icon.iconType === 'string' ? { iconType: icon.iconType } : {}), ...(typeof icon.iconId === 'string' || typeof icon.iconId === 'number' ? { iconId: String(icon.iconId) } : {}) }] : []
     })
     return [{
-      ...extensions(item, ['id', 'type', 'subType', 'ranges', 'formulaAnchor', 'operator', 'formula1', 'formula2', 'value', 'isBottom', 'isPercent', 'config', 'style', 'priority', 'stopIfTrue', 'metadata', 'officeSource']),
+      ...extensions(item, ['id', 'type', 'subType', 'ranges', 'formulaAnchor', 'operator', 'formula1', 'formula2', 'value', 'isBottom', 'isPercent', 'stdDev', 'config', 'style', 'priority', 'stopIfTrue', 'metadata', 'officeSource']),
       id: item.id, type: item.type as SheetConditionalFormatRule['type'], ranges,
       ...(typeof formulaAnchor.row === 'number' && typeof formulaAnchor.col === 'number' ? { formulaAnchor: { row: formulaAnchor.row, col: formulaAnchor.col } } : {}),
       ...(typeof item.subType === 'string' ? { subType: item.subType as SheetConditionalFormatRule['subType'] } : {}),
@@ -234,6 +235,7 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
       ...(typeof item.value === 'string' || typeof item.value === 'number' || Array.isArray(item.value) ? { value: cloneModel(item.value) as string | number | [number, number] } : {}),
       ...(typeof item.isBottom === 'boolean' ? { isBottom: item.isBottom } : {}),
       ...(typeof item.isPercent === 'boolean' ? { isPercent: item.isPercent } : {}),
+      ...(typeof item.stdDev === 'number' ? { stdDev: item.stdDev } : {}),
       ...(Object.keys(config).length ? { config: {
         ...extensions(config, ['min', 'max', 'isGradient', 'positiveColor', 'nativeColor', 'thresholds', 'icons', 'isShowValue', 'iconSet', 'reverse', 'minLength', 'maxLength', 'border', 'borderColor', 'negativeBorderColor', 'axisColor', 'negativeBarColorSameAsPositive', 'negativeBarBorderColorSameAsPositive', 'direction', 'axisPosition']),
         ...(normalizeValueConfig(config.min) ? { min: normalizeValueConfig(config.min) } : {}),
@@ -656,6 +658,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
     charts: chartImport.charts,
     metadata: {
       format: envelope.format, parserVersion: envelope.parserVersion,
+      ...(data.nativeWorkbookViews === undefined ? {} : { nativeWorkbookViews: bindImportedWorkbookViews(data.nativeWorkbookViews, sheets) }),
       ...(typeof data.spreadsheetMlSource === 'string' ? { spreadsheetMlSource: data.spreadsheetMlSource } : {}),
       definedNames: array(data.definedNames), localDefinedNames: localNames,
       properties: record(data.properties), structureProtected: data.structureProtected, textTruncated: data.textTruncated,

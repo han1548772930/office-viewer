@@ -12,6 +12,7 @@ import { OfficeComputeClient } from '../../compute/client.ts'
 import { SHEET_NATIVE_PROTECTION_COMMANDS, withSheetProtectionPassword } from '../../api/sheet-native-protection-commands.ts'
 import { WORKBOOK_NATIVE_PROTECTION_COMMANDS } from '../../api/workbook-native-protection-commands.ts'
 import type { NativeSheetProtection } from '../../domain/sheet-native-protection.ts'
+import type { NativeWorkbookProtectionTarget } from '../../domain/workbook-native-protection.ts'
 import { prepareNativeSheetProtection, prepareNativeWorkbookProtection } from '../../features/sheet-protection/native-protection-update.ts'
 import { authorizeNativeEditableRangeChange, authorizeNativeProtectionChange, assertNativeWorkbookChanges } from '../../features/sheet-protection/sheet-native-capabilities.ts'
 import { authorizeNativeWorkbookProtection } from '../../features/sheet-protection/workbook-native-capabilities.ts'
@@ -91,7 +92,8 @@ export function captureSheetProtectionUiHost(context: SheetProtectionUiContext, 
     publishedModel = candidate
     return true
   }
-  const executeNative = async (scope: 'sheet' | 'workbook', protect: boolean, password: string, flags: NativeSheetProtection['flags'], signal: AbortSignal): Promise<boolean> => {
+  const executeNative = async (scope: 'sheet' | 'workbook', protect: boolean, password: string, flags: NativeSheetProtection['flags'], signal: AbortSignal,
+    target: NativeWorkbookProtectionTarget = 'structure'): Promise<boolean> => {
     const check = () => {
       signal.throwIfAborted(); assertCurrent()
       if (!permissions()[protect ? 'createProtect' : 'manageProtect']) throw new Error('当前用户没有修改保护设置的权限。')
@@ -99,7 +101,7 @@ export function captureSheetProtectionUiHost(context: SheetProtectionUiContext, 
     }
     check()
     const commands = scope === 'sheet' ? SHEET_NATIVE_PROTECTION_COMMANDS : WORKBOOK_NATIVE_PROTECTION_COMMANDS
-    if (studio) return studio.executeCommand(commands[protect ? 'protect' : 'unprotect'], withSheetProtectionPassword(request({ flags }), password, { signal }))
+    if (studio) return studio.executeCommand(commands[protect ? 'protect' : 'unprotect'], withSheetProtectionPassword(request({ flags, ...(scope === 'workbook' ? { target } : {}) }), password, { signal }))
     const client = new OfficeComputeClient(), candidate = cloneModel(model), context = { unitId, revision: 0, assertCurrent: check }
     try {
       if (scope === 'sheet') {
@@ -108,8 +110,8 @@ export function captureSheetProtectionUiHost(context: SheetProtectionUiContext, 
         if (protection) target.nativeProtection = protection; else delete target.nativeProtection
         authorizeNativeProtectionChange(candidate, sheetId, sheet.nativeProtection)
       } else {
-        candidate.nativeProtection = await prepareNativeWorkbookProtection(client, model.nativeProtection, protect, password, context, { signal })
-        if (candidate.metadata) candidate.metadata.structureProtected = protect
+        candidate.nativeProtection = await prepareNativeWorkbookProtection(client, model.nativeProtection, protect, password, context, { signal }, target)
+        if (target === 'structure' && candidate.metadata) candidate.metadata.structureProtected = protect
         authorizeNativeWorkbookProtection(candidate, model.nativeProtection)
       }
       assertNativeWorkbookChanges(model, candidate)

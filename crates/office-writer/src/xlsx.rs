@@ -288,6 +288,8 @@ struct ConditionalFormatInput {
     is_bottom: bool,
     #[serde(default)]
     is_percent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    std_dev: Option<u32>,
     #[serde(default)]
     config: Option<Value>,
     #[serde(default)]
@@ -1309,11 +1311,14 @@ fn worksheet_xml(
             cells.push(cell);
         } else {
             // Security attributes must never be discarded with a permissive sparse-cell warning.
-            if value.get("style").and_then(|style| style.get("protection"))
+            if value
+                .get("style")
+                .and_then(|style| style.get("protection"))
                 .is_some_and(|protection| !protection.is_null())
             {
                 return Err(ExportError::invalid(format!(
-                    "Invalid cell or cell protection at {key:?} on worksheet {}", sheet.name
+                    "Invalid cell or cell protection at {key:?} on worksheet {}",
+                    sheet.name
                 )));
             }
             warnings.push(ExportWarning::new(
@@ -1725,6 +1730,9 @@ fn write_conditional_rule(
         attrs.push_str(&format!(" rank=\"{rank}\""));
     }
     if xml_type == "aboveAverage" {
+        if let Some(value) = rule.std_dev {
+            attrs.push_str(&format!(" stdDev=\"{value}\""));
+        }
         if matches!(operator, "lessThan" | "lessThanOrEqual") {
             attrs.push_str(" aboveAverage=\"0\"");
         }
@@ -2549,7 +2557,40 @@ fn workbook_xml(workbook: &WorkbookInput) -> Result<String, ExportError> {
     if let Some(protection) = &workbook.native_protection {
         out.push_str(&protection.to_xml().map_err(ExportError::invalid)?);
     }
-    out.push_str(&format!("<bookViews><workbookView xWindow=\"0\" yWindow=\"0\" windowWidth=\"24000\" windowHeight=\"12000\" activeTab=\"{}\"/></bookViews><sheets>", active_index));
+    if let Some(value) = workbook
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("nativeWorkbookViews"))
+    {
+        let views: office_io_common::workbook_views::WorkbookViews =
+            serde_json::from_value(value.clone())
+                .map_err(|error| ExportError::invalid_snapshot(error.to_string()))?;
+        let sheets: Vec<_> = workbook
+            .sheets
+            .iter()
+            .map(|sheet| {
+                let hidden = sheet
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get("hiddenState"));
+                let visible = sheet.visible
+                    && !matches!(hidden.and_then(Value::as_u64), Some(1 | 2))
+                    && !hidden.and_then(Value::as_str).is_some_and(|value| {
+                        value.eq_ignore_ascii_case("hidden")
+                            || value.eq_ignore_ascii_case("veryHidden")
+                    });
+                (sheet.id.as_str(), visible)
+            })
+            .collect();
+        out.push_str(
+            &views
+                .to_xml(&sheets, active_index)
+                .map_err(ExportError::invalid_snapshot)?,
+        );
+    } else {
+        out.push_str(&format!("<bookViews><workbookView xWindow=\"0\" yWindow=\"0\" windowWidth=\"24000\" windowHeight=\"12000\" activeTab=\"{}\"/></bookViews>", active_index));
+    }
+    out.push_str("<sheets>");
     for (index, (sheet, name)) in workbook.sheets.iter().zip(&sheet_names).enumerate() {
         let hidden_state = sheet
             .metadata
@@ -4581,13 +4622,11 @@ mod tests {
         let formula_error_xml = cell_xml(&formula_error, &mut registry, 0, &mut warnings);
 
         assert_eq!(
-            error_xml,
-            "<c r=\"A1\" t=\"e\"><v>#DIV/0!</v></c>",
+            error_xml, "<c r=\"A1\" t=\"e\"><v>#DIV/0!</v></c>",
             "an unstyled error cell must retain its error value"
         );
         assert!(
-            formula_error_xml
-                .contains("<c r=\"A2\" t=\"e\"><f>MATCH(A1,B:B,0)</f><v>#N/A</v></c>"),
+            formula_error_xml.contains("<c r=\"A2\" t=\"e\"><f>MATCH(A1,B:B,0)</f><v>#N/A</v></c>"),
             "the result type of an unstyled formula must remain an error"
         );
         assert!(warnings.is_empty());
@@ -4614,8 +4653,7 @@ mod tests {
         let value = cell_xml(&cell, &mut registry, 0, &mut warnings);
 
         assert_eq!(
-            value,
-            "<c r=\"A1\" t=\"b\"><f>A1&gt;0</f><v>1</v></c>",
+            value, "<c r=\"A1\" t=\"b\"><f>A1&gt;0</f><v>1</v></c>",
             "the unstyled formula must use the boolean cache type without adding a format override"
         );
         assert!(warnings.is_empty());

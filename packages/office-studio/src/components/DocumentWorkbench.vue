@@ -44,6 +44,7 @@ import { createBlankDocument } from '../domain/model'
 import DocumentCanvasViewport from './document/DocumentCanvasViewport.vue'
 import type { OfficePresenceMember } from '../features/collaboration/office-presence-value'
 import DocumentContentControlPanel from './document/DocumentContentControlPanel.vue'
+import DocumentSignatureFormDialog from './document/DocumentSignatureFormDialog.vue'
 import DocumentFindReplacePanel from './document/DocumentFindReplacePanel.vue'
 import DocumentBookmarkDialog, { type DocumentBookmarkDialogAction } from './document/DocumentBookmarkDialog.vue'
 import DocumentOutline from './document/DocumentOutline.vue'
@@ -132,12 +133,14 @@ import { headerFooterActionDisabled, headerFooterRequestScopeMatches, parseHeade
 import { documentPageOrientation, documentSectionSetup } from '../features/document/services/document-settings.ts'
 import { documentEffectiveZoomRatio, nextDocumentWheelZoom } from '../features/document/services/document-zoom'
 import { useDocumentCharacterPreferencesStore } from '../features/document/stores/document-character-preferences-store'
+import { useDocumentSignatureLibraryStore } from '../features/document/stores/document-signature-library-store'
 import { useDocumentSearchStore, type DocumentSearchPreferences } from '../features/document/stores/document-search-store'
 import { selectedDocumentContentControlForSelection } from '../features/document/services/content-controls'
 import { contentControlCheckboxStyle } from '../features/document/services/content-control-presentation'
 import { documentGlossaryEntries } from '../features/document/model/document-glossary'
 import type { DocumentContentControlCommandRequest, DocumentContentControlPopupMode, DocumentContentControlRepeatingItemCommand, DocumentContentControlSelectionRequest } from '../features/document/commands/content-control-command-types'
-import { contentControlPictureCommandState, contentControlRepeatingItemCommandState, contentControlValueCommandState } from '../features/document/commands/content-control-command-state'
+import { contentControlPictureCommandState, contentControlSignatureCommandState, contentControlRepeatingItemCommandState, contentControlValueCommandState, type ContentControlCommandOptions } from '../features/document/commands/content-control-command-state'
+import { isDocumentNativeSignatureField } from '../features/document/services/document-native-signature-field'
 import { captureDocumentContentControlFocusToken, documentContentControlFocusCurrent, documentContentControlInteractionCurrent, documentContentControlParentSelection, documentContentControlSelectionAfterRepeatingItemEdit, documentContentControlSelectionAfterValueEdit, documentContentControlSelectionForId, type DocumentContentControlFocusToken } from '../features/document/controllers/content-control-interaction'
 import { documentContentControlInputForSelection, documentContentControlSelectionAfterInsertion } from '../features/document/controllers/content-control-insertion'
 import { documentContentControlCommandIsTextInput, documentContentControlCommandUsesWholeCellInput, resolveDocumentContentControlTextInputId } from '../features/document/services/content-control-editing'
@@ -297,6 +300,7 @@ const colorMemory = shallowRef<DocumentColorMemory>({})
 const inheritedCharacterPinia = getActivePinia()
 const documentPreferencePinia = inheritedCharacterPinia ?? createPinia()
 const standaloneCharacterPreferences = useDocumentCharacterPreferencesStore(documentPreferencePinia)
+const signatureLibrary = useDocumentSignatureLibraryStore(documentPreferencePinia)
 const characterPreferences = computed(() => liveDocumentApi.value?.getCharacterPreferences() ?? standaloneCharacterPreferences)
 const documentTitle = ref(props.fileName || '无标题文档')
 const displayPreference = useWorkbenchDisplay()
@@ -1011,9 +1015,19 @@ const painter = shallowRef<{ format: DocumentPainterFormat; continuous: boolean 
 const modalTitle = computed(() => modalKind.value === 'link'
   ? hyperlinkDialog.value?.link ? t('document.hyperlink.edit', '编辑链接') : t('document.hyperlink.insert', '插入链接')
   : pictureReplacementRequest.value ? '更换图片' : '插入图片')
+const signatureReplacement = computed(() => {
+  const request = pictureReplacementRequest.value
+  const control = request?.source.contentControls?.find(control => control.id === request.controlId)
+  return !!control && isDocumentNativeSignatureField(control)
+})
+function pictureOrSignatureCommandState(source: DocumentModel, controlId: string, options: ContentControlCommandOptions) {
+  const control = source.contentControls?.find(control => control.id === controlId)
+  return control && isDocumentNativeSignatureField(control) ? contentControlSignatureCommandState(source, controlId, options)
+    : contentControlPictureCommandState(source, controlId, options)
+}
 const pictureReplacementState = computed(() => {
   const request = pictureReplacementRequest.value
-  return request ? contentControlPictureCommandState(model.value, request.controlId, {
+  return request ? pictureOrSignatureCommandState(model.value, request.controlId, {
     host: editingHost.value, permission: permissionContext.value, disabled: !pictureRequestCurrent(request),
   }) : { available: true }
 })
@@ -1023,12 +1037,14 @@ const insertModalAvailable = computed(() => modalKind.value === 'link'
 const ribbonTabs = computed(() => {
   void storyActionVersion.value
   const control = selectedContentControl.value
-  const resetPlaceholder = control && contentControlValueCommandState(model.value,
+  const resetPlaceholder = control && (isDocumentNativeSignatureField(control) ? { ...contentControlSignatureCommandState(model.value, control.id,
+    { host: editingHost.value, permission: permissionContext.value, disabled: !liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !!control.showingPlaceholder }) }
+    : contentControlValueCommandState(model.value,
     { id: 'doc.command.reset-content-control-placeholder', params: { controlId: control.id } },
     { host: editingHost.value, permission: permissionContext.value,
-      disabled: !liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value })
+      disabled: !liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value }))
   const parentSelection = control && documentContentControlParentSelection(model.value, control.id, editingHost.value)
-  const pictureReplacement = control && contentControlPictureCommandState(model.value, control.id,
+  const pictureReplacement = control && pictureOrSignatureCommandState(model.value, control.id,
     { host: editingHost.value, permission: permissionContext.value,
       disabled: !liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value })
   const repeatingOptions = { host: editingHost.value, permission: permissionContext.value,
@@ -1113,6 +1129,7 @@ const ribbonTabs = computed(() => {
     selectedContentControl: control ? {
       id: control.id,
       type: control.type,
+      signature: isDocumentNativeSignatureField(control),
       lock: control.lock,
       placeholder: control.placeholder,
       showingPlaceholder: control.showingPlaceholder,
@@ -2292,7 +2309,7 @@ function selectSection(sectionId: string) {
     canvasRef.value?.scrollToBlock(target.blockId)
   }
 }
-function insertContentControl(type: DocumentContentControlType) {
+function insertContentControl(type: DocumentContentControlType | 'signature') {
   if (!liveDocumentApi.value) return
   if (legacyStoryActive.value) activateStoryBlockEditing()
   if (!inputStateActive.value || !canEditContextSelection.value || documentInputComposing.value) return
@@ -3002,7 +3019,7 @@ function onBookmarkAction(action: DocumentBookmarkDialogAction) {
 }
 function pictureRequestCurrent(request: DocumentPictureReplacementRequest): boolean {
   return request === pictureReplacementRequest.value && request.api === liveDocumentApi.value && contentControlRequestCurrent(request, true)
-    && contentControlPictureCommandState(model.value, request.controlId, { host: editingHost.value, permission: permissionContext.value }).available
+    && pictureOrSignatureCommandState(model.value, request.controlId, { host: editingHost.value, permission: permissionContext.value }).available
 }
 function openSelectedPictureReplacement() {
   const control = selectedContentControl.value, source = model.value, api = liveDocumentApi.value
@@ -3012,7 +3029,7 @@ function openSelectedPictureReplacement() {
   const request: DocumentPictureReplacementRequest = { api, source, controlId: control.id, selection: cloneDocumentSelection(selection.value),
     host: editingHost.value && { ...editingHost.value }, inputSession }
   if (!contentControlRequestCurrent(request, true)) return
-  const state = contentControlPictureCommandState(source, control.id, { host: request.host, permission: permissionContext.value })
+  const state = pictureOrSignatureCommandState(source, control.id, { host: request.host, permission: permissionContext.value })
   if (!state.available) { notify(state.reason ?? '无法更换此内容控件的图片。'); return }
   abortPictureImageRead(); pendingPictureFocus = undefined; pictureReplacementRequest.value = request
   hyperlinkDialog.value = undefined; pendingHyperlinkFocus = undefined
@@ -3128,12 +3145,15 @@ async function applyPictureImageSource(source: string | File) {
     if (pictureImageAbort === active) { pictureImageAbort = undefined; pictureImageBusy.value = false }
   }
 }
-function replaceSelectedPicture(image: DocumentImage): boolean {
+function replaceSelectedPicture(image: DocumentImage | undefined): boolean {
   const request = pictureReplacementRequest.value, api = liveDocumentApi.value
   if (!request || !api || !pictureRequestCurrent(request) || !request.inputSession?.valid) return false
   const input = request.inputSession, host = request.host, controlId = request.controlId
   try {
-    const changed = api.executeContentControlCommand('doc.command.replace-picture-content-control-image', {
+    if (!image && !signatureReplacement.value) return false
+    const command = signatureReplacement.value ? image ? 'doc.command.set-signature-form-image' : 'doc.command.clear-signature-form'
+      : 'doc.command.replace-picture-content-control-image'
+    const changed = api.executeContentControlCommand(command, {
       controlId, image, host, expectedRevision: input.modelRevision, inputGeneration: input.generation,
     })
     const latest = api.getInputState()
@@ -4188,7 +4208,7 @@ function onRibbonExecute(id: string, params?: unknown) {
       break
     }
     case 'doc.operation.insert-content-control':
-      if (typeof params === 'string' && ['text', 'richText', 'checkbox', 'date', 'dropDownList', 'comboBox', 'picture', 'group', 'repeatingSection', 'repeatingSectionItem', 'docPartObj'].includes(params)) insertContentControl(params as DocumentContentControlType)
+      if (typeof params === 'string' && ['text', 'richText', 'checkbox', 'date', 'dropDownList', 'comboBox', 'picture', 'signature', 'group', 'repeatingSection', 'repeatingSectionItem', 'docPartObj'].includes(params)) insertContentControl(params as DocumentContentControlType | 'signature')
       else insertContentControl('richText')
       break
     case 'doc.command.open-selected-sdt-properties':
@@ -4223,6 +4243,11 @@ function onRibbonExecute(id: string, params?: unknown) {
     }
     case 'doc.command.reset-selected-sdt-placeholder': {
       const control = selectedContentControl.value, source = model.value
+      if (control && isDocumentNativeSignatureField(control)) {
+        openSelectedPictureReplacement()
+        if (signatureReplacement.value && replaceSelectedPicture(undefined)) { modalOpen.value = false; void nextTick(onInsertModalClosed) }
+        break
+      }
       if (control && liveDocumentApi.value) {
         const inputSession = captureInputSession(source)
         if (inputSession?.valid) canvasRef.value?.executeContentControlCommand({ source, controlId: control.id,
@@ -4383,6 +4408,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
             :selected-shape-id="selectedShapeId" :shape-toolbar-visible="shapeToolbarVisible" @shape-selection="onShapeSelection" @shape-command="onShapeCommand" @shape-operation="onShapeOperation"
             :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" @image-selection="onImageSelection" @image-command="onImageCommand" @image-operation="onImageOperation"
             :active-content-control-id="activeContentControlId" :active-content-control-popup-mode="activeContentControlPopupMode" @content-control-selection="onContentControlSelection" @content-control-command="onContentControlCommand"
+            @content-control-signature="request => { if (contentControlRequestCurrent(request, true)) openSelectedPictureReplacement() }"
             @note-navigation="onNoteCanvasNavigation" @open-embedding="openDocumentEmbedding"
             @structured-command="onStructuredCanvasCommand" @structured-operation="onStructuredCanvasOperation" @latex-edit="onLatexCanvasEdit"
             :permission-context="permissionContext" :table-floating-toolbar="tableFloatingToolbarOpen" @operation="onRibbonExecute"
@@ -4446,7 +4472,11 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
         </div>
       </template>
     </Dropdown>
-    <Modal v-model:open="modalOpen" :title="modalTitle" ok-text="确定" cancel-text="取消" :width="440" destroy-on-hidden
+    <DocumentSignatureFormDialog v-if="signatureReplacement" v-model:open="modalOpen" :disabled="!pictureReplacementState.available"
+      :library="signatureLibrary" :user-id="liveDocumentApi?.getCurrentUserId() ?? permissionUserId"
+      :can-clear="!selectedContentControl?.showingPlaceholder" :fonts="documentFontList.families" :error="modalError"
+      :is-current="() => !!pictureReplacementRequest && pictureRequestCurrent(pictureReplacementRequest)" :apply="replaceSelectedPicture" :after-close="onInsertModalClosed" />
+    <Modal v-else v-model:open="modalOpen" :title="modalTitle" ok-text="确定" cancel-text="取消" :width="440" destroy-on-hidden
       :focus-trigger-after-close="modalKind === 'image' && !pictureReplacementRequest" :after-close="onInsertModalClosed"
       :keyboard="!insertModalComposing" :closable="!insertModalComposing" :mask-closable="!insertModalComposing" :cancel-button-props="{ disabled: insertModalComposing }"
       :confirm-loading="pictureImageBusy" :ok-button-props="{ disabled: insertModalComposing || pictureImageBusy || !insertModalAvailable }" @ok="confirmModal">

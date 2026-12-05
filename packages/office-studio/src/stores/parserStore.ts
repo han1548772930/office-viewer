@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import type { ImportedOfficeModel } from '../parser/contracts'
 import type { ParserDiagnostic } from '../domain/model'
-import { ParserError, parseOfficeFile } from '../services/wasmAdapter'
+import { ParserError, createOfficeParserClient, type OfficeParserClient } from '../services/wasmAdapter'
 import { openDocumentSnapshotFile } from '../features/document/services/document-snapshot-preparation'
 import { normalizeDocument } from '../features/document/model/document-model'
 
@@ -12,6 +12,13 @@ export const useParserStore = defineStore('parse-task', () => {
   const diagnostics = ref<ParserDiagnostic[]>([])
   let controller: AbortController | undefined
   let generation = 0
+  let parserFactory: () => OfficeParserClient = createOfficeParserClient, factoryOwner: symbol | undefined
+  function bindParserFactory(factory: () => OfficeParserClient): () => void {
+    if (typeof factory !== 'function') throw new TypeError('解析器工厂无效。')
+    if (controller) cancel()
+    const owner = Symbol('parser-store'); factoryOwner = owner; parserFactory = factory
+    return () => { if (factoryOwner === owner) { cancel(); factoryOwner = undefined; parserFactory = createOfficeParserClient } }
+  }
   async function parse(file: File): Promise<ImportedOfficeModel | undefined> {
     controller?.abort()
     const token = ++generation
@@ -21,7 +28,7 @@ export const useParserStore = defineStore('parse-task', () => {
     message.value = '正在读取 '+file.name
     diagnostics.value = []
     try {
-      const options = { signal: task.signal, current: () => token === generation, onProgress: (progress: { message: string }) => {
+      const options = { signal: task.signal, current: () => token === generation, isCurrent: () => token === generation, onProgress: (progress: { message: string }) => {
         if (token === generation) message.value = progress.message
       } }
       let result: ImportedOfficeModel
@@ -30,7 +37,10 @@ export const useParserStore = defineStore('parse-task', () => {
         result = { kind: 'document', model: normalizeDocument(prepared.model), format: 'office-document-snapshot', fileName: file.name,
           size: file.size, parserVersion: 'internal-snapshot-v1', diagnostics: [], stats: { migratedSections: prepared.migratedSections },
           capabilities: ['internal-document-snapshot', 'native-section-geometry'], task: prepared.task }
-      } else result = await parseOfficeFile(file, options)
+      } else {
+        const client = parserFactory()
+        try { result = await client.parse(file, options) } finally { client.dispose() }
+      }
       if (token !== generation) return
       status.value = 'ready'
       message.value = '解析完成'
@@ -56,5 +66,5 @@ export const useParserStore = defineStore('parse-task', () => {
     status.value = 'idle'
     message.value = '已取消'
   }
-  return { status, message, diagnostics, parse, cancel }
+  return { status, message, diagnostics, parse, cancel, bindParserFactory }
 })

@@ -5,6 +5,7 @@ import { documentBlockHostId, documentStoredBlockHosts, type DocumentAuxiliaryBl
 import { documentRevisionState, documentRevisionTargets, documentRevisionTargetBlock, markDocumentRevisionDecision,
   setDocumentRevisionState, type DocumentRevisionState } from '../model/document-revisions'
 import { DOCUMENT_STORY_KEYS } from '../model/document-story'
+import { documentDormantNoteDecorationHost, documentDormantNoteDecorations, DOCUMENT_NOTE_DECORATION_HOST_KEYS, setDocumentNoteDecorationContent } from '../model/document-note-decoration-host'
 import type { DocumentPermissionContext } from '../permissions/document-permissions'
 import { applyDocumentBlockHostModel, documentModelForStoredBlockHost, resolveDocumentStoredBlockHost } from './document-block-host'
 import { documentSectionIds } from './section-header-footer'
@@ -24,6 +25,23 @@ function prepareStories(model: DocumentModel): DocumentModel {
     if (!section.storyContent?.[story] && !section[story] && !section.pageFields?.some(field => field.story === story)) continue
     const content = resolveDocumentStoredBlockHost(prepared, { kind: 'story', sectionId, story }).content
     section.storyContent = { ...section.storyContent, [story]: content }
+  }
+  for (const noteKind of ['footnote', 'endnote'] as const) {
+    for (const [noteId, note] of Object.entries((noteKind === 'footnote' ? prepared.footnotes : prepared.endnotes) ?? {})) {
+      if (note.content?.blocks !== undefined) continue
+      note.content = resolveDocumentStoredBlockHost(prepared, { kind: 'note', noteKind, noteId }).content
+    }
+    for (const decoration of DOCUMENT_NOTE_DECORATION_HOST_KEYS) {
+      const content = prepared.noteSettings?.[noteKind]?.[decoration]
+      if (!content || content.blocks !== undefined) continue
+      const host = { kind: 'noteDecoration' as const, noteKind, decoration }
+      setDocumentNoteDecorationContent(prepared, host, resolveDocumentStoredBlockHost(prepared, host).content)
+    }
+    for (const [index, content] of documentDormantNoteDecorations(prepared, noteKind).entries()) {
+      if (content.blocks !== undefined) continue
+      const host = documentDormantNoteDecorationHost(prepared, noteKind, index)
+      setDocumentNoteDecorationContent(prepared, host, resolveDocumentStoredBlockHost(prepared, host).content)
+    }
   }
   return prepared
 }
@@ -48,7 +66,7 @@ function headerFooterTopology(model: DocumentModel, sections: readonly string[])
   })
 }
 
-function scopedRevisionState(model: DocumentModel, state: DocumentRevisionState, host?: DocumentAuxiliaryBlockHost): DocumentRevisionState {
+function scopedRevisionState(model: DocumentModel, state: DocumentRevisionState): DocumentRevisionState {
   const targets = documentRevisionTargets(model)
   return { ...state, changes: state.changes.filter(change => targets.has(change.blockId)),
     paragraphs: state.paragraphs?.filter(change => targets.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)) }
@@ -57,7 +75,7 @@ function scopedRevisionState(model: DocumentModel, state: DocumentRevisionState,
 function comparisonScope(model: DocumentModel, state: DocumentRevisionState, host?: DocumentAuxiliaryBlockHost): DocumentModel {
   const scoped = host ? documentModelForStoredBlockHost(model, host) : { ...model, metadata: { ...model.metadata },
     sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined, noteSettings: undefined }
-  const scopedState = scopedRevisionState(scoped, state, host)
+  const scopedState = scopedRevisionState(scoped, state)
   setDocumentRevisionState(scoped, scopedState)
   return scoped
 }

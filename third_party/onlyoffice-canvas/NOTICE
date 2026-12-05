@@ -11,6 +11,10 @@ public/packages/onlyoffice/9.4.0-develop/sdkjs/cell/sdk-all.js
   hides a zero axis outside the effective value range.
   Lines 9031-9037: conditional-format rule preparation and per-cell closures;
   percentage ranks use floor with a minimum result count of one.
+  Lines 10563-10572: F5e/Hoh/kXg automatic external-link refresh, a 30000ms
+  completion-rearmed timer owned by the workbook controller.
+  Lines 10038-10059: Asc.ucb workbook protection flags and independent
+  workbook/revision credentials. Structure and windows share one verifier.
   Lines 10421-10424: wheel gesture routing and worksheet scroll publication.
   Lines 20933-20934: selection persists activeCell separately from sqref.
 public/packages/onlyoffice/9.4.0-develop/sdkjs/word/sdk-all.js
@@ -25,6 +29,8 @@ apps/common/main/lib/component/Menu.js, alignPosition (lines 675-744):
   when the available viewport cannot contain the menu.
 apps/spreadsheeteditor/main/app/view/WBProtection.js (lines 124-205):
   distinct workbook, worksheet and range protection icon identities.
+apps/common/main/lib/controller/ExternalLinks.js and view/ExternalLinksDlg.js:
+  authorized source resolution, update mode and link-refresh lifecycle.
 
 Adaptation on 2026-12-05: independent TypeScript implementations using the
 project's existing model, permission filters, ordered scene, input sessions,
@@ -32,8 +38,16 @@ Vue state and antdv-next input bridge. Rule statistics are prepared per source/p
 share summaries, and numeric sorting uses the existing project Worker/Rust
 kernel. Host source packing and frequency counting yield in bounded batches.
 Screenshots and print pages reuse prepared summaries. Detached conditional
-expressions share a session within each paint instead of rebuilding a full
-dependency graph per cell. Unchanged input/scroll events do not republish
+expressions use the existing authoritative formula engine and numeric kernels
+in a Worker holding one complete workbook revision. Bounded viewport/page
+batches retain real cell context, names, tables, external caches and actual-read
+permissions; source/history/user/ACL changes cancel the owner, and scroll only
+transfers new expressions. Screenshot/print/PDF use the same prepared readers.
+No static-only dependency approximation is used for dynamic references.
+External links refresh serially through the existing trusted resolver and
+command/history boundary, pause for unfinished input, abort stale owners and
+skip unchanged receipts. Clipboard and chart source imports share native-slot
+rebinding and atomically preserve the source cache identity. Unchanged input/scroll events do not republish
 state. The active editor retains nonblinking document commands separately
 from the caret, matching the independent Word caret host (WO, line 13422).
 Sparkline membership/scales are cached per paint and invalidated with its
@@ -48,3 +62,23 @@ are copied. No upstream minified code, GUI assets or runtime is bundled
 by this adaptation. Rust staging and WebGPU vertex ownership are project code,
 not an ONLYOFFICE WASM Canvas implementation. Existing SDK copyright and AGPL
 terms remain with the reference; the accompanying license text is retained.
+
+Workbook protection adaptation exposes all three targets through the existing
+command, secret side channel, permission and history APIs. Shared workbook
+credentials are verified before extending either structure/window protection
+and retained until the last corresponding lock is removed. Revision credentials
+remain independent. UI controls use the existing Ant form components.
+
+Conditional above-average deviation rules follow cell/sdk-all.js aij and n5j:
+population variance, signed mean offsets, strict and inclusive comparisons.
+The project now projects stdDev through its existing model, Ant rule editor,
+Canvas readers and native OOXML source merger. Range means/extrema/variance use
+the existing Rust moments kernel in the Worker; duplicate scalar frequencies
+still use bounded host preparation. Source code is referenced, not bundled.
+
+Shape hit testing follows the SDK's existing Canvas-context/path geometry
+semantics (AscFormat.Cbg and adjacent isPointInPath helpers). The project shares
+its already generated Path2D objects between painting and hit testing and
+releases them with the raster owner. Native path heap is estimated for budget
+admission; benchmark fixtures separately count context/path allocations and
+timings. No measured improvement is claimed before those fixtures run.

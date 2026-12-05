@@ -141,7 +141,7 @@ test('read-only denies both channels and passwordless protection changes preserv
   } finally { studio.dispose() }
 })
 
-test('forms-only does not let an ordinary picture asset fulfill or overwrite an imported signature field', () => {
+test('forms-only recognizes native form artwork but requires the dedicated signature write command', () => {
   const model = fixture('forms'), fieldId = 'signing-field'
   const asset = { src: 'https://example.test/ink.png', width: 48, height: 24, alt: 'Existing artwork' }
   model.blocks.push({ ...createParagraph(''), id: 'signing-anchor' },
@@ -153,8 +153,8 @@ test('forms-only does not let an ordinary picture asset fulfill or overwrite an 
   try {
     const before = cloneModel(document.getModel()), revision = document.getModelRevision()
     const validation = document.validateForms()
-    assert.equal(validation.values.find(item => item.controlId === fieldId).filled, false)
-    assert.match(validation.issues.find(item => item.controlId === fieldId).message, /\u7b7e\u7f72/)
+    assert.equal(validation.values.find(item => item.controlId === fieldId).filled, true)
+    assert.equal(validation.issues.some(item => item.controlId === fieldId), false)
     assert.throws(() => document.executeContentControlCommand('doc.command.replace-picture-content-control-image', {
       controlId: fieldId, image: { ...asset, src: 'https://example.test/replacement.png' },
     }), /\u7b7e\u540d/)

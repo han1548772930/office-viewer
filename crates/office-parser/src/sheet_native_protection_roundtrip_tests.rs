@@ -2,6 +2,58 @@
 use serde_json::json;
 
 #[test]
+fn native_workbook_windows_survive_writer_parser_with_reordered_sheet_identity() {
+    let input = json!({"kind":"workbook","activeSheetId":"a","nativeProtection":{"version":1,"flags":{"windows":true}},
+        "metadata":{"nativeWorkbookViews":{"version":1,"sheetIds":["a","b"],"sourceXml":
+            "<bookViews xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:v=\"urn:vendor\"><workbookView xWindow=\"-400\" yWindow=\"80\" windowWidth=\"16000\" windowHeight=\"8000\" firstSheet=\"1\" v:keep=\"yes\"/><workbookView activeTab=\"1\" minimized=\"1\" showSheetTabs=\"0\"/></bookViews>"}},
+        "sheets":[{"id":"b","name":"Renamed B","cells":{}},{"id":"a","name":"A","cells":{}}]});
+    let (bytes, _) =
+        office_writer::export_xlsx_bytes(&input.to_string()).expect("write window source");
+    let reopened =
+        crate::parser::parse_office_bytes(&bytes, "windows.xlsx").expect("parse windows");
+    let dto = serde_json::to_value(reopened).expect("DTO");
+    let data = &dto["payload"]["data"];
+    assert_eq!(
+        data["nativeWorkbookViews"]["sheetIds"],
+        json!(["Renamed B", "A"]),
+        "parser rebinds source indexes to current native names"
+    );
+    assert_eq!(
+        data["nativeProtection"]["flags"]["windows"], true,
+        "window lock survives"
+    );
+    let source = data["nativeWorkbookViews"]["sourceXml"]
+        .as_str()
+        .expect("window source");
+    let node = office_io_common::conditional_format_xml::parse(source).expect("window XML");
+    assert_eq!(node.children.len(), 2, "both native windows survive");
+    assert_eq!(
+        node.children[0].attribute_ns("", "xWindow"),
+        Some("-400"),
+        "window placement survives"
+    );
+    assert_eq!(
+        node.children[0].attribute_ns("", "activeTab"),
+        Some("1"),
+        "active sheet follows current model"
+    );
+    assert_eq!(
+        node.children[0].attribute_ns("", "firstSheet"),
+        Some("0"),
+        "first tab follows renamed sheet identity"
+    );
+    assert_eq!(
+        node.children[1].attribute_ns("", "activeTab"),
+        Some("0"),
+        "secondary window follows its original sheet"
+    );
+    assert!(
+        source.contains("v:keep=\"yes\"") && source.contains("minimized=\"1\""),
+        "vendor and window state survive"
+    );
+}
+
+#[test]
 fn sheet_flags_credentials_and_vendor_attributes_survive_xlsx() {
     let protection = json!({"version":1,"flags":{"sheet":true,"objects":true,"formatRows":false,"selectLockedCells":true},
         "algorithmName":"SHA-512","saltValue":"AQIDBA==","hashValue":"BQYHCA==","spinCount":300,

@@ -416,19 +416,45 @@ mod tests {
                     "id": "retired", "type": "paragraph", "runs": [{ "text": "Retired" }]
                 } }
             ] } } });
-        let (bytes, _) = office_writer::export_docx_bytes(&model.to_string()).expect("all revision owners are in a real header");
-        let parsed = super::super::parse_office_bytes(&bytes, "story-revisions.docx").expect("production DOCX reader");
+        let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
+            .expect("all revision owners are in a real header");
+        let parsed = super::super::parse_office_bytes(&bytes, "story-revisions.docx")
+            .expect("production DOCX reader");
         let envelope = serde_json::to_value(parsed).expect("parser DTO");
-        let revisions = envelope["payload"]["data"]["documentRevisions"]["revisions"].as_array().expect("native story revisions");
-        assert_eq!(revisions.len(), 5, "two mark/run pairs and one inline insertion");
+        let revisions = envelope["payload"]["data"]["documentRevisions"]["revisions"]
+            .as_array()
+            .expect("native story revisions");
+        assert_eq!(
+            revisions.len(),
+            5,
+            "two mark/run pairs and one inline insertion"
+        );
         for revision in revisions {
-            assert_eq!(revision["sourceRefs"][0]["story"], "header", "story ownership cannot collapse into body coordinates");
-            assert_eq!(revision["sourceRefs"][0]["partName"], "word/header1.xml", "native package ownership survives writing");
+            assert_eq!(
+                revision["sourceRefs"][0]["story"], "header",
+                "story ownership cannot collapse into body coordinates"
+            );
+            assert_eq!(
+                revision["sourceRefs"][0]["partName"], "word/header1.xml",
+                "native package ownership survives writing"
+            );
         }
-        let emoji = revisions.iter().find(|revision| revision["author"] == "Mira").expect("inline insertion");
-        assert_eq!(emoji["text"], "🙂", "UTF-16 offsets preserve the complete scalar");
-        assert_eq!(emoji["sourceRefs"][0]["start"], 4, "native offset before the surrogate pair");
-        assert_eq!(emoji["sourceRefs"][0]["end"], 6, "native offset after the surrogate pair");
+        let emoji = revisions
+            .iter()
+            .find(|revision| revision["author"] == "Mira")
+            .expect("inline insertion");
+        assert_eq!(
+            emoji["text"], "🙂",
+            "UTF-16 offsets preserve the complete scalar"
+        );
+        assert_eq!(
+            emoji["sourceRefs"][0]["start"], 4,
+            "native offset before the surrogate pair"
+        );
+        assert_eq!(
+            emoji["sourceRefs"][0]["end"], 6,
+            "native offset after the surrogate pair"
+        );
     }
 
     #[test]

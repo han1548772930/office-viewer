@@ -27,6 +27,7 @@ async function formulaWorkbook(scope: SparklineWorkbookContext, id: string, chec
     const style = defaultCellStyle()
     for (const key in view.cells) {
       if (++count % 512 === 0) { await yieldFormulaHost(); check() }
+      if (count * 512 > 64 * 1024 * 1024) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '独立画布公式来源超过准备预算，请提供工作簿模型。')
       if (!Object.hasOwn(view.cells, key)) continue
       const position = parseCellKey(key), cell = view.cells[key]!
       if (!position) continue
@@ -49,7 +50,10 @@ export function useSheetConditionalExpressions(context: Context) {
     if (timer !== undefined) clearTimeout(timer); timer = undefined; setup = undefined; request = undefined
     pending.value = false; error.value = ''; failure = undefined; version.value++
   }
-  function fail(reason: unknown) { failure = reason; error.value = reason instanceof Error ? reason.message : '条件格式公式准备失败。' }
+  function fail(reason: unknown) {
+    failure = reason; error.value = reason instanceof Error ? reason.message : '条件格式公式准备失败。'
+    source.value?.dispose(); source.value = undefined; version.value++
+  }
   function sync() {
     clear(); if (!active.value || disposed) return
     const scope = context.workbook(), sheet = context.sheet(), rules = sheet.conditionalFormats ?? []
@@ -83,9 +87,11 @@ export function useSheetConditionalExpressions(context: Context) {
     // Coalesce viewport changes; the source and completed cache remain live.
     timer = setTimeout(() => {
       timer = undefined
+      const previous = request, initialization = setup
       request = (async () => {
-        await setup
-        if (token !== generation || view !== viewGeneration || failure || !source.value) return
+        await initialization; await previous
+        if (token !== generation || view !== viewGeneration) return
+        if (failure || !source.value) { pending.value = false; return }
         try {
           await source.value.prepare(conditionalViewportAreas(context.geometry(), context.viewport()))
           if (token === generation) version.value++
@@ -114,6 +120,6 @@ export function useSheetConditionalExpressions(context: Context) {
   watch([context.geometry, context.viewport], schedule, { flush: 'post' })
   onMounted(() => { active.value = true }); onActivated(() => { active.value = true }); onDeactivated(() => { active.value = false })
   onScopeDispose(() => { disposed = true; clear() })
-  return { read: computed(() => { version.value; return source.value?.read ?? pendingReader }), pending, error,
+  return { read: computed<ConditionalFormatFormulaReader>(() => { version.value; const read = source.value?.read ?? pendingReader; return (...args) => read(...args) }), pending, error,
     assertReady, ensurePrepared, retry: sync }
 }

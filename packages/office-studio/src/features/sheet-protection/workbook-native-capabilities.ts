@@ -1,6 +1,7 @@
 import type { WorkbookModel } from '../../domain/model.ts'
 import { normalizeNativeWorkbookProtection, type NativeWorkbookProtection } from '../../domain/workbook-native-protection.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
+import { normalizeNativeWorkbookViews } from '../../domain/workbook-views.ts'
 
 const transitions = new WeakMap<WorkbookModel, { before: string; after: string }>()
 const signature = (value: NativeWorkbookProtection | undefined) => JSON.stringify(value ?? null)
@@ -11,6 +12,11 @@ export function canNativeWorkbookStructure(workbook: Pick<WorkbookModel, 'native
   return workbook.nativeProtection?.flags.structure !== true
 }
 export function assertNativeWorkbookStructure(before: WorkbookModel, after: WorkbookModel, historyProtection = false): void {
+  if (after.metadata?.nativeWorkbookViews !== undefined) normalizeNativeWorkbookViews(after.metadata.nativeWorkbookViews)
+  if (before.nativeProtection?.flags.windows === true
+    && !equivalentModelData(before.metadata?.nativeWorkbookViews, after.metadata?.nativeWorkbookViews)) {
+    throw new Error('工作簿窗口已保护，请先撤销窗口保护再修改窗口布局。')
+  }
   if (after.nativeProtection !== undefined) normalizeNativeWorkbookProtection(after.nativeProtection)
   if (!equivalentModelData(before.nativeProtection, after.nativeProtection)) {
     const grant = transitions.get(after)

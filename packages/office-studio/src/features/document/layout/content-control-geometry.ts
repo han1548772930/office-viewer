@@ -235,6 +235,7 @@ export function documentContentControlValueAnchor(geometries: readonly DocumentC
   const size = 24, gap = 2
   if (!geometry || geometry.control.appearance === 'hidden' || screen.width < size || screen.height < size || !(screen.scale > 0)
     || !(['date', 'dropDownList', 'comboBox'].includes(geometry.control.type)
+      || geometry.control.type === 'picture' && geometry.control.metadata?.nativeSignatureForm === true
       || includeTextInputs && ['text', 'richText'].includes(geometry.control.type))) return
   let page = target.page
   let anchor: { fragment: LayoutContentControlFragment; bounds: LayoutRect } | undefined

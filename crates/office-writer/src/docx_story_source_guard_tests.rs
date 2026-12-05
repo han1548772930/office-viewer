@@ -224,6 +224,44 @@ fn native_story_export_uses_current_revision_decisions_even_when_visible_text_ma
 }
 
 #[test]
+fn accepted_whole_story_deletions_keep_auditable_provenance_after_the_owner_is_removed() {
+    let mut header = content(
+        "<w:p><w:pPr><w:rPr><w:del w:id=\"7\" w:author=\"Rae\"/></w:rPr></w:pPr><w:del w:id=\"8\" w:author=\"Rae\"><w:r><w:delText>Retired</w:delText></w:r></w:del></w:p><w:p><w:r><w:t>End</w:t></w:r></w:p>",
+    );
+    header["blocks"] = json!([{ "id": "end", "type": "paragraph", "runs": [{ "text": "End" }] }]);
+    let reference = json!({ "nodeId": "docx:sample/word/header1.xml/story/0", "partName": "word/header1.xml", "story": "header", "offsetEncoding": "utf-16", "start": 0, "end": 0 });
+    header["metadata"]["officeStoryRevisionSource"] = json!({ "version": 1, "partName": "word/header1.xml", "revisions": [
+        { "blockId": "removed", "ownerRefs": [reference], "revision": { "sourceId": "7", "kind": "deletion", "scope": "paragraph_mark", "author": "Rae", "sourceRefs": [reference] } },
+        { "blockId": "removed", "ownerRefs": [reference], "revision": { "sourceId": "8", "kind": "deletion", "scope": "text", "author": "Rae", "text": "Retired", "sourceRefs": [reference] } }
+    ] });
+    let model = model_with_header(header.clone());
+    let (bytes, _) = crate::export_docx_bytes(&model.to_string())
+        .expect("accepted deletion no longer owns a live paragraph");
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("writer ZIP");
+    let mut xml = String::new();
+    archive
+        .by_name("word/header1.xml")
+        .expect("header part")
+        .read_to_string(&mut xml)
+        .expect("header XML");
+    assert!(
+        xml.contains("End") && !xml.contains("Retired") && !xml.contains("<w:del"),
+        "accepted whole deletion cannot reappear from source XML"
+    );
+    header["metadata"]["officeStoryRevisionSource"]["revisions"]
+        .as_array_mut()
+        .expect("proof list")
+        .remove(0);
+    assert!(
+        validate(&header, "hdr")
+            .expect_err("unproved paragraph mark")
+            .message
+            .contains("trackedChanges"),
+        "a text proof cannot consume its separate paragraph mark"
+    );
+}
+
+#[test]
 fn real_docx_block_tree_export_rejects_opaque_source_instead_of_saving_a_successful_empty_header() {
     let model = model_with_header(content("<w:p><w:r><w:drawing/></w:r></w:p>"));
     let before = model.clone();

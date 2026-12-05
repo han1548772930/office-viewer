@@ -12,40 +12,47 @@ import type { ComparisonAuthor } from './document-review-comparison-text'
 
 interface BodyRow { left?: DocumentBlock; right?: DocumentBlock }
 const text = (block: DocumentBlock) => documentRevisionInlineText(runText(block.runs))
-const ambiguous = () => new Error('无法唯一对齐整段修订：段落重复、重排或同一处同时改动，未应用比较。')
+const ambiguous = () => new Error('无法唯一对齐整段修订：内容结构或待定修订发生冲突，未应用比较。')
 
 /** ONLYOFFICE sdkjs word/sdk-all.js (99dbe255), A.prototype.createNode / hgj
  * and body comparison near dKe: match document nodes before applying changes
- * to their runs. Exact ordered anchors delimit gaps; paragraph text inside a
+ * to their runs. Ordered equal anchors delimit gaps; paragraph text inside a
  * gap is paired in document order before remaining whole paragraphs are added
  * or removed. Inline diffing then retains each paired paragraph's real ID. */
 export function alignDocumentBodyParagraphs(left: readonly DocumentBlock[], right: readonly DocumentBlock[]): BodyRow[] | undefined {
-  const positions = (blocks: readonly DocumentBlock[]) => {
-    const result = new Map<string, number>()
+  const values = (blocks: readonly DocumentBlock[]) => {
+    const result: Array<string | undefined> = []
     let units = 0
-    for (const [index, block] of blocks.entries()) {
-      if (!supportedRevisionParagraph(block)) continue
+    for (const block of blocks) {
+      if (!supportedRevisionParagraph(block)) { result.push(undefined); continue }
       const key = text(block)
       if ((units += key.length) > 120_000) throw new RangeError('文档正文超出比较预算。')
-      result.set(key, result.has(key) ? -1 : index)
+      result.push(key)
     }
     return result
   }
-  const before = positions(left), after = positions(right)
+  const before = values(left), after = values(right)
+  if (left.length === right.length && before.every((key, index) => key === after[index])) return undefined
+  if (!left.every(supportedRevisionParagraph) || !right.every(supportedRevisionParagraph)) {
+    if (left.length === right.length) return undefined
+    throw ambiguous()
+  }
+  if ((left.length + 1) * (right.length + 1) > 800_000) throw new RangeError('段落对齐超出比较预算。')
+  // A deterministic ordered LCS permits repeated/empty paragraphs and treats
+  // moved text as insertions/deletions. Both decisions reconstruct an exact
+  // branch; no semantic move identity is invented from repeated text.
+  const columns = right.length + 1, lengths = new Uint16Array((left.length + 1) * columns)
+  for (let a = left.length - 1; a >= 0; a--) for (let b = right.length - 1; b >= 0; b--) {
+    lengths[a * columns + b] = before[a] === after[b] ? 1 + lengths[(a + 1) * columns + b + 1]!
+      : Math.max(lengths[(a + 1) * columns + b]!, lengths[a * columns + b + 1]!)
+  }
   const matches: Array<[number, number]> = []
-  let duplicate = false
-  for (const [key, a] of before) {
-    const b = after.get(key)
-    if (b === undefined) continue
-    if (a < 0 || b < 0) duplicate = true
-    else if (key.trim()) matches.push([a, b])
+  for (let a = 0, b = 0; a < left.length && b < right.length;) {
+    if (before[a] === after[b]) { matches.push([a++, b++]); continue }
+    if (lengths[(a + 1) * columns + b]! >= lengths[a * columns + b + 1]!) a++
+    else b++
   }
-  if (left.length === right.length && matches.every(([a, b]) => a === b)) {
-    if (duplicate && left.some((block, i) => supportedRevisionParagraph(block) && supportedRevisionParagraph(right[i]!)
-      && text(block) !== text(right[i]!) && (after.has(text(block)) || before.has(text(right[i]!))))) throw ambiguous()
-    return undefined
-  }
-  if (!matches.length || duplicate || !left.every(supportedRevisionParagraph) || !right.every(supportedRevisionParagraph)) throw ambiguous()
+  if (left.length === right.length && matches.every(([a, b]) => a === b)) return undefined
   const rows: BodyRow[] = []
   let l = 0, r = 0
   for (const [a, b] of matches) {

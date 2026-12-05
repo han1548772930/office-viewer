@@ -16,7 +16,12 @@ test('Canvas uses prepared full-range values while scrolling without scanning of
   const source = sheet([rule('average')], { A1: { rawValue: 1 }, A2: { rawValue: 8 }, A3: { rawValue: 10 }, A1000: { rawValue: 1 } })
   const prepared = await prepareConditionalFormatStatistics(source, { documentId: 'book', modelRevision: 0,
     signal: new AbortController().signal, assertCurrent() {}, canViewCell: () => true, yieldTask: async () => {},
-    compute() { throw new Error('average should not sort') } })
+    compute: () => ({ submit(task, context) {
+      assert.equal(task.params.operation, 'moments')
+      assert.deepEqual([...task.left], [1, 8, 10, 1])
+      return { promise: Promise.resolve({ documentId: context.documentId, modelRevision: context.modelRevision,
+        output: { kind: 'formulaNumeric', status: 0, values: new Float64Array([4, 20, 5, 1, 10, 66, 0, 0]) }, metrics: {} }) }
+    } }) })
   const geometry = new SpreadsheetGeometry(source)
   Object.defineProperty(source.cells, 'A1000', { enumerable: true, get() { throw new Error('paint read offscreen statistics') } })
   for (const scrollTop of [0, 24, 48]) {

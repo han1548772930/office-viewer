@@ -28,6 +28,8 @@ const within = (point: { x: number; y: number }, rect: { x: number; y: number; w
 export function useSheetSmartArtCanvas(context: Context) {
   const parentId = ref<string>(), childId = ref<string>(), gesture = shallowRef<Gesture>(), textEdit = shallowRef<TextEdit>(), draft = ref(''), composing = ref(false), error = ref(''), textInput = ref<{ focus(): void }>()
   let active = true, disposed = false, textBlurPending = false
+  let hitContext: CanvasRenderingContext2D | null | undefined
+  const releaseHitContext = () => { if (hitContext) hitContext.canvas.width = hitContext.canvas.height = 1; hitContext = undefined }
   const selectedParent = computed(() => { const selection = context.selection(); return selection.length === 1 && selection[0]?.kind === 'shape' ? context.parents().find(shape => shape.id === selection[0]!.id && shape.shapeData?.smartArt) : undefined }),
     parent = computed(() => selectedParent.value?.id === parentId.value ? selectedParent.value : undefined), presentation = computed(() => childId.value ? parent.value?.shapeData?.smartArt?.presentationShapes[childId.value] : undefined),
     children = computed(() => parent.value ? sheetSmartArtPresentationShapes(parent.value, parent.value.shapeData!.smartArt!.presentationOrder) : []),
@@ -47,8 +49,9 @@ export function useSheetSmartArtCanvas(context: Context) {
   const current = (owner: Owner) => active && !disposed && !context.blocked() && owner.unitId === context.unitId() && owner.sheetId === context.sheetId() && owner.userId === context.userId() && owner.revision === context.revision() && owner.generation === context.generation() && owner.signature === JSON.stringify(context.parents()) && JSON.stringify(owner.selection) === JSON.stringify(context.selection()) && JSON.stringify(owner.viewport) === JSON.stringify(context.viewport())
   function cancel(exit = false) { const pointerId = gesture.value?.pointerId; gesture.value = undefined; textEdit.value = undefined; composing.value = false; textBlurPending = false; if (pointerId !== undefined) context.release(pointerId); if (exit) { parentId.value = undefined; childId.value = undefined }; context.render() }
   function hit(world: { x: number; y: number }): ShapeRenderInput | undefined {
-    const canvas = document.createElement('canvas'), target = canvas.getContext('2d'); if (!target) return
-    for (const child of [...children.value].reverse()) {
+    const target = hitContext ??= document.createElement('canvas').getContext('2d'); if (!target) return
+    for (let index = children.value.length - 1; index >= 0; index--) {
+      const child = children.value[index]!
       const point = drawingAffinePoint(invertDrawingAffine(child.geometry.matrix), world.x, world.y), data = child.shapeData, geometry = sheetShapeConnectorGeometry(child, { shapes: children.value })
       if (data?.text?.geometry) { const text = data.text.geometry, local = drawingAffinePoint(invertDrawingAffine(text.matrix), point.x, point.y); if (local.x >= 0 && local.y >= 0 && local.x <= text.width && local.y <= text.height) return child }
       if (data?.text?.text && point.x >= 0 && point.y >= 0 && point.x <= child.geometry.width && point.y <= child.geometry.height) return child
@@ -149,6 +152,6 @@ export function useSheetSmartArtCanvas(context: Context) {
   function keyup(event:KeyboardEvent):boolean{const state=gesture.value;if(!state||state.mode!=='keyboard'||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key))return false;gesture.value=undefined;if(state.operation&&!error.value&&JSON.stringify(state.preview)!==JSON.stringify(state.child))submit(state,state.operation);event.preventDefault();event.stopPropagation();context.render();return true}
   watch([() => context.selection(), context.unitId, context.sheetId, context.userId], (next, before) => { if (!parent.value || next[1] !== before[1] || next[2] !== before[2] || next[3] !== before[3]) cancel(true) }, { deep: true })
   watch([context.revision, context.generation, () => JSON.stringify(context.parents()), () => JSON.stringify(context.viewport())], () => { if (gesture.value && !current(gesture.value) || textEdit.value && !current(textEdit.value)) cancel() })
-  onActivated(() => { active = true }); onDeactivated(() => { active = false; cancel(true) }); onUnmounted(() => { disposed = true; cancel(true) })
+  onActivated(() => { active = true }); onDeactivated(() => { active = false; cancel(true); releaseHitContext() }); onUnmounted(() => { disposed = true; cancel(true); releaseHitContext() })
   return { parent, presentation, selectedChild, childId, editable, commands, menuPosition, error, textEdit, draft, composing, textStyle, textClip, setTextInput, enter, begin, move, end, keydown, keyup, cancel, openText, confirmText, blurText, composition, focusOut, patch, contentPreview, hasGesture: () => !!gesture.value }
 }

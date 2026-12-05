@@ -9,6 +9,7 @@ import { importDocumentMailMergeData, type DocumentMailMergeImportOptions } from
 import { assertDocumentPermission } from '../features/document/permissions/document-permissions'
 import { documentMailMergeConnection, documentMailMergeConnectionInput, readDocumentMailMergeConnectionData } from '../features/document/services/document-mail-merge-connection'
 import type { DocumentMailMergeConnection } from '../features/document/model/document-mail-merge-connection'
+import { queryDocumentMailMergeDataInWorker } from '../features/document/services/document-mail-merge-query-worker'
 
 export interface DocumentMailMergeExecutionContext { unitId: string; expectedRevision?: number; expectedHistoryGeneration?: number }
 export function registerDocumentMailMergeCommands(api: OfficeStudio, client: OfficeComputeClient): void {
@@ -73,7 +74,8 @@ export function registerDocumentMailMergeCommands(api: OfficeStudio, client: Off
     return generateDocumentMailMerge(source, recipients, { ...input, assertCurrent: () => { check(); input.assertCurrent?.(); check() } }, permission(input.unitId))
   }, { asynchronous: true })
   api.registerCommand<DocumentMailMergeExecutionContext & DocumentMailMergeImportOptions & { source: Blob | string }, Promise<DocumentMailMergeData>>('doc.operation.import-mail-merge-data', input => {
-    return importDocumentMailMergeData(input.source, client, input.unitId, api.getDocumentRevision(input.unitId), input, capture(input, false), api.currentUserId)
+    return importDocumentMailMergeData(input.source, client, input.unitId, api.getDocumentRevision(input.unitId), input, capture(input, false), api.currentUserId,
+      () => api.createParserClient())
   }, { asynchronous: true })
   api.registerCommand<DocumentMailMergeExecutionContext & DocumentMailMergeImportOptions, Promise<DocumentMailMergeData>>('doc.operation.import-mail-merge-connection', async input => {
     const check = capture(input, false); input.signal?.throwIfAborted(); check()
@@ -81,6 +83,8 @@ export function registerDocumentMailMergeCommands(api: OfficeStudio, client: Off
     if (!connection) throw new Error('当前文档没有原生邮件合并连接。')
     const revision = api.getDocumentRevision(input.unitId), userId = api.currentUserId
     return readDocumentMailMergeConnectionData(documentMailMergeConnectionInput(connection), input, check,
-      (source, options) => importDocumentMailMergeData(source, client, input.unitId, revision, options, check, userId))
+      (source, options) => importDocumentMailMergeData(source, client, input.unitId, revision, options, check, userId, () => api.createParserClient()),
+      (data, query, assertCurrent) => queryDocumentMailMergeDataInWorker(data, query, { unitId: input.unitId, baseRevision: revision,
+        signal: input.signal, memoryBudgetBytes: Math.min(client.memoryBudgetBytes, 64 * 1024 * 1024), assertCurrent }))
   }, { asynchronous: true })
 }

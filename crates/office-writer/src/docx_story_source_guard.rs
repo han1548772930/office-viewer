@@ -230,9 +230,9 @@ fn audit(
     } else {
         match node.local.as_str() {
             "ins" | "del" | "moveFrom" | "moveTo" | "moveFromRangeStart" | "moveFromRangeEnd"
-            | "moveToRangeStart" | "moveToRangeEnd" | "pPrChange" | "rPrChange" | "tblPrChange"
-            | "tblGridChange" | "trPrChange" | "tcPrChange" | "cellIns" | "cellDel"
-            | "cellMerge" => {
+            | "moveToRangeStart" | "moveToRangeEnd" | "pPrChange" | "rPrChange"
+            | "sectPrChange" | "tblPrChange" | "tblGridChange" | "trPrChange" | "tcPrChange"
+            | "cellIns" | "cellDel" | "cellMerge" => {
                 result.gaps.insert("trackedChanges".into());
             }
             "hdr"

@@ -33,8 +33,16 @@ export function readOfficeNativeFieldCode(xml: string, namespaces: Record<string
     if (isWord && element.localName === 'fldSimple') {
       const instruction = attribute('instr')
       if (!instruction) throw new TypeError('嵌套字段缺少指令。')
-      if (stack.at(-1)!.result) append(element.textContent ?? '')
-      else stack.at(-1)!.parts.push({ parts: [instruction], locked: ['1', 'true', 'on'].includes(attribute('fldLock') ?? ''), cachedResult: element.textContent ?? '' })
+      // textContent includes nested instrText and misses tabs/line breaks.
+      // Collect the same visible cache tokens as a complex field result.
+      const frame: Frame = { parts: [instruction], result: true, locked: ['1', 'true', 'on'].includes(attribute('fldLock') ?? '') }
+      stack.push(frame)
+      for (const child of Array.from(element.children)) visit(child, depth + 1)
+      if (stack.at(-1) !== frame) throw new TypeError('简单字段缓存中的嵌套分隔符不完整。')
+      stack.pop()
+      const { result: _result, ...field } = frame
+      if (stack.at(-1)!.result) append(field.cachedResult ?? '')
+      else stack.at(-1)!.parts.push(field)
       return
     }
     if (isWord && element.localName === 'fldChar') {

@@ -364,9 +364,8 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
   for (const name of selectedNames.values()) if (!name.owner) globalNames.set(name.name.toLowerCase(), uniqueName(name.name, namespace))
   const externalLinksBase = externalSlots.size ? JSON.stringify(target.externalLinks ?? null) : undefined
   if (externalLinksBase !== undefined) charge(externalLinksBase)
-  const externalBinding = rebindExternalWorkbookLinks(target, externalSlots, externalSources, false)
+  const externalBinding = rebindExternalWorkbookLinks(target, externalSlots, externalSources, false, catalog => charge(catalog))
   const externalLinks = externalBinding.catalog !== target.externalLinks ? externalBinding.catalog : undefined
-  if (externalLinks) charge(externalLinks)
   if ([...externalBinding.slots.values()].some(slot => slot === null)) diagnostics.add('unresolved-external-formula-reference')
   const remapFormula = (formula: string, owner: string, qualify = false): string => {
     let next = mapFormulaIdentifiers(formula, identifier => {

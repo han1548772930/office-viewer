@@ -738,6 +738,18 @@ export class FWorkbook {
   unprotectStructure(password = ''): Promise<boolean> {
     this.model(); return this.api.executeCommand(WORKBOOK_NATIVE_PROTECTION_COMMANDS.unprotect, withSheetProtectionPassword({ unitId: this.id }, password))
   }
+  protectWindows(password = ''): Promise<boolean> {
+    this.model(); return this.api.executeCommand(WORKBOOK_NATIVE_PROTECTION_COMMANDS.protect, withSheetProtectionPassword({ unitId: this.id, target: 'windows' }, password))
+  }
+  unprotectWindows(password = ''): Promise<boolean> {
+    this.model(); return this.api.executeCommand(WORKBOOK_NATIVE_PROTECTION_COMMANDS.unprotect, withSheetProtectionPassword({ unitId: this.id, target: 'windows' }, password))
+  }
+  protectRevisions(password = ''): Promise<boolean> {
+    this.model(); return this.api.executeCommand(WORKBOOK_NATIVE_PROTECTION_COMMANDS.protect, withSheetProtectionPassword({ unitId: this.id, target: 'revisions' }, password))
+  }
+  unprotectRevisions(password = ''): Promise<boolean> {
+    this.model(); return this.api.executeCommand(WORKBOOK_NATIVE_PROTECTION_COMMANDS.unprotect, withSheetProtectionPassword({ unitId: this.id, target: 'revisions' }, password))
+  }
   async insertChartSheet(info: ChartInfo, options: { name?: string; index?: number } = {}): Promise<FWorksheet> {
     this.model()
     const sheetId = await this.api.executeCommand<InsertChartSheetCommandInput, string>(INSERT_CHART_SHEET_COMMAND,
@@ -4567,6 +4579,8 @@ export class FDocumentContentControl {
   getRange(): { blockId: string; startOffset: number; endOffset: number } { return contentControlRange(this.getInfo()) }
   setValue(value: string): this { this.document.executeContentControlCommand('doc.command.set-content-control-value', { controlId: this.id, value }); return this }
   replacePicture(image: { src: string; alt: string; width: number; height: number }): boolean { return this.document.executeContentControlCommand('doc.command.replace-picture-content-control-image', { controlId: this.id, image }) }
+  setSignature(image: { src: string; alt: string; width: number; height: number }): boolean { return this.document.executeContentControlCommand('doc.command.set-signature-form-image', { controlId: this.id, image }) }
+  clearSignature(): boolean { return this.document.executeContentControlCommand('doc.command.clear-signature-form', { controlId: this.id }) }
   setChecked(checked: boolean): this { this.document.executeContentControlCommand('doc.command.set-content-control-checked', { controlId: this.id, checked }); return this }
   resetPlaceholder(): boolean { return this.document.executeContentControlCommand('doc.command.reset-content-control-placeholder', { controlId: this.id }) }
   duplicateRepeatingItem(): boolean { return this.document.executeContentControlCommand('doc.command.duplicate-repeating-section-item', { controlId: this.id }) }

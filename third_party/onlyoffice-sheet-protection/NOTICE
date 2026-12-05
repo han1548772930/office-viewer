@@ -22,6 +22,14 @@ Dependencies: serde, quick-xml/project XML adapter, base64; digest-compatible
 RustCrypto md2, md4, md-5, ripemd, sha1, sha2, whirlpool (MIT/Apache-2.0).
 Native hashing is editing protection, not file encryption.
 
+Workbook window preservation follows core/OOXML/XlsxFormat/Workbook/BookViews.cpp
+(same core commit). Adapted to bounded, namespace-aware Rust source retention;
+stable sheet identities remap native indexes after reorder/removal. Additional
+windows, placement, display flags and vendor extensions survive XLSX output.
+The browser model's active sheet updates the first native view. Generic content
+transactions cannot replace window sources while native window protection is on.
+Native desktop window management is not emulated by browser viewport resizing.
+
 Editable range adaptation: typed A1 rectangles, workbook/sheet command guards,
 local principal-bound unlock leases and opaque Windows security descriptors.
 Office 2010 extension format follows MS-XLSX 2.2.4.12 and 2.6.55–56. The

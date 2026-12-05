@@ -3,7 +3,7 @@ import { textToColumnsMemory, type TextToColumnsParams } from '../../../compute/
 import { readSheetTextImportSource, sheetTextImportSettings } from '../../sheet-workbench/sheet-text-import'
 import { sheetTextToColumnsDelimiters, SheetSplitDelimiterType } from '../../sheet-workbench/sheet-text-to-columns'
 import { documentMailMergeDataFromRows, normalizeDocumentMailMergeData, type DocumentMailMergeData } from './document-mail-merge-data'
-import { createOfficeParserClient } from '../../../services/wasmAdapter'
+import { createOfficeParserClient, type OfficeParserClient } from '../../../services/wasmAdapter'
 import type { WorkbookModel } from '../../../domain/model'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../../sheet-protection/range-protection'
 import { resolveSheetCellStyle } from '../../sheet-workbench/sheet-style-inheritance'
@@ -89,7 +89,8 @@ export async function documentMailMergeDataFromWorkbook(workbook: WorkbookModel,
 /** CSV/TSV is decoded through the shared streaming reader and parsed by the
  * existing Rust textToColumns Worker domain, preserving quoted newlines. */
 export async function importDocumentMailMergeData(source: Blob | string, client: OfficeComputeClient,
-  unitId: string, revision: number, options: DocumentMailMergeImportOptions, assertCurrent: () => void, userId: string): Promise<DocumentMailMergeData> {
+  unitId: string, revision: number, options: DocumentMailMergeImportOptions, assertCurrent: () => void, userId: string,
+  parserFactory: () => OfficeParserClient = createOfficeParserClient): Promise<DocumentMailMergeData> {
   const check = () => { options.signal?.throwIfAborted(); assertCurrent() }
   check()
   if (options.fields) normalizeDocumentMailMergeData({ version: 1, fields: options.fields, records: [] })
@@ -99,7 +100,7 @@ export async function importDocumentMailMergeData(source: Blob | string, client:
   }
   if (source instanceof File && /\.(?:xlsx|xls|xlsm|xlsb|ods)$/i.test(source.name)) {
     if (source.size > 32 * 1024 * 1024) throw new RangeError('收件人工作簿超过 32 MiB 文件预算。')
-    const parser = createOfficeParserClient()
+    const parser = parserFactory()
     try {
       const result = await parser.parse(source, { signal: options.signal, unitId, baseRevision: revision, isCurrent: () => { check(); return true } })
       check()

@@ -201,17 +201,14 @@ fn office_signature_picture_survives_native_save_and_external_removal_wins() {
             "metadata": {"pictureBlockId": "artwork", "nativeSignatureForm": true}
         }]
     });
-    let ordinary = export(&source);
+    let authored = export(&source);
     assert_eq!(
-        reopen(&ordinary)["metadata"]["nativeSignatureForm"],
-        Value::Null,
-        "a studio cache cannot turn a native ordinary picture into a signature field"
+        reopen(&authored)["metadata"]["nativeSignatureForm"],
+        true,
+        "an authored signature form must have the native picture marker"
     );
-    let imported = edit(&ordinary, |xml| {
-        xml.replace(
-            "<w:picture/>",
-            "<w:picture w:signature=\"1\" w:scaleFlag=\"2\"/>",
-        )
+    let imported = edit(&authored, |xml| {
+        xml.replace("w:signature=\"1\"", "w:signature=\"1\" w:scaleFlag=\"2\"")
     });
     let native = reopen(&imported);
     assert_eq!(native["metadata"]["nativeSignatureForm"], true);

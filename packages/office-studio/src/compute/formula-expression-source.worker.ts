@@ -20,16 +20,20 @@ globalThis.addEventListener('message', async (event: MessageEvent<unknown>) => {
   const data = event.data
   if (!isRecord(data)) return
   if (data.type === 'formula-function-result' || data.type === 'formula-function-error') { broker?.receive(data); return }
+  // Rejected overlapping messages must not dispose the running task's broker.
+  if (busy) { post({ type: 'error', context: data.context, error: new ComputeError('COMPUTE_NOT_READY', '公式准备正在处理其他批次。').toJSON() }); return }
   let context: WasmTaskControl | undefined
   try {
     context = requireWasmTaskControl(data.context, 'formulaBatch')
-    if (busy) throw new ComputeError('COMPUTE_INVALID_INPUT', '公式准备不能并发替换来源。')
     busy = true
     if (data.type === 'source') {
       if (source || typeof data.moduleUrl !== 'string') throw new ComputeError('COMPUTE_INVALID_INPUT', '公式准备来源无效。')
       validateFormulaSnapshot(data.snapshot)
       const snapshot = data.snapshot
       if (formulaWorkbookByteLength(snapshot) > context.budget.maxInputBytes) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '公式准备来源超过预算。')
+      if (formulaWorkbookByteLength(snapshot) * 2 + snapshot.values.length * 1077 + 32 * 1024 * 1024 > context.budget.maxWorkingBytes) {
+        throw new ComputeError('COMPUTE_MEMORY_LIMIT', '公式准备解码超过工作内存预算。')
+      }
       const wasm = await loadComputeWasm(data.moduleUrl)
       const workbook = await decodeFormulaWorkbook(snapshot, context.budget.maxInputBytes, () => {}, () => wasm.module.compute_yield())
       if (workbook.id !== context.unitId) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式准备工作簿不匹配。')
@@ -47,7 +51,7 @@ globalThis.addEventListener('message', async (event: MessageEvent<unknown>) => {
     const started = performance.now()
     const result = await calculateFormulaBatch(source.wasm, task, context, () => {}, () => {}, broker.invoke, { workbook: source.workbook, stored: true })
     const inputBytes = task.positions.byteLength + formulaValueBufferBytes(task.formulas)
-    post({ type: 'result', context, output: result.output, metrics: {
+    post({ type: 'result', context, output: result.output, wasmMemoryBytes: source.wasm.memory.buffer.byteLength, metrics: {
       elapsedMs: performance.now() - started, inputBytes, estimatedPeakBytes: memory.estimatedPeakBytes,
       boundary: result.boundary, formulaFunctions: result.formulaFunctions,
       transport: { inputBytes, inputTransfers: 5, outputBytes: result.buffers.reduce((sum, buffer) => sum + buffer.byteLength, 0),

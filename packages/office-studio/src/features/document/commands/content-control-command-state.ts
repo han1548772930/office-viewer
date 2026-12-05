@@ -7,6 +7,8 @@ import { documentModelForBlockHost } from '../services/document-block-host'
 import { assertDocumentContentControlValueEditable, assertDocumentRepeatingSectionItemEditable } from '../services/content-controls'
 import { resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { documentContentControlPermissionTargets } from '../permissions/content-control-permissions'
+import { assertDocumentOformFieldRole } from '../permissions/document-oform-field-roles'
+import { isDocumentNativeSignatureField } from '../services/document-native-signature-field'
 import type { DocumentContentControlRepeatingItemCommand, DocumentContentControlValueCommand } from './content-control-command-types'
 
 export interface ContentControlCommandState { available: boolean; reason?: string }
@@ -45,8 +47,14 @@ export function contentControlValueCommandState(model: DocumentModel, command: D
 
 export function contentControlPictureCommandState(model: DocumentModel, controlId: string,
   options: ContentControlCommandOptions = {}): ContentControlCommandState {
-  return contentControlEditCommandState(model, controlId, options, control => control.type === 'picture'
-    ? undefined : { available: false, reason: '此控件不支持图片替换。' })
+  return contentControlEditCommandState(model, controlId, options, control => control.type === 'picture' && !isDocumentNativeSignatureField(control)
+    ? undefined : { available: false, reason: '此控件需要签名填写操作或不支持图片替换。' }, 'picture')
+}
+
+export function contentControlSignatureCommandState(model: DocumentModel, controlId: string,
+  options: ContentControlCommandOptions = {}): ContentControlCommandState {
+  return contentControlEditCommandState(model, controlId, options, control => isDocumentNativeSignatureField(control)
+    ? undefined : { available: false, reason: '此控件不是签名字段。' }, 'signature')
 }
 
 export function contentControlRepeatingItemCommandState(model: DocumentModel, command: DocumentContentControlRepeatingItemCommand,
@@ -69,7 +77,7 @@ export function contentControlRepeatingItemCommandState(model: DocumentModel, co
 }
 
 function contentControlEditCommandState(model: DocumentModel, controlId: string, options: ContentControlCommandOptions,
-  validateType: (control: DocumentContentControl) => ContentControlCommandState | undefined, picture = false): ContentControlCommandState {
+  validateType: (control: DocumentContentControl) => ContentControlCommandState | undefined, picture?: 'picture' | 'signature'): ContentControlCommandState {
   if (options.disabled) return { available: false, reason: '当前内容区无法编辑。' }
   try {
     assertNativeDocumentProtectionAllows(model, 'fillForm')
@@ -79,9 +87,16 @@ function contentControlEditCommandState(model: DocumentModel, controlId: string,
     const unsupported = validateType(control)
     if (unsupported) return unsupported
     const permission = options.permission ?? { documentId: model.id ?? '', userId: 'local-user' }
+    if (picture === 'signature') {
+      assertDocumentOformFieldRole(model, control, permission)
+      if (!resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', documentContentControlPermissionTargets(scoped, control, model)).allowed) {
+        return { available: false, reason: '没有查看此签名字段的权限。' }
+      }
+    }
+    else if (isDocumentNativeSignatureField(control)) return { available: false, reason: '签名字段请使用填写签名或清除签名。' }
     if (effectiveNativeDocumentProtectionMode(model) === 'forms') {
-      const image = assertDocumentProtectedFormControl(model, control.id, permission)
-      return picture && !image && !control.blockRange
+      const image = assertDocumentProtectedFormControl(model, control.id, permission, picture === 'signature' ? 'signature' : 'value')
+      return picture === 'picture' && !image && !control.blockRange
         ? { available: false, reason: '此表单图片控件没有可替换的图片或独立值范围。' } : { available: true }
     }
     const decision = resolveDocumentPermission(model.permissionRules ?? [], permission, 'edit', documentContentControlPermissionTargets(scoped, control, model))

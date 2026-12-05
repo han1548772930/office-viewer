@@ -31,6 +31,7 @@ export function useSheetShapeCanvas(context: ShapeCanvasContext) {
   const rasterErrors = new Map<string, { key: string; message: string }>()
   let rasterQueue = Promise.resolve()
   let active = true, disposed = false, controller: AbortController | undefined, epoch = 0
+  let hitContext: CanvasRenderingContext2D | null | undefined
   const geometryFor = (shape: SheetDrawingShapeDTO) => context.preview().get(`shape:${shape.id}`) ?? context.scene()?.objects.find(object => object.ref.kind === 'shape' && object.ref.id === shape.id)?.geometry ?? shape.geometry
   const projected = computed(() => context.shapes().map(shape => { const preview = context.contentPreview?.(shape.id); return { ...shape, ...preview, geometry: preview?.geometry ?? geometryFor(shape) } }))
   const commands = computed<DrawCommand[]>(() => {
@@ -112,11 +113,11 @@ export function useSheetShapeCanvas(context: ShapeCanvasContext) {
     const point = drawingAffinePoint(invertDrawingAffine(shape.geometry.matrix), world.x, world.y)
     if (readOfficeOleOccurrence(shape.metadata) || shape.shapeData?.smartArt) return point.x >= 0 && point.y >= 0 && point.x <= shape.geometry.width && point.y <= shape.geometry.height
     if (!raster?.geometry) return false
-    const canvas = document.createElement('canvas'), target = canvas.getContext('2d')
+    const target = hitContext ??= document.createElement('canvas').getContext('2d')
     if (!target) return false
     const data = shape.shapeData
-    for (const path of raster.geometry.paths) {
-      const outline = sheetShapeCanvasPath(path.commands)
+    for (const [index, path] of raster.geometry.paths.entries()) {
+      const outline = raster.hitPaths?.[index] ?? sheetShapeCanvasPath(path.commands)
       if (path.fill !== 'none' && data?.fill?.kind !== 'none' && target.isPointInPath(outline, point.x, point.y, path.fill === 'evenodd' ? 'evenodd' : 'nonzero')) return true
       target.lineWidth = Math.max(8, data?.stroke?.width ?? 1)
       if (path.stroke && target.isPointInStroke(outline, point.x, point.y)) return true
@@ -124,7 +125,7 @@ export function useSheetShapeCanvas(context: ShapeCanvasContext) {
     const rect = raster.geometry.textRect
     return !!data?.text?.text && point.x >= rect.left && point.x <= rect.left + rect.width && point.y >= rect.top && point.y <= rect.top + rect.height
   }
-  function clear() { for (const request of pending.values()) request.controller.abort(); pending.clear(); rasterErrors.clear(); for (const entry of cache.values()) entry.raster.dispose(); cache.clear(); for (const image of media.values()) image.src = ''; media.clear() }
+  function clear() { for (const request of pending.values()) request.controller.abort(); pending.clear(); rasterErrors.clear(); for (const entry of cache.values()) entry.raster.dispose(); cache.clear(); for (const image of media.values()) image.src = ''; media.clear(); if (hitContext) hitContext.canvas.width = hitContext.canvas.height = 1; hitContext = undefined }
   onActivated(() => { active = true; activation.value++; mediaVersion.value++; context.render() })
   onDeactivated(() => { active = false; controller?.abort(); clear() })
   onUnmounted(() => { disposed = true; active = false; controller?.abort(); clear() })

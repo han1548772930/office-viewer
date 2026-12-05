@@ -57,7 +57,7 @@ function isProgress(value: unknown): value is ParseProgress {
   return isWasmRecord(value) && typeof value.message === 'string'
     && ['loading', 'reading', 'parsing', 'normalizing', 'ready'].some((stage) => stage === value.stage)
 }
-function isImportedModel(value: unknown): value is ImportedOfficeModel {
+export function isImportedModel(value: unknown): value is ImportedOfficeModel {
   if (!isWasmRecord(value) || (value.kind !== 'workbook' && value.kind !== 'document')
     || !isWasmRecord(value.model) || value.model.kind !== value.kind || typeof value.model.id !== 'string'
     || typeof value.model.name !== 'string' || typeof value.format !== 'string' || typeof value.fileName !== 'string'

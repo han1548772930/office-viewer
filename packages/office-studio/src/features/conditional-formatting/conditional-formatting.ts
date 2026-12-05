@@ -115,13 +115,7 @@ export function evaluateConditionalFormatRule(rule: SheetConditionalFormatRule, 
     if (typeof value !== 'number' || !Number.isFinite(value) || !scopeValues.length) return false
     const numeric = scopeValues.filter((item): item is number => typeof item === 'number' && Number.isFinite(item))
     if (!numeric.length) return false
-    const average = numeric.reduce((sum, item) => sum + item, 0) / numeric.length
-    if (!Number.isFinite(average)) return false
-    if (rule.operator === 'lessThanOrEqual') return value <= average
-    if (rule.operator === 'greaterThanOrEqual') return value >= average
-    if (rule.operator === 'equal') return value === average
-    if (rule.operator === 'notEqual') return value !== average
-    return rule.operator === 'lessThan' ? value < average : value > average
+    return matchesScopeStatistic(rule, value, { scoped: scopeValues, numeric })
   }
   if (rule.type === 'expression' || rule.subType === 'formula') return expressionMatches?.(rule.formula1 || String(rule.value ?? '')) ?? false
   if (rule.type === 'timePeriod' || rule.subType === 'timePeriod') return evaluateTimePeriod(rule.operator, value)
@@ -161,6 +155,7 @@ export type ConditionalFormatScopeValues = {
   minimum?: number
   maximum?: number
   average?: number
+  standardDeviation?: number
   sorted?: readonly number[]
   counts?: ReadonlyMap<string, number>
   /** Prepared summaries do not retain a second copy of all source values. */
@@ -345,8 +340,11 @@ function matchesScopeStatistic(rule: SheetConditionalFormatRule, value: unknown,
     return rule.isBottom ? value <= boundary : value >= boundary
   }
   const average = scope.average ??= scope.numeric.reduce((sum, item) => sum + item, 0) / scope.numeric.length
-  return Number.isFinite(average) && compareThreshold(rule.operator === 'lessThan' ? 'lessThan'
-    : ['lessThanOrEqual', 'greaterThanOrEqual', 'equal', 'notEqual'].includes(rule.operator) ? rule.operator : 'greaterThan', average, value)
+  const multiplier = rule.stdDev ?? 0
+  const deviation = multiplier ? scope.standardDeviation ??= Math.sqrt(scope.numeric.reduce((sum, item) => sum + (item - average) ** 2, 0) / scope.numeric.length) : 0
+  const threshold = average + (['lessThan', 'lessThanOrEqual'].includes(rule.operator) ? -1 : 1) * multiplier * deviation
+  return Number.isFinite(threshold) && compareThreshold(rule.operator === 'lessThan' ? 'lessThan'
+    : ['lessThanOrEqual', 'greaterThanOrEqual', 'equal', 'notEqual'].includes(rule.operator) ? rule.operator : 'greaterThan', threshold, value)
 }
 
 function applyConditionalStyle(output: SheetConditionalFormatStyle, assigned: Set<keyof SheetConditionalFormatStyle>, style: SheetConditionalFormatStyle): void {

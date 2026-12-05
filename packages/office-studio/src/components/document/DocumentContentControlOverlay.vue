@@ -16,7 +16,8 @@ import { sameDocumentTableViewSelection } from '../../features/document/model/do
 import type { DocumentLayout, LayoutRect } from '../../features/document/layout/document-layout-types'
 import { contentControlFragmentVisibleRect, contentControlSelectionAtFragment, documentContentControlValueAnchor, type DocumentContentControlGeometry, type DocumentContentControlHighlightTarget, type LayoutContentControlFragment } from '../../features/document/layout/content-control-geometry'
 import { sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
-import { contentControlValueCommandState } from '../../features/document/commands/content-control-command-state'
+import { contentControlValueCommandState, contentControlSignatureCommandState } from '../../features/document/commands/content-control-command-state'
+import { isDocumentNativeSignatureField } from '../../features/document/services/document-native-signature-field'
 import type { DocumentContentControlCommandRequest, DocumentContentControlPopupMode, DocumentContentControlSelectionRequest, DocumentContentControlValueCommand } from '../../features/document/commands/content-control-command-types'
 import { contentControlDisplayColor, formatContentControlDate, validContentControlIsoDate } from '../../features/document/services/content-control-presentation'
 import type { DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
@@ -42,6 +43,7 @@ const emit = defineEmits<{
   selection: [request: DocumentContentControlSelectionRequest]
   'anchor-hover': [hovered: boolean]
   command: [request: DocumentContentControlCommandRequest]
+  signature: [request: DocumentContentControlSelectionRequest]
   focus: [request: DocumentContentControlSelectionRequest]
   notify: [message: string]
 }>()
@@ -66,7 +68,7 @@ const themeStyle = computed(() => ({ '--sdt-primary': token.value.colorPrimary, 
   '--sdt-border': token.value.colorBorder, '--sdt-text': token.value.colorText, '--sdt-secondary': token.value.colorTextSecondary }))
 const offset = computed(() => sceneOffset(props.layout, props.viewport))
 const scale = computed(() => props.viewport.zoom / 100)
-const label = (control: DocumentContentControl) => control.alias || control.title || control.tag || ({ richText: '富文本控件', text: '纯文本控件',
+const label = (control: DocumentContentControl) => control.alias || control.title || control.tag || (isDocumentNativeSignatureField(control) ? '签名字段' : undefined) || ({ richText: '富文本控件', text: '纯文本控件',
   checkbox: '复选框控件', date: '日期控件', dropDownList: '下拉列表控件', comboBox: '组合框控件', picture: '图片控件', group: '分组控件',
   repeatingSection: '重复节', repeatingSectionItem: '重复节项', docPartObj: '文档部件控件' }[control.type])
 const keyFor = (geometry: DocumentContentControlGeometry, fragment: LayoutContentControlFragment) => `${geometry.control.id}:${fragment.page}:${fragment.startOffset}:${fragment.y}`
@@ -117,6 +119,8 @@ function commandFor(control: DocumentContentControl, value: string | boolean): D
       : { id: 'doc.command.set-content-control-value', params: { controlId: control.id, value: String(value) } }
 }
 function state(control: DocumentContentControl) {
+  if (isDocumentNativeSignatureField(control)) return contentControlSignatureCommandState(props.source, control.id,
+    { host: props.host, permission: props.permission, disabled: props.disabled || props.inactive })
   return contentControlValueCommandState(props.source, commandFor(control, control.checked ?? control.value ?? ''),
     { host: props.host, permission: props.permission, disabled: props.disabled || props.inactive })
 }
@@ -166,6 +170,7 @@ async function openEditor(anchor: ValueAnchor) {
     || valueAnchor.value?.key !== key || !state(geometry.control).available) return
   const request = requestFor(geometry, fragment)
   if (!requestCurrent(request)) return
+  if (isDocumentNativeSignatureField(geometry.control)) { emit('signature', request); return }
   editor.value = { request, control: geometry.control, anchorKey: key }
   draft.value = geometry.control.showingPlaceholder ? '' : geometry.control.type === 'date'
     ? geometry.control.dateValue ?? geometry.control.value ?? '' : textInput(geometry.control)
@@ -260,7 +265,11 @@ defineExpose({ cancelInteraction, openSelectedValue })
         :aria-label="label(item.geometry.control)" @pointerdown.stop @dblclick.stop
         @focus="selectControl(item.geometry, item.fragment)" @change="event => checkboxChanged(item.geometry, item.fragment, event)" />
     </Tooltip>
-    <Popover v-if="valueAnchor" :key="valueAnchor.key" :open="editor?.anchorKey === valueAnchor.key"
+    <Button v-if="valueAnchor && isDocumentNativeSignatureField(valueAnchor.geometry.control)" class="content-control-value-button" size="small"
+      :style="valueButtonStyle(valueAnchor)" :data-content-control-id="valueAnchor.geometry.control.id" aria-label="填写签名" aria-haspopup="dialog" aria-keyshortcuts="Alt+ArrowDown"
+      :tabindex="valueSelected ? undefined : -1" @pointerdown.stop @dblclick.stop @click="openEditor(valueAnchor)"
+      @pointerenter="emit('anchor-hover', true)" @pointerleave="emit('anchor-hover', false)"><template #icon><Pencil :size="14" /></template></Button>
+    <Popover v-else-if="valueAnchor" :key="valueAnchor.key" :open="editor?.anchorKey === valueAnchor.key"
       placement="bottomRight" :trigger="['click']" :title="label(valueAnchor.geometry.control)" destroy-on-hidden @open-change="valueOpenChanged">
       <template #content>
         <Form v-if="editor?.anchorKey === valueAnchor.key" :ref="setForm" :model="draft" class="content-control-editor" role="dialog" :aria-label="label(valueAnchor.geometry.control)" :style="themeStyle" layout="vertical"

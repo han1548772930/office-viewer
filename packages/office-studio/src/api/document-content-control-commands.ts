@@ -21,6 +21,9 @@ import { prepareRepeatingBindingStructure } from '../features/document/services/
 import { prepareDocumentCustomXmlCandidate } from '../features/document/services/document-custom-xml-candidate'
 import { editDocumentGlossary, insertDocumentGlossaryEntry, type DocumentGlossaryEdit } from '../features/document/services/document-glossary'
 import { normalizeDocumentFormMasks, validateDocumentForms, type DocumentFormCompletionResult, type DocumentFormValidationResult } from '../features/document/services/document-form-validation'
+import { isDocumentNativeSignatureField } from '../features/document/services/document-native-signature-field'
+import { assertDocumentOformFieldRole } from '../features/document/permissions/document-oform-field-roles'
+import { normalizeDocumentImage } from '../features/document/images/document-image-model'
 
 export interface DocumentContentControlExecutionContext {
   unitId: string
@@ -61,7 +64,7 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
   const readableFormModel = (input: DocumentContentControlExecutionContext) => {
     const model = assertExecutionContext(api, input), context = { documentId: input.unitId, userId: api.currentUserId }
     assertDocumentPermission(model.permissionRules ?? [], context, 'view')
-    for (const control of model.contentControls ?? []) if (control.form || control.textForm || control.checkbox?.groupKey) {
+    for (const control of model.contentControls ?? []) if (control.form || control.textForm || control.checkbox?.groupKey || isDocumentNativeSignatureField(control)) {
       const host = documentBlockHostForId(model, control.blockRange?.blockIds[0] ?? control.tableRowRange?.tableId ?? control.blockId)
       const scoped = host ? documentModelForBlockHost(model, host, true) : model
       assertDocumentPermission(model.permissionRules ?? [], context, 'view', documentContentControlPermissionTargets(scoped, control, model))
@@ -103,7 +106,7 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
     return { ...(validation ?? validateDocumentForms(readableFormModel(input))), changed }
   })
   const register = <P extends ControlInput>(id: string, label: string, mutate: (model: DocumentModel, input: P) => void,
-    options: { scalar?: (input: P) => string | undefined; fill?: 'value' | 'picture' | 'placeholder' } = {}) => {
+    options: { scalar?: (input: P) => string | undefined; fill?: 'value' | 'picture' | 'placeholder' | 'signature' | 'signatureClear' } = {}) => {
     api.registerCommand<P, boolean>(id, input => {
       assertExecutionContext(api, input, input.controlId)
       return api.commitDocument(input.unitId, label, model => {
@@ -111,21 +114,25 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
         if (!control) throw new RangeError('内容控件已删除。')
         assertNativeDocumentProtectionAllows(model, options.fill ? 'fillForm' : 'edit')
         const permissionContext = formPermission(api, input.unitId)
+        const signature = options.fill === 'signature' || options.fill === 'signatureClear'
+        if (options.fill && isDocumentNativeSignatureField(control) !== signature) throw new Error('签名字段必须通过签名填写或清除命令修改。')
+        if (signature) assertDocumentOformFieldRole(model, control, permissionContext)
         const protectedForm = effectiveNativeDocumentProtectionMode(model) === 'forms'
         const filled = new Set<string>()
         const assertValueWrite = protectedForm ? (candidate: DocumentModel, id: string) => {
-          if (!filled.has(id)) assertDocumentProtectedFormControl(candidate, id, permissionContext)
+          if (!filled.has(id)) assertDocumentProtectedFormControl(candidate, id, permissionContext, signature ? 'signature' : 'value')
           filled.add(id)
         } : undefined
         const host = documentBlockHostForId(model, control.blockRange?.blockIds[0] ?? control.tableRowRange?.tableId ?? control.blockId)
         const scoped = host ? documentModelForBlockHost(model, host, true) : model
+        if (signature) assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'view', documentContentControlPermissionTargets(scoped, control, model))
         assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', documentContentControlPermissionTargets(scoped, control, model))
         const before = cloneModel(model)
-        if (protectedForm && options.fill === 'picture') {
-          const picture = assertDocumentProtectedFormControl(model, input.controlId, permissionContext)
-          if (!picture && !control.blockRange) throw new Error('此表单图片控件没有可替换的图片或独立值范围。')
+        if (protectedForm && (options.fill === 'picture' || options.fill === 'signature')) {
+          const picture = assertDocumentProtectedFormControl(model, input.controlId, permissionContext, signature ? 'signature' : 'value')
+          if (!signature && !picture && !control.blockRange) throw new Error('此表单图片控件没有可替换的图片或独立值范围。')
           const { image } = input as ControlInput & { image: DocumentImage }
-          const asset = documentProtectedFormPicture(image, picture?.image)
+          const asset = documentProtectedFormPicture(normalizeDocumentImage(image), picture?.image)
           filled.add(input.controlId)
           replacePictureContentControlImage(model, input.controlId, asset)
         } else {
@@ -182,6 +189,10 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
   register<ControlInput & { checked: boolean }>('doc.command.set-content-control-checked', 'Set content control checkbox', (model, input) => setDocumentContentControlChecked(model, input.controlId, input.checked), { fill: 'value', scalar: input => input.checked ? 'true' : 'false' })
   register<ControlInput>('doc.command.reset-content-control-placeholder', 'Reset content control placeholder', (model, input) => resetDocumentContentControlPlaceholder(model, input.controlId), { fill: 'placeholder', scalar: () => '' })
   register<ControlInput & { image: DocumentImage }>('doc.command.replace-picture-content-control-image', 'Replace picture content control image', (model, input) => replacePictureContentControlImage(model, input.controlId, input.image), { fill: 'picture' })
+  register<ControlInput & { image: DocumentImage }>('doc.command.set-signature-form-image', 'Fill signature form',
+    (model, input) => replacePictureContentControlImage(model, input.controlId, normalizeDocumentImage(input.image)), { fill: 'signature' })
+  register<ControlInput>('doc.command.clear-signature-form', 'Clear signature form',
+    (model, input) => resetDocumentContentControlPlaceholder(model, input.controlId, true), { fill: 'signatureClear' })
   const registerRepeatingItem = (id: string, action: 'duplicate' | 'delete') => api.registerCommand<ControlInput, boolean>(id, input => {
     assertExecutionContext(api, input, input.controlId)
     return api.commitDocument(input.unitId, action === 'duplicate' ? 'Duplicate repeating-section item' : 'Delete repeating-section item', model => {

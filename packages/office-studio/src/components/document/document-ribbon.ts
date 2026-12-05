@@ -102,6 +102,7 @@ export interface DocumentRibbonContext {
   selectedContentControl?: {
     id: string
     type: string
+    signature?: boolean
     lock?: string
     placeholder?: string
     showingPlaceholder?: boolean
@@ -328,6 +329,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           { type: 'richText', title: '富文本控件', icon: FilePenLine },
           { type: 'text', title: '纯文本控件', icon: Type },
           { type: 'picture', title: '图片控件', icon: ImagePlus },
+          { type: 'signature', title: '签名字段', icon: FilePenLine },
           { type: 'checkbox', title: '复选框控件', icon: SquareCheckBig },
           { type: 'comboBox', title: '组合框控件', icon: ListPlus },
           { type: 'dropDownList', title: '下拉列表控件', icon: ListCollapse },
@@ -489,7 +491,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         ], valueParams: value => ({ value }),
       })
     }
-    if (control.type === 'picture') values.push(action('doc-controls-change-picture', '更换图片', ImagePlus, 'doc.command.change-selected-sdt-picture', undefined, {
+    if (control.type === 'picture') values.push(action('doc-controls-change-picture', control.signature ? '填写签名' : '更换图片', control.signature ? FilePenLine : ImagePlus, 'doc.command.change-selected-sdt-picture', undefined, {
       disabled: control.canReplacePicture === false, disabledReason: control.replacePictureDisabledReason,
       gridLayout: { row: 1, column: 1, showLabel: true },
     }))
@@ -500,7 +502,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       options: ['yyyy-MM-dd', 'yyyy/MM/dd', 'M/d/yyyy', 'dd MMM yyyy', 'MMMM d, yyyy'].map(value => ({ value, label: value })),
       valueParams: value => ({ value }),
     })
-    if (control.placeholder) values.push(action('doc-controls-reset-placeholder', '恢复占位符', TextCursorInput, 'doc.command.reset-selected-sdt-placeholder', undefined, {
+    if (control.placeholder || control.signature) values.push(action('doc-controls-reset-placeholder', control.signature ? '清除签名' : '恢复占位符', TextCursorInput, 'doc.command.reset-selected-sdt-placeholder', undefined, {
       disabled: !control.canResetPlaceholder, disabledReason: control.resetPlaceholderDisabledReason, gridLayout: { row: 1, column: 2, showLabel: true },
     }))
     if (control.type === 'text') values.push(action('doc-controls-multiline', '允许换行', TextCursorInput, 'doc.command.toggle-selected-sdt-multiline', undefined, {

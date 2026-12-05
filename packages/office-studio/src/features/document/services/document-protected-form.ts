@@ -8,7 +8,8 @@ import { findDocumentBlock, type DocumentImage } from '../model/document-model'
 import { assertNativeDocumentProtectionAllows, noteRestrictedDocumentMutation } from '../model/document-review-protection'
 import { canTrackDocumentInlineRuns, documentRevisionState } from '../model/document-revisions'
 import { documentTextFieldParagraphs, documentTextFieldRanges } from '../model/document-text-fields'
-import { documentImageEntries, type DocumentImageEntry } from '../images/document-image-model'
+import type { DocumentImageEntry } from '../images/document-image-model'
+import { documentContentControlPicture } from './content-control-picture'
 import { assertDocumentOformFieldRole } from '../permissions/document-oform-field-roles'
 import { documentContentControlPermissionTargets } from '../permissions/content-control-permissions'
 import { assertDocumentPermission, permissionTargetsForImage, type DocumentPermissionContext } from '../permissions/document-permissions'
@@ -21,28 +22,10 @@ const scalarTypes = new Set(['text', 'richText', 'date', 'dropDownList', 'comboB
 
 function formControlError(id: string): Error { return new Error(`表单保护不允许修改此控件的内容范围：${id}`) }
 
-function ownedPicture(scoped: DocumentModel, control: DocumentContentControl, owned: Set<string>): DocumentImageEntry | undefined {
-  const pointer = control.metadata?.pictureBlockId
-  if (pointer === undefined) return
-  if (typeof pointer !== 'string') throw formControlError(control.id)
-  const entries = documentImageEntries(scoped).filter(entry => entry.imageId === pointer)
-  const entry = entries[0]
-  if (!entry || entries.length !== 1) throw formControlError(control.id)
-  if (control.blockRange && owned.has(entry.block.id)) return entry
-  if (entry.inline && entry.block.id === control.blockId && entry.inline.startOffset >= control.startOffset && entry.inline.endOffset <= control.endOffset) return entry
-  // Older studio pictures split the paragraph once. Check actual adjacency and
-  // both owner links before accepting the stored pointer.
-  const index = entry.container.indexOf(entry.block), anchor = entry.container[index - 1], tail = entry.container[index + 1]
-  const meta = entry.block.metadata
-  if (!entry.inline && anchor && tail && anchor.id === control.blockId && meta.pictureInputAnchor === true
-    && meta.contentControlId === control.id && meta.anchorBlockId === anchor.id && meta.tailBlockId === tail.id
-    && control.metadata?.pictureAnchorBlockId === anchor.id && control.metadata?.pictureTailBlockId === tail.id) return entry
-  throw formControlError(control.id)
-}
-
 /** An allowed input has a real scalar/asset range and must obey host view/edit
  * rules, its own lock, ancestor locks and any locked XML/radio destination. */
-export function assertDocumentProtectedFormControl(model: DocumentModel, id: string, actor: DocumentPermissionContext): DocumentImageEntry | undefined {
+export function assertDocumentProtectedFormControl(model: DocumentModel, id: string, actor: DocumentPermissionContext,
+  intent: 'value' | 'signature' = 'value'): DocumentImageEntry | undefined {
   assertNativeDocumentProtectionAllows(model, 'fillForm')
   if (actor.readOnly) throw new Error('当前工作台只读，不能填写表单。')
   const control = model.contentControls?.find(item => item.id === id)
@@ -55,12 +38,12 @@ export function assertDocumentProtectedFormControl(model: DocumentModel, id: str
   if (!block) throw formControlError(id)
   const range = control.blockRange && resolveDocumentContentControlBlocks(scoped, control.blockRange)
   const owned = range ? documentContentControlOwnedBlockIds(range) : new Set([block.id])
-  const picture = control.type === 'picture' ? ownedPicture(scoped, control, owned) : undefined
+  const picture = control.type === 'picture' ? documentContentControlPicture(scoped, control) : undefined
   const targets = documentContentControlPermissionTargets(scoped, control, model)
   if (picture) targets.push(...permissionTargetsForImage(scoped, picture.imageId))
   assertDocumentPermission(model.permissionRules ?? [], actor, 'view', targets)
   assertDocumentPermission(model.permissionRules ?? [], actor, 'edit', targets)
-  if (isDocumentNativeSignatureField(control)) throw new Error('签名字段不能通过普通图片替换填写。')
+  if (isDocumentNativeSignatureField(control) !== (intent === 'signature')) throw new Error('签名字段必须通过签名填写或清除命令修改。')
   assertDocumentContentControlValueEditable(scoped, id)
   // Current revisions stay intact while filling. An edit of a paragraph that
   // holds pending revision anchors needs a native range map before it is safe.

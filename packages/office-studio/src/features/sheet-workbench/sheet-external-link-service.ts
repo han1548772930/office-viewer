@@ -238,11 +238,11 @@ export function externalWorkbookRefreshUnchanged(workbook: WorkbookModel, change
   if (change.kind === 'refresh') return unchanged(change.slot, cache, change.sourceName)
   if (change.kind === 'refreshResolved') {
     const sources = resolvedExternalWorkbookSlots(links, change.slots)
-    return batchCache?.size === sources.length && sources.every(source => unchanged(source.slot, batchCache.get(source.slot)))
+    return !!batchCache && batchCache.size === sources.length && sources.every(source => unchanged(source.slot, batchCache.get(source.slot)))
   }
   if (change.kind === 'refreshAll') {
     validateExternalRefreshSources(links, change.sources)
-    return batchCache?.size === change.sources.length && change.sources.every(source => unchanged(source.slot, batchCache.get(source.slot), source.sourceName))
+    return !!batchCache && batchCache.size === change.sources.length && change.sources.every(source => unchanged(source.slot, batchCache.get(source.slot), source.sourceName))
   }
   return false
 }

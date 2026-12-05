@@ -75,6 +75,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
   const sparklineRequests = new Map<string, Set<SparklineSpec>>(), sparklineSamples = new Map<string, SparklinePreparedBatch>()
   const conditionalStatistics = new Map<string, ConditionalFormatStatistics>()
   let conditionalExpressions: ConditionalFormatExpressions | undefined, conditionalSheet: string | undefined
+  let conditionalReserved = 0
   let conditionalQueue = Promise.resolve()
   let disposed = false, residentBytes = 0, localClient: OfficeComputeClient | undefined, localCharts: ChartStatisticsService | undefined, localSlicers: SlicerMemberQueryService | undefined
   const mediaController = new AbortController(), abortMedia = () => mediaController.abort()
@@ -121,7 +122,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     chartReadGuards.length = 0
     sparklineSamples.clear(); sparklineRequests.clear()
     conditionalStatistics.clear()
-    conditionalExpressions?.dispose(); conditionalExpressions = undefined
+    conditionalExpressions?.dispose(); conditionalExpressions = undefined; conditionalReserved = 0
     localCharts?.dispose(); localSlicers?.dispose(); localClient?.dispose()
   }
   try {
@@ -283,7 +284,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
       pageTiles.set(page.id, tile)
     }
     options.assertPrintTargets?.(plan.targets); assertCurrent()
-    return { workbook, plan, now, estimatedWorkingBytes: residentBytes, locale: options.locale, imageSource: resource => {
+    return { workbook, plan, now, get estimatedWorkingBytes() { return residentBytes + conditionalReserved }, locale: options.locale, imageSource: resource => {
       const source = sources.get(resourceKey(resource))
       if (!source && media.has(resourceKey(resource))) throw new SheetPrintError('SHEET_PRINT_MEDIA', '打印所需图片尚未准备完成。')
       return source
@@ -302,7 +303,8 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
           if (conditionalSheet !== page.sheetId || !conditionalExpressions) {
             conditionalExpressions?.dispose()
             conditionalSheet = page.sheetId
-            const available = maximum - residentBytes
+            const available = Math.floor((maximum - residentBytes) * 0.6)
+            conditionalReserved = available
             conditionalExpressions = new ConditionalFormatExpressions(workbook, page.sheetId, rules, {
               documentId: workbook.id ?? page.sheetId, modelRevision: options.modelRevision ?? 0, userId, region: options.locale,
               signal: mediaController.signal, assertCurrent, customFunctions: sparklineContext.customFunctions,

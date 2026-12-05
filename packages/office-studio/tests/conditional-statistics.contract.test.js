@@ -13,12 +13,15 @@ function options(extra = {}) {
   return { calls, documentId: 'book', modelRevision: 7, signal: new AbortController().signal,
     assertCurrent() {}, canViewCell: () => true, yieldTask: async () => {},
     compute: () => ({ submit(task, context) {
-      // A protocol fixture supplies sorted output; Rust's sorter has its own
-      // contracts. This checks feature packing, ownership and publication.
+      // A reference protocol fixture supplies results; the actual Rust numeric
+      // kernels have separate contracts. This checks packing and publication.
       calls.push({ task, context, values: [...task.left] })
       assert.equal(context.ownership, 'transfer')
+      const values = [...task.left], mean = values.reduce((sum, value) => sum + value, 0) / values.length
+      const output = task.params.operation === 'sort' ? values.sort((a, b) => a - b)
+        : [values.length, mean * values.length, mean, Math.min(...values), Math.max(...values), values.reduce((sum, value) => sum + (value - mean) ** 2, 0), 0, 0]
       return { promise: Promise.resolve({ documentId: context.documentId, modelRevision: context.modelRevision,
-        output: { kind: 'formulaNumeric', status: 0, values: Float64Array.from([...task.left].sort((a, b) => a - b)) }, metrics: emptyMetrics }) }
+        output: { kind: 'formulaNumeric', status: 0, values: Float64Array.from(output) }, metrics: emptyMetrics }) }
     } }), ...extra }
 }
 
@@ -29,7 +32,7 @@ test('prepared summaries preserve rank ties, duplicate scalar keys, means and vi
     rule('colorScale', { config: { thresholds: [{ value: { type: 'min' }, color: '#000000' },
       { value: { type: 'percentile', value: 60 }, color: '#888888' }, { value: { type: 'max' }, color: '#ffffff' }] } })]
   const source = sheetOf(values, rules), context = options(), batch = await prepareConditionalFormatStatistics(source, context)
-  assert.equal(context.calls.length, 1, 'identical ranges share a single sort')
+  assert.deepEqual(context.calls.map(call => call.task.params.operation), ['sort', 'moments'], 'identical ranges share one sort and one population summary')
   assert.deepEqual(context.calls[0].values, [1, 2, 2, 4, 9])
   for (const item of rules) {
     const read = createConditionalFormatStyleResolver([item], () => { throw new Error('paint scanned the source') }, batch.read)
@@ -38,8 +41,25 @@ test('prepared summaries preserve rank ties, duplicate scalar keys, means and vi
     assert.equal(batch.read(item).numeric.length, 0)
     assert.equal(batch.read(item).scoped.length, 0)
   }
-  assert.equal(batch.metrics.packedBytes, 40)
+  assert.equal(batch.metrics.packedBytes, 80)
   assert.equal(batch.metrics.scannedCells, values.length * 2)
+})
+
+test('standard deviation uses population variance, both directions and strict/inclusive equality', async () => {
+  for (const [operator, expected] of [['greaterThan', [4]], ['lessThan', [0]]]) {
+    const item = rule('average', { operator, stdDev: 1 }), context = options()
+    const batch = await prepareConditionalFormatStatistics(sheetOf([0, 1, 2, 3, 4], [item]), context)
+    assert.deepEqual(context.calls.map(call => call.task.params.operation), ['moments'])
+    assert.equal(batch.read(item).standardDeviation, Math.sqrt(2))
+    const at = createConditionalFormatStyleResolver([item], () => { throw new Error('Canvas rescanned') }, batch.read)
+    assert.deepEqual([0, 1, 2, 3, 4].filter((value, row) => !!at(row, 0, value).fill), expected)
+  }
+  for (const operator of ['greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual']) {
+    const item = rule('average', { operator, stdDev: 2 }), context = options()
+    const batch = await prepareConditionalFormatStatistics(sheetOf([5, 5], [item]), context)
+    const at = createConditionalFormatStyleResolver([item], () => [], batch.read)
+    assert.equal(!!at(0, 0, 5).fill, operator.endsWith('OrEqual'), 'constant populations have zero deviation')
+  }
 })
 
 test('large duplicate scopes do not rescan cells as visible cells or scroll frames change', async () => {

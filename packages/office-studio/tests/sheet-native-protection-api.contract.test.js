@@ -8,6 +8,30 @@ beforeAll(async () => {
   product = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
 })
 afterAll(async () => { await server?.close() })
+test('native window source binds imported names once and window protection guards generic commits', async t => {
+  const { bindImportedWorkbookViews } = await server.ssrLoadModule('/packages/office-studio/src/domain/workbook-views.ts')
+  const { studio, workbook, sheet } = runtime(t)
+  const other = workbook.insertSheet('Other')
+  const source = bindImportedWorkbookViews({ version: 1, sourceXml: '<bookViews><workbookView activeTab="1"/></bookViews>',
+    sheetIds: [sheet.getName(), 'Other'] }, [{ id: sheet.id, name: sheet.getName() }, { id: other.id, name: 'Other' }])
+  assert.deepEqual(source.sheetIds, [sheet.id, other.id])
+  studio.commitWorkbook(workbook.id, 'import windows', candidate => { candidate.metadata = { ...candidate.metadata, nativeWorkbookViews: source } })
+  await workbook.protectWindows()
+  const mark = studio.editor.history.captureSavepoint(workbook.id)
+  assert.throws(() => studio.commitWorkbook(workbook.id, 'resize protected window', candidate => {
+    candidate.metadata.nativeWorkbookViews.sourceXml = '<bookViews><workbookView windowWidth="500"/></bookViews>'
+  }), /工作簿窗口已保护/)
+  assert.throws(() => studio.commitWorkbook(workbook.id, 'remove protected windows', candidate => { delete candidate.metadata.nativeWorkbookViews }), /工作簿窗口已保护/)
+  assert.deepEqual(studio.editor.history.captureSavepoint(workbook.id), mark)
+  sheet.getRange('A1').setValue('window protection permits content editing')
+  const reopened = new product.OfficeStudio({ workbook: workbook.save() })
+  t.onTestFinished(() => reopened.dispose())
+  assert.deepEqual(product.FOffice.newAPI(reopened).getActiveWorkbook().save().metadata.nativeWorkbookViews, source)
+  await workbook.unprotectWindows()
+  studio.commitWorkbook(workbook.id, 'resize window', candidate => { candidate.metadata.nativeWorkbookViews.sourceXml = '<bookViews><workbookView windowWidth="500"/></bookViews>' })
+  studio.executeCommandSync('core.command.undo')
+  assert.deepEqual(workbook.save().metadata.nativeWorkbookViews, source)
+})
 function runtime(t, protection, nativeWorkbookProtection) {
   const model = product.createBlankWorkbook(); model.id = 'native-protection'; model.calculationMode = 'manual'
   model.sheets[0].nativeProtection = protection
@@ -70,6 +94,36 @@ test('workbook structure protection gates sheet lifecycle and does not erase the
   assert.equal(workbook.getNativeProtection().flags.structure, true)
   studio.executeCommandSync('core.command.redo')
   assert.equal(workbook.getNativeProtection().flags.structure, false)
+})
+
+test('structure and windows share one verifier and release it only after both locks are removed', async t => {
+  const { studio, workbook } = runtime(t, undefined, { version: 1, flags: { windows: true }, workbook: { legacyPasswordHash: '83AF' } })
+  const before = studio.editor.history.captureSavepoint(workbook.id)
+  await assert.rejects(workbook.protectStructure('wrong'), /密码不正确/)
+  assert.deepEqual(studio.editor.history.captureSavepoint(workbook.id), before)
+  assert.equal(await workbook.protectStructure('password'), true)
+  assert.equal(await workbook.unprotectWindows('password'), true)
+  assert.equal(workbook.getNativeProtection().flags.structure, true)
+  assert.equal(workbook.getNativeProtection().workbook.legacyPasswordHash, '83AF')
+  assert.equal(await workbook.unprotectStructure('password'), true)
+  assert.equal(workbook.getNativeProtection().workbook, undefined)
+  studio.executeCommandSync('core.command.undo')
+  assert.equal(workbook.getNativeProtection().workbook.legacyPasswordHash, '83AF')
+})
+
+test('revision credential is independent and target protection retains public save and history semantics', async t => {
+  const { studio, workbook } = runtime(t, undefined, { version: 1, flags: { structure: true, revisions: true },
+    workbook: { legacyPasswordHash: 'FADE' }, revisions: { legacyPasswordHash: '83AF' } })
+  await assert.rejects(workbook.unprotectRevisions('wrong'), /修订保护密码不正确/)
+  assert.equal(await workbook.unprotectRevisions('password'), true)
+  assert.equal(workbook.getNativeProtection().workbook.legacyPasswordHash, 'FADE')
+  assert.equal(workbook.getNativeProtection().revisions, undefined)
+  assert.equal(await workbook.protectRevisions(), true)
+  const saved = workbook.save(), reopened = new product.OfficeStudio({ workbook: saved })
+  t.onTestFinished(() => reopened.dispose())
+  assert.equal(product.FOffice.newAPI(reopened).getActiveWorkbook().getNativeProtection().flags.revisions, true)
+  studio.setWorkbookProtectionPermissions(workbook.id, { manageProtect: false })
+  await assert.rejects(workbook.unprotectRevisions(), /管理保护/)
 })
 
 test('editable-range configuration, locking and undo share workbook history', async t => {

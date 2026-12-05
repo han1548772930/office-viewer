@@ -68,9 +68,9 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
       for (const [index, page] of sheets.plan.pages.entries()) {
         check()
         const pageBytes = Math.ceil(page.size.w * dpr) * Math.ceil(page.size.h * dpr) * 4
-        admission(sheets.estimatedWorkingBytes, pageBytes)
         const conditionalFormatFormulas = await sheets.prepareConditionalPage?.(page)
         check()
+        admission(sheets.estimatedWorkingBytes, pageBytes)
         const product = createSheetPrintPageScene(sheets, page, { ...common, watermarkCanvas, watermarkPixelRatio: dpr, watermarkVersion: index + 1, conditionalFormatFormulas })
         try {
           surface.resize(page.size.w, page.size.h, dpr); surface.render(product.scene); await yieldSheetPrint(common)

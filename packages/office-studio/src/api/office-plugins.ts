@@ -1,5 +1,6 @@
 import { shallowReactive, type Component } from 'vue'
 import { assertOfficeDataSourceService } from './office-data-source-services.ts'
+import { assertOfficePlatformService } from './office-platform-services.ts'
 import type { Disposable } from './events'
 import type { OfficeStudio, OfficeCommandHandler } from './office-studio'
 import { workbenchMenuRegistryFor, type WorkbenchUiPart } from '../platform/ribbon/workbench-menu-registry'
@@ -81,6 +82,7 @@ export class OfficePluginRegistry {
   readonly errors: unknown[] = []
   private readonly plugins = new Map<string, Installed>()
   private readonly services = shallowReactive(new Map<OfficeServiceKey, readonly Service[]>())
+  private readonly serviceObservers = new Map<OfficeServiceKey, Set<() => void>>()
   private disposed = false
   constructor(private readonly studio: OfficeStudio) {}
   private alive(): void { if (this.disposed || this.studio.isDisposed) throw new Error('插件实例已释放。') }
@@ -92,17 +94,33 @@ export class OfficePluginRegistry {
     if (!entry) throw new Error(`服务未注册：${String(key)}`)
     return entry.value as T
   }
+  /** Identity changes even if two plugin owners supply the same factory. */
+  serviceOwner(key: OfficeServiceKey): symbol | undefined { return this.services.get(key)?.at(-1)?.owner }
+  onServiceChanged(key: OfficeServiceKey, listener: () => void): Disposable {
+    this.alive()
+    const listeners = this.serviceObservers.get(key) ?? new Set<() => void>()
+    listeners.add(listener); this.serviceObservers.set(key, listeners)
+    return { dispose: () => { listeners.delete(listener); if (!listeners.size) this.serviceObservers.delete(key) } }
+  }
+  private notifyService(key: OfficeServiceKey): void {
+    for (const listener of [...this.serviceObservers.get(key) ?? []]) {
+      try { listener() } catch (error) { this.errors.push(error) }
+    }
+  }
   provideService<T>(key: OfficeServiceKey<T>, value: T): Disposable {
     this.alive(); if (typeof key !== 'string' && typeof key !== 'symbol' || key === '') throw new TypeError('服务标识无效。')
     assertOfficeDataSourceService(key, value)
+    assertOfficePlatformService(key, value)
     const entry = { owner: Symbol('service'), value }, stack = this.services.get(key) ?? []
     this.services.set(key, [...stack, entry])
+    this.notifyService(key)
     return { dispose: () => {
       const current = this.services.get(key)
       if (!current?.includes(entry)) return
       const remaining = current.filter(item => item !== entry)
       if (remaining.length) this.services.set(key, remaining)
       else this.services.delete(key)
+      if (current.at(-1) === entry) this.notifyService(key)
     } }
   }
   async install(plugin: OfficePlugin, options: Record<string, unknown> = {}): Promise<Disposable> {
@@ -163,7 +181,10 @@ export class OfficePluginRegistry {
   dispose(): void {
     if (this.disposed) return; this.disposed = true
     for (const [id, state] of [...this.plugins].reverse()) this.release(id, state)
+    const keys = [...this.services.keys()]
     this.services.clear()
+    for (const key of keys) this.notifyService(key)
+    this.serviceObservers.clear()
   }
 }
 

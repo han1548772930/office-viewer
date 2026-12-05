@@ -180,19 +180,33 @@ test('native mail merge source is explicitly selected from its OPC relation with
   assert.deepEqual(observed, { text: 'Name\r\nMira', worksheet: 'Sheet1', name: 'data.csv', originalTarget: 'data.csv' })
 })
 
-test('native mail merge refuses to ignore a database filter or resolve a missing OPC source', async () => {
+test('native mail merge retains its file query for explicit import and rejects a missing OPC source', async () => {
   const observed = await page.evaluate(() => {
     const f = window.xmlBindingFixture, source = {
       version: 1, sourceXml: '<w:mailMerge xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:dataSource r:id="data"/><w:query w:val="SELECT * FROM [Sheet1$] WHERE Active=1"/></w:mailMerge>',
       package: { version: 1, ownerPart: 'word/settings.xml', relationships: [{ id: 'data', kind: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/mailMergeSource', target: 'https://example.test/data.csv', external: true }], parts: [] },
     }
-    let filtered = false, dangling = false
-    try { f.mergeConnection.documentMailMergeConnectionInput(source) } catch { filtered = true }
+    const query = f.mergeConnection.documentMailMergeConnectionInput(source).query
+    let dangling = false
     source.package.relationships = []
     try { f.mergeConnection.documentMailMergeConnectionInput(source) } catch { dangling = true }
-    return { filtered, dangling }
+    return { query, dangling }
   })
-  assert.deepEqual(observed, { filtered: true, dangling: true })
+  assert.deepEqual(observed, { query: { table: 'Sheet1$', where: { kind: 'compare', left: { column: 'Active' }, operator: '=', right: { value: 1 } }, order: [] }, dangling: true })
+})
+
+test('a locked simple nested merge field keeps visible cache text and excludes hidden instructions', async () => {
+  const observed = await page.evaluate(() => {
+    const f = window.xmlBindingFixture, instruction = 'IF 1 = 1 "" "no"'
+    const xml = '<w:r><w:instrText>IF 1 = 1 "</w:instrText></w:r><w:fldSimple w:instr="MERGEFIELD Name" w:fldLock="1">'
+      + '<w:r><w:t>Visible</w:t><w:tab/></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+      + '<w:r><w:instrText>MERGEFIELD Hidden</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+      + '<w:r><w:t>Cached</w:t><w:br/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:fldSimple>'
+      + '<w:r><w:instrText>" "no"</w:instrText></w:r>'
+    return f.mergeFields.evaluateDocumentMailMergeField({ field: 'IF', instruction, metadata: { source: { instruction, instructionXml: xml } } },
+      { data: { version: 1, fields: ['Name'], records: [['Current']] }, recordIndex: 0, sequence: 1 })
+  })
+  assert.equal(observed, 'Visible\tCached\n')
 })
 
 test('namespace and leaf-text aliases update a header peer, XML and caches in one undoable facade transaction', async () => {

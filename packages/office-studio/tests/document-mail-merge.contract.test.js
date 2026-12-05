@@ -10,7 +10,9 @@ import { documentMailMergeFieldInstruction, evaluateDocumentMailMergeField } fro
 import { generateDocumentMailMerge, insertDocumentMailMergeField, prepareDocumentMailMergeRecord } from '../src/features/document/services/document-mail-merge.ts'
 import { readDocumentMailMergeConnectionData } from '../src/features/document/services/document-mail-merge-connection.ts'
 import { bindDocumentMailMergeFieldMappings } from '../src/features/document/services/document-mail-merge-field-mapping.ts'
-import { documentMailMergeDataFromWorkbook } from '../src/features/document/services/document-mail-merge-import.ts'
+import { documentMailMergeDataFromWorkbook, importDocumentMailMergeData } from '../src/features/document/services/document-mail-merge-import.ts'
+import { EMPTY_SECTION_HEADER_FOOTER } from '../src/features/document/services/section-header-footer.ts'
+import { projectDocumentStoryBlocks } from '../src/features/document/model/document-story-blocks.ts'
 
 // Drafts only: runtime, browser, native Office and performance validation are deferred.
 const data = { version: 1, fields: ['Name', 'Amount', 'Code'], records: [['Alice', 12.5, '001'], ['', 0, '002'], ['Bob', false, null]] }
@@ -55,6 +57,27 @@ test('a separate workbook header retains the first recipient and pads to its col
   assert.deepEqual(result.records, [['Alice', ''], ['Bob', '']])
   const overflow = createCell(3, 5, 'extra'); sheet.cells[overflow.id] = overflow
   await assert.rejects(documentMailMergeDataFromWorkbook(workbook, options, 'editor', () => {}), RangeError)
+})
+
+test('recipient workbook import uses the supplied instance parser and always releases its client', async () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  for (const cell of [createCell(0, 0, 'Name'), createCell(1, 0, 'Alice')]) sheet.cells[cell.id] = cell
+  const file = new File(['fixture'], 'recipients.xlsx'), controller = new AbortController()
+  let disposed = 0, current = true, fail = false
+  const check = () => { if (!current) throw new Error('stale recipients') }
+  const factory = () => ({
+    async parse(source, options) {
+      assert.equal(source, file); assert.equal(options.unitId, 'template'); assert.equal(options.baseRevision, 7)
+      assert.equal(options.signal, controller.signal); assert.equal(options.isCurrent(), true)
+      if (fail) current = false
+      return { kind: 'workbook', model: workbook }
+    }, dispose() { disposed++ },
+  })
+  const result = await importDocumentMailMergeData(file, {}, 'template', 7, { signal: controller.signal }, check, 'editor', factory)
+  assert.deepEqual(result.records, [['Alice']]); assert.equal(disposed, 1)
+  fail = true
+  await assert.rejects(importDocumentMailMergeData(file, {}, 'template', 7, { signal: controller.signal }, check, 'editor', factory), /stale/)
+  assert.equal(disposed, 2)
 })
 
 test('native header import aborts before the data read and does not publish stale data', async () => {
@@ -204,6 +227,24 @@ test('a multi-line merge result relocates pending field and tail revisions witho
     ['deletion', '?', author.author, tail, 2, 2], ['insertion', '!', author.author, tail, 2, 3],
   ])
   assert.equal(documentRevisionState(output).changes[0].id, 'field-insertion')
+  assert.equal(JSON.stringify(source), before)
+})
+
+test('merge field cache updates rebase header revision owners without altering body revisions', () => {
+  const source = fixture(), header = source.blocks[0]
+  header.id = 'header'
+  source.blocks = [{ ...createParagraph('Body'), id: 'body' }]
+  const content = projectDocumentStoryBlocks({ blocks: [header], runs: [], paragraphs: [] }).content
+  source.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: 'Dear «Name»!', storyContent: { header: content } } }
+  setDocumentRevisionState(source, { version: 1, tracking: true, unresolved: [], changes: [
+    { id: 'body-addition', kind: 'insertion', blockId: 'body', author: 'Body author', startOffset: 0, endOffset: 4 },
+    { id: 'header-field', kind: 'insertion', blockId: 'header', author: 'Template author', startOffset: 5, endOffset: 11 },
+    { id: 'header-tail', kind: 'insertion', blockId: 'header', author: 'Template author', startOffset: 11, endOffset: 12 },
+  ] })
+  const before = JSON.stringify(source)
+  const output = prepareDocumentMailMergeRecord(source, { version: 1, fields: ['Name'], records: [['Al\n🙂']] }, { recordIndex: 0 }, context).model
+  const items = readDocumentReview(output, context, true).items
+  assert.deepEqual(items.map(item => [item.text, item.host?.story]), [['Body', undefined], ['Al', 'header'], ['🙂', 'header'], ['!', 'header']])
   assert.equal(JSON.stringify(source), before)
 })
 

@@ -113,7 +113,7 @@ export function assertSheetConditionalFormatRuleSnapshot(rule: SheetConditionalF
     if (!officeSource) throw new TypeError('源文件条件格式缺少往返来源。')
     const baseline = conditionalFormatOfficeBaseline(previous ?? officeSource.baseline)
     const candidate = conditionalFormatOfficeBaseline(rule)
-    for (const field of ['type', 'subType', 'operator', 'formula1', 'formula2', 'value', 'isBottom', 'isPercent', 'config'] as const) {
+    for (const field of ['type', 'subType', 'operator', 'formula1', 'formula2', 'value', 'isBottom', 'isPercent', 'stdDev', 'config'] as const) {
       if (signature(candidate[field]) !== signature(baseline[field])) throw new TypeError('原有条件规则的条件需要保留；可调整应用范围、样式和顺序。')
     }
     return

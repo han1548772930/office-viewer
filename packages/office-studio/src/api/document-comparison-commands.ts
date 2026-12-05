@@ -1,4 +1,4 @@
-import { createOfficeParserClient, type ImportOptions, type OfficeParserClient } from '../services/wasmAdapter'
+import type { ImportOptions, OfficeParserClient } from '../services/wasmAdapter'
 import { assertDocumentReviewUnlocked } from '../features/document/model/document-review-protection'
 import { documentPendingRevisionCount, documentRevisionState } from '../features/document/model/document-revisions'
 import { assertDocumentPermission } from '../features/document/permissions/document-permissions'
@@ -97,7 +97,7 @@ async function readStorage(provider: DocumentComparisonStorageProvider, request:
 /** ONLYOFFICE web-apps f79972a (ReviewChanges.onCompareClick/onCombineClick
  * and openDocumentFromStorage): a selected file, URL or host storage item
  * supplies a second document without replacing the current working unit. */
-export function registerDocumentComparisonCommands(api: OfficeStudio, parserFactory: () => OfficeParserClient = createOfficeParserClient): void {
+export function registerDocumentComparisonCommands(api: OfficeStudio, parserFactory: () => OfficeParserClient = () => api.createParserClient()): void {
   const tasks = new Map<string, AbortController>()
   const register = (mode: DocumentComparisonMode) => api.registerCommand<DocumentComparisonInput, DocumentComparisonResult | false>(DOCUMENT_COMPARISON_COMMANDS[mode], async raw => {
     const payload = sources.get(raw)

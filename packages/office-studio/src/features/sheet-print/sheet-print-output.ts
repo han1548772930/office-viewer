@@ -20,7 +20,7 @@ export async function outputSheetPrint(prepared: PreparedSheetPrint, options: Sh
   Object.assign(frame.style, { position: 'fixed', width: '1px', height: '1px', right: '0', bottom: '0', border: '0', opacity: '0', pointerEvents: 'none' })
   Object.assign(surfaceHost.style, { position: 'fixed', left: '-100000px', top: '0', width: '1px', height: '1px', pointerEvents: 'none' })
   let released = false, printing = false, closeTimer: ReturnType<typeof setTimeout> | undefined, surface: RenderSurface | undefined
-  const maximum = (options.maxWorkingBytes ?? 256 * 1024 * 1024) - prepared.estimatedWorkingBytes
+  const totalMaximum = options.maxWorkingBytes ?? 256 * 1024 * 1024
   const dispose = () => {
     if (released) return
     released = true; if (closeTimer) clearTimeout(closeTimer)
@@ -55,9 +55,9 @@ export async function outputSheetPrint(prepared: PreparedSheetPrint, options: Sh
       assertSheetPrintTask(options)
       const dpr = options.dpr ?? 2
       const pageBytes = Math.ceil(page.size.w * dpr) * Math.ceil(page.size.h * dpr) * 4
-      if (!Number.isFinite(dpr) || dpr < 1 || dpr > 4 || pageBytes * 4 + encodedBytes + decodedBytes > maximum) throw new SheetPrintError('SHEET_PRINT_LIMIT', '打印页面光栅、已解码页面和编码结果超过内存预算。')
       const conditionalFormatFormulas = await prepared.prepareConditionalPage?.(page)
       assertSheetPrintTask(options)
+      if (!Number.isFinite(dpr) || dpr < 1 || dpr > 4 || pageBytes * 4 + encodedBytes + decodedBytes > totalMaximum - prepared.estimatedWorkingBytes) throw new SheetPrintError('SHEET_PRINT_LIMIT', '打印页面光栅、已解码页面和编码结果超过内存预算。')
       const product = createSheetPrintPageScene(prepared, page, { ...options, watermarkPixelRatio: dpr, watermarkCanvas, watermarkVersion: index + 1, conditionalFormatFormulas })
       let blob: Blob
       try {
@@ -65,7 +65,7 @@ export async function outputSheetPrint(prepared: PreparedSheetPrint, options: Sh
         blob = await waitSheetPrint(canvasBlob(surface.canvas, options), options)
       } finally { product.dispose(); watermarkCanvas.width = watermarkCanvas.height = 1; surface?.resize(1, 1, 1) }
       encodedBytes += blob.size
-      if (encodedBytes + decodedBytes + pageBytes > maximum) throw new SheetPrintError('SHEET_PRINT_LIMIT', '打印编码结果和已解码页面超过内存预算。')
+      if (encodedBytes + decodedBytes + pageBytes > totalMaximum - prepared.estimatedWorkingBytes) throw new SheetPrintError('SHEET_PRINT_LIMIT', '打印编码结果和已解码页面超过内存预算。')
       const url = URL.createObjectURL(blob); urls.push(url)
       const section = target.createElement('section'), image = target.createElement('img')
       section.className = 'office-print-page'; section.style.width = `${page.size.w}px`; section.style.height = `${page.size.h}px`

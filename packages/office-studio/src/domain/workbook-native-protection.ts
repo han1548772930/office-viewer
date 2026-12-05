@@ -1,6 +1,7 @@
 import { normalizeNativeSheetProtection, type NativeSheetProtection } from './sheet-native-protection.ts'
 
 export type OfficeProtectionCredential = Pick<NativeSheetProtection, 'legacyPasswordHash' | 'algorithmName' | 'hashValue' | 'saltValue' | 'spinCount'>
+export type NativeWorkbookProtectionTarget = 'structure' | 'windows' | 'revisions'
 export interface NativeWorkbookProtection {
   version: 1
   flags: { structure?: boolean; windows?: boolean; revisions?: boolean }

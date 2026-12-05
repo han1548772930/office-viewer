@@ -87,6 +87,7 @@ function comparisonBody(paragraphs: readonly DocumentBlock[], state: DocumentRev
 export function applyDocumentComparison(candidate: DocumentModel, revised: DocumentModel, mode: DocumentComparisonMode,
   options: DocumentComparisonOptions, permission: DocumentPermissionContext, now = new Date().toISOString()): DocumentComparisonResult {
   if (documentStoredBlockHosts(candidate).length || documentStoredBlockHosts(revised).length
+    || [candidate, revised].some(model => Object.keys(model.footnotes ?? {}).length || Object.keys(model.endnotes ?? {}).length || model.noteSettings)
     || [candidate, revised].some(model => Object.values(model.sectionHeaderFooters ?? {}).some(section =>
       DOCUMENT_STORY_KEYS.some(story => section[story] || section.storyContent?.[story]) || section.pageFields?.length))) {
     return applyDocumentComparisonHosts(candidate, revised, mode, options, permission, now, limits, applyDocumentComparisonScope)

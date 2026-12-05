@@ -7,29 +7,28 @@ import { readDocumentMailMergeConnection } from '../../../platform/dom/document-
 import { decodeDocumentMailMergePart, readDocumentMailMergeRecipientSelection } from '../../../platform/dom/document-mail-merge-recipient-selection'
 import { applyDocumentMailMergeRecipientSelection, type DocumentMailMergeRecipientSelection } from './document-mail-merge-recipient-selection'
 import { bindDocumentMailMergeFieldMappings, type DocumentMailMergeNativeFieldMapping } from './document-mail-merge-field-mapping'
+import { applyDocumentMailMergeQuery, parseDocumentMailMergeQuery, type DocumentMailMergeQuery } from './document-mail-merge-query'
 
 export function documentMailMergeConnection(model: DocumentModel): DocumentMailMergeConnection | undefined {
   const source = model.metadata.documentMailMergeConnection
   return source === undefined ? undefined : normalizeDocumentMailMergeConnection(source)
 }
 
-/** Data is loaded only by an explicit import action. Native database queries
- * require an implementation of their selection semantics before they can run. */
+/** Data is loaded only by an explicit import action. File queries operate on
+ * that source; arbitrary database connections are never executed implicitly. */
 export interface DocumentMailMergeConnectionInput {
   source: File | string; headerSource?: File | string; worksheet?: string; firstRowHeader?: boolean
   recipientSelection?: DocumentMailMergeRecipientSelection
   fieldMappings?: DocumentMailMergeNativeFieldMapping[]
+  query?: DocumentMailMergeQuery
 }
 
 export function documentMailMergeConnectionInput(connection: DocumentMailMergeConnection): DocumentMailMergeConnectionInput {
   const details = readDocumentMailMergeConnection(connection), dataSource = details.dataSource
   if (!dataSource) throw new Error('原生邮件合并连接没有数据源。')
   let worksheet = details.table
-  if (details.query) {
-    const query = /^\s*SELECT\s+\*\s+FROM\s+(?:\[([^\]]+)\]|`([^`]+)`|"([^"]+)"|([\w$.-]+))\s*;?\s*$/iu.exec(details.query)
-    if (!query) throw new Error('该连接包含筛选或数据库查询，请使用已筛选的数据文件导入。')
-    worksheet ??= query.slice(1).find(value => value !== undefined)
-  }
+  const query = details.query ? parseDocumentMailMergeQuery(details.query) : undefined
+  if (query) worksheet = query.table
   worksheet = worksheet?.replace(/\$$/, '')
   const inputPart = (name: string) => connection.package.parts.find(part => documentCustomXmlPartKey(part.partName) === documentCustomXmlPartKey(name))!
   const input = (source: NonNullable<typeof details.dataSource>): File | string => {
@@ -43,12 +42,13 @@ export function documentMailMergeConnectionInput(connection: DocumentMailMergeCo
   }
   const recipientSelection = details.recipientSelection && readDocumentMailMergeRecipientSelection(inputPart(details.recipientSelection.partName).dataBase64)
   return { source: input(dataSource), headerSource: details.headerSource && input(details.headerSource), worksheet,
-    firstRowHeader: details.firstRowHeader, recipientSelection, fieldMappings: details.fieldMappings }
+    firstRowHeader: details.firstRowHeader, recipientSelection, fieldMappings: details.fieldMappings, query }
 }
 
 /** Import the header and data under the same cancellation and document guard. */
 export async function readDocumentMailMergeConnectionData(connection: DocumentMailMergeConnectionInput, options: DocumentMailMergeImportOptions,
-  assertCurrent: () => void, read: (source: File | string, options: DocumentMailMergeImportOptions) => Promise<DocumentMailMergeData>): Promise<DocumentMailMergeData> {
+  assertCurrent: () => void, read: (source: File | string, options: DocumentMailMergeImportOptions) => Promise<DocumentMailMergeData>,
+  queryData: typeof applyDocumentMailMergeQuery = applyDocumentMailMergeQuery): Promise<DocumentMailMergeData> {
   const check = () => { options.signal?.throwIfAborted(); assertCurrent() }
   check()
   let fields = options.fields
@@ -61,6 +61,8 @@ export async function readDocumentMailMergeConnectionData(connection: DocumentMa
   const result = await read(connection.source, { ...options, fields, worksheet: options.worksheet ?? connection.worksheet })
   check()
   const fieldMappings = connection.fieldMappings && bindDocumentMailMergeFieldMappings(connection.fieldMappings, result.fields)
-  const bound = fieldMappings ? { ...result, fieldMappings } : result
+  const selected = connection.query ? await queryData(result, connection.query, check) : result
+  check()
+  const bound = fieldMappings ? { ...selected, fieldMappings } : selected
   return connection.recipientSelection ? applyDocumentMailMergeRecipientSelection(bound, connection.recipientSelection, check) : bound
 }

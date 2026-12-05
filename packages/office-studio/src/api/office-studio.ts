@@ -23,6 +23,9 @@ import { registerSheetGoalSeekCommands, sheetGoalSeekCommandInput, SHEET_GOAL_SE
 import { OPEN_SHEET_GOAL_SEEK_OPERATION } from './sheet-goal-seek-editors.ts'
 import { disposeOfficePlugins, officePluginsFor, type OfficePlugin, type OfficeServiceKey } from './office-plugins'
 import { OFFICE_DATA_SOURCE_SERVICES } from './office-data-source-services.ts'
+import { OFFICE_PLATFORM_SERVICES, type OfficeParserFactory } from './office-platform-services.ts'
+import { createStudioParserClient, disposeStudioParserClients } from './office-parser-service.ts'
+import type { OfficeParserClient } from '../services/wasmAdapter.ts'
 import type { NativeSheetRangeIdentityProvider } from '../features/sheet-protection/sheet-native-editable-range-access.ts'
 import { registerSheetSolverCommands, sheetSolverCommandInput, SHEET_SOLVER_COMMAND, SHEET_SOLVER_SETTINGS_COMMAND, SHEET_SOLVER_RESET_COMMAND } from './sheet-solver-commands.ts'
 import { OPEN_SHEET_SOLVER_OPERATION } from './sheet-solver-editors.ts'
@@ -362,6 +365,8 @@ export interface OfficeStudioOptions {
   workbook?: WorkbookInput
   document?: DocumentInput
   computeClient?: OfficeComputeClient
+  /** Independently owned parser clients; plugins may replace the registered port. */
+  parserFactory?: OfficeParserFactory
   /** Per-instance dictionary assets and spelling Worker boundary. */
   documentSpelling?: DocumentSpellingWorkerOptions
   numericIndexMinRows?: number
@@ -540,6 +545,7 @@ export class OfficeStudio {
     this.oleOptions = { ...options.ole }
     if (options.workbookExternalLinkSourceResolver) this.provideService(OFFICE_DATA_SOURCE_SERVICES.workbookExternalLinks, options.workbookExternalLinkSourceResolver)
     if (options.sheetLegacyQueryProvider) this.provideService(OFFICE_DATA_SOURCE_SERVICES.sheetLegacyQueries, options.sheetLegacyQueryProvider)
+    if (options.parserFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.parser, options.parserFactory)
     if (options.nativeSheetRangeIdentityProvider !== undefined && typeof options.nativeSheetRangeIdentityProvider !== 'function') throw new TypeError('原生区域身份映射必须是函数。')
     this.nativeSheetRangeIdentityProvider = options.nativeSheetRangeIdentityProvider
     if (options.resolveDocumentFormRoles !== undefined && typeof options.resolveDocumentFormRoles !== 'function') throw new TypeError('Invalid OFORM role resolver')
@@ -550,6 +556,7 @@ export class OfficeStudio {
     this.pinia = createPinia()
     this.workbenchTheme = new WorkbenchThemeService(this.pinia, options.theme, options.darkMode)
     this.editor = useEditorStore(this.pinia)
+    this.stopModelSync.push(this.editor.parser.bindParserFactory(() => this.createParserClient()))
     this.sheetFormatPainter = useSheetFormatPainterStore(this.pinia)
     this.sheetSelections = useSheetSelectionStore(this.pinia)
     this.sheetClipboard = useSheetClipboardStore(this.pinia)
@@ -2674,6 +2681,7 @@ export class OfficeStudio {
   getInstalledPlugins(): string[] { return officePluginsFor(this).installed() }
   provideService<T>(key: OfficeServiceKey<T>, value: T): Disposable { return officePluginsFor(this).provideService(key, value) }
   getService<T>(key: OfficeServiceKey<T>): T { return officePluginsFor(this).getService(key) }
+  createParserClient(): OfficeParserClient { this.assertAlive(); return createStudioParserClient(this) }
 
   workbenchUiHost(unitId: string): WorkbenchUiHost {
     return {
@@ -2830,7 +2838,7 @@ export class OfficeStudio {
     // Retain model reads until editor tasks have cancelled their source owners.
     this.disposing = true
     const release = (cleanup: () => void) => { try { cleanup() } catch (error) { this.reportObserverError('LifeCycleChanged', error) } }
-    for (const cleanup of [disposeOfficePlugins, disposeWorkbenchMenuRegistry, disposeSheetFilterPanelEditors, disposeSheetCellNoteEditor,
+    for (const cleanup of [disposeStudioParserClients, disposeOfficePlugins, disposeWorkbenchMenuRegistry, disposeSheetFilterPanelEditors, disposeSheetCellNoteEditor,
       disposeSheetFunctionEditors, clearSheetWatermarkEditors, clearSheetShapeEditors, clearDocumentShapeEditors,
       disposeDocumentImageEditors, disposeDocumentHeaderFooterEditors, disposeDocumentHyperlinkEditors,
       cancelDocumentTocPagination, disposeDocumentTocLayouts, disposeDocumentTocDialogEditors, disposeDocumentSpelling]) release(() => cleanup(this))
@@ -3442,7 +3450,7 @@ export class OfficeStudio {
     this.stopModelSync.push(registerNativeEditableRangeCommands(this, this.computeClient, this.nativeEditableRangeSessions).dispose)
     this.stopModelSync.push(registerSheetTextToColumnsCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetTextImportCommands(this, this.computeClient).dispose)
-    this.stopModelSync.push(registerSheetXmlImportCommands(this).dispose)
+    this.stopModelSync.push(registerSheetXmlImportCommands(this, () => this.createParserClient()).dispose)
     this.stopModelSync.push(registerSheetRemoveDuplicatesCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetGoalSeekCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetSolverCommands(this, this.computeClient).dispose)
@@ -3478,7 +3486,7 @@ export class OfficeStudio {
     this.stopModelSync.push(registerSheetTableDesignCommands(this).dispose)
     this.stopModelSync.push(registerSheetWatermarkCommands(this).dispose)
     this.stopModelSync.push(registerSheetPrintCommands(this).dispose)
-    this.stopModelSync.push(registerWorkbookExternalLinkCommands(this).dispose)
+    this.stopModelSync.push(registerWorkbookExternalLinkCommands(this, () => this.createParserClient()).dispose)
     if (this.authority === this) this.stopModelSync.push(registerWorkbookExternalLinkRefresh(this,
       unitId => workbookExternalLinkTaskRunning(this, unitId), this.workbookExternalLinkRefreshIntervalMs).dispose)
     this.stopModelSync.push(registerSheetLegacyQueryCommands(this).dispose)

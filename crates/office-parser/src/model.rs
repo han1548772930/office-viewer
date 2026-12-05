@@ -34,18 +34,21 @@ pub enum DocumentModel {
 #[serde(rename_all = "camelCase")]
 pub struct DocumentPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub document_compatibility: Option<office_io_common::document_compatibility::DocumentCompatibility>,
+    pub document_compatibility:
+        Option<office_io_common::document_compatibility::DocumentCompatibility>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document_mail_merge_connection:
         Option<office_io_common::document_mail_merge::DocumentMailMergeConnection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document_revisions: Option<crate::parser::document_revisions::DocumentRevisionPayload>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub document_author_properties: Option<crate::parser::document_revisions::DocumentAuthorProperties>,
+    pub document_author_properties:
+        Option<crate::parser::document_revisions::DocumentAuthorProperties>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub document_drawing_carrier_sources: std::collections::BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub native_embedding_anchors: std::collections::BTreeMap<String, office_io_common::office_embed::EmbeddedAnchor>,
+    pub native_embedding_anchors:
+        std::collections::BTreeMap<String, office_io_common::office_embed::EmbeddedAnchor>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub document_charts: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -81,7 +84,8 @@ pub struct DocumentPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_xml_parts: Option<Vec<office_io_common::document_custom_xml::DocumentCustomXmlPart>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub native_content_controls: Option<Vec<office_io_common::document_content_controls::NativeDocumentContentControl>>,
+    pub native_content_controls:
+        Option<Vec<office_io_common::document_content_controls::NativeDocumentContentControl>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_oform_source: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -227,7 +231,8 @@ pub struct DocumentSectionLayoutPayload {
     pub header_sections: Vec<DocumentStoryReferencePayload>,
     pub footer_sections: Vec<DocumentStoryReferencePayload>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub note_properties: Option<office_io_common::document_note_source::DocumentSectionNoteProperties>,
+    pub note_properties:
+        Option<office_io_common::document_note_source::DocumentSectionNoteProperties>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suppress_endnotes: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -237,42 +242,45 @@ pub struct DocumentSectionLayoutPayload {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentSectionGeometryPayload {
-    pub version:u8,
+    pub version: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub width:Option<f64>,
+    pub width: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub height:Option<f64>,
+    pub height: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub margin_top:Option<f64>,
+    pub margin_top: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub margin_right:Option<f64>,
+    pub margin_right: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub margin_bottom:Option<f64>,
+    pub margin_bottom: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub margin_left:Option<f64>,
+    pub margin_left: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub orientation:Option<String>,
+    pub orientation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub column_count:Option<u32>,
+    pub column_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub column_gap:Option<f64>,
+    pub column_gap: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub column_separator:Option<String>,
+    pub column_separator: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub column_properties:Option<Vec<DocumentSectionColumnPayload>>,
+    pub column_properties: Option<Vec<DocumentSectionColumnPayload>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub column_source:Option<Value>,
+    pub column_source: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub page_number_start:Option<u32>,
+    pub page_number_start: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub section_start:Option<String>,
+    pub section_start: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub unsupported_features:Vec<String>,
+    pub unsupported_features: Vec<String>,
 }
 
-#[derive(Debug,Serialize)]
-#[serde(rename_all="camelCase")]
-pub struct DocumentSectionColumnPayload{pub width:f64,pub padding_end:f64}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentSectionColumnPayload {
+    pub width: f64,
+    pub padding_end: f64,
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -339,7 +347,12 @@ impl ParserDiagnostics {
                 "dataValidations".into(),
             ],
         };
-        if workbook.sheets.iter().flat_map(|sheet| &sheet.cells).any(|cell| cell.sparkline.is_some()) {
+        if workbook
+            .sheets
+            .iter()
+            .flat_map(|sheet| &sheet.cells)
+            .any(|cell| cell.sparkline.is_some())
+        {
             diagnostics.capabilities.push("sparklines".into());
         }
         if workbook.sheets.iter().any(|sheet| sheet.outline.is_some()) {
@@ -351,13 +364,28 @@ impl ParserDiagnostics {
         if !workbook.tables.is_empty() {
             diagnostics.capabilities.push("structuredTables".into());
         }
-        if workbook.sheets.iter().any(|sheet| !sheet.conditional_formats.is_empty()) {
-            diagnostics.capabilities.push("conditionalFormatting".into());
+        if workbook
+            .sheets
+            .iter()
+            .any(|sheet| !sheet.conditional_formats.is_empty())
+        {
+            diagnostics
+                .capabilities
+                .push("conditionalFormatting".into());
         }
-        if workbook.sheets.iter().any(|sheet| sheet.auto_filter.is_some()) {
+        if workbook
+            .sheets
+            .iter()
+            .any(|sheet| sheet.auto_filter.is_some())
+        {
             diagnostics.capabilities.push("autoFilter".into());
         }
-        if workbook.sheets.iter().flat_map(|sheet| &sheet.charts).any(|chart| chart.pivot_table_id.is_some()) {
+        if workbook
+            .sheets
+            .iter()
+            .flat_map(|sheet| &sheet.charts)
+            .any(|chart| chart.pivot_table_id.is_some())
+        {
             diagnostics.capabilities.push("pivotCharts".into());
         }
         diagnostics
@@ -459,11 +487,14 @@ impl ParseFailure {
 #[serde(rename_all = "camelCase")]
 pub struct WorkbookPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_workbook_views: Option<office_io_common::workbook_views::WorkbookViews>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub external_links: Option<office_io_common::sheet_external_links::ExternalLinks>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_protection: Option<office_io_common::workbook_native_protection::WorkbookProtection>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub native_embedding_anchors: std::collections::BTreeMap<String, office_io_common::office_embed::EmbeddedAnchor>,
+    pub native_embedding_anchors:
+        std::collections::BTreeMap<String, office_io_common::office_embed::EmbeddedAnchor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub print_settings: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -482,7 +513,8 @@ pub struct WorkbookPayload {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub range_theme_order: Vec<String>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub native_table_themes: std::collections::BTreeMap<String, office_io_common::table_theme::NativeStyleSource>,
+    pub native_table_themes:
+        std::collections::BTreeMap<String, office_io_common::table_theme::NativeStyleSource>,
     pub sheets: Vec<SheetPayload>,
     pub pivot_tables: Vec<Value>,
     pub tables: Vec<Value>,
@@ -495,7 +527,8 @@ pub struct WorkbookPayload {
     pub text_truncated: bool,
     /// Native reader validation precedes frontend restoration and helper removal.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub formula_calendar_source: Option<office_io_common::sheet_formula_calendar_source::FormulaCalendarSource>,
+    pub formula_calendar_source:
+        Option<office_io_common::sheet_formula_calendar_source::FormulaCalendarSource>,
 }
 
 #[derive(Debug, Serialize)]
@@ -982,6 +1015,7 @@ mod tests {
     #[test]
     fn spreadsheet_payload_uses_tagged_model_type_and_data() {
         let payload = DocumentModel::Spreadsheet(WorkbookPayload {
+            native_workbook_views: None,
             external_links: None,
             native_protection: None,
             native_embedding_anchors: std::collections::BTreeMap::new(),

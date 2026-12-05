@@ -11,8 +11,9 @@ import { CONTENT_CONTROL_CHECKBOX_STYLES, CONTENT_CONTROL_DATE_FORMATS } from '.
 import { documentContentControlSelectionForId } from './content-control-interaction'
 
 /** Turn the live selection into the same persisted range used by the public add command. */
-export function documentContentControlInputForSelection(model: DocumentModel, type: DocumentContentControlType,
+export function documentContentControlInputForSelection(model: DocumentModel, requested: DocumentContentControlType | 'signature',
   selection: DocumentSelection, id = documentId('content-control')): ContentControlInput & { id: string } {
+  const type = requested === 'signature' ? 'picture' : requested
   if (type === 'repeatingSectionItem') throw new RangeError('重复节项由重复节控件生成，不能单独插入。')
   if (selection.tableSelection) {
     if (type !== 'repeatingSection') throw new RangeError('请在单元格正文中选择此控件的插入范围。')
@@ -59,7 +60,8 @@ export function documentContentControlInputForSelection(model: DocumentModel, ty
     date: { placeholder: '选择日期', showingPlaceholder: true, dateFormat: CONTENT_CONTROL_DATE_FORMATS[0], dateCalendar: 'gregorian', dateStorage: 'dateTime' },
     dropDownList: { placeholder: '选择一项', showingPlaceholder: true, items: [{ displayText: '选择一项', value: '选择一项' }] },
     comboBox: { placeholder: '选择或输入一项', showingPlaceholder: true, items: [{ displayText: '选择一项', value: '选择一项' }] },
-    picture: { placeholder: '选择图片', showingPlaceholder: true },
+    picture: requested === 'signature' ? { placeholder: '填写签名', showingPlaceholder: true, form: { key: id }, metadata: { nativeSignatureForm: true } }
+      : { placeholder: '选择图片', showingPlaceholder: true },
     repeatingSection: { repeatingSection: { doNotAllowInsertDelete: false } },
     docPartObj: { docPart: { gallery: 'Quick Parts', category: 'General', unique: false } },
   }

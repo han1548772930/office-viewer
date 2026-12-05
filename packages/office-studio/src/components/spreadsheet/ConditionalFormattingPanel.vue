@@ -44,6 +44,7 @@ const negativeColor = ref('#f8696b')
 const draftRanges = ref('A1')
 const draftOrigin = ref<SheetConditionalFormatFormulaAnchor>()
 const operator = ref<string>('greaterThan')
+const standardDeviations = ref(0)
 const formula1 = ref('0')
 const formula2 = ref('1')
 const fill = ref('#fff2cc')
@@ -150,6 +151,7 @@ function newRule() {
   highlightSubtype.value = 'number'
   draftRanges.value = props.defaultRange || 'A1'
   operator.value = 'greaterThan'
+  standardDeviations.value = 0
   formula1.value = '0'
   formula2.value = '1'
   fill.value = '#fff2cc'
@@ -222,6 +224,7 @@ function selectRule(rule: SheetConditionalFormatRule) {
   stopIfTrue.value = rule.stopIfTrue
   rank.value = Number(rule.value) || 10
   rankPercent.value = rule.isPercent ?? false
+  standardDeviations.value = rule.stdDev ?? 0
   if (rule.type === 'top10' || rule.subType === 'rank') operator.value = rule.isBottom ? 'isBottom' : 'isNotBottom'
   if (rule.type === 'average' || rule.subType === 'average') operator.value = conditionalFormatAverageEditorOperator(rule.operator) ?? 'greaterThanAverage'
   showValue.value = rule.config?.isShowValue ?? true
@@ -278,6 +281,7 @@ function saveDraft(): boolean {
         : normalizedType === 'expression' && typeof previous?.value === 'string' ? conditionalFormatEditorFormula(formula1.value, previous.formula1 || previous.value) : previous?.value,
       isBottom: normalizedType === 'top10' ? operator.value === 'isBottom' : previous?.isBottom,
       isPercent: normalizedType === 'top10' ? rankPercent.value : previous?.isPercent,
+      stdDev: normalizedType === 'office' ? previous?.stdDev : normalizedType === 'average' && !['equalAverage', 'notEqualAverage'].includes(operator.value) ? standardDeviations.value : undefined,
       config: ruleType.value === 'dataBar' ? { min: { ...minimum.value }, max: { ...maximum.value }, isGradient: isGradient.value, positiveColor: fill.value, nativeColor: negativeColor.value, isShowValue: showValue.value }
         : ruleType.value === 'colorScale' ? { thresholds: [{ value: { ...minimum.value }, color: minimumColor.value }, ...(useMidpoint.value ? [{ value: { ...midpoint.value }, color: fill.value }] : []), { value: { ...maximum.value }, color: maximumColor.value }] }
           : ruleType.value === 'iconSet' ? { iconSet: iconSet.value, isShowValue: showValue.value, reverse: reverseIcons.value, icons: iconThresholds.value.map(icon => ({ ...icon, value: { ...icon.value } })) }
@@ -495,6 +499,7 @@ function cloneRule(rule: SheetConditionalFormatRule): SheetConditionalFormatRule
           <FormItem v-if="ruleType === 'highlightCell' && highlightSubtype === 'number' && needsSecondValue" :label="t('conditional.second-value-formula', '第二个数值或公式')"><Input v-model:value="formula2" :aria-label="t('conditional.second-value-formula', '第二个数值或公式')" /></FormItem>
         </div>
         <div v-if="ruleType === 'top10' && (operator === 'isNotBottom' || operator === 'isBottom')" class="conditional-values"><FormItem label="项数"><InputNumber v-model:value="rank" :min="1" :max="1000" /></FormItem><FormItem :label="null"><Checkbox v-model:checked="rankPercent">百分比</Checkbox></FormItem></div>
+        <FormItem v-if="ruleType === 'top10' && ['greaterThanAverage', 'greaterThanOrEqualAverage', 'lessThanAverage', 'lessThanOrEqualAverage'].includes(operator)" label="标准差倍数" help="0 表示直接比较平均值；1、2、3 表示偏离平均值相应倍数的总体标准差。"><InputNumber v-model:value="standardDeviations" :min="0" :max="4294967295" :precision="0" /></FormItem>
         <div v-if="ruleType === 'dataBar' || ruleType === 'colorScale'" class="conditional-rule-editor">
           <ConditionalThresholdInput v-model:value="minimum" :disabled="editorDisabled" boundary="min" :automatic="ruleType === 'dataBar'" label="最小值" />
           <template v-if="ruleType === 'colorScale'">

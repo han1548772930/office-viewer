@@ -53,8 +53,11 @@ export function documentShapeAtPoint(sources: DocumentShapeRasterSources, x: num
     if (shape.shape.shapeData?.smartArt) return shape
     context.save(); context.setTransform(1,0,0,1,0,0)
     try {
-      for (const path of raster.geometry?.paths ?? []) {
-        const outline = sheetShapeCanvasPath(path.commands)
+      // The raster owner retains both this Canvas context and the paths until
+      // clear/dispose, including viewport deactivation. Pointer hits only read
+      // that geometry and always restore the drawing context afterwards.
+      for (const [index, path] of (raster.geometry?.paths ?? []).entries()) {
+        const outline = raster.hitPaths?.[index] ?? sheetShapeCanvasPath(path.commands)
         if (path.fill !== 'none' && shape.shape.shapeData?.fill?.kind !== 'none' && context.isPointInPath(outline,point.x,point.y,path.fill === 'evenodd' ? 'evenodd' : 'nonzero')) return shape
         context.lineWidth = Math.max(8,shape.shape.shapeData?.stroke?.width ?? 1)
         if (path.stroke && context.isPointInStroke(outline,point.x,point.y)) return shape
