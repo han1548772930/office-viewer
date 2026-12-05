@@ -110,3 +110,28 @@ test('entry permissions, cancellation and stale responses never write a provider
     assert.equal(studio.getWorkbookRevision(target.unitId), target.expectedRevision + 1)
   } finally { studio.dispose() }
 })
+
+
+test('an instance-scoped provider override cannot publish after uninstall, and the host provider is restored', async () => {
+  let release, start
+  const entered = new Promise(resolve => { start = resolve })
+  const studio = new api.OfficeStudio({ workbook: seed(), sheetLegacyQueryProvider: async () => [['host', 31]] })
+  const other = new api.OfficeStudio({ workbook: seed() })
+  try {
+    const sheet = api.FOffice.newAPI(studio).getActiveWorkbook().getActiveSheet()
+    const detached = api.FOffice.newAPI(other).getActiveWorkbook().getActiveSheet()
+    const key = api.OFFICE_DATA_SOURCE_SERVICES.sheetLegacyQueries
+    const handle = await studio.registerPlugin({ id: 'data-provider', install(ctx) {
+      ctx.provide(key, () => { start(); return new Promise(resolve => { release = resolve }) })
+    } })
+    await assert.rejects(detached.refreshLegacyQueryTable('InventoryQuery'))
+    const pending = sheet.refreshLegacyQueryTable('InventoryQuery')
+    const rejected = assert.rejects(pending)
+    await entered
+    handle.dispose(); release([['uninstalled', 99]])
+    await rejected
+    assert.equal(sheet.getRange('A2').getValue(), 'old')
+    assert.equal(await sheet.refreshLegacyQueryTable('InventoryQuery'), true)
+    assert.deepEqual(sheet.getRange('A2:B2').getValues(), [['host', 31]])
+  } finally { other.dispose(); studio.dispose() }
+})

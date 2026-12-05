@@ -6,6 +6,7 @@ import { assertWorkbookConditionalFormatBudget } from '../features/conditional-f
 import { NATIVE_CELL_STYLE_PROPERTIES, type ParseEnvelope } from './contracts.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
+import { normalizeNativeSheetCellPattern } from '../domain/sheet-cell-pattern-fill.ts'
 import { array, finite, positive, record, text } from './validation.ts'
 import { normalizeSheetSortPredicate, sheetSortLevelKey } from '../features/sheet-sort-filter/sheet-sort-predicate.ts'
 import { normalizeLegacySortHint, normalizeWorksheetSortState } from './workbookSortState.ts'
@@ -56,6 +57,7 @@ function normalizeParsedCellStyle(style: Record<string, unknown>, axis = false):
   const sourceRotation = finite(style.rotation)
   const wrap = style.wrap === true
   const base = defaultCellStyle()
+  const patternFill = normalizeNativeSheetCellPattern(style.fillPattern, style.fillForeground, style.fillBackground)
   return {
     ...base,
     font: {
@@ -64,7 +66,8 @@ function normalizeParsedCellStyle(style: Record<string, unknown>, axis = false):
       strike: font.strikethrough === true, color: text(font.color) || null,
       script: sheetFontScript(font.script),
     },
-    fill: text(style.fill) || null,
+    fill: patternFill ? patternFill.background ?? null : text(style.fill) || null,
+    ...(patternFill ? { patternFill } : {}),
     numberFormat: text(style.numberFormat, 'General'),
     horizontal: style.horizontal === 'left' || style.horizontal === 'center' || style.horizontal === 'right' || style.horizontal === 'justify' ? style.horizontal : 'general',
     vertical: style.vertical === 'top' || style.vertical === 'bottom' ? style.vertical : 'middle',

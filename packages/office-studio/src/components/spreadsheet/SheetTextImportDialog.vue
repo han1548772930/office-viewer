@@ -11,6 +11,7 @@ const props = defineProps<{ request: SheetTextImportRequest; preview?: SheetText
 const emit = defineEmits<{ preview: [draft: SheetTextImportDraft]; submit: [overwrite: boolean]; change: []; cancel: [] }>()
 const sourceType = ref<'file' | 'url' | 'text'>('file'), file = shallowRef<File>(), url = ref(''), text = ref(''), encoding = ref('auto')
 const address = ref('A1'), auto = ref(true), delimiters = ref([2]), custom = ref(''), qualifier = ref<'"' | "'" | ''>('"'), collapse = ref(false)
+const qualifierOptions = [{ label: '双引号', value: '"' }, { label: '单引号', value: "'" }, { label: '无', value: '' }]
 const detectNumbers = ref(true), decimal = ref('.'), group = ref(','), overwrite = ref(false), composing = ref(false)
 const settings = computed<SheetTextToColumnsOptions>(() => ({ ...(auto.value ? {} : { delimiter: delimiters.value.reduce((mask, flag) => mask | (flag & 31), 0), customDelimiter: custom.value, colonDelimiter: delimiters.value.includes(32) }),
   textQualifier: qualifier.value, treatMultipleDelimitersAsOne: collapse.value, detectNumbers: detectNumbers.value,
@@ -53,7 +54,7 @@ const rows = computed(() => props.preview?.rows.map((values, key) => ({ key, ...
       <FormItem name="automatic"><Checkbox v-model:checked="auto">自动识别分隔符</Checkbox></FormItem>
       <FormItem v-if="!auto" label="分隔符" name="delimiters"><CheckboxGroup v-model:value="delimiters" :options="[{ label: '制表符', value: 1 }, { label: '逗号', value: 2 }, { label: '分号', value: 4 }, { label: '空格', value: 8 }, { label: '自定义', value: 16 }, { label: '冒号', value: 32 }]" /></FormItem>
       <FormItem v-if="!auto && delimiters.includes(16)" label="自定义分隔符" name="custom"><Input v-model:value="custom" aria-label="自定义分隔符" :maxlength="1" /></FormItem>
-      <FormItem label="文本限定符" name="qualifier"><Select v-model:value="qualifier" aria-label="文本限定符" :options="[{ label: '双引号', value: '&quot;' }, { label: '单引号', value: &quot;'&quot; }, { label: '无', value: '' }]" /></FormItem>
+      <FormItem label="文本限定符" name="qualifier"><Select v-model:value="qualifier" aria-label="文本限定符" :options="qualifierOptions" /></FormItem>
       <FormItem name="collapse"><Checkbox v-model:checked="collapse">将连续分隔符视为一个</Checkbox></FormItem>
       <FormItem name="detectNumbers"><Checkbox v-model:checked="detectNumbers">识别数字</Checkbox></FormItem>
       <div v-if="detectNumbers" class="text-import-row"><FormItem label="小数分隔符" name="decimal"><Input v-model:value="decimal" aria-label="小数分隔符" :maxlength="1" /></FormItem><FormItem label="千位分隔符（可留空）" name="group"><Input v-model:value="group" aria-label="千位分隔符（可留空）" :maxlength="1" /></FormItem></div>

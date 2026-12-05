@@ -179,6 +179,32 @@ test('later siblings and following continuation content cannot overlap a full-wi
   assert.equal(text(lines(state)), 'B'.repeat(56)); assert.equal(text(lines(state, 'sibling')), 'S'.repeat(80))
 })
 
+test('an authored break in a footnote sibling reserves the tallest sibling before the full-width notice', () => {
+  for (const hardBreak of [false, true]) {
+    const state = setup({ kind: 'footnote', widths: [160], heights: [120] })
+    const left = [paragraph('before-break', 'L'),
+      ...(hardBreak ? [{ ...paragraph('explicit-break', ''), type: 'pageBreak', runs: [] }] : []),
+      paragraph('after-break', 'A', { pageBreakBefore: !hardBreak })]
+    const right = ['R', 'S', 'T'].map((value, index) => paragraph('right-' + index, value))
+    const group = columns('note-columns', left, right), before = structuredClone(group)
+    state.pagination.appendInitialSeparator(state.flow)
+    append(state, [group])
+
+    const opening = lines(state, 'before-break')[0], following = lines(state, 'after-break')[0]
+    const siblings = right.flatMap(block => lines(state, block.id))
+    assert.equal(text(siblings), 'RST'); assert.ok(siblings.every(line => line.page === opening.page))
+    assert.ok(siblings.every(line => line.x > opening.x))
+    assert.equal(following.page, opening.page + 1); assert.equal(text([opening, following]), 'LA')
+    const notices = state.decorations.noteDecorations.filter(content => content.kind === 'continuationNotice')
+    assert.equal(notices.length, 1); assert.equal(notices[0].page, opening.page)
+    assert.equal(notices[0].y, Math.max(...[opening, ...siblings].map(line => line.y + line.height)))
+    assert.equal(notices[0].width, state.flow.pages[0].content.width)
+    const separator = state.decorations.noteDecorations.find(content => content.kind === 'continuationSeparator')
+    assert.equal(separator.page, following.page); assert.ok(separator.y + separator.height <= following.y + 1e-6)
+    assert.deepEqual(state.committed, [0, 1]); assert.deepEqual(group, before)
+  }
+})
+
 test('a provider failure restores managed paragraph geometry and output while preserving the actual error', () => {
   const state = setup({ known: false }), before = structuredClone(state.flow.pages), cursor = state.flow.cursor, fault = new Error('missing external frame')
   state.options.pageFrame = () => { throw fault }

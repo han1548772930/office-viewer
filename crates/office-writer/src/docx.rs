@@ -8,7 +8,17 @@ use crate::{opc::Package, xml, ExportError, ExportWarning};
 mod source_xml;
 #[path = "docx_proofing.rs"]
 mod proofing_writer;
+#[path = "docx_default_style.rs"]
+mod default_style;
 use default_style::RunDefaultEffects;
+#[path = "docx_source_styles.rs"]
+mod source_styles;
+#[path = "docx_legacy_source.rs"]
+mod legacy_source;
+#[path = "docx_compatibility.rs"]
+mod compatibility;
+#[path = "docx_mail_merge.rs"]
+mod mail_merge;
 #[path = "docx_story.rs"]
 mod story_writer;
 #[path = "docx_story_owners.rs"]
@@ -1012,8 +1022,12 @@ impl<'a> WriteContext<'a> {
         let body_runs = preserved.as_ref().map(|paragraph| paragraph.body_runs(runs)).transpose()?;
         let runs = body_runs.as_deref().unwrap_or(runs);
         let content = self.runs_with_comments(block, runs, preserved.as_ref())?;
-        let (paragraph_properties, content) = if let Some(mark) = self.revisions.paragraphs.take(&id) {
-            if preserved.is_some() || sequence.is_some() || self.relationship_owner != "word/document.xml" {
+        let revision = get(block, "id")
+            .as_str()
+            .filter(|_| self.relationship_owner == "word/document.xml")
+            .and_then(|id| self.revisions.paragraphs.take(id));
+        let (paragraph_properties, content) = if let Some(mark) = revision {
+            if preserved.is_some() || sequence.is_some() {
                 return Err(ExportError::invalid("DOCX_PARAGRAPH_REVISION: unsupported body paragraph owner"));
             }
             (mark.properties(&paragraph_properties)?, mark.content(runs, content)?)

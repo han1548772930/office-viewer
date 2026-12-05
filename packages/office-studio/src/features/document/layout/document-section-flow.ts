@@ -28,6 +28,7 @@ export interface DocumentSectionFlowOptions {
   initialSectionId?: string
   reservedPageBottom?: ReadonlyMap<number, number>
   footnoteSectionCapacity?: ReadonlyMap<number, DocumentFootnoteSectionCapacity>
+  splitContinuousFootnotes?: ReadonlySet<string>
   pageFrame?: (localIndex: number) => DocumentFlowPageFrame
   /** Pure counterpart: may compute geometry but must not allocate external pages or advance a host. */
   previewPageFrame?: (localIndex: number) => DocumentFlowPageFrame | undefined
@@ -690,10 +691,13 @@ export class DocumentSectionFlow {
   /** ONLYOFFICE Word SDK 9.4.0 build 129, sdkjs/word/sdk-all.js:10563-10569
    * (web-comp 99dbe255893b82fba46b82b337c571eb7d41f668): the continuous
    * section and column balance branch requires the physical page's existing
-   * footnote columns to be empty. Authored section breaks stay continuous. */
-  get continuousSectionBlockedByFootnotes(): boolean {
+   * footnote columns to be empty. Allow only boundaries that have passed our
+   * independent-band trial. Authored section breaks stay continuous. */
+  continuousSectionBlockedByFootnotes(sectionId: string): boolean {
     const capacity = this.options.footnoteSectionCapacity?.get(this.page.index)
-    return !!capacity && (capacity.continuation || this.page.sections.some(section => capacity.referenceSections.has(section.sectionId)))
+    if (capacity?.continuation || this.options.splitContinuousFootnotes?.has(sectionId) && this.populatedPages.has(this.page.index)) return true
+    return !!capacity && !capacity.sharedBoundaries?.has(sectionId)
+      && this.page.sections.some(section => capacity.referenceSections.has(section.sectionId))
   }
 
   startSection(sectionId: string, type: DocumentSectionBreakType): void {
@@ -705,7 +709,7 @@ export class DocumentSectionFlow {
     const physicalCompatible = this.compatiblePage(config, false), marginsCompatible = this.compatiblePage(config, true)
     const bottom = this.section.y + this.section.usedHeight
     const columnsFit = config.columns.length > 0 && config.columns.every(column => column.width > 0)
-    const blockedByFootnotes = sectionType === 'continuous' && this.continuousSectionBlockedByFootnotes
+    const blockedByFootnotes = sectionType === 'continuous' && this.continuousSectionBlockedByFootnotes(sectionId)
     const reusePageBoundary = !blockedByFootnotes && !this.populatedPages.has(this.page.index) && this.boundary === 'page'
       && (sectionType === 'nextPage' || sectionType === 'continuous')
     this.config = config

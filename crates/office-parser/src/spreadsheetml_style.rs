@@ -74,6 +74,54 @@ fn border_edge(border: &Element) -> Option<(&'static str, Value)> {
     Some((side, value))
 }
 
+// CFill::ReadAttributes and CPatternType::FromString (fixed ONLYOFFICE x2t)
+// keep the legacy pattern and its two colors. Complete the remaining schema
+// aliases and use the color roles specified by MS-EXSPXML3 CT_Interior.
+fn interior_patch(interior: &Element, out: &mut Map<String, Value>) {
+    let background = attr(interior, "Color").filter(|color| css_color(color));
+    let foreground = attr(interior, "PatternColor").filter(|color| css_color(color));
+    let Some(raw) = attr(interior, "Pattern").or(background.map(|_| "Solid")) else {
+        return;
+    };
+    let pattern = match raw {
+        "None" | "none" => {
+            out.insert("fill".into(), Value::Null);
+            out.insert("patternFill".into(), Value::Null);
+            return;
+        }
+        "Solid" | "solid" => {
+            out.insert("fill".into(), json!(background));
+            out.insert("patternFill".into(), Value::Null);
+            return;
+        }
+        "Gray75" | "darkGray" => "darkGray",
+        "Gray50" | "mediumGray" => "mediumGray",
+        "Gray25" | "lightGray" => "lightGray",
+        "Gray125" | "gray125" => "gray125",
+        "Gray0625" | "gray0625" => "gray0625",
+        "HorzStripe" | "darkHorizontal" => "darkHorizontal",
+        "VertStripe" | "darkVertical" => "darkVertical",
+        "ReverseDiagStripe" | "darkDown" => "darkDown",
+        "DiagStripe" | "darkUp" => "darkUp",
+        "DiagCross" | "darkGrid" => "darkGrid",
+        "ThickDiagCross" | "darkTrellis" => "darkTrellis",
+        "ThinHorzStripe" | "lightHorizontal" => "lightHorizontal",
+        "ThinVertStripe" | "lightVertical" => "lightVertical",
+        "ThinReverseDiagStripe" | "lightDown" => "lightDown",
+        "ThinDiagStripe" | "lightUp" => "lightUp",
+        "ThinHorzCross" | "lightGrid" => "lightGrid",
+        "ThinDiagCross" | "lightTrellis" => "lightTrellis",
+        _ => return,
+    };
+    out.insert("fill".into(), json!(background));
+    out.insert(
+        "patternFill".into(),
+        json!({
+            "pattern": pattern, "foreground": foreground, "background": background,
+        }),
+    );
+}
+
 fn patch(node: &Element) -> Map<String, Value> {
     let mut out = Map::new();
     if let Some(font) = child(node, "Font") {
@@ -123,11 +171,7 @@ fn patch(node: &Element) -> Map<String, Value> {
         }
     }
     if let Some(interior) = child(node, "Interior") {
-        if attr(interior, "Pattern") == Some("None") {
-            out.insert("fill".into(), Value::Null);
-        } else if let Some(color) = attr(interior, "Color").filter(|value| css_color(value)) {
-            out.insert("fill".into(), json!(color));
-        }
+        interior_patch(interior, &mut out);
     }
     if let Some(code) = child(node, "NumberFormat").and_then(|format| attr(format, "Format")) {
         out.insert("numberFormat".into(), json!(format_code(code)));
@@ -200,6 +244,73 @@ mod tests {
     use std::io::{Cursor, Read};
 
     use serde_json::json;
+
+    #[test]
+    fn inherited_pattern_and_explicit_solid_or_clear_survive_xlsx() {
+        let xml = r##"<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Styles>
+          <Style ss:ID="base"><Interior ss:Color="#FFFFFF" ss:Pattern="ThinHorzCross" ss:PatternColor="#094C88"/></Style>
+          <Style ss:ID="child" ss:Parent="base"><Font ss:Bold="1"/></Style>
+          <Style ss:ID="clear" ss:Parent="base"><Interior ss:Pattern="None"/></Style>
+          <Style ss:ID="solid" ss:Parent="base"><Interior ss:Color="#ABCDEF" ss:Pattern="Solid"/></Style>
+          </Styles><Worksheet ss:Name="Legacy"><Table><Row>
+            <Cell ss:StyleID="child"><Data ss:Type="Number">3</Data></Cell>
+            <Cell ss:StyleID="clear"><Data ss:Type="Number">4</Data></Cell>
+            <Cell ss:StyleID="solid"><Data ss:Type="Number">5</Data></Cell>
+          </Row></Table></Worksheet></Workbook>"##;
+        let imported = crate::parser::parse_excel_bytes(xml.as_bytes(), "legacy.xml")
+            .expect("a workbook with authored legacy patterns parses");
+        let imported = serde_json::to_value(imported).expect("serialize parsed workbook");
+        let cells = &imported["payload"]["data"]["sheets"][0]["cells"];
+        assert_eq!(
+            cells[0]["authoredStyle"]["patternFill"],
+            json!({"pattern":"lightGrid","foreground":"#094C88","background":"#FFFFFF"}),
+            "legacy background and stencil ink must remain distinct through inheritance"
+        );
+        assert!(
+            cells[1]["authoredStyle"]["patternFill"].is_null(),
+            "None cancels the inherited fill"
+        );
+        assert!(
+            cells[2]["authoredStyle"]["patternFill"].is_null(),
+            "Solid cancels the inherited pattern"
+        );
+        let workbook = json!({"kind":"workbook","sheets":[{"id":"legacy","name":"Legacy","cells":{
+            "A1":{"value":3,"style":cells[0]["authoredStyle"]},
+            "B1":{"value":4,"style":cells[1]["authoredStyle"]},
+            "C1":{"value":5,"style":cells[2]["authoredStyle"]}
+        }}]});
+        let (bytes, _) = office_writer::export_xlsx_bytes(&workbook.to_string())
+            .expect("native XLSX fill records");
+        let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).expect("XLSX OPC package");
+        let mut styles = String::new();
+        archive
+            .by_name("xl/styles.xml")
+            .expect("styles member")
+            .read_to_string(&mut styles)
+            .expect("read style XML");
+        assert!(styles.contains(r#"<patternFill patternType="lightGrid"><fgColor rgb="FF094C88"/><bgColor rgb="FFFFFFFF"/></patternFill>"#),
+            "native fill must have both correct OOXML color roles");
+        let reopened = crate::parser::parse_excel_bytes(&bytes, "reopened.xlsx")
+            .expect("the generated fill reopens");
+        let reopened = serde_json::to_value(reopened).expect("serialize reopened workbook");
+        let cells = &reopened["payload"]["data"]["sheets"][0]["cells"];
+        assert_eq!(
+            cells[0]["style"]["fillPattern"], "lightgrid",
+            "native parser projects the same stencil"
+        );
+        assert_eq!(
+            cells[0]["style"]["fillForeground"], "#094C88",
+            "stencil ink survives the new format"
+        );
+        assert_eq!(
+            cells[0]["style"]["fillBackground"], "#FFFFFF",
+            "background survives the new format"
+        );
+        assert_eq!(
+            cells[2]["style"]["fill"], "#ABCDEF",
+            "solid replacement survives the new format"
+        );
+    }
 
     #[test]
     fn inherited_diagonal_edges_keep_direction_color_weight_and_explicit_clear() {

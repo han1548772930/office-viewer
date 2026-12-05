@@ -332,6 +332,9 @@ import { DocumentPermissionError } from '../features/document/permissions/docume
 import { prepareDocumentCustomXmlCandidate } from '../features/document/services/document-custom-xml-candidate'
 import { assertDocumentCustomXmlBindings, validateDocumentCustomXmlParts } from '../features/document/services/document-custom-xml-validation'
 
+/** Trusted host role assignment for the active identity; never read from document or command data. */
+export type ResolveDocumentFormRoles = (documentId: string, userId: string) => readonly string[] | undefined
+
 export interface OfficeStudioOptions {
   theme?: WorkbenchTheme
   darkMode?: boolean
@@ -345,6 +348,7 @@ export interface OfficeStudioOptions {
   sheetLegacyQueryProvider?: SheetLegacyQueryProvider
   /** Optional trusted identity mapping over the imported Windows protection descriptor. */
   nativeSheetRangeIdentityProvider?: NativeSheetRangeIdentityProvider
+  resolveDocumentFormRoles?: ResolveDocumentFormRoles
   /** Shared Sheets/Docs layer; fixed plugin user/text/image startup precedence. */
   watermark?: SheetWatermarkInstanceOptions
   locale?: string
@@ -432,6 +436,7 @@ export interface PreparedWorkbookCandidate {
 export class OfficeStudio {
   readonly oleOptions: OfficeOleConfig
   private readonly nativeSheetRangeIdentityProvider: NativeSheetRangeIdentityProvider | undefined
+  private readonly documentFormRoleResolver: ResolveDocumentFormRoles | undefined
   get workbookExternalLinkSourceResolver(): WorkbookExternalLinkSourceResolver | undefined {
     return this.isDisposed ? undefined : officePluginsFor(this).findService(OFFICE_DATA_SOURCE_SERVICES.workbookExternalLinks)
   }
@@ -525,6 +530,8 @@ export class OfficeStudio {
     if (options.sheetLegacyQueryProvider) this.provideService(OFFICE_DATA_SOURCE_SERVICES.sheetLegacyQueries, options.sheetLegacyQueryProvider)
     if (options.nativeSheetRangeIdentityProvider !== undefined && typeof options.nativeSheetRangeIdentityProvider !== 'function') throw new TypeError('原生区域身份映射必须是函数。')
     this.nativeSheetRangeIdentityProvider = options.nativeSheetRangeIdentityProvider
+    if (options.resolveDocumentFormRoles !== undefined && typeof options.resolveDocumentFormRoles !== 'function') throw new TypeError('Invalid OFORM role resolver')
+    this.documentFormRoleResolver = options.resolveDocumentFormRoles
     this.documentSpellingOptions = options.documentSpelling
     this.setInitialFormulaComputing(options.initialFormulaComputing ?? CalculationMode.WHEN_EMPTY)
     this.regionalSettings = new OfficeRegionalSettings(options.locale, options.region)
@@ -727,6 +734,21 @@ export class OfficeStudio {
   get currentUserId(): string { return this.authenticatedUserId.value ?? this.localUserId }
   get permissionAdminUserId(): string { return this.localPermissionAdminUserId ?? this.currentUserId }
   get needsServerIdentity(): boolean { return this.bindServerIdentityOnFirstLogin && !this.authenticatedUserId.value }
+
+  getDocumentFormRoles(documentId: string): readonly string[] | undefined {
+    const provider = this.documentFormRoleResolver
+    if (!provider || this.isDisposed) return undefined
+    const document = this.getDocumentModel(documentId), user = this.currentUserId
+    if (!document) return undefined
+    try {
+      const roles = provider(documentId, user)
+      if (!Array.isArray(roles) || roles.length > 1024 || this.isDisposed || this.currentUserId !== user
+        || this.getDocumentModel(documentId) !== document) return undefined
+      const assigned = [...roles]
+      return assigned.every(role => typeof role === 'string' && role.trim().length > 0 && role.length <= 1024)
+        ? Object.freeze(assigned) : undefined
+    } catch { return undefined }
+  }
 
   /** Binds a verified service user before any collaboration session starts. */
   bindAuthenticatedServerIdentity(userId: string): boolean {
@@ -2217,7 +2239,7 @@ export class OfficeStudio {
     const protectionChanged = !equivalentModelData(nativeDocumentReviewProtection(before), nativeDocumentReviewProtection(after))
     if (!permissionAdminCommand) {
       if (JSON.stringify(before.permissionRules ?? []) !== JSON.stringify(after.permissionRules ?? [])) throw new Error('请通过文档权限命令修改权限规则。')
-      assertDocumentPermission(current.permissionRules ?? [], { documentId: id, userId }, 'edit',
+      assertDocumentPermission(current.permissionRules ?? [], { documentId: id, userId }, reviewProtection.permission ?? 'edit',
         [...documentNoteMutationPermissionTargets(before, after), ...documentShapeMutationPermissionTargets(before, after)])
     }
     after.id = id
@@ -2422,7 +2444,8 @@ export class OfficeStudio {
     const request = { unitId, command, selection: cloneDocumentSelection(state.source) }
     assertDocumentEditorCommandRequest(request, command.id)
     const effective = resolveDocumentTableEditorRequest(base, request)
-    const permission = { documentId: unitId, userId: state.userId, permissionAdminUserId: this.permissionAdminUserId }
+    const permission = { documentId: unitId, userId: state.userId, permissionAdminUserId: this.permissionAdminUserId,
+      oformRoles: this.getDocumentFormRoles(unitId) }
     let selection = state.result
     const changed = this.commitDocumentTransaction(unitId, DOCUMENT_EDITOR_COMMAND_LABELS[command.id], draft => {
       selection = applyDocumentEditorCommand(draft, effective, permission)
@@ -2943,16 +2966,18 @@ export class OfficeStudio {
     const current = this.getDocumentModel(id)
     if (!current) throw new Error(`Document not found: ${id}`)
     const next = cloneModel(snapshot)
+    const context = { documentId: id, userId: this.currentUserId, permissionAdminUserId: this.permissionAdminUserId,
+      readOnly: this.isReadOnly, oformRoles: this.getDocumentFormRoles(id) }
     preserveDocumentZoomRatio(next, current)
     if (permissionAdminCommand) {
       if (this.currentUserId !== this.permissionAdminUserId) throw new Error('只有文档权限管理员可以撤销或重做权限规则。')
     } else {
       if (JSON.stringify(current.permissionRules ?? []) !== JSON.stringify(next.permissionRules ?? [])) throw new Error('内容历史不能覆盖当前的文档权限规则。')
-      assertDocumentPermission(current.permissionRules ?? [], { documentId: id, userId: this.currentUserId }, 'edit',
+      assertDocumentPermission(current.permissionRules ?? [], context, reviewProtection?.permission ?? 'edit',
         [...documentNoteMutationPermissionTargets(current, next), ...documentShapeMutationPermissionTargets(current, next),
           ...permissionTargetsForChangedParagraphRevisions(current, next)])
     }
-    assertDocumentReviewProtectionPublication(current, next, reviewProtection)
+    assertDocumentReviewProtectionPublication(current, next, reviewProtection, context)
     this.replaceDocumentModel(id, next)
   }
 
@@ -3036,7 +3061,8 @@ export class OfficeStudio {
     if (tocRefresh && !sourceCurrent) throw new Error('目录更新选区已更改，请重新执行。')
     const activeId = this._activeDocumentId, activeKind = this.editor.state.activeKind
     const hostCurrent = () => this._activeDocumentId === activeId && this.editor.state.activeKind === activeKind
-    const context = { documentId: request.unitId, userId: this.currentUserId, permissionAdminUserId: this.permissionAdminUserId }
+    const context = { documentId: request.unitId, userId: this.currentUserId, permissionAdminUserId: this.permissionAdminUserId,
+      oformRoles: this.getDocumentFormRoles(request.unitId) }
     const pendingFormat = sourceCurrent && (request.command.id === 'doc.command.format-text' || request.command.id === 'doc.command.change-font-size')
       ? this.getDocumentInputMarks(request.unitId, request.selection, request.command.story, request.command.host) : {}
     const prepared = prepareCollapsedDocumentInputFormat(current, request, context, pendingFormat)
@@ -3279,7 +3305,7 @@ export class OfficeStudio {
     this.registerCommand<DocumentInputSelectionRequest, boolean>(SET_DOCUMENT_INPUT_SELECTION_OPERATION, params => {
       const request = parseDocumentInputSelectionRequest(params), model = this.getDocumentModel(request.unitId)
       if (!model) throw new Error(`Document not found: ${request.unitId}`)
-      const context = { documentId: request.unitId, userId: this.currentUserId }
+      const context = { documentId: request.unitId, userId: this.currentUserId, oformRoles: this.getDocumentFormRoles(request.unitId) }
       resolveDocumentInputLocation(model, request.selection, request.story, context, undefined, request.host, request.stored)
       if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== 'document') this.activateDocument(request.unitId)
       if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== 'document') return false

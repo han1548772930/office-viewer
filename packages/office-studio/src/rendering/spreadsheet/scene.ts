@@ -202,8 +202,12 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     }
     const visible = intersectRect(rect, clip)
     if (rect.width <= 0 || rect.height <= 0 || !foregroundOnly && (visible.width <= 0 || visible.height <= 0)) return
-    if (!foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: cell?.background ?? (geometry.sheet.backgroundImage ? 'transparent' : '#ffffff'), clip })
-    if (options.canViewCell && !options.canViewCell(row, column)) {
+    const canView = options.canViewCell?.(row, column) !== false
+    const pattern = canView ? cell?.patternFill : undefined
+    if (!foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: pattern ? pattern.background ?? '#ffffff'
+      : cell?.background ?? (geometry.sheet.backgroundImage ? 'transparent' : '#ffffff'), clip,
+      ...(pattern ? { pattern: { name: pattern.pattern, color: pattern.foreground ?? '#000000', unit: Math.max(1, z) } } : {}) })
+    if (!canView) {
       if (gridlineColor && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: gridlineColor, strokeWidth: 1, physicalPixelWidth: true, pixelSnap: true, clip })
       return
     }
@@ -534,7 +538,8 @@ function transformOverlayCommand(command: DrawCommand, viewport: GridViewport): 
       f: headerHeight + (m.f - GRID_HEADER_HEIGHT) * viewport.zoom - viewport.scrollTop }, ...(clip ? { clip } : {}) }
   }
   const clips = { ...(clip ? { clip } : {}), ...(command.localClip ? { localClip: transformRect(command.localClip) } : {}) }
-  if (command.kind === 'rect') return { ...command, ...transformRect(command), strokeWidth: command.strokeWidth === undefined ? undefined : command.strokeWidth * viewport.zoom, ...clips }
+  if (command.kind === 'rect') return { ...command, ...transformRect(command),
+    ...(command.pattern ? { pattern: { ...command.pattern, unit: command.pattern.unit * viewport.zoom } } : {}), strokeWidth: command.strokeWidth === undefined ? undefined : command.strokeWidth * viewport.zoom, ...clips }
   if (command.kind === 'line') return {
     ...command,
     x1: headerWidth + (command.x1 - GRID_HEADER_WIDTH) * viewport.zoom - viewport.scrollLeft,

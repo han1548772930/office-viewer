@@ -205,7 +205,7 @@ function viewStyle(cell: ExcelCellView): CellStyle {
   const defaults = defaultCellStyle()
   return { font: { ...defaults.font, family: cell.fontFamily ?? defaults.font.family, size: cell.fontSize ?? defaults.font.size,
     bold: cell.bold ?? false, italic: cell.italic ?? false, underline: cell.underline ?? false, strike: cell.strike ?? false, color: cell.color ?? null },
-    fill: cell.background ?? null, horizontal: cell.align ?? defaults.horizontal, vertical: cell.vertical ?? defaults.vertical,
+    fill: cell.background ?? null, patternFill: cell.patternFill, horizontal: cell.align ?? defaults.horizontal, vertical: cell.vertical ?? defaults.vertical,
     wrap: cell.wrap ?? false, wrapStrategy: cell.wrapStrategy, border: cell.border, rotation: cell.rotation === 255 ? 0 : cell.rotation ?? 0,
     rotationVertical: cell.rotationVertical === true || cell.rotation === 255, indent: cell.indent ?? 0, shrinkToFit: cell.shrinkToFit ?? false,
     numberFormat: cell.rawNumberFormat ?? (cell.numberFormat ? SHEET_NUMBER_FORMATS[cell.numberFormat] : 'General'), metadata: cell.styleMetadata ?? undefined }
@@ -213,7 +213,7 @@ function viewStyle(cell: ExcelCellView): CellStyle {
 function withViewStyle(cell: ExcelCellView | undefined, style: CellStyle): ExcelCellView {
   return { ...(cell ?? { value: '', rawValue: null }), fontFamily: style.font.family, fontSize: style.font.size,
     bold: style.font.bold, italic: style.font.italic, underline: style.font.underline, strike: style.font.strike, color: style.font.color,
-    background: style.fill, align: style.horizontal, vertical: style.vertical, wrap: style.wrap,
+    background: style.fill, patternFill: style.patternFill ?? null, align: style.horizontal, vertical: style.vertical, wrap: style.wrap,
     wrapStrategy: style.wrapStrategy ?? (style.wrap ? 'wrap' : 'overflow'), border: style.border ?? {}, rotation: style.rotation ?? 0,
     rotationVertical: style.rotationVertical ?? false, indent: style.indent ?? 0, shrinkToFit: style.shrinkToFit ?? false,
     rawNumberFormat: style.numberFormat, numberFormat: undefined, styleMetadata: style.metadata ?? null }

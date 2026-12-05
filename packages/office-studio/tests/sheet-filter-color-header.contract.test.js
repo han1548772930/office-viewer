@@ -1,3 +1,4 @@
+import { getNumericSortColumns, getSortedRowOrder, sheetSortPalette } from '../src/features/sheet-sort-filter/sort-filter-engine.ts'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
@@ -172,4 +173,18 @@ test('quick sum matches the fixed platform modifiers and rejects composition, Sh
     { keyCode: 229 }, { defaultPrevented: true }, { key: '-', code: 'Minus' }, { altKey: false }]) {
     assert.equal(isSheetQuickSumShortcut({ ...event, ...change }), false)
   }
+})
+
+
+test('automatic font sort distinguishes unpainted text from explicit black in both worker and sync inputs', () => {
+  const { sheet, workbook } = setup()
+  for (const cell of Object.values(sheet.cells)) cell.authoredStyle = {}
+  setSheetCellStyleProperties(sheet.cells['1:0'], { font: { color: '#000000' } })
+  setSheetCellStyleProperties(sheet.cells['3:0'], { font: { color: '#ff0000' } })
+  const palette = sheetSortPalette(sheet, range, 0, { hasHeader: true }, workbook)
+  assert.deepEqual([...palette.text], ['#000000', null, '#ff0000'])
+  const criteria = [{ column: 0, direction: 'ascending', by: { kind: 'fontColor', color: null } }]
+  const order = getSortedRowOrder(sheet, range, criteria, { hasHeader: true }, workbook)
+  assert.deepEqual(order, [1, 0, 2])
+  assert.deepEqual(getNumericSortColumns(sheet, range, criteria, { hasHeader: true }, workbook).columns, [[1, 0, 1]])
 })

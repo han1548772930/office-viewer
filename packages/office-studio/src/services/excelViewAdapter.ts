@@ -55,6 +55,7 @@ export interface ExcelCellView {
   cachedDataType?: string | null
   vertical?: 'top' | 'middle' | 'bottom'
   background?: string | null
+  patternFill?: CellStyle['patternFill']
   color?: string | null
   fontSize?: number
   fontScript?: CellStyle['font']['script']
@@ -182,7 +183,7 @@ export const toExcelCellView = (cell: SpreadsheetCell): ExcelCellView => ({
   bold: cell.style.font.bold, italic: cell.style.font.italic, underline: cell.style.font.underline, strike: cell.style.font.strike,
   align: cell.style.horizontal,
   dataType: cell.dataType, cachedDataType: cell.cachedDataType,
-  vertical: cell.style.vertical, background: cell.style.fill, color: cell.style.font.color,
+  vertical: cell.style.vertical, background: cell.style.fill, patternFill: cell.style.patternFill, color: cell.style.font.color,
   fontSize: cell.style.font.size, fontFamily: cell.style.font.family, fontScript: cell.style.font.script,
   numberFormat: classifySheetNumberFormat(cell.style.numberFormat) === 'custom' ? undefined : classifySheetNumberFormat(cell.style.numberFormat) as SheetNumberFormat,
   cachedValue: cell.formula ? cell.display : undefined, rawValue: cell.value, displayValue: cell.display,
@@ -413,6 +414,8 @@ export function applyExcelCellView(position: { row: number; col: number }, cell:
         script: cell.fontScript ?? previous?.style.font.script,
       },
       fill: cell.background === undefined ? previous?.style.fill ?? null : cell.background,
+      patternFill: cell.patternFill !== undefined ? cloneModel(cell.patternFill)
+        : cell.background !== undefined && cell.background !== previous?.style.fill && previous?.style.patternFill ? null : previous?.style.patternFill,
       horizontal: cell.align ?? previous?.style.horizontal ?? 'general', vertical: cell.vertical ?? previous?.style.vertical ?? 'middle',
       wrap: cell.wrap ?? previous?.style.wrap ?? false, wrapStrategy: cell.wrapStrategy ?? previous?.style.wrapStrategy, border: cell.border ?? previous?.style.border,
       rotation, rotationVertical, indent: cell.indent ?? previous?.style.indent,
@@ -546,7 +549,7 @@ export function sheetViewCellStylePatch(cell: ExcelCellView | undefined): SheetC
     if (value !== undefined) Object.assign(font, { [key]: value })
   }
   if (Object.keys(font).length) patch.font = font
-  const fields = { background: 'fill', align: 'horizontal', vertical: 'vertical', wrap: 'wrap', wrapStrategy: 'wrapStrategy',
+  const fields = { background: 'fill', patternFill: 'patternFill', align: 'horizontal', vertical: 'vertical', wrap: 'wrap', wrapStrategy: 'wrapStrategy',
     border: 'border', rotation: 'rotation', rotationVertical: 'rotationVertical', indent: 'indent', shrinkToFit: 'shrinkToFit', protection: 'protection', styleMetadata: 'metadata' } as const
   for (const [field, key] of Object.entries(fields)) {
     const value = cell[field as keyof typeof fields]
@@ -570,7 +573,7 @@ export function sheetViewCellAt(sheet: ExcelSheetView, row: number, col: number,
     display: cell?.displayValue ?? cell?.value ?? '', style, authoredStyle: cell ? cell.authoredStyle ?? (cell.authoredStyleReference ? {} : inherited) : {}, themeStyle: cell?.themeStyle,
     authoredStyleReference: cell?.authoredStyleReference ?? undefined, clearedStyleProperties: cell?.clearedStyleProperties ?? undefined })
   return { ...result, ...cell, rawValue: cell ? cell.rawValue : null, fontFamily: style.font.family, fontSize: style.font.size, fontScript: style.font.script, bold: style.font.bold, italic: style.font.italic,
-    underline: style.font.underline, strike: style.font.strike, color: style.font.color, background: style.fill, align: style.horizontal,
+    underline: style.font.underline, strike: style.font.strike, color: style.font.color, background: style.fill, patternFill: style.patternFill, align: style.horizontal,
     vertical: style.vertical, rawNumberFormat: style.numberFormat, numberFormat: classifySheetNumberFormat(style.numberFormat) === 'custom' ? undefined
       : classifySheetNumberFormat(style.numberFormat) as SheetNumberFormat, wrap: style.wrap, wrapStrategy: style.wrapStrategy, border: style.border,
     rotation: style.rotation, rotationVertical: style.rotationVertical, indent: style.indent, shrinkToFit: style.shrinkToFit,

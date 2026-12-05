@@ -120,7 +120,7 @@ export interface NativeCellFormulaDto {
   dynamicArray?: { collapsed: boolean }
 }
 
-export const NATIVE_CELL_STYLE_PROPERTIES = ['font', 'fill', 'border', 'numberFormat', 'horizontal', 'vertical', 'wrap',
+export const NATIVE_CELL_STYLE_PROPERTIES = ['font', 'fill', 'patternFill', 'border', 'numberFormat', 'horizontal', 'vertical', 'wrap',
   'rotation', 'rotationVertical', 'indent', 'shrinkToFit', 'protection'] as const
 export interface NativeCellStyleDto {
   directStyleProperties?: Array<typeof NATIVE_CELL_STYLE_PROPERTIES[number]>

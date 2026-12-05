@@ -32,6 +32,8 @@ export type OfficeKind = 'workbook' | 'document'
 export const DEFAULT_SHEET_ROW_COUNT = 1000
 export const DEFAULT_SHEET_COLUMN_COUNT = 20
 
+import type { SheetCellPatternFill } from './sheet-cell-pattern-fill.ts'
+
 export type CellScalar = string | number | boolean | null
 export type SheetFontScript = 'baseline' | 'superscript' | 'subscript'
 
@@ -49,6 +51,7 @@ export interface FontStyle {
 export interface CellStyle {
   font: FontStyle
   fill: string | null
+  patternFill?: SheetCellPatternFill | null
   horizontal: 'general' | 'left' | 'center' | 'right' | 'justify'
   vertical: 'top' | 'middle' | 'bottom'
   wrap: boolean
@@ -219,7 +222,7 @@ export interface SheetTableSortInfo {
 
 export type SheetSortDirection = 'ascending' | 'descending'
 export type SheetSortOrientation = 'topToBottom' | 'leftToRight'
-export type SheetSortPredicate = { kind: 'cellColor'; color: string | null } | { kind: 'fontColor'; color: string }
+export type SheetSortPredicate = { kind: 'cellColor'; color: string | null } | { kind: 'fontColor'; color: string | null }
 export interface SheetSortCriterion { column: number; direction: SheetSortDirection; by?: SheetSortPredicate }
 /** SortState describes the applied data region; it never reorders cells on open. */
 export interface SheetWorksheetSortState {

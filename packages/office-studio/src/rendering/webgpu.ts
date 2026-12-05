@@ -1,6 +1,8 @@
 /// <reference types="@webgpu/types" />
 import type { LineCommand, RenderDriver, RenderRect, RenderScene, RetainedSceneBackground, TextCommand } from './contracts'
 import { intersectRect, parseColor, pixelAlignedStrokeRects } from './geometry'
+import { SHEET_PATTERN_TILE_SIZE, sheetPatternTile } from './pattern-tile.ts'
+import type { SheetCellPattern } from '../domain/sheet-cell-pattern-fill.ts'
 import { dashedStrokeLines } from './dashed-stroke'
 import { imageCommandGeometry } from './image-geometry.ts'
 import { multiplyDrawingAffine, type DrawingAffineMatrix } from '../domain/drawing-affine.ts'
@@ -38,6 +40,8 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
     primitive: { topology: 'triangle-list' },
   }) } catch (error) { context.unconfigure(); device.destroy(); throw error }
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
+  const repeatSampler = device.createSampler({ addressModeU: 'repeat', addressModeV: 'repeat' })
+  const patternCache = new Map<SheetCellPattern, TextureEntry>()
   let width = 1, height = 1, scaleX = 1, scaleY = 1, strokeRatio = 1, frame = 0, disposed = false
   let buffer: GPUBuffer | undefined, bufferSize = 0
   const textCache = new Map<string, TextureEntry>()
@@ -50,7 +54,20 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
   const scratch = document.createElement('canvas')
   const measure = scratch.getContext('2d')!
   measure.textAlign = 'left'
-  const makeEntry = (texture: GPUTexture, pixelWidth: number, pixelHeight: number): TextureEntry => ({ texture, used: frame, bytes: pixelWidth * pixelHeight * 4, bindGroup: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: texture.createView() }, { binding: 1, resource: sampler }] }) })
+  const makeEntry = (texture: GPUTexture, pixelWidth: number, pixelHeight: number, textureSampler = sampler): TextureEntry => ({ texture, used: frame, bytes: pixelWidth * pixelHeight * 4, bindGroup: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: texture.createView() }, { binding: 1, resource: textureSampler }] }) })
+  const patternTexture = (name: SheetCellPattern): TextureEntry => {
+    const existing = patternCache.get(name)
+    if (existing) return existing
+    const size = SHEET_PATTERN_TILE_SIZE, mask = sheetPatternTile(name)
+    const rgba = new Uint8Array(mask.length * 4).fill(255)
+    for (let index = 0; index < mask.length; index++) rgba[index * 4 + 3] = mask[index]!
+    const texture = device.createTexture({ label: 'office-cell-pattern', size: [size, size], format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    device.queue.writeTexture({ texture }, rgba, { bytesPerRow: size * 4 }, [size, size])
+    const entry = makeEntry(texture, size, size, repeatSampler)
+    patternCache.set(name, entry)
+    return entry
+  }
   const textureFromCanvas = (source: HTMLCanvasElement): TextureEntry => {
     const texture = device.createTexture({ label: 'office-raster-texture', size: [source.width, source.height], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
     device.queue.copyExternalImageToTexture({ source }, { texture, premultipliedAlpha: false }, [source.width, source.height])
@@ -216,6 +233,12 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
         switch (command.kind) {
           case 'rect': {
             if (command.fill !== 'transparent') rect(command, command.fill, clip)
+            if (command.pattern && Number.isFinite(command.pattern.unit) && command.pattern.unit > 0) {
+              const { x, y, width, height } = command, tile = SHEET_PATTERN_TILE_SIZE * command.pattern.unit
+              const u = width / tile, v = height / tile
+              quad([x, y, x + width, y, x + width, y + height, x, y + height], command.pattern.color,
+                patternTexture(command.pattern.name), clip, 1, [[0, 0], [u, 0], [u, v], [0, v]])
+            }
             if (command.stroke) {
               const dashes = dashedStrokeLines(command)
               if (dashes) { for (const line of dashes) strokeLine(line, clip); break }
@@ -318,7 +341,7 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
       }
       evict(textCache); evict(imageCache, source => imageVersions.delete(source))
     },
-    dispose() { if (disposed) return; disposed = true; document.fonts?.removeEventListener('loadingdone', fontsChanged); fontsChanged(); imageCache.forEach(entry => entry.texture.destroy()); imageCache.clear(); imageVersions.clear(); whiteTexture.destroy(); buffer?.destroy(); context.unconfigure(); device.destroy() },
+    dispose() { if (disposed) return; disposed = true; document.fonts?.removeEventListener('loadingdone', fontsChanged); fontsChanged(); imageCache.forEach(entry => entry.texture.destroy()); imageCache.clear(); imageVersions.clear(); patternCache.forEach(entry => entry.texture.destroy()); patternCache.clear(); whiteTexture.destroy(); buffer?.destroy(); context.unconfigure(); device.destroy() },
   }
   return driver
 }

@@ -446,6 +446,17 @@ fn invalid_scalars_dates_and_state_bits_are_rejected_even_on_hidden_inputs() {
             vec![series(1, SparklineType::Line)],
         );
         assert_eq!(task.step(1).err().unwrap().code, "COMPUTE_INVALID_INPUT");
-        assert_eq!(task.take_result().err().unwrap().code, "COMPUTE_NOT_READY");
+        assert_eq!(
+            task.take_result()
+                .expect_err("invalid input cannot publish a result")
+                .code,
+            "COMPUTE_RESULT_CONSUMED"
+        );
+        assert_eq!(
+            task.step(1)
+                .expect_err("the failed task cannot be resumed")
+                .code,
+            "COMPUTE_RESULT_CONSUMED"
+        );
     }
 }

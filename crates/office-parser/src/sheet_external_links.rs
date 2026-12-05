@@ -38,7 +38,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Option<ExternalLinks>, String> {
         }
         let mut part = sheet_external_links::read_link(&xml)?;
         let rel_path = xlsx_parts::relationship_part_path(&path);
-        if zip.file_names().any(|name| name == rel_path) {
+        if zip.index_for_name(&rel_path).is_some() {
             let rel_xml = xlsx_parts::required_xml_part(&mut zip, &rel_path)?;
             bytes_used = bytes_used.saturating_add(rel_xml.len());
             if bytes_used > sheet_external_links::MAX_LINK_BYTES {

@@ -8,12 +8,18 @@ import { DocumentSectionFlow, type DocumentFlowPageFrame, type DocumentSectionFl
 import { DocumentNoteStoryPagination } from './document-note-story-pagination'
 import { createDocumentFlowResult, documentNoteBodyDisplay, documentNoteContentFragments, positionDocumentNoteDecoration,
   translateDocumentNoteContent, type DocumentNoteDecorationLayout } from './document-note-layout-common'
+import { documentFootnoteFrameColumns } from './document-footnote-frame'
 import { DocumentNoteFrameProvider } from './document-note-frame-provider'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutNoteDecoration, LayoutPage } from './document-layout-types'
 import { DocumentLayoutReplayJournal } from './document-layout-replay-journal'
+import { documentContinuousFootnotePages, layoutContinuousFootnotePage, publishContinuousFootnotePage,
+  type ContinuousFootnoteLayout } from './document-continuous-footnote-layout'
+import type { DocumentFootnoteBoundaries } from './document-note-footprint'
 
 export interface DocumentFootnoteLayoutResult {
   reservations: Map<number, number>; noticePages: Set<number>; separatorKinds: Map<number, 'separator' | 'continuationSeparator'>
+  sharedBoundaries?: DocumentFootnoteBoundaries
+  conflictingBoundaries?: ReadonlySet<string>
 }
 interface FootnoteFrame {
   physical: LayoutPage; frame: DocumentFlowPageFrame; separator?: LayoutNoteDecoration; notice?: LayoutNoteDecoration; minimumBody: number
@@ -52,20 +58,32 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
     finalizePages(new Set(paginated.reservations.keys()))
     return paginated
   }
-  const streams: FootnoteStream[] = []
+  const streams: Array<FootnoteStream | ContinuousFootnoteLayout> = []
+  const sharedBoundaries = new Map<number, ReadonlySet<string>>(), conflictingBoundaries = new Set<string>()
+  const continuous = documentContinuousFootnotePages(model, result, ordered)
   let current: FootnoteStream | undefined
-  for (const { label, page: referencePage } of ordered) {
+  for (let index = 0; index < ordered.length; index++) {
+    const { label, page: referencePage } = ordered[index]!
+    const plan = continuous.get(referencePage)
+    // A stream from an earlier reference can already own this page. Its
+    // continuation keeps the normal capacity path and cannot be overwritten.
+    if (plan && (!current || referencePage > current.flow.page.index)) {
+      const trial = layoutContinuousFootnotePage(model, plan, measurer, display, decorations, bodyFlow.pageContentCapacity(plan.page))
+      if (trial) {
+        if ('splitAt' in trial) conflictingBoundaries.add(trial.splitAt)
+        else { streams.push(trial.layout); sharedBoundaries.set(referencePage, plan.boundaries) }
+        index += plan.noteCount - 1
+        continue
+      }
+    }
     if (!current || referencePage > current.flow.page.index) {
       const section = documentEffectiveSectionSetup(model, label.reference.sectionId)
       const story: FootnoteStream['story'] = {}, rawNotes: DocumentLayout[] = [], sourceNote = { id: label.reference.note.id }
       const prepareFrame = (page: LayoutPage, local: number, forceStory = story.firstPage !== undefined): FootnoteFrame => {
-        const physical = page.index, settings = documentEffectiveSectionSetup(model, page.sectionId)
-        const count = label.settings.columnCount === 0 ? settings.columnCount : label.settings.columnCount
-        const gap = count === settings.columnCount ? settings.columnGap : Math.min(48, page.content.width / (Math.max(1, count) * 2))
+        const physical = page.index
         const separatorKind = reservedSeparatorKinds.get(physical) ?? (local === 0 ? 'separator' : 'continuationSeparator')
         const body = Math.min(Math.max(0, page.content.height - 1), minimumBody.get(physical) ?? 0)
-        const frameColumns = { columnCount: Math.max(1, count), columnGap: gap,
-          ...(label.settings.columnCount === 0 ? { columnProperties: settings.columns } : {}) }
+        const frameColumns = documentFootnoteFrameColumns(model, label, page, referencePage)
         if (forceStory || decorations.requiresPagination('footnote', page.content.width, page.sectionId, page.content.height - body)) {
           return { physical: page, frame: { ...page, ...frameColumns, noteStory: true,
             content: { ...page.content, height: Math.max(0, page.content.height - body) }, maximumContentHeight: page.content.height },
@@ -141,7 +159,15 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
       stream.content.push(...documentNoteContentFragments(note, stream.flow, label))
     })
   }
+  if (conflictingBoundaries.size) return { ...output, conflictingBoundaries }
+  if (sharedBoundaries.size) output.sharedBoundaries = sharedBoundaries
   for (const stream of streams) {
+    if ('plan' in stream) {
+      output.reservations.set(stream.plan.page.index, stream.height)
+      output.separatorKinds.set(stream.plan.page.index, 'separator')
+      publishContinuousFootnotePage(stream, result)
+      continue
+    }
     const usedPages = [...new Set(stream.content.map(content => content.page))].sort((a, b) => a - b), last = usedPages.at(-1)
     for (const index of usedPages) {
       const prepared = stream.frames.get(index)!, page = prepared.physical, content = stream.content.filter(content => content.page === index)
@@ -171,7 +197,7 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
     }
     if (stream.story.firstPage !== undefined) publishDocumentFootnoteStoryPages(stream, result, labels, output, stream.story.firstPage)
   }
-  if (streams.some(stream => stream.story.firstPage !== undefined)) {
+  if (streams.some(stream => 'story' in stream && stream.story.firstPage !== undefined)) {
     result.diagnostics ??= []
     result.diagnostics.push({ code: 'DOCUMENT_NOTE_DECORATION_PAGINATED', noteKind: 'footnote',
       message: '脚注实际目的帧的装饰超过有界容量，已沿原来源位置切入故事分页；最终 Office 位置尚待文件样本验收。' })

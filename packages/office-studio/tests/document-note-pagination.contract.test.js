@@ -318,6 +318,39 @@ test('an earlier footnote in a block sibling column forces a continuous section 
   }
 })
 
+test('footnotes from a sibling block inherit unequal columns from the continuous reference section on a shared page', () => {
+  for (const paginated of [false, true]) {
+    const noteRows = exactRows(paragraphs('NOTE', 5)).map(block => ({ ...block, style: { ...block.style, lineHeight: 27 } }))
+    const continuation = exactRows(paragraphs('CONT', paginated ? 8 : 1))
+    const value = fixture('footnote', exactRows([paragraph('separator', 'Separator')]), [], continuation, noteRows, 0)
+    const [reference, prefix, left] = exactRows([...value.blocks, paragraph('prefix', 'Before section'), paragraph('left', 'L')])
+    const boundary = continuousBoundary()
+    boundary.sectionBreak.setup = { columnProperties: [{ width: 82, paddingEnd: 12 }, { width: 126, paddingEnd: 0 }] }
+    const siblings = { ...paragraph('siblings'), type: 'columns', runs: [],
+      columns: { version: 1, layout: 'fixed', responsive: 'shrink', gap: 4, horizontalPadding: 0, minHeight: 1,
+        columns: [{ id: 'left-sibling', widthRatio: 1, blocks: [left] },
+          { id: 'right-sibling', widthRatio: 1, blocks: [reference] }] } }
+    value.sectionSetup = { columnCount: 1 }
+    value.blocks = [prefix, boundary, siblings]
+    const before = copy(value), result = layout.layoutDocument(value, measurer)
+    const oldSection = opening(result, 'prefix'), anchor = opening(result, 'reference'), sibling = opening(result, 'left')
+    const page = result.pages[anchor.page], transition = result.sourceBreaks.find(item => item.blockId === boundary.id && item.side === 'after')
+    assert.equal(transition.transition, 'none')
+    assert.equal(anchor.page, oldSection.page)
+    assert.equal(sibling.page, anchor.page); assert.ok(anchor.x > sibling.x)
+    assert.notEqual(anchor.sectionId, page.sectionId)
+    assert.equal(anchor.sectionId, boundary.id)
+    const note = result.auxiliaryContent.filter(content => content.host.kind === 'note' && content.host.noteId === 'note')
+    assert.deepEqual(note.map(content => [content.page, content.x - page.content.x, content.width]),
+      [[anchor.page, 0, 82], [anchor.page, 94, 126]])
+    assert.ok([anchor, sibling].every(line => line.y + line.height <= note[0].y + 1e-6))
+    assertCompleteParagraphs(value.footnotes.note.content.blocks, note)
+    assert.equal(result.diagnostics?.some(diagnostic => diagnostic.code === 'DOCUMENT_NOTE_DECORATION_PAGINATED') ?? false, paginated)
+    assert.ok(!result.diagnostics?.some(diagnostic => diagnostic.code === 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED'))
+    assert.deepEqual(value, before)
+  }
+})
+
 test('incoming footnote height protects a later continuous boundary even when its reference is on an earlier page', () => {
   const value = fixture('footnote', exactRows([paragraph('separator', 'Separator')]), [],
     exactRows([paragraph('continuation', 'Continued')]), exactRows(paragraphs('NOTE', 9)))

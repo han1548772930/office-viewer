@@ -516,6 +516,8 @@ struct StyleInput {
     #[serde(default)]
     fill: Option<String>,
     #[serde(default)]
+    pattern_fill: Option<CellPatternFillInput>,
+    #[serde(default)]
     horizontal: Option<String>,
     #[serde(default)]
     vertical: Option<String>,
@@ -535,6 +537,71 @@ struct StyleInput {
     shrink_to_fit: bool,
     #[serde(default, rename = "metadata")]
     _metadata: Option<Value>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CellPatternFillInput {
+    pattern: CellPattern,
+    foreground: Option<String>,
+    background: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+enum CellPattern {
+    DarkDown,
+    DarkGray,
+    DarkGrid,
+    DarkHorizontal,
+    DarkTrellis,
+    DarkUp,
+    DarkVertical,
+    LightDown,
+    LightGray,
+    LightGrid,
+    LightHorizontal,
+    LightTrellis,
+    LightUp,
+    LightVertical,
+    MediumGray,
+    Gray125,
+    Gray0625,
+}
+
+impl CellPattern {
+    fn xml_name(self) -> &'static str {
+        match self {
+            Self::DarkDown => "darkDown",
+            Self::DarkGray => "darkGray",
+            Self::DarkGrid => "darkGrid",
+            Self::DarkHorizontal => "darkHorizontal",
+            Self::DarkTrellis => "darkTrellis",
+            Self::DarkUp => "darkUp",
+            Self::DarkVertical => "darkVertical",
+            Self::LightDown => "lightDown",
+            Self::LightGray => "lightGray",
+            Self::LightGrid => "lightGrid",
+            Self::LightHorizontal => "lightHorizontal",
+            Self::LightTrellis => "lightTrellis",
+            Self::LightUp => "lightUp",
+            Self::LightVertical => "lightVertical",
+            Self::MediumGray => "mediumGray",
+            Self::Gray125 => "gray125",
+            Self::Gray0625 => "gray0625",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum CellFillKey {
+    None,
+    Solid(String),
+    Pattern {
+        pattern: CellPattern,
+        foreground: Option<String>,
+        background: Option<String>,
+    },
 }
 
 /// ONLYOFFICE XlsxFormat/Styles/Xfs.cpp CProtection: omitted locked is true,
@@ -603,7 +670,7 @@ fn default_true() -> bool {
 struct StyleKey {
     protection: Option<CellProtectionInput>,
     font: FontKey,
-    fill: String,
+    fill: CellFillKey,
     horizontal: String,
     vertical: String,
     wrap: bool,
@@ -641,8 +708,8 @@ struct StyleRegistry {
     by_key: HashMap<StyleKey, usize>,
     fonts: Vec<FontKey>,
     font_ids: HashMap<FontKey, usize>,
-    fills: Vec<String>,
-    fill_ids: HashMap<String, usize>,
+    fills: Vec<CellFillKey>,
+    fill_ids: HashMap<CellFillKey, usize>,
     borders: Vec<String>,
     border_ids: HashMap<String, usize>,
     num_fmts: Vec<String>,
@@ -656,10 +723,15 @@ struct StyleRegistry {
 impl StyleRegistry {
     fn new() -> Self {
         let mut registry = Self::default();
-        registry.fills.push("none".to_owned());
-        registry.fills.push("gray125".to_owned());
-        registry.fill_ids.insert("none".to_owned(), 0);
-        registry.fill_ids.insert("gray125".to_owned(), 1);
+        let gray125 = CellFillKey::Pattern {
+            pattern: CellPattern::Gray125,
+            foreground: None,
+            background: None,
+        };
+        registry.fills.push(CellFillKey::None);
+        registry.fills.push(gray125.clone());
+        registry.fill_ids.insert(CellFillKey::None, 0);
+        registry.fill_ids.insert(gray125, 1);
         registry.borders.push(String::new());
         registry.border_ids.insert(String::new(), 0);
         let default_font = FontKey {
@@ -758,7 +830,7 @@ fn style_key(style: Option<&StyleInput>) -> StyleKey {
         return StyleKey {
             protection: None,
             font: default_font,
-            fill: "none".to_owned(),
+            fill: CellFillKey::None,
             horizontal: "general".to_owned(),
             vertical: "bottom".to_owned(),
             wrap: false,
@@ -770,7 +842,17 @@ fn style_key(style: Option<&StyleInput>) -> StyleKey {
         };
     };
     let font = style.font.as_ref().map(font_key).unwrap_or(default_font);
-    let fill = normalize_color(style.fill.as_deref().unwrap_or("none"));
+    let color_key =
+        |color: Option<&str>| color.map(normalize_color).filter(|color| color != "none");
+    let fill = if let Some(source) = &style.pattern_fill {
+        CellFillKey::Pattern {
+            pattern: source.pattern,
+            foreground: color_key(source.foreground.as_deref()),
+            background: color_key(source.background.as_deref()),
+        }
+    } else {
+        color_key(style.fill.as_deref()).map_or(CellFillKey::None, CellFillKey::Solid)
+    };
     let vertical = match style.vertical.as_deref() {
         Some("middle") | Some("center") => "center",
         Some("top") => "top",
@@ -1031,10 +1113,23 @@ fn style_xml(registry: &StyleRegistry) -> String {
     xml_out.push_str("</fonts>");
     xml_out.push_str(&format!("<fills count=\"{}\">", registry.fills.len()));
     for fill in &registry.fills {
-        match fill.as_str() {
-            "none" => xml_out.push_str("<fill><patternFill patternType=\"none\"/></fill>"),
-            "gray125" => xml_out.push_str("<fill><patternFill patternType=\"gray125\"/></fill>"),
-            color => xml_out.push_str(&format!("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{}\"/><bgColor indexed=\"64\"/></patternFill></fill>", color)),
+        match fill {
+            CellFillKey::None => xml_out.push_str("<fill><patternFill patternType=\"none\"/></fill>"),
+            CellFillKey::Solid(color) => xml_out.push_str(&format!("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{color}\"/><bgColor indexed=\"64\"/></patternFill></fill>")),
+            CellFillKey::Pattern { pattern, foreground, background } => {
+                xml_out.push_str(&format!("<fill><patternFill patternType=\"{}\"", pattern.xml_name()));
+                if foreground.is_none() && background.is_none() {
+                    xml_out.push_str("/></fill>");
+                } else {
+                    xml_out.push('>');
+                    for (name, color) in [("fgColor", foreground), ("bgColor", background)] {
+                        if let Some(color) = color {
+                            xml_out.push_str(&format!("<{name} rgb=\"{color}\"/>"));
+                        }
+                    }
+                    xml_out.push_str("</patternFill></fill>");
+                }
+            }
         }
     }
     xml_out.push_str("</fills>");
@@ -2771,7 +2866,6 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         watermark.write_media(package)?;
     }
     data_validation::prepare_list_sources(&mut workbook, &mut warnings)?;
-    let discussion_people = cell_threads::collect_people(&workbook)?;
     let sheet_ids = workbook
         .sheets
         .iter()
@@ -3302,7 +3396,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             sparkline::append_indexed_colors(styles, palette)?,
         )?,
     )?;
-    cell_threads::write_people(discussion_people, package)?;
+    cell_threads::write_people(cell_threads::collect_people(&workbook)?, package)?;
     if let Some(links) = &workbook.external_links {
         links.validate().map_err(ExportError::invalid)?;
         let mut link_bytes: usize = 0;
@@ -3493,6 +3587,7 @@ mod tests {
             protection: None,
             font: None,
             fill: Some("#ffffff".to_owned()),
+            pattern_fill: None,
             horizontal: None,
             vertical: None,
             wrap: false,
@@ -3520,7 +3615,7 @@ mod tests {
         let reset_id = registry.register(Some(&reset));
         let white_id = registry.register(Some(&white));
         assert_ne!(reset_id, white_id);
-        assert_eq!(style_key(Some(&reset)).fill, "none");
+        assert_eq!(style_key(Some(&reset)).fill, CellFillKey::None);
         let xml = style_xml(&registry);
         assert!(xml.contains("<fgColor rgb=\"FFFFFFFF\"/>"));
         assert!(xml.contains("<color rgb=\"FFFFFFFF\"/>"));
@@ -4416,10 +4511,15 @@ mod tests {
         let error_xml = cell_xml(&error, &mut registry, 0, &mut warnings);
         let formula_error_xml = cell_xml(&formula_error, &mut registry, 0, &mut warnings);
 
-        assert!(error_xml.contains("<c r=\"A1\" s=\"0\" t=\"e\"><v>#DIV/0!</v></c>"));
+        assert_eq!(
+            error_xml,
+            "<c r=\"A1\" t=\"e\"><v>#DIV/0!</v></c>",
+            "an unstyled error cell must retain its error value"
+        );
         assert!(
             formula_error_xml
-                .contains("<c r=\"A2\" s=\"0\" t=\"e\"><f>MATCH(A1,B:B,0)</f><v>#N/A</v></c>")
+                .contains("<c r=\"A2\" t=\"e\"><f>MATCH(A1,B:B,0)</f><v>#N/A</v></c>"),
+            "the result type of an unstyled formula must remain an error"
         );
         assert!(warnings.is_empty());
     }
@@ -4444,7 +4544,11 @@ mod tests {
         let mut warnings = Vec::new();
         let value = cell_xml(&cell, &mut registry, 0, &mut warnings);
 
-        assert!(value.contains("<c r=\"A1\" s=\"0\" t=\"b\"><f>A1&gt;0</f><v>1</v></c>"));
+        assert_eq!(
+            value,
+            "<c r=\"A1\" t=\"b\"><f>A1&gt;0</f><v>1</v></c>",
+            "the unstyled formula must use the boolean cache type without adding a format override"
+        );
         assert!(warnings.is_empty());
     }
 }

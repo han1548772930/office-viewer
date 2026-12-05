@@ -174,6 +174,9 @@ function layoutColumnsPass(block: DocumentBlock, flow: DocumentSectionFlow, resu
       x: next.column.x, width: next.column.width, height: Math.max(1, next.column.y + next.column.height - next.cursor),
       fullContentHeight: next.fullContentHeight } : undefined
   }
+  const sharedFrameEnd = (frame: ParentFrame, cursor: number) => Math.max(cursor, flow.cursor,
+    capacity ? frame.top + (frame.contentUsed ?? 0) : frame.column.y + frame.column.usedHeight,
+    capacity?.requiredBottom(frame) ?? frame.top)
   for (const [columnIndex, column] of group.columns.entries()) {
     const from = offsets(result)
     const childFrame = (frame: ParentFrame) => {
@@ -223,28 +226,32 @@ function layoutColumnsPass(block: DocumentBlock, flow: DocumentSectionFlow, resu
       }
       const current = frames[index]
       if (!current || index !== frames.length - 1) return undefined
-      const ending = Math.max(cursor, flow.cursor, current.column.y + current.column.usedHeight)
+      const ending = sharedFrameEnd(current, cursor)
       return flow.nextParagraphFrame({ cursor: ending, afterContent: afterContent || ending > current.top + 1e-6 })
     }
-    const child = flow.fork(index => childFrame(frameAt(index)), index => {
+    let activeChild: DocumentSectionFlow | undefined
+    const commitChildFrame = (index: number) => {
+      const previous = frames[index - 1]
+      // Commit the shared bottom before advancing the parent. Authored page
+      // breaks also request frames but do not call the child's overflow hook.
+      // Adapted from the committed column capacity used for footnote carry-over
+      // in ONLYOFFICE sdk-all.js:10546-10547,12701-12702 (web-comp 99dbe255).
+      if (activeChild && previous && index === frames.length && activeChild.page === activeChild.pages[index - 1]) {
+        const ending = sharedFrameEnd(previous, activeChild.cursor)
+        if (flow.paragraphDestinationDependsOnCursor) previous.contentBottom = ending
+        if (ending > flow.cursor) flow.consume(ending - flow.cursor)
+      }
+      return childFrame(frameAt(index))
+    }
+    const child = flow.fork(commitChildFrame, index => {
       const preview = previewFrameAt(index)
       return preview && childFrame(preview)
     }, {
-      beforePageOverflow: target => {
-        const local = target.pages.indexOf(target.page), parent = frames[local]
-        if (local !== frames.length - 1 || !parent) return
-        // Real and speculative transitions use the same candidate bottom.
-        // Siblings already placed in this parent frame can require a later Y.
-        const ending = Math.max(target.cursor, capacity ? parent.top + (parent.contentUsed ?? 0) : parent.column.y + parent.column.usedHeight,
-          capacity?.requiredBottom(parent) ?? parent.top)
-        if (flow.paragraphDestinationDependsOnCursor) parent.contentBottom = ending
-        if (ending > flow.cursor) flow.consume(ending - flow.cursor)
-      },
       previewNextFrame: (target, request) => {
         const local = target.pages.indexOf(target.page), next = parentDestination(local, request.cursor ?? target.cursor, request.afterContent === true)
         return next && mappedDestination(next, target, height => next.nextAfterContent?.(height))
       },
-      replayPageFrame: index => childFrame(frameAt(index)),
+      replayPageFrame: commitChildFrame,
       checkpoint: scope => {
         const parent = flow.checkpoint(scope)
         if (!parent) return undefined
@@ -255,6 +262,7 @@ function layoutColumnsPass(block: DocumentBlock, flow: DocumentSectionFlow, resu
         }
       },
     })
+    activeChild = child
     const childStart = cursorLocation(child)
     child.withColumnInsets(metrics.horizontalPadding, metrics.horizontalPadding, () => append(column.blocks, child))
     // Several child frames can map to different parent columns on the same

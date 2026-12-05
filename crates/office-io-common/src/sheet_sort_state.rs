@@ -50,8 +50,8 @@ impl From<[u32; 4]> for Bounds {
 pub enum SortPredicate {
     /// `None` selects visible cells with no fill.
     CellColor { color: Option<String> },
-    /// Automatic font color uses the native black text projection.
-    FontColor { color: String },
+    /// `None` selects automatic font color, distinct from authored black.
+    FontColor { color: Option<String> },
 }
 
 impl SortPredicate {
@@ -59,7 +59,7 @@ impl SortPredicate {
     pub fn rgb(&self) -> (bool, Option<&str>) {
         match self {
             Self::CellColor { color } => (true, color.as_deref()),
-            Self::FontColor { color } => (false, Some(color)),
+            Self::FontColor { color } => (false, color.as_deref()),
         }
     }
 

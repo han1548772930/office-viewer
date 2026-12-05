@@ -27,6 +27,7 @@ extern "C" {
 
 thread_local! {
     static NEXT_OWNER: Cell<u32> = const { Cell::new(1) };
+    static NEXT_LEASE: Cell<u32> = const { Cell::new(1) };
 }
 
 fn owner_id() -> u32 {
@@ -34,6 +35,20 @@ fn owner_id() -> u32 {
         let value = next.get();
         next.set(value.wrapping_add(1).max(1));
         value
+    })
+}
+
+fn lease_token() -> Result<u32, JsValue> {
+    NEXT_LEASE.with(|next| {
+        let token = next.get();
+        let successor = token.checked_add(1).ok_or_else(|| {
+            error_to_js(BridgeError::new(
+                "WASM_LEASE_LIMIT",
+                "Buffer lease token space is exhausted",
+            ))
+        })?;
+        next.set(successor);
+        Ok(token)
     })
 }
 
@@ -269,14 +284,19 @@ pub fn copy_numbers_out(
     Ok(output)
 }
 
+struct ActiveByteLease {
+    token: u32,
+    epoch: u32,
+}
+
 #[wasm_bindgen]
 pub struct ByteLeaseBuffer {
     bytes: Option<RetainedBuffer<u8>>,
     owner: u32,
     generation: u32,
-    leased: bool,
-    lease_epoch: u32,
+    lease: Option<ActiveByteLease>,
     memory_epoch: Cell<u32>,
+    memory_pages: Cell<usize>,
     memory_buffer: RefCell<JsValue>,
     stats: BoundaryCopyStats,
 }
@@ -291,9 +311,9 @@ impl ByteLeaseBuffer {
             bytes: Some(bytes),
             owner: owner_id(),
             generation: 1,
-            leased: false,
-            lease_epoch: 0,
+            lease: None,
             memory_epoch: Cell::new(0),
+            memory_pages: Cell::new(core::arch::wasm32::memory_size::<0>()),
             memory_buffer: RefCell::new(current_memory_buffer()),
             stats,
         }
@@ -301,8 +321,10 @@ impl ByteLeaseBuffer {
 
     fn observe_memory_epoch(&self) -> u32 {
         let current = current_memory_buffer();
-        if !Object::is(&current, &self.memory_buffer.borrow()) {
+        let pages = core::arch::wasm32::memory_size::<0>();
+        if pages != self.memory_pages.get() || !Object::is(&current, &self.memory_buffer.borrow()) {
             *self.memory_buffer.borrow_mut() = current;
+            self.memory_pages.set(pages);
             self.memory_epoch
                 .set(self.memory_epoch.get().wrapping_add(1));
         }
@@ -318,10 +340,22 @@ impl ByteLeaseBuffer {
         })
     }
 
+    fn active_lease(&self, token: u32) -> Result<&ActiveByteLease, JsValue> {
+        self.lease
+            .as_ref()
+            .filter(|lease| lease.token == token)
+            .ok_or_else(|| {
+                error_to_js(BridgeError::new(
+                    "WASM_LEASE_STALE",
+                    "Invalid or foreign buffer lease token",
+                ))
+            })
+    }
+
     /// Moves unleased storage into Vec. Rejection preserves this owner and any
     /// existing lease, so a failed attempt cannot return live storage to the pool.
     pub fn take_vec(&mut self) -> Result<Vec<u8>, JsValue> {
-        if self.leased {
+        if self.lease.is_some() {
             return Err(error_to_js(BridgeError::new(
                 "WASM_LEASE_ACTIVE",
                 "Cannot consume an active buffer lease",
@@ -352,30 +386,30 @@ impl ByteLeaseBuffer {
         Ok(self.as_slice()?.len() as u32)
     }
 
+    /// Returns an opaque token usable only with this owner and lease lifetime.
+    /// It is not the numeric generation published by `metadata`.
     pub fn begin_lease(&mut self) -> Result<u32, JsValue> {
         self.as_slice()?;
-        if self.leased {
+        if self.lease.is_some() {
             return Err(error_to_js(BridgeError::new(
                 "WASM_LEASE_ACTIVE",
                 "Buffer already has an active lease",
             )));
         }
-        self.lease_epoch = self.observe_memory_epoch();
-        self.leased = true;
-        Ok(self.generation)
+        let token = lease_token()?;
+        self.lease = Some(ActiveByteLease {
+            token,
+            epoch: self.observe_memory_epoch(),
+        });
+        Ok(token)
     }
 
     /// Low-level synchronous lease. Keep this owner alive, never free/consume it
     /// or re-enter allocating WASM while reading. After ANY memory.grow obtain
     /// a fresh view. Public callers should prefer copy_bytes instead.
-    pub fn lease_view(&self, generation: u32) -> Result<Uint8Array, JsValue> {
-        if !self.leased || generation != self.generation {
-            return Err(error_to_js(BridgeError::new(
-                "WASM_LEASE_STALE",
-                "Invalid buffer lease generation",
-            )));
-        }
-        if self.observe_memory_epoch() != self.lease_epoch {
+    pub fn lease_view(&self, token: u32) -> Result<Uint8Array, JsValue> {
+        let lease = self.active_lease(token)?;
+        if self.observe_memory_epoch() != lease.epoch {
             return Err(error_to_js(BridgeError::new(
                 "WASM_MEMORY_CHANGED",
                 "Memory changed during the lease; end it and acquire a new lease",
@@ -386,20 +420,15 @@ impl ByteLeaseBuffer {
         Ok(unsafe { Uint8Array::view(self.as_slice()?) })
     }
 
-    pub fn end_lease(&mut self, generation: u32) -> Result<(), JsValue> {
-        if !self.leased || generation != self.generation {
-            return Err(error_to_js(BridgeError::new(
-                "WASM_LEASE_STALE",
-                "Invalid buffer lease generation",
-            )));
-        }
-        self.leased = false;
+    pub fn end_lease(&mut self, token: u32) -> Result<(), JsValue> {
+        self.active_lease(token)?;
+        self.lease = None;
         self.generation = self.generation.wrapping_add(1).max(1);
         Ok(())
     }
 
     pub fn copy_bytes(&mut self) -> Result<Uint8Array, JsValue> {
-        if self.leased {
+        if self.lease.is_some() {
             return Err(error_to_js(BridgeError::new(
                 "WASM_LEASE_ACTIVE",
                 "Release the low-level lease before copying",
@@ -415,7 +444,7 @@ impl ByteLeaseBuffer {
     }
 
     pub fn metadata(&self) -> Result<JsValue, JsValue> {
-        if self.leased {
+        if self.lease.is_some() {
             return Err(error_to_js(BridgeError::new(
                 "WASM_LEASE_ACTIVE",
                 "Read allocating metadata before beginning a lease",
@@ -457,7 +486,7 @@ impl ByteLeaseBuffer {
     }
 
     pub fn dispose(&mut self) -> Result<(), JsValue> {
-        if self.leased {
+        if self.lease.is_some() {
             return Err(error_to_js(BridgeError::new(
                 "WASM_LEASE_ACTIVE",
                 "Cannot dispose an active buffer lease",

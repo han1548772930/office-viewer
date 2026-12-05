@@ -89,19 +89,20 @@ function sortColorOptions(key: PanelSortKey) {
   const colors = sortPalettes.value.get(key.column)
   const values = new Set(key.by?.kind === 'fontColor' ? (colors?.text ?? []) : (colors?.fill ?? []))
   if (key.by) values.add(key.by.color)
-  return [...values].map(color => ({ label: color ?? '无填充颜色', value: color ?? 'none', color }))
+  const defaultLabel = key.by?.kind === 'fontColor' ? '自动字体颜色' : '无填充颜色'
+  return [...values].map(color => ({ label: color ?? defaultLabel, value: color ?? 'none', color }))
 }
 function changeSortMethod(key: PanelSortKey, method: unknown): void {
   if (method === 'value') { delete key.by; return }
   if (method !== 'cellColor' && method !== 'fontColor') return
-  key.by = method === 'cellColor' ? { kind: method, color: null } : { kind: method, color: '#000000' }
+  key.by = { kind: method, color: null }
   const palette = sortPalettes.value.get(key.column)
   if (key.by.kind === 'cellColor') key.by.color = palette?.fill.values().next().value ?? null
-  else key.by.color = palette?.text.values().next().value ?? '#000000'
+  else key.by.color = palette?.text.values().next().value ?? null
 }
 function changeSortColor(key: PanelSortKey, color: unknown): void {
   if (!key.by || typeof color !== 'string') return
-  if (color === 'none' && key.by.kind === 'cellColor') key.by.color = null
+  if (color === 'none') key.by.color = null
   else if (/^#[0-9a-f]{6}$/i.test(color)) key.by.color = color
 }
 const filterOptions = computed(() => [{ label: '按值选择', value: 'values' }, { label: '按条件筛选', value: 'condition' },

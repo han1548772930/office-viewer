@@ -14,11 +14,11 @@ export type DocumentProtectedFormTextCommand = { id: 'doc.command.insert-text'; 
 function inlineTextField(model: DocumentModel, selection: DocumentSelection, actor: DocumentPermissionContext,
   explicitId?: string): DocumentContentControl {
   if (actor.readOnly || effectiveNativeDocumentProtectionMode(model) !== 'forms' || selection.tableSelection
-    || selection.focus.row !== undefined || !sameTarget(selection.anchor, selection.focus)) throw new Error('?????????????????')
+    || selection.focus.row !== undefined || !sameTarget(selection.anchor, selection.focus)) throw new Error('OFORM text input must stay inside one inline text field.')
   const id = resolveDocumentContentControlTextInputId(model, selection, explicitId)
   const control = model.contentControls?.find(item => item.id === id)
   if (!control || control.type !== 'text' || control.blockId !== selection.focus.blockId || control.blockRange
-    || control.tableRowRange || control.dataBinding || !control.metadata?.nativeOformRole) throw new Error('?????????????????')
+    || control.tableRowRange || control.dataBinding || !control.metadata?.nativeOformRole) throw new Error('OFORM protected input requires an eligible inline text field.')
   assertDocumentProtectedFormControl(model, control.id, actor)
   return control
 }
@@ -33,8 +33,8 @@ export function applyDocumentProtectedFormTextInput(model: DocumentModel, select
   command: DocumentProtectedFormTextCommand, actor: DocumentPermissionContext): DocumentSelection {
   const control = inlineTextField(model, selection, actor, command.activeContentControlId)
   const text = command.id === 'doc.command.insert-text' ? command.text : ''
-  if (typeof text !== 'string' || /[\r\n\u2028\u2029\uFFFC]/u.test(text)) throw new RangeError('????????????????????')
-  if (command.id === 'doc.command.delete' && command.direction !== -1 && command.direction !== 1) throw new RangeError('????????')
+  if (typeof text !== 'string' || /[\r\n\u2028\u2029\uFFFC]/u.test(text)) throw new RangeError('OFORM input must be text without line breaks or embedded objects.')
+  if (command.id === 'doc.command.delete' && command.direction !== -1 && command.direction !== 1) throw new RangeError('OFORM delete requires a backward or forward direction.')
   const collapsed = selection.anchor.offset === selection.focus.offset
   if (command.id === 'doc.command.insert-text' && !text && collapsed) return selection
   let splice = prepareDocumentContentControlTextInputSelection(model, selection, { controlId: control.id })

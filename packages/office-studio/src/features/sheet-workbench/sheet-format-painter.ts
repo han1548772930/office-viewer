@@ -64,7 +64,7 @@ function viewStyle(cell?: ExcelCellView): CellStyle {
   return normalizedStyle({ font: { ...defaults.font, family: cell?.fontFamily ?? defaults.font.family,
     size: cell?.fontSize ?? defaults.font.size, bold: cell?.bold ?? false, italic: cell?.italic ?? false,
     underline: cell?.underline ?? false, strike: cell?.strike ?? false, color: cell?.color ?? null, script: cell?.fontScript ?? 'baseline' },
-    fill: cell?.background ?? null, horizontal: cell?.align ?? defaults.horizontal, vertical: cell?.vertical ?? defaults.vertical,
+    fill: cell?.background ?? null, patternFill: cell?.patternFill, horizontal: cell?.align ?? defaults.horizontal, vertical: cell?.vertical ?? defaults.vertical,
     wrap: cell?.wrap ?? false, wrapStrategy: cell?.wrapStrategy, numberFormat: cell?.rawNumberFormat
       ?? (cell?.numberFormat ? SHEET_NUMBER_FORMATS[cell.numberFormat] : 'General'),
     border: cell?.border, rotation: cell?.rotation, rotationVertical: cell?.rotationVertical,
@@ -344,7 +344,7 @@ function withViewStyle(current: ExcelCellView | undefined, style: CellStyle, opt
   const next: ExcelCellView = { ...cell, fontFamily: style.font.family, fontSize: style.font.size, fontScript: style.font.script ?? 'baseline',
     authoredStyle: explicitSheetCellStyle(style), themeStyle: null, authoredStyleReference: null, clearedStyleProperties: null,
     bold: style.font.bold, italic: style.font.italic, underline: style.font.underline, strike: style.font.strike,
-    color: style.font.color, background: style.fill, align: style.horizontal, vertical: style.vertical,
+    color: style.font.color, background: style.fill, patternFill: style.patternFill ?? null, align: style.horizontal, vertical: style.vertical,
     wrap: style.wrap, wrapStrategy: style.wrapStrategy ?? (style.wrap ? 'wrap' : 'overflow'),
     rawNumberFormat: style.numberFormat, numberFormat: classification === 'custom' ? undefined : classification as SheetNumberFormat,
     border: cloneModel(style.border ?? {}), rotation: style.rotation ?? 0, rotationVertical: style.rotationVertical ?? false,

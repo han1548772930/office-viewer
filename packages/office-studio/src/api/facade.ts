@@ -3920,6 +3920,7 @@ export class FDocument {
 
   getId(): string { return this.id }
   getCurrentUserId(): string { return this.api.currentUserId }
+  getDocumentFormRoles(): readonly string[] | undefined { return this.api.getDocumentFormRoles(this.id) }
   getOutputPermissions(): DocumentOutputPermissions { return this.api.getDocumentOutputPermissions(this.id) }
   get outputPermissionGeneration(): number { return this.api.getDocumentOutputPermissionGeneration(this.id) }
   assertCanPrint(): void { this.api.assertCanPrintDocument(this.id) }

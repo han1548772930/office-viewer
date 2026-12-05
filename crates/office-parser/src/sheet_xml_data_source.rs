@@ -154,8 +154,8 @@ fn is_registry(archive: &mut ZipArchive<Cursor<&[u8]>>, path: &str) -> bool {
     loop {
         match reader.read_resolved_event_into(&mut buffer) {
             Ok((namespace, Event::Start(node) | Event::Empty(node))) => {
-                return node.local_name().as_ref() == b"imports"
-                    && matches!(namespace, ResolveResult::Bound(value) if value.as_ref() == sheet_xml_data::NAMESPACE.as_bytes());
+                return node.local_name().as_ref() == "imports"
+                    && matches!(namespace, ResolveResult::Bound(value) if value.as_ref() == sheet_xml_data::NAMESPACE);
             }
             Ok((_, Event::Eof | Event::DocType(_))) | Err(_) => return false,
             _ => buffer.clear(),

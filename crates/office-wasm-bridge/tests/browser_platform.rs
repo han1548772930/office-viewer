@@ -154,6 +154,35 @@ fn leases_reject_reentry_release_stale_generation_and_memory_changes() {
     );
 }
 
+#[wasm_bindgen_test]
+fn leases_reject_tokens_from_other_live_owners() {
+    let mut first = ByteLeaseBuffer::from_vec(vec![10], BoundaryCopyStats::default());
+    let mut second = ByteLeaseBuffer::from_vec(vec![20], BoundaryCopyStats::default());
+    let left = first.begin_lease().expect("first owner has a live lease");
+    let right = second.begin_lease().expect("second owner has a live lease");
+    assert_ne!(left, right, "simultaneous owners cannot share a token");
+    assert_eq!(
+        error_code(first.lease_view(right).expect_err("foreign view")),
+        "WASM_LEASE_STALE",
+        "a foreign lease cannot view the first buffer"
+    );
+    assert_eq!(
+        error_code(second.end_lease(left).expect_err("foreign release")),
+        "WASM_LEASE_STALE",
+        "a foreign token must not free the second owner"
+    );
+    assert_eq!(
+        second
+            .lease_view(right)
+            .expect("its own token still works")
+            .get_index(0),
+        20,
+        "failed release must keep the lease active"
+    );
+    first.end_lease(left).expect("first release");
+    second.end_lease(right).expect("second release");
+}
+
 #[wasm_bindgen_test(async)]
 async fn future_yields_to_a_real_browser_timer_and_preserves_rejection_dto() {
     let window = web_sys::window().unwrap();

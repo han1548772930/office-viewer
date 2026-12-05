@@ -828,6 +828,38 @@ test('custom multi-key sorting keeps headers and complete rows and is one revers
   expect((await snapshot(page)).sheets[0]!.cells).toEqual(sorted.sheets[0]!.cells)
 })
 
+test('custom sort combines a cell color with another level on the same column and restores it from history', async ({ page }) => {
+  await seed(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+    sheet.getRange('K18:L21').setValues([['Key', 'ID'], [4, 'blue'], [7, 'red-high'], [2, 'red-low']])
+    sheet.getRange('K19').setBackground('#0000ff'); sheet.getRange('K20:K21').setBackground('#ff0000')
+  })
+  await selectAddress(page, 'K18:L21')
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.locator('[data-ribbon-item="sheet.menu.sort"]').getByRole('button', { name: '排序和筛选', exact: true }).click()
+  await page.getByRole('menuitem', { name: '自定义排序', exact: true }).click()
+  await page.getByRole('dialog', { name: '排序区域', exact: true }).getByRole('button', { name: '确认区域', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: '排序与筛选', exact: true })
+  await option(page, panel.getByRole('combobox', { name: '排序依据 1', exact: true }), '单元格颜色')
+  await option(page, panel.getByRole('combobox', { name: '排序颜色 1', exact: true }), '#ff0000')
+  await panel.getByRole('button', { name: '添加排序条件', exact: true }).click()
+  await panel.getByRole('button', { name: '应用排序', exact: true }).click()
+  await expect(panel.getByRole('status')).toContainText('已完成排序')
+  const sorted = (await snapshot(page)).sheets[0]!
+  expect(sorted.sortInfo?.criteria).toEqual([{ column: 10, direction: 'ascending', by: { kind: 'cellColor', color: '#ff0000' } }, { column: 10, direction: 'ascending' }])
+  expect([18, 19, 20].map(row => sorted.cells[`${row}:11`]?.value)).toEqual(['red-low', 'red-high', 'blue'])
+  await panel.locator('.ant-modal-close').click()
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]?.cells['18:11']?.value).toBe('blue')
+  await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]?.cells['18:11']?.value).toBe('red-low')
+})
+
 test('horizontal custom sort moves complete columns and reopens the applied worksheet state without sorting again', async ({ page }) => {
   await seed(page)
   await page.evaluate(async () => {

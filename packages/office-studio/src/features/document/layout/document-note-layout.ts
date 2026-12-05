@@ -14,8 +14,8 @@ import { documentFormCombLayoutContext } from './document-form-comb-layout'
 import {appendDocumentGroupImages} from './document-drawing-group-layout'
 import { DocumentNoteCapacityBacktracking } from './document-note-capacity'
 import { DocumentNoteConvergenceBudget } from './document-note-convergence'
-import { documentFootnoteSectionCapacity, documentNoteFootprint, sameDocumentNoteFootprint,
-  type DocumentFootnoteSectionCapacity } from './document-note-footprint'
+import { documentFootnoteSectionCapacity, documentNoteFootprint, sameDocumentFootnoteBoundaries, sameDocumentNoteFootprint,
+  type DocumentFootnoteBoundaries, type DocumentFootnoteSectionCapacity } from './document-note-footprint'
 
 const EPSILON = 1e-6
 
@@ -60,14 +60,15 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
   let notePages = new Map<string, readonly number[]>(), footnoteSectionCapacity = new Map<number, DocumentFootnoteSectionCapacity>()
   let footnoteNoticePages = new Set<number>(), endnoteNoticePages = new Set<number>()
   let separatorKinds = new Map<number, 'separator' | 'continuationSeparator'>()
-  const referenceFloors = new Map<string, number>()
-  const capacity = new DocumentNoteCapacityBacktracking()
+  const referenceFloors = new Map<string, number>(), splitContinuousFootnotes = new Set<string>()
+  let sharedBoundaries: DocumentFootnoteBoundaries = new Map(), capacity = new DocumentNoteCapacityBacktracking()
   let labels = resolveDocumentNoteLabels(model, referencePages)
   const convergence = new DocumentNoteConvergenceBudget(labels)
   let output: DocumentLayout | undefined, stable = false
   for (;;) {
     const display = { ...documentNoteReferenceDisplay(labels), ...documentShapeLayoutContext(model), combControls: documentFormCombLayoutContext(model) }
-    const flow = new DocumentSectionFlow(model, { reservedPageBottom: reservations, referencePageFloors: referenceFloors, footnoteSectionCapacity })
+    const flow = new DocumentSectionFlow(model, { reservedPageBottom: reservations, referencePageFloors: referenceFloors,
+      footnoteSectionCapacity, splitContinuousFootnotes })
     const result = createDocumentFlowResult(flow)
     const endnotes = new DocumentEndnoteLayout(model, measurer, labels, display, decorations, endnoteNoticePages, referencePages)
     yield* appendDocumentBlockSteps(model.blocks, flow, result, measurer, { textDisplay: display, markers: bodyMarkers,
@@ -82,6 +83,15 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
     }
     const footnotes = layoutDocumentFootnotes(model, flow, result, measurer, labels, display, reached, decorations,
       footnoteNoticePages, separatorKinds)
+    if (footnotes.conflictingBoundaries?.size) {
+      // The body references and note frames in this pass are speculative. Do
+      // not consume floors or reservations from them. A rejected source cut
+      // is kept for this layout only, even after its later note has moved.
+      for (const id of footnotes.conflictingBoundaries) splitContinuousFootnotes.add(id)
+      capacity = new DocumentNoteCapacityBacktracking()
+      continue
+    }
+    const actualSharedBoundaries: DocumentFootnoteBoundaries = footnotes.sharedBoundaries ?? new Map()
     refreshStories(model, result, flow, measurer, display)
     const actualPages = documentLayoutReferencePages(result), actualLabels = resolveDocumentNoteLabels(model, actualPages)
     const actualNotePages = documentNoteFootprint(result)
@@ -95,19 +105,20 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
     stable = labels.size === 0 || !floorsChanged && sameLabels(labels, actualLabels) && sameNumberMap(referencePages, actualPages)
       && sameNumberMap(reservations, footnotes.reservations) && sameSet(footnoteNoticePages, footnotes.noticePages)
       && sameSet(endnoteNoticePages, endnotes.noticePages) && sameSeparatorMap(separatorKinds, footnotes.separatorKinds)
-      && sameDocumentNoteFootprint(notePages, actualNotePages)
+      && sameDocumentNoteFootprint(notePages, actualNotePages) && sameDocumentFootnoteBoundaries(sharedBoundaries, actualSharedBoundaries)
     result.noteLabels = labels
     output = result
     const capacityState = { references: actualPages, reservations: footnotes.reservations,
-      footnoteNotices: footnotes.noticePages, endnoteNotices: endnotes.noticePages, separators: footnotes.separatorKinds, notePages: actualNotePages }
+      footnoteNotices: footnotes.noticePages, endnoteNotices: endnotes.noticePages, separators: footnotes.separatorKinds,
+      notePages: actualNotePages, sharedFootnoteBoundaries: actualSharedBoundaries }
     const mayContinue = convergence.completePass(capacityState, actualLabels)
     if (stable) break
     if (!mayContinue) break
     const backtrack = capacity.observe(capacityState, actualLabels, referenceFloors)
     if (backtrack) referenceFloors.set(backtrack.runId, backtrack.page)
     referencePages = actualPages; reservations = footnotes.reservations
-    notePages = actualNotePages
-    footnoteSectionCapacity = documentFootnoteSectionCapacity(actualNotePages, actualLabels, actualPages, reservations)
+    notePages = actualNotePages; sharedBoundaries = actualSharedBoundaries
+    footnoteSectionCapacity = documentFootnoteSectionCapacity(notePages, actualLabels, actualPages, reservations, sharedBoundaries)
     footnoteNoticePages = footnotes.noticePages; endnoteNoticePages = endnotes.noticePages; separatorKinds = footnotes.separatorKinds
     labels = actualLabels
   }

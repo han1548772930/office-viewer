@@ -1,10 +1,10 @@
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
 import type { DocumentPermissionContext } from './document-permissions'
 
-const denied = () => new Error('????????? OFORM ????????')
+const denied = () => new Error('The current user is not authorized to fill this OFORM field.')
 
 /** The field names a role; only the trusted host context names the active actor's role.
- * FormsTab.js:581?593 (f79972a4) chooses the first assigned role for filling.
+ * FormsTab.js:581-593 (f79972a4) chooses the first assigned role for filling.
  * In this host, only explicit assignments can write a role-bound document.
  */
 export function assertDocumentOformFieldRole(model: DocumentModel, control: DocumentContentControl,

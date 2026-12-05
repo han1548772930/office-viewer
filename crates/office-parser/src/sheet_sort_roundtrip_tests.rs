@@ -77,7 +77,8 @@ fn spreadsheetml_query_sort_hint_and_local_pivot_survive_native_xlsx_reopen() {
     const LEGACY: &str = include_str!("../tests/fixtures/spreadsheetml-query-pivot-2003.xml");
     let initial = serde_json::to_value(
         crate::parser::parse_office_bytes(LEGACY.as_bytes(), NAME).expect("legacy workbook"),
-    ).expect("serialize legacy workbook");
+    )
+    .expect("serialize legacy workbook");
     let book = &initial["payload"]["data"];
     let sheet = &book["sheets"][0];
     let queries = json!([
@@ -89,8 +90,14 @@ fn spreadsheetml_query_sort_hint_and_local_pivot_survive_native_xlsx_reopen() {
         "keys":[{"label":"Category","direction":"ascending"}]});
     assert_eq!(sheet["legacyQueryTables"], queries);
     assert_eq!(sheet["legacySortHint"], hint);
-    assert!(sheet["sortInfo"].is_null(), "a caption does not prescribe a native sort region");
-    assert_eq!(sheet["cells"][2]["value"], "B", "opening does not apply the hint");
+    assert!(
+        sheet["sortInfo"].is_null(),
+        "a caption does not prescribe a native sort region"
+    );
+    assert_eq!(
+        sheet["cells"][2]["value"], "B",
+        "opening does not apply the hint"
+    );
     assert_eq!(book["definedNames"][0]["refersTo"], "=Data!$A$1:$B$4");
     let mut pivot = book["pivotTables"][0].clone();
     assert_eq!(pivot["name"], "InventorySummary");
@@ -114,14 +121,86 @@ fn spreadsheetml_query_sort_hint_and_local_pivot_survive_native_xlsx_reopen() {
         "pivotTables":[pivot], "metadata":{"spreadsheetMlSource":LEGACY,"definedNames":book["definedNames"]}}).to_string())
         .expect("write native pivot and legacy compatibility state");
     let xml = worksheet(&bytes);
-    assert!(!xml.contains("<sortState "), "the hint does not become a false native sort");
-    assert!(!xml.contains("example.invalid"), "connection is not published in the worksheet");
+    assert!(
+        !xml.contains("<sortState "),
+        "the hint does not become a false native sort"
+    );
+    assert!(
+        !xml.contains("example.invalid"),
+        "connection is not published in the worksheet"
+    );
     let reopened = parsed(&bytes);
     let data = &reopened["payload"]["data"];
     assert_eq!(data["sheets"][0]["legacySortHint"], hint);
     assert_eq!(data["sheets"][0]["legacyQueryTables"], queries);
     assert_eq!(data["spreadsheetMlSource"], LEGACY);
-    assert_eq!(data["definedNames"][0]["refersTo"].as_str().expect("query region").trim_start_matches('='), "Data!$A$1:$B$4");
+    assert_eq!(
+        data["definedNames"][0]["refersTo"]
+            .as_str()
+            .expect("query region")
+            .trim_start_matches('='),
+        "Data!$A$1:$B$4"
+    );
     assert_eq!(data["pivotTables"][0]["source"]["sheetName"], "Data");
-    assert_eq!(data["pivotTables"][0]["outputRange"], book["pivotTables"][0]["outputRange"]);
+    assert_eq!(
+        data["pivotTables"][0]["outputRange"],
+        book["pivotTables"][0]["outputRange"]
+    );
+}
+
+#[test]
+fn worksheet_and_table_sort_use_native_differential_styles_and_restore_current_colors() {
+    let fill = json!({"kind":"cellColor","color":"#ff0000"});
+    let text = json!({"kind":"fontColor","color":"#004488"});
+    let range = json!({"startRow":0,"startCol":0,"endRow":2,"endCol":1});
+    let body = json!({"startRow":1,"startCol":0,"endRow":2,"endCol":1});
+    let sort = json!({"range":body,"orientation":"topToBottom","caseSensitive":false,
+        "criteria":[{"column":0,"direction":"ascending","by":fill},{"column":0,"direction":"descending"}]});
+    let table_sort = json!({"criteria":[{"columnId":"a","direction":"descending","by":text},
+        {"columnId":"a","direction":"ascending","by":{"kind":"fontColor","color":null}},{"columnId":"a","direction":"ascending"}]});
+    let workbook = json!({"kind":"workbook","sheets":[
+        {"id":"s","name":"Sorted","sortInfo":sort,"cells":{"0:0":{"value":"Item"},"0:1":{"value":"Units"},"1:0":{"value":"B"},"2:0":{"value":"A"}}},
+        {"id":"t","name":"Tables","cells":{"0:0":{"value":"Item"},"0:1":{"value":"Units"},"1:0":{"value":"B"},"2:0":{"value":"A"}}}],
+        "tables":[{"id":"items","sheetId":"t","name":"Items","range":range,"showHeaderRow":true,
+            "columns":[{"id":"a","name":"Item"},{"id":"b","name":"Units"}],"sortInfo":table_sort}]
+    });
+    let (bytes, _) = office_writer::export_xlsx_bytes(&workbook.to_string())
+        .expect("native color sorting must export");
+    assert!(
+        worksheet(&bytes).contains("sortBy=\"cellColor\" dxfId="),
+        "native key must bind its differential format"
+    );
+    let reopened = parsed(&bytes);
+    let data = &reopened["payload"]["data"];
+    assert_eq!(
+        data["sheets"][0]["sortInfo"]["criteria"][0]["by"]["kind"],
+        "cellColor"
+    );
+    assert_eq!(
+        data["sheets"][0]["sortInfo"]["criteria"][0]["by"]["color"]
+            .as_str()
+            .expect("fill color")
+            .to_ascii_lowercase(),
+        "#ff0000"
+    );
+    assert_eq!(
+        data["tables"][0]["sortInfo"]["criteria"][0]["by"]["color"]
+            .as_str()
+            .expect("font color")
+            .to_ascii_lowercase(),
+        "#004488"
+    );
+    assert_eq!(
+        data["tables"][0]["sortInfo"]["criteria"][1]["by"],
+        json!({"kind":"fontColor","color":null}),
+        "automatic font color must use the native auto color instead of an explicit black dxf"
+    );
+    assert_eq!(
+        data["tables"][0]["sortInfo"]["criteria"]
+            .as_array()
+            .expect("table sort levels")
+            .len(),
+        3,
+        "explicit font color, automatic font color and values are three independent keys"
+    );
 }

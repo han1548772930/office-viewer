@@ -92,6 +92,8 @@ export function sheetStyleToPublicData(style: SheetCellStylePatch): SheetPublicS
   }
   if (style.numberFormat !== undefined) result.n = { ...sourceObject(source.n), pattern: style.numberFormat }
   if (style.border !== undefined) result.bd = publicBorders(style.border, source.bd)
+  delete result.patternFill
+  if (style.patternFill !== undefined) result.patternFill = cloneModel(style.patternFill)
   delete result.protection
   if (style.protection !== undefined) result.protection = cloneModel(style.protection)
   return result

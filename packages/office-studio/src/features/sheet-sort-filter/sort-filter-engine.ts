@@ -11,7 +11,7 @@ import { compilePivotRecordSelection, normalizePivotRecordSelection } from '../p
 import { sheetCellRecordValue } from '../sheet-workbench/sheet-record-value.ts'
 import { getSheetOutlineHiddenSpans } from '../sheet-outline/sheet-outline.ts'
 import { normalizeSheetSortPredicate, sheetSortLevelKey } from './sheet-sort-predicate.ts'
-import { canonicalSheetFilterColor, createSheetFilterColorReader } from './sheet-filter-colors.ts'
+import { canonicalSheetFilterColor, createSheetFilterColorReader, createSheetSortColorReader } from './sheet-filter-colors.ts'
 import { sheetFilterColumnEntries, type SheetFilterDataRows } from './sheet-filter-column.ts'
 import { matchesSheetFilterWildcard } from './sheet-filter-wildcard.ts'
 import { sheetTableFilterText } from './sheet-filter-table-text.ts'
@@ -232,7 +232,7 @@ export function getSortedRowOrder(sheet: FilteredSpreadsheetSheet, range: CellRa
   const offsets = getSortableRowOffsets(sheet, range, options, workbook), visibleOrder = [...offsets]
   const collator = new Intl.Collator(options.locale ?? 'zh-CN', { numeric: true, sensitivity: options.caseSensitive ? 'variant' : 'base' })
   const read = (offset: number, key: number) => readCellValue(sheet.cells[cellKey(...axis.point(axis.first + offset, key))])
-  const colorReader = criteria.some(key => key.by) ? createSheetFilterColorReader(sheet, workbook) : undefined
+  const colorReader = criteria.some(key => key.by) ? createSheetSortColorReader(sheet, workbook) : undefined
   const reads = new Map<number, Map<number, ReturnType<NonNullable<typeof colorReader>>>>()
   const colors = (offset: number, key: number) => {
     let values = reads.get(key)
@@ -267,7 +267,7 @@ export function getNumericSortColumns(sheet: FilteredSpreadsheetSheet, range: Ce
   const axis = schedule(range, options)
   validateKeys(criteria, axis)
   const destinationOffsets = getSortableRowOffsets(sheet, range, options, workbook)
-  const readColors = criteria.some(key => key.by) ? createSheetFilterColorReader(sheet, workbook) : undefined
+  const readColors = criteria.some(key => key.by) ? createSheetSortColorReader(sheet, workbook) : undefined
   const columns = criteria.map(criterion => {
     const by = normalizeSheetSortPredicate(criterion.by)
     return destinationOffsets.map(offset => {
@@ -283,9 +283,9 @@ export function getNumericSortColumns(sheet: FilteredSpreadsheetSheet, range: Ce
 
 /** The palette follows displayed sheet styles and the same header/orientation as the sort. */
 export function sheetSortPalette(sheet: SpreadsheetSheet, range: CellRange, key: number, options: SortRangeOptions, workbook: WorkbookModel) {
-  const axis = schedule(range, options), fill = new Set<string | null>(), text = new Set<string>()
+  const axis = schedule(range, options), fill = new Set<string | null>(), text = new Set<string | null>()
   if (key >= axis.firstKey && key <= axis.lastKey) {
-    const readColors = createSheetFilterColorReader(sheet, workbook)
+    const readColors = createSheetSortColorReader(sheet, workbook)
     for (const offset of getSortableRowOffsets(sheet, range, options, workbook)) {
       const color = readColors(...axis.point(axis.first + offset, key))
       fill.add(color.fill); text.add(color.text)

@@ -197,7 +197,7 @@ fn read_sheet<R: BufRead>(
                 }
                 if native && name == "c" && is_path(&path, &["worksheet", "sheetData", "row"]) {
                     let attributes = attrs(&reader, element, false)?;
-                    cell = attributes
+                    let bounds = attributes
                         .get("r")
                         .and_then(|value| office_io_common::sheet_table_source::range(value))
                         .filter(|bounds| bounds[0] == bounds[2] && bounds[1] == bounds[3]);
@@ -210,7 +210,7 @@ fn read_sheet<R: BufRead>(
                                 .map_err(|_| "ARRAY_SOURCE_INVALID: invalid cell metadata index")
                         })
                         .transpose()?;
-                    cell = cell.map(|bounds| {
+                    cell = bounds.map(|bounds| {
                         (
                             (bounds[0], bounds[1] as u16),
                             metadata_index.filter(|&index| index != 0),

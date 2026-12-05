@@ -8,7 +8,7 @@ export function normalizeSheetSortPredicate(value: unknown): SheetSortPredicate 
     throw new TypeError('排序依据无效。')
   }
   const { kind, color } = value
-  if (kind === 'cellColor' && color === null) return { kind, color }
+  if ((kind === 'cellColor' || kind === 'fontColor') && color === null) return { kind, color }
   const rgb = typeof color === 'string' ? sheetOpaqueColorHex(color) : undefined
   if (!rgb || kind !== 'cellColor' && kind !== 'fontColor') throw new TypeError('排序颜色无效。')
   return { kind, color: rgb }

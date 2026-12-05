@@ -32,8 +32,8 @@ export interface DocumentContentControlExecutionContext {
 
 type ControlInput = DocumentContentControlExecutionContext & { controlId: string }
 
-function formPermission(api: OfficeStudio & { getDocumentFormRoles?: (id: string) => readonly string[] | undefined }, documentId: string) {
-  return { documentId, userId: api.currentUserId, oformRoles: api.getDocumentFormRoles?.(documentId) }
+function formPermission(api: OfficeStudio, documentId: string) {
+  return { documentId, userId: api.currentUserId, oformRoles: api.getDocumentFormRoles(documentId) }
 }
 
 function assertExecutionContext(api: OfficeStudio, input: DocumentContentControlExecutionContext, controlId?: string): DocumentModel {

@@ -1,6 +1,6 @@
 import type { OfficeServiceKey } from './office-plugins.ts'
 import type { SheetLegacyQueryProvider } from './sheet-legacy-query-commands.ts'
-import type { WorkbookExternalLinkSourceResolver } from '../features/sheet-workbench/sheet-external-link-service.ts'
+import type { WorkbookExternalLinkSourceResolver } from './sheet-external-link-commands.ts'
 
 /** Instance-scoped data-supply ports, not permission providers. Commands
  * retain all source, scope, lifetime and candidate checks with any override. */

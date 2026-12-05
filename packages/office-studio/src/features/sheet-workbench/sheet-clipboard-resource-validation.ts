@@ -1,3 +1,4 @@
+import { normalizeSheetSortPredicate, sheetSortLevelKey } from '../sheet-sort-filter/sheet-sort-predicate.ts'
 import type { CellRange, CellScalar, ChartAxisOptions, PivotFieldModel, PivotTableModel, SheetAutoFilter,
   SheetFilterCriteria, SheetSlicerConnections, SheetTableModel, SlicerCacheModel, SlicerModel } from '../../domain/model.ts'
 import { validateSlicerDrawing } from '../slicer/slicer-drawing.ts'
@@ -408,11 +409,11 @@ export function assertSheetClipboardWorkbookResources(resources: SheetClipboardW
     if (table.totalsRowSource !== undefined) normalizeSheetTableTotalsRowSource(table.totalsRowSource, table)
     if (table.sortInfo !== undefined) {
       const sort = table.sortInfo
-      if (!record(sort) || !Array.isArray(sort.criteria) || sort.criteria.length > table.columns.length
+      if (!record(sort) || !Array.isArray(sort.criteria) || sort.criteria.length > 64
         || sort.locale !== undefined && (typeof sort.locale !== 'string' || !sort.locale || sort.locale.length > 256)
         || Array.from(sort.criteria).some(criterion => !record(criterion) || typeof criterion.columnId !== 'string'
           || !table.columns.some(column => column.id === criterion.columnId) || !['ascending', 'descending'].includes(criterion.direction))
-        || new Set(sort.criteria.map(criterion => criterion.columnId)).size !== sort.criteria.length) throw new TypeError('剪贴板表格排序状态无效。')
+        || new Set(sort.criteria.map(criterion => sheetSortLevelKey(criterion.columnId, normalizeSheetSortPredicate(criterion.by)))).size !== sort.criteria.length) throw new TypeError('剪贴板表格排序状态无效。')
     }
     names.add(table.name.toLowerCase())
     if (table.autoFilter) assertTableFilter(table.autoFilter, table)

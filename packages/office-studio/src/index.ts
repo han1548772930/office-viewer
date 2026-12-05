@@ -36,7 +36,7 @@ export { FDocumentSection, DocsSectionUnsupportedDocumentFlavorError } from './a
 export type { DocumentSectionColumn, DocumentSectionColumnOptions, FDocumentSectionPageSetup, DocumentInsertSectionBreakOptions } from './api/document-section-facade'
 export type { DocumentHeaderFooterOptions } from './api/document-document-properties'
 export { prepareOfficeUnitComparison } from './features/history/unit-comparison'
-export { OfficeStudio, type OfficeStudioOptions, type OfficeCommandHandler, type WorkbookCommitOptions,
+export { OfficeStudio, type OfficeStudioOptions, type ResolveDocumentFormRoles, type OfficeCommandHandler, type WorkbookCommitOptions,
   type PreparedWorkbookCandidate, type WorkbookCandidatePreparationOptions } from './api/office-studio'
 export { FFormula, FormulaExecutedStateType, type FormulaCalculationProcessingInfo } from './api/formula-facade.ts'
 export { CalculationMode, FormulaDependencyTreeType, sequenceNodeType } from './api/formula-public-contract.ts'
@@ -648,7 +648,6 @@ export {
 export { ParserError } from './parser/errors'
 export { parseOfficeFile, resetParser, type ImportOptions } from './services/wasmAdapter.ts'
 export { type ExportOutcome, type ExportProgress, type ExportWarning } from './parser/export-contracts'
-export { OPEN_SHEET_LEGACY_QUERY_OPERATION, SHEET_LEGACY_QUERY_COMMANDS, withLegacyQuerySignal } from './api/sheet-legacy-query-commands.ts'
 export { OPEN_SHEET_LEGACY_QUERY_OPERATION, SHEET_LEGACY_QUERY_COMMANDS, withLegacyQuerySignal } from './api/sheet-legacy-query-commands.ts'
 export type { SheetLegacyQueryProvider, SheetLegacyQueryRequest, SheetLegacyQueryRefreshInput, SheetLegacyQueryScope } from './api/sheet-legacy-query-commands.ts'
 export type { SheetLegacyQueryTarget } from './features/sheet-workbench/sheet-legacy-queries.ts'

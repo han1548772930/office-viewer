@@ -1007,3 +1007,7 @@ mod address_tests;
 #[cfg(test)]
 #[path = "document_forms_roundtrip_tests.rs"]
 mod form_roundtrip_tests;
+
+#[cfg(test)]
+#[path = "document_oform_roundtrip_tests.rs"]
+mod oform_roundtrip_tests;

@@ -10,7 +10,7 @@ export interface LatexLayoutOptions { fontSize?: number; measure?: Measure; disp
  * The optional measure callback remains accepted by older callers; ordinary
  * editor text measurements cannot replace mathematical glyph metrics. */
 export function layoutLatexFormula(source: string, options: LatexLayoutOptions = {}): LatexLayout {
-  if (options.fontSize !== undefined && (!Number.isFinite(options.fontSize) || options.fontSize <= 0)) throw new RangeError('????????????')
+  if (options.fontSize !== undefined && (!Number.isFinite(options.fontSize) || options.fontSize <= 0)) throw new RangeError('LaTeX font size must be finite and greater than zero.')
   const fontSize = Math.max(8, Math.min(96, options.fontSize ?? 16)), vector = compileDocumentMath(source, options.display), factor = fontSize / 16
   return { width: vector.width * factor, height: vector.height * factor, baseline: vector.baseline * factor,
     primitives: [], math: { vector, fontSize } }

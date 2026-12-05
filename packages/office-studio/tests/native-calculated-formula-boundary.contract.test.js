@@ -157,3 +157,28 @@ test('confirmed dynamic arrays bind child caches, then recalculate to their actu
   assert.equal(next['2:2'].value, null)
   assert.deepEqual(next['1:1'].metadata.formulaSpill, { version: 1, rows: 1, columns: 2 })
 })
+
+
+test('an error in the first value of a dynamic array does not clear its other cells or the spill reference', () => {
+  const book = createBlankWorkbook(), sheet = book.sheets[0]
+  sheet.cells['1:1'] = { ...createCell(1, 1, null), formula: '=HSTACK(NA(),42)', dataType: 'formula' }
+  sheet.cells['0:0'] = { ...createCell(0, 0, null), formula: '=INDEX(B2#,1,2)', dataType: 'formula' }
+  const styles = recalculateWorkbookFormulas(book).workbook.sheets[0].cells
+  assert.equal(styles['1:1'].value, '#N/A')
+  assert.equal(styles['1:1'].cachedDataType, 'error')
+  assert.equal(styles['1:2'].value, 42)
+  assert.equal(styles['0:0'].value, 42)
+})
+
+test('an unimplemented native dynamic formula retains its typed children even with an error anchor', () => {
+  const raw = sample('B2:C2', '=_xlfn.FutureArrayThatIsNotSupported()')
+  raw.value = '#N/A'; raw.cachedDataType = 'error'
+  raw.nativeFormula = { ...raw.nativeFormula, cellMetadataIndex: 1, dynamicArray: { collapsed: false } }
+  const model = normalizeWorkbook({ fileName: 'cached-dynamic.xlsx', format: 'xlsx', parserVersion: 'test', payload: { data: { sheets: [{ name: 'Sheet1', cells: [
+    raw, { row: 1, col: 2, value: 88, dataType: 'number' }, { row: 0, col: 0, formula: '=INDEX(B2#,1,2)', dataType: 'formula' },
+  ] }] } } })
+  const outcome = recalculateWorkbookFormulas(model), cells = outcome.workbook.sheets[0].cells
+  assert.equal(cells['1:1'].value, '#N/A'); assert.equal(cells['1:2'].value, 88)
+  assert.equal(cells['0:0'].value, 88)
+  assert.ok(outcome.diagnostics.some(item => item.code === 'FORMULA_UNSUPPORTED_CACHE_PRESERVED'))
+})

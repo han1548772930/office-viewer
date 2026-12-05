@@ -1,4 +1,5 @@
 import type { DrawingAffineMatrix } from '../domain/drawing-affine.ts'
+import type { SheetCellPattern } from '../domain/sheet-cell-pattern-fill.ts'
 import type { SheetDrawingLeafRef } from '../domain/sheet-drawings.ts'
 
 /** All scene coordinates are CSS pixels. The surface applies device pixel ratio. */
@@ -24,7 +25,7 @@ export interface DashedStroke {
   dashOffset?: number
   lineCap?: 'butt' | 'round' | 'square'
 }
-export interface RectCommand extends RenderRect, DrawingCommandOwner, DashedStroke { kind: 'rect'; fill: string; stroke?: string; strokeWidth?: number; clip?: RenderRect }
+export interface RectCommand extends RenderRect, DrawingCommandOwner, DashedStroke { kind: 'rect'; fill: string; stroke?: string; strokeWidth?: number; clip?: RenderRect; pattern?: { name: SheetCellPattern; color: string; unit: number } }
 export interface LineCommand extends DrawingCommandOwner, DashedStroke { kind: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; width?: number; clip?: RenderRect }
 export interface PolygonCommand extends DrawingCommandOwner { kind: 'polygon'; points: Array<{ x: number; y: number }>; fill: string; clip?: RenderRect }
 export interface TextCommand extends DrawingCommandOwner { kind: 'text'; x: number; y: number; text: string; font: string; color: string; direction?: 'ltr' | 'rtl'; align?: 'left' | 'center' | 'right'; baseline?: 'top' | 'middle' | 'alphabetic' | 'bottom'; maxWidth?: number; rotation?: number; clip?: RenderRect }

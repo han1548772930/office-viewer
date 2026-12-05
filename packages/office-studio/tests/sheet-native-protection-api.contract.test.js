@@ -106,3 +106,26 @@ test('legacy unlock is session-local, leaves no history, and cannot be replaced 
   assert.equal(await first.protectSheet(), true)
   assert.throws(() => first.getRange('A1').setValue('reprotected'), /锁定/)
 })
+
+
+test('only the instance host can map an imported Windows identity; changing the user revokes the grant', t => {
+  const model = product.createBlankWorkbook(); model.id = 'identity-range'; model.calculationMode = 'manual'
+  const rect = { startRow: 0, endRow: 0, startCol: 2, endCol: 2 }
+  model.sheets[0].nativeProtection = { version: 1, flags: { sheet: true } }
+  model.sheets[0].nativeEditableRanges = [{ name: 'Finance', ranges: [rect], securityDescriptors: ['opaque-sid'] }]
+  const decisions = []
+  const mapped = new product.OfficeStudio({ workbook: model, bindServerIdentityOnFirstLogin: true, nativeSheetRangeIdentityProvider: request => {
+    decisions.push(request)
+    return request.userId === 'local-user' && request.unitId === model.id && request.name === 'Finance' && request.securityDescriptors[0] === 'opaque-sid'
+  } })
+  const other = new product.OfficeStudio({ workbook: model, currentUserId: 'local-user' })
+  t.onTestFinished(() => { mapped.dispose(); other.dispose() })
+  const sheet = product.FOffice.newAPI(mapped).getActiveWorkbook().getActiveSheet()
+  const outside = product.FOffice.newAPI(other).getActiveWorkbook().getActiveSheet()
+  sheet.getRange('C1').setValue('authorized'); assert.equal(sheet.getRange('C1').getValue(), 'authorized')
+  assert.ok(decisions.some(request => Object.isFrozen(request.securityDescriptors) && Object.isFrozen(request.ranges[0])))
+  assert.throws(() => outside.getRange('C1').setValue('blocked'), /锁定/)
+  assert.equal(mapped.bindAuthenticatedServerIdentity('someone-else'), true)
+  assert.throws(() => sheet.getRange('C1').setValue('blocked'), /锁定/)
+  assert.equal(sheet.getRange('C1').getValue(), 'authorized')
+})

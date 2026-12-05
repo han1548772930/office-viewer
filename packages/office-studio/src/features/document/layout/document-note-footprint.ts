@@ -20,24 +20,36 @@ export function documentNoteFootprint(layout: Pick<DocumentLayout, 'auxiliaryCon
   return new Map([...pages].map(([key, occupied]) => [key, [...occupied].sort((a, b) => a - b)]))
 }
 
+export type DocumentFootnoteBoundaries = ReadonlyMap<number, ReadonlySet<string>>
+
+export function sameDocumentFootnoteBoundarySet(left?: ReadonlySet<string>, right?: ReadonlySet<string>): boolean {
+  return left === right || !!left && !!right && left.size === right.size && [...left].every(id => right.has(id))
+}
+
+export function sameDocumentFootnoteBoundaries(left: DocumentFootnoteBoundaries, right: DocumentFootnoteBoundaries): boolean {
+  return left.size === right.size && [...left].every(([page, ids]) => sameDocumentFootnoteBoundarySet(ids, right.get(page)))
+}
+
 export interface DocumentFootnoteSectionCapacity {
   readonly continuation: boolean
   readonly referenceSections: ReadonlySet<string>
+  readonly sharedBoundaries?: ReadonlySet<string>
 }
 
 /** A physical reservation alone cannot tell whether the body has reached the
  * note that owns it. A reference in a later section of the same page cannot
  * drive an earlier boundary; an incoming continuation is already there. */
 export function documentFootnoteSectionCapacity(footprint: ReadonlyMap<string, readonly number[]>,
-  labels: ReadonlyMap<string, DocumentNoteLabel>, references: ReadonlyMap<string, number>, reservations: ReadonlyMap<number, number>
+  labels: ReadonlyMap<string, DocumentNoteLabel>, references: ReadonlyMap<string, number>, reservations: ReadonlyMap<number, number>,
+  sharedBoundaries: DocumentFootnoteBoundaries
 ): Map<number, DocumentFootnoteSectionCapacity> {
-  const result = new Map<number, { continuation: boolean; referenceSections: Set<string> }>()
+  const result = new Map<number, { continuation: boolean; referenceSections: Set<string>; sharedBoundaries?: ReadonlySet<string> }>()
   for (const [key, pages] of footprint) {
     const label = labels.get(key), referencePage = references.get(key)
     if (label?.reference.kind !== 'footnote' || referencePage === undefined) continue
     for (const page of pages) {
       if (page < referencePage || (reservations.get(page) ?? 0) <= 1e-6) continue
-      const capacity = result.get(page) ?? { continuation: false, referenceSections: new Set<string>() }
+      const capacity = result.get(page) ?? { continuation: false, referenceSections: new Set<string>(), sharedBoundaries: sharedBoundaries.get(page) }
       if (page > referencePage) capacity.continuation = true
       else capacity.referenceSections.add(label.reference.sectionId)
       result.set(page, capacity)

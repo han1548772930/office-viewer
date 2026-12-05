@@ -1,7 +1,8 @@
-import type { RenderDriver, RenderRect, RenderScene, RetainedSceneBackground } from './contracts'
+import type { RectCommand, RenderDriver, RenderRect, RenderScene, RetainedSceneBackground } from './contracts'
 import { imageCommandGeometry, imageSourceDimensions } from './image-geometry.ts'
 import { pixelAlignedStrokeRects } from './geometry.ts'
 import { dashedStrokeLines } from './dashed-stroke'
+import { SHEET_PATTERN_TILE_SIZE, sheetPatternTile } from './pattern-tile.ts'
 
 export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
   const context = canvas.getContext('2d', { alpha: false })
@@ -11,6 +12,31 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
   let backgroundOwner: RetainedSceneBackground | undefined, backgroundColor: string | undefined
   const clipRect = ({ x, y, width, height }: RenderRect) => {
     context.beginPath(); context.rect(x, y, width, height); context.clip()
+  }
+  const patternCache = new Map<string, CanvasPattern>()
+  const paintRect = (command: RectCommand) => {
+    const { x, y, width, height, pattern } = command
+    if (command.fill !== 'transparent') { context.fillStyle = command.fill; context.fillRect(x, y, width, height) }
+    if (!pattern || !Number.isFinite(pattern.unit) || pattern.unit <= 0) return
+    const key = `${pattern.name}|${pattern.color}`
+    let tile = patternCache.get(key)
+    if (!tile) {
+      const source = canvas.ownerDocument.createElement('canvas'), size = SHEET_PATTERN_TILE_SIZE
+      source.width = source.height = size
+      const paint = source.getContext('2d')
+      if (!paint) return
+      const mask = sheetPatternTile(pattern.name)
+      paint.fillStyle = pattern.color
+      for (let index = 0; index < mask.length; index++) if (mask[index]) paint.fillRect(index % size, Math.floor(index / size), 1, 1)
+      tile = context.createPattern(source, 'repeat') ?? undefined
+      if (!tile) return
+      if (patternCache.size >= 128) patternCache.delete(patternCache.keys().next().value!)
+      patternCache.set(key, tile)
+    }
+    tile.setTransform({ a: pattern.unit, d: pattern.unit, e: x, f: y })
+    context.imageSmoothingEnabled = false
+    context.fillStyle = tile
+    context.fillRect(x, y, width, height)
   }
   const fontsChanged = () => { backgroundOwner = undefined }
   const fonts = globalThis.document?.fonts
@@ -64,7 +90,7 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
             if (command.clip) clipRect(command.clip)
             if (command.matrix) { const m = command.matrix; context.transform(m.a, m.b, m.c, m.d, m.e, m.f) }
             if (command.localClip) clipRect(command.localClip)
-            if (command.kind === 'rect' && command.fill !== 'transparent') { context.fillStyle = command.fill; context.fillRect(command.x, command.y, command.width, command.height) }
+            if (command.kind === 'rect') paintRect(command)
             for (const line of dashes) {
               const width = effectiveWidth(line.width!, line.physicalPixelWidth)
               const pixels = pixelAlignedStrokeRects(line, scaleX, scaleY, backingRatio)
@@ -85,10 +111,10 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
         if (command.kind === 'rect' || command.kind === 'line') {
           const strokes = pixelAlignedStrokeRects(command, scaleX, scaleY, backingRatio)
           if (strokes) {
-            if (command.kind === 'rect' && command.fill !== 'transparent') {
+            if (command.kind === 'rect') {
               context.save()
               if (command.clip) clipRect(command.clip)
-              context.fillStyle = command.fill; context.fillRect(command.x, command.y, command.width, command.height)
+              paintRect(command)
               context.restore()
             }
             context.fillStyle = command.kind === 'line' ? command.color : command.stroke!
@@ -103,7 +129,7 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
         switch (command.kind) {
           case 'rect': {
             const width = effectiveWidth(command.strokeWidth ?? 1, command.physicalPixelWidth)
-            context.fillStyle = command.fill; context.fillRect(command.x, command.y, command.width, command.height)
+            paintRect(command)
             // Canvas silently ignores zero/invalid lineWidth, leaving the old width set.
             if (command.stroke && Number.isFinite(width) && width > 0) { context.strokeStyle = command.stroke; context.lineWidth = width; context.strokeRect(command.x, command.y, command.width, command.height) }
             break
@@ -158,6 +184,7 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
     },
     dispose() {
       fonts?.removeEventListener('loadingdone', fontsChanged)
+      patternCache.clear()
       backgroundDriver?.dispose(); backgroundDriver = undefined; backgroundCanvas = undefined; backgroundOwner = undefined
       canvas.width = 1; canvas.height = 1
     },

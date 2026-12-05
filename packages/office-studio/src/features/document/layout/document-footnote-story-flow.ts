@@ -6,6 +6,7 @@ import type { DocumentNoteDecorationKind } from '../notes/document-note-decorati
 import { appendDocumentBlocks } from './document-block-layout'
 import { DocumentSectionFlow, type DocumentFlowPageFrame, type DocumentSectionFlowOptions } from './document-section-flow'
 import { DocumentNoteStoryPagination } from './document-note-story-pagination'
+import { documentFootnoteFrameColumns } from './document-footnote-frame'
 import { DocumentNoteFrameProvider } from './document-note-frame-provider'
 import { createDocumentFlowResult, documentNoteBodyDisplay, documentNoteContentFragments, translateDocumentNoteContent,
   translateDocumentNoteDecoration, type DocumentNoteDecorationLayout } from './document-note-layout-common'
@@ -43,12 +44,9 @@ export function layoutDocumentPaginatedFootnotes(model: DocumentModel, bodyFlow:
     if (!current || referencePage > current.flow.page.index) {
       const section = documentEffectiveSectionSetup(model, label.reference.sectionId)
       const provider = new DocumentNoteFrameProvider<FootnoteStoryFrame>(bodyFlow, referencePage, page => {
-        const index = page.index, settings = documentEffectiveSectionSetup(model, page.sectionId)
-        const count = label.settings.columnCount === 0 ? settings.columnCount : label.settings.columnCount
-        const gap = count === settings.columnCount ? settings.columnGap : Math.min(48, page.content.width / (Math.max(1, count) * 2))
-        const body = Math.min(Math.max(0, page.content.height - 1), minimumBody.get(index) ?? 0)
+        const body = Math.min(Math.max(0, page.content.height - 1), minimumBody.get(page.index) ?? 0)
         const prepared: DocumentFlowPageFrame = { ...page, content: { ...page.content, height: Math.max(0, page.content.height - body) },
-          columnCount: Math.max(1, count), columnGap: gap, ...(label.settings.columnCount === 0 ? { columnProperties: settings.columns } : {}), maximumContentHeight: page.content.height }
+          ...documentFootnoteFrameColumns(model, label, page, referencePage), maximumContentHeight: page.content.height }
         return { physical: page, frame: prepared, minimumBody: body }
       })
       const rawNotes: DocumentLayout[] = []

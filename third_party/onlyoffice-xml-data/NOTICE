@@ -64,3 +64,10 @@ legacy placeholder/VML carriers into the project model; it does not import the
 legacy binary editor or GUI. Placeholder copies get independent message GUIDs.
 The clipboard and clear actions also follow the project-fixed ONLYOFFICE 9.4
 cell/sdk-all.js (xlPasteComments) and web-apps Toolbar.js / DocumentHolderExt.js.
+
+Legacy patterned worksheet fills follow the two-color CFill::ReadAttributes and
+CPatternType::FromString source in core/OOXML/XlsxFormat/Styles/Fills.cpp and
+core/OOXML/Common/SimpleTypes_Spreadsheet.cpp at the same pinned revision.
+The Rust adapter handles legacy names, cascaded style resets and SpreadsheetML
+color roles; the standard XLSX writer and shared Canvas/WebGPU scene use the
+project model rather than legacy upstream styling state. No UI assets copied.

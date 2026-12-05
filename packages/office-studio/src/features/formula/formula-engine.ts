@@ -380,10 +380,11 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
           observedReads.dependency(dependent, anchorKey)
           if (dependents.size) graph.dependents.set(anchorKey, dependents)
           const value = evaluateCell(sheet, owner.row, owner.column)
-          if (isFormulaError(value)) return value.code === '#CIRCULAR!' ? value : null
+          if (!formulaReadCellAllowed(sheet, owner.row, owner.column, options)) return formulaError('#REF!')
           if (initialCached.has(anchorKey)) return rawCellValue(current!)
-          const array = arrays.get(formulaCellKey(owner))?.array
-          return array && owner.rowOffset < array.rows && owner.columnOffset < array.columns ? array.values[owner.rowOffset * array.columns + owner.columnOffset]! : null
+          const array = arrays.get(anchorKey)?.array
+          if (array && owner.rowOffset < array.rows && owner.columnOffset < array.columns) return array.values[owner.rowOffset * array.columns + owner.columnOffset]!
+          return isFormulaError(value) && value.code === '#CIRCULAR!' ? value : null
         }
       }
       const derived = calculatedCell(sheet, row, column)
@@ -478,7 +479,8 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
     }
     if (!memo.has(key)) memo.set(key, result)
     const stored = memo.get(key)!
-    if (isFormulaError(stored) && !fixed) discardArray(key)
+    // A successfully materialized dynamic array may have an error in its first element.
+    // Blocked and circular spills were rejected before storeArray; do not discard valid siblings here.
     if (active.at(-1) === key) active.pop()
     if (stored !== null || current.value !== null || current.display !== '') recordRecalculated(key, address)
     return stored
@@ -869,11 +871,10 @@ function evaluateNode(
       const anchor = source.sheet.cells[cellKey(anchorRow, anchorColumn)]
       // Resolve the owner first so stale imported caches never define the current array.
       const anchorValue = resolveCell(source.sheet, anchorRow, anchorColumn)
-      if (isFormulaError(anchorValue)) return anchorValue
       const array = resolveCell.arrayAt?.(source.sheet, anchorRow, anchorColumn)
       if (array?.presentations && array.rows * array.columns === 1) return formulaError('#REF!')
       const shape = resolveCell.arrayAt ? array : readFormulaSpill(anchor)
-      if (!shape) return formulaError('#REF!')
+      if (!shape) return isFormulaError(anchorValue) ? anchorValue : formulaError('#REF!')
       return checkedReference({ kind: 'rangeValue', sheet: source.sheet, reference: formulaRangeReference({ startRow: anchorRow, startCol: anchorColumn,
         endRow: anchorRow + shape.rows - 1, endCol: anchorColumn + shape.columns - 1 }, source.sheet.name) }, resolveCell)
     }

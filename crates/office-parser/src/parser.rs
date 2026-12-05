@@ -400,6 +400,18 @@ fn parse_document_impl(
             || (None, Default::default()),
             |(source, projection)| (Some(source), projection),
         );
+    let mut review = extract_document_review(&source_model);
+    let revision_settings = docx_package
+        .as_ref()
+        .or(doc_package.as_ref())
+        .and_then(|package| duke_pages::package::related_document_part(package, "settings"))
+        .map(|part| part.content.as_str());
+    let document_revisions =
+        document_revisions::read(std::mem::take(&mut review.revisions), revision_settings)
+            .map_err(ParseFailure::office_file)?;
+    let document_author_properties = docx_package
+        .as_ref()
+        .and_then(document_revisions::author_properties);
     drop(docx_package);
     drop(doc_package);
     if is_docx || format == "doc" {
@@ -520,13 +532,6 @@ fn parse_document_impl(
     document.warnings.extend(format_warnings);
     insert_section_breaks(&mut document, &source_model);
     insert_paragraph_breaks(&mut document, &source_model);
-    let mut review = extract_document_review(&source_model);
-    let revision_settings = docx_package.as_ref().or(doc_package.as_ref()).and_then(|package| {
-        duke_pages::package::related_document_part(package, "settings")
-            .map(|part| part.content.as_str())
-    });
-    let document_revisions = document_revisions::read(std::mem::take(&mut review.revisions), revision_settings)
-        .map_err(ParseFailure::office_file)?;
     let comment_warnings = crate::document_format_sidecar::restore_sdt_comment_targets(
         &source_model,
         &mut review.comments,
@@ -735,7 +740,7 @@ fn parse_document_impl(
             document_compatibility,
             document_mail_merge_connection,
             document_revisions,
-            document_author_properties: docx_package.as_ref().and_then(document_revisions::author_properties),
+            document_author_properties,
             document_drawing_carrier_sources: std::mem::take(
                 &mut shape_restoration.carrier_sources,
             ),

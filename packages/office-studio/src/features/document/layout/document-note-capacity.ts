@@ -1,4 +1,5 @@
 import type { DocumentNoteLabel } from '../notes/document-note-numbering'
+import { sameDocumentFootnoteBoundarySet, type DocumentFootnoteBoundaries } from './document-note-footprint'
 
 export interface DocumentNoteCapacityState {
   references: ReadonlyMap<string, number>
@@ -8,6 +9,7 @@ export interface DocumentNoteCapacityState {
   separators: ReadonlyMap<number, 'separator' | 'continuationSeparator'>
   /** Source-note occupancy beyond the reference page; absent for legacy callers. */
   notePages?: ReadonlyMap<string, readonly number[]>
+  sharedFootnoteBoundaries?: DocumentFootnoteBoundaries
 }
 export interface DocumentNoteCapacityBacktrack { runId: string; page: number; noteKey: string }
 
@@ -26,6 +28,8 @@ function pressureBetween(left: DocumentNoteCapacityState, right: DocumentNoteCap
     for (const page of new Set([...a, ...b])) if (a.has(page) !== b.has(page)) changed.add(page)
   for (const page of new Set([...left.separators.keys(), ...right.separators.keys()]))
     if (left.separators.get(page) !== right.separators.get(page)) changed.add(page)
+  for (const page of new Set([...(left.sharedFootnoteBoundaries?.keys() ?? []), ...(right.sharedFootnoteBoundaries?.keys() ?? [])]))
+    if (!sameDocumentFootnoteBoundarySet(left.sharedFootnoteBoundaries?.get(page), right.sharedFootnoteBoundaries?.get(page))) changed.add(page)
   for (const key of new Set([...left.references.keys(), ...right.references.keys()])) {
     const a = left.references.get(key), b = right.references.get(key)
     if (a !== b) { if (a !== undefined) changed.add(a); if (b !== undefined) changed.add(b) }
@@ -44,7 +48,8 @@ function pressureBetween(left: DocumentNoteCapacityState, right: DocumentNoteCap
 const snapshot = (state: DocumentNoteCapacityState): DocumentNoteCapacityState => ({ references: new Map(state.references),
   reservations: new Map(state.reservations), footnoteNotices: new Set(state.footnoteNotices),
   endnoteNotices: new Set(state.endnoteNotices), separators: new Map(state.separators),
-  notePages: new Map([...(state.notePages ?? [])].map(([key, pages]) => [key, [...pages]])) })
+  notePages: new Map([...(state.notePages ?? [])].map(([key, pages]) => [key, [...pages]])),
+  sharedFootnoteBoundaries: new Map([...(state.sharedFootnoteBoundaries ?? [])].map(([page, ids]) => [page, new Set(ids)])) })
 
 /** Detect actual repeated joint states, then retreat one reachable body
  * reference through the existing row/keep/table pager. Reservations are not
@@ -67,6 +72,7 @@ export class DocumentNoteCapacityBacktracking {
     const signature = JSON.stringify([entries(state.references), entries(state.reservations).map(([page, height]) => [page, number(height)]),
       [...state.footnoteNotices].sort((a, b) => a - b), [...state.endnoteNotices].sort((a, b) => a - b), entries(state.separators),
       entries<string, readonly number[]>(state.notePages ?? new Map()).map(([key, pages]) => [key, [...new Set(pages)].sort((a, b) => a - b)]),
+      entries<number, ReadonlySet<string>>(state.sharedFootnoteBoundaries ?? new Map()).map(([page, ids]) => [page, [...ids].sort()]),
       entries(labels).map(([key, label]) => [key, label.label, label.number, label.page, label.recognized])])
     const previous = this.seen.get(signature)
     const saved = snapshot(state), longCycle = this.observeLongCycle(signature, saved), pressure = new Set<number>(), affectedNotes = new Set<string>()

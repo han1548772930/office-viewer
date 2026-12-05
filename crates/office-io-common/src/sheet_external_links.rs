@@ -11,10 +11,10 @@ use quick_xml::name::ResolveResult;
 use quick_xml::reader::NsReader;
 use serde::{Deserialize, Serialize};
 
-const NS: &[u8] = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-const STRICT_NS: &[u8] = b"http://purl.oclc.org/ooxml/spreadsheetml/main";
-const REL: &[u8] = b"http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const STRICT_REL: &[u8] = b"http://purl.oclc.org/ooxml/officeDocument/relationships";
+const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const STRICT_NS: &str = "http://purl.oclc.org/ooxml/spreadsheetml/main";
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const STRICT_REL: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 pub const MAX_LINKS: usize = 1024;
 const MAX_CELLS: usize = 1_000_000;
 pub const MAX_LINK_PART_BYTES: usize = 32 * 1024 * 1024;
@@ -103,10 +103,10 @@ fn attributes(element: &BytesStart<'_>) -> Result<BTreeMap<String, String>, Stri
     let mut out = BTreeMap::new();
     for attribute in element.attributes() {
         let attribute = attribute.map_err(|error| error.to_string())?;
-        if attribute.key.as_ref().contains(&b':') {
+        let key = attribute.key.as_ref();
+        if key.contains(':') {
             continue;
         }
-        let key = std::str::from_utf8(attribute.key.as_ref()).map_err(|error| error.to_string())?;
         let value = attribute
             .normalized_value(XmlVersion::Implicit1_0)
             .map_err(|error| error.to_string())?
@@ -124,7 +124,7 @@ fn relationship_id(
     for attribute in element.attributes() {
         let attribute = attribute.map_err(|error| error.to_string())?;
         let (ns, key) = reader.resolver().resolve_attribute(attribute.key);
-        if key.as_ref() == b"id"
+        if key.as_ref() == "id"
             && matches!(ns, ResolveResult::Bound(ns) if [REL, STRICT_REL].contains(&ns.as_ref()))
         {
             if id.is_some() {
@@ -167,9 +167,7 @@ fn scan<'xml>(
                 let namespace = reader.resolver().resolve_element(element.name()).0;
                 let name = if matches!(namespace, ResolveResult::Bound(ns) if [NS, STRICT_NS].contains(&ns.as_ref()))
                 {
-                    std::str::from_utf8(element.local_name().as_ref())
-                        .map_err(|error| error.to_string())?
-                        .to_owned()
+                    element.local_name().as_ref().to_owned()
                 } else {
                     String::new()
                 };

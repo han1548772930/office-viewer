@@ -82,7 +82,7 @@ pub fn source_bytes(text: &str) -> Result<Vec<u8>, String> {
             .encoding()
             .transpose()
             .map_err(|e| e.to_string())?
-            .map(|value| String::from_utf8_lossy(&value).to_ascii_lowercase()),
+            .map(|value| value.to_ascii_lowercase()),
         _ => None,
     };
     match encoding.as_deref() {

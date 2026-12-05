@@ -312,12 +312,12 @@ export function* iterateSheetFontFormatCommand(sheet: SpreadsheetSheet, ranges: 
     const direct = current?.authoredStyle
     const sameDirect = !current?.authoredStyleReference && !hasInheritedSheetStyle(sheet, row, col, styleContext, current?.themeStyle) || current && (!current.authoredStyleReference && direct === undefined
       || (action.kind === 'mark' ? direct?.font?.[action.field] : action.field === 'color' ? direct?.font?.color : direct?.fill) === value)
-    if (previous === value && sameDirect && !rich?.changed) continue
+    if (previous === value && sameDirect && !rich?.changed && !(action.kind === 'color' && action.field === 'background' && effective.patternFill)) continue
     const cell = current ?? createCell(row, col)
     if (!current) cell.style = sheetInheritedCellStyle(sheet, row, col, styleContext)
     if (action.kind === 'mark') setSheetCellStyleProperties(cell, { font: { [action.field]: value === true } })
     else if (action.field === 'color') setSheetCellStyleProperties(cell, { font: { color: action.value } })
-    else setSheetCellStyleProperties(cell, { fill: action.value })
+    else setSheetCellStyleProperties(cell, { fill: action.value, ...(effective.patternFill ? { patternFill: null } : {}) })
     if (rich?.changed) cell.richText = rich.runs ?? undefined
     sheet.cells[key] = cell
     changed = true
@@ -355,7 +355,7 @@ export function applySheetViewFontFormatCommand(sheet: ExcelSheetView, ranges: r
     const key = cellKey(cell.row, cell.col), source = sheet.cells[key]
     sheet.cells[key] = { ...(source ?? { value: '' }), fontFamily: cell.style.font.family, fontSize: cell.style.font.size, fontScript: cell.style.font.script,
       bold: cell.style.font.bold, italic: cell.style.font.italic, underline: cell.style.font.underline, strike: cell.style.font.strike,
-      color: cell.style.font.color, background: cell.style.fill, authoredStyle: cloneModel(cell.authoredStyle ?? cell.style),
+      color: cell.style.font.color, background: cell.style.fill, patternFill: cell.style.patternFill, authoredStyle: cloneModel(cell.authoredStyle ?? cell.style),
       authoredStyleReference: cell.authoredStyleReference ?? null, clearedStyleProperties: cell.clearedStyleProperties ?? null,
       richText: cell.richText === undefined && source?.richText != null ? null : cell.richText ?? source?.richText }
   }

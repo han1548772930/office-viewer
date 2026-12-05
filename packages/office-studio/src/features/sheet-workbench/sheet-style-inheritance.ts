@@ -16,9 +16,11 @@ export type SheetStyleSheet = Pick<SpreadsheetSheet, 'defaultStyle' | 'rowStyles
 export type SheetStyleProperty = SheetCellStyleProperty
 export type SheetStyleInput = SheetStyleSource | Record<string, unknown>
 
+import { normalizeSheetCellPatternFill } from '../../domain/sheet-cell-pattern-fill.ts'
+
 export const SHEET_FONT_STYLE_FIELDS = ['family', 'size', 'bold', 'italic', 'underline', 'strike', 'color', 'script'] as const
 const fontKeys = SHEET_FONT_STYLE_FIELDS
-const styleKeys = ['fill', 'horizontal', 'vertical', 'wrap', 'wrapStrategy', 'numberFormat', 'border', 'rotation',
+const styleKeys = ['fill', 'patternFill', 'horizontal', 'vertical', 'wrap', 'wrapStrategy', 'numberFormat', 'border', 'rotation',
   'rotationVertical', 'indent', 'shrinkToFit', 'protection', 'metadata'] as const
 const own = (value: object, key: PropertyKey) => Object.hasOwn(value, key)
 const same = (first: unknown, second: unknown) => Object.is(first, second)
@@ -55,6 +57,7 @@ export function composeSheetCellStyles(...sources: (SheetCellStylePatch | null |
   for (const source of sources) {
     if (!source) continue
     const patch = coherentWrapPatch(source)
+    if (patch.fill !== undefined && patch.patternFill === undefined && result.patternFill) result.patternFill = null
     for (const key of styleKeys) if (patch[key] !== undefined) Object.assign(result, { [key]: cloneModel(patch[key]) })
     for (const key of fontKeys) if (source.font?.[key] !== undefined) Object.assign(result.font, { [key]: source.font[key] })
   }
@@ -137,6 +140,7 @@ export function sheetStyleResetsAfterPatch(properties: readonly SheetStyleProper
 export function mergeSheetCellStylePatch(source: SheetCellStylePatch, patch: SheetCellStylePatch): SheetCellStylePatch {
   patch = coherentWrapPatch(patch)
   const authored = cloneModel(source)
+  if (patch.fill !== undefined && patch.patternFill === undefined && authored.patternFill) authored.patternFill = null
   for (const key of styleKeys) if (patch[key] !== undefined) Object.assign(authored, { [key]: cloneModel(patch[key]) })
   if (patch.font) authored.font = { ...authored.font, ...patch.font }
   return authored
@@ -321,6 +325,7 @@ export function normalizeSheetStyleInput(value: SheetStyleInput): SheetStyleSour
   if (Object.keys(font).length) result.font = font
   for (const key of styleKeys) if (input[key] !== undefined) Object.assign(result, { [key]: cloneModel(input[key]) })
   if (input.bg !== undefined) result.fill = color(input.bg) as string | null
+  if (result.patternFill !== undefined) result.patternFill = normalizeSheetCellPatternFill(result.patternFill)
   const enumIndex = (value: unknown, maximum: number) => {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > maximum) throw new TypeError('样式枚举值无效。')
     return value

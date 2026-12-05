@@ -542,6 +542,7 @@ const commentDraftReference = ref('')
 const permissionContext = computed(() => ({
   documentId: model.value.id ?? '',
   userId: liveDocumentApi.value?.getCurrentUserId() ?? props.permissionUserId,
+  oformRoles: liveDocumentApi.value?.getDocumentFormRoles(),
   permissionAdminUserId: props.permissionAdminUserId ?? liveDocumentApi.value?.getPermissionAdminUserId(),
   defaultAllow: props.permissionDefaultAllow,
   readOnly: props.studio?.isReadOnly === true,
