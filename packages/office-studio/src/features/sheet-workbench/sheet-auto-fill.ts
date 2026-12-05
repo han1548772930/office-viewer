@@ -21,6 +21,8 @@ import { captureSheetStyleRegion, explicitSheetCellStyle } from './sheet-style-r
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
 import { sheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
+import { fixedFormulaRange, readFixedFormulaSize } from '../formula/formula-fixed-array.ts'
+import { readFormulaSpillOwner } from '../formula/formula-spill.ts'
 import { readFormulaPresentation } from '../formula/formula-presentation.ts'
 import { assertSheetRangeWork, drainSheetRangePlan, sheetRangePositions } from './sheet-range-execution.ts'
 
@@ -201,6 +203,14 @@ export function* iterateSheetAutoFillPlan(workbook: WorkbookModel, sheetId: stri
   const patterns = vertical ? sourceColumns.map((_, col) => seedPattern(sourceRows.map((_, row) => sheetClipboardCellAt(snapshot, row, col))))
     : sourceRows.map((_, row) => seedPattern(sourceColumns.map((_, col) => sheetClipboardCellAt(snapshot, row, col))))
   const effectiveType = options.applyType ?? (patterns.every(pattern => pattern.preferredApplyType === 'COPY') ? 'COPY' : 'SERIES')
+  if (effectiveType !== 'ONLY_FORMAT') for (const cell of Object.values(original.cells)) {
+    const fixed = fixedFormulaRange(cell, cell.row, cell.col)
+    if (!fixed || !sheetRangesIntersect(fixed, source)) continue
+    const first = sourceRows.indexOf(fixed.startRow), last = sourceRows.indexOf(fixed.endRow)
+    if (first < 0 || last - first !== fixed.endRow - fixed.startRow || fixed.startCol < source.startCol || fixed.endCol > source.endCol) {
+      throw new RangeError('填充源不能只包含固定数组的一部分。')
+    }
+  }
   if (effectiveType !== 'NO_FORMAT') sheet.mergedRanges = sheet.mergedRanges.filter(merge => !ranges.some(range => sheetRangesIntersect(range, merge)))
   const changedPositions: Array<{ row: number; column: number }> = []
   for (const address of sheetRangePositions(destinationRows, destinationColumns,
@@ -208,10 +218,22 @@ export function* iterateSheetAutoFillPlan(workbook: WorkbookModel, sheetId: stri
     const { row, col, ordinal, sourceRowOffset, sourceColOffset, rowOffset: r, colOffset: c } = address
     const sourceRow = sourceRows[sourceRowOffset]!, sourceCol = sourceColumns[sourceColOffset]!
     const seed = sheetClipboardCellAt(snapshot, sourceRowOffset, sourceColOffset), existing = index.get(`${row}:${col}`)
+    const fixed = effectiveType !== 'ONLY_FORMAT' && readFixedFormulaSize(seed)
+    if (fixed) {
+      const endRow = destinationRows[r + fixed.rows - 1], endCol = destinationColumns[c + fixed.columns - 1]
+      if (endRow !== row + fixed.rows - 1 || endCol !== col + fixed.columns - 1
+        || original.mergedRanges.some(merge => sheetRangesIntersect(merge, { startRow: row, endRow, startCol: col, endCol }))) {
+        throw new RangeError('目标边界、筛选行或合并单元格会拆开固定数组。')
+      }
+    }
     const sourceIsVirtual = !snapshot.cells[`${sourceRowOffset}:${sourceColOffset}`]
     const targetStyle = resolveSheetCellStyle(original, row, col, existing, workbook)
     const spill = sheetClipboardSpillProjection(snapshot, destinationRows, destinationColumns, r, c, sheet.id,
       original.id, sourceRowOffset, sourceColOffset)
+    const owner = effectiveType !== 'ONLY_FORMAT' && readFormulaSpillOwner(seed)
+    if (owner && owner.sheetId === original.id && readFixedFormulaSize(original.cells[`${owner.row}:${owner.column}`]) && !spill.copiedSpillOwner) {
+      throw new RangeError('目标边界不能只接收固定数组的一部分。')
+    }
     let cell = createSheetClipboardPastedCell(seed, existing, { row, col }, effectiveType === 'ONLY_FORMAT' ? 'formats' : 'all', {
       date1904: workbook.date1904, region: options.region, rowDelta: row - sourceRow, columnDelta: col - sourceCol,
       sourceIsVirtual: effectiveType !== 'NO_FORMAT' && sourceIsVirtual, targetStyle,

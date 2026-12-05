@@ -3,14 +3,18 @@ import type { Disposable } from './events.ts'
 import { createOfficeParserClient, type ImportOptions, type OfficeParserClient } from '../services/wasmAdapter.ts'
 import { canNativeWorkbookStructure } from '../features/sheet-protection/workbook-native-capabilities.ts'
 import { canViewWorksheetProtection } from '../features/sheet-protection/range-protection.ts'
-import { applyExternalWorkbookLinkChange, captureExternalWorkbookCache, validateExternalRefreshSources, type ExternalWorkbookLinkChange, type ExternalWorkbookLinkSource } from '../features/sheet-workbench/sheet-external-link-service.ts'
+import { applyExternalWorkbookLinkChange, captureExternalWorkbookCache, resolvedExternalWorkbookSlots, validateExternalRefreshSources,
+  type ExternalWorkbookLinkChange, type ExternalWorkbookLinkSource } from '../features/sheet-workbench/sheet-external-link-service.ts'
 import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook-command-guards.ts'
 import { WORKBOOK_EXTERNAL_CACHE_CELLS, WORKBOOK_EXTERNAL_LINK_LIMIT, type WorkbookExternalLink } from '../domain/sheet-external-links.ts'
-import { openExternalLinkEditor, releaseExternalLinkEditors } from './sheet-external-link-editors.ts'
+import { forgetWorkbookExternalLinkStartup, openExternalLinkEditor, releaseExternalLinkEditors } from './sheet-external-link-editors.ts'
 
 export const WORKBOOK_EXTERNAL_LINK_COMMANDS = { open: 'sheet.operation.open-external-workbook-links', change: 'sheet.command.external-workbook-links' } as const
 export type ExternalWorkbookLinkCommandInput = ExternalWorkbookLinkChange & { unitId: string; expectedRevision?: number }
 export interface ExternalWorkbookLinkRuntime { file?: File; files?: readonly File[]; signal?: AbortSignal }
+export interface WorkbookExternalLinkSourceRequest { unitId: string; userId: string; slot: number; target: string; signal: AbortSignal }
+/** Instance-owned integrations may return a permitted File. No stored link is fetched by Office Studio. */
+export type WorkbookExternalLinkSourceResolver = (request: WorkbookExternalLinkSourceRequest) => File | undefined | Promise<File | undefined>
 const owners = new WeakMap<object, ExternalWorkbookLinkRuntime>()
 /** The source handle is local to a command owner, never sent to observers or history. */
 export function bindExternalWorkbookLinkRuntime<T extends object>(input: T, runtime: ExternalWorkbookLinkRuntime): T {
@@ -55,10 +59,11 @@ function commandInput(input: unknown): ExternalWorkbookLinkCommandInput {
   const value = input as ExternalWorkbookLinkCommandInput
   if (typeof value.unitId !== 'string' || !value.unitId.trim() || value.expectedRevision !== undefined && (!Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 0)) throw new TypeError('外部链接工作簿身份无效。')
   const id = { unitId: value.unitId, expectedRevision: value.expectedRevision }
-  if (value.kind === 'break') {
+  if (value.kind === 'break' || value.kind === 'refreshResolved' && value.slots !== undefined) {
     if (!Array.isArray(value.slots) || !value.slots.length || value.slots.length > WORKBOOK_EXTERNAL_LINK_LIMIT || value.slots.some(slot => !Number.isSafeInteger(slot) || slot < 1)) throw new TypeError('无效的链接编号。')
     return { ...id, kind: value.kind, slots: [...new Set(value.slots)] }
   }
+  if (value.kind === 'refreshResolved') return { ...id, kind: value.kind }
   if (value.kind === 'refreshAll') {
     if (!Array.isArray(value.sources) || !value.sources.length || value.sources.length > WORKBOOK_EXTERNAL_LINK_LIMIT) throw new TypeError('无效的链接源列表。')
     const sources = value.sources.map(entry => {
@@ -85,6 +90,7 @@ function commandInput(input: unknown): ExternalWorkbookLinkCommandInput {
 
 export function registerWorkbookExternalLinkCommands(api: OfficeStudio, parserFactory: () => OfficeParserClient = createOfficeParserClient): Disposable {
   const tasks = new Set<AbortController>()
+  const disposedWorkbook = api.events?.addEvent('WorkbookDisposed', ({ workbookId }) => forgetWorkbookExternalLinkStartup(api, workbookId))
   const registeredOpen = api.registerCommand<{ unitId: string }, boolean>(WORKBOOK_EXTERNAL_LINK_COMMANDS.open, input => {
     if (!input || typeof input.unitId !== 'string' || !api.getWorkbookModel(input.unitId) || api.isDisposed) return false
     api.assertContentReadAllowed(input.unitId)
@@ -109,7 +115,24 @@ export function registerWorkbookExternalLinkCommands(api: OfficeStudio, parserFa
     runtime?.signal?.addEventListener('abort', cancel, { once: true })
     try {
       let cache: WorkbookExternalLink | undefined, batch: Map<number, WorkbookExternalLink> | undefined
-      if (input.kind === 'refreshAll') {
+      if (input.kind === 'refreshResolved') {
+        const resolve = api.workbookExternalLinkSourceResolver
+        if (!resolve) throw new Error('没有配置受信任的工作簿链接源，请选择本地文件。')
+        batch = new Map()
+        let cells = 0, textUnits = 0
+        for (const { slot, target } of resolvedExternalWorkbookSlots(model!.externalLinks?.links ?? [], input.slots)) {
+          current()
+          const file = await resolve({ unitId, userId, slot, target, signal: controller.signal })
+          current()
+          if (!file) throw new Error(`没有为链接 [${slot}] 提供受信任的源文件；仍使用已有缓存。`)
+          const source = await parseExternalWorkbookFile(file, { signal: controller.signal, unitId, baseRevision: revision,
+            isCurrent: () => { current(); return true } }, parserFactory)
+          const receipt = await captureExternalWorkbookCache(source, userId, current)
+          for (const sheet of receipt.sheets) for (const cell of sheet.cells) { cells++; textUnits += cell.value?.length ?? 0 }
+          if (cells > WORKBOOK_EXTERNAL_CACHE_CELLS || textUnits > 64 * 1024 * 1024) throw new RangeError('全部链接的缓存超出容量。')
+          batch.set(slot, receipt)
+        }
+      } else if (input.kind === 'refreshAll') {
         validateExternalRefreshSources(model!.externalLinks?.links ?? [], input.sources)
         batch = await parseExternalWorkbookBatch(input.sources, runtime?.files ?? [], userId, {
           signal: controller.signal, unitId, baseRevision: revision, isCurrent: () => { current(); return true },
@@ -127,5 +150,5 @@ export function registerWorkbookExternalLinkCommands(api: OfficeStudio, parserFa
       })
     } finally { tasks.delete(controller); runtime?.signal?.removeEventListener('abort', cancel) }
   }, { asynchronous: true })
-  return { dispose: () => { registeredOpen.dispose(); registered.dispose(); for (const task of tasks) task.abort(); tasks.clear(); releaseExternalLinkEditors(api) } }
+  return { dispose: () => { registeredOpen.dispose(); registered.dispose(); disposedWorkbook?.dispose(); for (const task of tasks) task.abort(); tasks.clear(); releaseExternalLinkEditors(api) } }
 }

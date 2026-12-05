@@ -4,14 +4,36 @@ import { assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeContains
 import { assertFormulaSpillContentEdit, sheetFormulaSpillRanges } from './sheet-formula-spill-protection.ts'
 import type { SheetTextImportPreview } from './sheet-text-import.ts'
 import { setSheetCellStyleProperties } from './sheet-style-inheritance.ts'
+import { DateSystem } from './number-format-engine/date-system.ts'
+import { excelDateTimePartsToSerial, translateExcelCalendarSerial } from './number-format-engine/serial-date.ts'
 
 export const SHEET_XML_IMPORT_MAX_BYTES = 16 * 1024 * 1024
 export const SHEET_XML_IMPORT_MAX_CELLS = 250_000
+export type SheetXmlDateOrder = 'iso' | 'dmy' | 'mdy' | 'ymd'
 export interface SheetXmlImportPlan { range: CellRange; affected: CellRange[]; source: SpreadsheetSheet; preview: SheetTextImportPreview }
 export interface SheetXmlImportResult { changed: boolean; sheetId: string; range: CellRange; rowCount: number; columnCount: number }
 
+const regionalDate = /^(\d{1,4})([./-])(\d{1,2})\2(\d{1,4})(?:[Tt ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?)?$/u
+/** Interpret only full civil dates under an explicit order. A zone, partial date, invalid leap day or formula-like text stays text. */
+function regionalXmlDate(text: string, order: Exclude<SheetXmlDateOrder, 'iso'>): { value: number; format: string } | undefined {
+  const match = regionalDate.exec(text.trim())
+  if (!match) return undefined
+  const digits = [match[1]!, match[3]!, match[4]!]
+  const yearText = digits[order.indexOf('y')]!, monthText = digits[order.indexOf('m')]!, dayText = digits[order.indexOf('d')]!
+  if (yearText.length !== 4 || monthText.length > 2 || dayText.length > 2) return undefined
+  const [year, month, day] = [Number(yearText), Number(monthText), Number(dayText)]
+  if (day < 1 || year === 1900 && month === 2 && day === 29) return undefined
+  const fraction = match[8], value = excelDateTimePartsToSerial({ year, month, day,
+    hours: Number(match[5] ?? 0), minutes: Number(match[6] ?? 0), seconds: Number(match[7] ?? 0),
+    fractionalSecond: fraction ? Number(`0.${fraction}`) : 0 }, { dateSystem: DateSystem.Date1900 })
+  if (value === null) return undefined
+  const separator = match[2]!, date = [...order].map(part => part === 'y' ? 'yyyy' : part.repeat(2)).join(separator)
+  return { value, format: date + (match[5] ? ' hh:mm' : '') + (match[7] ? ':ss' : '') + (fraction ? `.${'0'.repeat(fraction.length)}` : '') }
+}
+
 /** Model preparation is cooperative and independent of a mounted workbench. */
-export async function planSheetXmlImport(target: SpreadsheetSheet, source: SpreadsheetSheet, origin: CellRange, current: (ranges?: readonly CellRange[]) => void): Promise<SheetXmlImportPlan> {
+export async function planSheetXmlImport(target: SpreadsheetSheet, source: SpreadsheetSheet, origin: CellRange, current: (ranges?: readonly CellRange[]) => void,
+  dateOrder: SheetXmlDateOrder = 'iso'): Promise<SheetXmlImportPlan> {
   current()
   const height = source.metadata?.xmlDataExtent as { rows?: number; columns?: number } | undefined
   // Normalized parser sheets have a minimum viewport size. The authored XML
@@ -30,6 +52,22 @@ export async function planSheetXmlImport(target: SpreadsheetSheet, source: Sprea
     if (sheetRangeContainsCell(range, cell.row, cell.col) && (cell.formula || cell.value != null && cell.value !== '' || cell.richText?.some(run => run.text) || cell.image || cell.metadata?.publicBody)) overwriteCount++
     if (++work % 4096 === 0) { await new Promise<void>(resolve => setTimeout(resolve, 0)); current(affected) }
   }
+  if (dateOrder !== 'iso') {
+    let normalized: SpreadsheetSheet['cells'] | undefined
+    for (const key in source.cells) {
+      const cell = source.cells[key]!
+      if (cell.row > 0 && typeof cell.value === 'string') {
+        const date = regionalXmlDate(cell.value, dateOrder)
+        if (date) {
+          normalized ??= { ...source.cells }
+          normalized[key] = { ...cell, value: date.value, dataType: 'number', display: cell.value,
+            authoredStyle: { ...cell.authoredStyle, numberFormat: date.format }, metadata: { ...cell.metadata, xmlDataDate1900: true } }
+        }
+      }
+      if (++work % 4096 === 0) { await new Promise<void>(resolve => setTimeout(resolve, 0)); current(affected) }
+    }
+    if (normalized) source = { ...source, cells: normalized }
+  }
   const previewRows = Array.from({ length: Math.min(rows, 20) }, (_, row) => Array.from({ length: Math.min(columns, 12) }, (_, column) => {
     const cell = source.cells[`${row}:${column}`]
     return String(cell?.display ?? cell?.value ?? '').slice(0, 4096)
@@ -47,7 +85,7 @@ function importedCell(previous: SpreadsheetCell | undefined, source: Spreadsheet
   }
   let value = source?.value ?? null
   if (typeof value === 'number' && source?.metadata?.xmlDataDate1900 === true && date1904) {
-    value -= value < 60 ? 1461 : 1462
+    value = translateExcelCalendarSerial(value, DateSystem.Date1900, DateSystem.Date1904)
   }
   const result = { ...cell, value, formula: null, display: source?.display ?? '',
     dataType: source?.dataType ?? 'blank', cachedDataType: null }

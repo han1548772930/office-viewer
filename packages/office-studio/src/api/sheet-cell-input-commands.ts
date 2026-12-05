@@ -33,7 +33,7 @@ export function registerSheetCellInputCommands(api: OfficeStudio): Disposable {
         || api.currentUserId !== userId || api.editor.history.units[input.unitId] !== historyOwner
         || api.editor.history.captureSavepoint(input.unitId).generation !== history.generation
         || workbookCommandParamsSignature(params) !== signature
-        || input.navigation && workbookCommandParamsSignature(api.getSelectionState(input.unitId, input.sheetId)) !== selectionSignature) {
+        || (input.navigation || input.arrayRange && input.session) && workbookCommandParamsSignature(api.getSelectionState(input.unitId, input.sheetId)) !== selectionSignature) {
         throw new Error('输入目标、选区、用户或内容版本已更改，草稿已保留。')
       }
     }
@@ -57,7 +57,7 @@ export function registerSheetCellInputCommands(api: OfficeStudio): Disposable {
       startRow: plan.navigation.row, endRow: plan.navigation.row, startColumn: plan.navigation.column, endColumn: plan.navigation.column,
       rangeType: 0 }], activeRangeIndex: 0, primary: { ...plan.navigation } } : undefined
     let changed = false
-    if (plan.result.changed) changed = api.commitWorkbookCandidate(input.unitId, '编辑单元格', plan.workbook,
+    if (plan.result.changed) changed = api.commitWorkbookCandidate(input.unitId, input.arrayRange ? '固定数组公式' : '编辑单元格', plan.workbook,
     { expectedRevision: revision, expectedHistoryGeneration: history.generation, assertCurrent: assertPlanCurrent,
       preserveStyleInheritance: true, prepareView: model => { toExcelWorkbookView(model) },
       ...(selection && after ? { selections: { sheetId: input.sheetId, before: selection, after } } : {}) })

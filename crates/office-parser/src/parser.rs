@@ -735,6 +735,7 @@ fn parse_document_impl(
             document_compatibility,
             document_mail_merge_connection,
             document_revisions,
+            document_author_properties: docx_package.as_ref().and_then(document_revisions::author_properties),
             document_drawing_carrier_sources: std::mem::take(
                 &mut shape_restoration.carrier_sources,
             ),
@@ -990,9 +991,9 @@ fn insert_paragraph_breaks(document: &mut StructuredDocument, source_model: &duk
             let Some(xml) = paragraph.source_xml.as_deref() else {
                 continue;
             };
-            let break_type = match word_break_type(xml) {
-                Ok(Some(break_type)) => break_type,
-                Ok(None) => continue,
+            let breaks = match word_breaks(xml) {
+                Ok(breaks) if breaks.requires_native_semantics => breaks,
+                Ok(_) => continue,
                 Err(()) => {
                     document.warnings.push(format!(
                         "Could not read a manual break in {} paragraph {}.",
@@ -1002,24 +1003,30 @@ fn insert_paragraph_breaks(document: &mut StructuredDocument, source_model: &duk
                 }
             };
             if let Some(block) = paragraph_break_target(&mut document.blocks, &address) {
-                if !block.content.trim().is_empty() {
-                    document.warnings.push(format!("Manual break in {} paragraph {} shares a paragraph with text and was retained as a line break.", address.story, address.node_id));
-                    continue;
-                }
                 let Ok(mut details) = serde_json::to_value(&block.details) else {
                     continue;
                 };
                 let Some(properties) = details.as_object_mut() else {
                     continue;
                 };
-                properties.insert(break_type.into(), json!(true));
-                // Keep the original paragraph identity, native properties, note
-                // marker and exact OPC source; only its structural kind changes.
+                // Duke projects all run break types to LF. Keep them out of
+                // operations that would reserialize their text as an ordinary break.
+                properties.insert("nativeComplexInlineBreak".into(), json!(true));
+                if let Some(break_type) = breaks.visible_structure {
+                    if block.content.trim().is_empty() {
+                        properties.insert(break_type.into(), json!(true));
+                        block.content.clear();
+                        block.words = None;
+                    } else {
+                        document.warnings.push(format!("Manual break in {} paragraph {} shares a paragraph with text and was retained as a line break.", address.story, address.node_id));
+                    }
+                }
                 block.details = BlockDetails::Raw(details);
-                block.content.clear();
-                block.words = None;
                 continue;
             }
+            let Some(break_type) = breaks.visible_structure else {
+                continue;
+            };
             // Retain the existing recovery for an omitted top-level body leaf.
             let node_index = (address.story == "body")
                 .then(|| {
@@ -1116,37 +1123,70 @@ fn section_break_type(xml: Option<&str>) -> Result<&'static str, ()> {
     }
 }
 
-fn word_break_type(xml: &str) -> Result<Option<&'static str>, ()> {
+#[derive(Default)]
+struct WordBreaks {
+    visible_structure: Option<&'static str>,
+    requires_native_semantics: bool,
+}
+
+// ONLYOFFICE core 17bd0351, Logic/RunContent.cpp CBr and BinaryWriterD.cpp:
+// the default textWrapping/none differs from page, column and wrapping clears.
+fn word_breaks(xml: &str) -> Result<WordBreaks, ()> {
+    let mut breaks = WordBreaks::default();
+    if !xml.contains("br") && !xml.contains("ptab") {
+        return Ok(breaks);
+    }
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
+    let mut removed_depth = 0usize;
     loop {
-        match reader.read_event() {
-            Ok(Event::Start(element) | Event::Empty(element))
-                if local_name(element.name().as_ref().as_bytes()) == b"br" =>
+        let event = reader.read_event().map_err(|_| ())?;
+        match event {
+            Event::Start(ref element)
+                if matches!(element.name().as_ref().as_bytes(), b"w:del" | b"w:moveFrom") =>
             {
-                let value = element
-                    .attributes()
-                    .with_checks(false)
-                    .filter_map(Result::ok)
-                    .find(|attribute| local_name(attribute.key.as_ref().as_bytes()) == b"type")
-                    .and_then(|attribute| {
-                        attribute
-                            .normalized_value_with(
-                                XmlVersion::Implicit1_0,
-                                1,
-                                quick_xml::escape::resolve_xml_entity,
-                            )
-                            .ok()
-                            .map(|value| value.into_owned())
-                    });
-                match value.as_deref() {
-                    Some("page") => return Ok(Some("pageBreak")),
-                    Some("column") => return Ok(Some("columnBreak")),
+                removed_depth += 1;
+            }
+            Event::End(element)
+                if matches!(element.name().as_ref().as_bytes(), b"w:del" | b"w:moveFrom") =>
+            {
+                removed_depth = removed_depth.saturating_sub(1);
+            }
+            Event::Start(element) | Event::Empty(element) => {
+                match element.name().as_ref().as_bytes() {
+                    b"w:ptab" => breaks.requires_native_semantics = true,
+                    b"w:br" => {
+                        for attribute in element.attributes() {
+                            let attribute = attribute.map_err(|_| ())?;
+                            let name = attribute.key.as_ref().as_bytes();
+                            if !matches!(name, b"w:type" | b"w:clear" | b"type" | b"clear") {
+                                if !name.starts_with(b"xmlns") {
+                                    breaks.requires_native_semantics = true;
+                                }
+                                continue;
+                            }
+                            let value = attribute
+                                .normalized_value_with(
+                                    XmlVersion::Implicit1_0,
+                                    1,
+                                    quick_xml::escape::resolve_xml_entity,
+                                )
+                                .map_err(|_| ())?;
+                            let structure = match (local_name(name), value.as_ref()) {
+                                (b"type", "page") => Some("pageBreak"),
+                                (b"type", "column") => Some("columnBreak"),
+                                (b"type", "textWrapping") | (b"clear", "none") => continue,
+                                _ => None,
+                            };
+                            if removed_depth == 0 && breaks.visible_structure.is_none() {
+                                breaks.visible_structure = structure;
+                            }
+                            breaks.requires_native_semantics = true;
+                        }
+                    }
                     _ => {}
                 }
             }
-            Ok(Event::Eof) => return Ok(None),
-            Err(_) => return Err(()),
+            Event::Eof => return Ok(breaks),
             _ => {}
         }
     }
@@ -2408,6 +2448,39 @@ mod tests {
             "{payload:#}"
         );
         assert_eq!(blocks[1]["content"], "x^2");
+    }
+
+    #[test]
+    fn native_break_semantics_are_not_confused_with_the_plain_word_line_break() {
+        let document_xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+            <w:p><w:r><w:t>Text before</w:t><w:tab/><w:br w:type="textWrapping" w:clear="none"/><w:t>ordinary</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Text before</w:t><w:br w:type="page"/><w:t>physical</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Text before</w:t><w:br w:clear="right"/><w:t>cleared</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Positioned</w:t><w:ptab w:alignment="center" w:relativeTo="margin"/><w:t>tab</w:t></w:r></w:p>
+            <w:p><w:del w:id="1" w:author="Word"><w:r><w:br w:type="column"/></w:r></w:del></w:p>
+            <w:sectPr/></w:body></w:document>"#;
+        let package = create_minimal_docx_package(Some(document_xml));
+        let bytes = package_to_bytes(&package).expect("DOCX fixture should serialize");
+        let envelope = parse_office_bytes(&bytes, "native-run-breaks.docx")
+            .expect("the Word run types should reopen");
+        let payload = serde_json::to_value(envelope).expect("parse envelope should serialize");
+        let blocks = payload["payload"]["data"]["blocks"]
+            .as_array()
+            .expect("body paragraphs");
+        assert_eq!(blocks[0]["content"], "Text before\t\nordinary");
+        assert_eq!(
+            blocks[0]["details"]["nativeComplexInlineBreak"],
+            Value::Null
+        );
+        for block in &blocks[1..4] {
+            assert_eq!(block["details"]["nativeComplexInlineBreak"], true);
+        }
+        assert!(
+            !blocks
+                .iter()
+                .any(|block| block["details"]["columnBreak"] == true),
+            "a removed column break must not create a live structural break"
+        );
     }
 
     #[test]

@@ -162,7 +162,7 @@ export async function calculateSheetRange(loaded: LoadedComputeWasm, task: Sheet
     } else {
       const incoming = await readClipboard()
       const plan = await drain(iterateSheetClipboardPastePlan(workbook, request.target, incoming, request.mode,
-        { userId: task.params.userId, region: task.params.region, sourceHistoryGeneration: request.sourceHistoryGeneration }))
+        { userId: task.params.userId, region: task.params.region, sourceHistoryGeneration: request.sourceHistoryGeneration, linkSourceName: request.linkSourceName }))
       details.paste = { result: plan.result, affectedRanges: {}, valueRanges: {}, columnWidthRanges: {}, originalSheetIds: [],
         metadataChanged: plan.metadataChanged, resourcesChanged: !!plan.workbookResources, stylesChanged: false }
       if (task.clipboardText) { clipboard = incoming; const { cells: _cells, ...envelope } = incoming; details.paste.envelope = envelope }

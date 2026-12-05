@@ -12,6 +12,7 @@ export const SHEET_CLIPBOARD_PASTE_OPTIONS = [
   { mode: 'exceptBorders', label: '保留目标边框粘贴', translationKey: 'sheet.context-menu.paste-except-borders' },
   { mode: 'formulas', label: '仅粘贴公式', translationKey: 'sheet.context-menu.paste-formulas' },
   { mode: 'comments', label: '仅粘贴批注和评论', translationKey: 'sheet.context-menu.paste-comments' },
+  { mode: 'link', label: '粘贴链接', translationKey: 'sheet.context-menu.paste-link' },
 ] as const satisfies readonly { mode: SheetPasteMode; label: string; translationKey: string }[]
 
 export function sheetClipboardGridRange(range: CellRange): GridRange {

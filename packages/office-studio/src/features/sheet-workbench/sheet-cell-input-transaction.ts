@@ -10,6 +10,10 @@ import { assertSheetClipboardWorkbookChangesEditable } from './sheet-clipboard-p
 import { validateSheetRangeChangedValues } from './sheet-range-editor-validation.ts'
 import { applyWorkbookTableConfigResources } from './sheet-table-config-resources.ts'
 import { normalizeSheetSelection, resolveVisibleSheetSelection, type SheetSelectionState } from './sheet-selection.ts'
+import { clearSpreadsheetCellContent } from './sheet-clear-command.ts'
+import { sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
+import { recalculateWorkbookFormulas } from '../formula/formula-engine.ts'
+import { sheetFormulaHostPolicy } from './sheet-formula-policy.ts'
 
 export interface SheetCellInputTransactionPlan {
   workbook: WorkbookModel
@@ -43,8 +47,13 @@ export function planSheetCellInputTransaction(workbook: WorkbookModel, input: Sh
   // structural candidate when Tab appends a row.
   let candidate = plan.result.changed ? cloneModel(workbook) : workbook
   if (plan.result.changed && plan.cell) {
-    candidate.sheets.find(sheet => sheet.id === input.sheetId)!.cells[plan.cell.id] = cloneModel(plan.cell)
-    if (!plan.formattingOnly) {
+    const sheet = candidate.sheets.find(sheet => sheet.id === input.sheetId)!
+    const array = input.arrayRange
+    if (array) for (const [key, cell] of Object.entries(sheet.cells)) {
+      if (key !== plan.cell.id && sheetRangeContainsCell(array, cell.row, cell.col)) sheet.cells[key] = clearSpreadsheetCellContent(cell)
+    }
+    sheet.cells[plan.cell.id] = cloneModel(plan.cell)
+    if (!array && !plan.formattingOnly) {
       const { row, column } = plan.position
       const expansion = applySheetTableWriteExpansion(candidate, workbook, { sheetId: input.sheetId, source: 'input',
         ranges: [{ startRow: row, endRow: row, startCol: column, endCol: column }] })
@@ -68,13 +77,20 @@ export function planSheetCellInputTransaction(workbook: WorkbookModel, input: Sh
     result: { ...plan.result, changed: false } }
   const affected = assertSheetClipboardWorkbookChangesEditable(workbook, candidate, defaults.userId)
   for (const [sheetId, ranges] of Object.entries(structuralAffected)) affected[sheetId] = compactSheetClipboardRanges([...(affected[sheetId] ?? []), ...ranges])
+  if (input.arrayRange) affected[input.sheetId] = compactSheetClipboardRanges([...(affected[input.sheetId] ?? []), input.arrayRange])
+  // Only intersecting validation rules require the calculated output before the
+  // transaction commits; the preview is never the author/history candidate.
+  const array = input.arrayRange, targetSheet = workbook.sheets.find(sheet => sheet.id === input.sheetId)
+  const validationCandidate = array && plan.cell?.formula
+    && targetSheet?.dataValidations?.some(rule => rule.ranges.some(range => sheetRangesIntersect(range, array)))
+    ? recalculateWorkbookFormulas(candidate, undefined, { ...sheetFormulaHostPolicy(defaults.userId), initialCalculation: 'whenEmpty' }).workbook : candidate
   const validations = workbook.sheets.map(sheet => {
     const key = `${plan.position.row}:${plan.position.column}`
     // Inline formatting keeps the pre-existing value's validation status.
     // Appended/generated cells still validate against their real old values.
     const before = plan.formattingOnly && sheet.id === input.sheetId ? { ...sheet, cells: { ...sheet.cells,
       [key]: candidate.sheets.find(next => next.id === sheet.id)!.cells[key]! } } : sheet
-    return validateSheetRangeChangedValues(before, candidate, sheet.id, defaults)
+    return validateSheetRangeChangedValues(before, sheet.id === input.sheetId ? validationCandidate : candidate, sheet.id, defaults)
   })
   const issues = validations.flatMap(validation => validation.issues)
   if (validations.some(validation => validation.blocked)) {

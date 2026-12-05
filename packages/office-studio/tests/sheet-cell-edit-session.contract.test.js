@@ -148,6 +148,7 @@ describe('cell edit input', () => {
     for (const [event, action] of [
       [{ key: 'Enter', altKey: true }, 'line-break'], [{ key: 'Enter', altKey: true, shiftKey: true }, 'line-break'],
       [{ key: 'Enter', ctrlKey: true }, 'commit'], [{ key: 'Enter', metaKey: true }, 'commit'],
+      [{ key: 'Enter', ctrlKey: true, shiftKey: true }, 'commit-array'],
       [{ key: 'Enter' }, 'next-row'], [{ key: 'Enter', shiftKey: true }, 'previous-row'],
       [{ key: 'Tab' }, 'next-column'], [{ key: 'Tab', shiftKey: true }, 'previous-column'],
       [{ key: 'Escape' }, 'cancel'],

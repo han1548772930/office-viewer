@@ -1,6 +1,6 @@
 import type { DocumentModel, InlineRun } from '../domain/model'
 import { blockAtPoint, runText, sliceRuns } from '../features/document/model/document-model'
-import { canTrackDocumentInlineRuns, documentRevisionTargets, setDocumentRevisionState, sortDocumentRevisions,
+import { canTrackDocumentInlineRuns, documentRevisionInlineText, documentRevisionTargets, setDocumentRevisionState, sortDocumentRevisions,
   type DocumentRevisionState, type DocumentTrackedRevision } from '../features/document/model/document-revisions'
 import { normalizeNativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../features/document/model/document-review-protection'
 import { isDocumentTextBoundary } from '../features/document/model/document-story'
@@ -30,11 +30,11 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     const text = block && runText(block.runs), captured = string(revision.text)
     const { start, end } = ref, kind = revision.kind
     let supported: DocumentTrackedRevision | undefined
-    if (block && text !== undefined && revision.scope === 'text' && refs.length === 1 && ref.story === 'body'
+    if (block && !block.metadata.nativeComplexInlineBreak && text !== undefined && revision.scope === 'text' && refs.length === 1 && ref.story === 'body'
       && ref.offsetEncoding === 'utf-16' && typeof start === 'number' && typeof end === 'number' && start <= end
       && isDocumentTextBoundary(text, start) && isDocumentTextBoundary(text, end) && captured?.length) {
       const anchor = { id, blockId: block.id, author: string(revision.author) ?? '', date: string(revision.date), startOffset: start, endOffset: end }
-      if (kind === 'insertion' && start < end && captured === text.slice(start, end) && canTrackDocumentInlineRuns(sliceRuns(block.runs, start, end))) {
+      if (kind === 'insertion' && start < end && captured === text.slice(start, end) && canTrackDocumentInlineRuns(sliceRuns(block.runs, start, end), true)) {
         supported = { ...anchor, kind }
       } else if (kind === 'deletion' && start === end) {
         const content = rows(revision.content), children = rows(record(content[0]).children)
@@ -43,7 +43,9 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
           return run.type === 'text' && run.fieldInstruction === undefined && run.noteReference === undefined
         })) {
           const runs = children.map((run, i) => normalizeRun(run, `${id}-removed-${i}`))
-          if (runText(runs) === captured && canTrackDocumentInlineRuns(runs)) supported = { ...anchor, kind, runs }
+          if (runText(runs) === captured && canTrackDocumentInlineRuns(runs, true)) {
+            supported = { ...anchor, kind, runs: runs.map(run => ({ ...run, text: documentRevisionInlineText(run.text) })) }
+          }
         }
       }
     }

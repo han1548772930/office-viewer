@@ -93,8 +93,8 @@ export interface SheetRangeIndexNode {
   left?: SheetRangeIndexNode
   right?: SheetRangeIndexNode
 }
-/** One disjoint rectangle index serves overlap checks and sparse merge members. */
-export function* iterateSheetCommandRangeIndex(ranges: readonly CellRange[]): Generator<number, SheetRangeIndexNode | undefined> {
+/** One disjoint rectangle index serves merge members and fixed native arrays. */
+export function* iterateSheetCommandRangeIndex(ranges: readonly CellRange[], overlapMessage = '合并区域不能交叉。'): Generator<number, SheetRangeIndexNode | undefined> {
   let work = 0
   function* build(entries: Array<{ range: CellRange; index: number }>): Generator<number, SheetRangeIndexNode | undefined> {
     if (!entries.length) return undefined
@@ -109,7 +109,7 @@ export function* iterateSheetCommandRangeIndex(ranges: readonly CellRange[]): Ge
     }
     crossing.sort((first, second) => first.range.startCol - second.range.startCol)
     for (let index = 1; index < crossing.length; index++) {
-      if (crossing[index - 1]!.range.endCol >= crossing[index]!.range.startCol) throw new RangeError('合并区域不能交叉。')
+      if (crossing[index - 1]!.range.endCol >= crossing[index]!.range.startCol) throw new RangeError(overlapMessage)
       if (++work % 512 === 0) yield work
     }
     return { center, crossing, left: yield* build(left), right: yield* build(right) }
@@ -131,7 +131,7 @@ export function* sheetCommandRangeIndexIntersections(node: SheetRangeIndexNode |
   if (range.startRow < node.center) yield* sheetCommandRangeIndexIntersections(node.left, range)
   if (range.endRow > node.center) yield* sheetCommandRangeIndexIntersections(node.right, range)
 }
-function indexedRangeAt(node: SheetRangeIndexNode | undefined, row: number, col: number): number | undefined {
+export function sheetCommandRangeIndexAt(node: SheetRangeIndexNode | undefined, row: number, col: number): number | undefined {
   if (!node) return undefined
   let low = 0, high = node.crossing.length
   while (low < high) {
@@ -141,7 +141,7 @@ function indexedRangeAt(node: SheetRangeIndexNode | undefined, row: number, col:
   }
   const candidate = node.crossing[low - 1]
   if (candidate && sheetRangeContainsCell(candidate.range, row, col)) return candidate.index
-  return indexedRangeAt(row < node.center ? node.left : node.right, row, col)
+  return sheetCommandRangeIndexAt(row < node.center ? node.left : node.right, row, col)
 }
 /** Partition sparse cells once into disjoint merge rectangles, without scanning the whole sheet for each merge. */
 export function partitionSheetCommandCells<C extends { row: number; col: number }>(ranges: readonly CellRange[], cells: readonly C[]): C[][] {
@@ -152,7 +152,7 @@ export function* iteratePartitionSheetCommandCells<C extends { row: number; col:
   const groups: C[][] = ranges.map(() => [])
   let work = 0
   for (const cell of cells) {
-    const index = indexedRangeAt(root, cell.row, cell.col)
+    const index = sheetCommandRangeIndexAt(root, cell.row, cell.col)
     if (index !== undefined) groups[index]!.push(cell)
     if (++work % 512 === 0) yield work
   }

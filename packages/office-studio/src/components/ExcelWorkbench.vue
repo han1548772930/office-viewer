@@ -116,6 +116,7 @@ import { FormulaRecalculationService } from '../features/formula/formula-recalcu
 import type { WorkbookFormulaTaskState } from '../features/formula/formula-task-store.ts'
 import { SheetViewFormulaCoordinator } from '../features/sheet-workbench/sheet-view-formula-coordinator.ts'
 import { formulaSpillEditorKey } from '../features/sheet-workbench/sheet-formula-spill-protection.ts'
+import { fixedFormulaRange, isNativeArrayFormula } from '../features/formula/formula-fixed-array.ts'
 import { effectiveFormulaHyperlink } from '../features/formula/formula-presentation.ts'
 import { type SheetBorderOptions } from '../features/sheet-workbench/sheet-toolbar-format'
 import { classifySheetNumberFormat } from '../features/sheet-workbench/sheet-number-format'
@@ -1751,7 +1752,8 @@ const xmlImportUi = useSheetXmlImport({
 const externalLinksUi = useSheetExternalLinks({
   studio: () => props.studio, view: () => workbook.value, userId: () => userId.value, region: () => officeRegion.value,
   sheetId: () => activeSheetId.value, active: () => workbenchActive.value,
-  allowed: () => !!activeSheet.value && canEditWorksheetProtection(activeSheet.value, userId.value) && workbookStructureEditable.value
+  startupReady: () => !editingKey.value,
+  allowed: () => !props.studio?.isReadOnly && !!activeSheet.value && canEditWorksheetProtection(activeSheet.value, userId.value) && workbookStructureEditable.value
     && !editComposing.value && !dataToolDialogs.blocked('externalLinks') && !dataPanelHostBlocked.value && !dataPanelOpen.value && !quickSortRequest.value,
   finishEdit,
   refresh: (model, owner) => {
@@ -2730,13 +2732,13 @@ async function removeChart(chartId: string) {
 function setCellValue(key: string, value: string, region: string = officeRegion.value, date1904 = activeDate1904.value,
   currentYear = new Date().getFullYear(), session?: SheetCellEditSession, editTrace?: SheetCellInputEditTrace, inlineFormats?: SheetCellInlineFormatEdit[],
   navigation?: 'tab' | 'shift-tab', commandInput?: SheetCellInputCommandInput,
-  retry?: (input: SheetCellInputCommandInput) => void): SheetCellInputCommandResult | undefined {
+  retry?: (input: SheetCellInputCommandInput) => void, arrayRange?: SheetCellInputCommandInput['arrayRange']): SheetCellInputCommandResult | undefined {
   const sheet = activeSheet.value
   if (!sheet || sheet.chartSheet) return undefined
   const unitId = workbook.value.id, [column, row] = splitKey(key)
   const input: SheetCellInputCommandInput = commandInput ?? { unitId: unitId ?? 'standalone-input', sheetId: sheet.id,
     row: row - 1, column, input: value, region, date1904, currentYear, ...(session ? { session } : {}), ...(editTrace ? { editTrace } : {}),
-    ...(inlineFormats?.length ? { inlineFormats } : {}), ...(navigation ? { navigation } : {}) }
+    ...(inlineFormats?.length ? { inlineFormats } : {}), ...(navigation ? { navigation } : {}), ...(arrayRange ? { arrayRange } : {}) }
   const studio = props.studio
   const sameTarget = () => props.studio === studio && workbook.value.id === unitId && activeSheetId.value === sheet.id
     && workbenchActive.value && (!studio || !unitId || studio.activeWorkbookId === unitId && studio.editor.state.activeKind === 'workbook'
@@ -3013,9 +3015,9 @@ function handleCellNativeInput(event: SheetCellNativeInputEvent): void {
   formulaEditorComposing.value = recorder.compositionHost === 'formula'
 }
 
-function finishFormulaEdit(navigation?: { key: 'Enter' | 'Tab'; shift: boolean }) {
+function finishFormulaEdit(navigation?: { key: 'Enter' | 'Tab'; shift: boolean }, array = false) {
   let handled = false
-  if (!finishEdit(navigation?.key === 'Tab' ? navigation.shift ? 'shift-tab' : 'tab' : undefined, undefined, (_result, applied) => { handled = applied })) return
+  if (!finishEdit(navigation?.key === 'Tab' ? navigation.shift ? 'shift-tab' : 'tab' : undefined, undefined, (_result, applied) => { handled = applied }, array)) return
   if (navigation && !handled) moveSelectionForShortcut(navigation.key, navigation.shift, navigation.key === 'Tab')
   if (workbenchActive.value && (!props.studio || props.studio.activeWorkbookId === workbook.value.id
     && props.studio.editor.state.activeKind === 'workbook')) spreadsheetCanvas.value?.focus()
@@ -3049,7 +3051,7 @@ function inputNavigationState(): string {
 }
 
 function finishEdit(navigation?: 'tab' | 'shift-tab', commandInput?: SheetCellInputCommandInput,
-  applied?: (result: SheetCellInputCommandResult, handled: boolean) => void): boolean {
+  applied?: (result: SheetCellInputCommandResult, handled: boolean) => void, array = false): boolean {
   if (!editingKey.value) return true
   if (tableInputConfirmation.pending.value && !commandInput) return false
   if (editComposing.value) return false
@@ -3070,13 +3072,26 @@ function finishEdit(navigation?: 'tab' | 'shift-tab', commandInput?: SheetCellIn
   const tableNavigation = navigation ? hasTableTabNavigation(navigation === 'shift-tab') : false
   const trace = editRecorder?.trace
   if (!session) return false
+  let arrayRange: SheetCellInputCommandInput['arrayRange']
+  if (array) {
+    const draft = editValue.value.trim(), source = getCell(editingKey.value)
+    if (draft.startsWith('=') || !draft && isNativeArrayFormula(source)) {
+      const ranges = selectedModelRanges()
+      if (ranges.length !== 1) { emit('notify', { type: 'warning', message: '请选择一个连续的固定数组结果区域。' }); return false }
+      arrayRange = ranges[0]!
+      if (arrayRange.startRow === arrayRange.endRow && arrayRange.startCol === arrayRange.endCol) {
+        const [column, row] = splitKey(editingKey.value)
+        arrayRange = fixedFormulaRange(source, row - 1, column) ?? arrayRange
+      }
+    }
+  }
   const result = setCellValue(editingKey.value, editValue.value, session.region, session.date1904, session.currentYear, session, trace,
     trace ? editInlineDraft?.formats(trace) : undefined, navigation, commandInput, confirmed => {
       let handled = false
       if (!finishEdit(navigation, confirmed, (_result, applied) => { handled = applied })) return
       if (navigation && !handled) moveSelectionForShortcut('Tab', navigation === 'shift-tab', true)
       spreadsheetCanvas.value?.focus()
-    })
+    }, arrayRange)
   if (!result) return false
   if (editSession.value !== session || workbook.value.id !== session.documentId || activeSheetId.value !== session.sheetId) return false
   applied?.(result, inputNavigationApplied(result) || tableNavigation)
@@ -3225,8 +3240,8 @@ function handleGridKeydown(event: KeyboardEvent) {
       event.preventDefault()
       let handled = false
       if (!finishEdit(action === 'next-column' ? 'tab' : action === 'previous-column' ? 'shift-tab' : undefined,
-        undefined, (_result, applied) => { handled = applied })) return
-      if (action !== 'commit' && !handled) moveSelectionForShortcut(action === 'next-column' || action === 'previous-column' ? 'Tab' : 'Enter',
+        undefined, (_result, applied) => { handled = applied }, action === 'commit-array')) return
+      if (action !== 'commit' && action !== 'commit-array' && !handled) moveSelectionForShortcut(action === 'next-column' || action === 'previous-column' ? 'Tab' : 'Enter',
         action === 'previous-column' || action === 'previous-row', action === 'next-column' || action === 'previous-column')
       spreadsheetCanvas.value?.focus()
     }
@@ -5226,7 +5241,8 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerSourceRange" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
     <SheetQuickSortRangeDialog v-if="quickSortRequest" :request="quickSortRequest" :editable="quickSortEditable" @choose="chooseQuickSortRange" />
     <SheetExternalLinksDialog :open="externalLinksUi.open.value" :links="externalLinksUi.links.value" :mode="externalLinksUi.mode.value"
-      :busy="externalLinksUi.busy.value" :error="externalLinksUi.error.value" :can-open-source="Boolean(studio)" @close="externalLinksUi.close"
+      :busy="externalLinksUi.busy.value" :error="externalLinksUi.error.value" :can-open-source="Boolean(studio)" :startup="externalLinksUi.startup.value"
+      :resolver-available="externalLinksUi.resolverAvailable.value" @close="externalLinksUi.close"
       @closed="workbenchActive && spreadsheetCanvas?.focus()" @run="externalLinksUi.run" />
     <SheetCellNoteDialog :open="!!cellNoteSession" :address="cellNoteSession?.key" :note="cellNoteSession?.note" :anchors="cellNoteSession?.anchors ?? []"
       :editable="!!cellNoteSession && selectedNoteAccess(cellNoteSession.key)?.editable === true" :error="cellNoteError"

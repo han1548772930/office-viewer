@@ -34,6 +34,46 @@ pub(super) fn css_color(value: &str) -> bool {
         && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
+// ONLYOFFICE x2t 17bd0351, OOXML/XlsxFormat/Styles/Borders.cpp:
+// CBorderProp::ReadAttributes and CBorder::fromXML (legacy worksheet styles).
+fn border_edge(border: &Element) -> Option<(&'static str, Value)> {
+    let side = match attr(border, "Position")? {
+        "Top" => "top",
+        "Bottom" => "bottom",
+        "Left" => "left",
+        "Right" => "right",
+        "DiagonalLeft" => "diagonalUp",
+        "DiagonalRight" => "diagonalDown",
+        _ => return None,
+    };
+    let weight = attr(border, "Weight").and_then(|value| value.parse::<u8>().ok());
+    let style = match attr(border, "LineStyle") {
+        Some("None") => return Some((side, Value::Null)),
+        Some("Dash") if weight == Some(2) => "medium-dashed",
+        Some("DashDot") if weight == Some(2) => "medium-dash-dot",
+        Some("DashDotDot") if weight == Some(2) => "medium-dash-dot-dot",
+        Some("Dash") => "dashed",
+        Some("Dot") => "dotted",
+        Some("DashDot") => "dash-dot",
+        Some("DashDotDot") => "dash-dot-dot",
+        Some("SlantDashDot") => "slant-dash-dot",
+        Some("Double") => "double",
+        Some("Continuous") | None => match weight {
+            None | Some(0) => "hair",
+            Some(1) => "thin",
+            Some(3) => "thick",
+            _ => "medium",
+        },
+        Some(_) => return None,
+    };
+    let value = if let Some(color) = attr(border, "Color").filter(|value| css_color(value)) {
+        json!({"style": style, "color": color})
+    } else {
+        json!({"style": style})
+    };
+    Some((side, value))
+}
+
 fn patch(node: &Element) -> Map<String, Value> {
     let mut out = Map::new();
     if let Some(font) = child(node, "Font") {
@@ -141,33 +181,8 @@ fn patch(node: &Element) -> Map<String, Value> {
             .iter()
             .filter(|item| item.is(super::SS, "Border"))
         {
-            let Some(position) = attr(border, "Position")
-                .filter(|value| matches!(*value, "Top" | "Left" | "Bottom" | "Right"))
-            else {
-                continue;
-            };
-            let weight = attr(border, "Weight")
-                .and_then(|value| value.parse::<u8>().ok())
-                .unwrap_or(1);
-            let line = match attr(border, "LineStyle").unwrap_or("Continuous") {
-                "None" => "none",
-                "Double" => "double",
-                "Dash" => "dashed",
-                "Dot" => "dotted",
-                "DashDot" => "dashDot",
-                "DashDotDot" => "dashDotDot",
-                "SlantDashDot" => "slantDashDot",
-                _ => match weight {
-                    0 => "hair",
-                    2 => "medium",
-                    3.. => "thick",
-                    _ => "thin",
-                },
-            };
-            let key = position.to_ascii_lowercase();
-            values.insert(key.clone(), json!(line));
-            if let Some(color) = attr(border, "Color").filter(|value| css_color(value)) {
-                values.insert(format!("{key}Color"), json!(color));
+            if let Some((side, value)) = border_edge(border) {
+                values.insert(side.into(), value);
             }
         }
         if !values.is_empty() {
@@ -178,6 +193,65 @@ fn patch(node: &Element) -> Map<String, Value> {
         out.insert("protection".into(), json!({"locked":flag(locked)}));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Read};
+
+    use serde_json::json;
+
+    #[test]
+    fn inherited_diagonal_edges_keep_direction_color_weight_and_explicit_clear() {
+        let source = r##"<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Styles>
+          <Style ss:ID="base"><Borders><Border ss:Position="DiagonalRight" ss:LineStyle="DashDot" ss:Weight="2" ss:Color="#123456"/>
+            <Border ss:Position="DiagonalLeft" ss:LineStyle="Double" ss:Color="#0000FF"/><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Color="#ABCDEF"/></Borders></Style>
+          <Style ss:ID="child" ss:Parent="base"><Borders><Border ss:Position="DiagonalLeft" ss:LineStyle="None"/><Border ss:Position="Bottom" ss:LineStyle="DashDotDot" ss:Weight="2" ss:Color="#307050"/></Borders></Style>
+          </Styles><Worksheet ss:Name="Legacy"><Table><Row><Cell ss:StyleID="child"><Data ss:Type="Number">5</Data></Cell></Row></Table></Worksheet></Workbook>"##;
+        let parsed = crate::parser::parse_excel_bytes(source.as_bytes(), "legacy.xml")
+            .expect("legacy border styles should parse");
+        let payload = serde_json::to_value(parsed).expect("serialize legacy workbook");
+        let style = &payload["payload"]["data"]["sheets"][0]["cells"][0]["authoredStyle"];
+        assert_eq!(
+            style["border"]["diagonalDown"],
+            json!({"style":"medium-dash-dot","color":"#123456"})
+        );
+        assert!(
+            style["border"]
+                .get("diagonalUp")
+                .is_some_and(serde_json::Value::is_null),
+            "explicit diagonal clear must override its parent"
+        );
+        assert_eq!(style["border"]["top"]["style"], "hair");
+        let (bytes, _) = office_writer::export_xlsx_bytes(
+            &json!({ "kind":"workbook", "name":"Legacy",
+                "sheets":[{"id":"legacy","name":"Legacy","cells":{"A1":{"value":5,"style":style}}}]
+            })
+            .to_string(),
+        )
+        .expect("write imported native borders");
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("valid XLSX archive");
+        let mut native = String::new();
+        archive
+            .by_name("xl/styles.xml")
+            .expect("XLSX styles part")
+            .read_to_string(&mut native)
+            .expect("read XLSX border records");
+        assert!(
+            native.contains("<border diagonalDown=\"1\">"),
+            "only the non-cleared diagonal may be emitted"
+        );
+        assert!(
+            native
+                .contains("<diagonal style=\"mediumDashDot\"><color rgb=\"FF123456\"/></diagonal>"),
+            "diagonal must keep line type and RGB"
+        );
+        assert!(
+            native
+                .contains("<bottom style=\"mediumDashDotDot\"><color rgb=\"FF307050\"/></bottom>"),
+            "cardinal borders must keep line type and RGB"
+        );
+    }
 }
 
 fn merge(target: &mut Map<String, Value>, values: Map<String, Value>) {

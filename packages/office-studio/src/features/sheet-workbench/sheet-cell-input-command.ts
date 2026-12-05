@@ -1,12 +1,16 @@
 import type { NativeEditableRangeAccess } from '../sheet-protection/sheet-native-editable-range-access.ts'
 import { assertNativeCellEdit } from '../sheet-protection/sheet-native-capabilities.ts'
-import type { SpreadsheetCell, WorkbookModel } from '../../domain/model.ts'
+import { createCell, type CellRange, type SpreadsheetCell, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { inferSheetCellValueType, normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { applyExcelCellView, cellKey, parseCellKey, sheetModelCellViewAt } from '../../services/excelViewAdapter.ts'
 import { resolveSheetCellStyle, setSheetCellStyleProperties } from './sheet-style-inheritance.ts'
-import { canEditProtectedRanges, canEditWorksheetProtection, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
+import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
 import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
+import { assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
+import { clearSpreadsheetCellContent } from './sheet-clear-command.ts'
+import { fixedFormulaRange, isNativeArrayFormula } from '../formula/formula-fixed-array.ts'
+import { assertSheetRangeWork } from './sheet-range-execution.ts'
 import { validateSheetDataValidationChanges, type SheetValidationIssue } from '../sheet-validation/validation-engine.ts'
 import { sheetValidationSourceReader } from '../sheet-validation/validation-value-read.ts'
 import { copyWorkbookFormulaClock } from '../formula/workbook-formula-clock.ts'
@@ -32,6 +36,7 @@ export interface SheetCellInputCommandInput {
   date1904?: boolean
   currentYear?: number
   navigation?: 'tab' | 'shift-tab'
+  arrayRange?: CellRange
   dismantleMerges?: boolean
 }
 export type SheetCellInputOptions = Pick<SheetCellInputCommandInput, 'session' | 'editTrace' | 'inlineFormats' | 'region' | 'date1904' | 'currentYear' | 'navigation' | 'dismantleMerges'>
@@ -126,6 +131,15 @@ export function sheetCellInputCommandInput(value: unknown): SheetCellInputComman
   const parsed: SheetCellInputCommandInput = { unitId: identifier(source.unitId, '工作簿标识'), sheetId,
     row: coordinate(source.row, 1_048_576), column: coordinate(source.column ?? source.col, 16_384), input: source.input,
     ...(session ? { session } : {}), ...(editTrace ? { editTrace } : {}), ...(inlineFormats ? { inlineFormats } : {}) }
+  if (source.arrayRange !== undefined) {
+    const range = record(source.arrayRange, '数组区域')
+    parsed.arrayRange = { startRow: coordinate(range.startRow, 1_048_576), endRow: coordinate(range.endRow, 1_048_576),
+      startCol: coordinate(range.startCol, 16_384), endCol: coordinate(range.endCol, 16_384) }
+    assertSheetCommandRanges([parsed.arrayRange])
+    if (source.navigation !== undefined || inlineFormats?.length || !sheetRangeContainsCell(parsed.arrayRange, parsed.row, parsed.column)) {
+      throw new TypeError('固定数组应在一个连续选区内提交，不能合并导航或局部文字格式。')
+    }
+  }
   if (source.region !== undefined) parsed.region = region(source.region)
   if (source.currentYear !== undefined) parsed.currentYear = year(source.currentYear)
   if (source.navigation !== undefined) {
@@ -177,6 +191,34 @@ export function planSheetCellInput(workbook: WorkbookModel, value: unknown, defa
     return { position, result: { accepted: false, changed: false, issues: [], reason: 'edit-trace', message: '输入范围轨迹不属于当前源内容，草稿已保留。' } }
   }
   if (!canViewWorksheetProtection(sheet, defaults.userId)) throw new Error('当前用户没有查看此工作表的权限。')
+  if (input.arrayRange) {
+    const range = input.arrayRange, anchor = { row: range.startRow, column: range.startCol }
+    const rows = range.endRow - range.startRow + 1, columns = range.endCol - range.startCol + 1, multiple = rows * columns > 1
+    if (range.endRow >= (sheet.rowCount ?? 1_048_576) || range.endCol >= (sheet.columnCount ?? 16_384)) throw new RangeError('固定数组超出工作表范围。')
+    if (sheet.mergedRanges.some(item => sheetRangesIntersect(item, range)) || multiple && workbook.tables?.some(item => item.sheetId === sheet.id && sheetRangesIntersect(item.range, range))) {
+      throw new Error('固定数组不能覆盖合并单元格或跨越结构化表。')
+    }
+    assertSheetRangeWork(rows * columns, 1_000_000, '固定数组输出超过公式任务预算。')
+    assertSheetRangesEditable(sheet, [range], defaults.userId)
+    if (!canViewProtectedRanges(sheet, [range], defaults.userId)) throw new Error('固定数组区域包含不可访问的单元格。')
+    if (sheet.nativeProtection?.flags.sheet === true) for (let row = range.startRow; row <= range.endRow; row++) {
+      for (let col = range.startCol; col <= range.endCol; col++) assertNativeCellEdit(workbook, sheet, row, col, defaults.nativeEditableRangeAccess)
+    }
+    assertFormulaSpillContentEdit(sheet, [range])
+    const formula = input.input.trim(), old = sheet.cells[`${anchor.row}:${anchor.column}`]
+    if (formula && (!formula.startsWith('=') || !formula.slice(1).trim() || formula.length > 32_768)) throw new TypeError('请输入以等号开头的有效数组公式。')
+    const previousRange = fixedFormulaRange(old, anchor.row, anchor.column)
+    if (formula && old?.formula === formula && isNativeArrayFormula(old)
+      && (multiple ? !!previousRange && previousRange.endRow === range.endRow && previousRange.endCol === range.endCol : !previousRange)) {
+      return { position: anchor, result: { accepted: true, changed: false, issues: [] } }
+    }
+    const cell = clearSpreadsheetCellContent(old ?? createCell(anchor.row, anchor.column, null))
+    if (formula) {
+      cell.formula = formula; cell.display = formula; cell.dataType = 'formula'
+      cell.metadata = { ...cell.metadata, nativeFormula: { type: 'array', formula, ...(multiple ? { fixed: { rows, columns } } : {}) } }
+    }
+    return { position: anchor, cell, result: { accepted: true, changed: true, issues: [] } }
+  }
   const overwritesRichText = previous?.richText?.length && (!input.session || input.session.mode === 'overwrite')
   const overwritesImage = previous?.image && (!input.session || input.session.mode === 'overwrite')
   if (!overwritesRichText && !overwritesImage && !input.editTrace?.operations.length && !input.inlineFormats?.length

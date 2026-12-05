@@ -13,8 +13,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[path = "xlsx_filter.rs"]
 mod auto_filter;
+#[path = "xlsx_axis_styles.rs"]
+mod axis_styles;
 #[path = "xlsx_calculated_columns.rs"]
 mod calculated_columns;
+#[path = "xlsx_cell_notes.rs"]
+mod cell_notes;
+#[path = "xlsx_cell_threads.rs"]
+mod cell_threads;
 #[path = "xlsx_chart.rs"]
 mod chart;
 #[path = "xlsx_chart_sheets.rs"]
@@ -29,12 +35,6 @@ mod data_validation;
 mod defined_names;
 #[path = "xlsx_dimensions.rs"]
 mod dimensions;
-#[path = "xlsx_axis_styles.rs"]
-mod axis_styles;
-#[path = "xlsx_cell_notes.rs"]
-mod cell_notes;
-#[path = "xlsx_cell_threads.rs"]
-mod cell_threads;
 #[path = "xlsx_embeds.rs"]
 mod embedded_snapshots;
 #[path = "xlsx_formula_calendar.rs"]
@@ -2428,8 +2428,12 @@ fn workbook_xml(workbook: &WorkbookInput) -> Result<String, ExportError> {
     out.push_str(&format!(
         "<workbook xmlns=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\">"
     ));
-    let update_links = workbook.external_links.as_ref().and_then(|links| links.update_mode.as_deref())
-        .map(|mode| format!(" updateLinks=\"{}\"", esc(mode))).unwrap_or_default();
+    let update_links = workbook
+        .external_links
+        .as_ref()
+        .and_then(|links| links.update_mode.as_deref())
+        .map(|mode| format!(" updateLinks=\"{}\"", esc(mode)))
+        .unwrap_or_default();
     out.push_str(&format!("<fileVersion appName=\"xl\" lastEdited=\"7\" lowestEdited=\"7\" rupBuild=\"1\"/><workbookPr date1904=\"{}\"{update_links}/>", if workbook.date1904 { 1 } else { 0 }));
     if let Some(protection) = &workbook.native_protection {
         out.push_str(&protection.to_xml().map_err(ExportError::invalid)?);
@@ -2459,10 +2463,14 @@ fn workbook_xml(workbook: &WorkbookInput) -> Result<String, ExportError> {
         ));
     }
     out.push_str("</sheets>");
-    if let Some(links) = &workbook.external_links && !links.links.is_empty() {
+    if let Some(links) = &workbook.external_links
+        && !links.links.is_empty()
+    {
         out.push_str("<externalReferences>");
         for index in 1..=links.links.len() {
-            out.push_str(&format!("<externalReference r:id=\"rIdExternalLink{index}\"/>"));
+            out.push_str(&format!(
+                "<externalReference r:id=\"rIdExternalLink{index}\"/>"
+            ));
         }
         out.push_str("</externalReferences>");
     }
@@ -2789,6 +2797,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let pivot_tables = workbook.pivot_tables.as_deref().unwrap_or(&[]);
     let sheet_names = safe_sheet_names(workbook.sheets.iter().map(|sheet| sheet.name.as_str()));
     let workbook_filename = format!("{}.xlsx", safe_sheet_name(&workbook.name, 0));
+    let mut pivot_names = std::collections::BTreeSet::new();
     let mut pivot_exports = Vec::<(String, String, usize, usize, pivot::PivotParts)>::new();
     for (pivot_index, pivot_table) in pivot_tables.iter().enumerate() {
         let source_index = workbook
@@ -2836,7 +2845,27 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 pivot_table.id
             )));
         }
-        let table_name = format!("PivotTable{}", pivot_index + 1);
+        let requested_name = pivot_table.name.as_deref().filter(|name| {
+            !name.trim().is_empty()
+                && name.encode_utf16().count() <= 255
+                && !name
+                    .chars()
+                    .any(|value| value.is_control() || matches!(value, '\u{fffe}' | '\u{ffff}'))
+        });
+        let table_name = if let Some(name) =
+            requested_name.filter(|name| pivot_names.insert(name.to_lowercase()))
+        {
+            name.to_owned()
+        } else {
+            let mut number = pivot_index + 1;
+            loop {
+                let fallback = format!("PivotTable{number}");
+                if pivot_names.insert(fallback.to_lowercase()) {
+                    break fallback;
+                }
+                number += 1;
+            }
+        };
         let parts = pivot::build_parts(
             pivot_table,
             &sheet_names[source_index],
@@ -3270,25 +3299,51 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         for (index, link) in links.links.iter().enumerate() {
             let slot = index + 1;
             let path = format!("xl/externalLinks/externalLink{slot}.xml");
-            let content = office_io_common::sheet_external_links::write_link(link).map_err(ExportError::invalid)?;
+            let content = office_io_common::sheet_external_links::write_link(link)
+                .map_err(ExportError::invalid)?;
             link_bytes = link_bytes.saturating_add(content.len());
-            let mut relation_bytes = if link.relationships.is_empty() { 0usize } else { 256 };
+            let mut relation_bytes = if link.relationships.is_empty() {
+                0usize
+            } else {
+                256
+            };
             for relation in &link.relationships {
-                let attributes = esc(&relation.target).len() + esc(&relation.kind).len() + esc(&relation.id).len();
+                let attributes = esc(&relation.target).len()
+                    + esc(&relation.kind).len()
+                    + esc(&relation.id).len();
                 relation_bytes = relation_bytes.saturating_add(128 + attributes);
             }
             if relation_bytes > 16 * 1024 * 1024 {
-                return Err(ExportError::invalid("External link relationships exceed the metadata part budget"));
+                return Err(ExportError::invalid(
+                    "External link relationships exceed the metadata part budget",
+                ));
             }
             link_bytes = link_bytes.saturating_add(relation_bytes);
             if link_bytes > office_io_common::sheet_external_links::MAX_LINK_BYTES {
-                return Err(ExportError::invalid("External links exceed the package budget"));
+                return Err(ExportError::invalid(
+                    "External links exceed the package budget",
+                ));
             }
-            package.add_xml(&path, "application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml", content)?;
-            package.add_relationship(Some("xl/workbook.xml"), &format!("rIdExternalLink{slot}"),
-                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink", &path[3..], false)?;
+            package.add_xml(
+                &path,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml",
+                content,
+            )?;
+            package.add_relationship(
+                Some("xl/workbook.xml"),
+                &format!("rIdExternalLink{slot}"),
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink",
+                &path[3..],
+                false,
+            )?;
             for relation in &link.relationships {
-                package.add_relationship(Some(&path), &relation.id, &relation.kind, &relation.target, true)?;
+                package.add_relationship(
+                    Some(&path),
+                    &relation.id,
+                    &relation.kind,
+                    &relation.target,
+                    true,
+                )?;
             }
         }
     }

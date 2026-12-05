@@ -111,7 +111,7 @@ export function validateSheetRangeTask(value: unknown): asserts value is SheetRa
   else if (request.operation === 'textToNumber') fields(request, ['operation', 'sheetId', 'ranges'])
   else if (request.operation === 'formatPainter') fields(request, ['operation', 'sheetId', 'ranges', 'mergeConfirmed'])
   else if (request.operation === 'copy') fields(request, ['operation', 'target', 'id', 'copyType', 'formulaOnly', 'historyGeneration', 'serializationOnly'])
-  else fields(request, ['operation', 'target', 'mode', 'sourceHistoryGeneration', 'validateRestoration', 'textSize'])
+  else fields(request, ['operation', 'target', 'mode', 'sourceHistoryGeneration', 'validateRestoration', 'textSize', 'linkSourceName'])
   const hasText = request.operation === 'paste' && request.textSize !== undefined
   if (hasText) {
     const size = request.textSize
@@ -166,7 +166,8 @@ export function validateSheetRangeTask(value: unknown): asserts value is SheetRa
       throw new ComputeError('COMPUTE_INVALID_INPUT', '复制控制无效')
     }
     if (request.operation === 'paste' && ((!hasText && (!value.clipboard || !value.clipboardControl))
-      || !['all', 'values', 'formulas', 'formats', 'columnWidths', 'exceptBorders'].includes(String(request.mode))
+      || !['all', 'values', 'formulas', 'formats', 'columnWidths', 'exceptBorders', 'comments', 'link'].includes(String(request.mode))
+      || request.linkSourceName !== undefined && (request.mode !== 'link' || typeof request.linkSourceName !== 'string' || request.linkSourceName.length > 255 || !request.linkSourceName.trim())
       || !Number.isSafeInteger(request.sourceHistoryGeneration) || Number(request.sourceHistoryGeneration) < 1
       || request.validateRestoration !== undefined && typeof request.validateRestoration !== 'boolean')) {
       throw new ComputeError('COMPUTE_INVALID_INPUT', '粘贴控制或源快照无效')

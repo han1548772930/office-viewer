@@ -7,6 +7,7 @@ import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-pro
 import { assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
 import { assertSheetClipboardWorkbookResources, captureSheetClipboardWorkbookResources } from './sheet-clipboard-workbook-resources.ts'
 import type { SheetClipboardLocation, SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
+import { assertSheetClipboardExternalFormulas, captureSheetClipboardExternalFormulas } from './sheet-clipboard-external-links.ts'
 import { resolveSheetCellStyle } from './sheet-style-inheritance.ts'
 import { assertSheetStyleRegion, captureSheetStyleRegion, sheetStyleRegionCellStyle } from './sheet-style-region.ts'
 import { assertSheetClipboardImages, captureSheetClipboardImages } from '../sheet-images/sheet-image-clipboard.ts'
@@ -14,6 +15,8 @@ import { normalizeSheetCellImage } from '../sheet-images/sheet-image-model.ts'
 import { assertSheetClipboardTableFormulaScope, captureSheetClipboardTableFormulaScope } from './sheet-clipboard-table-bindings.ts'
 import { nativeFormulaHidden, nativeFormulaValueOnly } from '../sheet-protection/sheet-native-capabilities.ts'
 import { formulaAuthorCell, readFormulaSpillOwner } from '../formula/formula-spill.ts'
+import { fixedFormulaRange } from '../formula/formula-fixed-array.ts'
+import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
 import { isDefaultSheetCellStyle } from './sheet-style-region.ts'
 import { assertSheetClipboardEmbeddings, captureSheetClipboardEmbeddings } from './sheet-embedding-clipboard.ts'
 import { assertSheetRangeWork, sheetRangeLimit } from './sheet-range-execution.ts'
@@ -100,7 +103,10 @@ export function captureSheetClipboard(workbook: WorkbookModel, location: SheetCl
   if (!sheet) throw new Error('复制的工作表已移除。')
   const range = expandSheetClipboardRange(sheet, location.range), userId = options.userId ?? 'local-user'
   if (!canViewWorksheetProtection(sheet, userId) || !canViewProtectedRanges(sheet, [range], userId)) throw new Error('当前用户没有复制此区域的权限。')
-  if (options.copyType === 'cut') assertSheetRangesEditable(sheet, [range], userId)
+  if (options.copyType === 'cut') {
+    assertSheetRangesEditable(sheet, [range], userId)
+    assertFormulaSpillContentEdit(sheet, [range])
+  }
   assertSheetClipboardArea(range.endRow - range.startRow + 1, range.endCol - range.startCol + 1)
   const filtered = new Set([...(sheet.autoFilter?.filteredRows ?? []), ...(workbook.tables ?? [])
     .filter(table => table.sheetId === sheet.id).flatMap(table => table.autoFilter?.filteredRows ?? [])])
@@ -127,9 +133,12 @@ export function captureSheetClipboard(workbook: WorkbookModel, location: SheetCl
       hiddenCells.push(cell)
     }
     const row = rowOffsets.get(cell.row), col = cell.col - range.startCol
-    if (row === undefined || options.formulaOnly && (!cell.formula || hidden)) continue
+    const fixed = fixedFormulaRange(cell, cell.row, cell.col)
+    const partial = !!fixed && (fixed.endCol > range.endCol || row === undefined
+      || rowOffsets.get(fixed.endRow) !== row + fixed.endRow - fixed.startRow)
+    if (row === undefined || options.formulaOnly && (!cell.formula || hidden || partial)) continue
     const id = `${row}:${col}`, copy = cloneModel(cell)
-    cells[id] = { ...(hidden ? nativeFormulaValueOnly(copy) : copy), style: resolveSheetCellStyle(sheet, cell.row, cell.col, cell, workbook), id, row, col }
+    cells[id] = { ...(hidden || partial ? nativeFormulaValueOnly(copy) : copy), style: resolveSheetCellStyle(sheet, cell.row, cell.col, cell, workbook), id, row, col }
   }
   const resources = options.formulaOnly ? undefined : captureSheetClipboardWorkbookResources(workbook, { ...location, range }, rows)
   for (const table of resources?.resources.tables ?? []) {
@@ -169,6 +178,8 @@ export function captureSheetClipboard(workbook: WorkbookModel, location: SheetCl
       tableFormulaScope: captureSheetClipboardTableFormulaScope(workbook, resources?.resources.tables ?? []),
       fingerprint: options.copyType === 'cut' ? sheetClipboardSourceFingerprint(sheet, range, workbook) : 'copy' },
   }
+  const externalFormulaLinks = captureSheetClipboardExternalFormulas(workbook, snapshot)
+  if (externalFormulaLinks) snapshot.externalFormulaLinks = externalFormulaLinks
   assertSheetClipboardSnapshot(snapshot)
   return snapshot
 }
@@ -241,7 +252,7 @@ export function assertSheetClipboardSnapshot(value: SheetClipboardSnapshot): voi
     }
   }
   if (value.workbookResources !== undefined) {
-    if (!value.source || value.formulaOnly || value.externalFormat) throw new TypeError('工作簿对象需要内部剪贴板源。')
+    if (!value.source || value.formulaOnly || value.externalFormat || Object.hasOwn(value.workbookResources, 'externalLinks')) throw new TypeError('工作簿对象需要内部剪贴板源。')
     assertSheetClipboardWorkbookResources(value.workbookResources, { source: value.source, rows: value.rows, columns: value.columns,
       sourceOrigin: value.sourceOrigin, sourceBounds: value.sourceBounds })
   }
@@ -252,6 +263,7 @@ export function assertSheetClipboardSnapshot(value: SheetClipboardSnapshot): voi
     || value.sourceBounds.left < 0 || value.sourceBounds.top < 0 || value.sourceBounds.width < 0 || value.sourceBounds.height < 0)) {
     throw new TypeError('剪贴板源范围几何无效。')
   }
+  assertSheetClipboardExternalFormulas(value)
   assertSheetClipboardBytes(JSON.stringify(value))
   assertSheetClipboardImages(value)
   assertSheetClipboardEmbeddings(value)

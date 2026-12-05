@@ -29,6 +29,8 @@ import { applyImportedWorkbookCellImages, applyImportedWorkbookImages } from './
 import { initializeWorkbookDrawingStates } from '../features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
 import { conditionalFormatUtf8Size } from '../features/conditional-formatting/conditional-format-source-budget.ts'
 import { normalizeWorkbookNativeFormula } from './workbookNativeFormula.ts'
+import { fixedFormulaRange, indexFixedFormulaRanges } from '../features/formula/formula-fixed-array.ts'
+import { sheetCommandRangeIndexAt } from '../features/sheet-workbench/sheet-range-command.ts'
 import { normalizeSheetTableColumnPublicSource } from '../features/sheet-tables/sheet-table-column-source.ts'
 import { normalizeSheetTableMeta } from '../features/sheet-tables/sheet-table-meta.ts'
 import { normalizeSheetTableTotalsRowSource, hydrateSheetTableTotalsStyleDependencies } from '../features/sheet-tables/sheet-table-totals-source.ts'
@@ -110,6 +112,7 @@ function normalizeCell(value: unknown): SpreadsheetCell {
 
 function normalizeSheet(value: unknown, index: number, id: string, reconcileFilters: Array<(workbook: WorkbookModel) => void>): SpreadsheetSheet {
   const raw = record(value)
+  const sheetId = `${id}-sheet-${index}`
   const { cellNotes: importedNotes, cellThreads: importedThreads, ...sheetSource } = raw
   const cellNotes = importedNotes === undefined ? undefined : normalizeSheetCellNotes(importedNotes)
   const cellThreads = importedThreads === undefined ? undefined : normalizeSheetCellThreads(importedThreads)
@@ -120,11 +123,25 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
   let columnCount = axis.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT
   for (const note of cellNotes ?? []) { rowCount = Math.max(rowCount, note.row + 1); columnCount = Math.max(columnCount, note.col + 1) }
   for (const thread of cellThreads ?? []) { rowCount = Math.max(rowCount, thread.row + 1); columnCount = Math.max(columnCount, thread.col + 1) }
+  const fixedArrays: Array<NonNullable<ReturnType<typeof fixedFormulaRange>>> = []
   for (const source of array(raw.cells)) {
     const cell = normalizeCell(source)
     cells[cell.id] = cell
-    rowCount = Math.max(rowCount, cell.row + 1)
-    columnCount = Math.max(columnCount, cell.col + 1)
+    const fixed = fixedFormulaRange(cell, cell.row, cell.col)
+    if (fixed) fixedArrays.push(fixed)
+    rowCount = Math.max(rowCount, (fixed?.endRow ?? cell.row) + 1)
+    columnCount = Math.max(columnCount, (fixed?.endCol ?? cell.col) + 1)
+  }
+  if (fixedArrays.length) {
+    const index = indexFixedFormulaRanges(fixedArrays)
+    for (const cell of Object.values(cells)) {
+      const owner = sheetCommandRangeIndexAt(index, cell.row, cell.col)
+      if (owner === undefined) continue
+      const range = fixedArrays[owner]!, rowOffset = cell.row - range.startRow, columnOffset = cell.col - range.startCol
+      if (rowOffset === 0 && columnOffset === 0) continue
+      if (cell.formula) throw new TypeError('固定数组公式区域内不能有独立的公式。')
+      cell.metadata = { ...cell.metadata, formulaSpillOwner: { version: 1, sheetId, row: range.startRow, column: range.startCol, rowOffset, columnOffset } }
+    }
   }
   const dimensions = record(raw.dimensions)
   if (raw.mergedRanges !== undefined && !Array.isArray(raw.mergedRanges)) {
@@ -281,7 +298,7 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
     }
     : undefined
   const normalized: SpreadsheetSheet = {
-    id: id+'-sheet-'+index, name: text(raw.name, 'Sheet'+(index+1)),
+    id: sheetId, name: text(raw.name, 'Sheet'+(index+1)),
     visible: raw.visible !== false && !['hidden', 'veryhidden'].includes(text(raw.visible).toLowerCase()),
     cells,
     mergedRanges,
@@ -458,6 +475,7 @@ function normalizePivotTables(value: unknown, sheets: SpreadsheetSheet[], unitId
     const collapseInfo = reportAuthor.collapseInfo ?? raw.collapseInfo
     const pivot: PivotTableModel = {
       id: text(raw.id, `pivot-${index + 1}`),
+      ...(text(raw.name) ? { name: text(raw.name) } : {}),
       ...(text(raw.pivotCacheId || source.pivotCacheId) ? { pivotCacheId: text(raw.pivotCacheId || source.pivotCacheId) } : {}),
       source: { unitId, subUnitId: sourceSheetId, sheetName: text(source.sheetName), range: { startRow, startCol, endRow, endCol },
         ...(typeof source.pivotCacheId === 'string' && source.pivotCacheId.length ? { pivotCacheId: source.pivotCacheId } : {}) },

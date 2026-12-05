@@ -7,11 +7,11 @@ import { SHEET_XML_IMPORT_COMMANDS, bindSheetXmlImportRuntime, type SheetXmlImpo
 import { registerSheetXmlImportEditor } from '../../api/sheet-xml-import-editors.ts'
 import { sheetRangesEqual } from '../../features/sheet-workbench/sheet-range-command.ts'
 import { readSheetTextImportSource, type SheetTextImportPreview } from '../../features/sheet-workbench/sheet-text-import.ts'
-import { SHEET_XML_IMPORT_MAX_BYTES, type SheetXmlImportResult } from '../../features/sheet-workbench/sheet-xml-import.ts'
+import { SHEET_XML_IMPORT_MAX_BYTES, type SheetXmlDateOrder, type SheetXmlImportResult } from '../../features/sheet-workbench/sheet-xml-import.ts'
 import { createComputeDeadline } from '../../compute/deadline.ts'
 
 interface State { studio?: OfficeStudio; unitId: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
-export interface SheetXmlImportRequest { range: CellRange; text?: string; newWorksheet?: boolean; name?: string }
+export interface SheetXmlImportRequest { range: CellRange; text?: string; newWorksheet?: boolean; name?: string; dateOrder?: SheetXmlDateOrder }
 export interface SheetXmlImportDraft extends SheetXmlImportRequest { source: Blob | string; sourceType: 'file' | 'url' | 'text'; encoding: string }
 interface Owner extends SheetXmlImportRequest { studio: OfficeStudio; unitId: string; sheetId: string; userId: string; revision: number; selection: CellRange; current(): void }
 export function useSheetXmlImport(options: { state(): State; refresh(studio: OfficeStudio, unitId: string, current: () => boolean): void; focus(): void; notify(message: string): void }) {
@@ -48,7 +48,7 @@ export function useSheetXmlImport(options: { state(): State; refresh(studio: Off
       const query = sheetDataQuery(studio, unitId, state.sheetId), revision = studio.getWorkbookRevision(unitId)
       if (input.expectedRevision !== undefined && input.expectedRevision !== revision) return false
       const owner: Owner = { studio, unitId, sheetId: state.sheetId, userId: state.userId, revision, selection: { ...selection },
-        range: { ...input.range }, text: input.text, newWorksheet: input.newWorksheet, name: input.name,
+        range: { ...input.range }, text: input.text, newWorksheet: input.newWorksheet, name: input.name, dateOrder: input.dateOrder,
         current: () => { if (!hostCurrent(owner)) throw new Error('XML 导入的文档、选区或输入状态已改变。')
           query.access.assertCurrent?.(); studio.assertCanViewWorksheet(unitId, state.sheetId); query.access.assertCurrent?.() } }
       owner.current(); request.value = owner; invalidate(); return true
@@ -67,7 +67,7 @@ export function useSheetXmlImport(options: { state(): State; refresh(studio: Off
       const text = draft.sourceType === 'text' ? String(draft.source)
         : await readSheetTextImportSource(draft.source, { encoding: draft.encoding, signal: abort.signal, timeoutMs: deadline.remainingMs(), maxBytes: SHEET_XML_IMPORT_MAX_BYTES, assertCurrent: current })
       current()
-      const input: SheetXmlImportInput = { text, range: { ...draft.range }, newWorksheet: draft.newWorksheet, name: draft.name,
+      const input: SheetXmlImportInput = { text, range: { ...draft.range }, newWorksheet: draft.newWorksheet, name: draft.name, dateOrder: draft.dateOrder,
         unitId: owner.unitId, sheetId: owner.sheetId, expectedRevision: owner.revision }
       bindWorkbookCommandGuard(bindSheetXmlImportRuntime(input, { signal: abort.signal, timeoutMs: deadline.remainingMs(), onProgress: event => {
         if (turn === generation) progress.value = ({ loading: 10, reading: 20, parsing: 45, normalizing: 80, ready: 100 })[event.stage]

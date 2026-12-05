@@ -4,12 +4,14 @@ import { Alert, Button, Form, FormItem, Modal, Popconfirm, Select, Space, Typogr
 import type { WorkbookLinkUpdateMode } from '../../domain/sheet-external-links.ts'
 import type { ExternalWorkbookLinkChange, WorkbookExternalLinkSummary } from '../../features/sheet-workbench/sheet-external-link-service.ts'
 
-const props = defineProps<{ open: boolean; links: WorkbookExternalLinkSummary[]; mode: WorkbookLinkUpdateMode; busy: boolean; error: string; canOpenSource: boolean }>()
+const props = defineProps<{ open: boolean; links: WorkbookExternalLinkSummary[]; mode: WorkbookLinkUpdateMode; busy: boolean; error: string;
+  canOpenSource: boolean; startup?: boolean; resolverAvailable?: boolean }>()
 const emit = defineEmits<{ close: []; closed: []; run: [change: ExternalWorkbookLinkChange | 'openSource' | 'refreshAllFiles', selection?: File | readonly File[]] }>()
 const selected = ref<number>()
 const chosen = computed(() => props.links.find(link => link.slot === selected.value))
 const editable = computed(() => chosen.value?.kind === 'workbook')
 const accessible = computed(() => props.links.filter(link => link.kind === 'workbook').map(link => link.slot))
+const resolvable = computed(() => props.links.some(link => link.kind === 'workbook' && link.target))
 const modes = [
   { label: '询问是否更新', value: 'userSet' }, { label: '总是更新', value: 'always' }, { label: '不更新', value: 'never' },
 ]
@@ -40,15 +42,17 @@ const accept = '.xlsx,.xlsm,.xlsb,.xls,.ods,.xml'
   <Modal :open="open" title="工作簿外部链接" :width="625" :mask="{ closable: false }" :focusable="{ focusTriggerAfterClose: false }"
     @cancel="emit('close')" :after-close="() => emit('closed')">
     <Form layout="vertical" :disabled="busy">
+      <Alert v-if="startup" class="workbook-link-startup" type="warning" show-icon title="此工作簿包含其他文件的链接。"
+        description="请只更新您信任的来源。若保持现有值，将继续使用文件保存的缓存。" />
       <FormItem label="链接">
         <Select v-model:value="selected" :options="choices" placeholder="当前工作簿没有外部链接" aria-label="外部工作簿链接" />
         <TypographyText v-if="chosen" type="secondary">
           {{ chosen.kind === 'opaque' ? '保留的原生链接，不作为工作簿数据读取。' : `${chosen.sheetCount} 张来源工作表，${chosen.cacheSheets} 张有缓存${chosen.refreshError ? '，原生记录报告过刷新错误' : ''}。` }}
         </TypographyText>
       </FormItem>
-      <FormItem label="保存到 XLSX 的更新方式">
+      <FormItem label="打开工作簿时的链接更新方式">
         <Select :value="mode" :options="modes" aria-label="链接更新方式" @update:value="updateMode" />
-        <TypographyText type="secondary">本工作台不会自动访问链接地址；更新或打开时请选择本地文件。</TypographyText>
+        <TypographyText type="secondary">本工作台不会直接访问链接地址。自动更新只使用宿主授权的文件；也可手动选择文件。</TypographyText>
       </FormItem>
       <Space wrap>
         <Upload :accept="accept" :show-upload-list="false" :disabled="busy" :before-upload="file => localFile('attach', file)">
@@ -60,6 +64,7 @@ const accept = '.xlsx,.xlsm,.xlsb,.xls,.ods,.xml'
         <Upload :accept="accept" multiple :show-upload-list="false" :disabled="busy || !accessible.length" :before-upload="refreshAll">
           <Button :disabled="busy || !accessible.length">更新全部链接</Button>
         </Upload>
+        <Button v-if="resolverAvailable" :disabled="busy || !resolvable" @click="emit('run', { kind: 'refreshResolved' })">更新已授权链接</Button>
         <Upload :accept="accept" :show-upload-list="false" :disabled="busy || !editable" :before-upload="file => localFile('changeSource', file)">
           <Button :disabled="busy || !editable">更改源</Button>
         </Upload>
@@ -79,9 +84,9 @@ const accept = '.xlsx,.xlsm,.xlsb,.xls,.ods,.xml'
           ok-text="全部断开" cancel-text="取消" @confirm="disconnect(accessible)">
           <Button danger :disabled="busy || !accessible.length">断开全部</Button>
         </Popconfirm>
-        <Button type="primary" @click="emit('close')">{{ busy ? '取消并关闭' : '关闭' }}</Button>
+        <Button type="primary" @click="emit('close')">{{ busy ? '取消并关闭' : startup ? '保持现有值' : '关闭' }}</Button>
       </Space>
     </template>
   </Modal>
 </template>
-<style scoped>.workbook-link-error { margin-block-start: 12px; }</style>
+<style scoped>.workbook-link-error { margin-block-start: 12px; } .workbook-link-startup { margin-block-end: 12px; }</style>

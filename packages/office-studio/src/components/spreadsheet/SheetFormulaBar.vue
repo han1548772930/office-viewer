@@ -17,7 +17,7 @@ const emit = defineEmits<{
   (event: 'input-event', value: SheetCellNativeInputEvent): void
   (event: 'format-command', commandId: string): void
   (event: 'format-keydown', value: KeyboardEvent): void
-  (event: 'confirm', navigation?: { key: 'Enter' | 'Tab'; shift: boolean }): void
+  (event: 'confirm', navigation?: { key: 'Enter' | 'Tab'; shift: boolean }, array?: boolean): void
   (event: 'cancel'): void
   (event: 'navigate', address: string): void
   (event: 'focus-grid'): void
@@ -113,8 +113,8 @@ function onKeydown(event: KeyboardEvent) {
   if (action === 'cancel') {
     event.preventDefault()
     emit('cancel')
-  } else if (action === 'commit') {
-    event.preventDefault(); emit('confirm')
+  } else if (action === 'commit' || action === 'commit-array') {
+    event.preventDefault(); emit('confirm', undefined, action === 'commit-array')
   } else if (action === 'line-break' && event.target instanceof HTMLTextAreaElement) {
     event.preventDefault()
     const element = event.target, selection = { start: element.selectionStart, end: element.selectionEnd }

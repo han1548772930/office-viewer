@@ -1,4 +1,4 @@
-import type { CellScalar, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
+import type { CellRange, CellScalar, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { resolveFormulaExternalSheet } from './formula-external-sources.ts'
 import { workbookLinkQualifier } from '../../domain/sheet-external-links.ts'
 import { createCell } from '../../domain/model.ts'
@@ -39,6 +39,8 @@ import { evaluateSubtotalFunctions } from './formula-subtotal-functions.ts'
 import { formulaBroadcastArguments } from './formula-broadcast-functions.ts'
 import { evaluateLazyConditional } from './formula-lazy-functions.ts'
 import { readFormulaSpillOwner, readFormulaSpill, formulaSpillBlocked, formulaSpillRange, formulaSpillRangesIntersect, clearFormulaSpillCell } from './formula-spill.ts'
+import { fitFixedFormulaResult, fixedFormulaRange, indexFixedFormulaRanges, isNativeArrayFormula, readFixedFormulaSize } from './formula-fixed-array.ts'
+import { sheetCommandRangeIndexAt, sheetCommandRangeIndexIntersections } from '../sheet-workbench/sheet-range-command.ts'
 import { FormulaReadObserver, FormulaSpillProbeDeferred } from './formula-read-observer.ts'
 import { FORMULA_FUNCTION_REGISTRATIONS } from './formula-function-registry.ts'
 import { FormulaEvaluationAborted, FormulaKernelPending } from './formula-numeric-runtime.ts'
@@ -286,10 +288,16 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
   })
   const names = indexFormulaDefinedNames(workbook)
   const spillCandidates = new Map<string, SpreadsheetCell[]>()
+  const fixedRanges = new Map<string, CellRange[]>()
   for (const sheet of workbook.sheets) for (const cell of Object.values(sheet.cells)) {
     if (!cell.formula) continue
     const address = { sheetId: sheet.id, row: cell.row, column: cell.col }, key = formulaCellKey(address)
     cells.set(key, { sheet, cell })
+    const fixed = fixedFormulaRange(cell, cell.row, cell.col)
+    if (fixed) {
+      const ranges = fixedRanges.get(sheet.id) ?? []
+      ranges.push(fixed); fixedRanges.set(sheet.id, ranges)
+    }
     iterationOrder.set(key, iterationOrder.size)
     if (options.initialCalculation === 'whenEmpty' && cell.value !== null && cell.value !== undefined) {
       initialCached.add(key)
@@ -297,9 +305,16 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
       const footprint = readFormulaSpill(cell)
       if (footprint && cell.row + footprint.rows <= 1_048_576 && cell.col + footprint.columns <= 16_384) initialSpills.set(key, { sheet, address, footprint })
     }
-    if (!initialCached.has(key) && maySpillFormula(cell.formula, workbook, sheet, names, { row: cell.row, column: cell.col })) {
+    if (!initialCached.has(key) && !isNativeArrayFormula(cell) && maySpillFormula(cell.formula, workbook, sheet, names, { row: cell.row, column: cell.col })) {
       const candidates = spillCandidates.get(sheet.id) ?? []; candidates.push(cell); spillCandidates.set(sheet.id, candidates)
     }
+  }
+  const fixedIndices = new Map([...fixedRanges].map(([sheetId, ranges]) => [sheetId, indexFixedFormulaRanges(ranges)]))
+  for (const { sheet, cell } of cells.values()) {
+    const index = sheetCommandRangeIndexAt(fixedIndices.get(sheet.id), cell.row, cell.col)
+    if (index === undefined) continue
+    const range = fixedRanges.get(sheet.id)![index]!
+    if (cell.row !== range.startRow || cell.col !== range.startCol) throw new RangeError('固定数组公式区域内不能有独立的公式。')
   }
   const initialArrayAt = (sheet: SpreadsheetSheet, row: number, column: number): FormulaArrayResult | undefined => {
     const key = formulaCellKey({ sheetId: sheet.id, row, column }), cached = initialArrays.get(key), source = initialSpills.get(key)
@@ -345,6 +360,15 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
     const iterative = iteration.value(key)
     if (iteration.solving && active.includes(key) && iterative !== undefined) return iterative !== null && typeof iterative === 'object' && iterative.kind === 'array' ? iterative.values[0]! : iterative
     if (!current?.formula) {
+      const fixedIndex = sheetCommandRangeIndexAt(fixedIndices.get(sheet.id), row, column)
+      if (fixedIndex !== undefined) {
+        const range = fixedRanges.get(sheet.id)![fixedIndex]!, anchorKey = formulaCellKey({ sheetId: sheet.id, row: range.startRow, column: range.startCol })
+        const value = evaluateCell(sheet, range.startRow, range.startCol)
+        if (initialCached.has(anchorKey)) return current ? rawCellValue(current) : null
+        const array = arrays.get(anchorKey)?.array
+        if (array) return array.values[(row - range.startRow) * array.columns + column - range.startCol]!
+        return isFormulaError(value) ? value : null
+      }
       const owner = readFormulaSpillOwner(current)
       if (owner) {
         const anchor = sheet.cells[cellKey(owner.row, owner.column)]
@@ -386,6 +410,7 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
       key + current.formula + (iteration.solving ? `/cycle/${iteration.cycleIndex}` : '')))
     let result: FormulaValue
     let evaluationFailed = false
+    const nativeArray = isNativeArrayFormula(current), fixed = nativeArray ? readFixedFormulaSize(current) ?? { rows: 1, columns: 1 } : undefined
     const previousCell = previous?.sheets.find((candidate) => candidate.id === sheet.id)?.cells[cellKey(row, column)]
     try {
       const environment = formulaImportEnvironment(workbook, sheet, current, evaluateCell, calculatedDate)
@@ -393,10 +418,22 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
       if (containsDynamicReference(node)) dynamicOwners.add(key)
       const runtime = evaluateNode(node, sheet, environment.resolve, environment.workbook, sheetsByName, { row, column }, evaluationTime, environment.aliases)
       const array = isRangeValue(runtime) && !lambdaValues.has(runtime) && !multiAreaValues.has(runtime) ? runtimeArrayResult(runtime, environment.resolve) : undefined
-      if (array && typeof array === 'object' && array.kind === 'array') {
+      if (fixed) {
+        const range = formulaSpillRange(address, fixed), count = fixed.rows * fixed.columns
+        if (range.endRow >= 1_048_576 || range.endCol >= 16_384 || count > 1 && options.canSpillRange?.(sheet, range) === false) {
+          // Permission-limited evaluation must not replace previously cached children.
+          if (options.canSpillRange) initialCached.add(key)
+          result = formulaError('#REF!')
+        } else {
+          if (count > maxCalculatedCells - calculatedCellCount) throw new FormulaEvaluationAborted('COMPUTE_MEMORY_LIMIT', '固定数组的输出超过公式任务预算')
+          const output = fitFixedFormulaResult(array === undefined ? normalizeResult(runtime, environment.resolve) : array, fixed)
+          storeArray(key, address, output); result = output.values[0]!
+        }
+      } else if (array && typeof array === 'object' && array.kind === 'array') {
         const range = formulaSpillRange(address, array), circular = observedReads.intersectionOwners(key, sheet.id, range)
         const overlap = [...arrays.values()].some(other => other.address.sheetId === sheet.id && formulaSpillRangesIntersect(formulaSpillRange(other.address, other.array), range))
           || [...initialSpills.values()].some(other => other.sheet.id === sheet.id && formulaSpillRangesIntersect(formulaSpillRange(other.address, other.footprint), range))
+          || !sheetCommandRangeIndexIntersections(fixedIndices.get(sheet.id), range).next().done
         if (circular.length && !iteration.solving) {
           for (const owner of circular) iteration.read(owner, key)
           discardArray(key); result = iteration.circular([key, ...circular])
@@ -421,15 +458,18 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
       evaluationFailed = true
     }
     // Cached text and cached errors remain distinct when an imported formula is unsupported.
-    const cacheSource = previousCell?.formula === current.formula ? previousCell : readFormulaImportSource(current) ? current : undefined
+    const rawSource = current.metadata?.source as { formula?: unknown } | undefined
+    const importedFixed = fixed && typeof rawSource?.formula === 'string' && (rawSource.formula === current.formula || `=${rawSource.formula}` === current.formula)
+    const cacheSource = previousCell?.formula === current.formula ? previousCell : readFormulaImportSource(current) || importedFixed ? current : undefined
     if (!options.canReadCell && !options.canReadRange && (evaluationFailed || isFormulaError(result) && result.code === '#NAME?') && cacheSource && hasCachedValue(cacheSource)) {
       result = rawCellValue(cacheSource)
+      if (fixed) { discardArray(key); initialCached.add(key) }
       calendarValues.delete(key)
       diagnostics.push({ code: 'FORMULA_UNSUPPORTED_CACHE_PRESERVED', message: `${current.formula} is not implemented; the imported cached value was retained`, cell: address, formula: current.formula })
     }
     if (!memo.has(key)) memo.set(key, result)
     const stored = memo.get(key)!
-    if (isFormulaError(stored)) discardArray(key)
+    if (isFormulaError(stored) && !fixed) discardArray(key)
     if (active.at(-1) === key) active.pop()
     if (stored !== null || current.value !== null || current.display !== '') recordRecalculated(key, address)
     return stored
@@ -452,7 +492,8 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
   }
   evaluateCell.customState = () => formulaMemoState(memo, key => arrays.get(key)?.array, workbook)
   if (options.randomSeed !== undefined) evaluateCell.random = () => randomSequences.get(active.at(-1)!)?.() ?? Math.random()
-  evaluateCell.arrayAt = (sheet, row, column) => arrays.get(formulaCellKey({ sheetId: sheet.id, row, column }))?.array ?? initialArrayAt(sheet, row, column)
+  evaluateCell.arrayAt = (sheet, row, column) => isNativeArrayFormula(sheet.cells[cellKey(row, column)]) ? undefined
+    : arrays.get(formulaCellKey({ sheetId: sheet.id, row, column }))?.array ?? initialArrayAt(sheet, row, column)
   evaluateCell.presentationAt = (sheet, row, column) => calculatedCell(sheet, row, column)?.presentation
     ?? (!sheet.cells[cellKey(row, column)]?.formula || initialCached.has(formulaCellKey({ sheetId: sheet.id, row, column }))
       ? readFormulaPresentation(sheet.cells[cellKey(row, column)]) : undefined)
@@ -468,7 +509,7 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
 
   const formulas = [...cells.values()].filter(entry => !initialCached.has(formulaCellKey({ sheetId: entry.sheet.id, row: entry.cell.row, column: entry.cell.col })))
   let position = 0
-  const arrayFormulaKeys = new Set([...spillCandidates.values()].flat())
+  const arrayFormulaKeys = new Set([...spillCandidates.values()].flat().concat([...cells.values()].filter(({ cell }) => isNativeArrayFormula(cell)).map(({ cell }) => cell)))
   let processedArrayFormulas = 0
   let finished: FormulaRecalculationResult | undefined
   function* materialize(): Generator<void, FormulaRecalculationResult> {
@@ -516,7 +557,7 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
         : formatSheetValue(scalar, cell.style.numberFormat, workbook.date1904, options.numberFormatLocale) ?? displayFormulaValue(value)
       const errorCode = isFormulaError(value) ? value.code : undefined
       const array = arrays.get(formulaCellKey({ sheetId: sheet.id, row: cell.row, column: cell.col }))?.array
-      const spill = array && (array.rows * array.columns > 1 || !array.presentations) ? { version: 1 as const, rows: array.rows, columns: array.columns } : undefined
+      const spill = array && !isNativeArrayFormula(cell) && (array.rows * array.columns > 1 || !array.presentations) ? { version: 1 as const, rows: array.rows, columns: array.columns } : undefined
       const presentation = array?.presentations?.[0]
       const calendar = calendarValues.get(formulaCellKey({ sheetId: sheet.id, row: cell.row, column: cell.col }))
       const dateSource = calendar && calendar.targetValue === value ? { version: 1, date1904: calendar.date1904, value: calendar.value,

@@ -301,6 +301,7 @@ fn parse_data(
         let (payload, warnings) = crate::spreadsheetml::read(
             &root,
             &text,
+            file_name,
             output_limit.min(working_limit - retained).min(OUTPUT_BYTES),
         )?;
         let mut diagnostics = ParserDiagnostics::spreadsheet(&payload, warnings);

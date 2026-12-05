@@ -11,7 +11,9 @@ import { sheetClipboardCapabilities, sheetClipboardCommandCapability, type Sheet
 import { normalizeSheetClipboardContentAliases, sheetClipboardUsesFiles } from '../../features/sheet-workbench/sheet-clipboard-input.ts'
 import { parseSheetAddress } from '../../features/sheet-workbench/sheet-workbench.ts'
 import { applySheetClipboardPastePlan, assertSheetClipboardWorkbookChangesEditable, cloneSheetClipboardWorkbookResources,
-  createSheetClipboardPastePlan, equivalentSheetClipboardWorkbooks, resolveSheetClipboardCommand, sheetClipboardPasteMode } from '../../features/sheet-workbench/sheet-clipboard.ts'
+  createSheetClipboardPastePlan, equivalentSheetClipboardWorkbooks, resolveSheetClipboardCommand, SHEET_CLIPBOARD_WORKBOOK_RESOURCE_KEYS,
+  sheetClipboardPasteMode } from '../../features/sheet-workbench/sheet-clipboard.ts'
+import { requireSheetClipboardLinkSource } from '../../api/sheet-clipboard-commands.ts'
 import type { SheetClipboardCommandInput, SheetClipboardCopyResult, SheetClipboardLocation, SheetClipboardPasteResult,
   SheetClipboardSnapshot, SheetClipboardWorkbookResources } from '../../features/sheet-workbench/sheet-clipboard-types.ts'
 import type { SheetClipboardPastePlan } from '../../features/sheet-workbench/sheet-clipboard-types.ts'
@@ -87,7 +89,7 @@ const sameRange = (first: CellRange | undefined, second: CellRange | undefined):
   && first.startRow === second.startRow && first.endRow === second.endRow && first.startCol === second.startCol && first.endCol === second.endCol
 const nativeTextTarget = (event: Event): boolean => typeof Element !== 'undefined' && event.target instanceof Element
   && !!event.target.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')
-const resourceKeys = ['tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches', 'rangeThemes'] as const
+const resourceKeys = SHEET_CLIPBOARD_WORKBOOK_RESOURCE_KEYS
 
 /** Browser events and Ribbon use the same domain commands. This controller owns no content undo stack. */
 export function useSheetClipboard(context: SheetClipboardUiContext) {
@@ -147,7 +149,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     const view = context.workbook(), studio = context.studio()
     const model = studio && view.id ? studio.getWorkbookModel(view.id) : undefined
     if (model) return model
-    return { id: view.id ?? standaloneUnitId, tables: view.tables, sheets: view.sheets.map(sheet => ({
+    return { id: view.id ?? standaloneUnitId, tables: view.tables, nativeProtection: view.nativeProtection ?? undefined, sheets: view.sheets.map(sheet => ({
       id: sheet.id, visible: sheet.visible, rowCount: sheet.rowCount, columnCount: sheet.columnCount,
       worksheetProtection: sheet.worksheetProtection, rangeProtectionRules: sheet.rangeProtectionRules,
       filteredRows: sheet.filteredRows, autoFilter: sheet.autoFilter,
@@ -168,6 +170,15 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       .map(image => sheetClipboardObjectRange(model, sheet.id, sheetImageClipboardBounds(model, sheet, image))),
       imagePasteRanges: imageClipboard && selected ? sheetImageObjectPasteRanges(model, sheet, selected, imageClipboard) : undefined }
   })
+  function linkSourceAllowed(snapshot?: SheetClipboardSnapshot): boolean {
+    if (!snapshot?.source || snapshot.copyType !== 'copy' || snapshot.formulaOnly || snapshot.externalFormat || clipboardStore().clipboard?.id !== snapshot.id) return false
+    const studio = context.studio(), unitId = capabilityWorkbook.value.id
+    if (studio && unitId) {
+      try { requireSheetClipboardLinkSource(studio, unitId, snapshot); return true } catch { return false }
+    }
+    return snapshot.source.unitId === unitId && capabilityWorkbook.value.sheets.some(sheet => sheet.id === snapshot.source!.sheetId
+      && canViewWorksheetProtection(sheet, context.userId()) && canViewProtectedRanges(sheet, [snapshot.source!.range], context.userId()))
+  }
   function capabilityInput(clipboard: SheetClipboardSnapshot | undefined, systemClipboardAvailable: boolean,
     target?: SheetClipboardLocation, originalSheets?: readonly SpreadsheetSheet[], previousPasteMode?: SheetPasteMode): SheetClipboardCapabilitiesInput {
     const selected = context.range(), workbook = capabilityWorkbook.value
@@ -181,7 +192,8 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       selection: target ? { ranges: [target.range] } : context.capabilitySelection?.() ?? { ranges: selected ? [selected] : [] },
       userId: context.userId(), clipboard, systemClipboardAvailable, active: context.active(), editing: context.editing(),
       ...(clipboard ? {} : imageCapabilities.value),
-      exclusiveRange: context.exclusiveRange?.(), shapeTextEditing: context.shapeTextEditing?.(), permission: context.permission, previousPasteMode, asyncRangeTasks: true }
+      exclusiveRange: context.exclusiveRange?.(), shapeTextEditing: context.shapeTextEditing?.(), permission: context.permission,
+      previousPasteMode, asyncRangeTasks: true, linkSourceAllowed: linkSourceAllowed(clipboard) }
   }
   const capabilities = computed(() => {
     const result = sheetClipboardCapabilities(capabilityInput(clipboardStore().clipboard, sheetSystemClipboardAvailable(system)))
@@ -191,7 +203,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     return { ...result, copy: context.selectedImageIds?.().length ? result.copy : denied,
       cut: context.selectedImageIds?.().length ? result.cut : denied, copySpecial: denied, copyFormulas: denied, pasteSpecial: denied,
       paste: { all: objects ? result.paste.all : denied, exceptBorders: objects ? result.paste.exceptBorders : denied,
-        values: denied, formulas: denied, formats: denied, columnWidths: denied, comments: denied }, ribbonPaste: objects ? result.paste.all : denied }
+        values: denied, formulas: denied, formats: denied, columnWidths: denied, comments: denied, link: denied }, ribbonPaste: objects ? result.paste.all : denied }
   })
   const recentPaste = () => context.studio() && context.workbook().id ? clipboardStore().recentPaste : standaloneRecent.value
   const pasteOptionsCapabilities = computed(() => {
@@ -431,6 +443,8 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
   }
   async function pasteStandalone(host: SheetClipboardHost, snapshot: SheetClipboardSnapshot | string | undefined, mode: SheetPasteMode,
     task: number, recent?: StandaloneRecentPaste): Promise<SheetClipboardPasteResult> {
+    if (mode === 'link' && typeof snapshot !== 'string' && linkSourceAllowed(snapshot)) snapshot = clipboardStore().getClipboard(snapshot!.id)
+    else if (mode === 'link') snapshot = undefined
     if (!snapshot) return { accepted: false, changed: false, ranges: [], issues: [], reason: 'empty-clipboard' }
     if (task !== requestNumber || !host.current()) return stalePaste()
     let model = cloneModel(host.model)
@@ -483,7 +497,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       if (!workerPaste) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '粘贴结果缺少作者候选')
       if (typeof snapshot === 'string') { if (!outcome.clipboard) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '文本粘贴缺少源快照'); snapshot = outcome.clipboard }
       plan = { result: workerPaste.result, sheetChanges: model.sheets.filter(sheet => workerPaste!.originalSheetIds.includes(sheet.id)),
-        metadataChanged: workerPaste.metadataChanged, workbookResources: workerPaste.resourcesChanged ? cloneSheetClipboardWorkbookResources(model) : undefined }
+        metadataChanged: workerPaste.metadataChanged, workbookResources: workerPaste.resourcesChanged ? cloneSheetClipboardWorkbookResources(model, true) : undefined }
     } else plan = createSheetClipboardPastePlan(model, target, snapshot, mode, { userId: context.userId(), region: context.region() })
     if (!plan.result.accepted) return plan.result
     const originalSheets = new Map((recent?.originalSheets ?? []).map(sheet => [sheet.id, cloneModel(sheet)]))
@@ -492,7 +506,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     }
     const metadata = recent ? recent.originalMetadata : originalModel.metadata
     const originalMetadata = metadata === undefined ? undefined : cloneModel(metadata)
-    const originalResources = recent?.originalResources ?? (plan.workbookResources ? cloneSheetClipboardWorkbookResources(originalModel) : undefined)
+    const originalResources = recent?.originalResources ?? (plan.workbookResources ? cloneSheetClipboardWorkbookResources(originalModel, true) : undefined)
     if (!workerPaste) applySheetClipboardPastePlan(model, plan)
     if (recent && !workerPaste) assertSheetClipboardWorkbookChangesEditable(host.model, model, context.userId())
     // Optional paste can restore the original content even when its new plan changes no original cell.
@@ -707,7 +721,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       let content: SheetSystemClipboardContent | undefined
       let readFailure: unknown
       if (input.text !== undefined || input.html !== undefined) content = { text: input.text, html: input.html }
-      else if (input.clipboardId === undefined && sheetSystemClipboardAvailable(system)) {
+      else if (mode !== 'link' && input.clipboardId === undefined && sheetSystemClipboardAvailable(system)) {
         pendingRead = task
         try { content = await system.read() }
         catch (error) { readFailure = error; content = undefined }

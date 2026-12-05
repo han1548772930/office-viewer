@@ -4,7 +4,11 @@ import { normalizeWorkbook } from '../src/parser/workbookNormalizer.ts'
 import { normalizeWorkbookNativeFormula } from '../src/parser/workbookNativeFormula.ts'
 import { rewriteFormulaImportCell } from '../src/features/formula/formula-import-context.ts'
 import { applyCellValue, cellFromApi } from '../src/api/model-utils.ts'
-import { createBlankWorkbook } from '../src/domain/model.ts'
+import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
+import { recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
+import { planSheetCellInputTransaction } from '../src/features/sheet-workbench/sheet-cell-input-transaction.ts'
+import { assertFormulaSpillContentEdit } from '../src/features/sheet-workbench/sheet-formula-spill-protection.ts'
+import { applySheetClipboardPastePlan, captureSheetClipboard, createSheetClipboardPastePlan } from '../src/features/sheet-workbench/sheet-clipboard.ts'
 import { planSheetCellInput } from '../src/features/sheet-workbench/sheet-cell-input-command.ts'
 
 // Deferred source/type contracts; native ZIP and runtime UI verification are separate.
@@ -31,13 +35,66 @@ test('current Office edits become the formula source and an ordinary f does not 
   assert.equal(decode(edited).metadata.nativeFormula, undefined)
 })
 
-test('multi-cell arrays retain their actual source without being converted into independent per-cell CSE anchors', () => {
-  const cell = decode(sample('B2:C3'))
-  assert.equal(cell.metadata.nativeFormula, undefined)
-  assert.equal(cell.metadata.unresolvedNativeFormula.reference, 'B2:C3')
-  assert.equal(cell.metadata.unresolvedNativeFormula.formula, cell.formula)
+test('plain native CSE has one anchored rectangle; a metadata-bearing array is not guessed to be fixed', () => {
+  const source = sample('B2:C3'), cell = decode(source)
+  assert.deepEqual(cell.metadata.nativeFormula.fixed, { rows: 2, columns: 2 })
+  assert.equal(cell.metadata.source.nativeFormula.reference, 'B2:C3')
+  assert.equal(cell.metadata.unresolvedNativeFormula, undefined)
   rewriteFormulaImportCell(cell, '=SUM(A3:A3)')
-  assert.equal(cell.metadata.unresolvedNativeFormula.formula, '=SUM(A3:A3)')
+  assert.equal(cell.metadata.nativeFormula.formula, '=SUM(A3:A3)')
+  const uncertain = decode({ ...source, nativeFormula: { ...source.nativeFormula, cellMetadataIndex: 1 } })
+  assert.equal(uncertain.metadata.nativeFormula, undefined)
+  assert.equal(uncertain.metadata.unresolvedNativeFormula.reference, 'B2:C3')
+})
+
+const fixedRange = { startRow: 1, endRow: 2, startCol: 1, endCol: 2 }
+const defaults = { region: 'en-US', currentYear: 2026, userId: 'local-user' }
+
+function fixedWorkbook() {
+  const book = createBlankWorkbook(), sheet = book.sheets[0]
+  book.id = 'fixed-cse'
+  sheet.cells['0:0'] = { ...createCell(0, 0, null), formula: '=C2+1', dataType: 'formula' }
+  sheet.cells['0:4'] = { ...createCell(0, 4, null), formula: '=IFERROR(B2#,99)', dataType: 'formula' }
+  sheet.cells['1:1'] = decode(sample('B2:C3', '=SEQUENCE(1,2,10,5)'))
+  sheet.cells['1:2'] = createCell(1, 2, -5)
+  return book
+}
+
+test('fixed children resolve through their anchor before that anchor is visited and never expose a spill operator', () => {
+  const workbook = fixedWorkbook(), sheet = recalculateWorkbookFormulas(workbook).workbook.sheets[0]
+  assert.deepEqual(['1:1', '1:2', '2:1', '2:2', '0:0', '0:4'].map(key => sheet.cells[key].value), [10, 15, '#N/A', '#N/A', 16, 99])
+  assert.equal(sheet.cells['1:1'].metadata.formulaSpill, undefined)
+  assert.equal(sheet.cells['1:2'].formula, null)
+  assert.equal(sheet.cells['2:2'].metadata.formulaSpillOwner.row, 1)
+  assert.throws(() => assertFormulaSpillContentEdit(workbook.sheets[0], [{ startRow: 2, endRow: 2, startCol: 2, endCol: 2 }]), /固定数组/)
+  assert.doesNotThrow(() => assertFormulaSpillContentEdit(sheet, [{ ...fixedRange, endRow: 1 }, { ...fixedRange, startRow: 2 }]))
+})
+
+test('shared input transaction replaces a fixed array as one candidate and never writes a partial rectangle', () => {
+  const workbook = fixedWorkbook(), before = structuredClone(workbook), sheet = workbook.sheets[0]
+  const transaction = arrayRange => planSheetCellInputTransaction(workbook,
+    { unitId: workbook.id, sheetId: sheet.id, row: 1, column: 1, input: '=SEQUENCE(2,2)', arrayRange }, defaults)
+  assert.throws(() => transaction({ ...fixedRange, endRow: 1 }), /固定数组/)
+  const plan = transaction(fixedRange)
+  assert.equal(plan.result.accepted, true)
+  assert.deepEqual(workbook, before)
+  assert.ok(plan.affected[sheet.id].some(range => Object.keys(fixedRange).every(key => range[key] === fixedRange[key])))
+  const calculated = recalculateWorkbookFormulas(plan.workbook).workbook.sheets[0]
+  assert.equal(calculated.cells['2:2'].value, 4)
+  assert.equal(calculated.cells['1:1'].metadata.nativeFormula.formula, '=SEQUENCE(2,2)')
+})
+
+test('whole-range formula paste preserves one fixed anchor and a partial copy only carries values', () => {
+  const workbook = recalculateWorkbookFormulas(fixedWorkbook()).workbook, sheet = workbook.sheets[0]
+  const location = range => ({ unitId: workbook.id, sheetId: sheet.id, range })
+  const whole = captureSheetClipboard(workbook, location(fixedRange))
+  const partial = captureSheetClipboard(workbook, location({ ...fixedRange, endRow: 1, endCol: 1 }))
+  assert.equal(partial.cells['0:0'].formula, null)
+  assert.equal(partial.cells['0:0'].value, 10)
+  const result = createSheetClipboardPastePlan(workbook, location({ startRow: 5, endRow: 5, startCol: 3, endCol: 3 }), whole, 'formulas', defaults)
+  applySheetClipboardPastePlan(workbook, result)
+  assert.deepEqual(workbook.sheets[0].cells['5:3'].metadata.nativeFormula.fixed, { rows: 2, columns: 2 })
+  assert.equal(recalculateWorkbookFormulas(workbook).workbook.sheets[0].cells['5:4'].value, 15)
 })
 
 test('stale formula, wrong anchors, external references and malformed native attributes fail at the DTO boundary', () => {

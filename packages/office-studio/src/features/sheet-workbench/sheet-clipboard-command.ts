@@ -5,7 +5,7 @@ export const SHEET_CLIPBOARD_COMMANDS = Object.freeze({
   copyFormulas: 'sheet.command.copy-formulas', values: 'sheet.command.paste-values',
   formulas: 'sheet.command.paste-formulas', formats: 'sheet.command.paste-formats',
   columnWidths: 'sheet.command.paste-column-widths', exceptBorders: 'sheet.command.paste-except-borders',
-  comments: 'sheet.command.paste-comments',
+  comments: 'sheet.command.paste-comments', link: 'sheet.command.paste-link',
   optionalPaste: 'sheet.command.optional-paste', cancelCopy: 'sheet.operation.cancel-copy',
 })
 
@@ -26,6 +26,7 @@ const aliases: Readonly<Record<string, SheetClipboardCommandAction>> = {
   [SHEET_CLIPBOARD_COMMANDS.columnWidths]: { action: 'paste', mode: 'columnWidths' },
   [SHEET_CLIPBOARD_COMMANDS.exceptBorders]: { action: 'paste', mode: 'exceptBorders' },
   [SHEET_CLIPBOARD_COMMANDS.comments]: { action: 'paste', mode: 'comments' },
+  [SHEET_CLIPBOARD_COMMANDS.link]: { action: 'paste', mode: 'link' },
   [SHEET_CLIPBOARD_COMMANDS.optionalPaste]: { action: 'optional-paste' },
   [SHEET_CLIPBOARD_COMMANDS.cancelCopy]: { action: 'cancel-copy' },
   'sheet.command.copy-formula-only': { action: 'copy', formulaOnly: true },
@@ -45,17 +46,18 @@ export function resolveSheetClipboardCommand(commandId: string): SheetClipboardC
 
 const pasteModes: Readonly<Record<string, SheetPasteMode>> = {
   all: 'all', values: 'values', formulas: 'formulas', formats: 'formats', columnWidths: 'columnWidths', exceptBorders: 'exceptBorders',
-  comments: 'comments', 'special-paste-comments': 'comments',
+  comments: 'comments', 'special-paste-comments': 'comments', link: 'link', 'special-paste-link': 'link',
   'default-paste': 'all', 'special-paste-value': 'values', 'special-paste-formula': 'formulas',
   'special-paste-format': 'formats', 'special-paste-col-width': 'columnWidths', 'special-paste-besides-border': 'exceptBorders',
 }
 
 export type SheetClipboardPasteType = 'DEFAULT_PASTE' | 'SPECIAL_PASTE_VALUE' | 'SPECIAL_PASTE_FORMAT'
-  | 'SPECIAL_PASTE_COL_WIDTH' | 'SPECIAL_PASTE_BESIDES_BORDER' | 'SPECIAL_PASTE_FORMULA' | 'SPECIAL_PASTE_COMMENTS'
+  | 'SPECIAL_PASTE_COL_WIDTH' | 'SPECIAL_PASTE_BESIDES_BORDER' | 'SPECIAL_PASTE_FORMULA' | 'SPECIAL_PASTE_COMMENTS' | 'SPECIAL_PASTE_LINK'
 
 const pasteTypes: Readonly<Record<SheetClipboardPasteType, SheetPasteMode>> = Object.freeze({
   DEFAULT_PASTE: 'all', SPECIAL_PASTE_VALUE: 'values', SPECIAL_PASTE_FORMAT: 'formats',
   SPECIAL_PASTE_COL_WIDTH: 'columnWidths', SPECIAL_PASTE_BESIDES_BORDER: 'exceptBorders', SPECIAL_PASTE_FORMULA: 'formulas', SPECIAL_PASTE_COMMENTS: 'comments',
+  SPECIAL_PASTE_LINK: 'link',
 })
 
 /** Univer's optional command uses the enum key in `type`; ordinary paste uses its hook value in `value`. */

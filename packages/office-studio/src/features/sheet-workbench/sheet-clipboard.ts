@@ -11,7 +11,8 @@ import { sheetClipboardPasteMode } from './sheet-clipboard-command.ts'
 import { moveSheetClipboardCellReferences, moveSheetClipboardDefinedNames, moveSheetClipboardFormulaReferences, type SheetClipboardMove } from './sheet-clipboard-references.ts'
 import { moveSheetClipboardLinkedRuleReferences, pasteSheetClipboardRangeResources, trimSheetClipboardRangeResources } from './sheet-clipboard-resources.ts'
 import { createSheetClipboardTargetGeometry } from './sheet-clipboard-target.ts'
-import { cloneSheetClipboardWorkbookResources, pasteSheetClipboardWorkbookResources } from './sheet-clipboard-workbook-resources.ts'
+import { cloneSheetClipboardWorkbookResources, pasteSheetClipboardWorkbookResources, SHEET_CLIPBOARD_WORKBOOK_RESOURCE_KEYS } from './sheet-clipboard-workbook-resources.ts'
+import { planSheetClipboardPasteLink, rebindCopiedExternalFormulas } from './sheet-clipboard-external-links.ts'
 import { applySheetTableWriteExpansion } from '../sheet-tables/sheet-table-auto-expand.ts'
 import { applyWorkbookTableConfigResources } from './sheet-table-config-resources.ts'
 import { assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesEqual, sheetRangesIntersect } from './sheet-range-command.ts'
@@ -23,7 +24,7 @@ import { sheetUsedRangeThemeRule } from './sheet-range-theme-resolver.ts'
 import { pasteSheetClipboardImages } from '../sheet-images/sheet-image-clipboard.ts'
 import { hiddenSheetColumns, isSheetColumnVisible } from './sheet-row-visibility.ts'
 import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
-import { sheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
+import { assertFixedFormulaClipboardProjection, sheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
 import { pasteSheetClipboardEmbeddings } from './sheet-embedding-clipboard.ts'
 import { rewriteSheetShapeFormulaBindings } from './sheet-worksheet-references.ts'
 import { drainSheetRangePlan, sheetRangePositions } from './sheet-range-execution.ts'
@@ -72,6 +73,7 @@ export function* iterateSheetClipboardPastePlan(
   const originalTarget = workbook.sheets.find(sheet => sheet.id === target.sheetId)
   if (!originalTarget) return failed('stale-target')
   if (incoming.copyType === 'cut' && incoming.source?.unitId !== workbook.id) return failed('cross-workbook-cut')
+  if (incoming.copyType === 'cut' && incoming.portable) return failed('stale-source')
   let snapshot = incoming
   if (incoming.copyType === 'cut') {
     const location = incoming.source!
@@ -92,9 +94,14 @@ export function* iterateSheetClipboardPastePlan(
   const geometry = createSheetClipboardTargetGeometry(workbook, originalTarget, target.range, snapshot)
   assertSheetClipboardArea(geometry.rows.length, geometry.columns.length)
   assertCompleteMerges(originalTarget, geometry.ranges)
+  if (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'formulas') assertFixedFormulaClipboardProjection(snapshot, geometry)
   assertSheetRangesEditable(originalTarget, actualMode === 'columnWidths'
     ? [{ startRow: 0, endRow: Math.max(1, originalTarget.rowCount ?? 1_048_576) - 1, startCol: geometry.columns[0]!, endCol: geometry.columns.at(-1)! }]
     : geometry.ranges, context.userId)
+  const link = actualMode === 'link' ? planSheetClipboardPasteLink(workbook, snapshot, geometry, originalTarget.id, context.userId, context.linkSourceName) : undefined
+  const rebound = rebindCopiedExternalFormulas(workbook, snapshot, actualMode)
+  snapshot = rebound.snapshot
+  const externalLinks = link ? link.catalog : rebound.catalog
   const move: SheetClipboardMove | undefined = snapshot.copyType === 'cut' && actualMode === 'all' ? {
     sourceSheetId: snapshot.source!.sheetId, sourceSheetName: snapshot.source!.sheetName,
     targetSheetId: originalTarget.id, targetSheetName: originalTarget.name,
@@ -179,19 +186,19 @@ export function* iterateSheetClipboardPastePlan(
       { sourceRows: snapshot.rows.length, sourceColumns: snapshot.columns.length, direction: 'copy' })) {
       const { sourceRowOffset: sourceRow, sourceColOffset: sourceCol, rowOffset: row, colOffset: column } = address
       const position = { row: address.row, col: address.col }, key = `${position.row}:${position.col}`
-      let sourceCell = sheetClipboardCellAt(snapshot, sourceRow, sourceCol)
+      let sourceCell = link ? link.cell(sourceRow, sourceCol) : sheetClipboardCellAt(snapshot, sourceRow, sourceCol)
       if (sourceCell && move) sourceCell = moveSheetClipboardCellReferences(sourceCell, move.sourceSheetName, move.targetSheetName, workbook, move)
-      const pasted = createSheetClipboardPastedCell(sourceCell, targetDraft.cells[key], position, actualMode, {
+      const pasted = createSheetClipboardPastedCell(sourceCell, targetDraft.cells[key], position, actualMode === 'link' ? 'formulas' : actualMode, {
         rowDelta: position.row - snapshot.rows[sourceRow]!, columnDelta: position.col - snapshot.columns[sourceCol]!,
         externalFormat: snapshot.externalFormat, date1904: workbook.date1904, region: context.region,
-        preserveFormulaReferences: snapshot.copyType === 'cut', contentOnly: !!geometry.contentOnlyMerge,
+        preserveFormulaReferences: !!link || snapshot.copyType === 'cut', contentOnly: !!geometry.contentOnlyMerge,
         preserveRangeThemeSource: !!themeSource && !!sheetUsedRangeThemeRule(themeSource, {
           startRow: snapshot.rows[sourceRow]!, endRow: snapshot.rows[sourceRow]!, startCol: snapshot.columns[sourceCol]!, endCol: snapshot.columns[sourceCol]!,
         }),
-        sourceIsVirtual: !snapshot.cells[`${sourceRow}:${sourceCol}`] && !!sourceCell,
+        sourceIsVirtual: !link && !snapshot.cells[`${sourceRow}:${sourceCol}`] && !!sourceCell,
         targetStyle: resolveSheetCellStyle(targetDraft, position.row, position.col, targetDraft.cells[key], workbook),
         targetHasInheritedStyle: hasInheritedSheetStyle(targetDraft, position.row, position.col, workbook, targetDraft.cells[key]?.themeStyle),
-        ...sheetClipboardSpillProjection(snapshot, geometry.rows, geometry.columns, row, column, targetDraft.id),
+        ...(!link && sheetClipboardSpillProjection(snapshot, geometry.rows, geometry.columns, row, column, targetDraft.id)),
       })
       if (pasted) targetDraft.cells[key] = pasted
       else delete targetDraft.cells[key]
@@ -211,6 +218,7 @@ export function* iterateSheetClipboardPastePlan(
   const sheets = workbook.sheets.map(sheet => drafts.get(sheet.id) ?? sheet)
   if (snapshot.cellThreads?.length && (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments')) assertWorkbookCellThreadBudget(sheets)
   const candidate: WorkbookModel = cloneModel({ ...workbook, sheets, metadata })
+  if (externalLinks !== workbook.externalLinks) candidate.externalLinks = externalLinks
   pasteSheetClipboardWorkbookResources(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardImages(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardEmbeddings(candidate, target, snapshot, geometry, actualMode, move)
@@ -225,7 +233,8 @@ export function* iterateSheetClipboardPastePlan(
   }
   const finalResources = cloneSheetClipboardWorkbookResources(candidate)
   const metadataChanged = JSON.stringify(candidate.metadata) !== JSON.stringify(workbook.metadata)
-  const workbookResources = JSON.stringify(finalResources) === JSON.stringify(cloneSheetClipboardWorkbookResources(workbook)) ? undefined : finalResources
+  const workbookResources = externalLinks === workbook.externalLinks && JSON.stringify(finalResources) === JSON.stringify(cloneSheetClipboardWorkbookResources(workbook))
+    ? undefined : { ...finalResources, externalLinks: candidate.externalLinks }
   const changes = candidate.sheets.filter(sheet => JSON.stringify(sheet) !== JSON.stringify(workbook.sheets.find(original => original.id === sheet.id)))
   for (const after of changes) {
     const before = workbook.sheets.find(sheet => sheet.id === after.id)!
@@ -258,7 +267,7 @@ export function applySheetClipboardPastePlan(draft: WorkbookModel, plan: SheetCl
     if (plan.workbookMetadata === undefined) delete draft.metadata
     else draft.metadata = cloneModel(plan.workbookMetadata)
   }
-  if (plan.workbookResources) for (const key of ['tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches', 'rangeThemes'] as const) {
+  if (plan.workbookResources) for (const key of SHEET_CLIPBOARD_WORKBOOK_RESOURCE_KEYS) {
     const resources = plan.workbookResources[key]
     if (resources === undefined) delete draft[key]
     else Object.assign(draft, { [key]: cloneModel(resources) })

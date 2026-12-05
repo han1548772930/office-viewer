@@ -4,8 +4,10 @@ import { test, vi } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { EXTERNAL_LINK_PATH_TYPE } from '../src/domain/sheet-external-links.ts'
-import { applyExternalWorkbookLinkChange, matchExternalWorkbookLinkSources, externalWorkbookLinkSummaries } from '../src/features/sheet-workbench/sheet-external-link-service.ts'
+import { applyExternalWorkbookLinkChange, matchExternalWorkbookLinkSources, externalWorkbookLinkSummaries, workbookExternalLinkStartup } from '../src/features/sheet-workbench/sheet-external-link-service.ts'
 import { captureSheetClipboard } from '../src/features/sheet-workbench/sheet-clipboard-data.ts'
+import { createSheetClipboardPastePlan, applySheetClipboardPastePlan } from '../src/features/sheet-workbench/sheet-clipboard.ts'
+import { parsePortableSheetClipboard, serializePortableSheetClipboard } from '../src/features/sheet-workbench/sheet-clipboard-portable.ts'
 import { bindExternalWorkbookLinkRuntime, registerWorkbookExternalLinkCommands, WORKBOOK_EXTERNAL_LINK_COMMANDS } from '../src/api/sheet-external-link-commands.ts'
 
 function link(filename, value) {
@@ -96,4 +98,122 @@ test('protected formula is copied as cache only, including raw import and native
   assert.equal(sheet.cells['0:0'].metadata.source.formula, secret)
   assert.deepEqual(Object.keys(captureSheetClipboard(workbook, location, { id: 'formulas', formulaOnly: true }).cells), [])
   assert.throws(() => captureSheetClipboard(workbook, location, { id: 'cut', copyType: 'cut' }), /隐藏公式/)
+})
+
+const location = (model, row = 0, col = 0, endCol = col) => ({ unitId: model.id, sheetId: model.sheets[0].id,
+  range: { startRow: row, endRow: row, startCol: col, endCol } })
+
+test('cross-workbook formula pastes reindex owned slots, never adopt a foreign slot by number or transport its catalog in HTML', () => {
+  const source = fixture(), destination = { ...fixture(), id: 'new-book', externalLinks: { links: [link('unrelated.xlsx', 99)] } }
+  source.sheets[0].cells['0:0'] = { ...createCell(0, 0, 11), formula: `='[1]Source'!$A$1+N("[1]Source!")`, dataType: 'formula', cachedDataType: 'number' }
+  const snapshot = captureSheetClipboard(source, location(source), { id: 'external-formula' })
+  assert.deepEqual(snapshot.externalFormulaLinks.map(entry => entry.slot), [1])
+  assert.doesNotMatch(serializePortableSheetClipboard(snapshot), /first\.xlsx|externalFormulaLinks/)
+  const destinationBefore = cloneModel(destination)
+  const plan = createSheetClipboardPastePlan(destination, location(destination), snapshot, 'formulas', { userId: 'local-user' })
+  assert.deepEqual(destination, destinationBefore)
+  applySheetClipboardPastePlan(destination, plan)
+  assert.equal(destination.sheets[0].cells['0:0'].formula, `='[2]Source'!$A$1+N("[1]Source!")`)
+  assert.equal(destination.externalLinks.links[0].sheets[0].cells[0].value, '99')
+  assert.equal(destination.externalLinks.links[1].sheets[0].cells[0].value, '11')
+  const later = createSheetClipboardPastePlan(destination, location(destination, 2, 2), snapshot, 'formulas', { userId: 'local-user' })
+  assert.equal(later.workbookResources, undefined, 'a second paste should reuse the same source receipt')
+  const portable = parsePortableSheetClipboard(JSON.stringify(snapshot), snapshot.id)
+  assert.equal(portable.externalFormulaLinks, undefined, 'forged external path data in HTML is ignored')
+  const unrelated = createSheetClipboardPastePlan(destinationBefore, location(destinationBefore), portable, 'formulas', { userId: 'local-user' })
+  assert.equal(unrelated.sheetChanges[0].cells['0:0'].formula, '=#REF!+N("[1]Source!")')
+  assert.equal(unrelated.workbookResources, undefined)
+})
+
+test('same-workbook copy rebinds after cache refresh and slot compaction without restoring a broken link', () => {
+  const workbook = fixture(), sheet = workbook.sheets[0]
+  for (const [col, slot] of [[0, 1], [1, 2]]) sheet.cells[`0:${col}`] = { ...createCell(0, col, slot * 11),
+    formula: `='[${slot}]Source'!$A$1`, dataType: 'formula', cachedDataType: 'number' }
+  const snapshot = captureSheetClipboard(workbook, location(workbook, 0, 0, 1), { id: 'before-break' })
+  applyExternalWorkbookLinkChange(workbook, { kind: 'break', slots: [1] }, 'local-user')
+  workbook.externalLinks.links[0].sheets[0].cells[0].value = '222'
+  const plan = createSheetClipboardPastePlan(workbook, location(workbook, 2), snapshot, 'formulas', { userId: 'local-user' })
+  applySheetClipboardPastePlan(workbook, plan)
+  assert.equal(workbook.sheets[0].cells['2:0'].formula, '=#REF!')
+  assert.equal(workbook.sheets[0].cells['2:1'].formula, "='[1]Source'!$A$1")
+  assert.deepEqual(workbook.externalLinks.links, [link('second.xlsx', 222)])
+})
+
+test('portable formula cannot bind a matching book ID or bring an untrusted catalog', () => {
+  const workbook = fixture(), live = workbook.sheets[0]
+  live.cells['0:0'] = { ...createCell(0, 0, 11), formula: "='[1]Source'!A1", dataType: 'formula' }
+  const snapshot = captureSheetClipboard(workbook, location(workbook), { id: 'source-id' })
+  const foreign = parsePortableSheetClipboard(JSON.stringify({ ...snapshot, portable: false }), snapshot.id)
+  const plan = createSheetClipboardPastePlan(workbook, location(workbook, 1), foreign, 'formulas', { userId: 'local-user' })
+  applySheetClipboardPastePlan(workbook, plan)
+  assert.equal(workbook.sheets[0].cells['1:0'].formula, '=#REF!')
+  assert.equal(workbook.externalLinks.links.length, 2)
+  assert.throws(() => createSheetClipboardPastePlan(workbook, location(workbook, 2), foreign, 'link', { userId: 'local-user' }), /工作表链接/)
+})
+
+test('Paste Link creates absolute source formulas and only selected, permission-checked cache cells', () => {
+  const source = { ...createBlankWorkbook(), id: 'source', name: 'Budget 2027.xlsx' }, destination = { ...createBlankWorkbook(), id: 'destination' }
+  const sheet = source.sheets[0]; sheet.name = "O'Brien"
+  sheet.cells['0:0'] = createCell(0, 0, 27); sheet.cells['0:2'] = createCell(0, 2, 'outside the range')
+  const snapshot = captureSheetClipboard(source, location(source, 0, 0, 1), { id: 'copy-link' })
+  const target = location(destination, 2, 4), localTarget = location(source, 3, 0)
+  const localPlan = createSheetClipboardPastePlan(source, localTarget, snapshot, 'link', { userId: 'local-user' })
+  assert.equal(localPlan.sheetChanges[0].cells['3:0'].formula, "='O''Brien'!$A$1")
+  assert.equal(localPlan.workbookResources, undefined)
+  assert.throws(() => createSheetClipboardPastePlan(source, location(source), snapshot, 'link', { userId: 'local-user' }), /覆盖/)
+  assert.throws(() => createSheetClipboardPastePlan(destination, target, snapshot, 'link', { userId: 'local-user' }), /同一工作台/)
+  const plan = createSheetClipboardPastePlan(destination, target, snapshot, 'link', { userId: 'local-user', linkSourceName: source.name })
+  assert.equal(destination.externalLinks, undefined)
+  applySheetClipboardPastePlan(destination, plan)
+  assert.equal(destination.sheets[0].cells['2:4'].formula, "='[1]O''Brien'!$A$1")
+  assert.equal(destination.sheets[0].cells['2:5'].formula, "='[1]O''Brien'!$B$1")
+  assert.equal(destination.externalLinks.links[0].relationships[0].target, 'Budget%202027.xlsx')
+  assert.deepEqual(destination.externalLinks.links[0].sheets[0].cells, [{ row: 0, col: 0, kind: 'n', value: '27' }])
+})
+
+test('startup respects persisted update mode but cannot grant a source resolver', () => {
+  const links = externalWorkbookLinkSummaries(fixture())
+  assert.equal(workbookExternalLinkStartup('never', links, true), 'skip')
+  assert.equal(workbookExternalLinkStartup('always', links, false), 'prompt')
+  assert.equal(workbookExternalLinkStartup('userSet', links, true), 'prompt')
+  assert.equal(workbookExternalLinkStartup('always', links, true), 'resolve')
+  assert.equal(workbookExternalLinkStartup('always', [{ kind: 'opaque', target: 'native-target' }], true), 'skip')
+})
+
+test('trusted source resolution is per slot, checks the owner after awaiting, and never publishes a partial refresh', async () => {
+  vi.stubGlobal('File', File)
+  let workbook = fixture(), allowSecond = false, permissionGeneration = 1, revoke = false, commits = 0
+  const requests = [], handlers = new Map()
+  const api = {
+    currentUserId: 'local-user', isDisposed: false, isReadOnly: false,
+    registerCommand(id, callback) { handlers.set(id, callback); return { dispose() { handlers.delete(id) } } },
+    getWorkbookModel: () => workbook, getWorkbookRevision: () => commits,
+    editor: { history: { captureSavepoint: () => ({ generation: 1 }) } },
+    getWorkbookProtectionPermissionGeneration: () => permissionGeneration, assertContentReadAllowed() {},
+    async workbookExternalLinkSourceResolver(request) {
+      requests.push([request.slot, request.target, request.unitId, request.userId])
+      await Promise.resolve()
+      if (revoke) permissionGeneration++
+      return request.slot === 1 || allowSecond ? new File([String(request.slot)], 'local.xlsx') : undefined
+    },
+    async commitWorkbookAsync(_id, _label, apply, options) {
+      options.assertCurrent(); const draft = cloneModel(workbook); apply(draft); options.assertCurrent()
+      workbook = draft; commits++; return true
+    },
+  }
+  const registration = registerWorkbookExternalLinkCommands(api, () => ({ dispose() {}, async parse(file, options) {
+    options.isCurrent()
+    const model = createBlankWorkbook(); model.sheets[0].name = 'Source'
+    model.sheets[0].cells['0:0'] = createCell(0, 0, Number(await file.text()) * 101)
+    return { kind: 'workbook', format: 'xlsx', capabilities: [], model }
+  } }))
+  try {
+    const before = cloneModel(workbook), run = () => handlers.get(WORKBOOK_EXTERNAL_LINK_COMMANDS.change)({ unitId: workbook.id, kind: 'refreshResolved' })
+    await assert.rejects(run, /没有为链接 \[2\]/); assert.deepEqual(workbook, before); assert.equal(commits, 0)
+    allowSecond = true; revoke = true
+    await assert.rejects(run, /权限/); assert.equal(commits, 0)
+    revoke = false; assert.equal(await run(), true); assert.equal(commits, 1)
+    assert.deepEqual(requests.slice(-2), [[1, '../files/first.xlsx', workbook.id, 'local-user'], [2, '../files/second.xlsx', workbook.id, 'local-user']])
+    assert.deepEqual(workbook.externalLinks.links.map(item => item.sheets[0].cells[0].value), ['101', '202'])
+  } finally { registration.dispose(); vi.unstubAllGlobals() }
 })

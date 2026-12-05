@@ -164,7 +164,7 @@ fn read_sidecar(bytes: &[u8]) -> Result<PivotSidecar, String> {
                 .get("name")
                 .cloned()
                 .unwrap_or_else(|| id.clone());
-            table_names.insert(name, id.clone());
+            table_names.insert(name.clone(), id.clone());
             let (value_position, value_index) = read_values_position(&table_xml);
             let explicit_layout = table_xml.attrs.contains_key("outline")
                 || table_xml.attrs.contains_key("compactData");
@@ -199,6 +199,7 @@ fn read_sidecar(bytes: &[u8]) -> Result<PivotSidecar, String> {
             }
             let mut report = json!({
                 "id": id,
+                "name": name,
                 "pivotCacheId": format!("office-pivot-cache:{cache_path}"),
                 "source": {"unitId":"", "subUnitId": source_sheet.as_deref().unwrap_or(""), "sheetName": source_sheet, "range": {"startRow":source_range[0],"startCol":source_range[1],"endRow":source_range[2],"endCol":source_range[3]}},
                 "anchor": {"unitId":"", "subUnitId":sheet_name, "row":target_range[0], "col":target_range[1]},

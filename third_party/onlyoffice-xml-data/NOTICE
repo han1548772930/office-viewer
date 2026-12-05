@@ -31,7 +31,7 @@ additional attribution are retained alongside this file. No GUI assets copied.
 
 Excel XML Spreadsheet 2003 workbook path uses the same core revision:
 core/OOXML/XlsxFormat/XlsxFlat.cpp, Worksheets/SheetData.cpp and
-Styles/Xfs.cpp are reference for workbook and worksheet projection. The project
+Styles/Xfs.cpp and Styles/Borders.cpp are references for workbook and worksheet projection. The project
 uses bounded, namespace-aware Rust readers and its own workbook DTOs for indexed
 rows/cells, merges, R1C1 formulas, styles, views and supported rules. OOXML
 round-trip stores the original source independently of the edited grid. The
@@ -43,6 +43,16 @@ web-apps f79972a400c3a696490094961772d1f86fac1b82,
 apps/spreadsheeteditor/main/app/view/AutoFilterDialog.js. No bundled JS or assets
 are copied for the ranking filter. Legacy metadata not projected stays in the
 original source rather than being executed or declared editable.
+Legacy border weight and direction mapping was adapted on 2026-12-05 into the
+existing typed edge model; explicit clears remove inherited diagonals. Both
+directions are kept in the editor, with one shared native diagonal style in XLSX.
+The fixed array anchor and independent output rectangle follow
+Worksheets/SheetData.cpp (ss:ArrayRange and native array formula ref); the project
+keeps CSE dimensions in its own model and uses its existing evaluator and writer.
+Unclassified XLSX cell metadata is not inferred to be a fixed array.
+The keyboard/selection behavior follows the web-apps revision above,
+apps/spreadsheeteditor/main/resources/help/en/UsageInstructions/InsertArrayFormulas.htm;
+no upstream UI code or screenshots were copied.
 
 Native spreadsheet comments and Notes use the same core revision. References:
 core/OOXML/XlsxFormat/Comments/XlsxComments.cpp and ThreadedComments.cpp,

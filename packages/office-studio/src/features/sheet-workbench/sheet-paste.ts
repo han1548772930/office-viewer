@@ -7,7 +7,7 @@ import { inferSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { sheetCellNumberValue, sheetCellStoredValueType } from './sheet-number-presentation.ts'
 import { sheetCellWrapStrategy } from './sheet-cell-layout.ts'
 
-export type SheetPasteMode = 'all' | 'values' | 'formulas' | 'formats' | 'columnWidths' | 'exceptBorders' | 'comments'
+export type SheetPasteMode = 'all' | 'values' | 'formulas' | 'formats' | 'columnWidths' | 'exceptBorders' | 'comments' | 'link'
 
 export interface SheetPasteCellPatch {
   rowOffset: number
@@ -45,6 +45,7 @@ const FORMAT_KEYS = [
 
 export function createSheetPastePlan(request: SheetPasteRequest): SheetPastePlan {
   const { mode, sourceCells } = request
+  if (mode === 'link') throw new TypeError('链接粘贴需要工作簿与来源身份；请使用工作簿剪贴板命令。')
   if (mode === 'comments') return { cellPatches: [], columnWidthPatches: [] }
   if (mode === 'columnWidths') {
     const columnCount = sourceCells.reduce((count, row) => Math.max(count, row.length), 0)

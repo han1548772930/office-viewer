@@ -5,6 +5,7 @@ import type { OfficeStudio } from './office-studio'
 import { registerDocumentReviewProtectionCommands } from './document-review-protection-commands'
 import { assertDocumentReviewUnlocked } from '../features/document/model/document-review-protection'
 import { registerDocumentCommentCommands } from './document-comment-commands'
+import { registerDocumentComparisonCommands } from './document-comparison-commands'
 import { registerDocumentAutoCorrectCommands } from './document-auto-correct-commands'
 import { assertDocumentSnapshotViewPermission } from './document-snapshot-permissions'
 import { prepareDocumentRevisionCandidate, type DocumentRevisionActor } from '../features/document/model/document-revisions'
@@ -20,7 +21,7 @@ export const DOCUMENT_REVIEW_COMMANDS = {
 export const DOCUMENT_REVIEW_PANEL_ACTIONS = [
   'open', 'toggle', 'previous', 'next', 'accept', 'reject', 'accept-and-next', 'reject-and-next',
   'accept-all', 'reject-all', 'accept-selection', 'reject-selection', 'original', 'final', 'markup', 'autocorrect',
-  'local-on', 'local-off', 'global-on', 'global-off',
+  'local-on', 'local-off', 'global-on', 'global-off', 'compare', 'combine',
 ] as const
 export type DocumentReviewPanelAction = typeof DOCUMENT_REVIEW_PANEL_ACTIONS[number]
 export function isDocumentReviewPanelAction(value: unknown): value is DocumentReviewPanelAction {
@@ -54,6 +55,7 @@ export function prepareDocumentRevisionActor(api: OfficeStudio, unitId: string, 
 export function registerDocumentRevisionCommands(api: OfficeStudio, client: OfficeComputeClient): void {
   registerDocumentReviewProtectionCommands(api, client)
   registerDocumentCommentCommands(api)
+  registerDocumentComparisonCommands(api)
   registerDocumentAutoCorrectCommands(api)
   const current = (input: DocumentReviewExecutionContext) => {
     const model = api.getDocumentModel(input.unitId)

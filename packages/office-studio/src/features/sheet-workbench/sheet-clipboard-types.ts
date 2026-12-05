@@ -9,6 +9,7 @@ import type { SheetEmbeddingClipboardEntry } from './sheet-embedding-clipboard.t
 import type { SheetRangeAsyncOptions } from './sheet-range-worker-plan.ts'
 import type { SheetCellNote } from '../../domain/sheet-cell-notes.ts'
 import type { SheetCellThread } from '../../domain/sheet-cell-threads.ts'
+import type { WorkbookExternalLink } from '../../domain/sheet-external-links.ts'
 
 export interface SheetClipboardLocation {
   unitId: string
@@ -42,7 +43,9 @@ export interface SheetClipboardSnapshot {
   cellNotes?: SheetCellNote[]
   cellThreads?: SheetCellThread[]
   /** Complete selected table/pivot objects and contained chart/filter drawings. */
-  workbookResources?: SheetClipboardWorkbookResources
+  workbookResources?: Omit<SheetClipboardWorkbookResources, 'externalLinks'>
+  /** Only slots referenced by copied formulas; sparse slots still refer to the source workbook. */
+  externalFormulaLinks?: Array<{ slot: number; link: WorkbookExternalLink }>
   /** Fully selected floating images and their original worksheet bounds. */
   images?: SheetImageClipboardEntry[]
   /** Embedded carriers and authored relationships share the paste transaction. */
@@ -60,6 +63,8 @@ export interface SheetClipboardSnapshot {
   }
   /** External text preserves destination formatting unless explicit source HTML supplies cell styles. */
   externalFormat?: 'text' | 'html'
+  /** Set by the HTML decoder; workbook and sheet IDs in portable data are not proof of ownership. */
+  portable?: true
 }
 
 export type SheetClipboardFailure = 'empty-clipboard' | 'stale-target' | 'stale-source' | 'stale-paste' | 'cross-workbook-cut' | 'validation'
@@ -85,8 +90,10 @@ export interface SheetClipboardPasteContext {
   userId: string
   region?: string
   sourceHistoryGeneration?: number
+  /** Passed only by the command after checking the authorized open workbook, never read from portable clipboard text. */
+  linkSourceName?: string
 }
-export type SheetClipboardWorkbookResources = Pick<WorkbookModel, 'tables' | 'pivotTables' | 'pivotCaches' | 'charts' | 'slicers' | 'slicerCaches' | 'rangeThemes'>
+export type SheetClipboardWorkbookResources = Pick<WorkbookModel, 'tables' | 'pivotTables' | 'pivotCaches' | 'charts' | 'slicers' | 'slicerCaches' | 'rangeThemes' | 'externalLinks'>
 export interface SheetClipboardPastePlan {
   sheetChanges: SpreadsheetSheet[]
   /** Actual changed cell, range-resource and object locations, grouped by sheet for observers. */

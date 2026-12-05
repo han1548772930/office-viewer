@@ -9,6 +9,8 @@ import { sameTarget, textTargets, type DocumentSelection } from '../../features/
 import type { DocumentReviewState, DocumentRevisionDecision, DocumentRevisionInfo, DocumentRevisionPreviewMode, DocumentRevisionScope } from '../../features/document/services/document-review'
 import DocumentCanvasViewport from './DocumentCanvasViewport.vue'
 import DocumentAutoCorrectDialog from './DocumentAutoCorrectDialog.vue'
+import DocumentComparisonDialog from './DocumentComparisonDialog.vue'
+import type { DocumentComparisonMode, DocumentComparisonResult } from '../../api/document-comparison-commands'
 
 const props = defineProps<{ open: boolean; documentApi?: FDocument; modelRevision?: number; userId: string;
   readOnly?: boolean; navigationDisabled?: boolean; selection?: DocumentSelection }>()
@@ -34,6 +36,7 @@ const protectionSummary = computed(() => protectionOptions.find(mode => mode.val
 const trackingMode = computed(() => reviewOnly.value ? 'review-only' : state.value?.localTracking == null
   ? (state.value?.globalTracking ? 'global-on' : 'global-off') : (state.value.localTracking ? 'local-on' : 'local-off'))
 const autoCorrectOpen = ref(false)
+const comparison = shallowRef<{ mode: DocumentComparisonMode; revision: number }>(), comparisonFeedback = shallowRef<DocumentComparisonResult>()
 const protectionMode = ref<'protect' | 'unprotect'>()
 const protectionPassword = ref(''), protectionConfirm = ref(''), protectionError = ref(''), protecting = ref(false)
 let protectionRequest: AbortController | undefined
@@ -64,9 +67,9 @@ function refresh(): void {
 watch(() => [props.open, props.documentApi, props.modelRevision, props.userId], () => {
   preview.value = undefined
   if (props.open) guarded(refresh)
-  else { autoCorrectOpen.value = false; closeProtection() }
+  else { autoCorrectOpen.value = false; comparison.value = undefined; comparisonFeedback.value = undefined; closeProtection() }
 }, { immediate: true })
-watch(() => [props.documentApi, props.userId], () => { closeProtection(); selectedId.value = undefined; state.value = undefined; page.value = 1; if (props.open) guarded(refresh) })
+watch(() => [props.documentApi, props.userId], () => { comparison.value = undefined; comparisonFeedback.value = undefined; closeProtection(); selectedId.value = undefined; state.value = undefined; page.value = 1; if (props.open) guarded(refresh) })
 
 onBeforeUnmount(closeProtection)
 
@@ -151,6 +154,12 @@ function invoke(action: DocumentReviewPanelAction): void {
   if (action === 'autocorrect') { autoCorrectOpen.value = true; return }
   guarded(refresh)
   if (action === 'open') return
+  if (action === 'compare' || action === 'combine') {
+    if (!reviewActionsDisabled.value && loadedRevision !== undefined) {
+      comparisonFeedback.value = undefined; comparison.value = { mode: action, revision: loadedRevision }
+    }
+    return
+  }
   if (action === 'toggle') { if (state.value) setTrackingMode(state.value.tracking ? 'local-off' : 'local-on'); return }
   if (trackingModes.some(mode => mode.value === action)) { setTrackingMode(action); return }
   if (action === 'previous' || action === 'next') { navigate(action === 'next' ? 1 : -1); return }
@@ -191,6 +200,12 @@ defineExpose({ invoke })
     </Space>
     <Alert v-if="state?.unresolved" class="review-section" type="warning" show-icon
       :message="`此文档还有 ${state.unresolved} 处未支持的原生修订，当前可逐项处理下方列出的正文修订。`" />
+    <Space v-if="state" class="review-section" wrap>
+      <Button :disabled="reviewActionsDisabled || !!state.unresolved" @click="invoke('compare')">比较文档</Button>
+      <Button :disabled="reviewActionsDisabled || !!state.unresolved" @click="invoke('combine')">合并文档修订</Button>
+    </Space>
+    <Alert v-if="comparisonFeedback" class="review-section" type="success" show-icon
+      :message="comparisonFeedback.changed ? `待处理修订：${comparisonFeedback.insertions} 处插入，${comparisonFeedback.deletions} 处删除。` : '文档没有新的差异。'" />
     <Empty v-if="state && !state.items.length" class="review-section" description="没有可查看的正文修订" />
     <div v-else-if="state" class="review-section revision-list" role="list" aria-label="修订列表">
       <div v-for="item in visibleItems" :key="item.id" role="listitem" class="revision-item"
@@ -242,6 +257,9 @@ defineExpose({ invoke })
         :permission-context="{ documentId: preview.model.id, userId, readOnly: true }" />
     </div>
   </Modal>
+  <DocumentComparisonDialog :mode="comparison?.mode" :document-api="documentApi" :expected-revision="comparison?.revision"
+    :disabled="reviewActionsDisabled" :existing-changes="!!state?.items.length" @close="comparison = undefined"
+    @completed="result => { comparisonFeedback = result; guarded(refresh) }" />
   <DocumentAutoCorrectDialog v-model:open="autoCorrectOpen" :document-api="documentApi" :read-only="mutationsDisabled" />
 </template>
 

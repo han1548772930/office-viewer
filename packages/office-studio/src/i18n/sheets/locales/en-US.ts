@@ -20,6 +20,7 @@ export const sheetsEnUS: Record<string, string> = {
   'items.sheet.operation.format-painter': 'Format Painter', 'items.sheet.command.paste': 'Paste', 'items.sheet.menu.paste-all': 'Keep Source Formatting',
   'items.sheet.menu.paste-values': 'Values', 'items.sheet.menu.paste-formats': 'Formatting', 'items.sheet.menu.paste-column-widths': 'Column Widths',
   'items.sheet.menu.paste-except-borders': 'Keep Destination Borders', 'items.sheet.command.set-font-family': 'Font', 'items.sheet.command.set-font-size': 'Font Size',
+  'items.sheet.menu.paste-link': 'Paste Link', 'sheet.context-menu.paste-link': 'Paste Link',
   'items.sheet.command.increase-font-size': 'Increase Font Size', 'items.sheet.command.decrease-font-size': 'Decrease Font Size',
   'items.sheet.command.toggle-bold': 'Bold', 'items.sheet.command.toggle-italic': 'Italic', 'items.sheet.command.toggle-underline': 'Underline',
   'items.sheet.command.toggle-strike': 'Strikethrough', 'items.sheet.menu.text-color': 'Text Color', 'items.sheet.menu.fill': 'Fill Color', 'items.sheet.menu.borders': 'Borders',

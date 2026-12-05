@@ -114,6 +114,37 @@ test('an Excel 2003 XML workbook is opened intact, never flattened through the X
   await assert.rejects(host.run('apply', host.input), /Excel 2003 XML 工作簿.*打开文件/)
   assert.deepEqual(host.model(), before); assert.equal(host.depth(), 0); assert.equal(host.releases(), 2)
 })
+
+test('regional XML dates use the selected order and calendar with no guessing or formula execution', async () => {
+  const source = parsedSheet(), target = createBlankSheet('Regional XML')
+  source.metadata.xmlDataExtent = { rows: 4, columns: 2 }
+  const set = (row, col, text) => { source.cells[`${row}:${col}`] = createCell(row, col, text) }
+  set(1, 0, '01/02/2024 12:30:45.250'); set(1, 1, '29/02/2023')
+  set(2, 0, '=01/02/2024'); set(2, 1, '29/02/2024 12:30Z')
+  set(3, 0, '01.02.24'); set(3, 1, '2024.02.29')
+  const date = (year, month, day) => (Date.UTC(year, month - 1, day) - Date.UTC(1899, 11, 30)) / 86_400_000
+  const instant = (12 * 3600 + 30 * 60 + 45.25) / 86400
+  const iso = await planSheetXmlImport(target, source, origin, () => {})
+  assert.equal(iso.source.cells['1:0'].value, '01/02/2024 12:30:45.250')
+  const dmy = await planSheetXmlImport(target, source, origin, () => {}, 'dmy')
+  assert.equal(dmy.source.cells['1:0'].value, date(2024, 2, 1) + instant)
+  assert.equal(dmy.preview.rows[1][0], '01/02/2024 12:30:45.250')
+  const mdy = await planSheetXmlImport(target, source, origin, () => {}, 'mdy')
+  assert.equal(mdy.source.cells['1:0'].value, date(2024, 1, 2) + instant)
+  const ymd = await planSheetXmlImport(target, source, origin, () => {}, 'ymd')
+  assert.equal(ymd.source.cells['3:1'].value, date(2024, 2, 29))
+  applySheetXmlImport(target, dmy, 'local-user', true)
+  assert.equal(target.cells['3:3'].value, date(2024, 2, 1) + instant - 1462)
+  assert.equal(target.cells['3:3'].style.numberFormat, 'dd/mm/yyyy hh:mm:ss.000')
+  assert.equal(target.cells['3:4'].value, '29/02/2023')
+  assert.equal(target.cells['4:3'].formula, null); assert.equal(target.cells['4:3'].value, '=01/02/2024')
+  assert.equal(target.cells['4:4'].value, '29/02/2024 12:30Z')
+  assert.equal(target.cells['5:3'].value, '01.02.24')
+  assert.equal(source.cells['1:0'].value, '01/02/2024 12:30:45.250')
+  const input = { unitId: 'book', sheetId: 'sheet', range: origin, text: '<r/>' }
+  assert.throws(() => sheetXmlImportCommandInput({ ...input, dateOrder: 'today' }), /日期顺序/)
+  assert.notEqual(sheetXmlImportParamsSignature({ ...input, dateOrder: 'dmy' }), sheetXmlImportParamsSignature({ ...input, dateOrder: 'mdy' }))
+})
 test('XML new worksheet is one atomic insertion with data and undo removes the entire candidate', async t => {
   const host = commandHost(t), before = cloneModel(host.model()), input = { ...host.input, newWorksheet: true, name: 'Imported' }
   const preview = await host.run('preview', input); assert.equal(preview.rowCount, 3); assert.equal(host.depth(), 0)

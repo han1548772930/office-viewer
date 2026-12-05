@@ -113,6 +113,32 @@ test('native run revisions normalize without flattening imported formatting or u
 })
 
 
+test('native soft breaks and tabs restore as one paragraph; complex break sources stay unresolved', () => {
+  const base = fixture('A\n\t🙂Z'), complex = cloneModel(base)
+  complex.blocks[0].metadata.nativeComplexInlineBreak = true
+  const sourceRefs = (start, end = start) => [{ story: 'body', nodeId: 'p', offsetEncoding: 'utf-16', start, end }]
+  const imported = { version: 1, tracking: false, revisions: [
+    { id: 'removed', kind: 'deletion', scope: 'text', sourceRefs: sourceRefs(1), author: 'Word', text: '\t\n',
+      content: [{ children: [{ type: 'text', text: '\t\n', style: { bold: true } }] }] },
+    { id: 'added', kind: 'insertion', scope: 'text', sourceRefs: sourceRefs(1, 5), author: 'Word', text: '\n\t🙂' },
+  ] }
+  for (const target of [base, complex]) applyImportedDocumentRevisions(target, imported,
+    (raw, id) => ({ ...createRun(raw.text, raw.style), id }))
+  assert.deepEqual(documentRevisionState(complex).unresolved.map(item => item.id), ['removed', 'added'])
+  const removed = revisions(base)[0]
+  assert.equal(removed.runs[0].text, '\t\u2028')
+  assert.equal(removed.runs[0].bold, true)
+  assert.equal(createDocumentRevisionPreview(base, 'original').blocks.length, 1)
+  resolveDocumentRevisions(base, 'reject', { all: true }, editor)
+  assert.equal(text(base), 'A\t\u2028Z')
+  assert.equal(base.blocks.length, 1)
+
+  const tracked = edit(fixture('A\nZ'), 1, 2, '\t')
+  assert.deepEqual(revisions(tracked).map(item => item.kind), ['deletion', 'insertion'])
+  resolveDocumentRevisions(tracked, 'reject', { all: true }, editor)
+  assert.equal(text(tracked), 'A\u2028Z')
+})
+
 test('derived text refreshes rebase old anchors without looking like the author changed the cache', () => {
   const before = edit(fixture('Cache: A tail'), 9, 9, '🙂')
   const draft = cloneModel(before)

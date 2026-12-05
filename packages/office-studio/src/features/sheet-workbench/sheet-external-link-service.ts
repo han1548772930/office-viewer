@@ -18,6 +18,7 @@ export type ExternalWorkbookLinkChange =
   | { kind: 'attach'; sourceName: string; newTarget?: string }
   | { kind: 'refresh' | 'changeSource'; slot: number; sourceName: string; newTarget?: string }
   | { kind: 'break'; slots: number[] }
+  | { kind: 'refreshResolved'; slots?: number[] }
   | { kind: 'refreshAll'; sources: ExternalWorkbookLinkSource[] }
 export interface ExternalWorkbookLinkSource { slot: number; sourceName: string }
 export interface WorkbookExternalLinkSummary { slot: number; target?: string; sheetCount: number; cacheSheets: number; kind: 'workbook' | 'opaque'; refreshError: boolean }
@@ -29,7 +30,24 @@ export function externalWorkbookLinkSummaries(workbook: Pick<WorkbookModel, 'ext
     refreshError: link.sheets.some(sheet => sheet.refreshError) }))
 }
 
-function sourceCell(cell: SpreadsheetCell): WorkbookExternalCell | undefined {
+/** ONLYOFFICE web-apps f79972a, common/main/lib/controller/ExternalLinks.js::onNeedUpdateExternalReferenceOnOpen.
+ * A persisted update preference never grants this browser access to arbitrary link addresses. */
+export function workbookExternalLinkStartup(mode: WorkbookLinkUpdateMode, links: readonly WorkbookExternalLinkSummary[], hasResolver: boolean): 'skip' | 'prompt' | 'resolve' {
+  if (mode === 'never' || !links.some(link => link.kind === 'workbook' && link.target)) return 'skip'
+  return mode === 'always' && hasResolver ? 'resolve' : 'prompt'
+}
+
+export function resolvedExternalWorkbookSlots(links: readonly WorkbookExternalLink[], slots?: readonly number[]): Array<{ slot: number; target: string }> {
+  const allowed = links.flatMap((link, index) => {
+    const target = workbookExternalLinkTarget(link)
+    return link.opaqueXml === undefined && target ? [{ slot: index + 1, target }] : []
+  })
+  const result = slots === undefined ? allowed : allowed.filter(item => slots.includes(item.slot))
+  if (!result.length || slots && result.length !== slots.length) throw new Error('指定的工作簿链接不存在，或没有可以解析的文件路径。')
+  return result
+}
+
+export function externalWorkbookCacheCell(cell: SpreadsheetCell): WorkbookExternalCell | undefined {
   if (cell.value === null || cell.value === undefined) return undefined
   const type = normalizeSheetCellValueType(cell.formula ? cell.cachedDataType : cell.dataType) ?? inferSheetCellValueType(cell.value)
   const kind = type === 'error' ? 'e' : typeof cell.value === 'number' ? 'n' : typeof cell.value === 'boolean' ? 'b' : 'str'
@@ -50,7 +68,7 @@ export async function captureExternalWorkbookCache(source: WorkbookModel, userId
       const cell = sheet.cells[key]!
       if (cell.value === null || cell.value === undefined || !canViewProtectedRanges(sheet,
         [{ startRow: cell.row, endRow: cell.row, startCol: cell.col, endCol: cell.col }], userId)) continue
-      const cached = sourceCell(cell)
+      const cached = externalWorkbookCacheCell(cell)
       if (cached) {
         textUnits += cached.value?.length ?? 0
         if (++stored > WORKBOOK_EXTERNAL_CACHE_CELLS || textUnits > 64 * 1024 * 1024) throw new RangeError('外部工作簿缓存超出容量。')
@@ -213,6 +231,17 @@ export function applyExternalWorkbookLinkChange(workbook: WorkbookModel, change:
   const current = workbook.externalLinks ?? { links: [] }
   if (change.kind === 'updateMode') { workbook.externalLinks = normalizeWorkbookExternalLinks({ ...current, updateMode: change.mode }); return }
   const links = [...current.links]
+  if (change.kind === 'refreshResolved') {
+    const sources = resolvedExternalWorkbookSlots(links, change.slots)
+    if (!batchCache || batchCache.size !== sources.length) throw new Error('链接源缓存未全部准备完成。')
+    for (const { slot, target } of sources) {
+      const receipt = batchCache.get(slot)
+      if (!receipt) throw new Error('链接源缓存未全部准备完成。')
+      links[slot - 1] = refreshedLink(receipt, links[slot - 1]!, target, false)
+    }
+    workbook.externalLinks = normalizeWorkbookExternalLinks({ ...current, links })
+    return
+  }
   if (change.kind === 'refreshAll') {
     validateExternalRefreshSources(links, change.sources)
     if (!batchCache || batchCache.size !== change.sources.length) throw new Error('链接源缓存未全部准备完成。')

@@ -1,4 +1,5 @@
 import type { CellRange } from '../../domain/model.ts'
+import { fixedFormulaRange } from '../formula/formula-fixed-array.ts'
 import { formulaSpillRange, formulaSpillRangesIntersect, readFormulaSpill, readFormulaSpillOwner, type FormulaSpillOwner } from '../formula/formula-spill.ts'
 import { cellKey, parseCellKey } from '../../services/excelViewAdapter.ts'
 import { sheetAxisEditSegments, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
@@ -14,6 +15,34 @@ function activeOwner(sheet: SpillSheet, cell: SpillCell | undefined): FormulaSpi
   return typeof anchor?.formula === 'string' && anchor.formula.trim().length > 0 ? owner : undefined
 }
 
+/** Fixed arrays may be removed or moved as a whole, including unmaterialized child cells. */
+function fixedArrayConflict(sheet: SpillSheet, ranges: readonly CellRange[]): CellRange | undefined {
+  for (const [key, cell] of Object.entries(sheet.cells)) {
+    const point = cell.formula && cell.metadata?.nativeFormula && parseCellKey(key)
+    if (!point) continue
+    const fixed = fixedFormulaRange(cell, point.row, point.col)
+    if (!fixed) continue
+    const edits = ranges.filter(range => formulaSpillRangesIntersect(fixed, range))
+    if (!edits.length || edits.some(range => contains(range, fixed.startRow, fixed.startCol) && contains(range, fixed.endRow, fixed.endCol))) continue
+    // Range API writes sometimes supply disjoint row strips. Cover the rectangle
+    // by row bands, without iterating over the fixed array's individual cells.
+    const bands = [...new Set([fixed.startRow, ...edits.flatMap(range => [Math.max(range.startRow, fixed.startRow), range.endRow + 1])])]
+      .filter(row => row <= fixed.endRow)
+    const sorted = edits.sort((a, b) => a.startCol - b.startCol)
+    if (bands.some(row => {
+      let column = fixed.startCol
+      for (const edit of sorted) {
+        if (row < edit.startRow || row > edit.endRow || edit.endCol < column) continue
+        if (edit.startCol > column) return true
+        column = edit.endCol + 1
+        if (column > fixed.endCol) return false
+      }
+      return true
+    })) return fixed
+  }
+  return undefined
+}
+
 /** Cell formats are independent author data. This guard is only for content writes/clears, never style updates. */
 export function formulaSpillContentConflict(sheet: SpillSheet, ranges: readonly CellRange[]): FormulaSpillOwner | undefined {
   for (const cell of Object.values(sheet.cells)) {
@@ -25,6 +54,8 @@ export function formulaSpillContentConflict(sheet: SpillSheet, ranges: readonly 
   return undefined
 }
 export function assertFormulaSpillContentEdit(sheet: SpillSheet, ranges: readonly CellRange[]): void {
+  const fixed = fixedArrayConflict(sheet, ranges)
+  if (fixed) throw new Error(`无法修改固定数组公式的一部分，请选择 ${cellKey(fixed.startRow, fixed.startCol)} 所在的整个数组。`)
   const owner = formulaSpillContentConflict(sheet, ranges)
   if (owner) throw new Error(`无法修改动态数组的一部分，请编辑 ${cellKey(owner.row, owner.column)} 中的源公式。`)
 }
@@ -39,7 +70,9 @@ export function sheetFormulaSpillRanges(sheet: SpillSheet): CellRange[] {
   for (const [key, cell] of Object.entries(sheet.cells)) {
     if (cell.formula) {
       const footprint = readFormulaSpill(cell), anchor = parseCellKey(key)
-      if (footprint && anchor && (footprint.rows > 1 || footprint.columns > 1)) {
+      const fixed = anchor && fixedFormulaRange(cell, anchor.row, anchor.col)
+      if (fixed) ranges.set(key, fixed)
+      else if (footprint && anchor && (footprint.rows > 1 || footprint.columns > 1)) {
         ranges.set(key, formulaSpillRange({ row: anchor.row, column: anchor.col }, footprint))
       }
     }
@@ -55,7 +88,7 @@ export function sheetFormulaSpillRanges(sheet: SpillSheet): CellRange[] {
 
 export function assertFormulaSpillMerge(sheet: SpillSheet, ranges: readonly CellRange[]): void {
   const conflict = sheetFormulaSpillRanges(sheet).find(spill => ranges.some(range => formulaSpillRangesIntersect(spill, range)))
-  if (conflict) throw new Error(`无法合并动态数组中的单元格，请先修改 ${cellKey(conflict.startRow, conflict.startCol)} 中的源公式。`)
+  if (conflict) throw new Error(`无法合并数组公式中的单元格，请先修改 ${cellKey(conflict.startRow, conflict.startCol)} 中的源公式。`)
 }
 
 /** An axis edit must translate or remove a calculated footprint as a whole. Copy sources can be partial static values. */
@@ -72,7 +105,7 @@ export function assertFormulaSpillAxisEdit(sheet: SpillSheet, edit: SheetAxisEdi
       covered += length; offsets.add(segment.offset)
     }
     if (covered !== 0 && (covered !== end - start + 1 || offsets.size !== 1)) {
-      throw new Error(`行列操作会拆开 ${cellKey(spill.startRow, spill.startCol)} 中的动态数组，请选择完整数组或数组边界。`)
+      throw new Error(`行列操作会拆开 ${cellKey(spill.startRow, spill.startCol)} 中的数组公式，请选择完整数组或数组边界。`)
     }
   }
 }
@@ -88,7 +121,7 @@ export function assertFormulaSpillCellShift(sheet: SpillSheet, edit: SheetCellSh
     const deleted = edit.kind === 'delete' && start >= edit.start && end < edit.start + edit.count
     const translated = start >= edit.start + (edit.kind === 'delete' ? edit.count : 0)
     if (!wholeBand || !deleted && !translated) {
-      throw new Error(`单元格移位会拆开 ${cellKey(spill.startRow, spill.startCol)} 中的动态数组，请选择完整数组或数组边界。`)
+      throw new Error(`单元格移位会拆开 ${cellKey(spill.startRow, spill.startCol)} 中的数组公式，请选择完整数组或数组边界。`)
     }
   }
 }

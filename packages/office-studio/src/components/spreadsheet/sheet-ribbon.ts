@@ -313,6 +313,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             clipboardButton('sheet.menu.paste-column-widths', '仅粘贴列宽', { commandId: 'sheet.command.paste-column-widths' }),
             clipboardButton('sheet.menu.paste-except-borders', '保留目标边框粘贴', { commandId: 'sheet.command.paste-except-borders' }),
             clipboardButton('sheet.menu.paste-comments', '仅粘贴批注和评论', { commandId: 'sheet.command.paste-comments' }),
+            clipboardButton('sheet.menu.paste-link', '粘贴链接', { commandId: 'sheet.command.paste-link' }),
           ] },
         ] },
         { id: 'font', title: '字体', order: 10, items: [

@@ -1,7 +1,7 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { readOfficeEmbeddedDocBlock } from '../../../domain/office-embedded-anchor'
-import { blockAtPoint, collapsedSelection, createParagraph, createRun, documentId, findDocumentBlock,
+import { blockAtPoint, collapsedSelection, createParagraph, createRun, documentId, findDocumentBlock, documentBlockAncestry,
   findDocumentBlockContainer, orderedSelection, reconcileDocumentLatexBlockMarker, reconcileDocumentLegacyCodeSource,
   runText, runsForTarget, sameTarget, selectionCollapsed, tableForBlock, textTargets,
   type DocumentPoint, type DocumentRun, type DocumentSelection, type RunPatch, type TextTarget } from '../model/document-model'
@@ -38,10 +38,7 @@ function setEditingRuns(model: DocumentModel, target: TextTarget, runs: Document
   reconcileDocumentLegacyCodeSource(block)
   reconcileDocumentLatexBlockMarker(block)
   delete block.metadata.html
-  if (target.row !== undefined) {
-    const container = findDocumentBlock(model, target.blockId)
-    if (container) delete container.metadata.html
-  }
+  if (target.row !== undefined) for (const ancestor of documentBlockAncestry(model, target.blockId) ?? []) delete ancestor.metadata.html
 }
 
 /** Shared in-place range mutation. Callers own the detached candidate and transaction. */

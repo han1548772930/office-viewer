@@ -12,7 +12,7 @@ export interface SheetCellInputKey {
   isComposing?: boolean
   keyCode?: number
 }
-export type SheetCellInputAction = 'native' | 'line-break' | 'commit' | 'next-row' | 'previous-row' | 'next-column' | 'previous-column' | 'cancel'
+export type SheetCellInputAction = 'native' | 'line-break' | 'commit' | 'commit-array' | 'next-row' | 'previous-row' | 'next-column' | 'previous-column' | 'cancel'
 
 /** Selection offsets refer to the library input's UTF-16 value, as in setSelectionRange. */
 export function replaceSheetCellInputSelection(value: string, insertion: string, selection?: SheetCellInputSelection): SheetCellInputReplacement {
@@ -32,7 +32,7 @@ export function sheetCellInputActionForKey(event: SheetCellInputKey, composing =
   if (event.key === 'Enter') {
     if (event.altKey && !event.ctrlKey && !event.metaKey) return 'line-break'
     if (event.altKey) return 'native'
-    if (event.ctrlKey || event.metaKey) return 'commit'
+    if (event.ctrlKey || event.metaKey) return event.shiftKey ? 'commit-array' : 'commit'
     return event.shiftKey ? 'previous-row' : 'next-row'
   }
   if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) return event.shiftKey ? 'previous-column' : 'next-column'

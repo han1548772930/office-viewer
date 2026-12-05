@@ -31,8 +31,9 @@ function assertPortableSnapshot(value: unknown): asserts value is SheetClipboard
 
 /** HTML and plain text remain interoperable; this additional attribute preserves our author data across editor instances. */
 export function serializePortableSheetClipboard(snapshot: SheetClipboardSnapshot): string {
-  assertPortableSnapshot(snapshot)
-  const serialized = JSON.stringify(snapshot)
+  const { externalFormulaLinks: _instanceOnly, portable: _decoded, ...portable } = snapshot
+  assertPortableSnapshot(portable)
+  const serialized = JSON.stringify(portable)
   assertSheetClipboardBytes(serialized)
   return serialized
 }
@@ -42,8 +43,10 @@ export function parsePortableSheetClipboard(serialized: string, clipboardId: str
   let parsed: unknown
   try { parsed = JSON.parse(serialized) }
   catch (error) { throw new TypeError('剪贴板作者数据无法读取。', { cause: error }) }
+  // Link paths and caches may only come from a real copy owned by this application instance.
+  if (parsed && typeof parsed === 'object' && Object.hasOwn(parsed, 'externalFormulaLinks')) delete (parsed as Partial<SheetClipboardSnapshot>).externalFormulaLinks
   assertPortableSnapshot(parsed)
   if (clipboardId === null || parsed.id !== clipboardId) throw new TypeError('剪贴板标识与作者数据不一致。')
   // JSON.parse created an independent owner; no live store or source document is retained.
-  return parsed
+  return { ...parsed, portable: true }
 }

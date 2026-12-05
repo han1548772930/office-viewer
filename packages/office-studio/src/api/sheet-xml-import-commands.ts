@@ -9,11 +9,12 @@ import { sheetTextImportCommandInput, SheetTextImportOverwriteError } from './sh
 import { planWorksheetInsert } from '../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
 import { validateSheetName } from '../features/sheet-workbench/sheet-workbench.ts'
 import { assertSheetRangeChangedValuesValid } from '../features/sheet-workbench/sheet-range-editor-validation.ts'
-import { applySheetXmlImport, planSheetXmlImport, SHEET_XML_IMPORT_MAX_BYTES, type SheetXmlImportResult } from '../features/sheet-workbench/sheet-xml-import.ts'
+import { applySheetXmlImport, planSheetXmlImport, SHEET_XML_IMPORT_MAX_BYTES, type SheetXmlDateOrder, type SheetXmlImportResult } from '../features/sheet-workbench/sheet-xml-import.ts'
 import { openSheetXmlImportEditor, disposeSheetXmlImportEditors } from './sheet-xml-import-editors.ts'
 
 export const SHEET_XML_IMPORT_COMMANDS = { open: 'sheet.operation.open-xml-import', preview: 'sheet.operation.preview-xml-import', apply: 'sheet.command.import-xml' } as const
-export interface SheetXmlImportInput { unitId: string; sheetId: string; range: CellRange; text?: string; newWorksheet?: boolean; name?: string; expectedRevision?: number; allowOverwrite?: boolean }
+export interface SheetXmlImportInput { unitId: string; sheetId: string; range: CellRange; text?: string; newWorksheet?: boolean; name?: string;
+  dateOrder?: SheetXmlDateOrder; expectedRevision?: number; allowOverwrite?: boolean }
 export type SheetXmlImportRuntime = Pick<ImportOptions, 'signal' | 'timeoutMs' | 'onProgress'>
 const runtimes = new WeakMap<object, SheetXmlImportRuntime>()
 export function bindSheetXmlImportRuntime<T extends object>(input: T, runtime: SheetXmlImportRuntime): T { runtimes.set(input, runtime); return input }
@@ -21,7 +22,7 @@ export function bindSheetXmlImportRuntime<T extends object>(input: T, runtime: S
 function fields(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || ![Object.prototype, null].includes(Object.getPrototypeOf(raw)) || Object.getOwnPropertySymbols(raw).length) throw new TypeError('XML 导入参数必须是普通对象。')
   const result: Record<string, unknown> = Object.create(null)
-  const allowed = new Set(['unitId', 'sheetId', 'range', 'text', 'newWorksheet', 'name', 'expectedRevision', 'allowOverwrite'])
+  const allowed = new Set(['unitId', 'sheetId', 'range', 'text', 'newWorksheet', 'name', 'dateOrder', 'expectedRevision', 'allowOverwrite'])
   for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(raw))) {
     if (!allowed.has(key) || !descriptor.enumerable || !('value' in descriptor)) throw new TypeError('XML 导入参数包含未知字段或访问器。')
     result[key] = descriptor.value
@@ -29,13 +30,14 @@ function fields(raw: unknown): Record<string, unknown> {
   return result
 }
 export function sheetXmlImportCommandInput(raw: unknown): SheetXmlImportInput {
-  const { newWorksheet, name, ...rest } = fields(raw)
+  const { newWorksheet, name, dateOrder, ...rest } = fields(raw)
   if (newWorksheet !== undefined && typeof newWorksheet !== 'boolean' || name !== undefined && (typeof name !== 'string' || !name.trim())) throw new TypeError('XML 导入工作表设置无效。')
   if (typeof name === 'string') { const valid = validateSheetName(name, []); if (!valid.valid) throw new TypeError(valid.message) }
   const input = sheetTextImportCommandInput(rest)
+  if (dateOrder !== undefined && dateOrder !== 'iso' && dateOrder !== 'dmy' && dateOrder !== 'mdy' && dateOrder !== 'ymd') throw new TypeError('XML 日期顺序无效。')
   if (input.text !== undefined && input.text.length * 2 > SHEET_XML_IMPORT_MAX_BYTES) throw new RangeError('XML 文本超过 16 MiB。')
   return { unitId: input.unitId, sheetId: input.sheetId, range: input.range, text: input.text, expectedRevision: input.expectedRevision,
-    allowOverwrite: input.allowOverwrite, newWorksheet: newWorksheet as boolean | undefined, name: name as string | undefined }
+    allowOverwrite: input.allowOverwrite, newWorksheet: newWorksheet as boolean | undefined, name: name as string | undefined, dateOrder }
 }
 export function sheetXmlImportParamsSignature(raw: unknown): string {
   const input = sheetXmlImportCommandInput(raw), { text: _text, ...small } = input
@@ -85,7 +87,7 @@ export function registerSheetXmlImportCommands(api: OfficeStudio, parserFactory:
         throw new Error('XML 解析器没有返回有效的数据工作表。')
       }
       const source = imported.model.sheets[0]!, blank = input.newWorksheet ? createBlankSheet(input.name ?? '工作表') : undefined
-      const plan = await planSheetXmlImport(blank ?? query.sheet, source, input.newWorksheet ? { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } : input.range, check)
+      const plan = await planSheetXmlImport(blank ?? query.sheet, source, input.newWorksheet ? { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } : input.range, check, input.dateOrder)
       current(plan.affected)
       if (!commit) return plan.preview
       if (plan.preview.overwriteCount && !input.allowOverwrite) throw new SheetTextImportOverwriteError(plan.preview.overwriteCount)

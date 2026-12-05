@@ -7,6 +7,8 @@ import { sheetCommandRangesWithoutFilteredRows, sheetRangeContainsCell, sheetRan
 import type { SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
 import type { SheetPasteMode } from './sheet-paste.ts'
 import type { SheetImageObjectClipboard } from '../sheet-images/sheet-image-object-clipboard.ts'
+import { canNativeWorkbookStructure } from '../sheet-protection/workbook-native-capabilities.ts'
+import type { WorkbookModel } from '../../domain/model.ts'
 
 /** Cells are deliberately absent: entry prediction does not normalize or clone the workbook. */
 export interface SheetClipboardCapabilitySheet extends Pick<SpreadsheetSheet, 'id' | 'rangeProtectionRules' | 'rowCount' | 'columnCount'>, SheetWorksheetProtectionState {
@@ -15,7 +17,7 @@ export interface SheetClipboardCapabilitySheet extends Pick<SpreadsheetSheet, 'i
   filteredRows?: readonly number[]
   autoFilter?: Pick<SheetAutoFilter, 'filteredRows'>
 }
-export interface SheetClipboardCapabilityWorkbook {
+export interface SheetClipboardCapabilityWorkbook extends Pick<WorkbookModel, 'nativeProtection'> {
   id?: string
   sheets: readonly SheetClipboardCapabilitySheet[]
   tables?: readonly Pick<SheetTableModel, 'sheetId' | 'autoFilter'>[]
@@ -53,6 +55,8 @@ export interface SheetClipboardCapabilitiesInput {
   permission?: SheetClipboardPermissionEvaluator
   /** Recent-paste replacements must also remain allowed to undo the previous mode's writes. */
   previousPasteMode?: SheetPasteMode
+  /** Clipboard owner and source permissions are evaluated by the host, not inferred from an HTML token. */
+  linkSourceAllowed?: boolean
   /** UI can route bounded range tasks to the shared Worker; the command checks its actual memory budget. */
   asyncRangeTasks?: boolean
 }
@@ -88,7 +92,7 @@ export interface SheetClipboardCapabilities {
   source: SheetClipboardSourceState
 }
 
-const pasteModes: readonly SheetPasteMode[] = ['all', 'values', 'formulas', 'formats', 'columnWidths', 'exceptBorders', 'comments']
+const pasteModes: readonly SheetPasteMode[] = ['all', 'values', 'formulas', 'formats', 'columnWidths', 'exceptBorders', 'comments', 'link']
 const permissionReasons: Readonly<Record<SheetClipboardPermissionPoint, string>> = {
   copy: '当前用户没有复制此区域的权限。', view: '当前用户没有查看此区域的权限。', edit: '此区域受保护，当前用户没有编辑权限。',
   setCellValue: '当前用户没有写入单元格内容的权限。', setCellStyle: '当前用户没有设置单元格格式的权限。', setColumnWidth: '当前用户没有设置列宽的权限。',
@@ -225,9 +229,17 @@ export function sheetClipboardCapabilities(input: SheetClipboardCapabilitiesInpu
     if (!input.focusedImageRanges?.length && !sheetCommandRangesWithoutFilteredRows(ranges, filteredSheetRows(input.workbook, sheet)).length
       && !(sheet.mergedRanges ?? []).some(merge => sheetRangesIntersect(merge, range))) copyReason ??= '所选区域没有可复制的可见行。'
   }
-  function pasteCapability(mode: SheetPasteMode, snapshot: SheetClipboardSnapshot | undefined, reader: boolean): SheetClipboardEntryCapability {
+  function pasteCapability(mode: SheetPasteMode, snapshot: SheetClipboardSnapshot | undefined, reader: boolean, restoring = false): SheetClipboardEntryCapability {
     const effective = snapshot?.formulaOnly && mode === 'all' ? 'formulas' : mode
     if (baseReason || !sheet || !selected) return capability(hidden, baseReason ?? '请选择有效的单元格范围。', effective)
+    if (effective === 'link' && !restoring) {
+      if (!snapshot?.source || snapshot.formulaOnly || snapshot.externalFormat || snapshot.portable || snapshot.copyType !== 'copy' || input.linkSourceAllowed !== true) {
+        return capability(hidden, '请先在本工作台中普通复制要链接的单元格。', effective)
+      }
+      if (snapshot.source.unitId !== input.workbook.id && !canNativeWorkbookStructure(input.workbook)) {
+        return capability(hidden, '工作簿结构已保护，不能粘贴外部链接。', effective)
+      }
+    }
     if (!snapshot && !reader && input.imageClipboard) {
       if (effective !== 'all' && effective !== 'exceptBorders') return capability(hidden, '图片对象没有单元格值、公式、格式或列宽可供选择性粘贴。', effective)
       if (input.imageClipboard.source.userId !== input.userId) return capability(hidden, '图片剪贴板属于其他用户。', effective)
@@ -253,6 +265,10 @@ export function sheetClipboardCapabilities(input: SheetClipboardCapabilitiesInpu
     }
     const preview = targetPreview(input, sheet, selected, snapshot)
     if (preview.reason) return capability(hidden, preview.reason, effective)
+    if (!restoring && effective === 'link' && snapshot?.source?.unitId === input.workbook.id && snapshot.source.sheetId === sheet.id
+      && preview.ranges.some(range => sheetRangesIntersect(range, snapshot.source!.range))) {
+      return capability(hidden, '链接粘贴区域不能覆盖同一工作表中的源区域。', effective)
+    }
     const ranges = effective === 'columnWidths' ? [{ startRow: 0, endRow: Math.max(1, sheet.rowCount ?? 1_048_576) - 1,
       startCol: preview.ranges[0]!.startCol, endCol: preview.contentOnlyMerge ? preview.ranges[0]!.startCol : preview.ranges[0]!.endCol }] : preview.ranges
     const points: SheetClipboardPermissionPoint[] = ['view', 'edit']
@@ -265,10 +281,10 @@ export function sheetClipboardCapabilities(input: SheetClipboardCapabilitiesInpu
     }
     return capability(hidden, firstPermissionReason(input, sheet, ranges, points, 'target', effective), effective)
   }
-  const previous = input.previousPasteMode ? pasteCapability(input.previousPasteMode, input.clipboard, false) : undefined
+  const previous = input.previousPasteMode ? pasteCapability(input.previousPasteMode, input.clipboard, false, true) : undefined
   const paste = Object.fromEntries(pasteModes.map(mode => {
     const cached = pasteCapability(mode, input.clipboard, false)
-    const unknown = input.systemClipboardAvailable ? pasteCapability(mode, undefined, true) : undefined
+    const unknown = input.systemClipboardAvailable && mode !== 'link' ? pasteCapability(mode, undefined, true) : undefined
     // A cached cut or text snapshot cannot rule out different, valid system content.
     let entry = unknown && !unknown.disabled ? unknown : cached.disabled && unknown ? unknown : cached
     if (previous?.disabled && mode !== input.previousPasteMode && !entry.disabled) {

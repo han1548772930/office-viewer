@@ -21,6 +21,7 @@ export const sheetsZhCN: Record<string, string> = {
   'items.sheet.operation.format-painter': '格式刷', 'items.sheet.command.paste': '粘贴', 'items.sheet.menu.paste-all': '保留源格式粘贴',
   'items.sheet.menu.paste-values': '仅粘贴值', 'items.sheet.menu.paste-formats': '仅粘贴格式', 'items.sheet.menu.paste-column-widths': '仅粘贴列宽',
   'items.sheet.menu.paste-except-borders': '保留目标边框粘贴', 'items.sheet.command.set-font-family': '字体', 'items.sheet.command.set-font-size': '字号',
+  'items.sheet.menu.paste-link': '粘贴链接', 'sheet.context-menu.paste-link': '粘贴链接',
   'items.sheet.command.increase-font-size': '增大字号', 'items.sheet.command.decrease-font-size': '减小字号',
   'items.sheet.menu.font-script': '上下标', 'items.sheet.command.toggle-superscript': '上标',
   'items.sheet.command.toggle-subscript': '下标', 'items.sheet.command.set-font-script': '普通基线',

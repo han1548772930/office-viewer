@@ -4,6 +4,78 @@ type Runtime = typeof import('../../examples/workbench/src/runtime')
 type ViewAdapter = typeof import('../../packages/office-studio/src/services/excelViewAdapter')
 type GridLayout = typeof import('../../packages/office-studio/src/rendering/spreadsheet/layout')
 
+test('cross-workbook Paste Link commits the native catalog with the cell and restores both on undo and redo', async ({ page }) => {
+  await seed(page)
+  const result = await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const source = officeAPI.createWorkbook({ id: 'paste-link-source', name: 'Link source.xlsx' })
+    const sourceSheet = source.getActiveSheet()!; sourceSheet.getRange('A1:B1').setValues([[47, 'linked text']])
+    await sourceSheet.getRange('A1:B1').copyAsync()
+    const target = officeAPI.createWorkbook({ id: 'paste-link-target', name: 'Link target.xlsx' })
+    const result = await target.getActiveSheet()!.getRange('D4').pasteLinkAsync()
+    await target.waitForCalculation()
+    return { result, sheetName: sourceSheet.getSheetName() }
+  })
+  expect(result.result.accepted).toBe(true)
+  const after = await snapshot(page)
+  expect(after.sheets[0]!.cells['3:3']?.formula).toBe(`='[1]${result.sheetName}'!$A$1`)
+  expect(after.sheets[0]!.cells['3:3']?.value).toBe(47)
+  expect(after.sheets[0]!.cells['3:4']?.value).toBe('linked text')
+  expect(after.externalLinks?.links[0]?.relationships[0]?.target).toBe('Link%20source.xlsx')
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
+  expect((await snapshot(page)).externalLinks).toBeUndefined()
+  expect((await snapshot(page)).sheets[0]!.cells['3:3']?.formula).toBeUndefined()
+  await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
+  await calculationSettled(page)
+  expect((await snapshot(page)).externalLinks).toEqual(after.externalLinks)
+  expect((await snapshot(page)).sheets[0]!.cells['3:3']?.value).toBe(47)
+})
+
+test('startup never fetches an authored target, asks once, and honors a persisted never-refresh preference', async ({ page }) => {
+  await seed(page)
+  let remoteCalls = 0
+  await page.route('https://example.invalid/**', route => { remoteCalls++; return route.abort() })
+  const create = async (updateMode: 'always' | 'never') => page.evaluate(async mode => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime, relationshipId = 'rIdBook'
+    officeAPI.createWorkbook({ id: `external-${mode}`, name: `External ${mode}`, externalLinks: { updateMode: mode, links: [{ relationshipId,
+      relationships: [{ id: relationshipId, kind: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath', target: 'https://example.invalid/trusted.xlsx' }],
+      sheetNames: ['Data'], definedNames: [], sheets: [{ sheetId: 0, cells: [{ row: 0, col: 0, kind: 'n', value: '49' }] }] }] } })
+  }, updateMode)
+  await create('always')
+  const dialog = page.getByRole('dialog', { name: '工作簿外部链接', exact: true })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByText('此工作簿包含其他文件的链接。')).toBeVisible()
+  await dialog.getByRole('button', { name: '保持现有值' }).click()
+  await expect(dialog).toBeHidden()
+  await create('never')
+  await expect.poll(async () => (await snapshot(page)).name).toBe('External never')
+  await expect(dialog).toBeHidden()
+  expect(remoteCalls).toBe(0)
+})
+
+test('fixed array shortcut commits its whole rectangle in one history entry', async ({ page }) => {
+  await seed(page)
+  const name = page.getByRole('textbox', { name: '名称框', exact: true })
+  await name.fill('K16:L17'); await name.press('Enter')
+  const editor = page.getByRole('textbox', { name: '公式编辑', exact: true })
+  const undo = (await historyState(page)).undo
+  await editor.click(); await editor.fill('=SEQUENCE(2,2,7)'); await editor.press('Control+Shift+Enter')
+  await calculationSettled(page)
+  const after = (await snapshot(page)).sheets[0]!
+  expect(after.cells['15:10']?.metadata?.nativeFormula).toMatchObject({ type: 'array', fixed: { rows: 2, columns: 2 } })
+  expect(after.cells['16:11']?.value).toBe(10)
+  expect((await historyState(page)).undo).toBe(undo + 1)
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
+  expect((await snapshot(page)).sheets[0]!.cells['15:10']?.formula).toBeFalsy()
+  expect((await snapshot(page)).sheets[0]!.cells['16:11']?.value).toBeFalsy()
+})
+
 test('all six data dialogs exclude competing API openings in either direction and preserve history', async ({ page }) => {
   await seed(page)
   const name = page.getByRole('textbox', { name: '名称框', exact: true })
@@ -87,6 +159,25 @@ test('XML import previews repeated nodes and creates a populated worksheet with 
   expect(after.activeSheetId).toBe(sheet.id); expect((await historyState(page)).undo).toBe(depth + 1)
   await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   expect((await snapshot(page)).sheets).toEqual(before.sheets)
+})
+
+test('ordinary XML date order is explicit and the selected order survives the preview-to-commit boundary', async ({ page }) => {
+  await seed(page)
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.getByRole('button', { name: '从 XML 导入', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '从 XML 导入', exact: true })
+  await option(page, dialog.getByRole('combobox', { name: 'XML 导入目标', exact: true }), '新工作表')
+  await option(page, dialog.getByRole('combobox', { name: 'XML 日期顺序', exact: true }), '日 / 月 / 年')
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'regional.xml', mimeType: 'application/xml',
+    buffer: Buffer.from('<data><item><date>01.02.2024</date></item><item><date>29.02.2023</date></item></data>') })
+  await dialog.getByRole('button', { name: '读取并预览', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: '导入', exact: true })).toBeEnabled()
+  await dialog.getByRole('button', { name: '导入', exact: true }).click()
+  const book = await snapshot(page), sheet = book.sheets.find(sheet => sheet.id === book.activeSheetId)!
+  expect(sheet.cells['1:0']?.value).toBe((Date.UTC(2024, 1, 1) - Date.UTC(1899, 11, 30)) / 86400000)
+  expect(sheet.cells['1:0']?.style.numberFormat).toBe('dd.mm.yyyy')
+  expect(sheet.cells['2:0']?.value).toBe('29.02.2023')
 })
 
 test('XML facade applies at an existing origin and retains values across public save/reopen', async ({ page }) => {

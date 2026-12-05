@@ -40,6 +40,8 @@ pub struct DocumentPayload {
         Option<office_io_common::document_mail_merge::DocumentMailMergeConnection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document_revisions: Option<crate::parser::document_revisions::DocumentRevisionPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_author_properties: Option<crate::parser::document_revisions::DocumentAuthorProperties>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub document_drawing_carrier_sources: std::collections::BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -829,6 +831,12 @@ pub struct NativeCellFormulaPayload {
     pub reference: String,
     pub formula: String,
     pub attributes: std::collections::BTreeMap<String, String>,
+    /// A cell metadata record can carry dynamic-array semantics; it is not a fixed CSE proof.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_metadata_index: Option<u32>,
+    /// Only present for a confirmed XLDAPR metadata record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dynamic_array: Option<office_io_common::dynamic_array_metadata::DynamicArrayProperties>,
 }
 
 pub use office_io_common::sparkline_io::SparklineSpec as SparklinePayload;

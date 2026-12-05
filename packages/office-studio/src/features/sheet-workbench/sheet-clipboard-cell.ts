@@ -15,6 +15,7 @@ import { decodeSheetImageDataUrl } from '../sheet-images/sheet-image-bytes.ts'
 import { readFormulaPresentation, formulaPresentationImage } from '../formula/formula-presentation.ts'
 import { clearFormulaSpillCell, readFormulaSpill, readFormulaSpillOwner } from '../formula/formula-spill.ts'
 import type { SheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
+import { isNativeArrayFormula } from '../formula/formula-fixed-array.ts'
 
 export interface SheetClipboardCellOptions extends SheetClipboardSpillProjection {
   rowDelta: number
@@ -117,6 +118,8 @@ export function createSheetClipboardPastedCell(
     target.formula = source.formula
     const marker = source.metadata?.chartDependencyFormulaSource
     target.metadata = { ...target.metadata }
+    delete target.metadata.nativeFormula; delete target.metadata.unresolvedNativeFormula; delete target.metadata.tableCalculatedColumn
+    if (isNativeArrayFormula(source) && !options.externalFormat) target.metadata.nativeFormula = cloneModel(source.metadata!.nativeFormula)
     if (marker && !options.externalFormat) target.metadata.chartDependencyFormulaSource = cloneModel(marker)
     else delete target.metadata.chartDependencyFormulaSource
     rewriteFormulaImportCell(target, options.externalFormat || options.preserveFormulaReferences ? source.formula
@@ -139,6 +142,9 @@ export function createSheetClipboardPastedCell(
       && !hasUniformSheetClipboardRun(source)) target.richText = cloneModel(source.richText)
     else delete target.richText
     delete target.sparkline; invalidateContentMetadata(target)
+    if (target.metadata) {
+      delete target.metadata.nativeFormula; delete target.metadata.unresolvedNativeFormula; delete target.metadata.tableCalculatedColumn
+    }
     if (mode === 'values' && source?.image && !source.formula && !originalTarget?.formula) {
       target.image = cloneModel(source.image)
       if (source.metadata?.publicBody) target.metadata = { ...target.metadata, publicBody: cloneModel(source.metadata.publicBody),

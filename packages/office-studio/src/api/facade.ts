@@ -1,4 +1,7 @@
 import { documentRevisionTrackingOverride } from './document-revision-commands.ts'
+import { bindDocumentComparisonStorageProvider, DOCUMENT_COMPARISON_COMMANDS, hasDocumentComparisonStorageProvider, withDocumentComparisonSource,
+  type DocumentComparisonFileOptions, type DocumentComparisonMode, type DocumentComparisonResult, type DocumentComparisonSource,
+  type DocumentComparisonStorageProvider } from './document-comparison-commands'
 import { bindDocumentSpellingPanel, canReplaceDocumentSpellingIssue, captureDocumentSpellingContext, DOCUMENT_SPELLING_COMMANDS, suspendDocumentSpelling, watchDocumentSpelling, type DocumentSpellingCommandRequest } from './document-spelling-commands.ts'
 import { EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY, type DocumentSpellingPersonalDictionaryView, type DocumentSpellingPersonalEntry } from '../features/document/spelling/document-spelling-personal-dictionary'
 import type { DocumentSpellingIssue, DocumentSpellingOptions, DocumentSpellingScope } from '../features/document/spelling/document-spelling-model'
@@ -47,7 +50,7 @@ import { SheetSplitDelimiterType, type SheetTextToColumnsOptions } from '../feat
 import type { SheetTextToColumnsAsyncOptions } from '../features/sheet-workbench/sheet-text-to-columns-async.ts'
 import { SHEET_TEXT_IMPORT_COMMANDS, bindSheetTextImportRuntime, sheetTextImportCommandInput } from './sheet-text-import-commands.ts'
 import { SHEET_XML_IMPORT_COMMANDS, bindSheetXmlImportRuntime, sheetXmlImportCommandInput, type SheetXmlImportRuntime } from './sheet-xml-import-commands.ts'
-import { SHEET_XML_IMPORT_MAX_BYTES, type SheetXmlImportResult } from '../features/sheet-workbench/sheet-xml-import.ts'
+import { SHEET_XML_IMPORT_MAX_BYTES, type SheetXmlDateOrder, type SheetXmlImportResult } from '../features/sheet-workbench/sheet-xml-import.ts'
 import { readSheetTextImportSource, type SheetTextImportPreview, type SheetTextImportResult } from '../features/sheet-workbench/sheet-text-import.ts'
 import { createComputeDeadline } from '../compute/deadline.ts'
 import { sheetDataQuery } from './sheet-data-query'
@@ -522,6 +525,9 @@ export class FOffice {
   }
   transformSnapshotJsonToWorkbookDataAsync(json: ISnapshotBlockJsonResponse): Promise<UniverWorkbookData> { return officeConversionFor(this.studio).transformSnapshotJsonToWorkbookData(json) }
   transformWorkbookDataToSnapshotJsonAsync(workbookData: WorkbookInput): Promise<ISnapshotBlockJson> { return officeConversionFor(this.studio).transformWorkbookDataToSnapshotJson(workbookData) }
+  bindDocumentComparisonStorageProvider(load: DocumentComparisonStorageProvider): { dispose(): void } {
+    return bindDocumentComparisonStorageProvider(this.studio, load)
+  }
   importDocToUnitIdAsync(file: File | string, options?: IExchangeDocImportOption): Promise<string | undefined> { return officeConversionFor(this.studio).importDocToUnitId(file, options) }
   importDocToSnapshotAsync(file: File | string, options?: IExchangeDocImportOption): Promise<UniverDocumentData | undefined> { return officeConversionFor(this.studio).importDocToSnapshot(file, options) }
   exportDocByUnitIdAsync(unitId: string, options?: IExchangeOleExportOption): Promise<File | undefined> { return officeConversionFor(this.studio).exportDocByUnitId(unitId, options) }
@@ -2809,6 +2815,9 @@ export class FRange {
     'unitId' | 'sheetId' | 'subUnitId' | 'range' | 'target' | 'host'> = {}): Promise<import('../features/sheet-workbench/sheet-clipboard-types.ts').SheetClipboardPasteResult> {
     return this.api.executeCommand('sheet.command.paste-async', { ...options, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) })
   }
+  pasteLinkAsync(options: import('../features/sheet-workbench/sheet-range-worker-plan.ts').SheetRangeAsyncOptions & { clipboardId?: string } = {}): Promise<import('../features/sheet-workbench/sheet-clipboard-types.ts').SheetClipboardPasteResult> {
+    return this.api.executeCommand('sheet.command.paste-link-async', { ...options, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) })
+  }
   getDataValidation(): DataValidationRule | null { return new FWorksheet(this.api, this.unitId, this.sheetId).getDataValidation(this.range) }
   getDataValidationSelection(): SheetValidationSelection { return new FWorksheet(this.api, this.unitId, this.sheetId).getDataValidationSelection(this.range) }
   setDataValidation(rule: DataValidationRuleInput | null): this {
@@ -2857,6 +2866,11 @@ export class FRange {
     }
     return this.api.executeCommandSync(COMMIT_SHEET_CELL_INPUT_COMMAND, { ...options, unitId: this.unitId, sheetId: this.sheetId,
       row: this.range.startRow, column: this.range.startColumn, input })
+  }
+  /** Commit one native fixed array over this rectangle; an empty formula clears the entire rectangle. */
+  setArrayFormula(formula: string): SheetCellInputCommandResult {
+    return this.api.executeCommandSync(COMMIT_SHEET_CELL_INPUT_COMMAND, { unitId: this.unitId, sheetId: this.sheetId,
+      row: this.range.startRow, column: this.range.startColumn, input: formula, arrayRange: toCellRange(this.range) })
   }
   setValue(value: ApiCellValue): this { return this.setValues(this.fill(value)) }
   setValues(values: ApiCellValue[][]): this {
@@ -2978,17 +2992,17 @@ export class FRange {
     return this.api.executeCommandSync(SHEET_TEXT_IMPORT_COMMANDS.open, { ...options, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) })
   }
   /** XML data shares the parser Worker and publishes one workbook transaction. */
-  async importXml(text: string, options: SheetXmlImportRuntime & { newWorksheet?: boolean; name?: string; allowOverwrite?: boolean } = {}): Promise<SheetXmlImportResult | false> {
+  async importXml(text: string, options: SheetXmlImportRuntime & { newWorksheet?: boolean; name?: string; dateOrder?: SheetXmlDateOrder; allowOverwrite?: boolean } = {}): Promise<SheetXmlImportResult | false> {
     const { signal, timeoutMs, onProgress, ...settings } = options
     const input = bindSheetXmlImportRuntime({ ...settings, text, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) }, { signal, timeoutMs, onProgress })
     return this.api.executeCommand<typeof input, SheetXmlImportResult | false>(SHEET_XML_IMPORT_COMMANDS.apply, input)
   }
-  async previewXmlImport(text: string, options: SheetXmlImportRuntime & { newWorksheet?: boolean; name?: string } = {}): Promise<SheetTextImportPreview | false> {
+  async previewXmlImport(text: string, options: SheetXmlImportRuntime & { newWorksheet?: boolean; name?: string; dateOrder?: SheetXmlDateOrder } = {}): Promise<SheetTextImportPreview | false> {
     const { signal, timeoutMs, onProgress, ...settings } = options
     const input = bindSheetXmlImportRuntime({ ...settings, text, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) }, { signal, timeoutMs, onProgress })
     return this.api.executeCommand<typeof input, SheetTextImportPreview | false>(SHEET_XML_IMPORT_COMMANDS.preview, input)
   }
-  async importXmlFile(source: Blob | string, options: SheetXmlImportRuntime & { encoding?: string; newWorksheet?: boolean; name?: string; allowOverwrite?: boolean } = {}): Promise<SheetXmlImportResult | false> {
+  async importXmlFile(source: Blob | string, options: SheetXmlImportRuntime & { encoding?: string; newWorksheet?: boolean; name?: string; dateOrder?: SheetXmlDateOrder; allowOverwrite?: boolean } = {}): Promise<SheetXmlImportResult | false> {
     const { signal, timeoutMs, onProgress, encoding, ...settings } = options
     const query = sheetDataQuery(this.api, this.unitId, this.sheetId), revision = this.api.getWorkbookRevision(this.unitId)
     const prepared = sheetXmlImportCommandInput({ ...settings, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range), expectedRevision: revision })
@@ -3008,7 +3022,7 @@ export class FRange {
     const input = bindWorkbookCommandGuard(bindSheetXmlImportRuntime({ ...prepared, text }, { signal, timeoutMs: deadline.remainingMs(), onProgress }), current)
     return this.api.executeCommand<typeof input, SheetXmlImportResult | false>(SHEET_XML_IMPORT_COMMANDS.apply, input)
   }
-  openXmlImportDialog(options: { text?: string; newWorksheet?: boolean; name?: string } = {}): boolean {
+  openXmlImportDialog(options: { text?: string; newWorksheet?: boolean; name?: string; dateOrder?: SheetXmlDateOrder } = {}): boolean {
     return this.api.executeCommandSync(SHEET_XML_IMPORT_COMMANDS.open, { ...options, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) })
   }
   /** Local async extension for qualified text, explicit overwrite and large data. */
@@ -4391,6 +4405,21 @@ export class FDocument {
   }
   previewRevisions(mode: import('../features/document/services/document-review').DocumentRevisionPreviewMode): DocumentModel {
     return this.api.executeCommandSync('doc.operation.preview-revisions', { unitId: this.id, expectedRevision: this.getModelRevision(), mode })
+  }
+  hasDocumentComparisonStorage(): boolean { return hasDocumentComparisonStorageProvider(this.api) }
+  compareDocument(source: DocumentComparisonSource, options: DocumentComparisonFileOptions = {}): Promise<DocumentComparisonResult | false> {
+    return this.applyDocumentComparison('compare', source, options)
+  }
+  combineDocument(source: DocumentComparisonSource, options: DocumentComparisonFileOptions = {}): Promise<DocumentComparisonResult | false> {
+    return this.applyDocumentComparison('combine', source, options)
+  }
+  private async applyDocumentComparison(mode: DocumentComparisonMode, source: DocumentComparisonSource,
+    options: DocumentComparisonFileOptions): Promise<DocumentComparisonResult | false> {
+    const { granularity, reviewer, acceptExistingChanges, expectedRevision = this.getModelRevision(), signal, onProgress } = options
+    const input = { unitId: this.id, expectedRevision, expectedHistoryGeneration: this.getHistoryGeneration(), expectedUserId: this.getCurrentUserId(),
+      granularity, reviewer, acceptExistingChanges }
+    return this.api.executeCommand<typeof input, DocumentComparisonResult | false>(DOCUMENT_COMPARISON_COMMANDS[mode],
+      withDocumentComparisonSource(input, source, { signal, onProgress }))
   }
   getMailMergeData(): import('../features/document/services/document-mail-merge-data').DocumentMailMergeData | undefined {
     return this.api.executeCommandSync('doc.operation.get-mail-merge-data', { unitId: this.id, expectedRevision: this.getModelRevision() })

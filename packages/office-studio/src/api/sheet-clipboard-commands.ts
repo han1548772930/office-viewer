@@ -14,7 +14,7 @@ import { copySheetImageObjects, pasteSheetImageObjects } from './sheet-image-obj
 import { SHEET_IMAGE_OBJECT_COMMANDS, sheetImageObjectClipboardFromHtml, sheetImageObjectClipboardIdFromHtml } from '../features/sheet-images/sheet-image-object-clipboard.ts'
 import { applySheetClipboardPastePlan, assertSheetClipboardWorkbookChangesEditable, captureSheetClipboard, createSheetClipboardPastePlan,
   cloneSheetClipboardWorkbookResources, parseSheetClipboardHtml, parseSheetClipboardText,
-  resolveSheetClipboardCommand, SHEET_CLIPBOARD_COMMAND_IDS, sheetClipboardContent, sheetClipboardIdFromHtml, sheetClipboardPasteMode,
+  resolveSheetClipboardCommand, SHEET_CLIPBOARD_COMMAND_IDS, SHEET_CLIPBOARD_WORKBOOK_RESOURCE_KEYS, sheetClipboardContent, sheetClipboardIdFromHtml, sheetClipboardPasteMode,
   sheetClipboardChangedColumnWidthRanges, sheetClipboardChangedValueRanges, equivalentSheetClipboardWorkbooks, normalizeSheetClipboardContentAliases,
   type SheetClipboardCommandInput, type SheetClipboardCopyResult, type SheetClipboardLocation, type SheetClipboardPasteResult,
   type SheetClipboardRecentPaste, type SheetClipboardSnapshot, type SheetClipboardWorkbookResources, type SheetClipboardPastePlan } from '../features/sheet-workbench/sheet-clipboard.ts'
@@ -25,6 +25,7 @@ import { copyWorkbookFormulaClock } from '../features/formula/workbook-formula-c
 import { OfficeOleError } from '../domain/office-ole-attachment'
 import { officeOleClipboardIo, prepareSheetClipboardOle, sheetClipboardOleNeedsPreparation } from '../features/attachments/office-ole-clipboard-transport'
 import { sheetClipboardChangeEvent, sheetClipboardPasteEvent } from './sheet-clipboard-events'
+import { sheetClipboardLinkTargetName } from '../features/sheet-workbench/sheet-clipboard-external-links.ts'
 
 const failure = (reason: NonNullable<SheetClipboardPasteResult['reason']>): SheetClipboardPasteResult => ({ accepted: false, changed: false, ranges: [], issues: [], reason })
 const copyFailure = (): SheetClipboardCopyResult => ({ accepted: false, plain: '', html: '' })
@@ -118,7 +119,7 @@ function pasteSource(api: OfficeStudio, input: SheetClipboardCommandInput, inWor
 }
 
 function workbookResources(workbook: WorkbookModel): SheetClipboardWorkbookResources {
-  return cloneSheetClipboardWorkbookResources(workbook)
+  return cloneSheetClipboardWorkbookResources(workbook, true)
 }
 function restoreRecentOriginals(current: WorkbookModel, recent: SheetClipboardRecentPaste): WorkbookModel {
   const workbook = cloneModel(current), originals = new Map(recent.originalSheets.map(sheet => [sheet.id, sheet]))
@@ -127,7 +128,7 @@ function restoreRecentOriginals(current: WorkbookModel, recent: SheetClipboardRe
     if (recent.originalMetadata === undefined) delete workbook.metadata
     else workbook.metadata = cloneModel(recent.originalMetadata)
   }
-  if (recent.originalResources) for (const key of ['tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches', 'rangeThemes'] as const) {
+  if (recent.originalResources) for (const key of SHEET_CLIPBOARD_WORKBOOK_RESOURCE_KEYS) {
     const value = recent.originalResources[key]
     if (value === undefined) delete workbook[key]
     else Object.assign(workbook, { [key]: cloneModel(value) })
@@ -137,6 +138,30 @@ function restoreRecentOriginals(current: WorkbookModel, recent: SheetClipboardRe
     else workbook.styles = cloneModel(recent.originalStyles)
   }
   return copyWorkbookFormulaClock(current, workbook)
+}
+
+/** A portable clipboard cannot authorize a live source, even if it claims an open workbook ID. */
+export function requireSheetClipboardLinkSource(api: OfficeStudio, destinationId: string, snapshot: SheetClipboardSnapshot): WorkbookModel {
+  const source = snapshot.source
+  if (!source || snapshot.copyType !== 'copy' || snapshot.formulaOnly || snapshot.externalFormat || api.sheetClipboard.clipboard?.id !== snapshot.id) {
+    throw new Error('只能链接本工作台中普通复制的单元格。')
+  }
+  const workbook = api.getWorkbookModel(source.unitId), sheet = workbook?.sheets.find(sheet => sheet.id === source.sheetId)
+  if (!workbook || !sheet || sheet.name !== source.sheetName) throw new Error('源工作簿或工作表已关闭或改名，请重新复制。')
+  api.assertCanCopyContent(source.unitId)
+  api.assertCanViewRange(source.unitId, source.sheetId, source.range)
+  if (source.unitId !== destinationId) {
+    const name = sheetClipboardLinkTargetName(workbook.name).toLowerCase()
+    for (const unitId of api.getWorkbookIds()) {
+      if (unitId === source.unitId) continue
+      const other = api.getWorkbookModel(unitId)
+      if (!other) continue
+      let otherName: string
+      try { otherName = sheetClipboardLinkTargetName(other.name).toLowerCase() } catch { continue }
+      if (name === otherName) throw new Error('已打开同名工作簿，请先为源工作簿设置唯一文件名。')
+    }
+  }
+  return workbook
 }
 
 function pasteSelection(api: OfficeStudio, input: SheetClipboardCommandInput, target: SheetClipboardLocation, ranges: readonly CellRange[]):
@@ -168,6 +193,7 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
     const baseSavepoint = api.editor.history.captureSavepoint(target.unitId), clipboardGeneration = api.sheetClipboard.clipboardGeneration
     const userId = api.currentUserId, region = api.regionalSettings.region.value, navigation = api.workbenchNavigationGeneration
     let embeddedCapture: ReturnType<typeof captureOfficeEmbedSnapshot> | undefined
+    let assertLinkSource: (() => void) | undefined
     if (compute || asynchronous) input = { ...input, expectedRevision: input.expectedRevision ?? baseRevision,
       expectedHistoryGeneration: input.expectedHistoryGeneration ?? baseSavepoint.generation }
     const assertCurrent = () => {
@@ -181,6 +207,7 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
       api.assertCanViewWorksheet(target.unitId, target.sheetId)
       if (copying) api.assertCanCopyContent(target.unitId)
       if (embeddedCapture && !embeddedCapture.isCurrent()) throw new ComputeError('COMPUTE_STALE_RESULT', '嵌入文档的内容、历史或权限已更改')
+      assertLinkSource?.()
     }
     const area = (range: CellRange) => (range.endRow - range.startRow + 1) * (range.endCol - range.startCol + 1)
     const workerContext = { ...input, compute: compute!, revision: baseRevision, userId, region, assertCurrent,
@@ -266,6 +293,20 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
     if (!clipboard) return failure('empty-clipboard')
     let mode = sheetClipboardPasteMode(input.mode, input.value, action.mode, input.type)
     if (typeof clipboard !== 'string' && clipboard.formulaOnly && mode === 'all') mode = 'formulas'
+    let linkSourceName: string | undefined
+    if (mode === 'link') {
+      if (typeof clipboard === 'string' || supplied && (!input.html || sheetClipboardIdFromHtml(input.html) !== clipboard.id)) return failure('empty-clipboard')
+      const owned = api.sheetClipboard.getClipboard(clipboard.id)
+      if (!owned) return failure('empty-clipboard')
+      clipboard = owned
+      const source = requireSheetClipboardLinkSource(api, target.unitId, owned), sourceId = source.id!
+      if (sourceId !== target.unitId) linkSourceName = source.name
+      const permissionGeneration = api.getWorkbookProtectionPermissionGeneration(sourceId)
+      assertLinkSource = () => {
+        if (requireSheetClipboardLinkSource(api, target.unitId, owned) !== source
+          || permissionGeneration !== api.getWorkbookProtectionPermissionGeneration(sourceId)) throw new Error('粘贴期间源工作簿内容或权限已改变。')
+      }
+    }
     const original = recent ? restoreRecentOriginals(current, recent) : current
     let plan: SheetClipboardPastePlan, candidate: WorkbookModel, affected: Record<string, CellRange[]>
     let workerPaste: SheetRangePlanOutcome['details']['paste']
@@ -273,7 +314,7 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
       const maximumRows = Math.max(typeof clipboard === 'string' ? 1 : clipboard.rows.length, target.range.endRow - target.range.startRow + 1)
       const maximumColumns = Math.max(typeof clipboard === 'string' ? 1 : clipboard.columns.length, target.range.endCol - target.range.startCol + 1)
       const outcome = (yield planSheetRangeInWorker(original, { operation: 'paste', target, mode,
-        sourceHistoryGeneration: baseSavepoint.generation, validateRestoration: !!recent },
+        sourceHistoryGeneration: baseSavepoint.generation, validateRestoration: !!recent, ...(linkSourceName ? { linkSourceName } : {}) },
       { ...workerContext, visitedCells: maximumRows * maximumColumns, maxNewCells: maximumRows * maximumColumns }, clipboard, recent ? current : undefined)) as SheetRangePlanOutcome
       assertCurrent(); workerPaste = outcome.details.paste
       if (!workerPaste) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '粘贴结果缺少原子候选')
@@ -283,7 +324,7 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
         ...(workerPaste.resourcesChanged ? { workbookResources: workbookResources(candidate) } : {}) }
     } else {
       if (typeof clipboard === 'string') throw new TypeError('同步粘贴不能接收未解析的 Worker 源。')
-      plan = createSheetClipboardPastePlan(original, target, clipboard, mode, { userId, region, sourceHistoryGeneration: baseSavepoint.generation })
+      plan = createSheetClipboardPastePlan(original, target, clipboard, mode, { userId, region, sourceHistoryGeneration: baseSavepoint.generation, linkSourceName })
       candidate = cloneModel(original)
       if (plan.result.accepted) applySheetClipboardPastePlan(candidate, plan)
       affected = plan.result.accepted ? assertSheetClipboardWorkbookChangesEditable(current, candidate, userId) : {}
@@ -317,7 +358,7 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
     const selection = pasteSelection(api, input, target, plan.result.ranges)
     const mutate = (draft: WorkbookModel) => {
       assertCurrent()
-      for (const key of ['metadata', 'tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches', 'rangeThemes', 'styles'] as const) if (!Object.hasOwn(candidate, key)) delete draft[key]
+      for (const key of ['metadata', ...SHEET_CLIPBOARD_WORKBOOK_RESOURCE_KEYS, 'styles'] as const) if (!Object.hasOwn(candidate, key)) delete draft[key]
       Object.assign(draft, cloneModel(candidate))
     }
     const commitOptions: WorkbookCommitOptions = {

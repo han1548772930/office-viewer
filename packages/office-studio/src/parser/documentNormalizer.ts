@@ -324,6 +324,7 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
     block.metadata.documentTextFields = details.documentTextFields
   }
   if (details.nativeFieldSource !== undefined) block.metadata.nativeFieldSource = details.nativeFieldSource
+  if (details.nativeComplexInlineBreak === true) block.metadata.nativeComplexInlineBreak = true
   if (details.sourceFormat !== undefined) {
     validateStorySourceFormat(details.sourceFormat)
     block.metadata.officeParagraphStyleBaseline = { ...block.style }
@@ -743,14 +744,21 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   result.comments = normalizeDocumentComments(data.comments, result.blocks)
   result.modified = false
   result.wordCount = result.blocks.reduce((count, block) => count+block.runs.reduce((sum, run) => sum+run.text.length, 0), 0)
-  const { documentCompatibility, documentMailMergeConnection, documentRevisions, customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, glossaryNumberingDefinitions, nativeBookmarks: _nativeBookmarks,
+  const { documentCompatibility, documentMailMergeConnection, documentRevisions, documentAuthorProperties, customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, glossaryNumberingDefinitions, nativeBookmarks: _nativeBookmarks,
     nativeBookmarkSource: _nativeBookmarkSource, dormantStoryOwners: _dormantStoryOwners, nativeStoryOwnerSource: _nativeStoryOwnerSource, documentWatermark: _documentWatermark,
     documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, documentDrawingCarrierSources: _documentDrawingCarrierSources,
     nativeDocumentDrawings: _nativeDocumentDrawings, nativeEmbeddingAnchors: _nativeEmbeddingAnchors, ...source } = data
   const nativeGeometry = array(data.sectionLayout).map(section => record(record(section).geometry)).filter(geometry => geometry.version === 1)
   const partialGeometry = nativeGeometry.some(geometry => array(geometry.unsupportedFeatures).length)
   const documentGlossaryEntries = glossaryEntries === undefined ? undefined : normalizeGlossaryEntries(glossaryEntries, glossaryNumberingDefinitions)
+  const authorProperties = record(documentAuthorProperties)
+  const authorProps = (key: string) => {
+    const name = authorProperties[key]
+    return typeof name === 'string' && name.length && !/\p{Cc}/u.test(name) && new TextEncoder().encode(name).length <= 1024 ? name : undefined
+  }
+  const creator = authorProps('creator'), lastModifiedBy = authorProps('lastModifiedBy')
   result.metadata = {
+    ...(creator ? { creator } : {}), ...(lastModifiedBy ? { lastModifiedBy } : {}),
     // Real data-source parts have one authoritative owner, avoiding duplicate snapshot XML.
     source, stories, format: envelope.format, parserVersion: envelope.parserVersion,
     ...(documentCompatibility === undefined ? {} : { documentCompatibility: normalizeDocumentCompatibility(documentCompatibility) }),

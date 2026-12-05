@@ -12,7 +12,7 @@ import { registerSheetNativeProtectionCommands } from './sheet-native-protection
 import { registerNativeEditableRangeCommands } from './native-editable-range-commands.ts'
 import { NativeEditableRangeSessions, type NativeEditableRangeAccess } from '../features/sheet-protection/sheet-native-editable-range-access.ts'
 import { registerWorkbookNativeProtectionCommands } from './workbook-native-protection-commands.ts'
-import { registerWorkbookExternalLinkCommands } from './sheet-external-link-commands.ts'
+import { registerWorkbookExternalLinkCommands, type WorkbookExternalLinkSourceResolver } from './sheet-external-link-commands.ts'
 import { assertNativeWorkbookStructure } from '../features/sheet-protection/workbook-native-capabilities.ts'
 import { assertNativeWorkbookChanges, canNativeRangeSelect, isAuthorizedNativeAxisPlan, copyNativeAxisPlan, copyNativeEditableRangeTransition, authorizeNativeAxisPlan } from '../features/sheet-protection/sheet-native-capabilities.ts'
 import { registerSheetGoalSeekCommands, sheetGoalSeekCommandInput, SHEET_GOAL_SEEK_COMMAND } from './sheet-goal-seek-commands.ts'
@@ -337,6 +337,8 @@ export interface OfficeStudioOptions {
   /** Host-authorized output capabilities for this studio's current user. */
   workbookOutputPermissions?: Record<string, Partial<WorkbookOutputPermissions>>
   workbookProtectionPermissions?: Record<string, Partial<WorkbookProtectionPermissions>>
+  /** Optional instance-local authorization of external workbook sources; defaults to no automatic access. */
+  workbookExternalLinkSourceResolver?: WorkbookExternalLinkSourceResolver
   /** Shared Sheets/Docs layer; fixed plugin user/text/image startup precedence. */
   watermark?: SheetWatermarkInstanceOptions
   locale?: string
@@ -423,6 +425,7 @@ export interface PreparedWorkbookCandidate {
 
 export class OfficeStudio {
   readonly oleOptions: OfficeOleConfig
+  readonly workbookExternalLinkSourceResolver: WorkbookExternalLinkSourceResolver | undefined
   readonly regionalSettings: OfficeRegionalSettings
   readonly workbenchTheme: WorkbenchThemeService
   readonly pinia: Pinia
@@ -506,6 +509,7 @@ export class OfficeStudio {
 
   constructor(options: OfficeStudioOptions = {}) {
     this.oleOptions = { ...options.ole }
+    this.workbookExternalLinkSourceResolver = options.workbookExternalLinkSourceResolver
     this.documentSpellingOptions = options.documentSpelling
     this.setInitialFormulaComputing(options.initialFormulaComputing ?? CalculationMode.WHEN_EMPTY)
     this.regionalSettings = new OfficeRegionalSettings(options.locale, options.region)

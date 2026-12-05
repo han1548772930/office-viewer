@@ -2,6 +2,8 @@ import type { CellRange, WorkbookModel } from '../../domain/model.ts'
 import { compactSheetClipboardRanges, sheetClipboardChangedSheetRanges } from './sheet-clipboard-changes.ts'
 import { sheetClipboardWorkbookResourceChangedRanges } from './sheet-clipboard-workbook-resources.ts'
 import { assertSheetRangesEditable } from './sheet-range-command.ts'
+import { canNativeWorkbookStructure } from '../sheet-protection/workbook-native-capabilities.ts'
+import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 
 /** Validate the actual replacement against current permissions, including a recent-paste restoration. */
 export function assertSheetClipboardWorkbookChangesEditable(
@@ -10,6 +12,9 @@ export function assertSheetClipboardWorkbookChangesEditable(
   if (current.id !== candidate.id || current.sheets.length !== candidate.sheets.length
     || current.sheets.some(sheet => !candidate.sheets.some(next => next.id === sheet.id))) {
     throw new Error('剪贴板候选与当前工作簿结构不一致。')
+  }
+  if (!canNativeWorkbookStructure(current) && !equivalentModelData(current.externalLinks, candidate.externalLinks)) {
+    throw new Error('工作簿结构已保护，不能修改粘贴所依赖的外部链接。')
   }
   const changed = sheetClipboardWorkbookResourceChangedRanges(current, candidate)
   for (const before of current.sheets) {

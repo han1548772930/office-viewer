@@ -1,0 +1,294 @@
+import assert from 'node:assert/strict'
+import { test, vi } from 'vitest'
+import { createBlankDocument } from '../src/domain/model.ts'
+import { cloneModel } from '../src/domain/serialization.ts'
+import { bindDocumentComparisonStorageProvider, hasDocumentComparisonStorageProvider, registerDocumentComparisonCommands,
+  DOCUMENT_COMPARISON_COMMANDS, withDocumentComparisonFile, withDocumentComparisonSource } from '../src/api/document-comparison-commands.ts'
+import { documentFromPublicInput } from '../src/api/document-input.ts'
+import { documentToPublicSnapshot } from '../src/api/document-output.ts'
+import { createParagraph, createRun, createTable, runText, tableForBlock } from '../src/features/document/model/document-model.ts'
+import { documentRevisionState, reconcileDocumentRevisionsAfterEdit, setDocumentRevisionState } from '../src/features/document/model/document-revisions.ts'
+import { createDocumentRevisionPreview, readDocumentReview, resolveDocumentRevisions } from '../src/features/document/services/document-review.ts'
+import { applyDocumentComparison } from '../src/features/document/services/document-review-comparison.ts'
+
+// Drafts; Office WASM and browser acceptance are deferred.
+const context = { documentId: 'original', userId: 'current-user' }
+const date = '2026-12-05T00:00:00Z'
+function document(id, ...lines) {
+  return { ...createBlankDocument(), id, name: id, blocks: lines.map((text, index) => ({ ...createParagraph(text), id: `${id}-${index}` })) }
+}
+const text = model => model.blocks.map(block => runText(block.runs)).join('\n')
+const review = model => readDocumentReview(model, context, true).items.map(item => [item.kind, item.author, item.text])
+function markAddition(model, id, author, content) {
+  const startOffset = text(model).indexOf(content)
+  const change = { id, blockId: model.blocks[0].id, kind: 'insertion', startOffset,
+    endOffset: startOffset + content.length, date, author }
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [change], unresolved: [] })
+}
+
+test('word comparison transfers changed formatting and leaves stable original and final revisions', () => {
+  const original = document('original', 'Characters 🙂 kept'), revised = document('revised', 'Character 🙂 kept')
+  original.blocks[0].runs = [createRun('Characters', { bold: true }), createRun(' 🙂 kept')]
+  revised.blocks[0].runs = [createRun('Character', { italic: true }), createRun(' 🙂 kept')]
+  const before = cloneModel(original)
+  const sourceSnapshot = cloneModel(revised)
+  const result = applyDocumentComparison(original, revised, 'compare', { reviewer: 'Reviser' }, context, date)
+  reconcileDocumentRevisionsAfterEdit(before, original, { userId: context.userId, trackingOverride: true })
+  assert.deepEqual(result, { changed: true, insertions: 1, deletions: 1, acceptedExisting: 0 })
+  assert.deepEqual(review(original), [['deletion', 'Reviser', 'Characters'], ['insertion', 'Reviser', 'Character']])
+  assert.equal(text(createDocumentRevisionPreview(original, 'original')), 'Characters 🙂 kept')
+  assert.equal(text(createDocumentRevisionPreview(original, 'final')), 'Character 🙂 kept')
+  const accepted = cloneModel(original)
+  resolveDocumentRevisions(accepted, 'accept', { all: true }, context)
+  assert.deepEqual(review(accepted), [])
+  assert.equal(accepted.blocks[0].runs.find(run => run.text === 'Character').italic, true)
+  resolveDocumentRevisions(original, 'reject', { all: true }, context)
+  assert.equal(text(original), 'Characters 🙂 kept')
+  assert.equal(original.blocks[0].runs.find(run => run.text === 'Characters').bold, true)
+  assert.deepEqual(revised, sourceSnapshot)
+})
+
+test('comparison confirms destination acceptance and compares both final texts by grapheme', () => {
+  const original = document('original', 'a👩‍💻b'), revised = document('revised', 'a👩‍🔬b')
+  markAddition(original, 'old-review', 'Mira', '👩‍💻'); markAddition(revised, 'incoming-review', 'Rae', '👩‍🔬')
+  const previous = cloneModel(original)
+  assert.throws(() => applyDocumentComparison(original, revised, 'compare', {}, context, date), /确认接受/)
+  assert.deepEqual(original, previous)
+  const result = applyDocumentComparison(original, revised, 'compare', { acceptExistingChanges: true, granularity: 'character' }, context, date)
+  assert.equal(result.acceptedExisting, 1)
+  assert.deepEqual(review(original), [['deletion', context.userId, '👩‍💻'], ['insertion', context.userId, '👩‍🔬']])
+  assert.equal(text(createDocumentRevisionPreview(original, 'original')), 'a👩‍💻b')
+  assert.equal(documentRevisionState(original).tracking, true)
+})
+
+test('paragraph tabs and soft breaks compare as real editable revision ranges', () => {
+  const original = document('original', 'A\n🙂B'), revised = document('revised', 'A\t🙂B')
+  assert.equal(applyDocumentComparison(original, document('equivalent', 'A\u2028🙂B'), 'compare', {}, context, date).changed, false)
+  assert.deepEqual(applyDocumentComparison(original, revised, 'compare', { granularity: 'character' }, context, date),
+    { changed: true, insertions: 1, deletions: 1, acceptedExisting: 0 })
+  const { changes } = documentRevisionState(original)
+  assert.deepEqual(changes.map(change => [change.kind, change.startOffset, change.endOffset]), [['deletion', 1, 1], ['insertion', 1, 2]])
+  assert.equal(text(createDocumentRevisionPreview(original, 'original')), 'A\u2028🙂B')
+  const accepted = cloneModel(original)
+  resolveDocumentRevisions(accepted, 'accept', { all: true }, context)
+  assert.equal(text(accepted), 'A\t🙂B')
+  resolveDocumentRevisions(original, 'reject', { all: true }, context)
+  assert.equal(text(original), 'A\u2028🙂B')
+  assert.equal(original.blocks.length, 1)
+  const positioned = document('positioned', 'A\n🙂B')
+  positioned.blocks[0].metadata.nativeComplexInlineBreak = true
+  assert.throws(() => applyDocumentComparison(positioned, revised, 'compare', {}, context, date), /非行内正文/)
+})
+
+test('combine rebases both authors and compares independently modified untracked text', () => {
+  const original = document('original', 'red warm amber green blue'), revised = document('revised', 'red amber deep green cyan')
+  // Word relationship IDs can collide across documents. The destination keeps its identity.
+  markAddition(original, 'same-native-id', 'Mira', 'warm '); markAddition(revised, 'same-native-id', 'Rae', 'deep ')
+  const result = applyDocumentComparison(original, revised, 'combine', { reviewer: 'Comparer' }, context, date)
+  assert.deepEqual(result, { changed: true, insertions: 3, deletions: 1, acceptedExisting: 0 })
+  assert.equal(text(original), 'red warm amber deep green cyan')
+  assert.deepEqual(review(original), [['insertion', 'Mira', 'warm '], ['insertion', 'Rae', 'deep '], ['deletion', 'Comparer', 'blue'], ['insertion', 'Comparer', 'cyan']])
+  const tracked = documentRevisionState(original).changes
+  assert.equal(tracked[0].id, 'same-native-id')
+  assert.equal(new Set(tracked.map(change => change.id)).size, 4)
+  assert.ok(tracked.every(change => change.blockId === 'original-0' && change.date === date))
+  assert.equal(text(createDocumentRevisionPreview(original, 'original')), 'red amber green blue')
+  const selected = tracked[1]
+  resolveDocumentRevisions(original, 'reject', { id: selected.id }, context)
+  assert.equal(text(original), 'red warm amber green cyan')
+  resolveDocumentRevisions(original, 'accept', { all: true }, context)
+  assert.deepEqual(review(original), [])
+})
+
+test('conflicting branch additions, structural changes and scoped denial are atomic', () => {
+  const original = document('original', 'one left two'), revised = document('revised', 'one right two')
+  markAddition(original, 'left-id', 'Mira', 'left '); markAddition(revised, 'right-id', 'Rae', 'right ')
+  const previous = cloneModel(original)
+  assert.throws(() => applyDocumentComparison(original, revised, 'combine', {}, context, date), /重叠/)
+  assert.deepEqual(original, previous)
+  assert.throws(() => applyDocumentComparison(original, document('other', 'New', 'Paragraph'), 'compare', { acceptExistingChanges: true }, context, date), /段落数量不同/)
+  assert.deepEqual(original, previous)
+  const locked = document('original', 'unchanged first', 'Secret word')
+  locked.permissionRules = [{ id: 'denied', scope: 'paragraph', targetId: 'original-1', action: 'edit', effect: 'deny', userIds: [context.userId] }]
+  const snapshot = cloneModel(locked)
+  assert.throws(() => applyDocumentComparison(locked, document('other', 'new first', 'New word'), 'compare', {}, context, date), /permission denied/)
+  assert.deepEqual(locked, snapshot)
+})
+
+function tableDocument(id, first, second) {
+  const model = document(id, 'Cover'), table = createTable(1, 2)
+  const cells = table.rows[0].cells
+  cells[0].blocks = [{ ...createParagraph(first), id: `${id}-left` }]
+  cells[1].blocks = [{ ...createParagraph(second), id: `${id}-right` }]
+  model.blocks.push({ ...createParagraph(), id: `${id}-table`, type: 'table', runs: [], metadata: { table, html: '<table>cached</table>' } })
+  return { model, table, cells }
+}
+
+function cellTexts(model) { return tableForBlock(model.blocks[1]).rows[0].cells.map(cell => runText(cell.blocks[0].runs)) }
+
+test('compare only matching cell paragraphs and reject denied, structural or style changes without a partial apply', () => {
+  const original = tableDocument('original', 'First draft', 'Second draft')
+  const revised = tableDocument('changed', 'First final', 'Second final')
+  const ids = original.cells.map(cell => [cell.id, cell.blocks[0].id])
+  original.model.permissionRules = [{ id: 'guard', scope: 'paragraph', targetId: 'original-right', action: 'edit', effect: 'deny', userIds: [context.userId] }]
+  const before = cloneModel(original.model)
+  assert.throws(() => applyDocumentComparison(original.model, revised.model, 'compare', {}, context, date), /permission denied/i)
+  assert.deepEqual(original.model, before)
+  original.model.permissionRules = []
+  revised.cells[1].style.fill = '#fc0'
+  assert.throws(() => applyDocumentComparison(original.model, revised.model, 'compare', {}, context, date), /表格结构或格式不同/)
+  delete revised.cells[1].style.fill
+  revised.cells[1].blocks.push(createParagraph('Extra paragraph'))
+  assert.throws(() => applyDocumentComparison(original.model, revised.model, 'compare', {}, context, date), /段落数量不同/)
+  revised.cells[1].blocks.pop()
+  revised.table.columnWidths = [120, 100]
+  assert.throws(() => applyDocumentComparison(original.model, revised.model, 'compare', {}, context, date), /表格结构或格式不同/)
+  revised.table.columnWidths = []
+
+  const represent = model => documentFromPublicInput(documentToPublicSnapshot(model), { ...createBlankDocument(), id: model.id })
+  for (const model of [represent(original.model), original.model]) {
+    assert.deepEqual(applyDocumentComparison(model, revised.model, 'compare', {}, context, date),
+      { changed: true, insertions: 2, deletions: 2, acceptedExisting: 0 })
+    assert.deepEqual(cellTexts(model), ['First final', 'Second final'])
+    assert.deepEqual(tableForBlock(model.blocks[1]).rows[0].cells.map(cell => [cell.id, cell.blocks[0].id]), ids)
+    assert.equal(model.blocks[1].metadata.html, undefined)
+    const items = readDocumentReview(model, context, true).items
+    assert.deepEqual(items.map(item => [item.selection.anchor.blockId, item.selection.anchor.col, item.selection.anchor.cellBlockId]),
+      [['original-table', 0, 'original-left'], ['original-table', 0, 'original-left'], ['original-table', 1, 'original-right'], ['original-table', 1, 'original-right']])
+    assert.deepEqual(cellTexts(createDocumentRevisionPreview(model, 'original')), ['First draft', 'Second draft'])
+    resolveDocumentRevisions(model, 'reject', { all: true }, context)
+    assert.deepEqual(cellTexts(model), ['First draft', 'Second draft'])
+  }
+})
+
+test('combining matching tables preserves both authors and supports a cell-only decision', () => {
+  const original = tableDocument('original', 'One Alice', 'Two'), revised = tableDocument('revised', 'One', 'Two Rae')
+  for (const [model, id, author] of [[original.model, 'original-left', 'Alice'], [revised.model, 'revised-right', 'Rae']]) {
+    setDocumentRevisionState(model, { version: 1, tracking: false, unresolved: [], changes: [{ id: 'duplicate-source-id',
+      kind: 'insertion', blockId: id, author, date, startOffset: 3, endOffset: 4 + author.length }] })
+  }
+  assert.deepEqual(applyDocumentComparison(original.model, revised.model, 'combine', {}, context, date),
+    { changed: true, insertions: 2, deletions: 0, acceptedExisting: 0 })
+  assert.deepEqual(cellTexts(original.model), ['One Alice', 'Two Rae'])
+  const [left, right] = readDocumentReview(original.model, context, true).items
+  assert.deepEqual([left, right].map(item => [item.author, item.selection.anchor.col]), [['Alice', 0], ['Rae', 1]])
+  resolveDocumentRevisions(original.model, 'reject', { id: left.id }, context)
+  resolveDocumentRevisions(original.model, 'accept', { id: right.id }, context)
+  assert.deepEqual(cellTexts(original.model), ['One', 'Two Rae'])
+})
+
+test('parser and Facade representations can compare without treating stream provenance as edits', () => {
+  const raw = document('original', 'Before now'), incoming = document('incoming', 'After now')
+  for (const model of [raw, incoming]) {
+    const block = model.blocks[0]
+    block.style.lineHeight = 17
+    block.style.spacingRule = 'exact'
+    block.style.align = 'center'
+    block.metadata.source = { id: block.id, details: { sourceFormat: { version: 1, propertiesXml: '<w:pPr/>' } } }
+    block.runs[0].metadata = { source: { text: text(model), sourceFormat: { version: 1, propertiesXml: '<w:rPr/>' } } }
+    delete block.runs[0].eastAsiaFontFamily
+  }
+  const represent = model => documentFromPublicInput(documentToPublicSnapshot(model), { ...createBlankDocument(), id: model.id, name: model.name })
+  for (const destination of [cloneModel(raw), represent(raw)]) {
+    const result = applyDocumentComparison(destination, incoming, 'compare', {}, context, date)
+    assert.deepEqual(result, { changed: true, insertions: 1, deletions: 1, acceptedExisting: 0 })
+    assert.equal(text(destination), 'After now')
+    assert.equal(text(createDocumentRevisionPreview(destination, 'original')), 'Before now')
+    assert.equal(destination.blocks[0].style.align, 'center')
+  }
+  const anchor = represent(raw), custom = represent(raw)
+  anchor.metadata.univerBodySource.body.customDecorations = [{ startIndex: 0, endIndex: 1 }]
+  custom.blocks[0].metadata.univerBodyParagraphSource.paragraph.paragraphStyle.tabStops = [{ offset: 20 }]
+  const nativeChanged = cloneModel(incoming)
+  nativeChanged.blocks[0].metadata.source.details.sourceFormat.propertiesXml = '<w:pPr><w:bidi/></w:pPr>'
+  assert.throws(() => applyDocumentComparison(anchor, incoming, 'compare', {}, context, date), /非行内正文/)
+  assert.throws(() => applyDocumentComparison(custom, incoming, 'compare', {}, context, date), /段落格式不同/)
+  assert.throws(() => applyDocumentComparison(raw, nativeChanged, 'compare', {}, context, date), /段落格式不同/)
+  assert.equal(text(raw), 'Before now')
+})
+
+function registerComparisonFixture(parserFactory) {
+  const base = document('original', 'Before'), incoming = document('incoming', 'After')
+  const registered = new Map(), history = { units: { original: {} }, captureSavepoint: () => ({ generation: 1, revision: 0 }) }
+  const fixture = { base, incoming, revision: 3, commits: 0 }
+  const api = {
+    get authority() { return this },
+    currentUserId: context.userId, getDocumentModel: () => base, getDocumentRevision: () => fixture.revision, activeDocumentId: base.id,
+    editor: { state: { activeKind: 'document' }, history }, documentInput: { get: () => undefined }, events: { addEvent: () => ({ dispose() {} }) },
+    assertContentReadAllowed() {}, assertContentEditAllowed() {},
+    registerCommand(id, run) { registered.set(id, run); return { dispose() {} } },
+    commitDocument(_id, _label, update) { fixture.commits++; update(base); return true },
+  }
+  registerDocumentComparisonCommands(api, parserFactory)
+  return Object.assign(fixture, { api, compare: registered.get(DOCUMENT_COMPARISON_COMMANDS.compare) })
+}
+
+const fakeDocx = { name: 'incoming.docx', size: 1, arrayBuffer: async () => new Uint8Array([1]).buffer }
+
+test('a stale parser completion never enters the document write transaction', async () => {
+  let complete, released = false
+  const fixture = registerComparisonFixture(() => ({ parse: () => new Promise(resolve => { complete = resolve }), dispose: () => { released = true } }))
+  const pending = fixture.compare(withDocumentComparisonFile({ unitId: fixture.base.id, expectedRevision: fixture.revision }, fakeDocx))
+  fixture.revision++
+  complete({ kind: 'document', format: 'docx', model: fixture.incoming })
+  await assert.rejects(pending, /会话已改变/)
+  assert.equal(fixture.commits, 0); assert.equal(released, true)
+})
+
+test('a hosted source is scoped to the instance and cannot complete for a replaced picker', async () => {
+  let parsed = 0, resolveOld, started, oldSignal
+  const began = new Promise(resolve => { started = resolve })
+  const fixture = registerComparisonFixture(() => ({ parse: async file => {
+    assert.equal(file, fakeDocx); parsed++
+    return { kind: 'document', format: 'docx', model: fixture.incoming }
+  }, dispose() {} }))
+  const other = registerComparisonFixture(() => { throw new Error('another instance must never start the parser') })
+  const first = bindDocumentComparisonStorageProvider(fixture.api, ({ unitId, userId, mode, signal }) => {
+    oldSignal = signal
+    assert.deepEqual([unitId, userId, mode], [fixture.base.id, context.userId, 'compare'])
+    return new Promise(resolve => { resolveOld = resolve; started() })
+  })
+  const choose = value => value.compare(withDocumentComparisonSource({ unitId: value.base.id }, { kind: 'storage' }))
+  try {
+    assert.equal(hasDocumentComparisonStorageProvider(fixture.api), true)
+    assert.equal(hasDocumentComparisonStorageProvider(other.api), false)
+    await assert.rejects(choose(other), /没有提供/)
+    const pending = choose(fixture)
+    await began
+    const cancellation = bindDocumentComparisonStorageProvider(fixture.api, () => null)
+    await assert.rejects(pending, /存储选择器已更改/)
+    assert.equal(oldSignal.aborted, true)
+    resolveOld(fakeDocx)
+    assert.equal(await choose(fixture), false)
+    assert.equal(parsed, 0); assert.equal(fixture.commits, 0)
+    cancellation.dispose()
+    const accepted = bindDocumentComparisonStorageProvider(fixture.api, () => fakeDocx)
+    try { assert.equal((await choose(fixture)).changed, true) } finally { accepted.dispose() }
+    assert.equal(parsed, 1); assert.equal(fixture.commits, 1); assert.equal(text(fixture.base), 'After')
+  } finally { first.dispose() }
+  assert.equal(hasDocumentComparisonStorageProvider(fixture.api), false)
+})
+
+test('HTTP comparison reuses the parser and enforces the download size before publication', async () => {
+  let parsed = 0, cancelled = false
+  const fixture = registerComparisonFixture(() => ({ parse: async file => {
+    assert.equal(file.name, 'comparison.docx'); assert.equal(file.size, 2); parsed++
+    return { kind: 'document', format: 'docx', model: fixture.incoming }
+  }, dispose() {} }))
+  const load = source => withDocumentComparisonSource({ unitId: fixture.base.id }, source)
+  assert.throws(() => load('file:///private/revision.docx'), /HTTP/)
+  const fetch = vi.spyOn(globalThis, 'fetch')
+  try {
+    fetch.mockResolvedValueOnce(new Response(new ReadableStream({ cancel() { cancelled = true } }),
+      { headers: { 'Content-Length': String(16 * 1024 * 1024 + 1) } }))
+    await assert.rejects(fixture.compare(load('https://files.example.test/revision')), /文件预算/)
+    assert.equal(cancelled, true); assert.equal(parsed, 0); assert.equal(fixture.commits, 0)
+    fetch.mockResolvedValueOnce(new Response(new Uint8Array([1, 2])))
+    const input = load('https://files.example.test/revision#ignored')
+    assert.deepEqual(Object.keys(input), ['unitId'])
+    const result = await fixture.compare(input)
+    assert.equal(result.changed, true); assert.equal(parsed, 1); assert.equal(fixture.commits, 1)
+    assert.equal(fetch.mock.lastCall[0].href, 'https://files.example.test/revision')
+    assert.equal(fetch.mock.lastCall[1].credentials, 'omit')
+  } finally { fetch.mockRestore() }
+})

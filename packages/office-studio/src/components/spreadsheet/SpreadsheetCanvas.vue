@@ -705,6 +705,11 @@ function onPasteOptionsKeydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229) return
   if (event.key === 'Escape' && pasteOptionsOpen.value) {
     event.preventDefault(); event.stopPropagation(); onPasteOptionsOpenChange(false)
+  } else if (event.key.toLowerCase() === 'n' && pasteOptionsOpen.value && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    const entry = props.pasteOptionsCapabilities?.paste.link
+    if (!entry || entry.hidden || entry.disabled || !props.pasteOptions) return
+    event.preventDefault(); event.stopPropagation(); pasteOptionsOpen.value = false
+    emit('context-command', SHEET_CLIPBOARD_COMMANDS.optionalPaste, { mode: 'link' })
   } else if (event.key === 'ArrowDown' && !pasteOptionsOpen.value) {
     event.preventDefault(); event.stopPropagation(); onPasteOptionsOpenChange(true)
   }
@@ -2311,7 +2316,8 @@ function onEditorKeydownCapture(event: KeyboardEvent): void {
     return
   }
   preferredEditorX = undefined
-  if (sheetCellInputActionForKey(event) === 'line-break') { event.stopPropagation(); emit('editor-keydown', event) }
+  const action = sheetCellInputActionForKey(event)
+  if (action === 'line-break' || action === 'commit-array') { event.stopPropagation(); emit('editor-keydown', event) }
 }
 function onEditValueChange(value: unknown): void {
   // Native events are captured before AutoComplete/Input emits change. Only the old isolated bridge uses value-only updates.

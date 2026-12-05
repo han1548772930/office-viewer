@@ -1,7 +1,7 @@
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { blockAtPoint, documentId, orderedSelection, runText, type DocumentRun, type DocumentSelection } from '../model/document-model'
-import { documentRevisionState, documentRevisionTargets, markDocumentRevisionDecision, rebaseDocumentRevisionsForEdit,
+import { documentRevisionInlineText, documentRevisionState, documentRevisionTargets, markDocumentRevisionDecision, rebaseDocumentRevisionsForEdit,
   setDocumentRevisionState, sortDocumentRevisions, type DocumentTrackedRevision } from '../model/document-revisions'
 import { assertDocumentReviewUnlocked, hasEnforcedNativeDocumentProtection, isDocumentReviewOnly, nativeDocumentReviewPasswordRequired,
   nativeDocumentProtectionAllows, nativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../model/document-review-protection'
@@ -110,7 +110,7 @@ function rejectSelected(model: DocumentModel, changes: readonly DocumentTrackedR
       const selection = range(targets, change)
       if (!selection) throw new RangeError('修订的段落已失效。')
       const runs = change.kind === 'deletion' ? cloneModel(change.runs).map(run => ({ ...run, id: documentId('run'),
-        ...(projection === 'markup' ? { strike: true } : {}) })) : undefined
+        text: documentRevisionInlineText(run.text), ...(projection === 'markup' ? { strike: true } : {}) })) : undefined
       const replacement = runs ? runText(runs) : ''
       replaceSelectionText(model, selection, replacement, undefined, projection ? { cacheUpdate: true } : {}, runs)
       pending = sortDocumentRevisions(rebaseDocumentRevisionsForEdit(pending, {

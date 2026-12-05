@@ -145,6 +145,7 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
         { id: 'paste-except-borders', label: '仅粘贴边框以外内容', commandId: 'sheet.command.paste-except-borders' },
         { id: 'paste-formulas', label: '仅粘贴公式', commandId: 'sheet.command.paste-formulas' },
         { id: 'paste-comments', label: '仅粘贴批注和评论', commandId: 'sheet.command.paste-comments' },
+        { id: 'paste-link', label: '粘贴链接', commandId: 'sheet.command.paste-link' },
       ],
     },
     { id: 'clear-selection', label: '清除', commandId: '', icon: 'ClearFormatDoubleIcon', children: [

@@ -383,6 +383,10 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           ] }
         }),
       ] },
+      { id: 'doc-compare', title: '比较和合并', order: 7, items: [
+        reviewRibbonAction(context, 'compare', '比较文档', Search, 1, true),
+        reviewRibbonAction(context, 'combine', '合并文档修订', Layers2, 2, true),
+      ] },
       { id: 'doc-proofing', title: '校对', order: 8, items: [
         action('doc-open-spelling', '拼写检查', SpellCheck, DOCUMENT_SPELLING_COMMANDS.open, undefined, {
           disabled: context.reviewDisabled, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true },

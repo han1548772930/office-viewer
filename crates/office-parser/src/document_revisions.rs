@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use duke_pages::DocumentRevision;
+use duke_pages::{DocumentRevision, OoxmlPackage, relationship_target};
 use office_io_common::conditional_format_xml;
 use serde::Serialize;
 
@@ -34,6 +34,49 @@ const PROTECTION_ATTRIBUTES: [&str; 20] = [
     "hash",
     "salt",
 ];
+
+/// Optional display provenance for new comparison revisions. These are file
+/// properties, never authorization or the stable identity of an editor.
+#[derive(Debug, Serialize)]
+#[non_exhaustive]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentAuthorProperties {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    creator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_modified_by: Option<String>,
+}
+
+pub(crate) fn author_properties(package: &OoxmlPackage) -> Option<DocumentAuthorProperties> {
+    const CORE: &str = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
+    const DUBLIN_CORE: &str = "http://purl.org/dc/elements/1.1/";
+    let name = relationship_target(package, "", "core-properties")?;
+    let xml = &package.parts.get(&name)?.content;
+    if xml.len() > 64 * 1024 {
+        return None;
+    }
+    let root = conditional_format_xml::parse(xml).ok()?;
+    if !root.is(CORE, "coreProperties") {
+        return None;
+    }
+    let person = |namespace, key| {
+        let mut nodes = root.children.iter().filter(|node| node.is(namespace, key));
+        let node = nodes.next()?;
+        let value = node.text.trim();
+        (nodes.next().is_none()
+            && node.children.is_empty()
+            && !value.is_empty()
+            && value.len() <= 1024
+            && !value.chars().any(char::is_control))
+        .then(|| value.to_owned())
+    };
+    let creator = person(DUBLIN_CORE, "creator");
+    let last_modified_by = person(CORE, "lastModifiedBy");
+    (creator.is_some() || last_modified_by.is_some()).then_some(DocumentAuthorProperties {
+        creator,
+        last_modified_by,
+    })
+}
 
 #[derive(Debug, Default)]
 struct ReviewSettings {
@@ -147,6 +190,23 @@ mod tests {
     }
 
     #[test]
+    fn comparison_author_comes_from_the_related_word_core_properties() {
+        let model = json!({"kind": "document", "name": "comparison-author", "blocks": [{
+            "id": "p", "type": "paragraph", "runs": [{ "text": "Revised text" }]
+        }], "metadata": { "creator": "Rae & Mira" }});
+        let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
+            .expect("writer includes a related DOCX core properties part");
+        let reopened = super::super::parse_office_bytes(&bytes, "comparison-author.docx")
+            .expect("read DOCX core author through the production parser");
+        let envelope = serde_json::to_value(reopened).expect("author provenance can serialize");
+        assert_eq!(
+            envelope["payload"]["data"]["documentAuthorProperties"],
+            json!({"creator":"Rae & Mira", "lastModifiedBy":"Rae & Mira"}),
+            "the file author is part of the normalized provenance even without tracked changes"
+        );
+    }
+
+    #[test]
     fn native_review_protection_is_not_the_document_tracking_flag() {
         let source = format!(
             r#"<w:settings xmlns:w="{STRICT_WORD}" xmlns:e="urn:unrelated"><w:documentProtection w:edit="trackedChanges" w:enforcement="1" w:algorithmName="SHA-512" w:spinCount="4" w:hashValue="AQID" w:saltValue="BAUG" e:enforcement="0"/></w:settings>"#
@@ -207,15 +267,15 @@ mod tests {
     fn native_run_revisions_preserve_text_author_ranges_and_settings_after_reopen() {
         let model = json!({
             "kind": "document", "name": "revision-roundtrip", "blocks": [{
-                "id": "p", "type": "paragraph", "runs": [{ "text": "A🙂C" }]
+                "id": "p", "type": "paragraph", "runs": [{ "text": "A🙂\t\u{2028}C" }]
             }], "metadata": { "documentRevisions": {
                 "version": 1, "tracking": true, "changes": [{
                     "id": "removed", "blockId": "p", "kind": "deletion", "author": "Mira & Ren",
                     "date": "2026-12-04T01:02:00Z", "startOffset": 1, "endOffset": 1,
-                    "runs": [{ "text": "B <&", "bold": true }]
+                    "runs": [{ "text": "B <&\t\nD", "bold": true }]
                 }, {
                     "id": "added", "blockId": "p", "kind": "insertion", "author": "Jo",
-                    "startOffset": 1, "endOffset": 3
+                    "startOffset": 1, "endOffset": 5
                 }], "unresolved": []
             } }
         });
@@ -235,6 +295,17 @@ mod tests {
             xml.contains("<w:ins ") && xml.contains("<w:b/>"),
             "native insertion and deletion formatting should remain in the package"
         );
+        let deleted = xml
+            .split_once("<w:del ")
+            .and_then(|(_, tail)| tail.split_once("</w:del>"))
+            .expect("the package must contain a native deletion")
+            .0;
+        assert!(
+            deleted.contains("<w:tab/>")
+                && deleted.contains("<w:br/>")
+                && !deleted.contains("<w:t "),
+            "deletion uses native tab and break elements without a current text tag"
+        );
         let parsed = super::super::parse_office_bytes(&bytes, "revision-roundtrip.docx")
             .expect("the production parser should reopen the written DOCX");
         let envelope = serde_json::to_value(parsed).expect("parser envelope should serialize");
@@ -244,7 +315,7 @@ mod tests {
                 .as_array()
                 .expect("document blocks")
                 .iter()
-                .any(|block| block["content"] == "A🙂C"),
+                .any(|block| block["content"] == "A🙂\t\nC"),
             "current body text must never include the pending deletion"
         );
         let state = &payload["documentRevisions"];
@@ -259,15 +330,75 @@ mod tests {
                 .expect("tracked kind should reopen")
         };
         let removed = find("deletion");
-        assert_eq!(removed["text"], "B <&");
+        assert_eq!(removed["text"], "B <&\t\nD");
         assert_eq!(removed["author"], "Mira & Ren");
         assert_eq!(removed["date"], "2026-12-04T01:02:00Z");
         assert_eq!(removed["sourceRefs"][0]["start"], 1);
         assert_eq!(removed["sourceRefs"][0]["end"], 1);
         let added = find("insertion");
-        assert_eq!(added["text"], "🙂");
+        assert_eq!(added["text"], "🙂\t\n");
         assert_eq!(added["sourceRefs"][0]["start"], 1);
-        assert_eq!(added["sourceRefs"][0]["end"], 3);
+        assert_eq!(added["sourceRefs"][0]["end"], 5);
+    }
+
+    #[test]
+    fn tracked_cell_text_has_a_body_paragraph_coordinate_after_docx_roundtrip() {
+        let model = json!({"kind": "document", "name": "revision-table", "blocks": [
+            {"id": "body", "type": "paragraph", "runs": [{"text": "Heading"}]},
+            {"id": "table", "type": "table", "runs": [], "metadata": {"table": {
+                "rows": [{"id": "r", "cells": [
+                    {"id": "left", "columnIndex": 0, "rowSpan": 1, "colSpan": 1, "style": {}, "blocks": [
+                        {"id": "left-paragraph", "type": "paragraph", "runs": [{"text": "Left"}]}
+                    ]},
+                    {"id": "right", "columnIndex": 1, "rowSpan": 1, "colSpan": 1, "style": {}, "blocks": [
+                        {"id": "right-paragraph", "type": "paragraph", "runs": [{"text": "Right new"}]}
+                    ]}
+                ]}]
+            }}}
+        ], "metadata": {"documentRevisions": {"version": 1, "tracking": false, "unresolved": [], "changes": [
+            {"id": "before", "blockId": "right-paragraph", "kind": "deletion", "author": "Mira", "startOffset": 6, "endOffset": 6,
+             "runs": [{"text": "old"}]},
+            {"id": "after", "blockId": "right-paragraph", "kind": "insertion", "author": "Mira", "startOffset": 6, "endOffset": 9}
+        ]}}});
+        let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
+            .expect("the writer can serialize revisions inside a cell paragraph");
+        let reopened = super::super::parse_office_bytes(&bytes, "revision-table.docx")
+            .expect("the production reader can reopen the changed table");
+        let envelope = serde_json::to_value(reopened).expect("parser envelope should serialize");
+        let data = &envelope["payload"]["data"];
+        let find = |kind: &str| {
+            data["documentRevisions"]["revisions"]
+                .as_array()
+                .expect("native revisions")
+                .iter()
+                .find(|change| change["kind"] == kind)
+                .expect("native revision kind")
+        };
+        let added = find("insertion");
+        let removed = find("deletion");
+        let target = &added["sourceRefs"][0];
+        assert_eq!(target["story"], "body");
+        assert_eq!(target["nodeId"], removed["sourceRefs"][0]["nodeId"]);
+        assert_eq!(target["start"], 6);
+        assert_eq!(target["end"], 9);
+        assert_eq!(added["text"], "new");
+        assert_eq!(removed["text"], "old");
+        fn has_paragraph(block: &Value, id: &Value) -> bool {
+            (&block["id"] == id && block["content"] == "Right new")
+                || block["children"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|child| has_paragraph(child, id))
+        }
+        assert!(
+            data["blocks"]
+                .as_array()
+                .expect("native blocks")
+                .iter()
+                .any(|block| has_paragraph(block, &target["nodeId"])),
+            "the native revision coordinate points into the reconstructed cell paragraph"
+        );
     }
 
     #[test]

@@ -21,7 +21,7 @@ export type SheetRangeRequest =
   | { operation: 'formatPainter'; sheetId: string; ranges: CellRange[]; mergeConfirmed?: boolean }
   | { operation: 'copy'; target: SheetClipboardLocation; id: string; copyType: 'copy' | 'cut'; formulaOnly: boolean; historyGeneration: number; serializationOnly?: boolean }
   | { operation: 'paste'; target: SheetClipboardLocation; mode: SheetPasteMode; sourceHistoryGeneration: number; validateRestoration?: boolean;
-    textSize?: { rows: number; columns: number } }
+    textSize?: { rows: number; columns: number }; linkSourceName?: string }
 /** Public planners accept authored per-cell formats; the wire request holds
  * only their operation and the bulk task stores typed coordinates/dictionary. */
 export type SheetRangeCommandRequest = Exclude<SheetRangeRequest, { operation: 'numberFormat' | 'formatPainter' }>

@@ -1,5 +1,8 @@
 import { assertNativeSheetOperation, nativeRangeHasLocked, authorizeNativeAxisPlan } from '../sheet-protection/sheet-native-capabilities.ts'
 import { cloneModel } from '../../domain/serialization.ts'
+import { fixedFormulaRange } from '../formula/formula-fixed-array.ts'
+import { readFormulaSpillOwner } from '../formula/formula-spill.ts'
+import { rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
 import { rebaseSheetCellNote } from '../../domain/sheet-cell-notes.ts'
 import type { CellRange, CellScalar, SpreadsheetCell, SpreadsheetSheet, SheetAutoFilter, SheetFilterCriteria, SheetFilterConditionOperator, SheetConditionFilter, WorkbookModel,
   SheetSortCriterion } from '../../domain/model'
@@ -143,6 +146,21 @@ export function sortRange(sheet: FilteredSpreadsheetSheet, range: CellRange, cri
     return cells
   })
   const orderedIndices = order ? [...order] : getSortedRowOrder(sheet, range, criteria, options, workbook)
+  const destinations = new Uint32Array(rowCount)
+  orderedIndices.forEach((source, destination) => { destinations[source] = firstDataRow + destination })
+  const fixedOwners = new Set<string>(), dataBounds = { ...range, startRow: firstDataRow }
+  for (const cell of Object.values(sheet.cells)) {
+    const fixed = fixedFormulaRange(cell, cell.row, cell.col)
+    if (!fixed || !rowCount || !rangesIntersect(fixed, dataBounds)) continue
+    if (fixed.startRow < firstDataRow || fixed.endRow > range.endRow || fixed.startCol < range.startCol || fixed.endCol > range.endCol) {
+      throw new Error('排序范围不能只覆盖固定数组的一部分。')
+    }
+    const start = destinations[fixed.startRow - firstDataRow]!
+    for (let row = fixed.startRow + 1; row <= fixed.endRow; row++) {
+      if (destinations[row - firstDataRow] !== start + row - fixed.startRow) throw new Error('此排序顺序会拆开固定数组。')
+    }
+    fixedOwners.add(cellKey(cell.row, cell.col))
+  }
   const nativeSource = workbook && sheet.nativeProtection?.flags.sheet === true ? cloneModel(workbook) : undefined
   // Resolve every moved formula before mutating the sheet. A failed reference
   // translation must not leave an emptied or partially reordered range.
@@ -153,7 +171,13 @@ export function sortRange(sheet: FilteredSpreadsheetSheet, range: CellRange, cri
     for (const [columnOffset, source] of sourceRows[orderedIndices[destinationOffset]!]!) {
       const column = range.startCol + columnOffset
       const formula = source.formula && translateFormula ? translateFormula(source.formula, destinationRow - sourceRow, 0) : source.formula
-      sortedCells.push([cellKey(destinationRow, column), { ...source, row: destinationRow, col: column, id: `${destinationRow}:${column}`, formula }])
+      const cell = { ...source, row: destinationRow, col: column, id: `${destinationRow}:${column}` }
+      if (formula && source.formula !== formula) rewriteFormulaImportCell(cell, formula)
+      const owner = readFormulaSpillOwner(source)
+      if (owner && owner.sheetId === sheet.id && fixedOwners.has(cellKey(owner.row, owner.column))) {
+        cell.metadata = { ...cell.metadata, formulaSpillOwner: { ...owner, row: destinations[owner.row - firstDataRow]! } }
+      }
+      sortedCells.push([cellKey(destinationRow, column), cell])
     }
   }
   // Formulas, styles, rich text and metadata travel with complete cell records.
@@ -163,8 +187,6 @@ export function sortRange(sheet: FilteredSpreadsheetSheet, range: CellRange, cri
   }
   for (const [key, cell] of sortedCells) sheet.cells[key] = cell
   if (sheet.cellNotes?.length || sheet.cellThreads?.length) {
-    const destinations = new Uint32Array(rowCount)
-    orderedIndices.forEach((source, destination) => { destinations[source] = firstDataRow + destination })
     const target = (row: number, col: number) => row >= firstDataRow && row <= range.endRow && col >= range.startCol && col <= range.endCol
       ? destinations[row - firstDataRow]! : row
     if (sheet.cellNotes) sheet.cellNotes = sheet.cellNotes.map(note => rebaseSheetCellNote(note, target(note.row, note.col), note.col))

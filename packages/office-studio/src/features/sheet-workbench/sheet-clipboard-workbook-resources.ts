@@ -45,7 +45,9 @@ const movedRange = (range: CellRange, move: SheetClipboardMove): CellRange => {
   assertSheetCommandRanges([next]); return next
 }
 
-export function cloneSheetClipboardWorkbookResources(workbook: SheetClipboardWorkbookResources): SheetClipboardWorkbookResources {
+export const SHEET_CLIPBOARD_WORKBOOK_RESOURCE_KEYS = ['tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches', 'rangeThemes', 'externalLinks'] as const
+
+export function cloneSheetClipboardWorkbookResources(workbook: SheetClipboardWorkbookResources, includeExternalLinks = false): SheetClipboardWorkbookResources {
   const result: SheetClipboardWorkbookResources = {}
   if (workbook.tables !== undefined) result.tables = cloneModel(workbook.tables)
   if (workbook.pivotTables !== undefined) result.pivotTables = cloneModel(workbook.pivotTables)
@@ -54,6 +56,7 @@ export function cloneSheetClipboardWorkbookResources(workbook: SheetClipboardWor
   if (workbook.slicers !== undefined) result.slicers = cloneModel(workbook.slicers)
   if (workbook.slicerCaches !== undefined) result.slicerCaches = cloneModel(workbook.slicerCaches)
   if (workbook.rangeThemes !== undefined) result.rangeThemes = cloneModel(workbook.rangeThemes)
+  if (includeExternalLinks && workbook.externalLinks !== undefined) result.externalLinks = cloneModel(workbook.externalLinks)
   return result
 }
 

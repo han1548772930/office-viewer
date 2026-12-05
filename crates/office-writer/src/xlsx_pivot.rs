@@ -15,6 +15,8 @@ const HIDDEN_FIELDS_EXTENSION: &str = "urn:office-viewer:pivot-hidden-fields:1";
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PivotTableInput {
     pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) name: Option<String>,
     pub(crate) source: PivotSourceInput,
     pub(crate) anchor: PivotAnchorInput,
     pub(crate) fields: Vec<PivotFieldInput>,

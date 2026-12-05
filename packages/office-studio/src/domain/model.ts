@@ -565,6 +565,8 @@ export interface PivotCalculatedReport {
 }
 export interface PivotTableModel {
   id: string
+  /** Name of an imported native report; independent of its stable command ID. */
+  name?: string
   pivotCacheId?: string
   source: PivotTableSource
   anchor: PivotTableAnchor

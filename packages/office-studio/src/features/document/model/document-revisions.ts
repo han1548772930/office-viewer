@@ -261,10 +261,14 @@ export function sortDocumentRevisions(changes: DocumentTrackedRevision[]): Docum
   return changes.sort((a, b) => a.startOffset - b.startOffset || Number(a.kind === 'insertion') - Number(b.kind === 'insertion'))
 }
 
+/** A Word line break arrives as LF in an inline run; the editor uses U+2028
+ * so its range mutation does not create a new paragraph. Both use one UTF-16 unit. */
+export function documentRevisionInlineText(text: string): string { return text.replaceAll('\n', '\u2028') }
+
 /** Preserve paragraph topology, relationships and canonical text as the source
  * of truth. Revision metadata carries only pending plain/rich inline text. */
 export function canTrackDocumentInlineRuns(runs: readonly DocumentRun[], allowSoftBreaks = false): boolean {
-  return runs.every(run => !/[\uFFFC\r]/u.test(run.text) && (allowSoftBreaks || !run.text.includes('\n'))
+  return runs.every(run => !/[\uFFFC\r\u2029]/u.test(run.text) && (allowSoftBreaks || !run.text.includes('\n'))
     && !run.metadata?.note && !run.metadata?.noteReference && !run.metadata?.footnoteId && !run.metadata?.endnoteId
     && !run.metadata?.noteBodyMarker && !run.metadata?.shapeAtom && !run.metadata?.chartAtom && !run.metadata?.imageAtom
     && !run.metadata?.latexFormula)
@@ -312,6 +316,8 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     let revisions = sortDocumentRevisions(byBlock.get(blockId) ?? [])
     const blockHints = hints?.get(blockId)
     if (oldText !== text) {
+      const preservesInlineBreaks = !previous.metadata.nativeComplexInlineBreak && !candidate.metadata.nativeComplexInlineBreak
+      if (reviewOnly && !preservesInlineBreaks) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
       const verified = verifiedEditHints(oldText, text, blockHints)
       const edits = verified ? verified.map(({ start, end, text }): TextEdit => ({ beforeStart: start, beforeEnd: end,
         afterStart: start, afterEnd: start + text.length })) : editRanges(oldText, text).reverse()
@@ -339,7 +345,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
         const oldRevisions = revisions
         if (reviewOnly) {
           const removed = sliceRuns(originals, edit.beforeStart, edit.beforeEnd, true)
-          if (!canTrackDocumentInlineRuns(removed) || edit.beforeStart < edit.beforeEnd && oldRevisions.some(change => change.kind === 'insertion'
+          if (!canTrackDocumentInlineRuns(removed, preservesInlineBreaks) || edit.beforeStart < edit.beforeEnd && oldRevisions.some(change => change.kind === 'insertion'
             && change.startOffset < edit.beforeEnd && change.endOffset > edit.beforeStart
             && (change.authorId ?? change.author) !== actor.userId)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
         }
@@ -349,7 +355,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
         const removals: Array<{ from: number; revision: DocumentTrackedRevision }> = []
         for (const [start, end] of outsidePendingInsertions(edit.beforeStart, edit.beforeEnd, oldRevisions)) {
           const runs = sliceRuns(originals, start, end)
-          if (!canTrackDocumentInlineRuns(runs)) continue
+          if (!canTrackDocumentInlineRuns(runs, preservesInlineBreaks)) continue
           removals.push({ from: start, revision: { ...common, id: documentId('revision'), kind: 'deletion',
             startOffset: edit.afterStart, endOffset: edit.afterStart, runs: cloneModel(runs) } })
         }
@@ -361,7 +367,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
           revisions.splice(next < 0 ? revisions.length : next, 0, removal.revision)
         }
         const trackableInsertion = hint ? hint.trackableInsertion
-          : canTrackDocumentInlineRuns(sliceRuns(candidate.runs, sourceEdit.afterStart, sourceEdit.afterEnd))
+          : canTrackDocumentInlineRuns(sliceRuns(candidate.runs, sourceEdit.afterStart, sourceEdit.afterEnd), preservesInlineBreaks)
         if (reviewOnly && edit.afterStart < edit.afterEnd && !trackableInsertion) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
         if (edit.afterStart < edit.afterEnd && trackableInsertion) {
           revisions.push({ ...common, id: documentId('revision'), kind: 'insertion', startOffset: edit.afterStart, endOffset: edit.afterEnd })

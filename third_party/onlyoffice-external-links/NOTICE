@@ -19,3 +19,11 @@ through the existing permissions, undo and calculation services. Source files
 are supplied explicitly by the host or user; no ambient URI fetching, SDK,
 filesystem bridge or DDE/OLE link evaluation. Dependencies: existing serde,
 quick-xml and zip adapters, and project Vue / antdv-next controls.
+
+2026-12-05: workbook startup and Paste Link follow the callback and trust prompt
+in ExternalLinks.js, the Data-tab lock in spreadsheeteditor/main/app/view/DataTab.js
+and controller/DataTab.js, and the local web-apps help chapter
+apps/spreadsheeteditor/main/resources/help/en/UsageInstructions/AddExternalLinks.htm.
+The adapter uses explicit host File receipts, original workbook-local reference
+slots and the existing clipboard/command/history path; upstream controller and GUI
+are not embedded. Clipboard system HTML does not carry the instance's link cache.

@@ -232,7 +232,7 @@ fn deleted_text(run: &Value) -> Option<&str> {
     }
     get(run, "text")
         .as_str()
-        .filter(|text| !text.contains(['\u{fffc}', '\r', '\n']))
+        .filter(|text| !text.contains(['\u{fffc}', '\r', '\u{2029}']))
 }
 
 pub(super) struct Boundary {

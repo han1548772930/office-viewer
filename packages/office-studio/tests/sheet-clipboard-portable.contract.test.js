@@ -220,7 +220,7 @@ test('pasted embedding footprint is protected beyond the written cell rectangle'
 
 test('portable snapshots retain author runs, null link, raw values, source coordinates and independent ownership', () => {
   const original = capture(), parsed = parsePortableSheetClipboard(serializePortableSheetClipboard(original), original.id)
-  assert.deepEqual(parsed, copy(original))
+  assert.deepEqual(parsed, { ...copy(original), portable: true })
   assert.deepEqual(parsed.rows, [3, 4]); assert.deepEqual(parsed.columns, [3, 4])
   assert.equal(parsed.cells['0:0'].hyperlink, null)
   parsed.cells['0:0'].richText[0].vendor.retained.push('changed')
@@ -261,6 +261,14 @@ test('portable cut state stays explicit and cannot become a foreign destructive 
     'all', { userId: 'local-user' })
   assert.equal(plan.result.accepted, false); assert.equal(plan.result.reason, 'cross-workbook-cut')
   assert.deepEqual(target.sheets[0].cells, source().sheets[0].cells)
+})
+
+test('portable HTML cannot move live cells even when the actual source IDs and fingerprint match', () => {
+  const workbook = source(), clipboard = capture(workbook, 'cut'), before = copy(workbook.sheets[0].cells)
+  const plan = createSheetClipboardPastePlan(workbook, { unitId: workbook.id, sheetId: workbook.sheets[0].id,
+    range: { startRow: 18, endRow: 18, startCol: 10, endCol: 10 } }, decode(clipboard), 'all', { userId: 'local-user' })
+  assert.equal(plan.result.accepted, false); assert.equal(plan.result.reason, 'stale-source')
+  assert.deepEqual(workbook.sheets[0].cells, before)
 })
 
 test('malformed JSON, mismatching identity and unsupported snapshot version fail before planning', () => {
