@@ -83,6 +83,8 @@ pub struct DocumentPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_content_controls: Option<Vec<office_io_common::document_content_controls::NativeDocumentContentControl>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_oform_source: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub native_glossary: Option<office_io_common::document_drawing_package::Package>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub glossary_entries: Vec<crate::document_glossary::GlossaryEntry>,
@@ -531,6 +533,8 @@ pub struct SheetPayload {
     pub legacy_query_tables: Vec<office_io_common::sheet_legacy_query::LegacyQueryTable>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sort_info: Option<office_io_common::sheet_sort_state::WorksheetSort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_sort_hint: Option<office_io_common::sheet_sort_state::LegacySortHint>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cell_notes: Vec<office_io_common::sheet_cell_notes::CellNote>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

@@ -402,6 +402,88 @@ mod tests {
     }
 
     #[test]
+    fn whole_paragraph_markup_has_distinct_mark_and_run_owners_after_docx_reopen() {
+        let model = json!({"kind": "document", "name": "paragraph-revisions", "blocks": [
+            {"id": "cover", "type": "paragraph", "runs": [{"text": "Cover"}]},
+            {"id": "added", "type": "paragraph", "runs": [{"text": "Inserted 🙂"}]},
+            {"id": "blank", "type": "paragraph", "runs": [{"text": ""}]},
+            {"id": "end", "type": "paragraph", "runs": [{"text": "End"}]}
+        ], "metadata": {"documentRevisions": {"version": 1, "tracking": false, "changes": [], "unresolved": [], "paragraphs": [
+            {"id": "removed-revision", "kind": "deletion", "author": "Alice", "date": "2026-12-05T00:00:00Z", "beforeBlockId": "cover",
+             "block": {"id": "removed", "type": "paragraph", "style": {"align": "center"},
+                       "runs": [{"text": "Retired 🙂", "bold": true}]}},
+            {"id": "added-revision", "kind": "insertion", "author": "Rae", "blockId": "added"},
+            {"id": "blank-revision", "kind": "insertion", "author": "Rae", "blockId": "blank"}
+        ]}}});
+        let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
+            .expect("whole tracked paragraphs can be written");
+        let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice())).expect("valid ZIP");
+        let mut xml = String::new();
+        archive
+            .by_name("word/document.xml")
+            .expect("body part")
+            .read_to_string(&mut xml)
+            .expect("body XML");
+        assert!(xml.contains("<w:delText xml:space=\"preserve\">Retired 🙂</w:delText>"));
+        let reopened = super::super::parse_office_bytes(&bytes, "paragraph-revisions.docx")
+            .expect("native paragraph revisions can be read");
+        let envelope = serde_json::to_value(reopened).expect("parser envelope should serialize");
+        let data = &envelope["payload"]["data"];
+        let revisions = data["documentRevisions"]["revisions"]
+            .as_array()
+            .expect("native revisions");
+        assert_eq!(
+            revisions.len(),
+            5,
+            "three native marks and two text wrappers"
+        );
+        for (author, kind, captured) in [
+            ("Alice", "deletion", "Retired 🙂"),
+            ("Rae", "insertion", "Inserted 🙂"),
+        ] {
+            let text = revisions
+                .iter()
+                .find(|entry| entry["scope"] == "text" && entry["text"] == captured)
+                .expect("whole text wrapper");
+            let ref_id = &text["sourceRefs"][0]["nodeId"];
+            let mark = revisions
+                .iter()
+                .find(|entry| {
+                    entry["scope"] == "paragraph_mark"
+                        && &entry["sourceRefs"][0]["nodeId"] == ref_id
+                })
+                .expect("separate mark on same paragraph");
+            assert_eq!(text["author"], author);
+            assert_eq!(mark["kind"], kind);
+            assert_eq!(mark["author"], author);
+            assert_ne!(mark["sourceId"], text["sourceId"]);
+            let block = data["blocks"]
+                .as_array()
+                .expect("body blocks")
+                .iter()
+                .find(|block| &block["id"] == ref_id)
+                .expect("physical paragraph is retained");
+            let details = &block["details"];
+            assert_eq!(
+                details["officeWholeParagraphRevision"]["markSourceId"],
+                mark["sourceId"]
+            );
+            assert_eq!(
+                details["officeWholeParagraphRevision"]["textSourceId"],
+                text["sourceId"]
+            );
+            let retained = details["sourceFormat"]["propertiesXml"]
+                .as_str()
+                .expect("clean paragraph properties");
+            assert!(!retained.contains("<w:ins") && !retained.contains("<w:del"));
+            if kind == "deletion" {
+                assert_eq!(block["content"], "");
+                assert!(details["officeWholeParagraphRevision"]["runs"][0]["sourceFormat"]["propertiesXml"].as_str().is_some_and(|xml| xml.contains("<w:b")));
+            }
+        }
+    }
+
+    #[test]
     fn only_the_direct_word_setting_enables_tracking() {
         let settings = |body: &str| {
             format!(

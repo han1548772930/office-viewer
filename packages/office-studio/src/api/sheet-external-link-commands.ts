@@ -101,12 +101,14 @@ export function registerWorkbookExternalLinkCommands(api: OfficeStudio, parserFa
     const { unitId } = input, model = api.getWorkbookModel(unitId), revision = api.getWorkbookRevision(unitId), userId = api.currentUserId
     const generation = api.editor.history.captureSavepoint(unitId).generation, permissionGeneration = api.getWorkbookProtectionPermissionGeneration(unitId)
     const controller = new AbortController(), cancel = () => controller.abort(runtime?.signal?.reason)
+    const resolve = input.kind === 'refreshResolved' ? api.workbookExternalLinkSourceResolver : undefined
     const current = () => {
       if (runtime?.signal?.aborted) cancel()
       controller.signal.throwIfAborted(); guard?.()
       if (!model || api.isDisposed || api.isReadOnly || api.currentUserId !== userId || api.getWorkbookRevision(unitId) !== revision
         || input.expectedRevision !== undefined && input.expectedRevision !== revision || api.getWorkbookModel(unitId) !== model
         || api.editor.history.captureSavepoint(unitId).generation !== generation || api.getWorkbookProtectionPermissionGeneration(unitId) !== permissionGeneration
+        || input.kind === 'refreshResolved' && api.workbookExternalLinkSourceResolver !== resolve
         || workbookCommandParamsSignature(commandInput(raw)) !== requested) throw new Error('工作簿、权限或链接请求已改变。')
       api.assertContentReadAllowed(unitId)
       if (!canNativeWorkbookStructure(model) || !model.sheets.some(sheet => canViewWorksheetProtection(sheet, userId))) throw new Error('当前工作簿不允许管理外部链接。')
@@ -116,7 +118,6 @@ export function registerWorkbookExternalLinkCommands(api: OfficeStudio, parserFa
     try {
       let cache: WorkbookExternalLink | undefined, batch: Map<number, WorkbookExternalLink> | undefined
       if (input.kind === 'refreshResolved') {
-        const resolve = api.workbookExternalLinkSourceResolver
         if (!resolve) throw new Error('没有配置受信任的工作簿链接源，请选择本地文件。')
         batch = new Map()
         let cells = 0, textUnits = 0

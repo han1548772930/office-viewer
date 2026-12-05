@@ -64,6 +64,8 @@ export interface RawParserPayloadData extends Record<string, unknown> {
   officeSource?: DocumentOfficeSourceDto | null
   customXmlParts?: DocumentCustomXmlPart[]
   nativeContentControls?: NativeDocumentContentControlDto[]
+  /** Retained OPC source; field permission comes from the native graph projection on each control. */
+  nativeOformSource?: { version: 1; package?: unknown; unavailable?: true }
   glossaryEntries?: { id: string; nativeIndex?: number; name: string; gallery?: string; category?: string; description?: string; blocks: unknown[] }[]
   glossaryNumberingDefinitions?: unknown
   nativeBookmarks?: NativeDocumentBookmarkDto[]

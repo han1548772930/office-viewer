@@ -9,6 +9,9 @@ import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/m
 import { normalizeWorkbookExternalLinks, type WorkbookExternalLinks } from '../domain/sheet-external-links.ts'
 import { normalizeWorkbookCalculationSettings, type IWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { classifySheetNumberFormat, formatSheetValue, isSheetTextNumberFormat, SHEET_NUMBER_FORMATS, type SheetNumberFormat } from '../features/sheet-workbench/sheet-number-format.ts'
+import { normalizeLegacySortHint, normalizeWorksheetSortState } from '../parser/workbookSortState.ts'
+import { normalizeLegacyQueryTables } from '../features/sheet-workbench/sheet-legacy-queries.ts'
+import type { SheetLegacyQueryTable, SheetLegacySortHint, SheetWorksheetSortState } from '../domain/model.ts'
 import { refreshAutoFilter } from '../features/sheet-sort-filter/sort-filter-engine.ts'
 import { refreshSheetTableFilter } from '../features/sheet-tables/sheet-table-filter.ts'
 import { getSheetOutlineHiddenSpans } from '../features/sheet-outline/sheet-outline.ts'
@@ -131,6 +134,9 @@ export interface ExcelSheetView {
   /** Derived view visibility. This must never be written back as manually hidden rows. */
   filteredRows?: number[]
   autoFilter?: SheetAutoFilter
+  sortInfo?: SheetWorksheetSortState
+  legacySortHint?: SheetLegacySortHint
+  legacyQueryTables?: SheetLegacyQueryTable[]
   hiddenColumns?: number[]
   showGridlines?: boolean
   /** Saved worksheet zoom ratio (1 = 100%). */
@@ -253,6 +259,9 @@ function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
           return refreshSheetTableFilter(sheet, cloneModel(table), workbook)
         })])],
         autoFilter: sheet.autoFilter ? cloneModel(sheet.autoFilter) : undefined,
+        sortInfo: sheet.sortInfo ? cloneModel(sheet.sortInfo) : undefined,
+        legacySortHint: sheet.legacySortHint ? cloneModel(sheet.legacySortHint) : undefined,
+        legacyQueryTables: sheet.legacyQueryTables ? cloneModel(sheet.legacyQueryTables) : undefined,
         tableFilterHeaders: (workbook.tables ?? []).filter(table => table.sheetId === sheet.id && table.showHeaderRow && table.showAutoFilter !== false)
           .map(table => ({ row: table.range.startRow, columns: table.columns.flatMap((column, index) => column.showFilterButton === false ? [] : [table.range.startCol + index]) })),
         showGridlines: sheet.showGridlines, zoom: sheet.zoom, zoomToFit: sheet.zoomToFit, chartSheet: readChartSheet(sheet),
@@ -503,6 +512,18 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
           : Object.hasOwn(source, 'autoFilter') ? undefined
             : original?.autoFilter ? cloneModel(original.autoFilter) : undefined,
       }
+      const sortInfo = normalizeWorksheetSortState(Object.hasOwn(source, 'sortInfo') ? source.sortInfo : original?.sortInfo)
+      const legacySortHint = normalizeLegacySortHint(Object.hasOwn(source, 'legacySortHint') ? source.legacySortHint : original?.legacySortHint)
+      const legacyQueryTables = normalizeLegacyQueryTables(Object.hasOwn(source, 'legacyQueryTables') ? source.legacyQueryTables : original?.legacyQueryTables)
+      if (sortInfo) {
+        next.sortInfo = sortInfo
+        next.rowCount = Math.max(source.rowCount, sortInfo.range.endRow + 1)
+        next.columnCount = Math.max(source.columnCount, sortInfo.range.endCol + 1)
+      } else delete next.sortInfo
+      if (legacySortHint) next.legacySortHint = legacySortHint
+      else delete next.legacySortHint
+      if (legacyQueryTables.length) next.legacyQueryTables = legacyQueryTables
+      else delete next.legacyQueryTables
       if (next.autoFilter) {
         next.autoFilter = { ...next.autoFilter, columns: { ...next.autoFilter.columns }, filteredRows: [...next.autoFilter.filteredRows] }
       }

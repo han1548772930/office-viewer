@@ -19,6 +19,8 @@ import { assertNativeWorkbookChanges, canNativeRangeSelect, isAuthorizedNativeAx
 import { registerSheetGoalSeekCommands, sheetGoalSeekCommandInput, SHEET_GOAL_SEEK_COMMAND } from './sheet-goal-seek-commands.ts'
 import { OPEN_SHEET_GOAL_SEEK_OPERATION } from './sheet-goal-seek-editors.ts'
 import { disposeOfficePlugins, officePluginsFor, type OfficePlugin, type OfficeServiceKey } from './office-plugins'
+import { OFFICE_DATA_SOURCE_SERVICES } from './office-data-source-services.ts'
+import type { NativeSheetRangeIdentityProvider } from '../features/sheet-protection/sheet-native-editable-range-access.ts'
 import { registerSheetSolverCommands, sheetSolverCommandInput, SHEET_SOLVER_COMMAND, SHEET_SOLVER_SETTINGS_COMMAND, SHEET_SOLVER_RESET_COMMAND } from './sheet-solver-commands.ts'
 import { OPEN_SHEET_SOLVER_OPERATION } from './sheet-solver-editors.ts'
 import { createPinia } from 'pinia'
@@ -311,7 +313,7 @@ import { assertRangeProtectionChanges, assertWorksheetProtectionChanges, canEdit
 import { assertNativeProtectionHistoryAccess, assertWorkbookProtectionCapabilityChanges, sheetProtectionCommandContext, type SheetProtectionCommandTarget } from '../features/sheet-protection/sheet-protection-command-context'
 import { WORKBOOK_PROTECTION_PERMISSION_COMMAND, useWorkbookProtectionPermissions, workbookProtectionPermissionCommandInput,
   workbookProtectionPermissionDefaults, workbookProtectionPermissionPatch, type WorkbookProtectionPermissions } from '../features/sheet-protection/workbook-protection-permissions'
-import { assertDocumentPermission, resolveDocumentPermission, permissionTargetsForRange, validateDocumentPermissionRules } from '../features/document/permissions/document-permissions.ts'
+import { assertDocumentPermission, resolveDocumentPermission, permissionTargetsForRange, permissionTargetsForChangedParagraphRevisions, validateDocumentPermissionRules } from '../features/document/permissions/document-permissions.ts'
 import { registerDocumentContentControlCommands } from './document-content-control-commands'
 import { registerDocumentCustomXmlCommands } from './document-custom-xml-commands'
 import { registerDocumentLatexCommands } from './document-latex-commands'
@@ -341,6 +343,8 @@ export interface OfficeStudioOptions {
   /** Optional instance-local authorization of external workbook sources; defaults to no automatic access. */
   workbookExternalLinkSourceResolver?: WorkbookExternalLinkSourceResolver
   sheetLegacyQueryProvider?: SheetLegacyQueryProvider
+  /** Optional trusted identity mapping over the imported Windows protection descriptor. */
+  nativeSheetRangeIdentityProvider?: NativeSheetRangeIdentityProvider
   /** Shared Sheets/Docs layer; fixed plugin user/text/image startup precedence. */
   watermark?: SheetWatermarkInstanceOptions
   locale?: string
@@ -427,8 +431,13 @@ export interface PreparedWorkbookCandidate {
 
 export class OfficeStudio {
   readonly oleOptions: OfficeOleConfig
-  readonly workbookExternalLinkSourceResolver: WorkbookExternalLinkSourceResolver | undefined
-  readonly sheetLegacyQueryProvider: SheetLegacyQueryProvider | undefined
+  private readonly nativeSheetRangeIdentityProvider: NativeSheetRangeIdentityProvider | undefined
+  get workbookExternalLinkSourceResolver(): WorkbookExternalLinkSourceResolver | undefined {
+    return this.isDisposed ? undefined : officePluginsFor(this).findService(OFFICE_DATA_SOURCE_SERVICES.workbookExternalLinks)
+  }
+  get sheetLegacyQueryProvider(): SheetLegacyQueryProvider | undefined {
+    return this.isDisposed ? undefined : officePluginsFor(this).findService(OFFICE_DATA_SOURCE_SERVICES.sheetLegacyQueries)
+  }
   readonly regionalSettings: OfficeRegionalSettings
   readonly workbenchTheme: WorkbenchThemeService
   readonly pinia: Pinia
@@ -512,8 +521,10 @@ export class OfficeStudio {
 
   constructor(options: OfficeStudioOptions = {}) {
     this.oleOptions = { ...options.ole }
-    this.workbookExternalLinkSourceResolver = options.workbookExternalLinkSourceResolver
-    this.sheetLegacyQueryProvider = options.sheetLegacyQueryProvider
+    if (options.workbookExternalLinkSourceResolver) this.provideService(OFFICE_DATA_SOURCE_SERVICES.workbookExternalLinks, options.workbookExternalLinkSourceResolver)
+    if (options.sheetLegacyQueryProvider) this.provideService(OFFICE_DATA_SOURCE_SERVICES.sheetLegacyQueries, options.sheetLegacyQueryProvider)
+    if (options.nativeSheetRangeIdentityProvider !== undefined && typeof options.nativeSheetRangeIdentityProvider !== 'function') throw new TypeError('原生区域身份映射必须是函数。')
+    this.nativeSheetRangeIdentityProvider = options.nativeSheetRangeIdentityProvider
     this.documentSpellingOptions = options.documentSpelling
     this.setInitialFormulaComputing(options.initialFormulaComputing ?? CalculationMode.WHEN_EMPTY)
     this.regionalSettings = new OfficeRegionalSettings(options.locale, options.region)
@@ -1255,7 +1266,19 @@ export class OfficeStudio {
   }
 
   nativeEditableRangeAccess(unitId: string): NativeEditableRangeAccess {
-    return this.nativeEditableRangeSessions.access(unitId, this.currentUserId)
+    const userId = this.currentUserId, passwordGrant = this.nativeEditableRangeSessions.access(unitId, userId)
+    const provider = this.nativeSheetRangeIdentityProvider
+    if (!provider) return passwordGrant
+    return (sheet, rule) => {
+      if (this.isDisposed || this.currentUserId !== userId) return false
+      if (passwordGrant(sheet, rule)) return true
+      if (!rule.securityDescriptors?.length || sheet.nativeProtection?.flags.sheet !== true) return false
+      try {
+        return provider(Object.freeze({ unitId, sheetId: sheet.id, userId, name: rule.name,
+          ranges: Object.freeze(rule.ranges.map(range => Object.freeze({ ...range }))),
+          securityDescriptors: Object.freeze([...rule.securityDescriptors]) })) === true && !this.isDisposed && this.currentUserId === userId
+      } catch { return false }
+    }
   }
 
   assertCanEditRange(unitId: string, sheetId: string, range: CellRange): void {
@@ -2926,7 +2949,8 @@ export class OfficeStudio {
     } else {
       if (JSON.stringify(current.permissionRules ?? []) !== JSON.stringify(next.permissionRules ?? [])) throw new Error('内容历史不能覆盖当前的文档权限规则。')
       assertDocumentPermission(current.permissionRules ?? [], { documentId: id, userId: this.currentUserId }, 'edit',
-        [...documentNoteMutationPermissionTargets(current, next), ...documentShapeMutationPermissionTargets(current, next)])
+        [...documentNoteMutationPermissionTargets(current, next), ...documentShapeMutationPermissionTargets(current, next),
+          ...permissionTargetsForChangedParagraphRevisions(current, next)])
     }
     assertDocumentReviewProtectionPublication(current, next, reviewProtection)
     this.replaceDocumentModel(id, next)

@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 mod functions;
 #[path = "xlsx_formula_builtin_names.rs"]
 mod builtin_names;
+#[path = "xlsx_future_formulas.rs"]
+pub(super) mod future;
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CELLS: usize = 250_000;

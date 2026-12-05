@@ -47,6 +47,8 @@ struct AxisState {
     filter_fingerprint: Option<String>,
     #[serde(default)]
     legacy_query_tables: Vec<office_io_common::sheet_legacy_query::LegacyQueryTable>,
+    #[serde(default)]
+    legacy_sort_hint: Option<office_io_common::sheet_sort_state::LegacySortHint>,
 }
 
 #[derive(Debug)]
@@ -97,8 +99,9 @@ impl SheetDimensionSidecar {
             .map(|values| json!(values));
         let sort = supplement.worksheet_sort.take().or_else(|| supplement.filter_projection.as_ref()
             .and_then(|node| node.children.iter().find(|child| child.is_standard("sortState")).cloned()));
+        let has_native_sort = sort.is_some();
         if let Some(sort) = sort {
-            match office_io_common::sheet_sort_state::WorksheetSort::from_office(&sort) {
+            match office_io_common::sheet_sort_state::WorksheetSort::from_office(&sort, |criterion| self.colors.decode_sort(criterion)) {
                 Ok(projected) => sheet.sort_info = Some(projected),
                 Err(reason) => self.warnings.push(format!("{}: {reason}; native sort criteria are not editable", sheet.name)),
             }
@@ -130,6 +133,15 @@ impl SheetDimensionSidecar {
         match office_io_common::sheet_legacy_query::validate_queries(&state.legacy_query_tables) {
             Ok(()) => sheet.legacy_query_tables = state.legacy_query_tables,
             Err(reason) => self.warnings.push(format!("{}: {reason}", sheet.name)),
+        }
+        // Only use the range-less SpreadsheetML hint when Office did not author a native sort.
+        if !has_native_sort {
+            if let Some(hint) = state.legacy_sort_hint {
+                match hint.validate() {
+                    Ok(()) => sheet.legacy_sort_hint = Some(hint),
+                    Err(reason) => self.warnings.push(format!("{}: {reason}", sheet.name)),
+                }
+            }
         }
         if !supplement.axis_matched {
             // A resize makes exact pixels stale without changing filter criteria.
@@ -208,7 +220,7 @@ fn read_sidecar(bytes: &[u8]) -> Result<SheetDimensionSidecar, String> {
             Err(warning) => result.warnings.push(format!("{}: skipped XLSX pixel-dimension extension: {warning}", part.name)),
         }
     }
-    match crate::sheet_filter_color::referenced_ids(result.by_sheet.values().filter_map(|state| state.filter_projection.as_ref()))
+    match crate::sheet_filter_color::referenced_ids(result.by_sheet.values().flat_map(|state| state.filter_projection.iter().chain(state.worksheet_sort.iter())))
         .and_then(|ids| crate::sheet_filter_color::FilterColors::read(&mut archive, &ids)) {
         Ok(colors) => result.colors = colors,
         Err(error) => { result.warnings.push(error.clone()); result.colors.error = Some(error); }

@@ -196,3 +196,63 @@ test('host storage compares a matching cell and restores its original text after
     availableAfterDispose: false, items: [['deletion', 'Host editor', 1, 'old'], ['insertion', 'Host editor', 1, 'new']],
     current: ['Left', 'Right new'], rejected: 2, restored: ['Left', 'Right old'] })
 })
+
+
+test('locate and resolve whole paragraph changes after saving and reopening a comparison DOCX', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('tab', { name: '文档', exact: true }).click()
+  const revisedBytes = await page.evaluate(async () => {
+    const runtime = '/src/runtime.ts'
+    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+    const model = officeAPI.getActiveDocument()!.getModel(), paragraph = model.blocks.find(item => item.type === 'paragraph')!
+    const file = (name: string, lines: string[]) => officeAPI.exportDocBySnapshotAsync({ ...model, id: undefined, name, comments: undefined,
+      blocks: lines.map((text, i) => ({ ...paragraph, id: `whole-${i}`, metadata: {},
+        runs: [{ ...paragraph.runs[0]!, id: `whole-run-${i}`, bold: text.startsWith('Retired'), text }] })),
+      metadata: { creator: 'Paragraph Reviewer' } })
+    const original = await file('whole-original.docx', ['Retired 🙂', 'Cover', 'Middle', 'End'])
+    const revised = await file('whole-revised.docx', ['Cover', 'Middle', 'Inserted 🙂', 'End'])
+    if (!original || !revised || !await officeAPI.importDocToUnitIdAsync(original)) throw new Error('Cannot prepare paragraph fixture')
+    return [...new Uint8Array(await revised.arrayBuffer())]
+  })
+  await page.getByRole('tab', { name: '协作' }).click()
+  await page.getByRole('button', { name: '比较文档', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '比较文档', exact: true })
+  await dialog.locator('input[type=file]').setInputFiles({ name: 'whole-revised.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from(revisedBytes) })
+  await dialog.getByRole('button', { name: '比较', exact: true }).click()
+  const list = page.getByRole('list', { name: '修订列表' })
+  await expect(list.getByText('删除段落', { exact: true })).toBeVisible()
+  await expect(list.getByText('插入段落', { exact: true })).toBeVisible()
+  await list.getByRole('listitem').filter({ hasText: 'Retired 🙂' }).getByRole('button', { name: '定位' }).click()
+  const result = await page.evaluate(async () => {
+    const runtime = '/src/runtime.ts'
+    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+    const original = officeAPI.getActiveDocument()!
+    const lines = (doc: typeof original) => doc.getModel().blocks.map(block => block.runs.map(run => run.text).join(''))
+    const undoCompare = original.undo(), undone = lines(original), redoCompare = original.redo()
+    const saved = await officeAPI.exportDocByUnitIdAsync(original.id)
+    const id = saved && await officeAPI.importDocToUnitIdAsync(saved), reopened = id && officeAPI.getDocument(id)
+    if (!reopened) throw new Error('Cannot reopen pending paragraph DOCX')
+    const state = reopened.getReviewState(), pending = state.items.map(item => [item.scope, item.kind, item.author, item.text])
+    const candidate = lines(reopened)
+    const removed = state.items.find(item => item.scope === 'paragraph' && item.kind === 'deletion')!
+    const live = reopened.getModel().blocks.find(block => block.id === removed.selection.anchor.blockId)
+    const anchorText = live?.runs.map(run => run.text).join(''), anchorOffset = removed.selection.anchor.offset
+    const reject = reopened.resolveRevisions('reject', { id: removed.id }).resolved.length
+    const restore = reopened.getModel().blocks[0]?.runs[0]?.bold
+    const undoReject = reopened.undo(), redoReject = reopened.redo(), afterRedo = lines(reopened)
+    reopened.undo()
+    const accepted = reopened.resolveRevisions('accept', { all: true }).resolved.length
+    const finalDocx = await officeAPI.exportDocByUnitIdAsync(reopened.id)
+    const finalId = finalDocx && await officeAPI.importDocToUnitIdAsync(finalDocx), final = finalId && officeAPI.getDocument(finalId)
+    if (!final) throw new Error('Cannot reopen accepted paragraph DOCX')
+    return { undoCompare, undone, redoCompare, candidate, pending, unresolved: state.unresolved, anchorText, anchorOffset,
+      reject, restore, undoReject, redoReject, afterRedo, accepted, final: lines(final), finalPending: final.getReviewState().items.length }
+  })
+  expect(result).toEqual({ undoCompare: true, undone: ['Retired 🙂', 'Cover', 'Middle', 'End'], redoCompare: true,
+    candidate: ['Cover', 'Middle', 'Inserted 🙂', 'End'],
+    pending: [['paragraph', 'deletion', 'Paragraph Reviewer', 'Retired 🙂'], ['paragraph', 'insertion', 'Paragraph Reviewer', 'Inserted 🙂']],
+    unresolved: 0, anchorText: 'Cover', anchorOffset: 0, reject: 1, restore: true, undoReject: true, redoReject: true,
+    afterRedo: ['Retired 🙂', 'Cover', 'Middle', 'Inserted 🙂', 'End'], accepted: 2,
+    final: ['Cover', 'Middle', 'Inserted 🙂', 'End'], finalPending: 0 })
+})

@@ -230,6 +230,8 @@ struct SheetInput {
     #[serde(default)]
     sort_info: Option<office_io_common::sheet_sort_state::WorksheetSort>,
     #[serde(default)]
+    legacy_sort_hint: Option<office_io_common::sheet_sort_state::LegacySortHint>,
+    #[serde(default)]
     legacy_query_tables: Vec<office_io_common::sheet_legacy_query::LegacyQueryTable>,
     #[serde(skip)]
     table_filtered_rows: BTreeSet<u32>,
@@ -2726,6 +2728,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     chart_sheets::validate(&workbook)?;
     chart_sheets::prepare_drawing_order(&mut workbook);
     table::prepare_identities(&mut workbook.tables, &[])?;
+    formula_calendar::future::prepare(&mut workbook)?;
     let formula_calendar_source = formula_calendar::prepare(&mut workbook, &mut warnings)?;
     let has_dynamic_arrays = calculated_columns::prepare(&mut workbook, &mut warnings)?;
     let cell_image_bodies = images::prepare_cells(&mut workbook)?;

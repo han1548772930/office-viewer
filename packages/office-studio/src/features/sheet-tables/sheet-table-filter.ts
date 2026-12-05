@@ -1,3 +1,4 @@
+import { normalizeSheetSortPredicate, sheetSortLevelKey } from '../sheet-sort-filter/sheet-sort-predicate.ts'
 import type { CellRange, SheetFilterCriteria, SheetSortCriterion, SheetTableModel, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { normalizeRecordSelection, recordValueScalar } from '../../domain/record-value.ts'
@@ -120,14 +121,15 @@ export function sheetTableSortSource(workbook: WorkbookModel, sheet: Spreadsheet
   return { ...sheet, hiddenRows: [...hidden], autoFilter: undefined }
 }
 export function sheetTableSortInfo(table: SheetTableModel, criteria: readonly SheetSortCriterion[], locale?: string): NonNullable<SheetTableModel['sortInfo']> {
-  if (!Array.isArray(criteria) || !criteria.length) throw new TypeError('请至少选择一个表格排序字段。')
-  const seen = new Set<number>()
+  if (!Array.isArray(criteria) || !criteria.length || criteria.length > 64) throw new TypeError('请至少选择一个表格排序字段。')
+  const seen = new Set<string>()
   const result = Array.from(criteria, criterion => {
-    if (!criterion || !Number.isSafeInteger(criterion.column) || seen.has(criterion.column)
+    const by = normalizeSheetSortPredicate(criterion?.by), identity = sheetSortLevelKey(criterion?.column, by)
+    if (!criterion || !Number.isSafeInteger(criterion.column) || seen.has(identity)
       || criterion.column < table.range.startCol || criterion.column > table.range.endCol
       || criterion.direction !== 'ascending' && criterion.direction !== 'descending') throw new RangeError('表格排序字段或方向无效。')
-    seen.add(criterion.column)
-    return { columnId: table.columns[criterion.column - table.range.startCol]!.id, direction: criterion.direction }
+    seen.add(identity)
+    return { columnId: table.columns[criterion.column - table.range.startCol]!.id, direction: criterion.direction, ...(by ? { by } : {}) }
   })
   if (locale !== undefined) {
     if (typeof locale !== 'string' || !locale.trim()) throw new TypeError('排序语言无效。')

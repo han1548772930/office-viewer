@@ -1,4 +1,5 @@
 import type { DocumentModel } from '../../../domain/model'
+import { assertDocumentOformFieldRole } from '../permissions/document-oform-field-roles'
 import { cloneModel } from '../../../domain/serialization'
 import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
@@ -135,19 +136,21 @@ function comparable(model: DocumentModel, ignoreNativeProtection = false): Docum
 
 type RestrictedMutation = Readonly<{
   kind: RestrictedDocumentMutationKind; before: DocumentModel; after: DocumentModel; actor: DocumentPermissionContext
+  formControlIds?: readonly string[]
 }>
 const restrictedMutations = new WeakMap<DocumentModel, RestrictedMutation>()
 
 /** Internal to the concrete thread and form commands. Retain exact content,
  * including hidden metadata, so a later mutation cannot borrow the grant. */
 export function noteRestrictedDocumentMutation(before: DocumentModel, after: DocumentModel, kind: RestrictedDocumentMutationKind,
-  actor: DocumentPermissionContext): void {
+  actor: DocumentPermissionContext, formControlIds?: ReadonlySet<string>): void {
   const mode = effectiveNativeDocumentProtectionMode(before)
   if (kind === 'comment') {
     assertNativeDocumentProtectionAllows(before, 'comment')
     if (!equivalentModelData(comparable(before), comparable(after), ['comments', 'modified'])) throw nativeProtectionError(mode)
-  } else if (mode !== 'forms') throw nativeProtectionError(mode)
-  restrictedMutations.set(after, { kind, before: cloneModel(before), after: cloneModel(after), actor: { ...actor } })
+  } else if (mode !== 'forms' || !formControlIds) throw nativeProtectionError(mode)
+  restrictedMutations.set(after, { kind, before: cloneModel(before), after: cloneModel(after), actor: { ...actor },
+    ...(formControlIds ? { formControlIds: [...formControlIds] } : {}) })
 }
 
 /** Only a registered mutation result is eligible for the restricted transaction path. */
@@ -182,6 +185,11 @@ function prepareRestrictedPublication(mutation: RestrictedMutation, settings: Na
     } else {
       if (mode !== 'forms' || !(equivalentContent(current, mutation.before) && equivalentContent(next, mutation.after)
         || equivalentContent(current, mutation.after) && equivalentContent(next, mutation.before))) throw nativeProtectionError(mode)
+      for (const id of mutation.formControlIds ?? []) {
+        const control = current.contentControls?.find(item => item.id === id)
+        if (!control) throw nativeProtectionError(mode)
+        assertDocumentOformFieldRole(current, control, context)
+      }
       assertDocumentPermission(rules, context, 'view')
       assertDocumentPermission(rules, context, 'edit')
     }

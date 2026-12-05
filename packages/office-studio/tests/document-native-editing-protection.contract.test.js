@@ -140,3 +140,27 @@ test('read-only denies both channels and passwordless protection changes preserv
     assert.equal(fill(document, 'After lock'), true)
   } finally { studio.dispose() }
 })
+
+test('forms-only does not let an ordinary picture asset fulfill or overwrite an imported signature field', () => {
+  const model = fixture('forms'), fieldId = 'signing-field'
+  const asset = { src: 'https://example.test/ink.png', width: 48, height: 24, alt: 'Existing artwork' }
+  model.blocks.push({ ...createParagraph(''), id: 'signing-anchor' },
+    { ...createParagraph(''), id: 'signing-artwork', type: 'image', runs: [], metadata: { image: asset } })
+  model.contentControls.push({ id: fieldId, type: 'picture', placement: 'block', blockId: 'signing-anchor', startOffset: 0, endOffset: 0,
+    form: { required: true }, blockRange: { blockIds: ['signing-anchor', 'signing-artwork'] },
+    metadata: { pictureBlockId: 'signing-artwork', nativeSignatureForm: true } })
+  const { studio, document } = open(model)
+  try {
+    const before = cloneModel(document.getModel()), revision = document.getModelRevision()
+    const validation = document.validateForms()
+    assert.equal(validation.values.find(item => item.controlId === fieldId).filled, false)
+    assert.match(validation.issues.find(item => item.controlId === fieldId).message, /\u7b7e\u7f72/)
+    assert.throws(() => document.executeContentControlCommand('doc.command.replace-picture-content-control-image', {
+      controlId: fieldId, image: { ...asset, src: 'https://example.test/replacement.png' },
+    }), /\u7b7e\u540d/)
+    assert.equal(document.getModelRevision(), revision)
+    assert.deepEqual(document.getModel(), before)
+    assert.equal(document.undo(), false)
+    assert.equal(fill(document, 'Unrelated permitted value'), true)
+  } finally { studio.dispose() }
+})

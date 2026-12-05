@@ -3,6 +3,7 @@ import { cloneModel } from '../../../domain/serialization'
 import { contentControlText, setDocumentContentControlValue } from './content-controls'
 import { documentTextFormFormatAccepts, documentTextFormMaximumCharacters, formatDocumentTextFormMask, validateDocumentTextFormProperties } from './document-text-form-format'
 import { validContentControlIsoDate } from './content-control-presentation'
+import { isDocumentNativeSignatureField } from './document-native-signature-field'
 
 export interface DocumentFormIssue {
   controlId: string
@@ -50,7 +51,8 @@ export function validateDocumentForms(model: DocumentModel): DocumentFormValidat
     const value = control.type === 'checkbox' ? control.checked ?? control.checkbox?.checked ?? false
       : control.type === 'date' ? control.dateValue ?? text
         : ['dropDownList', 'comboBox'].includes(control.type) && !control.showingPlaceholder ? control.value ?? text : text
-    const filled = !control.showingPlaceholder && (control.type === 'checkbox' ? control.checkbox?.groupKey
+    const signatureField = isDocumentNativeSignatureField(control)
+    const filled = !signatureField && !control.showingPlaceholder && (control.type === 'checkbox' ? control.checkbox?.groupKey
       ? selectedRadioGroups.get(control.checkbox.groupKey) === 1 : value === true
       : control.type === 'picture' ? typeof control.metadata?.pictureBlockId === 'string'
         : control.textForm?.comb && documentTextFormMaximumCharacters(control.textForm) !== undefined
@@ -61,7 +63,7 @@ export function validateDocumentForms(model: DocumentModel): DocumentFormValidat
     if (groupKey && (selectedRadioGroups.get(groupKey) ?? 0) > 1 && !reportedRadioGroups.has(groupKey)) {
       reportedRadioGroups.add(groupKey); issue('radio', '同一单选分组存在多个选中项。')
     }
-    if (control.form?.required && !filled) issue('required', '此表单项尚未填写。')
+    if (control.form?.required && !filled) issue('required', signatureField ? '此签名字段没有可验证的签署结果。' : '此表单项尚未填写。')
     if (!filled) continue
     if (control.type === 'date' && !validContentControlIsoDate(String(value))) issue('date', '日期表单项不是有效日期。')
     if (control.textForm) {

@@ -6,6 +6,8 @@ import { bindDocumentComparisonStorageProvider, hasDocumentComparisonStorageProv
   DOCUMENT_COMPARISON_COMMANDS, withDocumentComparisonFile, withDocumentComparisonSource } from '../src/api/document-comparison-commands.ts'
 import { documentFromPublicInput } from '../src/api/document-input.ts'
 import { documentToPublicSnapshot } from '../src/api/document-output.ts'
+import { assertDocumentSnapshotViewPermission } from '../src/api/document-snapshot-permissions.ts'
+import { permissionTargetsForChangedParagraphRevisions } from '../src/features/document/permissions/document-permissions.ts'
 import { createParagraph, createRun, createTable, runText, tableForBlock } from '../src/features/document/model/document-model.ts'
 import { documentRevisionState, reconcileDocumentRevisionsAfterEdit, setDocumentRevisionState } from '../src/features/document/model/document-revisions.ts'
 import { createDocumentRevisionPreview, readDocumentReview, resolveDocumentRevisions } from '../src/features/document/services/document-review.ts'
@@ -106,7 +108,7 @@ test('conflicting branch additions, structural changes and scoped denial are ato
   const previous = cloneModel(original)
   assert.throws(() => applyDocumentComparison(original, revised, 'combine', {}, context, date), /重叠/)
   assert.deepEqual(original, previous)
-  assert.throws(() => applyDocumentComparison(original, document('other', 'New', 'Paragraph'), 'compare', { acceptExistingChanges: true }, context, date), /段落数量不同/)
+  assert.throws(() => applyDocumentComparison(original, document('other', 'New', 'Paragraph'), 'compare', { acceptExistingChanges: true }, context, date), /无法唯一对齐/)
   assert.deepEqual(original, previous)
   const locked = document('original', 'unchanged first', 'Secret word')
   locked.permissionRules = [{ id: 'denied', scope: 'paragraph', targetId: 'original-1', action: 'edit', effect: 'deny', userIds: [context.userId] }]
@@ -306,4 +308,84 @@ test('HTTP comparison reuses the parser and enforces the download size before pu
     assert.equal(fetch.mock.lastCall[0].href, 'https://files.example.test/revision')
     assert.equal(fetch.mock.lastCall[1].credentials, 'omit')
   } finally { fetch.mockRestore() }
+})
+
+
+test('whole paragraphs retain topology, formatting and stable positions through out-of-order decisions', () => {
+  const original = document('original', 'Retired first', 'Retired second', 'Cover', 'Home', 'End')
+  original.blocks[0].style.align = 'center'
+  original.blocks[0].runs[0].bold = true
+  const revised = document('revised', 'Cover', 'Home', 'Inserted 🙂', '', 'End')
+  const previous = cloneModel(original), result = applyDocumentComparison(original, revised, 'compare', { reviewer: 'Mira' }, context, date)
+  assert.deepEqual(result, { changed: true, insertions: 2, deletions: 2, acceptedExisting: 0 })
+  assert.deepEqual(original.blocks.map(block => runText(block.runs)), ['Cover', 'Home', 'Inserted 🙂', '', 'End'])
+  assert.deepEqual(documentRevisionState(original).changes, [], 'no fake inline paragraph changes')
+  assert.equal(text(createDocumentRevisionPreview(original, 'original')), text(previous))
+  assert.equal(text(createDocumentRevisionPreview(original, 'final')), text(revised))
+  assert.deepEqual(createDocumentRevisionPreview(original, 'markup').blocks.map(block => runText(block.runs)),
+    ['Retired first', 'Retired second', 'Cover', 'Home', 'Inserted 🙂', '', 'End'])
+  const [first, second, added, blank] = readDocumentReview(original, context, true).items
+  assert.deepEqual([first, second, added, blank].map(item => [item.kind, item.scope, item.text]), [
+    ['deletion', 'paragraph', 'Retired first'], ['deletion', 'paragraph', 'Retired second'],
+    ['insertion', 'paragraph', 'Inserted 🙂'], ['insertion', 'paragraph', ''],
+  ])
+  assert.equal(first.selection.anchor.blockId, 'original-2')
+  assert.equal(first.selection.anchor.offset, 0)
+  assert.equal(added.selection.focus.offset, 'Inserted 🙂'.length)
+  resolveDocumentRevisions(original, 'reject', { id: second.id }, context)
+  assert.equal(readDocumentReview(original, context, true).items[0].selection.anchor.blockId, 'original-1')
+  resolveDocumentRevisions(original, 'reject', { id: first.id }, context)
+  assert.deepEqual(original.blocks[0], previous.blocks[0])
+  resolveDocumentRevisions(original, 'reject', { selection: added.selection }, context)
+  resolveDocumentRevisions(original, 'accept', { id: blank.id }, context)
+  assert.deepEqual(original.blocks.map(block => runText(block.runs)), ['Retired first', 'Retired second', 'Cover', 'Home', '', 'End'])
+  assert.equal(readDocumentReview(original, context, true).items.length, 0)
+})
+
+test('whole paragraph alignment refuses ambiguous gaps, moves, splits and terminal marks without publishing any change', () => {
+  const cases = [
+    [['A', 'Repeat', 'Repeat', 'Z'], ['A', 'Repeat', 'Z'], /无法唯一对齐/],
+    [['A', 'B', 'Z'], ['B', 'A', 'Z'], /无法唯一对齐/],
+    [['A', 'Two words', 'Z'], ['A', 'Two', 'words', 'Z'], /无法唯一对齐/],
+    [['A', 'B', 'Z'], ['A', 'New leading', 'B', 'Z', 'New last'], /末尾/],
+  ]
+  for (const [before, after, error] of cases) {
+    const original = document('original', ...before), prior = cloneModel(original)
+    assert.throws(() => applyDocumentComparison(original, document('revised', ...after), 'compare', {}, context, date), error)
+    assert.deepEqual(original, prior)
+  }
+})
+
+test('combine independently revised paragraphs from both authors and enforce deleted owner ACL in snapshots and decisions', () => {
+  const original = document('original', 'A', 'Remove me', 'Middle', 'End')
+  const revised = document('second', 'A', 'Remove me', 'Middle', 'End')
+  applyDocumentComparison(original, document('first-edited', 'A', 'Middle', 'End'), 'compare', { reviewer: 'Alice' }, context, date)
+  applyDocumentComparison(revised, document('edited', 'A', 'Remove me', 'Middle', 'Inserted', 'End'), 'compare', { reviewer: 'Rae' }, context, date)
+  const past = cloneModel(original)
+  const combined = applyDocumentComparison(original, revised, 'combine', {}, context, date)
+  assert.deepEqual(combined, { changed: true, insertions: 1, deletions: 1, acceptedExisting: 0 })
+  assert.deepEqual(review(original), [['deletion', 'Alice', 'Remove me'], ['insertion', 'Rae', 'Inserted']])
+  const [deleted] = readDocumentReview(original, context, true).items
+  assert.equal(deleted.id, documentRevisionState(past).paragraphs[0].id)
+  const accepted = cloneModel(original)
+  resolveDocumentRevisions(accepted, 'accept', { id: deleted.id }, context)
+  assert.deepEqual(accepted.blocks, original.blocks, 'accepting a deletion need only clear the revision')
+  assert.ok(permissionTargetsForChangedParagraphRevisions(original, accepted).some(target => target.scope === 'paragraph' && target.id === 'original-1'))
+  original.permissionRules = [{ id: 'hide-deleted', scope: 'paragraph', targetId: 'original-1', action: 'view', effect: 'deny', userIds: [context.userId] }]
+  assert.deepEqual(review(original), [['insertion', 'Rae', 'Inserted']])
+  assert.throws(() => assertDocumentSnapshotViewPermission(original, context.userId), /permission denied/i)
+  assert.throws(() => resolveDocumentRevisions(original, 'reject', { id: deleted.id }, context), /permission denied/i)
+  assert.equal(text(original), 'A\nMiddle\nInserted\nEnd')
+})
+
+test('normal edits cannot overwrite a pending whole paragraph or invent its metadata', () => {
+  const original = document('original', 'A', 'End'), revised = document('source', 'A', 'Inserted', 'End')
+  const prior = cloneModel(original)
+  applyDocumentComparison(original, revised, 'compare', {}, context, date)
+  const altered = cloneModel(original)
+  altered.blocks[1].runs[0].text = 'silent replacement'
+  assert.throws(() => reconcileDocumentRevisionsAfterEdit(original, altered, context), /先处理待定的整段/)
+  const forged = cloneModel(prior)
+  forged.metadata.documentRevisions = cloneModel(original.metadata.documentRevisions)
+  assert.throws(() => reconcileDocumentRevisionsAfterEdit(prior, forged, context), /正式审阅事务/)
 })

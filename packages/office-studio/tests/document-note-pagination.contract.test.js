@@ -286,3 +286,52 @@ test('section-end endnotes resume later body text after all oversized separator 
   assert.ok(after.page > preceding.page || after.page === preceding.page && after.y >= preceding.y + preceding.height - 1e-6)
   assertOnlyRealReferences(value, result, 'endnote', before)
 })
+
+const exactRows = blocks => blocks.map(block => ({ ...block, style: { ...block.style, spacingRule: 'exact', lineHeight: 18,
+  keepNext: false, keepLines: false, widowControl: false } }))
+const continuousBoundary = () => ({ ...paragraph('new-section', ''), type: 'sectionBreak', runs: [],
+  sectionBreak: { type: 'continuous', setup: { columnCount: 1 } } })
+const hardPage = () => ({ ...paragraph('page-break', ''), type: 'pageBreak', runs: [] })
+const opening = (result, id) => result.lines.find(line => line.start === 0 && line.target.blockId === id)
+
+test('an earlier footnote in a block sibling column forces a continuous section out of the occupied physical page', () => {
+  for (const referenceBeforeBoundary of [true, false]) {
+    const value = fixture('footnote', exactRows([paragraph('separator', 'Separator')]), [], [], exactRows(paragraphs('NOTE', 2)), 2)
+    const ref = exactRows(value.blocks)[0], [left, right, following] = exactRows([paragraph('left', 'L'), paragraph('right', 'R'), paragraph('following', 'Following')])
+    const siblingGroup = { ...paragraph('siblings', ''), type: 'columns', runs: [],
+      columns: { version: 1, layout: 'fixed', responsive: 'shrink', gap: 4, horizontalPadding: 0, minHeight: 1,
+        columns: [{ id: 'left-sibling', widthRatio: 1, blocks: [left] },
+          { id: 'right-sibling', widthRatio: 1, blocks: [referenceBeforeBoundary ? ref : right] }] } }
+    value.sectionSetup = { columnCount: 2, columnGap: 14 }
+    value.blocks = [siblingGroup, continuousBoundary(), ...(referenceBeforeBoundary ? [] : [ref]), following]
+    const before = copy(value), result = layout.layoutDocument(value, measurer)
+    const inLeft = opening(result, 'left'), inRight = opening(result, referenceBeforeBoundary ? 'reference' : 'right'), tail = opening(result, 'following')
+    const transition = result.sourceBreaks.find(item => item.blockId === 'new-section' && item.side === 'after')
+    assert.equal(inRight.page, inLeft.page); assert.ok(inRight.x > inLeft.x)
+    assert.equal(tail.page, inRight.page + Number(referenceBeforeBoundary))
+    assert.equal(transition.transition, referenceBeforeBoundary ? 'page' : 'none')
+    const note = result.auxiliaryContent.filter(content => content.host.kind === 'note' && content.host.noteId === 'note')
+    assert.equal(note[0].page, opening(result, 'reference').page)
+    assertCompleteParagraphs(value.footnotes.note.content.blocks, note)
+    assert.ok(!result.diagnostics?.some(diagnostic => diagnostic.code === 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED'))
+    assert.deepEqual(value, before)
+  }
+})
+
+test('incoming footnote height protects a later continuous boundary even when its reference is on an earlier page', () => {
+  const value = fixture('footnote', exactRows([paragraph('separator', 'Separator')]), [],
+    exactRows([paragraph('continuation', 'Continued')]), exactRows(paragraphs('NOTE', 9)))
+  const [ref, prefix, tail] = exactRows([...value.blocks, paragraph('prefix', 'Before boundary'), paragraph('tail', 'After boundary')])
+  value.blocks = [ref, hardPage(), prefix, continuousBoundary(), tail]
+  const before = copy(value), result = layout.layoutDocument(value, measurer)
+  const reference = opening(result, 'reference'), beforeBreak = opening(result, 'prefix'), afterBreak = opening(result, 'tail')
+  const note = result.auxiliaryContent.filter(content => content.host.kind === 'note' && content.host.noteId === 'note')
+  const onBoundaryPage = note.find(content => content.page === beforeBreak.page && content.continuedBefore)
+  assert.ok(beforeBreak.page > reference.page && onBoundaryPage)
+  assert.ok(beforeBreak.y + beforeBreak.height <= onBoundaryPage.y + 1e-6)
+  assert.equal(afterBreak.page, beforeBreak.page + 1)
+  assert.equal(result.pages[afterBreak.page].sectionPageIndex, 0)
+  assertCompleteParagraphs(value.footnotes.note.content.blocks, note)
+  assert.ok(!result.diagnostics?.some(diagnostic => diagnostic.code === 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED'))
+  assert.deepEqual(value, before)
+})

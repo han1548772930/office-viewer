@@ -1,4 +1,5 @@
 import type { DocumentBlock, DocumentModel, DocumentPermissionAction, DocumentPermissionRule, DocumentPermissionScope } from '../../../domain/model'
+import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import type { DocumentSelection, TextTarget } from '../model/document-model'
 import { documentBlockAncestry, findDocumentBlock, orderedSelection, tableForBlock, textTargets } from '../model/document-model'
 import { documentBlockHostForId, documentBlockHostId, documentEditingBlockHost, documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -15,6 +16,7 @@ import { documentShapeAtom } from '../shapes/document-shape-anchors'
 import { documentWatermarkChangedTargets } from '../watermark/document-watermark-permissions'
 import { getDocumentEntityPermissionObjectId, getDocumentParagraphPermissionObjectId, getDocumentSectionPermissionObjectId, parseDocumentPermissionObjectId } from './document-permission-object-id'
 import { paragraphRevisionBlockId, type DocumentParagraphRevision } from '../model/document-paragraph-revisions'
+import { documentRevisionState } from '../model/document-revisions'
 import { documentPublicSectionId } from '../model/document-public-section-id'
 
 export interface DocumentPermissionTarget {
@@ -32,6 +34,8 @@ function addHostEntityTarget(result: Map<string, DocumentPermissionTarget>, host
 export interface DocumentPermissionContext {
   documentId: string
   userId: string
+  /** Ordered role assignments supplied by the host for this current user and document. */
+  oformRoles?: readonly string[]
   defaultAllow?: boolean
   /** A detached history/inspection view can navigate and copy, but cannot author content. */
   readOnly?: boolean
@@ -249,6 +253,20 @@ export function permissionTargetsForBlock(model: DocumentModel, blockId: string)
 export function permissionTargetsForParagraphRevision(model: DocumentModel, revision: DocumentParagraphRevision): DocumentPermissionTarget[] {
   const id = paragraphRevisionBlockId(revision)
   return [{ scope: 'paragraph', id }, ...permissionTargetsForBlock(model, revision.kind === 'deletion' ? revision.beforeBlockId : id)]
+}
+
+/** Metadata-only decisions and undo/redo still write the deleted owner's scope. */
+export function permissionTargetsForChangedParagraphRevisions(before: DocumentModel, after: DocumentModel): DocumentPermissionTarget[] {
+  const previous = new Map((documentRevisionState(before).paragraphs ?? []).map(revision => [revision.id, revision]))
+  const next = new Map((documentRevisionState(after).paragraphs ?? []).map(revision => [revision.id, revision]))
+  const targets = new Map<string, DocumentPermissionTarget>()
+  for (const id of new Set([...previous.keys(), ...next.keys()])) {
+    const left = previous.get(id), right = next.get(id)
+    if (equivalentModelData(left, right)) continue
+    for (const target of [...(left ? permissionTargetsForParagraphRevision(before, left) : []),
+      ...(right ? permissionTargetsForParagraphRevision(after, right) : [])]) targets.set(`${target.scope}:${target.id}`, target)
+  }
+  return [...targets.values()]
 }
 
 /** An inline image has its own entity rule and inherits its paragraph/host rules. */

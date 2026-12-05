@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::json;
 use serde_json::Value;
+use serde_json::json;
 
 use super::property;
 use super::scope;
@@ -24,10 +24,16 @@ pub(super) fn evidence(
 ) -> Option<Value> {
     let mut marks = mark.children.iter().filter(|child| is_mark(child));
     let change = marks.next()?;
-    if marks.next().is_some() || !change.children.is_empty() { return None; }
+    if marks.next().is_some() || !change.children.is_empty() {
+        return None;
+    }
     let tag = change.qualified_name.as_str();
     let mark_id = change.attribute("id")?;
-    let body = root.children.iter().filter(|child| child.qualified_name != "w:pPr").collect::<Vec<_>>();
+    let body = root
+        .children
+        .iter()
+        .filter(|child| child.qualified_name != "w:pPr")
+        .collect::<Vec<_>>();
     if body.len() == 1 && body[0].qualified_name == tag {
         let wrapper = body[0];
         let scope = scope(wrapper, namespaces);
@@ -39,20 +45,38 @@ pub(super) fn evidence(
                 runs.push(json!({"text": text, "sourceFormat": property(run.child("rPr"), "rPr", xml, None, &inline_scope)}));
             }
         }
-        if runs.is_empty() { return None; }
-        Some(json!({"markSourceId": mark_id, "textSourceId": wrapper.attribute("id")?, "runs": runs}))
-    } else if body.iter().all(|run| run_text(run, "w:t").is_some_and(|text| text.is_empty())) {
+        if runs.is_empty() {
+            return None;
+        }
+        Some(
+            json!({"markSourceId": mark_id, "textSourceId": wrapper.attribute("id")?, "runs": runs}),
+        )
+    } else if body
+        .iter()
+        .all(|run| run_text(run, "w:t").is_some_and(|text| text.is_empty()))
+    {
         Some(json!({"markSourceId": mark_id}))
-    } else { None }
+    } else {
+        None
+    }
 }
 
 fn run_text(run: &Element, text_tag: &str) -> Option<String> {
-    if run.qualified_name != "w:r" { return None; }
+    if run.qualified_name != "w:r" {
+        return None;
+    }
     let mut text = String::new();
     for child in &run.children {
         match child.qualified_name.as_str() {
             "w:rPr" => {
-                if child.children.iter().any(|prop| matches!(prop.qualified_name.as_str(), "w:rPrChange" | "w:ins" | "w:del")) { return None; }
+                if child.children.iter().any(|prop| {
+                    matches!(
+                        prop.qualified_name.as_str(),
+                        "w:rPrChange" | "w:ins" | "w:del"
+                    )
+                }) {
+                    return None;
+                }
             }
             tag if tag == text_tag && child.children.is_empty() => text.push_str(&child.text),
             "w:tab" if child.children.is_empty() => text.push('\t'),
@@ -74,10 +98,20 @@ pub(super) fn strip_marks(
     paragraph_format: &mut Value,
     mark_format: &mut Value,
 ) {
-    let markers = mark.children.iter().filter(|child| is_mark(child)).collect::<Vec<_>>();
-    if markers.is_empty() { return; }
+    let markers = mark
+        .children
+        .iter()
+        .filter(|child| is_mark(child))
+        .collect::<Vec<_>>();
+    if markers.is_empty() {
+        return;
+    }
     if markers.len() == mark.children.len() && mark.attributes.is_empty() {
-        paragraph_format["propertiesXml"] = json!(format!("{}{}", &xml[properties.start..mark.start], &xml[mark.end..properties.end]));
+        paragraph_format["propertiesXml"] = json!(format!(
+            "{}{}",
+            &xml[properties.start..mark.start],
+            &xml[mark.end..properties.end]
+        ));
         mark_format["propertiesXml"] = json!("<w:rPr/>");
     } else {
         let clean = |node: &Element| {

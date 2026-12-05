@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use office_io_common::{OfficeFilterNode, conditional_format_xml::Element};
+use office_io_common::{OfficeFilterNode, conditional_format_xml::Element, sheet_sort_state::{Direction, LegacySortHint, Orientation}};
 use serde_json::{Map, Value, json};
 
 use super::{Budget, COLUMNS, ROWS, X, entries, flag, formula, option, style};
@@ -375,11 +375,11 @@ fn filter_node(source: &Element) -> Option<OfficeFilterNode> {
 
 /// SpreadsheetML Sort identifies keys by caption or absolute axis name, but
 /// has no stored sort range. Keep it as a hint, never sort cells during import.
-fn sorting(node: &Element) -> Option<Value> {
+fn sorting(node: &Element) -> Option<LegacySortHint> {
     if node.children.len() > 132 {
         return None;
     }
-    let mut criteria: Vec<(&str, &str)> = Vec::new();
+    let mut criteria: Vec<(String, Direction)> = Vec::new();
     for item in &node.children {
         if item.namespace != X || !item.children.is_empty() {
             return None;
@@ -390,25 +390,19 @@ fn sorting(node: &Element) -> Option<Value> {
                     && item.text.len() <= 256
                     && criteria.len() < 64 =>
             {
-                criteria.push((item.text.trim(), "ascending"))
+                criteria.push((item.text.trim().to_owned(), Direction::Ascending))
             }
             "Descending"
-                if flag(&item.text) && criteria.last().is_some_and(|key| key.1 == "ascending") =>
+                if flag(&item.text) && criteria.last().is_some_and(|key| key.1 == Direction::Ascending) =>
             {
-                criteria.last_mut()?.1 = "descending"
+                criteria.last_mut()?.1 = Direction::Descending
             }
             "CaseSensitive" | "LeftToRight" => (),
             _ => return None,
         }
     }
-    if criteria.is_empty() {
-        return None;
-    }
-    Some(
-        json!({"orientation":if option(node,"LeftToRight").is_some_and(flag) {"leftToRight"} else {"topToBottom"},
-        "caseSensitive":option(node,"CaseSensitive").is_some_and(flag),
-        "keys":criteria.into_iter().map(|(label,direction)| json!({"label":label,"direction":direction})).collect::<Vec<_>>() }),
-    )
+    let orientation = if option(node, "LeftToRight").is_some_and(flag) { Orientation::LeftToRight } else { Orientation::TopToBottom };
+    LegacySortHint::new(orientation, option(node, "CaseSensitive").is_some_and(flag), criteria)
 }
 
 pub(super) fn project(
@@ -467,10 +461,7 @@ pub(super) fn project(
                     .map(|child| child.text.len().saturating_mul(6) + 120)
                     .sum::<usize>(),
             )?;
-            if !sheet.source_axis_dimensions.is_object() {
-                sheet.source_axis_dimensions = json!({});
-            }
-            sheet.source_axis_dimensions["spreadsheetMlSorting"] = hint;
+            sheet.legacy_sort_hint = Some(hint);
         } else {
             warnings.insert("Unsupported SpreadsheetML sort settings were retained in source XML");
         }

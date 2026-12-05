@@ -182,3 +182,60 @@ fn comb_width_placeholder_and_border_roundtrip_as_native_properties() {
     assert_eq!(external["textForm"]["comb"]["widthTwips"], 480);
     assert_eq!(external["textForm"]["comb"]["widthRule"], "exact");
 }
+
+#[test]
+fn office_signature_picture_survives_native_save_and_external_removal_wins() {
+    let mut source = json!({
+        "kind": "document",
+        "blocks": [
+            {"id": "anchor", "type": "paragraph", "runs": [{"text": ""}]},
+            {"id": "artwork", "type": "image", "runs": [], "metadata": {"image": {
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXuoAAAAASUVORK5CYII=",
+                "width": 24, "height": 12, "alt": "Imported artwork"
+            }}}
+        ],
+        "contentControls": [{
+            "id": "sign", "type": "picture", "placement": "block", "blockId": "anchor",
+            "startOffset": 0, "endOffset": 0, "form": {"key": "sign", "required": true},
+            "blockRange": {"blockIds": ["anchor", "artwork"]},
+            "metadata": {"pictureBlockId": "artwork", "nativeSignatureForm": true}
+        }]
+    });
+    let ordinary = export(&source);
+    assert_eq!(
+        reopen(&ordinary)["metadata"]["nativeSignatureForm"],
+        Value::Null,
+        "a studio cache cannot turn a native ordinary picture into a signature field"
+    );
+    let imported = edit(&ordinary, |xml| {
+        xml.replace(
+            "<w:picture/>",
+            "<w:picture w:signature=\"1\" w:scaleFlag=\"2\"/>",
+        )
+    });
+    let native = reopen(&imported);
+    assert_eq!(native["metadata"]["nativeSignatureForm"], true);
+    assert_eq!(native["form"]["required"], true);
+    source["contentControls"][0]["rawSdtPr"] = native["rawSdtPr"].clone();
+    source["contentControls"][0]["alias"] = json!("Edited after reopening");
+    let saved = export(&source);
+    let written = xml(&saved);
+    assert!(
+        written.contains("w:scaleFlag=\"2\""),
+        "native picture layout survives"
+    );
+    assert!(
+        written.contains("w:signature=\"1\""),
+        "signature survives native writing"
+    );
+    let after_save = reopen(&saved);
+    assert_eq!(after_save["metadata"]["nativeSignatureForm"], true);
+    assert_eq!(after_save["alias"], "Edited after reopening");
+    let cleared = edit(&saved, |xml| {
+        xml.replace("w:signature=\"1\"", "w:signature=\"0\"")
+    });
+    assert_eq!(
+        reopen(&cleared)["metadata"]["nativeSignatureForm"],
+        Value::Null
+    );
+}

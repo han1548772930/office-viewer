@@ -46,7 +46,12 @@ impl PublicColumnSource {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SortCriterion { pub office_column_id: u32, pub direction: SortDirection }
+pub struct SortCriterion {
+    pub office_column_id: u32,
+    pub direction: SortDirection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<crate::sheet_sort_state::SortPredicate>,
+}
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SortDirection { Ascending, Descending }
@@ -108,8 +113,9 @@ pub fn validate(state: &TableViewState, root: &Element) -> Result<(), String> {
         saved.validate(root, native, index)?;
     } }
     if let Some(sort) = &state.sort_info {
-        let unique = sort.criteria.iter().map(|criterion| criterion.office_column_id).collect::<std::collections::BTreeSet<_>>();
-        if unique.len() != sort.criteria.len() || !unique.is_subset(&ids) || sort.locale.as_ref().is_some_and(|locale| locale.is_empty() || locale.len() > 256) {
+        let unique = sort.criteria.iter().map(|criterion| crate::sheet_sort_state::level_identity(criterion.office_column_id, criterion.by.as_ref())).collect::<std::collections::BTreeSet<_>>();
+        if sort.criteria.len() > 64 || unique.len() != sort.criteria.len() || sort.criteria.iter().any(|criterion|
+            !ids.contains(&criterion.office_column_id) || criterion.by.as_ref().is_some_and(|by| by.native_kind().is_err())) || sort.locale.as_ref().is_some_and(|locale| locale.is_empty() || locale.len() > 256) {
             return Err("TABLE_VIEW_INVALID: invalid sort columns or locale".into());
         }
     }
@@ -134,9 +140,9 @@ mod tests {
     fn missing_duplicate_and_foreign_sort_identities_are_rejected() {
         let root = root();
         let mut state = TableViewState { show_auto_filter: Some(false), columns: vec![ColumnView { office_column_id: 7, show_filter_button: Some(true), public_source: None, totals_cell_source: None },
-            ColumnView { office_column_id: 9, show_filter_button: None, public_source: None, totals_cell_source: None }], sort_info: Some(SortInfo { criteria: vec![SortCriterion { office_column_id: 9, direction: SortDirection::Descending }], locale: None }), theme: None, meta: None };
+            ColumnView { office_column_id: 9, show_filter_button: None, public_source: None, totals_cell_source: None }], sort_info: Some(SortInfo { criteria: vec![SortCriterion { office_column_id: 9, direction: SortDirection::Descending, by: None }], locale: None }), theme: None, meta: None };
         validate(&state, &root).unwrap();
-        state.sort_info.as_mut().unwrap().criteria.push(SortCriterion { office_column_id: 9, direction: SortDirection::Ascending });
+        state.sort_info.as_mut().unwrap().criteria.push(SortCriterion { office_column_id: 9, direction: SortDirection::Ascending, by: None });
         assert!(validate(&state, &root).is_err()); state.sort_info.as_mut().unwrap().criteria.pop();
         state.sort_info.as_mut().unwrap().criteria[0].office_column_id = 11; assert!(validate(&state, &root).is_err());
     }

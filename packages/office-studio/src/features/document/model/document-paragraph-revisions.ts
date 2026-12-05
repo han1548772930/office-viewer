@@ -15,7 +15,7 @@ export interface DocumentParagraphRevisionRow { block: DocumentBlock; revision?:
 
 export function supportedRevisionParagraph(block: DocumentBlock): boolean {
   return (block.type === 'paragraph' || block.type === 'heading') && !block.children?.length && !block.columns && !block.list
-    && !block.checklist && !block.sectionBreak && !block.metadata.nativeFieldSource && !block.metadata.nativeComplexInlineBreak
+    && !block.checklist && !block.sectionBreak && !block.metadata.documentTextFields && !block.metadata.nativeFieldSource && !block.metadata.nativeComplexInlineBreak
     && !block.metadata[OFFICE_EMBEDDED_DOC_BLOCK] && !block.metadata.codeBlock
     && block.runs.every(run => !/[\uFFFC\r\u2029]/u.test(run.text) && !run.href && !run.metadata?.link
       && !run.metadata?.note && !run.metadata?.noteReference && !run.metadata?.footnoteId && !run.metadata?.endnoteId
@@ -95,7 +95,7 @@ export function projectDocumentParagraphRevisions(rows: readonly DocumentParagra
 
 export function assertPendingParagraphRevisionsSurviveEdit(before: DocumentModel, after: DocumentModel, revisions: readonly DocumentParagraphRevision[]): void {
   if (!revisions.length) return
-  if (!documentSupportsParagraphRevisions(after) || before.blocks.length !== after.blocks.length
+  if (!documentSupportsParagraphRevisions(after) || !after.blocks.every(supportedRevisionParagraph) || before.blocks.length !== after.blocks.length
     || before.blocks.some((block, index) => block.id !== after.blocks[index]?.id)) {
     throw new Error('请先处理待定的整段修订，再改变正文结构或添加关联对象。')
   }

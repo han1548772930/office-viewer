@@ -1,4 +1,4 @@
-//! Worksheet value-sort state shared by the native XLSX reader and writer.
+//! Worksheet value- and color-sort state shared by the native XLSX reader and writer.
 //! See ONLYOFFICE Table/Autofilter.cpp (CSortState / CSortCondition).
 
 use std::collections::BTreeSet;
@@ -44,13 +44,62 @@ impl From<[u32; 4]> for Bounds {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub enum SortPredicate {
+    /// `None` selects visible cells with no fill.
+    CellColor { color: Option<String> },
+    /// Automatic font color uses the native black text projection.
+    FontColor { color: String },
+}
+
+impl SortPredicate {
+    /// The projected Office sort uses opaque RGB colors.
+    pub fn rgb(&self) -> (bool, Option<&str>) {
+        match self {
+            Self::CellColor { color } => (true, color.as_deref()),
+            Self::FontColor { color } => (false, Some(color)),
+        }
+    }
+
+    /// Return the native criterion kind and reject malformed color snapshots.
+    pub fn native_kind(&self) -> Result<&'static str, String> {
+        let (fill, color) = self.rgb();
+        if color.is_some_and(|value| {
+            value.len() != 7
+                || !value.starts_with('#')
+                || !value.bytes().skip(1).all(|byte| byte.is_ascii_hexdigit())
+        }) {
+            return Err("native sort color must be opaque RGB".into());
+        }
+        Ok(if fill { "cellColor" } else { "fontColor" })
+    }
+}
+
+/// Match field and method together: a column may have several distinct color levels.
+pub fn level_identity<T>(
+    field: T,
+    predicate: Option<&SortPredicate>,
+) -> (T, Option<(bool, Option<String>)>) {
+    (
+        field,
+        predicate.map(|by| {
+            let (fill, color) = by.rgb();
+            (fill, color.map(str::to_ascii_lowercase))
+        }),
+    )
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Criterion {
     /// Key column when sorting rows, key row when sorting columns.
     pub column: u32,
     pub direction: Direction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<SortPredicate>,
 }
 
 /// Applied worksheet sort; never indicates that opening a document should reorder it.
@@ -62,6 +111,58 @@ pub struct WorksheetSort {
     pub orientation: Orientation,
     pub criteria: Vec<Criterion>,
     pub case_sensitive: bool,
+}
+
+/// An Excel 2003 key name that is resolved only when the user supplies a region.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct LegacySortKey {
+    pub label: String,
+    pub direction: Direction,
+}
+
+/// Legacy workbooks do not save a sort rectangle, so this is not a native `sortState`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct LegacySortHint {
+    pub keys: Vec<LegacySortKey>,
+    pub orientation: Orientation,
+    pub case_sensitive: bool,
+}
+
+impl LegacySortHint {
+    /// Construct a bounded hint without guessing a sort range.
+    pub fn new(
+        orientation: Orientation,
+        case_sensitive: bool,
+        keys: impl IntoIterator<Item = (String, Direction)>,
+    ) -> Option<Self> {
+        let hint = Self {
+            keys: keys
+                .into_iter()
+                .take(65)
+                .map(|(label, direction)| LegacySortKey { label, direction })
+                .collect(),
+            orientation,
+            case_sensitive,
+        };
+        hint.validate().ok()?;
+        Some(hint)
+    }
+
+    /// Reject empty or oversized labels and key lists on import and export.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=64).contains(&self.keys.len())
+            || self.keys.iter().any(|key| {
+                key.label.is_empty() || key.label.len() > 256 || key.label.trim() != key.label
+            })
+        {
+            return Err("invalid Excel 2003 sort hint".into());
+        }
+        Ok(())
+    }
 }
 
 fn flag(node: &OfficeFilterNode, name: &str) -> Result<bool, String> {
@@ -89,19 +190,25 @@ impl WorksheetSort {
             Orientation::LeftToRight => range.start_row..=range.end_row,
         };
         let mut seen = BTreeSet::new();
-        if self
-            .criteria
-            .iter()
-            .any(|criterion| !limits.contains(&criterion.column) || !seen.insert(criterion.column))
-        {
+        if self.criteria.iter().any(|criterion| {
+            !limits.contains(&criterion.column)
+                || criterion
+                    .by
+                    .as_ref()
+                    .is_some_and(|by| by.native_kind().is_err())
+                || !seen.insert(level_identity(criterion.column, criterion.by.as_ref()))
+        }) {
             return Err("native sort keys must be unique and inside the region".into());
         }
         Ok(())
     }
 
-    /// Decode a standard value sort. Custom sequences and non-value predicates are not coerced.
-    pub fn from_office(node: &OfficeFilterNode) -> Result<Self, String> {
-        let invalid = || "non-value or invalid native sort settings".to_owned();
+    /// Decode a standard sort. The OPC host resolves `dxfId` against the original stylesheet.
+    pub fn from_office(
+        node: &OfficeFilterNode,
+        color: impl Fn(&OfficeFilterNode) -> Result<SortPredicate, String>,
+    ) -> Result<Self, String> {
+        let invalid = || "unsupported or invalid native sort settings".to_owned();
         if !node.is_standard("sortState")
             || !node.text.trim().is_empty()
             || node.children.len() > 64
@@ -135,14 +242,15 @@ impl WorksheetSort {
                 || child
                     .attributes
                     .keys()
-                    .any(|key| !matches!(key.as_str(), "ref" | "descending" | "sortBy"))
-                || child
-                    .attributes
-                    .get("sortBy")
-                    .is_some_and(|value| value != "value")
+                    .any(|key| !matches!(key.as_str(), "ref" | "descending" | "sortBy" | "dxfId"))
             {
                 return Err(invalid());
             }
+            let by = match child.attributes.get("sortBy").map(String::as_str) {
+                None | Some("value") if !child.attributes.contains_key("dxfId") => None,
+                Some("cellColor" | "fontColor") => Some(color(child)?),
+                _ => return Err(invalid()),
+            };
             let [r1, c1, r2, c2] = bounds(child)?;
             let column = if columns {
                 if r1 != r2 || c1 != left || c2 != right {
@@ -157,6 +265,7 @@ impl WorksheetSort {
             };
             criteria.push(Criterion {
                 column,
+                by,
                 direction: if flag(child, "descending")? {
                     Direction::Descending
                 } else {
@@ -179,7 +288,11 @@ impl WorksheetSort {
     }
 
     /// Generate the standard native worksheet sortState and ordered sortConditions.
-    pub fn to_xml(&self, cell: impl Fn(u32, u32) -> String) -> Result<String, String> {
+    pub fn to_xml(
+        &self,
+        cell: impl Fn(u32, u32) -> String,
+        mut register_color: impl FnMut(&SortPredicate) -> Result<usize, String>,
+    ) -> Result<String, String> {
         self.validate()?;
         let range = self.range;
         let reference = |r1, c1, r2, c2| format!("{}:{}", cell(r1, c1), cell(r2, c2));
@@ -202,8 +315,16 @@ impl WorksheetSort {
             } else {
                 reference(range.start_row, i, range.end_row, i)
             };
+            let color = match &key.by {
+                Some(by) => format!(
+                    r#" sortBy="{}" dxfId="{}""#,
+                    by.native_kind()?,
+                    register_color(by)?
+                ),
+                None => String::new(),
+            };
             xml.push_str(&format!(
-                "<sortCondition ref=\"{address}\" descending=\"{}\"/>",
+                r#"<sortCondition ref="{address}" descending="{}"{color}/>"#,
                 u8::from(key.direction == Direction::Descending)
             ));
         }

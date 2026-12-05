@@ -53,6 +53,9 @@ export interface UniverSheetCellData extends Record<string, unknown> {
   p?: UniverSheetImageBody | null
 }
 export interface UniverWorksheetData extends Record<string, unknown> {
+  sortInfo?: import('../../domain/model.ts').SheetWorksheetSortState
+  legacySortHint?: import('../../domain/model.ts').SheetLegacySortHint
+  legacyQueryTables?: import('../../domain/model.ts').SheetLegacyQueryTable[]
   nativeProtection?: import('../../domain/sheet-native-protection.ts').NativeSheetProtection
   /** Canonical author extension; fixed drawing resources are projected separately. */
   shapes?: import('../../domain/sheet-drawings.ts').SheetDrawingShapeDTO[]

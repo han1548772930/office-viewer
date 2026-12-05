@@ -6,6 +6,7 @@ mod document_presence_author;
 mod sqlite_numbers;
 mod sheet_axis_identity;
 mod sheet_cell_rebase;
+mod sheet_thread_contract;
 pub mod error;
 pub mod protocol;
 pub mod mutations;

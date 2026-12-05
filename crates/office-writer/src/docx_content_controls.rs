@@ -9,6 +9,12 @@ use crate::{ExportError, xml};
 
 #[path = "docx_content_control_forms.rs"]
 mod forms;
+#[path = "docx_oform_roles.rs"]
+mod oform;
+
+pub(super) fn prepare_oform(package: &mut crate::opc::Package, model: &mut Value) -> Result<(), ExportError> {
+    oform::prepare(package, model)
+}
 
 #[derive(Default)]
 pub(super) struct ControlWriteState { entries: Vec<ControlSourceEntry>, bytes: usize }
@@ -62,6 +68,7 @@ pub(super) fn merge_properties(control: &ContentControl, generated: &str) -> Res
     let mut properties = if let Some(raw) = get(&control.value, "rawSdtPr").as_str().filter(|raw| !raw.is_empty()) {
         preserved_root(raw, "sdtPr")?
     } else { source_xml::Element::word("sdtPr") };
+    forms::preserve_picture_properties(control, &properties, &mut generated);
     properties.content.retain(|node| !matches!(node, source_xml::Content::Element(node) if managed(node)));
     properties.content.extend(generated.content);
     forms::merge(&mut properties, control)?;

@@ -1,0 +1,39 @@
+<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+          xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
+          xmlns:x="urn:schemas-microsoft-com:office:excel">
+  <Names><NamedRange ss:Name="InventoryQuery" ss:RefersTo="=Data!R1C1:R4C2"/></Names>
+  <Worksheet ss:Name="Data">
+    <Table ss:ExpandedRowCount="4" ss:ExpandedColumnCount="3">
+      <Row><Cell><Data ss:Type="String">Category</Data></Cell><Cell><Data ss:Type="String">Units</Data></Cell></Row>
+      <Row><Cell><Data ss:Type="String">B</Data></Cell><Cell><Data ss:Type="Number">2</Data></Cell><Cell><Data ss:Type="String">adjacent</Data></Cell></Row>
+      <Row><Cell><Data ss:Type="String">A</Data></Cell><Cell><Data ss:Type="Number">5</Data></Cell></Row>
+      <Row><Cell><Data ss:Type="String">A</Data></Cell><Cell><Data ss:Type="Number">3</Data></Cell></Row>
+    </Table>
+    <x:Sorting><x:Sort>Category</x:Sort><x:CaseSensitive/></x:Sorting>
+    <x:QueryTable><x:Name>InventoryQuery</x:Name><x:OverwriteCells/><x:RefreshOnFileOpen/>
+      <x:QuerySource><x:URL>https://example.invalid/workbook-query</x:URL></x:QuerySource>
+      <x:RefreshInfo><x:NextId>3</x:NextId></x:RefreshInfo>
+    </x:QueryTable>
+    <x:QueryTable><x:Name>ComplexQuery</x:Name><x:InsertEntireRows/><x:QuerySource/></x:QueryTable>
+    <x:QueryTable><x:Name>DisabledQuery</x:Name><x:DisableRefresh/><x:QuerySource/></x:QueryTable>
+  </Worksheet>
+  <Worksheet ss:Name="Report">
+    <Table ss:ExpandedRowCount="5" ss:ExpandedColumnCount="3">
+      <Row ss:Index="2"><Cell ss:Index="2"><Data ss:Type="String">Category</Data></Cell><Cell><Data ss:Type="String">Sum of Units</Data></Cell></Row>
+      <Row><Cell ss:Index="2"><Data ss:Type="String">A</Data></Cell><Cell><Data ss:Type="Number">8</Data></Cell></Row>
+      <Row><Cell ss:Index="2"><Data ss:Type="String">B</Data></Cell><Cell><Data ss:Type="Number">2</Data></Cell></Row>
+      <Row><Cell ss:Index="2"><Data ss:Type="String">Grand Total</Data></Cell><Cell><Data ss:Type="Number">10</Data></Cell></Row>
+    </Table>
+    <x:PivotTable>
+      <x:Name>InventorySummary</x:Name><x:Location>R2C2:R5C3</x:Location>
+      <x:PivotField><x:Name>Category</x:Name><x:Orientation>Row</x:Orientation><x:Position>1</x:Position></x:PivotField>
+      <x:PivotField><x:Name>Units</x:Name></x:PivotField>
+      <x:PivotField><x:Name>Sum of Units</x:Name><x:Orientation>Data</x:Orientation><x:ParentField>Units</x:ParentField><x:Position>1</x:Position><x:Function>Sum</x:Function></x:PivotField>
+      <x:PTSource><x:CacheIndex>1</x:CacheIndex><x:ConsolidationReference>
+        <x:FileName>[spreadsheetml-query-pivot-2003.xml]Data</x:FileName><x:Reference>R1C1:R4C2</x:Reference>
+      </x:ConsolidationReference></x:PTSource>
+    </x:PivotTable>
+  </Worksheet>
+</Workbook>

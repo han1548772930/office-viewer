@@ -1,4 +1,5 @@
 import type { DocumentContentControl, DocumentModel } from '../../../domain/model'
+import { cloneModel } from '../../../domain/serialization'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { documentContentControlOwnedBlockIds, resolveDocumentContentControlBlocks } from '../model/content-control-block-range'
 import { partitionDocumentContentControlNoteRuns } from '../model/content-control-note-boundary'
@@ -8,11 +9,13 @@ import { assertNativeDocumentProtectionAllows, noteRestrictedDocumentMutation } 
 import { canTrackDocumentInlineRuns, documentRevisionState } from '../model/document-revisions'
 import { documentTextFieldParagraphs, documentTextFieldRanges } from '../model/document-text-fields'
 import { documentImageEntries, type DocumentImageEntry } from '../images/document-image-model'
+import { assertDocumentOformFieldRole } from '../permissions/document-oform-field-roles'
 import { documentContentControlPermissionTargets } from '../permissions/content-control-permissions'
 import { assertDocumentPermission, permissionTargetsForImage, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { assertDocumentContentControlValueEditable } from './content-controls'
 import { documentModelForBlockHost } from './document-block-host'
 import { assertDocumentCustomXmlBindings } from './document-custom-xml-validation'
+import { isDocumentNativeSignatureField } from './document-native-signature-field'
 
 const scalarTypes = new Set(['text', 'richText', 'date', 'dropDownList', 'comboBox', 'checkbox'])
 
@@ -45,6 +48,7 @@ export function assertDocumentProtectedFormControl(model: DocumentModel, id: str
   const control = model.contentControls?.find(item => item.id === id)
   if (!control || control.temporary || control.tableRowRange || control.metadata?.officeStoryLockSource
     || !scalarTypes.has(control.type) && control.type !== 'picture') throw formControlError(id)
+  assertDocumentOformFieldRole(model, control, actor)
   const host = documentBlockHostForId(model, control.blockRange?.blockIds[0] ?? control.blockId)
   const scoped = host ? documentModelForBlockHost(model, host, true) : model
   const block = findDocumentBlock(scoped, control.blockId)
@@ -56,6 +60,7 @@ export function assertDocumentProtectedFormControl(model: DocumentModel, id: str
   if (picture) targets.push(...permissionTargetsForImage(scoped, picture.imageId))
   assertDocumentPermission(model.permissionRules ?? [], actor, 'view', targets)
   assertDocumentPermission(model.permissionRules ?? [], actor, 'edit', targets)
+  if (isDocumentNativeSignatureField(control)) throw new Error('签名字段不能通过普通图片替换填写。')
   assertDocumentContentControlValueEditable(scoped, id)
   // Current revisions stay intact while filling. An edit of a paragraph that
   // holds pending revision anchors needs a native range map before it is safe.
@@ -137,7 +142,7 @@ function unchangedOtherHosts(before: DocumentModel, after: DocumentModel, hosts:
  * scalar binding planner. No raw candidate XML or content-editor operation is
  * accepted here. Retain the exact verified pair for guarded history replay. */
 export function finishDocumentProtectedFormEdit(before: DocumentModel, after: DocumentModel, filled: ReadonlySet<string>,
-  actor: DocumentPermissionContext): void {
+  actor: DocumentPermissionContext, install?: DocumentModel): void {
   const original = before.contentControls ?? [], next = after.contentControls ?? []
   const nextById = new Map(next.map(control => [control.id, control]))
   if (original.length !== next.length || nextById.size !== next.length || original.some(control => {
@@ -167,5 +172,7 @@ export function finishDocumentProtectedFormEdit(before: DocumentModel, after: Do
     return !equivalentModelData(part, next, ['xml']) || part.xml !== next?.xml && (!part.storeItemID || !stores.has(part.storeItemID.toLowerCase()))
   })) throw new Error('表单保护仅允许更新控件映射的 XML 值。')
   assertDocumentCustomXmlBindings(after)
-  noteRestrictedDocumentMutation(before, after, 'form', actor)
+  const snapshot = install === before ? cloneModel(before) : before
+  if (install) Object.assign(install, after)
+  noteRestrictedDocumentMutation(snapshot, install ?? after, 'form', actor, filled)
 }

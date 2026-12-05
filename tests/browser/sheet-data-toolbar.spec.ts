@@ -828,6 +828,41 @@ test('custom multi-key sorting keeps headers and complete rows and is one revers
   expect((await snapshot(page)).sheets[0]!.cells).toEqual(sorted.sheets[0]!.cells)
 })
 
+test('horizontal custom sort moves complete columns and reopens the applied worksheet state without sorting again', async ({ page }) => {
+  await seed(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('K18:N19').setValues([['Key', 'b', 'A', 'B'], ['Value', 11, 22, 33]])
+  })
+  await selectAddress(page, 'K18:N19')
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.locator('[data-ribbon-item="sheet.menu.sort"]').getByRole('button', { name: '排序和筛选', exact: true }).click()
+  await page.getByRole('menuitem', { name: '自定义排序', exact: true }).click()
+  const reminder = page.getByRole('dialog', { name: '排序区域', exact: true })
+  await option(page, reminder.getByRole('combobox', { name: '排序方向', exact: true }), '从左到右（按行键排序）')
+  await reminder.getByRole('button', { name: '确认区域', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: '排序与筛选', exact: true })
+  const header = panel.getByRole('switch', { name: '排序包含标题列', exact: true })
+  if (await header.getAttribute('aria-checked') !== 'true') await header.click()
+  await panel.getByRole('button', { name: '应用排序', exact: true }).click()
+  await expect(panel.getByRole('status')).toContainText('已完成排序')
+  const sorted = (await snapshot(page)).sheets[0]!
+  expect(sorted.sortInfo).toMatchObject({ orientation: 'leftToRight', range: { startRow: 17, endRow: 18, startCol: 11, endCol: 13 },
+    criteria: [{ column: 17, direction: 'ascending' }] })
+  expect([10, 11, 12, 13].map(col => sorted.cells[`18:${col}`]?.value)).toEqual(['Value', 22, 11, 33])
+  await panel.locator('.ant-modal-close').click()
+  const reopened = await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { officeAPI, studio } = await import(path) as Runtime
+    const saved = JSON.parse(JSON.stringify(officeAPI.getActiveWorkbook()!.save()))
+    const book = officeAPI.createWorkbook({ ...saved, id: 'horizontal-sort-reopened' }), sheet = book.getActiveSheet()!
+    return { sortInfo: studio.getWorkbookModel(book.getId())!.sheets[0]!.sortInfo, values: sheet.getRange('K19:N19').getValues() }
+  })
+  expect(reopened).toEqual({ sortInfo: sorted.sortInfo, values: [['Value', 22, 11, 33]] })
+})
+
 test('custom range cancellation leaves content/history/selection unchanged and extended sorting keeps the original active column', async ({ page }) => {
   await seed(page)
   const name = page.getByRole('textbox', { name: '名称框', exact: true })

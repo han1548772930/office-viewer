@@ -4,7 +4,8 @@ import type { Disposable } from './events.ts'
 import { applyCellValue } from './model-utils.ts'
 import { workbookCommandGuard } from './workbook-command-guards.ts'
 import { assertNativeCellEdit, nativeRangeHasLocked } from '../features/sheet-protection/sheet-native-capabilities.ts'
-import { assertFormulaSpillContentEdit } from '../features/sheet-workbench/sheet-formula-spill-protection.ts'
+import { sheetFormulaSpillRanges } from '../features/sheet-workbench/sheet-formula-spill-protection.ts'
+import { sheetRangesIntersect } from '../features/sheet-workbench/sheet-range-command.ts'
 import { assertSheetRangeChangedValuesValid } from '../features/sheet-workbench/sheet-range-editor-validation.ts'
 import { prepareLegacyQueryRows, requireLegacyQueryRefreshTarget, sameLegacyQueryTarget, sheetLegacyQueryTargets,
   type SheetLegacyQueryTarget } from '../features/sheet-workbench/sheet-legacy-queries.ts'
@@ -50,7 +51,8 @@ export function canRefreshSheetLegacyQuery(api: OfficeStudio, input: SheetLegacy
   try {
     const { unitId, sheetId, workbook, sheet } = scope(api, input)
     const { range } = requireLegacyQueryRefreshTarget(workbook, sheet, input.name)
-    api.assertCanEditWorksheet(unitId, sheetId); api.assertCanViewRange(unitId, sheetId, range); api.assertCanEditRange(unitId, sheetId, range)
+    api.assertContentEditAllowed(unitId); api.assertCanEditWorksheet(unitId, sheetId)
+    api.assertCanViewRange(unitId, sheetId, range); api.assertCanEditRange(unitId, sheetId, range)
     return true
   } catch { return false }
 }
@@ -84,18 +86,20 @@ export function registerSheetLegacyQueryCommands(api: OfficeStudio): Disposable 
     const cancel = () => controller.abort(external?.reason)
     const check = () => {
       external?.throwIfAborted(); controller.signal.throwIfAborted(); guard?.()
-      if (api.isDisposed || api.isReadOnly || api.currentUserId !== userId || api.getWorkbookRevision(unitId) !== revision
+      if (api.isDisposed || api.isReadOnly || api.sheetLegacyQueryProvider !== provider || api.currentUserId !== userId || api.getWorkbookRevision(unitId) !== revision
         || api.getWorkbookModel(unitId) !== workbook || api.editor.history.captureSavepoint(unitId).generation !== generation
         || api.getWorkbookProtectionPermissionGeneration(unitId) !== protection || expectedRevision !== undefined && expectedRevision !== revision
         || input.unitId !== unitId || input.sheetId !== sheetId || input.name !== name || input.expectedRevision !== expectedRevision) {
         throw new Error('查询目标、权限或工作簿版本已更改，未写入结果。')
       }
-      api.assertContentReadAllowed(unitId); api.assertCanEditWorksheet(unitId, sheetId)
+      api.assertContentReadAllowed(unitId); api.assertContentEditAllowed(unitId); api.assertCanEditWorksheet(unitId, sheetId)
       api.assertCanViewRange(unitId, sheetId, range); api.assertCanEditRange(unitId, sheetId, range)
       if (!sameLegacyQueryTarget(requireLegacyQueryRefreshTarget(workbook, sheet, name), query)) throw new Error('查询的命名区域已更改。')
     }
     check()
-    assertFormulaSpillContentEdit(sheet, [range])
+    if (sheetFormulaSpillRanges(sheet).some(array => sheetRangesIntersect(array, range))) {
+      throw new Error('查询结果区与数组公式重叠。')
+    }
     if (sheet.nativeProtection?.flags.sheet === true && nativeRangeHasLocked(workbook, sheet, range)) {
       const access = api.nativeEditableRangeAccess(unitId)
       for (let row = range.startRow; row <= range.endRow; row++) for (let col = range.startCol; col <= range.endCol; col++) {
@@ -110,7 +114,7 @@ export function registerSheetLegacyQueryCommands(api: OfficeStudio): Disposable 
       check()
       if (result === null) return false
       const rows = prepareLegacyQueryRows(result, range)
-      const changed = await api.commitWorkbookAsync(unitId, '刷新旧版查询表', candidate => {
+      const changed = await api.commitWorkbookWithValidation(unitId, '刷新旧版查询表', candidate => {
         check()
         const target = candidate.sheets.find(item => item.id === sheetId)!
         for (let row = range.startRow; row <= range.endRow; row++) for (let col = range.startCol; col <= range.endCol; col++) {
@@ -121,8 +125,11 @@ export function registerSheetLegacyQueryCommands(api: OfficeStudio): Disposable 
           delete after.hyperlink
           target.cells[address] = after
         }
+      }, async (candidate, active) => {
+        active.assertCurrent()
         assertSheetRangeChangedValuesValid(sheet, candidate, sheetId, { userId, region: api.regionalSettings.region.value })
-      }, { expectedRevision: revision, expectedHistoryGeneration: generation, preserveStyleInheritance: true, assertCurrent: check })
+      }, { expectedRevision: revision, expectedHistoryGeneration: generation, preserveStyleInheritance: true,
+        signal: controller.signal, assertCurrent: check })
       if (changed) {
         const published = api.getWorkbookModel(unitId)
         api.publishObserverEvent('SheetValueChanged', () => ({ workbookId: unitId, sheetId, ranges: [{ unitId, sheetId,

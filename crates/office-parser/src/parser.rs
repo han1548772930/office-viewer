@@ -468,7 +468,7 @@ fn parse_document_impl(
     document.warnings.extend(bookmark_restoration.warnings);
     let native_bookmark_source = (!bookmark_restoration.unmapped.is_empty())
         .then(|| serde_json::json!({"version":1,"unmapped":bookmark_restoration.unmapped}));
-    let native_content_controls = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
+    let (native_content_controls, native_oform_source) = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
         let restoration = crate::document_content_controls::restore(&document, &source_model, zip)
             .map_err(|error| {
                 ParseFailure::office_file(format!(
@@ -480,9 +480,9 @@ fn parse_document_impl(
             &mut document,
             &restoration.controls,
         );
-        (!restoration.controls.is_empty()).then_some(restoration.controls)
+        ((!restoration.controls.is_empty()).then_some(restoration.controls), restoration.oform_source)
     } else {
-        None
+        (None, None)
     };
     let note_scope = crate::document_paragraph_source::canonical_scope(&source_model)
         .map_err(ParseFailure::office_file)?;
@@ -759,6 +759,7 @@ fn parse_document_impl(
             native_field_source,
             custom_xml_parts,
             native_content_controls,
+            native_oform_source,
             native_glossary,
             glossary_entries: glossary.entries,
             glossary_numbering_definitions: glossary.numbering,
@@ -1783,6 +1784,7 @@ fn sheet_payload(
     let view = metadata.sheet_view;
     SheetPayload {
         sort_info: None,
+        legacy_sort_hint: None,
         legacy_query_tables: Vec::new(),
         cell_threads: Vec::new(),
         cell_notes: if has_native_notes { Vec::new() } else {

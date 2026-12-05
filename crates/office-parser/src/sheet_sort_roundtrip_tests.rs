@@ -70,3 +70,58 @@ fn worksheet_autofilter_owns_the_matching_vertical_sort_once() {
         "icon"
     );
 }
+
+#[test]
+fn spreadsheetml_query_sort_hint_and_local_pivot_survive_native_xlsx_reopen() {
+    const NAME: &str = "spreadsheetml-query-pivot-2003.xml";
+    const LEGACY: &str = include_str!("../tests/fixtures/spreadsheetml-query-pivot-2003.xml");
+    let initial = serde_json::to_value(
+        crate::parser::parse_office_bytes(LEGACY.as_bytes(), NAME).expect("legacy workbook"),
+    ).expect("serialize legacy workbook");
+    let book = &initial["payload"]["data"];
+    let sheet = &book["sheets"][0];
+    let queries = json!([
+        {"name":"InventoryQuery","hasHeaders":true,"policy":"fixedOverwrite"},
+        {"name":"ComplexQuery","hasHeaders":true,"policy":"cacheOnly"},
+        {"name":"DisabledQuery","hasHeaders":true,"policy":"disabled"}
+    ]);
+    let hint = json!({"orientation":"topToBottom","caseSensitive":true,
+        "keys":[{"label":"Category","direction":"ascending"}]});
+    assert_eq!(sheet["legacyQueryTables"], queries);
+    assert_eq!(sheet["legacySortHint"], hint);
+    assert!(sheet["sortInfo"].is_null(), "a caption does not prescribe a native sort region");
+    assert_eq!(sheet["cells"][2]["value"], "B", "opening does not apply the hint");
+    assert_eq!(book["definedNames"][0]["refersTo"], "=Data!$A$1:$B$4");
+    let mut pivot = book["pivotTables"][0].clone();
+    assert_eq!(pivot["name"], "InventorySummary");
+    assert_eq!(pivot["fields"][1]["aggregation"], "sum");
+    pivot["source"]["subUnitId"] = json!("data");
+    pivot["anchor"]["subUnitId"] = json!("report");
+    let sheets = book["sheets"].as_array().expect("legacy sheets").iter().enumerate().map(|(index,sheet)| {
+        let cells = sheet["cells"].as_array().expect("legacy cells").iter().map(|cell| {
+            let row = cell["row"].as_u64().expect("row");
+            let col = cell["col"].as_u64().expect("column");
+            (format!("{row}:{col}"), json!({"value":cell["value"]}))
+        }).collect::<serde_json::Map<String, Value>>();
+        let mut result = json!({"id":if index == 0 {"data"} else {"report"}, "name":sheet["name"],"cells":cells});
+        if index == 0 {
+            result["legacyQueryTables"] = queries.clone();
+            result["legacySortHint"] = hint.clone();
+        }
+        result
+    }).collect::<Vec<_>>();
+    let (bytes, _) = office_writer::export_xlsx_bytes(&json!({"kind":"workbook", "sheets":sheets,
+        "pivotTables":[pivot], "metadata":{"spreadsheetMlSource":LEGACY,"definedNames":book["definedNames"]}}).to_string())
+        .expect("write native pivot and legacy compatibility state");
+    let xml = worksheet(&bytes);
+    assert!(!xml.contains("<sortState "), "the hint does not become a false native sort");
+    assert!(!xml.contains("example.invalid"), "connection is not published in the worksheet");
+    let reopened = parsed(&bytes);
+    let data = &reopened["payload"]["data"];
+    assert_eq!(data["sheets"][0]["legacySortHint"], hint);
+    assert_eq!(data["sheets"][0]["legacyQueryTables"], queries);
+    assert_eq!(data["spreadsheetMlSource"], LEGACY);
+    assert_eq!(data["definedNames"][0]["refersTo"].as_str().expect("query region").trim_start_matches('='), "Data!$A$1:$B$4");
+    assert_eq!(data["pivotTables"][0]["source"]["sheetName"], "Data");
+    assert_eq!(data["pivotTables"][0]["outputRange"], book["pivotTables"][0]["outputRange"]);
+}

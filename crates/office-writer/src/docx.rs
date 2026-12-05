@@ -1668,6 +1668,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             "The DOCX writer requires a document model.",
         ));
     }
+    control_writer::prepare_oform(package, &mut model)?;
     let mut revisions = revision_writer::Plan::from_model(&model)?;
     revisions.paragraphs.expand(&mut model)?;
     section_geometry::migrate_legacy_section_geometry(&mut model)?;

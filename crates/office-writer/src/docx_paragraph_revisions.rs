@@ -7,14 +7,14 @@ use std::mem;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::revision_writer::deleted_text;
+use super::CONTENT_NAMESPACES;
+use super::ExportError;
+use super::get;
 use super::revision_writer::Kind;
+use super::revision_writer::deleted_text;
 use super::source_xml;
 use super::source_xml::Content;
 use super::source_xml::Element;
-use super::ExportError;
-use super::CONTENT_NAMESPACES;
-use super::get;
 use super::xml_attribute;
 
 #[derive(Deserialize)]
@@ -43,21 +43,50 @@ fn invalid(detail: &str) -> ExportError {
 fn supported_runs(block: &Value) -> Result<&[Value], ExportError> {
     let metadata = get(block, "metadata");
     if !matches!(get(block, "type").as_str(), Some("paragraph" | "heading"))
-        || get(block, "children").as_array().is_some_and(|v| !v.is_empty())
-        || ["columns", "list", "checklist", "sectionBreak"].into_iter().any(|key| !get(block, key).is_null())
-        || ["nativeFieldSource", "nativeComplexInlineBreak", "officeEmbeddedDocBlock", "codeBlock"].into_iter().any(|key| !get(metadata, key).is_null()) {
+        || get(block, "children")
+            .as_array()
+            .is_some_and(|v| !v.is_empty())
+        || ["columns", "list", "checklist", "sectionBreak"]
+            .into_iter()
+            .any(|key| !get(block, key).is_null())
+        || [
+            "documentTextFields",
+            "nativeFieldSource",
+            "nativeComplexInlineBreak",
+            "officeEmbeddedDocBlock",
+            "codeBlock",
+        ]
+        .into_iter()
+        .any(|key| !get(metadata, key).is_null())
+    {
         return Err(invalid("whole revisions require ordinary body paragraphs"));
     }
-    get(block, "runs").as_array().map(Vec::as_slice).ok_or_else(|| invalid("missing paragraph runs"))
+    get(block, "runs")
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| invalid("missing paragraph runs"))
 }
 
 fn paragraph_block_id(block: &Value) -> Result<&str, ExportError> {
-    get(block, "id").as_str().filter(|id| !id.is_empty()).ok_or_else(|| invalid("missing paragraph ID"))
+    get(block, "id")
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| invalid("missing paragraph ID"))
 }
 
 impl Plan {
-    pub(super) fn add(&mut self, revision: ParagraphRevision, mark_id: u32, removed_units: &mut usize) -> Result<String, ExportError> {
-        let id = match (revision.kind, revision.block_id, revision.block, revision.before_block_id) {
+    pub(super) fn add(
+        &mut self,
+        revision: ParagraphRevision,
+        mark_id: u32,
+        removed_units: &mut usize,
+    ) -> Result<String, ExportError> {
+        let id = match (
+            revision.kind,
+            revision.block_id,
+            revision.block,
+            revision.before_block_id,
+        ) {
             (Kind::Insertion, Some(id), None, None) if !id.is_empty() => id,
             (Kind::Deletion, None, Some(block), Some(before)) if !before.is_empty() => {
                 let id = paragraph_block_id(&block)?.to_owned();
@@ -70,44 +99,85 @@ impl Plan {
             }
             _ => return Err(invalid("invalid paragraph revision owner")),
         };
-        let mark = Mark { id: mark_id, kind: revision.kind, author: revision.author, date: revision.date };
-        if self.marks.insert(id.clone(), mark).is_some() { return Err(invalid("duplicate paragraph owner")); }
+        let mark = Mark {
+            id: mark_id,
+            kind: revision.kind,
+            author: revision.author,
+            date: revision.date,
+        };
+        if self.marks.insert(id.clone(), mark).is_some() {
+            return Err(invalid("duplicate paragraph owner"));
+        }
         Ok(id)
     }
 
     /// Only the writer projection sees the deleted paragraphs. Feed these
     /// blocks through regular paragraph and source style generation.
     pub(super) fn expand(&mut self, model: &mut Value) -> Result<(), ExportError> {
-        if self.marks.is_empty() { return Ok(()); }
-        let blocks = model.get_mut("blocks").and_then(Value::as_array_mut).ok_or_else(|| invalid("missing body"))?;
+        if self.marks.is_empty() {
+            return Ok(());
+        }
+        let blocks = model
+            .get_mut("blocks")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| invalid("missing body"))?;
         let last = blocks.last().ok_or_else(|| invalid("empty body"))?;
-        if self.marks.contains_key(paragraph_block_id(last)?) { return Err(invalid("a revised mark cannot be the final body mark")); }
+        if self.marks.contains_key(paragraph_block_id(last)?) {
+            return Err(invalid("a revised mark cannot be the final body mark"));
+        }
         let mut seen = HashSet::new();
         let mut output = Vec::with_capacity(blocks.len() + self.deleted_ids.len());
         for block in mem::take(blocks) {
             let id = paragraph_block_id(&block)?;
-            if self.deleted_ids.contains(id) || !seen.insert(id.to_owned()) { return Err(invalid("duplicate live or deleted body paragraph")); }
+            if self.deleted_ids.contains(id) || !seen.insert(id.to_owned()) {
+                return Err(invalid("duplicate live or deleted body paragraph"));
+            }
             let runs = supported_runs(&block)?;
-            if self.marks.contains_key(id) { for run in runs { ordinary_text(run)?; } }
-            if let Some(deleted) = self.deleted.remove(id) { output.extend(deleted); }
+            if self.marks.contains_key(id) {
+                for run in runs {
+                    ordinary_text(run)?;
+                }
+            }
+            if let Some(deleted) = self.deleted.remove(id) {
+                output.extend(deleted);
+            }
             output.push(block);
         }
-        if !self.deleted.is_empty() || self.marks.keys().any(|id| !seen.contains(id) && !self.deleted_ids.contains(id)) {
+        if !self.deleted.is_empty()
+            || self
+                .marks
+                .keys()
+                .any(|id| !seen.contains(id) && !self.deleted_ids.contains(id))
+        {
             return Err(invalid("the revised paragraph or its successor is missing"));
         }
         *blocks = output;
         Ok(())
     }
 
-    pub(super) fn take(&mut self, id: &str) -> Option<Mark> { self.marks.remove(id) }
+    pub(super) fn take(&mut self, id: &str) -> Option<Mark> {
+        self.marks.remove(id)
+    }
 
-    pub(super) fn is_consumed(&self) -> bool { self.marks.is_empty() }
+    pub(super) fn is_consumed(&self) -> bool {
+        self.marks.is_empty()
+    }
 }
 
 fn ordinary_text(run: &Value) -> Result<&str, ExportError> {
     let metadata = get(run, "metadata");
-    if !get(run, "href").is_null() || ["link", "footnoteId", "endnoteId", "univerBodyCustomBlock", "univerBodyDrawingSource", "univerBodyHyperlinkSource"]
-        .into_iter().any(|key| !get(metadata, key).is_null()) {
+    if !get(run, "href").is_null()
+        || [
+            "link",
+            "footnoteId",
+            "endnoteId",
+            "univerBodyCustomBlock",
+            "univerBodyDrawingSource",
+            "univerBodyHyperlinkSource",
+        ]
+        .into_iter()
+        .any(|key| !get(metadata, key).is_null())
+    {
         return Err(invalid("revision run contains a relationship or anchor"));
     }
     deleted_text(run).ok_or_else(|| invalid("unsupported content in a revised paragraph"))
@@ -121,23 +191,41 @@ pub(super) struct Mark {
 }
 
 impl Mark {
-    fn tag(&self) -> &str { if self.kind == Kind::Insertion { "ins" } else { "del" } }
+    fn tag(&self) -> &str {
+        if self.kind == Kind::Insertion {
+            "ins"
+        } else {
+            "del"
+        }
+    }
 
     // ONLYOFFICE x2t core 17bd0351, DocxFormat/Logic/{ParagraphProperty,
     // RunProperty}.cpp: pPr owns the end-mark rPr; its ins/del is separate
     // from ins/del elements wrapping the actual runs in the paragraph.
     pub(super) fn properties(&self, properties: &str) -> Result<String, ExportError> {
-        let mut host = source_xml::parse_xml(&format!("<w:p {CONTENT_NAMESPACES}>{properties}</w:p>"), false).map_err(ExportError::invalid)?;
-        let Some(Content::Element(ref mut ppr)) = host.content.first_mut() else { return Err(invalid("missing w:pPr")); };
-        if !ppr.is_word("pPr") { return Err(invalid("invalid w:pPr")); }
+        let mut host = source_xml::parse_xml(
+            &format!("<w:p {CONTENT_NAMESPACES}>{properties}</w:p>"),
+            false,
+        )
+        .map_err(ExportError::invalid)?;
+        let Some(Content::Element(ppr)) = host.content.first_mut() else {
+            return Err(invalid("missing w:pPr"));
+        };
+        if !ppr.is_word("pPr") {
+            return Err(invalid("invalid w:pPr"));
+        }
         let mut change = Element::word(self.tag());
         change.set_word_attribute("id", self.id.to_string());
-        change.set_word_attribute("author", &self.author);
-        if let Some(date) = self.date.as_deref().filter(|date| !date.is_empty()) { change.set_word_attribute("date", date); }
+        change.set_word_attribute("author", self.author.as_str());
+        if let Some(date) = self.date.as_deref().filter(|date| !date.is_empty()) {
+            change.set_word_attribute("date", date);
+        }
         for content in &mut ppr.content {
             if let Content::Element(mark) = content {
                 if mark.is_word("rPr") {
-                    if mark.child("ins").is_some() || mark.child("del").is_some() { return Err(invalid("paragraph mark is already revised")); }
+                    if mark.child("ins").is_some() || mark.child("del").is_some() {
+                        return Err(invalid("paragraph mark is already revised"));
+                    }
                     let index = mark.content.iter().position(|child| matches!(child, Content::Element(child) if child.is_word("rPrChange"))).unwrap_or(mark.content.len());
                     mark.content.insert(index, Content::Element(change));
                     return Ok(ppr.render(None));
@@ -153,13 +241,44 @@ impl Mark {
 
     pub(super) fn content(&self, runs: &[Value], xml: String) -> Result<String, ExportError> {
         let mut nonempty = false;
-        for run in runs { nonempty |= !ordinary_text(run)?.is_empty(); }
-        if !nonempty { return Ok(xml); }
+        for run in runs {
+            nonempty |= !ordinary_text(run)?.is_empty();
+        }
+        let native =
+            source_xml::parse_xml(&format!("<w:p {CONTENT_NAMESPACES}>{xml}</w:p>"), false)
+                .map_err(ExportError::invalid)?;
+        if native.children().any(|run| {
+            !run.is_word("r")
+                || run.children().any(|child| {
+                    !["rPr", "t", "tab", "br", "noBreakHyphen", "softHyphen"]
+                        .iter()
+                        .any(|tag| child.is_word(tag))
+                })
+        }) {
+            return Err(invalid("revision content includes a non-text owner"));
+        }
+        if !nonempty {
+            return Ok(xml);
+        }
         let tag = self.tag();
-        let date = self.date.as_deref().filter(|value| !value.is_empty()).map_or_else(String::new, |value| format!(r#" w:date="{}""#, xml_attribute(value)));
+        let date = self
+            .date
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map_or_else(String::new, |value| {
+                format!(r#" w:date="{}""#, xml_attribute(value))
+            });
         let xml = if self.kind == Kind::Deletion {
-            xml.replace("<w:t ", "<w:delText ").replace("<w:t>", "<w:delText>").replace("</w:t>", "</w:delText>")
-        } else { xml };
-        Ok(format!(r#"<w:{tag} w:id="{}" w:author="{}"{date}>{xml}</w:{tag}>"#, self.id + 1, xml_attribute(&self.author)))
+            xml.replace("<w:t ", "<w:delText ")
+                .replace("<w:t>", "<w:delText>")
+                .replace("</w:t>", "</w:delText>")
+        } else {
+            xml
+        };
+        Ok(format!(
+            r#"<w:{tag} w:id="{}" w:author="{}"{date}>{xml}</w:{tag}>"#,
+            self.id + 1,
+            xml_attribute(&self.author)
+        ))
     }
 }

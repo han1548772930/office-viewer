@@ -14,7 +14,8 @@ import { documentFormCombLayoutContext } from './document-form-comb-layout'
 import {appendDocumentGroupImages} from './document-drawing-group-layout'
 import { DocumentNoteCapacityBacktracking } from './document-note-capacity'
 import { DocumentNoteConvergenceBudget } from './document-note-convergence'
-import { documentNoteFootprint, sameDocumentNoteFootprint } from './document-note-footprint'
+import { documentFootnoteSectionCapacity, documentNoteFootprint, sameDocumentNoteFootprint,
+  type DocumentFootnoteSectionCapacity } from './document-note-footprint'
 
 const EPSILON = 1e-6
 
@@ -56,7 +57,7 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
   bodyMarkers?: Map<string, ParagraphListMarker>): Generator<DocumentPaginationProgress, DocumentLayout> {
   const decorations = new DocumentNoteDecorationLayout(model, measurer)
   let referencePages = new Map<string, number>(), reservations = new Map<number, number>()
-  let notePages = new Map<string, readonly number[]>()
+  let notePages = new Map<string, readonly number[]>(), footnoteSectionCapacity = new Map<number, DocumentFootnoteSectionCapacity>()
   let footnoteNoticePages = new Set<number>(), endnoteNoticePages = new Set<number>()
   let separatorKinds = new Map<number, 'separator' | 'continuationSeparator'>()
   const referenceFloors = new Map<string, number>()
@@ -66,7 +67,7 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
   let output: DocumentLayout | undefined, stable = false
   for (;;) {
     const display = { ...documentNoteReferenceDisplay(labels), ...documentShapeLayoutContext(model), combControls: documentFormCombLayoutContext(model) }
-    const flow = new DocumentSectionFlow(model, { reservedPageBottom: reservations, referencePageFloors: referenceFloors })
+    const flow = new DocumentSectionFlow(model, { reservedPageBottom: reservations, referencePageFloors: referenceFloors, footnoteSectionCapacity })
     const result = createDocumentFlowResult(flow)
     const endnotes = new DocumentEndnoteLayout(model, measurer, labels, display, decorations, endnoteNoticePages, referencePages)
     yield* appendDocumentBlockSteps(model.blocks, flow, result, measurer, { textDisplay: display, markers: bodyMarkers,
@@ -106,6 +107,7 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
     if (backtrack) referenceFloors.set(backtrack.runId, backtrack.page)
     referencePages = actualPages; reservations = footnotes.reservations
     notePages = actualNotePages
+    footnoteSectionCapacity = documentFootnoteSectionCapacity(actualNotePages, actualLabels, actualPages, reservations)
     footnoteNoticePages = footnotes.noticePages; endnoteNoticePages = endnotes.noticePages; separatorKinds = footnotes.separatorKinds
     labels = actualLabels
   }

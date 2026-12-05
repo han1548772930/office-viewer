@@ -21,7 +21,7 @@ mod values;
 #[path = "xlsx_table_condition.rs"]
 mod table_condition;
 
-pub(super) use color::color_signature;
+pub(super) use color::{color_signature, register_differential_color};
 
 pub(super) fn snapshot_value(sheet: &SheetInput) -> Result<Value, ExportError> {
     let Some(filter) = &sheet.auto_filter else { return Ok(Value::Null); };

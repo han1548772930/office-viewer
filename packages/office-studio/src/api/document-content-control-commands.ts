@@ -32,6 +32,10 @@ export interface DocumentContentControlExecutionContext {
 
 type ControlInput = DocumentContentControlExecutionContext & { controlId: string }
 
+function formPermission(api: OfficeStudio & { getDocumentFormRoles?: (id: string) => readonly string[] | undefined }, documentId: string) {
+  return { documentId, userId: api.currentUserId, oformRoles: api.getDocumentFormRoles?.(documentId) }
+}
+
 function assertExecutionContext(api: OfficeStudio, input: DocumentContentControlExecutionContext, controlId?: string): DocumentModel {
   const model = api.getDocumentModel(input.unitId)
   if (!model) throw new Error(`Document not found: ${input.unitId}`)
@@ -70,7 +74,7 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
   api.registerCommand<DocumentContentControlExecutionContext, DocumentFormCompletionResult>('doc.command.complete-form', input => {
     readableFormModel(input)
     let validation: DocumentFormValidationResult | undefined
-    const permissionContext = { documentId: input.unitId, userId: api.currentUserId }
+    const permissionContext = formPermission(api, input.unitId)
     const changed = api.commitDocument(input.unitId, 'Complete document forms', model => {
       assertNativeDocumentProtectionAllows(model, 'fillForm')
       const before = cloneModel(model), protectedForm = effectiveNativeDocumentProtectionMode(before) === 'forms'
@@ -101,7 +105,7 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
         const control = getDocumentContentControl(model, input.controlId)
         if (!control) throw new RangeError('内容控件已删除。')
         assertNativeDocumentProtectionAllows(model, options.fill ? 'fillForm' : 'edit')
-        const permissionContext = { documentId: input.unitId, userId: api.currentUserId }
+        const permissionContext = formPermission(api, input.unitId)
         const protectedForm = effectiveNativeDocumentProtectionMode(model) === 'forms'
         const filled = new Set<string>()
         const assertValueWrite = protectedForm ? (candidate: DocumentModel, id: string) => {

@@ -52,7 +52,12 @@ pub(super) fn worksheet_filter_and_sort_xml(
             "native sort range exceeds the worksheet",
         ));
     }
-    let sort_xml = sort.to_xml(cell_ref).map_err(ExportError::invalid)?;
+    let sort_xml = sort
+        .to_xml(cell_ref, |by| {
+            let (fill, color) = by.rgb();
+            auto_filter::register_differential_color(registry, fill, color)
+        })
+        .map_err(ExportError::invalid)?;
     let owns_sort = matches!(
         sort.orientation,
         office_io_common::sheet_sort_state::Orientation::TopToBottom

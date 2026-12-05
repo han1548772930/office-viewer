@@ -591,7 +591,9 @@ pub fn validate(model: &Value, unit_id: &str, max_bytes: usize) -> Result<()> {
                 return Err(ApiError::invalid("A workbook needs 1–10000 sheets."));
             }
             let mut ids = std::collections::BTreeSet::new();
+            let mut messages = std::collections::BTreeSet::new();
             for sheet in sheets {
+                crate::sheet_thread_contract::validate_sheet(sheet, &mut messages)?;
                 let id = sheet
                     .get("id")
                     .and_then(Value::as_str)

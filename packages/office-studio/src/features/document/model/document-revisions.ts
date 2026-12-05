@@ -6,7 +6,7 @@ import { blockAtPoint, documentId, findDocumentBlock, runText, sliceRuns, textTa
 import { assertPendingParagraphRevisionsSurviveEdit, type DocumentParagraphRevision } from './document-paragraph-revisions'
 import { isDocumentTextBoundary } from './document-story'
 import { assertDocumentReviewProtectionCandidateSettings, DOCUMENT_REVIEW_ONLY_ERROR, isDocumentReviewOnly,
-  noteDocumentReviewProtectionReconciled } from './document-review-protection'
+  noteDocumentReviewProtectionReconciled, restrictedDocumentMutationKind } from './document-review-protection'
 import { assertProtectedDocumentContent, assertProtectedDocumentRunSurface } from './document-review-protected-content'
 
 interface DocumentRevisionAnchor {
@@ -298,8 +298,12 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   const hints = trackedEditHints.get(after)
   trackedEditHints.delete(after)
   locallyTrackedCandidates.delete(after)
+  // Form fills have sealed their content and have already checked existing
+  // revision anchors. Authoring preferences cannot add a new tracked edit.
+  if (restrictedDocumentMutationKind(after) === 'form') return
   if (reviewOnly && decidedCandidates.has(after)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
-  if (decidedCandidates.has(after) || !reviewOnly && before.metadata?.documentRevisions === undefined && actor.trackingOverride !== true) return
+  if (decidedCandidates.has(after) || !reviewOnly && before.metadata?.documentRevisions === undefined
+    && after.metadata?.documentRevisions === undefined && actor.trackingOverride !== true) return
   const oldState = documentRevisionState(before), state = documentRevisionState(after)
   if (reviewOnly && !equivalentModelData(oldState, state)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
   if (!equivalentModelData(oldState.paragraphs ?? [], state.paragraphs ?? [])) throw new Error('整段修订必须通过正式审阅事务修改。')

@@ -213,13 +213,14 @@ export interface SheetTableTotalsRowSource { version: 1; columns: Record<string,
 
 export interface SheetTableSortInfo {
   /** Stable authored column identities survive column reordering. */
-  criteria: Array<{ columnId: string; direction: SheetSortDirection }>
+  criteria: Array<{ columnId: string; direction: SheetSortDirection; by?: SheetSortPredicate }>
   locale?: string
 }
 
 export type SheetSortDirection = 'ascending' | 'descending'
 export type SheetSortOrientation = 'topToBottom' | 'leftToRight'
-export interface SheetSortCriterion { column: number; direction: SheetSortDirection }
+export type SheetSortPredicate = { kind: 'cellColor'; color: string | null } | { kind: 'fontColor'; color: string }
+export interface SheetSortCriterion { column: number; direction: SheetSortDirection; by?: SheetSortPredicate }
 /** SortState describes the applied data region; it never reorders cells on open. */
 export interface SheetWorksheetSortState {
   range: CellRange

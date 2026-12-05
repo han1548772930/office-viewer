@@ -40,6 +40,10 @@ function targets(before: SyncRecord, after: SyncRecord, path: SyncPath): Targets
       const owner = read(model, path.slice(0, index + 1))
       if (!record(owner)) continue
       if (typeof owner.id === 'string') result.entities.add(owner.id)
+      if (sheet && previous?.kind === 'key' && previous.value === 'cellThreads' && (segment.kind === 'id' || segment.kind === 'index')
+        && Number.isSafeInteger(owner.row) && Number.isSafeInteger(owner.col)) {
+        result.cells.push({ sheet, row: owner.row as number, column: owner.col as number }); cell = true
+      }
       for (const key of ['sheetId', 'hostSheetId']) if (typeof owner[key] === 'string') { result.sheets.add(owner[key]); result.broad.add(owner[key]) }
     }
     if (previous?.kind === 'key' && previous.value === 'cells' && segment.kind === 'key' && sheet) {

@@ -7,6 +7,7 @@ import { documentImageWrapBands, type DocumentImageObstacle } from './document-i
 import { documentSectionColumns, type DocumentSectionColumn } from '../model/document-section-columns'
 import { documentCompatibilityMode } from '../model/document-compatibility'
 import { documentKeepContentRequirement } from './document-pagination-rules'
+import type { DocumentFootnoteSectionCapacity } from './document-note-footprint'
 
 const EPSILON = 1e-6
 const equal = (left: number, right: number) => Math.abs(left - right) < EPSILON
@@ -26,6 +27,7 @@ export interface DocumentSectionFlowOptions {
   /** Internal replay starts at the real owner, without replaying earlier pages. */
   initialSectionId?: string
   reservedPageBottom?: ReadonlyMap<number, number>
+  footnoteSectionCapacity?: ReadonlyMap<number, DocumentFootnoteSectionCapacity>
   pageFrame?: (localIndex: number) => DocumentFlowPageFrame
   /** Pure counterpart: may compute geometry but must not allocate external pages or advance a host. */
   previewPageFrame?: (localIndex: number) => DocumentFlowPageFrame | undefined
@@ -685,6 +687,15 @@ export class DocumentSectionFlow {
     })
   }
 
+  /** ONLYOFFICE Word SDK 9.4.0 build 129, sdkjs/word/sdk-all.js:10563-10569
+   * (web-comp 99dbe255893b82fba46b82b337c571eb7d41f668): the continuous
+   * section and column balance branch requires the physical page's existing
+   * footnote columns to be empty. Authored section breaks stay continuous. */
+  get continuousSectionBlockedByFootnotes(): boolean {
+    const capacity = this.options.footnoteSectionCapacity?.get(this.page.index)
+    return !!capacity && (capacity.continuation || this.page.sections.some(section => capacity.referenceSections.has(section.sectionId)))
+  }
+
   startSection(sectionId: string, type: DocumentSectionBreakType): void {
     const config = this.settings.get(sectionId)
     if (!config) throw new RangeError(`Unknown document section: ${sectionId}`)
@@ -694,13 +705,15 @@ export class DocumentSectionFlow {
     const physicalCompatible = this.compatiblePage(config, false), marginsCompatible = this.compatiblePage(config, true)
     const bottom = this.section.y + this.section.usedHeight
     const columnsFit = config.columns.length > 0 && config.columns.every(column => column.width > 0)
-    const reusePageBoundary = !this.populatedPages.has(this.page.index) && this.boundary === 'page'
+    const blockedByFootnotes = sectionType === 'continuous' && this.continuousSectionBlockedByFootnotes
+    const reusePageBoundary = !blockedByFootnotes && !this.populatedPages.has(this.page.index) && this.boundary === 'page'
       && (sectionType === 'nextPage' || sectionType === 'continuous')
     this.config = config
     this.logicalPageNumber = config.pageNumberStart ?? previousNumber
     this.numberingStart = this.logicalPageNumber
 
-    if (!reusePageBoundary && sectionType === 'continuous' && physicalCompatible && columnsFit && bottom < this.page.content.y + this.page.content.height - EPSILON) {
+    if (!reusePageBoundary && !blockedByFootnotes && sectionType === 'continuous' && physicalCompatible && columnsFit
+      && bottom < this.section.y + this.section.height - EPSILON) {
       this.firstSectionPages.set(sectionId, this.page.index)
       this.activateSection(this.createSection(this.page, bottom))
       this.boundary = undefined

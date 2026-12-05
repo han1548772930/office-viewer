@@ -1,3 +1,4 @@
+import { normalizeSheetSortPredicate, sheetSortLevelKey } from './sheet-sort-predicate.ts'
 import type { CellRange, CellScalar, SheetFilterCriteria, SheetSortCriterion, SheetSortOrientation, SpreadsheetSheet, WorkbookModel } from '../../domain/model'
 import { cloneModel } from '../../domain/serialization'
 import { parseSheetAddress } from '../sheet-workbench/sheet-workbench'
@@ -206,12 +207,13 @@ function dataPanelOtherColumnPredicate(sheet: SpreadsheetSheet, range: CellRange
 }
 export function prepareDataPanelSort(range: CellRange, keys: readonly PanelSortKey[], orientation: SheetSortOrientation = 'topToBottom'): SheetSortCriterion[] {
   if (keys.length < 1 || keys.length > 64) throw new RangeError('请添加 1 至 64 个排序条件。')
-  const seen = new Set<number>(), { start, end } = dataPanelSortKeyBounds(range, orientation)
+  const seen = new Set<string>(), { start, end } = dataPanelSortKeyBounds(range, orientation)
   return keys.map((key) => {
-    if (!Number.isInteger(key.column) || key.column < start || key.column > end || seen.has(key.column)) throw new RangeError('排序字段必须位于数据区域内，且不能重复。')
+    const by = normalizeSheetSortPredicate(key.by), identity = sheetSortLevelKey(key.column, by)
+    if (!Number.isInteger(key.column) || key.column < start || key.column > end || seen.has(identity)) throw new RangeError('排序字段必须位于数据区域内，且不能重复。')
     if (key.direction !== 'ascending' && key.direction !== 'descending') throw new TypeError('排序方向无效。')
-    seen.add(key.column)
-    return { ...key }
+    seen.add(identity)
+    return { column: key.column, direction: key.direction, ...(by ? { by } : {}) }
   })
 }
 

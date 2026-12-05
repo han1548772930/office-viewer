@@ -252,6 +252,10 @@ impl WorksheetAxisPlan {
         if !sheet.legacy_query_tables.is_empty() {
             state["legacyQueryTables"] = json!(sheet.legacy_query_tables);
         }
+        if let Some(hint) = sheet.legacy_sort_hint.as_ref().filter(|_| sheet.sort_info.is_none()) {
+            hint.validate().map_err(ExportError::invalid)?;
+            state["legacySortHint"] = json!(hint);
+        }
         let state = state.to_string();
         if state.len() > 32 * 1024 * 1024 { return Err(ExportError::invalid("worksheet pixel/filter snapshot exceeds the parser's 32 MiB budget")); }
         Ok(format!("<ext uri=\"{}\"><ov:axisDimensions xmlns:ov=\"{}\" version=\"1\" fingerprint=\"{}\">{}</ov:axisDimensions></ext>",

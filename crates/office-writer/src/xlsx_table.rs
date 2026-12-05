@@ -64,7 +64,11 @@ pub(crate) struct TableInput {
 pub(crate) struct TableSortInput { pub(crate) criteria: Vec<TableSortCriterion>, pub(crate) locale: Option<String> }
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct TableSortCriterion { pub(crate) column_id: String, pub(crate) direction: office_io_common::table_view::SortDirection }
+pub(crate) struct TableSortCriterion {
+    pub(crate) column_id: String,
+    pub(crate) direction: office_io_common::table_view::SortDirection,
+    pub(crate) by: Option<office_io_common::sheet_sort_state::SortPredicate>,
+}
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -246,7 +250,7 @@ pub(crate) fn write(table: &TableInput, id: u32, sheet: &SheetInput, registry: &
     root.replace_children(|child| source::spreadsheet(child, "tableStyleInfo"), vec![style]);
     patch_filter(&mut root, table, &original_order, sheet, registry, warnings)?;
     sort::patch(&mut root, original_geometry.as_ref(), table, &original_order)?;
-    view::patch_sort(&mut root, table, warnings)?;
+    view::patch_sort(&mut root, table, registry, warnings)?;
     root.order_children(&["autoFilter", "sortState", "tableColumns", "tableStyleInfo", "extLst"]);
     patch_filter_snapshot(&mut root, table, registry)?;
     view::patch_snapshot(&mut root, table, registry)?;

@@ -2,7 +2,7 @@ use office_io_common::{conditional_format_xml::{self as xml, Element}, sheet_tab
 use super::{TableInput, bounds};
 use crate::{ExportError, ExportWarning};
 
-pub(super) fn patch_sort(root: &mut Element, table: &TableInput, warnings: &mut Vec<ExportWarning>) -> Result<(), ExportError> {
+pub(super) fn patch_sort(root: &mut Element, table: &TableInput, registry: &mut super::super::StyleRegistry, warnings: &mut Vec<ExportWarning>) -> Result<(), ExportError> {
     let Some(sort) = &table.sort_info else { return Ok(()); };
     root.replace_children(|node| source::spreadsheet(node, "sortState"), vec![]);
     if let Some(filter) = root.child_mut("autoFilter") { filter.replace_children(|node| source::spreadsheet(node, "sortState"), vec![]); }
@@ -17,9 +17,15 @@ pub(super) fn patch_sort(root: &mut Element, table: &TableInput, warnings: &mut 
     state.set_attr("ref", reference(c1, c2));
     for criterion in &sort.criteria {
         let index = table.columns.iter().position(|column| column.id == criterion.column_id).ok_or_else(|| ExportError::invalid("TABLE_SORT_INVALID: missing sort column identity"))?;
-        if !seen.insert(index) { return Err(ExportError::invalid("TABLE_SORT_INVALID: duplicate sort column")); }
+        if !seen.insert(office_io_common::sheet_sort_state::level_identity(index, criterion.by.as_ref())) { return Err(ExportError::invalid("TABLE_SORT_INVALID: duplicate sort level")); }
         let mut condition = Element::new(xml::MAIN_NAMESPACE, "sortCondition"); condition.set_attr("ref", reference(c1 + index as u32, c1 + index as u32));
         condition.set_attr("descending", if matches!(criterion.direction, contract::SortDirection::Descending) { "1" } else { "0" });
+        if let Some(by) = &criterion.by {
+            let (fill, color) = by.rgb();
+            condition.set_attr("sortBy", by.native_kind().map_err(ExportError::invalid)?);
+            let dxf = super::super::auto_filter::register_differential_color(registry, fill, color).map_err(ExportError::invalid)?;
+            condition.set_attr("dxfId", dxf.to_string());
+        }
         state.push(condition);
     }
     if sort.locale.is_some() { warnings.push(ExportWarning::new("TABLE_SORT_LOCALE", "Native table sort metadata retains key directions; the authored locale is stored in the project extension because Office collation is application-dependent.")); }
@@ -38,7 +44,7 @@ pub(super) fn patch_snapshot(root: &mut Element, table: &TableInput, registry: &
         .ok_or_else(|| ExportError::invalid("TABLE_VIEW_INVALID: unprepared column identity"))).collect::<Result<Vec<_>, _>>()?;
     let sort_info = table.sort_info.as_ref().map(|sort| {
         let criteria = sort.criteria.iter().map(|criterion| table.columns.iter().find(|column| column.id == criterion.column_id).and_then(|column| column.office_column_id)
-            .map(|office_column_id| contract::SortCriterion { office_column_id, direction: criterion.direction })
+            .map(|office_column_id| contract::SortCriterion { office_column_id, direction: criterion.direction, by: criterion.by.clone() })
             .ok_or_else(|| ExportError::invalid("TABLE_SORT_INVALID: missing sort column identity"))).collect::<Result<Vec<_>, _>>()?;
         Ok::<_, ExportError>(contract::SortInfo { criteria, locale: sort.locale.clone() })
     }).transpose()?;

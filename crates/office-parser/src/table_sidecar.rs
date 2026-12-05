@@ -105,7 +105,7 @@ fn sheet_namespace(node: &Element) -> bool {
 
 fn read_tables(bytes: &[u8]) -> Result<TableSidecar, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| format!("TABLE_SOURCE_INVALID: {error}"))?;
-    let mut tables = Vec::new(); let mut warnings = Vec::new(); let mut native_ids = BTreeSet::new(); let mut names = BTreeSet::new();
+    let mut tables = Vec::new(); let mut color_sorts = Vec::new(); let mut warnings = Vec::new(); let mut native_ids = BTreeSet::new(); let mut names = BTreeSet::new();
     let parts = xlsx_parts::workbook_parts(&mut archive)?;
     // A workbook can have a custom catalog even when it currently has no tables.
     let theme_resources = themes::TableThemes::read(&mut archive, &parts.workbook_path)?;
@@ -240,6 +240,9 @@ fn read_tables(bytes: &[u8]) -> Result<TableSidecar, String> {
                     if let Some(source) = resources.source(&style_name, &mut warnings)? { value["nativeStyleSource"] = json!(source); }
                 }
             }
+            if let Some(sort) = table.child("sortState").or_else(|| table.child("autoFilter").and_then(|filter| filter.child("sortState")))
+                && sort.children.iter().any(|key| matches!(key.attribute_ns("", "sortBy"), Some("cellColor" | "fontColor")))
+            { color_sorts.push((tables.len(), filter_node(sort))); }
             tables.push(value);
             if tables.len() > 24_576 { return Err("TABLE_SOURCE_LIMIT: too many table identities".into()); }
         }
@@ -258,10 +261,15 @@ fn read_tables(bytes: &[u8]) -> Result<TableSidecar, String> {
     }
     let nodes = tables.iter().filter_map(|table| table.get("nativeAutoFilter")).cloned()
         .map(serde_json::from_value::<office_io_common::OfficeFilterNode>).collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
-    let colors = match crate::sheet_filter_color::referenced_ids(nodes.iter()).and_then(|ids| crate::sheet_filter_color::FilterColors::read(&mut archive, &ids)) {
+    let colors = match crate::sheet_filter_color::referenced_ids(nodes.iter().chain(color_sorts.iter().map(|(_, node)| node))).and_then(|ids| crate::sheet_filter_color::FilterColors::read(&mut archive, &ids)) {
         Ok(colors) => colors,
         Err(error) => { warnings.push(error.clone()); crate::sheet_filter_color::FilterColors::failed(error) }
     };
+    for (index, node) in color_sorts {
+        if let Err(error) = view::restore_color_sort(&node, &mut tables[index], &colors) {
+            warnings.push(format!("TABLE_SORT_UNPROJECTED: {}: {error}; native table source is retained", tables[index]["name"]));
+        }
+    }
     let default_font = theme_resources.default_font();
     warnings.extend(theme_resources.warnings().iter().cloned());
     let range_themes = theme_resources.catalog(); let range_theme_order = theme_resources.catalog_order();

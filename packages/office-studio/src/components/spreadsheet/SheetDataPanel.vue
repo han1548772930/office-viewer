@@ -23,7 +23,7 @@ import SheetTableConfigFields from './SheetTableConfigFields.vue'
 import SheetTableConvertFields from './SheetTableConvertFields.vue'
 import type { SheetTableConfigPublication } from '../../features/sheet-tables/sheet-table-config.ts'
 import { sheetTableConditionDraft, sheetTableConditionInfoFromDraft } from '../../features/sheet-tables/sheet-table-condition-draft.ts'
-import { sheetFilterColumnHiddenRows } from '../../features/sheet-sort-filter/sort-filter-engine.ts'
+import { sheetFilterColumnHiddenRows, sheetSortPalette } from '../../features/sheet-sort-filter/sort-filter-engine.ts'
 import { SHEET_TABLE_FILTER_COMMANDS, sheetTableAutoFilterRange, sheetTableDataRows, sheetTableFilterSource } from '../../features/sheet-tables/sheet-table-filter.ts'
 import { SHEET_TABLE_COLUMN_COMMANDS, SheetTableColumnMergeConfirmationError, type SheetTableColumnCommandInput,
   type SheetTableColumnPublication } from '../../features/sheet-tables/sheet-table-columns.ts'
@@ -72,7 +72,38 @@ const fieldOptions = computed(() => fields.value.map(field => ({ label: field.la
 const sortBounds = computed(() => range.value && dataPanelSortKeyBounds(range.value, sortOrientation.value))
 const numericRowKeys = computed(() => !props.tableId && sortOrientation.value === 'leftToRight' && sortBounds.value
   ? sortBounds.value.end - sortBounds.value.start >= 16_384 : false)
-const sortKeyLimit = computed(() => sortBounds.value ? Math.min(64, sortBounds.value.end - sortBounds.value.start + 1) : 0)
+const sortKeyLimit = computed(() => sortBounds.value ? 64 : 0)
+const sortMethods = [{ label: '单元格值', value: 'value' }, { label: '单元格颜色', value: 'cellColor' }, { label: '字体颜色', value: 'fontColor' }]
+const sortValueDirections = [{ label: '升序', value: 'ascending' }, { label: '降序', value: 'descending' }]
+const sortColorDirections = computed(() => [{ label: sortOrientation.value === 'leftToRight' ? '置于左侧' : '置于顶部', value: 'ascending' },
+  { label: sortOrientation.value === 'leftToRight' ? '置于右侧' : '置于底部', value: 'descending' }])
+const sortPalettes = computed(() => {
+  const current = sheet.value, selected = range.value, book = props.studio.getWorkbookModel(props.workbookId)
+  const palettes = new Map<number, ReturnType<typeof sheetSortPalette>>()
+  if (!current || !selected || !book || mode.value !== 'sort') return palettes
+  for (const key of keys.value) if (key.by && !palettes.has(key.column)) palettes.set(key.column, sheetSortPalette(current, selected, key.column,
+    { orientation: sortOrientation.value, hasHeader: hasHeader.value }, book))
+  return palettes
+})
+function sortColorOptions(key: PanelSortKey) {
+  const colors = sortPalettes.value.get(key.column)
+  const values = new Set(key.by?.kind === 'fontColor' ? (colors?.text ?? []) : (colors?.fill ?? []))
+  if (key.by) values.add(key.by.color)
+  return [...values].map(color => ({ label: color ?? '无填充颜色', value: color ?? 'none', color }))
+}
+function changeSortMethod(key: PanelSortKey, method: unknown): void {
+  if (method === 'value') { delete key.by; return }
+  if (method !== 'cellColor' && method !== 'fontColor') return
+  key.by = method === 'cellColor' ? { kind: method, color: null } : { kind: method, color: '#000000' }
+  const palette = sortPalettes.value.get(key.column)
+  if (key.by.kind === 'cellColor') key.by.color = palette?.fill.values().next().value ?? null
+  else key.by.color = palette?.text.values().next().value ?? '#000000'
+}
+function changeSortColor(key: PanelSortKey, color: unknown): void {
+  if (!key.by || typeof color !== 'string') return
+  if (color === 'none' && key.by.kind === 'cellColor') key.by.color = null
+  else if (/^#[0-9a-f]{6}$/i.test(color)) key.by.color = color
+}
 const filterOptions = computed(() => [{ label: '按值选择', value: 'values' }, { label: '按条件筛选', value: 'condition' },
   { label: '自定义复合条件', value: 'compound' }, { label: '按颜色筛选', value: 'color' },
   ...(props.tableId || kind.value === 'tableCondition' ? [{ label: '表格日期、动态与逻辑条件', value: 'tableCondition' }] : [])])
@@ -268,7 +299,7 @@ watch([() => props.open, () => props.studio, () => props.workbookId, () => props
       hasHeader.value = table.value.showHeaderRow; sortRangeReady.value = true
       keys.value = (table.value.sortInfo?.criteria ?? []).flatMap(key => {
         const index = table.value!.columns.findIndex(column => column.id === key.columnId)
-        return index < 0 ? [] : [{ column: table.value!.range.startCol + index, direction: key.direction }]
+        return index < 0 ? [] : [{ column: table.value!.range.startCol + index, direction: key.direction, ...(key.by ? { by: { ...key.by } } : {}) }]
       })
       locale.value = table.value.sortInfo?.locale ?? 'zh-CN'
       if (!keys.value.length) keys.value = [{ column: column.value, direction: 'ascending' }]
@@ -412,10 +443,10 @@ function toggleColor(item: DataPanelColor, target: 'fill' | 'text'): void {
 function addSortKey(): void {
   const bounds = sortBounds.value
   if (controlsDisabled.value || !bounds || keys.value.length >= sortKeyLimit.value) return
-  const used = new Set(keys.value.map(key => key.column))
+  const used = new Set(keys.value.filter(key => !key.by).map(key => key.column))
   let column = bounds.start
-  while (used.has(column)) column++
-  if (column <= bounds.end) keys.value.push({ column, direction: 'ascending' })
+  while (column <= bounds.end && used.has(column)) column++
+  keys.value.push({ column: column <= bounds.end ? column : bounds.start, direction: 'ascending' })
 }
 function changeSortRow(key: PanelSortKey, value: string | number | null): void {
   if (typeof value === 'number' && Number.isSafeInteger(value)) key.column = value - 1
@@ -533,12 +564,14 @@ async function applySort(): Promise<void> {
         <FormItem :label="sortOrientation === 'leftToRight' ? '数据包含标题列' : '数据包含标题行'"><Switch v-model:checked="hasHeader" :aria-label="sortOrientation === 'leftToRight' ? '排序包含标题列' : '排序包含标题行'" :disabled="controlsDisabled || !!table" /></FormItem>
         <FormItem v-if="!table" label="区分大小写"><Switch v-model:checked="sortCaseSensitive" aria-label="排序区分大小写" :disabled="controlsDisabled" /></FormItem>
         <FormItem label="比较语言" name="sort-locale"><Select v-model:value="locale" aria-label="排序比较语言" :disabled="controlsDisabled" :options="[{ label: '中文', value: 'zh-CN' }, { label: '英语', value: 'en-US' }]" /></FormItem>
-        <div v-for="(key, index) in keys" :key="index" class="data-sort-key">
+        <div v-for="(key, index) in keys" :key="index" class="data-sort-key" :class="{ 'data-sort-key-color': key.by }">
           <FormItem class="data-sort-item" :label="`${sortOrientation === 'leftToRight' ? '排序行键' : '排序列键'} ${index + 1}`" :html-for="`${formId}-field-${index}`">
             <InputNumber v-if="numericRowKeys && sortBounds" :id="`${formId}-field-${index}`" :value="key.column + 1" :min="sortBounds.start + 1" :max="sortBounds.end + 1" :precision="0" aria-label="排序行号" :disabled="controlsDisabled" @update:value="value => changeSortRow(key, value ?? null)" />
             <Select v-else :id="`${formId}-field-${index}`" v-model:value="key.column" aria-label="排序键" :disabled="controlsDisabled" :options="fieldOptions" />
           </FormItem>
-          <FormItem class="data-sort-item" :label="`排序方向 ${index + 1}`" :html-for="`${formId}-direction-${index}`"><Select :id="`${formId}-direction-${index}`" v-model:value="key.direction" :aria-label="`排序方向 ${index + 1}`" :disabled="formDisabled" :options="[{ label: '升序', value: 'ascending' }, { label: '降序', value: 'descending' }]" /></FormItem>
+          <FormItem class="data-sort-item" :label="`排序依据 ${index + 1}`"><Select :value="key.by?.kind ?? 'value'" :aria-label="`排序依据 ${index + 1}`" :disabled="controlsDisabled" :options="sortMethods" @update:value="value => changeSortMethod(key, value)" /></FormItem>
+          <FormItem v-if="key.by" class="data-sort-item" :label="`排序颜色 ${index + 1}`"><Select :value="key.by.color ?? 'none'" :aria-label="`排序颜色 ${index + 1}`" :disabled="controlsDisabled" :options="sortColorOptions(key)" @update:value="value => changeSortColor(key, value)" /></FormItem>
+          <FormItem class="data-sort-item" :label="`排序方向 ${index + 1}`" :html-for="`${formId}-direction-${index}`"><Select :id="`${formId}-direction-${index}`" v-model:value="key.direction" :aria-label="`排序方向 ${index + 1}`" :disabled="controlsDisabled" :options="key.by ? sortColorDirections : sortValueDirections" /></FormItem>
           <Button :aria-label="`移除排序条件 ${index + 1}`" :disabled="controlsDisabled || keys.length === 1" @click="keys.splice(index, 1)">移除</Button>
         </div>
         <div class="data-actions"><Button :disabled="controlsDisabled || keys.length >= sortKeyLimit" @click="addSortKey">添加排序条件</Button><Button type="primary" :disabled="controlsDisabled" :loading="busy" @click="applySort">应用排序</Button><Button v-if="busy" :disabled="composing" @click="controller?.abort()">取消排序</Button></div>
@@ -564,7 +597,8 @@ async function applySort(): Promise<void> {
 .data-color-swatch { display: inline-block; box-sizing: border-box; width: 14px; height: 14px; margin-inline-end: 6px; vertical-align: -2px; border: 1px solid var(--data-border); }
 .data-value-tree { width: 100%; min-width: 0; border: 1px solid var(--data-border); border-radius: 4px; }
 .data-value-count { color: v-bind('token.colorTextSecondary'); }
-.data-sort-key { display: grid; grid-template-columns: minmax(0, 1fr) 110px auto; gap: 8px; }
+.data-sort-key { display: grid; grid-template-columns: minmax(0, 1fr) 115px 95px auto; gap: 8px; }
+.data-sort-key-color { grid-template-columns: minmax(0, 1fr) 115px minmax(92px, 1fr) 95px auto; }
 .data-sort-item :deep(.ant-form-item-label) { position: absolute; width: 1px; height: 1px; overflow: hidden; white-space: nowrap; clip-path: inset(50%); }
 .data-error { margin: 0; color: var(--data-error); }
 .sheet-data-panel p { margin: 0; font-size: 12px; line-height: 1.6; }

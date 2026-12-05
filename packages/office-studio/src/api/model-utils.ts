@@ -50,6 +50,9 @@ import { documentShapeFieldsFromInput } from './document-shape-input.ts'
 import { initializeWorkbookCellStyles, normalizeSheetStyleInput, resolveSheetCellStyle, resolveSheetStyleSource, setSheetCellStyleProperties,
   type SheetStyleContext, type SheetStyleInput, type SheetStyleSheet } from '../features/sheet-workbench/sheet-style-inheritance.ts'
 import { applySheetPublicAxisInput } from '../features/sheet-workbench/sheet-public-axis.ts'
+import { normalizeLegacySortHint, normalizeWorksheetSortState } from '../parser/workbookSortState.ts'
+import { normalizeWorkbookAutoFilter } from '../parser/workbookAutoFilter.ts'
+import { normalizeLegacyQueryTables } from '../features/sheet-workbench/sheet-legacy-queries.ts'
 import { normalizeWorkbookSparkline } from '../parser/workbookSparkline.ts'
 import { importWorkbookSparklineResources } from '../features/sparkline/sparkline-resources.ts'
 import { importWorkbookOutlineResources } from './workbook-outline-resources.ts'
@@ -81,6 +84,22 @@ export type ApiCellValue = CellScalar | ApiCellData
 
 export function clone<T>(value: T): T {
   return cloneModel(value)
+}
+
+/** Rebuild the bounded, detached state for model and public-snapshot input. */
+function restoreWorksheetDataToolState(sheet: SpreadsheetSheet, input: Partial<SpreadsheetSheet>): void {
+  const sortInfo = normalizeWorksheetSortState(input.sortInfo), legacySortHint = normalizeLegacySortHint(input.legacySortHint)
+  const queries = normalizeLegacyQueryTables(input.legacyQueryTables)
+  if (sortInfo) sheet.sortInfo = sortInfo
+  else delete sheet.sortInfo
+  if (legacySortHint) sheet.legacySortHint = legacySortHint
+  else delete sheet.legacySortHint
+  if (queries.length) sheet.legacyQueryTables = queries
+  else delete sheet.legacyQueryTables
+  const lastRow = Math.max(sortInfo?.range.endRow ?? -1, sheet.autoFilter?.range.endRow ?? -1)
+  const lastColumn = Math.max(sortInfo?.range.endCol ?? -1, sheet.autoFilter?.range.endCol ?? -1)
+  sheet.rowCount = Math.max(sheet.rowCount ?? DEFAULT_SHEET_ROW_COUNT, lastRow + 1)
+  sheet.columnCount = Math.max(sheet.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT, lastColumn + 1)
 }
 
 export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
@@ -125,6 +144,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
     for (const records of [sheet.cellNotes, sheet.cellThreads]) for (const { row, col } of records ?? []) {
       sheet.rowCount = Math.max(sheet.rowCount, row + 1); sheet.columnCount = Math.max(sheet.columnCount, col + 1)
     }
+    restoreWorksheetDataToolState(sheet, model.sheets[index] ?? sheet)
     sheet.columnWidths ||= {}
     sheet.rowHeights ||= {}
     setSheetFreeze(sheet, readSheetFreeze(sheet))
@@ -321,6 +341,8 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   if (shapes !== undefined) sheet.shapes = shapes
   if (input.backgroundImage !== undefined) sheet.backgroundImage = sheetBackgroundImageFromPublic(input.backgroundImage)
   applySheetPublicAxisInput(sheet, input)
+  if (input.autoFilter !== undefined) sheet.autoFilter = normalizeWorkbookAutoFilter(input.autoFilter)
+  restoreWorksheetDataToolState(sheet, input)
   if (input.rowStyleSpans) sheet.rowStyleSpans = clone(input.rowStyleSpans)
   if (input.columnStyleSpans) sheet.columnStyleSpans = clone(input.columnStyleSpans)
   if (input.rowStylePriority !== undefined) sheet.rowStylePriority = input.rowStylePriority

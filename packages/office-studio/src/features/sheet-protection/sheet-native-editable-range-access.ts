@@ -4,6 +4,19 @@ import { cloneModel } from '../../domain/serialization.ts'
 import { effectiveNativeEditableRanges, hasEditableRangePassword, nativeEditableRangeName, type NativeSheetEditableRange } from '../../domain/sheet-native-editable-ranges.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 
+/** Trusted host bridge for a verified Windows/enterprise identity mapping.
+ * Descriptors are authored data: the host must use its signed-in principal and
+ * an explicit policy; never grant access from a display name or descriptor alone. */
+export interface NativeSheetRangeIdentityRequest {
+  unitId: string
+  sheetId: string
+  userId: string
+  name: string
+  ranges: readonly Readonly<CellRange>[]
+  securityDescriptors: readonly string[]
+}
+export type NativeSheetRangeIdentityProvider = (request: Readonly<NativeSheetRangeIdentityRequest>) => boolean
+
 export type NativeEditableRangeAccess = (sheet: SpreadsheetSheet, range: NativeSheetEditableRange) => boolean
 const contains = (range: CellRange, row: number, col: number) => row >= range.startRow && row <= range.endRow && col >= range.startCol && col <= range.endCol
 

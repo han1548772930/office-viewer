@@ -1,5 +1,6 @@
 import type { SheetLegacySortHint, SheetSortDirection, SheetSortOrientation, SheetWorksheetSortState } from '../domain/model.ts'
 import { assertSheetCommandRanges } from '../features/sheet-workbench/sheet-range-command.ts'
+import { normalizeSheetSortPredicate, sheetSortLevelKey } from '../features/sheet-sort-filter/sheet-sort-predicate.ts'
 import { array, finite, record } from './validation.ts'
 
 function orientation(value: unknown): SheetSortOrientation | undefined {
@@ -19,11 +20,14 @@ export function normalizeWorksheetSortState(value: unknown): SheetWorksheetSortS
   try { assertSheetCommandRanges([range]) } catch { return undefined }
   const start = axis === 'leftToRight' ? range.startRow : range.startCol
   const end = axis === 'leftToRight' ? range.endRow : range.endCol
-  const criteria: SheetWorksheetSortState['criteria'] = [], seen = new Set<number>()
+  const criteria: SheetWorksheetSortState['criteria'] = [], seen = new Set<string>()
   for (const item of keys) {
     const key = record(item), column = finite(key.column, -1), order = direction(key.direction)
-    if (!order || !Number.isSafeInteger(column) || column < start || column > end || seen.has(column)) return undefined
-    criteria.push({ column, direction: order }); seen.add(column)
+    let by: ReturnType<typeof normalizeSheetSortPredicate>
+    try { by = normalizeSheetSortPredicate(key.by) } catch { return undefined }
+    const identity = sheetSortLevelKey(column, by)
+    if (!order || !Number.isSafeInteger(column) || column < start || column > end || seen.has(identity)) return undefined
+    criteria.push({ column, direction: order, ...(by ? { by } : {}) }); seen.add(identity)
   }
   return { range, orientation: axis, criteria, caseSensitive: state.caseSensitive }
 }
@@ -35,7 +39,7 @@ export function normalizeLegacySortHint(value: unknown): SheetLegacySortHint | u
   const keys: SheetLegacySortHint['keys'] = []
   for (const item of raw) {
     const key = record(item), order = direction(key.direction)
-    if (!order || typeof key.label !== 'string' || !key.label.trim() || key.label.length > 256) return undefined
+    if (!order || typeof key.label !== 'string' || !key.label.trim() || new TextEncoder().encode(key.label).byteLength > 256) return undefined
     keys.push({ label: key.label.trim(), direction: order })
   }
   return { keys, orientation: axis, caseSensitive: state.caseSensitive }

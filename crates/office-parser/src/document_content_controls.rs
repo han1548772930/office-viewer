@@ -23,10 +23,14 @@ use crate::{
     document_story_source::{SourceAddress, SourceStory, collect, stories},
 };
 
+#[path = "document_oform_roles.rs"]
+mod oform;
+
 #[derive(Default)]
 pub(crate) struct Restoration {
     pub controls: Vec<NativeDocumentContentControl>,
     pub warnings: Vec<String>,
+    pub oform_source: Option<Value>,
 }
 
 /// An otherwise empty physical continuation can still be an editable SDT host.
@@ -500,6 +504,7 @@ struct ParagraphCursor {
 struct Walker<'a> {
     xml: &'a str,
     story: &'a SourceStory<'a>,
+    roles: &'a oform::Roles,
     sources: &'a HashMap<String, ControlSourceEntry>,
     used_sources: &'a mut HashSet<String>,
     paragraphs: HashMap<usize, (String, String)>,
@@ -700,6 +705,33 @@ impl Walker<'_> {
                 }));
                 value = Value::Object(merged);
             }
+            // The native attribute declares a kind of field, not a completed
+            // signature. Read it after merging so the authored cache cannot
+            // invent a signature field or conceal one returned by Office.
+            let signature_picture = value["type"].as_str() == Some("picture")
+                && child(node, "sdtPr")
+                    .and_then(|properties| child(properties, "picture"))
+                    .and_then(|picture| word_attribute(picture, "signature"))
+                    .is_some_and(|flag| on_off(Some(flag)));
+            if signature_picture {
+                let metadata = &mut value["metadata"];
+                if !metadata.is_object() {
+                    *metadata = json!({});
+                }
+                metadata["nativeSignatureForm"] = json!(true);
+            } else if let Some(metadata) = value.get_mut("metadata").and_then(Value::as_object_mut)
+            {
+                metadata.remove("nativeSignatureForm");
+            }
+            // Role ownership is proved by native relationships, not by the authored property cache.
+            let role = self.roles.field_role(child(node, "sdtPr"), self.story.story == "body");
+            if let Some(role) = role {
+                let metadata = &mut value["metadata"];
+                if !metadata.is_object() { *metadata = json!({}); }
+                metadata["nativeOformRole"] = role;
+            } else if let Some(metadata) = value.get_mut("metadata").and_then(Value::as_object_mut) {
+                metadata.remove("nativeOformRole");
+            }
             let row_range = self.table.as_ref().and_then(|table| {
                 let (source, node) = content?;
                 let row_indexes = content_children(source, node, "tr", &scope(source, &namespaces))
@@ -871,7 +903,15 @@ pub(crate) fn restore(
     let mut source_bytes = 0usize;
     let mut ids = HashSet::new();
     let mut used_sources = HashSet::new();
-    for story in stories(source) {
+    let stories = stories(source);
+    let roles = match oform::load(archive, stories[0].part) {
+        Ok(roles) => roles,
+        Err(error) => {
+            result.warnings.push(format!("OFORM relationships cannot be safely used or rewritten: {error}"));
+            oform::Roles::invalid()
+        }
+    };
+    for story in stories {
         let Some(xml) = read_xml(archive, story.part)? else {
             continue;
         };
@@ -923,6 +963,7 @@ pub(crate) fn restore(
         let mut walker = Walker {
             xml: &xml,
             story: &story,
+            roles: &roles,
             sources: &sources,
             used_sources: &mut used_sources,
             paragraphs,
@@ -951,6 +992,7 @@ pub(crate) fn restore(
     {
         result.warnings.push(format!("Authored content-control properties for {:?} are stale or no longer have a native wrapper; they were not applied to new content", entry.id));
     }
+    result.oform_source = roles.source;
     Ok(result)
 }
 

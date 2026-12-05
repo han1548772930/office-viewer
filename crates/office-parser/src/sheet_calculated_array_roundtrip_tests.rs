@@ -317,3 +317,22 @@ fn native_dynamic_arrays_keep_cm_relationship_and_the_actual_current_footprint()
     );
     assert_eq!(cell(&reopened)["nativeFormula"]["cellMetadataIndex"], 12);
 }
+
+#[test]
+fn authored_dynamic_expression_reopens_with_a_native_future_prefix_and_live_extent() {
+    let mut value = model();
+    value["tables"] = json!([]);
+    value["sheets"][0]["cells"]["1:1"] = json!({ "row":1,"col":1,"formula":"=SEQUENCE(2,1,7)",
+        "value":7, "cachedDataType":"number", "metadata":{"formulaSpill":{"version":1,"rows":2,"columns":1}} });
+    value["sheets"][0]["cells"]["2:1"] = json!({"row":2,"col":1,"value":8});
+    let bytes = encode(&value);
+    let sheet = totals_part(&bytes, "xl/worksheets/sheet1.xml");
+    let shape = sheet.render();
+    assert!(shape.contains("cm=\"1\""), "fresh dynamic anchor has a metadata index");
+    let reopened = parsed(&bytes);
+    let anchor = cell(&reopened);
+    assert_eq!(anchor["formula"], "=_xlfn.SEQUENCE(2,1,7)");
+    assert_eq!(anchor["nativeFormula"]["reference"], "B2:B3");
+    assert_eq!(anchor["nativeFormula"]["dynamicArray"], json!({"collapsed":false}));
+    assert_eq!(anchor["value"], 7, "portability rewrite does not recompute the cache");
+}

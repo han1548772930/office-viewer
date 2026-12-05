@@ -1,3 +1,4 @@
+import type { DocumentNoteLabel } from '../notes/document-note-numbering'
 import type { DocumentLayout } from './document-layout-types'
 
 /** Derived physical occupancy, including decoration-only continuation pages.
@@ -17,6 +18,32 @@ export function documentNoteFootprint(layout: Pick<DocumentLayout, 'auxiliaryCon
   for (const content of layout.noteDecorations ?? []) if (content.sourceNoteId !== undefined)
     add(`${content.noteKind}:${content.sourceNoteId}`, content.page)
   return new Map([...pages].map(([key, occupied]) => [key, [...occupied].sort((a, b) => a - b)]))
+}
+
+export interface DocumentFootnoteSectionCapacity {
+  readonly continuation: boolean
+  readonly referenceSections: ReadonlySet<string>
+}
+
+/** A physical reservation alone cannot tell whether the body has reached the
+ * note that owns it. A reference in a later section of the same page cannot
+ * drive an earlier boundary; an incoming continuation is already there. */
+export function documentFootnoteSectionCapacity(footprint: ReadonlyMap<string, readonly number[]>,
+  labels: ReadonlyMap<string, DocumentNoteLabel>, references: ReadonlyMap<string, number>, reservations: ReadonlyMap<number, number>
+): Map<number, DocumentFootnoteSectionCapacity> {
+  const result = new Map<number, { continuation: boolean; referenceSections: Set<string> }>()
+  for (const [key, pages] of footprint) {
+    const label = labels.get(key), referencePage = references.get(key)
+    if (label?.reference.kind !== 'footnote' || referencePage === undefined) continue
+    for (const page of pages) {
+      if (page < referencePage || (reservations.get(page) ?? 0) <= 1e-6) continue
+      const capacity = result.get(page) ?? { continuation: false, referenceSections: new Set<string>() }
+      if (page > referencePage) capacity.continuation = true
+      else capacity.referenceSections.add(label.reference.sectionId)
+      result.set(page, capacity)
+    }
+  }
+  return result
 }
 
 export function sameDocumentNoteFootprint(left: ReadonlyMap<string, readonly number[]>, right: ReadonlyMap<string, readonly number[]>): boolean {

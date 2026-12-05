@@ -6,7 +6,7 @@ const MAX_QUERY_CELLS = 65_536
 const identity = (name: string): string => name.toLowerCase()
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const validName = (name: unknown): name is string => typeof name === 'string' && name.length > 0 && name.length <= 1024
-  && name.trim() === name && !/[\u0000-\u001f\u007f-\u009f]/.test(name)
+  && name.trim() === name && new TextEncoder().encode(name).byteLength <= 1024 && !/[\u0000-\u001f\u007f-\u009f]/.test(name)
 
 export function normalizeLegacyQueryTables(value: unknown): SheetLegacyQueryTable[] {
   if (!Array.isArray(value) || value.length > 128) return []

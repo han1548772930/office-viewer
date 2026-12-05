@@ -52,7 +52,9 @@ pub(super) fn restore(root: &Element, table: &mut Value, warnings: &mut Vec<Stri
         let criteria = sort.criteria.iter().map(|criterion| {
             let column = table["columns"].as_array().and_then(|columns| columns.iter().find(|column| column["officeColumnId"].as_u64() == Some(u64::from(criterion.office_column_id))))
                 .ok_or("table sort column no longer exists")?;
-            Ok::<_, String>(json!({ "columnId": column["id"], "direction": criterion.direction }))
+            let mut key = json!({ "columnId": column["id"], "direction": criterion.direction });
+            if let Some(by) = &criterion.by { key["by"] = json!(by); }
+            Ok::<_, String>(key)
         }).collect::<Result<Vec<_>, _>>()?;
         let mut value = json!({ "criteria": criteria }); if let Some(locale) = sort.locale { value["locale"] = json!(locale); }
         table["sortInfo"] = value;
@@ -77,5 +79,34 @@ fn native_sort(root: &Element, table: &mut Value) -> Result<(), String> {
         criteria.push(json!({ "columnId": column["id"], "direction": if source::flag(condition, "descending")?.unwrap_or(false) { "descending" } else { "ascending" } }));
     }
     if !criteria.is_empty() { table["sortInfo"] = json!({ "criteria": criteria }); }
+    Ok(())
+}
+
+/// Resolve sort colors from the current styles part, not from the project snapshot.
+pub(super) fn restore_color_sort(
+    node: &office_io_common::OfficeFilterNode, table: &mut Value, colors: &crate::sheet_filter_color::FilterColors,
+) -> Result<(), String> {
+    use office_io_common::sheet_sort_state::{Orientation, WorksheetSort};
+    let saved = table.as_object_mut().and_then(|table| table.remove("sortInfo"));
+    let state = WorksheetSort::from_office(node, |key| colors.decode_sort(key))?;
+    let start = table["range"]["startCol"].as_u64().ok_or("invalid table sort range")?;
+    let top = table["range"]["startRow"].as_u64().ok_or("invalid table sort range")?;
+    let last = table["range"]["endRow"].as_u64().ok_or("invalid table sort range")?;
+    let end = table["range"]["endCol"].as_u64().ok_or("invalid table sort range")?;
+    if state.orientation != Orientation::TopToBottom || u64::from(state.range.start_col) != start
+        || u64::from(state.range.end_col) != end
+        || u64::from(state.range.start_row) != top + u64::from(table["showHeaderRow"] == true)
+        || u64::from(state.range.end_row) + u64::from(table["showTotalsRow"] == true) != last
+    { return Err("color sort does not match the current table body".into()); }
+    let criteria = state.criteria.iter().map(|key| {
+        let column = table["columns"].get((u64::from(key.column) - start) as usize).ok_or("table sort column no longer exists")?;
+        let mut criterion = json!({ "columnId": column["id"], "direction": key.direction });
+        if let Some(by) = &key.by { criterion["by"] = json!(by); }
+        Ok::<_, String>(criterion)
+    }).collect::<Result<Vec<_>, _>>()?;
+    let mut value = json!({ "criteria": criteria });
+    if let Some(saved) = saved.filter(|saved| saved["criteria"] == value["criteria"])
+        && let Some(locale) = saved.get("locale") { value["locale"] = locale.clone(); }
+    table["sortInfo"] = value;
     Ok(())
 }

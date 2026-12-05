@@ -10,6 +10,7 @@ import { sheetColumnWidth, sheetRowHeight, sheetAxisSpanAt } from '../../domain/
 import { compilePivotRecordSelection, normalizePivotRecordSelection } from '../pivot/services/pivot-filter-predicate.ts'
 import { sheetCellRecordValue } from '../sheet-workbench/sheet-record-value.ts'
 import { getSheetOutlineHiddenSpans } from '../sheet-outline/sheet-outline.ts'
+import { normalizeSheetSortPredicate, sheetSortLevelKey } from './sheet-sort-predicate.ts'
 import { canonicalSheetFilterColor, createSheetFilterColorReader } from './sheet-filter-colors.ts'
 import { sheetFilterColumnEntries, type SheetFilterDataRows } from './sheet-filter-column.ts'
 import { matchesSheetFilterWildcard } from './sheet-filter-wildcard.ts'
@@ -147,13 +148,14 @@ export function sheetSortSliceCount(range: CellRange, options: SortRangeOptions 
 
 function validateKeys(keys: readonly SheetSortCriterion[], axis: ReturnType<typeof schedule>): void {
   if (!keys.length || keys.length > 64) throw new TypeError('Sort requires between one and 64 keys')
-  const seen = new Set<number>()
+  const seen = new Set<string>()
   for (const key of keys) {
-    if (!Number.isSafeInteger(key.column) || key.column < axis.firstKey || key.column > axis.lastKey || seen.has(key.column)) {
+    const predicate = sheetSortLevelKey(key.column, normalizeSheetSortPredicate(key.by))
+    if (!Number.isSafeInteger(key.column) || key.column < axis.firstKey || key.column > axis.lastKey || seen.has(predicate)) {
       throw new RangeError('Sort keys must be distinct and within the sorted range')
     }
     if (key.direction !== 'ascending' && key.direction !== 'descending') throw new TypeError('Invalid sort direction')
-    seen.add(key.column)
+    seen.add(predicate)
   }
 }
 
@@ -216,8 +218,9 @@ export function sortRange(sheet: FilteredSpreadsheetSheet, range: CellRange, cri
   if (sheet.autoFilter && rangesIntersect(sheet.autoFilter.range, range)) refreshAutoFilter(sheet, workbook)
   if (nativeSource && workbook) authorizeNativeAxisPlan(nativeSource, workbook)
   if (scope === 'worksheet') {
+    delete sheet.legacySortHint
     sheet.sortInfo = { range: axis.bounds, orientation: axis.horizontal ? 'leftToRight' : 'topToBottom',
-      criteria: criteria.map(({ column, direction }) => ({ column, direction })), caseSensitive: options.caseSensitive === true }
+      criteria: criteria.map(({ column, direction, by }) => ({ column, direction, ...(by ? { by: normalizeSheetSortPredicate(by) } : {}) })), caseSensitive: options.caseSensitive === true }
   }
 }
 
@@ -229,8 +232,24 @@ export function getSortedRowOrder(sheet: FilteredSpreadsheetSheet, range: CellRa
   const offsets = getSortableRowOffsets(sheet, range, options, workbook), visibleOrder = [...offsets]
   const collator = new Intl.Collator(options.locale ?? 'zh-CN', { numeric: true, sensitivity: options.caseSensitive ? 'variant' : 'base' })
   const read = (offset: number, key: number) => readCellValue(sheet.cells[cellKey(...axis.point(axis.first + offset, key))])
+  const colorReader = criteria.some(key => key.by) ? createSheetFilterColorReader(sheet, workbook) : undefined
+  const reads = new Map<number, Map<number, ReturnType<NonNullable<typeof colorReader>>>>()
+  const colors = (offset: number, key: number) => {
+    let values = reads.get(key)
+    if (!values) { values = new Map(); reads.set(key, values) }
+    let value = values.get(offset)
+    if (!value) { value = colorReader!(...axis.point(axis.first + offset, key)); values.set(offset, value) }
+    return value
+  }
+  const levels = criteria.map(key => ({ ...key, by: normalizeSheetSortPredicate(key.by) }))
   visibleOrder.sort((left, right) => {
-    for (const criterion of criteria) {
+    for (const criterion of levels) {
+      if (criterion.by) {
+        const field = criterion.by.kind === 'cellColor' ? 'fill' : 'text', color = criterion.by.color
+        const comparison = Number(colors(right, criterion.column)[field] === color) - Number(colors(left, criterion.column)[field] === color)
+        if (comparison) return criterion.direction === 'ascending' ? comparison : -comparison
+        continue
+      }
       const l = read(left, criterion.column), r = read(right, criterion.column), comparison = compareValues(l, r, collator)
       if (comparison !== 0) {
         if (rank(l) === 4 || rank(r) === 4) return comparison
@@ -248,12 +267,31 @@ export function getNumericSortColumns(sheet: FilteredSpreadsheetSheet, range: Ce
   const axis = schedule(range, options)
   validateKeys(criteria, axis)
   const destinationOffsets = getSortableRowOffsets(sheet, range, options, workbook)
-  const columns = criteria.map(criterion => destinationOffsets.map(offset => {
-    const value = readCellValue(sheet.cells[cellKey(...axis.point(axis.first + offset, criterion.column))])
-    return value === null || typeof value === 'number' ? value : Number.NaN
-  }))
+  const readColors = criteria.some(key => key.by) ? createSheetFilterColorReader(sheet, workbook) : undefined
+  const columns = criteria.map(criterion => {
+    const by = normalizeSheetSortPredicate(criterion.by)
+    return destinationOffsets.map(offset => {
+      const point = axis.point(axis.first + offset, criterion.column)
+      if (by) return readColors!(...point)[by.kind === 'cellColor' ? 'fill' : 'text'] === by.color ? 0 : 1
+      const value = readCellValue(sheet.cells[cellKey(...point)])
+      return value === null || typeof value === 'number' ? value : Number.NaN
+    })
+  })
   if (columns.some(column => column.some(value => typeof value === 'number' && Number.isNaN(value)))) return null
   return { rowCount: destinationOffsets.length, columns, directions: criteria.map(criterion => criterion.direction), destinationOffsets }
+}
+
+/** The palette follows displayed sheet styles and the same header/orientation as the sort. */
+export function sheetSortPalette(sheet: SpreadsheetSheet, range: CellRange, key: number, options: SortRangeOptions, workbook: WorkbookModel) {
+  const axis = schedule(range, options), fill = new Set<string | null>(), text = new Set<string>()
+  if (key >= axis.firstKey && key <= axis.lastKey) {
+    const readColors = createSheetFilterColorReader(sheet, workbook)
+    for (const offset of getSortableRowOffsets(sheet, range, options, workbook)) {
+      const color = readColors(...axis.point(axis.first + offset, key))
+      fill.add(color.fill); text.add(color.text)
+    }
+  }
+  return { fill, text }
 }
 
 /** Expands a Worker-sorted visible-row index list into a full range permutation.

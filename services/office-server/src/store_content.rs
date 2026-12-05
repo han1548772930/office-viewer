@@ -87,11 +87,13 @@ pub(super) fn snapshot(
             .optional()?
     }
     .ok_or_else(ApiError::not_found)?;
+    let mut model = serde_json::from_str(&row.1)?;
+    crate::sheet_thread_contract::identify(&mut model);
     Ok(Snapshot {
         protocol_version: PROTOCOL_VERSION,
         unit_id: unit.into(),
         revision: row.0,
-        model: serde_json::from_str(&row.1)?,
+        model,
         timestamp: row.2,
     })
 }
@@ -188,7 +190,7 @@ fn confirm(
     Ok(change)
 }
 impl Store {
-    pub fn create_unit(&self, user: &str, request: CreateUnit) -> Result<Snapshot> {
+    pub fn create_unit(&self, user: &str, mut request: CreateUnit) -> Result<Snapshot> {
         version(request.protocol_version)?;
         let unit = request
             .unit_id
@@ -201,6 +203,7 @@ impl Store {
             })
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         id(&unit)?;
+        crate::sheet_thread_contract::identify(&mut request.model);
         mutations::validate(&request.model, &unit, self.config().max_json_bytes)?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
@@ -343,6 +346,7 @@ impl Store {
             mutations::prepare(&original, mutation)?;
             mutations::apply(&mut original, mutation)?;
         }
+        crate::sheet_thread_contract::identify(&mut original);
         mutations::validate(&original, unit, self.config().max_json_bytes)?;
         let managing_authored_permissions =
             crate::model_permissions::security_state(&original_base)?
@@ -399,6 +403,7 @@ impl Store {
             mutations::prepare(&next, mutation)?;
             mutations::apply(&mut next, mutation)?;
         }
+        crate::sheet_thread_contract::identify(&mut next);
         mutations::validate(&next, unit, self.config().max_json_bytes)?;
         if managing_authored_permissions
             && !crate::model_permissions::content_unchanged_except_permissions(

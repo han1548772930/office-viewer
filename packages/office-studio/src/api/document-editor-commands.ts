@@ -23,6 +23,8 @@ import { documentParagraphBorderValue } from '../features/document/model/documen
 import { removeDeletedDocumentRepeatingNoteScopes } from '../features/document/services/repeating-content-control-copy'
 import { reconcileDocumentNotesAfterStructure } from '../features/document/notes/document-notes'
 import { assertDocumentTextCaseRequest } from '../features/document/services/document-text-case'
+import { applyDocumentProtectedFormTextInput } from '../features/document/services/document-protected-form-input'
+import { effectiveNativeDocumentProtectionMode } from '../features/document/model/document-review-protection'
 import { assertDocumentFontSizeDirection } from '../features/document/model/document-font-size'
 
 export interface DocumentEditorCommandRequest {
@@ -291,6 +293,10 @@ function tableTextInputCommand(command: DocumentCommand, selection: DocumentSele
 
 /** Both UI and facade commands edit a transaction draft with the same logical selection. */
 export function applyDocumentEditorCommand(model: DocumentModel, request: DocumentEditorCommandRequest, permissionContext: DocumentPermissionContext): DocumentSelection {
+  if (effectiveNativeDocumentProtectionMode(model) === 'forms' && (request.command.id === 'doc.command.insert-text' || request.command.id === 'doc.command.delete')) {
+    if (request.command.host) throw new Error('OFORM ?????????????????')
+    return applyDocumentProtectedFormTextInput(model, resolveDocumentEditorSelection(model, request.selection), request.command, permissionContext)
+  }
   if (request.command.id === 'docs.command.page-setup' || request.command.id === 'doc.command.set-document-watermarks'
     || ['doc.command.add-bookmark', 'doc.command.update-bookmark', 'doc.command.remove-bookmark'].includes(request.command.id)) {
     executeDocumentCommand(model, request.selection, request.command, permissionContext)

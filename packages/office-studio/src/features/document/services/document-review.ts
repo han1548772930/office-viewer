@@ -7,7 +7,7 @@ import { documentRevisionInlineText, documentRevisionState, documentRevisionTarg
   setDocumentRevisionState, sortDocumentRevisions, type DocumentTrackedRevision } from '../model/document-revisions'
 import { assertDocumentReviewUnlocked, hasEnforcedNativeDocumentProtection, isDocumentReviewOnly, nativeDocumentReviewPasswordRequired,
   nativeDocumentProtectionAllows, nativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../model/document-review-protection'
-import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForParagraphRevision, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForChangedParagraphRevisions, permissionTargetsForParagraphRevision, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { replaceSelectionText } from './document-text-replacement'
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 
@@ -204,6 +204,11 @@ export function resolveDocumentRevisions(model: DocumentModel, decision: Documen
     const projected = paragraphIds.size ? projectDocumentParagraphRevisions(documentParagraphRevisionLayout(model.blocks, state.paragraphs ?? []), paragraphIds, decision) : undefined
     if (projected) {
       documentParagraphRevisionLayout(projected.blocks, projected.revisions)
+      const projection = { ...model, blocks: projected.blocks,
+        metadata: { ...model.metadata, documentRevisions: { ...state, paragraphs: projected.revisions } } }
+      const blockTargets = permissionTargetsForChangedParagraphRevisions(model, projection)
+      assertDocumentPermission(model.permissionRules ?? [], permission, 'view', blockTargets)
+      assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', blockTargets)
       model.blocks = projected.blocks
       refreshDocumentParagraphRevisionWordCount(model)
     }

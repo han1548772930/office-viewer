@@ -13,7 +13,8 @@ pub(crate) struct FilterColors {
 
 pub(crate) fn referenced_ids<'a>(roots: impl Iterator<Item = &'a OfficeFilterNode>) -> Result<BTreeSet<usize>, String> {
     fn visit(node: &OfficeFilterNode, ids: &mut BTreeSet<usize>) -> Result<(), String> {
-        if node.is_standard("colorFilter") { if let Some(id) = filter_color::dxf_index(node)? { ids.insert(id); } }
+        if (node.is_standard("colorFilter") || node.is_standard("sortCondition") && node.attributes.get("sortBy").is_some_and(|by| matches!(by.as_str(), "cellColor" | "fontColor")))
+            && let Some(id) = filter_color::dxf_index(node)? { ids.insert(id); }
         if ids.len() > 4096 { return Err("AUTOFILTER_COLOR_LIMIT: more than 4096 referenced differential styles".into()); }
         for child in &node.children { visit(child, ids)?; } Ok(())
     }
@@ -49,5 +50,21 @@ impl FilterColors {
         let dxf = filter_color::dxf_index(node)?.and_then(|index| self.dxfs.get(&index));
         filter_color::decode(node, dxf, self.colors.theme.as_ref(), self.colors.indexed_colors.as_deref())
     }
+    pub(crate) fn decode_sort(&self, node: &OfficeFilterNode) -> Result<office_io_common::sheet_sort_state::SortPredicate, String> {
+        use office_io_common::sheet_sort_state::SortPredicate;
+        let fill = match node.attributes.get("sortBy").map(String::as_str) {
+            Some("cellColor") => true,
+            Some("fontColor") => false,
+            _ => return Err("invalid native color sort method".into()),
+        };
+        let mut projection = OfficeFilterNode::from_element(&Element::new(xml::MAIN_NAMESPACE, "colorFilter"));
+        projection.attributes.insert("cellColor".into(), u8::from(fill).to_string());
+        if let Some(id) = node.attributes.get("dxfId") { projection.attributes.insert("dxfId".into(), id.clone()); }
+        Ok(match self.decode(&projection)? {
+            FilterColor::Fill(color) => SortPredicate::CellColor { color },
+            FilterColor::Text(color) => SortPredicate::FontColor { color },
+        })
+    }
+
     pub(crate) fn signature(&self, node: &OfficeFilterNode) -> Result<Option<String>, String> { Ok(Some(self.decode(node)?.signature())) }
 }

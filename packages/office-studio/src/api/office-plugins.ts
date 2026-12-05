@@ -1,4 +1,5 @@
-import type { Component } from 'vue'
+import { shallowReactive, type Component } from 'vue'
+import { assertOfficeDataSourceService } from './office-data-source-services.ts'
 import type { Disposable } from './events'
 import type { OfficeStudio, OfficeCommandHandler } from './office-studio'
 import { workbenchMenuRegistryFor, type WorkbenchUiPart } from '../platform/ribbon/workbench-menu-registry'
@@ -79,10 +80,13 @@ function configCopy(value: unknown): Record<string, unknown> {
 export class OfficePluginRegistry {
   readonly errors: unknown[] = []
   private readonly plugins = new Map<string, Installed>()
-  private readonly services = new Map<OfficeServiceKey, Service[]>()
+  private readonly services = shallowReactive(new Map<OfficeServiceKey, readonly Service[]>())
   private disposed = false
   constructor(private readonly studio: OfficeStudio) {}
   private alive(): void { if (this.disposed || this.studio.isDisposed) throw new Error('插件实例已释放。') }
+  findService<T>(key: OfficeServiceKey<T>): T | undefined {
+    this.alive(); return this.services.get(key)?.at(-1)?.value as T | undefined
+  }
   getService<T>(key: OfficeServiceKey<T>): T {
     this.alive(); const entry = this.services.get(key)?.at(-1)
     if (!entry) throw new Error(`服务未注册：${String(key)}`)
@@ -90,10 +94,16 @@ export class OfficePluginRegistry {
   }
   provideService<T>(key: OfficeServiceKey<T>, value: T): Disposable {
     this.alive(); if (typeof key !== 'string' && typeof key !== 'symbol' || key === '') throw new TypeError('服务标识无效。')
+    assertOfficeDataSourceService(key, value)
     const entry = { owner: Symbol('service'), value }, stack = this.services.get(key) ?? []
-    stack.push(entry); this.services.set(key, stack)
-    return { dispose: () => { const current = this.services.get(key), index = current?.indexOf(entry) ?? -1
-      if (current && index >= 0) { current.splice(index, 1); if (!current.length) this.services.delete(key) } } }
+    this.services.set(key, [...stack, entry])
+    return { dispose: () => {
+      const current = this.services.get(key)
+      if (!current?.includes(entry)) return
+      const remaining = current.filter(item => item !== entry)
+      if (remaining.length) this.services.set(key, remaining)
+      else this.services.delete(key)
+    } }
   }
   async install(plugin: OfficePlugin, options: Record<string, unknown> = {}): Promise<Disposable> {
     this.alive()

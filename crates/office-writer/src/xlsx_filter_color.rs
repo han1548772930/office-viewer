@@ -21,24 +21,28 @@ pub(super) fn write_xml(sheet: &SheetInput, column: u32, fill: Option<&[Option<S
         super::warning(warnings, "AUTOFILTER_MULTIPLE_COLORS", sheet, column,
             "standard Office colorFilter accepts one color; the full predicate and current visibility are preserved in the project extension, while Office reapply uses its first color");
     }
+    let index = register_differential_color(registry, is_fill, colors[0].as_deref()).map_err(ExportError::invalid)?;
+    Ok(format!("<colorFilter dxfId=\"{index}\" cellColor=\"{}\"/>", u8::from(is_fill)))
+}
+
+pub(in crate::xlsx) fn register_differential_color(registry: &mut StyleRegistry, is_fill: bool, requested: Option<&str>) -> Result<usize, String> {
     let mut dxf = Element::new(xml::MAIN_NAMESPACE, "dxf");
     if is_fill {
         let mut fill = Element::new(xml::MAIN_NAMESPACE, "fill");
         let mut pattern = Element::new(xml::MAIN_NAMESPACE, "patternFill");
-        pattern.set_attr("patternType", if colors[0].is_some() { "solid" } else { "none" });
-        if let Some(color) = &colors[0] {
+        pattern.set_attr("patternType", if requested.is_some() { "solid" } else { "none" });
+        if let Some(color) = requested {
             let mut foreground = Element::new(xml::MAIN_NAMESPACE, "fgColor");
-            foreground.set_attr("rgb", office_io_common::sparkline_io::css_argb(color).map_err(ExportError::invalid)?); pattern.push(foreground);
+            foreground.set_attr("rgb", office_io_common::sparkline_io::css_argb(color)?); pattern.push(foreground);
         }
         fill.push(pattern); dxf.push(fill);
     } else {
         let mut font = Element::new(xml::MAIN_NAMESPACE, "font");
         let mut color = Element::new(xml::MAIN_NAMESPACE, "color");
-        color.set_attr("rgb", office_io_common::sparkline_io::css_argb(colors[0].as_deref().unwrap_or("#000000")).map_err(ExportError::invalid)?);
+        color.set_attr("rgb", office_io_common::sparkline_io::css_argb(requested.unwrap_or("#000000"))?);
         font.push(color); dxf.push(font);
     }
-    let index = registry.register_conditional_style_xml(&dxf);
-    Ok(format!("<colorFilter dxfId=\"{index}\" cellColor=\"{}\"/>", u8::from(is_fill)))
+    Ok(registry.register_conditional_style_xml(&dxf))
 }
 
 pub(in crate::xlsx) fn color_signature(node: &OfficeFilterNode, registry: &StyleRegistry) -> Result<Option<String>, String> {

@@ -7,6 +7,7 @@ import { NATIVE_CELL_STYLE_PROPERTIES, type ParseEnvelope } from './contracts.ts
 import { cloneModel } from '../domain/serialization.ts'
 import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { array, finite, positive, record, text } from './validation.ts'
+import { normalizeSheetSortPredicate, sheetSortLevelKey } from '../features/sheet-sort-filter/sheet-sort-predicate.ts'
 import { normalizeLegacySortHint, normalizeWorksheetSortState } from './workbookSortState.ts'
 import { normalizeLegacyQueryTables } from '../features/sheet-workbench/sheet-legacy-queries.ts'
 import { canonicalSheetAxisSpans } from '../domain/sheet-axis.ts'
@@ -123,7 +124,7 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
   const autoFilter = normalizeWorkbookAutoFilter(raw.autoFilter)
   const axisSource = record(raw.sourceAxisDimensions)
   const sortInfo = normalizeWorksheetSortState(raw.sortInfo)
-  const legacySortHint = normalizeLegacySortHint(axisSource.spreadsheetMlSorting)
+  const legacySortHint = normalizeLegacySortHint(raw.legacySortHint ?? axisSource.spreadsheetMlSorting)
   const legacyQueryTables = normalizeLegacyQueryTables(raw.legacyQueryTables)
   const cells: Record<string, SpreadsheetCell> = {}
   let rowCount = axis.rowCount ?? DEFAULT_SHEET_ROW_COUNT
@@ -568,14 +569,17 @@ function normalizeTables(value: unknown, sheets: SpreadsheetSheet[], sourceBudge
     let sortInfo: SheetTableModel['sortInfo']
     if (raw.sortInfo !== undefined) {
       const sort = record(raw.sortInfo)
-      if (!Array.isArray(sort.criteria) || sort.criteria.length > columns.length || sort.locale !== undefined && (typeof sort.locale !== 'string' || !sort.locale || sort.locale.length > 256)) throw new TypeError('TABLE_SOURCE_INVALID: 表格排序状态无效。')
+      if (!Array.isArray(sort.criteria) || sort.criteria.length > 64 || sort.locale !== undefined && (typeof sort.locale !== 'string' || !sort.locale || sort.locale.length > 256)) throw new TypeError('TABLE_SOURCE_INVALID: 表格排序状态无效。')
       const seen = new Set<string>()
       const criteria = Array.from<unknown, NonNullable<SheetTableModel['sortInfo']>['criteria'][number]>(sort.criteria, item => {
         const criterion = record(item)
-        if (typeof criterion.columnId !== 'string' || !columns.some(column => column.id === criterion.columnId) || seen.has(criterion.columnId)
+        const by = normalizeSheetSortPredicate(criterion.by)
+        if (typeof criterion.columnId !== 'string' || !columns.some(column => column.id === criterion.columnId)
           || criterion.direction !== 'ascending' && criterion.direction !== 'descending') throw new TypeError('TABLE_SOURCE_INVALID: 表格排序列无效。')
-        seen.add(criterion.columnId)
-        return { columnId: criterion.columnId, direction: criterion.direction }
+        const identity = sheetSortLevelKey(criterion.columnId, by)
+        if (seen.has(identity)) throw new TypeError('TABLE_SOURCE_INVALID: 表格排序条件重复。')
+        seen.add(identity)
+        return { columnId: criterion.columnId, direction: criterion.direction, ...(by ? { by } : {}) }
       })
       sortInfo = { criteria, ...(typeof sort.locale === 'string' ? { locale: sort.locale } : {}) }
     }

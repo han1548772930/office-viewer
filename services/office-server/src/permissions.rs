@@ -84,14 +84,29 @@ pub fn authorize_mutations(connection:&Connection,unit:&str,user:&str,action:Act
 fn targets_for_paths(before:&Value,after:&Value,paths:&[Path])->Result<Targets>{
     let mut result=Targets{paths:Vec::new(),sheets:BTreeSet::new(),entities:BTreeSet::new(),cells:Vec::new(),broad_sheets:BTreeSet::new(),whole:false};
     for path in paths{
-        result.paths.push(path.clone());let mut sheet=None;let mut cell=None;
+        result.paths.push(path.clone());let mut sheet=None;let mut cell=None;let mut anchored_thread=false;
         for(index,segment)in path.iter().enumerate(){
             if let Some(id) = path_entity(path, index) { result.entities.insert(id.to_owned()); }
             if let Segment::Id(id)=segment{if index>0&&matches!(&path[index-1],Segment::Key(key)if key=="sheets"){sheet=Some(id.clone());result.sheets.insert(id.clone());}}
             for model in [before,after]{if let Ok(owner)=mutations::read(model,&path[..=index]){if let Some(id)=owner.get("id").and_then(Value::as_str){result.entities.insert(id.into());if index>0&&matches!(&path[index-1],Segment::Key(key)if key=="sheets"){sheet=Some(id.into());result.sheets.insert(id.into());}}for field in ["sheetId","hostSheetId"]{if let Some(owner_sheet)=owner.get(field).and_then(Value::as_str){result.sheets.insert(owner_sheet.into());result.broad_sheets.insert(owner_sheet.into());}}}}
+            if index > 0 && matches!(&path[index-1], Segment::Key(key) if key == "cellThreads")
+                && matches!(segment, Segment::Id(_) | Segment::Index(_))
+                && let Some(sheet) = &sheet
+            {
+                for model in [before, after] {
+                    if let Ok(owner) = mutations::read(model, &path[..=index])
+                        && let Some((row, column)) = owner.get("row").and_then(Value::as_u64)
+                            .zip(owner.get("col").and_then(Value::as_u64))
+                        && row < 1_048_576 && column < 16_384
+                    {
+                        result.cells.push((sheet.clone(), row as u32, column as u32));
+                        anchored_thread = true;
+                    }
+                }
+            }
             if index>0&&matches!(&path[index-1],Segment::Key(key)if key=="cells"){if let(Segment::Key(key),Some(sheet))=(segment,&sheet){if let Some((row,column))=key.split_once(':').and_then(|(row,column)|Some((row.parse::<u32>().ok()?,column.parse::<u32>().ok()?))){cell=Some((sheet.clone(),row,column));}}}
         }
-        if let Some(cell)=cell {result.cells.push(cell);}else if let Some(sheet)=&sheet{result.broad_sheets.insert(sheet.clone());}
+        if let Some(cell)=cell {result.cells.push(cell);}else if !anchored_thread && let Some(sheet)=&sheet{result.broad_sheets.insert(sheet.clone());}
         for model in [before,after]{if let Ok(value)=mutations::read(model,&path){collect(value,&mut result,sheet.as_deref())?;}}
         if path.len()==1{result.whole=true;}
     }

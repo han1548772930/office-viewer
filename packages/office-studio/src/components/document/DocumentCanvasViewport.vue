@@ -57,6 +57,7 @@ import DocumentContentControlOverlay from './DocumentContentControlOverlay.vue'
 import { documentContentControlGeometry, type DocumentContentControlHighlightTarget } from '../../features/document/layout/content-control-geometry'
 import { appendDocumentContentControlScene, documentContentControlHoverTarget } from '../../features/document/rendering/content-control-scene'
 import { documentContentControlForHighlight, selectedDocumentContentControlForSelection } from '../../features/document/services/content-controls'
+import { canInputDocumentProtectedFormText } from '../../features/document/services/document-protected-form-input'
 import { nativeDocumentProtectionAllows } from '../../features/document/model/document-review-protection'
 import { contentControlValueCommandState } from '../../features/document/commands/content-control-command-state'
 import type { DocumentContentControlCommandRequest, DocumentContentControlPopupMode, DocumentContentControlSelectionRequest } from '../../features/document/commands/content-control-command-types'
@@ -608,12 +609,15 @@ watch(() => [JSON.stringify(props.selection), props.captureInputSession?.()?.gen
   if (imageGesture.value && !imageTargetCurrent(imageGesture.value.target)) cancelImageGesture()
 })
 const legacyStoryActive = computed(() => !!props.story && !props.host)
+const protectedFormTextInput = computed(() => readOnly.value && !contentControlReadOnly.value && !props.host && !legacyStoryActive.value
+  && !!props.permissionContext && canInputDocumentProtectedFormText(props.model, props.selection, props.permissionContext, explicitInputControlId()))
+const bodyTextReadOnly = computed(() => readOnly.value && !protectedFormTextInput.value)
 function clearImageSelection() {
   if (!selectedImageIds.value.length) return
   imageSelectionRequest++; cancelImageGesture(); imageContextPoint.value = undefined; emit('image-selection', undefined)
 }
 function dispatchCommand(command: DocumentCommand) {
-  if (readOnly.value) return
+  if (readOnly.value && (!protectedFormTextInput.value || (command.id !== 'doc.command.insert-text' && command.id !== 'doc.command.delete'))) return
   if (documentContentControlCommandIsTextInput(command)) clearImageSelection()
   const input = documentContentControlCommandIsTextInput(command) && !documentContentControlCommandUsesWholeCellInput(command, props.selection)
     ? { ...command, activeContentControlId: command.activeContentControlId ?? explicitInputControlId() } : command
@@ -1713,7 +1717,8 @@ function bodyEventIsCurrent(event: Event): boolean {
 
 function beforeInput(event: InputEvent) {
   if (props.pasteOptionsMode) emit('dismiss-paste-options')
-  if (!bodyEventIsCurrent(event) || readOnly.value) { event.preventDefault(); return }
+  if (!bodyEventIsCurrent(event) || bodyTextReadOnly.value) { event.preventDefault(); return }
+  if (protectedFormTextInput.value && (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak')) { event.preventDefault(); return }
   if (composing.value || event.isComposing || event.inputType === 'insertCompositionText') return
   if (suppressCompositionInput && ['insertText', 'insertFromComposition'].includes(event.inputType)) { event.preventDefault(); suppressCompositionInput = false; return }
   if (event.inputType === 'insertText' && event.data != null) {
@@ -1727,7 +1732,7 @@ function beforeInput(event: InputEvent) {
   }
   else if (event.inputType.startsWith('delete')) {
     event.preventDefault()
-    if (selectedImageIds.value.length && selectedImage.value) removeCanvasImages()
+    if (!readOnly.value && selectedImageIds.value.length && selectedImage.value) removeCanvasImages()
     else dispatchCommand({ id: 'doc.command.delete', direction: event.inputType.includes('Forward') ? 1 : -1 })
   }
   else if (event.inputType === 'historyUndo') { event.preventDefault(); emit('undo') }
@@ -1737,7 +1742,7 @@ function beforeInput(event: InputEvent) {
 function inputFallback(event: Event) {
   const input = inputElement()
   if (!bodyEventIsCurrent(event) || composing.value || !input?.value) return
-  if (readOnly.value) { input.value = ''; return }
+  if (bodyTextReadOnly.value) { input.value = ''; return }
   const text = input.value
   input.value = ''
   if (suppressCompositionInput) { suppressCompositionInput = false; return }
@@ -1745,7 +1750,7 @@ function inputFallback(event: Event) {
 }
 
 function compositionStart(event: CompositionEvent) {
-  if (!bodyEventIsCurrent(event) || readOnly.value) return
+  if (!bodyEventIsCurrent(event) || bodyTextReadOnly.value) return
   try {
     const context = props.permissionContext ?? { documentId: props.model.id ?? '', userId: 'local-user' }
     const inputSelection = prepareDocumentContentControlTextInputSelection(editingModel.value, props.selection, { controlId: explicitInputControlId() })
@@ -1785,7 +1790,7 @@ function compositionStart(event: CompositionEvent) {
 }
 
 function bodyCompositionCurrent() {
-  return active && !disposed && !readOnly.value && !legacyStoryActive.value && sameDocumentBlockHost(compositionHost, props.host) && compositionModel === props.model && !!compositionRange
+  return active && !disposed && !bodyTextReadOnly.value && !legacyStoryActive.value && sameDocumentBlockHost(compositionHost, props.host) && compositionModel === props.model && !!compositionRange
     && compositionControlId === explicitInputControlId()
     && compositionInput === inputElement()
     && sameTarget(compositionRange.anchor, props.selection.anchor) && compositionRange.anchor.offset === props.selection.anchor.offset
@@ -1936,6 +1941,10 @@ function keydown(event: KeyboardEvent) {
       return
     }
     event.preventDefault()
+    if (protectedFormTextInput.value && !command && !event.altKey && (key === 'backspace' || key === 'delete')) {
+      dispatchCommand({ id: 'doc.command.delete', direction: key === 'backspace' ? -1 : 1 })
+      return
+    }
     if (command && key === 'a') {
       const targets = visibleDocumentTextTargets(editingModel.value), first = targets[0], last = targets.at(-1)
       if (first && last) select({ anchor: { ...first, offset: 0 }, focus: { ...last, offset: runText(runsForTarget(editingModel.value, last)).length } })
@@ -2168,7 +2177,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
 <template>
   <div ref="viewportRootRef" class="document-canvas-viewport" :style="viewportStyle">
     <div ref="hostRef" class="document-surface" aria-hidden="true" />
-    <div ref="scrollRef" class="document-scroll" role="textbox" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" :aria-readonly="readOnly" aria-multiline="true" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="doubleClick" @contextmenu="contextMenu">
+    <div ref="scrollRef" class="document-scroll" role="textbox" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" :aria-readonly="bodyTextReadOnly" aria-multiline="true" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="doubleClick" @contextmenu="contextMenu">
       <div class="document-scroll-spacer" :style="spacerStyle" />
     </div>
     <DocumentContentControlOverlay ref="contentControlOverlay" :source="model" :model="displayEditingModel" :layout="layout" :geometries="contentControlGeometries"
@@ -2218,7 +2227,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
       @action="action => emit('hyperlink-popup-action', action)" @hold="emit('hyperlink-popup-hold')" @leave="emit('hyperlink-hover-end')" />
     <DocumentPasteOptions v-if="pasteOptionsMode && pasteOptionsPosition" :mode="pasteOptionsMode" :position="pasteOptionsPosition"
       @change="mode => emit('change-paste-mode', mode)" @dismiss="emit('dismiss-paste-options')" />
-    <TextArea :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :style="inputStyle" :aria-label="host?.kind === 'story' ? host.story.toLowerCase().includes('header') ? '编辑页眉' : '编辑页脚' : '文档文字输入'" :readonly="readOnly" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
+    <TextArea :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :style="inputStyle" :aria-label="host?.kind === 'story' ? host.story.toLowerCase().includes('header') ? '编辑页眉' : '编辑页脚' : '文档文字输入'" :readonly="bodyTextReadOnly" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
     <TextArea v-if="legacyStoryActive && story" :key="`${model.id}:${story.page}:${story.area}:${storyBridgeVersion}`" ref="storyRef" class="document-story-bridge" :style="storyStyle" :aria-label="story.area === 'header' ? '编辑页眉' : '编辑页脚'" :value="storyInputValue" :readonly="readOnly || storyReadonly" :rows="1" :change-on-composing="true" variant="borderless" @keydown="storyKeys" @keyup="syncStorySelection" @select="syncStorySelection" @beforeinput="storyBeforeInput" @compositionstart="storyCompositionStart" @compositionend.capture="captureStoryCompositionEnd" @compositionend="storyCompositionEnd" @change="storyInputChanged" @focus="storyFocusChanged" @blur="storyFocusChanged" />
     <Alert v-if="error" class="canvas-error" type="error" show-icon :message="error" role="alert" />
     <Alert v-if="watermarkCanvas.error.value" class="document-watermark-error" type="error" show-icon closable

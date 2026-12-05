@@ -1,6 +1,7 @@
 import { OfficeServerClient } from './office-server-client'
 import { cloneSyncValue, decodeSyncMutation, OfficeServerError, syncRecord, type SyncChangeset, type SyncMutation, type SyncRecord, type SyncSnapshot, type SyncValue } from './office-server-protocol'
 import { applySyncMutations, diffSyncModels, prepareSyncTransaction, rebaseSyncMutations, syncEquivalent } from './sync-mutations'
+import { withSheetThreadSyncIdentities } from './sync-content-model'
 import { rebaseLiteralSheetCells } from './sync-sheet-cells'
 import { decodeSyncJournal, type SyncJournal, type SyncJournalRecord, type SyncPendingChange, type SyncRecovery } from './sync-journal'
 
@@ -67,9 +68,10 @@ export class SyncUnitSession {
     this.persistence = task.catch(error => { this.stateChanged('error', serverError(error)) })
     return task
   }
+  private localContent(): SyncRecord { return withSheetThreadSyncIdentities(this.options.host.read()) }
   private optimistic(): SyncRecord {
     let model = this.confirmed!.model
-    for (const item of this.pending) model = applySyncMutations(model, item.mutations)
+    for (const item of this.pending) model = withSheetThreadSyncIdentities(applySyncMutations(model, item.mutations))
     return model
   }
   private publish(): void {
@@ -79,7 +81,7 @@ export class SyncUnitSession {
     this.publishing = true
     try {
       this.options.host.publish(model)
-      const actual = this.options.host.read()
+      const actual = this.localContent()
       // Author normalizers may add defaults or reconcile imported resources.
       // Those are real candidate changes and must be confirmed as a new local
       // transaction; assigning the normalized view to confirmed would invent a
@@ -103,14 +105,15 @@ export class SyncUnitSession {
     try {
       const cached = await this.options.journal.read(this.options.client.baseUrl, this.options.userId, snapshot.unitId)
       this.current()
-      if (cached) { this.confirmed = cached.confirmed; this.pending = cached.pending; this.clientId = cached.clientId; this.recoveries = cached.recoveries ?? [] }
-      else this.confirmed = snapshot
-      const local = this.options.host.read(), optimistic = this.optimistic()
+      if (cached) { this.confirmed = { ...cached.confirmed, model: withSheetThreadSyncIdentities(cached.confirmed.model) }; this.pending = cached.pending; this.clientId = cached.clientId; this.recoveries = cached.recoveries ?? [] }
+      else this.confirmed = { ...snapshot, model: withSheetThreadSyncIdentities(snapshot.model) }
+      const local = this.localContent(), optimistic = this.optimistic()
       this.displayed = local
       if (!syncEquivalent(local, optimistic)) {
-        if (cached && !syncEquivalent(local, snapshot.model)) throw new OfficeServerError('LOCAL_RECOVERY_CONFLICT', '当前作者和持久离线内容不同，两份内容均已保留。', 409)
+        const sameRemote = syncEquivalent(local, withSheetThreadSyncIdentities(snapshot.model))
+        if (cached && !sameRemote) throw new OfficeServerError('LOCAL_RECOVERY_CONFLICT', '当前作者和持久离线内容不同，两份内容均已保留。', 409)
         if (keepLocal && !cached) this.pending.push({ transactionId: crypto.randomUUID(), mutations: diffSyncModels(optimistic, local), label: '导入本地编辑' })
-        else if (!cached && !syncEquivalent(local, snapshot.model)) throw new OfficeServerError('LOCAL_RECOVERY_CONFLICT', '当前文档与已确认版本不同，请明确采用本地或服务端内容。', 409)
+        else if (!cached && !sameRemote) throw new OfficeServerError('LOCAL_RECOVERY_CONFLICT', '当前文档与已确认版本不同，请明确采用本地或服务端内容。', 409)
       }
       await this.persist()
       this.publish()
@@ -132,7 +135,7 @@ export class SyncUnitSession {
     if (this.publishing || !this.confirmed || !this.displayed || this.lifetime.signal.aborted) return
     try {
       this.current()
-      const local = this.options.host.read(), mutations = diffSyncModels(this.displayed, local)
+      const local = this.localContent(), mutations = diffSyncModels(this.displayed, local)
       if (!mutations.length) return
       if (this.pending.length >= 10_000) throw new OfficeServerError('RESOURCE_LIMIT', '离线编辑队列超过预算，当前内容仍保留在工作台。')
       this.pending.push({ transactionId: crypto.randomUUID(), mutations, ...(label ? { label } : {}) }); this.displayed = local
@@ -170,7 +173,7 @@ export class SyncUnitSession {
         return { ...item, mutations: updated.mutations }
       })
     }
-    const model = applySyncMutations(confirmed.model, changeset.mutations)
+    const model = withSheetThreadSyncIdentities(applySyncMutations(confirmed.model, changeset.mutations))
     let optimistic = model
     for (const item of nextPending) optimistic = applySyncMutations(optimistic, item.mutations)
     syncRecord(optimistic)
@@ -272,7 +275,7 @@ export class SyncUnitSession {
     this.stateChanged('syncing'); await this.persist(); this.publish(); await this.synchronize(); this.watch()
   }
   async flush(): Promise<void> { this.current(); this.observe(); await this.persist(); await this.synchronize() }
-  recoverySnapshot(): SyncJournalRecord & { local: SyncRecord } { return { ...this.record(), local: this.options.host.read() } }
+  recoverySnapshot(): SyncJournalRecord & { local: SyncRecord } { return { ...this.record(), local: this.localContent() } }
   /** The caller explicitly chooses a merged author. Old immutable requests and
    * local content are archived durably before changing either the live author
    * or the active queue. Server history is advanced by a new transaction. */
@@ -281,9 +284,10 @@ export class SyncUnitSession {
     if (this.stateValue.status !== 'conflict' && this.stateValue.status !== 'error') throw new OfficeServerError('SYNC_NOT_CONFLICTED', '当前没有需要合并的同步冲突。')
     if (this.work) await this.work.catch(() => undefined)
     await this.persistence
-    const local = this.options.host.read(), old = this.record(), latest = await this.options.client.snapshot(this.options.unitId, undefined, { signal: this.lifetime.signal })
+    const local = this.localContent(), old = this.record(), source = await this.options.client.snapshot(this.options.unitId, undefined, { signal: this.lifetime.signal })
+    const latest = { ...source, model: withSheetThreadSyncIdentities(source.model) }
     this.current()
-    if (!syncEquivalent(local, this.options.host.read())) throw new OfficeServerError('LOCAL_RECOVERY_CONFLICT', '选择合并内容期间本地作者已更改。', 409)
+    if (!syncEquivalent(local, this.localContent())) throw new OfficeServerError('LOCAL_RECOVERY_CONFLICT', '选择合并内容期间本地作者已更改。', 409)
     const desired = choice === 'remote' ? latest.model : choice === 'local' ? local : choice
     if (desired.id !== latest.unitId || desired.kind !== latest.model.kind) throw new OfficeServerError('SYNC_IDENTITY', '合并后的内容身份无效。')
     const mutations = diffSyncModels(latest.model, desired), pending: SyncPendingChange[] = mutations.length
