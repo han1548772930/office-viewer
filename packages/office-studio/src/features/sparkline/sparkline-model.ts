@@ -1,4 +1,5 @@
-﻿import type { CellRange, SparklineEmptyCells, SparklineSpec, SparklineType, SpreadsheetSheet } from '../../domain/model.ts'
+import { mapSparklineReferences } from './sparkline-references.ts'
+import type { CellRange, SparklineEmptyCells, SparklineSpec, SparklineType, SpreadsheetSheet } from '../../domain/model.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import type { OfficeSparklineSource } from '../../domain/sparkline-office-source.ts'
 import type { SparklineSourceReference } from '../../domain/sparkline-source.ts'
@@ -276,7 +277,7 @@ export function createSparklineGroupPatches(request: SparklineGroupRequest): Rec
   return createSparklinePlacementPatches({ sourceRanges: [request.sourceRange], targetRanges: [request.targetRange], settings: request, groupId: request.groupId ?? createSparklineGroupId() })
 }
 export function translateSparklineForMove(spec: SparklineSpec, rowDelta: number, columnDelta: number): SparklineSpec {
-  return { ...spec, sourceRange: spec.sourceReference ? spec.sourceRange : shiftSparklineSource(spec.sourceRange, rowDelta, columnDelta) }
+  return mapSparklineReferences(spec, text => text === spec.sourceRange && spec.sourceReference ? text : shiftSparklineSource(text, rowDelta, columnDelta))
 }
 
 function groupKey(address: string, spec: SparklineSpec): string { return spec.groupId ?? `ungrouped:${address}` }

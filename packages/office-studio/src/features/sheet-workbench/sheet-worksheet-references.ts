@@ -1,3 +1,4 @@
+import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
 import type { SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import type { SheetShapeData } from '../../domain/sheet-shapes.ts'
@@ -155,7 +156,7 @@ export function rewriteWorkbookWorksheetReferences(candidate: WorkbookModel, ori
     for (const shape of sheet.shapes ?? []) rewriteSheetShapeFormulaBindings(shape.shapeData, rewrite)
     for (const cell of [...Object.values(sheet.cells), ...sheetTableTotalsSourceCells(candidate, sheet.id)]) {
       if (cell.formula) rewriteFormulaImportCell(cell, rewrite(cell.formula))
-      if (cell.sparkline) cell.sparkline.sourceRange = rewrite(cell.sparkline.sourceRange)
+      if (cell.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, rewrite)
       if (cell.hyperlink) cell.hyperlink = rewriteLink(cell.hyperlink) ?? null
       if (cell.richText) cell.richText = cell.richText.map(run => {
         if (typeof run.hyperlink !== 'string' || !run.hyperlink) return run

@@ -29,6 +29,7 @@ import { copyPivotReportCache, copySlicerViewCache, reconcileSlicerConnectionRes
 import { invalidatePivotSourceContentRanges, prepareCopiedPivotSourceReport, refreshPivotSourceWorksheetOutputs,
   transformWorkbookPivotSourceReports, type PivotSourceStructureTransform } from '../pivot/services/pivot-source-lifecycle.ts'
 import { synchronizeLinkedPivotChartReports } from '../pivot/services/pivot-chart-report-lifecycle.ts'
+import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 export { assertSheetClipboardWorkbookResources } from './sheet-clipboard-resource-validation.ts'
 
 const RESOURCE_BUDGET = SHEET_CLIPBOARD_RESOURCE_BUDGET
@@ -178,7 +179,7 @@ export function remapSheetClipboardTableFormula(formula: string, names: Readonly
 /** Modify only a detached candidate. Identity-preserving moves and identity-remapped copies share one resource transaction. */
 export function pasteSheetClipboardWorkbookResources(
   original: WorkbookModel, candidate: WorkbookModel, target: SheetClipboardLocation, snapshot: SheetClipboardSnapshot,
-  geometry: SheetClipboardTargetGeometry, mode: SheetPasteMode, move?: SheetClipboardMove,
+  geometry: SheetClipboardTargetGeometry, mode: SheetPasteMode, move?: SheetClipboardMove, preserveFormulaReferences = false,
 ): SheetClipboardWorkbookResources | undefined {
   const content = mode !== 'formats' && mode !== 'columnWidths'
   const copied = snapshot.workbookResources
@@ -367,18 +368,19 @@ export function pasteSheetClipboardWorkbookResources(
       if (formulaNames.size) for (let row = rowTile; row < rowTile + snapshot.rows.length; row++) for (let col = colTile; col < colTile + snapshot.columns.length; col++) {
         const cell = targetSheet.cells[`${geometry.rows[row]}:${geometry.columns[col]}`]
         if (cell?.formula) rewriteFormulaImportCell(cell, remapSheetClipboardTableFormula(cell.formula, formulaNames, copyContext))
+        if (cell?.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, text => remapSheetClipboardTableFormula(text, formulaNames, copyContext))
       }
       for (const table of resources.tables ?? []) {
         const oldId = copiedTotalsTables.get(table.id), before = (copied.tables ?? []).find(before => before.id === oldId)
         if (!before) continue
-        const rewrite = (formula: string) => remapSheetClipboardTableFormula(translateFormulaReferenceAreas(formula,
+        const rewrite = (formula: string) => remapSheetClipboardTableFormula(preserveFormulaReferences ? formula : translateFormulaReferenceAreas(formula,
           table.range.startRow - before.range.startRow, table.range.startCol - before.range.startCol), formulaNames, copyContext)
         for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
           const formula = column[key]; if (typeof formula === 'string') column[key] = rewrite(formula)
         }
         for (const saved of Object.values(table.totalsRowSource?.columns ?? {})) {
           if (saved.cell.formula) rewriteFormulaImportCell(saved.cell, rewrite(saved.cell.formula))
-          if (saved.cell.sparkline) saved.cell.sparkline.sourceRange = rewrite(saved.cell.sparkline.sourceRange)
+          if (saved.cell.sparkline) saved.cell.sparkline = mapSparklineReferences(saved.cell.sparkline, rewrite)
           if (saved.cell.image) saved.cell.image = copySheetCellImage(saved.cell.image)
         }
       }

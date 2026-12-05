@@ -57,6 +57,7 @@ export interface SheetClipboardCapabilitiesInput {
   previousPasteMode?: SheetPasteMode
   /** Clipboard owner and source permissions are evaluated by the host, not inferred from an HTML token. */
   linkSourceAllowed?: boolean
+  cutSourceAllowed?: boolean
   /** UI can route bounded range tasks to the shared Worker; the command checks its actual memory budget. */
   asyncRangeTasks?: boolean
 }
@@ -255,13 +256,18 @@ export function sheetClipboardCapabilities(input: SheetClipboardCapabilitiesInpu
       return capability(hidden, '剪贴板中没有可用的列宽。', effective)
     }
     if (snapshot?.copyType === 'cut') {
-      if (!snapshot.source || snapshot.source.unitId !== input.workbook.id) return capability(hidden, '跨工作簿剪切移动尚未接入，源内容已保留。', effective)
+      if (!snapshot.source) return capability(hidden, '剪切源已失效，请重新剪切。', effective)
+      if (snapshot.source.unitId !== input.workbook.id) {
+        if (effective !== 'all') return capability(hidden, '跨工作簿剪切请使用普通粘贴。', effective)
+        if (!input.cutSourceAllowed) return capability(hidden, '请保持本工作台中的剪切源打开，并确认有权移动源内容。', effective)
+      } else {
       const origin = input.workbook.sheets.find(candidate => candidate.id === snapshot.source!.sheetId)
       if (!origin) return capability(hidden, '剪切源工作表已移除，请重新剪切。', effective)
       const points: SheetClipboardPermissionPoint[] = ['view', 'copy', 'edit']
       if (effective === 'all') points.push('setCellValue', 'setCellStyle')
       const reason = firstPermissionReason(input, origin, [snapshot.source.range], points, 'source', effective)
       if (reason) return capability(hidden, reason, effective)
+      }
     }
     const preview = targetPreview(input, sheet, selected, snapshot)
     if (preview.reason) return capability(hidden, preview.reason, effective)

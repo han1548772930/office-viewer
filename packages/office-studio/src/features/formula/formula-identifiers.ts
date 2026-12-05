@@ -10,14 +10,83 @@ export interface FormulaIdentifier {
 }
 export interface FormulaIdentifierReplacement { name: string; sheetName: string }
 interface IdentifierSpan { start: number; end: number; qualifierStart: number; identifier: FormulaIdentifier }
+interface ArgumentSpan { start: number; end: number }
+interface LexicalCall { name?: string; arguments: ArgumentSpan[]; argumentStart: number; end: number; brace?: true }
 const identifierCharacter = (value: string | undefined): boolean => value !== undefined && /[\p{L}\p{M}\p{N}_.\\]/u.test(value)
+
+/** Only declarations and their lexical visibility are tracked here. Reference
+ * tokens remain lossless, including Office syntax not supported by evaluation. */
+function excludeLexicalBindings(formula: string, spans: IdentifierSpan[], calls: LexicalCall[]): IdentifierSpan[] {
+  const identifiers = new Map(spans.map(span => [span.start, span]))
+  const bindings = new Map<string, ArgumentSpan[]>(), declarations = new Set<number>()
+  for (const call of calls) {
+    const args = call.arguments, last = args.length - 1
+    if (call.name !== 'LET' && call.name !== 'LAMBDA' || last < 1) continue
+    for (let index = 0; index < last; index += call.name === 'LET' ? 2 : 1) {
+      const argument = args[index]!, text = formula.slice(argument.start, argument.end), name = text.trim()
+      const start = argument.start + text.length - text.trimStart().length, span = identifiers.get(start)
+      if (!span || span.end !== start + name.length || span.identifier.kind !== 'name' || span.identifier.sheetName) continue
+      declarations.add(start)
+      const visible = args[call.name === 'LET' ? index + 2 : last]
+      if (!visible) continue
+      const key = name.toUpperCase(), ranges = bindings.get(key) ?? []
+      ranges.push({ start: visible.start, end: call.end }); bindings.set(key, ranges)
+    }
+  }
+  // Merge nested visibility intervals once, then use binary lookup per token.
+  for (const [name, ranges] of bindings) {
+    ranges.sort((a, b) => a.start - b.start)
+    const merged: ArgumentSpan[] = []
+    for (const range of ranges) {
+      const previous = merged.at(-1)
+      if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end)
+      else merged.push({ ...range })
+    }
+    bindings.set(name, merged)
+  }
+  return spans.filter(span => {
+    if (span.identifier.sheetName || span.identifier.kind === 'table') return true
+    if (declarations.has(span.start)) return false
+    const ranges = bindings.get(span.identifier.name.toUpperCase())
+    if (!ranges) return true
+    let low = 0, high = ranges.length
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      if (ranges[middle]!.start <= span.start) low = middle + 1
+      else high = middle
+    }
+    return low === 0 || span.start >= ranges[low - 1]!.end
+  })
+}
 
 /** A lexical transform, not a second parser/evaluator. Strings, A1 areas and
  * structured column captions retain their exact authored text. */
 function identifierSpans(formula: string): IdentifierSpan[] {
   const spans: IdentifierSpan[] = []
+  const stack: LexicalCall[] = [], calls: LexicalCall[] = []
   let index = 0
   while (index < formula.length) {
+    const character = formula[index]
+    if (character === '(' || character === '{') {
+      const preceding = spans.at(-1), name = preceding && preceding.identifier.kind === 'function'
+        && !preceding.identifier.sheetName && !formula.slice(preceding.end, index).trim()
+        ? preceding.identifier.name.replace(/^_xlfn\./i, '').toUpperCase() : undefined
+      stack.push({ name, arguments: [], argumentStart: index + 1, end: formula.length, ...(character === '{' ? { brace: true as const } : {}) })
+      index++; continue
+    }
+    if (character === ')' || character === '}') {
+      const call = stack.at(-1)
+      if (call && !!call.brace === (character === '}')) {
+        stack.pop(); call.arguments.push({ start: call.argumentStart, end: index }); call.end = index
+        if (call.name) calls.push(call)
+      }
+      index++; continue
+    }
+    if (character === ',' || character === ';') {
+      const call = stack.at(-1)
+      if (call && !call.brace) { call.arguments.push({ start: call.argumentStart, end: index }); call.argumentStart = index + 1 }
+      index++; continue
+    }
     if (formula[index] === '#') {
       const error = /^#(?:NULL!|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A|GETTING_DATA|SPILL!|CALC!|CONNECT!|BLOCKED!|UNKNOWN!|FIELD!|BUSY!)/i.exec(formula.slice(index))
       if (error) { index += error[0].length; continue }
@@ -53,12 +122,18 @@ function identifierSpans(formula: string): IdentifierSpan[] {
       ...(qualifier ? { sheetName: qualifier.sheetName } : {}), external: qualifier?.external ?? false, threeDimensional: qualifier?.threeDimensional ?? false } })
     index = end
   }
-  return spans
+  return excludeLexicalBindings(formula, spans, calls)
 }
 
 export function visitFormulaIdentifiers(formula: string, visit: (identifier: Readonly<FormulaIdentifier>) => void): void {
   if (typeof formula !== 'string') throw new TypeError('公式必须是字符串。')
   for (const span of identifierSpans(formula)) visit({ ...span.identifier })
+}
+
+/** Shared by table transforms so a LET/LAMBDA local with the same spelling as
+ * a table is not renamed or converted into a workbook reference. */
+export function formulaFreeIdentifierPositions(formula: string): ReadonlySet<number> {
+  return new Set(identifierSpans(formula).map(span => span.qualifierStart))
 }
 
 export function mapFormulaIdentifiers(formula: string,

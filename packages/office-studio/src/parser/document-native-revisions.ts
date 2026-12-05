@@ -1,5 +1,5 @@
 import type { DocumentModel, InlineRun } from '../domain/model'
-import { runText, sliceRuns } from '../features/document/model/document-model'
+import { runText } from '../features/document/model/document-model'
 import { canTrackDocumentInlineRuns, documentRevisionInlineText, documentRevisionTargets, documentRevisionTargetBlock, setDocumentRevisionState, sortDocumentRevisions,
   type DocumentRevisionState, type DocumentTrackedRevision } from '../features/document/model/document-revisions'
 import { normalizeNativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../features/document/model/document-review-protection'
@@ -7,6 +7,9 @@ import { isDocumentTextBoundary } from '../features/document/model/document-stor
 import { applyImportedDocumentParagraphRevisions } from './document-native-paragraph-revisions'
 import { documentBlockHostId, documentStoredBlockHosts } from '../features/document/model/document-block-host'
 import { resolveDocumentStoredBlockHost } from '../features/document/services/document-block-host'
+import { nativeDocumentRevisionBoundaries } from './document-native-revision-boundaries'
+import { documentNoteBodyRunsWithoutSourceMarker } from '../features/document/model/document-note-body-marker-runs'
+import { partitionDocumentContentControlNoteRuns } from '../features/document/model/content-control-note-boundary'
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -24,6 +27,13 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   const state: DocumentRevisionState = { version: 1, tracking: source.tracking, changes: [], unresolved: [],
     ...(structural.paragraphs.length ? { paragraphs: structural.paragraphs } : {}) }
   const targets = documentRevisionTargets(model), pending = new Map<string, Array<{ revision: DocumentTrackedRevision; native: unknown }>>()
+  const boundaries = new Map<string, Record<string, unknown>>()
+  if (source.boundaries !== undefined && !Array.isArray(source.boundaries)) throw new TypeError('原生修订边界证据无效。')
+  for (const value of rows(source.boundaries)) {
+    const boundary = record(value)
+    if (typeof boundary.id !== 'string' || boundaries.has(boundary.id)) throw new TypeError('原生修订边界身份无效或重复。')
+    boundaries.set(boundary.id, boundary)
+  }
   const sourceKey = (ref: Record<string, unknown>) => JSON.stringify([ref.partName ?? '', ref.story ?? '', ref.nodeId ?? ''])
   const sourceOwners = new Map<string, string[]>(), hasSource = new Set<string>()
   for (const [id, target] of targets) {
@@ -55,16 +65,24 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     const target = owners?.length ? owners.length === 1 ? targets.get(owners[0]!) : undefined : hasSource.has(ownerId) ? undefined : targets.get(ownerId)
     const block = target && documentRevisionTargetBlock(model, target)
     const text = block && runText(block.runs), captured = string(revision.text)
-    const { start, end } = ref, kind = revision.kind
+    const kind = revision.kind
+    const mapped = block && typeof ref.start === 'number' && typeof ref.end === 'number'
+      ? nativeDocumentRevisionBoundaries(block, revision, { start: ref.start, end: ref.end }, boundaries.get(id)) : undefined
+    const start = mapped?.startOffset, end = mapped?.endOffset
     let supported: DocumentTrackedRevision | undefined
     const matchesOwner = typeof ref.story === 'string' && (target?.host ? ref.story !== 'body' : ref.story === 'body')
     if (block && !block.metadata.nativeComplexInlineBreak && text !== undefined && revision.scope === 'text' && refs.length === 1 && matchesOwner
       && ref.offsetEncoding === 'utf-16' && typeof start === 'number' && typeof end === 'number' && start <= end
       && isDocumentTextBoundary(text, start) && isDocumentTextBoundary(text, end) && captured?.length) {
-      const anchor = { id, blockId: block.id, author: string(revision.author) ?? '', date: string(revision.date), startOffset: start, endOffset: end }
-      if (kind === 'insertion' && start < end && captured === text.slice(start, end) && canTrackDocumentInlineRuns(sliceRuns(block.runs, start, end), true)) {
+      const anchor = { id, blockId: block.id, author: string(revision.author) ?? '', date: string(revision.date), ...mapped!, startOffset: start, endOffset: end }
+      let visibleRuns: readonly InlineRun[] | undefined
+      try { visibleRuns = documentNoteBodyRunsWithoutSourceMarker(target?.host?.kind === 'note' ? target.host.noteKind : undefined, block.runs) }
+      catch (error) { if (!(error instanceof RangeError)) throw error }
+      if (kind === 'insertion' && start < end && captured === text.slice(start, end)
+        && mapped!.startNoteReferenceCount === mapped!.endNoteReferenceCount
+        && visibleRuns && canTrackDocumentInlineRuns(partitionDocumentContentControlNoteRuns(visibleRuns, mapped!).selected, true)) {
         supported = { ...anchor, kind }
-      } else if (kind === 'deletion' && start === end) {
+      } else if (kind === 'deletion' && start === end && mapped!.startNoteReferenceCount === mapped!.endNoteReferenceCount) {
         const content = rows(revision.content), children = rows(record(content[0]).children)
         if (content.length === 1 && children.length && children.every(value => {
           const run = record(value)

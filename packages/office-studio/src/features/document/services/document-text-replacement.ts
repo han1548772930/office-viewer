@@ -10,6 +10,7 @@ import { clearBlockNumbering, copyBlockNumbering } from '../model/document-numbe
 import { canTrackDocumentInlineRuns, noteDocumentRevisionTextEdit } from '../model/document-revisions'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
 import { partitionDocumentContentControlNoteRuns } from '../model/content-control-note-boundary'
+import { documentNoteBodyMarkerBoundaryCount, documentNoteBodyMarkerCollection } from '../model/document-note-body-marker'
 import { documentTextFieldParagraphs, transformDocumentTextFieldsForBlockEdit, transformDocumentTextFieldsForBlockRangeEdit } from '../model/document-text-fields'
 import { transformDocumentCommentAnchorsForBodyRangeEdit } from '../comments/document-comment-anchors'
 import { transformContentControlsForBlockEdit, transformContentControlsForBodyRangeEdit, type ContentControlRangeEditOptions } from './content-controls'
@@ -47,6 +48,8 @@ export interface DocumentTextReplacementOptions extends ContentControlRangeEditO
   /** A cache refresh preserves the native field author and may update SDT cached text. */
   preserveFieldId?: string
   cacheUpdate?: boolean
+  /** Revision text owns a side of independently generated note decorations. */
+  sourceBodyMarkerCounts?: { start: number; end: number }
   /** Public stream paragraph IDs belong to the surviving CR, whereas local
    * keyboard merging keeps the left editor block. */
   preserveEndParagraph?: boolean
@@ -93,6 +96,17 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
   const inherited = { ...documentRunStyleAt(runsForTarget(model, start), start.offset, sameTarget(start, end) ? end.offset : start.offset + 1), ...marks }
   const startBlock = blockAtPoint(model, start)
   if (!startBlock) return selection
+  const sourceMarkers = documentNoteBodyMarkerCollection(startBlock)
+  let sourceBodyMarkerCounts: { start: number; end: number } | undefined
+  if (sameTarget(start, end) && sourceMarkers) {
+    const startCount = documentNoteBodyMarkerBoundaryCount(sourceMarkers.markers, start.offset, documentNoteReferenceOffsets(before).length,
+      controlEdit.sourceBodyMarkerCounts?.start, true)
+    const endCount = documentNoteBodyMarkerBoundaryCount(sourceMarkers.markers, end.offset,
+      documentNoteReferenceOffsets(startRuns).length - documentNoteReferenceOffsets(after).length,
+      controlEdit.sourceBodyMarkerCounts?.end, start.offset === end.offset)
+    if (startCount > endCount) throw new RangeError('修订正文标记端点顺序相反。')
+    sourceBodyMarkerCounts = { start: startCount, end: endCount }
+  } else if (controlEdit.sourceBodyMarkerCounts) throw new RangeError('显式正文标记边界缺少同段落标记集合。')
   // Replacing an object is an ownership edit even when its replacement text
   // happens to equal the old visible caption or object character.
   if (!sameTarget(start, end) || start.offset !== end.offset) for (const target of targetsForSelection(model, selection, true)) {
@@ -194,15 +208,22 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
   const endBlock = blockAtPoint(model, end)
   const endIndex = startContainer.findIndex((block) => block.id === endBlock?.id)
   transformDocumentTextFieldsForBlockRangeEdit(startContainer.slice(startIndex, endIndex + 1), start.offset, end.offset, normalizedText, [startBlock, ...additions], controlEdit.preserveFieldId, model,
-    projectedReferences ? [projectedReferences] : undefined, controlEdit.sourceNoteRanks)
+    projectedReferences ? [projectedReferences] : undefined, controlEdit.sourceNoteRanks, sourceBodyMarkerCounts)
   if (endIndex > startIndex) startContainer.splice(startIndex + 1, endIndex - startIndex)
   if (paragraphs.length === 1) {
     const inserted = replacementRuns ?? [createRun(normalizedText, inherited)]
+    const futureRuns = [...before, ...inserted, ...after], futureReferences = documentNoteReferenceOffsets(futureRuns)
     if (startTargetId === endTargetId) noteDocumentRevisionTextEdit(model, startTargetId, {
       start: start.offset, end: end.offset, text: normalizedText,
+      sourceNoteRanks: controlEdit.sourceNoteRanks ?? { start: documentNoteReferenceOffsets(before).length,
+        end: documentNoteReferenceOffsets(startRuns).length - documentNoteReferenceOffsets(after).length },
+      afterNoteReferences: futureReferences,
+      sourceBodyMarkerCounts,
+      ...(sourceMarkers ? { bodyMarkerTotals: { before: sourceMarkers.markers.length,
+        after: documentNoteBodyMarkerCollection(startBlock, runText(futureRuns), futureReferences)?.markers.length ?? 0 } } : {}),
       ...(controlEdit.cacheUpdate ? {} : { beforeRuns: startRuns, trackableInsertion: canTrackDocumentInlineRuns(inserted) }),
     })
-    setEditingRuns(model, start, [...before, ...inserted, ...after], inherited)
+    setEditingRuns(model, start, futureRuns, inherited)
     if (startTargetId !== endTargetId) transformContentControlsForBodyRangeEdit(model, sourceParagraphs,
       sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, normalizedText.length, controlEdit.cacheUpdate === true, controlEdit)
     transformDocumentCommentAnchorsForBodyRangeEdit(model, sourceParagraphs, documentTextFieldParagraphs(model),

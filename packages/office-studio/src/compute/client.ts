@@ -144,7 +144,8 @@ export class OfficeComputeClient {
           : ownedTask.kind === 'drawingmlEffects' ? ownedTask.params.width * ownedTask.params.height
           : ownedTask.kind === 'validationListQuery' || ownedTask.kind === 'removeDuplicates' ? ownedTask.params.rowCount
           : ownedTask.kind === 'checkboxCells' ? ownedTask.params.existingCount : ownedTask.kind === 'formulaBatch' ? ownedTask.params.expressionCount
-          : ownedTask.kind === 'solver' || ownedTask.kind === 'goalSeek' || ownedTask.kind === 'formulaRecalculation' || ownedTask.kind === 'sheetRange' || ownedTask.kind === 'pivotReport' ? ownedTask.params.sourceCells
+          : ownedTask.kind === 'sheetRange' ? ownedTask.params.sourceCells + (ownedTask.cutSource?.values.length ?? 0)
+          : ownedTask.kind === 'solver' || ownedTask.kind === 'goalSeek' || ownedTask.kind === 'formulaRecalculation' || ownedTask.kind === 'pivotReport' ? ownedTask.params.sourceCells
           : ownedTask.kind === 'formulaNumeric' ? ownedTask.left.length : ownedTask.values.length,
         progressUnits: progressUnits(ownedTask), submittedAt, functionController: new AbortController(), functionCalls: new Set() }
       this.setDocumentRevision(options.documentId, options.modelRevision)

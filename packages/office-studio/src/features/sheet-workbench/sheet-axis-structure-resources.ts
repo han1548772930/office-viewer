@@ -1,3 +1,4 @@
+import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import { readSheetFreeze, setSheetFreeze, normalizeSheetFreeze } from '../../domain/sheet-freeze.ts'
 import type { CellRange, ChartModel, SheetAutoFilter, SheetConditionalFormatRule, SheetDataValidationRule, SheetTableModel, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { sheetAxisEditSegments, sheetAxisInsertionEdit, sheetAxisMaximum, sheetRangeAxisInterval, sheetRangeWithAxisInterval,
@@ -228,7 +229,7 @@ function copyAxisTableFormulaResources(workbook: WorkbookModel, original: Workbo
       // The outer copies loop owns the one relative A1 translation for these
       // physical cells. Only table bindings and proven identities change here.
       if (cell.formula) rewriteFormulaImportCell(cell, rename(cell.formula))
-      if (cell.sparkline) cell.sparkline.sourceRange = rename(cell.sparkline.sourceRange)
+      if (cell.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, rename)
       rebindCalculatedColumn(cell)
     }
     for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
@@ -237,7 +238,7 @@ function copyAxisTableFormulaResources(workbook: WorkbookModel, original: Workbo
     const columnIndexes = new Map(table.columns.map((column, index) => [column.id, index]))
     for (const [columnId, saved] of Object.entries(table.totalsRowSource?.columns ?? {})) {
       if (saved.cell.formula) rewriteFormulaImportCell(saved.cell, translate(saved.cell.formula))
-      if (saved.cell.sparkline) saved.cell.sparkline.sourceRange = translate(saved.cell.sparkline.sourceRange)
+      if (saved.cell.sparkline) saved.cell.sparkline = mapSparklineReferences(saved.cell.sparkline, translate)
       if (saved.cell.image) saved.cell.image = copySheetCellImage(saved.cell.image)
       // Reconciliation owns virtual row/column relocation, after this formula
       // rewrite has retained the old columnFormula as its provenance proof.
@@ -278,7 +279,7 @@ export function transformWorkbookAxisResources(workbook: WorkbookModel, original
     sheet.dataValidations = before.dataValidations?.flatMap(rule => validationForEdit(rule, sheet.name, target.name, edit, local))
     for (const cell of Object.values(sheet.cells)) {
       if (cell.formula) rewriteFormulaImportCell(cell, referenceFormula(cell.formula, sheet.name, target.name, edit))
-      if (cell.sparkline) cell.sparkline = { ...cell.sparkline, sourceRange: referenceFormula(cell.sparkline.sourceRange, sheet.name, target.name, edit) }
+      if (cell.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, text => referenceFormula(text, sheet.name, target.name, edit))
       if (cell.hyperlink) cell.hyperlink = internalHyperlink(cell.hyperlink, original, target.id, edit)
       if (cell.richText) cell.richText = cell.richText.map(run => typeof run.hyperlink === 'string' ? { ...run, hyperlink: internalHyperlink(run.hyperlink, original, target.id, edit) } : run)
     }
@@ -384,7 +385,7 @@ export function transformWorkbookAxisResources(workbook: WorkbookModel, original
   synchronizeLinkedPivotChartReports(original, workbook)
   for (const sheet of workbook.sheets) for (const cell of sheetTableTotalsSourceCells(workbook, sheet.id)) {
     if (cell.formula) rewriteFormulaImportCell(cell, referenceFormula(cell.formula, sheet.name, target.name, edit))
-    if (cell.sparkline) cell.sparkline.sourceRange = referenceFormula(cell.sparkline.sourceRange, sheet.name, target.name, edit)
+    if (cell.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, text => referenceFormula(text, sheet.name, target.name, edit))
     if (cell.hyperlink) cell.hyperlink = internalHyperlink(cell.hyperlink, original, target.id, edit)
     if (cell.richText) cell.richText = cell.richText.map(run => typeof run.hyperlink === 'string'
       ? { ...run, hyperlink: internalHyperlink(run.hyperlink, original, target.id, edit) } : run)

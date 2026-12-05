@@ -72,10 +72,86 @@ test('later edits, reopening, redo branching and permissions cannot cause a one-
     assert.deepEqual(values, { source: '', target: 'value' }); release()
     history.undo('source')
     history.execute('target', 'branch', () => { values.target = 'branch' }, () => { values.target = '' })
-    assert.throws(() => history.redo('source'), /后续编辑/)
+    assert.equal(history.redo('source'), undefined)
     assert.deepEqual(values, { source: 'value', target: 'branch' })
     history.clear('target')
-    assert.throws(() => history.redo('source'), /重新打开/)
+    assert.equal(history.redo('source'), undefined)
+  } finally { history.$dispose() }
+})
+
+test('closing a participant retires the applied move and older snapshots, retaining safe later edits', () => {
+  const { history, values, changes } = fixture()
+  try {
+    history.execute('source', 'older source', () => {}, () => { values.source = 'old source' })
+    history.execute('target', 'older target', () => {}, () => { values.target = 'old target' })
+    history.executeLinked('move', changes)
+    history.execute('source', 'later source', () => { values.source = 'later' }, () => { values.source = '' })
+    history.markSaved('source')
+    const receipt = history.captureSavepoint('source')
+    history.clear('target')
+    assert.deepEqual(history.captureSavepoint('source'), receipt)
+    assert.equal(history.isDirty('source'), false)
+    assert.deepEqual(history.units.source.undo.map(entry => entry.label), ['later source'])
+    assert.equal(history.undo('source'), 'later source')
+    assert.equal(history.undo('source'), undefined)
+    assert.deepEqual(values, { source: '', target: 'value' })
+    assert.equal(history.redo('source'), 'later source')
+  } finally { history.$dispose() }
+})
+
+test('a new branch retires the shared redo and dependent later replays without losing older undo', () => {
+  const { history, values, changes } = fixture()
+  try {
+    history.execute('source', 'older', () => {}, () => { values.source = 'old' })
+    history.executeLinked('move', changes)
+    history.execute('source', 'after move', () => { values.source = 'later' }, () => { values.source = '' })
+    history.undo('source'); history.undo('target')
+    history.execute('target', 'branch', () => { values.target = 'branch' }, () => { values.target = '' })
+    assert.deepEqual(history.units.source.redo, [])
+    assert.equal(history.undo('source'), 'older')
+    assert.equal(history.redo('source'), 'older')
+    assert.equal(history.redo('source'), undefined)
+    assert.equal(values.target, 'branch')
+  } finally { history.$dispose() }
+})
+
+test('history capacity retires the move on every owner without blocking later edits', () => {
+  const { history, values, changes } = fixture()
+  try {
+    history.executeLinked('move', changes)
+    for (let index = 0; index < 100; index++) history.execute('target', `edit ${index}`, () => {}, () => {})
+    assert.equal(history.units.target.undo.length, 100)
+    assert.deepEqual(history.units.source.undo, [])
+    assert.equal(history.undo('source'), undefined)
+    assert.deepEqual(values, { source: '', target: 'value' })
+  } finally { history.$dispose() }
+})
+
+test('retirement cascades through older linked steps but leaves newer independent history intact', () => {
+  const history = useHistoryStore(createPinia())
+  const change = unitId => ({ unitId, prepare: () => ({ commit() {}, rollback() {} }) })
+  try {
+    history.executeLinked('A to B', [change('A'), change('B')])
+    history.execute('A', 'later A', () => {}, () => {})
+    history.executeLinked('B to C', [change('B'), change('C')])
+    history.execute('B', 'later B', () => {}, () => {})
+    history.publishBoundary('C', () => {})
+    assert.deepEqual(history.units.A.undo.map(entry => entry.label), ['later A'])
+    assert.deepEqual(history.units.B.undo.map(entry => entry.label), ['later B'])
+    assert.deepEqual(history.units.C.undo, [])
+  } finally { history.$dispose() }
+})
+
+test('failed branch publication preserves the shared redo and locks its retirement participants', () => {
+  const { history, values, changes } = fixture()
+  try {
+    history.executeLinked('move', changes); history.undo('source')
+    assert.throws(() => history.execute('target', 'failed branch', () => {
+      assert.throws(() => history.clear('source'), /历史事务正在提交/)
+      throw new Error('refused')
+    }, () => {}), /refused/)
+    assert.equal(history.redo('source'), 'move')
+    assert.deepEqual(values, { source: '', target: 'value' })
   } finally { history.$dispose() }
 })
 

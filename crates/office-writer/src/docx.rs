@@ -638,6 +638,8 @@ impl<'a> WriteContext<'a> {
             String,
             EventScope,
         )>::new();
+        let mut revision_body_order = HashMap::<usize, usize>::new();
+        let mut marker_body_order = HashMap::<usize, usize>::new();
         let body_markers = self.note_body_markers.remove(&block_id);
         if get(block, "metadata")
             .get("officeNoteBodyMarkers")
@@ -648,7 +650,30 @@ impl<'a> WriteContext<'a> {
                 "DOCX_NOTE_BODY_MARKER_OWNER: marker has no matching note owner",
             ));
         }
-        let body_marker_boundaries = body_markers.as_ref().map(|events| events.iter().map(|event| (event.offset, event.rank)).collect::<Vec<_>>()).unwrap_or_default();
+        let body_marker_boundaries = body_markers
+            .as_ref()
+            .map(|events| {
+                events
+                    .iter()
+                    .map(|event| (event.offset, event.rank))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let body_rank = |offset: usize,
+                         rank: usize,
+                         explicit: Option<usize>,
+                         after: bool|
+         -> Result<usize, ExportError> {
+            let first = body_marker_boundaries.partition_point(|point| *point < (offset, rank));
+            let last = body_marker_boundaries.partition_point(|point| *point <= (offset, rank));
+            let count = explicit.unwrap_or(if after { last } else { first });
+            if count < first || count > last {
+                return Err(ExportError::invalid(
+                    "DOCX_REVISION_BOUNDARY: body marker affinity differs from paragraph geometry",
+                ));
+            }
+            Ok(count)
+        };
         for (order, event) in body_markers.into_iter().flatten().enumerate() {
             let rank = boundary_rank(event.offset, Some(event.rank))?;
             if event.offset < prefix_length {
@@ -665,6 +690,7 @@ impl<'a> WriteContext<'a> {
                 event.xml,
                 EventScope::Marker,
             ));
+            marker_body_order.insert(events.len() - 1, order);
         }
         for event in self
             .bookmarks
@@ -762,18 +788,38 @@ impl<'a> WriteContext<'a> {
             }
             for event in revisions {
                 let rank = boundary_rank(event.offset, event.note_reference_count)?;
-                let (rank, scope) = if let Some(((start, explicit_start), (end, explicit_end))) = event.insertion_range {
+                let (rank, scope) = if let Some(((start, explicit_start), (end, explicit_end))) =
+                    event.insertion_range
+                {
                     // The half-open text range owns neither the empty references
                     // immediately before its first character nor those following it.
                     let start_rank = boundary_rank(start, explicit_start)?
-                        + if explicit_start.is_none() { empty_notes.get(&start).copied().unwrap_or(0) } else { 0 };
+                        + if explicit_start.is_none() {
+                            empty_notes.get(&start).copied().unwrap_or(0)
+                        } else {
+                            0
+                        };
                     let end_rank = boundary_rank(end, explicit_end)?;
+                    let start_body = body_rank(
+                        start,
+                        start_rank,
+                        event.insertion_body_counts.map(|counts| counts.0),
+                        true,
+                    )?;
+                    let end_body = body_rank(
+                        end,
+                        end_rank,
+                        event.insertion_body_counts.map(|counts| counts.1),
+                        false,
+                    )?;
                     let range = (
                         (start - prefix_length, start_rank),
                         (end - prefix_length, end_rank),
                     );
-                    if body_marker_boundaries.iter().any(|point| (start, start_rank) < *point && *point < (end, end_rank)) {
-                        return Err(ExportError::invalid("DOCX_REVISION_BOUNDARY: tracked insertion crosses an independent note body marker"));
+                    if start_body != end_body {
+                        return Err(ExportError::invalid(
+                            "DOCX_REVISION_BOUNDARY: tracked insertion crosses an independent note body marker",
+                        ));
                     }
                     if start_rank != end_rank
                         || controls.iter().any(|control| {
@@ -806,6 +852,13 @@ impl<'a> WriteContext<'a> {
                     }
                     (rank, EventScope::Marker)
                 };
+                let body_count = body_rank(
+                    event.offset,
+                    rank,
+                    event.body_marker_count,
+                    event.priority != 0,
+                )?;
+                revision_body_order.insert(events.len(), body_count);
                 events.push((
                     event.offset,
                     rank,
@@ -949,7 +1002,21 @@ impl<'a> WriteContext<'a> {
         }
         // Containing ranges open first; contained ranges close first. Equal
         // ranges close in the reverse of their stable source opening order.
-        events.sort_by_key(|event| (event.0, event.1, event.2, event.3, event.4));
+        let mut indexed = events.into_iter().enumerate().collect::<Vec<_>>();
+        indexed.sort_by_key(|(index, event)| {
+            let ordinary =
+                body_marker_boundaries.partition_point(|point| *point < (event.0, event.1));
+            let body_order = marker_body_order
+                .get(index)
+                .map(|count| count * 2 + 1)
+                .or_else(|| revision_body_order.get(index).map(|count| count * 2))
+                .unwrap_or(ordinary * 2);
+            (event.0, event.1, body_order, event.2, event.3, event.4)
+        });
+        let events = indexed
+            .into_iter()
+            .map(|(_, event)| event)
+            .collect::<Vec<_>>();
         let mut rendered = String::new();
         let prefix_events = if preserved.is_some() {
             events.partition_point(|event| event.0 < prefix_length)

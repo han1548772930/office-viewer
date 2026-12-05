@@ -298,7 +298,13 @@ export function cloneTask(task: ComputeTask): ComputeTask {
   if (task.kind === 'drawingmlEffects') return { kind: task.kind, layers: task.layers.slice(), params: structuredClone(task.params) }
   if (task.kind === 'pivotReport') return { kind: 'pivotReport', snapshot: cloneFormulaSnapshot(task.snapshot), params: structuredClone(task.params) }
   if (task.kind === 'sheetRange') return { kind: 'sheetRange', snapshot: cloneFormulaSnapshot(task.snapshot),
+    ...(task.cutSource ? { cutSource: cloneFormulaSnapshot(task.cutSource) } : {}),
     ...(task.comparison ? { comparison: cloneFormulaSnapshot(task.comparison) } : {}),
+    ...(task.numberFormatCells ? { numberFormatCells: { rows: task.numberFormatCells.rows.slice(), columns: task.numberFormatCells.columns.slice(),
+      patternIndices: task.numberFormatCells.patternIndices.slice(), patternOffsets: task.numberFormatCells.patternOffsets.slice(), patternBytes: task.numberFormatCells.patternBytes.slice() } } : {}),
+    ...(task.formatPainterSource ? { formatPainterSource: { styleCount: task.formatPainterSource.styleCount, rows: task.formatPainterSource.rows.slice(),
+      columns: task.formatPainterSource.columns.slice(), styleIndices: task.formatPainterSource.styleIndices.slice(), styleOffsets: task.formatPainterSource.styleOffsets.slice(),
+      styleBytes: task.formatPainterSource.styleBytes.slice(), controlBytes: task.formatPainterSource.controlBytes.slice() } } : {}),
     ...(task.clipboardText ? { clipboardText: task.clipboardText.slice() } : {}),
     ...(task.clipboard ? { clipboard: cloneFormulaSnapshot(task.clipboard), clipboardControl: task.clipboardControl?.slice() } : {}), params: structuredClone(task.params) }
   if (task.kind === 'formulaBatch') return { kind: 'formulaBatch', snapshot: cloneFormulaSnapshot(task.snapshot),

@@ -14,6 +14,7 @@ import { applySheetClipboardPastePlan, assertSheetClipboardWorkbookChangesEditab
   createSheetClipboardPastePlan, equivalentSheetClipboardWorkbooks, resolveSheetClipboardCommand, SHEET_CLIPBOARD_WORKBOOK_RESOURCE_KEYS,
   sheetClipboardPasteMode } from '../../features/sheet-workbench/sheet-clipboard.ts'
 import { requireSheetClipboardLinkSource } from '../../api/sheet-clipboard-commands.ts'
+import { requireSheetClipboardCutSource } from '../../api/sheet-clipboard-cross-cut.ts'
 import type { SheetClipboardCommandInput, SheetClipboardCopyResult, SheetClipboardLocation, SheetClipboardPasteResult,
   SheetClipboardSnapshot, SheetClipboardWorkbookResources } from '../../features/sheet-workbench/sheet-clipboard-types.ts'
 import type { SheetClipboardPastePlan } from '../../features/sheet-workbench/sheet-clipboard-types.ts'
@@ -188,12 +189,17 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       const original = originals.get(sheet.id)
       return original ? { ...sheet, mergedRanges: original.mergedRanges, autoFilter: original.autoFilter, filteredRows: original.autoFilter?.filteredRows } : sheet
     }) } : workbook
+    let cutSourceAllowed = false
+    const studio = context.studio()
+    if (studio && workbook.id && clipboard?.copyType === 'cut' && clipboard.source?.unitId !== workbook.id) {
+      try { requireSheetClipboardCutSource(studio, workbook.id, clipboard); cutSourceAllowed = true } catch { /* command remains authoritative */ }
+    }
     return { workbook: projected, sheetId: target?.sheetId ?? context.sheetId(),
       selection: target ? { ranges: [target.range] } : context.capabilitySelection?.() ?? { ranges: selected ? [selected] : [] },
       userId: context.userId(), clipboard, systemClipboardAvailable, active: context.active(), editing: context.editing(),
       ...(clipboard ? {} : imageCapabilities.value),
       exclusiveRange: context.exclusiveRange?.(), shapeTextEditing: context.shapeTextEditing?.(), permission: context.permission,
-      previousPasteMode, asyncRangeTasks: true, linkSourceAllowed: linkSourceAllowed(clipboard) }
+      previousPasteMode, asyncRangeTasks: true, linkSourceAllowed: linkSourceAllowed(clipboard), cutSourceAllowed }
   }
   const capabilities = computed(() => {
     const result = sheetClipboardCapabilities(capabilityInput(clipboardStore().clipboard, sheetSystemClipboardAvailable(system)))
@@ -250,7 +256,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
         'stale-target': '粘贴目标已更改，本次粘贴已停止。',
         'stale-source': '剪切源内容已更改，请重新剪切。',
         'stale-paste': '上次粘贴之后内容已更改，不能切换其粘贴方式。',
-        'cross-workbook-cut': '跨工作簿剪切移动尚未接入，源内容已保留。',
+        'cross-workbook-cut': '跨工作簿剪切请使用普通粘贴，并保持源工作簿打开。',
         validation: '目标区域的数据验证拒绝了粘贴。',
       }
       context.notify({ type: 'warning', message: messages[result.reason] })

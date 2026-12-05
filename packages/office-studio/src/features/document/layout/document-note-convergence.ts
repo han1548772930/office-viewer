@@ -44,14 +44,31 @@ export class DocumentNoteConvergenceBudget {
   private previous = new Map<string, string>()
   private credits = 0
   private completed = 0
+  private readonly rejectedBoundaries = new Set<string>()
+  private readonly sourceBoundaries: ReadonlySet<string>
 
-  constructor(labels: ReadonlyMap<string, DocumentNoteLabel>) { this.dependencies = reachableDependencies(labels) }
+  constructor(labels: ReadonlyMap<string, DocumentNoteLabel>, boundaries: ReadonlySet<string> = new Set()) {
+    this.dependencies = reachableDependencies(labels); this.sourceBoundaries = new Set(boundaries)
+  }
 
   get passes(): number { return this.completed }
-  get maximumPasses(): number { return Math.min(HARD_PASS_LIMIT, BASE_PASSES + this.dependencies.length * 2) }
+  get maximumPasses(): number { return Math.min(HARD_PASS_LIMIT, BASE_PASSES + this.dependencies.length * 2 + this.sourceBoundaries.size) }
   get allowedPasses(): number { return Math.min(this.maximumPasses, BASE_PASSES + this.credits) }
   get stopReason(): 'hard-limit' | 'no-new-dependency-progress' {
     return this.completed >= HARD_PASS_LIMIT ? 'hard-limit' : 'no-new-dependency-progress'
+  }
+
+  /** Rejected shared section cuts also consume a pass. A real authored cut
+   * earns one credit once; a repeated conflict cannot restart the same loop. */
+  rejectSharedBoundaries(boundaries: ReadonlySet<string>): boolean {
+    this.completed++
+    let progress = false
+    for (const id of boundaries) {
+      if (!this.sourceBoundaries.has(id)) throw new RangeError('注释分页冲突不属于已知连续分节来源。')
+      if (this.rejectedBoundaries.has(id)) continue
+      this.rejectedBoundaries.add(id); this.credits++; progress = true
+    }
+    return progress && this.completed < this.allowedPasses
   }
 
   completePass(state: DocumentNoteCapacityState, labels: ReadonlyMap<string, DocumentNoteLabel>): boolean {

@@ -144,6 +144,21 @@ fn note_revisions_keep_native_ids_interior_repeated_marks_and_authors_after_exte
             .iter()
             .find(|revision| revision["text"] == "Edited")
             .expect("external edit cannot revive cached New text");
+        let boundaries = data["documentRevisions"]["boundaries"]
+            .as_array()
+            .expect("verified native marker affinity");
+        let boundary = boundaries
+            .iter()
+            .find(|boundary| boundary["id"] == edited["id"])
+            .expect("insertion has native marker boundaries");
+        assert_eq!(
+            boundary["startBodyMarkerCount"], 1,
+            "insertion begins after the first marker"
+        );
+        assert_eq!(
+            boundary["endBodyMarkerCount"], 1,
+            "insertion ends before the last marker"
+        );
         assert_eq!(
             edited["author"], "Mira",
             "native author survives external text edit"
@@ -165,6 +180,46 @@ fn note_revisions_keep_native_ids_interior_repeated_marks_and_authors_after_exte
             );
         }
     }
+}
+
+#[test]
+fn deleted_text_can_remain_before_a_body_marker_at_the_same_display_offset() {
+    let mut model = fixture();
+    let changes = model["metadata"]["documentRevisions"]["changes"]
+        .as_array_mut()
+        .expect("changes");
+    changes[0]["startBodyMarkerCount"] = json!(0);
+    changes[0]["endBodyMarkerCount"] = json!(0);
+    let bytes =
+        office_writer::export_docx_bytes(&model.to_string()).expect("deletion before decoration");
+    let xml = part(&bytes, "word/footnotes.xml");
+    assert!(
+        xml.find("</w:del>").expect("deleted text")
+            < xml.find("<w:footnoteRef").expect("body marker"),
+        "independent decoration must follow this deletion"
+    );
+    let parsed = crate::parse_office_bytes(&bytes, "before-marker.docx").expect("native reparse");
+    let envelope = serde_json::to_value(parsed).expect("DTO");
+    let data = &envelope["payload"]["data"]["documentRevisions"];
+    let deletion = data["revisions"]
+        .as_array()
+        .expect("revisions")
+        .iter()
+        .find(|revision| {
+            revision["text"] == "Old"
+                && revision["sourceRefs"][0]["partName"] == "word/footnotes.xml"
+        })
+        .expect("native deletion");
+    let boundary = data["boundaries"]
+        .as_array()
+        .expect("boundaries")
+        .iter()
+        .find(|boundary| boundary["id"] == deletion["id"])
+        .expect("native deletion affinity");
+    assert_eq!(
+        boundary["startBodyMarkerCount"], 0,
+        "native XML proves the marker is after this deletion"
+    );
 }
 
 #[test]

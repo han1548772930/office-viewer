@@ -63,7 +63,8 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
   const referenceFloors = new Map<string, number>(), splitContinuousFootnotes = new Set<string>()
   let sharedBoundaries: DocumentFootnoteBoundaries = new Map(), capacity = new DocumentNoteCapacityBacktracking()
   let labels = resolveDocumentNoteLabels(model, referencePages)
-  const convergence = new DocumentNoteConvergenceBudget(labels)
+  const convergence = new DocumentNoteConvergenceBudget(labels,
+    new Set(model.blocks.filter(block => block.type === 'sectionBreak' && block.sectionBreak?.type === 'continuous').map(block => block.id)))
   let output: DocumentLayout | undefined, stable = false
   for (;;) {
     const display = { ...documentNoteReferenceDisplay(labels), ...documentShapeLayoutContext(model), combControls: documentFormCombLayoutContext(model) }
@@ -87,8 +88,12 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
       // The body references and note frames in this pass are speculative. Do
       // not consume floors or reservations from them. A rejected source cut
       // is kept for this layout only, even after its later note has moved.
+      if (!convergence.rejectSharedBoundaries(footnotes.conflictingBoundaries)) {
+        throw new RangeError('连续分节注释回退未发现新的来源边界或已超过派生计算预算。')
+      }
       for (const id of footnotes.conflictingBoundaries) splitContinuousFootnotes.add(id)
       capacity = new DocumentNoteCapacityBacktracking()
+      yield { completed: 0, total: model.blocks.length }
       continue
     }
     const actualSharedBoundaries: DocumentFootnoteBoundaries = footnotes.sharedBoundaries ?? new Map()

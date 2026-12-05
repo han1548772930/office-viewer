@@ -80,10 +80,11 @@ function sourceRuleRanges(ranges: readonly CellRange[], snapshot: SheetClipboard
   const geometry: SheetClipboardTargetGeometry = { rows: snapshot.rows, columns: snapshot.columns, ranges: [], merges: [] }
   return projectedRuleRanges(ranges, snapshot, geometry, { count: 0 })
 }
-function copiedConditionalRule(rule: SheetConditionalFormatRule, ranges: CellRange[], snapshot: SheetClipboardSnapshot, move?: SheetClipboardMove): SheetConditionalFormatRule {
+function copiedConditionalRule(rule: SheetConditionalFormatRule, ranges: CellRange[], snapshot: SheetClipboardSnapshot, move?: SheetClipboardMove,
+  foreignFormula?: (formula: string) => string): SheetConditionalFormatRule {
   if (!move) return reanchorConditionalFormatRule(rule, ranges)
   const source = reanchorConditionalFormatRule(rule, sourceRuleRanges(rule.ranges, snapshot)), origin = conditionalFormatFormulaAnchor(source)
-  const next = mapConditionalFormatFormulas(source, formula => moveSheetClipboardFormulaReferences(formula, move.sourceSheetName, move.targetSheetName, move))
+  const next = mapConditionalFormatFormulas(source, foreignFormula ?? (formula => moveSheetClipboardFormulaReferences(formula, move.sourceSheetName, move.targetSheetName, move)))
   next.ranges = ranges
   if (origin) next.formulaAnchor = moveAnchor(origin, move)
   return next
@@ -91,14 +92,15 @@ function copiedConditionalRule(rule: SheetConditionalFormatRule, ranges: CellRan
 
 function copiedValidationRule(
   rule: SheetDataValidationRule, ranges: CellRange[], snapshot: SheetClipboardSnapshot, geometry: SheetClipboardTargetGeometry,
-  rowTile: number, columnTile: number, move?: SheetClipboardMove,
+  rowTile: number, columnTile: number, move?: SheetClipboardMove, foreignFormula?: (formula: string) => string,
 ): SheetDataValidationRule {
   if (move) {
     const next = reanchorSheetDataValidationRule(rule, sourceRuleRanges(rule.ranges, snapshot)), origin = sheetValidationFormulaAnchor(next)
     next.ranges = ranges
     if (sheetValidationUsesRelativeAnchor(rule) && origin) next.formulaAnchor = moveAnchor(origin, move)
     if (rule.type !== 'checkbox') for (const key of ['formula1', 'formula2'] as const) if (next[key]) {
-      next[key] = moveSheetClipboardFormulaReferences(next[key]!, move.sourceSheetName, move.targetSheetName, move)
+      if (key === 'formula1' && (rule.type === 'list' || rule.type === 'listMultiple') && !next[key]!.startsWith('=')) continue
+      next[key] = foreignFormula ? foreignFormula(next[key]!) : moveSheetClipboardFormulaReferences(next[key]!, move.sourceSheetName, move.targetSheetName, move)
     }
     return next
   }
@@ -115,7 +117,10 @@ function copiedValidationRule(
 /** CF follows format paste; validation follows all/except-borders, as in the fixed resource hooks. */
 export function pasteSheetClipboardRangeResources(
   sheet: SpreadsheetSheet, snapshot: SheetClipboardSnapshot, geometry: SheetClipboardTargetGeometry, mode: SheetPasteMode, move?: SheetClipboardMove,
+  foreignFormula?: (formula: string) => string,
 ): void {
+  if (foreignFormula && snapshot.source) move = { sourceSheetId: snapshot.source.sheetId, sourceSheetName: snapshot.source.sheetName,
+    targetSheetId: sheet.id, targetSheetName: sheet.name, sourceRange: snapshot.source.range, targetRange: geometry.ranges[0]! }
   const conditional = mode === 'all' || mode === 'formats' || mode === 'exceptBorders'
   const validation = mode === 'all' || mode === 'exceptBorders'
   if (!conditional && !validation || geometry.contentOnlyMerge || snapshot.externalFormat) return
@@ -125,7 +130,7 @@ export function pasteSheetClipboardRangeResources(
     let priority = (sheet.conditionalFormats ?? []).reduce((maximum, rule) => Math.max(maximum, rule.priority), 0)
     const additions = [...snapshot.conditionalFormats].sort((first, second) => first.priority - second.priority).flatMap(rule => {
       const ranges = projectedRuleRanges(rule.ranges, snapshot, geometry, work)
-      return ranges.length ? [{ ...copiedConditionalRule(rule, ranges, snapshot, move),
+      return ranges.length ? [{ ...copiedConditionalRule(rule, ranges, snapshot, move, foreignFormula),
         id: `clipboard-cf-${crypto.randomUUID()}`, priority: ++priority }] : []
     })
     sheet.conditionalFormats = [...(sheet.conditionalFormats ?? []), ...additions]
@@ -135,7 +140,7 @@ export function pasteSheetClipboardRangeResources(
     for (let row = 0; row < geometry.rows.length; row += snapshot.rows.length) for (let col = 0; col < geometry.columns.length; col += snapshot.columns.length) {
       for (const rule of snapshot.dataValidations) {
         const ranges = projectedRuleRanges(rule.ranges, snapshot, geometry, work, row, col)
-        if (ranges.length) additions.push({ ...copiedValidationRule(rule, ranges, snapshot, geometry, row, col, move), id: `clipboard-dv-${crypto.randomUUID()}` })
+        if (ranges.length) additions.push({ ...copiedValidationRule(rule, ranges, snapshot, geometry, row, col, move, foreignFormula), id: `clipboard-dv-${crypto.randomUUID()}` })
         assertSheetRangeWork(additions.length, RANGE_BUDGET, '剪贴板数据验证规则数量超出当前同步预算。', 'entries')
       }
     }

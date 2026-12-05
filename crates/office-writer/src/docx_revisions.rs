@@ -33,6 +33,8 @@ struct Revision {
     end_offset: usize,
     start_note_reference_count: Option<usize>,
     end_note_reference_count: Option<usize>,
+    start_body_marker_count: Option<usize>,
+    end_body_marker_count: Option<usize>,
     kind: Kind,
     runs: Option<Vec<Value>>,
 }
@@ -136,14 +138,26 @@ impl Plan {
                 .push((index as u32 + 1, change));
         }
         for (index, change) in state.paragraphs.into_iter().enumerate() {
-            if change.id.is_empty() || !ids.insert(change.id.clone()) || change.author.len() > 1024
+            if change.id.is_empty()
+                || !ids.insert(change.id.clone())
+                || change.author.len() > 1024
                 || change.author.chars().any(char::is_control)
-                || change.date.as_deref().is_some_and(|date| date.len() > 64 || date.chars().any(char::is_control)) {
-                return Err(ExportError::invalid("DOCX_PARAGRAPH_REVISION: invalid revision identity or author"));
+                || change
+                    .date
+                    .as_deref()
+                    .is_some_and(|date| date.len() > 64 || date.chars().any(char::is_control))
+            {
+                return Err(ExportError::invalid(
+                    "DOCX_PARAGRAPH_REVISION: invalid revision identity or author",
+                ));
             }
-            let id = plan.paragraphs.add(change, inline_count + index as u32 * 2 + 1, &mut units)?;
+            let id =
+                plan.paragraphs
+                    .add(change, inline_count + index as u32 * 2 + 1, &mut units)?;
             if units > MAX_DELETED_UNITS || plan.by_block.contains_key(&id) {
-                return Err(ExportError::invalid("DOCX_PARAGRAPH_REVISION: budget or overlap with an inline revision"));
+                return Err(ExportError::invalid(
+                    "DOCX_PARAGRAPH_REVISION: budget or overlap with an inline revision",
+                ));
             }
         }
         Ok(plan)
@@ -255,10 +269,12 @@ pub(super) fn deleted_text(run: &Value) -> Option<&str> {
 pub(super) struct Boundary {
     pub offset: usize,
     pub note_reference_count: Option<usize>,
+    pub body_marker_count: Option<usize>,
     pub priority: u8,
     pub order: i64,
     pub xml: String,
     pub insertion_range: Option<((usize, Option<usize>), (usize, Option<usize>))>,
+    pub insertion_body_counts: Option<(usize, usize)>,
 }
 
 pub(super) fn boundaries(
@@ -271,12 +287,29 @@ pub(super) fn boundaries(
     let Some(mut changes) = context.revisions.by_block.remove(block_id) else {
         return Ok(Vec::new());
     };
-    changes.sort_by_key(|(_, change)| (change.start_offset, change.start_note_reference_count.unwrap_or(0), change.kind == Kind::Insertion));
+    changes.sort_by_key(|(_, change)| {
+        (
+            change.start_offset,
+            change.start_note_reference_count.unwrap_or(0),
+            change.start_body_marker_count.unwrap_or(0),
+            change.kind == Kind::Insertion,
+        )
+    });
     let mut events = Vec::new();
     let mut previous_end = prefix;
     for (id, change) in changes {
         let start = change.start_offset;
         let end = change.end_offset;
+        if change.start_body_marker_count.is_some() != change.end_body_marker_count.is_some()
+            || change
+                .start_body_marker_count
+                .zip(change.end_body_marker_count)
+                .is_some_and(|(a, b)| a != b)
+        {
+            return Err(ExportError::invalid(
+                "DOCX_REVISION_BOUNDARY: text revision cannot own an independent body marker",
+            ));
+        }
         if start < previous_end || end > total || !endpoint(start) || !endpoint(end) {
             return Err(ExportError::invalid(
                 "DOCX_REVISION_BOUNDARY: tracked range overlaps unsupported markup or an invalid UTF-16 boundary",
@@ -301,28 +334,41 @@ pub(super) fn boundaries(
         let close = format!("</w:{tag}>");
         match (change.kind, change.runs) {
             (Kind::Insertion, None) => {
-                let insertion_range = Some(((start, change.start_note_reference_count), (end, change.end_note_reference_count)));
+                let insertion_range = Some((
+                    (start, change.start_note_reference_count),
+                    (end, change.end_note_reference_count),
+                ));
                 events.push(Boundary {
                     offset: start,
                     note_reference_count: change.start_note_reference_count,
+                    body_marker_count: change.start_body_marker_count,
                     priority: 6,
                     order: i64::from(id),
                     xml: begin,
                     insertion_range,
+                    insertion_body_counts: change
+                        .start_body_marker_count
+                        .zip(change.end_body_marker_count),
                 });
                 events.push(Boundary {
                     offset: end,
                     note_reference_count: change.end_note_reference_count,
+                    body_marker_count: change.end_body_marker_count,
                     priority: 0,
                     order: i64::MIN,
                     xml: close,
                     insertion_range,
+                    insertion_body_counts: change
+                        .start_body_marker_count
+                        .zip(change.end_body_marker_count),
                 });
                 previous_end = end;
             }
             (Kind::Deletion, Some(runs)) => {
                 if change.start_note_reference_count != change.end_note_reference_count {
-                    return Err(ExportError::invalid("DOCX_REVISION_BOUNDARY: deleted text must occupy one reference boundary"));
+                    return Err(ExportError::invalid(
+                        "DOCX_REVISION_BOUNDARY: deleted text must occupy one reference boundary",
+                    ));
                 }
                 let removed = context
                     .runs(&runs)?
@@ -331,10 +377,12 @@ pub(super) fn boundaries(
                 events.push(Boundary {
                     offset: start,
                     note_reference_count: change.start_note_reference_count,
+                    body_marker_count: change.start_body_marker_count,
                     priority: 4,
                     order: i64::from(id),
                     xml: format!("{begin}{removed}{close}"),
                     insertion_range: None,
+                    insertion_body_counts: None,
                 });
             }
             _ => {

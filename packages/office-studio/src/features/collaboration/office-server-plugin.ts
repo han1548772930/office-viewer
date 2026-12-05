@@ -103,7 +103,7 @@ export class OfficeServerPlugin implements Disposable {
       studio.events.addEvent('LifeCycleChanged', event => { if (event.stage === 'disposed') this.dispose() }),
     )
     const stopHistory = studio.editor.history.onSettled(event => {
-      if (event.action !== 'derived' && event.action !== 'clear') this.units.get(event.unitId)?.session.observe()
+      if (event.action !== 'derived' && event.action !== 'clear' && event.action !== 'retire') this.units.get(event.unitId)?.session.observe()
     }, error => studio.reportObserverError('ContentChanged', error))
     this.subscriptions.push({ dispose: stopHistory })
     const stopPresence = watch(() => [studio.editor.state.activeKind, studio.editor.state.workbook.id, studio.editor.state.document.id], () => {

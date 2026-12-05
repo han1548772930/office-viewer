@@ -5,6 +5,7 @@ import { rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
 import { rewriteWorkbookFormulaDefinedNames } from '../formula/formula-defined-names.ts'
 import { parseSheetHyperlinkTarget } from './sheet-hyperlink.ts'
 import { sheetRangeContainsCell } from './sheet-range-command.ts'
+import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 
 export interface SheetClipboardMove {
   sourceSheetId: string
@@ -64,7 +65,7 @@ export function moveSheetClipboardHyperlink(value: string, original: WorkbookMod
 export function moveSheetClipboardCellReferences(cell: SpreadsheetCell, beforeOwner: string, afterOwner: string, original: WorkbookModel, move: SheetClipboardMove): SpreadsheetCell {
   const next = cloneModel(cell)
   if (next.formula) rewriteFormulaImportCell(next, moveSheetClipboardFormulaReferences(next.formula, beforeOwner, afterOwner, move))
-  if (next.sparkline) next.sparkline.sourceRange = moveSheetClipboardFormulaReferences(next.sparkline.sourceRange, beforeOwner, afterOwner, move)
+  if (next.sparkline) next.sparkline = mapSparklineReferences(next.sparkline, text => moveSheetClipboardFormulaReferences(text, beforeOwner, afterOwner, move))
   if (next.hyperlink) next.hyperlink = moveSheetClipboardHyperlink(next.hyperlink, original, move)
   if (next.richText) next.richText = next.richText.map(run => typeof run.hyperlink === 'string'
     ? { ...run, hyperlink: moveSheetClipboardHyperlink(run.hyperlink, original, move) } : run)

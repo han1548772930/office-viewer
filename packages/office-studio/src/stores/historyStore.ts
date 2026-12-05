@@ -1,9 +1,10 @@
 import { defineStore, type Pinia } from 'pinia'
 import { computed, markRaw, reactive, ref, toRef } from 'vue'
 import type { HistoryEntry, HistorySavepoint, HistorySnapshotPublication, LinkedHistoryChange, UnitHistory } from '../platform/history/history-types.ts'
+import { planLinkedHistoryRetirement } from '../platform/history/linked-history-retirement.ts'
 
 export type { HistoryEntry, HistorySavepoint, LinkedHistoryChange, UnitHistory } from '../platform/history/history-types.ts'
-export interface HistorySettledEvent { unitId: string; action: 'execute' | 'amend' | 'undo' | 'redo' | 'derived' | 'boundary' | 'clear' }
+export interface HistorySettledEvent { unitId: string; action: 'execute' | 'amend' | 'undo' | 'redo' | 'derived' | 'boundary' | 'clear' | 'retire' }
 export interface HistoryContentAdapter {
   capture(): unknown
   validate?(before: unknown, after: unknown): void
@@ -112,6 +113,21 @@ export const useHistoryStore = defineStore('content-history', () => {
     applyingDepth.value--
     for (const id of ids) settled(id, action)
   }
+  function retirement(discarded: readonly HistoryEntry[]) {
+    const plan = planLinkedHistoryRetirement(discarded, entry => linkedEntries.get(entry), id => units[id])
+    return { ...plan, commit() {
+      plan.commit()
+      for (const entry of plan.entries) { linkedEntries.delete(entry); adaptedEntries.delete(entry) }
+    } }
+  }
+  function branchDiscarded(target: UnitHistory): HistoryEntry[] {
+    return [...target.redo, ...(target.undo.length >= 100 ? target.undo.slice(0, target.undo.length - 99) : [])]
+  }
+  function endRetirement(ids: readonly string[], primary: readonly string[], action: HistorySettledEvent['action'], committed: boolean): void {
+    for (const id of ids) applyingUnits.delete(id)
+    applyingDepth.value--
+    if (committed) for (const id of ids) settled(id, primary.includes(id) ? action : 'retire')
+  }
   function rollbackLinked(publications: readonly HistorySnapshotPublication[], error: unknown): never {
     const errors: unknown[] = [error]
     for (let index = publications.length - 1; index >= 0; index--) {
@@ -151,7 +167,9 @@ export const useHistoryStore = defineStore('content-history', () => {
         || change.callbacks !== undefined && (typeof change.callbacks?.undo !== 'function' || typeof change.callbacks?.redo !== 'function'))
       || new Set(changes.map(change => change.unitId)).size !== changes.length) throw new TypeError('关联历史需要 2 至 100 个不同的内容单元。')
     const captured = changes.map(change => ({ ...change, callbacks: change.callbacks && { ...change.callbacks } })), ids = captured.map(change => change.unitId)
-    beginLinked(ids)
+    const retired = retirement(ids.flatMap(id => branchDiscarded(unit(id))))
+    const lockedIds = [...new Set([...ids, ...retired.ownerIds])]
+    beginLinked(lockedIds)
     let committed = false
     try {
       for (const id of ids) for (const guard of writeGuards.get(id) ?? []) guard()
@@ -179,6 +197,7 @@ export const useHistoryStore = defineStore('content-history', () => {
           if (owner.adapter) adaptedEntries.set(entry, { before: owner.before, after: contents[index], adapter: owner.adapter })
           return { id: owner.change.unitId, target: owner.target, generation: owner.target.generation, entry, change: owner.change }
         })
+        retired.commit()
         for (const member of members) {
           linkedEntries.set(member.entry, members)
           member.target.undo.push(member.entry)
@@ -191,8 +210,7 @@ export const useHistoryStore = defineStore('content-history', () => {
       } catch (error) { restoreLinkedStacks(stacks); rollbackLinked(prepared, error) }
     } finally {
       // Failed publication has no content/history settlement notification.
-      if (committed) endLinked(ids, 'execute')
-      else { for (const id of ids) applyingUnits.delete(id); applyingDepth.value-- }
+      endRetirement(lockedIds, ids, 'execute', committed)
     }
   }
   function replayLinked(id: string, direction: 'undo' | 'redo'): string | undefined {
@@ -240,9 +258,11 @@ export const useHistoryStore = defineStore('content-history', () => {
   function execute(id: string, label: string, redo: () => void, undo: () => void): HistorySavepoint {
     for (const guard of writeGuards.get(id) ?? []) guard()
     const target = unit(id)
-    const adapter = contentAdapters.get(id), before = adapter?.capture()
-    begin(id)
+    const retired = retirement(branchDiscarded(target)), ids = [...new Set([id, ...retired.ownerIds])]
+    beginLinked(ids)
+    let committed = false
     try {
+      const adapter = contentAdapters.get(id), before = adapter?.capture()
       redo()
       const after = ++revisionCounter
       const entry = markRaw({ label, undo, redo, before: target.revision, after })
@@ -250,12 +270,14 @@ export const useHistoryStore = defineStore('content-history', () => {
         try { const content = adapter.capture(); adapter.validate?.(before, content); adaptedEntries.set(entry, { before, after: content, adapter }) }
         catch (error) { undo(); throw error }
       }
+      retired.commit()
       target.undo.push(entry)
       if (target.undo.length > 100) target.undo.shift()
       target.redo = []
       target.revision = after
+      committed = true
       return { unitId: id, revision: after, generation: target.generation }
-    } finally { end(id, 'execute') }
+    } finally { endRetirement(ids, [id], 'execute', committed) }
   }
   /** Publish derived document caches under the same reentrancy guard without
    * changing the content revision, dirty state, savepoint or redo branch.
@@ -271,14 +293,18 @@ export const useHistoryStore = defineStore('content-history', () => {
     for (const guard of writeGuards.get(id) ?? []) guard()
     if (contentAdapters.has(id)) throw new Error('无法在连接协作期间更改原生文档保护。请先断开协作。')
     const target = unit(id)
-    begin(id)
+    const retired = retirement([...target.undo, ...target.redo]), ids = [...new Set([id, ...retired.ownerIds])]
+    beginLinked(ids)
+    let committed = false
     try {
       publish()
+      retired.commit()
       target.undo = []
       target.redo = []
       target.revision = ++revisionCounter
       target.generation = ++generationCounter
-    } finally { end(id, 'boundary') }
+      committed = true
+    } finally { endRetirement(ids, [id], 'boundary', committed) }
   }
   /** Prepare adapter-owned derived caches before the live publication. Neither
    * content revisions nor the adapter's author validation are changed. */
@@ -376,10 +402,16 @@ export const useHistoryStore = defineStore('content-history', () => {
     return entry.label
   }
   function clear(id: string): void {
-    if (applyingUnits.has(id)) throw new Error('当前文档的历史事务正在提交，请在提交完成后编辑。')
-    delete units[id]
-    unit(id)
-    settled(id, 'clear')
+    const target = units[id], retired = retirement([...(target?.undo ?? []), ...(target?.redo ?? [])])
+    const ids = [...new Set([id, ...retired.ownerIds])]
+    beginLinked(ids)
+    let committed = false
+    try {
+      retired.commit()
+      delete units[id]
+      unit(id)
+      committed = true
+    } finally { endRetirement(ids, [id], 'clear', committed) }
   }
   function captureSavepoint(id: string): HistorySavepoint {
     const target = unit(id)
@@ -406,12 +438,18 @@ export const useHistoryStore = defineStore('content-history', () => {
     return () => {
       if (contentAdapters.get(id) !== adapter) return
       if (applyingUnits.has(id)) throw new Error('内容历史正在发布，不能卸载协作适配器。')
-      contentAdapters.delete(id)
       // Once remote authors have been merged, old whole-model callbacks must
       // never become the fallback for these collaboration entries.
-      for (const list of [units[id]?.undo, units[id]?.redo]) if (list) {
-        for (let index = list.length - 1; index >= 0; index--) if (adaptedEntries.get(list[index]!)?.adapter === adapter) list.splice(index, 1)
-      }
+      const entries = [...(units[id]?.undo ?? []), ...(units[id]?.redo ?? [])].filter(entry => adaptedEntries.get(entry)?.adapter === adapter)
+      const retired = retirement(entries), ids = [...new Set([id, ...retired.ownerIds])]
+      beginLinked(ids)
+      try {
+        contentAdapters.delete(id)
+        retired.commit()
+        for (const list of [units[id]?.undo, units[id]?.redo]) if (list) {
+          for (let index = list.length - 1; index >= 0; index--) if (retired.entries.has(list[index]!)) list.splice(index, 1)
+        }
+      } finally { endRetirement(ids, [], 'retire', true) }
     }
   }
   function registerWriteGuard(id: string, guard: () => void): () => void {

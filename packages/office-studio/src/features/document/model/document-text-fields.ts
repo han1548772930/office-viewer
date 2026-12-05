@@ -312,6 +312,7 @@ export function transformDocumentTextFieldsForBlockRangeEdit(
   model?: Pick<DocumentModel, 'blocks'> & Partial<Pick<DocumentModel, 'metadata'>>,
   projectedNoteReferences?: readonly (readonly DocumentNoteReferenceOffset[])[],
   sourceNoteRanks?: DocumentNoteEditRanks,
+  sourceBodyMarkerCounts?: { start: number; end: number },
 ): void {
   if (!inputs.length || !outputs.length) throw new RangeError('正文字段编辑缺少段落。')
   const inputParagraphs = documentTextFieldParagraphs({ blocks: [...inputs] })
@@ -384,7 +385,7 @@ export function transformDocumentTextFieldsForBlockRangeEdit(
     { start: editStartRank, end: editEndRank }, { sourceBlockId: firstParagraph.block.id, insertion: insertionAffinity, replacement: replacementAffinity }) : undefined
   const bodyMarkerPlan = hasBodyMarkers ? planDocumentNoteBodyMarkersForRangeEdit(bodyMarkerSource, targets,
     { firstId: firstParagraph.block.id, start, end, startRank: editStartRank, endRank: editEndRank, insertedLength: text.length,
-      outputIds: new Set(outputs.map(block => block.id)) }, insertionAffinity, replacementAffinity, incomingMarkers) : undefined
+      outputIds: new Set(outputs.map(block => block.id)), bodyMarkerCounts: sourceBodyMarkerCounts }, insertionAffinity, replacementAffinity, incomingMarkers) : undefined
   const parents = insertionAffinity ? documentTextFieldTopologyParents(ranges) : []
   const pointAtParentEnd = (index: number): boolean => {
     if (!insertionAffinity || ranges[index]!.startParagraph.block.id !== firstParagraph.block.id

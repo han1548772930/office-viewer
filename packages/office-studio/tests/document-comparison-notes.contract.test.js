@@ -87,15 +87,22 @@ test('ambiguous owners, note kind changes and hidden target notes reject without
   assert.deepEqual(original, before)
 })
 
-test('pending text revisions cannot consume a note reference and empty custom marks require explicit affinity for adjacent edits', () => {
+test('pending text revisions cannot consume a reference and comparison preserves both sides of empty custom marks', () => {
   const original = fixture('original'), revised = fixture('foreign'), before = cloneModel(original)
   setDocumentRevisionState(revised, { version: 1, tracking: false, paragraphs: [], unresolved: [], changes: [{
     id: 'invalid-anchor-insertion', kind: 'insertion', blockId: revised.blocks[0].id, startOffset: 0, endOffset: bodyText(revised).length, author: 'Other', date }] })
   assert.throws(() => applyDocumentComparison(original, revised, 'combine', {}, context, date), /跨越注释引用/)
   assert.deepEqual(original, before)
-  const empty = fixture('original', { mark: '' }), edited = fixture('foreign', { mark: '', prefix: 'Changed ' }), emptyBefore = cloneModel(empty)
-  assert.throws(() => applyDocumentComparison(empty, edited, 'compare', {}, context, date), /引用边界信息/)
-  assert.deepEqual(empty, emptyBefore)
+  const empty = fixture('original', { mark: '' }), edited = fixture('foreign', { mark: '', prefix: 'Changed ', middle: ' revised middle ' }), emptyBefore = cloneModel(empty)
+  assert.equal(applyDocumentComparison(empty, edited, 'compare', {}, context, date).changed, true)
+  assert.equal(bodyText(empty), bodyText(edited))
+  const changes = documentRevisionState(empty).changes.filter(change => change.blockId === empty.blocks[0].id)
+  assert.deepEqual(new Set(changes.map(change => change.startNoteReferenceCount)), new Set([0, 1]))
+  assert.ok(changes.every(change => change.startNoteReferenceCount === change.endNoteReferenceCount))
+  resolveDocumentRevisions(empty, 'reject', { all: true }, context)
+  assert.equal(bodyText(empty), bodyText(emptyBefore))
+  assert.deepEqual(documentNoteReferenceRecords(empty).map(({ run, note }) => [run.id, note.id]),
+    documentNoteReferenceRecords(emptyBefore).map(({ run, note }) => [run.id, note.id]))
   const noteOnly = fixture('foreign', { mark: '', footnote: 'A changed footnote' })
   assert.equal(applyDocumentComparison(empty, noteOnly, 'compare', {}, context, date).changed, true)
   assert.equal(bodyText(empty), bodyText(emptyBefore))
@@ -156,6 +163,26 @@ test('native note source identity is ignored only after validating its owner and
     assert.throws(() => applyDocumentComparison(original, changed, 'compare', {}, context, date))
     assert.deepEqual(original, before)
   }
+})
+
+test('comparison treats middle body marks as independent boundaries and restores both text sides on rejection', () => {
+  const original = fixture('original'), revised = fixture('foreign')
+  const before = nativeNoteBody(original, 'Old leftOld right'), after = nativeNoteBody(revised, 'New prefixNew suffix', { nativeId: 83 })
+  before.metadata.officeNoteBodyMarkers.markers[0].offset = 8
+  after.metadata.officeNoteBodyMarkers.markers[0].offset = 10
+  const markerId = before.metadata.officeNoteBodyMarkers.markers[0].id
+  applyDocumentComparison(original, revised, 'compare', {}, context, date)
+  const current = Object.values(original.footnotes)[0].content.blocks[0]
+  assert.equal(runText(current.runs), 'New prefixNew suffix')
+  assert.deepEqual(current.metadata.officeNoteBodyMarkers.markers.map(marker => [marker.id, marker.offset]), [[markerId, 10]])
+  const changes = documentRevisionState(original).changes.filter(change => change.blockId === before.id)
+  assert.ok(changes.some(change => change.startBodyMarkerCount === 0))
+  assert.ok(changes.some(change => change.startBodyMarkerCount === 1))
+  assert.ok(changes.every(change => change.startBodyMarkerCount === change.endBodyMarkerCount))
+  resolveDocumentRevisions(original, 'reject', { all: true }, context)
+  const restored = Object.values(original.footnotes)[0].content.blocks[0]
+  assert.equal(runText(restored.runs), 'Old leftOld right')
+  assert.deepEqual(restored.metadata.officeNoteBodyMarkers.markers.map(marker => [marker.id, marker.offset]), [[markerId, 8]])
 })
 
 test('references inside headers, table cells and nested notes pair by their stored owner and preserve source IDs on rejection', () => {

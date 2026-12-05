@@ -20,6 +20,7 @@ export type SheetRangeRequest =
   | { operation: 'textToNumber'; sheetId: string; ranges: CellRange[] }
   | { operation: 'formatPainter'; sheetId: string; ranges: CellRange[]; mergeConfirmed?: boolean }
   | { operation: 'copy'; target: SheetClipboardLocation; id: string; copyType: 'copy' | 'cut'; formulaOnly: boolean; historyGeneration: number; serializationOnly?: boolean }
+  | { operation: 'crossCut'; target: SheetClipboardLocation; sourceUnitId: string; sourceRevision: number; sourceHistoryGeneration: number }
   | { operation: 'paste'; target: SheetClipboardLocation; mode: SheetPasteMode; sourceHistoryGeneration: number; validateRestoration?: boolean;
     textSize?: { rows: number; columns: number }; linkSourceName?: string }
 /** Public planners accept authored per-cell formats; the wire request holds
@@ -50,6 +51,8 @@ export interface SheetRangeDetails {
   textToNumber?: { changed: boolean }
   formatPainter?: { result: SheetFormatPainterResult; permissionRanges: CellRange[] }
   copy?: { envelope: Omit<SheetClipboardSnapshot, 'cells'>; plain: string; html: string }
+  crossCut?: { result: SheetClipboardPasteResult; sourceRanges: Record<string, CellRange[]>; targetRanges: Record<string, CellRange[]>;
+    sourceUnitId: string; sourceRevision: number; sourceHistoryGeneration: number }
   paste?: { result: SheetClipboardPasteResult; affectedRanges: Record<string, CellRange[]>; valueRanges: Record<string, CellRange[]>;
     columnWidthRanges: Record<string, CellRange[]>; originalSheetIds: string[]; metadataChanged: boolean; resourcesChanged: boolean; stylesChanged: boolean;
     envelope?: Omit<SheetClipboardSnapshot, 'cells'> }
@@ -59,11 +62,13 @@ export interface SheetRangeDetails {
 export interface SheetRangeTask {
   kind: 'sheetRange'; snapshot: FormulaWorkbookSnapshot; clipboard?: FormulaWorkbookSnapshot
   comparison?: FormulaWorkbookSnapshot; clipboardControl?: Uint8Array; clipboardText?: Uint8Array; params: SheetRangeParams
+  cutSource?: FormulaWorkbookSnapshot
   numberFormatCells?: SheetNumberFormatCells
   formatPainterSource?: SheetFormatPainterSourceBytes
 }
 export interface SheetRangeOutput {
   kind: 'sheetRange'; snapshot: FormulaWorkbookSnapshot; clipboard?: FormulaWorkbookSnapshot
+  cutSource?: FormulaWorkbookSnapshot
   detailsBytes: Uint8Array; kernelCount: number; visitedCells: number
   envelopeJsonConversions: number
 }
@@ -79,11 +84,11 @@ export function sheetFormatPainterSourceViews(value: SheetFormatPainterSourceByt
   return [value.rows, value.columns, value.styleIndices, value.styleOffsets, value.styleBytes, value.controlBytes]
 }
 export function sheetRangeTaskViews(task: SheetRangeTask) {
-  return [...formulaWorkbookViews(task.snapshot), ...(task.comparison ? formulaWorkbookViews(task.comparison) : []), ...(task.clipboard ? formulaWorkbookViews(task.clipboard) : []),
+  return [...formulaWorkbookViews(task.snapshot), ...(task.cutSource ? formulaWorkbookViews(task.cutSource) : []), ...(task.comparison ? formulaWorkbookViews(task.comparison) : []), ...(task.clipboard ? formulaWorkbookViews(task.clipboard) : []),
     ...(task.clipboardControl ? [task.clipboardControl] : []), ...(task.clipboardText ? [task.clipboardText] : []),
     ...(task.numberFormatCells ? sheetNumberFormatCellsViews(task.numberFormatCells) : []),
     ...(task.formatPainterSource ? sheetFormatPainterSourceViews(task.formatPainterSource) : [])]
 }
 export function sheetRangeOutputViews(output: SheetRangeOutput) {
-  return [...formulaWorkbookViews(output.snapshot), ...(output.clipboard ? formulaWorkbookViews(output.clipboard) : []), output.detailsBytes]
+  return [...formulaWorkbookViews(output.snapshot), ...(output.cutSource ? formulaWorkbookViews(output.cutSource) : []), ...(output.clipboard ? formulaWorkbookViews(output.clipboard) : []), output.detailsBytes]
 }

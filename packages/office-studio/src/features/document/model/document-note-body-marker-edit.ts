@@ -22,6 +22,7 @@ interface BodyMarkerEdit {
   endRank: number
   insertedLength: number
   outputIds: ReadonlySet<string>
+  bodyMarkerCounts?: { start: number; end: number }
 }
 
 /** Prepare every point before publishing field or paragraph metadata. Inserting
@@ -46,21 +47,29 @@ export function planDocumentNoteBodyMarkersForRangeEdit<T extends BodyMarkerTarg
     return plan
   }
   const collapsed = compareDocumentNoteBoundaries(edit.start, edit.startRank, edit.end, edit.endRank) === 0
+    && (!edit.bodyMarkerCounts || edit.bodyMarkerCounts.start === edit.bodyMarkerCounts.end)
   const delta = edit.insertedLength - (edit.end - edit.start)
   for (const paragraph of source) {
     const collection = paragraph.collection
     if (!collection) continue
-    for (const marker of collection.markers) {
+    for (const [index, marker] of collection.markers.entries()) {
       const absolute = paragraph.absoluteStart + marker.offset
       const from = compareDocumentNoteBoundaries(absolute, marker.noteReferenceCount, edit.start, edit.startRank)
       const to = compareDocumentNoteBoundaries(absolute, marker.noteReferenceCount, edit.end, edit.endRank)
-      if (!collapsed && from > 0 && to < 0) continue
-      const mappedAbsolute = absolute + (collapsed ? from > 0 ? edit.insertedLength : 0 : to >= 0 && from > 0 ? delta : 0)
+      const explicit = paragraph.id === edit.firstId ? edit.bodyMarkerCounts : undefined
+      const sourceFrom = from || (explicit ? index - explicit.start : -1)
+      const sourceTo = to || (explicit ? index - explicit.end : 0)
+      if (!collapsed && (explicit ? sourceFrom >= 0 && sourceTo < 0 : from > 0 && to < 0)) continue
+      const mappedAbsolute = absolute + (explicit
+        ? collapsed ? sourceFrom >= 0 ? edit.insertedLength : 0 : sourceTo >= 0 ? delta : 0
+        : collapsed ? from > 0 ? edit.insertedLength : 0 : to >= 0 && from > 0 ? delta : 0)
       const fallback = targets.find(target => mappedAbsolute >= target.absoluteStart && mappedAbsolute <= target.absoluteEnd)
       if (!fallback) throw new RangeError(`注释正文标记 ${marker.id} 的编辑后位置无法映射。`)
-      let mapped = remapDocumentNoteBoundaryParagraph(paragraph.noteReferences, marker.offset, marker.noteReferenceCount, targets,
-        { paragraph: fallback, offset: mappedAbsolute - fallback.absoluteStart })
-      if (paragraph.id === edit.firstId && insertion && marker.offset === insertion.sourceOffset && marker.noteReferenceCount === insertion.sourceRank) {
+      let mapped = explicit && from === 0 && to === 0
+        ? { paragraph: fallback, offset: mappedAbsolute - fallback.absoluteStart, rank: marker.noteReferenceCount }
+        : remapDocumentNoteBoundaryParagraph(paragraph.noteReferences, marker.offset, marker.noteReferenceCount, targets,
+          { paragraph: fallback, offset: mappedAbsolute - fallback.absoluteStart })
+      if (!explicit && paragraph.id === edit.firstId && insertion && marker.offset === insertion.sourceOffset && marker.noteReferenceCount === insertion.sourceRank) {
         mapped = insertion.before
       } else if (paragraph.id === edit.firstId && replacement && marker.offset === replacement.sourceOffset) {
         if (marker.noteReferenceCount === replacement.startRank) mapped = replacement.before

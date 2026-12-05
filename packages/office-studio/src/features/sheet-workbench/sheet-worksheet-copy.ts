@@ -1,3 +1,4 @@
+import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import type { FormulaTableCopyContext } from '../formula/formula-table-copy.ts'
 import { indexFormulaDefinedNames, resolveFormulaDefinedName } from '../formula/formula-defined-names.ts'
 import type { PivotTableModel, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
@@ -286,7 +287,7 @@ export function planWorksheetCopy(original: WorkbookModel, sourceSheetId: string
       const marker = readFormulaImportSource(cell)
       if (marker?.aliasSheetId === source.id) cell.metadata = { ...cell.metadata, chartDependencyFormulaSource: { ...marker, aliasSheetId: target.id } }
     }
-    if (cell.sparkline) cell.sparkline.sourceRange = remap(cell.sparkline.sourceRange)
+    if (cell.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, remap)
     if (cell.hyperlink) cell.hyperlink = moveSheetClipboardHyperlink(cell.hyperlink, original, move)
     if (cell.richText) cell.richText = cell.richText.map(run => typeof run.hyperlink === 'string'
       ? { ...run, hyperlink: moveSheetClipboardHyperlink(run.hyperlink, original, move) } : run)

@@ -8,6 +8,7 @@ import { documentSectionColumns, type DocumentSectionColumn } from '../model/doc
 import { documentCompatibilityMode } from '../model/document-compatibility'
 import { documentKeepContentRequirement } from './document-pagination-rules'
 import type { DocumentFootnoteSectionCapacity } from './document-note-footprint'
+import { DOCUMENT_PHYSICAL_FRAME_LIMIT } from './document-frame-replay'
 
 const EPSILON = 1e-6
 const equal = (left: number, right: number) => Math.abs(left - right) < EPSILON
@@ -44,6 +45,16 @@ export interface DocumentSectionFlowOptions {
   replayPageFrame?: (localIndex: number) => DocumentFlowPageFrame
   /** Auxiliary stories have their own paragraph-top semantics. */
   paragraphSpacingHost?: 'document' | 'auxiliary'
+}
+
+/** Provider objects can be reused and mutated by their parent. Snapshot all
+ * geometry that influences a child layout before comparing replay results. */
+function retainFrame(frame: DocumentFlowPageFrame): DocumentFlowPageFrame {
+  return { index: frame.index, x: frame.x, y: frame.y, width: frame.width, height: frame.height, content: { ...frame.content },
+    orientation: frame.orientation, sectionId: frame.sectionId, pageNumber: frame.pageNumber, pageNumberStart: frame.pageNumberStart,
+    sectionPageIndex: frame.sectionPageIndex, isParityBlank: frame.isParityBlank, maximumContentHeight: frame.maximumContentHeight,
+    columnCount: frame.columnCount, columnGap: frame.columnGap, columnProperties: frame.columnProperties?.map(column => ({ ...column })),
+    sectionFrame: frame.sectionFrame && { ...frame.sectionFrame }, noteStory: frame.noteStory }
 }
 
 export interface DocumentParagraphFlowStart { column: LayoutColumn }
@@ -279,7 +290,7 @@ export class DocumentSectionFlow {
   previewParagraphTransitions(request: DocumentFlowTransitionRequest,
     createReplay: () => DocumentParagraphPreviewReplay): DocumentParagraphDestinationFrame | undefined {
     const build = (route: readonly number[]): DocumentParagraphDestinationFrame | undefined => {
-      if (route.length >= 64) { this.unknownPreviews++; return undefined }
+      if (route.length >= DOCUMENT_PHYSICAL_FRAME_LIMIT) { this.unknownPreviews++; return undefined }
       const replay = createReplay()
       if (request.afterContent) replay.markContent?.(this.page.index)
       try {
@@ -325,7 +336,7 @@ export class DocumentSectionFlow {
   }
 
   /** Speculative decoration layout has its own page sequence and state. Only
-   * pure providers are reachable, and at most 64 future frames are explored. */
+   * pure providers are reachable, within the document's physical frame budget. */
   createPreviewBranch(cursor: number, hooks: DocumentParagraphPreviewReplay): DocumentSectionFlow {
     if (!Number.isFinite(cursor) || cursor < this.cursor - EPSILON || cursor > this.column.y + this.column.height + EPSILON) {
       throw new DocumentFlowPreviewUnavailable()
@@ -340,7 +351,7 @@ export class DocumentSectionFlow {
       reservedPageBottom: this.options.reservedPageBottom, referencePageFloors: this.options.referencePageFloors,
       paragraphSpacingHost: this.options.paragraphSpacingHost,
       pageFrame: local => {
-        if (local > 64) throw new DocumentFlowPreviewUnavailable()
+        if (origin + local >= DOCUMENT_PHYSICAL_FRAME_LIMIT) throw new DocumentFlowPreviewUnavailable()
         if (!local) return { ...page, content: { ...page.content }, columnProperties: properties,
           sectionFrame: { x: section.x, y: section.y, width: section.width,
             height: section.height + source.pageReservation(page) + (source.auxiliarySegment?.reservedBottom?.(page) ?? 0) },
@@ -413,7 +424,7 @@ export class DocumentSectionFlow {
       if (index < pages.length) return pages[index]
       if (source.options.beforePageOverflow || source.options.onPageStart || source.auxiliarySegment) return undefined
       while (pages.length <= index) {
-        if (pages.length - origin >= 64) return undefined
+        if (pages.length >= DOCUMENT_PHYSICAL_FRAME_LIMIT) return undefined
         const local = pages.length, retained = source.committedFrames.get(local), predicted = preview?.(local),
           frame = retained?.sectionId === source.config.sectionId ? retained.frame : predicted
         if (source.options.pageFrame && !frame) return undefined
@@ -748,7 +759,7 @@ export class DocumentSectionFlow {
   }
 
   private appendPage(pageNumber: number, isParityBlank: boolean): LayoutPage {
-    if (this.pages.length >= 40_000) throw new RangeError('文档排版超过单次物理页预算。')
+    if (this.pages.length >= DOCUMENT_PHYSICAL_FRAME_LIMIT) throw new RangeError('文档排版超过单次物理页预算。')
     const local = this.pages.length, retained = this.replayingFrames ? this.committedFrames.get(local) : undefined
     // A provider owns physical frames by local index. Section/numbering
     // changes can move the same source boundary within those retained frames;
@@ -757,8 +768,9 @@ export class DocumentSectionFlow {
     const reusable = retained !== undefined
     const frame = reusable ? this.options.replayPageFrame?.(local) ?? retained!.frame : this.options.pageFrame?.(local)
     if (frame && (!reusable || this.options.replayPageFrame)) {
-      this.committedFrames.set(local, { frame: { ...frame, content: { ...frame.content } }, sectionId: this.config.sectionId, number: pageNumber, blank: isParityBlank })
-      if (!reusable) this.frameDiscovery++
+      const snapshot = retainFrame(frame)
+      if (!retained || JSON.stringify(retained.frame) !== JSON.stringify(snapshot)) this.frameDiscovery++
+      this.committedFrames.set(local, { frame: snapshot, sectionId: this.config.sectionId, number: pageNumber, blank: isParityBlank })
     }
     const page = this.pageGeometry(pageNumber, isParityBlank, frame)
     const reserved = this.pageReservation(page)

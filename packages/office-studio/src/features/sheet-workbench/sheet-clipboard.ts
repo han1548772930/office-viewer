@@ -64,6 +64,7 @@ export function createSheetClipboardPastePlan(
 export function* iterateSheetClipboardPastePlan(
   workbook: WorkbookModel, target: SheetClipboardLocation, incoming: SheetClipboardSnapshot, requestedMode: SheetPasteMode,
   context: SheetClipboardPasteContext,
+  foreignCut?: { source: WorkbookModel; transformFormula(formula: string): string },
 ): Generator<number, SheetClipboardPastePlan> {
   let processed = 0
   assertSheetClipboardSnapshot(incoming)
@@ -72,10 +73,12 @@ export function* iterateSheetClipboardPastePlan(
   assertSheetCommandRanges([target.range])
   const originalTarget = workbook.sheets.find(sheet => sheet.id === target.sheetId)
   if (!originalTarget) return failed('stale-target')
-  if (incoming.copyType === 'cut' && incoming.source?.unitId !== workbook.id) return failed('cross-workbook-cut')
+  if (foreignCut && (incoming.copyType !== 'cut' || incoming.source?.unitId !== foreignCut.source.id
+    || foreignCut.source.id === workbook.id || requestedMode !== 'all')) throw new TypeError('跨簿剪切候选的来源或模式无效。')
+  if (incoming.copyType === 'cut' && incoming.source?.unitId !== workbook.id && !foreignCut) return failed('cross-workbook-cut')
   if (incoming.copyType === 'cut' && incoming.portable) return failed('stale-source')
   let snapshot = incoming
-  if (incoming.copyType === 'cut') {
+  if (incoming.copyType === 'cut' && !foreignCut) {
     const location = incoming.source!
     const source = workbook.sheets.find(sheet => sheet.id === location.sheetId)
     if (!source || location.historyGeneration !== undefined && context.sourceHistoryGeneration !== undefined
@@ -102,12 +105,13 @@ export function* iterateSheetClipboardPastePlan(
   const rebound = rebindCopiedExternalFormulas(workbook, snapshot, actualMode)
   snapshot = rebound.snapshot
   const externalLinks = link ? link.catalog : rebound.catalog
-  const move: SheetClipboardMove | undefined = snapshot.copyType === 'cut' && actualMode === 'all' ? {
+  const move: SheetClipboardMove | undefined = snapshot.copyType === 'cut' && actualMode === 'all' && !foreignCut ? {
     sourceSheetId: snapshot.source!.sheetId, sourceSheetName: snapshot.source!.sheetName,
     targetSheetId: originalTarget.id, targetSheetName: originalTarget.name,
     sourceRange: { ...snapshot.source!.range }, targetRange: { ...geometry.ranges[0]! },
   } : undefined
-  const themeSource = move ? workbook.sheets.find(sheet => sheet.id === move.sourceSheetId) : undefined
+  const themeSource = foreignCut ? foreignCut.source.sheets.find(sheet => sheet.id === snapshot.source!.sheetId)
+    : move ? workbook.sheets.find(sheet => sheet.id === move.sourceSheetId) : undefined
   if (move && move.sourceSheetId === move.targetSheetId && sheetRangesEqual(move.sourceRange, move.targetRange)) {
     return { sheetChanges: [], metadataChanged: false, result: { accepted: true, changed: false, ranges: geometry.ranges.map(range => ({ ...range })), issues: [] } }
   }
@@ -182,6 +186,7 @@ export function* iterateSheetClipboardPastePlan(
       }
     }
   } else if (actualMode !== 'comments') {
+    const sparklineGroups = new Map<string, string>()
     for (const address of sheetRangePositions(geometry.rows, geometry.columns,
       { sourceRows: snapshot.rows.length, sourceColumns: snapshot.columns.length, direction: 'copy' })) {
       const { sourceRowOffset: sourceRow, sourceColOffset: sourceCol, rowOffset: row, colOffset: column } = address
@@ -200,6 +205,13 @@ export function* iterateSheetClipboardPastePlan(
         targetHasInheritedStyle: hasInheritedSheetStyle(targetDraft, position.row, position.col, workbook, targetDraft.cells[key]?.themeStyle),
         ...(!link && sheetClipboardSpillProjection(snapshot, geometry.rows, geometry.columns, row, column, targetDraft.id)),
       })
+      if (pasted?.sparkline?.groupId && (snapshot.copyType !== 'cut' || foreignCut)
+        && (actualMode === 'all' || actualMode === 'exceptBorders')) {
+        const group = JSON.stringify([Math.floor(row / snapshot.rows.length), Math.floor(column / snapshot.columns.length), pasted.sparkline.groupId])
+        let identity = sparklineGroups.get(group)
+        if (!identity) { identity = `clipboard-sparkline-${crypto.randomUUID()}`; sparklineGroups.set(group, identity) }
+        pasted.sparkline.groupId = identity
+      }
       if (pasted) targetDraft.cells[key] = pasted
       else delete targetDraft.cells[key]
       if (actualMode !== 'formats') includePosition(targetDraft.id, position.row, position.col)
@@ -209,7 +221,7 @@ export function* iterateSheetClipboardPastePlan(
       targetDraft.mergedRanges = [...targetDraft.mergedRanges.filter(merge => !geometry.ranges.some(range => sheetRangesIntersect(merge, range))),
         ...geometry.merges.map(merge => ({ ...merge }))]
     }
-    pasteSheetClipboardRangeResources(targetDraft, snapshot, geometry, actualMode, move)
+    pasteSheetClipboardRangeResources(targetDraft, snapshot, geometry, actualMode, move, foreignCut?.transformFormula)
   }
   yield processed
   if (targetDraft.columnCount !== undefined) targetDraft.columnCount = Math.max(targetDraft.columnCount, geometry.columns.at(-1)! + 1)
@@ -219,7 +231,7 @@ export function* iterateSheetClipboardPastePlan(
   if (snapshot.cellThreads?.length && (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments')) assertWorkbookCellThreadBudget(sheets)
   const candidate: WorkbookModel = cloneModel({ ...workbook, sheets, metadata })
   if (externalLinks !== workbook.externalLinks) candidate.externalLinks = externalLinks
-  pasteSheetClipboardWorkbookResources(workbook, candidate, target, snapshot, geometry, actualMode, move)
+  pasteSheetClipboardWorkbookResources(workbook, candidate, target, snapshot, geometry, actualMode, move, !!foreignCut)
   pasteSheetClipboardImages(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardEmbeddings(candidate, target, snapshot, geometry, actualMode, move)
   yield processed
@@ -248,7 +260,7 @@ export function* iterateSheetClipboardPastePlan(
   const changedRanges = assertSheetClipboardWorkbookChangesEditable(workbook, candidate, context.userId)
   yield processed
   copyWorkbookFormulaClock(workbook, candidate)
-  const validations = [...validationPositions].map(([sheetId, positions]) => validateSheetDataValidationChanges(candidate, sheetId,
+  const validations = foreignCut ? [] : [...validationPositions].map(([sheetId, positions]) => validateSheetDataValidationChanges(candidate, sheetId,
     [...positions.values()], sheetValidationSourceReader(context.userId), context.region))
   const issues = validations.flatMap(result => result.issues)
   if (validations.some(result => result.blocked)) return { ...failed('validation'), result: { accepted: false, changed: false,

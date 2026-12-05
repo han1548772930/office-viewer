@@ -1,5 +1,6 @@
 import { readFormulaSheetQualifier } from './formula-reference-areas.ts'
 import { readFormulaStructuredSpecifier } from './formula-structured-references.ts'
+import { formulaFreeIdentifierPositions } from './formula-identifiers.ts'
 
 export interface FormulaTableReferenceToken {
   source: string
@@ -17,6 +18,7 @@ export function mapFormulaTableReferences(formula: string, oldName: string,
   transform: (token: FormulaTableReferenceToken) => string,
   bareNameIsTable: (sheetName?: string) => boolean = () => true, implicit = false): string {
   const target = oldName.toLowerCase()
+  const free = formulaFreeIdentifierPositions(formula)
   let result = '', cursor = 0, index = 0
   while (index < formula.length) {
     if (formula[index] === '"') {
@@ -38,7 +40,7 @@ export function mapFormulaTableReferences(formula: string, oldName: string,
     const tokenBoundary = index === 0 || !/[\p{L}\p{M}\p{N}_.$\\]/u.test(formula[index - 1]!)
     const externalPrefix = !identifier && parsed && (/^\s*!/.test(formula.slice(parsed.end))
       || /^\s*[\p{L}_\\][\p{L}\p{M}\p{N}_.\\]*\s*\[/u.test(formula.slice(parsed.end)))
-    const matches = identifier ? identifier.toLowerCase() === target
+    const matches = identifier ? identifier.toLowerCase() === target && free.has(index)
       && (parsed || formula[following] !== '(' && bareNameIsTable(qualifier?.sheetName)) : implicit && parsed
     if (matches && !external && !externalPrefix && tokenBoundary) {
       const tokenEnd = parsed?.end ?? end

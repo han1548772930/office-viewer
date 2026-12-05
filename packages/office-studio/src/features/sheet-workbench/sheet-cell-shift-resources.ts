@@ -1,3 +1,4 @@
+import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import type { CellRange, SheetConditionalFormatRule, SheetDataValidationRule, WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { inverseSheetCellShiftPosition, mapSheetCellShiftPosition, sheetCellShiftAffectedRange, sheetCellShiftContainsBand,
@@ -113,7 +114,7 @@ export function transformWorkbookCellShiftResources(workbook: WorkbookModel, ori
     if (before.dataValidations) sheet.dataValidations = validationRules(before.dataValidations, local, sheet.name, target.name, edit)
     for (const cell of Object.values(sheet.cells)) {
       if (cell.formula) rewriteFormulaImportCell(cell, reference(cell.formula, sheet.name, target.name, edit))
-      if (cell.sparkline) cell.sparkline.sourceRange = reference(cell.sparkline.sourceRange, sheet.name, target.name, edit)
+      if (cell.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, text => reference(text, sheet.name, target.name, edit))
       if (cell.hyperlink) cell.hyperlink = internalHyperlink(cell.hyperlink, original, targetId, target.name, edit)
       if (cell.richText) cell.richText = cell.richText.map(run => typeof run.hyperlink === 'string'
         ? { ...run, hyperlink: internalHyperlink(run.hyperlink, original, targetId, target.name, edit) } : run)
@@ -216,7 +217,7 @@ export function transformWorkbookCellShiftResources(workbook: WorkbookModel, ori
   synchronizeLinkedPivotChartReports(original, workbook)
   for (const sheet of workbook.sheets) for (const cell of sheetTableTotalsSourceCells(workbook, sheet.id)) {
     if (cell.formula) rewriteFormulaImportCell(cell, reference(cell.formula, sheet.name, target.name, edit))
-    if (cell.sparkline) cell.sparkline.sourceRange = reference(cell.sparkline.sourceRange, sheet.name, target.name, edit)
+    if (cell.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, text => reference(text, sheet.name, target.name, edit))
     if (cell.hyperlink) cell.hyperlink = internalHyperlink(cell.hyperlink, original, targetId, target.name, edit)
     if (cell.richText) cell.richText = cell.richText.map(run => typeof run.hyperlink === 'string'
       ? { ...run, hyperlink: internalHyperlink(run.hyperlink, original, targetId, target.name, edit) } : run)

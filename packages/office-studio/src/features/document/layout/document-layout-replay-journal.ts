@@ -1,6 +1,7 @@
 import type { DocumentLayout } from './document-layout-types'
 import type { DocumentFlowCheckpoint, DocumentSectionFlow } from './document-section-flow'
 import { documentLayoutAppendCheckpoint } from './document-layout-checkpoint'
+import { DocumentFrameReplayBudget } from './document-frame-replay'
 
 /** One owned story can be appended through multiple independent note models.
  * Keep their source jobs until publication so a late physical frame discovery
@@ -28,8 +29,9 @@ export class DocumentLayoutReplayJournal {
     let version = this.flowCheckpoint.frameVersion()
     try {
       source()
-      for (let attempt = 0; this.flowCheckpoint.frameVersion() !== version; attempt++) {
-        if (attempt >= 63) throw new RangeError('跨来源注释故事超过实际目的帧重排预算。')
+      const budget = new DocumentFrameReplayBudget()
+      while (this.flowCheckpoint.frameVersion() !== version) {
+        if (!budget.observe(this.flowCheckpoint.frameVersion())) throw new RangeError('跨来源注释故事的实际目的帧回放没有进展或超过物理帧预算。')
         this.restore()
         version = this.flowCheckpoint.frameVersion()
         for (const replay of this.jobs) replay()

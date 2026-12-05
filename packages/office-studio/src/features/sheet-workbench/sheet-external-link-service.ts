@@ -57,6 +57,18 @@ export function externalWorkbookCacheCell(cell: SpreadsheetCell): WorkbookExtern
 
 /** Refresh consumes a user-supplied, parsed workbook, never a URI in a received file. */
 export async function captureExternalWorkbookCache(source: WorkbookModel, userId: string, assertCurrent: () => void): Promise<WorkbookExternalLink> {
+  const iterator = iterateExternalWorkbookCache(source, userId)
+  while (true) {
+    assertCurrent()
+    const step = iterator.next()
+    if (step.done) return step.value
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+  }
+}
+
+/** The same cache capture runs cooperatively in an existing Worker or on the
+ * host. It filters denied cells before they can enter a foreign workbook. */
+export function* iterateExternalWorkbookCache(source: WorkbookModel, userId: string): Generator<number, WorkbookExternalLink> {
   const readable = source.sheets.filter(sheet => !sheet.metadata?.officeChartSheet && canViewWorksheetProtection(sheet, userId))
   if (!readable.length) throw new Error('所选文件没有可读取的工作表。')
   const sourceIds = new Map(readable.map((sheet, index) => [sheet.id, index]))
@@ -65,7 +77,7 @@ export async function captureExternalWorkbookCache(source: WorkbookModel, userId
   for (const [sheetId, sheet] of readable.entries()) {
     const cells: WorkbookExternalCell[] = []
     for (const key in sheet.cells) {
-      if (++visited % 4096 === 0) { await new Promise<void>(resolve => setTimeout(resolve, 0)); assertCurrent() }
+      if (++visited % 4096 === 0) yield visited
       const cell = sheet.cells[key]!
       if (cell.value === null || cell.value === undefined || !canViewProtectedRanges(sheet,
         [{ startRow: cell.row, endRow: cell.row, startCol: cell.col, endCol: cell.col }], userId)) continue
@@ -80,7 +92,6 @@ export async function captureExternalWorkbookCache(source: WorkbookModel, userId
   }
   book.definedNames = readFormulaDefinedNames(source).flatMap(name => name.expression !== undefined && (!name.owner || sourceIds.has(name.owner))
     ? [{ name: name.name, refersTo: name.expression, ...(name.owner ? { sheetId: sourceIds.get(name.owner)! } : {}) }] : [])
-  assertCurrent()
   return normalizeWorkbookExternalLinks({ links: [book] }).links[0]!
 }
 

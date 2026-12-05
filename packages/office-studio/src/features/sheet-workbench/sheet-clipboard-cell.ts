@@ -16,6 +16,7 @@ import { readFormulaPresentation, formulaPresentationImage } from '../formula/fo
 import { clearFormulaSpillCell, readFormulaSpill, readFormulaSpillOwner } from '../formula/formula-spill.ts'
 import type { SheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
 import { isNativeArrayFormula } from '../formula/formula-fixed-array.ts'
+import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 
 export interface SheetClipboardCellOptions extends SheetClipboardSpillProjection {
   rowDelta: number
@@ -207,7 +208,7 @@ export function createSheetClipboardPastedCell(
     cell.value = null; cell.display = cell.formula; cell.dataType = 'formula'; cell.cachedDataType = null
     delete cell.richText; invalidateContentMetadata(cell)
   } else if (!cell.formula) cell.display = presentation(cell.value, cell, options)
-  if (cell.sparkline && !options.preserveFormulaReferences) cell.sparkline.sourceRange = options.externalFormat ? cell.sparkline.sourceRange
-    : translateFormulaReferenceAreas(cell.sparkline.sourceRange, options.rowDelta, options.columnDelta)
+  if (cell.sparkline && !options.preserveFormulaReferences && !options.externalFormat) cell.sparkline = mapSparklineReferences(cell.sparkline,
+    text => translateFormulaReferenceAreas(text, options.rowDelta, options.columnDelta))
   return { ...finalizeSheetClipboardFormulaContent(cell, source, mode, options), id: `${position.row}:${position.col}`, ...position }
 }

@@ -1,3 +1,4 @@
+import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
 import type { CellRange, WorkbookModel } from '../../domain/model.ts'
 import { mapConditionalFormatFormulas } from '../conditional-formatting/conditional-format-formulas.ts'
@@ -38,7 +39,7 @@ export function applyWorkbookTableConfigResources(candidate: WorkbookModel, orig
       for (const cell of [...Object.values(sheet.cells), ...sheetTableTotalsSourceCells(candidate, sheet.id)]) {
         const implicit = local && (contains(before.range, cell.row, cell.col) || hidden.has(cell))
         if (cell.formula) rewriteFormulaImportCell(cell, rewrite(cell.formula, sheet.id, implicit))
-        if (cell.sparkline) cell.sparkline.sourceRange = rewrite(cell.sparkline.sourceRange, sheet.id, implicit)
+        if (cell.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, text => rewrite(text, sheet.id, implicit))
       }
       const ownsRanges = (ranges: readonly CellRange[]): boolean => local && ranges.length > 0 && ranges.every(range =>
         contains(before.range, range.startRow, range.startCol) && contains(before.range, range.endRow, range.endCol))

@@ -26,6 +26,7 @@ import { OfficeOleError } from '../domain/office-ole-attachment'
 import { officeOleClipboardIo, prepareSheetClipboardOle, sheetClipboardOleNeedsPreparation } from '../features/attachments/office-ole-clipboard-transport'
 import { sheetClipboardChangeEvent, sheetClipboardPasteEvent } from './sheet-clipboard-events'
 import { sheetClipboardLinkTargetName } from '../features/sheet-workbench/sheet-clipboard-external-links.ts'
+import { runCrossWorkbookCut } from './sheet-clipboard-cross-cut.ts'
 
 const failure = (reason: NonNullable<SheetClipboardPasteResult['reason']>): SheetClipboardPasteResult => ({ accepted: false, changed: false, ranges: [], issues: [], reason })
 const copyFailure = (): SheetClipboardCopyResult => ({ accepted: false, plain: '', html: '' })
@@ -297,6 +298,12 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
     if (!clipboard) return failure('empty-clipboard')
     let mode = sheetClipboardPasteMode(input.mode, input.value, action.mode, input.type)
     if (typeof clipboard !== 'string' && clipboard.formulaOnly && mode === 'all') mode = 'formulas'
+    if (typeof clipboard !== 'string' && clipboard.copyType === 'cut' && clipboard.source?.unitId !== target.unitId && mode === 'all' && !recent) {
+      const result = yield* runCrossWorkbookCut(api, current, target, clipboard, input, assertCurrent,
+        ranges => pasteSelection(api, input, target, ranges), compute)
+      if (result.accepted) publishPaste()
+      return result
+    }
     let linkSourceName: string | undefined
     if (mode === 'link') {
       if (typeof clipboard === 'string' || supplied && (!input.html || sheetClipboardIdFromHtml(input.html) !== clipboard.id)) return failure('empty-clipboard')

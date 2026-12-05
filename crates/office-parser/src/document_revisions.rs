@@ -6,6 +6,9 @@ use duke_pages::{DocumentRevision, OoxmlPackage, relationship_target};
 use office_io_common::conditional_format_xml;
 use serde::Serialize;
 
+#[path = "document_revision_boundaries.rs"]
+mod boundaries;
+
 const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const STRICT_WORD: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 const MAX_REVISIONS: usize = 20_000;
@@ -94,6 +97,8 @@ pub struct DocumentRevisionPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     protection: Option<BTreeMap<&'static str, String>>,
     revisions: Vec<DocumentRevision>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    boundaries: Vec<boundaries::RevisionBoundary>,
 }
 
 pub(crate) fn read(
@@ -115,9 +120,21 @@ pub(crate) fn read(
                 tracking: settings.tracking,
                 protection: settings.protection,
                 revisions,
+                boundaries: Vec::new(),
             },
         ),
     )
+}
+
+pub(crate) fn annotate_boundaries(
+    payload: &mut Option<DocumentRevisionPayload>,
+    model: &duke_pages::DocModel,
+    package: Option<&OoxmlPackage>,
+) -> Result<(), String> {
+    if let Some(payload) = payload {
+        payload.boundaries = boundaries::collect(&payload.revisions, model, package)?;
+    }
+    Ok(())
 }
 
 fn read_settings(source: &str) -> Result<ReviewSettings, String> {

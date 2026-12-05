@@ -84,6 +84,19 @@ export function documentNoteBodyMarkers(block: DocumentBlock): readonly Document
   return documentNoteBodyMarkerCollection(block)?.markers ?? []
 }
 
+export function documentNoteBodyMarkerBoundaryCount(markers: readonly DocumentNoteBodyMarker[], offset: number,
+  noteReferenceCount: number, explicit: number | undefined, after: boolean): number {
+  let first = 0, last = 0
+  for (const marker of markers) {
+    const relative = compareDocumentNoteBoundaries(marker.offset, marker.noteReferenceCount, offset, noteReferenceCount)
+    if (relative < 0) first++
+    if (relative <= 0) last++
+  }
+  const count = explicit ?? (after ? last : first)
+  if (!Number.isSafeInteger(count) || count < first || count > last) throw new RangeError('修订正文标记边界与当前段落位置不一致。')
+  return count
+}
+
 export function setDocumentNoteBodyMarkers(block: DocumentBlock, collection: DocumentNoteBodyMarkerCollection,
   text = runText(block.runs), references: readonly DocumentNoteReferenceOffset[] = documentNoteReferenceOffsets(block.runs)): void {
   validateDocumentNoteBodyMarkerCollection(collection, text, references)

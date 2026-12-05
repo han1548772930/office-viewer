@@ -416,9 +416,15 @@ fn parse_document_impl(
         .or(doc_package.as_ref())
         .and_then(|package| duke_pages::package::related_document_part(package, "settings"))
         .map(|part| part.content.as_str());
-    let document_revisions =
+    let mut document_revisions =
         document_revisions::read(std::mem::take(&mut review.revisions), revision_settings)
             .map_err(ParseFailure::office_file)?;
+    document_revisions::annotate_boundaries(
+        &mut document_revisions,
+        &source_model,
+        docx_package.as_ref().or(doc_package.as_ref()),
+    )
+    .map_err(ParseFailure::office_file)?;
     let document_author_properties = docx_package
         .as_ref()
         .and_then(document_revisions::author_properties);

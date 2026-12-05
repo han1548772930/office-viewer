@@ -160,14 +160,14 @@ function rejectSelected(model: DocumentModel, changes: readonly DocumentTrackedR
     block.push(change); blocks.set(change.blockId, block)
   }
   for (const block of blocks.values()) {
-    let pending = block
+    let pending = sortDocumentRevisions([...block])
     const target = targets.get(block[0]!.blockId), scoped = target?.host ? documentModelForStoredBlockHost(model, target.host) : model
     if (target?.host) {
       const ownTargets = documentRevisionTargets(scoped), state = documentRevisionState(model)
       setDocumentRevisionState(scoped, { ...state, changes: state.changes.filter(change => ownTargets.has(change.blockId)),
         paragraphs: state.paragraphs?.filter(change => ownTargets.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)) })
     }
-    for (const id of [...block].reverse().filter(change => selected.has(change.id)).map(change => change.id)) {
+    for (const id of [...pending].reverse().filter(change => selected.has(change.id)).map(change => change.id)) {
       const index = pending.findIndex(change => change.id === id)
       const change = pending[index]
       if (!change) throw new Error('修订的位置已改变。')
@@ -180,11 +180,15 @@ function rejectSelected(model: DocumentModel, changes: readonly DocumentTrackedR
         : { start: change.startNoteReferenceCount ?? 0, end: change.endNoteReferenceCount ?? change.startNoteReferenceCount ?? 0 }
       replaceSelectionText(scoped, selection, replacement, undefined, {
         ...(projection ? { cacheUpdate: true } : {}), ...(sourceNoteRanks ? { sourceNoteRanks } : {}),
+        ...(change.startBodyMarkerCount === undefined ? {} : { sourceBodyMarkerCounts: {
+          start: change.startBodyMarkerCount, end: change.endBodyMarkerCount ?? change.startBodyMarkerCount,
+        } }),
       }, runs)
       pending = sortDocumentRevisions(rebaseDocumentRevisionsForEdit(pending, {
         beforeStart: change.startOffset, beforeEnd: change.endOffset,
         afterStart: change.startOffset, afterEnd: change.startOffset + replacement.length,
         startNoteReferenceCount: sourceNoteRanks?.start, endNoteReferenceCount: sourceNoteRanks?.end,
+        startBodyMarkerCount: change.startBodyMarkerCount, endBodyMarkerCount: change.endBodyMarkerCount,
       }, index).filter(candidate => candidate.id !== id))
     }
     if (target?.host && block.some(change => selected.has(change.id))) applyDocumentBlockHostModel(model, target.host, scoped, { stored: true })

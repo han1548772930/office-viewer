@@ -9,7 +9,10 @@ import { isDocumentTextBoundary } from './document-story'
 import { assertDocumentReviewProtectionCandidateSettings, DOCUMENT_REVIEW_ONLY_ERROR, isDocumentReviewOnly,
   noteDocumentReviewProtectionReconciled, restrictedDocumentMutationKind } from './document-review-protection'
 import { assertProtectedDocumentContent, assertProtectedDocumentRunSurface } from './document-review-protected-content'
-import { compareDocumentNoteBoundaries } from './document-note-boundary-edit'
+import { compareDocumentNoteBoundaries, documentNoteReferenceOffsetsAfterTextEdit, type DocumentNoteEditRanks } from './document-note-boundary-edit'
+import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets, type DocumentNoteReferenceOffset } from './document-note-boundary'
+import { partitionDocumentContentControlNoteRuns } from './content-control-note-boundary'
+import { documentNoteBodyMarkerBoundaryCount, documentNoteBodyMarkerCollection } from './document-note-body-marker'
 
 interface DocumentRevisionAnchor {
   id: string
@@ -23,6 +26,9 @@ interface DocumentRevisionAnchor {
   /** Cumulative paragraph reference ranks distinguish either side of an empty note. */
   startNoteReferenceCount?: number
   endNoteReferenceCount?: number
+  /** Independent note-body decorations also have two sides at one text point. */
+  startBodyMarkerCount?: number
+  endBodyMarkerCount?: number
 }
 export type DocumentTrackedRevision = DocumentRevisionAnchor & (
   | { kind: 'insertion'; runs?: never }
@@ -48,6 +54,9 @@ export interface DocumentRevisionActor { userId: string; author?: string; date?:
 interface TextEdit {
   beforeStart: number; beforeEnd: number; afterStart: number; afterEnd: number
   startNoteReferenceCount?: number; endNoteReferenceCount?: number
+  afterEndNoteReferenceCount?: number
+  startBodyMarkerCount?: number; endBodyMarkerCount?: number
+  afterEndBodyMarkerCount?: number
 }
 export interface DocumentRevisionFieldCacheEdit {
   /** Coordinates in the field's source paragraphs immediately before this replacement. */
@@ -65,6 +74,10 @@ interface DocumentRevisionTextEditHint {
   /** Missing runs identify a derived field/binding cache refresh. */
   beforeRuns?: readonly DocumentRun[]
   trackableInsertion?: boolean
+  sourceNoteRanks?: DocumentNoteEditRanks
+  afterNoteReferences?: readonly DocumentNoteReferenceOffset[]
+  sourceBodyMarkerCounts?: { start: number; end: number }
+  bodyMarkerTotals?: { before: number; after: number }
 }
 
 const changeLimit = 20_000
@@ -203,37 +216,47 @@ function mapPoint(offset: number, edit: TextEdit, right: boolean): number {
  * addition keeps the untouched pieces and does not claim the new text for its author. */
 export function rebaseDocumentRevisionsForEdit(changes: readonly DocumentTrackedRevision[], edit: TextEdit, restoredIndex?: number): DocumentTrackedRevision[] {
   const result: DocumentTrackedRevision[] = []
-  const compare = (offset: number, rank: number | undefined, end: boolean) => edit.startNoteReferenceCount === undefined
+  const compare = (offset: number, rank: number | undefined, end: boolean, bodyRank?: number) => (edit.startNoteReferenceCount === undefined
     ? offset - (end ? edit.beforeEnd : edit.beforeStart)
     : compareDocumentNoteBoundaries(offset, rank ?? 0, end ? edit.beforeEnd : edit.beforeStart,
-      (end ? edit.endNoteReferenceCount : edit.startNoteReferenceCount) ?? 0)
-  const point = (offset: number, rank: number | undefined, right: boolean): { offset: number; rank?: number } => {
-    if (edit.startNoteReferenceCount === undefined) return { offset: mapPoint(offset, edit, right), rank }
-    if (compare(offset, rank, false) < 0) return { offset, rank }
-    if (compare(offset, rank, true) > 0) return { offset: offset + edit.afterEnd - edit.beforeEnd,
-      rank: rank === undefined ? undefined : rank + edit.startNoteReferenceCount - (edit.endNoteReferenceCount ?? edit.startNoteReferenceCount) }
-    const atEnd = compare(offset, rank, true) === 0
-      && compareDocumentNoteBoundaries(edit.beforeStart, edit.startNoteReferenceCount, edit.beforeEnd, edit.endNoteReferenceCount ?? edit.startNoteReferenceCount) < 0
-    return { offset: atEnd || right ? edit.afterEnd : edit.afterStart, rank: edit.startNoteReferenceCount }
+      (end ? edit.endNoteReferenceCount : edit.startNoteReferenceCount) ?? 0))
+      || (edit.startBodyMarkerCount === undefined || bodyRank === undefined ? 0 : bodyRank - ((end ? edit.endBodyMarkerCount : edit.startBodyMarkerCount) ?? 0))
+  const point = (offset: number, rank: number | undefined, right: boolean, bodyRank?: number): { offset: number; rank?: number; bodyRank?: number } => {
+    if (edit.startNoteReferenceCount === undefined && edit.startBodyMarkerCount === undefined) return { offset: mapPoint(offset, edit, right), rank, bodyRank }
+    if (compare(offset, rank, false, bodyRank) < 0) return { offset, rank, bodyRank }
+    if (compare(offset, rank, true, bodyRank) > 0) return { offset: offset + edit.afterEnd - edit.beforeEnd,
+      rank: rank === undefined ? undefined : rank + (edit.afterEndNoteReferenceCount ?? edit.startNoteReferenceCount ?? 0) - (edit.endNoteReferenceCount ?? edit.startNoteReferenceCount ?? 0),
+      bodyRank: bodyRank === undefined ? undefined : bodyRank + (edit.afterEndBodyMarkerCount ?? edit.startBodyMarkerCount ?? 0) - (edit.endBodyMarkerCount ?? edit.startBodyMarkerCount ?? 0) }
+    const atEnd = compare(offset, rank, true, bodyRank) === 0
+      && (compareDocumentNoteBoundaries(edit.beforeStart, edit.startNoteReferenceCount ?? 0, edit.beforeEnd, edit.endNoteReferenceCount ?? edit.startNoteReferenceCount ?? 0) < 0
+        || edit.startBodyMarkerCount !== undefined && edit.startBodyMarkerCount < (edit.endBodyMarkerCount ?? edit.startBodyMarkerCount))
+    return { offset: atEnd || right ? edit.afterEnd : edit.afterStart,
+      rank: atEnd || right ? edit.afterEndNoteReferenceCount ?? edit.startNoteReferenceCount : edit.startNoteReferenceCount,
+      bodyRank: atEnd || right ? edit.afterEndBodyMarkerCount ?? edit.startBodyMarkerCount ?? bodyRank : edit.startBodyMarkerCount ?? bodyRank }
   }
   for (const [index, change] of changes.entries()) {
     if (change.kind === 'deletion') {
       if (index === restoredIndex) continue
-      const mapped = point(change.startOffset, change.startNoteReferenceCount, restoredIndex !== undefined && index > restoredIndex)
+      const mapped = point(change.startOffset, change.startNoteReferenceCount, restoredIndex !== undefined && index > restoredIndex, change.startBodyMarkerCount)
       result.push({ ...change, startOffset: mapped.offset, endOffset: mapped.offset,
-        startNoteReferenceCount: mapped.rank, endNoteReferenceCount: mapped.rank }); continue
+        startNoteReferenceCount: mapped.rank, endNoteReferenceCount: mapped.rank,
+        startBodyMarkerCount: mapped.bodyRank, endBodyMarkerCount: mapped.bodyRank }); continue
     }
     const start = change.startOffset, end = change.endOffset
-    if (compare(end, change.endNoteReferenceCount, false) <= 0 || compare(start, change.startNoteReferenceCount, true) >= 0) {
-      const a = point(start, change.startNoteReferenceCount, true), b = point(end, change.endNoteReferenceCount, false)
-      result.push({ ...change, startOffset: a.offset, endOffset: b.offset, startNoteReferenceCount: a.rank, endNoteReferenceCount: b.rank }); continue
+    if (compare(end, change.endNoteReferenceCount, false, change.endBodyMarkerCount) <= 0 || compare(start, change.startNoteReferenceCount, true, change.startBodyMarkerCount) >= 0) {
+      const a = point(start, change.startNoteReferenceCount, true, change.startBodyMarkerCount), b = point(end, change.endNoteReferenceCount, false, change.endBodyMarkerCount)
+      result.push({ ...change, startOffset: a.offset, endOffset: b.offset, startNoteReferenceCount: a.rank, endNoteReferenceCount: b.rank,
+        startBodyMarkerCount: a.bodyRank, endBodyMarkerCount: b.bodyRank }); continue
     }
-    const left = compare(start, change.startNoteReferenceCount, false) < 0
-    if (left) result.push({ ...change, endOffset: edit.afterStart, endNoteReferenceCount: edit.startNoteReferenceCount ?? change.endNoteReferenceCount })
-    if (compare(end, change.endNoteReferenceCount, true) > 0) {
-      const mapped = point(end, change.endNoteReferenceCount, false)
+    const left = compare(start, change.startNoteReferenceCount, false, change.startBodyMarkerCount) < 0
+    if (left) result.push({ ...change, endOffset: edit.afterStart, endNoteReferenceCount: edit.startNoteReferenceCount ?? change.endNoteReferenceCount,
+      endBodyMarkerCount: edit.startBodyMarkerCount ?? change.endBodyMarkerCount })
+    if (compare(end, change.endNoteReferenceCount, true, change.endBodyMarkerCount) > 0) {
+      const mapped = point(end, change.endNoteReferenceCount, false, change.endBodyMarkerCount)
       result.push({ ...change, id: left ? documentId('revision') : change.id, startOffset: edit.afterEnd, endOffset: mapped.offset,
-        startNoteReferenceCount: edit.startNoteReferenceCount ?? change.startNoteReferenceCount, endNoteReferenceCount: mapped.rank })
+        startNoteReferenceCount: edit.afterEndNoteReferenceCount ?? edit.startNoteReferenceCount ?? change.startNoteReferenceCount, endNoteReferenceCount: mapped.rank,
+        startBodyMarkerCount: edit.afterEndBodyMarkerCount ?? edit.startBodyMarkerCount ?? change.startBodyMarkerCount,
+        endBodyMarkerCount: mapped.bodyRank })
     }
   }
   return result
@@ -322,7 +345,42 @@ function outsidePendingInsertions(start: number, end: number, changes: readonly 
 export function sortDocumentRevisions(changes: DocumentTrackedRevision[]): DocumentTrackedRevision[] {
   return changes.sort((a, b) => a.startOffset - b.startOffset
     || (a.startNoteReferenceCount ?? 0) - (b.startNoteReferenceCount ?? 0)
+    || (a.startBodyMarkerCount ?? 0) - (b.startBodyMarkerCount ?? 0)
     || Number(a.kind === 'insertion') - Number(b.kind === 'insertion'))
+}
+
+/** Body decorations are independent atoms. A tracked text addition can span
+ * their positions, but each native insertion wrapper must stop before the
+ * marker and resume after it without claiming ownership of the marker. */
+export function splitDocumentRevisionsAtBodyMarkers(block: DocumentBlock, changes: readonly DocumentTrackedRevision[]): DocumentTrackedRevision[] {
+  const markers = documentNoteBodyMarkerCollection(block)?.markers
+  if (!markers?.length) return [...changes]
+  const references = documentNoteReferenceOffsets(block.runs)
+  return changes.flatMap(change => {
+    const startRank = assertDocumentNoteReferenceBoundaryRank(references, change.startOffset, change.startNoteReferenceCount)
+    const endRank = assertDocumentNoteReferenceBoundaryRank(references, change.endOffset, change.endNoteReferenceCount)
+    const first = documentNoteBodyMarkerBoundaryCount(markers, change.startOffset, startRank, change.startBodyMarkerCount, true)
+    const last = documentNoteBodyMarkerBoundaryCount(markers, change.endOffset, endRank, change.endBodyMarkerCount, change.kind === 'deletion')
+    if (first > last || change.kind === 'deletion' && first !== last) throw new RangeError('文字修订的独立正文标记边界无效。')
+    if (change.kind === 'deletion' || first === last) return [{ ...change, startBodyMarkerCount: first, endBodyMarkerCount: last }]
+    if (startRank !== endRank) throw new RangeError('文字插入修订不能同时跨越注释实体。')
+    const pieces: DocumentTrackedRevision[] = []
+    let start = change.startOffset, bodyRank = first
+    const append = (end: number) => {
+      if (start < end) pieces.push({ ...change, id: pieces.length ? documentId('revision') : change.id,
+        startOffset: start, endOffset: end, startNoteReferenceCount: startRank, endNoteReferenceCount: endRank,
+        startBodyMarkerCount: bodyRank, endBodyMarkerCount: bodyRank })
+    }
+    for (let index = first; index < last; index++) {
+      const marker = markers[index]!
+      if (marker.noteReferenceCount !== startRank || marker.offset < start || marker.offset > change.endOffset) {
+        throw new RangeError('文字插入修订的正文标记来源顺序无效。')
+      }
+      append(marker.offset); start = marker.offset; bodyRank = index + 1
+    }
+    append(change.endOffset)
+    return pieces
+  })
 }
 
 /** A Word line break arrives as LF in an inline run; the editor uses U+2028
@@ -386,7 +444,11 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     const previous = documentRevisionTargetBlock(before, oldTarget), candidate = documentRevisionTargetBlock(after, target)
     if (!previous || !candidate) continue
     const oldText = runText(previous.runs), text = runText(candidate.runs)
-    let revisions = sortDocumentRevisions(byBlock.get(blockId) ?? [])
+    let revisions = sortDocumentRevisions(splitDocumentRevisionsAtBodyMarkers(previous, byBlock.get(blockId) ?? []))
+    let workingReferences = documentNoteReferenceOffsets(previous.runs)
+    revisions = revisions.map(change => ({ ...change,
+      startNoteReferenceCount: assertDocumentNoteReferenceBoundaryRank(workingReferences, change.startOffset, change.startNoteReferenceCount),
+      endNoteReferenceCount: assertDocumentNoteReferenceBoundaryRank(workingReferences, change.endOffset, change.endNoteReferenceCount) }))
     const blockHints = hints?.get(blockId)
     if (oldText !== text) {
       const preservesInlineBreaks = !previous.metadata.nativeComplexInlineBreak && !candidate.metadata.nativeComplexInlineBreak
@@ -412,22 +474,38 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
       }
       for (const [index, sourceEdit] of edits.entries()) {
         const hint = verified?.[index]
-        const edit = { ...sourceEdit, afterStart: sourceEdit.beforeStart,
+        const references = hint?.beforeRuns ? documentNoteReferenceOffsets(hint.beforeRuns) : workingReferences
+        const startRank = assertDocumentNoteReferenceBoundaryRank(references, sourceEdit.beforeStart, hint?.sourceNoteRanks?.start)
+        const endRank = assertDocumentNoteReferenceBoundaryRank(references, sourceEdit.beforeEnd, hint?.sourceNoteRanks?.end)
+        const edit: TextEdit = { ...sourceEdit, afterStart: sourceEdit.beforeStart,
+          startNoteReferenceCount: startRank, endNoteReferenceCount: endRank,
+          startBodyMarkerCount: hint?.sourceBodyMarkerCounts?.start, endBodyMarkerCount: hint?.sourceBodyMarkerCounts?.end,
           afterEnd: sourceEdit.beforeStart + sourceEdit.afterEnd - sourceEdit.afterStart }
+        workingReferences = hint?.afterNoteReferences ? [...hint.afterNoteReferences]
+          : documentNoteReferenceOffsetsAfterTextEdit(references, edit.beforeStart, edit.beforeEnd, edit.afterEnd - edit.afterStart, { start: startRank, end: endRank })
+        edit.afterEndNoteReferenceCount = workingReferences.length - (references.length - endRank)
+        if (hint?.bodyMarkerTotals && edit.endBodyMarkerCount !== undefined) {
+          edit.afterEndBodyMarkerCount = hint.bodyMarkerTotals.after - (hint.bodyMarkerTotals.before - edit.endBodyMarkerCount)
+        }
         const originals = hint?.beforeRuns ?? previous.runs
         const oldRevisions = revisions
         if (reviewOnly) {
-          const removed = sliceRuns(originals, edit.beforeStart, edit.beforeEnd, true)
+          const removed = partitionDocumentContentControlNoteRuns(originals, { startOffset: edit.beforeStart, endOffset: edit.beforeEnd,
+            startNoteReferenceCount: startRank, endNoteReferenceCount: endRank }).selected
           if (!canTrackDocumentInlineRuns(removed, preservesInlineBreaks) || edit.beforeStart < edit.beforeEnd && oldRevisions.some(change => change.kind === 'insertion'
             && change.startOffset < edit.beforeEnd && change.endOffset > edit.beforeStart
             && (change.authorId ?? change.author) !== actor.userId)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
         }
         revisions = rebaseDocumentRevisionsForEdit(revisions, edit)
         if (!capture || containsUnverifiedCache || hint && !hint.beforeRuns) continue
-        const common = { blockId, author: actor.author || actor.userId, authorId: actor.userId, date }
+        const common = { blockId, author: actor.author || actor.userId, authorId: actor.userId, date,
+          startNoteReferenceCount: startRank, endNoteReferenceCount: startRank,
+          ...(edit.startBodyMarkerCount === undefined ? {} : { startBodyMarkerCount: edit.startBodyMarkerCount, endBodyMarkerCount: edit.startBodyMarkerCount }) }
         const removals: Array<{ from: number; revision: DocumentTrackedRevision }> = []
         for (const [start, end] of outsidePendingInsertions(edit.beforeStart, edit.beforeEnd, oldRevisions)) {
-          const runs = sliceRuns(originals, start, end)
+          const runs = partitionDocumentContentControlNoteRuns(originals, { startOffset: start, endOffset: end,
+            startNoteReferenceCount: start === edit.beforeStart ? startRank : undefined,
+            endNoteReferenceCount: end === edit.beforeEnd ? endRank : undefined }).selected
           if (!canTrackDocumentInlineRuns(runs, preservesInlineBreaks)) continue
           removals.push({ from: start, revision: { ...common, id: documentId('revision'), kind: 'deletion',
             startOffset: edit.afterStart, endOffset: edit.afterStart, runs: cloneModel(runs) } })
@@ -443,13 +521,25 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
           : canTrackDocumentInlineRuns(sliceRuns(candidate.runs, sourceEdit.afterStart, sourceEdit.afterEnd), preservesInlineBreaks)
         if (reviewOnly && edit.afterStart < edit.afterEnd && !trackableInsertion) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
         if (edit.afterStart < edit.afterEnd && trackableInsertion) {
-          revisions.push({ ...common, id: documentId('revision'), kind: 'insertion', startOffset: edit.afterStart, endOffset: edit.afterEnd })
+          revisions.push({ ...common, id: documentId('revision'), kind: 'insertion', startOffset: edit.afterStart, endOffset: edit.afterEnd,
+            endNoteReferenceCount: edit.afterEndNoteReferenceCount })
         }
         sortDocumentRevisions(revisions)
       }
     }
+    revisions = splitDocumentRevisionsAtBodyMarkers(candidate, revisions)
+    const currentReferences = documentNoteReferenceOffsets(candidate.runs)
+    const currentMarkers = documentNoteBodyMarkerCollection(candidate)
     for (const revision of revisions) {
       if (!isDocumentTextBoundary(text, revision.startOffset) || !isDocumentTextBoundary(text, revision.endOffset)) throw new RangeError('修订端点不在 UTF-16 文本边界。')
+      const start = assertDocumentNoteReferenceBoundaryRank(currentReferences, revision.startOffset, revision.startNoteReferenceCount)
+      const end = assertDocumentNoteReferenceBoundaryRank(currentReferences, revision.endOffset, revision.endNoteReferenceCount)
+      if (start !== end) throw new RangeError('文字修订不能包含未建模的注释实体增删。')
+      if (revision.startBodyMarkerCount !== undefined || revision.endBodyMarkerCount !== undefined) {
+        const first = documentNoteBodyMarkerBoundaryCount(currentMarkers?.markers ?? [], revision.startOffset, start, revision.startBodyMarkerCount, true)
+        const last = documentNoteBodyMarkerBoundaryCount(currentMarkers?.markers ?? [], revision.endOffset, end, revision.endBodyMarkerCount, revision.kind === 'deletion')
+        if (first !== last) throw new RangeError('文字修订不能包含未建模的独立正文标记。')
+      }
     }
     changes.push(...revisions)
   }

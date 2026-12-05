@@ -17,6 +17,7 @@ import { pairDocumentComparisonParagraphs, unsupportedComparisonContent } from '
 import { applyDocumentComparisonHosts } from './document-review-comparison-hosts'
 import { compareDocumentComparisonNoteRuns, documentComparisonNoteBodyRuns, documentComparisonRunsWithoutMatchedNotes, documentComparisonPairedNoteParagraphs } from './document-review-comparison-notes'
 import { compareDocumentComparisonRuns, sameComparisonRuns, type ComparisonAuthor } from './document-review-comparison-text'
+import { documentNoteBodyMarkerCollection, setDocumentNoteBodyMarkers, type DocumentNoteBodyMarkerCollection } from '../model/document-note-body-marker'
 
 export type DocumentComparisonMode = 'compare' | 'combine'
 export interface DocumentComparisonOptions {
@@ -139,7 +140,7 @@ function applyDocumentComparisonScope(candidate: DocumentModel, revised: Documen
   const originalByBlock = comparisonBody(candidate, structure ? candidate.blocks : paragraphs.map(pair => pair.block), originalState, spendText, stableNotes)
   const revisedByBlock = comparisonBody(revised, structure ? revised.blocks : paragraphs.map(pair => pair.revised), revisedState, spendText, stableNotes)
   const paragraphChanges = structure?.paragraphs ?? []
-  const changes: DocumentTrackedRevision[] = [], updates: Array<{ block: DocumentBlock; runs: InlineRun[]; containingTables: readonly DocumentBlock[] }> = []
+  const changes: DocumentTrackedRevision[] = [], updates: Array<{ block: DocumentBlock; runs: InlineRun[]; bodyMarkers?: DocumentNoteBodyMarkerCollection; containingTables: readonly DocumentBlock[] }> = []
   for (const { block, revised: other, containingTables } of paragraphs) {
     const oldChanges = originalByBlock.get(block.id) ?? [], sourceChanges = revisedByBlock.get(other.id) ?? []
     const oldRuns = documentComparisonNoteBodyRuns(candidate, block.runs), sourceRuns = documentComparisonNoteBodyRuns(revised, other.runs)
@@ -147,16 +148,19 @@ function applyDocumentComparisonScope(candidate: DocumentModel, revised: Documen
     const compareOptions = { combine: mode === 'combine', granularity, author, spendCells, spendOperations: (count: number) => {
       if ((operations += count) > limits.operations) throw new RangeError('生成的修订超出比较预算。')
     } }
-    const output = stableNotes.has(block.id)
-      ? compareDocumentComparisonNoteRuns(candidate, revised, oldRuns, sourceRuns, oldChanges, sourceChanges, block.id, compareOptions)
+    const output: ReturnType<typeof compareDocumentComparisonNoteRuns> = stableNotes.has(block.id)
+      || documentNoteBodyMarkerCollection(block) !== undefined || documentNoteBodyMarkerCollection(other) !== undefined
+      ? compareDocumentComparisonNoteRuns(candidate, revised, oldRuns, sourceRuns, oldChanges, sourceChanges, block.id, compareOptions, block, other)
       : compareDocumentComparisonRuns(oldRuns, sourceRuns, oldChanges, sourceChanges, block.id, compareOptions)
     const updateText = !sameComparisonRuns(block.runs, output.runs)
+      || !equivalentModelData(documentNoteBodyMarkerCollection(block), output.bodyMarkers)
     if (updateText || !equivalentModelData(oldChanges, output.changes)) {
       const targets = permissionTargetsForBlock(candidate, block.id)
       assertDocumentPermission(candidate.permissionRules ?? [], permission, 'view', targets)
       assertDocumentPermission(candidate.permissionRules ?? [], permission, 'edit', targets)
     }
-    if (updateText) updates.push({ block, containingTables, runs: output.runs.length ? output.runs : [oldRuns[0] ? { ...oldRuns[0], text: '' } : createRun()] })
+    if (updateText) updates.push({ block, containingTables, bodyMarkers: output.bodyMarkers,
+      runs: output.runs.length ? output.runs : [oldRuns[0] ? { ...oldRuns[0], text: '' } : createRun()] })
     for (const change of output.changes) changes.push(change)
   }
   if (paragraphChanges.length > limits.operations) throw new RangeError('生成的修订超出比较预算。')
@@ -165,8 +169,9 @@ function applyDocumentComparisonScope(candidate: DocumentModel, revised: Documen
   if (changed) {
     setDocumentRevisionState(candidate, { ...originalState, changes, paragraphs: paragraphChanges.length ? paragraphChanges : undefined })
     if (structure) candidate.blocks = structure.blocks
-    for (const { block, runs, containingTables } of updates) {
+    for (const { block, runs, bodyMarkers, containingTables } of updates) {
       block.runs = runs; delete block.metadata.html
+      if (bodyMarkers) setDocumentNoteBodyMarkers(block, bodyMarkers)
       for (const table of containingTables) delete table.metadata.html
     }
     if (structure) refreshDocumentParagraphRevisionWordCount(candidate)

@@ -53,7 +53,7 @@ function sourceScopes(contexts: readonly SparklineWorkbookContext[], rootId?: st
   const external: SparklineSourceExternalWorkbook<ExcelSheetView>[] = []
   for (const source of contexts) {
     const unitId = 'unitId' in source ? String(source.unitId) : source.formulaWorkbook?.id ?? rootId
-    const scope: SparklineSourceWorkbook<ExcelSheetView> = { sheets: source.sheets, metadata: source.metadata,
+    const scope: SparklineSourceWorkbook<ExcelSheetView> = { sheets: source.sheets, metadata: source.metadata, externalLinks: source.formulaWorkbook?.externalLinks,
       tables: source.tables ?? source.formulaWorkbook?.tables ?? source.sheets.flatMap(sheet => sheet.tables ?? []), ...configure?.(source, unitId) }
     scopes.set(source, scope)
     if (unitId) external.push({ ...scope, unitId, aliases: externalContext(source) ? source.aliases : undefined })

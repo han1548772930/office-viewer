@@ -33,12 +33,12 @@ export interface SheetRangeAsyncContext extends SheetRangeAsyncOptions {
   visitedCells: number; maxNewCells: number
 }
 export interface SheetRangePlanOutcome {
-  workbook: WorkbookModel; details: SheetRangeDetails; clipboard?: SheetClipboardSnapshot; metrics: ComputeMetrics
+  workbook: WorkbookModel; cutSource?: WorkbookModel; details: SheetRangeDetails; clipboard?: SheetClipboardSnapshot; metrics: ComputeMetrics
 }
 /** Preparation and reconstruction yield on the main thread; all author planning
  * executes in the shared bounded Worker. Publication belongs to one command. */
 export async function planSheetRangeInWorker(workbook: WorkbookModel, commandRequest: SheetRangeCommandRequest, context: SheetRangeAsyncContext,
-  clipboard?: SheetClipboardSnapshot | string, comparison?: WorkbookModel): Promise<SheetRangePlanOutcome> {
+  clipboard?: SheetClipboardSnapshot | string, comparison?: WorkbookModel, cutSource?: WorkbookModel): Promise<SheetRangePlanOutcome> {
   const budget = context.memoryBudgetBytes ?? context.compute.memoryBudgetBytes ?? COMPUTE_LIMITS.defaultMemoryBudget
   if (context.compute.memoryBudgetBytes !== undefined && budget > context.compute.memoryBudgetBytes) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '范围任务预算不能超过共享计算服务预算')
   const check = () => {
@@ -65,10 +65,12 @@ export async function planSheetRangeInWorker(workbook: WorkbookModel, commandReq
   }
   const snapshot = await encodeFormulaWorkbook(workbook, budget, check)
   const previous = comparison ? await encodeFormulaWorkbook(comparison, budget, check) : undefined
+  const cutSnapshot = cutSource ? await encodeFormulaWorkbook(cutSource, budget, check) : undefined
   const source = clipboard && typeof clipboard !== 'string' ? await encodeFormulaWorkbook(clipboardCellsWorkbook(clipboard), budget, check) : undefined
   const control = clipboard && typeof clipboard !== 'string' ? (() => { const { cells: _cells, ...envelope } = clipboard; return new TextEncoder().encode(JSON.stringify(envelope)) })() : undefined
   const text = typeof clipboard === 'string' ? new TextEncoder().encode(clipboard) : undefined
   const task: SheetRangeTask = { kind: 'sheetRange', snapshot, ...(previous ? { comparison: previous } : {}), ...(source ? { clipboard: source, clipboardControl: control } : {}),
+    ...(cutSnapshot ? { cutSource: cutSnapshot } : {}),
     ...(numberFormatCells ? { numberFormatCells } : {}),
     ...(formatPainterSource ? { formatPainterSource } : {}),
     ...(text ? { clipboardText: text } : {}), params: { sourceCells: snapshot.values.length, maxNewCells, visitedCells,
@@ -81,12 +83,17 @@ export async function planSheetRangeInWorker(workbook: WorkbookModel, commandReq
   check()
   if (result.output.kind !== 'sheetRange' || result.documentId !== workbook.id || result.modelRevision !== context.revision) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '范围计算结果与请求不匹配')
   const candidate = copyWorkbookFormulaClock(workbook, await decodeFormulaWorkbook(result.output.snapshot, budget, check))
+  const sourceCandidate = result.output.cutSource ? await decodeFormulaWorkbook(result.output.cutSource, budget, check) : undefined
+  if (request.operation === 'crossCut' && (!cutSource || sourceCandidate?.id !== request.sourceUnitId)
+    || request.operation !== 'crossCut' && sourceCandidate) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '跨簿剪切结果的源工作簿无效')
+  if (sourceCandidate && cutSource) copyWorkbookFormulaClock(cutSource, sourceCandidate)
   const details = readSheetRangeDetails(result.output.detailsBytes, request)
   if (candidate.id !== workbook.id || details.operation !== request.operation
     || request.operation === 'fill' && !details.fill || request.operation === 'border' && !details.border
     || request.operation === 'font' && !details.font || request.operation === 'layout' && !details.layout || request.operation === 'numberFormat' && !details.numberFormat
     || request.operation === 'textToNumber' && !details.textToNumber
     || request.operation === 'formatPainter' && !details.formatPainter
+    || request.operation === 'crossCut' && !details.crossCut
     || request.operation === 'copy' && !details.copy || request.operation === 'paste' && !details.paste) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '范围候选标识或操作结果无效')
   const clipboardBook = result.output.clipboard ? await decodeFormulaWorkbook(result.output.clipboard, budget, check) : undefined
   const envelope = details.copy?.envelope ?? details.paste?.envelope
@@ -102,6 +109,6 @@ export async function planSheetRangeInWorker(workbook: WorkbookModel, commandReq
   }
   const copied = envelope && clipboardBook?.sheets[0] ? { ...envelope, cells: clipboardBook.sheets[0].cells } as SheetClipboardSnapshot : undefined
   await yieldFormulaHost(); check()
-  return { workbook: candidate, details, ...(copied ? { clipboard: copied } : {}), metrics: { ...result.metrics,
+  return { workbook: candidate, ...(sourceCandidate ? { cutSource: sourceCandidate } : {}), details, ...(copied ? { clipboard: copied } : {}), metrics: { ...result.metrics,
     preparedInputBytes, preparedInputCopies: sheetRangeTaskViews(task).length } }
 }

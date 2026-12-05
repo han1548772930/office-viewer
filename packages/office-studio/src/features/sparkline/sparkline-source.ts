@@ -7,6 +7,7 @@ import type { FormulaValue } from '../formula/formula-types.ts'
 import { createSparklineExpressionResolver } from './sparkline-source-expression.ts'
 import { translateFormulaReferences } from '../formula/formula-references.ts'
 import type { FormulaCustomFunctionSnapshot } from '../formula/formula-custom-functions.ts'
+import { workbookExternalLinkTarget, type WorkbookExternalLinks } from '../../domain/sheet-external-links.ts'
 
 export interface SparklineSourceSheet { id: string; name: string }
 export interface SparklineSourceArea<S extends SparklineSourceSheet = SparklineSourceSheet> { sheet: S; range: CellRange; unitId?: string }
@@ -19,6 +20,7 @@ export interface SparklineSourceWorkbook<S extends SparklineSourceSheet = Sparkl
   metadata?: Record<string, unknown>
   tables?: readonly SheetTableModel[]
   formulaWorkbook?: WorkbookModel
+  externalLinks?: WorkbookExternalLinks
   customFunctions?: FormulaCustomFunctionSnapshot
   userId?: string
   externalWorkbooks?: readonly SparklineSourceExternalWorkbook<S>[]
@@ -188,17 +190,28 @@ export function parseSparklineSourceList(input: string): string[] {
 function findSheet<S extends SparklineSourceSheet>(sheets: readonly S[], identity: string): S | undefined {
   return sheets.find(sheet => sheet.id === identity) ?? sheets.find(sheet => sheet.name.toLocaleLowerCase() === identity.toLocaleLowerCase())
 }
+function externalIdentity<S extends SparklineSourceSheet>(identity: string | undefined, workbook: SparklineSourceWorkbook<S>): string | undefined {
+  if (!identity || !/^[1-9]\d*$/u.test(identity)) return identity
+  const authority = workbook.formulaWorkbook ?? ('kind' in workbook && workbook.kind === 'workbook' ? workbook as unknown as WorkbookModel : undefined)
+  const link = (workbook.externalLinks ?? authority?.externalLinks)?.links[Number(identity) - 1]
+  const target = link && workbookExternalLinkTarget(link)
+  if (!target) return undefined
+  const basename = target.split(/[?#]/u)[0]!.split(/[/\\]/u).at(-1)!
+  try { return decodeURIComponent(basename) } catch { return basename }
+}
 function resolve<S extends SparklineSourceSheet>(source: SparklineSource, host: S, workbook: SparklineSourceWorkbook<S>, visited: Set<string>,
   cell?: { row: number; column: number }): SparklineSourceResolution<S> {
   if (source.kind === 'broken') return { status: 'broken', source, reason: 'deleted-range' }
   if (source.kind === 'external') {
-    const matches = workbook.externalWorkbooks?.filter(book => [book.unitId, ...(book.aliases ?? [])].some(identity => identity.toLocaleLowerCase() === source.unitId?.toLocaleLowerCase())) ?? []
+    const identity = externalIdentity(source.unitId, workbook)
+    const matches = identity ? workbook.externalWorkbooks?.filter(book => [book.unitId, ...(book.aliases ?? [])]
+      .some(alias => alias.normalize('NFC').toLowerCase() === identity.normalize('NFC').toLowerCase())) ?? [] : []
     if (matches.length !== 1 || visited.size >= 32) return { status: 'unresolved', source, reason: 'external-workbook' }
     const book = matches[0]!, sheet = source.sheetName ? findSheet(book.sheets, source.sheetName) : book.sheets[0]
     if (!sheet) return { status: 'broken', source, reason: 'deleted-sheet' }
-    const identity = `external:${book.unitId}:${source.text}`
-    if (visited.has(identity)) return { status: 'unresolved', source, reason: 'name-cycle' }
-    visited.add(identity)
+    const key = `external:${book.unitId}:${source.text}`
+    if (visited.has(key)) return { status: 'unresolved', source, reason: 'name-cycle' }
+    visited.add(key)
     const result = resolve(parseSparklineSource(source.addressText ?? source.name!), sheet, book, visited, cell)
     if (result.status === 'resolved' || result.status === 'calculated') return { ...result, source,
       areas: sparklineResolvedAreas(result).map(area => ({ ...area, unitId: area.unitId ?? book.unitId })),

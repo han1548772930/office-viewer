@@ -16,6 +16,7 @@ import type { DocumentTableContinuation } from './document-table-reflow'
 import { appendDocumentParagraphBorders, documentParagraphBorderPlan } from './document-paragraph-border'
 import { documentLayoutAppendCheckpoint } from './document-layout-checkpoint'
 import { documentBlockTransactionSegments } from './document-block-transaction'
+import { DocumentFrameReplayBudget } from './document-frame-replay'
 
 export interface DocumentBlockLayoutOptions {
   markers?: Map<string, ParagraphListMarker>
@@ -49,7 +50,8 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
   const pictureAnchors = documentPictureInputAnchors(blocks), anchorIds = new Set([...pictureAnchors.values()].map(block => block.id))
   const managedSections = options.beforeSectionBreak === undefined || options.sectionCheckpoint !== undefined
   for (const range of documentBlockTransactionSegments(blocks, flow, managedSections)) {
-    for (let attempt = 0; ; attempt++) {
+    const budget = new DocumentFrameReplayBudget()
+    for (;;) {
       const checkpoint = options.replayOwner !== flow && range.replayable && flow.paginationEnabled
         && (flow.canDiscoverProviderFrames || options.sectionCheckpoint) ? flow.checkpoint({ allPages: managedSections }) : undefined,
         restore = checkpoint && documentLayoutAppendCheckpoint(result), restoreSections = checkpoint && options.sectionCheckpoint?.()
@@ -63,9 +65,9 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
       // explicit paragraph preview. Reconsider earlier independent groups in
       // the same safe segment, including their keeps and preflight spacing.
       if (!checkpoint?.discoveredFrames()) break
-      if (attempt >= 63) {
+      if (!budget.observe(checkpoint.frameVersion())) {
         result.diagnostics ??= []
-        result.diagnostics.push({ code: 'DOCUMENT_BLOCK_REFLOW_BUDGET', message: '连续目的帧变化超过本次同节块段重排预算；源内容完整保留，最终分页仍需验收。' })
+        result.diagnostics.push({ code: 'DOCUMENT_BLOCK_REFLOW_BUDGET', message: '目的帧没有新增几何进展或超过文档物理帧预算；源内容完整保留，最终分页仍需验收。' })
         break
       }
       restore!(); checkpoint.restore(); restoreSections?.()

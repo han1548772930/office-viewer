@@ -9,6 +9,7 @@ import type { DocumentLayout, LayoutColumn, LayoutFlowLocation, LayoutPage, Layo
 import { documentQuoteLineColor } from '../model/document-structured-appearance'
 import { documentLayoutAppendCheckpoint } from './document-layout-checkpoint'
 import { DocumentColumnNoteCapacity } from './document-column-note-capacity'
+import { DocumentFrameReplayBudget } from './document-frame-replay'
 
 type AppendChildren = (blocks: DocumentBlock[], flow: DocumentSectionFlow, trailingInset?: number) => void
 type Positioned = LayoutRect & Partial<LayoutFlowLocation> & { page: number }
@@ -128,14 +129,15 @@ function layoutColumns(block: DocumentBlock, flow: DocumentSectionFlow, result: 
   const checkpoint = flow.paragraphDestinationDependsOnCursor ? flow.checkpoint({ allPages: true }) : undefined
   if (!checkpoint) { layoutColumnsPass(block, flow, result, append); return }
   const restore = documentLayoutAppendCheckpoint(result), capacity = new DocumentColumnNoteCapacity()
-  for (let attempt = 0; ; attempt++) {
+  const budget = new DocumentFrameReplayBudget()
+  for (;;) {
     const version = capacity.version
     try { layoutColumnsPass(block, flow, result, append, capacity) } catch (error) {
       restore(); checkpoint.restore(); throw error
     }
     if (capacity.version === version) break
     restore(); checkpoint.restore()
-    if (attempt >= 63) throw new RangeError('兄弟栏共享注释容量超过受控重排预算。')
+    if (!budget.observe(capacity.version)) throw new RangeError('兄弟栏共享注释容量没有进展或超过物理帧重排预算。')
   }
 }
 
@@ -282,9 +284,16 @@ function layoutColumnsPass(block: DocumentBlock, flow: DocumentSectionFlow, resu
     // Child section/column indices are transient; all editor addresses refer to parent geometry.
     const remap = (items: Array<Positioned & { sectionId?: string; sectionFragment?: number; column?: number }>) => {
       for (const item of items) {
-        const local = child.pages.findIndex(page => page.index === item.page && item.x >= page.content.x - 1e-6 && item.x <= page.content.x + page.content.width + 1e-6
+        // Oversized objects, floated anchors and zero-height break positions
+        // can lie outside the visual page rectangle. The child section is the
+        // exact owner, including several frames on the same physical page.
+        let local = item.sectionFragment === undefined ? -1 : child.pages.findIndex(page => page.index === item.page
+          && page.sections.some(section => section.fragment === item.sectionFragment && (item.sectionId === undefined || section.sectionId === item.sectionId)))
+        if (local < 0) local = child.pages.findIndex(page => page.index === item.page
+          && item.x >= page.content.x - 1e-6 && item.x <= page.content.x + page.content.width + 1e-6
           && item.y >= page.content.y - 1e-6 && item.y <= page.content.y + page.content.height + 1e-6)
-        const frame = frameAt(Math.max(0, local)); Object.assign(item, frame.location)
+        if (local < 0) throw new RangeError('兄弟栏内容缺少实际子帧所有权，不能映射到首帧。')
+        const frame = frameAt(local); Object.assign(item, frame.location)
       }
     }
     remap(result.lines.slice(from.lines)); remap(result.cells.slice(from.cells)); remap(result.images.slice(from.images)); remap(result.dividers.slice(from.dividers))

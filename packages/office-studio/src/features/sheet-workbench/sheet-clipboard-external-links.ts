@@ -14,6 +14,7 @@ import type { SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
 import type { SheetClipboardTargetGeometry } from './sheet-clipboard-target.ts'
 import type { SheetPasteMode } from './sheet-paste.ts'
 import { rebindExternalWorkbookLinks } from './sheet-external-link-rebind.ts'
+import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 
 const hasSlot = /\[[1-9]\d{0,6}\]/u
 const copyResources = (mode: SheetPasteMode) => mode === 'all' || mode === 'exceptBorders'
@@ -28,8 +29,8 @@ function mapCopiedFormulas(snapshot: SheetClipboardSnapshot, mode: SheetPasteMod
       if (write && formula !== cell.formula) rewriteFormulaImportCell(cell, formula)
     }
     if (copyResources(mode) && cell.sparkline) {
-      const range = map(cell.sparkline.sourceRange)
-      if (write) cell.sparkline.sourceRange = range
+      const next = mapSparklineReferences(cell.sparkline, map)
+      if (write) cell.sparkline = next
     }
   }
   if (!copyResources(mode)) return
@@ -54,6 +55,10 @@ function mapCopiedFormulas(snapshot: SheetClipboardSnapshot, mode: SheetPasteMod
       if (write && formula !== saved.cell.formula) {
         rewriteFormulaImportCell(saved.cell, formula); saved.columnFormula = column.totalsRowFormula; delete table.officeSource
       }
+    }
+    if (saved?.cell.sparkline) {
+      const next = mapSparklineReferences(saved.cell.sparkline, map)
+      if (write) saved.cell.sparkline = next
     }
   }
 }

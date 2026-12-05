@@ -6,7 +6,7 @@ import { cloneModel } from '../src/domain/serialization.ts'
 import { encodeFormulaWorkbook, decodeFormulaWorkbook } from '../src/compute/formula-workbook-codec.ts'
 import { calculateSheetRange } from '../src/compute/sheet-range.worker.ts'
 import { validateSheetRangeTask, estimateSheetRangeMemory, readSheetRangeDetails, readSheetRangeOutput } from '../src/compute/sheet-range-tasks.ts'
-import { sheetRangeTaskViews, sheetFormatPainterSourceViews } from '../src/compute/sheet-range-protocol.ts'
+import { sheetRangeTaskViews, sheetRangeOutputViews, sheetFormatPainterSourceViews } from '../src/compute/sheet-range-protocol.ts'
 import { createWasmTaskControl } from '../src/platform/wasm/task-protocol.ts'
 import { createSheetAutoFillPlan } from '../src/features/sheet-workbench/sheet-auto-fill.ts'
 import { createSheetClipboardPastePlan, applySheetClipboardPastePlan, captureSheetClipboard } from '../src/features/sheet-workbench/sheet-clipboard.ts'
@@ -54,6 +54,30 @@ async function painterTask(book, source, ranges, mergeConfirmed) {
   input.formatPainterSource = await encodeSheetFormatPainterSource(source, budget, () => {})
   return input
 }
+
+test('cross workbook worker returns two owned candidates, accounts for source buffers and rejects missing or aliased output', async () => {
+  const source = workbook(), target = workbook()
+  source.id = 'source-book'; source.name = 'source.xlsx'; target.name = 'target.xlsx'; target.sheets[0].cells = {}
+  const location = { unitId: source.id, sheetId: 'data', range: range(0, 0, 1, 0) }
+  const clipboard = captureSheetClipboard(source, location, { copyType: 'cut', historyGeneration: 2 })
+  const input = await task(target, { operation: 'crossCut', target: { unitId: target.id, sheetId: 'data', range: range(3, 2) },
+    sourceUnitId: source.id, sourceRevision: 5, sourceHistoryGeneration: 2 }, clipboard, { maxNewCells: 2, visitedCells: 2 })
+  input.cutSource = await encodeFormulaWorkbook(source, budget, () => {}, idle)
+  assert.equal(estimateSheetRangeMemory(input).inputBytes, sheetRangeTaskViews(input).reduce((sum, view) => sum + view.byteLength, 0))
+  const before = JSON.stringify([source, target]), result = await run(input)
+  assert.equal(JSON.stringify([source, target]), before)
+  const afterSource = await decodeFormulaWorkbook(result.output.cutSource, budget, () => {}, idle)
+  const afterTarget = await decodeFormulaWorkbook(result.output.snapshot, budget, () => {}, idle)
+  assert.equal(afterSource.sheets[0].cells['0:0'], undefined)
+  assert.equal(afterTarget.sheets[0].cells['3:2'].value, 1)
+  assert.equal(afterTarget.sheets[0].cells['4:2'].value, 2)
+  assert.equal(new Set(result.buffers).size, result.buffers.length)
+  assert.deepEqual(result.buffers, sheetRangeOutputViews(result.output).map(view => view.buffer))
+  assert.equal(readSheetRangeOutput({ ...result.output, cutSource: undefined }, input), null)
+  assert.equal(readSheetRangeOutput({ ...result.output, cutSource: result.output.snapshot }, input), null)
+  assert.equal(readSheetRangeOutput({ ...result.output, envelopeJsonConversions: result.output.envelopeJsonConversions - 2 }, input), null)
+  assert.throws(() => validateSheetRangeTask({ ...input, cutSource: undefined }), /源快照/)
+})
 
 test('format painter sources retain sparse inherited styles and deduplicate typed style payloads', async () => {
   const book = workbook(), sheet = book.sheets[0]

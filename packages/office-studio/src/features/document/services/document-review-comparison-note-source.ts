@@ -52,11 +52,11 @@ export function documentComparisonNoteProperties(note: DocumentNote, kind: 'foot
 }
 
 /** Immutable source IDs identify the original package, not visible marker
- * style. Current position and all other source attributes remain comparable. */
+ * style. Text intervals pair positions separately, preserving target identity. */
 export function documentComparisonNoteBodyMarkers(block: DocumentBlock): unknown {
   const collection = documentNoteBodyMarkerCollection(block)
   if (!collection) return undefined
-  return { ...collection, markers: collection.markers.map(({ id: _id, source, ...marker }) => {
+  return { ...collection, markers: collection.markers.map(({ id: _id, offset: _offset, noteReferenceCount: _rank, source, ...marker }) => {
     const { officeParsedBodyMarkerSource, ...properties } = source
     if (officeParsedBodyMarkerSource !== undefined && (!record(officeParsedBodyMarkerSource)
       || officeParsedBodyMarkerSource.version !== 1 || typeof officeParsedBodyMarkerSource.id !== 'string')) throw sourceError()

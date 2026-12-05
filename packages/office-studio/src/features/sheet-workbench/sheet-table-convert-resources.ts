@@ -1,3 +1,4 @@
+import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
 import type { CellRange, WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -41,8 +42,8 @@ export function convertWorkbookTableReferencesToRanges(target: WorkbookModel, or
     for (const cell of [...Object.values(sheet.cells), ...sheetTableTotalsSourceCells(candidate, sheet.id)]) {
       const implicit = local && contains(table.range, cell.row, cell.col)
       if (cell.formula) rewriteFormulaImportCell(cell, rewrite(cell.formula, { sheetId: sheet.id, row: cell.row, column: cell.col, implicit }))
-      if (cell.sparkline) cell.sparkline.sourceRange = rewrite(cell.sparkline.sourceRange,
-        { sheetId: sheet.id, row: cell.row, column: cell.col, implicit })
+      if (cell.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, text => rewrite(text,
+        { sheetId: sheet.id, row: cell.row, column: cell.col, implicit }))
       const marker = cell.metadata?.tableCalculatedColumn
       if (marker && typeof marker === 'object' && !Array.isArray(marker) && (marker as Record<string, unknown>).tableId === table.id) delete cell.metadata!.tableCalculatedColumn
     }

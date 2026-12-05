@@ -75,7 +75,7 @@ function formatAction(operation: string, value: unknown): void {
 export function estimateSheetRangeMemory(task: SheetRangeTask) {
   const inputBytes = sheetRangeTaskViews(task).reduce((bytes, view) => bytes + view.byteLength, 0)
   const textCells = task.params.request.operation === 'paste' && task.params.request.textSize ? task.params.request.textSize.rows * task.params.request.textSize.columns : 0
-  const objects = (task.params.sourceCells * 2 + task.params.maxNewCells + (task.comparison?.values.length ?? 0) + (task.clipboard?.values.length ?? 0) + textCells) * 768
+  const objects = (task.params.sourceCells * 2 + (task.cutSource?.values.length ?? 0) * 3 + task.params.maxNewCells + (task.comparison?.values.length ?? 0) + (task.clipboard?.values.length ?? 0) + textCells) * 768
   const textAllowance = task.params.request.operation === 'copy' ? task.params.visitedCells * 32 : 0
   const sparseFormats = (task.numberFormatCells?.rows.length ?? 0) * 128
   const painterSource = (task.formatPainterSource?.rows.length ?? 0) * 128
@@ -83,9 +83,10 @@ export function estimateSheetRangeMemory(task: SheetRangeTask) {
 }
 export function validateSheetRangeTask(value: unknown): asserts value is SheetRangeTask {
   if (!isRecord(value) || value.kind !== 'sheetRange' || !isRecord(value.params)) throw new ComputeError('COMPUTE_INVALID_INPUT', '范围计算任务无效')
-  fields(value, ['kind', 'snapshot', 'comparison', 'clipboard', 'clipboardControl', 'clipboardText', 'numberFormatCells', 'formatPainterSource', 'params'])
+  fields(value, ['kind', 'snapshot', 'comparison', 'cutSource', 'clipboard', 'clipboardControl', 'clipboardText', 'numberFormatCells', 'formatPainterSource', 'params'])
   validateFormulaSnapshot(value.snapshot)
   if (value.comparison !== undefined) validateFormulaSnapshot(value.comparison)
+  if (value.cutSource !== undefined) validateFormulaSnapshot(value.cutSource)
   if (value.clipboard !== undefined) validateFormulaSnapshot(value.clipboard)
   if (value.clipboardControl !== undefined && !(value.clipboardControl instanceof Uint8Array)) throw new ComputeError('COMPUTE_INVALID_INPUT', '剪贴板控制必须使用 UTF-8 字节块')
   if (value.clipboardText !== undefined && !(value.clipboardText instanceof Uint8Array)) throw new ComputeError('COMPUTE_INVALID_INPUT', '外部 TSV 必须使用 UTF-8 字节块')
@@ -100,7 +101,7 @@ export function validateSheetRangeTask(value: unknown): asserts value is SheetRa
     || params.region !== undefined && (typeof params.region !== 'string' || params.region.length > 128)
     || !Number.isSafeInteger(params.randomSeed) || Number(params.randomSeed) < 0 || Number(params.randomSeed) > 0xffff_ffff
     || typeof params.nowMs !== 'number' || !Number.isFinite(new Date(params.nowMs).getTime())
-    || !isRecord(params.request) || !['fill', 'border', 'font', 'layout', 'numberFormat', 'textToNumber', 'formatPainter', 'copy', 'paste'].includes(String(params.request.operation))) {
+    || !isRecord(params.request) || !['fill', 'border', 'font', 'layout', 'numberFormat', 'textToNumber', 'formatPainter', 'copy', 'paste', 'crossCut'].includes(String(params.request.operation))) {
     throw new ComputeError('COMPUTE_INVALID_INPUT', '范围计算上下文或操作无效')
   }
   const request = params.request
@@ -111,6 +112,7 @@ export function validateSheetRangeTask(value: unknown): asserts value is SheetRa
   else if (request.operation === 'textToNumber') fields(request, ['operation', 'sheetId', 'ranges'])
   else if (request.operation === 'formatPainter') fields(request, ['operation', 'sheetId', 'ranges', 'mergeConfirmed'])
   else if (request.operation === 'copy') fields(request, ['operation', 'target', 'id', 'copyType', 'formulaOnly', 'historyGeneration', 'serializationOnly'])
+  else if (request.operation === 'crossCut') fields(request, ['operation', 'target', 'sourceUnitId', 'sourceRevision', 'sourceHistoryGeneration'])
   else fields(request, ['operation', 'target', 'mode', 'sourceHistoryGeneration', 'validateRestoration', 'textSize', 'linkSourceName'])
   const hasText = request.operation === 'paste' && request.textSize !== undefined
   if (hasText) {
@@ -120,10 +122,11 @@ export function validateSheetRangeTask(value: unknown): asserts value is SheetRa
       || Number(size.rows) * Number(size.columns) > Number(params.maxNewCells)) throw new ComputeError('COMPUTE_INVALID_INPUT', '外部 TSV 的几何或候选预算无效')
     fields(size, ['rows', 'columns'])
   }
-  const needsClipboard = request.operation === 'paste' && !hasText || request.operation === 'copy' && request.serializationOnly === true
+  const needsClipboard = request.operation === 'crossCut' || request.operation === 'paste' && !hasText || request.operation === 'copy' && request.serializationOnly === true
   const needsNumberFormats = request.operation === 'numberFormat' && isRecord(request.action) && request.action.kind === 'cells'
   if ((request.operation === 'formatPainter') !== (value.formatPainterSource !== undefined)) throw new ComputeError('COMPUTE_INVALID_INPUT', '格式刷必须带独立的 typed 源样式快照')
   if (needsClipboard !== (value.clipboard !== undefined) || needsClipboard !== (value.clipboardControl !== undefined)
+    || (request.operation === 'crossCut') !== (value.cutSource !== undefined)
     || needsNumberFormats !== (value.numberFormatCells !== undefined)
     || hasText !== (value.clipboardText !== undefined)
     || (request.operation !== 'paste' && value.comparison !== undefined)
@@ -160,6 +163,11 @@ export function validateSheetRangeTask(value: unknown): asserts value is SheetRa
     }
   } else {
     location(request.target)
+    if (request.operation === 'crossCut' && (!identity(request.sourceUnitId) || request.sourceUnitId === (request.target as Record<string, unknown>).unitId
+      || !Number.isSafeInteger(request.sourceRevision) || Number(request.sourceRevision) < 0
+      || !Number.isSafeInteger(request.sourceHistoryGeneration) || Number(request.sourceHistoryGeneration) < 1)) {
+      throw new ComputeError('COMPUTE_INVALID_INPUT', '跨簿剪切的源身份或历史版本无效')
+    }
     if (request.operation === 'copy' && (!identity(request.id) || !['copy', 'cut'].includes(String(request.copyType))
       || typeof request.formulaOnly !== 'boolean' || !Number.isSafeInteger(request.historyGeneration) || Number(request.historyGeneration) < 1
       || request.serializationOnly !== undefined && typeof request.serializationOnly !== 'boolean')) {
@@ -188,8 +196,16 @@ export function readSheetRangeDetails(bytes: Uint8Array, request: SheetRangeRequ
     fields(details, request.operation === 'fill' ? ['result', 'target'] : request.operation === 'border' ? ['changed', 'ranges', 'affectedRanges']
       : request.operation === 'formatPainter' ? ['result', 'permissionRanges']
       : request.operation === 'font' || request.operation === 'layout' || request.operation === 'numberFormat' || request.operation === 'textToNumber' ? ['changed']
+      : request.operation === 'crossCut' ? ['result', 'sourceRanges', 'targetRanges', 'sourceUnitId', 'sourceRevision', 'sourceHistoryGeneration']
       : request.operation === 'copy' ? ['envelope', 'plain', 'html'] : ['result', 'affectedRanges', 'valueRanges', 'columnWidthRanges', 'originalSheetIds', 'metadataChanged', 'resourcesChanged', 'stylesChanged', 'envelope'])
-    if (request.operation === 'formatPainter') {
+    if (request.operation === 'crossCut') {
+      const result = details.result
+      if (!isRecord(result) || typeof result.accepted !== 'boolean' || typeof result.changed !== 'boolean' || result.changed && !result.accepted
+        || details.sourceUnitId !== request.sourceUnitId || details.sourceRevision !== request.sourceRevision
+        || details.sourceHistoryGeneration !== request.sourceHistoryGeneration) throw new Error('cross cut')
+      fields(result, ['accepted', 'changed', 'ranges', 'issues', 'reason'])
+      ranges(result.ranges); issues(result.issues); rangeMap(details.sourceRanges); rangeMap(details.targetRanges)
+    } else if (request.operation === 'formatPainter') {
       const result = details.result
       if (!isRecord(result) || ['applied', 'changed', 'contentChanged', 'requiresConfirmation'].some(key => typeof result[key] !== 'boolean')
         || !Number.isSafeInteger(result.discardedContentCount) || Number(result.discardedContentCount) < 0
@@ -256,8 +272,15 @@ export function readSheetRangeOutput(value: unknown, task: SheetRangeTask): Shee
     || !Number.isSafeInteger(value.visitedCells) || Number(value.visitedCells) < 0
     || !Number.isSafeInteger(value.envelopeJsonConversions) || value.envelopeJsonConversions !== 3 + (task.clipboard ? 2 : 0)
       + (task.params.request.operation === 'copy' || task.params.request.operation === 'paste' && task.params.request.textSize ? 1 : 0) + (task.comparison ? 1 : 0)
+      + (task.cutSource ? 2 : 0)
       + (task.formatPainterSource ? task.formatPainterSource.styleCount + 1 : 0)) return null
-  try { validateFormulaSnapshot(value.snapshot); if (value.clipboard !== undefined) validateFormulaSnapshot(value.clipboard) } catch { return null }
+  try {
+    validateFormulaSnapshot(value.snapshot)
+    if (value.clipboard !== undefined) validateFormulaSnapshot(value.clipboard)
+    if (value.cutSource !== undefined) validateFormulaSnapshot(value.cutSource)
+  } catch { return null }
+  if ((task.params.request.operation === 'crossCut') !== (value.cutSource !== undefined)
+    || value.cutSource && (!task.cutSource || (value.cutSource as SheetRangeTask['snapshot']).values.length > task.cutSource.values.length)) return null
   if (value.snapshot.values.length > task.params.sourceCells + task.params.maxNewCells) return null
   if ((task.params.request.operation === 'copy' || task.params.request.operation === 'paste' && !!task.params.request.textSize) !== (value.clipboard !== undefined)) return null
   try {

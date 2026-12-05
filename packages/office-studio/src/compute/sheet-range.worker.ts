@@ -26,6 +26,7 @@ import type { WasmTaskControl, BoundaryCopyStats } from '../platform/wasm/task-p
 import { clipboardCellsWorkbook } from './sheet-range-codec.ts'
 import { validateSheetRangeChangedValues, assertSheetRangeChangedValuesValid } from '../features/sheet-workbench/sheet-range-editor-validation.ts'
 import { equivalentModelData } from '../platform/commands/model-equivalence.ts'
+import { iterateCrossWorkbookCutPlan } from '../features/sheet-workbench/sheet-clipboard-cross-workbook.ts'
 export async function calculateSheetRange(loaded: LoadedComputeWasm, task: SheetRangeTask, context: WasmTaskControl,
   check: () => void, progress: (ratio: number) => void): Promise<{ output: SheetRangeOutput; boundary: BoundaryCopyStats; buffers: ArrayBuffer[] }> {
   const boundary: BoundaryCopyStats = { inputCopies: 0, inputBytes: 0, outputCopies: 0, outputBytes: 0,
@@ -83,6 +84,11 @@ export async function calculateSheetRange(loaded: LoadedComputeWasm, task: Sheet
       || comparisonWorkbook.sheets.some(sheet => !workbook.sheets.some(original => original.id === sheet.id)))) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '粘贴恢复基线的工作簿结构无效')
     if (comparisonWorkbook) setWorkbookFormulaClock(comparisonWorkbook, { nowMs: task.params.nowMs, randomSeed: task.params.randomSeed })
     const request = task.params.request, details: SheetRangeDetails = { operation: request.operation }
+    const cutSource = task.cutSource ? await decodeFormulaWorkbook(task.cutSource, context.budget.maxInputBytes, check, yieldWorker) : undefined
+    if (request.operation === 'crossCut' && (!cutSource || cutSource.id !== request.sourceUnitId || cutSource.id === workbook.id)) {
+      throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '跨簿剪切的源快照与请求不一致')
+    }
+    if (cutSource) setWorkbookFormulaClock(cutSource, { nowMs: task.params.nowMs, randomSeed: task.params.randomSeed })
     let reportedProgress = 0
     const drain = async <T>(iterator: Generator<number, T>): Promise<T> => {
       try {
@@ -110,6 +116,7 @@ export async function calculateSheetRange(loaded: LoadedComputeWasm, task: Sheet
       return incoming
     }
     let candidate = workbook, clipboard: SheetClipboardSnapshot | undefined
+    let sourceCandidate = cutSource
     if (request.operation === 'fill') {
       const plan = await drain(iterateSheetAutoFillPlan(workbook, request.sheetId, request.source, request.selection,
         { applyType: request.applyType, allowClear: request.allowClear, userId: task.params.userId, region: task.params.region }))
@@ -159,6 +166,13 @@ export async function calculateSheetRange(loaded: LoadedComputeWasm, task: Sheet
       }
       const content = await drain(iterateSheetClipboardContent(clipboard)), { cells: _cells, ...envelope } = clipboard
       details.copy = { envelope, ...content }
+    } else if (request.operation === 'crossCut') {
+      const incoming = await readClipboard()
+      const plan = await drain(iterateCrossWorkbookCutPlan(cutSource!, workbook, request.target, incoming,
+        { userId: task.params.userId, region: task.params.region, sourceHistoryGeneration: request.sourceHistoryGeneration }))
+      candidate = plan.target; sourceCandidate = plan.source
+      details.crossCut = { result: plan.result, sourceRanges: plan.sourceRanges, targetRanges: plan.targetRanges,
+        sourceUnitId: request.sourceUnitId, sourceRevision: request.sourceRevision, sourceHistoryGeneration: request.sourceHistoryGeneration }
     } else {
       const incoming = await readClipboard()
       const plan = await drain(iterateSheetClipboardPastePlan(workbook, request.target, incoming, request.mode,
@@ -205,9 +219,13 @@ export async function calculateSheetRange(loaded: LoadedComputeWasm, task: Sheet
     const snapshot = await encodeFormulaWorkbook(candidate, context.budget.maxOutputBytes, check, yieldWorker)
     if (snapshot.values.length > task.params.sourceCells + task.params.maxNewCells) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '范围候选物化单元格超过预计内存预算')
     const clipboardSnapshot = clipboard ? await encodeFormulaWorkbook(clipboardCellsWorkbook(clipboard), context.budget.maxOutputBytes, check, yieldWorker) : undefined
+    const sourceSnapshot = sourceCandidate ? await encodeFormulaWorkbook(sourceCandidate, context.budget.maxOutputBytes, check, yieldWorker) : undefined
+    if (sourceSnapshot && sourceSnapshot.values.length > task.cutSource!.values.length) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '剪切源候选物化单元格超过预计内存预算')
     const detailsBytes = new TextEncoder().encode(JSON.stringify(details))
     const output: SheetRangeOutput = { kind: 'sheetRange', snapshot, ...(clipboardSnapshot ? { clipboard: clipboardSnapshot } : {}),
+      ...(sourceSnapshot ? { cutSource: sourceSnapshot } : {}),
       detailsBytes, kernelCount, visitedCells, envelopeJsonConversions: 3 + (task.clipboard ? 2 : 0) + (clipboard ? 1 : 0) + (task.comparison ? 1 : 0)
+        + (task.cutSource ? 2 : 0)
         + (task.formatPainterSource ? task.formatPainterSource.styleCount + 1 : 0) }
     const views = sheetRangeOutputViews(output)
     if (views.reduce((bytes, view) => bytes + view.byteLength, 0) > context.budget.maxOutputBytes) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '范围候选和剪贴板输出超过任务预算')

@@ -1,3 +1,4 @@
+import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import { assertNativeSheetOperation, nativeRangeHasLocked, authorizeNativeAxisPlan } from '../sheet-protection/sheet-native-capabilities.ts'
 import { createCell, type CellRange, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -274,7 +275,7 @@ export function planWorkbookAxisStructureCommand(model: WorkbookModel, sheetId: 
     for (const copy of transformed.copies) {
       const cell = sheet.cells[copy.key]!, rowDelta = cell.row - copy.sourceRow, columnDelta = cell.col - copy.sourceColumn
       if (cell.formula) rewriteFormulaImportCell(cell, translateFormulaReferenceAreas(cell.formula, rowDelta, columnDelta))
-      if (cell.sparkline) cell.sparkline.sourceRange = translateFormulaReferenceAreas(cell.sparkline.sourceRange, rowDelta, columnDelta)
+      if (cell.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, text => translateFormulaReferenceAreas(text, rowDelta, columnDelta))
       const owner = readFormulaSpillOwner(copy.original)
       const anchorIndex = owner && (edit.axis === 'row' ? owner.row : owner.column)
       const included = edit.kind === 'copy' && owner?.sheetId === sheetId && anchorIndex !== undefined

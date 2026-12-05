@@ -1,3 +1,4 @@
+import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import { randomId } from '../../api/model-utils'
 import type { CellRange, ChartModel, PivotTableModel, SheetStyleSource, SheetTableModel, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model'
 import { cloneModel } from '../../domain/serialization'
@@ -550,7 +551,7 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
         delete cell.image; delete cell.sparkline; delete cell.hyperlink
         if (cell.richText) cell.richText = cell.richText.map(run => { const next = { ...run }; delete next.hyperlink; return next })
       } else {
-        if (cell.sparkline) cell.sparkline.sourceRange = remapFormula(cell.sparkline.sourceRange, sourceSheet.id)
+        if (cell.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, text => remapFormula(text, sourceSheet.id))
         if (cell.image) cell.image = copySheetCellImage(cell.image)
         if (cell.hyperlink) cell.hyperlink = remapHyperlink(cell.hyperlink)
         if (cell.richText) cell.richText = cell.richText.map(run => typeof run.hyperlink === 'string' ? { ...run, hyperlink: remapHyperlink(run.hyperlink) } : run)

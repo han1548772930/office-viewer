@@ -1,3 +1,4 @@
+import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
 import { sheetTableTotalsSourceCells } from '../sheet-tables/sheet-table-totals-source.ts'
 import type { CellRange, SheetTableModel, WorkbookModel } from '../../domain/model.ts'
 import { inverseSheetCellShiftPosition, type SheetCellShiftEdit } from '../../domain/sheet-cell-shift.ts'
@@ -26,7 +27,7 @@ export function rewriteWorkbookTableColumnReferences(workbook: WorkbookModel, or
       const point = local ? inverseSheetCellShiftPosition(cell.row, cell.col, edit) : undefined
       const implicit = !!point && contains(table.range, point.row, point.col) || local && hidden.has(cell)
       if (cell.formula) rewriteFormulaImportCell(cell, rewrite(cell.formula, implicit))
-      if (cell.sparkline) cell.sparkline.sourceRange = rewrite(cell.sparkline.sourceRange, implicit)
+      if (cell.sparkline) cell.sparkline = mapSparklineReferences(cell.sparkline, text => rewrite(text, implicit))
     }
     const ownsRanges = (ranges: readonly CellRange[]): boolean => local && ranges.length > 0 && ranges.every(range =>
       contains(current.range, range.startRow, range.startCol) && contains(current.range, range.endRow, range.endCol))
