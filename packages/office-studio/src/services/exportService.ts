@@ -1,11 +1,12 @@
 import type { DocumentModel, OfficeKind, WorkbookModel } from '../domain/model.ts'
-import { isExportWarnings } from '../parser/export-contracts.ts'
+import { isExportWarnings, needsNativeWriterSnapshot } from '../parser/export-contracts.ts'
 import type { ExportOutcome, ExportProgress, ExportRequest, OfficeExportFormat } from '../parser/export-contracts.ts'
 import { assertWorkbookConditionalFormatBudget } from '../features/conditional-formatting/conditional-format-workbook-budget.ts'
 import {
   createWasmTaskControl, isWasmErrorData, isWasmRecord, isWasmTaskMetrics, matchesWasmTaskControl, serializeWasmError,
 } from '../platform/wasm/task-protocol.ts'
 import type { WasmTaskBudget, WasmTaskControl } from '../platform/wasm/task-protocol.ts'
+import { writerSnapshotByteLimit } from '../platform/wasm/snapshot-budget.ts'
 import { workbookTableThemeExportContext } from '../features/sheet-tables/sheet-table-export-context.ts'
 import { prepareDocumentCodeTabExport } from '../features/document/services/document-code-tab-export.ts'
 import { prepareDocumentMathExportSources } from '../features/document/latex/latex-math-export.ts'
@@ -123,21 +124,6 @@ function ensureWorker(): Worker {
   return instance
 }
 
-/** Count the exact UTF-8 input without allocating a second full snapshot. */
-function snapshotBytes(snapshot: string, maximum: number): number {
-  let bytes = 0
-  for (let index = 0; index < snapshot.length; index++) {
-    const point = snapshot.charCodeAt(index)
-    if (point < 0x80) bytes++
-    else if (point < 0x800) bytes += 2
-    else if (point >= 0xd800 && point <= 0xdbff && index + 1 < snapshot.length
-      && snapshot.charCodeAt(index + 1) >= 0xdc00 && snapshot.charCodeAt(index + 1) <= 0xdfff) { bytes += 4; index++ }
-    else bytes += 3
-    if (bytes > maximum) throw new OfficeExportError('WASM_MEMORY_LIMIT', 'Office 快照超过写出内存预算')
-  }
-  return bytes
-}
-
 export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel | DocumentModel, options: ExportOptions = {}): Promise<ExportOutcome> {
   if (model.kind !== kind) throw new OfficeExportError('EXPORT_INVALID_INPUT', '导出类型与当前模型不一致')
   const format = options.format ?? (kind === 'workbook' ? 'xlsx' : 'docx')
@@ -237,9 +223,12 @@ export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel |
   }
   if (generation !== exportGeneration) throw new OfficeExportError('CANCELLED', '已被新的导出任务替代')
   if (options.chartThemes && (format === 'xlsx' || format === 'docx')) candidate = materializeOfficeChartThemes(candidate, options.chartThemes)
-  const snapshot = JSON.stringify(candidate.kind === 'workbook' ? workbookTableThemeExportContext(candidate) : candidate)
-  const inputBytes = snapshotBytes(snapshot, Math.min(context.budget.maxInputBytes, context.budget.maxWorkingBytes))
-  if (snapshot.length * 2 + inputBytes > context.budget.maxWorkingBytes) throw new OfficeExportError('WASM_MEMORY_LIMIT', 'Office 快照和 UTF-8 输入超过写出工作内存预算')
+  const writerModel = candidate.kind === 'workbook' ? workbookTableThemeExportContext(candidate) : candidate
+  const prepareNativeSnapshot = needsNativeWriterSnapshot(writerModel, format)
+  const snapshot = JSON.stringify(writerModel)
+  // The worker performs the exact UTF-8 budget check before allocating bytes.
+  try { writerSnapshotByteLimit(snapshot.length, context.budget) }
+  catch (error) { throw exportFailure(error) }
   if (options.isCurrent && !options.isCurrent(context)) throw new OfficeExportError('EXPORT_STALE_RESULT', '准备快照期间文档已变化')
   if (options.signal?.aborted) throw new OfficeExportError('CANCELLED', 'Office 文件导出已取消')
   if (pending) fail(new OfficeExportError('CANCELLED', '已被新的导出任务替代'))
@@ -255,7 +244,7 @@ export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel |
     if (options.signal?.aborted) { abort(); return }
     if (remaining <= 0) { fail(new OfficeExportError('EXPORT_TIMEOUT', 'Office 文件导出超时'), task); return }
     try {
-      const request: ExportRequest = { type: 'export', context, kind, data: snapshot,
+      const request: ExportRequest = { type: 'export', context, kind, data: snapshot, prepareNativeSnapshot,
         options: { format, ...(options.sheetId === undefined ? {} : { sheetId: options.sheetId }) },
         moduleUrl: new URL(import.meta.env.BASE_URL + 'wasm-writer/office_writer.js', window.location.href).href }
       ensureWorker().postMessage(request)

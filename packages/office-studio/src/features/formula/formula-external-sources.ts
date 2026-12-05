@@ -1,11 +1,26 @@
 import { createBlankSheet, createCell, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
-import { workbookLinkQualifier, type WorkbookExternalCell, type WorkbookExternalLinks } from '../../domain/sheet-external-links.ts'
+import { workbookLinkQualifier, type WorkbookExternalCell, type WorkbookExternalLink, type WorkbookExternalLinks } from '../../domain/sheet-external-links.ts'
 import { parseFormula } from './formula-parser.ts'
 import type { FormulaNode } from './formula-types.ts'
 
 // These sheets exist only inside the formula resolver: never insert them into a
 // model, Canvas, worksheet tabs, collaboration snapshot or formula writeback.
 const sources = new WeakMap<WorkbookExternalLinks, Map<string, SpreadsheetSheet | null>>()
+const linkedSheetPrefix = '\u0000linked-workbook:'
+
+function readableExternalSheetCache(link: WorkbookExternalLink | undefined, sheetId: number) {
+  if (!link?.sheetNames[sheetId] || link.opaqueXml !== undefined) return
+  const cache = link.sheets.find(sheet => sheet.sheetId === sheetId)
+  return cache && (!cache.refreshError || cache.cells.length) ? cache : undefined
+}
+
+/** Check a projected sheet's identity without materializing or reading cached cells. */
+export function hasFormulaExternalSheetId(book: WorkbookModel, id: string): boolean {
+  if (!id.startsWith(linkedSheetPrefix)) return false
+  const match = /^([1-9]\d{0,6}):(0|[1-9]\d{0,4})$/u.exec(id.slice(linkedSheetPrefix.length))
+  return !!match && !!readableExternalSheetCache(book.externalLinks?.links[Number(match[1]) - 1], Number(match[2]))
+}
+
 function linkedScalar(cell: WorkbookExternalCell): { value: import('../../domain/model.ts').CellScalar; type: string } {
   if (cell.value === undefined || cell.value === '' && (cell.kind === 'n' || cell.kind === 'b')) return { value: null, type: 'empty' }
   if (cell.kind === 'n') return { value: Number(cell.value), type: 'number' }
@@ -25,10 +40,10 @@ export function resolveFormulaExternalSheet(book: WorkbookModel, qualifier: stri
   if (existing !== undefined) return existing ?? undefined
   const link = links.links[source.slot - 1]
   const sheetId = link?.sheetNames.findIndex(name => name.toLowerCase() === source.sheetName.toLowerCase()) ?? -1
-  const cache = link?.sheets.find(sheet => sheet.sheetId === sheetId)
-  if (!link || link.opaqueXml !== undefined || !cache || cache.refreshError && !cache.cells.length) { memo.set(key, null); return undefined }
+  const cache = readableExternalSheetCache(link, sheetId)
+  if (!link || !cache) { memo.set(key, null); return undefined }
   const label = `[${source.slot}]${link.sheetNames[sheetId]}`
-  const sheet = { ...createBlankSheet(label), id: `\u0000linked-workbook:${source.slot}:${sheetId}`, rowCount: 1_048_576, columnCount: 16_384,
+  const sheet = { ...createBlankSheet(label), id: `${linkedSheetPrefix}${source.slot}:${sheetId}`, rowCount: 1_048_576, columnCount: 16_384,
     cells: Object.create(null) as SpreadsheetSheet['cells'] }
   for (const cell of cache.cells) {
     const { value, type } = linkedScalar(cell), model = createCell(cell.row, cell.col, value)

@@ -3128,7 +3128,8 @@ function prepareCanvasFillGesture(): SheetFillCommitContext | undefined {
   if (!finishEdit() || !workbenchActive.value || props.studio !== studio
     || workbook.value.id !== unitId || activeSheetId.value !== sheetId || !activeSheet.value
     || studio && unitId && (studio.activeWorkbookId !== unitId || studio.editor.state.activeKind !== 'workbook')) return undefined
-  return { sheetId, workbookRevision: studio && unitId ? studio.getWorkbookRevision(unitId) : undefined }
+  const { expectedRevision, expectedHistoryGeneration } = currentAxisCommandOwner()
+  return { sheetId, workbookRevision: expectedRevision, workbookHistoryGeneration: expectedHistoryGeneration }
 }
 
 function cancelEdit(restoreOwner = false) {
@@ -5034,7 +5035,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
 </script>
 
 <template>
-  <ConfigProvider :locale="componentLocale" :direction="officeDirection" :theme="componentTheme">
+  <ConfigProvider :locale="componentLocale" :direction="officeDirection" :theme="componentTheme" :button="{ autoInsertSpace: false }">
   <section v-show="menuExtensions?.isUIVisible('global') !== false && menuExtensions?.isUIVisible('unit') !== false" v-bind="$attrs" ref="workbenchRef" class="excel-workbench" :dir="officeDirection" @keydown="handleWorkbenchKeydown">
     <WorkbenchUIPart part="global" :unit-id="workbook.id" />
     <WorkbenchUIPart part="unit" :unit-id="workbook.id" />

@@ -85,10 +85,9 @@ fn source(value: &Value) -> Result<NativeSource, ExportError> {
         || !graphic.attribute_ns("", "uri").is_some_and(|uri| matches!(uri, chart_native_merge::CHART_NS | chart_native_merge::STRICT_CHART_NS)) {
         return Err(super::invalid("native Word chart graphical source must be chart graphicData"));
     }
-    let package: document_drawing_package::Package = serde_json::from_value(
+    let package: document_drawing_package::Package = serde::Deserialize::deserialize(
         value
             .get("package")
-            .cloned()
             .ok_or_else(|| super::invalid("native Word chart has no relationship graph"))?,
     )
     .map_err(|error| super::invalid(&error.to_string()))?;

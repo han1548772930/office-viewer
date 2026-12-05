@@ -2,6 +2,7 @@
 //! object stays in the story; this is its binary/XML relationship graph, not a
 //! replacement image or an author-data sidecar.
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
 use serde::{Deserialize, Serialize};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use crate::{conditional_format_xml::Element, document_custom_xml as opc};
@@ -78,22 +79,71 @@ impl Package {
         Ok(resources)
     }
     pub fn validate(&self) -> Result<(), String> {
-        if self.version != 1 || self.parts.len() > MAX_PARTS || self.relationships.len() > MAX_PARTS { return Err(invalid("invalid closure version/count")); }
+        for part in self.decoded_parts()? {
+            part?;
+        }
+        Ok(())
+    }
+
+    /// Check the full relationship graph before decoding parts. Each yielded
+    /// buffer has been charged to the package byte limit and can be moved to
+    /// the output package. Consumers must propagate iterator errors.
+    pub fn decoded_parts(
+        &self,
+    ) -> Result<impl Iterator<Item = Result<(&Part, Vec<u8>), String>> + '_, String> {
+        self.validate_graph()?;
+        let mut total_bytes = 0usize;
+        Ok(self.parts.iter().map(move |part| {
+            // For canonical Base64, the decoded size is exact once padding
+            // is accounted for. The decoder still validates the full input.
+            let encoded = part.data_base64.as_bytes();
+            let padding = match encoded {
+                [.., b'=', b'='] => 2,
+                [.., b'='] => 1,
+                _ => 0,
+            };
+            let decoded_bytes = (encoded.len() / 4 * 3).saturating_sub(padding);
+            if decoded_bytes > MAX_PART_BYTES || decoded_bytes > MAX_TOTAL_BYTES - total_bytes {
+                return Err(invalid("native closure exceeds byte budget"));
+            }
+            let data = decode(&part.data_base64)?;
+            let next_total = total_bytes
+                .checked_add(data.len())
+                .ok_or_else(|| invalid("native package byte counter overflow"))?;
+            if next_total > MAX_TOTAL_BYTES {
+                return Err(invalid("native closure exceeds byte budget"));
+            }
+            total_bytes = next_total;
+            Ok((part, data))
+        }))
+    }
+
+    fn validate_graph(&self) -> Result<(), String> {
+        if self.version != 1 || self.parts.len() > MAX_PARTS || self.relationships.len() > MAX_PARTS {
+            return Err(invalid("invalid closure version/count"));
+        }
         opc::canonical_part_name(&self.owner_part)?;
         validate_relationships(&self.owner_part, &self.relationships)?;
-        let mut names = BTreeSet::new(); let mut bytes = 0usize;
+        let mut names = BTreeSet::new();
         for part in &self.parts {
-            if !names.insert(opc::part_name_key(&part.part_name)?) || !opc::valid_content_type(&part.content_type) { return Err(invalid("invalid or duplicate native part")); }
-            if part.data_base64.len() > MAX_PART_BYTES.div_ceil(3) * 4 { return Err(invalid("native part exceeds byte budget")); }
-            let data = decode(&part.data_base64)?;
-            bytes = bytes.checked_add(data.len()).ok_or_else(|| invalid("native package byte counter overflow"))?;
-            if data.len() > MAX_PART_BYTES || bytes > MAX_TOTAL_BYTES { return Err(invalid("native closure exceeds byte budget")); }
+            if !names.insert(opc::part_name_key(&part.part_name)?)
+                || !opc::valid_content_type(&part.content_type)
+            {
+                return Err(invalid("invalid or duplicate native part"));
+            }
+            if part.data_base64.len() > MAX_PART_BYTES.div_ceil(3) * 4 {
+                return Err(invalid("native part exceeds byte budget"));
+            }
             validate_relationships(&part.part_name, &part.relationships)?;
         }
-        for (owner, relationships) in std::iter::once((&self.owner_part, &self.relationships)).chain(self.parts.iter().map(|part| (&part.part_name, &part.relationships))) {
+        let owners = std::iter::once((&self.owner_part, &self.relationships))
+            .chain(self.parts.iter().map(|part| (&part.part_name, &part.relationships)));
+        for (owner, relationships) in owners {
             for relationship in relationships.iter().filter(|relationship| !relationship.external) {
                 let target = opc::resolve_target(owner, &relationship.target)?;
-                if !names.contains(&opc::part_name_key(&target)?) { return Err(invalid("native closure is missing a relationship target")); }
+                if !names.contains(&opc::part_name_key(&target)?) {
+                    return Err(invalid("native closure is missing a relationship target"));
+                }
             }
         }
         Ok(())
@@ -101,8 +151,27 @@ impl Package {
     pub fn fingerprint(&self) -> Result<String, String> {
         self.validate()?;
         // Bytes of every reachable child (including embedded Office files) take
-        // part in the proof. Editing only a chart workbook invalidates it too.
-        Ok(crate::sheet_watermark::media_fingerprint(&serde_json::to_vec(self).map_err(|error| invalid(&error.to_string()))?))
+        // part in the proof. Stream the same compact JSON bytes and FNV-1a
+        // state as the original fingerprint without retaining a second package.
+        let mut fingerprint = PackageFingerprint(0xcbf29ce484222325);
+        serde_json::to_writer(&mut fingerprint, self).map_err(|error| invalid(&error.to_string()))?;
+        Ok(format!("{:016x}", fingerprint.0))
+    }
+}
+
+struct PackageFingerprint(u64);
+
+impl Write for PackageFingerprint {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        for byte in bytes {
+            self.0 ^= u64::from(*byte);
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 /// The caller owns ZIP/IO. Each requested part returns its MIME, original bytes
@@ -138,5 +207,79 @@ pub fn capture_relationships(
         parts.insert(name.clone(), Part { part_name: name, content_type, data_base64: opc::encode_resource(&bytes), relationships });
     }
     let result = Package { version: 1, owner_part: owner.into(), relationships: roots, parts: parts.into_values().collect() };
-    result.validate()?; Ok(result)
+    // The raw lengths were charged before encoding, and this module produced
+    // every Base64 string. Verify the assembled graph without decoding it back.
+    result.validate_graph()?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Package, Relationship};
+    use crate::document_drawing_package as drawing;
+    use crate::sheet_watermark;
+
+    fn fixture() -> Package {
+        let relation = |id: &str, target: &str| Relationship {
+            id: id.into(),
+            kind: "urn:fixture:resource".into(),
+            target: target.into(),
+            external: false,
+        };
+        drawing::capture_relationships(
+            "word/document.xml",
+            vec![relation("rId1", "media/image.bin")],
+            |name| match name {
+                "word/media/image.bin" => Ok((
+                    "application/octet-stream".into(),
+                    vec![0x80, 0, 0xff, 0x80],
+                    vec![relation("rIdChild", "opaque.bin")],
+                )),
+                "word/media/opaque.bin" => Ok((
+                    "application/octet-stream".into(),
+                    vec![0x7f, 0x01],
+                    vec![relation("rIdCycle", "image.bin")],
+                )),
+                _ => Err(format!("Unexpected fixture part {name}")),
+            },
+        )
+        .expect("cyclic native part graph with two binary resources")
+    }
+
+    #[test]
+    fn decoded_parts_preserve_source_bytes_and_validate_relationships_first() {
+        let mut package = fixture();
+        let decoded = package
+            .decoded_parts()
+            .expect("known complete relationship graph")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("valid source data");
+        assert_eq!(decoded[0].1, [0x80, 0, 0xff, 0x80]);
+        assert_eq!(decoded[1].1, [0x7f, 0x01]);
+        assert_eq!(decoded[1].0.relationships[0].target, "image.bin");
+
+        package.parts[0].data_base64 = "bad!".into();
+        assert!(
+            package.validate().is_err(),
+            "valid relationships must not allow invalid binary data",
+        );
+        package.parts[1].relationships[0].target = "absent.bin".into();
+        let Err(error) = package.decoded_parts() else {
+            panic!("the complete dependency graph must be checked before yielding bytes");
+        };
+        assert!(
+            error.contains("missing a relationship target"),
+            "report the invalid dependency graph before decoding the resources",
+        );
+    }
+
+    #[test]
+    fn streaming_fingerprint_matches_saved_compact_json_fingerprints() {
+        let package = fixture();
+        let original = serde_json::to_vec(&package).expect("original compact JSON");
+        assert_eq!(
+            package.fingerprint().expect("streamed fingerprint"),
+            sheet_watermark::media_fingerprint(&original),
+        );
+    }
 }

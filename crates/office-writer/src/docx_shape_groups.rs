@@ -534,7 +534,7 @@ fn replay(
     native_package::identities(context, &mut drawing, group.native_id, None)?;
     if let Some(package) = source.get("package") {
         let package: office_io_common::document_drawing_package::Package =
-            serde_json::from_value(package.clone())
+            serde::Deserialize::deserialize(package)
                 .map_err(|error| super::invalid(&error.to_string()))?;
         native_package::bind(context, &mut drawing, &package, group.native_id)?;
     } else {

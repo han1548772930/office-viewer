@@ -4,6 +4,7 @@ import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
 export interface SheetFillCommitContext {
   sheetId: string
   workbookRevision?: number
+  workbookHistoryGeneration?: number
 }
 
 export interface SheetFillGestureContext extends SheetFillCommitContext {
@@ -38,11 +39,14 @@ export function canResumeSheetFillGesture(
 ): boolean {
   return !current.editingKey && !current.editSessionId
     && committed.sheetId === origin.sheetId && committed.workbookRevision === current.workbookRevision
+    && committed.workbookHistoryGeneration === current.workbookHistoryGeneration
     && sheetFillGestureSelectionMatches(origin, current)
 }
 
 /** Once dragging starts, content, selection, or another edit invalidates the gesture. */
 export function sheetFillGestureStillCurrent(origin: SheetFillGestureContext, current: SheetFillGestureContext): boolean {
   return !current.editingKey && !current.editSessionId
-    && origin.workbookRevision === current.workbookRevision && sheetFillGestureSelectionMatches(origin, current)
+    && origin.workbookRevision === current.workbookRevision
+    && origin.workbookHistoryGeneration === current.workbookHistoryGeneration
+    && sheetFillGestureSelectionMatches(origin, current)
 }

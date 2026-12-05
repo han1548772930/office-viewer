@@ -7,7 +7,8 @@ import { documentToPublicSnapshot } from './document-output'
 import { workbookToPublicSnapshot } from './workbook-snapshot'
 import { prepareDocumentSnapshotInput } from '../features/document/services/document-snapshot-preparation'
 import { prepareWorkbookSheetImageInput } from '../features/sheet-images/sheet-image-input-preparation'
-import { parseOfficeFile, type ImportOptions } from '../services/wasmAdapter'
+import { parseOfficeFile, parseOwnedOfficeBuffer, type ImportOptions } from '../services/wasmAdapter'
+import { DEFAULT_WASM_TASK_BUDGET } from '../platform/wasm/task-protocol'
 import { OFFICE_EXPORT_COMMANDS, type OfficeExportCommandInput } from './office-export-commands'
 import type { ExportOutcome } from '../parser/export-contracts'
 import { captureOfficeEmbedSnapshot } from '../features/embedding/office-embed-runtime'
@@ -41,36 +42,66 @@ function fileNameFromUrl(url: string, kind: 'workbook' | 'document', type: strin
   if (/\.(xlsx|xls|xlsb|ods|csv|tsv|docx|doc|odt)$/i.test(name)) return name
   return kind === 'document' ? 'import.docx' : /tab-separated/i.test(type) ? 'import.tsv' : /csv/i.test(type) ? 'import.csv' : 'import.xlsx'
 }
-async function sourceFile(source: File | string, kind: 'workbook' | 'document', task: ConversionTask, options: ImportOptions): Promise<File> {
+async function readRemoteSource(source: string, task: ConversionTask, maximum: number): Promise<{ bytes: ArrayBuffer; type: string }> {
   task.current()
-  if (typeof source !== 'string') {
-    if (!(source instanceof File)) throw new TypeError('导入源必须是 File 或可读取的 URL。')
-    return source
-  }
   const response = await fetch(source, { signal: task.signal })
   task.current()
   if (!response.ok) throw new OfficeConversionError('IMPORT_FETCH_FAILED', '无法读取 Office 文件（HTTP ' + response.status + '）。')
-  const maximum = options.budget?.maxInputBytes ?? 256 * 1024 * 1024, length = Number(response.headers.get('content-length') ?? 0)
-  if (!Number.isSafeInteger(maximum) || maximum < 1 || length > maximum) throw new OfficeConversionError('WASM_MEMORY_LIMIT', '远程 Office 文件超过导入预算。')
-  const chunks: Uint8Array<ArrayBuffer>[] = []; let size = 0
-  if (response.body) {
-    const reader = response.body.getReader()
-    try {
-      while (true) {
-        task.current(); const next = await reader.read(); task.current()
-        if (next.done) break
-        size += next.value.byteLength
-        if (size > maximum) throw new OfficeConversionError('WASM_MEMORY_LIMIT', '远程 Office 文件超过导入预算。')
-        const owned = new Uint8Array(next.value.byteLength); owned.set(next.value); chunks.push(owned)
-      }
-    } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
-  } else {
-    const bytes = new Uint8Array(await response.arrayBuffer()); task.current()
-    if (bytes.byteLength > maximum) throw new OfficeConversionError('WASM_MEMORY_LIMIT', '远程 Office 文件超过导入预算。')
-    chunks.push(bytes)
+  const sizeLimit = () => new OfficeConversionError('WASM_MEMORY_LIMIT', '远程 Office 文件超过导入预算。')
+  if (Number(response.headers.get('content-length') ?? 0) > maximum) {
+    await response.body?.cancel().catch(() => {})
+    throw sizeLimit()
   }
   const type = response.headers.get('content-type') ?? 'application/octet-stream'
-  return new File(chunks, fileNameFromUrl(source, kind, type), { type })
+  if (!response.body) {
+    const bytes = await response.arrayBuffer()
+    task.current()
+    if (bytes.byteLength > maximum) throw sizeLimit()
+    return { bytes, type }
+  }
+  const chunks: Uint8Array[] = []
+  let size = 0
+  const reader = response.body.getReader()
+  try {
+    while (true) {
+      const next = await reader.read()
+      task.current()
+      if (next.done) break
+      if (!next.value.byteLength) continue
+      size += next.value.byteLength
+      if (size > maximum) throw sizeLimit()
+      chunks.push(next.value)
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {})
+    throw error
+  } finally { reader.releaseLock() }
+  const first = chunks[0]
+  if (chunks.length === 1 && first && first.buffer instanceof ArrayBuffer && first.byteOffset === 0 && first.buffer.byteLength === size) {
+    return { bytes: first.buffer, type }
+  }
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return { bytes: bytes.buffer, type }
+}
+
+async function parseConversionSource(source: File | string, kind: 'workbook' | 'document', task: ConversionTask, options: ImportOptions) {
+  task.current()
+  const parseOptions = (): ImportOptions => ({ ...options, timeoutMs: task.remaining(), signal: task.signal,
+    isCurrent: context => { task.current(); return options.isCurrent?.(context) ?? true } })
+  if (typeof source !== 'string') {
+    if (!(source instanceof File)) throw new TypeError('导入源必须是 File 或可读取的 URL。')
+    return parseOfficeFile(source, parseOptions())
+  }
+  const maximum = Math.min(options.budget?.maxInputBytes ?? DEFAULT_WASM_TASK_BUDGET.maxInputBytes,
+    options.budget?.maxWorkingBytes ?? DEFAULT_WASM_TASK_BUDGET.maxWorkingBytes)
+  if (!Number.isSafeInteger(maximum) || maximum < 1) throw new OfficeConversionError('WASM_MEMORY_LIMIT', '远程 Office 文件超过导入预算。')
+  const { bytes, type } = await readRemoteSource(source, task, maximum)
+  return parseOwnedOfficeBuffer(fileNameFromUrl(source, kind, type), bytes, parseOptions())
 }
 
 /** Local Facade conversion owns cancellation and output permissions while
@@ -135,8 +166,7 @@ export class OfficeConversionService {
   }
   async importSheetToSnapshot(source: File | string, options: ImportOptions = {}): Promise<UniverWorkbookData> {
     return this.run(options, async task => {
-      const file = await sourceFile(source, 'workbook', task, options)
-      const result = await parseOfficeFile(file, { ...options, timeoutMs: task.remaining(), signal: task.signal, isCurrent: context => { task.current(); return options.isCurrent?.(context) ?? true } })
+      const result = await parseConversionSource(source, 'workbook', task, options)
       task.current()
       if (result.kind !== 'workbook') throw new OfficeConversionError('IMPORT_KIND_MISMATCH', '导入文件不是工作簿。')
       return workbookToPublicSnapshot(result.model)
@@ -145,8 +175,7 @@ export class OfficeConversionService {
   async importDocToSnapshot(source: File | string, options: IExchangeDocImportOption = {}): Promise<UniverDocumentData> {
     if (options.docType !== undefined && !['modern', 'traditional'].includes(options.docType)) throw new TypeError('文档导入模式无效。')
     return this.run(options, async task => {
-      const file = await sourceFile(source, 'document', task, options)
-      const result = await parseOfficeFile(file, { ...options, timeoutMs: task.remaining(), signal: task.signal, isCurrent: context => { task.current(); return options.isCurrent?.(context) ?? true } })
+      const result = await parseConversionSource(source, 'document', task, options)
       task.current()
       if (result.kind !== 'document') throw new OfficeConversionError('IMPORT_KIND_MISMATCH', '导入文件不是文档。')
       if (options.docType !== undefined) result.model.metadata = { ...result.model.metadata, documentFlavor: options.docType === 'modern' ? 2 : 1, documentFlavorContract: 'univer' }

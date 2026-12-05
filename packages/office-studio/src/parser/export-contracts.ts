@@ -1,4 +1,4 @@
-import type { OfficeKind } from '../domain/model'
+import type { DocumentModel, OfficeKind, WorkbookModel } from '../domain/model'
 import type { WasmErrorData, WasmTaskControl, WasmTaskMetrics } from '../platform/wasm/task-protocol.ts'
 
 export type ExportStage = 'loading' | 'writing'
@@ -15,6 +15,7 @@ export interface ExportRequest {
   context: WasmTaskControl
   kind: OfficeKind
   data: string
+  prepareNativeSnapshot: boolean
   moduleUrl: string
   options: OfficeWriterOptions
 }
@@ -23,6 +24,12 @@ export type ExportResponse =
   | { context: WasmTaskControl; type: 'success'; bytes: Uint8Array; warnings: ExportWarning[]; metrics: WasmTaskMetrics }
   | { context: WasmTaskControl; type: 'error'; error: WasmErrorData }
   | { type: 'protocol-error'; error: WasmErrorData }
+
+export function needsNativeWriterSnapshot(model: WorkbookModel | DocumentModel, format: OfficeExportFormat): boolean {
+  if (model.kind === 'document') return format === 'docx' && Boolean(model.shapes?.length)
+  return format === 'xlsx' && (Boolean(model.charts?.some(chart => chart.ownedPivot || chart.pivotTableId))
+    || model.sheets.some(sheet => sheet.shapes?.length || sheet.images?.length))
+}
 
 export function isExportWarnings(value: unknown): value is ExportWarning[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'object' && item !== null

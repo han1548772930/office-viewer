@@ -107,7 +107,11 @@ test('Canvas2D retains cell drawing across moving overlays and invalidates on ow
   globalThis.document = {
     fonts: { addEventListener(_type, listener) { fontListeners.add(listener) }, removeEventListener(_type, listener) { fontListeners.delete(listener) } },
     createElement() {
-      const canvas = { width: 1, height: 1, getContext() { return this.context ??= context(this) } }
+      let width = 1, height = 1
+      const canvas = { ownerDocument: this, sizeWrites: 0,
+        get width() { return width }, set width(value) { width = value; this.sizeWrites++ },
+        get height() { return height }, set height(value) { height = value; this.sizeWrites++ },
+        getContext() { return this.context ??= context(this) } }
       created.push(canvas); return canvas
     },
   }
@@ -124,8 +128,10 @@ test('Canvas2D retains cell drawing across moving overlays and invalidates on ow
   assert.equal(reads, initialReads, 'moving drawings must not repaint cell commands')
   assert.equal(created.length, 2, 'the cell backing canvas must be reused')
   assert.equal(draws.length, 29)
+  const backingSizeWrites = created[1].sizeWrites
   retainedBackground = { commands: [cell] }; render(30)
   assert.ok(reads > initialReads)
+  assert.equal(created[1].sizeWrites, backingSizeWrites, 'repainting cells does not reset the backing canvas')
   const beforeDpr = reads
   driver.resize(100.25, 40.25, 1.75); render(31)
   assert.ok(reads > beforeDpr)
@@ -202,8 +208,11 @@ test('WebGPU retains cells in a GPU attachment while moving charts only uploads 
     assert.equal(backing.destroyed, true)
     assert.ok(cellReads > reads)
     const afterResize = cellReads
+    const afterResizeTextureCount = textures.filter(texture => texture.options.label === 'office-retained-cells').length
     for (const listener of [...fontListeners]) listener()
     render(22); assert.ok(cellReads > afterResize)
+    assert.equal(textures.filter(texture => texture.options.label === 'office-retained-cells').length, afterResizeTextureCount,
+      'a font change repaints cells in the existing attachment')
   } finally { driver.dispose() }
   assert.equal(fontListeners.size, 0)
   assert.ok(textures.every(texture => texture.destroyed))

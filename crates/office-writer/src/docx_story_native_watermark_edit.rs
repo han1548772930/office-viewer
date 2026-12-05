@@ -345,7 +345,9 @@ pub(in crate::docx) fn write_retained(context:&mut WriteContext<'_>,path:&str,co
             }
             let mut native=office_io_common::conditional_format_xml::parse(&format!("<officeRetainedStory>{body}</officeRetainedStory>")).map_err(ExportError::invalid)?;
             if let Some(raw)=original.get("nativePackage"){
-                let package:office_io_common::document_drawing_package::Package=serde_json::from_value(raw.clone()).map_err(|error|ExportError::invalid(error.to_string()))?;
+                let package: office_io_common::document_drawing_package::Package =
+                    serde::Deserialize::deserialize(raw)
+                        .map_err(|error| ExportError::invalid(error.to_string()))?;
                 shape_writer::bind_story_resources(context,&mut native,&package)?;
             }else{
                 let relationships=get(original,"relationshipsXml").as_str().map(office_io_common::document_custom_xml::relationships).transpose().map_err(ExportError::invalid)?.unwrap_or_default();

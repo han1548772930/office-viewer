@@ -34,7 +34,7 @@ try {
     const backend = await page.evaluate(() => document.querySelector('.canvas-surface canvas').getContext('webgpu') ? 'webgpu' : 'canvas2d')
     const frame = () => page.evaluate(() => new Promise(resolveFrame => requestAnimationFrame(() => requestAnimationFrame(resolveFrame))))
     await frame()
-    for (const workload of ['drag', 'scroll']) {
+    for (const workload of process.argv.includes('--wheel-only') ? ['wheel'] : ['drag', 'scroll', 'wheel']) {
       const profile = process.argv.includes('--profile') && !forceCanvas2d && workload === 'drag'
         ? await page.context().newCDPSession(page) : undefined
       if (profile) {
@@ -46,11 +46,14 @@ try {
         const scroll = grid.querySelector('.canvas-scroll')
         const latency = [], frames = [], longTasks = []
         let pending, raf, previous
-        const eventTarget = kind === 'drag' ? grid : scroll
-        const eventType = kind === 'drag' ? 'pointermove' : 'scroll'
-        const input = () => { pending ??= performance.now() }
+        const eventTarget = kind === 'scroll' ? scroll : grid
+        const eventType = kind === 'drag' ? 'pointermove' : kind
+        let lastTop = scroll.scrollTop, lastLeft = scroll.scrollLeft
+        const input = event => { pending ??= kind === 'wheel' ? event.timeStamp : performance.now() }
         const rendered = event => {
-          if (event.target !== grid || pending === undefined) return
+          if (event.target !== grid || pending === undefined
+            || kind === 'wheel' && lastTop === scroll.scrollTop && lastLeft === scroll.scrollLeft) return
+          lastTop = scroll.scrollTop; lastLeft = scroll.scrollLeft
           latency.push(performance.now() - pending)
           pending = undefined
         }
@@ -79,7 +82,7 @@ try {
           await page.mouse.move(box.x + 300 + index % 9 * 75, box.y + 145 + index % 11 * 34)
         }
         await page.mouse.up()
-      } else {
+      } else if (workload === 'scroll') {
         await page.evaluate(async () => {
           const scroll = document.querySelector('.spreadsheet-canvas .canvas-scroll')
           for (let index = 0; index < 42; index++) await new Promise(next => requestAnimationFrame(() => {
@@ -87,6 +90,12 @@ try {
             next()
           }))
         })
+      } else {
+        await page.mouse.move(box.x + 280, box.y + 180)
+        for (let index = 0; index < 42; index++) {
+          await page.mouse.wheel(index % 4 === 0 ? 19 : 0, 42)
+          await frame()
+        }
       }
       await frame()
       const measurements = await page.evaluate(() => window.finishSheetCanvasBenchmark())

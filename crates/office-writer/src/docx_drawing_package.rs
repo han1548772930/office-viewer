@@ -1,40 +1,61 @@
 //! Materialize native drawing dependencies under an isolated OPC namespace.
 //! XML payload bytes and relationship IDs inside child parts remain intact;
 //! only OPC targets and the actual story's r: attributes are rebound.
+//! Resource ownership follows ONLYOFFICE x2t 17bd0351, whose
+//! core/OOXML/DocxFormat/Media/Media.cpp writes the current resource bytes directly.
 use super::*;
 use office_io_common::{document_drawing_package as native, document_custom_xml as opc};
 
-pub(super) fn bind(context: &mut WriteContext<'_>, drawing: &mut Element, source: &native::Package, native_id: u32) -> Result<native::Package, ExportError> {
-    source.validate().map_err(ExportError::invalid)?;
+pub(super) fn bind(
+    context: &mut WriteContext<'_>,
+    drawing: &mut Element,
+    source: &native::Package,
+    native_id: u32,
+) -> Result<(), ExportError> {
+    let decoded = source.decoded_parts().map_err(ExportError::invalid)?;
     let prefix = format!("word/drawings/native{native_id}/");
-    let names = source.parts.iter().enumerate().map(|(index,part)| (part.part_name.clone(), format!("{prefix}part{index}_{}",part.part_name.rsplit('/').next().unwrap_or("resource.bin")))).collect::<BTreeMap<_, _>>();
+    let names = source
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let basename = part.part_name.rsplit('/').next().unwrap_or("resource.bin");
+            (part.part_name.as_str(), format!("{prefix}part{index}_{basename}"))
+        })
+        .collect::<BTreeMap<_, _>>();
     let target = |owner: &str, relation: &native::Relationship| -> Result<String, ExportError> {
-        if relation.external { return Ok(relation.target.clone()); }
+        if relation.external {
+            return Ok(relation.target.clone());
+        }
         let original = opc::resolve_target(owner, &relation.target).map_err(ExportError::invalid)?;
-        names.get(&original).map(|name| format!("/{name}")).ok_or_else(|| invalid("native dependency graph has a missing target"))
+        names
+            .get(original.as_str())
+            .map(|name| format!("/{name}"))
+            .ok_or_else(|| invalid("native dependency graph has a missing target"))
     };
-    let mut parts = Vec::new();
-    for part in &source.parts {
-        let name = &names[&part.part_name];
-        context.package.add_binary(name, &part.content_type, native::decode(&part.data_base64).map_err(ExportError::invalid)?)?;
-        let mut relationships = Vec::new();
+    for entry in decoded {
+        let (part, bytes) = entry.map_err(ExportError::invalid)?;
+        let name = &names[part.part_name.as_str()];
+        context.package.add_binary(name, &part.content_type, bytes)?;
         for relation in &part.relationships {
             let destination = target(&part.part_name, relation)?;
-            context.package.add_relationship(Some(name), &relation.id, &relation.kind, &destination, relation.external)?;
-            relationships.push(native::Relationship { target: destination, ..relation.clone() });
+            context.package.add_relationship(
+                Some(name),
+                &relation.id,
+                &relation.kind,
+                &destination,
+                relation.external,
+            )?;
         }
-        parts.push(native::Part { part_name: name.clone(), content_type: part.content_type.clone(), data_base64: part.data_base64.clone(), relationships });
     }
-    let mut mapping = BTreeMap::new(); let mut relationships = Vec::new();
+    let mut mapping = BTreeMap::new();
     for relation in &source.relationships {
         let destination = target(&source.owner_part, relation)?;
         let id = context.relationship(&relation.kind, &destination, relation.external)?;
-        mapping.insert(relation.id.clone(), id.clone());
-        relationships.push(native::Relationship { id, target: destination, ..relation.clone() });
+        mapping.insert(relation.id.clone(), id);
     }
     replace_relationships(drawing, &mapping);
-    let result = native::Package { version: 1, owner_part: context.relationship_owner.clone(), relationships, parts };
-    result.validate().map_err(ExportError::invalid)?; Ok(result)
+    Ok(())
 }
 
 /// IDs in a retained whole group or nested text-box drawing are real object

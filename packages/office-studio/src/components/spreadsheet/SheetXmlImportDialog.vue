@@ -45,10 +45,10 @@ const rows = computed(() => props.preview?.rows.map((values, key) => ({ key, ...
       <FormItem v-if="sourceType !== 'text'" label="字符编码" name="encoding"><Select v-model:value="encoding" aria-label="XML 字符编码" :options="[
         { label: '自动（BOM / UTF-8）', value: 'auto' }, { label: 'UTF-8', value: 'utf-8' }, { label: 'UTF-16 LE', value: 'utf-16le' },
         { label: 'UTF-16 BE', value: 'utf-16be' }, { label: '简体中文 GB18030', value: 'gb18030' }, { label: '西欧 Windows-1252', value: 'windows-1252' }]" /></FormItem>
-      <FormItem label="日期识别" name="dateOrder"><Select v-model:value="dateOrder" aria-label="XML 日期顺序" :options="[
+      <FormItem label="日期识别" name="dateOrder"><Select v-model:value="dateOrder" :options="[
         { label: '仅识别 ISO 日期（默认）', value: 'iso' }, { label: '日 / 月 / 年', value: 'dmy' },
         { label: '月 / 日 / 年', value: 'mdy' }, { label: '年 / 月 / 日', value: 'ymd' }]" /></FormItem>
-      <FormItem label="导入目标" name="destination"><Select v-model:value="destination" aria-label="XML 导入目标" :options="[{ label: '现有工作表', value: 'existing' }, { label: '新工作表', value: 'new' }]" /></FormItem>
+      <FormItem label="导入目标" name="destination"><Select v-model:value="destination" :options="[{ label: '现有工作表', value: 'existing' }, { label: '新工作表', value: 'new' }]" /></FormItem>
       <FormItem v-if="destination === 'existing'" label="目标起始单元格" name="address"><Input v-model:value="address" aria-label="XML 目标起始单元格" /></FormItem>
       <FormItem v-else label="新工作表名称（可留空）" name="name"><Input v-model:value="name" aria-label="XML 新工作表名称" /></FormItem>
       <Alert v-if="error" type="error" :message="error" show-icon />

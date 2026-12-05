@@ -1,6 +1,7 @@
 // Host packing/ownership drafts; no Rust bidi or font algorithm is mocked as acceptance.
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { estimateDocumentShapingMemory } from '../src/compute/document-text-tasks.ts'
 import { DocumentTextPreparation } from '../src/features/document/layout/document-text-preparation.ts'
 
 const base = { measure: text => text.length * 8 }
@@ -63,6 +64,37 @@ test('captured bidi and shape measurers reject use after disposal', () => {
   preparation.dispose()
   assert.throws(() => measurer.bidi('abc'), error => error.code === 'DOC_TEXT_DISPOSED')
   assert.throws(() => measurer.shape('abc', '12px Aptos', 'ltr'), error => error.code === 'DOC_TEXT_DISPOSED')
+})
+
+test('oversized first shaping input rejects before copying the registered font or submitting', async () => {
+  const text = 'abc', before = 'before', after = 'after'
+  const bytes = new Uint8Array([0, 1, 2, 3])
+  const font = { asset: { id: 'font', sha256: 'fixture-font' }, bytes }
+  let copies = 0, submissions = 0
+  bytes.slice = () => { copies++; return new Uint8Array(bytes) }
+  const { estimatedPeakBytes } = estimateDocumentShapingMemory({ textUnits: text.length + before.length + after.length,
+    segmentCount: 1, fontBytesLength: bytes.byteLength, faceIndex: 0, fontSizePx: 16 })
+  const preparation = new DocumentTextPreparation({ memoryBudgetBytes: estimatedPeakBytes - 1, submit() {
+    submissions++
+    throw new Error('Oversized shaping input must be rejected before submit')
+  } })
+  try {
+    await assert.rejects(preparation.layout(measurer => measurer.shape(text, '16px Fixture', 'ltr', { before, after }), base,
+      { ...context, fonts: { find: () => font, resolveFont: value => value } }), error => error.code === 'DOC_TEXT_MEMORY_LIMIT')
+    assert.equal(copies, 0)
+    assert.equal(submissions, 0)
+  } finally { preparation.dispose() }
+})
+
+test('clearing the layout drops font resolution through previously captured measurers', async () => {
+  const fixture = clientFixture(), preparation = new DocumentTextPreparation(fixture.client), measurer = preparation.measurer(base)
+  const declared = '16px Fixture', resolved = '16px OfficeFixture'
+  try {
+    await preparation.layout(() => undefined, base, { ...context, fonts: { find: () => undefined, resolveFont: () => resolved } })
+    assert.equal(measurer.font(declared), resolved)
+    preparation.clear()
+    assert.equal(measurer.font(declared), declared)
+  } finally { preparation.dispose() }
 })
 
 test('shape packing keeps font ownership while recording context and font materialization', async () => {

@@ -6,8 +6,10 @@ import { initializeComputeWasm } from '../src/compute/wasm.worker.ts'
 import { OfficeComputeClient } from '../src/compute/client.ts'
 import { parseOfficeFile, resetParser } from '../src/services/wasmAdapter.ts'
 import { exportOfficeModel, resetOfficeWriter } from '../src/services/exportService.ts'
+import { OfficeConversionService } from '../src/api/office-conversion.ts'
+import { needsNativeWriterSnapshot } from '../src/parser/export-contracts.ts'
 import { estimateTaskMemory } from '../src/compute/tasks.ts'
-import { createBlankDocument } from '../src/domain/model.ts'
+import { createBlankDocument, createBlankWorkbook } from '../src/domain/model.ts'
 
 // Protocol/client drafts. Test execution is deferred until implementation completes.
 const workers = []
@@ -351,6 +353,88 @@ test('parse rejects results from a different unit and releases the Worker', asyn
   assert.equal(worker.terminated, true)
 })
 
+function remoteConversion() {
+  return new OfficeConversionService({ currentUserId: 'remote-reader', isDisposed: false,
+    events: { addEvent: () => ({ dispose() {} }) } })
+}
+
+test('remote imports transfer assembled bytes directly and exclude backing data outside each view', async () => {
+  const chunks = [new Uint8Array([255, 65, 44, 255]).subarray(1, 3), new Uint8Array([66, 10])]
+  vi.stubGlobal('fetch', async () => new Response(new ReadableStream({ start(controller) {
+    for (const chunk of chunks) controller.enqueue(chunk)
+    controller.close()
+  } }), { headers: { 'content-type': 'text/csv' } }))
+  const service = remoteConversion()
+  try {
+    const result = service.importSheetToSnapshot('https://office.test/no-extension')
+    for (let attempt = 0; attempt < 20 && !workers[0]?.messages.length; attempt++) await new Promise(setImmediate)
+    const worker = workers[0], request = worker.messages[0]
+    assert.equal(request.fileName, 'import.csv')
+    assert.deepEqual(new Uint8Array(request.bytes), new Uint8Array([65, 44, 66, 10]))
+    const model = { ...createBlankWorkbook(), id: request.context.unitId }
+    worker.send({ type: 'success', context: request.context, result: { kind: 'workbook', model, format: 'csv',
+      fileName: request.fileName, size: 4, parserVersion: '2.0.0', diagnostics: [], stats: {}, capabilities: [] }, metrics: {
+      elapsedMs: 1, boundary: copies({ inputCopies: 1, inputBytes: 4 }),
+      transport: transport({ inputTransfers: 1, inputBytes: 4, structuredResultMessages: 1 }),
+    } })
+    assert.equal((await result).id, model.id)
+  } finally { service.dispose() }
+})
+
+test('a complete single remote chunk keeps ownership until the parser transfer', async () => {
+  const chunk = new Uint8Array([1, 2, 3, 4])
+  vi.stubGlobal('fetch', async () => new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(chunk); controller.close()
+  } })))
+  const service = remoteConversion(), abort = new AbortController()
+  try {
+    const result = service.importDocToSnapshot('https://office.test/a.docx', { signal: abort.signal })
+    const rejection = assert.rejects(result, error => error.code === 'CANCELLED')
+    for (let attempt = 0; attempt < 20 && !workers[0]?.messages.length; attempt++) await new Promise(setImmediate)
+    assert.equal(workers[0].messages[0].bytes.byteLength, 4)
+    assert.equal(chunk.buffer.byteLength, 0)
+    abort.abort(); await rejection
+    assert.equal(workers[0].terminated, true)
+  } finally { service.dispose() }
+})
+
+test('a remote response that exceeds the working budget cancels its reader before creating a parser Worker', async () => {
+  let cancelled = false
+  vi.stubGlobal('fetch', async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(8)) },
+    cancel() { cancelled = true },
+  })))
+  const service = remoteConversion()
+  try {
+    await assert.rejects(service.importSheetToSnapshot('https://office.test/a.xlsx', { budget: { maxWorkingBytes: 4 } }),
+      error => error.code === 'WASM_MEMORY_LIMIT')
+    assert.equal(cancelled, true)
+    assert.equal(workers.length, 0)
+  } finally { service.dispose() }
+})
+
+test('the export request only schedules native preparation for the supported format and author data', () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0], document = createBlankDocument()
+  assert.equal(needsNativeWriterSnapshot(workbook, 'xlsx'), false)
+  assert.equal(needsNativeWriterSnapshot(document, 'docx'), false)
+  workbook.charts = [{ id: 'ordinary-chart' }]
+  assert.equal(needsNativeWriterSnapshot(workbook, 'xlsx'), false)
+  workbook.charts = [{ ownedPivot: {} }]
+  assert.equal(needsNativeWriterSnapshot(workbook, 'xlsx'), true)
+  assert.equal(needsNativeWriterSnapshot(workbook, 'csv'), false)
+  workbook.charts = [{ pivotTableId: 'report' }]
+  assert.equal(needsNativeWriterSnapshot(workbook, 'xlsx'), true)
+  workbook.charts = []
+  sheet.images = [{}]
+  assert.equal(needsNativeWriterSnapshot(workbook, 'xlsx'), true)
+  sheet.images = []
+  sheet.shapes = [{}]
+  assert.equal(needsNativeWriterSnapshot(workbook, 'xlsx'), true)
+  document.shapes = [{}]
+  assert.equal(needsNativeWriterSnapshot(document, 'docx'), true)
+  assert.equal(needsNativeWriterSnapshot(document, 'pdf'), false)
+})
+
 test('export rejects an invalidated model revision even when the Worker succeeds', async () => {
   const model = { ...createBlankDocument(), id: 'export-document' }
   let current = true
@@ -359,6 +443,7 @@ test('export rejects an invalidated model revision even when the Worker succeeds
   for (let attempt = 0; attempt < 20 && !workers[0]?.messages.length; attempt++) await new Promise(setImmediate)
   const worker = workers[0], request = worker.messages[0]
   assert.equal(request.context.baseRevision, 8)
+  assert.equal(request.prepareNativeSnapshot, false)
   current = false
   worker.send({ type: 'success', context: request.context, bytes: new Uint8Array([1]), warnings: [], metrics: {
     elapsedMs: 1, boundary: copies({ outputCopies: 1, outputBytes: 1, jsonConversions: 1 }),

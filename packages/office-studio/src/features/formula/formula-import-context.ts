@@ -51,9 +51,8 @@ export function readFormulaImportSource(cell: SpreadsheetCell): FormulaImportSou
     ...(typeof value.aliasSheetId === 'string' ? { aliasSheetId: value.aliasSheetId } : {}) }
 }
 
-/** Automatic reference rewrites preserve the source calendar only when the
- * marker still owns the old expression. A manually changed expression cannot
- * acquire an obsolete marker through a later rename, move or fill. */
+/** Automatic reference rewrites preserve formula provenance only while the
+ * marker still owns the old expression. */
 export function rewriteFormulaImportCell<T extends { formula?: string | null; metadata?: Record<string, unknown> | null }>(cell: T, formula: string): void {
   const marker = cell.metadata?.chartDependencyFormulaSource
   if (object(marker) && marker.version === 1 && marker.formula === cell.formula
@@ -67,6 +66,12 @@ export function rewriteFormulaImportCell<T extends { formula?: string | null; me
   for (const key of ['tableCalculatedColumn', 'nativeFormula', 'unresolvedNativeFormula']) {
     const source = cell.metadata?.[key]
     if (object(source) && source.formula === cell.formula) cell.metadata = { ...cell.metadata, [key]: { ...source, formula } }
+  }
+  if (formula !== cell.formula && typeof cell.metadata?.formulaSpillBlocked === 'string') {
+    const metadata = { ...cell.metadata }
+    if (metadata.formulaSpillBlocked === cell.formula && metadata.formulaError === '#SPILL!') metadata.formulaSpillBlocked = formula
+    else delete metadata.formulaSpillBlocked
+    cell.metadata = metadata
   }
   cell.formula = formula
 }

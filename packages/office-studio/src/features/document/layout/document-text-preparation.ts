@@ -76,7 +76,11 @@ function* documentShapingBatches(requests: Iterable<ShapingRequest>, budget: num
         const request = group[end]!
         const units = params.textUnits + Number(end > start) + request.context.before.length + request.text.length + request.context.after.length
         const candidate = { ...params, textUnits: units, segmentCount: end - start + 1, isolatedContexts: end > start }
-        if (end > start && (units > 32_768 || estimateDocumentShapingMemory(candidate).estimatedPeakBytes > budget)) break
+        if (end > start && units > 32_768) break
+        if (estimateDocumentShapingMemory(candidate).estimatedPeakBytes > budget) {
+          if (end === start) throw new DocumentTextPreparationError('DOC_TEXT_MEMORY_LIMIT', '单段字体塑形超过计算内存预算。')
+          break
+        }
         params.textUnits = units; params.segmentCount = candidate.segmentCount; end++
       }
       if (params.segmentCount > 1) params.isolatedContexts = true
@@ -313,7 +317,7 @@ export class DocumentTextPreparation {
     }
     throw new DocumentTextPreparationError('DOC_TEXT_LAYOUT_UNSTABLE', '动态字段与双向排版未在32轮内收敛。')
   }
-  clear(): void { this.generation++; this.pagination?.dispose(); this.pagination = undefined; this.math.clear(); this.bidi.clear(); this.pending.clear(); this.activeKeys.clear(); this.shapes.clear(); this.pendingShapes.clear(); this.activeShapeKeys.clear(); this.residentBytes = 0 }
+  clear(): void { this.generation++; this.pagination?.dispose(); this.pagination = undefined; this.math.clear(); this.bidi.clear(); this.pending.clear(); this.activeKeys.clear(); this.shapes.clear(); this.pendingShapes.clear(); this.activeShapeKeys.clear(); this.fonts = undefined; this.residentBytes = 0 }
   dispose(): void { if (this.disposed) return; this.disposed = true; this.clear(); this.math.dispose(); if (this.ownsClient) this.client.dispose() }
 }
 

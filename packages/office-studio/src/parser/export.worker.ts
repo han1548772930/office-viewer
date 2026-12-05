@@ -22,7 +22,7 @@ let moduleUrl: string | undefined
 let active: WasmTaskControl | undefined
 const failure = (error: unknown) => serializeWasmError(error, { code: 'EXPORT_FAILED', message: 'Office 文件写出失败' })
 
-async function write(request: ExportRequest, originalUtf8Bytes: number): Promise<void> {
+async function write(request: ExportRequest): Promise<void> {
   const context = request.context
   if (active) {
     scope.postMessage({ context, type: 'error', error: { code: 'EXPORT_BUSY', message: '写出器正在执行其他任务' } })
@@ -33,6 +33,7 @@ async function write(request: ExportRequest, originalUtf8Bytes: number): Promise
   const progress = (stage: 'loading' | 'writing', message: string) =>
     scope.postMessage({ context, type: 'progress', progress: { stage, message } })
   try {
+    const originalUtf8Bytes = writerSnapshotBytes(request.data, context.budget)
     progress('loading', '正在加载 Office 写出器')
     if (moduleUrl !== undefined && moduleUrl !== request.moduleUrl) {
       throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '同一写出 Worker 不能切换 WASM 模块')
@@ -43,19 +44,25 @@ async function write(request: ExportRequest, originalUtf8Bytes: number): Promise
     progress('writing', '正在生成 ' + request.options.format.toUpperCase() + ' 文件')
     // Geometry evaluation runs in this cancellable writer Worker. It shares the
     // editor's one preset/SVG evaluator; Rust only maps the numeric native DTO.
-    let data = request.data, geometryConversions = 0
-    if (request.kind === 'workbook' && request.options.format === 'xlsx') {
-      const model = JSON.parse(request.data) as WorkbookModel
-      geometryConversions++
-      const pivots = workbookWithNativePivotCharts(model)
-      const output = model.sheets.some(sheet => sheet.shapes?.length || sheet.images?.length) ? workbookWithOfficeShapeGeometry(pivots) : pivots
-      if (output !== model) {
-        data = JSON.stringify(output); geometryConversions++
+    let data = request.data, preparationConversions = 0
+    if (request.prepareNativeSnapshot) {
+      preparationConversions++
+      if (request.kind === 'workbook') {
+        const model = JSON.parse(request.data) as WorkbookModel
+        const pivots = workbookWithNativePivotCharts(model)
+        const output = model.sheets.some(sheet => sheet.shapes?.length || sheet.images?.length) ? workbookWithOfficeShapeGeometry(pivots) : pivots
+        if (output !== model) {
+          data = JSON.stringify(output)
+          preparationConversions++
+        }
+      } else {
+        const model = JSON.parse(request.data) as DocumentModel
+        const output = documentWithOfficeShapeGeometry(model)
+        if (output !== model) {
+          data = JSON.stringify(output)
+          preparationConversions++
+        }
       }
-    } else if (request.kind === 'document') {
-      const model = JSON.parse(request.data) as DocumentModel
-      geometryConversions++
-      if (model.shapes?.length) { data = JSON.stringify(documentWithOfficeShapeGeometry(model)); geometryConversions++ }
     }
     // Native geometry adaptation may enlarge the snapshot. Budget the JS
     // encoding and retained WASM copy before allocating either buffer.
@@ -81,7 +88,7 @@ async function write(request: ExportRequest, originalUtf8Bytes: number): Promise
         throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '写出结果的长度、警告或复制统计不匹配')
       }
       scope.postMessage({ context, type: 'success', bytes, warnings: metadata.warnings, metrics: {
-        elapsedMs: performance.now() - started, boundary: { ...boundary, jsonConversions: boundary.jsonConversions + geometryConversions },
+        elapsedMs: performance.now() - started, boundary: { ...boundary, jsonConversions: boundary.jsonConversions + preparationConversions },
         encoding: { utf8Conversions: 1, utf8Bytes: inputBytes },
         transport: { inputTransfers: 0, inputBytes: 0, outputTransfers: 1,
           outputBytes: bytes.byteLength, structuredResultMessages: 0 },
@@ -98,16 +105,18 @@ scope.onmessage = ({ data }) => {
     if (!isWasmRecord(data) || data.type !== 'export') throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '写出请求必须使用协议 2')
     context = requireWasmTaskControl(data.context, 'export')
     if ((data.kind !== 'workbook' && data.kind !== 'document') || typeof data.data !== 'string'
-      || typeof data.moduleUrl !== 'string' || !data.moduleUrl.trim() || !isWasmRecord(data.options)
-      || (data.kind === 'workbook' ? !['xlsx', 'csv', 'tsv'].includes(String(data.options.format)) : data.options.format !== 'docx')
+      || typeof data.prepareNativeSnapshot !== 'boolean' || typeof data.moduleUrl !== 'string' || !data.moduleUrl.trim() || !isWasmRecord(data.options)
       || data.options.sheetId !== undefined && (data.kind !== 'workbook' || typeof data.options.sheetId !== 'string' || !data.options.sheetId)) {
       throw new WasmProtocolError('WASM_CONTROL_INVALID', '写出请求的模型或模块地址无效')
     }
-    const inputBytes = writerSnapshotBytes(data.data, context.budget)
     const format = data.options.format
-    if (format !== 'xlsx' && format !== 'csv' && format !== 'tsv' && format !== 'docx') throw new WasmProtocolError('WASM_CONTROL_INVALID', '写出格式无效')
-    void write({ type: 'export', context, kind: data.kind, data: data.data, moduleUrl: data.moduleUrl,
-      options: { format, ...(typeof data.options.sheetId === 'string' ? { sheetId: data.options.sheetId } : {}) } }, inputBytes)
+    if (format !== 'xlsx' && format !== 'csv' && format !== 'tsv' && format !== 'docx'
+      || (data.kind === 'document') !== (format === 'docx')
+      || data.prepareNativeSnapshot && format !== 'xlsx' && format !== 'docx') {
+      throw new WasmProtocolError('WASM_CONTROL_INVALID', '写出格式无效')
+    }
+    void write({ type: 'export', context, kind: data.kind, data: data.data, prepareNativeSnapshot: data.prepareNativeSnapshot,
+      moduleUrl: data.moduleUrl, options: { format, ...(typeof data.options.sheetId === 'string' ? { sheetId: data.options.sheetId } : {}) } })
   } catch (error) {
     const errorData = failure(error)
     scope.postMessage(context ? { type: 'error', context, error: errorData } : { type: 'protocol-error', error: errorData })

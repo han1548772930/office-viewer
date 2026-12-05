@@ -366,6 +366,22 @@ fn edited_docx_contains_the_preserved_chart_and_its_current_embedded_xlsx() {
             if text.contains("Actual Word edit") {
                 assert!(text.contains("keep-extension"));
                 assert!(text.contains("gradFill"));
+                let relationships = zip_text(
+                    &bytes,
+                    &document_custom_xml::relationship_part(name),
+                );
+                let vendor = document_custom_xml::relationships(&relationships)
+                    .expect("written chart relationship graph")
+                    .into_iter()
+                    .find(|relationship| relationship.id == "rIdVendor")
+                    .expect("retained extension still owns its original relationship ID");
+                assert!(
+                    !vendor.external,
+                    "the retained extension is backed by an actual DOCX part",
+                );
+                let target = document_custom_xml::resolve_target(name, &vendor.target)
+                    .expect("rebound dependency target");
+                assert_eq!(zip_text(&bytes, &target), "<vendor>original</vendor>");
                 found_chart = true;
             }
         }

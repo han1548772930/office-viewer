@@ -2,6 +2,7 @@ import type { WorkbookModel } from '../domain/model.ts'
 import { ComputeError } from './errors.ts'
 import { isRecord } from './protocol.ts'
 import { yieldFormulaHost } from './formula-workbook-codec.ts'
+import { hasFormulaExternalSheetId } from '../features/formula/formula-external-sources.ts'
 import type { FormulaCellAddress, FormulaDependencyGraph, FormulaEngineDiagnostic, FormulaReference, FormulaRangeReference } from '../features/formula/formula-types.ts'
 
 function failure(message: string): never { throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', message) }
@@ -20,10 +21,15 @@ export async function readFormulaCandidateDetails(value: unknown, workbook: Work
   if (!isRecord(value) || !Array.isArray(value.dependencies) || !Array.isArray(value.dependents)
     || !Array.isArray(value.diagnostics) || !Array.isArray(value.graphDiagnostics)) failure('公式依赖图或诊断结构无效')
   const sheets = new Map(workbook.sheets.map(sheet => [sheet.id, sheet]))
+  const externalTargets = new Set<string>()
   const address = (value: unknown, formula = false): FormulaCellAddress => {
     if (!isRecord(value) || typeof value.sheetId !== 'string' || !coordinate(value.row, 1_048_576) || !coordinate(value.column, 16_384)) failure('公式依赖地址无效')
     const sheet = sheets.get(value.sheetId)
-    if (!sheet || formula && !sheet.cells[`${value.row}:${value.column}`]?.formula) failure('公式依赖地址的工作表或作者公式无效')
+    if (formula && !sheet?.cells[`${value.row}:${value.column}`]?.formula) failure('公式依赖地址的工作表或作者公式无效')
+    if (!sheet && !externalTargets.has(value.sheetId)) {
+      if (!hasFormulaExternalSheetId(workbook, value.sheetId)) failure('公式依赖地址的工作表或作者公式无效')
+      externalTargets.add(value.sheetId)
+    }
     return { sheetId: value.sheetId, row: value.row as number, column: value.column as number }
   }
   const key = (value: unknown, formula = false): string => {

@@ -91,6 +91,29 @@ test('ordinary clicks paint the selected cell at its target on the first frame',
   assert.deepEqual(await history(), before)
 })
 
+test('wheel input commits its offsets immediately and paints the latest frozen viewport once', async () => {
+  await installSheetCanvasFrameClock(page)
+  await page.evaluate(() => window.selectionInputFixture.seed({ freeze: { rows: 2, columns: 2 } }))
+  await select('C3'); await page.clock.runFor(64)
+  const before = await history(), frozen = await point(0, 0)
+  const wheel = await page.evaluate(() => {
+    const scroll = document.querySelector('.canvas-scroll')
+    const { scrollLeft, scrollTop } = scroll
+    window.sheetCanvasFrameLog = []
+    const dispatch = options => !scroll.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...options }))
+    const handled = [dispatch({ deltaY: .5 }), dispatch({ deltaY: .5 }), dispatch({ deltaY: 51 }), dispatch({ deltaY: 40, shiftKey: true })]
+    return { handled, left: scroll.scrollLeft - scrollLeft, top: scroll.scrollTop - scrollTop }
+  })
+  assert.deepEqual(wheel, { handled: [true, true, true, true], left: 40, top: 52 })
+  await page.clock.runFor(64)
+  assert.equal((await sheetCanvasFrames(page)).length, 1)
+  assert.deepEqual(await point(0, 0), frozen)
+  const target = await point(6, 5)
+  await page.mouse.click(target.x, target.y)
+  assert.deepEqual((await selection()).primary, { row: 6, column: 5 })
+  assert.deepEqual(await history(), before)
+})
+
 test('copy source marks advance until disabled, reduced motion or hidden-page lifecycle stops their Canvas frames', async () => {
   await installSheetCanvasFrameClock(page)
   await select('A1:B2'); await grid().press('Control+c'); await page.clock.runFor(160)

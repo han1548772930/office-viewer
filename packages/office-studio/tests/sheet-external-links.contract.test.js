@@ -9,6 +9,9 @@ import { captureSheetClipboard } from '../src/features/sheet-workbench/sheet-cli
 import { createSheetClipboardPastePlan, applySheetClipboardPastePlan } from '../src/features/sheet-workbench/sheet-clipboard.ts'
 import { parsePortableSheetClipboard, serializePortableSheetClipboard } from '../src/features/sheet-workbench/sheet-clipboard-portable.ts'
 import { bindExternalWorkbookLinkRuntime, registerWorkbookExternalLinkCommands, WORKBOOK_EXTERNAL_LINK_COMMANDS } from '../src/api/sheet-external-link-commands.ts'
+import { readFormulaCandidateDetails } from '../src/compute/formula-candidate-details.ts'
+import { recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
+import { sheetFormulaHostPolicy } from '../src/features/sheet-workbench/sheet-formula-policy.ts'
 
 function link(filename, value) {
   const relationshipId = 'rIdLinkedWorkbook'
@@ -151,7 +154,7 @@ test('portable formula cannot bind a matching book ID or bring an untrusted cata
   assert.throws(() => createSheetClipboardPastePlan(workbook, location(workbook, 2), foreign, 'link', { userId: 'local-user' }), /工作表链接/)
 })
 
-test('Paste Link creates absolute source formulas and only selected, permission-checked cache cells', () => {
+test('Paste Link keeps selected cache cells and their reverse dependencies through the Worker DTO', async () => {
   const source = { ...createBlankWorkbook(), id: 'source', name: 'Budget 2027.xlsx' }, destination = { ...createBlankWorkbook(), id: 'destination' }
   const sheet = source.sheets[0]; sheet.name = "O'Brien"
   sheet.cells['0:0'] = createCell(0, 0, 27); sheet.cells['0:2'] = createCell(0, 2, 'outside the range')
@@ -169,6 +172,26 @@ test('Paste Link creates absolute source formulas and only selected, permission-
   assert.equal(destination.sheets[0].cells['2:5'].formula, "='[1]O''Brien'!$B$1")
   assert.equal(destination.externalLinks.links[0].relationships[0].target, 'Budget%202027.xlsx')
   assert.deepEqual(destination.externalLinks.links[0].sheets[0].cells, [{ row: 0, col: 0, kind: 'n', value: '27' }])
+
+  const result = recalculateWorkbookFormulas(destination, undefined, sheetFormulaHostPolicy('local-user'))
+  assert.equal(result.workbook.sheets[0].cells['2:4'].value, 27)
+  assert.equal(result.workbook.sheets.length, 1)
+  const details = JSON.parse(JSON.stringify({ dependencies: [...result.graph.dependencies],
+    dependents: [...result.graph.dependents].map(([key, owners]) => [key, [...owners]]),
+    diagnostics: result.diagnostics, graphDiagnostics: result.graph.diagnostics }))
+  const { graph } = await readFormulaCandidateDetails(details, destination)
+  const linkedId = '\u0000linked-workbook:1:0'
+  const sheetId = destination.sheets[0].id
+  assert.deepEqual([...graph.dependents.get(`${linkedId}!0:0`)], [`${sheetId}!2:4`])
+  // A direct reference to an empty coordinate is still a valid graph target.
+  assert.deepEqual([...graph.dependents.get(`${linkedId}!0:1`)], [`${sheetId}!2:5`])
+
+  const protocolMismatch = { code: 'COMPUTE_PROTOCOL_MISMATCH' }
+  for (const invalid of ['\u0000linked-workbook:2:0!0:0', '\u0000linked-workbook:1:1!0:0', `${linkedId}!0:16384`]) {
+    await assert.rejects(readFormulaCandidateDetails({ ...details, dependents: [[invalid, [`${sheetId}!2:4`]]] }, destination), protocolMismatch)
+  }
+  await assert.rejects(readFormulaCandidateDetails({ ...details, dependencies: [[`${linkedId}!0:0`, []]] }, destination), protocolMismatch)
+  await assert.rejects(readFormulaCandidateDetails(details, { ...destination, externalLinks: undefined }), protocolMismatch)
 })
 
 test('startup respects persisted update mode but cannot grant a source resolver', () => {

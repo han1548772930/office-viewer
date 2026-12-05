@@ -76,6 +76,33 @@ test('rename updates every modeled reference owner while preserving source ident
   assert.equal(planWorksheetRename(next, 'data', "Budget's data", 'owner').changed, false)
 })
 
+test('rename retains a blocked dynamic anchor for manual calculation and discards a stale marker', () => {
+  const workbook = createBlankWorkbook()
+  workbook.calculationMode = 'manual'
+  const host = { ...createBlankSheet('Host'), id: 'host' }
+  const data = { ...createBlankSheet('Data'), id: 'data' }
+  workbook.sheets = [host, data]
+  workbook.activeSheetId = host.id
+  data.cells['0:0'] = createCell(0, 0, 2)
+  const original = '=SEQUENCE(Data!A1)'
+  const blocked = (row, formula, marker) => ({ ...createCell(row, 0, '#SPILL!'), formula, display: '#SPILL!',
+    dataType: 'formula', cachedDataType: 'error', metadata: { formulaError: '#SPILL!', formulaSpillBlocked: marker } })
+  host.cells['0:0'] = blocked(0, original, original)
+  host.cells['1:0'] = createCell(1, 0, 'obstruction')
+  host.cells['2:0'] = blocked(2, '=SUM(Data!A1)', "=SUM('Renamed'!A1)")
+
+  const next = planWorksheetRename(workbook, data.id, 'Renamed', 'owner').workbook
+  const cells = next.sheets[0].cells
+  assert.equal(next.calculationMode, 'manual')
+  assert.equal(cells['0:0'].formula, "=SEQUENCE('Renamed'!A1)")
+  assert.equal(cells['0:0'].metadata.formulaSpillBlocked, cells['0:0'].formula)
+  assert.equal(cells['0:0'].value, '#SPILL!')
+  assert.equal(cells['1:0'].value, 'obstruction')
+  assert.equal(cells['2:0'].formula, "=SUM('Renamed'!A1)")
+  assert.equal(cells['2:0'].metadata.formulaSpillBlocked, undefined)
+  assert.equal(host.cells['0:0'].metadata.formulaSpillBlocked, original)
+})
+
 test.each(['rename', 'remove'])('%s updates surviving shape formula bindings and retires stale derived values', action => {
   const workbook = fixture(), host = workbook.sheets.find(sheet => sheet.id === 'host')
   host.shapes = [createSheetShape(host.id, { id: 'bound-shape', shapeData: { version: 1, formulaBinding: {

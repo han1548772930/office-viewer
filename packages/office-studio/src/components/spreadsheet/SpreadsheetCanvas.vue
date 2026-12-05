@@ -549,16 +549,15 @@ const checkboxControls = computed(() => {
   })
   return { entries, controls: positions.map(position => ({ position, entry: entries.get(position.key)! })) }
 })
-const validationCellPositions = computed(() => {
+const visibleCellPositions = computed(() => {
   const positions = new Map<string, { row: number; column: number }>()
   for (const pane of geometry.value.panes(viewport.value)) for (const row of pane.rows) for (const column of pane.columns) {
     const merge = geometry.value.mergeAt(row, column), position = { row: merge?.startRow ?? row, column: merge?.startColumn ?? column }
     positions.set(cellAddress(position.row, position.column), position)
   }
-  const selected = parseAddress(props.selectedKey)
-  if (selected) positions.set(props.selectedKey, selected)
-  return [...positions.values()]
+  return positions
 })
+const validationCellPositions = computed(() => [...visibleCellPositions.value.values()])
 function groupCellCommentAnchors<T extends SheetCellCommentPoint>(items?: readonly T[]): Map<string, T[]> {
   const result = new Map<string, T[]>()
   for (const item of items ?? []) {
@@ -593,8 +592,12 @@ watch([() => props.sheet.id, () => props.workbookId, () => props.currentUserId, 
 const validationFeedbackCells = computed(() => props.validationFeedback?.(validationCellPositions.value) ?? new Map())
 const validationTagOptionCells = computed(() => props.validationTagOptions?.(validationCellPositions.value) ?? new Map())
 const selectedValidationFeedback = computed(() => {
-  const position = parseAddress(props.selectedKey), merge = position && geometry.value.mergeAt(position.row, position.column)
-  return position ? validationFeedbackCells.value.get(cellAddress(merge?.startRow ?? position.row, merge?.startColumn ?? position.column)) : undefined
+  const position = parseAddress(props.selectedKey)
+  if (!position) return
+  const merge = geometry.value.mergeAt(position.row, position.column)
+  const row = merge?.startRow ?? position.row, column = merge?.startColumn ?? position.column, key = cellAddress(row, column)
+  return visibleCellPositions.value.has(key) ? validationFeedbackCells.value.get(key)
+    : props.validationFeedback?.([{ row, column }]).get(key)
 })
 const hoveredValidationKey = ref<string>(), dismissedValidationPrompt = ref<string>()
 let validationHoverCandidate: string | undefined, validationHoverTimer: ReturnType<typeof setTimeout> | undefined
@@ -1107,6 +1110,9 @@ const sheetViews = new Map<string, { left: number; top: number }>()
 const sheetViewKey = computed(() => JSON.stringify([props.workbookId, props.sheet.id]))
 let viewportRestorePending = false, viewportRestoreRequest = 0
 let viewportReveal: { view: string; address: string } | undefined
+let pendingScroll: Pick<GridViewport, 'scrollLeft' | 'scrollTop'> | undefined
+let wheelRemainderX = 0, wheelRemainderY = 0
+let lastRenderedScene: ReturnType<typeof composeSpreadsheetScene> | undefined
 let surface: RenderSurface | undefined, observer: ResizeObserver | undefined, frame = 0, disposed = false, active = true, dragging = false
 let dprQuery: MediaQueryList | undefined
 let fillDrag: { source: GridRange; context: SheetFillGestureContext; startPosition: { x: number; y: number }; moved: boolean; target?: { row: number; column: number } } | undefined
@@ -1143,9 +1149,12 @@ function renderOverlayFrame(): void {
 function draw() {
   frame = 0
   if (disposed || !active || document.hidden || !surface) return
+  applyPendingScroll()
   const copying = (!!props.copyRange && !props.editingKey || props.formatPainter?.sourceSheetId === props.sheet.id) && !reducedMotion.value && !document.hidden
   if (copying) copyDashOffset.value = nextSheetCopyDashOffset(copyDashOffset.value)
-  surface.render(scene.value)
+  const rendered = scene.value
+  surface.render(rendered)
+  lastRenderedScene = rendered
   if (viewport.value.width > 0 && viewport.value.height > 0) root.value?.dispatchEvent(new CustomEvent('office-canvas-rendered', { bubbles: true }))
   if ((dragging || fillDrag?.moved || headerDrag.value?.moved || headerSelectionDrag || formulaReferencePress) && lastPointer && scroller.value) {
     const referenceAxis = formulaReferencePress?.start.kind
@@ -1164,7 +1173,7 @@ function draw() {
       if (scroll.resetTop) scroller.value.scrollTop = 0
       scroller.value.scrollBy(scroll.dx, scroll.dy)
       if (oldLeft !== scroller.value.scrollLeft || oldTop !== scroller.value.scrollTop) {
-        onScroll()
+        syncScrollViewport()
         if (formulaReferencePress) updateFormulaReferenceDrag(lastPointer)
         else if (fillDrag) updateFillDragTarget(lastPointer)
         else if (axis) updateHeaderGesture(lastPointer)
@@ -1181,6 +1190,7 @@ function draw() {
 function resize() {
   if (!active || !scroller.value || viewportRestorePending) return
   const width = scroller.value.clientWidth, height = scroller.value.clientHeight
+  pendingScroll = undefined
   if (width !== viewport.value.width || height !== viewport.value.height
     || scroller.value.scrollLeft !== viewport.value.scrollLeft || scroller.value.scrollTop !== viewport.value.scrollTop) {
     viewport.value = { ...viewport.value, width, height, scrollLeft: scroller.value.scrollLeft, scrollTop: scroller.value.scrollTop }
@@ -1201,10 +1211,23 @@ function onScroll() {
   // KeepAlive detaches the DOM and can reset its native scroll offsets. Those
   // inactive events must not replace the worksheet's last visible viewport.
   if (!active || !scroller.value || viewportRestorePending) return
-  const left = scroller.value.scrollLeft, top = scroller.value.scrollTop
-  if (left !== viewport.value.scrollLeft || top !== viewport.value.scrollTop) viewport.value = { ...viewport.value, scrollLeft: left, scrollTop: top }
-  rememberViewport(left, top)
+  const { scrollLeft, scrollTop } = scroller.value
+  const previous = pendingScroll ?? viewport.value
+  if (scrollLeft === previous.scrollLeft && scrollTop === previous.scrollTop) return
+  pendingScroll = { scrollLeft, scrollTop }
+  rememberViewport(scrollLeft, scrollTop)
   queueRender()
+}
+function applyPendingScroll(): void {
+  const scroll = pendingScroll
+  if (!scroll) return
+  pendingScroll = undefined
+  const view = viewport.value
+  if (scroll.scrollLeft !== view.scrollLeft || scroll.scrollTop !== view.scrollTop) viewport.value = { ...view, ...scroll }
+}
+function syncScrollViewport(): void {
+  onScroll()
+  applyPendingScroll()
 }
 function rememberViewport(left: number, top: number) {
   const zoom = viewport.value.zoom
@@ -1217,11 +1240,13 @@ function restoreViewport() {
   scroller.value.scrollLeft = (view?.left ?? 0) * zoom
   scroller.value.scrollTop = (view?.top ?? 0) * zoom
   resize()
-  onScroll()
+  rememberViewport(scroller.value.scrollLeft, scroller.value.scrollTop)
 }
 function scheduleViewportRestore() {
   const request = ++viewportRestoreRequest
   viewportRestorePending = true
+  pendingScroll = undefined
+  wheelRemainderX = wheelRemainderY = 0
   void nextTick(() => {
     if (request !== viewportRestoreRequest) return
     viewportRestorePending = false
@@ -1238,6 +1263,7 @@ function scrollEmbeddedHost(value: { deltaX: number; deltaY: number; deltaMode: 
   const scaleX = value.deltaMode === 1 ? 24 : value.deltaMode === 2 ? viewport.value.width : 1
   const scaleY = value.deltaMode === 1 ? 24 : value.deltaMode === 2 ? viewport.value.height : 1
   scroller.value.scrollBy(value.deltaX * scaleX, value.deltaY * scaleY)
+  onScroll()
 }
 
 interface CellLinkHit { key: string; offset?: number; tooltip?: string; target: string; display: string; x: number; y: number }
@@ -1695,6 +1721,7 @@ function updateHeaderGesture(position: { x: number; y: number }, copy?: boolean)
 }
 function fillGestureContext(): SheetFillGestureContext {
   return { sheetId: props.sheet.id, workbookRevision: props.workbookRevision, selectedKey: props.selectedKey,
+    workbookHistoryGeneration: props.workbookHistoryGeneration,
     selectedRanges: props.selectedRanges ?? [], editingKey: props.editingKey, editSessionId: inputSessionId() }
 }
 function updateFillDragTarget(position: { x: number; y: number }): void {
@@ -1754,7 +1781,7 @@ function onEditorFillPointerDown(event: PointerEvent): void {
   void nextTick(() => {
     if (pendingFillPress !== press || gesturePointerId !== press.pointerId) return
     pendingFillPress = undefined
-    if (!active || disposed || composing.value || props.formatPainter || !root.value
+    if (!active || disposed || props.readOnly || composing.value || props.formatPainter || !root.value
       || !canResumeSheetFillGesture(press.origin, accepted, fillGestureContext())) {
       clearPointerGesture(); return
     }
@@ -2409,31 +2436,54 @@ function onShapeHandleFocusOut(event: FocusEvent): void {
   if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget)) { shapeHandles.cancel(true); smartArtCanvas.focusOut() }
 }
 function onWheel(event: WheelEvent) {
-  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
+  if (!active || event.defaultPrevented || officeEmbedHasInnerBoundary(root.value, event.target)) return
+  const target = event.target instanceof Element ? event.target : undefined
   if (active && event.ctrlKey && !props.editingKey && root.value?.contains(document.activeElement)
-    && !(event.target instanceof Element && event.target.closest('input, textarea, [role="slider"]'))) {
+    && !target?.closest('input, textarea, [role="slider"]')) {
     event.preventDefault()
     const next = sheetZoomPercent(sheetWheelZoomRatio(props.zoom / 100, event))
     if (next !== props.zoom) emit('zoom', next)
     return
   }
-  if (props.readOnly) return
-  if (richTextEditorScene.value && !composing.value && (event.target as HTMLElement).closest('.canvas-cell-input')) {
+  if (!props.readOnly && target?.closest('.canvas-cell-input') && !composing.value && richTextEditorScene.value) {
     event.preventDefault()
     const scale = event.deltaMode === 1 ? editFont.value.lineHeight : event.deltaMode === 2 ? editLayout.value?.clip.height ?? 1 : 1
     scrollRichEditor(editorScroll.value.left + (event.deltaX || (event.shiftKey ? event.deltaY : 0)) * scale,
       editorScroll.value.top + (event.shiftKey ? 0 : event.deltaY * scale))
     return
   }
-  if ((event.target as HTMLElement).closest('input, textarea')) return
-  const position = point(event)
-  const drawingHit = drawingCanvas.pick(position)
-  if (drawingHit?.leaf.kind === 'chart') { emitChartEvent(event, drawingHit); return }
-  const content = drawingContentPoint(position, drawingHit)
-  const hit = hitTestSlicerObjects(drawingHit ? slicerLayouts.value.filter(layout => layout.id === drawingHit.leaf.id) : slicerLayouts.value, content.x, content.y)
-  if (!hit) return
+  if (target?.closest('input, textarea')) return
+  if (!props.readOnly && (props.drawingScene?.objects.length || props.slicers?.length)) {
+    const position = point(event), drawingHit = drawingCanvas.pick(position)
+    if (drawingHit?.leaf.kind === 'chart') emitChartEvent(event, drawingHit)
+    else if (props.slicers?.length) {
+      const content = drawingContentPoint(position, drawingHit)
+      const hit = hitTestSlicerObjects(drawingHit ? slicerLayouts.value.filter(layout => layout.id === drawingHit.leaf.id) : slicerLayouts.value, content.x, content.y)
+      if (hit) { scrollSlicerWheel(event, hit.id); return }
+    }
+  }
+  const scroll = scroller.value
+  if (!scroll || viewportRestorePending || !event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || !target || !scroll.contains(target)) return
+  // The worksheet owns wheel movement, like the fixed ONLYOFFICE controller
+  // ffj/auc/$tc. Native scrollbar drags still reach onScroll through the DOM.
+  const mode = event.deltaMode
+  const scaleX = mode === 1 ? 24 : mode === 2 ? viewport.value.width : 1
+  const scaleY = mode === 1 ? 24 : mode === 2 ? viewport.value.height : 1
+  const horizontal = event.shiftKey && event.deltaX === 0
+  const left = wheelRemainderX + (horizontal ? event.deltaY : event.deltaX) * scaleX
+  const top = wheelRemainderY + (horizontal ? 0 : event.deltaY) * scaleY
+  if (!Number.isFinite(left) || !Number.isFinite(top)) return
   event.preventDefault()
-  const layout = slicerLayouts.value.find(item => item.id === hit.id)
+  const dx = Math.trunc(left), dy = Math.trunc(top)
+  wheelRemainderX = left - dx; wheelRemainderY = top - dy
+  if (dx || dy) {
+    scroll.scrollBy({ left: dx, top: dy, behavior: 'instant' })
+    onScroll()
+  }
+}
+function scrollSlicerWheel(event: WheelEvent, id: string): void {
+  event.preventDefault()
+  const layout = slicerLayouts.value.find(item => item.id === id)
   if (!layout || !event.deltaY) return
   if (layout.model.type === 'timeline') {
     const step = Math.max(1, Math.round(Math.abs(event.deltaY) / 100))
@@ -2599,7 +2649,7 @@ function ensureVisible(address: string) {
   if (!cell || !scroll) return
   const next = geometry.value.scrollForCell(cell.row, cell.column, viewport.value)
   scroll.scrollLeft = next.scrollLeft; scroll.scrollTop = next.scrollTop
-  onScroll()
+  syncScrollViewport()
 }
 function focus() { root.value?.focus({ preventScroll: true }) }
 const screenshotError = ref('')
@@ -2667,7 +2717,7 @@ watch(() => props.readOnly, value => {
   contextMenuOpen.value = false; drawingContextOpen.value = false; pasteOptionsOpen.value = false
   editorFocusRequest++; editorHasPendingFocus = false; composing.value = false
 }, { flush: 'sync' })
-watch(scene, queueRender)
+watch(scene, current => { if (current !== lastRenderedScene) queueRender() })
 watch([() => props.workbookId, () => props.sheet.id, () => props.workbookRevision, () => props.workbookHistoryGeneration, () => props.currentUserId], () => { contextMenuOpen.value = false })
 watch(() => [geometry.value.headerWidth, geometry.value.headerHeight] as const, ([headerWidth, headerHeight]) => {
   if (viewport.value.headerWidth !== headerWidth || viewport.value.headerHeight !== headerHeight) {
@@ -2694,7 +2744,7 @@ watch([sheetViewKey, () => geometry.value.frozenRows, () => geometry.value.froze
   if (id !== previousId || !active || !scroller.value) return
   if (columns !== previousColumns || firstColumn !== previousFirstColumn) scroller.value.scrollLeft = 0
   if (rows !== previousRows || firstRow !== previousFirstRow) scroller.value.scrollTop = 0
-  onScroll()
+  syncScrollViewport()
 })
 watch(fullSize, () => { void nextTick(resize) })
 watch([sheetViewKey, () => props.zoom], ([key], [previousKey]) => {
@@ -2741,7 +2791,7 @@ watch(() => [props.workbookId, props.sheet.id, props.sheet.freeze?.rows ?? 0, pr
   // after a model change, so cancellation/permissions never move the viewport.
   if (next[2] !== previous[2] || next[4] !== previous[4]) scroller.value.scrollTop = 0
   if (next[3] !== previous[3] || next[5] !== previous[5]) scroller.value.scrollLeft = 0
-  onScroll()
+  syncScrollViewport()
 }, { flush: 'post' })
 watch([() => props.slicers?.[0]?.model.unitId, () => props.currentUserId], () => {
   resetSlicerInteraction()
@@ -2771,8 +2821,11 @@ watch(viewport, () => {
   if (slicerLevelPress && !currentSlicerControl(slicerLevelPress)) slicerLevelPress = undefined
 }, { flush: 'sync' })
 watch([() => props.sheet, () => props.workbookRevision, () => props.workbookHistoryGeneration, () => props.readOnly, () => props.editingKey, () => props.editSessionId], () => {
-  // The synchronous commit updates these props together. Validate its acknowledgement after that flush.
+  // The commit acknowledgement is checked after Vue publishes the edit props.
+  // The resulting workbook view can be published again at the same revision.
   if (pendingFillPress && pendingFillPress.origin.sheetId === props.sheet.id) return
+  if (fillDrag && props.workbookRevision !== undefined && !props.readOnly
+    && sheetFillGestureStillCurrent(fillDrag.context, fillGestureContext())) return
   clearPointerGesture()
   if (slicerMenuGesture && !currentSlicerControl(slicerMenuGesture)) closeSlicerLevel()
 }, { flush: 'sync' })
@@ -2831,7 +2884,10 @@ onDeactivated(() => {
   pasteOptionsOpen.value = false
   drawingContextOpen.value = false
   resetSlicerInteraction()
-  if (!viewportRestorePending) rememberViewport(viewport.value.scrollLeft, viewport.value.scrollTop)
+  const scroll = pendingScroll ?? viewport.value
+  if (!viewportRestorePending) rememberViewport(scroll.scrollLeft, scroll.scrollTop)
+  pendingScroll = undefined
+  lastRenderedScene = undefined
   active = false
   cancelAnimationFrame(frame); frame = 0
   clearPointerGesture()

@@ -1322,12 +1322,8 @@ fn worksheet_xml(
             ));
         }
     }
-    cells.sort_by_key(|cell| {
-        (
-            cell.row.unwrap_or(0),
-            cell.col.unwrap_or(0),
-            cell.id.clone(),
-        )
+    cells.sort_by(|left, right| {
+        (left.row, left.col, left.id.as_str()).cmp(&(right.row, right.col, right.id.as_str()))
     });
     let limited_borders = cells.iter().filter(|cell| {
         let Some(border) = cell.style.as_ref().and_then(|s| s.border.as_ref()).and_then(Value::as_object) else { return false; };
@@ -1407,15 +1403,8 @@ fn worksheet_xml(
     out.push_str(&outline.format_xml(&axis.format_xml())?);
     out.push_str(&outline.columns_xml(&axis.columns_xml_with_styles(&styles.columns))?);
     out.push_str("<sheetData>");
-    let mut by_row = BTreeMap::<u32, Vec<CellInput>>::new();
-    for cell in cells {
-        by_row.entry(cell.row.unwrap_or(0)).or_default().push(cell);
-    }
-    let hidden_rows = auto_filter::hidden_rows(sheet);
-    for row in &hidden_rows {
-        by_row.entry(*row).or_default();
-    }
-    let mut cell_rows = by_row.into_iter().peekable();
+    let mut cells = cells.into_iter().peekable();
+    let mut hidden_rows = auto_filter::hidden_rows(sheet).into_iter().peekable();
     let mut dimension_rows = axis.extra_row_indices().peekable();
     // Standard SpreadsheetML needs a row element for each manually hidden row;
     // stream spans into the XML without constructing a million-row lookup map.
@@ -1423,7 +1412,8 @@ fn worksheet_xml(
     let mut outline_rows = outline.row_indices().peekable();
     let mut styled_rows = styles.row_indices().peekable();
     while let Some(row) = [
-        cell_rows.peek().map(|(row, _)| *row),
+        cells.peek().and_then(|cell| cell.row),
+        hidden_rows.peek().copied(),
         dimension_rows.peek().copied(),
         manual_hidden_rows.peek().copied(),
         outline_rows.peek().copied(),
@@ -1433,11 +1423,6 @@ fn worksheet_xml(
     .flatten()
     .min()
     {
-        let mut row_cells = if cell_rows.peek().is_some_and(|(index, _)| *index == row) {
-            cell_rows.next().unwrap().1
-        } else {
-            Vec::new()
-        };
         if dimension_rows.peek() == Some(&row) {
             dimension_rows.next();
         }
@@ -1450,8 +1435,7 @@ fn worksheet_xml(
         if styled_rows.peek() == Some(&row) {
             styled_rows.next();
         }
-        row_cells.sort_by_key(|cell| cell.col.unwrap_or(0));
-        let hidden = hidden_rows.contains(&row)
+        let hidden = hidden_rows.next_if_eq(&row).is_some()
             || axis.manual_row_hidden(row)
             || outline.row_hidden(row)
             || axis.row_size(row).height == 0.0;
@@ -1467,11 +1451,13 @@ fn worksheet_xml(
             attrs.push_str(" hidden=\"0\"");
         }
         out.push_str(&format!("<row{attrs}>"));
-        for cell in row_cells {
-            out.push_str(&cell_xml(&cell, registry, sheet_index, warnings));
+        while let Some(cell) = cells.peek().filter(|cell| cell.row == Some(row)) {
+            out.push_str(&cell_xml(cell, registry, sheet_index, warnings));
+            let _ = cells.next();
         }
         out.push_str("</row>");
     }
+    drop(cells);
     out.push_str("</sheetData>");
     if let Some(protection) = &sheet.native_protection {
         out.push_str(&protection.to_xml().map_err(ExportError::invalid)?);
@@ -1480,6 +1466,7 @@ fn worksheet_xml(
         office_io_common::sheet_editable_ranges::write(&sheet.native_editable_ranges)
             .map_err(ExportError::invalid)?;
     out.push_str(&editable_ranges);
+    let filter_start = out.len();
     out.push_str(&native_compat::worksheet_filter_and_sort_xml(
         sheet,
         workbook,
@@ -1487,6 +1474,7 @@ fn worksheet_xml(
         registry,
         warnings,
     )?);
+    let filter_end = out.len();
     let mut merges = sheet
         .merged_ranges
         .iter()
@@ -1539,7 +1527,8 @@ fn worksheet_xml(
         out.push_str(&format!("<drawing r:id=\"{}\"/>", esc(rel_id)));
     }
     out.push_str(&print::worksheet_legacy_xml(sheet));
-    let axis_extension = axis.extension_xml(sheet, &out, registry)?;
+    let axis_extension =
+        axis.extension_xml(sheet, &out, &out[filter_start..filter_end], registry)?;
     let outline_extension = outline.extension_xml(sheet, &out)?;
     let validation_extension = data_validation::extension_xml(sheet, &validation)?;
     let mut extensions = sparkline::write_xml(&sheet.name, &sheet.cells, warnings)?;
@@ -4071,6 +4060,62 @@ mod tests {
         }
         assert!(!worksheet.contains("<row r=\"3\" hidden=\"1\">"));
         assert!(worksheet.find("</sheetData>").unwrap() < worksheet.find("<autoFilter ").unwrap());
+        let fingerprint = office_io_common::worksheet_filter_fingerprint(&worksheet)
+            .expect("exported worksheet has a valid native filter");
+        assert!(
+            worksheet.contains(&format!(
+                "&quot;filterFingerprint&quot;:&quot;{fingerprint}&quot;"
+            )),
+            "the axis snapshot fingerprint must match the native filter in the finished worksheet"
+        );
+    }
+
+    #[test]
+    fn exports_ordered_cells_and_rows_without_cells() {
+        let (worksheet, _) = exported_filter_sheet(serde_json::json!({
+            "kind": "workbook",
+            "sheets": [{
+                "id": "data", "name": "Rows",
+                "cells": {
+                    "B10": {"value": 90},
+                    "B2": {"value": 7},
+                    "1:0": {"id": "same", "value": 2},
+                    "A2": {"id": "same", "value": 3},
+                    "alias": {"id": "first", "row": 1, "col": 0, "value": 1}
+                },
+                "hiddenRows": [8],
+                "rowHeights": {"3": 32},
+                "autoFilter": {
+                    "range": {"startRow": 0, "startCol": 0, "endRow": 9, "endCol": 1},
+                    "filteredRows": [5, 8]
+                }
+            }]
+        }));
+        let (_, after_sheet_data) = worksheet
+            .split_once("<sheetData>")
+            .expect("worksheet contains a sheetData element");
+        let (sheet_data, _) = after_sheet_data
+            .split_once("</sheetData>")
+            .expect("sheetData element is closed");
+        assert!(
+            sheet_data.starts_with(concat!(
+                "<row r=\"2\">",
+                "<c r=\"A2\" t=\"n\"><v>1</v></c>",
+                "<c r=\"A2\" t=\"n\"><v>2</v></c>",
+                "<c r=\"A2\" t=\"n\"><v>3</v></c>",
+                "<c r=\"B2\" t=\"n\"><v>7</v></c></row>",
+                "<row r=\"4\" ht=\"24\""
+            )),
+            "cells stay ordered by row, column and ID, with stable order for ties: {sheet_data}"
+        );
+        assert!(
+            sheet_data.ends_with(concat!(
+                "<row r=\"6\" hidden=\"1\"></row>",
+                "<row r=\"9\" hidden=\"1\"></row>",
+                "<row r=\"10\"><c r=\"B10\" t=\"n\"><v>90</v></c></row>"
+            )),
+            "filter-hidden and manually hidden empty rows are emitted once: {sheet_data}"
+        );
     }
 
     #[test]

@@ -147,7 +147,7 @@ test('XML import previews repeated nodes and creates a populated worksheet with 
   const dialog = page.getByRole('dialog', { name: '从 XML 导入', exact: true })
   await dialog.locator('input[type=file]').setInputFiles({ name: 'records.xml', mimeType: 'application/xml',
     buffer: Buffer.from('<data><item><name>North</name><amount>42</amount></item><item><name>=1+1</name><amount>7</amount></item></data>') })
-  await option(page, dialog.getByRole('combobox', { name: 'XML 导入目标', exact: true }), '新工作表')
+  await option(page, dialog.getByRole('combobox', { name: '导入目标', exact: true }), '新工作表')
   await dialog.getByRole('textbox', { name: 'XML 新工作表名称', exact: true }).fill('XML Data')
   await dialog.getByRole('button', { name: '读取并预览', exact: true }).click()
   await expect(dialog.getByRole('button', { name: '导入', exact: true })).toBeEnabled()
@@ -167,13 +167,14 @@ test('ordinary XML date order is explicit and the selected order survives the pr
   await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
   await ribbon.getByRole('button', { name: '从 XML 导入', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '从 XML 导入', exact: true })
-  await option(page, dialog.getByRole('combobox', { name: 'XML 导入目标', exact: true }), '新工作表')
-  await option(page, dialog.getByRole('combobox', { name: 'XML 日期顺序', exact: true }), '日 / 月 / 年')
+  await option(page, dialog.getByRole('combobox', { name: '导入目标', exact: true }), '新工作表')
+  await option(page, dialog.getByRole('combobox', { name: '日期识别', exact: true }), '日 / 月 / 年')
   await dialog.locator('input[type=file]').setInputFiles({ name: 'regional.xml', mimeType: 'application/xml',
     buffer: Buffer.from('<data><item><date>01.02.2024</date></item><item><date>29.02.2023</date></item></data>') })
   await dialog.getByRole('button', { name: '读取并预览', exact: true }).click()
   await expect(dialog.getByRole('button', { name: '导入', exact: true })).toBeEnabled()
   await dialog.getByRole('button', { name: '导入', exact: true }).click()
+  await expect(dialog).toBeHidden()
   const book = await snapshot(page), sheet = book.sheets.find(sheet => sheet.id === book.activeSheetId)!
   expect(sheet.cells['1:0']?.value).toBe((Date.UTC(2024, 1, 1) - Date.UTC(1899, 11, 30)) / 86400000)
   expect(sheet.cells['1:0']?.style.numberFormat).toBe('dd.mm.yyyy')

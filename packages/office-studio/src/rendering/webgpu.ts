@@ -348,7 +348,22 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
       }
       evict(textCache); evict(imageCache, source => imageVersions.delete(source))
     },
-    dispose() { if (disposed) return; disposed = true; document.fonts?.removeEventListener('loadingdone', fontsChanged); fontsChanged(); imageCache.forEach(entry => entry.texture.destroy()); imageCache.clear(); imageVersions.clear(); patternCache.forEach(entry => entry.texture.destroy()); patternCache.clear(); whiteTexture.destroy(); buffer?.destroy(); context.unconfigure(); device.destroy() },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      document.fonts?.removeEventListener('loadingdone', fontsChanged)
+      releaseBackground()
+      fontsChanged()
+      for (const entry of imageCache.values()) entry.texture.destroy()
+      imageCache.clear()
+      imageVersions.clear()
+      for (const entry of patternCache.values()) entry.texture.destroy()
+      patternCache.clear()
+      whiteTexture.destroy()
+      buffer?.destroy()
+      context.unconfigure()
+      device.destroy()
+    },
   }
   return driver
 }

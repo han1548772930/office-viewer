@@ -68,3 +68,12 @@ test('an active drag requires its original content revision, logical selection, 
   assert.equal(sheetFillGestureStillCurrent(origin, { ...ready(), selectedKey: 'B1' }), false)
   assert.equal(sheetFillGestureStillCurrent(origin, { ...ready(), editingKey: 'A1', editSessionId: 'new-edit' }), false)
 })
+
+test('a workbook replacement invalidates the gesture even if its sheet and revision match', () => {
+  const owner = { ...ready(), workbookHistoryGeneration: 3 }
+  const replacement = { ...owner, workbookHistoryGeneration: 4 }
+  const acknowledgement = { ...committed, workbookHistoryGeneration: 3 }
+  assert.equal(canResumeSheetFillGesture(editing(), acknowledgement, owner), true)
+  assert.equal(canResumeSheetFillGesture(editing(), acknowledgement, replacement), false)
+  assert.equal(sheetFillGestureStillCurrent(owner, replacement), false)
+})

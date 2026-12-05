@@ -32,7 +32,7 @@ function parserFailure(error: unknown): ParserError {
     message: data.message, details: data.details ?? undefined }])
 }
 export interface OfficeParserClient {
-  parse(file: File, options?: ImportOptions): Promise<ImportedOfficeModel>
+  parse(file: Pick<File, 'name' | 'size' | 'arrayBuffer'>, options?: ImportOptions): Promise<ImportedOfficeModel>
   dispose(): void
 }
 /** Each owner gets its own cancellable Worker. Attachment preview must never
@@ -116,7 +116,7 @@ function ensureWorker(): Worker {
   return instance
 }
 
-async function parse(file: File, options: ImportOptions = {}): Promise<ImportedOfficeModel> {
+async function parse(file: Parameters<OfficeParserClient['parse']>[0], options: ImportOptions = {}): Promise<ImportedOfficeModel> {
   if (disposed) throw new ParserError('DISPOSED', '解析任务所有者已释放')
   if (options.signal?.aborted) throw new ParserError('CANCELLED', '已取消解析')
   if (!Number.isSafeInteger(file.size) || file.size <= 0) throw new ParserError('EMPTY_FILE', '文件为空或大小无效')
@@ -162,4 +162,8 @@ return { parse, dispose() { if (!disposed) { disposed = true; terminate(new Pars
 }
 let applicationParser = createOfficeParserClient()
 export function parseOfficeFile(file: File, options: ImportOptions = {}): Promise<ImportedOfficeModel> { return applicationParser.parse(file, options) }
+/** The caller owns the whole buffer and relinquishes it to the parser Worker. */
+export function parseOwnedOfficeBuffer(fileName: string, bytes: ArrayBuffer, options: ImportOptions): Promise<ImportedOfficeModel> {
+  return applicationParser.parse({ name: fileName, size: bytes.byteLength, arrayBuffer: async () => bytes }, options)
+}
 export function resetParser(): void { applicationParser.dispose(); applicationParser = createOfficeParserClient() }

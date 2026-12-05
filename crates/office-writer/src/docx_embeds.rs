@@ -184,7 +184,7 @@ pub(super) fn inline(
         ));
     }
     let package: native::Package =
-        serde_json::from_value(source.get("package").cloned().unwrap_or(Value::Null))
+        serde::Deserialize::deserialize(source.get("package").unwrap_or(&Value::Null))
             .map_err(|error| ExportError::invalid(error.to_string()))?;
     shape_writer::bind_story_resources(context, &mut root, &package)?;
     let anchor = EmbeddedAnchor::from_metadata(metadata, "officeEmbeddedDocInline")

@@ -153,7 +153,7 @@ fn preserve_source(
         .map_err(ExportError::invalid)?;
     if let Some(raw) = source.get("nativePackage") {
         let package: office_io_common::document_drawing_package::Package =
-            serde_json::from_value(raw.clone())
+            serde::Deserialize::deserialize(raw)
                 .map_err(|error| ExportError::invalid(error.to_string()))?;
         let mut native = office_io_common::conditional_format_xml::parse(&node.render(None))
             .map_err(ExportError::invalid)?;

@@ -53,7 +53,12 @@ pub(super) fn picture(context:&mut WriteContext<'_>,owner:&Value,native_id:u32)-
     if let Some(source)=source{
         if let Some(current)=source.get("sheetImageSource").and_then(|source|source.get("anchorXml")).and_then(Value::as_str){
             let mut original=xml::parse(current).map_err(ExportError::invalid)?;
-            if let Some(package)=source.get("package"){let package:office_io_common::document_drawing_package::Package=serde_json::from_value(package.clone()).map_err(|error|invalid(&error.to_string()))?;native_package::bind(context,&mut original,&package,native_id)?;}
+            if let Some(source_package) = source.get("package") {
+                let package: office_io_common::document_drawing_package::Package =
+                    serde::Deserialize::deserialize(source_package)
+                        .map_err(|error| invalid(&error.to_string()))?;
+                native_package::bind(context, &mut original, &package, native_id)?;
+            }
             let old=original.children.iter().find(|node|shapes::native::drawing(node,"pic")).ok_or_else(||invalid("retained document image has no actual picture"))?;let mut old=original.detached_child(old);
             let next=picture.children.iter().find(|node|shapes::native::drawing(node,"spPr")).ok_or_else(||invalid("picture projection has no geometry"))?;
             if let Some(properties)=old.children.iter_mut().find(|node|shapes::native::drawing(node,"spPr")){properties.replace_children(|node|shapes::native::main(node,"xfrm"),next.children.iter().filter(|node|shapes::native::main(node,"xfrm")).cloned().collect());}

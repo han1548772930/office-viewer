@@ -117,7 +117,7 @@ export class FormulaRecalculationService {
       if (candidateWorkbook.id !== options.documentId) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式候选工作簿标识不匹配')
       const details: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(output.detailsBytes))
       check()
-      const parsed = await readFormulaCandidateDetails(details, candidateWorkbook, check)
+      const parsed = await readFormulaCandidateDetails(details, workbook, check)
       const recalculatedCells: FormulaCellAddress[] = []
       const seen = new Set<string>()
       for (let index = 0; index < output.calculatedPositions.length; index += 3) {

@@ -30,7 +30,7 @@ function toggle(column: number, checked: boolean) { selected.value = checked ? [
           <Radio :value="false">保持当前选区</Radio>
         </RadioGroup>
       </FormItem>
-      <FormItem label="标题" name="hasHeader">
+      <FormItem name="hasHeader">
         <Checkbox v-model:checked="hasHeader" :disabled="disabled || request.table">数据包含标题行</Checkbox>
       </FormItem>
       <FormItem label="用于判断重复的列" name="columns">

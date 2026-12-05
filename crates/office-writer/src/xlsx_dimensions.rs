@@ -230,9 +230,22 @@ impl WorksheetAxisPlan {
         }
         output.push_str("</cols>"); output
     }
-    pub fn extension_xml(&self, sheet: &SheetInput, worksheet: &str, registry: &super::StyleRegistry) -> Result<String, ExportError> {
+    pub fn extension_xml(
+        &self,
+        sheet: &SheetInput,
+        worksheet: &str,
+        filter_xml: &str,
+        registry: &super::StyleRegistry,
+    ) -> Result<String, ExportError> {
         let fingerprint = worksheet_axis_fingerprint(worksheet).map_err(ExportError::invalid)?;
-        let filter_fingerprint = worksheet_filter_fingerprint_with_colors(worksheet, |node| super::auto_filter::color_signature(node, registry)).map_err(ExportError::invalid)?;
+        let namespace = super::MAIN_NS;
+        let filter_projection =
+            format!("<worksheet xmlns=\"{namespace}\">{filter_xml}</worksheet>");
+        let filter_fingerprint =
+            worksheet_filter_fingerprint_with_colors(&filter_projection, |node| {
+                super::auto_filter::color_signature(node, registry)
+            })
+            .map_err(ExportError::invalid)?;
         let numeric = |spans: &[AxisSpanInput<f64>]| spans.iter().map(|span| json!({ "start": span.start, "end": span.end, "value": span.value })).collect::<Vec<_>>();
         let points = |values: &BTreeMap<String, f64>| values.iter().map(|(key, size)| json!({ "index": parse_index(key).unwrap(), "size": size })).collect::<Vec<_>>();
         let state = json!({
