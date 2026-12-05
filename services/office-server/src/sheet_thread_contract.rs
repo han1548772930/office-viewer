@@ -5,7 +5,11 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::error::{ApiError, Result};
+use crate::{
+    error::{ApiError, Result},
+    mutations,
+    protocol::{Mutation, Segment},
+};
 
 const MAX_MESSAGES: usize = 100_000;
 
@@ -148,4 +152,105 @@ pub(crate) fn validate_sheet(sheet: &Value, messages: &mut BTreeSet<String>) -> 
         }
     }
     Ok(())
+}
+
+/// Comment rights never authorize a structural change, including moving a
+/// thread, changing its anchor, or changing a cell in the same transaction.
+pub(crate) fn direct_comment(mutation: &Mutation) -> bool {
+    use Segment::{Id, Key};
+    let [Key(sheets), Id(_), Key(threads), rest @ ..] = mutations::path(mutation).as_slice() else {
+        return false;
+    };
+    if sheets != "sheets" || threads != "cellThreads" {
+        return false;
+    }
+    match (mutation, rest) {
+        (Mutation::Insert { .. }, []) | (Mutation::Remove { .. }, [Id(_)]) => true,
+        (Mutation::Set { .. }, [Id(_), Key(field)]) => field == "resolved",
+        (Mutation::Insert { .. }, [Id(_), Key(field)])
+        | (Mutation::Remove { .. }, [Id(_), Key(field), Id(_)]) => field == "replies",
+        (_, [Id(_), Key(root), tail @ ..]) if root == "root" => message_body(mutation, tail),
+        (_, [Id(_), Key(replies), Id(_), tail @ ..]) if replies == "replies" => {
+            message_body(mutation, tail)
+        }
+        _ => false,
+    }
+}
+
+/// Changes to thread content require honoring an explicit Comment denial even
+/// when the client also writes a cell. Structural anchor remaps remain edits.
+pub(crate) fn writes_comment_content(mutation: &Mutation) -> bool {
+    use Segment::{Id, Key};
+    let path = mutations::path(mutation);
+    let [Key(sheets), Id(_), Key(threads), rest @ ..] = path.as_slice() else {
+        return false;
+    };
+    if sheets != "sheets" || threads != "cellThreads" {
+        return false;
+    }
+    match (mutation, rest) {
+        (Mutation::Set { .. }, [Id(_), Key(field)]) if matches!(field.as_str(), "row" | "col") => {
+            false
+        }
+        (Mutation::Move { from_path, .. }, [])
+            if from_path.as_ref().is_none_or(|from| from == path) =>
+        {
+            false
+        }
+        _ => true,
+    }
+}
+
+fn message_body(mutation: &Mutation, path: &[Segment]) -> bool {
+    use Segment::Key;
+    match path {
+        [Key(field)] if field == "text" => {
+            matches!(mutation, Mutation::Text { .. } | Mutation::Set { .. })
+        }
+        [Key(field), ..] if field == "mentions" => !matches!(mutation, Mutation::Move { .. }),
+        _ => false,
+    }
+}
+
+fn authored_by(message: &Value, user: &str) -> bool {
+    message["author"]["providerId"] == "OfficeViewer" && message["author"]["userId"] == user
+}
+
+/// An independent Comment grant cannot impersonate a workbook or service user.
+pub(crate) fn assert_comment_author(
+    before: &Value,
+    after: &Value,
+    mutation: &Mutation,
+    user: &str,
+) -> Result<()> {
+    use Segment::{Id, Key};
+    let path = mutations::path(mutation);
+    // An earlier insertion in the same atomic changeset is independently checked.
+    let author_at = |end| -> Result<bool> {
+        let path = &path[..end];
+        Ok(authored_by(
+            mutations::read(before, path).or_else(|_| mutations::read(after, path))?,
+            user,
+        ))
+    };
+    let allowed = match (mutation, path.get(3..)) {
+        (Mutation::Insert { value, .. }, Some([])) => {
+            authored_by(&value["root"], user)
+                && value["replies"]
+                    .as_array()
+                    .is_none_or(|replies| replies.is_empty())
+                && value["resolved"] == false
+        }
+        (Mutation::Insert { value, .. }, Some([Id(_), Key(field)])) if field == "replies" => {
+            authored_by(value, user)
+        }
+        (_, Some([Id(_), Key(field), _, ..])) if field == "root" => author_at(5)?,
+        (_, Some([Id(_), Key(field), Id(_), _, ..])) if field == "replies" => author_at(6)?,
+        _ => true,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden())
+    }
 }

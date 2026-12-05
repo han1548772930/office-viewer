@@ -22,8 +22,9 @@ export function dashedStrokeLines(command: LineCommand | RectCommand): LineComma
   const result: LineCommand[] = []
   const append = (x1: number, y1: number, dx: number, dy: number, length: number, start: number, end: number) => {
     if (result.length >= 100_000) throw new RangeError('虚线路径超过绘制预算。')
-    result.push({ kind: 'line', x1: x1 + dx * start / length, y1: y1 + dy * start / length,
-      x2: x1 + dx * end / length, y2: y1 + dy * end / length, color, width, lineCap: command.lineCap,
+    const unitX = dx / length, unitY = dy / length
+    result.push({ kind: 'line', x1: x1 + unitX * start, y1: y1 + unitY * start,
+      x2: x1 + unitX * end, y2: y1 + unitY * end, color, width, lineCap: command.lineCap,
       pixelSnap: command.pixelSnap, clip: command.clip, matrix: command.matrix, localClip: command.localClip,
       physicalPixelWidth: command.physicalPixelWidth,
       drawingRef: command.drawingRef, drawingOverlay: command.drawingOverlay })
@@ -36,23 +37,32 @@ export function dashedStrokeLines(command: LineCommand | RectCommand): LineComma
     if (!length) continue
     const visible = command.clip && !command.matrix ? clippedDistances(x1, y1, dx, dy, length, command.clip, width / 2) : [0, length]
     if (visible) {
-      let start = visible[0]!, phase = (((command.dashOffset ?? 0) + distance + start) % period + period) % period, index = 0
+      const [first, limit] = visible as [number, number]
+      if (limit + period === limit) {
+        // Cycle boundaries are closer than one representable coordinate unit.
+        // Draw one clipped line instead of hanging or aborting the entire frame.
+        if (first < limit) append(x1, y1, dx, dy, length, first, limit)
+        distance += length
+        continue
+      }
+      let start = first, phase = (((command.dashOffset ?? 0) + distance + start) % period + period) % period, index = 0
       while (index < pattern.length - 1 && (pattern[index] === 0 ? phase > 0 || index % 2 !== 0 : phase >= pattern[index]!)) {
         phase -= pattern[index]!; index++
       }
       let remaining = pattern[index]! - phase
-      while (start < visible[1]!) {
+      while (start < limit) {
         if (++iterations > 1_000_000) throw new RangeError('虚线路径超过分段计算预算。')
         if (remaining <= 0) {
           if (index % 2 === 0 && pattern[index] === 0 && command.lineCap && command.lineCap !== 'butt') append(x1, y1, dx, dy, length, start, start)
           index = (index + 1) % pattern.length; remaining = pattern[index]!; continue
         }
-        const end = Math.min(visible[1]!, start + remaining)
+        const end = remaining >= limit - start ? limit : Math.min(limit, start + remaining)
         if (index % 2 === 0 && end > start) {
           append(x1, y1, dx, dy, length, start, end)
         }
-        if (end === start) throw new RangeError('虚线图案小于可表示的坐标精度。')
-        remaining -= end - start; start = end
+        // The element is now consumed (or the path clipped). Subtracting the
+        // rounded coordinate delta can leave an unrepresentable positive tail.
+        remaining = 0; start = end
       }
     }
     distance += length

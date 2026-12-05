@@ -19,10 +19,21 @@ use zip::ZipArchive;
 const MAX_SHEET_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_FORMULA_BYTES: usize = 32_768;
 const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ROW: u32 = 1_048_575;
+const MAX_COLUMN: u16 = 16_383;
+type CellPoint = (u32, u16);
+
+#[derive(Default)]
+struct WorksheetFormulas {
+    arrays: BTreeMap<CellPoint, NativeCellFormulaPayload>,
+    // Sparse physical formula records, including empty shared followers.
+    // Never enumerate the coordinates covered by an array's rectangle.
+    formula_points: Vec<CellPoint>,
+}
 
 #[derive(Default)]
 pub(crate) struct SheetFormulaSource {
-    sheets: BTreeMap<String, BTreeMap<(u32, u16), NativeCellFormulaPayload>>,
+    sheets: BTreeMap<String, WorksheetFormulas>,
     pub(crate) metadata_warning: Option<String>,
 }
 impl SheetFormulaSource {
@@ -52,13 +63,13 @@ impl SheetFormulaSource {
                 BufReader::new(entry.take(MAX_SHEET_BYTES + 1)),
                 &mut source_bytes,
             )?;
-            for formula in formulas.values_mut() {
+            for formula in formulas.arrays.values_mut() {
                 if let Some(index) = formula.cell_metadata_index {
                     formula.dynamic_array = dynamic.get(&index).copied();
                     unresolved |= formula.dynamic_array.is_none();
                 }
             }
-            if !formulas.is_empty() {
+            if !formulas.arrays.is_empty() {
                 result.sheets.insert(part.name, formulas);
             }
         }
@@ -68,16 +79,29 @@ impl SheetFormulaSource {
         Ok(result)
     }
     pub(crate) fn restore(&mut self, sheet: &mut SheetPayload) {
-        let Some(mut sources) = self.sheets.remove(&sheet.name) else {
+        let Some(WorksheetFormulas {
+            mut arrays,
+            formula_points,
+        }) = self.sheets.remove(&sheet.name)
+        else {
             return;
         };
         for cell in &mut sheet.cells {
-            if let Some(source) = sources.remove(&(cell.row, cell.col)) {
+            let point = (cell.row, cell.col);
+            if let Some(source) = arrays.remove(&point) {
                 cell.formula = Some(source.formula.clone());
                 cell.native_formula = Some(source);
+            } else if cell.formula.is_some() && formula_points.binary_search(&point).is_err() {
+                // rxls attaches the anchor expression to cache-only children.
+                // It is not an authored formula on those cells.
+                cell.formula = None;
+                cell.data_type = cell
+                    .cached_data_type
+                    .take()
+                    .unwrap_or_else(|| "blank".into());
             }
         }
-        for ((row, col), source) in sources {
+        for ((row, col), source) in arrays {
             sheet.cells.push(CellPayload {
                 row,
                 col,
@@ -152,7 +176,7 @@ fn attrs<R: BufRead>(
     Ok(result)
 }
 struct Capture {
-    point: (u32, u16),
+    point: CellPoint,
     source: NativeCellFormulaPayload,
 }
 fn append(capture: &mut Option<Capture>, value: &str) -> Result<(), String> {
@@ -164,16 +188,15 @@ fn append(capture: &mut Option<Capture>, value: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn read_sheet<R: BufRead>(
-    input: R,
-    source_bytes: &mut usize,
-) -> Result<BTreeMap<(u32, u16), NativeCellFormulaPayload>, String> {
+fn read_sheet<R: BufRead>(input: R, source_bytes: &mut usize) -> Result<WorksheetFormulas, String> {
     let mut reader = NsReader::from_reader(input);
     let mut buffer = Vec::new();
     let mut path: Vec<(String, bool)> = Vec::new();
+    let mut last_row = None::<Option<u32>>;
+    let mut next_col = None::<u16>;
     let mut cell = None;
     let mut capture: Option<Capture> = None;
-    let mut result = BTreeMap::new();
+    let mut result = WorksheetFormulas::default();
     let is_path = |path: &[(String, bool)], expected: &[&str]| {
         path.len() == expected.len()
             && path
@@ -195,12 +218,38 @@ fn read_sheet<R: BufRead>(
                 if capture.is_some() {
                     return Err("ARRAY_SOURCE_UNMAPPED: nested markup inside native formula".into());
                 }
+                if native && name == "row" && is_path(&path, &["worksheet", "sheetData"]) {
+                    let attributes = attrs(&reader, element, false)?;
+                    let row = match attributes.get("r") {
+                        Some(reference) => reference
+                            .parse::<u32>()
+                            .ok()
+                            .and_then(|row| row.checked_sub(1)),
+                        None => match last_row {
+                            None => Some(0),
+                            Some(previous) => previous.and_then(|row| row.checked_add(1)),
+                        },
+                    };
+                    last_row = Some(row.filter(|&row| row <= MAX_ROW));
+                    next_col = Some(0);
+                }
                 if native && name == "c" && is_path(&path, &["worksheet", "sheetData", "row"]) {
                     let attributes = attrs(&reader, element, false)?;
-                    let bounds = attributes
-                        .get("r")
-                        .and_then(|value| office_io_common::sheet_table_source::range(value))
-                        .filter(|bounds| bounds[0] == bounds[2] && bounds[1] == bounds[3]);
+                    let point = last_row
+                        .flatten()
+                        .and_then(|row| match attributes.get("r") {
+                            Some(reference) => {
+                                office_io_common::sheet_table_source::range(reference)
+                                    .filter(|bounds| {
+                                        bounds[0] == bounds[2] && bounds[1] == bounds[3]
+                                    })
+                                    .map(|bounds| (bounds[0], bounds[1] as u16))
+                            }
+                            None => next_col.map(|col| (row, col)),
+                        });
+                    next_col = point
+                        .and_then(|(_, col)| col.checked_add(1))
+                        .filter(|&col| col <= MAX_COLUMN);
                     let metadata_index = attributes
                         .get("cm")
                         .map(|value| {
@@ -210,15 +259,19 @@ fn read_sheet<R: BufRead>(
                                 .map_err(|_| "ARRAY_SOURCE_INVALID: invalid cell metadata index")
                         })
                         .transpose()?;
-                    cell = bounds.map(|bounds| {
-                        (
-                            (bounds[0], bounds[1] as u16),
-                            metadata_index.filter(|&index| index != 0),
-                        )
-                    });
+                    cell = point.map(|point| (point, metadata_index.filter(|&index| index != 0)));
                 }
                 if native && name == "f" && is_path(&path, &["worksheet", "sheetData", "row", "c"])
                 {
+                    if let Some((point, _)) = cell {
+                        if result.formula_points.len() == MAX_SOURCE_BYTES / size_of::<CellPoint>()
+                        {
+                            return Err(
+                                "ARRAY_SOURCE_LIMIT: too many native formula coordinates".into()
+                            );
+                        }
+                        result.formula_points.push(point);
+                    }
                     let mut attributes = attrs(&reader, element, false)?;
                     if attributes.get("t").map(String::as_str) == Some("array") {
                         attributes = attrs(&reader, element, true)?;
@@ -309,7 +362,11 @@ fn read_sheet<R: BufRead>(
                                 "ARRAY_SOURCE_LIMIT: array formula sources exceed 64 MiB".into()
                             );
                         }
-                        if result.insert(current.point, current.source).is_some() {
+                        if result
+                            .arrays
+                            .insert(current.point, current.source)
+                            .is_some()
+                        {
                             return Err("duplicate native array formula anchor".into());
                         }
                     }
@@ -330,6 +387,17 @@ fn read_sheet<R: BufRead>(
     }
     if !path.is_empty() || capture.is_some() {
         return Err("incomplete native formula worksheet".into());
+    }
+    if result.arrays.is_empty() {
+        result.formula_points = Vec::new();
+    } else {
+        result.formula_points.sort_unstable();
+        result.formula_points.dedup();
+        *source_bytes =
+            source_bytes.saturating_add(result.formula_points.capacity() * size_of::<CellPoint>());
+        if *source_bytes > MAX_SOURCE_BYTES {
+            return Err("ARRAY_SOURCE_LIMIT: array formula sources exceed 64 MiB".into());
+        }
     }
     Ok(result)
 }

@@ -54,13 +54,17 @@ fn native_date_and_average_definitions_remain_dynamic_instead_of_using_cached_th
 }
 
 #[test]
-fn native_top_count_imports_the_definition_and_unrepresented_bottom_percent_or_invalid_rules_stay_source() {
+fn native_rank_variants_import_the_definition_and_invalid_rules_stay_source() {
     let bytes = export(source());
-    let edited = rewrite(&bytes, |xml| replace_native(xml, "<top10 top=\"1\" percent=\"0\" val=\"3\" filterVal=\"2\"/>"));
-    assert_eq!(parsed(&edited)["payload"]["data"]["sheets"][0]["autoFilter"]["columns"]["1"],
-        criterion(json!({ "conditionType": "number", "compareType": "topN", "expectedValue": 3.0 })));
+    for (top, percent, compare) in [(1, 0, "topN"), (0, 0, "bottomN"),
+        (1, 1, "topPercent"), (0, 1, "bottomPercent")] {
+        let edited = rewrite(&bytes, |xml| replace_native(xml,
+            &format!(r#"<top10 top="{top}" percent="{percent}" val="3" filterVal="2"/>"#)));
+        assert_eq!(parsed(&edited)["payload"]["data"]["sheets"][0]["autoFilter"]["columns"]["1"],
+            criterion(json!({ "conditionType": "number", "compareType": compare, "expectedValue": 3.0 })),
+            "the native cached threshold must not replace the rank operand");
+    }
     for predicate in [
-        "<top10 top=\"0\" percent=\"0\" val=\"3\"/>", "<top10 top=\"1\" percent=\"1\" val=\"3\"/>",
         "<top10 val=\"0\"/>", "<top10 val=\"3.5\"/>", "<top10 val=\"NaN\"/>", "<top10 val=\"3\" filterVal=\"NaN\"/>",
         "<dynamicFilter type=\"today\" val=\"NaN\"/>", "<dynamicFilter type=\"M01\"/>",
     ] {

@@ -46,7 +46,7 @@ export function useSheetTextImport(options: { state(): State; refresh(studio: Of
     return state.studio.executeCommandSync(SHEET_TEXT_IMPORT_COMMANDS.open, { unitId: state.unitId, sheetId: state.sheetId,
       range: { startRow: selected.startRow, endRow: selected.startRow, startCol: selected.startCol, endCol: selected.startCol } })
   }
-  watch(() => [options.state().studio, options.state().unitId] as const, ([studio, unitId], _old, cleanup) => {
+  watch([() => options.state().studio, () => options.state().unitId] as const, ([studio, unitId], _old, cleanup) => {
     if (!studio || !unitId) return
     const registration = registerSheetTextImportEditor(studio, unitId, {
       open: input => {

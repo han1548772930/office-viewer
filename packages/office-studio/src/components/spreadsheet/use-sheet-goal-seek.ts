@@ -52,7 +52,7 @@ export function useSheetGoalSeek(options: { state(): State; refresh(studio: Offi
     if (!state.studio || !canOpen.value || request.value) return false
     return state.studio.executeCommandSync(OPEN_SHEET_GOAL_SEEK_OPERATION, { unitId: state.unitId, sheetId: state.sheetId, range: { ...state.ranges[0]! } })
   }
-  watch(() => [options.state().studio, options.state().unitId] as const, ([studio, unitId], _previous, cleanup) => {
+  watch([() => options.state().studio, () => options.state().unitId] as const, ([studio, unitId], _previous, cleanup) => {
     if (!studio || !unitId) return
     const registration = registerSheetGoalSeekEditor(studio, unitId, { open: input => {
       const state = options.state(), range = input.range

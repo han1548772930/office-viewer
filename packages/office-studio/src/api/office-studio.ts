@@ -1,8 +1,9 @@
 import { prepareDocumentRevisionActor, registerDocumentRevisionCommands } from './document-revision-commands.ts'
 import { disposeDocumentSpelling, registerDocumentSpellingCommands } from './document-spelling-commands'
-import { disposeSheetCellNoteEditor, registerSheetCellNoteCommands } from './sheet-cell-note-commands'
+import { disposeSheetCellNoteEditor, registerSheetCellNoteCommands, sheetCellNoteRange } from './sheet-cell-note-commands'
 import { disposeSheetCellThreadEditor, registerSheetCellThreadCommands } from './sheet-cell-thread-commands'
-import { assertWorkbookCellThreadBudget, changedSheetCommentRanges } from '../domain/sheet-cell-threads'
+import { assertWorkbookCellThreadBudget, changedSheetCommentRanges, type SheetThreadWriteScope } from '../domain/sheet-cell-threads'
+import { applySheetCellThreadChange, type SheetCellThreadChange } from '../features/sheet-workbench/sheet-cell-thread-edit'
 import type { DocumentSpellingWorkerOptions } from '../features/document/spelling/document-spelling-dictionaries'
 import { reconcileDocumentRevisionsAfterEdit } from '../features/document/model/document-revisions.ts'
 import { assertDocumentReviewProtectionPublication, nativeDocumentReviewProtection, prepareDocumentReviewProtectionCommit,
@@ -15,7 +16,7 @@ import { registerWorkbookNativeProtectionCommands } from './workbook-native-prot
 import { registerSheetLegacyQueryCommands, type SheetLegacyQueryProvider } from './sheet-legacy-query-commands.ts'
 import { registerWorkbookExternalLinkCommands, type WorkbookExternalLinkSourceResolver } from './sheet-external-link-commands.ts'
 import { assertNativeWorkbookStructure } from '../features/sheet-protection/workbook-native-capabilities.ts'
-import { assertNativeWorkbookChanges, canNativeRangeSelect, isAuthorizedNativeAxisPlan, copyNativeAxisPlan, copyNativeEditableRangeTransition, authorizeNativeAxisPlan } from '../features/sheet-protection/sheet-native-capabilities.ts'
+import { assertNativeWorkbookChanges, assertNativeSheetOperation, canNativeRangeSelect, isAuthorizedNativeAxisPlan, copyNativeAxisPlan, copyNativeEditableRangeTransition, authorizeNativeAxisPlan } from '../features/sheet-protection/sheet-native-capabilities.ts'
 import { registerSheetGoalSeekCommands, sheetGoalSeekCommandInput, SHEET_GOAL_SEEK_COMMAND } from './sheet-goal-seek-commands.ts'
 import { OPEN_SHEET_GOAL_SEEK_OPERATION } from './sheet-goal-seek-editors.ts'
 import { disposeOfficePlugins, officePluginsFor, type OfficePlugin, type OfficeServiceKey } from './office-plugins'
@@ -378,6 +379,8 @@ export interface DocumentOutputPermissions { print: boolean; export: boolean }
 
 export type OfficeCommandHandler<P = unknown, R = unknown> = (params: P) => R
 
+type ContentWriteGuard = (candidate?: WorkbookModel | DocumentModel, threadScope?: SheetThreadWriteScope) => void
+
 export interface WorkbookCommitOptions {
   recalculate?: boolean
   /** Axis relocation already carries authored formatting; recomposition must not freeze inherited values. */
@@ -515,7 +518,7 @@ export class OfficeStudio {
   private selectionPublication = 0
   private pendingSheetSelection: { unitId: string; sheetId: string } | undefined
   private readonly pendingDocumentInputPublications = new Set<string>()
-  private readonly contentWriteGuards = new Map<string, Set<(candidate?: WorkbookModel | DocumentModel) => void>>()
+  private readonly contentWriteGuards = new Map<string, Set<ContentWriteGuard>>()
   private readonly outputPermissionGuards = new Map<string, Set<(action: 'export' | 'print' | 'copy') => void>>()
   private readonly contentReadGuards = new Map<string, Set<() => void>>()
   private readonly contentPublications = new Map<string, 'workbook' | 'document'>()
@@ -1069,13 +1072,29 @@ export class OfficeStudio {
 
   /** Optional service adapters subscribe to settled author changes. No server
    * connection is created by the core editor. */
-  registerContentWriteGuard(unitId: string, guard: (candidate?: WorkbookModel | DocumentModel) => void): Disposable {
+  registerContentWriteGuard(unitId: string, guard: ContentWriteGuard): Disposable {
     this.assertAlive()
-    const guards = this.contentWriteGuards.get(unitId) ?? new Set<(candidate?: WorkbookModel | DocumentModel) => void>()
+    const guards = this.contentWriteGuards.get(unitId) ?? new Set<ContentWriteGuard>()
     guards.add(guard); this.contentWriteGuards.set(unitId, guards)
     return { dispose: () => { guards.delete(guard); if (!guards.size && this.contentWriteGuards.get(unitId) === guards) this.contentWriteGuards.delete(unitId) } }
   }
-  private assertContentWriteAllowed(unitId: string, candidate?: WorkbookModel | DocumentModel): void { for (const guard of this.contentWriteGuards.get(unitId) ?? []) guard(candidate) }
+  private assertContentWriteAllowed(unitId: string, candidate?: WorkbookModel | DocumentModel, threadScope?: SheetThreadWriteScope): void {
+    for (const guard of this.contentWriteGuards.get(unitId) ?? []) guard(candidate, threadScope)
+  }
+
+  /** Thread comments use a distinct collaboration capability, but cannot bypass authored grid/objects protection. */
+  assertSheetThreadWriteAllowed(unitId: string, scope: SheetThreadWriteScope): void {
+    this.assertAlive()
+    if (this.isReadOnly) throw new Error('当前工作台只读。')
+    this.assertContentReadAllowed(unitId)
+    const workbook = this.getWorkbookModel(unitId)
+    if (!workbook) throw new Error(`Workbook not found: ${unitId}`)
+    const sheet = requireSheet(workbook, scope.sheetId), range = sheetCellNoteRange(sheet, scope.row, scope.col)
+    this.assertCanViewRange(unitId, scope.sheetId, range)
+    this.assertCanEditRange(unitId, scope.sheetId, range)
+    assertNativeSheetOperation(sheet, 'objects')
+    this.assertContentWriteAllowed(unitId, undefined, { ...scope, range })
+  }
   /** Entry authorization only; publication still checks the candidate and its changed scopes. */
   assertContentEditAllowed(unitId: string): void {
     this.assertAlive()
@@ -1746,6 +1765,37 @@ export class OfficeStudio {
     const changed = this.commitDocument(id, label, update)
     if (changed) this.publishObserverEvent('CommandExecuted', () => ({ id: commandId, params: cloneModel(params), unitId: id, kind: 'document' }))
     return changed
+  }
+
+  /** @internal Bounded mutation for the registered thread command; not a general authoring override. */
+  commitSheetThread(id: string, scope: SheetThreadWriteScope, change: SheetCellThreadChange, assertCurrent: () => void): boolean {
+    this.assertContentUnitIdentity('workbook', id)
+    const current = this.getWorkbookModel(id)
+    if (!current) throw new Error(`Workbook not found: ${id}`)
+    const before = cloneModel(current), after = copyWorkbookFormulaClock(current, cloneModel(current)), user = this.currentUserId
+    assertCurrent()
+    this.assertSheetThreadWriteAllowed(id, scope)
+    if (!applySheetCellThreadChange(after, scope.sheetId, scope.row, scope.col, user, change)) return false
+    this.assertSheetCommentChanges(before, after)
+    after.modified = true
+    const assertOwner = (): void => {
+      if (this.currentUserId !== user) throw new Error('评论历史的原操作者已更改。')
+      this.assertContentReadAllowed(id)
+    }
+    let initial = true
+    return this.editor.history.execute(id, '编辑单元格线程评论', () => {
+      assertOwner()
+      this.assertContentWriteAllowed(id, after, initial ? scope : undefined)
+      if (initial) {
+        assertCurrent()
+        this.replaceWorkbookModel(id, copyWorkbookFormulaClock(after, cloneModel(after)))
+        initial = false
+      } else this.replaceWorkbookHistorySnapshot(id, after)
+    }, () => {
+      assertOwner()
+      this.assertContentWriteAllowed(id, before)
+      this.replaceWorkbookHistorySnapshot(id, before)
+    })
   }
 
   commitWorkbook(id: string, label: string, update: (draft: WorkbookModel) => void, options: boolean | WorkbookCommitOptions = false): boolean {

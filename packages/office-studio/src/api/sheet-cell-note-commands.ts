@@ -1,6 +1,6 @@
 import type { OfficeStudio } from './office-studio'
 import type { CellRange, SpreadsheetSheet } from '../domain/model'
-import { SHEET_CELL_NOTE_TEXT_LIMIT, normalizeSheetCellNotes, validSheetNoteCell, type SheetCellNote } from '../domain/sheet-cell-notes'
+import { SHEET_CELL_NOTE_TEXT_LIMIT, normalizeSheetCellNotes, validSheetNoteCell } from '../domain/sheet-cell-notes'
 import { cloneModel } from '../domain/serialization'
 import { sheetCellCommentAt } from '../domain/sheet-cell-threads'
 import { assertNativeSheetOperation } from '../features/sheet-protection/sheet-native-capabilities'

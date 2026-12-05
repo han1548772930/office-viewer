@@ -172,6 +172,46 @@ test('two authenticated browser clients rebase offline cells through a row inser
           { kind: 'key', value: 'cells' }, { kind: 'key', value: '10:5' }] },
       })
     })
+    // A view + scoped Comment identity can publish workbook-thread history,
+    // but neither the same range's grid nor any other thread becomes writable.
+    await owner.evaluate(async () => {
+      const { studio, plugin, unit } = (window as TestWindow).officeCollaborationClient!
+      await plugin.replacePermissions(unit, plugin.policy(unit)!.generation, [
+        { grantId: 'view-book', userId: 'fixture-collaborator', scope: { kind: 'unit' }, actions: ['view'], deny: false },
+        { grantId: 'comment-f11', userId: 'fixture-collaborator', scope: { kind: 'range',
+          sheetId: studio.getWorkbookModel(unit)!.activeSheetId, startRow: 10, endRow: 10, startColumn: 5, endColumn: 5 },
+          actions: ['comment'], deny: false },
+      ])
+    })
+    await expect.poll(() => collaborator.evaluate(() => {
+      const { plugin, unit } = (window as TestWindow).officeCollaborationClient!
+      const policy = plugin.policy(unit)!
+      return !policy.capabilities.edit && policy.grants.some(grant => grant.grantId === 'comment-f11')
+    }), { timeout: 15_000 }).toBe(true)
+    const deniedErrors = await collaborator.evaluate(async () => {
+      const { api, plugin, studio, unit } = (window as TestWindow).officeCollaborationClient!
+      const sheet = api.getWorkbook(unit)!.getActiveSheet()!
+      const rejected = (apply: () => void) => {
+        try { apply(); return null } catch (error) { return error && typeof error === 'object' && 'code' in error ? error.code : null }
+      }
+      const errors = [rejected(() => sheet.getRange('F11').setValue('forbidden')),
+        rejected(() => sheet.changeCellThread(11, 5, { kind: 'create', text: 'outside the allowed anchor' }))]
+      sheet.changeCellThread(10, 5, { kind: 'create', text: 'Workbook discussion' })
+      sheet.changeCellThread(10, 5, { kind: 'reply', text: 'Author reply' })
+      sheet.changeCellThread(10, 5, { kind: 'edit', messageId: sheet.getCellThread(10, 5)!.root.id, text: 'Edited workbook discussion' })
+      sheet.changeCellThread(10, 5, { kind: 'resolve', resolved: true })
+      await plugin.flush(unit)
+      studio.executeCommandSync('core.command.undo')
+      await plugin.flush(unit)
+      return errors
+    })
+    expect(deniedErrors).toEqual(['PERMISSION_DENIED', 'PERMISSION_DENIED'])
+    await expect.poll(() => owner.evaluate(() => {
+      const { api, unit } = (window as TestWindow).officeCollaborationClient!
+      const sheet = api.getWorkbook(unit)!.getActiveSheet()!, thread = sheet.getCellThread(10, 5)
+      return [sheet.getRange('F11').getValue(), thread?.root.text, thread?.replies?.[0]?.text, thread?.resolved]
+    }), { timeout: 15_000 }).toEqual([null, 'Edited workbook discussion', 'Author reply', false])
+
     await owner.evaluate(async () => {
       const { plugin, unit } = (window as TestWindow).officeCollaborationClient!
       await plugin.replacePermissions(unit, plugin.policy(unit)!.generation, [])

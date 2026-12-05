@@ -59,7 +59,7 @@ test('regexp follows explicit anchors and optional text stays subject to complet
   assert.equal(forms.validateDocumentForms(model).allRequiredFilled, false)
 })
 test('placeholder text never fills a required form or trips its character restrictions', () => {
-  const model = fixture(); controls.resetDocumentContentControlPlaceholder(model, 'source')
+  const model = fixture('12', { placeholder: 'Enter a number' }); controls.resetDocumentContentControlPlaceholder(model, 'source')
   const result = forms.validateDocumentForms(model)
   assert.equal(result.values[0].value, ''); assert.equal(result.values[0].filled, false)
   assert.deepEqual(result.issues.map(issue => issue.code), ['required'])

@@ -1,26 +1,26 @@
-import type { CellRange } from '../../domain/model.ts'
+import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
 import { fixedFormulaRange } from '../formula/formula-fixed-array.ts'
 import { formulaSpillRange, formulaSpillRangesIntersect, readFormulaSpill, readFormulaSpillOwner, type FormulaSpillOwner } from '../formula/formula-spill.ts'
-import { cellKey, parseCellKey } from '../../services/excelViewAdapter.ts'
+import { cellKey } from '../../services/excelViewAdapter.ts'
 import { sheetAxisEditSegments, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import type { SheetCellShiftEdit } from '../../domain/sheet-cell-shift.ts'
 
 interface SpillCell { formula?: string | null; metadata?: Record<string, unknown> | null }
-interface SpillSheet { id: string; cells: Record<string, SpillCell> }
+type FormulaViewSheet = { id: string; cells: Record<string, SpillCell> }
+type SpillSheet = Pick<SpreadsheetSheet, 'id' | 'cells'>
 const contains = (range: CellRange, row: number, column: number) => row >= range.startRow && row <= range.endRow && column >= range.startCol && column <= range.endCol
-function activeOwner(sheet: SpillSheet, cell: SpillCell | undefined): FormulaSpillOwner | undefined {
+const modelKey = (row: number, col: number): string => `${row}:${col}`
+function activeOwner(sheet: FormulaViewSheet, cell: SpillCell | undefined, key = modelKey): FormulaSpillOwner | undefined {
   const owner = readFormulaSpillOwner(cell)
   if (!owner || owner.sheetId !== sheet.id) return undefined
-  const anchor = sheet.cells[cellKey(owner.row, owner.column)]
+  const anchor = sheet.cells[key(owner.row, owner.column)]
   return typeof anchor?.formula === 'string' && anchor.formula.trim().length > 0 ? owner : undefined
 }
 
 /** Fixed arrays may be removed or moved as a whole, including unmaterialized child cells. */
 function fixedArrayConflict(sheet: SpillSheet, ranges: readonly CellRange[]): CellRange | undefined {
-  for (const [key, cell] of Object.entries(sheet.cells)) {
-    const point = cell.formula && cell.metadata?.nativeFormula && parseCellKey(key)
-    if (!point) continue
-    const fixed = fixedFormulaRange(cell, point.row, point.col)
+  for (const cell of Object.values(sheet.cells)) {
+    const fixed = fixedFormulaRange(cell, cell.row, cell.col)
     if (!fixed) continue
     const edits = ranges.filter(range => formulaSpillRangesIntersect(fixed, range))
     if (!edits.length || edits.some(range => contains(range, fixed.startRow, fixed.startCol) && contains(range, fixed.endRow, fixed.endCol))) continue
@@ -59,8 +59,8 @@ export function assertFormulaSpillContentEdit(sheet: SpillSheet, ranges: readonl
   const owner = formulaSpillContentConflict(sheet, ranges)
   if (owner) throw new Error(`无法修改动态数组的一部分，请编辑 ${cellKey(owner.row, owner.column)} 中的源公式。`)
 }
-export function formulaSpillEditorKey(sheet: SpillSheet, key: string): string {
-  const owner = activeOwner(sheet, sheet.cells[key])
+export function formulaSpillEditorKey(sheet: FormulaViewSheet, key: string): string {
+  const owner = activeOwner(sheet, sheet.cells[key], cellKey)
   return owner ? cellKey(owner.row, owner.column) : key
 }
 
@@ -69,16 +69,16 @@ export function sheetFormulaSpillRanges(sheet: SpillSheet): CellRange[] {
   const ranges = new Map<string, CellRange>()
   for (const [key, cell] of Object.entries(sheet.cells)) {
     if (cell.formula) {
-      const footprint = readFormulaSpill(cell), anchor = parseCellKey(key)
-      const fixed = anchor && fixedFormulaRange(cell, anchor.row, anchor.col)
+      const footprint = readFormulaSpill(cell)
+      const fixed = fixedFormulaRange(cell, cell.row, cell.col)
       if (fixed) ranges.set(key, fixed)
-      else if (footprint && anchor && (footprint.rows > 1 || footprint.columns > 1)) {
-        ranges.set(key, formulaSpillRange({ row: anchor.row, column: anchor.col }, footprint))
+      else if (footprint && (footprint.rows > 1 || footprint.columns > 1)) {
+        ranges.set(key, formulaSpillRange({ row: cell.row, column: cell.col }, footprint))
       }
     }
     const owner = activeOwner(sheet, cell)
     if (!owner) continue
-    const anchorKey = cellKey(owner.row, owner.column), previous = ranges.get(anchorKey)
+    const anchorKey = modelKey(owner.row, owner.column), previous = ranges.get(anchorKey)
     ranges.set(anchorKey, { startRow: owner.row, startCol: owner.column,
       endRow: Math.max(previous?.endRow ?? owner.row, owner.row + owner.rowOffset),
       endCol: Math.max(previous?.endCol ?? owner.column, owner.column + owner.columnOffset) })

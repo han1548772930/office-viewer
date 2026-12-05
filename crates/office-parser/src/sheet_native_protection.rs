@@ -25,7 +25,7 @@ pub(crate) fn workbook(bytes: &[u8]) -> Result<Option<WorkbookProtection>, Strin
                 ..Default::default()
             },
             |path, node| {
-                Ok(path.len() == 1
+                Ok(path.len() == 2
                     && path[0].is_main("workbook")
                     && node.is_main("workbookProtection"))
             },
@@ -62,10 +62,10 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
                 ..Default::default()
             },
             |path, node| {
-                Ok((path.len() == 1
+                Ok((path.len() == 2
                     && path[0].is_main("worksheet")
                     && (node.is_main("sheetProtection") || node.is_main("protectedRanges")))
-                    || (path.len() == 2
+                    || (path.len() == 3
                         && path[0].is_main("worksheet")
                         && path[1].is_main("extLst")
                         && node.is_main("ext")

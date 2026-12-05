@@ -15,6 +15,7 @@ export interface SyncUnitSessionOptions {
   onPolicyGeneration?: (generation: number) => void | Promise<void>
   onViewRejected?: () => void
   beforeSynchronize?: () => Promise<void>
+  validatePending?: (before: SyncRecord, after: SyncRecord) => void
 }
 function serverError(error: unknown): OfficeServerError {
   return error instanceof OfficeServerError ? error : new OfficeServerError('SYNC_FAILED', error instanceof Error ? error.message : '文档同步失败。')
@@ -221,6 +222,8 @@ export class SyncUnitSession {
         const first = this.pending[0]!
         if (!first.request && !first.mutations.length) { this.pending.shift(); await this.persist(); continue }
         if (!first.request) {
+          const before = this.confirmed!.model
+          this.options.validatePending?.(before, withSheetThreadSyncIdentities(applySyncMutations(before, first.mutations)))
           first.request = { protocolVersion: 1, clientId: this.clientId, transactionId: first.transactionId, baseServerRevision: this.confirmed!.revision,
             mutations: first.mutations.map(decodeSyncMutation), ...(first.label ? { label: first.label } : {}) }
           await this.persist()

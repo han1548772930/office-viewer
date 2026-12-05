@@ -351,6 +351,107 @@ test('footnotes from a sibling block inherit unequal columns from the continuous
   }
 })
 
+function twoContinuousFootnotes(firstRows, secondRows, position = 'pageBottom') {
+  const value = fixture('footnote', exactRows([paragraph('separator', 'Separator')]), [],
+    exactRows([paragraph('continuation', 'Continued')]), exactRows(Array.from({ length: firstRows }, (_, index) => paragraph('first-note-' + index, 'A' + index))), 0)
+  const boundary = continuousBoundary()
+  boundary.sectionBreak.setup = { columnProperties: [{ width: 82, paddingEnd: 12 }, { width: 126, paddingEnd: 0 }] }
+  value.sectionSetup = { columnCount: 1 }
+  value.blocks = [exactRows(value.blocks)[0], boundary, ...exactRows([paragraph('second-reference', 'S')])]
+  const point = { blockId: 'second-reference', offset: 1 }
+  notes.insertDocumentNote(value, { anchor: point, focus: point }, 'footnote', {
+    noteId: 'second-note', content: story(exactRows(Array.from({ length: secondRows }, (_, index) => paragraph('second-note-' + index, 'B' + index)))),
+  })
+  settings.setDocumentNoteSettings(value, 'footnote', { ...settings.getDocumentNoteSettings(value, 'footnote'), position, restart: 'eachPage' })
+  return { value, boundary }
+}
+
+const noteContent = (result, id) => result.auxiliaryContent.filter(content => content.host.kind === 'note' && content.host.noteId === id)
+const rectEnd = rect => rect.y + rect.height
+
+for (const position of ['pageBottom', 'beneathText']) {
+  test(`continuous sections share a physical page using independent footnote columns (${position})`, () => {
+    const { value, boundary } = twoContinuousFootnotes(2, 2, position), before = copy(value)
+    const result = layout.layoutDocument(value, measurer)
+    const firstReference = opening(result, 'reference'), secondReference = opening(result, 'second-reference')
+    const page = result.pages[firstReference.page]
+    const cut = result.sourceBreaks.find(item => item.blockId === boundary.id && item.side === 'after')
+    assert.equal(result.pages.length, 1)
+    assert.equal(secondReference.page, firstReference.page)
+    assert.equal(cut.transition, 'none')
+    assert.notEqual(firstReference.sectionId, secondReference.sectionId)
+    const first = noteContent(result, 'note'), second = noteContent(result, 'second-note')
+    const geometry = content => [content.page, content.x - page.content.x, content.width]
+    assert.deepEqual(first.map(geometry), [[page.index, 0, 220]])
+    assert.deepEqual(second.map(geometry), [[page.index, 0, 82], [page.index, 94, 126]])
+    const separators = result.noteDecorations.filter(content => content.kind === 'separator')
+    assert.deepEqual(separators.map(item => [item.page, item.sourceNoteId]), [[page.index, 'note'], [page.index, 'second-note']])
+    const [firstSeparator, secondSeparator] = separators
+    const bodyBottom = Math.max(rectEnd(firstReference), rectEnd(secondReference))
+    assert.ok(bodyBottom <= firstSeparator.y + 1e-6)
+    assert.ok(rectEnd(firstSeparator) <= first[0].y + 1e-6)
+    assert.ok(rectEnd(first[0].columns[0]) <= secondSeparator.y + 1e-6)
+    assert.ok(second.every(content => rectEnd(secondSeparator) <= content.y + 1e-6 && rectEnd(content) <= rectEnd(page.content) + 1e-6))
+    if (position === 'beneathText') assert.equal(firstSeparator.y, bodyBottom)
+    else assert.equal(Math.max(...second.map(rectEnd)), rectEnd(page.content))
+    assertCompleteParagraphs(value.footnotes.note.content.blocks, first)
+    assertCompleteParagraphs(value.footnotes['second-note'].content.blocks, second)
+    assert.deepEqual([result.noteLabels.get('footnote:note').label, result.noteLabels.get('footnote:second-note').label], ['1', '2'])
+    assert.ok(!result.diagnostics?.some(item => item.code === 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED'))
+    assert.deepEqual(value, before)
+  })
+}
+
+test('an ordinary footnote capacity conflict replays the continuous break without moving the earlier reference', () => {
+  const { value, boundary } = twoContinuousFootnotes(3, 4), before = copy(value)
+  for (const [removed, remaining] of [['note', 'second-note'], ['second-note', 'note']]) {
+    const isolated = copy(value)
+    assert.equal(notes.deleteDocumentNote(isolated, 'footnote', removed), true)
+    const layoutWithOneNote = layout.layoutDocument(isolated, measurer)
+    const fragments = noteContent(layoutWithOneNote, remaining)
+    assert.deepEqual([...new Set(fragments.map(item => item.page))], [0])
+    assertCompleteParagraphs(isolated.footnotes[remaining].content.blocks, fragments)
+  }
+  const result = layout.layoutDocument(value, measurer)
+  const cuts = result.sourceBreaks.filter(item => item.blockId === boundary.id)
+  assert.deepEqual(cuts.map(item => [item.side, item.transition, item.page]), [['before', 'page', 0], ['after', 'page', 1]])
+  assert.equal(result.pages.length, 2)
+  const first = noteContent(result, 'note'), second = noteContent(result, 'second-note')
+  const firstReference = opening(result, 'reference'), secondReference = opening(result, 'second-reference')
+  assert.deepEqual([firstReference.page, secondReference.page], [0, 1])
+  assert.deepEqual([...new Set(first.map(item => item.page))], [firstReference.page])
+  assert.deepEqual([...new Set(second.map(item => item.page))], [secondReference.page])
+  assert.equal(result.pages[1].sectionId, boundary.id)
+  assert.ok(rectEnd(firstReference) <= first[0].y + 1e-6 && rectEnd(secondReference) <= second[0].y + 1e-6)
+  assert.deepEqual([result.noteLabels.get('footnote:note').label, result.noteLabels.get('footnote:second-note').label], ['1', '1'])
+  assertCompleteParagraphs(value.footnotes.note.content.blocks, first)
+  assertCompleteParagraphs(value.footnotes['second-note'].content.blocks, second)
+  assert.ok(!result.diagnostics?.some(item => item.code === 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED'))
+  assert.deepEqual(layout.layoutDocument(value, measurer), result)
+  assert.deepEqual(value, before)
+})
+
+test('an overflowing third footnote section keeps the preceding two sections together', () => {
+  const { value, boundary } = twoContinuousFootnotes(1, 2)
+  const thirdBoundary = { ...continuousBoundary(), id: 'third-section' }
+  value.blocks.push(thirdBoundary, ...exactRows([paragraph('third-reference', 'T')]))
+  const point = { blockId: 'third-reference', offset: 1 }
+  notes.insertDocumentNote(value, { anchor: point, focus: point }, 'footnote', {
+    noteId: 'third-note', content: story(exactRows([paragraph('third-note-body', 'C')])),
+  })
+  const before = copy(value), result = layout.layoutDocument(value, measurer)
+  const cuts = result.sourceBreaks.filter(item => item.kind === 'sectionBreak' && item.side === 'after')
+  assert.deepEqual(cuts.map(item => [item.blockId, item.transition, item.page]), [[boundary.id, 'none', 0], [thirdBoundary.id, 'page', 1]])
+  assert.deepEqual(['reference', 'second-reference', 'third-reference'].map(id => opening(result, id).page), [0, 0, 1])
+  for (const [id, page] of [['note', 0], ['second-note', 0], ['third-note', 1]]) {
+    const content = noteContent(result, id)
+    assert.deepEqual([...new Set(content.map(fragment => fragment.page))], [page])
+    assertCompleteParagraphs(value.footnotes[id].content.blocks, content)
+  }
+  assert.ok(!result.diagnostics?.some(item => item.code === 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED'))
+  assert.deepEqual(value, before)
+})
+
 test('incoming footnote height protects a later continuous boundary even when its reference is on an earlier page', () => {
   const value = fixture('footnote', exactRows([paragraph('separator', 'Separator')]), [],
     exactRows([paragraph('continuation', 'Continued')]), exactRows(paragraphs('NOTE', 9)))

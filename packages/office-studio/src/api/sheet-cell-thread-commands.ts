@@ -2,7 +2,7 @@ import type { OfficeStudio } from './office-studio'
 import { captureSheetCellCommentTarget, type SheetCellNoteTarget } from './sheet-cell-note-commands'
 import { cloneModel } from '../domain/serialization'
 import { sheetCellCommentAt, type SheetCellThread } from '../domain/sheet-cell-threads'
-import { applySheetCellThreadChange, type SheetCellThreadChange } from '../features/sheet-workbench/sheet-cell-thread-edit'
+import type { SheetCellThreadChange } from '../features/sheet-workbench/sheet-cell-thread-edit'
 
 export const SHEET_CELL_THREAD_COMMANDS = {
   open: 'sheet.operation.open-cell-thread', read: 'sheet.operation.read-cell-thread',
@@ -35,12 +35,10 @@ export function registerSheetCellThreadCommands(api: OfficeStudio): void {
     return thread && cloneModel(thread)
   })
   api.registerCommand<SheetCellNoteTarget & { change: SheetCellThreadChange }, boolean>(SHEET_CELL_THREAD_COMMANDS.change, target => {
-    const { range, sheet, check, user, revision, generation } = captureSheetCellCommentTarget(api, target)
-    check(true)
+    const { range, sheet, check } = captureSheetCellCommentTarget(api, target)
+    check(false)
     const prior = sheetCellCommentAt(sheet.cellThreads, target, range)
-    const row = prior?.row ?? range.startRow, col = prior?.col ?? range.startCol
-    return api.commitWorkbook(target.unitId, '编辑单元格线程评论', draft => {
-      applySheetCellThreadChange(draft, sheet.id, row, col, user, target.change)
-    }, { expectedRevision: revision, expectedHistoryGeneration: generation, assertCurrent: () => check(true), recalculate: false })
+    const scope = { sheetId: sheet.id, row: prior?.row ?? range.startRow, col: prior?.col ?? range.startCol, rootId: prior?.root.id }
+    return api.commitSheetThread(target.unitId, scope, target.change, () => check(false))
   })
 }

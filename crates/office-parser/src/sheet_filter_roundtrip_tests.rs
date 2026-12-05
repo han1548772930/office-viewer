@@ -341,18 +341,19 @@ fn externally_edited_criteria_use_the_standard_filter_instead_of_the_stale_snaps
 }
 
 #[test]
-fn unprojected_standard_criteria_retain_the_complete_resolved_xml_and_visibility() {
+fn malformed_standard_criteria_retain_the_complete_resolved_xml_and_visibility() {
     let bytes = export(source());
     let edited = rewrite(&bytes, |xml| {
         let start = xml.find("<autoFilter ").unwrap();
         let end = xml[start..].find("</autoFilter>").unwrap() + start + "</autoFilter>".len();
-        format!("{}<autoFilter ref=\"B1:B10\"><filterColumn colId=\"0\"><top10 top=\"0\" percent=\"0\" val=\"3\" filterVal=\"2\"/></filterColumn></autoFilter>{}", &xml[..start], &xml[end..])
+        format!("{}<autoFilter ref=\"B1:B10\"><filterColumn colId=\"0\"><top10 top=\"0\" percent=\"0\" val=\"3.5\" filterVal=\"2\"/></filterColumn></autoFilter>{}", &xml[..start], &xml[end..])
     });
     let reopened = parsed(&edited);
     let sheet = &reopened["payload"]["data"]["sheets"][0];
     assert!(sheet.get("autoFilter").is_none());
     assert_eq!(sheet["sourceAutoFilter"]["children"][0]["children"][0]["name"], "top10");
     assert_eq!(sheet["sourceAutoFilter"]["children"][0]["children"][0]["attributes"]["filterVal"], "2");
+    assert_eq!(sheet["sourceAutoFilter"]["children"][0]["children"][0]["attributes"]["val"], "3.5");
     assert_eq!(sheet["hiddenRows"], json!([2, 3, 5]));
-    assert!(reopened["diagnostics"]["warnings"].as_array().unwrap().iter().any(|warning| warning.as_str().is_some_and(|value| value.contains("top10") && value.contains("retained"))));
+    assert!(reopened["diagnostics"]["warnings"].as_array().unwrap().iter().any(|warning| warning.as_str().is_some_and(|value| value.contains("rank") && value.contains("retained"))));
 }

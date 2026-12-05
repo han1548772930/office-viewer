@@ -95,7 +95,8 @@ mod tests {
             .expect("serialized workbook");
         let data = &value["payload"]["data"];
         assert_eq!(data["externalLinks"], catalog, "native order and cached values are authoritative");
-        assert_eq!(data["sheets"][0]["cells"][0]["formula"], "='[2]Source A'!A1");
+        assert_eq!(data["sheets"][0]["cells"][0]["formula"], "'[2]Source A'!A1",
+            "the raw XLSX expression retains its second external-link slot");
         assert_eq!(data["sheets"][0]["cells"][0]["value"], 15.5);
     }
 }

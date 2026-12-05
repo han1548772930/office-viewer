@@ -935,8 +935,8 @@ mod tests {
         );
         assert_eq!(current["conditionalFormats"][0]["operator"], "greaterThan");
         assert_eq!(
-            current["autoFilter"]["columns"]["2"]["filterInfo"]["expectedValue"],
-            42
+            current["autoFilter"]["columns"]["2"]["filterInfo"]["expectedValue"].as_f64(),
+            Some(42.0)
         );
         assert_eq!(current["dataValidations"][0]["formula2"], "200");
     }

@@ -1308,6 +1308,14 @@ fn worksheet_xml(
         if let Some(cell) = cell_from_entry(key, value) {
             cells.push(cell);
         } else {
+            // Security attributes must never be discarded with a permissive sparse-cell warning.
+            if value.get("style").and_then(|style| style.get("protection"))
+                .is_some_and(|protection| !protection.is_null())
+            {
+                return Err(ExportError::invalid(format!(
+                    "Invalid cell or cell protection at {key:?} on worksheet {}", sheet.name
+                )));
+            }
             warnings.push(ExportWarning::new(
                 "INVALID_CELL",
                 format!("Ignored invalid cell key {key:?} on sheet {}", sheet.name),
@@ -1336,6 +1344,10 @@ fn worksheet_xml(
     for cell in &cells {
         max_row = max_row.max(cell.row.unwrap_or(0));
         max_col = max_col.max(cell.col.unwrap_or(0));
+    }
+    for thread in &sheet.cell_threads {
+        max_row = max_row.max(thread.row);
+        max_col = max_col.max(u32::from(thread.col));
     }
     if let Some(filter) = &sheet.auto_filter {
         if let Some((_, _, end_row, end_col)) = range_bounds(&filter.range) {

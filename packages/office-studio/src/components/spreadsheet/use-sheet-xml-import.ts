@@ -40,7 +40,7 @@ export function useSheetXmlImport(options: { state(): State; refresh(studio: Off
     return state.studio.executeCommandSync(SHEET_XML_IMPORT_COMMANDS.open, { unitId: state.unitId, sheetId: state.sheetId, newWorksheet,
       range: { startRow: selected.startRow, endRow: selected.startRow, startCol: selected.startCol, endCol: selected.startCol } })
   }
-  watch(() => [options.state().studio, options.state().unitId] as const, ([studio, unitId], _old, cleanup) => {
+  watch([() => options.state().studio, () => options.state().unitId] as const, ([studio, unitId], _old, cleanup) => {
     if (!studio || !unitId) return
     const registration = registerSheetXmlImportEditor(studio, unitId, { open: input => {
       const state = options.state(), selection = state.ranges[0]

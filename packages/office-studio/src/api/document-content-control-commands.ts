@@ -77,23 +77,28 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
     const permissionContext = formPermission(api, input.unitId)
     const changed = api.commitDocument(input.unitId, 'Complete document forms', model => {
       assertNativeDocumentProtectionAllows(model, 'fillForm')
-      const before = cloneModel(model), protectedForm = effectiveNativeDocumentProtectionMode(before) === 'forms'
+      const candidate = cloneModel(model), protectedForm = effectiveNativeDocumentProtectionMode(model) === 'forms'
       const filled = new Set<string>()
-      const assertValueWrite = protectedForm ? (candidate: DocumentModel, id: string) => {
-        assertDocumentProtectedFormControl(candidate, id, permissionContext); filled.add(id)
+      const assertValueWrite = protectedForm ? (draft: DocumentModel, id: string) => {
+        if (!filled.has(id)) assertDocumentProtectedFormControl(draft, id, permissionContext)
+        filled.add(id)
       } : undefined
-      const normalized = normalizeDocumentFormMasks(model, assertValueWrite)
+      const normalized = normalizeDocumentFormMasks(candidate, assertValueWrite)
+      if (!normalized.length) { validation = validateDocumentForms(model); return }
       for (const id of normalized) {
-        const control = getDocumentContentControl(before, id)!
-        const host = documentBlockHostForId(before, control.blockId)
-        const scoped = host ? documentModelForBlockHost(before, host, true) : before
-        assertDocumentPermission(before.permissionRules ?? [], permissionContext, 'edit', documentContentControlPermissionTargets(scoped, control, before))
+        const control = getDocumentContentControl(model, id)!
+        const host = documentBlockHostForId(model, control.blockId)
+        const scoped = host ? documentModelForBlockHost(model, host, true) : model
+        assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', documentContentControlPermissionTargets(scoped, control, model))
       }
-      synchronizeDocumentContentControlBindings(before, model, { permissionContext, assertValueWrite })
-      assertDocumentPermission(before.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForChangedBlocks(before, model))
-      if (normalized.length) model.wordCount = textTargets(model).reduce((count, target) => count + runText(runsForTarget(model, target)).replace(/\s/g, '').length, 0)
-      validation = validateDocumentForms(model)
-      if (protectedForm) finishDocumentProtectedFormEdit(before, model, filled, permissionContext)
+      synchronizeDocumentContentControlBindings(model, candidate, { permissionContext, assertValueWrite })
+      assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForChangedBlocks(model, candidate))
+      // FormsTab.js:416-433 (f79972a4) gates submission on validation across the form.
+      validation = validateDocumentForms(candidate)
+      if (!validation.valid) { validation = validateDocumentForms(model); return }
+      candidate.wordCount = textTargets(candidate).reduce((count, target) => count + runText(runsForTarget(candidate, target)).replace(/\s/g, '').length, 0)
+      if (protectedForm) finishDocumentProtectedFormEdit(model, candidate, filled, permissionContext, model)
+      else Object.assign(model, candidate)
     })
     return { ...(validation ?? validateDocumentForms(readableFormModel(input))), changed }
   })

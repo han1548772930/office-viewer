@@ -27,6 +27,7 @@ export function normalizeSheetThreadId(value: unknown): string {
 export const newSheetThreadId = (): string => normalizeSheetThreadId(crypto.randomUUID())
 export function sheetThreadMessages(thread: SheetCellThread): SheetCellThreadMessage[] { return [thread.root, ...(thread.replies ?? [])] }
 export interface SheetCellCommentPoint { row: number; col: number }
+export interface SheetThreadWriteScope extends SheetCellCommentPoint { sheetId: string; rootId?: string; range?: CellRange }
 
 export function sheetCellCommentsInRange<T extends SheetCellCommentPoint>(comments: readonly T[] | undefined, range: CellRange): T[] {
   return (comments ?? []).filter(item => item.row >= range.startRow && item.row <= range.endRow && item.col >= range.startCol && item.col <= range.endCol)

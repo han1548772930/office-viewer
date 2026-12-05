@@ -182,7 +182,8 @@ fn publish(node: Element, elements: usize, limits: XmlSelectionLimits, fragments
     *bytes = next_bytes; *total_elements = next_elements; fragments.push(node); Ok(())
 }
 
-/// The selector sees the resolved path and a transient name/attribute node.
+/// The selector sees the resolved path including the current element, plus a transient
+/// name/attribute node for that element.
 /// It is not called inside an active capture, preventing duplicate nested copies.
 /// No result is returned until the complete part, including its suffix, is valid.
 pub fn extract<R: BufRead>(input: R, limits: XmlSelectionLimits,

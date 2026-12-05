@@ -60,7 +60,7 @@ export function useSheetTextToColumns(options: {
     if (!canOpen.value || request.value || !state.studio) return false
     return state.studio.executeCommandSync(OPEN_SHEET_TEXT_TO_COLUMNS_OPERATION, { unitId: state.unitId, sheetId: state.sheetId, range: { ...state.ranges[0]! } })
   }
-  watch(() => [options.state().studio, options.state().unitId] as const, ([studio, unitId], _previous, cleanup) => {
+  watch([() => options.state().studio, () => options.state().unitId] as const, ([studio, unitId], _previous, cleanup) => {
     if (!studio || !unitId) return
     const registration = registerSheetTextToColumnsEditor(studio, unitId, {
       open: input => {

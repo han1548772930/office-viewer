@@ -1,9 +1,12 @@
+import type { CellRange } from '../../domain/model.ts'
+import type { SheetThreadWriteScope } from '../../domain/sheet-cell-threads'
 import { diffSyncModels } from './sync-mutations'
 import { syncAuthorId, syncMoveSource, syncMoveTarget } from './sync-structural-mutations'
 import { OfficeServerError, type OfficeServerAction, type OfficeServerPermissionScope, type OfficeServerPolicy, type SyncMutation,
   type SyncPath, type SyncRecord, type SyncValue } from './office-server-protocol'
 
-interface Targets { path: SyncPath; sheets: Set<string>; entities: Set<string>; cells: Array<{ sheet: string; row: number; column: number }>; broad: Set<string>; whole: boolean }
+type SyncCellArea = CellRange & { sheet: string }
+interface Targets { path: SyncPath; sheets: Set<string>; entities: Set<string>; cells: Array<{ sheet: string; row: number; column: number }>; commentAreas: SyncCellArea[]; broad: Set<string>; whole: boolean }
 function read(model: SyncRecord, path: SyncPath): SyncValue | undefined {
   let current: SyncValue | undefined = model
   for (const segment of path) {
@@ -27,7 +30,7 @@ export function syncMutationPermissionPaths(mutation: SyncMutation): SyncPath[] 
   return [id ? [...mutation.path, { kind: 'id', value: id }] : mutation.path]
 }
 function targets(before: SyncRecord, after: SyncRecord, path: SyncPath): Targets {
-  const result: Targets = { path, sheets: new Set(), entities: new Set(), cells: [], broad: new Set(), whole: path.length === 1 }
+  const result: Targets = { path, sheets: new Set(), entities: new Set(), cells: [], commentAreas: [], broad: new Set(), whole: path.length === 1 }
   let sheet: string | undefined, cell = false
   for (let index = 0; index < path.length; index++) {
     const segment = path[index]!, previous = path[index - 1]
@@ -42,7 +45,19 @@ function targets(before: SyncRecord, after: SyncRecord, path: SyncPath): Targets
       if (typeof owner.id === 'string') result.entities.add(owner.id)
       if (sheet && previous?.kind === 'key' && previous.value === 'cellThreads' && (segment.kind === 'id' || segment.kind === 'index')
         && Number.isSafeInteger(owner.row) && Number.isSafeInteger(owner.col)) {
-        result.cells.push({ sheet, row: owner.row as number, column: owner.col as number }); cell = true
+        const row = owner.row as number, column = owner.col as number
+        result.cells.push({ sheet, row, column }); cell = true
+        const host = read(model, path.slice(0, index - 1))
+        if (record(host) && Array.isArray(host.mergedRanges)) for (const merge of host.mergedRanges) {
+          if (!record(merge)) continue
+          const { startRow, startCol, endRow, endCol } = merge
+          if (typeof startRow === 'number' && typeof startCol === 'number' && typeof endRow === 'number' && typeof endCol === 'number'
+            && [startRow, startCol, endRow, endCol].every(Number.isSafeInteger)
+            && startRow >= 0 && startCol >= 0 && endRow < 1_048_576 && endCol < 16_384
+            && startRow <= row && row <= endRow && startCol <= column && column <= endCol) {
+            result.commentAreas.push({ sheet, startRow, startCol, endRow, endCol })
+          }
+        }
       }
       for (const key of ['sheetId', 'hostSheetId']) if (typeof owner[key] === 'string') { result.sheets.add(owner[key]); result.broad.add(owner[key]) }
     }
@@ -75,6 +90,8 @@ function intersects(scope: OfficeServerPermissionScope, target: Targets): boolea
     case 'sheet': return target.sheets.has(scope.sheetId)
     case 'entity': return target.entities.has(scope.id)
     case 'range': return target.broad.has(scope.sheetId) || target.cells.some(cell => inside(scope, cell))
+      || target.commentAreas.some(area => area.sheet === scope.sheetId && area.startRow <= scope.endRow && scope.startRow <= area.endRow
+        && area.startCol <= scope.endColumn && scope.startColumn <= area.endCol)
   }
 }
 function covers(scope: OfficeServerPermissionScope, target: Targets): boolean {
@@ -86,20 +103,76 @@ function covers(scope: OfficeServerPermissionScope, target: Targets): boolean {
     case 'sheet': return target.sheets.size > 0 && [...target.sheets].every(sheet => sheet === scope.sheetId)
       && target.path.some((segment, index) => segment.kind === 'key' && segment.value === 'sheets' && target.path[index + 1]?.kind === 'id' && target.path[index + 1]?.value === scope.sheetId)
     case 'range': return !target.broad.size && target.cells.length > 0 && target.cells.every(cell => inside(scope, cell))
+      && target.commentAreas.every(area => area.sheet === scope.sheetId && scope.startRow <= area.startRow && area.endRow <= scope.endRow
+        && scope.startColumn <= area.startCol && area.endCol <= scope.endColumn)
   }
 }
+// Mirrors the server's strict worksheet-comment mutation boundary. Granting
+// Comment (ONLYOFFICE spreadsheet Main.js:1463,1523,1567) never grants grid writes.
+function directSheetThreadMutation(mutation: SyncMutation): boolean {
+  const [workbook, sheet, collection, thread, field, reply, ...tail] = mutation.path
+  const keyIs = (segment: SyncPath[number] | undefined, key: string) => segment?.kind === 'key' && segment.value === key
+  if (!keyIs(workbook, 'sheets') || sheet?.kind !== 'id' || !keyIs(collection, 'cellThreads')) return false
+  if (!thread) return mutation.kind === 'insert'
+  if (thread.kind !== 'id') return false
+  if (!field) return mutation.kind === 'remove'
+  if (!reply) return keyIs(field, 'resolved') ? mutation.kind === 'set' : keyIs(field, 'replies') && mutation.kind === 'insert'
+  if (keyIs(field, 'replies') && reply.kind === 'id' && !tail.length) return mutation.kind === 'remove'
+  const body = keyIs(field, 'root') ? [reply, ...tail] : keyIs(field, 'replies') && reply.kind === 'id' ? tail : []
+  return keyIs(body[0], 'text') && body.length === 1 && (mutation.kind === 'text' || mutation.kind === 'set')
+    || keyIs(body[0], 'mentions') && mutation.kind !== 'move'
+}
+
+function writesCommentContent(mutation: SyncMutation): boolean {
+  const [root, sheet, collection, owner, field, ...tail] = mutation.path
+  if (root?.kind !== 'key' || root.value !== 'sheets' || sheet?.kind !== 'id'
+    || collection?.kind !== 'key' || collection.value !== 'cellThreads') return false
+  if (!tail.length && owner?.kind === 'id' && field?.kind === 'key' && (field.value === 'row' || field.value === 'col')
+    && mutation.kind === 'set') return false
+  if (!owner && mutation.kind === 'move' && (!mutation.fromPath || mutation.fromPath.length === mutation.path.length
+    && prefix(mutation.fromPath, mutation.path))) return false
+  return true
+}
+
+function threadEntryTarget(scope: SheetThreadWriteScope): Targets {
+  const path: SyncPath = [{ kind: 'key', value: 'sheets' }, { kind: 'id', value: scope.sheetId }, { kind: 'key', value: 'cellThreads' }]
+  const entities = new Set([scope.sheetId])
+  if (scope.rootId) {
+    const owner = `sheet-thread:${scope.rootId.replace(/[{}]/g, '').toLowerCase()}`
+    path.push({ kind: 'id', value: owner }); entities.add(owner)
+  }
+  return { path, entities, sheets: new Set([scope.sheetId]), broad: new Set(), whole: false,
+    cells: [{ sheet: scope.sheetId, row: scope.row, column: scope.col }],
+    commentAreas: scope.range ? [{ ...scope.range, sheet: scope.sheetId }] : [] }
+}
+
 /** Projection for local interactions; the server rechecks the same targets and
  * authored Office protection against its confirmed version before committing. */
-export function assertSyncPolicyChange(policy: OfficeServerPolicy, userId: string, before?: SyncRecord, after?: SyncRecord): void {
+export function assertSyncPolicyChange(policy: OfficeServerPolicy, userId: string, before?: SyncRecord, after?: SyncRecord,
+  threadScope?: SheetThreadWriteScope): void {
   if (policy.ownerUserId === userId) return
-  const grants = policy.grants.filter(grant => (grant.userId === userId || grant.userId === '*') && grant.actions.includes('edit'))
+  const grants = policy.grants.filter(grant => grant.userId === userId || grant.userId === '*')
+  const edit = grants.filter(grant => grant.actions.includes('edit')), comment = grants.filter(grant => grant.actions.includes('comment'))
+  const check = (target: Targets, direct: boolean, writesComment = direct) => {
+    const applicable = direct && comment.some(grant => !grant.deny && covers(grant.scope, target)) ? comment : edit
+    if (writesComment && comment.some(grant => grant.deny && intersects(grant.scope, target))
+      || applicable.some(grant => grant.deny && intersects(grant.scope, target))
+      || !applicable.some(grant => !grant.deny && covers(grant.scope, target))) {
+      throw new OfficeServerError('PERMISSION_DENIED', '本次修改包含后端权限禁止编辑或评论的范围或对象。', 403)
+    }
+  }
   if (!before || !after) {
-    if (policy.capabilities.edit || grants.some(grant => !grant.deny)) return
+    if (threadScope) { check(threadEntryTarget(threadScope), true); return }
+    if (policy.capabilities.edit || edit.some(grant => !grant.deny)) return
     throw new OfficeServerError('PERMISSION_DENIED', '后端权限禁止编辑此文档。', 403)
   }
-  for (const mutation of diffSyncModels(before, after)) for (const path of syncMutationPermissionPaths(mutation)) {
-    const target = targets(before, after, path)
-    if (grants.some(grant => grant.deny && intersects(grant.scope, target)) || !grants.some(grant => !grant.deny && covers(grant.scope, target))) throw new OfficeServerError('PERMISSION_DENIED', '本次修改包含后端权限禁止编辑的范围或对象。', 403)
+  const mutations = diffSyncModels(before, after)
+  const workbook = before.kind === 'workbook'
+  if (threadScope && (!workbook || mutations.some(mutation => !directSheetThreadMutation(mutation)))) {
+    throw new OfficeServerError('PERMISSION_DENIED', '评论操作不能修改工作表数据或评论锚点。', 403)
+  }
+  for (const mutation of mutations) for (const path of syncMutationPermissionPaths(mutation)) {
+    check(targets(before, after, path), workbook && directSheetThreadMutation(mutation), workbook && writesCommentContent(mutation))
   }
 }
 export function assertSyncPolicyAction(policy: OfficeServerPolicy, action: OfficeServerAction): void {

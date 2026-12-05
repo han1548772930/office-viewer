@@ -185,6 +185,6 @@ test('automatic font sort distinguishes unpainted text from explicit black in bo
   assert.deepEqual([...palette.text], ['#000000', null, '#ff0000'])
   const criteria = [{ column: 0, direction: 'ascending', by: { kind: 'fontColor', color: null } }]
   const order = getSortedRowOrder(sheet, range, criteria, { hasHeader: true }, workbook)
-  assert.deepEqual(order, [1, 0, 2])
-  assert.deepEqual(getNumericSortColumns(sheet, range, criteria, { hasHeader: true }, workbook).columns, [[1, 0, 1]])
+  assert.deepEqual(order, [1, 3, 0, 2])
+  assert.deepEqual(getNumericSortColumns(sheet, range, criteria, { hasHeader: true }, workbook).columns, [[1, 0, 1, 0]])
 })

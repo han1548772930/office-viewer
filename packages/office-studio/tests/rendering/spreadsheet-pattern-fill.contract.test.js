@@ -6,12 +6,12 @@ import { normalizeWorkbook } from '../../src/parser/workbookNormalizer.ts'
 import { sheetPatternTile } from '../../src/rendering/pattern-tile.ts'
 import { createSpreadsheetScene } from '../../src/rendering/spreadsheet/scene.ts'
 import { SpreadsheetGeometry } from '../../src/rendering/spreadsheet/layout.ts'
-import { toExcelCellView } from '../../src/services/excelViewAdapter.ts'
+import { toExcelWorkbookView } from '../../src/services/excelViewAdapter.ts'
 
 const patternFill = { pattern: 'lightGrid', foreground: '#094C88', background: '#FFFFFF' }
 
-function makeScene(cell, canViewCell) {
-  const geometry = new SpreadsheetGeometry({ id: 'legacy', name: 'Legacy', cells: { A1: toExcelCellView(cell) }, rowCount: 8, columnCount: 8,
+function makeScene(sheet, canViewCell) {
+  const geometry = new SpreadsheetGeometry({ ...sheet, rowCount: 8, columnCount: 8,
     defaultRowHeight: 24, defaultColumnWidth: 80, freeze: { rows: 1, columns: 1 } })
   return createSpreadsheetScene(geometry, { width: 420, height: 230, scrollTop: 13, scrollLeft: 7, zoom: 1.3 },
     { activeCell: '', selectedCells: [], canViewCell })
@@ -21,13 +21,13 @@ test('legacy authored and reopened XLSX patterns have the same bounded Canvas pa
   for (const raw of [{ authoredStyle: { patternFill, fill: '#FFFFFF' } },
     { style: { fillPattern: 'lightgrid', fill: '#094C88', fillForeground: '#094C88', fillBackground: '#FFFFFF' } }]) {
     const workbook = normalizeWorkbook({ fileName: 'book', payload: { data: { sheets: [{ name: 'Legacy', cells: [{ row: 0, col: 0, value: 5, ...raw }] }] } } })
-    const cell = workbook.sheets[0].cells['0:0']
-    assert.deepEqual(cell.style.patternFill, patternFill)
-    const commands = makeScene(cell).commands.filter(command => command.kind === 'rect' && command.pattern)
+    const sheet = toExcelWorkbookView(workbook).sheets[0]
+    assert.deepEqual(sheet.cells.A1.patternFill, patternFill)
+    const commands = makeScene(sheet).commands.filter(command => command.kind === 'rect' && command.pattern)
     assert.equal(commands.length, 1, 'the viewport must not generate a command for each repeated pixel')
     assert.deepEqual(commands[0].pattern, { name: 'lightGrid', color: '#094C88', unit: 1.3 })
     assert.equal(commands[0].fill, '#FFFFFF')
-    assert.equal(makeScene(cell, () => false).commands.some(command => command.pattern), false)
+    assert.equal(makeScene(sheet, () => false).commands.some(command => command.pattern), false)
   }
 })
 

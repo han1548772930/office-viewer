@@ -224,8 +224,13 @@ function emptyExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
     sheets: workbook.sheets.map((sheet, index) => {
       const cells: Record<string, ExcelCellView> = {}
       const mergeExtent = sheetMergedRangeExtent(sheet.mergedRanges)
-      const rowCount = Math.max(1, sheet.rowCount ?? DEFAULT_SHEET_ROW_COUNT, mergeExtent.rows)
-      const columnCount = Math.max(1, sheet.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT, mergeExtent.columns)
+      let rowCount = Math.max(1, sheet.rowCount ?? DEFAULT_SHEET_ROW_COUNT, mergeExtent.rows)
+      let columnCount = Math.max(1, sheet.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT, mergeExtent.columns)
+      // An anchor contributes to view extent, not an authored resize in the collaboration log.
+      for (const thread of sheet.cellThreads ?? []) {
+        rowCount = Math.max(rowCount, thread.row + 1)
+        columnCount = Math.max(columnCount, thread.col + 1)
+      }
       return {
         id: sheet.id, name: sheet.name, tabColor: sheet.tabColor, cells, rowCount, columnCount,
         watermark: workbook.watermark ? cloneModel(workbook.watermark) : undefined,

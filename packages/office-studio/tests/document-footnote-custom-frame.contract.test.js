@@ -108,11 +108,14 @@ test('the mode change also detects a later unknown page after an ordinary wide c
   assert.deepEqual(value, before)
 })
 
-test('predicting a story-only third page does not change a note that finishes on the second bounded page', () => {
-  const value = fixture({ note: 'B'.repeat(140) }), before = structuredClone(value), { flow, result, committed, predicted } = run(value, [320, 320, 80], { preview: true })
-  assert.ok(predicted.includes(2)); assert.deepEqual(committed, [0, 1]); assert.equal(flow.pages.length, 2)
-  assertComplete(value.footnotes.note.content.blocks, notes(result))
-  assert.equal(result.diagnostics?.some(diagnostic => diagnostic.code === 'DOCUMENT_NOTE_DECORATION_PAGINATED') ?? false, false)
+test('an unused narrow third frame leaves the first two bounded footnote pages unchanged', () => {
+  const value = fixture({ note: 'B'.repeat(140) }), before = structuredClone(value)
+  const narrowThird = run(value, [320, 320, 80], { preview: true }), wideThird = run(value, [320, 320, 320], { preview: true })
+  assert.deepEqual(narrowThird.result, wideThird.result)
+  assert.deepEqual(narrowThird.output, wideThird.output)
+  assert.ok(narrowThird.predicted.includes(1)); assert.deepEqual(narrowThird.committed, [0, 1]); assert.equal(narrowThird.flow.pages.length, 2)
+  assertComplete(value.footnotes.note.content.blocks, notes(narrowThird.result))
+  assert.equal(narrowThird.result.diagnostics?.some(diagnostic => diagnostic.code === 'DOCUMENT_NOTE_DECORATION_PAGINATED') ?? false, false)
   assert.deepEqual(value, before)
 })
 

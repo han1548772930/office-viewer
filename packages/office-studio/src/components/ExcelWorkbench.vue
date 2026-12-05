@@ -272,11 +272,12 @@ import { sheetRichTextHyperlinks, type SheetHyperlinkSpan, type SheetRichTextHyp
 defineOptions({ inheritAttrs: false })
 
 // Splitter recreates its DOM inside ResizeObserver; pass sizing through its semantic styles.
-const sheetSplitterStyles: { root: CSSProperties; panel: CSSProperties } = {
-  root: { flex: '1 1 0', height: 'auto', minWidth: 0, minHeight: 0, overflow: 'hidden', alignItems: 'stretch' },
+const sheetSplitterStyles = computed<{ root: CSSProperties; panel: CSSProperties }>(() => ({
+  root: { flex: '1 1 0', height: 'auto', minWidth: 0, minHeight: 0, overflow: 'hidden', alignItems: 'stretch',
+    display: menuExtensions.value?.isUIVisible('content') === false ? 'none' : undefined },
   // The Canvas and its sibling drawing overlay must have the same origin.
   panel: { position: 'relative', display: 'flex', height: 'auto', minWidth: 0, minHeight: 0, overflow: 'hidden', padding: 0 },
-}
+}))
 
 const PivotTablePanel = defineAsyncComponent(() => import('./spreadsheet/PivotTablePanel.vue'))
 const PivotChartPanel = defineAsyncComponent(() => import('./spreadsheet/PivotChartPanel.vue'))
@@ -4467,10 +4468,8 @@ function selectedCellCommentAccess(key: string) {
   const merge = selectionMergeGeometry.value?.mergeAt(point.row, point.col), row = merge?.startRow ?? point.row, col = merge?.startColumn ?? point.col
   const range = { startRow: row, startCol: col, endRow: merge?.endRow ?? row, endCol: merge?.endColumn ?? col }
   if (!canViewWorksheetProtection(sheet, userId.value) || !canViewProtectedRanges(sheet, [range], userId.value)) return undefined
-  let editable = !contextReadOnly.value && !nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'objects')
+  const editable = !contextReadOnly.value && !nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'objects')
     && canEditWorksheetProtection(sheet, userId.value) && canEditProtectedRanges(sheet, [range], userId.value)
-  const api = props.studio, id = workbook.value.id
-  if (editable && api && id) try { api.assertContentEditAllowed(id) } catch { editable = false }
   return { sheet, point, range, editable }
 }
 function selectedNoteAccess(key: string) {
@@ -4478,7 +4477,9 @@ function selectedNoteAccess(key: string) {
   if (!access) return undefined
   const { sheet, point, range } = access, note = sheetCellCommentAt(sheet.cellNotes, point, range)
   const row = note?.row ?? range.startRow, col = note?.col ?? range.startCol
-  const editable = access.editable && !sheet.cellThreads?.some(item => item.row === row && item.col === col)
+  let editable = access.editable && !sheet.cellThreads?.some(item => item.row === row && item.col === col)
+  const api = props.studio, id = workbook.value.id
+  if (editable && api && id) try { api.assertContentEditAllowed(id) } catch { editable = false }
   return { present: !!note, editable, open: !!note || editable, row, col, note, sheet, range }
 }
 function selectedThreadAccess(key: string) {
@@ -4486,7 +4487,10 @@ function selectedThreadAccess(key: string) {
   if (!access) return undefined
   const { sheet, point, range } = access, thread = sheetCellCommentAt(sheet.cellThreads, point, range)
   const row = thread?.row ?? range.startRow, col = thread?.col ?? range.startCol
-  const editable = access.editable && !sheet.cellNotes?.some(item => item.row === row && item.col === col)
+  let editable = access.editable && !sheet.cellNotes?.some(item => item.row === row && item.col === col)
+  const api = props.studio, id = workbook.value.id
+  if (editable && api && id) try { api.assertSheetThreadWriteAllowed(id, { sheetId: sheet.id, row, col, rootId: thread?.root.id }) }
+  catch { editable = false }
   return { present: !!thread, editable, open: !!thread || editable, row, col, thread, sheet, range }
 }
 function noteTarget(row: number, col: number): SheetCellNoteTarget {
@@ -5102,7 +5106,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     </Form>
 
     <WorkbenchUIPart part="content" :unit-id="workbook.id" />
-    <Splitter v-if="!embeddedTab" v-show="menuExtensions?.isUIVisible('content') !== false" class="sheet-canvas-layout" :class="{ 'has-sidebar': sheetSidebarOpen }" :styles="sheetSplitterStyles" orientation="horizontal" @resize="resizeSheetSidebar">
+    <Splitter v-if="!embeddedTab" class="sheet-canvas-layout" :class="{ 'has-sidebar': sheetSidebarOpen }" :styles="sheetSplitterStyles" orientation="horizontal" @resize="resizeSheetSidebar">
       <SplitterPanel class="sheet-canvas-stack" :min="0" :resizable="sheetSidebarOpen" :destroy-on-hidden="false">
         <WorkbenchUIPart part="custom-left" :unit-id="workbook.id" />
         <WorkbenchUIPart part="left-sidebar" :unit-id="workbook.id" />

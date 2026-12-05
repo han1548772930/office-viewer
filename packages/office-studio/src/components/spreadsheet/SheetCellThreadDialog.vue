@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { Alert, Button, Form, FormItem, Input, Modal, Popconfirm, Select, Space, Tag } from 'antdv-next'
+import { Alert, Button, Form, FormItem, Modal, Popconfirm, Select, Space, Tag, TextArea } from 'antdv-next'
 import { newSheetThreadId, retainSheetThreadMentions, SHEET_CELL_THREAD_TEXT_LIMIT, sheetThreadMessages,
   type SheetCellThread, type SheetCellThreadMention, type SheetCellThreadMessage, type SheetCellThreadPerson } from '../../domain/sheet-cell-threads'
 import { canEditSheetThreadMessage, type SheetCellThreadChange } from '../../features/sheet-workbench/sheet-cell-thread-edit'
@@ -74,7 +74,7 @@ function save(): void {
     </ol>
     <Form v-if="canWrite" :model="draft" layout="vertical" @finish="save">
       <FormItem name="text" :label="composeLabel">
-        <Input.TextArea :value="draft.text" :aria-label="composeLabel" :rows="3" :maxlength="SHEET_CELL_THREAD_TEXT_LIMIT" @update:value="setText" />
+        <TextArea :value="draft.text" :aria-label="composeLabel" :rows="3" :maxlength="SHEET_CELL_THREAD_TEXT_LIMIT" @update:value="setText" />
       </FormItem>
       <FormItem v-if="peopleOptions.length" label="提及人员">
         <Space wrap>

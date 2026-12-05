@@ -18,7 +18,7 @@ const offsets = (layout: DocumentLayout) => ({ lines: layout.lines.length, cells
   dividers: layout.dividers.length, fragments: layout.tableFragments?.length ?? 0, containers: layout.containers?.length ?? 0,
   sourceBreaks: layout.sourceBreaks?.length ?? 0, structures: layout.structureFragments?.length ?? 0 })
 const physicalColumns = (flow: DocumentSectionFlow) => flow.pages.flatMap(page => page.sections.flatMap(section => section.columns.map(column => ({
-  key: locationKey({ page: page.index, sectionFragment: section.fragment, column: column.index }), column,
+  key: locationKey({ page: page.index, sectionFragment: section.fragment, column: column.index }), page, section, column,
 }))))
 
 /** Publish the actual frames occupied by one native structure row. Source
@@ -39,11 +39,10 @@ function appendStructureSources(block: DocumentBlock, flow: DocumentSectionFlow,
   let consumedHeight = 0
   const fragments = result.structureFragments ?? (result.structureFragments = [])
   for (const [index, frame] of occupied.entries()) {
-    const [page, sectionFragment, column] = frame.key.split(':').map(Number), height = Math.max(0, frame.bottom - frame.top)
-    fragments.push({ blockId: block.id, kind: block.type as 'quote' | 'callout' | 'code' | 'columns', page: page!, row,
-      ...(columnId ? { columnId } : {}), x: frame.column.x, y: frame.top, width: frame.column.width, height,
-      sectionId: flow.pages.find(value => value.index === page)!.sections.find(section => section.fragment === sectionFragment)!.sectionId,
-      sectionFragment, column, consumedHeight, rowHeight,
+    const { page, section, column } = frame, height = Math.max(0, frame.bottom - frame.top)
+    fragments.push({ blockId: block.id, kind: block.type as 'quote' | 'callout' | 'code' | 'columns', page: page.index, row,
+      ...(columnId ? { columnId } : {}), x: column.x, y: frame.top, width: column.width, height,
+      sectionId: section.sectionId, sectionFragment: section.fragment, column: column.index, consumedHeight, rowHeight,
       contentComplete: endings.every(end => end.frame < first + index || end.frame === first + index && end.cursor <= frame.top + 1e-6),
       first: index === 0, last: index === occupied.length - 1 })
     consumedHeight += height
@@ -77,9 +76,11 @@ function appendContainerDecorations(block: DocumentBlock, flow: DocumentSectionF
     : [...new Set([locationKey(start), ...items.map(locationKey), locationKey(cursorLocation(flow))])]
   const end = cursorLocation(flow), decorations = result.containers ?? (result.containers = [])
   for (const [index, key] of keys.entries()) {
-    const values = key.split(':').map(Number), page = flow.pages.find(page => page.index === values[0]), section = page?.sections.find(section => section.fragment === values[1])
-    const column = section?.columns.find(column => column.index === values[2])
-    if (!page || !section || !column) continue
+    // Two child frames can occupy different columns of the same physical
+    // page. Retain the matched frame rather than looking up the page alone.
+    const frame = frames.find(frame => frame.key === key)
+    if (!frame) continue
+    const { page, section, column } = frame
     const top = key === locationKey(start) ? start.cursor : column.y, bottom = key === locationKey(end) ? end.cursor : column.y + column.height
     decorations.push({ blockId: block.id, kind: block.type as 'quote' | 'callout' | 'code' | 'columns', x: column.x, y: top,
       width: column.width, height: Math.max(1, bottom - top), page: page.index, sectionId: section.sectionId, sectionFragment: section.fragment,

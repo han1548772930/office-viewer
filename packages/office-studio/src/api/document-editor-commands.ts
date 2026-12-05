@@ -294,8 +294,8 @@ function tableTextInputCommand(command: DocumentCommand, selection: DocumentSele
 /** Both UI and facade commands edit a transaction draft with the same logical selection. */
 export function applyDocumentEditorCommand(model: DocumentModel, request: DocumentEditorCommandRequest, permissionContext: DocumentPermissionContext): DocumentSelection {
   if (effectiveNativeDocumentProtectionMode(model) === 'forms' && (request.command.id === 'doc.command.insert-text' || request.command.id === 'doc.command.delete')) {
-    if (request.command.host) throw new Error('OFORM text input is supported only in the main document body.')
-    return applyDocumentProtectedFormTextInput(model, resolveDocumentEditorSelection(model, request.selection), request.command, permissionContext)
+    const { host } = request.command
+    return applyDocumentProtectedFormTextInput(model, resolveDocumentEditorSelection(model, request.selection, host), request.command, permissionContext, host)
   }
   if (request.command.id === 'docs.command.page-setup' || request.command.id === 'doc.command.set-document-watermarks'
     || ['doc.command.add-bookmark', 'doc.command.update-bookmark', 'doc.command.remove-bookmark'].includes(request.command.id)) {

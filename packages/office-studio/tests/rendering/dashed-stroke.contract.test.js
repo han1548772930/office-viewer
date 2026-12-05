@@ -42,6 +42,19 @@ test('ordinary positive dashes, odd patterns and fractional phase have consisten
     [[0, 0, 2, 0], [4, 0, 6, 0], [8, 0, 10, 0]])
 })
 
+test('fractional zoom and offset never leave an unrepresentable tail at a dash boundary', () => {
+  const result = dashedStrokeLines(line({ x2: 96.2, dash: [5.2, 3.9], dashOffset: 1.3, lineCap: 'butt' }))
+  assert.equal(result.length, 11)
+  for (const [index, segment] of result.entries()) {
+    assert.ok(Math.abs(segment.x1 - Math.max(0, 9.1 * index - 1.3)) < 1e-10)
+    assert.ok(Math.abs(segment.x2 - Math.min(96.2, 9.1 * index + 3.9)) < 1e-10)
+  }
+})
+
+test('a valid pattern below representable coordinate precision does not abort the frame', () => {
+  assert.deepEqual(positions(dashedStrokeLines(line({ x2: 100, dash: [1e-20, 1e-20], lineCap: 'butt' }))), [[0, 0, 100, 0]])
+})
+
 test('invalid dash data rejects and round caps never take the solid pixel rectangle shortcut', () => {
   for (const dash of [[-1, 2], [Infinity], [NaN]]) assert.throws(() => dashedStrokeLines(line({ dash })))
   assert.throws(() => dashedStrokeLines(line({ dashOffset: NaN })))

@@ -114,7 +114,7 @@ test('unknown multi-frame suffix reflow matches a pure provider for UTF16 source
 
 test('paragraph rollback restores heading and floating-owner output instead of duplicating an earlier attempt', () => {
   const state = setup({ known: false }), block = { ...paragraph('subject', 'B'.repeat(56)), type: 'heading', level: 1 }, atom = createRun('')
-  setDocumentImageAtom(atom, 'float', { src: 'data:image/png;base64,AA==', width: 10, height: 10, wrappingStyle: 'inFrontOfText',
+  setDocumentImageAtom(atom, 'float', { src: 'data:image/png;base64,AA==', alt: 'Floating image', width: 10, height: 10, wrappingStyle: 'inFrontOfText',
     positionH: { relativeFrom: 1, posOffset: 0 }, positionV: { relativeFrom: 1, posOffset: 0 } })
   block.runs.unshift(atom); const before = structuredClone(block)
   append(state, [block])

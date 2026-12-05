@@ -141,12 +141,60 @@ fn fixed_array_roundtrip_keeps_one_anchor_and_the_child_cache() {
         .iter()
         .find(|cell| cell["row"] == 2 && cell["col"] == 2)
         .expect("native child retains its cached output");
-    assert_eq!(child["value"], 4);
+    assert_eq!(child["value"].as_f64(), Some(4.0));
     assert!(child["formula"].is_null());
+    assert_eq!(child["dataType"], "number");
+    assert!(child["cachedDataType"].is_null());
     let dynamic_candidate = rewrite(&bytes, |xml| xml.replace("r=\"B2\"", "r=\"B2\" cm=\"1\""));
     assert_eq!(
         cell(&parsed(&dynamic_candidate))["nativeFormula"]["cellMetadataIndex"],
         1
+    );
+}
+
+#[test]
+fn implicit_array_cells_keep_typed_caches_and_empty_shared_followers_keep_formulas() {
+    let mut value = model();
+    value["tables"] = json!([]);
+    let bytes = rewrite(&encode(&value), |xml| {
+        let start = xml.find("<sheetData>").expect("worksheet sheetData");
+        let end = xml.find("</sheetData>").expect("worksheet sheetData end") + "</sheetData>".len();
+        let mut xml = xml;
+        xml.replace_range(
+            start..end,
+            concat!(
+                r#"<sheetData><row r="2"><c r="A2"><v>5</v></c>"#,
+                r#"<c><f t="array" ref="B2:B3">{1;2}</f><v>1</v></c>"#,
+                r#"<c><f t="shared" ref="C2:C3" si="0">A2*3</f><v>15</v></c></row>"#,
+                r#"<row><c><v>6</v></c><c t="e"><v>#N/A</v></c>"#,
+                r#"<c><f t="shared" si="0"/><v>18</v></c></row></sheetData>"#,
+            ),
+        );
+        xml
+    });
+    let reopened = parsed(&bytes);
+    assert_eq!(cell(&reopened)["nativeFormula"]["reference"], "B2:B3");
+    let cells = reopened["payload"]["data"]["sheets"][0]["cells"]
+        .as_array()
+        .expect("reopened sparse cells");
+    let at = |row, col| {
+        cells
+            .iter()
+            .find(|cell| cell["row"] == row && cell["col"] == col)
+            .expect("explicit or implicit cell should reopen")
+    };
+    assert_eq!(at(2, 1)["value"]["error"], "#N/A");
+    assert_eq!(at(2, 1)["dataType"], "error");
+    assert!(
+        at(2, 1)["formula"].is_null(),
+        "cached array children are not formulas"
+    );
+    assert_eq!(
+        at(2, 2)["formula"]
+            .as_str()
+            .map(|text| text.trim_start_matches('=')),
+        Some("A3*3"),
+        "an empty shared follower is an actual formula record"
     );
 }
 
@@ -288,7 +336,7 @@ fn native_dynamic_arrays_keep_cm_relationship_and_the_actual_current_footprint()
         "one dynamic anchor owns both results: {part}"
     );
     assert!(
-        part.contains("<c r=\"B3\"><v>2</v></c>"),
+        part.contains("<c r=\"B3\" t=\"n\"><v>2</v></c>"),
         "a plain child cache carries no cm or f: {part}"
     );
     part.clear();
@@ -328,11 +376,21 @@ fn authored_dynamic_expression_reopens_with_a_native_future_prefix_and_live_exte
     let bytes = encode(&value);
     let sheet = totals_part(&bytes, "xl/worksheets/sheet1.xml");
     let shape = sheet.render();
-    assert!(shape.contains("cm=\"1\""), "fresh dynamic anchor has a metadata index");
+    assert!(
+        shape.contains("cm=\"1\""),
+        "fresh dynamic anchor has a metadata index"
+    );
     let reopened = parsed(&bytes);
     let anchor = cell(&reopened);
     assert_eq!(anchor["formula"], "=_xlfn.SEQUENCE(2,1,7)");
     assert_eq!(anchor["nativeFormula"]["reference"], "B2:B3");
-    assert_eq!(anchor["nativeFormula"]["dynamicArray"], json!({"collapsed":false}));
-    assert_eq!(anchor["value"], 7, "portability rewrite does not recompute the cache");
+    assert_eq!(
+        anchor["nativeFormula"]["dynamicArray"],
+        json!({"collapsed":false})
+    );
+    assert_eq!(
+        anchor["value"].as_f64(),
+        Some(7.0),
+        "portability rewrite does not recompute the cache"
+    );
 }

@@ -1,7 +1,7 @@
 //! Deferred binary contracts for native locked/hidden cell style semantics.
 use std::io::{Cursor, Read};
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[test]
 fn native_cell_protection_survives_real_xlsx_export_and_parse() {
@@ -46,7 +46,7 @@ fn native_cell_protection_survives_real_xlsx_export_and_parse() {
         second["style"]["protection"],
         json!({"locked":true,"hidden":false})
     );
-    assert_eq!(second["value"], Value::from(7));
+    assert_eq!(second["value"].as_f64(), Some(7.0));
 }
 
 #[test]

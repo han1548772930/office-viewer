@@ -124,8 +124,10 @@ test('independent columns cross a bounded-to-story boundary with the same real p
   for (const kind of ['footnote', 'endnote']) {
     const block = paragraph('subject', 'A😀B'.repeat(60)), value = fixture(kind, '', { blocks: [columns('group', [block])] })
     const known = run(value, kind, true), unknown = run(value, kind, false)
-    assert.deepEqual(geometry(unknown), geometry(known)); assertComplete(unknown, block)
-    assert.equal(lines(unknown, 'group-side').flatMap(line => line.glyphs).map(glyph => glyph.text).join(''), 'R')
+    const saved = (kind === 'footnote' ? value.footnotes : value.endnotes).note.content.blocks[0]
+    const [main, side] = saved.columns.columns.map(column => column.blocks[0])
+    assert.deepEqual(geometry(unknown), geometry(known)); assertComplete(unknown, main); assertComplete(unknown, side)
+    assert.equal(runText(main.runs), runText(block.runs)); assert.equal(runText(side.runs), 'R')
   }
 })
 

@@ -67,6 +67,5 @@ export function applySheetCellThreadChange(workbook: WorkbookModel, sheetId: str
   const records = normalizeSheetCellThreads(updated)
   assertWorkbookCellThreadBudget(workbook.sheets.map(item => item === sheet ? { ...sheet, cellThreads: records } : item))
   sheet.cellThreads = records
-  if (next) { sheet.rowCount = Math.max(sheet.rowCount ?? 0, row + 1); sheet.columnCount = Math.max(sheet.columnCount ?? 0, col + 1) }
   return true
 }

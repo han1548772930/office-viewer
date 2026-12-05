@@ -609,8 +609,8 @@ watch(() => [JSON.stringify(props.selection), props.captureInputSession?.()?.gen
   if (imageGesture.value && !imageTargetCurrent(imageGesture.value.target)) cancelImageGesture()
 })
 const legacyStoryActive = computed(() => !!props.story && !props.host)
-const protectedFormTextInput = computed(() => readOnly.value && !contentControlReadOnly.value && !props.host && !legacyStoryActive.value
-  && !!props.permissionContext && canInputDocumentProtectedFormText(props.model, props.selection, props.permissionContext, explicitInputControlId()))
+const protectedFormTextInput = computed(() => readOnly.value && !contentControlReadOnly.value && !inspectionActive.value && !legacyStoryActive.value
+  && !!props.permissionContext && canInputDocumentProtectedFormText(props.model, props.selection, props.permissionContext, explicitInputControlId(), props.host))
 const bodyTextReadOnly = computed(() => readOnly.value && !protectedFormTextInput.value)
 function clearImageSelection() {
   if (!selectedImageIds.value.length) return

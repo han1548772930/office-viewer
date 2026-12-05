@@ -245,6 +245,15 @@ pub fn transform(
             .as_ref()
             .is_some_and(|source| mutations::prefix(path, source))
     {
+        let incoming_path = mutations::path(&incoming);
+        if !matches!(&incoming, Mutation::Remove { .. })
+            && matches!(incoming_path.as_slice(), [Segment::Key(root), Segment::Id(_), Segment::Key(collection), Segment::Id(_), ..]
+                if root == "sheets" && collection == "cellThreads")
+        {
+            return Err(ApiError::conflict(
+                "The worksheet discussion was deleted before the edit could be saved.",
+            ));
+        }
         return Ok(Some(Vec::new()));
     }
     if matches!(&incoming, Mutation::Remove { .. })

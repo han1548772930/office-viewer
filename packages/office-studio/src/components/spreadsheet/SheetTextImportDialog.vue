@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
-import { Alert, Button, Checkbox, CheckboxGroup, Form, FormItem, Input, Modal, Progress, Select, Table, Upload } from 'antdv-next'
+import { Alert, Button, Checkbox, CheckboxGroup, Form, FormItem, Input, Modal, Progress, Select, Table, TextArea, Upload } from 'antdv-next'
 import type { SheetTextImportDraft, SheetTextImportRequest } from './use-sheet-text-import.ts'
 import { sheetTextImportDestination, type SheetTextImportPreview } from '../../features/sheet-workbench/sheet-text-import.ts'
 import { sheetTextImportEncodings } from '../../features/sheet-workbench/sheet-text-encoding-catalog.ts'
@@ -11,6 +11,7 @@ const props = defineProps<{ request: SheetTextImportRequest; preview?: SheetText
 const emit = defineEmits<{ preview: [draft: SheetTextImportDraft]; submit: [overwrite: boolean]; change: []; cancel: [] }>()
 const sourceType = ref<'file' | 'url' | 'text'>('file'), file = shallowRef<File>(), url = ref(''), text = ref(''), encoding = ref('auto')
 const address = ref('A1'), auto = ref(true), delimiters = ref([2]), custom = ref(''), qualifier = ref<'"' | "'" | ''>('"'), collapse = ref(false)
+const encodingOptions = [...sheetTextImportEncodings]
 const qualifierOptions = [{ label: '双引号', value: '"' }, { label: '单引号', value: "'" }, { label: '无', value: '' }]
 const detectNumbers = ref(true), decimal = ref('.'), group = ref(','), overwrite = ref(false), composing = ref(false)
 const settings = computed<SheetTextToColumnsOptions>(() => ({ ...(auto.value ? {} : { delimiter: delimiters.value.reduce((mask, flag) => mask | (flag & 31), 0), customDelimiter: custom.value, colonDelimiter: delimiters.value.includes(32) }),
@@ -48,8 +49,8 @@ const rows = computed(() => props.preview?.rows.map((values, key) => ({ key, ...
       <FormItem label="数据来源" name="sourceType"><Select v-model:value="sourceType" aria-label="数据来源" :options="[{ label: '文件', value: 'file' }, { label: 'URL', value: 'url' }, { label: '文本', value: 'text' }]" /></FormItem>
       <FormItem v-if="sourceType === 'file'" label="文本文件" name="file"><Upload :show-upload-list="false" :before-upload="selectFile" :disabled="disabled" accept=".csv,.tsv,.txt,text/*"><Button :disabled="disabled">选择文件</Button></Upload> {{ file?.name }}</FormItem>
       <FormItem v-else-if="sourceType === 'url'" label="文件 URL" name="url"><Input v-model:value="url" aria-label="文件 URL" placeholder="https://…" /></FormItem>
-      <FormItem v-else label="文本数据" name="text"><Input.TextArea v-model:value="text" aria-label="文本数据" :rows="5" /></FormItem>
-      <FormItem v-if="sourceType !== 'text'" label="字符编码" name="encoding"><Select v-model:value="encoding" aria-label="字符编码" show-search option-filter-prop="label" :options="sheetTextImportEncodings.map(entry => ({ ...entry }))" /></FormItem>
+      <FormItem v-else label="文本数据" name="text"><TextArea v-model:value="text" aria-label="文本数据" :rows="5" /></FormItem>
+      <FormItem v-if="sourceType !== 'text'" label="字符编码" name="encoding"><Select v-model:value="encoding" aria-label="字符编码" show-search option-filter-prop="label" :options="encodingOptions" /></FormItem>
       <FormItem label="目标起始单元格" name="destination"><Input v-model:value="address" aria-label="导入目标单元格" /></FormItem>
       <FormItem name="automatic"><Checkbox v-model:checked="auto">自动识别分隔符</Checkbox></FormItem>
       <FormItem v-if="!auto" label="分隔符" name="delimiters"><CheckboxGroup v-model:value="delimiters" :options="[{ label: '制表符', value: 1 }, { label: '逗号', value: 2 }, { label: '分号', value: 4 }, { label: '空格', value: 8 }, { label: '自定义', value: 16 }, { label: '冒号', value: 32 }]" /></FormItem>

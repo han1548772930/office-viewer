@@ -252,8 +252,8 @@ export class OfficeServerPlugin implements Disposable {
         },
         beforeSynchronize: async () => {
           await refreshPolicy()
-          if (session?.state.pendingCount) assertSyncPolicyChange(policy, userId)
         },
+        validatePending: (before, after) => assertSyncPolicyChange(policy, userId, before, after),
         onPolicyGeneration: async generation => {
           if (generation === policy.generation) return
           await refreshPolicy()
@@ -280,10 +280,11 @@ export class OfficeServerPlugin implements Disposable {
       })
       guard.dispose()
       releaseHistoryGuard()
-      const connected = session, writeGuard = this.studio.registerContentWriteGuard(unitId, candidate => {
+      const connected = session, writeGuard = this.studio.registerContentWriteGuard(unitId, (candidate, threadScope) => {
         assertCurrent()
         if (!authorizationValid) throw new OfficeServerError('PERMISSION_DENIED', '后端登录或查看权限已失效。', 403)
-        assertSyncPolicyChange(policy, userId, candidate ? this.studio.getSynchronizedContent(unitId) : undefined, candidate ? canonicalSyncContent(candidate) : undefined)
+        assertSyncPolicyChange(policy, userId, candidate ? this.studio.getSynchronizedContent(unitId) : undefined,
+          candidate ? canonicalSyncContent(candidate) : undefined, threadScope)
         if (!publishing && connected.blocked) throw connected.state.error ?? new OfficeServerError('SYNC_BLOCKED', '同步冲突或日志失败，当前编辑已保留。')
       })
       const assertOutput = (action: 'export' | 'print' | 'copy') => {

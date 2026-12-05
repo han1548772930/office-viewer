@@ -235,6 +235,13 @@ test('independent and nested columns use unequal parent widths and preserve the 
     assert.equal(subjectLines(result).filter(line => line.column === 1).length, 2)
     assert.equal(source(subjectLines(result)), 'B'.repeat(56)); assert.equal(flow.pages.length, 1); assert.equal(flow.column.index, 1)
     const fragments = result.structureFragments.filter(fragment => fragment.blockId === (nested ? 'outer' : 'group'))
-    assert.equal(fragments.length, 2); assert.equal(fragments[1].contentComplete, false); assert.deepEqual(value, before)
+    assert.deepEqual(fragments.map(fragment => [fragment.page, fragment.column]), [[0, 0], [0, 1]])
+    assert.equal(fragments[1].contentComplete, false)
+    if (nested) {
+      for (const collection of [result.structureFragments, result.containers]) {
+        assert.deepEqual(collection.filter(item => item.blockId === 'group').map(item => [item.page, item.column]), [[0, 0], [0, 1]])
+      }
+    }
+    assert.deepEqual(value, before)
   }
 })

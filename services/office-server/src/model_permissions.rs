@@ -65,7 +65,17 @@ pub fn authorize(model: &Value, user: &str, action: &Action, targets: &Targets) 
                         .into_iter()
                         .flatten()
                         .any(|range| {
-                            targets.cells.iter().any(|(sheet, row, column)| {
+                            targets.comment_areas.iter().any(|area| {
+                                area.sheet == sheet_id
+                                    && u64::from(area.top)
+                                        <= range["endRow"].as_u64().unwrap_or(u64::MAX)
+                                    && range["startRow"].as_u64().unwrap_or(0)
+                                        <= u64::from(area.bottom)
+                                    && u64::from(area.left)
+                                        <= range["endCol"].as_u64().unwrap_or(u64::MAX)
+                                    && range["startCol"].as_u64().unwrap_or(0)
+                                        <= u64::from(area.right)
+                            }) || targets.cells.iter().any(|(sheet, row, column)| {
                                 sheet == sheet_id
                                     && u64::from(*row) >= range["startRow"].as_u64().unwrap_or(0)
                                     && u64::from(*row)

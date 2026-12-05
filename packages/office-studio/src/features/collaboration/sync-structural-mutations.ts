@@ -98,7 +98,14 @@ export function transformSyncStructure(mutation: SyncMutation, remote: SyncMutat
   }
   if (remote.kind !== 'remove') return undefined
   if (syncPathPrefix(remote.path, mutation.path)
-    || mutation.kind === 'move' && syncPathPrefix(remote.path, syncMoveSource(mutation))) return []
+    || mutation.kind === 'move' && syncPathPrefix(remote.path, syncMoveSource(mutation))) {
+    const [root, sheet, collection, thread] = mutation.path
+    if (mutation.kind !== 'remove' && root?.kind === 'key' && root.value === 'sheets' && sheet?.kind === 'id'
+      && collection?.kind === 'key' && collection.value === 'cellThreads' && thread?.kind === 'id') {
+      conflict('The worksheet discussion was deleted before the edit could be saved.')
+    }
+    return []
+  }
   if (mutation.kind === 'remove' && syncPathPrefix(mutation.path, remote.path)) return [mutation]
   const removed = remote.path.at(-1)
   if (removed?.kind !== 'id') return undefined

@@ -54,7 +54,7 @@ export function useSheetSolver(options: { state(): State; refresh(studio: Office
     if (!state.studio || !canOpen.value || request.value) return false
     return state.studio.executeCommandSync(OPEN_SHEET_SOLVER_OPERATION, { unitId: state.unitId, sheetId: state.sheetId, range: { ...state.ranges[0]! } })
   }
-  watch(() => [options.state().studio, options.state().unitId] as const, ([studio, unitId], _previous, cleanup) => {
+  watch([() => options.state().studio, () => options.state().unitId] as const, ([studio, unitId], _previous, cleanup) => {
     if (!studio || !unitId) return
     const registration = registerSheetSolverEditor(studio, unitId, { open: input => {
       const state = options.state(), range = input.range

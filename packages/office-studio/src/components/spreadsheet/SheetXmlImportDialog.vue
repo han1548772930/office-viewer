@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
-import { Alert, Button, Checkbox, Form, FormItem, Input, Modal, Progress, Select, Table, Upload } from 'antdv-next'
+import { Alert, Button, Checkbox, Form, FormItem, Input, Modal, Progress, Select, Table, TextArea, Upload } from 'antdv-next'
 import type { SheetXmlImportDraft, SheetXmlImportRequest } from './use-sheet-xml-import.ts'
 import type { SheetXmlDateOrder } from '../../features/sheet-workbench/sheet-xml-import.ts'
 import { sheetTextImportDestination, type SheetTextImportPreview } from '../../features/sheet-workbench/sheet-text-import.ts'
@@ -41,7 +41,7 @@ const rows = computed(() => props.preview?.rows.map((values, key) => ({ key, ...
       <FormItem label="数据来源" name="sourceType"><Select v-model:value="sourceType" aria-label="XML 数据来源" :options="[{ label: '文件', value: 'file' }, { label: 'URL', value: 'url' }, { label: '文本', value: 'text' }]" /></FormItem>
       <FormItem v-if="sourceType === 'file'" label="XML 文件" name="file"><Upload :show-upload-list="false" :before-upload="selectFile" :disabled="disabled" accept=".xml,application/xml,text/xml"><Button :disabled="disabled">选择 XML 文件</Button></Upload> {{ file?.name }}</FormItem>
       <FormItem v-else-if="sourceType === 'url'" label="文件 URL" name="url"><Input v-model:value="url" aria-label="XML 文件 URL" placeholder="https://…" /></FormItem>
-      <FormItem v-else label="XML 数据" name="text"><Input.TextArea v-model:value="text" aria-label="XML 数据" :rows="6" /></FormItem>
+      <FormItem v-else label="XML 数据" name="text"><TextArea v-model:value="text" aria-label="XML 数据" :rows="6" /></FormItem>
       <FormItem v-if="sourceType !== 'text'" label="字符编码" name="encoding"><Select v-model:value="encoding" aria-label="XML 字符编码" :options="[
         { label: '自动（BOM / UTF-8）', value: 'auto' }, { label: 'UTF-8', value: 'utf-8' }, { label: 'UTF-16 LE', value: 'utf-16le' },
         { label: 'UTF-16 BE', value: 'utf-16be' }, { label: '简体中文 GB18030', value: 'gb18030' }, { label: '西欧 Windows-1252', value: 'windows-1252' }]" /></FormItem>
