@@ -135,7 +135,7 @@ fn document_group_ink_is_a_native_editable_word_content_part() {
         "Word group retains a real native ink member"
     );
     let reopened = payload(&remove_source(&encoded));
-    let shapes = reopened["shapes"]
+    let shapes = reopened["documentShapes"]
         .as_array()
         .expect("restore native group shapes");
     let ink = shapes
@@ -173,7 +173,7 @@ fn document_ink_path_paint_exports_as_editable_word_group() {
     );
     let reopened = payload(&bytes);
     assert_eq!(
-        reopened["shapes"][0]["shapeData"], document["shapes"][0]["shapeData"],
+        reopened["documentShapes"][0]["shapeData"], document["shapes"][0]["shapeData"],
         "matching Word content restores the original layered ink author"
     );
 }
@@ -194,8 +194,9 @@ fn freehand_path_and_page_anchor_survive_native_reopen_without_project_source() 
             "width": 8, "join": "round", "cap": "round" } });
     let bytes = encode(&document);
     let xml = text(&bytes, "word/document.xml");
+    let native = office_io_common::conditional_format_xml::parse(&xml).expect("Word drawing XML");
     assert!(
-        xml.contains("<a:custGeom>"),
+        !native.descendants("custGeom").is_empty(),
         "ink must be a native editable path"
     );
     assert!(

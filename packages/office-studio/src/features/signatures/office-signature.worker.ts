@@ -125,13 +125,13 @@ async function checkTimestampEvidence(writer: LoadedWasmModule<WriterWasmModule>
     const token = await readTimestampEvidence(writer, signatureMaterialBytes(bytes, ranges.token), signatureMaterialBytes(bytes, ranges.signedXml),
       context, retainedTimestampSources, account, workBudget, ranges.kind === 'archive', tsaCertificateInputs)
     if (typeof token === 'string') return failure(token)
-    const embedded = token.material.revocationLists.map(range => signatureMaterialBytes(token.bytes, range))
+    const embedded: Uint8Array[] = token.material.revocationLists.map(range => signatureMaterialBytes(token.bytes, range))
     const extra = newlyArchived ? newArchiveEvidence : undefined
     const revocationLists = [...externalLists, ...attachedCrls, ...embedded, ...extra?.lists ?? []]
     const supportingCertificates = [...revocationIssuers, ...extra?.issuers ?? [], ...token.material.certificates.map(material => ({ material, bytes: token.bytes }))]
     const revocation = await readRevocationEvidence(writer, revocationLists, context, selectedSerials(supportingCertificates.map(item => item.material)),
       retainedTimestampSources + token.bytes.byteLength, account, workBudget)
-    const tokenResponses = token.material.ocspResponses.map(range => signatureMaterialBytes(token.bytes, range))
+    const tokenResponses: Uint8Array[] = token.material.ocspResponses.map(range => signatureMaterialBytes(token.bytes, range))
     const ocsp = await readOcspEvidence(writer, tokenResponses, context, retainedTimestampSources + token.bytes.byteLength + revocation.retainedBytes, account, workBudget)
     const checkRevocation = certificateRevocationCheck(subtle, revocation.lists, [...externalOcsp, ...attachedOcsp.responses, ...ocsp.responses, ...extra?.responses ?? []],
       [...values?.problems ?? [], ...revocation.problems, ...attachedOcsp.problems, ...ocsp.problems],
@@ -301,7 +301,7 @@ async function run(request: Request): Promise<void> {
     let archiveBaseline: OfficeSignatureOutcome['signatures'] | undefined, archivedPartName: string | undefined
     if (request.action === 'sign') {
       if (!request.privateKey || request.keyFormat !== 'pkcs12' && !request.certificates) throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '缺少证书或签名私钥。')
-      let certificates = request.certificates ? new Uint8Array(request.certificates) : undefined
+      let certificates: Uint8Array | undefined = request.certificates ? new Uint8Array(request.certificates) : undefined
       const retainedBytes = bytes.byteLength + totalBytes(certificateBuffers) + totalBytes(request.revocationLists)
         + totalBytes(request.ocspResponses) + totalBytes(referenceBuffers)
         + totalBytes([...new Set([...roots, ...timestampRoots, ...revocationIssuers].map(value => value.bytes.buffer as ArrayBuffer))]) + (certificates?.byteLength ?? 0)
@@ -341,8 +341,7 @@ async function run(request: Request): Promise<void> {
           if (request.timestampAuthorityUrl) {
             progress({ stage: 'signing', message: '正在请求可信时间戳' })
             const nonce = crypto.getRandomValues(new Uint8Array(16))
-            const query = owner.create_timestamp_request(value, nonce)
-            requireIndependentOutput(query, writer.memory)
+            const query = new Uint8Array(requireIndependentOutput(owner.create_timestamp_request(value, nonce), writer.memory))
             if (!query.byteLength || query.byteLength > 1024) throw new OfficeSignatureError('WASM_PROTOCOL_MISMATCH', '时间戳请求大小无效。')
             const budget = Math.min(context.budget.maxInputBytes, Math.floor((context.budget.maxWorkingBytes - retainedBytes - material.bytes.byteLength) / 4))
             if (budget <= 0) throw new OfficeSignatureError('SIGNATURE_TIMESTAMP_BUDGET', '时间戳回执没有可用的内存预算。')
@@ -376,8 +375,7 @@ async function run(request: Request): Promise<void> {
         { partName, evidence: evidence.descriptors }, evidence.sources, referenceUris, referenceSources)
       if (!isSignatureWasmArchivePreparation(owner)) throw new OfficeSignatureError('WASM_API_MISSING', '归档准备结果缺少所有权接口。')
       try {
-        const query = owner.copy_request()
-        requireIndependentOutput(query, writer.memory)
+        const query = new Uint8Array(requireIndependentOutput(owner.copy_request(), writer.memory))
         const retainedBytes = owner.retained_bytes()
         if (!query.byteLength || query.byteLength > 1024 || !Number.isSafeInteger(retainedBytes) || retainedBytes < bytes.byteLength) {
           throw new OfficeSignatureError('WASM_PROTOCOL_MISMATCH', '归档请求长度或内存计量无效。')
@@ -385,7 +383,7 @@ async function run(request: Request): Promise<void> {
         const replyBudget = Math.min(context.budget.maxInputBytes, Math.floor((maxWorkingBytes - retainedBytes - query.byteLength) / 4))
         if (replyBudget <= 0) throw new OfficeSignatureError('SIGNATURE_TIMESTAMP_BUDGET', '归档回执没有可用的内存预算。')
         progress({ stage: 'signing', message: '正在请求归档时间戳' })
-        const reply = await requestOfficeTimestamp(request.timestampAuthorityUrl!, query as Uint8Array<ArrayBuffer>, replyBudget)
+        const reply = await requestOfficeTimestamp(request.timestampAuthorityUrl!, query, replyBudget)
         assembly.copies += reply.copies; assembly.bytes += reply.bytes.byteLength
         progress({ stage: 'writing', message: '正在写入归档时间戳' })
         const result = owner.finish_archive_timestamp(reply.bytes)

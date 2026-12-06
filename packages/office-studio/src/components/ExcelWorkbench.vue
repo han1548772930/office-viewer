@@ -1281,7 +1281,7 @@ const drawingOrder = computed(() => drawingScene.value ? drawingPaintOrder(drawi
 const embeddedDrawingSheet = computed(() => drawingWorkbook.value.sheets.find(sheet => sheet.id === activeSheetId.value))
 const oleFiles = computed(() => readOfficeOleResource(drawingWorkbook.value).files)
 const embeddingInteractionBlocked = computed(() => Boolean(editingKey.value || editComposing.value || imageUiOpen.value
-  || uiWatermarkPending.value || printPending.value || shapeUiOpen.value || outlineUiOpen.value || validationCellOpen.value
+  || watermarkUi.pending.value || printPending.value || shapeUiOpen.value || outlineUiOpen.value || validationCellOpen.value
   || rangeThemePending.value || cellShiftPending.value || axisSizePending.value || mergeRequest.value || painterRequest.value || painterActive.value))
 const freehandCommands = freehandRibbonCommands('sheet')
 const freehandTool = ref<FreehandTool>('select'), freehandStyles = ref(defaultFreehandStyles())
@@ -1291,9 +1291,6 @@ const freehandEditable = computed(() => {
     && canViewWorksheetProtection(sheet, userId.value) && canEditWorksheetProtection(sheet, userId.value)
     && !nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'objects')
 })
-watch([() => props.studio, () => workbook.value.id, activeSheetId, userId, freehandEditable], () => {
-  freehandTool.value = 'select'
-}, { flush: 'sync' })
 function setFreehandTool(tool: FreehandTool): void {
   if (tool !== 'select' && !freehandEditable.value) return
   freehandTool.value = freehandTool.value === tool ? 'select' : tool
@@ -1794,6 +1791,9 @@ const { painterActive, painterUnavailable, formatPainterCanvas, painterRequest, 
   focus: () => { if (!editingKey.value && !mergeRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
   notify: message => emit('notify', { type: 'error', message }),
 })
+watch([() => props.studio, () => workbook.value.id, activeSheetId, userId, freehandEditable], () => {
+  freehandTool.value = 'select'
+}, { flush: 'sync' })
 const tableHostBlocked = computed(() => editComposing.value || !!selectedDrawingRefs.value.length
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value
   || !!cellShiftPending.value || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value
@@ -5371,6 +5371,21 @@ const { afterClose: uiCalculationAfterClose, close: uiCalculationClose, confirm:
 const { afterClose: uiWatermarkAfterClose, busy: uiWatermarkBusy, cancel: uiWatermarkCancel, confirm: uiWatermarkConfirm, error: uiWatermarkError, pending: uiWatermarkPending, prepareImage: uiWatermarkPrepareImage, preparedImage: uiWatermarkPreparedImage, request: uiWatermarkRequest, run: uiWatermarkRun } = watermarkUi
 const { afterClose: uiShapeAfterClose, busy: uiShapeBusy, closeText: uiShapeCloseText, confirmText: uiShapeConfirmText, convertSmartArt: uiShapeConvertSmartArt, editable: uiShapeEditable, error: uiShapeError, objectListOpen: uiShapeObjectListOpen, objects: uiShapeObjects, openSmartArt: uiShapeOpenSmartArt, openText: uiShapeOpenText, panelOpen: uiShapePanelOpen, patch: uiShapePatch, patchObject: uiShapePatchObject, picture: uiShapePicture, placement: uiShapePlacement, run: uiShapeRun, shape: uiShapeShape, shapes: uiShapeShapes, smartArtCurrent: uiShapeSmartArtCurrent, smartArtOpen: uiShapeSmartArtOpen, smartArtOperation: uiShapeSmartArtOperation, textDraft: uiShapeTextDraft, textOpen: uiShapeTextOpen, toolbarVisible: uiShapeToolbarVisible } = shapeUi
 const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel, error: uiPrintError, gridOpen: uiPrintGridOpen, gridVisible: uiPrintGridVisible, open: uiPrintOpen, pageIndex: uiPrintPageIndex, pages: uiPrintPages, prepared: uiPrintPrepared, printing: uiPrintPrinting, progress: uiPrintProgress, refresh: uiPrintRefresh, run: uiPrintRun, saveSettings: uiPrintSaveSettings, settings: uiPrintSettings, update: uiPrintUpdate } = printUi
+const { request: legacyQueryRequest, candidates: legacyQueryCandidates, busy: legacyQueryBusy, status: legacyQueryStatus, error: legacyQueryError } = legacyQueryUi
+const { open: externalLinksOpen, links: externalLinks, mode: externalLinksMode, busy: externalLinksBusy,
+  error: externalLinksError, startup: externalLinksStartup, resolverAvailable: externalLinksResolverAvailable } = externalLinksUi
+const { request: xmlImportRequest, preview: xmlImportPreview, busy: xmlImportBusy,
+  editable: xmlImportEditable, progress: xmlImportProgress } = xmlImportUi
+const { request: textImportRequest, preview: textImportPreview, busy: textImportBusy,
+  editable: textImportEditable, progress: textImportProgress } = textImportUi
+const { request: textToColumnsRequest, busy: textToColumnsBusy, editable: textToColumnsEditable,
+  progress: textToColumnsProgress, overwriteCount: textToColumnsOverwriteCount } = textToColumnsUi
+const { request: solverRequest, editable: solverEditable, busy: solverBusy, progress: solverProgress,
+  awaitingAcceptance: solverAwaitingAcceptance, picking: solverPicking, picked: solverPicked } = solverUi
+const { request: goalSeekRequest, editable: goalSeekEditable, busy: goalSeekBusy, progress: goalSeekProgress,
+  awaitingAcceptance: goalSeekAwaitingAcceptance, picking: goalSeekPicking, picked: goalSeekPicked } = goalSeekUi
+const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
+  busy: removeDuplicatesBusy, progress: removeDuplicatesProgress } = removeDuplicatesUi
 </script>
 
 <template>
@@ -5619,12 +5634,12 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       @update:open="pivotChartContext.setOpen" @busy-change="pivotChartContext.setBusy" @owner-change="pivotChartContext.ownerChanged" @applied="pivotChartContext.applied" @closed="pivotChartContext.closed" />
     <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerSourceRange" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
     <SheetQuickSortRangeDialog v-if="quickSortRequest" :request="quickSortRequest" :editable="quickSortEditable" @choose="chooseQuickSortRange" />
-    <SheetLegacyQueryDialog :open="!!legacyQueryUi.request.value" :options="legacyQueryUi.candidates.value" :busy="legacyQueryUi.busy.value"
-      :status="legacyQueryUi.status.value" :error="legacyQueryUi.error.value" @refresh="legacyQueryUi.run" @close="legacyQueryUi.close"
+    <SheetLegacyQueryDialog :open="!!legacyQueryRequest" :options="legacyQueryCandidates" :busy="legacyQueryBusy"
+      :status="legacyQueryStatus" :error="legacyQueryError" @refresh="legacyQueryUi.run" @close="legacyQueryUi.close"
       @closed="workbenchActive && spreadsheetCanvas?.focus()" />
-    <SheetExternalLinksDialog :open="externalLinksUi.open.value" :links="externalLinksUi.links.value" :mode="externalLinksUi.mode.value"
-      :busy="externalLinksUi.busy.value" :error="externalLinksUi.error.value" :can-open-source="Boolean(studio)" :startup="externalLinksUi.startup.value"
-      :resolver-available="externalLinksUi.resolverAvailable.value" @close="externalLinksUi.close"
+    <SheetExternalLinksDialog :open="externalLinksOpen" :links="externalLinks" :mode="externalLinksMode"
+      :busy="externalLinksBusy" :error="externalLinksError" :can-open-source="Boolean(studio)" :startup="externalLinksStartup"
+      :resolver-available="externalLinksResolverAvailable" @close="externalLinksUi.close"
       @closed="workbenchActive && spreadsheetCanvas?.focus()" @run="externalLinksUi.run" />
     <SheetCellNoteDialog :open="!!cellNoteSession" :address="cellNoteSession?.key" :note="cellNoteSession?.note" :anchors="cellNoteSession?.anchors ?? []"
       :editable="!!cellNoteSession && selectedNoteAccess(cellNoteSession.key)?.editable === true" :error="cellNoteError"
@@ -5635,36 +5650,36 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       :editable="!!cellThreadSession && selectedThreadAccess(cellThreadSession.key)?.editable === true" :error="cellThreadError"
       @select="key => showCellComment(SHEET_CELL_THREAD_COMMANDS.open, { key })" @close="closeCellThread"
       @closed="workbenchActive && !cellNoteSession && spreadsheetCanvas?.focus()" @change="applyCellThread" />
-    <SheetXmlImportDialog v-if="xmlImportUi.request.value" :request="xmlImportUi.request.value" :preview="xmlImportUi.preview.value"
-      :busy="xmlImportUi.busy.value" :editable="xmlImportUi.editable.value" :progress="xmlImportUi.progress.value"
+    <SheetXmlImportDialog v-if="xmlImportRequest" :request="xmlImportRequest" :preview="xmlImportPreview"
+      :busy="xmlImportBusy" :editable="xmlImportEditable" :progress="xmlImportProgress"
       @preview="xmlImportUi.load" @submit="xmlImportUi.submit" @change="xmlImportUi.invalidate" @cancel="xmlImportUi.close()" />
-    <SheetTextImportDialog v-if="textImportUi.request.value" :request="textImportUi.request.value" :preview="textImportUi.preview.value"
-      :busy="textImportUi.busy.value" :editable="textImportUi.editable.value" :progress="textImportUi.progress.value"
+    <SheetTextImportDialog v-if="textImportRequest" :request="textImportRequest" :preview="textImportPreview"
+      :busy="textImportBusy" :editable="textImportEditable" :progress="textImportProgress"
       @preview="textImportUi.load" @submit="textImportUi.submit" @change="textImportUi.invalidate" @cancel="textImportUi.close()" />
-    <SheetTextToColumnsDialog v-if="textToColumnsUi.request.value" :request="textToColumnsUi.request.value" :editable="textToColumnsUi.editable.value"
-      :busy="textToColumnsUi.busy.value" :progress="textToColumnsUi.progress.value" :overwrite-count="textToColumnsUi.overwriteCount.value"
+    <SheetTextToColumnsDialog v-if="textToColumnsRequest" :request="textToColumnsRequest" :editable="textToColumnsEditable"
+      :busy="textToColumnsBusy" :progress="textToColumnsProgress" :overwrite-count="textToColumnsOverwriteCount"
       @submit="textToColumnsUi.submit" @cancel="textToColumnsUi.close()" @settings-change="textToColumnsUi.resetOverwrite" />
-    <SheetSolverDialog v-if="solverUi.request.value" :request="solverUi.request.value" :editable="solverUi.editable.value"
-      :busy="solverUi.busy.value" :progress="solverUi.progress.value" :awaiting-acceptance="solverUi.awaitingAcceptance.value"
-      :picking="solverUi.picking.value" :picked="solverUi.picked.value" @submit="solverUi.submit" @cancel="solverUi.close()"
+    <SheetSolverDialog v-if="solverRequest" :request="solverRequest" :editable="solverEditable"
+      :busy="solverBusy" :progress="solverProgress" :awaiting-acceptance="solverAwaitingAcceptance"
+      :picking="solverPicking" :picked="solverPicked" @submit="solverUi.submit" @cancel="solverUi.close()"
       @action="solverUi.action" @accept="solverUi.acceptResult" @pick="solverUi.pick" @save-close="solverUi.saveAndClose"
       @restore="solverUi.finishResult(false)" @return-parameters="solverUi.finishResult(false, true)" />
-    <div v-if="solverUi.picking.value" class="goal-seek-picker" role="region" aria-label="选择规划求解区域">
+    <div v-if="solverPicking" class="goal-seek-picker" role="region" aria-label="选择规划求解区域">
       <Alert type="info" message="请选择求解所需的单元格或区域" />
       <Button type="primary" @click="solverUi.finishPick">使用当前选区</Button>
-      <Button @click="solverUi.picking.value = undefined">返回</Button>
+      <Button @click="solverPicking = undefined">返回</Button>
     </div>
-    <SheetGoalSeekDialog v-if="goalSeekUi.request.value" :request="goalSeekUi.request.value" :editable="goalSeekUi.editable.value"
-      :busy="goalSeekUi.busy.value" :progress="goalSeekUi.progress.value" :awaiting-acceptance="goalSeekUi.awaitingAcceptance.value"
-      :picking="goalSeekUi.picking.value" :picked="goalSeekUi.picked.value" @submit="goalSeekUi.submit" @cancel="goalSeekUi.close()"
+    <SheetGoalSeekDialog v-if="goalSeekRequest" :request="goalSeekRequest" :editable="goalSeekEditable"
+      :busy="goalSeekBusy" :progress="goalSeekProgress" :awaiting-acceptance="goalSeekAwaitingAcceptance"
+      :picking="goalSeekPicking" :picked="goalSeekPicked" @submit="goalSeekUi.submit" @cancel="goalSeekUi.close()"
       @action="goalSeekUi.action" @accept="goalSeekUi.acceptResult" @pick="goalSeekUi.pick" />
-    <div v-if="goalSeekUi.picking.value" class="goal-seek-picker" role="region" aria-label="选择求解单元格">
-      <Alert type="info" :message="goalSeekUi.picking.value === 'formula' ? '请选择一个公式单元格' : '请选择一个可变单元格'" />
+    <div v-if="goalSeekPicking" class="goal-seek-picker" role="region" aria-label="选择求解单元格">
+      <Alert type="info" :message="goalSeekPicking === 'formula' ? '请选择一个公式单元格' : '请选择一个可变单元格'" />
       <Button type="primary" @click="goalSeekUi.finishPick">使用当前选区</Button>
-      <Button @click="goalSeekUi.picking.value = undefined">返回</Button>
+      <Button @click="goalSeekPicking = undefined">返回</Button>
     </div>
-    <SheetRemoveDuplicatesDialog v-if="removeDuplicatesUi.request.value" :request="removeDuplicatesUi.request.value" :editable="removeDuplicatesUi.editable.value"
-      :busy="removeDuplicatesUi.busy.value" :progress="removeDuplicatesUi.progress.value" @submit="removeDuplicatesUi.submit" @cancel="removeDuplicatesUi.close()" />
+    <SheetRemoveDuplicatesDialog v-if="removeDuplicatesRequest" :request="removeDuplicatesRequest" :editable="removeDuplicatesEditable"
+      :busy="removeDuplicatesBusy" :progress="removeDuplicatesProgress" @submit="removeDuplicatesUi.submit" @cancel="removeDuplicatesUi.close()" />
     <SheetDataPanel v-if="dataPanelOpen && activeSheet && studio && workbook.id" v-model:open="dataPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="dataPanelRange" :source-primary="dataPanelPrimary" :initial-column="dataPanelColumn" :table-id="dataPanelTableId" :initial-mode="dataPanelMode" :editable="dataPanelEditable" :request-sort-range="selectDataPanelSortRange" :assert-current="assertDataPanelCurrent" @changed="receiveDataPanelChange" />
     <ConditionalFormattingPanel v-if="conditionalFormattingContext && activeSheet" :key="conditionalFormattingContext.key" :open="conditionalFormattingOpen"
       :rules="conditionalFormattingContext.rules" :default-range="conditionalFormattingContext.defaultRange" :selection-range="selectedModelRanges().at(-1)"

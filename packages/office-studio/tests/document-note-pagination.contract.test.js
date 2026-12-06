@@ -358,8 +358,15 @@ test('footnotes from a sibling block inherit unequal columns from the continuous
     assert.notEqual(anchor.sectionId, page.sectionId)
     assert.equal(anchor.sectionId, boundary.id)
     const note = result.auxiliaryContent.filter(content => content.host.kind === 'note' && content.host.noteId === 'note')
-    assert.deepEqual(note.map(content => [content.page, content.x - page.content.x, content.width]),
-      [[anchor.page, 0, 82], [anchor.page, 94, 126]])
+    const noteGeometry = note.map(content => [content.page, content.x - result.pages[content.page].content.x, content.width])
+    if (paginated) {
+      // The 144 px continuation separator is taller than the 104 px note
+      // area of the reference page after its two body sections.
+      assert.deepEqual(noteGeometry, [[anchor.page, 0, 82], [anchor.page + 1, 0, 82]])
+      const [decoration] = decorationInvocations(result, 'continuationSeparator')
+      assert.deepEqual(decoration.map(({ page, width }) => [page, width]), [[anchor.page, 126], [anchor.page + 1, 82]])
+      assertCompleteParagraphs(value.noteSettings.footnote.continuationSeparator.blocks, decoration)
+    } else assert.deepEqual(noteGeometry, [[anchor.page, 0, 82], [anchor.page, 94, 126]])
     assert.ok([anchor, sibling].every(line => line.y + line.height <= note[0].y + 1e-6))
     assertCompleteParagraphs(value.footnotes.note.content.blocks, note)
     assert.equal(result.diagnostics?.some(diagnostic => diagnostic.code === 'DOCUMENT_NOTE_DECORATION_PAGINATED') ?? false, paginated)

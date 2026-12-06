@@ -968,7 +968,8 @@ export class DocumentSectionFlow {
     const columns = dimensions.map((column, index): LayoutColumn => {
       const cap = this.auxiliarySegment ? undefined : frame?.heights?.[index]
       const topOffset = this.auxiliarySegment ? 0 : frame?.topOffsets?.[index] ?? 0
-      if (cap !== undefined && (!Number.isFinite(cap) || cap < 0)) throw new RangeError('派生栏高度无效。')
+      if (cap !== undefined && (!Number.isFinite(cap) || cap < 0)
+        && !(cap === Number.POSITIVE_INFINITY && available === Number.POSITIVE_INFINITY)) throw new RangeError('派生栏高度无效。')
       if (!Number.isFinite(topOffset) || topOffset < 0) throw new RangeError('派生栏起点无效。')
       const height = Math.max(0, Math.min(available - topOffset - this.columnReservation(page, index), cap ?? Infinity))
       const result = { index, x, y: y + topOffset, width: column.width, height, usedHeight: 0, full: false }

@@ -317,7 +317,7 @@ test('a hidden fixed-array anchor cannot disclose its formula through copied vis
   assert.doesNotMatch(encoded, /10;20;30/)
   paste(f.target, f.destination, snapshot)
   const backing = f.target.sheets.find(sheet => sheet.id === f.target.charts[0].source.sheetId)
-  assert.equal(backing.cells['1:1'].formula, null)
+  assert.equal(backing.cells['1:1']?.formula ?? null, null)
   assert.equal(backing.cells['2:1'].value, 20)
   assert.equal(backing.cells['3:1'].value, 30)
 })

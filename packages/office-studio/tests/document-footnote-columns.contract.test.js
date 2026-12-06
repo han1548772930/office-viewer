@@ -108,7 +108,7 @@ test('explicit note columns can differ from the body and retain source order wit
   const before = structuredClone(source), result = layoutDocument(source, { measure: text => [...text].length * 6 })
   const fragments = result.auxiliaryContent.filter(item => item.host.kind === 'note' && item.host.noteId === 'explicit')
   const lines = fragments.flatMap(item => item.lines).filter(line => !line.repeatedHeader)
-  assert.deepEqual(lines.map(line => line.target.blockId), blocks.map(block => block.id))
+  assert.deepEqual(lines.map(line => line.target.blockId), value.footnotes.note.content.blocks.map(block => block.id))
   assert.ok(new Set(fragments.filter(item => item.page === 0).map(item => item.columns[0].index)).size > 1)
   const page = result.pages[0]
   assert.equal(page.sections[0].columns.length, 1)

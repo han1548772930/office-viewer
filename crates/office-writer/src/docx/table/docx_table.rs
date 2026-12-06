@@ -508,7 +508,8 @@ fn grid_properties(widths: &[i64]) -> String {
         .iter()
         .map(|width| format!("<w:gridCol w:w=\"{width}\"/>"))
         .collect::<String>();
-    format!("<w:tblGrid>{columns}</w:tblGrid>")
+    let namespace = super::source_xml::WORD_NAMESPACE;
+    format!("<w:tblGrid xmlns:w=\"{namespace}\">{columns}</w:tblGrid>")
 }
 
 pub(super) fn write(

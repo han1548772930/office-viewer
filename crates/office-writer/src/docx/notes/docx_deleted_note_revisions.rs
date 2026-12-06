@@ -324,7 +324,10 @@ pub(super) fn expand_archives(model: &mut Value) -> Result<(), ExportError> {
             "bodyMarkers",
             "unresolved",
         ] {
-            append_unique(&mut state[field], &mut archive["revisions"][field])?;
+            let source = &mut archive["revisions"][field];
+            if !array(source)?.is_empty() {
+                append_unique(&mut state[field], source)?;
+            }
         }
         queue.extend(array(&mut archive["revisions"]["noteDeletions"])?.drain(..));
         expanded.push(change);

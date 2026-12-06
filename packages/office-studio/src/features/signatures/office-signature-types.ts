@@ -319,7 +319,13 @@ export interface OfficeSignaturePreparationMetadata {
   transfer: BoundaryCopyStats
 }
 export class OfficeSignatureError extends Error {
-  constructor(readonly code: string, message: string, readonly details?: string) {
-    super(message); this.name = 'OfficeSignatureError'
+  readonly code: string
+  readonly details?: string
+
+  constructor(code: string, message: string, details?: string) {
+    super(message)
+    this.name = 'OfficeSignatureError'
+    this.code = code
+    this.details = details
   }
 }
