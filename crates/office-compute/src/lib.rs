@@ -42,6 +42,8 @@ mod pivot_wasm;
 mod sheet_range;
 #[cfg(target_arch = "wasm32")]
 mod sheet_range_wasm;
+#[cfg(target_arch = "wasm32")]
+mod native_cell_metadata_wasm;
 mod slicer;
 #[cfg(target_arch = "wasm32")]
 mod slicer_wasm;
@@ -115,6 +117,8 @@ pub use sheet_range::{
 };
 #[cfg(target_arch = "wasm32")]
 pub use sheet_range_wasm::*;
+#[cfg(target_arch = "wasm32")]
+pub use native_cell_metadata_wasm::{SheetCellMetadataProjection, project_sheet_cell_metadata};
 pub use slicer::{
     SLICER_BLANK, SLICER_BOOLEAN, SLICER_DATE, SLICER_ERROR, SLICER_NO_TEXT, SLICER_NUMBER,
     SLICER_STRING, SlicerCrossFilter, SlicerMembers, SlicerMembersMemory, SlicerMembersParams,

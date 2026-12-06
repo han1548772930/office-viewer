@@ -131,6 +131,23 @@ export async function decodeSheetFunctionPreview(output: FormulaBatchOutput, pla
     formulaResult: plan.formulaExpression === undefined ? undefined : expressions[plan.formulaExpression] }
 }
 
+/** Stop awaiting a superseded preparation immediately. The underlying encoder
+ * still uses check at each yield, and its eventual rejection remains handled. */
+function waitForPreview<T>(pending: Promise<T>, signal: AbortSignal, check: () => void): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const aborted = () => {
+      signal.removeEventListener('abort', aborted)
+      try { check(); reject(new ComputeError('COMPUTE_CANCELLED', '函数预览已取消')) } catch (error) { reject(error) }
+    }
+    signal.addEventListener('abort', aborted, { once: true })
+    pending.then(value => {
+      signal.removeEventListener('abort', aborted)
+      try { check(); resolve(value) } catch (error) { reject(error) }
+    }, error => { signal.removeEventListener('abort', aborted); reject(error) })
+    if (signal.aborted) aborted()
+  })
+}
+
 /** An independent, cancellable Worker owner for derived wizard values. */
 export class SheetFunctionPreviewService {
   private readonly pending = new Set<AbortController>()
@@ -168,10 +185,10 @@ export class SheetFunctionPreviewService {
       if (registry) subscriptions.push(registry.onInvalidated(abort))
       const plan = planSheetFunctionPreview(request)
       if (!plan.formulas.length) return { arguments: Object.create(null) }
-      const prepared = await source.prepareExpressions(plan.formulas, check); check()
+      const prepared = await waitForPreview(source.prepareExpressions(plan.formulas, check), controller.signal, check); check()
       if (prepared.formulas.length !== plan.formulas.length) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '函数预览准备结果数量不匹配')
-      const snapshot = await encodeFormulaWorkbook(prepared.workbook, this.compute.memoryBudgetBytes, check)
-      const formulas = await encodeFormulaValues(prepared.formulas, this.compute.memoryBudgetBytes, check, yieldFormulaHost)
+      const snapshot = await waitForPreview(encodeFormulaWorkbook(prepared.workbook, this.compute.memoryBudgetBytes, check), controller.signal, check)
+      const formulas = await waitForPreview(encodeFormulaValues(prepared.formulas, this.compute.memoryBudgetBytes, check, yieldFormulaHost), controller.signal, check)
       const sheetIndex = prepared.workbook.sheets.findIndex(sheet => sheet.id === source.sheetId)
       if (sheetIndex < 0) throw new ComputeError('COMPUTE_STALE_RESULT', '函数预览工作表已改变')
       const positions = new Uint32Array(prepared.formulas.length * 3)
@@ -191,11 +208,11 @@ export class SheetFunctionPreviewService {
         documentId: source.documentId, modelRevision: source.modelRevision, ownership: 'transfer', priority: 'interactive',
         signal: controller.signal, timeoutMs: Math.max(1, timeoutMs - (performance.now() - started)),
         ...(host ? { onFormulaFunction: (packet, context) => host.invoke(packet, context.signal) } : {}) })
-      const calculated = await job.promise; check()
+      const calculated = await waitForPreview(job.promise, controller.signal, check); check()
       if (!this.compute.isCurrent(calculated) || calculated.output.kind !== 'formulaBatch') throw new ComputeError('COMPUTE_STALE_RESULT', '函数预览计算所有者或版本已改变')
-      const result = await decodeSheetFunctionPreview(calculated.output, plan, () => {
+      const result = await waitForPreview(decodeSheetFunctionPreview(calculated.output, plan, () => {
         check(); if (!this.compute.isCurrent(calculated)) throw new ComputeError('COMPUTE_STALE_RESULT', '函数预览计算服务已替换')
-      })
+      }), controller.signal, check)
       check(); return result
     } catch (error) {
       if (timedOut) throw new ComputeError('COMPUTE_TIMEOUT', '函数预览计算超时')

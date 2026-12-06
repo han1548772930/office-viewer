@@ -59,8 +59,32 @@ impl Event {
             .get(&owner)
             .cloned()
             .unwrap_or_default();
+        let runs = std::slice::from_ref(&change.reference);
+        context
+            .revisions
+            .notes
+            .validate_block(&change.anchor.block_id, runs)?;
+        context
+            .revisions
+            .note_moves
+            .validate_block(&change.anchor.block_id, runs)?;
         let xml =
             note_writer::reference_run(context, &change.reference, self.kind, id, &properties)?;
+        // ONLYOFFICE Annotations.cpp retains a moveTo/ins child inside del.
+        // The retained destination must consume the same reference plan as a
+        // live run so both native move ranges keep their real package owners.
+        let xml = context.revisions.note_moves.wrap_destination(
+            &change.reference,
+            self.kind,
+            &change.note_id,
+            &context.relationship_owner,
+            xml,
+        )?;
+        let xml =
+            context
+                .revisions
+                .notes
+                .wrap(&change.reference, self.kind, &change.note_id, xml)?;
         let deleted = body_marker_revisions::deleted_runs(&xml)?;
         Ok((
             i64::from(self.native_id),

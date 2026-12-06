@@ -10,6 +10,7 @@ description = "Typed columnar computation kernels for the Office workbench"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+office-io-common = { path = "../office-io-common" }
 office-wasm-bridge = { path = "../office-wasm-bridge" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

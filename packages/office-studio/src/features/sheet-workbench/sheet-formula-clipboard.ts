@@ -1,5 +1,5 @@
 import type { SpreadsheetCell } from '../../domain/model.ts'
-import { readFixedFormulaSize } from '../formula/formula-fixed-array.ts'
+import { readFixedFormulaSize, readUnresolvedFormulaArraySize } from '../formula/formula-fixed-array.ts'
 import { formulaSpillRangesIntersect } from '../formula/formula-spill.ts'
 import type { SheetClipboardTargetGeometry } from './sheet-clipboard-target.ts'
 import { readFormulaSpill, readFormulaSpillOwner, type FormulaSpillOwner } from '../formula/formula-spill.ts'
@@ -41,7 +41,7 @@ export function sheetClipboardSpillProjection(
 export function assertFixedFormulaClipboardProjection(snapshot: SheetClipboardSnapshot, geometry: SheetClipboardTargetGeometry): void {
   const { rows, columns } = geometry
   for (const anchor of Object.values(snapshot.cells)) {
-    const size = readFixedFormulaSize(anchor)
+    const size = readFixedFormulaSize(anchor) ?? readUnresolvedFormulaArraySize(anchor)
     if (!size) continue
     const finalRow = anchor.row + size.rows - 1, finalCol = anchor.col + size.columns - 1
     if (finalRow >= snapshot.rows.length || finalCol >= snapshot.columns.length

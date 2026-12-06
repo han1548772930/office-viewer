@@ -1,18 +1,24 @@
-import type { DocumentModel } from '../../../domain/model'
+import type { DocumentModel, DocumentNote } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
-import { sameDocumentBlockHost } from '../model/document-block-host'
+import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentNoteBodyMarkerBoundaryCount, documentNoteBodyMarkerCollection } from '../model/document-note-body-marker'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets } from '../model/document-note-boundary'
-import { documentNoteMovementReference, type DocumentNoteMovementRevision } from '../model/document-note-movements'
+import { assertDocumentNoteMovementIdentity, documentNoteMovementReference, type DocumentNoteMovementRevision } from '../model/document-note-movements'
+import { documentNoteReferenceRunMatches } from '../model/document-note-reference'
 import { runText } from '../model/document-model'
 import { documentRevisionState, documentRevisionTargetBlock, documentRevisionTargets,
   reconcileDocumentRevisionsAfterEdit, rebaseDocumentRevisionsForEdit, setDocumentRevisionState, type DocumentTrackedRevision } from '../model/document-revisions'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { relocateDocumentNoteReference } from '../notes/document-note-move'
+import { documentNoteRevisionArchivedBlock, type DocumentNoteRevisionArchivedMovement } from '../model/document-note-revision-archives'
+import { documentNoteDeletionAsAnchor, withRestoredDocumentNoteRevisionArchives } from './document-review-note-deletions'
+import { documentModelForStoredBlockHost } from './document-block-host'
 
 export function documentNoteMoveOrigin(model: DocumentModel, move: DocumentNoteMovementRevision): DocumentTrackedRevision {
   const { from } = move
-  const target = documentRevisionTargets(model).get(from.blockId), block = target && documentRevisionTargetBlock(model, target)
+  const archived = documentNoteRevisionArchivedBlock(model, from.blockId)
+  const target = archived?.target ?? documentRevisionTargets(model).get(from.blockId)
+  const block = archived?.block ?? (target && documentRevisionTargetBlock(model, target))
   if (!block || !sameDocumentBlockHost(move.host, target?.host) || !isDocumentTextBoundary(runText(block.runs), from.offset)) {
     throw new RangeError('注释移动的原位置已失效。')
   }
@@ -21,6 +27,46 @@ export function documentNoteMoveOrigin(model: DocumentModel, move: DocumentNoteM
   return { id: move.id, kind: 'deletion', runs: [], author: move.author, blockId: from.blockId, startOffset: from.offset, endOffset: from.offset,
     startNoteReferenceCount: from.noteReferenceCount, endNoteReferenceCount: from.noteReferenceCount,
     startBodyMarkerCount: from.bodyMarkerCount, endBodyMarkerCount: from.bodyMarkerCount }
+}
+
+export function documentNoteMoveNavigationOrigin(model: DocumentModel, move: DocumentNoteMovementRevision): DocumentTrackedRevision {
+  const origin = documentNoteMoveOrigin(model, move)
+  const archived = documentNoteRevisionArchivedBlock(model, move.from.blockId)
+  if (!archived) return origin
+  return { ...documentNoteDeletionAsAnchor(model, archived.root), id: move.id, author: move.author }
+}
+
+export function documentNoteMoveOriginInspectionModel(model: DocumentModel, move: DocumentNoteMovementRevision): DocumentModel {
+  const archived = documentNoteRevisionArchivedBlock(model, move.from.blockId)
+  if (!archived) return move.host ? documentModelForStoredBlockHost(model, move.host) : model
+  const retained = { ...model, footnotes: { ...model.footnotes }, endnotes: { ...model.endnotes },
+    contentControls: [...model.contentControls ?? [], ...archived.chain.flatMap(change => change.archive.controls)] }
+  for (const change of archived.chain) for (const { kind, note } of change.archive.notes) retained[kind === 'footnote' ? 'footnotes' : 'endnotes'][note.id] = note
+  return documentModelForStoredBlockHost(retained, archived.host)
+}
+
+/** A deleted destination is navigated through its outer live removal anchor.
+ * The retained note, reference identity and source offsets still determine
+ * the actual decision after its enclosing deletions have been restored. */
+export function documentNoteMoveReviewDestination(model: DocumentModel, move: DocumentNoteMovementRevision,
+  archived?: DocumentNoteRevisionArchivedMovement): { anchor: DocumentTrackedRevision; note: DocumentNote; host?: DocumentAuxiliaryBlockHost } {
+  if (!archived) {
+    const reference = documentNoteMovementReference(model, move)
+    return { anchor: documentNoteMoveDestination(model, move), note: reference.note, host: reference.host }
+  }
+  assertDocumentNoteMovementIdentity(move)
+  if (archived.move.id !== move.id) throw new RangeError('注释移动与目标删除归档身份不一致。')
+  const deletion = archived.deletion, note = deletion.archive.notes.find(entry => entry.kind === move.noteKind && entry.note.id === move.noteId)?.note
+  if (!note) throw new RangeError('归档移动目标没有保留其真实注释正文。')
+  if (deletion.noteKind === move.noteKind && deletion.noteId === move.noteId) {
+    if (move.blockId !== deletion.anchor.blockId || move.referenceRunId !== deletion.reference.id
+      || !documentNoteReferenceRunMatches(deletion.reference, note, move.noteKind)) throw new RangeError('归档移动目标的真实删除引用不一致。')
+  } else {
+    const retained = { ...model, footnotes: { ...model.footnotes }, endnotes: { ...model.endnotes } }
+    for (const change of archived.chain) for (const entry of change.archive.notes) retained[entry.kind === 'footnote' ? 'footnotes' : 'endnotes'][entry.note.id] = entry.note
+    documentNoteMovementReference(retained, move)
+  }
+  return { anchor: { ...documentNoteDeletionAsAnchor(model, archived.root), id: move.id, author: move.author }, note, host: archived.root.host }
 }
 
 export function documentNoteMoveDestination(model: DocumentModel, move: DocumentNoteMovementRevision): DocumentTrackedRevision {
@@ -38,12 +84,16 @@ export function resolveDocumentNoteMovements(model: DocumentModel, ids: Readonly
   for (const id of [...ids].reverse()) {
     const state = documentRevisionState(model), move = state.noteMoves?.find(entry => entry.id === id)
     if (!move) continue
-    documentNoteMovementReference(model, move)
-    documentNoteMoveOrigin(model, move)
-    setDocumentRevisionState(model, { ...state, noteMoves: state.noteMoves?.filter(entry => entry.id !== id) })
-    const before = cloneModel(model)
-    relocateDocumentNoteReference(model, move.noteKind, move.noteId, { ...move.from, host: move.host })
-    reconcileDocumentRevisionsAfterEdit(before, model, { userId: move.authorId ?? move.author, trackingOverride: false })
+    withRestoredDocumentNoteRevisionArchives(model, [move.from.blockId], () => {
+      const current = documentRevisionState(model), restored = current.noteMoves?.find(entry => entry.id === id)
+      if (!restored) throw new RangeError('恢复删除归档后注释移动身份丢失。')
+      documentNoteMovementReference(model, restored)
+      documentNoteMoveOrigin(model, restored)
+      setDocumentRevisionState(model, { ...current, noteMoves: current.noteMoves?.filter(entry => entry.id !== id) })
+      const before = cloneModel(model)
+      relocateDocumentNoteReference(model, restored.noteKind, restored.noteId, { ...restored.from, host: restored.host })
+      reconcileDocumentRevisionsAfterEdit(before, model, { userId: restored.authorId ?? restored.author, trackingOverride: false })
+    })
   }
 }
 

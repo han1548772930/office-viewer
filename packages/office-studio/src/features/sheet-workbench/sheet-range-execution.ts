@@ -17,6 +17,7 @@ export interface SheetRangeWorkerExecution {
 // by a main-thread command. The Worker rejects reentry and clears it on every
 // success/error/cancel path, including while draining a resumable planner.
 let execution: SheetRangeWorkerExecution | undefined
+export function hasSheetRangeWorkerExecution(): boolean { return execution !== undefined }
 export async function withSheetRangeWorkerExecution<T>(owner: SheetRangeWorkerExecution, action: () => Promise<T>): Promise<T> {
   if (execution) throw new ComputeError('COMPUTE_NOT_READY', '范围计算任务不能重入')
   execution = owner

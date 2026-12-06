@@ -199,6 +199,43 @@ fn references(xml: &str, inherited: &BTreeMap<String, String>) -> Result<Vec<Ref
     Ok(result)
 }
 
+/// Only a pure contained insertion or exactly paired move target may share
+/// the deleted reference. Mixed ranges remain native unresolved revisions.
+/// ONLYOFFICE core 17bd0351 Logic/Annotations.cpp preserves these child kinds.
+pub(crate) fn contained_note_reference_revision(node: &Node) -> Option<usize> {
+    if !word(node, "del") || !node.text.trim().is_empty() {
+        return None;
+    }
+    if node.children.len() == 1 && word(&node.children[0], "ins") {
+        return Some(0);
+    }
+    if node.children.len() != 3 {
+        return None;
+    }
+    let start = &node.children[0];
+    let target = &node.children[1];
+    let end = &node.children[2];
+    if !word(start, "moveToRangeStart")
+        || !word(target, "moveTo")
+        || !word(end, "moveToRangeEnd")
+        || !start.children.is_empty()
+        || !end.children.is_empty()
+        || ["colFirst", "colLast", "displacedByCustomXml"]
+            .iter()
+            .any(|name| word_attribute(start, name).is_some())
+    {
+        return None;
+    }
+    let id = word_attribute(start, "id")?;
+    id.parse::<i64>().ok()?;
+    let name = word_attribute(start, "name")?;
+    (word_attribute(end, "id") == Some(id)
+        && !name.trim().is_empty()
+        && name.len() <= 1024
+        && !name.chars().any(char::is_control))
+    .then_some(1)
+}
+
 /// ONLYOFFICE core 17bd0351 Logic/RunContent.cpp retains the typed reference
 /// and customMarkFollows independently of its containing review wrapper.
 pub(crate) fn deleted_note_reference(
@@ -207,6 +244,12 @@ pub(crate) fn deleted_note_reference(
     xml: &str,
     namespaces: &BTreeMap<String, String>,
 ) -> Result<Option<Value>, String> {
+    if let Some(index) = contained_note_reference_revision(node) {
+        let Some(child) = raw.children.get(index) else {
+            return Ok(None);
+        };
+        return deleted_note_reference(child, &node.children[index], xml, &scope(raw, namespaces));
+    }
     if node.children.is_empty()
         || node.children.len() > 4096
         || !node.children.iter().all(|run| word(run, "r"))

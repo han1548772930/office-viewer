@@ -139,6 +139,10 @@ pub(super) struct RevisionBoundary {
     move_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     moved_note_reference: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_deletion_source_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_note_reference: Option<Value>,
 }
 
 struct Wrapper {
@@ -152,6 +156,8 @@ struct Wrapper {
     deleted_note: Option<Value>,
     move_name: Option<String>,
     moved_note: Option<Value>,
+    parent_deletion_source_id: Option<String>,
+    retained_note: Option<Value>,
 }
 
 #[derive(Default)]
@@ -171,12 +177,22 @@ struct Scan<'a> {
 /// start/wrapper/end group can promote a run move to a note-entity movement.
 fn exact_move_range(parent: &Node, index: usize) -> Option<String> {
     let wrapper = parent.children.get(index)?;
-    let side = if word(wrapper, "moveFrom") { "moveFrom" } else if word(wrapper, "moveTo") { "moveTo" } else { return None };
+    let side = if word(wrapper, "moveFrom") {
+        "moveFrom"
+    } else if word(wrapper, "moveTo") {
+        "moveTo"
+    } else {
+        return None;
+    };
     let start = parent.children.get(index.checked_sub(1)?)?;
     let end = parent.children.get(index + 1)?;
-    if !word(start, &format!("{side}RangeStart")) || !word(end, &format!("{side}RangeEnd"))
-        || ["colFirst", "colLast", "displacedByCustomXml"].iter().any(|name| word_attribute(start, name).is_some())
-        || !start.children.is_empty() || !end.children.is_empty()
+    if !word(start, &format!("{side}RangeStart"))
+        || !word(end, &format!("{side}RangeEnd"))
+        || ["colFirst", "colLast", "displacedByCustomXml"]
+            .iter()
+            .any(|name| word_attribute(start, name).is_some())
+        || !start.children.is_empty()
+        || !end.children.is_empty()
     {
         return None;
     }
@@ -186,7 +202,8 @@ fn exact_move_range(parent: &Node, index: usize) -> Option<String> {
         return None;
     }
     let name = word_attribute(start, "name")?;
-    (!name.trim().is_empty() && name.len() <= 1024 && !name.chars().any(char::is_control)).then(|| name.to_owned())
+    (!name.trim().is_empty() && name.len() <= 1024 && !name.chars().any(char::is_control))
+        .then(|| name.to_owned())
 }
 
 impl Scan<'_> {
@@ -306,7 +323,9 @@ impl Scan<'_> {
             }
             let start = self.position;
             let move_name = self.move_name.take();
-            let moved_note = if move_name.is_some() && matches!(kind, RevisionKind::MoveFrom | RevisionKind::MoveTo) {
+            let moved_note = if move_name.is_some()
+                && matches!(kind, RevisionKind::MoveFrom | RevisionKind::MoveTo)
+            {
                 crate::document_notes::deleted_note_reference(raw, node, xml, &namespaces)?
             } else {
                 None
@@ -330,6 +349,31 @@ impl Scan<'_> {
             } else {
                 None
             };
+            if let Some(reference) = deleted_note.as_ref() {
+                if let Some(index) = crate::document_notes::contained_note_reference_revision(node)
+                {
+                    let child = &node.children[index];
+                    let move_name = exact_move_range(node, index);
+                    self.wrappers.push(Wrapper {
+                        kind: if word(child, "moveTo") {
+                            RevisionKind::MoveTo
+                        } else {
+                            RevisionKind::Insertion
+                        },
+                        id: word_attribute(child, "id").map(str::to_owned),
+                        author: word_attribute(child, "author").map(str::to_owned),
+                        date: word_attribute(child, "date").map(str::to_owned),
+                        start,
+                        end: start,
+                        deleted_marker: None,
+                        deleted_note: None,
+                        moved_note: move_name.as_ref().map(|_| reference.clone()),
+                        move_name,
+                        parent_deletion_source_id: word_attribute(node, "id").map(str::to_owned),
+                        retained_note: Some(reference.clone()),
+                    });
+                }
+            }
             if matches!(kind, RevisionKind::Insertion | RevisionKind::MoveTo) {
                 for (raw, child) in raw.children.iter().zip(&node.children) {
                     self.visit(raw, child, xml, &namespaces, true)?;
@@ -346,6 +390,8 @@ impl Scan<'_> {
                 deleted_note,
                 move_name,
                 moved_note,
+                parent_deletion_source_id: None,
+                retained_note: None,
             });
             if self.custom_run > 0 {
                 self.complete = false;
@@ -448,7 +494,9 @@ pub(super) fn collect(
             if !scan.complete
                 || scan.position.markers == 0
                     && !scan.wrappers.iter().any(|wrapper| {
-                        wrapper.deleted_marker.is_some() || wrapper.deleted_note.is_some() || wrapper.moved_note.is_some()
+                        wrapper.deleted_marker.is_some()
+                            || wrapper.deleted_note.is_some()
+                            || wrapper.moved_note.is_some()
                     })
                 || scan.custom_run > 0
                 || !scan.source.map_or(scan.position.markers == 0, |source| {
@@ -468,8 +516,11 @@ pub(super) fn collect(
                             && wrapper.id == revision.source_id
                             && wrapper.author == revision.author
                             && wrapper.date == revision.date
-                            && (!matches!(wrapper.kind, RevisionKind::MoveFrom | RevisionKind::MoveTo)
-                                || wrapper.move_name.is_some() && wrapper.move_name == revision.move_name)
+                            && (!matches!(
+                                wrapper.kind,
+                                RevisionKind::MoveFrom | RevisionKind::MoveTo
+                            ) || wrapper.move_name.is_some()
+                                && wrapper.move_name == revision.move_name)
                             && reference.start == Some(wrapper.start.offset)
                             && reference.end == Some(wrapper.end.offset)
                     })
@@ -488,6 +539,8 @@ pub(super) fn collect(
                         deleted_note_reference: wrapper.deleted_note.clone(),
                         move_name: wrapper.move_name.clone(),
                         moved_note_reference: wrapper.moved_note.clone(),
+                        parent_deletion_source_id: wrapper.parent_deletion_source_id.clone(),
+                        retained_note_reference: wrapper.retained_note.clone(),
                     });
                 }
             }

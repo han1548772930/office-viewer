@@ -55,6 +55,7 @@ mod embedded_office_input;
 mod formula_calendar_roundtrip_tests;
 mod formula_calendar_sidecar;
 mod model;
+mod native_signature_source;
 mod native_chart;
 #[cfg(test)]
 mod native_chart_roundtrip_tests;

@@ -15,16 +15,27 @@ import { equivalentModelData } from '../../../platform/commands/model-equivalenc
 import { documentRevisionState } from '../model/document-revisions'
 import type { DocumentNoteDeletionRevision } from '../model/document-note-deletions'
 import type { DocumentNoteMovementRevision } from '../model/document-note-movements'
+import { documentNoteRevisionArchivedBlock, documentNoteRevisionArchiveOwners } from '../model/document-note-revision-archives'
 
 export function documentNoteMovementPermissionTargets(model: DocumentModel, move: DocumentNoteMovementRevision): DocumentPermissionTarget[] {
+  const archived = documentNoteRevisionArchivedBlock(model, move.from.blockId)
+  const destination = documentNoteRevisionArchiveOwners(documentRevisionState(model).noteDeletions ?? []).find(owner =>
+    owner.deletion.archive.notes.some(entry => entry.kind === move.noteKind && entry.note.id === move.noteId))
   return [...documentNotePermissionTargets(model, move.noteKind, move.noteId), ...permissionTargetsForBlock(model, move.from.blockId),
-    ...permissionTargetsForBlock(model, move.blockId)]
+    ...permissionTargetsForBlock(model, move.blockId), ...(archived?.root.archive.permissionTargets ?? []),
+    ...(destination?.root.archive.permissionTargets ?? []), { scope: 'paragraph', id: move.from.blockId },
+    { scope: 'entity', id: documentBlockHostId({ kind: 'note', noteKind: move.noteKind, noteId: move.noteId }) }]
 }
 
 export function documentNoteDeletionPermissionTargets(model: DocumentModel, change: DocumentNoteDeletionRevision): DocumentPermissionTarget[] {
+  const own = documentNoteRevisionArchiveOwners([change]), blocks = new Set(own.flatMap(owner => owner.deletion.archive.blockIds))
+  const state = documentRevisionState(model), saved = documentNoteRevisionArchiveOwners(state.noteDeletions ?? [])
+  const moves = [...state.noteMoves ?? [], ...saved.flatMap(owner => owner.deletion.archive.revisions.noteMoves ?? [])]
+    .filter(move => blocks.has(move.from.blockId) || own.some(owner => owner.deletion.archive.revisions.noteMoves?.some(entry => entry.id === move.id)))
   return [...permissionTargetsForBlock(model, change.anchor.blockId), ...change.archive.permissionTargets,
     ...change.archive.notes.map(({ kind, note }) => ({ scope: 'entity' as const, id: documentBlockHostId({ kind: 'note', noteKind: kind, noteId: note.id }) })),
-    ...change.archive.blockIds.map(id => ({ scope: 'paragraph' as const, id }))]
+    ...change.archive.blockIds.map(id => ({ scope: 'paragraph' as const, id })),
+    ...moves.flatMap(move => documentNoteMovementPermissionTargets(model, move))]
 }
 
 /** Accepting a removal can change only metadata. Replaying that decision still

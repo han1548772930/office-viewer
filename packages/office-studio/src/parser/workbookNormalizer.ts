@@ -52,6 +52,7 @@ import { normalizeNativeSheetProtection } from '../domain/sheet-native-protectio
 import { normalizeWorkbookExternalLinks } from '../domain/sheet-external-links.ts'
 import { normalizeNativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
 import { bindImportedWorkbookViews } from '../domain/workbook-views.ts'
+import { normalizeNativeCellMetadataBinding, normalizeNativeCellMetadataCatalog } from '../features/formula/native-cell-metadata.ts'
 
 function normalizeParsedCellStyle(style: Record<string, unknown>, axis = false): CellStyle {
   const font = record(style.font)
@@ -99,6 +100,7 @@ function normalizeCell(value: unknown): SpreadsheetCell {
     style: normalizeParsedCellStyle(record(raw.style)),
     metadata: { source: raw, ...(typeof raw.hyperlinkTooltip === 'string' ? { hyperlinkTooltip: raw.hyperlinkTooltip } : {}),
       ...(record(raw.metadata).xmlDataDate1900 === true ? { xmlDataDate1900: true } : {}),
+      ...(record(raw.metadata).nativeCellMetadata === undefined ? {} : { nativeCellMetadata: normalizeNativeCellMetadataBinding(record(raw.metadata).nativeCellMetadata) }),
       ...normalizeWorkbookNativeFormula(raw.nativeFormula, { row, col, formula }) },
   }
   if (raw.directStyleProperties !== undefined) {
@@ -658,6 +660,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
     charts: chartImport.charts,
     metadata: {
       format: envelope.format, parserVersion: envelope.parserVersion,
+      ...(data.nativeCellMetadata === undefined ? {} : { nativeCellMetadata: normalizeNativeCellMetadataCatalog(data.nativeCellMetadata) }),
       ...(data.nativeWorkbookViews === undefined ? {} : { nativeWorkbookViews: bindImportedWorkbookViews(data.nativeWorkbookViews, sheets) }),
       ...(typeof data.spreadsheetMlSource === 'string' ? { spreadsheetMlSource: data.spreadsheetMlSource } : {}),
       definedNames: array(data.definedNames), localDefinedNames: localNames,

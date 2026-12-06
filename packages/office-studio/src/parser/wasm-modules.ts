@@ -13,6 +13,14 @@ export interface WriterWasmResult {
   metadata(): unknown
   free(): void
 }
+export interface SignatureWasmInspection {
+  copy_material(): Uint8Array
+  metadata(): unknown
+  free(): void
+}
+export interface SignatureWasmPreparation extends SignatureWasmInspection {
+  finish_signature(value: Uint8Array): WriterWasmResult
+}
 export interface PdfWriterWasmOwner {
   progress(): unknown
   append_page(page: unknown, bytes: Uint8Array): unknown
@@ -25,6 +33,11 @@ export interface WriterWasmModule {
   writer_formats(): unknown
   write_office_utf8(kind: string, data: Uint8Array, context: WasmTaskControl, options: OfficeWriterOptions): Promise<WriterWasmResult>
   create_pdf_writer_utf8(context: WasmTaskControl, title: Uint8Array): PdfWriterWasmOwner
+  inspect_package_signatures(bytes: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
+  inspect_signature_certificates(bytes: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
+  prepare_package_signature(bytes: Uint8Array, certificates: Uint8Array, context: WasmTaskControl,
+    options: { signingTime: string; purpose: string; setupId: string; signatureAlgorithm?: string }): Promise<SignatureWasmPreparation>
+  remove_package_signatures(bytes: Uint8Array, context: WasmTaskControl, options: { partNames: string[] | null }): Promise<WriterWasmResult>
 }
 export interface LoadedWasmModule<T> { module: T; memory: WebAssembly.Memory }
 
@@ -37,6 +50,15 @@ export function isWriterWasmModule(value: unknown): value is WriterWasmModule {
   return isWasmRecord(value) && typeof value.default === 'function'
     && typeof value.writer_protocol_version === 'function' && typeof value.writer_formats === 'function' && typeof value.write_office_utf8 === 'function'
     && typeof value.create_pdf_writer_utf8 === 'function'
+    && typeof value.inspect_package_signatures === 'function' && typeof value.inspect_signature_certificates === 'function'
+    && typeof value.prepare_package_signature === 'function' && typeof value.remove_package_signatures === 'function'
+}
+export function isSignatureWasmInspection(value: unknown): value is SignatureWasmInspection {
+  return isWasmRecord(value) && typeof value.copy_material === 'function'
+    && typeof value.metadata === 'function' && typeof value.free === 'function'
+}
+export function isSignatureWasmPreparation(value: unknown): value is SignatureWasmPreparation {
+  return isSignatureWasmInspection(value) && isWasmRecord(value) && typeof value.finish_signature === 'function'
 }
 export function isWriterWasmResult(value: unknown): value is WriterWasmResult {
   return isWasmRecord(value) && typeof value.copy_bytes === 'function'

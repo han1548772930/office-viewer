@@ -1,5 +1,5 @@
 import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
-import { fixedFormulaRange } from '../formula/formula-fixed-array.ts'
+import { protectedFormulaArrayRange } from '../formula/formula-fixed-array.ts'
 import { formulaSpillRange, formulaSpillRangesIntersect, readFormulaSpill, readFormulaSpillOwner, type FormulaSpillOwner } from '../formula/formula-spill.ts'
 import { cellKey } from '../../services/excelViewAdapter.ts'
 import { sheetAxisEditSegments, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
@@ -20,7 +20,7 @@ function activeOwner(sheet: FormulaViewSheet, cell: SpillCell | undefined, key =
 /** Fixed arrays may be removed or moved as a whole, including unmaterialized child cells. */
 function fixedArrayConflict(sheet: SpillSheet, ranges: readonly CellRange[]): CellRange | undefined {
   for (const cell of Object.values(sheet.cells)) {
-    const fixed = fixedFormulaRange(cell, cell.row, cell.col)
+    const fixed = protectedFormulaArrayRange(cell, cell.row, cell.col)
     if (!fixed) continue
     const edits = ranges.filter(range => formulaSpillRangesIntersect(fixed, range))
     if (!edits.length || edits.some(range => contains(range, fixed.startRow, fixed.startCol) && contains(range, fixed.endRow, fixed.endCol))) continue
@@ -55,7 +55,7 @@ export function formulaSpillContentConflict(sheet: SpillSheet, ranges: readonly 
 }
 export function assertFormulaSpillContentEdit(sheet: SpillSheet, ranges: readonly CellRange[]): void {
   const fixed = fixedArrayConflict(sheet, ranges)
-  if (fixed) throw new Error(`无法修改固定数组公式的一部分，请选择 ${cellKey(fixed.startRow, fixed.startCol)} 所在的整个数组。`)
+  if (fixed) throw new Error(`无法修改数组公式的一部分，请选择 ${cellKey(fixed.startRow, fixed.startCol)} 所在的整个数组。`)
   const owner = formulaSpillContentConflict(sheet, ranges)
   if (owner) throw new Error(`无法修改动态数组的一部分，请编辑 ${cellKey(owner.row, owner.column)} 中的源公式。`)
 }
@@ -70,7 +70,7 @@ export function sheetFormulaSpillRanges(sheet: SpillSheet): CellRange[] {
   for (const [key, cell] of Object.entries(sheet.cells)) {
     if (cell.formula) {
       const footprint = readFormulaSpill(cell)
-      const fixed = fixedFormulaRange(cell, cell.row, cell.col)
+      const fixed = protectedFormulaArrayRange(cell, cell.row, cell.col)
       if (fixed) ranges.set(key, fixed)
       else if (footprint && (footprint.rows > 1 || footprint.columns > 1)) {
         ranges.set(key, formulaSpillRange({ row: cell.row, column: cell.col }, footprint))

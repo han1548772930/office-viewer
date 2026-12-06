@@ -28,7 +28,7 @@ export function normalizeWorkbookNativeFormula(raw: unknown, cell: Pick<Spreadsh
       ...(Object.keys(properties).length ? { attributes: cloneModel(properties) } : {}) },
     ...(rows > 1 || columns > 1 ? { formulaSpill: { version: 1, rows, columns } } : {}),
   }
-  if (source.cellMetadataIndex !== undefined) return { unresolvedNativeFormula: cloneModel(source) }
+  if (source.cellMetadataIndex !== undefined) return { unresolvedNativeFormula: { ...cloneModel(source), footprint: { rows, columns } } }
   return { nativeFormula: { type: 'array', formula: cell.formula, ...(rows > 1 || columns > 1 ? { fixed: { rows, columns } } : {}),
     ...(Object.keys(properties).length ? { attributes: cloneModel(properties) } : {}) } }
 }

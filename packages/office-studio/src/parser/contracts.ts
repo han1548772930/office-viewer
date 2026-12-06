@@ -51,6 +51,7 @@ export interface DocumentOfficeSourceDto {
 }
 
 export interface RawParserPayloadData extends Record<string, unknown> {
+  nativeCellMetadata?: import('../features/formula/native-cell-metadata.ts').NativeCellMetadataCatalog
   calculationMode?: 'automatic' | 'manual'
   calculationSettings?: import('../domain/workbook-calculation.ts').IWorkbookCalculationSettings
   calculationSource?: { version: 1; xml: string }
@@ -222,6 +223,8 @@ export interface NativeDocumentContentControlDto {
 }
 
 export interface ParseEnvelope {
+  /** Real OPC origin discovery; public-key verification runs separately. */
+  nativeSignatures?: import('../features/signatures/office-signature-source.ts').OfficeNativeSignatureInfo
   schemaVersion: 1
   parserVersion: string
   format: string

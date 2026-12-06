@@ -71,7 +71,7 @@ export function resolveDocumentBodyMarkerRevisions(model: DocumentModel, ids: Re
       trackableInsertion: false, sourceNoteRanks: { start: anchor.noteReferenceCount, end: anchor.noteReferenceCount },
       afterNoteReferences: documentNoteReferenceOffsets(block.runs), sourceBodyMarkerCounts: {
         start: anchor.bodyMarkerCount, end: anchor.bodyMarkerCount + Number(deleting),
-      }, bodyMarkerTotals: { before: count, after: markers.length } }, true)
+      }, bodyMarkerTotals: { before: count, after: markers.length }, afterBodyMarkers: markers, bodyMarkerKind: collection.kind }, true)
     applyDocumentBlockHostModel(model, target.host, documentModelForStoredBlockHost(model, target.host), { stored: true })
     reconcileDocumentRevisionsAfterEdit(before, model, { userId: change.authorId ?? change.author, trackingOverride: false })
   }

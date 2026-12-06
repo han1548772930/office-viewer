@@ -81,7 +81,9 @@ export function archiveDocumentNote(model: DocumentModel, noteKind: 'footnote' |
       paragraphs: state.paragraphs?.filter(change => owned.blocks.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)),
       notes: state.notes?.filter(change => owned.notes.has(key(change.noteKind, change.noteId))),
       noteDeletions: state.noteDeletions?.filter(change => owned.blocks.has(change.anchor.blockId)),
-      noteMoves: state.noteMoves?.filter(change => owned.blocks.has(change.from.blockId) && owned.blocks.has(change.blockId)),
+      // A removed target owns the moved entity and its pending history. A
+      // source-only archive keeps the move in the live state at its target.
+      noteMoves: state.noteMoves?.filter(change => owned.notes.has(key(change.noteKind, change.noteId)) || owned.blocks.has(change.blockId)),
       bodyMarkers: state.bodyMarkers?.filter(change => owned.blocks.has(change.kind === 'insertion' ? change.blockId : change.anchor.blockId)),
       unresolved: state.unresolved.filter(change => change.blockIds.length > 0 && change.blockIds.every(id => owned.blocks.has(id))),
     }, permissionTargets: documentNotePermissionTargets(model, noteKind, noteId) }

@@ -13,6 +13,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParseEnvelope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_signatures: Option<crate::native_signature_source::NativeSignatureInfo>,
     pub schema_version: u32,
     pub parser_version: String,
     pub format: String,
@@ -486,6 +488,8 @@ impl ParseFailure {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbookPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_cell_metadata: Option<office_io_common::native_cell_metadata::CellMetadataCatalog>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_workbook_views: Option<office_io_common::workbook_views::WorkbookViews>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1015,6 +1019,7 @@ mod tests {
     #[test]
     fn spreadsheet_payload_uses_tagged_model_type_and_data() {
         let payload = DocumentModel::Spreadsheet(WorkbookPayload {
+            native_cell_metadata: None,
             native_workbook_views: None,
             external_links: None,
             native_protection: None,

@@ -35,7 +35,7 @@ use crate::{
 
 #[path = "document_note_references.rs"]
 mod references;
-pub(crate) use references::deleted_note_reference;
+pub(crate) use references::{contained_note_reference_revision, deleted_note_reference};
 
 pub(crate) struct NativeNoteDefinition {
     pub note_type: String,

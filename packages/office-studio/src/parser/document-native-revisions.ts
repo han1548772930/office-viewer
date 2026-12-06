@@ -10,7 +10,7 @@ import { resolveDocumentStoredBlockHost } from '../features/document/services/do
 import { nativeDocumentRevisionBoundaries } from './document-native-revision-boundaries'
 import { documentNoteBodyRunsWithoutSourceMarker } from '../features/document/model/document-note-body-marker-runs'
 import { partitionDocumentContentControlNoteRuns } from '../features/document/model/content-control-note-boundary'
-import { documentNoteReferenceRecords } from '../features/document/notes/document-note-references'
+import { documentNoteReferenceRecords, type DocumentNoteReferenceRecord } from '../features/document/notes/document-note-references'
 import { documentRunHasNoteReference } from '../features/document/model/document-note-reference'
 import type { DocumentNoteInsertionRevision } from '../features/document/model/document-note-revisions'
 import { parsedDocumentTextProjection } from './documentTextProjection'
@@ -88,6 +88,25 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     const start = mapped?.startOffset, end = mapped?.endOffset
     let supported: DocumentTrackedRevision | undefined
     const matchesOwner = typeof ref.story === 'string' && (target?.host ? ref.story !== 'body' : ref.story === 'body')
+    const retainedBoundary = boundaries.get(id), parentSourceId = retainedBoundary?.parentDeletionSourceId
+    let retainedReference: DocumentNoteReferenceRecord | undefined
+    if ((kind === 'move_to' || kind === 'insertion') && typeof parentSourceId === 'string' && block && target && mapped && matchesOwner
+      && revision.scope === 'text' && refs.length === 1 && ref.offsetEncoding === 'utf-16'
+      && mapped.startOffset === mapped.endOffset && mapped.startNoteReferenceCount === mapped.endNoteReferenceCount
+      && mapped.startBodyMarkerCount === mapped.endBodyMarkerCount) {
+      const parent = pendingNoteDeletions.find(entry => record(entry.native).sourceId === parentSourceId
+        && entry.revision.anchor.blockId === block.id && entry.revision.anchor.offset === mapped.startOffset
+        && sourceKey(record(rows(record(entry.native).sourceRefs)[0])) === sourceKey(ref))
+      const note = importedDeletedNoteReference(retainedBoundary?.retainedNoteReference, id, normalizeRun)
+      const definition = note && (note.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[note.noteId]
+      if (parent && note && definition && note.noteKind === parent.revision.noteKind && note.noteId === parent.revision.noteId
+        && record(note.reference.metadata?.noteReference).customMark === record(parent.revision.reference.metadata?.noteReference).customMark) {
+        const { host: _host, ...point } = target
+        retainedReference = { kind: note.noteKind, note: definition, block, run: parent.revision.reference, runIndex: -1,
+          offset: mapped.startOffset, point: { ...point, offset: mapped.startOffset },
+          sectionId: target.host?.kind === 'story' ? target.host.sectionId : 'first', ...(target.host ? { host: target.host } : {}) }
+      }
+    }
     if (kind === 'move_from' || kind === 'move_to') {
       const group = nativeDocumentNoteMoveGroup(revision), boundary = boundaries.get(id)
       const proof = boundary && boundary.moveName === revision.moveName ? boundary.movedNoteReference : undefined
@@ -96,6 +115,11 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
         && mapped.startBodyMarkerCount !== undefined) {
         const note = importedDeletedNoteReference(proof, id, normalizeRun)
         const common = { group, id, native, author: string(revision.author) ?? '', date: string(revision.date) }
+        if (note && kind === 'move_to' && retainedReference && retainedReference.kind === note.noteKind
+          && retainedReference.note.id === note.noteId) {
+          pendingNoteMoves.push({ ...common, side: 'to', reference: retainedReference,
+            customMark: record(note.reference.metadata?.noteReference).customMark }); continue
+        }
         if (note && kind === 'move_from' && mapped.startOffset === mapped.endOffset && mapped.startNoteReferenceCount === mapped.endNoteReferenceCount) {
           pendingNoteMoves.push({ ...common, side: 'from', note, ...(target?.host ? { host: target.host } : {}),
             origin: { blockId: block.id, offset: mapped.startOffset, noteReferenceCount: mapped.startNoteReferenceCount, bodyMarkerCount: mapped.startBodyMarkerCount } })
@@ -114,6 +138,11 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
         }
       }
       unresolved(id, revision, native); continue
+    }
+    if (kind === 'insertion' && retainedReference) {
+      pendingNotes.push({ native, revision: { id, kind: 'insertion', noteKind: retainedReference.kind, noteId: retainedReference.note.id,
+        blockId: block!.id, referenceRunId: retainedReference.run.id, author: string(revision.author) ?? '', date: string(revision.date) } })
+      continue
     }
     if (block && mapped && matchesOwner && kind === 'deletion' && revision.scope === 'text' && refs.length === 1
       && ref.offsetEncoding === 'utf-16' && mapped.startOffset === mapped.endOffset

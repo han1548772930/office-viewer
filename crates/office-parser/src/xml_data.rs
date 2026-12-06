@@ -307,6 +307,7 @@ fn parse_data(
         let mut diagnostics = ParserDiagnostics::spreadsheet(&payload, warnings);
         diagnostics.capabilities.push("spreadsheetMl2003".into());
         return Ok(ParseEnvelope {
+            native_signatures: None,
             schema_version: SCHEMA_VERSION,
             parser_version: env!("CARGO_PKG_VERSION").into(),
             format: "xml".into(),
@@ -392,6 +393,7 @@ fn parse_data(
     let mut diagnostics = ParserDiagnostics::spreadsheet(&payload, Vec::new());
     diagnostics.capabilities = vec!["typedCells".into(), "xmlData".into()];
     Ok(ParseEnvelope {
+        native_signatures: None,
         schema_version: SCHEMA_VERSION,
         parser_version: env!("CARGO_PKG_VERSION").into(),
         format: "xml".into(),

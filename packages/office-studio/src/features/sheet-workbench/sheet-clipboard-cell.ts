@@ -39,7 +39,7 @@ function presentation(value: CellScalar, cell: SpreadsheetCell, options: SheetCl
   return formatSheetValue(value, cell.style.numberFormat, options.date1904, options.region) ?? (value === null ? '' : String(value))
 }
 
-function invalidateContentMetadata(cell: SpreadsheetCell): void {
+function invalidateContentMetadata(cell: SpreadsheetCell, preserveNativeMetadata = false): void {
   if (cell.metadata) {
     delete cell.metadata.formulaError; delete cell.metadata.publicBody; delete cell.metadata.sheetImagePublicDrawingId
     delete cell.metadata.publicSharedFormulaId
@@ -47,7 +47,15 @@ function invalidateContentMetadata(cell: SpreadsheetCell): void {
     delete cell.metadata.officeCellBodySource; delete cell.metadata.officeSheetCellImageProjection
     delete cell.metadata.formulaSpill; delete cell.metadata.formulaSpillBlocked; delete cell.metadata.formulaSpillOwner
     delete cell.metadata.formulaPresentation
+    delete cell.metadata.officeCellMetadataOutput
+    if (!preserveNativeMetadata) delete cell.metadata.nativeCellMetadata
   }
+}
+
+function copyNativeCellMetadata(target: SpreadsheetCell, source: SpreadsheetCell | undefined, external: boolean): void {
+  const metadata = target.metadata ??= {}
+  delete metadata.nativeCellMetadata; delete metadata.officeCellMetadataOutput; delete metadata.source
+  if (!external && source?.metadata?.nativeCellMetadata) metadata.nativeCellMetadata = cloneModel(source.metadata.nativeCellMetadata)
 }
 
 export function finalizeSheetClipboardFormulaContent(cell: SpreadsheetCell, source: SpreadsheetCell | undefined,
@@ -129,12 +137,14 @@ export function createSheetClipboardPastedCell(
     target.metadata = { ...target.metadata }
     delete target.metadata.nativeFormula; delete target.metadata.unresolvedNativeFormula; delete target.metadata.tableCalculatedColumn
     if (isNativeArrayFormula(source) && !options.externalFormat) target.metadata.nativeFormula = cloneModel(source.metadata!.nativeFormula)
+    if (source.metadata?.unresolvedNativeFormula && !options.externalFormat) target.metadata.unresolvedNativeFormula = cloneModel(source.metadata.unresolvedNativeFormula)
+    copyNativeCellMetadata(target, source, !!options.externalFormat)
     if (marker && !options.externalFormat) target.metadata.chartDependencyFormulaSource = cloneModel(marker)
     else delete target.metadata.chartDependencyFormulaSource
     rewriteFormulaImportCell(target, options.externalFormat || options.preserveFormulaReferences ? source.formula
       : translateFormulaReferenceAreas(source.formula, options.rowDelta, options.columnDelta))
     target.value = null; target.display = target.formula; target.dataType = 'formula'; target.cachedDataType = null
-    delete target.richText; delete target.sparkline; delete target.image; invalidateContentMetadata(target)
+    delete target.richText; delete target.sparkline; delete target.image; invalidateContentMetadata(target, true)
     return { ...finalizeSheetClipboardFormulaContent(target, source, mode, options), id: `${position.row}:${position.col}`, ...position }
   }
   if (mode === 'formulas' && options.externalFormat && !originalTarget?.formula) return originalTarget ? cloneModel(originalTarget) : undefined
@@ -151,6 +161,7 @@ export function createSheetClipboardPastedCell(
       && !hasUniformSheetClipboardRun(source)) target.richText = cloneModel(source.richText)
     else delete target.richText
     delete target.sparkline; invalidateContentMetadata(target)
+    copyNativeCellMetadata(target, source, !!options.externalFormat)
     if (target.metadata) {
       delete target.metadata.nativeFormula; delete target.metadata.unresolvedNativeFormula; delete target.metadata.tableCalculatedColumn
     }
@@ -213,7 +224,7 @@ export function createSheetClipboardPastedCell(
   if (cell.formula && !options.preserveFormulaReferences) {
     rewriteFormulaImportCell(cell, options.externalFormat ? cell.formula : translateFormulaReferenceAreas(cell.formula, options.rowDelta, options.columnDelta))
     cell.value = null; cell.display = cell.formula; cell.dataType = 'formula'; cell.cachedDataType = null
-    delete cell.richText; invalidateContentMetadata(cell)
+    delete cell.richText; invalidateContentMetadata(cell, true)
   } else if (!cell.formula) cell.display = presentation(cell.value, cell, options)
   if (cell.sparkline && !options.preserveFormulaReferences && !options.externalFormat) cell.sparkline = mapSparklineReferences(cell.sparkline,
     text => translateFormulaReferenceAreas(text, options.rowDelta, options.columnDelta))

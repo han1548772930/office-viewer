@@ -4,7 +4,7 @@ import { collapsedSelection, orderedSelection, runText, runsForTarget, type Docu
 import { documentModelForBlockHost } from '../services/document-block-host'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForSelection, type DocumentPermissionContext } from '../permissions/document-permissions'
-import { documentNoteMutationPermissionTargets, documentNotePermissionTargets } from '../permissions/document-note-permissions'
+import { documentNoteMutationPermissionTargets, documentNotePermissionTargets, documentNoteDeletionPermissionTargets, documentNoteMovementPermissionTargets } from '../permissions/document-note-permissions'
 import { assertDocumentNoteSerializable } from './document-note-content'
 import { deleteDocumentNote, insertDocumentNote, patchDocumentNote } from './document-note-editing'
 import { documentNoteReferenceRecords } from './document-note-references'
@@ -13,8 +13,10 @@ import { setDocumentNoteSettings } from './document-note-settings'
 import { editDocumentNoteBodyMarker } from './document-note-body-marker-mutation'
 import { relocateDocumentNoteReference } from './document-note-move'
 import { stageDocumentNoteMovement } from '../model/document-note-movements'
-import { sealDocumentNoteReviewProof } from '../model/document-note-review-proof'
-import { isDocumentReviewOnly } from '../model/document-review-protection'
+import { sealDocumentNoteInsertionCancellation, sealDocumentNoteReviewProof } from '../model/document-note-review-proof'
+import { assertNativeDocumentProtectionAllows, DOCUMENT_REVIEW_ONLY_ERROR, isDocumentReviewOnly, nativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../model/document-review-protection'
+import { documentRevisionState } from '../model/document-revisions'
+import { documentNoteInsertionMovementDependencies, resolveDocumentNoteInsertions } from '../services/document-review-note-insertions'
 import type { DocumentNoteMutationRequest } from './document-note-types'
 
 export type { DocumentNoteMutationRequest, DocumentNoteInsertOptions, DocumentNoteKind, DocumentNotePatch, DocumentNoteDecorationControls } from './document-note-types'
@@ -48,7 +50,29 @@ export function prepareDocumentNoteMutation(before: DocumentModel, request: Docu
   } else if (request.type === 'delete') {
     const reference = documentNoteReferenceRecords(before).find(reference => reference.kind === request.kind && reference.note.id === request.noteId)
     const nextRunId = reference?.block.runs[reference.runIndex + 1]?.id
-    deleteDocumentNote(candidate, request.kind, request.noteId)
+    const insertion = documentRevisionState(before).notes?.find(change => change.noteKind === request.kind && change.noteId === request.noteId)
+    const dependencies = insertion ? documentNoteInsertionMovementDependencies(before, insertion) : []
+    if (insertion && dependencies.length) {
+      assertNativeDocumentProtectionAllows(before, 'edit')
+      const authors = [insertion.authorId ?? insertion.author, ...dependencies.map(entry => entry.move.authorId ?? entry.move.author)]
+      const userId = permission?.userId ?? (isDocumentReviewOnly(before) ? insertion.authorId ?? insertion.author : undefined)
+      if (isDocumentReviewOnly(before) && authors.some(author => author !== userId)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+      if (permission) for (const dependency of dependencies) {
+        const targets = documentNoteMovementPermissionTargets(before, dependency.move)
+        assertDocumentPermission(before.permissionRules ?? [], permission, 'view', targets)
+        assertDocumentPermission(before.permissionRules ?? [], permission, 'edit', targets)
+        for (const owner of dependency.archived?.chain ?? []) {
+          const archiveTargets = documentNoteDeletionPermissionTargets(before, owner)
+          assertDocumentPermission(before.permissionRules ?? [], permission, 'view', archiveTargets)
+          assertDocumentPermission(before.permissionRules ?? [], permission, 'edit', archiveTargets)
+        }
+      }
+      const protection = nativeDocumentReviewProtection(candidate)
+      if (isDocumentReviewOnly(before)) setNativeDocumentReviewProtection(candidate, undefined)
+      resolveDocumentNoteInsertions(candidate, new Set([insertion.id]), 'reject')
+      if (isDocumentReviewOnly(before)) setNativeDocumentReviewProtection(candidate, protection)
+      sealDocumentNoteInsertionCancellation(before, candidate, userId, authors)
+    } else deleteDocumentNote(candidate, request.kind, request.noteId)
     if (reference?.point && !reference.linked) {
       const scoped = reference.host ? documentModelForBlockHost(candidate, reference.host) : candidate
       const runs = runsForTarget(scoped, reference.point), index = nextRunId ? runs.findIndex(run => run.id === nextRunId) : -1

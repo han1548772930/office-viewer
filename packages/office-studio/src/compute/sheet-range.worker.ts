@@ -28,11 +28,13 @@ import { validateSheetRangeChangedValues, assertSheetRangeChangedValuesValid } f
 import { equivalentModelData } from '../platform/commands/model-equivalence.ts'
 import { iterateCrossWorkbookCutPlan } from '../features/sheet-workbench/sheet-clipboard-cross-workbook.ts'
 import { isSheetClipboardObjectDataSheet } from '../features/sheet-workbench/sheet-clipboard-object-data.ts'
+import { projectSheetClipboardCellMetadata } from './sheet-cell-metadata-projection.worker.ts'
+import { estimateSheetRangeMemory } from './sheet-range-tasks.ts'
 export async function calculateSheetRange(loaded: LoadedComputeWasm, task: SheetRangeTask, context: WasmTaskControl,
   check: () => void, progress: (ratio: number) => void): Promise<{ output: SheetRangeOutput; boundary: BoundaryCopyStats; buffers: ArrayBuffer[] }> {
   const boundary: BoundaryCopyStats = { inputCopies: 0, inputBytes: 0, outputCopies: 0, outputBytes: 0,
     rustBufferClones: 0, controlDtoConversions: 0, jsonConversions: 0 }
-  let kernelCount = 0, visitedCells = 0
+  let kernelCount = 0, visitedCells = 0, metadataJsonConversions = 0
   const yieldWorker = async () => { check(); await loaded.module.compute_yield(); check() }
   const positions = function* (rows: readonly number[], columns: readonly number[], axes: SheetRangeAxes): Generator<SheetRangePosition> {
     check()
@@ -168,6 +170,12 @@ export async function calculateSheetRange(loaded: LoadedComputeWasm, task: Sheet
         || clipboard.source?.unitId !== request.target.unitId || clipboard.source?.sheetId !== request.target.sheetId) {
         throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '复制快照身份与请求不一致')
       }
+      if (!request.serializationOnly && clipboard.nativeCellMetadata) {
+        const projected = await projectSheetClipboardCellMetadata(loaded, clipboard, context, boundary,
+          context.budget.maxWorkingBytes - estimateSheetRangeMemory(task).estimatedPeakBytes, check, yieldWorker)
+        kernelCount += projected.kernels; metadataJsonConversions += projected.jsonConversions
+        assertSheetClipboardSnapshot(clipboard)
+      }
       const content = await drain(iterateSheetClipboardContent(clipboard)), { cells: _cells, ...envelope } = clipboard
       details.copy = { envelope, ...content }
     } else if (request.operation === 'crossCut') {
@@ -241,7 +249,7 @@ export async function calculateSheetRange(loaded: LoadedComputeWasm, task: Sheet
       ...(sourceSnapshot ? { cutSource: sourceSnapshot } : {}),
       detailsBytes, kernelCount, visitedCells, envelopeJsonConversions: 3 + (task.clipboard ? 2 : 0) + (clipboard ? 1 : 0) + (task.comparison ? 1 : 0)
         + (task.cutSource ? 2 : 0)
-        + (task.formatPainterSource ? task.formatPainterSource.styleCount + 1 : 0) }
+        + (task.formatPainterSource ? task.formatPainterSource.styleCount + 1 : 0) + metadataJsonConversions }
     const views = sheetRangeOutputViews(output)
     if (views.reduce((bytes, view) => bytes + view.byteLength, 0) > context.budget.maxOutputBytes) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '范围候选和剪贴板输出超过任务预算')
     check(); progress(1)

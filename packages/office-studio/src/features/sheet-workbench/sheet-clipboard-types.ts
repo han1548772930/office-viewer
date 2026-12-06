@@ -14,6 +14,7 @@ import type { SheetClipboardObjectData } from './sheet-clipboard-object-data.ts'
 import type { SheetClipboardObjectFormulas } from './sheet-clipboard-object-formulas.ts'
 import type { SheetClipboardSlicerTables } from './sheet-clipboard-slicer-tables.ts'
 import type { ClipboardPivotDependencies } from './sheet-clipboard-cross-pivots.ts'
+import type { NativeCellMetadataCatalog } from '../formula/native-cell-metadata.ts'
 
 export interface SheetClipboardLocation {
   unitId: string
@@ -37,6 +38,10 @@ export interface SheetClipboardSnapshot {
   rows: number[]
   columns: number[]
   cells: Record<string, SpreadsheetCell>
+  /** Source-scoped native records are retained once, including opaque mixed metadata. */
+  nativeCellMetadata?: NativeCellMetadataCatalog
+  /** Original opaque sources still present after Rust projected the selected records. */
+  nativeCellMetadataRetainedSources?: string[]
   /** Captured inherited formatting for every relative blank cell; no live style IDs. */
   styleRegion?: SheetStyleRegionSnapshot
   merges: CellRange[]

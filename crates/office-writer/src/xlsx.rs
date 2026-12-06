@@ -21,6 +21,8 @@ mod calculated_columns;
 mod cell_notes;
 #[path = "xlsx_cell_threads.rs"]
 mod cell_threads;
+#[path = "xlsx_cell_metadata.rs"]
+mod cell_metadata;
 #[path = "xlsx_chart.rs"]
 mod chart;
 #[path = "xlsx_chart_sheets.rs"]
@@ -2239,9 +2241,11 @@ fn cell_xml(
         out.push_str(&format!(" s=\"{style_id}\""));
     }
     let formula = cell.formula.as_deref().filter(|value| !value.is_empty());
-    if let Some(index) = calculated_columns::cell_metadata_index(cell) {
+        let (cell_metadata_index, value_metadata_index) = cell_metadata::indexes(cell);
+        if let Some(index) = cell_metadata_index {
         out.push_str(&format!(" cm=\"{index}\""));
     }
+        if let Some(index) = value_metadata_index { out.push_str(&format!(" vm=\"{index}\"")); }
     let rich_text = if formula.is_none() {
         rich_runs(&cell.rich_text, &style_key(cell.style.as_ref()).font)
     } else {
@@ -2873,7 +2877,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     table::prepare_identities(&mut workbook.tables, &[])?;
     formula_calendar::future::prepare(&mut workbook)?;
     let formula_calendar_source = formula_calendar::prepare(&mut workbook, &mut warnings)?;
-    let has_dynamic_arrays = calculated_columns::prepare(&mut workbook, &mut warnings)?;
+    calculated_columns::prepare(&mut workbook, &mut warnings)?;
+    let native_cell_metadata = cell_metadata::prepare(&mut workbook, package)?;
     let cell_image_bodies = images::prepare_cells(&mut workbook)?;
     shapes::validate(&workbook)?;
     images::validate(&workbook)?;
@@ -3538,11 +3543,11 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         "styles.xml",
         false,
     )?;
-    if has_dynamic_arrays {
+    if let Some(native_cell_metadata) = native_cell_metadata {
         package.add_xml(
             "xl/metadata.xml",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml",
-            office_io_common::dynamic_array_metadata::canonical_part(),
+            native_cell_metadata,
         )?;
         package.add_relationship(
             Some("xl/workbook.xml"),

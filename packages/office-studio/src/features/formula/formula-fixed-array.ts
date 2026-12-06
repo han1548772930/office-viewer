@@ -6,6 +6,22 @@ import { formulaError, isFormulaError, type FormulaArrayResult, type FormulaPres
 interface FormulaCell { formula?: string | null; metadata?: Record<string, unknown> | null }
 export interface FixedFormulaSize { rows: number; columns: number }
 
+/** Unclassified native arrays retain their physical region without asserting CSE semantics. */
+export function readUnresolvedFormulaArraySize(cell: FormulaCell | undefined): FixedFormulaSize | undefined {
+  const marker = cell?.metadata?.unresolvedNativeFormula as { type?: string; formula?: string; footprint?: Partial<FixedFormulaSize> } | undefined
+  const size = marker?.footprint
+  if (!cell?.formula || marker?.type !== 'array' || marker.formula !== cell.formula || !size
+    || typeof size.rows !== 'number' || typeof size.columns !== 'number' || !Number.isSafeInteger(size.rows) || !Number.isSafeInteger(size.columns)
+    || size.rows < 1 || size.columns < 1 || size.rows > 1_048_576 || size.columns > 16_384) return undefined
+  return { rows: size.rows, columns: size.columns }
+}
+
+export function protectedFormulaArrayRange(cell: FormulaCell | undefined, row: number, col: number): CellRange | undefined {
+  const size = readFixedFormulaSize(cell) ?? readUnresolvedFormulaArraySize(cell)
+  if (!size || row + size.rows > 1_048_576 || col + size.columns > 16_384) return undefined
+  return { startRow: row, endRow: row + size.rows - 1, startCol: col, endCol: col + size.columns - 1 }
+}
+
 export function isNativeArrayFormula(cell: FormulaCell | undefined): boolean {
   const marker = cell?.metadata?.nativeFormula as { type?: string; formula?: string } | undefined
   return Boolean(cell?.formula && marker?.type === 'array' && marker.formula === cell.formula)

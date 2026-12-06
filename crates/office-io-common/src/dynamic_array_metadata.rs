@@ -51,28 +51,22 @@ fn flag(value: &str) -> Option<bool> {
 }
 
 fn dynamic_block(block: &Element) -> Option<DynamicArrayProperties> {
-    if !main(block, "bk") || block.children.len() != 1 {
+    if !main(block, "bk") {
         return None;
     }
     let list = one(block, "extLst")?;
-    let extension = one(list, "ext")?;
-    if list.children.len() != 1
-        || extension.children.len() != 1
-        || !extension
-            .attribute_ns("", "uri")?
-            .eq_ignore_ascii_case(DYNAMIC_EXTENSION)
-    {
+    let mut extensions = list.children.iter().filter(|node| {
+        main(node, "ext") && node.attribute_ns("", "uri")
+            .is_some_and(|uri| uri.eq_ignore_ascii_case(DYNAMIC_EXTENSION))
+    });
+    let extension = extensions.next()?;
+    if extensions.next().is_some() {
         return None;
     }
-    let prop = &extension.children[0];
-    if !prop.is(DYNAMIC_NAMESPACE, "dynamicArrayProperties")
-        || !prop.children.is_empty()
-        || !flag(prop.attribute_ns("", "fDynamic")?)?
-        || prop.attrs.keys().any(|key| {
-            !matches!(key.as_str(), "fDynamic" | "fCollapsed" | "xmlns")
-                && !key.starts_with("xmlns:")
-        })
-    {
+    let mut properties = extension.children.iter()
+        .filter(|node| node.is(DYNAMIC_NAMESPACE, "dynamicArrayProperties"));
+    let prop = properties.next()?;
+    if properties.next().is_some() || !flag(prop.attribute_ns("", "fDynamic")?)? {
         return None;
     }
     Some(DynamicArrayProperties::new(
@@ -83,11 +77,16 @@ fn dynamic_block(block: &Element) -> Option<DynamicArrayProperties> {
     ))
 }
 
-/// Read pure dynamic-array cell records, resolving `cm` (one-based) through
+/// Read dynamic-array cell records, resolving `cm` (one-based) through
 /// `cellMetadata/bk/rc` to the metadata type (one-based) and future block (zero-based).
-/// Mixed/unknown records are not returned and may not be rewritten as CSE.
+/// A mixed block is recognized only when it has one unambiguous XLDAPR record.
+/// Unrelated records and extensions remain in the retained metadata part.
 pub fn recognized_cells(source: &str) -> Result<BTreeMap<u32, DynamicArrayProperties>, String> {
     let root = xml::parse(source)?;
+    recognized_cells_in(&root)
+}
+
+pub(crate) fn recognized_cells_in(root: &Element) -> Result<BTreeMap<u32, DynamicArrayProperties>, String> {
     if !main(&root, "metadata") {
         return Err("Invalid XLSX cell metadata root".into());
     }
@@ -98,6 +97,7 @@ pub fn recognized_cells(source: &str) -> Result<BTreeMap<u32, DynamicArrayProper
     let mut dynamic_types = types
         .children
         .iter()
+        .filter(|node| main(node, "metadataType"))
         .enumerate()
         .filter_map(|(index, node)| {
             (main(node, "metadataType")
@@ -127,20 +127,22 @@ pub fn recognized_cells(source: &str) -> Result<BTreeMap<u32, DynamicArrayProper
     Ok(cells
         .children
         .iter()
+        .filter(|node| main(node, "bk"))
         .enumerate()
         .filter_map(|(index, cell)| {
-            if !main(cell, "bk") || cell.children.len() != 1 {
-                return None;
-            }
-            let record = one(cell, "rc")?;
-            if !record.children.is_empty()
-                || record.attribute_ns("", "t")?.parse::<u32>().ok()? != kind
-            {
+            let mut records = cell.children.iter().filter(|node| {
+                main(node, "rc") && node.attribute_ns("", "t")
+                    .and_then(|value| value.parse::<u32>().ok()) == Some(kind)
+            });
+            let record = records.next()?;
+            if records.next().is_some() || !record.children.is_empty() {
                 return None;
             }
             let block = blocks
                 .children
-                .get(record.attribute_ns("", "v")?.parse::<usize>().ok()?)?;
+                .iter()
+                .filter(|node| main(node, "bk"))
+                .nth(record.attribute_ns("", "v")?.parse::<usize>().ok()?)?;
             Some((type_index(index)?, dynamic_block(block)?))
         })
         .collect())
@@ -170,7 +172,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolves_one_based_cell_records_and_refuses_unknown_or_mixed_metadata() {
+    fn resolves_one_based_cell_records_and_refuses_ambiguous_dynamic_metadata() {
         let original = canonical_part();
         let parsed = recognized_cells(&original).expect("valid cell metadata");
         assert_eq!(parsed.get(&1), Some(&DynamicArrayProperties::new(false)));
@@ -188,5 +190,19 @@ mod tests {
                 .is_empty(),
             "an unrelated extension cannot prove an array dynamic"
         );
+    }
+
+    #[test]
+    fn recognizes_a_dynamic_record_without_discarding_unrelated_records_and_extensions() {
+        let source = canonical_part()
+            .replace("<metadataTypes count=\"1\">", "<metadataTypes count=\"2\">")
+            .replace("</metadataTypes>", "<metadataType name=\"VENDOR\" cellMeta=\"1\"/></metadataTypes>")
+            .replace(r#"<rc t="1" v="0"/>"#, r#"<rc t="2" v="0"/><rc t="1" v="0"/>"#)
+            .replace("</extLst>", "<ext uri=\"vendor\"><v:other xmlns:v=\"urn:vendor\"/></ext></extLst>");
+        let parsed = recognized_cells(&source).expect("mixed metadata XML remains valid");
+        assert_eq!(parsed.get(&1), Some(&DynamicArrayProperties::new(false)),
+            "an unrelated rc does not change the unique dynamic array intent");
+        assert_eq!(parsed.get(&2), Some(&DynamicArrayProperties::new(true)),
+            "the original one-based cell indexes remain authoritative");
     }
 }

@@ -3,7 +3,7 @@
 //! with its own result reference; ordinary child caches do not get independent formulas.
 //! ONLYOFFICE SDK 9.4 Cb.prototype.q7i assigns XLDAPR to a dynamic formula anchor
 //! and does not require a multi-cell result to register that metadata record.
-use super::{CellInput, WorkbookInput, cell_from_entry, cell_ref, esc};
+use super::{CellInput, WorkbookInput, cell_from_entry, cell_metadata, cell_ref, esc};
 use crate::{ExportError, ExportWarning};
 use office_io_common::dynamic_array_metadata::DynamicArrayProperties;
 use serde_json::{Value, json};
@@ -84,6 +84,9 @@ pub(super) fn prepare(
     warnings: &mut Vec<ExportWarning>,
 ) -> Result<bool, ExportError> {
     let mut has_dynamic = false;
+    let source = cell_metadata::catalog(workbook)?;
+    let part = office_io_common::native_cell_metadata::MetadataPart::new(source.as_ref())
+        .map_err(ExportError::invalid)?;
     let tables = &workbook.tables;
     for sheet in &mut workbook.sheets {
         for (key, value) in &mut sheet.cells {
@@ -94,14 +97,13 @@ pub(super) fn prepare(
                 continue;
             };
             let unresolved = metadata.get("unresolvedNativeFormula");
-            if unresolved.is_some_and(|source| {
+            let unresolved_valid = unresolved.is_some_and(|source| {
                 source.get("formula").and_then(Value::as_str) == cell.formula.as_deref()
-            }) {
-                return Err(ExportError::unsupported(
-                    "ARRAY_FORMULA_UNMAPPED: the imported array references unclassified cell metadata; writing it as a fixed array could change its semantics",
-                ));
+            });
+            if let Some(source) = unresolved.filter(|_| unresolved_valid) {
+                cell_metadata::preserve_unresolved(&cell, source, &part)?;
             }
-            let native = metadata.get("nativeFormula");
+            let native = metadata.get("nativeFormula").or_else(|| unresolved.filter(|_| unresolved_valid));
             let generated = metadata.get("tableCalculatedColumn");
             let Some(formula) = cell
                 .formula
@@ -182,7 +184,12 @@ pub(super) fn prepare(
                 }
                 continue;
             }
-            let attrs = if native_valid {
+            let attrs = if unresolved_valid {
+                let mut attrs = native.and_then(|source| source.get("attributes"))
+                    .cloned().unwrap_or_else(|| json!({}));
+                if let Some(attrs) = attrs.as_object_mut() { attrs.remove("t"); attrs.remove("ref"); }
+                attributes(Some(&attrs))?
+            } else if native_valid {
                 attributes(native.and_then(|source| source.get("attributes")))?
             } else {
                 BTreeMap::new()
@@ -195,7 +202,15 @@ pub(super) fn prepare(
                 marker["dynamic"]["collapsed"] = json!(dynamic.collapsed);
                 has_dynamic = true;
             } else if let Some(native) = native.filter(|_| native_valid) {
-                if footprint_end(native.get("fixed"), &cell)?.is_some() {
+                if unresolved_valid {
+                    let footprint = native.get("footprint").cloned().or_else(|| {
+                        let range = native.get("reference").and_then(Value::as_str)
+                            .and_then(office_io_common::sheet_table_source::range)?;
+                        Some(json!({"rows": range[2] - range[0] + 1, "columns": range[3] - range[1] + 1}))
+                    }).ok_or_else(|| ExportError::invalid("ARRAY_FORMULA_UNMAPPED: retained array has no valid footprint"))?;
+                    footprint_end(Some(&footprint), &cell)?;
+                    marker["retained"] = footprint;
+                } else if footprint_end(native.get("fixed"), &cell)?.is_some() {
                     marker["fixed"] = native["fixed"].clone();
                 }
             }
@@ -215,17 +230,6 @@ pub(super) fn prepare(
     Ok(has_dynamic)
 }
 
-pub(super) fn cell_metadata_index(cell: &CellInput) -> Option<u8> {
-    let marker = cell.metadata.as_ref()?.get("nativeFormula")?;
-    if marker.get("type").and_then(Value::as_str) != Some("array")
-        || marker.get("formula").and_then(Value::as_str) != cell.formula.as_deref()
-    {
-        return None;
-    }
-    let collapsed = marker.get("dynamic")?.get("collapsed")?.as_bool()?;
-    Some(DynamicArrayProperties::new(collapsed).canonical_index())
-}
-
 pub(super) fn xml_attributes(cell: &CellInput, reference: &str) -> String {
     let Some(marker) = cell
         .metadata
@@ -243,7 +247,8 @@ pub(super) fn xml_attributes(cell: &CellInput, reference: &str) -> String {
     let size = marker
         .get("dynamic")
         .and_then(|properties| properties.get("footprint"))
-        .or_else(|| marker.get("fixed"));
+        .or_else(|| marker.get("fixed"))
+        .or_else(|| marker.get("retained"));
     let reference = match footprint_end(size, cell) {
         Ok(Some((row, col))) if cell.row != Some(row) || cell.col != Some(col) => {
             format!("{reference}:{}", cell_ref(row, col))

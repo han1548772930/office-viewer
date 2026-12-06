@@ -35,6 +35,8 @@ import type { ClipboardDependencyBindings } from './sheet-clipboard-cross-depend
 import { materializeSheetClipboardObjectData } from './sheet-clipboard-object-data.ts'
 import { pasteClipboardObjectFormulas } from './sheet-clipboard-object-formulas.ts'
 import type { ClipboardSlicerTableMapping } from './sheet-clipboard-slicer-tables.ts'
+import { pasteNativeCellMetadataCatalog } from '../formula/native-cell-metadata.ts'
+import { sheetClipboardNativeMetadataCells } from './sheet-cell-metadata-clipboard.ts'
 
 export * from './sheet-clipboard-types.ts'
 export * from './sheet-clipboard-data.ts'
@@ -259,6 +261,12 @@ export function* iterateSheetClipboardPastePlan(
     const expansion = applySheetTableWriteExpansion(candidate, workbook, { sheetId: target.sheetId, source: 'paste', ranges: geometry.ranges,
       writtenCells: geometry.rows.flatMap(row => geometry.columns.map(column => ({ row, column }))) })
     for (const tableId of expansion.tableIds) applyWorkbookTableConfigResources(candidate, workbook, tableId)
+  }
+  if (actualMode !== 'formats' && actualMode !== 'comments' && actualMode !== 'columnWidths') {
+    pasteNativeCellMetadataCatalog(candidate, snapshot.nativeCellMetadata, sheetClipboardNativeMetadataCells({
+      cells: candidate.sheets.find(sheet => sheet.id === target.sheetId)!.cells,
+      workbookResources: { tables: candidate.tables },
+    }))
   }
   const finalResources = cloneSheetClipboardWorkbookResources(candidate)
   const metadataChanged = JSON.stringify(candidate.metadata) !== JSON.stringify(workbook.metadata)

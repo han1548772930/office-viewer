@@ -14,7 +14,7 @@ import { documentPublicSectionId } from '../features/document/model/document-pub
 /** A public snapshot exposes every body and auxiliary segment, including hidden
  * first/even stories and dormant special notes. Read permission applies to the
  * same real block/entity/section targets used by editing commands. */
-export function assertDocumentSnapshotViewPermission(model: DocumentModel, userId: string, action: 'view' | 'copy' = 'view'): void {
+export function assertDocumentSnapshotViewPermission(model: DocumentModel, userId: string, action: 'view' | 'copy' | 'edit' = 'view'): void {
   const targets = new Map<string, DocumentPermissionTarget>()
   const add = (target: DocumentPermissionTarget) => { targets.set(`${target.scope}:${target.id}`, target) }
   for (const rule of model.watermark?.rules ?? []) for (const target of documentWatermarkRuleTargets(model, rule)) add(target)

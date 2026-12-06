@@ -1287,6 +1287,7 @@ export interface SheetTableNativeStyleSource {
 }
 
 export interface WorkbookModel {
+  nativeSignature?: import('../features/signatures/office-signature-source.ts').OfficeSignedPackageSource
   externalLinks?: import('./sheet-external-links.ts').WorkbookExternalLinks
   nativeProtection?: NativeWorkbookProtection
   /** Import and model-level fidelity diagnostics stay with their document. */
@@ -1738,6 +1739,7 @@ export interface DocumentPermissionRule {
 }
 
 export interface DocumentModel {
+  nativeSignature?: import('../features/signatures/office-signature-source.ts').OfficeSignedPackageSource
   /** Import and model-level fidelity diagnostics stay with their document. */
   diagnostics?: ParserDiagnostic[]
   /** Single author owner; body/story/note atoms contain stable references only. */

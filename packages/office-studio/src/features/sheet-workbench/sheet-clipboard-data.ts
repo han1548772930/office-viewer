@@ -19,11 +19,13 @@ import { normalizeSheetCellImage } from '../sheet-images/sheet-image-model.ts'
 import { assertSheetClipboardTableFormulaScope, captureSheetClipboardTableFormulaScope } from './sheet-clipboard-table-bindings.ts'
 import { nativeFormulaHidden, nativeFormulaValueOnly } from '../sheet-protection/sheet-native-capabilities.ts'
 import { formulaAuthorCell, readFormulaSpillOwner } from '../formula/formula-spill.ts'
-import { fixedFormulaRange } from '../formula/formula-fixed-array.ts'
+import { protectedFormulaArrayRange } from '../formula/formula-fixed-array.ts'
+import { captureNativeCellMetadataCatalog, normalizeNativeCellMetadataBinding, normalizeNativeCellMetadataCatalog } from '../formula/native-cell-metadata.ts'
+import { assertNativeCellMetadataCopyAccess, sheetClipboardNativeMetadataCells } from './sheet-cell-metadata-clipboard.ts'
 import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
 import { isDefaultSheetCellStyle } from './sheet-style-region.ts'
 import { assertSheetClipboardEmbeddings, captureSheetClipboardEmbeddings } from './sheet-embedding-clipboard.ts'
-import { assertSheetRangeWork, drainSheetRangePlan, sheetRangeLimit } from './sheet-range-execution.ts'
+import { assertSheetRangeWork, drainSheetRangePlan, hasSheetRangeWorkerExecution, sheetRangeLimit } from './sheet-range-execution.ts'
 
 // These are synchronous safety budgets, not measured performance thresholds. Larger transfers need the Worker path.
 export const SHEET_CLIPBOARD_SYNC_CELL_BUDGET = 1_000_000
@@ -87,6 +89,10 @@ export function sheetClipboardSourceFingerprint(sheet: SpreadsheetSheet, range: 
     cellNotes: (sheet.cellNotes ?? []).filter(note => sheetRangeContainsCell(range, note.row, note.col)),
     cellThreads: (sheet.cellThreads ?? []).filter(thread => sheetRangeContainsCell(range, thread.row, thread.col)),
     rangeThemeRules: (sheet.rangeThemeRules ?? []).filter(rule => sheetRangesIntersect(rule.range, range)),
+    ...(workbook ? { nativeCellMetadata: captureNativeCellMetadataCatalog(workbook, sheetClipboardNativeMetadataCells({
+      cells: Object.fromEntries(Object.entries(sheet.cells).filter(([, cell]) => sheetRangeContainsCell(range, cell.row, cell.col))),
+      workbookResources: resourceCapture?.resources,
+    })) } : {}),
     ...(resourceCapture ? { workbookResources: resourceCapture.resources, sourceOrigin: resourceCapture.origin,
       embeddings: captureSheetClipboardEmbeddings(workbook!, sheet, range, Array.from({ length: range.endRow - range.startRow + 1 }, (_, offset) => range.startRow + offset)),
       images: captureSheetClipboardImages(workbook!, sheet, range, Array.from({ length: range.endRow - range.startRow + 1 }, (_, offset) => range.startRow + offset)) } : {}) })
@@ -143,7 +149,7 @@ export function* iterateCaptureSheetClipboard(workbook: WorkbookModel, location:
       hiddenCells.push(cell)
     }
     const row = rowOffsets.get(cell.row), col = cell.col - range.startCol
-    const fixed = fixedFormulaRange(cell, cell.row, cell.col)
+    const fixed = protectedFormulaArrayRange(cell, cell.row, cell.col)
     const partial = !!fixed && (fixed.endCol > range.endCol || row === undefined
       || rowOffsets.get(fixed.endRow) !== row + fixed.endRow - fixed.startRow)
     if (row === undefined || options.formulaOnly && (!cell.formula || hidden || partial)) continue
@@ -190,6 +196,9 @@ export function* iterateCaptureSheetClipboard(workbook: WorkbookModel, location:
       tableFormulaScope: captureSheetClipboardTableFormulaScope(workbook, resources?.resources.tables ?? []),
       fingerprint: options.copyType === 'cut' ? sheetClipboardSourceFingerprint(sheet, range, workbook) : 'copy' },
   }
+  const nativeCellMetadata = captureNativeCellMetadataCatalog(workbook, sheetClipboardNativeMetadataCells(snapshot))
+  if (!hasSheetRangeWorkerExecution()) assertNativeCellMetadataCopyAccess(workbook, nativeCellMetadata, userId)
+  if (nativeCellMetadata) snapshot.nativeCellMetadata = nativeCellMetadata
   const externalFormulaLinks = captureSheetClipboardExternalFormulas(workbook, snapshot)
   if (externalFormulaLinks) snapshot.externalFormulaLinks = externalFormulaLinks
   if (snapshot.copyType === 'copy' && snapshot.workbookResources) {
@@ -261,6 +270,18 @@ export function assertSheetClipboardSnapshot(value: SheetClipboardSnapshot): voi
       || typeof cell.style.numberFormat !== 'string' || ![null, 'string', 'number', 'boolean'].includes(cell.value === null ? null : typeof cell.value)
       || typeof cell.value === 'number' && !Number.isFinite(cell.value)) throw new TypeError('剪贴板单元格无效。')
     if (cell.image) normalizeSheetCellImage(cell.image)
+  }
+  const nativeCellMetadata = normalizeNativeCellMetadataCatalog(value.nativeCellMetadata)
+  if (value.nativeCellMetadataRetainedSources !== undefined && (!nativeCellMetadata
+    || !Array.isArray(value.nativeCellMetadataRetainedSources) || value.nativeCellMetadataRetainedSources.length > nativeCellMetadata.sources.length
+    || new Set(value.nativeCellMetadataRetainedSources).size !== value.nativeCellMetadataRetainedSources.length
+    || value.nativeCellMetadataRetainedSources.some(id => !nativeCellMetadata.sources.some(source => source.id === id)))) {
+    throw new TypeError('剪贴板原生元数据读取来源无效。')
+  }
+  if (nativeCellMetadata && value.externalFormat) throw new TypeError('外部文本/HTML 不能注入原生单元格元数据。')
+  for (const cell of sheetClipboardNativeMetadataCells(value)) {
+    const binding = normalizeNativeCellMetadataBinding(cell.metadata?.nativeCellMetadata)
+    if (binding && !nativeCellMetadata?.sources.some(source => source.id === binding.sourceId)) throw new TypeError('剪贴板单元格缺少原生元数据来源。')
   }
   assertSheetCommandRanges(value.merges)
   if (value.merges.some(merge => merge.endRow >= value.rows.length || merge.endCol >= value.columns.length)) throw new RangeError('剪贴板合并范围无效。')

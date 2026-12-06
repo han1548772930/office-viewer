@@ -1,6 +1,6 @@
 import type { DocumentBlock, DocumentModel, InlineRun } from '../domain/model'
 import { documentParagraphRevisionLayout, documentSupportsParagraphRevisions, projectDocumentParagraphRevisions,
-  refreshDocumentParagraphRevisionWordCount, supportedRevisionParagraph, type DocumentParagraphRevision, type DocumentParagraphRevisionRow } from '../features/document/model/document-paragraph-revisions'
+  refreshDocumentParagraphRevisionWordCount, supportedRevisionParagraph, supportedRevisionParagraphSuccessor, type DocumentParagraphRevision, type DocumentParagraphRevisionRow } from '../features/document/model/document-paragraph-revisions'
 import { runText } from '../features/document/model/document-model'
 import { documentRevisionInlineText } from '../features/document/model/document-revisions'
 import { isDocumentTextBoundary } from '../features/document/model/document-story'
@@ -121,7 +121,7 @@ export function applyImportedDocumentParagraphRevisions(model: DocumentModel, in
   const revisionIds = new Set<string>()
   for (const scope of scopes) {
     if (!scope.model.blocks.some(block => mapped.has(block)) || !documentSupportsParagraphRevisions(scope.model)
-      || !scope.model.blocks.every(supportedRevisionParagraph)) continue
+      || !scope.model.blocks.every(block => !mapped.has(block) || supportedRevisionParagraph(block))) continue
     const layout: DocumentParagraphRevisionRow[] = [], local = new Set<string>()
     let supported = true
     for (const block of scope.model.blocks) {
@@ -131,7 +131,7 @@ export function applyImportedDocumentParagraphRevisions(model: DocumentModel, in
       if (!row?.revision || revisionIds.has(row.revision.id) || local.has(row.revision.id)) { supported = false; break }
       layout.push(row); local.add(row.revision.id)
     }
-    if (!supported || layout.at(-1)?.revision) continue
+    if (!supported || layout.some((row, index) => row.revision && !supportedRevisionParagraphSuccessor(layout[index + 1]?.block))) continue
     const projected = projectDocumentParagraphRevisions(layout, new Set(), 'accept')
     documentParagraphRevisionLayout(projected.blocks, projected.revisions)
     for (const block of scope.model.blocks) for (const revision of mapped.get(block) ?? []) {

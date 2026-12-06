@@ -70,6 +70,7 @@ pub fn parse(bytes: &[u8], file_name: &str, format: String) -> Result<ParseEnvel
     let mut diagnostics = ParserDiagnostics::spreadsheet(&payload, Vec::new());
     diagnostics.capabilities = vec!["typedCells".into(), "delimitedText".into()];
     Ok(ParseEnvelope {
+        native_signatures: None,
         schema_version: SCHEMA_VERSION,
         parser_version: env!("CARGO_PKG_VERSION").into(),
         format,

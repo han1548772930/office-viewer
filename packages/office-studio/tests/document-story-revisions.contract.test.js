@@ -6,7 +6,9 @@ import { documentFromPublicInput } from '../src/api/document-input.ts'
 import { documentToPublicSnapshot } from '../src/api/document-output.ts'
 import { createParagraph, createRun, runText } from '../src/features/document/model/document-model.ts'
 import { projectDocumentStoryBlocks } from '../src/features/document/model/document-story-blocks.ts'
-import { documentRevisionState, documentRevisionTargets, reconcileDocumentRevisionsAfterEdit } from '../src/features/document/model/document-revisions.ts'
+import { documentRevisionState, documentRevisionTargets, reconcileDocumentRevisionsAfterEdit, setDocumentRevisionState } from '../src/features/document/model/document-revisions.ts'
+import { insertDocumentNote } from '../src/features/document/notes/document-note-editing.ts'
+import { documentNoteReferenceRecords } from '../src/features/document/notes/document-note-references.ts'
 import { documentRevisionMarkers, documentRevisionOnLine } from '../src/features/document/rendering/document-revision-markers.ts'
 import { applyDocumentBlockHostModel, documentModelForStoredBlockHost } from '../src/features/document/services/document-block-host.ts'
 import { applyDocumentComparison } from '../src/features/document/services/document-review-comparison.ts'
@@ -161,4 +163,40 @@ test('native whole story revisions promote their mark and run together and retai
   assert.equal(model.sectionHeaderFooters[host.sectionId].storyContent.header.metadata.officeStoryRevisionSource.revisions.length, 2)
   resolveDocumentRevisions(model, 'reject', { all: true }, permission)
   assert.deepEqual(documentModelForStoredBlockHost(model, host).blocks.map(block => runText(block.runs)), ['End'])
+})
+
+for (const noteKind of ['footnote', 'endnote']) test(`an unrelated ${noteKind} does not block native whole header paragraph decisions`, () => {
+  const model = fixture('original', 'Added')
+  insertDocumentNote(model, selected('original-body', 2), noteKind, { noteId: 'kept', text: 'Kept note', customMark: '' })
+  const content = model.sectionHeaderFooters[host.sectionId].storyContent.header
+  const originalNote = cloneModel(model[noteKind + 's'].kept)
+  const ref = { nodeId: 'native-header/0', partName: 'word/header1.xml', story: 'header', offsetEncoding: 'utf-16' }
+  content.blocks.push({ ...createParagraph('End'), id: 'header-end' })
+  content.blocks[0].metadata = { sourceRefs: [ref], source: { details: { officeWholeParagraphRevision: {
+    markSourceId: '7', textSourceId: '8', runs: [{ text: 'Added' }],
+  } } } }
+  const native = [{ id: 'mark', kind: 'insertion', scope: 'paragraph_mark', author: 'Rae', sourceId: '7', sourceRefs: [{ ...ref, start: 5, end: 5 }] },
+    { id: 'inline', kind: 'insertion', scope: 'text', author: 'Rae', sourceId: '8', text: 'Added', sourceRefs: [{ ...ref, start: 0, end: 5 }] }]
+  applyImportedDocumentRevisions(model, { version: 1, tracking: false, revisions: native }, value => createRun(value.text ?? ''))
+  assert.equal(documentRevisionState(model).unresolved.length, 0)
+  assert.equal(documentRevisionState(model).paragraphs[0].id, 'mark')
+  resolveDocumentRevisions(model, 'reject', { id: 'mark' }, permission)
+  assert.deepEqual(documentModelForStoredBlockHost(model, host).blocks.map(block => runText(block.runs)), ['End'])
+  assert.deepEqual(model[noteKind + 's'].kept, originalNote)
+  assert.equal(documentNoteReferenceRecords(model).find(entry => entry.note.id === 'kept').block.id, 'original-body')
+})
+
+for (const noteKind of ['footnote', 'endnote']) test(`a whole inserted paragraph can be rejected before an unchanged ${noteKind} reference`, () => {
+  const model = createBlankDocument(); model.id = permission.documentId
+  model.blocks = [{ ...createParagraph('Added'), id: 'added' }, { ...createParagraph('Body'), id: 'body' }, { ...createParagraph('End'), id: 'end' }]
+  insertDocumentNote(model, selected('body', 2), noteKind, { noteId: 'kept', text: 'Kept note', customMark: '' })
+  const original = cloneModel(model[noteKind + 's'].kept)
+  setDocumentRevisionState(model, { version: 1, tracking: false, changes: [], unresolved: [], paragraphs: [
+    { id: 'whole-added', kind: 'insertion', blockId: 'added', author: 'Rae' },
+  ] })
+  const reopened = documentFromPublicInput(documentToPublicSnapshot(model), createBlankDocument())
+  resolveDocumentRevisions(reopened, 'reject', { id: 'whole-added' }, permission)
+  assert.deepEqual(reopened.blocks.map(block => block.id), ['body', 'end'])
+  assert.equal(documentNoteReferenceRecords(reopened).find(entry => entry.note.id === 'kept').offset, 2)
+  assert.deepEqual(reopened[noteKind + 's'].kept.content, original.content)
 })

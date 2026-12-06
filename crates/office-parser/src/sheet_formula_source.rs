@@ -12,7 +12,8 @@ use crate::{
     model::{CellPayload, NativeCellFormulaPayload, SheetPayload},
     xlsx_parts,
 };
-use office_io_common::dynamic_array_metadata::{self, DynamicArrayProperties};
+use office_io_common::dynamic_array_metadata;
+use office_io_common::native_cell_metadata::{self, CellMetadataBinding, CellMetadataCatalog, CellMetadataSource};
 use quick_xml::{
     NsReader, XmlVersion,
     events::{BytesStart, Event},
@@ -29,6 +30,7 @@ type CellPoint = (u32, u16);
 #[derive(Default)]
 struct WorksheetFormulas {
     arrays: BTreeMap<CellPoint, NativeCellFormulaPayload>,
+    metadata: BTreeMap<CellPoint, (Option<u32>, Option<u32>)>,
     // Sparse physical formula records, including empty shared followers.
     // Never enumerate the coordinates covered by an array's rectangle.
     formula_points: Vec<CellPoint>,
@@ -37,6 +39,7 @@ struct WorksheetFormulas {
 #[derive(Default)]
 pub(crate) struct SheetFormulaSource {
     sheets: BTreeMap<String, WorksheetFormulas>,
+    pub(crate) native_cell_metadata: Option<CellMetadataCatalog>,
     pub(crate) metadata_warning: Option<String>,
 }
 impl SheetFormulaSource {
@@ -45,8 +48,16 @@ impl SheetFormulaSource {
         let mut result = Self::default();
         let mut source_bytes = 0;
         let parts = xlsx_parts::workbook_parts(&mut archive)?;
-        let dynamic = match read_dynamic(&mut archive, &parts.workbook_path) {
-            Ok(metadata) => metadata,
+        let dynamic = match read_metadata(&mut archive, &parts.workbook_path) {
+            Ok(Some(source)) => {
+                let dynamic = dynamic_array_metadata::recognized_cells(&source.xml).unwrap_or_else(|reason| {
+                    result.metadata_warning = Some(format!("ARRAY_SOURCE_UNMAPPED: {reason}; native records were retained without guessing array intent"));
+                    BTreeMap::new()
+                });
+                result.native_cell_metadata = Some(CellMetadataCatalog::new(source));
+                dynamic
+            },
+            Ok(None) => BTreeMap::new(),
             Err(reason) => {
                 result.metadata_warning = Some(format!(
                     "ARRAY_SOURCE_UNMAPPED: {reason}; unclassified formula metadata was left unresolved"
@@ -72,7 +83,7 @@ impl SheetFormulaSource {
                     unresolved |= formula.dynamic_array.is_none();
                 }
             }
-            if !formulas.arrays.is_empty() {
+            if !formulas.arrays.is_empty() || !formulas.metadata.is_empty() {
                 result.sheets.insert(part.name, formulas);
             }
         }
@@ -84,6 +95,7 @@ impl SheetFormulaSource {
     pub(crate) fn restore(&mut self, sheet: &mut SheetPayload) {
         let Some(WorksheetFormulas {
             mut arrays,
+            mut metadata,
             formula_points,
         }) = self.sheets.remove(&sheet.name)
         else {
@@ -125,26 +137,80 @@ impl SheetFormulaSource {
                 authored_style: None,
             });
         }
+        let source_id = self.native_cell_metadata.as_ref().and_then(|catalog| catalog.sources.first())
+            .map(|source| source.id.as_str());
+        for cell in &mut sheet.cells {
+            if let Some((cell_index, value_index)) = metadata.remove(&(cell.row, cell.col)) {
+                attach_metadata(cell, source_id, cell_index, value_index);
+            }
+        }
+        for ((row, col), (cell_index, value_index)) in metadata {
+            let mut cell = CellPayload { row, col, value: serde_json::Value::Null,
+                data_type: "empty".into(), ..CellPayload::default() };
+            attach_metadata(&mut cell, source_id, cell_index, value_index);
+            sheet.cells.push(cell);
+        }
     }
 }
-fn read_dynamic(
+
+fn attach_metadata(cell: &mut CellPayload, source_id: Option<&str>, cell_index: Option<u32>, value_index: Option<u32>) {
+    let binding = if let Some(source_id) = source_id {
+        serde_json::to_value(CellMetadataBinding::new(source_id.to_owned(), cell_index, value_index))
+            .expect("native cell metadata binding consists only of serializable fields")
+    } else { serde_json::json!({"version":1,"sourceId":"unmapped", "cellIndex":cell_index,"valueIndex":value_index}) };
+    let metadata = cell.metadata.get_or_insert_with(|| serde_json::json!({}));
+    metadata["nativeCellMetadata"] = binding;
+}
+
+fn read_metadata(
     archive: &mut ZipArchive<Cursor<&[u8]>>,
     workbook: &str,
-) -> Result<BTreeMap<u32, DynamicArrayProperties>, String> {
+) -> Result<Option<CellMetadataSource>, String> {
     let relationships = crate::sheet_shapes::relations(archive, workbook)?;
     let mut candidates = relationships
         .iter()
         .filter(|rel| rel.kind == "sheetMetadata");
     let Some(rel) = candidates.next() else {
-        return Ok(BTreeMap::new());
+        return Ok(None);
     };
     if rel.external || candidates.next().is_some() {
         return Err("Invalid XLSX sheetMetadata relationship".into());
     }
     let path = xlsx_parts::resolve_target(workbook, &rel.target)
         .ok_or("Invalid XLSX sheetMetadata target")?;
-    let source = xlsx_parts::required_xml_part_bounded(archive, &path, 4 * 1024 * 1024)?;
-    dynamic_array_metadata::recognized_cells(&source)
+    let source = xlsx_parts::required_xml_part_bounded(archive, &path, native_cell_metadata::MAX_SOURCE_BYTES as u64)?;
+    let types = crate::sheet_shapes::content_types(archive)?;
+    let metadata_roots = crate::sheet_shapes::relations(archive, &path)?;
+    let package = capture_metadata_package(archive, &path, &metadata_roots, &types)?;
+    let workbook_roots = relationships.into_iter().filter(|rel| {
+        let kind = rel.kind.to_ascii_lowercase();
+        kind.contains("richvalue") || kind.starts_with("rd") || kind == "connections"
+    }).collect::<Vec<_>>();
+    let workbook_package = capture_metadata_package(archive, workbook, &workbook_roots, &types)?;
+    Ok(Some(CellMetadataSource::new(source, package, workbook_package)?))
+}
+
+fn capture_metadata_package(archive: &mut ZipArchive<Cursor<&[u8]>>, owner: &str,
+    roots: &[xlsx_parts::Relationship], types: &(BTreeMap<String, String>, BTreeMap<String, String>))
+    -> Result<Option<office_io_common::document_drawing_package::Package>, String> {
+    use office_io_common::document_drawing_package::{self as native, Relationship};
+    if roots.is_empty() { return Ok(None) }
+    let native_relations = |relationships: Vec<xlsx_parts::Relationship>| relationships.into_iter().map(|rel| {
+        Relationship { id: rel.id, kind: rel.type_uri, target: rel.target, external: rel.external }
+    }).collect::<Vec<_>>();
+    let roots = roots.iter().map(|rel| Relationship { id: rel.id.clone(), kind: rel.type_uri.clone(),
+        target: rel.target.clone(), external: rel.external }).collect();
+    native::capture_relationships(owner, roots, |path| {
+        let extension = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let kind = types.1.get(&path.to_ascii_lowercase()).or_else(|| types.0.get(&extension))
+            .ok_or("CELL_METADATA_INVALID: metadata dependency has no content type")?.clone();
+        let file = archive.by_name(path).map_err(|error| error.to_string())?;
+        if file.size() > native::MAX_PART_BYTES as u64 { return Err("CELL_METADATA_LIMIT: dependency exceeds 16 MiB".into()) }
+        let mut bytes = Vec::new();
+        file.take(native::MAX_PART_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+        let relationships = native_relations(crate::sheet_shapes::relations(archive, path)?);
+        Ok((kind, bytes, relationships))
+    }).map(Some)
 }
 
 fn attrs<R: BufRead>(
@@ -310,7 +376,7 @@ fn read_sheet<R: BufRead>(input: R, source_bytes: &mut usize) -> Result<Workshee
                     next_col = Some(0);
                 }
                 if kind == WorksheetElement::Cell {
-                    let [reference, metadata_index] = unqualified_attrs(element, ["r", "cm"])?;
+                    let [reference, metadata_index, value_metadata_index] = unqualified_attrs(element, ["r", "cm", "vm"])?;
                     let point = last_row
                         .flatten()
                         .and_then(|row| match reference.as_deref() {
@@ -326,15 +392,24 @@ fn read_sheet<R: BufRead>(input: R, source_bytes: &mut usize) -> Result<Workshee
                     next_col = point
                         .and_then(|(_, col)| col.checked_add(1))
                         .filter(|&col| col <= MAX_COLUMN);
-                    let metadata_index = metadata_index
+                    let parse_index = |metadata_index: Option<Cow<'_, str>>| metadata_index
                         .map(|value| {
                             value
                                 .trim()
                                 .parse::<u32>()
                                 .map_err(|_| "ARRAY_SOURCE_INVALID: invalid cell metadata index")
                         })
-                        .transpose()?;
-                    cell = point.map(|point| (point, metadata_index.filter(|&index| index != 0)));
+                        .transpose();
+                    let metadata_index = parse_index(metadata_index)?.filter(|&index| index != 0);
+                    let value_metadata_index = parse_index(value_metadata_index)?.filter(|&index| index != 0);
+                    if let Some(point) = point {
+                        if metadata_index.is_some() || value_metadata_index.is_some() {
+                            *source_bytes = source_bytes.saturating_add(64);
+                            if *source_bytes > MAX_SOURCE_BYTES { return Err("ARRAY_SOURCE_LIMIT: native metadata cell bindings exceed 64 MiB".into()) }
+                            result.metadata.insert(point, (metadata_index, value_metadata_index));
+                        }
+                    }
+                    cell = point.map(|point| (point, metadata_index));
                 }
                 if kind == WorksheetElement::Formula {
                     if let Some((point, _)) = cell {

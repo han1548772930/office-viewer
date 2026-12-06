@@ -50,7 +50,7 @@ export function editDocumentNoteBodyMarker(model: DocumentModel, request: Docume
     noteDocumentRevisionTextEdit(model, entry.block.id, { start: point.offset, end: point.offset, text: '', beforeRuns: entry.block.runs,
       sourceNoteRanks: { start: point.noteReferenceCount, end: point.noteReferenceCount }, afterNoteReferences: entry.references, trackableInsertion: false,
       sourceBodyMarkerCounts: { start: point.bodyMarkerCount, end: point.bodyMarkerCount + Number(remove) },
-      bodyMarkerTotals: { before: count, after: markers.length } }, true)
+      bodyMarkerTotals: { before: count, after: markers.length }, afterBodyMarkers: markers, bodyMarkerKind: entry.collection.kind }, true)
   }
   change(source, record, true)
   if (anchor && destination) {

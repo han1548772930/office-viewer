@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { FORMULA_FUNCTION_REGISTRATIONS } from '../src/features/formula/formula-function-registry.ts'
 import { buildSheetFunctionFormula, SHEET_FUNCTION_CATALOG } from '../src/features/sheet-workbench/sheet-function-catalog.ts'
-import { joinSheetFunctionArguments, sheetFunctionArgumentLayout, sheetFunctionArgumentSlots,
+import { joinSheetFunctionArguments, sheetFunctionArgumentLayout, sheetFunctionArgumentSlots, sheetFunctionArgumentValues,
   sheetFunctionGroupsForArguments, splitSheetFunctionArguments } from '../src/features/sheet-workbench/sheet-function-arguments.ts'
 
 // Parameter/source contracts drafted for unified validation; not run yet.
@@ -54,6 +54,20 @@ test('SUMIFS adds complete ordered condition groups and removes an entirely unus
   const args = valuesFor(slots, ['A1:A10', 'B1:B10', '">0"', 'C1:C10', '"West"', '', ''])
   assert.equal(joinSheetFunctionArguments(value, slots, args), 'A1:A10,B1:B10,">0",C1:C10,"West"')
   assert.throws(() => sheetFunctionArgumentSlots(value, layout.maximumGroups + 1), /数量无效/)
+})
+
+test('preview values retain field IDs after omitted repeated groups and optional trailing arguments', () => {
+  const lambda = entry('LAMBDA'), slots = sheetFunctionArgumentSlots(lambda, 3)
+  const values = valuesFor(slots, ['x', '', 'y', 'x+y'])
+  const argumentsResult = sheetFunctionArgumentValues(slots, values)
+  assert.deepEqual(argumentsResult, [
+    { id: slots[0].id, text: 'x' }, { id: slots[2].id, text: 'y' }, { id: slots[3].id, text: 'x+y' },
+  ])
+  assert.equal(joinSheetFunctionArguments(lambda, slots, values), argumentsResult.map(value => value.text).join(','))
+  const lookup = entry('XLOOKUP'), lookupSlots = sheetFunctionArgumentSlots(lookup, 0)
+  const lookupValues = valuesFor(lookupSlots, ['A1', 'B1:B10', 'C1:C10', '', '0', ''])
+  assert.deepEqual(sheetFunctionArgumentValues(lookupSlots, lookupValues).map(value => value.text), ['A1', 'B1:B10', 'C1:C10', '', '0'])
+  assert.deepEqual(sheetFunctionArgumentValues(lookupSlots, valuesFor(lookupSlots, ['A1'])), [{ id: lookupSlots[0].id, text: 'A1' }])
 })
 
 test('the formula builder checks real parameter counts, optional zero-argument functions and syntax', () => {

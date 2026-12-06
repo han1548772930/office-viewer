@@ -752,6 +752,7 @@ fn parse_document_impl(
     diagnostics.warnings.extend(comment_note_warnings);
     let comments = (!comments.is_empty()).then_some(comments);
     Ok(ParseEnvelope {
+        native_signatures: crate::native_signature_source::read(bytes, &format).map_err(ParseFailure::office_file)?,
         schema_version: SCHEMA_VERSION,
         parser_version: env!("CARGO_PKG_VERSION").to_owned(),
         format,
@@ -1442,6 +1443,7 @@ fn parse_workbook(
     table_sidecar.restore_styles(&mut sheets);
     table_sidecar.restore_filters(&mut sheets, &native_filter_hidden_rows, workbook.date1904);
     let mut payload = WorkbookPayload {
+        native_cell_metadata: formula_source.native_cell_metadata.take(),
         native_workbook_views: if format == "xlsx" {
             crate::sheet_native_protection::workbook_views(bytes, &sheets)
                 .map_err(ParseFailure::office_file)?
@@ -1628,6 +1630,7 @@ fn parse_workbook(
     }
     let diagnostics = ParserDiagnostics::spreadsheet(&payload, warnings);
     Ok(ParseEnvelope {
+        native_signatures: crate::native_signature_source::read(bytes, &format).map_err(ParseFailure::office_file)?,
         schema_version: SCHEMA_VERSION,
         parser_version: env!("CARGO_PKG_VERSION").to_owned(),
         format,

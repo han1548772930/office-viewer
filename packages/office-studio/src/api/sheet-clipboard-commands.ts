@@ -30,6 +30,7 @@ import { runCrossWorkbookCut } from './sheet-clipboard-cross-cut.ts'
 import { isSheetClipboardObjectDataSheet } from '../features/sheet-workbench/sheet-clipboard-object-data.ts'
 import { clipboardFormulaSourceCapacity } from '../features/sheet-workbench/sheet-clipboard-object-formulas.ts'
 import { clipboardPivotDependencyCounts, clipboardPivotDependencyReads } from '../features/sheet-workbench/sheet-clipboard-cross-pivots.ts'
+import { assertNativeCellMetadataCopyAccess, nativeCellMetadataCopyReads } from '../features/sheet-workbench/sheet-cell-metadata-clipboard.ts'
 
 const failure = (reason: NonNullable<SheetClipboardPasteResult['reason']>): SheetClipboardPasteResult => ({ accepted: false, changed: false, ranges: [], issues: [], reason })
 const copyFailure = (): SheetClipboardCopyResult => ({ accepted: false, plain: '', html: '' })
@@ -241,9 +242,10 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
         content = { plain: '', html: '' }
       }
       const objectReads = [...clipboard.objectData ?? [], ...clipboard.objectFormulas?.reads ?? [], ...(clipboard.pivotDependencies
-        ? clipboardPivotDependencyReads(current, clipboard.pivotDependencies) : [])]
+        ? clipboardPivotDependencyReads(current, clipboard.pivotDependencies) : []), ...nativeCellMetadataCopyReads(current, clipboard.nativeCellMetadata, clipboard.nativeCellMetadataRetainedSources)]
       assertClipboardSources = () => {
         if (clipboard.source) api.assertCanViewRange(target.unitId, target.sheetId, clipboard.source.range)
+        assertNativeCellMetadataCopyAccess(current, clipboard.nativeCellMetadata, userId, clipboard.nativeCellMetadataRetainedSources)
         for (const sheetId of clipboard.objectFormulas?.readSheets ?? []) api.assertCanViewWorksheet(target.unitId, sheetId)
         for (const { sheetId, range } of objectReads) {
           api.assertCanViewWorksheet(target.unitId, sheetId)

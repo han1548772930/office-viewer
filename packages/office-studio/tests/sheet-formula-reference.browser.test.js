@@ -10,6 +10,22 @@ const fixture = readFileSync(new URL('./fixtures/sheet-selection-input.html', im
   .replace("['First', 'Second']", '["First", "O\'Neil Data"]')
   .replace('window.selectionInputFixture = {', `
 let referenceReadGuard
+let previewRegistration, previewCalls = 0, previewResolvers = []
+window.functionPreviewFixture = {
+  registerPending: () => {
+    previewRegistration?.dispose(); previewCalls = 0; previewResolvers = []
+    previewRegistration = studio.registerAsyncFormulaFunction('PENDING_PREVIEW', () => {
+      previewCalls++
+      return new Promise(resolve => previewResolvers.push(resolve))
+    })
+  },
+  calls: () => previewCalls,
+  release: value => { const pending = previewResolvers; previewResolvers = []; for (const resolve of pending) resolve(value) },
+  reopenCurrent: () => {
+    const id = studio.activeWorkbookId, model = copy(studio.getWorkbookModel(id))
+    studio.disposeUnit(id); studio.createWorkbook(model, true)
+  },
+}
 window.formulaReferenceAuthorityFixture = {
   setSourceReadable: readable => {
     referenceReadGuard?.dispose(); referenceReadGuard = undefined
@@ -202,6 +218,11 @@ test('the function wizard keeps shared-source picks with the parameter draft and
   await expect(reference).toHaveValue(operand)
   await rangePicker.getByRole('button', { name: '完成区域选择', exact: true }).click()
   await expect(parameter).toHaveValue(operand)
+  await expect(wizard.locator('[data-function-result]')).toHaveText('函数结果：42')
+  await expect(wizard.locator('[data-formula-result]')).toHaveText('公式结果：42')
+  await expect(wizard.locator('[data-function-argument-result]').first()).toContainText('41, 1')
+  assert.equal((await snapshot()).externalLinks, undefined)
+  assert.deepEqual(await history(), depth)
   await wizard.getByRole('button', { name: '插入到公式栏', exact: true }).click()
   await expect(formula()).toHaveValue(`=SUM(${operand})`)
   assert.equal((await snapshot()).id, before.id)
@@ -247,6 +268,7 @@ test('IME confirmation in the main function parameters cannot submit or discard 
   const wizard = page.getByRole('dialog', { name: '插入函数', exact: true })
   const parameter = wizard.getByRole('textbox', { name: /^函数参数 1 / })
   await parameter.fill('4')
+  await expect(wizard.locator('[data-function-result]')).toHaveText('函数结果：4')
   const before = await snapshot(), depth = await history()
   await parameter.evaluate(input => {
     input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '四' }))
@@ -256,10 +278,14 @@ test('IME confirmation in the main function parameters cannot submit or discard 
   await expect(wizard).toBeVisible()
   await expect(wizard.getByRole('button', { name: '插入到公式栏', exact: true })).toBeDisabled()
   await expect(wizard.getByRole('button', { name: '选择参数 1 区域', exact: true })).toBeDisabled()
+  await expect(wizard.locator('[data-function-result]')).toHaveText('函数结果：—')
+  await expect(wizard.locator('[data-function-argument-result]').first()).toHaveText('参数值：—')
+  await expect(wizard.locator('[data-function-preview-status="pending"]')).toHaveCount(0)
   assert.deepEqual((await snapshot()).sheets.map(sheet => sheet.cells), before.sheets.map(sheet => sheet.cells))
   assert.deepEqual(await history(), depth)
   await parameter.evaluate(input => input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '4' })))
   await parameter.fill('4')
+  await expect(wizard.locator('[data-function-result]')).toHaveText('函数结果：4')
   await wizard.getByRole('button', { name: '插入到公式栏', exact: true }).click()
   await expect(formula()).toHaveValue('=SUM(4)')
   await formula().press('Enter')
@@ -291,4 +317,71 @@ test('Escape from an IME range draft leaves composition to the input bridge befo
   await reference.press('Escape')
   await expect(wizard).toBeVisible(); await expect(parameter).toHaveValue('5')
   assert.deepEqual(await history(), depth)
+})
+
+async function openFunctionWizard() {
+  await page.getByRole('tab', { name: '公式', exact: true }).click()
+  await page.getByRole('button', { name: '常用与统计', exact: true }).click()
+  await page.getByRole('menuitem', { name: '插入函数', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '插入函数', exact: true })
+  await expect(dialog).toBeVisible()
+  return dialog
+}
+
+test('live parameter, function and formula values follow the draft while content and history stay untouched', async () => {
+  await page.evaluate(() => window.selectionInputFixture.seed({ entries: [
+    { row: 0, column: 1, value: 3 }, { row: 1, column: 1, value: 5 },
+  ] }))
+  await select('E7')
+  const wizard = await openFunctionWizard(), parameter = wizard.getByRole('textbox', { name: /^函数参数 1 / })
+  const before = await snapshot(), depth = await history()
+  await parameter.fill('4')
+  await expect(wizard.locator('[data-function-argument-result]').first()).toHaveText('参数值：4')
+  await expect(wizard.locator('[data-function-result]')).toHaveText('函数结果：4')
+  await expect(wizard.locator('[data-formula-result]')).toHaveText('公式结果：4')
+  await parameter.fill('B1:B2')
+  await expect(wizard.locator('[data-function-result]')).toHaveText('函数结果：8')
+  await expect(wizard.locator('[data-function-argument-result]').first()).toContainText('3, 5')
+  await parameter.fill('')
+  await expect(wizard.locator('[data-function-result]')).toHaveText('函数结果：—')
+  await expect(wizard.locator('[data-function-argument-result]').first()).toHaveText('参数值：—')
+  assert.deepEqual((await snapshot()).sheets.map(sheet => sheet.cells), before.sheets.map(sheet => sheet.cells))
+  assert.deepEqual(await history(), depth)
+  await wizard.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(wizard).toBeHidden()
+})
+
+test('closing a pending callback cancels its preview and a later completion cannot enter a reopened wizard', async () => {
+  await page.evaluate(() => window.functionPreviewFixture.registerPending())
+  await select('E7')
+  const wizard = await openFunctionWizard(), parameter = wizard.getByRole('textbox', { name: /^函数参数 1 / })
+  const before = await snapshot(), depth = await history()
+  await parameter.fill('PENDING_PREVIEW()')
+  await expect.poll(() => page.evaluate(() => window.functionPreviewFixture.calls())).toBe(1)
+  await expect(wizard.locator('[data-function-preview-status="pending"]')).toBeVisible()
+  await wizard.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(wizard).toBeHidden()
+  await page.evaluate(() => window.functionPreviewFixture.release(99))
+  const reopened = await openFunctionWizard()
+  await reopened.getByRole('textbox', { name: /^函数参数 1 / }).fill('2')
+  await expect(reopened.locator('[data-function-result]')).toHaveText('函数结果：2')
+  await expect(reopened.locator('[data-formula-result]')).toHaveText('公式结果：2')
+  assert.deepEqual((await snapshot()).sheets.map(sheet => sheet.cells), before.sheets.map(sheet => sheet.cells))
+  assert.deepEqual(await history(), depth)
+})
+
+test('a same-ID target reopen clears the old preview and requires a fresh editable wizard owner', async () => {
+  await select('E7')
+  const wizard = await openFunctionWizard(), parameter = wizard.getByRole('textbox', { name: /^函数参数 1 / })
+  await parameter.fill('4')
+  await expect(wizard.locator('[data-function-result]')).toHaveText('函数结果：4')
+  const before = await snapshot()
+  await page.evaluate(() => window.functionPreviewFixture.reopenCurrent())
+  await expect(wizard.locator('[data-function-result]')).toHaveText('函数结果：—')
+  await expect(wizard.getByRole('button', { name: '插入到公式栏', exact: true })).toBeDisabled()
+  assert.deepEqual((await snapshot()).sheets.map(sheet => sheet.cells), before.sheets.map(sheet => sheet.cells))
+  await wizard.getByRole('button', { name: '取消', exact: true }).click()
+  const reopened = await openFunctionWizard()
+  await reopened.getByRole('textbox', { name: /^函数参数 1 / }).fill('6')
+  await expect(reopened.locator('[data-function-result]')).toHaveText('函数结果：6')
 })

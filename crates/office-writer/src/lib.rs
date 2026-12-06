@@ -3,11 +3,14 @@ mod delimited;
 mod error;
 mod embedded_office_package;
 mod opc;
+pub mod package_signature;
 pub mod pdf;
 #[cfg(target_arch = "wasm32")]
 mod pdf_wasm;
 #[cfg(target_arch = "wasm32")]
 mod wasm_api;
+#[cfg(target_arch = "wasm32")]
+mod signature_wasm;
 mod xlsx;
 pub(crate) mod xml;
 

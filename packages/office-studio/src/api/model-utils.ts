@@ -17,6 +17,7 @@ import {
   type WorkbookModel,
 } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
+import { normalizeOfficeSignedPackageSource } from '../features/signatures/office-signature-source.ts'
 import { importOfficeEmbedResource } from '../features/embedding/office-embed-model'
 import { importOfficeOleResource } from '../features/attachments/office-ole-resource'
 import { hydrateOfficeEmbedWorkbook } from '../features/embedding/office-embed-public'
@@ -104,6 +105,7 @@ function restoreWorksheetDataToolState(sheet: SpreadsheetSheet, input: Partial<S
 }
 
 export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
+  const signature = model.nativeSignature === undefined ? undefined : normalizeOfficeSignedPackageSource(model.nativeSignature)
   assertWorkbookSheetCustomMetadata(model)
   assertWorkbookConditionalFormatBudget(model.sheets)
   // Validate before JSON cloning can erase undefined/holes/non-finite input.
@@ -121,6 +123,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   const workbookProtection = model.nativeProtection === undefined ? undefined : normalizeNativeWorkbookProtection(model.nativeProtection)
   const workbookViews = model.metadata?.nativeWorkbookViews === undefined ? undefined : normalizeNativeWorkbookViews(model.metadata.nativeWorkbookViews)
   const next = clone(model)
+  if (signature !== undefined) next.nativeSignature = signature
   if (workbookViews !== undefined) next.metadata = { ...next.metadata, nativeWorkbookViews: workbookViews }
   if (workbookProtection !== undefined) next.nativeProtection = workbookProtection
   if (watermark !== undefined) next.watermark = watermark
@@ -183,9 +186,11 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
 }
 
 export function ensureDocumentId(model: DocumentModel): DocumentModel {
+  const signature = model.nativeSignature === undefined ? undefined : normalizeOfficeSignedPackageSource(model.nativeSignature)
   const shapeFields = documentShapeFieldsFromInput(model)
   const customXmlParts = model.customXmlParts === undefined ? undefined : normalizeDocumentCustomXmlParts(model.customXmlParts)
   const next = clone(model)
+  if (signature !== undefined) next.nativeSignature = signature
   Object.assign(next, shapeFields)
   if (customXmlParts !== undefined) next.customXmlParts = customXmlParts
   next.id ??= randomId('document')
@@ -235,6 +240,7 @@ export function workbookFromInput(value: WorkbookInput = {}): WorkbookModel {
   if (input.watermark !== undefined) base.watermark = normalizeSheetWatermark(input.watermark)
   if (input.printSettings !== undefined) base.printSettings = normalizeSheetPrintSettings(input.printSettings)
   if (input.metadata) base.metadata = clone(input.metadata) as WorkbookModel['metadata']
+  if (input.nativeSignature !== undefined) base.nativeSignature = normalizeOfficeSignedPackageSource(input.nativeSignature)
   if (inputRecord(input.metadata) && input.metadata.nativeWorkbookViews !== undefined) base.metadata = { ...base.metadata, nativeWorkbookViews: normalizeNativeWorkbookViews(input.metadata.nativeWorkbookViews) }
   if (input.externalLinks !== undefined) base.externalLinks = normalizeWorkbookExternalLinks(input.externalLinks)
   if (input.nativeProtection !== undefined) base.nativeProtection = normalizeNativeWorkbookProtection(input.nativeProtection)

@@ -21,7 +21,7 @@ export interface DocumentNoteInsertionRevision {
 const key = (kind: string, id: string) => JSON.stringify([kind, id])
 const records = (model: DocumentModel) => new Map(documentNoteReferenceRecords(model).map(reference => [key(reference.kind, reference.note.id), reference]))
 
-function validate(change: DocumentNoteInsertionRevision): void {
+export function assertDocumentNoteInsertionRevision(change: DocumentNoteInsertionRevision): void {
   if (!change || change.kind !== 'insertion' || !['footnote', 'endnote'].includes(change.noteKind)
     || [change.id, change.noteId, change.blockId, change.referenceRunId].some(value => typeof value !== 'string' || !value.trim() || value.length > 4096)
     || typeof change.author !== 'string' || change.author.length > 1024 || /[\u0000-\u001f\u007f]/u.test(change.author)
@@ -31,7 +31,7 @@ function validate(change: DocumentNoteInsertionRevision): void {
 }
 
 export function documentNoteRevisionReference(model: DocumentModel, change: DocumentNoteInsertionRevision): DocumentNoteReferenceRecord {
-  validate(change)
+  assertDocumentNoteInsertionRevision(change)
   const reference = records(model).get(key(change.noteKind, change.noteId))
   if (!reference?.point || reference.linked || reference.block.id !== change.blockId || reference.run.id !== change.referenceRunId) {
     throw new RangeError('注释插入修订失去了唯一的真实引用宿主。')
@@ -46,7 +46,7 @@ export function reconcileDocumentNoteInsertions(before: DocumentModel, after: Do
   const old = records(before), current = records(after), result: DocumentNoteInsertionRevision[] = []
   const owned = new Set<string>()
   for (const change of pending) {
-    validate(change)
+    assertDocumentNoteInsertionRevision(change)
     const identity = key(change.noteKind, change.noteId), previous = old.get(identity)
     if (change.kind !== 'insertion' || owned.has(identity) || !previous || previous.block.id !== change.blockId || previous.run.id !== change.referenceRunId) {
       throw new RangeError('待定注释插入修订的来源身份无效。')

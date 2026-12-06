@@ -1,0 +1,289 @@
+//! Retained OPC signature owners in the existing writer WASM module.
+//!
+//! The signing key remains an opaque WebCrypto key in the I/O Worker. Public
+//! cryptographic inputs use a single independently owned material buffer; no
+//! WASM memory view survives a Promise, reentry, growth or owner release.
+
+use std::collections::BTreeSet;
+
+use office_io_common::opc_signature::SignatureReport;
+use office_io_common::opc_signature_certificate;
+use office_io_common::opc_signature_certificate::{CertificateInfo, CertificateMetadata};
+use office_io_common::opc_signature_signing::SignatureCreationOptions;
+use office_wasm_bridge;
+use office_wasm_bridge::{BoundaryCopyStats, TaskControl, TaskKind};
+use serde::{Deserialize, Serialize};
+use wasm_bindgen::JsValue;
+use wasm_bindgen::prelude::wasm_bindgen;
+
+use crate::package_signature;
+use crate::package_signature::{PreparedPackageSignature, SignaturePackage};
+use crate::wasm_api::ExportResult;
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ByteSpan { byte_offset: usize, byte_length: usize }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EcdsaSignatureSpan { coordinate_bytes: usize, bytes: ByteSpan }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CertificateMaterial {
+    info: CertificateMetadata,
+    der: ByteSpan,
+    public_key: ByteSpan,
+    signed_certificate: ByteSpan,
+    certificate_signature: ByteSpan,
+    subject_name: ByteSpan,
+    issuer_name: ByteSpan,
+    ecdsa_signatures: Vec<EcdsaSignatureSpan>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SignatureMaterial {
+    signed_info: ByteSpan,
+    signature_value: ByteSpan,
+    certificates: Vec<CertificateMaterial>,
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MaterialAssemblyStats { copies: usize, bytes: usize }
+
+#[derive(Default)]
+struct MaterialBuffer {
+    bytes: Vec<u8>,
+    assembly: MaterialAssemblyStats,
+}
+
+impl MaterialBuffer {
+    fn append(&mut self, bytes: &[u8], maximum: usize) -> Result<ByteSpan, JsValue> {
+        let offset = self.bytes.len();
+        let end = offset.checked_add(bytes.len()).ok_or_else(|| failure("SIGNATURE_MEMORY_LIMIT: material size overflow"))?;
+        if end > maximum { return Err(failure("SIGNATURE_MEMORY_LIMIT: public cryptographic material exceeds its budget")); }
+        self.bytes.try_reserve(bytes.len()).map_err(|error| failure(&format!("SIGNATURE_MEMORY_LIMIT: {error}")))?;
+        self.bytes.extend_from_slice(bytes);
+        if !bytes.is_empty() { self.assembly.copies += 1; self.assembly.bytes += bytes.len(); }
+        Ok(ByteSpan { byte_offset: offset, byte_length: bytes.len() })
+    }
+
+    fn certificate(&mut self, certificate: &CertificateInfo, maximum: usize) -> Result<CertificateMaterial, JsValue> {
+        let mut ecdsa_signatures = Vec::new();
+        if certificate.certificate_signature_algorithm.starts_with("1.2.840.10045.4.") {
+            for coordinate_bytes in [32, 48, 66] {
+                if let Ok(raw) = opc_signature_certificate::ecdsa_der_to_raw(&certificate.certificate_signature, coordinate_bytes) {
+                    ecdsa_signatures.push(EcdsaSignatureSpan { coordinate_bytes, bytes: self.append(&raw, maximum)? });
+                }
+            }
+            if ecdsa_signatures.is_empty() { return Err(failure("SIGNATURE_INVALID_CERTIFICATE: invalid DER ECDSA signature")); }
+        }
+        Ok(CertificateMaterial {
+            info: certificate.metadata().map_err(|error| failure(&error))?,
+            der: self.append(&certificate.der, maximum)?,
+            public_key: self.append(&certificate.subject_public_key_info, maximum)?,
+            signed_certificate: self.append(&certificate.tbs_certificate, maximum)?,
+            certificate_signature: self.append(&certificate.certificate_signature, maximum)?,
+            subject_name: self.append(&certificate.subject_der, maximum)?,
+            issuer_name: self.append(&certificate.issuer_der, maximum)?,
+            ecdsa_signatures,
+        })
+    }
+}
+
+fn failure(message: &str) -> JsValue {
+    let (code, message) = message.split_once(':').unwrap_or(("SIGNATURE_ERROR", message));
+    office_wasm_bridge::error_to_js(office_wasm_bridge::BridgeError::new(code, message.trim()))
+}
+
+async fn input_bytes(input: &js_sys::Uint8Array, context: &TaskControl,
+    transfer: &mut BoundaryCopyStats) -> Result<Vec<u8>, JsValue>
+{
+    context.validate(TaskKind::OfficeSignature).map_err(office_wasm_bridge::error_to_js)?;
+    context.budget.check_input(input.length() as usize).map_err(office_wasm_bridge::error_to_js)?;
+    context.budget.check_working((input.length() as usize).saturating_mul(2)).map_err(office_wasm_bridge::error_to_js)?;
+    office_wasm_bridge::yield_to_browser().await?;
+    office_wasm_bridge::copy_bytes_in(input, context.budget.max_input_bytes
+        .min(context.budget.max_working_bytes / 2), transfer)
+}
+
+#[wasm_bindgen]
+pub struct SignatureInspection {
+    context: TaskControl,
+    reports: Vec<SignatureReport>,
+    signatures: Vec<SignatureMaterial>,
+    certificates: Vec<CertificateMaterial>,
+    material: MaterialBuffer,
+    transfer: BoundaryCopyStats,
+}
+
+#[wasm_bindgen]
+impl SignatureInspection {
+    /// One safe outbound copy. The independent buffer is WebCrypto-owned across
+    /// await and transferable; it is never WebAssembly.Memory.buffer.
+    pub fn copy_material(&mut self) -> Result<js_sys::Uint8Array, JsValue> {
+        self.context.budget.check_output(self.material.bytes.len()).map_err(office_wasm_bridge::error_to_js)?;
+        self.context.budget.check_working(self.material.bytes.capacity().saturating_add(self.material.bytes.len()))
+            .map_err(office_wasm_bridge::error_to_js)?;
+        office_wasm_bridge::copy_bytes_out(&self.material.bytes, &mut self.transfer)
+    }
+
+    pub fn metadata(&mut self) -> Result<JsValue, JsValue> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Metadata<'a> {
+            context: &'a TaskControl,
+            reports: &'a [SignatureReport],
+            signatures: &'a [SignatureMaterial],
+            certificates: &'a [CertificateMaterial],
+            byte_length: usize,
+            material_assembly: &'a MaterialAssemblyStats,
+            transfer: &'a BoundaryCopyStats,
+        }
+        self.transfer.control_dto_conversions += 1;
+        office_wasm_bridge::to_control(&Metadata { context: &self.context, reports: &self.reports,
+            signatures: &self.signatures, certificates: &self.certificates,
+            byte_length: self.material.bytes.len(), material_assembly: &self.material.assembly,
+            transfer: &self.transfer })
+    }
+}
+
+#[wasm_bindgen]
+pub async fn inspect_package_signatures(input: js_sys::Uint8Array, control: JsValue)
+    -> Result<SignatureInspection, JsValue>
+{
+    let context: TaskControl = office_wasm_bridge::from_control(control)?;
+    let mut transfer = BoundaryCopyStats { control_dto_conversions: 1, ..Default::default() };
+    let bytes = input_bytes(&input, &context, &mut transfer).await?;
+    let package = SignaturePackage::read(&bytes, context.budget.max_working_bytes as usize,
+        context.budget.max_output_bytes as usize).map_err(|error| failure(&error))?;
+    let plans = package.inspect().map_err(|error| failure(&error))?;
+    let maximum = (context.budget.max_working_bytes as usize).saturating_sub(package.retained_bytes()) / 2;
+    let mut material = MaterialBuffer::default();
+    let mut reports = Vec::new();
+    let mut signatures = Vec::new();
+    for plan in plans {
+        let mut certificates = Vec::new();
+        for certificate in &plan.certificates { certificates.push(material.certificate(certificate, maximum)?); }
+        signatures.push(SignatureMaterial { signed_info: material.append(&plan.signed_info, maximum)?,
+            signature_value: material.append(&plan.signature_value, maximum)?, certificates });
+        reports.push(plan.report);
+    }
+    Ok(SignatureInspection { context, reports, signatures, certificates: Vec::new(), material, transfer })
+}
+
+#[wasm_bindgen]
+pub async fn inspect_signature_certificates(input: js_sys::Uint8Array, control: JsValue)
+    -> Result<SignatureInspection, JsValue>
+{
+    let context: TaskControl = office_wasm_bridge::from_control(control)?;
+    let mut transfer = BoundaryCopyStats { control_dto_conversions: 1, ..Default::default() };
+    let bytes = input_bytes(&input, &context, &mut transfer).await?;
+    let parsed = opc_signature_certificate::parse_certificate_chain(&bytes).map_err(|error| failure(&error))?;
+    let mut material = MaterialBuffer::default();
+    let mut certificates = Vec::new();
+    for certificate in &parsed { certificates.push(material.certificate(certificate, context.budget.max_working_bytes as usize / 2)?); }
+    Ok(SignatureInspection { context, reports: Vec::new(), signatures: Vec::new(), certificates, material, transfer })
+}
+
+#[wasm_bindgen]
+pub struct PackageSignaturePreparation {
+    context: TaskControl,
+    prepared: Option<PreparedPackageSignature>,
+    material: MaterialBuffer,
+    signing_material: SignatureMaterial,
+    transfer: BoundaryCopyStats,
+}
+
+#[wasm_bindgen]
+impl PackageSignaturePreparation {
+    pub fn copy_material(&mut self) -> Result<js_sys::Uint8Array, JsValue> {
+        if self.prepared.is_none() { return Err(failure("SIGNATURE_INVALID_OWNER: signature owner was consumed")); }
+        let retained = self.prepared.as_ref().map_or(0, |prepared| prepared.package.retained_bytes());
+        self.context.budget.check_output(self.material.bytes.len()).map_err(office_wasm_bridge::error_to_js)?;
+        self.context.budget.check_working(retained.saturating_add(self.material.bytes.capacity())
+            .saturating_add(self.material.bytes.len())).map_err(office_wasm_bridge::error_to_js)?;
+        office_wasm_bridge::copy_bytes_out(&self.material.bytes, &mut self.transfer)
+    }
+
+    pub fn metadata(&mut self) -> Result<JsValue, JsValue> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Metadata<'a> {
+            context: &'a TaskControl,
+            signature_part: &'a str,
+            signature_algorithm: &'a office_io_common::opc_signature::SignatureAlgorithm,
+            signing_material: &'a SignatureMaterial,
+            byte_length: usize,
+            material_assembly: &'a MaterialAssemblyStats,
+            transfer: &'a BoundaryCopyStats,
+        }
+        let prepared = self.prepared.as_ref().ok_or_else(|| failure("SIGNATURE_INVALID_OWNER: signature owner was consumed"))?;
+        let template = prepared.template.as_ref().ok_or_else(|| failure("SIGNATURE_INVALID_OWNER: missing signature template"))?;
+        self.transfer.control_dto_conversions += 1;
+        office_wasm_bridge::to_control(&Metadata { context: &self.context, signature_part: &prepared.signature_part,
+            signature_algorithm: &template.algorithm, signing_material: &self.signing_material,
+            byte_length: self.material.bytes.len(), material_assembly: &self.material.assembly, transfer: &self.transfer })
+    }
+
+    /// Consume the preparation once. Errors also release all retained package
+    /// state. The Worker verifies key/certificate matching before this call.
+    pub fn finish_signature(&mut self, input: js_sys::Uint8Array) -> Result<ExportResult, JsValue> {
+        let prepared = self.prepared.take().ok_or_else(|| failure("SIGNATURE_INVALID_OWNER: signature owner was consumed"))?;
+        let signature = office_wasm_bridge::copy_bytes_in(&input, 16 * 1024, &mut self.transfer)?;
+        let bytes = prepared.finish(&signature).map_err(|error| failure(&error))?;
+        self.context.budget.check_output(bytes.len()).map_err(office_wasm_bridge::error_to_js)?;
+        Ok(ExportResult::from_parts(bytes, Vec::new(), self.context.clone(), self.transfer.clone()))
+    }
+}
+
+#[wasm_bindgen]
+pub async fn prepare_package_signature(input: js_sys::Uint8Array, certificates: js_sys::Uint8Array,
+    control: JsValue, options: JsValue) -> Result<PackageSignaturePreparation, JsValue>
+{
+    let context: TaskControl = office_wasm_bridge::from_control(control)?;
+    let options: SignatureCreationOptions = office_wasm_bridge::from_control(options)?;
+    let mut transfer = BoundaryCopyStats { control_dto_conversions: 2, ..Default::default() };
+    context.budget.check_input((input.length() as usize).saturating_add(certificates.length() as usize))
+        .map_err(office_wasm_bridge::error_to_js)?;
+    let bytes = input_bytes(&input, &context, &mut transfer).await?;
+    let certificates = office_wasm_bridge::copy_bytes_in(&certificates,
+        opc_signature_certificate::CERTIFICATE_BYTE_LIMIT as u32, &mut transfer)?;
+    context.budget.check_input(bytes.len().saturating_add(certificates.len())).map_err(office_wasm_bridge::error_to_js)?;
+    let package = SignaturePackage::read(&bytes, context.budget.max_working_bytes as usize,
+        context.budget.max_output_bytes as usize).map_err(|error| failure(&error))?;
+    let prepared = package.prepare(&certificates, &options).map_err(|error| failure(&error))?;
+    let template = prepared.template.as_ref().ok_or_else(|| failure("SIGNATURE_INVALID_OWNER: missing signature template"))?;
+    let maximum = (context.budget.max_working_bytes as usize).saturating_sub(prepared.package.retained_bytes()) / 2;
+    let mut material = MaterialBuffer::default();
+    let mut certificates = Vec::new();
+    for certificate in &template.certificates { certificates.push(material.certificate(certificate, maximum)?); }
+    let signing_material = SignatureMaterial { signed_info: material.append(&template.signed_info, maximum)?,
+        signature_value: material.append(&[], maximum)?, certificates };
+    Ok(PackageSignaturePreparation { context, prepared: Some(prepared), material, signing_material, transfer })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemovalOptions { part_names: Option<Vec<String>> }
+
+#[wasm_bindgen]
+pub async fn remove_package_signatures(input: js_sys::Uint8Array, control: JsValue, options: JsValue)
+    -> Result<ExportResult, JsValue>
+{
+    let context: TaskControl = office_wasm_bridge::from_control(control)?;
+    let options: RemovalOptions = office_wasm_bridge::from_control(options)?;
+    let mut transfer = BoundaryCopyStats { control_dto_conversions: 2, ..Default::default() };
+    let bytes = input_bytes(&input, &context, &mut transfer).await?;
+    let package = SignaturePackage::read(&bytes, context.budget.max_working_bytes as usize,
+        context.budget.max_output_bytes as usize).map_err(|error| failure(&error))?;
+    let selected = options.part_names.map(|names| names.into_iter().collect::<BTreeSet<_>>());
+    let bytes = package.remove(selected.as_ref()).map_err(|error| failure(&error))?;
+    Ok(ExportResult::from_parts(bytes, Vec::new(), context, transfer))
+}
+
+#[cfg(test)]
+#[path = "signature_wasm_tests.rs"]
+mod tests;

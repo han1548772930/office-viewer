@@ -11,6 +11,7 @@ import { canNativeCellEdit } from '../features/sheet-protection/sheet-native-cap
 import type { SheetExternalFormulaRange } from '../features/sheet-workbench/sheet-formula-external-reference.ts'
 import type { SheetFunctionPreviewContext } from '../features/sheet-workbench/sheet-function-preview.ts'
 import { workbookFormulaClock } from '../features/formula/workbook-formula-clock.ts'
+import { hasFormulaExternalSheetId } from '../features/formula/formula-external-sources.ts'
 
 export interface SheetFunctionPreviewTarget {
   unitId: string
@@ -36,7 +37,7 @@ export function captureSheetFunctionPreviewContext(studio: OfficeStudio, target:
   const registry = officePluginsFor(studio.authority), workerKey = OFFICE_PLATFORM_SERVICES.computeWorker, workerOwner = registry.serviceOwner(workerKey)
   const protectionGeneration = studio.getWorkbookProtectionPermissionGeneration(target.unitId), picks = [...references]
   const callbacks = new Set<() => void>(), subscriptions: Disposable[] = [], sourceChecks: Array<() => void> = []
-  let invalidated = false, disposed = false
+  let invalidated = false, disposed = false, preparedWorkbook = workbook
   const invalidate = () => {
     if (invalidated || disposed) return
     invalidated = true
@@ -96,7 +97,13 @@ export function captureSheetFunctionPreviewContext(studio: OfficeStudio, target:
         return { dispose: () => callbacks.delete(callback) }
       },
       canReadRange: (sheet, range) => {
-        try { assertCurrent(); studio.assertCanViewRange(target.unitId, sheet.id, range); assertCurrent(); return true } catch { return false }
+        try {
+          assertCurrent()
+          // External cache projections have resolver-only sheet IDs. Their
+          // authority is the guarded catalog, never a fabricated Studio sheet.
+          if (!hasFormulaExternalSheetId(preparedWorkbook, sheet.id)) studio.assertCanViewRange(target.unitId, sheet.id, range)
+          assertCurrent(); return true
+        } catch { return false }
       },
       prepareExpressions: async (formulas, check) => {
         let candidate = workbook
@@ -108,6 +115,7 @@ export function captureSheetFunctionPreviewContext(studio: OfficeStudio, target:
           const external = prepareSheetExternalFormulaInput(studio, input, input, candidate)
           if (external) {
             candidate = { ...candidate, externalLinks: external.catalog }
+            preparedWorkbook = candidate
             sourceChecks.push(external.assertCurrent); subscriptions.push(external.onInvalidated(invalidate))
           }
           canonical.push(external?.formula ?? formula)

@@ -55,6 +55,7 @@ fn supported_runs(block: &Value) -> Result<&[Value], ExportError> {
             "nativeComplexInlineBreak",
             "officeEmbeddedDocBlock",
             "codeBlock",
+            "officeNoteBodyMarkers",
         ]
         .into_iter()
         .any(|key| !get(metadata, key).is_null())
@@ -134,9 +135,8 @@ impl Plan {
             if self.deleted_ids.contains(id) || !seen.insert(id.to_owned()) {
                 return Err(invalid("duplicate live or deleted body paragraph"));
             }
-            let runs = supported_runs(&block)?;
             if self.marks.contains_key(id) {
-                for run in runs {
+                for run in supported_runs(&block)? {
                     ordinary_text(run)?;
                 }
             }
@@ -144,6 +144,14 @@ impl Plan {
                 output.extend(deleted);
             }
             output.push(block);
+        }
+        for (index, block) in output.iter().enumerate() {
+            if self.marks.contains_key(paragraph_block_id(block)?) {
+                let successor = output
+                    .get(index + 1)
+                    .ok_or_else(|| invalid("a revised mark needs a surviving successor"))?;
+                supported_runs(successor)?;
+            }
         }
         *blocks = output;
         Ok(())

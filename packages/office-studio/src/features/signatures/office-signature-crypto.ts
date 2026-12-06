@@ -1,0 +1,179 @@
+/** ONLYOFFICE Certificate_openssl.h / OOXMLVerifier.cpp semantics, adapted to
+ * the browser's native WebCrypto platform. XML/DER interpretation stays in Rust.
+ * Public buffers remain independently owned throughout every Promise. */
+import type { OfficeCertificateMaterial, OfficeCertificateVerificationAlgorithm, OfficeSignatureAlgorithm,
+  OfficeSignatureMaterial, OfficeSignatureReport, OfficeSignatureVerification } from './office-signature-types.ts'
+import { OfficeSignatureError } from './office-signature-types.ts'
+import { signatureMaterialBytes } from './office-signature-material.ts'
+
+export interface LocatedOfficeCertificate { material: OfficeCertificateMaterial; bytes: Uint8Array }
+const curves: Record<string, { name: string; bytes: number }> = {
+  '1.2.840.10045.3.1.7': { name: 'P-256', bytes: 32 }, '1.3.132.0.34': { name: 'P-384', bytes: 48 }, '1.3.132.0.35': { name: 'P-521', bytes: 66 },
+}
+const sameBytes = (left: Uint8Array, right: Uint8Array) => left.length === right.length && left.every((value, index) => value === right[index])
+const criticalSupported = new Set(['2.5.29.15', '2.5.29.19'])
+
+function keyAlgorithm(certificate: LocatedOfficeCertificate, algorithm: OfficeSignatureAlgorithm | OfficeCertificateVerificationAlgorithm): RsaHashedImportParams | EcKeyImportParams {
+  const info = certificate.material.info
+  if (algorithm.hash === 'SHA-224') throw new OfficeSignatureError('SIGNATURE_UNSUPPORTED_ALGORITHM', '浏览器无法校验 SHA-224 签名。')
+  if (algorithm.name === 'ECDSA') {
+    const curve = info.namedCurve && curves[info.namedCurve]
+    if (info.publicKeyAlgorithm !== '1.2.840.10045.2.1' || !curve) throw new OfficeSignatureError('SIGNATURE_UNSUPPORTED_ALGORITHM', '签名证书使用了不支持的椭圆曲线。')
+    return { name: 'ECDSA', namedCurve: curve.name }
+  }
+  if (info.publicKeyAlgorithm !== '1.2.840.113549.1.1.1') throw new OfficeSignatureError('SIGNATURE_UNSUPPORTED_ALGORITHM', '签名证书公钥与 RSA 算法不匹配。')
+  if ('maskHash' in algorithm && algorithm.maskHash !== null && algorithm.maskHash !== algorithm.hash) {
+    throw new OfficeSignatureError('SIGNATURE_UNSUPPORTED_ALGORITHM', '浏览器无法校验使用不同 MGF1 摘要的 RSA-PSS 证书。')
+  }
+  return { name: algorithm.name, hash: algorithm.hash }
+}
+function operationAlgorithm(algorithm: OfficeSignatureAlgorithm | OfficeCertificateVerificationAlgorithm): AlgorithmIdentifier | RsaPssParams | EcdsaParams {
+  return algorithm.name === 'ECDSA' ? { name: 'ECDSA', hash: algorithm.hash }
+    : algorithm.name === 'RSA-PSS' ? { name: 'RSA-PSS', saltLength: algorithm.saltLength ?? 0 } : { name: 'RSASSA-PKCS1-v1_5' }
+}
+export async function verifyOfficeSignatureValue(crypto: SubtleCrypto, certificate: LocatedOfficeCertificate,
+  algorithm: OfficeSignatureAlgorithm | OfficeCertificateVerificationAlgorithm, value: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>): Promise<boolean> {
+  const key = await crypto.importKey('spki', signatureMaterialBytes(certificate.bytes, certificate.material.publicKey), keyAlgorithm(certificate, algorithm), false, ['verify'])
+  return crypto.verify(operationAlgorithm(algorithm), key, value, data)
+}
+async function verifyCertificate(crypto: SubtleCrypto, child: LocatedOfficeCertificate, parent: LocatedOfficeCertificate): Promise<boolean> {
+  const algorithm = child.material.info.verificationAlgorithm
+  if (!algorithm) throw new OfficeSignatureError('SIGNATURE_UNSUPPORTED_ALGORITHM', '无法校验此证书的颁发者签名算法。')
+  let signature = child.material.certificateSignature
+  if (algorithm.name === 'ECDSA') {
+    const coordinate = parent.material.info.namedCurve && curves[parent.material.info.namedCurve]?.bytes
+    const normalized = child.material.ecdsaSignatures.find(item => item.coordinateBytes === coordinate)
+    if (!normalized) throw new OfficeSignatureError('SIGNATURE_INVALID_CERTIFICATE', '证书的 ECDSA 签名编码与颁发者曲线不匹配。')
+    signature = normalized.bytes
+  }
+  return verifyOfficeSignatureValue(crypto, parent, algorithm, signatureMaterialBytes(child.bytes, signature),
+    signatureMaterialBytes(child.bytes, child.material.signedCertificate))
+}
+interface ChainResult { trust: OfficeSignatureVerification['trust']; valid: boolean; errors: string[] }
+async function certificateChain(crypto: SubtleCrypto, signer: LocatedOfficeCertificate,
+  certificates: LocatedOfficeCertificate[], roots: LocatedOfficeCertificate[], now: number): Promise<ChainResult> {
+  const rootFingerprints = new Set(roots.map(root => root.material.info.fingerprintSha256))
+  const all = [...certificates, ...roots]
+  const check = (certificate: LocatedOfficeCertificate, leaf: boolean): string[] => {
+    const info = certificate.material.info, errors: string[] = []
+    if (now < info.notBefore || now > info.notAfter) errors.push('SIGNATURE_CERTIFICATE_TIME_INVALID: 证书在检查时间尚未生效或已经过期。')
+    if (leaf && !info.digitalSignatureAllowed) errors.push('SIGNATURE_CERTIFICATE_KEY_USAGE: 证书用途不允许文档签名。')
+    const unsupported = info.criticalExtensions.filter(oid => !criticalSupported.has(oid))
+    if (unsupported.length) errors.push('SIGNATURE_UNSUPPORTED_CERTIFICATE_EXTENSION: ' + unsupported.join(', '))
+    return errors
+  }
+  const walk = async (current: LocatedOfficeCertificate, seen: Set<string>, caBelow: number, leaf: boolean): Promise<ChainResult> => {
+    const info = current.material.info, errors = check(current, leaf)
+    if (errors.length) return { trust: errors.some(error => error.startsWith('SIGNATURE_UNSUPPORTED_')) ? 'unsupported' : 'invalid', valid: false, errors }
+    if (rootFingerprints.has(info.fingerprintSha256)) return { trust: 'trusted', valid: true, errors: [] }
+    if (seen.has(info.fingerprintSha256) || seen.size >= 32) return { trust: 'invalid', valid: false, errors: ['SIGNATURE_CERTIFICATE_CHAIN_CYCLE: 证书链循环或过长。'] }
+    const nextSeen = new Set(seen); nextSeen.add(info.fingerprintSha256)
+    const issuer = signatureMaterialBytes(current.bytes, current.material.issuerName)
+    const subject = signatureMaterialBytes(current.bytes, current.material.subjectName)
+    if (sameBytes(issuer, subject)) {
+      try {
+        const valid = await verifyCertificate(crypto, current, current)
+        return { trust: valid ? 'untrusted' : 'invalid', valid, errors: valid
+          ? ['SIGNATURE_UNTRUSTED_CERTIFICATE: 自签名证书没有配置为信任锚。'] : ['SIGNATURE_CERTIFICATE_SIGNATURE_INVALID: 自签名证书的签名不匹配。'] }
+      } catch (error) {
+        return { trust: 'unsupported', valid: false, errors: [error instanceof Error ? error.message : String(error)] }
+      }
+    }
+    const parents = all.filter(parent => sameBytes(issuer, signatureMaterialBytes(parent.bytes, parent.material.subjectName)))
+    if (!parents.length) return { trust: 'untrusted', valid: true, errors: ['SIGNATURE_UNTRUSTED_CERTIFICATE: 缺少可信颁发者或中间证书。'] }
+    let fallback: ChainResult | undefined
+    for (const parent of parents) {
+      const parentInfo = parent.material.info, trustedAnchor = rootFingerprints.has(parentInfo.fingerprintSha256)
+      if (!trustedAnchor && (!parentInfo.isCa || !parentInfo.certificateSigningAllowed)) {
+        fallback ??= { trust: 'invalid', valid: false, errors: ['SIGNATURE_CERTIFICATE_KEY_USAGE: 颁发者证书不允许签署证书。'] }; continue
+      }
+      const below = caBelow + (!leaf && info.isCa && !sameBytes(issuer, subject) ? 1 : 0)
+      if (parentInfo.pathLengthConstraint !== null && below > parentInfo.pathLengthConstraint) {
+        fallback ??= { trust: 'invalid', valid: false, errors: ['SIGNATURE_CERTIFICATE_PATH_LENGTH: 证书链超过颁发者允许的层数。'] }; continue
+      }
+      try {
+        if (!await verifyCertificate(crypto, current, parent)) {
+          fallback ??= { trust: 'invalid', valid: false, errors: ['SIGNATURE_CERTIFICATE_SIGNATURE_INVALID: 颁发者签名不匹配。'] }; continue
+        }
+        const result = await walk(parent, nextSeen, below, false)
+        if (result.trust === 'trusted') return result
+        if (!fallback || result.valid) fallback = result
+      } catch (error) {
+        fallback ??= { trust: 'unsupported', valid: false, errors: [error instanceof Error ? error.message : String(error)] }
+      }
+    }
+    return fallback ?? { trust: 'invalid', valid: false, errors: ['SIGNATURE_INVALID_CERTIFICATE: 证书链无法构建。'] }
+  }
+  return walk(signer, new Set(), 0, true)
+}
+
+export async function verifyOfficeSignatureReport(crypto: SubtleCrypto, report: OfficeSignatureReport, material: OfficeSignatureMaterial,
+  bytes: Uint8Array, roots: LocatedOfficeCertificate[], verifiedAt: string): Promise<OfficeSignatureVerification> {
+  const now = Date.parse(verifiedAt) / 1000
+  if (!Number.isFinite(now)) throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '证书检查时间无效。')
+  const certificates = material.certificates.map(item => ({ material: item, bytes }))
+  let cryptographicValid: boolean | null = report.signatureAlgorithm && material.signedInfo.byteLength && material.signatureValue.byteLength ? false : null
+  let signerCertificateIndex: number | null = null, chain: ChainResult = { trust: 'untrusted', valid: false, errors: [] }
+  const errors = [...report.errors, ...report.references.flatMap(reference => reference.error ? [reference.error] : [])]
+  if (report.signatureAlgorithm && cryptographicValid !== null) {
+    let supported = false
+    for (let index = 0; index < certificates.length; index++) {
+      try {
+        const valid = await verifyOfficeSignatureValue(crypto, certificates[index]!, report.signatureAlgorithm,
+          signatureMaterialBytes(bytes, material.signatureValue), signatureMaterialBytes(bytes, material.signedInfo))
+        supported = true
+        if (!valid) continue
+        const candidate = await certificateChain(crypto, certificates[index]!, certificates, roots, now)
+        if (signerCertificateIndex === null || candidate.trust === 'trusted' || candidate.valid && !chain.valid) {
+          cryptographicValid = true; signerCertificateIndex = index; chain = candidate
+        }
+        if (candidate.trust === 'trusted') break
+      } catch (error) { errors.push(error instanceof Error ? error.message : String(error)) }
+    }
+    if (!supported && cryptographicValid !== true) { cryptographicValid = null; chain = { trust: 'unsupported', valid: false, errors: [] } }
+  }
+  const uncheckedUnsupported = report.references.length === 0 && report.errors.length > 0
+    && report.errors.every(error => error.startsWith('SIGNATURE_UNSUPPORTED_'))
+  if (!report.coverageComplete && !uncheckedUnsupported) errors.push('SIGNATURE_UNSIGNED_CONTENT: 文件包含没有由该签名覆盖的内容或关系。')
+  if (cryptographicValid === false) errors.push('SIGNATURE_VALUE_MISMATCH: 签名值与证书公钥不匹配。')
+  errors.push(...chain.errors)
+  const unsupported = cryptographicValid === null || chain.trust === 'unsupported'
+  const status = uncheckedUnsupported ? 'unsupported'
+    : !report.integrityValid || !report.coverageComplete || cryptographicValid === false || chain.trust === 'invalid' ? 'invalid'
+    : unsupported ? 'unsupported' : chain.trust === 'trusted' && chain.valid ? 'valid' : 'untrusted'
+  return { ...report, errors: [...new Set(errors)], status, cryptographicValid, certificateValid: chain.valid, trust: chain.trust,
+    signerCertificateIndex, certificates: material.certificates.map(item => item.info), timestampTrust: 'notVerified', revocation: 'notChecked', verifiedAt }
+}
+
+/** Import bytes only into an opaque, nonextractable private key. The transfer
+ * buffer is cleared even if import fails; externally supplied keys stay owned
+ * by their caller and are checked against the actual certificate before use. */
+export async function signOfficeSignatureMaterial(crypto: SubtleCrypto, input: CryptoKey | Uint8Array,
+  algorithm: OfficeSignatureAlgorithm, material: OfficeSignatureMaterial, bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  const first = material.certificates[0]
+  if (!first) throw new OfficeSignatureError('SIGNATURE_INVALID_CERTIFICATE', '缺少签名证书。')
+  const certificate = { material: first, bytes }, parameters = keyAlgorithm(certificate, algorithm)
+  let key: CryptoKey
+  if (input instanceof Uint8Array) {
+    try { key = await crypto.importKey('pkcs8', new Uint8Array(input.buffer as ArrayBuffer, input.byteOffset, input.byteLength), parameters, false, ['sign']) }
+    finally { input.fill(0) }
+  } else { key = input }
+  if (!key || key.type !== 'private' || !key.usages.includes('sign') || key.algorithm.name !== algorithm.name
+    || algorithm.name !== 'ECDSA' && (key.algorithm as RsaHashedKeyAlgorithm).hash?.name !== algorithm.hash
+    || algorithm.name === 'ECDSA' && (key.algorithm as EcKeyAlgorithm).namedCurve !== (parameters as EcKeyImportParams).namedCurve) {
+    throw new OfficeSignatureError('SIGNATURE_KEY_MISMATCH', '私钥的类型、算法或用途与签名证书不一致。')
+  }
+  const now = Date.now() / 1000
+  if (now < first.info.notBefore || now > first.info.notAfter || !first.info.digitalSignatureAllowed) {
+    throw new OfficeSignatureError('SIGNATURE_INVALID_CERTIFICATE', '签名证书已过期、尚未生效或用途不允许文档签名。')
+  }
+  if (algorithm.name !== 'ECDSA' && (key.algorithm as RsaKeyAlgorithm).modulusLength < 2048) {
+    throw new OfficeSignatureError('SIGNATURE_INVALID_CERTIFICATE', '新建 RSA 签名需要至少 2048 位公钥。')
+  }
+  const data = signatureMaterialBytes(bytes, material.signedInfo)
+  const value = new Uint8Array(await crypto.sign(operationAlgorithm(algorithm), key, data))
+  if (!await verifyOfficeSignatureValue(crypto, certificate, algorithm, value, data)) {
+    throw new OfficeSignatureError('SIGNATURE_KEY_MISMATCH', '私钥与所选证书的公钥不匹配。')
+  }
+  return value
+}

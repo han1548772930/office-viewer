@@ -3,6 +3,7 @@ import { serializeParserError } from './errors.ts'
 import { normalizeOfficeEnvelope } from './normalizer.ts'
 import { validateEnvelope } from './validation.ts'
 import { loadParserWasm } from './wasm-modules.ts'
+import { normalizeOfficeNativeSignatureInfo, retainOfficeSignedPackage } from '../features/signatures/office-signature-source.ts'
 import {
   isWasmRecord, readBoundaryCopyStats, requireMatchingWasmResult, requireWasmTaskControl,
   WasmProtocolError,
@@ -50,6 +51,12 @@ async function parse(request: ParseRequest): Promise<void> {
     // The imported unit gets the task identity chosen by its owner. Source parts
     // remain in their format provenance; they do not define a second unit ID.
     result.model.id = context.unitId
+    if (envelope.nativeSignatures !== undefined) {
+      const source = normalizeOfficeNativeSignatureInfo(envelope.nativeSignatures)
+      const encodedBytes = Math.ceil(inputBytes / 3) * 4 * 2
+      if (inputBytes + encodedBytes * 2 > context.budget.maxWorkingBytes) throw new WasmProtocolError('WASM_MEMORY_LIMIT', '保留签名原包超过解析工作预算')
+      await retainOfficeSignedPackage(result.model, new Uint8Array(request.bytes), envelope.format, source, context.budget.maxInputBytes)
+    }
     scope.postMessage({ context, type: 'success', result, metrics: {
       elapsedMs: performance.now() - started, boundary,
       transport: { inputTransfers: 1, inputBytes, outputTransfers: 0, outputBytes: 0, structuredResultMessages: 1 },

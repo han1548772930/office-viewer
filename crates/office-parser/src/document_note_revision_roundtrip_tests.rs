@@ -482,6 +482,177 @@ fn movement_fixture() -> Value {
     model
 }
 
+fn deleted_movement_target_fixture() -> Value {
+    let mut model = movement_fixture();
+    let reference =
+        model["sectionHeaderFooters"]["first"]["storyContent"]["header"]["blocks"][0]["runs"]
+            .as_array_mut()
+            .expect("header references")
+            .remove(1);
+    let note = model["footnotes"]
+        .as_object_mut()
+        .expect("footnote collection")
+        .remove("foot")
+        .expect("moved note definition");
+    let moves = model["metadata"]["documentRevisions"]["noteMoves"].take();
+    model["metadata"]["documentRevisions"]["noteMoves"] = json!([]);
+    model["metadata"]["documentRevisions"]["noteDeletions"] = json!([{
+        "id": "deleted-moved-foot", "kind": "deletion", "noteKind": "footnote", "noteId": "foot",
+        "reference": reference, "author": "Reviewer", "host": { "kind": "story", "sectionId": "first", "story": "header" },
+        "anchor": { "blockId": "header", "offset": 7, "noteReferenceCount": 0, "bodyMarkerCount": 0 },
+        "archive": { "notes": [{ "kind": "footnote", "note": note }], "revisions": { "noteMoves": moves } }
+    }]);
+    model
+}
+
+#[test]
+fn a_live_move_keeps_its_native_origin_inside_a_deleted_source_note() {
+    let mut model = movement_fixture();
+    model["metadata"]["documentRevisions"]["noteMoves"][0]["from"] = json!({
+        "blockId": "owner-source", "offset": 2, "noteReferenceCount": 0, "bodyMarkerCount": 0
+    });
+    model["metadata"]["documentRevisions"]["noteMoves"][0]["host"] = json!({
+        "kind": "note", "noteKind": "footnote", "noteId": "owner"
+    });
+    model["metadata"]["documentRevisions"]["noteDeletions"] = json!([{
+        "id": "deleted-owner", "kind": "deletion", "noteKind": "footnote", "noteId": "owner", "author": "Reviewer",
+        "reference": { "id": "owner-ref", "text": "A", "metadata": { "note": { "type": "footnote", "noteId": "owner" } } },
+        "anchor": { "blockId": "body", "offset": 5, "noteReferenceCount": 0, "bodyMarkerCount": 0 },
+        "archive": { "notes": [{ "kind": "footnote", "note": {
+            "id": "owner", "text": "abcd", "customMark": "A", "referenceBlockId": "body", "referenceRunId": "owner-ref",
+            "content": { "runs": [], "paragraphs": [], "blocks": [{ "id": "owner-source", "type": "paragraph", "runs": [{ "id": "owner-text", "text": "abcd" }] }] }
+        } }] }
+    }]);
+    let (bytes, _) =
+        office_writer::export_docx_bytes(&model.to_string()).expect("source archive move export");
+    let notes = part(&bytes, "word/footnotes.xml");
+    assert!(
+        notes.contains("<w:moveFrom "),
+        "the removed source body retains the original native move range"
+    );
+    assert!(
+        notes.contains("<w:footnoteReference w:id=\"7\""),
+        "the original range keeps the target note's identity"
+    );
+    let parsed = crate::parse_office_bytes(&bytes, "archived-source-move.docx")
+        .expect("source archive native parse");
+    let payload = serde_json::to_value(parsed).expect("typed source archive DTO");
+    let revisions = payload["payload"]["data"]["documentRevisions"]["revisions"]
+        .as_array()
+        .expect("native source ranges");
+    let origin = revisions
+        .iter()
+        .find(|revision| revision["kind"] == "move_from")
+        .expect("retained source move");
+    assert_eq!(
+        origin["sourceRefs"][0]["story"], "footnote",
+        "the original range is kept in its archived note story"
+    );
+}
+
+#[test]
+fn a_deleted_move_target_consumes_its_paired_range_and_has_parent_deletion_evidence() {
+    let (bytes, _) =
+        office_writer::export_docx_bytes(&deleted_movement_target_fixture().to_string())
+            .expect("deleted move destination export");
+    let header = part(&bytes, "word/header1.xml");
+    let removed = header.find("<w:del ").expect("target deletion wrapper");
+    let moved = header
+        .find("<w:moveTo ")
+        .expect("retained destination move wrapper");
+    let end = header.find("</w:del>").expect("target deletion end");
+    assert!(
+        removed < moved && moved < end,
+        "the target move remains inside its real deletion"
+    );
+    let parsed = crate::parse_office_bytes(&bytes, "deleted-move-target.docx")
+        .expect("nested reference revision parse");
+    let payload = serde_json::to_value(parsed).expect("typed retained destination DTO");
+    let data = &payload["payload"]["data"]["documentRevisions"];
+    let revisions = data["revisions"].as_array().expect("retained revisions");
+    let deletion = revisions
+        .iter()
+        .find(|revision| revision["kind"] == "deletion")
+        .expect("native reference deletion");
+    let target = revisions
+        .iter()
+        .find(|revision| revision["kind"] == "move_to")
+        .expect("retained native move destination");
+    let boundaries = data["boundaries"]
+        .as_array()
+        .expect("retained reference evidence");
+    let proof = boundaries
+        .iter()
+        .find(|boundary| boundary["id"] == target["id"])
+        .expect("nested target evidence");
+    assert_eq!(
+        proof["parentDeletionSourceId"], deletion["sourceId"],
+        "a retained move has an explicit parent deletion"
+    );
+    assert_eq!(
+        proof["retainedNoteReference"]["noteReference"]["id"], 7,
+        "retained target identity is native, not generated label text"
+    );
+    assert_eq!(
+        proof["startOffset"], proof["endOffset"],
+        "a deleted target does not occupy final document text"
+    );
+}
+
+#[test]
+fn a_pending_note_insertion_inside_deletion_remains_reviewable_after_native_reopen() {
+    let mut model = deleted_movement_target_fixture();
+    let archive =
+        &mut model["metadata"]["documentRevisions"]["noteDeletions"][0]["archive"]["revisions"];
+    archive["noteMoves"] = json!([]);
+    archive["notes"] = json!([{
+        "id": "move-foot", "kind": "insertion", "noteKind": "footnote", "noteId": "foot", "author": "Mira",
+        "blockId": "header", "referenceRunId": "foot-ref"
+    }]);
+    let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
+        .expect("retained note insertion export");
+    let header = part(&bytes, "word/header1.xml");
+    assert!(
+        header.contains("<w:ins "),
+        "the surviving insertion remains inside its deletion archive"
+    );
+    let parsed = crate::parse_office_bytes(&bytes, "retained-note-insertion.docx")
+        .expect("retained insertion parse");
+    let payload = serde_json::to_value(parsed).expect("typed retained insertion DTO");
+    let data = &payload["payload"]["data"]["documentRevisions"];
+    let insertion = data["revisions"]
+        .as_array()
+        .expect("native insertion revisions")
+        .iter()
+        .find(|revision| revision["kind"] == "insertion")
+        .expect("retained native insertion");
+    let proof = data["boundaries"]
+        .as_array()
+        .expect("retained insertion evidence")
+        .iter()
+        .find(|boundary| boundary["id"] == insertion["id"])
+        .expect("proved nested insertion");
+    assert_eq!(
+        proof["retainedNoteReference"]["noteReference"]["id"], 7,
+        "nested insertion retains the real reference definition"
+    );
+    assert!(
+        proof["parentDeletionSourceId"].is_string(),
+        "nested insertion retains its owning deletion"
+    );
+}
+
+#[test]
+fn a_retained_move_destination_cannot_claim_another_paragraph() {
+    let mut model = deleted_movement_target_fixture();
+    model["metadata"]["documentRevisions"]["noteDeletions"][0]["archive"]["revisions"]["noteMoves"]
+        [0]["blockId"] = json!("body");
+    assert!(
+        office_writer::export_docx_bytes(&model.to_string()).is_err(),
+        "archived references enforce the same destination ownership as live references"
+    );
+}
+
 #[test]
 fn moved_note_ranges_keep_both_native_story_owners_and_one_note_identity_after_external_reopen() {
     let (bytes, _) = office_writer::export_docx_bytes(&movement_fixture().to_string())
@@ -570,8 +741,7 @@ fn a_rebased_move_origin_uses_the_surviving_paragraph_after_source_deletion_and_
         { "id": "end-ref", "text": "i", "metadata": { "note": { "type": "endnote", "noteId": "end" } } }
     ] }]);
     model["endnotes"]["end"]["referenceBlockId"] = json!("survivor");
-    model["metadata"]["documentRevisions"]["noteMoves"][0]["from"] =
-        json!({ "blockId": "survivor", "offset": 2, "noteReferenceCount": 0, "bodyMarkerCount": 0 });
+    model["metadata"]["documentRevisions"]["noteMoves"][0]["from"] = json!({ "blockId": "survivor", "offset": 2, "noteReferenceCount": 0, "bodyMarkerCount": 0 });
     let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
         .expect("write the rebased movement on its actual surviving paragraph");
     let main = part(&bytes, "word/document.xml");
@@ -580,12 +750,7 @@ fn a_rebased_move_origin_uses_the_surviving_paragraph_after_source_deletion_and_
             < main.find("<w:moveFrom ").expect("rebased native origin"),
         "native origin remains after a complete UTF-16 prefix"
     );
-    let external = edited_part(
-        &bytes,
-        "word/document.xml",
-        ">🙂</w:t>",
-        ">🙂Later </w:t>",
-    );
+    let external = edited_part(&bytes, "word/document.xml", ">🙂</w:t>", ">🙂Later </w:t>");
     let parsed = crate::parse_office_bytes(&external, "deleted-source-movement.docx")
         .expect("native movement reopens independently of the removed source paragraph");
     let envelope = serde_json::to_value(parsed).expect("typed movement DTO");
