@@ -7,7 +7,7 @@ Files: XMLReader2.cpp, XMLMap.cpp, XMLConverter2.cpp, columnNameController.cpp,
 XLSXTableController.cpp and their associated headers.
 Original source: https://github.com/cryptpad/onlyoffice-x2t-wasm/tree/17bd0351dd86be42e98382086938e18969a4e7ab/core/OOXML/Binary/Sheets/Reader/XMLReader
 
-Ports: crates/office-parser/src/xml_data.rs and xml_data_currency.rs
+Ports: crates/office-parser/src/data/xml_data.rs and xml_data_currency.rs
 Additional source: core/OOXML/Binary/Sheets/Reader/CellFormatController/CurrencyReader.cpp
 The complete currency symbol set is converted from C++ literals into a static Rust slice.
 CellFormatController.cpp and DigitReader.cpp inform typed value staging; the project

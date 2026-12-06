@@ -7,7 +7,10 @@ import { cloneModel } from '../domain/serialization'
 import { drawingAffineFromFrame, normalizeDrawingAffineGeometry } from '../domain/drawing-affine'
 import { documentChartPermissionTargets, normalizeDocumentCharts } from '../features/document/charts/document-chart-model'
 import { documentChartDataFromValues, documentChartDataToValues, documentChartResourceIds, type DocumentChartDataEditMode } from '../features/document/charts/document-chart-resources'
+import { canRefreshDocumentChartFromWorkbook, loadDocumentChartWorkbookData } from '../features/document/charts/document-chart-workbook-refresh'
 import { encodeDocumentChartPatch, type DocumentChartPatch } from '../features/document/charts/document-chart-patch'
+import { assertDocumentChartEditable } from '../features/document/commands/document-chart-commands'
+import type { OfficeParserClient } from '../services/wasmAdapter'
 import { resolveChartType } from '../features/charts/chart-catalog'
 import { describeChartConfiguration } from '../features/charts/chart-description'
 import { layoutChartData } from '../features/charts/chart-layout'
@@ -154,6 +157,24 @@ export class FDocumentChart extends ChartStyleFacade<DocumentDrawingChartDTO> {
     if (!['duplicateIfShared', 'updateShared', 'rejectIfShared'].includes(mode)) throw new TypeError('图表共享数据编辑模式无效。')
     const chart = this.model()
     execute(this.document, chart, { id: 'doc.command.update-chart', chartId: chart.id, dataEditMode: mode, patch: { data: documentChartDataFromValues(Array.isArray(values) ? values : values.values) } }); return this
+  }
+  canRefreshDataFromWorkbook(): boolean { return canRefreshDocumentChartFromWorkbook(this.model()) }
+  /** Refresh the native chart bindings from a user-selected file and embed the resulting data in the document. */
+  async refreshDataFromWorkbook(file: Parameters<OfficeParserClient['parse']>[0],
+    options: { signal?: AbortSignal; mode?: DocumentChartDataEditMode } = {}): Promise<boolean> {
+    const document = this.document, chart = this.model()
+    const baseRevision = document.getModelRevision(), generation = document.getHistoryGeneration(), userId = document.getCurrentUserId()
+    const mode = options.mode ?? 'duplicateIfShared'
+    if (!['duplicateIfShared', 'updateShared', 'rejectIfShared'].includes(mode)) throw new TypeError('图表共享数据编辑模式无效。')
+    const assertCurrent = () => {
+      if (document.isDisposed || document.getModelRevision() !== baseRevision || document.getHistoryGeneration() !== generation
+        || document.getCurrentUserId() !== userId) throw new Error('图表或文档版本已变化。')
+      assertDocumentChartEditable(document.getModel(), chart.id, { documentId: document.id, userId })
+    }
+    const data = await loadDocumentChartWorkbookData(chart, file, () => document.createParserClient(), document.regionalSettings.region.value,
+      { signal: options.signal, unitId: document.id, baseRevision, assertCurrent })
+    assertCurrent()
+    return execute(document, chart, { id: 'doc.command.update-chart', chartId: chart.id, dataEditMode: mode, patch: { data } })
   }
   async setSize(width: number, height: number): Promise<this> { return this.updateDrawing({ geometry: { ...this.model().geometry, ...size(width, height) } }) }
   async setAbsolutePosition(x: number, y: number): Promise<this> { return this.setLayout({ position: position(x, y) }) }

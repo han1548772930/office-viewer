@@ -65,9 +65,9 @@ packages/office-studio/src/api/document-mail-merge-commands.ts
 packages/office-studio/src/components/document/DocumentMailMergePanel.vue
 packages/office-studio/src/components/document/use-document-mail-merge.ts
 packages/office-studio/src/components/document/document-ribbon.ts
-crates/office-io-common/src/document_mail_merge.rs
-crates/office-parser/src/document_mail_merge.rs
-crates/office-writer/src/docx_mail_merge.rs
+crates/office-io-common/src/document/document_mail_merge.rs
+crates/office-parser/src/document/document_mail_merge.rs
+crates/office-writer/src/docx/docx_mail_merge.rs
 
 Remaining functional and acceptance work is tracked only in the project's
 docs/PROJECT_FEATURES.md. Source references are not acceptance evidence.

@@ -96,6 +96,9 @@ pub fn authorize(model: &Value, user: &str, action: &Action, targets: &Targets) 
             }
         }
     } else if model.get("kind").and_then(Value::as_str) == Some("document") {
+        if matches!(action, Action::Comment) {
+            crate::document_protection::authorize_comment(model)?;
+        }
         let name = match action {
             Action::View => "view",
             Action::Edit => "edit",

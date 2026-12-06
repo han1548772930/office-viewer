@@ -1,80 +1,127 @@
+#[path = "protection/office_password.rs"]
 mod office_password;
 #[cfg(target_arch = "wasm32")]
+#[path = "protection/office_password_wasm.rs"]
 mod office_password_wasm;
 #[cfg(target_arch = "wasm32")]
 pub use office_password_wasm::{create_office_password, OfficePasswordOwner, OfficePasswordResult};
+#[path = "spreadsheet/data/aggregate.rs"]
 mod aggregate;
 mod chart;
 #[cfg(target_arch = "wasm32")]
+#[path = "chart/chart_wasm.rs"]
 mod chart_wasm;
+#[path = "spreadsheet/checkbox/mod.rs"]
 mod checkbox;
 #[cfg(target_arch = "wasm32")]
+#[path = "spreadsheet/checkbox/checkbox_wasm.rs"]
 mod checkbox_wasm;
+#[path = "document/layout/document_bidi.rs"]
 mod document_bidi;
+#[path = "document/proofing/document_grammar.rs"]
 mod document_grammar;
 #[cfg(target_arch = "wasm32")]
+#[path = "document/proofing/document_grammar_wasm.rs"]
 mod document_grammar_wasm;
 pub use document_grammar::{DocumentGrammar, DocumentGrammarIssue, DocumentGrammarResult};
 #[cfg(target_arch = "wasm32")]
 pub use document_grammar_wasm::{DocumentGrammarOwner, create_document_grammar};
 #[cfg(test)]
+#[path = "document/proofing/document_grammar_tests.rs"]
 mod document_grammar_tests;
 #[cfg(all(test, target_arch = "wasm32"))]
+#[path = "document/proofing/document_grammar_wasm_tests.rs"]
 mod document_grammar_wasm_tests;
 #[cfg(target_arch = "wasm32")]
+#[path = "document/proofing/document_spelling_wasm.rs"]
 mod document_spelling_wasm;
 #[cfg(target_arch = "wasm32")]
 pub use document_spelling_wasm::{DocumentSpellingDictionary, create_document_spelling_dictionary};
 #[cfg(target_arch = "wasm32")]
+#[path = "document/layout/document_bidi_wasm.rs"]
 mod document_bidi_wasm;
+#[path = "document/layout/document_shaping.rs"]
 mod document_shaping;
 #[cfg(target_arch = "wasm32")]
+#[path = "document/layout/document_shaping_wasm.rs"]
 mod document_shaping_wasm;
+#[path = "drawing/effects/drawingml_effects.rs"]
 mod drawingml_effects;
+#[path = "drawing/effects/drawingml_effects_pixels.rs"]
 mod drawingml_effects_pixels;
+#[path = "drawing/effects/drawingml_effects_plan.rs"]
 mod drawingml_effects_plan;
 #[cfg(target_arch = "wasm32")]
+#[path = "drawing/effects/drawingml_effects_wasm.rs"]
 mod drawingml_effects_wasm;
+#[path = "runtime/error.rs"]
 mod error;
+#[path = "spreadsheet/data/filter.rs"]
 mod filter;
+#[path = "spreadsheet/solver/goal_seek.rs"]
 mod goal_seek;
 #[cfg(target_arch = "wasm32")]
+#[path = "spreadsheet/solver/goal_seek_wasm.rs"]
 mod goal_seek_wasm;
+#[path = "spreadsheet/solver/linear_program.rs"]
 mod linear_program;
 #[cfg(target_arch = "wasm32")]
+#[path = "spreadsheet/solver/linear_program_wasm.rs"]
 mod linear_program_wasm;
+#[path = "spreadsheet/formula/mod.rs"]
 mod formula_numeric;
 #[cfg(target_arch = "wasm32")]
+#[path = "spreadsheet/formula/formula_numeric_wasm.rs"]
 mod formula_numeric_wasm;
+#[path = "spreadsheet/pivot/pivot.rs"]
 mod pivot;
 #[cfg(target_arch = "wasm32")]
+#[path = "spreadsheet/pivot/pivot_wasm.rs"]
 mod pivot_wasm;
+#[path = "spreadsheet/data/sheet_range.rs"]
 mod sheet_range;
 #[cfg(target_arch = "wasm32")]
+#[path = "spreadsheet/data/sheet_range_wasm.rs"]
 mod sheet_range_wasm;
 #[cfg(target_arch = "wasm32")]
+#[path = "spreadsheet/data/native_cell_metadata_wasm.rs"]
 mod native_cell_metadata_wasm;
+#[path = "spreadsheet/slicer/mod.rs"]
 mod slicer;
 #[cfg(target_arch = "wasm32")]
+#[path = "spreadsheet/slicer/slicer_wasm.rs"]
 mod slicer_wasm;
+#[path = "spreadsheet/data/sort.rs"]
 mod sort;
+#[path = "spreadsheet/data/remove_duplicates.rs"]
 mod remove_duplicates;
 #[cfg(target_arch = "wasm32")]
+#[path = "spreadsheet/data/remove_duplicates_wasm.rs"]
 mod remove_duplicates_wasm;
+#[path = "spreadsheet/data/text_to_columns.rs"]
 mod text_to_columns;
 #[cfg(target_arch = "wasm32")]
+#[path = "spreadsheet/data/text_to_columns_wasm.rs"]
 mod text_to_columns_wasm;
+#[path = "spreadsheet/sparkline/sparkline.rs"]
 mod sparkline;
 #[cfg(target_arch = "wasm32")]
+#[path = "spreadsheet/sparkline/sparkline_wasm.rs"]
 mod sparkline_wasm;
+#[path = "spreadsheet/validation/mod.rs"]
 mod validation_list_query;
+#[path = "document/mail_merge/mail_merge_query.rs"]
 mod mail_merge_query;
+#[path = "document/mail_merge/mail_merge_query_plan.rs"]
 mod mail_merge_query_plan;
 #[cfg(target_arch = "wasm32")]
+#[path = "document/mail_merge/mail_merge_query_wasm.rs"]
 mod mail_merge_query_wasm;
 #[cfg(target_arch = "wasm32")]
+#[path = "spreadsheet/validation/validation_list_query_wasm.rs"]
 mod validation_list_query_wasm;
 #[cfg(target_arch = "wasm32")]
+#[path = "runtime/wasm_api.rs"]
 mod wasm_api;
 
 pub use aggregate::{NumericAggregate, NumericStatistics};
@@ -167,9 +214,12 @@ pub use validation_list_query_wasm::*;
 pub use wasm_api::*;
 
 #[cfg(test)]
+#[path = "runtime/tests.rs"]
 mod tests;
 
 #[cfg(all(test, target_arch = "wasm32"))]
+#[path = "protection/office_password_wasm_tests.rs"]
 mod office_password_wasm_tests;
 #[cfg(all(test, target_arch = "wasm32"))]
+#[path = "document/mail_merge/mail_merge_query_wasm_tests.rs"]
 mod mail_merge_query_wasm_tests;

@@ -7,6 +7,9 @@ mod permission_recovery;
 #[path = "store_attachment_creation_tests.rs"]
 mod attachment_creation;
 
+#[path = "store_document_protection_tests.rs"]
+mod document_protection;
+
 #[path = "store_sheet_thread_tests.rs"]
 mod sheet_threads;
 

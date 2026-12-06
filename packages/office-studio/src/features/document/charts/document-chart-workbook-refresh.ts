@@ -2,9 +2,10 @@ import type { DocumentChartData, DocumentChartDataCell, DocumentDrawingChartDTO 
 import type { CellRange, CellScalar, WorkbookModel } from '../../../domain/model'
 import type { OfficeParserClient } from '../../../services/wasmAdapter'
 import { assertChartPreparationMemory, consumeChartPreparation, type ChartComputePreparationContext } from '../../charts/chart-compute-lifecycle'
+import { chartColumnName } from '../../charts/chart-settings-draft'
 import { createFormulaExpressionSession } from '../../formula/formula-engine'
 import { FormulaIterationPending } from '../../formula/formula-iteration'
-import { mapFormulaSheetQualifiers, readFormulaSheetQualifier } from '../../formula/formula-reference-areas'
+import { formatFormulaSheetQualifier, mapFormulaSheetQualifiers, readFormulaSheetQualifier } from '../../formula/formula-reference-areas'
 import type { FormulaResolvedReference } from '../../formula/formula-types'
 import { formatSheetValue } from '../../sheet-workbench/sheet-number-format'
 import { DOCUMENT_CHART_MAX_CELLS, DOCUMENT_CHART_MAX_ROWS, normalizeDocumentChartData } from './document-chart-model'
@@ -70,7 +71,6 @@ function dimensions(range: CellRange) {
 interface ReferenceSource {
   reference: ChartReference
   resolved: FormulaResolvedReference
-  formula: string
 }
 
 function* refreshChartSteps(chart: DocumentDrawingChartDTO, workbook: WorkbookModel, fileName: string, region: string,
@@ -79,8 +79,8 @@ function* refreshChartSteps(chart: DocumentDrawingChartDTO, workbook: WorkbookMo
   const active = workbook.sheets.find(sheet => sheet.id === workbook.activeSheetId) ?? workbook.sheets[0]
   if (!active || !references.some(reference => reference.kind !== 'header')) throw new RangeError('该图表缺少可刷新的工作簿引用。')
   let spent = 4096 + workbook.sheets.length * 256, work = 0, footprintError: unknown
-  for (const sheet of workbook.sheets) for (const cell of Object.values(sheet.cells)) {
-    if (cell.formula) spent += 512
+  for (const sheet of workbook.sheets) for (const key in sheet.cells) {
+    if (sheet.cells[key]?.formula) spent += 512
     if (++work % 4096 === 0) { assertChartPreparationMemory(spent, context); yield }
   }
   const session = createFormulaExpressionSession(workbook, { maxCalculatedCells: DOCUMENT_CHART_MAX_CELLS,
@@ -106,7 +106,7 @@ function* refreshChartSteps(chart: DocumentDrawingChartDTO, workbook: WorkbookMo
           lengths.set(reference.seriesField, Math.max(rows, columns))
           if (rows === 1 && columns > 1) horizontal.add(reference.seriesField)
         }
-        sources.push({ reference, resolved, formula })
+        sources.push({ reference, resolved })
         break
       } catch (error) {
         if (!(error instanceof FormulaIterationPending)) throw error
@@ -150,45 +150,54 @@ function* refreshChartSteps(chart: DocumentDrawingChartDTO, workbook: WorkbookMo
     const [row, field] = key.split(':').map(Number) as [number, number]
     if (row <= rowCount && !(row === 0 ? headers : bound).has(field)) cells[key] = cell
   }
-  for (const { reference, resolved, formula } of sources) {
+  for (const { reference, resolved } of sources) {
     const { range } = resolved
     const { rows, columns } = dimensions(range)
     const levels = reference.fields.length
     const vertical = reference.kind === 'levels'
       ? columns === levels && (rows !== levels || lengths.get(reference.seriesField) === rows && !horizontal.has(reference.seriesField))
       : columns === 1
-    for (;;) {
-      try {
-        const read = session.readExpressionReference(formula, active.id, (sheet, row, column, value) => {
-          if (!sheet || sheet.id !== resolved.sheetId || row < range.startRow || row > range.endRow
-            || column < range.startCol || column > range.endCol) throw new RangeError('图表来源引用在求值期间已改变。')
-          const field = reference.fields[reference.kind === 'levels'
-            ? vertical ? column - range.startCol : row - range.startRow : 0]!
-          const output = vertical ? row - range.startRow : column - range.startCol
-          const scalar = typeof value === 'object' && value !== null ? value.code : value
-          if (reference.kind === 'header') { fields[field] = scalar === null ? '' : String(scalar); return }
-          records[output]![field] = scalar
-          const pattern = sheet.cells[`${row}:${column}`]?.style.numberFormat
-          if (!pattern || /^general$/iu.test(pattern)) return
-          const display = formatSheetValue(scalar, pattern, workbook.date1904, region) ?? null
-          displays[output]![field] = display
-          hasDisplay ||= display !== null
-          cells[`${output + 1}:${field}`] = { numberFormat: pattern }
-          spent += 96 + pattern.length * 2 + (display?.length ?? 0) * 2
-        })
-        if (footprintError !== undefined) throw footprintError
-        if (read.kind !== 'reference' || read.sheetId !== resolved.sheetId
-          || Object.keys(range).some(key => range[key as keyof CellRange] !== read.range[key as keyof CellRange])) {
-          throw new RangeError('图表来源引用在求值期间已改变。')
+    const columnsPerChunk = Math.min(columns, 4096), rowsPerChunk = Math.max(1, Math.floor(4096 / columnsPerChunk))
+    const source = formatFormulaSheetQualifier(resolved.sheetName)
+    for (let startRow = range.startRow; startRow <= range.endRow; startRow += rowsPerChunk) {
+      const endRow = Math.min(startRow + rowsPerChunk - 1, range.endRow)
+      for (let startCol = range.startCol; startCol <= range.endCol; startCol += columnsPerChunk) {
+        const endCol = Math.min(startCol + columnsPerChunk - 1, range.endCol)
+        const area = '=' + source + chartColumnName(startCol) + (startRow + 1) + ':' + chartColumnName(endCol) + (endRow + 1)
+        for (;;) {
+          try {
+            const read = session.readExpressionReference(area, active.id, (sheet, row, column, value) => {
+              if (!sheet || sheet.id !== resolved.sheetId) throw new RangeError('图表来源引用在求值期间已改变。')
+              const field = reference.fields[reference.kind === 'levels'
+                ? vertical ? column - range.startCol : row - range.startRow : 0]!
+              const output = vertical ? row - range.startRow : column - range.startCol
+              const scalar = typeof value === 'object' && value !== null ? value.code : value
+              if (reference.kind === 'header') { fields[field] = scalar === null ? '' : String(scalar); return }
+              records[output]![field] = scalar
+              spent += typeof scalar === 'string' ? scalar.length * 2 : 0
+              const pattern = sheet.cells[`${row}:${column}`]?.style.numberFormat
+              if (!pattern || /^general$/iu.test(pattern)) return
+              const display = formatSheetValue(scalar, pattern, workbook.date1904, region) ?? null
+              displays[output]![field] = display
+              hasDisplay ||= display !== null
+              cells[`${output + 1}:${field}`] = { numberFormat: pattern }
+              spent += 96 + pattern.length * 2 + (display?.length ?? 0) * 2
+            })
+            if (footprintError !== undefined) throw footprintError
+            if (read.kind !== 'reference' || read.sheetId !== resolved.sheetId || read.range.startRow !== startRow
+              || read.range.endRow !== endRow || read.range.startCol !== startCol || read.range.endCol !== endCol) {
+              throw new RangeError('图表来源引用在求值期间已改变。')
+            }
+            break
+          } catch (error) {
+            if (!(error instanceof FormulaIterationPending)) throw error
+            yield
+          }
         }
-        break
-      } catch (error) {
-        if (!(error instanceof FormulaIterationPending)) throw error
+        assertChartPreparationMemory(spent + session.calculatedCells * 48, context)
         yield
       }
     }
-    assertChartPreparationMemory(spent + session.calculatedCells * 48, context)
-    yield
   }
   return normalizeDocumentChartData({ fields, records, date1904: workbook.date1904,
     ...(hasDisplay ? { formattedRecords: displays } : {}), ...(Object.keys(cells).length ? { cells } : {}) })

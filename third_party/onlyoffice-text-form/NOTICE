@@ -39,9 +39,9 @@ packages/office-studio/src/features/document/services/content-control-bindings.t
 packages/office-studio/src/components/document/DocumentContentControlFormFields.vue
 packages/office-studio/src/features/document/layout/document-form-comb-layout.ts
 packages/office-studio/src/features/document/rendering/document-text-scene.ts (comb cell painting)
-crates/office-parser/src/document_content_controls.rs
-crates/office-writer/src/docx_content_control_forms.rs
-crates/office-writer/src/docx.rs (native checkbox group key)
+crates/office-parser/src/document/forms/document_content_controls.rs
+crates/office-writer/src/docx/forms/docx_content_control_forms.rs
+crates/office-writer/src/docx/mod.rs (native checkbox group key)
 Modified: 2026-12-04.
 Changes: typed immutable form properties, Unicode scalar iteration, existing
 atomic document command/history/permission integration, antdv-next controls,

@@ -1,6 +1,7 @@
 mod comment_anchors;
 pub mod config;
 mod document_presence_author;
+mod document_protection;
 pub mod error;
 mod history_comparison;
 pub mod http;

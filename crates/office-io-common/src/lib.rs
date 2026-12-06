@@ -3,95 +3,175 @@
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
+#[path = "spreadsheet/formatting/filter_projection.rs"]
 mod filter_projection;
 pub use filter_projection::{
     OfficeFilterNode, WorksheetFilterProjection, office_filter_fingerprint,
     worksheet_filter_fingerprint, worksheet_filter_fingerprint_with_colors,
 };
+#[path = "spreadsheet/formatting/filter_color.rs"]
 pub mod filter_color;
+#[path = "spreadsheet/formatting/filter_values.rs"]
 pub mod filter_values;
 
+#[path = "spreadsheet/formatting/conditional_format_color.rs"]
 pub mod conditional_format_color;
+#[path = "spreadsheet/formatting/conditional_format_source.rs"]
 pub mod conditional_format_source;
+#[path = "xml/conditional_format_xml.rs"]
 pub mod conditional_format_xml;
+#[path = "spreadsheet/sheet_outline_source.rs"]
 pub mod sheet_outline_source;
+#[path = "spreadsheet/sheet_rich_links.rs"]
 pub mod sheet_rich_links;
+#[path = "spreadsheet/formatting/sheet_sort_state.rs"]
 pub mod sheet_sort_state;
+#[path = "spreadsheet/sheet_validation_source.rs"]
 pub mod sheet_validation_source;
+#[path = "spreadsheet/drawing/sparkline_io.rs"]
 pub mod sparkline_io;
 pub use sparkline_io::native as sparkline_native;
+#[path = "drawing/chart/chart_color.rs"]
 pub mod chart_color;
+#[path = "drawing/chart/chart_kind.rs"]
 pub mod chart_kind;
+#[path = "drawing/chart/chart_native_merge.rs"]
 pub mod chart_native_merge;
+#[path = "drawing/chart/chart_options.rs"]
 pub mod chart_options;
+#[path = "drawing/chart/chart_xml.rs"]
 pub mod chart_xml;
 pub mod delimited;
+#[path = "document/document_bookmarks.rs"]
 pub mod document_bookmarks;
+#[path = "document/document_compatibility.rs"]
 pub mod document_compatibility;
+#[path = "document/drawing/document_drawing_package.rs"]
 pub mod document_drawing_package;
+#[path = "document/document_legacy_source.rs"]
 pub mod document_legacy_source;
+#[path = "document/document_mail_merge.rs"]
 pub mod document_mail_merge;
+#[path = "document/document_math_source.rs"]
 pub mod document_math_source;
+#[path = "document/document_note_source.rs"]
 pub mod document_note_source;
+#[path = "document/document_numbering_source.rs"]
 pub mod document_numbering_source;
+#[path = "document/drawing/document_shape.rs"]
 pub mod document_shape;
+#[path = "document/document_table_source.rs"]
 pub mod document_table_source;
+#[path = "drawing/drawingml_color.rs"]
 pub mod drawingml_color;
+#[path = "drawing/drawingml_shape_paint.rs"]
 pub mod drawingml_shape_paint;
+#[path = "spreadsheet/formula/dynamic_array_metadata.rs"]
 pub mod dynamic_array_metadata;
+#[path = "spreadsheet/formula/native_cell_metadata.rs"]
 pub mod native_cell_metadata;
+#[path = "spreadsheet/formula/excel_date.rs"]
 pub mod excel_date;
+#[path = "spreadsheet/formatting/filter_date_groups.rs"]
 pub mod filter_date_groups;
+#[path = "spreadsheet/formula/formula_references.rs"]
 pub mod formula_references;
+#[path = "embedding/office_embed.rs"]
 pub mod office_embed;
+#[path = "embedding/office_embed_source.rs"]
 mod office_embed_source;
 #[cfg(test)]
+#[path = "embedding/office_embed_tests.rs"]
 mod office_embed_tests;
+#[path = "embedding/office_ole.rs"]
 pub mod office_ole;
+#[path = "signature/office_signature_pkcs12.rs"]
 pub mod office_signature_pkcs12;
+#[path = "signature/office_signature_pkcs12_crypto.rs"]
 mod office_signature_pkcs12_crypto;
+#[path = "signature/opc_certificate_extensions.rs"]
 pub mod opc_certificate_extensions;
+#[path = "signature/opc_signature_crl.rs"]
 pub mod opc_signature_crl;
+#[path = "signature/opc_signature_crl_scope.rs"]
 mod opc_signature_crl_scope;
+#[path = "signature/opc_signature_ocsp.rs"]
 pub mod opc_signature_ocsp;
+#[path = "signature/opc_signature_timestamp.rs"]
 pub mod opc_signature_timestamp;
+#[path = "signature/opc_signature_xades.rs"]
 mod opc_signature_xades;
+#[path = "signature/opc_signature_xades_references.rs"]
 mod opc_signature_xades_references;
 #[cfg(test)]
+#[path = "signature/opc_certificate_extensions_tests.rs"]
 mod opc_certificate_extensions_tests;
+#[path = "signature/opc_signature_certificate.rs"]
 pub mod opc_signature_certificate;
+#[path = "signature/office_signature_private_key.rs"]
 pub mod office_signature_private_key;
 #[cfg(test)]
+#[path = "signature/office_signature_private_key_tests.rs"]
 mod office_signature_private_key_tests;
+#[path = "signature/opc_signature.rs"]
 pub mod opc_signature;
+#[path = "signature/opc_signature_parts.rs"]
 pub mod opc_signature_parts;
+#[path = "signature/opc_signature_signing.rs"]
 pub mod opc_signature_signing;
+#[path = "signature/opc_signature_xml.rs"]
 pub mod opc_signature_xml;
+#[path = "spreadsheet/tables/pivot_report_author.rs"]
 pub mod pivot_report_author;
+#[path = "spreadsheet/sheet_cell_notes.rs"]
 pub mod sheet_cell_notes;
+#[path = "spreadsheet/sheet_cell_threads.rs"]
 pub mod sheet_cell_threads;
+#[path = "spreadsheet/sheet_editable_ranges.rs"]
 pub mod sheet_editable_ranges;
+#[path = "spreadsheet/formula/sheet_external_links.rs"]
 pub mod sheet_external_links;
+#[path = "spreadsheet/formula/sheet_formula_calendar_source.rs"]
 pub mod sheet_formula_calendar_source;
+#[path = "drawing/sheet_image.rs"]
 pub mod sheet_image;
+#[path = "spreadsheet/sheet_legacy_query.rs"]
 pub mod sheet_legacy_query;
+#[path = "spreadsheet/sheet_native_protection.rs"]
 pub mod sheet_native_protection;
+#[path = "drawing/sheet_shape.rs"]
 pub mod sheet_shape;
+#[path = "spreadsheet/tables/sheet_table_source.rs"]
 pub mod sheet_table_source;
+#[path = "spreadsheet/sheet_xml_data.rs"]
 pub mod sheet_xml_data;
+#[path = "drawing/smart_art/smart_art_data.rs"]
 pub mod smart_art_data;
+#[path = "drawing/smart_art/smart_art_drawing.rs"]
 pub mod smart_art_drawing;
+#[path = "drawing/smart_art/smart_art_instructions.rs"]
 pub mod smart_art_instructions;
+#[path = "drawing/smart_art/smart_art_native.rs"]
 pub mod smart_art_native;
+#[path = "spreadsheet/tables/table_condition.rs"]
 pub mod table_condition;
+#[path = "spreadsheet/tables/table_theme.rs"]
 pub mod table_theme;
+#[path = "spreadsheet/tables/table_totals_source.rs"]
 pub mod table_totals_source;
+#[path = "spreadsheet/tables/table_view.rs"]
 pub mod table_view;
+#[path = "spreadsheet/formula/workbook_calculation.rs"]
 pub mod workbook_calculation;
+#[path = "spreadsheet/workbook_native_protection.rs"]
 pub mod workbook_native_protection;
+#[path = "spreadsheet/workbook_views.rs"]
 pub mod workbook_views;
+#[path = "spreadsheet/revisions/workbook_revisions.rs"]
 pub mod workbook_revisions;
+#[path = "xml/xml_json.rs"]
 pub mod xml_json;
+#[path = "xml/xml_namespaces.rs"]
 mod xml_namespaces;
 
 pub const MAXIMUM_DIGIT_WIDTH_PIXELS: f64 = 7.0;
@@ -325,13 +405,23 @@ mod tests {
         );
     }
 }
+#[path = "document/document_content_controls.rs"]
 pub mod document_content_controls;
+#[path = "document/document_custom_xml.rs"]
 pub mod document_custom_xml;
+#[path = "document/document_section_migration.rs"]
 pub mod document_section_migration;
+#[path = "document/document_story_owners.rs"]
 pub mod document_story_owners;
+#[path = "document/watermark/document_watermark.rs"]
 pub mod document_watermark;
+#[path = "document/watermark/document_watermark_package_equivalence.rs"]
 pub mod document_watermark_package_equivalence;
+#[path = "document/watermark/document_watermark_package_proof.rs"]
 pub mod document_watermark_package_proof;
+#[path = "document/watermark/document_watermark_page_flow.rs"]
 pub mod document_watermark_page_flow;
+#[path = "spreadsheet/sheet_print.rs"]
 pub mod sheet_print;
+#[path = "spreadsheet/drawing/sheet_watermark.rs"]
 pub mod sheet_watermark;

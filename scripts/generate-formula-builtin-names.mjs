@@ -40,5 +40,5 @@ const output = [
   '];',
   '',
 ].join('\n')
-fs.writeFileSync(path.join(root, 'crates/office-writer/src/xlsx_formula_builtin_names.rs'), output)
+fs.writeFileSync(path.join(root, 'crates/office-writer/src/xlsx/formula/xlsx_formula_builtin_names.rs'), output)
 process.stdout.write(`Generated ${values.length} callable identities from ${files.length} fixed source files.\n`)

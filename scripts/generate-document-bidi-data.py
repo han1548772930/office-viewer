@@ -92,7 +92,7 @@ export function documentBidiMirroredCodePoint(codePoint: number): number {
   return mirrors[low * 2] === codePoint ? mirrors[low * 2 + 1]! : codePoint
 }
 """
-    targets = [(root / "crates/office-compute/src/document_bidi_data.rs", rust),
+    targets = [(root / "crates/office-compute/src/document/layout/document_bidi_data.rs", rust),
                (root / "packages/office-studio/src/features/document/layout/document-bidi-data.ts", ts)]
     for path, content in targets:
         path.parent.mkdir(parents=True, exist_ok=True)

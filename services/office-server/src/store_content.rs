@@ -1,6 +1,7 @@
 use super::{Store, digest, id, revision, version};
 use crate::{
     config::now_ms,
+    document_protection,
     error::{ApiError, Result},
     mutations,
     permissions::{self, Action, Grant, Scope, Targets},
@@ -383,7 +384,9 @@ impl Store {
         mutations::validate(&original, unit, self.config().max_json_bytes)?;
         let managing_signatures =
             crate::signature_permissions::transition(&original_base, &original)?;
-        if managing_signatures {
+        let changing_document_protection =
+            document_protection::changeset(&original_base, &original, user, managing_signatures)?;
+        if managing_signatures || changing_document_protection {
             permissions::authorize(connection, unit, user, Action::Manage, &Targets::whole())?;
         }
         let managing_authored_permissions =
@@ -457,7 +460,10 @@ impl Store {
         }
         crate::sheet_thread_contract::identify(&mut next);
         mutations::validate(&next, unit, self.config().max_json_bytes)?;
-        if crate::signature_permissions::transition(&latest.model, &next)? {
+        let managing_signatures = crate::signature_permissions::transition(&latest.model, &next)?;
+        let changing_document_protection =
+            document_protection::changeset(&latest.model, &next, user, managing_signatures)?;
+        if changing_document_protection || managing_signatures {
             permissions::authorize(connection, unit, user, Action::Manage, &Targets::whole())?;
         }
         if managing_authored_permissions
@@ -566,6 +572,7 @@ impl Store {
         let source = snapshot(&transaction, unit, Some(request.source_revision))?;
         let requested_base = snapshot(&transaction, unit, Some(request.base_server_revision))?;
         crate::model_permissions::authorize(&source.model, user, &Action::View, &Targets::whole())?;
+        document_protection::restore(&requested_base.model, &source.model)?;
         // ONLYOFFICE History.js routes requestRestore separately from author
         // edits. Restore the persisted source pair, never a caller-supplied model.
         // Recheck Manage even for a duplicate request after permissions change.
@@ -597,6 +604,7 @@ impl Store {
             ));
         }
         let next = source.model;
+        document_protection::restore(&latest.model, &next)?;
         if crate::model_permissions::security_state(&latest.model)?
             != crate::model_permissions::security_state(&next)?
         {

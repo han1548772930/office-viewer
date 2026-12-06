@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { createCell, createBlankDocument } from '../src/domain/model.ts'
+import { createCell, createBlankDocument, createBlankWorkbook } from '../src/domain/model.ts'
 import { drawingAffineFromFrame } from '../src/domain/drawing-affine.ts'
 import { createDocumentChartGridWorkbook, readDocumentChartGridWorkbook } from '../src/features/document/charts/document-chart-grid.ts'
 import { normalizeDocumentCharts, setDocumentChartAtom } from '../src/features/document/charts/document-chart-model.ts'
 import { documentChartReplacementPatch } from '../src/features/document/charts/document-chart-settings.ts'
+import { refreshDocumentChartFromWorkbook } from '../src/features/document/charts/document-chart-workbook-refresh.ts'
 import { planWorkbookAxisStructureCommand } from '../src/features/sheet-workbench/sheet-axis-structure-command.ts'
 import { recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
 import { OfficeStudio } from '../src/api/office-studio.ts'
@@ -28,6 +29,73 @@ function chartAndDocument() {
   model.charts = [chart]
   return { model, chart }
 }
+
+function refreshFixture() {
+  const { chart, model } = chartAndDocument()
+  chart.metadata = { officeDocumentChartSource: { dataReferences: [
+    { kind: 'header', seriesField: 1, fields: [1], formula: "'[Metrics.xlsx]Data'!$B$1" },
+    { kind: 'points', seriesField: 1, fields: [1], formula: 'Metrics.xlsx!LiveValues' },
+    { kind: 'points', seriesField: 1, fields: [0], formula: "Data!$A$2:$A$3" },
+  ] } }
+  const workbook = createBlankWorkbook()
+  workbook.date1904 = true
+  const [sheet] = workbook.sheets
+  sheet.name = 'Data'
+  workbook.metadata = { definedNames: [{ name: 'LiveValues', refersTo: '=OFFSET(Data!$B$2,0,0,COUNTA(Data!$A$2:$A$4),1)' }] }
+  sheet.cells['0:1'] = createCell(0, 1, 'Current values')
+  sheet.cells['1:0'] = createCell(1, 0, 'East')
+  sheet.cells['2:0'] = createCell(2, 0, 'West')
+  Object.assign(sheet.cells, {
+    '1:1': createCell(1, 1, 0.75), '2:1': createCell(2, 1, 0.5), '3:1': createCell(3, 1, 100),
+  })
+  sheet.cells['1:1'].style.numberFormat = '0.0%'
+  return { chart, model, workbook }
+}
+
+test('native document chart refresh resolves workbook-qualified and dynamic names against the selected workbook', async () => {
+  const { chart, workbook } = refreshFixture()
+  const reads = []
+  const data = await refreshDocumentChartFromWorkbook(chart, workbook, 'Metrics.xlsx', 'en-US',
+    { assertNativeSourceRead(sheetId, range) { reads.push({ sheetId, range }) } })
+  assert.deepEqual(data.fields, ['Date', 'Current values', 'Source'])
+  assert.deepEqual(data.records, [['East', 0.75, 0.125], ['West', 0.5, null]])
+  assert.equal(data.formattedRecords[0][1], '75.0%')
+  assert.deepEqual(data.cells, { '1:1': { numberFormat: '0.0%' } })
+  assert.equal(data.date1904, true)
+  assert.ok(reads.some(({ range }) => range.startCol === 0 && range.endRow === 3), 'named range parameters use the source permission hook')
+  assert.deepEqual(chart.data.records[0], [1, 0.25, 0.125])
+  await assert.rejects(refreshDocumentChartFromWorkbook(chart, workbook, 'Other.xlsx', 'en-US'), /无法解析/)
+  await assert.rejects(refreshDocumentChartFromWorkbook(chart, workbook, 'Metrics.xlsx', 'en-US',
+    { assertNativeSourceRead() { throw new Error('Source permission changed') } }), /Source permission changed/)
+})
+
+test('the chart Facade publishes one refresh and rejects a parser response for an old revision', async () => {
+  const { chart, model, workbook } = refreshFixture()
+  let release, disposed = 0
+  const studio = new OfficeStudio({ document: model, parserFactory: () => ({
+    parse: () => new Promise(resolve => { release = () => resolve({ kind: 'workbook', model: workbook, fileName: 'Metrics.xlsx' }) }),
+    dispose: () => { disposed++ },
+  }) })
+  studio.activateDocument(model.id)
+  const document = FOffice.newAPI(studio).getDocument(model.id)
+  assert.ok(document)
+  const native = document.getChart(chart.id)
+  assert.ok(native?.canRefreshDataFromWorkbook())
+  const file = { name: 'Metrics.xlsx', size: 1, arrayBuffer: async () => new ArrayBuffer(1) }
+  try {
+    const result = native.refreshDataFromWorkbook(file)
+    release()
+    assert.equal(await result, true)
+    assert.equal(studio.editor.history.units[model.id].undo.length, 1)
+    assert.equal(document.getModel().charts[0].data.records[0][1], 0.75)
+    studio.undo('document', model.id)
+    const stale = native.refreshDataFromWorkbook(file)
+    studio.redo('document', model.id)
+    release()
+    await assert.rejects(stale, /图表或文档版本已变化/)
+    assert.equal(disposed, 2)
+  } finally { studio.dispose() }
+})
 
 test('a chart grid keeps sparse scalars, source display, date system and trailing blank records', () => {
   const { chart } = chartAndDocument()

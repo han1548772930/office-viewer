@@ -5,7 +5,7 @@ The upstream crate is consumed without modification. Its dependency declarations
 transitive license metadata remain in Cargo metadata/lockfiles; the lockfile is resolved
 by normal Cargo tooling during the project unified verification stage.
 
-Office adaptation: crates/office-compute/src/document_grammar*.rs and the Docs proofing
+Office adaptation: crates/office-compute/src/document/proofing/document_grammar*.rs and the Docs proofing
 Worker. The adapter selects the upstream curated rules, disables duplicate spelling,
 converts Unicode-scalar spans to original UTF-16 offsets, preserves stable rule IDs,
 normalizes insertion/removal suggestions, bounds inputs/outputs, and reports real
