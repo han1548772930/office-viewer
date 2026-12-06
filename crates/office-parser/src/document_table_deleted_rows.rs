@@ -1,6 +1,6 @@
 //! Project an independently deleted native row through the ordinary Duke table extractor.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use duke_pages::parse::ParsedStyleSheet;
 use duke_pages::{BlockDetails, BlockType, DocModel, DocModelMetadata, DocNode, DocumentBlock};
@@ -70,6 +70,7 @@ impl<'a> Index<'a> {
         {
             return None;
         }
+        let field_ids = field_bookmarks(native, self.field_ids)?;
         let formats = self.formats.filter(|(styles, _)| {
             document_paragraph_source::table_has_no_paragraph_cascade(table, styles)
         });
@@ -131,17 +132,17 @@ impl<'a> Index<'a> {
             let namespaces = scope(source, namespaces);
             read_cell_content(cell, &mut authored.nodes, source, actual, xml, &namespaces, formats, self.field_ids)?;
         }
-        let has_fields = native.descendants("fldChar").into_iter().any(|node| word(node, "fldChar"))
-            || native.descendants("fldSimple").into_iter().any(|node| word(node, "fldSimple"));
+        let has_fields = contains_fields(native);
         if has_fields {
-            let restored = document_text_fields::restore_table_archive(&mut document, &archive, self.field_ids, &id);
+            let restored = document_text_fields::restore_table_archive(&mut document, &archive, &field_ids, &id);
             if restored.source.is_some() || !restored.warnings.is_empty() { return None; }
         }
         let mut projected = document.blocks.pop()?;
         let cells = if projected.children.first()?.r#type == BlockType::TableHead {
             &projected.children.first()?.children
         } else { &projected.children };
-        if has_fields && !cell_scoped_fields(cells) { return None; }
+        let mut retained_fields = field_ids.values().map(String::as_str).collect();
+        if (has_fields && !cell_scoped_fields(cells, &mut retained_fields)) || !retained_fields.is_empty() { return None; }
         let cell_texts = cells
             .iter()
             .map(|cell| {
@@ -197,10 +198,15 @@ impl<'a> Index<'a> {
         projected.details = BlockDetails::Raw(details);
         self.units += source.len();
         let has_nested_tables = native.descendants("tbl").into_iter().any(|node| word(node, "tbl"));
+        let structure_xml = if has_fields || has_nested_tables {
+            let complete = crate::document_native_xml::complete_fragment(xml, raw, namespaces).ok()?;
+            if complete.len() > ARCHIVED_XML_LIMIT { return None; }
+            Some(complete)
+        } else { None };
         Some(json!({
             "sourceIndex": index, "beforeIndex": before_index, "marker": marker,
             "cellTexts": cell_texts, "cellRevisions": cell_revisions, "cellFormats": cell_formats,
-            "structureXml": if has_fields || has_nested_tables { crate::document_native_xml::complete_fragment(xml, raw, namespaces).ok() } else { None },
+            "structureXml": structure_xml,
             "table": projected
         }))
     }
@@ -231,7 +237,9 @@ fn read_cell_content(
                 if properties["rows"].as_array()?.len() != author.rows.len() { return None; }
                 let nested_formats = formats.filter(|(styles, _)| document_paragraph_source::table_has_no_paragraph_cascade(author, styles));
                 let mut cells = block.children.iter_mut().flat_map(|child| {
-                    if child.r#type == BlockType::TableHead { child.children.iter_mut().collect::<Vec<_>>() } else { vec![child] }
+                    let content = if child.r#type == BlockType::TableHead { child.children.as_mut_slice() }
+                        else { std::slice::from_mut(child) };
+                    content.iter_mut()
                 });
                 let rows = raw.children.iter().zip(&native.children).filter(|(_, node)| word(node, "tr"));
                 if rows.clone().count() != author.rows.len() { return None; }
@@ -287,8 +295,7 @@ fn paragraph_source(
                 sources.revision(raw, xml, &namespaces, styles).ok()??;
         }
     }
-    if !native.descendants("fldChar").into_iter().any(|node| word(node, "fldChar"))
-        && !native.descendants("fldSimple").into_iter().any(|node| word(node, "fldSimple")) {
+    if !contains_fields(native) {
         document_text_fields::restore_run_formats(
         &mut details,
         &xml[raw.start..raw.end],
@@ -301,19 +308,21 @@ fn paragraph_source(
     Some(())
 }
 
-fn cell_scoped_fields(cells: &[DocumentBlock]) -> bool {
+fn cell_scoped_fields(cells: &[DocumentBlock], retained_fields: &mut HashSet<&str>) -> bool {
     cells.iter().all(|cell| {
-        let ids = cell.children.iter().map(|block| block.id.as_str()).collect::<std::collections::HashSet<_>>();
+        let ids = cell.children.iter().filter(|block| block.r#type != BlockType::Table)
+            .map(|block| block.id.as_str()).collect::<HashSet<_>>();
         let inside = |value: &Value| value.as_str().is_some_and(|id| ids.contains(id));
         cell.children.iter().all(|block| {
             if block.r#type == BlockType::Table {
                 return block.children.iter().all(|child| {
-                    if child.r#type == BlockType::TableHead { cell_scoped_fields(&child.children) }
-                    else { cell_scoped_fields(std::slice::from_ref(child)) }
+                    if child.r#type == BlockType::TableHead { cell_scoped_fields(&child.children, retained_fields) }
+                    else { cell_scoped_fields(std::slice::from_ref(child), retained_fields) }
                 });
             }
             let details = block.details.to_json_value();
             details.get("nativeFieldSource").is_none() && details["documentTextFields"]["fields"].as_array().into_iter().flatten().all(|field| {
+                if let Some(id) = field["id"].as_str() { retained_fields.remove(id); }
                 let packet = &field["metadata"]["source"]["instructionPacket"];
                 field.get("endBlockId").is_none_or(inside)
                     && (packet.is_null() || inside(&packet["begin"]["blockId"])
@@ -358,6 +367,7 @@ fn review_wrapper(node: &Node) -> Option<&str> {
         || !node.text.trim().is_empty()
         || node.children.is_empty()
         || !node.children.iter().all(|run| ordinary_run(run, deleted))
+        || contains_fields(node)
         || node.expanded_attrs.iter().any(|(namespace, attributes)| {
             attributes.keys().any(|name| {
                 !(namespace.is_empty() && name == "oouserid"
@@ -523,19 +533,38 @@ fn paragraph_properties(node: &Node) -> bool {
     })
 }
 
-fn ordinary_row(node: &Node) -> bool {
-    let fields = !node.descendants("fldChar").is_empty() || !node.descendants("fldSimple").is_empty();
-    if fields && (!node.descendants("ins").is_empty() || node.descendants("del").len() > 1) {
-        return false;
+fn contains_fields(node: &Node) -> bool {
+    node.descendants("fldChar").into_iter().any(|node| word(node, "fldChar"))
+        || node.descendants("fldSimple").into_iter().any(|node| word(node, "fldSimple"))
+}
+
+fn field_bookmarks(node: &Node, ids: &HashMap<String, String>) -> Option<HashMap<String, String>> {
+    fn visit(node: &Node, ids: &HashMap<String, String>, open: &mut HashSet<i64>,
+        keys: &mut HashMap<String, String>) -> Option<()> {
+        if word(node, "bookmarkStart") {
+            let id = word_attribute(node, "id")?.parse().ok()?;
+            let name = word_attribute(node, "name")?;
+            if !open.insert(id) || keys.insert(name.to_owned(), ids.get(name)?.clone()).is_some() { return None; }
+        } else if word(node, "bookmarkEnd") {
+            let id = word_attribute(node, "id")?.parse::<i64>().ok()?;
+            if !open.remove(&id) { return None; }
+        }
+        for child in &node.children { visit(child, ids, open, keys)?; }
+        Some(())
     }
+    let mut open = HashSet::new();
+    let mut keys = HashMap::new();
+    visit(node, ids, &mut open, &mut keys)?;
+    open.is_empty().then_some(keys)
+}
+
+fn ordinary_row(node: &Node) -> bool {
     fn field_content(node: &Node) -> bool {
         word(node, "fldSimple") && word_attribute(node, "instr").is_some()
             && node.children.iter().all(|child| ordinary_run(child, false) || field_content(child))
     }
     fn field_bookmark(node: &Node) -> bool {
-        (word(node, "bookmarkStart") && word_attribute(node, "name").is_some_and(|name| {
-            name.strip_prefix("office_field_v1_").is_some_and(|suffix| suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        }) || word(node, "bookmarkEnd")) && node.children.is_empty()
+        (word(node, "bookmarkStart") || word(node, "bookmarkEnd")) && node.children.is_empty()
     }
     node.children.iter().all(|child| {
         if word(child, "trPr") {
@@ -561,18 +590,20 @@ fn ordinary_row(node: &Node) -> bool {
                     });
                 }
                 if word(item, "tbl") {
-                    return !item.descendants("del").iter().any(|node| word(node, "del"))
-                        && item.children.iter().all(|child| {
-                            if word(child, "tr") { ordinary_row(child) }
-                            else { (word(child, "tblPr") || word(child, "tblGrid")) && ordinary_property(child) }
-                        });
+                    return item.children.iter().all(|child| {
+                        if word(child, "tr") {
+                            word_child(child, "trPr").is_none_or(|props| word_child(props, "del").is_none())
+                                && ordinary_row(child)
+                        } else { (word(child, "tblPr") || word(child, "tblGrid")) && ordinary_property(child) }
+                    });
                 }
+                let fields = contains_fields(item);
                 word(item, "p")
                     && item.children.iter().all(|content| {
                         word(content, "pPr") && paragraph_properties(content)
                             || ordinary_run(content, false)
-                            || review_wrapper(content).is_some()
-                            || fields && (field_content(content) || field_bookmark(content))
+                            || !fields && review_wrapper(content).is_some()
+                            || field_content(content) || field_bookmark(content)
                     })
             })
     })

@@ -4004,6 +4004,9 @@ export class FDocument {
   createComputeClient(options?: import('../compute/client.ts').ComputeClientOptions): import('../compute/client.ts').OfficeComputeClient {
     this.model(); return this.api.createComputeClient(options)
   }
+  createParserClient(): import('../services/wasmAdapter.ts').OfficeParserClient {
+    this.model(); return this.api.createParserClient()
+  }
   createAuxiliaryWorker(kind: import('./office-platform-services.ts').OfficeAuxiliaryWorkerKind): Worker {
     this.model(); return this.api.createAuxiliaryWorker(kind, this.id)
   }

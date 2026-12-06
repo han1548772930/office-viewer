@@ -8,7 +8,7 @@ use super::{EXTERNAL_REFERENCE_URI_LIMIT, XMLDSIG_NAMESPACE, decode_base64, incl
 use crate::conditional_format_xml::{self, Content, Element};
 use crate::opc_signature_parts;
 use crate::opc_signature_xml;
-use crate::opc_signature_xml::{CanonicalContext, ElementExclusion};
+use crate::opc_signature_xml::{CanonicalContext, ElementExclusion, XPathSelection};
 
 #[path = "opc_signature_xpath.rs"]
 mod xpath;
@@ -17,8 +17,14 @@ const BASE64: &str = "http://www.w3.org/2000/09/xmldsig#base64";
 const ENVELOPED: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-signature";
 
 pub(super) enum SameDocument<'a> {
-    Whole { comments: bool },
-    ById { id: Cow<'a, str>, comments: bool },
+    Whole {
+        comments: bool,
+    },
+    Element {
+        id: Option<Cow<'a, str>>,
+        indexes: Vec<usize>,
+        comments: bool,
+    },
 }
 
 pub(super) fn same_document(uri: &str) -> Result<Option<SameDocument<'_>>, String> {
@@ -32,8 +38,13 @@ pub(super) fn same_document(uri: &str) -> Result<Option<SameDocument<'_>>, Strin
         Cow::Borrowed(fragment) => fragment_target(fragment)?,
         Cow::Owned(fragment) => match fragment_target(&fragment)? {
             SameDocument::Whole { comments } => SameDocument::Whole { comments },
-            SameDocument::ById { id, comments } => SameDocument::ById {
-                id: Cow::Owned(id.into_owned()),
+            SameDocument::Element {
+                id,
+                indexes,
+                comments,
+            } => SameDocument::Element {
+                id: id.map(|id| Cow::Owned(id.into_owned())),
+                indexes,
                 comments,
             },
         },
@@ -58,14 +69,72 @@ fn fragment_target(fragment: &str) -> Result<SameDocument<'_>, String> {
             .filter(|id| quote.is_none_or(|quote| !id.contains(quote)))
             .ok_or("SIGNATURE_UNSUPPORTED_TRANSFORM: unsupported XPointer expression")?;
         (id, true)
-    } else if let Some(id) = fragment
+    } else if let Some(path) = fragment
         .strip_prefix("element(")
         .and_then(|value| value.strip_suffix(')'))
     {
-        (id, true)
+        return element_target(path);
     } else {
         (fragment, false)
     };
+    validate_id(id)?;
+    Ok(SameDocument::Element {
+        id: Some(Cow::Borrowed(id)),
+        indexes: Vec::new(),
+        comments,
+    })
+}
+
+fn element_target(path: &str) -> Result<SameDocument<'_>, String> {
+    let malformed = "SIGNATURE_UNSUPPORTED_TRANSFORM: invalid XPointer element path";
+    let mut steps = path.split('/');
+    let head = steps.next().ok_or(malformed)?;
+    let id = if head.is_empty() {
+        let root = steps.next().ok_or(malformed)?;
+        if element_index(root)? != 0 {
+            return Err(
+                "SIGNATURE_MISSING_REFERENCE: XPointer starts outside the XML document".into(),
+            );
+        }
+        None
+    } else {
+        if head.contains(':')
+            || crate::xml_namespaces::validate_qname(quick_xml::name::QName(head.as_bytes()))
+                .is_err()
+        {
+            return Err(malformed.into());
+        }
+        Some(Cow::Borrowed(head))
+    };
+    let mut indexes = Vec::new();
+    for step in steps {
+        if indexes.len() >= conditional_format_xml::XML_FRAGMENT_DEPTH_LIMIT {
+            return Err(malformed.into());
+        }
+        indexes.push(element_index(step)?);
+    }
+    Ok(SameDocument::Element {
+        id,
+        indexes,
+        comments: true,
+    })
+}
+
+fn element_index(step: &str) -> Result<usize, String> {
+    if !step
+        .as_bytes()
+        .first()
+        .is_some_and(|value| matches!(value, b'1'..=b'9'))
+        || !step.bytes().all(|value| value.is_ascii_digit())
+    {
+        return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: invalid XPointer element index".into());
+    }
+    step.parse::<usize>()
+        .map(|index| index - 1)
+        .map_err(|_| "SIGNATURE_UNSUPPORTED_TRANSFORM: invalid XPointer element index".into())
+}
+
+fn validate_id(id: &str) -> Result<(), String> {
     if id.is_empty()
         || id.contains(['#', '/', '(', ')'])
         || id
@@ -74,10 +143,23 @@ fn fragment_target(fragment: &str) -> Result<SameDocument<'_>, String> {
     {
         return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: unsupported XPointer expression".into());
     }
-    Ok(SameDocument::ById {
-        id: Cow::Borrowed(id),
-        comments,
-    })
+    Ok(())
+}
+
+pub(super) fn element_path<'data>(
+    mut node: &'data Element,
+    mut context: CanonicalContext,
+    indexes: &[usize],
+) -> Result<(&'data Element, CanonicalContext), String> {
+    for &index in indexes {
+        let child = node
+            .children
+            .get(index)
+            .ok_or("SIGNATURE_MISSING_REFERENCE: XPointer element path is outside the document")?;
+        context = context.descend(node)?;
+        node = child;
+    }
+    Ok((node, context))
 }
 
 fn decode_fragment(fragment: &str) -> Result<Cow<'_, str>, String> {
@@ -110,7 +192,7 @@ fn decode_fragment(fragment: &str) -> Result<Cow<'_, str>, String> {
         .map_err(|_| invalid.into())
 }
 
-pub(super) fn external_fragment(
+pub(super) fn detached_fragment(
     source: &[u8],
     fragment: &str,
     transforms: &[Element],
@@ -142,11 +224,19 @@ pub(super) fn external_fragment(
             prefixes,
             maximum,
         ),
-        SameDocument::ById { id, comments } => {
-            let (node, context) = super::detached_id_node(&root, id.as_ref(), maximum)?
-                .ok_or_else(|| {
+        SameDocument::Element {
+            id,
+            indexes,
+            comments,
+        } => {
+            let (node, context) = if let Some(id) = id {
+                super::detached_id_node(&root, id.as_ref(), maximum)?.ok_or_else(|| {
                     format!("SIGNATURE_MISSING_REFERENCE: detached XML has no element {id}")
-                })?;
+                })?
+            } else {
+                (&root, CanonicalContext::default())
+            };
+            let (node, context) = element_path(node, context, &indexes)?;
             node_set(
                 NodeSet {
                     root: &root,
@@ -261,7 +351,7 @@ fn contains(node: &Element, target: &Element) -> bool {
 }
 
 fn under_exclusion(node: &Element, target: &Element, excluded: ElementExclusion<'_>) -> bool {
-    if excluded.excludes(node) {
+    if excluded.prunes(node) {
         return contains(node, target);
     }
     node.children
@@ -295,8 +385,9 @@ pub(super) fn node_set(
     default_prefixes: &BTreeSet<String>,
     maximum: usize,
 ) -> Result<Vec<u8>, String> {
-    let mut excluded = None;
-    if let Some((first, rest)) = transforms.split_first() {
+    let mut excluded = ElementExclusion::default();
+    let mut selection: Option<XPathSelection> = None;
+    while let Some((first, rest)) = transforms.split_first() {
         let first_algorithm = algorithm(first)?;
         if first_algorithm == ENVELOPED {
             no_parameters(first)?;
@@ -308,17 +399,30 @@ pub(super) fn node_set(
             }
             let owner = enclosing_signature(root, reference, None)
                 .ok_or("SIGNATURE_INVALID_XML: enveloped transform has no containing signature")?;
-            excluded = Some(ElementExclusion::Element(owner));
-            transforms = rest;
+            excluded.subtree = Some(owner);
         } else if xpath::supported_algorithm(first_algorithm) {
             let (signature_document, _) = transform_owner.ok_or(
                 "SIGNATURE_UNSUPPORTED_TRANSFORM: XPath requires a signature namespace context",
             )?;
-            xpath::exclude_signatures(first_algorithm, first, signature_document)?;
-            excluded = Some(ElementExclusion::Signatures);
-            transforms = rest;
+            let filtered = xpath::select(
+                first_algorithm,
+                first,
+                signature_document,
+                input.root,
+                maximum,
+            )?;
+            if let Some(selection) = &mut selection {
+                selection.intersect(filtered);
+            } else {
+                selection = Some(filtered);
+            }
+        } else {
+            break;
         }
+        transforms = rest;
     }
+    excluded.xpath = selection.as_ref();
+    let excluded = (excluded.subtree.is_some() || excluded.xpath.is_some()).then_some(excluded);
     let (selected_algorithm, prefixes) = match transforms.first() {
         Some(first) if algorithm(first)? != BASE64 => {
             (algorithm(first)?, Cow::Owned(inclusive_prefixes(first)?))
@@ -377,12 +481,13 @@ fn collect_text(
     maximum: usize,
     output: &mut String,
 ) -> Result<(), String> {
-    if excluded.is_some_and(|excluded| excluded.excludes(node)) {
+    if excluded.is_some_and(|excluded| excluded.prunes(node)) {
         return Ok(());
     }
+    let included = excluded.is_none_or(|excluded| excluded.includes(node));
     for content in &node.content {
         match content {
-            Content::Text(text) => {
+            Content::Text(text) if included => {
                 if output.len().saturating_add(text.len()) > maximum {
                     return Err("SIGNATURE_MEMORY_LIMIT: base64 text exceeds its budget".into());
                 }

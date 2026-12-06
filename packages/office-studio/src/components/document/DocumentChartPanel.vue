@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Alert, Button, Checkbox, Drawer, Form, FormItem, Input, InputNumber, Select, Space, Tabs , TextArea } from 'antdv-next'
-import { Sheet } from 'lucide-vue-next'
+import { Alert, Button, Checkbox, Drawer, Form, FormItem, Input, InputNumber, Select, Space, Tabs, TextArea, Upload } from 'antdv-next'
+import { FolderOpen, Sheet } from 'lucide-vue-next'
 import type { CellScalar, DocumentPermissionAction } from '../../domain/model'
 import type { DocumentChartData, DocumentDrawingChartDTO } from '../../domain/document-charts'
 import type { OfficeDirection } from '../../i18n/regional-settings'
@@ -24,27 +24,38 @@ import { resolveChartType } from '../../features/charts/chart-catalog'
 import { cloneChartDraftConfig } from '../../features/charts/chart-settings-draft'
 import type { ChartConfig } from '../../features/charts/chart-engine'
 import type { ComputeClientOptions, OfficeComputeClient } from '../../compute/client'
+import { createOfficeParserClient, type OfficeParserClient } from '../../services/wasmAdapter'
+import { canRefreshDocumentChartFromWorkbook, loadDocumentChartWorkbookData } from '../../features/document/charts/document-chart-workbook-refresh'
 import DocumentChartDataGrid from './DocumentChartDataGrid.vue'
 import DocumentShapePlacementControl from './DocumentShapePlacementControl.vue'
 const props = defineProps<{ open: boolean; chart?: DocumentDrawingChartDTO; disabled?: boolean; error?: string; inserting?: boolean;
   unitId?: string; computeClientFactory?: (options?: ComputeClientOptions) => OfficeComputeClient;
+  parserFactory?: () => OfficeParserClient;
   userId: string; locale?: string; region?: string; direction?: OfficeDirection; themeService?: WorkbenchThemeService;
   ribbonVariant?: RibbonVariant; assertGridAccess(action: DocumentPermissionAction): void }>()
 const emit = defineEmits<{ (event: 'apply', chart: DocumentDrawingChartDTO): void; (event: 'remove'): void; (event: 'close'): void; (event: 'closed'): void }>()
 const draft = ref<DocumentDrawingChartDTO>(), settings = shallowRef<ChartSettingsDraft>(), projection = shallowRef<ChartSettingsProjection>({}), error = ref(''), composing = ref(false), resourceLoading = ref(false), preparing = ref(false), session = ref(0), activeTab = ref('style'),
   row = ref(0), field = ref(0), textValue = ref(''), scalarType = ref<'text'|'number'|'boolean'|'empty'>('text'), numberValue = ref(0), booleanValue = ref(false)
 const gridOpen = ref(false), gridChart = shallowRef<DocumentDrawingChartDTO>(), gridButton = ref<{ $el?: HTMLElement }>()
+const sourceLoading = ref(false)
 const calculated = shallowRef<{ source: DocumentChartData; data: DocumentChartData; region: string; userId: string }>()
 let dataEdited = false
 let computer = new DocumentChartSettingsComputer(undefined, props.computeClientFactory)
 let controller: AbortController | undefined
+let workbookSource: AbortController | undefined
+function cancelWorkbookSource(): void {
+  workbookSource?.abort()
+  workbookSource = undefined
+  sourceLoading.value = false
+}
+watch(() => [props.open, props.chart, props.disabled, props.userId, props.region, props.parserFactory], cancelWorkbookSource, { flush: 'sync' })
 watch(() => [props.computeClientFactory, props.unitId], () => {
   controller?.abort(); computer.dispose(); computer = new DocumentChartSettingsComputer(undefined, props.computeClientFactory)
   session.value++
 }, { flush: 'sync' })
 const fieldOptions = computed(() => draft.value?.data.fields.map((name, value) => ({ value, label: name || `字段 ${value + 1}` })) ?? []),
   currentValue = computed(() => previewData()?.records[row.value]?.[field.value] ?? null), recordCount = computed(() => draft.value?.data.records.length ?? 0),
-  controlsDisabled = computed(() => props.disabled || composing.value || resourceLoading.value),
+  controlsDisabled = computed(() => props.disabled || composing.value || resourceLoading.value || sourceLoading.value),
   numericFields = computed(() => {
     const data = previewData()
     return fieldOptions.value.filter(field => data?.records.some(record => chartNumber(record[field.value]) !== null))
@@ -146,6 +157,26 @@ function openDataGrid(): void {
     error.value = ''
   } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
 }
+function chooseWorkbookSource(file: File): false {
+  const chart = draft.value, factory = props.parserFactory ?? createOfficeParserClient
+  if (!chart || !settings.value || controlsDisabled.value || !canRefreshDocumentChartFromWorkbook(chart)) return false
+  const abort = new AbortController(), originalSettings = settings.value
+  workbookSource = abort
+  sourceLoading.value = true
+  error.value = ''
+  const assertCurrent = () => {
+    if (workbookSource !== abort || !props.open || props.disabled || draft.value !== chart || settings.value !== originalSettings) {
+      throw new Error('图表或来源工作簿已变化。')
+    }
+    props.assertGridAccess('edit')
+  }
+  void loadDocumentChartWorkbookData(chart, file, factory, props.region ?? 'zh-CN',
+    { signal: abort.signal, unitId: props.unitId, baseRevision: chart.revision, assertCurrent })
+    .then(data => { assertCurrent(); replaceGridData(documentChartWithSettings({ ...chart, data }, originalSettings)) })
+    .catch(reason => { if (workbookSource === abort && !abort.signal.aborted) error.value = reason instanceof Error ? reason.message : String(reason) })
+    .finally(() => { if (workbookSource === abort) { workbookSource = undefined; sourceLoading.value = false } })
+  return false
+}
 function acceptGridData(chart: DocumentDrawingChartDTO): void {
   if (!gridOpen.value || chart.id !== draft.value?.id) return
   try {
@@ -173,8 +204,8 @@ function submit(): void {
   try { const chart = normalizeDocumentCharts([documentChartWithSettings({ ...draft.value, data: previewData() ?? draft.value.data }, settings.value)])[0]!; emit('apply', chart); error.value = '' }
   catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
 }
-onUnmounted(() => { controller?.abort(); computer.dispose() })
-onDeactivated(()=>controller?.abort())
+onUnmounted(() => { controller?.abort(); cancelWorkbookSource(); computer.dispose() })
+onDeactivated(() => { controller?.abort(); cancelWorkbookSource() })
 </script>
 <template>
   <Drawer :open="open" :title="inserting?'插入图表':'编辑图表'" :size="560" :mask="false" :keyboard="!composing&&!gridOpen" :after-open-change="shown=>{if(!shown)emit('closed')}" @close="()=>{if(!composing&&!gridOpen)emit('close')}">
@@ -184,7 +215,15 @@ onDeactivated(()=>controller?.abort())
         <template #contentRender="{item:tab}">
           <ChartSettingsFields v-if="tab.key==='style'" v-model:draft="settings" :projection="projection" :active="open" :session-key="session" panel-tab="style" :date1904="draft.data.date1904" :disabled="controlsDisabled" @resource-loading="resourceLoading=$event" />
           <template v-else-if="tab.key==='data'">
-            <FormItem><Button ref="gridButton" :disabled="controlsDisabled || dataEdited && preparing" @click="openDataGrid"><template #icon><Sheet :size="14" /></template>编辑数据表</Button></FormItem>
+            <FormItem>
+              <Space wrap>
+                <Button ref="gridButton" :disabled="controlsDisabled || dataEdited && preparing" @click="openDataGrid"><template #icon><Sheet :size="14" /></template>编辑数据表</Button>
+                <Upload v-if="canRefreshDocumentChartFromWorkbook(draft)" accept=".xlsx,.xlsm,.xlsb,.xls,.ods" :show-upload-list="false"
+                  :disabled="controlsDisabled" :before-upload="chooseWorkbookSource">
+                  <Button :disabled="controlsDisabled" :loading="sourceLoading"><template #icon><FolderOpen :size="14" /></template>从工作簿更新并嵌入</Button>
+                </Upload>
+              </Space>
+            </FormItem>
             <FormItem label="字段"><Select v-model:value="field" :options="fieldOptions" /></FormItem>
             <FormItem label="字段名称"><Input :value="draft.data.fields[field]" @change="event=>renameField(event.target.value ?? '')" /></FormItem>
             <FormItem label="数据行"><InputNumber :value="recordCount?row+1:0" :min="recordCount?1:0" :max="recordCount" :disabled="!recordCount||controlsDisabled" @update:value="value=>{if(typeof value==='number')row=Math.max(0,value-1)}" /></FormItem>

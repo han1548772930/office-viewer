@@ -1,10 +1,11 @@
 import type { OfficeStudio } from './office-studio.ts'
 import { applyCellValue } from './model-utils.ts'
 import {
-  appendWorkbookRevisionDecision, workbookRevisionAxisEdit, workbookRevisionTarget, workbookReviewRows,
+  appendWorkbookRevisionDecision, restoredWorkbookRevisionStyle, workbookRevisionAxisEdit, workbookRevisionTarget, workbookReviewRows,
   type WorkbookRevisionAction, type WorkbookRevisionRow, type WorkbookReviewAccess,
 } from '../features/sheet-protection/workbook-revision-review.ts'
 import type { WorkbookModel } from '../domain/model.ts'
+import { nativeSheetRestriction } from '../domain/sheet-native-protection.ts'
 import { assertFormulaSpillContentEdit } from '../features/sheet-workbench/sheet-formula-spill-protection.ts'
 import { validateSheetDataValidationChanges } from '../features/sheet-validation/validation-engine.ts'
 import { sheetValidationSourceReader } from '../features/sheet-validation/validation-value-read.ts'
@@ -63,16 +64,23 @@ export function applyWorkbookRevision(candidate: WorkbookModel, current: Workboo
       if (!sheet) throw new Error('找不到修订所属工作表。')
       const cells = entry.rowColumn?.removedCells ?? []
       if (axis.kind === 'insert' && cells.length) {
-        for (const { row, column, cell } of cells) {
+        for (const { row, column, cell, styleId } of cells) {
           const index = axis.axis === 'row' ? row : column
           if (!Number.isSafeInteger(row) || !Number.isSafeInteger(column) || row < 0 || row >= (sheet.rowCount ?? 1_048_576)
             || column < 0 || column >= (sheet.columnCount ?? 16_384) || index < axis.start || index >= axis.start + axis.count
-            || cell.formula || sheet.nativeProtection?.flags.sheet && nativeCellLocked(plan.workbook, sheet, row, column)) {
+            || sheet.nativeProtection?.flags.sheet && (cell.formula || nativeCellLocked(plan.workbook, sheet, row, column))) {
             throw new Error('修订中包含无法恢复的单元格。')
           }
-          assertSheetRangesEditable(sheet, [{ startRow: row, endRow: row, startCol: column, endCol: column }], userId)
+          const range = { startRow: row, endRow: row, startCol: column, endCol: column }
+          assertSheetRangesEditable(sheet, [range], userId)
+          assertFormulaSpillContentEdit(sheet, [range])
+          const style = styleId === undefined ? undefined : restoredWorkbookRevisionStyle(current, styleId)
+          if (styleId !== undefined && (!style || nativeSheetRestriction(sheet.nativeProtection, 'formatCells'))) {
+            throw new Error('无法恢复修订前的单元格格式。')
+          }
           const key = `${row}:${column}`
-          sheet.cells[key] = applyCellValue(sheet.cells[key], row, column, { v: cell.value, t: cell.dataType }, plan.workbook, sheet)
+          sheet.cells[key] = applyCellValue(sheet.cells[key], row, column,
+            { v: cell.value, f: cell.formula ?? null, t: cell.dataType, ...(style ? { s: style } : {}) }, plan.workbook, sheet)
         }
         const validation = validateSheetDataValidationChanges(plan.workbook, sheet.id, cells, sheetValidationSourceReader(userId), region)
         if (validation.blocked) throw new Error(validation.issues[0]?.message ?? '修订前的值未通过数据验证。')
@@ -87,9 +95,13 @@ export function applyWorkbookRevision(candidate: WorkbookModel, current: Workboo
     const source = current.sheets.find(sheet => sheet.id === entry.sheetId)
     if (!target || !sheet || !source || !entry.before) throw new Error('单元格已变化，无法恢复修订前的内容。')
     assertFormulaSpillContentEdit(sheet, [target.range])
+    const style = entry.cellStyles && restoredWorkbookRevisionStyle(current, entry.cellStyles.before)
+    if (entry.cellStyles && (!style || nativeSheetRestriction(sheet.nativeProtection, 'formatCells'))) {
+      throw new Error('无法恢复修订前的单元格格式。')
+    }
     const key = `${target.row}:${target.col}`
     sheet.cells[key] = applyCellValue(sheet.cells[key], target.row, target.col,
-      { v: entry.before.value, f: entry.before.formula ?? null, t: entry.before.dataType }, candidate, sheet)
+      { v: entry.before.value, f: entry.before.formula ?? null, t: entry.before.dataType, ...(style ? { s: style } : {}) }, candidate, sheet)
     const validation = validateSheetDataValidationChanges(candidate, sheet.id,
       [{ row: target.row, column: target.col }], sheetValidationSourceReader(userId), region)
     if (validation.blocked) throw new Error(validation.issues[0]?.message ?? '修订前的值未通过数据验证。')
@@ -153,7 +165,7 @@ export function registerWorkbookRevisionCommands(api: OfficeStudio) {
       }
       const changed = api.commitWorkbook(input.unitId, input.action === 'accept' ? '接受修订' : '拒绝修订', candidate =>
         applyWorkbookRevision(candidate, workbook, entry, input.action, actor, api.regionalSettings.region.value),
-      { expectedRevision: revision, expectedHistoryGeneration: generation, assertCurrent, recalculate: input.action === 'reject', preserveStyleInheritance: !!axis })
+      { expectedRevision: revision, expectedHistoryGeneration: generation, assertCurrent, recalculate: input.action === 'reject', preserveStyleInheritance: !!axis || !!entry.cellStyles })
       if (changed && rename) api.events.emit('SheetNameChanged', rename)
       if (changed && axis && sheet) {
         const range = sheetAxisStructureAffectedRange(sheet, axis)

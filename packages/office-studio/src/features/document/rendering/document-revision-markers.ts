@@ -2,7 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { runText } from '../model/document-model'
 import { documentRevisionState, documentRevisionTargets, documentRevisionTargetBlock } from '../model/document-revisions'
-import { documentTableRowRevisionBlocks, documentTableRowRevisionOwner } from '../model/document-table-row-revisions'
+import { documentArchivedTableParagraphs, documentTableRowRevisionBlocks, documentTableRowRevisionOwner } from '../model/document-table-row-revisions'
 import { permissionTargetsForBlock, permissionTargetsForParagraphRevision, permissionTargetsForTableRowRevision,
   resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 
@@ -48,7 +48,7 @@ export function documentRevisionMarkers(model: DocumentModel, permission: Docume
     const owner = documentTableRowRevisionOwner(model, change)
     if (!owner || !resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', permissionTargetsForTableRowRevision(model, change)).allowed) continue
     const atEnd = owner.row === owner.table.rows.length
-    const blocks = documentTableRowRevisionBlocks(owner.block, Math.min(owner.row, owner.table.rows.length - 1))
+    const blocks = documentArchivedTableParagraphs(documentTableRowRevisionBlocks(owner.block, Math.min(owner.row, owner.table.rows.length - 1)))
     for (const block of change.kind === 'deletion' ? blocks.slice(atEnd ? -1 : 0, atEnd ? undefined : 1) : blocks) {
       const length = runText(block.runs).length, row = marks.get(block.id) ?? { length, intervals: [] }
       row.intervals.push(change.kind === 'deletion' ? { start: atEnd ? length : 0, end: atEnd ? length : 0 } : { start: 0, end: length })

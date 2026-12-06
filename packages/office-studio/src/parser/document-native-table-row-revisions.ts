@@ -6,10 +6,11 @@ import { runText, tableForBlock } from '../features/document/model/document-mode
 import { documentRevisionInlineText, type DocumentTrackedRevision } from '../features/document/model/document-revisions'
 import { importedDocumentParagraphFormat } from './document-native-paragraph-formats'
 import { documentTableGrid } from '../features/document/model/document-table-grid'
-import { documentArchivedTableParagraphs, documentRevisionTableBlocks, supportsDocumentTableRowInsertionRevision, validateDocumentArchivedTableRow,
+import { documentArchivedTableParagraphs, documentArchivedTableRowBlocks, documentRevisionTableBlocks, supportsDocumentTableRowInsertionRevision, validateDocumentArchivedTableRow,
   type DocumentTableArchivedContinuation, type DocumentTableRowRevision } from '../features/document/model/document-table-row-revisions'
 import { normalizeDocumentTable } from './documentTables'
 import { applyDocumentBlockHostModel, documentModelForStoredBlockHost } from '../features/document/services/document-block-host'
+import { projectParsedDocumentFieldRanges } from './documentTextProjection'
 
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : []
@@ -215,7 +216,9 @@ export function importedDocumentTableRows(model: DocumentModel, revisions: reado
         change = { ...common, kind, rowId: row.id, row, sourceAuthorId: string(proof.sourceAuthorId),
           beforeRowId: table.rows[at]?.id ?? null, header: (restored.headerRowCount ?? 0) === 1, rowStyle: restored.rowStyles?.[0],
           ...(continuations.length ? { continuations } : {}), ...(mergeRestarts.length ? { mergeRestarts } : {}) }
-        const blocks = documentArchivedTableParagraphs([...row.cells.flatMap(cell => cell.blocks), ...continuations.flatMap(entry => entry.content?.blocks ?? [])])
+        const archivedBlocks = documentArchivedTableRowBlocks(change)
+        projectParsedDocumentFieldRanges(archivedBlocks)
+        const blocks = documentArchivedTableParagraphs(archivedBlocks)
         const children = importedArchivedRowText(blocks, change.id, normalizeRun)
         if (children.length) {
           if (!Array.isArray(archive.cellRevisions) || archive.cellRevisions.length !== cellTexts.length) continue

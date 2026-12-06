@@ -237,6 +237,49 @@ test('one row of a deleted native table can be accepted or rejected without deci
   assert.equal(live.rows[0].cells[0].style.nativeContinuationContent[2].blocks[0].id, third.id)
 })
 
+for (const story of [false, true]) test(`nested revisions remain actionable inside a fully deleted table (story=${story})`, () => {
+  const { model } = fixture(story)
+  const outer = blocksIn(model, story)[0]
+  const nested = { ...createParagraph(''), id: 'inner-table', type: 'table', runs: [],
+    metadata: { table: createTable(1, 1) } }
+  const paragraph = tableForBlock(nested).rows[0].cells[0].blocks[0]
+  paragraph.runs = [createRun('Reviewed')]
+  paragraph.style.align = 'center'
+  tableForBlock(outer).rows[1].cells[0].blocks.push(nested)
+  blocksIn(model, story).push({ ...createParagraph('Surviving paragraph'), id: 'after-table' })
+  const before = { ...documentParagraphFormat(paragraph), style: { ...paragraph.style, align: 'right' } }
+  setDocumentRevisionState(model, { version: 1, tracking: true, unresolved: [],
+    changes: [{ id: 'archived-text', kind: 'deletion', startOffset: 8, endOffset: 8, blockId: paragraph.id,
+      author: 'Text author', runs: [createRun(' text')] }],
+    paragraphFormats: [{ id: 'archived-format', kind: 'formatting', blockId: paragraph.id, author: 'Format author', before }],
+  })
+  const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+  studio.activateDocument(model.id)
+  const document = new FDocument(studio, model.id)
+  try {
+    const command = { id: 'doc.command.table-delete-rows', tableId: 'table',
+      range: { startRow: 0, endRow: 2, startColumn: 0, endColumn: 0 }, ...(story ? { host } : {}) }
+    const point = { blockId: 'table', row: 0, col: 0, cellBlockId: 'cell-p-0', offset: 0 }
+    assert.equal(document.executeCommand(command, { anchor: point, focus: point }).changed, true)
+    const candidate = cloneModel(document.getModel())
+    const state = () => documentRevisionState(candidate)
+    const archived = state().tableDeletions[0]
+    const review = readDocumentReview(candidate, actor, true).items
+    assert.equal(review.find(item => item.id === 'archived-text').author, 'Text author')
+    assert.equal(review.find(item => item.id === 'archived-format').scope, 'paragraphFormat')
+    resolveDocumentRevisions(candidate, 'reject', { id: 'archived-text' }, actor)
+    const getParagraph = block => tableForBlock(tableForBlock(block).rows[1].cells[0].blocks[1]).rows[0].cells[0].blocks[0]
+    assert.equal(runText(getParagraph(state().tableDeletions[0].block).runs), 'Reviewed text')
+    assert.equal(state().tableDeletions[0].paragraphFormats[0].id, 'archived-format')
+    resolveDocumentRevisions(candidate, 'reject', { id: 'archived-format' }, actor)
+    assert.equal(getParagraph(state().tableDeletions[0].block).style.align, 'right')
+    assert.equal(blocksIn(candidate, story)[0].id, 'after-table')
+    resolveDocumentRevisions(candidate, 'reject', { id: archived.id }, actor)
+    assert.equal(runText(getParagraph(blocksIn(candidate, story)[0]).runs), 'Reviewed text')
+    assert.equal(state().tableDeletions, undefined)
+  } finally { studio.dispose() }
+})
+
 test('adjacent deleted tables retain order when the later table is restored first', () => {
   const { model } = fixture()
   const original = model.blocks[0]

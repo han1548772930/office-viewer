@@ -46,6 +46,8 @@ pub struct RevisionEntry {
     pub before: Option<RevisionCell>,
     pub after: Option<RevisionCell>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_styles: Option<RevisionCellStyles>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sheet_rename: Option<SheetRename>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub row_column: Option<RevisionAxisChange>,
@@ -61,6 +63,14 @@ pub struct RevisionEntry {
 pub struct SheetRename {
     pub previous_name: String,
     pub current_name: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[non_exhaustive]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionCellStyles {
+    pub before: u16,
+    pub after: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -150,6 +160,7 @@ impl WorkbookRevisions {
                 let is_cell = sheet_node(node, "rcc");
                 let before = is_cell.then(|| revision_cell(old, &strings)).flatten();
                 let after = is_cell.then(|| revision_cell(new, &strings)).flatten();
+                let styles = is_cell.then(|| cell_styles(old, new)).flatten();
                 let address = node
                     .attribute_ns("", "ref")
                     .or_else(|| node.attribute_ns("", "sqref"))
@@ -159,7 +170,7 @@ impl WorkbookRevisions {
                 let can_reject = before.is_some()
                     && after.is_some()
                     && address.is_some()
-                    && inverse_supported(node);
+                    && inverse_supported(node, styles.is_some());
                 let sheet_rename = sheet_rename(node);
                 let reversible_rename = sheet_rename.is_some()
                     && !flag(node, "ua")
@@ -187,6 +198,7 @@ impl WorkbookRevisions {
                         .into(),
                     before,
                     after,
+                    cell_styles: styles,
                     sheet_rename,
                     row_column,
                     cell_move,
@@ -533,7 +545,14 @@ fn sheet_rename(node: &Element) -> Option<SheetRename> {
     })
 }
 
-fn inverse_supported(node: &Element) -> bool {
+fn cell_styles(old: Option<&Element>, new: Option<&Element>) -> Option<RevisionCellStyles> {
+    let style = |cell: &Element| cell.attribute_ns("", "s")?.parse::<u16>().ok();
+    let before = style(old?)?;
+    let after = style(new?)?;
+    (before != after).then_some(RevisionCellStyles { before, after })
+}
+
+fn inverse_supported(node: &Element, restores_style: bool) -> bool {
     let old = node.child("oc");
     let new = node.child("nc");
     let style = |cell: Option<&Element>| cell.and_then(|cell| id(cell, "s")).unwrap_or(0);
@@ -543,7 +562,7 @@ fn inverse_supported(node: &Element) -> bool {
     !flag(node, "ua")
         && !flag(node, "ra")
         && addresses
-        && style(old) == style(new)
+        && (restores_style || style(old) == style(new))
         && node
             .children
             .iter()

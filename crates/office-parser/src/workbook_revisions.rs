@@ -11,6 +11,9 @@ use zip::ZipArchive;
 
 use crate::xlsx_parts::{self, Relationship};
 
+#[path = "workbook_revision_cell_styles.rs"]
+mod cell_styles;
+
 pub(crate) fn read(bytes: &[u8]) -> Result<Option<WorkbookRevisions>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let parts = xlsx_parts::workbook_parts(&mut archive)?;
@@ -83,6 +86,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Option<WorkbookRevisions>, String> {
         .transpose()?;
     }
     source.populate_review_entries()?;
+    cell_styles::restore(&mut source);
     Ok(Some(source))
 }
 
@@ -315,15 +319,18 @@ mod tests {
         let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         let guid = "{1F412CD0-D3AF-4E6F-B25B-32A25F89C24C}";
         let headers = format!(
-            r#"<headers xmlns="{ns}" xmlns:r="{rel}" guid="{guid}" revisionId="2"><header guid="{guid}" dateTime="2025-02-01T11:30:00Z" maxSheetId="38" userName="Author" r:id="session"><sheetIdMap><sheetId val="37"/></sheetIdMap></header></headers>"#
+            r#"<headers xmlns="{ns}" xmlns:r="{rel}" guid="{guid}" revisionId="3"><header guid="{guid}" dateTime="2025-02-01T11:30:00Z" maxSheetId="38" userName="Author" r:id="session"><sheetIdMap><sheetId val="37"/></sheetIdMap></header></headers>"#
         );
         let log = format!(
-            r#"<revisions xmlns="{ns}"><rcc rId="1" sId="37"><oc r="C4"><v>3</v></oc><nc r="C4"><v>9</v></nc></rcc><rrc rId="2" sId="37" ref="A2:XFD2" action="deleteRow"><rcc sId="37"><oc r="A2" t="inlineStr"><is><t>old row</t></is></oc></rcc></rrc></revisions>"#
+            r#"<revisions xmlns="{ns}"><rcc rId="1" sId="37"><oc r="C4"><v>3</v></oc><nc r="C4"><v>9</v></nc></rcc><rrc rId="2" sId="37" ref="A2:XFD2" action="deleteRow"><rcc sId="37"><oc r="A2" t="inlineStr"><is><t>old row</t></is></oc></rcc><rcc sId="37"><oc r="B2" s="1"><f>SUM(B1,B4)</f><v>12.5</v></oc></rcc></rrc><rcc rId="3" sId="37"><oc r="D1" s="1"><v>1.25</v></oc><nc r="D1" s="0"><v>1.25</v></nc></rcc></revisions>"#
+        );
+        let styles = format!(
+            r#"<styleSheet xmlns="{ns}"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.000"/></numFmts><fonts count="1"><font><name val="History Font"/><sz val="12"/><b/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/></cellXfs></styleSheet>"#
         );
         let mut input = json!({
             "kind":"workbook","sheets":[{"id":"data","name":"Data","cells":{"C3":{"value":9}}}],
             "metadata":{"nativeWorkbookRevisions":{"version":1,"sheets":[{"sheetKey":"data","nativeId":37}],
-                "headers":headers,"logs":[{"relationshipId":"session","xml":log}]}}
+                "headers":headers,"logs":[{"relationshipId":"session","xml":log}],"stylesXml":styles}}
         });
         let import = |input: &serde_json::Value| {
             let (bytes, _) =
@@ -346,10 +353,23 @@ mod tests {
         );
         assert_eq!(
             source["entries"][1]["canReject"], true,
-            "simple deletion has a complete inverse"
+            "formatted deletion with a local formula has a complete inverse"
         );
+        let cell = &source["entries"][1]["rowColumn"]["removedCells"][1];
+        assert_eq!(cell["cell"]["formula"], "=SUM(B1,B4)");
+        let style_id = cell["styleId"].as_u64().expect("retained native XF");
+        assert_eq!(
+            source["restoredStyles"][style_id.to_string()]["numberFormat"],
+            "0.000"
+        );
+        assert_eq!(
+            source["restoredStyles"][style_id.to_string()]["font"]["name"],
+            "History Font"
+        );
+        assert_eq!(source["entries"][2]["canReject"], true);
+        assert_eq!(source["entries"][2]["cellStyles"]["before"], style_id);
 
-        input["sheets"][0]["cells"] = json!({"A2":{"value":"old row"},"C4":{"value":9}});
+        input["sheets"][0]["cells"] = json!({"A2":{"value":"old row"},"B2":{"value":12.5,"formula":"=SUM(B1,B4)","style":{"numberFormat":"0.000"}},"C4":{"value":9}});
         input["metadata"]["nativeWorkbookRevisions"]["decisions"] = json!([{ "logId":"session","revisionId":2,"action":"reject","actor":"Reviewer",
             "guid":"{1F412CD0-D3AF-4E6F-B25B-32A25F89C24D}","dateTime":"2025-02-01T13:30:00Z" }]);
         let reopened = import(&input);
@@ -359,7 +379,7 @@ mod tests {
             "the native conflict points to the original deletion"
         );
         assert_eq!(
-            source["entries"][2]["rowColumn"]["action"], "insertRow",
+            source["entries"][3]["rowColumn"]["action"], "insertRow",
             "the inverse is another native row revision"
         );
         assert_eq!(

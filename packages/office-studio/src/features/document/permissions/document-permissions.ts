@@ -6,7 +6,7 @@ import { documentBlockHostForId, documentBlockHostId, documentEditingBlockHost, 
 import { documentTableCellsInRange, documentTableGrid } from '../model/document-table-grid'
 import { documentTableDescendantIds, resolveDocumentTableViewSelection } from '../model/document-table-selection'
 import { documentTableCellBlocks } from '../model/document-table-continuations'
-import { documentBlockChildContainers, isDocumentStructuredBlock } from '../model/document-structural-blocks'
+import { documentBlockChildContainers, isDocumentStructuredBlock, visitDocumentBlocks } from '../model/document-structural-blocks'
 import { flattenDocumentBody } from '../services/document-facade'
 import { documentSectionIds, resolveSectionHeaderFooter, sectionIdForBlock } from '../services/section-header-footer'
 import { DOCUMENT_STORY_KEYS } from '../model/document-story'
@@ -19,7 +19,7 @@ import { paragraphRevisionBlockId, type DocumentParagraphRevision } from '../mod
 import { documentArchivedTableRowBlocks, documentTableRowRevisionBlocks, documentTableRowRevisionOwner,
   type DocumentTableRowRevision } from '../model/document-table-row-revisions'
 import { documentTableFormatRevisionOwner, type DocumentTableFormatRevision } from '../model/document-table-format-revisions'
-import { documentDeletedTableLocation, documentDeletedTableParagraphs, type DocumentDeletedTableRevision } from '../model/document-deleted-tables'
+import { documentDeletedTableLocation, type DocumentDeletedTableRevision } from '../model/document-deleted-tables'
 import { documentRevisionState } from '../model/document-revisions'
 import { documentPublicSectionId } from '../model/document-public-section-id'
 
@@ -281,10 +281,31 @@ export function permissionTargetsForTableRowRevision(model: DocumentModel, chang
   const affected = change.kind === 'insertion' ? grid.rows[row]!.flatMap(entry => entry.cell.blocks)
     : grid.anchors.filter(entry => change.mergeRestarts?.includes(entry.cell.id)
       || change.continuations?.some(source => source.ownerCellId === entry.cell.id)).flatMap(entry => documentTableCellBlocks(entry.cell))
-  const targets = [change.tableId, ...new Set([...documentTableRowRevisionBlocks(owner.block, row), ...affected].map(block => block.id))]
-    .flatMap(id => permissionTargetsForBlock(model, id))
-  if (change.kind === 'deletion') for (const block of documentArchivedTableRowBlocks(change)) targets.push({ scope: 'paragraph', id: block.id })
-  return targets
+  const targets = new Map<string, DocumentPermissionTarget>()
+  addBlockPermissionTargets(model, change.tableId, targets)
+  for (const id of documentTableDescendantIds([...documentTableRowRevisionBlocks(owner.block, row), ...affected])) {
+    addBlockPermissionTargets(model, id, targets)
+  }
+  if (change.kind === 'deletion') addArchivedTableBlockTargets(targets, owner.host, documentArchivedTableRowBlocks(change))
+  return [...targets.values()]
+}
+
+function addArchivedTableBlockTargets(targets: Map<string, DocumentPermissionTarget>, host: DocumentAuxiliaryBlockHost | undefined,
+  blocks: readonly DocumentBlock[]): void {
+  visitDocumentBlocks(blocks, block => addArchivedTableBlockTarget(targets, host, block))
+}
+
+function addArchivedTableBlockTarget(targets: Map<string, DocumentPermissionTarget>, host: DocumentAuxiliaryBlockHost | undefined,
+  block: DocumentBlock): void {
+  targets.set('paragraph:' + block.id, { scope: 'paragraph', id: block.id })
+  if (host) {
+    const encoded = getDocumentParagraphPermissionObjectId(documentBlockHostId(host), block.id)
+    targets.set('paragraph:' + encoded, { scope: 'paragraph', id: encoded })
+  }
+  if (isPermissionEntity(block)) {
+    targets.set('entity:' + block.id, { scope: 'entity', id: block.id })
+    addHostEntityTarget(targets, host, block.type === 'image' ? 'drawing' : block.type, block.id)
+  }
 }
 
 export function permissionTargetsForChangedTableRowRevisions(before: DocumentModel, after: DocumentModel): DocumentPermissionTarget[] {
@@ -315,16 +336,11 @@ export function permissionTargetsForDeletedTableRevision(model: DocumentModel, c
   if (neighbour) for (const target of permissionTargetsForBlock(model, neighbour.id)) {
     targets.set(`${target.scope}:${target.id}`, target)
   }
-  const paragraphs = row === undefined ? documentDeletedTableParagraphs(change.block) : documentTableRowRevisionBlocks(change.block, row)
-  for (const { id } of [change.block, ...paragraphs]) {
-    targets.set('paragraph:' + id, { scope: 'paragraph', id })
-    if (host) {
-      const encoded = getDocumentParagraphPermissionObjectId(documentBlockHostId(host), id)
-      targets.set('paragraph:' + encoded, { scope: 'paragraph', id: encoded })
-    }
+  if (row === undefined) addArchivedTableBlockTargets(targets, host, [change.block])
+  else {
+    addArchivedTableBlockTarget(targets, host, change.block)
+    addArchivedTableBlockTargets(targets, host, documentTableRowRevisionBlocks(change.block, row))
   }
-  targets.set('entity:' + change.block.id, { scope: 'entity', id: change.block.id })
-  addHostEntityTarget(targets, host, 'table', change.block.id)
   return [...targets.values()]
 }
 export function permissionTargetsForTableFormatRevision(model: DocumentModel, change: DocumentTableFormatRevision): DocumentPermissionTarget[] {

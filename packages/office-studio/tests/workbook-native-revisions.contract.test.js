@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { bindImportedWorkbookRevisions } from '../src/parser/workbook-revisions-source.ts'
-import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
+import { createBlankWorkbook, createCell, defaultCellStyle } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { applyWorkbookRevision } from '../src/api/workbook-revision-commands.ts'
 import { workbookReviewRows } from '../src/features/sheet-protection/workbook-revision-review.ts'
@@ -18,7 +18,7 @@ test('native revision bindings use model sheet identity, independent of tab orde
   }
   const first = { id: 'model-a', name: 'First' }
   const other = { id: 'model-b', name: 'Other' }
-  const bound = bindImportedWorkbookRevisions(source, [other, first])
+  const bound = bindImportedWorkbookRevisions(source, [other, first], style => style)
   first.name = 'Renamed'
 
   assert.deepEqual(bound.sheets, [
@@ -78,14 +78,43 @@ test('rejecting a sheet rename restores the earlier name and rebases dependent f
   assert.equal(workbookReviewRows(workbook, access)[0].canReject, false)
 })
 
+test('a cell format revision is reversible only while its authored format still matches', () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  const before = { ...defaultCellStyle(), numberFormat: '0.000' }
+  const after = { ...defaultCellStyle(), numberFormat: '0.0%' }
+  sheet.cells['0:0'] = { ...createCell(0, 0, 0.25), style: after }
+  const value = { value: 0.25, dataType: 'number' }
+  workbook.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 4 }],
+    restoredStyles: { 1: before, 2: after }, entries: [{ logId: 'session', revisionId: 3, nativeSheetId: 4, address: 'A1',
+      kind: 'rcc', author: 'Author', dateTime: '', before: value, after: value, cellStyles: { before: 1, after: 2 }, canReject: true }],
+  } }
+  const access = { canView: () => true, canEdit: () => true }
+  const [entry] = workbookReviewRows(workbook, access)
+  assert.equal(entry.canReject, true)
+  const candidate = cloneModel(workbook)
+  applyWorkbookRevision(candidate, workbook, entry, 'reject', 'Reviewer', 'zh-CN')
+  assert.equal(candidate.sheets[0].cells['0:0'].value, 0.25)
+  assert.equal(candidate.sheets[0].cells['0:0'].style.numberFormat, '0.000')
+  assert.equal(workbookReviewRows(candidate, access)[0].reviewed, 'reject')
+  sheet.nativeProtection = { version: 1, flags: { sheet: true, formatCells: true } }
+  assert.equal(workbookReviewRows(workbook, access)[0].canReject, false)
+  delete sheet.nativeProtection
+  sheet.cells['0:0'].style = { ...after, numberFormat: '0.00' }
+  assert.equal(workbookReviewRows(workbook, access)[0].canReject, false)
+})
+
 test('structural review restores deleted rows and relocates older cell references', () => {
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
   sheet.cells['2:2'] = createCell(2, 2, 9)
   const row = revision => ({ logId: 'latest', nativeSheetId: 4, author: 'Other', dateTime: '', canReject: true, ...revision })
-  workbook.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 4 }], entries: [
+  workbook.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 4 }],
+    restoredStyles: { 8: { numberFormat: '0.000', font: { bold: true } } }, entries: [
     row({ revisionId: 1, kind: 'rcc', address: 'C4', currentAddress: 'C3', before: { value: 3, dataType: 'number' }, after: { value: 9, dataType: 'number' } }),
     row({ revisionId: 2, kind: 'rrc', address: 'A2:XFD2', rowColumn: { action: 'deleteRow', start: 1, end: 1,
-      currentInterval: { start: 1, end: 1 }, removedCells: [{ row: 1, column: 0, cell: { value: 'old row', dataType: 'string' } }] } }),
+      currentInterval: { start: 1, end: 1 }, removedCells: [
+        { row: 1, column: 0, cell: { value: 'old row', dataType: 'string' } },
+        { row: 1, column: 1, styleId: 8, cell: { value: 12.5, formula: '=SUM(B1,B4)', dataType: 'number' } },
+      ] } }),
   ] } }
   const read = { canView: () => true, canEdit: () => true }
   const [deletion, cell] = workbookReviewRows(workbook, read)
@@ -96,9 +125,18 @@ test('structural review restores deleted rows and relocates older cell reference
   const candidate = cloneModel(workbook)
   applyWorkbookRevision(candidate, workbook, deletion, 'reject', 'Reviewer', 'zh-CN')
   assert.equal(candidate.sheets[0].cells['1:0'].value, 'old row')
+  assert.equal(candidate.sheets[0].cells['1:1'].formula, '=SUM(B1,B4)')
+  assert.equal(candidate.sheets[0].cells['1:1'].style.numberFormat, '0.000')
+  assert.equal(candidate.sheets[0].cells['1:1'].style.font.bold, true)
   assert.equal(candidate.sheets[0].cells['3:2'].value, 9)
   assert.equal(workbookReviewRows(candidate, read)[0].reviewed, 'reject')
   assert.equal(workbook.sheets[0].cells['2:2'].value, 9)
+  delete workbook.metadata.nativeWorkbookRevisions.restoredStyles[8]
+  assert.equal(workbookReviewRows(workbook, read)[0].canReject, false)
+  sheet.nativeProtection = { version: 1, flags: { sheet: true, insertRows: false } }
+  const [protectedRow] = workbookReviewRows(workbook, read)
+  assert.equal(protectedRow.canReject, false)
+  assert.equal(protectedRow.rowColumn.removedCells[1].cell.formula, undefined)
 })
 
 test('rejection refuses to remove later content or change a protected range', () => {

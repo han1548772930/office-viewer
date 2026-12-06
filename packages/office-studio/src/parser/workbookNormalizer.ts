@@ -664,7 +664,9 @@ export function normalizeWorkbook(envelope: ParseEnvelope, fallbackUnitId?: stri
       format: envelope.format, parserVersion: envelope.parserVersion,
       ...(data.nativeCellMetadata === undefined ? {} : { nativeCellMetadata: normalizeNativeCellMetadataCatalog(data.nativeCellMetadata) }),
       ...(data.nativeWorkbookViews === undefined ? {} : { nativeWorkbookViews: bindImportedWorkbookViews(data.nativeWorkbookViews, sheets) }),
-      ...(data.nativeWorkbookRevisions === undefined ? {} : { nativeWorkbookRevisions: bindImportedWorkbookRevisions(data.nativeWorkbookRevisions, sheets) }),
+      ...(data.nativeWorkbookRevisions === undefined ? {} : {
+        nativeWorkbookRevisions: bindImportedWorkbookRevisions(data.nativeWorkbookRevisions, sheets, normalizeParsedCellStyle),
+      }),
       ...(typeof data.spreadsheetMlSource === 'string' ? { spreadsheetMlSource: data.spreadsheetMlSource } : {}),
       definedNames: array(data.definedNames), localDefinedNames: localNames,
       properties: record(data.properties), structureProtected: data.structureProtected, textTruncated: data.textTruncated,

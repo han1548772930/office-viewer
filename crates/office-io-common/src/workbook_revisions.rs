@@ -1,6 +1,6 @@
 //! SpreadsheetML shared-workbook history. Keep the native log XML and its OPC IDs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +83,9 @@ pub struct WorkbookRevisions {
     pub entries: Vec<RevisionEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<Decision>,
+    /// Resolved styles used by reversible deleted-cell snapshots.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub restored_styles: BTreeMap<u16, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub styles_xml: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -106,6 +109,7 @@ impl WorkbookRevisions {
             users,
             entries: Vec::new(),
             decisions: Vec::new(),
+            restored_styles: BTreeMap::new(),
             styles_xml: None,
             shared_strings_xml: None,
             theme_xml: None,

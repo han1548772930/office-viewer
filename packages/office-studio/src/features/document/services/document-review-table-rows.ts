@@ -3,7 +3,7 @@ import { executeDocumentTableCommand } from '../commands/table-commands'
 import { findDocumentBlock, runText } from '../model/document-model'
 import { documentTableGrid } from '../model/document-table-grid'
 import { createDocumentTableViewSelection } from '../model/document-table-selection'
-import { documentArchivedTableRowBlocks, documentTableRowRevisionBlocks, documentTableRowRevisionOwner, restoreDocumentArchivedTableRow,
+import { documentArchivedTableParagraphs, documentArchivedTableRowBlocks, documentTableRowRevisionBlocks, documentTableRowRevisionOwner, restoreDocumentArchivedTableRow,
   supportsDocumentTableRowInsertionRevision, validateDocumentArchivedTableRow,
   type DocumentTableRowRevision } from '../model/document-table-row-revisions'
 import { assertDocumentPermission, permissionTargetsForTableRowRevision, type DocumentPermissionContext } from '../permissions/document-permissions'
@@ -19,7 +19,8 @@ export function documentTableRowReviewLocation(model: DocumentModel, change: Doc
   const location = Math.min(row, table.rows.length - 1)
   const selection = createDocumentTableViewSelection(scoped, change.tableId,
     { startRow: location, endRow: location, startColumn: 0, endColumn: grid.columnCount - 1 }, 'row')
-  const blocks = change.kind === 'deletion' ? documentArchivedTableRowBlocks(change) : documentTableRowRevisionBlocks(block, row)
+  const blocks = documentArchivedTableParagraphs(change.kind === 'deletion'
+    ? documentArchivedTableRowBlocks(change) : documentTableRowRevisionBlocks(block, row))
   return { ...owner, scoped, selection, blocks }
 }
 

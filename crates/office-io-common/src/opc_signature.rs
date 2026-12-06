@@ -542,11 +542,33 @@ impl ArchiveReferences<'_> {
                 && reference
                     .attribute_ns("", "URI")
                     .and_then(|uri| match transforms::same_document(uri) {
-                        Ok(Some(SameDocument::ById { id, .. })) => self.ids.get(id.as_ref()),
+                        Ok(Some(SameDocument::Element { id, indexes, .. })) => {
+                            self.selected_element(id.as_deref(), &indexes, uri).ok()
+                        }
                         _ => None,
                     })
-                    .is_some_and(|(target, _)| std::ptr::eq(*target, node))
+                    .is_some_and(|(target, _)| std::ptr::eq(target, node))
         })
+    }
+
+    fn selected_element(
+        &self,
+        id: Option<&str>,
+        indexes: &[usize],
+        uri: &str,
+    ) -> Result<(&Element, Cow<'_, CanonicalContext>), String> {
+        let (node, context) = if let Some(id) = id {
+            let (node, context) = self.ids.get(id)
+                .ok_or_else(|| format!("SIGNATURE_MISSING_REFERENCE: {uri}"))?;
+            (*node, Cow::Borrowed(context))
+        } else {
+            (self.document.0, Cow::Owned(CanonicalContext::default()))
+        };
+        if indexes.is_empty() {
+            return Ok((node, context));
+        }
+        let (node, context) = transforms::element_path(node, context.into_owned(), indexes)?;
+        Ok((node, Cow::Owned(context)))
     }
 
     /// Reproduce an early XAdES HashDataInfo transform over the same URI.
@@ -673,8 +695,24 @@ impl ArchiveReferences<'_> {
                 });
             let location = self.resource_location(owner, location)?;
             if location.starts_with('/') && !location.starts_with("//") {
-                if fragment.is_some() {
-                    return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: a package coverage reference cannot select a fragment".into());
+                if let Some(fragment) = fragment {
+                    let (_, source) =
+                        package_reference_part(&location, self.parts, self.content, maximum)?;
+                    let bytes = transforms::detached_fragment(
+                        source,
+                        &format!("#{fragment}"),
+                        transforms,
+                        origin,
+                        algorithm,
+                        prefixes,
+                        maximum,
+                    )?;
+                    return Ok(ReferencePayload {
+                        bytes: Cow::Owned(bytes),
+                        part: None,
+                        relationships: BTreeSet::new(),
+                        authenticated_node: None,
+                    });
                 }
                 return package_reference_payload(
                     &location,
@@ -688,7 +726,7 @@ impl ArchiveReferences<'_> {
             let source = self.external_octets(&location)?;
             let bytes = if let Some(fragment) = fragment {
                 let fragment_uri = format!("#{fragment}");
-                Cow::Owned(transforms::external_fragment(
+                Cow::Owned(transforms::detached_fragment(
                     source,
                     &fragment_uri,
                     transforms,
@@ -708,6 +746,7 @@ impl ArchiveReferences<'_> {
             });
         };
         let default_context = CanonicalContext::default();
+        let selected_context;
         let input = match target {
             SameDocument::Whole { comments } => NodeSet {
                 root,
@@ -716,15 +755,17 @@ impl ArchiveReferences<'_> {
                 source_document: Some(source),
                 comments,
             },
-            SameDocument::ById { id, comments } => {
-                let (node, context) = self
-                    .ids
-                    .get(id.as_ref())
-                    .ok_or_else(|| format!("SIGNATURE_MISSING_REFERENCE: {uri}"))?;
+            SameDocument::Element {
+                id,
+                indexes,
+                comments,
+            } => {
+                let (node, context) = self.selected_element(id.as_deref(), &indexes, uri)?;
+                selected_context = context;
                 NodeSet {
                     root,
                     node,
-                    context,
+                    context: &selected_context,
                     source_document: None,
                     comments,
                 }
@@ -760,14 +801,12 @@ pub(crate) fn missing_external_location(error: &str) -> Option<&str> {
     error.strip_prefix("SIGNATURE_EXTERNAL_REFERENCE: missing supplied bytes for ")
 }
 
-fn package_reference_payload<'a>(
+fn package_reference_part<'a>(
     uri: &str,
-    transforms: &[Element],
     parts: &'a BTreeMap<String, Vec<u8>>,
     content_types: &ContentTypes,
-    origin: (&Element, &Element),
     maximum: usize,
-) -> Result<ReferencePayload<'a>, String> {
+) -> Result<(String, &'a [u8]), String> {
     let (part_uri, query) = uri
         .split_once('?')
         .ok_or("SIGNATURE_INVALID_XML: OPC reference lacks its content type")?;
@@ -784,6 +823,18 @@ fn package_reference_payload<'a>(
     if source.len() > maximum {
         return Err("SIGNATURE_MEMORY_LIMIT: referenced part exceeds its budget".into());
     }
+    Ok((part, source))
+}
+
+fn package_reference_payload<'a>(
+    uri: &str,
+    transforms: &[Element],
+    parts: &'a BTreeMap<String, Vec<u8>>,
+    content_types: &ContentTypes,
+    origin: (&Element, &Element),
+    maximum: usize,
+) -> Result<ReferencePayload<'a>, String> {
+    let (part, source) = package_reference_part(uri, parts, content_types, maximum)?;
     if transforms.is_empty() {
         return Ok(ReferencePayload {
             bytes: Cow::Borrowed(source),
@@ -794,7 +845,8 @@ fn package_reference_payload<'a>(
     }
     let first = opc_signature_parts::required_attribute(&transforms[0], "Algorithm")?;
     if first == opc_signature_parts::RELATIONSHIP_TRANSFORM {
-        if expected_type != opc_signature_parts::RELATIONSHIPS_CONTENT_TYPE || transforms.len() != 2
+        if content_types.for_part(&part)? != opc_signature_parts::RELATIONSHIPS_CONTENT_TYPE
+            || transforms.len() != 2
         {
             return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: relationship transform requires a relationship part and C14N".into());
         }

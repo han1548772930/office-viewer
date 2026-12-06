@@ -378,12 +378,12 @@ fn mapped_deleted_table_row(
         !proof.used
             && proof.path == path
             && proof.source_row == Some(row)
-            && if let Some(xml) = proof.structure_xml {
+            && (if let Some(xml) = proof.structure_xml {
                 matching_archived_row_structure(node, xml)
             } else {
                 evidence.as_ref().is_some_and(|evidence| proof.cell_texts == Some(&evidence.texts)
                     && proof.cell_revisions == evidence.revisions.as_ref() && proof.cell_formats == evidence.formats.as_ref())
-            }
+            })
             && get(revision, "kind").as_str() == Some("deletion")
             && get(revision, "sourceId").as_str() == marker.attribute("id")
             && get(revision, "author").as_str() == marker.attribute("author")
@@ -407,17 +407,14 @@ fn matching_archived_row_structure(node: &source_xml::Element, xml: &str) -> boo
             .filter(|attribute| attribute.namespace != source_xml::XMLNS_NAMESPACE)
             .map(|attribute| ((attribute.namespace.clone(), attribute.local.clone()), attribute.value.clone()))
             .collect::<BTreeMap<_, _>>();
-        if left.namespace != right.namespace || left.local != right.local || left.text() != right.text()
+        if left.namespace != right.namespace || left.local != right.local
             || attributes(left) != attributes(right) { return false; }
-        let mut left = left.children();
-        let mut right = right.children();
-        loop {
-            match (left.next(), right.next()) {
-                (None, None) => return true,
-                (Some(a), Some(b)) if equal(a, b) => {}
-                _ => return false,
-            }
-        }
+        left.content.len() == right.content.len()
+            && left.content.iter().zip(&right.content).all(|(left, right)| match (left, right) {
+                (source_xml::Content::Element(left), source_xml::Content::Element(right)) => equal(left, right),
+                (source_xml::Content::Text(left), source_xml::Content::Text(right)) => left == right,
+                _ => false,
+            })
     }
     equal(node, &source)
 }

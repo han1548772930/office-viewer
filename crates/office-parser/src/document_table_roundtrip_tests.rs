@@ -1209,3 +1209,60 @@ fn whole_deleted_table_round_trips_native_row_marks_in_body_and_header() {
         );
     }
 }
+
+#[test]
+fn archived_row_reopens_a_closed_field_and_nested_table_in_body_and_header() {
+    for story in [false, true] {
+        let mut document = model();
+        document["blocks"][0]["metadata"]["table"]["rows"] = json!([
+            {"id":"live-row","cells":[cell("live-cell", "Live row")]}
+        ]);
+        let table = document["blocks"][0].clone();
+        let mut field = cell("archived-cell", "2026");
+        field["blocks"][0]["metadata"]["documentTextFields"] = json!({"version":1,"fields":[{
+            "id":"retained-date", "field":"DATE", "instruction":"DATE", "startOffset":0,
+            "endOffset":4, "locked":true
+        }]});
+        field["blocks"].as_array_mut().expect("archived cell blocks").extend([
+            json!({"id":"inner-table","type":"table","runs":[],"metadata":{"table":{
+                "columnWidths":[40],"rows":[{"id":"inner-row","cells":[cell("inner-cell", "Inner text")]}]
+            }}}),
+            json!({"id":"outer-tail","type":"paragraph","runs":[{"text":"After nested table"}]}),
+        ]);
+        document["metadata"]["documentRevisions"] = json!({
+            "version":1,"tracking":true,"unresolved":[],"changes":[],"tableRows":[{
+                "id":"removed-row","kind":"deletion","tableId":"stable-table","rowId":"retired",
+                "beforeRowId":"live-row","header":false,"author":"Row reviewer",
+                "row":{"id":"retired","cells":[field]},
+                "children":[{"id":"inner-deletion","kind":"deletion","blockId":"inner-cell-paragraph",
+                    "author":"Nested reviewer","startOffset":5,"endOffset":5,"runs":[{"text":" removed"}]}],
+                "paragraphFormats":[{"id":"inner-format","kind":"formatting","blockId":"inner-cell-paragraph",
+                    "author":"Nested formatter","before":{"type":"paragraph","level":0,"style":{"align":"right"},"metadata":{}}}]
+            }]
+        });
+        if story {
+            document["blocks"] = json!([{"id":"live-body","type":"paragraph","runs":[{"text":"Body"}]}]);
+            document["sectionHeaderFooters"] = json!({"first":{"storyContent":{"header":{"blocks":[table]}}}});
+        }
+        let bytes = export(&document);
+        let xml = part(&bytes, if story { "word/header1.xml" } else { "word/document.xml" });
+        assert!(xml.contains("DATE"), "the archived field is written as a native Word field");
+        assert!(xml.contains("Nested reviewer") && xml.contains("Nested formatter"), "the nested paragraph writes both revision markers");
+        let parsed = reopen(&bytes);
+        let table = if story {
+            auxiliary_tables(&parsed).remove("stable-table").expect("header table")
+        } else { tables(&parsed)[0] };
+        let archive = &table["details"]["nativeTableProperties"]["deletedRows"][0];
+        let fragments = archive["table"]["children"][0]["children"].as_array().expect("the physical archived cell has authored blocks");
+        let native_field = &fragments[0]["details"]["documentTextFields"]["fields"][0];
+        assert_eq!(native_field["id"], "retained-date");
+        assert_eq!(native_field["cachedResult"], "2026");
+        assert_eq!(native_field["locked"], true);
+        let nested = &fragments[1]["children"][0]["children"][0];
+        assert_eq!(nested["content"], "Inner text");
+        assert_eq!(nested["details"]["tableRowTextRevisions"][0]["text"], " removed");
+        assert_eq!(nested["details"]["officeParagraphFormatRevision"]["author"], "Nested formatter");
+        assert!(archive["structureXml"].is_string(), "the native row carries exact writeback evidence");
+        assert!(parsed["payload"]["data"]["nativeBookmarkSource"].is_null(), "field identity bookmarks do not become unresolved public bookmarks");
+    }
+}

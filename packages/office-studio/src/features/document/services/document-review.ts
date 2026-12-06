@@ -29,7 +29,7 @@ import { applyDocumentParagraphFormat, type DocumentParagraphFormatRevision } fr
 import { assertDocumentTableRowReviewAllowed, documentTableRowReviewLocation,
   markDocumentTableRowRevisions, rejectDocumentTableRowRevisions } from './document-review-table-rows'
 import { documentTableFormatMatchesSelection, documentTableFormatReviewLocation, restoreDocumentTableFormats } from './document-review-table-formats'
-import { documentArchivedTableRowBlocks, documentTableRowRevisionBlocks, type DocumentDeletedTableRowRevision } from '../model/document-table-row-revisions'
+import { documentArchivedTableParagraphs, documentArchivedTableRowBlocks, documentTablePhysicalRowBlocks, type DocumentDeletedTableRowRevision } from '../model/document-table-row-revisions'
 import { decideDeletedTableRow, documentDeletedTableLocation, documentDeletedTableParagraphs, documentDeletedTableRowMarkId,
   type DocumentDeletedTableRevision } from '../model/document-deleted-tables'
 
@@ -172,14 +172,32 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
       try { assertDocumentPermission(model.permissionRules ?? [], permission, 'view', targets) } catch { return }
       let editable = false
       try { assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', targets); editable = true } catch { /* Read-only table. */ }
+      const location = { selection, ...(change.host ? { host: cloneModel(change.host) } : {}),
+        editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable }
       items.push({ id, kind: 'deletion', scope: row === undefined ? 'tableDeletion' : 'tableRow',
         author: mark.author, authorId: mark.authorId, date: mark.date,
-        text: rows.map(paragraph => runText(paragraph.runs)).join('\n'), selection,
-        ...(change.host ? { host: cloneModel(change.host) } : {}), editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
+        text: rows.map(paragraph => runText(paragraph.runs)).join('\n'), ...location })
+      return location
     }
     add(change.id, change.rows[0]!, documentDeletedTableParagraphs(change.block))
+    const grid = documentTableGrid(tableForBlock(change.block)!)
+    const text = Map.groupBy(change.changes ?? [], child => child.blockId)
+    const formats = new Map(change.paragraphFormats?.map(format => [format.blockId, format]))
     for (const [row, mark] of change.rows.entries()) {
-      add(documentDeletedTableRowMarkId(change, mark), mark, documentTableRowRevisionBlocks(change.block, row), row)
+      const paragraphs = documentArchivedTableParagraphs(documentTablePhysicalRowBlocks(grid, row))
+      const location = add(documentDeletedTableRowMarkId(change, mark), mark, paragraphs, row)
+      if (!location) continue
+      for (const paragraph of paragraphs) {
+        for (const child of text.get(paragraph.id) ?? []) {
+          const { id, kind, author, authorId, date } = child
+          items.push({ id, kind, author, authorId, date, text: revisionText(child, paragraph.runs), ...location })
+        }
+        const format = formats.get(paragraph.id)
+        if (format) {
+          const { id, kind, author, authorId, date } = format
+          items.push({ id, kind, scope: 'paragraphFormat', author, authorId, date, text: runText(paragraph.runs), ...location })
+        }
+      }
     }
   }
   for (const change of state.tableFormats ?? []) {
@@ -419,7 +437,7 @@ function rejectArchivedTableRowText(model: DocumentModel, owner: DocumentDeleted
 function decideArchivedTableRowFormats(owner: DocumentDeletedTableRowRevision, selected: ReadonlySet<string>,
   decision: DocumentRevisionDecision): DocumentDeletedTableRowRevision {
   const retained = cloneModel(owner)
-  const blocks = new Map(documentArchivedTableRowBlocks(retained).map(block => [block.id, block]))
+  const blocks = new Map(documentArchivedTableParagraphs(documentArchivedTableRowBlocks(retained)).map(block => [block.id, block]))
   const pending = (retained.paragraphFormats ?? []).filter(change => {
     if (!selected.has(change.id)) return true
     const block = blocks.get(change.blockId)
@@ -430,6 +448,31 @@ function decideArchivedTableRowFormats(owner: DocumentDeletedTableRowRevision, s
   if (pending.length) retained.paragraphFormats = pending
   else delete retained.paragraphFormats
   return retained
+}
+
+function decideArchivedTableChild(model: DocumentModel, table: DocumentDeletedTableRevision, id: string,
+  decision: DocumentRevisionDecision): DocumentDeletedTableRevision {
+  const retained = cloneModel(table)
+  const format = retained.paragraphFormats?.find(change => change.id === id)
+  if (format) {
+    const block = findDocumentBlock({ blocks: [retained.block] }, format.blockId)
+    if (!block) throw new RangeError('归档表格的段落格式宿主已失效。')
+    if (decision === 'reject') applyDocumentParagraphFormat(block, format.before)
+    retained.paragraphFormats = retained.paragraphFormats!.filter(change => change !== format)
+    if (!retained.paragraphFormats.length) delete retained.paragraphFormats
+  } else {
+    const changes = retained.changes ?? []
+    retained.changes = decision === 'reject'
+      ? rejectSelected(isolatedArchivedTable(model, retained.block), changes, new Set([id]))
+      : changes.filter(change => change.id !== id)
+    if (!retained.changes.length) delete retained.changes
+  }
+  return retained
+}
+
+function isolatedArchivedTable(model: DocumentModel, block: DocumentBlock): DocumentModel {
+  return { kind: 'document', name: model.name, page: model.page, modified: false, wordCount: 0,
+    defaultStyle: model.defaultStyle, blocks: [block] }
 }
 
 function deletedTableSelection(model: DocumentModel, change: DocumentDeletedTableRevision) {
@@ -447,7 +490,7 @@ function restoreDeletedTable(model: DocumentModel, change: DocumentDeletedTableR
   const scoped = change.host ? documentModelForStoredBlockHost(model, change.host) : model
   const block = cloneModel(change.block)
   if (preview) {
-    const isolated = { ...scoped, blocks: [block] }
+    const isolated = isolatedArchivedTable(scoped, block)
     const changes = change.changes ?? []
     const ids = new Set(changes.filter(item => preview === 'original' || item.kind === 'deletion').map(item => item.id))
     rejectSelected(isolated, changes, ids, preview)
@@ -526,13 +569,21 @@ function resolveDocumentRevisionBatch(model: DocumentModel, decision: DocumentRe
     .some(owner => owner.deletion.archive.revisions.unresolved.length))) throw new Error('此文档含有尚不支持处理的原生修订，无法一次处理全部修订。')
   if ('id' in scope) {
     for (const table of state.tableDeletions ?? []) {
-      const index = table.rows.findIndex(row => documentDeletedTableRowMarkId(table, row) === scope.id)
+      const child = table.changes?.find(change => change.id === scope.id) ?? table.paragraphFormats?.find(change => change.id === scope.id)
+      const grid = child && documentTableGrid(tableForBlock(table.block)!)
+      const index = grid ? grid.rows.findIndex((_, row) => documentArchivedTableParagraphs(documentTablePhysicalRowBlocks(grid, row))
+        .some(block => block.id === child.blockId)) : table.rows.findIndex(row => documentDeletedTableRowMarkId(table, row) === scope.id)
       if (index < 0) continue
       const targets = permissionTargetsForDeletedTableRevision(model, table, index)
       assertDocumentPermission(model.permissionRules ?? [], permission, 'view', targets)
       assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', targets)
       const { scoped, selection } = deletedTableSelection(model, table)
       assertDocumentTextSelectionEditable(scoped, selection)
+      if (child) {
+        const updated = decideArchivedTableChild(scoped, table, scope.id, decision)
+        setDocumentRevisionState(model, { ...state, tableDeletions: state.tableDeletions!.map(change => change === table ? updated : change) })
+        return { resolved: [scope.id] }
+      }
       const result = decideDeletedTableRow(table, index, decision)
       if (result.restored) {
         const groups = state.tableDeletions!.map(change => change === table ? result.restored! : change)

@@ -60,9 +60,17 @@ pub(crate) fn dependencies(archive:&mut ZipArchive<Cursor<&[u8]>>,owner:&str,nod
     })
 }
 
-type LegacyShapes = (Vec<contract::Shape>, Vec<serde_json::Value>, Vec<serde_json::Value>);
+#[derive(Default)]
+struct LegacyShapes {
+    shapes: Vec<contract::Shape>,
+    images: Vec<serde_json::Value>,
+    groups: Vec<serde_json::Value>,
+    roots: Vec<serde_json::Value>,
+}
 
-fn legacy_shapes(archive: &mut ZipArchive<Cursor<&[u8]>>, owner: &str, marker: &Element, sheet: u32) -> Result<LegacyShapes, String> {
+fn legacy_shapes(archive: &mut ZipArchive<Cursor<&[u8]>>, owner: &str, marker: &Element, sheet: u32,
+    types: &(BTreeMap<String,String>, BTreeMap<String,String>), warnings: &mut Vec<String>,
+) -> Result<LegacyShapes, String> {
     let id = relationship_id(marker)?;
     let links = relations(archive, owner)?;
     let Some(link) = links.iter().find(|link| link.id == id && link.kind == "vmlDrawing" && !link.external) else { return Ok(LegacyShapes::default()); };
@@ -70,24 +78,46 @@ fn legacy_shapes(archive: &mut ZipArchive<Cursor<&[u8]>>, owner: &str, marker: &
     let root = xml::parse(&xlsx_parts::required_xml_part(archive, &path)?)?;
     let templates = crate::office_vml::templates(&root);
     let sheet_id = format!("office-sheet-{sheet}");
-    let mut shapes = Vec::new();
-    let mut groups = Vec::new();
-    let mut roots = Vec::new();
+    let mut projection = LegacyShapes::default();
+    let media_relations = relations(archive, &path)?;
+    let mut remaining_image_bytes = contract::MAX_BYTES;
     for (index, node) in root.children.iter().enumerate() {
         if crate::office_vml::is_group(node) {
             let Some((frame,_)) = crate::office_vml::group_frame(node) else { continue; };
             let prefix = format!("office-vml-{sheet}-{index}");
-            let Some(drawing) = crate::office_vml::project_group(node, &templates, &prefix, frame, root.detached_child(node).render()) else { continue; };
-            if shapes.len() + groups.len() + drawing.shapes.len() + drawing.groups.len() > contract::MAX_SHAPES {
+            let media = match crate::office_vml::media::relationship_holder(node) {
+                Some(holder) => match resources(archive, &path, &holder, &media_relations, types) {
+                    Ok(media) => media,
+                    Err(error) => {
+                        warnings.push(format!("SHEET_VML_GROUP_IMAGE_SOURCE: {sheet}: {error}"));
+                        continue;
+                    }
+                },
+                None => Vec::new(),
+            };
+            let Some(drawing) = crate::office_vml::project_group(node, &templates, &prefix, frame, root.detached_child(node).render(), &media, remaining_image_bytes) else {
+                warnings.push(format!("SHEET_VML_GROUP_SOURCE: {sheet}: group could not be projected"));
+                continue;
+            };
+            if projection.shapes.len() + projection.groups.len() + projection.images.len()
+                + drawing.groups.len() + drawing.leaves.len() > contract::MAX_SHAPES {
                 return Err(contract::limit("too many VML group members"));
             }
-            for mut shape in drawing.shapes {
-                shape.sheet_id = Some(sheet_id.clone());
-                shape.validate()?;
-                shapes.push(shape);
+            for member in drawing.leaves {
+                match member {
+                    crate::office_vml::GroupMember::Shape(mut shape) => {
+                        shape.sheet_id = Some(sheet_id.clone());
+                        shape.validate()?;
+                        projection.shapes.push(shape);
+                    }
+                    crate::office_vml::GroupMember::Image(image) => {
+                        remaining_image_bytes -= image["resource"]["source"].as_str().map_or(0, str::len);
+                        projection.images.push(image);
+                    }
+                }
             }
-            groups.extend(drawing.groups);
-            roots.push(drawing.root);
+            projection.groups.extend(drawing.groups);
+            projection.roots.push(drawing.root);
             continue;
         }
         let Some(projected) = crate::office_vml::project(node, &templates) else { continue; };
@@ -104,11 +134,11 @@ fn legacy_shapes(archive: &mut ZipArchive<Cursor<&[u8]>>, owner: &str, marker: &
             metadata: Some(metadata),
             office_shape_geometry: None, office_shape_transform: None, office_shape_unmapped: Vec::new(), office_smart_art_shapes: Vec::new() };
         shape.validate()?;
-        roots.push(json!({"kind":"shape","id":shape.id}));
-        shapes.push(shape);
-        if shapes.len() + groups.len() > contract::MAX_SHAPES { return Err(contract::limit("too many VML shapes")); }
+        projection.roots.push(json!({"kind":"shape","id":shape.id}));
+        projection.shapes.push(shape);
+        if projection.shapes.len() + projection.groups.len() + projection.images.len() > contract::MAX_SHAPES { return Err(contract::limit("too many VML shapes")); }
     }
-    Ok((shapes, groups, roots))
+    Ok(projection)
 }
 
 pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<String>,String>{
@@ -127,13 +157,22 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
         let mut vml_roots = Vec::new();
         let mut vml_groups = Vec::new();
         if let Some(legacy)=selected.fragments.iter().find(|node| node.is_main("legacyDrawing")) {
-            let (shapes, groups, roots) = legacy_shapes(&mut archive,&part.path,legacy,part.office_sheet_id)?;
+            let LegacyShapes { shapes, images, groups, roots } =
+                legacy_shapes(&mut archive,&part.path,legacy,part.office_sheet_id,&types,&mut warnings)?;
             for shape in shapes {
                 let value=serde_json::to_value(&shape).map_err(|error|contract::invalid(&error.to_string()))?;
                 total=total.saturating_add(serde_json::to_vec(&value).map_err(|error|contract::invalid(&error.to_string()))?.len());
                 count+=1;
                 if total>contract::MAX_BYTES||count>contract::MAX_SHAPES{return Err(contract::limit("imported VML shapes exceed worksheet drawing budget"));}
                 workbook.sheets[sheet_index].shapes.push(value);
+            }
+            for image in images {
+                total = total.saturating_add(serde_json::to_vec(&image).map_err(|error|contract::invalid(&error.to_string()))?.len());
+                count += 1;
+                if total > contract::MAX_BYTES || count > contract::MAX_SHAPES {
+                    return Err(contract::limit("imported VML images exceed worksheet drawing budget"));
+                }
+                workbook.sheets[sheet_index].images.push(image);
             }
             total=total.saturating_add(serde_json::to_vec(&groups).map_err(|error|contract::invalid(&error.to_string()))?.len());
             count+=groups.len();

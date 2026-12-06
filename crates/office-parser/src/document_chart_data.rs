@@ -10,6 +10,10 @@ use office_io_common::{
 use serde_json::{Value, json};
 #[path = "native_chart_data_bindings.rs"]
 mod bindings;
+#[path = "document_chart_refresh_references.rs"]
+mod refresh_references;
+
+pub(crate) use refresh_references::reference_plan;
 
 const MAX_ROWS: usize = 250_000;
 const MAX_FIELDS: usize = 1_000;

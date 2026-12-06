@@ -96,16 +96,8 @@ impl WholeDeletion {
         if self.changes.is_empty() && self.paragraph_formats.is_empty() {
             return Ok(());
         }
-        let table = get(get(&self.block, "metadata"), "table");
         let mut blocks = HashSet::new();
-        for group in table_writer::content_groups(table)? {
-            blocks.extend(
-                group
-                    .blocks
-                    .iter()
-                    .filter_map(|block| get(block, "id").as_str()),
-            );
-        }
+        collect_paragraph_ids(std::slice::from_ref(&self.block), &mut blocks, 0)?;
         if self
             .changes
             .iter()
@@ -140,23 +132,13 @@ impl Revision {
             .as_array()
             .ok_or_else(invalid)?
         {
-            blocks.extend(
-                get(cell, "blocks")
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|block| get(block, "id").as_str()),
-            );
+            if let Some(content) = get(cell, "blocks").as_array() {
+                collect_paragraph_ids(content, &mut blocks, 0)?;
+            }
         }
         for entry in self.continuations.iter().flatten() {
-            if let Some(content) = &entry.content {
-                blocks.extend(
-                    get(content, "blocks")
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|block| get(block, "id").as_str()),
-                );
+            if let Some(content) = entry.content.as_ref().and_then(|source| get(source, "blocks").as_array()) {
+                collect_paragraph_ids(content, &mut blocks, 0)?;
             }
         }
         if self
@@ -174,6 +156,27 @@ impl Revision {
         formats.append(&mut self.paragraph_formats);
         Ok(())
     }
+}
+
+fn collect_paragraph_ids<'a>(
+    content: &'a [Value],
+    ids: &mut HashSet<&'a str>,
+    depth: usize,
+) -> Result<(), ExportError> {
+    if depth >= 64 {
+        return Err(invalid());
+    }
+    for block in content {
+        if get(block, "type").as_str() == Some("table") {
+            let table = get(get(block, "metadata"), "table");
+            for group in table_writer::content_groups(table)? {
+                collect_paragraph_ids(group.blocks, ids, depth + 1)?;
+            }
+        } else if let Some(id) = get(block, "id").as_str() {
+            ids.insert(id);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default)]

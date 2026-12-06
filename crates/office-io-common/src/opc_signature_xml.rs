@@ -7,6 +7,7 @@
 //! this module. Source and adaptation notices are retained in third_party.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ptr;
 
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
@@ -171,18 +172,36 @@ pub fn canonicalize_element(
     )
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum ElementExclusion<'data> {
-    Element(&'data Element),
-    Signatures,
+pub(crate) struct XPathSelection {
+    pub(crate) document: bool,
+    pub(crate) excluded: BTreeSet<*const Element>,
+}
+
+impl XPathSelection {
+    pub(crate) fn intersect(&mut self, other: Self) {
+        self.document &= other.document;
+        self.excluded.extend(other.excluded);
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ElementExclusion<'data> {
+    pub(crate) subtree: Option<&'data Element>,
+    pub(crate) xpath: Option<&'data XPathSelection>,
 }
 
 impl ElementExclusion<'_> {
-    pub(crate) fn excludes(self, node: &Element) -> bool {
-        match self {
-            Self::Element(excluded) => std::ptr::eq(node, excluded),
-            Self::Signatures => node.is(crate::opc_signature::XMLDSIG_NAMESPACE, "Signature"),
-        }
+    pub(crate) fn prunes(self, node: &Element) -> bool {
+        self.subtree.is_some_and(|excluded| ptr::eq(node, excluded))
+    }
+
+    pub(crate) fn includes(self, node: &Element) -> bool {
+        self.xpath
+            .is_none_or(|xpath| !xpath.excluded.contains(&ptr::from_ref(node)))
+    }
+
+    fn includes_document(self) -> bool {
+        self.xpath.is_none_or(|xpath| xpath.document)
     }
 }
 
@@ -222,10 +241,31 @@ fn write_element(
     excluded: Option<ElementExclusion<'_>>,
     output: &mut Output,
 ) -> Result<(), String> {
-    if excluded.is_some_and(|excluded| excluded.excludes(node)) {
+    if excluded.is_some_and(|excluded| excluded.prunes(node)) {
         return Ok(());
     }
-    let context = inherited.descend(node)?;
+    let mut context = inherited.descend(node)?;
+    if excluded.is_some_and(|excluded| !excluded.includes(node)) {
+        for content in &node.content {
+            if let Content::Child(index) = content {
+                let child = node
+                    .children
+                    .get(*index)
+                    .ok_or("SIGNATURE_INVALID_XML: missing mixed-content child")?;
+                write_element(
+                    child,
+                    &context,
+                    rendered,
+                    mode,
+                    inclusive_prefixes,
+                    true,
+                    excluded,
+                    output,
+                )?;
+            }
+        }
+        return Ok(());
+    }
     let mut scope = context.namespaces.clone();
     let element_prefix = node
         .qualified_name
@@ -305,7 +345,7 @@ fn write_element(
                     version_11: true,
                     ..
                 }
-            ) && matches!(name.as_str(), "xml:id" | "xml:base")
+            ) && !matches!(name.as_str(), "xml:lang" | "xml:space")
             {
                 continue;
             }
@@ -339,6 +379,10 @@ fn write_element(
         output.push("\"")?;
     }
     output.push(">")?;
+    if excluded.is_some_and(|excluded| excluded.xpath.is_some()) {
+        // C14N 1.1 joins bases only across an uninterrupted run of omitted ancestors.
+        context.base_uri = None;
+    }
     for content in &node.content {
         match content {
             Content::Child(index) => {
@@ -407,6 +451,7 @@ pub(crate) fn canonicalize_document(
     let mut reader = Reader::from_str(source);
     let mut depth = 0_usize;
     let mut seen_root = false;
+    let document_nodes = excluded.is_none_or(ElementExclusion::includes_document);
     loop {
         let event = reader
             .read_event()
@@ -432,7 +477,7 @@ pub(crate) fn canonicalize_document(
                 }
             }
             Event::End(_) => depth = depth.saturating_sub(1),
-            Event::Comment(value) if outside && mode.comments() => {
+            Event::Comment(value) if outside && document_nodes && mode.comments() => {
                 if seen_root {
                     output.push("\n")?;
                 }
@@ -443,7 +488,7 @@ pub(crate) fn canonicalize_document(
                     output.push("\n")?;
                 }
             }
-            Event::PI(value) if outside => {
+            Event::PI(value) if outside && document_nodes => {
                 if seen_root {
                     output.push("\n")?;
                 }

@@ -79,6 +79,8 @@ fn story_root<'a>(source: &'a Element, node: &'a Node, story: &SourceStory<'_>) 
 
 enum Sequence<'a> { Paragraph(usize), Outer(&'a Element, &'a Node, BTreeMap<String, String>) }
 fn native_sequence<'a>(source: &'a Element, node: &'a Node, inherited: &BTreeMap<String, String>, paragraphs: &mut Vec<(&'a Element, &'a Node)>, sequence: &mut Vec<Sequence<'a>>) {
+    if word(node, "tr") && node.children.iter().any(|properties| word(properties, "trPr")
+        && properties.children.iter().any(|change| word(change, "del"))) { return; }
     let namespaces = scope(source, inherited);
     if word(node, "p") {
         let go_back = node.children.iter().any(|node| word(node, "bookmarkStart") && word_attribute(node, "name") == Some("_GoBack"))

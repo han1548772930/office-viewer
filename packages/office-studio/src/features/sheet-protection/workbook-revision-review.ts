@@ -1,10 +1,12 @@
-import type { CellRange, CellScalar, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
+import type { CellRange, CellScalar, CellStyle, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
+import { nativeSheetRestriction } from '../../domain/sheet-native-protection.ts'
 import { normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { parseCellKey } from '../../services/excelViewAdapter.ts'
 import { nativeFormulaHidden } from './sheet-native-capabilities.ts'
 import { validateSheetName } from '../sheet-workbench/sheet-workbench.ts'
 import { sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { sheetAxisStructureAffectedRange } from '../sheet-workbench/sheet-axis-structure-command.ts'
+import { composeSheetCellStyles, resolveSheetCellStyle } from '../sheet-workbench/sheet-style-inheritance.ts'
 import { currentSheetAxisInterval } from '../sheet-workbench/sheet-axis-identities.ts'
 import { workbookReviewMoveRange, workbookRevisionMoveCanReturn, type WorkbookRevisionMove, type WorkbookRevisionMoveTargets } from './workbook-revision-move.ts'
 
@@ -19,7 +21,7 @@ export interface WorkbookRevisionAxis {
   start: number
   end: number
   currentInterval?: { start: number; end: number } | null
-  removedCells?: Array<{ row: number; column: number; cell: WorkbookRevisionCell }>
+  removedCells?: Array<{ row: number; column: number; cell: WorkbookRevisionCell; styleId?: number }>
 }
 export interface WorkbookRevisionEntry {
   logId: string
@@ -32,6 +34,7 @@ export interface WorkbookRevisionEntry {
   dateTime: string
   before?: WorkbookRevisionCell
   after?: WorkbookRevisionCell
+  cellStyles?: { before: number; after: number }
   sheetRename?: { previousName: string; currentName: string }
   rowColumn?: WorkbookRevisionAxis
   cellMove?: WorkbookRevisionMove
@@ -51,6 +54,7 @@ interface WorkbookRevisionSource {
   sheets: Array<{ sheetKey: string; nativeId: number }>
   entries?: WorkbookRevisionEntry[]
   decisions?: WorkbookRevisionDecision[]
+  restoredStyles?: Record<number, CellStyle>
 }
 export interface WorkbookRevisionRow extends WorkbookRevisionEntry {
   sheetId?: string
@@ -72,6 +76,11 @@ function sourceOf(workbook: Pick<WorkbookModel, 'metadata'>): WorkbookRevisionSo
 }
 export function hasWorkbookReview(workbook: Pick<WorkbookModel, 'metadata'>): boolean {
   return !!sourceOf(workbook)?.entries?.length
+}
+
+export function restoredWorkbookRevisionStyle(workbook: WorkbookModel, id: number): CellStyle | undefined {
+  if (!Number.isSafeInteger(id) || id < 0 || id > 65_535) return undefined
+  return sourceOf(workbook)?.restoredStyles?.[id]
 }
 
 export function workbookRevisionTarget(entry: WorkbookRevisionEntry) {
@@ -109,10 +118,13 @@ function axisRange(sheet: SpreadsheetSheet, edit: NonNullable<ReturnType<typeof 
     : { startRow: 0, endRow: rows - 1, startCol: range.start, endCol: end }
 }
 
-function canRestoreAxis(entry: WorkbookRevisionEntry, sheet: SpreadsheetSheet, edit: NonNullable<ReturnType<typeof workbookRevisionAxisEdit>>, access: WorkbookReviewAccess): boolean {
+function canRestoreAxis(entry: WorkbookRevisionEntry, workbook: WorkbookModel, sheet: SpreadsheetSheet, edit: NonNullable<ReturnType<typeof workbookRevisionAxisEdit>>, access: WorkbookReviewAccess): boolean {
   if (!entry.canReject || sheet.metadata?.officeAxisIdentity || !access.canEdit(sheet, sheetAxisStructureAffectedRange(sheet, edit))) return false
   const limit = (edit.axis === 'row' ? sheet.rowCount : sheet.columnCount) ?? sheetAxisMaximum(edit.axis)
   if (edit.kind === 'insert') return edit.start <= limit && edit.start + edit.count <= sheetAxisMaximum(edit.axis)
+    && !entry.rowColumn?.removedCells?.some(({ cell, styleId }) =>
+      (cell.formula && sheet.nativeProtection?.flags.sheet)
+      || (styleId !== undefined && (nativeSheetRestriction(sheet.nativeProtection, 'formatCells') || !restoredWorkbookRevisionStyle(workbook, styleId))))
   if (edit.count >= limit || edit.start + edit.count > limit) return false
   const inside = (row: number, col: number) => {
     const index = edit.axis === 'row' ? row : col
@@ -123,10 +135,22 @@ function canRestoreAxis(entry: WorkbookRevisionEntry, sheet: SpreadsheetSheet, e
     && !sheet.cellNotes?.some(note => inside(note.row, note.col)) && !sheet.cellThreads?.some(thread => inside(thread.row, thread.col))
 }
 
-function canRestoreCell(entry: WorkbookRevisionEntry, sheet: SpreadsheetSheet, target: ReturnType<typeof workbookRevisionTarget>): boolean {
+function comparableRevisionStyle(value: CellStyle): string {
+  const { metadata: _metadata, patternFill, protection, ...style } = value
+  return JSON.stringify([style, patternFill ?? null, protection ?? { locked: true, hidden: false }])
+}
+
+function canRestoreCell(entry: WorkbookRevisionEntry, workbook: WorkbookModel, sheet: SpreadsheetSheet, target: ReturnType<typeof workbookRevisionTarget>): boolean {
   if (!entry.canReject || !entry.before || !entry.after || !target || sheet.metadata?.officeAxisIdentity) return false
   const cell = sheet.cells[`${target.row}:${target.col}`]
   if (cell?.richText?.length || cell?.image || cell?.metadata?.nativeFormula || cell?.metadata?.formulaSpillOwner) return false
+  if (entry.cellStyles) {
+    const beforeStyle = restoredWorkbookRevisionStyle(workbook, entry.cellStyles.before)
+    const afterStyle = restoredWorkbookRevisionStyle(workbook, entry.cellStyles.after)
+    if (!beforeStyle || !afterStyle || nativeSheetRestriction(sheet.nativeProtection, 'formatCells')) return false
+    const actual = resolveSheetCellStyle(sheet, target.row, target.col, cell, workbook)
+    if (comparableRevisionStyle(actual) !== comparableRevisionStyle(composeSheetCellStyles(afterStyle))) return false
+  }
   if ((cell?.formula ?? undefined) !== entry.after.formula) return false
   if (entry.after.formula) return true
   return (cell?.value ?? null) === entry.after.value && (entry.after.value === null
@@ -157,7 +181,9 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
     const liveRange = cellRange ?? moveDestinationRange ?? (sheet && axis ? axisRange(sheet, axis, entry.rowColumn?.currentInterval, true) : undefined)
     if (sheet ? !access.canView(sheet, scope) : !workbook.sheets.every(sheet => access.canView(sheet))) continue
     if (moved && (movedSource ? !access.canView(movedSource, moveSourceRange) : !workbook.sheets.every(sheet => access.canView(sheet)))) continue
-    const hideFormula = sheet && (cellRange ? nativeFormulaHidden(workbook, sheet, cellRange.startRow, cellRange.startCol) : !!entry.before?.formula || !!entry.after?.formula)
+    const hideFormula = sheet && (cellRange ? nativeFormulaHidden(workbook, sheet, cellRange.startRow, cellRange.startCol)
+      : !!entry.before?.formula || !!entry.after?.formula || sheet.nativeProtection?.flags.sheet
+        && entry.rowColumn?.removedCells?.some(({ cell }) => cell.formula))
     const redact = (cell?: WorkbookRevisionCell) => cell && hideFormula && cell.formula
       ? { value: cell.value, dataType: cell.dataType } : cell && { ...cell }
     const decision = decisions.get(entry.revisionId)
@@ -171,14 +197,15 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
       && !movedSource.metadata?.officeAxisIdentity && !sheet.metadata?.officeAxisIdentity
       && workbookRevisionMoveCanReturn(movedSource, moveTargets)
     rows.push({ ...entry, before: redact(entry.before), after: redact(entry.after),
+      cellStyles: entry.cellStyles && { ...entry.cellStyles },
       sheetRename: rename && { ...rename },
       rowColumn: entry.rowColumn && { ...entry.rowColumn,
         currentInterval: entry.rowColumn.currentInterval && { ...entry.rowColumn.currentInterval },
-        removedCells: entry.rowColumn.removedCells?.map(value => ({ ...value, cell: { ...value.cell } })) },
+        removedCells: entry.rowColumn.removedCells?.map(value => ({ ...value, cell: redact(value.cell)! })) },
       cellMove: moved && { ...moved, source: { ...moved.source }, destination: { ...moved.destination } },
       sheetId: sheet?.id, sheetName: sheet?.name, sourceSheetName: movedSource?.name, moveTargets, reviewed, canAccept, liveRange,
       canLocate: !!sheet && sheet.visible !== false && !!liveRange,
-      canReject: canAccept && !!sheet && (canRestoreName || canRestoreMove || (axis ? canRestoreAxis(entry, sheet, axis, access) : !hideFormula && canRestoreCell(entry, sheet, target))) })
+      canReject: canAccept && !!sheet && (canRestoreName || canRestoreMove || (axis ? canRestoreAxis(entry, workbook, sheet, axis, access) : !hideFormula && canRestoreCell(entry, workbook, sheet, target))) })
   }
   return rows.reverse()
 }

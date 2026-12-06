@@ -1,4 +1,4 @@
-//! Row/column revision references and simple deleted-cell snapshots.
+//! Row/column revision references and deleted-cell snapshots.
 //!
 //! The native inverse uses ISO 29500-1's rrc/rcft revision log convention.
 
@@ -46,6 +46,8 @@ pub struct RevisionRestoredCell {
     pub row: u32,
     pub column: u32,
     pub cell: RevisionCell,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_id: Option<u16>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -157,11 +159,10 @@ fn read_deleted_cells(
             .attrs
             .keys()
             .any(|name| !matches!(name.as_str(), "r" | "t" | "s"))
-            || old.attribute_ns("", "s").is_some_and(|style| style != "0")
             || old
                 .children
                 .iter()
-                .any(|part| !matches!(part.name.as_str(), "v" | "is"))
+                .any(|part| !matches!(part.name.as_str(), "v" | "is" | "f"))
         {
             return None;
         }
@@ -171,14 +172,27 @@ fn read_deleted_cells(
         {
             return None;
         }
-        let after = revision_cell(child.child("nc"), strings)?;
+        let new = child.child("nc");
+        if new.is_some_and(|cell| cell.attribute_ns("", "s").is_some_and(|style| style != "0")) {
+            return None;
+        }
+        let after = revision_cell(new, strings)?;
         if !after.value.is_null() || after.formula.is_some() {
+            return None;
+        }
+        let before = revision_cell(Some(old), strings)?;
+        // The inverse restores the original coordinates on this worksheet.
+        // Qualified and structured references need log-wide identity tracking.
+        if before.formula.as_ref().is_some_and(|formula| {
+            !formula_references::sheet_qualifiers(formula).is_empty() || formula.contains('[')
+        }) {
             return None;
         }
         cells.push(RevisionRestoredCell {
             row,
             column,
-            cell: revision_cell(Some(old), strings)?,
+            cell: before,
+            style_id: old.attribute_ns("", "s").map(str::parse).transpose().ok()?,
         });
     }
     Some(cells)

@@ -10,10 +10,12 @@ use serde_json::{Value, json};
 use crate::office_ink;
 use crate::office_vml_geometry::{self as geometry, NS, attr, child};
 
-#[path = "office_vml_text.rs"]
-mod text;
+#[path = "office_vml_media.rs"]
+pub(crate) mod media;
 #[path = "office_vml_presets.rs"]
 mod presets;
+#[path = "office_vml_text.rs"]
+mod text;
 
 const OFFICE_NS: &str = "urn:schemas-microsoft-com:office:office";
 const EXCEL_NS: &str = "urn:schemas-microsoft-com:office:excel";
@@ -163,6 +165,35 @@ fn color(value: Option<&str>, fallback: &str) -> String {
         .unwrap_or_else(|_| fallback.to_owned())
 }
 
+// The VML color, fixed-point opacity and offset become an outer shadow in
+// ONLYOFFICE's ASCOfficeDrawingConverter.cpp at 17bd0351dd86be42e98382086938e18969a4e7ab.
+fn shadow(node: &Element, frame: &Affine) -> Option<Value> {
+    if !enabled(attr(node, "on")) {
+        return None;
+    }
+    let (x, y) = attr(node, "offset").unwrap_or("2pt,2pt").split_once(',')?;
+    let offset = |value: &str, extent: f64| match value.trim().strip_suffix('%') {
+        Some(percent) => percent
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .map(|part| part * extent / 100.0),
+        None => length(value),
+    };
+    let x = offset(x, frame.width)?;
+    let y = offset(y, frame.height)?;
+    let distance = x.hypot(y);
+    if !distance.is_finite() || distance > 1e7 {
+        return None;
+    }
+    Some(
+        json!({"kind":"outer","color":color(attr(node,"color"),"#808080"),
+        "opacity":attr(node,"opacity").and_then(fraction).unwrap_or(1.0),
+        "blur":0,"distance":distance,"angle":y.atan2(x).to_degrees().rem_euclid(360.0),
+        "rotateWithShape":false}),
+    )
+}
+
 fn fill(element: Option<&Element>, foreground: Option<&str>) -> Value {
     let property = |key| element.and_then(|node| attr(node, key));
     let foreground = color(property("color").or(foreground), "#ffffff");
@@ -310,11 +341,13 @@ pub(crate) fn project(node: &Element, templates: &BTreeMap<&str, &Element>) -> O
     }
     let type_id = attr(node, "type").and_then(|value| value.strip_prefix('#'));
     let template = type_id.and_then(|id| templates.get(id).copied());
-    let raw_type = node.attribute_ns(OFFICE_NS, "spt")
+    let raw_type = node
+        .attribute_ns(OFFICE_NS, "spt")
         .or_else(|| template.and_then(|node| node.attribute_ns(OFFICE_NS, "spt")))
         .or_else(|| type_id.and_then(|id| id.strip_prefix("_x0000_t")))
         .and_then(|value| value.parse::<u16>().ok());
-    let text_path = child(node,"textpath").filter(|path| enabled(attr(path,"on")))
+    let text_path = child(node, "textpath")
+        .filter(|path| enabled(attr(path, "on")))
         .and_then(|path| Some((path, presets::warp(raw_type?)?)));
     let style = style(node, template);
     let floating = style.get("position") == Some(&"absolute");
@@ -381,7 +414,9 @@ pub(crate) fn project(node: &Element, templates: &BTreeMap<&str, &Element>) -> O
                 }
                 match geometry::project(node, template, origin, size, filled, stroked) {
                     Some(source) => source,
-                    None if property("path").is_none() && path_element.and_then(|path| attr(path,"v")).is_none() => {
+                    None if property("path").is_none()
+                        && path_element.and_then(|path| attr(path, "v")).is_none() =>
+                    {
                         json!({"kind":"preset","preset":presets::shape(raw_type?)?})
                     }
                     None => return None,
@@ -392,6 +427,12 @@ pub(crate) fn project(node: &Element, templates: &BTreeMap<&str, &Element>) -> O
     };
     let mut paint = json!({"version":1,"fill":if filled {fill(fill_element,property("fillcolor"))} else {json!({"kind":"none"})},
         "stroke":stroke(stroke_element,property("strokecolor"),weight,stroked)});
+    if let Some(shadow) = child(node, "shadow")
+        .or_else(|| template.and_then(|node| child(node, "shadow")))
+        .and_then(|node| shadow(node, &frame))
+    {
+        paint["effects"] = json!({"shadow":shadow});
+    }
     if let Some(textbox) = child(node, "textbox") {
         paint["text"] = text::project(textbox)?;
         paint["isTextBox"] = json!(node.name == "rect" || raw_type == Some(202));
@@ -409,7 +450,7 @@ pub(crate) fn project(node: &Element, templates: &BTreeMap<&str, &Element>) -> O
         paint["isTextBox"] = json!(true);
         paint["fill"] = json!({"kind":"none"});
         paint["stroke"]["fill"] = json!({"kind":"none"});
-    } else if child(node,"textpath").is_some_and(|path| enabled(attr(path,"on"))) {
+    } else if child(node, "textpath").is_some_and(|path| enabled(attr(path, "on"))) {
         return None;
     }
     Some(Projection {
@@ -485,9 +526,14 @@ pub(crate) fn document_placement(
 }
 
 pub(crate) struct Group {
-    pub(crate) shapes: Vec<Shape>,
+    pub(crate) leaves: Vec<GroupMember>,
     pub(crate) groups: Vec<Value>,
     pub(crate) root: Value,
+}
+
+pub(crate) enum GroupMember {
+    Shape(Shape),
+    Image(Value),
 }
 
 pub(crate) fn group_frame(node: &Element) -> Option<(Affine, bool)> {
@@ -513,9 +559,11 @@ pub(crate) fn group_frame(node: &Element) -> Option<(Affine, bool)> {
 struct GroupProjector<'a> {
     templates: &'a BTreeMap<&'a str, &'a Element>,
     prefix: &'a str,
-    shapes: Vec<Shape>,
+    resources: &'a [shape::Resource],
+    leaves: Vec<GroupMember>,
     groups: Vec<Value>,
     visited: usize,
+    remaining_image_bytes: usize,
 }
 
 impl GroupProjector<'_> {
@@ -568,13 +616,30 @@ impl GroupProjector<'_> {
                 members.push(self.visit(child, child_frame, depth + 1)?);
                 continue;
             }
+            if media::image_relationship(child).is_some() {
+                let (mut geometry, _) = group_frame(child)?;
+                geometry.matrix = shape::native_groups::multiply(&parent, &geometry.matrix);
+                geometry.validate().ok()?;
+                let id = format!("{}-image-{}", self.prefix, self.visited);
+                let image = media::project_picture(
+                    child,
+                    &geometry,
+                    &id,
+                    self.resources,
+                    self.remaining_image_bytes,
+                )?;
+                self.remaining_image_bytes -= image["resource"]["source"].as_str()?.len();
+                members.push(json!({"kind":"image","id":id}));
+                self.leaves.push(GroupMember::Image(image));
+                continue;
+            }
             let shape = project(child, self.templates)?;
             let mut geometry = shape.frame;
             geometry.matrix = shape::native_groups::multiply(&parent, &geometry.matrix);
             geometry.validate().ok()?;
             let id = format!("{}-shape-{}", self.prefix, self.visited);
             members.push(json!({"kind":"shape","id":id}));
-            self.shapes.push(Shape {
+            self.leaves.push(GroupMember::Shape(Shape {
                 id,
                 geometry,
                 source: shape.source,
@@ -590,7 +655,7 @@ impl GroupProjector<'_> {
                 office_shape_transform: None,
                 office_shape_unmapped: Vec::new(),
                 office_smart_art_shapes: Vec::new(),
-            });
+            }));
         }
         if members.is_empty() {
             return None;
@@ -609,19 +674,23 @@ pub(crate) fn project_group(
     prefix: &str,
     frame: Affine,
     original_xml: String,
+    resources: &[shape::Resource],
+    max_image_bytes: usize,
 ) -> Option<Group> {
     let mut project = GroupProjector {
         templates,
         prefix,
-        shapes: Vec::new(),
+        resources,
+        leaves: Vec::new(),
         groups: Vec::new(),
         visited: 0,
+        remaining_image_bytes: max_image_bytes,
     };
     let root = project.visit(node, frame, 0)?;
     let group = project.groups.last_mut()?;
     group["metadata"] = json!({"officeVmlGroupSource":{"version":1,"xml":original_xml}});
     Some(Group {
-        shapes: project.shapes,
+        leaves: project.leaves,
         groups: project.groups,
         root,
     })

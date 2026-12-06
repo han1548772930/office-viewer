@@ -24,6 +24,11 @@ function cellText(cell?: WorkbookRevisionCell): string {
   if (!cell) return '无法显示'
   return cell.formula ?? (cell.value !== null ? String(cell.value) : '空白')
 }
+function revisionDescription(row: WorkbookRevisionRow): string {
+  if (row.rowColumn) return axisDescriptions[row.rowColumn.action]
+  if (row.cellStyles) return '单元格格式变更'
+  return descriptions[row.kind] ?? row.kind
+}
 </script>
 
 <template>
@@ -34,7 +39,7 @@ function cellText(cell?: WorkbookRevisionCell): string {
     <ul v-else class="revision-list" :style="{ '--office-revision-border': token.colorBorderSecondary, '--office-revision-secondary': token.colorTextSecondary }">
       <li v-for="row in visibleRows" :key="`${row.logId}:${row.revisionId}`" class="revision-row">
         <Flex align="baseline" wrap="wrap" gap="small">
-          <strong>{{ [row.sheetName, row.rowColumn ? axisDescriptions[row.rowColumn.action] : descriptions[row.kind] ?? row.kind, row.address].filter(Boolean).join(' · ') }}</strong>
+          <strong>{{ [row.sheetName, revisionDescription(row), row.address].filter(Boolean).join(' · ') }}</strong>
           <span class="revision-details">{{ [row.author, row.dateTime].filter(Boolean).join(' · ') }}</span>
         </Flex>
         <Flex v-if="row.before || row.after || row.sheetRename || row.cellMove" class="revision-values" align="center" gap="small">

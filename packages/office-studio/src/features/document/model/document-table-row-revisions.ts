@@ -6,7 +6,7 @@ import { supportedRevisionParagraph, validateDeletedParagraphRevisionChildren } 
 import { validateDocumentParagraphFormatRevision, type DocumentParagraphFormatRevision } from './document-paragraph-format-revisions'
 import type { DocumentTrackedRevision } from './document-revisions'
 import { documentBlockChildContainers, visitDocumentBlocks } from './document-structural-blocks'
-import { documentTableGrid } from './document-table-grid'
+import { documentTableGrid, type DocumentTableGrid } from './document-table-grid'
 import { documentTableCellBlocks, documentTableContinuationEntries } from './document-table-continuations'
 import { rebuildDocumentTableRows } from './document-table-row-structure'
 import { documentTextFieldRanges } from './document-text-fields'
@@ -213,7 +213,10 @@ function demoteDocumentTableRowAnchor(replacement: DocumentCell, live: DocumentC
 export function documentTableRowRevisionBlocks(block: DocumentBlock, row: number): DocumentBlock[] {
   const table = tableForBlock(block)
   if (!table?.rows[row]) return []
-  const grid = documentTableGrid(table)
+  return documentTablePhysicalRowBlocks(documentTableGrid(table), row)
+}
+
+export function documentTablePhysicalRowBlocks(grid: DocumentTableGrid, row: number): DocumentBlock[] {
   return grid.rows[row]!.flatMap(owner => {
     if (owner.row === row) return owner.cell.blocks
     return documentTableContinuationEntries(owner.cell).find(entry => entry.offset === row - owner.row)?.content.blocks ?? []

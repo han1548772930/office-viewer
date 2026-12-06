@@ -623,6 +623,47 @@ fn current_placement(drawing: &Element, part: &str, id: u32) -> Result<Value, St
     );
     Ok(placement)
 }
+
+fn document_picture(image: &Value, placement: &Value) -> Result<Value, String> {
+    let frame = office_io_common::sheet_image::geometry(image)?;
+    let (width, height) = (
+        frame.width * frame.matrix.a.hypot(frame.matrix.b),
+        frame.height * frame.matrix.c.hypot(frame.matrix.d),
+    );
+    let mut document = json!({"src":image["resource"]["source"],"alt":image["altText"],"width":width,"height":height,"drawingGeometry":frame,"angle":frame.matrix.b.atan2(frame.matrix.a).to_degrees().rem_euclid(360.0),"flipX":false,"flipY":frame.matrix.a*frame.matrix.d-frame.matrix.b*frame.matrix.c<0.0,"keepAspectRatio":image["keepRatio"],"wrappingStyle":placement["wrappingStyle"],"mimeType":image["resource"]["mimeType"],"resourceId":image["resource"]["id"],"byteLength":image["resource"]["byteLength"]});
+    if document["byteLength"].as_u64() == Some(0) {
+        document
+            .as_object_mut()
+            .expect("document picture object")
+            .remove("byteLength");
+    }
+    for key in ["positionH", "positionV", "distances", "wrapSide", "layer"] {
+        if let Some(value) = placement.get(key) {
+            document[key] = value.clone();
+        }
+    }
+    if let Some(crop) = image.get("crop") {
+        let (left, right, top, bottom) = (
+            crop["left"].as_f64().unwrap_or(0.0),
+            crop["right"].as_f64().unwrap_or(0.0),
+            crop["top"].as_f64().unwrap_or(0.0),
+            crop["bottom"].as_f64().unwrap_or(0.0),
+        );
+        document["crop"] = json!({"left":left/(frame.width+left+right),"right":right/(frame.width+left+right),"top":top/(frame.height+top+bottom),"bottom":bottom/(frame.height+top+bottom)});
+    }
+    let id = &image["id"];
+    let mut author = json!({"id":id,"image":document,"placement":placement,
+        "metadata":{"officeDocumentImageGeometry":frame,"officeImportedImageId":id}});
+    if let Some(source) = image
+        .get("metadata")
+        .and_then(|metadata| metadata.get("officeImageSource"))
+    {
+        author["metadata"]["officeDocumentImageSource"] =
+            json!({"version":1,"sheetImageSource":source,"baseline":document});
+    }
+    Ok(author)
+}
+
 fn unmapped_word_text(drawing: &Element) -> Vec<String> {
     fn inspect(node: &Element, unmapped: &mut bool) {
         if contract::text_paint::drawing_fill(node).is_some()
@@ -937,7 +978,6 @@ fn current_group(
         }
     }
     for image in &mut decoded.images {
-        let frame = office_io_common::sheet_image::geometry(image)?;
         let native_id = image
             .get("metadata")
             .and_then(|metadata| metadata.get("officeImageSource"))
@@ -954,31 +994,7 @@ fn current_group(
             })
             .ok_or_else(|| invalid("group picture has no real native identity"))?;
         let placement = current_placement(drawing, part, native_id)?;
-        let (width, height) = (
-            frame.width * frame.matrix.a.hypot(frame.matrix.b),
-            frame.height * frame.matrix.c.hypot(frame.matrix.d),
-        );
-        let mut document = json!({"src":image["resource"]["source"],"alt":image["altText"],"width":width,"height":height,"drawingGeometry":frame,"angle":frame.matrix.b.atan2(frame.matrix.a).to_degrees().rem_euclid(360.0),"flipX":false,"flipY":frame.matrix.a*frame.matrix.d-frame.matrix.b*frame.matrix.c<0.0,"keepAspectRatio":image["keepRatio"],"wrappingStyle":placement["wrappingStyle"],"mimeType":image["resource"]["mimeType"],"resourceId":image["resource"]["id"],"byteLength":image["resource"]["byteLength"]});
-        if document["byteLength"].as_u64() == Some(0) {
-            document.as_object_mut().unwrap().remove("byteLength");
-        }
-        for key in ["positionH", "positionV", "distances", "wrapSide", "layer"] {
-            if let Some(value) = placement.get(key) {
-                document[key] = value.clone();
-            }
-        }
-        if let Some(crop) = image.get("crop") {
-            let (left, right, top, bottom) = (
-                crop["left"].as_f64().unwrap_or(0.0),
-                crop["right"].as_f64().unwrap_or(0.0),
-                crop["top"].as_f64().unwrap_or(0.0),
-                crop["bottom"].as_f64().unwrap_or(0.0),
-            );
-            document["crop"] = json!({"left":left/(frame.width+left+right),"right":right/(frame.width+left+right),"top":top/(frame.height+top+bottom),"bottom":bottom/(frame.height+top+bottom)});
-        }
-        let current = image.clone();
-        let id = image["id"].clone();
-        *image = json!({"id":id,"image":document,"placement":placement,"metadata":{"officeDocumentImageGeometry":frame,"officeDocumentImageSource":{"version":1,"sheetImageSource":current["metadata"]["officeImageSource"],"baseline":document},"officeImportedImageId":id}});
+        *image = document_picture(image, &placement)?;
     }
     for chart in &mut decoded.charts {
         let native_id = chart["nativeId"]
@@ -1626,23 +1642,60 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                     }
                 }
                 let prefix = format!("office-vml-{part}-{sequence}");
+                let media =
+                    if let Some(holder) = crate::office_vml::media::relationship_holder(group) {
+                        match self::package(archive, part, &holder, relations)
+                            .and_then(|package| package.image_resources())
+                        {
+                            Ok(media) => media,
+                            Err(error) => {
+                                output.warnings.push(format!(
+                                    "DOCUMENT_VML_GROUP_IMAGE_SOURCE: {part}: {error}"
+                                ));
+                                Vec::new()
+                            }
+                        }
+                    } else {
+                        Vec::new()
+                    };
                 if let Some(group) = crate::office_vml::project_group(
                     group,
                     vml_templates_for_node,
                     &prefix,
                     frame,
                     original.render(),
+                    &media,
+                    shapes::MAX_BYTES.saturating_sub(output.carrier_bytes),
                 ) {
                     output.current_roots.push(group.root);
                     output.current_groups.extend(group.groups);
-                    let mut tokens = Vec::with_capacity(group.shapes.len());
-                    for mut shape in group.shapes {
-                        shape.placement = Some(placement.clone());
-                        let author = serde_json::to_value(shape)
-                            .map_err(|error| invalid(&error.to_string()))?;
-                        tokens.push(add_marker(output, author, &carrier_id)?);
+                    let mut tokens = Vec::with_capacity(group.leaves.len());
+                    for (index, member) in group.leaves.into_iter().enumerate() {
+                        let mut member_placement = placement.clone();
+                        member_placement["anchor"]["runId"] =
+                            json!(format!("{carrier_id}-{index}"));
+                        let token = match member {
+                            crate::office_vml::GroupMember::Shape(mut shape) => {
+                                shape.placement = Some(member_placement);
+                                let author = serde_json::to_value(shape)
+                                    .map_err(|error| invalid(&error.to_string()))?;
+                                add_marker(output, author, &carrier_id)?
+                            }
+                            crate::office_vml::GroupMember::Image(image) => {
+                                let length =
+                                    image["resource"]["source"].as_str().map_or(0, str::len);
+                                output.carrier_bytes += length;
+                                add_image_marker(
+                                    output,
+                                    document_picture(&image, &member_placement)?,
+                                    &carrier_id,
+                                )?
+                            }
+                        };
+                        tokens.push(token);
                     }
                     let mut atom = Element::prefixed(contract::WORD_NS, "w", "t");
+                    atom.set_attr("xmlns:w", contract::WORD_NS);
                     atom.set_attr_ns(
                         contract::SOURCE_NS,
                         "osDocShape:shapeRefs",
@@ -1654,6 +1707,9 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                     *node = document_math::placeholder(atom, in_word_run);
                     return Ok(true);
                 }
+                output.warnings.push(format!(
+                    "DOCUMENT_VML_GROUP_SOURCE: {part}: group could not be projected"
+                ));
             }
             if let Some(shape) = vml_shape_host(node)
                 && let Some(projected) = crate::office_vml::project(shape, vml_templates_for_node)

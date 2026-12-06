@@ -176,6 +176,13 @@ pub(super) fn read(
         })?;
     let projected = data::project(&root, workbook.as_ref(), &payload)?;
     let mut diagnostics = payload.unsupported_reasons.clone();
+    let data_references = match data::reference_plan(&root, &payload, &projected) {
+        Ok(references) => references,
+        Err(reason) => {
+            diagnostics.push(reason);
+            Vec::new()
+        }
+    };
     let formatted = workbook.as_ref().and_then(|book| {
         match data::formatted_document_chart_data(&root, book, &payload, &projected) {
             Ok(formatted) => Some(formatted),
@@ -207,7 +214,7 @@ pub(super) fn read(
         "geometry":geometry,"placement":placement,"title":payload.title.unwrap_or_default(),"subtitle":payload.subtitle.unwrap_or_default(),"palette":[],
         "options":projected.options,"legend":{"visible":payload.legend,"position":payload.legend_position.unwrap_or_else(|| "bottom".into()),"font":payload.legend_font},
         "categoryField":projected.category_field,"valueFields":projected.value_fields,"seriesToCategory":projected.series_to_category,"xAxis":payload.x_axis,"yAxis":payload.y_axis,"revision":0,
-        "metadata":{"officeDocumentChartSource":{"version":1,"graphicDataXml":graphic.render(),"package":package,"chartPartName":chart_part_name,"themeXml":theme_xml,"themeOverrideXml":local_theme,"nativeChartXml":source,"unresolved":diagnostics}}});
+        "metadata":{"officeDocumentChartSource":{"version":1,"graphicDataXml":graphic.render(),"package":package,"chartPartName":chart_part_name,"themeXml":theme_xml,"themeOverrideXml":local_theme,"nativeChartXml":source,"dataReferences":data_references,"unresolved":diagnostics}}});
     if let (Some(data), Some(formatted)) = (author["data"].as_object_mut(), formatted) {
         data.extend(formatted);
     }

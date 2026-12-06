@@ -59,6 +59,12 @@ fn xpointer_comments_and_enveloped_document_processing_instructions() {
             COMMENTS,
             with_comments.as_bytes(),
         ),
+        reference("#element(/1/2)", COMMENTS, with_comments.as_bytes()),
+        reference(
+            "#element(payload%2f1)",
+            COMMENTS,
+            format!(r#"<data xmlns="{XMLDSIG_NAMESPACE}"></data>"#).as_bytes(),
+        ),
         reference("", &[ENVELOPED], b"<?before hold?>\n\n<?after hold?>"),
         reference(
             "#xpointer(/)",
@@ -97,7 +103,7 @@ fn xpointer_comments_and_enveloped_document_processing_instructions() {
         super::verify_references(&root, &archive, &mut report).expect("references inspected");
         assert_eq!(
             report.integrity_valid, expected,
-            "only the scheme-based ID reference retains its target's comment"
+            "scheme-based references retain comments within their target"
         );
         assert_eq!(
             report
@@ -109,9 +115,78 @@ fn xpointer_comments_and_enveloped_document_processing_instructions() {
             if expected {
                 Vec::new()
             } else {
-                vec!["#xpointer(id('payload'))"]
+                vec!["#element(/1/2)", "#xpointer(id('payload'))"]
             },
             "enveloped selections must remove the signature but retain permitted document nodes"
+        );
+    }
+}
+
+#[test]
+fn package_fragment_checks_target_digest_without_marking_the_part_covered() {
+    const URI: &str = "/docProps/author.xml?ContentType=application/xml#element(author/2)";
+    const FRAGMENT: &str = r#"<name xmlns:p="urn:person"><!--inside-->A</name>"#;
+    const SOURCE: &str = r#"<author Id="author" xmlns:p="urn:person"><!--ignored--><title/><?skip item?><name><!--inside-->A</name><role>R</role></author>"#;
+    let payload = reference(
+        URI,
+        &[opc_signature_xml::C14N_COMMENTS],
+        FRAGMENT.as_bytes(),
+    );
+    let xml = format!(
+        r#"<Signature xmlns="{XMLDSIG_NAMESPACE}"><SignedInfo>{payload}</SignedInfo></Signature>"#
+    );
+    let inspect = |signature: &str, part: &str| {
+        let root = conditional_format_xml::parse(signature).expect("package fragment XML");
+        let ids = super::id_nodes(&root).expect("unique signature IDs");
+        let mut parts = package();
+        parts.insert("docProps/author.xml".into(), part.as_bytes().to_vec());
+        let content = ContentTypes::parse(
+            opc_signature_parts::part_xml(&parts, "[Content_Types].xml").expect("fixture types"),
+        )
+        .expect("valid content types");
+        let archive = ArchiveReferences {
+            parts: &parts,
+            content: &content,
+            ids: &ids,
+            maximum: 4096,
+            signature_part: "signatures/sig.xml",
+            document: (&root, signature),
+            bases: &super::XmlBaseIndex::default(),
+            external: &ExternalReferences::default(),
+            external_work: &Cell::new(4096),
+            distributed: None,
+        };
+        let mut report = super::blank_report(archive.signature_part());
+        super::verify_references(&root, &archive, &mut report).expect("references inspected");
+        report
+    };
+    let report = inspect(&xml, &SOURCE.replace("<role>R", "<role>Editor"));
+    assert!(
+        report.integrity_valid,
+        "the sibling is outside the selected XML fragment"
+    );
+    assert!(
+        !report.coverage_complete && report.unsigned_parts == ["docProps/author.xml"],
+        "a signed fragment leaves the containing OPC part unsigned"
+    );
+    assert!(
+        !inspect(&xml, &SOURCE.replace("<!--inside-->", "<!--changed-->")).integrity_valid,
+        "the full pointer and WithComments transform cover selected comments"
+    );
+    for (path, diagnostic) in [
+        ("author/0", "SIGNATURE_UNSUPPORTED_TRANSFORM:"),
+        ("author/02", "SIGNATURE_UNSUPPORTED_TRANSFORM:"),
+        ("author/", "SIGNATURE_UNSUPPORTED_TRANSFORM:"),
+        ("/1/5", "SIGNATURE_MISSING_REFERENCE:"),
+        ("/2", "SIGNATURE_MISSING_REFERENCE:"),
+    ] {
+        let report = inspect(&xml.replace("author/2", path), SOURCE);
+        assert!(
+            report.references[0]
+                .error
+                .as_deref()
+                .is_some_and(|error| error.starts_with(diagnostic)),
+            "the element pointer {path} must return {diagnostic}"
         );
     }
 }
@@ -244,7 +319,7 @@ fn detached_xml_respects_base_and_xpath_without_authenticating_unselected_nodes(
         (
             FILTER,
             format!(r#"<XPath xmlns="{FILTER}" Filter="subtract">//d:Signature</XPath>"#),
-            "xpointer(id('proof'))",
+            "element(/1/1)",
             expected.as_slice(),
         ),
         (
@@ -288,14 +363,16 @@ fn detached_xml_respects_base_and_xpath_without_authenticating_unselected_nodes(
             .integrity_valid,
             "a same-name element in the author namespace stays signed"
         );
-        assert!(
-            !inspect(
-                &xml,
-                Some(&fixture.replace("<unsigned>", "<unsigned Id=\"proof\">"))
-            )
-            .integrity_valid,
-            "a duplicate XML ID makes the fragment ambiguous"
-        );
+        if !fragment.starts_with("element(/") {
+            assert!(
+                !inspect(
+                    &xml,
+                    Some(&fixture.replace("<unsigned>", "<unsigned Id=\"proof\">"))
+                )
+                .integrity_valid,
+                "a duplicate XML ID makes an ID-based fragment ambiguous"
+            );
+        }
     }
     let unsupported = source(
         XPATH,
@@ -309,6 +386,128 @@ fn detached_xml_respects_base_and_xpath_without_authenticating_unselected_nodes(
             .as_ref()
             .is_some_and(|error| error.starts_with("SIGNATURE_UNSUPPORTED_TRANSFORM:")),
         "a predicate with different XPath semantics must surface an unsupported diagnostic"
+    );
+}
+
+#[test]
+fn xpath_filter_combines_element_paths_in_order_with_canonical_xml_base() {
+    const URI: &str = "https://example.invalid/proof.xml";
+    const FILTER: &str = "http://www.w3.org/2002/06/xmldsig-filter2";
+    const SOURCE: &str = r#"<?before ignored?><r xmlns:p="urn:proof" xml:base="https://example.invalid/a/"><p:proof Id="primary"><p:branch xml:base="omitted/"><p:kept xml:base="../next"><!--sealed-->yes</p:kept><p:excluded>outside</p:excluded></p:branch><p:item>first</p:item><p:item>second</p:item></p:proof></r><?after ignored?>"#;
+    const EXPECTED: &[u8] = br#"<p:proof xmlns:p="urn:proof" Id="primary" xml:base="https://example.invalid/a/"><p:kept xml:base="next"><!--sealed-->yes</p:kept><p:item>first</p:item></p:proof>"#;
+    let subtract =
+        format!(r#"<XPath xmlns="{FILTER}" Filter="subtract">/r/p:proof/p:branch</XPath>"#);
+    let union = format!(r#"<XPath xmlns="{FILTER}" Filter="union">//p:branch/p:kept</XPath>"#);
+    let digest = BASE64_STANDARD.encode(DigestAlgorithm::Sha256.digest(EXPECTED));
+    let signature = |first: &str, second: &str| {
+        format!(
+            r#"<Signature xmlns="{XMLDSIG_NAMESPACE}" xmlns:p="urn:proof"><SignedInfo><Reference URI="{URI}"><Transforms><Transform Algorithm="{FILTER}"><XPath xmlns="{FILTER}" Filter="intersect">id('primary')</XPath>{first}{second}<XPath xmlns="{FILTER}" Filter="subtract">/r/p:proof/p:item[2]</XPath></Transform><Transform Algorithm="{}"/></Transforms><DigestMethod Algorithm="{}"/><DigestValue>{digest}</DigestValue></Reference></SignedInfo></Signature>"#,
+            opc_signature_xml::C14N_11_COMMENTS,
+            opc_signature::SHA256_URI,
+        )
+    };
+    let parts = package();
+    let content = ContentTypes::parse(
+        opc_signature_parts::part_xml(&parts, "[Content_Types].xml").expect("fixture types"),
+    )
+    .expect("valid content types");
+    let verify = |signature: &str, source: &str| {
+        let root = conditional_format_xml::parse(signature).expect("fixture signature XML");
+        let ids = super::id_nodes(&root).expect("unique IDs");
+        let external = ExternalReferences::new([(URI, source.as_bytes())]).expect("external XML");
+        let archive = ArchiveReferences {
+            parts: &parts,
+            content: &content,
+            ids: &ids,
+            maximum: 8192,
+            signature_part: "signatures/sig.xml",
+            document: (&root, signature),
+            bases: &super::XmlBaseIndex::default(),
+            external: &external,
+            external_work: &Cell::new(8192),
+            distributed: None,
+        };
+        let mut report = super::blank_report(archive.signature_part());
+        super::verify_references(&root, &archive, &mut report).expect("references inspected");
+        report
+    };
+    let xml = signature(&subtract, &union);
+    assert!(
+        verify(&xml, SOURCE).integrity_valid,
+        "subtree filtering preserves namespace bindings and fixes up only omitted xml:base values"
+    );
+    assert!(
+        verify(
+            &xml,
+            &SOURCE
+                .replace("outside", "edited")
+                .replace("second", "updated")
+        )
+        .integrity_valid,
+        "subtraction omits the sibling and the second item"
+    );
+    assert!(
+        !verify(&xml, &SOURCE.replace("<!--sealed-->", "<!--edited-->")).integrity_valid,
+        "union restores the selected descendant and its signed comment"
+    );
+    assert!(
+        !verify(&signature(&union, &subtract), SOURCE).integrity_valid,
+        "subtract after union must remove the restored descendant"
+    );
+    let detached_here =
+        format!(r#"<XPath xmlns="{FILTER}" Filter="subtract">here()/ancestor::p:proof[1]</XPath>"#);
+    let report = verify(&signature(&detached_here, ""), SOURCE);
+    assert!(
+        report.references[0]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("SIGNATURE_UNSUPPORTED_TRANSFORM:")),
+        "here() cannot select an ancestor in a separate XML document"
+    );
+}
+
+#[test]
+fn same_document_filter_here_selects_the_nearest_signature() {
+    const FILTER: &str = "http://www.w3.org/2002/06/xmldsig-filter2";
+    let expected = format!(
+        r#"<Signature xmlns="{XMLDSIG_NAMESPACE}" xmlns:d="{XMLDSIG_NAMESPACE}"><Object Id="outer"></Object></Signature>"#
+    );
+    let digest = BASE64_STANDARD.encode(DigestAlgorithm::Sha256.digest(expected.as_bytes()));
+    let xml = format!(
+        r#"<Signature xmlns="{XMLDSIG_NAMESPACE}" xmlns:d="{XMLDSIG_NAMESPACE}"><Object Id="outer"><Signature><SignedInfo><Reference URI=""><Transforms><Transform Algorithm="{FILTER}"><XPath xmlns="{FILTER}" Filter="subtract">here()/ancestor::d:Signature[1]</XPath></Transform></Transforms><DigestMethod Algorithm="{}"/><DigestValue>{digest}</DigestValue></Reference></SignedInfo></Signature></Object></Signature>"#,
+        opc_signature::SHA256_URI,
+    );
+    let root = conditional_format_xml::parse(&xml).expect("nested signature XML");
+    let reference = &root.children[0].children[0].children[0].children[0];
+    let parts = package();
+    let content = ContentTypes::parse(
+        opc_signature_parts::part_xml(&parts, "[Content_Types].xml").expect("fixture types"),
+    )
+    .expect("valid content types");
+    let ids = super::id_nodes(&root).expect("unique signature IDs");
+    let archive = ArchiveReferences {
+        parts: &parts,
+        content: &content,
+        ids: &ids,
+        maximum: 8192,
+        signature_part: "signatures/sig.xml",
+        document: (&root, &xml),
+        bases: &super::XmlBaseIndex::default(),
+        external: &ExternalReferences::default(),
+        external_work: &Cell::new(8192),
+        distributed: None,
+    };
+    let payload = archive
+        .checked_reference_payload(reference)
+        .expect("computed reference bytes");
+    assert_eq!(
+        payload.bytes,
+        expected.as_bytes(),
+        "the outer signature stays in the selected document"
+    );
+    assert!(
+        payload.authenticated_node.is_none(),
+        "XPath output cannot authenticate an entire signature object"
     );
 }
 

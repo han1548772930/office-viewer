@@ -2259,7 +2259,7 @@ fn native_axis_styles<'a>(
     spans
 }
 
-fn style_payload(style: &rxls::CellStyle) -> StylePayload {
+pub(crate) fn style_payload(style: &rxls::CellStyle) -> StylePayload {
     let font = style.font.as_ref().map(font_payload);
     let fill = style
         .pattern_fill

@@ -219,6 +219,10 @@ const documentComputeClientFactory = computed(() => {
   return api ? (options?: import('../compute/client.ts').ComputeClientOptions) => api.createComputeClient(options)
     : owner ? (options?: import('../compute/client.ts').ComputeClientOptions) => owner.createComputeClient(options) : undefined
 })
+const documentChartParserFactory = computed(() => {
+  const api = liveDocumentApi.value, owner = props.studio
+  return api ? () => api.createParserClient() : owner ? () => owner.createParserClient() : undefined
+})
 const inheritedWorkbenchTheme = inject(WorkbenchThemeKey, undefined)
 const workbenchThemeService = computed(() => props.studio?.workbenchTheme ?? liveDocumentApi.value?.workbenchTheme)
 provide(WorkbenchThemeKey, computed(() => workbenchThemeService.value?.currentTheme.value ?? inheritedWorkbenchTheme?.value))
@@ -4576,7 +4580,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
           :permission-context="{ documentId: mailMergePreview.id, userId: permissionContext.userId, readOnly: true }" />
       </div>
     </Modal>
-    <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :unit-id="model.id" :compute-client-factory="documentComputeClientFactory"
+    <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :unit-id="model.id" :compute-client-factory="documentComputeClientFactory" :parser-factory="documentChartParserFactory"
       :inserting="chartInserting" :disabled="chartEditorDisabled" :error="chartError" :user-id="permissionContext.userId"
       :locale="officeLocale" :region="officeRegion" :direction="officeDirection" :theme-service="workbenchThemeService" :ribbon-variant="ribbonVariant"
       :assert-grid-access="chartEditor.assertGridAccess" @apply="applyChartEditor" @remove="removeChartEditor" @close="closeChartEditor" @closed="closedChartEditor" />
